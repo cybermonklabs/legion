@@ -3,14 +3,13 @@ package poolguard
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"runtime"
 	"runtime/debug"
 	"sync"
 	"sync/atomic"
 
 	"golang.org/x/sync/errgroup"
-
-	"github.com/sjawhar/envoy/internal/dispatch/platform/errorlines"
 )
 
 var ErrNestedAcquire = errors.New("this caller already holds a connection of the pool: a second one would deadlock it")
@@ -68,19 +67,19 @@ func Check(ctx context.Context) error {
 
 var loggedSites sync.Map
 
-func logReadRefusal(ctx context.Context, err error) {
+func logReadRefusal(err error) {
 	var caller [1]uintptr
 	if runtime.Callers(3, caller[:]) == 0 {
 		return
 	}
 	if _, seen := loggedSites.LoadOrStore(caller[0], struct{}{}); !seen {
-		errorlines.Logger(ctx, nil).Error("dispatch: second pooled connection requested while one is held", "error", err, "stack", string(debug.Stack()))
+		slog.Error("dispatch: second pooled connection requested while one is held", "error", err, "stack", string(debug.Stack()))
 	}
 }
 
 func ForConcurrentRead(ctx context.Context) (context.Context, error) {
 	if err := Check(ctx); err != nil {
-		logReadRefusal(ctx, err)
+		logReadRefusal(err)
 		return nil, err
 	}
 	return context.WithValue(ctx, holdingKey{}, &holding{}), nil
@@ -89,7 +88,7 @@ func ForConcurrentRead(ctx context.Context) (context.Context, error) {
 func ReadSideBySide(ctx context.Context, reads ...func(context.Context) error) error {
 	if len(reads) > 0 {
 		if err := Check(ctx); err != nil {
-			logReadRefusal(ctx, err)
+			logReadRefusal(err)
 			return err
 		}
 	}

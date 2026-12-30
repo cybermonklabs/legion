@@ -4,7 +4,6 @@ package api
 
 import (
 	"context"
-	"log/slog"
 	"sync/atomic"
 	"time"
 
@@ -45,7 +44,7 @@ var DrainSearchItemsQueueForTest = drainSearchItemsQueue
 
 var MeaningVectorsPacingPauseForTest = MeaningVectorsPacing.pause
 
-func MisnamedAbsentForTest(route, problem string) { misnamedAbsent(slog.Default(), route, problem) }
+var MisnamedAbsentForTest = misnamedAbsent
 
 var ParseSearchKindsForTest = parseSearchKinds
 

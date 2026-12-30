@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/errorlines"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -316,7 +315,7 @@ func (s *Server) duplicateGate(
 		s.Log().Warn("dispatch: the near-copy check did not answer within its bound",
 			"project", project, "bound", bound, "read_ms", *readMS, "read_stage", stage, "error", err)
 	default:
-		errorlines.Logger(ctx, s.Log()).Error("dispatch: the near-copy check failed",
+		s.Log().Error("dispatch: the near-copy check failed",
 			"project", project, "read_ms", *readMS, "read_stage", stage, "error", err)
 	}
 	return duplicateGateResult{NotMade: reason, ReadMS: readMS, ReadStage: stage}

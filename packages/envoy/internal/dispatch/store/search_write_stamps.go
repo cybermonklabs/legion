@@ -1,7 +1,6 @@
 package store
 
 import (
-	"cmp"
 	"context"
 	"log/slog"
 	"strings"
@@ -17,7 +16,6 @@ import (
 // SearchWriteCommittedLine is the line a process writes for each item a transaction of its own
 // queued on search_items_queue, once that transaction's commit has returned: the item's kind and
 // id, and committed_at, the moment the commit returned (RFC 3339 with nanoseconds, UTC).
-// The logger of WithSearchWriteLog can drop it.
 // SearchWriteTakenLine is the line a process writes for each item that one batch of
 // DrainSearchItemsQueueIn applied to search_items, once the caller's commit has returned, with the
 // same attributes and read_at, the moment before the batch read its first item's text. A write pairs
@@ -44,7 +42,7 @@ type takenSearchItems struct {
 	readAt time.Time
 }
 
-func stampSearchWrites(config *pgx.ConnConfig, committed *slog.Logger) {
+func stampSearchWrites(config *pgx.ConnConfig) {
 	pgdsn.SetRuntimeParam(config.RuntimeParams, searchWriteStampsSetting, "on")
 	pgdsn.SetRuntimeParam(config.RuntimeParams, "client_min_messages", "notice")
 	onNotice := config.OnNotice
@@ -54,7 +52,7 @@ func stampSearchWrites(config *pgx.ConnConfig, committed *slog.Logger) {
 			onNotice(conn, notice)
 		}
 	}
-	config.Tracer = multitracer.New(config.Tracer, searchWriteStamps{committed: committed})
+	config.Tracer = multitracer.New(config.Tracer, searchWriteStamps{})
 }
 
 func noteQueuedSearchItem(conn *pgconn.PgConn, notice *pgconn.Notice) {
@@ -67,14 +65,14 @@ func noteQueuedSearchItem(conn *pgconn.PgConn, notice *pgconn.Notice) {
 	custom[queuedSearchItemsKey] = append(queued, SearchItemKey{Kind: kind, ID: id})
 }
 
-type searchWriteStamps struct{ committed *slog.Logger }
+type searchWriteStamps struct{}
 
 func (searchWriteStamps) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
 	return ctx
 }
 
-func (s searchWriteStamps) TraceQueryEnd(_ context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
-	s.settle(conn.PgConn(), data.CommandTag, data.Err)
+func (searchWriteStamps) TraceQueryEnd(_ context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+	settleQueuedSearchItems(conn.PgConn(), data.CommandTag, data.Err)
 }
 
 func (searchWriteStamps) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
@@ -83,19 +81,19 @@ func (searchWriteStamps) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx
 
 func (searchWriteStamps) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
 
-func (s searchWriteStamps) TraceBatchEnd(_ context.Context, conn *pgx.Conn, data pgx.TraceBatchEndData) {
-	s.settle(conn.PgConn(), pgconn.CommandTag{}, data.Err)
+func (searchWriteStamps) TraceBatchEnd(_ context.Context, conn *pgx.Conn, data pgx.TraceBatchEndData) {
+	settleQueuedSearchItems(conn.PgConn(), pgconn.CommandTag{}, data.Err)
 }
 
 func (searchWriteStamps) TraceCopyFromStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceCopyFromStartData) context.Context {
 	return ctx
 }
 
-func (s searchWriteStamps) TraceCopyFromEnd(_ context.Context, conn *pgx.Conn, data pgx.TraceCopyFromEndData) {
-	s.settle(conn.PgConn(), data.CommandTag, data.Err)
+func (searchWriteStamps) TraceCopyFromEnd(_ context.Context, conn *pgx.Conn, data pgx.TraceCopyFromEndData) {
+	settleQueuedSearchItems(conn.PgConn(), data.CommandTag, data.Err)
 }
 
-func (s searchWriteStamps) settle(conn *pgconn.PgConn, tag pgconn.CommandTag, err error) {
+func settleQueuedSearchItems(conn *pgconn.PgConn, tag pgconn.CommandTag, err error) {
 	custom := conn.CustomData()
 	queued, _ := custom[queuedSearchItemsKey].([]SearchItemKey)
 	taken, _ := custom[takenSearchItemsKey].([]takenSearchItems)
@@ -108,9 +106,9 @@ func (s searchWriteStamps) settle(conn *pgconn.PgConn, tag pgconn.CommandTag, er
 		return
 	}
 	at := time.Now()
-	logSearchItems(cmp.Or(s.committed, slog.Default()), SearchWriteCommittedLine, queued, at)
+	logSearchItems(SearchWriteCommittedLine, queued, at)
 	for _, batch := range taken {
-		logSearchItems(slog.Default(), SearchWriteTakenLine, batch.items, at, "read_at", searchWriteStamp(batch.readAt))
+		logSearchItems(SearchWriteTakenLine, batch.items, at, "read_at", searchWriteStamp(batch.readAt))
 	}
 }
 
@@ -118,7 +116,7 @@ func searchWriteStamp(at time.Time) string {
 	return at.UTC().Format(time.RFC3339Nano)
 }
 
-func logSearchItems(logger *slog.Logger, line string, items []SearchItemKey, at time.Time, more ...any) {
+func logSearchItems(line string, items []SearchItemKey, at time.Time, more ...any) {
 	committedAt := searchWriteStamp(at)
 	logged := make(map[SearchItemKey]bool, len(items))
 	for _, item := range items {
@@ -126,6 +124,6 @@ func logSearchItems(logger *slog.Logger, line string, items []SearchItemKey, at 
 			continue
 		}
 		logged[item] = true
-		logger.Info(line, append([]any{"kind", item.Kind, "id", item.ID, "committed_at", committedAt}, more...)...)
+		slog.Info(line, append([]any{"kind", item.Kind, "id", item.ID, "committed_at", committedAt}, more...)...)
 	}
 }

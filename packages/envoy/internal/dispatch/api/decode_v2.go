@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/errorlines"
 )
 
 const uploadFilePart = "file"
@@ -441,7 +440,7 @@ func (d *v2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 	}
 	defer func() {
 		if err := form.RemoveAll(); err != nil {
-			errorlines.Logger(r.Context(), nil).Error("dispatch: remove a multipart upload's spooled files", "error", err)
+			slog.Error("dispatch: remove a multipart upload's spooled files", "error", err)
 		}
 	}()
 	body, err := decodeUploadForm(d.bodyType, form.Value)
@@ -499,7 +498,7 @@ func decodeUploadForm(typ reflect.Type, values map[string][]string) (any, error)
 	}
 	value := reflect.New(typ)
 	if err := json.Unmarshal(fields, value.Interface()); err != nil {
-		return nil, core.Errorf(apicode.InvalidBody, "an upload's field holds no value of its member: %v", err)
+		return nil, core.Errorf(apicode.InvalidBody, "an upload's field holds no value of its member: %s", core.JSONFaultText(err))
 	}
 	return value.Elem().Interface(), nil
 }

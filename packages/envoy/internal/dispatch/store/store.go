@@ -102,7 +102,6 @@ type openOptions struct {
 	maxConnIdleTime    time.Duration
 	hasMaxConnIdleTime bool
 	idleSessionEnded   func(EndedSession)
-	searchWrites       *slog.Logger
 	decorators         []Decorator
 }
 
@@ -136,13 +135,6 @@ func WithMaxConnIdleTime(idle time.Duration) OpenOption {
 // sitting idle in a transaction. A process reads that at its next statement on the connection.
 func WithIdleSessionEnded(ended func(EndedSession)) OpenOption {
 	return func(options *openOptions) { options.idleSessionEnded = ended }
-}
-
-// WithSearchWriteLog writes each SearchWriteCommittedLine to logger. The goroutine that committed the
-// write waits for logger, so a server gives one that never blocks. Without this option the line goes
-// to the default logger.
-func WithSearchWriteLog(logger *slog.Logger) OpenOption {
-	return func(options *openOptions) { options.searchWrites = logger }
 }
 
 // WithDecorator opens the pool under decorators, as NewPool does.
@@ -205,7 +197,7 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 	}
 	config.ConnConfig.Tracer = withFailedPreparationCleanup(withArgumentRelease(withRequestTime(config.ConnConfig.Tracer)))
 	config.ConnConfig.OnNotice = pgmigrate.LogWarning
-	stampSearchWrites(config.ConnConfig, options.searchWrites)
+	stampSearchWrites(config.ConnConfig)
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)

@@ -525,7 +525,7 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 				end = deliverHandBack
 				return
 			}
-			in.windowLog().Error("dispatch delivery: a merge window event past its deliveries could not be parked",
+			in.windowLog().Error("dispatch delivery: a merge window event past its deliveries could not be parked; acknowledged, the slow reconcile reads it",
 				"subject", msg.Subject, "error", parkErr)
 		}
 		if errors.Is(window, errWindowMalformed) || !applied {

@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -39,9 +38,9 @@ func openConfiguredStore(ctx context.Context, boot bootConfig, extra ...store.Op
 	return store.Open(ctx, boot.DatabaseURL, append(opts, extra...)...)
 }
 
-func openServerStore(ctx context.Context, boot bootConfig, leaseCallers *store.LeaseCallers, idleSessionEnded func(store.EndedSession), extra ...store.OpenOption) (*store.Store, error) {
-	database, err := openConfiguredStore(ctx, boot, append(extra, store.WithLeaseCallers(leaseCallers), store.WithDecorator(asof.Decorate),
-		store.WithIdleSessionEnded(idleSessionEnded))...)
+func openServerStore(ctx context.Context, boot bootConfig, leaseCallers *store.LeaseCallers, idleSessionEnded func(store.EndedSession)) (*store.Store, error) {
+	database, err := openConfiguredStore(ctx, boot, store.WithLeaseCallers(leaseCallers), store.WithDecorator(asof.Decorate),
+		store.WithIdleSessionEnded(idleSessionEnded))
 	if err != nil {
 		return nil, err
 	}
@@ -68,10 +67,9 @@ func (startup *startupState) openDatabase() {
 	}
 
 	idleSessionEnded := registerIdleSessionMetric(startup.met, slog.Default())
-	searchWrites := store.WithSearchWriteLog(slog.New(slog.NewTextHandler(startup.accessLines.Writer(accesslog.SearchWriteLine), nil)))
 	var database *store.Store
 	if boot.MigrateStep {
-		database = openStepDatabase(ctx, boot, startup.leaseCallers, idleSessionEnded, searchWrites)
+		database = openStepDatabase(ctx, boot, startup.leaseCallers, idleSessionEnded)
 		if database == nil {
 			startup.exitBoot()
 		}
@@ -86,7 +84,7 @@ func (startup *startupState) openDatabase() {
 			startup.exitBoot()
 		}
 	} else {
-		database, err = openServerStore(ctx, boot, startup.leaseCallers, idleSessionEnded, searchWrites)
+		database, err = openServerStore(ctx, boot, startup.leaseCallers, idleSessionEnded)
 		if err != nil {
 			slog.Error("dispatch: open database", "error", err)
 			startup.exit(1)

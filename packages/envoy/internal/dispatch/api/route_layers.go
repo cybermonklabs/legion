@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/errorlines"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
@@ -43,7 +42,7 @@ func (s *server) judgeBodyDrain(ctx context.Context, q core.Queryer, caller core
 		}
 		var refusal *apicode.Refused
 		if errors.As(judged.refusal, &refusal) {
-			_, status := core.RenderCode(errorlines.Logger(ctx, nil), step.Route.Version, refusal.Code, refusal.StatusOverride)
+			_, status := core.RenderCode(step.Route.Version, refusal.Code, refusal.StatusOverride)
 			if bodyBoundKeepsStatus(status) {
 				return judged, nil
 			}

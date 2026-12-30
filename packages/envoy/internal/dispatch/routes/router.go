@@ -43,7 +43,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/errorlines"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
@@ -138,7 +137,6 @@ type AppContextOptions struct {
 	ListenerRosterUncached   bool
 	Metrics                  *metrics.Registry
 	Shares                   *accesslog.Shares
-	ErrorLines               *slog.Logger
 	DevSignIn                bool
 	APIV1End                 time.Time
 	Telemetry                *telemetry.Reader
@@ -242,7 +240,6 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		BuildCommit:              opts.BuildCommit,
 		DashboardAssets:          dashboardAssets,
 		Telemetry:                opts.Telemetry,
-		ErrorLines:               opts.ErrorLines,
 
 		ChecksDepsInput:    opts.ChecksDepsInput,
 		IssuesDepsInput:    opts.IssuesDepsInput,
@@ -536,7 +533,7 @@ func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 	run, err := r.writeSignIn(req.Context(), email, subject, session)
 	r.ctx.apiDeps.IdentityCache.ForgetLogin(email)
 	if err != nil {
-		errorlines.Logger(req.Context(), nil).Error("dispatch: record sign-in failed", "email", email, "error", err)
+		slog.Error("dispatch: record sign-in failed", "email", email, "error", err)
 		writeCodeError(w, http.StatusInternalServerError, "record sign-in", codeSigninRecordFailed)
 		return
 	}
@@ -561,7 +558,7 @@ func (r *router) issueSession(w http.ResponseWriter, req *http.Request, email, s
 		var err error
 		generation, err = r.ctx.Sessions.EnsureSession(req.Context(), email)
 		if err != nil {
-			errorlines.Logger(req.Context(), nil).Error("dispatch: ensure session generation failed", "email", email, "error", err)
+			slog.Error("dispatch: ensure session generation failed", "email", email, "error", err)
 			writeCodeError(w, http.StatusInternalServerError, "session generation", codeSessionFailed)
 			return false
 		}
@@ -573,7 +570,7 @@ func (r *router) issueSession(w http.ResponseWriter, req *http.Request, email, s
 				writeCodeError(w, http.StatusConflict, "another Google account signed in to this address meanwhile; start over at /auth/start", "SIGNIN_SUPERSEDED")
 				return false
 			}
-			errorlines.Logger(req.Context(), nil).Error("dispatch: read the account the sign-in recorded failed", "email", email, "error", err)
+			slog.Error("dispatch: read the account the sign-in recorded failed", "email", email, "error", err)
 			writeCodeError(w, http.StatusInternalServerError, "record sign-in", codeSigninRecordFailed)
 			return false
 		}
@@ -607,7 +604,11 @@ func (r *router) authLogout(w http.ResponseWriter, req *http.Request) {
 	r.ctx.apiDeps.IdentityCache.ForgetLogin(email)
 	w.Header().Add("Set-Cookie", auth.ClearSessionCookie(!r.ctx.InsecureCookie))
 	w.Header().Add("Set-Cookie", auth.ClearPrincipalCookie(!r.ctx.InsecureCookie))
-	core.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+	core.WriteJSON(w, http.StatusOK, okAnswer{OK: true})
+}
+
+type okAnswer struct {
+	OK bool `json:"ok"`
 }
 
 type whoamiAnswer struct {
@@ -666,7 +667,7 @@ func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
 		restricted, err := api.RestrictedMember(req.Context(), database, login)
 		if err != nil {
 			if !accesslog.ClosedByClient(w, err) {
-				errorlines.Logger(req.Context(), nil).Error("dispatch: the GitHub proxy could not read whether its caller is a restricted member", "error", docs.LoggedFault(err))
+				slog.Error("dispatch: the GitHub proxy could not read whether its caller is a restricted member", "error", docs.LoggedFault(err))
 			}
 			writeCodeError(w, http.StatusInternalServerError, "the GitHub proxy could not read what kind of member its caller is", apicode.InternalError.Name())
 			return
@@ -1171,7 +1172,8 @@ const (
 
 var apiV2Roots = []string{"/api/v2"}
 
-// RefuseWhileStarting answers an application request before the server opens its routes.
+// RefuseWhileStarting answers an application request before the server opens its routes, and after
+// a stop has closed them.
 func RefuseWhileStarting(w http.ResponseWriter, _ *http.Request) {
 	writeCodeError(w, http.StatusServiceUnavailable, "Dispatch is not ready to serve requests", codeNotReady)
 }

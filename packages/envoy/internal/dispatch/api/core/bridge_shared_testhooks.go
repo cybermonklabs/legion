@@ -5,7 +5,6 @@ package core
 import (
 	"context"
 	"encoding/json"
-	"log/slog"
 
 	"net/http"
 	"net/url"
@@ -16,7 +15,6 @@ import (
 	pgx "github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -261,6 +259,14 @@ const CompressibleMinimumForTest = CompressibleMinimum
 
 const ControllerRuleForTest = ControllerRuleForAPI
 
+var CountAuthorFirstForTest = countAuthorFirst
+
+const SearchNobodysItemForTest = searchNobodysItem
+
+func SearchBM25AuthorCountForTest(count string) string {
+	return searchBM25AuthorCount(count, searchBM25ReadParams(searchSince))
+}
+
 var CountBM25ForTest = countBM25
 
 var CurrentSessionMoveForTest = CurrentSessionMove
@@ -459,8 +465,6 @@ var FootnoteParseOfForTest = footnoteParseOf
 var GitHubSnippetFilesInitForTest = (*GitHubSnippetFiles).init
 
 type GoingActionV2ForTest = GoingActionV2
-
-const GoingActionsPathForTest = goingActionsPath
 
 const GoingCataloguePathForTest = GoingCataloguePath
 
@@ -1053,9 +1057,7 @@ func RelaySubscriptionHeadForTest(v *RelaySubscription) int64 { return v.Head }
 
 type RelayedEventForTest = RelayedEvent
 
-func RenderCodeForTest(version ApiVersion, code apicode.Code, callStatus int) (string, int) {
-	return RenderCode(slog.Default(), version, code, callStatus)
-}
+var RenderCodeForTest = RenderCode
 
 var ReplayKeptMembersForTest = replayKeptMembers
 
@@ -1184,6 +1186,8 @@ var ScopedCommentSideTablesQueryForTest = scopedCommentSideTablesQuery
 var ScopelessCredentialForTest = scopelessCredential
 
 var SearchBM25AnyWordForTest = searchBM25AnyWord
+
+const SearchBM25AuthorForTest = searchBM25Author
 
 var SearchBM25CountArgumentsForTest = searchBM25CountArguments
 

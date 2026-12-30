@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"errors"
 	"io"
-	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -49,7 +48,6 @@ func (s *server) drainBeforeAnswer(route core.ApiRoute, handler http.HandlerFunc
 			tooLarge:       tooLarge,
 			askedContinue:  expectsContinue(r),
 			readFor:        s.readFor,
-			logger:         core.RequestErrorLines(r),
 		}, r)
 	}
 }
@@ -90,7 +88,6 @@ func (b *drainedBody) Read(p []byte) (int, error) {
 type drainingWriter struct {
 	http.ResponseWriter
 	version       core.ApiVersion
-	logger        *slog.Logger
 	body          *drainedBody
 	limit         int64
 	tooLarge      *apicode.Refused
@@ -136,7 +133,7 @@ func (w *drainingWriter) begin(status int) {
 			header[name] = kept[index]
 		}
 	}
-	core.WriteVersionedError(w.ResponseWriter, w.logger, w.version, w.tooLarge.Code, 0, w.tooLarge.Message)
+	core.WriteVersionedError(w.ResponseWriter, w.version, w.tooLarge.Code, 0, w.tooLarge.Message)
 	w.replaced = true
 }
 

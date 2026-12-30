@@ -3,12 +3,11 @@
 package pmdoc
 
 import (
-	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"sync/atomic"
 )
 
@@ -27,21 +26,6 @@ func createsStaged() bool { return createStaged.Load() }
 func CreateStagedForTest() (restore func()) {
 	previous := createStaged.Swap(true)
 	return func() { createStaged.Store(previous) }
-}
-
-var panicText atomic.Pointer[string]
-
-func panicOnText(source []byte) {
-	if text := panicText.Load(); text != nil && bytes.Contains(source, []byte(*text)) {
-		panic("a test panics on the text " + *text)
-	}
-}
-
-// PanicOnTextForTest makes each read of a markdown text that holds text panic, until restore is
-// called.
-func PanicOnTextForTest(text string) (restore func()) {
-	previous := panicText.Swap(&text)
-	return func() { panicText.Store(previous) }
 }
 
 // ForgetDisplayTreesForTest empties this process's cache of display trees (displayCache), so the
@@ -183,27 +167,24 @@ func SetBlockSchemaForTest(value BlockSchema) (restore func(), err error) {
 // raised because an element is read from the version that introduces it, and this build's own
 // version introduces the elements it ships.
 func UseStagedBlockForTest(name string, creatable bool) (restore func(), err error) {
-	var manifest map[string]any
+	var manifest BlockSchema
 	if err := json.Unmarshal(SchemaJSON(), &manifest); err != nil {
 		return nil, fmt.Errorf("decode the embedded manifest: %w", err)
 	}
-	version, ok := manifest["version"].(float64)
-	if !ok {
-		return nil, errors.New("the embedded manifest declares no version")
-	}
-	types, ok := manifest["types"].([]any)
-	if !ok {
-		return nil, errors.New("the embedded manifest declares no types array")
-	}
-	staged := int(version) + 1
+	staged := manifest.Version + 1
 	creatableSince := staged + 1
 	if creatable {
 		creatableSince = staged
 	}
-	manifest["version"] = staged
-	manifest["types"] = append(types, map[string]any{
-		"name": name, "content": "block+", "render": "host", "attributes": map[string]any{},
-		"since": staged, "creatable_since": creatableSince,
+	manifest.Version = staged
+	for index := range manifest.Types {
+		slices.SortFunc(manifest.Types[index].Attributes, func(a, b BlockAttribute) int {
+			return strings.Compare(a.Name, b.Name)
+		})
+	}
+	manifest.Types = append(manifest.Types, BlockTypeSchema{
+		Name: name, Content: BlockContentBlocks, Render: "host", Attributes: BlockAttributes{},
+		Since: staged, CreatableSince: creatableSince,
 	})
 	encoded, err := json.Marshal(manifest)
 	if err != nil {

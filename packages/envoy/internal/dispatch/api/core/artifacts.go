@@ -201,7 +201,7 @@ func (s *Server) UploadArtifactFor(w http.ResponseWriter, r *http.Request, targe
 	prepared := preparedArtifactUpload(r)
 	if prepared == nil {
 		prepared = &ArtifactUploadPreparation{}
-		defer prepared.Close(r.Context())
+		defer prepared.Close()
 		s.PrepareArtifactUpload(w, r, prepared, ArtifactUploadMediaType(r))
 	}
 	if prepared.Err != nil {

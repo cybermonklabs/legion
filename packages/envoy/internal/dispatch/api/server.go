@@ -43,7 +43,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/errorlines"
 
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
@@ -210,8 +209,7 @@ type DepsInput struct {
 	Telemetry *telemetry.Reader
 	// Logger is where the server writes its lines; see Deps.Logger. Nil is the default logger as
 	// it is at each line.
-	Logger     *slog.Logger
-	ErrorLines *slog.Logger
+	Logger *slog.Logger
 	ChecksDepsInput
 	IssuesDepsInput
 	DeploysDepsInput
@@ -337,7 +335,6 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		Clock:                    input.Clock,
 		Telemetry:                input.Telemetry,
 		Logger:                   input.Logger,
-		ErrorLines:               input.ErrorLines,
 	}
 	deps.SetMergeBot(input.Store)
 	return deps, nil
@@ -793,16 +790,7 @@ func (s *server) routeHandler(route core.ApiRoute) http.HandlerFunc {
 		// handler's own - and reads whatever value the handler resolved for it (v1_successor.go).
 		served = linkSuccessor(route, served)
 	}
-	return s.withErrorLines(withMountedRoute(route, core.LoneCRWarner{Callers: &s.LoneCRCallers, Clock: s.Clock()}, NameCaller(served)))
-}
-
-func (s *server) withErrorLines(next http.HandlerFunc) http.HandlerFunc {
-	if s.Deps.ErrorLines == nil {
-		return next
-	}
-	return func(w http.ResponseWriter, r *http.Request) {
-		next(w, r.WithContext(errorlines.WithLogger(r.Context(), s.Deps.ErrorLines)))
-	}
+	return withMountedRoute(route, core.LoneCRWarner{Callers: &s.LoneCRCallers, Clock: s.Clock()}, NameCaller(served))
 }
 
 // routeLayers is the part of routeHandler's chain that decides what one route answers: the

@@ -59,7 +59,7 @@ func (s *server) gateUploadActor(route core.ApiRoute, next http.HandlerFunc) htt
 		var upload *core.ArtifactUploadPreparation
 		defer func() {
 			if upload != nil {
-				upload.Close(r.Context())
+				upload.Close()
 			}
 		}()
 		r, prepared, ready := s.prepareKeyedRequest(w, r, &route, wildcards, core.KeyedRoute{Refuse: route.RefuseKey}, func(r *http.Request, discarded bool) (bool, error) {

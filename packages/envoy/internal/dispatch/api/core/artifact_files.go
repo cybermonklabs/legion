@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/errorlines"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -136,14 +135,14 @@ func (s *Server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifa
 		return
 	}
 	if s.Deps.Files == nil || sha == nil {
-		refusal := s.BytelessVersionRefusal(r.Context(), artifactID, number, sha)
+		refusal := s.BytelessVersionRefusal(artifactID, number, sha)
 		WriteError(w, r, refusal.Code, refusal.Message)
 		return
 	}
 	object, err := s.Deps.Files.Get(r.Context(), *sha)
 	if err != nil {
 		if errors.Is(err, files.ErrNotFound) {
-			RequestErrorLines(r).Error("dispatch: a file version's object is missing from the file store", "artifact", artifactID, "version", number, "sha256", *sha, "error", err)
+			slog.Error("dispatch: a file version's object is missing from the file store", "artifact", artifactID, "version", number, "sha256", *sha, "error", err)
 			WriteError(w, r, apicode.FileMissing, "this file's bytes cannot be found")
 			return
 		}
@@ -155,7 +154,7 @@ func (s *Server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifa
 	}
 	defer object.Body.Close()
 	if size != nil && object.Size != *size {
-		RequestErrorLines(r).Error("dispatch: a file version's object is not the size the row records", "artifact", artifactID, "version", number, "sha256", *sha, "row_size", *size, "object_size", object.Size)
+		slog.Error("dispatch: a file version's object is not the size the row records", "artifact", artifactID, "version", number, "sha256", *sha, "row_size", *size, "object_size", object.Size)
 		WriteError(w, r, apicode.FileMissing, "this file's bytes cannot be found")
 		return
 	}
@@ -186,12 +185,12 @@ func versionAnswerType(stored string) string {
 	return cmp.Or(stored, "application/octet-stream")
 }
 
-func (s *Server) BytelessVersionRefusal(ctx context.Context, artifactID string, number int, sha *string) *apicode.Refused {
+func (s *Server) BytelessVersionRefusal(artifactID string, number int, sha *string) *apicode.Refused {
 	if s.Deps.Files == nil {
 		slog.Error("dispatch: a file version holds no bytes and no file store is configured", "artifact", artifactID, "version", number, "sha256", Deref(sha))
 		return Errorf(apicode.FileStoreUnconfigured, "this file's bytes are in a store this server is not configured to read")
 	}
-	errorlines.Logger(ctx, nil).Error("dispatch: a file version holds no bytes and records no hash to read them by", "artifact", artifactID, "version", number)
+	slog.Error("dispatch: a file version holds no bytes and records no hash to read them by", "artifact", artifactID, "version", number)
 	return Errorf(apicode.FileMissing, "this file's bytes cannot be found")
 }
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"mime"
 	"net/http"
 	"slices"
@@ -12,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/invocations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/errorlines"
 )
 
 func (s *server) addInvocationStepsToRefusals(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
@@ -149,7 +149,7 @@ func (s *server) withInvocationRefusalSteps(r *http.Request, body []byte, exclud
 	defer cancel()
 	steps, err := s.durableInvocationSteps(ctx, requestKeyLogin(noted.Caller.Actor, noted.Caller.Human), input, generation)
 	if err != nil {
-		errorlines.Logger(ctx, nil).ErrorContext(ctx, "dispatch: read durable invocation steps for a refusal", "error", err)
+		slog.ErrorContext(ctx, "dispatch: read durable invocation steps for a refusal", "error", err)
 		return nil, false
 	}
 	if excludeKey != "" {

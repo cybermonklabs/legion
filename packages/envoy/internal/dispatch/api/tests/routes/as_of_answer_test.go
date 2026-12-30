@@ -40,7 +40,7 @@ func TestAMisnamedPastTimeAnswerRefusesWithoutPanickingInServerMode(t *testing.T
 		}()
 		answer := core.NewPastAnswerForTest(core.PastAnswerFieldsForTest{
 			ResponseWriter: response, Route: route, Absent: testserver.DeclaredAbsent(route), Cut: cut,
-			Misnamed: func(route, problem string) { api.ReportMisnamedAbsentForTest(false, slog.Default(), route, problem) },
+			Misnamed: func(route, problem string) { api.ReportMisnamedAbsentForTest(false, route, problem) },
 		})
 		core.PastAnswerServeForTest(answer, request, func(w http.ResponseWriter, r *http.Request) {
 			asof.LeaveOut(r.Context(), "/route_status", "/title")

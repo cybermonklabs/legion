@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/conversationnodes"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/errorlines"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -452,6 +451,10 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		WriteError(w, r, apicode.InvalidMarkdown, err.Error())
 		return
 	}
+	if errors.Is(err, docs.ErrDocumentLive) {
+		WriteError(w, r, apicode.DocumentLive, err.Error())
+		return
+	}
 	if docs.IsTooLarge(err) {
 		WriteError(w, r, apicode.CapExceededTooLarge, err.Error())
 		s.logHandlerError(r, slog.LevelWarn, "dispatch: API refused a document too large to store", err)
@@ -510,11 +513,7 @@ func (s *Server) logHandlerError(r *http.Request, level slog.Level, message stri
 			args = append(args, "route", route)
 		}
 	}
-	logger := s.Log()
-	if level >= slog.LevelError && r != nil {
-		logger = errorlines.Logger(r.Context(), logger)
-	}
-	logger.Log(context.Background(), level, message, args...)
+	s.Log().Log(context.Background(), level, message, args...)
 }
 
 var HandlerErrorWriters = map[string]bool{}

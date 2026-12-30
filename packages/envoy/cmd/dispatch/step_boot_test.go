@@ -64,12 +64,10 @@ func TestAStepOnServerJoinsTheRegistryOnlyAfterThePrerequisitesPass(t *testing.T
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p, row.missing)
 	metrics := string(p.call(t, http.MethodGet, "/metrics", "", http.StatusOK))
-	for _, kind := range []string{"request", "error", "search_write"} {
-		for _, outcome := range []string{"written", "dropped", "failed", "abandoned"} {
-			sample := accesslog.LinesMetric + `{kind="` + kind + `",outcome="` + outcome + `"} 0`
-			if !strings.Contains(metrics, sample+"\n") {
-				t.Errorf("the first scrape while prerequisites are missing has no zero sample %s:\n%s", sample, metrics)
-			}
+	for _, outcome := range []string{"written", "dropped", "failed", "abandoned"} {
+		sample := accesslog.LinesMetric + `{outcome="` + outcome + `"} 0`
+		if !strings.Contains(metrics, sample+"\n") {
+			t.Errorf("the first scrape while prerequisites are missing has no zero sample %s:\n%s", sample, metrics)
 		}
 	}
 	requireStartingRoutes(t, p)
@@ -82,14 +80,6 @@ func TestAStepOnServerJoinsTheRegistryOnlyAfterThePrerequisitesPass(t *testing.T
 	if n := migrateRead[int](t, db, `select count(*) from server_processes`); n != 1 {
 		t.Fatalf("processes registered after readiness: %d, want 1", n)
 	}
-
-	p.call(t, http.MethodPost, "/api/v1/projects", `{"key":"LINES","name":"Queued lines"}`, http.StatusCreated)
-	p.call(t, http.MethodPost, "/api/v1/issues", `{"project":"LINES","title":"A searchable write"}`, http.StatusCreated)
-	p.WaitForOutput(t, `msg="`+store.SearchWriteCommittedLine+`" kind=issue id=LINES-1 `)
-	testwait.Until(t, "the committed write's line to be counted by the access writer", func() (string, bool) {
-		text := string(p.call(t, http.MethodGet, "/metrics", "", http.StatusOK))
-		return "no written line of the kind search_write", metricSample(t, text, accesslog.LinesMetric+`{kind="search_write",outcome="written"}`) > 0
-	})
 }
 
 const (

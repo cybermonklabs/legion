@@ -78,7 +78,7 @@ func (s *Server) versionAtTheCut(ctx context.Context, artifactID string, version
 		return versions.Stored{}, nil, nil, err
 	}
 	if typeless {
-		return versions.Stored{}, nil, nil, s.BytelessVersionRefusal(ctx, artifactID, number, nil)
+		return versions.Stored{}, nil, nil, s.BytelessVersionRefusal(artifactID, number, nil)
 	}
 	return stored, token, recorded, nil
 }

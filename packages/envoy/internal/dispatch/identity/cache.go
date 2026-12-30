@@ -15,7 +15,6 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/errorlines"
 )
 
 const (
@@ -388,7 +387,7 @@ func (c *Cache) joinOnce(ctx context.Context, key cacheKey, generation int64, re
 		defer func() {
 			if recovered := recover(); recovered != nil {
 				stack := debug.Stack()
-				errorlines.Logger(ctx, c.logger()).Error("identity: a joined identity read panicked",
+				c.logger().Error("identity: a joined identity read panicked",
 					"panic", fmt.Sprint(recovered), "stack", string(stack))
 				err = fmt.Errorf("identity read panicked: %v\n%s", recovered, stack)
 			}
@@ -397,7 +396,7 @@ func (c *Cache) joinOnce(ctx context.Context, key cacheKey, generation int64, re
 		defer cancel()
 		answer, err := read(readCtx, start)
 		if err != nil && errors.Is(readCtx.Err(), context.DeadlineExceeded) {
-			errorlines.Logger(ctx, c.logger()).Error("identity: a joined identity read ran past its bound",
+			c.logger().Error("identity: a joined identity read ran past its bound",
 				"bound", identityReadTimeout, "error", err)
 			err = fmt.Errorf("identity read past its %s bound: %w", identityReadTimeout, err)
 		}

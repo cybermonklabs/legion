@@ -517,6 +517,7 @@ func TestAServerListensBeforeItsRecountEnds(t *testing.T) {
 				kept.Kinds.Issue.Items != 3 || kept.Kinds.DocumentBlock.Items != 2 {
 				t.Fatalf("while the recount is held the coverage route answers %s, want 200 with the counts the writes kept: 3 issues and 2 document windows", answer)
 			}
+			process.awaitLinesQueuedSoFarAt(t, run.host)
 			if process.loggedLine(coverageRecountedLine) {
 				t.Fatal("the recount ended while it was held")
 			}

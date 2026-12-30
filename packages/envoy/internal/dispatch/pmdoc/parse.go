@@ -353,7 +353,6 @@ func parseMarkdownSource(
 	offsets markdownOffsets, read func(doc *Node, root ast.Node, source []byte, rest int, offsets markdownOffsets),
 ) (doc *Node, err error) {
 	defer recoverPanic(&doc, &err, "reading markdown")
-	panicOnText(source)
 	var front *Node
 	unclosedFrontmatter := false
 	rest := 0

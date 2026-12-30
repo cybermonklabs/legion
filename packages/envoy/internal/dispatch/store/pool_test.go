@@ -11,11 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/platform/errorlines"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -656,24 +656,6 @@ func TestEachBeginRefusalIsKeyedToItsCaller(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it clears the process's loggedSites and swaps the default logger (logtest.SetDefault), both of which every refusal in the process writes.
-func TestABeginRefusalOfARequestGoesToItsErrorLogger(t *testing.T) {
-	database := openTestStore(t)
-	loggedSites.Clear()
-	var request, direct logtest.Buffer
-	logtest.SetDefault(t, slog.NewTextHandler(&direct, nil))
-	ctx, release := poolguard.HoldsConnection(errorlines.WithLogger(context.Background(), slog.New(slog.NewTextHandler(&request, nil))))
-	defer release()
-
-	if _, err := database.Pool.Begin(ctx); !errors.Is(err, poolguard.ErrNestedAcquire) {
-		t.Fatalf("a request's transaction: %v, want ErrNestedAcquire", err)
-	}
-	const line = `level=ERROR msg="dispatch: second pooled connection requested while one is held"`
-	if strings.Count(request.String(), line) != 1 || strings.Contains(direct.String(), "second pooled connection") {
-		t.Fatalf("the request's logger has %q, want one refusal line, and the default logger %q, want none", request.String(), direct.String())
-	}
-}
-
 // refusalSites names the function of every call site the guard has logged a refusal for.
 func refusalSites() []string {
 	var sites []string
@@ -748,8 +730,7 @@ func TestAFailedCommitStepIsToldFromACommitThatRan(t *testing.T) {
 			},
 			stepFailed: false,
 			want: func(err error) bool {
-				var refused *pgconn.PgError
-				return errors.As(err, &refused) && refused.Code == "23505"
+				return ReadSQLState(err).Is(pgerrcode.UniqueViolation)
 			},
 		},
 	} {

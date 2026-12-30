@@ -37,16 +37,10 @@ import (
 )
 
 func (state *startupState) startAccessLines() func() {
-	lines := accesslog.NewLines(os.Stderr, state.met, accessLineCap, accessByteCap)
-	state.accessLines = lines
-	state.errorLines = slog.New(slog.NewTextHandler(lines.Writer(accesslog.ErrorLine), nil))
-	restoreRequests := accesslog.SetOutput(lines.Writer(accesslog.RequestLine))
-	restorePanics := pmdoc.LogPanicsTo(state.errorLines)
-	return func() {
-		lines.Close(accessDrainBound)
-		restorePanics()
-		restoreRequests()
-	}
+	outcomes := accesslog.NewLineCounter(state.met, accesslog.LinesMetric, "Access lines")
+	state.accessLines = accesslog.NewLines(os.Stderr, outcomes, queuedWriteCap, queuedByteCap)
+	accesslog.SetOutput(state.accessLines)
+	return func() { closeAccessLines(state.accessLines, accessDrainBound) }
 }
 
 func (state *startupState) listenWhileStarting() {
@@ -66,7 +60,7 @@ func (state *startupState) listenWhileStarting() {
 }
 
 func (state *startupState) httpServer(handler http.Handler, observer *accesslog.Observer) *http.Server {
-	server := newHTTPServer(handler, observer, httpanswer.Options{Bounds: httpanswer.Bounds{Whole: state.boot.HTTPWholeAnswerBound}, Metrics: state.met, Logger: state.errorLines})
+	server := newHTTPServer(handler, observer, httpanswer.Options{Bounds: httpanswer.Bounds{Whole: state.boot.HTTPWholeAnswerBound}, Metrics: state.met})
 	server.Handler = recordRequestStarts(server.Handler)
 	return server
 }
@@ -86,7 +80,7 @@ func (state *startupState) exitBoot() {
 	if state.registration != nil {
 		deregisterAfterDrain(state.registration)()
 	}
-	state.accessLines.Close(accessDrainBound)
+	closeAccessLines(state.accessLines, accessDrainBound)
 	if state.boot.MigrateStep && state.signals.Err() != nil {
 		slog.Info("dispatch: stopped before opening application routes")
 		state.exit(0)
@@ -244,7 +238,7 @@ func (state *startupState) serve() {
 	exitAfterIntakes, leases, runner := state.exitAfterIntakes, state.leases, &state.runner
 	appCtx := state.appCtx
 	registered, ciInstance := &state.registered, state.ciInstance
-	serving, background := state.serving, state.background
+	serving := state.serving
 	intakes, waitFill, waitCounts := state.intakes, state.waitFill, state.waitCounts
 	waitCancel := state.waitCancel
 	waitKeepWarm := state.waitKeepWarm
@@ -305,6 +299,7 @@ func (state *startupState) serve() {
 		embedqueue.RunReport(ctx, embedqueue.ReportDeps{
 			Store: database, Leases: leases.jobs[jobSearchCoverageReport], Identity: state.embedderIdentity(),
 			Window: boot.SearchCoverageWindow, Interval: cmp.Or(boot.LeaseInterval, embedqueue.ReportInterval),
+			Log: state.log,
 		})
 	})
 	runner.startJob(jobRegistryPrune, func() {
@@ -354,7 +349,7 @@ func (state *startupState) serve() {
 	if !boot.MigrateStep {
 		state.serveErr = startServing(ctx, cancel, state.server, state.listener)
 	}
-	exitDeadline, err := serveUntilStopped(ctx, cancel, state.serveErr, registration.Lost(), background.ArmExit,
+	exitDeadline, err := serveUntilStopped(ctx, cancel, state.serveErr, registration.Lost(), state.beginStop,
 		state.planShutdown(&repairWorkers, deferredIndexesDone, deregisterAfterDrain(registration)))
 	state.exitDeadline = exitDeadline
 	if err != nil {

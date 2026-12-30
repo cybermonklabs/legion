@@ -41,7 +41,7 @@ The line must never hold a token, a cookie, the raw query string, a request body
 An issue list's line names only the query parameters that the lists take (`query_keys`): any other name in a query can be text that its caller wrote, as after an `&` that a search did not encode.
 
 Dashboard pages and assets, health checks and metrics scrapes write no access line, so that they do not bury the callers; a page or asset request refused for its `X-Forwarded-For` does write one.
-A missing line does not prove that a request never arrived: the `403` for a cookie write from another origin or at a former address, the `421` for a wrong host in local sign-in mode, the `503 NOT_READY` of a process that is starting, and the `307` that Go's request router gives an unclean path or one without its trailing slash come before any route and write none.
+A missing line does not prove that a request never arrived: the `403` for a cookie write from another origin or at a former address, the `421` for a wrong host in local sign-in mode, the `503 NOT_READY` of a process that is starting or stopping, and the `307` that Go's request router gives an unclean path or one without its trailing slash come before any route and write none.
 After `DISPATCH_API_V1_END`, the `410` for a request to a path under `/api/v1` does write one, so that its `address` and `user_agent` show what still calls that version; a `/api/v1` read that a `GET /api/v2/reference-reads` request names is answered `410` too, with no line of its own.
 On a line whose `caller_kind` is `session`, the session id is the caller's own text unless `credential` starts with `broker-token:`.
 For callers that share one credential, `address` and `user_agent` can tell them apart.
@@ -56,24 +56,28 @@ Join the token line's `grant_id` to `grant` on the broker's `broker: released a 
 
 ## Access writer
 
-A log pipe that stops reading holds no request on its access line, on the ERROR lines of a 500 or on the `dispatch: committed a searchable write` lines of a write: the three kinds share one bounded FIFO, and a goroutine of their own writes them.
-The ERROR lines and the searchable write lines keep the default logger's text form; request lines remain JSON.
-A full queue drops new lines, so no kind is guaranteed.
-`envoy_dispatch_access_lines_total` counts each line by `kind` (`request`, `error` or `search_write`) and `outcome` (`written`, `dropped`, `failed` or `abandoned`), with every pair present at zero from the first scrape.
-The old series had only `outcome`; a rolling update serves those series beside the new `kind` series until each old replica stops.
-Select `kind="request"` for request-line counts after the rollout, or `sum by (outcome)` to count every kind.
-A query without a `kind` filter includes the other kinds from updated replicas, so its meaning changes during the rollout.
-When output resumes, the first line after the one that was blocked is a text WARN, `dispatch: access lines dropped`, whose `request`, `error` and `search_write` fields count drops since the previous such WARN.
-Queued lines follow in the order they were offered, with no priority between kinds, and at least one of them goes out between two such WARNs.
-A WARN that the output refuses is written again with its counts.
-Every kind shares the shutdown drain: a line offered after close is dropped, and a line still queued or in flight at its bound is abandoned.
-No scrape reads `abandoned`: it is counted after the HTTP server has stopped, and one WARN line names the total.
-A SIGKILL or an out-of-memory kill loses the queued lines and counts none.
-Boot, shutdown, background jobs and process-exit lines stay direct, as does every other log line outside the 500 paths, `dispatch: the keyword index took a write` among them.
-Two kinds of line go through the queue even where no 500 waits for them, as for a background job or an open socket's credential check, so such a line can be dropped and counted too.
-The first is a line that a 500 can need and whose code is not told which case it is, such as the line of a panic while Dispatch reads or writes a document's text (`pmdoc: … panicked`); it counts as `error`.
-The second is `dispatch: committed a searchable write`.
-A pipe that stops reading can still stall those direct writes until Kubernetes ends the pod at its grace period.
+A log pipe that stops reading holds no request on its access line or on a diagnostic written to that pipe.
+Both use bounded queues with writer goroutines.
+Until the diagnostic queue starts, before the server listens, diagnostics go straight to standard error, and a logger made in that time writes to the queue once it has started.
+The serving diagnostic queue and the stop-report queue each hold at most 4,096 writes or 8 MiB of queued data, and one write can hold several lines, as a search coverage report does.
+The access queue has the same limits.
+Queued data is not the whole buffer allocation: a writer also holds its in-flight line and small buffers for reuse.
+Each writer bounds the sum of its line-buffer capacities at 24 MiB, or 72 MiB across the three writers, excluding allocator and queue bookkeeping overhead.
+Once drained, each retains at most 8 MiB plus 2 KiB of line-buffer capacity; buffers larger than 2 KiB are not kept for reuse.
+A full queue drops new lines, so an access line is no guarantee, and `envoy_dispatch_access_lines_total` counts each access line under `written`, `dropped`, `failed` or `abandoned`.
+Diagnostics and stop reports count separately in `envoy_dispatch_diagnostic_lines_total`, under the same four outcomes.
+Their queued writes can also be lost at a full queue, a failed write or the exit deadline.
+A job that holds a lease writes its diagnostics to the diagnostic queue too, so a held pipe does not delay its pass or the release of its lease.
+
+Shutdown gives application requests and documents their drain budgets before closing the access writer.
+It counts lines left at the writer's drain bound as `abandoned` while the same HTTP endpoint can still answer `/metrics`.
+That endpoint stays available until the process exits, without waiting for a scraper, but when the server's listener itself has failed, `/metrics` ends with it.
+A SIGKILL, an out-of-memory kill or a crash from a panic loses queued lines and counts none.
+At stop entry, the default diagnostic logger switches to a separate, empty stop-report queue, so a full request-diagnostic queue does not consume its capacity.
+Callers enqueue stop diagnostics; a single reporter goroutine writes them to the pipe.
+Exit joins its writes only after access-line accounting, within the exit budget.
+The stop-report queue can also overflow or abandon lines at that bound, including reports from document shutdown.
+Neither the drain nor the possible metrics response waits for those pipe writes.
 
 ## Answer write deadlines
 

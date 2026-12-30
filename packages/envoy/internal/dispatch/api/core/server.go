@@ -10,12 +10,9 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"reflect"
 
 	"regexp"
-	"runtime"
 
-	"strconv"
 	"strings"
 
 	"time"
@@ -32,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -46,7 +44,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/errorlines"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 
@@ -331,7 +328,6 @@ type Deps struct {
 	// itself, goes there whatever Logger is. A test that reads the server's lines passes one of its
 	// own, so it runs beside the others.
 	Logger           *slog.Logger
-	ErrorLines       *slog.Logger
 	ChecksDeps       `dispatch:"private"`
 	IssuesDeps       `dispatch:"private"`
 	DeploysDeps      `dispatch:"private"`
@@ -409,7 +405,7 @@ type Server struct {
 
 // queryer is the pgx surface shared by *store.Pool and pgx.Tx, so one loader
 // serves both the plain-read and in-transaction paths. A loader that reads
-// several statements at once queues them in one batch on it (loadArtifactDetails)
+// several statements at once queues them in one batch on it (LoadArtifactDetails)
 // rather than spending a round trip on each.
 type Queryer interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
@@ -928,11 +924,7 @@ func (s *Server) BearerSessionActor(r *http.Request, authenticated model.Actor, 
 }
 
 func (s *Server) ResolveBearerSession(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, string, error) {
-	var q Queryer
-	if s.Deps.Store != nil {
-		q = s.Deps.Store.Pool
-	}
-	actor, err := SessionActorOf(r.Context(), q, authenticated, supplied)
+	actor, err := SessionActorOf(r.Context(), s.Database(), authenticated, supplied)
 	if err != nil {
 		return model.Actor{}, "", err
 	}
@@ -985,7 +977,7 @@ func refuseSessionOfAnotherPerson(ctx context.Context, q Queryer, person *string
 	if authority, ok := q.(interface{ sessionAuthorityQueryer() Queryer }); ok {
 		q = authority.sessionAuthorityQueryer()
 	}
-	if person == nil || q == nil {
+	if person == nil {
 		return nil
 	}
 	login, named := model.CanonicalLogin(*person), strings.TrimSpace(session)
@@ -1011,11 +1003,7 @@ func PathSessionPersonRefusal(ctx context.Context, q Queryer, acting model.Actor
 }
 
 func (s *Server) mayNameSession(ctx context.Context, person model.Actor, session string) error {
-	var q Queryer
-	if s.Deps.Store != nil {
-		q = s.Deps.Store.Pool
-	}
-	return PathSessionPersonRefusal(ctx, q, person, session)
+	return PathSessionPersonRefusal(ctx, s.Database(), person, session)
 }
 
 // actorWithOriginLineFeeds is supplied, a body's actor, with each member of its origin written
@@ -1321,11 +1309,7 @@ func (s *Server) actingPersonFrom(r *http.Request, actor model.Actor) (model.Act
 	if actor.Credential.TokenID != "" || actor.Credential.Session != "" {
 		apiform.WarnLoneCR(r.Context(), "session", sent)
 	}
-	var q Queryer
-	if s.Deps.Store != nil {
-		q = s.Deps.Store.Pool
-	}
-	person, err := ActingPersonOf(r.Context(), q, actor, sent)
+	person, err := ActingPersonOf(r.Context(), s.Database(), actor, sent)
 	if err != nil {
 		return model.Actor{}, err
 	}
@@ -1602,7 +1586,7 @@ func DecodeJSONValue(body io.Reader, value any, tooLarge *apicode.Refused) ([]by
 }
 
 func InvalidJSONBody(err error) error {
-	return Errorf(apicode.InvalidJSON, "invalid JSON body: %v", err)
+	return Errorf(apicode.InvalidJSON, "invalid JSON body: %s", JSONFaultText(err))
 }
 
 // WriteJSON writes body as the JSON response with the given status.
@@ -1629,26 +1613,26 @@ type ErrorBody struct {
 // /api/v1 route and its v2 ones on a /api/v2 route. A code the version does not answer - the
 // zero Code, a code of the other version alone, or AnswerNotKept, whose status is the call's
 // (writeErrorAt) - is the server's own mistake, answered 500 INTERNAL with the site that wrote
-// it logged (RenderCode). So a v2-only code written on a /api/v1 route answers 500: a handler or
+// it logged (renderCode). So a v2-only code written on a /api/v1 route answers 500: a handler or
 // helper both versions share must never return or write a v2-only code (one /api/v1 alone answers
 // likewise on /api/v2); a refusal only /api/v2 gives is decided on a path only /api/v2 takes.
 func WriteError(w http.ResponseWriter, r *http.Request, code apicode.Code, message string) {
-	WriteVersionedError(w, RequestErrorLines(r), RequestAPIVersion(r), code, 0, message)
+	WriteVersionedError(w, RequestAPIVersion(r), code, 0, message)
 }
 
 // writeErrorAt is writeError for the code whose status is the call's (apicode.AnswerNotKept,
 // the status of the first answer a keyed write could not keep): it answers that code at status,
 // and any other code as writeError answers a code the version does not answer.
 func writeErrorAt(w http.ResponseWriter, r *http.Request, code apicode.Code, status int, message string) {
-	WriteVersionedError(w, RequestErrorLines(r), RequestAPIVersion(r), code, status, message)
+	WriteVersionedError(w, RequestAPIVersion(r), code, status, message)
 }
 
 // writeVersionedError is writeError and writeErrorAt for a version given rather than read from a
 // request, which the writer that refuses from inside a ResponseWriter needs: the drain holds
 // no request, and the mount builds it with the route's version (drainingWriter.begin). status is
 // the call's status for a code that takes one, and 0 for every other.
-func WriteVersionedError(w http.ResponseWriter, logger *slog.Logger, version ApiVersion, code apicode.Code, status int, message string) {
-	name, answered := RenderCode(logger, version, code, status)
+func WriteVersionedError(w http.ResponseWriter, version ApiVersion, code apicode.Code, status int, message string) {
+	name, answered := RenderCode(version, code, status)
 	WriteJSON(w, answered, ErrorBody{Code: name, Error: message})
 }
 
@@ -1657,7 +1641,7 @@ func WriteVersionedError(w http.ResponseWriter, logger *slog.Logger, version Api
 // like): the handler writes that body with this name and status, as writeError would write its
 // own.
 func RefusalPair(r *http.Request, code apicode.Code) (string, int) {
-	return RenderCode(RequestErrorLines(r), RequestAPIVersion(r), code, 0)
+	return RenderCode(RequestAPIVersion(r), code, 0)
 }
 
 // codePair is the name and status code answers with under version, and whether that version
@@ -1669,44 +1653,26 @@ func CodePair(version ApiVersion, code apicode.Code) (string, int, bool) {
 	return code.V1Name(), code.V1Status(), code.InV1()
 }
 
-// RenderCode is the name and status code answers with under version. callStatus is the status
+// renderCode is the name and status code answers with under version. callStatus is the status
 // of a code that takes its status from the call, and 0 for any other. A code the version does
 // not answer, or one given a status it does not take (or not given the one it does), renders as
 // INTERNAL 500, and the site that wrote it - the first caller outside the writers - is logged,
 // since only the server's own code can be at fault.
-func RenderCode(logger *slog.Logger, version ApiVersion, code apicode.Code, callStatus int) (string, int) {
+func RenderCode(version ApiVersion, code apicode.Code, callStatus int) (string, int) {
 	name, status, answers := CodePair(version, code)
 	if code.StatusFromCall() {
 		status = callStatus
 	}
 	if !answers || code.StatusFromCall() != (callStatus != 0) {
-		logger.Error("dispatch: a refusal was written with a code its API version does not answer",
-			"code", code.String(), "version", int(version), "call_status", callStatus, "site", refusalSite())
+		slog.Error("dispatch: a refusal was written with a code its API version does not answer",
+			"code", code.String(), "version", int(version), "call_status", callStatus, "site", apirefusal.CallerSite())
 		name, status, _ = CodePair(version, apicode.InternalError)
 	}
 	return name, status
 }
 
-var refusalWriters = map[string]bool{}
-
 func init() {
-	for _, writer := range []any{RenderCode, WriteVersionedError, WriteError, writeErrorAt, RefusalPair, (*Server).WriteHandlerError} {
-		refusalWriters[runtime.FuncForPC(reflect.ValueOf(writer).Pointer()).Name()] = true
-	}
-}
-
-func refusalSite() string {
-	pcs := make([]uintptr, 16)
-	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
-	for {
-		frame, more := frames.Next()
-		if !refusalWriters[frame.Function] {
-			return frame.File + ":" + strconv.Itoa(frame.Line)
-		}
-		if !more {
-			return "unknown"
-		}
-	}
+	apirefusal.Forwards(RenderCode, WriteVersionedError, WriteError, writeErrorAt, RefusalPair, (*Server).WriteHandlerError)
 }
 
 func EncodeJSON(value any) ([]byte, error) {
@@ -1781,15 +1747,6 @@ func (s *Server) Log() *slog.Logger {
 	return s.Deps.Logger
 }
 
-// RequestErrorLines is the logger that the request's context carries for its ERROR lines, or the
-// default logger where it carries none.
-func RequestErrorLines(r *http.Request) *slog.Logger {
-	if r == nil {
-		return slog.Default()
-	}
-	return errorlines.Logger(r.Context(), nil)
-}
-
 // pollClock is what the server's polls and the retries of its background reads wait on
 // (Deps.PollClock names each): Deps.PollClock, clock.Real() where that is nil.
 func (s *Server) PollClock() clock.Clock {
@@ -1815,6 +1772,31 @@ func (s *Server) Begin(ctx context.Context) (pgx.Tx, error) {
 		return nil, fmt.Errorf("set the transaction's bound: %w", err)
 	}
 	return tx, nil
+}
+
+// Database is what a rule reads through: the pool, or, where this server has none, a Queryer whose
+// every read answers 503 DATABASE_UNAVAILABLE. A rule that needs a read refuses then, and is never
+// left out.
+func (s *Server) Database() Queryer {
+	pool, err := s.ReadyPool()
+	if err != nil {
+		return refusedQueryer{err}
+	}
+	return pool
+}
+
+type refusedQueryer struct{ err error }
+
+func (q refusedQueryer) QueryRow(context.Context, string, ...any) pgx.Row {
+	return RefusedRow{Err: q.err}
+}
+
+func (q refusedQueryer) Query(context.Context, string, ...any) (pgx.Rows, error) {
+	return nil, q.err
+}
+
+func (q refusedQueryer) SendBatch(context.Context, *pgx.Batch) pgx.BatchResults {
+	return RefusedBatch{Err: q.err}
 }
 
 // readyPool is the pool a route reads through before it opens its transaction, with the

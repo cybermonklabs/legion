@@ -1,14 +1,13 @@
 package core
 
 import (
-	"context"
 	"io"
+	"log/slog"
 	"mime"
 	"mime/multipart"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/errorlines"
 )
 
 type ArtifactUploadPreparationKey struct{}
@@ -57,12 +56,12 @@ func (s *Server) PrepareArtifactUpload(w http.ResponseWriter, r *http.Request, p
 		prepared.form = r.MultipartForm
 	}
 	if prepared.Err != nil {
-		prepared.Close(r.Context())
+		prepared.Close()
 	}
 }
 
 func (s *Server) readPreparedArtifactUpload(w http.ResponseWriter, r *http.Request, prepared *ArtifactUploadPreparation) (artifactUploadInput, bool) {
-	defer prepared.Close(r.Context())
+	defer prepared.Close()
 	if prepared.file != nil {
 		content, err := io.ReadAll(io.LimitReader(prepared.file, maxArtifactBlobSize+1))
 		_ = prepared.file.Close()
@@ -76,14 +75,14 @@ func (s *Server) readPreparedArtifactUpload(w http.ResponseWriter, r *http.Reque
 	return prepared.Input, true
 }
 
-func (prepared *ArtifactUploadPreparation) Close(ctx context.Context) {
+func (prepared *ArtifactUploadPreparation) Close() {
 	if prepared.file != nil {
 		_ = prepared.file.Close()
 		prepared.file = nil
 	}
 	if prepared.form != nil {
 		if err := prepared.form.RemoveAll(); err != nil {
-			errorlines.Logger(ctx, nil).Error("dispatch: remove a multipart upload's spooled files", "error", err)
+			slog.Error("dispatch: remove a multipart upload's spooled files", "error", err)
 		}
 		prepared.form = nil
 	}

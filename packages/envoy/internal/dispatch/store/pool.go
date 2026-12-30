@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/errorlines"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/poolguard"
@@ -34,7 +33,7 @@ import (
 // itself is returned to every caller, every time.
 var loggedSites sync.Map
 
-func logRefusal(ctx context.Context) {
+func logRefusal() {
 	var caller [1]uintptr
 	// Skip runtime.Callers, logRefusal, guard, and the pool method that called it.
 	if runtime.Callers(4, caller[:]) == 0 {
@@ -43,7 +42,7 @@ func logRefusal(ctx context.Context) {
 	if _, seen := loggedSites.LoadOrStore(caller[0], struct{}{}); seen {
 		return
 	}
-	errorlines.Logger(ctx, nil).Error("dispatch: second pooled connection requested while one is held",
+	slog.Error("dispatch: second pooled connection requested while one is held",
 		"error", poolguard.ErrNestedAcquire, "stack", string(debug.Stack()))
 }
 
@@ -1481,10 +1480,10 @@ var textTreeSessionSettings = map[string]string{
 // TextTrees is where the background display tree fill takes its connections: the reads that take
 // a batch's rows and texts by key, the count of the rows left that a pass makes as it begins, the
 // inserts of the trees and the retention's detaches and drops of partitions. The
-// fill is housekeeping that runs for hours - its first pass of a version ends only once every
-// stored text has a tree - so on the shared pool it would hold a connection every request reads
-// through for that whole time, and on the compaction pool it would queue a document's fold behind
-// a batch of markdown readings.
+// fill is housekeeping that can run for long - its first pass of a version reads the rows of every
+// kind of text but the document versions, and rests after each batch as long as the batch ran - so on
+// the shared pool it would hold a connection every request reads through for that whole time, and on
+// the compaction pool it would queue a document's fold behind a batch of markdown readings.
 // Unlike the rooms and compaction pools it is inside the nested-acquire guard, because the fill
 // reaches it through this type and stores its trees through texttrees.Table, which takes a *Pool:
 // the fill drains each batch's cursor before it stores anything, so it never asks for a second
@@ -1965,7 +1964,7 @@ func (p *Pool) RoomPoolStats() (rooms, roomAppends *pgxpool.Stat) {
 
 func (p *Pool) guard(ctx context.Context) error {
 	if err := poolguard.Check(ctx); err != nil {
-		logRefusal(ctx)
+		logRefusal()
 		return err
 	}
 	return nil

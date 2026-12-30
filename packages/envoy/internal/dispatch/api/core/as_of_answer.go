@@ -18,7 +18,6 @@ type PastAnswer struct {
 	http.ResponseWriter
 	Route    string `json:"-" dispatch:"private"`
 	version  ApiVersion
-	logger   *slog.Logger
 	Absent   []asof.AbsentField          `json:"-" dispatch:"private"`
 	Cut      asof.Cut                    `json:"-" dispatch:"private"`
 	Misnamed func(route, problem string) `json:"-" dispatch:"private"`
@@ -34,7 +33,6 @@ type PastAnswer struct {
 
 func (a *PastAnswer) Serve(r *http.Request, next http.HandlerFunc) {
 	a.version = RequestAPIVersion(r)
-	a.logger = RequestErrorLines(r)
 	ctx := asof.WithLeaver(asof.WithCut(r.Context(), a.Cut), a.leave)
 	NoteReadShape(ctx, ReadShape{})
 	next(a, r.WithContext(ctx))
@@ -70,7 +68,7 @@ func (a *PastAnswer) refuse() {
 	for _, name := range refusedAnswerHeaders {
 		header.Del(name)
 	}
-	WriteVersionedError(a.ResponseWriter, a.logger, a.version, apicode.InternalError, 0, "internal server error")
+	WriteVersionedError(a.ResponseWriter, a.version, apicode.InternalError, 0, "internal server error")
 }
 
 func (a *PastAnswer) isRefused() bool {

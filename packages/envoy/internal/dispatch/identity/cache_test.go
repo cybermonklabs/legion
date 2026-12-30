@@ -17,7 +17,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/errorlines"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -827,67 +826,6 @@ func TestAJoinedReadPastItsBoundIsLoggedOnce(t *testing.T) {
 		if record["bound"] != float64(identityReadTimeout) || record["error"] != context.DeadlineExceeded.Error() {
 			t.Fatalf("the bound's record carries the bound %v and the error %v, want %d and %q",
 				record["bound"], record["error"], identityReadTimeout, context.DeadlineExceeded.Error())
-		}
-	})
-}
-
-func TestARequestKeepsTheJoinedIdentityPanicOffTheDirectLogger(t *testing.T) {
-	direct, requests := &logtest.Buffer{}, &logtest.Buffer{}
-	logtest.SetDefault(t, slog.NewTextHandler(direct, nil))
-	cache := NewCache(nil)
-	cache.log = slog.New(slog.NewTextHandler(direct, nil))
-	ctx := errorlines.WithLogger(context.Background(), slog.New(slog.NewTextHandler(requests, nil)))
-	_, err := cache.joinOnce(ctx, cacheKey{}, 0, func(context.Context, Read) (any, error) {
-		panic("the request's identity fixture")
-	}, nil)
-	if err == nil || !strings.Contains(err.Error(), "identity read panicked: the request's identity fixture") {
-		t.Fatalf("joinOnce = %v, want the panic returned to its request", err)
-	}
-	if got := requests.String(); !strings.Contains(got, `level=ERROR msg="identity: a joined identity read panicked" panic="the request's identity fixture" stack=`) {
-		t.Errorf("the request's ERROR writer has no unchanged panic line: %s", got)
-	}
-	if got := direct.String(); got != "" {
-		t.Errorf("a request wrote its panic directly: %s", got)
-	}
-}
-
-func TestARequestKeepsTheJoinedIdentityTimeoutOffTheDirectLogger(t *testing.T) {
-	const email = "a.b+c@d.example"
-	requests := []*http.Request{cookieRequest(t, email, 1), cookieRequest(t, email, 1)}
-	testwait.Bubble(t, func(t testing.TB) {
-		sessions := newHeldSessionStore(map[string]int64{email: 1})
-		direct, queued := &logtest.Buffer{}, &logtest.Buffer{}
-		cookies := loggedCookies(sessions, direct)
-		logger := slog.New(slog.NewTextHandler(queued, nil))
-		request := requests[0].WithContext(errorlines.WithLogger(requests[0].Context(), logger))
-		answers := []<-chan loginAnswer{loginOn(cookies, request)}
-		testwait.Receive(t, "the request's read of the generation", sessions.entered)
-		joined := requests[1].WithContext(errorlines.WithLogger(requests[1].Context(), logger))
-		answers = append(answers, loginOn(cookies, joined))
-		synctest.Wait()
-		for n, answer := range answers {
-			got := testwait.Receive(t, fmt.Sprintf("request %d's timed-out identity answer", n+1), answer)
-			if !errors.Is(got.err, context.DeadlineExceeded) || !strings.Contains(got.err.Error(), "identity read past its 10s bound") {
-				t.Fatalf("request %d answered %q, %v, want its identity read's bound and cause", n+1, got.login, got.err)
-			}
-		}
-		if ended := sessions.readsEnded(); len(ended) != 1 || !errors.Is(ended[0], context.DeadlineExceeded) {
-			t.Fatalf("the joined generation read ended with %v, want one deadline failure", ended)
-		}
-		got := queued.String()
-		if strings.Count(got, readPastBoundLogged) != 1 || strings.Count(got, "\n") != 1 {
-			t.Errorf("the request's ERROR writer has %q, want one joined-identity timeout line", got)
-		}
-		for _, field := range []string{"level=ERROR", "bound=10s", `error="context deadline exceeded"`} {
-			if strings.Count(got, field) != 1 {
-				t.Errorf("the request's timeout line has %q, want one %s field", got, field)
-			}
-		}
-		if strings.Contains(got, email) {
-			t.Errorf("the timeout's ERROR line names its credential: %s", got)
-		}
-		if got := direct.String(); got != "" {
-			t.Errorf("a request wrote its identity timeout directly: %s", got)
 		}
 	})
 }

@@ -35,7 +35,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/errorlines"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -159,9 +158,6 @@ func Wrap(next http.Handler, options Options) http.Handler {
 		panics.Declare([2]string{"answer", "aborted"})
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if options.Logger != nil {
-			r = r.WithContext(errorlines.WithLogger(r.Context(), options.Logger))
-		}
 		answer := &writer{ResponseWriter: w, options: &options, observation: accesslog.AnswerObservation{Whole: true}}
 		if r.Body != nil && r.Body != http.NoBody {
 			answer.body.ReadCloser = r.Body
