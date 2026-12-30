@@ -804,11 +804,87 @@ pub fn installed(project: &Project) -> Option<PathBuf> {
 
 /// Whether the output of a step holds one of these paths from the root, as its tool got them: a `__FILE__` in the source
 /// or in a header, or `-g`, puts that path into the object, and Lake's object has the whole path there. Such a step runs
-/// once more with whole paths ([`Paths::Whole`]).
-pub fn holds_a_path(output: &Path, names: &[String]) -> Result<bool> {
-    let bytes = std::fs::read(output).map_err(|error| on(output, error))?;
-    let has = |name: &&String| !name.is_empty() && bytes.windows(name.len()).any(|at| at == name.as_bytes());
-    Ok(names.iter().any(|name| has(&name)))
+/// once more with whole paths ([`Paths::Whole`]). `read` is the output's bytes where somebody read them already.
+pub fn holds_a_path(output: &Path, read: Option<Vec<u8>>, names: &[String]) -> Result<bool> {
+    let bytes = match read {
+        Some(bytes) => bytes,
+        None => std::fs::read(output).map_err(|error| on(output, error))?,
+    };
+    Ok(holds_any(&bytes, names.iter().map(String::as_bytes)).0)
+}
+
+/// Whether these bytes hold one of these names anywhere, and the work that took: each byte that a search went past, and
+/// each step from one byte of a name to the next where it compared names. An empty name is in no bytes.
+///
+/// A link has hundreds of names and an output of hundreds of megabytes, so the bytes are not gone through once for each
+/// name. The names are put together by their first part, up to and with the first `/` after their first byte, as
+/// `.lake/`: one search for each such part, and where it is, one walk along the names that begin with it. So the work
+/// grows with the size of the output times the number of first parts, and not times the number of names.
+fn holds_any<'n>(bytes: &[u8], names: impl IntoIterator<Item = &'n [u8]>) -> (bool, usize) {
+    let mut groups: BTreeMap<&[u8], Trie> = BTreeMap::new();
+    for name in names.into_iter().filter(|name| !name.is_empty()) {
+        let first = name[1..].iter().position(|byte| *byte == b'/').map_or(name, |at| &name[..at + 2]);
+        groups.entry(first).or_default().put(name);
+    }
+    let mut work = 0;
+    for (first, names) in &groups {
+        let finder = memchr::memmem::Finder::new(first);
+        let mut from = 0;
+        while let Some(at) = finder.find(&bytes[from..]) {
+            work += at + 1;
+            // Where one occurrence of the first part overlaps the next, both are looked at.
+            from += at;
+            if names.begins(&bytes[from..], &mut work) {
+                return (true, work);
+            }
+            from += 1;
+        }
+        work += bytes.len() - from;
+    }
+    (false, work)
+}
+
+/// Names by their bytes, each node with the bytes that can follow it, and whether a name ends there.
+struct Trie(Vec<(Vec<(u8, usize)>, bool)>);
+
+impl Default for Trie {
+    fn default() -> Self {
+        Self(vec![(Vec::new(), false)])
+    }
+}
+
+impl Trie {
+    fn put(&mut self, name: &[u8]) {
+        let mut at = 0;
+        for byte in name {
+            at = match self.0[at].0.iter().find(|(next, _)| next == byte) {
+                Some((_, node)) => *node,
+                None => {
+                    self.0.push((Vec::new(), false));
+                    let node = self.0.len() - 1;
+                    self.0[at].0.push((*byte, node));
+                    node
+                }
+            };
+        }
+        self.0[at].1 = true;
+    }
+
+    /// Whether one of the names is where these bytes begin.
+    fn begins(&self, bytes: &[u8], work: &mut usize) -> bool {
+        let mut at = 0;
+        for byte in bytes {
+            *work += 1;
+            match self.0[at].0.iter().find(|(next, _)| next == byte) {
+                Some((_, node)) => at = *node,
+                None => return false,
+            }
+            if self.0[at].1 {
+                return true;
+            }
+        }
+        false
+    }
 }
 
 /// Where a step's tool writes what it throws away: `TMPDIR` of its environment, else `/tmp`. The names there are new in
@@ -989,5 +1065,71 @@ mod tests {
         for text in ["-g", "-g3", "-gdwarf-4", "-DGZ=1", "-lz", "-fno-lto", "-DFLTO"] {
             assert!(!hides(text), "{text}");
         }
+    }
+
+    /// A look for each name alone, as the look for a path in an output was.
+    fn alone(bytes: &[u8], names: &[Vec<u8>]) -> bool {
+        names.iter().any(|name| !name.is_empty() && bytes.windows(name.len()).any(|at| at == name.as_slice()))
+    }
+
+    /// The look for many names finds what a look for each name alone finds: with names that overlap, one that begins
+    /// another, one at the very end of the bytes, an empty one, and one longer than the bytes.
+    #[test]
+    fn a_look_for_many_names_finds_what_a_look_for_each_finds() {
+        fn some(chance: &mut Chance, most: usize) -> Vec<u8> {
+            (0..chance.below(most + 1)).map(|_| b"ab/."[chance.below(4)]).collect()
+        }
+        let mut chance = Chance(7);
+        let (mut found, cases) = (0, 20_000);
+        for _ in 0..cases {
+            let bytes = some(&mut chance, 40);
+            let mut names: Vec<Vec<u8>> = (0..chance.below(6)).map(|_| some(&mut chance, 8)).collect();
+            if !bytes.is_empty() && chance.below(2) == 0 {
+                let start = chance.below(bytes.len());
+                let end =
+                    if chance.below(3) == 0 { bytes.len() } else { start + 1 + chance.below(bytes.len() - start) };
+                names.push(bytes[start..end].to_vec());
+            }
+            if let Some(name) = names.first().cloned()
+                && chance.below(2) == 0
+            {
+                names.push([name.as_slice(), b"/a"].concat());
+            }
+            let is_there = alone(&bytes, &names);
+            found += usize::from(is_there);
+            let shown = |text: &[u8]| String::from_utf8_lossy(text).into_owned();
+            let all: Vec<String> = names.iter().map(|name| shown(name)).collect();
+            assert_eq!(
+                holds_any(&bytes, names.iter().map(Vec::as_slice)).0,
+                is_there,
+                "{all:?} in {:?}",
+                shown(&bytes)
+            );
+        }
+        // Both answers come often enough to say something.
+        assert!(found > cases / 5 && found < cases * 4 / 5, "found in {found} of {cases}");
+    }
+
+    /// The work of the look grows with the size of the output times the number of first parts of the names, and not times
+    /// the number of names: with 560 names, the link of a library of a few hundred megabytes took 24 s.
+    #[test]
+    fn a_look_for_many_names_goes_through_the_bytes_once_for_each_first_part() {
+        let mut bytes = vec![b'x'; 1 << 20];
+        // The first part of the names comes often, and none of the names.
+        let mut hits = 0;
+        for at in (0..bytes.len() - 64).step_by(1000) {
+            bytes[at..at + 16].copy_from_slice(b".lake/build/ir/Q");
+            hits += 1;
+        }
+        let names: Vec<String> = (0..500).map(|at| format!(".lake/build/ir/M{at}.c.o.export")).collect();
+        let (found, work) = holds_any(&bytes, names.iter().map(String::as_bytes));
+        assert!(!found);
+        assert!(work <= bytes.len() + hits * 16, "{work} for {} bytes, {hits} times the first part", bytes.len());
+        let names: Vec<String> = (0..500).map(|at| format!("D{}/M{at}.c", at % 10)).collect();
+        let (found, work) = holds_any(&bytes, names.iter().map(String::as_bytes));
+        assert!(!found);
+        assert!(work <= 10 * bytes.len(), "{work} for {} bytes and 10 first parts", bytes.len());
+        bytes.extend_from_slice(names[499].as_bytes());
+        assert!(holds_any(&bytes, names.iter().map(String::as_bytes)).0, "a name at the very end");
     }
 }
