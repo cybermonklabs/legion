@@ -206,8 +206,21 @@ func resolvePlanNeed(ctx context.Context, tx pgx.Tx, plans map[string]*workflows
 }
 
 func assertPlanDependencyGraph(ctx context.Context, tx pgx.Tx, plan *workflowstore.Plan) error {
-	cycle, err := workflowstore.NewDependencyGraph(tx).PlanCycle(ctx, plan)
+	var cycle []workflowstore.DependencyNode
+	err := store.AsOwnerIn(ctx, tx, store.OwnerWalksIssueTree, func(q store.Queryer) error {
+		var err error
+		cycle, err = workflowstore.NewDependencyGraph(q).PlanCycle(ctx, plan)
+		return err
+	})
 	if err != nil || len(cycle) == 0 {
+		return err
+	}
+	issues := make([]string, len(cycle))
+	for i, node := range cycle {
+		issues[i] = node.Issue
+	}
+	seen, err := core.SeenIssueKeys(ctx, tx, issues)
+	if err != nil {
 		return err
 	}
 	named := make(map[[2]string]string)
@@ -223,7 +236,7 @@ func assertPlanDependencyGraph(ctx context.Context, tx pgx.Tx, plan *workflowsto
 	for _, node := range cycle {
 		if node.Issue != plan.Issue {
 			label := named[[2]string{node.Issue, node.TaskKey}]
-			if label == "" {
+			if label == "" || !slices.Contains(seen, node.Issue) {
 				label = "another issue's dependency"
 			}
 			path = append(path, label)
