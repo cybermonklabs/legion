@@ -527,9 +527,9 @@ func TestARecoveredAdmissionNamesTheBlockersItsReaderSees(t *testing.T) {
 					t.Errorf("the recovered grant gives %s as %v, want the decision's %v", field, narrowed[field], want)
 				}
 			}
-			apitest.MakeProjectPrivateTo(t, rig.Database, api.ServerDepsForTest(rig.Served).Events, core.LegionProjectOfForTest(target), "bob")
-			if listed, _ := recover("recover the grant of a private project as the daemon that lists it"); listed != text {
-				t.Errorf("the daemon that lists the private project recovers %s, want %s", listed, text)
+			rig.MakePrivateToItsWriter(t, core.LegionProjectOfForTest(target))
+			if seen, _ := recover("recover the grant of a private project as its daemon, whose person sees it"); seen != text {
+				t.Errorf("the daemon of the private project recovers %s, want %s", seen, text)
 			}
 		})
 	}
