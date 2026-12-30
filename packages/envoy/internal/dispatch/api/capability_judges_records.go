@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
 var (
@@ -68,7 +69,7 @@ func (s *server) judgeResultRetraction(ctx context.Context, q core.Queryer, call
 	unchanged := retractionUnchangedBy(body, writer.Actor)
 	_, err = repeatsStandingRetraction(ctx, q, id, func(standing model.CheckResultRetracted) bool {
 		if !reasonSent {
-			setter = core.ActorIdentity(standing.Actor) == core.ActorIdentity(writer.Actor)
+			setter = apiform.IdentityOf(standing.Actor) == apiform.IdentityOf(writer.Actor)
 			return false
 		}
 		return unchanged(standing)
@@ -205,7 +206,7 @@ func (s *server) judgeResultCarry(ctx context.Context, q core.Queryer, caller co
 }
 
 func resultIndexAtCall(err error) (*core.RuleAtCall, error) {
-	var refusal *core.ApiError
+	var refusal *apicode.Refused
 	if errors.As(err, &refusal) && refusal.Code == apicode.BlockIndexOwed {
 		return core.RuleAtCallOf(apicode.BlockIndexOwed,
 			"the result write retries a check whose block index is owed, and only that retry determines whether the index is ready"), nil
@@ -358,7 +359,7 @@ func (s *server) judgeLensInvocation(ctx context.Context, q core.Queryer, caller
 }
 
 func missingNodeUnreadable(err error) error {
-	var refusal *core.ApiError
+	var refusal *apicode.Refused
 	if errors.As(err, &refusal) && refusal.Code.Status() == http.StatusNotFound {
 		return core.ErrStepTargetUnreadable
 	}

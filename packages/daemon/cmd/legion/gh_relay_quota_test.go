@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -521,6 +522,57 @@ func TestLegionGhQuotaRejectsUnboundInstallation(t *testing.T) {
 				t.Fatalf("got %d quota receipts, want one unattributed sample", len(receipts))
 			}
 			wantQuotaReceipt(t, receipts[0], ghQuotaFixtureSample("", 200, 82, 18, reset))
+		})
+	}
+}
+
+func TestLegionGhQuotaSeparatesBrokerAndDirectProxyUsers(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, user string
+		wantDirect bool
+	}{
+		{name: "decorated broker", user: "agent-secrets+fixture-session+fixture-machine+fixture-run"},
+		{name: "ordinary proxy with matching prefix", user: "agent-secrets+ordinary-proxy", wantDirect: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			env, proxy := ghRelayRig(t)
+			const path = "/repos/acme/widgets/commits/main"
+			const proxyPassword = "fixture-proxy-password"
+			routed := filepath.Join(env["LEGION_GH_OWNERS_DIR"], "acme")
+			writeQuotaFixtureHosts(t, routed, "101", airlockPlaceholder, airlockPlaceholder)
+			env["HTTPS_PROXY"] = strings.Replace(proxy.url, "://", "://"+row.user+":"+proxyPassword+"@", 1)
+			reset := time.Now().Add(time.Hour).Unix()
+			proxy.relayReplies("api.github.com", http.MethodGet, path, ghRelayReply{
+				Headers: quotaFixtureHeaders(82, 18, reset), Body: ghRelayBody,
+			})
+			ghRelaySetRequests(t, env, ghRelayRequest{URI: path})
+			run := ghRelayRun(t, env, "api", "--include", path[1:])
+			requests, connects := proxy.relayTake(), proxy.takeConnects()
+			if run.code != 0 || !strings.HasSuffix(run.stdout, ghRelayBody) || len(requests) != 1 || len(connects) != 1 {
+				t.Fatalf("fixture sent %d upstream requests via %d proxy connections, exit %d, want one successful request through the proxy",
+					len(requests), len(connects), run.code)
+			}
+			wantProxyAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte(row.user+":"+proxyPassword))
+			if connects[0].auth != wantProxyAuth || requests[0].uri != path ||
+				requests[0].headers.Get("Authorization") != "token "+airlockPlaceholder {
+				t.Fatal("fixture did not send the selected proxy username and routed token")
+			}
+			if requests[0].headers.Get("Proxy-Authorization") != "" ||
+				strings.Contains(run.log.String()+run.stdout+run.stderr, proxyPassword) {
+				t.Fatal("fixture leaked the proxy credential")
+			}
+			receipts := ghQuotaFixtureLines(t, run)
+			if !row.wantDirect {
+				if len(receipts) != 0 {
+					t.Fatalf("broker-proxied request produced %d direct quota receipts, want none", len(receipts))
+				}
+				return
+			}
+			if len(receipts) != 1 {
+				t.Fatalf("direct GitHub request produced %d direct quota receipts, want one", len(receipts))
+			}
+			wantQuotaReceipt(t, receipts[0], ghQuotaFixtureSample("101", 200, 82, 18, reset))
 		})
 	}
 }

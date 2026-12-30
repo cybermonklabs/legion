@@ -627,6 +627,16 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 		if !ok {
 			return nil
 		}
+		if m.deps.TaskSessionOwed != nil {
+			owed, err := m.deps.TaskSessionOwed(ctx, *p)
+			if err != nil {
+				m.log.Warn("supervise: the store did not answer whether this task's launch records its session; the task waits",
+					"delivery", p.ID, "error", err)
+			}
+			if owed || err != nil {
+				return nil
+			}
+		}
 		return deliver(ctx, conn)
 	}
 	reviews, err := m.reviewsRecordedHead(ctx)
@@ -998,13 +1008,15 @@ func (m *Machine) AdoptQueuedTaskDelivery(ctx context.Context, id string, reques
 	if pending == nil || pending.ID != id || request.Claim != m.claim.Token || request.TaskLaunch == nil {
 		return ErrDeliveryPending
 	}
-	if pending.TaskLaunch != nil {
-		if *pending.TaskLaunch == *request.TaskLaunch && pending.TaskLaunchProof == request.TaskLaunchProof {
-			return nil
-		}
+	adopted := pending.TaskLaunch != nil
+	if adopted && (*pending.TaskLaunch != *request.TaskLaunch || pending.TaskLaunchProof != request.TaskLaunchProof) {
 		return ErrDeliveryPending
 	}
-	if !pending.ConfirmedAt.IsZero() || !pending.DeliveredAt.IsZero() || m.send != nil || m.awaitsResult() {
+	sent := !pending.ConfirmedAt.IsZero() || !pending.DeliveredAt.IsZero() || m.send != nil || m.awaitsResult()
+	if adopted && (sent || pending.Task == request.Task) {
+		return nil
+	}
+	if sent {
 		return ErrDeliveryPending
 	}
 	launch := *request.TaskLaunch
@@ -1616,6 +1628,10 @@ func (m *Machine) settle(ctx context.Context) error {
 	}
 	if ended {
 		m.endRetires = ""
+	}
+	if p.Relaunch() && m.claim.State == StateIdle {
+		m.publish()
+		m.report(m.current(), StateIdle)
 	}
 	return nil
 }

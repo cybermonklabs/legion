@@ -10,7 +10,10 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 
+	"github.com/sjawhar/envoy/internal/cipher/logindb"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -18,7 +21,14 @@ import (
 func poolsOf(t *testing.T) map[string]*pgxpool.Pool {
 	t.Helper()
 	login := open(t, storetest.URL(t))
-	return map[string]*pgxpool.Pool{"the-pool-that-makes-the-tables": login.Pool, "a-pool-of-a-login": pathPool(t, login, 1)}
+	broker, err := store.New(t.Context(), setting, storetest.URL(t))
+	require.NoError(t, err)
+	t.Cleanup(broker.Close)
+	return map[string]*pgxpool.Pool{
+		"the-pool-that-makes-the-tables":     login.Pool,
+		"a-pool-of-a-login":                  pathPool(t, login, 1),
+		"a-pool-to-the-brokers-own-database": pathPool(t, logindb.In(broker, "broker_test"), 1),
+	}
 }
 
 func TestTheKernelAsksAfterEachConnectionToTheLoginsDatabase(t *testing.T) {
@@ -31,12 +41,12 @@ func TestTheKernelAsksAfterEachConnectionToTheLoginsDatabase(t *testing.T) {
 		require.NoError(t, err, name)
 		asks := map[string]int{}
 		require.NoError(t, socket.Control(func(fd uintptr) {
-			for option, number := range map[string]int{"idle": syscall.TCP_KEEPIDLE, "interval": syscall.TCP_KEEPINTVL, "count": syscall.TCP_KEEPCNT} {
+			for option, number := range map[string]int{"idle": syscall.TCP_KEEPIDLE, "interval": syscall.TCP_KEEPINTVL, "count": syscall.TCP_KEEPCNT, "unacknowledged": unix.TCP_USER_TIMEOUT} {
 				asks[option], err = syscall.GetsockoptInt(int(fd), syscall.IPPROTO_TCP, number)
 				require.NoError(t, err, "%s: %s", name, option)
 			}
 		}), name)
-		require.Equal(t, map[string]int{"idle": 10, "interval": 5, "count": 3}, asks, name)
+		require.Equal(t, map[string]int{"idle": 10, "interval": 5, "count": 3, "unacknowledged": 25_000}, asks, name)
 	}
 }
 

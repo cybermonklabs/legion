@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
 func documentRowOf(route core.ApiRoute) core.ProjectPathForAPI {
@@ -83,7 +84,7 @@ func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 			core.WriteError(w, r, apicode.DocSocketCredentialRefused, core.DocSocketCredentialRefusal)
 			return
 		}
-		if canonicalUUID(r.PathValue("room")) && !s.roomReadBy(r, reader.actor) {
+		if apiform.CanonicalUUID(r.PathValue("room")) && !s.roomReadBy(r, reader.actor) {
 			if !s.refusedBySocketCheck(w, r) {
 				socket.RefuseHiddenDocument(w)
 			}
@@ -153,7 +154,7 @@ func (s *server) callerReads(ctx context.Context, caller model.Actor, project st
 	if err != nil {
 		return false, err
 	}
-	return core.ViewerReads(viewer, project), nil
+	return viewer.Reads(project), nil
 }
 
 const documentProjectsByID = `select id::text, project_key from public.artifacts where id = any($1::uuid[]) and project_key is not null`
@@ -177,7 +178,7 @@ func (s *server) hiddenDocuments(ctx context.Context, documents []string) (map[s
 	}
 	hidden := map[string]bool{}
 	for _, object := range projects {
-		if !core.ViewerReads(reads, object.Project) {
+		if !reads.Reads(object.Project) {
 			hidden[object.Key] = true
 		}
 	}

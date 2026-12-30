@@ -27,6 +27,7 @@ import { storedMessages } from "../agent-view/stored-messages";
 import { AskEditHistory } from "../ask-body/AskCompletionCard";
 import { AskHandOn } from "../ask-body/AskHandOn";
 import { markdownText } from "../ask-body/ask-text";
+import { DeliveryRecipient } from "../conversation/DeliveryRecipient";
 import {
   type DeliveryOutcome,
   deliveryMode,
@@ -173,7 +174,9 @@ function AskerHandles({ asker }: { asker: Actor }): ReactNode {
       )}
       {tmux === undefined || tmux === "" ? null : (
         <CopyButton value={tmux} what="tmux target">
-          <span {...authorText}>{tmux}</span>
+          <code className="font-mono" {...authorText}>
+            {tmux}
+          </code>
         </CopyButton>
       )}
     </span>
@@ -239,6 +242,7 @@ interface Delivery extends DeliveryOutcome {
   readonly failure: string | null;
   readonly key: string;
   readonly keptFor: string | undefined;
+  readonly reached: string | null;
   readonly recipient: AgentPart;
   readonly retry: (bounds: WriteBounds) => Promise<unknown>;
   readonly surface: "card" | "mention";
@@ -343,6 +347,7 @@ function ItemControls({
         keptFor: keptForRole(row.target, row.session_id) ? row.target : undefined,
         neverTried: sendNeverTried(row),
         takenLater: takenLater(row, comment?.deliveries ?? []),
+        reached: row.session_id,
         recipient: deliveryRecipient(row, row.target),
         retry: (bounds: WriteBounds) =>
           api.createCommentDelivery(row.comment_id, row.target, mode, bounds),
@@ -363,6 +368,7 @@ function ItemControls({
         keptFor: keptForRole(target, row.session_id) ? target : undefined,
         neverTried: sendNeverTried(row),
         takenLater: takenLater(row, message?.deliveries ?? []),
+        reached: row.session_id,
         recipient: deliveryRecipient(row, target),
         retry: (bounds: WriteBounds) => api.createMessageDelivery(row.message_id, mode, bounds),
         state: deliveryOutcomeState(row.state),
@@ -474,7 +480,7 @@ function ItemControls({
                 {...authorText}
               >
                 <span>
-                  <AgentParts parts={[delivery.recipient]} /> · {}
+                  <DeliveryRecipient reached={delivery.reached} recipient={delivery.recipient} /> ·{" "}
                   {delivery.state === "queued" ? (
                     <AgentParts
                       parts={queuedAttemptParts(

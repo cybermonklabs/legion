@@ -4,16 +4,24 @@ package issues_test
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestCreateProjectDocumentJSONAndMultipart(t *testing.T) {
@@ -300,4 +308,119 @@ func TestAProjectArtifactListKeepsDeepHistoriesAndGzip(t *testing.T) {
 		t.Fatalf("gzip decoded %d bytes, with a different body than the %d identity bytes", len(decoded), plain.Body.Len())
 	}
 	t.Logf("project artifacts with 2177 versions: gzip %d bytes, identity %d bytes", compressed.Body.Len(), plain.Body.Len())
+}
+
+type pausingProjectArtifactFlush struct {
+	http.ResponseWriter
+	flushed chan struct{}
+	resume  <-chan struct{}
+	ctx     context.Context
+}
+
+func (w *pausingProjectArtifactFlush) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w *pausingProjectArtifactFlush) FlushError() error {
+	if err := http.NewResponseController(w.ResponseWriter).Flush(); err != nil {
+		return err
+	}
+	if w.flushed == nil {
+		return nil
+	}
+	close(w.flushed)
+	w.flushed = nil
+	select {
+	case <-w.resume:
+		return nil
+	case <-w.ctx.Done():
+		return w.ctx.Err()
+	}
+}
+
+//nolint:paralleltest // it captures the default access logger.
+func TestABrokenProjectArtifactStreamCutsItsHTTPBodyAndReleasesItsConnection(t *testing.T) {
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	apitest.CreateInteractionIssue(t, handler, "ACUT", "Project artifact stream", "# Spec\n")
+	document := testserver.CreateProjectDocument(t, handler, "ACUT", "Long history", "# First revision\n")
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into artifact_versions (artifact_id, number, markdown, authors, created_at)
+		select a.id, n, repeat('Edition ', 64) || n, jsonb_build_array(a.created_by), a.created_at
+		from artifacts a cross join generate_series(2, 160) n where a.id = $1
+	`, document.ID); err != nil {
+		t.Fatalf("seed the project document history: %v", err)
+	}
+	requireStreamPoolClean(t, database, 0)
+	logged := apitest.CaptureLog(t)
+	flushed, resume := make(chan struct{}), make(chan struct{})
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler.ServeHTTP(&pausingProjectArtifactFlush{ResponseWriter: w, flushed: flushed, resume: resume, ctx: r.Context()}, r)
+	}))
+	defer ts.Close()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	const target = "/api/v1/projects/ACUT/artifacts"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+target, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("X-Dispatch-User", "alice")
+	req.Header.Set("Accept-Encoding", "identity")
+	response, err := ts.Client().Do(req)
+	if err != nil {
+		t.Fatalf("start the project artifact list over HTTP: %v", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("project artifact stream status = %d, want 200", response.StatusCode)
+	}
+	var first [1]byte
+	if _, err := io.ReadFull(response.Body, first[:]); err != nil || first[0] != '[' {
+		t.Fatalf("first HTTP body byte = %q (%v), want '['", first, err)
+	}
+	select {
+	case <-flushed:
+	case <-ctx.Done():
+		t.Fatalf("the handler did not flush while the snapshot was open: %v", ctx.Err())
+	}
+
+	var pids []int32
+	if err := database.Pool.QueryRow(ctx, `
+		select coalesce(array_agg(pid), '{}'::integer[])
+		from pg_stat_activity
+		where datname = current_database() and state = 'idle in transaction'
+	`).Scan(&pids); err != nil {
+		t.Fatalf("find the fixture's open stream snapshot: %v", err)
+	}
+	if len(pids) != 1 || database.Pool.Stat().AcquiredConns() == 0 {
+		t.Fatalf("paused stream backends = %v, acquired = %d, want one open snapshot and an acquired connection",
+			pids, database.Pool.Stat().AcquiredConns())
+	}
+	var terminated bool
+	if err := database.Pool.QueryRow(ctx, "select pg_terminate_backend($1, 5000)", pids[0]).Scan(&terminated); err != nil || !terminated {
+		t.Fatalf("terminate the fixture's stream backend %d: terminated=%t, err=%v", pids[0], terminated, err)
+	}
+	close(resume)
+	rest, err := io.ReadAll(response.Body)
+	body := append(first[:], rest...)
+	if !errors.Is(err, io.ErrUnexpectedEOF) || json.Valid(body) {
+		t.Errorf("incomplete HTTP body: read %d bytes, json.Valid=%t, err=%v, want invalid JSON and unexpected EOF", len(body), json.Valid(body), err)
+	}
+
+	var line string
+	testwait.Eventually(t, "the interrupted project artifact request's access log", func() bool {
+		for _, candidate := range accesslogtest.Lines(logged.String()) {
+			if path, _ := horizontest.Field(candidate, "path"); path == target {
+				line = candidate
+				return true
+			}
+		}
+		return false
+	})
+	if aborted, _ := horizontest.Field(line, "aborted"); aborted != "true" {
+		t.Errorf("project artifact access log lacks aborted=true: %s", line)
+	}
+	if end, _ := horizontest.Field(line, "stream_end"); end != "database" {
+		t.Errorf("project artifact access log lacks stream_end=database: %s", line)
+	}
+	requireStreamPoolClean(t, database, 0)
 }

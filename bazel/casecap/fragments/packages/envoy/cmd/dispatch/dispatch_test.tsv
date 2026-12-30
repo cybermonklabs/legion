@@ -157,7 +157,6 @@
 ["TestDevSignInRefusesTheSignInSettings"]	120
 ["TestDispatchArmsNATSExitBeforeClosingHTTPListener"]	120
 ["TestDispatchBootMovesTheChangesACrashLeftPendingBeforeItServes"]	120
-["TestDispatchBootRestoresADecidedAskAnEarlierReleaseReworded"]	120
 ["TestDispatchBootRestoresAndRecordsNonTransactionalMigrationPastCleanupTimeout"]	120
 ["TestDispatchCIVerifyWatchBoundsTheWholeEnd"]	120
 ["TestDispatchCIVerifyWatchEndPreservesCloseReserve"]	120
@@ -328,7 +327,6 @@
 ["TestRetirePlainRefreshTokensAgainstAnUndiscoveredPoolKeepsEveryToken"]	120
 ["TestRetirePlainRefreshTokensStopsAtItsPassBound"]	120
 ["TestRunSubcommandRefusesAnUnknownSubcommand"]	120
-["TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit"]	120
 ["TestSIGTERMWithAnEditorConnectedSettlesItsDocumentBeforeExit"]	120
 ["TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget"]	120
 ["TestServedAndFormerAddressesAreRefusedAtBoot"]	120

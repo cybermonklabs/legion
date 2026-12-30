@@ -156,8 +156,8 @@ func documentRefsTo(t *testing.T, database *store.Store, artifactID, key string)
 
 // A mention inside an ask block has one source, the document, so it makes one edge and one
 // backlink after every writer of that ask's edges: the settlement of the new block, an edit of
-// the block in the document, a reword through PATCH /api/v1/asks/{id}, the answer, the restore
-// of a decided wording, the drain of the ask's owed index, refs.RebuildAll and the drain after
+// the block in the document, a reword through PATCH /api/v1/asks/{id}, the answer,
+// the drain of the ask's owed index, refs.RebuildAll and the drain after
 // it. An ask no block holds keeps its own question's edge, which the stand-alone ask at the end
 // shows. The answer is the ask's own, so a key its text names is the ask's one edge, a label it
 // selects adds none (the block's option line holds it already), and a key in the `answer`
@@ -185,7 +185,7 @@ func TestAMentionInsideAnAskBlockMakesOneEdgeAndOneBacklink(t *testing.T) {
 	requireOneBacklink(t, handler, database, base, "the settlement of the new ask block", option.Key, "/spec#b-")
 
 	// The block's edit in the document, which settlement takes into the ask's row
-	// (planEditedAskReferences).
+	// (asks.Reword).
 	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"actor": apitest.SessionActor(),
 		"ops":   []map[string]string{{"op": "replace", "find": "Which way for", "with": "Which path for"}},
@@ -212,30 +212,11 @@ func TestAMentionInsideAnAskBlockMakesOneEdgeAndOneBacklink(t *testing.T) {
 	requireOneBacklink(t, handler, database, base, "a reword through PATCH /api/v1/asks/{id}", option.Key, "/spec#b-")
 
 	// The answer, whose own words are the ask's one text: its key is the ask's edge.
-	answered := apitest.AnswerPartAsk(t, handler, testserver.ReadBlockAsk(t, handler, ask), "alice", nil, "Take "+answer.Key+" instead.")
+	apitest.AnswerPartAsk(t, handler, testserver.ReadBlockAsk(t, handler, ask), "alice", nil, "Take "+answer.Key+" instead.")
 	testserver.AwaitSettled(t, database, issue.PrimaryArtifactID)
 	requireOneBacklink(t, handler, database, base, "the answer", question.Key, "/spec#b-")
 	requireOneBacklink(t, handler, database, base, "the answer", option.Key, "/spec#b-")
 	requireOneBacklink(t, handler, database, base, "the answer", answer.Key, "/ask/")
-
-	// The restore of a decided wording: a task of an earlier release reworded the decided ask's
-	// row, and the boot's restoration writes the decided wording back and indexes it again.
-	apitest.RewordAsAnEarlierRelease(t, database, issue.Key, answered, "Which lane for "+question.Key+"?", answered.Options)
-	// That helper appends its ask.edited with max(seq) + 1 and leaves the issue's own counter
-	// where it was, which every later append of the server reads (events' nextOwnerSeq), so the
-	// counter is moved here: the rest of this test writes more events on this issue.
-	if _, err := database.Pool.Exec(ctx, `
-		update issues set last_seq = (select max(seq) from events where issue_key = $1) where key = $1
-	`, issue.Key); err != nil {
-		t.Fatalf("move the issue's event counter past the earlier release's event: %v", err)
-	}
-	if restored, _, err := documentService.RestoreDecidedWordings(ctx); err != nil || restored != 1 {
-		t.Fatalf("the restoration restored %d asks (%v), want the one block ask", restored, err)
-	}
-	testserver.AwaitSettled(t, database, issue.PrimaryArtifactID)
-	requireOneBacklink(t, handler, database, base, "the restore of the decided wording", question.Key, "/spec#b-")
-	requireOneBacklink(t, handler, database, base, "the restore of the decided wording", option.Key, "/spec#b-")
-	requireOneBacklink(t, handler, database, base, "the restore of the decided wording", answer.Key, "/ask/")
 
 	// The drain of the ask's owed index (planAskIfOwed).
 	if _, err := database.Pool.Exec(ctx, `update ask_block_state set owed_at = now() where ask_id = $1::uuid`, ask); err != nil {

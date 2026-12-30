@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -54,7 +55,7 @@ func (s *server) streamProjectArtifacts(w http.ResponseWriter, r *http.Request, 
 		s.Log().Warn("dispatch: set the write deadline for a project artifact listing", "error", err)
 	}
 	stream.body = bufio.NewWriterSize(&stream, projectArtifactBuffer)
-	err := s.readProjectArtifactStream(&stream, query, project, core.WantsDisplayTrees(r))
+	err := s.readProjectArtifactStream(&stream, query, project, texttrees.Wanted(r))
 	if err == nil {
 		err = stream.finish()
 	}

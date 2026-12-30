@@ -42,6 +42,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
@@ -167,6 +168,8 @@ type DepsInput struct {
 	// LargeFileStorage is DISPATCH_LARGE_FILE_STORAGE. See Deps.LargeFileStorage.
 	LargeFileStorage string
 	TestHooksEnabled bool
+	// InvocationsDeclared is DISPATCH_INVOCATIONS. See Deps.InvocationsDeclared.
+	InvocationsDeclared bool
 	// SafeDeleteHooks are the safe delete's test switches; see Deps.SafeDeleteHooks.
 	SafeDeleteHooks *safedeletehooks.Switches
 	// BeforeDeliveryCommit is for test processes only (cmd/dispatch:
@@ -255,7 +258,7 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 	if input.Events == nil {
 		input.Events = events.NewBroker()
 	}
-	var envoyClient *envoy.Client
+	var directory envoy.Directory
 	if envoyURL := strings.TrimSpace(input.EnvoyURL); envoyURL != "" {
 		options := []envoy.Option{envoy.WithToken(input.EnvoyToken)}
 		if input.EnvoyAccountTokenFile != "" {
@@ -273,7 +276,7 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		if input.Clock != nil {
 			options = append(options, envoy.WithClock(input.Clock))
 		}
-		envoyClient = envoy.New(envoyURL, options...)
+		directory = envoy.New(envoyURL, options...)
 	}
 	gitHub, err := newGitHubDeps(input.GitHubDepsInput, input.Store)
 	if err != nil {
@@ -309,7 +312,7 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		GoingDeps:                core.GoingDeps(input.GoingDepsInput),
 		RewriteDefine:            input.RewriteDefine,
 		TestModels:               input.TestModels,
-		Envoy:                    envoyClient,
+		Envoy:                    directory,
 		Events:                   input.Events,
 		ResolveWriteDestinations: input.ResolveWriteDestinations,
 		GithubDeps:               gitHub,
@@ -322,6 +325,7 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		Files:                    input.Files,
 		LargeFileStorage:         input.LargeFileStorage,
 		TestHooksEnabled:         input.TestHooksEnabled,
+		InvocationsDeclared:      input.InvocationsDeclared,
 		SafeDeleteHooks:          input.SafeDeleteHooks,
 		BeforeDeliveryCommit:     input.BeforeDeliveryCommit,
 		Notices:                  input.Notices,
@@ -672,6 +676,7 @@ func (s *server) mountRouteTable(mux RouteMux, routes []core.ApiRoute) {
 	composedV2 := servedAt(core.ApiV2, composed)
 	s.RouteIndexV2 = routeIndexV2Entries(composedV2)
 	s.openAPI.routes, s.CapabilityRoutes = v2Routes, composedV2
+	s.openAPI.invocationsDeclared = s.Deps.InvocationsDeclared
 	// The single reads GET /api/v2/reference-reads answers, each behind its own route's layers
 	// (reference_reads.go); a read it names that the table does not hold refuses the table.
 	s.ReferenceReads = referenceReadsMux(s, routes)
@@ -714,6 +719,7 @@ func (s *server) startRefusals(routes []core.ApiRoute) []string {
 
 func (s *server) routeHandler(route core.ApiRoute) http.HandlerFunc {
 	handler := s.routeLayers(route)
+	handler = s.addInvocationStepsToRefusals(route, handler)
 	// The row's request context is made once, with its transaction tracking and its calls to
 	// GitHub tagged as the API's (routeContext).
 	handler = s.decideServiceToken(s.decideBrokerToken(routeContext(handler)))
@@ -837,6 +843,9 @@ func routeLayerTable() []routeLayer {
 		// the same intent sent again without the header would be answered the key reused.
 		{applies: routeWrites, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 			return s.withinGoingRun(next, core.KeyedMethod(route))
+		}, judge: (*server).judgesNothing},
+		{applies: func(route core.ApiRoute) bool { return route.AuthorizeBeforeRun != nil }, wrap: func(_ *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+			return authorizeKeyedBeforeRun(route.AuthorizeBeforeRun, next)
 		}, judge: (*server).judgesNothing},
 		{applies: routeWrites, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 			var decoder *v2Decoder
@@ -1332,6 +1341,11 @@ func (s *server) startBoundedCheck(r *http.Request, check func(*http.Request) er
 // checks, which judge the credential every CredentialCheck from memory.
 const roomReadInterval = 15 * time.Second
 
+func refusedStatus(refused *apicode.Refused, r *http.Request) int {
+	_, status, _ := core.CodePair(core.RequestAPIVersion(r), refused.Code)
+	return status
+}
+
 func (s *server) refuseChangedLogin(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		pressed := r.Header.Values(contracts.DispatchLoginHeader)
@@ -1561,7 +1575,7 @@ func (s *server) settingsWriter(w http.ResponseWriter, r *http.Request, supplied
 	}
 	if !core.ActorNamesWriter(supplied) {
 		sent := core.RequestSessionSent(r)
-		core.WarnOfALoneCR(r, "session", sent)
+		apiform.WarnLoneCR(r.Context(), "session", sent)
 		if session := strings.TrimSpace(sent); session != "" {
 			supplied = &model.Actor{Kind: "session", ID: session}
 		}
@@ -1598,12 +1612,12 @@ func fieldScopeRefusal(credential *model.Credential, scope string) error {
 // The ask writes are left alone by one decision: the same card is drawn for an ask block written
 // in an ask's question, an option's label, an answer's text or a resolution's reason, and none of
 // those writes is refused, because an ask already reaches a person, so a block inside one is ugly
-// rather than silent; because that wording is held by the ask's own check (validateAskWording,
-// asks.go) and not by the body bound the rule sits beside; and because refusing a person's answer
-// text would stop the person answering the ask, which the rule exists to keep possible. Each
-// /api/v2 route of the same writes is left alone for its /api/v1 route's reason.
+// rather than silent; because that wording is held by the ask's own check
+// (asking.RefuseLongWording) and not by the body bound the rule sits beside; and because refusing a
+// person's answer text would stop the person answering the ask, which the rule exists to keep
+// possible. Each /api/v2 route of the same writes is left alone for its /api/v1 route's reason.
 const (
-	askEditExemption = "an edit's question and options are held by validateAskWording against the ask as it will be stored, and an ask block in an ask is left alone, as an ask's own wording is"
-	reviewExemption  = "while an approval request is open this route answers it, closing the ask with answerTransition, and the decision that leaves an ask's own wording alone leaves an answer's text alone too; the same reason text reaches the stored review unchecked through POST /api/v1/asks/{id}/answer (ask_transitions.go), so refusing one side would be inconsistent rather than protective. An ask block written there still draws a card nobody can answer on the approval chip"
+	askEditExemption = "an edit's question and options are held by asking.RefuseLongWording against the ask as it will be stored, and an ask block in an ask is left alone, as an ask's own wording is"
+	reviewExemption  = "while an approval request is open this route answers it, closing the ask with asking.Asks.AnswerRequest, and the decision that leaves an ask's own wording alone leaves an answer's text alone too; the same reason text reaches the stored review unchecked through POST /api/v1/asks/{id}/answer (asks/routes/end.go), so refusing one side would be inconsistent rather than protective. An ask block written there still draws a card nobody can answer on the approval chip"
 	handoffExemption = "the body is one JSON object, held to contracts.DispatchHandoffBodyMax and stored as sent with each CR LF and lone CR of its whitespace written as a line feed (handoffs.go); every reader is given its fields as JSON and none of it as Markdown, so no decision card is ever drawn from it"
 )

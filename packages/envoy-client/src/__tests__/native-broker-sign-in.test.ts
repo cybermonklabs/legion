@@ -40,6 +40,7 @@ function rig(about: { readonly expiresInMs?: number; readonly renewsAtOnce?: boo
         approveRequest: null,
         path: "",
         pathProblem: "",
+        listDiffers: "",
         authority,
       },
       key,

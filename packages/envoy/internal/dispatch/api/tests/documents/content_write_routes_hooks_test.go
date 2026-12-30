@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -104,7 +105,7 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 		return func(t *testing.T) *httptest.ResponseRecorder {
 			t.Helper()
 			response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/"+version+"/asks/"+id+"/instructed-rewrites",
-				api.AskRewriteInputForTest{Instructions: apitest.TourContentWriteInstructions}, "alice")
+				askroutes.AskRewriteInput{Instructions: apitest.TourContentWriteInstructions}, "alice")
 			if response.Code != http.StatusAccepted {
 				return response
 			}

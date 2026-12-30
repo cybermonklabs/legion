@@ -15,7 +15,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
 var (
@@ -82,9 +84,10 @@ const (
 		where login = $1 and ($2::text is null or thread_id::text = $2) order by thread_id`
 	messageMarksQuery = `select message_id::text, dismissed_at from user_agent_thread_dismissed
 		where login = $1 and ($2::text is null or message_id::text = $2) order by message_id`
-	askMarksQuery = `select ask_id::text, snoozed_until from user_ask_snooze
-		where login = $1 and ($2::text is null or ask_id::text = $2) order by ask_id`
 )
+
+var askMarksQuery = `select s.ask_id::text, s.snoozed_until from ` + askrows.SnoozedUnchecked + ` s
+	where s.login = $1 and ($2::text is null or s.ask_id::text = $2) order by s.ask_id`
 
 func (s *Server) MarksOf(ctx context.Context, actor model.Actor, kind string, only *string) ([]MarkV2, error) {
 	if kind == "agent" {
@@ -144,7 +147,7 @@ func scanMark(kind string, row pgx.CollectableRow) (MarkV2, error) {
 		if err := row.Scan(&mark.ID, &version, &at); err != nil {
 			return MarkV2{}, err
 		}
-		mark.ReadVersion, mark.ReadAt = &version, new(TimestampValue(at))
+		mark.ReadVersion, mark.ReadAt = &version, new(apiform.Timestamp(at))
 	case "thread":
 		var readThrough time.Time
 		var dismissedAt *time.Time
@@ -152,20 +155,20 @@ func scanMark(kind string, row pgx.CollectableRow) (MarkV2, error) {
 		if err := row.Scan(&mark.ID, &readThrough, &dismissedAt, &version); err != nil {
 			return MarkV2{}, err
 		}
-		mark.ReadThrough, mark.Dismissed, mark.DismissedAt = new(TimestampValue(readThrough)), new(dismissedAt != nil), TimestampPtr(dismissedAt)
+		mark.ReadThrough, mark.Dismissed, mark.DismissedAt = new(apiform.Timestamp(readThrough)), new(dismissedAt != nil), apiform.TimestampPtr(dismissedAt)
 		mark.Version = &version
 	case "message":
 		var dismissedAt time.Time
 		if err := row.Scan(&mark.ID, &dismissedAt); err != nil {
 			return MarkV2{}, err
 		}
-		mark.Dismissed, mark.DismissedAt = new(true), new(TimestampValue(dismissedAt))
+		mark.Dismissed, mark.DismissedAt = new(true), new(apiform.Timestamp(dismissedAt))
 	case "ask":
 		var snoozedUntil time.Time
 		if err := row.Scan(&mark.ID, &snoozedUntil); err != nil {
 			return MarkV2{}, err
 		}
-		mark.SnoozedUntil = new(TimestampValue(snoozedUntil))
+		mark.SnoozedUntil = new(apiform.Timestamp(snoozedUntil))
 	}
 	return mark, nil
 }

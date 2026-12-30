@@ -5,8 +5,8 @@ body: |-
   to the Dispatch server no longer has to edit one of those lists. The rule on real-clock sleeps in
   Go tests is gone from every module, with each `:go_sleep_test`, and nothing reads a
   `go_sleeps.txt` any more. The rule that each `TestMain` runs its tests through `testwait.Run` is
-  gone too. `go vet` checks what it checked, and `//packages/envoy:code_rules_vet` runs nothing
-  else over the files behind each build tag. `AGENTS.md` asks a reviewer about the faults that
+  gone too. `go vet` checks what it checked, and `//packages/envoy:go_vet_linux` runs it over the files behind each build tag, in
+  place of `:code_rules_vet`. `AGENTS.md` asks a reviewer about the faults that
   nobody would notice. The server behaves as before.
 time: 2026-12-28T04:25:00Z
 custom:

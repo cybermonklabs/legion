@@ -50,6 +50,16 @@ The side that defines a shape holds its source; the other side is generated from
 
 - The Dispatch server's cut of a long body is written in Go (`model.EventBody`); `dispatchEventBody` in `src/agent-stream.ts` copies it by hand, held to it by the fixture the Go test writes (`fixtures/dispatch-event-body.json`).
 
+- The command with which a Legion pane starts Claude Code is written in Go (`Argv` in `packages/daemon/internal/claudelaunch`).
+  `PANE_OPTIONS` in `packages/claude-envoy/src/claude-launch.ts` copies by hand the options of it that the plugin accepts from Legion's bridge alone: `--append-system-prompt-file`, `--input-format` and `--thinking-display`.
+  `fixtures/claude-pane/argv.json` holds a fresh and a resumed start: a Go test compares both with what it builds, and the plugin's tests read both, so an option that the plugin does not know fails them.
+  The same fixture fixes the bridge's session environment variable and the source-list filename suffix: the Go fixture test checks the producer's variable and path construction, and the plugin's hook and reader tests use the fixture's names.
+
+- The list of sources beside a transcript is the plugin's (`packages/claude-envoy/src/transcript-sources.ts`), and a pod's launcher writes one line of it by hand, the one that says that sources may be missing (`KeeperIncompleteSources` in `packages/daemon/internal/ompsessions/keeper_sources.go`).
+  `fixtures/claude-pane/moved-sources.ndjson` holds a list with that line: a Go test compares it with what the session table and a new disk get, and a test of the plugin reads it as `incomplete`.
+  The keeper fences each owner by adding empty lines to the database row and strips them before writing the source list locally.
+  A missing last newline or an entry with `complete: false` still makes the list `incomplete`, retaining each known source.
+
 - What the `dispatch` command sends for each argument is written in TypeScript (`packages/envoy-client/src/dispatch-commands/`); `commandCallOf` in the Dispatch server's `internal/dispatch/api` copies it by hand, for `POST /api/v2/me/capability-checks`.
   Nothing holds the copy to its source: a change to what a command sends changes `commandCallOf` too.
 
@@ -75,6 +85,8 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
   A reader keeps four cases apart: `none`, `sessions` (all of them), `incomplete` (others may be missing; with no ids, the plugin cannot tell), and no statement at all, which is a build that makes none.
   Only `none` and `sessions` prove that nothing is missing.
   A plugin that reads a chain late states a longer list under the same session, or `none` where it said `incomplete` before, so a reader applies the newest statement to everything it holds of that session.
+  A history page of a subagent's record, which was asked for through the subagent's `transcriptCursor` or through the `earlier` cursor of such a page, needs two statements: its own and the session's newest one together, and neither takes the other's place.
+  Only the page's own statement names a session that the subagent alone consulted, so a later `none` of the session says nothing about the words on that page.
   A state frame that only restates the sources keeps its `seq`, so a viewer that draws drops it as applied, and a reader of the sources must not.
 
 - A role's claim token comes only from `roleToken` (`src/legion-roles.ts`), which matches the daemon's `claim.NewToken` byte for byte.

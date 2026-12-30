@@ -142,7 +142,6 @@ type startupState struct {
 	waitFill         func()
 	waitCounts       func()
 	waitPush         func()
-	waitShares       func()
 	waitKeepWarm     func()
 	waitCancel       func()
 	waitMergeReads   func()

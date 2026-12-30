@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -157,7 +159,7 @@ func requireManagementWrites(t *testing.T, project testserver.ManagementProject,
 // works_step alone) and the controller of another project are each refused 403
 // STATUS_WRITE_NOT_PERMITTED, changing no issue or event, when they clear a Legion child's parent
 // on either PATCH route, unlink the open children of a Legion root through either status-change
-// route, move the child under the root of another Legion tree, or move it under the root of
+// route or the state PUT, move the child under the root of another Legion tree, or move it under the root of
 // another tree the same architect manages; a person and the project's proven controller make each
 // write.
 func TestWithProvenSessionsOnlyAPersonOrTheControllerTakesWorkOutOfALegionTree(t *testing.T) {
@@ -197,6 +199,10 @@ func TestWithProvenSessionsOnlyAPersonOrTheControllerTakesWorkOutOfALegionTree(t
 		{name: "unlink_children on PATCH /api/v2", shape: apitest.WholeTree, after: unlinked,
 			send: func(t *testing.T, _ *testserver.LegionStatusRig, as apitest.LegionCredential, tree apitest.ManagedTree) *httptest.ResponseRecorder {
 				return as.Send(t, http.MethodPatch, "/api/v2/issues/"+tree.Root, map[string]any{"status": "in_progress", "unlink_children": true})
+			}},
+		{name: "unlink_children on PUT /api/v2 state", shape: apitest.WholeTree, after: unlinked,
+			send: func(t *testing.T, _ *testserver.LegionStatusRig, as apitest.LegionCredential, tree apitest.ManagedTree) *httptest.ResponseRecorder {
+				return as.Send(t, http.MethodPut, apitest.IssueStatePath(tree.Root), map[string]any{"state": "in_progress", "unlink_children": true})
 			}},
 		{name: "transfer away on PATCH /api/v1", shape: apitest.WholeTree, send: away("v1"), after: movedAway},
 		{name: "transfer away on PATCH /api/v2", shape: apitest.WholeTree, send: away("v2"), after: movedAway},
@@ -242,7 +248,8 @@ func childStatusRouteNamed(t *testing.T, name string) childStatusRoute {
 // whose proven sessions are on, listed under the parent-status rule or not, an unproven session
 // naming the managing architect on the shared token and the proven architect of the Legion root are
 // each refused 403 STATUS_WRITE_NOT_PERMITTED, changing no issue or event, on every status route
-// (both PATCH routes, both cascades and both marked writes) when they move a working Legion child to
+// (both PATCH routes, both cascades, both marked writes and the state PUT with and without its
+// cascade) when they move a working Legion child to
 // icebox or triage, or the architect's own Legion root to triage or backlog; a person and the
 // project's proven controller make each move.
 func TestWithProvenSessionsOnlyAPersonOrTheControllerDefersLegionWork(t *testing.T) {
@@ -816,12 +823,45 @@ func TestParentlessRootDisplayStagesOnOrdinaryPatch(t *testing.T) {
 								{"worker-on-root", worker},
 								{"manager-of-another-tree", managerActor},
 								{"unrelated-architect", unrelatedActor},
-								{"project-daemon", daemon},
 								{"person", person},
 								{"shared-token-spoof", spoof},
 							} {
 								t.Run(caller.name, func(t *testing.T) {
 									requireRootDisplayRefused(t, rig, newRoot(t), route, caller.as, stage)
+								})
+							}
+							for _, plan := range []struct {
+								name  string
+								tasks []map[string]any
+								held  bool
+								taken bool
+							}{
+								{"no-plan", nil, false, true},
+								{"plan-of-steps", []map[string]any{{"id": "default", "steps": []string{"implement"}}}, false, true},
+								{"plan-of-steps-whose-plan-task-is-held", []map[string]any{{"id": "default", "steps": []string{"implement"}}}, true, false},
+								{"plan-of-tasks", []map[string]any{{"id": "work", "role": "implementer"}}, false, false},
+							} {
+								t.Run("project-daemon/"+plan.name, func(t *testing.T) {
+									root := newRoot(t)
+									if plan.tasks != nil {
+										apitest.RequireTaken(t, "the daemon selects the "+plan.name, daemon.Send(t, http.MethodPut,
+											"/api/"+route.version+"/issues/"+root+"/plans/"+uuid.NewString(),
+											map[string]any{"source": "default", "generation": 1, "tasks": plan.tasks}), http.StatusOK)
+									}
+									if plan.held {
+										workflow := "/api/v2/issues/" + root
+										read := apitest.DecodeBody[api.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the plan's custody",
+											daemon.Send(t, http.MethodGet, workflow+"/workflow", nil), http.StatusOK))
+										apitest.RequireTaken(t, "the daemon takes the plan task", daemon.Send(t, http.MethodPost, workflow+"/tasks/@plan/take",
+											apitest.TakeTaskBody(uuid.NewString(), uuid.NewString(), read.PlanCustody.ReadinessRevision)), http.StatusOK)
+									}
+									if !plan.taken {
+										requireRootDisplayRefused(t, rig, root, route, daemon, stage)
+										return
+									}
+									seq := apitest.IssueLastSeq(t, rig.Database, root)
+									apitest.RequireTaken(t, "the project's daemon sets "+stage, route.Write(t, rig, daemon, root, stage, false), http.StatusOK)
+									requireRootDisplayPatchRecord(t, rig, root, seq, stage, "status", stage, daemonEvent)
 								})
 							}
 							t.Run("root-architect", func(t *testing.T) {

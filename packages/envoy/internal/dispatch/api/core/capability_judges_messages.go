@@ -2,11 +2,10 @@ package core
 
 import (
 	"context"
-
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/inbox"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -74,7 +73,7 @@ func (s *Server) JudgeMessageCreate(ctx context.Context, q Queryer, caller RuleC
 		if !held {
 			return nil, ErrStepTargetUnreadable
 		}
-		if _, err := VisiblePersonMentions(ctx, q, inbox.MentionWrite{IssueKey: issueKey}, bodyPersonMentions(input.Body, s.Deps.Origins), nil); err != nil {
+		if _, err := VisiblePersonMentions(ctx, q, threads.Write{IssueKey: issueKey}, threads.PeopleIn(input.Body, s.Deps.Origins), nil); err != nil {
 			return nil, err
 		}
 	}

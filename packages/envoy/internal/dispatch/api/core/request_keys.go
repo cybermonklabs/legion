@@ -32,7 +32,7 @@ import (
 )
 
 const (
-	keyedAnswerKept = 1 << 20
+	KeyedAnswerKept = 1 << 20
 
 	keyedBodyMax     = maxArtifactBlobSize + 1<<20
 	KeyedBookkeeping = 10 * time.Second
@@ -71,7 +71,6 @@ func (row RouteRow) Keyed() KeyedRoute {
 	}
 }
 
-// refuseKeyed answers err, a refusal the keyed layer decides itself, as route answers one
 func (s *Server) RefuseKeyed(w http.ResponseWriter, r *http.Request, route KeyedRoute, err error, recovery json.RawMessage) {
 	if route.Refuse != nil {
 		route.Refuse(s, w, r, err, recovery)
@@ -136,10 +135,12 @@ func KeyedMethod(route ApiRoute) bool {
 }
 
 type RequestKeyClaim struct {
-	Login     string    `json:"-" dispatch:"private"`
-	Key       string    `json:"-" dispatch:"private"`
-	Attempt   int       `json:"-" dispatch:"private"`
-	CreatedAt time.Time `json:"-" dispatch:"private"`
+	Login      string    `json:"-" dispatch:"private"`
+	Key        string    `json:"-" dispatch:"private"`
+	Logical    string    `json:"-" dispatch:"private"`
+	Generation string    `json:"-" dispatch:"private"`
+	Attempt    int       `json:"-" dispatch:"private"`
+	CreatedAt  time.Time `json:"-" dispatch:"private"`
 }
 
 type RequestKeyClaimKey struct{}
@@ -188,23 +189,40 @@ func ResolvedCredential(ctx context.Context) *model.Credential {
 	return actor.Credential
 }
 
-func RequestKeyHeader(r *http.Request) (key string, present bool, err error) {
+type ParsedRequestKey struct {
+	Logical string `json:"-" dispatch:"private"`
+	wire    string
+}
+
+func (key ParsedRequestKey) Echo(w http.ResponseWriter) {
+	w.Header().Set(contracts.IdempotencyKeyHeader, key.wire)
+}
+
+func RequestKeyHeader(r *http.Request) (key ParsedRequestKey, present bool, err error) {
 	values := r.Header.Values(contracts.IdempotencyKeyHeader)
 	if len(values) == 0 {
-		return "", false, nil
+		return key, false, nil
 	}
 	invalid := Errorf(apicode.KeyInvalid,
 		"%s must be sent once, as 1 to %d letters, digits, '.', '_', ':' or '-', bare or in double quotes",
 		contracts.IdempotencyKeyHeader, contracts.IdempotencyKeyMax)
 	if len(values) != 1 {
-		return "", true, invalid
+		return key, true, invalid
 	}
-	key = strings.TrimSpace(values[0])
-	if len(key) >= 2 && key[0] == '"' && key[len(key)-1] == '"' {
-		key = key[1 : len(key)-1]
+	key.wire = values[0]
+	if RequestAPIVersion(r) == ApiV2 {
+		key.Logical = strings.Trim(key.wire, " \t")
+	} else {
+		key.Logical = strings.TrimSpace(key.wire)
 	}
-	if !RequestKeyPattern.MatchString(key) {
-		return "", true, invalid
+	if len(key.Logical) >= 2 && key.Logical[0] == '"' && key.Logical[len(key.Logical)-1] == '"' {
+		key.Logical = key.Logical[1 : len(key.Logical)-1]
+	}
+	if !RequestKeyPattern.MatchString(key.Logical) {
+		return ParsedRequestKey{}, true, invalid
+	}
+	if RequestAPIVersion(r) != ApiV2 {
+		key.wire = key.Logical
 	}
 	return key, true, nil
 }
@@ -272,6 +290,7 @@ type HeldRequestKey struct {
 	Committed        bool                   `json:"-" dispatch:"private"`
 	Lapsed           bool                   `json:"-" dispatch:"private"`
 	Expired          bool                   `json:"-" dispatch:"private"`
+	ChargedSession   string                 `json:"-" dispatch:"private"`
 
 	AnsweredBeforeReadCheck bool `json:"-" dispatch:"private"`
 }
@@ -331,6 +350,12 @@ func (held HeldRequestKey) StoredSuccess() []byte {
 	return held.Response
 }
 
+func (held HeldRequestKey) NoteChargedSession(ctx context.Context) {
+	if held.ChargedSession != "" {
+		accesslog.NoteActingSession(ctx, held.ChargedSession)
+	}
+}
+
 func (s *Server) ReplayStoredAnswer(w http.ResponseWriter, r *http.Request, route KeyedRoute, held HeldRequestKey, ended bool) {
 	if held.Kept && !ended {
 		if route.authorizeStoredSuccess != nil && *held.Status >= 200 && *held.Status < 300 &&
@@ -360,7 +385,7 @@ func (s *Server) ReplayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 		return
 	}
 	w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
-	cause := fmt.Sprintf("it was larger than the %d bytes a key keeps", keyedAnswerKept)
+	cause := fmt.Sprintf("it was larger than the %d bytes a key keeps", KeyedAnswerKept)
 	if ended {
 		cause = "it holds a comment or a message that was deleted, or a document version name a delete replaced"
 	}
@@ -391,7 +416,7 @@ func OutlivingTheClient(r *http.Request) context.Context {
 }
 
 type RecoveryPoint interface {
-	MessageRecovery | BroadcastRecovery | commentRecovery | StatusChangeRecovery | uploadRecovery | DefinitionRecovery | OutageRecovery | RunReportRecovery | IssueAdmissionRecovery
+	MessageRecovery | BroadcastRecovery | commentRecovery | StatusChangeRecovery | IssueStateRecovery | uploadRecovery | DefinitionRecovery | OutageRecovery | RunReportRecovery | IssueAdmissionRecovery
 }
 
 const requestKeyRecoveryUpdate = `
@@ -506,7 +531,7 @@ func (a *KeyedAnswer) Write(p []byte) (int, error) {
 	if a.Passed {
 		return a.W.Write(p)
 	}
-	if a.Body.Len()+len(p) <= keyedAnswerKept {
+	if a.Body.Len()+len(p) <= KeyedAnswerKept {
 		return a.Body.Write(p)
 	}
 	a.Passed = true

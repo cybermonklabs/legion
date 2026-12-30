@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -83,7 +84,7 @@ func TestSearchAskHitsCarryTheirAnswerState(t *testing.T) {
 		"selected": []string{"Brass"}, "text": "Brass resists wear.",
 	})
 	apitest.AnswerSearchAsk(t, handler, changed, map[string]any{
-		"text": "Neither metal: use steel.", "expected_answer_at": core.TimestampValueForTest(first.At),
+		"text": "Neither metal: use steel.", "expected_answer_at": apiform.Timestamp(first.At),
 	})
 	history := apitest.DecodeBody[apitest.AnswerHistoryRead](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+changed, nil, "alice"))
 	if len(history.Answers) != 2 {
