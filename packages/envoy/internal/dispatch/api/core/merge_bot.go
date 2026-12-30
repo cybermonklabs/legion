@@ -5,4 +5,5 @@ type MergeBotRecords interface {
 	MergeBotStagingReads
 	MergeBotTreeCheckReads
 	mergeBotJournalReads
+	mergeBotFirstReadinessReads
 }
