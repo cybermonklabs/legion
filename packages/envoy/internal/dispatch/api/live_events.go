@@ -181,9 +181,8 @@ type socketEventDelivery struct {
 	epoch  <-chan struct{}
 	ended  <-chan struct{}
 
-	// readsAgain is set while the events that the page reads again anyway are sent.
+	// readsAgain is set while events from before the start are sent to a page that was told to read all again.
 	readsAgain bool
-	created    []string
 }
 
 func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events []core.RelayedEvent) bool {

@@ -11,7 +11,6 @@ import (
 )
 
 const (
-	projectCreated       = "project.created"
 	projectAccessChanged = "project.access_changed"
 	accessGroupChanged   = "access_group.changed"
 )
@@ -62,9 +61,8 @@ func socketViewer(ctx context.Context) (model.Viewer, bool) {
 	return *reader.Viewer, true
 }
 
-// follow ends the subscription where the reader no longer reads a project that its page can have shown. privateNow is a
-// project that an event of now made private. The reader read before that event names it only if the server heard of its
-// creation, so it also counts where nothing was private then, or where this subscription sent its creation.
+// follow ends the subscription where the reader no longer reads a project that it read before. privateNow is a project
+// that the next event made private: the server may not have heard of its creation, so the reader before need not name it.
 func (d *socketEventDelivery) follow(ctx context.Context, after int64, privateNow *string) bool {
 	viewer, held := socketViewer(d.ctx)
 	if !held {
@@ -76,8 +74,7 @@ func (d *socketEventDelivery) follow(ctx context.Context, after int64, privateNo
 		return true
 	}
 	lost := slices.ContainsFunc(before.Sees, func(project string) bool { return !viewer.Reads(project) }) ||
-		privateNow != nil && viewer.Open && !viewer.Reads(*privateNow) &&
-			(access.SeesEveryRow(before) || slices.Contains(d.created, *privateNow))
+		privateNow != nil && viewer.Open && !viewer.Reads(*privateNow)
 	if !lost {
 		return true
 	}
@@ -98,11 +95,6 @@ func (d *socketEventDelivery) followAccessEvent(ctx context.Context, event model
 	}
 	var privateNow *string
 	switch event.Type {
-	case projectCreated:
-		if event.ProjectKey != nil && !viewer.Reads(*event.ProjectKey) {
-			d.created = append(d.created, *event.ProjectKey)
-		}
-		return false, true
 	case projectAccessChanged:
 		if madePrivate(event) {
 			if !d.readsAgain {
