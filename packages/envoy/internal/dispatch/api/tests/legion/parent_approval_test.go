@@ -10,10 +10,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -635,7 +635,7 @@ func TestParentApprovalLeavesBothPersonsApprovalRequestsOpen(t *testing.T) {
 		"divides": map[string]string{"read-title": f.ParentRequirementRef()},
 	})
 	apitest.RequireTaken(t, "record reviews without resolving either person's request", response, http.StatusCreated)
-	recorded := apitest.DecodeBody[api.ParentApprovalResponseForTest](t, response).Reviews
+	recorded := apitest.DecodeBody[issues.ParentApprovalResponseForTest](t, response).Reviews
 	if len(recorded) != 2 || recorded[0].ArtifactID != child.PrimaryArtifactID ||
 		recorded[1].ArtifactID != verification.Artifact.ID {
 		t.Fatalf("response reviews = %+v, want one review of each submitted document", recorded)

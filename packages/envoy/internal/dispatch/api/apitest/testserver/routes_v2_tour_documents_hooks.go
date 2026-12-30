@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -467,7 +468,7 @@ func (tour *RouteTour) SubscribeToDocument(t *testing.T, document string) string
 	}
 	session := "session-tour-subscriber-" + uuid.NewString()[:8]
 	tour.Listener.Mu.Lock()
-	tour.Listener.Interests[session] = []string{api.DocumentSubscriberBaseForTest(project, slug) + ".>"}
+	tour.Listener.Interests[session] = []string{documents.DocumentSubscriberBaseForTest(project, slug) + ".>"}
 	tour.Listener.Mu.Unlock()
 	return session
 }
