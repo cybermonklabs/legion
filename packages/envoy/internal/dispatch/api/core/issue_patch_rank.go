@@ -19,6 +19,7 @@ const rankMoveAttempts = 3
 const CloseCheckAttempts = 3
 
 const closeLockRetryWindow = 2 * time.Second
+
 const closeLockRetryDelay = 100 * time.Millisecond
 
 var errCloseLocksContended = errors.New("close locks contended after sampling an exact branch")
