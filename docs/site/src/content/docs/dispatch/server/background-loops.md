@@ -55,8 +55,9 @@ At its start, a process moves the rows that wait in the outbox of the delivery c
 
 With an embedder configured, Dispatch repairs the coverage of issues itself after a `worker` process registers.
 A window row lost from a document, comment, message or ask comes back only once its owner is marked owed, as `rebuild-refs` marks comments, messages and asks at once, and documents as they are indexed again.
-A row with text to embed that died under the configured embedder needs a new text, or `dead = false` and `confirmed_failures = 0` set by hand.
+A row with text to embed that died under the configured embedder needs a new text or, once search upkeep is active, `dead = false` and `confirmed_failures = 0` set by hand in `embedding_queue`.
 Then run `NOTIFY dispatch_embeddings`, because an idle queue sleeps until that notice and the change sends none.
+Search upkeep is active while `select activated_at from search_upkeep_state` answers a time.
 During a roll to another embedder, the vectors of the earlier one remain until no live process carries it.
 Nothing wakes the coverage loop when the last such process stops, so the loop looks for such vectors again about every `identityRecheckInterval`.
 

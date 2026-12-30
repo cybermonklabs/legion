@@ -717,6 +717,8 @@ func NamedTargetDocumentForTest(v *NamedTarget) string { return v.Document }
 
 var NatsExitWaitArmForTest = (*NatsExitWait).Arm
 
+var NearCopyCheckNotMadeForTest = nearCopyCheckNotMade
+
 const NearCopyNotMadeBoundForTest = NearCopyNotMadeBound
 
 func NewApiRouteForTest(f ApiRouteFieldsForTest) *ApiRoute {
@@ -923,6 +925,8 @@ type PastAnswerFieldsForTest struct {
 var PastWaitingOnStatementForTest = pastWaitingOnStatement
 
 var PersonCredentialForTest = personCredential
+
+const PersonMarksLockNamespaceForTest = personMarksLockNamespace
 
 type PersonNodeForTest = PersonNode
 

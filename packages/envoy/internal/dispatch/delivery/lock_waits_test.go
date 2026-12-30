@@ -16,6 +16,7 @@ import (
 //nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
 func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	database := storetest.Open(t)
+	drains := recordDrainTransactions(t, t.Context(), database.Pool)
 	const repo = "example/wait"
 	if _, err := database.Pool.Exec(t.Context(), `
 		insert into pull_request_window_facts (repo, number, head_sha) values ('example/wait', 7, 'head-7')`); err != nil {
@@ -32,9 +33,9 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		return lockDeployProgram(ctx, tx, "example/wait", "renderer")
 	}
 	changes := func(ctx context.Context, tx pgx.Tx) error {
-		batch := &pgx.Batch{}
+		batch := &store.LockBatch{}
 		queueLockChanges(batch)
-		return tx.SendBatch(ctx, batch).Close()
+		return store.SendBatch(ctx, tx, batch)
 	}
 	headLinkRead := func(ctx context.Context, tx pgx.Tx) error { return lockHeadLinkReadOf(ctx, tx, "example/wait", 7) }
 	headUpsert := func(ctx context.Context, tx pgx.Tx) error {
@@ -105,6 +106,50 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	t.Run("a repository's default-branch write (writeRepositoryBranch)", func(t *testing.T) {
 		requireRepositoryBranchWriteWait(t, database.Pool, repo)
 	})
+	t.Run("the move of the pending changes (DrainPending)", func(t *testing.T) {
+		requireDrainWait(t, database.Pool, changes, drains)
+	})
+}
+
+func requireDrainWait(t *testing.T, pool *store.Pool, hold func(context.Context, pgx.Tx) error, drains func() []drainTransaction) {
+	t.Helper()
+	ctx := t.Context()
+	drainer, pid := oneConnectionPool(t, pool)
+	if before := storetest.StatementTimeoutIn(t, drainer, "before the drain"); before != storetest.LockWaitRoleDefault {
+		t.Fatalf("the drain starts at statement_timeout %s, want %s", before, storetest.LockWaitRoleDefault)
+	}
+	recordPending(t, ctx, pool, "WARMED", 1)
+	if _, err := DrainPending(ctx, drainer); err != nil {
+		t.Fatalf("warm the drain's connection: %v", err)
+	}
+	drains()
+	recordPending(t, ctx, pool, "WAITED", 1)
+	holder, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rollbackOnItsOwnContext(ctx, holder)
+	if err := hold(ctx, holder); err != nil {
+		t.Fatalf("hold the change log's lock: %v", err)
+	}
+	drained := make(chan error, 1)
+	go func() {
+		_, err := DrainPending(ctx, drainer)
+		drained <- err
+	}()
+	if err, early := storetest.WaitForQueuedBehind(t, holder, pid, drained); early {
+		t.Fatalf("the drain answered %v before it queued behind the change log's lock", err)
+	}
+	storetest.HoldPastTheDefault(t)
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatalf("release the change log's lock: %v", err)
+	}
+	if err := testwait.Receive(t, "the drain that waited past the role default", drained); err != nil {
+		t.Fatalf("the drain answered %v after the change log's lock was released, want nil", err)
+	}
+	if moves := drains(); len(moves) != 1 || moves[0].moved != 1 || moves[0].bound != storetest.LockWaitRoleDefault.String() {
+		t.Fatalf("the moves after the wait = %+v, want one of 1 change under the role default %s", moves, storetest.LockWaitRoleDefault)
+	}
 }
 
 func requireRepositoryBranchWriteWait(t *testing.T, pool *store.Pool, repo string) {
@@ -170,14 +215,15 @@ func TestKeptHeadReadsRestoreTheBoundAndRejectOtherInputs(t *testing.T) {
 	tx := storetest.BoundedTransaction(t, database, 3*time.Second)
 	for _, reader := range []struct {
 		name string
-		db   interface {
-			store.Queryer
-			store.LockWaiter
-		}
-		q storetest.RowQuerier
+		read func(number int, head string, kept keptRead) (*keptAttribution, error)
+		q    storetest.RowQuerier
 	}{
-		{name: "pool", db: database.Pool, q: database.Pool},
-		{name: "transaction", db: tx, q: tx},
+		{name: "pool", q: database.Pool, read: func(number int, head string, kept keptRead) (*keptAttribution, error) {
+			return readKeptHeadAlone(ctx, database.Pool, "example/kept", number, head, "main", kept)
+		}},
+		{name: "transaction", q: tx, read: func(number int, head string, kept keptRead) (*keptAttribution, error) {
+			return readKeptHead(ctx, tx, "example/kept", number, head, "main", kept)
+		}},
 	} {
 		t.Run(reader.name, func(t *testing.T) {
 			before := storetest.StatementTimeoutIn(t, reader.q, "before the kept head reads")
@@ -196,7 +242,7 @@ func TestKeptHeadReadsRestoreTheBoundAndRejectOtherInputs(t *testing.T) {
 				{name: "credited unknown repository ID", number: 8, head: "head-7", digest: "kept-inputs"},
 			} {
 				t.Run(input.name, func(t *testing.T) {
-					stored, err := readKeptHead(ctx, reader.db, "example/kept", input.number, input.head, "main", keptRead{digest: input.digest, heldID: input.heldID})
+					stored, err := reader.read(input.number, input.head, keptRead{digest: input.digest, heldID: input.heldID})
 					if err != nil {
 						t.Fatalf("read the kept attribution: %v", err)
 					}

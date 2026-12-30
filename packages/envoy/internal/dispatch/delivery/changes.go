@@ -44,7 +44,7 @@ const changeLockKey = `6900, 0`
 
 const lockChangesStatement = `select pg_advisory_xact_lock(` + changeLockKey + `)`
 
-func queueLockChanges(batch *pgx.Batch) {
+func queueLockChanges(batch *store.LockBatch) {
 	store.QueueLockWait(batch, "take the delivery change log's lock", lockChangesStatement)
 }
 
@@ -54,7 +54,10 @@ const moveBatch = `delivery_changes_drain($1)`
 
 // DrainPending moves every waiting change into the change log, waiting its turn for the log's lock
 // for as long as ctx allows. It sends each batch's lock and move together, outside a transaction
-// block, so Postgres commits the move and frees the lock without waiting for this process.
+// block, so Postgres commits the move and frees the lock without waiting for this process. Such a
+// pipeline has no pgx.Tx for store.SendBatch, so it queues the statements of a lock wait itself. pgx
+// prepares every statement of a pipeline before the first one runs, so before the lift. Neither the
+// lock nor the move names a table, so neither waits for a lock there.
 func DrainPending(ctx context.Context, pool *store.Pool) (int64, error) {
 	var total int64
 	for {
@@ -74,7 +77,9 @@ func DrainPendingBatch(ctx context.Context, pool *store.Pool) (int64, bool, erro
 func drainOneBatch(ctx context.Context, pool *store.Pool) (int64, error) {
 	var moved int64
 	batch := &pgx.Batch{}
-	queueLockChanges(batch)
+	for _, statement := range [...]string{store.SaveStatementTimeout, store.LiftDefaultStatementTimeout, lockChangesStatement, store.RestoreStatementTimeout} {
+		batch.Queue(statement)
+	}
 	batch.Queue(`select `+moveBatch, drainBatch).QueryRow(func(row pgx.Row) error { return row.Scan(&moved) })
 	if err := pool.SendBatch(ctx, batch).Close(); err != nil {
 		return 0, fmt.Errorf("move the pending delivery changes into the change log: %w", err)
