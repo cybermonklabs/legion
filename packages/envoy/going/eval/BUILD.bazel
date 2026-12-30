@@ -9,6 +9,7 @@ go_library(
         "generate.go",
         "grade.go",
         "labels.go",
+        "plant.go",
         "render.go",
         "write.go",
     ],
@@ -20,11 +21,13 @@ go_library(
     importpath = "github.com/sjawhar/envoy/going/eval",
     visibility = ["//visibility:public"],
     deps = [
+        "//packages/envoy/going/agentwire",
         "//packages/envoy/going/chips",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/goingplan",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
@@ -34,6 +37,7 @@ go_library(
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/versions",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
     ],
 )
 
@@ -51,11 +55,13 @@ go_test(
     embed = [":eval"],
     services = ["postgres_dispatch"],
     deps = [
+        "//packages/envoy/going/agentwire",
         "//packages/envoy/going/chips",
         "//packages/envoy/internal/dispatch/app",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/goingplan",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/model",

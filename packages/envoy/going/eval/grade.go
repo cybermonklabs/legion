@@ -26,12 +26,12 @@ type Querier interface {
 }
 
 type Store struct {
-	Issues        map[string]StoredIssue
-	Comments      map[string]StoredComment
-	Messages      map[string]StoredMessage
-	Documents     map[string]StoredDocument
-	Asks          map[string]StoredAsk
-	hasPlanTables bool
+	Issues    map[string]StoredIssue
+	Comments  map[string]StoredComment
+	Messages  map[string]StoredMessage
+	Documents map[string]StoredDocument
+	Asks      map[string]StoredAsk
+	lastEvent int64
 }
 
 type StoredIssue struct {
@@ -101,10 +101,8 @@ func ReadStore(ctx context.Context, q Querier) (*Store, error) {
 		Issues: map[string]StoredIssue{}, Comments: map[string]StoredComment{}, Messages: map[string]StoredMessage{},
 		Documents: map[string]StoredDocument{}, Asks: map[string]StoredAsk{},
 	}
-	if err := q.QueryRow(ctx, `
-		select to_regclass('going_plan_landings') is not null and to_regclass('going_plans') is not null
-	`).Scan(&store.hasPlanTables); err != nil {
-		return nil, fmt.Errorf("eval: check whether the store has plan tables: %w", err)
+	if err := q.QueryRow(ctx, `select coalesce(max(id), 0) from events`).Scan(&store.lastEvent); err != nil {
+		return nil, fmt.Errorf("eval: read the last event: %w", err)
 	}
 	if err := store.readDocuments(ctx, q); err != nil {
 		return nil, err

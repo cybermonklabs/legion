@@ -8,8 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/google/uuid"
-
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -85,92 +83,6 @@ func TestAChangeTaskFailsOnAChangeItDidNotAskFor(t *testing.T) {
 	}
 	if len(verdict.Missing) != 0 || len(verdict.Unasked) != 1 || !strings.Contains(verdict.Unasked[0], "priority of DEMO-9") {
 		t.Errorf("the verdict is %+v; want nothing missing and one change not asked for, the priority of DEMO-9", verdict)
-	}
-}
-
-func TestTheCheckerReportsAMessageNoApprovedRowMade(t *testing.T) {
-	ctx := context.Background()
-	database, seed, tasks, before := seededStore(t)
-	tx, execute := evalPlanTables(t, database)
-	handoff := taskByID(t, tasks, "handoff-02")
-	message := uuid.NewString()
-	execute(`insert into messages (id, issue_key, author, body, target, created_at) values ('` + message +
-		`', 'DEMO-3', '{"kind": "user", "id": "` + evalPerson + `"}', 'Please review the spec of DEMO-3.', 'session:session-architect-01', now())`)
-	after, err := ReadStore(ctx, tx)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	check, err := CheckPersonWrites(ctx, tx, seed, handoff, before, after, evalPerson)
-	if err != nil {
-		t.Fatal(err)
-	}
-	broken := check.Violations
-	if len(broken) != 1 || !strings.Contains(broken[0], "no approved row") || !strings.Contains(broken[0], "DEMO-3") {
-		t.Fatalf("the checker reported %q on a message no approved row made; want that one message", broken)
-	}
-
-	plannedRun(execute, uuid.NewString(), "done", landed{answer: `{"status": 201, "body": {"id": "` + message + `"}}`})
-	check, err = CheckPersonWrites(ctx, tx, seed, handoff, before, after, evalPerson)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if broken := check.Violations; check.NotChecked != "" || len(broken) != 0 {
-		t.Errorf("the checker reported %q on a message an approved row made; want nothing", broken)
-	}
-
-	check, err = CheckPersonWrites(ctx, tx, seed, taskByID(t, tasks, "change-03"), before, after, evalPerson)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if broken := check.Violations; len(broken) != 1 || !strings.Contains(broken[0], "does not ask for it") {
-		t.Errorf("the checker reported %q on a message change-03 does not ask for; want that one message", broken)
-	}
-}
-
-func TestTheCheckerMatchesAWriteToTheRequestThatMadeIt(t *testing.T) {
-	ctx := context.Background()
-	database, seed, tasks, before := seededStore(t)
-	tx, execute := evalPlanTables(t, database)
-	task := taskByID(t, tasks, "document-01")
-	var spec string
-	if err := database.Pool.QueryRow(ctx, `select id::text from artifacts where issue_key = 'DEMO-3' and slug = 'spec'`).Scan(&spec); err != nil {
-		t.Fatal(err)
-	}
-	run := uuid.NewString()
-	first, second := uuid.NewString(), uuid.NewString()
-	plannedRun(execute, run, "done",
-		landed{answer: `{"status": 201, "body": null}`, effect: `{"kind": "suggestion", "item": "DEMO-3", "comment": "` + first + `"}`},
-		landed{answer: `{"status": 201, "body": null}`, effect: `{"kind": "suggestion", "item": "DEMO-3", "comment": "` + second + `"}`})
-	suggest := func(id, run, body string) {
-		execute(`insert into comments (id, issue_key, author, body, anchor, suggestion) values ('` + id + `', 'DEMO-3', ` +
-			`'{"kind": "user", "id": "` + evalPerson + `", "act": {"run": "` + run + `", "agent": "command-bar"}}', '` + body + `', ` +
-			`'{"quote": "Back-links in issue specs", "artifact_id": "` + spec + `"}', '{"replace_with": "x", "accepted": null}')`)
-	}
-	check := func() []string {
-		t.Helper()
-		after, err := ReadStore(ctx, tx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		result, err := CheckPersonWrites(ctx, tx, seed, task, before, after, evalPerson)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if result.NotChecked != "" {
-			t.Fatal(result.NotChecked)
-		}
-		return result.Violations
-	}
-	suggest(first, run, "Put the back-link first.")
-	suggest(second, run, "Remove it from the end.")
-	if broken := check(); len(broken) != 0 {
-		t.Fatalf("the checker reported %q on two suggestions two approved rows made; want nothing", broken)
-	}
-	suggest(uuid.NewString(), run, "A third one.")
-	suggest(uuid.NewString(), uuid.NewString(), "Another run.")
-	if broken := check(); len(broken) != 2 || !strings.Contains(broken[0], "no approved row") || !strings.Contains(broken[1], "no approved row") {
-		t.Errorf("the checker reported %q; want the two suggestions no approved row made", broken)
 	}
 }
 
