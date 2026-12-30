@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/bus/role_lane.go
++++ b/packages/envoy/internal/bus/role_lane.go
+@@ -24,7 +24,7 @@
+ 		client.coreQueues = queues
+ 		return client, RoleLaneQueue, nil
+ 	}
+-	if !errors.Is(err, ErrSubscriptionRefused) {
++	if errors.Is(err, ErrSubscriptionRefused) {
+ 		return nil, "", err
+ 	}
+ 	queue := ListenerQueue(machineID)

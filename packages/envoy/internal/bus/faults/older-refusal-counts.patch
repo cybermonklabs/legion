@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/bus/heard_errors.go
++++ b/packages/envoy/internal/bus/heard_errors.go
+@@ -59,7 +59,7 @@
+ 			return nil, nil, unheard
+ 		}
+ 		switch {
+-		case last.err == nil, SameError(last.err, before):
++		case last.err == nil:
+ 			refusal = nil
+ 		case refuses(last.err):
+ 			refusal = last.err

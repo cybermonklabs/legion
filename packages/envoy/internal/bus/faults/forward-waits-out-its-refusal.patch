@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/bus/nats.go
++++ b/packages/envoy/internal/bus/nats.go
+@@ -2708,7 +2708,7 @@
+ 	}
+ 	bounded, stop := f.watch.bound(deadlineCtx)
+ 	defer stop()
+-	waiting, stopWaiting := endsAtRefusal(bounded, f.watch.conn, f.heard, f.subject, f.unconfirmed)
++	waiting, stopWaiting := endsAtRefusal(bounded, f.watch.conn, nil, f.subject, f.unconfirmed)
+ 	defer stopWaiting()
+ 	for {
+ 		response, err := f.replies.NextMsgWithContext(waiting)

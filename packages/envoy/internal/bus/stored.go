@@ -887,9 +887,10 @@ func (c *Client) request(ctx context.Context, msg *nats.Msg, gated bool, again t
 		if err != nil {
 			return nil, err
 		}
-		reply, err := refusedByContext(c, ctx, func() []string { return []string{msg.Subject} }, func(sends context.Context) (*nats.Msg, error) {
-			return c.requestConfirmedOn(sends, watch, msg, gated, again)
-		})
+		reply, err := c.requestConfirmedOn(ctx, watch, msg, gated, again)
+		if err == nil && c.hasBucketRefusalLog.Load() {
+			c.clearBucketRefusals([]string{msg.Subject})
+		}
 		if !sentNothingWhileDown(ctx, err) {
 			return reply, namedHeldOn(ctx, c.lockHeld(ctx), watch.conn, err)
 		}
@@ -910,10 +911,14 @@ func (c *Client) watchForSend(ctx context.Context) (connWatch, error) {
 	return watch, nil
 }
 
+// RequestConfirmedOnConn is RequestConfirmedMsgOnConn for a message without headers.
 func RequestConfirmedOnConn(ctx context.Context, conn *nats.Conn, subject string, data []byte) (*nats.Msg, error) {
 	return RequestConfirmedMsgOnConn(ctx, conn, &nats.Msg{Subject: subject, Data: data})
 }
 
+// RequestConfirmedMsgOnConn sends msg on conn and answers the first reply to it, or ErrPublishDenied
+// where NATS refuses the message. It bounds a ctx without a deadline itself. On a connection that no
+// Client owns, a refusal that another error of the connection hides ends the request only with ctx.
 func RequestConfirmedMsgOnConn(ctx context.Context, conn *nats.Conn, msg *nats.Msg) (*nats.Msg, error) {
 	var unowned *Client
 	if _, ok := ctx.Deadline(); !ok {
@@ -967,6 +972,7 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 	defer stopWatching()
 	request := &nats.Msg{Subject: msg.Subject, Reply: inbox, Header: msg.Header, Data: msg.Data}
 	for wait := again; ; wait *= 2 {
+		heard := c.markErrors(conn)
 		err = c.publishConfirmedOn(ctx, requestCtx, watch, request)
 		if wait != again || errors.Is(err, ErrRequestLostWithConnection) {
 			if reply, refused := readyReply(replies); reply != nil || refused != nil {
@@ -981,9 +987,15 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 				(*begins)()
 			}
 		}
-		reply, unanswered, waitErr := c.nextReply(requestCtx, replies, wait)
-		if unanswered {
+		waiting, stopWaiting := endsAtRefusal(requestCtx, conn, heard, msg.Subject, err)
+		reply, unanswered, waitErr := c.nextReply(waiting, replies, wait)
+		denied := refusalThatEnded(waiting)
+		stopWaiting()
+		if unanswered || waitErr != nil && denied != nil {
 			if reply, waitErr = readyReply(replies); reply == nil && waitErr == nil {
+				if denied != nil {
+					return nil, denied
+				}
 				continue
 			}
 		}
@@ -1055,6 +1067,7 @@ func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, subject, re
 	defer func() { endReplies(subscription, replied && lifeCurrent(life)) }()
 	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
+	heard := c.markErrors(conn)
 	err = c.publishConfirmedOn(ctx, requestCtx, watch, &nats.Msg{Subject: subject, Reply: reply, Header: header})
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 		if errors.Is(err, ErrRequestLostWithConnection) {
@@ -1072,20 +1085,23 @@ func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, subject, re
 	if begins := c.replyWaitBegins.Load(); begins != nil {
 		(*begins)()
 	}
+	waiting, stopWaiting := endsAtRefusal(requestCtx, conn, heard, subject, err)
+	defer stopWaiting()
 	var answer *nats.Msg
 	select {
 	case answer = <-replies:
-	case <-requestCtx.Done():
-		if ctxErr := ctx.Err(); ctxErr != nil {
+	case <-waiting.Done():
+		denied := refusalThatEnded(waiting)
+		if ctxErr := ctx.Err(); denied == nil && ctxErr != nil {
 			return nil, cmp.Or(err, ctxErr)
 		}
-		if !lostWithConnection(requestCtx) {
+		if denied == nil && !lostWithConnection(requestCtx) {
 			return nil, requestCtx.Err()
 		}
 		select {
 		case answer = <-replies:
 		default:
-			return nil, fmt.Errorf("bus: request to %q: %w", subject, c.lostOrClosed(nil, false))
+			return nil, cmp.Or(denied, fmt.Errorf("bus: request to %q: %w", subject, c.lostOrClosed(nil, false)))
 		}
 	}
 	replied = true

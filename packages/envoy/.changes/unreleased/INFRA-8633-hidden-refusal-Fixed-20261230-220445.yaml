@@ -1,0 +1,17 @@
+kind: Fixed
+body: |-
+  When the NATS server refuses a listener's core request, stored forward or role claim request, the
+  request now ends at once with the refusal, also when the server refuses another message on the same
+  connection at the same moment. Before, the second refusal could hide the first. The refused request
+  then waited for its whole time and reported only that the publish was not known to have been
+  accepted.
+
+  When the listener's read of the stream's subjects fails for another reason, an older refusal on the
+  same connection no longer makes the listener treat that read as refused.
+
+  A refused subscription no longer counts as accepted when another refusal hides its own. When the
+  server refuses a publish together with the listener's role lane subscription, that refusal no longer
+  keeps the lane from opening or moves its subscription to another queue group.
+time: 2026-12-30T22:04:45Z
+custom:
+    Issue: INFRA-8633

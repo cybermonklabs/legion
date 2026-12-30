@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/bus/heard_errors.go
++++ b/packages/envoy/internal/bus/heard_errors.go
+@@ -123,6 +123,5 @@
+ 	if refuses(after.lastError) {
+ 		return after.lastError, nil
+ 	}
+-	refusal, _, unheard = mark.refusalBetween(ctx, conn, before, after.lastError, refuses)
+-	return refusal, unheard
++	return nil, nil
+ }

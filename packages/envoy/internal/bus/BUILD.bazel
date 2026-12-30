@@ -1,3 +1,4 @@
+load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # keep
@@ -42,6 +43,7 @@ go_library(
         "filter_subject.go",
         "github_rate_publish.go",
         "handover_notice.go",
+        "heard_errors.go",
         "hub_build.go",
         "intake.go",
         "keeper.go",
@@ -242,6 +244,7 @@ go_test(
         "handle_move_wait_test.go",
         "handshake_refusal_test.go",
         "held_test.go",
+        "hidden_refusal_test.go",
         "holds_within_test.go",
         "hook_run_superseded_test.go",
         "hook_stall_test.go",
@@ -550,6 +553,66 @@ go_test_part(
         anchored(ALONE),
     ],
     shared = True,
+)
+
+# keep
+go_test(
+    name = "hidden_refusal_control_test",
+    size = "small",
+    timeout = "short",
+    srcs = ["hidden_refusal_test.go"],
+    deadline = 60,
+    embed = [":bus"],
+    tags = ["manual"],
+    x_defs = {"github.com/nats-io/nats-server/v2/server.gitCommit": "e2e7cb1"},
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+# keep
+_CONTROLS = [(
+    "control_" + fault.replace("-", "_"),
+    fault,
+    filter,
+    message,
+) for fault, filter, message in [
+    ("hidden-refusal-not-asked", "TestTwoRequestsRefusedAtOneMomentBothEndAtOnce", "want ErrPublishDenied naming its own subject"),
+    ("older-refusal-counts", "TestAnOlderRefusalNeverAnswersALaterRequest", "an answer to the granted request before its reply yielded"),
+    ("forward-waits-out-its-refusal", "TestARefusalThatAnotherHidesEndsEachKindOfRequest/a_stored_forward", "a stored forward that NATS refused beside another ="),
+    ("hidden-subscription-refusal-accepted", "TestASubscriptionBesideAnotherRefusalIsJudgedByItsOwn/refused", "the refused subscription, with a refused publish behind it = <nil>"),
+    ("any-refusal-refuses-the-send", "TestACoreSendBesideAnotherRefusalIsJudgedByItsOwn/granted", "the granted subscription, with a refused publish behind it: accepted false"),
+    ("refused-lane-asks-no-other-queue", "TestARoleLaneBesideAnotherRefusalOpensInTheQueueItsGrantAllows/shared_queue_refused", "shared queue refused, with a refused publish behind the subscription:"),
+    ("older-refusal-answers-the-subjects-read", "TestAReadOfTheStreamsSubjectsIsNotRefusedByAnOlderRefusal", "counts as refused: the older refusal answered it"),
+]]
+
+# keep
+[go_control_run_test(
+    name = name,
+    size = "small",
+    timeout = "short",
+    deadline = 60,
+    filter = filter,
+    library = ":bus",
+    message = message,
+    patch = "faults/" + fault + ".patch",
+    services = [],
+    target_compatible_with = ["@platforms//os:linux"],
+    test = ":hidden_refusal_control_test",
+) for name, fault, filter, message in _CONTROLS]
+
+# keep
+control_run_inventory_test(
+    name = "control_run_inventory_test",
+    size = "small",
+    timeout = "short",
+    patches = glob(["faults/*.patch"]),
+    roots = ["packages/envoy/internal/bus/faults/"],
+    runs = [":" + control[0] for control in _CONTROLS],
 )
 
 # keep

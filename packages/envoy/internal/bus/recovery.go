@@ -161,6 +161,7 @@ func (c *Client) AddDisconnectHook(hook func()) {
 }
 
 func (c *Client) onDisconnect(nc *nats.Conn) {
+	c.heard.hear(nc, nil)
 	c.connectionChanged()
 	if nc != c.Connection() {
 		return

@@ -322,3 +322,23 @@ func TestRefusedPresenceCallsLogOneLineForEachConnection(t *testing.T) {
 		t.Fatalf("the client logged %d ERROR lines, want the %d of another bucket's puts alone:\n%s", errs, marks, logs.String())
 	}
 }
+
+func TestAnAnsweredRequestClearsTheLoggedRefusalOfItsBucket(t *testing.T) {
+	t.Parallel()
+	client, err := Connect([]string{testnats.URL(t)})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	subject := jsAPI("STREAM.MSG.GET", "KV_"+KnownSessionBucket)
+	key, tracked := client.bucketSubjectKey(subject)
+	if !tracked || !client.logBucketRefusal(key) {
+		t.Fatalf("the first refusal of %s is not logged (tracked %t)", subject, tracked)
+	}
+	if _, err := client.requestConfirmed(testwait.Context(t), subject, nil); err != nil {
+		t.Fatalf("request %s: %v", subject, err)
+	}
+	if !client.logBucketRefusal(key) {
+		t.Fatalf("the server answered a request to %s, and the next refusal of it is not logged", subject)
+	}
+}
