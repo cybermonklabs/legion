@@ -22,7 +22,7 @@ body: |-
   A person's request that states the length of its body still deletes, because Dispatch does not read that body.
   A write that waits on GitHub or an archive checks its credential again before its first storing write takes a connection, if the last credential resolution was more than one second ago.
   It writes nothing when the credential ended during that wait. The check runs outside the transaction, adds its resolution to the request's one auth-time observation, and excludes the wait.
-  A write that waits for an issue, a document or another row that is in use checks its credential once more just before it is stored, if that wait took more than four seconds, or more than one second for a secrets-broker token.
+  A write that waits for an issue, a document or another row that is in use checks its credential once more just before it is stored, if the last answer about the credential is more than four seconds old, or more than one second for a secrets-broker token.
   Before, a comment, a question or a new title was stored however long after its sign-in or token had ended.
   A write on a broker token can hold what it changes for up to one second longer while Dispatch asks the broker. Without an answer in that second, it is refused as an outage and stores nothing.
   A document socket whose credential expires during its managed-plan read is refused with that credential's 401.

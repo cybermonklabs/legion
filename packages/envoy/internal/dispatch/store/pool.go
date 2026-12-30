@@ -2383,9 +2383,11 @@ func beginWithinAcquireBound(ctx, acquireCtx context.Context, pool *pgxpool.Pool
 // An error rolls the transaction back, and Commit returns that error.
 // What a step writes commits with the transaction's own writes or not at all. A request's context
 // holds steps in four slots, which a transaction takes in this order: the Legion fence's
-// (WithFenceStep), the write check's (WithBeforeWriteCommit), which a read-only transaction does not
-// take, the request-write steps (WithBeforeRequestWriteCommit), and the ordinary steps
-// (WithBeforeCommit), the keyed layer's commit mark among them. A ReadSnapshot takes none of them.
+// (WithFenceStep), the request-write steps (WithBeforeRequestWriteCommit), the write check's
+// (WithBeforeWriteCommit), which a read-only transaction does not take, and the ordinary steps
+// (WithBeforeCommit), the keyed layer's commit mark among them. The fence's and the request-write
+// steps can wait for a lock, and the write check judges what ended during those waits, so it
+// follows them. A ReadSnapshot takes none of them.
 // After an error no COMMIT is sent and no later step runs, and Commit returns the error wrapped in
 // a *BeforeCommitError.
 type BeforeCommit func(ctx context.Context, tx pgx.Tx) error
@@ -2443,11 +2445,11 @@ type beforeRequestWriteCommitKey struct{}
 func beforeCommitOf(ctx context.Context, readOnly bool) BeforeCommit {
 	ordinary, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
 	requestWrite, _ := ctx.Value(beforeRequestWriteCommitKey{}).(BeforeCommit)
-	steps := chainBeforeCommit(requestWrite, ordinary)
+	steps := ordinary
 	if !readOnly {
 		steps = chainBeforeCommit(writeCheckOf(ctx).commit, steps)
 	}
-	return chainBeforeCommit(FenceStepOf(ctx), steps)
+	return chainBeforeCommit(FenceStepOf(ctx), chainBeforeCommit(requestWrite, steps))
 }
 
 func chainBeforeCommit(first, then BeforeCommit) BeforeCommit {
@@ -2466,9 +2468,10 @@ func chainBeforeCommit(first, then BeforeCommit) BeforeCommit {
 }
 
 // WithBeforeRequestWriteCommit adds a step on every transaction a store.Pool opens under ctx or a
-// context derived from it, but a ReadSnapshot, before ordinary steps. Steps in this slot run in
-// installation order. An independent side effect must use WithoutRequestWriteCommit to omit them
-// without removing ordinary steps.
+// context derived from it, but a ReadSnapshot, before the write check's and the ordinary steps.
+// Steps in this slot run in installation order. A side record of the request must omit them with
+// WithoutBeforeCommit, which omits the key's commit mark too: a record that marks the key would
+// have a repeat told that the write landed.
 func WithBeforeRequestWriteCommit(ctx context.Context, step BeforeCommit) context.Context {
 	earlier, _ := ctx.Value(beforeRequestWriteCommitKey{}).(BeforeCommit)
 	return context.WithValue(ctx, beforeRequestWriteCommitKey{}, chainBeforeCommit(earlier, step))

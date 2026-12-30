@@ -398,6 +398,51 @@ func TestAWriteWhoseBrokerTokenEndsWhileItWaitsForALockStoresNothing(t *testing.
 	}
 }
 
+// TestAControllersWriteWhoseTokenEndsWhileItsBindingIsHeldStoresNothing catches a settings write of a
+// project's controller that asks about its token first and then waits for the row that binds the
+// controller, which the write reads again just before it commits.
+//
+// Control: with that read after the question, the ended token's write is stored.
+func TestAControllersWriteWhoseTokenEndsWhileItsBindingIsHeldStoresNothing(t *testing.T) {
+	t.Parallel()
+	const token, project = "a-controller-behind-a-lock", apitest.BrokerTestProject
+	for _, revoked := range []bool{true, false} {
+		t.Run(fmt.Sprintf("revoked: %t", revoked), func(t *testing.T) {
+			t.Parallel()
+			fake := clocktest.New(time.Now())
+			rig := testserver.NewControllerAPIRig(t, testserver.TestServerOptions{Clock: fake}, func(options *ciphertoken.Options) { options.Now = fake.Now })
+			rig.SaySession(token, project, apitest.BrokerTestSession)
+			rig.PublishRevision(t, project, new(apitest.BrokerTestSession), 1)
+			write := func() *http.Request {
+				request := rig.Caller.Presenting(t, http.MethodPatch, "/api/v2/projects/"+project, token, map[string]any{"default_assignee": apitest.BrokerTestPerson})
+				request.Header.Set(contracts.IdempotencyKeyHeader, "a-setting-behind-a-lock")
+				return request
+			}
+			binding := lockstep.HoldRow(t, rig.Database, &lockstep.Hold{Name: "the controller's binding", Step: "binding"},
+				`select 1 from project_controllers where project_key = $1 for update`, project)
+			answer := apitest.StartResultRequest(rig.Handler, write())
+			apitest.AwaitLockWaiters(t, rig.Database, 1)
+			if revoked {
+				rig.Broker.Says(token, ciphertoken.Introspection{Active: false})
+			}
+			fake.Advance(apitest.RevokedWithin)
+			binding.Release()
+			late := testwait.Receive(t, "the setting to be answered", answer)
+			stored := apitest.CountRows(t, rig.Database, `select count(*) from projects where key = $1 and default_assignee = $2`, project, apitest.BrokerTestPerson)
+			if !revoked {
+				if late.Code != http.StatusOK || stored != 1 {
+					t.Errorf("the live controller's setting was answered %d %s with %d stored, want 200 and one", late.Code, late.Body, stored)
+				}
+				return
+			}
+			requireAnsweredAsANewRequest(t, late, rig.Serve(write()), http.StatusUnauthorized, "BROKER_TOKEN_NOT_ACTIVE")
+			if stored != 0 {
+				t.Errorf("the ended token's setting is stored %d times, want none", stored)
+			}
+		})
+	}
+}
+
 // TestAWriteThatCommitsInTimeAsksNothing holds the cost: a write open for four seconds sends BEGIN,
 // its own statement and COMMIT, as it did before. One open for longer asks on its own connection:
 // under the pool's guard, a question on a second one fails the write.

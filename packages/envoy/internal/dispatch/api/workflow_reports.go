@@ -182,7 +182,7 @@ func (s *server) commitRunReport(write runReportWrite, daemonOnly bool, run func
 	}
 	if write.pullRead != nil {
 		if err := s.recheckBrokerWriter(write.request, tx, writer.Caller); err != nil {
-			return nil, nil, &core.WriteCredentialRefusal{Err: err}
+			return nil, nil, refuseWrite(ctx, core.WriteCredentialOf(ctx), err)
 		}
 	}
 	answer, err := run(&write)

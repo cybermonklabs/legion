@@ -220,6 +220,9 @@ func TestTaskReportRechecksThePresentedCredentialAfterPullIdentityRead(t *testin
 				if answer.Body.String() != fresh.Body.String() {
 					t.Errorf("the in-flight report was refused with %s, want what the token's fresh request got: %s", answer.Body, fresh.Body)
 				}
+				if echoed := answer.Header().Values(contracts.IdempotencyKeyHeader); len(echoed) != 0 {
+					t.Errorf("the refused report names its key %q, want no key, as the refusal of a new request names none", echoed)
+				}
 				if receipts != 0 || acceptances != 0 || newEvents != 0 {
 					t.Errorf("revoked report left %d receipts, %d keyed acceptances and %d acceptance events, want zero of each", receipts, acceptances, newEvents)
 				}
