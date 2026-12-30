@@ -11,8 +11,8 @@ mod reads;
 pub mod record;
 
 use crate::digests::Digests;
-use crate::graph::{Graph, Node};
-use crate::project::{self, Header, Module, Project, sha256};
+use crate::graph::{Graph, Leads, Node, Start};
+use crate::project::{self, Module, Project, sha256};
 use crate::toolchain::{Stamp, stamp_of};
 use incremental::message::{Answer, Asked, Output, Question};
 use incremental::place::Below;
@@ -514,65 +514,37 @@ pub fn steps(project: &Project, graph: &Graph) -> Result<Vec<Step>> {
 
 /// The modules that the build needs beside those that the targets reach: the roots of each library whose shared library
 /// it makes (`LeanLib.recBuildShared` builds all modules of the library). `found` has the header of each node that has one.
-pub(crate) fn more_targets(project: &Project, nodes: &[Node], found: &[Option<Header>]) -> Vec<usize> {
-    let modules: Vec<(usize, Vec<usize>)> = nodes
-        .iter()
-        .zip(found)
-        .filter_map(|(node, header)| {
-            let imports = header.as_ref()?.imports.iter().filter_map(|import| project.module(&import.module));
-            Some((node.module?, imports.collect()))
-        })
-        .collect();
-    let index: HashMap<usize, usize> = modules.iter().enumerate().map(|(at, (module, _))| (*module, at)).collect();
-    let lib = |module: usize| project.modules[module].lib;
-    // For each module, the libraries of its transitive imports: all of them, and those that precompile. It is found after
-    // those that the module imports. Where modules import each other that does not hold, and the graph ends with that.
-    let mut reached: Vec<Option<(HashSet<usize>, HashSet<usize>)>> = vec![None; modules.len()];
-    let mut is_met = vec![false; modules.len()];
-    for start in 0..modules.len() {
-        let mut way = vec![start];
-        while let Some(&at) = way.last() {
-            let imports = &modules[at].1;
-            if !std::mem::replace(&mut is_met[at], true) {
-                way.extend(imports.iter().filter_map(|import| index.get(import)).filter(|other| !is_met[**other]));
-                continue;
-            }
-            way.pop();
-            if reached[at].is_some() {
-                continue;
-            }
-            let (mut all, mut precompiled) = (HashSet::new(), HashSet::new());
-            for import in imports {
-                all.insert(lib(*import));
-                if project.libs[lib(*import)].native.should_precompile {
-                    precompiled.insert(lib(*import));
-                }
-                if let Some((more, native)) = index.get(import).and_then(|other| reached[*other].as_ref()) {
-                    all.extend(more);
-                    precompiled.extend(native);
-                }
-            }
-            reached[at] = Some((all, precompiled));
+///
+/// A module asks for the libraries of all that it imports, also through others: for those that precompile, and for each where
+/// its own library precompiles its imports or is made itself. To look at what each module names is enough. On the way to a
+/// module further below, the first library that is another one is asked for, and then asks for the next itself; and one that
+/// precompiles is asked for by the last module before it that is of another one.
+pub(crate) fn more_targets(project: &Project, nodes: &[Node], found: &[Option<Start>]) -> Vec<usize> {
+    let count = project.libs.len();
+    let (lib, native) = (|module: usize| project.modules[module].lib, |lib: usize| &project.libs[lib].native);
+    // Whether a module of the one library names one of the other.
+    let mut imports = vec![false; count * count];
+    for (node, start) in nodes.iter().zip(found) {
+        let (Some(module), Some(start)) = (node.module, start) else { continue };
+        for import in start.imports.iter().filter_map(Leads::of_project) {
+            imports[lib(module) * count + lib(import)] = true;
         }
     }
-    let mut shared: HashSet<usize> = HashSet::new();
+    let mut is_made = vec![false; count];
     loop {
-        let before = shared.len();
-        for ((module, _), reached) in modules.iter().zip(&reached) {
-            let own = lib(*module);
-            let (all, precompiled) = reached.as_ref().expect("each module was met");
-            let wanted =
-                if project.libs[own].native.precompile_imports || shared.contains(&own) { all } else { precompiled };
-            shared.extend(wanted.iter().filter(|other| **other != own));
+        let before = is_made.clone();
+        for own in 0..count {
+            for other in (0..count).filter(|other| *other != own && imports[own * count + other]) {
+                is_made[other] |= native(own).precompile_imports || is_made[own] || native(other).should_precompile;
+            }
         }
-        if shared.len() == before {
+        if is_made == before {
             break;
         }
     }
-    let mut more: Vec<usize> = shared
-        .into_iter()
-        .flat_map(|lib| project.libs[lib].native.roots.iter().filter_map(|root| project.module(root)))
-        .collect();
+    let made = (0..count).filter(|lib| is_made[*lib]);
+    let mut more: Vec<usize> =
+        made.flat_map(|lib| native(lib).roots.iter().filter_map(|root| project.module(root))).collect();
     more.sort_unstable();
     more
 }
