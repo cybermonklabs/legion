@@ -1597,7 +1597,7 @@ func TestAPersonsPodActsForItsOwnerWithNoEntry(t *testing.T) {
 		{"engineering's account with a token of the other cluster", podPersonAccount, "other-cluster-uid", "ACCOUNT_NOT_LISTED", elsewhere, elsewhereKey, podpersontest.Owned("ada")},
 		{"an account of a namespace no roster names", "system:serviceaccount:legion:agent-session", "other-namespace-uid", "ACCOUNT_NOT_LISTED", central, centralKey, podpersontest.Owned("ada")},
 		{"another account of engineering", "system:serviceaccount:engineering:fans", "other-account-uid", "ACCOUNT_NOT_LISTED", central, centralKey, podpersontest.Owned("ada")},
-		{"a pod labelled bob, whom no roster lists", podPersonAccount, "bob-pod-uid", "PERSON_NOT_ENTITLED", central, centralKey, podpersontest.Owned("bob")},
+		{"a pod labelled carol, whom no roster lists", podPersonAccount, "carol-pod-uid", "PERSON_NOT_ENTITLED", central, centralKey, podpersontest.Owned("carol")},
 		{"an unlabelled pod", podPersonAccount, "unlabelled-pod-uid", "POD_UNOWNED", central, centralKey, map[string]string{"app": "agent"}},
 		{"a pod the cluster no longer holds", podPersonAccount, "gone-pod-uid", "TOKEN_INVALID", central, centralKey, nil},
 	} {
