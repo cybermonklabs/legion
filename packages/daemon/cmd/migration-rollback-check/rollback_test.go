@@ -17,6 +17,12 @@ func TestRollbackColumnReads(t *testing.T) {
 			"const all = `select r.* from archive.records r`\n" +
 			"// select unused from claims;\n",
 		"store/reads_test.go": "package store\nconst testRead = `select unused from claims`\n",
+		"record/v36_reads.go": "package record\n" +
+			"const planTaskColumns = `plan_tasks.position, plan_tasks.join_reported, plan_tasks.join_return_to`\n" +
+			"const planRead = `select ` + planTaskColumns + ` from plan_tasks where issue = $1`\n" +
+			"const phaseRead = `select step_task, step_place from phases where issue = $1`\n" +
+			"const attemptRead = `select place, starts from step_starts where issue = $1`\n" +
+			"const pullRequestRead = `select forward_read from pull_requests where issue = $1`\n",
 	}
 	for _, tc := range []struct {
 		name string
@@ -24,9 +30,21 @@ func TestRollbackColumnReads(t *testing.T) {
 		want []string
 	}{
 		{
-			name: "drops both old columns",
+			name: "historical v35.5.0 suspension drops",
 			sql:  "alter table public.claims drop column if exists suspended_by, drop step_suspended;",
 			want: []string{"public.claims.suspended_by", "public.claims.step_suspended"},
+		},
+		{
+			name: "historical v36.1.1 to main after retained history and GitHub read row migrations",
+			sql: `alter table plan_tasks drop column position, drop column join_reported, drop column join_return_to;
+alter table phases drop column step_task, drop column step_place;
+alter table step_starts drop column place, drop column starts;
+alter table pull_requests drop column if exists forward_read;`,
+			want: []string{
+				"public.plan_tasks.position", "public.plan_tasks.join_reported", "public.plan_tasks.join_return_to",
+				"public.phases.step_task", "public.phases.step_place",
+				"public.step_starts.place", "public.step_starts.starts", "public.pull_requests.forward_read",
+			},
 		},
 		{
 			name: "renames a column",
