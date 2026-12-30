@@ -181,14 +181,6 @@ func (r *RecordRevisions) watch(ctx context.Context, changed <-chan struct{}) er
 		go bus.DrainWatcher(watcher)
 	}()
 	defer r.detach()
-	// read holds what the watch reads until it has caught up: at the end-of-scan marker after no
-	// entry, or after an entry the consumer counts no record behind (Delta 0). nats.go's marker alone
-	// can come early: an ordered consumer that nats.go makes again before its first delivery starts
-	// at the stream's first sequence, and counts those records toward the first one's pending total.
-	// readThrough is the last revision the read was handed, from where a resume starts. A read that
-	// was handed nothing from one probe to the next starts again, and kvwatch.ResumeFrom decides
-	// from where: a purge can take the records it waits for, and nats.go then hands it neither them
-	// nor a marker.
 	read, readThrough, marked, behind := map[string]revisionAt{}, uint64(0), false, false
 	if from > 0 {
 		readThrough = from - 1
@@ -316,11 +308,6 @@ func (r *RecordRevisions) attach(read map[string]revisionAt, state bus.StreamSta
 	r.attachRead(read, state, changed, false, through)
 }
 
-// attachRead attaches the watch on what one watch read before its end-of-scan marker: every
-// record, which replaces the revisions held, or, resumed, the records after the last revision read,
-// which join them. through is the last revision the read leaves the watch complete through. It
-// drops each revision below the stream's first sequence in state, as a fresh watch would not read
-// it: a purge or the stream's age limit took it while the watch was away.
 func (r *RecordRevisions) attachRead(read map[string]revisionAt, state bus.StreamState, changed <-chan struct{}, resumed bool, through uint64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -356,8 +343,6 @@ func (r *RecordRevisions) attachRead(read map[string]revisionAt, state bus.Strea
 	r.through, r.resumable = through, true
 }
 
-// followedLocked is the stream the watch last followed whole, as kvwatch.ResumeFrom reads it, or
-// none once nothing it read can be resumed.
 func (r *RecordRevisions) followedLocked() bus.StreamState {
 	if !r.resumable {
 		return bus.StreamState{}
@@ -371,7 +356,6 @@ func (r *RecordRevisions) detach() {
 	r.detachLocked()
 }
 
-// detachLocked marks the watch unwatched and keeps what it read, which a resume goes on from.
 func (r *RecordRevisions) detachLocked() {
 	r.watched, r.changed = false, nil
 	r.generation++

@@ -51,9 +51,6 @@ func (p *presented) count(token string) int {
 	return n
 }
 
-// renewalOf is when the keeper of a login made at loggedIn on token starts to log in again: 10
-// minutes before the token expires, or 2 minutes before the soonest end of the login, which is
-// natscred.ShortestCalloutLife of natscred.LoginLife or of the rest of the token, whichever is first.
 func renewalOf(t *testing.T, token string, loggedIn time.Time) time.Time {
 	t.Helper()
 	expiry, err := natscred.ExpiryOf(token)
@@ -65,7 +62,6 @@ func renewalOf(t *testing.T, token string, loggedIn time.Time) time.Time {
 	return expiry.Add(-natscred.ServiceRenewBefore)
 }
 
-// awaitRenewalOf waits for the keeper to wait for the renewal of the login it just made on token.
 func awaitRenewalOf(t *testing.T, fake *clocktest.Fake, token string) {
 	t.Helper()
 	fake.AwaitArmedAt(t, "the keeper's wait for the next renewal", renewalOf(t, token, fake.Now()))
@@ -328,8 +324,6 @@ func TestAServiceKeeperCutsNoLoginMadeWhileItProbed(t *testing.T) {
 	testwait.Receive(t, "that reconnect", reconnected)
 	close(release)
 	awaitRenewalOf(t, fake, token)
-	// The keeper reconnects, if it does, before it waits for the next renewal, and nats.go marks the
-	// connection reconnecting at once.
 	require.Equal(t, nats.CONNECTED, nc.Status(), "the keeper reconnected again after a reconnect it did not make")
 	require.EqualValues(t, 1, nc.Stats().Reconnects, "the keeper reconnected again after a reconnect it did not make")
 }

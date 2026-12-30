@@ -109,16 +109,12 @@ func serviceCredentialOf(reader TokenReader, user string) (nats.Option, Keeper) 
 }
 
 type serviceCredential struct {
-	user   string
-	reader TokenReader
-	clock  clock.Clock
-	// life and renewBefore stand in for LoginLife and ServiceLoginRenewBefore when set.
+	user              string
+	reader            TokenReader
+	clock             clock.Clock
 	life, renewBefore time.Duration
 
-	mu sync.Mutex
-	// presented holds each token the credential presented that has not expired, by token. One
-	// credential can serve several connections, each of which presents the token the reader holds
-	// when it logs in. last is the last token presented, whether or not it reads as one.
+	mu        sync.Mutex
 	presented map[string]presentation
 	last      string
 }
@@ -155,15 +151,6 @@ func (c *serviceCredential) userInfo() (string, string) {
 	return c.user, token
 }
 
-// presentedFor is the token a connection that read itself connected at loggedIn logged in with, as
-// far as the credential can tell: of the tokens presented by loggedIn, and again after since, the
-// keeper's login before this one, the one that expires first among those that had not expired at
-// loggedIn; or the last token presented when none had. One credential can serve several
-// connections, each of which presents the token the reader holds when it logs in, and nats.go
-// names no connection to the handler that reads it, so another connection may have presented the
-// one chosen, even one that expires within seconds. A keeper then logs in again earlier than its
-// own token needs, never later, since admitLater probes until the hub admits a later token. A
-// first login passes no since.
 func (c *serviceCredential) presentedFor(since, loggedIn time.Time) string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -186,16 +173,10 @@ func (c *serviceCredential) clk() clock.Clock {
 	return cmp.Or[clock.Clock](c.clock, clock.Real())
 }
 
-// loginEnd is the soonest the hub ends a login made at loggedIn on a token that expires at expiry:
-// ShortestCalloutLife of LoginLife, or of the rest of the token when that is less. The hub counts
-// the login from its own request, which comes before the connection reads itself connected.
 func (c *serviceCredential) loginEnd(loggedIn, expiry time.Time) time.Time {
 	return loggedIn.Add(ShortestCalloutLife(min(cmp.Or(c.life, LoginLife), expiry.Sub(loggedIn))))
 }
 
-// renewal is when the keeper of a login made at loggedIn on a token that expires at expiry starts to
-// log in again: ServiceLoginRenewBefore before the login ends, or ServiceRenewBefore before the
-// token expires, whichever is first.
 func (c *serviceCredential) renewal(loggedIn, expiry time.Time) time.Time {
 	token, login := expiry.Add(-ServiceRenewBefore), c.loginEnd(loggedIn, expiry).Add(-cmp.Or(c.renewBefore, ServiceLoginRenewBefore))
 	if login.Before(token) {
@@ -216,8 +197,6 @@ func (c *serviceCredential) Keep(ctx context.Context, nc *nats.Conn) {
 	defer stop()
 	connected := nc.StatusChanged(nats.CONNECTED)
 	defer nc.RemoveStatusListener(connected)
-	// The first login's token was presented before Keep began; each later one's, after the login
-	// before it.
 	loggedIn, since := c.clk().Now(), time.Time{}
 	mine := c.presentedFor(since, loggedIn)
 	login := func() {
@@ -252,18 +231,6 @@ func (c *serviceCredential) Keep(ctx context.Context, nc *nats.Conn) {
 	}
 }
 
-// admitLater probes the token the reader holds, once a second, until the hub admits one that lets
-// nc log in for longer than the login made at loggedIn on a token that expires at expiry, or nc logs
-// in again by itself (relogged). A later token always does. The same token does while the login
-// ends before the token and the token is not yet due for renewal itself (ServiceRenewBefore): a
-// login on a token with less left than that would end sooner each time, so the keeper waits for a
-// later token then. A reconnect that came while the probe ran answers relogged, so the keeper does
-// not cut the login it just made. It probes past the end of the login it counted: that login may be
-// another connection's (presentedFor), or the hub may have drawn a longer one, and a reconnect then
-// costs less than the hub's cut. While nc is not connected, or drains, it probes nothing and waits
-// for the login nats.go makes by itself, or for nc to close, so it adds no login to nats.go's own
-// tries. It reads the status again after an admitted probe, so a drain that began during the probe
-// is not cut; one that begins between that read and the reconnect still is.
 func (c *serviceCredential) admitLater(ctx context.Context, nc *nats.Conn, connected <-chan nats.Status,
 	loggedIn, expiry time.Time) (relogged, live bool) {
 	ends := c.loginEnd(loggedIn, expiry)
@@ -323,8 +290,6 @@ func probe(nc *nats.Conn, user, token string) error {
 	return nil
 }
 
-// await waits d and answers early, relogged, once nc reads itself connected again, or with live
-// false once ctx ends. A reconnect that came before the wait answers it at once.
 func (c *serviceCredential) await(ctx context.Context, connected <-chan nats.Status, d time.Duration) (relogged, live bool) {
 	select {
 	case <-connected:
@@ -346,7 +311,6 @@ func (c *serviceCredential) await(ctx context.Context, connected <-chan nats.Sta
 	}
 }
 
-// awaitLogin waits until nc reads itself connected again, and answers false once ctx ends first.
 func awaitLogin(ctx context.Context, connected <-chan nats.Status) bool {
 	select {
 	case <-ctx.Done():

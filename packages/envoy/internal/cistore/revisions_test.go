@@ -734,10 +734,6 @@ func TestRecordRevisionsResumePastNoRecordAnEarlyEndOfScanMarkerLeftUnread(t *te
 			})
 			put(keys[2])
 			put(keys[3])
-			// The resumed watch's consumer starts at the third record. Its delivery of the third is
-			// held, so its delivery of the fourth reads as a gap and nats.go makes the consumer again,
-			// from the stream's first sequence, as no delivery reached the watch. The deliveries of the
-			// third and fourth records by the consumer made again are lost.
 			third := proxy.WithholdDelivery("$KV."+bus.CIStateBucket+"."+keys[2], "")
 			t.Cleanup(third.Release)
 			again := proxy.Withhold("", `"opt_start_seq":1`)
@@ -873,7 +869,6 @@ func TestRecordRevisionsAnswerNoRecordPurgedWhileTheWatchWasAway(t *testing.T) {
 	}
 }
 
-// revisionConsumersSince lists the metadata-only watches of the CI bucket the server made after since.
 func revisionConsumersSince(t *testing.T, conn *natsgo.Conn, since time.Time) []*jetstream.ConsumerInfo {
 	t.Helper()
 	js, err := jetstream.New(conn)
