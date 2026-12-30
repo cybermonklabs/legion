@@ -331,6 +331,45 @@ unreadable_state_plans_nothing() {
   git -C "$work/run" remote set-url origin "$origin"
 }
 
+a_first_release_under_plugins_plans_past_e404_alone() {
+  local gadget
+  mkdir -p "$work/seed/plugins/gadget/.changes/unreleased"
+  cp "$work/seed/widget/.changie.yaml" "$work/seed/plugins/gadget/.changie.yaml"
+  printf 'kind: Added\nbody: The gadget plugin ships\n' > "$work/seed/plugins/gadget/.changes/unreleased/first.yaml"
+  git -C "$work/seed" add plugins
+  git -C "$work/seed" commit -qm 'feat: the gadget plugin'
+  gadget=$(git -C "$work/seed" rev-parse HEAD)
+  git -C "$work/seed" push -q origin main
+  git -C "$work/run" fetch -q origin main
+  remote
+  checkout "$gadget"
+  gadget_plan() {
+    rm -f -- "$work/notes.md"
+    : > "$work/npm-calls"
+    status=0
+    result=$(
+      cd "$work/run" &&
+        env PATH="$work/bin:$PATH" GITHUB_REPOSITORY=example/project RELEASE_TAGS="$work/releases" \
+          NPM_LATEST="$npm_latest" NPM_CALLS="$work/npm-calls" \
+          bash "$root/release-plan.sh" gadget-v plugins/gadget "$work/notes.md" --npm example -- plugins/gadget/ 2> "$work/error"
+    ) || status=$?
+  }
+  npm_latest=missing
+  gadget_plan
+  outputs skip=false superseded=false version=0.1.0 previous=0.0.0 tag=gadget-v0.1.0 notes=true resolved_version=0.1.0 ||
+    fail 'expected the first gadget version, 0.1.0, past an npm E404'
+  [ "$(sed -n 's/^- //p' "$work/notes.md")" = 'The gadget plugin ships' ] || fail 'expected the gadget fragment in the notes'
+  npm_latest=0.1.0
+  gadget_plan
+  outputs skip=false superseded=false version=0.1.1 previous=0.0.0 tag=gadget-v0.1.1 notes=true resolved_version=0.1.1 ||
+    fail 'expected 0.1.1 after a version npm already holds'
+  [ "$(sed -n 's/^- //p' "$work/notes.md")" = 'The gadget plugin ships' ] || fail 'expected the gadget fragment in the notes'
+  npm_latest=unreadable
+  gadget_plan
+  expect_failure
+  npm_latest=1.1.0
+}
+
 scenarios=("$@")
 if [ "$#" -eq 0 ]; then
   scenarios=(
@@ -345,6 +384,7 @@ if [ "$#" -eq 0 ]; then
     npm_orphan_without_tag_bumps_past_published_version
     exact_remote_tags_identify_releases
     unreadable_state_plans_nothing
+    a_first_release_under_plugins_plans_past_e404_alone
   )
 fi
 for scenario in "${scenarios[@]}"; do

@@ -25,6 +25,7 @@ import { expect, test } from "./test";
 import { asUser } from "./users";
 
 const repository = "acme/widgets";
+const repositoryId = 931000;
 const head = "2".repeat(40);
 
 const spec = `:::requirement{#r1}
@@ -44,7 +45,7 @@ async function feedHead(run: { conclusion: string; output: { title: string; summ
     repository: {
       default_branch: "main",
       full_name: repository,
-      id: 931000,
+      id: repositoryId,
       name,
       owner: { login: owner },
     },
@@ -153,6 +154,7 @@ Every check of the document is listed.
     [repository]: {
       commits: [head],
       contents: "read",
+      database_id: repositoryId,
       installation_id: 256,
       pull_requests: "read",
       pulls: { "7": { head_sha: head, state: "open", title: `${issue.key} the tab` } },

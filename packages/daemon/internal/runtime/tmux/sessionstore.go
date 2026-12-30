@@ -28,10 +28,15 @@ func (r *Runtime) sessionWritten(ctx context.Context, file string) (bool, error)
 
 func (r *Runtime) sessionByID(ctx context.Context, id string) (string, error) {
 	var path string
+	var unlisted bool
 	err := r.inSessionTable(ctx, id, func(ctx context.Context, conn *ompsessions.Conn) (err error) {
-		path, _, err = ompsessions.FindByID(ctx, conn, id)
+		path, _, unlisted, err = ompsessions.FindByID(ctx, conn, id)
 		return err
 	})
+	if unlisted {
+		r.log.Warn("tmux runtime: the id table leads to no file of the session, which was found by its name",
+			paneuser.CutAttrs("session", id, "sessionFile", path)...)
+	}
 	return path, err
 }
 

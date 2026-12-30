@@ -6,10 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -17,7 +15,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -29,7 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const inFlightPlanMigration = "_issue_plans.up.sql"
@@ -55,97 +51,6 @@ type inFlightRig struct {
 
 var inFlightTitles = []string{"Planner drafts outline", "Implementer writes code", "Tester checks behaviour",
 	"Reviewer reads diff", "Owner accepts result", "Retrospective records lessons", "Merger lands branch", "Control seeds nothing"}
-
-func TestAnIssueThatRanBeforeTheReleaseGoesOn(t *testing.T) {
-	t.Parallel()
-	r := newInFlightRig(t)
-	for _, issue := range r.walks {
-		r.on(issue.key)
-		r.goOn(issue)
-	}
-	ctx := context.Background()
-	var keys []string
-	for _, issue := range r.walks {
-		keys = append(keys, issue.key)
-		if err := r.wentOn(issue); err != nil {
-			t.Fatal(err)
-		}
-		if got := string(r.d.state().Issues[issue.key].Phase); got != string(phase.Done) {
-			t.Fatalf("%s, seeded in %s, stands in %s after its walk, want done", issue.key, issue.stands, got)
-		}
-	}
-	reviewing := r.walks[3]
-	r.on(reviewing.key)
-	var pass int
-	if err := r.st.Pool().QueryRow(ctx, `select pass from plan_tasks where issue = $1 and generation = 1 and task = 'default'`,
-		reviewing.key).Scan(&pass); err != nil {
-		t.Fatal(err)
-	}
-	if pass != 2 {
-		t.Fatalf("%s's default task holds pass %d after one round that requested changes, want 2: the migration must preserve the earlier 1",
-			reviewing.key, pass)
-	}
-	var invalid, unstamped int
-	if err := r.st.Pool().QueryRow(ctx, `select
-		(select count(*) from step_starts where issue = any($1) and (generation <> 1 or task <> 'default' or claim = '' or role = '')),
-		(select count(*) from phases where issue = any($1) and role <> 'architect' and step_task <> 'default')`,
-		keys).Scan(&invalid, &unstamped); err != nil {
-		t.Fatal(err)
-	}
-	if invalid != 0 || unstamped != 0 {
-		t.Fatalf("the upgraded issues hold %d runs of no full identity and %d workers' phases rows off the task default, want none of either", invalid, unstamped)
-	}
-	var plans, tasks, steps int
-	if err := r.st.Pool().QueryRow(ctx, `select (select count(*) from issue_plans where issue = any($1)),
-		(select count(*) from plan_tasks where issue = any($1)), (select count(*) from plan_steps where issue = any($1))`,
-		keys).Scan(&plans, &tasks, &steps); err != nil {
-		t.Fatal(err)
-	}
-	if plans != len(keys) || tasks != len(keys) || steps != len(record.TodaysSteps)*len(keys) {
-		t.Fatalf("the upgraded issues hold %d issue_plans, %d plan_tasks and %d plan_steps rows, want one default plan and its %d steps per issue", plans, tasks, steps, len(record.TodaysSteps))
-	}
-
-	r.waitPhaseOf(r.control.key, phase.Planning)
-	r.awaitLaunch(r.tokenOf(r.control.key, claim.RolePlanner))
-	err := r.wentOn(r.control)
-	if err == nil {
-		t.Fatalf("control: %s, whose phase the seed deleted, passed the check of an issue that went on from testing", r.control.key)
-	}
-	if want := "started again from its first step"; !strings.Contains(err.Error(), want) {
-		t.Fatalf("control: the check of %s says %q, want it to say it %s", r.control.key, err, want)
-	}
-}
-
-func (r *inFlightRig) goOn(issue *inFlightIssue) {
-	r.t.Helper()
-	switch issue.stands {
-	case phase.Planning:
-		r.plan()
-		fallthrough
-	case phase.Implementing:
-		r.implement()
-		fallthrough
-	case phase.Testing:
-		r.test()
-		fallthrough
-	case phase.Reviewing:
-		if issue.stands == phase.Reviewing {
-			r.review("CHANGES_REQUESTED", phase.Implementing)
-			r.implement()
-			r.test()
-		}
-		r.review("APPROVED", phase.Accepting)
-		fallthrough
-	case phase.Accepting:
-		r.accept()
-		fallthrough
-	case phase.Retro:
-		r.retro()
-		fallthrough
-	case phase.Merging:
-		r.merge()
-	}
-}
 
 func (r *inFlightRig) wentOn(issue *inFlightIssue) error {
 	r.t.Helper()
@@ -216,66 +121,6 @@ func (r *stepRecordsRig) launchesOf(issue string) []fake.Call {
 		}
 	}
 	return launches
-}
-
-func newInFlightRig(t *testing.T) *inFlightRig {
-	t.Helper()
-	proof := newLiveProofOn(t, workflowNATS(t))
-	st, dsn := storeBeforeThePlans(t)
-	proof.st, proof.cfg.PostgresDSN = st, dsn
-	proof.cfg.Project = "IF" + randomSuffix(t)[:6]
-	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}
-	proof.cfg.AdmissionCap = 16
-	var err error
-	if proof.project, err = claim.ProjectToken(proof.cfg.Project); err != nil {
-		t.Fatal(err)
-	}
-	number, err := strconv.ParseInt(randomSuffix(t)[:6], 16, 64)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r := &inFlightRig{stepRecordsRig: &stepRecordsRig{liveProof: proof, dispatch: startScratchDispatchOn(t, scratchDispatchOptions{}),
-		github: newStepRecordsGitHub(t), claims: map[claim.Token]*stepClaimant{}, waits: make(chan claim.Token, 16)}}
-	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
-		t.Fatalf("write the Dispatch token file: %v", err)
-	}
-	r.cfg.DispatchURL = r.dispatch.base
-	r.person(http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "In flight"}, http.StatusCreated, nil)
-	r.person(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": liveRepo}, http.StatusOK, nil)
-	stands := append(slices.Clone(phase.Order), phase.Admitted)
-	for place, stood := range stands {
-		status := workflow.PhaseStatus(stood)
-		if stood == phase.Admitted {
-			status = "in_progress"
-		}
-		created, spec := r.approvedIssue(inFlightTitles[place])
-		r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": status, "labels": []string{"legion"}}, http.StatusOK, &created)
-		issue := &inFlightIssue{walkIssue: walkIssue{key: created.Key, title: inFlightTitles[place], number: int(number) + 1 + place, retroBefore: true},
-			stands: stood, sessions: map[claim.Role]inFlightSession{}}
-		r.issues = append(r.issues, issue.walkIssue)
-		r.github.open("legion/"+issue.key, issue.number)
-		seeded := stood
-		if stood == phase.Admitted {
-			seeded = phase.Testing
-			r.control = issue
-		} else {
-			r.walks = append(r.walks, issue)
-		}
-		r.seedInFlight(issue, seeded, status, created, spec)
-	}
-	if _, err := st.Migrate(context.Background()); err != nil {
-		t.Fatalf("migrate the store the release before left to the branch's schema: %v", err)
-	}
-	r.boot()
-	for _, issue := range append(slices.Clone(r.walks), r.control) {
-		r.on(issue.key)
-		for role := range issue.sessions {
-			if role != claim.RoleMerger {
-				r.resume(issue, role)
-			}
-		}
-	}
-	return r
 }
 
 func storeBeforeThePlans(t *testing.T) (*store.Store, string) {

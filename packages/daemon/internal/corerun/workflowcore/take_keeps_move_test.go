@@ -17,8 +17,8 @@ func TestAMergeAlreadyMadeIsTakenBehindACarrierThatRunsTheQueuedStarts(t *testin
 	r.seedPullRequest(record.PullRequest{State: record.PullRequestMerged, HeadSHA: "m1"})
 	s := r.load(workflow.Event{})
 	merger := s.Tasks[0].Line[6].Claim
-	r.carry("take-behind-a-read", func(s *workflow.State) { s.Tasks[0].At, s.Tasks[0].State = 7, workflow.TaskVerifying },
-		workflow.Effect{Kind: workflow.EffectReadInputs, Inputs: workflow.ReadInputs{Task: "default", Attempt: 1, Position: 5, Entry: 1}},
+	r.carry("take-behind-a-rating", func(s *workflow.State) { s.Tasks[0].At, s.Tasks[0].State = 7, workflow.TaskVerifying },
+		workflow.Effect{Kind: workflow.EffectRateRetro, Step: workflow.StepRecord{Task: "default", Place: 6, Role: "implementer", Rating: 4, Reason: "it fit"}},
 		workflow.Effect{Kind: workflow.EffectTakeMerge, Step: workflow.StepRecord{Task: "default", Place: 7, Role: "merger", Claim: merger},
 			Merge: workflow.PullRequestKey{Repo: "sjawhar/legion", Number: 42}})
 	for _, start := range r.starts() {

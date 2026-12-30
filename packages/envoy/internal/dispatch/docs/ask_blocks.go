@@ -1070,9 +1070,10 @@ func parseAskBlockLeniently(node *pmdoc.Node) (askBlock, error) {
 }
 
 func loadAskBlocks(ctx context.Context, tx pgx.Tx, artifactID string) (map[string]model.Ask, error) {
+	source := asksOfDocuments(ctx, `d.id = $1`, `(select d.issue_key from public.artifacts d where d.id = $1)`)
 	rows, err := tx.Query(ctx, `
 		select `+AskColumns+`
-		from asks a where a.block_artifact_id = $1 and a.block_id is not null
+		from `+source+` where a.block_artifact_id = $1 and a.block_id is not null
 	`, artifactID)
 	if err != nil {
 		return nil, fmt.Errorf("load ask blocks: %w", err)
@@ -1092,26 +1093,12 @@ func loadAskBlocks(ctx context.Context, tx pgx.Tx, artifactID string) (map[strin
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate ask blocks: %w", err)
 	}
-	if ledger := queueFor(ctx, tx); ledger != nil {
-		for blockID, ask := range ledger.askBlocks[artifactID] {
-			asks[blockID] = ask
-		}
-	}
+	maps.Copy(asks, unsentAsks(ctx, tx).Blocks(artifactID))
 	return asks, nil
 }
 
 func recordAskBlock(ctx context.Context, tx pgx.Tx, artifactID string, ask model.Ask) {
-	ledger := queueFor(ctx, tx)
-	if ledger == nil || ask.BlockID == nil {
-		return
-	}
-	if ledger.askBlocks == nil {
-		ledger.askBlocks = make(map[string]map[string]model.Ask)
-	}
-	if ledger.askBlocks[artifactID] == nil {
-		ledger.askBlocks[artifactID] = make(map[string]model.Ask)
-	}
-	ledger.askBlocks[artifactID][*ask.BlockID] = ask
+	unsentAsks(ctx, tx).KeepBlock(artifactID, ask)
 }
 
 func createAskBlock(

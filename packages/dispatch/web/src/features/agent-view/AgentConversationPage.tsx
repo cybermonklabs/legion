@@ -1,8 +1,17 @@
 import type { MessageDeliveryMode } from "@legion/contracts";
 import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_LIVE_VIEW_MESSAGE_SOURCE } from "@legion/contracts/dispatch-api-limits";
+import { Button } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Link } from "react-router-dom";
 
 import { ApiError, agentMessageRequest, apiErrorMessage, interruptRequest } from "../../api/client";
@@ -40,18 +49,24 @@ import { useAgentStates } from "../refs/agent-registry";
 import { sessionMachineAndHost } from "../refs/session-machine";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { DIALOG_RETURN_ATTRIBUTE } from "../shell/useDialog";
+import { useUserPreference } from "../shell/userPreference";
 import { endedWithoutVerdict, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { STOPPED_TURN_STOP_WORDS } from "../writes/write-words";
+import { ACTIVITY_PANE_FITS_PX, ActivityPane } from "./ActivityPane";
 import { AgentRuntimeThread } from "./AgentRuntimeThread";
+import { hasPlan, hasSubagents } from "./activity";
 import { sessionCommands, sessionSettingsView } from "./conversation";
 import { interruptWrite } from "./interrupt-write";
+import { useLiveViews } from "./live-views";
+import { useColumnWidth } from "./reasoning-body";
 import { SessionSettings, SessionSwitchLines } from "./SessionSettings";
 import {
   HIDDEN_WITH_KEYBOARD,
   KEYBOARD_VIEW_CLASSES,
   useKeyboardOverlay,
 } from "./use-keyboard-overlay";
+import type { LineHold } from "./use-live-follow";
 import { type SwitchRequest, switchMessageInput, useSessionSwitch } from "./use-session-switch";
 import { type AgentStreamStatus, useAgentStream } from "./useAgentStream";
 
@@ -160,6 +175,12 @@ function sentAgainTurn(mutationKey: readonly string[]): string | undefined {
   return scope === "agent-live" && action === "send-again" ? turn : undefined;
 }
 
+export const LISTS_WAIT_MS = 1_000;
+
+function afterResize(then: () => void): void {
+  requestAnimationFrame(() => requestAnimationFrame(then));
+}
+
 export function AgentConversationPage({
   front,
   paneControls,
@@ -179,7 +200,41 @@ export function AgentConversationPage({
 
   const { conversation, hasReplayOrCommands, history, replayedIds, replays, responding, status } =
     useAgentStream(sessionId);
-  const { turn } = conversation;
+  const { plan, subagents, turn } = conversation;
+  const [holdLine, setHoldLine] = useState<LineHold>();
+  const lineHold = useCallback((hold: LineHold | null) => setHoldLine(() => hold ?? undefined), []);
+  const views = useLiveViews();
+  const active = hasPlan(plan) || hasSubagents(subagents);
+  const [seenActive, setSeenActive] = useState(() => views.hadActivity(sessionId));
+  if (active && !seenActive) setSeenActive(true);
+  const [panes, setPanes] = useState<HTMLDivElement | null>(null);
+  const width = useColumnWidth(front ? panes : null);
+  const paneHasRoom = width !== null && width >= ACTIVITY_PANE_FITS_PX;
+  const paneFits = seenActive && paneHasRoom;
+  const [paneOpen, setPaneOpen] = useUserPreference(
+    "agents.activity-pane",
+    (stored) => stored !== "closed",
+    (open) => (open ? "open" : "closed")
+  );
+  const listsIn = paneFits && paneOpen ? "pane" : "pills";
+  const listsWanted = width === null ? null : seenActive ? listsIn : "nowhere";
+  const [listsDrawn, setListsDrawn] = useState<typeof listsWanted>(null);
+  useLayoutEffect(() => {
+    if (!front || listsWanted === listsDrawn) return;
+    if (listsDrawn === "nowhere" && holdLine === undefined) {
+      const wait = setTimeout(() => setListsDrawn(listsWanted), LISTS_WAIT_MS);
+      return () => clearTimeout(wait);
+    }
+    const release = listsDrawn === null ? undefined : holdLine?.();
+    setListsDrawn(listsWanted);
+    if (release !== undefined) afterResize(release);
+  }, [front, holdLine, listsDrawn, listsWanted]);
+  const listsShown = listsDrawn === "pane" || listsDrawn === "pills";
+  useLayoutEffect(() => {
+    if (listsShown) views.rememberActivity(sessionId);
+  }, [listsShown, sessionId, views]);
+  const paneShown = listsDrawn === "pane";
+  const paneId = useId();
   let stopUnavailable: string | undefined;
   if (status === "live") {
     stopUnavailable =
@@ -359,12 +414,8 @@ export function AgentConversationPage({
   const viewRef = useRef<HTMLDivElement>(null);
   useKeyboardOverlay(viewRef, front);
 
-  return (
-    <div
-      className={`flex min-h-0 flex-1 flex-col ${canvasText} ${KEYBOARD_VIEW_CLASSES}`}
-      data-testid="agent-conversation"
-      ref={viewRef}
-    >
+  const top = (
+    <>
       <header
         className="flex flex-wrap items-center gap-x-3 gap-y-1"
         data-testid="agent-view-header"
@@ -413,7 +464,22 @@ export function AgentConversationPage({
           pinned={pinned}
           title={pinned ? "Unpin agent" : "Pin agent"}
         />
-        {paneControls}
+        <div className="ml-auto flex shrink-0 items-center gap-2">
+          {paneHasRoom ? (
+            <span className={paneFits ? "flex" : "invisible flex"}>
+              <Button
+                aria-controls={paneShown ? paneId : undefined}
+                aria-expanded={paneShown}
+                data-testid="agent-activity-toggle"
+                onClick={() => setPaneOpen(!paneOpen)}
+                variant="secondary-compact"
+              >
+                Activity
+              </Button>
+            </span>
+          ) : null}
+          {paneControls}
+        </div>
       </header>
       {stored.isError ? (
         <p className={`mt-2 text-sm ${dangerText}`}>
@@ -442,14 +508,20 @@ export function AgentConversationPage({
         </p>
       )}
       {}
+    </>
+  );
+  const thread = (
+    <>
       <ErrorBoundary region="this conversation" resetKey={sessionId}>
         <AgentRuntimeThread
+          activityShown={listsDrawn !== "pills"}
           commands={commands}
           conversation={conversation}
           empty={texts?.empty ?? NOTHING_YET_TEXT}
           firstScreenReady={replays > 0 || status === "not-answering" || status === "unavailable"}
           front={front}
           history={history}
+          lineHold={lineHold}
           modes={modes}
           notice={texts?.notice}
           onPickMode={setPicked}
@@ -552,6 +624,23 @@ export function AgentConversationPage({
         </div>
         {}
         <SessionSwitchLines notice={settings.notice} status={sessionSwitch.status} />
+      </div>
+    </>
+  );
+  return (
+    <div
+      className={`flex min-h-0 flex-1 flex-col ${canvasText} ${KEYBOARD_VIEW_CLASSES}`}
+      data-testid="agent-conversation"
+      ref={viewRef}
+    >
+      {top}
+      <div className="flex min-h-0 flex-1 gap-4" ref={setPanes}>
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">{thread}</div>
+        {paneShown ? (
+          <ErrorBoundary region="the activity pane" resetKey={sessionId}>
+            <ActivityPane id={paneId} plan={plan} subagents={subagents} />
+          </ErrorBoundary>
+        ) : null}
       </div>
     </div>
   );

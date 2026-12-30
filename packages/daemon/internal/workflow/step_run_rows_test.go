@@ -49,7 +49,7 @@ func runRows(t *testing.T, pool *pgxpool.Pool, key string) []runRow {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), `select issue, generation, task, kind, place, starts, role, claim, run, entry, entry_task, given_task,
 		entry_from, entry_moved_back, plan_artifact, plan_version, branch, coalesce(pr_repo, ''), coalesce(pr_number, 0),
-		coalesce(record->>'agent', '') from step_starts where issue = $1 order by task, kind, place, starts`, key)
+		coalesce(record->>'agent', '') from retained_runs where issue = $1 order by task, kind, place, starts`, key)
 	if err != nil {
 		t.Fatalf("read the runs of %s: %v", key, err)
 	}
@@ -314,7 +314,8 @@ func TestTheStepRunMigrationDrivesEachRunningStepOn(t *testing.T) {
 			jsonb_build_object('task', 'default', 'kind', 'step', 'step', s.place, 'agent', s.agent, 'generation', 1)
 		from (values (1, $2), (2, $3)) s (place, agent)`, waitingKey, treeRoleToken(t, waitingKey, claim.RolePlanner),
 		treeRoleToken(t, waitingKey, claim.RoleImplementer))
-	mirrorChild(t, pool, waitingChild, waitingKey, "todo", 1)
+	execSQL(t, pool, `insert into dispatch_issues (key, project, status, parent, dispatch_seq)
+		values ($1, 'LEGION', 'todo', $2, 1)`, waitingChild, waitingKey)
 	if applied, err := st.Migrate(ctx); err != nil || applied != pending {
 		t.Fatalf("the deploy's migrate over the release before = %d migrations, %v; want the %d from the step runs on", applied, err, pending)
 	}

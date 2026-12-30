@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -764,9 +765,8 @@ func TestTheOwnerFallbackGrantsAnOwnerAtBoot(t *testing.T) {
 			t.Errorf("unset: Dispatch refused its start without naming %q:\n%s", named, output)
 		}
 	}
-	served := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
-		Env: map[string]string{"DISPATCH_PROJECT_OWNER_FALLBACK": "operator@example.com"},
-	})
+	withFallback := dispatchOptions{Env: map[string]string{"DISPATCH_PROJECT_OWNER_FALLBACK": "operator@example.com"}}
+	served := startDispatchProcessWith(t, database.Pool.Config().ConnString(), withFallback)
 	served.waitHealthy(t)
 	var owner string
 	if err := database.Pool.QueryRow(ctx, `select owner from projects where key = 'STRAY'`).Scan(&owner); err != nil || owner != "operator@example.com" {
@@ -790,6 +790,17 @@ func TestTheOwnerFallbackGrantsAnOwnerAtBoot(t *testing.T) {
 		t.Errorf("STRAY's grant: %d event(s) by %s carrying %s, %d record(s) %s; want one event of change owner by "+
 			"system:DISPATCH_PROJECT_OWNER_FALLBACK carrying %s and one record naming no previous owner and the operator",
 			appended, actor, payload, records, recordOwner, want)
+	}
+	const granted = events.CommittedMetric + `{type="project.access_changed"}`
+	if count := metricSample(t, string(served.call(t, http.MethodGet, "/metrics", "", http.StatusOK)), granted); count != 1 {
+		t.Errorf("the boot that granted STRAY an owner counted %v under %s, want 1", count, granted)
+	}
+	served.Terminate(t)
+	served.WaitExit(t, "SIGTERM")
+	again := startDispatchProcessWith(t, database.Pool.Config().ConnString(), withFallback)
+	again.waitHealthy(t)
+	if count := metricSample(t, string(again.call(t, http.MethodGet, "/metrics", "", http.StatusOK)), granted); count != 0 {
+		t.Errorf("a boot with no ownerless project counted %v under %s, want none", count, granted)
 	}
 }
 
@@ -888,6 +899,7 @@ func answersSharedToken(response *httptest.ResponseRecorder) bool {
 func sharedAgentTokenListReachesTheAPI(t *testing.T) {
 	var logged cmdtest.LockedBuffer
 	logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
+	t.Cleanup(accesslog.SetOutput(&logged))
 	previousTokenLines := func() []map[string]any {
 		t.Helper()
 		var lines []map[string]any

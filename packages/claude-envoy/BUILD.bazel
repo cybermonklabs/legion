@@ -18,6 +18,7 @@ _BUILD_SOURCES = _PACKAGE + [
     "//packages/envoy-client:srcs",
     "//packages/pi-legion:reads_claude_envoy",
     "//packages/pi-shared:srcs",
+    "//scripts:plugin-skills.ts",
     "//scripts:third-party-notices.ts",
     "//skills:tree",
 ]
@@ -196,13 +197,20 @@ _SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_ARTIFACT_TE
     "tests/envoy-channel-stall.test.ts",
 ]
 
-_CHANNEL_TESTS = glob(
+_CHANNEL_START_TESTS = glob(
     [
         "tests/channel-*.test.ts",
+        "tests/envoy-channel-registry.test.ts",
+    ],
+    exclude = _SEPARATE_TESTS,
+)
+
+_CHANNEL_TESTS = glob(
+    [
         "tests/envoy-channel-*.test.ts",
         "tests/envoy-client.test.ts",
     ],
-    exclude = _SEPARATE_TESTS,
+    exclude = _SEPARATE_TESTS + _CHANNEL_START_TESTS,
 )
 
 _CODEX_TESTS = glob(
@@ -215,7 +223,7 @@ bun_test(
     size = "small",
     srcs = glob(
         ["**/*.test.ts"],
-        exclude = _SEPARATE_TESTS + _CHANNEL_TESTS + _CODEX_TESTS,
+        exclude = _SEPARATE_TESTS + _CHANNEL_START_TESTS + _CHANNEL_TESTS + _CODEX_TESTS,
     ),
     data = _TEST_DATA,
     env = {"LEGION_E2E": "1"},
@@ -272,7 +280,9 @@ bun_test(
 bun_test(
     name = "bun_test_codex",
     size = "small",
-    srcs = _CODEX_TESTS,
+    # The channel's start tests are here because a target with a new name may give existing tests
+    # only Bun's 5 s default (bazel/casecap/bun_timeouts.py).
+    srcs = _CODEX_TESTS + _CHANNEL_START_TESTS,
     data = _TEST_DATA,
     script = "test:main",
     tags = ["cpu:4"],
@@ -446,6 +456,7 @@ filegroup(
         "//:bun_install_inputs",
         "//packages/contracts:daemon_api_fixtures",
         "//packages/envoy-client:dispatch_cli",
+        "//scripts:plugin-skills.ts",
         "//scripts:third-party-notices.ts",
     ],
     visibility = ["//scripts:__pkg__"],

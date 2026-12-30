@@ -179,8 +179,20 @@ session that subscribed to an issue's topic subscribed for exactly that activity
 hours the stream still holds shows no receipts.
 
 `lostAnswerNotice` (`@legion/envoy-client/lost-answer`) writes what a host tells its session when no
-try of an answer to a direct post is stored: the post, the answer's text and the command on the
-post's card. After a write that may have landed, it says to read the conversation first.
+try of an answer to a direct post, or to a message outside an issue, is stored: the post, the
+answer's text and the command that sends it. After a write that may have landed, it says to read the
+conversation first.
+
+`sendDispatchAnswer` (`@legion/envoy-client/host/dispatch-answer`) sends an answer for a host with
+records and tells the session: it waits 1 s after the first failed try, doubles each wait up to one
+minute, and ends when Dispatch stores the answer, refuses it for good, or the session ends. It gives
+`post` the options of a client that sends one request, for `postDeliveryReply` to take. It tells of
+an answer to any post of a person that is not stored (`unstoredAnswerNotice`), with the words of
+`lostAnswerNotice`. After ten minutes without an accepted sign-in, `waitingAnswerNotice` says once
+that the answer waits and is sent by itself. Each notice has an id made from the attempt and its
+recipient, since one comment can reach a session by its own name and by a role. Where `beforeRecord`
+is set, the host's `tell` ends only once the notice is on disk, because the caller records the
+answer next.
 
 ## Consumer delivery
 
@@ -206,18 +218,39 @@ another session or none, whatever the follows cover, and one stored before its t
 followed (`setFollowed`) are answered `done` and never handed over. A frame delivered
 before, or stored before the current epoch began, is `late`, and a host runs no side turn for it.
 `beginEpoch` starts a new epoch for each new NATS connection. `resumePoint` is the stream id and
-the sequence below which the session holds nothing unwritten; `snapshot` and `restore` carry it
-and the follow times across a restart, and the `persist` option is offered a snapshot whenever it
-changed, so a host writes only changes. A session with no resume point of its own has its first
-consumer created at the first message the stream holds on its own agent subject, and at the
-stream's end only when it holds none, so a message stored for it before it registered reaches it.
-A registration answer that reports a gap
-or names another stream, and a frame that carries `Envoy-Gap`, call the host's `gap` once. A gap
-answered to a resume point above the consumer's start on the same stream (the stream went back
-under it, as after a restore that keeps its id) lowers the resume point to that start less one, so
-the next heartbeat is not answered the same gap; a gap answered to a resume point on another
-stream is told only as `stream_recreated`. `close`
-answers every unsettled frame, and every later one, `nak`.
+the sequence below which the session holds nothing unwritten; `snapshot` and `restore` carry it,
+the follow times, any ended role-topic times (`ended`) and their pending drain state (`drain`)
+across a restart. `adoptFollows` adds listener-only topics with follow time 0 while keeping known
+times; `endFollowsAt` stops later posts on a topic while keeping older owed frames alive until a
+frame stored past the end arrives and every owed frame settles (`endedFollowsDrained`);
+`resumeFollows` cancels an end for an actual follow while keeping the first follow time;
+`setFollowed` neither cancels an end nor drops an undrained topic. The `persist` option receives
+changed snapshots and a notification after a durable gap confirmation becomes ready, even if that
+snapshot is unchanged.
+Where a frame tells of a gap or a replaced stream and `gap` answers `"stored"` for each notice, the
+snapshot is offered with that frame, so a restart does not tell of the loss again.
+A session with no resume point of its own has its first consumer created at the first message
+the stream holds on its own agent subject, and at the stream's end only when it holds none, so
+a message stored for it before it registered reaches it.
+A registration answer that reports a gap or names another stream, and a frame that carries
+`Envoy-Gap`, call the host's `gap`. Keyless reports retain the legacy once-per-episode behavior.
+A gap answered to a resume point above the consumer's start on the same stream lowers that
+point to the start less one; a gap on another stream is told as `stream_recreated`.
+
+A notice's key is the listener's own (`stream_id` and `sequence`). The client compares it and sends
+it back, and reads no stream or message from it. One key can cover several losses, and messages
+that leave the stream after the notice and before the session's next answer are told by no notice
+of their own. So the words of a `retention_gap` say that more can be lost until the session takes
+its next message. A host that supplies `durableGap` advertises `confirms_gap`; it must resolve that
+callback only after the notice's conversation effect and gap record are durable.
+Reports with the same key join pending work; different keys remain distinct, even at lower
+sequences. Failure leaves the loss unconfirmed and eligible on its next report.
+The next registration carries `confirmed_gap`, and repeats it until an answer no longer
+names that loss. The following `persist` callback can request that registration; requesting it
+inside `durableGap` is too early. Snapshots contain no gap-completion authority.
+A host without `durableGap` confirms no loss. Its `gap` notice carries the `key` of a
+loss the listener names, so it can keep from telling that loss again. Closing the consumer invalidates unfinished gap
+callbacks, answers every unsettled frame `nak`, and answers every later frame `nak`.
 The delivery tells the listener why each frame is refused, and measures each refusal episode. A
 host names why it refuses with `nak(refusal)` and `close(refusal)`: `switch`, `shutdown`,
 `claim_release`, `startup_deferral` or `other` (a `nak`'s default; `close`'s is `switch`), and a
@@ -242,6 +275,82 @@ too. The listener judges each topic on a fresh read of the deployed stream's sub
 topic nothing captures yet in the session's row and its consumer's filter, with a warning. The one
 check on a client's own compiled list is `pi-envoy`'s refusal of a deployment role topic
 (`ENVOY_ROLE_TOPICS`) under no kind `STORED_TOPIC_KINDS` names.
+
+## Durable host records
+
+No plugin keeps these records yet. Each still answers a repeated frame from the delivery ledger of
+the next section.
+
+`@legion/envoy-client/host/records` defines the append-only record format and its indexed
+projection. `host/identity` owns repeat matching, `host/card-correlation` puts a message's names on
+its card as marks, `host/frame-identity` gives the identity that a
+relay frame carries, `host/record-delivery` owns delivery ordering,
+`host/follows` says whether mail is for the main conversation, `host/saved-follows` reads and writes
+the records of a session's follows, and `host/legacy-takeover` imports prior host records. Storage
+adapters implement `HostRecords`; they do not decide which messages are repeats.
+
+Two processes can serve one session, such as the server and a hook. So a `follow-change` record
+holds only what its process added and removed, and `savedFollows` merges the changes. Only a
+takeover replaces the whole list.
+
+A `Binding` names the original recipient session and journal. A conversation effect includes
+the exact entry or byte range and a receipt from that journal's current incarnation. Byte
+receipts include the canonical file id, start, end and digest of the complete row. A keeper
+receipt also names the launch generation and opening that saved it. Record-file prefix
+confirmation is separate from transcript-row confirmation.
+
+`createDeliveryCoordinator({records, ...})` returns `deliver({binding, identity, effect, ...})`.
+Each delivery has two promises: `admitted` releases the next harness handoff, and `effect`
+settles only after the effect and completion record are durable. Concurrent copies join the
+same handling. A later attempt waits for the outcome of the first one, and is admitted
+meanwhile, so it holds up no other message. A read, lookup, append or confirmation outage leaves
+handling pending rather than throwing into the relay's three-failure path. The relay continues
+progress while it waits.
+
+Adapters return `found`, `absent` or `unavailable` when reading records and looking up a
+conversation row. Only a complete successful search proves absence. An initialized missing
+file, corruption or unsupported required record is unavailable, not a fresh store.
+`findRow` finds the line of the message itself, and `findRepeat` any line that makes a new copy a
+repeat, such as the line of an earlier attempt. `confirmRow` proves that exact row is durable before a recovered
+effect suppresses a delivery. A committed completion remains handled even when a later rewind
+removes its row from the conversation.
+
+The projection retains records for the conversation's lifetime without count eviction.
+`repeats` in `host/identity` decides whether a copy is a repeat, from the names that `namesOf` gives.
+Source-bound event ids identify copies across delivery routes. A session publication also
+matches its sender and exact words. A person's exact attempt includes resource id, recipient,
+attempt and text version; older text does not reappear after a newer version was handled, except
+after a crash between the newer text's line and its record: a line cannot say which text is older. The mode is
+no part of it, since Dispatch can send one attempt again in another mode. It counts only where the
+attempt was passed over: nobody saw it and it started nothing, so a copy in another mode shows.
+An identity of a comment says `direct` where the comment is a direct post, which a host handles as
+a message, and not a mention.
+A different attempt with the same eligible key is suppressed for 72 hours after a shown effect
+or answered side question. A durably started or answered command never launches again, and no
+other text of its attempt launches either.
+Refused, withdrawn, failed and passed-over deliveries record no shown effect. A `withdrawn` one says
+`knownToDispatch` where Dispatch itself told of the withdrawal, so no later start asks about it.
+
+`createRecordProjection(binding)` incrementally reads committed suffixes. Its `prepare(batch)`
+validates a batch without exposing it; the adapter writes and confirms the bytes before
+calling the prepared batch's `commit()`. Optional unknown fields and record kinds retain their
+original bytes. Required unknown semantics stop handling. A build that adds an outcome, a mode or a
+follow operation gives that record the next `format`: an older build cannot read a new value in the
+format that it knows, and stops, also where the record says `required: false`.
+
+At startup, `computeLegacyTakeover` makes the records of confirmed legacy cards, exact person takes,
+command states and follows, and the host adds the relay position that it had saved. Acceptance alone
+does not prove that a person had a turn.
+A detected older-writer change after rollback triggers takeover again and replaces the
+follow list.
+
+Records with `capability: "unconfirmed-host"` are for a Pi host without both confirmation APIs. They
+use the same record format and matcher, but a normal write is not a durable receipt. A host selects
+its capability once, at startup, and one that has both APIs never falls back after a storage failure.
+
+`@legion/envoy-client/test/host-records-conformance` supplies the shared adapter suite. An adapter
+whose records are files also runs its cases for file mutation, a torn tail and a killed owner.
+Its deterministic entry fixture tests policy only.
 
 ## The delivery ledger
 
@@ -323,6 +432,106 @@ function reads a warning as the uncaptured-topic warning only when it is the exa
 `uncapturedTopicWarning` builds for its topic and the answer's `session_id`. A host registers on
 every subscribe call, so a caller that names a followed topic again is shown its warning again.
 
+## Role mail
+
+`RoleMail` (`src/native/role-mail.ts`) holds the roles of one session in one process.
+No host uses it yet.
+`openRoleMail` (`src/native/role-links.ts`) gives it the NATS `RoleWire`.
+The host supplies its session id, process id, host callbacks, logger, presence callback and sign-in function.
+It throws for a session id that no native session can have, since no later dial cures that.
+`RoleLinks` can also be constructed separately: pass it as `wire`, pass `links.capabilities` to the mail's `capabilities` option, and call `links.start(mail)` once.
+`capabilities()` returns the capabilities of the presence last written on the connection.
+It is empty until that first write, and a change to the presence callback alone does not change it.
+
+`brokerSignIn` (`src/native/broker-sign-in.ts`) builds the sign-in function from the environment, the session, the server addresses and a connection name.
+It trades through the package's shared broker client; a host with a client of its own gives that client's `NatsTokenFunctions` as `tokens`.
+Each connection gets a `brokerNatsCredential` of its own, which takes only tokens that state the rights the connection was made with.
+Those rights are the token answer supplied by the broker, not decoded from the access token.
+File credentials state no role rights and leave all mail with the listener.
+The host must have a native-session NATS grant that permits heartbeats and the context-bound role and catchup reply subjects.
+No plugin starts this wire automatically.
+
+A custom sign-in returns `SignedIn`: `connection`, `rights`, `current()` and `follow(changed)`.
+`current()` must be false if the rights changed during the dial.
+`follow` starts credential renewal and reports a change of rights; its returned function stops that work.
+The wire owns and closes each supplied connection.
+The old connection keeps heartbeats while a replacement waits, and redials only with a token of its own rights until the replacement stands.
+The host ends role mail with `close(withinMs)` or `crash()`, not by releasing every wanted role.
+
+The host names a role with its project.
+`want` takes a role that nobody live has, and `take` takes one by force from the holder whose epoch `holder` gave.
+A session in which a process goes on names its last session as `previous` in its first `want`, since that one still counts as live and holds the role.
+The library names it in each claim until the role is held, and never after that.
+`holder` asks the service each time, and says `not-known` when 5 seconds bring no answer.
+A host that wants a role by force asks `holder` first, asks it again after `not-known`, and calls `take` only where the holder is somebody else.
+Once it hears `not-allowed`, that wish has ended.
+`release` lets a role go once the host has answered its open calls and the service their receipts, or after 10 seconds.
+These 10 seconds start again where a late claim gives the session the role anew, since its receipts must go first.
+It answers `taken` once that release is through and the session cannot have the role by it any more, also where the host has asked for the role again meanwhile, and `going-on` where 11 seconds, or the program's end before that, do not bring it.
+Of two calls of `release` the last one's mode counts, also for a release that goes again and for a role that a late claim gives.
+A `want` or a `take` before the release can have reached the service keeps the role, so none of its messages comes again.
+`close(withinMs)` ends the program's part within that time, 10 seconds where the host names none.
+It releases only a role that the host has let go before, and that release waits no longer than the end leaves it.
+No claim goes out after it. Where something is owed or let go, and the library is not sure who has the role,
+it asks, so that what the host has handled still gets its receipt.
+The host's open calls have all of it but the last second, or about 40% of a shorter time, and then their receipts go.
+The end of the session's presence always keeps a share, since a start that comes while the last program still counts as live hears `pending` for its own roles.
+A `want` for a role that the session holds already gives no word, so the host keeps the last word itself.
+One for a role that the host has let go, before its release went out, gives `held` at once.
+After the word `lost`, the library claims the role only when the host asks for it again.
+Where the host had asked again before that word came, that claim goes on.
+
+The library calls `RoleHost.give` with one item of a role, whose `kind` says what it is: a message (`copy`, with its decoded `envelope`), or the word that messages of the role expired or can have been lost, and when (`gap`).
+The calls of a role start in stored order, and at most 16 of them are open.
+The host answers each one through `answer`, once:
+
+| Answer | When the host gives it | What the library does |
+| --- | --- | --- |
+| `handled` | Its own record is durable | Confirms the message |
+| `handled-before` | Its record already says so | Confirms the message |
+| `never` | No session can ever take the message, and its record says so | Refuses it as `host_refused`, so that its sender hears of it |
+| `{ never: case }` | The host may not run this agent instruction | Refuses it as `agent_input_refused` with that case |
+| `not-now` | It has not shown the item and will not | Gives it again after 5 seconds, and each later one after it |
+
+The host supplies no refusal text or other reason.
+It records a refusal as a refusal, not as handled, so that after a restart it answers `never` again.
+`RoleMailOptions.capabilities` is required: it returns the `capabilities` of the presence that the wire wrote last.
+The library refuses a message as `host_refused`, without calling the host, when its payload's `delivery.mode` cannot be read or is not among those capabilities.
+A payload with no delivery request needs no capability.
+
+A `give` that throws, or whose promise fails before an answer, counts as `not-now`, and the library logs the error with the role, once until that item is through or the role is lost.
+An error that comes after the answer is logged each time.
+
+A gap cannot be refused, so the type of its `answer` has no `never`.
+One that comes all the same counts as `not-now`: the gap comes again until the host has saved it, the role's later items wait behind it, and one error in the log says so.
+
+Two rules are the host's:
+
+- It never shows an item before an earlier one of the role that is open or that it put off.
+  So with a `not-now` it answers `not-now` for every later one that is open too, and it takes items back from its queue from the end.
+  What it is given after that is a fresh start.
+
+- It drops what it has not shown of a role once `tell` says that the role is lost, pending or not allowed, and answers `not-now` for it.
+
+`tell` gives each word at the moment at which the library knows it, also beside open calls:
+
+| Word | Meaning |
+| --- | --- |
+| `held`, `pending`, `lost`, `not-allowed` | Whether the session has the role. `pending` means that another process of the session still counts as live. `lost` names the holder where the service says it within 5 seconds, and comes again where the library then hears of another one |
+| `newer` | A message waits whose `format` only a newer release can read. It stays in the mailbox |
+| `unreadable` | One message in a known format could not be read and is refused. Each such message is told once during a hold, with the role and its id (`copy`) and no message content |
+| `silent` | For two minutes the role has had no connection, or one of its calls has had no definite answer, whatever the other calls have |
+| `answers` | After `silent`: neither is so any more |
+
+`tellSession` does the same for the heartbeat, a lost connection included: `presence-silent`, `presence-answers`, and `presence-refused` with the service's code.
+Where the service refuses the end of the presence, the close goes on, and one line in the log says that the session can look alive for 300 seconds.
+`presence-unfit` names an invalid session or process identity, and presence waits until the host supplies one that fits.
+The library fits the other presence text, including title, tmux place and directory: controls become spaces, broken characters are replaced, and long text is cut at a whole UTF-8 character.
+One log line names each changed field and its original byte length, never its text.
+None of these ends a role.
+Its word `no-rights` means that the session's sign-in states no rights: the library makes no call for a role, and the session's mail stays with the listener.
+The host hears it once, and the roles go on by themselves as soon as a renewed token states rights.
+
 ## NATS connection
 
 `natsConnectionOptions({ servers, name, credential })` (`@legion/envoy-client/nats-connection`) is
@@ -352,7 +561,18 @@ after each admission (`BrokerNatsCredential.admitted`). A seed or no credential 
 A `wss://` server uses TLS WebSocket with the runtime's trusted certificate authorities; its
 default port is 443. WSS and TCP addresses cannot be mixed in one server list. WSS reconnects to
 the configured addresses, not server-advertised addresses, so a private load balancer remains the
-route after a hub restart. TCP discovery and connection options are unchanged.
+route after a hub restart. A `wss://` address that holds a second `://` is refused: nats.js would
+dial what follows it. A TCP connection learns the server's other addresses from any `INFO` but the
+first one of a TLS connection, which arrives before the handshake, unprotected. `connectNats`
+dials options that hold every dial to WSS (`wssOnly`, which `natsConnectionOptions` sets for a
+`wss://` list) through nats-core's `wsconnect` in place of the `connect` it is handed.
+One `tls://` address, in any letter case, makes the connection ask every server of its list for TLS,
+as the Go clients do (`AsksForTLS` in `packages/envoy/natsurl`), and the advertised ones too.
+nats.js then sends no CONNECT, so no credential, before TLS stands: a server that offers none fails
+its dial with `server does not support 'tls'`, and `connectNats` does not dial again once a
+`connect()` ended with that error (`src/__tests__/nats-connection-tls.test.ts`). nats.js adds up to
+1 s to the 2 s wait of such a connection under a seed or no credential. A list with no `tls://`
+address uses TLS with each server that offers it, and connects in clear to one that does not.
 
 A plugin opens its connection with
 `connectNats(connect, options, plan, hooks)`: one bound around the whole `connect()` (the name
@@ -362,14 +582,18 @@ unless no redial can cure the failure. Under a broker token (`hooks.credential`)
 waits on the broker-token backoff instead, 2-4 s, 4-8 s, 8-16 s, then 10-20 s, and a token it
 refuses twice is dropped and another trade started at once, once for the session until a dial is
 admitted, on the count the credential keeps and its keeper shares
-(`BrokerNatsCredential.refused`); the host logs each drop as it is made, whether or not another
-dial follows (`hooks.onTokenDropped`, `NATS_DIAL_TOKEN_DROPPED`). The bounds and the budget's
+(`BrokerNatsCredential.refused`). Each refusal in one `connect()` counts on its own, one for each
+server and each address of a name that refuses, also when another server's failure ended that
+`connect()`, and the backoff waits once for all of them; the host logs each drop as it is made,
+whether or not another dial follows (`hooks.onTokenDropped`, `NATS_DIAL_TOKEN_DROPPED`). The bounds
+and the budget's
 reading are those of `hooks.clock` (`NatsDialClock`), the process's own unless a test hands it a
 clock it drives, and so are the waits, the broker-token backoff's included, unless a test sets
 `hooks.delay`, which then waits each of them in place of the clock's `sleep`. A server that
 closes a dial during its handshake, as
 nats-server does to a CONNECT that comes more than 2 s after its INFO, fails it at once
-(`patches/nats@2.29.3.patch`). A failed connect is logged as
+(nats.js's `ProtocolHandler.prepare`), naming that dial's own failure and never an earlier
+server's refusal (`patches/@nats-io%2Fnats-core@3.5.0.patch`). A failed connect is logged as
 `natsDialFailure(named, error, presenting)`: `could not connect to NATS at <servers> presenting
 <credential>: <reason>`, built once for every caller (pi-envoy and the channel server). The
 servers are named by the setting that holds them
@@ -380,13 +604,18 @@ reason (`natsFailureReason`, `./errors`) is an allowlist, since nats.js passes t
 errors on and those quote what they were handed, and keeps a server's `-ERR` text whole, which a
 peer that is no nats-server can fill with the CONNECT it was sent: nats-server's fixed words for its
 refusals (`Authorization Violation`, `User Authentication Expired`, `Account Authentication
-Expired`, `Authentication Timeout`) and otherwise that the server's text is withheld, nats.js's code
-for its other errors (`CONNECTION_REFUSED`, `TIMEOUT`), the syscall and code of a runtime error
-(`getaddrinfo EAI_AGAIN`, `ERR_SOCKET_BAD_PORT`, `ERR_INVALID_URL`), the message of a
-`LoggableError` (this package's own reasons and a caller's; it keeps no cause), and for anything
-else its type and `(message withheld)`. `natsDialedAddress(server)` is the host and port nats.js
-itself dials (its own `hostPort`), which a caller that checks where a server leads reads, never a
-log.
+Expired`, `Authentication Timeout`) and otherwise that the server's text is withheld, the text
+nats.js writes in fixed words for its other errors (`connection refused`, `timeout`, `closed
+connection`, `connection disconnected`, its refusal of a websocket server), `no responders` for a
+request no one answers, the syscall and code of a runtime error (`getaddrinfo EAI_AGAIN`,
+`ERR_SOCKET_BAD_PORT`, `ERR_INVALID_URL`), the message of a `LoggableError` (this package's own
+reasons and a caller's; it keeps no cause), and for anything else its type and `(message
+withheld)`. nats.js tells its errors apart by class, read by name (`AuthorizationError`,
+`ConnectionError`, `TimeoutError`, …); a server's refusal of a CONNECT by its text as well
+(`natsRefusal`), since one class holds an authorization violation, an account's expired
+authentication and an authentication timeout. `natsDialedAddress(server)` is the host and port
+nats.js itself dials (the entry its own server list makes with its `hostPort`), which a caller
+that checks where a server leads reads, never a log.
 
 A session's NATS credential (`@legion/envoy-client/nats-credential`) is one of three: the nkey user
 a seed names, the session's broker token, or none. The broker token is the session's own, the one
@@ -406,8 +635,9 @@ pass deadline less those 10 s where that is shorter, or by half a pass shorter t
 is longer than the loop's longest first wait, 15 s, so a first trade that fails at once is traded
 again inside it. `ready({ life })`, a Claude Code channel server's start, waits for ready until a
 token lands, a refusal no trade cures ends the loop, or `life` ends. `authenticator(nonce)` signs
-one snapshot of it per CONNECT; where the token in hand has lapsed it first takes the session's
-token client's live token, a renewal another caller landed, and it presents nothing, starting a
+one snapshot of it per CONNECT; where the token in hand has lapsed, or its answer named the problem
+`try_again`, it first takes the session's token client's live token, one that the client or another
+caller renewed, and it presents nothing, starting a
 trade, where neither holds a live token. `renew()` takes the token again, the next session's
 after a switch, failing fast unless asked to wait for ready, as a switch's follow
 (`followNatsCredential`) does. A server that
@@ -415,42 +645,82 @@ sends no nonce runs no auth service, so nothing there checks a broker token:
 the CONNECT fails, naming that and the setting to undo for that hub (`unset NATS_AUTH`, or take
 `natsAuth` out of the file that set it; `noAuthService`), rather than going out with no credential.
 `keepNatsCredential(connection, credential, warn)` renews ahead of each token's expiry and
-reconnects the connection with each new token, so no CONNECT presents a lapsed token; a renewal
+reconnects the connection with each new token, so no CONNECT presents a lapsed token. It reconnects
+once the server has taken what the connection published, or after 5 s (`reconnectAfterFlush`,
+`src/nats-reconnect.ts`), since nats.js destroys the socket of a forced reconnect with all that
+still waits in it; a session switch does the same. A renewal or a switch whose token a later one has
+replaced leaves the reconnect to that one. Where that is a renewal's token to try again, a switch
+still reconnects and a renewal does not. The reconnect
+flushes at most three times, so what a stream publishes during the last flush can still be lost. A renewal
 that fails is retried at 2 s doubling to a minute, while the token in hand is live no more than
 half of what is left of it apart, and warned about once, then every 30 minutes, never naming the
 token. The auth service answers a session's user with ten minutes at most,
 whatever the token's life, so the server also closes the connection then
-(`AUTHENTICATION_EXPIRED`), and nats.js reconnects, decided again; that close is no refusal of
+(`User Authentication Expired`), and nats.js reconnects, decided again; that close is no refusal of
 the token. The keeper reads the connection's status too: a server that refuses the live token in
-hand (`AUTHORIZATION_VIOLATION`) is warned of at once, and at that token's second refusal the
+hand (`Authorization Violation`) is warned of at once, and at that token's second refusal the
 keeper drops it (`BrokerNatsCredential.refused`, here and in the token client) and trades for
 another. Refusals are counted per token (`tokenGeneration`), and a drop is made once per session
 until the connection is back (`tokenSession`), so a session switched to has its revoked token
 dropped in its turn, and an auth service that is away costs each session one trade for the
-outage. `followNatsCredential(connection, credential,
+outage. The hub refuses a token whose answer named the problem `try_again` for as long as it lives,
+since the auth service could not tell the session's mail path. Refusals of such a token drop
+nothing: the token client trades again 30 s after it (`PATH_ASK_EVERY_MS`), the keeper reconnects
+only with a token without that problem, and a first dial takes the token again before each redial.
+Where a token landed that the keeper did not trade itself, a session switch's or one that a CONNECT
+took, the connection's next status sets the keeper's timer by that token's own renewal time.
+`followNatsCredential(connection, credential,
 boundMs?)` is a session switch's: it takes the token of the session the name reads now and, where
-that is not the token the connection presented, reconnects and returns only once the connection
+the hub has not admitted the connection with that token yet (`BrokerNatsCredential.awaitsAdmission`),
+reconnects and returns only once the connection
 is back admitted with it, so a caller subscribes the new session's subjects after it, never
 before (the server refuses a subscribe the old session's user was not granted, and nats.js
-closes that subscription). It takes at most `boundMs`, `FOLLOW_DEADLINE_MS` (28 s) by default:
-the trade all of it but the connection's share, 8 s or half the bound.
+closes that subscription). A call after one that failed waits for that admission too. It takes at
+most `boundMs`, `FOLLOW_DEADLINE_MS` (28 s) by default:
+the trade all of it but the connection's share, 8 s or half the bound. A reconnect that waits for
+its flush when the bound ends still goes, unless the connection has closed, no longer needs it, or
+leaves it to a later token (above).
 The module imports nats.js's types alone, since every bundle that reads `envoySettings` imports it.
 
-nats.js 2.29.3, the last 2.x release, leaves a redial's socket open when it gives up on that dial
-at its dial timeout (a TCP connect that hangs, or a server that never sends `INFO`): it closes
-only a transport that finished connecting, so the socket keeps the process alive and a channel
-server never exits on SIGTERM. Its stale-connection close (two unanswered pings) flushes the
-transport before it destroys the socket, and behind data a dead path never acknowledged that flush
-never completes, so the transport never closes and a client that wrote since the path froze never
-redials. `patches/nats@2.29.3.patch` (root `package.json`'s `patchedDependencies`, applied by bun
-at install and so carried by both plugins' bundles) makes `NodeTransport` keep the socket from the
-moment it dials and destroy it when a transport that never connected is closed, and makes the
-stale-connection close skip the flush (`transport.close()` in place of `transport.disconnect()`
-in `ProtocolHandler.disconnect()`, which the stale-connection close after two unanswered pings and
-`handleAuthError` with no `connectError` handler both call, while a client-initiated `reconnect()`
-still flushes); `src/__tests__/nats-stall.test.ts` fails without either. Bun ignores a
-`patchedDependencies` entry for a version that is not installed without a word, so moving nats
-means carrying the patch to the new version.
+The plugins run nats.js 3 (`@nats-io/transport-node` and `@nats-io/nats-core`). The tests and the
+e2e drivers read streams and buckets with `@nats-io/jetstream` and `@nats-io/kv` as well.
+nats.js destroys the socket of a transport that never finished connecting when the dial gives up
+on it at its dial timeout (a TCP connect that hangs, or a server that never sends `INFO`), so no
+such socket keeps a channel server alive past SIGTERM; its stale-connection close (two unanswered
+pings) and every other disconnect close the transport without flushing it, so data a dead path never
+acknowledged cannot hold the close back (`ProtocolHandler.disconnect` marks the transport stale,
+which `NodeTransport._closed` reads); a transport a later dial replaced closes nothing of the
+connection's; and a `close()` during a handshake, a name's lookup or an address's dial leaves the
+client closed, with no further address dialed. `src/__tests__/nats-stall.test.ts` fails where a
+stale close flushes, and `src/__tests__/nats-handshake.test.ts` holds the rest.
+Two patches (root `package.json`'s `patchedDependencies`, applied by bun at install and so carried
+by both plugins' bundles) add what nats.js 3 lacks, each in both of a package's builds (`lib/` and
+`lib/esm/`). `patches/@nats-io%2Fnats-core@3.5.0.patch` makes a dial whose transport closes during
+the handshake fail naming the `-ERR` that dial was told, else the transport's own error, never an
+earlier server's refusal; makes a dial whose caller aborted `abandonSignal` (the option
+`connectNats` passes, `src/nats-connection.ts`) look up no further name and dial no further address
+or server; keeps the server's authentication timeout, which says a CONNECT came late, out of the
+rule that closes a connection for good on a second authorization error, and applies that rule only
+to the same refusal twice in a row; reports the failure of the last address tried as the failure of
+a name with several, which decides whether `connectNats` dials again; hands each address's failure
+to `dialFailed` (an option `connectNats` passes for the first connection), so that each server's
+refusal of the session's broker token counts (without it `nats-redial.test.ts` and
+`nats-error-acts.test.ts` in `src/__tests__/` fail); dials the first server of a list without moving it to
+the end, so that the first redial waits as every later one does; fails only the dial at hand when a
+session's token file is not ready (`NatsTokenFileError`, `src/nats-credential.ts`), sending no
+CONNECT and keeping the connection for the file's next token; and makes the reader loop print only
+an error's name, on stderr, since a parse error's message can hold the CONNECT a peer echoed and
+stdout is the MCP stream in Claude Code's channel server. In the WebSocket transport
+(`ws_transport.js`) it verifies a `wss://` server's certificate whatever
+`NODE_TLS_REJECT_UNAUTHORIZED` says, fails a dial at once when the socket closes before the server's
+INFO, reports a socket's own error (a TLS refusal) as the dial's or the disconnect's, and drops a
+closed socket with Bun's `terminate()`, since a peer that is gone never answers the close handshake;
+sends the bytes of a frame alone, not of the whole buffer behind it; and ends a reader that waits
+for a frame when its transport is discarded.
+`patches/@nats-io%2Ftransport-node@3.5.0.patch` makes the transport's close print only an
+error's name, on stderr, for the same reasons. Bun ignores a `patchedDependencies` entry for a
+version that is not installed without a word, so moving nats.js means carrying the patches to the
+new version.
 
 `@legion/envoy-client/test/stall-proxy`, `@legion/envoy-client/test/envoy-stack` and
 `@legion/envoy-client/test/stall-scenario` (Bun only, not built, in `test/`) are what the stall
@@ -636,8 +906,11 @@ listener of an earlier release sends no `keptUntil`. 404 is nothing kept, thrown
 `EnvoyApiError`, and the sender's own fallback must run. A sender that
 keeps a queue of its own passes `keep: false` to get the 404. Network failures, timeouts (5 s an
 attempt, the answer's body included), a 408 and 5xx responses retry once after a uniform random
-wait of half to all of `retryDelayMs` (125–250 ms by default), under the same idempotency key;
-a 4xx whose body does not arrive is still a refusal. A send any attempt of
+wait of half to all of `retryDelayMs` (125–250 ms by default), under the same idempotency key.
+Each attempt has a connection and a proof of its own (`keepalive: false`): on a kept connection that
+breaks, Bun sends a `GET` or the `DELETE` of a session again by itself, with the same single-use proof.
+The listener answers that copy with 401, also where it has already removed the session.
+A 4xx whose body does not arrive is still a refusal. A send any attempt of
 which got no answer, an unreadable 2xx, a 5xx or a 408 throws `EnvoySendUnconfirmedError`, even
 when a later attempt was refused: the message may or may not have arrived. The listener writes no
 408, so one is a hop's timeout, and a hop can send one after it forwarded the whole request (an
@@ -653,7 +926,11 @@ now, as during a hub move. It is sent again like any 5xx or 408, under the same 
 a publish that gets it on every attempt throws that `EnvoyApiError`, whose `notSent` is true and
 whose message is the listener's: nothing was stored, so the message may be sent again later.
 After an earlier attempt that got no answer, another 5xx or a 408, a send is unconfirmed as above,
-and a publish's error says that attempt may have stored the message, with `notSent` false. A send
+and a publish throws that attempt's error, with `notSent` false, however its retry then fails. Its
+message ends with what became of the retry, whose own error is its `cause`: `lastAnswerOf` gives the
+listener's last answer of either form, for a caller that acts on it. When only the retry says that
+the message may be stored, by the `code` `maybe_stored` or by no answer, the publish throws the
+retry's error instead. A send
 refused with a 4xx other than a 408 on every attempt stays an `EnvoyApiError`. An `EnvoyApiError`
 keeps the listener's `error` as its message, with ` (reason: <reason>)` after it where the body
 names one,
@@ -669,7 +946,8 @@ A `subscribe` or an `unsubscribe` an attempt of which got that answer fails with
 retry got no answer or a 5xx that names no reason: a registration is told as one that is not
 recorded for certain, and a removal is warned as one that may already have landed. A refusal on
 the retry is still the refusal: a 4xx, and a 5xx that names a reason, such as a registration's
-`consumer_limit` 503. Every other call throws what its last attempt got. The
+`consumer_limit` 503. Every other call throws what its last attempt got, except a `publish` whose
+retry fails after an attempt that may have stored the message (above). The
 listener's bearer is the `token` the client is given (`envoySettings`); without one it sends no
 `Authorization` header.
 
@@ -1177,6 +1455,19 @@ A `GET`, any other `PUT`, `DELETE` or the read-only `deliveryRank` and `delivery
 again after `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request
 runs, and a `GET` also after `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`, each time once the
 answer's `Retry-After` passes, three sends at most.
+Each request to Dispatch, a read's or a write's, has a connection of its own (`keepalive: false`): on a
+kept connection that breaks, Bun sends a `GET`, a `PUT` or a `DELETE` again by itself, with the same
+single-use proof. Dispatch answers that copy with 401, also where it has already made the write, so
+the caller would read a refusal of a change that was made. Bun sends a `POST` or a `PATCH` only once.
+A read, which is each `GET` and the two read-only POSTs, also goes out once more when no answer comes
+(`second-ask.ts`): after 10 s without progress (`READ_SILENCE_MS`), or at once when its connection
+breaks before the whole answer is here. The headers and each part of the body are progress.
+Each request of a read has a credential of its own.
+A silent first request goes on beside the repeat. The first whole answer counts and ends the other
+request, but a 408, 429 or 5xx ends nothing while the other request still runs: a busy Dispatch may
+refuse the repeat of a read it is about to answer. One repeat is all a read gets, however often it is sent, and the client's deadline
+bounds every send. A server that no connection reaches gets no repeat,
+and a read whose deadline is 10 s away or less, as a hook's is, starts no timer for them.
 No Dispatch request follows a redirect
 (`redirect: "manual"`): Dispatch's API
 answers none, and followed, a 301, 302 or 303 turns a write's `POST` into a `GET` whose 2xx would
@@ -1191,6 +1482,7 @@ failure, any 5xx but `503 CHECK_STATES_UNSETTLED`, a 408, a 429 and Dispatch's `
 key, `DISPATCH_WRITE_RETRY`'s
 pace: at most five attempts, 1, 2, 4 and 8 s apart, a longer `Retry-After` waited instead, and no
 attempt started more than 30 s after the first.
+After `429 EDIT_QUEUE_FULL`, a refusal that stores nothing, the fifth attempt is not the last: the pause stays 8 s, or a longer `Retry-After`, and no attempt starts more than 48 s after the client was made (`queueFullWithinMs`).
 An attempt that goes 20 s without progress before
 its answer begins (`silenceMs`) is cut off and asked again the same way, so a write Dispatch is
 slow to finish is answered `409 KEY_IN_FLIGHT` and then replayed rather than waited on for the
@@ -1219,6 +1511,7 @@ Neither a later request nor another run wait renews it.
 For each write that waits, the `dispatch` command prints one line on stderr saying that it waits, under which key and for how long at most.
 It says the write is still running only after Dispatch answered `409 KEY_IN_FLIGHT`; after silence alone it says it may still be running.
 A body of a megabyte or more keeps the five-attempt schedule, since each repeat sends it whole again: an upload, and a call that stores nothing with such a body, such as the round trip of text near a megabyte or of a file of about 768 KiB or more, which goes as base64 inside JSON.
+After `429 EDIT_QUEUE_FULL` such a body is also sent past the fifth attempt, whole each time, until the same 48 s.
 A call that stores nothing with a body under a megabyte, such as a conversion, a related-item check or a dry run, keeps only the in-flight asking: once an attempt may still be running it asks every 3 s at most until 55 s, with no run window, no deadline extension and no run-wait notice.
 Without evidence of a running write, no ask starts more than 55 s after the client was made.
 
@@ -1360,8 +1653,7 @@ build runs the handler with no key when it cannot resolve the caller or the body
 (`keyedWrites`), so an earlier attempt can land unkeyed and lose its answer: this client's retry
 under its key then runs the write again, and a fresh echoed refusal or a `KEY_REUSED` after it
 would read as nothing written. A fleet commit that names `b1c42d1d7d` while a rollout is still
-going does not prove that every replica runs it. Do not roll Dispatch back below that build while
-sessions use this client; fix forward instead.
+going does not prove that every replica runs it.
 
 A non-2xx answer is thrown as `DispatchServiceError`, unless it leaves a write unsettled, is a
 `409 KEY_COMMITTED` (a `DispatchWriteLandedError`, or a `DispatchAnswerMissingError` for a call
@@ -1669,7 +1961,7 @@ next one:
 |---|---|
 | a token | answers every caller, and both schedules start over |
 | a pod session not registered yet | trades again 2 s later, doubling to 30 s, so the trade after a registration lands is at most 30 s away; that trade has its own 30 s |
-| no answer within 30 s, no connection, a 5xx, a 408 or a 429, a DPoP refusal, a 4xx naming no OAuth error, an answer that is not the grant's, an identity source that could not be read | trades again 15 s later, doubling to 5 minutes, the Go client's schedule |
+| no answer within 30 s, no connection, a 5xx, a 408 or a 429, a DPoP refusal, a 4xx naming no OAuth error, an answer that is not the grant's, an identity source that could not be read | trades again 15 s later, doubling to 1 minute; the Go client doubles to 5 |
 | a 503 with `Retry-After`, as the broker answers while it cannot read the key set of the identity's issuer | trades again after the larger of the row above's step and that wait, a wait above 60 s read as 60 s; no trade of the client, a `proxyPlaceholder` among them, goes sooner, and a live token in hand still answers every caller |
 | a refusal no trade cures | ends; a call before the next slot is told the same refusal with no trade |
 
@@ -1824,7 +2116,7 @@ something may have (`write-outcome.ts`). If the broker refuses the new trade, th
 the broker's words, unless an attempt of a keyed write may have landed: then that write asks again
 on its pacing, and with no ask left it is `DispatchWriteUnsettledError`. `dispatch api`'s request,
 its GET or its write, goes through one `#send`: one resend after `401 BROKER_TOKEN_NOT_ACTIVE`, and
-never on a pacing. Its GET is never `DispatchWriteUnsettledError`. Its write is one, of one attempt
+never on a pacing. Its GET also gets a read's one repeat when no answer comes. Its GET is never `DispatchWriteUnsettledError`. Its write is one, of one attempt
 and no key, where Dispatch answers it with its own 5xx, but for its `503 BROKER_UNAVAILABLE`, its
 `503 PROOF_STORE_UNAVAILABLE` and its `503 CHECK_STATES_UNSETTLED`, a test handoff's definite
 refusal that recorded nothing, which the command prints as the refusal it is, or where it got no
@@ -1897,6 +2189,7 @@ such error quotes the value.
 When `AGENT_SECRETS_MACHINE_IDENTITY=token-file`, the session runtime, not the client, obtains the tokens.
 Set `AGENT_SECRETS_SESSION` to the session name, `AGENT_SECRETS_KEY_DIR` to the directory holding its `key.pem`, and `CIPHER_TOKEN_FILE` to the default token file.
 Each file contains one JSON object with `access_token`, `token_type` set to `DPoP`, `expires_at` as an RFC 3339 timestamp, and `session` matching `AGENT_SECRETS_SESSION`.
+It also holds `envoy_path` and `envoy_path_problem` where the broker's answer named them, so the session's mail path goes with the token.
 The runtime replaces each file by rename.
 The default file must not be named `read.json` or `read-as-of-<cut>.json`; those basenames are reserved for restricted credentials.
 
@@ -1909,6 +2202,7 @@ When a selected file is missing, expired, or for another session, the client sen
 It neither uses the default token nor tries an exchange.
 Set `NATS_AUTH=broker` to use the file token for NATS.
 Code that supports both identities calls `sessionNatsCredential`; `brokerNatsCredential` only accepts exchange identities.
+A host with a `BrokerTokenClient` of its own gives `brokerNatsCredential` that client's functions (`NatsTokenFunctions`).
 An unreadable or invalid credential aborts that dial before `CONNECT`.
 An admitted connection keeps redialling and presents a fresh file when it can read one.
 
@@ -2322,8 +2616,9 @@ credential goes to no other server and no other route. Except for a session move
 `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request runs, and a
 GET also after `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`, each time once the answer's
 `Retry-After` passes (1 s where it names none), at most three sends and no wait past the
-command's deadline; and once more after Dispatch answers that the token it presented is not live
-(Dispatch authenticated nothing, so nothing ran). It follows no redirect and sends no
+command's deadline; once more after Dispatch answers that the token it presented is not live
+(Dispatch authenticated nothing, so nothing ran); and a GET once more after 10 s without progress,
+beside the first request, or at once when its connection breaks. It follows no redirect and sends no
 `Idempotency-Key`. A write may or may
 not have taken effect when it failed in transport after it went out, its answer's body broke off
 after the status came, the command's deadline ended it in flight or it got Dispatch's own 5xx
@@ -2414,6 +2709,7 @@ of their `- picture:` lines, one line says how many are not written to a file, a
 credential is resolved goes to the ledger of the session the environment names. A refusal made
 after it goes to none, the same in a call and in its dry run: the call's own check of its
 arguments, its dry run's question to Dispatch, and Dispatch's refusals.
+`dispatch result --project` needs no host and no session either.
 
 `runDispatchCli` (`dispatch-cli.ts`) runs one call per process, or for `dispatch proxy` one proxy
 for the life of its command. The rest of this paragraph is not about `dispatch login` (above),
@@ -2437,7 +2733,9 @@ of a CI job's `dispatch result --project` with no Dispatch set (below). It exits
 on success. It exits 1 when Dispatch refused the call, Dispatch failed, the command could
 not reach Dispatch, its trade for a token at the secrets broker failed, or Dispatch kept no answer
 for a call that writes nothing. It exits 2 on a usage error or on a session or configuration it
-cannot use (above). A usage error
+cannot use (above). With Dispatch configured, `dispatch whoami` and `dispatch read --message`
+without a host and without `DISPATCH_SESSION_ID` are the exception: they print that refusal on standard output and exit 1.
+A usage error
 includes every refusal of the flags or arguments before any request but that of a text Dispatch
 cannot store or of an unreadable `--path` file (exit 1), and a corrupted `state.json`.
 Under Claude Code and Codex a call's result, but a dry run's and an answer of `dispatch api`, stays under 25,000 characters: the result text is cut to fit,
@@ -2771,6 +3069,8 @@ write that a tool needs, such as a report that it posts at the end of a run.
 The `Idempotency-Key` lets the tool send the comment again after a lost answer, and Dispatch posts
 it once. The proxy sends a request once, and once more only after `401 BROKER_TOKEN_NOT_ACTIVE`.
 So the tool sends the comment again itself, with the same key.
+Each request has a connection of its own: on a kept connection that breaks, Bun would send a GET again
+by itself with the same proof, and the tool would get Dispatch's 401 for that copy.
 
 A role that holds the bearer of `DISPATCH_TOKEN_FILE` can already send the same comment with
 `curl`. The proxy keeps that reach for a role under `DISPATCH_TOKEN_BROKER=1`, and only for a

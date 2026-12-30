@@ -20,6 +20,7 @@ import { type DeletablePost, postDeletion } from "../refs/post-marks";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { inheritedPriorityWords, issuePriority } from "./issue-priority";
+import { unsubscribeEventLine } from "./unsubscribe-words";
 
 function inheritedPriorityLine(payload: IssueEventPayload): string | undefined {
   const changed = payload.changed ?? [];
@@ -291,10 +292,24 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return event.payload.reason === "closed" ? "Claim released on close" : "Claim released";
     case "issue.deployed":
       return `Deployed by run ${event.payload.run_id}`;
+    case "issue.stopped": {
+      const { by, cause } = event.payload;
+      const write =
+        cause === "backlog"
+          ? `${by} moved to backlog, icebox or triage`
+          : cause === "label_removed"
+            ? `legion label removed from ${by}`
+            : `${by} closed as cancelled`;
+      return `Stop notice: ${write}`;
+    }
     case "issue.role_holders_changed":
       return event.payload.holders.length === 0
         ? "Role holders cleared"
         : `Roles given: ${event.payload.holders.map((holder) => `${holder.role} ${holder.session}`).join(", ")}`;
+    case "issue.eligibility_changed":
+      return event.payload.eligible
+        ? "Ready to start: every blocker is met"
+        : `Waiting on ${event.payload.unmet_blockers.join(", ") || "its blockers"}`;
     case "deploy.recorded":
       return `Recorded a deploy of ${event.payload.program} in ${event.payload.repo} at ${event.payload.commit}, deployed ${event.payload.deployed_at}.`;
     case "deploy.written":
@@ -334,12 +349,8 @@ function describe(event: DispatchEvent): string | SentencePart[] {
     case "child.removed":
       return `Removed child ${event.payload.child_key}`;
     case "subscription.remove_requested":
-      return [
-        "Unsubscribe requested for ",
-        { sessionId: event.payload.session_id, storedTitle: undefined },
-      ];
     case "subscription.removed":
-      return ["Unsubscribed ", { sessionId: event.payload.session_id, storedTitle: undefined }];
+      return unsubscribeEventLine(event);
     case "ask.follower_added":
       return [{ sessionId: event.payload.session_id, storedTitle: undefined }, " follows an ask"];
     case "ask.follower_removed":
@@ -365,6 +376,8 @@ function describe(event: DispatchEvent): string | SentencePart[] {
     }
     case "result.retracted":
       return `Check ${event.payload.check_block_id}'s result at ${event.payload.commit_sha} was retracted: ${event.payload.reason}`;
+    case "result.superseded":
+      return `The result for check ${event.payload.check_block_id} at ${event.payload.commit_sha} was replaced.`;
     case "check.state_changed": {
       const sentence = checkStateSentence(event.payload);
       return `${sentence.charAt(0).toUpperCase()}${sentence.slice(1)}`;
@@ -375,6 +388,10 @@ function describe(event: DispatchEvent): string | SentencePart[] {
     }
     case "issue.pull_request_closed":
       return pullRequestCloseLine(event.payload, "Closed");
+    case "pull_request.finalized": {
+      const { repository, number, state, base } = event.payload;
+      return `Pull request ${repository}#${number} ${state === "merged" ? `merged into ${base}` : "closed without merging"}`;
+    }
     case "role.undelivered": {
       const kept = `Not delivered to role ${event.payload.role}: event ${event.payload.event_id} (${event.payload.event_type}) was kept ${event.payload.keeps} time${event.payload.keeps === 1 ? "" : "s"}`;
       return event.payload.reason === "expired"
@@ -383,6 +400,14 @@ function describe(event: DispatchEvent): string | SentencePart[] {
     }
     case "workflow.report.accepted":
       return "Run report accepted";
+    case "workflow.task.changed":
+      return `Workflow state changed for task ${event.payload.task}.`;
+    case "workflow.task.github_readiness.changed":
+      return `GitHub readiness changed for ${event.payload.repository}#${event.payload.number}.`;
+    case "workflow.wait.acknowledged":
+      return "Workflow wait acknowledged.";
+    case "workflow.wait.declared":
+      return "Workflow wait declared.";
     case "step.recorded":
     case "plan.recorded":
       return `Event recorded: ${event.type}`;

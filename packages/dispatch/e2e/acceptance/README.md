@@ -1,6 +1,7 @@
 # e2e/acceptance
 
 In this file, a path is from `packages/dispatch` where that directory holds it and from the repository root otherwise, and each command runs where its own text says.
+Where a driver starts an earlier server on a database that this tree has migrated, that server must be `legion-envoy-v51.5.9` or later: every earlier release reads tables that this tree's migrations drop.
 
 ## Acceptance drivers
 
@@ -272,11 +273,11 @@ Through A it writes two projects, an issue in each whose `verification.md` holds
 It then posts a signed `pull_request` delivery through the listener (`post_github_webhook`) and waits until the intake has written the head and recorded its effect in `applied_deliveries`, the fact by which a server knows it hears GitHub's `pull_request` events.
 It makes one result commit a commit GitHub no longer holds, clears the fake's counts and boots process B.
 Its header names each pull request, commit and row.
-Its inputs are `DATABASE_URL` (an empty database on this machine that the run created and may drop), and optionally `DISPATCH_E2E_SERVER_BIN` (the `envoy-dispatch` every process serves, default `$TMPDIR/bin/envoy-dispatch`; the fakes, `natsd` and the listener are always this tree's), `DEV_SIGNIN_LOGIN` (the projects' default assignee, default `alice`) and `RESULTS_COMMIT_PULLS_EVIDENCE_DIR`.
+Its inputs are `DATABASE_URL` (an empty database on this machine that the run created and may drop), and optionally `DISPATCH_E2E_SERVER_BIN` (the `dispatchd-test` every process serves, default `$TMPDIR/bin/dispatchd-test`; the fakes, `natsd` and the listener are always this tree's), `DEV_SIGNIN_LOGIN` (the projects' default assignee, default `alice`) and `RESULTS_COMMIT_PULLS_EVIDENCE_DIR`.
 From the repository root:
 
 ```bash
-go -C packages/envoy build -o "$TMPDIR/bin/envoy-dispatch" ./cmd/dispatch
+go -C packages/envoy build -tags testhooks -o "$TMPDIR/bin/dispatchd-test" ./cmd/dispatch
 createdb -h 127.0.0.1 -U postgres results_commit_pulls
 DATABASE_URL=postgres://postgres@127.0.0.1:5432/results_commit_pulls?sslmode=disable \
   RESULTS_COMMIT_PULLS_EVIDENCE_DIR="$TMPDIR/results-commit-pulls" \
@@ -285,7 +286,7 @@ DATABASE_URL=postgres://postgres@127.0.0.1:5432/results_commit_pulls?sslmode=dis
 
 Its rows are:
 
-- `first-read-holds`: process A's first reads ask GitHub once for each result commit; an answer that names no pull request headed at its commit is held for 12 to 24 hours where it hears head changes (the row reads a span of 11 h 50 min to 24 h). The fork's retained pull request keeps the one-hour settlement; an unrelated repository's pull request writes no head and leaves only the five-minute claim. Every result stands `other_commit`.
+- `first-read-holds`: process A's first reads ask GitHub once for each result commit; an answer that names no pull request headed at its commit is held for 36 to 72 hours where it hears head changes (the row reads a span of 35 h 50 min to 72 h). The fork's retained pull request keeps the one-hour settlement; an unrelated repository's pull request writes no head and leaves only the five-minute claim. Every result stands `other_commit`.
 
 - `other-process-asks-nothing`: process B's read asks nothing.
 
@@ -317,9 +318,9 @@ Four negative controls show what the rows can and cannot see:
 3. ME3: this tree's server with `holdsUntilHeadMoves` taking `PullRequestEventsArrive` as false.
    It fails at `first-read-holds`, `no-pull-request-past-the-claim` and `head-write-ends-the-hold` (`held-again`: the new answer keeps the hour).
 
-4. ME4: this tree's server with `CommitPullHeldUntil` taking the hash as nanoseconds (`time.Duration(h) % (CommitPullHeldMost/2)`), which ends every hold within about 4 s of 12 hours.
-   It is `ok` at every row: a held span of 11 h 50 min to 24 h cannot tell one end from another, so the driver does not check how the ends spread.
-   `TestAHeldAnswerEndsAtItsBackstop` in the delivery package does.
+4. ME4: this tree's server with `CommitPullHeldUntil` taking the hash as nanoseconds (`time.Duration(h) % (CommitPullHeldMost/2)`), which ends every hold within about 4 s of 36 hours.
+   It is `ok` at every row: a held span of 35 h 50 min to 72 h cannot tell one end from another, so the driver does not check how the ends spread, nor that a commit held again draws a new length.
+   `TestAHeldAnswerEndsAtItsBackstop` and `TestDailySweepsKeepTheHeldCommitsSpread` in the delivery package do.
 
 `e2e/acceptance/block-coverage.sh` takes the first three inputs, with `PROJECT` optional (unset,
 every project), and only reads. For every document it can list (each project's documents and each
@@ -377,6 +378,10 @@ The script sends them itself, one at a time, 200 of each form in turn, each with
 1,000 ms by curl's clock.
 It then reads their lines back from the deployment's container logs with `gcloud logging read`,
 again every 30 s for at most 10 minutes until the log holds every line the probe sent.
+It reads each line by its members' names in either form a build writes: the JSON object of
+`logging.NewCloudHandler`, which Logging keeps as the entry's `jsonPayload`, or the text line of
+slog's text handler, which an older build writes, as after a rollback, kept as the entry's
+`textPayload`.
 A form's p90 is the value at rank ceil(0.9 n) of its lines' `elapsed_ms` in ascending order, and
 the form passes at 200 ms or under.
 Before it sends a read, the fleet must have served a commit carrying `MERGE_SHA` for three hours:
@@ -462,7 +467,8 @@ forms, as the p90 of the access log's `elapsed_ms`: for the full read over three
 own reads of `GET /api/v1/priorities`, and for the summary over a probe of 200 reads of
 `GET /api/v1/priorities?summary=true` that the script sends itself.
 It reads the lines of the route in those three hours back from the deployment's container logs
-with `gcloud logging read`, and keeps those of `method=GET` and `status=200` whose `user_agent`
+with `gcloud logging read`, each by its members' names in either form, as the look above reads
+its lines, and keeps those whose `method` is `GET`, whose `status` is 200 and whose `user_agent`
 does not start with `priorities-production/`, a probe's.
 A line carries no query string, so its `bytes`, the bytes sent after compression, tell the two
 forms apart: a line at or above 2,048 bytes is the full read, and one below it a summary
@@ -824,10 +830,11 @@ run's session. Each row runs whatever the rows before it showed:
 
 Its inputs are `DATABASE_URL` (an empty database on this machine that the run created and may
 drop) and optionally `DISPATCH_E2E_SERVER_BIN` (the binary it serves, default
-`$TMPDIR/bin/envoy-dispatch`, this head's build), `DEV_SIGNIN_LOGIN` (the project's owner, default
-`alice`) and `PARENT_PULL_REQUESTS_EVIDENCE_DIR`, a directory it writes its evidence to: the
-server's log (`server.log`), each answer of `GET /__fixture/requests` it read with the row that read
-it (`fixture-requests.jsonl`), each `psql` answer with its SQL (`psql-answers.txt`), the scrape of
+`$TMPDIR/bin/dispatchd-test`, this head's build with `-tags testhooks`), `DEV_SIGNIN_LOGIN` (the
+project's owner, default `alice`) and `PARENT_PULL_REQUESTS_EVIDENCE_DIR`, a directory it writes
+its evidence to: the server's log (`server.log`), each answer of `GET /__fixture/requests` it read
+with the row that read it (`fixture-requests.jsonl`), each `psql` answer with its SQL
+(`psql-answers.txt`), the scrape of
 `/metrics` (`metrics.txt`) and each results read. Each passing check prints `PASS: <row> <what>`;
 a row's first failing check prints `FAIL: <row> <what>: <observed>` and ends that row, and the run
 exits 1 after the last row where any failed. Its negative control is a server built from
@@ -861,7 +868,7 @@ with its own stamped process, never moves the row, and fails row `control`. Its 
 `OLD_SERVER_BIN` and optionally `ROLL_EVIDENCE_DIR`.
 
 ```bash
-(cd packages/envoy && go build -ldflags "-X main.buildCommit=$(git rev-parse HEAD)" -o "$TMPDIR/new" ./cmd/dispatch)
+(cd packages/envoy && go build -tags testhooks -ldflags "-X main.buildCommit=$(git rev-parse HEAD)" -o "$TMPDIR/new" ./cmd/dispatch)
 # OLD: the same build of the release before, from its own checkout, stamped with its commit.
 createdb -h 127.0.0.1 -p 5433 -U legion_test parent_pull_requests_roll
 DATABASE_URL=postgres://legion_test@127.0.0.1:5433/parent_pull_requests_roll?sslmode=disable \

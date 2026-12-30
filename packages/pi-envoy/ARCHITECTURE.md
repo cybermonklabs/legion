@@ -3,7 +3,7 @@
 `@sjawhar/pi-envoy` is the Oh My Pi plugin every session loads: the Envoy tools, delivery of the session's messages from the Envoy listener, the `dispatch` command, and the Dispatch context it adds to model requests.
 A Legion pane also loads `@sjawhar/pi-legion`, which reaches this plugin only through the interface `packages/pi-shared/ARCHITECTURE.md` describes, with the rules both plugins follow.
 claude-envoy is the same design for Claude Code.
-`AGENTS.md` has the rules for working here, and `README.md` how each part behaves.
+`AGENTS.md` has the rules for working here.
 
 ## Parts
 
@@ -17,6 +17,8 @@ claude-envoy is the same design for Claude Code.
 
 - Registration and role state change only inside `src/registration-state.ts`: through its two serial queues, reconcile passes and role moves, or through a named operation it makes on purpose outside any queue, such as `refreshRegistration`.
   Each queued step goes through a handle that refuses it past the deadline or once its session is no longer open, so a pass the host left writes nothing.
+  Registration and delivery state belong to the open session, which may change during any `await`.
+  In a reconcile pass or a branch that spends a person's delivery attempt, read `sessionOpen` again after each `await` (`src/registration-state.ts`).
   Every registration goes through the extension's one `registrationLane` (`packages/envoy-client/ARCHITECTURE.md`).
   A pass's registration is checked against its pass each time it is sent, so a pass that may no longer act sends nothing.
   Each pass and its inbound-open state belong to the lane's visit, not the session id, so leaving and returning to an id reopens its relay and cannot revive an old pass.
@@ -43,9 +45,18 @@ claude-envoy is the same design for Claude Code.
   The host's roster or transcript ancestry identifies the owning relay.
   Worker-thread subagents use the main thread's relay through a process-local channel.
   The parent can revive a parked child to deliver a reply.
-  A revived child's dedupe starts empty, so the parent's ledger records each direct message a child took, and the parent drops a copy it holds before any revive.
+  A child attaches before its revival has ended, and a message written by then starts a turn that the revival waits for, after which Oh My Pi closes the child because it no longer runs.
+  So the parent writes a direct message only once the revival has ended.
+  A revived child's dedupe starts empty, so the parent's ledger records each direct message a child took: the parent drops a copy it holds before any revive, and a restart does not tell it to the parent.
+  Oh My Pi reports each entry of a burst to the child one after another, so a child can close, or be handed a message again, before it has confirmed what it took.
+  It then looks in its own session: a message its model has answered was taken, and one that stands there unanswered was not, because Oh My Pi also writes the messages a closing session still queues.
   The parent also routes ordinary topics to the main-thread conversations that follow them.
-  Subagent interests are not restored as the parent's on resume.
+  Subagent interests are not restored as the parent's on resume, except private addresses, which are held until their subagent comes back or their waiting mail is told.
+
+- While the parent's registration holds a private address, an agent's message for it ends in the subagent's conversation or in its parent's, never in a silent `done` (`src/ended-subagent-mail.ts`).
+  Only a subagent that cannot be woken, or that ended, loses its address: one that is attached and slow to write keeps it, because a worker thread at work writes later than the parent waits.
+  A subagent that is attached again takes its address back at once, with the mail its parent has not been told; only a card already handed to the parent stays the parent's.
+  The address is released only after a quiet time, within one unbroken connection, that is longer than the listener's longest wait before it sends a refused message again, because an edge listener has few messages out at once and a release drops those still behind them.
 
 - A Legion controller is told every event delivered to its conversation; a person's Dispatch post to it is first checked against Dispatch's stored copy.
 
@@ -57,15 +68,25 @@ claude-envoy is the same design for Claude Code.
 - The agent stream's history source hands the same array of the active branch's messages, and only appends to it, while the branch only grows at its tip, as the publisher's page index needs; a branch move, a cut, or a runtime note that goes after a message it names hands a new array.
   The first watch's projection of the branch is made as the stream's walk of the whole transcript reads it, so the walk's slices of the event loop hold its work too.
 
+- A history request reads a subagent's record only through the cursor the session made for it when the session's own `task` lifecycle event named that record for a subagent the session listed (`src/agent-stream-work.ts`, `src/subagent-transcripts.ts`, pi-shared's `src/agent-stream-children.ts`).
+  The cursor is a random token, not a path, so a request from a browser can only choose among the subagents the session has listed, and any other cursor of that form gets no answer; a move to another session, but not a fork of the whole session, forgets every cursor.
+  The record is read through the session's own storage (`sessionManager.getStorage()`), whose keys are paths that need not exist on the disk, as in a SQL store.
+  It is read from where the last read stopped, in windows of 8 MiB, or more for a longer line, and it follows the leaf Oh My Pi would load (`activeLeafId`).
+  Each window starts with the last line already read; when that line is no longer in place, the record was rewritten, and it is read again from its start.
+  One request does that at most three times; when the line is missing once more, it gets no answer.
+  A record that is no longer where the event named it is read from the session's present folder, as `/move` takes the records along.
+  A record the store has in neither place (`ENOENT`) reads as empty when nothing of it was read before, and any other failed read gets no answer, so a fault of the store never shows as an empty transcript.
+  At most four subagents keep a parsed record and a ready page index in memory, and none past a minute with no read.
+
 - The bundle loads on our pinned fork and on upstream Oh My Pi, each of which refuses a whole extension for one statically imported name its module lacks, and upstream also for a dynamically imported `@oh-my-pi/pi-tui/` subpath it does not serve.
   So the message renderer returns rows drawn at a width, the one form both hosts take, and imports nothing from `@oh-my-pi/pi-tui` statically; the pack check (`scripts/pack-check.sh`) holds the packed bundle to what upstream serves (`scripts/host-exports.json`), and the `*-omp` suites load the extension in the fork `.omp-pin` names.
 
 - On Linux, at load, before Oh My Pi takes the snapshot of `process.env` it builds every command's and every service's environment from, the extension sets `OMP_SERVICE_REQUESTER` to name its own process, `<boot id>:<pid>:<start ticks>`, over any inherited value (`src/service-requester.ts`).
-  agent-secrets-helper signs a service under Oh My Pi's service broker as the session of the process that value names, so the services this process asks for name it rather than a value it inherited (its limits: `packages/envoy/cmd/cipher/README.md`, `register`); where `/proc` cannot name it the value is empty, which the helper refuses.
+  agent-secrets-helper signs a service under Oh My Pi's service broker as the session of the process that value names, so the services this process asks for name it rather than a value it inherited; where `/proc` cannot name it the value is empty, which the helper refuses.
 
 ## Build and deploy
 
-`scripts/pi-plugin-prepack.sh` packs both Oh My Pi plugins: for this one, the entry and the `dispatch` CLI bundled into `dist/` with every dependency but Oh My Pi's host packages, and this plugin's share of `skills/` (root `ARCHITECTURE.md`, "Skills, in `skills/`").
+`scripts/pi-plugin-prepack.sh` packs the Oh My Pi plugins: for this one, the entry and the `dispatch` CLI bundled into `dist/` with every dependency but Oh My Pi's host packages, and the skills of `skills/` it ships (root `ARCHITECTURE.md`, "Skills, in `skills/`").
 The release workflow (`.github/workflows/release.yaml`) points the manifest at the bundle in a tree it discards, packs, publishes to npm and tags `pi-envoy-v<version>`; nothing commits a version.
 A session installs it with `omp plugin install @sjawhar/pi-envoy`, the worker image carries it, and this checkout's root `package.json` loads the source entry (`README.md`, "Published package").
 

@@ -1,10 +1,10 @@
 """The two-build scenarios of Dispatch's server tests, and the earlier builds they run beside this tree.
 
 dispatch_build_test: one scenario as a test of its own. A scenario runs some tests of one Go
-package, compiled with a build tag (twobuild, basebuild), against earlier builds of Dispatch: the
-previous release, a build dispatch-build-pins.txt pins by its commit (the first-rollout build, the
-base release, the keyed-write rollback build, the rank-first build) or this tree's own. Each build
-is a Bazel output the test reads from its runfiles.
+package, compiled with a build tag (twobuild, basebuild), against earlier builds of Dispatch (the
+previous release, the rollback floor or the base release, each at its commit in
+dispatch-build-pins.txt) or this tree's own. Each build is a Bazel output the test reads from its
+runfiles.
 
 The public test runs packages/envoy/scripts/dispatch-build-test.sh, which exports each build's
 runfiles path and runs the inner test binary through //bazel/go:wrapper.sh, the Go test runner:

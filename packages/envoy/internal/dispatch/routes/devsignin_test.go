@@ -239,7 +239,6 @@ func TestLoopbackURL(t *testing.T) {
 		"http://127.0.0.1:9022",
 		"https://127.0.0.2/api",
 		"http://localhost:9022",
-		"http://LocalHost",
 		"http://[::1]:9022",
 		"http://127.0.0.1:9022/path?next=x#frag",
 		"//127.0.0.1:9022",
@@ -251,6 +250,7 @@ func TestLoopbackURL(t *testing.T) {
 	for _, raw := range []string{
 		"",
 		"https://api.github.com",
+		"http://LocalHost",
 		"http://10.0.0.5:9022",
 		"http://127.0.0.1@api.github.com",
 		"http://127.0.0.1:9022@api.github.com",

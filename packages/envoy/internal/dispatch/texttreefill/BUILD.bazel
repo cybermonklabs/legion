@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "texttreefill",
     srcs = ["texttreefill.go"],
@@ -14,7 +16,6 @@ go_library(
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/texttrees",
-        "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/poolguard",
         "@com_github_jackc_pgx_v5//:pgx",
         "@org_golang_x_sync//errgroup",
@@ -25,8 +26,11 @@ go_test(
     name = "texttreefill_test",
     srcs = [
         "pacing_test.go",
+        "retention_builds_hooks_test.go",
         "retention_builds_test.go",
+        "texttreefill_hooks_test.go",
         "texttreefill_test.go",
+        "window_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/texttreefill/texttreefill_test.tsv",
     embed = [":texttreefill"],

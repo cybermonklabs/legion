@@ -167,7 +167,7 @@ async function expectDrawnTitles(
 ): Promise<void> {
   for (const form of ["bare", "linked"]) {
     const line = await paragraph(scope, `${kind} ${form}`);
-    const title = line.locator("a.dispatch-reference");
+    const title = line.locator(form === "bare" ? "a.dispatch-reference" : "a .dispatch-reference");
     await expectReadAs(title, 1, world, kind);
     await expect(title).toHaveAttribute("data-dispatch-href", world.targets[kind].address);
     await expect(title).toBeVisible();
@@ -257,12 +257,12 @@ async function expectWordsAndAddresses(scope: Locator, seeded: Seeded): Promise<
     });
     await expect(words).toBeVisible();
     await expect(words.locator("svg[data-status-glyph]")).toHaveCount(0);
-    await expect(worded.locator("a.dispatch-reference")).toHaveCount(0);
+    await expect(worded.locator(".dispatch-reference")).toHaveCount(0);
   }
   for (const { address, label } of seeded.missing) {
     const line = await paragraph(scope, label);
     await expect(line.getByText(address)).toBeVisible();
-    await expect(line.locator("a.dispatch-reference")).toHaveCount(0);
+    await expect(line.locator(".dispatch-reference")).toHaveCount(0);
   }
 }
 

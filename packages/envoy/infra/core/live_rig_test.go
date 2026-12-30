@@ -167,6 +167,7 @@ func withStatic(t *testing.T, text string, users ...*rigStatic) string {
 
 type rigServer struct {
 	srv        *natsserver.Server
+	stop       func()
 	url        string
 	path, head string
 }
@@ -198,15 +199,8 @@ func startRigServer(t *testing.T, name, clusterBlock, text string) *rigServer {
 	opts, err := natsserver.ProcessConfigFile(path)
 	require.NoError(t, err, "nats-server refuses the render:\n%s", text)
 	opts.NoSigs = true
-	srv, err := natsserver.NewServer(opts)
-	require.NoError(t, err)
-	go srv.Start()
-	t.Cleanup(func() {
-		srv.Shutdown()
-		srv.WaitForShutdown()
-	})
-	require.True(t, srv.ReadyForConnections(testwait.UntilGiveUp(t)), "the server did not start")
-	return &rigServer{srv: srv, url: srv.ClientURL(), path: path, head: head}
+	srv, stop := testnats.StartOptions(t, opts)
+	return &rigServer{srv: srv, stop: stop, url: srv.ClientURL(), path: path, head: head}
 }
 
 func (s *rigServer) reload(t *testing.T, text string) {
@@ -247,13 +241,17 @@ var rigServices = []rigServiceEntry{
 	{natsgrant.KindTopology, "topology/-/*", natscred.ServiceUser, natsgrant.TopologyInbox},
 	{natsgrant.KindEdgeListener, "edge-listener/" + rigEdge + "/P1", natscred.ServiceUser, natsgrant.EdgeInboxPrefix(rigEdge)},
 	{natsgrant.KindOperator, "operator/-/*", natscred.ServiceUser, natsgrant.OperatorInbox},
+	{natsgrant.KindAuditRead, "audit-read/-/*", natscred.ServiceUser, ""},
+	{natsgrant.KindAuditDrill, "audit-drill/-/*", natscred.AuditDrillUser, natsgrant.AuditDrillInbox},
+	{natsgrant.KindAuditDrillControl, "audit-drill-control/-/*", natscred.AuditDrillControlUser, natsgrant.AuditDrillControlInbox},
 	{natsgrant.KindProbe, "probe/-/*", natscred.ServiceUser, ""},
 	{natsgrant.KindConsumerAge, "consumer-age/-/*", natscred.ServiceUser, natsgrant.ConsumerAgeInbox},
 	{natsgrant.KindConsumerDrill, "consumer-drill/-/*", natscred.ServiceUser, natsgrant.ConsumerDrillInbox},
 	{natsgrant.KindCaptureRead, "capture-read/-/*", natscred.CaptureReadUser, natsgrant.CaptureReadInbox},
 }
 
-// Every kind the auth service admits (config.NATSServiceKinds) has an entry in rigServices.
+// Every kind the auth service admits at the hub has an entry in rigServices: each kind config
+// declares (config.NATSServiceKinds) but session-move, whose entry has no grant.
 func TestTheRigAdmitsEveryServiceKind(t *testing.T) {
 	t.Parallel()
 	var missing []string
@@ -262,7 +260,7 @@ func TestTheRigAdmitsEveryServiceKind(t *testing.T) {
 			missing = append(missing, string(kind))
 		}
 	}
-	require.Empty(t, missing, "rigServices holds no entry of these kinds the auth service admits")
+	require.Equal(t, []string{natsgrant.KindSessionMove}, missing, "the kinds that rigServices holds no entry of, want the one the hub refuses")
 }
 
 func rigAccountOf(kind string) string { return "system:serviceaccount:envoy:" + kind }

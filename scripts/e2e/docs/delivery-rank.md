@@ -16,7 +16,7 @@ It needs no agent, live GitHub App, deployed Dispatch, archived builds or instal
 
 The fixtures place issues through Dispatch's board moves and read their rank, creation time and key back before checking the consumers.
 The admission cases use a fake claim runtime, not a fake Dispatch or rank answer.
-The client case takes `dist/envoy-channel.js` and `dist/dispatch.js` from `//packages/claude-envoy:built` and the session command from `//packages/envoy-client:dispatch_cli_bundle`.
+The client case takes `dist/envoy-channel.js` and `dist/dispatch.js` from `//packages/claude-envoy:built` and the session command from `//plugins/pi-dispatch:dispatch_cli_bundle`.
 The two clients have separate homes and state directories.
 The Codex tool tests run separately in `//packages/claude-envoy:bun_test_codex`.
 
@@ -31,7 +31,7 @@ DELIVERY_RANK_STEPS=c-one-order-admission,c-dependencies-other-project \
   LEGION_TEST_PG_DSN='<loopback PostgreSQL DSN>' bash scripts/e2e/delivery-rank.sh
 ```
 
-To run `c-clients` outside Bazel, put Bun on `PATH` and provide absolute paths in `DELIVERY_RANK_CLIENT_DRIVER` and `DELIVERY_RANK_CLI` to the JavaScript outputs of `//packages/claude-envoy:delivery_rank_clients_bundle` and `//packages/envoy-client:dispatch_cli_bundle`.
+To run `c-clients` outside Bazel, put Bun on `PATH` and provide absolute paths in `DELIVERY_RANK_CLIENT_DRIVER` and `DELIVERY_RANK_CLI` to the JavaScript outputs of `//packages/claude-envoy:delivery_rank_clients_bundle` and `//plugins/pi-dispatch:dispatch_cli_bundle`.
 Set `DELIVERY_RANK_CODEX_ROOT` to a directory with `dist/envoy-channel.js` and `dist/dispatch.js` extracted from `claude-envoy-built.tar` of `//packages/claude-envoy:built`.
 The test never builds or downloads the clients.
 If `DELIVERY_RANK_STEPS` is unset, the script runs all three live steps.
@@ -41,38 +41,30 @@ The Bazel targets save their logs under `TEST_UNDECLARED_OUTPUTS_DIR`.
 ## Manual rollback and release checks
 
 ```sh
-DELIVERY_RANK_STEPS=c-no-setting-two-builds \
+DELIVERY_RANK_STEPS=c-no-setting-reader \
   LEGION_TEST_PG_DSN='<loopback PostgreSQL DSN>' bash scripts/e2e/delivery-rank.sh --rollback
 ```
 
 `--rollback` selects the manual group instead of the live group.
 Within either group, `DELIVERY_RANK_STEPS` selects comma-separated step names or prefixes ending at a hyphen boundary; an unset filter runs the selected group in full.
-The manual group is not in the Bazel suite: it builds archived releases and needs a checkout with their history, Go, Git, Jujutsu, tmux, jq, tar, Python 3, libpq, and the Bun version pinned by each archived checkout.
-The earlier Dispatch build installs its own Bun dependencies.
+The manual group runs archived `legion` builds beside this checkout's daemon, against this checkout's Dispatch.
+It is not in the Bazel suite, because it builds the archives from the repository's history.
 Each step owns its Dispatch and daemon databases; the archived daemon first boots on its own empty database.
-
-The rollback driver gives `dispatch-migrate` its database URL in an environment variable of that process alone, so the URL and its password are in no process's arguments.
 
 | Steps | What the manual group exercises |
 | --- | --- |
-| `c-no-setting-reader` | Reader-release daemon on the one board order without relying on the stored setting. |
-| `c-no-setting-upgrade`, `c-no-setting-rolling`, `c-no-setting-no-legion-setting`, `c-no-setting-early-read`, `c-no-setting-commit-read`, `c-no-setting-lapse` | The earlier Dispatch and reader daemon across a cutover, including a live older process, a project without a Legion setting, and rank reads held before or during the cutover commit. |
-| `c-no-setting-new-project-earlier`, `c-no-setting-new-project-of-this-change`, `c-no-setting-old-project` | Rows of `project_rank_orders` and the earlier Dispatch's refusal to rank a project after the cutover. |
-| `c-no-setting-window-stand-down`, `c-no-setting-window-in-flight` | The earlier Dispatch's merge window stops posting after the cutover; it may finish the verdicts computed before it. The current window reconciles and posts the new order. These cases can wait for the next five-minute reconcile period. |
-| `c-no-setting-two-builds` | The pending forward migrations finish with another session holding the `projects` lock. Before the step snapshots the full `projects` schema, the branch's `dispatch-migrate --versions-file` applies to the earlier release's database every ordinary migration of the branch except the two delivery-rank forward files, `20261207062052_project_rank_orders_one_board_order.up.sql` and `20261208135834_merge_window_stack_lending.up.sql`; it applies no baseline dump. Before the branch starts, the step checks that `schema_migrations` records every version that run selected and neither delivery-rank version. The schema must be unchanged after the branch's startup applies the two delivery-rank files and makes the cutover, so the comparison covers only the delivery-rank migrations and the cutover. The two-build cutover and the real down migration leave the earlier Dispatch serving board rank alone, with no reader restart. The step also runs the migration runner and forward-SQL controls. |
-| `c-event-upgrade`, `c-event-legacy-during-read` | The daemon reuses a pre-reader durable; an event written by Dispatch without a rank revision invalidates a held decision by its sequence. |
-| `c-compat-mixed`, `c-release-read-mixed`, `c-release-read-omitted`, `c-release-read-stale`, `c-release-read-clear`, `c-release-read-no-list` | The pre-reader and current daemons side by side, plus `legion rank-readers` verdicts against live stored admission blocks. |
-| `c-scope-expiry` | The current daemon rereads an earlier server's `hidden_inputs` answer after 55–75 seconds and does not reread the comparison answer without hidden inputs. |
+| `c-no-setting-reader` | The reader-release daemon follows the one board order while its project's row of `project_rank_orders` holds `priority_first`. |
+| `c-event-upgrade` | This checkout's daemon takes over the Dispatch durable of a pre-reader daemon, neither replaces nor rewinds it, and adds the project subject to it. |
+| `c-compat-mixed` | On one Dispatch, a pre-reader daemon orders its line by priority and stores no rank, while this checkout's daemon reads its rank decision. |
+| `c-release-read-mixed`, `c-release-read-omitted`, `c-release-read-stale`, `c-release-read-clear`, `c-release-read-no-list` | `legion rank-readers` verdicts against live stored admission blocks. It names a pre-reader daemon, a daemon that never ran and a stopped daemon, prints `CLEAR` when every daemon reads the rank, and prints `UNKNOWN` when Dispatch lists no project or refuses the token. |
 
-`--base-commit <rev>` implies `--rollback` and selects the pre-reader release for the mixed, durable-upgrade and release-read cases.
+Every step needs the loopback PostgreSQL above, Go, Git, Jujutsu, tmux, Python 3 and libpq.
+`c-no-setting-reader`, `c-event-upgrade`, `c-compat-mixed`, `c-release-read-mixed` and `c-release-read-omitted` also build and start an archived daemon, so they need jq, tar and the history of the archived commit.
+The driver fetches missing history from `origin`.
+
+`--base-commit <rev>` implies `--rollback` and selects the pre-reader release for `c-event-upgrade`, `c-compat-mixed`, `c-release-read-mixed` and `c-release-read-omitted`.
 By default the driver takes the merge base with `origin/main`, or the newest first-parent ancestor of main without the reader if that merge base already has it.
-The separate Dispatch before rank revisions is pinned to `7a913c8d36643612665aa5bfd7969b87892a30bb`, and the reader daemon to `47a8e01774cf45e16632cd7156c2213f4b5af4bb`.
-`DELIVERY_RANK_EARLIER_DISPATCH_COMMIT` defaults to `18d523222b3c71b95ad8f762eb41b08d54f19fa0`.
-It must be an ancestor with the per-project rank route, the `project_rank_orders` table and the merge window's stand-down rule, at or above the release tag `legion-envoy-v30.11.0`.
-Use `DELIVERY_RANK_EARLIER_DISPATCH_BUILD` to reuse the matching output of `packages/envoy/scripts/build-dispatch-build.sh --commit <rev>`.
+The reader daemon of `c-no-setting-reader` is pinned to `47a8e01774cf45e16632cd7156c2213f4b5af4bb`.
 
 The manual driver has a 45-minute deadline including the archived builds.
 To run a negative control, use a separate checkout of the exact revision, apply only the fault the control needs, then run the same step.
-For the migration control, add `ALTER TABLE projects ADD COLUMN delivery_rank_lock_control boolean;` to a delivery-rank `.up.sql` file.
-For the forward-file controls, use the conditional write or zero-row foreign-key write in `TestTheDeliveryRankForwardReadFindsAConditionalProjectsWrite` and `TestTheDeliveryRankForwardReadFindsAZeroRowForeignKeyWrite`.
-The modified two-build step must fail at the typed projects lock timeout or at the forward-file check, respectively.

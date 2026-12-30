@@ -5,9 +5,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
 func TestMergeBotLandsDirectJournalsNoMergeOutsideTheLandingAsItsOwn(t *testing.T) {
@@ -57,7 +59,10 @@ func TestMergeBotLandsDirectJournalsAFoundFirstMergeOnTheCommitItRead(t *testing
 			r, g := newLandingRig(t)
 			g.commits["same-tree"] = mergebot.Commit{Tree: "base-tree", Parents: []string{"base"}}
 			g.main = "same-tree"
-			if tc == "a refused merge another token made" {
+			refused := tc == "a refused merge another token made"
+			now := time.Now()
+			if refused {
+				r.b.Now = func() time.Time { return now }
 				g.refuse[1] = "Base branch was modified. Review and try the merge again."
 				g.failPostFor["failure"] = true
 			} else {
@@ -70,6 +75,15 @@ func TestMergeBotLandsDirectJournalsAFoundFirstMergeOnTheCommitItRead(t *testing
 			delete(g.refuse, 1)
 			delete(g.failPostFor, "failure")
 			g.mergeOutside(1)
+			if refused {
+				posts := len(g.posts())
+				r.step(t)
+				if landed(t, r) || len(g.posts()) != posts {
+					t.Fatalf("an ambiguous check post must hold landing during observation: posts=%v journal=\n%s",
+						g.posts(), strings.Join(journal(t, r), "\n"))
+				}
+				now = now.Add(mergewindow.CheckCreateSettledAfter)
+			}
 			r.step(t)
 			if !landed(t, r) {
 				t.Fatalf("setup: the group did not land: failure=%q journal=\n%s", landingFailure(t, r), strings.Join(journal(t, r), "\n"))

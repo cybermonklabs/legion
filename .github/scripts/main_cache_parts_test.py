@@ -31,6 +31,59 @@ PACKAGES = {
 }
 
 
+class MainGroupsTest(unittest.TestCase):
+    def test_cold_builds_do_not_share_a_job_with_their_parent_packages(self):
+        packages = {
+            'packages/daemon': 'daemon',
+            'packages/daemon/internal/agentsession/e2e': 'sessions',
+            'packages/envoy': 'envoy',
+            'packages/envoy/internal/bus': 'libraries',
+            'packages/envoy/internal/dispatch/api': 'dispatch',
+            'packages/envoy/scripts': 'scenarios',
+            'packages/envoy/cmd/dispatch': 'server',
+            'packages/envoy/cmd/dispatch-seed': 'programs',
+            'packages/envoy/infra/gcp': 'infra',
+            'tools/moves/cmd/legion-carry': 'infra',
+            'packages/pi-legion': 'clients',
+            'packages/dispatch': 'web',
+            'bazel/tools': 'rest',
+        }
+        for package, group in packages.items():
+            self.assertEqual(MODULE['part_of'](f'@@//{package}:test'), group, package)
+
+    def test_layout_and_its_shards_stay_together_without_expanding_individual_labels(self):
+        for prefix in ('', '@', '@@'):
+            for target in ('e2e_layout', 'e2e_layout_shard_24'):
+                self.assertEqual(MODULE['part_of'](f'{prefix}//packages/dispatch:{target}'), 'layout')
+        self.assertEqual(MODULE['part_of']('//packages/dispatch:e2e_layout_shard_24_data'), 'web')
+        self.assertEqual(MODULE['part_of']('@external//packages/dispatch:e2e_layout'), 'rest')
+
+    def test_web_expands_once_and_keeps_each_nonmanual_rule(self):
+        web = MODULE['WEB']
+        rows = [json.dumps({'rule': {'name': web + name, 'attribute': [{'name': 'tags', 'stringListValue': tags}]}})
+                for name, tags in [('e2e_layout', []), ('e2e_layout_shard_1', ['browser']), ('build', []),
+                                   ('regular', ['not-manual']), ('ignored', ['manual'])]]
+        with tempfile.TemporaryDirectory() as directory:
+            selection = Path(directory, 'selection')
+            selection.write_text(f'{web}all\n{web}build\n//other:test\n')
+            parts = Path(directory, 'parts')
+            with patch.object(subprocess, 'check_output', return_value='\n'.join(rows)) as query:
+                MODULE['divide'](selection, parts)
+                query.assert_called_once()
+            self.assertEqual((parts / 'layout.txt').read_text().split(), [web + 'e2e_layout', web + 'e2e_layout_shard_1'])
+            self.assertEqual((parts / 'web.txt').read_text().split(), [web + 'build', web + 'regular'])
+            self.assertEqual((parts / 'rest.txt').read_text().split(), ['//other:test'])
+
+    def test_broken_web_query_cannot_produce_a_smaller_selection(self):
+        for output in ('', '{"rule":{"name":"//elsewhere:test"}}', '{"rule":{"name":"//packages/dispatch:all"}}'):
+            with self.subTest(output=output), patch.object(subprocess, 'check_output', return_value=output):
+                with self.assertRaises(SystemExit):
+                    MODULE['web_rules']()
+        with patch.object(subprocess, 'check_output', side_effect=subprocess.CalledProcessError(1, 'bazel')):
+            with self.assertRaises(subprocess.CalledProcessError):
+                MODULE['web_rules']()
+
+
 class MainCachePartsTest(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.dict(MODULE["PARTS"], DIVISION, clear=True))
@@ -55,7 +108,7 @@ class MainCachePartsTest(unittest.TestCase):
 
     def refusal(self, directory):
         with self.assertRaises(SystemExit) as refused:
-            MODULE["check"](self.selection, directory)
+            MODULE["check"](MODULE["targets"](self.selection), directory)
         return refused.exception.code.splitlines()
 
     def test_every_target_puts_each_tracked_package_in_the_part_of_its_deepest_directory(self):
@@ -96,7 +149,7 @@ class MainCachePartsTest(unittest.TestCase):
             directory = self.temp / into
             with self.subTest(selected=into):
                 self.divide(*selected, into=into)
-                MODULE["check"](self.selection, directory)
+                MODULE["check"](MODULE["targets"](self.selection), directory)
                 rest = directory / "rest.txt"
                 text = rest.read_text()
                 rest.write_text(text.replace(f"//:{name}\n", ""))
@@ -113,8 +166,28 @@ class MainCacheJobsTest(unittest.TestCase):
     def test_a_part_that_did_not_pass_leaves_the_run_unsuccessful(self):
         for name, job in JOBS.items():
             with self.subTest(job=name):
-                self.assertFalse({"if", "continue-on-error"} & job.keys())
+                self.assertNotIn("continue-on-error", job)
+        self.assertNotIn("if", JOBS["select"])
         self.assertEqual(JOBS["main-cache"]["needs"], "select")
+        self.assertFalse(JOBS["main-cache"]["strategy"]["fail-fast"])
+
+    def test_an_inventory_failure_stays_red_but_the_published_parts_still_run(self):
+        select = JOBS["select"]
+        steps = {step.get("id"): step for step in select["steps"]}
+        self.assertEqual(steps["inventory"]["name"], "Check test inventory against the comparison base")
+        self.assertNotIn("continue-on-error", steps["inventory"])
+        self.assertEqual(steps["affected"]["name"], "Select affected targets with bazel-diff")
+        self.assertEqual(steps["affected"]["if"],
+                         "success() || (!cancelled() && github.event_name == 'push' && "
+                         "github.ref == 'refs/heads/main' && steps.inventory.outcome == 'failure')")
+        self.assertEqual(steps["parts"]["if"], "${{ !cancelled() && steps.affected.outcome == 'success' }}")
+        self.assertEqual(steps["publish"]["if"], "${{ !cancelled() && steps.parts.outcome == 'success' }}")
+        self.assertEqual(steps["publish"]["with"]["if-no-files-found"], "error")
+        self.assertEqual(select["outputs"]["after_inventory_failure"],
+                         "${{ steps.inventory.outcome == 'failure' && steps.publish.outcome == 'success' }}")
+        self.assertEqual(JOBS["main-cache"]["if"],
+                         "success() || (!cancelled() && needs.select.result == 'failure' && "
+                         "needs.select.outputs.after_inventory_failure == 'true')")
 
 
 def failed_test(label, status="FAILED"):
@@ -122,6 +195,57 @@ def failed_test(label, status="FAILED"):
 
 
 BROKEN = "ERROR: BUILD.bazel:1:1: Compiling small failed: (Exit 1)\nsmall.go:1:1: planted\n"
+
+
+class LocalReportsTest(unittest.TestCase):
+    report_bytes = b'<testsuite name="one"/>'
+
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.records = root / "bazel-bep"
+        self.records.mkdir()
+        testlogs = root / "bazel-out/k8-fastbuild/testlogs"
+        self.source = testlogs / "example/target/test.xml"
+        self.source.parent.mkdir(parents=True)
+        self.enterContext(patch.dict(os.environ, BEP_DIR=str(self.records), TESTLOGS=str(testlogs)))
+        step, = (step for step in JOBS["main-cache"]["steps"] if step.get("name") == "Collect test reports")
+        script = step["run"].split("python3 -I - <<'PY'\n", 1)[1].rsplit("\nPY\n", 1)[0]
+        self.collector = compile(script, str(WORKFLOW), "exec")
+        self.report = self.records / "test-reports/example/target/test.xml"
+        self.index = self.records / "test-xml-index.json"
+        self.output = io.StringIO()
+        self.enterContext(contextlib.redirect_stdout(self.output))
+
+    def collect(self):
+        uri = self.source.as_uri()
+        event = {
+            "id": {"testResult": {"label": "//example:target"}},
+            "testResult": {"status": "PASSED", "testActionOutput": [{"name": "test.xml", "uri": uri}]},
+        }
+        (self.records / "bep.json").write_text(json.dumps(event) + "\n")
+        exec(self.collector, {})
+        return uri
+
+    def test_a_local_report_is_copied_and_indexed(self):
+        self.source.write_bytes(self.report_bytes)
+        uri = self.collect()
+        self.assertEqual(self.report.read_bytes(), self.report_bytes)
+        self.assertEqual(json.loads(self.index.read_text()), {uri: "test-reports/example/target/test.xml"})
+
+    def test_a_missing_local_report_warns_and_is_excluded_from_the_index(self):
+        self.collect()
+        warnings = [line for line in self.output.getvalue().splitlines() if line.startswith("::warning::")]
+        self.assertEqual(len(warnings), 1, self.output.getvalue())
+        self.assertIn("//example:target", warnings[0])
+        self.assertFalse(self.report.exists())
+        self.assertEqual(json.loads(self.index.read_text()), {})
+
+    def test_a_local_report_copy_error_fails_collection(self):
+        self.source.write_bytes(self.report_bytes)
+        self.report.mkdir(parents=True)
+        with self.assertRaises(IsADirectoryError):
+            self.collect()
+        self.assertFalse(self.index.exists())
 
 
 class MainCacheWorkflowTest(unittest.TestCase):
@@ -154,13 +278,14 @@ class MainCacheWorkflowTest(unittest.TestCase):
         bazel = cls.bin / "bazel"
         bazel.write_text(
             "#!/usr/bin/env bash\n"
-            'status=$BAZEL_BUILD_EXIT events=/dev/null small=\n[[ $1 == build ]] || status=$BAZEL_TEST_EXIT\n'
+            'status=$BAZEL_BUILD_EXIT events=/dev/null small= keep=default\n[[ $1 == build ]] || status=$BAZEL_TEST_EXIT\n'
             'started="{\\"id\\":{\\"started\\":{}},\\"started\\":{\\"command\\":\\"$1\\"}}"\n'
             'for arg in "$@"; do case $arg in\n'
             '--target_pattern_file=*) cp "${arg#*=}" "$BAZEL_SAW/$PART.$1" ;;\n'
             '--build_event_json_file=*) events=${arg#*=} ;;\n'
             '--jobs=*) jobs=${arg#*=} ;;\n--test_size_filters=*) small=${arg#*=} ;;\n'
-            'esac; done\necho "$1 $small $jobs" >> "$BAZEL_SAW/calls"\n'
+            '--keep_going=*) keep=${arg#*=} ;;\n'
+            'esac; done\necho "$1 $small $jobs keep_going=$keep" >> "$BAZEL_SAW/calls"\n'
             '[[ $1 != build || ! $small ]] || status=$BAZEL_TEST_BUILD_EXIT\n[[ $status != crashed ]] || exit 37\necho "$started" > "$events"\n'
             'saved=$RUNNER_TEMP/bazel-bep/ci-failed-targets.json\n'
             '[[ $1 != build || ! -f $saved ]] || cp "$saved" "$BAZEL_SAW/saved-before-build.json"\n'
@@ -276,15 +401,16 @@ class MainCacheWorkflowTest(unittest.TestCase):
     def test_a_pull_request_runs_its_small_tests_between_two_builds(self):
         selection, _ = self.select()
         for event, want in (
-            ("pull_request", ["build small 64", "test small 8", "build  64"]),
-            ("push", ["build  64", "test small 8"]),
-            (None, ["build  64", "test small 8"]),
+            ("pull_request", ["build small 100 keep_going=0", "test small 8 keep_going=default", "build  100 keep_going=0"]),
+            ("push", ["build  100 keep_going=1", "test small 8 keep_going=default"]),
+            (None, ["build  100 keep_going=1", "test small 8 keep_going=default"]),
         ):
             with self.subTest(event=event):
                 _, machine = self.take(selection, "rest", event=event)
                 self.assertEqual(self.step("main-cache", "Build and test", machine).returncode, 0)
-                self.assertEqual((self.saw / "calls").read_text().splitlines(), want)
+                calls = (self.saw / "calls").read_text().splitlines()
                 (self.saw / "calls").unlink()
+                self.assertEqual(calls, want)
 
     def test_the_step_fails_with_either_phase_and_each_phase_keeps_its_record(self):
         selection, _ = self.select()
@@ -346,11 +472,19 @@ class MainCacheWorkflowTest(unittest.TestCase):
                 saved.unlink(missing_ok=True)
 
     def test_a_first_build_that_fails_once_is_named_in_the_tests_record(self):
-        selection, _ = self.select()
+        selection, _ = self.select("//:small", "//bazel/go:check_go_work_sum", "//:link")
         for first, kept in ((1, True), (0, False)):
             with self.subTest(first=first):
                 _, machine = self.take(selection, "rest", event="pull_request", test_build_exit=first)
-                self.assertEqual(self.step("main-cache", "Build and test", machine).returncode, first)
+                ran = self.step("main-cache", "Build and test", machine)
+                calls = (self.saw / "calls").read_text().splitlines()
+                (self.saw / "calls").unlink()
+                self.assertEqual(ran.returncode, first, ran.stderr)
+                self.assertEqual("::error::The first build of the small tests failed" in ran.stderr, kept)
+                self.assertEqual(calls, [
+                    "build small 100 keep_going=0", "test small 8 keep_going=default",
+                    "test  100 keep_going=default", "build  100 keep_going=0",
+                ])
                 self.assertEqual(self.step("main-cache", "Record failed targets and how Bazel ended", machine).returncode, 0)
                 records = Path(machine["RUNNER_TEMP"], "bazel-bep")
                 self.assertEqual((records / "test-build.json").exists(), kept)

@@ -1,10 +1,12 @@
 package mergestate
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -14,9 +16,10 @@ import (
 // and 200 merge states that it must compute take it 7 to 9.
 const QueryChunk = 100
 
-// GitHub reads the merge states of pull requests that share one installation of the App.
+// GitHub reads the merge states of pull requests that one installation of the App covers, and asks
+// with no other installation's token.
 type GitHub interface {
-	MergeStates(ctx context.Context, pulls []PullRequest) (Read, error)
+	MergeStates(ctx context.Context, installation int64, pulls []PullRequest) (Read, error)
 }
 
 // Read is what one query gave. Sent, whether a request went to GitHub, and Took hold beside an error
@@ -90,6 +93,7 @@ type graphQLAnswer struct {
 }
 
 type graphQLError struct {
+	Type    string `json:"type"`
 	Message string `json:"message"`
 	Path    []any  `json:"path"`
 }
@@ -104,7 +108,8 @@ func (e graphQLError) names(alias ...string) bool {
 }
 
 // ParseAnswer reads GitHub's answer to Query(pulls). Each of pulls has an answer, with an Err where
-// GitHub gave none for it alone. An error means that GitHub answered nothing.
+// GitHub gave none for it alone. An error means that GitHub read none of them, and not because each
+// of them does not exist.
 func ParseAnswer(pulls []PullRequest, body []byte) (map[PullRequest]Answer, error) {
 	var answer graphQLAnswer
 	if err := json.Unmarshal(body, &answer); err != nil {
@@ -115,6 +120,8 @@ func ParseAnswer(pulls []PullRequest, body []byte) (map[PullRequest]Answer, erro
 	}
 	_, index := byRepository(pulls)
 	out := make(map[PullRequest]Answer, len(pulls))
+	read := false
+	var refused error
 	for _, p := range pulls {
 		inQuery, inRepository := fmt.Sprintf("r%d", index[p.repository()]), "p"+p.Number
 		pull := answer.Data[inQuery][inRepository]
@@ -125,9 +132,14 @@ func ParseAnswer(pulls []PullRequest, body []byte) (map[PullRequest]Answer, erro
 					named = append(named, e)
 				}
 			}
-			out[p] = Answer{PullRequest: p, Err: errors.New("GitHub answered no merge state: " + messages(named))}
+			err := errors.New("GitHub answered no merge state: " + messages(named))
+			if len(named) == 0 || slices.ContainsFunc(named, func(e graphQLError) bool { return e.Type != "NOT_FOUND" }) {
+				refused = cmp.Or(refused, err)
+			}
+			out[p] = Answer{PullRequest: p, Err: err}
 			continue
 		}
+		read = true
 		out[p] = Answer{
 			PullRequest: p,
 			State:       pull.State,
@@ -135,6 +147,9 @@ func ParseAnswer(pulls []PullRequest, body []byte) (map[PullRequest]Answer, erro
 			Base:        pull.BaseRefName,
 			Mergeable:   pull.Mergeable,
 		}
+	}
+	if !read && refused != nil {
+		return nil, fmt.Errorf("none of %d pull requests was read: %w", len(pulls), refused)
 	}
 	return out, nil
 }

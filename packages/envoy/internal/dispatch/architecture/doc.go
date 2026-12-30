@@ -3,7 +3,9 @@
 // the source on GitHub. It checks the note set as a whole (notes.Parse), and an invalid note set
 // gives one error that names each problem. It refuses an invalid note set whole, and the previous
 // model of the source stays in place. It stores a valid note set as a snapshot of its commit,
-// which no later import changes, and in the component tables. While a source's architecture tree
+// which no later import changes, and in the component tables. A failure of GitHub or of the notes is
+// recorded on the source's row; a failure of the database is returned with nothing recorded, so the
+// next sync imports the source. While a source's architecture tree
 // keeps its SHA, the importer reads notes that do not parse, or are over a size limit, once: the
 // source's row records the tree with the failure, and a later sync of that tree by any process of
 // the same build records the failure again without reading the notes. A failure that another

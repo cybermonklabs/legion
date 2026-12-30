@@ -60,20 +60,24 @@ func envelopeReceivedAt(envelope *contracts.Envelope) time.Time {
 	return time.UnixMilli(envelope.IssuedAt)
 }
 
+const headRowHandBackLine = "dispatch delivery: a pull request's head row was not stored; handing the envelope back"
+
 func (in *Intake) handBackOrOweDelivery(ctx context.Context, msg *nats.Msg, envelope *contracts.Envelope, cause error) bool {
 	if ctx.Err() != nil {
 		return true
 	}
 	handBack := "dispatch delivery: the timeline row was not stored; handing the envelope back"
+	refused := false
 	switch {
 	case errors.Is(cause, errMergedHeadCINotKept):
 		handBack = mergedHeadHandBackLine
 	case errors.Is(cause, ErrHeadNotStored):
-		handBack = "dispatch delivery: a pull request's head row was not stored; handing the envelope back"
+		handBack = headRowHandBackLine
+	default:
+		refused = errors.Is(cause, githubapp.ErrRepositoryUnreadable) || errors.Is(cause, ErrRunRefused) || errors.Is(cause, errDeployNotInstalled) ||
+			errors.Is(cause, errUnclassifiedPullRequest)
 	}
 	_, limited := githubapp.AsRateLimit(cause)
-	refused := errors.Is(cause, githubapp.ErrRepositoryUnreadable) || errors.Is(cause, ErrRunRefused) || errors.Is(cause, errDeployNotInstalled) ||
-		errors.Is(cause, errUnclassifiedPullRequest)
 	if !limited && !refused && in.notStoredHandBack(msg, cause,
 		"dispatch delivery: the delivery could not be applied in the attempts allowed; retaining the envelope for reconcile",
 		handBack) {

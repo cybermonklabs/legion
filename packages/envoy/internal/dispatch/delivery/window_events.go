@@ -49,7 +49,7 @@ type windowEvent struct {
 	at             *time.Time
 }
 
-func windowJournal(ctx context.Context, db windowDB, ci CIRecords, log *slog.Logger, e windowEnvelope, formerBase string, queueAt *time.Time) ([]windowEvent, error) {
+func windowJournal(ctx context.Context, tx pgx.Tx, ci CIRecords, log *slog.Logger, e windowEnvelope, formerBase string, queueAt *time.Time) ([]windowEvent, error) {
 	switch e.p["kind"] {
 	case "pr":
 		return windowPullRequestEvents(e, formerBase, queueAt)
@@ -59,13 +59,13 @@ func windowJournal(ctx context.Context, db windowDB, ci CIRecords, log *slog.Log
 		if ci == nil {
 			return nil, nil
 		}
-		event, err := cievents.Serving(ctx, db)
+		event, err := cievents.Serving(ctx, tx)
 		if err != nil || event {
 			return nil, err
 		}
-		return legacyWindowCheckRunEvents(ctx, db, ci, log, e)
+		return legacyWindowCheckRunEvents(ctx, tx, ci, log, e)
 	case "push":
-		return windowMainPush(ctx, db, e)
+		return windowMainPush(ctx, tx, e)
 	}
 	return nil, nil
 }
@@ -100,7 +100,7 @@ func RecordWindowEvents(ctx context.Context, pool *store.Pool, github *githubapp
 	return tx.Commit(ctx)
 }
 
-func legacyWindowCheckRunEvents(ctx context.Context, db windowDB, reader CIRecords, log *slog.Logger, e windowEnvelope) ([]windowEvent, error) {
+func legacyWindowCheckRunEvents(ctx context.Context, tx pgx.Tx, reader CIRecords, log *slog.Logger, e windowEnvelope) ([]windowEvent, error) {
 	number, err := e.number()
 	if err != nil {
 		return nil, err
@@ -112,7 +112,7 @@ func legacyWindowCheckRunEvents(ctx context.Context, db windowDB, reader CIRecor
 	var required []string
 	var apps map[string][]int64
 	head := e.p["sha"]
-	if err := db.QueryRow(ctx, `
+	if err := tx.QueryRow(ctx, `
 		select w.required_checks, w.required_check_apps from merge_window_repositories w
 		join pull_request_window_facts f on f.repo = w.repo
 		where w.repo = $1 and f.number = $2 and f.head_sha = $3
@@ -126,9 +126,12 @@ func legacyWindowCheckRunEvents(ctx context.Context, db windowDB, reader CIRecor
 	if err != nil {
 		return nil, err
 	}
-	state, _, readErr := reader.Head(ctx, owner, repo, e.p["number"], head)
+	state, readErr, err := readWindowCIRecord(ctx, tx, log, reader, owner, repo, e.p["number"], head)
 	if readErr != nil {
 		log.Error("dispatch delivery: journal the merge window's GitHub events", "kind", "checks", "error", readErr)
+	}
+	if err != nil {
+		return nil, err
 	}
 	completed := make(map[uint64]*time.Time)
 	for _, run := range state.Checks {

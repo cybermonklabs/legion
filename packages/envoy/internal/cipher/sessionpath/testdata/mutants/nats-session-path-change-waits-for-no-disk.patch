@@ -1,0 +1,16 @@
+# nats-session-path-change-waits-for-no-disk: each read of a path turns the wait for the disk off, so a change that was answered can be lost in a crash.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestTheReadOfASignInWaitsForNoDiskAndEachWriteAfterItDoes/a-move
+# must fail: TestTheReadOfASignInWaitsForNoDiskAndEachWriteAfterItDoes/the-operators-path-for-a-session-without-one
+# must fail: TestTheReadOfASignInWaitsForNoDiskAndEachWriteAfterItDoes/the-operators-step-of-a-restore
+--- a/packages/envoy/internal/cipher/sessionpath/store.go
++++ b/packages/envoy/internal/cipher/sessionpath/store.go
+@@ -42,7 +42,7 @@
+ 
+ func (s Store) selectPath(lock string) string {
+ 	return `select p.path, p.link, coalesce(p.holder, ''), p.programs, p.actor, p.used_at <= clock_timestamp() - interval '1 day'
+-		from ` + s.table("session_paths") + ` p where p.session = $1 and ` + counts + lock
++		from ` + s.table("session_paths") + ` p where p.session = $1 and ` + counts + ` and set_config('synchronous_commit', 'off', true) is not null` + lock
+ }
+ 
+ func (s Store) storedPath(ctx context.Context, q queryer, session, lock string) (storedPath, bool, error) {

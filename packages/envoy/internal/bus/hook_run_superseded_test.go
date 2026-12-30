@@ -289,7 +289,7 @@ func TestTheRestoresBindOutlivesTheRunItsConnectionLossSuperseded(t *testing.T) 
 	}
 
 	proxy := newHalfOpenProxy(t, strings.TrimPrefix(uri, "nats://"))
-	client, err := Connect([]string{"nats://" + proxy.addr()}, answered(t, WithConnectInBackground(), WithName(t.Name()), WithLogger(logs.logger), WithReconnectWait(shortReconnectWait))...)
+	client, err := Connect([]string{"nats://" + proxy.addr()}, answered(t, WithConnectInBackground(), WithName(t.Name()), WithLogger(logs.logger))...)
 	if err != nil {
 		t.Fatalf("connect in the background: %v", err)
 	}

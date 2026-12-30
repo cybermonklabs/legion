@@ -29,7 +29,7 @@ func TestAWriteARunningClientsCloseCutOffRetriesAndAStoppedClientsFailsAtOnce(t 
 		{"a stopped client", (*bus.Client).Close, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			hold := testnats.StartReplyHold(t, serverURL(t))
+			hold := testnats.StartReplyHold(t, testnats.URL(t))
 			client, err := bus.ConnectOwningStream([]string{hold.URL()}, bus.WithReplicas(1))
 			if err != nil {
 				t.Fatalf("connect through the hold: %v", err)
@@ -56,7 +56,8 @@ func TestAWriteARunningClientsCloseCutOffRetriesAndAStoppedClientsFailsAtOnce(t 
 			wrote, writer := make(chan error, 1), make(chan uint64, 1)
 			go func() {
 				writer <- goroutinetest.ID()
-				wrote <- s.Record(context.Background(), h.check("check-0", 800, "completed", "success", "2026-09-24T01:00:00Z"))
+				_, err := s.Record(context.Background(), h.check("check-0", 800, "completed", "success", "2026-09-24T01:00:00Z"))
+				wrote <- err
 				steps <- writeStep{returned: true}
 			}()
 			testwait.Receive(t, "the hold to withhold the write's read", held.Withheld())

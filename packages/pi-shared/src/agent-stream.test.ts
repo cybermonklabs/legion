@@ -314,6 +314,7 @@ describe("AgentStreamPublisher", () => {
     expect(call?.kind === "message" && call.message.parts).toEqual([
       {
         argsText: '{\n  "command": "ls"\n}',
+        title: "ls",
         toolCallId: "call-1",
         toolName: "bash",
         type: "tool-call",
