@@ -110,6 +110,7 @@ Each package below belongs to one part or is shared by several; its line names t
   It trades the machine's identity, or the sign-in of a person on the machine, for a broker token through `@legion/cipher-client`.
 
 - The daemon calls Dispatch's HTTP API and the listener's `/v1` API, and takes Dispatch and GitHub events from Envoy's stream.
+  Where `role_service` is set in its `legion.yaml`, it sends its messages to roles over NATS to the role service instead of the listener, and asks that service who holds a role.
 
 - `packages/daemon` and `packages/envoy` are two Go modules.
   The daemon imports only packages of the Envoy module that are outside `packages/envoy/internal/`, since Go's internal rule bars it from those.
