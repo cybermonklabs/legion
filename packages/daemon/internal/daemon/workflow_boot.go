@@ -166,11 +166,19 @@ func (w *workflowRuntime) replayTerminal(ctx context.Context, claims []supervise
 	var observed int
 	for _, c := range terminal {
 		if custody[c.Token] {
-			observed++
 			if w.life != nil && w.taskIssues != nil {
 				go w.wakeTaskClaimSlot(w.life, c)
 			}
-			continue
+			read, cancel := pg.BoundAfterAcquire(ctx, replayAcquire, budget)
+			holds, err := w.ownsChildArchitectTerminal(read, c, c.State)
+			cancel()
+			if err != nil {
+				return fmt.Errorf("read the task process custody of %s: %w", c.Token, err)
+			}
+			if !holds {
+				observed++
+				continue
+			}
 		}
 		owed = append(owed, c)
 		ids = append(ids, terminalEventID(c, c.State))
@@ -188,6 +196,16 @@ func (w *workflowRuntime) replayTerminal(ctx context.Context, claims []supervise
 	for i, c := range owed {
 		if !applied[ids[i]] {
 			unapplied = append(unapplied, c)
+		} else if w.engine != nil && failedChildArchitect(c, c.State) {
+			repairing, cancel := pg.BoundAfterAcquire(ctx, replayAcquire, budget)
+			err := store.TransactScoped(w.engine.OpenFact(repairing), w.pool, "retry a failed child architect at boot", treelock.Exclusive(),
+				func(ctx context.Context, tx pgx.Tx) error {
+					return w.engine.RetryFailedChildArchitect(ctx, tx, c.Issue, c.Generation)
+				})
+			cancel()
+			if err != nil {
+				return err
+			}
 		}
 	}
 	if len(unapplied) > 0 {

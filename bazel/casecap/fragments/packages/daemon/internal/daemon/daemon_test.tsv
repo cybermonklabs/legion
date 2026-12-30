@@ -116,7 +116,6 @@
 ["TestAFailedBootReadOfAPodlessRoundDecidesNothing"]	120
 ["TestAFailedReadOfAnEvictedClaimsStepAgentLeavesTheFactUsable"]	120
 ["TestAFailedRoleFileReadKeepsTheLastGoodCopy"]	120
-["TestAFailedSubArchitectIsRetriedWithFreshBudgetsAtTheChildsNextPhaseStart"]	120
 ["TestAFailedWorkersRestartAtTheBoundIsHeldAndTellsNoOneMore"]	120
 ["TestAFenceAFactPutsAgainOutlivesTheDropOfTheCancelledOne"]	120
 ["TestAFinishedReleaseIsAnsweredWhileItsProjectIsPaused"]	120

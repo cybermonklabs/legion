@@ -58,6 +58,15 @@ type Notice struct {
 	GiveUps          []NoticeGiveUp   `json:"giveUps,omitempty"`
 	OwnerStep        *NoticeStep      `json:"ownerStep,omitempty"`
 	HeldSince        *time.Time       `json:"heldSince,omitempty"`
+
+	ChildArchitectFailure *ChildArchitectFailure `json:"childArchitectFailure,omitempty"`
+}
+
+// ChildArchitectFailure identifies the failed launch and the issue run it served.
+type ChildArchitectFailure struct {
+	Generation     uint64      `json:"generation"`
+	Launch         uint64      `json:"launch"`
+	PreviousParent claim.Token `json:"previousParent,omitempty"`
 }
 
 type ClosedChildNoticeProof struct {
@@ -344,6 +353,7 @@ func (Notice) OutboxKind() OutboxKind { return OutboxKindNotice }
 
 func (n Notice) Published(id int64) (Notice, string) {
 	n = n.WithPacingOf(Notice{})
+	n.ChildArchitectFailure = nil
 	if n.ResendOf == 0 {
 		return n, OutboxKey(id)
 	}

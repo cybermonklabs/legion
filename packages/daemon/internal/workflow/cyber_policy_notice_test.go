@@ -30,6 +30,10 @@ func TestAWorkerDiedForCyberPolicyPromisesWhatAnyFailuresPromises(t *testing.T) 
 		t.Helper()
 		failed := intake.ClaimFailed{Issue: child.Key, Role: role, Cause: cause, Reason: cyberPolicyFailure,
 			Budgets: supervise.Budgets{}, Limits: supervise.Limits{LaunchFailures: 3, PromptFailures: 5, PromptRetires: 2}}
+		if role == claim.RoleArchitect {
+			seedIssuesArchitect(t, pool, child.Key, supervise.StateFailed)
+			failed.Launch = 1
+		}
 		if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "supervise", "worker-died-"+string(role), failed, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 			t.Fatalf("ApplyFact the %s's failed claim: %v", role, err)
 		}
@@ -45,7 +49,7 @@ func TestAWorkerDiedForCyberPolicyPromisesWhatAnyFailuresPromises(t *testing.T) 
 			role claim.Role
 			want string
 		}{
-			{"a child's own architect", claim.RoleArchitect, "the daemon starts it again at LEGION-209's next phase start"},
+			{"a child's own architect", claim.RoleArchitect, "retry delay"},
 			{"a role outside its issue's phase", claim.RoleReviewer, "the reviewer does not work LEGION-209's phase testing; nothing is held"},
 			{"the phase's worker", claim.RoleTester, ""},
 		} {
@@ -88,7 +92,8 @@ func TestAChildsArchitectThatFailsInALingeringTreeTellsNobody(t *testing.T) {
 			pool := migratedPool(t)
 			seedAt(t, pool, lingering, lingering.Phase)
 			seedAt(t, pool, child, child.Phase)
-			failed := intake.ClaimFailed{Issue: child.Key, Role: claim.RoleArchitect, Cause: cause, Reason: cyberPolicyFailure,
+			seedIssuesArchitect(t, pool, child.Key, supervise.StateFailed)
+			failed := intake.ClaimFailed{Issue: child.Key, Role: claim.RoleArchitect, Launch: 1, Cause: cause, Reason: cyberPolicyFailure,
 				Budgets: supervise.Budgets{}, Limits: supervise.Limits{LaunchFailures: 3, PromptFailures: 5, PromptRetires: 2}}
 			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "supervise", "worker-died-architect", failed, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 				t.Fatalf("ApplyFact the architect's failed claim: %v", err)

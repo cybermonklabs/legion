@@ -48,7 +48,13 @@ func (w *workflowRuntime) terminalUnapplied(ctx context.Context, c supervise.Cla
 
 func (w *workflowRuntime) claimDurableState(c supervise.Claim, state supervise.ClaimState) {
 	if w.taskClaimObservation(c, state) {
-		return
+		holds, err := w.ownsChildArchitectTerminal(w.life, c, state)
+		if err != nil {
+			w.log.Warn("read the child architect's task process custody", "claim", c.Token, "error", err)
+		}
+		if err != nil || !holds {
+			return
+		}
 	}
 	if state == supervise.StateWorking || state == supervise.StateFailed {
 		w.releaseStopped.settled(c.Token)
@@ -56,6 +62,22 @@ func (w *workflowRuntime) claimDurableState(c supervise.Claim, state supervise.C
 	if state == supervise.StateReady || state == supervise.StateFailed {
 		w.terminal(c, state)
 	}
+}
+
+func failedChildArchitect(c supervise.Claim, state supervise.ClaimState) bool {
+	return state == supervise.StateFailed && c.Role == claim.RoleArchitect && !claim.IsTreeRoot(c.Issue, c.Tree)
+}
+
+func (w *workflowRuntime) ownsChildArchitectTerminal(ctx context.Context, c supervise.Claim, state supervise.ClaimState) (bool, error) {
+	if failedChildArchitect(c, state) {
+		return true, nil
+	}
+	if state != supervise.StateReady || c.Role != claim.RoleArchitect || claim.IsTreeRoot(c.Issue, c.Tree) ||
+		c.NativeTaskStartBinding != "" || (c.Pending != nil && c.Pending.TaskLaunch != nil) {
+		return false, nil
+	}
+	bound, err := w.bootStore.TaskProcessHeld(ctx, c)
+	return !bound, err
 }
 
 func (w *workflowRuntime) applyTerminal(ctx context.Context, c supervise.Claim, state supervise.ClaimState) error {

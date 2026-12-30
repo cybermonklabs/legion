@@ -79,6 +79,12 @@ func RunsAgain(issue Issue) bool {
 	return InWorkflow(issue) && issue.Phase != phase.Verifying
 }
 
+// WantsChildArchitect reports whether an issue still wants its own child architect.
+func WantsChildArchitect(issue Issue) bool {
+	return issue.Tree != "" && !claim.IsTreeRoot(issue.Key, issue.Tree) && issue.StoppedBy == "" &&
+		InWorkflow(issue) && !(HeldFor(issue, HoldTaskStopped) && StandsAt(issue) == phase.Accepting)
+}
+
 func OnNextChange(issue Issue) bool {
 	return issue.NextChange != 0 && issue.NextChange == issue.Generation
 }

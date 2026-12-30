@@ -294,9 +294,14 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if err != nil {
 		return err
 	}
+	failedOwner := false
 	if exists {
 		defer unpin()
 		c := m.View().Claim
+		failedOwner = failedChildArchitect(c, c.State)
+		if failedOwner && !found {
+			return nil
+		}
 		if !found && podPlacement != nil && (c.Locator != nil && c.ProcessEndedAt().IsZero() ||
 			c.State == supervise.StateLaunching || c.UnfinishedLaunch() || c.Pending != nil) {
 			exact, err := w.bootStore.HasTaskClaim(ctx, worker)
@@ -376,8 +381,32 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				}
 			}
 		}
-		if c.State == supervise.StateFailed && found && (!outsideTask || launch.ProcessGeneration == c.Generation) {
+		if c.State == supervise.StateFailed && found && !failedOwner && (!outsideTask || launch.ProcessGeneration == c.Generation) {
 			return w.noticeTaskLaunchFailure(ctx, c, launch)
+		}
+		if failedOwner && !outsideTask && launch.EndedAt == nil && c.Locator == nil &&
+			launch.ProcessLocator == nil && launch.Session == "" {
+			if launch.ProcessGeneration != 0 {
+				if launch.ProcessGeneration != c.Generation {
+					return nil
+				}
+				finder, ok := sup.deps.Runtime.(runtime.TaskProcessFinder)
+				if !ok {
+					return fmt.Errorf("the runtime cannot locate the child architect's failed task process of %s", c.Token)
+				}
+				_, running, err := finder.FindTaskProcess(ctx, c.Token, c.Generation)
+				if err != nil || running {
+					return err
+				}
+				if err := w.bootStore.ClearUnstartedTaskProcess(ctx, c.Token, c.Generation); err != nil {
+					return err
+				}
+				launch.ProcessGeneration = 0
+			}
+			if err := w.bootStore.EndUnstartedTaskLaunch(ctx, launch); err != nil {
+				return err
+			}
+			launch.EndedAt = new(sup.deps.Clock.Now())
 		}
 		if supervise.ClaimOver(&c) || outsideTask && c.State == supervise.StateFailed {
 			return nil
@@ -504,6 +533,9 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			}
 			return nil
 		}
+	}
+	if failedOwner {
+		return nil
 	}
 	if !found || launch.EndedAt != nil {
 		number := uint64(1)

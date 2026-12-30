@@ -347,10 +347,10 @@ func (r *subArchitectLive) failureStep() {
 	task = planner.awaitPlanningTask()
 	r.note("registered and readied the fresh planner as session %s; it took its task: %q", planner.session, firstLine(task.Message))
 	if launches := launchesSince(r.rt.Runtime, architect, mark); len(launches) != 0 {
-		t.Fatalf("%s's architect was launched %v before the operator asked it to retry, want nothing", c, launches)
+		t.Fatalf("%s's architect was launched %v before its retry window allowed it, want nothing", c, launches)
 	}
 	if again := r.d.claim(architect); !claimHeldIn(again, supervise.StateFailed, nil) {
-		t.Fatalf("%s is %s before the operator asked it to retry, want still failed", architect, again.State)
+		t.Fatalf("%s is %s before its retry window allowed it, want still failed", architect, again.State)
 	}
 	r.note("read back: no launch of %s since its failure, and it is still failed", architect)
 	ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
@@ -362,26 +362,14 @@ func (r *subArchitectLive) failureStep() {
 	if err != nil {
 		t.Fatalf("take the daemon's fact gate before advancing its clock: %v", err)
 	}
+	mark = len(r.rt.Calls())
 	r.clock.pass(subArchitectClockLag)
 	release()
 	r.note("advanced the daemon's clock by one hour to wall time, taking the failed launches outside the hourly window")
-	mark = len(r.rt.Calls())
-	status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(architect)+"/retry", nil, true)
-	if status != http.StatusAccepted && status != http.StatusOK {
-		t.Fatalf("retry %s = %d %s, want 202 or 200", architect, status, body)
-	}
-	var answer api.AgentActionResponse
-	if err := json.Unmarshal(body, &answer); err != nil {
-		t.Fatalf("decode the retry response for %s: %v", architect, err)
-	}
-	if answer.PhaseNotRestarted != "" {
-		t.Fatalf("retry %s left its start waiting: %s", architect, answer.PhaseNotRestarted)
-	}
-	r.note("drove the operator's retry of %s", architect)
 	relaunch := r.launchSince(architect, mark)
 	launches := launchesSince(r.rt.Runtime, architect, mark)
 	if len(launches) != 1 || launches[0].Method != "Resume" || relaunch.ResumeSessionFile != booted.SessionFile {
-		t.Fatalf("the operator retry launched %s %+v, want one resume of its session file %s", architect, launches, booted.SessionFile)
+		t.Fatalf("the daemon's retry launched %s %+v, want one resume of its session file %s", architect, launches, booted.SessionFile)
 	}
 	r.waitClaim(architect, "relaunched on its session with fresh budgets", func(held api.OperatorClaim) bool {
 		return !claimHeldIn(held, supervise.StateFailed, nil) && held.Session == booted.Session && held.Budgets == (api.BudgetsView{})

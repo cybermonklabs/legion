@@ -3,7 +3,7 @@ package workflow
 import (
 	"context"
 	"reflect"
-	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -75,7 +75,7 @@ func TestAFinishedRolesFailedClaimIsNoticedAndHoldsNothing(t *testing.T) {
 			child: record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Parent: &root, Project: "LEGION", Title: "child", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V"},
 			role:  claim.RoleArchitect, wantPhase: phase.Implementing,
 			want: []record.OutboxPayload{record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Implementing,
-				Reason: "LEGION-209's own architect failed; its notices come to you until it runs again, and the daemon starts it again at LEGION-209's next phase start"}},
+				ChildArchitectFailure: &record.ChildArchitectFailure{Generation: 1, Launch: 1}}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -83,8 +83,13 @@ func TestAFinishedRolesFailedClaimIsNoticedAndHoldsNothing(t *testing.T) {
 			ctx := context.Background()
 			seedAt(t, pool, tc.root, tc.root.Phase)
 			seedAt(t, pool, tc.child, tc.child.Phase)
+			failed := intake.ClaimFailed{Issue: tc.child.Key, Role: tc.role}
+			if tc.role == claim.RoleArchitect {
+				seedIssuesArchitect(t, pool, tc.child.Key, supervise.StateFailed)
+				failed.Launch = 1
+			}
 
-			if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "supervise", "finished-role-failed", intake.ClaimFailed{Issue: "LEGION-209", Role: tc.role}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+			if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "supervise", "finished-role-failed", failed, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 				t.Fatalf("ApplyFact the %s's failed claim: %v", tc.role, err)
 			}
 			var gotPhase phase.Phase
@@ -95,7 +100,11 @@ func TestAFinishedRolesFailedClaimIsNoticedAndHoldsNothing(t *testing.T) {
 			if wantHeld := tc.child.Hold != nil; gotPhase != tc.wantPhase || (heldFrom != nil) != wantHeld {
 				t.Fatalf("after the %s's failure the child is in %s held from %v, want %s held %t", tc.role, gotPhase, heldFrom, tc.wantPhase, wantHeld)
 			}
-			if got := noticeRows(t, pool); !sameNotices(got, tc.want) {
+			got := noticeRows(t, pool)
+			if tc.role == claim.RoleArchitect {
+				got = checkChildArchitectRetryNotice(t, tc.child.Key, got)
+			}
+			if !sameNotices(got, tc.want) {
 				t.Fatalf("notice rows = %+v, want %+v", got, tc.want)
 			}
 		})
@@ -303,19 +312,12 @@ func TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice(t *testing.T) 
 		{
 			name: "a child's sub-architect while the child is in accepting", key: "LEGION-209", at: phase.Accepting, child: true,
 			want: []record.OutboxPayload{record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Accepting,
-				Reason: "LEGION-209's own architect failed at its acceptance, which only it is told: the daemon starts it again now, and its notices come to you until it runs again. " +
-					"Where it fails at each start for a cause that stays, stop its task with stop_task, or, where stop_task answers PLAN_NOT_TAKEN, ask a person whether to park LEGION-209"}},
+				ChildArchitectFailure: &record.ChildArchitectFailure{Generation: 1, Launch: 1}}},
 		},
 		{
-			name: "a child's sub-architect that fails again while its start is queued", key: "LEGION-209", at: phase.Accepting, child: true, failures: 2,
-			want: []record.OutboxPayload{
-				record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Accepting,
-					Reason: "LEGION-209's own architect failed at its acceptance, which only it is told: the daemon starts it again now, and its notices come to you until it runs again. " +
-						"Where it fails at each start for a cause that stays, stop its task with stop_task, or, where stop_task answers PLAN_NOT_TAKEN, ask a person whether to park LEGION-209"},
-				record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Accepting,
-					Reason: "LEGION-209's own architect failed at its acceptance, which only it is told: a start of it is queued already, and its notices come to you until it runs again. " +
-						"Where it fails at each start for a cause that stays, stop its task with stop_task, or, where stop_task answers PLAN_NOT_TAKEN, ask a person whether to park LEGION-209"},
-			},
+			name: "a replay of the child's failure while its retry is queued", key: "LEGION-209", at: phase.Accepting, child: true, failures: 2,
+			want: []record.OutboxPayload{record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Accepting,
+				ChildArchitectFailure: &record.ChildArchitectFailure{Generation: 1, Launch: 1}}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -327,14 +329,17 @@ func TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice(t *testing.T) 
 			}
 			seedAt(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
 				Project: "LEGION", Title: "root", Phase: rootPhase, Generation: 1, Status: "in_progress", Rank: "U"}, rootPhase)
+			failed := intake.ClaimFailed{Issue: tc.key, Role: claim.RoleArchitect}
 			if tc.child {
 				parent := root
 				seedAt(t, pool, record.Issue{Key: tc.key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
 					Parent: &parent, Project: "LEGION", Title: "child", Phase: tc.at, Generation: 1, Status: "needs_review", Rank: "V"}, tc.at)
+				seedIssuesArchitect(t, pool, tc.key, supervise.StateFailed)
+				failed.Launch = 1
 			}
 
 			for n := 0; n < max(tc.failures, 1); n++ {
-				if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "supervise", "architect-failed-"+strconv.Itoa(n), intake.ClaimFailed{Issue: tc.key, Role: claim.RoleArchitect},
+				if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "supervise", "architect-failed", failed,
 					testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 					t.Fatalf("ApplyFact the architect's failed claim %d: %v", n, err)
 				}
@@ -348,9 +353,29 @@ func TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice(t *testing.T) 
 			if gotPhase != tc.at || heldFrom != nil {
 				t.Fatalf("after the architect's failure %s is in %s held from %v, want %s and no hold", tc.key, gotPhase, heldFrom, tc.at)
 			}
-			if got := noticeRows(t, pool); !sameNotices(got, tc.want) {
+			got := noticeRows(t, pool)
+			if tc.child {
+				got = checkChildArchitectRetryNotice(t, tc.key, got)
+			}
+			if !sameNotices(got, tc.want) {
 				t.Fatalf("notice rows = %+v, want %+v: no held notice is written for an architect", got, tc.want)
 			}
 		})
 	}
+}
+
+func checkChildArchitectRetryNotice(t *testing.T, child string, notices []record.OutboxPayload) []record.OutboxPayload {
+	t.Helper()
+	if len(notices) != 1 {
+		t.Fatalf("the child's failure queued %d notices, want one", len(notices))
+	}
+	notice, ok := notices[0].(record.Notice)
+	reason := strings.ToLower(notice.Reason)
+	if !ok || !strings.Contains(reason, strings.ToLower(child)) || !strings.Contains(reason, "failed") ||
+		!strings.Contains(reason, "daemon") || !strings.Contains(reason, "retry") || !strings.Contains(reason, "delay") ||
+		strings.Contains(reason, "phase start") {
+		t.Fatalf("notice %+v, want the child's failure and an automatic retry after a delay", notices[0])
+	}
+	notice.Reason = ""
+	return []record.OutboxPayload{notice}
 }
