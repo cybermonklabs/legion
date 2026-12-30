@@ -130,7 +130,7 @@ func (s *Server) openPageItems(ctx context.Context, reads searchReads, parameter
 		if cut, atCut := asof.CutFrom(ctx); atCut && asked {
 			items.atTheCut = queueAsksAtTheCut(batch, items.asks, cut)
 		}
-		err = s.Deps.Store.Pool.SendTxBatchInOneTrip(ctx, snapshot.tx, batch).Close()
+		err = s.sendInOneTrip(ctx, snapshot.tx, batch).Close()
 	}
 	if err != nil {
 		snapshot.end(ctx)
@@ -203,7 +203,7 @@ func (s *Server) attachResolvedAnswers(ctx context.Context, items *pageItems, tr
 		return fmt.Errorf("load search ask answers: %w", err)
 	}
 	given := asks.QueueAnswersUnchecked(ctx, batch, items.asksResolved)
-	if err := s.Deps.Store.Pool.SendTxBatchInOneTrip(ctx, items.reads.tx, batch).Close(); err != nil {
+	if err := s.sendInOneTrip(ctx, items.reads.tx, batch).Close(); err != nil {
 		return fmt.Errorf("load search ask answers: %w", err)
 	}
 	answers := given()

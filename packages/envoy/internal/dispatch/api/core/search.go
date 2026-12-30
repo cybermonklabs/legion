@@ -970,7 +970,7 @@ func (s *Server) BeginSearchScan(ctx context.Context, scan []string, bound time.
 		for _, setting := range settings {
 			batch.Queue(setting)
 		}
-		if err := s.Deps.Store.Pool.SendTxBatchInOneTrip(ctx, tx, batch).Close(); err != nil {
+		if err := s.sendInOneTrip(ctx, tx, batch).Close(); err != nil {
 			_ = tx.Rollback(context.WithoutCancel(ctx))
 			return nil, err
 		}
@@ -1829,6 +1829,22 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	return response, nil
 }
 
+// sendInOneTrip sends a batch on a search's transaction in one round trip. At a past time nothing
+// has told the connection the types of a statement's parameters, so a JSON argument goes as text:
+// as bytes it would go as bytea.
+func (s *Server) sendInOneTrip(ctx context.Context, tx pgx.Tx, batch *pgx.Batch) pgx.BatchResults {
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		for _, queued := range batch.QueuedQueries {
+			for at, argument := range queued.Arguments {
+				if encoded, bytes := argument.([]byte); bytes {
+					queued.Arguments[at] = string(encoded)
+				}
+			}
+		}
+	}
+	return s.Deps.Store.Pool.SendTxBatchInOneTrip(ctx, tx, batch)
+}
+
 // queryAtACut sends the statement of a search at a past time in one round trip with its bound. Its
 // text holds the time, so no connection has it prepared, and a round trip that asks for its
 // parameters first would have PostgreSQL parse it twice.
@@ -1836,7 +1852,7 @@ func (s *Server) queryAtACut(ctx context.Context, tx pgx.Tx, bound time.Duration
 	batch := &pgx.Batch{}
 	batch.Queue(store.StatementTimeoutSetting(bound))
 	batch.Queue(statement, arguments...)
-	results := s.Deps.Store.Pool.SendTxBatchInOneTrip(ctx, tx, batch)
+	results := s.sendInOneTrip(ctx, tx, batch)
 	if _, err := results.Exec(); err != nil {
 		_ = results.Close()
 		return nil, err

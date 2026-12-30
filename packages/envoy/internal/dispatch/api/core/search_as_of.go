@@ -219,7 +219,7 @@ func (s *Server) rankWordsAtACut(ctx context.Context, tx pgx.Tx, parameters Sear
 		return row.Scan(&words)
 	})
 	batch.Queue(searchWordsMemoryReset)
-	err := s.Deps.Store.Pool.SendTxBatchInOneTrip(ctx, tx, batch).Close()
+	err := s.sendInOneTrip(ctx, tx, batch).Close()
 	return words, err
 }
 
