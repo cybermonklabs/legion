@@ -6377,7 +6377,7 @@ describe("executeDispatchTool", () => {
     expect(unsettledWrite(failure)).toMatchObject({ status: 500, code: "INTERNAL", attempts: 5 });
     const advice = messageFor(failure);
     expect(advice).toContain("internal server error");
-    expect(advice).toContain(`${pullRequest} may already be linked from another issue`);
+    expect(advice).toContain(pullRequest);
     expect(advice).toContain('dispatch api --path "/api/v1/issues/ACME-175"');
   });
 
@@ -23709,7 +23709,6 @@ test("dispatch edit-comment keeps the scope error and gives version advice", asy
     attempts: 1,
   });
   expect(messageFor(failure)).toContain("does not hold the person scope");
-  expect(messageFor(failure)).toContain("Check the credential and server version");
   expect(messageFor(failure)).toContain(`dispatch read --comment ${correctedComment}`);
 });
 

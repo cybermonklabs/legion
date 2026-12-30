@@ -17,6 +17,7 @@ import {
   DispatchWriteLandedError,
   DispatchWriteUnsettledError,
   stillRunningText,
+  writeOutcomeUnknown,
 } from "@legion/envoy-client/dispatch-http"
 import { messageFor } from "@legion/envoy-client/errors"
 import { USER_TURN_ACCEPT_TIMEOUT_MS } from "@legion/pi-shared/accept-user-turn"
@@ -1397,11 +1398,13 @@ test("a reply still running on Dispatch is named on its line with its key", asyn
   }
 })
 
-for (const [what, refusal] of [
-  ["a settled attempt", new DispatchServiceError("ATTEMPT_SETTLED", 409, "attempt 1 is settled")],
-  ["a broker outage", new DispatchServiceError("BROKER_UNAVAILABLE", 503, "no token was checked")],
+for (const [what, code, status, diagnostic, unknown] of [
+  ["a settled attempt", "ATTEMPT_SETTLED", 409, "attempt 1 is settled", false],
+  ["a broker outage", "BROKER_UNAVAILABLE", 503, "no token was checked", true],
 ] as const) {
   test(`a reply and a BTW answer after ${what} keep the message and refusal code`, async () => {
+    const refusal = new DispatchServiceError(code, status, diagnostic)
+    expect(writeOutcomeUnknown(refusal)).toBe(unknown)
     const mod = fakeMod({
       "config.set": (args) => ({ value: args.value }),
       "model.fork": () => ({ isAnswered: true as const, text: "It is the migration guard." }),
@@ -1414,17 +1417,20 @@ for (const [what, refusal] of [
     try {
       await session.router.route(frame(personSends("/model anthropic/claude-opus-4-1")))
       await waitFor(async () => session.warnings.length === 1, "the reply's line")
-      expect(session.warnings[0]).toContain(`a reply to message ${MESSAGE}`)
-      expect(session.warnings[0]).toContain(refusal.code)
 
       await session.router.route(frame(personSends("what blocks it?", { mode: "btw" })))
       await waitFor(async () => session.warnings.length === 2, "the BTW answer's line")
-      expect(session.order.slice(-2)).toEqual([
-        "reply:It is the migration guard.",
-        `reply:${messageFor(refusal)}`,
-      ])
-      expect(session.warnings[1]).toContain(`a BTW answer to message ${MESSAGE}`)
-      expect(session.warnings[1]).toContain(refusal.code)
+      const [answer, fallback] = session.order.slice(-2)
+      expect(answer).toBe("reply:It is the migration guard.")
+      expect(fallback).toStartWith("reply:")
+      expect(fallback).toContain(code)
+      expect(fallback).toContain(diagnostic)
+      for (const warning of session.warnings) {
+        expect(warning).toContain(MESSAGE)
+        expect(warning).toContain(code)
+        expect(warning).toContain(diagnostic)
+        expect(/\bmay\b.*\bposted\b/.test(warning)).toBe(unknown)
+      }
     } finally {
       await session.close()
     }

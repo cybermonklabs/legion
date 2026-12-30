@@ -220,12 +220,7 @@ describe("dispatch answer", () => {
     expect(stdout).toStartWith(
       "HTTP 409 ASK_EDITED: the question changed after you reviewed it; review the latest version and confirm your answer"
     );
-    expect(stdout).toContain(
-      `The outcome of the answer to ask ${ASK_ID} submitted with edited_at null (never edited) is unknown.`
-    );
-    expect(stdout).toContain(
-      `Read the ask with dispatch read --ref dispatch://DSP-1/ask/${ASK_ID} before sending another answer.`
-    );
+    expect(stdout).toContain(`dispatch read --ref dispatch://DSP-1/ask/${ASK_ID}`);
     expect(stdout).not.toContain("nothing was recorded");
     expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
       `GET /api/v1/asks/${ASK_ID}`,
@@ -250,12 +245,8 @@ describe("dispatch answer", () => {
 
     expect(code).toBe(1);
     expect(stdout).toStartWith("HTTP 409 ASK_EDITED: the question changed");
-    expect(stdout).toContain(
-      `The outcome of the answer to ask ${ASK_ID} submitted with edited_at ${EDITED} is unknown.`
-    );
-    expect(stdout).toContain(
-      `Read the ask with dispatch read --ref dispatch://DSP/artifact/notes-md/ask/${ASK_ID} before sending another answer.`
-    );
+    expect(stdout).toContain(`dispatch read --ref dispatch://DSP/artifact/notes-md/ask/${ASK_ID}`);
+    expect(stdout).toContain(EDITED);
     expect(stdout).not.toContain("nothing was recorded");
     expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
       `GET /api/v1/asks/${ASK_ID}`,

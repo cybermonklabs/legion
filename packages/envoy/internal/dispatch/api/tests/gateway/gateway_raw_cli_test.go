@@ -314,12 +314,14 @@ func TestGatewayRawEditLossCLIThroughMountedDispatch(t *testing.T) {
 func TestGatewayImportStatusCLIThroughMountedDispatch(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, external string
-		substitute     bool
+		name, external, storedLink string
+		substitute                 bool
 	}{
-		{"ascii", "acme/widgets#73", false},
-		{"status-substituted", "acme/widgets#73", true},
-		{"unicode", "ACME/Wİdgets.git#73", false},
+		{"ascii", "acme/widgets#73", "", false},
+		{"status-substituted", "acme/widgets#73", "", true},
+		{"unicode", "ACME/Wİdgets.git#73", "", false},
+		{"mixed-case-stored-link", "ACME/Wİdgets.git#73", "https://github.com/acme/Wİdgets/issues/73", false},
+		{"mixed-case-status-substituted", "ACME/Wİdgets.git#73", "https://github.com/acme/Wİdgets/issues/73", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := testserver.NewTaskWorkflowRig(t)
@@ -339,6 +341,16 @@ func TestGatewayImportStatusCLIThroughMountedDispatch(t *testing.T) {
 				t.Fatal("fixture did not start with an unresolved opening pull")
 			}
 			apitest.SeedExec(t, rig.Database, "set up an import from before the typed creation fact", `update events set payload = payload - 'opening_github_reference' where issue_key = $1 and type = 'issue.created'`, rig.Issue.Key)
+			wantLink := model.ExternalLink{URL: "https://github.com/acme/widgets/issues/73", Kind: "github_issue"}
+			if tc.storedLink != "" {
+				wantLink.URL = tc.storedLink
+				patched := apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, path+"/"+rig.Issue.Key,
+					map[string]any{"external_links": []model.ExternalLink{wantLink}}, "alice")
+				saved := apitest.DecodeBody[model.Issue](t, apitest.WantStatus(t, "save the mixed-case link", patched, http.StatusOK))
+				if !slices.Contains(saved.ExternalLinks, wantLink) {
+					t.Fatalf("the issue update did not save the original spelling: %+v", saved.ExternalLinks)
+				}
+			}
 			verified := testserver.ServeOriginalPull(t, rig, http.StatusOK, repo)
 			body["external"] = tc.external
 			issueCount := func() int {
@@ -373,9 +385,9 @@ func TestGatewayImportStatusCLIThroughMountedDispatch(t *testing.T) {
 					return
 				}
 				found := apitest.DecodeBody[model.Issue](t, apitest.WantStatus(t, "reimport and commit opening reference verification", answer, http.StatusOK))
-				if !slices.Contains(found.ExternalLinks, model.ExternalLink{URL: "https://github.com/acme/widgets/issues/73", Kind: "github_issue"}) ||
+				if !slices.Contains(found.ExternalLinks, wantLink) ||
 					answer.Header().Get("X-Dispatch-Write-Receipt") == "" {
-					t.Errorf("the existing import did not return a bound reply for the canonical link: %v", found.ExternalLinks)
+					t.Errorf("the existing import did not return a bound reply for the stored link: %v", found.ExternalLinks)
 				}
 				opening := testserver.ReadOriginalPullWorkflow(t, rig).OpeningPullRequest
 				if found.Key != rig.Issue.Key || found.Title != body["title"] || opening == nil || opening.Repository != repo || opening.Number != 73 || opening.RepositoryID == 0 || opening.PullID == 0 || issueCount() != before {

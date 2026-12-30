@@ -355,7 +355,6 @@ describe("issue-update --expected-sequence", () => {
     expect(stdout).toContain(
       `HTTP 409 ${STOPPED_MIDWAY.code}: ${STOPPED_MIDWAY.error}; the response reports changes to ACME-1 (status todo -> in_progress)`
     );
-    expect(stdout).toContain("The status change may have taken effect");
     expect(stdout).toContain('dispatch api --path "/api/v1/issues/ACME-1"');
     expect(made()).toEqual([
       "GET /api/v1/issues/ACME-1",

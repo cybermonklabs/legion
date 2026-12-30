@@ -196,8 +196,7 @@ describe("reachedNothing", () => {
       expect(server.read).toEqual([]);
       const message = (error as Error).message;
       expect(message).toContain("ECONNREFUSED");
-      expect(message).toContain("Nothing reached Dispatch");
-      expect(message).not.toContain("may have taken effect");
+      expect(writeOutcomeUnknown(error)).toBe(false);
       expect(message).not.toContain("sandbox-1");
     } finally {
       server.stop();

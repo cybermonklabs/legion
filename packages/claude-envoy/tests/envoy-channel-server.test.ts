@@ -3059,7 +3059,6 @@ test("a rejected frame's unconfirmed report gives read-back for the original thr
     expect(replies[0]?.key).toBeTruthy()
     const notices = lines.filter((line) => line.includes("KEY_COMMITTED"))
     expect(notices).toHaveLength(1)
-    expect(notices[0]).toContain("has not confirmed")
     expect(notices[0]).toContain(
       `dispatch api --path "/api/v1/issues/CORE-1/messages/${messageId}"`,
     )

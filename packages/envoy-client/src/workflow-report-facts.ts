@@ -20,11 +20,13 @@ export function canonicalReportUUID(value: string): string | undefined {
   return CANONICAL_UUID.test(text) && text !== ZERO_UUID ? text : undefined;
 }
 
-export function lowerExternalRepoPart(part: string): string {
+export function lowerExternalReference(value: string): string {
   // Go lowercases each rune separately and maps U+0130 to ASCII i.
-  return Array.from(goTrimSpace(part), (rune) =>
-    rune === "\u0130" ? "i" : rune.toLowerCase()
-  ).join("");
+  return Array.from(value, (rune) => (rune === "\u0130" ? "i" : rune.toLowerCase())).join("");
+}
+
+export function lowerExternalRepoPart(part: string): string {
+  return lowerExternalReference(goTrimSpace(part));
 }
 
 function repoOf(raw: string): string | undefined {

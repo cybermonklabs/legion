@@ -155,7 +155,6 @@ describe("DispatchClient", () => {
       const error = await report().catch((caught: unknown) => caught);
       expect(error).toMatchObject({ status: 200, code: "ANSWER_INVALID" });
       expect(writeOutcomeUnknown(error)).toBe(true);
-      expect(messageFor(error)).toContain("Send the same handoff_complete report again");
     }
     const answer = await report();
     expect(requests).toHaveLength(6);

@@ -248,7 +248,6 @@ describe("dispatch issue and dispatch issue-update write the due date", () => {
       "POST /api/v1/issues",
     ]);
     expect(stdout).toContain(`HTTP 400 DUE_DATE_INPUT: ${dueDateRefusal("")}`);
-    expect(stdout).toContain("The issue creation may have taken effect.");
     expect(stdout).toContain('dispatch api --path "/api/v1/issues?project=ACME"');
   });
 

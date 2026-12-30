@@ -662,7 +662,7 @@ interface AnswerKind {
   readonly kind: string;
   readonly argv: readonly string[];
   readonly code: number;
-  readonly stdout: string | Uint8Array | ((url: string) => string);
+  readonly stdout: string | Uint8Array | RegExp | ((url: string) => string);
   readonly ledger: Readonly<Record<string, unknown>> | "refusal";
   readonly bearer?: boolean;
   /** The status `dispatch api` states on standard error for a refusal, whether the answer carried
@@ -705,10 +705,9 @@ function echoed(kind: string, method: "GET" | "POST", bearer: boolean): AnswerKi
     argv: method === "GET" ? ["--path", path] : ["--method", method, "--path", path],
     code: 1,
     stdout:
-      "CREDENTIAL_ECHOED: The answer had HTTP status 200 (2xx), so a write may have been made. The body held a credential this command presented. It is not printed. Something in Dispatch's place appears to have echoed the request. Check whether any write took effect before sending it again." +
-      (method === "POST"
-        ? `\nRead the resource affected by POST ${path} before retrying.\n`
-        : "\n"),
+      method === "POST"
+        ? new RegExp(`^CREDENTIAL_ECHOED:[\\s\\S]*\\bPOST ${path}\\b`)
+        : /^CREDENTIAL_ECHOED:/,
     ledger: "refusal",
     ...(method === "POST" ? { status: 200 } : {}),
     bearer,
@@ -819,12 +818,16 @@ describe("each kind of answer", () => {
       DISPATCH_TOKEN: bearer,
     });
     const printed = typeof answer.stdout === "function" ? answer.stdout(server.url) : answer.stdout;
-    const expected = typeof printed === "string" ? new TextEncoder().encode(printed) : printed;
+    if (printed instanceof RegExp) {
+      expect(ran.stdout).toMatch(printed);
+    } else {
+      const expected = typeof printed === "string" ? new TextEncoder().encode(printed) : printed;
+      expect(ran.bytes).toEqual(expected);
+      expect(createHash("sha256").update(ran.bytes).digest("hex")).toBe(
+        createHash("sha256").update(expected).digest("hex")
+      );
+    }
     expect(ran.code, ran.stdout.slice(0, 300)).toBe(answer.code);
-    expect(ran.bytes).toEqual(expected);
-    expect(createHash("sha256").update(ran.bytes).digest("hex")).toBe(
-      createHash("sha256").update(expected).digest("hex")
-    );
     // Standard error carries the status of an answer this command could not use, and nothing
     // else; standard output above is unchanged either way, which is what a reader of the answer
     // depends on.

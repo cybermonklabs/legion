@@ -202,12 +202,10 @@ Failing example: A read that waits for a lock that nobody holds.
 	})
 }
 
-// If this test fails because it is brittle, delete it.
 func TestEachAnswerOfTheDispatchCommand(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "ci-report")
 	p := newProbe(t)
-	grantEndedWhy := func(printed string) string { return grantEnded + " The dispatch command printed: " + printed }
 	for _, row := range []struct {
 		name, mode string
 		code       int
@@ -229,9 +227,9 @@ func TestEachAnswerOfTheDispatchCommand(t *testing.T) {
 		{"a write the airlock refused prints its words on each recorded check and exits 1",
 			"refuse", 1, p.answered(1, noPlaceholderLine), "0 results written, 3 calls failed", 0, ""},
 		{"a write refused 407 at the CONNECT names the grant's end and GRANT_NOT_LIVE on its line",
-			"grant-ended", 1, p.answered(1, grantEndedWhy(tunnelRefused407Line)), "0 results written, 3 calls failed", 3, ""},
+			"grant-ended", 1, p.answered(1, tunnelRefused407Line), "0 results written, 3 calls failed", 3, ""},
 		{"a write the airlock refused GRANT_NOT_LIVE inside an open tunnel names the grant's end on its line",
-			"grant-refused", 1, p.answered(1, grantEndedWhy(grantRefusedLine)), "0 results written, 3 calls failed", 3, ""},
+			"grant-refused", 1, p.answered(1, grantRefusedLine), "0 results written, 3 calls failed", 3, ""},
 		{"an unknown result after GRANT_NOT_LIVE gives read-back",
 			"grant-ended-unknown", 1, nil, "0 results written, 3 calls failed", 0, grantNotLive},
 		{"an unknown result after a refused tunnel gives read-back",
@@ -252,29 +250,38 @@ func TestEachAnswerOfTheDispatchCommand(t *testing.T) {
 				t.Errorf("exit %d, want %d; stderr:\n%s", got.code, row.code, got.stderr)
 			}
 			rows := parseLines(t, got.stdout)
-			ends := 0
-			for _, l := range rows {
-				if strings.HasPrefix(l.Why, grantNotLive+": ") {
-					ends++
-				}
-			}
 			wantLines := row.lines
 			if wantLines == nil {
 				wantLines = p.answered(1, "")
-				for i := range rows {
-					l := &rows[i]
-					if l.Exit == nil {
-						continue
-					}
-					wantRead := fmt.Sprintf(`dispatch api --path "/api/v1/projects/ACME/results?commit=%s&check=%s"`, commit, l.Check)
-					if !strings.Contains(l.Why, wantRead) || (row.unknown != "" && !strings.Contains(l.Why, row.unknown)) {
-						t.Errorf("row %q needs read-back %q and diagnostic %q, got %q", l.Check, wantRead, row.unknown, l.Why)
-					}
-					l.Why = ""
-				}
 			}
-			if !slices.EqualFunc(rows, wantLines, equalLine) {
-				t.Errorf("stdout:\n%s\nwant the lines of %s", got.stdout, describe(wantLines))
+			if !slices.EqualFunc(rows, wantLines, func(actual, expected line) bool {
+				actual.Why, expected.Why = "", ""
+				return equalLine(actual, expected)
+			}) {
+				t.Fatalf("stdout:\n%s\nwant the lines of %s", got.stdout, describe(wantLines))
+			}
+			ends := 0
+			for i, actual := range rows {
+				if strings.HasPrefix(actual.Why, "GRANT_NOT_LIVE: ") {
+					ends++
+				}
+				if actual.Exit == nil || *actual.Exit == 0 {
+					if (actual.Why == "") != (wantLines[i].Why == "") {
+						t.Errorf("check %q reported an unexpected presence or absence of a diagnostic: %q", actual.Check, actual.Why)
+					}
+					continue
+				}
+				readBack := fmt.Sprintf(`dispatch api --path "/api/v1/projects/ACME/results?commit=%s&check=%s"`, commit, actual.Check)
+				if row.lines == nil {
+					if !strings.Contains(actual.Why, readBack) || (row.unknown != "" && !strings.Contains(actual.Why, row.unknown)) {
+						t.Errorf("check %q needs read-back %q and diagnostic %q, got %q", actual.Check, readBack, row.unknown, actual.Why)
+					}
+					continue
+				}
+				printed := wantLines[i].Why
+				if !strings.Contains(actual.Why, printed) || strings.Contains(actual.Why, readBack) {
+					t.Errorf("check %q needs the command's diagnostic %q without an uncertain-write read-back, got %q", actual.Check, printed, actual.Why)
+				}
 			}
 			expectCalls(t, stub, p.wantCalls(t, commit))
 			if want := "; " + row.counted + "\n"; !strings.HasSuffix(got.stderr, want) {

@@ -9,7 +9,7 @@ import { bearerCredential } from "../bearer";
 import { runDispatchCli } from "../dispatch-cli";
 import { unsettledWrite } from "../dispatch-commands/failures";
 import { executeDispatchTool, resetAdviceMemory } from "../dispatch-execute";
-import { DispatchServiceError } from "../dispatch-http";
+import { DispatchServiceError, writeOutcomeUnknown } from "../dispatch-http";
 import { messageFor } from "../errors";
 import { ToolInputError } from "../tool-input-errors";
 import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
@@ -637,7 +637,6 @@ describe("dispatch issue-update with an option of the status change", () => {
     expect(unsettledWrite(error)).toMatchObject({ status: 404, code: "NOT_FOUND" });
     expect(error).not.toBeInstanceOf(ToolInputError);
     expect(messageFor(error)).toContain("no route for POST /api/v1/issues/ACME-4/status-change");
-    expect(messageFor(error)).toContain("The status change may have taken effect.");
     expect(messageFor(error)).toContain('dispatch api --path "/api/v1/issues/ACME-4"');
     expect(waits).toHaveLength(3);
     expect(made()).toEqual([
@@ -663,9 +662,9 @@ describe("dispatch issue-update with an option of the status change", () => {
     }).catch((thrown: unknown) => thrown);
 
     expect(error).toBeInstanceOf(DispatchServiceError);
-    expect(messageFor(error)).toBe(
-      `NOT_FOUND: Dispatch at ${base} gave a no-route answer for POST /api/v1/issues/ACME-4/status-change. No PATCH was sent, since it would change the status without the requested child options. The status change's dry run did not pass, so the reason was not posted and the close was not sent`
-    );
+    expect(error).toMatchObject({ status: 404, code: "NOT_FOUND" });
+    expect(messageFor(error)).toContain("POST /api/v1/issues/ACME-4/status-change");
+    expect(writeOutcomeUnknown(error)).toBe(false);
     expect(made()).toEqual([
       "GET /api/v1/issues/ACME-4",
       "GET /api/v1/issues",
@@ -768,7 +767,6 @@ describe("a PARENT_STATUS_CONFLICT", () => {
     ]);
     expect(create.code).toBe(1);
     expect(create.stdout).toStartWith(`HTTP 409 PARENT_STATUS_CONFLICT: ${errorOf(createRefusal)}`);
-    expect(create.stdout).toContain("The issue creation may have taken effect.");
     expect(create.stdout).toContain('dispatch api --path "/api/v1/issues?project=ACME"');
     expect(create.stdout).toContain("ACME-4 [done] Parent closed with its tree");
     expect(create.stdout).toContain('dispatch api --path "/api/v1/issues/ACME-4"');

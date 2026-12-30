@@ -105,11 +105,10 @@ func (p probe) stored() []line {
 }
 
 func (p probe) endsAfterFirst() []line {
-	ended := grantEnded + " The dispatch command printed: " + tunnelRefused407Line
 	first, later := recordedChecks[0], recordedChecks[1:]
 	exits, whys := map[string]*int{first: new(0)}, map[string]string{}
 	for _, check := range later {
-		exits[check], whys[check] = new(1), ended
+		exits[check], whys[check] = new(1), tunnelRefused407Line
 	}
 	return p.lines(exits, map[string]string{first: "row-" + first}, whys)
 }

@@ -3,7 +3,11 @@ import { type NativeJsonSource, readNativeJson } from "@legion/contracts/dispatc
 import { goTrimSpace } from "@legion/contracts/go-blank";
 import { z } from "zod";
 import { WRITE_ROWS } from "./dispatch-write-rows";
-import { canonicalReportUUID, lowerExternalRepoPart } from "./workflow-report-facts";
+import {
+  canonicalReportUUID,
+  lowerExternalReference,
+  lowerExternalRepoPart,
+} from "./workflow-report-facts";
 
 export const RAW_WRITE_REQUEST_HEADER = "X-Dispatch-Write-Request";
 const RAW_WRITE_RECEIPT_HEADER = "X-Dispatch-Write-Receipt";
@@ -105,7 +109,8 @@ function issueMatches(resource: string, status: number, body: string, value: unk
   const links = externalURLs(facts.external);
   return (
     links !== undefined &&
-    result.data.external_links?.some(({ url }) => links.includes(url.toLowerCase())) === true
+    result.data.external_links?.some(({ url }) => links.includes(lowerExternalReference(url))) ===
+      true
   );
 }
 

@@ -727,7 +727,7 @@ describe.skipIf(!dispatchStackEnabled)(
           posts: 1,
         });
         const why = answer.lines[0]?.why ?? "";
-        expect(why).toContain("201");
+        expect(why).toMatch(/\bHTTP 201\b/);
         expect(why).toContain("ANSWER_INVALID");
         expect(why).toContain(
           `dispatch api --path "/api/v1/projects/${running().project}/results?commit=${checkout.sha}&check=${PROBE}"`
@@ -752,7 +752,7 @@ describe.skipIf(!dispatchStackEnabled)(
           lines: answer.lines.map(({ why, ...line }) => ({
             ...line,
             readBack:
-              why.includes("201") &&
+              /\bHTTP 201\b/.test(why) &&
               why.includes("ANSWER_INVALID") &&
               why.includes(
                 `dispatch api --path "/api/v1/projects/${running().project}/results?commit=${checkout.sha}&check=${PROBE}"`

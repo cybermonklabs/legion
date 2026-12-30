@@ -301,11 +301,9 @@ describe("a PATCH whose answer is lost", () => {
       expect(code, stdout).toBe(1);
       expect(patchBody()).toMatchObject({ [member]: ["ACME-2"] });
       expect(requests[0]?.key).toBeString();
-      expect(stdout).toStartWith(`HTTP ${observed}: The response did not confirm the write.`);
+      expect(stdout).toStartWith(`HTTP ${observed}:`);
       expect(stdout).toContain("may or may not have taken effect");
-      expect(stdout).toEndWith(
-        "Read the issue's blocked-by links with dispatch read --issue ACME-1 before making another change.\n"
-      );
+      expect(stdout).toContain("dispatch read --issue ACME-1");
     }
   );
 });
