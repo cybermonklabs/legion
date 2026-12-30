@@ -263,6 +263,17 @@ func (l *launcher) dropClients() {
 	}
 }
 
+func (l *launcher) away(meanwhile func()) {
+	l.mu.Lock()
+	lost := l.clients
+	l.clients = map[net.Conn]string{}
+	l.mu.Unlock()
+	meanwhile()
+	for conn := range lost {
+		_ = conn.Close()
+	}
+}
+
 type viewer struct {
 	t      *testing.T
 	source *Source

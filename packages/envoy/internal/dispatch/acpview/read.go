@@ -41,6 +41,7 @@ type reading struct {
 	want   span
 	first  int64
 	onward bool
+	keep   bool
 	long   bool
 	from   int64
 	start  int64
@@ -117,9 +118,9 @@ func (s *Source) read(ctx context.Context, c *client, want span, size int) (*fol
 	}
 }
 
-func (s *Source) catchUp(ctx context.Context, c *client, f *fold) error {
+func (s *Source) catchUp(ctx context.Context, c *client, f *fold, keep bool) error {
 	newest := c.newest()
-	r := &reading{source: s, client: c, want: span{session: f.session, to: newest, live: true}, first: f.last + 1, onward: true, from: newest + 1}
+	r := &reading{source: s, client: c, want: span{session: f.session, to: newest, live: true}, first: f.last + 1, onward: true, keep: keep, from: newest + 1}
 	defer r.release()
 	if _, err := r.back(ctx, false); err != nil {
 		return err
@@ -164,6 +165,9 @@ func (r *reading) back(ctx context.Context, enough bool) (more bool, err error) 
 }
 
 func (r *reading) becomeLong(ctx context.Context) error {
+	if r.keep {
+		return errors.New("more lines came than an open view can take at once")
+	}
 	for i := range r.pieces {
 		r.pieces[i].lines = nil
 	}
@@ -220,7 +224,9 @@ func (r *reading) forward(ctx context.Context, f *fold) error {
 				f.add(l)
 			}
 		}
-		f.forget(r.source.rows)
+		if !r.keep {
+			f.forget(r.source.rows)
+		}
 	}
 	f.last = r.want.to
 	if f.open != nil {

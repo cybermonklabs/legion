@@ -130,14 +130,19 @@ func (s *Source) Replay(ctx context.Context, sessionID string) (agentstream.Fram
 			return answer, err
 		}
 	}
-	if err := v.join(ctx); err != nil {
-		return nil, err
+	for {
+		if err := v.join(ctx); err != nil {
+			return nil, err
+		}
+		answer, lists := v.replay()
+		if answer == nil {
+			continue
+		}
+		for _, frame := range lists {
+			v.deliver(agentstream.Frame(frame))
+		}
+		return answer, nil
 	}
-	answer, lists := v.replay()
-	for _, frame := range lists {
-		v.deliver(agentstream.Frame(frame))
-	}
-	return answer, nil
 }
 
 // Interrupt asks the agent to stop the turn, in the writer's name, and answers when the turn has ended.
@@ -421,6 +426,7 @@ type view struct {
 	joining *joining
 	client  *client
 	fold    *fold
+	since   time.Time
 	sent    int64
 	sentAt  time.Time
 	timer   clock.Timer
@@ -467,7 +473,7 @@ func (v *view) join(ctx context.Context) error {
 	if j == nil {
 		j = &joining{done: make(chan struct{})}
 		v.joining = j
-		go v.connect(j)
+		go v.connect(j, nil)
 	}
 	v.mu.Unlock()
 	select {
@@ -478,19 +484,20 @@ func (v *view) join(ctx context.Context) error {
 	}
 }
 
-func (v *view) connect(j *joining) {
+func (v *view) connect(j *joining, f *fold) {
 	ctx, cancel := v.source.clock.WithTimeout(v.source.ctx, joinTimeout)
 	defer cancel()
-	err := v.start(ctx)
+	err := v.start(ctx, f)
 	v.mu.Lock()
 	v.joining, j.err = nil, err
 	v.mu.Unlock()
 	close(j.done)
 }
 
-func (v *view) start(ctx context.Context) error {
+func (v *view) start(ctx context.Context, f *fold) error {
 	var early []line
 	size, missed, joined := 0, false, false
+	var c *client
 	c, err := v.source.join(ctx, v.sessionID, "", func(l line) {
 		v.mu.Lock()
 		defer v.mu.Unlock()
@@ -501,7 +508,9 @@ func (v *view) start(ctx context.Context) error {
 			early = append(early, l)
 			return
 		}
-		v.take(l)
+		if v.client == c {
+			v.take(l)
+		}
 	})
 	if err != nil {
 		return err
@@ -514,29 +523,35 @@ func (v *view) start(ctx context.Context) error {
 		cancel()
 	}
 	v.mu.Unlock()
-	var f *fold
-	_, err = v.source.oneRead(reading, v.sessionID, place{}, func() (agentstream.Frame, error) {
-		var err error
-		f, _, err = v.source.read(reading, c, span{session: c.log.root, to: c.last, live: true}, contracts.AgentStreamHistoryBytes)
-		return nil, err
-	})
-	if err != nil {
+	again := f != nil
+	if again && (c.log != f.log || c.first > f.last+1) {
 		_ = c.conn.Close()
-		return err
+		return errors.New("the lines after the last one that the view has are gone")
 	}
-	for _, l := range c.state {
-		if l.number >= f.from {
-			f.setState(l)
+	if !again {
+		_, err = v.source.oneRead(reading, v.sessionID, place{}, func() (agentstream.Frame, error) {
+			var err error
+			f, _, err = v.source.read(reading, c, span{session: c.log.root, to: c.last, live: true}, contracts.AgentStreamHistoryBytes)
+			return nil, err
+		})
+		if err != nil {
+			_ = c.conn.Close()
+			return err
+		}
+		for _, l := range c.state {
+			if l.number >= f.from {
+				f.setState(l)
+			}
+		}
+		if c.turn != f.turnID {
+			f.turn(f.last, c.turn)
 		}
 	}
-	if c.turn != f.turnID {
-		f.turn(f.last, c.turn)
-	}
 	v.mu.Lock()
-	for missed {
+	for missed = missed || again; missed; {
 		early, size, missed = nil, 0, false
 		v.mu.Unlock()
-		if err := v.source.catchUp(reading, c, f); err != nil {
+		if err := v.source.catchUp(reading, c, f, again); err != nil {
 			_ = c.conn.Close()
 			return err
 		}
@@ -547,7 +562,12 @@ func (v *view) start(ctx context.Context) error {
 		_ = c.conn.Close()
 		return errors.New("the page left")
 	}
-	v.client, v.fold, v.sent, joined = c, f, f.last, true
+	v.client, v.fold, v.since, joined = c, f, v.source.clock.Now(), true
+	if again {
+		v.sendSoon()
+	} else {
+		v.sent = f.last
+	}
 	for _, l := range early {
 		if l.number > f.last {
 			v.take(l)
@@ -557,8 +577,25 @@ func (v *view) start(ctx context.Context) error {
 	return nil
 }
 
+func (v *view) joinAgain() bool {
+	v.mu.Lock()
+	f := v.fold
+	if v.closed || v.source.clock.Now().Sub(v.since) < joinTimeout {
+		v.mu.Unlock()
+		return false
+	}
+	j := &joining{done: make(chan struct{})}
+	v.joining, v.fold, v.client = j, nil, nil
+	v.mu.Unlock()
+	v.connect(j, f)
+	return j.err == nil
+}
+
 func (v *view) waitForLoss(c *client) {
 	<-c.conn.Done()
+	if v.joinAgain() {
+		return
+	}
 	v.source.mu.Lock()
 	if v.source.views[v.sessionID] == v {
 		delete(v.source.views, v.sessionID)
@@ -585,6 +622,10 @@ func (v *view) close() {
 
 func (v *view) take(l line) {
 	v.fold.add(l)
+	v.sendSoon()
+}
+
+func (v *view) sendSoon() {
 	if v.timer != nil {
 		return
 	}
@@ -595,7 +636,7 @@ func (v *view) take(l line) {
 func (v *view) send() {
 	v.mu.Lock()
 	v.timer = nil
-	if v.closed {
+	if v.closed || v.fold == nil {
 		v.mu.Unlock()
 		return
 	}
@@ -637,6 +678,9 @@ func (v *view) replay() (answer agentstream.Frame, lists []json.RawMessage) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	f := v.fold
+	if f == nil {
+		return nil, nil
+	}
 	var state []json.RawMessage
 	size := contracts.AgentStreamHistoryBytes - 2
 	for _, kind := range slices.Sorted(maps.Keys(f.state)) {

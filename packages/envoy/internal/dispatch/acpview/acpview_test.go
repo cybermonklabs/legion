@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -804,6 +805,96 @@ func TestAConnectionThatIsLostMissesNothing(t *testing.T) {
 	v.stop()
 	l.say(programSession, claudeTurn[6:]...)
 	page.apply(watch(t, source).replay().Frames).want(claudeShown)
+}
+
+func TestAViewJoinsAgainAfterALossAndReadsOnlyWhatIsMissing(t *testing.T) {
+	missing := []string{turnStarted("t9"), person("d9", "While it was away."), said("m6", "One."), said("m7", "Two."), said("m8", "Three."), said("m9", "An "), said("m9", "answer."), turnEnded("t9", "end_turn")}
+	for name, lost := range map[string]struct {
+		lived     time.Duration
+		meanwhile func(*launcher)
+		again     bool
+	}{
+		"lines came meanwhile":           {joinTimeout, func(l *launcher) { l.say(programSession, missing...) }, true},
+		"no line came":                   {joinTimeout, func(*launcher) {}, true},
+		"it was lost at once":            {joinTimeout / 2, func(l *launcher) { l.say(programSession, missing...) }, false},
+		"the program started again":      {joinTimeout, func(l *launcher) { l.mu.Lock(); l.log = "log-2"; l.mu.Unlock() }, false},
+		"lines are gone":                 {joinTimeout, func(l *launcher) { l.say(programSession, missing...); l.drop(int64(len(l.lines) - 2)) }, false},
+		"more came than a view can keep": {joinTimeout, func(l *launcher) { l.say(programSession, slices.Repeat(missing, 9)...) }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := startLauncher(t)
+			l.say(programSession, longConversation(8)...)
+			source := newSource(t, l, agentstream.NewMemory())
+			v := watch(t, source)
+			page := newScreen(t).apply(v.replay().Frames)
+			source.longRead, source.rows = 3000, 1
+			reads, _ := l.counted()
+			source.clock.(*clocktest.Fake).Advance(lost.lived)
+			l.away(func() { lost.meanwhile(l) })
+			ended := func() bool {
+				v.mu.Lock()
+				defer v.mu.Unlock()
+				return v.ended == 1
+			}
+			if !lost.again {
+				testwait.Eventually(t, "the view ends", ended)
+				return
+			}
+			testwait.Eventually(t, "the view has joined again", func() bool {
+				_, dials := l.counted()
+				return dials == 2 && source.view(dispatchSession).joined() != nil
+			})
+			l.say(programSession, person("d10", "And it goes on."))
+			v.waitFor("the lines after the loss", page, func() bool { return strings.Contains(page.text(), "And it goes on.") })
+			if name == "lines came meanwhile" && !strings.Contains(page.text(), "While it was away.") {
+				t.Errorf("the page does not show what came during the loss:\n%s", page.text())
+			}
+			whole := newSource(t, l, agentstream.NewMemory())
+			page.want(newScreen(t).apply(watch(t, whole).replay().Frames).text())
+			if after, _ := l.counted(); ended() || after-reads > 2 {
+				t.Errorf("the loss ended the view: %t, and it cost %d reads with those of a second viewer", ended(), after-reads)
+			}
+		})
+	}
+}
+
+func TestLinesThatALostConnectionStillHeldAreNotLost(t *testing.T) {
+	l := startLauncher(t)
+	l.say(programSession, person("d1", "One."))
+	source := newSource(t, l, agentstream.NewMemory())
+	v := watch(t, source)
+	page := newScreen(t).apply(v.replay().Frames)
+	source.clock.(*clocktest.Fake).Advance(joinTimeout)
+	view := source.view(dispatchSession)
+	view.mu.Lock()
+	lost := view.client
+	for i := range 200 {
+		l.say(programSession, said("m1", fmt.Sprintf("%d ", i)))
+	}
+	l.dropClients()
+	time.Sleep(5 * time.Millisecond)
+	view.mu.Unlock()
+	opened := newScreen(t).apply(watch(t, source).replay().Frames)
+	testwait.Eventually(t, "the view has joined again", func() bool {
+		_, dials := l.counted()
+		return dials == 2 && view.joined() != nil
+	})
+	l.mu.Lock()
+	held, _ := readLine(l.lines[len(l.lines)-1])
+	l.mu.Unlock()
+	lost.take(held)
+	l.say(programSession, person("d2", "Two."))
+	v.waitFor("the lines after the loss", page, func() bool { return strings.Contains(page.text(), "Two.") })
+	page.want(newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames).text())
+	if !strings.Contains(opened.text(), "One.") {
+		t.Errorf("a page that opened during the loss shows:\n%s", opened.text())
+	}
+}
+
+func TestAReplayWhileTheConnectionIsLostWaits(t *testing.T) {
+	if answer, lists := (&view{source: newSource(t, startLauncher(t), agentstream.NewMemory())}).replay(); answer != nil || lists != nil {
+		t.Errorf("a view without a conversation replayed %s", answer)
+	}
 }
 
 func TestALineThatIsMissingForGoodHoldsNothingUp(t *testing.T) {
