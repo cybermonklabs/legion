@@ -4,10 +4,15 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"maps"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -140,6 +145,11 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 	if t.Failed() {
 		return
 	}
+	for name, file := range dispatchVariablesInTheComponentsSource(t) {
+		if _, emitted := rendered[name]; !emitted {
+			t.Errorf("%s names %s, and no case above renders it: add the inputs that do, so that config check is asked about it", file, name)
+		}
+	}
 	const unlisted = "DISPATCH_NO_SETTING_LISTS_THIS"
 	classes := configCheckClasses(t, append(slices.Sorted(maps.Keys(rendered)), unlisted))
 	if classes[unlisted] != "unknown" {
@@ -150,6 +160,33 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 			t.Errorf("envoy-dispatch config check classes %s %s, which the component renders in %s", name, class, rendered[name])
 		}
 	}
+}
+
+func dispatchVariablesInTheComponentsSource(t *testing.T) map[string]string {
+	t.Helper()
+	files, err := filepath.Glob("*.go")
+	require.NoError(t, err)
+	variable := regexp.MustCompile(`^DISPATCH_[A-Z0-9_]+$`)
+	names := map[string]string{}
+	for _, path := range files {
+		if strings.HasSuffix(path, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
+		require.NoError(t, err)
+		ast.Inspect(file, func(node ast.Node) bool {
+			if literal, ok := node.(*ast.BasicLit); ok && literal.Kind == token.STRING {
+				value, err := strconv.Unquote(literal.Value)
+				require.NoError(t, err)
+				if variable.MatchString(value) {
+					names[value] = path
+				}
+			}
+			return true
+		})
+	}
+	require.Contains(t, names, "DISPATCH_SERVER_URL", "the component's source files are not beside this test")
+	return names
 }
 
 func dispatchRoleArgsWithEveryPoolSize() *gcp.DispatchArgs {
