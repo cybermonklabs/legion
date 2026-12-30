@@ -151,6 +151,7 @@ type bootConfig struct {
 	AgentSecretsURL           string
 	AgentSecretsTokenFile     string
 	InvocationsDeclared       bool
+	ConversationTreeOff       bool
 	IssueCreateScope          bool
 	RequireOutsideTaskSession bool
 	OutageIssueProjects       []string
