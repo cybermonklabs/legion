@@ -101,8 +101,12 @@ func TestAStoppedClaimKeepsItsWaitingLaunchPlaceAcrossDaemonRestart(t *testing.T
 	r.sup = nil
 	r.mu.Unlock()
 	r.boot()
+	r.checkpoint("the stopped launch stays out of the queue at boot")
+	controller.d = r.d
+	controller.registerController()
+	r.controllerAction(controller, "/legion/v1/agents/retry", stopped)
 	stopped.waiting, stopped.kept = true, true
-	due = r.checkpoint("stopped launch back at its place after daemon restart")
+	due = r.checkpoint("the controller's retry returns to its place after daemon restart")
 	if !due[stopped.key].Before(due[later.key]) {
 		t.Fatalf("restarted launch's estimate %s is not before later launch's %s", due[stopped.key], due[later.key])
 	}
@@ -159,7 +163,8 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 		r.root(n, levels[i%len(levels)], c)
 		live[n] = c
 	}
-	catchChild := r.catchUpFamily(601, 602, ordinary)
+	architectIssue := r.key(601)
+	r.root(601, ordinary, r.idleRole(601, architectIssue, architectIssue, claim.RoleArchitect, api.DaemonAPIVersion()))
 	r.boot()
 	refreshTurn := dialWaveTurn(t, waveStreamAddress(t, r.logs), heldBootToken, heldRefresh.Token)
 	r.awaitClaimState(heldRefresh.Token, supervise.StateWorking)
@@ -200,7 +205,7 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 	h2 := r.deathWake("First join after charged relaunch H2", live[404], false)
 	h3 := r.deathWake("First join after charged relaunch H3", live[405], false)
 
-	laterCatch := r.laterCatchUp(catchChild, r.key(601))
+	laterCatch := r.laterCatchUp(architectIssue)
 	laterRefresh := r.laterPluginRefresh(heldRefresh, refreshTurn)
 	var afterStopped, afterFresh, afterOperator []*pacingWake
 	for _, w := range append(append(slices.Clone(second), operatorStopped), refreshes...) {
