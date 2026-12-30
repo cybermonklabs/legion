@@ -1,4 +1,7 @@
-import { describe, expect, test } from "bun:test";
+import { isRope } from "bun:jsc";
+import { describe, expect, spyOn, test } from "bun:test";
+import { randomBytes } from "node:crypto";
+import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts";
 import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn";
 import {
   COMMAND_RECEIPT_ENTRY,
@@ -30,11 +33,11 @@ describe("an older plugin's command receipts", () => {
     expect(olderCommandReceipts(entries, SESSION).size).toBe(0);
   });
 
-  test("hold each receipt an older plugin wrote, with its body, unless this build wrote one for the attempt after it", () => {
+  test("keeps only the command kind and accept time from a pending legacy receipt", () => {
     const pending: CommandReceipt = {
       ...address("older"),
       state: "pending",
-      body: "!ls",
+      body: "/review large arguments",
       mode: "steer",
       confirmed_at_ms: 1,
     };
@@ -48,10 +51,52 @@ describe("an older plugin's command receipts", () => {
 
     const older = olderCommandReceipts(entries, SESSION);
 
-    expect([...older.keys()]).toEqual([
-      handledAttemptKey("older", 1),
-      handledAttemptKey("refused", 1),
-    ]);
-    expect(older.get(handledAttemptKey("older", 1))).toEqual(pending);
+    expect(older.size).toBe(2);
+    expect(older.get(handledAttemptKey("refused", 1))?.state).toBe("refuse");
+    expect(older.get(handledAttemptKey("taken-over", 1))).toBeUndefined();
+    expect(older.get(handledAttemptKey("older", 1))).toEqual({
+      ...address("older"),
+      state: "pending",
+      slash: true,
+      confirmed_at_ms: 1,
+    });
+  });
+
+  test("a retained legacy receipt owns the short strings it read from a cold item", () => {
+    const backing = randomBytes(64 * 1024).toString("hex");
+    const id = backing.slice(0, 512);
+    expect(isRope(id)).toBe(true);
+    const older = olderCommandReceipts([entry({ ...address(id), state: "answered" })], SESSION);
+
+    const receipt = older.get(`${id}#1`);
+    if (receipt === undefined) throw new Error("the synthetic receipt was lost");
+    expect(isRope(receipt.message_id)).toBe(false);
+    expect(receipt.message_id).toBe(id);
+  });
+
+  test("restores a legacy receipt inside the window and drops it at the exact cutoff", () => {
+    const at = Date.UTC(2026, 11, 30, 12);
+    const receipt = (id: string, age: number) => ({
+      ...entry({ ...address(id), state: "answered" }),
+      timestamp: new Date(at - age).toISOString(),
+    });
+    const elapsed = spyOn(performance, "now").mockReturnValue(0);
+    try {
+      const older = olderCommandReceipts(
+        [
+          receipt("recent", DELIVERY_DUPLICATE_WINDOW_MS - 1),
+          receipt("expired", DELIVERY_DUPLICATE_WINDOW_MS),
+        ],
+        SESSION,
+        at
+      );
+
+      expect(older.get(handledAttemptKey("recent", 1))?.state).toBe("answered");
+      expect(older.get(handledAttemptKey("expired", 1))).toBeUndefined();
+      elapsed.mockReturnValue(1);
+      expect(older.get(handledAttemptKey("recent", 1))).toBeUndefined();
+    } finally {
+      elapsed.mockRestore();
+    }
   });
 });

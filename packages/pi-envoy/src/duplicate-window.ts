@@ -25,7 +25,7 @@ export class DuplicateWindow<Value> {
 
   set(key: string, value: Value): this {
     this.#held.delete(key);
-    this.#held.set(key, { at: Date.now(), value });
+    this.#held.set(key, { at: performance.now(), value });
     this.#forget();
     return this;
   }
@@ -35,7 +35,7 @@ export class DuplicateWindow<Value> {
   }
 
   #forget(): void {
-    const passed = Date.now() - DELIVERY_DUPLICATE_WINDOW_MS;
+    const passed = performance.now() - DELIVERY_DUPLICATE_WINDOW_MS;
     for (const [key, { at, value }] of this.#held) {
       if (this.#lasting(value)) continue;
       if (at > passed) return;

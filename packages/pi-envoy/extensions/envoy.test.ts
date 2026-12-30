@@ -17054,6 +17054,26 @@ describe("envoy OMP extension", () => {
       expect(matchInjectedUserTurn("ses_delivery", typed)).toBeUndefined();
     });
 
+    test("a synchronous host throw cannot claim the same words in the person's later turn", async () => {
+      const attempted = Promise.withResolvers<void>();
+      const { agent } = await bootDirectSession("direct-send-throws", {
+        beforeSend: () => {
+          attempted.resolve();
+          throw new Error("the session is shutting down");
+        },
+      });
+
+      agent.push(directDispatchEnvelope("steer", "direct-send-throws"), "", DIRECT_SEND_RELAY_HEADERS);
+      await settled("the host to reject the direct send", attempted.promise);
+
+      const typed = {
+        content: [{ text: DIRECT_MESSAGE_BODY, type: "text" }],
+        role: "user",
+        timestamp: 20,
+      };
+      expect(matchInjectedUserTurn("ses_delivery", typed)).toBeUndefined();
+    });
+
     test("still names the message Oh My Pi wrote before its send failed", async () => {
       const sending = Promise.withResolvers<void>();
       const { agent, delivered } = await bootDirectSession("direct-send-written-then-refused", {

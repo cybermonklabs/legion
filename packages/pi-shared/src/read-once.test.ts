@@ -44,6 +44,43 @@ test("an Envoy card's facts drop identity values no reader can use, and keep tha
   expect(facts.cardKey).toBe("dm-2");
 });
 
+test("a cached identity drops unused fields at both levels without changing delivery keys", () => {
+  const person = {
+    id: "message-1",
+    target: "session:session-1",
+    resource: "message",
+    mode: "steer",
+    attempt: 2,
+  };
+  const identity = { eventId: "event-1", sessionId: "session-1", source: "dispatch", person };
+
+  const facts = storedFacts(
+    card({
+      envoyIdentity: {
+        ...identity,
+        person: { ...person, originalBody: "nested data to discard" },
+        payload: { text: "top-level data to discard" },
+      },
+    })
+  );
+  expect(facts.details?.envoyIdentity).toEqual(identity);
+});
+
+test("a cached identity keeps the ended subagent mail a notice card names, with the same fields dropped from each", () => {
+  const ended = { eventId: "event-2", sessionId: "child-1", source: "envoy", dedupeKey: "key-2" };
+  const identity = { eventId: "event-1", sessionId: "session-1", source: "envoy" };
+
+  const facts = storedFacts(
+    card({
+      envoyIdentity: {
+        ...identity,
+        endedSubagentMessages: [{ ...ended, payload: { text: "data to discard" } }],
+      },
+    })
+  );
+  expect(facts.details?.envoyIdentity).toEqual({ ...identity, endedSubagentMessages: [ended] });
+});
+
 const skillPrompt = (details: Record<string, unknown>) =>
   storedFacts({ content: "skill body", customType: "skill-prompt", details, role: "custom" });
 

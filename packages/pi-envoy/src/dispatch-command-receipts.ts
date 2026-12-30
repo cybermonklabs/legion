@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts";
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
 import { hasErrnoCode } from "@legion/envoy-client/errors";
-import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn";
+import { handledAttemptKey, slashCommandFrom } from "@legion/pi-shared/dispatch-user-turn";
 import { z } from "zod";
 
 export const COMMAND_RECEIPT_ENTRY = "envoy-dispatch-command-receipt";
@@ -38,8 +39,18 @@ const receipt = z.union([
 export type CommandAddress = z.infer<typeof address>;
 export type CommandReceipt = z.infer<typeof receipt>;
 
-export function commandReceipts(entries: readonly unknown[], session: string) {
-  const receipts = new Map<string, CommandReceipt>();
+type PendingReceipt = Extract<CommandReceipt, { state: "pending" }>;
+export type OlderCommandReceipt =
+  | Exclude<CommandReceipt, PendingReceipt>
+  | (Omit<PendingReceipt, "body" | "mode"> & { readonly slash: boolean });
+
+interface JournalReceipt {
+  readonly key: string;
+  readonly mark: CommandReceipt;
+  readonly entry: object;
+}
+
+function* journalReceipts(entries: readonly unknown[], session: string): Generator<JournalReceipt> {
   for (const entry of entries) {
     if (typeof entry !== "object" || entry === null) continue;
     if (!("type" in entry) || entry.type !== "custom") continue;
@@ -48,19 +59,67 @@ export function commandReceipts(entries: readonly unknown[], session: string) {
     const read = receipt.safeParse(entry.data);
     if (!read.success || read.data.session_id !== session) continue;
     const mark = read.data;
-    const key = handledAttemptKey(mark.message_id, mark.attempt);
-    receipts.set(key, mark);
+    yield { key: handledAttemptKey(mark.message_id, mark.attempt), mark, entry };
   }
+}
+
+export function commandReceipts(entries: readonly unknown[], session: string) {
+  const receipts = new Map<string, CommandReceipt>();
+  for (const { key, mark } of journalReceipts(entries, session)) receipts.set(key, mark);
   return receipts;
 }
 
 export function olderCommandReceipts(
   entries: readonly unknown[],
-  session: string
-): ReadonlyMap<string, CommandReceipt> {
-  const receipts = commandReceipts(entries, session);
-  for (const [key, receipt] of receipts) if (receipt.host_records === true) receipts.delete(key);
-  return receipts;
+  session: string,
+  now = Date.now()
+): Pick<ReadonlyMap<string, OlderCommandReceipt>, "get" | "size"> {
+  const restoredAt = performance.now();
+  const current = new Map<
+    string,
+    { readonly until: number; readonly receipt: OlderCommandReceipt }
+  >();
+  for (const { key, mark, entry } of journalReceipts(entries, session)) {
+    const written =
+      "timestamp" in entry && typeof entry.timestamp === "string"
+        ? Date.parse(entry.timestamp)
+        : Number.NaN;
+    const age = Number.isFinite(written) ? Math.max(0, now - written) : 0;
+    if (mark.host_records === true || age >= DELIVERY_DUPLICATE_WINDOW_MS) {
+      current.delete(key);
+      continue;
+    }
+    let kept: OlderCommandReceipt;
+    if (mark.state === "pending") {
+      const { body, mode: _mode, ...address } = mark;
+      kept = { ...address, slash: slashCommandFrom(body) !== undefined };
+    } else {
+      kept = mark;
+    }
+    const detached = JSON.parse(JSON.stringify(kept)) as OlderCommandReceipt;
+    current.set(handledAttemptKey(detached.message_id, detached.attempt), {
+      receipt: detached,
+      until: restoredAt + DELIVERY_DUPLICATE_WINDOW_MS - age,
+    });
+  }
+  const receipts = new Map([...current].sort(([, a], [, b]) => a.until - b.until));
+  const forget = (): void => {
+    const elapsed = performance.now();
+    for (const [key, { until }] of receipts) {
+      if (until > elapsed) break;
+      receipts.delete(key);
+    }
+  };
+  return {
+    get size() {
+      forget();
+      return receipts.size;
+    },
+    get(key) {
+      forget();
+      return receipts.get(key)?.receipt;
+    },
+  };
 }
 
 export function startedReceipt(address: CommandAddress, kind: "shell" | "slash"): CommandReceipt {

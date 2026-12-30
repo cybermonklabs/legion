@@ -356,7 +356,7 @@ import { controllerInbound } from "../src/controller-inbound";
 import {
   COMMAND_RECEIPT_ENTRY,
   type CommandAddress,
-  type CommandReceipt,
+  type OlderCommandReceipt,
   olderCommandReceipts,
   readLateCommandReceipt,
   startedReceipt,
@@ -1057,7 +1057,7 @@ interface EnvoyExtensionState {
   settledDuringCheck: AskSettle | undefined;
   askCheckAbort: AbortController | undefined;
   legionManagedTranscript: boolean;
-  olderCommands: ReadonlyMap<string, CommandReceipt>;
+  olderCommands: Pick<ReadonlyMap<string, OlderCommandReceipt>, "get">;
   stopDirectRosterWatch: (() => void) | undefined;
   hasRelayedSubagentTopics: boolean;
   shortRegistry: { sessionID: string; keys: Map<string, string> } | undefined;
@@ -1102,7 +1102,7 @@ function newEnvoyExtensionState(): EnvoyExtensionState {
     settledDuringCheck: undefined,
     askCheckAbort: undefined,
     legionManagedTranscript: false,
-    olderCommands: new Map<string, CommandReceipt>(),
+    olderCommands: new Map<string, OlderCommandReceipt>(),
     stopDirectRosterWatch: undefined,
     hasRelayedSubagentTopics: false,
     shortRegistry: undefined,
@@ -3128,7 +3128,7 @@ function installPersonTurns(
     return accepted;
   };
 
-  const olderReceiptOf = (address: CommandAddress): CommandReceipt | undefined => {
+  const olderReceiptOf = (address: CommandAddress): OlderCommandReceipt | undefined => {
     const receipt =
       readLateCommandReceipt(process.env, address) ??
       vars.olderCommands.get(handledAttemptKey(address.message_id, address.attempt));
@@ -3136,7 +3136,7 @@ function installPersonTurns(
   };
 
   const olderRefusalOf = (
-    receipt: CommandReceipt | undefined
+    receipt: OlderCommandReceipt | undefined
   ):
     | { readonly body: string; readonly outcome: DeliveryReplyArgs["command_outcome"] }
     | undefined => {
@@ -3148,8 +3148,7 @@ function installPersonTurns(
       case "shell-refused":
         return { body: "The shell command was not run.", outcome: receipt.command_outcome };
       case "pending":
-        if (commandKind(receipt.body) === "slash")
-          return { body: MOVED_COMMAND_REFUSAL, outcome: "not_sent" };
+        if (receipt.slash) return { body: MOVED_COMMAND_REFUSAL, outcome: "not_sent" };
         return receipt.confirmed_at_ms + COMMAND_START_LIMIT_MS <= Date.now()
           ? { body: COMMAND_LATE_REPLY, outcome: "not_sent" }
           : undefined;
@@ -3444,7 +3443,10 @@ interface Relay {
   readonly seen: SeenAttempts;
   readonly stoppedAttempts: Set<string>;
   readonly earlier: EarlierHandOvers;
-  readonly directMail: DuplicateWindow<{ readonly identity: HandledIdentity; ended: boolean }>;
+  readonly directMail: DuplicateWindow<{
+    readonly identity: HandledIdentity;
+    readonly ended: boolean;
+  }>;
   readonly asking: Set<string>;
   stoppedAt: number | undefined;
   handoff: Promise<void>;
@@ -4273,16 +4275,21 @@ function* handPersonTurn(
     }
     noteInjectedUserTurn(session, said, turn.messageId);
     notedSessionIDs.add(session);
-    void Promise.resolve(
-      pi.sendUserMessage(content, {
-        ...(turn.mode === "aside" && { deliverAs: "aside" as const }),
-      })
-    ).catch((error: unknown) => {
-      dropInjectedUserTurn(session, turn.messageId);
-      logger.warn(`envoy: Oh My Pi dropped the message ${turn.messageId} before its turn began`, {
-        error: messageFor(error),
+    try {
+      void Promise.resolve(
+        pi.sendUserMessage(content, {
+          ...(turn.mode === "aside" && { deliverAs: "aside" as const }),
+        })
+      ).catch((error: unknown) => {
+        dropInjectedUserTurn(session, turn.messageId);
+        logger.warn(`envoy: Oh My Pi dropped the message ${turn.messageId} before its turn began`, {
+          error: messageFor(error),
+        });
       });
-    });
+    } catch (error) {
+      dropInjectedUserTurn(session, turn.messageId);
+      throw error;
+    }
     markPicturesShown(shownPictures(session), delivery.shown);
     unwritten.awaitTurn(turn.messageId, {
       sessionID: session,
@@ -5393,8 +5400,7 @@ function installDelivery(
     const mail = owner.directMail.get(key);
     if (mail === undefined) return;
     await owner.records.complete(mail.identity, { kind: "passed-over", shown: false, reason });
-    mail.ended = true;
-    owner.directMail.set(key, mail);
+    owner.directMail.set(key, { identity: mail.identity, ended: true });
   };
 
   const childTookMail = async (owner: Relay, key: string): Promise<void> => {

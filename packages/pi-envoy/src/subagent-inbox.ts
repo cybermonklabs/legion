@@ -154,7 +154,7 @@ export class SubagentInbox {
         } else if (sending !== undefined) void sending.catch(pending.written.reject);
       }
       await pending.written.promise;
-      this.#handled.push({ identity, at: Date.now() });
+      this.#handled.push({ identity, at: performance.now() });
     } finally {
       this.#pending.delete(key);
     }
@@ -210,9 +210,8 @@ export class SubagentInbox {
   }
 
   #forgetHandled(): void {
-    const passed = Date.now() - DELIVERY_DUPLICATE_WINDOW_MS;
-    const kept = this.#handled.findIndex(({ at }) => at > passed);
-    this.#handled.splice(0, kept === -1 ? this.#handled.length : kept);
+    const passed = performance.now() - DELIVERY_DUPLICATE_WINDOW_MS;
+    while (this.#handled[0] !== undefined && this.#handled[0].at <= passed) this.#handled.shift();
   }
 
   async #save(

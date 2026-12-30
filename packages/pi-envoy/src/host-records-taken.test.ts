@@ -1,4 +1,4 @@
-import { afterEach, expect, setSystemTime, test } from "bun:test";
+import { afterEach, expect, setSystemTime, spyOn, test } from "bun:test";
 import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts";
 import type { HandledIdentity } from "@legion/envoy-client/host/identity";
 import { HOST_RECORD_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
@@ -47,6 +47,7 @@ const line = {
 
 test("the attempt Dispatch gave the session owns its typed line for the duplicate window, and the session lets that answer go after it", async () => {
   setSystemTime(new Date(AT));
+  const clock = spyOn(performance, "now").mockReturnValue(0);
   const entries = [accepted(1), accepted(2), line];
   const manager = {
     getSessionId: () => SESSION,
@@ -60,9 +61,13 @@ test("the attempt Dispatch gave the session owns its typed line for the duplicat
   expect(await records.mayOwnLine(attempt(2))).toEqual({ kind: "found", value: false });
   expect(await records.mayOwnLine(attempt(1))).toEqual({ kind: "found", value: true });
 
-  setSystemTime(new Date(AT + DELIVERY_DUPLICATE_WINDOW_MS - 1));
-  expect(await records.mayOwnLine(attempt(2))).toEqual({ kind: "found", value: false });
+  try {
+    clock.mockReturnValue(DELIVERY_DUPLICATE_WINDOW_MS - 1);
+    expect(await records.mayOwnLine(attempt(2))).toEqual({ kind: "found", value: false });
 
-  setSystemTime(new Date(AT + DELIVERY_DUPLICATE_WINDOW_MS));
-  expect(await records.mayOwnLine(attempt(2))).toEqual({ kind: "found", value: true });
+    clock.mockReturnValue(DELIVERY_DUPLICATE_WINDOW_MS);
+    expect(await records.mayOwnLine(attempt(2))).toEqual({ kind: "found", value: true });
+  } finally {
+    clock.mockRestore();
+  }
 });
