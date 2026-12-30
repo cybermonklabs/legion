@@ -161,6 +161,8 @@ func weighEveryPair(subjects []filterSubject) ([]filterSubject, bool) {
 			case TokensContain(b.tokens, a.tokens):
 				subjects = slices.Delete(subjects, i, i+1)
 				j = i + 1
+			case strings.HasPrefix(a.subject, contracts.PrivatePrefix) && strings.HasPrefix(b.subject, contracts.PrivatePrefix):
+				j++
 			default:
 				fed := slices.Concat(a.fed, b.fed)
 				subjects = slices.Delete(slices.Delete(subjects, j, j+1), i, i+1)
