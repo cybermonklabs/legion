@@ -575,7 +575,7 @@ func (s *server) patchIssueV2(w http.ResponseWriter, r *http.Request) {
 		s.changeIssueStatusFrom(w, r, input)
 		return
 	}
-	gates, err := body.designGates(func(field string, values ...string) { apiform.WarnLoneCR(r.Context(), field, values...) })
+	gates, err := body.designGates(apiform.LoneCRWarner(r.Context()))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

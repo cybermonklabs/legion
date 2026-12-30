@@ -10,8 +10,9 @@ body: |-
     issue's project, and `ISSUE_CHANGED` for an issue that cannot take a slot.
   - For a fold that also sends `design_gates`, that is `INVALID_ISSUE`.
 
-  A Dispatch server that has no database no longer panics on a request that it refuses without a
-  read, or on a rule that must read. It gives the refusal, or `503 DATABASE_UNAVAILABLE`.
+  Where a Dispatch server has no database, the rules that read through `Server.Database()` no longer
+  panic. Each gives the refusal that rests on the request alone, or `503 DATABASE_UNAVAILABLE` where
+  it must read. Production always has a database.
 time: 2026-12-30T04:20:00Z
 custom:
   Issue: INFRA-7640

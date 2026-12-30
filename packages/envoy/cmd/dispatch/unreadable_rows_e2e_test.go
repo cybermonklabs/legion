@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"reflect"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -309,17 +310,20 @@ func liveProgramSum(t *testing.T, process *dispatchProcess) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func liveBuildSettings(t *testing.T, process *dispatchProcess) map[string]string {
+func liveBuild(t *testing.T, process *dispatchProcess) (tags, rest string) {
 	t.Helper()
 	info, err := buildinfo.ReadFile(process.Cmd.Path)
 	if err != nil {
 		t.Fatalf("read the build information of %s: %v", process.Cmd.Path, err)
 	}
-	settings := map[string]string{}
-	for _, setting := range info.Settings {
-		settings[setting.Key] = setting.Value
-	}
-	return settings
+	info.Settings = slices.DeleteFunc(info.Settings, func(setting debug.BuildSetting) bool {
+		if setting.Key != "-tags" {
+			return false
+		}
+		tags = setting.Value
+		return true
+	})
+	return tags, info.String()
 }
 
 func requireLiveBuildsDiffer(t *testing.T, head, base *dispatchProcess) {
@@ -475,12 +479,10 @@ func unreadableLiveSameCredentials(t *testing.T, served, hooked *dispatchProcess
 		served.Cmd.Process.Pid, served.Cmd.Path, servedSum, served.port, served.database)
 	t.Logf("the read-check process: pid %d, binary %s, sha256 %s, port %d, database %s",
 		hooked.Cmd.Process.Pid, hooked.Cmd.Path, hookedSum, hooked.port, hooked.database)
-	servedBuild, hookedBuild := liveBuildSettings(t, served), liveBuildSettings(t, hooked)
-	servedTags, hookedTags := servedBuild["-tags"], hookedBuild["-tags"]
-	delete(servedBuild, "-tags")
-	delete(hookedBuild, "-tags")
-	if servedTags != "" || hookedTags != "testhooks" || !maps.Equal(servedBuild, hookedBuild) {
-		t.Errorf("the pair-serving head is built with tags %q and %v, and the read-check process with tags %q and %v, want one source and the tag testhooks at the read-check process alone",
+	servedTags, servedBuild := liveBuild(t, served)
+	hookedTags, hookedBuild := liveBuild(t, hooked)
+	if servedTags != "" || hookedTags != "testhooks" || servedBuild != hookedBuild {
+		t.Errorf("the pair-serving head is built with tags %q and\n%s\nand the read-check process with tags %q and\n%s\nwant one source and the tag testhooks at the read-check process alone",
 			servedTags, servedBuild, hookedTags, hookedBuild)
 	}
 	servedEnv, hookedEnv := environment(served), environment(hooked)

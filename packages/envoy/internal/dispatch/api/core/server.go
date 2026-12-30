@@ -923,7 +923,7 @@ func refuseSessionOfAnotherPerson(ctx context.Context, q Queryer, person *string
 	if authority, ok := q.(interface{ sessionAuthorityQueryer() Queryer }); ok {
 		q = authority.sessionAuthorityQueryer()
 	}
-	if person == nil || q == nil {
+	if person == nil {
 		return nil
 	}
 	login, named := model.CanonicalLogin(*person), strings.TrimSpace(session)
@@ -1737,13 +1737,29 @@ func (s *Server) Begin(ctx context.Context) (pgx.Tx, error) {
 	return tx, nil
 }
 
-// Database is the pool a rule reads through, nil where this server has no database, so a rule that
-// refuses without one compares it with nil.
+// Database is what a rule reads through: the pool, or, where this server has none, a Queryer whose
+// every read answers 503 DATABASE_UNAVAILABLE. A rule that needs a read refuses then, and is never
+// left out.
 func (s *Server) Database() Queryer {
-	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
-		return nil
+	pool, err := s.ReadyPool()
+	if err != nil {
+		return refusedQueryer{err}
 	}
-	return s.Deps.Store.Pool
+	return pool
+}
+
+type refusedQueryer struct{ err error }
+
+func (q refusedQueryer) QueryRow(context.Context, string, ...any) pgx.Row {
+	return RefusedRow{Err: q.err}
+}
+
+func (q refusedQueryer) Query(context.Context, string, ...any) (pgx.Rows, error) {
+	return nil, q.err
+}
+
+func (q refusedQueryer) SendBatch(context.Context, *pgx.Batch) pgx.BatchResults {
+	return RefusedBatch{Err: q.err}
 }
 
 // readyPool is the pool a route reads through before it opens its transaction, with the

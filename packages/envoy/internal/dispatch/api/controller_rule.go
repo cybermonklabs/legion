@@ -8,7 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -40,9 +39,6 @@ func (s *server) controllerAdmissionFor(ctx context.Context, q core.Queryer, rou
 	resolve, addressed := s.resolverOf(route.ProjectOf)
 	if !addressed || !provesControllerSession(caller) {
 		return controllerAdmission{}, false, nil
-	}
-	if q == nil {
-		return controllerAdmission{}, false, core.Errorf(apicode.DatabaseUnavailable, "database unavailable")
 	}
 	project, _, err := resolve(ctx, q, path)
 	if err != nil || project == "" {
