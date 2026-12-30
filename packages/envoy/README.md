@@ -573,6 +573,7 @@ Without a list it may act on, a request for a project the broker token does not 
 While it holds no usable list, the listener reports `envoy_private_projects_unknown 1` and logs `listener holds no list of private projects it may act on` at WARN every 30 seconds.
 No alert rule in this repository reads either private-projects gauge; a deployment that scrapes listeners should alert on `envoy_private_projects_unknown == 1` for longer than a few scrapes, and may watch `envoy_private_projects_absent` to see when a hub starts enforcing.
 Deployments should alert when `envoy_privacy_answer_unknown` stays at 1 for longer than a few scrapes, because requests that need the stored privacy answer are refused and Dispatch frames wait.
+A deployment should also alert when `envoy_waiting_items_unreachable` stays at 1: the listener then gives back no item that waited for a missing answer (`docs/architecture.md`, "Dispatch receiving credentials").
 A list route answers that `503` when a row it holds needs the list, rather than a list short of a row, and the bus-unavailable `503` when a row needs a known-session record the store did not answer for.
 Each decision of a request reads the list as it stands then, so a list that changes or expires while a request runs holds the rest of it.
 The provisioner, auth service, Dispatch and the listeners may roll out in any order, and enforcement starts at the first synced listing: `deploy/README.md` (Private projects rollout) gives the states and checks.

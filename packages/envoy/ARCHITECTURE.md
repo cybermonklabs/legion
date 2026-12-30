@@ -581,6 +581,16 @@ The three share one module, which pins their dependency versions, and one image;
   The reconciler never waits for the lock at startup or during a periodic check.
   Use reports and item checks retain separate bounded service capacity.
 
+- An item that waits only because nobody can say whether its receiver may have it does not run out.
+  The listener moves it into the hub's store of waiting items before its limit, and gives it back once it can be judged (`docs/architecture.md`, "Dispatch receiving credentials").
+  The listener does this, and not Dispatch, because it alone sees each such item, whoever sent it, and knows why it waits.
+  It uses a store, and does not renew the item in place, because a renewal needs the memory of one listener and leaves operators no place to watch.
+  A refusal, and an error that Dispatch answers about one item, are answers: such an item ends as it would otherwise, since the store must not keep what may never be delivered.
+  An item leaves its old place only once the store is known to hold it, and the store only once the stream is, so a failure in between can show it twice and never loses it.
+  Dispatch's relay counts no time of such a wait toward an intent's 24 hours.
+  Where no post can be judged, the later posts to that addressee wait with the first one, in their order; where one post alone is undecided, they pass it, because they can be judged.
+  A judge answers a refusal before it answers that an item is undecided (`envoybus.ErrItemUndecided`): a wait would show the writer the session that the refusal hides.
+
 - Undelivered-role notes and their summary messages retain every source's projects, required parties and author-only readers, so a visible destination issue cannot disclose protected counts or references.
   Where the sources of a summary stay unknown for ten minutes, only a reader who sees every project reads it, its message events and the replies that quote it.
   Retries attach only verified source identities and retain protection already copied.

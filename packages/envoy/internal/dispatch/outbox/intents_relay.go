@@ -55,7 +55,9 @@ func relayIntentDestination(
 			}
 			return
 		}
-		if outcome.Settled {
+		// The event is done with an undecided post, since the intent pass tries its intent from then on
+		// (intentPassEligibleOf). Were the event to wait for it, the later events of its chain would too.
+		if outcome.Settled || outcome.Undecided {
 			answer <- nil
 			return
 		}
@@ -74,8 +76,9 @@ func relayIntentDestination(
 // (model.SendTurn) - and the fence of holder's hold (intentFence), on a context with a
 // transaction-tracking mark of its own (poolguard.ForConcurrentWorker), so relays settling side
 // by side, on two chains or on one, never trip ErrNestedAcquire. Once the relay returns it
-// releases turn: as sent where the relay settled the intent, as not sent otherwise, which stops
-// every turn behind it. A relay that sent hands its turn on itself before its settle (api's
+// releases turn: as sent where the relay settled the intent or nobody can judge its post yet
+// (model.IntentOutcome.Undecided), as not sent otherwise, which stops every turn behind it. A
+// relay that sent hands its turn on itself before its settle (api's
 // relayIntent), and this release then does nothing; every other turn is released here, a relay's
 // that returned without reaching the API's relay among them - cmd/dispatch's, before the API
 // server registered - whose turn would otherwise hold every relay behind it until its context
@@ -95,7 +98,7 @@ func relayWithTurn(
 	defer deps.relaying.release(intent.ID)
 	outcome, err := deps.Intents(poolguard.ForConcurrentWorker(ctx), intent, turn, intentFence(deps, holder, intent))
 	settled := err == nil && outcome.Settled
-	turn.Release(settled)
+	turn.Release(settled || err == nil && outcome.Undecided)
 	if settled && deps.afterIntentSettle != nil {
 		deps.afterIntentSettle(intent)
 	}

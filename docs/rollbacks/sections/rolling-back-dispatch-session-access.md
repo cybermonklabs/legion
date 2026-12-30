@@ -30,12 +30,16 @@ A later registration, claim or request can record its credential, but reports al
    Stop if the stored answer disagrees with those facts.
    Never manually replace `restricted` with `open` to release deliveries.
 
-2. Roll every listener of this build back while Dispatch still answers item verdicts and reconciles the stored answer.
+2. Let the store of waiting items empty: read `nats stream info KV_envoy_waiting_items` until it holds no message.
+   A listener of an earlier build gives none of them back, and they have no expiry, so what is left there stays until a listener of this build runs again.
+
+3. Roll every listener of this build back while Dispatch still answers item verdicts and reconciles the stored answer.
    Do not roll listeners back into a deployment with private projects or limited members: older listeners treat Dispatch items as public.
    Both restriction routes retain their activation `409` in this release.
 
-3. Once those listeners have stopped, roll Dispatch back.
-   Leave the bucket and grants in place until no running listener needs them.
+4. Once those listeners have stopped, roll Dispatch back.
+   Leave the buckets and grants in place until no running listener needs them.
+   An earlier Dispatch counts every hour since a post's write toward the 24 hours of its delivery, so a post that waited longer for a missing answer settles `failed` at once.
 
 This order changes no database row and runs no SQL.
 Database migrations have their own rollback procedures.
@@ -51,10 +55,9 @@ An unknown answer also holds Dispatch items, and affected requests receive the e
 A never-stored answer reads as `open`; once a listener has seen a stored answer, a missing one is unknown.
 Invalid values, server-written records and refused reads are unknown.
 
-An item addressed to a session lasts up to `ENVOY_NOTIFICATIONS`' 72-hour age.
-A comment or message kept for a role lasts one hour by default; an event lasts up to three one-hour windows.
-A `controller.feed` event has no such kept-role limit.
-When a comment or message's keep ends, Dispatch marks it failed and does not send it again automatically.
-Restoring Dispatch before expiry lets the same receiving session take a held item without registering or claiming its role again.
-The kept-role sweep retries role copies every five minutes.
-A role delivery already marked failed needs its normal explicit retry; restoring the responder does not undo that failure.
+An item whose answer is missing does not run out.
+A listener moves an item to a session into `envoy_waiting_items` an hour before `ENVOY_NOTIFICATIONS`' 72-hour age, and a role's copy ten minutes before its window ends: one hour for a comment or message, and the third of three one-hour windows for an event.
+Within about 30 seconds of the answer's return, a cluster listener gives the item back, with no new registration or role claim.
+An item that no listener could store, because its hub lacks the bucket or the grant, ends at those limits.
+Dispatch marks a comment or message that ended so as failed, and does not send it again automatically: it needs its normal explicit retry, which restoring the responder does not replace.
+The kept-role sweep retries the role copies that are still on their lanes every five minutes.

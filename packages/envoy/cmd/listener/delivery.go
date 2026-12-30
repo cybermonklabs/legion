@@ -64,6 +64,7 @@ type listenerDeliveryHandlerConfig struct {
 	sessionAccess              *bus.DispatchSessionAccess
 	privacy                    *privacyAnswer
 	private                    *privateProjects
+	waiting                    *waitingItems
 	followedWakes              *followedWakeMemo
 	wakesWithoutProject        *metrics.Counter
 	known                      *session.KnownSessions

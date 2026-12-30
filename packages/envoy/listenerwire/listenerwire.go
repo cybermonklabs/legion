@@ -81,10 +81,12 @@ type TmuxPlace struct {
 	Zoomed      bool   `json:"zoomed"`
 }
 
+// APIError is the body of a refused request. Undecided is set beside CodeAuthorizationAnswerMissing alone.
 type APIError struct {
-	Code     string   `json:"code,omitempty"`
-	Error    string   `json:"error"`
-	Expected []string `json:"expected,omitempty"`
+	Code      string   `json:"code,omitempty"`
+	Error     string   `json:"error"`
+	Expected  []string `json:"expected,omitempty"`
+	Undecided bool     `json:"undecided,omitempty"`
 }
 
 type SenderRateLimited struct {
@@ -106,6 +108,12 @@ const CodeHandoverUnrecorded = "handover_unrecorded"
 const CodeRoleClaimNotWritten = "role_claim_not_written"
 
 const CodeRoleNotKept = "role_not_kept"
+
+// CodeAuthorizationAnswerMissing marks the 503 of a message that the listener stored nowhere because no answer says whether
+// its receiver may have it: the listener cannot read whether anything is restricted, Dispatch did not answer it, or Dispatch
+// answered that it cannot judge this message yet, for which APIError.Undecided is true. A refusal, and any other error that
+// Dispatch answered, do not have this code.
+const CodeAuthorizationAnswerMissing = "authorization_answer_missing"
 
 const CodeMalformedRecord = "malformed_record"
 

@@ -18,8 +18,16 @@ const privacyAnswerRefresh = 2 * time.Second
 const privacyAnswerLifetime = 30 * time.Second
 const privacyAnswerUnknownLogEvery = 30 * time.Second
 
+// missingAnswer is an error that is bus.ErrAuthorizationAnswerMissing.
+type missingAnswer string
+
+func (e missingAnswer) Error() string { return string(e) }
+
+func (missingAnswer) Is(target error) bool { return target == bus.ErrAuthorizationAnswerMissing }
+
+var errPrivacyAnswerUnknown error = missingAnswer("the listener cannot read whether a project or person is restricted")
+
 var (
-	errPrivacyAnswerUnknown       = errors.New("the listener cannot read whether a project or person is restricted")
 	errPrivacyAnswerExpired       = errors.New("the last privacy answer is at least 30 seconds old on the monotonic or wall clock")
 	errPrivacyAnswerInvalid       = errors.New("the privacy answer holds an invalid record")
 	errPrivacyAnswerServerWritten = errors.New("the message server wrote the privacy answer record")
@@ -195,7 +203,7 @@ func (p *privacyAnswer) reportUnknown() {
 	}
 	p.logger.Warn("listener holds no privacy answer it may act on",
 		slog.String("bucket", bus.PrivacyAnswerBucket), slog.String("reason", reason),
-		slog.String("effect", "requests that need the privacy answer are answered 503 private_projects_unknown, and Dispatch frames wait; envoy_privacy_answer_unknown reads 1"),
+		slog.String("effect", "requests that need the privacy answer are answered 503 private_projects_unknown or authorization_answer_missing, and Dispatch frames wait; envoy_privacy_answer_unknown reads 1"),
 		slog.String("error", cause), slog.String("read_error", readError))
 }
 

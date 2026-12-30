@@ -10,6 +10,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
+        "//packages/envoy/envoybus",
         "//packages/envoy/fileerr",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/googleidentity",
@@ -25,6 +26,7 @@ go_test(
     srcs = [
         "account_token_test.go",
         "call_deadline_test.go",
+        "client_authorization_answer_missing_test.go",
         "client_role_not_kept_test.go",
         "client_test.go",
         "client_transport_test.go",
@@ -38,6 +40,7 @@ go_test(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/envoybus",
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testport",

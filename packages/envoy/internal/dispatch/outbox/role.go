@@ -1078,6 +1078,10 @@ func handOverKeptCopy(ctx context.Context, deps Deps, sender bus.Sender, role st
 		return err
 	}
 	allowed, err := recipientMayReceive(ctx, deps, item, handover.holder)
+	if errors.Is(err, bus.ErrItemUndecided) {
+		// The copy is on the lane, where the listener keeps it for as long as nobody can judge it.
+		return nil
+	}
 	if err != nil || !allowed {
 		return err
 	}

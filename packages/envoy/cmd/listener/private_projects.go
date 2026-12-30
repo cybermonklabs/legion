@@ -182,7 +182,7 @@ const privateProjectsAbsentLine = "listener finds no synced list of private proj
 
 const privateProjectsFoundLine = "listener found the bucket of private projects: it holds each broker token to the private projects it names"
 
-var errPrivateProjectsUnknown = errors.New("the listener cannot read which projects are private")
+var errPrivateProjectsUnknown error = missingAnswer("the listener cannot read which projects are private")
 
 var errProjectUnplaced = fmt.Errorf("%w: no current privacy answer says that the list holds every one", errPrivateProjectsUnknown)
 

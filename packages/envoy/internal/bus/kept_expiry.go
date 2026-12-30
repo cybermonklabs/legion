@@ -29,6 +29,9 @@ type Keep struct {
 	Receipts bool
 	Receipt  KeptReceipt
 	Origin   string
+	// Unconfirmed is whether a forward of the copy may have reached a holder before the copy went to WaitingItemsBucket. The
+	// lane's cursor says so of a copy that never left the lane.
+	Unconfirmed bool
 	// OriginDropped runs before each send of a copy that goes out without Origin, since only that
 	// header took it past the server's max payload, and is given that copy. No header carries it.
 	OriginDropped func(contracts.Envelope)
@@ -40,6 +43,7 @@ const (
 	KeptReceiptIDHeader   = "Envoy-Receipt-Id"
 	KeptReceiptKeyHeader  = "Envoy-Receipt-Key"
 	KeptReceiptRoleHeader = "Envoy-Receipt-Role"
+	KeptUnconfirmedHeader = "Envoy-Keep-Unconfirmed"
 )
 
 type KeptReceipt struct {
@@ -59,7 +63,7 @@ func ForwardKeep(origin string, keep Keep) Keep {
 }
 
 func KeepOf(subject string, header nats.Header) Keep {
-	keep := Keep{Receipts: header.Get(KeptReceiptsHeader) == "true", Origin: subject}
+	keep := Keep{Receipts: header.Get(KeptReceiptsHeader) == "true", Unconfirmed: header.Get(KeptUnconfirmedHeader) == "true", Origin: subject}
 	if millis, err := strconv.ParseInt(header.Get(KeptSinceHeader), 10, 64); err == nil && millis > 0 {
 		keep.Since = time.UnixMilli(millis)
 	}
@@ -208,6 +212,28 @@ func KeptExpiryMsgID(role string, seq uint64) string {
 	return "envoy.kept-expired." + role + "." + strconv.FormatUint(seq, 10)
 }
 
+const keptWaitedSeparator = ":waited:"
+
+// OriginalKeptMsgID leaves out the nonce of a copy that waited, so that its attempt and its mark of a taken or withdrawn
+// forward read as before. Only a nonce at the end is one, since a sender's key, which stands before the lane's subject, can
+// hold the same words.
+func OriginalKeptMsgID(msgID string) string {
+	at := strings.LastIndex(msgID, keptWaitedSeparator)
+	if at < 0 {
+		return msgID
+	}
+	nonce := msgID[at+len(keptWaitedSeparator):]
+	if len(nonce) != 32 || strings.Trim(nonce, "0123456789abcdef") != "" {
+		return msgID
+	}
+	return msgID[:at]
+}
+
+// WaitedKeptMsgID gives a copy whose old id the stream still knows a new one without changing which attempt it carries.
+func WaitedKeptMsgID(msgID, nonce string) string {
+	return OriginalKeptMsgID(msgID) + keptWaitedSeparator + nonce
+}
+
 const keptAttemptSeparator = ":attempt:"
 
 func KeptAttemptMsgID(dedupeKey, role string, attempt int) string {
@@ -219,6 +245,7 @@ func KeptAttemptMsgID(dedupeKey, role string, attempt int) string {
 }
 
 func KeptCopyAttempt(msgID, dedupeKey, role string) int {
+	msgID = OriginalKeptMsgID(msgID)
 	rest, ok := strings.CutPrefix(msgID, KeptMsgID(dedupeKey, role))
 	if !ok {
 		return 1

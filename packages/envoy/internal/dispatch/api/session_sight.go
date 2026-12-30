@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -199,6 +200,8 @@ func (s *server) prepareRecipientRequest(w http.ResponseWriter, r *http.Request,
 	return r.WithContext(ctx), true
 }
 
+// refuseStoredRecipients refuses a write whose item one of targets may not have. An item that nobody can judge yet is no
+// such item: the write stands, and the item waits for its receiver.
 func (s *server) refuseStoredRecipients(ctx context.Context, q store.Queryer, table, id string, targets []string, action string) error {
 	if len(targets) == 0 {
 		return nil
@@ -221,6 +224,9 @@ func (s *server) refuseStoredRecipients(ctx context.Context, q store.Queryer, ta
 			continue
 		}
 		allowed, err := access.RecipientMayReadStored(ctx, q, actor, table, id, "")
+		if errors.Is(err, envoybus.ErrItemUndecided) {
+			continue
+		}
 		if err != nil {
 			return err
 		}
@@ -329,15 +335,20 @@ func (s *server) logUnseenTarget(post listenerwire.DispatchPost, target string, 
 		"post_kind", post.Kind, "post", post.ID, "target", target, "attempt", attempt, "reason", "its writer may not see it")
 }
 
-func (s *server) postRecipientFailure(ctx context.Context, post listenerwire.DispatchPost, target, sessionID string) string {
+// postRecipientOutcome is the outcome of a post that its receiver does not get now, and has no failure where the post may
+// go out. An undecided post stays here: a listener that hands a post to a daemon, or to the holder of a role, has nowhere to
+// keep one that it cannot judge.
+func (s *server) postRecipientOutcome(ctx context.Context, post listenerwire.DispatchPost, target, sessionID string) sendOutcome {
 	allowed, err := s.postRecipientAccess(ctx, post, target, sessionID)
-	if err != nil {
-		return s.unreadRecipientFailure(post, sessionID, err)
+	switch {
+	case errors.Is(err, envoybus.ErrItemUndecided):
+		return sendOutcome{failure: unreadDeliverySight, unanswered: true, undecided: true}
+	case err != nil:
+		return sendOutcome{failure: s.unreadRecipientFailure(post, sessionID, err)}
+	case !allowed:
+		return sendOutcome{failure: contracts.NoLiveSession + " " + sessionID}
 	}
-	if !allowed {
-		return contracts.NoLiveSession + " " + sessionID
-	}
-	return ""
+	return sendOutcome{}
 }
 
 func (s *server) unreadRecipientFailure(post listenerwire.DispatchPost, sessionID string, err error) string {

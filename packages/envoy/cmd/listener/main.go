@@ -1442,13 +1442,21 @@ func main() {
 			private.absent)
 	}
 	met.NewGaugeFunc("envoy_privacy_answer_unknown",
-		"1 while the listener holds no valid privacy answer younger than 30 s on both the monotonic and wall clocks, so requests that need it are answered 503 private_projects_unknown and Dispatch frames wait; 0 while it holds one",
+		"1 while the listener holds no valid privacy answer younger than 30 s on both the monotonic and wall clocks, so requests that need it are answered 503 private_projects_unknown or authorization_answer_missing and Dispatch frames wait; 0 while it holds one",
 		privacy.unknown)
+	waiting := newWaitingItems(met, logger)
+	switch {
+	case edge != nil:
+		waiting.keepThrough(client, cfg.MachineID)
+	case !cfg.HostListener:
+		waiting.keepIn(bus.NewWaitingItems(client))
+	}
 	deliveryConfig := listenerDeliveryHandlerConfig{
 		client:                client,
 		sessionAccess:         sessionAccess,
 		privacy:               privacy,
 		private:               private,
+		waiting:               waiting,
 		edge:                  edge,
 		repositoryRenames:     renames,
 		forwardRole:           startRoleForward(client, clock.Real()),
@@ -1702,6 +1710,19 @@ func main() {
 
 	kvLoopsDone = append(kvLoopsDone, startKeptRoleSweep(kvLoopsCtx, deliveryConfig, roleWakeInterval,
 		sweepPhase(sweepPhaseSeed("kept role sweep"), roleWakeInterval)))
+
+	switch {
+	case waiting.store != nil:
+		kvLoopsDone = append(kvLoopsDone, startWaitingHandOut(kvLoopsCtx, deliveryConfig, relays))
+		stopEdgeWaiting, err := bus.ServeEdgeWaiting(kvLoopsCtx, client, deliveryConfig.keepForEdge)
+		if err != nil {
+			logger.Error("listener takes no item from an edge listener that waits for a missing answer", slog.String("error", err.Error()))
+		} else {
+			client.AddDrainHook(func(context.Context) { stopEdgeWaiting() })
+		}
+	case cfg.HostListener:
+		kvLoopsDone = append(kvLoopsDone, warnThatItemsEnd(kvLoopsCtx, clock.Real(), privacy, logger))
+	}
 
 	if repositories != nil {
 		edgeDone := make(chan struct{})

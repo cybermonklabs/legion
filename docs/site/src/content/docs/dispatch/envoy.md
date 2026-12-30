@@ -569,6 +569,13 @@ message that a listener ends for that last reason before it keeps it, or while i
 over its session's messages, also sends one, which quotes nothing of the message;
 `envoy_origin_copies_too_large_total` counts those. A kept message is dropped one hour after it was first
 kept, also when a takeover copied it from a holder that did not read it: the copy keeps that time.
+A message from Dispatch that waits only because nobody can say whether its receiver may have it does
+not run out. That happens only while a project is private, a person is limited, or the listener
+cannot read whether one is. Before the hour of a kept message or the 72 hours of a session's inbox
+end, the listener moves such a message into a store with no age limit. It gives the message back once
+the receiver can be judged, and a role's message then has a new hour. A message that is refused ends
+as any other. A send that the listener cannot judge is answered `503` with code
+`authorization_answer_missing`, and nothing of it is stored.
 A Legion daemon's role publish under its own session also asks for a receipt: once the role
 holder's session answers the message done to the listener that relays it, which is the message
 delivered into that session, the listener stores an Envoy message on the daemon's report subject,

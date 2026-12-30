@@ -7,6 +7,16 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
+// ErrAuthorizationAnswerMissing marks a send that the listener stored nowhere because no answer says whether its receiver
+// may have it (listenerwire.CodeAuthorizationAnswerMissing). It ends once the answer is back, so the wait for it is no
+// failure of the send.
+var ErrAuthorizationAnswerMissing = bus.ErrAuthorizationAnswerMissing
+
+// ErrItemUndecided is what a judge of one item answers where nobody can say yet whether the receiver may have it, while
+// other items can be judged. It is an ErrAuthorizationAnswerMissing: the item waits, does not run out, and holds back no other.
+// A judge answers a refusal where one part of its rule refuses already, since a wait would show the writer what a refusal hides.
+var ErrItemUndecided = bus.ErrItemUndecided
+
 type SessionAccess struct {
 	client *bus.Client
 }
@@ -40,7 +50,7 @@ func ConnectSessionAccess(name string, urls []string, environment func(string) (
 }
 
 // Serve answers requests with handle until the returned stop is called. A listener learns that
-// handle failed, and not its error.
+// handle failed, and not its error, unless it is ErrItemUndecided.
 func (s *SessionAccess) Serve(ctx context.Context, handle func(context.Context, SessionAccessRequest) (SessionAccessAnswer, error)) (func(), error) {
 	return bus.ServeDispatchSessionAccess(ctx, s.client, func(ctx context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
 		answer, err := handle(ctx, SessionAccessRequest(request))

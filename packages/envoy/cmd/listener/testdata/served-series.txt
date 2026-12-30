@@ -83,5 +83,7 @@
 # TYPE envoy_stopped_interests gauge
 # TYPE envoy_unreadable_subject_total counter
 # TYPE envoy_unreadable_subjects gauge
+# TYPE envoy_waiting_items_moves_total counter
+# TYPE envoy_waiting_items_unreachable gauge
 # TYPE envoy_webhook_body_refused_total counter
 # TYPE envoy_webhook_ci_lane_total counter

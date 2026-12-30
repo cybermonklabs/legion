@@ -617,6 +617,9 @@ const (
 	answersModeRefused = "mode refused"
 	// answersOutage is 503 "service starting", a listener that is not up: a transport failure.
 	answersOutage = "outage"
+	// answersUnanswered is 503 with the code of a missing answer: the listener stored nothing, since nobody could tell it
+	// whether the session may have the message.
+	answersUnanswered = "unanswered"
 )
 
 // standInLastSeen is the last registration the stand-in listener names for every session.
@@ -660,6 +663,7 @@ const (
 	sendDuplicate   = "duplicate"
 	sendModeRefused = "refused"
 	sendOutage      = "outage"
+	sendUnanswered  = "unanswered"
 	sendKeptPrefix  = "kept for "
 	// sendHeld is a send that arrived under a key the test holds (hold) and is not answered yet.
 	sendHeld = "held"
@@ -813,6 +817,12 @@ func (l *standInListener) writeSend(t *testing.T, w http.ResponseWriter, r *http
 		record(taken)
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_, _ = w.Write([]byte(`{"error":"service starting"}`))
+		return
+	case answer == answersUnanswered:
+		taken.answered = sendUnanswered
+		record(taken)
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_ = json.NewEncoder(w).Encode(listenerwire.APIError{Code: listenerwire.CodeAuthorizationAnswerMissing, Error: "no answer says whether the receiver may have the item"})
 		return
 	case send.Role != "" && held && holder != send.TargetSession:
 		l.lanes.store(holder, contracts.AgentSendDedupeKey(holder, send.IdempotencyKey), sendOf(send.IdempotencyKey), "")

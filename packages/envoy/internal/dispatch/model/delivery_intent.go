@@ -67,6 +67,14 @@ type DeliveryIntent struct {
 	// CreatedAt is when the write committed the intent, and SettledAt when the relay settled it.
 	CreatedAt time.Time
 	SettledAt *time.Time
+	// UnansweredSince is when the listener's present wait for a missing answer began, for this intent or for one before it in
+	// its lane, and nil while there is none. RetryFrom is what the bound counts from in place of CreatedAt once such a wait
+	// has ended: CreatedAt moved on by the length of every wait.
+	UnansweredSince *time.Time
+	RetryFrom       *time.Time
+	// Undecided is whether nobody can say yet if this post's addressee may have it (envoybus.ErrItemUndecided), so that its
+	// wait is its own and holds back no intent of its lane.
+	Undecided bool
 	// PastBound is no column of delivery_intents: the outbox reads it from the database's clock
 	// when it selects an intent, and the relay checks the clock again before sending.
 	PastBound bool
@@ -77,7 +85,25 @@ func (intent DeliveryIntent) GivesUp() bool {
 	return intent.PastBound
 }
 
-// IntentMaxRetryAge is the bound from an intent's commit. An intent still pending at the bound
+// RetryAge is how much of IntentMaxRetryAge the intent has used at now. The time that it waited for a missing answer is not
+// in it, since nobody could have judged the post then.
+func (intent DeliveryIntent) RetryAge(now time.Time) time.Duration {
+	from := intent.CreatedAt
+	if intent.RetryFrom != nil {
+		from = *intent.RetryFrom
+	}
+	if intent.UnansweredSince != nil {
+		now = *intent.UnansweredSince
+	}
+	return now.Sub(from)
+}
+
+// PausesLane is whether the intents behind this one wait with it for a missing answer.
+func (intent DeliveryIntent) PausesLane() bool {
+	return intent.UnansweredSince != nil && !intent.Undecided
+}
+
+// IntentMaxRetryAge is the bound on an intent's RetryAge. An intent still pending at the bound
 // settles failed without another send, whether or not it was tried before.
 const IntentMaxRetryAge = 24 * time.Hour
 
@@ -136,12 +162,14 @@ const DeliverySettledChannel = "dispatch_delivery_settled"
 // failure (Retry true, Error the last error text) that the outbox backs the intent off for and
 // tries again. When Settled and Retry are both false, the intent is waiting on another sender
 // (for example, an attempt another sender claimed after a lapse) and left pending without
-// counting a failure.
+// counting a failure. Undecided is true beside Retry where nobody can say yet whether the addressee may
+// have the post (envoybus.ErrItemUndecided): that intent holds back none behind it.
 type IntentOutcome struct {
-	Settled bool
-	State   string
-	Retry   bool
-	Error   string
+	Settled   bool
+	State     string
+	Retry     bool
+	Error     string
+	Undecided bool
 }
 
 // RelayFunc relays one delivery intent: it sends the intent's post to its addressee through the

@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A message from Dispatch no longer runs out while nobody can say whether its receiver may have it. This can happen only while a project is private, a person is limited, or a listener cannot read whether one is. The listener moves such a message into the hub's store of waiting items before its limit and gives it back once the answer is there, also after a restart. A message that is refused, or about which Dispatch answers an error, still ends at its limit. Dispatch's own 24 hours for a delivery leave that wait out, and a post that alone cannot be judged yet no longer holds back the later ones to the same agent.
+
+  Create the bucket `envoy_waiting_items` and give the listeners its grants before you deploy them. Without it, such a message ends at its limit as before. A listener that runs as a host's NATS user stores nothing, and logs an error once a project is private or a person is limited.
+time: 2026-12-29T14:00:00Z
+custom:
+    Issue: INFRA-10021

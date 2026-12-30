@@ -195,7 +195,7 @@ func receivingCredential(ctx context.Context, deps Deps, sessionID string) (requ
 }
 
 // answerMayReach judges the copy of an answer for a session that nothing but the answer's text names: its writer may
-// see the session, and the session may read the event.
+// see the session, and the session may read the event. An undecided copy goes out, as in recipientDestination.
 func answerMayReach(ctx context.Context, deps Deps, event model.Event, sessionID string) (bool, error) {
 	required, actor, err := receivingCredential(ctx, deps, sessionID)
 	if err != nil || !required {
@@ -211,6 +211,9 @@ func answerMayReach(ctx context.Context, deps Deps, event model.Event, sessionID
 		return allowed, err
 	}
 	allowed, err := mayRead(target)
+	if errors.Is(err, envoybus.ErrItemUndecided) {
+		return true, nil
+	}
 	if err != nil || allowed {
 		return allowed, err
 	}
@@ -241,6 +244,9 @@ func answerMayReach(ctx context.Context, deps Deps, event model.Event, sessionID
 	return false, nil
 }
 
+// recipientDestination judges a copy for the one session that it goes to. A copy that nobody can judge yet goes out all the
+// same, on the session's own subject or to the role's kept lane: the listener judges it again there and keeps it for as long
+// as it is undecided. Were it an error, the event would hold back the later ones of its chain.
 func recipientDestination(ctx context.Context, deps Deps, item contracts.Envelope, forward *roleForward) (bool, error) {
 	sessionID, own := strings.CutPrefix(item.Topic, contracts.AgentTopicPrefix)
 	if forward != nil {
@@ -253,12 +259,16 @@ func recipientDestination(ctx context.Context, deps Deps, item contracts.Envelop
 		return true, nil
 	}
 	allowed, err := recipientMayReceive(ctx, deps, item, sessionID)
-	if err != nil || allowed || forward == nil {
+	undecided := errors.Is(err, envoybus.ErrItemUndecided)
+	if undecided && forward == nil {
+		return true, nil
+	}
+	if err != nil && !undecided || allowed || forward == nil {
 		return allowed, err
 	}
 	role, roleTopic := strings.CutPrefix(item.Topic, contracts.RoleTopicPrefix)
 	if !roleTopic || role == "" {
-		return false, nil
+		return false, err
 	}
 	var event struct {
 		Type string `json:"type"`

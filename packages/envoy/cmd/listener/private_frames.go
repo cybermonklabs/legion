@@ -62,7 +62,7 @@ func privateFrameVerdict(held sessionScope, current func() (private []string, re
 		unnamed := slices.ContainsFunc(private, func(project string) bool { return !slices.Contains(held.projects, project) })
 		switch {
 		case !readable:
-			return frameGivesBack()
+			return frameWaits()
 		case !unnamed:
 			return framePasses()
 		case !held.known:
@@ -74,7 +74,7 @@ func privateFrameVerdict(held sessionScope, current func() (private []string, re
 		switch {
 		case held.known && slices.Contains(held.projects, project):
 		case !readable:
-			return frameGivesBack()
+			return frameWaits()
 		case !slices.Contains(private, project):
 		case !held.known:
 			return frameGivesBack()
@@ -123,6 +123,9 @@ func privateFrameVerdict(held sessionScope, current func() (private []string, re
 		},
 	})
 	if pending && verdict.action == framePass {
+		if !readable {
+			return frameWaits()
+		}
 		return frameGivesBack()
 	}
 	return verdict

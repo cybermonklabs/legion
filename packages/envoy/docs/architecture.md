@@ -191,6 +191,28 @@ An absent or unreadable authorization verdict leaves the durable delivery pendin
 The role lane keeps an item under `recipient_withheld` when its current recipient does not qualify, or under `recipient_unread` when the check fails.
 An unread check logs a WARN with its error, event, topic, role and receiving session.
 
+An answer is missing (`bus.ErrAuthorizationAnswerMissing`) where the listener cannot read the stored privacy answer or the list of private projects, where Dispatch does not answer, or where Dispatch answers that it cannot judge this item yet (`bus.ErrItemUndecided`, `undecided` on the wire).
+A refusal is an answer, and so is any other error that Dispatch answers: such an item ends at the limit of the lane that it is on.
+An item that waits only for a missing answer does not run out (`cmd/listener/waiting_items.go`):
+
+- The relay moves a session's item into the bucket `envoy_waiting_items` once it is 71 hours old, an hour before the stream drops it.
+  The walk of a role's lane moves a copy ten minutes before its window ends, and one that Dispatch cannot judge yet at once, so that the copies behind it go on.
+  A vacant role's copy moves only while the same missing answer refuses the claims of that role.
+- An item leaves the stream or its lane only after the bucket acknowledged it, or is read to hold the same item under its key.
+  A key is a digest that names no session, role or project.
+- Every 30 seconds each cluster listener reads the bucket and gives back each item that can be judged.
+  A session's item goes on the session's own subject, with the subject that it came by as its origin, and a role's copy goes on its lane with a new window and the attempt number that it had.
+  The stream takes it under an id made of the item's key and revision, so listeners that give one item back at once store one message, and only then the item leaves the bucket.
+  The relay or the lane's walk judges it anew.
+  A pass ends after 16 items that still wait, and the next one goes on behind them.
+- An edge listener holds no grant on the bucket.
+  It names the item's stream sequence on a subject that its grant alone publishes, and a cluster listener reads the item from the stream itself and stores it only where it is 71 hours old and goes to a session registered on that machine.
+- A listener that cannot store an item leaves it where it was, and leaves no claim on a role's lane, so another listener can store it.
+  A host's listener stores none, and logs one ERROR once a project is private or a person is limited.
+
+`envoy_waiting_items_moves_total` counts the items by `receiver` (`session` or `role`) and `result`: `kept`, `keep_failed` and `handed_out`.
+`envoy_waiting_items_unreachable` is 1 while the listener's last read of the bucket failed, so that it gives nothing back.
+
 While something is hidden from somebody, no field of a delivered envelope names a session that its receiver may not see (`recipientVerdict.envelopeFor`, `cmd/listener/session_access.go`).
 The payload and the summary are the verdict's, where the verdict carries them.
 `source_session` leaves the envelope where that payload's actor is no longer the session, and `in_reply_to` where the verdict leaves it out.
@@ -206,7 +228,8 @@ The agent holds no registration, so the listener asks with the agent's session a
 Dispatch then judges whether the agent may read the item and whether the writer of a post may see the agent.
 The daemon gets the item as the agent's own frame would hold it.
 A refused item is not handed over: the wake goes out alone, and a role whose agent is refused counts as a role that nobody holds.
-A hand-over with no verdict has failed: a send or a role publish answers its retryable `503`, and the durable gives the message back and wakes the agent only at its last delivery.
+A hand-over with no verdict has failed: a send or a role publish answers its retryable `503`, with the code `authorization_answer_missing` where the answer is missing and `undecided` where it is missing for this item alone, and the durable gives the message back and wakes the agent only at its last delivery.
+The item itself stays on the agent's subject for as long as the stream keeps it, whatever the durable does.
 
 Every listener reads the stored privacy answer from the hub's stream leader every two seconds, including edge and static-user listeners.
 A fresh `open` answer, or one never stored, preserves public delivery without a running Dispatch.

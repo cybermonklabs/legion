@@ -221,6 +221,12 @@ func writeBusUnavailable(w http.ResponseWriter, err error) int {
 	case errors.Is(err, errStoredCopyUnread):
 		return writeRetryableStoredError(w, err, errStoredCopyUnread, storedCopyUnreadablePrefix, mayHaveStored(err))
 	}
+	if errors.Is(err, bus.ErrAuthorizationAnswerMissing) && !mayHaveStored(err) {
+		w.Header().Set("Retry-After", "1")
+		writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Code: listenerwire.CodeAuthorizationAnswerMissing,
+			Undecided: errors.Is(err, bus.ErrItemUndecided), Error: fmt.Sprintf("%s: %s", busUnansweredPrefix, err)})
+		return http.StatusServiceUnavailable
+	}
 	if errors.Is(err, bus.ErrPublishDenied) {
 		writeJSONError(w, http.StatusForbidden, fmt.Sprintf("%s: %s", listenerwire.PublishDeniedPrefix, err))
 		return http.StatusForbidden

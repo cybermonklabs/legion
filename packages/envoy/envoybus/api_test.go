@@ -19,7 +19,7 @@ func TestThePackageHandsOutNoRawHandle(t *testing.T) {
 	require.Empty(t, leaks, "public API mentions raw types")
 	want := []string{
 		"BucketMissing", "ConnectPrivateProjects", "ConnectRooms", "ConnectsAsStaticUser", "ErrClosed", "ErrLostWithConnection", "ErrNoDeadline", "ErrNoResponders", "ErrNotRoomSubject", "ErrReconnecting", "ErrRefused", "ErrRepliesDropped", "ErrTooLarge",
-		"ConnectPrivacyAnswer", "ConnectSessionAccess", "ParseDispatchPostEventID",
+		"ConnectPrivacyAnswer", "ConnectSessionAccess", "ErrAuthorizationAnswerMissing", "ErrItemUndecided", "ParseDispatchPostEventID",
 		"PrivacyAnswer", "PrivacyAnswer.Close", "PrivacyAnswer.Connected", "PrivacyAnswer.Read", "PrivacyAnswer.Write",
 		"PrivacyAnswerAbsent", "PrivacyAnswerEntry", "PrivacyAnswerEntry.Kind", "PrivacyAnswerEntry.Revision", "PrivacyAnswerEntry.Value",
 		"PrivacyAnswerKind", "PrivacyAnswerMarker", "PrivacyAnswerMoved", "PrivacyAnswerOpen", "PrivacyAnswerPut", "PrivacyAnswerRestricted", "PrivacyAnswerServerWritten",

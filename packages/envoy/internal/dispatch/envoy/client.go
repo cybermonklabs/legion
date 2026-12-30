@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/nettimeout"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -1277,6 +1278,13 @@ func listenerResponseError(response *http.Response) error {
 	}
 	if response.StatusCode == http.StatusServiceUnavailable && body.Code == listenerwire.CodeMaybeStored {
 		return unreachable(fmt.Errorf("%w: %w: listener returned %d: %s", ErrUnavailable, ErrStoreUnconfirmed, response.StatusCode, body.Error))
+	}
+	if response.StatusCode == http.StatusServiceUnavailable && body.Code == listenerwire.CodeAuthorizationAnswerMissing {
+		missing := envoybus.ErrAuthorizationAnswerMissing
+		if body.Undecided {
+			missing = envoybus.ErrItemUndecided
+		}
+		return unreachable(fmt.Errorf("%w: %w: listener returned %d: %s", ErrUnavailable, missing, response.StatusCode, body.Error))
 	}
 	if response.StatusCode == http.StatusNotFound && body.Code == listenerwire.CodeRoleNotKept && body.Error != "" {
 		return roleRefusalError{kind: ErrRoleNotKept, reason: body.Error}

@@ -301,6 +301,9 @@ func (cfg listenerDeliveryHandlerConfig) keptRecipientAllows(ctx context.Context
 		Header:  nats.Header{native.HeaderOriginSubject: {origin}},
 		Data:    data,
 	})
+	if verdict.unanswered {
+		return false, errPrivateProjectsUnknown
+	}
 	return verdict.action == framePass, nil
 }
 
@@ -324,10 +327,12 @@ func (m *sessionRelays) recipientWithholds(ctx context.Context, sessionID string
 	}
 	recipient, err := m.cfg.judgeRecipient(ctx, sessionID, item)
 	switch {
-	case recipient.outcome == recipientRefused && strings.HasPrefix(msg.Subject, bus.DispatchTopicPrefix) && !ownPerSessionForm(msg.Subject, sessionID):
+	case recipient.outcome == recipientRefused && followsDispatchTopic(sessionID, msg):
 		return frameDrops(withheldRecipientRefused)
 	case recipient.outcome == recipientPartHidden:
 		return frameDrops(withheldRecipientPartHidden)
+	case errors.Is(err, bus.ErrAuthorizationAnswerMissing):
+		return frameWaits()
 	case err != nil || recipient.outcome != recipientAllowed:
 		return frameGivesBack()
 	}
@@ -342,6 +347,16 @@ func (m *sessionRelays) recipientWithholds(ctx context.Context, sessionID string
 	}
 	projected := json.RawMessage(data)
 	return frameVerdict{action: framePass, projected: &projected}
+}
+
+// followsDispatchTopic is whether sessionID gets msg by a topic of Dispatch that it follows. An item that waited for an
+// answer comes back on the session's own subject, with that topic as its origin.
+func followsDispatchTopic(sessionID string, msg bus.SessionMessage) bool {
+	origin := bus.KeepOf(msg.Subject, msg.Header).Origin
+	if origin != msg.Subject && !contracts.UnderPerSessionFormPrefix(origin) {
+		return strings.HasPrefix(origin, bus.DispatchTopicPrefix)
+	}
+	return strings.HasPrefix(msg.Subject, bus.DispatchTopicPrefix) && !ownPerSessionForm(msg.Subject, sessionID)
 }
 
 func ownPerSessionForm(subject, sessionID string) bool {

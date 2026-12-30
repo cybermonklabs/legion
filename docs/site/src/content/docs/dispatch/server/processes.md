@@ -170,6 +170,10 @@ What the two processes share, and what each keeps to itself:
   A transport failure — the listener unreachable (a connection refused, reset or timed out, a 408, a 429, a 5xx but the listener's own 500), a receipt timeout, a 503 coded `maybe_stored`, whose publish the stream never acknowledged, or an account token Dispatch could not present — is tried again the same way, but for 24 hours from the intent's own commit (`model.IntentMaxRetryAge`), inside the stream's 72-hour duplicate window.
   Every other failure — no listener configured, a 403 the mode was refused with, a session that does not advertise it, a 409 for a stopped session, a 400 — settles at once.
   An intent still pending 24 hours after its commit settles `failed` with no further send, whether or not the relay tried it before; later deliveries to the same addressee then go on (`loadDuePassIntents`, `settlePastBoundIntent`).
+  A wait for a missing answer is no part of those 24 hours.
+  An answer is missing where the listener answers a 503 coded `authorization_answer_missing`, for which it stored nothing because nobody could say whether the session may have the post, or where Dispatch itself cannot judge the post yet.
+  The relay then tries the intent again on its back-off for as long as that lasts, and the later deliveries to the same addressee wait with it.
+  They pass it where the answer is missing for this post alone (`delivery_intents.unanswered_since`, `retry_from` and `undecided`, migration `20261229093000_delivery_intents_unanswered`).
   It records its last failure verbatim; without one, a tried intent reports that it may already have been delivered, and an untried one reports that it was not sent.
   Where the post or its attempt holds a value that the server cannot decode, the intent and its attempt end with that error, after the last failure if there is one, and with no receipt event; an ERROR line names the intent (`endUnreadableIntent`).
   The request waits none of that out:
@@ -538,8 +542,10 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A use-report failure alone never delays or refuses registration or role claims.
   For rollback, [inspect the stored answer and roll the listeners back before Dispatch](https://github.com/cybermonklabs/legion/blob/main/docs/rollbacks/sections/rolling-back-dispatch-session-access.md#rollback).
   If no Dispatch of this build runs after a restriction is lifted or refused, a stored `restricted` answer keeps public items waiting.
-  An item to a session lasts up to the notification stream's 72 hours; a comment or message kept for a role fails after its default one-hour keep, and an event has up to three one-hour windows.
-  An item that expires is undelivered, not a successful wait.
+  An item that waits because an answer is missing does not run out: a listener moves it into the bucket `envoy_waiting_items` before its limit, and gives it back once it can be judged.
+  So apply that bucket and its grants, too, before a listener of this build starts.
+  Without them such an item ends at its limit, 72 hours for an item to a session and one hour for a comment or message kept for a role, and is undelivered.
+  A build N that holds the outbox counts a wait for a missing answer toward an intent's 24 hours, since it reads none of the columns that leave it out.
   The linked procedure gives the grant, recovery and expiry checks.
 
 - **Request bodies.**

@@ -931,6 +931,44 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		}
 		return err
 	}
+	// moveCopy claims the copy before it stores it, as a forward does, so no other walk ends or forwards the copy meanwhile.
+	// A walk that stores nothing leaves no claim behind: a listener that can store the copy could not walk the lane until then.
+	moveCopy := func(stored bus.StoredMessage, claim keptCopyClaim) (bool, error) {
+		if !cfg.waiting.ready(cfg.clk()) {
+			return false, nil
+		}
+		item := storedWaitingItem(waitsForRole+role, stored)
+		var unconfirmed uint64
+		if claim.forwardUnconfirmed() {
+			unconfirmed = stored.Sequence
+			item.header = messageHeader(item.header)
+			item.header.Set(bus.KeptUnconfirmedHeader, "true")
+		}
+		if err := lane.write(ctx, bus.KeptRoleCursor{Kept: kept, Claiming: stored.Sequence}); err != nil {
+			return false, err
+		}
+		if !cfg.waiting.move(ctx, cfg.clk(), item) {
+			return false, lane.release(ctx, kept, unconfirmed, nil)
+		}
+		landed, err := lane.confirm(ctx, bus.KeptRoleCursor{Kept: stored.Sequence})
+		if landed {
+			kept = stored.Sequence
+			result.ended++
+		}
+		return landed, err
+	}
+	// keepCopy answers false where the walk ends at the copy, and result says why.
+	keepCopy := func(stored bus.StoredMessage, claim keptCopyClaim) (bool, error) {
+		moved, err := moveCopy(stored, claim)
+		if err != nil {
+			result.end, err = roleKeepWriteFailed(err)
+			return false, err
+		}
+		if !moved {
+			result.end, result.waiting = roleKeepCopyWaits, stored.Sequence
+		}
+		return moved, nil
+	}
 	var holderEpoch uint64
 	for scanned := 0; ; scanned++ {
 		if scanned >= cfg.keptScanBound() || result.forwarded >= cfg.keptDrainBound() {
@@ -962,7 +1000,14 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 			return result, fmt.Errorf("read role %s's kept lane after %d: %w", role, kept, err)
 		}
 		claim := keptCopyClaimOf(head.cursor, stored.Sequence)
+		claim.unconfirmed = claim.unconfirmed || stored.Keep.Unconfirmed
 		judged := judgeKeptRoleCopy(cfg, role, holder, entry, stored, claim, now, seen)
+		if cfg.keptCopyWaits(ctx, role, holder, stored, claim, judged, now()) {
+			if moved, err := keepCopy(stored, claim); !moved {
+				return result, err
+			}
+			continue
+		}
 		if judged.publishes {
 			report := judged.report
 			judged.report = func() { owe(report) }
@@ -979,7 +1024,15 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 			continue
 		}
 		item := judged.item
-		if allowed, err := cfg.keptRecipientAllows(ctx, holder, item, stored.Keep.Origin); err != nil || !allowed {
+		allowed, err := cfg.keptRecipientAllows(ctx, holder, item, stored.Keep.Origin)
+		if errors.Is(err, bus.ErrItemUndecided) {
+			// The copies behind this one can be judged, so it does not wait on the lane until its window ends.
+			if moved, err := keepCopy(stored, claim); !moved {
+				return result, err
+			}
+			continue
+		}
+		if err != nil || !allowed {
 			if err != nil {
 				logRecipientUnread(cfg, role, holder, item, err)
 			}

@@ -111,6 +111,7 @@ func takenFrameMsgID(dedupeKey, role string, seq uint64) string {
 }
 
 func takenFrameOf(msgID, role string) (key string, seq uint64, ok bool) {
+	msgID = bus.OriginalKeptMsgID(msgID)
 	suffix := ":" + bus.KeptRoleSubject(role) + keptFrameMark
 	at := strings.LastIndex(msgID, suffix)
 	if at <= 0 {

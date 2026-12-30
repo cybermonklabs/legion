@@ -112,13 +112,19 @@ func askPrivacyAnswer(ctx context.Context, client *Client, request *nats.Msg) (*
 		ctx, cancel = clock.WithShownTimeout(client.ownClock(), ctx, client.ownBucketReadTimeout())
 		defer cancel()
 	}
+	return requestOnOwnReply(ctx, client, func(conn *nats.Conn) string { return conn.NewInbox() + "." }, request)
+}
+
+// requestOnOwnReply makes one request with a reply address of its own under replies (askOnOwnReply), and ends it at once
+// where the server refuses the client its subject.
+func requestOnOwnReply(ctx context.Context, client *Client, replies func(*nats.Conn) string, request *nats.Msg) (*nats.Msg, error) {
 	return RequestOnConnectionWithoutWait(ctx, client, func(ctx context.Context) (*nats.Msg, error) {
 		return refusedByContext(client, ctx, func() []string { return []string{request.Subject} }, func(ctx context.Context) (*nats.Msg, error) {
 			conn := client.Connection()
 			if conn == nil {
 				return nil, ErrReconnecting
 			}
-			return askOnOwnReply(ctx, conn, conn.NewInbox()+".", request)
+			return askOnOwnReply(ctx, conn, replies(conn), request)
 		})
 	})
 }

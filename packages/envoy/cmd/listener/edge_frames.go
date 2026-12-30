@@ -60,6 +60,8 @@ type frameVerdict struct {
 	answered      bool
 	storedSubject string
 	projected     *json.RawMessage
+	// unanswered is whether the frame goes back only because an answer is missing (bus.ErrAuthorizationAnswerMissing).
+	unanswered bool
 }
 
 func (verdict frameVerdict) data(data []byte) []byte {
@@ -77,6 +79,7 @@ func frameAnswerUnknownVerdict() frameVerdict {
 	return frameVerdict{action: frameAnswerUnknown, reason: withheldAnswerUnknown}
 }
 func frameGivesBack() frameVerdict { return frameVerdict{action: frameGiveBack} }
+func frameWaits() frameVerdict     { return frameVerdict{action: frameGiveBack, unanswered: true} }
 
 func edgeFrameVerdict(repositories *edgeRepositories, projects []string, scope copyScope) frameVerdict {
 	text := scope.text

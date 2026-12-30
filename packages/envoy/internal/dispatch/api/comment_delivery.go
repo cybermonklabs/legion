@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -75,6 +76,9 @@ type sendOutcome struct {
 	refused     *ResolvedMention
 	reached     string
 	roleNotKept bool
+	// unanswered is whether nothing is stored because an answer is missing (envoybus.ErrAuthorizationAnswerMissing), and
+	// undecided whether it is missing for this post alone (envoybus.ErrItemUndecided).
+	unanswered, undecided bool
 }
 
 func refusedWith(answer *ResolvedMention) sendOutcome {
@@ -100,8 +104,8 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) s
 		return sendOutcome{failure: target.ResolveError}
 	}
 	if target.redirect == nil || target.redirect.keepForRole == "" {
-		if failure := s.postRecipientFailure(ctx, d.post, d.route, deref(target.SessionID)); failure != "" {
-			return sendOutcome{failure: failure}
+		if withheld := s.postRecipientOutcome(ctx, d.post, d.route, deref(target.SessionID)); withheld.failure != "" {
+			return withheld
 		}
 	}
 	session := ""
@@ -132,7 +136,9 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) s
 		return refusedWith(&target.redirect.listenerAnswer)
 	}
 	if err != nil {
-		return sendOutcome{failure: listenerFailureText(err), roleNotKept: errors.Is(err, dispatchenvoy.ErrRoleNotKept)}
+		outcome := unsentOutcome(err)
+		outcome.roleNotKept = errors.Is(err, dispatchenvoy.ErrRoleNotKept)
+		return outcome
 	}
 	queued := send.State == dispatchenvoy.SendStateStopped
 	if target.redirect != nil && queued {
@@ -217,9 +223,17 @@ func (s *server) publishForRole(ctx context.Context, d resolvedDelivery) sendOut
 		ExpectsReply:   deliveryExpectsReply(d.target.Delivery, d.wanted),
 	})
 	if err != nil {
-		return sendOutcome{failure: listenerFailureText(err)}
+		return unsentOutcome(err)
 	}
 	return sendOutcome{envelopeID: &published.EnvelopeID, queued: published.Kept, reached: published.Session}
+}
+
+func unsentOutcome(err error) sendOutcome {
+	return sendOutcome{
+		failure:    listenerFailureText(err),
+		unanswered: errors.Is(err, envoybus.ErrAuthorizationAnswerMissing),
+		undecided:  errors.Is(err, envoybus.ErrItemUndecided),
+	}
 }
 
 func keptRoleAttempt(target, sessionID, state string) bool {
