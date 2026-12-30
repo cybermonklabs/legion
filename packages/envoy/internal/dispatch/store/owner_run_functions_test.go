@@ -12,6 +12,13 @@ import (
 )
 
 var ownerRunFunctions = []string{
+	"agent_activity_asks_owed",
+	"agent_activity_asks_truncated",
+	"agent_activity_events_owed",
+	"agent_activity_events_truncated",
+	"agent_activity_issue_closed_owed",
+	"agent_roster_cleared",
+	"agent_roster_kept",
 	"check_scope_owe_applicability",
 	"check_scope_owe_document_version",
 	"check_scope_owe_former_head",
@@ -24,7 +31,14 @@ var ownerRunFunctions = []string{
 	"check_states_owe_project_approval_requirement",
 	"check_states_owe_reparented_approval",
 	"check_states_owe_verification_approval",
+	"kept_values_settle",
 	"priority_members_recompute",
+	"user_agent_unread_messages_owed",
+	"user_agent_unread_messages_truncated",
+	"user_agent_unread_read_owed",
+	"user_agent_unread_refresh_every_pair",
+	"user_agent_unread_reply_read_owed",
+	"user_agent_unread_state_owed",
 }
 
 var (

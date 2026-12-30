@@ -20,7 +20,7 @@
 # repositories (with deliveries, workflows, references and priorities) and operations.
 access_group_members none issues
 access_groups none issues
-agent_activity open content
+agent_activity server content
 agent_activity_fill server content
 agent_read_tokens none issues
 agent_roster owned content

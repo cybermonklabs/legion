@@ -626,6 +626,13 @@ The release passes fill source rows written before their triggers were installed
 A fill's persisted keyset cursor advances only with the complete committed batch; a later attempt resumes that cursor.
 The activity and unread fills also visit already-kept keys, so a rebuild removes rows whose source disappeared.
 
+The trigger entry points for activity, roster and unread values run as the owner of their source tables.
+Their helper functions inherit that identity, so a request that sees only some source rows cannot replace a whole-source value with its own partial count.
+Every PL/pgSQL function in this family has a fixed `pg_catalog, public, pg_temp` search path, and no function in the family grants execution to `PUBLIC`.
+The migration refuses a trigger bound to a table whose owner differs from its function's owner, including a temporary table.
+That refusal rolls back the migration's rights changes.
+The release and boot fills run as the migration login, which must own those tables.
+
 `agent_roster_keep` uses `work_mem = '64MB'` because the default spills to disk at 22,890 sessions: the measured store took 115 ms with the default and 70 ms with 64 MB.
 
 All deferred kept-value settlement uses one lock order: priority membership, unread-identity guards, then sorted activity and unread rows.
@@ -649,6 +656,11 @@ A connection makes the four temporary tables of a transaction's debt at its firs
 No commit empties them: the first use in a transaction does (`kept_values_begin`), so nothing may read them before it.
 Nothing may touch them between a write's begin and its owner's lock, since that gives the transaction its id and the readers of events wait for the oldest id.
 The debt and its flags roll back with savepoints.
+An owner-run entry point refuses a debt table that belongs to another role before touching it, even when the caller sets the transaction flags.
+Deferred settlement with no owed value returns without inspecting the temporary tables.
+This protects an administrative SQL session that created same-named temporary tables before entering the owner's functions.
+Open a new connection after a refusal: `SET ROLE` does not change the owner of an existing temporary table.
+Owner-created temporary tables on pooled connections remain usable.
 Explicit immediate constraints settle each statement's debt; a later arbitrary SQL statement can still require a whole-transaction retry after a native conflict.
 
 ### Rebuild after writes that skipped triggers
