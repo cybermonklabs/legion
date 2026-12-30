@@ -1209,7 +1209,7 @@ func deferPastWindow(events []*batchEvent) []outcome {
 // delivery that a fast batch's answer covered (graphWrite.batched) is written only while that take
 // holds the hold, as its destination is. They
 // take no owner row - this statement runs in no transaction but its batch's - and each is
-// repeat-safe under the store's two partial repeat keys, which is what a record
+// repeat-safe under the store's repeat keys, which is what a record
 // that is retried needs.
 //
 // The lookup path's recipient rows of an event, one for each destination the event reached
