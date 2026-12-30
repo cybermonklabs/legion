@@ -30,7 +30,7 @@ import {
   shownByEarlierBuild,
   useRecordedRows,
 } from "../test/recorded-rows";
-import { followChangesIn, positionsIn } from "../test/stored-records";
+import { followChangesIn, positionsIn, recordEntry } from "../test/stored-records";
 import { resolveSubagentTopicRelay, type SubagentTopicTarget } from "./envoy-session";
 import { FOLLOW_NOT_SAVED } from "./follow-saves";
 
@@ -328,6 +328,37 @@ describe("a start keeps what the session follows", () => {
     })
   );
 });
+
+test(
+  "a record that also names what the agent asked for is followed as one without the names",
+  inRow(async () => {
+    const TOPIC = "notifications.team.deploys";
+    const WIDE = `${TOPIC}.>`;
+    const first = await bootRecordedHost("newer-first", new ConfirmedJournal());
+    const { rows } = first.journal().reopened();
+    await first.kill();
+    const newer = [
+      { operation: "change", added: { topics: [TOPIC, WIDE], asked: [WIDE] }, removed: {} },
+      { operation: "change", added: { asked: [TOPIC] }, removed: {} },
+    ] as const;
+    const host = await bootRecordedHost(
+      "newer-second",
+      new ConfirmedJournal([
+        ...rows,
+        ...newer.map((change) =>
+          earlierRow("custom", recordEntry(RECORDED_SESSION, "follow-change", change))
+        ),
+      ])
+    );
+    expect(new Set(host.registrations.at(-1)?.topics)).toEqual(
+      new Set([RECORDED_AGENT, TOPIC, WIDE])
+    );
+    const post = host.relay(1, sessionMail("newer post", { topic: TOPIC }), { subject: TOPIC });
+    await settlement(host, post);
+    expect(host.settled(post)).toEqual(["done"]);
+    expect(host.shown("words newer post")).toHaveLength(1);
+  })
+);
 
 describe("a topic that a role left and a subagent follows", () => {
   const TOPIC = "notifications.team.alerts";

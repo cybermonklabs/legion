@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test"
 import { legacyAgentSubject } from "@legion/contracts"
+import { hostRecord } from "@legion/envoy-client/host/records"
+import { createClaudeHostRecords } from "../src/claude-host-records"
 import { startChannelSession } from "../src/envoy-channel-server"
 import { replayStateFile, writeReplayState } from "../src/replay-state"
 import {
@@ -425,3 +427,42 @@ testOnBothPaths(
     }
   },
 )
+
+test("a record that also names what the agent asked for is followed as one without the names", async () => {
+  const directory = scratchState()
+  const wide = `${TEAM}.>`
+  const { client, registrations } = listener()
+  const start = (nats: FakeNats, notifier: FakeNotifier) =>
+    startChannelSession(
+      sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+        connection: nats,
+        notifier,
+        client,
+      }),
+    )
+  await (await start(new FakeNats(), new FakeNotifier())).shutdown()
+  const binding = { sessionId: SESSION, journalId: SESSION }
+  const newer = [
+    { operation: "change", added: { topics: [TEAM, wide], asked: [wide] }, removed: {} },
+    { operation: "change", added: { asked: [TEAM] }, removed: {} },
+  ] as const
+  const records = createClaudeHostRecords({ binding, configDir: directory })
+  const saved = await records.append(
+    binding,
+    newer.map((change) => hostRecord(binding, "follow-change", change, Date.now())),
+  )
+  expect(saved.kind).not.toBe("unavailable")
+
+  const nats = new FakeNats()
+  const notifier = new FakeNotifier()
+  const session = await start(nats, notifier)
+  try {
+    expect(session.topics()).toEqual([legacyAgentSubject(SESSION), TEAM, wide])
+    expect(registrations.at(-1)?.topics).toEqual([legacyAgentSubject(SESSION), TEAM, wide])
+    expect(
+      await delivered(nats, notifier, { session: SESSION, topic: TEAM, seq: 4, at: Date.now() }),
+    ).toEqual({ answer: "done", shown: 1 })
+  } finally {
+    await session.shutdown()
+  }
+})
