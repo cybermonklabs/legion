@@ -711,7 +711,10 @@ func (m *Machine) auditRelease(ctx context.Context, grantID string, checked gran
 	if err := m.auditGrantUsed(ctx, grantID, checked, use, read); err != nil {
 		return err
 	}
-	return checkRecipient()
+	if err := checkRecipient(); err != nil {
+		return err
+	}
+	return grantReleaseLive(ctx, m.Store.Pool, grantID, checked.enrollmentID)
 }
 
 // grantLocations is the target granted names recorded, as the request signed it
