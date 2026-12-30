@@ -176,7 +176,7 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 		measured.Send(t, answer(), named)
 	})
 
-	t.Run("a capability check whose judged call names a session", func(t *testing.T) {
+	t.Run("control: a capability check whose judged call names a session", func(t *testing.T) {
 		rig := newRig(t)
 		handler, _, _, _ := testserver.NewRegisteredTestServer(t, rig.options)
 		issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A check judges a close that names a session", "A spec")
