@@ -1,9 +1,0 @@
-kind: Changed
-body: |-
-  `dispatch followers --issue` marks a session that has an open request to end its subscription with
-  `(unsubscribe requested)` after its title. Dispatch keeps such a session in the list until its
-  program reports that it ended the subscription, also while the session is stopped, or until Envoy
-  no longer knows the session.
-time: 2026-12-27T17:45:00Z
-custom:
-  Issue: INFRA-9377

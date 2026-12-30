@@ -1,5 +1,0 @@
-kind: Fixed
-body: Two telemetry container tests that fill a table with one large insert pass again where `/dev/shm` is small. Their ClickHouse server now asks for enough room there, or keeps its files on the disk.
-time: 2026-12-28T05:12:00Z
-custom:
-  Issue: INFRA-9932

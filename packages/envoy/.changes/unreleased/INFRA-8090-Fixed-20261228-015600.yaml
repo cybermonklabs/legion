@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  The new issue page asks for an issue's coverage once when it loads. Its header and its Dashboard
-  sent a second request for the same answer without the statement trees.
-time: 2026-12-28T01:56:00Z
-custom:
-  Issue: INFRA-8090
