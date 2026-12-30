@@ -9,7 +9,7 @@ import (
 // What the tests of documents alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-const AgentArtifactByNameOrSlugSQLForTest = agentArtifactByNameOrSlugSQL
+var AgentArtifactByNameOrSlugSQLForTest = agentArtifactByNameOrSlugSQL
 
 const AgentArtifactSlugTakenSQLForTest = agentArtifactSlugTakenSQL
 
@@ -69,6 +69,8 @@ var DocumentsNearestForTest = documentsNearest
 
 type EditLostErrorForTest = EditLostError
 
+var ExceptFilesSQLForTest = exceptFilesSQL
+
 var FallbackMarkedVersionsSQLForTest = fallbackMarkedVersionsSQL
 
 type GraphNodeReadForTest = GraphNodeRead
@@ -94,6 +96,8 @@ func NewApproveRouteForTest(f ApproveRouteFieldsForTest) *approveRoute {
 var NewContainerIndexForTest = newContainerIndex
 
 type OutsideSchemaTextForTest = OutsideSchemaText
+
+const OutsidersFilesSQLForTest = outsidersFilesSQL
 
 var ParseIssueAssigneeForTest = parseIssueAssignee
 
@@ -132,6 +136,8 @@ var SearchPresentTextsForTest = searchPresentTexts
 type SuccessorForTest = Successor
 
 type SuggestionSourceForTest = suggestionSource
+
+var SentUnseenSQLForTest = sentUnseenSQL
 
 const TextRefusalMarkForTest = TextRefusalMark
 

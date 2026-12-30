@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -129,7 +130,10 @@ func (s *server) refusedBySocketCheck(w http.ResponseWriter, r *http.Request) bo
 
 func (s *server) roomReadBy(r *http.Request, reader model.Actor) bool {
 	room := r.PathValue("room")
-	project, _, _, err := artifactProject(r.Context(), s.Deps.Store.Pool, room)
+	project, _, found, err := artifactProject(r.Context(), s.Deps.Store.Pool, room)
+	if err == nil && !found {
+		return false
+	}
 	if err == nil && project == "" {
 		return true
 	}
@@ -151,30 +155,28 @@ func (s *server) callerReads(ctx context.Context, caller model.Actor, project st
 	return viewer.Reads(project), nil
 }
 
-const documentProjectsByID = `select id::text, project_key from public.artifacts where id = any($1::uuid[]) and project_key is not null`
+const hiddenDocumentsByID = `select named.id::text from unnest($1::uuid[]) named(id)
+	where not exists (select from public.artifacts document where document.id = named.id)`
 
 func (s *server) hiddenDocuments(ctx context.Context, documents []string) (map[string]bool, error) {
 	if len(documents) == 0 {
 		return nil, nil
 	}
-	ctx = asof.WithoutCut(ctx)
-	rows, err := s.Deps.Store.Pool.Query(ctx, documentProjectsByID, documents)
-	if err != nil {
-		return nil, fmt.Errorf("read the projects of the documents a request names: %w", err)
-	}
-	projects, err := pgx.CollectRows(rows, pgx.RowToStructByPos[struct{ Key, Project string }])
-	if err != nil || len(projects) == 0 {
+	viewer, err := s.RequestViewer(ctx)
+	if err != nil || access.SeesEveryRow(viewer) {
 		return nil, err
 	}
-	reads, err := s.RequestViewer(ctx)
+	rows, err := s.Deps.Store.Pool.Query(asof.WithoutCut(ctx), hiddenDocumentsByID, documents)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read which documents a request names its caller does not see: %w", err)
 	}
-	hidden := map[string]bool{}
-	for _, object := range projects {
-		if !reads.Reads(object.Project) {
-			hidden[object.Key] = true
-		}
+	unseen, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read which documents a request names its caller does not see: %w", err)
+	}
+	hidden := make(map[string]bool, len(unseen))
+	for _, id := range unseen {
+		hidden[id] = true
 	}
 	return hidden, nil
 }

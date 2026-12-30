@@ -3,12 +3,64 @@ package docs
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+// TestLedgerObservesARepairsEventsWhereItsWriterSeesThem appends one event inside a repair and one in the deferred work
+// of a document that the repair touched. Both are observed for a writer who sees the document, and neither for another.
+func TestLedgerObservesARepairsEventsWhereItsWriterSeesThem(t *testing.T) {
+	t.Parallel()
+	for _, seen := range []bool{true, false} {
+		t.Run(fmt.Sprintf("seen %t", seen), func(t *testing.T) {
+			service, artifactID := newTestService(t)
+			var issueKey *string
+			if err := service.store.Pool.QueryRow(t.Context(), `select issue_key from artifacts where id = $1`, artifactID).Scan(&issueKey); err != nil {
+				t.Fatal(err)
+			}
+			var observed, appended []int64
+			ctx := events.WithCommittedObserver(context.Background(), func(id int64) { observed = append(observed, id) })
+			tx, err := service.store.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(ctx)
+			ctx, ledger := service.Join(ctx, tx)
+			defer ledger.Discard()
+			queueEvent := func() error {
+				sink := eventSink(ctx)
+				return ledger.Queue(func(batch *store.WriteBatch) error {
+					return service.events.QueueAppend(batch, model.Event{IssueKey: issueKey, Type: "artifact.edited", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{"id": "repair-probe"}},
+						func(event model.Event) { appended = append(appended, event.ID); sink(event) })
+				})
+			}
+			if err := ledger.AsOwner(store.OwnerRepairsIssueTree, seen, func() error {
+				ledger.ownerDocument(artifactID)
+				return queueEvent()
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := ledger.withDocumentOwner(artifactID, queueEvent); err != nil {
+				t.Fatal(err)
+			}
+			if err := ledger.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			var want []int64
+			if seen {
+				want = appended
+			}
+			if len(appended) != 2 || !slices.Equal(observed, want) {
+				t.Fatalf("observed %v of the appended %v, want %v", observed, appended, want)
+			}
+		})
+	}
+}
 
 func TestLedgerObservesOnlySuccessfullyCommittedEvents(t *testing.T) {
 	t.Parallel()

@@ -13,7 +13,7 @@ import (
 )
 
 var routePatchV1AsksId = core.DeclareRoute(core.RouteDecl{
-	OwnerRules: []store.OwnerRule{store.OwnerWalksIssueTree, store.OwnerWritesTextReferences, store.OwnerMaintainsDocumentAnchors, store.OwnerMaintainsDocumentWork, store.OwnerStatesDerivedGraph},
+	OwnerRules: []store.OwnerRule{store.OwnerWalksIssueTree, store.OwnerWritesTextReferences, store.OwnerJudgesChecks, store.OwnerMaintainsDocumentAnchors, store.OwnerMaintainsDocumentWork, store.OwnerStatesDerivedGraph},
 	Method:     http.MethodPatch,
 	Pattern:    "/api/v1/asks/{id}",
 	Caller:     core.CallerRule{Kind: core.CallerSignedInForAPI},

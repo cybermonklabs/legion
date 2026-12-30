@@ -138,11 +138,12 @@ func (s *server) runDefinition(run definitionRun, record *reviewer.Record, calle
 
 func (s *server) recoverDefinitionRecord(ctx context.Context, run definitionRun) (*reviewer.Record, error) {
 	person := model.Actor{Kind: "user", ID: run.person}
-	viewer, err := access.RecordedViewer(ctx, s.Deps.Store.Pool, person)
+	viewer, err := access.RecordedViewer(ctx, s.Deps.System.Pool, person)
 	if err != nil {
 		return nil, err
 	}
-	where, err := s.defineSubject(core.WithHeldViewer(ctx, viewer), run.input, run.person, run.words)
+	requester := s.RequestContext(core.WithHeldViewer(ctx, viewer))
+	where, err := s.defineSubject(requester, run.input, run.person, run.words)
 	if err != nil {
 		return nil, err
 	}
@@ -150,7 +151,7 @@ func (s *server) recoverDefinitionRecord(ctx context.Context, run definitionRun)
 		return nil, errors.New("the definition's subject moved to another project")
 	}
 	where.subject.At = run.started
-	record, err := reviewer.BuildRecord(ctx, s.Deps.Store, where.subject)
+	record, err := s.backgroundModelRecord(ctx, where.subject)
 	return &record, err
 }
 

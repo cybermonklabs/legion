@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -111,6 +112,7 @@ type specFormUnread struct {
 	Line       string `json:"line"`
 	cause      string
 	orders     bool
+	home       specHome
 }
 
 type SpecFormList struct {
@@ -338,7 +340,7 @@ func (f SpecForm) SpecFormOf(ctx context.Context, q Queryer, documents []model.A
 	judge := &specFormJudge{
 		form: f, q: q, lock: !f.snapshot && (act == specform.ActApproval || act == specform.ActParentApproval),
 		skip: map[string]bool{}, approved: map[string]approvedSpec{},
-		defined: map[string][]requestTerm{}, governing: map[string][]requestTerm{},
+		defined: map[string][]requestTerm{}, governing: map[termsUnder][]specform.Term{}, private: map[string]bool{},
 	}
 	for _, document := range documents {
 		judge.skip[document.ArtifactID] = true
@@ -356,6 +358,7 @@ func (f SpecForm) SpecFormOf(ctx context.Context, q Queryer, documents []model.A
 		document := specFormDocument{artifact: artifact, version: named.Version, specScope: scope}
 		var extracted *specform.Extracted
 		if scope.InScope() || act == ActRead {
+			NoteRefusalItem(ctx, RefusalItem{Table: "artifacts", ID: artifact.ID})
 			texts, err := judge.read(ctx, &document)
 			if err != nil {
 				return specFormResult{}, err
@@ -386,9 +389,21 @@ func (f SpecForm) RefuseSpecForm(ctx context.Context, q Queryer, documents []mod
 		if err != nil {
 			return specFormResult{}, err
 		}
+		held.noteSources(ctx)
 		return result, held
 	}
 	return result, nil
+}
+
+func (r *specFormRefusal) noteSources(ctx context.Context) {
+	for _, finding := range r.findings {
+		if finding.Source != "" {
+			NoteRefusalItem(ctx, RefusalItem{Table: "artifacts", ID: finding.Source})
+		}
+	}
+	for _, unread := range r.unread {
+		NoteRefusalItem(ctx, RefusalItem{Table: "artifacts", ID: unread.ArtifactID})
+	}
 }
 
 // (refuseSpecForm at ActApproval): a text of one of those documents that breaks the form refuses
@@ -440,11 +455,14 @@ type specFormJudge struct {
 	namesByProject map[string][]string
 	approved       map[string]approvedSpec
 	defined        map[string][]requestTerm
-	governing      map[string][]requestTerm
+	governing      map[termsUnder][]specform.Term
+	private        map[string]bool
 }
 
+type termsUnder struct{ root, project string }
+
 type requestTerm struct {
-	artifactID string
+	project string
 	specform.Term
 }
 
@@ -466,8 +484,8 @@ func (j *specFormJudge) read(ctx context.Context, document *specFormDocument) (s
 	if document.Root != nil {
 		where := listedWhere(document.artifact.Name, document.version, *document.artifact.IssueKey)
 		for _, term := range extracted.Terms {
-			term.Where, term.Issue = where, *document.artifact.IssueKey
-			j.defined[*document.Root] = append(j.defined[*document.Root], requestTerm{artifactID: document.artifact.ID, Term: term})
+			term.Where, term.Issue, term.Source = where, *document.artifact.IssueKey, document.artifact.ID
+			j.defined[*document.Root] = append(j.defined[*document.Root], requestTerm{project: document.artifact.Project, Term: term})
 		}
 	}
 	return extracted, nil
@@ -485,19 +503,24 @@ func (j *specFormJudge) judge(ctx context.Context, document *specFormDocument, e
 		refusing          []specFormUnread
 	)
 	if document.Root != nil {
-		approved, err := j.approvedUnder(ctx, *document.Root)
+		project := document.artifact.Project
+		approved, err := j.approvedFor(ctx, *document.Root, project)
+		if err != nil {
+			return err
+		}
+		named, err := j.definedFor(ctx, *document.Root, project)
 		if err != nil {
 			return err
 		}
 		context.SystemNames = approved.systemNames(j.skip)
-		for _, governing := range j.governingUnder(*document.Root, approved) {
-			if governing.artifactID != document.artifact.ID {
-				compared = append(compared, governing.Term)
+		for _, governing := range j.governingUnder(*document.Root, project, approved, named) {
+			if governing.Source != document.artifact.ID {
+				compared = append(compared, governing)
 			}
 		}
-		for _, other := range j.defined[*document.Root] {
-			if other.artifactID != document.artifact.ID {
-				defined = append(defined, other.Term)
+		for _, other := range named {
+			if other.Source != document.artifact.ID {
+				defined = append(defined, other)
 			}
 		}
 		document.List = approved.read()
@@ -598,7 +621,7 @@ func specFormMarkdown(ctx context.Context, q Queryer, artifact model.Artifact, v
 	return stored.Text, stored.SchemaVersion, nil
 }
 
-func SpecFormStrings(ctx context.Context, q Queryer, query string) ([]string, error) {
+func SpecFormStrings(ctx context.Context, q store.Queryer, query string) ([]string, error) {
 	rows, err := q.Query(ctx, query)
 	if err != nil {
 		return nil, err

@@ -240,19 +240,12 @@ const storeTreesQuery = `
 //
 // OFFSET 0 keeps the scalar-array scan separate from the exact pair match, so PostgreSQL can use a
 // bitmap scan rather than probing the table once per requested key.
+//
+// Both stand in dispatch_read_display_trees, which reads past row security, so a caller names only
+// texts that its reader may see.
 const ReadStatement = `
-	select candidate.sum, candidate.mode, candidate.tree
-	from (
-		select sum, mode, tree
-		from text_trees
-		where version = $1 and mode = any($3::smallint[]) and sum = any($2::bytea[])
-		offset 0
-	) as candidate
-	where exists (
-		select 1
-		from unnest($2::bytea[], $3::smallint[]) as requested (sum, mode)
-		where requested.sum = candidate.sum and requested.mode = candidate.mode
-	)`
+	select sum, mode, tree
+	from public.dispatch_read_display_trees($1::integer, $2::bytea[], $3::smallint[])`
 
 // ReadKeys reads the stored trees for the exact keys in one statement. It looks up each
 // distinct (sum, mode) pair at the current display parser version. A key with no matching

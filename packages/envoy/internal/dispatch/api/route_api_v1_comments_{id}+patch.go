@@ -12,7 +12,7 @@ import (
 )
 
 var routePatchV1CommentsId = core.DeclareRoute(core.RouteDecl{
-	OwnerRules: []store.OwnerRule{store.OwnerWritesTextReferences, store.OwnerMaintainsDocumentAnchors, store.OwnerMaintainsDocumentWork, store.OwnerStatesDerivedGraph},
+	OwnerRules: []store.OwnerRule{store.OwnerWritesTextReferences, store.OwnerJudgesChecks, store.OwnerMaintainsDocumentAnchors, store.OwnerMaintainsDocumentWork, store.OwnerStatesDerivedGraph},
 	Method:     http.MethodPatch,
 	Pattern:    "/api/v1/comments/{id}",
 	Caller:     core.CallerRule{Kind: core.CallerSignedInForAPI},

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type specCheckResultInput struct {
@@ -63,7 +64,21 @@ func (s *server) recordSpecCheckResult(w http.ResponseWriter, r *http.Request) {
 	}
 	project := r.PathValue("key")
 	ctx := r.Context()
-	isDefault, err := specresults.IsProjectsDefaultRepository(ctx, s.Deps.Store.Pool, project, run.Repository)
+	covers, scoped, err := s.CallerProject(r)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	var isDefault bool
+	if scoped && covers == project {
+		err = store.AsOwnerIn(ctx, s.Deps.Store.Pool, store.OwnerChecksResultsRepository, func(q store.Queryer) error {
+			var err error
+			isDefault, err = specresults.IsProjectsDefaultRepository(ctx, q, project, run.Repository)
+			return err
+		})
+	} else {
+		isDefault, err = specresults.IsProjectsDefaultRepository(ctx, s.Deps.Store.Pool, project, run.Repository)
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -199,6 +214,9 @@ func (s *server) readSpecCheckResults(ctx context.Context, project, commit, chec
 		return specCheckResults{}, fmt.Errorf("read spec check results: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	if ctx, _, err = core.SnapshotViewerOf(ctx, tx); err != nil {
+		return specCheckResults{}, err
+	}
 	results, err := specresults.Results(ctx, tx, project, commit, check)
 	if err != nil {
 		return specCheckResults{}, err

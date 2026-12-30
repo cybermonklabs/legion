@@ -22,6 +22,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
+func (j *specFormJudge) approvedFor(ctx context.Context, root, project string) (approvedSpec, error) {
+	approved, err := j.approvedUnder(ctx, root)
+	if err != nil {
+		return approvedSpec{}, err
+	}
+	approved = approved.countedFor(project)
+	if len(approved.gone) > 0 {
+		return approvedSpec{}, approved.gone[0].refusal(ctx, j.q)
+	}
+	return approved, nil
+}
+
 func (j *specFormJudge) approvedUnder(ctx context.Context, root string) (approvedSpec, error) {
 	if approved, read := j.approved[root]; read {
 		return approved, nil
@@ -44,6 +56,31 @@ func (j *specFormJudge) approvedUnder(ctx context.Context, root string) (approve
 	return approved, nil
 }
 
+type specHome struct {
+	project string
+	private bool
+}
+
+func (h specHome) countsFor(project string) bool { return !h.private || h.project == project }
+
+type goneApproval struct {
+	home     specHome
+	document approvedSpecDocument
+}
+
+func (g goneApproval) refusal(ctx context.Context, q store.Queryer) error {
+	hidden, err := HiddenIssueKeys(ctx, q, []string{g.document.issue})
+	if err != nil {
+		return err
+	}
+	if hidden[g.document.issue] {
+		return Errorf(apicode.VersionNotFound, "the approved version of a document under the root that you may not read is gone. "+
+			"Ask a person who may read that document to approve a new version of it")
+	}
+	NoteRefusalItem(ctx, RefusalItem{Table: "artifacts", ID: g.document.id})
+	return Errorf(apicode.VersionNotFound, "%s has no version %d", g.document.name, g.document.version)
+}
+
 func lockSpecTerms(ctx context.Context, q Queryer, root string) error {
 	if err := store.ExecLockWait(ctx, q, `select pg_advisory_xact_lock(hashtext('spec-terms:' || $1))`, root); err != nil {
 		return fmt.Errorf("lock the list of terms of %s: %w", root, err)
@@ -55,13 +92,49 @@ type approvedSpec struct {
 	names       []approvedName
 	definitions [][]approvedTerm
 	unread      []specFormUnread
+	gone        []goneApproval
 }
 
-type approvedName struct{ artifactID, name string }
+type approvedName struct {
+	artifactID, name string
+	home             specHome
+}
 
 type approvedTerm struct {
 	artifactID string
+	home       specHome
 	specFormTerm
+}
+
+func (a approvedSpec) countedFor(project string) approvedSpec {
+	counted := approvedSpec{unread: []specFormUnread{}}
+	for _, name := range a.names {
+		if name.home.countsFor(project) {
+			counted.names = append(counted.names, name)
+		}
+	}
+	for _, definitions := range a.definitions {
+		var held []approvedTerm
+		for _, definition := range definitions {
+			if definition.home.countsFor(project) {
+				held = append(held, definition)
+			}
+		}
+		if len(held) > 0 {
+			counted.definitions = append(counted.definitions, held)
+		}
+	}
+	for _, unread := range a.unread {
+		if unread.home.countsFor(project) {
+			counted.unread = append(counted.unread, unread)
+		}
+	}
+	for _, gone := range a.gone {
+		if gone.home.countsFor(project) {
+			counted.gone = append(counted.gone, gone)
+		}
+	}
+	return counted
 }
 
 func (a approvedSpec) systemNames(skip map[string]bool) []string {
@@ -98,8 +171,10 @@ func listedWhere(document string, version int, issue string) string {
 
 var approvedSpecTextsQuery = `
 		select covered.id::text, covered.name, covered.issue_key, covered.slug, covered.created_at,
+			coalesce(covered.project_key, ''), coalesce(home.visibility = 'private', false),
 			approved.version, approved.number, approved.markdown, approved.declared
 		from artifacts covered
+		left join public.projects home on home.key = covered.project_key
 		cross join lateral (
 			select latest.version, stored.number, coalesce(` + versions.TextOf("stored") + `, '') as markdown,
 				coalesce(` + versions.SchemaVersionOf("stored") + `, 0) as declared
@@ -148,7 +223,7 @@ func (f SpecForm) approvedSpecTexts(ctx context.Context, q store.Queryer, root s
 	approvedVersions, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (approvedVersion, error) {
 		var each approvedVersion
 		document := &each.document
-		err := row.Scan(&document.id, &document.name, &document.issue, &document.slug, &document.createdAt, &document.version, &each.stored, &each.markdown, &each.declared)
+		err := row.Scan(&document.id, &document.name, &document.issue, &document.slug, &document.createdAt, &document.home.project, &document.home.private, &document.version, &each.stored, &each.markdown, &each.declared)
 		return each, err
 	})
 	if err != nil {
@@ -161,7 +236,8 @@ func (f SpecForm) approvedSpecTexts(ctx context.Context, q store.Queryer, root s
 	for _, each := range approvedVersions {
 		document := each.document
 		if each.stored == nil {
-			return approvedSpec{}, Errorf(apicode.VersionNotFound, "%s has no version %d", document.name, document.version)
+			approved.gone = append(approved.gone, goneApproval{home: document.home, document: document})
+			continue
 		}
 		extracted, err := specform.ExtractStoredDocument(document.name, document.version, each.markdown, each.declared)
 		if unreadable := (*specform.UnreadableError)(nil); errors.As(err, &unreadable) {
@@ -173,7 +249,7 @@ func (f SpecForm) approvedSpecTexts(ctx context.Context, q store.Queryer, root s
 		}
 		for _, text := range extracted.Texts {
 			if text.Kind == specform.KindName {
-				approved.names = append(approved.names, approvedName{artifactID: document.id, name: text.Body})
+				approved.names = append(approved.names, approvedName{artifactID: document.id, name: text.Body, home: document.home})
 			}
 		}
 		document.terms, document.termsMd = extracted.Terms, document.issue == root && document.slug == termsSlug
@@ -245,7 +321,7 @@ func orderDefinitions(documents []approvedSpecDocument, definers map[string][]de
 		definitions := make([]approvedTerm, len(held))
 		for index, d := range held {
 			document := documents[d.document]
-			definitions[index] = approvedTerm{artifactID: document.id, specFormTerm: specFormTerm{
+			definitions[index] = approvedTerm{artifactID: document.id, home: document.home, specFormTerm: specFormTerm{
 				Term: d.term.Name, Definition: d.term.Definition, Document: document.name, Version: document.version, Issue: document.issue,
 			}}
 		}
@@ -270,12 +346,13 @@ func unreadApproved(document approvedSpecDocument, version int, err error, older
 	}
 	return specFormUnread{
 		Document: document.name, ArtifactID: document.id, Issue: document.issue, Version: version,
-		Line: line, cause: cause, orders: older,
+		Line: line, cause: cause, orders: older, home: document.home,
 	}
 }
 
 type approvedSpecDocument struct {
 	id, name, issue, slug string
+	home                  specHome
 	createdAt             time.Time
 	version               int
 	terms                 []specform.Term
@@ -430,20 +507,52 @@ func termKeys(terms []specform.Term) map[string]bool {
 	return keys
 }
 
-func (j *specFormJudge) governingUnder(root string, approved approvedSpec) []requestTerm {
-	if governing, made := j.governing[root]; made {
+func (j *specFormJudge) definedFor(ctx context.Context, root, project string) ([]specform.Term, error) {
+	var counted []specform.Term
+	for _, defined := range j.defined[root] {
+		if defined.project != project {
+			private, err := j.privateProject(ctx, defined.project)
+			if err != nil {
+				return nil, err
+			}
+			if private {
+				continue
+			}
+		}
+		counted = append(counted, defined.Term)
+	}
+	return counted, nil
+}
+
+func (j *specFormJudge) privateProject(ctx context.Context, project string) (bool, error) {
+	if private, read := j.private[project]; read {
+		return private, nil
+	}
+	var private bool
+	if err := store.AsOwnerIn(ctx, j.q, store.OwnerJudgesSpecForm, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `select visibility = 'private' from public.projects where key = $1`, project).Scan(&private)
+	}); err != nil {
+		return false, fmt.Errorf("read whether project %s is private: %w", project, err)
+	}
+	j.private[project] = private
+	return private, nil
+}
+
+func (j *specFormJudge) governingUnder(root, project string, approved approvedSpec, defined []specform.Term) []specform.Term {
+	under := termsUnder{root: root, project: project}
+	if governing, made := j.governing[under]; made {
 		return governing
 	}
-	named := map[string][]requestTerm{}
+	named := map[string][]specform.Term{}
 	var keys []string
-	for _, term := range j.defined[root] {
+	for _, term := range defined {
 		key := specform.TermKey(term.Name)
 		if _, seen := named[key]; !seen {
 			keys = append(keys, key)
 		}
 		named[key] = append(named[key], term)
 	}
-	governing := []requestTerm{}
+	governing := []specform.Term{}
 	listed := make(map[string]bool, len(approved.definitions))
 	for _, definitions := range approved.definitions {
 		key := specform.TermKey(definitions[0].Term)
@@ -459,23 +568,23 @@ func (j *specFormJudge) governingUnder(root string, approved approvedSpec) []req
 			governing = append(governing, named[key][0])
 		}
 	}
-	j.governing[root] = governing
+	j.governing[under] = governing
 	return governing
 }
 
-func firstGoverning(definitions []approvedTerm, named []requestTerm, skip map[string]bool) (requestTerm, bool) {
+func firstGoverning(definitions []approvedTerm, named []specform.Term, skip map[string]bool) (specform.Term, bool) {
 	for _, definition := range definitions {
 		if !skip[definition.artifactID] {
-			return requestTerm{artifactID: definition.artifactID, Term: specform.Term{
+			return specform.Term{
 				Name: definition.Term, Definition: definition.Definition, Where: listedWhere(definition.Document, definition.Version, definition.Issue),
-				Issue: definition.Issue,
-			}}, true
+				Issue: definition.Issue, Source: definition.artifactID,
+			}, true
 		}
-		if at := slices.IndexFunc(named, func(term requestTerm) bool { return term.artifactID == definition.artifactID }); at >= 0 {
+		if at := slices.IndexFunc(named, func(term specform.Term) bool { return term.Source == definition.artifactID }); at >= 0 {
 			return named[at], true
 		}
 	}
-	return requestTerm{}, false
+	return specform.Term{}, false
 }
 
 func (f SpecForm) lockSpecTermsOfMove(ctx context.Context, tx pgx.Tx, before, after *string) error {

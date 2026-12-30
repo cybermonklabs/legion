@@ -37,27 +37,27 @@ func openAnchoredMarksQuery(target anchorTarget) string {
 func (s *Service) openAnchoredMarks(ctx context.Context, tx pgx.Tx, artifactID string) ([]anchoredMark, error) {
 	pending := pendingAnchorsOf(ctx, artifactID)
 	tables := make([][]anchoredMark, len(anchorTargets))
-	b := &pgx.Batch{}
-	for index, target := range anchorTargets {
-		b.Queue(openAnchoredMarksQuery(target), artifactID).Query(func(rows pgx.Rows) error {
-			for rows.Next() {
-				var mark anchoredMark
-				var encoded []byte
-				if err := rows.Scan(&mark.id, &encoded, &mark.markType); err != nil {
-					return fmt.Errorf("scan %s anchor: %w", target.table, err)
-				}
-				if err := model.DecodeAnchor(encoded, &mark.anchor); err != nil {
-					return fmt.Errorf("decode %s anchor: %w", target.table, err)
-				}
-				tables[index] = append(tables[index], mark)
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		store.QueueAsOwner(b, store.OwnerMaintainsDocumentAnchors, func(b *store.WriteBatch) {
+			for index, target := range anchorTargets {
+				b.Queue("list "+target.table+" anchors", openAnchoredMarksQuery(target), artifactID).Query(func(rows pgx.Rows) error {
+					for rows.Next() {
+						var mark anchoredMark
+						var encoded []byte
+						if err := rows.Scan(&mark.id, &encoded, &mark.markType); err != nil {
+							return fmt.Errorf("scan %s anchor: %w", target.table, err)
+						}
+						if err := model.DecodeAnchor(encoded, &mark.anchor); err != nil {
+							return fmt.Errorf("decode %s anchor: %w", target.table, err)
+						}
+						tables[index] = append(tables[index], mark)
+					}
+					return nil
+				})
 			}
-			if err := rows.Err(); err != nil {
-				return fmt.Errorf("list %s anchors: %w", target.table, err)
-			}
-			return nil
 		})
-	}
-	if err := tx.SendBatch(ctx, b).Close(); err != nil {
+		return nil
+	}); err != nil {
 		return nil, err
 	}
 	var marks []anchoredMark
@@ -173,12 +173,18 @@ func (s *Service) refreshAnchors(ctx context.Context, tx pgx.Tx, artifactID stri
 		if err != nil {
 			return err
 		}
-		if askEvents, err = asks.RefreshAnchors(ctx, unsent, lock, quotes, actor); err != nil {
+		if err := store.AsOwner(ctx, tx, store.OwnerMaintainsDocumentAnchors, func(pgx.Tx) (err error) {
+			askEvents, err = asks.RefreshAnchors(ctx, unsent, lock, quotes, actor)
+			return err
+		}); err != nil {
 			return err
 		}
 	}
-	comments, err := loadAnchorRefreshedCommentPayloads(ctx, tx, storedCommentIDs)
-	if err != nil {
+	var comments map[string]model.CommentEventPayload
+	if err := store.AsOwnerIn(ctx, tx, store.OwnerMaintainsDocumentAnchors, func(q store.Queryer) (err error) {
+		comments, err = loadAnchorRefreshedCommentPayloads(ctx, q, storedCommentIDs)
+		return err
+	}); err != nil {
 		return err
 	}
 	ledger := queueFor(ctx, tx)
@@ -257,12 +263,12 @@ func commentRefreshEvent(
 	return func() (model.Event, error) { return event, nil }, nil
 }
 
-func loadAnchorRefreshedCommentPayloads(ctx context.Context, tx pgx.Tx, ids []string) (map[string]model.CommentEventPayload, error) {
+func loadAnchorRefreshedCommentPayloads(ctx context.Context, q store.Queryer, ids []string) (map[string]model.CommentEventPayload, error) {
 	payloads := make(map[string]model.CommentEventPayload, len(ids))
 	if len(ids) == 0 {
 		return payloads, nil
 	}
-	comments, places, err := loadAnchorRefreshedComments(ctx, tx, ids)
+	comments, places, err := loadAnchorRefreshedComments(ctx, q, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -287,10 +293,10 @@ func loadAnchorRefreshedCommentPayloads(ctx context.Context, tx pgx.Tx, ids []st
 
 type anchorArtifactPlace struct{ name, projectKey, slug string }
 
-func loadAnchorRefreshedComments(ctx context.Context, tx pgx.Tx, ids []string) (map[string]model.Comment, map[string]anchorArtifactPlace, error) {
+func loadAnchorRefreshedComments(ctx context.Context, q store.Queryer, ids []string) (map[string]model.Comment, map[string]anchorArtifactPlace, error) {
 	comments := make(map[string]model.Comment, len(ids))
 	places := make(map[string]anchorArtifactPlace, len(ids))
-	rows, err := tx.Query(ctx, `
+	rows, err := q.Query(ctx, `
 		select c.id::text, c.issue_key, c.artifact_id::text, c.author, c.body, c.anchor, c.reply_to::text, c.ask_id::text, c.turn, c.resolved, c.resolved_by, c.resolved_at, c.edited_at, c.suggestion, c.created_at,
 			c.deleted_at, c.deleted_by,
 			aa.name, coalesce(aa.project_key, ''), aa.slug
@@ -361,17 +367,17 @@ func loadAnchorRefreshedComments(ctx context.Context, tx pgx.Tx, ids []string) (
 			return nil, nil, fmt.Errorf("load refreshed comment %q: %w", id, pgx.ErrNoRows)
 		}
 	}
-	if err := loadAnchorRefreshedCommentMentions(ctx, tx, ids, comments); err != nil {
+	if err := loadAnchorRefreshedCommentMentions(ctx, q, ids, comments); err != nil {
 		return nil, nil, err
 	}
-	if err := loadAnchorRefreshedCommentDeliveries(ctx, tx, ids, comments); err != nil {
+	if err := loadAnchorRefreshedCommentDeliveries(ctx, q, ids, comments); err != nil {
 		return nil, nil, err
 	}
 	return comments, places, nil
 }
 
-func loadAnchorRefreshedCommentMentions(ctx context.Context, tx pgx.Tx, ids []string, comments map[string]model.Comment) error {
-	rows, err := tx.Query(ctx, `
+func loadAnchorRefreshedCommentMentions(ctx context.Context, q store.Queryer, ids []string, comments map[string]model.Comment) error {
+	rows, err := q.Query(ctx, `
 		select comment_id::text, target, delivery, resolved_session_id
 		from comment_mentions
 		where comment_id = any($1::uuid[])
@@ -397,8 +403,8 @@ func loadAnchorRefreshedCommentMentions(ctx context.Context, tx pgx.Tx, ids []st
 	return nil
 }
 
-func loadAnchorRefreshedCommentDeliveries(ctx context.Context, tx pgx.Tx, ids []string, comments map[string]model.Comment) error {
-	rows, err := tx.Query(ctx, `
+func loadAnchorRefreshedCommentDeliveries(ctx context.Context, q store.Queryer, ids []string, comments map[string]model.Comment) error {
+	rows, err := q.Query(ctx, `
 		select comment_id::text, target, attempt, delivery, session_id, envelope_id, duplicate, state, error, resolve_error, reply_id::text, created_at
 		from comment_deliveries
 		where comment_id = any($1::uuid[])

@@ -23,6 +23,7 @@ go_test(
         "meaning_vectors_fill_test.go",
         "meaning_vectors_indexes_test.go",
         "meaning_vectors_owner_repair_test.go",
+        "near_copy_checks_private_test.go",
         "near_copy_checks_test.go",
         "priority_speed_seed_test.go",
         "related_check_test.go",

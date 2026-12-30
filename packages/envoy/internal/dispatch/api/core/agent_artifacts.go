@@ -16,11 +16,12 @@ import (
 
 const agentOwnsFilesOnly = "an agent's conversation holds files and images; a document belongs to an issue or a project"
 
-const (
-	agentArtifactByNameOrSlugSQL = `select ` + docs.ArtifactColumns + ` from artifacts` + docs.ArtifactDeletionJoin + ` where session_id = $1 and $2 in (name, slug)
-		order by slug = $2 desc limit 1`
-	agentArtifactSlugTakenSQL = `select exists(select 1 from artifacts where session_id = $1 and slug = $2)`
-)
+const agentArtifactSlugTakenSQL = `select exists(select 1 from artifacts where session_id = $1 and slug = $2)`
+
+func agentArtifactByNameOrSlugSQL(shown string) string {
+	return `select ` + docs.ArtifactColumns + ` from artifacts` + docs.ArtifactDeletionJoin + ` where session_id = $1 and $2 in (name, slug)` + shown + `
+		order by slug = $2 desc, created_at, id limit 1`
+}
 
 func agentOwnerKey(session string) string {
 	return "agent/" + session

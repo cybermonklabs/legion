@@ -240,7 +240,7 @@ func (rig *admittedDocumentRig) admissionFaults(t *testing.T, route core.ApiRout
 		outcome.ran++
 		outcome.seen = r.PathValue(wildcard)
 		if wildcard == "id" {
-			switch _, err := core.LoadArtifactRowByIDForTest(r.Context(), rig.Database.Pool, outcome.seen); {
+			switch _, err := core.LoadArtifactRowByIDForTest(r.Context(), api.ServerDepsForTest(rig.Served).Store.Pool, outcome.seen); {
 			case err == nil:
 				outcome.read = "the document"
 			case core.IsArtifactNotFoundForTest(err):

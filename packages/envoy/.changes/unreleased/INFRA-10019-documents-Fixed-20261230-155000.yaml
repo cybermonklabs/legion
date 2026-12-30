@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Documents under a private project's row rules: a write no longer goes wrong because of something that its writer may not see, and no answer names it.
+  A document that something hidden points at is not removed: the refusal says only "something in Dispatch links to it" to a caller who may not see that thing. A check that holds a hidden result does not become a `ci_check`, and an upload beside a file that the caller may not see takes the next free address.
+  The refusal for a deleted document, version histories, near-copy checks and definitions name no person and no agent that the reader may not see.
+  An approved spec term of a private project's document counts for the documents of that project alone.
+time: 2026-12-30T15:50:00Z
+custom:
+  Issue: INFRA-10019

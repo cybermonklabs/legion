@@ -116,25 +116,20 @@ func (p *PgVersioned) markRunReplaced(room string, cursor *roomCursor, flush *Ro
 var appendUpdatesStatement = `
 	with appended as (
 		insert into doc_updates (artifact_id, version, update, content_changed)
-		select $2::uuid, version, update, content_changed
-		from unnest($4::bigint[], $5::bytea[], $6::boolean[]) as appended(version, update, content_changed)
-	), owed as (
-		insert into doc_compaction_owed (artifact_id) select $2::uuid where $7 on conflict do nothing
+		select $1::uuid, version, update, content_changed
+		from unnest($3::bigint[], $4::bytea[], $5::boolean[]) as appended(version, update, content_changed)
 	), state as (
-		insert into doc_room_state (artifact_id, head) values ($2::uuid, $3::bigint)
+		insert into doc_room_state (artifact_id, head) values ($1::uuid, $2::bigint)
 		on conflict (artifact_id) do update set head = excluded.head
 		returning generation, head
 	)
-	select ` + announceDocumentHead("$1::text", "state.head", "$8::text", "state.generation") + `
+	select ` + announceDocumentHead("$1::text", "state.head", "$6::text", "state.generation") + `
 	from state`
 
 const appendUpdatesJoinedStatement = `
-	with appended as (
-		insert into doc_updates (artifact_id, version, update, content_changed)
-		select $1::uuid, version, update, content_changed
-		from unnest($2::bigint[], $3::bytea[], $4::boolean[]) as appended(version, update, content_changed)
-	)
-	insert into doc_compaction_owed (artifact_id) select $1::uuid where $5 on conflict do nothing`
+	insert into doc_updates (artifact_id, version, update, content_changed)
+	select $1::uuid, version, update, content_changed
+	from unnest($2::bigint[], $3::bytea[], $4::boolean[]) as appended(version, update, content_changed)`
 
 type appendPlan struct {
 	statements []writeStatement
@@ -193,17 +188,23 @@ func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, reads store.Q
 	folds := head > 0 || len(updates) > 1
 	insert := writeStatement{
 		sql:  appendUpdatesStatement,
-		args: []any{room, room, last, versions, contents, classes, folds, p.processID},
+		args: []any{room, last, versions, contents, classes, p.processID},
 		what: writeRoomStateWhat + " and append the document's updates",
 	}
 	ledger := ledgerFrom(ctx)
 	joined := ledger != nil && ledger.tx != nil
 	if joined {
 		insert.sql = appendUpdatesJoinedStatement
-		insert.args = []any{room, versions, contents, classes, folds}
+		insert.args = []any{room, versions, contents, classes}
 		insert.what = "append document update"
 	}
 	plan := appendPlan{statements: []writeStatement{insert}, last: persistence.Version(last), announces: !joined}
+	if folds {
+		plan.add(writeStatement{
+			sql:  `insert into doc_compaction_owed (artifact_id) values ($1::uuid) on conflict do nothing`,
+			args: []any{room}, what: "owe the document a compaction", ownerRule: store.OwnerMaintainsDocumentWork,
+		})
+	}
 	var landed []guardedRange
 	for index, update := range updates {
 		if len(update.guarded) > 0 {
@@ -238,12 +239,21 @@ func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, reads store.Q
 }
 
 type writeStatement struct {
-	sql  string
-	args []any
-	what string
+	sql       string
+	args      []any
+	what      string
+	ownerRule store.OwnerRule
 }
 
 func (s writeStatement) exec(ctx context.Context, tx pgx.Tx) error {
+	if s.ownerRule != "" {
+		return store.AsOwner(ctx, tx, s.ownerRule, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, s.sql, s.args...); err != nil {
+				return fmt.Errorf("%s: %w", s.what, err)
+			}
+			return nil
+		})
+	}
 	if _, err := tx.Exec(ctx, s.sql, s.args...); err != nil {
 		return fmt.Errorf("%s: %w", s.what, err)
 	}
@@ -251,11 +261,20 @@ func (s writeStatement) exec(ctx context.Context, tx pgx.Tx) error {
 }
 
 func (s writeStatement) write(ctx context.Context, tx pgx.Tx) error {
-	return writeExec(ctx, tx, s.what, s.sql, s.args...)
+	return write(ctx, tx, func(b *store.WriteBatch) error {
+		s.queueWrite(b)
+		return nil
+	})
 }
 
 func (s writeStatement) queueWrite(b *store.WriteBatch) {
-	b.Queue(s.what, s.sql, s.args...)
+	if s.ownerRule == "" {
+		b.Queue(s.what, s.sql, s.args...)
+		return
+	}
+	store.QueueAsOwner(b, s.ownerRule, func(b *store.WriteBatch) {
+		b.Queue(s.what, s.sql, s.args...)
+	})
 }
 
 func (s writeStatement) queue(b *pgx.Batch) {

@@ -268,7 +268,7 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	if errors.As(err, &deleted) {
 		code, status := RefusalPair(r, apicode.ArtifactDeleted)
 		w.Header().Set("Cache-Control", "no-store")
-		WriteJSON(w, status, deleted.body(code))
+		WriteJSON(w, status, s.deletedArtifactBody(refusalContext(r), deleted, code))
 		return
 	}
 	// (refuseOpenForeignChildren in issue_parent.go).
@@ -614,4 +614,12 @@ type ambiguousIDError struct {
 	Candidates []refs.Candidate `json:"candidates"`
 	Code       string           `json:"code"`
 	Error      string           `json:"error"`
+}
+
+func refusalContext(r *http.Request) context.Context {
+	// Only the server's own work has a refusal and no request.
+	if r == nil {
+		return WithHeldViewer(context.Background(), *model.ServerViewer)
+	}
+	return r.Context()
 }
