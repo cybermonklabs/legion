@@ -324,11 +324,12 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A defect found after delivery is a new task of the issue's plan.
   Cancellation and manual close convey neither delivery nor a pass.
 
-- After an issue's close, the daemon starts one kind of queued worker alone: the issue's own retro, where that retro is a task in Dispatch whose attempt is current and whose team holds its plan.
+- After an issue's close, the daemon starts one kind of queued task worker alone: the issue's own retro, where that retro is a task in Dispatch whose attempt is current and whose team holds its plan.
   It starts none once the cleanup of the issue's tree is reserved, and asks for that again right before the process (`TreeCleanupBegun`).
-  Every close spares exactly the retros that the daemon would start after it, whoever made the close and also where the daemon first sees it in the project's list (`heldTaskCloseRetros` in `internal/daemon/task_reconcile.go`).
+  Every close spares the retros that the daemon would start after it and a retro already at work, whoever made the close and also where the daemon first sees it in the project's list (`heldTaskCloseRetros` in `internal/daemon/task_reconcile.go`).
   A close that reaches the engine without that list, as `close_root` does on a root that Dispatch already shows `done`, stops the retro's worker once, and the next read of the issue starts it again.
   A root that leaves the workflow, by a close, a park or the loss of its label, passes over each child that the daemon's own record holds as closed, so such a child's retro goes on (`beginLinger` in `internal/workflow/linger.go`).
+  On tmux, where no pod pass runs, an agent that such a child still holds stays until a linger of the tree ends.
   A start that the wake pacing holds says at that moment whether it is the issue's own retro (`supervise.TaskStart`), and a close before its turn then leaves its machine in memory until the turn is spent.
   The grant route mints for that retro after the close, only for the process that runs its open launch (`lingerKeeps` in `internal/api/credentials.go`).
 
@@ -535,7 +536,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   How a pod and its disk end: [The disk dies with its pod](../../docs/kubernetes/the-disk-dies-with-its-pod.md).
   Ordinary workflow teardown deletes the pod of a child that left the workflow after its roles stop and no retro or production check keeps it, without reading its workspace.
   A separate pass decides each such pod that it finds still standing while the child's tree runs on, and the pod of each issue that closed in a tree that lingers.
-  It closes a pod only after a workspace read finds no unpushed work, or when no path can read its disk and a recorded confirmation permits its workspace to go.
+  It reads no workspace either, so work that only the pod's disk holds goes with the pod.
   It asks Dispatch whether a retro that is a task there still stands, and keeps the pod where it gets no answer.
   Both paths delete the pod and its volume, so durable work belongs in pushed commits or Dispatch.
   Worker launches, prompts, ends, accepted role notices and send-back prompts go through the outbox's worker lane to `notifications.legion.<token>.worker`, separate from the state lane.

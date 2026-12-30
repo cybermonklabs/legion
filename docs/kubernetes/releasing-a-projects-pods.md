@@ -62,9 +62,9 @@ The release does five things, in this order:
    If the stored information cannot be read or exceeds the frame's bounds, the daemon treats the read as refused and asks the pod's roles.
    If the pod is deleted without a successful read, its outcome is `deleted_read_refused`.
    The shim counts each commit once, runs no Git commands, and sends no commit contents.
-   This covers the ordinary work the pod update round and the close of a left pod count ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod), [Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)).
+   [Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses) says what the read counts as such work.
    A workspace read that fails does not report a clean workspace.
-   A pod in which no role process runs has no shim to read: the release reads it through the pod's launcher instead, just before its delete (step 4), with the launcher's `workspace-work` read, the one the close of a left pod makes where no role process runs ([Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)).
+   A pod in which no role process runs has no shim to read: the release reads it through the pod's launcher instead, just before its delete (step 4), with the launcher's `workspace-work` read.
    A pod where only the reviewer runs is read through its launcher too, once, before its delete, as a pod where no role process runs, since a reviewer an earlier own-clone deployment started may still work in its private clone of the issue rather than the issue workspace.
    The launcher uses that ordinary workspace read rather than the release's issue-attributed shim read.
    Its result can include a local tag or a side head the clone made, but it does not use the release's `Omp-Session` or `Dispatch` trailer rules.

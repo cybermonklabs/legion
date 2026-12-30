@@ -633,7 +633,7 @@ Dispatch read them, delete the files, then install every App from
   is on the issue's disk, so it outlives the pod only where that disk does.
   The daemon keeps admitted issues' pods between turns.
   Ordinary issue teardown can delete the pod without reading its workspace.
-  A separate cleanup pass for a departed child's pod still standing while its tree runs on requires a clean workspace read or, when no path can read the disk, a valid recorded confirmation for that exact pod, subject to the close's pod and turn checks.
+  A separate cleanup pass ends such a pod that still stands after the close, once no role of it works, and reads no workspace either.
   The daemon saves and restores no workspace.
   The daemon-launched controller's pod has a volume of its own, which its Sandbox owns and which does outlive its pods.
   A non-virtual microVM issue pod under `runtime.kubernetes.sandbox.microvm.keep_volume: true` is the

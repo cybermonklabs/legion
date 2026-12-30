@@ -548,5 +548,5 @@ func (e *Engine) rejectStaleHandover(ctx context.Context, tx pgx.Tx, issue recor
 // ClosedHere says whether this daemon records the issue closed with its run ended: done, at done,
 // and not a root whose tree still lingers.
 func ClosedHere(issue record.Issue) bool {
-	return issue.Phase == phase.Done && issue.Status == record.DoneStatus && !issue.Lingers()
+	return issue.Closed() && !issue.Lingers()
 }

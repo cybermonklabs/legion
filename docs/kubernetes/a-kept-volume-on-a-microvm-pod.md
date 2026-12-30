@@ -59,7 +59,7 @@ These ends of a pod keep the Sandbox, so the issue's next pod mounts the same cl
   The Sandbox stays with the same uid; the next launch removes the record before it writes the first Secret again.
   The one-time rename pass of `repository_renames` leaves such an issue on its old name until no kept volume is left, because the next pod finds its workspace on the volume under that name, and the pass at the issue's close or a later boot writes the new name.
 
-- The relabel of the Sandbox for the issue's new tree (`ensureSandbox`).
+- The relabel of the Sandbox for the tree its issue is in (`ensureSandbox`, `sweep`).
 
 When a pod goes before its update round is over and Legion finds its kept volume, the report says that unpushed work is still on that volume.
 For an issue admitted under `codex_issues`, an incompatible storage class or size blocks recovery without replacing its Sandbox or deleting its claim.
@@ -78,11 +78,12 @@ Where the class's reclaim policy is `Delete`, the disk goes with the claim.
 - Each suspension of the issue that the workflow queues (`SuspendIssue`, `internal/runtime/sandbox/issue_suspend.go`).
   That is a move to `backlog`, `icebox` or `triage`, a close as `done` where no production check opens, and the tree's linger.
   A close queues none for an issue where it spares a claim: the checking role of a production check that the close opens or waits for, or the agent of a retro after the close.
-  A linger queues none for a member whose open production check or retro after a close keeps a claim, and none for a child that had already closed.
-  The close of that issue's last open check then queues it (`checkClosed`, `internal/workflow/check.go`), and the end of the retro queues it where no check is open (`finishRetroAfterClose`, `internal/workflow/retro.go`).
+  A linger queues none for a member whose open production check or retro after a close keeps a claim.
+  For an issue that a check or a retro keeps in this way, the close of its last open check queues the suspension (`checkClosed`, `internal/workflow/check.go`), and the end of its retro queues it where no check is open (`finishRetroAfterClose`, `internal/workflow/retro.go`).
+  A linger queues none for a child that had already closed either: that child's own close did, and the pod pass ends a pod that still stands ([Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)).
   The end of a look queues none.
   The suspension waits while a claim of the issue can still run, such as the agent of a retro that is still open.
-  A root's leave suspends every other issue of its tree.
+  A root's leave suspends the root and each issue of its tree that none of these cases leaves out.
 
 - The tree's cleanup when its linger ends (`CleanupTree`), and the orphan sweep (`ReconcileOrphans`).
   Both preserve a scoped volume when its issue has another live home.

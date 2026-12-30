@@ -150,6 +150,12 @@ func TestAMachineLeavesTheSupervisorOnlyOnceItsClaimIsOver(t *testing.T) {
 		if c := h.claim(); !ClaimOver(&c) || h.m.Evict() {
 			t.Fatalf("the retro's claim is %s, over %t, or its machine went; want it over and kept for its later turn", c.State, c.Over)
 		}
+		h.clock.Advance(wakeInterval + wakePart)
+		turn(t, h, due)
+		passed()
+		if h.m.Evict() {
+			t.Fatal("the end of the earlier turn's pass evicted the machine of a later turn that is not spent")
+		}
 	})
 	t.Run("a task start after the close keeps its machine until it spends its paced turn", func(t *testing.T) {
 		t.Parallel()
