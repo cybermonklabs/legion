@@ -21,7 +21,7 @@ import {
   markThreadRead,
   putAgentState,
 } from "./api";
-import { inboxPane, openFootConversation } from "./inbox-pane";
+import { expectUnreadFromTheFirst, inboxPane, openFootConversation } from "./inbox-pane";
 import { seedOpenPage } from "./inbox-reading-pane";
 import {
   agentRowId,
@@ -29,6 +29,7 @@ import {
   holdReadMarks,
   replyRowId,
   seedAgentThread,
+  seedAskThread,
   sessionActor,
   THREAD_SESSION,
 } from "./inbox-threads";
@@ -310,7 +311,7 @@ test("a thread of six read replies folds the oldest four and ends in its reply b
   }
 });
 
-async function seedThreeShapes(): Promise<{
+async function seedThreeShapes(words = ""): Promise<{
   agent: string;
   comment: string;
   message: string;
@@ -323,7 +324,7 @@ async function seedThreeShapes(): Promise<{
   for (let index = 1; index <= 5; index += 1) {
     await createComment(
       issue.key,
-      { body: `Comment reply ${index}.`, reply_to: comment.id },
+      { body: `Comment reply ${index}.${words}`, reply_to: comment.id },
       asSession()
     );
   }
@@ -331,14 +332,14 @@ async function seedThreeShapes(): Promise<{
   for (let index = 1; index <= 5; index += 1) {
     await createMessage(
       issue.key,
-      { body: `Message reply ${index}.`, in_reply_to: message.id },
+      { body: `Message reply ${index}.${words}`, in_reply_to: message.id },
       asSession()
     );
   }
   const agent = await seedAgentThread({
     body: "What is the rollout status?",
     delivery: "aside",
-    replies: [1, 2, 3, 4, 5].map((index) => `Agent reply ${index}.`),
+    replies: [1, 2, 3, 4, 5].map((index) => `Agent reply ${index}.${words}`),
   });
 
   const comments = (await listComments(issue.key))
@@ -399,6 +400,103 @@ test("a comment thread, a message conversation and an Agent thread are drawn ali
   }
 });
 
+const LONG_WORDS =
+  " The mirror keeps the lease while it retries, and the ledger reads the lease before each write.".repeat(
+    4
+  );
+
+async function seedAskReplies(count: number, read: number): Promise<string> {
+  await createProject({ key: "LEASE", name: "Lease" });
+  const issue = await createIssue({ project: "LEASE", title: "Lease handover" });
+  const ask = await seedAskThread(issue.key, "Ship the lease?", `Ask reply 1.${LONG_WORDS}`);
+  for (let index = 2; index <= count; index += 1) {
+    await createComment(
+      issue.key,
+      { ask_id: ask, body: `Ask reply ${index}.${LONG_WORDS}` },
+      asSession()
+    );
+  }
+  const replies = (await listComments(issue.key))
+    .filter((candidate) => candidate.ask_id === ask)
+    .sort((left, right) => compareTimestamps(left.created_at, right.created_at));
+  if (read > 0) await markThreadRead(ask, replies[read - 1]?.created_at ?? "");
+  return ask;
+}
+
+// SLOW(>=2s): four threads of long replies seeded, then each opened in one column.
+test("opening a thread's conversation shows its first unread reply at the top of the replies, with a mark on each unread one", async ({
+  browser,
+}) => {
+  const seeded = await seedThreeShapes(LONG_WORDS);
+  const ask = await seedAskReplies(5, 3);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 640, width: 1280 });
+    await holdReadMarks(page);
+    await page.goto("/");
+    for (const [id, first] of [
+      [replyRowId(seeded.comment), "Comment reply 4."],
+      [replyRowId(seeded.message), "Message reply 4."],
+      [agentRowId(seeded.agent), "Agent reply 4."],
+      [replyRowId(ask), "Ask reply 4."],
+    ] as const) {
+      await selectRow(page, id);
+      const pane = inboxPane(page);
+      await expect(pane.locator("[data-foot-line]"), first).toBeVisible();
+      await openFootConversation(pane);
+      await expectUnreadFromTheFirst(pane, 2, first);
+      const area = await pane
+        .locator("[data-foot-replies]")
+        .evaluate((replies) => replies.scrollHeight - replies.clientHeight);
+      expect(area, `${first} and the newest reply do not both fit`).toBeGreaterThan(20);
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+for (const kind of ["comment", "ask"] as const) {
+  // SLOW(>=2s): one thread seeded, its folded line left on the screen past the read dwell, then opened.
+  test(`a ${kind} thread stays unread while its conversation is folded, and is read once the reader opens it to its newest reply`, async ({
+    browser,
+  }) => {
+    let id: string;
+    if (kind === "comment") {
+      await createProject({ key: "CORE", name: "Core" });
+      const issue = await createIssue({ project: "CORE", title: "Replay budget" });
+      id = (await createComment(issue.key, { body: "How far back does a replay go?" })).id;
+      await createComment(issue.key, { body: "One hour.", reply_to: id }, asSession());
+    } else {
+      await createProject({ key: "CORE", name: "Core" });
+      const issue = await createIssue({ project: "CORE", title: "Replay budget" });
+      id = await seedAskThread(issue.key, "How far back does a replay go?", "One hour.");
+    }
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      await page.setViewportSize({ height: 420, width: 1280 });
+      await page.goto("/");
+      await selectRow(page, replyRowId(id));
+      const pane = inboxPane(page);
+      const line = pane.locator("[data-foot-line]");
+      await expect(line, "a low pane leaves no room: one line").toHaveAttribute(
+        "aria-expanded",
+        "false"
+      );
+      await page.waitForTimeout(2_000);
+      expect((await listedThread(id))?.unread, "the folded thread").toBe(true);
+      await expect(line.getByRole("img", { exact: true, name: "Unread" })).toBeVisible();
+
+      await line.click();
+      await expectUnreadFromTheFirst(pane, 1, "One hour.");
+      await expectKeptRead(page, id, replyRowId(id));
+    } finally {
+      await alice.close();
+    }
+  });
+}
+
 test("a reply sent from the pane reaches the thread, and an Agent reply goes in the Agents page's mode", async ({
   browser,
 }) => {
@@ -445,7 +543,7 @@ test("a reply sent from the pane reaches the thread, and an Agent reply goes in 
     expect((await listedThread(agent))?.unread, "alice's Agent row").toBe(true);
     await selectRow(page, agentRowId(agent));
     await expect(pane.getByText("Green.", { exact: true })).toBeVisible();
-    const comment = pane.getByRole("textbox", { name: "Comment" });
+    const comment = pane.getByRole("textbox", { name: "Reply" });
     await comment.fill("Hold the mirror for an hour.");
     await expect(comment).toHaveValue("Hold the mirror for an hour.");
     await pane.getByRole("button", { name: "Send" }).click();

@@ -8,6 +8,7 @@ import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { createArtifactComment, editArtifact } from "./api";
 import { blockId } from "./editor";
 import {
+  expectUnreadFromTheFirst,
   headControls,
   inboxList,
   inboxPane,
@@ -274,10 +275,9 @@ async function keepsTheColumn(browser: Browser, run: QuestionRun): Promise<void>
         { ops: [{ find: ANCHORED_LINE, op: "delete" }], summary: "The anchored line goes" },
         session
       );
-      const firstUnread = pane.locator("[data-held-foot] [data-inbox-thread-unread]").first();
       await expect(pane.locator("[data-inbox-pane-fallback]")).toBeVisible();
       await openFootConversation(pane);
-      await expect(firstUnread).toContainText(THREAD_REPLY);
+      await expectUnreadFromTheFirst(pane, 2, THREAD_REPLY);
     }
   } finally {
     await alice.close();
@@ -629,6 +629,8 @@ test("a thread whose replies are served after the placement opens at its anchore
     expect(await belowHeadLine(page, headingOffset(page, SECTION_HEADING))).toBeGreaterThan(-8);
     await expect(pane.locator("[data-held-foot]").getByText(THREAD_REPLY)).toHaveCount(1);
     expect(await offsetInColumn(page, "[data-inbox-thread-turn]")).toBeGreaterThan(40);
+    await openFootConversation(pane);
+    await expectUnreadFromTheFirst(pane, 1, THREAD_REPLY);
   } finally {
     await alice.close();
   }

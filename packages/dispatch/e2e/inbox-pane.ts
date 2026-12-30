@@ -131,6 +131,40 @@ export async function openFootConversation(scope: Locator): Promise<void> {
   }, "the conversation in the foot is open").toPass({ timeout: 15_000 });
 }
 
+export async function expectUnreadFromTheFirst(
+  scope: Locator,
+  unread: number,
+  first: string | RegExp
+): Promise<void> {
+  const replies = scope.locator("[data-foot-replies]");
+  const marked = replies.locator("[data-inbox-thread-unread], [data-reply-unread]");
+  await expect(marked, "the replies marked unread").toHaveCount(unread);
+  await expect(
+    marked.getByRole("img", { exact: true, name: "Unread" }),
+    "each unread reply's mark"
+  ).toHaveCount(unread);
+  await expect(marked.first(), "the first unread reply").toContainText(first);
+  const place = await replies.evaluate((area) => {
+    const reply = area.querySelector("[data-inbox-thread-unread], [data-reply-unread]");
+    if (reply === null) throw new Error("no reply is marked unread");
+    const box = area.getBoundingClientRect();
+    const start = reply.getBoundingClientRect().top;
+    return {
+      belowTop: start - box.top,
+      room: box.height,
+      under: area.scrollHeight - area.clientHeight - area.scrollTop,
+    };
+  });
+  expect(place.belowTop, "the first unread reply starts in view").toBeGreaterThanOrEqual(-1);
+  expect(place.belowTop, "the first unread reply starts in view").toBeLessThan(place.room - 20);
+  if (place.under > 1) {
+    expect(
+      place.belowTop,
+      "more replies than the room holds start at the first unread one"
+    ).toBeLessThanOrEqual(13);
+  }
+}
+
 export function listScrollTop(page: Page): Promise<number> {
   return page.evaluate(() => {
     const list = document.querySelector<HTMLElement>('[data-testid="inbox-list"]');
