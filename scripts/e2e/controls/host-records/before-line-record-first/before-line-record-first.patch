@@ -1,0 +1,18 @@
+diff --git a/packages/envoy-client/src/host/record-delivery.ts b/packages/envoy-client/src/host/record-delivery.ts
+index 4843d409cfbcc74d5ce764a348bb4c3acafcee5f..154ce9951e3f1e49f2a02f41c34c6d987bcdac99 100644
+--- a/packages/envoy-client/src/host/record-delivery.ts
++++ b/packages/envoy-client/src/host/record-delivery.ts
+@@ -439,6 +439,13 @@
+               }
+               await settle(saved.outcome);
+               return;
++            }
++            if (request.command === undefined && decision.kind !== "handled") {
++              await persist({
++                kind: "passed-over",
++                shown: false,
++                reason: "message recorded before its conversation effect",
++              });
+             }
+             const row =
+               decision.kind === "handled" && decision.command !== undefined
