@@ -119,6 +119,9 @@ func (b *liveDispatch) showsWorkflow(key string) bool {
 }
 
 func (b *liveDispatch) serveWorkflow(key string, req *http.Request, w http.ResponseWriter) {
+	if releaseWindowSlowReads.Load() {
+		time.Sleep(2 * time.Second)
+	}
 	b.mu.Lock()
 	snapshot, shown := b.workflows[key]
 	if !shown {
@@ -1889,6 +1892,9 @@ func (b *liveDispatch) runLaunchesOf(key, run string) []liveRunLaunch {
 //   - people as readWorkflowPeopleFor: the status at the issue's revision and the event that set it, where the board
 //     holds that event; no approvals, asks, waits or notices, which the board holds none of. asks likewise.
 func (b *liveDispatch) answerWorkflow(key string, req *http.Request, w http.ResponseWriter) {
+	if releaseWindowSlowReads.Load() {
+		time.Sleep(2 * time.Second)
+	}
 	b.mu.Lock()
 	snapshot, held := b.workflowLocked(key)
 	b.mu.Unlock()
