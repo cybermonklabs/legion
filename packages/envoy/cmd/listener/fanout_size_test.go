@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -43,7 +42,7 @@ func TestRoleForwardFinishedBodyIncludesTheStoredFields(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			stamp := senderStamp(context.Background(), state.clk(), state.registry, state.sessions, sender)
+			stamp := senderStamp(fullStampContext(state), state.clk(), state.registry, state.sessions, sender)
 			build := func(text string) contracts.Envelope {
 				item := contracts.MessageEnvelope(listenerMessage(listenerwire.MessageBody{Source: "agent", SourceSession: sender, Message: text}, contracts.ExpectsReplyUnset), contracts.RoleTopicPrefix+role, bus.PublishDedupePrefix+id.New())
 				item.Sender = stamp
@@ -148,9 +147,9 @@ func TestKeptForwardAdmissionReservesItsWidestFields(t *testing.T) {
 	state := holdRouteBounds(withPublishRoute(t, budgetRouteDeps(t, client, clocktest.New(time.Now()), sender)))
 	holdDeliveryBounds(state.delivery)
 	state.finishedBodyLimit = true
-	stamp := senderStamp(context.Background(), state.clk(), state.registry, state.sessions, sender)
-	if stamp == nil {
-		t.Fatal("sender has no stamp")
+	stamp := senderStamp(fullStampContext(state), state.clk(), state.registry, state.sessions, sender)
+	if stamp == nil || stamp.Cwd == "" {
+		t.Fatalf("the sender's stamp is %+v, want one with its directory", stamp)
 	}
 	build := func(text string) contracts.Envelope {
 		item := contracts.MessageEnvelope(listenerMessage(listenerwire.MessageBody{Source: "agent", SourceSession: sender, Message: text}, contracts.ExpectsReplyUnset), contracts.RoleTopicPrefix+role, bus.PublishDedupePrefix+id.New())
@@ -285,9 +284,9 @@ func TestAStampedHandOffOfASendPastTheBoundIsRefused(t *testing.T) {
 		if err := sessions.Put(sender, session.SessionEntry{MachineID: "test-machine", Dir: "/work/sender"}); err != nil {
 			t.Fatal(err)
 		}
-		stamp := senderStamp(context.Background(), d.clk(), d.registry, sessions, sender)
-		if stamp == nil {
-			t.Fatal("sender has no stamp")
+		stamp := senderStamp(fullStampContext(d), d.clk(), d.registry, sessions, sender)
+		if stamp == nil || stamp.Cwd == "" {
+			t.Fatalf("the sender's stamp is %+v, want one with its directory", stamp)
 		}
 		build := func(text string, stamp *contracts.EnvelopeSender) contracts.Envelope {
 			item := contracts.AgentSendEnvelope(target, key, listenerMessage(listenerwire.MessageBody{Source: "dispatch", SourceSession: sender, Message: text}, contracts.ExpectsReplyUnset))
