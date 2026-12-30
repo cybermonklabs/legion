@@ -705,11 +705,13 @@ func (s *Server) LoadMessageReplyChains(ctx context.Context, q Queryer, seedIDs 
 	if len(seedIDs) == 0 {
 		return chains, nil, nil
 	}
-	query, arguments := messageReplyChainsQuery, []any{seedIDs}
-	if scopeFor != nil {
-		query, arguments = scopedMessageReplyChainsQuery, append(arguments, refs.VisibilityArg(*scopeFor))
+	var rows pgx.Rows
+	var err error
+	if scopeFor == nil {
+		rows, err = q.Query(ctx, messageReplyChainsQuery, seedIDs)
+	} else {
+		rows, err = q.Query(ctx, scopedMessageReplyChainsQuery, seedIDs, refs.VisibilityArg(*scopeFor))
 	}
-	rows, err := q.Query(ctx, query, arguments...)
 	if err != nil {
 		return nil, nil, err
 	}

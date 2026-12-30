@@ -6,7 +6,7 @@ load("//bazel/images:tags.bzl", "IMAGE_TAGS", "built_image_tag")
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 load("//scripts/e2e/lib:delivery-rank.bzl", "delivery_rank_tests")  # keep
-load("//scripts/e2e/lib:proofs.bzl", "daemon_proof_test", "live_proofs")
+load("//scripts/e2e/lib:proofs.bzl", "live_proofs")
 load(":agentsession_controls.bzl", "agentsession_controls")
 load(":architecture-guides.bzl", "architecture_guide_files")
 
@@ -187,7 +187,10 @@ harness_test(
         "test_probe",
     ],
     data = [
+        "e2e/merger-role/cases.json",
         "e2e/merger-role/probe.py",
+        "e2e/merger-role/rules/bot.json",
+        "e2e/merger-role/rules/train.json",
         "e2e/merger-role/test_probe.py",
     ],
 )
@@ -760,6 +763,7 @@ tool_harness_test(
 exports_files(
     [
         "bundled-dependencies.ts",
+        "fronted-pack-skills.sh",
         "daemon-contract.sh",
         "pi-plugin-prepack.sh",
         "plugin-skills.ts",
@@ -775,6 +779,9 @@ exports_files(
         "//packages/pi-envoy:__pkg__",
         "//packages/pi-legion:__pkg__",
         "//packages/pi-shared:__pkg__",
+        "//plugins/claude-code-cipher:__pkg__",
+        "//plugins/codex-cipher:__pkg__",
+        "//plugins/pi-cipher:__pkg__",
         "//plugins/pi-dispatch:__pkg__",
         "//scripts/e2e/lib:__pkg__",
     ],
