@@ -16,7 +16,7 @@ export const badgeSelectPageWrapper = `${badgeSelectPageFrame} md:min-h-8 has-fo
 export const badgeSelectPageBadge = `${badgeSelectBadge} max-w-full [overflow-wrap:anywhere]`;
 const badgeSelectTriggerFrame =
   "flex cursor-pointer items-center self-stretch rounded-md outline-none disabled:cursor-not-allowed";
-export const badgeSelectTrigger = `${badgeSelectTriggerFrame} ds-press md:min-h-8!`;
+export const badgeSelectTrigger = `${badgeSelectTriggerFrame} ds-press md:min-h-8! xl:any-pointer-coarse:min-w-11`;
 export const badgeSelectPageTrigger = `${badgeSelectTrigger} min-w-0 max-w-full`;
 export const badgeSelectHeaderTrigger = `${badgeSelectTriggerFrame} min-w-0 max-w-full max-xl:-my-2.5`;
 
