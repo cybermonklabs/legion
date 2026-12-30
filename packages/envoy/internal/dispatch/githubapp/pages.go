@@ -309,7 +309,7 @@ const WorkflowRunsPageSize = 10
 // MaxWorkflowRunsPage is the largest page a listing of workflow runs asks for. One run's object is
 // about 13 KB on average and more with a long commit message, so a listing of pages larger than
 // WorkflowRunsPageSize reads each page within PollResponseLimit rather than the 1 MiB bound.
-const MaxWorkflowRunsPage = 50
+const MaxWorkflowRunsPage = 100
 
 // ListWorkflowRuns lists runs in a created window, of the runs event started where event is not
 // empty and of every event where it is, perPage runs to a page (WorkflowRunsPageSize where perPage

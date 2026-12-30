@@ -149,7 +149,7 @@ const CIResultsQueueLimit = 24 * time.Hour
 // to the passes after it rather than reading faster.
 const CIResultsRequestPace = 500 * time.Millisecond
 
-const ciResultsRunsPerWindow = githubapp.MaxWorkflowRunsPage
+const ciResultsRunsPerWindow = 50
 
 var ciResultsPaths = [...]string{contracts.CIResultsPushPath, contracts.CIResultsPath}
 

@@ -888,6 +888,10 @@ The [HTTP API reference](/legion/dispatch/reference/api/) describes each operati
 - `GET /api/v2/merge-bot/shadow` compares proposals with actual merge-group runs and queue reads.
   A run's cause comes from its run-cause record. Agreement needs the same base and ordered member
   heads. Missing membership, entry evidence or tests does not imply agreement.
+  Each call asks GitHub for the day's `ci.yaml` runs, for each of the events `merge_group`, `push`
+  and `workflow_dispatch`: one request for each 100 runs, and at least one for each event. A list
+  of more than 1,000 runs is read in halves of the day. A repeated call pays again for each page
+  over 1 MiB, which is about 70 runs, because Dispatch keeps no larger answer.
 - `GET /api/v2/merge-bot/staging` reads stagings started on that day, including later pushes and
   terminal updates; with `by=ended` it reads instead the stagings that ended on that day, whatever
   day they started. It returns an empty list when none started (or ended). Departure test details

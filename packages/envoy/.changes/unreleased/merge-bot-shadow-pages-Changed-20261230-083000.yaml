@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The merge bot's shadow report asks GitHub for a day's CI runs in pages of 100, and no longer in pages of 10.
+  A day of 250 merge-group runs costs 3 requests in place of 25. The report stays the same.
+time: 2026-12-30T08:30:00Z
+custom:
+  Issue: merge-bot-shadow-pages
