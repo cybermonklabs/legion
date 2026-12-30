@@ -651,17 +651,6 @@ func probeWithoutCredential(t *testing.T, handler http.Handler, route core.ApiRo
 	return response
 }
 
-func routeProbeBodyValue(route core.ApiRouteForTest) any {
-	if route.Method == http.MethodGet {
-		return nil
-	}
-	var body map[string]any
-	if err := json.Unmarshal([]byte(testserver.RouteProbeBody(route)), &body); err != nil {
-		return nil
-	}
-	return body
-}
-
 type crossProject struct {
 	otherKey, otherIssue                           string
 	issue, comment, ask                            string
@@ -1052,7 +1041,7 @@ func crossProjectRequest(t *testing.T, handler http.Handler, route core.ApiRoute
 	case "POST /issues/{key}/artifacts/{slug}/versions", "POST /projects/{key}/artifacts/{slug}/versions":
 		return apitest.DispatchRequest(t, handler, route.Method, target, map[string]any{"summary": "A version under another project's key."}, "alice")
 	}
-	return apitest.DispatchRequest(t, handler, route.Method, target, routeProbeBodyValue(route), "alice")
+	return apitest.DispatchRequest(t, handler, route.Method, target, testserver.RouteProbeBodyValue(route), "alice")
 }
 
 func unversionedRoute(route core.ApiRouteForTest) string {
