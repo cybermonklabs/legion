@@ -35,16 +35,17 @@ type columnChange struct {
 	risk     string
 }
 
-type btreeIndex struct {
+type indexCheck struct {
 	Migration string
 	SQL       string
 	Schema    string
 	Table     string
 	Name      string
+	Method    string
 	Columns   []string
 }
 
-func (index btreeIndex) table() column {
+func (index indexCheck) table() column {
 	schema := index.Schema
 	if schema == "" {
 		schema = "public"
@@ -52,15 +53,19 @@ func (index btreeIndex) table() column {
 	return column{relation: relation{schema: schema, table: index.Table}}
 }
 
-func (index btreeIndex) label() string {
+func (index indexCheck) label() string {
 	if index.Name == "" {
 		return fmt.Sprintf("index on %s", index.table())
 	}
 	return fmt.Sprintf("index %s on %s", index.Name, index.table())
 }
 
-func (index btreeIndex) refusal(problem string) error {
-	return fmt.Errorf("migration %s: B-tree %s %s: %s", index.Migration, index.label(), problem, index.SQL)
+func (index indexCheck) refusal(problem string) error {
+	method := strings.ToUpper(index.Method)
+	if index.Method == "btree" {
+		method = "B-tree"
+	}
+	return fmt.Errorf("migration %s: %s %s %s: %s", index.Migration, method, index.label(), problem, index.SQL)
 }
 
 func (change columnChange) description() string {
@@ -185,7 +190,7 @@ func classifyDDL(node *pgquery.Node) ([]columnChange, bool) {
 
 func classifyIndex(index *pgquery.IndexStmt) (migration, error) {
 	rel := index.GetRelation()
-	info := btreeIndex{Schema: rel.GetSchemaname(), Table: rel.GetRelname(), Name: index.GetIdxname()}
+	info := indexCheck{Schema: rel.GetSchemaname(), Table: rel.GetRelname(), Name: index.GetIdxname(), Method: index.GetAccessMethod()}
 	if index.GetWhereClause() != nil {
 		return migration{}, fmt.Errorf("%s has a WHERE predicate", info.label())
 	}
@@ -208,10 +213,13 @@ func classifyIndex(index *pgquery.IndexStmt) (migration, error) {
 		table := info.table()
 		return migration{changes: []columnChange{{column: table, risk: "adds a UNIQUE index to " + table.String()}}}, nil
 	}
-	if method := index.GetAccessMethod(); method == "" || method == "btree" {
-		return migration{indexes: []btreeIndex{info}}, nil
+	if info.Method == "hash" {
+		return migration{}, nil
 	}
-	return migration{}, nil
+	if info.Method == "" {
+		info.Method = "btree"
+	}
+	return migration{indexes: []indexCheck{info}}, nil
 }
 
 func classifyCreatedTable(create *pgquery.CreateStmt) ([]columnChange, bool) {

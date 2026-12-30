@@ -27,7 +27,7 @@ const replayClone = "rollback replay used a candidate-migrated clone"
 const exactCatalogTest = "TestMigrateAppliesNothingASecondTime"
 const catalogEquivalenceTest = "TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase"
 const replayTestSkip = "^(" + exactCatalogTest + "|" + catalogEquivalenceTest + ")$"
-const replayIndexManifest = ".rollback-btree-indexes.json"
+const replayIndexManifest = ".rollback-indexes.json"
 
 func applyReplayMigrations(ctx context.Context, out io.Writer, dir string) error {
 	dsn := os.Getenv(replayDSN)
@@ -64,11 +64,11 @@ func applyReplayMigrations(ctx context.Context, out io.Writer, dir string) error
 func checkReplayIndexes(ctx context.Context, pool *pg.Pool, dir string) error {
 	data, err := os.ReadFile(filepath.Join(dir, replayIndexManifest))
 	if err != nil {
-		return fmt.Errorf("read B-tree checks for rollback replay: %w", err)
+		return fmt.Errorf("read index checks for rollback replay: %w", err)
 	}
-	var indexes []btreeIndex
+	var indexes []indexCheck
 	if err := json.Unmarshal(data, &indexes); err != nil {
-		return fmt.Errorf("read B-tree checks for rollback replay: %w", err)
+		return fmt.Errorf("read index checks for rollback replay: %w", err)
 	}
 	if len(indexes) == 0 {
 		return nil
@@ -84,7 +84,7 @@ func checkReplayIndexes(ctx context.Context, pool *pg.Pool, dir string) error {
 		limit := (blockSize-pageOverhead)/3/itemAlignment*itemAlignment - heapTIDSize
 		var problems []error
 		for _, index := range indexes {
-			if err := checkIndexWidth(ctx, tx, index, limit); err != nil {
+			if err := checkReplayIndex(ctx, tx, index, limit); err != nil {
 				problems = append(problems, err)
 			}
 		}
@@ -92,7 +92,7 @@ func checkReplayIndexes(ctx context.Context, pool *pg.Pool, dir string) error {
 	})
 }
 
-func checkIndexWidth(ctx context.Context, tx pg.Tx, index btreeIndex, limit int64) error {
+func checkReplayIndex(ctx context.Context, tx pg.Tx, index indexCheck, limit int64) error {
 	rows, err := tx.Query(ctx, pg.Read(`
 		select target.oid is not null, key.name,
 		       coalesce(pg_catalog.format_type(a.atttypid, a.atttypmod), 'absent'),
@@ -132,6 +132,9 @@ func checkIndexWidth(ctx context.Context, tx pg.Tx, index btreeIndex, limit int6
 		if !tableExists {
 			continue
 		}
+		if index.Method != "btree" {
+			return index.refusal("uses an access method without a write-compatibility check for this existing table")
+		}
 		if width == 0 {
 			return index.refusal(fmt.Sprintf("cannot prove a byte bound for column %s.%s (%s) in the previous release", index.table(), name, typ))
 		}
@@ -149,7 +152,7 @@ func checkIndexWidth(ctx context.Context, tx pg.Tx, index btreeIndex, limit int6
 	return nil
 }
 
-func replayMigrations(out io.Writer, previous, release, candidate string, pending int, indexes []btreeIndex) error {
+func replayMigrations(out io.Writer, previous, release, candidate string, pending int, indexes []indexCheck) error {
 	if os.Getenv("LEGION_TEST_PG_DSN") == "" {
 		return errors.New("rollback replay requires an isolated PostgreSQL server in LEGION_TEST_PG_DSN")
 	}
@@ -173,11 +176,11 @@ func replayMigrations(out io.Writer, previous, release, candidate string, pendin
 	}
 	checks, err := os.OpenFile(filepath.Join(migrationsDir, replayIndexManifest), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return fmt.Errorf("create B-tree checks for rollback replay: %w", err)
+		return fmt.Errorf("create index checks for rollback replay: %w", err)
 	}
 	_, err = checks.Write(manifest)
 	if err := errors.Join(err, checks.Close()); err != nil {
-		return fmt.Errorf("write B-tree checks for rollback replay: %w", err)
+		return fmt.Errorf("write index checks for rollback replay: %w", err)
 	}
 	previousTree := filepath.Join(base, "previous")
 	if err := os.Mkdir(previousTree, 0o700); err != nil {

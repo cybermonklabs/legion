@@ -158,29 +158,33 @@ func TestMigrationRollbackDDL(t *testing.T) {
 	}
 }
 
-func TestPlainIndexesCarryAllBtreeColumnsIntoReplay(t *testing.T) {
+func TestPlainIndexesCarryPreviousTableChecksIntoReplay(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		sql     string
+		method  string
 		columns []string
 	}{
-		{"implicit B-tree", "create index rollback_probe on project_pauses (reason);", []string{"reason"}},
-		{"explicit B-tree on parenthesized column", "create index rollback_probe on project_pauses using btree ((reason));", []string{"reason"}},
-		{"B-tree with included column", "create index rollback_probe on project_pauses ((id)) include (reason);", []string{"id", "reason"}},
-		{"hash index", "create index rollback_probe on project_pauses using hash (reason);", nil},
+		{"implicit B-tree", "create index rollback_probe on project_pauses (reason);", "btree", []string{"reason"}},
+		{"explicit B-tree on parenthesized column", "create index rollback_probe on project_pauses using btree ((reason));", "btree", []string{"reason"}},
+		{"B-tree with included column", "create index rollback_probe on project_pauses ((id)) include (reason);", "btree", []string{"id", "reason"}},
+		{"BRIN on pause reason", "create index rollback_probe on project_pauses using brin (reason);", "brin", []string{"reason"}},
+		{"GIN with plain key", "create index rollback_probe on project_pauses using gin (reason gin_trgm_ops);", "gin", []string{"reason"}},
+		{"GiST with plain key", "create index rollback_probe on project_pauses using gist (reason gist_text_ops);", "gist", []string{"reason"}},
+		{"hash index", "create index rollback_probe on project_pauses using hash (reason);", "", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			result, err := classifyMigration(tc.sql)
 			if err != nil {
 				t.Fatal(err)
 			}
-			var want []btreeIndex
+			var want []indexCheck
 			if tc.columns != nil {
-				want = []btreeIndex{{SQL: tc.sql, Table: "project_pauses", Name: "rollback_probe", Columns: tc.columns}}
+				want = []indexCheck{{SQL: tc.sql, Table: "project_pauses", Name: "rollback_probe", Method: tc.method, Columns: tc.columns}}
 			}
 			if !reflect.DeepEqual(result.indexes, want) || len(result.changes) != 0 {
-				t.Fatalf("migration = %+v, want only B-tree checks %+v", result, want)
+				t.Fatalf("migration = %+v, want only index checks %+v", result, want)
 			}
 		})
 	}

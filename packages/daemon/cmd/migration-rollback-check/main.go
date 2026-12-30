@@ -86,7 +86,7 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 	}
 	var loaded []migration
 	var targets []columnChange
-	var indexes []btreeIndex
+	var indexes []indexCheck
 	var problems []error
 	for filename := range strings.SplitSeq(string(bytes.TrimSuffix(paths, []byte{0})), "\x00") {
 		if filename == "" {
@@ -117,6 +117,10 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 		problems = append(problems, replayMigrations(out, previous, release, candidate, len(loaded), indexes))
 	} else {
 		for _, index := range indexes {
+			if index.Method != "btree" {
+				problems = append(problems, index.refusal("requires PostgreSQL replay to check the previous schema"))
+				continue
+			}
 			problems = append(problems, index.refusal("requires PostgreSQL replay to prove column bounds in the previous release"))
 		}
 	}
@@ -126,7 +130,7 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 type migration struct {
 	path    string
 	changes []columnChange
-	indexes []btreeIndex
+	indexes []indexCheck
 }
 
 func checkReferences(previous string, loaded []migration, targets []columnChange) error {
