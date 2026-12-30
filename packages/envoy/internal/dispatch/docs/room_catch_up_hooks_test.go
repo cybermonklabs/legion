@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/persistence"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
@@ -99,7 +100,7 @@ func TestTwoRoomsCatchUpWhileSettlementsHoldBothSharedConnections(t *testing.T) 
 	barrier := &catchUpAcquireBarrier{entered: make(chan string, len(rooms)), release: make(chan struct{})}
 	small, shared := storetest.ReopenedWithPool(t, database, func(config *pgxpool.Config) {
 		config.MaxConns, config.MinConns, config.MinIdleConns = 2, 0, 0
-		config.ConnConfig.Tracer = barrier
+		config.ConnConfig.Tracer = multitracer.New(barrier)
 	})
 	service, server := newTestServiceInstance(t, small)
 	holdRoomsResident(t, service)
