@@ -441,7 +441,7 @@ var BackfillIndexes = []BackfillIndex{
 	{Name: "document_blocks_naming_no_node", Version: 20261119020900},
 	{Name: "block_refs_naming_no_node", Version: 20261119021000},
 	{Name: "events_message_state", Version: 20261120140004},
-	{Name: "comments_naming_no_node", Version: 20261227170058},
+	{Name: "comments_naming_no_node", Version: 20261230170058},
 }
 
 const backfillIndexesNotUsable = `

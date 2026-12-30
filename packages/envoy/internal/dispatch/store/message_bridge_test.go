@@ -582,7 +582,7 @@ func TestTheBridgeRefusesAMessageWithNeitherAnIssueNorASession(t *testing.T) {
 	toRole := message(nil, new("role:reviewer"))
 	b.exec(`insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1, 1, 'steer', '', 'failed')`, toRole)
 
-	refused("20261227170104 refuses: 1 message(s)")
+	refused("20261230170104 refuses: 1 message(s)")
 	b.want("the bridge's triggers and functions", "0", `
 		select (select count(*) from pg_trigger where tgname ~ '^(write|delete|name)_.*_of_(message|comment)$')
 			+ (select count(*) from pg_proc where proname ~ '^(message_(comments?|thread|bridge)|comment_message)_')`)
@@ -598,7 +598,7 @@ func TestTheBridgeRefusesAMessageWithNeitherAnIssueNorASession(t *testing.T) {
 	}
 
 	message(nil, new("session:"))
-	refused("20261227170104 refuses: 2 message(s)")
+	refused("20261230170104 refuses: 2 message(s)")
 
 	b.exec(`update messages set issue_key = 'BRIDGE-1' where issue_key is null and target not like 'session:_%'`)
 	if err := b.database.Migrate(ctx); err != nil {

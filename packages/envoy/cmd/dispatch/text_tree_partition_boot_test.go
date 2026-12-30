@@ -145,10 +145,10 @@ func TestDispatchServesWhileCoveringIndexesWaitForAnOldSnapshot(t *testing.T) {
 			             (20261222175303, 'server_build_announcements_unpublished'),
 			             (20261222175305, 'issue_task_progress_rules_rule'),
 			             (20261222175310, 'server_processes_heartbeat_at'),
-			             (20261227170001, 'comments_direct_session_created'),
-			             (20261227170002, 'comments_broadcast_position'),
-			             (20261227170058, 'comments_naming_no_node'),
-			             (20261227170100, 'comments_direct_roots')) as wanted(version, name)
+			             (20261230170001, 'comments_direct_session_created'),
+			             (20261230170002, 'comments_broadcast_position'),
+			             (20261230170058, 'comments_naming_no_node'),
+			             (20261230170100, 'comments_direct_roots')) as wanted(version, name)
 			join schema_migrations using (version)
 			join pg_index i on i.indexrelid = to_regclass(wanted.name)
 			where i.indisvalid and i.indisready and i.indislive`).Scan(&built); err != nil {

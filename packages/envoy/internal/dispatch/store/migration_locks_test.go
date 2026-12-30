@@ -260,20 +260,20 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261229230807_workflow_step_aggregate_views": {},
 	}
 
-	wantAboveAccessRead["20261227170000_comments_direct_posts"] = map[string][]string{
+	wantAboveAccessRead["20261230170000_comments_direct_posts"] = map[string][]string{
 		"comments": {"AccessExclusiveLock"},
 	}
-	wantAboveAccessRead["20261227170008_comments_broadcast_id_fkey"] = map[string][]string{
+	wantAboveAccessRead["20261230170008_comments_broadcast_id_fkey"] = map[string][]string{
 		"broadcasts": {"ShareRowExclusiveLock"},
 		"comments":   {"ShareRowExclusiveLock"},
 	}
-	wantAboveAccessRead["20261227170016_comments_moved"] = map[string][]string{
+	wantAboveAccessRead["20261230170016_comments_moved"] = map[string][]string{
 		"comments": {"AccessExclusiveLock"},
 	}
-	wantAboveAccessRead["20261227170017_comments_answer_target"] = map[string][]string{
+	wantAboveAccessRead["20261230170017_comments_answer_target"] = map[string][]string{
 		"comments": {"AccessExclusiveLock"},
 	}
-	wantAboveAccessRead["20261227170104_message_bridge"] = map[string][]string{
+	wantAboveAccessRead["20261230170104_message_bridge"] = map[string][]string{
 		"comment_deliveries":          {"ShareRowExclusiveLock"},
 		"comments":                    {"ShareRowExclusiveLock"},
 		"going_request_posts":         {"ShareRowExclusiveLock"},

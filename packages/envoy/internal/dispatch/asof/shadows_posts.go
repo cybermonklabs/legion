@@ -232,7 +232,7 @@ func CommentHistoryRowsAtCut(cut string) string {
 //     cut reads deleted with no body, and with no suggestion, which its delete cleared, as the
 //     present read gives it.
 //   - search: what the comments_search trigger computes, from the body at the cut, and null for a
-//     comment with no issue and no document, for which the trigger computes none (20261227170014).
+//     comment with no issue and no document, for which the trigger computes none (20261230170014).
 //
 // Each read of the comment's events is a lateral join of one row, by the comment's id in their
 // payload, so it reads events_comment_state for that comment, and events_message_state too for a

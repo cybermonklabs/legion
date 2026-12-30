@@ -40,7 +40,7 @@ import (
 // Negative controls: with the comment arms' filter (searchCommentOwned) answering true, and the
 // page reading a hit's missing issue key as empty (scanSearchRows fails on a hit of no owner, which
 // no arm offers while the filter stands), the search at a cut names each post to every caller,
-// alice among them. With comment_block_state_owner (20261227170031) dropped, each post holds a
+// alice among them. With comment_block_state_owner (20261230170031) dropped, each post holds a
 // window after the passes.
 func TestNoSearchFindsADirectPost(t *testing.T) {
 	t.Parallel()

@@ -27,7 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const releaseOneBridgeMigration = 20261227170104
+const releaseOneBridgeMigration = 20261230170104
 
 func openReleaseOneBaseBuild(t *testing.T) previousBuild {
 	t.Helper()
