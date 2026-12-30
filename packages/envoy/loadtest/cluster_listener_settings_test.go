@@ -542,7 +542,7 @@ var copyListenerUnsetSettings = map[string]unrendered{
 	"ENVOY_CI_DEBOUNCE":                     {"", whyDefault},
 	"ENVOY_EDGE_PROJECTS":                   {"", whyDefault},
 	"ENVOY_GITHUB_CI_COPIES":                {"", whyDefault},
-	"ENVOY_GITHUB_BODIES":                   {"", whyDefault},
+	"ENVOY_GITHUB_BODIES":                   {"on", whyLive},
 	"ENVOY_GITHUB_MENTION_TRIGGER":          {"", whyDefault},
 	"ENVOY_GITHUB_REPOSITORY_RENAMES":       {"", whyDefault},
 	"ENVOY_HOST_BRIDGE":                     {"", whyDefault},
