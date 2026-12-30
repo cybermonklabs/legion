@@ -32,7 +32,6 @@ import {
 } from "./inbox-threads";
 import { bandHeadings } from "./inbox-view";
 import { setExpanded } from "./settled";
-import { expect, type Page, test } from "./test";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
