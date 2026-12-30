@@ -29,11 +29,11 @@ Do not ask a person to approve a secrets-broker request, renew a broker grant or
 
 ## 2. Draft an answerable question
 
-Apply `skill://plain-words` to the question, facts and choices, including its terminology check on first use.
+Read `skill://plain-words` before drafting. Apply its first-use terminology check to the question, facts and choices.
 When you cite a requirement, say what it requires the person or system to do.
 
 - **Decision.** Ask for one decision or act.
-  Before asking how to keep, route or repair items, check which items a person-approved requirement says must stay.
+  For a request to keep, route or repair existing items, ask which items should stay and what to do with the ones the person keeps. If a person-approved decision already settles which items stay, ask what to do with those items.
   First state the outcome, cost or risk the person controls. Give the facts they need before asking the question.
   For a standalone ask, read the text limits in `skill://asking-well/references/sending.md#standalone-ask` before drafting.
 
@@ -44,7 +44,7 @@ When you cite a requirement, say what it requires the person or system to do.
   Link each record you name with words that describe it.
 
 - **Choices.** Give each real choice its own option, with its consequence and cost there rather than in the question.
-  Offer deletion of the items themselves when the person can choose it. Say what stops and ask the person to name the items to delete in their answer.
+  When the decision includes which items should stay, give deletion its own option. Say what deleting the items stops and ask the person to name the items to delete in their answer.
   In an ask for authority, offer the stock tool or no new write as an option wherever it is a real choice, even when a design that agents approved excludes it.
   In each option, say which person-approved requirement it leaves unmet, and mark each guarantee, kept or dropped, that only an agent proposed.
   Offering an option changes no requirement and permits no act.
