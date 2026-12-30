@@ -33,6 +33,8 @@ type ciFileResult struct {
 
 var errCIFileBudgetHold = errors.New("legion ci-file: GitHub budget")
 
+// The shell download procedure in the role prompts names this file, so a reader without ci-file
+// that finds the claim reads the download too.
 const ciFileRedirectedResult = "redirected-download"
 const ciFileHoldSuffix = ".budget-hold"
 const ciFileDiagnosticLimit = 4096

@@ -145,8 +145,8 @@ You are done when the required local checks pass and you see the changed behavio
   Read the copy if it exists.
   Otherwise claim it in a shell with `mkdir -p <its directory> && mkdir <copy>.claim`.
   If you made the claim, download the file to a temporary name in that directory and rename it to the copy; if any step fails, write the reason to a temporary file in `<copy>.claim` and rename it to `<copy>.claim/error`.
-  If the claim was there, wait in the shell, up to 5 minutes, until the copy or that error exists, checking only those local files (not a CI read); read the copy if it exists, and if neither exists at the end, write `timeout` to that error in the same way.
-  Without the copy (a `mkdir` failed for another reason than an existing claim, a step failed, or the wait ended), report the file UNKNOWN with the reason (that error, the error file's text, or the timeout), and do not download it.
+  If the claim was there, wait in the shell, up to 5 minutes, until the copy, `<copy>.claim/redirected-download` or that error exists, checking only those local files (not a CI read); read the copy or `<copy>.claim/redirected-download` if one exists, and if none exists at the end, write `timeout` to that error in the same way.
+  Without the copy or `<copy>.claim/redirected-download` (a `mkdir` failed for another reason than an existing claim, a step failed, or the wait ended), report the file UNKNOWN with the reason (that error, the error file's text, or the timeout), and do not download it.
   Leave the copy, the claim and its error in place.
   Your caller waits for CI on Envoy events.
   Run and rerun checks as the workflow requires, without starting CI jobs.

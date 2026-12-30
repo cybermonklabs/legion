@@ -61,10 +61,10 @@ Find faults that threaten the goal. Say when a request conflicts with the goal o
   > Otherwise claim it in a shell with `mkdir -p <its directory> && mkdir <copy>.claim`.
   > If you made the claim, download the file to a temporary name in that directory and rename it to the copy.
   > If any step fails, write the reason to a temporary file in `<copy>.claim` and rename it to `<copy>.claim/error`.
-  > If the claim already exists, check only the local copy and error files for up to five minutes.
-  > Read the copy if it appears.
-  > If neither file appears, write `timeout` to the error file the same way.
-  > Without the copy, report the file UNKNOWN with the error or timeout and send no further request for that file.
+  > If the claim already exists, check only the local copy, `<copy>.claim/redirected-download` and the error file for up to five minutes.
+  > Read the copy or `<copy>.claim/redirected-download` if one appears: `legion ci-file` keeps a download that followed a repository redirect there and makes no copy.
+  > If none of these files appears, write `timeout` to the error file the same way.
+  > Without the copy or `<copy>.claim/redirected-download`, report the file UNKNOWN with the error or timeout and send no further request for that file.
   > Leave the copy, claim and any error in place.
   > Return the result to your caller.
   > Your caller waits for CI on Envoy events.

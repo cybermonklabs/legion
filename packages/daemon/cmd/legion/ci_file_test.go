@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -279,6 +281,56 @@ func TestCIFileJoinedReaderReceivesTheBudgetDeferral(t *testing.T) {
 	})
 	if code != 0 || body.String() != "download after the hold" {
 		t.Fatalf("read after deferral: exit %d, stdout %q", code, &body)
+	}
+}
+
+func TestCIFileShellReaderThatFindsARedirectedClaimReadsItsDownload(t *testing.T) {
+	t.Setenv("LEGION_GH_OWNERS_DIR", "")
+	root := t.TempDir()
+	const body = "the redirected log\n"
+	var stdout, stderr bytes.Buffer
+	code := readCIFile(t.Context(), root, []string{"job-log", "acme/widgets", "123"}, &stdout, &stderr,
+		func(_ context.Context, _ []string, out, _ io.Writer) ciFileResult {
+			io.WriteString(out, body)
+			return ciFileResult{repositoryRedirect: true}
+		})
+	if code != 0 || stdout.String() != body {
+		t.Fatalf("redirected download: exit %d, stdout %q, stderr %q", code, &stdout, &stderr)
+	}
+	copyPath := filepath.Join(root, "acme", "widgets", "job-123.log")
+	if _, err := os.Lstat(copyPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the redirected download published a copy: %v", err)
+	}
+	composer, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimFile := regexp.MustCompile("`<copy>(\\.claim/[^`]+)`")
+	for _, part := range []string{"pod.md", "common.md"} {
+		text, err := os.ReadFile(composer.Part(part))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var steps []string
+		for line := range strings.Lines(string(text)) {
+			if strings.Contains(line, "If the claim already exists,") {
+				steps = append(steps, line)
+			}
+		}
+		if len(steps) != 1 {
+			t.Fatalf("%s gives %d shell steps for a reader that finds a claim, want 1", part, len(steps))
+		}
+		var checked []string
+		found := false
+		for _, match := range claimFile.FindAllStringSubmatch(steps[0], -1) {
+			checked = append(checked, match[1])
+			if data, err := os.ReadFile(copyPath + match[1]); err == nil && string(data) == body {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("%s: a shell reader that finds the claim checks the copy and %q, and none holds the redirected download", part, checked)
+		}
 	}
 }
 

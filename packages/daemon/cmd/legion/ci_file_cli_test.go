@@ -404,7 +404,6 @@ func TestCIFileCommandKeepsRepositoryRedirectOutOfPublishedCopies(t *testing.T) 
 				}
 			}
 			want = append(want, [2]string{host, fixture.target}, [2]string{storageHost, signed})
-			t.Logf("redirected download requests over two reads: %v", want)
 			var got [][2]string
 			for _, request := range proxy.relayTake() {
 				if request.method != "GET" {
@@ -412,6 +411,7 @@ func TestCIFileCommandKeepsRepositoryRedirectOutOfPublishedCopies(t *testing.T) 
 				}
 				got = append(got, [2]string{request.host, request.uri})
 			}
+			t.Logf("redirected download requests over two reads: %v", got)
 			if !slices.Equal(got, want) {
 				t.Fatalf("redirected reads sent %v, want %v", got, want)
 			}
