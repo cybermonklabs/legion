@@ -1,11 +1,10 @@
-import type { KeyboardEventHandler } from "react";
-import { heldEnter } from "./held-enter";
+import type { KeyboardEvent } from "react";
 
-export function pressOnce<Pressed extends Element>(
-  onKeyDown?: KeyboardEventHandler<Pressed>
-): KeyboardEventHandler<Pressed> {
+export function pressOnce<Event extends KeyboardEvent>(
+  onKeyDown?: (event: Event) => void
+): (event: Event) => void {
   return (event) => {
     onKeyDown?.(event);
-    if (heldEnter(event)) event.preventDefault();
+    if (event.repeat && event.key === "Enter") event.preventDefault();
   };
 }
