@@ -39,7 +39,7 @@ import {
 import { type KeptSurfaceWrite, keptNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import type { InboxFilters } from "./grouping";
 import { type InboxListRow, rowId } from "./list-row";
-import { withUnreadTaken } from "./one-read";
+import { type UnreadTaken, unreadTaken, withUnreadGiven, withUnreadTaken } from "./one-read";
 import { type InboxWriteScope, inboxWriteScope, inWriteScope } from "./write-scope";
 
 export interface InboxDismissRow {
@@ -204,7 +204,7 @@ function withRows(answer: MyRepliesResponse, dropped: readonly DroppedRow[]): My
 }
 
 interface DismissRollback {
-  readonly count: MeInboxCounts | undefined;
+  readonly taken: UnreadTaken | undefined;
   readonly inbox: readonly DroppedRow[];
   readonly dismissed: readonly (readonly DroppedRow[])[];
 }
@@ -301,7 +301,12 @@ export function useInboxDismiss({
               ),
             }
       );
-      if (rollback.count !== undefined) queryClient.setQueryData(countKey, rollback.count);
+      const { taken } = rollback;
+      if (taken !== undefined) {
+        queryClient.setQueryData<MeInboxCounts>(countKey, (current) =>
+          current === undefined ? current : withUnreadGiven(current, taken)
+        );
+      }
     },
     onMutate: async (input) => {
       setRefusal(undefined);
@@ -332,12 +337,13 @@ export function useInboxDismiss({
           queryClient.setQueryData(inboxKey, applied.answer);
         }
       }
-      const count = queryClient.getQueryData(countKey);
+      const count = queryClient.getQueryData<MeInboxCounts>(countKey);
       const unread = inbox.filter(({ row }) => row.unread).length;
-      if (count !== undefined && unread > 0) {
+      const taken = count === undefined || unread === 0 ? undefined : unreadTaken(count, unread);
+      if (count !== undefined && taken !== undefined) {
         queryClient.setQueryData(countKey, withUnreadTaken(count, unread));
       }
-      return { count: unread > 0 ? count : undefined, dismissed, inbox };
+      return { dismissed, inbox, taken };
     },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: myRepliesKey });

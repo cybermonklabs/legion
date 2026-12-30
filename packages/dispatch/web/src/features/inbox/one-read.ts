@@ -64,11 +64,28 @@ export function listHoldsAsksOf(waitingOn: string, person: string, viewer: strin
   );
 }
 
+export interface UnreadTaken {
+  readonly needs_you: number;
+  readonly threads_unread: number;
+}
+
+export function unreadTaken(counts: MeInboxCounts, unread: number): UnreadTaken {
+  const threads = Math.min(unread, counts.threads_unread);
+  return { needs_you: Math.min(threads, counts.needs_you), threads_unread: threads };
+}
+
 export function withUnreadTaken(counts: MeInboxCounts, unread: number): MeInboxCounts {
-  const taken = Math.min(unread, counts.threads_unread);
+  return withUnreadMoved(counts, unreadTaken(counts, unread), -1);
+}
+
+export function withUnreadGiven(counts: MeInboxCounts, taken: UnreadTaken): MeInboxCounts {
+  return withUnreadMoved(counts, taken, 1);
+}
+
+function withUnreadMoved(counts: MeInboxCounts, moved: UnreadTaken, sign: 1 | -1): MeInboxCounts {
   return {
     ...counts,
-    needs_you: Math.max(0, counts.needs_you - taken),
-    threads_unread: counts.threads_unread - taken,
+    needs_you: counts.needs_you + sign * moved.needs_you,
+    threads_unread: counts.threads_unread + sign * moved.threads_unread,
   };
 }

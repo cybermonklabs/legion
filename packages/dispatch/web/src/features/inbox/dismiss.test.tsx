@@ -778,6 +778,60 @@ test("a read of either view or the count asked while a dismiss is out waits for 
   );
 });
 
+test("two refused Mutes give back only what each took from the Inbox number", async () => {
+  const held = new ApiError(503, { code: "INBOX_MUTE_HELD", error: "Mute is held." });
+  const answers = [
+    Promise.withResolvers<{ dismissed: number }>(),
+    Promise.withResolvers<{ dismissed: number }>(),
+  ];
+  const mute = answerRoute<() => Promise<{ dismissed: number }>>("POST", "/api/v2/me/inbox/mute");
+  for (const answer of answers) mute.mockReturnValueOnce(answer.promise);
+  const rows = [replyRow("c1"), replyRow("c9")];
+  const client = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
+  client.setQueryData(inboxThreadsQuery().queryKey, { ...threadsRead(rows), mute_held: false });
+  client.setQueryData(myInboxCountQuery().queryKey, {
+    asks_waiting: 0,
+    by_type: {},
+    needs_you: 2,
+    threads_unread: 2,
+  });
+  const { result } = renderHook(
+    () => ({
+      count: useQuery(myInboxCountQuery()).data,
+      dismiss: useInboxDismiss(),
+    }),
+    {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    }
+  );
+  for (const row of rows) {
+    act(() =>
+      result.current.dismiss.submit({
+        fromDismissed: false,
+        mute: true,
+        rows: [dismissThreadRow(row)],
+      })
+    );
+  }
+  await waitFor(() => expect(mute).toHaveBeenCalledTimes(1));
+  expect(result.current.count).toMatchObject({ needs_you: 0, threads_unread: 0 });
+  for (const answer of answers) {
+    await act(async () => {
+      answer.reject(held);
+      await settle();
+    });
+    await waitFor(() => expect(mute).toHaveBeenCalledTimes(2));
+  }
+  await waitFor(() =>
+    expect(result.current.count).toMatchObject({ needs_you: 2, threads_unread: 2 })
+  );
+});
+
 function renderSelection() {
   const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
