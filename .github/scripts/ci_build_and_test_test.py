@@ -292,7 +292,7 @@ class PackagePartsStepTest(BuildAndTestStep):
         first = steps[0]
         self.assertEqual("Check package job results", first["name"])
         self.assertEqual(".", first["working-directory"])
-        self.assertEqual("always() && github.job == 'ci' && env.LEGION_PACKAGE_TESTS == 'required'", first["if"])
+        self.assertEqual("always() && env.LEGION_PACKAGE_TESTS == 'required'", first["if"])
         for step in steps[1:]:
             if step.get("if", "").startswith("always()") and step.get("name") != "Stop isolated test Docker":
                 self.assertIn(f"steps.{first['id']}.outcome != 'failure'", step["if"])
@@ -305,6 +305,15 @@ class PackagePartsStepTest(BuildAndTestStep):
                                         LEGION_PART_RESULT=workers, LEGION_PACKAGE_PARTS=parts)
                         expected = plan == "success" and workers == ("success" if parts else "skipped")
                         self.assertEqual(expected, ran.returncode == 0, ran.stdout + ran.stderr)
+
+    def test_workers_require_a_plan_from_the_same_attempt_before_checkout(self):
+        for attempt in ("2", "1", ""):
+            with self.subTest(plan_attempt=attempt):
+                ran = self.step("Check package job results", self.temp, GITHUB_JOB="package-part",
+                                GITHUB_RUN_ATTEMPT="2", LEGION_PLAN_ATTEMPT=attempt)
+                self.assertEqual(attempt == "2", ran.returncode == 0, ran.stdout + ran.stderr)
+                if attempt != "2":
+                    self.assertIn("re-run all jobs", ran.stdout)
 
     def test_workers_run_only_their_tests_and_ci_accepts_their_evidence_without_running_bazel(self):
         for part, labels in self.parts.items():

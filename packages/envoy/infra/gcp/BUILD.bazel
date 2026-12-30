@@ -50,6 +50,9 @@ go_library(
         "//packages/envoy/infra/nats",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/netaddr",
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/policy",
+        "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/legion/statetoken",
@@ -91,6 +94,7 @@ go_library(
         "@com_github_pulumi_pulumi_sdk_v3//go/pulumi/internals",
         "@com_github_pulumi_pulumi_tailscale_sdk//go/tailscale",
         "@in_gopkg_yaml_v3//:yaml_v3",
+        "@org_golang_x_net//http/httpguts",
         "@org_golang_x_net//idna",
     ],
 )
