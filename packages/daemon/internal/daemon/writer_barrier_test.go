@@ -202,13 +202,6 @@ func resumeThroughTheService(t *testing.T) (*store.Pool, func(context.Context) e
 	}
 }
 
-func connectPastAGitHubConsumerGap(t *testing.T) (*store.Pool, func(context.Context) error) {
-	t.Helper()
-	cfg := daemonGrantConfig(workflowNATS(t))
-	w := grantWorkflow(t, &syncBuffer{})
-	return w.pool, func(ctx context.Context) error { return w.connect(ctx, cfg, natsConnection{}) }
-}
-
 func leftPodPass(t *testing.T) *ownerRig {
 	t.Helper()
 	rig := newLeftPodRig(t, true)
@@ -334,7 +327,6 @@ var writerRows = []writerRow{
 	onBarrierRig("boot: RetireObsoleteWorkAtBoot", nil, func(ctx context.Context, rig *barrierRig) error {
 		return rig.st.RetireObsoleteWorkAtBoot(ctx, testpg.Project)
 	}),
-	{name: "boot: the reads owed after a GitHub consumer gap (connect)", prepare: connectPastAGitHubConsumerGap},
 	onBarrierRig("boot: the starts that a project release held (expediteReleaseHeldStarts)", nil, func(ctx context.Context, rig *barrierRig) error {
 		rig.runner.expediteReleaseHeldStarts(ctx)
 		return nil

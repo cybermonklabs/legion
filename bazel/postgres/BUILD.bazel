@@ -173,6 +173,12 @@ postgres_snapshot(
     builder = "//packages/envoy/internal/dispatch/store/storetest/cmd/buildtemplate",
 )
 
+postgres_snapshot(
+    name = "dispatch_snapshot_client",
+    builder = "//packages/envoy/internal/dispatch/store/storetest/cmd/buildtemplate",
+    client = True,
+)
+
 _DISPATCH_SNAPSHOT_INPUTS = [
     "pg_snapshot.sh",
     "pg_server.sh",
@@ -228,7 +234,14 @@ harness_test(
 
 postgres_server(
     name = "server_dispatch",
+    medium_shm_mib = 2048,
     snapshot = ":dispatch_snapshot",
+    visibility = ["//visibility:public"],
+)
+
+postgres_server(
+    name = "server_dispatch_client",
+    snapshot = ":dispatch_snapshot_client",
     visibility = ["//visibility:public"],
 )
 

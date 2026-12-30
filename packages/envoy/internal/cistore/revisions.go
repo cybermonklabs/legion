@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
 // RevisionKey folds the spellings whose records one head read merges, so each spelling's write
@@ -36,7 +37,9 @@ const (
 
 // RecordRevisions watches record metadata so cache validation reads no bucket. Its version is
 // computed from the records alone, so every process that watches the same stream answers the same
-// version for the same records; its generation is local to this process.
+// version for the same records; its generation is local to this process. Across a change of its
+// connection it keeps the revisions it read, and resumes after through, the last revision it read,
+// when kvwatch.ResumeFrom finds that the stream still holds every revision since then.
 type RecordRevisions struct {
 	client     *bus.Client
 	clock      clock.Clock
@@ -49,7 +52,10 @@ type RecordRevisions struct {
 	maxAge     time.Duration
 	ageMoved   time.Time
 	ageKnown   bool
+	through    uint64
+	resumable  bool
 	attaching  func()
+	watching   func(from uint64)
 }
 
 type revisionAt struct {
@@ -103,7 +109,9 @@ func (r *RecordRevisions) Revisions(keys []string) (version string, generation u
 
 // Run watches the bucket until ctx ends, and watches it again after its connection changes, its
 // watch ends, an attempt fails or the bucket's MaxAge grows, which keeps records the shorter MaxAge
-// had the watch forget, waiting between failed attempts from a second up to 30 seconds.
+// had the watch forget, waiting between failed attempts from a second up to 30 seconds. Each watch
+// resumes after the last revision read where kvwatch.ResumeFrom allows it, and reads every record
+// otherwise; it logs which at attach.
 func (r *RecordRevisions) Run(ctx context.Context) {
 	wait := revisionsFirstRetry
 	for {
@@ -139,6 +147,7 @@ func (r *RecordRevisions) watch(ctx context.Context, changed <-chan struct{}) er
 	if conn == nil || !conn.IsConnected() {
 		return errRevisionsNotConnected
 	}
+	started := time.Now()
 	opening, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
 	kv, err := bus.OpenKeyValue(opening, conn, r.client.JS(), bus.CIStateBucket)
 	cancel()
@@ -150,9 +159,20 @@ func (r *RecordRevisions) watch(ctx context.Context, changed <-chan struct{}) er
 	if err != nil {
 		return fmt.Errorf("cistore: read the CI record stream: %w", err)
 	}
+	r.mu.Lock()
+	followed, through := r.followedLocked(), r.through
+	r.mu.Unlock()
+	from, gap := kvwatch.ResumeFrom(followed, state, through)
+	options := []jetstream.WatchOpt{jetstream.MetaOnly()}
+	if from > 0 {
+		options = append(options, jetstream.ResumeFromRevision(from))
+	}
+	if r.watching != nil {
+		r.watching(from)
+	}
 	watching, stop := context.WithCancel(ctx)
 	defer stop()
-	watcher, err := kv.WatchKeys(watching, recordKeys, jetstream.MetaOnly())
+	watcher, err := kv.WatchKeys(watching, recordKeys, options...)
 	if err != nil {
 		return fmt.Errorf("cistore: watch the CI records' revisions: %w", err)
 	}
@@ -161,11 +181,16 @@ func (r *RecordRevisions) watch(ctx context.Context, changed <-chan struct{}) er
 		go bus.DrainWatcher(watcher)
 	}()
 	defer r.detach()
-	read := map[string]revisionAt{}
+	read, readThrough, marked, behind := map[string]revisionAt{}, uint64(0), false, false
+	if from > 0 {
+		readThrough = from - 1
+	}
 	forget := r.clock.NewTimer(revisionsForgetEvery)
 	defer forget.Stop()
 	probe := r.clock.NewTimer(revisionsProbeEvery)
 	defer probe.Stop()
+	silent := r.clock.NewTimer(kvwatch.BackoffScanIdleTimeout)
+	defer silent.Stop()
 	for {
 		select {
 		case <-ctx.Done():
@@ -183,6 +208,9 @@ func (r *RecordRevisions) watch(ctx context.Context, changed <-chan struct{}) er
 			if moved {
 				r.ageMoved, r.maxAge = r.clock.Now(), current.MaxAge
 			}
+			if raised {
+				r.resumable = false
+			}
 			r.mu.Unlock()
 			if raised {
 				return nil
@@ -191,33 +219,62 @@ func (r *RecordRevisions) watch(ctx context.Context, changed <-chan struct{}) er
 		case <-forget.C():
 			r.forget(r.clock.Now())
 			forget.Reset(revisionsForgetEvery)
+		case <-silent.C():
+			if read == nil || len(watcher.Updates()) > 0 {
+				continue
+			}
+			return fmt.Errorf("cistore: the watch of the CI records' revisions delivered nothing for %s before it caught up: %w",
+				kvwatch.BackoffScanIdleTimeout, kvwatch.ErrScanTimedOut)
 		case entry, open := <-watcher.Updates():
 			if !open {
 				return nil
 			}
-			if entry == nil {
-				if read != nil {
-					if r.attaching != nil {
-						r.attaching()
+			if read == nil {
+				if entry != nil {
+					r.mu.Lock()
+					if r.watched {
+						r.see(entry)
 					}
-					current, err := sameStream(ctx, kv, state)
-					if err != nil {
-						return err
-					}
-					r.attach(read, current, changed)
-					read = nil
+					r.mu.Unlock()
 				}
 				continue
 			}
-			if read != nil {
+			silent.Reset(kvwatch.BackoffScanIdleTimeout)
+			if entry != nil {
 				see(read, entry)
+				readThrough, behind = max(readThrough, entry.Revision()), entry.Delta() > 0
+			} else {
+				marked = true
+			}
+			if !marked || behind {
 				continue
 			}
-			r.mu.Lock()
-			if r.watched {
-				r.see(entry)
+			silent.Stop()
+			if r.attaching != nil {
+				r.attaching()
 			}
-			r.mu.Unlock()
+			current, err := sameStream(ctx, kv, state)
+			if err != nil {
+				return err
+			}
+			if from > 0 {
+				if _, late := kvwatch.ResumeFrom(followed, current, through); late != "" {
+					r.mu.Lock()
+					r.resumable = false
+					r.mu.Unlock()
+					slog.Info("cistore: the CI record revision watch reads every record again; the stream changed while it resumed",
+						"from", from, "gap", late)
+					return nil
+				}
+			}
+			r.attachRead(read, current, changed, from > 0, readThrough)
+			attached := []any{"records", len(read), "elapsed_ms", time.Since(started).Milliseconds()}
+			if from > 0 {
+				slog.Info("cistore: the CI record revision watch resumed", append(attached, "from", from)...)
+			} else {
+				slog.Info("cistore: the CI record revision watch read every record", append(attached, "gap", gap)...)
+			}
+			read = nil
 		}
 	}
 }
@@ -244,21 +301,53 @@ func see(revisions map[string]revisionAt, entry jetstream.KeyValueEntry) bool {
 }
 
 func (r *RecordRevisions) attach(read map[string]revisionAt, state bus.StreamState, changed <-chan struct{}) {
+	var through uint64
+	for _, at := range read {
+		through = max(through, at.revision)
+	}
+	r.attachRead(read, state, changed, false, through)
+}
+
+func (r *RecordRevisions) attachRead(read map[string]revisionAt, state bus.StreamState, changed <-chan struct{}, resumed bool, through uint64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.generation++
-	r.revisions = make(map[string]map[string]revisionAt, len(read))
+	if !resumed || r.revisions == nil {
+		r.revisions = make(map[string]map[string]revisionAt, len(read))
+	}
 	for key, at := range read {
 		folded := strings.ToLower(key)
-		if r.revisions[folded] == nil {
-			r.revisions[folded] = map[string]revisionAt{}
+		held := r.revisions[folded]
+		if held == nil {
+			held = map[string]revisionAt{}
+			r.revisions[folded] = held
 		}
-		r.revisions[folded][key] = at
+		if at.revision > held[key].revision {
+			held[key] = at
+		}
+	}
+	for folded, held := range r.revisions {
+		for key, at := range held {
+			if at.revision < state.FirstSeq {
+				delete(held, key)
+			}
+		}
+		if len(held) == 0 {
+			delete(r.revisions, folded)
+		}
 	}
 	if r.ageKnown && state.MaxAge != r.maxAge {
 		r.ageMoved = r.clock.Now()
 	}
 	r.created, r.maxAge, r.ageKnown, r.changed, r.watched = state.Created, state.MaxAge, true, changed, true
+	r.through, r.resumable = through, true
+}
+
+func (r *RecordRevisions) followedLocked() bus.StreamState {
+	if !r.resumable {
+		return bus.StreamState{}
+	}
+	return bus.StreamState{Created: r.created, MaxAge: r.maxAge}
 }
 
 func (r *RecordRevisions) detach() {
@@ -268,8 +357,7 @@ func (r *RecordRevisions) detach() {
 }
 
 func (r *RecordRevisions) detachLocked() {
-	r.revisions, r.watched = nil, false
-	r.created, r.changed = time.Time{}, nil
+	r.watched, r.changed = false, nil
 	r.generation++
 }
 
@@ -282,6 +370,7 @@ func (r *RecordRevisions) forget(now time.Time) {
 }
 
 func (r *RecordRevisions) see(entry jetstream.KeyValueEntry) {
+	r.through = max(r.through, entry.Revision())
 	key := strings.ToLower(entry.Key())
 	held := r.revisions[key]
 	if held == nil {

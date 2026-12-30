@@ -43,7 +43,7 @@ func issueTreePolicyAt(version, creatableSince int) issueTreePolicy {
 }
 
 func (policy issueTreePolicy) canIntroduce() bool {
-	return policy == issueTreeWritable || policy == issueTreeStaged && createStaged.Load()
+	return policy == issueTreeWritable || policy == issueTreeStaged && createsStaged()
 }
 
 // CanIntroduceQualifiedPlanNeed applies the document writer's schema gate to plan selection.

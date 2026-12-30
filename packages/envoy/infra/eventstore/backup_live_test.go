@@ -319,7 +319,7 @@ func migrateBackupStore(t *testing.T, s *server, password string) []int {
 	t.Helper()
 	started := time.Now()
 	applied, err := telemetry.Migrate(t.Context(), telemetry.NewClient(s.url, telemetry.Login{User: eventstore.SchemaUser, Password: password}),
-		func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) })
+		telemetry.Unlocked)
 	require.NoError(t, err)
 	t.Logf("migrating %s took %s", s.name, time.Since(started))
 	return applied

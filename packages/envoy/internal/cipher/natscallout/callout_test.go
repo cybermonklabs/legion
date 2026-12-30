@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natslevel"
 )
 
 func startService(t *testing.T, url string, keys testnats.CalloutKeys, deps Deps, decide DecideFunc) *Service {
@@ -492,7 +493,7 @@ func TestOneStoppedReplicaDelaysNoConnection(t *testing.T) {
 		require.NoError(t, err)
 		defer hung.Close()
 		received := make(chan struct{})
-		_, err = hung.QueueSubscribe(authSubject, queueGroup, func(*nats.Msg) { close(received) })
+		_, err = hung.QueueSubscribe(authSubject, natslevel.Queue(0), func(*nats.Msg) { close(received) })
 		require.NoError(t, err)
 		require.NoError(t, hung.FlushWithContext(testnats.Context(t)))
 
@@ -552,9 +553,10 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 	const limit = 900 * time.Second
 	const longest = 3660 * time.Second
 	const late = time.Minute
+	const early = 20 * time.Second
 	keys := testnats.NewCalloutKeys(t)
 	wire := newAuthWire(t, keys)
-	url := testnats.StartWithCallout(t, keys, wire.static)
+	url := startPatientCallout(t, keys, wire.static)
 	wire.listen(t, url)
 
 	issued := time.Now().Truncate(time.Second)
@@ -567,9 +569,9 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 	require.NoError(t, err)
 
 	capped := func(time.Time) time.Duration { return limit }
-	tenMinutes := func(time.Time) time.Duration { return 10*time.Minute - late }
+	tenMinutes := func(time.Time) time.Duration { return 10 * time.Minute }
 	at := func(expiry time.Time) func(time.Time) time.Duration {
-		return func(decided time.Time) time.Duration { return expiry.Sub(decided) - late }
+		return func(received time.Time) time.Duration { return expiry.Sub(received) }
 	}
 	long := func(account string) platformToken {
 		return platformToken{account: account, issued: issued, expiry: issued.Add(longest)}
@@ -578,7 +580,7 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 		name  string
 		user  string
 		token platformToken
-		want  func(decided time.Time) time.Duration
+		want  func(received time.Time) time.Duration
 	}
 	kinds := []kindRow{
 		{"dispatch", natscred.ServiceUser, long("system:serviceaccount:dispatch:dispatch"), capped},
@@ -610,6 +612,7 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 	settings.Services = append(settings.Services, broker...)
 	introspect := introspector(hour, job, short, deadline)
 	startServiceWith(t, settings, Deps{Introspect: introspect, ServiceToken: serviceTokens(tokens), Now: clock.Now}, func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
+		clock.Advance(early)
 		decision, err := Decide(ctx, deps, services, req)
 		clock.Advance(late)
 		return decision, err
@@ -618,7 +621,7 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 	type admission struct {
 		name    string
 		connect func(t *testing.T) (*nats.Conn, error)
-		want    func(decided time.Time) time.Duration
+		want    func(received time.Time) time.Duration
 	}
 	asSession := func(s *session) func(t *testing.T) (*nats.Conn, error) {
 		return func(t *testing.T) (*nats.Conn, error) { return connectSession(t, url, s, nil) }
@@ -641,14 +644,14 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 	}
 	for _, row := range admissions {
 		t.Run(row.name, func(t *testing.T) {
-			decided := time.Now().Truncate(time.Second)
-			clock.Set(decided)
+			received := time.Now().Truncate(time.Second)
+			clock.Set(received)
 			nc, err := row.connect(t)
 			require.NoError(t, err, "the hub did not admit %s", row.name)
 			request, user := wire.login(t, nc)
 			lasts := time.Duration(user.Expires-request.IssuedAt) * time.Second
 			require.LessOrEqual(t, lasts, limit, "the user of %s expires %s after the hub's request, past %s", row.name, lasts, limit)
-			require.Equal(t, row.want(decided), lasts, "the user of %s expires %s after the hub's request", row.name, lasts)
+			require.Equal(t, row.want(received), lasts, "the user of %s expires %s after the hub's request", row.name, lasts)
 		})
 	}
 }

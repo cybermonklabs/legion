@@ -1,0 +1,5 @@
+kind: Fixed
+body: The worker image's fontconfig gives `sans-serif` and `system-ui` Liberation Sans and `serif` Liberation Serif, where it gave all three Liberation Mono, so Chrome in a worker draws CSS `system-ui`, and a stack such as `Inter, ui-sans-serif, system-ui, sans-serif` where no Inter is installed, in Liberation Sans, not Liberation Mono. The build fails if `fc-match` exits non-zero or names another font for any of those or `monospace`.
+time: 2026-12-29T01:26:24Z
+custom:
+    Issue: INFRA-9191

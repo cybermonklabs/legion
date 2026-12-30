@@ -19,7 +19,6 @@ import {
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories"
 import { settled, until } from "@legion/test-fixtures/wait"
-import { codexRow } from "../src/codex/codex-agent-stream"
 import { fitArgument, spilledEnding } from "../src/codex/codex-cli"
 import {
   type CodexInboxItem,
@@ -29,6 +28,7 @@ import {
   recordQueued,
   takeInbox,
 } from "../src/codex/codex-inbox"
+import { codexRow } from "../src/codex/codex-rows"
 import {
   type CodexTranscriptEvent,
   findTranscript,
@@ -75,6 +75,7 @@ describe("transcriptReader", () => {
       "settings",
       "user",
       "tool-call",
+      "tool-item",
       "event",
       "tool-result",
       "assistant",
@@ -94,6 +95,20 @@ describe("transcriptReader", () => {
       id: "fc_20",
       kind: "tool-call",
       name: "exec_command",
+    })
+    expect(events.find((event) => event.kind === "tool-item")).toEqual({
+      at: Date.parse("2026-11-13T23:59:18.724Z"),
+      call: {
+        arguments: JSON.stringify({ cmd: "echo step", workdir: "/work" }),
+        failed: false,
+        name: "exec_command",
+        output: "step\n",
+      },
+      callId: "call_20",
+      endedAt: 1_794_614_358_724,
+      exitCode: 0,
+      kind: "tool-item",
+      startedAt: 1_794_614_358_724,
     })
     const result = events.find((event) => event.kind === "tool-result")
     expect(result).toMatchObject({ callId: "call_20", kind: "tool-result" })
@@ -133,7 +148,26 @@ describe("transcriptReader", () => {
       type: "event_msg",
     })
     expect(transcriptEvents(line)).toEqual([
-      { at: Date.parse("2026-11-14T00:00:00.000Z"), kind: "turn-ended", turnId: "t1" },
+      {
+        at: Date.parse("2026-11-14T00:00:00.000Z"),
+        kind: "turn-ended",
+        outcome: "incomplete",
+        turnId: "t1",
+      },
+    ])
+  })
+
+  test("a completed turn ends completed, and failed when it records an error", () => {
+    const ended = (error?: object): string =>
+      JSON.stringify({
+        payload: { turn_id: "t1", type: "task_complete", ...(error && { error }) },
+        type: "event_msg",
+      })
+    expect(transcriptEvents(ended())).toEqual([
+      { at: 0, kind: "turn-ended", outcome: "completed", turnId: "t1" },
+    ])
+    expect(transcriptEvents(ended({ codex_error_info: "other", message: "refused" }))).toEqual([
+      { at: 0, kind: "turn-ended", outcome: "failed", turnId: "t1" },
     ])
   })
 
@@ -148,7 +182,9 @@ describe("transcriptReader", () => {
       payload: { reason: "interrupted", turn_id: "t1", type: "turn_aborted" },
       type: "event_msg",
     })
-    expect(transcriptEvents(line)).toEqual([{ at: 0, kind: "turn-ended", turnId: "t1" }])
+    expect(transcriptEvents(line)).toEqual([
+      { at: 0, kind: "turn-ended", outcome: "incomplete", turnId: "t1" },
+    ])
   })
 
   const contextLine = (
@@ -515,6 +551,50 @@ describe("transcriptReader", () => {
       },
     ])
     expect(transcriptEvents(item({ type: "SubAgentActivity", kind: "started" }))).toEqual([])
+  })
+
+  test("the patch text of a recorded file change keeps every added line, the empty ones too, and takes off only the newline that ends the last line", () => {
+    const patch = (changes: object): string | undefined => {
+      const [event] = transcriptEvents(
+        JSON.stringify({
+          timestamp: "2026-12-28T21:28:18.919Z",
+          type: "event_msg",
+          payload: {
+            type: "item_completed",
+            item: {
+              changes,
+              id: "exec-1",
+              status: "completed",
+              stderr: "",
+              stdout: "",
+              type: "FileChange",
+            },
+          },
+        }),
+      )
+      return event?.kind === "tool-item" ? event.call?.arguments : undefined
+    }
+    const framed = (...lines: string[]): string =>
+      ["*** Begin Patch", ...lines, "*** End Patch", ""].join("\n")
+    const added = (content: string): string | undefined =>
+      patch({ "/w/f.txt": { content, type: "add" } })
+    const add = "*** Add File: /w/f.txt"
+
+    expect(added("")).toBe(framed(add))
+    expect(added("\n")).toBe(framed(add, "+"))
+    expect(added("a")).toBe(framed(add, "+a"))
+    expect(added("a\n")).toBe(framed(add, "+a"))
+    expect(added("a\n\n")).toBe(framed(add, "+a", "+"))
+    expect(patch({ "/w/f.txt": { content: "a\n\n", type: "delete" } })).toBe(
+      framed("*** Delete File: /w/f.txt"),
+    )
+    const update = (unified_diff: string): string | undefined =>
+      patch({ "/w/f.txt": { type: "update", unified_diff } })
+    expect(update("@@ -1 +1,2 @@\n a\n+\n")).toBe(
+      framed("*** Update File: /w/f.txt", "@@ -1 +1,2 @@", " a", "+"),
+    )
+    expect(update("\n")).toBe(framed("*** Update File: /w/f.txt", ""))
+    expect(update("")).toBe(framed("*** Update File: /w/f.txt"))
   })
 })
 
@@ -937,7 +1017,7 @@ describe("the sender of a row this plugin delivered", () => {
           texts: ["Check the build."],
         },
         unrecordedRow("later"),
-        { at, kind: "turn-ended", turnId: "turn-1" },
+        { at, kind: "turn-ended", outcome: "completed", turnId: "turn-1" },
         { at, kind: "turn-started", turnId: "turn-2" },
         unrecordedRow("next-turn"),
       ])

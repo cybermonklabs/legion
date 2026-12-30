@@ -622,7 +622,7 @@ func Build(ctx context.Context, binary, root string, forArchive bool) (Applied, 
 	}{{source, sourceProcess, &applied.Source}, {writer, writerProcess, &applied.Destination}} {
 		group.Go(func() {
 			versions, err := telemetry.Migrate(ctx, telemetry.NewClient(s.files.URL(), telemetry.Login{User: eventstore.SchemaUser, Password: Passwords.Schema}),
-				func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) })
+				telemetry.Unlocked)
 			if err == nil && len(versions) == 0 {
 				err = errors.New("applied no migration to a new store")
 			}
