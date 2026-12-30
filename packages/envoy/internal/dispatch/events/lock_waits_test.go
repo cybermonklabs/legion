@@ -66,7 +66,7 @@ func TestAnOwnedEventsAppendWaitsForItsOwnersLockPastTheRolesDefault(t *testing.
 		{
 			Name: "a project's event (settings.spec_source.updated)",
 			Hold: holdOwner(store.ProjectOwner("PP")),
-			Wait: appendEvent(model.Event{ProjectKey: new("PP"), Type: "settings.spec_source.updated", Actor: actor, Payload: map[string]any{}}),
+			Wait: appendEvent(model.Event{ProjectKey: new("PP"), Type: "settings.spec_source.updated", Actor: actor, Payload: model.SpecSourceEventPayload{}}),
 		},
 		{
 			Name: "an issue's event run",

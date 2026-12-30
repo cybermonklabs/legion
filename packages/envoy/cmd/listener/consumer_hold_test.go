@@ -807,7 +807,7 @@ func TestTheConsumerReadComparesTheSessionsCurrentFloor(t *testing.T) {
 		seq := store(t, target)
 		taken(t, target, first.Name, seq)
 		later := store(t, target)
-		pull, err := consumers.Pull(ctx, target, first.Name)
+		pull, err := consumers.Pull(ctx, target, first.Name, bus.PullRequeued(2))
 		if err != nil {
 			t.Fatalf("pull the consumer of %s: %v", target, err)
 		}
