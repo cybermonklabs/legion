@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -1967,6 +1968,7 @@ func TestReplyDuringASendStillRecordsTheDeliveryReceipt(t *testing.T) {
 	t.Parallel()
 	var handler http.Handler
 	replied := 0
+	answered := make(chan struct{})
 	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["steer"]}]`
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -2002,6 +2004,8 @@ func TestReplyDuringASendStillRecordsTheDeliveryReceipt(t *testing.T) {
 				t.Errorf("reply from inside the send: status=%d body=%s", reply.Code, reply.Body.String())
 			}
 			replied++
+			close(answered)
+			time.Sleep(time.Second)
 			_, _ = w.Write([]byte(`{"event_id":"target-envelope","recipient":"s1"}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -2009,7 +2013,12 @@ func TestReplyDuringASendStillRecordsTheDeliveryReceipt(t *testing.T) {
 	}))
 	defer listener.Close()
 	var database *store.Store
-	handler, database = testserver.NewTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
+	served, stored, _, server := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: true, Clock: clocktest.Held()})
+	handler, database = served, stored
+	var once sync.Once
+	(*api.ServerAfterDeliveryCommitForTest(server)) = func(context.Context, core.DeliveryWriteForTest) {
+		once.Do(func() { <-answered })
+	}
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Answered mid-send", "before")
 	message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "Answer this while it is still in flight.", "target": "session:s1", "delivery": "steer",
@@ -2052,6 +2061,7 @@ func TestReplyDuringASendThatErrorsStillRecordsTheOwedReceiptAsSent(t *testing.T
 	t.Parallel()
 	var handler http.Handler
 	replied := 0
+	answered := make(chan struct{})
 	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["steer"]}]`
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -2087,6 +2097,8 @@ func TestReplyDuringASendThatErrorsStillRecordsTheOwedReceiptAsSent(t *testing.T
 				t.Errorf("reply from inside the send: status=%d body=%s", reply.Code, reply.Body.String())
 			}
 			replied++
+			close(answered)
+			time.Sleep(time.Second)
 			w.WriteHeader(http.StatusInternalServerError)
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -2094,7 +2106,12 @@ func TestReplyDuringASendThatErrorsStillRecordsTheOwedReceiptAsSent(t *testing.T
 	}))
 	defer listener.Close()
 	var database *store.Store
-	handler, database = testserver.NewTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
+	served, stored, _, server := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: true, Clock: clocktest.Held()})
+	handler, database = served, stored
+	var once sync.Once
+	(*api.ServerAfterDeliveryCommitForTest(server)) = func(context.Context, core.DeliveryWriteForTest) {
+		once.Do(func() { <-answered })
+	}
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Answered before an erroring send returns", "before")
 	message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "Answer this before the send errors.", "target": "session:s1", "delivery": "steer",
