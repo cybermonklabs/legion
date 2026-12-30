@@ -116,8 +116,8 @@ fn an_output_that_is_written_to_through_a_map_after_its_unit_ended_is_not_kept()
     assert_eq!(time(&out), before, "the write moved the time, so this shows nothing");
     let ends = scratch.drive(&mut plugin);
     assert_eq!(first(&out), "b", "the output is not what the unit made: {:?}", ends["u"]);
-    assert!(ran_without(&ends["u"], "its output text"), "{:?}", ends["u"]);
-    assert!(ran_without(&ends["u"], "open for writing"), "{:?}", ends["u"]);
+    assert!(ran_without(&ends["u"], "incomplete/output_open", "its output text"), "{:?}", ends["u"]);
+    assert!(ran_without(&ends["u"], "incomplete/output_open", "open for writing"), "{:?}", ends["u"]);
 }
 
 /// A unit sees a file in part that somebody has open for writing when the store takes a copy of it. That says nothing of what

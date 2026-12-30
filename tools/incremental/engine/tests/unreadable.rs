@@ -144,7 +144,7 @@ fn that_replaces<'a>(run: impl FnMut() -> std::io::Result<()> + 'a) -> Closures<
 
 /// Whether the status says that the unit runs because its output can't be read.
 fn runs_as_unread(now: &Now) -> bool {
-    matches!(now, Now::Runs(Why::Excluded(why)) if why.contains("its output text can not be read"))
+    matches!(now, Now::Runs(Why::Excluded(why)) if why.why.contains("its output text can not be read"))
 }
 
 #[test]
@@ -164,7 +164,7 @@ fn a_unit_whose_runs_replace_an_output_that_can_not_be_read_runs_in_the_status_a
     let said = now(&scratch, &mut plugin);
     assert!(runs_as_unread(&said["make"]), "{said:?}");
     let ends = scratch.drive(&mut plugin);
-    assert!(ran_without(&ends["make"], "its output text can not be read"), "{ends:?}");
+    assert!(ran_without(&ends["make"], "output/output_unread", "its output text can not be read"), "{ends:?}");
     assert_eq!(scratch.read("out/made.txt"), "made");
     assert_eq!(scratch.drive(&mut plugin)["make"], KEPT, "it can be read again");
     assert_eq!(starts(&plugin, "make"), 2);

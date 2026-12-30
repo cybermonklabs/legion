@@ -3,6 +3,7 @@
 use crate::engine::Engine;
 use crate::message::{Ended, Host, Named, Ran, Told, Verdict, Why};
 use crate::plugin::{Event, Names, read_lines};
+use crate::reason::{Excluded, NotUsed};
 use crate::{Error, On, Result};
 use std::collections::BTreeSet;
 use std::io::{Read, Write};
@@ -51,13 +52,14 @@ fn answer(engine: &mut Engine, said: Host, Said { names, running }: &mut Said, t
             // A host has no word for a unit that can not be given out: it runs it, and says why.
             let given = |unit: &String| {
                 let given = engine.give(unit)?;
-                Ok(given.unwrap_or_else(|unplaced| Verdict::Run(Why::Excluded(unplaced.to_string()))))
+                Ok(given.unwrap_or_else(|unplaced| Verdict::Run(Why::Excluded((&unplaced).into()))))
             };
             let verdicts = units.iter().map(given).collect::<Result<Vec<_>>>()?;
             return verdicts_of(units.into_iter().zip(verdicts), running, to);
         }
         Host::Done => {
-            let why = || Why::Excluded("something was withdrawn since it was given out".to_owned());
+            let what = "something was withdrawn since it was given out";
+            let why = || Why::Excluded(Excluded::new(NotUsed::Withdrawn, what));
             let old = engine.finish_all()?.into_iter();
             return verdicts_of(old.map(|unit| (unit, Verdict::Run(why()))), &mut BTreeSet::new(), to);
         }

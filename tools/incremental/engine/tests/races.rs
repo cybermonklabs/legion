@@ -8,6 +8,7 @@ use common::*;
 use incremental::drive::End;
 use incremental::message::{Complete, Ended, Own, Ran, Why};
 use incremental::races::nanos;
+use incremental::reason::{Excluded, Gap, NotUsed};
 use serde_json::json;
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -51,7 +52,8 @@ fn run(scratch: &Scratch, name: &str, says: Says, since: u64) -> Ran {
 fn why(other: &str, path: &str) -> Why {
     let what =
         format!("{other} changed {path} while it ran, where it looked once more after it had changed that itself");
-    Why::Excluded(format!("its record may miss something: {what}"))
+    let gap = Gap::Raced { path: path.to_owned(), unit: other.to_owned() };
+    Why::Excluded(Excluded::new(NotUsed::Incomplete(gap), format!("its record may miss something: {what}")))
 }
 
 /// Runs `a` and `b`, which nothing orders, from nothing, and gives of which of them the run says that the next one starts it, and
@@ -210,14 +212,15 @@ fn the_word_of_the_plug_in_comes_first_and_the_field_can_be_left_out() {
     let scratch = Scratch::new();
     let says = Says { changed: &["r/x"], seen: &["r/x"], ..Says::default() };
     let does = |name: &str| {
-        let complete = if name == "a" { Complete::No("it left a process".to_owned()) } else { Complete::Yes };
+        let complete = if name == "a" { Complete::No("it left a process".into()) } else { Complete::Yes };
         Ran { complete, ..run(&scratch, name, says, 0) }
     };
     let mut plugin = Closures::new(vec![unit("a"), unit("b")], |_, asked| yes(asked), does);
     plugin.takes = 2;
     let (_, later) = drive_and_later(&scratch, &mut plugin);
-    assert_eq!(later["a"], Why::Excluded("its record may miss something: it left a process".to_owned()));
-    assert_eq!(later["b"], why("a", "r/x"));
+    let why = "its record may miss something: it left a process";
+    assert_eq!(later["a"], Why::Excluded(Excluded::new(NotUsed::Incomplete(Gap::Said), why)));
+    assert_eq!(later["b"], self::why("a", "r/x"));
 
     let line = |more: serde_json::Value| {
         let mut line = json!({"unit": "a", "ended": "done"});
