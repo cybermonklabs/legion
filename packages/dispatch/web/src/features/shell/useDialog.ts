@@ -399,6 +399,7 @@ export function useDialog<T extends HTMLElement>({
 export interface PackageDialogOptions {
   initialFocusRef?: RefObject<HTMLElement | null>;
   onClose: () => void;
+  restoreFocusTo?: () => HTMLElement | null | undefined;
 }
 
 export interface PackageDialogHandle {
@@ -415,6 +416,7 @@ const keepFocusWhereThePageLeftIt = (): false => false;
 export function usePackageDialog({
   initialFocusRef,
   onClose,
+  restoreFocusTo,
 }: PackageDialogOptions): PackageDialogHandle {
   const away = !useContext(PanelShown);
   const [popup, setPopup] = useState<HTMLElement | null>(null);
@@ -425,6 +427,8 @@ export function usePackageDialog({
   onCloseRef.current = onClose;
   const awayRef = useRef(away);
   awayRef.current = away;
+  const restoreFocusToRef = useRef(restoreFocusTo);
+  restoreFocusToRef.current = restoreFocusTo;
   const openerRef = useOpener(true);
   useKeymap(DIALOG_SCOPE, [closeKey(containerRef, onCloseRef)]);
 
@@ -452,7 +456,7 @@ export function usePackageDialog({
       record === null ? undefined : focusFieldNextFrame(container, record, initialFocusRef);
     return () => {
       dropFrame?.();
-      if (!awayRef.current) giveFocusBack(container, record, undefined);
+      if (!awayRef.current) giveFocusBack(container, record, restoreFocusToRef.current?.());
     };
   }, [container, initialFocusRef]);
 
