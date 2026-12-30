@@ -131,8 +131,9 @@ const takeStatement = `
 const overtakenGiveUpLimit = 2 * time.Second
 
 // Take makes this process the owner of the document that claim names, and raises the fence unless
-// it owns the document already. ErrFenced says that the row has changed since the claim was judged,
-// that another transaction has it locked, or that ReleaseAll has begun. A take that ReleaseAll
+// it owns the document already. It takes back a document that this process gave up after the claim
+// was judged, if nobody took it since. ErrFenced says that the row has changed otherwise, that
+// another transaction has it locked, or that ReleaseAll has begun. A take that ReleaseAll
 // overtakes is given up here, on q, since ReleaseAll cannot see it. After any other error the
 // document can be this process's, so it counts as held until a give-up settles it.
 func (o *Owners) Take(ctx context.Context, q store.Queryer, claim Claim) (Held, error) {
@@ -148,10 +149,14 @@ func (o *Owners) Take(ctx context.Context, q store.Queryer, claim Claim) (Held, 
 		if !o.record(held.room, held.fence) {
 			return Held{}, ErrFenced
 		}
-		if err := o.confirm(ctx, q, held); err != nil {
+		err := o.confirm(ctx, q, held)
+		if err == nil {
+			return held, nil
+		}
+		if !errors.Is(err, ErrFenced) {
 			return Held{}, err
 		}
-		return held, nil
+		standing.Owner = ""
 	}
 	held := Held{room: standing.Room, process: o.process, fence: standing.Fence + 1}
 	err := q.QueryRow(ctx, takeStatement, standing.Room, standing.Owner, standing.Fence, o.process).Scan(&held.fence)

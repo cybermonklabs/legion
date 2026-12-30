@@ -14,6 +14,7 @@ import (
 	"github.com/reearth/ygo/encoding"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -587,6 +588,58 @@ func TestARebuildRefusesAnOwnershipChangeOrLockAfterItsJudgement(t *testing.T) {
 			}
 			if _, err := service.persistence.LoadDocument(ctx, room); !errors.Is(err, ErrDocumentUnloadable) {
 				t.Fatalf("the refused rebuild repaired the invalid history: %v", err)
+			}
+		})
+	}
+}
+
+func TestARebuildGoesOnWhereItsProcessGivesTheDocumentUpWhileItReads(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name   string
+		giveUp func(ctx context.Context, service *Service, standing roomowner.Standing)
+	}{
+		{"to the pass that gives up each document without a room", func(ctx context.Context, service *Service, _ roomowner.Standing) {
+			service.roomReread.keeper.keep(ctx, nil, service.roomLoadedHere)
+		}},
+		{"to another process's question", func(ctx context.Context, service *Service, standing roomowner.Standing) {
+			service.Queried(ctx, roombus.Query{ID: "asked during the read", Room: standing.Room, Kind: roombus.QueryHolds, Owner: service.processID, Fence: standing.Fence})
+		}},
+		{"at the end of a compaction", func(_ context.Context, service *Service, standing roomowner.Standing) {
+			service.persistence.pgVersioned().giveUpUnlessOpen(service.store.Pool, standing.Room)
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, database := testwait.Context(t), storetest.Open(t)
+			artifactID := createDocument(t, database, "One.\n")
+			first, second, _ := sourceUpdates(t)
+			appendUpdates(t, NewPgVersioned(database), artifactID, first, second)
+			service, held, _ := newUnloadableService(t, database)
+			takeQueryOwner(t, service, artifactID)
+			held.broken.Store(true)
+			owner := func() roomowner.Standing {
+				standing, err := roomowner.Read(ctx, database.Pool, artifactID)
+				if err != nil {
+					t.Errorf("read the document's owner: %v", err)
+				}
+				return standing
+			}
+			held.afterSourceRead = func() {
+				before := owner()
+				test.giveUp(ctx, service, before)
+				if after := owner(); before.Owner != service.processID || after.Owner != "" || after.Fence != before.Fence {
+					t.Errorf("the give-up moved the owner from %+v to %+v, want from this process to nobody at the same fence", before, after)
+				}
+			}
+
+			report, _, err := rebuildDocument(t, service, artifactID, nil)
+			if err != nil {
+				t.Fatalf("rebuild a document that this process gave up meanwhile: %v", err)
+			}
+			requireSource(t, report, FromStoredUpdates, 1)
+			if text, err := service.Text(ctx, artifactID); err != nil || text != "One.\n\nTwo.\n" {
+				t.Fatalf("the rebuilt document reads %q (%v), want what its stored updates held", text, err)
 			}
 		})
 	}

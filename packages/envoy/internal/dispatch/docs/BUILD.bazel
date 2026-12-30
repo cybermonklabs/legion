@@ -259,6 +259,7 @@ _REBUILD_ONCE = [
     "TestARebuildFromGivenTextLogsTheUpdatesThatWaited",
     "TestARebuildFromStoredUpdatesHoldingNewerContentIsRefused",
     "TestARebuildFromStoredUpdatesIsSavedAsAVersionByItself",
+    "TestARebuildGoesOnWhereItsProcessGivesTheDocumentUpWhileItReads",
     "TestARebuildIsRefusedBesideAProcessOfAnotherBuild",
     "TestARebuildKeepsTheEditThatDeletedAnOpenAsk",
     "TestARebuildKeepsTheWordsThatAColdReadShows",

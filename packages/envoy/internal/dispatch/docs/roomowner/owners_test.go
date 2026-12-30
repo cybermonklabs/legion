@@ -658,6 +658,42 @@ func TestAReleaseSparesALaterTake(t *testing.T) {
 	}
 }
 
+func TestAProcessTakesBackOnlyADocumentThatNobodyTookSince(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx, rooms := testwait.Context(t), createDocuments(t, database, 2)
+	free, passedOn := rooms[0], rooms[1]
+	owners, next := roomowner.New(self, answering(nil)), roomowner.New(other, answering(nil))
+	claims := make(map[string]roomowner.Claim, len(rooms))
+	for _, room := range rooms {
+		take(t, owners, database, room)
+		claims[room] = judge(t, owners, database, room)
+		if err := owners.Release(ctx, database.Pool, room); err != nil {
+			t.Fatalf("give up document %s: %v", room, err)
+		}
+	}
+	take(t, next, database, passedOn)
+	if err := next.Release(ctx, database.Pool, passedOn); err != nil {
+		t.Fatalf("the next owner gives the document up: %v", err)
+	}
+
+	held, err := owners.Take(ctx, database.Pool, claims[free])
+	if err != nil {
+		t.Fatalf("take back a document that nobody took since: %v", err)
+	}
+	requireRow(t, database, free, row{self, 2, 0, 0}, "the process took its document back")
+	if err := check(t, owners, database, held); err != nil {
+		t.Fatalf("Check of the document taken back: %v", err)
+	}
+	if _, err := owners.Take(ctx, database.Pool, claims[passedOn]); !errors.Is(err, roomowner.ErrFenced) {
+		t.Fatalf("Take of a document that another process owned since answered %v, want %v", err, roomowner.ErrFenced)
+	}
+	requireRow(t, database, passedOn, row{"", 2, 0, 0}, "the refused take")
+	if !owners.Owns(free) || owners.Owns(passedOn) {
+		t.Fatalf("Owns answered %t for the document taken back and %t for the refused one, want true and false", owners.Owns(free), owners.Owns(passedOn))
+	}
+}
+
 func TestReleaseGivesUpOneDocument(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
