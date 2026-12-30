@@ -16,6 +16,7 @@ import socket
 import subprocess
 import sys
 import textwrap
+import time
 import types
 import typing
 import weakref
@@ -1206,7 +1207,9 @@ def test_what_is_left_by_a_name_is_so_after_the_time_between_two_stages(
     assert stage(other.asks)["files"] == ["table.txt"]
 
 
-def test_a_stage_that_forks_gets_all(stage: Finish, load: Callable[..., types.ModuleType]) -> None:
+def test_a_stage_that_forks_gets_all(
+    root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
     more = """
         import os
         def ask():
@@ -1219,6 +1222,8 @@ def test_a_stage_that_forks_gets_all(stage: Finish, load: Callable[..., types.Mo
         def other(): return 1
         """
     tables = load(textwrap.dedent(WAYS["a dictionary"]) + textwrap.dedent(more))
+    age = time.time_ns() - (root / "table.txt").stat().st_ctime_ns
+    time.sleep(max(0, 5 * _stage._TICK_NS - age) / 1e9)  # else the fork can have made it
     stage(tables.use)
     assert stage(tables.other)["files"] == []
     assert stage(tables.ask)["files"] == ["table.txt"]
