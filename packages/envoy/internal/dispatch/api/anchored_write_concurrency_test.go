@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -99,7 +100,7 @@ func TestSettlementsBehindAnAnchoredWriteDoNotWedgeThePool(t *testing.T) {
 	const maxConns = 4
 	gate := &gatedMarkQuote{entered: make(chan struct{}), release: make(chan struct{})}
 	// The service's timers run on a fake clock nothing moves, so no settlement a write arms runs by
-	// itself: the spec's own never runs, and the only settlements that run are the two siblings'
+	// itself: the spec's own never runs, and the only settlements that run are the siblings'
 	// the test asks for below.
 	handler, service, database := pooledDocumentHandlerWith(t, maxConns, docs.Deps{Clock: clocktest.Held()},
 		func(service *docs.Service) docs.API {
@@ -112,8 +113,8 @@ func TestSettlementsBehindAnAnchoredWriteDoNotWedgeThePool(t *testing.T) {
 	defer release()
 	issue := createInteractionIssue(t, handler, "TEST", "Settlement contention",
 		"alpha bravo charlie delta")
-	siblings := make([]string, 0, 2)
-	for index := range 2 {
+	siblings := make([]string, 0, maxConns-1)
+	for index := range maxConns - 1 {
 		response := dispatchRequest(t, handler, http.MethodPost,
 			"/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
 				"content": fmt.Sprintf("# Sibling %d\n\nfirst body\n", index),
@@ -143,16 +144,19 @@ func TestSettlementsBehindAnAnchoredWriteDoNotWedgeThePool(t *testing.T) {
 	}()
 	testwait.Receive(t, "the first anchored write to reach MarkQuote, holding a connection and the issue row", gate.entered)
 
+	queued := make(chan int, 1)
 	writes.Add(1)
 	go func() {
 		defer writes.Done()
-		statuses[1] = dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
+		queued <- dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
 			map[string]any{
 				"anchor": map[string]string{"artifact": "spec", "quote": "bravo"},
 				"body":   "queued write",
 			}, "alice").Code
 	}()
-	waitForAcquiredConns(t, database, 2)
+	if status, early := storetest.AwaitWriterInMemory(t, database, "the queued write", queued); early {
+		t.Fatalf("the queued write answered %d while the held write kept the issue", status)
+	}
 
 	// SettleNow arms each sibling's settlement with no delay, so it runs at once, on the fake too,
 	// and queues on the issue row behind the held write holding a connection.
@@ -163,6 +167,7 @@ func TestSettlementsBehindAnAnchoredWriteDoNotWedgeThePool(t *testing.T) {
 
 	release()
 	testwait.Returns(t, "the held anchored write and the write queued behind it to answer once released (a wedged pool never lets them)", writes.Wait)
+	statuses[1] = <-queued
 
 	for index, status := range statuses {
 		if status != http.StatusCreated {

@@ -474,7 +474,7 @@ func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor mod
 }
 
 func (s *server) closeAsk(ctx context.Context, id string, actor model.Actor, transition askTransition, readBack askReadBack) (model.Ask, error) {
-	tx, err := s.begin(ctx)
+	tx, err := s.beginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error { return s.lockAskForTransition(ctx, tx, id) })
 	if err != nil {
 		return model.Ask{}, err
 	}
@@ -567,14 +567,15 @@ func (s *server) loadAskOwnerForTransition(ctx context.Context, tx pgx.Tx, askID
 	return ownerOf(issueKey, artifactID), nil
 }
 
-func (s *server) transitionAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id string, transition askTransition, held *graphstore.Uncaused) (model.Ask, string, bool, error) {
+func (s *server) lockAskForTransition(ctx context.Context, tx pgx.Tx, id string) error {
 	own, err := s.loadAskOwnerForTransition(ctx, tx, id)
 	if err != nil {
-		return model.Ask{}, "", false, err
+		return err
 	}
-	if err := s.requireOpenOwner(ctx, tx, own); err != nil {
-		return model.Ask{}, "", false, err
-	}
+	return s.requireOpenOwner(ctx, tx, own)
+}
+
+func (s *server) transitionAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id string, transition askTransition, held *graphstore.Uncaused) (model.Ask, string, bool, error) {
 	ask, document, scope, blockHeld, err := readTransitionAsk(ctx, tx, ledger, id)
 	if err != nil {
 		return model.Ask{}, "", false, err
