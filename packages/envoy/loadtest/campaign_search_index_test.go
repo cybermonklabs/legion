@@ -9,6 +9,7 @@ import (
 )
 
 func TestCampaignMakesNoCloneOfACopyWhoseSearchIndexBuildBreaksTheRule(t *testing.T) {
+	t.Parallel()
 	const fix = "dispatch://example/comment/search-index-fix"
 	for _, c := range []struct{ copy, shape, outcome, breaks string }{
 		{tableCopyPrepared, "prod-32", "search-build-failed", "dispatch-fill's search index build failed: " + testSearchFailedLine},
@@ -18,6 +19,7 @@ func TestCampaignMakesNoCloneOfACopyWhoseSearchIndexBuildBreaksTheRule(t *testin
 		{tableCopyAPrime, "n4-48-inrow", "search-index-next", "search_items_search_next is left"},
 	} {
 		t.Run(c.copy+"/"+c.outcome, func(t *testing.T) {
+			t.Parallel()
 			tc := newTestCampaign(t, map[string][]string{c.copy: {c.outcome}})
 			err := tc.run(tc.start...)
 			st := tc.stateNow()
