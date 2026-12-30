@@ -580,7 +580,7 @@ test("an answer's Send keeps the focus in the column's foot while the Inbox is r
 
     const readBack = Promise.withResolvers<void>();
     const asked = Promise.withResolvers<void>();
-    await page.route("**/api/v1/inbox", async (route) => {
+    await page.route(inboxRead, async (route) => {
       asked.resolve();
       await readBack.promise;
       await route.continue();

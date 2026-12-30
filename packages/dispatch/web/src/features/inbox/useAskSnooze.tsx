@@ -1,4 +1,9 @@
-import { type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
+import {
+  partialMatchKey,
+  type QueryClient,
+  type QueryKey,
+  useQueryClient,
+} from "@tanstack/react-query";
 import {
   createContext,
   type ReactNode,
@@ -29,8 +34,6 @@ export type AskSnoozeState =
   | { readonly state: "loading" }
   | { readonly state: "ready"; readonly until: string | null };
 
-const INBOX_KEY = inboxQuery().queryKey;
-
 export function useAskSnoozeState(
   askId: string,
   enabled: boolean,
@@ -44,8 +47,7 @@ export function useAskSnoozeState(
       return client.getQueryCache().subscribe(({ query, type }) => {
         if (
           (type === "added" || type === "updated" || type === "removed") &&
-          query.queryKey.length === INBOX_KEY.length &&
-          query.queryKey[0] === INBOX_KEY[0]
+          partialMatchKey(query.queryKey, inboxKey)
         ) {
           changed();
         }
@@ -55,10 +57,14 @@ export function useAskSnoozeState(
   );
   const carried = useSyncExternalStore(subscribe, () => {
     if (!readsCache) return undefined;
-    const rows = client.getQueryData<InboxRow[]>(INBOX_KEY);
-    return rows === undefined
-      ? undefined
-      : (rows.find((row) => row.id === askId)?.snoozed_until ?? null);
+    let listed: null | undefined;
+    for (const [, rows] of client.getQueriesData<InboxRow[]>({ queryKey: inboxKey })) {
+      if (rows === undefined) continue;
+      const row = rows.find(({ id }) => id === askId);
+      if (row !== undefined) return row.snoozed_until ?? null;
+      listed = null;
+    }
+    return listed;
   });
   if (!enabled || inboxUntil !== undefined) return { state: "ready", until: inboxUntil ?? null };
   return carried === undefined ? { state: "loading" } : { state: "ready", until: carried };
