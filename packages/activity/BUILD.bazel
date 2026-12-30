@@ -194,6 +194,7 @@ bun_test(
     name = "bun_test_clickhouse",
     size = "small",
     srcs = _CLICKHOUSE_TESTS,
+    check = "scripts/clickhouse-cases-check.py",
     data = _TEST_DATA,
     env = {
         "ACTIVITY_TEST_CLICKHOUSE_URL": "http://127.0.0.1:" + named_port("//bazel/clickhouse:server", "http") + "/",

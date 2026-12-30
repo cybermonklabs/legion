@@ -22,6 +22,7 @@ To run the package's tests (`bun test` in `packages/activity`), install the whol
 The store tests (`*.clickhouse.test.ts`) run against the ClickHouse server whose HTTP URL `ACTIVITY_TEST_CLICKHOUSE_URL` names.
 Without it, `bun test` skips them with a warning, and under Bazel or on GitHub Actions they fail.
 `bazel test //packages/activity:bun_test_clickhouse` starts the pinned ClickHouse server (`//bazel/clickhouse:server`) and gives them its URL; CI runs that target.
+Its check (`scripts/clickhouse-cases-check.py`) fails the target when a case skips or when fewer than 25 cases run.
 
 Run `bun ./dist/server/activity-server.js` with the following environment:
 
