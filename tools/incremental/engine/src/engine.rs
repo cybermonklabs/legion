@@ -97,9 +97,6 @@ struct Loaded {
     first: Option<Answer>,
 }
 
-/// Waits until it is known whether a guess holds, and gives that ([`Engine::behind`]).
-pub type Gate<'a> = Box<dyn FnOnce() -> Result<bool> + 'a>;
-
 /// The engine, for one directory in which work is done.
 pub struct Engine<'a> {
     world: World,
@@ -176,8 +173,6 @@ pub struct Engine<'a> {
     is_beside: bool,
     /// Whether an output of a settled unit was gone or another one then.
     is_old: bool,
-    /// What says whether the guess holds with which this run began, until that was asked ([`Engine::behind`]).
-    gate: Option<Gate<'a>>,
     /// Whether [`Engine::look_back`] was called.
     looks_back: bool,
     /// How often it had all units of this run decided once more.
@@ -504,9 +499,7 @@ impl<'a> Engine<'a> {
         };
         let Ready { today, stamps, .. } = ready;
         world.remember(stamps);
-        if !store.is_shut() {
-            store.clean(world.root())?;
-        }
+        store.clean(world.root())?;
         Ok(Self {
             world,
             store,
@@ -552,7 +545,6 @@ impl<'a> Engine<'a> {
             is_careful: false,
             is_beside: false,
             is_old: false,
-            gate: None,
             looks_back: false,
             looked_back: 0,
             ended_by: HashMap::new(),
@@ -564,51 +556,6 @@ impl<'a> Engine<'a> {
             races: Races::default(),
             struck: BTreeSet::new(),
         })
-    }
-
-    /// The same for a run that begins on a guess, as that the project is what the last run saw, while somebody finds out
-    /// whether that holds. The run looks, asks and decides meanwhile, and does nothing that stays: it calls `gate` once, right
-    /// before the first unit starts, the first output is put back or taken away, or the first byte goes to the store.
-    ///
-    /// `gate` waits until it is known, and gives whether the guess holds. Then all that the run looked at is looked at again,
-    /// since whoever loads a project can write in it. Where the guess does not hold, or something is another thing now, the
-    /// run ends with an error for which [`Error::starts_over`] is true. Store and project are then what they were.
-    ///
-    /// It is for a run that has the project for itself ([`World::lock`]): a claim is seen by another run before the gate opens.
-    pub fn behind(
-        world: World,
-        store: Store,
-        plugin: Option<&'a mut dyn Plugin>,
-        maker: Maker,
-        ready: Ready,
-        gate: Gate<'a>,
-    ) -> Result<Self> {
-        world.keep_all();
-        store.shut();
-        let mut engine = Self::with(world, store, plugin, maker, ready)?;
-        engine.gate = Some(gate);
-        Ok(engine)
-    }
-
-    /// Has to come before anything that stays ([`Engine::behind`]). It costs nothing once the gate is open.
-    pub fn pass(&mut self) -> Result<()> {
-        let Some(gate) = self.gate.take() else {
-            // The store stays shut where the gate did not open, and a result that is told after that would be told of nothing.
-            return self.store.may_write();
-        };
-        let _span = profile::Span::new(profile::Class::Start);
-        if !gate()? {
-            return Err(Error::guessed_wrong("the project is not what this run began with"));
-        }
-        let _span = profile::Span::new(profile::Class::Look);
-        if let Some(path) = self.world.found_another(true, |_, _| false) {
-            return Err(Error::guessed_wrong(format!("{} changed while the project was loaded", path.display())));
-        }
-        if !self.looks_back {
-            self.world.keep_none();
-        }
-        self.store.unshut();
-        self.store.clean(self.world.root())
     }
 
     /// The store.
@@ -638,7 +585,6 @@ impl<'a> Engine<'a> {
     /// Writes what is not written yet: records, and the layers.
     pub fn close(&mut self) -> Result<()> {
         let _span = profile::Span::new(profile::Class::Give);
-        self.pass()?;
         self.flush()?;
         self.close_lists()?;
         self.store.keep_uses()?;
@@ -844,7 +790,7 @@ impl<'a> Engine<'a> {
             makers.around(path).into_iter().any(|unit| self.ended_by.get(unit).is_some_and(|by| *by > then))
         };
         let is_said = |path: &Path, then| says(&self.made, path, then) || says(&self.touched, path, then);
-        let another = self.ran_on_another(is_said).or_else(|| self.world.found_another(false, is_said));
+        let another = self.ran_on_another(is_said).or_else(|| self.world.found_another(is_said));
         self.looked_back += usize::from(another.is_some());
         another
     }
@@ -2561,7 +2507,6 @@ impl<'a> Engine<'a> {
 
     /// Forbids the result of this record, and of each that has the same result for the same answers.
     pub fn withdraw(&mut self, record: &Record, why: &str) -> Result<()> {
-        self.pass()?;
         let ids: BTreeSet<String> = self.store.same(record).iter().map(|one| one.first().to_owned()).collect();
         for id in ids {
             self.store.withdraw(&Withdrawal::Record { id, why: why.to_owned() })?;
@@ -3005,9 +2950,6 @@ impl<'a> Engine<'a> {
             Placing::Unplaced(unplaced) => return Ok(Err(Err(unplaced))),
             Placing::Puts(puts) => puts,
         };
-        if !puts.is_empty() {
-            self.pass()?;
-        }
         // The plug-in hears of it before the first write, so that what it writes beside an output is there whatever
         // kills this program after.
         if !puts.is_empty()
@@ -3097,9 +3039,6 @@ impl<'a> Engine<'a> {
             }
             left.retain(|(path, _)| !stay.contains(&at(path)));
         }
-        if !left.is_empty() {
-            self.pass()?;
-        }
         let mut gone = 0;
         for (path, content) in left {
             gone += usize::from(self.clear(&path, &content).map_err(|(_, error)| error).on(&path)?);
@@ -3139,7 +3078,6 @@ impl<'a> Engine<'a> {
 
     /// Asks the plug-in to run these units. Gives the number of the request.
     pub fn start(&mut self, units: Vec<(String, Why)>) -> Result<u64> {
-        self.pass()?;
         // The units can write anything: no look from before serves a later decision, nor what they read ([`Engine::hold`]).
         self.moved();
         self.runs = false;
@@ -4023,9 +3961,6 @@ impl<'a> Engine<'a> {
 
     /// Writes the records that wait, as they are.
     fn write(&mut self) -> Result<()> {
-        if !self.pending.is_empty() {
-            self.pass()?;
-        }
         let mut records = std::mem::take(&mut self.pending);
         let is_of_run = |record: &Record| record.of.is_none() && record.complete == Complete::Yes;
         let ended: Vec<&str> = records.iter().filter(|one| is_of_run(one)).map(|one| one.unit.as_str()).collect();

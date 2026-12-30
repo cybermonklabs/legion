@@ -1,6 +1,6 @@
 //! The modules that a build needs, each with its imports.
 
-use crate::digests::Found;
+use crate::hold;
 use crate::project::{Header, Import, Project, import_of, sha256, text_of};
 use incremental::{Error, Result};
 use memchr::memmem;
@@ -29,7 +29,7 @@ pub struct Edge {
 }
 
 /// A module.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub struct Node {
     /// Its name.
     pub name: String,
@@ -117,24 +117,6 @@ impl Headers {
     }
 }
 
-/// What was seen of a source: the SHA-256 of its text, whether that names [`STRICT`], and its size.
-type Look = Option<(String, bool, u64)>;
-
-/// The sources that this process read. The graph that is a guess and the one that is compared with it read the same files, and
-/// the second reads those alone whose stamp is another one ([`Found`]).
-#[derive(Default)]
-pub struct Sources(Found<(String, bool, u64)>);
-
-impl Sources {
-    fn look(&self, path: &Path) -> Look {
-        let read = |path: &Path| {
-            let bytes = std::fs::read(path)?;
-            Ok((sha256(&bytes), memmem::find(&bytes, STRICT.as_bytes()).is_some(), bytes.len() as u64))
-        };
-        self.0.found(path, read).ok()
-    }
-}
-
 /// `work` for each number below `count`, on several threads, in their order.
 pub fn side_by_side<T: Send>(count: usize, work: impl Fn(usize) -> T + Sync) -> Vec<T> {
     if count <= 16 {
@@ -161,52 +143,26 @@ impl Graph {
         self.reach.get_or_init(|| crate::reach::Reach::of(&self.nodes, &self.order))
     }
 
-    /// Finds all modules that the targets of the project need. What the starts of the sources say is kept below `cache`, once
-    /// somebody calls [`Graph::keep_headers`].
-    pub fn find(project: &Project, cache: &Path, sources: &Sources) -> Result<Self> {
-        Self::found(project, cache, sources, |_, modules, _| {
-            let sources: Vec<&Path> = modules.iter().map(|module| project.modules[*module].source.as_path()).collect();
-            project.headers(&sources)
-        })
-    }
-
-    /// The same for a run that begins before Lean can be asked ([`Project::kept`]). Of a source that changed it takes that it
-    /// imports what it imported as `before` had it, which gives the SHA-256 of each source then by the name of its module.
-    /// `None` where that is not known. Whether it was right, the graph of [`Graph::find`] says ([`Graph::is_same`]).
-    pub fn guess(project: &Project, cache: &Path, sources: &Sources, before: &HashMap<&str, &str>) -> Option<Self> {
-        let unknown = || Error::new("nobody knows what this source imports");
-        let graph = Self::found(project, cache, sources, |known, modules, looks| {
-            let one = |module: &usize| {
-                let then = before.get(&*project.modules[*module].name).and_then(|sha| known.get(*sha));
-                let ((sha256, _, size), then) = looks[*module].as_ref().zip(then).ok_or_else(unknown)?;
-                Ok(Ok(Header { sha256: sha256.clone(), size: *size, ..then.clone() }))
-            };
-            modules.iter().map(one).collect()
-        });
-        // What a source imports by this guess is not to be written down as what Lean read in it.
-        graph.ok().map(|graph| Self { unwritten: None, ..graph })
-    }
-
-    /// Whether this is the same graph: the same modules in the same order, each with the same text, imports and faults.
-    pub fn is_same(&self, other: &Self) -> bool {
-        self.nodes == other.nodes
-    }
-
-    /// Writes what the starts of the sources say. Without the file, Lean reads them again.
-    pub fn keep_headers(&self) -> Result<()> {
-        match &self.unwritten {
-            Some((file, text)) => crate::kept::replace(file, text),
-            None => Ok(()),
+    /// Writes what the starts of the sources say. Without the file, Lean reads them again. It is put in place at once: where
+    /// that fails, or a run is broken off there, the one from before stays.
+    pub fn keep_headers(&self) {
+        let Some((file, text)) = &self.unwritten else { return };
+        let new = file.with_extension(format!("{}.new", std::process::id()));
+        let written = std::fs::write(&new, text);
+        hold::at("headers are written");
+        if written.and_then(|()| std::fs::rename(&new, file)).is_err() {
+            let _ = std::fs::remove_file(&new);
         }
     }
 
-    fn found(
-        project: &Project,
-        cache: &Path,
-        sources: &Sources,
-        ask: impl Fn(&HashMap<String, Header>, &[usize], &[Look]) -> Result<Vec<std::result::Result<Header, String>>>,
-    ) -> Result<Self> {
-        let looks: Vec<Look> = side_by_side(project.modules.len(), |at| sources.look(&project.modules[at].source));
+    /// Finds all modules that the targets of the project need. What the starts of the sources say is kept below `cache`, once
+    /// somebody calls [`Graph::keep_headers`].
+    pub fn find(project: &Project, cache: &Path) -> Result<Self> {
+        let look = |at: usize| {
+            let bytes = std::fs::read(&project.modules[at].source).ok()?;
+            Some((sha256(&bytes), memmem::find(&bytes, STRICT.as_bytes()).is_some()))
+        };
+        let looks = side_by_side(project.modules.len(), look);
         let mut headers = Headers::open(cache, project);
         let mut graph = Self::named(Vec::new(), HashMap::new());
         let mut is_met = vec![false; project.modules.len()];
@@ -221,7 +177,7 @@ impl Graph {
         // In rounds: Lean reads all new sources of a round at once.
         loop {
             while !open.is_empty() {
-                let known = |module: usize| looks[module].as_ref().and_then(|(sha, ..)| headers.of.get(sha)).cloned();
+                let known = |module: usize| looks[module].as_ref().and_then(|(sha, _)| headers.of.get(sha)).cloned();
                 let mut round: Vec<std::result::Result<Header, String>> = Vec::with_capacity(open.len());
                 let mut new: Vec<usize> = Vec::new();
                 for module in &open {
@@ -230,8 +186,8 @@ impl Graph {
                         String::new()
                     }));
                 }
-                let modules: Vec<usize> = new.iter().map(|at| open[*at]).collect();
-                for (at, header) in new.iter().zip(ask(&headers.of, &modules, &looks)?) {
+                let sources: Vec<&Path> = new.iter().map(|at| project.modules[open[*at]].source.as_path()).collect();
+                for (at, header) in new.iter().zip(project.headers(&sources)?) {
                     // What Lean read can be of a later moment than the digest here. Then the module has what Lean read.
                     if let Ok(header) = &header {
                         headers.of.insert(header.sha256.clone(), header.clone());
@@ -297,7 +253,7 @@ impl Graph {
                 let is_named =
                     lib.lean_args.iter().any(|arg| arg.contains(STRICT)) || lib.options.to_string().contains(STRICT);
                 // Another text than the one that was looked at can name it.
-                is_named || !matches!(&looks[module], Some((sha, false, _)) if *sha == header.sha256)
+                is_named || !matches!(&looks[module], Some((sha, false)) if *sha == header.sha256)
             });
             let node = &mut graph.nodes[at];
             node.is_strict = is_strict;

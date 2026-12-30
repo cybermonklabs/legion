@@ -53,7 +53,7 @@ pub struct Lib {
 }
 
 /// What the toolchain's native compiles and links use (`programs/lakeside.lean`, `toolsOf`).
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[allow(missing_docs)]
 pub struct Tools {
     pub cc: String,
@@ -726,19 +726,6 @@ pub fn looks_at_tools() -> u64 {
 /// How often this process found once more what the C compiler and the linker are, before it recorded what steps made.
 pub fn tools_found_again() -> u64 {
     cc::found_again()
-}
-
-/// Lake has loaded this project. What this process said until now of its C compiler and linker is found once more, from nothing
-/// and beside the rest of the run, for [`was_another`].
-pub fn loaded(project: &Project) {
-    if let Some(tools) = &project.native {
-        cc::loaded(tools, &project.sysroot);
-    }
-}
-
-/// Whether a C compiler or linker is another one than this process said before Lake had loaded the project.
-pub fn was_another(project: &Project) -> bool {
-    project.native.as_ref().is_some_and(|tools| cc::was_another(tools, &project.sysroot))
 }
 
 /// Why the records of the steps that ended can not be kept, where that is so: a program of a C compiler or linker, or a

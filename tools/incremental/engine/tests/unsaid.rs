@@ -450,7 +450,7 @@ fn what_the_engine_writes_is_known_by_what_it_left_there() {
             if when == "after" {
                 somebody_else();
             }
-            let found = world.found_another(false, |_, _| false);
+            let found = world.found_another(|_, _| false);
             assert_eq!(found.is_some(), when != "nobody", "{question:?}, {when}: {found:?}");
         }
     }

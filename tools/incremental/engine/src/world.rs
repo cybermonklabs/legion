@@ -506,11 +506,6 @@ fn is_same(
     }
 }
 
-/// Whether what a look found can change again and keep its stamp, because it changed within a tick of that look.
-fn is_young((then, at, _): &Look, is_listed: bool) -> bool {
-    then.as_ref().is_ok_and(|then| (is_listed || !then.is_dir()) && Stamp::of(then).since(*at - crate::clock::TICK))
-}
-
 /// Whether the answer to this question rests on which entries a directory has, or on more below it.
 fn is_of_entries(question: &Question) -> bool {
     matches!(question, Question::Dir(_) | Question::DirWithout(..) | Question::OthersIn(..) | Question::Tree(_))
@@ -904,16 +899,10 @@ impl World {
         self.all.borrow_mut().get_or_insert_default();
     }
 
-    /// Ends [`World::keep_all`] and forgets what it kept.
-    pub fn keep_none(&self) {
-        *self.all.borrow_mut() = None;
-    }
-
     /// Looks again at all that was looked at since [`World::keep_all`], and gives a path where something else is now, or was
     /// in between. It says nothing of a path of which `is_known` that it became another one after that time, which is the one
-    /// right before the last look that found it as it was. `is_strict` counts also what changed so shortly before it was looked
-    /// at that nothing would show another change right after. The looks that are kept serve on.
-    pub fn found_another(&self, is_strict: bool, is_known: impl Fn(&Path, SystemTime) -> bool) -> Option<PathBuf> {
+    /// right before the last look that found it as it was. The looks that are kept serve on.
+    pub fn found_another(&self, is_known: impl Fn(&Path, SystemTime) -> bool) -> Option<PathBuf> {
         let mut all = self.all.borrow_mut().take()?;
         // What is asked now is looked up anew, and no part of what is looked at again.
         let kept = self.looks.borrow_mut().take();
@@ -928,9 +917,7 @@ impl World {
                 let is_listed = listed.contains(path);
                 let now = if follow { fs::metadata(path) } else { fs::symlink_metadata(path) };
                 // Nobody writes a file that the kernel makes up, and its times say nothing.
-                !is_made_up(path)
-                    && (is_strict && is_young(then, is_listed)
-                        || !is_same(&then.0, &now.map_err(|error| error.kind()), is_listed))
+                !is_made_up(path) && !is_same(&then.0, &now.map_err(|error| error.kind()), is_listed)
             };
             let paths = part.iter().map(|(path, follow, look)| (Path::new(OsStr::from_bytes(path)), *follow, *look));
             let others = paths.filter(|(path, follow, look)| is_other(path, *follow, look));
@@ -2508,8 +2495,8 @@ fn whose_rights() -> Option<String> {
 mod tests {
     use super::*;
 
-    /// Whatever kind of look it was, and whether looks were kept then or not, what is another thing now is found: a run that
-    /// began on a guess, and one in which a unit wrote where it does not say so, rest on that.
+    /// Whatever kind of look it was, and whether looks were kept then or not, what is another thing now is found: a run in
+    /// which a unit wrote where it does not say so rests on that.
     #[test]
     fn what_is_another_thing_now_is_found_however_it_was_looked_at() {
         let root = std::env::temp_dir().join(format!("incremental-another-{}", std::process::id()));
@@ -2578,15 +2565,11 @@ mod tests {
                 let expected = expected.map(|path| root.join(path));
                 let world = began();
                 look(&world);
-                assert_eq!(world.found_another(true, |_, _| false), None, "{what}: before the edit");
+                assert_eq!(world.found_another(|_, _| false), None, "{what}: before the edit");
                 edit();
-                assert_eq!(
-                    world.found_another(false, |path, _| Some(path) == expected.as_deref()),
-                    None,
-                    "{what}: known"
-                );
-                assert_eq!(world.found_another(true, |_, _| false), expected, "{what}");
-                assert_eq!(world.found_another(true, |_, _| false), None, "{what}: it was told, and all begins anew");
+                assert_eq!(world.found_another(|path, _| Some(path) == expected.as_deref()), None, "{what}: known");
+                assert_eq!(world.found_another(|_, _| false), expected, "{what}");
+                assert_eq!(world.found_another(|_, _| false), None, "{what}: it was told, and all begins anew");
             }
         }
         // It was another one in between, when somebody asked too, and is now what it was at first.
@@ -2611,7 +2594,7 @@ mod tests {
                 fs::remove_file(&passing).unwrap();
                 fs::write(&inner, "1").unwrap();
                 world.answer(&question);
-                assert!(world.found_another(false, |_, _| false).is_some(), "{question:?}, looks kept: {is_kept}");
+                assert!(world.found_another(|_, _| false).is_some(), "{question:?}, looks kept: {is_kept}");
             }
         }
         // A change that is known at a time says nothing of one after it, whether the look in between found another thing or not.
@@ -2645,13 +2628,13 @@ mod tests {
                     let ended = SystemTime::now();
                     look();
                     let what = format!("{question:?}, {known}, seen: {is_seen}, looks kept: {is_kept}");
-                    assert_eq!(world.found_another(false, |_, then| ended > then), None, "{what}");
+                    assert_eq!(world.found_another(|_, then| ended > then), None, "{what}");
                     write("3");
                     // Whoever looks then sees the change, and those who looked before did not.
                     if is_seen {
                         look();
                     }
-                    assert!(world.found_another(false, |_, then| ended > then).is_some(), "{what}");
+                    assert!(world.found_another(|_, then| ended > then).is_some(), "{what}");
                 }
             }
         }
@@ -2684,20 +2667,9 @@ mod tests {
                     look();
                     let what = format!("{question:?}, known: {is_known}, looks kept: {is_kept}");
                     let expected = (is_listed && !is_known).then_some(dir);
-                    assert_eq!(world.found_another(false, |_, then| ended > then), expected, "{what}");
+                    assert_eq!(world.found_another(|_, then| ended > then), expected, "{what}");
                 }
             }
-        }
-        // Another write right after this look can leave the same times.
-        for question in [file("a"), dir.clone()] {
-            let world = World::new(&root);
-            world.keep_all();
-            fs::write(root.join("a"), "3").unwrap();
-            fs::write(root.join("dir/newer"), "3").unwrap();
-            fs::remove_file(root.join("dir/newer")).unwrap();
-            drop((world.answer(&question), world.since(&question, Moment::now(SystemTime::now()), true)));
-            assert_eq!(world.found_another(false, |_, _| false), None, "{question:?}");
-            assert!(world.found_another(true, |_, _| false).is_some(), "{question:?}");
         }
         // An answer about a directory into which an output is put back next is another one by then, and no other one is.
         for (question, is_other) in [(dir, true), (Question::Dir("beside".to_owned()), false)] {
@@ -2707,7 +2679,7 @@ mod tests {
             world.keep_all();
             world.answer(&question);
             assert!(world.foresee(&root.join("dir/out"), "unit", vec![]));
-            assert_eq!(world.found_another(true, |_, _| false).is_some(), is_other, "{question:?}");
+            assert_eq!(world.found_another(|_, _| false).is_some(), is_other, "{question:?}");
         }
         fs::remove_dir_all(&root).unwrap();
     }
