@@ -3249,10 +3249,6 @@ var copyRules = map[string]copyTableRule{
 		KeptBy:      "issues_issue_list_times_insert, issues_issue_list_times_update",
 		Why:         "the times each issue list is ordered by, beside the issue's key, which the triggers of issues write for each replica as the copy writes its issue",
 	},
-	"agent_sessions": {
-		Table: copyRuleOmit,
-		Why:   "each agent session's project and who used it, which no server writes yet: the copy stops at a row (copyEmptyColumns)",
-	},
 	"artifact_version_pass_owed": {
 		OwnTimes: true,
 		Table:    copyRuleReplicate,
