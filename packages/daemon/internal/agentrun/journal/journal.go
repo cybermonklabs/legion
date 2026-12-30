@@ -334,6 +334,11 @@ func (j *Journal) SetWantsTask() error {
 	})
 }
 
+// Save writes what the disk did not take yet. It does nothing when the last save succeeded.
+func (j *Journal) Save() error {
+	return j.change(func(*state, time.Time) error { return nil })
+}
+
 // ClearLaunch records that the agent has no launch. NewRun does not do this: the caller knows
 // whether the program starts again for the launch that the agent has.
 func (j *Journal) ClearLaunch() error {

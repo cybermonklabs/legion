@@ -3,6 +3,7 @@ package journal
 import (
 	"errors"
 	"fmt"
+	"os"
 	"reflect"
 	"slices"
 	"strconv"
@@ -125,6 +126,39 @@ func TestAnOpenQuestionForATaskLastsUntilTheNextLaunch(t *testing.T) {
 	wants("in the next run", true)
 	r.must(r.SetLaunch(launch(1)))
 	wants("after a may-start", false)
+}
+
+func TestAQuestionThatTheDiskDidNotTakeIsSavedWithTheNextChange(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		next func(r *rig, turn string) error
+		want bool
+	}{
+		"the end of the turn": {func(r *rig, turn string) error {
+			_, err := r.EndTurn(turn, Ending{Reason: launcherwire.EndReasonCompleted}, nil)
+			return err
+		}, true},
+		"a new try":   {func(r *rig, _ string) error { return r.Save() }, true},
+		"a may-start": {func(r *rig, _ string) error { return r.SetLaunch(launch(2)) }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			r.must(r.SetLaunch(launch(1)))
+			turn := r.begin("")
+			create := r.disk.create
+			r.disk.create = func(string) (*os.File, error) { return nil, errors.New("the disk is full") }
+			if err := r.SetWantsTask(); err == nil {
+				t.Fatal("the disk took the question, so this test shows nothing")
+			}
+			r.disk.create = create
+			r.must(tc.next(r, turn))
+			r.reopen()
+			if got := r.WantsTask(); got != tc.want {
+				t.Errorf("WantsTask = %t, want %t", got, tc.want)
+			}
+		})
+	}
 }
 
 func turnsOf(ends []End) []string {

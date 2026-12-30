@@ -1,9 +1,12 @@
 package launcher
 
 import (
+	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -73,4 +76,29 @@ func decodeStates(t *testing.T, lines string) []shimwire.LauncherState {
 		states = append(states, state)
 	}
 	return states
+}
+
+func TestTheLastStateThatTheLauncherSendsIsTheNewest(t *testing.T) {
+	t.Parallel()
+	out := &lockedBuffer{}
+	held, release := make(chan struct{}), make(chan struct{})
+	var asked atomic.Bool
+	login := &AgentLogin{thumbprint: "thumbprint", tokenFile: filepath.Join(t.TempDir(), "none"), logf: func(string, ...any) {
+		if asked.CompareAndSwap(false, true) {
+			close(held)
+			<-release
+		}
+	}}
+	m := &manager{role: "tester", private: t.TempDir(), requests: map[string]request{}, writer: shimwire.NewWriter(out)}
+	m.child = &child{generation: 9, pid: 42, login: login}
+	daemon := &agentDaemon{m: m, generation: 9, active: m.child}
+	daemon.Changed(agentrun.State{Conversation: "ses-1"})
+	testwait.Receive(t, "the first state to be on its way", held)
+	daemon.Changed(agentrun.State{Conversation: "ses-1", WantsTask: true})
+	testwait.Holds(200*time.Millisecond, testwait.Poll, func() bool { return strings.Contains(out.String(), "\n") })
+	close(release)
+	testwait.Eventually(t, "the launcher sends both states", func() bool { return strings.Count(out.String(), "\n") == 2 })
+	if last := decodeStates(t, out.String())[1].Child; last == nil || last.Agent == nil || !last.Agent.WantsTask {
+		t.Errorf("the last state = %#v, want the newest one, in which the agent waits for a task", last)
+	}
 }

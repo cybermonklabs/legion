@@ -205,11 +205,19 @@ func TestAQuestionThatTheJournalCannotTakeIsOpenAllTheSame(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		r := start(t)
-		r.daemon.answer = agentrun.StartAnswer{Launch: firstLaunch}
+		r.turn("m1", "Do it.").next()
+		r.daemon.set(func(d *daemon) { d.answer = agentrun.StartAnswer{Launch: firstLaunch} })
 		back := r.journalAway()
 		defer back()
 		if answer, waits := r.startTask().(launcherwire.MustWait); !waits || !r.daemon.last().WantsTask {
 			t.Fatalf("got the answer %+v and the state %+v, want wait and an open question", answer, r.daemon.last())
+		}
+		back()
+		pass(time.Minute)
+		r.daemon.set(func(d *daemon) { d.states = nil })
+		r.dies()
+		if got := r.daemon.last(); got.Conversation == "" || !got.WantsTask {
+			t.Errorf("the disk was back for a minute, and a new launcher says %+v, want an open question", got)
 		}
 	})
 }
