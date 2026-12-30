@@ -21,17 +21,17 @@ const RepairCaller = "ci_repair"
 // CIRepairReadsPerPass bounds requests, including credentials and redirects, in one loss pass.
 const CIRepairReadsPerPass = 100
 
-// CIRepairClaimLease is how long a claim of a receipt read stops a second read of its object, where
-// RepairStep.ClaimLease is 0. A read whose answer is lost is read again once it ends.
+// CIRepairClaimLease is how long a receipt claim prevents another read of the object.
+// A receipt after the attempted boundary can become eligible when the lease expires.
 const CIRepairClaimLease = 30 * time.Minute
 
-// CIRepairStoredAnswerLease is how long a claim lasts once the broker stored its read's covering
-// answer, so an answer the CI intake has not applied yet costs at most one more read per object a
-// day (envoy_dispatch_ci_repair_rereads_total, reason stored_answer).
+// CIRepairStoredAnswerLease is how long the claim remains live after the broker stores an
+// answer that covers its receipt. It lets CI intake apply the answer before newer receipts can
+// authorize another read.
 const CIRepairStoredAnswerLease = 24 * time.Hour
 
-// CIRepairUnprovedReads is how many reads of one receipt version whose answers do not show that
-// version the repair makes before it ends reads of it, leaving the receipt uncovered.
+// CIRepairUnprovedReads limits the reads that fail to show a status version across successive
+// receipts naming that version. Reaching the limit leaves the receipt uncovered and no longer owed.
 const CIRepairUnprovedReads = 3
 
 // RepairStep reads the objects named by unapplied receipts only when their raw
@@ -99,9 +99,8 @@ var repairAnswers sync.Map
 
 var repairRereads sync.Map
 
-// RepairRereads is the repair's count of reads of an object whose earlier claim lapsed, by reason:
-// stored_answer where the broker had stored the earlier read's answer, which no intake applied
-// within CIRepairStoredAnswerLease, and lease where the earlier read's answer was lost.
+// RepairRereads counts reads whose key still holds an expired claim. The receipt that authorized
+// the read arrived after that claim's attempted boundary.
 func RepairRereads(registry *metrics.Registry) *metrics.Counter {
 	if registry == nil {
 		return nil

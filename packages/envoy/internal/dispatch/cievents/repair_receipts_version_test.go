@@ -597,12 +597,9 @@ func TestAStatusListReadTheBudgetCutsShortKeepsItsClaim(t *testing.T) {
 	}
 }
 
-// A Dispatch of the release before this one claims a status receipt under its own rule, on the
-// receipt's row, and its answer cannot settle a receipt that names a status version. This release
-// reads no claim from receipt rows, so that claim keeps the receipt neither out of the loss scan nor
-// from a read of this release, whose answer covers it.
-// Mutant: the loss page or the claim reading the release before's claim (the loss scan holds no
-// receipt of status 701; fails).
+// A claim from a release that predates status-version checks cannot hold a receipt that names
+// a version. The repair still reads that version and can cover the receipt.
+// Mutant: accepting the unversioned claim hides status 701 from the loss scan.
 func TestAnEarlierReleasesClaimLeavesTheReceiptToThisReleasesRead(t *testing.T) {
 	t.Parallel()
 	rig := newVersionRig(t)

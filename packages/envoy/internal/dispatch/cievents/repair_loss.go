@@ -152,7 +152,8 @@ const receiptRepairKey = `(k.raw_stream, k.stream_epoch, k.repo, k.kind, k.objec
 
 const receiptReadHeld = `(exists (select from ci_receipt_repairs k where ` + receiptRepairKey + `
 		and (k.attempted_through >= r.raw_seq or k.claim_through >= r.raw_seq and k.claim_until > clock_timestamp()))
-	or exists (select from ci_repair_outbox k where ` + receiptRepairKey + `))`
+	or exists (select from ci_repair_outbox k where ` + receiptRepairKey + `)
+	or public.ci_receipt_legacy_attempted(r))`
 
 const pendingLossRanges = `select id, stream_epoch, first_seq, last_seq, retained_through,
 	earliest_at, observed_at, phase, after_raw, after_receipt, after_guid,

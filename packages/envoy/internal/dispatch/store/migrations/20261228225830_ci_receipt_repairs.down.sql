@@ -22,6 +22,7 @@ drop function ci_loss_range_finished(ci_loss_recovery, text, bigint, interval);
 drop function ci_receipt_owes(ci_receipt_debts);
 drop function ci_receipt_ended(ci_receipt_debts);
 drop function ci_receipt_covered(ci_receipt_debts);
+drop function ci_receipt_legacy_attempted(ci_receipt_debts);
 drop function ci_receipt_repair_drained();
 drop table ci_receipt_ends;
 drop table ci_receipt_proofs;

@@ -14,6 +14,7 @@ var receiptRepairMigrations = []struct {
 	version int64
 	name    string
 }{
+	{20261230124920, "20261230124920_ci_repair_outbox"},
 	{20261228225832, "20261228225832_ci_loss_recovery_scan"},
 	{20261228225831, "20261228225831_ci_receipt_debts_open"},
 	{20261228225830, "20261228225830_ci_receipt_repairs"},
@@ -23,9 +24,10 @@ const beforeReceiptRepairs = 20261228151438
 
 var receiptRepairObjects = []string{
 	"ci_loss_range_finished", "ci_loss_recovery_scan", "ci_receipt_claim_gen", "ci_receipt_covered",
-	"ci_receipt_debts.covered_seq", "ci_receipt_debts_open", "ci_receipt_ended", "ci_receipt_ends", "ci_receipt_owed",
-	"ci_receipt_owes", "ci_receipt_proofs", "ci_receipt_repair_drained", "ci_receipt_repairs",
-	"ci_receipt_version_reopens", "server_process_ci_receipt_repair",
+	"ci_receipt_debts.covered_seq", "ci_receipt_debts_open", "ci_receipt_ended", "ci_receipt_ends",
+	"ci_receipt_legacy_attempted", "ci_receipt_owed", "ci_receipt_owes", "ci_receipt_proofs",
+	"ci_receipt_repair_drained", "ci_receipt_repairs", "ci_receipt_version_reopens",
+	"ci_repair_outbox", "server_process_ci_receipt_repair",
 }
 
 func presentReceiptRepairObjects(t *testing.T, st *Store) []string {
@@ -50,8 +52,8 @@ func presentReceiptRepairObjects(t *testing.T, st *Store) []string {
 // The receipt repair's migrations run up, down and up again, on a database that took this tree's
 // whole history and on one that served the release before them with a receipt it marked. Each up
 // leaves every object the repair names; the down files, run newest first as an operator runs them,
-// leave none and keep the receipt with the release before's marks; the runner then applies the
-// three again.
+// leave none and keep the receipt with the release before's marks. The runner then applies the
+// migrations again.
 func TestTheReceiptRepairMigrationsRunUpAndDownOnBothHistories(t *testing.T) {
 	t.Parallel()
 	for _, history := range []struct {

@@ -127,6 +127,21 @@ create function ci_receipt_repair_drained() returns boolean language sql stable 
                 where r.instance = p.instance), 0) < 1)
 $$;
 
+-- An earlier writer recorded its claim before contacting GitHub. The claim establishes an
+-- attempted read, even though the earlier writer's answer mark cannot prove coverage.
+-- A writer that did not check the status version cannot hold a receipt that now names one.
+create function ci_receipt_legacy_attempted(d public.ci_receipt_debts) returns boolean language sql stable as $$
+    select exists (
+        select from public.ci_receipt_debts p
+        where (p.stream_epoch, p.repo, p.kind, p.object_id, p.context, p.attempt, p.raw_stream) =
+            (d.stream_epoch, d.repo, d.kind, d.object_id, d.context, d.attempt, d.raw_stream)
+            and (p.kind <> 'status' or p.head_sha = d.head_sha)
+            and (p.status_created_at, coalesce(p.status_id, 0)) is not distinct from
+                (d.status_created_at, coalesce(d.status_id, 0))
+            and (d.status_created_at is null or p.claim_versioned)
+            and p.claimed_through > 0 and p.claimed_through >= d.raw_seq)
+$$;
+
 create function ci_receipt_covered(d public.ci_receipt_debts) returns boolean language sql stable as $$
     select case when public.ci_receipt_repair_drained() then
             d.raw_seq <= d.covered_seq
