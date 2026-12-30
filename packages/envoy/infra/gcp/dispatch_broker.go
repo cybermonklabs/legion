@@ -64,6 +64,13 @@ func resolveDispatchGitHubRead(args *DispatchArgs) (dispatchGitHubRead, error) {
 	if !record.ValidService(read.service) {
 		return dispatchGitHubRead{}, core.InputErrorf("githubReadBrokerService", "githubReadBrokerService must be a valid broker service name")
 	}
+	// BROKER_SERVICE_LOGINS reserves the shared secret owner and the personal pod login.
+	if read.service == policy.OwnerShared || read.service == "person" {
+		return dispatchGitHubRead{}, core.InputErrorf("githubReadBrokerService", "githubReadBrokerService must name an unreserved broker service")
+	}
+	if args.Hostname == "default" {
+		return dispatchGitHubRead{}, core.InputErrorf("hostname", "hostname must name a dedicated Kubernetes service account for broker-backed GitHub reads")
+	}
 	if !cipherclient.TrustedBrokerURL(args.AgentSecretsUrl) {
 		return dispatchGitHubRead{}, core.InputErrorf("agentSecretsUrl", "agentSecretsUrl must be an https URL, or http on a loopback host, for broker-backed GitHub reads")
 	}

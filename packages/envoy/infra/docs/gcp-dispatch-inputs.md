@@ -1091,28 +1091,31 @@ read one GitHub repository through the broker. The reader uses the token project
 
 - `githubReadRepository` names the repository as `owner/name` and sets
   `DISPATCH_GITHUB_READ_REPOSITORY`.
-- `githubReadBrokerService` sets `DISPATCH_GITHUB_READ_BROKER_SERVICE`. The broker's
-  `BROKER_SERVICE_LOGINS` must assign this service name to Dispatch's Kubernetes account,
-  `system:serviceaccount:<namespace>:<hostname>`.
-- `githubReadBrokerProfile` names the broker profile for repository reads and sets
-  `DISPATCH_GITHUB_READ_BROKER_PROFILE`.
+- `githubReadBrokerService` sets `DISPATCH_GITHUB_READ_BROKER_SERVICE`. Choose a service name
+  other than `shared` or `person`. In `BROKER_SERVICE_LOGINS`, assign it to Dispatch's dedicated
+  Kubernetes account, `system:serviceaccount:<namespace>:<hostname>`. Choose a `hostname` other
+  than `default` so the broker can register that account.
+- `githubReadBrokerProfile` names the broker profile and sets `DISPATCH_GITHUB_READ_BROKER_PROFILE`.
+  Configure this profile in the broker to release a GitHub App installation token directly for
+  the named repository. A proxy-only profile cannot supply the token Dispatch needs.
 
-Set all three reader inputs with `agentSecretsUrl` and `agentSecretsAudience`. If an input is
-missing, the component names the first one in the error. Use HTTPS, or HTTP on a loopback host,
-and a token audience without whitespace or control characters. The component refuses malformed
-repository, service and profile names and primary App private-key inputs beside the reader.
+Use an `envoyImage` that supports broker-backed GitHub reads, including for deployments that
+only serve results. Set all three reader inputs with `agentSecretsUrl` and `agentSecretsAudience`.
+Leave the primary App private-key inputs unset. Use HTTPS, or HTTP on a loopback host, and a token
+audience without whitespace or control characters. The component validates the inputs before
+rendering resources. The broker checks the account binding and profile policy when Dispatch
+requests credentials.
 
 For a merge window, list only that repository in `mergeWindowRepos` and set
 `mergeWindowContentsBrokerProfile` to a different broker profile limited to GitHub Contents
 read and implicit Metadata read. The component sets `DISPATCH_MERGE_WINDOW_CONTENTS_BROKER_PROFILE`
-for the conflict worker's fetches. The broker controls what that profile can read. Use an
-`envoyImage` whose Dispatch reads that setting and runs the window through the broker alone.
+for the conflict worker's fetches. The broker controls what that profile can read. Use a
+Dispatch image that also supports broker-backed fetches for the merge window.
 Keep `mergeBotModes` off and leave `mergeWindowCIGateRepos` unset. Leave
 `mergeWindowContentsBrokerProfile` unset when the reader has no merge window.
 
-Set `verdictAppId` to the listener's verdict App ID for repository results, with or without a
-merge window. Dispatch uses it to exclude the verdict App's own `legion-verdict` run from CI
-evidence. The window also uses it to recognize verdict checks.
+Set `verdictAppId` to the listener's verdict App ID. Dispatch uses it to exclude that App's
+`legion-verdict` run from continuous integration (CI) evidence, including in results-only deployments.
 
 ### GitHub Apps
 
@@ -1141,8 +1144,8 @@ Without the client secret, Dispatch refuses a link start with `503 GITHUB_LINK_U
 `verdictAppId` is an optional plain string with the primary App or a broker-backed GitHub reader.
 It sets `DISPATCH_VERDICT_APP_ID` to the ID of the App that writes `legion-verdict`. Give it the
 listener's verdict App ID from `aws:WebhookListener`'s `verdictAppId`, or `reviewerAppId` if the
-listener uses that setting for verdicts. This lets Dispatch and the listener accept `tester` and
-`architect` checks from the same App.
+listener uses that setting for verdicts. Where Dispatch and the listener consume `tester` and
+`architect` checks as verdicts, they use this App identity to decide which checks to accept.
 
 `mergeGroupCancels`, `cancelAppClientId`, `cancelAppId` (the cancel App's numeric ID), `cancelAppPrivateKeySecretName` and `cancelAppPrivateKeySecretKey` (all plain) turn on Dispatch's merge-group cancel.
 Each entry of `mergeGroupCancels` is `<owner>/<repo>/<workflow file>`, such as `acme/widgets/ci.yaml`: a workflow whose runs of a replaced or removed merge group Dispatch cancels from GitHub's `merge_group` webhook.

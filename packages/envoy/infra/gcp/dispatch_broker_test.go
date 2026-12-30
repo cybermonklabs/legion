@@ -141,6 +141,42 @@ func dispatchGitHubReaderWindowInputs() map[string]property.Value {
 	return inputs
 }
 
+func TestDispatchGitHubReaderRequiresARegistrableService(t *testing.T) {
+	t.Parallel()
+	for _, service := range []string{"shared", "person"} {
+		t.Run(service, func(t *testing.T) {
+			inputs := dispatchGitHubReaderInputs()
+			inputs["githubReadBrokerService"] = property.New(service)
+			m, _, err := constructDispatch(t, inputs, true)
+			require.Zero(t, len(m.Registrations()), "an invalid service must stop before Dispatch or any child registers")
+			require.ErrorContains(t, err, "githubReadBrokerService")
+			require.NotContains(t, err.Error(), service)
+		})
+	}
+	t.Run("default Kubernetes account", func(t *testing.T) {
+		inputs := dispatchGitHubReaderInputs()
+		inputs["hostname"] = property.New("default")
+		m, _, err := constructDispatch(t, inputs, true)
+		require.Zero(t, len(m.Registrations()), "the default account must stop before Dispatch or any child registers")
+		require.ErrorContains(t, err, "hostname")
+	})
+	t.Run("configured service", func(t *testing.T) {
+		m, _, err := constructDispatch(t, dispatchGitHubReaderInputs(), true)
+		require.NoError(t, err)
+		require.Equal(t, "example-dispatch-reader", appEnv(t, m)["DISPATCH_GITHUB_READ_BROKER_SERVICE"])
+	})
+}
+
+func TestDispatchGitHubReaderRendersALoopbackBrokerURL(t *testing.T) {
+	t.Parallel()
+	const brokerURL = "http://127.0.0.1:8765"
+	inputs := dispatchGitHubReaderInputs()
+	inputs["agentSecretsUrl"] = property.New(brokerURL)
+	m, _, err := constructDispatch(t, inputs, true)
+	require.NoError(t, err)
+	require.Equal(t, brokerURL, appEnv(t, m)["DISPATCH_AGENT_SECRETS_URL"])
+}
+
 func TestDispatchGitHubReaderTakesTheVerdictAppWithAMergeWindow(t *testing.T) {
 	t.Parallel()
 	t.Run("merge window", func(t *testing.T) {
@@ -231,7 +267,7 @@ func TestDispatchVerdictAppIdBounds(t *testing.T) {
 
 func TestDispatchRefusesIncompleteGitHubReaderInputs(t *testing.T) {
 	t.Parallel()
-	for _, missing := range []string{"githubReadBrokerProfile", "githubReadRepository", "githubReadBrokerService", "agentSecretsUrl"} {
+	for _, missing := range []string{"githubReadBrokerProfile", "githubReadRepository", "githubReadBrokerService", "agentSecretsUrl", "agentSecretsAudience"} {
 		t.Run(missing, func(t *testing.T) {
 			inputs := dispatchConstructBaseInputs()
 			inputs["agentSecretsUrl"] = property.New(dispatchBrokerURL)
