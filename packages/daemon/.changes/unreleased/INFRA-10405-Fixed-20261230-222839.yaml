@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The issue worker again leaves an architect's question to the wait the architect declares on it.
+  It applies the events of an approval request as they arrive, but not those of a question, so an answer to a declared wait reaches the architect once, as the saved task of that wait, and an open question no longer holds its tree as a wait on a person.
+time: 2026-12-30T22:28:39Z
+custom:
+  Issue: INFRA-10405
