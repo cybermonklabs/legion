@@ -21,7 +21,7 @@ func TestAMentionMakesItsSessionKnownOnceTheListenerAnswersForIt(t *testing.T) {
 	t.Parallel()
 	stoppedOrLive := func(t *testing.T) string { return apitest.StoppedAndLive(t).Url }
 	handingOff := func(t *testing.T) string { return apitest.NewStoppedAgentListener(t).URL }
-	known := func(handler http.Handler, session string) []core.KnownSessionForTest {
+	known := func(t *testing.T, handler http.Handler, session string) []core.KnownSessionForTest {
 		t.Helper()
 		response := apitest.DispatchRequest(t, handler, http.MethodGet,
 			"/api/v1/agents/known?"+url.Values{"id": {session}}.Encode(), nil, "alice")
@@ -63,7 +63,7 @@ func TestAMentionMakesItsSessionKnownOnceTheListenerAnswersForIt(t *testing.T) {
 			if row := apitest.CommentAttemptRow(t, database, comment.ID, target, 1); row != "pending///" {
 				t.Fatalf("the mention's attempt while the listener holds its lookup = %q, want it pending with no session", row)
 			}
-			if got := known(handler, tc.session); len(got) != 0 {
+			if got := known(t, handler, tc.session); len(got) != 0 {
 				t.Fatalf("known sessions while the mention is pending = %+v, want none: nothing has answered for %s",
 					got, tc.session)
 			}
@@ -72,14 +72,9 @@ func TestAMentionMakesItsSessionKnownOnceTheListenerAnswersForIt(t *testing.T) {
 			if settled := testserver.SettledCommentDeliveries(t, database, comment.ID); len(settled) != 1 || settled[0].State != tc.settles {
 				t.Fatalf("the settled mention = %#v, want one attempt %s", settled, tc.settles)
 			}
-			if got := known(handler, tc.session); !reflect.DeepEqual(got, tc.want) {
+			if got := known(t, handler, tc.session); !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("known sessions once the mention settled = %+v, want %+v", got, tc.want)
 			}
 		})
 	}
 }
-
-// The whole batch is one statement, however many ids it names: the identity is read on the
-// untraced pool, and the sight gate's resolve of the caller's viewer is left out
-// (withoutViewerResolve), so what is counted is the route's own work.
-// If this test fails because it is brittle, delete it.

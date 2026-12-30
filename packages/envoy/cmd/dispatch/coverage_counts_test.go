@@ -660,7 +660,7 @@ func waitForBlockIndex(t *testing.T, db *store.Store, what, sql string, args ...
 		if upkeepSQLBool(t, db, sql, args...) {
 			return true
 		}
-		upkeepExec(t, db, `select pg_notify($1, '')`, blockIndexTestWakeChannel)
+		upkeepExec(t, db, `select pg_notify('dispatch_test_block_index', '')`)
 		return false
 	})
 }
