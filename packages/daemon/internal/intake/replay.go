@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/subjectforms"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -293,8 +294,10 @@ func settleGivenUpBefore(ctx context.Context, spec ConsumerSpec, pool store.TxPo
 	var open []record.IntakeFailure
 	if err := store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		open, err = record.NewStore().OpenGiveUpsUnder(ctx, tx, spec.Project, dispatchConsumerName(spec.Project), []string{
-			subjectforms.IssueTopicPrefix + issue.Key + ".", subjectforms.IssueTopicPrefix + project + "." + issue.Key + "."})
+		canonical := subjectforms.IssueTopicPrefix + project + "." + issue.Key + "."
+		open, err = record.NewStore().OpenGiveUpsUnder(ctx, tx, spec.Project,
+			[]string{dispatchConsumerName(spec.Project), consumernames.DaemonConsumerName(spec.Project, consumernames.DaemonPrivateDispatch)},
+			[]string{subjectforms.IssueTopicPrefix + issue.Key + ".", canonical, "private." + spec.Project + "." + canonical})
 		return err
 	}); err != nil {
 		return fmt.Errorf("read the open give-ups of %s's events: %w", issue.Key, err)
@@ -305,7 +308,7 @@ func settleGivenUpBefore(ctx context.Context, spec ConsumerSpec, pool store.TxPo
 		if given.ID == replaying.id {
 			continue
 		}
-		if key, _, _ := subjectforms.IssueEventKey(given.Subject); key != issue.Key {
+		if key, _, _ := subjectforms.IssueEventKey(intakeSubject(spec.Project, given.Subject)); key != issue.Key {
 			continue
 		}
 		decoded, err := decodeMessage(given.Subject, spec.Project, given.Payload, nil)

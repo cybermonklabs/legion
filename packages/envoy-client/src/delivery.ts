@@ -19,7 +19,6 @@ import {
   DispatchTargetedCommentPayloadSchema,
   DispatchTargetedMessagePayloadSchema,
   dedupeKeyNamesItsEvent,
-  dispatchRecordSubjectParts,
   ENVELOPE_SOURCES,
   EXPECTS_REPLY_VALUES,
   type ExpectsReply,
@@ -31,6 +30,7 @@ import {
   MessageEventPayloadSchema as MessagePayloadSchema,
   type MessageRead,
   type MessageReplyInput,
+  InboundNodeChangedEventPayloadSchema as NodeChangedPayloadSchema,
   PRIVATE_PREFIX,
   perSessionForm,
   publicForm,
@@ -60,6 +60,12 @@ import { messageFor } from "./errors";
 import { parseFrameJSON } from "./frame-json";
 import { humanEditDiffBlock, humanEditHead } from "./human-edit";
 import { isDirectPost } from "./inbound-card";
+import { nodeChangeLines } from "./node-change";
+import {
+  isTaskDependencyWake,
+  recordOrPrivateEventParts,
+  TASK_DEPENDENCY_CHANGED,
+} from "./private-dispatch";
 import { sessionAnswerRelationPhrase } from "./session-answer-relations";
 
 const KNOWN_SOURCES: ReadonlySet<string> = new Set(ENVELOPE_SOURCES);
@@ -549,6 +555,7 @@ const DISPATCH_PAYLOAD_SCHEMAS: Readonly<Record<string, z.ZodType>> = {
   "message.edited": MessagePayloadSchema,
   "message.deleted": MessagePayloadSchema,
   "child.status": ChildStatusPayloadSchema,
+  "node.changed": NodeChangedPayloadSchema,
 };
 function topicDocument(
   topic: string | undefined
@@ -757,12 +764,14 @@ function dispatchCompact(
         "previous" in ask.data && ask.data.previous !== undefined
           ? textHead(ask.data.previous.question)
           : undefined;
+      const under = event.type === "ask.opened" ? ask.data.under : undefined;
       record = {
         ...record,
         ...(options.length === 0 ? {} : { options }),
         ...(quote === undefined || quote === "" ? {} : { quote: textHead(quote) }),
         ...(document === undefined ? {} : { document }),
         ...(previous === undefined ? {} : { previous }),
+        ...(under === undefined || under === "" ? {} : { under }),
       };
       break;
     }
@@ -1042,28 +1051,32 @@ export function parseDispatchFrame(rawPayload: string, wholeBody?: WholeBody): D
 
 function privateRecordMatches(
   subject: string,
-  envelope: Pick<InboundEnvelope, "source" | "topic">,
+  envelope: InboundEnvelope,
   frame: DispatchFrame
 ): boolean {
-  const record = dispatchRecordSubjectParts(subject);
+  const owner = recordOrPrivateEventParts(subject);
   return (
-    record !== undefined &&
+    owner !== undefined &&
     envelope.source === "dispatch" &&
     (envelope.topic === subject || envelope.topic === publicForm(subject)) &&
     "event" in frame &&
     frame.delivery === undefined &&
-    frame.event.project === record.project &&
-    frame.event.issue_key === record.issueKey &&
-    frame.event.type === record.eventType
+    frame.event.project === owner.project &&
+    frame.event.issue_key === (owner.issue ?? null) &&
+    frame.event.type === owner.type &&
+    (owner.issue !== undefined ||
+      Boolean(frame.event.artifact_id) === (owner.document !== undefined)) &&
+    (owner.type !== TASK_DEPENDENCY_CHANGED || isTaskDependencyWake(owner, envelope))
   );
 }
 
 function tooLargeRecordNoticeMatches(subject: string, envelope: InboundEnvelope): boolean {
   if (
-    dispatchRecordSubjectParts(subject) === undefined ||
+    recordOrPrivateEventParts(subject) === undefined ||
     envelope.source !== "envoy" ||
     envelope.payload === undefined ||
-    envelope.dedupe_key?.startsWith("envoy.too_large.") !== true
+    envelope.event_id === undefined ||
+    envelope.dedupe_key !== `envoy.too_large.${envelope.event_id}`
   ) {
     return false;
   }
@@ -1074,13 +1087,23 @@ function tooLargeRecordNoticeMatches(subject: string, envelope: InboundEnvelope)
   return reason === "too_large" && names(originalTopic);
 }
 
+function privateMessageMatches(subject: string, envelope: InboundEnvelope): boolean {
+  if (envelope.payload === undefined) return false;
+  try {
+    return (
+      tooLargeRecordNoticeMatches(subject, envelope) ||
+      privateRecordMatches(subject, envelope, parseDispatchFrame(envelope.payload))
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function inboundInterestSubject(raw: string, subject: string): string | undefined {
   if (!subject.startsWith(PRIVATE_PREFIX)) return subject;
   try {
     const envelope = InboundEnvelopeSchema.safeParse(parseFrameJSON(raw));
-    if (!envelope.success || envelope.data.payload === undefined) return undefined;
-    return tooLargeRecordNoticeMatches(subject, envelope.data) ||
-      privateRecordMatches(subject, envelope.data, parseDispatchFrame(envelope.data.payload))
+    return envelope.success && privateMessageMatches(subject, envelope.data)
       ? publicForm(subject)
       : undefined;
   } catch {
@@ -1090,12 +1113,7 @@ export function inboundInterestSubject(raw: string, subject: string): string | u
 
 function privateRecordRefused(envelope: InboundEnvelope, subject: string | undefined): boolean {
   const topic = subject ?? envelope.topic;
-  return (
-    envelope.source === "dispatch" &&
-    topic?.startsWith(PRIVATE_PREFIX) === true &&
-    (envelope.payload === undefined ||
-      !privateRecordMatches(topic, envelope, parseDispatchFrame(envelope.payload)))
-  );
+  return topic?.startsWith(PRIVATE_PREFIX) === true && !privateMessageMatches(topic, envelope);
 }
 
 export const INBOUND_CARD_MAX_BYTES = 1 << 20;
@@ -1286,6 +1304,20 @@ export function dispatchNotice(
           ? `Now following the thread of comment ${comment} on ${owner} (added by ${who}): its replies reach you directly; ${commandLine("dispatch_unfollow", { comment })} to stop following it.`
           : `No longer following the thread of comment ${comment} on ${owner} (removed by ${who}): its replies no longer reach you as its follower; a reply that mentions you still does, every reply does while you hold the issue's claim (until you release it with dispatch claim --release), and every reply does while the issue's route names you; ${commandLine("dispatch_follow", { comment })} to rejoin.`,
     };
+  }
+  if (event.type === "node.changed") {
+    const changed = NodeChangedPayloadSchema.safeParse(event.payload);
+    const nodes = changed.success ? (changed.data.nodes ?? []) : [];
+    if (nodes.length > 0) {
+      const issue = event.issue_key ?? dispatchOwner(event, topic);
+      const actor = event.actor.id ?? "someone";
+      return {
+        kind: "notice",
+        content: nodes
+          .map((node) => nodeChangeLines(issue, actor, node, sessionID).join("\n"))
+          .join("\n\n"),
+      };
+    }
   }
   return undefined;
 }

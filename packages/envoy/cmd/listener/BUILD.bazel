@@ -26,6 +26,9 @@ _MISSING_STORE_LINE = [
 ]
 
 # keep
+_VALID_KEY_FILTERS = ["TestTheServerCreatesAConsumerOfTheLargestValidKeyFilterListInTime"]
+
+# keep
 _NATSLIVE_PROJECT_LOSS = ["TestAnOpenSocketClosesWhenItsPersonLosesTheProject"]
 
 # keep
@@ -153,9 +156,12 @@ go_library(
         "origin_copy.go",
         "per_session_forms.go",
         "presence_observer.go",
+        "private_dispatch.go",
         "private_frames.go",
+        "private_log.go",
         "private_projects.go",
         "private_routes.go",
+        "private_wakes.go",
         "production_check_counters.go",
         "profile_server.go",
         "project_scope.go",
@@ -223,6 +229,7 @@ go_library(
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/consumernames",
+        "//packages/envoy/dispatchwire/report",
         "//packages/envoy/eventline",
         "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/bus",
@@ -1112,16 +1119,19 @@ go_test(
         "private_access_hooks_test.go",
         "private_access_test.go",
         "private_copy_test.go",
+        "private_dispatch_test.go",
         "private_faults_test.go",
         "private_frames_test.go",
         "private_list_age_clocks_test.go",
         "private_list_age_test.go",
         "private_list_outage_test.go",
+        "private_log_test.go",
         "private_projects_test.go",
         "private_record_durable_test.go",
         "private_records_test.go",
         "private_scope_hooks_test.go",
         "private_scope_test.go",
+        "private_wakes_test.go",
         "production_check_counters_probe_test.go",
         "production_check_counters_repair_rows_test.go",
         "production_check_counters_rig_test.go",
@@ -1368,6 +1378,7 @@ go_test(
         "session_consumer_restore_test.go",
         "session_consumer_sweep_test.go",
         "session_consumer_unanswered_registration_test.go",
+        "session_consumer_valid_key_test.go",
         "session_copy_test.go",
         "session_delivery_drain_test.go",
         "session_delivery_late_test.go",
@@ -1477,7 +1488,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + EVENT_STORE + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE + _EXPIRY_RUNS + _EXPIRY_JOIN),
+        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + _VALID_KEY_FILTERS + EVENT_STORE + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE + _EXPIRY_RUNS + _EXPIRY_JOIN),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test.tsv",
     data = _LISTENER_TEST_DATA,  # keep
@@ -1584,6 +1595,7 @@ go_test(
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/modelreplay",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
         "//packages/envoy/natsversion",
         "//packages/envoy/pace",
         "//packages/envoy/roleholder",
@@ -1977,6 +1989,22 @@ go_test_part(
     deadline = 60,
     services = [],
     shared = True,
+)
+
+# keep
+go_test_part(
+    name = "listener_valid_key_filters_test",
+    size = "small",
+    timeout = "short",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(_VALID_KEY_FILTERS),
+    ],
+    data = [],
+    deadline = 60,
+    env = {},
+    services = [],
 )
 
 # keep
