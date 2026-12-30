@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -47,7 +49,8 @@ func (item cutItem) owner() string {
 func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 	t.Parallel()
 	const project, title = "ASPT", "Chart the reef passages"
-	w := newSearchAtCutWorld(t, project, title, "The chart's notes.")
+	statements := &apitest.StatementCounter{}
+	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{Tracer: statements}, project, title, "The chart's notes.")
 	other := apitest.AsOfIssue(t, w.handler, map[string]any{"project": project, "title": "Sound the outer bar", "spec": "The sounding notes."})
 	restated := apitest.AsOfIssue(t, w.handler, map[string]any{"project": project, "title": "Buoy the narrow channel", "spec": "The buoyage notes."})
 	titles := map[string]string{w.issue: title, other.Key: other.Title, restated.Key: restated.Title}
@@ -230,11 +233,15 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 			[]string{"document", "comment"}},
 	} {
 		t.Run(scope.name, func(t *testing.T) {
-			search := func(more url.Values) searchAnswer {
+			asked := func(more url.Values) url.Values {
 				query := meaning(searchAtCutQuery)
 				query.Set("limit", "50")
 				maps.Copy(query, scope.query)
 				maps.Copy(query, more)
+				return query
+			}
+			search := func(more url.Values) searchAnswer {
+				query := asked(more)
 				at := w.searchAt(t, query, cut)
 				if at.Degraded != "" {
 					t.Fatalf("the search at the cut for %s is degraded (%s)", query.Encode(), at.Degraded)
@@ -271,6 +278,24 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 				if !apitest.SameInstant(hit.EditedAt, item.edited) {
 					t.Errorf("%s at the cut has the edit time %v, want %v, its edit time at the cut", item.name, hit.EditedAt, item.edited)
 				}
+			}
+			untouched := asof.IssueUnchangedAfter("present_issue", cut.Literal())
+			sent := searchStatementSent(t, statements, w.handler, testserver.WithAsOf(t, "/api/v1/search/results?"+asked(nil).Encode(), cut), cut.String(),
+				"statements that take an untouched issue from its row", func(sql string) bool { return strings.Contains(sql, untouched) },
+				func(displaymodel.SearchResponse) string { return "" })
+			sent.SQL = strings.ReplaceAll(sent.SQL, untouched, "true")
+			owners := map[string]string{}
+			for _, hit := range cutReadResponse(t, w.database, sent, 0).Results {
+				if hit.Owner.Kind == "issue" {
+					owners[hit.Owner.Key] = hit.Owner.Title + ", " + hit.Owner.Status
+				}
+			}
+			want := map[string]string{w.issue: "Chart the outer passages, backlog", other.Key: titles[other.Key] + ", " + model.IssueStatusTriage}
+			if slices.Contains(scope.kinds, "issue") {
+				want[restated.Key] = titles[restated.Key] + ", backlog"
+			}
+			if !maps.Equal(owners, want) {
+				t.Errorf("control: the statement that takes every issue from its row gives the owners %q, want each as it stands today, %q", owners, want)
 			}
 			for _, narrowed := range []struct {
 				name  string
