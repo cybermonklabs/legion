@@ -29,7 +29,7 @@ import {
 import { takeOverClaudeRecords } from "../src/claude-record-takeover"
 import { claudeRowText } from "../src/claude-rows"
 import { createClaudeStop } from "../src/claude-stop"
-import { attributeModRow, terminalNotifier } from "../src/envoy-channel-server"
+import { terminalNotifier } from "../src/envoy-channel-server"
 import { type ModLink, ModRequestUnansweredError } from "../src/mod-link"
 import { modSession } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
@@ -227,11 +227,7 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
   const asked: ModRowAttribution[] = []
   const known: string[] = []
   const read: string[] = []
-  const host: Attribute = (row) =>
-    attributeModRow(row, {
-      attribute: (arrived) => session.attributeRow(arrived),
-      warn: () => undefined,
-    })
+  const host: Attribute = (row) => session.attributeRow(row)
   const attribute = options.attribute?.(host) ?? host
   const ask: Attribute = (row) => {
     asked.push(row)
@@ -1126,10 +1122,7 @@ test.each([
       submit: () => dropped.promise,
       observe: (event) => running.session.observe(event),
       async attribute(row) {
-        const answer = await attributeModRow(row, {
-          attribute: (arrived) => running.session.attributeRow(arrived),
-          warn: () => undefined,
-        })
+        const answer = await running.session.attributeRow(row)
         answers.push(answer.saved)
         return answer
       },

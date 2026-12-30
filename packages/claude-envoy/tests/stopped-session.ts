@@ -32,7 +32,6 @@ import { takeOverClaudeRecords } from "../src/claude-record-takeover"
 import { claudeRowText } from "../src/claude-rows"
 import { claudeHostRecordsFile } from "../src/claude-session"
 import {
-  attributeModRow,
   type ChannelSessionOptions,
   claudeTurnStopParts,
   startChannelSession,
@@ -521,10 +520,7 @@ function terminal(around: Around): Claude {
       waiting = Promise.withResolvers()
       await waiting.promise
     }
-    const answer = await attributeModRow(row, {
-      attribute: (arrived) => session.attributeRow(arrived),
-      warn: () => undefined,
-    })
+    const answer = await session.attributeRow(row)
     if (row.phase === "before-write" && around.harness() === "has not written it") {
       waiting = Promise.withResolvers()
       await waiting.promise

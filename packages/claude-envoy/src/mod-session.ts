@@ -12,6 +12,7 @@ import {
   type ModEffort,
   type ModEvent,
   type ModRowAttribution,
+  type ModRowAttributionAnswer,
   type ModSessionState,
   type ModStatusMessage,
   type ModUnreadMessage,
@@ -71,7 +72,7 @@ export interface ModSession extends ModStopSession {
   runsCommandRow(row: string): boolean
   runsUnreadPrompt(row: string): boolean
   appendedRow(row: string): boolean
-  attributeRow(row: ModRowAttribution): Promise<string | undefined>
+  attributeRow(row: ModRowAttribution): Promise<ModRowAttributionAnswer>
   recordedRow(eventId: string): Promise<string | undefined>
   show(card: {
     readonly text: string
@@ -314,7 +315,6 @@ export function modSession(options: ModSessionOptions): ModSession {
   }
 
   interface RowAttribution {
-    readonly messageId: string
     readonly message: OpenMessage
     readonly saveAttempt: (() => Promise<void>) | undefined
     readonly save: (uuid: string) => Promise<void>
@@ -497,9 +497,12 @@ export function modSession(options: ModSessionOptions): ModSession {
     },
     async attributeRow(arrived) {
       const row = attributions.get(arrived.token)
-      if (row === undefined) return undefined
+      if (row === undefined) return { saved: false }
+      const unsaved = (error: unknown): void => {
+        warn(`could not save which message a person's row carries — ${messageFor(error)}`)
+      }
       if (arrived.phase === "before-write") {
-        if (row.saveAttempt === undefined) return undefined
+        if (row.saveAttempt === undefined) return { saved: false }
         if (row.uuid !== undefined) {
           delete row.uuid
           delete row.attempting
@@ -510,21 +513,23 @@ export function modSession(options: ModSessionOptions): ModSession {
           await row.attempting
         } catch (error) {
           fail(row.message, error)
-          throw error
+          unsaved(error)
+          return { saved: false, ended: true }
         }
-        return row.messageId
+        return { saved: true }
       }
       const { uuid } = arrived
-      if (row.uuid !== undefined && row.uuid !== uuid) return undefined
+      if (row.uuid !== undefined && row.uuid !== uuid) return { saved: false }
       row.uuid = uuid
       row.saving ??= row.save(uuid)
       try {
         await row.saving
       } catch (error) {
         delete row.saving
-        throw error
+        unsaved(error)
+        return { saved: false }
       }
-      return row.messageId
+      return { saved: true }
     },
     async recordedRow(eventId) {
       return (await link.request("session.recorded", { eventId })).uuid
@@ -538,7 +543,7 @@ export function modSession(options: ModSessionOptions): ModSession {
         rememberBoundedEntry(
           attributions,
           token,
-          { message, messageId, saveAttempt: input.saveAttempt, save: attribute },
+          { message, saveAttempt: input.saveAttempt, save: attribute },
           ATTRIBUTED_ROWS_MAX,
         )
       }
