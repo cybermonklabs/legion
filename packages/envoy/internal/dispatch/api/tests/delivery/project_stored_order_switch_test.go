@@ -353,11 +353,16 @@ func storedOrderLeavesAnotherWritersMoveToIt(t *testing.T) {
 
 func storedOrderFollowsALinkThatCommitsWhileAWriteWaits(t *testing.T) {
 	t.Parallel()
-	const reached, middle = "ABLE", "MIDDLE"
+	const reached, middle = "AAA", "MIDDLE"
 	for _, contended := range []bool{false, true} {
 		t.Run(fmt.Sprintf("beside a writer that takes the reached project first %t", contended), func(t *testing.T) {
 			t.Parallel()
 			r := newStoredOrderRig(t)
+			var first bool
+			if err := r.Database.Pool.QueryRow(t.Context(), `select hashtext($1) < hashtext($2) and $1 < $2`,
+				store.ProjectOwner(reached).LockKey(), store.ProjectOwner(middle).LockKey()).Scan(&first); err != nil || !first {
+				t.Fatalf("%s is locked before %s, by owner and by revision: %t, %v", reached, middle, first, err)
+			}
 			a := r.issues(t, reached, "m", "n")
 			between := r.issues(t, middle, "y")
 			open := r.issues(t, "OPEN", "a", "z")

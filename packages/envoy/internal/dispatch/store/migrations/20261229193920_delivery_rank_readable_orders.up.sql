@@ -139,28 +139,32 @@ begin
 end $$;
 
 create function public.delivery_rank_order_projects(seeds text[], shown text[]) returns setof text language sql stable as $$
-  with recursive counted(project_key, private_key) as (
-    select key, case when visibility = 'private' and key <> all(shown) then key end from projects
-  ), reached(key, project_key, private_key) as (
-    select i.key, i.project_key, c.private_key
-    from issues i join counted c on c.project_key = i.project_key
+  with recursive hidden(keys) as (
+    select array(select key from projects where visibility = 'private' and key <> all(shown))
+  ), seeded(key, project_key, private_key) as materialized (
+    select i.key, i.project_key, case when i.project_key = any(h.keys) then i.project_key end
+    from issues i, hidden h
     where i.key = any(seeds)
+  ), reached(key, project_key, private_key) as (
+    select s.key, s.project_key, s.private_key
+    from seeded s
+    where exists (select from issue_links l where l.issue_key = s.key and l.kind = 'blocked_by')
     union
-    select i.key, i.project_key, coalesce(r.private_key, c.private_key)
+    select i.key, i.project_key, case when i.project_key = any(h.keys) then i.project_key else r.private_key end
     from reached r
     join issue_links l on l.issue_key = r.key and l.kind = 'blocked_by'
-    join issues i on i.key = l.target_key
-    join counted c on c.project_key = i.project_key
-    where r.private_key is null or c.private_key is null or c.private_key = r.private_key
+    join issues i on i.key = l.target_key, hidden h
+    where r.private_key is null or i.project_key = r.private_key or i.project_key <> all(h.keys)
   )
+  select project_key from seeded
+  union
   select project_key from reached where private_key is null or private_key = project_key
   union
   select i.project_key
-  from issues s
-  join counted c on c.project_key = s.project_key
+  from seeded s
   join issue_links l on l.target_key = s.key and l.kind = 'blocked_by'
   join issues i on i.key = l.issue_key
-  where s.key = any(seeds) and (c.private_key is null or c.private_key = i.project_key)
+  where s.private_key is null or s.private_key = i.project_key
 $$;
 
 create function public.delivery_rank_linked_projects(seeds text[]) returns setof text language plpgsql stable as $$
