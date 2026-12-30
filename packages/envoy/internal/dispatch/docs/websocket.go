@@ -22,6 +22,7 @@ type connectionState struct {
 	issue         issueRead
 	added         bool
 	admission     *schemaAdmission
+	config        websocket.ConnectionConfig
 	page          *pageAwareness
 	held          *roomState
 	previousHolds []*roomState

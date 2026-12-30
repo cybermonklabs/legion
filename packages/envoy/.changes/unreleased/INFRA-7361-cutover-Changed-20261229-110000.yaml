@@ -3,6 +3,7 @@ body: |-
   Document room coordination uses the room bus and durable room state instead of PostgreSQL room notifications and listener membership.
   Awareness falls back to a pooled PostgreSQL connection during a bus outage and stops using PostgreSQL after recovery.
   Each process queues at most 32 conditional edits of a document and answers the next `429 EDIT_QUEUE_FULL`, counting only its own.
+  A document socket that arrives while its document is failing in that process is answered 503, as its other refusals of that moment are, and no longer 401.
   The table `doc_conditional_edit_queue` stays for the bridge, which still reads and writes it.
   The dedicated room-sync sender connection is removed; a process running all roles opens at most 143 connections at the default sizes, one fewer than before.
   While the bridge, which opens 144, remains the rollback target, keep the connection budget of five processes at 720.
