@@ -108,8 +108,8 @@ type Caller struct {
 	PathInstall     string
 	ListDiffers     string
 	// SessionHeldByAnother is the answer's member of that name. A kept answer can be older than a
-	// handover of the session's name, so a holder that relies on it being false asks the broker
-	// again (RecheckCurrent).
+	// handover of the session's name, whichever way the name went, so a holder of this Caller asks
+	// the broker again (RecheckCurrent) before it decides by it.
 	SessionHeldByAnother bool
 }
 
