@@ -867,7 +867,7 @@ func (w *workflowRuntime) selectedTaskLaunchSpec(ctx context.Context, snapshot d
 		if err != nil {
 			return taskLaunchSpec{}, err
 		}
-		read, err := w.defaultBranches.Fresh(ctx, repo)
+		read, err := w.defaultBranches.Named(ctx, repo)
 		if err != nil {
 			return taskLaunchSpec{}, err
 		}
