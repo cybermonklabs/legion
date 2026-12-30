@@ -6019,6 +6019,9 @@ func (c *campaign) report(ctx context.Context) (string, error) {
 		if r := c.st.Config.Rehearsal; r != "" {
 			args = append(args, "-rehearsal", r)
 		}
+		if file := c.st.Config.Schedule; file != "" {
+			args = append(args, "-schedule", file, "-schedule-start-minute", strconv.Itoa(c.st.Config.ScheduleStart))
+		}
 		for _, name := range c.awaited(judged) {
 			args = append(args, "-awaited", name)
 		}
@@ -8026,6 +8029,8 @@ table's args (--sql-proxy-cpu, --sql-proxy-memory). state.json keeps them, and a
 there. A campaign that is no dry run is refused without them and -sql-proxy-version, production's, which
 each shapes-report takes: it voids a run that connected any other way. A dry run may go without, and its
 shapes-result.md then says that it connected directly.
+Each shapes-report takes -schedule too, and voids a run whose replay was not spread over the minutes of
+the hour as that schedule is, but for a rehearsal on the replay seed, which sends no hour.
 Exits 0 with a named shape or, for a dry run, once its rule ended at one, 3 when the campaign
 stopped (the reason on stdout and in state.json's outcome), 4 when the dump's runs ended and the
 next dump owes the rest (resume with that dump's -dump-bucket, -dump-prefix and -dump-snapshot),
