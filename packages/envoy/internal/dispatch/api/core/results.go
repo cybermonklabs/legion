@@ -18,6 +18,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 
 	"github.com/sjawhar/envoy/githubrate"
 
@@ -474,7 +475,7 @@ func lineWordsFor(keys []string, origins text.Origins) LineWords {
 		quoted[index] = regexp.QuoteMeta(key)
 	}
 	words.issueKey = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])(?:` + strings.Join(quoted, "|") +
-		`)-` + text.IssueNumberShape + `(?:$|[^\p{L}\p{N}.]|\.(?:$|[^0-9]))`)
+		`)-` + keyshape.IssueNumberShape + `(?:$|[^\p{L}\p{N}.]|\.(?:$|[^0-9]))`)
 	return words
 }
 

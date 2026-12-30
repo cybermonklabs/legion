@@ -28,7 +28,9 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
@@ -67,8 +69,7 @@ const visibleProjectsMarker = Marker + "VisibleProjectsSQL */ "
 // caller was answered no list (R9), and a personal token's list is new with private projects.
 //
 // It names projects by its schema, public.projects, so a statement bound at a cut still reads
-// present projects. Resolve's other access tables have no shadows. Keep the statement in a
-// variable so the keyed-write analyzer can inspect the SQL that Resolve sends.
+// present projects. Resolve's other access tables have no shadows.
 var VisibleProjectsSQL = visibleProjectsMarker + `
 		select resolved.*
 		from (values ($1::text, $2::boolean, $3::boolean, $4::text[]))
@@ -521,13 +522,11 @@ func sessionContentFunctionBody() string {
 		open, held, accessrule.PersonSeesProjectSQLIn("public.", "tied.login", "tied_person.member_kind", "hidden"), ownOnly, coversItsPerson)
 }
 
-// roleProjectSQL is contracts.RoleProject in SQL, over the role name roleExpr gives: the project
-// key a Legion role's name, legion-<token>-…, gives, its token of lower-case letters and digits
-// upper-cased when that is a project key, and null for every other name. translate upper-cases the
-// token the same in every locale, as strings.ToUpper does the ASCII a token holds.
 func roleProjectSQL(roleExpr string) string {
-	return `translate(substring((` + roleExpr + `) from '^legion-([a-z][a-z0-9]{1,9})-.'), 'abcdefghijklmnopqrstuvwxyz', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ')`
+	return `translate(substring((` + roleExpr + `) from '` + roleProjectPattern + `'), 'abcdefghijklmnopqrstuvwxyz', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ')`
 }
+
+var roleProjectPattern = `^legion-(` + strings.ToLower(keyshape.ProjectKeyShape) + `)-.`
 
 // RoleProjectClause passes the project key keyExpr gives - the project a Legion role's name works
 // for (contracts.RoleProject; roleProjectSQL reads it off a role's name) - unless it is a private
