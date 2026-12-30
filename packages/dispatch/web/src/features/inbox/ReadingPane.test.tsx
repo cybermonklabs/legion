@@ -22,6 +22,7 @@ import {
   answerAskHandOns,
   answerAskSnoozes,
   answerIssueComments,
+  answerIssuePatches,
 } from "../../__tests__/send-answers";
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { ApiError, api } from "../../api/client";
@@ -2634,6 +2635,43 @@ test("the head's Snooze writes through the list's snooze writes, so the list kee
     held.resolve({ snoozed_until: "2026-10-31T09:00:00Z" });
     view.unmount();
     snoozeAsk.mockRestore();
+  }
+});
+
+function renderRepliedQuestion(): { ask: InboxRow; view: ReturnType<typeof render> } {
+  const ask = issueAsk({ waiting_on_person: "" });
+  const { view } = renderThread(askThread(ask), {
+    seed: (client) => client.setQueryData(["ask-thread", ask.id], { ask, ...ask.thread }),
+  });
+  return { ask, view };
+}
+
+test("an open question the reader replied to offers Snooze, which snoozes the question", async () => {
+  const user = userEvent.setup();
+  const snoozeAsk = answerAskSnoozes().mockResolvedValue({ snoozed_until: "2026-10-31T09:00:00Z" });
+  const { ask, view } = renderRepliedQuestion();
+  try {
+    const snooze = await screen.findByRole("button", { name: /^Snooze CORE-1/ });
+    await pickIn(user, () => snooze, "Tomorrow");
+    await waitFor(() => expect(snoozeAsk).toHaveBeenCalledTimes(1));
+    expect(snoozeAsk.mock.calls[0]?.[0]).toBe(ask.id);
+  } finally {
+    view.unmount();
+    snoozeAsk.mockRestore();
+  }
+});
+
+test("an open question the reader replied to, which waits on nobody, offers Assign to me, which assigns its issue", async () => {
+  const user = userEvent.setup();
+  const patchIssue = answerIssuePatches().mockResolvedValue({} as never);
+  const { view } = renderRepliedQuestion();
+  try {
+    await user.click(await screen.findByRole("button", { name: "Assign CORE-1 to me" }));
+    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+    expect(patchIssue.mock.calls[0]?.slice(0, 2)).toEqual(["CORE-1", { assignee: "alice" }]);
+  } finally {
+    view.unmount();
+    patchIssue.mockRestore();
   }
 });
 
