@@ -27,9 +27,8 @@ import { TIMING_ACTION } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
 import {
   askQuestionProse,
-  bgTransparent,
-  growingField,
   inlineWarningText,
+  lineBoxLimit,
   pageKindBullet,
   pageKindTag,
   pageStateText,
@@ -106,7 +105,7 @@ const ON_PAGE = {
 
 type AnswerRefusalName = "answer" | "anyway" | "askBack";
 
-const OUTLINE_FIELD = `block w-full resize-none p-0 text-page-ink outline-none placeholder:text-page-quiet forced-colors:outline-1 forced-colors:outline-solid ${bgTransparent}`;
+const OUTLINE_FIELD = `min-w-0 text-page-ink ${lineBoxLimit} forced-colors:outline-1 forced-colors:outline-solid`;
 
 export function answerTakesQuote(form: AskAnswerForm, frame: AskFrame): boolean {
   return (
@@ -458,7 +457,6 @@ export function AskBody({
             <MentionField
               {...props}
               askAnswer={true}
-              className={outline ? undefined : `font-normal ${growingField}`}
               fieldRef={answerFieldRef}
               held={refusing}
               issueKey={displayedAsk.issue_key ?? undefined}
@@ -477,7 +475,6 @@ export function AskBody({
               pickerWords={REF_PICKER_ASK_ANSWER_WORDS}
               placeholder={menu.asksBack ? ASK_FORM_WORDS.placeholder.ask_back : answerPlaceholder}
               project={askDocumentProject(displayedAsk, askOwner)}
-              rows={outline ? 1 : props.rows}
               sharedDraft={sharedDraft}
               writing={dispatchWritingBox("ask-answer", "ask-answer")}
             />
