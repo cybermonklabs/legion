@@ -1091,10 +1091,7 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 	if err := tx.commit(ctx); err != nil {
 		return err
 	}
-	err = grantReleaseLive(ctx, m.Store.Pool, grantID, checked.enrollmentID)
-	if err == nil {
-		err = recheck()
-	}
+	err = recheck()
 	if err != nil {
 		m.auditWithdrawn(ctx, used, grantID, checked, use, err)
 		return err
