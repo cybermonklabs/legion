@@ -80,6 +80,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   With fixed names, another process can delete the consumer and create it again under the same name between the restart's read and either update.
   An update answers the consumer's creation time, so where the filter's update or the second of the two names another time than the one read, the restart begins again from its read: the ack floor it read is the deleted consumer's, and a relay that took it for the new one's would forget which messages the session has completed.
   The first of the two is not compared, since a single server that started again answers a consumer's first update with the time of its own start.
+  Where the server answers the first of the two that the consumer is gone, the restart makes its own at the floor it read, whatever the second answers, and deletes a consumer that another listener made meanwhile, so that session can be sent messages again.
   A restart deletes the consumer and creates it again at its ack floor only where the consumer has delivered past the stream's end, where the server answers an update that the consumer is gone, where a message awaits an acknowledgement and either a pull request waits, the filter changed or the probe's message is outside it, or where a pull request still waits after a pull of this listener's own relay ended and the server may still hold its request, in this receive term or in the one before (`sessionRelays.mayMeetOwnRequest`), or where a pull request waits and either the probe's message is outside the filter or a relay that found no consumer looks again (`sessionRelays.restart`, `run.unfollowed`, `run.missingUntil`).
   A create at an old sequence makes nats-server count the pending messages from there, which can read each later block of the stream while every write to the stream waits.
   The relay counts the deliveries of a message put back from the first one it receives, and from 1 again where another listener made the consumer again meanwhile, so `Envoy-Delivered`, the delays of a refused message and a take receipt's attempts start again at 1, as with a consumer created again.
@@ -110,9 +111,20 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   In the fixed naming mode a relay restart that makes the consumer again records that floor too, before its delete, so where a stop, a crash or the end of the receive term cuts it between its delete and its create, the next create of the session starts no later than that floor plus 1, whatever resume point the registration sends.
   Where such a restart finds the consumer already gone, it first saves the start after that floor in the listener's memory, so its next try still starts there when the record cannot be written.
   Where it then reads a stream with another identity than at its first read, that start is a sequence of the old stream, and the consumer starts at the new stream's first message.
-  A start that a restart saves because the consumer was gone at its first update also names the stream it was saved on.
-  On another stream, a create from it, by a restart or by a registration, starts at that stream's first message, and a deregistration records the floor before that message.
-  The other saved starts name no stream.
+  A saved start stays in the listener's memory until a create of this listener is answered, a restart or a registration keeps a consumer it finds, or a deregistration records it.
+  It knows neither its stream nor what the session confirmed at another listener since.
+  Four orders stay open in the fixed naming mode:
+
+  - Another listener makes the consumer again from a later start between the restart's two updates of `AckWait`.
+    The second is refused, the restart fails and saves no start, and the next one keeps that consumer, so the unconfirmed messages before its start are not delivered.
+
+  - The consumer is gone at the first of the two updates, another listener makes it from a later start, and the restart then fails before its delete, as where its record cannot be written.
+    The next one keeps that consumer, with the same loss.
+
+  - The restart saves a start and then fails, as where its create fails, and the stream is made again: a create from the saved start can skip the new stream's first messages.
+
+  - The restart saves a start and then fails, and the session goes on at another listener and comes back: a create from the saved start repeats messages that the session confirmed there.
+
   A restart that cannot write the record deletes nothing.
   The restart's write holds only over the record it read: where another writer's record came first, the restart reads the consumer again, and the record too unless the consumer is gone.
   Once the consumer exists again, the listener puts the record back as the restart found it, unless a later record was written; where that write fails, or the restarting listener stops first, the floor stays and a later create can repeat messages.
@@ -1114,9 +1126,9 @@ It also comes after a restart of the relay that forgot what the lost consumer ha
 
 - With fresh names, a restart that goes round again after a conflict with another process, and keeps that one's new consumer.
 
-- With fixed names, a restart that fails at its restoring update, after which the next restart finds another process's consumer and keeps it.
+- With fixed names, a restart that fails before its create is answered, after which the next restart finds another process's consumer and keeps it.
 
-- With fixed names, a restart that finds the consumer gone and goes round again because another process wrote the session's resume record first.
+- With fixed names, a restart that finds the consumer gone and goes round again because another process wrote the session's resume record first, and then keeps another process's consumer.
 
 An earlier relay stops framing only when its listener's session cache hears of the move, through the cache's KV watch (`sessionRelays.onChange` and `wanted`), and nothing bounds when it hears: `relayPruneInterval`, 30 s, bounds only lapsed records.
 While two relays of one session overlap, a new relay that kept the consumer can be sent a message after the earlier relay took its receipt, and both count it as delivered unless a start of the new one that had messages put back raised its H first ("Moves", below).
@@ -1768,7 +1780,8 @@ A purge stores each consumer's acknowledgement floor at the stream's first seque
 
 `envoy_sessions_without_consumer` counts the sessions whose relay on this listener found no consumer at its last restart (`sessionRelays.looked`), until a restart, a repair or a registration's consumer call gives them one, or the relay leaves this listener.
 The last look of a restart decides: one that finds none puts the session in the gauge, also where the restart meant to make the consumer again and could not, as where the server refuses each create, and one that finds a consumer takes it out, also where the restart then fails for another reason.
-A restart that deletes the consumer itself and then fails leaves the gauge as it was.
+A restart whose first update of `AckWait` finds the consumer gone takes no look at what answers the second, so where another listener has made the consumer and the restart then fails before its create, the session stays in the gauge until the next restart or registration.
+A restart that deletes the consumer itself and then fails before its create is answered leaves the gauge as it was.
 `envoy_session_consumer_missing_total` counts each session that enters the gauge.
 
 A relay that finds no consumer looks again 1, 3, 7, 15 and 30 s later (`lookAgain`), and pauses until the session's next registration only when the last look finds none.
@@ -1841,6 +1854,7 @@ The `reason` is one of these:
 
 - `lost`: the relay, or a registration or a repair of this listener, had found no consumer while no replacement was open.
   A restart that read the consumer and then found it gone at an update found none.
+  It counts one, also where another process had made the consumer again before the restart made its own.
   With fresh names, the listener reads the session's record again before it says so (`gone`, in `consumernames/names.go`), since a replacement by another process between its two reads looks the same.
 
 - `repair`: this listener's repair made the consumer.
@@ -1850,6 +1864,7 @@ The `reason` is one of these:
 
 A start that keeps its consumer (`keepAtFloor`, `KeepListed`) counts nothing, whether or not it had messages put back.
 Each time a restart makes the consumer again, one INFO line goes before its delete or its create, `a relay restart makes the session's consumer again`, whose `cause` is `waiting_request`, `filter_changed`, `past_stream_end` or `consumer_gone`.
+A restart that begins again because another process wrote the session's resume record first writes that line again.
 
 The count is an estimate, because a listener knows only what it found.
 It is wrong in these cases:

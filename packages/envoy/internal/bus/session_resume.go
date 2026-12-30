@@ -28,15 +28,15 @@ type SessionResumeRecord struct {
 }
 
 func (s *SessionConsumers) recordResumeFloorAt(ctx context.Context, sessionID string, floor uint64) (uint64, error) {
-	return s.recordDeregisteredFloor(ctx, sessionID, floor, false, "")
+	return s.recordDeregisteredFloor(ctx, sessionID, floor, false)
 }
 
-func (s *SessionConsumers) recordDeregisteredFloor(ctx context.Context, sessionID string, floor uint64, pastEnd bool, savedOn string) (uint64, error) {
+func (s *SessionConsumers) recordDeregisteredFloor(ctx context.Context, sessionID string, floor uint64, pastEnd bool) (uint64, error) {
 	state, err := s.streamState(ctx)
 	if err != nil {
 		return 0, err
 	}
-	pastTheEnd := pastEnd || onAnotherStream(savedOn, state.id)
+	pastTheEnd := pastEnd
 	if !pastTheEnd {
 		if state, pastTheEnd, err = s.pastStreamEnd(ctx, sessionID, state, floor+1); err != nil {
 			return 0, err
@@ -124,7 +124,7 @@ func (s *SessionConsumers) recordRestartFloor(ctx context.Context, sessionID, na
 		if state, err = s.streamState(ctx); err != nil {
 			return false, err
 		}
-		pastTheEnd = pastTheEnd || onAnotherStream(startOf, state.id)
+		pastTheEnd = pastTheEnd || startOf != "" && state.id != "" && state.id != startOf
 		if !pastTheEnd {
 			if state, pastTheEnd, err = s.pastStreamEnd(ctx, sessionID, state, floor+1); err != nil {
 				return false, err

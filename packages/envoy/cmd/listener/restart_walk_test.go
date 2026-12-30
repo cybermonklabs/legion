@@ -591,8 +591,10 @@ func (w *walk) passEvents(add func(string, func(*walk) []string), creates bool) 
 				calls("finds a consumer that "+string(updates), walkRestart{updates: updates})
 				calls("finds a consumer that "+string(updates)+", and "+string(endFails), walkRestart{updates: updates, end: endFails})
 			}
-			for _, end := range []walkEnd{endAnswered, endRefused} {
-				calls("finds a consumer that "+string(updateGoneTwice)+", and its create is "+string(end), walkRestart{updates: updateGoneTwice, end: end})
+			for _, updates := range []walkUpdate{updateGoneTwice, updateMadeAgainGone} {
+				for _, end := range []walkEnd{endAnswered, endRefused} {
+					calls("finds a consumer that "+string(updates)+", and its create is "+string(end), walkRestart{updates: updates, end: end})
+				}
 			}
 		}
 		for _, deletes := range failures {

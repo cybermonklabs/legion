@@ -57,6 +57,18 @@ func (r *restartRig) goneThenCut(t *testing.T) (gone *jetstream.ConsumerInfo, he
 	return gone, held
 }
 
+func (r *restartRig) recordsFirst(t *testing.T, does func()) {
+	t.Helper()
+	consumers := r.deps.consumers.consumers
+	consumers.SetRecordFault(func(string) error {
+		consumers.SetRecordFault(nil)
+		does()
+		_, err := r.harness.client.JS().Publish(bus.SessionResumeSubject(landedCreateSession), []byte("{}"))
+		r.reads(t, byStart)
+		return err
+	})
+}
+
 func restartUpdateRows() []restartRow {
 	const lost, other = consumerRestartLost, metrics.Other
 	requireNow := func(t *testing.T, r *restartRig, reason string) {
@@ -135,6 +147,14 @@ func restartUpdateRows() []restartRow {
 			testwait.Next(t, "the second update of the consumer that is gone to get no answer", &r.stall.dropped, func(request droppedRequest) bool { return strings.HasPrefix(request.subject, second) })
 			requireNow(t, r, lost)
 		}},
+		{name: "the consumer is gone at the first of the two updates of the relay's restart, and another process makes it and writes the session's resume record before the restart does", only: consumernames.ModeFixed, want: []countedRestart{{reason: lost}}, play: func(t *testing.T, r *restartRig) {
+			var made time.Time
+			gone, raises := r.info(t), r.raises()
+			r.recordsFirst(t, func() { made = r.makesElsewhere(t, gone, 0) })
+			r.startsWhile(t, false, func() { r.vanishes(t) })
+			requireNow(t, r, lost)
+			requireKept(t, r, made, raises)
+		}},
 		{name: "another process replaces the consumer between the two updates of the relay's restart", only: consumernames.ModeFresh, want: []countedRestart{{reason: other}}, play: func(t *testing.T, r *restartRig) {
 			r.startsWhile(t, true, func() { r.replaceElsewhere(t, r.mode) })
 			requireNow(t, r, other)
@@ -149,9 +169,9 @@ func restartUpdateRows() []restartRow {
 				requireNow(t, r, other)
 				requireKept(t, r, made, raises)
 			}},
-			restartRow{name: "the consumer is gone at the first of the two updates of the relay's restart, and another process makes it from " + from + " before the second", only: consumernames.ModeFixed, want: []countedRestart{{reason: lost}}, play: func(t *testing.T, r *restartRig) {
+			restartRow{name: "the consumer is gone at the first of the two updates of the relay's restart, and another process makes it from " + from + " before the second", only: consumernames.ModeFixed, want: []countedRestart{{reason: lost, raises: true}}, play: func(t *testing.T, r *restartRig) {
 				var made time.Time
-				gone, raises, consumers := r.info(t), r.raises(), r.deps.consumers.consumers
+				gone, consumers := r.info(t), r.deps.consumers.consumers
 				consumers.SetRequeueHold(func(context.Context) error {
 					made = r.makesElsewhere(t, gone, uint64(later))
 					return nil
@@ -159,7 +179,10 @@ func restartUpdateRows() []restartRow {
 				defer consumers.SetRequeueHold(nil)
 				r.startsWhile(t, false, func() { r.vanishes(t) })
 				requireNow(t, r, lost)
-				requireKept(t, r, made, raises)
+				stands, floor := r.info(t), max(gone.AckFloor.Stream+1, gone.Config.OptStartSeq)
+				if made.IsZero() || stands.Created.Equal(made) || stands.Config.OptStartSeq != floor {
+					t.Errorf("the session's consumer was made at %s and starts at %d, want the restart's own from %d, and not the other process's of %s", stands.Created, stands.Config.OptStartSeq, floor, made)
+				}
 			}},
 		)
 	}
@@ -200,44 +223,51 @@ func TestTheRestartCountInEachOrderOfTheLooks(t *testing.T) {
 }
 
 // A consumer that is gone at the first update of the relay's restart leaves its delivered position to
-// the relay, so a message sent again counts as redelivered. Control: a restart that keeps only the
-// start of the lost consumer fails the row whose second update loses its connection. The recreation
-// writes its line once in both rows. Control: a restart that logs none where its second update got no
-// answer.
+// the relay, so a message sent again counts as redelivered. The restart makes its own consumer from
+// the lost one's floor, whatever its second update answers, and the recreation writes its line once.
+// Controls: a restart that keeps the consumer another process made, and one that writes the line
+// again as it makes the consumer from a saved start.
 func TestAConsumerGoneAtTheFirstUpdateLeavesItsDeliveredPosition(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		cut  bool
+		name           string
+		cut, elsewhere bool
+		later          uint64
 	}{
-		{"the second update is answered", false},
-		{"the second update loses its connection", true},
+		{"the second update finds none", false, false, 0},
+		{"another process's consumer answers the second update", false, true, 0},
+		{"another process's consumer refuses the second update", false, true, 1},
+		{"the second update loses its connection", true, false, 0},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			r := newRestartRig(t, consumernames.ModeFixed)
 			const line = "a relay restart makes the session's consumer again"
 			logged := strings.Count(r.harness.logs.String(), line)
-			var delivered uint64
+			var gone *jetstream.ConsumerInfo
 			if row.cut {
-				gone, _ := r.goneThenCut(t)
-				delivered = gone.Delivered.Stream
+				gone, _ = r.goneThenCut(t)
 			} else {
 				r.leavesMessage(t)
-				delivered = r.info(t).Delivered.Stream
+				gone = r.info(t)
 				consumers := r.deps.consumers.consumers
 				consumers.SetRequeueFault(func() bool { r.vanishes(t); return false })
 				defer consumers.SetRequeueFault(nil)
+				consumers.SetRequeueHold(func(context.Context) error {
+					if row.elsewhere {
+						r.makesElsewhere(t, gone, row.later)
+					}
+					return nil
+				})
+				defer consumers.SetRequeueHold(nil)
 			}
+			delivered := gone.Delivered.Stream
 			if before, _ := r.relayOf(landedCreateSession); before.priorDelivered >= delivered {
 				t.Fatalf("the plant did not take: the relay already takes messages up to %d for ones sent before, want less than %d", before.priorDelivered, delivered)
 			}
 			next := r.restart(t)
-			if next.pull == nil {
-				next = r.restart(t)
-			}
-			if next.pull == nil || !next.start.Created {
-				t.Fatalf("the plant did not take: the next restart = %+v, want the consumer made again", next)
+			if floor := max(gone.AckFloor.Stream+1, gone.Config.OptStartSeq); next.pull == nil || !next.start.Created || next.start.StartSeq != floor {
+				t.Fatalf("the restart = %+v, want the consumer made again from %d", next, floor)
 			}
 			if view, _ := r.relayOf(landedCreateSession); view.priorDelivered < delivered {
 				t.Errorf("the relay takes messages up to %d for ones sent before, want up to %d, what the lost consumer had delivered", view.priorDelivered, delivered)
@@ -249,9 +279,9 @@ func TestAConsumerGoneAtTheFirstUpdateLeavesItsDeliveredPosition(t *testing.T) {
 	}
 }
 
-// A restart that finds another process's consumer in the place of the lost one still tells the relay
-// what the lost one had delivered, whether it keeps the found one or makes its own because the found
-// one goes too. Control: a restart that forgets the consumer it read first leaves the relay at the
+// A restart that finds another process's consumer at its second update still tells the relay what the
+// one it read had delivered, whether it keeps the found one or makes its own because the found one
+// goes too. Control: a restart that forgets the consumer it read first leaves the relay at the
 // found one's position. The start's PriorDelivered, which the relay's pull waits by, stays what the
 // found consumer had delivered.
 func TestTheLostConsumersDeliveredPositionOutlivesAnotherProcesssConsumer(t *testing.T) {
@@ -271,11 +301,17 @@ func TestTheLostConsumersDeliveredPositionOutlivesAnotherProcesssConsumer(t *tes
 			gone, consumers := r.info(t), r.deps.consumers.consumers
 			lost := gone.Delivered.Stream
 			var found *jetstream.ConsumerInfo
-			consumers.SetRequeueFault(func() bool { r.vanishes(t); return false })
+			consumers.SetRequeueFault(func() bool {
+				if found != nil {
+					r.vanishes(t)
+				}
+				return false
+			})
 			consumers.SetRequeueHold(func(ctx context.Context) error {
 				if found != nil {
 					return nil
 				}
+				r.vanishes(t)
 				r.makesElsewhere(t, gone, 0)
 				if row.makes {
 					if _, err := r.harness.client.Connection().RequestWithContext(ctx, "$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+gone.Name, []byte(`{"batch":1}`)); err != nil {
@@ -296,83 +332,6 @@ func TestTheLostConsumersDeliveredPositionOutlivesAnotherProcesssConsumer(t *tes
 			}
 			if next.start.PriorDelivered != found.Delivered.Stream {
 				t.Errorf("the start's own prior position is %d, want %d, what the other process's consumer had delivered", next.start.PriorDelivered, found.Delivered.Stream)
-			}
-		})
-	}
-}
-
-// A restart that finds another process's consumer in the place of the lost one saves the lost one's
-// start and writes no line, because it may keep the found one. Once a restart makes the consumer from
-// that start, it writes the line, once also where the create is refused first. The server refuses the
-// restart's second update where the other consumer has another start, and the rule is the same.
-// Controls: a restart that makes the consumer from the saved start in silence, and one that writes
-// the line at once.
-func TestARecreationFromASavedStartWritesItsLineOnce(t *testing.T) {
-	t.Parallel()
-	const line = "a relay restart makes the session's consumer again"
-	for _, row := range []struct {
-		name                           string
-		another, unread, refused, kept bool
-		lines                          int
-	}{
-		{"the found consumer goes before the restart reads it", false, false, false, false, 1},
-		{"the found consumer goes before the restart reads it, and the create is refused once", false, false, true, false, 1},
-		{"the read of the found consumer fails, and the next restart finds none", false, true, false, false, 1},
-		{"the read of the found consumer fails, and the next restart keeps it", false, true, false, true, 0},
-		{"the second update is refused, and the next restart finds none", true, false, false, false, 1},
-		{"the second update is refused, and the next restart keeps the other consumer", true, false, false, true, 0},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			r := newRestartRig(t, consumernames.ModeFixed)
-			r.leavesMessage(t)
-			gone, consumers := r.info(t), r.deps.consumers.consumers
-			logged := strings.Count(r.harness.logs.String(), line)
-			goes := func() {
-				if err := r.harness.client.JS().DeleteConsumer(bus.Stream, gone.Name); err != nil {
-					t.Errorf("delete the other process's consumer: %v", err)
-				}
-			}
-			reads := 0
-			consumers.SetRequeueFault(func() bool { r.vanishes(t); return false })
-			consumers.SetRequeueHold(func(context.Context) error {
-				if row.another {
-					r.makesElsewhere(t, gone, 1)
-					return nil
-				}
-				r.makesElsewhere(t, gone, 0)
-				consumers.SetInfoFault(func(string) error {
-					consumers.SetInfoFault(nil)
-					reads++
-					if row.unread {
-						return errors.New("the other process's consumer was not read")
-					}
-					goes()
-					return nil
-				})
-				return nil
-			})
-			if row.refused {
-				consumers.SetCreateFault(func(string) error { return errCreateRefused })
-			}
-			last := r.restart(t)
-			consumers.SetRequeueFault(nil)
-			consumers.SetRequeueHold(nil)
-			consumers.SetCreateFault(nil)
-			if fails := row.another || row.unread || row.refused; (reads == 0) != row.another || (last.pull == nil) != fails {
-				t.Fatalf("the plant did not take: the first restart = %+v after %d reads of the found consumer, want a read: %t, and a failure: %t", last, reads, !row.another, fails)
-			}
-			if last.pull == nil {
-				if (row.another || row.unread) && !row.kept {
-					goes()
-				}
-				last = r.restart(t)
-			}
-			if last.pull == nil || last.start.Created == row.kept {
-				t.Fatalf("the last restart = %+v, want a pull, on a consumer of its own: %t", last, !row.kept)
-			}
-			if wrote := strings.Count(r.harness.logs.String(), line) - logged; wrote != row.lines {
-				t.Errorf("the recreation wrote %d lines %q, want %d", wrote, line, row.lines)
 			}
 		})
 	}
@@ -450,54 +409,39 @@ func TestASessionWhoseConsumerCannotBeMadeAgainCountsAsWithoutOne(t *testing.T) 
 	}
 }
 
-// The last look of a restart decides: one that found the consumer gone, then found another process's,
-// and then failed for another reason leaves a session that has a consumer. The answer to the update
-// that restores the consumer is such a look. Control: a relay that counts any restart which once
-// found none counts both rows, and one that takes that answer for no look counts the second.
+// The last look of a restart decides: one that found the consumer gone, read another process's
+// because that one wrote the session's resume record first, and then failed leaves a session that has
+// a consumer. Control: a relay that counts any restart which once found none.
 func TestARestartThatFindsTheConsumerAgainCountsNoSessionWithoutOne(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name   string
-		unread bool
-		passes int
-	}{
-		{"its next update fails", false, 2},
-		{"its next read fails", true, 1},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			r := newRestartRig(t, consumernames.ModeFixed)
-			r.leavesMessage(t)
-			gone, consumers := r.info(t), r.deps.consumers.consumers
-			missing := seriesValue(t, r.met, consumerMissingMetric)
-			var made time.Time
-			passes, vanishes := 0, sync.OnceFunc(func() { r.vanishes(t) })
-			consumers.SetRequeueFault(func() bool { vanishes(); return false })
-			consumers.SetRequeueHold(func(context.Context) error {
-				if passes++; passes > 1 {
-					return errors.New("the other process's consumer was not updated")
-				}
-				made = r.makesElsewhere(t, gone, 0)
-				r.leavesMessage(t)
-				if row.unread {
-					consumers.SetInfoFault(func(string) error { return errors.New("the other process's consumer was not read") })
-				}
-				return nil
-			})
-			failed := r.restart(t)
-			consumers.SetRequeueFault(nil)
-			consumers.SetRequeueHold(nil)
-			consumers.SetInfoFault(nil)
-			if failed.pull != nil || failed.outcome != relayRetry || passes != row.passes || !r.info(t).Created.Equal(made) {
-				t.Fatalf("the plant did not take: the restart = %+v after %d passes, want a retry after %d, with the other process's consumer of %s in place", failed, passes, row.passes, made)
-			}
-			requireCounts(t, r.met, outcomeCounts{sessionsWithoutConsumerMetric: 0, consumerMissingMetric: missing})
-			if next := r.restart(t); next.pull == nil {
-				t.Fatalf("the next restart = %+v, want a pull", next)
-			}
-			requireCounts(t, r.met, outcomeCounts{sessionsWithoutConsumerMetric: 0, consumerMissingMetric: missing})
-		})
+	r := newRestartRig(t, consumernames.ModeFixed)
+	r.leavesMessage(t)
+	gone, consumers := r.info(t), r.deps.consumers.consumers
+	missing := seriesValue(t, r.met, consumerMissingMetric)
+	var made time.Time
+	updates, vanishes := 0, sync.OnceFunc(func() { r.vanishes(t) })
+	consumers.SetRequeueFault(func() bool { vanishes(); return false })
+	consumers.SetRequeueHold(func(context.Context) error {
+		if updates++; updates > 1 {
+			return errors.New("the other process's consumer was not updated")
+		}
+		return nil
+	})
+	r.recordsFirst(t, func() {
+		made = r.makesElsewhere(t, gone, 0)
+		r.leavesMessage(t)
+	})
+	failed := r.restart(t)
+	consumers.SetRequeueFault(nil)
+	consumers.SetRequeueHold(nil)
+	if failed.pull != nil || failed.outcome != relayRetry || updates != 2 || !r.info(t).Created.Equal(made) {
+		t.Fatalf("the plant did not take: the restart = %+v after %d updates, want a retry after 2, with the other process's consumer of %s in place", failed, updates, made)
 	}
+	requireCounts(t, r.met, outcomeCounts{sessionsWithoutConsumerMetric: 0, consumerMissingMetric: missing})
+	if next := r.restart(t); next.pull == nil {
+		t.Fatalf("the next restart = %+v, want a pull", next)
+	}
+	requireCounts(t, r.met, outcomeCounts{sessionsWithoutConsumerMetric: 0, consumerMissingMetric: missing})
 }
 
 // A session in the gauge has a consumer again as soon as a restart finds one, also where that restart
