@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"strconv"
 	"time"
 
@@ -257,10 +258,38 @@ func (k *claudeKeeper) serve(first keeperCall) {
 	}
 	ctx, cancel := context.WithTimeout(k.ctx, saveTimeout)
 	defer cancel()
-	k.saveRequested(ctx)
+	for _, call := range calls {
+		switch call.request.Operation {
+		case keeperSave:
+			k.logPutOff()
+			k.putOff = append(k.putOff, call)
+			continue
+		case keeperAcknowledge:
+			k.saveRequested(ctx)
+		}
+		call.answer <- k.answer(ctx, call.request)
+	}
+}
+
+func (k *claudeKeeper) answerPutOff(ctx context.Context) {
+	calls := k.putOff
+	k.putOff = nil
 	for _, call := range calls {
 		call.answer <- k.answer(ctx, call.request)
 	}
+}
+
+func (k *claudeKeeper) logPutOff() {
+	directory := filepath.Join(filepath.Dir(k.configDir), "proof")
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		return
+	}
+	file, err := os.OpenFile(filepath.Join(directory, "keeper-events.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	defer file.Close()
+	_ = json.NewEncoder(file).Encode(map[string]any{"at": time.Now().UnixMilli(), "operation": "periodic-only", "sessionId": k.session})
 }
 
 func (k *claudeKeeper) saveRequested(ctx context.Context) {

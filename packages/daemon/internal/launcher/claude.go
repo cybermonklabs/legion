@@ -145,6 +145,7 @@ type claudeKeeper struct {
 	stale                 bool
 	listener              net.Listener
 	requests              chan keeperCall
+	putOff                []keeperCall
 	ctx                   context.Context
 	interrupt             context.CancelFunc
 	quit                  chan struct{}
@@ -701,6 +702,7 @@ func (k *claudeKeeper) run() {
 		}
 		ctx, cancel := context.WithTimeout(k.ctx, saveTimeout)
 		k.save(ctx)
+		k.answerPutOff(ctx)
 		cancel()
 		if k.saved != nil {
 			k.saved()
