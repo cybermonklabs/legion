@@ -233,6 +233,63 @@ func TestThePlannerKeepsTheSelectedTextOnlyWhereThePersonMayReadBlocksThatHoldIt
 	}
 }
 
+func TestARunMadeFromSelectedTextIsWithheldOnceItsReaderLosesTheDocument(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	first := createTestIssue(t, w.alice, commandWitnessProject, "Ferry work")
+	createTestIssue(t, w.alice, "VAULT", "Vault work")
+	reader := model.Actor{Kind: "user", ID: commandWitnessAlice, Credential: personCredential, Proven: true}
+	script := startChangePlanner(t, w.server, &scriptedDecisions{}, "")
+	for _, tc := range []struct {
+		name, project, words string
+		lose                 func(spec model.Issue)
+	}{
+		{"its document is deleted", commandWitnessProject, "The ferry leaves at noon.", func(spec model.Issue) {
+			markDeleted(t, w.db, spec.PrimaryArtifactID, 1)
+		}},
+		{"its project becomes another person's", "VAULT", "The vault opens at dawn.", func(model.Issue) {
+			seedExec(t, w.db, "make VAULT bob's private project", `update projects set owner = $1, visibility = 'private' where key = 'VAULT'`, commandWitnessBob)
+		}},
+	} {
+		spec := createSpecIssue(t, w.alice, tc.project, tc.words+"\n")
+		var block string
+		for _, id := range blockIDsByText(t, w.alice, spec.PrimaryArtifactID) {
+			block = "dispatch://" + spec.Key + "/spec#b-" + text.EncodeBlockID(id)
+		}
+		script.Store(&scriptedDecisions{yes: []string{"op:status", "selected"}, picks: map[string]string{"status:" + first: "done"}})
+		path := w.ask(t, goingRunInput{Words: "close these", Line: "do", Context: &goingContextInput{Project: commandWitnessProject,
+			Issues: []string{first}, Block: block, Selection: tc.words}})
+		w.reaches(t, path, "waiting")
+		run := strings.TrimPrefix(path, commandBarRuns+"/")
+		var said, saved string
+		if err := w.db.Pool.QueryRow(t.Context(), `select coalesce((select string_agg(data::text, ' | ' order by sequence) from going_run_events where run_id = $1::uuid), ''),
+			coalesce((select string_agg(body::text, ' | ' order by step) from going_run_steps where run_id = $1::uuid and body ? 'made_from'), '')`,
+			run).Scan(&said, &saved); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(said, "Read the selected text") {
+			t.Fatalf("%s: control: the run did not read the selected text, so it can say nothing of its document:\n%s", tc.name, said)
+		}
+		if !strings.Contains(saved, spec.PrimaryArtifactID) {
+			t.Errorf("%s: the run saved %s as what it is made from, want the document %s that holds the selected text", tc.name, saved, spec.PrimaryArtifactID)
+		}
+		hidden, err := w.server.hidesRunWords(t.Context(), reader, run)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if hidden {
+			t.Fatalf("%s: control: alice may not read the words of the run before she loses anything", tc.name)
+		}
+		tc.lose(spec)
+		if hidden, err = w.server.hidesRunWords(t.Context(), reader, run); err != nil {
+			t.Fatal(err)
+		}
+		if !hidden {
+			t.Errorf("%s: alice still reads the words of a run made from text of %s, which she can no longer read", tc.name, spec.Key)
+		}
+	}
+}
+
 func TestASelectionIsKeptOnlyWhereItsBlocksShowTheSameWords(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

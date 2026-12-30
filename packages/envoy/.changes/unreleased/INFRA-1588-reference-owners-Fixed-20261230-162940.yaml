@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  An answer of the command bar's agent made from a read of references is withheld once the document, comment, ask or message that holds a linked block is deleted or its reader loses it, and a linked node of a kind Dispatch does not know withholds the answer.
+time: 2026-12-30T16:29:40Z
+custom:
+  Issue: INFRA-1588
