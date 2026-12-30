@@ -207,7 +207,7 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 		addPR(i)
 		for _, lender := range x.lenders[i] {
 			addPR(lender)
-			if w.s.QueueCap == 0 || w.strictQueueUnread[lender] {
+			if w.s.QueueCap == 0 || w.strictQueueUnread[lender] || w.botLeavesOut(lender) || w.priority[lender] == rankExcluded {
 				addQueue(lender)
 			}
 		}
@@ -399,6 +399,9 @@ func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, r
 				v.trunk[i], v.trunkKnown[i] = trunkOf(*p, v.s.DefaultBranch)
 				v.chain[i], v.reach[i] = v.walk(i, byHeadRef)
 			case replayCarry:
+				if v.queued(i) {
+					continue
+				}
 				v.priority[i] = rankExcluded
 				if value != 0 {
 					v.priority[i] = rankEligible

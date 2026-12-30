@@ -398,3 +398,67 @@ func TestACarryFactNamesAHolderOnlyWhereItsLenderCanLiftIt(t *testing.T) {
 		})
 	}
 }
+
+// A queued pull request holds by its queue place whatever its approval says, so the replay asks
+// nothing about the carry of its approval where only the queue can make it hold. #1 conflicts with
+// #2, a fork that ranks above #1, whose queue place is unread and whose approval may not carry to
+// its head. The bot never takes a fork, so #1 is not judged for the queue of #2 alone, and its
+// line names #2 for that fact and not for the carry of #2's approval. The control is #2 of this
+// repository, which the bot takes: there the carry decides whether #2 holds #1 outside the queue,
+// so #1's line names #2 for it.
+func TestAQueuedOutcomeDoesNotWaitForAnApprovalCarry(t *testing.T) {
+	t.Parallel()
+	issue := func(board string) DeliveryRank {
+		place := deliveryrank.Base{Board: board}
+		return DeliveryRank{Known: true, HasIssue: true, Ranked: deliveryrank.Ranked{Own: place, Effective: place}}
+	}
+	const carry, queue = "whether the approval of #2 carries to its head", "the queue of #2"
+	for _, row := range []struct {
+		name  string
+		fork  bool
+		carry bool
+	}{
+		{"a fork", true, false},
+		{"a control of this repository", false, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := Snapshot{Repo: "o/r", DefaultBranch: "main", BaseSHA: "base", PullRequests: []PullRequest{
+				{Number: 1, Head: "subject", HeadRef: "one", BaseRef: "main", FactsHead: "subject", ChecksHead: "subject",
+					Rank: issue("30"), Approvals: []Approval{{Reviewer: "alice", Commit: "subject"}}, StackKnown: true},
+				{Number: 2, Head: "peer", HeadRef: "two", BaseRef: "main", FactsHead: "peer", ChecksHead: "peer",
+					Rank: issue("10"), Approvals: []Approval{{Reviewer: "alice", Commit: "older"}}, StackKnown: true,
+					Unread: []string{UnreadQueue}, CrossRepository: row.fork},
+			}}
+			s.Bot = &BotFacts{Takes: map[int]BotTake{1: {Take: true}}}
+			if !row.fork {
+				s.Bot.Takes[2] = BotTake{Take: true}
+			}
+			s.approvalCarry = map[conflicts.ForwardMergePair]rankEligibility{{From: "older", To: "peer"}: rankCarryUnread}
+			w := newWindow(s)
+			answers := Answers{}
+			for _, q := range w.needed() {
+				key := ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}
+				answers[key] = conflicts.Answer{Question: q, Verdict: conflicts.VerdictClean}
+				if q.Head == "subject" && q.Protected == "peer" {
+					answers[key] = conflicts.Answer{Question: q, Verdict: conflicts.VerdictConflict}
+				}
+			}
+			for _, head := range w.evaluate(answers).Heads {
+				for _, v := range head.PullRequests {
+					if v.Number != 1 {
+						continue
+					}
+					if v.Kind != NotJudged || v.Asked[queue] != 2 {
+						t.Fatalf("#1 = kind %v on %q, names %v; want Not judged, naming #2 for %s", v.Kind, v.Unread, v.Asked, queue)
+					}
+					if got := v.Asked[carry] == 2; got != row.carry {
+						t.Fatalf("#1 names %v and its line is %q; want %s asked about #2 %t", v.Asked, v.Line, carry, row.carry)
+					}
+					return
+				}
+			}
+			t.Fatal("no verdict for #1")
+		})
+	}
+}

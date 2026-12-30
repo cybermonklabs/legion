@@ -359,11 +359,11 @@ func (w *window) mayLendUnreadRank(i int) bool {
 	if p.Draft || !w.trunkKnown[i] || w.trunk[i] != w.s.DefaultBranch {
 		return false
 	}
-	if w.unreadLayer[i].Unread == "" {
-		return w.rankReady(i) && (w.botUnread(i) != "" || QueuePlaceUnread(*p))
-	}
 	if w.strictQueueUnread[i] || QueuePlaceUnread(*p) {
 		return true
+	}
+	if w.unreadLayer[i].Unread == "" {
+		return w.rankReady(i) && w.botUnread(i) != ""
 	}
 	if w.priority[i] == rankExcluded {
 		return false
@@ -583,7 +583,7 @@ func (w *window) mayHold(i int) bool {
 	if w.ruledOut(i) {
 		return false
 	}
-	if w.queueUnread(i) {
+	if w.queueUnread(i) || w.inFlight(i) {
 		return true
 	}
 	return w.subject(i) && (w.readiness[i].Ready || w.readiness[i].Unread != "" || w.botUnread(i) != "")
