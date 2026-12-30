@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"fmt"
-	"net/http"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
@@ -22,32 +21,26 @@ const receivedMessageStatement = `select exists (select from messages m where m.
 
 type receivedMessageKey struct{}
 
-func (s *server) admitReceiver(r *http.Request, route core.ApiRoute) (*http.Request, bool, error) {
-	if !slices.Contains(route.OwnerRules, store.OwnerAnswersReceivedMessage) {
-		return r, false, nil
-	}
-	caller, _, admitted := core.AdmittedCallerOf(r)
-	if !admitted {
-		return r, false, core.ErrNoAdmittedCaller
-	}
-	if !core.CredentialProvesSession(caller) {
-		return r, false, nil
+func messageReceived(ctx context.Context, q store.Queryer, route core.ApiRoute, message string, caller model.Actor) (bool, error) {
+	if !slices.Contains(route.OwnerRules, store.OwnerAnswersReceivedMessage) || !core.CredentialProvesSession(caller) {
+		return false, nil
 	}
 	var received bool
-	ctx := asof.WithoutCut(r.Context())
-	err := store.AsOwnerIn(ctx, s.Deps.Store.Pool, store.OwnerAnswersReceivedMessage, func(q store.Queryer) error {
-		return q.QueryRow(ctx, receivedMessageStatement, r.PathValue("id"), caller.ID, caller.Credential != nil && caller.Credential.Delegated).Scan(&received)
+	ctx = asof.WithoutCut(ctx)
+	err := store.AsOwnerIn(ctx, q, store.OwnerAnswersReceivedMessage, func(q store.Queryer) error {
+		return q.QueryRow(ctx, receivedMessageStatement, message, caller.ID, caller.Credential != nil && caller.Credential.Delegated).Scan(&received)
 	})
 	if core.Unaddressed(err) {
-		return r, false, nil
+		return false, nil
 	}
 	if err != nil {
-		return r, false, fmt.Errorf("read whether the caller's session received the message: %w", err)
+		return false, fmt.Errorf("read whether the caller's session received the message: %w", err)
 	}
-	if !received {
-		return r, false, nil
-	}
-	return r.WithContext(context.WithValue(r.Context(), receivedMessageKey{}, true)), true, nil
+	return received, nil
+}
+
+func withReceived(ctx context.Context) context.Context {
+	return context.WithValue(ctx, receivedMessageKey{}, true)
 }
 
 func receivedOnly(ctx context.Context) bool {

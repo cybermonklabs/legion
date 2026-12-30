@@ -124,6 +124,24 @@ func requireNoneOf(t *testing.T, what, body string, secrets ...string) {
 	}
 }
 
+func requireReplyCheck(t *testing.T, rig *testserver.PrivateProjectRig, token, session, message, reason, code string) {
+	t.Helper()
+	response := rig.Send(t, token, http.MethodPost, "/api/v2/me/capability-checks", map[string]any{
+		"command": "dispatch_message", "targets": map[string]any{"in_reply_to": message},
+		"policy": map[string]any{"body": receiverReply, "actor": model.Actor{Kind: "session", ID: session}},
+	})
+	apitest.RequireTaken(t, session+" asks whether it may reply", response, http.StatusOK)
+	for _, step := range apitest.DecodeBody[apitest.CapabilityAnswerForTest](t, response).Steps {
+		if strings.HasSuffix(step.Route, "/replies") {
+			if step.Verdict != "at-call" || string(step.Reason) != reason || step.Code != code {
+				t.Errorf("%s's reply is judged %s %s %s, want at-call %s %s", session, step.Verdict, step.Reason, step.Code, reason, code)
+			}
+			return
+		}
+	}
+	t.Errorf("the check of %s's reply judges no reply: %s", session, response.Body)
+}
+
 // TestASessionAnswersAMessageThatItsPersonMayNotRead holds the three writes to the credential that proves the
 // receiving session, and every read to the rule of the session's person.
 func TestASessionAnswersAMessageThatItsPersonMayNotRead(t *testing.T) {
@@ -161,6 +179,11 @@ func TestASessionAnswersAMessageThatItsPersonMayNotRead(t *testing.T) {
 			}
 
 			requireOthersRefused("before the answer")
+
+			if version == "v2" {
+				requireReplyCheck(t, rig, bobAsShared, sharedReceiver, asked, "RULE_AT_CALL", "MESSAGE_NOT_FOUND")
+				requireReplyCheck(t, rig, bobAsOther, bobsOtherSession, asked, "TARGET_NOT_READABLE", "")
+			}
 
 			accepted := send("accept", asked)
 			apitest.RequireTaken(t, "accept the delivery", accepted, http.StatusOK)

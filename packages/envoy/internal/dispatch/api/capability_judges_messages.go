@@ -40,6 +40,10 @@ func laterPostAtCall() *core.RuleAtCall {
 	return core.RuleAtCallOf(apicode.RecoveryUnreadable, "this server does not read the message: only the call says whether a server that reads it answers")
 }
 
+func receivedMessageAtCall() *core.RuleAtCall {
+	return core.RuleAtCallOf(apicode.MessageNotFound, "the caller's session received this message, which the caller may not read: only the call says whether the session may answer it")
+}
+
 func (s *server) judgeMessageReply(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
 	input := step.Decoded.Body.(messageReplyInput)
 	if err := s.stepTargetsReadable(ctx, q, caller, step); err != nil {

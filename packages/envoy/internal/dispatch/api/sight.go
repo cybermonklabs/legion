@@ -124,14 +124,9 @@ func (s *server) holdToSightClass(route core.ApiRoute, next http.HandlerFunc) ht
 				next(w, r)
 				return
 			}
-			refusal, err := sightRowRefusal(r.Context(), s.Deps.Store.Pool, route, r, caller, viewer)
-			if refusal != nil {
-				received, admitted, readErr := s.admitReceiver(r, route)
-				if admitted {
-					next(w, received)
-					return
-				}
-				err = readErr
+			received, refusal, err := sightRowRefusal(r.Context(), s.Deps.Store.Pool, route, r, caller, viewer)
+			if received {
+				r = r.WithContext(withReceived(r.Context()))
 			}
 			if err == nil {
 				err = refusal
@@ -161,17 +156,21 @@ func (s *server) sightPassesUnread(route core.ApiRoute, key string, caller model
 		route.AccessAccountsReach && core.ListsServiceAccount(caller, s.Deps.AccessAccounts)
 }
 
-func sightRowRefusal(ctx context.Context, q core.Queryer, route core.ApiRoute, path core.PathValues, caller model.Actor, viewer model.Viewer) (refusal, err error) {
+func sightRowRefusal(ctx context.Context, q core.Queryer, route core.ApiRoute, path core.PathValues, caller model.Actor, viewer model.Viewer) (received bool, refusal, err error) {
 	found, sees, err := core.ReadSightRow(asof.WithoutCut(ctx), q, route.ProjectOf, path, viewer)
 	if err != nil || found && sees {
-		return nil, err
+		return false, nil, err
+	}
+	if received, err = messageReceived(ctx, q, route, path.PathValue("id"), caller); err != nil || received {
+		return received, nil, err
 	}
 	code, message := core.SightNotFound(route.ProjectOf, route.IDs)
 	refusal = core.Errorf(code, "%s", message)
 	if route.SendsOnLaterPost && core.CredentialProvesSession(caller) {
-		return core.MissingMessageRefusal(ctx, q, path.PathValue("id"), refusal)
+		refusal, err = core.MissingMessageRefusal(ctx, q, path.PathValue("id"), refusal)
+		return false, refusal, err
 	}
-	return refusal, nil
+	return false, refusal, nil
 }
 
 func (s *server) carryViewer(next http.HandlerFunc) http.HandlerFunc {
