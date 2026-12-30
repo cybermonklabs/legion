@@ -552,23 +552,22 @@ func (s *Service) docTree(ctx context.Context, artifactID string) (*pmdoc.Node, 
 		valid, err := s.readForkTree(fork)
 		return valid.Node(), err
 	}
-	head, deletes, err := s.readStoredHeadAndDeletes(ctx, artifactID)
+	stored, deletes, err := s.readStoredHeadAndDeletes(ctx, artifactID)
 	if err != nil {
 		return nil, err
 	}
 	var tree *pmdoc.Node
 	var treeErr error
-	var unstored []byte
-	behind, stale := false, false
+	var behind *crdt.Doc
+	stale := false
 	err = s.whileRoomLoads(ctx, artifactID, func() error {
 		return s.srv.Apply(ctx, artifactID, func(doc *crdt.Doc, _ func(func(*crdt.Transaction))) {
 			if s.closeStaleRoom(artifactID, s.instanceOf(doc), deletes) {
 				stale = true
 				return
 			}
-			if !s.roomHoldsHead(doc, head) {
-				behind = true
-				unstored, treeErr = s.unstoredShare(artifactID, doc)
+			if !s.roomHoldsHead(doc, stored) {
+				behind = doc
 				return
 			}
 			tree, treeErr = s.liveTree(doc)
@@ -583,8 +582,8 @@ func (s *Service) docTree(ctx context.Context, artifactID string) (*pmdoc.Node, 
 	if stale {
 		return s.storedTree(ctx, artifactID)
 	}
-	if behind {
-		return s.storedWithUpdates(ctx, artifactID, unstored)
+	if behind != nil {
+		return s.treeBehindHead(ctx, artifactID, behind)
 	}
 	return tree, nil
 }
@@ -683,9 +682,15 @@ func (s *Service) publishLiveUpdate(room string, generation int64, update []byte
 		instance := s.instanceOf(doc)
 		if instance != nil {
 			instance.hold.add(int64(version))
-			advanceRoomCursor(&instance.cursor, version)
+			takeUnpublishedVersion(&instance.cursor, version)
 		}
-		return crdt.ApplyUpdateV1(doc, update, origin)
+		if err := crdt.ApplyUpdateV1(doc, update, origin); err != nil {
+			return err
+		}
+		if instance != nil {
+			instance.cursor.publishedVersion(version)
+		}
+		return nil
 	})
 	if err != nil {
 		s.cancelSuppressedPersistence(room, slot)
