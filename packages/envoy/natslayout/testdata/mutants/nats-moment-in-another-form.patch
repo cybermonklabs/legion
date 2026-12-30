@@ -1,0 +1,17 @@
+# nats-moment-in-another-form: the setting takes a moment with a part of a second or in another zone, and a login cannot end in the middle of a second.
+# package: ./internal/cipher/config/
+# must fail: TestNATSCalloutSettings/changed_kinds_with_a_moment_with_a_part_of_a_second
+# must fail: TestNATSCalloutSettings/changed_kinds_with_a_moment_with_a_part_that_is_zero
+# must fail: TestNATSCalloutSettings/changed_kinds_with_a_moment_in_another_zone
+# must fail: TestNATSCalloutSettings/changed_kinds_with_a_moment_that_names_UTC_as_an_offset
+--- a/packages/envoy/natslayout/kinds.go
++++ b/packages/envoy/natslayout/kinds.go
+@@ -122,7 +122,7 @@
+ 			}
+ 			moment, word.until = strings.CutPrefix(moment, untilPrefix)
+ 			var err error
+-			if word.moment, err = time.Parse(momentForm, moment); err != nil || word.moment.Format(momentForm) != moment {
++			if word.moment, err = time.Parse(time.RFC3339, moment); err != nil {
+ 				return Kinds{}, fmt.Errorf("natslayout: %s names %q, whose moment is not one in UTC and whole seconds, such as %s%s2027-01-20T12:00:00Z or %s%s%s2027-01-20T12:00:00Z", KindsVariable, text, kind, momentMark, kind, momentMark, untilPrefix)
+ 			}
+ 			times = append(times, word.moment)

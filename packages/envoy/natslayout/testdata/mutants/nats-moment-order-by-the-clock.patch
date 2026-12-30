@@ -1,0 +1,15 @@
+# nats-moment-order-by-the-clock: the order of the kinds is judged for the time of the start alone, so a copy that started once may not start again.
+# package: ./internal/cipher/config/
+# must fail: TestNATSCalloutSettings/changed_kinds_with_topology_after_a_passed_moment_of_the_readers
+# must fail: TestNATSCalloutSettings/changed_kinds_with_the_readers_back_and_topology_not
+--- a/packages/envoy/natslayout/kinds.go
++++ b/packages/envoy/natslayout/kinds.go
+@@ -130,7 +130,7 @@
+ 		k.words = append(k.words, word)
+ 	}
+ 	slices.SortFunc(times, time.Time.Compare)
+-	for i, at := range times {
++	for i, at := range []time.Time{time.Now()} {
+ 		if err := k.At(at).ordered(); err != nil {
+ 			when := ""
+ 			switch {
