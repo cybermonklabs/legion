@@ -248,6 +248,21 @@ class PackagePartsStepTest(BuildAndTestStep):
                 self.assertEqual(ran.returncode, 0, ran.stderr)
                 self.assertEqual(ran.stdout, "cleanup\n" if changed else "")
 
+    def test_the_build_service_keeps_the_disk_and_still_reserves_room_for_reports(self):
+        setup = 'PATH=/dev/null; df() { :; }; sudo() { echo "sudo $1"; }; fallocate() { echo "reserve $2"; }\n'
+        oidc = dict(ACTIONS_ID_TOKEN_REQUEST_URL="https://token.invalid")
+        deletes = "sudo rm\nsudo docker\n"
+        keeps = "Build service: Build and test sends its actions to the build service, so this step deletes nothing.\n"
+        # build-service.sh signs in only with both the secret and an OIDC token; with either missing,
+        # Build and test runs its actions on this runner, which needs the room.
+        for given, deleted in [({}, deletes), (oidc, deletes), (dict(LEGION_BUILD_SERVICE="false", **oidc), deletes),
+                               (dict(LEGION_BUILD_SERVICE="true"), deletes),
+                               (dict(LEGION_BUILD_SERVICE="true", **oidc), keeps)]:
+            with self.subTest(given=given):
+                ran = self.bash(setup + STEPS["Free disk space"], self.temp, **given)
+                self.assertEqual(ran.returncode, 0, ran.stderr)
+                self.assertEqual(ran.stdout, deleted + "reserve 256M\n")
+
     @classmethod
     def metadata(cls, part):
         receipt = f"{cls.environment['GITHUB_RUN_ID']}:{cls.environment['GITHUB_RUN_ATTEMPT']}:{part}"
@@ -478,7 +493,10 @@ class PackageResultsTest(LocalBuildStep):
         self.assertEqual(ran.returncode, 0, ran.stderr)
         refusing = self.temp / "tested checker refuses"
         shutil.copytree(ROOT / ".github/scripts", refusing / ".github/scripts")
-        (refusing / ".github/scripts/ci-package-results.py").write_text("import sys\nsys.exit('::error::the tested copy ran')\n")
+        tested_copy = refusing / ".github/scripts/ci-package-results.py"
+        # A remote executor's runfiles are read-only, and copytree keeps their mode.
+        tested_copy.chmod(0o644)
+        tested_copy.write_text("import sys\nsys.exit('::error::the tested copy ran')\n")
         _, ran = self.build_and_test(refusing.name, labels=COLD_LABEL, LEGION_PACKAGE_TESTS="required", BAZEL_TEST_STREAM=stream)
         self.assertEqual(ran.returncode, 1, ran.stderr)
         self.assertIn("::error::the tested copy ran", ran.stderr)
@@ -824,6 +842,28 @@ class RecorderTest(LocalBuildStep):
                 records = self.record(runner)
                 self.assertEqual(records["ci-failed-targets-test-build"][:2], ("build", "interrupted"))
                 self.assertEqual(records["ci-failed-targets"][1], "not_started")
+
+    def test_a_step_stopped_at_the_disk_floor_does_not_end_before_it_says_why(self):
+        """The watcher writes its reason after it signals Bazel: here a second later, as on a busy runner, and after the
+        SIGTERM that the time limit or a cancel sends to its whole process group."""
+        late = self.temp / "late-reason"
+        late.mkdir()
+        python = shlex.quote(shutil.which("python3"))
+        (late / "python3").write_text(f"""#!/usr/bin/env bash
+if [[ ${{2-}} != */ci-disk-floor.py ]]; then exec {python} "$@"; fi
+exec {python} -I -c '
+import os, runpy, signal, sys, time
+write = os.write
+os.write = lambda *args: os.kill(0, signal.SIGTERM) or time.sleep(1) or write(*args)
+del sys.argv[0]
+runpy.run_path(sys.argv[0], run_name="__main__")' "${{@:2}}"
+""")
+        (late / "python3").chmod(0o755)
+        _, ran = self.build_and_test("late reason", 'trap "echo the step ended >&2" EXIT; ', BAZEL_EXIT_test_build="bazelisk",
+                                     CI_DISK_FLOOR_BYTES=str(1 << 62), PATH=f"{late}:{self.environment['PATH']}")
+        self.assertEqual(ran.returncode, 8, ran.stderr)
+        self.assertEqual(re.findall(r"(?m)^(::error title=Runner disk below its floor|the step ended)", ran.stderr),
+                         ["::error title=Runner disk below its floor", "the step ended"])
 
     def test_required_workspace_guard_uses_the_ordinary_small_test_report(self):
         for status, records, failures in (
