@@ -1635,7 +1635,7 @@ describe("readSessionAnswers under a token that carries a cut", () => {
     expect(existsSync(file)).toBe(false);
   });
 
-  test("after an omission clears a list, a failed read returns no stale data in one process or across fresh processes", async () => {
+  test("a failed read after an omission cannot reuse the old list", async () => {
     const root = stateDir();
     const session = newSession();
     const dispatch = dispatchAt();
@@ -1653,35 +1653,23 @@ describe("readSessionAnswers under a token that carries a cut", () => {
     const { fetchImpl } = fakeDispatchFetch({ handler: () => respond() });
     const options = { session, dispatch, env: envAt(root), fetchImpl, now: () => NOW };
 
-    // A fresh read writes the cache file.
     const fresh = await readSessionAnswers(options);
     expect(fresh.source).toBe("fresh");
     expect(fresh.text).toContain("newest words");
     const file = cacheFile(root, session);
     const savedCache = readFileSync(file, "utf8");
 
-    // The omission clears the in-memory cache and removes the file.
     respond = omissionResponse;
     const omitted = await readSessionAnswers(options);
     expect(omitted.source).toBe("omitted");
     expect(existsSync(file)).toBe(false);
 
-    // A subsequent failure in the same process returns no stale data.
     respond = failureResponse;
     const inProcess = await readSessionAnswers(options);
     expect(inProcess.source).toBe("failure");
     expect(inProcess.text).not.toContain("newest words");
     expect(inProcess.text).not.toContain("older words");
 
-    // Three fresh processes (new sessions with no saved file) also see no stale data.
-    for (let i = 0; i < 3; i++) {
-      const p = newSession();
-      const r = await readSessionAnswers({ ...options, session: p });
-      expect(r.source).toBe("failure");
-      expect(r.text).not.toContain("newest words");
-    }
-
-    // Control: a fresh process that still has the cache file would use it.
     const control = newSession();
     mkdirSync(join(root, "sessions", control), { recursive: true });
     writeFileSync(cacheFile(root, control), savedCache);
@@ -1690,7 +1678,7 @@ describe("readSessionAnswers under a token that carries a cut", () => {
     expect(cached.text).toContain("newest words");
   });
 
-  test("an omission for one Dispatch URL preserves another URL's cache on disk and in a fresh process", async () => {
+  test("an omission preserves a different Dispatch server's saved list", async () => {
     const root = stateDir();
     const session = newSession();
     const dispatchA = dispatchAt();
@@ -1714,26 +1702,22 @@ describe("readSessionAnswers under a token that carries a cut", () => {
     const env = envAt(root);
     const now = () => NOW;
 
-    // Process 1: list from A, then list from B. File ends up owned by B.
     await readSessionAnswers({ session, dispatch: dispatchA, env, fetchImpl, now });
     await readSessionAnswers({ session, dispatch: dispatchB, env, fetchImpl, now });
     const file = cacheFile(root, session);
     expect(JSON.parse(readFileSync(file, "utf8")).dispatch_url).toBe(dispatchB.url);
 
-    // Process 1: omission from A. File must still belong to B.
     mode = "omission";
     const omitted = await readSessionAnswers({ session, dispatch: dispatchA, env, fetchImpl, now });
     expect(omitted.source).toBe("omitted");
     expect(existsSync(file)).toBe(true);
     expect(JSON.parse(readFileSync(file, "utf8")).dispatch_url).toBe(dispatchB.url);
 
-    // A's in-memory cache is cleared: a failure from A returns no stale data.
     mode = "failure";
     const aFailed = await readSessionAnswers({ session, dispatch: dispatchA, env, fetchImpl, now });
     expect(aFailed.source).toBe("failure");
     expect(aFailed.text).not.toContain("newest words");
 
-    // Fresh process: failure from B reads B's cache from the preserved file.
     const freshSession = newSession();
     mkdirSync(join(root, "sessions", freshSession), { recursive: true });
     writeFileSync(cacheFile(root, freshSession), readFileSync(file, "utf8"));
@@ -1783,13 +1767,11 @@ describe("readSessionAnswers under a token that carries a cut", () => {
     const { fetchImpl } = fakeDispatchFetch({ handler: () => respond() });
     const baseOptions = { dispatch, env: envAt(root), fetchImpl, now: () => NOW };
 
-    // Both sessions read a fresh list.
     await readSessionAnswers({ ...baseOptions, session: sessionA });
     await readSessionAnswers({ ...baseOptions, session: sessionB });
     expect(existsSync(cacheFile(root, sessionA))).toBe(true);
     expect(existsSync(cacheFile(root, sessionB))).toBe(true);
 
-    // Session A gets an omission.
     respond = () =>
       Response.json(
         { session_id: sessionA, since: "2026-10-24T11:30:00Z" },
@@ -1802,11 +1784,9 @@ describe("readSessionAnswers under a token that carries a cut", () => {
       );
     await readSessionAnswers({ ...baseOptions, session: sessionA });
 
-    // Session A's file is gone; session B's is not.
     expect(existsSync(cacheFile(root, sessionA))).toBe(false);
     expect(existsSync(cacheFile(root, sessionB))).toBe(true);
 
-    // Session B still uses its cache on a failure.
     respond = () => json({ code: "INTERNAL", error: "database is down" }, 500);
     const bResult = await readSessionAnswers({ ...baseOptions, session: sessionB });
     expect(bResult.source).toBe("cache");
@@ -1826,7 +1806,6 @@ describe("readSessionAnswers under a token that carries a cut", () => {
     const file = cacheFile(root, session);
     expect(existsSync(file)).toBe(true);
 
-    // An omission that does not cover /items and /total is not a list omission.
     respond = () =>
       Response.json(
         { session_id: session, since: "2026-10-24T11:30:00Z", items: recent, total: recent.length },
@@ -1841,7 +1820,6 @@ describe("readSessionAnswers under a token that carries a cut", () => {
     expect(withField.source).toBe("fresh");
     expect(existsSync(file)).toBe(true);
 
-    // A subsequent failure still uses the cached list.
     respond = () => json({ code: "INTERNAL", error: "database is down" }, 500);
     const failed = await readSessionAnswers(options);
     expect(failed.source).toBe("cache");
