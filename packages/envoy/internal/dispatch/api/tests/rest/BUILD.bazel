@@ -230,6 +230,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api/apitest/testserver",
         "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/apirefusal",
+        "//packages/envoy/internal/dispatch/apptest",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/asks/routes",
         "//packages/envoy/internal/dispatch/asks/rows",
@@ -321,11 +322,9 @@ go_test(
 )
 
 test_parts(
-    capped_parts = ["no_database_test"],
     long_parts = [
         "capability_checks_test",
         "capability_matrix_issues_test",
         "capability_matrix_posts_test",
-        "no_database_test",
     ],
 )

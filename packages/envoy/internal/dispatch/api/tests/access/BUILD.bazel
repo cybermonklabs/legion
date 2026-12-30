@@ -135,6 +135,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/apirefusal",
         "//packages/envoy/internal/dispatch/app",
+        "//packages/envoy/internal/dispatch/apptest",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/delivery",
@@ -196,9 +197,5 @@ go_test(
 )
 
 test_parts(
-    capped_parts = ["no_database_test"],
-    long_parts = [
-        "access_cases_test",
-        "no_database_test",
-    ],
+    long_parts = ["access_cases_test"],
 )
