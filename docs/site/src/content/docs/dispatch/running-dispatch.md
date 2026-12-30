@@ -2077,6 +2077,8 @@ These are the builds with source change `993265ea`, first released as `legion-en
 Such a build stays excluded there until its own deployment release record links an independent check, at its actual source, that it finds each named issue before it locks it: a task write's path issue, a task take's `team_issue` and an issue update's `folded_into`.
 A missing or incomplete record allows no such build, also after the first repaired release.
 Where no release with #6846 serves, this rule forbids none of these builds.
+A database that has switched to search upkeep may go back only to a release that also holds what
+[The switch to search upkeep](/legion/dispatch/server/search/#the-switch-to-search-upkeep) names.
 Dispatch can start against a
 schema newer than its own, so an older server that starts is no proof that it is allowed. Some
 releases depend on no older server running at all: the one that adds each issue's repository (migration `0113`) holds every issue to

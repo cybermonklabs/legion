@@ -276,11 +276,11 @@ func (r *runner) reconcileBatch(ctx context.Context, read func(pgx.Tx) ([]item, 
 		if err := r.requireActivation(ctx, tx, false); err != nil {
 			return err
 		}
-		if err := lockReconcileIssues(ctx, tx); err != nil {
+		kept, err := HoldKeptTriggers(ctx, tx)
+		if err != nil || !kept {
 			return err
 		}
-		kept, err := KeptTriggers(ctx, tx)
-		if err != nil || !kept {
+		if err := lockReconcileIssues(ctx, tx); err != nil {
 			return err
 		}
 		page, err = read(tx)

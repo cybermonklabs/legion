@@ -31,9 +31,11 @@ type upkeepStage struct {
 	complete func(*testing.T, *store.Store, *docs.Service)
 }
 
-var upkeepStages = []upkeepStage{{name: "schema-preparation", first: 20261230225000, complete: completeSchemaPreparation}}
+var upkeepStages = []upkeepStage{
+	{name: "contraction", first: 20261230232000, complete: completeUpkeepSwitch},
+}
 
-func completeSchemaPreparation(t *testing.T, db *store.Store, documents *docs.Service) {
+func completeUpkeepSwitch(t *testing.T, db *store.Store, documents *docs.Service) {
 	t.Helper()
 	apitest.ApplySearchUpkeep(t, db)
 	var repair docs.WindowMembershipRepair

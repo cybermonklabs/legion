@@ -38,6 +38,7 @@ var propagatedKeyRuns = map[string]string{
 	"search_coverage_count_embeddings":      comparesItsColumns,
 	"search_items_word_counts_after_update": comparesItsColumns,
 	"search_upkeep_embedding_rows":          comparesItsColumns,
+	"search_upkeep_has_switched":            "reads for search_coverage_count_embeddings whether search upkeep has switched, and writes nothing",
 	"search_word_counts_add":                getsNoRow,
 }
 
