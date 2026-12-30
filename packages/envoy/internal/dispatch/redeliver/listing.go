@@ -295,7 +295,7 @@ func (r *sweepRun) read(seg segment) (limited bool, err error) {
 			r.report.Complete = false
 			return false, nil
 		}
-		if err := r.s.limitHeld(r.ctx); err != nil {
+		if err := r.s.mayAsk(r.ctx); err != nil {
 			if r.s.stoppedAtLimit(r.ctx, &r.report, err, r.dryRun) {
 				return true, nil
 			}

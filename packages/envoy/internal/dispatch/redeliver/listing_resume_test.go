@@ -3,6 +3,7 @@ package redeliver_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -402,6 +403,31 @@ func TestARequestLeavesOnlyUnderAClaimThatStillRuns(t *testing.T) {
 		}
 		if stored := h.record("", failed.GUID); stored["expired"] != true || stored["in_flight"] != nil || h.indexEntries(failed.GUID) != 0 {
 			t.Fatalf("the record is %v with %d index entries, want it expired, unclaimed and out of the index", stored, h.indexEntries(failed.GUID))
+		}
+	})
+
+	t.Run("a sweep that is stopped while every claim it writes is late", func(t *testing.T) {
+		t.Parallel()
+		h := newHarnessWithoutRateStore(t)
+		h.sweptUpToNow()
+		failed := h.due("guid-stopped", "push", http.StatusServiceUnavailable, 1, time.Hour)
+		ctx, stop := context.WithCancel(t.Context())
+		defer stop()
+		claims := 0
+		sweeper, _ := h.sweeperOver(refusingCall{call: "Update", prefix: "guid." + failed.GUID}.running(h.state.Legacy(), func() {
+			if claims++; claims == 2 {
+				stop()
+			}
+			if claims <= 5 {
+				h.clock.Advance(90 * time.Second)
+			}
+		}))
+		_, err := sweeper.Sweep(ctx, redeliver.Options{})
+		if !errors.Is(err, context.Canceled) || claims > 3 || len(h.requests()) != 0 {
+			t.Fatalf("the stopped sweep answered %v after %d writes of the record and requests %v; want %v, no third claim and no request", err, claims, h.requests(), context.Canceled)
+		}
+		if got := outcome(h.sweep(redeliver.Options{}), failed.GUID); got != redeliver.Redelivered || !slices.Equal(h.requests(), []int64{failed.ID}) {
+			t.Fatalf("the next sweep: outcome %q, requests %v; want %q and one request of %d, since the stopped sweep gave its claim back", got, h.requests(), redeliver.Redelivered, failed.ID)
 		}
 	})
 }

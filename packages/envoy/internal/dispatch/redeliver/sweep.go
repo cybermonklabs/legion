@@ -230,6 +230,7 @@ type Sweeper struct {
 	state             bucket
 	unprocessable     int
 	unprocessableAt   time.Time
+	leaseHeld         func() error
 	budgetUnknownSaid atomic.Bool
 }
 
@@ -247,7 +248,8 @@ func (s *Sweeper) run(ctx context.Context, interval time.Duration, leases duty.L
 	for {
 		capped := false
 		ran := exclusive(ctx, nil, leases, webhookRedeliveryLease, due, duty.LeasePeriod(interval), func(ctx context.Context) {
-			capped = s.sweepAndReport(ctx)
+			report, _ := s.sweepAndReport(ctx)
+			capped = report.Capped
 		})
 		if ran && capped {
 			due = c.Now()
@@ -263,14 +265,14 @@ func (s *Sweeper) run(ctx context.Context, interval time.Duration, leases duty.L
 	}
 }
 
-func (s *Sweeper) sweepAndReport(ctx context.Context) (capped bool) {
+func (s *Sweeper) sweepAndReport(ctx context.Context) (Report, error) {
 	caller := ctx
 	ctx, attempt := githubreads.Begin(ctx, githubreads.WebhookRedelivery)
 	defer githubreads.Finish(caller, attempt, s.GitHubReads, s.Logger)
 	report, err := s.Sweep(ctx, Options{})
 	if err != nil {
 		s.Logger.Warn("webhook redelivery sweep failed", append(append([]any{"error", err}, s.hookAttrs()...), report.costAttrs()...)...)
-		return report.Capped
+		return report, err
 	}
 	attrs := append([]any{
 		"since", report.Since.Format(time.RFC3339),
@@ -295,7 +297,7 @@ func (s *Sweeper) sweepAndReport(ctx context.Context) (capped bool) {
 		githubreads.NoteFailure(ctx, fmt.Errorf("a GitHub rate limit stopped the webhook redelivery sweep; no sweep asks GitHub anything before %s", report.RateLimitedUntil.Format(time.RFC3339)))
 	}
 	s.Logger.Info("webhook redelivery sweep", append(s.hookAttrs(), attrs...)...)
-	return report.Capped
+	return report, nil
 }
 
 // Sweep discovers failures before spending its redelivery budget.
@@ -520,7 +522,7 @@ func (s *Sweeper) decide(ctx context.Context, delivery deliveryCandidate, delive
 	claim := current
 	claim.InFlight = true
 	claim.Delivery = newest
-	claimRevision, claimed, err := s.claim(guid, &claim, revision, now)
+	claimRevision, claimed, err := s.claim(ctx, guid, &claim, revision, now)
 	if err != nil {
 		return decision, false, err
 	}
@@ -533,7 +535,12 @@ func (s *Sweeper) decide(ctx context.Context, delivery deliveryCandidate, delive
 		current.FirstDeliveredAt, current.Pending = first, claim.Pending
 		return decision, false, s.expire(guid, current, time.Time{}, claimRevision, now, decision, "GitHub keeps a delivery 72 hours")
 	}
-	if err := s.limitHeld(ctx); err != nil {
+	if err := s.mayAsk(ctx); err != nil {
+		if ctx.Err() != nil || errors.Is(err, errLeaseLost) {
+			current.Pending = claim.Pending
+			_, _, undoErr := s.writeRecord(guid, &current, claimRevision, s.now())
+			return decision, false, errors.Join(err, undoErr)
+		}
 		s.undoClaim(guid, current, claim, claimRevision, decision)
 		decision.Outcome = RateLimited
 		return decision, false, err
@@ -575,11 +582,11 @@ func (s *Sweeper) decide(ctx context.Context, delivery deliveryCandidate, delive
 	return decision, true, recorded
 }
 
-func (s *Sweeper) claim(guid string, claim *record, revision uint64, now time.Time) (uint64, bool, error) {
+func (s *Sweeper) claim(ctx context.Context, guid string, claim *record, revision uint64, now time.Time) (uint64, bool, error) {
 	for {
 		claim.ClaimedAt = s.now()
 		written, claimed, err := s.writeRecord(guid, claim, revision, now)
-		if err != nil || !claimed || s.now().Before(claim.ClaimedAt.Add(githubapp.RequestTimeout)) {
+		if err != nil || !claimed || ctx.Err() != nil || s.now().Before(claim.ClaimedAt.Add(githubapp.RequestTimeout)) {
 			return written, claimed, err
 		}
 		revision = written
@@ -665,7 +672,15 @@ func (s *Sweeper) appScope() string {
 	return s.AppScope
 }
 
-func (s *Sweeper) limitHeld(ctx context.Context) error {
+func (s *Sweeper) mayAsk(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if s.leaseHeld != nil {
+		if err := s.leaseHeld(); err != nil {
+			return err
+		}
+	}
 	if s.Limits == nil {
 		return nil
 	}

@@ -10,7 +10,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"text/tabwriter"
 	"time"
 
@@ -26,6 +29,8 @@ import (
 )
 
 const redeliveryPace = time.Second
+
+const serverSweepAppID = 0
 
 func webhookSweeper(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string, replicas int, hook string, appID int64, counted *githubrate.Counter,
 	conditional *githubapp.ConditionalReads) (*redeliver.Sweeper, error) {
@@ -68,7 +73,9 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 	flags.SetOutput(out)
 	flags.Usage = func() {
 		fmt.Fprintln(out, "usage: envoy-dispatch redeliver-webhooks --since <duration> [--dry-run]")
-		fmt.Fprintln(out, "Opens the database DATABASE_URL names, for the GitHub rate limits every Dispatch process shares.")
+		fmt.Fprintln(out, "       envoy-dispatch redeliver-webhooks --continuous")
+		fmt.Fprintln(out, "Opens the database DATABASE_URL names, for the GitHub rate limits every Dispatch process shares")
+		fmt.Fprintln(out, "and the lease --continuous takes.")
 		fmt.Fprintln(out, "Connects to the NATS servers NATS_URLS names where it is set, else to envoy.natsUrls in")
 		fmt.Fprintln(out, "${XDG_CONFIG_HOME:-~/.config}/legion/envoy.json, with the service token NATS_SERVICE_TOKEN_FILE")
 		fmt.Fprintln(out, "names (or one minted for NATS_SERVICE_GOOGLE_AUDIENCE), else as the nkey user NATS_NKEY_SEED_FILE")
@@ -79,10 +86,15 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 	}
 	since := flags.Duration("since", 0, "list failed deliveries this far back (GitHub keeps 72h), then any stretch an earlier run left unfinished, back to that run's bound")
 	dryRun := flags.Bool("dry-run", false, "decide deliveries without requesting a redelivery or writing sweep records (still opens the bucket and records GitHub rate limits)")
+	continuous := flags.Bool("continuous", false, "make the server's own passes, one after the other, and exit 0 after the first complete one; no server sweeps meanwhile, and a run that is stopped exits 1 and leaves the rest to the next")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
-	if *since <= 0 {
+	if *continuous && (*since != 0 || *dryRun) {
+		fmt.Fprintln(out, "redeliver-webhooks: --continuous takes neither --since nor --dry-run")
+		return 2
+	}
+	if !*continuous && *since <= 0 {
 		fmt.Fprintln(out, "redeliver-webhooks: --since is required, for example --since 72h")
 		return 2
 	}
@@ -148,9 +160,9 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 		fmt.Fprintln(out, "redeliver-webhooks: no GitHub App private key to sign with: set DISPATCH_APP_CLIENT_ID and DISPATCH_APP_PEM_B64")
 		return 1
 	}
-	var appID int64
-	if app != nil {
-		appID = app.ID
+	appID := app.ID
+	if *continuous {
+		appID = serverSweepAppID
 	}
 	sweeper, err := webhookSweeper(natsClient, database, app, gitHubAPIBase, replicas, hook, appID, nil, nil)
 	if err != nil {
@@ -158,6 +170,13 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 		return 1
 	}
 	sweeper.Logger = slog.New(slog.NewTextHandler(out, nil))
+	if *continuous {
+		if err := redeliverUntilComplete(ctx, sweeper, database); err != nil {
+			fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
+			return 1
+		}
+		return 0
+	}
 	report, err := sweeper.Sweep(ctx, redeliver.Options{Since: time.Now().Add(-*since), DryRun: *dryRun})
 	writeRedeliveryReport(out, report)
 	if err != nil {
@@ -169,6 +188,21 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 		return 1
 	}
 	return 0
+}
+
+func redeliverUntilComplete(ctx context.Context, sweeper *redeliver.Sweeper, database *store.Store) error {
+	callers, err := database.Pool.Leases()
+	if err != nil {
+		return err
+	}
+	leases, err := callers.For("webhook redelivery")
+	if err != nil {
+		return err
+	}
+	sweeper.GitHubReads = githubreads.NewAttempts(database.Pool).Record
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return sweeper.RunUntilComplete(ctx, leases)
 }
 
 func writeRedeliveryReport(out io.Writer, report redeliver.Report) {

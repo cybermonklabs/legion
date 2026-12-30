@@ -126,8 +126,9 @@
 // one import of every enabled source or one delivery reconcile.
 //
 // The attempt starts in the background pass, not in the reusable read. The redeliver-webhooks
-// command, the architecture source Refresh action and dispatch architecture-sync do not record
-// attempts.
+// --since command, the architecture source Refresh action and dispatch architecture-sync do not
+// record attempts. The redeliver-webhooks --continuous command makes the background passes, so it
+// records theirs.
 //
 // When a pass finishes, it replaces the previous recorded attempt of that read.
 //
