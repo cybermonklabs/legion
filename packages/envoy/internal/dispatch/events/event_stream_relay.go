@@ -409,9 +409,6 @@ func (r *EventStreamRelay) read(ctx context.Context, g *relayGeneration, checkRe
 			}
 			return 0, GapNone, false
 		}
-		if log != g.log {
-			continue
-		}
 		if len(committed) == 0 {
 			return safe, gapAbove(horizon, safe), true
 		}
