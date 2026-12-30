@@ -18,17 +18,24 @@ type DynamicEvent struct {
 	Location    int
 }
 
-// Visitor observes PostgreSQL nodes and accounts for unresolved SQL independently of the event-ID
-// policy. An error from either callback stops the traversal and is returned unchanged by Walk.
+// Visitor observes PostgreSQL nodes and accounts for unresolved SQL. An error from SQLNode or
+// DynamicSQL stops the traversal and is returned unchanged by Walk. NestedSQL, where it is set,
+// stands around the walk of each SQL text that a routine or a statement holds, and returns that
+// walk's error unchanged. The walk visits the same nodes for the same text wherever the text
+// stands, so a visitor that keeps what it read from a text needs no second walk of it.
 type Visitor struct {
 	SQLNode    func(kind string, body json.RawMessage, statement string, location int) error
 	DynamicSQL func(event DynamicEvent) error
+	NestedSQL  func(sql string, walk func() error) error
 }
 
-// Walk visits SQL through Analyze's parser and routine traversal without applying its event-ID
-// policy. Missing dynamic-SQL handling is an error, not evidence that an unread body is clear.
+// Walk parses sql with PostgreSQL's parser and visits each statement's tree, with the routine
+// bodies, DO blocks, constant EXECUTE strings, EXECUTE statements of format() over integers
+// (formatOfIntegers) or over string literals and the session's own names (formatOfSessionNames)
+// and constant ts_stat and ts_rewrite queries it holds. Missing dynamic-SQL handling is an error,
+// not evidence that an unread body is clear.
 func Walk(sql string, visitor Visitor) error {
-	_, err := analyzeSQL(sql, &visitor)
+	err := walkSQL(sql, &visitor)
 	var callback *visitorError
 	if errors.As(err, &callback) {
 		return callback.err
@@ -47,10 +54,6 @@ func terminalWalkError(err error) bool {
 }
 
 func (w *sqlWalker) unreadable(reason, query string, expression json.RawMessage, execute bool) error {
-	if w.visitor == nil {
-		w.add(DynamicSQL, reason)
-		return nil
-	}
 	event := DynamicEvent{
 		Reason: reason, Query: query, Expr: expression, Execute: execute,
 		PLpgSQLTree: w.plpgsqlTree, Statement: w.statement, Location: w.location,

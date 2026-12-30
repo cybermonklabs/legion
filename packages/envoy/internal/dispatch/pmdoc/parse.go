@@ -22,10 +22,11 @@ import (
 var anchorAttribute = regexp.MustCompile(`([a-zA-Z0-9_-]+)="([^"]*)"`)
 
 type markdownReader struct {
-	md      goldmark.Markdown
-	display bool
-	stored  bool
-	written bool
+	md          goldmark.Markdown
+	display     bool
+	stored      bool
+	written     bool
+	definitions *linkDefinitions
 }
 
 var blockReader = markdownReader{md: goldmark.New(
@@ -167,13 +168,28 @@ func ParseWritten(markdown string, live *Node) (*Node, WrittenReadBack, error) {
 	return withWrittenReadBack(doc)
 }
 
+// ParseWrittenWithoutImageLinks reads an upload as ParseWritten does, each image without the link
+// around it. The links go before the blocks take the ids of live, which the caller gives without
+// its image links too, so a block with an image matches the live one that differs in the link alone.
+func ParseWrittenWithoutImageLinks(markdown string, live *Node) (*Node, WrittenReadBack, error) {
+	doc, definitions, err := parseWrite(markdown, dropLeadingMark, true, "", NewWriteBudget())
+	if err != nil {
+		return nil, WrittenReadBack{}, err
+	}
+	doc, _ = WithoutImageLinks(doc)
+	if doc, err = identifiedForWrite(doc, live, live, definitions.found); err != nil {
+		return nil, WrittenReadBack{}, err
+	}
+	return withWrittenReadBack(doc)
+}
+
 func ParseWrittenAsReplacement(markdown string) (*Node, WrittenReadBack, error) {
-	doc, err := parseMarkdown(writtenReader, LineFeeds(markdown), fromStart, dropLeadingMark, true, "", NewWriteBudget(), nil)
+	doc, definitions, err := parseWrite(markdown, dropLeadingMark, true, "", NewWriteBudget())
 	if err != nil {
 		return nil, WrittenReadBack{}, err
 	}
 	EnsureBlockIDs(doc)
-	return withWrittenReadBack(doc)
+	return withWrittenReadBack(settledWithoutDefinitions(doc, definitions.found))
 }
 
 func withWrittenReadBack(doc *Node) (*Node, WrittenReadBack, error) {
@@ -185,26 +201,55 @@ func withWrittenReadBack(doc *Node) (*Node, WrittenReadBack, error) {
 }
 
 func ParseFragment(markdown string, opensDocument bool, budget *WriteBudget) (*Node, error) {
-	return parseForWriteHolding(markdown, nil, nil, opensDocument, "", keepLeadingMark, budget)
+	return ParseFragmentHolding(markdown, opensDocument, budget, nil)
 }
 
 func ParseFragmentHolding(markdown string, opensDocument bool, budget *WriteBudget, live *Node) (*Node, error) {
+	doc, _, err := ParseFragmentReadingDefinitions(markdown, opensDocument, budget, live)
+	return doc, err
+}
+
+// ParseFragmentReadingDefinitions is ParseFragmentHolding, and reports whether the parse read a link
+// reference definition in markdown, where it then refuses markdown too.
+func ParseFragmentReadingDefinitions(markdown string, opensDocument bool, budget *WriteBudget, live *Node) (doc *Node, found bool, err error) {
 	return parseForWriteHolding(markdown, nil, live, opensDocument, "", keepLeadingMark, budget)
 }
 
 func ParseFragmentInto(markdown, parent string, budget *WriteBudget, live *Node) (*Node, error) {
-	return parseForWriteHolding(markdown, nil, live, false, parent, keepLeadingMark, budget)
+	doc, _, err := parseForWriteHolding(markdown, nil, live, false, parent, keepLeadingMark, budget)
+	return doc, err
 }
 
 func parseForWrite(markdown string, live *Node, budget *WriteBudget) (*Node, error) {
-	return parseForWriteHolding(markdown, live, live, true, "", dropLeadingMark, budget)
+	doc, _, err := parseForWriteHolding(markdown, live, live, true, "", dropLeadingMark, budget)
+	return doc, err
 }
 
-func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter bool, within string, leading leadingMark, budget *WriteBudget) (*Node, error) {
-	doc, err := parseMarkdown(writtenReader, LineFeeds(markdown), fromStart, leading, readFrontmatter, within, budget, nil)
-	if err != nil {
-		return nil, err
+func parseWrite(markdown string, leading leadingMark, readFrontmatter bool, within string, budget *WriteBudget) (doc *Node, definitions linkDefinitions, err error) {
+	reader := writtenReader
+	reader.definitions = &definitions
+	doc, err = parseMarkdown(reader, LineFeeds(markdown), fromStart, leading, readFrontmatter, within, budget, nil)
+	return doc, definitions, err
+}
+
+func settledWithoutDefinitions(doc *Node, found bool) *Node {
+	if !found {
+		return doc
 	}
+	return SettleDerived(&Node{Type: "doc"}, doc, nil)
+}
+
+func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter bool, within string, leading leadingMark, budget *WriteBudget) (doc *Node, found bool, err error) {
+	doc, definitions, err := parseWrite(markdown, leading, readFrontmatter, within, budget)
+	found = definitions.found
+	if err != nil {
+		return nil, found, err
+	}
+	doc, err = identifiedForWrite(doc, live, held, found)
+	return doc, found, err
+}
+
+func identifiedForWrite(doc, live, held *Node, found bool) (*Node, error) {
 	if err := writtenContentError(doc); err != nil {
 		return nil, err
 	}
@@ -220,7 +265,7 @@ func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter boo
 	}
 	carryBlockIDs(doc, live)
 	EnsureBlockIDs(doc)
-	return doc, nil
+	return settledWithoutDefinitions(doc, found), nil
 }
 
 func LineFeeds(text string) string {
@@ -360,7 +405,7 @@ func parseMarkdownSource(
 	}
 	sortNodeMarks(doc)
 	if err := validateWithin(doc, within); err != nil {
-		return nil, err
+		return nil, withTypedContentLocation(err, root, source, at.line)
 	}
 	if read != nil {
 		read(doc, root, source, rest, offsets)
@@ -653,6 +698,8 @@ func readBlockAlone(block *Node) (alone, back *Node, err error) {
 	if err != nil {
 		return alone, nil, err
 	}
+	countBlockWork(len(markdown))
+	countBlockWork(len(markdown))
 	if back, err = ParseRendering(markdown); err != nil {
 		return alone, nil, renderedNesting(block, err)
 	}
@@ -970,11 +1017,12 @@ func parseTypedDirective(directive *typedDirective, source []byte, footnotes map
 	}
 	_, fill := directive.Attribute(displayFillAttr)
 	opensAdmitted := len(children) > 0 && AdmitsAfterContent(directive.Name, children[0].Type)
-	return &Node{
+	directive.converted = &Node{
 		Type:     directive.Name,
 		Attrs:    directive.values,
 		Children: emptyParagraphFirst(children, fill || opensAdmitted || opensWithAParagraph(directive.Name)),
-	}, nil
+	}
+	return directive.converted, nil
 }
 
 func opensWithAParagraph(name string) bool {
@@ -1124,6 +1172,35 @@ func parseImage(image *ast.Image, source []byte, footnotes map[int]string) (*Nod
 	}}}, nil
 }
 
+func wholeImage(link *ast.Link) (*ast.Image, bool) {
+	image, first := link.FirstChild().(*ast.Image)
+	return image, first && link.ChildCount() == 1 && writableAddress(decodeMarkdownText(link.Destination))
+}
+
+func writableAddress(href string) bool {
+	return href != "" && !strings.ContainsFunc(href, func(char rune) bool {
+		return asciiControl(char) && numericReferenceCharacter(int(char)) != char
+	})
+}
+
+func linkedImage(link *ast.Link, href string, source []byte, footnotes map[int]string) (*Node, error) {
+	image, whole := wholeImage(link)
+	if !whole {
+		return nil, nil
+	}
+	node, err := parseImage(image, source, footnotes)
+	if err != nil {
+		return nil, err
+	}
+	core := attrsOf[ImageAttrs](node.Attrs.Core)
+	core.Link = Some(href)
+	if title, titled := titleOrNil(link.Title).Get(); titled {
+		core.LinkTitle = Some(title)
+	}
+	node.Attrs.Core = core
+	return node, nil
+}
+
 func parseInline(parent ast.Node, source []byte, initial []Mark, footnotes map[int]string) ([]*Node, error) {
 	children, _, err := parseInlineMarks(parent, source, initial, footnotes)
 	return children, err
@@ -1171,6 +1248,9 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 				}
 			}
 			children = appendTextPiece(children, parseTextValue(current, raw, active), active)
+			if soft && keepsLineBreak(current) && !insideImage(current) {
+				hard, soft = true, false
+			}
 			if hard {
 				children = append(children, &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}})
 			}
@@ -1208,6 +1288,14 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 			children = append(children, content...)
 		case *ast.Link:
 			href := decodeMarkdownText(current.Destination)
+			image, err := linkedImage(current, href, source, footnotes)
+			if err != nil {
+				return nil, nil, err
+			}
+			if image != nil {
+				children = append(children, image)
+				continue
+			}
 			content, err := within(current, Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some(href), Title: titleOrNil(current.Title)}}})
 			if err != nil {
 				return nil, nil, err

@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
@@ -123,15 +124,16 @@ type githubName struct {
 }
 
 // spelled is the name's account and repository as a refusal writes them: OWNER/REPO, the account
-// alone where the name holds no repository, or the repository's id while its owner is unknown.
+// alone where the name holds no repository, or the repository's id while its owner is unknown. The
+// caller's own text can be as long as its GraphQL body, so each part is cut (answer.Clip).
 func (n githubName) spelled() string {
 	switch {
 	case n.account == "":
 		return "repository id " + strconv.FormatInt(n.repositoryID, 10)
 	case n.repository == "":
-		return "the account " + n.account
+		return "the account " + answer.Clip(n.account)
 	}
-	return githubname.Entry(n.account, n.repository)
+	return githubname.Entry(answer.Clip(n.account), answer.Clip(n.repository))
 }
 
 // githubGraphQL is a body as GitHub reads a GraphQL request (parseGitHubGraphQL). A graphQLCall is
@@ -274,7 +276,7 @@ func (s *Server) bindGitHubAccount(r *http.Request, host string, graphql graphQL
 	first := names[0]
 	for _, name := range names[1:] {
 		if name.account != first.account {
-			return githubAccount{}, &accountRefusal{http.StatusBadRequest, codeGitHubAccountsMixed, "this request names two accounts, " + first.account + " and " + name.account + "; one call goes under one account's installation"}
+			return githubAccount{}, &accountRefusal{http.StatusBadRequest, codeGitHubAccountsMixed, "this request names two accounts, " + answer.Clip(first.account) + " and " + answer.Clip(name.account) + "; one call goes under one account's installation"}
 		}
 	}
 	if _, held := app.slots[requests.GitHubSlot(first.account)]; !held {
@@ -315,7 +317,7 @@ func namedAccounts(r *http.Request, host, apiHost string, graphql graphQLCall) (
 	for _, value := range r.Header[githubRepositoryHeader] {
 		owner, repository, ok := splitRepository(strings.TrimSpace(value))
 		if !ok {
-			return nil, &accountRefusal{http.StatusBadRequest, codeGitHubAccountUnnamed, "the " + githubRepositoryHeader + " header " + strconv.Quote(value) + " is no OWNER/REPO; " + accountUnnamed}
+			return nil, &accountRefusal{http.StatusBadRequest, codeGitHubAccountUnnamed, "the " + githubRepositoryHeader + " header " + strconv.Quote(answer.Clip(value)) + " is no OWNER/REPO; " + accountUnnamed}
 		}
 		names.add(githubName{account: fold.ASCII(owner), repository: fold.ASCII(repository), source: sourceHeader})
 	}

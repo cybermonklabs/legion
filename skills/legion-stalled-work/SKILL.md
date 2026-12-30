@@ -1,6 +1,8 @@
 ---
 name: legion-stalled-work
 description: "Use when Legion returns the same work more than once or a review or test round runs for hours. Give a fresh, shell-capable subagent a read-only assignment to diagnose the issue for its architect."
+metadata:
+  plugins: pi-legion
 ---
 
 # Stalled work

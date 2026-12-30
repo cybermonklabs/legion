@@ -188,7 +188,7 @@ func (s *Server) Connz() (*natsserver.Connz, error) {
 	if srv == nil {
 		return nil, errors.New("the NATS server is stopped")
 	}
-	return srv.Connz(&natsserver.ConnzOptions{})
+	return srv.Connz(&natsserver.ConnzOptions{Username: true})
 }
 
 // Stop shuts the server down and keeps its store and URL for Start. A repeated stop joins any
@@ -678,7 +678,8 @@ func (s *Server) LameDuck() error {
 }
 
 // Start runs the server again on its store and configuration, at the same URL. It fails t if the
-// previous instance's shutdown is unfinished.
+// previous instance's shutdown is unfinished. A start that gives up is shut down only once nats-server's
+// Start has returned, because one that still runs goes on past a Shutdown and makes the store again.
 func (s *Server) Start(t testing.TB) {
 	t.Helper()
 	s.mu.Lock()
@@ -984,6 +985,13 @@ func start(t testing.TB, config string, serverArgs []string) *Server {
 
 func startIn(t testing.TB, parent, config string, serverArgs []string, options ...startSettings) *Server {
 	t.Helper()
+	server := newServerIn(t, parent, config, serverArgs, options...)
+	server.launch(t).write(t, server.id)
+	return server
+}
+
+func newServerIn(t testing.TB, parent, config string, serverArgs []string, options ...startSettings) *Server {
+	t.Helper()
 	var settings startSettings
 	if len(options) != 0 {
 		settings = options[0]
@@ -1038,7 +1046,6 @@ func startIn(t testing.TB, parent, config string, serverArgs []string, options .
 	if err := os.WriteFile(server.configPath, []byte(config), 0o600); err != nil {
 		t.Fatalf("write the server's configuration: %v", err)
 	}
-	server.launch(t).write(t, server.id)
 	return server
 }
 
@@ -1181,7 +1188,10 @@ func (s *Server) launch(t testing.TB) startTimes {
 		}
 		s.mu.Lock()
 		s.stopping = stop
-		stop.begin(shutdownServer.Shutdown)
+		stop.begin(func(srv shutdownServer) {
+			<-returned
+			srv.Shutdown()
+		})
 		s.mu.Unlock()
 		if end, description, bounded := testwait.BeforeDeadline(t); !stop.endedBy(end, bounded) {
 			t.Errorf("%s, at %s", stop.late(), description)

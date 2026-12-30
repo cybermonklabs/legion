@@ -102,6 +102,20 @@ func (r *statesProof) loseTerminalCopy(pull statesPull, head string, done states
 	if err != nil {
 		r.fail("lost-copy-raw", "open %s: %v", copies.stream, err)
 	}
+	first, err := copyStream.GetMsg(ctx, info.Delivered.Stream+1, jetstream.WithGetMsgSubject(cievidence.CopiesSubjects))
+	if err != nil {
+		r.fail("pause-ci-intake", "read the first stored copy after delivered #%d on %s: %v", info.Delivered.Stream, copies.stream, err)
+	}
+	if first.Sequence != lost.raw {
+		r.fail("pause-ci-intake", "%s has stored copy #%d before the intended unread copy #%d", copies.stream, first.Sequence, lost.raw)
+	}
+	next, err := copyStream.GetMsg(ctx, lost.raw+1, jetstream.WithGetMsgSubject(cievidence.CopiesSubjects))
+	if err == nil {
+		r.fail("pause-ci-intake", "%s has extra stored copy #%d after the intended unread copy #%d", copies.stream, next.Sequence, lost.raw)
+	}
+	if !errors.Is(err, jetstream.ErrMsgNotFound) {
+		r.fail("pause-ci-intake", "read past the intended unread copy #%d on %s: %v", lost.raw, copies.stream, err)
+	}
 	r.purgeCopiesBefore(ctx, copyStream, lost.epoch, lost.raw)
 	r.purgeCopiesBefore(ctx, copyStream, lost.epoch, lost.raw+1)
 	if _, err := r.bus.js.GetMsg(copies.stream, lost.raw, nats.Context(ctx)); !errors.Is(err, nats.ErrMsgNotFound) {
@@ -509,18 +523,4 @@ func (g *ciEventsRows) requireLaneOrRepairOnly(head string, from time.Time, even
 	}
 	g.note("read back: no backfill or API-client read of %.12s before %s (reads of it since the row began, by any process: %s)",
 		head, event, requestLines(g.github.readsOf(head, from)))
-}
-
-func (g *ciEventsRows) daemonHoldsState(issue *statesIssue, event statesEvent) {
-	g.t.Helper()
-	var got string
-	if !testwait.Holds(statesWait, 200*time.Millisecond, func() bool {
-		held, ok := g.daemonHolds(issue.key, event.repo, event.head, "k3")
-		lines := g.engineHeld(issue.key, "k3", event.head, event.state)
-		got = fmt.Sprintf("%+v (held %t), %d engine log lines", held, ok, len(lines))
-		return ok && held.State == event.state && held.Reason == event.reason && held.CICase == event.ciCase && len(lines) > 0
-	}) {
-		g.fail("daemon-holds", "within %s of %s, the daemon's state for %s was %s", statesWait, event, issue.key, got)
-	}
-	g.note("read back: the daemon and its engine show k3 at %.12s of %s: %s", event.head, issue.key, got)
 }

@@ -1,10 +1,12 @@
 package pgdsn
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"net"
+	"net/url"
 	"os"
 	"regexp"
 	"strings"
@@ -568,12 +570,14 @@ func TestRefusalRefusesAnAtInAQueryValueAndPercent40LoadsIt(t *testing.T) {
 		"postgres://?host=/tmp&user=sa@project.iam":                                  {"postgres://?host=/tmp&user=sa%40project.iam", "sa@project.iam", ""},
 		"postgres:///legion?host=/cloudsql/p:r:i&user=sa@project.iam":                {"postgres:///legion?host=/cloudsql/p:r:i&user=sa%40project.iam", "sa@project.iam", "legion"},
 		"postgres://legion@db.invalid:5432/legion?user=sa@project.iam":               {"postgres://legion@db.invalid:5432/legion?user=sa%40project.iam", "sa@project.iam", "legion"},
+		"postgres://db.invalid:5432?password=ab@cd":                                  {"postgres://db.invalid:5432?password=ab%40cd", "", ""},
+		"postgres://legion:pa?password=x@db.invalid/legion":                          {"postgres://legion:pa%3Fpassword=x@db.invalid/legion", "legion", "legion"},
 	} {
 		if err := Refusal("postgres_dsn", refused); err == nil {
 			t.Errorf("Refusal(%q) = nil, want it refused", refused)
 		}
 		if err := Refusal("postgres_dsn", decoded.dsn); err != nil {
-			t.Errorf("Refusal(%q) = %v, want the %%40 form kept", decoded.dsn, err)
+			t.Errorf("Refusal(%q) = %v, want the repaired form kept", decoded.dsn, err)
 		}
 		config, err := pgconn.ParseConfig(decoded.dsn)
 		if err != nil {
@@ -766,6 +770,61 @@ func TestConnectErrorRedactsThePasswordOutOfWhatItWraps(t *testing.T) {
 		}
 		if !strings.Contains(err.Error(), "db.internal:5432") {
 			t.Errorf("error does not name the host:port it failed to reach: %v", err)
+		}
+	}
+}
+
+func TestNoKindOfPasswordIsPrintedHoweverTheDSNWritesIt(t *testing.T) {
+	const server = "127.0.0.1:1"
+	keywords := "host=127.0.0.1 port=1 user=legion dbname=legion sslmode=disable password="
+	escaped := func(password string) string { return strings.ReplaceAll(url.QueryEscape(password), "+", "%20") }
+	forms := map[string]func(password string) string{
+		"a URL as typed": func(password string) string {
+			return "postgres://legion:" + password + "@" + server + "/legion?sslmode=disable"
+		},
+		"an escaped URL": func(password string) string {
+			return "postgres://legion:" + escaped(password) + "@" + server + "/legion?sslmode=disable"
+		},
+		"an escaped ?password": func(password string) string {
+			return "postgres://legion@" + server + "/legion?sslmode=disable&password=" + escaped(password)
+		},
+		"a ?password with no user":     func(password string) string { return "postgres://" + server + "?password=" + password },
+		"a second parameter, no user":  func(password string) string { return "postgres://" + server + "?sslmode=disable&password=" + password },
+		"an ?sslpassword with no user": func(password string) string { return "postgres://" + server + "?sslpassword=" + password },
+		"keywords as typed":            func(password string) string { return keywords + password },
+		"a space after the =":          func(password string) string { return keywords + " " + password },
+		"a quoted keyword": func(password string) string {
+			return keywords + "'" + strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(password) + "'"
+		},
+	}
+	holdsPart := func(text string) bool {
+		return strings.Contains(text, "madeuphead") || strings.Contains(text, "zqtail")
+	}
+	for kind, between := range map[string]string{
+		"a bare %": "%", "a % and one hex digit": "%f", "%ff": "%ff", "a byte of no UTF-8": "\xff",
+		"a space": " ", "a quote": "'", "a double quote": `"`, "an @": "@", "a :": ":", "a /": "/", `a \`: `\`,
+	} {
+		for form, dsn := range forms {
+			t.Run(kind+"/"+form, func(t *testing.T) {
+				dsn := dsn("madeuphead" + between + "zqtail")
+				err := Refusal("DATABASE_URL", dsn)
+				if err == nil {
+					config, driver := pgconn.ParseConfig(dsn)
+					if driver == nil {
+						password := cmp.Or(Setting(dsn, "password"), Setting(dsn, "sslpassword"))
+						driver = errors.New("cannot dial `host=" + config.Host + " user=" + config.User + " password=" + password + "`")
+						if !holdsPart(driver.Error()) {
+							t.Fatalf("the planted error %q holds none of the password, so this row tests nothing for it", driver)
+						}
+					}
+					if err = ConnectError("DATABASE_URL", dsn, driver); !errors.Is(err, driver) {
+						t.Errorf("ConnectError = %v, which does not unwrap to the driver's error", err)
+					}
+				}
+				if holdsPart(err.Error()) {
+					t.Errorf("the error %q holds a part of the password", err)
+				}
+			})
 		}
 	}
 }

@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  To cancel a child whose remaining work moved, read its `last_seq` with `dispatch api --path /api/v1/issues/<child>`.
+  From the current parent's proven session, run `dispatch issue-update --issue <child> --status done --folded-into <carrier> --reason '<why>' --expected-sequence <last_seq>`.
+  Dispatch records the fold and reason in the same write. If the reply is lost, repeat the same command with the original sequence.
+time: 2026-12-26T04:16:06Z
+custom:
+    Issue: INFRA-3570

@@ -16,8 +16,8 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/pace"
 )
 
@@ -147,7 +147,7 @@ func (r *Reader) Head(ctx context.Context, owner, repo, number, sha string) (Sta
 		return r.settlerHead(ctx, owner, repo, number, sha)
 	}
 	countRead(ctx, 0, 1)
-	entry, err := r.bucket.GetFromLeader(ctx, Key(owner, repo, number, sha))
+	entry, err := r.bucket.GetListedFromLeader(ctx, Key(owner, repo, number, sha))
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return State{}, false, nil
 	}
@@ -179,7 +179,7 @@ func (r *Reader) settlerHead(ctx context.Context, owner, repo, number, sha strin
 	overflowed := false
 	for _, key := range keys {
 		countRead(ctx, 0, 1)
-		entry, err := kvwatch.ReadListed(ctx, r.bucket, key)
+		entry, err := r.bucket.GetListedFromLeader(ctx, key)
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			continue
 		}
@@ -226,9 +226,9 @@ func (r *Reader) settlerHead(ctx context.Context, owner, repo, number, sha strin
 
 // ReadCount counts what a Reader asks of the bucket under a context that carries it (WithReadCount):
 // one for each listing of a head's keys (headKeys) and one for each key it then reads, whatever each
-// answered. It leaves out the listings and the second read that kvwatch.ReadListed sends where the
-// first read of a listed key finds none. The merge gate writes the count of its read at a head in a
-// log line.
+// answered. It leaves out the read of the bucket's MaxAge (bucketMaxAge), and the listings and the
+// second read that bus.KeyValue.GetListedFromLeader sends where its first read finds none. The merge
+// gate writes the count of its read at a head in a log line.
 type ReadCount struct {
 	listings, gets atomic.Int64
 }
@@ -263,6 +263,7 @@ func (r *Reader) bucketMaxAge(ctx context.Context) (time.Duration, error) {
 		return maxAge, nil
 	}
 	state, err := r.bucket.ReadStreamState(ctx)
+	eventline.APIError("Reader.bucketMaxAge", "STREAM.INFO", err)
 	if err != nil {
 		return 0, fmt.Errorf("read the CI bucket's MaxAge: %w", err)
 	}

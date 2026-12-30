@@ -18,9 +18,10 @@ import (
 	"github.com/reearth/ygo/crdt"
 	ygsync "github.com/reearth/ygo/sync"
 
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
@@ -29,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -282,7 +284,7 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 		const token = "a-broker-token-acting-for-the-owner"
 		answer := rig.ownerBrokerToken(caller, token)
 		approveOnly, cut := answer, answer
-		approveOnly.Scope = ciphertoken.ScopeApprove
+		approveOnly.Scope = cipheroauth.ScopeApprove
 		cut.ProjectScope, cut.Scope, cut.AsOf = "read-person", "read person", "2026-11-18T09:30:00.123456Z"
 		for _, limited := range []struct {
 			name, code string
@@ -933,7 +935,7 @@ func (rig *agentBearerRig) readMark(t *testing.T) *int {
 }
 
 func (rig *agentBearerRig) documentURL(document string) string {
-	return "ws" + strings.TrimPrefix(rig.server.URL, "http") + "/ws/doc/" + document + "?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
+	return "ws" + strings.TrimPrefix(rig.server.URL, "http") + "/ws/doc/" + document + "?" + schemapage.Query()
 }
 
 func (rig *agentBearerRig) openDocument(t *testing.T, header http.Header) (*documentPeer, string) {
@@ -974,8 +976,8 @@ func (rig *agentBearerRig) dialDocument(t *testing.T, document string, header ht
 func (rig *agentBearerRig) ownerBrokerToken(caller *ciphertokentest.Caller, token string) ciphertoken.Introspection {
 	answer := ciphertoken.Introspection{
 		Active: true, Session: "ses_b1c2d3e4f5a6", Person: agentBearerOwner,
-		ProjectScope: ciphertoken.ProjectScopePerson, Scope: "dispatch.write",
-		ExpiresAt: time.Now().Add(time.Hour).Unix(), ClientID: ciphertoken.ExchangeClientID, Thumbprint: caller.JKT(),
+		ProjectScope: cipheroauth.ProjectScopePerson, Scope: "dispatch.write",
+		ExpiresAt: time.Now().Add(time.Hour).Unix(), ClientID: cipheroauth.ExchangeClientID, Thumbprint: caller.JKT(),
 		ValidFor: new(int64(5)),
 	}
 	rig.broker.Says(token, answer)

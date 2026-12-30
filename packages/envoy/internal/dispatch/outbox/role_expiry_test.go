@@ -23,15 +23,20 @@ import (
 
 func keptLane(t *testing.T, client *envoybustest.Client, role string) []envoybustest.StoredMessage {
 	t.Helper()
+	return storedOn(t, client, envoybustest.KeptRoleSubject(role))
+}
+
+func storedOn(t *testing.T, client *envoybustest.Client, subject string) []envoybustest.StoredMessage {
+	t.Helper()
 	ctx := testwait.Context(t)
 	var lane []envoybustest.StoredMessage
 	for seq := uint64(1); ; {
-		stored, err := client.NextStoredMessage(ctx, envoybustest.KeptRoleSubject(role), seq)
+		stored, err := client.NextStoredMessage(ctx, subject, seq)
 		if errors.Is(err, natsgo.ErrMsgNotFound) {
 			return lane
 		}
 		if err != nil {
-			t.Fatalf("read role %s's kept lane after %d: %v", role, seq, err)
+			t.Fatalf("read %s after %d: %v", subject, seq, err)
 		}
 		lane = append(lane, stored)
 		seq = stored.Sequence + 1
@@ -398,6 +403,11 @@ func TestANoticeForACopyTheOutboxNeverKeptIsPassedOver(t *testing.T) {
 	outbox := holding(t, rig.deps())
 	outbox.scan(ctx, unfenced{})
 	lane := keptLane(t, rig.client, role)
+	if _, err := rig.database.Pool.Exec(ctx, `
+		update events set type = 'comment.created', payload = payload || '{"id": "not-a-uuid"}' where id = $1
+	`, event.ID); err != nil {
+		t.Fatalf("make event %d a comment's whose id is no uuid: %v", event.ID, err)
+	}
 
 	planted, err := rig.client.JS().Publish(envoybustest.KeptRoleSubject(other), lane[0].Data)
 	if err != nil {

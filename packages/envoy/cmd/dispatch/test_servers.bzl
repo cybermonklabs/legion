@@ -1,5 +1,5 @@
-"""dispatch_test_servers: the builds of the server that tests start, with the stamps and the build
-tag BUILD.bazel's ENVOY_TEST_BINARIES (_TEST_BINARIES) declares them under."""
+"""dispatch_test_servers: the builds of the server that tests start, with the stamps, the build
+settings and the build tag BUILD.bazel's ENVOY_TEST_BINARIES (_TEST_BINARIES) declares them under."""
 
 load("//bazel/go:defs.bzl", "go_binary")
 
@@ -14,14 +14,43 @@ STAMPED = {
     "dispatch_test_worker_alone": ("envoy-dispatch-worker-alone", "a10ea10ea10ea10ea10ea10ea10ea10ea10ea10e"),
 }
 
+LINE_SERVERS = {
+    "dispatch_test_failed_serve_lines": ("envoy-dispatch-failed-serve-lines", {
+        "main.eventMarkIntervalBuild": "100ms",
+        "main.holdLinesBuild": "on",
+        "main.serveFailureBuild": "on",
+    }),
+    "dispatch_test_held_lines": ("envoy-dispatch-held-lines", {
+        "main.eventMarkIntervalBuild": "100ms",
+        "main.holdLinesBuild": "on",
+        "main.stopGraceBuild": "4s",
+    }),
+    "dispatch_test_held_stop_lines": ("envoy-dispatch-held-stop-lines", {
+        "main.eventMarkIntervalBuild": "100ms",
+        "main.holdLinesBuild": "on",
+        "main.serveFailureBuild": "on",
+        "main.holdStopBuild": "on",
+    }),
+    "dispatch_test_serve_failure": ("envoy-dispatch-serve-failure", {
+        "main.serveFailureBuild": "on",
+    }),
+    "dispatch_test_sooner_kill_lines": ("envoy-dispatch-sooner-kill-lines", {
+        "main.eventMarkIntervalBuild": "100ms",
+        "main.holdLinesBuild": "on",
+        "main.stopGraceBuild": "2s",
+        "main.serveFailureBuild": "on",
+    }),
+}
+
 SERVER_TAG = "testhooks"
 
 def dispatch_test_servers():
     """The builds of the server that tests start.
 
     dispatch_test_plain, unstamped, for the tests of this module and of the daemon, the browser and
-    stack bundles (//packages/envoy) and pi-legion's rows, and the stamped build of each name of
-    STAMPED. Each is built with testhooks, the build that holds the test hooks and the
+    stack bundles (//packages/envoy) and pi-legion's rows, the stamped build of each name of
+    STAMPED, and the build of each name of LINE_SERVERS, whose settings its event line tests need.
+    Each is built with testhooks, the build that holds the test hooks and the
     DISPATCH_TEST_* settings those tests set; :dispatch, the production build, has no tag.
     """
     go_binary(
@@ -35,6 +64,7 @@ def dispatch_test_servers():
             "//packages/daemon/internal/intake:__pkg__",
             "//packages/daemon/internal/testbuild:__pkg__",
             "//packages/envoy:__pkg__",
+            "//packages/envoy/internal/dispatch/api:__subpackages__",
             "//packages/pi-legion:__pkg__",
             "//scripts:__pkg__",
         ],
@@ -47,4 +77,12 @@ def dispatch_test_servers():
             race = "off",
             visibility = ["//packages/envoy:__pkg__"],
             x_defs = {"main.buildCommit": stamp[1]},
+        )
+    for name, (_, settings) in LINE_SERVERS.items():
+        go_binary(
+            name = name,
+            embed = [":dispatch_lib"],
+            gotags = [SERVER_TAG],
+            race = "off",
+            x_defs = settings,
         )

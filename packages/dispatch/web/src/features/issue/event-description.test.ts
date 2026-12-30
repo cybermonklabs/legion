@@ -151,6 +151,72 @@ test("both event views name the closed pull request and why Dispatch closed it",
   }
 });
 
+test("both event views name the stopped issue and its write, and claim no stop of this issue", () => {
+  for (const [cause, issueView, activityView] of [
+    [
+      "backlog",
+      "Stop notice: CORE-0 moved to backlog, icebox or triage",
+      "moved CORE-0 to backlog, icebox or triage; its stop notice reached this issue",
+    ],
+    [
+      "label_removed",
+      "Stop notice: legion label removed from CORE-0",
+      "removed the legion label from CORE-0; its stop notice reached this issue",
+    ],
+    [
+      "cancelled",
+      "Stop notice: CORE-0 closed as cancelled",
+      "closed CORE-0 as cancelled; its stop notice reached this issue",
+    ],
+  ] as const) {
+    const stopped: DispatchEvent = {
+      actor: { id: "alice", kind: "user" },
+      created_at: "2026-12-28T00:00:00Z",
+      id: 9,
+      issue_key: "CORE-1",
+      notify: false,
+      payload: { by: "CORE-0", by_seq: 14, cause },
+      seq: 9,
+      type: "issue.stopped",
+    };
+    expect(eventDescription(stopped)).toEqual([issueView]);
+    expect(activityDescription(stopped)).toEqual([activityView]);
+  }
+});
+
+test("both event views tell of a stop without the issue that the reader may not know", () => {
+  for (const [cause, issueView, activityView] of [
+    [
+      "backlog",
+      "Stop notice: an issue moved to backlog, icebox or triage",
+      "moved an issue to backlog, icebox or triage; its stop notice reached this issue",
+    ],
+    [
+      "label_removed",
+      "Stop notice: legion label removed from an issue",
+      "removed the legion label from an issue; its stop notice reached this issue",
+    ],
+    [
+      "cancelled",
+      "Stop notice: an issue closed as cancelled",
+      "closed an issue as cancelled; its stop notice reached this issue",
+    ],
+  ] as const) {
+    const stopped: DispatchEvent = {
+      actor: { id: "alice", kind: "user" },
+      created_at: "2026-12-28T00:00:00Z",
+      id: 9,
+      issue_key: "CORE-1",
+      notify: false,
+      payload: { cause },
+      seq: 9,
+      type: "issue.stopped",
+    };
+    expect(eventDescription(stopped)).toEqual([issueView]);
+    expect(activityDescription(stopped)).toEqual([activityView]);
+  }
+});
+
 test("both event views explain attribution moves and keep retained events readable", () => {
   for (const reason of [undefined, 'the body\'s trailer "Dispatch: CORE-2"']) {
     for (const endpoints of [
@@ -685,7 +751,7 @@ test.each([
   expect(eventDescription(event)).toEqual(expected);
 });
 
-test("the issue log keeps the session an unsubscribe or a follower names", () => {
+test("the issue log keeps the session a follower names", () => {
   const sessionEvent = (type: string) =>
     ({
       actor: { id: "alice", kind: "user" },
@@ -699,7 +765,6 @@ test("the issue log keeps the session an unsubscribe or a follower names", () =>
     }) as DispatchEvent;
   const agent = { sessionId: "session-two", storedTitle: undefined };
 
-  expect(eventDescription(sessionEvent("subscription.removed"))).toEqual(["Unsubscribed ", agent]);
   expect(eventDescription(sessionEvent("ask.follower_added"))).toEqual([agent, " follows an ask"]);
   expect(eventDescription(sessionEvent("thread.follower_added"))).toEqual([
     agent,
@@ -739,13 +804,13 @@ test("the issue log reads a queued delivery receipt as queued, a queued repeat i
     "Message queued: Aside",
   ]);
   expect(eventDescription(receipt("message.delivery", "sent", true))).toEqual([
-    "Message already delivered: Aside",
+    "Message already sent: Aside",
   ]);
   expect(eventDescription(receipt("comment.delivery", "queued", true))).toEqual([
     "Comment queued: Aside",
   ]);
   expect(eventDescription(receipt("comment.delivery", "sent", true))).toEqual([
-    "Comment already delivered: Aside",
+    "Comment already sent: Aside",
   ]);
 });
 
@@ -942,5 +1007,82 @@ test("an event of a type this build does not know reads as its type", () => {
     { actor: event.actor },
     " ",
     "Event recorded: artifact.archived",
+  ]);
+});
+
+type NodeChangedEvent = Extract<DispatchEvent, { type: "node.changed" }>;
+type ChangedNode = NodeChangedEvent["payload"]["nodes"][number];
+
+const requirementAddress = "dispatch://requirement/0b7e2a52-4c4f-4f3e-9d55-2f1a8f6f0c10";
+const checkAddress = "dispatch://check/7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+
+function changedNode(
+  act: string,
+  kind: "requirement" | "check",
+  text = "Writes keep their order."
+): ChangedNode {
+  return {
+    act,
+    address: kind === "requirement" ? requirementAddress : checkAddress,
+    author: { id: "s1", kind: "session" },
+    kind,
+    state_after: "proposed",
+    state_before: null,
+    text,
+    text_cut: false,
+    under: "dispatch://CORE-1/message/m-1",
+  } as ChangedNode;
+}
+
+function nodeChangedEvent(nodes: readonly object[]): NodeChangedEvent {
+  return {
+    actor: { id: "alice", kind: "user" },
+    created_at: "2026-12-30T00:00:00Z",
+    id: 13,
+    issue_key: "CORE-1",
+    notify: true,
+    payload: { by_person: true, nodes },
+    seq: 13,
+    type: "node.changed",
+  } as NodeChangedEvent;
+}
+
+test("a node.changed reads as one sentence: its act, its kind and its first words, or a count of each", () => {
+  const verbs: Readonly<Record<ChangedNode["act"], string>> = {
+    proposed: "proposed",
+    accepted: "accepted",
+    edited: "edited",
+    rejected: "rejected",
+    withdrawn: "withdrew",
+    restored: "restored",
+    moved: "moved",
+  };
+  for (const [act, verb] of Object.entries(verbs)) {
+    expect(activityDescription(nodeChangedEvent([changedNode(act, "check")]))).toEqual([
+      `${verb} a check: "Writes keep their order."`,
+    ]);
+  }
+  expect(
+    eventDescription(
+      nodeChangedEvent([
+        changedNode("accepted", "requirement", "One two three four five six seven eight nine ten."),
+      ])
+    )
+  ).toEqual(['Accepted a requirement: "One two three four five six seven eight…"']);
+  expect(
+    activityDescription(
+      nodeChangedEvent([
+        changedNode("proposed", "requirement"),
+        changedNode("proposed", "requirement"),
+        changedNode("proposed", "check"),
+        changedNode("rejected", "check"),
+      ])
+    )
+  ).toEqual(["proposed 2 requirements and a check and rejected a check"]);
+  expect(activityDescription(nodeChangedEvent([changedNode("split", "requirement")]))).toEqual([
+    'changed a requirement: "Writes keep their order."',
+  ]);
+  expect(eventDescription(nodeChangedEvent([{ act: "moved", address: checkAddress }]))).toEqual([
+    "Moved a check",
   ]);
 });

@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -107,7 +108,7 @@ func (r *recordWatchRig) openBucket(opts ...cirecordtest.Option) {
 func (r *recordWatchRig) record(number int, sha, name string, id uint64, status, conclusion string) {
 	r.t.Helper()
 	observed := time.Now().UTC().Format(time.RFC3339)
-	if err := r.listener.Record(r.ctx, contracts.CIObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(number),
+	if _, err := r.listener.Record(r.ctx, contracts.CIObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(number),
 		SHA: sha, CheckName: name, CheckRunID: id, URL: fmt.Sprintf("https://github.com/acme/tools/runs/%d", id),
 		Status: status, Conclusion: conclusion, ObservedAt: observed}); err != nil {
 		r.t.Fatalf("record run %d of acme/tools#%d at %.7s: %v", id, number, sha, err)
@@ -117,7 +118,7 @@ func (r *recordWatchRig) record(number int, sha, name string, id uint64, status,
 func (r *recordWatchRig) overflow(number int, sha string) {
 	r.t.Helper()
 	for i := range 200 {
-		err := r.listener.Record(r.ctx, contracts.CIObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(number), SHA: sha,
+		_, err := r.listener.Record(r.ctx, contracts.CIObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(number), SHA: sha,
 			CheckName: fmt.Sprintf("%s%04d", strings.Repeat("<", 2044), i), CheckRunID: uint64(1000 + i),
 			Status: "completed", Conclusion: "success", ObservedAt: "2026-12-01T09:00:00Z"})
 		if errors.Is(err, envoybustest.ErrTooLarge) {
@@ -347,7 +348,7 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 			r.put(watchedPull, watchH3, stopped)
 		})
 		r.row("a write of a pull request no issue holds", false, func() {
-			if err := r.listener.Record(r.ctx, contracts.CIObservation{Owner: "other", Repo: "repo", Number: strconv.Itoa(unheldPull),
+			if _, err := r.listener.Record(r.ctx, contracts.CIObservation{Owner: "other", Repo: "repo", Number: strconv.Itoa(unheldPull),
 				SHA: watchH1, CheckName: "job-a", CheckRunID: 801, Status: "in_progress", ObservedAt: "2026-12-01T09:00:00Z"}); err != nil {
 				t.Fatalf("record a run of other/repo#80: %v", err)
 			}
@@ -480,7 +481,7 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 
 func (r *recordWatchRig) fold(attempt int, startedAt string) {
 	r.t.Helper()
-	if err := r.listener.RecordSuiteEvent(r.ctx, contracts.SuiteEventObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(watchedPull),
+	if _, err := r.listener.RecordSuiteEvent(r.ctx, contracts.SuiteEventObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(watchedPull),
 		SHA: watchH1, SuiteID: "100", Event: "pull_request", Path: ".github/workflows/ci.yaml", RunID: "9001",
 		Attempt: attempt, RunStartedAt: startedAt}); err != nil {
 		r.t.Fatalf("fold attempt %d of suite 100 into acme/tools#%d: %v", attempt, watchedPull, err)
@@ -605,6 +606,67 @@ func TestTheRecordWatchForgetsTheFactsOfAnExpiredRecord(t *testing.T) {
 	}
 }
 
+func TestTheRecordWatchStartsAgainOnceItsReadOfTheRecordsFallsSilent(t *testing.T) {
+	t.Parallel()
+	r := newRecordWatchRig(t, testnats.URL(t))
+	r.openBucket()
+	r.record(watchedPull, watchH1, "job-a", 901, "in_progress", "")
+	r.record(betweenPull, watchH1, "acme-unit", 770, "in_progress", "")
+	creates := testnats.FollowConsumerCreates(t, r.conn, "KV_"+cievidence.BucketName)
+	relay := testnats.StartUnansweredRelayOn(t, r.url, "")
+	relay.OvercountPending(true)
+	logs := captureIntakeLogs(t)
+	timers := fakeIntakeClock()
+	tuningFor(t).clock = timers
+	r.startWatchOnly(r.pool, relay.URL())
+	reads := func() (made int) {
+		for _, create := range creates.Take(t) {
+			if create.DeliverPolicy == "last_per_subject" {
+				made++
+			}
+		}
+		return made
+	}
+	silences := func() (logged int) {
+		for _, record := range logs() {
+			if strings.Contains(fmt.Sprint(record["error"]), "delivered nothing for "+kvwatch.BackoffScanIdleTimeout.String()) {
+				logged++
+			}
+		}
+		return logged
+	}
+	testwait.Until(t, "the watch to read both records (its limit on silence armed 3 times)", func() (int, bool) {
+		arms := timers.Arms()
+		return arms, arms >= 3
+	})
+
+	for _, entry := range []struct {
+		what  string
+		write func()
+	}{
+		{"a deleted record", func() {
+			if err := r.bucket().Delete(testnats.Context(t), watchKey(betweenPull, watchH1)); err != nil {
+				t.Fatalf("delete the record of acme/tools#%d: %v", betweenPull, err)
+			}
+		}},
+		{"a written record", func() { r.record(watchedPull, watchH1, "job-b", 902, "in_progress", "") }},
+	} {
+		timers.Advance(kvwatch.BackoffScanIdleTimeout - 3*time.Second)
+		entry.write()
+		timers.AwaitArmedAt(t, "the limit on the read's silence, begun again at "+entry.what+",", timers.Now().Add(kvwatch.BackoffScanIdleTimeout))
+	}
+	if made, attached, logged := reads(), r.attaches.Load(), silences(); made != 1 || attached != 0 || logged != 0 {
+		t.Fatalf("while entries kept coming the watch read the records %d times, attached %d times and logged %d silences; want one read alone", made, attached, logged)
+	}
+
+	relay.OvercountPending(false)
+	timers.Advance(kvwatch.BackoffScanIdleTimeout)
+	r.awaitAttaches(1)
+	if made, logged := reads(), silences(); made != 1 || logged != 1 {
+		t.Fatalf("after its silence the watch read the records %d times more and logged %d silences, want one of each", made, logged)
+	}
+}
+
 func (r *recordWatchRig) bucketConsumers() []string {
 	r.t.Helper()
 	infos, err := envoybustest.ListConsumers(testnats.Context(r.t), r.conn, "KV_"+cievidence.BucketName)
@@ -723,7 +785,10 @@ func TestARecordWriteWhoseAnswerIsLostAfterItLandedIsWrittenOnce(t *testing.T) {
 	run := contracts.CIObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(watchedPull), SHA: watchH1, CheckName: "job-a",
 		CheckRunID: 901, URL: "https://github.com/acme/tools/runs/901", Status: "in_progress", ObservedAt: start.UTC().Format(time.RFC3339)}
 	lost := make(chan error, 1)
-	go func() { lost <- r.listener.Record(ctx, run) }()
+	go func() {
+		_, err := r.listener.Record(ctx, run)
+		lost <- err
+	}()
 	select {
 	case <-held.Withheld():
 	case err := <-lost:
@@ -737,7 +802,7 @@ func TestARecordWriteWhoseAnswerIsLostAfterItLandedIsWrittenOnce(t *testing.T) {
 	if err := testwait.Receive(t, "the write whose answer is withheld to give up at its record wait", lost); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("the write whose answer is withheld ended with %v, want it given up at the record wait", err)
 	}
-	if err := r.listener.Record(ctx, run); err != nil {
+	if _, err := r.listener.Record(ctx, run); err != nil {
 		t.Fatalf("write run 901 of acme/tools#%d again: %v", watchedPull, err)
 	}
 	final, err := r.bucket().Get(ctx, key)

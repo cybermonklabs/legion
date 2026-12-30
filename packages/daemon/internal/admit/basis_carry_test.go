@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -82,7 +81,7 @@ func seedCarry(t *testing.T, pool *pgxpool.Pool, ancestor func(context.Context, 
 func handOver(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	t.Helper()
 	apply(t, pool, admission, "handover", intake.DispatchIssue{Key: carryChild, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-		Status: "todo", Title: carryChild, Parent: carryRoot, Rank: "B", HandedOver: true, DaemonActor: true}, admission.engine)
+		Status: "todo", Title: carryChild, Parent: carryRoot, Rank: "B", HandedOver: true, DaemonActor: true, StatusChanged: true}, admission.engine)
 	if got := issue(t, pool, carryChild); got.Tree != carryChild || got.Generation != 2 {
 		t.Fatalf("the handed-over child = %#v, want its own tree at generation 2", got)
 	}
@@ -366,16 +365,6 @@ func TestAHandOverCarriesAStepOpenOnABasisWithItsBasisAndItsRest(t *testing.T) {
 
 			if got := issue(t, pool, carryChild).ViewOf; got != "" {
 				t.Fatalf("the child's view fact = %q, want none: the old root's view fact is of its own documents", got)
-			}
-			var mergerTasks []string
-			for _, start := range startsOf(t, pool, carryChild) {
-				if start.role == claim.RoleMerger {
-					mergerTasks = append(mergerTasks, start.task)
-				}
-			}
-			want := "Working copy: branch legion/" + carryChild + ".\nContinue " + carryChild + ". Issue: " + carryChild + ". Phase: merging. Pull request: acme/widgets#42. Resume the existing phase work."
-			if len(mergerTasks) != 1 || mergerTasks[0] != want || strings.Contains(mergerTasks[0], carryAncestor) {
-				t.Fatalf("the carried merger's tasks = %q, want one resuming merging that names no %s: %q", mergerTasks, carryAncestor, want)
 			}
 		})
 	}

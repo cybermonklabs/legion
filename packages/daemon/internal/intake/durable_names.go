@@ -63,7 +63,6 @@ type durableNames struct {
 	remade    *remadeFailures
 	own       jetstream.JetStream
 	toldOfGap func(durable string)
-	githubGap func(context.Context) error
 
 	mu          sync.Mutex
 	generations map[string]jetstream.JetStream
@@ -93,7 +92,7 @@ func newDurableNames(own jetstream.JetStream, pool Pool, spec ConsumerSpec, rema
 		return nil, err
 	}
 	d := &durableNames{naming: naming, store: store, pool: pool, project: spec.Project, logger: spec.Logger, connect: spec.Connect, remade: remade,
-		own: own, toldOfGap: spec.toldOfGap, githubGap: spec.GitHubGap, generations: map[string]jetstream.JetStream{}, opening: map[string]int{}}
+		own: own, toldOfGap: spec.toldOfGap, generations: map[string]jetstream.JetStream{}, opening: map[string]int{}}
 	d.names = consumernames.New(consumernames.Config{
 		Store:             store,
 		Server:            durableServer{d},
@@ -240,7 +239,7 @@ func (d *durableNames) close() {
 	}
 }
 
-func (d *durableNames) open(ctx context.Context, config jetstream.ConsumerConfig, checkExistingGap bool) (jetstream.Consumer, error) {
+func (d *durableNames) open(ctx context.Context, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
 	logical := config.Durable
 	defer d.opened(logical)()
 	first := func(context.Context) (consumernames.Start, error) {
@@ -266,11 +265,6 @@ func (d *durableNames) open(ctx context.Context, config jetstream.ConsumerConfig
 	}
 	if created && info.Config.DeliverPolicy == jetstream.DeliverNewPolicy {
 		d.toldOfGap(logical)
-	}
-	if checkExistingGap && !created && d.githubGap != nil && logical == githubConsumerName(d.project) {
-		if err := recoverExistingGitHubGap(ctx, d.own, d.pool, logical, info, d.githubGap); err != nil {
-			return nil, d.failed(logical, sel, operationUpdate, err)
-		}
 	}
 	js, err := d.on(ctx, current)
 	if err != nil {
@@ -398,21 +392,6 @@ func (d *durableNames) create(config jetstream.ConsumerConfig) consumernames.Cre
 				return nil, err
 			}
 		}
-		if d.githubGap != nil && config.Durable == githubConsumerName(d.project) {
-			gap := start.Native == consumernames.NativeNew
-			if start.Seq > 0 && start.Native == "" {
-				stream, err := readNotificationStream(ctx, d.own)
-				if err != nil {
-					return nil, fmt.Errorf("read %s info before recreating the GitHub consumer: %w", notificationStream, err)
-				}
-				gap = start.Seq < stream.CachedInfo().State.FirstSeq
-			}
-			if gap {
-				if err := d.githubGap(ctx); err != nil {
-					return nil, err
-				}
-			}
-		}
 		consumer, err := js.CreateConsumer(ctx, notificationStream, physical)
 		eventline.APIError("durableNames.create", "CONSUMER.CREATE", err)
 		if err != nil {
@@ -434,6 +413,18 @@ func (d *durableNames) physicalConfig(config jetstream.ConsumerConfig, name stri
 	}
 	maps.Copy(config.Metadata, d.naming.Metadata(logical))
 	return config
+}
+
+func (d *durableNames) again(ctx context.Context, physical string) (jetstream.Consumer, error) {
+	d.mu.Lock()
+	js, open := d.generations[physical]
+	d.mu.Unlock()
+	if !open {
+		return nil, fmt.Errorf("read consumer %s on: %w", physical, nats.ErrConnectionClosed)
+	}
+	consumer, err := js.Consumer(ctx, notificationStream, physical)
+	eventline.APIError("durableNames.again", "CONSUMER.INFO", err)
+	return consumer, err
 }
 
 type durableServer struct{ d *durableNames }

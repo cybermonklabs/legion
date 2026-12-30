@@ -42,6 +42,23 @@ func IssueAncestorsTerm(parent string) string {
 		select coalesce(array_agg(key order by depth), '{}') from ancestors)`
 }
 
+// TopIssueOf selects the issue without a parent that the issue with the key stands under, which is
+// the issue itself where it has none.
+func TopIssueOf(issue string) string {
+	return `(with recursive ancestors as (
+  select key, parent_key from issues where key = ` + issue + `
+  union select parent.key, parent.parent_key from issues parent join ancestors child on parent.key = child.parent_key
+ ) select key from ancestors where parent_key is null)`
+}
+
+// IssuesUnder selects the keys of the issue with the key root and of every issue under it.
+func IssuesUnder(root string) string {
+	return `(with recursive subtree as (
+   select key from issues where key = ` + root + `
+   union select child.key from issues child join subtree parent on child.parent_key = parent.key
+  ) select key from subtree)`
+}
+
 func IssueDescendants(ctx context.Context, q store.Queryer, who model.Actor, key string) ([]string, error) {
 	descendants := []string{}
 	if key == "" {
@@ -248,13 +265,26 @@ func issueChainTermStepping(chain, from, parent string, seen func(alias string) 
 }
 
 func IssueComponentOwnerTerms(chain string, byteOrder bool) string {
+	return issueComponentOwnerTermsReading(chain, byteOrder, `join issue_components ic on ic.issue_key = c.key`)
+}
+
+// IssueComponentOwnerTermsByKey is IssueComponentOwnerTerms that reads each issue's row of
+// issue_components by the issue's key, as IssueChainTermByKey reads each parent. At a cut that
+// table is built from events, and a join could build it for every issue of the deployment.
+func IssueComponentOwnerTermsByKey(chain string, byteOrder bool) string {
+	return issueComponentOwnerTermsReading(chain, byteOrder, `cross join lateral (
+			select one.mode, one.reason from issue_components one where one.issue_key = c.key offset 0
+		) ic`)
+}
+
+func issueComponentOwnerTermsReading(chain string, byteOrder bool, components string) string {
 	start := `c.start`
 	if byteOrder {
 		start = `c.start collate "C"`
 	}
 	return chain + `, comp_owner as (
 		select distinct on (` + start + `) c.start as key, c.key as owner_key, ic.mode, ic.reason
-		from comp_chain c join issue_components ic on ic.issue_key = c.key
+		from comp_chain c ` + components + `
 		order by ` + start + `, c.depth
 	)`
 }
@@ -268,17 +298,17 @@ func IssueComponentChainOn(chain string) string {
 }
 
 const IssueRepoJoin = `left join repo on repo.key = i.key
-	` + IssueRepoDefaultJoin
+	` + issueRepoDefaultJoin
 
-const IssueRepoDefaultJoin = `left join projects repo_default on repo_default.key = i.project_key`
+const issueRepoDefaultJoin = `left join projects repo_default on repo_default.key = i.project_key`
 
 var IssueRepoResolved = issueRepoResolvedOver(`repo.owned`)
 
 var IssueRepoTooDeep = issueRepoTooDeepOver(`repo.too_deep`)
 
-var IssueRepoColumns = IssueRepoColumnsOver(`repo.owned`, `repo.too_deep`)
+var IssueRepoColumns = issueRepoColumnsOver(`repo.owned`, `repo.too_deep`)
 
-func IssueRepoColumnsOver(owned, tooDeep string) string {
+func issueRepoColumnsOver(owned, tooDeep string) string {
 	return `i.repo, ` + issueRepoResolvedOver(owned) + `, ` + issueRepoTooDeepOver(tooDeep)
 }
 

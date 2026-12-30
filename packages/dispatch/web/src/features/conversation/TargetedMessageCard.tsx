@@ -17,6 +17,7 @@ import { type AgentPart, AgentParts } from "../refs/AgentName";
 import type { PostDeletion } from "../refs/post-marks";
 import type { DwellRef } from "../shell/useDwell";
 import {
+  acceptedParts,
   duplicateText,
   endedByDeleteText,
   failedSendWords,
@@ -25,6 +26,7 @@ import {
   MODE_LABELS,
   queuedAttemptParts,
   resendable,
+  withdrawnText,
   withGuidance,
 } from "./delivery";
 import { ReplyButton } from "./ReplyButton";
@@ -88,8 +90,6 @@ function failedText(
   })}`;
 }
 
-const WITHDRAWN = "A stop withdrew this message before it ran.";
-
 function deliveryHeadline(
   answeredBy: Actor | undefined,
   delivery: TargetedMessageAttempt | undefined,
@@ -98,12 +98,9 @@ function deliveryHeadline(
 ): { parts: AgentPart[]; asking: boolean } {
   if (answeredBy !== undefined)
     return { parts: ["Answered by ", { actor: answeredBy }], asking: false };
-  if (delivery?.withdrawnAt != null) return { parts: [WITHDRAWN], asking: false };
-  if (delivery?.acceptedAs === "user_turn") {
-    return {
-      parts: ["Delivered to ", targetName, `'s conversation (${MODE_LABELS[delivery.delivery]})`],
-      asking: false,
-    };
+  if (delivery?.withdrawnAt != null) return { parts: [withdrawnText], asking: false };
+  if (delivery?.acceptedAs === "user_turn" && delivery.state !== "failed") {
+    return { parts: acceptedParts(targetName, delivery.delivery), asking: false };
   }
   if (delivery?.state === "failed") {
     const cause = failedText(delivery);
@@ -130,7 +127,7 @@ function deliveryHeadline(
 }
 
 function attemptSummary(attempt: TargetedMessageAttempt, targetName: AgentPart): AgentPart[] {
-  if (attempt.withdrawnAt != null) return [WITHDRAWN];
+  if (attempt.withdrawnAt != null) return [withdrawnText];
   const reached = attempt.targetName ?? targetName;
   if (attempt.state === "failed") return [failedText(attempt)];
   if (attempt.state === "queued") return queuedAttemptParts(reached, attempt.keptForRole === true);
@@ -173,6 +170,11 @@ export function DeliveryStatus({
   );
 }
 
+function otherModeLabel(mode: MessageDeliveryMode, again: boolean): string {
+  if (!again) return `Use ${MODE_LABELS[mode]} instead`;
+  return mode === "steer" ? "Send again" : `Send again as ${MODE_LABELS[mode]}`;
+}
+
 export function DeliveryRetry({
   capabilities,
   latest,
@@ -193,6 +195,8 @@ export function DeliveryRetry({
       : capabilitiesForTarget(capabilities.tabTarget, tabAgents);
   const mode = latest?.delivery ?? "steer";
   const sameModeRetry = latest !== undefined && isSafeRetry(latest);
+  const again = latest?.state === "sent" && latest.withdrawnAt == null;
+  const otherModeDescription = again ? "The agent may see this again." : undefined;
   const supports: Record<MessageDeliveryMode, boolean> = {
     aside: taken?.includes("aside") !== false,
     btw: taken?.includes("btw") !== false,
@@ -220,12 +224,13 @@ export function DeliveryRetry({
       {mode === "btw" ? null : (
         <div>
           <button
+            aria-description={otherModeDescription}
             className={`min-h-11 rounded-lg border px-3 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText}`}
             disabled={!supports.btw}
             {...heldPress(retrying, () => onRetry("btw"))}
             type="button"
           >
-            Use {MODE_LABELS.btw} instead
+            {otherModeLabel("btw", again)}
           </button>
           {supports.btw ? null : (
             <p className={`mt-1 text-xs ${textMutedOnSurface}`}>
@@ -237,12 +242,13 @@ export function DeliveryRetry({
       {mode === "steer" ? null : (
         <div>
           <button
+            aria-description={otherModeDescription}
             className={`min-h-11 rounded-lg border px-3 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText}`}
             disabled={!supports.steer}
             {...heldPress(retrying, () => onRetry("steer"))}
             type="button"
           >
-            Use {MODE_LABELS.steer} instead
+            {otherModeLabel("steer", again)}
           </button>
           {supports.steer ? null : (
             <p className={`mt-1 text-xs ${textMutedOnSurface}`}>

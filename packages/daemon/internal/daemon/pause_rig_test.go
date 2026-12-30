@@ -44,9 +44,10 @@ const (
 )
 
 const (
-	pausePausedLine   = "pause: the project is paused"
-	pauseStoppedLine  = "outbox pause stop ended its stop row"
-	pauseReleasedLine = pause.HeldRowReleasedMessage
+	pausePausedLine     = "pause: the project is paused"
+	pauseStoppedLine    = "outbox pause stop ended its stop row"
+	pauseOwedLaunchLine = "supervise: the pause owes this claim its launch at the pause's end; the record committed with the claim's end"
+	pauseReleasedLine   = pause.HeldRowReleasedMessage
 )
 
 const pauseRigReason = "the model provider is refusing every request"
@@ -292,6 +293,15 @@ func (r *pauseRuntime) IssueSandbox(issue string) (string, bool) {
 	return "sandbox-" + strings.ToLower(issue), r.sandboxes[issue]
 }
 
+func (r *pauseRuntime) IssuePod(issue string) (string, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.sandboxes[issue] {
+		return "", true
+	}
+	return "pod-" + strings.ToLower(issue), true
+}
+
 func (r *pauseRuntime) SuspendIssue(ctx context.Context, issue, _ string, authorize func(context.Context) (bool, error),
 	_ ...func(context.Context, runtime.ActRead) error) error {
 	act, err := authorize(ctx)
@@ -303,6 +313,12 @@ func (r *pauseRuntime) SuspendIssue(ctx context.Context, issue, _ string, author
 	r.deleted = append(r.deleted, issue)
 	r.sandboxes[issue] = false
 	return nil
+}
+
+func (r *pauseRuntime) deletedPods() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.deleted)
 }
 
 func (r *pauseRuntime) podReads() (deleted, read []string) {
@@ -563,6 +579,8 @@ func (r *pauseDaemonRig) seed(root record.Issue, claims ...supervise.Claim) {
 		}
 	}
 	r.rt.holdPod(root.Key)
+	pod, _ := r.rt.IssuePod(root.Key)
+	r.rt.ScriptIssuePod(root.Key, pod)
 }
 
 func (r *pauseDaemonRig) boot() {

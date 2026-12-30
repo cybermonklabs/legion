@@ -1,4 +1,5 @@
-// Command audit-reader is envoy-audit-reader, which records each write of a stream on the Envoy hub.
+// Command audit-reader is envoy-audit-reader, which records each write of a stream on the Envoy hub and
+// each request for a stream that the hub lacks.
 package main
 
 import (

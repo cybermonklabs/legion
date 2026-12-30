@@ -13,6 +13,7 @@ import type {
   ArtifactBlock,
   ArtifactReferences,
   ArtifactReview,
+  ArtifactReviewRead,
   ArtifactText,
   ArtifactUploadResponse,
   ArtifactVersionText,
@@ -160,13 +161,19 @@ import {
   TRANSACTION_OUTCOME_UNKNOWN,
   TRANSACTION_TIMEOUT,
 } from "@legion/contracts";
-import type {
-  ArtifactV2,
-  IssueTreeRead,
-  MeInbox,
-  MergeBotShadowV2,
-  MergeBotStagingsV2,
-  PageOfArtifactV2,
+import {
+  type ArtifactV2,
+  type IssueTreeRead,
+  type MeInbox,
+  type MergeBotShadowV2,
+  type MergeBotStagingsV2,
+  type PageOfArtifactV2,
+  type WorkflowRunReportInput,
+  type WorkflowRunReportReceipt,
+  WorkflowRunReportReceiptSchema,
+  type WorkflowWait,
+  type WorkflowWaitAcknowledgement,
+  type WorkflowWaitRequest,
 } from "@legion/contracts/dispatch-api-v2";
 import { holdSecret, holdUrlUserinfo, scrubError } from "@legion/contracts/held-secrets";
 import {
@@ -177,16 +184,32 @@ import {
 } from "@legion/contracts/http-status";
 import { errorClass, isCleanUrl, requestForText, urlForText } from "@legion/contracts/log-text";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
-import type { ZodType } from "zod";
+import { type ZodType, z } from "zod";
 import { version as envoyClientVersion } from "../package.json" with { type: "json" };
 import { type ApproveRoute, credentialDeadline, type RequestCredential } from "./bearer";
 import { type IssueNeedsAnswer, rowStores, WRITE_ROWS } from "./dispatch-write-rows";
-import { fetchFailed, LoggableError, reachedNothing } from "./errors";
+import { fetchFailed, LoggableError, messageFor, reachedNothing } from "./errors";
 import { bodyForText, excerpt, redirectOrigin, SentTokens } from "./excerpt";
 import { pathNamesNothingPattern } from "./go-space";
 import { rfc3339Millis } from "./rfc3339";
 import { type Ask, firstWholeAnswer, READ_SILENCE_MS } from "./second-ask";
 import { type WriteEvent, type WriteState, writeStep } from "./write-outcome";
+
+const legacyWorkflowMerges = z.object({
+  issue: z.string(),
+  legacy_merged_pulls: z
+    .array(
+      z.object({
+        claim: z.string(),
+        launch: z.number().int().positive(),
+        repository: z.string(),
+        number: z.number().int().positive(),
+        branch: z.string(),
+        head: z.string(),
+      })
+    )
+    .optional(),
+});
 
 const DISPATCH_URL_SETTING = "the configured Dispatch URL";
 
@@ -491,7 +514,7 @@ function isJson(response: Response): boolean {
   );
 }
 
-function jsonHoldsCredential(payload: unknown, credentials: ReadonlySet<string>): boolean {
+function jsonHoldsCredential(payload: unknown, credentials: Iterable<string>): boolean {
   const pending: unknown[] = [payload];
   while (pending.length > 0) {
     const value = pending.pop();
@@ -969,13 +992,71 @@ interface WriteAnswer {
 
 type ParsedJson = { readonly value: unknown } | undefined;
 
-function parsedJson(response: Response, text: string): ParsedJson {
-  if (text === "" || !isJson(response)) return undefined;
+class DuplicateJsonKeyError extends Error {
+  override readonly name = "DuplicateJsonKeyError";
+}
+
+function firstDuplicateJsonKey(text: string): string | undefined {
+  const objects: Set<string>[] = [];
+  const member = /[ \t\r\n]*:/y;
+  for (let at = 0; at < text.length; at++) {
+    const token = text[at];
+    if (token === "{") {
+      objects.push(new Set());
+    } else if (token === "}") {
+      objects.pop();
+    } else if (token === '"') {
+      const start = at++;
+      while (at < text.length && text[at] !== '"') {
+        at += text[at] === "\\" ? 2 : 1;
+      }
+      const keys = objects.at(-1);
+      member.lastIndex = at + 1;
+      if (keys === undefined || !member.test(text)) continue;
+      const key: string = JSON.parse(text.slice(start, at + 1));
+      if (keys.has(key)) return key;
+      keys.add(key);
+    }
+  }
+  return undefined;
+}
+
+function parsedJson(
+  response: Response,
+  text: string,
+  credentials: Iterable<string>,
+  options: {
+    readonly unkeyedWrite?: boolean;
+    readonly checkCredentialEcho?: boolean;
+    readonly ignoreContentType?: boolean;
+  } = {}
+): ParsedJson {
+  if (text === "" || (!options.ignoreContentType && !isJson(response))) return undefined;
+  let value: unknown;
   try {
-    return { value: JSON.parse(text) };
+    value = JSON.parse(text);
   } catch {
     return undefined;
   }
+  if (
+    options.checkCredentialEcho &&
+    text.includes("\\") &&
+    jsonHoldsCredential(value, credentials)
+  ) {
+    throw new DispatchCredentialEchoError(response.status);
+  }
+  const duplicate = firstDuplicateJsonKey(text);
+  if (duplicate !== undefined) {
+    const key = excerpt(JSON.stringify(duplicate).replaceAll("<", "\\u003c"), [...credentials]);
+    const error = new DuplicateJsonKeyError(
+      `Dispatch answered HTTP ${response.status} with duplicate JSON key ${key}.`
+    );
+    if (options.unkeyedWrite && (response.ok || mayHaveReachedServer(response.status))) {
+      throw new DispatchWriteUnsettledError(error, 1, undefined);
+    }
+    throw error;
+  }
+  return { value };
 }
 
 interface DispatchRefusal extends RefusalMembers {
@@ -1032,7 +1113,9 @@ function waitsOut(method: string, status: number, code: string | undefined): boo
 
 async function refusalToWaitOut(
   method: string,
-  response: Response
+  response: Response,
+  unkeyedWrite: boolean,
+  credentials: Iterable<string>
 ): Promise<DispatchRefusal | undefined> {
   const { status } = response;
   if ((status !== 429 && status !== 503) || !isJson(response)) return undefined;
@@ -1040,7 +1123,7 @@ async function refusalToWaitOut(
     .clone()
     .text()
     .catch(() => "");
-  const refusal = refusalIn(parsedJson(response, text));
+  const refusal = refusalIn(parsedJson(response, text, credentials, { unkeyedWrite }));
   return refusal !== undefined && waitsOut(method, status, refusal.code) ? refusal : undefined;
 }
 
@@ -1064,7 +1147,11 @@ function canHoldBody(status: number): boolean {
   return status >= 200 && status <= 599 && !NULL_BODY_STATUSES.has(status);
 }
 
-async function writeAnswer(response: Response, echoed: boolean): Promise<WriteAnswer> {
+async function writeAnswer(
+  response: Response,
+  echoed: boolean,
+  credentials: Iterable<string>
+): Promise<WriteAnswer> {
   if (NULL_BODY_STATUSES.has(response.status)) {
     return {
       response,
@@ -1081,7 +1168,7 @@ async function writeAnswer(response: Response, echoed: boolean): Promise<WriteAn
   }
   const text = await response.text();
   const typed = isJson(response);
-  const json = parsedJson(response, text);
+  const json = parsedJson(response, text, credentials);
   const refusal = response.ok ? undefined : refusalIn(json);
   return {
     response,
@@ -1104,8 +1191,14 @@ function isStoredKeyAnswer(status: number, code: string | undefined): boolean {
   );
 }
 
+export const RUN_REPORT_PULL_IDENTITY_UNAVAILABLE = "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE";
+
 function storedNothing(status: number, code: string | undefined): boolean {
-  return isStoredKeyAnswer(status, code) || (status === 503 && code === TRANSACTION_TIMEOUT);
+  return (
+    isStoredKeyAnswer(status, code) ||
+    (status === 503 &&
+      (code === TRANSACTION_TIMEOUT || code === RUN_REPORT_PULL_IDENTITY_UNAVAILABLE))
+  );
 }
 
 function answerEvent(answer: WriteAnswer, canTellDeadToken: boolean): WriteEvent {
@@ -1166,6 +1259,9 @@ function bodyInterruption(
 ): { readonly event: WriteEvent; readonly failure: unknown } {
   const stop = stoppedEvent(limit, true, error);
   if (stop !== undefined) return { event: stop, failure: error };
+  if (error instanceof DuplicateJsonKeyError) {
+    return { event: "body-malformed", failure: error };
+  }
   return {
     event: "body-broken",
     failure: new Error(`${request} lost the body of its ${status} answer (${errorClass(error)})`),
@@ -1176,11 +1272,16 @@ const BROKER_TOKEN_NOT_ACTIVE = "BROKER_TOKEN_NOT_ACTIVE";
 
 export async function tokenNotLive(response: Response): Promise<boolean> {
   if (response.status !== 401 || !isJson(response)) return false;
-  const body: unknown = await response
+  const text = await response
     .clone()
-    .json()
-    .catch(() => undefined);
-  return asErrorShape(body).code === BROKER_TOKEN_NOT_ACTIVE;
+    .text()
+    .catch(() => "");
+  try {
+    return asErrorShape(parsedJson(response, text, [])?.value).code === BROKER_TOKEN_NOT_ACTIVE;
+  } catch (error) {
+    if (error instanceof DuplicateJsonKeyError) return false;
+    throw error;
+  }
 }
 
 function whyNotAPage(answer: unknown): string | undefined {
@@ -1477,7 +1578,7 @@ export class DispatchClient {
     this.#fetch = Object.assign(
       async (input: Parameters<typeof fetch>[0], init?: RequestInit): Promise<Response> => {
         try {
-          return await fetchImpl(input, { ...init, redirect: "manual" });
+          return await fetchImpl(input, { ...init, redirect: "manual", keepalive: false });
         } catch (error) {
           const tunnel = tunnelRefusal(error);
           if (tunnel !== undefined) throw tunnel;
@@ -2358,7 +2459,7 @@ export class DispatchClient {
     resource: "message" | "comment",
     id: string,
     input: Readonly<Record<string, unknown>>,
-    options: { readonly followUp?: boolean; readonly direct?: boolean } = {}
+    options: { readonly followUp?: boolean; readonly direct?: boolean; readonly key?: string } = {}
   ): Promise<void> {
     const route =
       resource === "message"
@@ -2367,6 +2468,7 @@ export class DispatchClient {
           ? ["comments", id, "direct-replies"]
           : ["comments", id, "reply"];
     await this.#write("POST", ["api", "v1", ...route], WRITE_ROWS.deliveryReply, input, {
+      key: options.key,
       query: options.followUp === true ? { follow_up: "true" } : undefined,
     });
   }
@@ -2673,6 +2775,10 @@ export class DispatchClient {
     return this.#read(["api", "v1", "artifacts", id, "events"], { after, limit }, read);
   }
 
+  async getArtifactReviews(id: string): Promise<ArtifactReviewRead[]> {
+    return this.#json("GET", ["api", "v1", "artifacts", id, "reviews"]);
+  }
+
   async getArtifactReferences(id: string): Promise<ArtifactReferences> {
     return this.#json("GET", ["api", "v1", "artifacts", id, "references"]);
   }
@@ -2835,6 +2941,174 @@ export class DispatchClient {
       undefined,
       read
     );
+  }
+
+  /** Read the assigned pull and check its recorded merge against the local head. */
+  async mergedWorkflowPull(
+    issue: string,
+    subject: { claim: string; launch: number; repository: string; branch: string; head: string }
+  ): Promise<
+    | { repo: string; number: number; state: "merged"; head: string }
+    | { state: "unverified" }
+    | undefined
+  > {
+    const answer = await this.#json("GET", ["api", "v2", "issues", issue, "workflow"]);
+    const records = legacyWorkflowMerges.parse(answer);
+    if (records.issue !== issue) return { state: "unverified" };
+    const [pull, ...duplicates] =
+      records.legacy_merged_pulls?.filter(
+        (pull) =>
+          pull.claim === subject.claim &&
+          pull.launch === subject.launch &&
+          pull.branch === subject.branch &&
+          pull.repository.toLowerCase() === subject.repository.toLowerCase()
+      ) ?? [];
+    if (pull === undefined) return undefined;
+    if (duplicates.length > 0 || pull.head === "" || pull.head !== subject.head) {
+      return { state: "unverified" };
+    }
+    return { repo: pull.repository, number: pull.number, state: "merged", head: pull.head };
+  }
+
+  async writePersonWait(
+    issue: string,
+    id: string,
+    input:
+      | Required<Pick<WorkflowWaitRequest, "ask_id" | "ask_revision" | "deadline">>
+      | (WorkflowWaitAcknowledgement & { disposition: "received" }),
+    signal?: AbortSignal
+  ): Promise<WorkflowWait> {
+    const path = ["api", "v2", "issues", issue, "workflow", "waits", id];
+    if ("disposition" in input) path.push("acknowledgement");
+    const wait = await this.#json<WorkflowWait>("PUT", path, input, undefined, signal);
+    if (
+      wait?.id !== id ||
+      !wait.declared?.event_id ||
+      ("disposition" in input
+        ? !wait.acknowledged_event_id ||
+          wait.disposition !== input.disposition ||
+          (input.answer_event_id !== undefined
+            ? wait.answered?.event_id !== input.answer_event_id
+            : wait.declared.event_id !== input.deadline_event_id || wait.answered != null)
+        : wait.ask_id !== input.ask_id ||
+          wait.ask_revision !== input.ask_revision ||
+          !wait.deadline ||
+          Date.parse(wait.deadline) !== Date.parse(input.deadline))
+    ) {
+      throw new Error("Dispatch did not confirm the requested wait. Retry with the same wait_id.");
+    }
+    return wait;
+  }
+
+  async reportWorkflowRun(
+    issue: string,
+    run: string,
+    input: WorkflowRunReportInput,
+    signal: AbortSignal | undefined,
+    requestKey: string
+  ): Promise<WorkflowRunReportReceipt> {
+    return this.#workflowRunReport(issue, run, input, { requestKey }, signal);
+  }
+
+  async readWorkflowRunReportReceipt(
+    issue: string,
+    run: string,
+    input: Pick<WorkflowRunReportInput, "launch" | "binding_id"> & { readonly receiptId: string },
+    signal?: AbortSignal
+  ): Promise<WorkflowRunReportReceipt> {
+    const { receiptId, ...report } = input;
+    return this.#workflowRunReport(issue, run, report, { receiptId }, signal);
+  }
+
+  async #workflowRunReport(
+    issue: string,
+    run: string,
+    input: Pick<WorkflowRunReportInput, "launch" | "binding_id">,
+    request: { readonly requestKey: string } | { readonly receiptId: string },
+    signal: AbortSignal | undefined
+  ): Promise<WorkflowRunReportReceipt> {
+    const runId = run.toLowerCase();
+    const path = ["api", "v2", "issues", issue, "runs", runId, "reports"];
+    const receiptId = "receiptId" in request ? request.receiptId.toLowerCase() : undefined;
+    const retryWords =
+      receiptId === undefined
+        ? "Send the same handoff_complete call again to get its receipt."
+        : "Read the same report receipt again.";
+    const redact = (text: string): string => text.replaceAll(input.binding_id, "[redacted]");
+    let answer: unknown;
+    try {
+      answer =
+        "requestKey" in request
+          ? await this.#json(
+              "PUT",
+              path,
+              input,
+              undefined,
+              signal,
+              {},
+              {
+                [IDEMPOTENCY_KEY_HEADER]: request.requestKey,
+              }
+            )
+          : await this.#json(
+              "GET",
+              [...path, request.receiptId.toLowerCase()],
+              undefined,
+              undefined,
+              signal
+            );
+    } catch (error) {
+      if (
+        receiptId === undefined &&
+        (error instanceof DispatchNoRouteError ||
+          isNoRoute(error) ||
+          (error instanceof DispatchServiceError &&
+            error.fromDispatch &&
+            error.status === 404 &&
+            error.code === "NO_ROUTE" &&
+            error.message.startsWith(NO_ROUTE_MESSAGE_PREFIX)))
+      ) {
+        throw new Error(
+          "Dispatch did not confirm its durable report capability. Send the same handoff_complete call again."
+        );
+      }
+      if (
+        error instanceof DispatchServiceError &&
+        error.fromDispatch &&
+        (error.status < 500 ||
+          (error.status === 503 && error.code === RUN_REPORT_PULL_IDENTITY_UNAVAILABLE))
+      ) {
+        throw scrubError(
+          new DispatchServiceError(redact(error.code), error.status, redact(messageFor(error)))
+        );
+      }
+      throw new Error(`Dispatch did not confirm the task report. ${retryWords}`);
+    }
+    const parsed = WorkflowRunReportReceiptSchema.safeParse(answer);
+    if (
+      !parsed.success ||
+      parsed.data.issue !== issue ||
+      parsed.data.run !== runId ||
+      parsed.data.launch !== input.launch ||
+      (receiptId === undefined
+        ? parsed.data.status !== "accepted" && parsed.data.status !== "historical"
+        : parsed.data.id !== receiptId)
+    ) {
+      throw new Error(`Dispatch did not return a receipt for this task report. ${retryWords}`);
+    }
+    const redactValues = (fields: Record<string, unknown>): void => {
+      for (const field in fields) {
+        if (!Object.hasOwn(fields, field)) continue;
+        const value = fields[field];
+        if (typeof value === "string") {
+          fields[field] = redact(value);
+        } else if (value !== null && typeof value === "object") {
+          redactValues(value as Record<string, unknown>);
+        }
+      }
+    };
+    redactValues(parsed.data);
+    return parsed.data;
   }
 
   async writeHandoff(
@@ -3425,11 +3699,11 @@ export class DispatchClient {
     }
     if (!isAttachment(response.headers) && isJson(response)) {
       const text = new TextDecoder().decode(bytes);
-      const json = parsedJson(response, text);
+      const json = parsedJson(response, text, credentials, {
+        unkeyedWrite: writes,
+        checkCredentialEcho: true,
+      });
       if (json !== undefined) {
-        if (text.includes("\\") && jsonHoldsCredential(json.value, credentials)) {
-          throw new DispatchCredentialEchoError(response.status);
-        }
         return {
           status: response.status,
           payload: this.#payloadOf(method, url, { response, text, json }, writes),
@@ -3466,7 +3740,7 @@ export class DispatchClient {
         sent = await once();
       }
       const { answer } = sent;
-      const refusal = await refusalToWaitOut(method, answer);
+      const refusal = await refusalToWaitOut(method, answer, writes, this.#sent.with(this.token));
       if (refusal === undefined) {
         current = { answer, presentations };
         break;
@@ -3634,7 +3908,6 @@ export class DispatchClient {
         headers: requestHeaders(requested, presented, this.#userAgent),
         signal: bound,
         ...(body === undefined ? {} : { body: body.content }),
-        keepalive: false,
       });
       moved();
       const { status, statusText, headers, body: stream } = answer;
@@ -3775,7 +4048,7 @@ export class DispatchClient {
       const heard = { retryAfterMs: retryAfterMs(response.headers) };
       let answer: WriteAnswer;
       try {
-        answer = await writeAnswer(response, echoed);
+        answer = await writeAnswer(response, echoed, this.#sent.with(this.token));
       } catch (error) {
         return {
           ...bodyInterruption(limit, error, write.request, response.status),
@@ -4050,8 +4323,10 @@ export class DispatchClient {
         await response.body?.cancel();
         return undefined;
       }
-      const answer = (await response.json()) as RequestKeyReceived;
-      return answer.received;
+      const receipt = parsedJson(response, await response.text(), [], {
+        ignoreContentType: true,
+      })?.value as RequestKeyReceived | undefined;
+      return receipt?.received;
     } catch {
       return undefined;
     }
@@ -4212,7 +4487,11 @@ export class DispatchClient {
     return this.#payloadOf<T>(
       method,
       url,
-      { response, text, json: parsedJson(response, text) },
+      {
+        response,
+        text,
+        json: parsedJson(response, text, this.#sent.with(this.token), { unkeyedWrite: writes }),
+      },
       writes
     );
   }

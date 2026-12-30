@@ -6,6 +6,7 @@ import (
 	"errors"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -26,8 +27,8 @@ func seedShortCardReplayRun(t *testing.T, ctx context.Context, tx pgx.Tx, author
 		t.Fatal(err)
 	}
 	frames := []model.GraphFrame{
-		{Sequence: 1, Name: "text", Data: map[string]any{"text": "saved replay source data"}},
-		{Sequence: 2, Name: "end", Data: map[string]any{"words": json.Number("4"), "items": json.Number("0")}},
+		{Sequence: 1, Name: "text", Data: map[string]json.RawMessage{"text": json.RawMessage(`"saved replay source data"`)}},
+		{Sequence: 2, Name: "end", Data: map[string]json.RawMessage{"words": json.RawMessage(`4`), "items": json.RawMessage(`0`)}},
 	}
 	for _, frame := range frames {
 		data, err := json.Marshal(frame.Data)
@@ -43,6 +44,15 @@ func seedShortCardReplayRun(t *testing.T, ctx context.Context, tx pgx.Tx, author
 		t.Fatalf("write the saved run's interaction and frame tuples: %+v, error %v", written, err)
 	}
 	return run, frames
+}
+
+func rawJSON(t *testing.T, value any) json.RawMessage {
+	t.Helper()
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return encoded
 }
 
 func TestShortCardReplayChecksEverySourceArmAndRefusesUnknownSources(t *testing.T) {
@@ -113,11 +123,11 @@ func TestShortCardReplayChecksEverySourceArmAndRefusesUnknownSources(t *testing.
 				t.Fatalf("write the source-arm interaction and frames: %+v, error %v", written, err)
 			}
 			saved := []model.GraphFrame{
-				{Sequence: 2, Name: "text", Data: map[string]any{"text": "saved source-arm data"}},
-				{Sequence: 3, Name: "end", Data: map[string]any{"words": json.Number("3"), "items": json.Number("0")}},
+				{Sequence: 2, Name: "text", Data: map[string]json.RawMessage{"text": json.RawMessage(`"saved source-arm data"`)}},
+				{Sequence: 3, Name: "end", Data: map[string]json.RawMessage{"words": json.RawMessage(`3`), "items": json.RawMessage(`0`)}},
 			}
 			if one.statement == citation {
-				saved = append([]model.GraphFrame{{Sequence: 1, Name: "item", Data: map[string]any{"kind": one.kind, "id": one.id}}}, saved...)
+				saved = append([]model.GraphFrame{{Sequence: 1, Name: "item", Data: map[string]json.RawMessage{"kind": rawJSON(t, one.kind), "id": rawJSON(t, one.id)}}}, saved...)
 			}
 			for _, reader := range []struct {
 				who  model.Actor
@@ -131,7 +141,7 @@ func TestShortCardReplayChecksEverySourceArmAndRefusesUnknownSources(t *testing.
 				if reader.who.ID == "alice" {
 					want := saved
 					if !reader.want {
-						want = []model.GraphFrame{{Sequence: 3, Name: "error", Data: map[string]any{"code": "ANSWER_WITHDRAWN"}}}
+						want = []model.GraphFrame{{Sequence: 3, Name: "error", Data: map[string]json.RawMessage{"code": json.RawMessage(`"ANSWER_WITHDRAWN"`)}}}
 					}
 					if got, err := interactionFrames(ctx, tx, reader.who, run); err != nil || !reflect.DeepEqual(got, want) {
 						t.Errorf("%s reads source-arm frames %+v, error %v, want %+v", reader.who.ID, got, err, want)
@@ -142,6 +152,37 @@ func TestShortCardReplayChecksEverySourceArmAndRefusesUnknownSources(t *testing.
 					}
 				}
 			}
+		})
+	}
+	for _, one := range []struct{ kind, table, id string }{
+		{"comment", "comments", accessPublicComment},
+		{"message", "messages", accessPublicMessage},
+	} {
+		t.Run("deleted "+one.kind, func(t *testing.T) {
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(ctx)
+			run, _ := seedShortCardReplayRun(t, ctx, tx, accessOutsider)
+			for _, source := range []string{input, post} {
+				if _, err := tx.Exec(ctx, source, run, one.kind, one.id); err != nil {
+					t.Fatalf("record the %s as given to the model: %v", one.kind, err)
+				}
+			}
+			requireReadable := func(when string, want bool) {
+				t.Helper()
+				for _, who := range []model.Actor{accessOutsider, everyOutsider} {
+					if got, err := ShortCardSourcesReadable(ctx, tx, *who.Viewer, run); err != nil || got != want {
+						t.Errorf("%s the delete of the %s its model was given, the run is readable %t to the viewer %+v, error %v, want %t",
+							when, one.kind, got, *who.Viewer, err, want)
+					}
+				}
+			}
+			requireReadable("before", true)
+			deleted := time.Now()
+			markPrefixPost(t, tx, one.table, one.id, nil, &deleted)
+			requireReadable("after", false)
 		})
 	}
 	t.Run("no sources", func(t *testing.T) {
@@ -189,4 +230,62 @@ func TestShortCardReplayChecksEverySourceArmAndRefusesUnknownSources(t *testing.
 			}
 		}
 	})
+}
+
+// TestClaimantSourcesKeepPublicReplayAndRequireTheirProjectsInPrivate: the source identities protect the answer
+// without appearing among its item frames. An unplaced claimant cannot authorize a private replay.
+func TestClaimantSourcesKeepPublicReplayAndRequireTheirProjectsInPrivate(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	seedNodeAccess(t, ctx, database.Pool)
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `insert into agent_sessions (id, project_key, placed_by_broker) values
+		('known-public', 'PUB', true), ('known-hidden', 'PRIV', true), ('unplaced-claimant', null, true)`); err != nil {
+		t.Fatal(err)
+	}
+	for _, source := range []struct {
+		name, kind, id    string
+		outsider, insider bool
+	}{
+		{"public session", "session", "known-public", true, true},
+		{"hidden session", "session", "known-hidden", false, true},
+		{"unplaced session", "session", "unplaced-claimant", false, false},
+		{"unknown session", "session", "unknown-claimant", false, false},
+		{"public project", "project", "PUB", true, true},
+		{"hidden project", "project", "PRIV", false, true},
+		{"unknown project", "project", "UNKNOWN", false, false},
+	} {
+		t.Run(source.name, func(t *testing.T) {
+			run, frames := seedShortCardReplayRun(t, ctx, tx, accessInsider)
+			if _, err := tx.Exec(ctx, `insert into going_request_sources (request_id, kind, item_id) values ($1, $2, $3)`,
+				run, source.kind, source.id); err != nil {
+				t.Fatal(err)
+			}
+			for _, reader := range []struct {
+				name   string
+				viewer model.Viewer
+				want   bool
+			}{
+				{"public deployment", model.Viewer{Open: true}, true},
+				{"server", *model.ServerViewer, true},
+				{"outsider", model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"PUB"}}, source.outsider},
+				{"insider", model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"PUB", "PRIV"}}, source.insider},
+				{"limited outsider", model.Viewer{Restricted: true, AnyPrivate: true, Sees: []string{"PUB"}}, source.outsider},
+			} {
+				if got, err := ShortCardSourcesReadable(ctx, tx, reader.viewer, run); err != nil || got != reader.want {
+					t.Errorf("%s replays %s: %t, %v, want %t", reader.name, source.name, got, err, reader.want)
+				}
+			}
+			public := accessInsider
+			public.Viewer = &model.Viewer{Open: true}
+			if got, err := interactionFrames(ctx, tx, public, run); err != nil || !reflect.DeepEqual(got, frames) {
+				t.Errorf("public frames are %+v, %v, want unchanged %+v with no claimant source item", got, err, frames)
+			}
+		})
+	}
 }

@@ -7,15 +7,16 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
-// answerer is the person node an asks row's answer names, written as asks.AnswererOf names it:
-// the canonical login of the answer's user (user_threads_login is model.CanonicalLogin in SQL),
-// empty where it names nobody. It reads `asks k`.
-const answerer = `coalesce(user_threads_login(k.answer->>'user'), '')`
+// answerer is the person node an asks row's answer names, as asks.AnswererOf names it. It reads
+// `asks k`.
+var answerer = askrows.RowAnswererOf("k")
 
 // authorNode is the far end of the authored_by tuple a row whose author is the jsonb actor states,
 // written kind:id: the node graphstore.AuthorOf reads off the actor the row stored (actorAuthor),
@@ -129,10 +130,9 @@ var commentWriterPeople = `
 // whose answer a reopen took off the row is still the person that answer named: every person an
 // ask's answered_by or decided_by ever named, asserted or retracted since, is read here off the
 // store's own log, which holds that answer still. Only an answer the store took names anybody so,
-// and an answer a build before the store wrote and took off again names nobody, since the
-// backfill states a row's answer as it stands (graphcensus' asks pass). The log is read from the
-// person's node through graph_tuples_as_of_in, whose partial predicate the arm states beside its
-// join, so the planner keys the index rather than reading the table whole.
+// and an answer a build before the store wrote and took off again names nobody. The log is read
+// from the person's node through graph_tuples_as_of_in, whose partial predicate the arm states
+// beside its join, so the planner keys the index rather than reading the table whole.
 //
 // Who wrote each decision, reading and ask the store holds an authored_by or decided_by of names
 // people too, and so does every person an ask's answer ever named, and every author of a lens, a
@@ -157,7 +157,7 @@ func commentPeople(authors string) string {
 		) ask_author (login)
 		where k.node_kind is not null
 		union all
-		select k.answer->>'user' from asks k where k.node_kind is not null and k.answer is not null
+		select ` + answerer + ` from asks k where k.node_kind is not null and k.answer is not null
 		union all
 		select runner.login
 		from going_requests r
@@ -322,14 +322,15 @@ func storedOwners(authors string) string {
 // comment a session wrote (graphstore.AuthorOf), as its row names it (commentWriters); every
 // session a delivery reached - a comment mention's and a targeted message's attempt alike,
 // whether the outbox's record states it (outbox.deliveredGraph) or the attempt's own settle does
-// (graphstore.QueueReached), and a fallback copy an older build's outbox published to a session's
-// own topic or on Dispatch's form of its copy (model.SessionOfTopicSQL); an ask a session opened,
-// every session that follows an ask now, and every session an ask.follower_added event ever named
-// (asks.Follow), so a follower added and removed before the store existed is held to a node as
-// well. A node is history and never goes, so a session that once followed still owes it. The same
-// holds of a session that asked: every session an ask.opened event named as the ask's author is
-// read too, so a session that asked still owes its node whatever becomes of the ask's row, and the
-// log keeps addressing it. And every session that wrote a decision, a reading or an ask the store
+// (graphstore.QueueReached), and a fallback copy an older build's outbox published on a session's
+// agent subject in either form or on Dispatch's form of its copy (subjectnames.AgentSessionSQL); an
+// ask a session opened, every session that follows an ask now, and every session an
+// ask.follower_added event ever named (asks.Follow), so a follower added and removed before the
+// store existed is held to a node as well. A node is history and never goes, so a session that once
+// followed still owes it. The same holds of a session that asked: every session an ask.opened event
+// named as the ask's author is read too, so a session that asked still owes its node whatever
+// becomes of the ask's row, and the log keeps addressing it. And every session that wrote a
+// decision, a reading or an ask the store
 // names an author of (storedAuthors).
 //
 // A comment mention's attempt is read twice for the same reason: as its row, and as the
@@ -375,7 +376,7 @@ func recordedSessions(authors string) string {
 		select d.session_id, null, d.created_at from message_deliveries d
 		where coalesce(d.session_id, '') <> '' and d.state in ` + model.DeliveryTakenStatesSQL + `
 		union all
-		select ` + model.SessionOfTopicSQL("f.destination") + `, null, f.created_at
+		select ` + subjectnames.AgentSessionSQL("f.destination") + `, null, f.created_at
 		from comment_fallback_copies f
 		where f.published
 		union all

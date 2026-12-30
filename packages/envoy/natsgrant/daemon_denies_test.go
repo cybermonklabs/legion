@@ -124,7 +124,7 @@ func TestTheScopedGrantKeepsAReachingDenyItCarries(t *testing.T) {
 
 // Grants lists each scoped daemon grant for the table's projects, so every test that walks the
 // table walks them too: WithinProjects of Daemon(), and DaemonGenerationGrant for each consumer
-// name of each project.
+// name of each project but the project wake, which keeps its fixed name.
 func TestGrantsListsTheScopedDaemonGrants(t *testing.T) {
 	t.Parallel()
 	grants := grantTable(t)
@@ -141,6 +141,10 @@ func TestGrantsListsTheScopedDaemonGrants(t *testing.T) {
 		for _, row := range rows {
 			connection := row.Name + "/" + tableGeneration
 			grant, err := natsgrant.DaemonGenerationGrant(tableProjects, tableDaemonAccount, connection)
+			if strings.Contains(row.Name, "-wake-project") {
+				require.ErrorContains(t, err, "fixed name", "%s", row.Name)
+				continue
+			}
 			require.NoError(t, err)
 			want["DaemonGenerationGrant("+list+", "+tableDaemonAccount+", "+connection+")"] = grant
 		}
@@ -153,4 +157,22 @@ func TestGrantsListsTheScopedDaemonGrants(t *testing.T) {
 		}
 	}
 	require.Equal(t, want, got)
+}
+
+func TestAScopedDaemonHasTheRoleServiceRightsOfItsProjectsAlone(t *testing.T) {
+	rights := func(grant natsgrant.Permissions) (found []string) {
+		for _, entry := range slices.Concat(grant.Publish, grant.Subscribe) {
+			if natsgrant.SubjectsOverlap(entry, "envoy.roles.v1.>") || strings.HasPrefix(entry, natsgrant.ReplyRoot+".") {
+				found = append(found, entry)
+			}
+		}
+		return found
+	}
+	scoped, err := natsgrant.WithinProjects(natsgrant.Daemon(), []string{"LEGION", "CAPTURE"}, scopedAccount)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{
+		"envoy.roles.v1.send.daemon.capture", "envoy.roles.v1.read.daemon.capture", "_INBOX_envoy.daemon.capture.roles.>",
+		"envoy.roles.v1.send.daemon.legion", "envoy.roles.v1.read.daemon.legion", "_INBOX_envoy.daemon.legion.roles.>",
+	}, rights(scoped))
+	require.Empty(t, rights(natsgrant.Daemon()))
 }
