@@ -112,6 +112,7 @@ import {
   PANEL_ATTRIBUTE,
   type ShortcutEffect,
   takesText,
+  useActionKeys,
   useKeymap,
   useKeymapScope,
 } from "../shell/keymap";
@@ -1178,6 +1179,7 @@ function InboxBody({
   }, [entryState, explicitSearch, navigate, oldView, restoredFor, restoredPath]);
   const { columns, listWidth, phonePage, setListWidth, tightHead } = useInboxLayout(pane);
   const handset = useMediaQuery(PHONE_VIEWPORT_QUERY);
+  const searchKey = useActionKeys("inbox.search")[0];
   const [phoneItemControlsHost, setPhoneItemControlsHost] = useState<HTMLSpanElement | null>(null);
   const phoneOverflow = useRef<SelectionOverflow | null>(null);
   /** The control of the phone's bars that holds the focus, noted by the document's `focusin`
@@ -1382,7 +1384,7 @@ function InboxBody({
     changeFilter(keepingShownView({ ...filter, q: next === "" ? undefined : next }));
   };
   const pageSearch: SearchBoxProps = {
-    hint: phonePage || tightHead ? undefined : "f",
+    hint: phonePage || tightHead ? undefined : searchKey,
     label: "Search asks",
     onChange: typeQuery,
     placeholder: "Search",
@@ -1416,7 +1418,7 @@ function InboxBody({
         </h2>
         <SearchBox
           className="flex-1"
-          hint="f"
+          hint={searchKey}
           inBar
           label="Search asks"
           // `capSearchQuery` again here, over the box's own `maxLength`: a paste the box takes

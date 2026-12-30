@@ -1,6 +1,8 @@
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import type { KeyboardEvent, ReactNode, Ref } from "react";
 
+import { keyText } from "../features/shell/key-text";
+import { ariaKeyshortcuts } from "../features/shell/keymap";
 import { bgTransparent, focusWithinBorder, hasFocusVisibleRing, pageField } from "../theme/classes";
 import { borderTransparent, focusVisibleRing, inputClasses, kbdHint } from "../theme/shell-classes";
 import { CONTROL, type ControlSize, controlPadding, controlSidePadding } from "./control-names";
@@ -70,7 +72,9 @@ export function SearchBox({
   const title = !tooltips || value === "" ? cap : cap === undefined ? value : `${value}\n${cap}`;
   const box = (
     <input
-      aria-keyshortcuts={hint}
+      aria-keyshortcuts={
+        hint === undefined || /^[a-z0-9]$/.test(hint) ? hint : ariaKeyshortcuts([hint])
+      }
       aria-label={label}
       className={boxClass}
       data-control={CONTROL.searchBox}
@@ -101,7 +105,7 @@ export function SearchBox({
           aria-hidden="true"
           className={`pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 rounded-md px-1 text-xs font-medium ${kbdHint}`}
         >
-          <kbd className="font-sans">{hint}</kbd>
+          <kbd className="font-sans">{keyText(hint)}</kbd>
         </span>
       )}
     </span>
