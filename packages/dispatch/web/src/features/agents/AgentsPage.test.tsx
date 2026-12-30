@@ -652,9 +652,10 @@ test("Agents cards copy the session ID and title", async () => {
 
   try {
     const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
-    await user.click(
-      within(planner).getByRole("button", { name: "Copy session ID planner-session" })
-    );
+    const copyId = within(planner).getByRole("button", { name: "Copy session ID planner-session" });
+    expect(copyId.textContent).toBe("ID");
+    expect(copyId.querySelector("svg")?.getAttribute("data-icon")).toBe("copy");
+    await user.click(copyId);
     await waitFor(() => expect(writeText).toHaveBeenCalledWith("planner-session"));
     expect(await within(planner).findByText("Copied", { exact: true })).toBeTruthy();
     await user.click(within(planner).getByRole("button", { name: "Copy session title Planner" }));
@@ -1603,6 +1604,28 @@ test("the composer's Issue list holds a text box that narrows the issues, and En
     await user.keyboard("{Enter}");
     expect(toggle).toHaveTextContent("Issue: CORE-2");
     expect(within(planner).getByRole("textbox", { name: "Comment" })).toHaveFocus();
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+test("the composer's Issue list takes the focus into its text box each time it opens", async () => {
+  const user = userEvent.setup();
+  const page = renderAgents({ issues: [coreIssue] });
+
+  try {
+    const region = await screen.findByRole("region", { name: "Agents" });
+    const planner = card(region, "Planner");
+    await expand(user, planner, "Planner");
+    const toggle = within(planner).getByRole("button", { name: pickNamed("Choose issue") });
+    for (const time of ["first", "second"]) {
+      await user.click(toggle);
+      const box = within(issueList(planner)).getByRole("combobox", { name: "Issue" });
+      await waitFor(() => expect(box, `the ${time} time`).toHaveFocus());
+      await user.keyboard("{Escape}");
+      expect(toggle).toHaveAttribute("aria-expanded", "false");
+    }
   } finally {
     page.view.unmount();
     page.restore();
@@ -5223,6 +5246,14 @@ async function renderPlannerLiveView(listedAgents: Agent[] = agents) {
   return page;
 }
 
+async function pickLiveViewMode(user: UserEvent, label: string): Promise<void> {
+  const mode = screen.getByRole("combobox", { name: "Delivery mode" });
+  await user.click(mode);
+  const modes = await screen.findByRole("listbox", { name: "Delivery modes" });
+  await user.click(within(modes).getByRole("option", { name: label }));
+  await waitFor(() => expect(mode.textContent).toBe(label));
+}
+
 async function sendFromLiveView(user: UserEvent, body: string): Promise<void> {
   await type(user, within(screen.getByTestId("agent-composer")).getByRole("textbox"), body);
   await user.click(
@@ -5343,10 +5374,10 @@ test("the session's Agents row shows a live-view send as its own turn and can st
 test("the Agents row's Retry of a live-view send re-sends it as it was", async () => {
   const both: Agent = { ...agents[0], capabilities: ["aside", "steer"] };
   const page = await renderPlannerLiveView([both, agents[1]]);
-  const mode = screen.getByRole("combobox", { name: "Delivery mode" }) as HTMLSelectElement;
-  await waitFor(() => expect(mode.value).toBe("steer"));
-  await userEvent.setup().selectOptions(mode, "aside");
-  await waitFor(() => expect(mode.value).toBe("aside"));
+  await waitFor(() =>
+    expect(screen.getByRole("combobox", { name: "Delivery mode" }).textContent).toBe("Send")
+  );
+  await pickLiveViewMode(userEvent.setup(), "Aside");
   jest.useFakeTimers();
   const user = userOnFakeClock();
 
@@ -5419,9 +5450,7 @@ test("the Agents row's composer warns about its own message, not a live-view sen
   const page = await renderPlannerLiveView();
   const plainNotice = /does not advertise Send/;
   try {
-    const mode = screen.getByRole("combobox", { name: "Delivery mode" }) as HTMLSelectElement;
-    await user.selectOptions(mode, "btw");
-    await waitFor(() => expect(mode.value).toBe("btw"));
+    await pickLiveViewMode(user, "BTW");
     page.createAgentMessage.mockRejectedValueOnce(
       new ApiError(400, { code: "MESSAGE_INPUT", error: "Dispatch refused the message" })
     );

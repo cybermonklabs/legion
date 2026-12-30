@@ -53,11 +53,22 @@ This package has no `AGENTS.md`.
 
 - A popup takes its stacking layer from `src/ui/layers.ts`.
   A popup opened inside a modal goes above the modal, and any other popup goes below it.
+  A notice takes `NOTICE_LAYER`: it goes below a list that is open on the page, but above an open `Dialog` of this package and every part in it, a list in it included.
+
+- While a modal is open, the innermost open modal owns the focus, Escape and the page's keys.
+  The list of open modals and the Tab ring are in `src/ui/modals.ts`.
+  Tab goes from the modal's last control to the parts that stand above it and back, and stops only where the browser itself would stop.
+  Escape closes the part that holds the focus, after a preview of something inside that part.
+  The modal hands a letter to the page, so a page that listens for letters asks `innermostModal()` before it answers one.
+  A part that stands above the modal (`--layer-notice`, `--layer-popup-in-modal`) belongs to it.
+  When the modal opens, Base UI hides each other part of the page from a screen reader, except an `aria-live` element.
+  So a part that has to stay readable, such as Dispatch's update notice, stands in an `aria-live` element that is there before the modal opens.
 
 - `PaletteScope` names the palette of the controls it wraps, for a page with colours of its own, and a user's stylesheet gives that name its colours.
   It goes around the page's own controls, not around the page, since a part that the page shares with other pages keeps the theme's colours.
   A control puts the name on its own element, not on a wrapper, since a popup can open outside the page's element.
   A shared part drawn inside a scope goes in `<PaletteScope name={null}>`, which ends the scope: the controls in it and its text have the theme's colours.
+  `PaletteEnd` ends the scope for the controls and draws no element, for a popup whose stuck head and foot must stay its own children: the controls in it have the theme's colours, and text in it that sets no colour of its own has the palette's text colour, which the popup sets.
   Buttons, fields, `InlineTextarea`, `Select`, `Combobox`, the parts of a `Listbox`, check boxes, radio buttons, switches, tabs, menus and popovers carry the name; another control draws in the theme's colours until it carries it too.
 
 - A check of built CSS fails when it cannot read what it checks.

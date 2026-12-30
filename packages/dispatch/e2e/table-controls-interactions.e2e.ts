@@ -1412,6 +1412,27 @@ test("a panel with no room under its trigger opens over it, and one with room on
   await expect.poll(place(filter, filterPanel)).toBe("over its trigger, cut, in the window");
 });
 
+async function projectListDrawn(page: Page, rows: number): Promise<void> {
+  const main = page.getByTestId("main-content");
+  await expect(main.getByTestId("issues-table-status")).toContainText("in Legion's queue");
+  await expect(
+    main.getByRole("table", { exact: true, name: "Project issues table" })
+  ).toHaveAttribute("aria-rowcount", String(rows + 1));
+  await expect(main.locator("[data-issue-row]").first()).toBeVisible();
+  await expect(main.getByText("Checking for an architecture…")).toHaveCount(0);
+  await settledValue(
+    "the place of the list's filter button and the height of the page",
+    async () => {
+      await nextFrames(page);
+      return control(controlRow(main), CONTROL.panelTrigger).evaluate((node) => [
+        node.getBoundingClientRect().top,
+        document.documentElement.scrollHeight,
+      ]);
+    },
+    { intervals: [0] }
+  );
+}
+
 // SLOW(>=2s): twenty issues seeded, and a panel opened in a window too low for one of its rows.
 // If this test fails because it is brittle, delete it.
 test("a panel with room for no row on either side of its trigger opens with its first control whole, as the page scrolls to give it that, at 390 @firefox @webkit", async ({
@@ -1421,6 +1442,7 @@ test("a panel with room for no row on either side of its trigger opens with its 
   await createProject({ key: "CORE", name: "Core" });
   for (let row = 0; row < 20; row++) await createIssue({ project: "CORE", title: `Row ${row}` });
   await page.goto("/projects/CORE/issues");
+  await projectListDrawn(page, 20);
   const main = page.getByTestId("main-content");
   const trigger = control(controlRow(main), CONTROL.panelTrigger);
   const at = await trigger.boundingBox();
@@ -1452,6 +1474,58 @@ test("a panel with room for no row on either side of its trigger opens with its 
     .toBe("whole, in the window, beside its trigger");
 });
 
+// SLOW(>=2s): a person signs in first, and a list opens before the page has its people.
+test("a list whose rows come after it opens in a low window shows the first one whole, as the page scrolls to give it that, at 390 @firefox @webkit", async ({
+  browser,
+  page,
+}) => {
+  await (await asUser(browser, "bea@example.com")).close();
+  await page.setViewportSize({ height: 664, width: 390 });
+  await createProject({ key: "CORE", name: "Core" });
+  const people = Promise.withResolvers<void>();
+  await page.route(/\/api\/v1\/users(?:\?|$)/u, async (route) => {
+    await people.promise;
+    await route.continue();
+  });
+  await page.goto("/projects/CORE/access");
+  const button = page.getByRole("button", { exact: true, name: "Add people" });
+  const drawn = await button.boundingBox();
+  if (drawn === null) throw new Error("the button is not on screen");
+  const side = 65;
+  const height = Math.ceil(drawn.height + 2 * side);
+  await resizeTo(page, { height, width: 390 });
+  await button.evaluate((node: HTMLElement, above) => {
+    window.scrollBy(0, node.getBoundingClientRect().top - above);
+    node.focus({ preventScroll: true });
+  }, side);
+  await expect.poll(async () => Math.round((await button.boundingBox())?.y ?? 0)).toBe(side);
+  await page.keyboard.press("Enter");
+  const search = page.getByRole("combobox", { name: "Search people" });
+  await expect(search).toBeFocused();
+  const row = page.getByRole("option", { name: "bea@example.com" });
+  await expect(row).toHaveCount(0);
+
+  people.resolve();
+  await expect(row).toHaveCount(1);
+  await expect
+    .poll(() =>
+      page
+        .getByRole("option")
+        .first()
+        .evaluate((first) => {
+          const panel = first.closest("[data-anchored-panel]");
+          const head = panel?.querySelector("label");
+          if (panel === null || head === null || head === undefined) return "not drawn";
+          const [line, box] = [first.getBoundingClientRect(), panel.getBoundingClientRect()];
+          const whole =
+            line.top >= head.getBoundingClientRect().bottom - 1 && line.bottom <= box.bottom + 1;
+          const inWindow = box.top >= 7 && box.bottom <= window.innerHeight - 7;
+          return `${whole ? "whole" : "cut"}, ${inWindow ? "in" : "past"} the window`;
+        })
+    )
+    .toBe("whole, in the window");
+});
+
 // SLOW(>=2s): twenty issues seeded, and a panel opened, scrolled past its trigger and closed.
 test("a panel stays in the window with the focus when the page scrolls its trigger out of it, and closes when its trigger is hidden, at 390 @firefox @webkit", async ({
   page,
@@ -1460,6 +1534,7 @@ test("a panel stays in the window with the focus when the page scrolls its trigg
   await createProject({ key: "CORE", name: "Core" });
   for (let row = 0; row < 20; row++) await createIssue({ project: "CORE", title: `Row ${row}` });
   await page.goto("/projects/CORE/issues");
+  await projectListDrawn(page, 20);
   const main = page.getByTestId("main-content");
   const trigger = control(controlRow(main), CONTROL.panelTrigger);
   const panel = await openFilterPanel(page, main);
@@ -3127,13 +3202,17 @@ test("at 390 px narrowings over one line scroll nothing in the bar sideways and 
   ] as const) {
     const at = `${name} at 390x664 with narrowings over one line`;
     const firstRow = page.locator(rows).first();
+    const drawn = async () => {
+      await expect(firstRow).toBeVisible();
+      await expect(page.getByText("Checking for an architecture…")).toHaveCount(0);
+    };
     await page.goto(address);
-    await expect(firstRow).toBeVisible();
+    await drawn();
     await resetScroll(page, firstRow);
     // One read is the measure: the list is drawn with no narrowing, scrolled to its top.
     const plain = await topOf(firstRow);
     await page.goto(narrowed);
-    await expect(firstRow).toBeVisible();
+    await drawn();
     if (name === "Inbox") {
       const options = page.getByRole("button", { exact: true, name: "Inbox options" });
       await expect(options).toHaveAccessibleDescription("16 active filters");

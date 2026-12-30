@@ -272,6 +272,12 @@ export interface LineProps {
   readonly measure: (element: Element | null) => void;
 }
 
+export type TableLine<Row> = LineProps &
+  (
+    | { readonly group: DisplayRow<Row>; readonly row?: undefined }
+    | { readonly group?: undefined; readonly row: TableRow<Row> }
+  );
+
 export function drawsPinnedDivider<Row>(column: Column<Row, unknown>, trailing: boolean): boolean {
   return (
     column.getIsPinned() === "left" &&
@@ -298,17 +304,16 @@ export interface RowNoun extends Noun {
 }
 
 export interface DataTableProps<Row> {
+  readonly children: (line: TableLine<Row>) => ReactNode;
   readonly model: DataTableModel<Row>;
   readonly label: string;
   readonly scrollTestId: string;
-  readonly empty: ReactNode;
+  readonly empty: string;
   readonly openFilter: string | undefined;
   readonly onOpenFilterChange: (id: string | undefined) => void;
   readonly filterCounts: ReadonlyMap<string, number>;
   readonly filterCounted?: boolean | ((column: string, value: string) => boolean);
   readonly filterUnloaded?: ReadonlyMap<string, readonly string[]>;
-  readonly renderRow: (props: LineProps & { readonly row: TableRow<Row> }) => ReactNode;
-  readonly renderGroup: (props: LineProps & { readonly entry: DisplayRow<Row> }) => ReactNode;
   readonly noun: RowNoun;
   readonly pager?: PagerOptions;
   readonly size?: ControlSize;
@@ -362,6 +367,7 @@ function TableHeaderCell<TData>({
   return (
     <th
       aria-sort={sorted}
+      // biome-ignore lint/plugin/literal-style: these layers are the table's own, below every design layer: the head lies over the rows, and its pinned headings over the rest of it
       className={`sticky top-0 border-b px-1 py-2 pr-2 text-left align-middle text-xs font-semibold md:px-2 ${borderDefault} ${surfaceBg} ${textSecondaryOnCanvas} ${pinned ? "z-30" : "z-20"} ${divider ? "border-r" : ""}`}
       data-column={column.id}
       onDragOver={(event) => {
@@ -378,7 +384,7 @@ function TableHeaderCell<TData>({
       }}
     >
       <span
-        className={`flex ${numeric ? "justify-end" : "justify-between"} ${stacked ? "flex-col items-center" : "items-center gap-0 md:gap-1"}`}
+        className={`flex ${numeric ? "justify-end" : "justify-between"} ${stacked ? "flex-col items-center any-pointer-coarse:gap-1 md:any-pointer-coarse:gap-2" : "items-center gap-0 md:gap-1 xl:any-pointer-coarse:gap-2"}`}
       >
         {column.getCanSort() ? (
           <SortButton
@@ -442,6 +448,7 @@ function headingAtPlace(
 }
 
 export function DataTable<Row>({
+  children,
   empty,
   fillColumn,
   filterCounted,
@@ -456,8 +463,6 @@ export function DataTable<Row>({
   openFilter,
   pager,
   renderFilter,
-  renderGroup,
-  renderRow,
   scrollTestId,
   size = "comfortable",
   sortOnlyOnPhone,
@@ -519,8 +524,7 @@ export function DataTable<Row>({
     <>
       <ListFrame
         box={{
-          // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
-          className: `min-w-0 overflow-auto rounded-xl border ${borderDefault}`,
+          className: `min-w-0 overflow-auto rounded-lg border ${borderDefault}`,
           "data-control": CONTROL.dataTable,
           "data-testid": scrollTestId,
           element: "div",
@@ -529,7 +533,7 @@ export function DataTable<Row>({
             overflowAnchor: "none",
             height: fitRows ? undefined : layout.boxHeight,
             maxHeight: fitRows ? layout.boxHeight : undefined,
-            // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
+            // biome-ignore lint/plugin/literal-style: a measured height, not a gap: a row that the browser scrolls into view stops below a sticky head of one line, which at the usual text size is 49 px high, or 61 px in a window under 768 px
             scrollPaddingTop: 64,
           },
           tabIndex: -1,
@@ -576,6 +580,7 @@ export function DataTable<Row>({
                   ))}
                   {trailingWidth === 0 ? null : (
                     <th
+                      // biome-ignore lint/plugin/literal-style: this layer is the table's own, below every design layer: the head lies over the rows
                       className={`sticky top-0 z-20 border-b ${borderDefault} ${surfaceBg}`}
                       style={{ width: trailingWidth }}
                     />
@@ -589,8 +594,8 @@ export function DataTable<Row>({
                   const entry = displayRows[index];
                   if (entry === undefined) return null;
                   return entry.row.getIsGrouped()
-                    ? renderGroup({ entry, index, measure })
-                    : renderRow({ index, measure, row: entry.row });
+                    ? children({ group: entry, index, measure })
+                    : children({ index, measure, row: entry.row });
                 }}
               </WindowRows>
             </tbody>
@@ -635,6 +640,7 @@ export function DataTableCells<Row>({
         const pinned = cell.column.getIsPinned() === "left";
         return (
           <td
+            // biome-ignore lint/plugin/literal-style: this layer is the table's own, below every design layer: a pinned cell lies over the cells that scroll under it
             className={`overflow-hidden border-b px-2 py-2 ${borderDefault} ${pinned ? `sticky z-10 ${highlight ?? surfaceBg}` : ""} ${drawsPinnedDivider(cell.column, trailing !== undefined) ? "border-r" : ""} ${cellClass?.(cell) ?? ""}`}
             key={cell.id}
             style={{

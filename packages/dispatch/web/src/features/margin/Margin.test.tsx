@@ -608,7 +608,7 @@ test("Margin hides an open composer when navigating to a different artifact", as
 
 test("Margin surfaces and retries a failed fetch for the issue's asks", async () => {
   const user = userEvent.setup();
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: {
       mutations: { retry: false },
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
@@ -1730,7 +1730,7 @@ test.each([
               onVersionChange={() => {}}
               owner={{ key: issue.key, kind: "issue" }}
               showDiff={false}
-              user={{ event_head: "0", kind: "user", login: "alice" }}
+              user={{ kind: "user", login: "alice" }}
             />
           </KeymapProvider>
         </DocumentRuntime.Provider>
