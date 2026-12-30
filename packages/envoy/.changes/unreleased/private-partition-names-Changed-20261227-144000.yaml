@@ -1,0 +1,5 @@
+kind: Changed
+body: A private project, or one whose privacy preparation stands, has no partition of `meaning_vectors`, because every database login can read table names and a partition's name holds the project's key. Its vectors stand in the default partition, which has no graph index. The job that makes the partitions takes such a project's partition away first, also one that an interrupted move left behind. It gives the partition back once the project may have one.
+time: 2026-12-27T14:40:00Z
+custom:
+  Issue: private-partition-names
