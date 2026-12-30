@@ -279,8 +279,8 @@ func (s *server) delegatedCommentRefusal(ctx context.Context, q core.Queryer, co
 	return nil
 }
 
-func delegatedTargetOutside(ctx context.Context, q core.Queryer, lookup func(context.Context, store.Queryer, string) (string, bool, error), covers, id string) error {
-	project, _, err := lookup(ctx, q, id)
+func delegatedTargetOutside(ctx context.Context, q core.Queryer, lookup func(context.Context, store.Queryer, string) (project string, private, found bool, err error), covers, id string) error {
+	project, _, _, err := lookup(ctx, q, id)
 	if err != nil {
 		return err
 	}

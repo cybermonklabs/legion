@@ -65,7 +65,7 @@ func parseIssueAssignee(ctx context.Context, q Queryer, raw json.RawMessage, iss
 			return nil, Errorf(apicode.InvalidIssue, "assignee must be a person's email or null")
 		}
 		canonical, err := AllowedProjectLogin(ctx, q, login, func() (string, error) {
-			project, _, err := IssueProject(ctx, q, issueKey)
+			project, _, _, err := IssueProject(ctx, q, issueKey)
 			return project, err
 		})
 		if err != nil {

@@ -6,12 +6,13 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestATokensTieAndListedReachAnnounceThemselves(t *testing.T) {
+func TestATokensTieAndCanonicalUseAnnounceThemselves(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	for _, statement := range []string{
@@ -66,18 +67,20 @@ func TestATokensTieAndListedReachAnnounceThemselves(t *testing.T) {
 	}
 	silent("a tie a row already holds")
 
-	if err := RecordListedReach(ctx, database.Pool, "ses_token", []string{"PUB"}); err != nil {
-		t.Fatalf("record a public project's reach: %v", err)
+	use := store.SessionUse{Session: "ses_token", Person: "carol@example.com", Projects: []string{"PUB"}}
+	if _, err := store.RecordSessionUse(ctx, database.Pool, use); err != nil {
+		t.Fatal(err)
 	}
-	silent("a list naming only a public project")
-	if err := RecordListedReach(ctx, database.Pool, "ses_token", []string{"PRIV", "PUB"}); err != nil {
-		t.Fatalf("record a private project's reach: %v", err)
+	announced("the session's canonical first use")
+	if _, err := store.RecordSessionUse(ctx, database.Pool, use); err != nil {
+		t.Fatal(err)
 	}
-	announced("the session's first reach of PRIV")
-	if err := RecordListedReach(ctx, database.Pool, "ses_token", []string{"PRIV"}); err != nil {
-		t.Fatalf("record PRIV's reach again: %v", err)
+	silent("unchanged canonical credential metadata")
+	use.Projects = []string{"PRIV", "PUB"}
+	if _, err := store.RecordSessionUse(ctx, database.Pool, use); err != nil {
+		t.Fatal(err)
 	}
-	silent("a reach a row already holds")
+	announced("the session's wider credential")
 }
 
 func TestABrokerProofSupersedesConflictingTiesAtTheSameTime(t *testing.T) {
@@ -142,5 +145,49 @@ func TestConcurrentProofsOfTheSamePersonWriteOneTie(t *testing.T) {
 	var rows int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from session_owners where session_id = $1`, session).Scan(&rows); err != nil || rows != 1 {
 		t.Fatalf("the two concurrent proofs wrote %d rows, err %v, want one row", rows, err)
+	}
+}
+
+// TestAHiddenSessionIsStillFoundToBeAnotherPersons: the guard against writing as another person's session reads the
+// session's ties as the tables' owner, since a request does not see those of a session that is hidden from it.
+func TestAHiddenSessionIsStillFoundToBeAnotherPersons(t *testing.T) {
+	t.Parallel()
+	database := seedAccess(t)
+	const alice = "alice@example.com"
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into agent_sessions (id, project_key, placed_by_broker, person) values
+			('ses-of-the-hidden-project', 'PRIV', true, $1), ('ses-of-no-project', null, null, $1)`, alice); err != nil {
+		t.Fatalf("seed the sessions: %v", err)
+	}
+	for _, session := range []string{"ses-of-the-hidden-project", "ses-of-no-project"} {
+		if err := TieSession(t.Context(), database.Pool, session, alice); err != nil {
+			t.Fatalf("tie %s to its person: %v", session, err)
+		}
+	}
+	requests := storetest.Request(t, database)
+	for _, writer := range []struct {
+		name, session, person string
+		viewer                store.Viewer
+	}{
+		{"a full member and the hidden project's session", "ses-of-the-hidden-project", "carol@example.com",
+			store.Viewer{Person: "carol@example.com", Open: true, Sees: []string{"PUB"}}},
+		{"a limited member and a session of no project", "ses-of-no-project", "bob@other.example",
+			store.Viewer{Person: "bob@other.example", Sees: []string{"PUB"}}},
+	} {
+		t.Run(writer.name, func(t *testing.T) {
+			ctx := store.WithViewer(t.Context(), writer.viewer)
+			var seen int
+			if err := requests.Pool.QueryRow(ctx, `select count(*) from session_owners where session_id = $1`, writer.session).Scan(&seen); err != nil {
+				t.Fatalf("read the session's ties as the request: %v", err)
+			}
+			if seen != 0 {
+				t.Fatalf("the request sees %d ties of the session, so the guard's own read proves nothing", seen)
+			}
+			for person, want := range map[string]bool{writer.person: true, alice: false} {
+				if another, err := SessionOfAnotherPerson(ctx, requests.Pool, writer.session, person); err != nil || another != want {
+					t.Errorf("the session is another person's than %s: %t (%v), want %t", person, another, err, want)
+				}
+			}
+		})
 	}
 }

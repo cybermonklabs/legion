@@ -277,7 +277,8 @@ func (s *Server) seenWriteEvents(ctx context.Context, ids []int64) (seen []int64
 		rows, err := q.Query(ctx, `select e.id
 			from unnest($1::bigint[]) with ordinality written(id, position) join events e on e.id = written.id
 			where e.issue_key is null and e.artifact_id is null and (e.project_key is null or `+access.ProjectClause("e.project_key", "$2")+`)
-				or `+access.ItemOwnerClause("e.issue_key", "e.artifact_id", "$2")+`
+				or e.issue_key is not null and `+access.IssueProjectClause("e.issue_key", "$2")+`
+				or e.issue_key is null and exists (select from artifacts a where a.id = e.artifact_id and `+access.DocumentClause("a", "$2")+`)
 			order by written.position`, ids, access.VisibilityArgument(viewer))
 		if err != nil {
 			return err

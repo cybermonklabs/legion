@@ -28,7 +28,7 @@ func preparePlanDependencies(ctx context.Context, tx pgx.Tx, caller string, prev
 	seen := core.ReferenceSeen(ctx)
 	credential := core.ListedCredential(ctx, caller)
 	visible := func(issue string) (bool, error) {
-		project, private, err := core.IssueProject(ctx, tx, issue)
+		project, private, _, err := core.IssueProject(ctx, tx, issue)
 		return project != "" && seen(project) && (caller == "" || access.CredentialCovers(credential, project, private)), err
 	}
 	children := make(map[string]bool)
@@ -337,7 +337,7 @@ func readPlanRemovalNoticeRecipient(ctx context.Context, tx pgx.Tx, issue string
 		if recipient, err = planRemovalNoticeRecipientOf(ctx, tx, issue); err != nil {
 			return err
 		}
-		project, _, err := core.IssueProject(ctx, tx, recipient.noticeIssue)
+		project, _, _, err := core.IssueProject(ctx, tx, recipient.noticeIssue)
 		recipient.noticeSeen = project != "" && core.ProjectSeen(ctx)(project)
 		return err
 	})
@@ -351,11 +351,11 @@ func planRemovalNoticeRecipientOf(ctx context.Context, tx pgx.Tx, issue string) 
 		return recipient, err
 	}
 	recipient.architectIssue = holder.TeamIssue
-	project, private, err := core.IssueProject(ctx, tx, issue)
+	project, private, _, err := core.IssueProject(ctx, tx, issue)
 	if err != nil {
 		return recipient, err
 	}
-	teamProject, teamPrivate, err := core.IssueProject(ctx, tx, holder.TeamIssue)
+	teamProject, teamPrivate, _, err := core.IssueProject(ctx, tx, holder.TeamIssue)
 	if err != nil {
 		return recipient, err
 	}
@@ -382,7 +382,7 @@ func (s *server) queueRemovedPlanTaskNotices(ctx context.Context, tx pgx.Tx, led
 		if recipient.noticeIssue != waiter.noticeIssue {
 			return nil, core.ErrReportStale
 		}
-		dependencyProject, dependencyPrivate, err := core.IssueProject(ctx, tx, selected.Issue)
+		dependencyProject, dependencyPrivate, _, err := core.IssueProject(ctx, tx, selected.Issue)
 		if err != nil {
 			return nil, err
 		}
@@ -390,7 +390,7 @@ func (s *server) queueRemovedPlanTaskNotices(ctx context.Context, tx pgx.Tx, led
 		subject := "This issue"
 		dependencyVisible := dependencyProject != "" && !dependencyPrivate
 		if dependencyPrivate {
-			noticeProject, _, err := core.IssueProject(ctx, tx, recipient.noticeIssue)
+			noticeProject, _, _, err := core.IssueProject(ctx, tx, recipient.noticeIssue)
 			if err != nil {
 				return nil, err
 			}

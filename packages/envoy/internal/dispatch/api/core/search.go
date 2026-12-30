@@ -83,12 +83,12 @@ func (scope searchProjectScope) ofReadableBy(column, viewer string) string {
 	return scope.of(column) + " and " + searchPlanNeutral(access.ProjectClause(column, viewer))
 }
 
-func (scope searchProjectScope) ofOwnedReadable(column, session string) string {
-	return scope.ofOwnedReadableBy(column, session, searchViewer)
+func (scope searchProjectScope) ofOwnedReadable(column, parties string) string {
+	return scope.ofOwnedReadableBy(column, parties, searchViewer)
 }
 
-func (scope searchProjectScope) ofOwnedReadableBy(column, session, viewer string) string {
-	return scope.of(column) + " and " + searchPlanNeutral(access.OwnedRowClause(column, session, viewer))
+func (scope searchProjectScope) ofOwnedReadableBy(column, parties, viewer string) string {
+	return scope.of(column) + " and " + searchPlanNeutral(access.OwnedRowClause(column, parties, viewer))
 }
 
 type searchWindow int
@@ -409,8 +409,8 @@ func searchPlanNeutral(test string) string {
 
 const searchAccessTestMarker = "/* access test */ "
 
-func searchOwnedReadable(project, session string) string {
-	return searchPlanNeutral(access.OwnedRowClause(project, session, searchViewer))
+func searchOwnedReadable(project, parties string) string {
+	return searchPlanNeutral(access.OwnedRowClause(project, parties, searchViewer))
 }
 
 func searchLabelReadable(label string, unlabelledPasses bool) string {
@@ -1290,7 +1290,7 @@ meaning_comment as (
     left join issues i on i.key = c.issue_key
     left join artifacts a on a.id = c.artifact_id
     left join projects p on p.key = a.project_key, q
-   where ` + searchMeaningSimilarity + ` >= $10 and ` + searchOwnedReadable(searchMeaningCommentProject, "a.session_id") +
+   where ` + searchMeaningSimilarity + ` >= $10 and ` + searchOwnedReadable(searchMeaningCommentProject, "a.parties") +
 		searchRowFilters("i.status", "c.author", "coalesce(c.edited_at, c.created_at)", window) + `
    order by c.id, r desc, meaning_comment_candidates.window_id
 )`
@@ -1310,7 +1310,7 @@ func searchMeaningCommentArmJoined(scope meaningProjectScope, window searchWindo
     left join projects p on p.key = a.project_key, q
    where e.kind = 'comment_block' and e.embedding is not null and e.model = $11` +
 		scope.candidateProject(searchMeaningCommentProject) + `
-     and ` + searchOwnedReadable(searchMeaningCommentProject, "a.session_id") + `
+     and ` + searchOwnedReadable(searchMeaningCommentProject, "a.parties") + `
      and ` + refs.VisibleKind("comment", "c.id::text", searchParam(seen)) +
 		searchRowFilters("i.status", "c.author", "coalesce(c.edited_at, c.created_at)", window) + `
    order by distance

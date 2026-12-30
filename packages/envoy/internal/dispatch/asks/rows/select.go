@@ -199,7 +199,7 @@ var lookups = [...]string{
 		) i on true`,
 	document: `
 		left join lateral (
-			select ar.issue_key, ar.project_key, ar.session_id, ar.slug, ar.name from artifacts ar where ar.id = a.artifact_id limit 1
+			select ar.issue_key, ar.project_key, ar.parties, ar.slug, ar.name from artifacts ar where ar.id = a.artifact_id limit 1
 		) oa on true`,
 	reply: `
 		left join lateral (` + NewestReply + `) lr on true`,
@@ -218,7 +218,7 @@ func documentLookup(alias, id string) string {
 
 const (
 	ownerProject    = `coalesce(i.project_key, oa.project_key)`
-	documentSession = `oa.session_id`
+	documentParties = `oa.parties`
 )
 
 var owner = []lookup{issue, document}
@@ -329,7 +329,7 @@ end`
 // that a list does not use would still cost it a read of each ask.
 func Seen(viewer string, columns ...Column) string {
 	return selectOf(`
-		where `+access.OwnedRowClause(ownerProject, documentSession, viewer), columns)
+		where `+access.OwnedRowClause(ownerProject, documentParties, viewer), columns)
 }
 
 var presentTables = regexp.MustCompile(`\bfrom (asks|issues|artifacts|projects|comments|graph_tuples|artifact_deletions) `)
@@ -374,7 +374,7 @@ func selectOf(where string, columns []Column) string {
 // bound at viewer may open it.
 func Sight(viewer string) string {
 	return `(
-		select a.id, ` + access.OwnedRowClause(ownerProject, documentSession, viewer) + ` as sees
+		select a.id, ` + access.OwnedRowClause(ownerProject, documentParties, viewer) + ` as sees
 		from asks a` + lookups[issue] + lookups[document] + `)`
 }
 

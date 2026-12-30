@@ -15,8 +15,8 @@ import (
 
 var projectRowAuthors = map[string]string{"PUB": bob, "PRIV": alice, "OTHER": carol}
 
-// TestEachItemClausePassesAProjectRowByItsProjectAlone holds IssueProjectClause, ItemOwnerClause,
-// ItemClause, OwnedRowClause, DocumentClause and MessageClause to the project rule (ProjectClause)
+// TestEachItemClausePassesAProjectRowByItsProjectAlone holds IssueProjectClause, StoredProjectClause,
+// OwnedRowClause, DocumentClause and MessageClause to the project rule (ProjectClause)
 // over every row of a project, for every seeded viewer and the server. The search word counts are
 // kept per project, one count for every reader of the project, so a row that only some of its
 // readers could read would be counted for the others.
@@ -55,27 +55,17 @@ func TestEachItemClausePassesAProjectRowByItsProjectAlone(t *testing.T) {
 		rows        int
 	}{
 		{"IssueProjectClause", `select 'issue ' || i.key, ` + IssueProjectClause("i.key", "$1") + `, i.project_key from issues i`, 3},
-		{"ItemOwnerClause", `
+		{"StoredProjectClause", `
 			select item.what || ' on ' || coalesce(item.issue_key, owner_document.ref_key),
-				` + ItemOwnerClause("item.issue_key", "item.artifact_id", "$1") + `,
+				` + StoredProjectClause("item.project_key", "$1") + `,
 				coalesce(owner_issue.project_key, owner_document.project_key)
-			from (select 'comment' as what, issue_key, artifact_id from comments
-				union all select 'ask', issue_key, artifact_id from asks) item
+			from (select 'comment' as what, issue_key, artifact_id, project_key from comments
+				union all select 'ask', issue_key, artifact_id, project_key from asks) item
 			left join issues owner_issue on owner_issue.key = item.issue_key
 			left join artifacts owner_document on owner_document.id = item.artifact_id`, 18},
-		{"ItemClause", `
-			select 'comment on ' || coalesce(c.issue_key, owner_document.ref_key), ` + ItemClause("c", "$1") + `,
-				coalesce(owner_issue.project_key, owner_document.project_key)
-			from comments c left join issues owner_issue on owner_issue.key = c.issue_key
-			left join artifacts owner_document on owner_document.id = c.artifact_id
-			union all
-			select 'ask on ' || coalesce(k.issue_key, owner_document.ref_key), ` + ItemClause("k", "$1") + `,
-				coalesce(owner_issue.project_key, owner_document.project_key)
-			from asks k left join issues owner_issue on owner_issue.key = k.issue_key
-			left join artifacts owner_document on owner_document.id = k.artifact_id`, 18},
 		{"OwnedRowClause", `
 			select 'a row of ' || owned.project_key || coalesce(' on the file of ' || owned.session_id, ''),
-				` + OwnedRowClause("owned.project_key", "owned.session_id", "$1") + `, owned.project_key
+				` + OwnedRowClause("owned.project_key", "array['session:' || owned.session_id]", "$1") + `, owned.project_key
 			from (values ('PUB', null), ('PUB', 'ses_bob'), ('PRIV', null), ('PRIV', 'ses_alice'),
 				('OTHER', null), ('OTHER', 'ses_carol')) owned (project_key, session_id)`, 6},
 		{"DocumentClause", `select 'document ' || a.ref_key, ` + DocumentClause("a", "$1") + `, a.project_key from artifacts a`, 6},

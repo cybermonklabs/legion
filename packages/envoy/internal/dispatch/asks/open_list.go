@@ -29,7 +29,7 @@ type OpenList struct {
 // (access.CredentialArgument).
 func (r *Reads) ListOpen(ctx context.Context, credential []byte, scope OpenScope, since *time.Time) (OpenList, error) {
 	clock, args := `statement_timestamp()`, []any{scope.Session, since, scope.Project, credential}
-	inScope := access.OwnedRowClause(`coalesce(i.project_key, ar.project_key)`, `ar.session_id`, `(select arg from ask_visibility)`) + `
+	inScope := access.OwnedRowClause(`coalesce(i.project_key, ar.project_key)`, `ar.parties`, `(select arg from ask_visibility)`) + `
 				and (($1 <> '' and a.author->>'kind' = 'session' and a.author->>'id' = $1)
 				or ($3 <> '' and coalesce(i.project_key, ar.project_key) = $3))`
 	ofScope := `
