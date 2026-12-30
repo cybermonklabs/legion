@@ -1,0 +1,479 @@
+import { createHash } from "node:crypto"
+import { constants } from "node:fs"
+import { open, readdir, stat } from "node:fs/promises"
+import { join } from "node:path"
+import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
+import { decideDelivery, type HandledIdentity } from "@legion/envoy-client/host/identity"
+import {
+  computeLegacyTakeover,
+  legacyCardIdentity,
+  needsLegacyTakeover,
+} from "@legion/envoy-client/host/legacy-takeover"
+import {
+  type Binding,
+  type CommandPayload,
+  type HostRead,
+  type HostRecord,
+  hostRecord,
+  type LegacyEvidence,
+  type LegacySourcePosition,
+  projectRecords,
+  type RecordView,
+  type RowReference,
+  type TakeoverCheckpoint,
+} from "@legion/envoy-client/host/records"
+import { followChange, relayPosition, savedFollows } from "@legion/envoy-client/host/saved-follows"
+import { rememberedTopics } from "@legion/envoy-client/stream-topics"
+import type { ClaudeHostRecords } from "./claude-host-records"
+import type { ClaudeKeeper, ClaudeKeeperCapability, ClaudeKeeperFailure } from "./claude-keeper"
+import type { ClaudeRecordRuntime } from "./claude-record-delivery"
+import type { HostFileRecords } from "./host-file-records"
+import {
+  type ReplayStateFile,
+  type ReplayStateWriter,
+  readKeptReplayState,
+  replayStateFile,
+} from "./replay-state"
+import type { TakenLines } from "./taken-lines"
+import {
+  readTakenMessages,
+  TAKEN_SUFFIX,
+  takenMarkerName,
+  takenMessagesDirectory,
+} from "./taken-messages"
+import {
+  firstAttempts,
+  readOlderUserTurnState,
+  type UserTurnStateFile,
+  userTurnStateFile,
+} from "./user-turn-state"
+
+async function source(path: string): Promise<LegacySourcePosition | undefined> {
+  let file: Awaited<ReturnType<typeof open>>
+  try {
+    file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  } catch (error) {
+    if (hasErrnoCode(error, "ENOENT")) return undefined
+    throw error
+  }
+  try {
+    const info = await file.stat()
+    if (!info.isFile() || (info.mode & 0o400) === 0)
+      throw new Error(`${path} is not a readable regular legacy file`)
+    const bytes = await file.readFile()
+    return {
+      source: path,
+      incarnation: "legacy-file",
+      fingerprint: createHash("sha256").update(bytes).digest("hex"),
+    }
+  } finally {
+    await file.close()
+  }
+}
+
+export function personIdentity(
+  binding: Binding,
+  id: string,
+  attempt: number,
+  mode: "aside" | "steer",
+): HandledIdentity {
+  const { sessionId } = binding
+  return {
+    sessionId,
+    source: "dispatch",
+    dedupeKey: `agent.${sessionId}.${id}:${mode}`,
+    person: { resource: "message", id, attempt, mode, target: `session:${sessionId}` },
+  }
+}
+
+interface EarlierRow {
+  readonly row: RowReference
+  readonly identity: HandledIdentity
+  readonly legacy?: true
+}
+
+export type TakeoverRecords = Pick<
+  HostFileRecords,
+  "read" | "append" | "confirmRows" | "recoverLegacyRecords"
+> &
+  Partial<Pick<ClaudeHostRecords, "listCards" | "listEnteredRows">> & {
+    listLegacyRows(
+      olderPosts: ReadonlyMap<string, string>,
+      olderPeople?: readonly HandledIdentity[],
+    ): Promise<HostRead<readonly EarlierRow[]>>
+    takenLines(
+      olderPosts: ReadonlyMap<string, string>,
+      olderPeople?: readonly HandledIdentity[],
+    ): Promise<HostRead<TakenLines>>
+    keeperCapability?(): Promise<ClaudeKeeperCapability | ClaudeKeeperFailure>
+  }
+
+export async function takeOverClaudeRecords(options: {
+  readonly binding: Binding
+  readonly records: TakeoverRecords
+  readonly stateDirectory: string
+  readonly keeper?: ClaudeKeeper
+  readonly listenerTopics?: () => Promise<readonly string[] | undefined>
+  readonly now?: () => number
+}): Promise<HostRead<RecordView>> {
+  const { binding, records } = options
+  const now = options.now?.() ?? Date.now()
+  try {
+    const current = await records.read(binding)
+    const missing = current.kind === "unavailable" && current.lost === true
+    if (current.kind === "unavailable" && !missing) return current
+    const empty = projectRecords(binding, [])
+    if (empty.kind !== "found") return empty
+    const view = current.kind === "found" ? current.value : empty.value
+    const replayPath = replayStateFile(options.stateDirectory, binding.sessionId)
+    const turnsPath = userTurnStateFile(options.stateDirectory, binding.sessionId)
+    const takesPath = takenMessagesDirectory(options.stateDirectory, binding.sessionId)
+    const sources: LegacySourcePosition[] = []
+    const [replayFile, turnsFile] = await Promise.all([source(replayPath), source(turnsPath)])
+    const kept = replayFile === undefined ? undefined : await readKeptReplayState(replayPath)
+    const replaySource = kept === undefined ? undefined : replayFile
+    const replay: ReplayStateFile = kept ?? { ledger: [] }
+    const olderTurns = turnsFile === undefined ? undefined : await readOlderUserTurnState(turnsPath)
+    const turns: UserTurnStateFile = olderTurns ?? { handled: [], commands: [], rows: [] }
+    if (turns.waiting !== undefined) {
+      const noted = new Set(turns.rows.map(({ row }) => row))
+      const entered = await records.listEnteredRows?.(turns.waiting, noted)
+      if (entered?.kind === "unavailable") return entered
+      if (entered?.kind === "found") turns.rows = [...turns.rows, ...entered.value]
+    }
+    const shown = new Set(turns.rows.map(({ message_id }) => message_id))
+    const waiting = new Set(
+      turns.waiting?.flatMap(({ attempt, message_id }) => (shown.has(message_id) ? [] : [attempt])),
+    )
+    const turnsSource: LegacySourcePosition | undefined =
+      olderTurns === undefined
+        ? undefined
+        : {
+            source: turnsPath,
+            incarnation: "older-turns",
+            fingerprint: createHash("sha256").update(JSON.stringify(olderTurns)).digest("hex"),
+          }
+    if (replaySource !== undefined) sources.push(replaySource)
+    if (turnsSource !== undefined) sources.push(turnsSource)
+    const names = await readdir(takesPath).catch((error: unknown) => {
+      if (hasErrnoCode(error, "ENOENT")) return []
+      throw error
+    })
+    const ids = new Set<string>(turns.rows.map((row) => row.message_id))
+    for (const name of names)
+      if (name.endsWith(TAKEN_SUFFIX))
+        ids.add(decodeURIComponent(name.slice(0, -TAKEN_SUFFIX.length)))
+    const taken = await readTakenMessages(options.stateDirectory, binding.sessionId, ids)
+    const takenAt = new Map<string, number>()
+    for (const id of taken)
+      takenAt.set(id, Math.trunc((await stat(join(takesPath, takenMarkerName(id)))).mtimeMs))
+    for (const row of turns.rows) taken.add(row.message_id)
+    if (names.length > 0)
+      sources.push({
+        source: takesPath,
+        incarnation: "taken-markers",
+        fingerprint: createHash("sha256")
+          .update(JSON.stringify([...taken].sort()))
+          .digest("hex"),
+      })
+    let unfencedWrite: string | undefined
+    if (options.keeper !== undefined) {
+      const capability = await records.keeperCapability?.()
+      if (capability?.kind !== "ready")
+        return { kind: "unavailable", reason: capability?.reason ?? "these records name no keeper" }
+      unfencedWrite = capability.unfencedWrite?.id
+    }
+    const checkpoint: TakeoverCheckpoint = {
+      sources,
+      ...(unfencedWrite === undefined ? {} : { unfencedWrite }),
+    }
+    const olderPosts = new Map(turns.rows.map(({ row, message_id }) => [row, message_id]))
+    const completionsOf = async (
+      rows: readonly EarlierRow[],
+    ): Promise<Exclude<HostRead<readonly HostRecord[]>, { kind: "absent" }>> => {
+      const unhandled = rows.filter(
+        ({ identity }) => decideDelivery(view, identity, undefined, now).kind !== "handled",
+      )
+      if (unhandled.length === 0) return { kind: "found", value: [] }
+      const confirmed = await records.confirmRows(
+        binding,
+        unhandled.map(({ row }) => row),
+      )
+      if (confirmed.kind === "unavailable") return confirmed
+      const effects = confirmed.kind === "found" ? confirmed.value : []
+      const keysByEvent = new Map<string, string>()
+      for (const { event_id: eventId, dedupe_key: key } of replay.ledger) {
+        if (eventId !== undefined && key !== undefined) keysByEvent.set(eventId, key)
+      }
+      const completions: HostRecord[] = []
+      for (const [index, { identity, legacy }] of unhandled.entries()) {
+        const effect = effects[index]
+        if (effect === undefined)
+          return {
+            kind: "unavailable",
+            reason: "Legacy conversation row changed before confirmation",
+          }
+        completions.push(
+          hostRecord(
+            binding,
+            "completion",
+            {
+              identity: legacyCardIdentity(
+                identity,
+                identity.dedupeKey ?? keysByEvent.get(identity.eventId ?? ""),
+              ),
+              confirmation: "confirmed",
+              outcome:
+                legacy === true
+                  ? {
+                      kind: "legacy-unknown",
+                      shown: "unknown",
+                      evidence: { kind: "conversation", effect },
+                    }
+                  : { kind: "conversation", shown: true, effect },
+            },
+            now,
+          ),
+        )
+      }
+      return { kind: "found", value: completions }
+    }
+    if (!missing && !needsLegacyTakeover(view, checkpoint)) {
+      const cards = await records.listCards?.(olderPosts)
+      if (cards?.kind === "unavailable") return cards
+      const completions = await completionsOf(cards?.kind === "found" ? cards.value : [])
+      if (completions.kind !== "found") return completions
+      const imports = completions.value
+      if (imports.length > 0) {
+        const saved = await records.append(binding, imports)
+        if (saved.kind !== "committed") return saved
+      }
+      if (unfencedWrite !== undefined && options.keeper !== undefined) {
+        const saved = await records.append(binding, [])
+        if (saved.kind !== "committed") return saved
+        const recordsThrough = saved.receipt.recordsThrough
+        if (recordsThrough === undefined)
+          return { kind: "unavailable", reason: "Claude keeper returned no record prefix receipt" }
+        const acknowledged = await options.keeper.acknowledgeTakeover({
+          ...checkpoint,
+          recordsThrough,
+        })
+        if (acknowledged.kind !== "committed")
+          return { kind: "unavailable", reason: acknowledged.reason }
+      }
+      return imports.length === 0 ? { kind: "found", value: view } : await records.read(binding)
+    }
+    let follows: Parameters<typeof computeLegacyTakeover>[0]["follows"] =
+      replaySource === undefined
+        ? { kind: "retain" }
+        : { kind: "replace", topics: rememberedTopics(replay.state?.topics) }
+    if (unfencedWrite !== undefined) {
+      if (options.listenerTopics === undefined)
+        return {
+          kind: "unavailable",
+          reason: "Claude rollback takeover cannot read the listener's interests",
+        }
+      const topics = await options.listenerTopics()
+      follows =
+        topics === undefined
+          ? { kind: "retain" }
+          : { kind: "replace", topics: rememberedTopics(topics) }
+    }
+    const commandStates = new Map(turns.commands)
+    const attempts = new Map<string, { readonly id: string; readonly attempt: number }>()
+    const firstAttempt = firstAttempts(turns.handled, commandStates.keys())
+    for (const key of new Set([...turns.handled, ...commandStates.keys()])) {
+      const end = key.lastIndexOf("#")
+      attempts.set(key, { id: key.slice(0, end), attempt: Number(key.slice(end + 1)) })
+    }
+    const olderPeople = [...attempts.values()].flatMap(({ id, attempt }) =>
+      (["aside", "steer"] as const).map((mode) => personIdentity(binding, id, attempt, mode)),
+    )
+    const historical = await records.listLegacyRows(olderPosts, olderPeople)
+    if (historical.kind === "unavailable") return historical
+    const lines: HostRead<TakenLines> =
+      takenAt.size === 0 ? { kind: "absent" } : await records.takenLines(olderPosts, olderPeople)
+    if (lines.kind === "unavailable") return lines
+    const people: { identity: HandledIdentity; evidence?: LegacyEvidence; takenAt?: number }[] = []
+    const commands: CommandPayload[] = []
+    for (const [key, { id, attempt }] of attempts) {
+      const at = takenAt.get(id)
+      const named = lines.kind === "found" ? lines.value.namedAttempts?.get(id) : undefined
+      const isTakenAttempt = named?.has(attempt) ?? firstAttempt.get(id) === attempt
+      const isNamed = lines.kind === "found" && lines.value.named.has(id) && isTakenAttempt
+      for (const mode of ["aside", "steer"] as const) {
+        const identity = personIdentity(binding, id, attempt, mode)
+        const state = commandStates.get(key)
+        if (state !== undefined) {
+          const evidence = { identity, command: "!legacy-command" }
+          commands.push(
+            state === "answered"
+              ? {
+                  ...evidence,
+                  state,
+                  answer: {
+                    kind: "dispatch-answer",
+                    resource: "message",
+                    id,
+                    attempt,
+                    mode,
+                    target: `session:${binding.sessionId}`,
+                    confirmedAt: now,
+                    commandOutcome: "not-known",
+                  },
+                }
+              : { ...evidence, state },
+          )
+        }
+        if (!taken.has(id) || waiting.has(key) || (state === undefined && !isTakenAttempt))
+          people.push({ identity })
+        else if (at !== undefined && state === undefined && !isNamed)
+          people.push({ identity, takenAt: at })
+        else {
+          const evidence: LegacyEvidence = {
+            kind: "take",
+            source: turnsPath,
+            fingerprint: turnsSource?.fingerprint ?? "retained-take",
+            ...(at === undefined ? {} : { takenAt: at }),
+          }
+          people.push({ identity, evidence })
+        }
+      }
+    }
+    if (missing)
+      sources.push({
+        source: "complete-transcript",
+        incarnation:
+          historical.kind === "found"
+            ? (historical.value[0]?.row.journal.incarnation ?? binding.journalId)
+            : binding.journalId,
+        position:
+          historical.kind === "found"
+            ? historical.value.reduce(
+                (end, item) =>
+                  Math.max(
+                    end,
+                    item.row.location.kind === "bytes"
+                      ? item.row.location.endByteExclusive
+                      : item.row.location.ordinal,
+                  ),
+                0,
+              )
+            : 0,
+      })
+    const computed = computeLegacyTakeover({
+      binding,
+      view,
+      now,
+      checkpoint,
+      follows,
+      people,
+      commands,
+      rows: [],
+    })
+    if (computed.kind !== "found") return computed
+    const completions = await completionsOf(historical.kind === "found" ? historical.value : [])
+    if (completions.kind !== "found") return completions
+    const imports: HostRecord[] = [...completions.value]
+    imports.push(
+      ...computed.value.map((record) => {
+        if (record.kind === "follow-change" && record.payload.operation === "replace") {
+          return {
+            ...record,
+            payload: {
+              ...record.payload,
+              since: replay.consumer?.follows ?? {},
+              ended: replay.consumer?.ended,
+              unfollowed: replay.state?.unfollowed ?? [],
+              unreleasedShortKeys: replay.state?.unreleasedShortKeys ?? [],
+            },
+          }
+        }
+        return record
+      }),
+    )
+    if (replay.consumer !== undefined) {
+      imports.splice(
+        Math.max(0, imports.length - 1),
+        0,
+        hostRecord(binding, "relay-position", relayPosition(replay.consumer), now),
+      )
+    }
+    for (const row of turns.rows) {
+      const attempt = firstAttempt.get(row.message_id) ?? 1
+      const identity = personIdentity(binding, row.message_id, attempt, "steer")
+      if (identity.person !== undefined)
+        imports.splice(
+          Math.max(0, imports.length - 1),
+          0,
+          hostRecord(
+            binding,
+            "person-row",
+            {
+              identity,
+              attribution: { ...identity.person, recipient: binding.sessionId, uuid: row.row },
+            },
+            now,
+          ),
+        )
+    }
+    const saved = missing
+      ? await records.recoverLegacyRecords(imports)
+      : await records.append(binding, imports)
+    if (saved.kind !== "committed") return saved
+    if (unfencedWrite !== undefined && options.keeper !== undefined) {
+      const recordsThrough = saved.receipt.recordsThrough
+      if (recordsThrough === undefined)
+        return { kind: "unavailable", reason: "Claude keeper returned no record prefix receipt" }
+      const acknowledged = await options.keeper.acknowledgeTakeover({
+        ...checkpoint,
+        recordsThrough,
+      })
+      if (acknowledged.kind !== "committed")
+        return { kind: "unavailable", reason: acknowledged.reason }
+    }
+    return records.read(binding)
+  } catch (error) {
+    return { kind: "unavailable", reason: messageFor(error) }
+  }
+}
+
+export function claudeRecordReplay(view: RecordView): ReplayStateFile {
+  const { state = { topics: [] }, position = { follows: {} } } = savedFollows(view)
+  return { ledger: [], state, consumer: position }
+}
+
+export function claudeRecordStateWriter(
+  runtime: Pick<ClaudeRecordRuntime, "append" | "record">,
+  restored: ReplayStateFile,
+): ReplayStateWriter {
+  let follows = restored.state
+  let newest = restored.consumer
+  let saved = JSON.stringify(newest)
+  let writing: Promise<void> = Promise.resolve()
+  const write = (step: () => Promise<void>): Promise<void> => {
+    const run = writing.then(step)
+    writing = run.catch(() => undefined)
+    return run
+  }
+  return {
+    ledger: ({ state }) =>
+      write(async () => {
+        const next = { ...state, topics: rememberedTopics(state?.topics) }
+        const change = followChange(follows, next)
+        if (change !== undefined) await runtime.append([runtime.record("follow-change", change)])
+        follows = next
+      }),
+    consumer(snapshot) {
+      newest = snapshot
+      return write(async () => {
+        const position = newest
+        const text = JSON.stringify(position)
+        if (position === undefined || text === saved) return
+        await runtime.append([runtime.record("relay-position", relayPosition(position))])
+        saved = text
+      })
+    },
+    idle: () => writing,
+  }
+}
