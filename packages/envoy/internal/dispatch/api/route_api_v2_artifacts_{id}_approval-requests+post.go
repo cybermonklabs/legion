@@ -36,7 +36,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathArtifactForAPI,
 		IDs: v2DocumentIDs(),
-		Refusals: core.SelectedPlanCitationRefusals([]apicode.Refusal{
+		Refusals: core.SelectedPlanRefusals([]apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.DocumentMissingRefusal, core.IssueClosedRefusal, core.DocumentDeletedRefusal, core.ArtifactNotDocumentRefusal,
 			core.ValuePastBoundRefusal, noSettledVersionRefusal,
 			{Condition: apicode.ApprovalWaitsOnPerson, Code: apicode.ApprovalWaitsOnHuman},
@@ -44,7 +44,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.VerificationDocumentMissing, Code: apicode.NoVerificationDocument},
 			{Condition: apicode.ApprovalOfPlan, Code: apicode.PlanApprovedByReview},
 			{Condition: apicode.SummaryBlank, Code: apicode.SummaryInput},
-			core.SpecFormBrokenRefusal, core.DocumentNewerContentRefusal,
+			core.SpecFormBrokenRefusal, core.DocumentNewerContentRefusal, core.DocumentOutsideSchemaRefusal,
 		}...),
 	}
 })

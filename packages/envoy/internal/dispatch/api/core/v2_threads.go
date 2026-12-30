@@ -36,7 +36,7 @@ func CommentWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append(anchorRefusals([]apicode.Refusal{
 		UndeclaredKeyRefusal, OwnerBusyRefusal, CommentInvalidRefusal, ValuePastBoundRefusal, BodyDecisionBlockRefusal,
 		anchorInvalidRefusal, ArtifactNotDocumentRefusal, PostDeletedRefusal,
-		MentionInvalidRefusal, AnchorDocumentMissingRefusal,
+		MentionInvalidRefusal,
 		{Condition: apicode.AskIDShort, Code: apicode.AskIDInput},
 		{Condition: apicode.RouteMoved, Code: apicode.RouteChanged},
 		{Condition: apicode.TurnWithoutAsk, Code: apicode.TurnRequiresAsk},

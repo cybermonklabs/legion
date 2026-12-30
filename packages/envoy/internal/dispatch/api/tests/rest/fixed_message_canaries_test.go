@@ -80,6 +80,34 @@ func TestAListenersFailureTextReachesNeitherTheSubscriberListNorTheAPILog(t *tes
 	apitest.RequireConversionLog(t, &logs, canary, "dispatch: the Envoy listener did not answer", "ENVOY_UNAVAILABLE", operations)
 }
 
+// A claim of an issue that a session holds, whose listener refuses the read of that session with
+// words of its own, answers 503 ENVOY_UNAVAILABLE in Dispatch's words on /api/v1 and /api/v2. The
+// listener's words reach neither the answer nor the API's own log, whose line of the conversion
+// names the code, the operation and the error's structured fields.
+func TestAListenersFailureTextReachesNeitherTheClaimNorTheAPILog(t *testing.T) {
+	t.Parallel()
+	canary := apitest.PlantedCanary()
+	listener := refusingListener(t, canary)
+	bootstrap, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	key := testserver.ClaimIssueKey(t, bootstrap, "todo")
+	apitest.SeedExec(t, database, "give the claim to a session", `
+		update issues set claimed_by = '{"kind":"session","id":"planner"}', claimed_at = now() where key = $1`, key)
+	_, err := envoy.New(listener.URL).Session(t.Context(), "planner")
+	apitest.RequireCarries(t, "the listener client's read of the holder", err, canary)
+	var logs logtest.Buffer
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database, EnvoyURL: listener.URL, Logger: slog.New(slog.NewTextHandler(&logs, nil))})
+
+	var operations []string
+	for _, write := range []struct{ version, method string }{{"v1", http.MethodPost}, {"v2", http.MethodPut}} {
+		route := "/api/" + write.version + "/issues/" + key + "/claim"
+		requireFixedRefusal(t, write.method+" "+route,
+			apitest.BearerRequest(t, handler, write.method, route, map[string]any{"actor": apitest.ClaimActorBody("tester", "tester")}),
+			http.StatusServiceUnavailable, "ENVOY_UNAVAILABLE", "the Envoy listener did not say whether session planner is still working", canary)
+		operations = append(operations, write.method+" /api/"+write.version+"/issues/{key}/claim")
+	}
+	apitest.RequireConversionLog(t, &logs, canary, "dispatch: the Envoy listener did not say whether a claim's holder is still working", "ENVOY_UNAVAILABLE", operations)
+}
+
 type failingUnsubscribeBody struct {
 	canary     string
 	next       http.RoundTripper

@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"strings"
 
+	"golang.org/x/oauth2"
+
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
 )
@@ -13,6 +15,7 @@ import (
 type CallbackError struct {
 	Code        string
 	Description string
+	URI         string
 }
 
 func (e *CallbackError) Error() string {
@@ -26,15 +29,28 @@ func (e *CallbackError) Error() string {
 	return fmt.Sprintf("sign-in callback %s: %s", code, redact.Description(e.Description))
 }
 
-// RefusalLogFields gives the issuer's error code and description, as redact.Code and
-// redact.Description print them, for the log line of the refused callback (apirefusal.LogFields).
-func (e *CallbackError) RefusalLogFields() []any {
-	var fields []any
-	if code := redact.Code(e.Code); code != "" {
-		fields = append(fields, "oauth_error", code)
+// IssuerRefusalFields is the sign-in issuer's own refusal that err wraps, of a callback
+// (CallbackError) or of the code exchange (oauth2.RetrieveError), as the fields oauth_error and
+// oauth_description of a sign-in log line. An error that wraps neither has no field, nor has a
+// refusal whose code redact.Code does not print. The description is left out where the refusal
+// names an error_uri.
+func IssuerRefusalFields(err error) []any {
+	var code, description, uri string
+	var callback *CallbackError
+	var exchange *oauth2.RetrieveError
+	switch {
+	case errors.As(err, &callback):
+		code, description, uri = callback.Code, callback.Description, callback.URI
+	case errors.As(err, &exchange):
+		code, description, uri = exchange.ErrorCode, exchange.ErrorDescription, exchange.ErrorURI
 	}
-	if description := redact.Description(e.Description); description != "" {
-		fields = append(fields, "oauth_description", description)
+	printed := redact.Code(code)
+	if printed == "" {
+		return nil
+	}
+	fields := []any{"oauth_error", printed}
+	if words := redact.Description(description); words != "" && uri == "" {
+		fields = append(fields, "oauth_description", words)
 	}
 	return fields
 }
@@ -42,7 +58,7 @@ func (e *CallbackError) RefusalLogFields() []any {
 func ParseCallback(req *http.Request) (code, state string, err error) {
 	q := req.URL.Query()
 	if errCode := q.Get("error"); errCode != "" {
-		return "", "", &CallbackError{Code: errCode, Description: q.Get("error_description")}
+		return "", "", &CallbackError{Code: errCode, Description: q.Get("error_description"), URI: q.Get("error_uri")}
 	}
 	code = strings.TrimSpace(q.Get("code"))
 	state = strings.TrimSpace(q.Get("state"))

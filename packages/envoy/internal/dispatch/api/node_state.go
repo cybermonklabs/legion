@@ -24,15 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-const (
-	codeStateNotWritable   = "NODE_STATE_NOT_WRITABLE"
-	codeNodeGone           = "NODE_GONE"
-	codeNotProposed        = "NODE_NOT_PROPOSED"
-	codeSettleNotPermitted = "SETTLE_NOT_PERMITTED"
-	codeStateNotPermitted  = "STATE_NOT_PERMITTED"
-	codeAskHoldsState      = "ASK_HOLDS_STATE"
-)
-
 func goneNotPermitted(target stateTarget) error {
 	return core.Errorf(apicode.StateNotPermitted,
 		"this credential may not move the %s %s to gone: a person alone takes a lens, a finding, a risk or a constraint to gone, with everything that stands under it, and its author marks it overtaken instead",

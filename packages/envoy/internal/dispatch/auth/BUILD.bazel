@@ -20,6 +20,7 @@ go_library(
         "//packages/envoy/internal/githubappjwt",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/redact",
+        "@org_golang_x_oauth2//:oauth2",
     ],
 )
 
