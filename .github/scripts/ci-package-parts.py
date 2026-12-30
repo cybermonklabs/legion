@@ -45,7 +45,11 @@ def plan(packages):
             return ['tools', 'programs', 'other']
         if PROGRAMS + '/cipherd' in packages and touches('packages/daemon'):
             return ['tools', 'other']
-        return ['tools', 'other'] if {PROGRAMS + '/listener', CLIENT, BUS} <= packages else []
+        if {PROGRAMS + '/listener', CLIENT, BUS} <= packages:
+            return ['tools', 'other']
+        if dispatch and {PROGRAMS + '/listener', ENVOY + '/internal/dispatch/delivery'} <= packages:
+            return ['programs', 'api', 'other']
+        return []
     parts = []
     if WEB in packages:
         parts.extend(['layout', 'web'])
@@ -62,7 +66,8 @@ def plan(packages):
     if plugins and ('tools' in parts or mixed_listener):
         parts.append('plugins')
     server = dispatch and (API in packages or ('infra' in parts and ENVOY in packages))
-    if server or mixed_listener or ('tools' in parts and touches(PROGRAMS)):
+    if (server or mixed_listener or (dispatch and {SCRIPTS, BUS} <= packages) or
+            ('tools' in parts and touches(PROGRAMS))):
         parts.append('programs')
     three_commands = dispatch and {PROGRAMS + '/cipherd', PROGRAMS + '/listener'} <= packages
     if API in packages and (three_commands or packages.intersection({SCRIPTS, BUS, TELEMETRY})):
