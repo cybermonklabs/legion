@@ -672,3 +672,55 @@ func TestVersionSourceSpansCutAFootnoteDefinitionsLabel(t *testing.T) {
 		}
 	}
 }
+
+func TestVersionSourceSpansCutTheLabelOfADefinitionInAnyContainer(t *testing.T) {
+	t.Parallel()
+	read := 0
+	for _, prefix := range []string{"", " ", "  ", "   ", "\t", "> ", ">   ", "> \t", "- ", "  - ", "-\t", ">\t", "1. ", "1.\t"} {
+		for _, ending := range []string{"\n", "\r\n"} {
+			stored := prefix + "[^label words]: Note line." + ending
+			doc, err := parseMarkdown(storedVersionReader, LineFeeds(stored), fromStart, dropLeadingMark, true, "", readBackBudget(), nil)
+			if err != nil || len(FootnoteDefinitionLabels(doc)) == 0 {
+				continue
+			}
+			read++
+			spans, err := VersionSourceSpans(stored)
+			if err != nil {
+				t.Fatalf("VersionSourceSpans(%q): %v", stored, err)
+			}
+			if len(spans.Labels) != 1 || stored[spans.Labels[0].From:spans.Labels[0].To] != "label words" {
+				t.Errorf("label spans %+v of %q, want the definition's label", spans.Labels, stored)
+			}
+		}
+	}
+	if read < 8 {
+		t.Errorf("the reader takes %d of the forms as a definition, want at least 8", read)
+	}
+}
+
+func TestVersionSourceSpansBoundEachRunOfAMarksOpeningTag(t *testing.T) {
+	t.Parallel()
+	const markdown = "> A <span data-proof=\"comment\" title='a > b\n> c' data-by=\"two words\" note>marked</span> and <span data-dispatch=\"ask\">asked</span>.\n"
+	for _, ending := range []string{"\n", "\r\n"} {
+		stored := strings.ReplaceAll(markdown, "\n", ending)
+		spans, err := VersionSourceSpans(stored)
+		if err != nil {
+			t.Fatalf("VersionSourceSpans(%q): %v", stored, err)
+		}
+		var types []string
+		var runs [][]string
+		for _, mark := range spans.Marks {
+			var cut []string
+			for _, run := range mark.Runs {
+				cut = append(cut, stored[run.From:run.To])
+			}
+			types, runs = append(types, mark.Type), append(runs, cut)
+		}
+		if want := []string{"proofComment", "", "dispatchAsk", ""}; !reflect.DeepEqual(types, want) {
+			t.Errorf("the tags of %q read as %q, want %q", stored, types, want)
+		}
+		if want := [][]string{{`data-proof="comment"`, "title='a", ">", "b", "c'", `data-by="two`, `words"`, "note"}, nil, {`data-dispatch="ask"`}, nil}; !reflect.DeepEqual(runs, want) {
+			t.Errorf("the tags of %q hold the runs %q, want %q", stored, runs, want)
+		}
+	}
+}

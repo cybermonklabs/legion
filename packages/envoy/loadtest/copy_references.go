@@ -123,7 +123,7 @@ func privateDocumentRepositories(ctx context.Context, pool *store.Pool, privateP
 	return named, eachPrivateDocumentText(ctx, pool, documents, func(markdown string) error {
 		spans, err := pmdoc.VersionSourceSpans(markdown)
 		if err != nil {
-			return fmt.Errorf("read its blocks: %w", err)
+			return errPrivateDocumentUnread
 		}
 		for _, typed := range spans.Typed {
 			for _, value := range typed.Values {

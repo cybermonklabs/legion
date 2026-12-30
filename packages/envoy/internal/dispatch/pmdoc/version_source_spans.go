@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -45,10 +46,14 @@ type VersionTypedSpan struct {
 }
 
 // VersionMarkSpan is the opening or closing tag of a comment, suggestion or ask mark: From and To
-// bound the tag, and Values holds each attribute value of an opening tag, in byte order.
+// bound the tag. Of an opening tag, Type is the mark it reads as, Values holds each attribute value
+// the reader matches on unbroken bytes, in byte order, and Runs bounds each run of bytes without
+// white space between "<span" and the last ">", those of Values included.
 type VersionMarkSpan struct {
 	From, To int
+	Type     string
 	Values   []VersionValueSpan
+	Runs     []VersionTextSpan
 }
 
 // VersionValueSpan is one value of a typed block's opener or a mark's tag: From and To bound its
@@ -58,6 +63,8 @@ type VersionValueSpan struct {
 	Name, Value string
 	From, To    int
 }
+
+var markRun = regexp.MustCompile(`[^ \t\r\n]+`)
 
 // VersionSourceSpans reads markdown as VersionSource does, with the stored grammar.
 func VersionSourceSpans(markdown string) (VersionSpans, error) {
@@ -109,15 +116,23 @@ func VersionSourceSpans(markdown string) (VersionSpans, error) {
 				case open > 0 && strings.EqualFold(strings.TrimSpace(value), "</span>"):
 					open--
 				default:
-					if _, ok := parseAnchorMark(value); !ok {
+					parsed, ok := parseAnchorMark(value)
+					if !ok {
 						return ast.WalkSkipChildren, nil
 					}
+					mark.Type = parsed.Type
 					for _, match := range anchorAttribute.FindAllStringSubmatchIndex(value, -1) {
-						from, to, ok := pieceRange(pieces, match[4], match[5])
-						if !ok {
-							return ast.WalkSkipChildren, nil
+						if from, to, ok := pieceRange(pieces, match[4], match[5]); ok {
+							mark.Values = append(mark.Values, VersionValueSpan{Name: value[match[2]:match[3]], Value: value[match[4]:match[5]], From: stored(from), To: stored(to)})
 						}
-						mark.Values = append(mark.Values, VersionValueSpan{Name: value[match[2]:match[3]], Value: value[match[4]:match[5]], From: stored(from), To: stored(to)})
+					}
+					begin, end := strings.Index(value, "<span")+len("<span"), strings.LastIndexByte(value, '>')
+					for _, piece := range pieces {
+						from := max(begin, piece.from)
+						for _, run := range markRun.FindAllStringIndex(value[from:max(from, min(end, piece.to))], -1) {
+							at := piece.at + from - piece.from
+							mark.Runs = append(mark.Runs, VersionTextSpan{From: stored(at + run[0]), To: stored(at + run[1]), Typed: -1})
+						}
 					}
 					open++
 				}
