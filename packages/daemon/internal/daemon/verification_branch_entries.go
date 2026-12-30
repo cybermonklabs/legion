@@ -127,7 +127,7 @@ func nonmergingIssueBranches(snapshot dispatch.WorkflowSnapshot) []verificationT
 			if len(attempt.Launches) != 0 {
 				placement := attempt.Launches[len(attempt.Launches)-1].Placement
 				if placement != nil {
-					if placement.Workspace != "issue" || placement.PlaceKey != snapshot.Issue || placement.PullRequest != 0 {
+					if !issueTreePlace(snapshot.Issue, slot.Key, *placement) || placement.PullRequest != 0 {
 						continue
 					}
 					repository = cmp.Or(placement.Repository, repository)

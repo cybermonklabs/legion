@@ -745,7 +745,10 @@ func (s *Store) bindTaskProcess(ctx context.Context, saved SavedTaskLaunch, gene
 			    and exists (select 1 from slots where issue = i.key)))
 			  and l.issue = $1 and l.attempt = $2::uuid and l.launch = $3 and l.binding_id = $4::uuid
 			  and l.task_key = $6 and l.team_run = $7::uuid and l.claim_token = $8
-			  and l.ended_at is null and l.process_generation in (0, $5)
+			  and l.ended_at is null
+			  and (l.process_generation in (0, $5) or ($9::jsonb is null and l.process_generation < $5
+			    and l.process_locator is null and l.session <> '' and l.session = c.session
+			    and c.locator is not null and c.process_ended_generation is distinct from c.generation))
 			  and ($9::jsonb is null or l.process_locator is null or l.process_locator = $9::jsonb)
 			  and not exists (select 1 from task_agent_launches held where held.claim_token = l.claim_token
 			    and held.binding_id <> l.binding_id and held.ended_at is null and held.process_generation > 0

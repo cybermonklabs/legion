@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+    After an upgrade, a step that the release before left running in the issue's tree goes on in the session the boot resumed.
+    The launch that the task import kept for that step matches the resumed session's workspace and binds the resumed process before its prompt is sent.
+time: 2026-12-31T00:03:45Z
+custom:
+    Issue: INFRA-3570
