@@ -528,6 +528,14 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 			core.SearchStepClockEndForTest(core.SearchTraceStartForTest(trace, step), core.SearchOutcomeTimedOutForTest)
 		}
 	}
+	for index, step := range core.SearchTraceStepsForTest(trace) {
+		switch {
+		case step.Name == core.SearchStepStatementForTest:
+			core.SearchTraceStepsForTest(trace)[index].US = int64(core.SearchStatementBound/time.Microsecond) - 1 - random.Int64N(1_000)
+		case step.US < int64(10*time.Millisecond/time.Microsecond):
+			core.SearchTraceStepsForTest(trace)[index].US = int64(10*time.Millisecond/time.Microsecond) + random.Int64N(int64(990*time.Millisecond/time.Microsecond))
+		}
+	}
 	core.SearchTraceNoteShapeForTest(trace, core.SearchShapeMeaningAsOfScopedForTest)
 	core.SearchTraceNoteVectorSetForTest(trace, embed.BedrockModel)
 	core.SearchTraceSettleForTest(trace, context.Background(), answered, nil)
