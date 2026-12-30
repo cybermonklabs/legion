@@ -1,4 +1,5 @@
 import { PATH_ASK_EVERY_MS } from "@legion/cipher-client/token-client";
+import { PATH_ANOTHER_LIST } from "@legion/cipher-client/wire";
 import type { DeliveryCapability } from "@legion/contracts";
 import { inboundTimestamp } from "../delivery";
 import { brokerRedialWaitMs } from "../nats-connection";
@@ -151,6 +152,23 @@ function unusable(missing: string, pathProblem: string): Choice {
   return { kind: "unknown", reason: `Envoy's sign-in does not say ${missing}${said}` };
 }
 
+function hasAnotherListOfSameHolder({ token }: NatsToken): boolean {
+  const { path, pathProblem, listDiffers } = token;
+  return (
+    path === "native" &&
+    pathProblem === PATH_ANOTHER_LIST &&
+    listDiffers !== "" &&
+    !listDiffers.split(" ").includes("identity")
+  );
+}
+
+function areOfSameHolder(one: NatsToken, other: NatsToken): boolean {
+  return (
+    one.session === other.session &&
+    one.token.authority?.on_behalf_of === other.token.authority?.on_behalf_of
+  );
+}
+
 function scheduleTimer(delayMs: number, run: () => void): () => void {
   const timer = setTimeout(run, delayMs);
   timer.unref?.();
@@ -165,6 +183,7 @@ export function createTransportPath<Context>(
   let active: ActiveConnection | undefined;
   let newest: NatsToken | undefined;
   const stood = new Map<string, NatsToken>();
+  let lastAdmitted: NatsToken | undefined;
   let admitted = options.firstConnectionStands;
   let started = false;
   let tail = Promise.resolve();
@@ -280,6 +299,14 @@ export function createTransportPath<Context>(
     return isSelected;
   }
 
+  function toPresent(answer: NatsToken): NatsToken {
+    if (lastAdmitted === undefined || isUp(active) || !hasAnotherListOfSameHolder(answer)) {
+      return answer;
+    }
+    const isAlive = lastAdmitted.token.expiresAt.getTime() > Date.now();
+    return isAlive && areOfSameHolder(lastAdmitted, answer) ? lastAdmitted : answer;
+  }
+
   function newAnswer(
     broker: TransportBroker,
     signal: AbortSignal,
@@ -308,14 +335,14 @@ export function createTransportPath<Context>(
           throw error;
         }
         return take(answer, current.path)
-          ? answer
+          ? toPresent(answer)
           : untilReplaced(until, "this connection cannot use the session's token answer");
       },
       held: (session) => {
         if (ended.aborted) return undefined;
         const answer = broker.held(session);
         if (answer === undefined || !take(answer, current.path)) return undefined;
-        return stood.has(answer.token.accessToken) && !isUp(active) ? undefined : answer;
+        return stood.has(answer.token.accessToken) && !isUp(active) ? undefined : toPresent(answer);
       },
       drop: (token) => {
         if (ended.aborted) return;
@@ -327,6 +354,10 @@ export function createTransportPath<Context>(
           if (previous.token.expiresAt.getTime() <= Date.now()) stood.delete(accessToken);
         }
         stood.set(token.token.accessToken, token);
+        if (current.path === "native") lastAdmitted = token;
+      },
+      refused: (token) => {
+        if (lastAdmitted?.token.accessToken === token.token.accessToken) lastAdmitted = undefined;
       },
     };
   }
