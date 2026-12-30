@@ -40,6 +40,8 @@ type Readiness struct {
 	Reason LeftOutReason
 	Check  string
 	Fact   string
+
+	Copied bool
 }
 
 // Ready decides whether the bot takes pr at its current head and admission pass.
@@ -189,9 +191,9 @@ func issueReadiness(results IssueResults) Readiness {
 
 func notPassed(name, verdictJob string) Readiness {
 	if verdictJob != "" && name == verdictJob {
-		return Readiness{Reason: LeftOutCIOKNotPassed}
+		return Readiness{Reason: LeftOutCIOKNotPassed, Copied: true}
 	}
-	return Readiness{Reason: LeftOutCheckNotPassed, Check: name}
+	return Readiness{Reason: LeftOutCheckNotPassed, Check: name, Copied: true}
 }
 
 func notRead(fact string) Readiness {

@@ -70,7 +70,7 @@ func TestUnconfiguredLegacyNameIsAnOrdinaryCheck(t *testing.T) {
 	pr.SuccessfulChecks = nil
 	s := mergewindow.Snapshot{DefaultBranch: botBranch, RequiredChecks: []string{readinessVerdictJob}}
 	got := mergebot.Ready(pr, freeAdmission(pr), mergebot.IssueResults{Read: true}, s)
-	want := mergebot.Readiness{Reason: mergebot.LeftOutCheckNotPassed, Check: readinessVerdictJob}
+	want := mergebot.Readiness{Reason: mergebot.LeftOutCheckNotPassed, Check: readinessVerdictJob, Copied: true}
 	if got != want {
 		t.Fatalf("unconfigured check readiness = %+v; want %+v", got, want)
 	}

@@ -17,6 +17,7 @@ import (
 )
 
 func TestMergeBotOneJobLandRead(t *testing.T) {
+	t.Parallel()
 	if *mergeBotRuntimeControl != "" {
 		t.Skip("this test does not plant a runtime control")
 	}
@@ -90,6 +91,7 @@ const (
 )
 
 func TestMergeGroupCIAndDispatchResultsAreIndependent(t *testing.T) {
+	t.Parallel()
 	requireGroupProofDatabase(t)
 	for _, job := range []string{contracts.CIJob, contracts.CIOKJob} {
 		for _, row := range []struct {

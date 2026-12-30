@@ -61,7 +61,7 @@ func Build(in Input) Group {
 		ready[number] = false
 		pr, held := prs[number]
 		if !held {
-			left(number, LeftOut{Reason: LeftOutNotJudged})
+			left(number, LeftOut{Reason: LeftOutNotJudged, NamesKnown: true})
 			return false
 		}
 		trunk := trunks[number]
@@ -80,7 +80,7 @@ func Build(in Input) Group {
 		stackNotProven := in.Mode == ModeLand && !in.StacksProven && readiness.Reason != LeftOutFromFork &&
 			(pr.Stack != nil || len(trunk.Run) > 1 || len(uppers[number]) > 0)
 		if !readiness.Ready || stackNotProven {
-			out := LeftOut{Reason: readiness.Reason, Check: readiness.Check, Fact: readiness.Fact}
+			out := LeftOut{Reason: readiness.Reason, Check: readiness.Check, Fact: readiness.Fact, NamesKnown: !readiness.Copied}
 			if out.Reason == LeftOutWaitsForLayer {
 				out.Behind = lowers[number]
 			}
@@ -115,7 +115,7 @@ func Build(in Input) Group {
 		}
 		closed = true
 		for _, number := range unit {
-			left(number, LeftOut{Reason: LeftOutBeyondSize})
+			left(number, LeftOut{Reason: LeftOutBeyondSize, NamesKnown: true})
 		}
 	}
 	for _, admission := range ordered {
@@ -132,7 +132,7 @@ func Build(in Input) Group {
 		if below >= 0 {
 			for j := below + 1; j < len(run); j++ {
 				if !decided[run[j]] {
-					left(run[j], LeftOut{Reason: LeftOutWaitsForLayer, Behind: run[j-1]})
+					left(run[j], LeftOut{Reason: LeftOutWaitsForLayer, Behind: run[j-1], NamesKnown: true})
 				}
 			}
 			continue
@@ -170,7 +170,7 @@ func omittedVerdicts(in Input, g Group, trunks map[int]mergewindow.Trunk) []Wind
 			}
 			judged[v.Number] = true
 			if v.Line != "" && wanted[v.Number] {
-				out = append(out, WindowVerdict{Number: v.Number, Head: h.Head, Line: v.Line})
+				out = append(out, WindowVerdict{Number: v.Number, Head: h.Head, Line: v.Line, Named: v.Named})
 			}
 		}
 	}

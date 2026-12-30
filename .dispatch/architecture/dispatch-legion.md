@@ -4,6 +4,7 @@ parent: dispatch-server
 depends_on:
   clock: build
   contracts: build
+  daemon-api: runtime
   dispatch-delivery: build
   dispatch-duty: build
   dispatch-events: build

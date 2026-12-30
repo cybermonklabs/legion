@@ -39,7 +39,10 @@ func refuseGrowth(g growth) error {
 }
 
 func weighRendering(before, after string) error {
-	return weigh(renderingOf(before), renderingOf(after))
+	if err := weigh(renderingOf(before), renderingOf(after)); err != nil {
+		return &renderingRefusal{err}
+	}
+	return nil
 }
 
 type rendering struct {
@@ -272,7 +275,7 @@ func refuseUndecodable(fork *crdt.Doc) error {
 		return nil
 	}
 	state := crdt.EncodeStateAsUpdateV1(fork, nil)
-	if err := crdt.ApplyUpdateV1(newDocumentCopy(), state, nil); err != nil {
+	if err := decodeStoredState(newDocumentCopy(), state); err != nil {
 		return fmt.Errorf("%w: this change would leave the document's live state past the %d items ygo decodes in one update; shorten the change, or split the document",
 			ErrDocumentTooLarge, maxUpdateItems)
 	}

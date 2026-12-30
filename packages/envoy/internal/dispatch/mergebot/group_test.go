@@ -3,6 +3,7 @@ package mergebot_test
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -113,9 +114,13 @@ func requireLeftOut(t *testing.T, g mergebot.Group, want ...mergebot.LeftOut) {
 
 // leftOutEqual is whether two records of pull requests left out are the same rows in the same
 // order, each rank compared by what it says (reflect.DeepEqual follows its priority's pointer),
-// and an empty record equal to none.
+// and an empty record equal to none. Whether a row's names are known is not compared:
+// TestAGroupSaysWhetherTheNamesOfEachLeftOutRowAreKnown covers it.
 func leftOutEqual(got, want []mergebot.LeftOut) bool {
-	return len(got) == 0 && len(want) == 0 || reflect.DeepEqual(got, want)
+	return slices.EqualFunc(got, want, func(x, y mergebot.LeftOut) bool {
+		x.NamesKnown = y.NamesKnown
+		return reflect.DeepEqual(x, y)
+	})
 }
 
 // leftOutText is each row of a record of pull requests left out, one to a line.
@@ -218,4 +223,30 @@ func TestBuildRecordsTheJudgedHeadOnEachLeftOutRow(t *testing.T) {
 			t.Fatalf("unheld pull request = %+v", got.LeftOut)
 		}
 	})
+}
+
+func TestAGroupSaysWhetherTheNamesOfEachLeftOutRowAreKnown(t *testing.T) {
+	t.Parallel()
+	running := readyPull(3, 3)
+	running.SuccessfulChecks = []string{"pr-title", "legion-verdict"}
+	bottom := stackBottom(readyPull(30, 5))
+	bottom.Draft = true
+	in := botInput([]mergewindow.PullRequest{readyPull(1, 1), readyPull(2, 2), running, readyPull(4, 4), bottom, stackedOn(readyPull(31, 6), bottom)}, 1)
+	in.Results[4] = mergebot.IssueResults{Read: true, CI: &mergebot.OwnCI{State: mergebot.OwnCINotPassed}}
+	in.Evaluation.Admissions = append(in.Evaluation.Admissions, freeAdmission(readyPull(5, 7)))
+	type row struct {
+		reason mergebot.LeftOutReason
+		known  bool
+	}
+	got := map[int]row{}
+	for _, l := range mergebot.Build(in).LeftOut {
+		got[l.Number] = row{l.Reason, l.NamesKnown}
+	}
+	want := map[int]row{
+		2: {mergebot.LeftOutBeyondSize, true}, 3: {mergebot.LeftOutCIOKNotPassed, false}, 4: {mergebot.LeftOutCheckNotPassed, true},
+		5: {mergebot.LeftOutNotJudged, true}, 30: {mergebot.LeftOutDraft, true}, 31: {mergebot.LeftOutWaitsForLayer, true},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("the group leaves out %+v, want %+v", got, want)
+	}
 }
