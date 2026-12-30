@@ -512,10 +512,55 @@ func TestAJoinHasWhatStillHolds(t *testing.T) {
 		want := []string{
 			`1 {"availableCommands":[{"name":"compact"}],"sessionUpdate":"available_commands_update"}`,
 			`3 {"sessionUpdate":"session_info_update","title":"Repair","updatedAt":"now"}`,
+			`7 {"sessionId":"child-2","sessionUpdate":"subagent_update","state":{"state":"idle","stopReason":"end_turn"},"title":"Test"}`,
 			`8 {"description":"reads","sessionId":"child-1","sessionUpdate":"subagent_update","state":{"state":"running"},"title":"Look"}`,
 		}
 		if !slices.Equal(got, want) {
 			t.Fatalf("the join has the state\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+	})
+}
+
+func TestAJoinDropsTheOldestEndedSubagentsOverTheLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := opened(t)
+		says := func(child int, state string) {
+			r.update(session, fmt.Sprintf(`{"sessionUpdate":"subagent_update","sessionId":"child-%d","state":{"state":%q}}`, child, state))
+		}
+		held := func() []string {
+			t.Helper()
+			_, state := r.join("watch")
+			var children []string
+			for _, line := range state.Meta.State {
+				var params struct {
+					Update struct {
+						Child string `json:"sessionId"`
+					} `json:"update"`
+				}
+				if err := json.Unmarshal(line, &params); err != nil {
+					t.Fatal(err)
+				}
+				children = append(children, params.Update.Child)
+			}
+			return children
+		}
+		for child := range 64 {
+			says(child, "running")
+		}
+		says(20, "idle")
+		says(10, "idle")
+		r.update(session, `{"sessionUpdate":"subagent_update","sessionId":"child-20","title":"named after its end"}`)
+		if got := held(); len(got) != 64 {
+			t.Fatalf("the state has %d subagents, want all 64", len(got))
+		}
+		says(64, "running")
+		if got := held(); len(got) != 64 || slices.Contains(got, "child-10") || !slices.Contains(got, "child-20") || !slices.Contains(got, "child-64") {
+			t.Fatalf("the state has %d subagents %q, want 64 without child-10, which has the oldest line of the two that ended", len(got), got)
+		}
+		says(20, "running")
+		says(65, "running")
+		if got := held(); len(got) != 65 || !slices.Contains(got, "child-20") {
+			t.Fatalf("the state has %d subagents %q, want all 65 that run, child-20 among them", len(got), got)
 		}
 	})
 }

@@ -11,6 +11,7 @@ import (
 const (
 	optionsUpdate  = "config_option_update"
 	subagentUpdate = "subagent_update"
+	keptSubagents  = 64
 )
 
 var stateKinds = []string{
@@ -24,6 +25,7 @@ type standing struct {
 	line   int64
 	at     time.Time
 	update fields
+	ended  bool
 }
 
 type aboutLine struct {
@@ -50,10 +52,6 @@ func (h *Hub) keep(params json.RawMessage, at time.Time) {
 	name := topic{session: line.Session, kind: line.Update.Kind}
 	if name.kind == subagentUpdate {
 		name.subagent = line.Update.Subagent
-		if line.Update.State.State == "idle" {
-			delete(h.state, name)
-			return
-		}
 	}
 	var held struct {
 		Update fields `json:"update"`
@@ -61,12 +59,36 @@ func (h *Hub) keep(params json.RawMessage, at time.Time) {
 	if json.Unmarshal(params, &held) != nil {
 		return
 	}
-	now := standing{line: h.lines.last(), at: at, update: maps.Clone(h.state[name].update)}
+	before := h.state[name]
+	now := standing{line: h.lines.last(), at: at, update: maps.Clone(before.update), ended: before.ended}
+	if state := line.Update.State.State; state != "" {
+		now.ended = state == "idle"
+	}
 	if now.update == nil {
 		now.update = make(fields, len(held.Update))
 	}
 	maps.Copy(now.update, held.Update)
 	h.state[name] = now
+	if name.kind == subagentUpdate {
+		h.dropEndedSubagent(name.session)
+	}
+}
+
+func (h *Hub) dropEndedSubagent(session string) {
+	var oldest topic
+	subagents, line := 0, int64(0)
+	for name, held := range h.state {
+		if name.session != session || name.kind != subagentUpdate {
+			continue
+		}
+		subagents++
+		if held.ended && (line == 0 || held.line < line) {
+			oldest, line = name, held.line
+		}
+	}
+	if subagents > keptSubagents && line != 0 {
+		delete(h.state, oldest)
+	}
 }
 
 func (h *Hub) standing() []json.RawMessage {
