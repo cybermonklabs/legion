@@ -36,9 +36,9 @@ func writeRepoRuleSource(t *testing.T, ctx context.Context, database *store.Stor
 
 // TestEachRepositoryColumnOfAPrivateRowMakesItsRepositoryPrivate writes, in a private row of each
 // kept table whose rule names the row's project or issue (repoOwnerRow), a repository of its own
-// into each of its repository columns (RepoCols), read from copyRules, the test adding a private row
-// where the table holds none: after the repository rule no table holds any of them, so each column
-// makes the repository it names private on its own.
+// into each of its repository columns (RepoCols) that this branch's schema holds, read from
+// copyRules, the test adding a private row where the table holds none: after the repository rule no
+// table holds any of them, so each column makes the repository it names private on its own.
 func TestEachRepositoryColumnOfAPrivateRowMakesItsRepositoryPrivate(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -61,7 +61,8 @@ func TestEachRepositoryColumnOfAPrivateRowMakesItsRepositoryPrivate(t *testing.T
 	})
 	for n, table := range tables {
 		rule := copyRules[table]
-		if (rule.Table != copyRuleReplicate && rule.Table != copyRuleGlobal) || len(rule.RepoCols) == 0 {
+		cols := slices.DeleteFunc(slices.Clone(rule.RepoCols), func(col string) bool { return s.column(table, col) == nil })
+		if (rule.Table != copyRuleReplicate && rule.Table != copyRuleGlobal) || len(cols) == 0 {
 			continue
 		}
 		_, where := repoOwnerRow(rule)
@@ -77,7 +78,7 @@ func TestEachRepositoryColumnOfAPrivateRowMakesItsRepositoryPrivate(t *testing.T
 				t.Fatalf("add a private row to %s: %v", table, err)
 			}
 		}
-		for _, col := range rule.RepoCols {
+		for _, col := range cols {
 			repo := strings.ToLower(fmt.Sprintf("own%d-org/%s-%s", n, table, col))
 			if _, err := database.Pool.Exec(ctx, fmt.Sprintf("update %s t set %s = $2 where %s", quoteIdent(table), quoteIdent(col), where), private, repo); err != nil {
 				t.Fatalf("name %s in %s.%s: %v", repo, table, col, err)

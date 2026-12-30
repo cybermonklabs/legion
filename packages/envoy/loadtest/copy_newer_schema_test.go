@@ -20,7 +20,7 @@ var copySchemas = []struct {
 }{
 	{"this branch's schema", false, false, func(t testing.TB) *store.Store { return storetest.Open(t) }},
 	{"the newer schema", true, false, openNewerSchema},
-	{"the schema with person_answers", true, true, openPersonAnswersSchema},
+	{"the schema with person_answers", true, false, openPersonAnswersSchema},
 }
 
 func openNewerSchema(t testing.TB) *store.Store {

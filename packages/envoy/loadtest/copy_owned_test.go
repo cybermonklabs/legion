@@ -252,13 +252,6 @@ func censusOfPrivateText(t *testing.T, s *ownedSchema) {
 	for _, table := range s.keptOwnedTables() {
 		rule := copyRules[table]
 		plain := holdsNoProjectText(rule)
-		for _, list := range [][]string{rule.TextCols, rule.MetaTextCols, slices.Sorted(maps.Keys(rule.KeptCols)), rule.KeyCols, rule.IDCols, rule.ActorCols, rule.TopicCols, rule.TargetCols, rule.UUIDCols, rule.RepoCols, rule.PKCols, {rule.ProjectKeyCol, rule.IssueKeyCol}} {
-			for _, c := range list {
-				if c != "" && s.column(table, c) == nil {
-					t.Errorf("the copy rule of %s names %q, which is no column of it", table, c)
-				}
-			}
-		}
 		for _, c := range s.cols[table] {
 			if _, kept := rule.KeptCols[c.Name]; kept || !isTextBearingType(c.DataType, c.UDTName) || plain[c.Name] || slices.Contains(rule.TextCols, c.Name) {
 				continue

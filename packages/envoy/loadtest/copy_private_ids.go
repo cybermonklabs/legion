@@ -734,7 +734,7 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 		if _, err := tx.Exec(ctx, `set constraints all immediate`); err != nil {
 			return nil, err
 		}
-		if err := dropOldKeyRows(ctx, tx, keyRenames); err != nil {
+		if err := dropOldKeyRows(ctx, tx, byTable, keyRenames); err != nil {
 			return nil, err
 		}
 	}
@@ -1586,7 +1586,7 @@ func (p pausedTrigger) alter(ctx context.Context, tx pgx.Tx, mode string) error 
 	return err
 }
 
-func dropOldKeyRows(ctx context.Context, tx pgx.Tx, renames []copyRename) error {
+func dropOldKeyRows(ctx context.Context, tx pgx.Tx, byTable map[string][]copyRepoColumn, renames []copyRename) error {
 	if len(renames) == 0 {
 		return nil
 	}
@@ -1595,14 +1595,14 @@ func dropOldKeyRows(ctx context.Context, tx pgx.Tx, renames []copyRename) error 
 		olds[i] = regexp.QuoteMeta(r.old)
 	}
 	key := "^(" + strings.Join(olds, "|") + ")(-[0-9]+)?$"
-	for _, table := range slices.Sorted(maps.Keys(copyRules)) {
+	for _, table := range slices.Sorted(maps.Keys(byTable)) {
 		rule := copyRules[table]
 		if rule.Table != copyRuleReplicate && rule.Table != copyRuleGlobal {
 			continue
 		}
 		var cols []string
 		for _, col := range append(slices.Clone(rule.KeyCols), rule.ProjectKeyCol, rule.IssueKeyCol) {
-			if col != "" && !slices.Contains(cols, col) {
+			if col != "" && slices.ContainsFunc(byTable[table], func(c copyRepoColumn) bool { return c.name == col }) && !slices.Contains(cols, col) {
 				cols = append(cols, col)
 			}
 		}
