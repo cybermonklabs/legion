@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase, main, mock
 
 from bazel_patterns import RuleGraph
-from casecap.bun_timeouts import check, parse_sources
+from casecap.bun_timeouts import applies, check, parse_sources
 
 
 class BunTimeoutMoveTest(TestCase):
@@ -29,7 +29,7 @@ class BunTimeoutMoveTest(TestCase):
             rules += [(f"{file.split('.')[0]}_again", file) for file in twice]
             return RuleGraph([json.dumps({"type": "RULE", "rule": {
                 "name": f"//test:{name}", "ruleClass": "sh_test",
-                "ruleInput": [f"//test:{file}"],
+                "ruleInput": [f"//test:{file}", "//test:.keep"],
                 "attribute": [{"name": "args", "stringListValue": args}],
             }}) for name, file in rules])
 
@@ -451,6 +451,7 @@ class BunTimeoutMoveTest(TestCase):
             contextlib.chdir(directory),
             mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "false"}),
             mock.patch("casecap.bun_timeouts.parse_sources", side_effect=shared_parse),
+            mock.patch("casecap.bun_timeouts.applies", wraps=applies) as matches,
         ):
             local_compiler = Path("node_modules/typescript/lib/typescript.js")
             local_compiler.parent.mkdir(parents=True)
@@ -508,6 +509,8 @@ class BunTimeoutMoveTest(TestCase):
             self.assertIn(rose("n.test.ts", 4, "row", two, 5000, 61000), results["the same copy with a 61 s limit"])
         with self.subTest(case="the scanner runs once"):
             self.assertEqual(len(scanner_calls), 1, scanner_calls)
+        with self.subTest(case="move detection does not match unrelated dependencies against Bun commands"):
+            self.assertNotIn("test/.keep", {call.args[0] for call in matches.call_args_list})
 
 
 if __name__ == "__main__":

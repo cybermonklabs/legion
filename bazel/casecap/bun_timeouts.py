@@ -893,30 +893,31 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
             if target not in new_targets and new_limit > old_limit:
                 problems.append(f"{target}: inherited Bun default rose from {old_limit} to {new_limit} ms")
             effective.append((target, directory, words, old_dir, old_words, old_limit, new_limit, members))
-        ran = set()
-        base_runners, head_runners = defaultdict(set), defaultdict(set)
-        for target, (directory, words) in old_commands.items():
-            for label in previous_graph.sources(previous_graph.deps([target])):
-                path = label[2:].replace(":", "/", 1).lstrip("/")
-                if applies(path, directory, words):
-                    ran.add(path)
-                    base_runners[path].add(target)
-        for target, directory, words, old_dir, old_words, old_limit, new_limit, members in effective:
-            for path in members:
-                if applies(path, directory, words):
-                    head_runners[path].add(target)
         deleted = {path: scanned[key] for path, key in before_ids.items() if path not in head_files}
-        kept = {
-            path: scanned[key]["calls"] for path, key in before_ids.items() if path in head_files and path in changed
-        }
         checked = after_ids if scope is None else {
             path: key for path, key in after_ids.items() if path in scope
         }
-        moves = allocate_moves(
-            {path: scanned[key]["calls"] for path, key in checked.items() if path not in old_files}, deleted, kept,
-            {path for path in deleted if old_tables.get(path) or path not in ran},
-            runners=(base_runners, head_runners),
-        ) if deleted else {}
+        added = {path: scanned[key]["calls"] for path, key in checked.items() if path not in old_files}
+        moves = {}
+        if deleted and added:
+            kept = {
+                path: scanned[key]["calls"] for path, key in before_ids.items() if path in head_files and path in changed
+            }
+            base_runners, head_runners = defaultdict(set), defaultdict(set)
+            for target, (directory, words) in old_commands.items():
+                for label in previous_graph.sources(previous_graph.deps([target])):
+                    path = label[2:].replace(":", "/", 1).lstrip("/")
+                    if path in deleted and applies(path, directory, words):
+                        base_runners[path].add(target)
+            for target, directory, words, old_dir, old_words, old_limit, new_limit, members in effective:
+                for path in members & added.keys():
+                    if applies(path, directory, words):
+                        head_runners[path].add(target)
+            moves = allocate_moves(
+                added, deleted, kept,
+                {path for path in deleted if old_tables.get(path) or path not in base_runners},
+                runners=(base_runners, head_runners),
+            )
         for path, key in checked.items():
             current = scanned[key]
             prior = scanned.get(before_ids.get(path), {"calls": [], "problems": []})
