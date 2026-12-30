@@ -22,6 +22,35 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func TestProjectStoredOrderCountsOnlyOwnAndPublicProjects(t *testing.T) {
+	t.Parallel()
+	for _, part := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"a public project counts no hidden issue", storedOrderCountsNoHiddenIssue},
+		{"the project's daemon reads the same order", storedOrderIsWhatItsDaemonReads},
+		{"a private project counts no second private one", storedOrderOfAPrivateProjectCountsNoSecondOne},
+		{"a restored project moves it once", storedOrderFollowsARestoredProjectOnce},
+		{"a switch raises it before publication", storedOrderRisesWithASwitchBeforePublication},
+		{"a switch under a fixed snapshot is refused", storedOrderRefusesASwitchUnderAFixedSnapshot},
+		{"a delivery under a fixed snapshot is refused", storedOrderRefusesADeliveryUnderAFixedSnapshot},
+		{"a write that a switch waits for", storedOrderFollowsAWriteThatASwitchWaitsFor},
+		{"every writer stores one order", storedOrderIsOneForEveryWriter},
+		{"every writer stores one order beside a hidden project", storedOrderIsOneBesideAHiddenProject},
+		{"a writer who cannot see the project", storedOrderMovesForAWriterWhoCannotSeeIt},
+		{"each rule grants its own step", storedOrderRulesGrantOnlyTheirOwnStep},
+		{"a hidden write records no other writer's move", storedOrderLeavesAnotherWritersMoveToIt},
+		{"a return to the announced order is announced", storedOrderAnnouncesAReturnAtItsNewRevision},
+		{"deliveries that move it and return it", storedOrderAnnouncesDeliveriesThatReturnIt},
+		{"a limited member reads what they see", storedOrderReadCountsWhatItsReaderSees},
+		{"its event is cut for its reader", storedOrderEventIsCutForItsReader},
+		{"a delivered blocker moves the orders that count it", storedOrderFollowsADeliveryThatItCounts},
+	} {
+		t.Run(part.name, part.run)
+	}
+}
+
 type storedOrderRig struct {
 	accessFixture
 	served *server
@@ -104,7 +133,7 @@ func (r storedOrderRig) requireStoredOrder(t *testing.T, what, project string, c
 	}
 }
 
-func TestAHiddenIssueMovesNoStoredOrder(t *testing.T) {
+func storedOrderCountsNoHiddenIssue(t *testing.T) {
 	t.Parallel()
 	r := newStoredOrderRig(t)
 	q := r.issues(t, "QUEUE", "m", "n", "o")
@@ -151,7 +180,34 @@ func TestAHiddenIssueMovesNoStoredOrder(t *testing.T) {
 	requirePublishedOrder(t, r.handler, r.database, "the same change of a public issue", "QUEUE", 4, q[0], q[1], q[2])
 }
 
-func TestAPrivateProjectsStoredOrderCountsNoSecondPrivateProject(t *testing.T) {
+func storedOrderIsWhatItsDaemonReads(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRigOn(t, testServerOptions{admins: []string{accessAdmin}})
+	seedMember(t, rig.database, rig.deps, accessOwner, "full", "")
+	r := storedOrderRig{accessFixture: accessFixture{handler: rig.handler, database: rig.database, deps: rig.deps}, served: rig.served}
+	q := r.issues(t, "QUEUE", "m", "n")
+	h := r.issues(t, "HIDE", "a")
+	r.patch(t, accessOwner, h[0], map[string]any{"needs_add": []string{q[1]}})
+	caller := newBrokerCaller(t)
+	const daemonToken = "the-queue-daemons-broker-token"
+	rig.broker.Says(daemonToken, liveDaemonTokenOf(caller.jkt, "QUEUE"))
+	for _, want := range []struct {
+		what string
+		keys []string
+	}{{"while HIDE is public", []string{q[1], q[0]}}, {"once HIDE is private", q}} {
+		response := rig.serve(caller.presenting(t, http.MethodGet, "/api/v2/projects/QUEUE/rank-order", daemonToken, nil))
+		requireTaken(t, "the daemon's read of QUEUE's order "+want.what, response, http.StatusOK)
+		read, owner := decodeBody[projectRankOrderAnswer](t, response), r.order(t, "QUEUE", accessOwner)
+		if !slices.Equal(read.Keys, want.keys) || read.Revision != owner.Revision {
+			t.Errorf("%s QUEUE's daemon reads %+v, want the keys %v at the owner's revision %d", want.what, read, want.keys, owner.Revision)
+		}
+		if owner.Keys[0] == q[1] {
+			r.turnPrivate(t, "HIDE")
+		}
+	}
+}
+
+func storedOrderOfAPrivateProjectCountsNoSecondOne(t *testing.T) {
 	t.Parallel()
 	r := newStoredOrderRig(t)
 	q := r.issues(t, "QUEUE", "m", "n", "o")
@@ -174,7 +230,7 @@ func TestAPrivateProjectsStoredOrderCountsNoSecondPrivateProject(t *testing.T) {
 	r.requireStoredOrder(t, "the switch of HIDE to public", "QUEUE", 2, q[1], q[2], q[0])
 }
 
-func TestARestoredPrivateProjectStoresTheOrderItMovesOnce(t *testing.T) {
+func storedOrderFollowsARestoredProjectOnce(t *testing.T) {
 	t.Parallel()
 	r := newStoredOrderRig(t)
 	q := r.issues(t, "QUEUE", "m", "n")
@@ -195,7 +251,7 @@ func TestARestoredPrivateProjectStoresTheOrderItMovesOnce(t *testing.T) {
 	}
 }
 
-func TestASwitchCountsConnectedOrdersBeforePublication(t *testing.T) {
+func storedOrderRisesWithASwitchBeforePublication(t *testing.T) {
 	t.Parallel()
 	for _, plainSQL := range []bool{false, true} {
 		for _, blocker := range []int{0, 1} {
@@ -242,77 +298,177 @@ func (r storedOrderRig) hiddenBesideQueue(t *testing.T) (queue []string, hidden 
 	return queue, hidden
 }
 
-func TestASwitchUnderAFixedSnapshotStoresNothing(t *testing.T) {
-	t.Parallel()
-	r := newStoredOrderRig(t)
-	q, hidden := r.hiddenBesideQueue(t)
-	fixed, err := r.database.Pool.BeginTx(t.Context(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = fixed.Rollback(context.WithoutCancel(t.Context())) }()
-	var links int
-	if err := fixed.QueryRow(t.Context(), `select count(*) from issue_links`).Scan(&links); err != nil || links != 0 {
-		t.Fatalf("the snapshot holds %d links (%v), want none", links, err)
-	}
-	r.patch(t, accessOwner, hidden, map[string]any{"needs_add": []string{q[1]}})
-	before, head := r.order(t, "QUEUE", accessFull), eventHead(t, r.database)
+const withoutTheIsolationGuard = `create or replace function delivery_rank_read_committed(p_function text) returns void language sql stable as $$ select $$`
 
-	_, err = fixed.Exec(t.Context(), `update projects set visibility = 'public' where key = 'HIDE'`)
-	if !store.ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) {
-		t.Errorf("the switch of HIDE: %v, want SQLSTATE %s", err, pgerrcode.ObjectNotInPrerequisiteState)
-	}
-	if err := fixed.Rollback(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	r.publishOrders(t)
-	var visibility string
-	if err := r.database.Pool.QueryRow(t.Context(), `select visibility from projects where key = 'HIDE'`).Scan(&visibility); err != nil {
-		t.Fatal(err)
-	}
-	after := r.order(t, "QUEUE", accessFull)
-	if visibility != model.ProjectPrivate || after.Revision != before.Revision || !slices.Equal(after.Keys, q) || eventHead(t, r.database) != head {
-		t.Errorf("the refused switch left HIDE %s, QUEUE at %+v and event head %d; want private, the keys %v at revision %d and head %d",
-			visibility, after, eventHead(t, r.database), q, before.Revision, head)
+func storedOrderRefusesASwitchUnderAFixedSnapshot(t *testing.T) {
+	t.Parallel()
+	for _, guarded := range []bool{true, false} {
+		t.Run(fmt.Sprintf("guarded %t", guarded), func(t *testing.T) {
+			t.Parallel()
+			r := newStoredOrderRig(t)
+			q, hidden := r.hiddenBesideQueue(t)
+			if !guarded {
+				seedExec(t, r.database, "take the isolation guard away", withoutTheIsolationGuard)
+			}
+			fixed, err := r.database.Pool.BeginTx(t.Context(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = fixed.Rollback(context.WithoutCancel(t.Context())) }()
+			var links int
+			if err := fixed.QueryRow(t.Context(), `select count(*) from issue_links`).Scan(&links); err != nil || links != 0 {
+				t.Fatalf("the snapshot holds %d links (%v), want none", links, err)
+			}
+			r.patch(t, accessOwner, hidden, map[string]any{"needs_add": []string{q[1]}})
+			before, head := r.order(t, "QUEUE", accessFull), eventHead(t, r.database)
+
+			_, err = fixed.Exec(t.Context(), `update projects set visibility = 'public' where key = 'HIDE'`)
+			if !guarded {
+				if err == nil {
+					err = fixed.Commit(t.Context())
+				}
+				after := r.order(t, "QUEUE", accessFull)
+				if err != nil || after.Revision != before.Revision || !slices.Equal(after.Keys, []string{q[1], q[0]}) {
+					t.Errorf("control: the unguarded switch (%v) left QUEUE at %+v, was %+v; want the moved order [%s %s] at the old revision", err, after, before, q[1], q[0])
+				}
+				return
+			}
+			if !store.ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) {
+				t.Errorf("the switch of HIDE: %v, want SQLSTATE %s", err, pgerrcode.ObjectNotInPrerequisiteState)
+			}
+			if err := fixed.Rollback(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			r.publishOrders(t)
+			var visibility string
+			if err := r.database.Pool.QueryRow(t.Context(), `select visibility from projects where key = 'HIDE'`).Scan(&visibility); err != nil {
+				t.Fatal(err)
+			}
+			after := r.order(t, "QUEUE", accessFull)
+			if visibility != model.ProjectPrivate || after.Revision != before.Revision || !slices.Equal(after.Keys, q) || eventHead(t, r.database) != head {
+				t.Errorf("the refused switch left HIDE %s, QUEUE at %+v and event head %d; want private, the keys %v at revision %d and head %d",
+					visibility, after, eventHead(t, r.database), q, before.Revision, head)
+			}
+		})
 	}
 }
 
-func TestASwitchCountsALinkCommittedWhileItWaits(t *testing.T) {
+func storedOrderRefusesADeliveryUnderAFixedSnapshot(t *testing.T) {
 	t.Parallel()
 	r := newStoredOrderRig(t)
-	q, hidden := r.hiddenBesideQueue(t)
-	before := r.order(t, "QUEUE", accessFull)
-	gate, err := r.database.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
+	enablePlannedBlockerDelivery(t, r.database)
+	q := r.issues(t, "QUEUE", "m")
+	blocker := r.issues(t, "SIDE", "b")[0]
+	r.patch(t, accessOwner, q[0], map[string]any{"needs_add": []string{blocker}})
+	r.publishOrders(t)
+	plan := func(isolation pgx.TxIsoLevel, task string) error {
+		return pgx.BeginTxFunc(t.Context(), r.database.Pool, pgx.TxOptions{IsoLevel: isolation}, func(tx pgx.Tx) error {
+			_, err := tx.Exec(t.Context(), `insert into workflow_task_slots (issue_key, task_key, task_id, merges) values ($1, 'default/' || $2::text, $2::text, true)`, blocker, task)
+			return err
+		})
 	}
-	defer func() { _ = gate.Rollback(context.WithoutCancel(t.Context())) }()
-	if _, err := gate.Exec(t.Context(), `select 1 from delivery_rank_project_revisions where project_key = 'HIDE' for update`); err != nil {
-		t.Fatal(err)
+	planned := func() (count int) {
+		if err := r.database.Pool.QueryRow(t.Context(), `select count(*) from workflow_task_slots where issue_key = $1`, blocker).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
 	}
-	linked := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		linked <- r.send(t, http.MethodPatch, "/api/v1/issues/"+hidden, map[string]any{"needs_add": []string{q[1]}}, accessOwner)
-	}()
-	waitForDatabaseLocks(t, gate, 1)
-	switched := make(chan error, 1)
-	go func() {
-		_, err := r.database.Pool.Exec(context.WithoutCancel(t.Context()), `update projects set visibility = 'public' where key = 'HIDE'`)
-		switched <- err
-	}()
-	waitForDatabaseLocks(t, gate, 2)
-	if err := gate.Commit(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	requireTaken(t, "link "+hidden+" to "+q[1], awaitResponse(t, linked), http.StatusOK)
-	if err := testwait.Receive(t, "the switch of HIDE", switched); err != nil {
-		t.Fatal(err)
-	}
-	if after := r.order(t, "QUEUE", accessFull); after.Revision != before.Revision+1 || !slices.Equal(after.Keys, []string{q[1], q[0]}) {
-		t.Errorf("the switch left QUEUE at %+v, was %+v; want the keys [%s %s] at the next revision", after, before, q[1], q[0])
+	before, head := r.order(t, "QUEUE", accessFull), eventHead(t, r.database)
+	if err := plan(pgx.RepeatableRead, "one"); !store.ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) {
+		t.Errorf("the planned merge at %s: %v, want SQLSTATE %s", pgx.RepeatableRead, err, pgerrcode.ObjectNotInPrerequisiteState)
 	}
 	r.publishOrders(t)
-	r.requireStoredOrder(t, "the switch that waited for the link", "QUEUE", 1, q[1], q[0])
+	if after := r.order(t, "QUEUE", accessFull); planned() != 0 || after.Revision != before.Revision || eventHead(t, r.database) != head {
+		t.Errorf("the refused delivery input left %d planned merges, QUEUE at %+v and event head %d; want none, revision %d and head %d",
+			planned(), after, eventHead(t, r.database), before.Revision, head)
+	}
+	if err := plan(pgx.ReadCommitted, "one"); err != nil {
+		t.Fatal(err)
+	}
+	if after := r.order(t, "QUEUE", accessFull); planned() != 1 || after.Revision != before.Revision+1 {
+		t.Errorf("the same write at %s left %d planned merges and QUEUE at %+v, want one and revision %d", pgx.ReadCommitted, planned(), after, before.Revision+1)
+	}
+	seedExec(t, r.database, "take the isolation guard away", withoutTheIsolationGuard)
+	if err := plan(pgx.RepeatableRead, "two"); err != nil || planned() != 2 {
+		t.Errorf("control: without the guard the write at %s answers %v and leaves %d planned merges, want it committed", pgx.RepeatableRead, err, planned())
+	}
+}
+
+func storedOrderFollowsAWriteThatASwitchWaitsFor(t *testing.T) {
+	t.Parallel()
+	type crossing struct {
+		queue []string
+		write func() error
+	}
+	link := func(t *testing.T, r storedOrderRig) crossing {
+		q, hidden := r.hiddenBesideQueue(t)
+		return crossing{q, func() error {
+			response := r.send(t, http.MethodPatch, "/api/v1/issues/"+hidden, map[string]any{"needs_add": []string{q[1]}}, accessOwner)
+			if response.Code != http.StatusOK {
+				return fmt.Errorf("link %s to %s: %d %s", hidden, q[1], response.Code, response.Body.String())
+			}
+			return nil
+		}}
+	}
+	delivery := func(t *testing.T, r storedOrderRig) crossing {
+		enablePlannedBlockerDelivery(t, r.database)
+		q, blocker := r.tieOnABlocker(t, "HIDE")
+		r.recordMerge(t, blocker)
+		r.turnPrivate(t, "HIDE")
+		return crossing{q, func() error { return r.finalizeMerge(t.Context(), blocker) }}
+	}
+	for _, test := range []struct {
+		name          string
+		seed          func(*testing.T, storedOrderRig) crossing
+		to            string
+		order         [2]int
+		raised, event int
+	}{
+		{"an issue write, the project shown", link, model.ProjectPublic, [2]int{1, 0}, 1, 1},
+		{"an issue write, the project hidden", link, model.ProjectPrivate, [2]int{0, 1}, 2, 2},
+		{"a delivery, the project shown", delivery, model.ProjectPublic, [2]int{1, 0}, 1, 1},
+		{"a delivery, the project hidden", delivery, model.ProjectPrivate, [2]int{1, 0}, 2, 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			r := newStoredOrderRig(t)
+			crossed := test.seed(t, r)
+			if test.to == model.ProjectPrivate {
+				r.turnPublic(t, "HIDE")
+			}
+			before, published := r.order(t, "QUEUE", accessFull), len(rankOrderPublications(t, r.database, "QUEUE"))
+			gate, err := r.database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = gate.Rollback(context.WithoutCancel(t.Context())) }()
+			if tag, err := gate.Exec(t.Context(), `select 1 from delivery_rank_project_revisions where project_key = 'HIDE' for update`); err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("hold HIDE's revision: %d rows, %v", tag.RowsAffected(), err)
+			}
+			written, switched := make(chan error, 1), make(chan error, 1)
+			go func() { written <- crossed.write() }()
+			waitForDatabaseLocks(t, gate, 1)
+			go func() {
+				_, err := r.database.Pool.Exec(context.WithoutCancel(t.Context()), `update projects set visibility = $1 where key = 'HIDE'`, test.to)
+				switched <- err
+			}()
+			waitForDatabaseLocks(t, gate, 2)
+			if err := gate.Commit(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			for what, done := range map[string]chan error{"the write": written, "the switch of HIDE": switched} {
+				if err := testwait.Receive(t, what, done); err != nil {
+					t.Fatalf("%s: %v", what, err)
+				}
+			}
+			want := []string{crossed.queue[test.order[0]], crossed.queue[test.order[1]]}
+			if after := r.order(t, "QUEUE", accessFull); after.Revision != before.Revision+int64(test.raised) || !slices.Equal(after.Keys, want) {
+				t.Errorf("the crossing left QUEUE at %+v, was %+v; want the keys %v at revision %d", after, before, want, before.Revision+int64(test.raised))
+			}
+			r.publishOrders(t)
+			r.requireStoredOrder(t, "the crossing", "QUEUE", published+test.event, want...)
+		})
+	}
 }
 
 func limitedToQueue(ctx context.Context, route string, rules ...store.OwnerRule) context.Context {
@@ -344,7 +500,7 @@ func (r storedOrderRig) storeStatus(ctx context.Context, pool *store.Pool, actor
 	})
 }
 
-func TestEveryWriterStoresTheOrderOfEveryCountedIssue(t *testing.T) {
+func storedOrderIsOneForEveryWriter(t *testing.T) {
 	t.Parallel()
 	for _, writer := range []struct {
 		name  string
@@ -389,7 +545,97 @@ func TestEveryWriterStoresTheOrderOfEveryCountedIssue(t *testing.T) {
 	}
 }
 
-func TestTheOrderReadRuleGrantsNoOrderWrite(t *testing.T) {
+func storedOrderIsOneBesideAHiddenProject(t *testing.T) {
+	t.Parallel()
+	for _, writer := range []struct {
+		name  string
+		write func(t *testing.T, r storedOrderRig, key string)
+	}{
+		{"a member of both projects", func(t *testing.T, r storedOrderRig, key string) {
+			r.patch(t, accessOwner, key, map[string]any{"status": "backlog"})
+		}},
+		{"a person who cannot see HIDE", func(t *testing.T, r storedOrderRig, key string) {
+			r.patch(t, accessFull, key, map[string]any{"status": "backlog"})
+		}},
+		{"Dispatch itself", func(t *testing.T, r storedOrderRig, key string) {
+			if err := r.storeStatus(t.Context(), r.database.Pool, model.Actor{Kind: "system", ID: "dispatch"}, key, "backlog"); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(writer.name, func(t *testing.T) {
+			t.Parallel()
+			r := newStoredOrderRig(t)
+			q := r.issues(t, "QUEUE", "m", "n", "o")
+			h := r.issues(t, "HIDE", "a")
+			r.patch(t, accessOwner, h[0], map[string]any{"needs_add": []string{q[2]}})
+			r.turnPrivate(t, "HIDE")
+			r.requireStoredOrder(t, "the switch of HIDE to private", "QUEUE", 2, q...)
+
+			before := r.order(t, "QUEUE", accessOwner).Revision
+			writer.write(t, r, q[1])
+			r.requireStoredOrder(t, "the write of "+writer.name, "QUEUE", 3, q[0], q[2])
+			if after := r.order(t, "QUEUE", accessOwner).Revision; after != before+1 {
+				t.Errorf("%s moved QUEUE's revision from %d to %d, want one more", writer.name, before, after)
+			}
+		})
+	}
+}
+
+func storedOrderMovesForAWriterWhoCannotSeeIt(t *testing.T) {
+	t.Parallel()
+	unseen := func(ctx context.Context) context.Context {
+		return store.WithOwnerRules(store.WithViewer(ctx, store.Viewer{Person: accessFull, Sees: []string{"OPEN"}, Open: true}),
+			"PATCH /api/v1/issues/{key}", []store.OwnerRule{store.OwnerReadsProjectOrderInputs, store.OwnerRecordsProjectOrder})
+	}
+	for _, writer := range []struct {
+		name  string
+		write func(t *testing.T, r storedOrderRig, key string)
+	}{
+		{"by request", func(t *testing.T, r storedOrderRig, key string) {
+			response := r.send(t, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "done"}, accessFull)
+			requireTaken(t, "close "+key, response, http.StatusOK)
+			if strings.Contains(response.Body.String(), "QUEUE") {
+				t.Errorf("the writer's answer names the project that they cannot see: %s", response.Body.String())
+			}
+		}},
+		{"under row security", func(t *testing.T, r storedOrderRig, key string) {
+			if err := r.storeStatus(unseen(t.Context()), storetest.Request(t, r.database).Pool, model.Actor{Kind: "user", ID: accessFull}, key, "done"); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(writer.name, func(t *testing.T) {
+			t.Parallel()
+			r := newStoredOrderRig(t)
+			q := r.issues(t, "QUEUE", "m", "n", "o")
+			open := r.issues(t, "OPEN", "b")
+			r.turnPrivate(t, "QUEUE")
+			r.patch(t, accessOwner, open[0], map[string]any{"needs_add": []string{q[2]}})
+			r.requireStoredOrder(t, "the public lift", "QUEUE", 1, q[2], q[0], q[1])
+			if hidden := r.send(t, http.MethodGet, "/api/v2/projects/QUEUE/rank-order", nil, accessFull); hidden.Code != http.StatusNotFound {
+				t.Fatalf("the writer reads QUEUE's order: %d %s", hidden.Code, hidden.Body.String())
+			}
+
+			before, head := r.order(t, "QUEUE", accessOwner).Revision, eventHead(t, r.database)
+			writer.write(t, r, open[0])
+			r.requireStoredOrder(t, "the write "+writer.name, "QUEUE", 2, q...)
+			if after := r.order(t, "QUEUE", accessOwner).Revision; after != before+1 {
+				t.Errorf("the write %s moved QUEUE's revision from %d to %d, want one more", writer.name, before, after)
+			}
+			for login, sees := range map[string]bool{accessFull: false, accessOwner: true} {
+				path := fmt.Sprintf("/api/v1/events/log?after=%d", head)
+				response := r.send(t, http.MethodGet, path, nil, login)
+				requireTaken(t, "read the events as "+login, response, http.StatusOK)
+				if events := response.Body.String(); strings.Contains(events, "QUEUE") != sees || strings.Contains(events, `"rank_order"`) != sees {
+					t.Errorf("after the write %s, %s reads %s; want QUEUE's order there=%t", writer.name, login, events, sees)
+				}
+			}
+		})
+	}
+}
+
+func storedOrderRulesGrantOnlyTheirOwnStep(t *testing.T) {
 	t.Parallel()
 	r := newStoredOrderRig(t)
 	q := r.issues(t, "QUEUE", "m", "n")
@@ -412,9 +658,21 @@ func TestTheOrderReadRuleGrantsNoOrderWrite(t *testing.T) {
 		t.Errorf("the refused writer left status %s, order %+v and event head %d; want todo, %+v and %d",
 			status, after, eventHead(t, r.database), before, head)
 	}
+
+	for _, other := range []store.OwnerRule{store.OwnerReadsProjectOrderInputs, store.OwnerPlacesIssueRanks, store.OwnerRecordsIssueWrites, store.OwnerManagesProjectAccess} {
+		ctx := limitedToQueue(t.Context(), "PATCH /api/v1/issues/{key}", store.OwnerRecordsProjectOrder)
+		err := pgx.BeginFunc(ctx, storetest.Request(t, r.database).Pool, func(tx pgx.Tx) error {
+			return store.AsOwner(ctx, tx, other, func(pgx.Tx) error {
+				return errors.New("the step ran")
+			})
+		})
+		if !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
+			t.Errorf("a declaration that records an order alone lets a request %q: %v, want it undeclared", other, err)
+		}
+	}
 }
 
-func TestAHiddenWriteRecordsNoMoveOfAnotherWriter(t *testing.T) {
+func storedOrderLeavesAnotherWritersMoveToIt(t *testing.T) {
 	t.Parallel()
 	r := newStoredOrderRig(t)
 	q := r.issues(t, "QUEUE", "m", "n")
@@ -441,7 +699,7 @@ func TestAHiddenWriteRecordsNoMoveOfAnotherWriter(t *testing.T) {
 	r.requireStoredOrder(t, "the switch of OPEN", "QUEUE", 2, q...)
 }
 
-func TestAPendingNewRevisionPublishesEvenWhenTheOrderReturned(t *testing.T) {
+func storedOrderAnnouncesAReturnAtItsNewRevision(t *testing.T) {
 	t.Parallel()
 	r := newStoredOrderRig(t)
 	q := r.issues(t, "QUEUE", "m", "n")
@@ -475,7 +733,38 @@ func TestAPendingNewRevisionPublishesEvenWhenTheOrderReturned(t *testing.T) {
 	}
 }
 
-func TestALimitedMembersOrderHoldsNoLiftItCannotSee(t *testing.T) {
+func storedOrderAnnouncesDeliveriesThatReturnIt(t *testing.T) {
+	t.Parallel()
+	r := newStoredOrderRig(t)
+	enablePlannedBlockerDelivery(t, r.database)
+	q, blocker := r.tieOnABlocker(t, "SIDE")
+	announced := r.order(t, "QUEUE", accessFull)
+	count := len(rankOrderPublications(t, r.database, "QUEUE"))
+	r.recordMerge(t, blocker)
+	if err := r.finalizeMerge(t.Context(), blocker); err != nil {
+		t.Fatal(err)
+	}
+	middle := r.order(t, "QUEUE", accessFull)
+	if !slices.Equal(announced.Keys, q) || !slices.Equal(middle.Keys, []string{q[1], q[0]}) || middle.Revision <= announced.Revision {
+		t.Fatalf("the delivery moved QUEUE from %+v to %+v, want [%s %s] at a newer revision", announced, middle, q[1], q[0])
+	}
+	seedExec(t, r.database, "a second planned merge of the blocker", `insert into workflow_task_slots (issue_key, task_key, task_id, merges)
+		values ($1, 'default/two', 'two', true)`, blocker)
+	newest := r.order(t, "QUEUE", accessFull)
+	if !slices.Equal(newest.Keys, announced.Keys) || newest.Revision <= middle.Revision {
+		t.Fatalf("the second planned merge left QUEUE at %+v, want the keys %v above revision %d", newest, announced.Keys, middle.Revision)
+	}
+	if got := len(rankOrderPublications(t, r.database, "QUEUE")); got != count {
+		t.Fatalf("the stopped publisher left %d order events, want %d", got, count)
+	}
+	r.publishOrders(t)
+	r.requireStoredOrder(t, "two deliveries that return the order", "QUEUE", count+1, announced.Keys...)
+	if got := rankOrderPublications(t, r.database, "QUEUE")[count].Payload.RankRevision; got != newest.Revision {
+		t.Errorf("the order is announced at revision %d, want the newest %d", got, newest.Revision)
+	}
+}
+
+func storedOrderReadCountsWhatItsReaderSees(t *testing.T) {
 	t.Parallel()
 	r := newStoredOrderRig(t)
 	q := r.issues(t, "QUEUE", "m", "n", "o")
@@ -520,7 +809,7 @@ func (f *liveFrames) SendWait(_ context.Context, frame any) error {
 
 func (*liveFrames) Holds(string) bool { return true }
 
-func TestAMovedOrdersEventIsCutForItsReader(t *testing.T) {
+func storedOrderEventIsCutForItsReader(t *testing.T) {
 	t.Parallel()
 	r := newStoredOrderRig(t)
 	q := r.issues(t, "QUEUE", "m", "n", "o")
@@ -637,28 +926,46 @@ func TestAMovedOrdersEventIsCutForItsReader(t *testing.T) {
 	}
 }
 
-func (r storedOrderRig) deliver(t *testing.T, issue string) {
+func (r storedOrderRig) tieOnABlocker(t *testing.T, project string) (queue []string, blocker string) {
 	t.Helper()
-	const number = 71
+	queue = r.issues(t, "QUEUE", "m", "m")
+	blocker = r.issues(t, project, "b")[0]
+	r.patch(t, accessOwner, queue[1], map[string]any{"status": "in_progress"})
+	r.patch(t, accessOwner, queue[1], map[string]any{"needs_add": []string{blocker}})
+	r.publishOrders(t)
+	r.requireStoredOrder(t, "the open blocker of "+project, "QUEUE", 2, queue...)
+	return queue, blocker
+}
+
+const storedOrderPull = 71
+
+func storedOrderMerge() (head, merge string) {
+	return deliveryHeadSHA(storedOrderPull), fmt.Sprintf("%040d", 900000+storedOrderPull)
+}
+
+func (r storedOrderRig) recordMerge(t *testing.T, issue string) {
+	t.Helper()
+	head, merge := storedOrderMerge()
 	seedExec(t, r.database, "the planned merge of "+issue, `insert into workflow_task_slots (issue_key, task_key, task_id, merges)
 		values ($1, 'default/one', 'one', true)`, issue)
 	seedExec(t, r.database, "the pull request of the planned merge", `insert into workflow_task_pull_requests (repo, number, issue_key, task_key)
-		values ($1, $2, $3, 'default/one')`, protectedDeliveryRepo, number, issue)
-	head, merge := deliveryHeadSHA(number), fmt.Sprintf("%040d", 900000+number)
+		values ($1, $2, $3, 'default/one')`, protectedDeliveryRepo, storedOrderPull, issue)
 	seedExec(t, r.database, "its merge", `insert into pull_request_heads
 		(repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, merge_commit_sha)
-		values ($1, $2, $3, 'legion/work-71', 'main', 'merged', $4, 'title', $5)`, protectedDeliveryRepo, number, head, issue, merge)
-	r.publishOrders(t)
-	accessWrite(t, r.database, "finalize the merge of "+issue, func(tx pgx.Tx) error {
-		_, err := r.deps.Events.Append(t.Context(), tx, issueOwner(issue).event("pull_request.finalized", model.Actor{Kind: "system", ID: "delivery"},
-			map[string]any{"repository": protectedDeliveryRepo, "number": number, "base": "main", "state": "merged", "protected": true,
+		values ($1, $2, $3, 'legion/work-71', 'main', 'merged', $4, 'title', $5)`, protectedDeliveryRepo, storedOrderPull, head, issue, merge)
+}
+
+func (r storedOrderRig) finalizeMerge(ctx context.Context, issue string) error {
+	head, merge := storedOrderMerge()
+	return pgx.BeginFunc(ctx, r.database.Pool, func(tx pgx.Tx) error {
+		_, err := r.deps.Events.Append(ctx, tx, issueOwner(issue).event("pull_request.finalized", model.Actor{Kind: "system", ID: "delivery"},
+			map[string]any{"repository": protectedDeliveryRepo, "number": storedOrderPull, "base": "main", "state": "merged", "protected": true,
 				"head": head, "merge": merge}))
 		return err
 	})
-	r.publishOrders(t)
 }
 
-func TestADeliveredBlockerMovesOnlyTheOrdersThatCountIt(t *testing.T) {
+func storedOrderFollowsADeliveryThatItCounts(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name    string
@@ -668,12 +975,8 @@ func TestADeliveredBlockerMovesOnlyTheOrdersThatCountIt(t *testing.T) {
 			t.Parallel()
 			r := newStoredOrderRig(t)
 			enablePlannedBlockerDelivery(t, r.database)
-			q := r.issues(t, "QUEUE", "m", "m")
+			q, blocker := r.tieOnABlocker(t, "SIDE")
 			waiting, active := q[0], q[1]
-			blocker := r.issues(t, "SIDE", "b")[0]
-			r.patch(t, accessOwner, active, map[string]any{"status": "in_progress"})
-			r.patch(t, accessOwner, active, map[string]any{"needs_add": []string{blocker}})
-			requirePublishedOrder(t, r.handler, r.database, "the open public blocker", "QUEUE", 2, waiting, active)
 			count := 2
 			if row.private {
 				r.turnPrivate(t, "SIDE")
@@ -687,7 +990,26 @@ func TestADeliveredBlockerMovesOnlyTheOrdersThatCountIt(t *testing.T) {
 			}
 
 			before := r.order(t, "QUEUE", accessFull).Revision
-			r.deliver(t, blocker)
+			if row.private {
+				for _, status := range []string{"done", "todo"} {
+					r.patch(t, accessOwner, blocker, map[string]any{"status": status})
+					r.publishOrders(t)
+					requirePublishedOrder(t, r.handler, r.database, "the private blocker's status "+status, "QUEUE", count, active, waiting)
+				}
+			}
+			r.recordMerge(t, blocker)
+			r.publishOrders(t)
+			bound := r.order(t, "QUEUE", accessFull)
+			if row.private != (bound.Revision == before) {
+				t.Errorf("the binding of the %s's pull request moved QUEUE's revision from %d to %d", row.name[2:], before, bound.Revision)
+			}
+			if !row.private {
+				requirePublishedOrder(t, r.handler, r.database, "the binding of a public blocker's pull request", "QUEUE", count+1, waiting, active)
+			}
+			if err := r.finalizeMerge(t.Context(), blocker); err != nil {
+				t.Fatal(err)
+			}
+			r.publishOrders(t)
 			after := r.order(t, "QUEUE", accessFull).Revision
 			if row.private {
 				requirePublishedOrder(t, r.handler, r.database, "the delivery of a private blocker", "QUEUE", count, active, waiting)
