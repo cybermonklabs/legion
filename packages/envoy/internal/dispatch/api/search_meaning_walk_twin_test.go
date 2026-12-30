@@ -584,7 +584,7 @@ func newWalkTwinFiltered(t *testing.T, w *walkTwinWorld) *walkTwinFiltered {
 
 var walkTwinPathNames = [...]string{
 	meaningFilteredPass: "pass", meaningFilteredCode: "code read", meaningFilteredWalk: "walk",
-	meaningFilteredFallback: "fallback", meaningFilteredFirstSearch: "first-search walk",
+	meaningFilteredFallback: "fallback", meaningFilteredFirstSearch: "first-search walk", meaningFilteredKept: "kept items",
 }
 
 func (f *walkTwinFiltered) list(t *testing.T, target, graph string, rows int64) (walkTwinAnswer, map[string][]string) {
