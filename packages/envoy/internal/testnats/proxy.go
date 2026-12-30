@@ -34,6 +34,7 @@ type Proxy struct {
 	mu             sync.Mutex
 	delay          time.Duration
 	conns          map[net.Conn]struct{}
+	links          map[*proxyConn]struct{}
 	cut            bool
 	gate           chan struct{}
 	serverGate     chan struct{}
@@ -86,6 +87,7 @@ func StartProxy(t testing.TB, target string, options ...ProxyOption) *Proxy {
 		ctx:      ctx,
 		stop:     stop,
 		conns:    map[net.Conn]struct{}{},
+		links:    map[*proxyConn]struct{}{},
 		atGate:   map[string]bool{},
 		changed:  make(chan struct{}),
 	}
@@ -164,6 +166,21 @@ func (p *Proxy) KeepServerEnds() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.keepServerEnds = true
+}
+
+// ForgetClients ends every connection on the client's side alone, as a gateway does that lost its
+// table. The server's ends stay open, and what a client sent and the proxy still holds is lost.
+func (p *Proxy) ForgetClients() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for c := range p.links {
+		if c.kept {
+			continue
+		}
+		c.kept, c.forgotten = true, true
+		_ = c.client.Close()
+		delete(p.conns, c.client)
+	}
 }
 
 func (p *Proxy) Withhold(subject, contains string) *Withheld {
@@ -401,6 +418,14 @@ func (p *Proxy) join(client net.Conn, number int) {
 		return
 	}
 	c := &proxyConn{number: number, client: client, server: server, subscriptions: map[string]string{}}
+	p.mu.Lock()
+	p.links[c] = struct{}{}
+	p.mu.Unlock()
+	defer func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		delete(p.links, c)
+	}()
 	go p.relay(c, false)
 	p.relay(c, true)
 }
@@ -464,6 +489,7 @@ type proxyConn struct {
 	number         int
 	client, server net.Conn
 	kept           bool
+	forgotten      bool
 	subscriptions  map[string]string
 }
 
@@ -486,6 +512,12 @@ func (p *Proxy) serverEndKept(c *proxyConn) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return c.kept
+}
+
+func (p *Proxy) clientForgotten(c *proxyConn) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return c.forgotten
 }
 
 func (p *Proxy) relay(c *proxyConn, serverToClient bool) {
@@ -552,6 +584,9 @@ func (p *Proxy) relay(c *proxyConn, serverToClient bool) {
 			}
 		}
 		p.pass(serverToClient, "")
+		if !serverToClient && p.clientForgotten(c) {
+			continue
+		}
 		if _, err := dst.Write(chunk.data); err != nil {
 			if serverToClient && p.keepServerEnd(c) {
 				continue
