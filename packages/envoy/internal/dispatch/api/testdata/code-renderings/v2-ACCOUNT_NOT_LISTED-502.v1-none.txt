@@ -1,0 +1,2 @@
+v2 problem v2 ACCOUNT_NOT_LISTED 502, v1 none	502	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#account_not_listed","title":"Bad Gateway","status":502,"detail":"m","code":"ACCOUNT_NOT_LISTED","error":"m"}
+v2 v2 ACCOUNT_NOT_LISTED 502, v1 none	502	application/json	{}	{"code":"ACCOUNT_NOT_LISTED","error":"m"}

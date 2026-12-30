@@ -620,6 +620,33 @@ describe("renderInbound dispatch events", () => {
     });
   });
 
+  test.each([
+    ["a side question that comes late asks for no answer", targetedDispatchPayload, true, []],
+    [
+      "a side question that comes in time asks for one",
+      targetedDispatchPayload,
+      false,
+      ["expects_reply", "reply_with"],
+    ],
+    [
+      "a comment that comes late asks for one",
+      targetedCommentFrame(),
+      true,
+      ["expects_reply", "reply_with"],
+    ],
+  ])("the card of %s", (_, payload, late, asks) => {
+    const { content } = renderInbound(
+      JSON.stringify(envelope({ source: "dispatch", payload, expects_reply: "required" })),
+      reader,
+      undefined,
+      undefined,
+      { late }
+    );
+    const { envoy } = decode(content) as { envoy: Record<string, unknown> };
+
+    expect(["expects_reply", "reply_with"].filter((field) => field in envoy)).toEqual(asks);
+  });
+
   test("decodes a targeted comment with its target and its comment reply hint", () => {
     const rendered = renderInbound(
       JSON.stringify(
@@ -2459,6 +2486,22 @@ describe("renderInbound dispatch events", () => {
       expect(payloadOf("issue.created", { ...issue, forced: null }).forced).toBeUndefined();
     });
 
+    test("a task dependency wake, as Dispatch publishes it, is shown to no session that follows the issue", () => {
+      const wake = JSON.parse(
+        readFileSync(
+          new URL(
+            "../../../contracts/fixtures/dispatch-events/task-dependency-wake.json",
+            import.meta.url
+          ),
+          "utf8"
+        )
+      ) as { topic: string; payload: string };
+      expect(renderInbound(JSON.stringify(wake), reader, wake.topic).skip).toBe(true);
+      const unsigned = { ...JSON.parse(wake.payload), actor: undefined };
+      const shown = { ...wake, payload: JSON.stringify(unsigned) };
+      expect(renderInbound(JSON.stringify(shown), reader, wake.topic).skip).toBe(false);
+    });
+
     describe("a check.state_changed card", () => {
       const fixture = JSON.parse(
         readFileSync(
@@ -3780,6 +3823,49 @@ describe("a body an event carried only in part", () => {
       `the body is its first part only; read it whole with GET /api/v1/comments/${targetedCommentID}`
     );
   });
+
+  test.each([
+    {
+      name: "a comment",
+      frame: targetedCommentFrame({
+        ...targetedComment,
+        body: "",
+        body_truncated: true,
+        payload_omitted: true,
+        mentions: [],
+      }),
+      id: targetedCommentDeliveryID,
+      read: `GET /api/v1/comments/${targetedCommentID}`,
+    },
+    {
+      name: "a message",
+      frame: (() => {
+        const frame = JSON.parse(targetedDispatchPayload) as {
+          event: { payload: Record<string, unknown> };
+        };
+        Object.assign(frame.event.payload, {
+          body: "",
+          body_truncated: true,
+          payload_omitted: true,
+        });
+        return JSON.stringify(frame);
+      })(),
+      id: targetedMessageID,
+      read: `GET /api/v1/messages/${targetedMessageID}`,
+    },
+  ])(
+    "a delivery of $name whose payload was left out names the read of its body",
+    ({ frame, id, read }) => {
+      const rendered = renderInbound(
+        JSON.stringify(envelope({ source: "dispatch", payload: frame })),
+        reader
+      );
+
+      expect(rendered.delivery).toMatchObject({ id, body: "", bodyTruncated: true });
+      const decoded = decode(rendered.content) as { envoy: Record<string, unknown> };
+      expect(decoded.envoy.body_note).toContain(read);
+    }
+  );
 
   test("a delivery whose body rode whole carries neither", () => {
     const rendered = renderInbound(

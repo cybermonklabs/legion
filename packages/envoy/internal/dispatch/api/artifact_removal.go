@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -124,16 +125,6 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 		}
 		lensed = slices.ContainsFunc(placed, func(tuple graphstore.Tuple) bool { return tuple.FromKind == graphstore.KindLens })
 	}
-	for _, clear := range artifactRemovalClears(artifact) {
-		if _, err := tx.Exec(ctx, clear.statement, clear.args...); err != nil {
-			s.WriteHandlerError(w, r, fmt.Errorf("clear the %s of the removed document: %w", clear.what, err))
-			return
-		}
-	}
-	if err := refs.ForgetDocument(ctx, tx, artifact.ID); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	var goneNode graphstore.Uncaused
 	if fits {
 		if !held {
@@ -161,6 +152,20 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if _, err := tx.Exec(ctx, `select from artifacts where id = $1 for update`, artifact.ID); err != nil {
+		s.WriteHandlerError(w, r, fmt.Errorf("lock the removed document %s: %w", artifact.ID, err))
+		return
+	}
+	for _, clear := range artifactRemovalClears(artifact) {
+		if _, err := tx.Exec(ctx, clear.statement, clear.args...); err != nil {
+			s.WriteHandlerError(w, r, fmt.Errorf("clear the %s of the removed document: %w", clear.what, err))
+			return
+		}
+	}
+	if err := refs.ForgetDocument(ctx, tx, artifact.ID); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	if _, err := tx.Exec(ctx, `delete from artifacts where id = $1`, artifact.ID); err != nil {
 		s.WriteHandlerError(w, r, fmt.Errorf("remove the document %s: %w", artifact.ID, err))
 		return
@@ -175,7 +180,7 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	sent, err := docs.AnnounceDocumentRemoved(ctx, tx, artifact.ID)
+	signals, err := docs.AnnounceDocumentRemoved(ctx, tx, artifact.ID)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -192,7 +197,7 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Publish(ctx, event)
-	s.Deps.Docs.CountRoomSyncSends(sent)
+	s.Deps.Docs.PublishRoomSignals(signals)
 	if err := s.Deps.Docs.Evict(context.WithoutCancel(ctx), artifact.ID); err != nil {
 		slog.Error("dispatch: close the editor room of a removed document", "artifact", artifact.ID, "error", err)
 	}
@@ -213,11 +218,11 @@ func artifactRowIsUntouched(artifact model.Artifact) error {
 	return nil
 }
 
-func artifactIsUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact) error {
+func artifactIsUntouched(ctx context.Context, q core.Queryer, artifact model.Artifact) error {
 	var versionCount int
 	var madeWithContent, writtenSince bool
 	var settledThrough int64
-	if err := tx.QueryRow(ctx, `
+	if err := q.QueryRow(ctx, `
 		select count(*)::int,
 		       coalesce(bool_or(v.number = 1 and coalesce(`+versions.DocumentSizeOf("v")+`, 0) > 0), false),
 		       coalesce(bool_or(v.number <> 1 and coalesce(`+versions.DocumentSizeOf("v")+`, 0) > 0), false),
@@ -238,7 +243,7 @@ func artifactIsUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact
 		return artifactNotUntouched(artifact, "it holds no version at all")
 	}
 	var unsettled bool
-	if err := tx.QueryRow(ctx, `
+	if err := q.QueryRow(ctx, `
 		select exists(select 1 from doc_updates where artifact_id = $1 and version > $2)
 	`, artifact.ID, settledThrough).Scan(&unsettled); err != nil {
 		return fmt.Errorf("read the unsettled edits of %s: %w", artifact.ID, err)
@@ -249,12 +254,12 @@ func artifactIsUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact
 	var points struct {
 		comment, ask, approval, review, result, read bool
 	}
-	if err := tx.QueryRow(ctx, `
+	if err := q.QueryRow(ctx, `
 		select exists(select 1 from comments c
 		              where c.artifact_id = $1 or c.anchor->>'artifact_id' = $2),
-		       exists(select 1 from asks k where k.kind <> 'approval'
+		       exists(select 1 from `+askrows.Judged(askrows.Kind, askrows.ArtifactID, askrows.BlockArtifactID, askrows.Anchor)+` k where k.kind <> 'approval'
 		              and (k.artifact_id = $1 or k.block_artifact_id = $1 or k.anchor->>'artifact_id' = $2)),
-		       exists(select 1 from asks k where k.kind = 'approval'
+		       exists(select 1 from `+askrows.Judged(askrows.Kind, askrows.ArtifactID, askrows.BlockArtifactID, askrows.Approval)+` k where k.kind = 'approval'
 		              and (k.artifact_id = $1 or k.block_artifact_id = $1
 		                   or jsonb_path_query_array(k.approval, '$."documents"[*]."artifact_id"') @> to_jsonb($2::text))),
 		       exists(select 1 from artifact_reviews w where w.artifact_id = $1),
@@ -279,7 +284,7 @@ func artifactIsUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact
 	case points.read:
 		return artifactNotUntouched(artifact, "a person has read it")
 	}
-	cited, err := refs.DocumentIsCited(ctx, tx, artifact.ID, artifact.RefKey)
+	cited, err := refs.DocumentIsCited(ctx, q, artifact.ID, artifact.RefKey)
 	if err != nil {
 		return err
 	}

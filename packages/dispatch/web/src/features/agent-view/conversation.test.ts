@@ -132,6 +132,87 @@ describe("the live conversation", () => {
     ]);
   });
 
+  describe("the row of a turn stays the same object until something it draws changes", () => {
+    const call = (seq: number, id: string, at: number): AgentStreamFrame => ({
+      kind: "message",
+      message: {
+        at,
+        id,
+        parts: [
+          { argsText: "{}", toolCallId: `call-${id}`, toolName: "bash", type: "tool-call" },
+          { argsText: "{}", toolCallId: `again-${id}`, toolName: "bash", type: "tool-call" },
+        ],
+        role: "assistant",
+        streaming: false,
+      },
+      seq,
+      v: 1,
+    });
+    const result = (seq: number, toolCallId: string, output: string): AgentStreamFrame => ({
+      kind: "tool-result",
+      result: { at: 90, isError: false, output, toolCallId, toolName: "bash" },
+      seq,
+      v: 1,
+    });
+    const TURNS = [
+      message(1, "a10", 10, "First", false),
+      call(2, "a20", 20),
+      call(3, "a30", 30),
+      result(4, "call-a20", "one"),
+    ];
+    const changedBy = (frames: readonly AgentStreamFrame[]): string[] => {
+      const before = applyFrames(EMPTY_CONVERSATION, TURNS);
+      const drawn = new Set(toThreadMessages(before));
+      return toThreadMessages(applyFrames(before, frames)).flatMap((row) =>
+        drawn.has(row) ? [] : [row.id ?? ""]
+      );
+    };
+
+    test("a new turn makes its own row and no other", () => {
+      expect(changedBy([message(5, "a40", 40, "Last", true)])).toEqual(["a40"]);
+    });
+
+    test("another snapshot of a turn makes that row again", () => {
+      expect(changedBy([message(5, "a10", 10, "First, longer", false)])).toEqual(["a10"]);
+    });
+
+    test("a result makes the row of its call again, whichever call of the turn it ends", () => {
+      expect(changedBy([result(5, "call-a30", "two")])).toEqual(["a30"]);
+      expect(changedBy([result(5, "again-a30", "two")])).toEqual(["a30"]);
+    });
+
+    test("a newer result of an ended call shows in its row", () => {
+      const before = applyFrames(EMPTY_CONVERSATION, TURNS);
+      toThreadMessages(before);
+      const rows = toThreadMessages(applyFrames(before, [result(5, "call-a20", "one, whole")]));
+
+      expect(rows[1]?.content?.[0]).toMatchObject({ result: "one, whole", type: "tool-call" });
+    });
+
+    test("a page of earlier turns keeps every row that stands", () => {
+      const before = applyFrames(EMPTY_CONVERSATION, TURNS);
+      const drawn = new Set(toThreadMessages(before));
+      const rows = toThreadMessages(mergeHistory(before, [message(1, "a5", 5, "Older", false)]));
+
+      expect(rows.map((row) => [row.id, drawn.has(row)])).toEqual([
+        ["a5", false],
+        ["a10", true],
+        ["a20", true],
+        ["a30", true],
+      ]);
+    });
+
+    test("two states that hold the same turn with different results each show their own", () => {
+      const shared = applyFrames(EMPTY_CONVERSATION, TURNS);
+      const other = applyFrames(shared, [result(5, "call-a20", "other")]);
+      const output = (state: AgentConversation) => toThreadMessages(state)[1]?.content?.[0];
+
+      expect(output(shared)).toMatchObject({ result: "one" });
+      expect(output(other)).toMatchObject({ result: "other" });
+      expect(output(shared)).toMatchObject({ result: "one" });
+    });
+  });
+
   // If this test fails because it is brittle, delete it.
   test("a duplicate replay reuses the conversation but a rejected snapshot advances its sequence", () => {
     const final = message(10, "a50", 50, "Final", false);
@@ -315,11 +396,12 @@ describe("the live conversation", () => {
       [result, call],
     ]) {
       const state = applyFrames(EMPTY_CONVERSATION, frames);
-      expect(toThreadMessages(state)[0]?.content).toEqual([
+      expect<unknown>(toThreadMessages(state)[0]?.content).toEqual([
         {
           argsText: "{}",
           isError: true,
           result: "nope",
+          tool: { kindSent: false, status: "failed" },
           toolCallId: "c1",
           toolName: "bash",
           type: "tool-call",
@@ -356,6 +438,7 @@ describe("the live conversation", () => {
       isError: false,
       result: undefined,
       title: "Run the unit tests",
+      tool: { kindSent: false, status: "in_progress" },
       toolCallId: "c1",
       toolName: "bash",
       type: "tool-call",
@@ -1352,10 +1435,19 @@ describe("a part of a type the view does not know", () => {
     expect<unknown>(applyFrames(EMPTY_CONVERSATION, [mixed]).messages).toEqual([kept.message]);
     expect<unknown>(mergeReplay(EMPTY_CONVERSATION, [mixed]).messages).toEqual([kept.message]);
     expect<unknown>(mergeHistory(EMPTY_CONVERSATION, [mixed]).messages).toEqual([kept.message]);
-    expect(toThreadMessages(applyFrames(EMPTY_CONVERSATION, [mixed]))[0]?.content).toEqual([
-      { text: "Here is the chart.", type: "text" },
-      { argsText: "{}", isError: false, toolCallId: "c1", toolName: "read", type: "tool-call" },
-    ]);
+    expect<unknown>(toThreadMessages(applyFrames(EMPTY_CONVERSATION, [mixed]))[0]?.content).toEqual(
+      [
+        { text: "Here is the chart.", type: "text" },
+        {
+          argsText: "{}",
+          isError: false,
+          tool: { kindSent: false, status: "in_progress" },
+          toolCallId: "c1",
+          toolName: "read",
+          type: "tool-call",
+        },
+      ]
+    );
   });
 
   test("still refuses a message with a known part that is malformed, or a part with no type", () => {
@@ -1370,5 +1462,106 @@ describe("a part of a type the view does not know", () => {
       const frame = { ...mixed, message: { ...mixed.message, parts: [text, image, part] } };
       expect(applyFrames(EMPTY_CONVERSATION, [frame]).messages).toEqual([]);
     }
+  });
+});
+
+describe("what a tool call carries beside its arguments", () => {
+  const call = (fields: Record<string, unknown>) => ({
+    kind: "message",
+    message: {
+      at: 10,
+      id: "a10",
+      parts: [{ argsText: "{}", toolCallId: "c1", toolName: "bash", type: "tool-call", ...fields }],
+      role: "assistant",
+      streaming: false,
+    },
+    seq: 1,
+    v: 1,
+  });
+  const result = (fields: Record<string, unknown>) => ({
+    kind: "tool-result",
+    result: { at: 20, isError: false, output: "", toolCallId: "c1", toolName: "bash", ...fields },
+    seq: 2,
+    v: 1,
+  });
+  const toolOf = (frames: unknown[]) => {
+    const content = toThreadMessages(applyFrames(EMPTY_CONVERSATION, frames))[0]?.content;
+    const part = Array.isArray(content) ? content[0] : undefined;
+    return typeof part === "object" && part !== null && "tool" in part ? part.tool : undefined;
+  };
+
+  test("keeps a view only when the call names a kind this view knows and the view is of that kind", () => {
+    expect(toolOf([call({ view: { command: "ls", kind: "execute" } })])).toEqual({
+      kindSent: false,
+      status: "in_progress",
+    });
+    expect(toolOf([call({ kind: "survey", view: { command: "ls", kind: "execute" } })])).toEqual({
+      kindSent: true,
+      status: "in_progress",
+    });
+    expect(
+      toolOf([call({ kind: "execute", startedAt: 5, view: { kind: "read", path: "notes.md" } })])
+    ).toEqual({ kind: "execute", kindSent: true, startedAt: 5, status: "in_progress" });
+    expect(
+      toolOf([
+        call({ kind: "execute", view: { command: "ls", kind: "execute" } }),
+        result({ view: { kind: "edit", diff: { files: [] } } }),
+      ])
+    ).toEqual({
+      call: { command: "ls", kind: "execute" },
+      kind: "execute",
+      kindSent: true,
+      status: "completed",
+    });
+  });
+
+  test("reads the status and times of a call that names no kind, or one this view does not know", () => {
+    expect(toolOf([call({ startedAt: 5, status: "pending" })])).toEqual({
+      kindSent: false,
+      startedAt: 5,
+      status: "pending",
+    });
+    expect(
+      toolOf([call({ kind: "survey", startedAt: 5 }), result({ endedAt: 9, status: "incomplete" })])
+    ).toEqual({ endedAt: 9, kindSent: true, startedAt: 5, status: "incomplete" });
+  });
+
+  test("takes the result's own end status, else failed or completed from its error flag", () => {
+    expect(toolOf([call({ kind: "execute" }), result({ status: "incomplete" })])).toEqual({
+      kind: "execute",
+      kindSent: true,
+      status: "incomplete",
+    });
+    expect(toolOf([call({ kind: "execute" }), result({ isError: true })])).toEqual({
+      kind: "execute",
+      kindSent: true,
+      status: "failed",
+    });
+    expect(
+      toolOf([call({ kind: "execute", status: "pending" }), result({ status: "running" })])
+    ).toEqual({ kind: "execute", kindSent: true, status: "completed" });
+    expect(toolOf([call({ kind: "execute", status: "pending" })])).toEqual({
+      kind: "execute",
+      kindSent: true,
+      status: "pending",
+    });
+  });
+
+  test("drops a broken field alone", () => {
+    expect(
+      toolOf([
+        call({ kind: "execute", startedAt: "soon", status: "busy", view: { kind: "execute" } }),
+        result({
+          endedAt: Number.NaN,
+          status: "completed",
+          view: { exitCode: 2, kind: "execute" },
+        }),
+      ])
+    ).toEqual({
+      kind: "execute",
+      kindSent: true,
+      result: { exitCode: 2, kind: "execute" },
+      status: "completed",
+    });
   });
 });

@@ -26,6 +26,7 @@ go_library(
         "dispatch_listener.go",
         "dispatch_merge_window.go",
         "dispatch_roles.go",
+        "dispatch_web_search.go",
         "eventstore.go",
         "eventstore_backup.go",
         "eventstore_keeper.go",
@@ -49,6 +50,9 @@ go_library(
         "//packages/envoy/infra/nats",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/netaddr",
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/policy",
+        "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/legion/statetoken",
@@ -89,6 +93,7 @@ go_library(
         "@com_github_pulumi_pulumi_sdk_v3//go/pulumi/internals",
         "@com_github_pulumi_pulumi_tailscale_sdk//go/tailscale",
         "@in_gopkg_yaml_v3//:yaml_v3",
+        "@org_golang_x_net//http/httpguts",
         "@org_golang_x_net//idna",
     ],
 )
@@ -133,6 +138,7 @@ go_test(
         "dispatch_admission_test.go",
         "dispatch_broker_test.go",
         "dispatch_cluster_only_test.go",
+        "dispatch_config_check_test.go",
         "dispatch_connection_budget_test.go",
         "dispatch_connections_test.go",
         "dispatch_construct_test.go",
@@ -169,6 +175,7 @@ go_test(
         "dispatch_signin_workspace_domains_test.go",
         "dispatch_test.go",
         "dispatch_trusted_proxy_ranges_test.go",
+        "dispatch_web_search_test.go",
         "early_family_test.go",
         "eventstore_backup_test.go",
         "eventstore_test.go",
@@ -195,11 +202,19 @@ go_test(
     ],
     check = "//packages/envoy/infra/scripts:component_inputs_check",  # keep
     data = glob(["testdata/**"]) + [
+        "//packages/envoy/cmd/dispatch",  # keep
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",  # keep
         "//packages/envoy/infra:docs/gcp-dispatch-inputs.md",  # keep
     ],
     deadline = 60,  # keep
     embed = [":gcp"],
+    env = {"ENVOY_TEST_BINARIES": json.encode({
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath //packages/envoy/cmd/dispatch)",
+        }],
+        "command": "envoy-dispatch",
+    })},  # keep
     shards = 4,  # keep
     tags = ["resources:memory:1300"],  # keep
     deps = [

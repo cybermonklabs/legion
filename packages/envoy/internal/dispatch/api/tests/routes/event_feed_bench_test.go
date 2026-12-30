@@ -14,8 +14,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -66,7 +66,7 @@ func benchmarkFeedRead(b *testing.B, handler http.Handler, target string, trees 
 	request.Header.Set("X-Dispatch-User", "alice")
 	request.Header.Set("Accept-Encoding", "gzip")
 	if trees {
-		request.Header.Set(core.DisplayTreesHeaderForTest, "1")
+		request.Header.Set(texttrees.Header, "1")
 	}
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)

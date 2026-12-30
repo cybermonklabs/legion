@@ -683,7 +683,7 @@ func TestResultsAndSettlementUseApprovedVerificationSkippedByTheBlockIndex(t *te
 	`, rig.Verification).Scan(&approvedIndexed); err != nil || approvedIndexed {
 		t.Fatalf("the approved version was indexed = %t (%v), want only the draft indexed", approvedIndexed, err)
 	}
-	writeSettlerBranchHead(t, rig, apitest.CiJobRepository, 70, "legion/receipt", "", apitest.EachHeadH1, formerSecond(0))
+	writeSettlerBranchHead(t, rig, apitest.CiJobRepository, 70, "legion/receipt", "", apitest.EachHeadH1, apitest.FormerSecond(0))
 
 	t.Run("read", func(t *testing.T) {
 		read := apitest.ReadResults(t, rig.Handler, rig.Issue)

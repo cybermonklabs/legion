@@ -266,6 +266,15 @@ async function dividerLimitsAfterWidening(page: Page, scene: LayoutItems): Promi
     .toBeLessThanOrEqual(1);
 }
 
+async function restoreDraggedListWidth(page: Page): Promise<void> {
+  await openInbox(page, COMPACT_VIEWPORT_WIDTH, LAYOUT_ITEMS);
+  await dragDividerTo(page, COMPACT_VIEWPORT_WIDTH - 1);
+  const { list } = await columnWidths(page, "the list after dragging the divider to the right");
+  await openInbox(page, 1440, LAYOUT_ITEMS);
+  const reloaded = await columnWidths(page, "the list after reopening the Inbox at 1440 px");
+  expect(reloaded.list, "the saved list width after reopening the Inbox").toBe(list);
+}
+
 /**
  * The widest vertical band of the Inbox that no text, picture or painted control crosses, from the
  * top of the list to the bottom of the window and between the sidebar's right edge (the window's
@@ -1115,32 +1124,41 @@ async function auditsOnPhone(page: Page): Promise<void> {
   await expectDesignAudits(page, HEAD_AND_LAYOUTS, "the Inbox's phone bar");
 }
 
-// SLOW(>=2s): the layout read at 337 widths, three items opened at four sizes, and an item opened
-// and widened.
-test("with a mouse: two layouts, no empty band and the divider's limits @pr", async ({
+// SLOW(>=2s): the layout at 337 widths, five sidebar loads, divider drags at the split and docked
+// widths, and a selected item widened from the phone layout.
+test("with a mouse: the Inbox switches layouts once and keeps both columns usable @pr", async ({
   page,
   scene,
 }, testInfo) => {
-  test.setTimeout(360_000);
   await test.step("c-two-layouts: side by side from one split width of at most 1100 px, the phone layout below it, the sidebar a drawer below 1280 px, the divider keeping the list 320 px and the pane 480 px", () =>
     twoLayouts(page, testInfo));
-  await test.step("c-no-empty-band: no empty band wider than 64 px from the split width to 2560 px, whichever item is open", () =>
-    noEmptyBand(page, scene, testInfo));
   await test.step("an item opened below the split width keeps the divider's limits once the window widens past it", () =>
     dividerLimitsAfterWidening(page, scene));
 });
 
-// SLOW(>=2s): two audited loads, two windows of row 8, six pages of row 9, the card read at seven
-// widths twice and at two divider places, and five hovered widths.
-test("with a mouse: row 7 at 1440 and 1024 px, row 8, row 9's group heading, c-fixes rows 9 and 10 of the card, and row 30's hover card, including design audits @pr", async ({
+// SLOW(>=2s): two audited page loads and three items opened at each of four sizes.
+test("with a mouse: the Inbox passes design audits and leaves no empty band @pr", async ({
   page,
   scene,
 }, testInfo) => {
-  test.setTimeout(360_000);
+  // The no-empty-band step opens the seeded reply. Once its read mark lands, More has no item
+  // left and correctly disappears. Audit both widths before opening that reply.
   for (const width of [1440, SPLIT_WIDTH] as const) {
     await test.step(`row 7: the Inbox head and layouts pass the design audits at ${width} px`, () =>
       auditsAt(page, scene, width));
   }
+  await restoreDraggedListWidth(page);
+  await test.step("c-no-empty-band: no empty band wider than 64 px from the split width to 2560 px, whichever item is open", () =>
+    noEmptyBand(page, scene, testInfo));
+});
+
+// SLOW(>=2s): two middle-width windows, six heading loads, the question card at seven widths and
+// two divider places, and five hovered widths.
+test("with a mouse: Inbox headings and cards stay readable across widths @pr", async ({
+  page,
+  scene,
+}, testInfo) => {
+  await restoreDraggedListWidth(page);
   await test.step("row 8: the middle width layout is fixed: side by side at 1024x768 and 1180x820", () =>
     row8WithMouse(page, testInfo));
   await test.step("row 9: a group's heading is one line at most 36 px tall in the Inbox and a grouped table", () =>
