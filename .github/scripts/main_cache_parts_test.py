@@ -612,7 +612,6 @@ class MainCacheWorkflowTest(unittest.TestCase):
         test = "//packages/daemon/internal/daemon:daemon_test"
         selection, parts = self.select(test, "//packages/daemon:x")
         self.assertEqual(["daemon", "runner-bound-1"], parts)
-        # Bazel exits 4 when no selected target is an eligible test. The other parts accept that.
         for part, want in (("runner-bound-1", 4), ("daemon", 0)):
             with self.subTest(part=part):
                 status, _ = self.build(selection, part, test_exit=4)
