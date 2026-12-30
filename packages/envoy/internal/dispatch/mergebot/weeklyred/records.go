@@ -36,22 +36,20 @@ type caseCounts struct {
 }
 
 type attempt struct {
-	Configuration string      `json:"configuration"`
-	Run           *int        `json:"run"`
-	Shard         *int        `json:"shard"`
-	Number        *int        `json:"attempt"`
-	Status        string      `json:"status"`
-	Counts        *caseCounts `json:"case_counts"`
-	Failures      [][]string  `json:"failed_cases"`
+	Configuration string            `json:"configuration"`
+	Run           *int              `json:"run"`
+	Shard         *int              `json:"shard"`
+	Number        *int              `json:"attempt"`
+	Status        string            `json:"status"`
+	Counts        *caseCounts       `json:"case_counts"`
+	Failures      []json.RawMessage `json:"failed_cases"`
 }
 
 type receipt struct {
-	Uncached     bool `json:"uncached"`
-	LocalCached  *int `json:"local_cached_test_attempts"`
-	RemoteCached *int `json:"remote_cached_test_attempts"`
-	Tests        map[string]struct {
-		Attempts []attempt `json:"attempts"`
-	} `json:"tests"`
+	Uncached     bool                       `json:"uncached"`
+	LocalCached  *int                       `json:"local_cached_test_attempts"`
+	RemoteCached *int                       `json:"remote_cached_test_attempts"`
+	Tests        map[string]json.RawMessage `json:"tests"`
 	Completeness struct {
 		Complete bool      `json:"complete"`
 		ByHand   *[]string `json:"by_hand"`
@@ -77,8 +75,11 @@ func ReadRecord(id string, created time.Time, r io.Reader) (Record, error) {
 			byHand[label] = true
 		}
 	}
-	for label, test := range raw.Tests {
-		if !validLabel(label) || test.Attempts == nil {
+	for label, encoded := range raw.Tests {
+		var test struct {
+			Attempts []json.RawMessage `json:"attempts"`
+		}
+		if !validLabel(label) || json.Unmarshal(encoded, &test) != nil || test.Attempts == nil {
 			problems = append(problems, fmt.Errorf("weekly receipt %s: invalid target %q or missing attempts", id, label))
 			continue
 		}
@@ -87,7 +88,12 @@ func ReadRecord(id string, created time.Time, r io.Reader) (Record, error) {
 		}
 		executed += len(test.Attempts)
 		seen := make(map[attemptIdentity]bool)
-		for _, attempt := range test.Attempts {
+		for _, encoded := range test.Attempts {
+			var attempt attempt
+			if err := json.Unmarshal(encoded, &attempt); err != nil {
+				problems = append(problems, fmt.Errorf("weekly receipt %s target %s: %w", id, label, err))
+				continue
+			}
 			reds, err := attempt.reds(label, seen)
 			result.Reds = append(result.Reds, reds...)
 			if err != nil {
@@ -156,12 +162,14 @@ func (a attempt) caseReds(key Key) ([]Key, error) {
 	reds := make([]Key, 0, len(a.Failures))
 	var malformed bool
 	seen := make(map[Key]bool, len(a.Failures))
-	for _, failure := range a.Failures {
-		if len(failure) != 3 || failure[1] == "" || !validDigest(failure[2]) {
+	for _, encoded := range a.Failures {
+		var failure []*string
+		if json.Unmarshal(encoded, &failure) != nil || len(failure) != 3 ||
+			failure[0] == nil || failure[1] == nil || failure[2] == nil || *failure[1] == "" || !validDigest(*failure[2]) {
 			malformed = true
 			continue
 		}
-		key.Classname, key.Name = failure[0], failure[1]
+		key.Classname, key.Name = *failure[0], *failure[1]
 		if seen[key] {
 			continue
 		}

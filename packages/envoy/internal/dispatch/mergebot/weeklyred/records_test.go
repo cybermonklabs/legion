@@ -163,11 +163,13 @@ func TestWeeklyRecordWithoutCompletenessKeepsItsRed(t *testing.T) {
 }
 
 func TestMalformedWeeklyTupleKeepsOtherFailuresFromTheAttempt(t *testing.T) {
-	malformed := strings.Replace(failureAttempt, `]]`, `],["service","TestUnparseable"]]`, 1)
-	payload := fixtureStart + `"` + label + `":{"attempts":[` + malformed + `]}}}`
-	record, err := ReadRecord("week-1", fixtureTime, strings.NewReader(payload))
-	if err == nil || record.Complete || len(record.Reds) != 1 || record.Reds[0] != redCase {
-		t.Fatalf("one malformed tuple must hold admission without discarding other failures: %+v, %v", record, err)
+	for _, tuple := range []string{`["service","TestUnparseable"]`, `["service","TestUnparseable",7]`, `{}`} {
+		malformed := strings.Replace(failureAttempt, `]]`, `],`+tuple+`]`, 1)
+		payload := fixtureStart + `"` + label + `":{"attempts":[` + malformed + `]}}}`
+		record, err := ReadRecord("week-1", fixtureTime, strings.NewReader(payload))
+		if err == nil || record.Complete || len(record.Reds) != 1 || record.Reds[0] != redCase {
+			t.Fatalf("malformed tuple %s must hold admission without dropping other failures: %+v, %v", tuple, record, err)
+		}
 	}
 }
 
