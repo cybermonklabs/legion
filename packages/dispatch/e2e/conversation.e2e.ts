@@ -16,6 +16,7 @@ import {
   createIssueArtifact,
   createMessage,
   createProject,
+  dashboardOrigin,
   editAsk,
   editComment,
   getAsk,
@@ -32,6 +33,7 @@ import {
   resolveAsk,
   resolveComment,
 } from "./api";
+import { setDefaultFont } from "./default-font";
 import { conversationFilter, holdFirstRequest } from "./editor";
 import { openWithFloats, routeFloats, seedRefusedMove } from "./foot-floats";
 import { resizeTo } from "./frames";
@@ -597,6 +599,59 @@ test("a compact answered ask's Write a reply opens its composer as the next keyb
     await page.keyboard.press("Control+Enter");
     await expect(replies.first()).toContainText("Thanks");
     await expect(replies.nth(1)).toContainText("Following up");
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): a refused read of the thread, which a follower's write makes the page ask for again.
+test("on a 360 px screen with a 32 px font, the links that open a reply stay inside their thread", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Large letters" });
+  const ask = await createAsk(
+    issue.key,
+    { options: [{ label: "Ship" }], question: "Ship it?" },
+    agent
+  );
+  await answerAsk(ask.id, { expected_edited_at: null, selected: ["Ship"] }, { login: "bob" });
+  await createComment(issue.key, { ask_id: ask.id, body: "Thanks" }, agent);
+
+  const alice = await asUser(browser, "alice", { viewport: { height: 780, width: 360 } });
+  try {
+    const page = await alice.newPage();
+    await page.goto(`/issues/${issue.key}/conversation`);
+    await setDefaultFont(page, 32);
+    const turn = page.locator(`[data-turn="ask:${ask.id}"]`);
+    const pastTheThread = (link: Locator) =>
+      link.evaluate((element) => {
+        const thread = element.closest("[data-turn]");
+        if (thread === null) throw new Error("the link stands in no turn");
+        return Math.max(
+          0,
+          element.getBoundingClientRect().right - thread.getBoundingClientRect().right
+        );
+      });
+    const write = turn.getByRole("button", { exact: true, name: "Write a reply" });
+    await expect(write).toBeVisible();
+    expect(await pastTheThread(write)).toBe(0);
+
+    await page.route(
+      (url) => url.pathname === `/api/v1/asks/${ask.id}`,
+      (route) =>
+        route.request().method() === "GET"
+          ? route.fulfill({ json: { code: "UNAVAILABLE", error: "Not now" }, status: 503 })
+          : route.fallback()
+    );
+    const followed = await page.request.put(`/api/v1/asks/${ask.id}/followers/e2e-large-letters`, {
+      data: {},
+      headers: { Origin: dashboardOrigin },
+    });
+    expect(followed.status()).toBe(204);
+    const retry = turn.getByRole("button", { exact: true, name: "Replies unavailable — retry" });
+    await expect(retry).toBeVisible({ timeout: 20_000 });
+    expect(await pastTheThread(retry)).toBe(0);
   } finally {
     await alice.close();
   }
