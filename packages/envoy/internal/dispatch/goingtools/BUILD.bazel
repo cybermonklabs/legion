@@ -15,6 +15,7 @@ go_library(
 
 go_test(
     name = "goingtools_test",
+    size = "small",
     srcs = ["arguments_test.go"],
     embed = [":goingtools"],
 )
