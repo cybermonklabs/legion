@@ -75,6 +75,27 @@ sh_binary(
 )
 
 sh_binary(
+    name = "run_keeper_in_memory",
+    srcs = ["run-clickhouse-in-memory.sh"],
+    data = [":run_keeper"],
+    env = {
+        "CLICKHOUSE_LAUNCHER": "$(rlocationpath :run_keeper)",
+    },
+)
+
+sh_test(
+    name = "run_keeper_test",
+    size = "small",
+    srcs = ["run-keeper.test.sh"],
+    data = [
+        "run-clickhouse.sh",
+        "run-clickhouse-in-memory.sh",
+        "run-keeper.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+)
+
+sh_binary(
     name = "keeper_ready",
     srcs = ["keeper-ready.sh"],
 )
@@ -94,9 +115,10 @@ itest_service(
         "CLICKHOUSE": "$(rlocationpath :clickhouse)",
         "CLICKHOUSE_KEEPER_PORT": named_port(":keeper", "client"),
         "CLICKHOUSE_RAFT_PORT": named_port(":keeper", "raft"),
+        "CLICKHOUSE_SHM_MIB": "48",
         "KEEPER_CONFIG": "$(rlocationpath %skeeper.xml)" % _FIXTURE,
     },
-    exe = ":run_keeper",
+    exe = ":run_keeper_in_memory",
     health_check = ":keeper_ready",
     health_check_args = [named_port(":keeper", "client")],
     health_check_timeout = "60s",
@@ -105,6 +127,7 @@ itest_service(
         "client",
         "raft",
     ],
+    shutdown_timeout = "30s",
     so_reuseport_aware = False,
 )
 
@@ -205,16 +228,16 @@ clickhouse_state(
             "keeper",
             "raft",
         ]),
-        shutdown_signal = "SIGTERM" if replica or state else "SIGKILL",
+        shutdown_signal = "SIGTERM" if state or shm_mib else "SIGKILL",
         shutdown_timeout = "90s" if replica else "30s",
         so_reuseport_aware = False,
         visibility = ["//visibility:public"],
         deps = [":keeper"] if replica else [],
     )
     for name, memory, replica, state, shm_mib in [
-        ("server", "858993459", "", "", ""),
-        ("server_volume", "1717986918", "", "", ""),
-        ("server_claims", "3435973836", "", "", ""),
+        ("server", "858993459", "", "", "32"),
+        ("server_volume", "1717986918", "", "", "48"),
+        ("server_claims", "3435973836", "", "", "48"),
         ("server_migrated", "858993459", "", ":state_migrated", "24"),
         ("server_migrated_in_memory", "858993459", "", ":state_migrated", "24"),
         ("server_volume_migrated", "1717986918", "", ":state_migrated", "48"),

@@ -641,7 +641,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_issue_prs_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_lane_private_rows_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_later_migrations_test": ("clickhouse_before_starting_state", 1500),
-    "telemetry_containers_linear_views_claims_test": ("clickhouse_claims", 3000),
+    "telemetry_containers_linear_views_claims_test": ("clickhouse_claims", 4000),
     "telemetry_containers_linear_views_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_migrations_run_again_test": ("clickhouse_before_starting_state", 1500),
     "telemetry_containers_newest_migrations_run_again_test": ("clickhouse_before_phase_session_end", 1500),
@@ -864,7 +864,7 @@ _PART_FIXTURES = {
 }
 
 [
-    fail("%s names %s, which is no part of this package" % (table, name))
+    fail("%s names %s, which is no target that this table applies to" % (table, name))
     for table, names, parts in [
         ("_PART_BUDGETS", _PART_BUDGETS, CONTAINER_PARTS),
         ("_RUNS_ALONE", _RUNS_ALONE, CONTAINER_PARTS),

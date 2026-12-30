@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The event store's tests that start from an empty store, and those of its two replicas, no longer wait for a busy disk where
+  the machine has room in `/dev/shm`: their ClickHouse servers and Keeper keep their files there. A replica that a test
+  stops and starts again without its files fails the test.
+time: 2026-12-28T10:30:00Z
+custom:
+  Issue: INFRA-9932

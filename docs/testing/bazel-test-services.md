@@ -86,7 +86,9 @@ Without that variable, its own-server helper keeps the host `pg_config`/`PATH` l
 The daemon's `internal/ompsessions` takes its owned servers from its runfiles alone: `LEGION_TEST_POSTGRES16`, `LEGION_TEST_POSTGRES18` and `LEGION_TEST_PGBOUNCER` are the runfiles paths of `//bazel/postgres:bin_postgres16`, `:bin_postgres` and `:bin_pgbouncer`, with `:postgres16`, `:postgres` and `:pgbouncer` in `data`.
 Its tests start PostgreSQL 16.16, PostgreSQL 18.7 and PgBouncer 1.25.2 as child processes, each on a unix socket in a directory of the test's own, so `ompsessions_test` and `ompsessions_left_settings_test` run in the sandbox and are cached; without those variables the tests fail under Bazel or `GITHUB_ACTIONS=true`, and skip elsewhere.
 
-A ClickHouse service that restores a state keeps its server's files in a private directory in `/dev/shm`, because on a busy disk the restore waits for each of its many small writes.
+A ClickHouse service keeps its server's files in a private directory in `/dev/shm`, because on a busy disk a restore, and the migrations of an empty store, wait for each of their many small writes.
+The two replicas and their Keeper share one such directory: the Keeper's launcher takes it, and removes it when the Keeper ends, after both replicas.
+Each replica has a fixed folder in it, so a replica that a test stops or kills finds its files when it starts again; `StartServer` fails the test where it does not.
 `clickhouse_ci_wait_volume` and `clickhouse_github_use_volume` stay on the disk: each serves one target, whose time limit leaves room for a slow restore, and theirs are the largest prepared stores.
 `bazel/clickhouse/BUILD.bazel` gives each of the others the room, in MiB, that its server may fill.
 `clickhouse_migrated_in_memory` is `clickhouse_migrated` under another name, for the listener's event-store parts.
@@ -94,10 +96,12 @@ A server gets its room where the free space of `/dev/shm` still holds it after e
 The servers that run there share the directory `/dev/shm/legion-test-servers-<uid>`: each has a folder `<MiB>.<random>` in it, and the launcher of that server holds a lock on it.
 The launchers count and take room under the lock of the directory, so of two that start together only one can take the last of it.
 Without room, the launcher logs why in one line and uses the test's disk directory, where only the settings that turn syncs off protect the test from a busy disk.
-A container has 64 MiB of `/dev/shm` by default, room for one or two such servers and for none of `clickhouse_volume_timeline`; give a remote run of many of these targets more, for example `--shm 8Gi` with `$LEGION_REMOTE_TEST`.
+A container has 64 MiB of `/dev/shm` by default, room for one or two such servers and for none of `clickhouse_volume_timeline`.
+A `--bazel` run of `$LEGION_REMOTE_TEST` has 1 GiB plus 512 MiB for each CPU, and at most 8 GiB, without `--shm`.
+A run whose own `--sh` or `--script` command starts Bazel keeps the 64 MiB, so give it that size with `--shm`.
 Where `TEST_TMPDIR` is in memory already, as on GitHub Actions, the files stay there.
 Both routes use the same replicated fixture and table settings.
-The single-server services set Keeper's `max_log_file_size` to 0, because Keeper otherwise reserves 100 MiB of empty space for its log, more than the 64 MiB of `/dev/shm` that a container has by default.
+Every service sets Keeper's `max_log_file_size` to 0, because Keeper otherwise reserves 100 MiB of empty space for its log, more than the 64 MiB of `/dev/shm` that a container has by default.
 Put a test on such a service only where its server's directory stays under the room: past it, a small `/dev/shm` can run full.
 A statement that finds no space there fails with exception 243 (`NOT_ENOUGH_SPACE`) or 75 (`No space left on device`), and so does its test.
 The room also has to hold what the test's largest insert reserves: before ClickHouse writes a block, it reserves free space in the store's filesystem for the block at its uncompressed size, and then about as much again for a projection that holds all the inserted columns.
@@ -149,16 +153,17 @@ Leave `state_before_phase_session_end` cut before `20261227063300`: the two test
 After migrating and before taking the backup, the fixture builder disables `fsync_after_insert` and `fsync_part_directory` on the test store's MergeTree tables so test inserts do not wait for other writes on a shared disk.
 Production migrations enable both settings on most of the store's MergeTree tables so that acknowledged rows survive a crash.
 Every ClickHouse service in `//bazel/clickhouse` runs with `fsync_metadata` off, because a restore writes a metadata file for each table and view, almost one at a time, and would wait for a busy disk at each of them.
-A server on the disk that a test stops or kills loses none of these files, since the kernel already holds them; only a crash of the machine could lose one.
-A server in `/dev/shm` starts in a new, empty directory each time and has none of its earlier files, so put no test that restarts its server on such a service.
-The stop of a server counts in its test's time limit, and nothing reads a single server after its test has ended, so its stop is a kill.
-A service that restores a state gets `SIGTERM`, on which `run-clickhouse.sh` kills the server and waits for it.
-After a test, the runner under `bazel test` signals only the launcher; a kill of the launcher would leave an in-memory server's directory in `/dev/shm`, and the server itself to Bazel, which kills what a target leaves running.
-When the target's own time limit ends the test, the runner kills the launcher, so there an in-memory server's directory does stay in `/dev/shm`.
-The next such server to start removes it: the launcher and `run-clickhouse.sh` hold the folder's lock, and both have ended by then.
-In the other single-server services the launcher becomes the server, so the runner kills it with `SIGKILL`.
+A replica that a test stops or kills loses none of these files, since the kernel already holds them; only a crash of the machine could lose one.
+A single server in `/dev/shm` starts in a new, empty directory each time and has none of its earlier files, so put a test that restarts its server on the replicas.
+The stop of a server counts in its test's time limit, and nothing reads a server after its test has ended, so its stop is a kill.
+A replica's launcher becomes the server, so the runner kills it with `SIGKILL`; every other launcher stays and gets `SIGTERM`, on which it kills the server, because a kill of the launcher would leave the server running and its directory in `/dev/shm`.
+The builder of the prepared states runs `run-clickhouse.sh` with no room, so there too it becomes the server: the builder's `SIGTERM` has to shut the server down, not kill it.
+When the target's own time limit ends the test, the runner kills the launcher too, so there the directory does stay in `/dev/shm`.
+The next such server to start removes it: the launchers hold the folder's lock, and have ended by then.
 The launcher turns ClickHouse's watchdog off, so that the process it kills is the server.
-The two replicas get `SIGTERM` after a test; a test that stops or kills one of them names the signal itself.
+A test that stops or kills a replica names the signal itself.
+On `SIGTERM` ClickHouse waits up to 30 s for open HTTP connections, idle ones too, so `StopServer` first closes those that the test's own clients left open.
+After a failed restore the launcher kills the server too, so the last lines of the server's log, which it writes through a queue, can be missing there.
 The single-server services and the replicas' own Keeper set Keeper's `min_time_between_fsyncs_ms` to 0: at its default of 5, Keeper starts no flush sooner than 5 ms after the last one started, and creating a table or view makes several Keeper writes, one after the other.
 Each write still waits for its own flush, which does not sync the disk, because both Keeper configurations turn `force_sync` off.
 No ClickHouse service here merges `system.query_log`; `bazel/clickhouse/config.xml` says why.

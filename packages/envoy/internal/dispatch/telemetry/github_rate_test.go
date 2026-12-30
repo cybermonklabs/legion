@@ -32,6 +32,11 @@ func githubRateDuplicateAndRetiredSubject(t *testing.T, store *telemetrytest.Sto
 	if err := admin.Exec(t.Context(), "SYSTEM STOP MERGES events.github_rate"); err != nil {
 		t.Fatal(err)
 	}
+	defer func() {
+		if err := admin.Exec(t.Context(), "SYSTEM START MERGES events.github_rate"); err != nil {
+			t.Errorf("start the merges of events.github_rate: %v", err)
+		}
+	}()
 	build := func(publish telemetrytest.Publish) (subject string, data []byte, id string) {
 		t.Helper()
 		messages, err := publish.Messages()
@@ -116,11 +121,8 @@ func githubRateDuplicateAndRetiredSubject(t *testing.T, store *telemetrytest.Sto
 			t.Fatalf("control: the view's query holds %s %d times, want once:\n%s", rule, n, query)
 		}
 	}
-	for _, statement := range []string{"DROP VIEW events.github_rate_mv SYNC", createGithubRateView + retiredRule.Replace(query)} {
-		if err := admin.Exec(t.Context(), statement); err != nil {
-			t.Fatalf("control: %s: %v", statement, err)
-		}
-	}
+	defer makeGithubRateView(t, store, query)
+	makeGithubRateView(t, store, retiredRule.Replace(query))
 	row, err := json.Marshal(map[string]string{"stream": testnatsstream.CIStream, "subject": retiredSubject, "body": string(retired)})
 	if err != nil {
 		t.Fatal(err)
@@ -133,9 +135,14 @@ func githubRateDuplicateAndRetiredSubject(t *testing.T, store *telemetrytest.Sto
 	} else {
 		t.Logf("control: the view set to the retired lane makes a row of %s", retiredID)
 	}
-	for _, statement := range []string{"DROP VIEW events.github_rate_mv SYNC", createGithubRateView + query, "SYSTEM START MERGES events.github_rate"} {
-		if err := admin.Exec(t.Context(), statement); err != nil {
-			t.Fatalf("%s: %v", statement, err)
+}
+
+func makeGithubRateView(t *testing.T, store *telemetrytest.Store, query string) {
+	t.Helper()
+	schema := store.Client(telemetrytest.Schema)
+	for _, statement := range []string{"DROP VIEW IF EXISTS events.github_rate_mv SYNC", createGithubRateView + query} {
+		if err := schema.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("make events.github_rate_mv: %s: %v", statement, err)
 		}
 	}
 }
@@ -247,7 +254,7 @@ func TestAGithubRateFieldOutOfItsContractMakesTheRowMalformed(t *testing.T) {
 	} else {
 		t.Logf("control: events.github_rate_malformed with a project column reads as %q", got)
 	}
-	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), replace+view); err != nil {
+	if err := store.Client(telemetrytest.Schema).Exec(t.Context(), replace+view); err != nil {
 		t.Fatalf("put events.github_rate_malformed back: %v", err)
 	}
 
@@ -257,14 +264,10 @@ func TestAGithubRateFieldOutOfItsContractMakesTheRowMalformed(t *testing.T) {
 	if n := strings.Count(query, githubRateTimeRule); n != 1 {
 		t.Fatalf("control: the view's query holds the time rule %d times, want once:\n%s", n, query)
 	}
-	for _, statement := range []string{
-		"DROP VIEW events.github_rate_mv SYNC",
-		createGithubRateView + strings.Replace(query, githubRateTimeRule, "'.*'", 1),
-		"TRUNCATE TABLE events.github_rate SYNC",
-	} {
-		if err := admin.Exec(t.Context(), statement); err != nil {
-			t.Fatalf("control: %s: %v", statement, err)
-		}
+	defer makeGithubRateView(t, store, query)
+	makeGithubRateView(t, store, strings.Replace(query, githubRateTimeRule, "'.*'", 1))
+	if err := admin.Exec(t.Context(), "TRUNCATE TABLE events.github_rate SYNC"); err != nil {
+		t.Fatalf("control: empty events.github_rate: %v", err)
 	}
 	if err := store.Client(telemetrytest.Connect).Exec(t.Context(), insert); err != nil {
 		t.Fatalf("control: insert the messages as the reader: %v", err)
@@ -273,11 +276,6 @@ func TestAGithubRateFieldOutOfItsContractMakesTheRowMalformed(t *testing.T) {
 		t.Errorf("control: the view read best effort stores the unix-seconds string as %q, want the time %s with nothing malformed, so the check could fail", got, inForm)
 	} else {
 		t.Logf("control: the view read best effort stores the unix-seconds string as the time %s and names nothing malformed", inForm)
-	}
-	for _, statement := range []string{"DROP VIEW events.github_rate_mv SYNC", createGithubRateView + query} {
-		if err := admin.Exec(t.Context(), statement); err != nil {
-			t.Fatalf("put events.github_rate_mv back: %s: %v", statement, err)
-		}
 	}
 }
 

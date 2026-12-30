@@ -171,7 +171,7 @@ func TestTheParsedDeliveryFieldsEqualTheLiveParse(t *testing.T) {
 	if err != nil {
 		t.Fatalf("apply the migrations before %d: %v", parsedFieldsVersion, err)
 	}
-	t.Logf("the store before the parsed fields: migrations %v", applied)
+	t.Logf("applied to the prepared store before the parsed fields: %v", applied)
 	store.GrantReaders(t)
 	if err := telemetry.StoreSnapshot(ctx, store.Client(telemetrytest.Schema), []telemetry.Visibility{
 		{Project: "PB", Visibility: model.ProjectPublic, EventID: 1, Repositories: []string{"acme/widgets"}},
