@@ -160,7 +160,7 @@ function BriefRow({
   const navigate = useNavigate();
   return (
     <PaletteScope name="page">
-      <span className={`group flex min-w-0 text-xs ${pageMutedText}`}>
+      <span className={`group flex min-w-0 text-xs any-pointer-coarse:min-h-11 ${pageMutedText}`}>
         <TextButton
           aria-describedby={children === undefined ? undefined : `${id}-counts`}
           aria-labelledby={`${id}-label`}

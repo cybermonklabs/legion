@@ -42,6 +42,7 @@ import {
   withOpenedAsk,
 } from "./api";
 import { setDefaultFont } from "./default-font";
+import { pressFaults } from "./design-audits";
 import { expectTimeout } from "./expect-timeout";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import {
@@ -74,6 +75,7 @@ import {
   presetMenuItem,
   presetRow,
   presetToggle,
+  viewportAt,
 } from "./issue-page";
 import {
   DESKTOP,
@@ -136,6 +138,7 @@ import { settledScrollTop } from "./mermaid-helpers";
 import { expectIssueReference } from "./reference-surfaces";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { settledValue } from "./settled";
+import { holdReads } from "./single-reads";
 import { expect, test } from "./test";
 import {
   type ApiRequests,
@@ -2298,6 +2301,58 @@ test("a press on Decisions before the counts arrive opens Decisions, and no cont
     await expectUnmoved(phone, phoneBefore, PHONE.width);
     await page.unroute(countRead);
   });
+});
+
+// SLOW(>=2s): the whole issue and four loads of the page, two of them with three reads held.
+// If this test fails because it is brittle, delete it.
+test("by touch at 1280 px a tap under the words of How it gets done opens Plan, before the counts arrive and after", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const seeded = await seedWholeIssue();
+  const context = await asUser(browser, "alice", { hasTouch: true, viewport: viewportAt(1280) });
+  try {
+    await withIssuePage(context, "alice");
+    const page = await context.newPage();
+    const countPaths = new Set(
+      ["coverage", "decisions", "results"].map((read) => `/api/v1/issues/${seeded.key}/${read}`)
+    );
+    for (const preset of ["spec", "conversation"] as const) {
+      for (const arrived of [false, true]) {
+        const where = `on ${PRESET_NAMES[preset]} ${arrived ? "after the counts arrive" : "before the counts arrive"}`;
+        const held = arrived
+          ? undefined
+          : await holdReads(page, (read) => countPaths.has(read.pathname));
+        await gotoIssue(page, presetPath(seeded.key, preset));
+        const rows = threeThings(page).locator("[data-brief-row]");
+        await expect(rows, `the two rows are not drawn ${where}`).toHaveCount(2);
+        await expect(
+          threeThings(page).locator("[data-brief-counts]"),
+          `the rows' counts are not as the case needs them ${where}`
+        ).toHaveCount(arrived ? 2 : 0);
+        const faults: string[] = [];
+        for (const filter of ["plan", "verification"] as const) {
+          faults.push(
+            ...(await pressFaults(briefRow(threeThings(page), filter), "[data-brief-row]"))
+          );
+        }
+        const words = await briefRow(threeThings(page), "plan")
+          .getByText(CONTROL_LABELS.in_short_how)
+          .boundingBox();
+        if (words === null) throw new Error(`the first row's words draw no box ${where}`);
+        await page.touchscreen.tap(words.x + words.width / 2, words.y + words.height / 2 + 20);
+        await expect(
+          page,
+          `a tap 20 px under the middle of "${CONTROL_LABELS.in_short_how}" did not open Plan ${where}`
+        ).toHaveURL(presetPath(seeded.key, "plan"));
+        expect(faults, `the two rows' press areas ${where}`).toEqual([]);
+        held?.release();
+        await page.unrouteAll({ behavior: "wait" });
+      }
+    }
+  } finally {
+    await context.close();
+  }
 });
 
 // SLOW(>=2s): a seeded issue with an approval request, a load of Settings and one of the link.
