@@ -89,13 +89,15 @@ func readStatusListFirst(ctx context.Context, client *githubapp.Client, token st
 	if err := json.Unmarshal(answers[0].Body, &page); err != nil {
 		return nil, fmt.Errorf("cievents: decode the status list of %s at %s: %w", o.Repo, o.HeadSHA, err)
 	}
-	var listed []map[string]any
+	var listed []contracts.StatusListEntry
 	for _, status := range page {
 		if status.Context != o.Name {
 			continue
 		}
-		listed = append(listed, map[string]any{"id": status.ID, "state": status.State, "context": status.Context,
-			"created_at": status.CreatedAt, "target_url": status.TargetURL, "description": status.Description})
+		listed = append(listed, contracts.StatusListEntry{
+			ID: &status.ID, State: &status.State, Context: &status.Context, CreatedAt: &status.CreatedAt,
+			TargetURL: &status.TargetURL, Description: &status.Description,
+		})
 	}
 	if len(listed) == 0 {
 		return readStatusContext(ctx, client, token, o)
@@ -104,7 +106,7 @@ func readStatusListFirst(ctx context.Context, client *githubapp.Client, token st
 	return answers, nil
 }
 
-func statusContextAsList(body []byte) ([]map[string]any, error) {
+func statusContextAsList(body []byte) ([]contracts.StatusListEntry, error) {
 	var answer struct {
 		Data *struct {
 			Repository *struct {
@@ -130,9 +132,11 @@ func statusContextAsList(body []byte) ([]map[string]any, error) {
 		return nil, nil
 	}
 	context := answer.Data.Repository.Object.Status.Context
-	status := map[string]any{"context": context.Context, "state": strings.ToLower(context.State), "created_at": context.CreatedAt,
-		"description": context.Description, "target_url": context.TargetURL}
-	return []map[string]any{status}, nil
+	status := contracts.StatusListEntry{
+		Context: &context.Context, State: new(strings.ToLower(context.State)), CreatedAt: &context.CreatedAt,
+		Description: &context.Description, TargetURL: &context.TargetURL,
+	}
+	return []contracts.StatusListEntry{status}, nil
 }
 
 func readOne(o lanerepair.Object, kind string, read func(owner, repo string) ([]byte, int, error)) ([]lanerepair.Answer, error) {
