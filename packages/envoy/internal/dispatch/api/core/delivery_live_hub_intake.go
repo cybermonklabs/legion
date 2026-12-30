@@ -181,9 +181,6 @@ func (h *DeliveryHub) receive(g *hubGeneration, event model.Event) {
 	h.mu.Lock()
 	h.applyEventLocked(g, event, now)
 	h.mu.Unlock()
-	if event.Type == "project.access_changed" {
-		h.recheckLegionViews(g)
-	}
 	h.note(deliveryHubNote{what: "event", eventID: event.ID})
 }
 

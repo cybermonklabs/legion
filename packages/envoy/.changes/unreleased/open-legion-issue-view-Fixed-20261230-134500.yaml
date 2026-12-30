@@ -2,10 +2,12 @@ kind: Fixed
 body: |-
   A live view of an issue's Legion state (`legion_issue` on `/ws/live`) is served only to a reader who sees the issue's project.
   A reader who does not see the project gets `NOT_FOUND`, as for an issue that does not exist.
-  When the visibility, owner or access list of any project changes, Dispatch reads again what each reader of an open board or issue view may see.
+  When a project's visibility, owner or access list, an access group or a member's kind changes, Dispatch reads again what each reader of an open board or issue view may see, and it does so again after its connection to the database was lost.
   It refuses each reader who no longer sees the view's project, and sends each other reader whose access changed a new snapshot that shows only what they may see now.
+  An open page that was refused a view of a hidden project asks for it again when access to a project or an access group changes, so a reader who gets the project sees the view without a reload.
   While any project is private, a browser and a personal token of one person do not share an open view, because the two can see different projects.
   The view also leaves out blockers, places in the waiting line and questions of projects that its reader does not see, as the HTTP routes do.
+  A reader who opens a live view that another reader already has open, just after the view changed, now gets it at once and no longer up to two seconds later.
 time: 2026-12-30T13:45:00.000000000Z
 custom:
     Issue: open-legion-issue-view

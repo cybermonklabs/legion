@@ -72,14 +72,22 @@ const (
 type issueViewWorld struct {
 	rig        *testserver.LiveSocketRig
 	hub        *testserver.HubRig
+	notices    *apitest.NoticeHub
 	alice, bob *testserver.SocketClient
 }
 
 func newIssueViewWorld(t *testing.T) *issueViewWorld {
 	t.Helper()
+	return newTracedIssueViewWorld(t, nil)
+}
+
+func newTracedIssueViewWorld(t *testing.T, tracer pgx.QueryTracer) *issueViewWorld {
+	t.Helper()
 	clock := clocktest.New(time.Now().UTC())
-	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{Clock: clock}, nil)
-	world := &issueViewWorld{rig: rig, hub: rig.HubOnClock(clock)}
+	database := storetest.Open(t)
+	notices := apitest.NewNoticeHub(database)
+	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{Store: database, Notices: notices.Hub, Clock: clock, Tracer: tracer}, nil)
+	world := &issueViewWorld{rig: rig, hub: rig.HubOnClock(clock), notices: notices}
 	apitest.SeedLegionProjects(t, rig.Handler, "LIVE", "VAULT")
 	apitest.NameLegionDaemon(t, rig.Handler, "LIVE", "http://legion-live.invalid:13370")
 	apitest.SeedLegionIssue(t, rig.Database, "LIVE", 1, "The issue the pages show", "a", nil, "")
@@ -108,6 +116,7 @@ func (world *issueViewWorld) hide(t *testing.T, project string) {
 
 func (world *issueViewWorld) openBoth(t *testing.T) {
 	t.Helper()
+	world.notices.Run(t)
 	open := func(login string) *testserver.SocketClient {
 		client := world.rig.DialBuild(t, "dev", apitest.AsUser(login))
 		client.Send(t, testserver.DeliverySubscribe("issue", legionIssueSubscription("LIVE-1")))
@@ -139,12 +148,17 @@ func requireIssueDelta(t *testing.T, what string, client *testserver.SocketClien
 
 func (world *issueViewWorld) recordPhase(t *testing.T, phase string) {
 	t.Helper()
+	world.markPhase(t, phase)
+	world.hub.PassQuiet(t)
+}
+
+func (world *issueViewWorld) markPhase(t *testing.T, phase string) {
+	t.Helper()
 	mark, now := world.hub.Mark(), world.hub.Clock.Now()
 	apitest.SeedLegionObservation(t, world.rig.Database, "LIVE", "LIVE-1", legion.FieldPhase, `"`+phase+`"`, now)
 	apitest.SeedLegionRead(t, world.rig.Database, "LIVE", now, "")
 	apitest.NotifyChannel(t, world.rig.Database, legion.StateChannel, "LIVE")
 	world.hub.WaitFor(t, mark, "the hub to route the notification of LIVE's state", notified(legion.StateChannel, "LIVE"))
-	world.hub.PassQuiet(t)
 }
 
 // TestAnOpenIssuesLegionViewIsRefusedToAReaderWhoLosesItsProject: alice and bob, two full members,
@@ -230,7 +244,7 @@ func TestAnOpenIssuesLegionViewIsRefusedToAReaderWhoLosesItsProject(t *testing.T
 // blocker. VAULT becomes private with alice as its owner, and nothing of LIVE changes: each is sent a
 // snapshot of a view of their own, and alice's names VAULT-1 and bob's names no blocker. A second view
 // that bob then opens names no blocker either. LIVE-1 changes its phase, and each is sent it in a
-// delta of their own view, with the blockers that they see. Control: drop receive's call of
+// delta of their own view, with the blockers that they see. Control: drop followAccess's call of
 // recheckLegionViews and neither is sent a snapshot when VAULT becomes private.
 func TestAnOpenIssuesLegionViewWithholdsABlockerItsReaderLost(t *testing.T) {
 	t.Parallel()
@@ -278,6 +292,7 @@ func TestABrowserAndATokenOfOnePersonAreEachReadTheirOwnLegionView(t *testing.T)
 				requireIssueBlockers(t, "a snapshot of bob's "+who, client, "issue", blockers)
 				return client
 			}
+			world.notices.Run(t)
 			first := map[string]*testserver.SocketClient{}
 			for _, who := range order {
 				first[who] = open(who, []string{})
@@ -379,7 +394,7 @@ func TestALegionBodyReadBeforeItsReaderLostAProjectIsNotSent(t *testing.T) {
 // TestOneAccessEventReadsEachCallersProjectsOnce: alice and bob each hold six live Legion
 // subscriptions over two sockets: twice LIVE-1, LIVE's board and VAULT's board. SEALED is private to
 // alice, so each of the two has their own three views. OTHER, which none of the views shows, gets
-// another owner. The hub reads the projects of the two callers once each for that event, not once for
+// another owner. The hub reads the projects of the two callers once each for that change, not once for
 // each of the twelve subscriptions or the six views, and reads no view again, since nobody's access
 // changed. Control: have legionViewers read the caller of each subscription and it reads them twelve
 // times.
@@ -387,7 +402,9 @@ func TestOneAccessEventReadsEachCallersProjectsOnce(t *testing.T) {
 	t.Parallel()
 	statements := &storetest.StatementRecorder{}
 	clock := clocktest.New(time.Now().UTC())
-	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{Clock: clock, Tracer: statements}, nil)
+	database := storetest.Open(t)
+	notices := apitest.NewNoticeHub(database)
+	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{Store: database, Notices: notices.Hub, Clock: clock, Tracer: statements}, nil)
 	hub := rig.HubOnClock(clock)
 	apitest.SeedLegionProjects(t, rig.Handler, "LIVE", "VAULT", "OTHER", "SEALED")
 	testserver.MakeProjectPrivate(t, rig.Database, hub.Deps, "SEALED")
@@ -396,6 +413,7 @@ func TestOneAccessEventReadsEachCallersProjectsOnce(t *testing.T) {
 		apitest.SeedLegionIssue(t, rig.Database, project, 1, "An open issue", "a", nil, "")
 	}
 	testserver.SeedMember(t, rig.Database, hub.Deps, issueViewBob, "full", "")
+	notices.Run(t)
 	for _, login := range []string{"alice", issueViewBob} {
 		for range 2 {
 			client := rig.DialBuild(t, "dev", apitest.AsUser(login))
@@ -407,28 +425,21 @@ func TestOneAccessEventReadsEachCallersProjectsOnce(t *testing.T) {
 			}
 		}
 	}
+	hub.WaitFor(t, 0, "the check that the first LISTEN owes", testserver.NoteIs("access checked"))
 	hub.SettleConnected(t)
 	hub.SettlePastQuiet(t)
 
-	reads := func() int {
-		n := 0
-		for _, statement := range statements.Statements() {
-			if statement == access.VisibleProjectsSQL {
-				n++
-			}
-		}
-		return n
-	}
-	before, mark := reads(), hub.Mark()
+	before, mark := visibilityReads(statements), hub.Mark()
 	apitest.AccessWrite(t, rig.Database, "give OTHER to bob", func(tx pgx.Tx) error {
 		_, _, err := access.SetOwner(t.Context(), tx, hub.Deps.Events, "OTHER", issueViewBob, model.Actor{Kind: "user", ID: "alice"})
 		return err
 	})
+	hub.WaitFor(t, mark, "the check that OTHER's new owner owes", testserver.NoteIs("access checked"))
 	hub.SettlePastQuiet(t)
-	if n := reads() - before; n != 2 {
-		t.Errorf("the hub read its callers' projects %d times for one access event, want once for alice and once for bob", n)
+	if n := visibilityReads(statements) - before; n != 2 {
+		t.Errorf("the hub read its callers' projects %d times for one access change, want once for alice and once for bob", n)
 	}
 	if n := hub.Count(mark, testserver.RecomputeBegin("")); n != 0 {
-		t.Errorf("the hub read %d views again for an event that changed nobody's access, want none", n)
+		t.Errorf("the hub read %d views again for a change of nobody's access, want none", n)
 	}
 }

@@ -625,7 +625,9 @@ func TestALiveBoardShowsACardOnceItsProjectTurnsPublic(t *testing.T) {
 	asked := make(chan string, 64)
 	answer := answerStatementByIssue(t)
 	clock := clocktest.New(time.Now().UTC())
-	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{Clock: clock, Telemetry: newEventStoreReader(t, func(statement string) string {
+	database := storetest.Open(t)
+	notices := apitest.NewNoticeHub(database)
+	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{Store: database, Notices: notices.Hub, Clock: clock, Telemetry: newEventStoreReader(t, func(statement string) string {
 		if strings.Contains(statement, "'VAULT-1'") {
 			asked <- statement
 		}
@@ -637,6 +639,7 @@ func TestALiveBoardShowsACardOnceItsProjectTurnsPublic(t *testing.T) {
 	testserver.MakeProjectPrivate(t, rig.Database, hub.Deps, "VAULT")
 	const bobLogin = "bob@example.com"
 	testserver.SeedMember(t, rig.Database, hub.Deps, bobLogin, "full", "")
+	notices.Run(t)
 
 	bob := rig.DialBuild(t, "dev", apitest.AsUser(bobLogin))
 	bob.Send(t, testserver.DeliverySubscribe("board", testserver.LegionView("INFRA")))

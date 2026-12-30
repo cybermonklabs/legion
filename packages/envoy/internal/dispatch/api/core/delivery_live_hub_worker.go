@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -172,11 +173,11 @@ func (h *DeliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 	case refused:
 		view.body, view.expiry, view.seq = nil, time.Time{}, read.seq
 		for sub := range view.subs {
-			if h.joinedUncheckedLocked(g, sub, viewers, now) || sub.told {
+			if h.joinedUncheckedLocked(g, sub, viewers, now) || sub.told == code {
 				continue
 			}
 			sub.conn.Send(LiveRefusal(sub.id, code, message))
-			sub.told = true
+			sub.told = code
 			sent++
 		}
 	case err != nil:
@@ -538,7 +539,7 @@ func (h *DeliveryHub) answerLocked(g *hubGeneration, sub *deliverySub) bool {
 
 func (h *DeliveryHub) answerBodyLocked(sub *deliverySub) bool {
 	view := sub.view
-	sub.told = false
+	sub.told = apicode.Code{}
 	if sub.needsSnapshot {
 		sub.conn.Send(view.body.snapshot(sub.id, view.seq, view.changedAt))
 		sub.revs, sub.needsSnapshot = view.body.revs, false

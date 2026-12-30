@@ -100,14 +100,18 @@ func (h *DeliveryHub) Subscribe(conn deliveryLiveConn, frame DeliverySubscriptio
 	}
 	view.subs[sub] = struct{}{}
 	subs[frame.Sub] = sub
-	switch {
-	case view.body != nil && !view.dirty && !view.computing:
+	h.answerJoinedLocked(g, sub, now)
+	return true
+}
+
+func (h *DeliveryHub) answerJoinedLocked(g *hubGeneration, sub *deliverySub, now time.Time) {
+	switch view := sub.view; {
+	case view.computing || view.immediate:
+	case view.body != nil && !view.dirty:
 		h.answerLocked(g, sub)
-	case view.computing || view.dirty:
 	default:
 		h.markDirtyLocked(g, view, now, deliveryCauseSubscribe)
 	}
-	return true
 }
 
 func (h *DeliveryHub) Unsubscribe(conn deliveryLiveConn, sub string) {
@@ -236,7 +240,7 @@ type deliverySub struct {
 	revs          DeliveryLiveRevs
 	needsSnapshot bool
 	needsVerdict  bool
-	told          bool
+	told          apicode.Code
 }
 
 type deliveryLiveSpec struct {
@@ -318,35 +322,18 @@ func (h *DeliveryHub) holdLegionSubs(g *hubGeneration, views ...*deliveryView) e
 	return nil
 }
 
-func (h *DeliveryHub) recheckLegionViews(g *hubGeneration) {
-	var views []*deliveryView
-	h.mu.Lock()
-	for _, view := range g.views {
-		if LegionLiveView(view.spec.kind) {
-			views = append(views, view)
-		}
-	}
-	h.mu.Unlock()
-	if err := h.holdLegionSubs(g, views...); err != nil {
-		if g.ctx.Err() == nil {
-			slog.Warn("dispatch: delivery live hub could not check the Legion views' subscribers; each view checks its own at its next read", "error", err)
-		}
-		h.dirtyLegionViews(g)
-	}
-}
-
 func (h *DeliveryHub) holdLegionSubsLocked(g *hubGeneration, view *deliveryView, viewers map[string]model.Viewer, now time.Time) {
 	for sub := range view.subs {
 		viewer, checked := viewers[access.CallerKey(sub.caller)]
 		switch {
 		case !checked:
 		case !slices.Contains(viewer.Sees, view.spec.project):
-			refusal := LiveRefusal(sub.id, apicode.ProjectNotFound, "project not found")
+			code, message := apicode.ProjectNotFound, "project not found"
 			if view.spec.kind == legionIssueView {
-				refusal = LiveRefusal(sub.id, apicode.NotFound, "not found")
+				code, message = apicode.NotFound, "not found"
 			}
-			if !sub.told {
-				sub.conn.Send(refusal)
+			if sub.told != code {
+				sub.conn.Send(LiveRefusal(sub.id, code, message))
 			}
 			h.dropLocked(sub.conn, sub.id)
 		case view.spec.readAs(sub.caller, viewer).key != view.spec.key:
@@ -366,13 +353,7 @@ func (h *DeliveryHub) moveLegionSubLocked(g *hubGeneration, sub *deliverySub, vi
 	moved := &deliverySub{id: sub.id, conn: sub.conn, view: view, caller: sub.caller, needsSnapshot: true, needsVerdict: true, told: sub.told}
 	view.subs[moved] = struct{}{}
 	g.conns[sub.conn][sub.id] = moved
-	switch {
-	case view.body != nil && !view.dirty && !view.computing:
-		h.answerLocked(g, moved)
-	case view.computing || view.dirty:
-	default:
-		h.markDirtyLocked(g, view, now, deliveryCauseSubscribe)
-	}
+	h.answerJoinedLocked(g, moved, now)
 }
 
 type deliveryFreshnessHeard struct {
@@ -453,6 +434,7 @@ func (h *DeliveryHub) startLocked() *hubGeneration {
 	go func() { defer h.running.Done(); h.work(g) }()
 	h.seedEvents(g)
 	h.generation = g
+	h.running.Go(func() { h.followAccess(ctx) })
 	return g
 }
 

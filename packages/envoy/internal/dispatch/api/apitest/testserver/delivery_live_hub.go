@@ -319,6 +319,8 @@ func (r *HubRig) IntakeOwes() string {
 		return "the catch-up a connected listener is owed"
 	case r.Count(0, seeded) == 0:
 		return "the relay's feed, whose apply marks every view dirty"
+	case len(api.ServerAccessWakeForTest(api.DeliveryHubServerForTest(r.Hub))) > 0, r.Count(0, NoteIs("access check begin")) > r.Count(0, NoteIs("access checked")):
+		return "the check of the Legion views' subscribers that an access change woke"
 	}
 	return ""
 }
