@@ -426,7 +426,12 @@ jobs:
       - name: Check test inventory beside Build and test
         id: inventory-beside-build
         background: true
-        timeout-minutes: 6
+        timeout-minutes: 11
+        env:
+          # Beside Build and test it shares the runner's CPUs: it took 160 to 232 s in trials where the
+          # same check took 123 to 140 s alone. A checker of the comparison base that predates this
+          # variable keeps its own 360 s.
+          LEGION_INVENTORY_TIME_LIMIT: '600'
         run: |
           set -euo pipefail
           if [[ ${LEGION_INVENTORY_BESIDE_BUILD:-} != "$TESTED_SHA" ]]; then

@@ -176,6 +176,7 @@ elif [[ -n ${EDIT_DURING_INVENTORY:-} && $(pwd -P) == "$(cd "$INVENTORY_TREE" &&
   touch "$EDIT_DURING_INVENTORY/build-output"
   git -C "$EDIT_DURING_INVENTORY" add bazel/query-input.py
 fi
+sleep "${INVENTORY_SLEEP:-0}"
 "$BAZEL" build //a:tool
 : > "$LEGION_INVENTORY_FINDINGS"
 echo "test inventory: complete"
@@ -296,6 +297,28 @@ for edited in "$root" "$inventory_tree"; do
   fi
 done
 git -C "$root" worktree remove --force "$inventory_tree"
+
+echo "case: LEGION_INVENTORY_TIME_LIMIT bounds each inventory"
+for given in 'abc 0' '1 3' '30 3'; do
+  read -r limit sleep_for <<< "$given"
+  status=0
+  output=$(env -u LEGION_TARGET_BAZEL -u LEGION_INVENTORY_BAZEL BAZEL="$work/bazel" LEGION_BASE_SHA="$base" \
+    LEGION_INVENTORY_TIME_LIMIT="$limit" INVENTORY_SLEEP="$sleep_for" bash "$root/bazel/check-inventory.sh" 2>&1) ||
+    status=$?
+  case $limit in
+    abc)
+      check "a limit that is not a number stops the check" "$(is "$status" 2)"
+      check "it names the variable" "$(is "$(grep -c 'LEGION_INVENTORY_TIME_LIMIT must be 1 to 9999 seconds, not abc' <<< "$output")" 1)"
+      ;;
+    1)
+      check "an inventory that runs past the limit fails" "$(is "$status" 1)"
+      check "the timeout is UNKNOWN, not a pass" "$(contains "$output" 'is UNKNOWN: expected "test inventory: complete" and exit 0 or 1, got exit 124.')"
+      ;;
+    30)
+      check "an inventory within a longer limit passes" "$(is "$status" 0)"
+      ;;
+  esac
+done
 
 echo "case: the working tree no longer matches the captured candidate"
 printf '# dirty\n' > "$root/bazel/query-input.py"
