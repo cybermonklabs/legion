@@ -31,7 +31,11 @@ const API_LAYOUT_COMMIT = "a".repeat(40);
 const ROOT_API = "internal/dispatch/api";
 const CORE_API = `${ROOT_API}/core`;
 
-function apiLayout(split: boolean, coreEditInput = "type EditArtifactInput struct{}"): string {
+function apiLayout(
+  split: boolean,
+  coreEditInput = "type EditArtifactInput struct{}",
+  inputs: "root" | "subjects" | "none" = "root"
+): string {
   return plantedEnvoyModule(
     {
       [`${ROOT_API}/server.go`]: [
@@ -55,8 +59,9 @@ function apiLayout(split: boolean, coreEditInput = "type EditArtifactInput struc
               "type createMessageInput struct {}",
               "type commentInput struct {}",
             ]),
-        "type claimIssueInput struct {}",
-        "type approvalRequestInput struct {}",
+        ...(inputs === "root"
+          ? ["type claimIssueInput struct {}", "type approvalRequestInput struct {}"]
+          : []),
       ],
       [`${CORE_API}/server.go`]: split
         ? [
@@ -94,6 +99,18 @@ function apiLayout(split: boolean, coreEditInput = "type EditArtifactInput struc
         "func requirePreconditionCoverage(tree *batchTree, ops []model.EditOp, precondition model.EditPrecondition, before string) error { return nil }",
       ],
       "internal/dispatch/pmdoc/attrs.go": ["package pmdoc", "type Attrs map[string]any"],
+      ...(inputs === "subjects"
+        ? {
+            [`${ROOT_API}/issues/issue_claim.go`]: [
+              "package issues",
+              "type ClaimIssueInput struct{}",
+            ],
+            [`${ROOT_API}/documents/reviews.go`]: [
+              "package documents",
+              "type ApprovalRequestInput struct{}",
+            ],
+          }
+        : {}),
     },
     fresh()
   );
@@ -107,6 +124,27 @@ test("the parser plan places overlays in both packages of the split API", () => 
   expect(path.basename(root)).toBe("dispatch-blocks-api-split.go");
   expect(readFileSync(root, "utf8")).toMatch(/^package api$/m);
   expect(readFileSync(core, "utf8")).toMatch(/^package core$/m);
+  expect(replace[path.join(module, ROOT_API, "skill_scenarios_subject_inputs.go")]).toBeUndefined();
+});
+
+test("the parser plan aliases the split API's inputs that the packages under api/ declare", () => {
+  const module = apiLayout(true, undefined, "subjects");
+  const { replace } = dispatchBlocksBuild(module, API_LAYOUT_COMMIT, fresh());
+  expect(path.basename(replace[path.join(module, ROOT_API, "skill_scenarios_glue.go")])).toBe(
+    "dispatch-blocks-api-split.go"
+  );
+  const inputs = replace[path.join(module, ROOT_API, "skill_scenarios_subject_inputs.go")];
+  expect(path.basename(inputs)).toBe("dispatch-blocks-api-split-subject-inputs.go");
+  expect(readFileSync(inputs, "utf8")).toMatch(
+    /^\tclaimIssueInput\s+= apiissues\.ClaimIssueInput$/m
+  );
+});
+
+test("the parser plan refuses split inputs that no API package declares", () => {
+  const module = apiLayout(true, undefined, "none");
+  expect(() => dispatchBlocksBuild(module, API_LAYOUT_COMMIT, fresh())).toThrow(
+    /api\/issues does not declare ClaimIssueInput as one struct: it declares none/
+  );
 });
 
 test("the parser plan keeps the old request and input overlays with an unrelated core package", () => {

@@ -252,7 +252,7 @@ func TestTheInboxsLockWaitsKeepItsOwnBound(t *testing.T) {
 		elapsed := time.Since(began)
 		logText := logged.String()
 		if response.Code != http.StatusInternalServerError ||
-			!strings.Contains(logText, "error.sqlstate=57014") || !strings.Contains(logText, "site=api.(*server).markInboxReadUnder:") {
+			!strings.Contains(logText, "error.sqlstate=57014") || !strings.Contains(logText, "site=inbox.(*Server).markInboxReadUnder:") {
 			t.Fatalf("mark-all answered %d %s after %s, want 500 from SQLSTATE 57014 at its own %s bound:\n%s",
 				response.Code, response.Body.String(), elapsed, shortBound, logText)
 		}
