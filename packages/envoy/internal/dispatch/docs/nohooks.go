@@ -70,9 +70,10 @@ type roundTripSeams struct{}
 
 func (*roundTripSeams) onRoundTrip(time.Time, time.Time, bool) {}
 
+// kept for one release: one-source-ref-repair
 type oneSourceSeams struct{}
 
-func (*oneSourceSeams) onSeedBatch(batch refs.OneSourceSeedBatch) time.Duration { return batch.Held }
+func (*oneSourceSeams) onSeedBatch(refs.OneSourceSeedBatch, *time.Duration) {}
 
 type awarenessWindows struct{}
 

@@ -78,7 +78,8 @@ func (s *Service) seedOneSource(ctx context.Context, seeder *oneSourceSeeder, bu
 			seeder.size = 1
 			return spent, err
 		}
-		held := seeder.oneSourceSeams.onSeedBatch(batch)
+		held := batch.Held
+		seeder.oneSourceSeams.onSeedBatch(batch, &held)
 		spent += held
 		seeder.seeded += batch.Owed
 		if batch.Done {

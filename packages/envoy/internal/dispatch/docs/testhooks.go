@@ -1054,15 +1054,15 @@ func (seams *roundTripSeams) onRoundTrip(received, returned time.Time, applied b
 	seams.roundTripped(received, returned, outcome)
 }
 
+// kept for one release: one-source-ref-repair
 type oneSourceSeams struct {
 	held func(refs.OneSourceSeedBatch) time.Duration
 }
 
-func (seams *oneSourceSeams) onSeedBatch(batch refs.OneSourceSeedBatch) time.Duration {
+func (seams *oneSourceSeams) onSeedBatch(batch refs.OneSourceSeedBatch, held *time.Duration) {
 	if seams.held != nil {
-		return seams.held(batch)
+		*held = seams.held(batch)
 	}
-	return batch.Held
 }
 
 type awarenessWindows struct {
