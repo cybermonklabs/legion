@@ -1,0 +1,17 @@
+# nats-people-kept-kind-wins: a person whom the list limits is refused while the kept kind still says full.
+# package: ./internal/login/people/rights/
+# must fail: TestEffectiveRightsMatchTheSourceRule
+# package: ./cmd/cipherd/
+# must fail: TestLimitedMemberLossCutsWithoutPrivateRowChange
+--- a/packages/envoy/internal/login/people/rights/view.go
++++ b/packages/envoy/internal/login/people/rights/view.go
+@@ -88,6 +88,9 @@
+ 	if v.held(s) {
+ 		return ErrHeld
+ 	}
++	if s.Member == MemberFull && v.limited(s) {
++		return ErrRenew
++	}
+ 	for _, key := range s.Granted {
+ 		if !v.sees(s, key) {
+ 			return ErrRenew

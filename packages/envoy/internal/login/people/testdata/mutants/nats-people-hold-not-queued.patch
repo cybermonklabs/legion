@@ -1,6 +1,8 @@
 # nats-people-hold-not-queued: newly held people get no semantic loss event.
 # package: ./internal/login/people/
 # must fail: TestApplyQueuesSemanticLossesWithoutScanningCommittedSessions
+# package: ./cmd/cipherd/
+# must fail: TestHeldPersonCutsWithoutAnotherTokenRequest
 --- a/packages/envoy/internal/login/people/apply.go
 +++ b/packages/envoy/internal/login/people/apply.go
 @@ -30,7 +30,7 @@

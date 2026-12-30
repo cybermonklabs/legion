@@ -5,6 +5,7 @@ package natscallout
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -69,6 +70,8 @@ func TestEveryMailPathIsJudgedByTheAppliedList(t *testing.T) {
 	held.OnHold = []string{"person@example.com"}
 	limited := acme(accesswire.Public)
 	limited.Limited = []string{"person@example.com"}
+	limitedAndNamed := acme(accesswire.Public, "person@example.com")
+	limitedAndNamed.Limited = limited.Limited
 	for name, row := range map[string]struct {
 		session func(*testing.T) *session
 		member  rights.Member
@@ -82,6 +85,7 @@ func TestEveryMailPathIsJudgedByTheAppliedList(t *testing.T) {
 		"a job with a project that turned away":          {job, "", unanswered, inTime(acme(accesswire.Private)), labelAccessLost},
 		"a limited member with an unnamed project":       {person, rights.MemberLimited, nil, inTime(acme(accesswire.Public)), labelAccessLost},
 		"a full member whom the list limits":             {person, rights.MemberFull, nil, inTime(limited), labelAccessLost},
+		"a full member whom the list limits and names":   {person, rights.MemberFull, nil, inTime(limitedAndNamed), ""},
 		"a person whom the list holds":                   {person, rights.MemberFull, nil, inTime(held), labelMembershipHeld},
 		"a person whose kind nobody can tell":            {person, rights.MemberUnknown, unanswered, inTime(acme(accesswire.Public)), labelPathTryAgain},
 		"a limited member after the contact is lost":     {person, rights.MemberLimited, nil, applied(keepsTheProject, 0, acme(accesswire.Public, "person@example.com")), labelAccessContactLost},
@@ -216,6 +220,60 @@ func TestAListThatChangedIsJudgedAgainInTheSameSignIn(t *testing.T) {
 			require.Equal(t, time.Minute-contactMargin, lasts[1])
 			require.Equal(t, time.Minute-contactMargin, decision.Expires.Sub(now), "the login outlives the contact of the list that judged it last")
 		})
+	}
+}
+
+func TestALoginIsRecordedWithTheKindByWhichItWasLetIn(t *testing.T) {
+	t.Parallel()
+	const before, after = "sha256:before", "sha256:after"
+	open := acme(accesswire.Private, "person@example.com")
+	limits := acme(accesswire.Private, "person@example.com")
+	limits.Limited = []string{"person@example.com"}
+	for name, row := range map[string]struct {
+		kept        rights.Member
+		read, holds accesswire.List
+		changes     bool
+		want        rights.Member
+	}{
+		"the list limits a full member":                    {rights.MemberFull, limits, limits, false, rights.MemberLimited},
+		"the list says nothing of a full member":           {rights.MemberFull, open, open, false, rights.MemberFull},
+		"the list says nothing of a limited member":        {rights.MemberLimited, open, open, false, rights.MemberLimited},
+		"a list that limits a full member comes meanwhile": {rights.MemberFull, open, limits, true, rights.MemberLimited},
+		"a list that limits them no more comes meanwhile":  {rights.MemberFull, limits, open, true, rights.MemberFull},
+	} {
+		for path, admission := range everyPath {
+			if row.changes && path != "native" {
+				continue
+			}
+			t.Run(name+"/"+path, func(t *testing.T) {
+				t.Parallel()
+				s := newSession(t, "ses_a", 15*time.Minute)
+				s.answer.Projects = []string{"ACME"}
+				label := newLabel(t, labelKey(0))
+				last := applied(before, 10*time.Minute, row.holds)
+				if row.changes {
+					last.Hash = after
+				}
+				var held []rights.Member
+				decision, err := Decide(t.Context(), Deps{Introspect: introspector(s), Paths: judgedPath(admission, applied(before, 10*time.Minute, row.read)),
+					Member: memberIs(row.kept, nil), NativeGrant: fixtureNativeGrant, Label: readLabel(label),
+					Lists: func(_ context.Context, _ string, list sessionlist.List, _ time.Duration) (string, []string, error) {
+						if list.Judged != last.Hash {
+							return "", nil, &people.Changed{State: *last}
+						}
+						held = append(held, list.Member)
+						return "a-list", nil, nil
+					}}, nil, s.request(t, "nonce"))
+				require.NoError(t, err)
+				for _, member := range []rights.Member{rights.MemberFull, rights.MemberLimited} {
+					require.Equal(t, member == row.want, slices.Contains(decision.Labels, label("member", string(member))), "the connection's label of the kind %s", member)
+				}
+				if path == "native" {
+					require.Equal(t, []rights.Member{row.want}, held, "the kind in the held list")
+					require.Contains(t, decision.Labels, label("list", "a-list"))
+				}
+			})
+		}
 	}
 }
 

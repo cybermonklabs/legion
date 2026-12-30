@@ -67,11 +67,16 @@ func TestTheListenerIsAnsweredThePathThatIsStoredNow(t *testing.T) {
 
 func (s *pathStand) labels(t *testing.T, conn *nats.Conn) map[string]string {
 	t.Helper()
+	return labelsAt(t, s.server.MonitorURL(), conn)
+}
+
+func labelsAt(t *testing.T, monitor string, conn *nats.Conn) map[string]string {
+	t.Helper()
 	cid, err := conn.GetClientID()
 	if err != nil {
 		t.Fatal(err)
 	}
-	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, s.server.MonitorURL()+"/connz?auth=1&limit=1024", nil)
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, monitor+"/connz?auth=1&limit=1024", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
