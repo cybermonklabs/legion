@@ -1,15 +1,13 @@
 import {
   AGENT_TOPIC_PREFIX,
-  dispatchRecordSubjectParts,
   LEGION_NOTICE_TOPIC_PREFIX,
   legacyTwin,
   normalizeSubscriptionTopic,
   publicForm,
   ROLE_TOPIC_PREFIX,
-  topicForms,
   uncapturedTopicWarning,
 } from "@legion/contracts";
-import { privateEventSubjectParts } from "./private-dispatch";
+import { recordOrPrivateEventParts } from "./private-dispatch";
 import type { Interest } from "./transport";
 
 export const EXCEPTION_TOPIC_PREFIX = "notifications.envoy.exceptions.";
@@ -174,7 +172,6 @@ export function rememberedTopics(topics: readonly string[] | undefined): string[
   return (topics ?? []).filter((topic) => !isInboxOrRoleTopic(normalizeSubscriptionTopic(topic)));
 }
 
-export function interestMatchForms(subject: string): string[] {
-  const owned = privateEventSubjectParts(subject) ?? dispatchRecordSubjectParts(subject);
-  return topicForms(owned === undefined ? subject : publicForm(subject));
+export function interestSubject(subject: string): string {
+  return recordOrPrivateEventParts(subject) === undefined ? subject : publicForm(subject);
 }

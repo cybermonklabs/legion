@@ -438,11 +438,9 @@ func TestPrivateRecordSubjectContracts(t *testing.T) {
 		}
 	}
 	for _, row := range fixture.PrivateRecordFilters {
-		records := slices.DeleteFunc(PrivateDispatchFilters(row.Topic), func(filter string) bool {
-			return !strings.Contains(filter, "."+DispatchRecordTopicPrefix)
-		})
-		if got := strings.Join(records, " and "); got != row.Filter {
-			t.Errorf("the record filters of %q are %q, want %q", row.Topic, got, row.Filter)
+		filter, ok := PrivateRecordFilter(row.Topic)
+		if filter != row.Filter || ok != (row.Filter != "") {
+			t.Errorf("PrivateRecordFilter(%q) = %q, %v; want %q", row.Topic, filter, ok, row.Filter)
 		}
 	}
 }

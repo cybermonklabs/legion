@@ -224,6 +224,8 @@ func (c *Consumers) openLanes(ctx context.Context, dispatch jetstream.ConsumerCo
 				}
 			case !c.spec.Scoped && row.Name == dispatch.Durable:
 				config = dispatch
+			case !c.spec.Scoped && row.Filter == legionWakeSubject:
+				config.FilterSubject, config.FilterSubjects = "", []string{row.Filter, "private." + c.spec.Project + "." + row.Filter}
 			}
 			if err := c.openLane(ctx, config, row.Dispatch); err != nil {
 				return err

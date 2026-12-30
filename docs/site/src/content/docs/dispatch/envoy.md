@@ -256,17 +256,23 @@ the same fields, plus `number`, that record's pull request, and `held="true"`; a
 already holds the run changes nothing and logs no line, and a record past its bounds keeps none
 of it: its refusal logs `github ci record refused` (or `github ci suite record refused`), the line
 the webhook-refused alarm counts. The delivery goes on to the commit's other records and then to
-any envelope. While the listener's copy of the CI records cannot be served
-(until it has read them whole after a start, or after it has stopped following them for longer
-than its 2-minute stale bound), the delivery gets a 503 (`github ci record failed`, or
-`github ci suite record failed` for a suite) and publishes no envelope, but its CI copy is stored.
-The redelivery sweep, where Dispatch runs one, asks for it again if the App's webhook sent it.
+any envelope. The listener finds these records in its own copy of the CI records. While that copy does
+not follow the store (until the listener has read them whole after a start, and again after a new
+login to NATS, for example), it asks the store's leader for the records of the commit instead, for at
+most four deliveries at one time. Only when that request fails, or has no answer within four seconds
+with the wait for its turn included, does the delivery get a 503 (`github ci record failed`, or
+`github ci suite record failed` for a suite). Such a delivery publishes no envelope, but its CI copy is
+stored. The redelivery sweep, where Dispatch runs one, asks for it again if the App's webhook sent it.
+Once the copy follows the store again, one line, `ci store asked in place of a copy that did not follow
+it`, counts the deliveries that asked the store (`reads`), those that found a record (`found`) and those
+that failed (`failed`).
 A `workflow_run` delivery that names no pull request goes onto the same records with what it
 says of its check suite: the event that started its run, its workflow file, its run id and its
 attempt with that attempt's start. Each record it changes logs a `github recorded` line with
 `pr`, that record's pull request, `suite_id`, `workflow_event`, `attempt` and `held="true"`; a
-record past its bounds logs `github ci suite event record refused`, and while the copy cannot be
-served the delivery gets a 503 (`github ci suite event record failed`).
+record past its bounds logs `github ci suite event record refused`. While the listener's copy does not
+follow the store, it finds the records in the same way as above, and only a failed request gives the
+delivery a 503 (`github ci suite event record failed`).
 A `status` delivery of the webhook of the listener's own App (`ENVOY_MERGE_WINDOW_APP_ID`: hook
 target type `integration` and that App's id) goes onto the records the listener holds of its commit
 the same way, in `success`, `failure` or `error` alone, and is logged `github ci status record
@@ -1361,7 +1367,8 @@ role messages through three durable consumers per project.
 - `legion-go-<project>-dispatch` reads `notifications.dispatch.issue.>` and, with unscoped intake,
   the `project.updated` and `project.access_changed` events of each project its issues' ranks depend on,
   and the issue events and those two project events of its own project under `private.<project>.`.
-- `legion-go-<project>-wake` reads `notifications.legion.wake`, the listener's shared wake subject.
+- `legion-go-<project>-wake` reads `notifications.legion.wake`, the listener's shared wake subject,
+  and, with unscoped intake, the wakes of its own project on `private.<project>.notifications.legion.wake`.
 - `legion-go-<project>-kept` reads `notifications.envoy.kept.daemon.<project>.>`, the
   [notices of unread role messages](#notices-of-a-role-message-envoy-did-not-deliver).
 

@@ -53,6 +53,7 @@ func (rig *relayScopeRig) open(t *testing.T, sessionID string, relay, socket []s
 	tap := startSessionStandIn(t, rig.owner.url, sessionID, nil)
 	rig.owner.deps.consumers.admissions.admit(sessionID, relay)
 	rig.owner.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	rig.owner.storeProjects(t, sessionID, relay...)
 	return client, tap
 }
 
@@ -310,6 +311,7 @@ func TestTheScopeSubjectCarriesACopysProjectsAcrossTheRelayToItsSocket(t *testin
 		client.subscribeOwn(session)
 		rig.owner.deps.consumers.admissions.admit(session, []string{alpha, relaySocketProject})
 		rig.owner.subscribe(t, consumerRegistration(session, "epoch-1", contracts.DispatchIssueTopicPrefix+alpha+".>"))
+		rig.owner.storeProjects(t, session, alpha, relaySocketProject)
 		author := model.Actor{Kind: "system", ID: contracts.DispatchStatusCommentActor}
 		event := issueEvent(alpha, "comment.created", map[string]any{
 			"id": commentID, "author": author, "body": "Dispatch reopened this issue because " + hidden + " is open.",

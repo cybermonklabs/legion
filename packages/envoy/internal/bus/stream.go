@@ -357,10 +357,12 @@ const LegionWakeTopic = NotificationTopicPrefix + "legion.wake"
 // filters that place with a wildcard, as a daemon reading every project's wakes would. A Legion
 // daemon acts on a report it reads on either, waking the pod it names, so the listener's publish
 // route refuses each to every caller. A topic with a token after the wake
-// (notifications.legion.wake.more) is another subject. A project's private form of a wake subject
-// (contracts.PrivateSubject) is a wake subject too.
+// (notifications.legion.wake.more) is another subject. A private project has one wake subject, its
+// own form of LegionWakeTopic (PrivateLegionWakeSubjects), and it is a wake subject too.
 func IsLegionWakeSubject(topic string) bool {
-	topic = contracts.PublicForm(topic)
+	if _, wrapped, private := contracts.SplitPrivate(topic); private {
+		return wrapped == LegionWakeTopic
+	}
 	if topic == LegionWakeTopic {
 		return true
 	}

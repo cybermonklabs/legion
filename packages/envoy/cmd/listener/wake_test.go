@@ -341,7 +341,6 @@ var (
 	}
 	listedPrivateWakeSubjects = []string{
 		"private.ACME.notifications.legion.wake",
-		"private.ACME.notifications.legion.acme.wake",
 	}
 	listedOtherSubjects = []string{
 		"notifications.legion.acme.state",
@@ -350,6 +349,7 @@ var (
 		"notifications.legion.wake.more",
 		"notifications.team.acme.wake",
 		"private.ACME.notifications.legion.acme.state",
+		"private.ACME.notifications.legion.acme.wake",
 		"private.acme.notifications.legion.wake",
 	}
 )

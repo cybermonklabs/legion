@@ -14,7 +14,10 @@ import (
 
 const envoyLane = bus.NotificationTopicPrefix + "envoy."
 
-var privateProjectWakes = contracts.PrivateSubject("*", contracts.LegionWakeSubject("*"))
+// levelOnePrivateWakes are subjects that no program publishes or reads. The record of login level 1
+// denies them, and a release answers at a level only while it keeps each of the level's denies
+// (natslevel.MayOffer).
+var levelOnePrivateWakes = contracts.PrivateSubject("*", contracts.LegionWakeSubject("*"))
 
 const (
 	writerBrokerWake    = "kind:" + KindBrokerWake
@@ -86,7 +89,7 @@ func protectedFamilies() []protectedFamily {
 		listenerWritten(bus.KeptTopicPrefix+"fence.>", nil, nil),
 		listenerWritten(envoyLane+"notice.>", []string{writerCatchupStore, writerRoleStorage}, nil),
 		listenerWritten(contracts.LegionWakeSubject("*"), nil, []string{writerFanout, writerRoleStorage}),
-		listenerWritten(privateProjectWakes, nil, []string{writerFanout, writerRoleStorage}),
+		listenerWritten(levelOnePrivateWakes, nil, []string{writerFanout, writerRoleStorage}),
 		listenerWritten(bus.PrivateLegionWakeSubjects(), nil, []string{writerFanout, writerRoleStorage}),
 	}
 }
