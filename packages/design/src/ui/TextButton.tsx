@@ -29,7 +29,7 @@ export function TextButton({
   return (
     <PressButton {...props} square={false} variant={VARIANT[tone]}>
       <span
-        className={`relative ${wrap ? "min-w-0 wrap-anywhere" : "truncate"}`}
+        className={wrap ? "min-w-0 wrap-anywhere" : "truncate"}
         title={tooltips && props.refused === undefined ? (title ?? cut) : undefined}
       >
         {children}

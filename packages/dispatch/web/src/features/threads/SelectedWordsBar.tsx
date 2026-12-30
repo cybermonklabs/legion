@@ -176,7 +176,7 @@ export function SelectedWordsBar(): ReactNode {
       className={`fixed ${floatLayer("selection", selection.words)} flex w-max max-w-[calc(100vw-24px)] flex-wrap items-center justify-center gap-1 rounded-full border px-2 py-1 text-xs ${selectionBarBg} ${selectionBarShadow} ${selectionBarText} ${
         touch
           ? "bottom-[calc(env(safe-area-inset-bottom,0px)+12px)] left-1/2 -translate-x-1/2"
-          : "xl:any-pointer-coarse:py-3"
+          : "overflow-clip"
       }`}
       data-selection-bar=""
       onPointerDown={(event) => event.preventDefault()}

@@ -34,8 +34,8 @@ const OWN_LOOK: Readonly<Record<OwnLookVariant | TextVariant, string>> = {
 };
 
 const CORNER: Readonly<Record<TextCorner, string>> = {
-  lg: "rounded-lg any-pointer-coarse:before:rounded-lg",
-  full: "rounded-full any-pointer-coarse:before:rounded-full",
+  lg: "rounded-lg",
+  full: "rounded-full",
 };
 
 export { buttonLook };
