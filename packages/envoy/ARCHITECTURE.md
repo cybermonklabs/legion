@@ -631,6 +631,11 @@ The three share one module, which pins their dependency versions, and one image;
   Close preflight uses that discovery without flushing on the pool; it persists a nonempty batch in a short transaction that takes none of the close action's commit hooks but the fence's check of a daemon's close, so a refused close stores the refresh without committing its Idempotency-Key.
   Dry-run, read-only and at-cut reads add no refresh writes.
 
+- A close that does not write the Verification document itself starts from the block index and only takes results away.
+  A check keeps its indexed version and digest where its words are still the words of that row, and otherwise no recorded result counts for it.
+  The close does not foretell what the next settlement would store, because an edit that only an open room holds can still be lost, and a pass counted for it would leave the issue closed on other words.
+  `PUT /api/v2/issues/{key}/state` writes an open document in its own transaction, so it compares the words that it writes.
+
 - Dispatch's CI intake writes a Postgres CI record from the listener's copies of GitHub's CI deliveries on `ENVOY_CI_COPIES`, its receipt of each copy on `ENVOY_CI_RECEIPTS` and the repair's answers on the GitHub lane, through the durables `dispatch-ci`, `dispatch-ci-receipts` and `dispatch-ci-notifications`.
   The intake binds the `dispatch-ci` and `dispatch-ci-receipts` the topology declares and creates `dispatch-ci-notifications` itself;
   it deletes and changes none of them, because deleting a consumer of an interest-retention stream can remove its unread messages.

@@ -17,17 +17,11 @@ type respellCandidate struct {
 	storedAt           int
 }
 
-// StoredText is the text the index holds of a block: the version it last changed in and its sum.
-type StoredText struct {
-	Version int
-	SHA256  string
-}
-
-// KeptTexts answers the stored text of each block of ids that the next indexing of markdown, a
+// KeptVersions answers the version of each block of ids that the next indexing of markdown, a
 // rendering this build made with these blocks, leaves at its version because only its spelling
 // differs (BlockIndexing.KeepRespelled).
-func KeptTexts(ctx context.Context, q store.Queryer, artifactID, markdown string, blocks []pmdoc.BlockOffset, ids []string) (map[string]StoredText, error) {
-	stored, respellable, err := storedBlocks(ctx, q, artifactID)
+func KeptVersions(ctx context.Context, q store.Queryer, artifactID, markdown string, blocks []pmdoc.BlockOffset, ids []string) (map[string]int, error) {
+	_, respellable, err := storedBlocks(ctx, q, artifactID)
 	if err != nil || len(respellable) == 0 {
 		return nil, err
 	}
@@ -44,11 +38,11 @@ func KeptTexts(ctx context.Context, q store.Queryer, artifactID, markdown string
 	if err != nil {
 		return nil, err
 	}
-	texts := make(map[string]StoredText, len(kept))
+	versionOf := make(map[string]int, len(kept))
 	for _, candidate := range kept {
-		texts[candidate.block.ID] = StoredText{Version: candidate.storedAt, SHA256: stored[candidate.block.ID].sum}
+		versionOf[candidate.block.ID] = candidate.storedAt
 	}
-	return texts, nil
+	return versionOf, nil
 }
 
 func aloneCandidates(blocks []pmdoc.BlockOffset, candidates []respellCandidate) []respellCandidate {

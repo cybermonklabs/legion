@@ -196,7 +196,7 @@ func liveVerification(ctx context.Context, documents docs.API, artifactID string
 	if err != nil {
 		return nil, err
 	}
-	changed, err := documents.ChangedSinceVersion(ctx, artifactID)
+	changed, err := documents.ChangedSinceVersion(ctx, artifactID, markdown)
 	if err != nil {
 		return nil, err
 	}
@@ -230,44 +230,108 @@ func projectedCheckBlocks(ctx context.Context, q Queryer, projection *IssueState
 	if err != nil {
 		return nil, err
 	}
-	if indexed {
+	if indexed && projection.Version == 0 {
 		return checks, completeLiveCheckIndex(ctx, q, projection.Artifact, checks)
 	}
 	markdown, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
 	if err != nil {
 		return nil, err
 	}
-	if err := stampChecks(markdown, offsets, checks, 0); err != nil {
-		return nil, err
+	switch {
+	case projection.Version == 0:
+		return checks, keepIndexedWords(ctx, q, projection.Artifact, markdown, offsets, checks)
+	case indexed:
+		return checks, stampIndexedVersion(ctx, q, projection.Artifact, markdown, offsets, checks)
+	default:
+		return checks, stampPreparedVersion(ctx, q, projection, markdown, offsets, checks)
+	}
+}
+
+func stampIndexedVersion(
+	ctx context.Context, q Queryer, artifactID, markdown string, offsets []pmdoc.BlockOffset, checks []displaymodel.CheckBlock,
+) error {
+	if err := completeLiveCheckIndex(ctx, q, artifactID, checks); err != nil {
+		return err
+	}
+	texts := checkTexts(markdown, offsets)
+	for i := range checks {
+		if checks[i].Version != 0 {
+			checks[i].SHA256 = refs.BlockTextSum(texts[checks[i].BlockID])
+		}
+	}
+	return nil
+}
+
+func stampPreparedVersion(
+	ctx context.Context, q Queryer, projection *IssueStateVerification,
+	markdown string, offsets []pmdoc.BlockOffset, checks []displaymodel.CheckBlock,
+) error {
+	if err := stampChecks(markdown, offsets, checks, projection.Version); err != nil {
+		return err
 	}
 	if err := completeLiveCheckIndex(ctx, q, projection.Artifact, checks); err != nil {
-		return nil, err
+		return err
 	}
-	var moved []string
+	var written []string
 	for _, check := range checks {
-		if check.Version == 0 {
-			moved = append(moved, check.BlockID)
+		if check.Version == projection.Version {
+			written = append(written, check.BlockID)
 		}
 	}
-	if len(moved) == 0 {
-		return checks, nil
+	if len(written) == 0 {
+		return nil
 	}
-	kept, err := refs.KeptTexts(ctx, q, projection.Artifact, markdown, offsets, moved)
+	kept, err := refs.KeptVersions(ctx, q, projection.Artifact, markdown, offsets, written)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	for i := range checks {
-		if text, held := kept[checks[i].BlockID]; held {
-			checks[i].Version, checks[i].SHA256 = text.Version, text.SHA256
-		} else if checks[i].Version == 0 {
-			checks[i].Version = projection.Version
+		if version, held := kept[checks[i].BlockID]; held && checks[i].Version == projection.Version {
+			checks[i].Version = version
 		}
 	}
-	return checks, nil
+	return nil
+}
+
+func keepIndexedWords(
+	ctx context.Context, q Queryer, artifactID, markdown string, offsets []pmdoc.BlockOffset, checks []displaymodel.CheckBlock,
+) error {
+	if err := completeLiveCheckIndex(ctx, q, artifactID, checks); err != nil {
+		return err
+	}
+	texts := checkTexts(markdown, offsets)
+	var differing []string
+	for _, check := range checks {
+		if check.Version != 0 && check.SHA256 != refs.BlockTextSum(texts[check.BlockID]) {
+			differing = append(differing, check.BlockID)
+		}
+	}
+	if len(differing) == 0 {
+		return nil
+	}
+	kept, err := refs.KeptVersions(ctx, q, artifactID, markdown, offsets, differing)
+	if err != nil {
+		return err
+	}
+	var words CheckWordsMemo
+	for i := range checks {
+		check := &checks[i]
+		if _, held := kept[check.BlockID]; held || !slices.Contains(differing, check.BlockID) {
+			continue
+		}
+		indexed, err := words.recordedCheckText(ctx, q, artifactID, check.BlockID, check.Version, check.SHA256)
+		if err != nil {
+			return err
+		}
+		if !EqualCheckWords(indexed, texts[check.BlockID]) {
+			check.Version, check.SHA256 = 0, ""
+		}
+	}
+	return nil
 }
 
 func seedPreparedCheckWords(reader *ComparisonReader, projection *IssueStateVerification, checks []displaymodel.CheckBlock) error {
-	if projection == nil {
+	if projection == nil || projection.Version == 0 {
 		return nil
 	}
 	tree, err := parseTypedBlocks(projection.Artifact, "check", projection.Markdown)
@@ -278,20 +342,17 @@ func seedPreparedCheckWords(reader *ComparisonReader, projection *IssueStateVeri
 	if err != nil {
 		return err
 	}
+	texts := checkTexts(markdown, offsets)
 	if reader.words.checks == nil {
 		reader.words.checks = make(map[checkWordsKey]checkWordsHistory)
 	}
-	for _, offset := range offsets {
-		if offset.Type != "check" {
+	for _, check := range checks {
+		text := texts[check.BlockID]
+		if check.Version == 0 || check.SHA256 != refs.BlockTextSum(text) {
 			continue
 		}
-		text := markdown[offset.From:offset.To]
-		for _, check := range checks {
-			if check.BlockID == offset.ID && check.Version == projection.Version && check.SHA256 == refs.BlockTextSum(text) {
-				reader.words.checks[checkWordsKey{check.ArtifactID, check.BlockID, check.Version}] = checkWordsHistory{
-					current: text, moved: make(map[checkWordStamp]bool),
-				}
-			}
+		reader.words.checks[checkWordsKey{check.ArtifactID, check.BlockID, check.Version}] = checkWordsHistory{
+			current: []string{text},
 		}
 	}
 	return nil
