@@ -157,20 +157,30 @@ func (r *outbox) fenceReleaseStart(ctx context.Context, id int64, issue record.I
 		return nil, true, nil
 	}
 	if !found {
+		r.log.Info("outbox release restart of a claim this daemon does not supervise; finished without acting",
+			"row", id, "issue", issue.Key, "role", payload.Role, "release_generation", generation)
 		return nil, false, nil
 	}
 	held := machine.Claim()
-	if generation == 0 && held.ProjectReleased() && held.Session != "" {
-		generation = held.Generation
+	if generation == 0 {
+		generation = held.ReleaseGeneration()
 	}
 	start := &supervise.ReleaseStart{Generation: generation, Row: id}
 	if !start.Holds(held) {
+		r.log.Info("outbox release restart no longer holds its stopped claim; finished without acting",
+			"row", id, "issue", issue.Key, "claim", held.Token, "state", held.State, "generation", held.Generation,
+			"release_generation", generation, "last_start_row", held.LastStartRow, "stopped_start_row", held.StoppedStartRow)
 		return nil, false, nil
 	}
 	if generation != 0 {
 		runs, err := r.inRunningTree(ctx, issue)
-		if err != nil || !runs {
+		if err != nil {
 			return nil, false, err
+		}
+		if !runs {
+			r.log.Info("outbox release restart of an architect whose tree no longer runs in the workflow; finished without acting",
+				"row", id, "issue", issue.Key, "claim", held.Token, "release_generation", generation)
+			return nil, false, nil
 		}
 	}
 	return start, true, nil
