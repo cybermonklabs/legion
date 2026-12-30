@@ -1,0 +1,175 @@
+package acprelay
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/stretchr/testify/require"
+)
+
+// dialer opens its connections to url and counts them.
+func dialer(t *testing.T, url string) (*Dialer, *atomic.Int32) {
+	t.Helper()
+	opened := new(atomic.Int32)
+	d := &Dialer{Connect: func() (*nats.Conn, error) {
+		opened.Add(1)
+		return nats.Connect(url)
+	}}
+	t.Cleanup(d.Close)
+	return d, opened
+}
+
+// agents serves n sessions. Each agent sends back what its viewer says.
+func agents(t *testing.T, url string, n int) {
+	t.Helper()
+	nc := testnats.Connect(t, url)
+	for i := range n {
+		go func() {
+			_ = Serve(t.Context(), nc, fmt.Sprint(session, "-", i), func(context.Context) (io.ReadWriteCloser, error) {
+				return newEcho(), nil
+			}, slog.New(slog.DiscardHandler))
+		}()
+	}
+	require.Eventually(t, func() bool { return nc.NumSubscriptions() >= n }, 5*time.Second, time.Millisecond)
+	require.NoError(t, nc.Flush())
+}
+
+type echo struct {
+	*io.PipeReader
+	*io.PipeWriter
+}
+
+func newEcho() echo {
+	r, w := io.Pipe()
+	return echo{r, w}
+}
+
+func (e echo) Close() error { return errors.Join(e.PipeReader.Close(), e.PipeWriter.Close()) }
+
+// Each of 2,000 viewers gets its own answer while all are there, and the next one is told at once.
+func TestTwoThousandViewersOfOneProcess(t *testing.T) {
+	t.Parallel()
+	const all, sessions = viewersEach * connectionsMost, 40
+	_, url := testnats.Start(t)
+	agents(t, url, sessions)
+	d, opened := dialer(t, url)
+	viewers := make([]io.ReadWriteCloser, all)
+	each := func(act func(i int) error) {
+		t.Helper()
+		answers := make(chan error, all)
+		for i := range all {
+			go func() { answers <- act(i) }()
+		}
+		for range all {
+			require.NoError(t, <-answers)
+		}
+	}
+	each(func(i int) (err error) {
+		viewers[i], err = d.Dial(t.Context(), fmt.Sprint(session, "-", i%sessions))
+		return err
+	})
+	require.EqualValues(t, connectionsMost, opened.Load())
+	for range 2 {
+		each(func(i int) error {
+			said, got := fmt.Sprintf("viewer %04d", i), make([]byte, len("viewer 0000"))
+			if _, err := io.WriteString(viewers[i], said); err != nil {
+				return err
+			}
+			if _, err := io.ReadFull(viewers[i], got); err != nil || string(got) != said {
+				return fmt.Errorf("%q came for %q: %w", got, said, err)
+			}
+			return nil
+		})
+	}
+
+	heard := testnats.Connect(t, url)
+	asked, err := heard.SubscribeSync(Subject("*", "open"))
+	require.NoError(t, err)
+	require.NoError(t, heard.Flush())
+	_, err = d.Dial(t.Context(), session+"-0")
+	require.ErrorIs(t, err, ErrTooManyViewers)
+	_, err = asked.NextMsg(100 * time.Millisecond)
+	require.ErrorIs(t, err, nats.ErrTimeout, "the agent was asked")
+
+	require.NoError(t, viewers[7].Close())
+	require.Eventually(t, func() bool {
+		viewers[7], err = d.Dial(t.Context(), session+"-7")
+		return err == nil
+	}, 5*time.Second, time.Millisecond)
+	_, err = d.Dial(t.Context(), session+"-0")
+	require.ErrorIs(t, err, ErrTooManyViewers)
+	require.EqualValues(t, connectionsMost, opened.Load())
+}
+
+// A viewer that finds nobody takes no place.
+func TestAFailedDialTakesNoPlace(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	d, opened := dialer(t, url)
+	for range viewersEach + 1 {
+		_, err := d.Dial(t.Context(), session)
+		require.ErrorIs(t, err, ErrNobody)
+	}
+	require.EqualValues(t, 1, opened.Load())
+}
+
+func TestADialerConnectsAgain(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	agents(t, url, 1)
+	away, conns := errors.New("no hub"), []*nats.Conn{}
+	d := &Dialer{Connect: func() (*nats.Conn, error) {
+		if len(conns) == 0 {
+			conns = append(conns, nil)
+			return nil, away
+		}
+		nc, err := nats.Connect(url)
+		conns = append(conns, nc)
+		return nc, err
+	}}
+	defer d.Close()
+	_, err := d.Dial(t.Context(), session+"-0")
+	require.ErrorIs(t, err, away)
+	viewer, err := d.Dial(t.Context(), session+"-0")
+	require.NoError(t, err)
+	conns[1].Close()
+	_, err = io.ReadAll(viewer)
+	require.Error(t, err)
+	_, err = d.Dial(t.Context(), session+"-0")
+	require.NoError(t, err)
+	require.Len(t, conns, 3)
+}
+
+func TestADialerThatConnectsHoldsNobodyPastItsTime(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	agents(t, url, 1)
+	var may sync.WaitGroup
+	may.Add(1)
+	d := &Dialer{Connect: func() (*nats.Conn, error) {
+		may.Wait()
+		return nats.Connect(url)
+	}}
+	ctx, stop := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer stop()
+	_, err := d.Dial(ctx, session+"-0")
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	may.Done()
+	viewer, err := d.Dial(t.Context(), session+"-0")
+	require.NoError(t, err)
+
+	d.Close()
+	_, err = io.ReadAll(viewer)
+	require.Error(t, err)
+	_, err = d.Dial(t.Context(), session+"-0")
+	require.ErrorIs(t, err, nats.ErrConnectionClosed)
+}
