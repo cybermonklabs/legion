@@ -45,10 +45,11 @@ function handBackOnEscape(
   const watch = new AbortController();
   handBack = { from, row, trigger, watch };
   const { signal } = watch;
+  const openers = more === undefined ? [trigger] : [trigger, more];
   const closed = new MutationObserver(() => {
-    if (trigger.getAttribute("aria-expanded") !== "true") watch.abort();
+    if (openers.some((opener) => opener.getAttribute("aria-expanded") !== "true")) watch.abort();
   });
-  closed.observe(trigger, { attributeFilter: ["aria-expanded"] });
+  for (const opener of openers) closed.observe(opener, { attributeFilter: ["aria-expanded"] });
   signal.addEventListener("abort", () => {
     closed.disconnect();
     handBack = undefined;

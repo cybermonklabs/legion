@@ -453,6 +453,42 @@ test("a bar that narrows closes the View menu Shift+V opened and hands the focus
   }
 });
 
+test("a View menu Shift+V opened in More and a press elsewhere closed with it is no longer the key's, so Escape after a press opened it again and the bar widened goes to the menu's own button", async () => {
+  const user = userEvent.setup();
+  const sizes = installResizeObserver();
+  const bar = { width: 639 };
+  const restore = layOutBar(bar);
+  const view = render(
+    <>
+      <p>Words</p>
+      <InboxPage />
+    </>
+  );
+  try {
+    const more = screen.getByRole("button", { name: "More" });
+    act(() => screen.getByRole("button", { name: "A row" }).focus());
+    await user.keyboard(VIEW_KEY);
+    expect(await screen.findByRole("dialog", { name: "View" })).toBeInTheDocument();
+    focusPage();
+    await user.click(screen.getByText("Words"));
+    expect(screen.queryByRole("dialog", { name: "View" })).toBeNull();
+    expect(more).toHaveAttribute("aria-expanded", "false");
+
+    await user.click(more);
+    await user.click(screen.getByRole("menuitem", { name: "View" }));
+    bar.width = 640;
+    sizes.resize();
+    expect(screen.getByRole("dialog", { name: "View" })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "View" })).toBeNull();
+    expect(screen.getByRole("button", { name: "View" })).toHaveFocus();
+  } finally {
+    view.unmount();
+    restore();
+    sizes.restore();
+  }
+});
+
 test("inside an open panel neither key acts, and Escape still hands the focus back to where the panel's key was pressed", async () => {
   const user = userEvent.setup();
   const view = render(<InboxPage />);
