@@ -933,6 +933,45 @@ for (const line of ["in the middle", "at the foot"] as const) {
   });
 }
 
+// SLOW(>=2s): a live document is opened, and its list read at two lengths.
+test("a document's list over its line stays over it as its rows narrow to fit under it", async ({
+  page,
+}) => {
+  const lines = Array.from({ length: 30 }, (_, at) => `Line ${at + 1}.`);
+  const document = await DOCUMENT_PAGES[0].seed(`${ANCHOR}\n\n${lines.join("\n\n")}\n`);
+  await setLiveSessions(
+    CREW.map((title) => ({ session_id: `crew-${title.toLowerCase()}`, title }))
+  );
+  await page.setViewportSize({ height: 600, width: 1280 });
+  await openSpec(page, document.owner.issue, ANCHOR);
+  await placeCaret(page, "after", "Line 20.");
+  await page.keyboard.press("Enter");
+  await page.evaluate(() => {
+    const { anchorNode } = window.getSelection() ?? {};
+    const box = anchorNode instanceof Element ? anchorNode : anchorNode?.parentElement;
+    box?.scrollIntoView({ block: "end" });
+  });
+  await page.setViewportSize({ height: 720, width: 1280 });
+  const list = refPicker(page);
+  const foot = () => list.evaluate((node) => Math.round(node.getBoundingClientRect().bottom));
+  await page.keyboard.type("@");
+  await expect(list.getByRole("option", { name: "Hal" })).toBeAttached();
+  const line = await page.evaluate(() => {
+    const { anchorNode } = window.getSelection() ?? {};
+    const box = anchorNode instanceof Element ? anchorNode : anchorNode?.parentElement;
+    if (!box) throw new Error("no line holds the caret");
+    const { bottom, top } = box.getBoundingClientRect();
+    return { room: window.innerHeight - bottom, top };
+  });
+  const over = await foot();
+  expect(over).toBeLessThanOrEqual(line.top + 4);
+  await page.keyboard.type("Hal");
+  await expect(list.getByRole("option")).toHaveCount(1);
+  const height = await list.evaluate((node) => node.getBoundingClientRect().height);
+  expect(height + 12).toBeLessThan(line.room);
+  expect(await foot()).toBe(over);
+});
+
 // SLOW(>=2s): seed the reference world, then open the issue composer and its live document.
 test("a delivering comment picker omits non-routable sessions that the document can cite", async ({
   browser,

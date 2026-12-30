@@ -85,9 +85,14 @@ test("a party picked after a `](` typed in a document is its mention", async () 
   ]);
 });
 
-const DRAWN = { height: 208, width: 320 };
+interface DrawnSize {
+  height: number;
+  readonly width: number;
+}
 
-function drawsTheList(): () => void {
+const DRAWN: DrawnSize = { height: 208, width: 320 };
+
+function drawsTheList(drawn: DrawnSize = DRAWN): () => void {
   const own = {
     offsetHeight: Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight"),
     offsetWidth: Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetWidth"),
@@ -95,7 +100,7 @@ function drawsTheList(): () => void {
   const size = (box: HTMLElement, side: "height" | "width") => {
     if (box.firstElementChild?.getAttribute("role") !== "listbox") return 0;
     const most = Number.parseFloat(box.style.getPropertyValue(`--available-${side}`));
-    return Number.isNaN(most) ? DRAWN[side] : Math.min(DRAWN[side], most);
+    return Number.isNaN(most) ? drawn[side] : Math.min(drawn[side], most);
   };
   for (const [name, side] of [
     ["offsetHeight", "height"],
@@ -129,32 +134,71 @@ function drawsTheList(): () => void {
   };
 }
 
-test("the list of a document stands at the caret where it fits there, and else is moved, narrowed or put over the line to stay in the window", async () => {
+async function readsPlaces(
+  drawn: DrawnSize,
+  read: (
+    listAt: (width: number, left: number, top: number) => Promise<number[] | undefined>,
+    close: () => void
+  ) => Promise<void>
+): Promise<void> {
   const { innerHeight, innerWidth } = window;
-  const undraw = drawsTheList();
+  const undraw = drawsTheList(drawn);
   try {
     const seen = await openPicker();
-    const listAt = async (width: number, left: number, top: number) => {
-      Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
-      Object.defineProperty(window, "innerHeight", { configurable: true, value: 700 });
-      act(() => seen.picker?.onCaret({ bottom: top + 20, left, text: "@", top }));
-      const box = (await screen.findByRole("listbox")).parentElement;
-      const at = box?.getBoundingClientRect();
-      return at && [at.left, at.top, at.width, at.height];
-    };
-    expect(await listAt(1280, 600, 300)).toEqual([600, 324, 320, 208]);
-    expect(await listAt(390, 68, 300)).toEqual([68, 324, 320, 208]);
-    expect(await listAt(1280, 600, 471)).toEqual([600, 259, 320, 208]);
-    expect(await listAt(1280, 600, 466)).toEqual([600, 490, 320, 208]);
-    expect(await listAt(390, 349, 300)).toEqual([62, 324, 320, 208]);
-    expect(await listAt(280, 39, 300)).toEqual([8, 324, 264, 208]);
-    expect(await listAt(1280, 600, 600)).toEqual([600, 388, 320, 208]);
-    expect(await listAt(390, 349, 600)).toEqual([62, 388, 320, 208]);
-    expect(await listAt(1280, 600, 300)).toEqual([600, 324, 320, 208]);
+    await read(
+      async (width, left, top) => {
+        Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
+        Object.defineProperty(window, "innerHeight", { configurable: true, value: 700 });
+        act(() => seen.picker?.onCaret({ bottom: top + 20, left, text: "@", top }));
+        const box = (await screen.findByRole("listbox")).parentElement;
+        const at = box?.getBoundingClientRect();
+        return at && [at.left, at.top, at.width, at.height];
+      },
+      () => {
+        act(() => seen.picker?.onCaret(undefined));
+        expect(screen.queryByRole("listbox")).toBeNull();
+      }
+    );
   } finally {
     cleanup();
     undraw();
     Object.defineProperty(window, "innerWidth", { configurable: true, value: innerWidth });
     Object.defineProperty(window, "innerHeight", { configurable: true, value: innerHeight });
   }
+}
+
+test("the list of a document stands at the caret where it fits there, and else is moved, narrowed or put over the line to stay in the window", async () => {
+  await readsPlaces(DRAWN, async (listAt, close) => {
+    for (const [width, left, top, place] of [
+      [1280, 600, 300, [600, 324, 320, 208]],
+      [390, 68, 300, [68, 324, 320, 208]],
+      [1280, 600, 471, [600, 259, 320, 208]],
+      [1280, 600, 466, [600, 490, 320, 208]],
+      [390, 349, 300, [62, 324, 320, 208]],
+      [280, 39, 300, [8, 324, 264, 208]],
+      [1280, 600, 600, [600, 388, 320, 208]],
+      [390, 349, 600, [62, 388, 320, 208]],
+      [1280, 600, 300, [600, 324, 320, 208]],
+    ] as const) {
+      expect(await listAt(width, left, top)).toEqual([...place]);
+      close();
+    }
+  });
+});
+
+test("an open list of a document keeps its side of the line as its rows narrow, and leaves it only where it no longer fits", async () => {
+  const drawn = { ...DRAWN };
+  await readsPlaces(drawn, async (listAt, close) => {
+    expect(await listAt(1280, 600, 600)).toEqual([600, 388, 320, 208]);
+    drawn.height = 54;
+    expect(await listAt(1280, 601, 600)).toEqual([601, 542, 320, 54]);
+    drawn.height = 208;
+    expect(await listAt(1280, 602, 600)).toEqual([602, 388, 320, 208]);
+    expect(await listAt(1280, 602, 100)).toEqual([602, 124, 320, 208]);
+    close();
+    drawn.height = 54;
+    expect(await listAt(1280, 600, 600)).toEqual([600, 624, 320, 54]);
+    drawn.height = 208;
+    expect(await listAt(1280, 601, 600)).toEqual([601, 388, 320, 208]);
+  });
 });

@@ -10,6 +10,7 @@ import type {
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { placeWaiting } from "../../components/waiting-place";
+import type { PopSide } from "../../lib/pop-place";
 import { RefPickerList } from "../refs/RefPickerList";
 import { type RefPickerInsertion, readTrigger } from "../refs/ref-picker";
 import { useRefPicker } from "../refs/useRefPicker";
@@ -38,21 +39,27 @@ function AtCaret({
   children: ReactNode;
 }): ReactNode {
   const ref = useRef<HTMLDivElement>(null);
+  const side = useRef<PopSide>("below");
   useLayoutEffect(() => {
     const box = ref.current;
     const list = box?.firstElementChild;
     if (box === null || list == null) return;
     const { scrollTop } = list;
     const { style } = box;
-    style.removeProperty("--available-height");
-    style.removeProperty("--available-width");
-    style.bottom = "auto";
-    style.left = `${caret.left}px`;
-    style.top = `${caret.bottom + LIST_GAP_PX}px`;
-    const { bottom, right } = box.getBoundingClientRect();
-    if (bottom > window.innerHeight || right > window.innerWidth) {
+    const fitsAtCaret = () => {
+      style.removeProperty("--available-height");
+      style.removeProperty("--available-width");
+      style.bottom = "auto";
+      style.left = `${caret.left}px`;
+      style.top = `${caret.bottom + LIST_GAP_PX}px`;
+      const { bottom, right } = box.getBoundingClientRect();
+      return bottom <= window.innerHeight && right <= window.innerWidth;
+    };
+    const fits = fitsAtCaret();
+    if (!fits || side.current === "above") {
       const line = new DOMRect(caret.left, caret.top, 0, caret.bottom - caret.top);
-      placeWaiting(box, line, { gap: LIST_GAP_PX });
+      side.current = placeWaiting(box, line, { gap: LIST_GAP_PX, kept: side.current });
+      if (fits && side.current === "below") fitsAtCaret();
     }
     if (list.scrollTop !== scrollTop) list.scrollTop = scrollTop;
   });
