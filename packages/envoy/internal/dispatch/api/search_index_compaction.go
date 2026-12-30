@@ -25,6 +25,9 @@ const (
 const (
 	searchIndexStepLine              = "dispatch: joined segments of a search index"
 	searchIndexStepCutLine           = "dispatch: a step that joins segments of a search index was cut off; its join starts from the beginning"
+	searchIndexStepGaveWayLine       = "dispatch: a step that joins segments of a search index was cancelled, as one is for a session that waits for it; a later poll starts its join from the beginning"
+	searchIndexStepEndedLine         = "dispatch: cancelled another process's step that joins segments of a search index, because a session waited for it"
+	searchIndexStepLookLine          = "dispatch: looking for a session that waits for a step on a search index failed; a later poll looks again"
 	searchIndexStepBusyLine          = "dispatch: a step that joins segments of a search index waited for a lock until its lock timeout; a later poll tries again"
 	searchIndexVacuumLongLine        = "dispatch: this process has long left a search index to a VACUUM or an ANALYZE of search_items, or to several in turn; it joins none of that index's segments while it finds one there"
 	searchIndexStepFailedLine        = "dispatch: a step that joins segments of a search index failed; a later poll tries again"
@@ -37,6 +40,7 @@ type searchIndexCompactor interface {
 	SearchIndexLevels(ctx context.Context) ([]store.SearchIndexLevels, error)
 	SearchIndexOwesJoin(ctx context.Context, index string) (bool, error)
 	CompactSearchIndex(ctx context.Context, index string) (store.SearchIndexStep, error)
+	EndSearchIndexStepWaitedFor(ctx context.Context) (bool, error)
 }
 
 // RunSearchIndexCompaction joins the segments of the bm25 indexes of search_items for as long as
@@ -57,7 +61,9 @@ type searchIndexCompactor interface {
 //
 // Every process whose roles include worker runs it (cmd/dispatch/roles.go), with no lease for the
 // pass: each step tries the lease of the steps for its own transaction, and a process that finds it
-// held asks again at its next poll.
+// held asks again at its next poll. At the start of each poll, whatever the indexes owe, it ends
+// the step of another process for which a session waits (store.EndSearchIndexStepWaitedFor), since
+// that process may be gone.
 //
 // An index whose question or step fails is left until the next pass, which comes later after each
 // pass that failed, and the pass goes on with the others.
@@ -69,7 +75,8 @@ type searchIndexCompactor interface {
 // Where steps on one index are cut off searchIndexCompactionCuts times in a row, the process leaves
 // that index for searchIndexCompactionPause and goes on with the others, since each try costs its
 // whole limit and may never end. Each process counts for itself, so each makes that many tries in
-// a pause's length.
+// a pause's length. A step that was cancelled before its limit (store.ErrSearchIndexStepGaveWay)
+// neither counts as a cut nor starts the count again, and a later poll tries its index again.
 func RunSearchIndexCompaction(ctx context.Context, database *store.Store) {
 	ranking, err := database.SearchRanking(ctx, database.Pool)
 	if err != nil {
@@ -122,6 +129,7 @@ func newSearchIndexCompaction(c clock.Clock, compactor searchIndexCompactor) *se
 }
 
 func (p *searchIndexCompaction) run(ctx context.Context) (ok bool) {
+	p.endStepWaitedFor(ctx)
 	failed := map[string]bool{}
 	for joined := true; joined; {
 		joined = false
@@ -160,6 +168,8 @@ func (p *searchIndexCompaction) run(ctx context.Context) (ok bool) {
 				return len(failed) == 0
 			case errors.Is(err, store.ErrSearchIndexStepBesideVacuum):
 				p.leaveToVacuum(index.Index)
+			case errors.Is(err, store.ErrSearchIndexStepGaveWay):
+				slog.Info(searchIndexStepGaveWayLine, "index", index.Index, "took", step.Took, "error", err)
 			case errors.Is(err, store.ErrSearchIndexStepBusy):
 				slog.Info(searchIndexStepBusyLine, "index", index.Index, "took", step.Took, "error", err)
 			case errors.Is(err, store.ErrSearchIndexStepCut):
@@ -181,6 +191,16 @@ func (p *searchIndexCompaction) run(ctx context.Context) (ok bool) {
 		}
 	}
 	return len(failed) == 0
+}
+
+func (p *searchIndexCompaction) endStepWaitedFor(ctx context.Context) {
+	ended, err := p.compactor.EndSearchIndexStepWaitedFor(ctx)
+	if ended {
+		slog.Info(searchIndexStepEndedLine)
+	}
+	if err != nil && ctx.Err() == nil {
+		slog.Warn(searchIndexStepLookLine, "error", err)
+	}
 }
 
 func (p *searchIndexCompaction) owesJoin(ctx context.Context, index store.SearchIndexLevels) (bool, error) {

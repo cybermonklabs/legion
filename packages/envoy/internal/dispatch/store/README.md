@@ -496,12 +496,13 @@ Each process reads every few seconds how many segments each index has.
 After pg_textsearch has said that an index has none to join, the process asks it again only once those counts have changed or ten minutes have passed, because on a large index the answer is slow.
 
 One step runs at a time over all the indexes and all the processes, under the lease `search-index-compaction`, which each step takes for its own transaction.
-PostgreSQL ends the session of a step that sits idle inside its transaction for 30 seconds (`store.SearchIndexStepIdleTimeout`), so a frozen process keeps the lease no longer than that.
+PostgreSQL ends the session of a step that sits idle inside its transaction for 30 seconds (`store.SearchIndexStepIdleTimeout`), and a session whose statement still runs is not idle.
+So a process that freezes between two statements of a step keeps the lease for about 30 seconds, and one that freezes while a statement runs keeps it until 30 seconds after that statement ends.
 `pg_stat_activity` shows a running step by its `application_name`, `dispatch-search-index-compaction`.
 Add nothing to a step's transaction that writes a row, because the reads that wait for each open writer of events pass over a session with that name and that lease (`textVersionsOpenWritersQuery`).
 
 A step of more than five seconds logs `dispatch: joined segments of a search index`, with its time and the index's segments at each level before and after it.
-A step that is cut off logs a warning, and its join starts again from the beginning.
+A step that its limit cuts off logs a warning, and its join starts again from the beginning.
 After two in a row on one index, an ERROR line names the index and the time, and that process leaves the index alone for an hour.
 A step that fails otherwise logs an ERROR line, and the process goes on with the other indexes.
 
@@ -516,9 +517,33 @@ A step can still end an automatic one in two moments, and a later poll then sees
 
 After 30 minutes in which a process has left one index to them, a WARN line `dispatch: this process has long left a search index to a VACUUM or an ANALYZE of search_items` names the index and how long ago the process first found one of them there, which need not be the same one all that time.
 
-A `VACUUM` or an `ANALYZE` of `search_items` waits for a running step, and a concurrent index build of any table does too, so a step ends before such a build gives up (`store.SearchIndexStepTimeout`).
+A join has at most 15 minutes (`store.SearchIndexStepTimeout`), and a step holds a snapshot all that time.
+Meanwhile nothing that was deleted or updated after the step began can be vacuumed, so each read and each update of the small busy tables (`issue_facts_cursor`, `backlink_pending`, `check_states_owed`, `search_coverage_deltas`, `dpop_proofs`) passes over the dead rows too, and takes the longer the longer the step runs.
+A concurrent build or drop of an index of any table waits for that snapshot.
+Most of them give up after 5 minutes (`pgmigrate.IndexBuildLockTimeout`).
+So the step's process looks every 2 seconds, and cancels the step at its limit, or before it as soon as a session waits for the step's transaction.
+The step gives back the pages that it wrote before its transaction ends, and the build waits for that too: after 110 seconds of work it took about a second, and after 625 seconds of work and 10 GB it took 107.
+A step that was cancelled before its limit logs `dispatch: a step that joins segments of a search index was cancelled`, does not count towards the two cuts in a row, and starts from the beginning at a later poll.
+
+The limit is measured for a step that writes one segment, which has at most 4,095 MB.
+A step takes 8 segments of a level that holds 8, and writes several where they do not fit into one.
+That needs 8 segments of more than 512 MB, which is 8 at the fourth place of `bm25_level_counts`.
+The clean-up after the cancel of such a step took 88 to 139 seconds, and the search items worker's writes beside it took up to 27 seconds of the 30 that they have.
+So before an index comes to 8 there, measure again.
+
+A process that stops leaves its step to PostgreSQL, which goes on with it as with the step of a process that was killed.
+The step keeps the lease until it ends, so no other process begins one, and its join stands once it is published.
+Each process with the role `worker` looks at each of its polls, about every 5 seconds, whether a session waits for the running step, of whichever process, and cancels it then (`store.EndSearchIndexStepWaitedFor`).
+Where no process with the role `worker` runs, nobody looks: the step ends by itself, or after 20 minutes (its `statement_timeout`, a third longer than the limit) and its clean-up, and an index build with the limit of 5 minutes that waits for it gives up.
+A `VACUUM` or an `ANALYZE` of `search_items` waits for a running step to its end, and so does `pg_repack`, which waits for old snapshots by asking for them again and again, where no look can see it.
+
+To end a step by hand, cancel it once, with `select pg_cancel_backend(pid) from pg_stat_activity where application_name = 'dispatch-search-index-compaction'`, and wait until no session has that name any more.
+After a cancel pg_textsearch gives back the pages that the join wrote, and a second cancel in the middle of that ends it, so the rest of those pages is lost to the index until a `REINDEX`.
+`pg_terminate_backend` loses all of them.
+The processes keep to the same rule: they cancel under the lease `search-index-compaction-end`, which the one that cancelled holds until the step has ended (20 minutes at most, also where its process stops), and nobody cancels a step that is past its `statement_timeout`, since that was its one cancel.
+
 Before a `REINDEX` by hand of one of these indexes without `CONCURRENTLY`, take the lease in the same session, with `statement_timeout` at 0: `select pg_advisory_lock(1280266064, hashtext('search-index-compaction'))`.
-Without it the `REINDEX` can wait for a step for minutes, and every search and every write of `search_items` waits behind it.
+Taking it can wait for a step as long as a join may take, and without it the `REINDEX` waits that long, and every search and every write of `search_items` waits behind it.
 
 **BM25 word counts.**
 The counts in `search_items_bm25_terms` live in a table of their own because pg_textsearch keeps an old row version in its bm25 indexes' document count, total length and term frequencies: writing them into `search_items` would rewrite every long row, and move the scores and the ranks of the read.

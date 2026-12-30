@@ -59,8 +59,10 @@ Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messa
 
 - One `worker` process at a time joins segments of a keyword index (`search index compaction`), under the lease `search-index-compaction`, which each step takes for its own transaction.
   A process that finds the lease held waits for its next poll, so no process has to stop for another to take over.
-  A process that stops in order ends its step, whose join then starts again from the beginning.
-  If a process is killed in a step, PostgreSQL runs the step to its end, at most 4 minutes, and the join stands.
+  A process that stops, in order or not, leaves its step to PostgreSQL, which goes on with it.
+  The step keeps the lease meanwhile, and its join stands if PostgreSQL finishes it within 20 minutes.
+  Otherwise the join starts again from the beginning.
+  A step ends early where a concurrent index build waits for it: its own process sees that within seconds, and another `worker` process does where the step's own is gone.
 
 - GitHub budgets the App and each installation, not each Dispatch process, so the shared holds in `github_rate_limits` must apply across the fleet.
   GitHub may ban an integration that keeps sending requests while limited.

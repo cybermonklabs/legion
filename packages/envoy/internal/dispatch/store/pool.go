@@ -752,7 +752,9 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // TryDrainSearchItemsQueue), on the shared pool's connection that runs the batch, so it takes no
 // connection here, and a process whose try finds it held ends its pass. Nor is the search index
 // compaction (api.RunSearchIndexCompaction), each of whose steps holds the lease
-// search-index-compaction in the same way (CompactSearchIndex). Nor is the suggestion
+// search-index-compaction in the same way (CompactSearchIndex), and each of whose looks for a
+// session that waits for a step the lease search-index-compaction-end
+// (EndSearchIndexStepWaitedFor). Nor is the suggestion
 // outcome sweep: it takes no lease, since the
 // cursor row each of its pages holds for update serialises two processes by itself
 // (api/suggestion_outcomes.go).
@@ -1199,7 +1201,9 @@ var productionPoolSizes = PoolLimits{
 //     its pass's statements and transactions take another, one at a time (docs.DecisionStep,
 //     acquireStepConn), and the two index builds, the search index build and the meaning-vector
 //     index build (BuildMeaningVectorIndexes), whose lock watch reads on a second while their
-//     builds run on the first. The watch runs independently while a build's statement runs, and a
+//     builds run on the first, and a step of the search index compaction, which holds one while its
+//     process looks on another whether the step has to end (lookAfterSearchIndexStep) and waits for
+//     no such look. The watch runs independently while a build's statement runs, and a
 //     holder's diagnosis after a timed-out wait acquires the second only within a bound
 //     (searchIndexWatchConn, which both builds use), so two connections serve every caller.
 //   - Rooms, 1: a load takes no lock and always finishes (RoomsPoolSize).
