@@ -603,11 +603,12 @@ func TestAnAgentWhoseConnectionBreaksDoesNotEndAsAWholeOne(t *testing.T) {
 }
 
 // Dispatch's connection stands still while each agent answers its viewer, and then goes on. NATS keeps
-// it. Each answer is much longer than the room: NATS counts the most while the readers give new room.
+// it. NATS counts the most while it writes and the readers give new room, so each answer is much longer
+// than the room, and the link has 1 Gbit/s.
 func TestAHundredViewersFitOnOneConnection(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
-	proxy := testnats.StartProxy(t, url)
+	proxy := testnats.StartProxy(t, url, testnats.ProxyRate(125_000_000))
 	answer := strings.Repeat("0123456789abcdef", 6*roomEach/16)
 	answering := make(chan struct{})
 	for i := range 4 {
