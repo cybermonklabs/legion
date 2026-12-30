@@ -149,6 +149,8 @@ func TestForgetSucceedsWhenAPeerDeregistersAfterTheSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The peer is a process with its test hooks on, as cmd/dispatch makes it.
+	registration.AnnounceDeregistration()
 	deregistered := false
 	t.Cleanup(func() {
 		if !deregistered {

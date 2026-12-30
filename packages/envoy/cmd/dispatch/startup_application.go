@@ -38,6 +38,7 @@ func (startup *startupState) buildAppContext() bool {
 	built.ParentStatusRule = parentStatusRule
 	built.StagedCI = true
 	if boot.TestHooksEnabled {
+		startup.announceDeregistration = true
 		built.TestHookProcessID = func() string {
 			if registration := startup.registered.Load(); registration != nil {
 				return registration.ID

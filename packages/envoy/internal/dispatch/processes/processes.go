@@ -46,6 +46,7 @@ import (
 	"log/slog"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -104,7 +105,10 @@ const pruneLease = "server-processes"
 // that reads who the members are (internal/dispatch/startup's announcer).
 const MembershipChannel = "dispatch_server_processes"
 
-// DeregisteredChannel carries the registration ID after the process drains, even if pruning removed its row earlier.
+// DeregisteredChannel carries the registration ID after the process drains, even if pruning removed
+// its row earlier. Only a registration told AnnounceDeregistration sends it: the test hooks' fanout
+// (api/core test_hooks_fanout.go) is its one listener, so a process with its test hooks off
+// deregisters with the delete alone.
 const DeregisteredChannel = "dispatch_server_deregistered"
 
 // ErrKeySetMismatch is Register refusing to start a process beside a live process whose signing
@@ -448,7 +452,12 @@ type Registration struct {
 	stop     context.CancelFunc
 	stopped  chan struct{}
 	lost     chan error
+	announce atomic.Bool
 }
+
+// AnnounceDeregistration makes Deregister notify DeregisteredChannel with the registration's ID
+// in the transaction of its delete. Only a process whose test hooks are on calls it.
+func (r *Registration) AnnounceDeregistration() { r.announce.Store(true) }
 
 // Precondition reads whether admission may proceed in the transaction holding the registry lock.
 // It must not take the dashboard asset lock. A false result makes Register return ErrNotYet.
@@ -801,18 +810,25 @@ func (r *Registration) RefreshSchema(ctx context.Context, current func() (versio
 
 // Deregister stops the heartbeat, deletes the process's row and its feature registration rows
 // (deregister) and closes the registry's pool. It is called once the process's HTTP drain has
-// ended, and at most once.
+// ended, and at most once. A registration told AnnounceDeregistration also notifies
+// DeregisteredChannel in the transaction of the delete.
 func (r *Registration) Deregister(ctx context.Context) error {
 	r.stop()
 	<-r.stopped
 	defer r.pool.Close()
-	if err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
-		if err := deregister(ctx, tx, r.ID); err != nil {
+	var err error
+	if r.announce.Load() {
+		err = pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+			if err := deregister(ctx, tx, r.ID); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `select pg_notify($1, $2)`, DeregisteredChannel, r.ID)
 			return err
-		}
-		_, err := tx.Exec(ctx, `select pg_notify($1, $2)`, DeregisteredChannel, r.ID)
-		return err
-	}); err != nil {
+		})
+	} else {
+		err = deregister(ctx, r.pool, r.ID)
+	}
+	if err != nil {
 		return fmt.Errorf("deregister server process %s: %w", r.ID, err)
 	}
 	return nil
