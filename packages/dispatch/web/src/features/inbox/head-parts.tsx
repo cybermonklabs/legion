@@ -5,12 +5,13 @@ import { Link } from "react-router-dom";
 
 import type { Ask, AskUrgency, InboxThreadType, MyReplyRow } from "../../api/types";
 import { ClockIcon, dsGhostControl, dsHeight } from "../../components/design-controls";
+import { Timestamp } from "../../components/list/age";
 import { PriorityControl } from "../../components/list/priority";
 import { StatusGlyph } from "../../components/list/status";
 import { UrgencyHeadWord } from "../../components/list/urgency";
 import { RefusalHost } from "../../components/refusal-host";
 import { usePageWords, useTooltips } from "../../components/tooltips";
-import { pageHairBorder, pagePaperBg } from "../../theme/classes";
+import { pageHairBorder, pagePaperBg, textMutedOnCanvas } from "../../theme/classes";
 import { pageInkText, pageMutedText } from "../../theme/shell-classes";
 import type { PriorityView } from "../issue/issue-priority";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
@@ -24,6 +25,7 @@ import { AskMoreMenu } from "./head-more";
 import type { InboxListRow } from "./list-row";
 import { MarkCheckbox, ThreadMarkCheckbox } from "./MarkCheckbox";
 import { SnoozeControl } from "./SnoozeControl";
+import { isIndefinite } from "./snooze";
 import { useControlName } from "./useControlName";
 
 export interface HeadIssue {
@@ -262,6 +264,41 @@ function Assign({
   );
 }
 
+const UNTIL_CLEARED_LINES = ["Snoozed until", "you clear it"] as const;
+
+function SnoozeRoom({ until }: { until: string | null }): ReactNode {
+  return (
+    <span
+      className={`relative mr-1 grid shrink-0 text-xs leading-3.5 md:hidden ${textMutedOnCanvas}`}
+      data-head-snooze-room=""
+    >
+      <span
+        aria-hidden="true"
+        className="invisible col-start-1 row-start-1"
+        data-head-snooze-sizes=""
+        inert
+      >
+        {UNTIL_CLEARED_LINES.map((line) => (
+          <span className="block whitespace-nowrap" key={line}>
+            {line}
+          </span>
+        ))}
+      </span>
+      <span className="absolute inset-0 flex items-center">
+        <span className="text-balance" data-ask-snoozed="">
+          {until === null ? null : isIndefinite(until) ? (
+            UNTIL_CLEARED_LINES.join(" ")
+          ) : (
+            <>
+              Back <Timestamp at={until} />
+            </>
+          )}
+        </span>
+      </span>
+    </span>
+  );
+}
+
 function Snooze({
   refusalHost,
   snooze,
@@ -271,6 +308,7 @@ function Snooze({
 }): ReactNode {
   return (
     <span className="relative inline-flex shrink-0 items-center">
+      <SnoozeRoom until={snooze.kind === "ready" ? snooze.until : null} />
       {snooze.kind === "ready" ? (
         <RefusalHost.Provider value={refusalHost}>
           <SnoozeControl

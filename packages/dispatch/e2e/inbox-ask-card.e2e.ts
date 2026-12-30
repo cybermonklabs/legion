@@ -11,12 +11,13 @@ import {
   patchIssue,
   requestApproval,
   rewriteAsk,
+  snoozeAsk,
   withOpenedAsk,
 } from "./api";
 import { badgeOf, rewriteRule, rewriteText } from "./ask-card";
 import { releaseModelCalls, setModelRules } from "./fake-model-helpers";
 import { listTrigger, pickFromList } from "./filters";
-import { expectNoteOverTheHead, expectWholeReason } from "./head-note";
+import { expectNoteOverTheHead, expectWholeReason, headBand } from "./head-note";
 import { DONE, dragDividerTo, inboxPane, readingView, selectRow } from "./inbox-pane";
 import { asSession, replyRowId, THREAD_SESSION } from "./inbox-threads";
 import { sql } from "./psql";
@@ -273,6 +274,44 @@ for (const width of [1440, 1024, 390]) {
     await expectNoteOverTheHead(page, card, at, still);
   });
 }
+
+// SLOW(>=2s): one question opened at 390 px three times: not snoozed, snoozed until a time, and snoozed until cleared.
+test("at 390 px the question stands where it stood when its ask is snoozed, and the head says when it is back", async ({
+  page,
+}) => {
+  const { id } = await seedQuestion();
+  const card = await openCard(page, 390, id);
+  const still = await questionAndFirstControl(card, "not snoozed");
+  const head = await headBand(card);
+  for (const [until, words] of [
+    [new Date(Date.now() + 13 * 3_600_000 - 60_000).toISOString(), /^Back in 1[23] hours$/],
+    ["9999-12-31T00:00:00.000Z", "Snoozed until you clear it"],
+  ] as const) {
+    await snoozeAsk(id, until);
+    await page.goto(INBOX);
+    const later = page.getByRole("button", { name: /^Snoozed \(1\)/ });
+    await expect(later).toBeVisible();
+    if ((await later.getAttribute("aria-expanded")) !== "true") await later.click();
+    await selectRow(page, id);
+    await expect(card.locator("[data-ask-card-head] [data-ask-snoozed]")).toHaveText(words);
+    const snoozed = await questionAndFirstControl(card, String(words));
+    expect(snoozed.map(({ box }) => box.top)).toEqual(still.map(({ box }) => box.top));
+    const band = await headBand(card);
+    expect(band.height, `${words}: the head keeps its height`).toBe(head.height);
+    expect(
+      await card
+        .locator("[data-ask-card-head]")
+        .first()
+        .evaluate((element) => {
+          const parts = [...element.querySelectorAll("button, [data-ask-snoozed], [data-ask-kind]")]
+            .map((part) => part.getBoundingClientRect())
+            .filter((box) => box.width > 0);
+          return parts.some((box) => box.right > document.documentElement.clientWidth);
+        }),
+      `${words}: nothing of the head leaves the screen`
+    ).toBe(false);
+  }
+});
 
 const LONG_REASON =
   "Dispatch refuses this change: CORE-1 is closed, the project it belongs to was archived on Thursday, and a closed issue takes no priority, no snooze and no assignee until a person reopens it.";

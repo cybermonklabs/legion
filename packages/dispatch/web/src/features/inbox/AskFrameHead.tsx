@@ -173,7 +173,7 @@ export function AskFrameHead({
         parts.reduce((width, child) => width + child.getBoundingClientRect().width, 0) +
         Math.max(0, parts.length - 1) * gap;
       const key = issueElement?.querySelector("[data-ask-issue-key]") ?? undefined;
-      if (kind === "approval" || key !== undefined) {
+      if (kind === "approval" || key !== undefined || !showIssue) {
         const wordElement = kindElement?.querySelector("[data-ask-kind-word]");
         const glyph = kindElement?.querySelector("[data-ask-glyph]");
         if (

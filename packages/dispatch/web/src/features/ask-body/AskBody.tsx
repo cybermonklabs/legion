@@ -66,7 +66,6 @@ import { askTurnHolder } from "../inbox/ask-turn";
 import { useBlockQuestion } from "../inbox/block-question";
 import { ASK_OPTION_KEYS } from "../inbox/option-digits";
 import { RewriteBadge, RewriteBadgeSizes } from "../inbox/RewriteBadge";
-import { isIndefinite } from "../inbox/snooze";
 import { handOffFocus, useAnswerFormFocus } from "../inbox/useAnswerFormFocus";
 import { type AskAnswerForm, useAnswerWords } from "../inbox/useAskAnswerForm";
 import { AgentName, useAgentText } from "../refs/AgentName";
@@ -248,7 +247,6 @@ export interface AskBodyProps {
   approvalFoot?: (foot: { held: boolean; note: () => string }) => ReactNode;
   holdsFoot?: boolean;
   framed?: boolean;
-  snoozedUntil?: string | null;
 
   documentLink: boolean;
   form: AskAnswerForm;
@@ -292,7 +290,6 @@ export function AskBody({
   quote,
   renderText,
   rewrite,
-  snoozedUntil,
   thread,
 }: AskBodyProps): ReactNode {
   const {
@@ -798,27 +795,9 @@ export function AskBody({
       rewrite={isApproval ? undefined : rewriting.badge}
     />
   ) : null;
-  const snoozeLine =
-    framed && snoozedUntil != null ? (
-      <div
-        className={`h-5 text-xs md:hidden ${tooltips ? textSecondaryOnSurface : pageMutedText}`}
-        data-ask-snooze-room=""
-      >
-        <span data-ask-snoozed="" role="status">
-          {isIndefinite(snoozedUntil) ? (
-            "Snoozed until you clear it"
-          ) : (
-            <>
-              Snoozed: back <Timestamp at={snoozedUntil} />
-            </>
-          )}
-        </span>
-      </div>
-    ) : null;
   if (completed !== null) {
     return (
       <>
-        {snoozeLine}
         {byline}
         <AskCompletionCard
           agentNames={agentNames}
@@ -1128,7 +1107,6 @@ export function AskBody({
     <>
       {framed ? (
         <>
-          {snoozeLine}
           {byline}
           {boxSlot === null ? instructionsBox : null}
           {question}

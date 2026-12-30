@@ -41,7 +41,6 @@ import { INBOX_NOT_REFRESHED } from "./inbox-read-back";
 import { PANE_FILL, PaneCardColumn, usePaneScroll } from "./pane-scroll";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
-import { isSnoozed } from "./snooze";
 import { useAskAnswerForm } from "./useAskAnswerForm";
 import { useAskSnoozeState } from "./useAskSnooze";
 
@@ -138,7 +137,6 @@ export const AskCard = memo(function AskCard({
     head?.actions?.snoozes === true && completed === null && displayedAsk.state === "open",
     ask.snoozed_until
   );
-  const snoozedUntil = snoozeState.state === "ready" ? snoozeState.until : ask.snoozed_until;
   const tooltips = useTooltips();
   const urgency = askUrgency(displayedAsk.urgency);
   const dense = useContext(ReadingViewSlotsContext) !== null;
@@ -285,7 +283,6 @@ export const AskCard = memo(function AskCard({
       quote={{ answer: answerQuoteKey, record: settledRef }}
       renderText={markdownText}
       rewrite={rewriteAsk}
-      snoozedUntil={isSnoozed({ snoozed_until: snoozedUntil }) ? snoozedUntil : null}
       showHighUrgency={showHighUrgency}
       thread={threadInBody ? threadNode : undefined}
     />

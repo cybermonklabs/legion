@@ -9,25 +9,26 @@ import { details, pickIn, signedInHolding } from "../../__tests__/issue-picks";
 import { answerAskSnoozes, answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { inboxQuery, issueQuery } from "../../api/queries";
-import type { Ask } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { DISCARD_LABEL } from "../writes/write-words";
-import { AskCard } from "./AskCard";
+import { AskCard, type AskCardProps } from "./AskCard";
 import {
   agentWording,
+  answeredAsk,
   installAskCardApiMocks,
   openAsk,
   renderCard,
   rewrittenAt,
   thread,
 } from "./ask-card-fixture";
+import { SNOOZE_INDEFINITE } from "./snooze";
 import { AskSnoozeWritesProvider } from "./useAskSnooze";
 
 installAskCardApiMocks();
 beforeAll(warmMarkdownRenderer);
 
-function headCard(ask: Ask, status = "todo"): ReactNode {
+function headCard(ask: AskCardProps["ask"], status = "todo"): ReactNode {
   return (
     <AskSnoozeWritesProvider>
       <AskCard
@@ -253,3 +254,44 @@ for (const { closed, held, name, status } of [
     }
   });
 }
+
+const IN_13_HOURS = new Date(Date.now() + 13 * 3_600_000 + 60_000).toISOString();
+
+for (const { name, until, words } of [
+  { name: "not snoozed", until: null, words: "" },
+  { name: "snoozed until a time", until: IN_13_HOURS, words: "Back in 13 hours" },
+  { name: "snoozed until cleared", until: SNOOZE_INDEFINITE, words: "Snoozed until you clear it" },
+] as const) {
+  test(`below 768 px an open card ${name} holds the snooze words in the head's one snooze room, and its body holds no snooze line`, () => {
+    const client = signedInHolding([inboxQuery().queryKey, []]);
+    const { view } = renderCard(headCard({ ...openAsk(), snoozed_until: until }), client);
+    try {
+      const head = view.container.querySelector<HTMLElement>("[data-ask-card-head]");
+      if (head === null) throw new Error("the card drew no head band");
+      const rooms = head.querySelectorAll<HTMLElement>("[data-head-snooze-room]");
+      expect(rooms).toHaveLength(1);
+      const room = rooms[0] as HTMLElement;
+      expect(room).toHaveClass("md:hidden");
+      expect(room.querySelector("[data-head-snooze-sizes]")?.textContent).toBe(
+        "Snoozed untilyou clear it"
+      );
+      expect(room.querySelector("[data-ask-snoozed]")?.textContent).toBe(words);
+      expect(view.container.querySelector("[data-ask-body] [data-ask-snoozed]")).toBeNull();
+      expect(view.container.querySelector("[data-ask-snooze-room]")).toBeNull();
+    } finally {
+      view.unmount();
+    }
+  });
+}
+
+test("a settled card's head, which offers no Snooze, holds no snooze room", () => {
+  const client = signedInHolding([inboxQuery().queryKey, []]);
+  const { view } = renderCard(headCard(answeredAsk()), client);
+  try {
+    const head = view.container.querySelector<HTMLElement>("[data-ask-card-head]");
+    if (head === null) throw new Error("the card drew no head band");
+    expect(head.querySelector("[data-head-snooze-room]")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
