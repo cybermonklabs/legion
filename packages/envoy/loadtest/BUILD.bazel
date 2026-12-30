@@ -2108,6 +2108,37 @@ go_test(
     ],
 )
 
+# gazelle:exclude copy_search_upkeep_test.go
+# keep
+go_test(
+    name = "loadtest_copy_search_upkeep_test",
+    size = "small",
+    srcs = [
+        "copy_search_upkeep_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "testmain_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/upkeep",
+        "//packages/envoy/internal/testwait",
+    ],
+)
+
 # gazelle:exclude copy_short_words_test.go
 # keep
 go_test(
