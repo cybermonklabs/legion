@@ -241,7 +241,7 @@ func TestControllerPromptRefusesInvalidRepositoryRole(t *testing.T) {
 
 var legionHidden = [][]string{
 	{"worker-shim"}, {"worker-shim", "host"},
-	{"launcher"}, {"launcher", "pack-refs"}, {"launcher", "role-init"}, {"launcher", "volume-trim-delete"}, {"launcher", "watchman"}, {"launcher", "workspace-read"},
+	{"launcher"}, {"launcher", "pack-refs"}, {"launcher", "role-init"}, {"launcher", "volume-trim-delete"}, {"launcher", "watchman"},
 	{"claude-bridge"}, {"codex-bridge"}, {"model-token"}, {"probe-image"},
 	{"workspace-init"},
 	{"workspace-init", "provision"}, {"workspace-init", "cache"},

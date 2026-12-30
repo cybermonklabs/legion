@@ -123,6 +123,9 @@ func (e *Engine) StartRequestedChange(ctx context.Context, tx pgx.Tx, key string
 		}
 		ids = append(ids, id)
 	}
+	if err := e.keepUncertainPriorMerge(ctx, tx, *issue, request); err != nil {
+		return nil, err
+	}
 	if err := e.store.CarryDefects(ctx, tx, key, next, "", ids); err != nil {
 		return nil, err
 	}

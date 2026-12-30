@@ -150,16 +150,14 @@ func stampChecksFromStoredVersion(tree *pmdoc.Node, checks []displaymodel.CheckB
 }
 
 func CheckBlocksOf(ctx context.Context, q Queryer, documents docs.API, artifact model.Artifact, trees *DisplayTreeReader) ([]displaymodel.CheckBlock, error) {
-	return readVerificationChecks(ctx, q, documents, artifact, trees, false)
+	checks, _, err := readVerificationChecks(ctx, q, documents, artifact, trees)
+	return checks, err
 }
 
-func readVerificationChecks(ctx context.Context, q Queryer, documents docs.API, artifact model.Artifact, trees *DisplayTreeReader, requireApproval bool) ([]displaymodel.CheckBlock, error) {
-	version, required, err := ReadVerificationApproval(ctx, q, artifact.ID)
+func readVerificationChecks(ctx context.Context, q Queryer, documents docs.API, artifact model.Artifact, trees *DisplayTreeReader) ([]displaymodel.CheckBlock, int, error) {
+	version, err := approvedVerificationVersion(ctx, q, artifact.ID)
 	if err != nil {
-		return nil, err
-	}
-	if requireApproval && required && version == 0 {
-		return nil, nil
+		return nil, 0, err
 	}
 	var checks []displaymodel.CheckBlock
 	if version == 0 {
@@ -168,10 +166,34 @@ func readVerificationChecks(ctx context.Context, q Queryer, documents docs.API, 
 		checks, err = ApprovedCheckBlocks(ctx, q, artifact.ID, version, "", trees)
 	}
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	addressChecks(checks, artifact)
-	return checks, nil
+	return checks, version, nil
+}
+
+const ResultLatestStoredSQL = `coalesce((select max(number) from artifact_versions where artifact_id = a.id), 0)`
+
+var standingVerificationVersionSQL = docs.StandingDesignVersionSQL("$1")
+
+func readApprovedVerificationChecks(ctx context.Context, q Queryer, artifact model.Artifact, trees *DisplayTreeReader) ([]displaymodel.CheckBlock, int, int, error) {
+	var approved, live int
+	err := q.QueryRow(ctx, `
+		select coalesce((`+standingVerificationVersionSQL+`), 0), `+ResultLatestStoredSQL+`
+		from artifacts a where a.id = $1
+	`, artifact.ID).Scan(&approved, &live)
+	if err != nil {
+		return nil, 0, 0, fmt.Errorf("read the standing and live Verification versions of %s: %w", artifact.ID, err)
+	}
+	if approved == 0 {
+		return nil, 0, live, nil
+	}
+	checks, err := ApprovedCheckBlocks(ctx, q, artifact.ID, approved, "", trees)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	addressChecks(checks, artifact)
+	return checks, approved, live, nil
 }
 
 func LiveCheckBlocks(ctx context.Context, q Queryer, documents docs.API, artifactID string, trees *DisplayTreeReader) ([]displaymodel.CheckBlock, error) {

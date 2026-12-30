@@ -154,9 +154,16 @@ func TestPollHoldReleaseReleasesOnceTheEventThatPinnedTheFloorIsGivenUp(t *testi
 		return engine.Apply(ctx, tx, fact)
 	})
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return recordtest.WriteIssue(ctx, tx, record.NewStore(), record.Issue{
+		records := record.NewStore()
+		if err := recordtest.WriteIssue(ctx, tx, records, record.Issue{
 			Key: "LEGION-300", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Title: "edge", Tree: "LEGION-300", Phase: phase.Admitted,
 			Generation: 1, Status: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 1,
+		}); err != nil {
+			return err
+		}
+		return recordtest.WriteIssue(ctx, tx, records, record.Issue{
+			Key: pinned, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Title: "pinned", Tree: pinned,
+			Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "B", HandedOver: true, LastDispatchSeq: 2,
 		})
 
 	}); err != nil {

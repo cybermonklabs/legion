@@ -918,14 +918,13 @@ func (s *server) removedWaveReleaseRoute(w http.ResponseWriter, r *http.Request)
 		"standing at backlog or triage and never run, start it yourself with "+
 		"`dispatch issue-update --issue <child> --status todo`. "+
 		"A child that has already started, or that anyone stopped or paused, is not yours to move: "+
-		"ask the project controller with escalate, or a person.")
+		"ask a person in Dispatch.")
 }
 
 func (s *server) removedChildRerunRoute(w http.ResponseWriter, r *http.Request) {
 	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "This route no longer restarts a child. "+
 		"Read the child in Dispatch. A child that has already started, or that anyone stopped or paused, "+
-		"is not yours to restart: Dispatch takes that move only from a person or the project's controller. "+
-		"Ask for it with escalate, naming the child, and say why in a Dispatch comment on the child.")
+		"is not yours to restart. Open a Dispatch ask for a person, naming the child and why it should restart.")
 }
 
 func validPhase(value phase.Phase) bool {

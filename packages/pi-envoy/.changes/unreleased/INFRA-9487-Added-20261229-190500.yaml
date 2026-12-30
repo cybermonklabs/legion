@@ -1,0 +1,5 @@
+kind: Added
+body: An enrolled agent can use `envoy_send` with `delivery` set to `"task"` to send a native task to an exact session. The recipient starts a model turn and records the task in `envoy_inbox`.
+time: 2026-12-29T19:05:00Z
+custom:
+  Issue: INFRA-9487

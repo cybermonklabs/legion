@@ -26,6 +26,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchbody"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -568,6 +569,12 @@ func (s *Server) WithDocumentWriter(w http.ResponseWriter, r *http.Request) (*ht
 	return r.WithContext(docs.WithPointerCaller(r.Context(), caller)), true
 }
 
+func ArtifactNameTakenRefusal(name string, artifact model.Artifact) error {
+	return Errorf(apicode.ArtifactNameTaken,
+		"%q names artifact %s (%s) of this owner; a document's name is its own here: give it another name",
+		name, artifact.Slug, artifact.Name)
+}
+
 func (s *Server) storeArtifact(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -646,6 +653,14 @@ func (s *Server) storeArtifact(
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
+	}
+	if RequestAPIVersion(r) == ApiV2 && target.Project != "" && kind == "doc" &&
+		input.precondition != nil && input.precondition.Document == dispatchbody.AbsentDocument {
+		if !destination.created {
+			s.WriteHandlerError(w, r, ArtifactNameTakenRefusal(input.name, destination.artifact))
+			return
+		}
+		input.precondition = nil
 	}
 	if input.blank {
 		if refusal := blankUploadRefusal(destination, input.name, kind); refusal != nil {

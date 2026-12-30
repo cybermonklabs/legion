@@ -100,6 +100,19 @@ func (s *Postgres) PutDefect(ctx context.Context, tx pgx.Tx, defect Defect) (int
 	return id, nil
 }
 
+// RecordCheckRepairUndelivered adds the delivery failure to the defect while it still needs repair.
+func (s *Postgres) RecordCheckRepairUndelivered(ctx context.Context, tx pgx.Tx, issue string, id int64, reason string) error {
+	tag, err := tx.Exec(ctx, `update defects set text = text || E'\n\n' || $3
+		where issue = $1 and id = $2 and kind = 'check'`, issue, id, reason)
+	if err != nil {
+		return fmt.Errorf("record why the repair question for defect %d of %s went undelivered: %w", id, issue, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("no check defect %d belongs to %s", id, issue)
+	}
+	return nil
+}
+
 func queryDefects(ctx context.Context, tx pgx.Tx, describe, query string, args ...any) ([]Defect, error) {
 	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {

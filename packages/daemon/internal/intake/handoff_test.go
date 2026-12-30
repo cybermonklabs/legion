@@ -170,6 +170,14 @@ func TestAHandoffTheLoopAlwaysFailsOnIsGivenUpVisibly(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	registerCaptureController(t, pool)
+	seedGiveUpIssue(t, pool)
+	if _, err := pool.Exec(t.Context(), `insert into claims
+		(token, project, tree, issue, role, generation, session, session_file, state, serving_generation,
+		 launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ('legion-capture-capture-3-tester', 'capture', 'CAPTURE-3', 'CAPTURE-3', 'tester', 1,
+		        'ses_tester', '/sessions/tester.jsonl', 'working', 1, 0, 0, 0, 0)`); err != nil {
+		t.Fatal(err)
+	}
 	ctx := context.Background()
 	logs := &lockedBuffer{}
 	first := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
@@ -210,26 +218,23 @@ func TestAHandoffTheLoopAlwaysFailsOnIsGivenUpVisibly(t *testing.T) {
 	}
 	given, found := intakeRecordOf(t, pool, consumer, seq)
 	if !found || given.GiveUpReason != record.GiveUpBound || given.Deliveries != run.spec.GiveUpDeliveries || !given.GivenUpAt.Equal(clock.Now()) ||
-		!given.FirstFailedAt.Equal(first) || given.LastError != errAlwaysFails.Error() || given.EventID != "evt-1" || given.NoticeID == 0 {
-		t.Fatalf("the record = %+v (found %t), want the hand-off given up at the bound at %s, its first failure at %s, counted in a notice", given, found, clock.Now(), first)
+		!given.FirstFailedAt.Equal(first) || given.LastError != errAlwaysFails.Error() || given.EventID != "evt-1" {
+		t.Fatalf("the record = %+v (found %t), want the hand-off given up at %s, with its first failure at %s", given, found, clock.Now(), first)
 	}
 	if age := given.GivenUpAt.Sub(given.FirstFailedAt); age < run.spec.GiveUpAfter {
 		t.Fatalf("given up %s after its first failure, want %s or more", age, run.spec.GiveUpAfter)
 	}
 
-	if notices, count := giveUpNotices(t, pool); notices != 1 || count != 1 {
-		t.Fatalf("%d intake-gave-up notices, the highest counting %d, want one counting the hand-off", notices, count)
+	if addressed, controller := giveUpNotices(t, pool); addressed != 1 || controller != 0 {
+		t.Fatalf("queued %d owner notices and %d controller copies, want one owner notice only", addressed, controller)
 	}
-	var named []record.NoticeGiveUp
-	var namedJSON []byte
-	if err := pool.QueryRow(ctx, `select payload->'giveUps' from outbox where id = $1`, given.NoticeID).Scan(&namedJSON); err != nil {
-		t.Fatalf("read the notice's give-ups: %v", err)
+	var claim, reason string
+	if err := pool.QueryRow(ctx, `select payload->>'claim', payload->>'reason' from outbox
+		where kind = 'notice' and payload->>'kind' = 'event-given-up'`).Scan(&claim, &reason); err != nil {
+		t.Fatal(err)
 	}
-	if err := json.Unmarshal(namedJSON, &named); err != nil {
-		t.Fatalf("decode the notice's give-ups %s: %v", namedJSON, err)
-	}
-	if want := []record.NoticeGiveUp{{ID: given.ID, Consumer: consumer, Subject: subject}}; !slices.Equal(named, want) {
-		t.Fatalf("the notice names %+v, want %+v", named, want)
+	if claim != "legion-capture-capture-3-tester" || !strings.Contains(reason, subject) || !strings.Contains(reason, "evt-1") {
+		t.Fatalf("notice to %s with reason %q, want the tester's exact claim and the hand-off subject and event", claim, reason)
 	}
 	var shown record.IntakeGiveUps
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {

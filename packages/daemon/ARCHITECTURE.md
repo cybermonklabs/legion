@@ -25,7 +25,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   It saves an interrupted first rollout write outside the sessions directory before retrying.
   Codex shell tools use a Linux sandbox that masks the bridge's authority socket, the role's private capability, the gateway token, and the retained phase receipts.
   The parent role service and model provider read their credentials outside that shell sandbox.
-  Managed working-copy preparation, handoff snapshots, and update head reads start through the runtime's Legion executable.
+  Managed working-copy preparation and handoff snapshots start through the runtime's Legion executable.
   The same native filesystem restrictions apply to each process and its descendants.
   A Codex implementation turn ends without completing its assignment.
   Only the applicable handoff completes it.
@@ -196,7 +196,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - A session's status write is not a phase decision; the daemon can record the Dispatch status and leave the retained run in its own phase.
   A controller may park merged verification and resume its own project's stopped child with `todo`, without dropping its checks.
-  A stopped root needs a person's own `todo` or one the daemon writes for a person's approval of its primary spec.
+  A stopped root resumes when a person moves it to `todo`; answers and approvals remain in Dispatch for the architect to read after resumption.
   A listing can update the Dispatch status the daemon shows, but only the issue's own authorized event can resume a stop.
   Resuming a parent does not resume its stopped descendants.
   Stopped roots keep their queue entry and visible blockers without becoming eligible for a slot.
@@ -461,9 +461,9 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - No pod is released for idle time.
   How a pod and its disk end: [The disk dies with its pod](../../docs/kubernetes/the-disk-dies-with-its-pod.md).
-  Ordinary workflow teardown deletes the pod of a child that left the workflow after its roles stop and no retro or production check keeps it, without reading its workspace.
-  While its tree runs on, a separate cleanup pass for such a pod found still standing closes it only after a workspace read finds no unpushed work, or when no path can read its disk and a recorded confirmation permits its workspace to go.
-  Both paths delete the pod and its volume, so durable work belongs in pushed commits or Dispatch.
+  Workflow teardown and the cleanup of a rebuilt pod for a departed child use the issue's lifecycle and the pod's identity.
+  A retro, production check, or live role activity can keep the pod while its work is still due.
+  Durable work belongs in pushed commits or Dispatch.
   Worker launches, prompts, ends, accepted role notices and send-back prompts go through the outbox's worker lane to `notifications.legion.<token>.worker`, separate from the state lane.
   A prompt's result that the store did not take can stay with the claim's machine, and a rebuild of the machine keeps it.
   The machine writes it only once the decision on that prompt's acknowledgement or refusal has run: in the same transaction as a later delivery write, which records the prompt's outcome, or alone at the end of a decision that makes no delivery write once the row holds the machine's state.
@@ -506,9 +506,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - The controller is the one persistent session.
   Among agents, only its grant may name an agent to stop, retry, compact, or give a fresh session.
-  A round its `replace_pod` opens replaces a pod only when a read of the pod finds no unpushed work, or when no path could read the pod's disk and a confirmation on record lets its workspace go.
-  A replacement check that finds the project paused holds the round.
-  The sweep checks the pause again after the workspace read; a launch checks it before that read but does not repeat the check afterward.
+  A round its `replace_pod` opens checks the target pod, project pause, and role activity before replacing it.
   An architect's operations name a task or an issue, and some reach its agents that way: `stop_task` stops the worker of the task's running step, and an operation that ends an issue's work, such as `close_root`, stops the issue's agents, except those that a retro or a production check keeps.
 
 - A failed role-lane delivery starts no worker recovery task.

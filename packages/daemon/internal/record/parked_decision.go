@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
 type RelayOutcome int
@@ -74,6 +75,9 @@ func RelayParkedDecision(ctx context.Context, tx pgx.Tx, store Store, issue stri
 
 func RelayDecisionOutcome(ctx context.Context, tx pgx.Tx, store Store, root Issue, nobodyHears bool, actor string,
 	steps []DesignStep) (RelayOutcome, error) {
+	if dispatch.Parked(root.Status) {
+		return RelayNone, nil
+	}
 	waiting, err := WaitsForSlot(ctx, tx, store, root, steps)
 	if err != nil {
 		return RelayNone, err
