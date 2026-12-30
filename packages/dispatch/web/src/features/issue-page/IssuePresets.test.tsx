@@ -5,6 +5,7 @@ import { type ReactNode, useState } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
+import { pageDecisionText, pageFailedText } from "../../theme/classes";
 import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -394,6 +395,33 @@ test("with no signals the one control and its menu draw every view named alone, 
       missingReferences(view.baseElement),
       "the one control or an item of its menu points at an element that is not drawn"
     ).toEqual([]);
+  } finally {
+    view.unmount();
+    restoreMatchMedia();
+  }
+});
+
+test("a failing check draws its flag as failed, and a decision to review draws its flag as a decision", () => {
+  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+  const view = render(
+    <MemoryRouter initialEntries={[presetPath("CORE-1", "spec")]}>
+      <IssuePresets
+        active="spec"
+        issueKey="CORE-1"
+        signals={{
+          ...SIGNALS,
+          decisions: { count: 3, flag: { count: 1, word: "to_review" } },
+          verification: { count: 4, flag: { count: 2, word: "failing" } },
+        }}
+      />
+    </MemoryRouter>
+  );
+  try {
+    const flags = [...view.container.querySelectorAll("[data-preset-flag]")];
+    expect(flags.map((flag) => [flag.textContent, flag.className])).toEqual([
+      [" · 1 to review", pageDecisionText],
+      [" · 2 failing", pageFailedText],
+    ]);
   } finally {
     view.unmount();
     restoreMatchMedia();
