@@ -228,8 +228,17 @@ var copyRules = map[string]copyTableRule{
 	},
 	"broadcasts": {
 		Table:        copyRuleGlobal,
-		MetaTextCols: []string{"author", "body", "delivery"},
-		Why:          "global broadcast records referenced by messages.broadcast_id",
+		TextCols:     []string{"body"},
+		MetaTextCols: []string{"author", "delivery"},
+		PKCols:       []string{"id"},
+		PrivateScrubWhere: `(
+			exists (select 1 from messages m where m.broadcast_id = t.id and ` + hiddenMessageWhere("m") + `)
+			and not exists (select 1 from messages m where m.broadcast_id = t.id and m.deleted_at is null and not ` + hiddenMessageWhere("m") + `)
+		)`,
+		Why: "global broadcast records referenced by messages.broadcast_id; one is private when a copy of it is hidden and no visible copy stands, a deleted " +
+			"copy not being one that stands: beside a visible copy its author and words are public in that copy's row. No column names or counts a recipient, " +
+			"and no event records a broadcast but each copy's own message.created. The copy still shows, where production does not, that a visible copy belongs " +
+			"to a broadcast with a hidden one",
 	},
 	"priority_nodes": {
 		Table:        copyRuleGlobal,
@@ -2127,11 +2136,11 @@ var copyRules = map[string]copyTableRule{
 		PrivateScrubWhere: `(
 			(t.from_kind = 'issue' and exists (select 1 from issues i where i.key = t.from_id and i.project_key = any($1::text[])))
 			or (t.to_kind = 'issue' and exists (select 1 from issues i where i.key = t.to_id and i.project_key = any($1::text[])))
-			or (t.from_kind = 'artifact' and exists (select 1 from artifacts a left join issues i on i.key = a.issue_key where (a.ref_key = t.from_id or a.id::text = t.from_id) and coalesce(a.project_key, i.project_key) = any($1::text[])))
-			or (t.to_kind = 'artifact' and exists (select 1 from artifacts a left join issues i on i.key = a.issue_key where (a.ref_key = t.to_id or a.id::text = t.to_id) and coalesce(a.project_key, i.project_key) = any($1::text[])))
-			or (t.from_kind = 'comment' and exists (select 1 from comments c left join issues i on i.key = c.issue_key left join artifacts a on a.id = c.artifact_id where c.id::text = t.from_id and (coalesce(i.project_key, a.project_key) = any($1::text[]) or ` + hiddenFileWhere("a") + `)))
-			or (t.from_kind = 'ask' and exists (select 1 from asks k left join issues i on i.key = k.issue_key left join artifacts a on a.id = k.artifact_id where k.id::text = t.from_id and (coalesce(i.project_key, a.project_key) = any($1::text[]) or ` + hiddenFileWhere("a") + `)))
-			or (t.from_kind = 'message' and exists (select 1 from messages m left join issues i on i.key = m.issue_key where m.id::text = t.from_id and (i.project_key = any($1::text[]) or ` + hiddenMessageWhere("m") + `)))
+			or (t.from_kind = 'artifact' and exists (select 1 from artifacts a left join issues i on i.key = a.issue_key where (a.ref_key = t.from_id or a.id::text = t.from_id) and (coalesce(a.project_key, i.project_key) = any($1::text[]) or ` + authorIssueWhere("a.issue_key") + `)))
+			or (t.to_kind = 'artifact' and exists (select 1 from artifacts a left join issues i on i.key = a.issue_key where (a.ref_key = t.to_id or a.id::text = t.to_id) and (coalesce(a.project_key, i.project_key) = any($1::text[]) or ` + authorIssueWhere("a.issue_key") + `)))
+			or (t.from_kind = 'comment' and exists (select 1 from comments c left join issues i on i.key = c.issue_key left join artifacts a on a.id = c.artifact_id where c.id::text = t.from_id and (coalesce(i.project_key, a.project_key) = any($1::text[]) or ` + hiddenFileWhere("a") + ` or ` + authorIssueWhere("c.issue_key") + `)))
+			or (t.from_kind = 'ask' and exists (select 1 from asks k left join issues i on i.key = k.issue_key left join artifacts a on a.id = k.artifact_id where k.id::text = t.from_id and (coalesce(i.project_key, a.project_key) = any($1::text[]) or ` + hiddenFileWhere("a") + ` or ` + authorIssueWhere("k.issue_key") + `)))
+			or (t.from_kind = 'message' and exists (select 1 from messages m left join issues i on i.key = m.issue_key where m.id::text = t.from_id and (i.project_key = any($1::text[]) or ` + hiddenMessageWhere("m") + ` or ` + authorIssueWhere("m.issue_key") + `)))
 			or exists (select 1 from graph_nodes gn where gn.kind = t.from_kind and gn.id = t.from_id and gn.visibility = 'author')
 			or exists (select 1 from graph_nodes gn where gn.kind = t.to_kind and gn.id = t.to_id and gn.visibility = 'author')
 		)`,
@@ -2184,20 +2193,23 @@ var copyRules = map[string]copyTableRule{
 		PKCols:        []string{"kind", "id"},
 		PrivateScrubWhere: `(
 			t.project_key = any($1::text[])
-			or (t.kind = 'comment_block' and exists (select 1 from comments c join artifacts a on a.id = c.artifact_id where c.id::text = split_part(split_part(t.id, '#', 1), '/', 2) and ` + hiddenFileWhere("a") + `))
-			or (t.kind = 'ask_part' and exists (select 1 from asks k join artifacts a on a.id = k.artifact_id where k.id::text = split_part(split_part(t.id, '#', 1), '/', 2) and ` + hiddenFileWhere("a") + `))
-			or (t.kind = 'message_block' and exists (select 1 from messages m where m.id::text = split_part(split_part(t.id, '#', 1), '/', 2) and ` + hiddenMessageWhere("m") + `))
+			or (t.kind = 'comment_block' and exists (select 1 from comments c left join artifacts a on a.id = c.artifact_id where c.id::text = split_part(split_part(t.id, '#', 1), '/', 2) and (` + hiddenFileWhere("a") + ` or ` + authorIssueWhere("c.issue_key") + `)))
+			or (t.kind = 'ask_part' and exists (select 1 from asks k left join artifacts a on a.id = k.artifact_id where k.id::text = split_part(split_part(t.id, '#', 1), '/', 2) and (` + hiddenFileWhere("a") + ` or ` + authorIssueWhere("k.issue_key") + `)))
+			or (t.kind = 'message_block' and exists (select 1 from messages m where m.id::text = split_part(split_part(t.id, '#', 1), '/', 2) and (` + hiddenMessageWhere("m") + ` or ` + authorIssueWhere("m.issue_key") + `)))
+			or (t.kind = 'document_block' and exists (select 1 from artifacts a where a.id::text = split_part(t.id, '#', 1) and (` + authorIssueWhere("a.issue_key") + `
+				or exists (select 1 from graph_nodes gn where gn.kind = 'artifact' and gn.id = a.ref_key and gn.visibility = 'author'))))
 			or (t.kind = 'issue' and exists (select 1 from issues i where i.key = t.id and i.project_key = any($1::text[])))
 			or (t.kind = 'issue' and exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = t.id and gn.visibility = 'author'))
 			or exists (
 				select 1 from graph_nodes gn
 				where gn.visibility = 'author' and (
-					(t.kind = 'document_block' and gn.kind = 'artifact' and gn.id = split_part(t.id, '#', 1))
-					or (t.kind = 'document_block' and gn.kind = 'block' and gn.id = t.id)
+					(t.kind = 'document_block' and gn.kind = 'block' and gn.id = t.id)
 					or (t.kind = 'comment_block' and gn.kind = 'comment' and gn.id = split_part(split_part(t.id, '#', 1), '/', 2))
 					or (t.kind = 'comment_block' and gn.kind = 'comment_block' and gn.id = t.id)
 					or (t.kind = 'ask_part' and gn.kind = 'ask' and gn.id = split_part(split_part(t.id, '#', 1), '/', 2))
+					or (t.kind = 'ask_part' and gn.kind = 'ask_block' and gn.id = t.id)
 					or (t.kind = 'message_block' and gn.kind = 'message' and gn.id = split_part(split_part(t.id, '#', 1), '/', 2))
+					or (t.kind = 'message_block' and gn.kind = 'message_block' and gn.id = t.id)
 				)
 			)
 		)`,
