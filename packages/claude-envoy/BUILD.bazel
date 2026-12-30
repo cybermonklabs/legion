@@ -324,17 +324,45 @@ _RECORD_TESTS = [
     "src/claude-keeper.test.ts",
     "src/claude-record-rows.test.ts",
     "src/host-file-records.test.ts",
+    "tests/claude-cleared-cards.test.ts",
+    "tests/claude-left-command.test.ts",
+    "tests/claude-record-delivery.test.ts",
+    "tests/claude-record-positions.test.ts",
+    "tests/claude-record-scope.test.ts",
+    "tests/claude-record-session.test.ts",
+    "tests/claude-record-stop.test.ts",
+    "tests/claude-record-sync.test.ts",
+    "tests/claude-record-takeover.test.ts",
+    "tests/claude-review-identity.test.ts",
+    "tests/claude-two-sessions.test.ts",
+    "tests/mod-record-attribution.test.ts",
 ]
+
+_STOP_TESTS = [
+    "tests/claude-stop-told.test.ts",
+]
+
+_STOP_ROWS = {
+    "pod": "on the bridge of a pod, .* stays away after ",
+    "terminal": "on a terminal, .* stays away after ",
+}
+
+_RECORD_TURN_TESTS = [
+    "tests/claude-busy-note.test.ts",
+    "tests/claude-record-turns.test.ts",
+] + _STOP_TESTS
 
 _CODEX_RECORD_DELIVERY_TESTS = [
     "tests/codex-record-delivery.test.ts",
 ]
 
+_CODEX_DIRECT_POST_TESTS = ["tests/codex-direct-posts.test.ts"]
+
 _CODEX_RECORD_DELIVERY_ROWS = {
     "cards": "a (card|command|run|server|shown) ",
-    "messages": "a (direct|message|person.s|session.s) ",
+    "messages": "a (message|person.s|session.s) ",
     "moves": "(after a kill, |cards |outside a pod|the |words )",
-    "turns": "after a kill during a turn",
+    "turns": "(a direct |after a kill during a turn)",
 }
 
 _CODEX_POD_SESSION_TESTS = [
@@ -368,7 +396,7 @@ _CODEX_RECORD_TESTS = [
     "tests/codex-record-sync.test.ts",
 ]
 
-_SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_ARTIFACT_TESTS + _CODEX_SHARED_TESTS + _TRANSCRIPT_SOURCES_TESTS + _CODEX_PARTITIONS.values() + _RECORD_TESTS + _CODEX_TAKE_TESTS + _CODEX_HOOK_TAKE_TESTS + _CODEX_NEW_THREAD_TESTS + _CODEX_RECORD_TESTS + _CODEX_TAKEOVER_TESTS + _CODEX_RECORD_DELIVERY_TESTS + _CODEX_POD_SESSION_TESTS + [
+_SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_ARTIFACT_TESTS + _CODEX_SHARED_TESTS + _TRANSCRIPT_SOURCES_TESTS + _CODEX_PARTITIONS.values() + _RECORD_TESTS + _RECORD_TURN_TESTS + _CODEX_TAKE_TESTS + _CODEX_HOOK_TAKE_TESTS + _CODEX_NEW_THREAD_TESTS + _CODEX_RECORD_TESTS + _CODEX_TAKEOVER_TESTS + _CODEX_RECORD_DELIVERY_TESTS + _CODEX_DIRECT_POST_TESTS + _CODEX_POD_SESSION_TESTS + [
     test_file
     for test_files in _CODEX_ROLE_TESTS.values()
     for test_file in test_files
@@ -453,6 +481,39 @@ bun_test(
             [_PACK_SKILLS],
         ),
         ("bun_test_codex_artifacts", _CODEX_ARTIFACT_TESTS, _CODEX_STAGED),
+    ]
+]
+
+[
+    bun_test(
+        name = name,
+        size = "small",
+        srcs = srcs,
+        bun_args = bun_args,
+        data = _TEST_MAIN_DATA,
+        script = "test:main",
+        tags = ["cpu:4"],
+        tmpdir_left_empty = True,
+    )
+    for name, srcs, bun_args in [
+        (
+            "bun_test_record_turns",
+            _RECORD_TURN_TESTS,
+            [
+                "-t",
+                "'^(?!.*(%s))'" % "|".join(_STOP_ROWS.values()),
+            ],
+        ),
+    ] + [
+        (
+            "bun_test_record_stops_" + part,
+            _STOP_TESTS,
+            [
+                "-t",
+                "'%s'" % rows,
+            ],
+        )
+        for part, rows in _STOP_ROWS.items()
     ]
 ]
 
@@ -565,6 +626,7 @@ bun_test(
                 "'^(?!a message )'",
             ],
         ),
+        ("bun_test_codex_direct_posts", _CODEX_DIRECT_POST_TESTS, []),
         (
             "bun_test_codex_record_delivery_rest",
             _CODEX_RECORD_DELIVERY_TESTS,
@@ -832,3 +894,120 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "control_session_changed",
+    size = "small",
+    srcs = ["tests/envoy-channel-relay-loss.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["--timeout=15000", "-t", "'after a /clear in an outage'"],
+    env = {"LEGION_CONTROL": "session-changed", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_withheld_forgotten",
+    size = "small",
+    srcs = ["tests/envoy-channel-consumer.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["--timeout=15000", "-t", "'are told as followed again once beside its end'"],
+    env = {"LEGION_CONTROL": "withheld-forgotten", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_due_is_read",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["--timeout=15000", "-t", "'without a record, a message whose turn an Escape ended during'"],
+    env = {"LEGION_CONTROL": "due-is-read", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_answered",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["--timeout=15000", "-t", "'without a record, a message that entered a turn whose request was refused'"],
+    env = {"LEGION_CONTROL": "answered", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_carried",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["--timeout=15000", "-t", "'without a record, a message that came after the turn.s last request'"],
+    env = {"LEGION_CONTROL": "carried", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_older_stored",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["--timeout=15000", "-t", "'without a record, a message that Claude Code stored as'"],
+    env = {"LEGION_CONTROL": "older-stored", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_carried_early",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["--timeout=15000", "-t", "'without a record, a message that came during an answered request'"],
+    env = {"LEGION_CONTROL": "carried-early", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_left_prompt_carried",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["--timeout=15000", "-t", "'message that entered a turn ends at the Escape'"],
+    env = {"LEGION_CONTROL": "left-prompt-carried", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_written_again",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["--timeout=15000", "-t", "'without a record, a message that was written again'"],
+    env = {"LEGION_CONTROL": "written-again", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)

@@ -46,5 +46,9 @@ export function inboundUnavailableWithTopics(
       }
       for (const outage of ended) options.restored?.(outage)
     },
+    sessionChanged() {
+      if (!(process.env["LEGION_CONTROL"] === "withheld-forgotten")) withheld = undefined
+      tracker.sessionChanged()
+    },
   }
 }

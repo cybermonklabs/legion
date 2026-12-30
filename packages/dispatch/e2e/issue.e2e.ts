@@ -1122,7 +1122,7 @@ test("a human can request an agent's unsubscribe from an issue and the session i
       subscribedAgents.getByText("Unsubscribe requested", { exact: true })
     ).toBeVisible();
     await expect(subscribedAgents.getByRole("button", { name: "Unsubscribe" })).toHaveCount(0);
-    await expect(subscribedAgents).toContainText("No released agent program can confirm this yet");
+    await expect(subscribedAgents).toContainText("the agent's program has not confirmed it yet");
 
     await expect
       .poll(async () =>

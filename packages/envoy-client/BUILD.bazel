@@ -679,3 +679,17 @@ exports_files(
 all_files()
 
 workspace_sources(name = "tree")
+
+envoy_bun_test(
+    name = "control_told_forgotten",
+    size = "small",
+    srcs = ["src/__tests__/inbound-outage.test.ts"],
+    data = _TEST_DATA,
+    api = True,
+    bun_args = ["--timeout", "45000", "./src/__tests__/inbound-outage.test.ts", "-t", "'the next session of the process'"],
+    candidates = _TEST_SUPPORT,
+    env = {"LEGION_CONTROL": "told-forgotten"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)

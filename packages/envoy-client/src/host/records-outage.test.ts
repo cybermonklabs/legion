@@ -1,10 +1,21 @@
-import { expect, jest, test } from "bun:test";
+import { afterEach, expect, jest, test } from "bun:test";
 import { turn } from "@legion/test-fixtures/fake-clock";
+import { createStoreHold } from "./record-delivery";
+import type { Unavailable } from "./records";
 import { recordsOutage } from "./records-outage";
 
 const PLACE = "/state/records.jsonl";
 const DOWN = { kind: "unavailable", reason: "the disk is full" } as const;
+const UP = { kind: "found" } as const;
+const DAMAGED = { ...DOWN, damaged: true } as const;
+const LOST = { ...DOWN, lost: true } as const;
 const MINUTE = 60_000;
+const UNAVAILABLE = expect.stringContaining("Envoy inbound unavailable");
+const RESTORED = expect.stringContaining("Envoy inbound restored");
+
+afterEach(() => {
+  jest.useRealTimers();
+});
 
 function tellerOnClock() {
   let clock = 0;
@@ -18,9 +29,9 @@ function tellerOnClock() {
   return {
     outage,
     told,
-    refusedAt(ms: number, askedAt?: number): number {
+    refusedAt(ms: number, askedAt?: number, answer: Unavailable = DOWN): number {
       clock = ms;
-      outage.refused(DOWN, PLACE, askedAt);
+      outage.refused(answer, PLACE, askedAt);
       return told.length;
     },
     openRefusedAt(ms: number): number {
@@ -39,6 +50,39 @@ function tellerOnClock() {
     },
   };
 }
+
+test("what to do about an outage is told again once it changes, and not while it stays the same", () => {
+  const teller = tellerOnClock();
+  teller.messageAt(0);
+  teller.refusedAt(0);
+  expect(teller.refusedAt(MINUTE + 1, undefined, DAMAGED)).toBe(1);
+  expect(teller.refusedAt(2 * MINUTE, undefined, DAMAGED)).toBe(1);
+  expect(teller.refusedAt(3 * MINUTE, undefined, LOST)).toBe(2);
+  expect(teller.refusedAt(4 * MINUTE)).toBe(2);
+  expect(teller.refusedAt(5 * MINUTE, undefined, LOST)).toBe(2);
+});
+
+test.each([
+  ["of a damaged file says to repair or remove it, and what a removal loses", true],
+  ["of another refusal names no file to remove", false],
+])("the notice %s", (_, isDamaged) => {
+  const told: string[] = [];
+  let clock = 0;
+  const outage = recordsOutage({
+    show: (text) => told.push(text),
+    stopping: () => false,
+    removalLoses: "the list of threads",
+    now: () => clock,
+  });
+  const answer = isDamaged ? DAMAGED : DOWN;
+  outage.openRefused(answer, PLACE);
+  clock = MINUTE + 1;
+  outage.openRefused(answer, PLACE);
+  expect(told).toEqual([expect.stringContaining(PLACE)]);
+  expect(told[0]?.includes("Repair it, or remove it")).toBe(isDamaged);
+  expect(told[0]?.includes("A removal loses")).toBe(isDamaged);
+  expect(told[0]?.includes("It also loses the list of threads.")).toBe(isDamaged);
+});
 
 test("an outage is told once a message has waited more than a minute in it, and never without one", () => {
   const teller = tellerOnClock();
@@ -111,17 +155,9 @@ test.each([4_000, 5_000])(
 );
 
 test("a successful open restores an outage after its failed opening runtime closed", () => {
-  const told: string[] = [];
-  let now = 0;
-  const outage = recordsOutage({
-    show: (text) => told.push(text),
-    stopping: () => false,
-    now: () => now,
-  });
-  outage.openRefused(DOWN, PLACE, 0);
-  now = MINUTE + 1;
-  outage.openRefused(DOWN, PLACE, 0);
-  expect(told).toHaveLength(1);
+  const { openRefusedAt, outage, told } = tellerOnClock();
+  openRefusedAt(0);
+  expect(openRefusedAt(MINUTE + 1)).toBe(1);
   outage.close();
   outage.answered();
   expect(told).toHaveLength(2);
@@ -199,4 +235,57 @@ test("one unanswered save tells the held conversation after a minute without ano
     outage.close();
     jest.useRealTimers();
   }
+});
+
+const seconds = (count: number): void => {
+  for (let passed = 0; passed < count; passed += 1) jest.advanceTimersByTime(1_000);
+};
+
+async function outageEndedBesideOpenQuestion() {
+  jest.useFakeTimers();
+  const told: string[] = [];
+  const outage = recordsOutage({ show: (text) => told.push(text), stopping: () => false });
+  const hold = createStoreHold({
+    awaitRetry: async () => undefined,
+    refused: (answer, askedAt) => outage.refused(answer, PLACE, askedAt),
+    answered: outage.answered,
+  });
+  const ask = () => {
+    const first = Promise.withResolvers<typeof UP | typeof DOWN>();
+    const answers = [first.promise];
+    const question = (): Promise<typeof UP | typeof DOWN> => answers.shift() ?? Promise.resolve(UP);
+    return { answer: first.resolve, done: hold.ask(question, (work) => work) };
+  };
+  outage.waits(Promise.withResolvers<void>().promise);
+  const ended = ask();
+  const open = ask();
+  seconds(61);
+  ended.answer(UP);
+  await ended.done;
+  return { told, open };
+}
+
+test.each([
+  ["is answered ten seconds later", 10, UP],
+  ["is refused at once and answered at its next try", 0, DOWN],
+] as const)(
+  "a question that was open when an outage ended and %s does not tell it again",
+  async (_label, later, answer) => {
+    const { told, open } = await outageEndedBesideOpenQuestion();
+    seconds(later);
+    open.answer(answer);
+    await open.done;
+    expect(told).toEqual([UNAVAILABLE, RESTORED]);
+  }
+);
+
+test("a question that stays open after an outage ended is told a minute after that end", async () => {
+  const { told, open } = await outageEndedBesideOpenQuestion();
+  seconds(60);
+  expect(told).toEqual([UNAVAILABLE, RESTORED]);
+  seconds(1);
+  expect(told).toEqual([UNAVAILABLE, RESTORED, UNAVAILABLE]);
+  open.answer(UP);
+  await open.done;
+  expect(told).toEqual([UNAVAILABLE, RESTORED, UNAVAILABLE, RESTORED]);
 });
