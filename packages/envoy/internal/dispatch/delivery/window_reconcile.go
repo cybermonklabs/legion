@@ -627,11 +627,11 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 		if whole {
 			message = "dispatch: merge window repository read"
 		}
-		attrs := []any{"repo", full, "complete", err == nil, "stage", stage, "error", err}
+		attrs := []any{"repo", full, "complete", err == nil, "stage", stage, "error", err, "wall", r.clock.Now().Sub(begin)}
 		if !whole && err == nil {
 			attrs = append(attrs, "uncounted", append([]string{}, left...))
 		}
-		r.logger.Info(message, append(attrs, "wall", r.clock.Now().Sub(begin))...)
+		r.logger.Info(message, attrs...)
 	}()
 	whole = wantWhole
 	repo, err := settingRepo(full)
@@ -688,16 +688,7 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 		return whole, err
 	}
 	if whole {
-		stage = "repairs"
-		var owed windowRepairsOwed
-		if owed, err = r.owedWindowRepairs(ctx, full, nil); err != nil {
-			return whole, err
-		}
 		if stage, err = r.completePullRequests(ctx, repo, rules, cost); err != nil {
-			return whole, err
-		}
-		stage = "repairs"
-		if err := r.endWindowRepairs(ctx, full, owed); err != nil {
 			return whole, err
 		}
 	} else {
@@ -758,8 +749,8 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 		readAt = &through.at
 	}
 	forced := 0
-	if !complete && len(left) > 0 && !slices.Equal(left, []string{windowLeftFailed}) {
-		forced = windowColdReadPeriods - 1
+	if slices.Contains(left, windowLeftBound) || slices.Contains(left, windowLeftEvents) {
+		forced = windowColdReadPeriods - 1 // windowColdStartOwed then has the next pass read it whole.
 	}
 	if _, err := duty.ExecFenced(ctx, r.pool, `
 		delete from pull_request_event_window_checks c
@@ -817,6 +808,10 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 }
 
 func (r *WindowReconcile) completePullRequests(ctx context.Context, repo windowRepo, rules windowRulesRead, cost *windowPassCost) (string, error) {
+	owed, err := r.owedWindowRepairs(ctx, repo.full, nil)
+	if err != nil {
+		return "repairs", err
+	}
 	stage := "open pull requests"
 	seen, err := r.readOpen(ctx, repo, cost)
 	if ctx.Err() != nil {
@@ -838,7 +833,7 @@ func (r *WindowReconcile) completePullRequests(ctx context.Context, repo windowR
 		}
 		return stage, errors.Join(err, retainedErr)
 	}
-	return stage, nil
+	return "repairs", r.endWindowRepairs(ctx, repo.full, owed)
 }
 
 type windowGraphQLError struct {

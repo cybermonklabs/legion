@@ -22,10 +22,10 @@ const windowRepairReads = 40
 const windowGapAgeMargin = time.Hour
 
 const (
-	windowLeftBound      = "more pull requests owed than one pass reads"
-	windowLeftFailed     = "a repair read failed"
-	windowLeftCodeOwners = "the CODEOWNERS file was not read"
-	windowLeftEvents     = "the window's events were not applied through the pass's start"
+	windowLeftBound      = "repairs_past_bound"
+	windowLeftFailed     = "repair_read_failed"
+	windowLeftCodeOwners = "codeowners_unread"
+	windowLeftEvents     = "events_behind"
 )
 
 const (
@@ -369,18 +369,21 @@ func (r *WindowReconcile) windowRepairsDue(ctx context.Context, repo windowRepo,
 	return due, false, nil
 }
 
+// windowRepairsOwed is the repairs one query found owed: numbers and owedAt pair by index, and at is
+// that query's time by the database's clock, which mergeable_read_at is written by too.
 type windowRepairsOwed struct {
 	at      time.Time
 	numbers []int
 	owedAt  []time.Time
 }
 
+// owedWindowRepairs reads the repairs owed of numbers, or every one of the repository where numbers is nil.
 func (r *WindowReconcile) owedWindowRepairs(ctx context.Context, repo string, numbers []int) (windowRepairsOwed, error) {
 	var owed windowRepairsOwed
 	err := r.pool.QueryRow(ctx, `
 		select clock_timestamp(), array_agg(number), array_agg(owed_at)
-		from merge_window_repairs where repo = $1 and ($2::boolean or number = any($3::int[]))`,
-		repo, numbers == nil, numbers).Scan(&owed.at, &owed.numbers, &owed.owedAt)
+		from merge_window_repairs where repo = $1 and ($2::int[] is null or number = any($2))`,
+		repo, numbers).Scan(&owed.at, &owed.numbers, &owed.owedAt)
 	return owed, err
 }
 
