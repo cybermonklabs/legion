@@ -17,6 +17,15 @@ const UnreadableRowRecipient = "s1"
 
 const UnreadableRowRestricted = "restricted-member@example.com"
 
+func MintListingToken(t *testing.T, handler http.Handler, login, name string, projects []string) string {
+	t.Helper()
+	minted := DispatchRequest(t, handler, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{"name": name, "projects": projects}, login)
+	if minted.Code != http.StatusCreated {
+		t.Fatalf("mint %s's %q token listing %v: status=%d body=%s", login, name, projects, minted.Code, minted.Body.String())
+	}
+	return DecodeBody[AgentTokenResponse](t, minted).Token
+}
+
 type UnreadableRowPlace struct {
 	Project, Threads, Child string
 }
@@ -41,6 +50,18 @@ func UnreadableRowRefusal(response *httptest.ResponseRecorder) (code, message st
 	}
 	_ = json.Unmarshal(response.Body.Bytes(), &refusal)
 	return refusal.Code, refusal.Error
+}
+
+func UnreadableStateBearer(token string) func(*testing.T, string, string, any) *http.Request {
+	return func(t *testing.T, method, path string, body any) *http.Request {
+		return BrokerRequest(t, method, path, body, "Bearer "+token, "")
+	}
+}
+
+func UnreadableStateAtABrowser(login string) func(*testing.T, string, string, any) *http.Request {
+	return func(t *testing.T, method, path string, body any) *http.Request {
+		return WithPerson(BrokerRequest(t, method, path, body, "", ""), login)
+	}
 }
 
 func LiveSessionListener(t *testing.T) *httptest.Server {

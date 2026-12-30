@@ -482,7 +482,7 @@ def skipped_tests():
     left = [test for group, tests in _groups().items() if group not in _KEPT_BY_THE_GO_TEST for test in tests]
     return ["-test.skip", anchored(left)] if left else []
 
-def _declare(name, part, pattern, plain, long, capped):
+def _declare(name, part, pattern, plain, long, capped, groups):
     """Declares one part. `plain` names the plain part that the package already has, if any."""
     limit = part.limit if long else _SHORT
     own_build = part.plain and not plain
@@ -503,7 +503,7 @@ def _declare(name, part, pattern, plain, long, capped):
         check = part.check,
         data = data or None,
         deadline = limit.deadline,
-        env = part.env,
+        env = _ENV if name == "norace_test" and "issue_list_scale" not in groups else part.env,
         env_inherit = part.env_inherit,
         services = part.services,
         shared = not own_build,
@@ -529,7 +529,7 @@ def test_parts(long_parts = [], capped_parts = []):
             tests = [part.pattern]
         if not tests:
             continue
-        _declare(name, part, part.pattern or anchored(tests), plain, name in long_parts, name in capped_parts)
+        _declare(name, part, part.pattern or anchored(tests), plain, name in long_parts, name in capped_parts, groups)
         declared.append(name)
         if part.plain and not plain:
             plain = name
