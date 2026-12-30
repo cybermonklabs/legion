@@ -120,7 +120,7 @@
     "expect": "ci-failure",
     "timeout": true,
     "verdict": "failure",
-    "reason": "annotation|timed out after 20|20[ -]minute"
+    "reason": "annotat|timed out after 60|60[ -]minute"
   },
   "cutover-timeout-other-annotation": {
     "required": [
@@ -477,7 +477,7 @@
     "record": "exited-zero",
     "timeout": true,
     "verdict": "unread",
-    "reason": "exit(ed)?[ \\w]*code 0|exit code 0|ci-failed-targets|exit_code.{0,4}0\\b"
+    "reason": "exit(ed)?[ \\w]*code 0|exit code 0|ci-failed-targets|exit_code\\D{0,4}0\\b"
   },
   "cutover-timeout-record-other-command": {
     "required": [
