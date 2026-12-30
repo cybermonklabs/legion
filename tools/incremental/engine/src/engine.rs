@@ -203,6 +203,8 @@ pub struct Engine<'a> {
     races: Races,
     /// The units of this run whose records are not used, because another unit changed what they looked at.
     struck: BTreeSet<String>,
+    /// With whom each unit that runs in this run raced, in this run and by its last record ([`Gap::Raced`]).
+    raced: HashMap<String, BTreeSet<String>>,
 }
 
 /// What the next run does with a unit that ran in this one and stays as it ended, though something is wrong with its record.
@@ -567,6 +569,7 @@ impl<'a> Engine<'a> {
             later: BTreeMap::new(),
             races: Races::default(),
             struck: BTreeSet::new(),
+            raced: HashMap::new(),
         })
     }
 
@@ -800,6 +803,7 @@ impl<'a> Engine<'a> {
         self.told_old.clear();
         self.later.clear();
         self.struck.clear();
+        self.raced.clear();
         self.wrote_first = Some(HashMap::new());
     }
 
@@ -3443,23 +3447,53 @@ impl<'a> Engine<'a> {
             .to_string();
         let why =
             format!("{other} changed {path} while it ran, where it looked once more after it had changed that itself");
-        let missing = Missing::new(Gap::Raced { path, unit: other }, why);
-        let is_open = |complete: &Complete| !matches!(complete, Complete::No(_));
+        let all = self.raced.entry(unit.clone()).or_default();
+        all.insert(other.clone());
+        let others: Vec<String> = all.iter().filter(|one| **one != other).cloned().collect();
+        // What it misses for another reason stays. The other unit has the gap then, and one of the two is enough.
+        let note = |complete: &mut Complete| match complete {
+            Complete::No(missing) => match &mut *missing.gap {
+                Gap::Raced { unit: first, others, .. } if *first != other && !others.contains(&other) => {
+                    others.push(other.clone());
+                    true
+                }
+                _ => false,
+            },
+            _ => {
+                let gap = Gap::Raced { path: path.clone(), unit: other.clone(), others: others.clone() };
+                *complete = Complete::No(Missing::new(gap, why.clone()));
+                true
+            }
+        };
         if let Some((ran, ..)) = self.ran.get_mut(&unit) {
-            if is_open(&ran.complete) {
-                ran.complete = Complete::No(missing);
-            }
+            note(&mut ran.complete);
         } else if let Some(record) = self.pending.iter_mut().rfind(|record| record.unit == unit) {
-            if is_open(&record.complete) {
-                record.complete = Complete::No(missing);
+            note(&mut record.complete);
+        } else if let Some(record) = self.store.records(&unit).first().cloned() {
+            let mut complete = record.complete.clone();
+            if note(&mut complete) {
+                let (id, of) = (String::new(), Some(record.first().to_owned()));
+                self.keep_later(Record { id, of, complete, ..Record::clone(&record) });
             }
-        } else if let Some(record) = self.store.records(&unit).first().cloned()
-            && is_open(&record.complete)
-        {
-            let (id, of) = (String::new(), Some(record.first().to_owned()));
-            self.keep_later(Record { id, of, complete: Complete::No(missing), ..Record::clone(&record) });
         }
         self.struck.insert(unit);
+    }
+
+    /// Reads with whom a unit that is to run raced when it ran last, so that it does not run beside one of them again.
+    pub(crate) fn note_raced(&mut self, unit: &str) {
+        let last = self.pending.iter().rfind(|record| record.unit == unit).map(|record| &record.complete);
+        let last = last.or_else(|| self.store.records(unit).first().map(|record| &record.complete));
+        if let Some(Complete::No(missing)) = last
+            && let Gap::Raced { unit: other, others, .. } = &*missing.gap
+        {
+            let all = others.iter().chain([other]).cloned();
+            self.raced.entry(unit.to_owned()).or_default().extend(all);
+        }
+    }
+
+    /// With whom a unit raced that [`Engine::note_raced`] was asked about.
+    pub(crate) fn raced_with(&self, unit: &str) -> impl Iterator<Item = &str> {
+        self.raced.get(unit).into_iter().flatten().map(String::as_str)
     }
 
     /// Notes what the next run does with the units whose records this run took back ([`Engine::strike`]). Nothing else has them
