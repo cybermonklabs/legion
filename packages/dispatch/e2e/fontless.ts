@@ -50,25 +50,26 @@ export async function drawsInk(place: Locator): Promise<boolean> {
     for (const name of ["width", "min-width", "max-width"]) hold(name, `${width}px`);
     for (const name of ["height", "min-height", "max-height"]) hold(name, `${height}px`);
   });
+  const held = place.page().locator("[data-fontless-style]");
   try {
-    const drawn = await place.screenshot({ animations: "disabled" });
-    await place.evaluate((element) => {
-      const held = document.createElement("span");
-      held.dataset.fontlessHeld = "";
-      held.hidden = true;
-      held.append(...element.childNodes);
-      element.replaceChildren(held);
+    const drawn = await held.screenshot({ animations: "disabled" });
+    await held.evaluate((element) => {
+      const hidden = document.createElement("span");
+      hidden.dataset.fontlessHeld = "";
+      hidden.hidden = true;
+      hidden.append(...element.childNodes);
+      element.replaceChildren(hidden);
     });
     try {
-      return !drawn.equals(await place.screenshot({ animations: "disabled" }));
+      return !drawn.equals(await held.screenshot({ animations: "disabled" }));
     } finally {
-      await place.evaluate((element) => {
-        const held = element.querySelector(":scope > [data-fontless-held]");
-        if (held !== null) element.replaceChildren(...held.childNodes);
+      await held.evaluate((element) => {
+        const hidden = element.querySelector(":scope > [data-fontless-held]");
+        if (hidden !== null) element.replaceChildren(...hidden.childNodes);
       });
     }
   } finally {
-    await place.evaluate((element) => {
+    await held.evaluate((element) => {
       if (!(element instanceof HTMLElement)) return;
       const style = element.dataset.fontlessStyle;
       delete element.dataset.fontlessStyle;

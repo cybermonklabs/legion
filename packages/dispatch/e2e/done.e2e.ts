@@ -837,8 +837,10 @@ test("Done, Agreed and the More menu's Done draw their signs in a browser that h
   await withFontlessPage(launch, testInfo, WIDE, async (page) => {
     await page.goto("/?show=done");
     const agree = agreeOf(row(page, ask.id));
+    await expect(agree).not.toHaveAttribute("aria-disabled", "true");
     await agree.dispatchEvent("click");
     await expect(agree).toHaveAttribute("aria-pressed", "true");
+    await expect(agree).not.toHaveAttribute("aria-disabled", "true");
     const wide = await blankPlaces([
       ["Done at 1440 px", page.locator("[data-inbox-head] [data-done-control]")],
       ["Agreed at 1440 px", agree],
