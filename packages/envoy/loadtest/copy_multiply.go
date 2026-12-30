@@ -1754,13 +1754,20 @@ func (x *copyRemapper) spans(body string) []copySpan {
 	if err != nil {
 		return nil
 	}
+	ends := map[int]int{}
+	for _, reference := range text.ReferenceSpans(body) {
+		ends[reference[0]] = reference[1]
+	}
 	var spans []copySpan
 	at := 0
 	for _, loc := range located {
 		if loc.Offset < at {
 			continue
 		}
-		span := text.ReferenceAt(body, loc.Offset)
+		span := ""
+		if end, ok := ends[loc.Offset]; ok {
+			span = text.SpanReference(body, loc.Offset, end)
+		}
 		if span == "" && loc.IssueKey != "" && strings.HasPrefix(body[loc.Offset:], loc.IssueKey) {
 			span = loc.IssueKey
 		}

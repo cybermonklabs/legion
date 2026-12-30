@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"errors"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -167,5 +169,30 @@ func TestAReplicaTakesOldVersionsAsTheyAreStored(t *testing.T) {
 	}
 	if !document || !issue || !count || !coverage {
 		t.Errorf("the rows the triggers keep: each document's search row is its newest version's %t, each issue's vector holds its spec %t, each document has its 2 replicas %t, each issue has a coverage row %t; want all", document, issue, count, coverage)
+	}
+}
+
+func TestTheSpansOfATextAreItsReferencesAndItsBareKeys(t *testing.T) {
+	t.Parallel()
+	x := &copyRemapper{issues: map[string][]string{"TXT-1": {"", "TXT-11"}, "TXT-2": {"", "TXT-12"}}}
+	body := "TXT-1 before [the plan](dispatch://TXT-2/artifact/plan)TXT-9, then dispatch://TXT-1/spec. And (TXT-2)."
+	want := []copySpan{{at: 0, text: "TXT-1"}, {at: 24, text: "dispatch://TXT-2/artifact/plan"}, {at: 67, text: "dispatch://TXT-1/spec"}, {at: 95, text: "TXT-2"}}
+	if got := x.spans(body); !slices.Equal(got, want) {
+		t.Errorf("spans(%q) = %+v, want %+v", body, got, want)
+	}
+}
+
+// A search from each bare key to the text's next reference reads a text of n keys n times.
+func TestTheSpansOfALongTextOfBareKeysTakeOnePass(t *testing.T) {
+	t.Parallel()
+	const keys = 8000
+	x := &copyRemapper{issues: map[string][]string{"TXT-1": {"", "TXT-11"}}}
+	body := strings.Repeat("| TXT-1 | the words of one table row |\n", keys)
+	began := time.Now()
+	if got := len(x.spans(body)); got != keys {
+		t.Errorf("a text of %d keys has %d spans", keys, got)
+	}
+	if took := time.Since(began); took > 3*time.Second {
+		t.Errorf("the spans of a text of %d bytes took %s, want under 3 s", len(body), took)
 	}
 }
