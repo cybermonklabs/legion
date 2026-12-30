@@ -455,12 +455,12 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			})
 		}},
 		{"job_intake", "the job intake's read of a tracked deploy run's jobs", "webhook_intake", func(t *testing.T) {
-			before := answered.Load()
+			reads := sentTo(intakeJobs)
 			publishGitHubEvent(t, eventPublisher, "notifications.github.acme.deploy.job.9001.completed", map[string]string{
 				"kind": "job", "repo": "acme/deploy", "run_id": "9001", "job_id": "1", "name": "production", "status": "completed", "conclusion": "success",
 			})
 			testwait.Eventually(t, "the job intake to read the run's jobs", func() bool {
-				return answered.Load() > before && kinds.rowTotal() > 0
+				return sentTo(intakeJobs) > reads
 			})
 			stopIntakeCtx()
 			stopIntakes()
