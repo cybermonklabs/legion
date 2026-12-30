@@ -75,6 +75,10 @@ class ReleaseWorkflowFailuresTest(ReleaseWorkflowTestCase):
             ("worker-and-archives", dict(failures=["worker_image", "envoy_archive_build"]), (*PLUGIN_GROUPS, "infra", "nats", "postgres")),
             ("legion-and-receiver", dict(failures=["legion_build.1:Build legion", "intake_receiver_docker"]), (*PLUGIN_GROUPS, "worker", "infra", "nats", "postgres")),
             ("infra-build", dict(failures=["infra_build"]), (*without_infra, "nats", "postgres")),
+            # One leg of the matrix fails, before or after it uploads its archives, or the vet and test job fails.
+            ("infra-leg-build", dict(failures=["infra_build.3:Build the infrastructure archives, and smoke-test them on linux/amd64"]), (*without_infra, "nats", "postgres")),
+            ("infra-leg-after-upload", dict(failures=["infra_build.3:Check this job holds no credential (tripwire)"]), (*without_infra, "nats", "postgres")),
+            ("infra-check", dict(failures=["infra_check"]), (*without_infra, "nats", "postgres")),
             ("nats-build", dict(failures=["nats_hub_build"]), (*without_infra, "infra", "postgres")),
             ("postgres-build", dict(failures=["postgres_fixture_build"]), (*without_infra, "infra", "nats")),
             ("postgres-only", dict(failures=["infra_build", "nats_hub_build"]), (*without_infra, "postgres")),
@@ -99,6 +103,8 @@ class ReleaseWorkflowFailuresTest(ReleaseWorkflowTestCase):
                 run = WorkflowRun(name, self.world(name), **options)
                 run.assert_published(*groups)
                 self.assertEqual(("attest", "assets/*.tar.gz") in run.ledger("attest"), "legion_release" in groups)
+                if "infra" in groups:
+                    self.assertIn(("attest", "infra-assets/*.tar.gz"), run.ledger("attest"))
                 if name == "nats-readback":
                     self.assertEqual(run.job_results["infra_publish/publish"]["result"], "failure")
                 if name in ("postgres-digest", "postgres-missing", "postgres-attest"):
@@ -109,4 +115,9 @@ class ReleaseWorkflowFailuresTest(ReleaseWorkflowTestCase):
                     self.assertEqual(run.job_results["infra_publish/publish_postgres"]["result"], "skipped")
                 if name == "postgres-only":
                     self.assertEqual(run.job_results["infra_publish/publish"]["result"], "skipped")
+                    self.assertEqual(run.job_results["infra_publish/publish_postgres"]["result"], "success")
+                if name in ("infra-leg-build", "infra-leg-after-upload", "infra-check"):
+                    # The failed job fails the run, and nothing of envoy-infra is attested or released.
+                    self.assertEqual(run.results["infra_check" if name == "infra-check" else "infra_build"]["result"], "failure")
+                    self.assertNotIn(("attest", "infra-assets/*.tar.gz"), run.ledger("attest"))
                     self.assertEqual(run.job_results["infra_publish/publish_postgres"]["result"], "success")
