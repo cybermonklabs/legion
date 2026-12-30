@@ -7,6 +7,7 @@ import type {
 import { type NamedList, newRemovals, stillTold, type ToldRemovals } from "./removals";
 import {
   isAnswerBeingSaved,
+  isOfKnownTopic,
   isRemovalBeingSaved,
   listAt,
   listBase,
@@ -16,6 +17,7 @@ import {
   type SavedList,
   type TakenOff,
   type TopicChange,
+  wordsAfter,
 } from "./session-news";
 
 export interface SessionMailOptions {
@@ -267,18 +269,19 @@ export function withWhole(
   return changes;
 }
 
-export const isOfKnownTopic = ({ kind, wasFollowed }: Omit<TopicChange, "topic">): boolean =>
-  kind === "follow" && wasFollowed === true;
+/** What is left of the words on a topic once the host has written all that waits. */
+export function wordsOnceSaved({ changes, news }: Follows, topic: string): PendingChange["before"] {
+  const word = changes.get(topic);
+  return word === undefined
+    ? []
+    : news.reduce((words, entry) => wordsAfter(words, topic, entry.news), chain(word));
+}
 
 /** The follows of these topics that end with the notice of their removal, as far as the library has them now. */
-export function endedBy(state: Follows, removals: readonly TakenOff[]): readonly string[] {
-  return removals
-    .flatMap(({ topic }) => {
-      const word = state.changes.get(topic);
-      return word === undefined ? [] : chain(word).filter(isOfKnownTopic);
-    })
+export const endedBy = (state: Follows, removals: readonly TakenOff[]): readonly string[] =>
+  removals
+    .flatMap(({ topic }) => wordsOnceSaved(state, topic).filter(isOfKnownTopic))
     .map(({ id }) => id);
-}
 
 function heard(state: Follows, word: Extract<HeartbeatMail, { readonly state: "known" }>): Follows {
   if (state.lostList !== undefined) return state;

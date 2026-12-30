@@ -8,19 +8,17 @@ import {
   endedBy,
   type Follows,
   isHostAsked,
-  isOfKnownTopic,
-  isPartOf,
   type ListCall,
   type PendingChange,
   signIn,
   type TakenList,
   tell,
   withWhole,
+  wordsOnceSaved,
 } from "./follows";
 import { newRemovals, stillTold, type ToldRemovals } from "./removals";
 import {
-  isAnswerBeingSaved,
-  isRemovalBeingSaved,
+  isOfKnownTopic,
   type KnownList,
   listAt,
   listBase,
@@ -94,8 +92,7 @@ function splitCall(state: Follows, call: ListCall): Follows {
   const [word, ...others] = call.changes;
   if (word === undefined || others.length > 0 || word.kind !== "follow")
     return { ...state, split: [...new Set([...state.split, ...call.changes.map(({ id }) => id)])] };
-  if (!isPartOf(state.changes.get(word.topic), word.id) || isAnswerBeingSaved(state, word.id))
-    return state;
+  if (!isLeft(state, word)) return state;
   return queueNews(
     state,
     {
@@ -260,14 +257,18 @@ function settle(
   for (const word of call.changes) {
     const current = state.changes.get(word.topic);
     if (!later.topics.includes(word.topic)) {
-      const ids = chain(word).map(({ id }) => id);
-      answered.push(...ids.filter((id) => isPartOf(current, id) && !isAnswerBeingSaved(state, id)));
+      const { topic } = word;
+      answered.push(
+        ...chain(word)
+          .map(({ id }) => id)
+          .filter((id) => isLeft(state, { topic, id }))
+      );
     } else if (current?.id === word.id) changes.set(word.topic, { ...current, until });
   }
   if (!isRestore(call)) return { changes, answered, made };
   for (const topic of later.topics) {
+    if (wordsOnceSaved(state, topic).length > 0) continue;
     const open = changes.get(topic);
-    if (open !== undefined && chain(open).some((one) => !isEnding(state, topic, one))) continue;
     const word: TopicChange = { id: `${list.list_id}/${topic}`, topic, kind: "follow" };
     made.push(word);
     changes.set(topic, { ...word, until, before: open === undefined ? [] : chain(open) });
@@ -321,10 +322,7 @@ function differences(
   const saved = listOnceSaved(state);
   const before = new Set(saved?.topics);
   const own = new Set(
-    stored?.call.changes
-      .filter((word) => isPartOf(state.changes.get(word.topic), word.id))
-      .filter((word) => !isEnding(state, word.topic, word))
-      .map(({ topic }) => topic)
+    stored?.call.changes.filter((word) => isLeft(state, word)).map(({ topic }) => topic)
   );
   const removedNow = new Set([...list.taken_off.values()].flat());
   const explained = new Set([
@@ -333,17 +331,13 @@ function differences(
     ...(stored?.answer.later?.topics ?? []),
     ...removals.map(({ topic }) => topic),
   ]);
-  const again = [...(addsBack ? state.changes : [])]
+  const isAdding = (topic: string): boolean =>
+    wordsOnceSaved(state, topic).at(-1)?.kind === "follow";
+  const again = [...(addsBack ? state.changes.keys() : [])]
     .filter(
-      ([topic, word]) =>
-        word.kind === "follow" && !now.has(topic) && !told.has(topic) && !removedNow.has(topic)
+      (topic) => isAdding(topic) && !now.has(topic) && !told.has(topic) && !removedNow.has(topic)
     )
-    .filter(([topic, word]) => before.has(topic) || chain(word).some((one) => one.wasFollowed))
-    .map(([topic]) => topic);
-  const isAdding = (topic: string): boolean => {
-    const word = state.changes.get(topic);
-    return word?.kind === "follow" && !isEnding(state, topic, word);
-  };
+    .filter((topic) => before.has(topic) || wordsOnceSaved(state, topic).some(isOfKnownTopic));
   const gone = [...before].filter(
     (topic) =>
       !now.has(topic) &&
@@ -386,17 +380,12 @@ function listNews(
   return isSameList(listOnceSaved(state), next) ? {} : { list: next };
 }
 
-/** Whether the word ends with a `save` that is still to come: that of its answer, or of the topic's removal. */
-const isEnding = (state: Follows, topic: string, word: Omit<TopicChange, "topic">): boolean =>
-  isAnswerBeingSaved(state, word.id) || (isOfKnownTopic(word) && isRemovalBeingSaved(state, topic));
+/** Whether the word still waits for an answer once the host has written all that waits. */
+const isLeft = (state: Follows, { topic, id }: Pick<TopicChange, "topic" | "id">): boolean =>
+  wordsOnceSaved(state, topic).some((word) => word.id === id);
 
-function asksTo(state: Follows, kind: TopicChange["kind"], topic: string): boolean {
-  const word = state.changes.get(topic);
-  return (
-    word !== undefined &&
-    chain(word).some((one) => one.kind === kind && !isEnding(state, topic, one))
-  );
-}
+const asksTo = (state: Follows, kind: TopicChange["kind"], topic: string): boolean =>
+  wordsOnceSaved(state, topic).some((word) => word.kind === kind);
 
 function isSameList(a: KnownList | undefined, b: SavedList): boolean {
   const { leavesOut = [] } = b;
