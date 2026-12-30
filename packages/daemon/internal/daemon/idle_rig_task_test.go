@@ -203,16 +203,6 @@ func (w *idleRigTaskWork) answerRelease(key, task, operation string, rw http.Res
 		return
 	}
 	if slot.closed {
-		for attempt, of := range w.attempts {
-			issue, run, _ := strings.Cut(attempt, "/")
-			if issue != key || of != task {
-				continue
-			}
-			rows := w.launches[key+"/"+run]
-			for i := range rows {
-				rows[i].Retired = true
-			}
-		}
 		slot.closed, slot.closedAt = false, nil
 		w.slots[key+"/"+task] = slot
 	}

@@ -168,12 +168,18 @@ func TestTheIdleRigsDispatchFakeRefusesWhatDispatchRefuses(t *testing.T) {
 	if err := json.Unmarshal(opening.Body.Bytes(), &opened); err != nil || opening.Code != http.StatusOK || opened.ClosedAt != nil || opened.ReleaseID != "r-1" {
 		t.Fatalf("the open with the exact end proof answered %d %s (%v), want release r-1 open", opening.Code, opening.Body, err)
 	}
-	if rows := w.launchesOf(issue, attempt); len(rows) != 1 || !rows[0].Retired {
-		t.Fatalf("the open left the launches %+v, want launch 1 retired", rows)
+	if rows := w.launchesOf(issue, attempt); len(rows) != 1 || rows[0].Retired {
+		t.Fatalf("the open left the launches %+v, want launch 1 unretired: the fake keeps the slot's attempt, so its open retires nothing", rows)
 	}
 
 	if got := call(http.MethodDelete, launchPath("7"), nil); got.Code != http.StatusNotFound {
 		t.Errorf("the retirement of a launch the attempt never had answered %d %s, want 404", got.Code, got.Body)
+	}
+	if got := call(http.MethodDelete, launchPath("1"), nil); got.Code != http.StatusOK {
+		t.Fatalf("the retirement of launch 1 answered %d %s, want 200", got.Code, got.Body)
+	}
+	if got := call(http.MethodDelete, launchPath("1")+"?result=checkout_mismatch", nil, "b1"); got.Code != http.StatusConflict {
+		t.Errorf("a checkout mismatch of launch 1, retired with no result, answered %d %s, want 409", got.Code, got.Body)
 	}
 	if got := call(http.MethodPut, launchPath("2"), report.Binding{BindingID: "b2", Session: "ses_2"}); got.Code != http.StatusOK {
 		t.Fatalf("the bind of launch 2 after launch 1 retired answered %d %s, want 200", got.Code, got.Body)
