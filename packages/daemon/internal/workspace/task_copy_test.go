@@ -70,6 +70,62 @@ func TestATasksWorkingCopyIsAWorkspaceOfTheIssuesClone(t *testing.T) {
 	}
 }
 
+func TestAnImportedTaskCopyKeepsItsWorkWithoutARecordedStart(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	run, req := newLocalRunner(t), provisionRequest(t)
+	issue, err := Provision(ctx, run, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const branch = "legion/WIDGETS-42.d.2"
+	const file = "kept.txt"
+	start := pushRemoteBranch(t, run.remote, branch, file)
+	legacy, err := ProvisionTask(ctx, ctx, run, issue.Dir, branch, req.Log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runSetup(t, legacy.Dir, "git", "switch", "-c", "legacy-work")
+	runSetup(t, legacy.Dir, "git", "commit", "--allow-empty", "-m", "Unpushed work")
+	const dirty = "local change after the unpushed commit\n"
+	path := filepath.Join(legacy.Dir, file)
+	if err := os.WriteFile(path, []byte(dirty), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	head := strings.TrimSpace(runSetup(t, legacy.Dir, "git", "rev-parse", "HEAD"))
+	if head == start {
+		t.Fatal("the legacy working copy lacks the unpushed commit")
+	}
+	want := runSetup(t, legacy.Dir, "git", "status", "--porcelain=v2", "--branch")
+	for _, revision := range []string{"", start} {
+		opened, err := ProvisionTaskAt(ctx, run, issue, branch, revision, req.Log, nil, ReviewOrigin{})
+		if err != nil {
+			t.Errorf("reopen the imported copy with recorded start %q: %v", revision, err)
+			continue
+		}
+		if opened.Dir != legacy.Dir || opened.Bookmark != branch {
+			t.Fatalf("reopen with recorded start %q selected %+v, want %s on %s", revision, opened, legacy.Dir, branch)
+		}
+		got, err := os.ReadFile(path)
+		if err != nil || string(got) != dirty || runSetup(t, opened.Dir, "git", "status", "--porcelain=v2", "--branch") != want {
+			t.Fatalf("reopen with recorded start %q changed the branch, unpushed head or dirty file: %q (%v)", revision, got, err)
+		}
+	}
+
+	const absent = "legion/WIDGETS-42.absent"
+	pushRemoteBranch(t, run.remote, absent, file)
+	missing, err := TaskLocation(issue, absent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ProvisionTaskAt(ctx, run, issue, absent, "", req.Log, nil, ReviewOrigin{}); err == nil {
+		t.Fatal("a checkout with no recorded revision created a new copy")
+	}
+	if _, err := os.Lstat(missing.Dir); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the refused checkout created %s: %v", missing.Dir, err)
+	}
+}
+
 func TestNativeTaskWorkspaceReopensWithoutChangingUnpushedWork(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

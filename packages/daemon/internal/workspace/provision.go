@@ -521,23 +521,26 @@ func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, br
 	return provisionTask(ctx, checkout, run, issue, branch, log, false)
 }
 
-// ProvisionTaskAt opens an existing task workspace or creates it at revision. The name selects
-// a directory and Jujutsu workspace, independently of any delivery branch.
+// ProvisionTaskAt opens an existing task workspace or creates it at revision. A missing
+// revision permits reopening only. The name selects the directory and Jujutsu workspace.
 func ProvisionTaskAt(ctx context.Context, run Runner, issue Workspace, name, revision string, log func(string), locker sync.Locker, origin ReviewOrigin) (Workspace, error) {
-	if !commitid.Valid(revision) {
+	if revision != "" && !commitid.Valid(revision) {
 		return Workspace{}, fmt.Errorf("task workspace %s needs a full commit ID, got %q", name, revision)
 	}
 	if !located(issue) {
 		return Workspace{}, fmt.Errorf("task workspace %s has an invalid issue checkout %s", name, issue.Dir)
 	}
-	return provisionTaskCopy(ctx, ctx, run, issue, name, log, taskCheckout{revision: revision, locker: locker, origin: origin})
+	return provisionTaskCopy(ctx, ctx, run, issue, name, log, taskCheckout{
+		revision: revision, locker: locker, origin: origin, existingOnly: revision == "",
+	})
 }
 
 type taskCheckout struct {
-	revision string
-	locker   sync.Locker
-	origin   ReviewOrigin
-	restore  bool
+	revision     string
+	locker       sync.Locker
+	origin       ReviewOrigin
+	restore      bool
+	existingOnly bool
 }
 
 // TaskCheckoutUnavailable names the requested revision when its assigned workspace cannot open.
@@ -614,6 +617,9 @@ func provisionTaskCopy(ctx, checkout context.Context, run Runner, issue Workspac
 	if err != nil {
 		return Workspace{}, err
 	}
+	if !exists && start.existingOnly {
+		return Workspace{}, fmt.Errorf("task workspace %s does not exist and has no recorded revision", task.Dir)
+	}
 	checkedOut := false
 	if exists {
 		checkedOut, err = CheckedOut(ctx, run, task)
@@ -623,7 +629,7 @@ func provisionTaskCopy(ctx, checkout context.Context, run Runner, issue Workspac
 		if start.restore && checkedOut {
 			return task, removeCheckoutMarker(task.Dir)
 		}
-		if start.revision == "" || !checkedOut {
+		if !checkedOut || start.revision == "" && !start.existingOnly {
 			if _, err := RunCheckedIn(ctx, run, task, []string{"jj", "workspace", "update-stale"}); err != nil {
 				return Workspace{}, start.openError(ctx, err)
 			}

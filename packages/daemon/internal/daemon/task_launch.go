@@ -589,16 +589,20 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	binding := taskLaunchBinding(snapshot, attempt, slot, launch, agent)
 	if binding.Revision == "" && (binding.PullRequest != 0 || attempt.PreparedPlacement != nil) {
-		if launch.ProcessGeneration == 0 || sessionOwed {
-			w.deferTaskLaunch(launch, snapshot.Revision,
-				fmt.Errorf("the workflow names no commit of %s#%d to start at", binding.Repository, binding.PullRequest))
+		retained, err := w.revisionlessImportedPull(ctx, snapshot, attempt, issue, launch, binding)
+		if err != nil {
+			return err
 		}
-		return nil
+		if !retained {
+			if launch.ProcessGeneration == 0 || sessionOwed {
+				w.deferTaskLaunch(launch, snapshot.Revision,
+					fmt.Errorf("the workflow names no commit of %s#%d to start at", binding.Repository, binding.PullRequest))
+			}
+			return nil
+		}
 	}
 	var replaceSession string
 	var reuseRoleType string
-	var modelChecked bool
-	var launchSpec taskLaunchSpec
 	heldSession := launch.Session
 	confirmedReportRoute := false
 	for _, prior := range attempt.Launches {
@@ -626,12 +630,10 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		replaceSession = "the live session is not in this task's bound workspace"
 	}
 	if !outside && heldSession == "" && launch.ProcessGeneration == 0 && c.Session != "" && (readyProcess || endedProcess) && replaceSession == "" {
-		var err error
-		launchSpec, err = w.selectedTaskLaunchSpec(ctx, snapshot, attempt, issue, report.Placement{Repository: binding.Repository})
+		launchSpec, err := w.selectedTaskLaunchSpec(ctx, snapshot, attempt, issue, report.Placement{Repository: binding.Repository})
 		if err != nil {
 			return err
 		}
-		modelChecked = true
 		replaceSession, reuseRoleType, err = taskSessionMismatch(ctx, sup.deps.Specs, c, role, launchSpec, m.LastAnswer().Model)
 		if err != nil {
 			return err
@@ -716,13 +718,10 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if awaitingProcessSession {
 		return nil
 	}
-	if !modelChecked {
-		launchSpec, err = w.selectedTaskLaunchSpec(ctx, snapshot, attempt, issue, *confirmed.Placement)
-		if err != nil {
-			return err
-		}
+	launchSpec, err := w.selectedTaskLaunchSpec(ctx, snapshot, attempt, issue, *confirmed.Placement)
+	if err != nil {
+		return err
 	}
-	launchSpec.Placement = *confirmed.Placement
 	launchSpec.ConfirmedReviewBase = &confirmed.ReviewBase
 	launchSpec.ReviewComparison = confirmed.ReviewComparison
 	if replaceSession != "" || restartReview {
@@ -950,6 +949,11 @@ func (w *workflowRuntime) importedMergerFailed(ctx context.Context, issue, attem
 
 func (w *workflowRuntime) selectedTaskLaunchSpec(ctx context.Context, snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, issue string, placement report.Placement) (taskLaunchSpec, error) {
 	launch := taskLaunchSpec{Definition: taskLaunchDefinition(snapshot, attempt), Placement: placement, Snapshot: snapshot, Outside: issue != snapshot.Issue, WorkerIssue: issue}
+	name, err := w.importedTaskWorktree(ctx, snapshot, attempt, issue, placement, nil)
+	if err != nil {
+		return taskLaunchSpec{}, err
+	}
+	launch.ImportedWorktree = name
 	if launch.Outside && w.defaultBranches != nil {
 		repo, err := outsideTaskRepository(snapshot, attempt.Definition)
 		if err != nil {
@@ -962,6 +966,75 @@ func (w *workflowRuntime) selectedTaskLaunchSpec(ctx context.Context, snapshot d
 		launch.DefaultBranch = read.DefaultBranch
 	}
 	return launch, nil
+}
+
+func (w *workflowRuntime) importedTaskWorktree(ctx context.Context, snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt,
+	issue string, placement report.Placement, retained *dispatch.WorkflowLaunch,
+) (string, error) {
+	branchIssue, part, valid := claim.BranchTask(placement.PlaceKey)
+	if placement.Workspace != "worktree" || placement.Repository == "" || issue != snapshot.Issue ||
+		!valid || branchIssue != issue || part == "" {
+		return "", nil
+	}
+	stage, err := store.ReadTaskWorkflowImport(ctx, w.bootStore.Pool(), issue)
+	if err != nil || !stage.Imported {
+		return "", err
+	}
+	var input dispatch.TaskWorkflowImport
+	if err := json.Unmarshal(stage.Payload, &input); err != nil {
+		return "", err
+	}
+	if input.ID != stage.ID || input.Plan == nil || input.Plan.ID != attempt.PlanID ||
+		input.Plan.Generation != max(stage.Generation, 1) {
+		return "", nil
+	}
+	imported := findImportAttempt(input.Attempts, attempt.ID)
+	if imported == nil || imported.Task != attempt.Task || imported.TeamRun != attempt.TeamRun {
+		return "", nil
+	}
+	launches := imported.Launches
+	if retained != nil {
+		if i := slices.IndexFunc(launches, func(old dispatch.TaskImportLaunch) bool { return old.Number == retained.Number }); i >= 0 {
+			if launches[i].BindingID != retained.BindingID {
+				return "", nil
+			}
+			launches = launches[i : i+1]
+		}
+	}
+	for _, launch := range launches {
+		if retained != nil && launch.Number > retained.Number {
+			continue
+		}
+		if p := launch.Placement; launch.BindingID != "" && p != nil && p.Workspace == placement.Workspace && p.PlaceKey == placement.PlaceKey &&
+			strings.EqualFold(p.Repository, placement.Repository) && p.PullRequest == placement.PullRequest && p.Revision == placement.Revision {
+			return p.PlaceKey, nil
+		}
+	}
+	return "", nil
+}
+
+func (w *workflowRuntime) revisionlessImportedPull(ctx context.Context, snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt,
+	issue string, launch store.SavedTaskLaunch, binding report.Binding,
+) (bool, error) {
+	if attempt.PreparedPlacement != nil || binding.PullRequest <= 0 || openingPullForDefaultCheck(snapshot, attempt) != nil {
+		return false, nil
+	}
+	for _, prior := range slices.Backward(attempt.Launches) {
+		if prior.Number > launch.Launch {
+			continue
+		}
+		p := prior.Placement
+		if prior.BindingID == "" || p == nil || p.Revision != "" || p.PullRequest != binding.PullRequest ||
+			!strings.EqualFold(p.Repository, binding.Repository) || prior.EndResult == report.CheckoutMismatch {
+			return false, nil
+		}
+		if prior.Number == launch.Launch && (prior.Retired || prior.BindingID != launch.BindingID) {
+			return false, nil
+		}
+		name, err := w.importedTaskWorktree(ctx, snapshot, attempt, issue, *p, &prior)
+		return name != "", err
+	}
+	return false, nil
 }
 
 func taskSessionMismatch(ctx context.Context, builder supervise.Specs, worker supervise.Claim, role claim.Role, launch taskLaunchSpec, answeredModel string) (reason, roleType string, err error) {

@@ -467,7 +467,6 @@ func prepareTaskRevision(ctx context.Context, run Runner, task Workspace, revisi
 	if origin.IsZero() {
 		return &MissingReviewHead{Head: revision, Err: commandFailure(args, result)}
 	}
-	// A fetch can advance Jujutsu's origin bookmark while the clone's Git HEAD stays at its initial commit.
 	var fetched string
 	if task.DefaultBranch != "" {
 		rows, err := readBookmark(ctx, run, task, task.DefaultBranch)

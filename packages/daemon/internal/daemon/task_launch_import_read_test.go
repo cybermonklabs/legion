@@ -1,15 +1,21 @@
 package daemon
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 const (
@@ -125,5 +131,195 @@ func recordImportedQueuedStart(t *testing.T, st *store.Store, queued claim.Token
 	starts, err := source.QueuedTaskRuns(custodyTestIssue)
 	if got := starts[custodyTestAttempt]; err != nil || len(starts) != 1 || got.ID != bootStoreQueuedDelivery || got.Claim != string(queued) {
 		t.Fatalf("the recorded import queues %+v, %v; want delivery %s of %s for attempt %s", starts, err, bootStoreQueuedDelivery, queued, custodyTestAttempt)
+	}
+}
+
+func TestTheImportedLaunchKeepsItsExistingTaskBranch(t *testing.T) {
+	t.Parallel()
+	const (
+		branch = "legion/" + custodyTestIssue + ".build"
+		head   = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		repo   = "acme/widgets"
+	)
+	ctx := t.Context()
+	const team = "91ee8f51-4dcd-4e38-8583-7471d86ba08f"
+	st := taskCustodyTestStore(t)
+	worker := mustClaimToken(t, custodyTestIssue, claim.RoleImplementer)
+	execution := supervise.Claim{Token: worker, Project: "legion", Issue: custodyTestIssue, Tree: custodyTestIssue, Role: claim.RoleImplementer}
+	w := &workflowRuntime{bootStore: st}
+	composer, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	factory := specs{runtimeName: "tmux", hostWorkspaces: true, stateDir: t.TempDir(), project: "legion", prompts: composer}
+	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue}
+	old := store.LegacyTaskRun{Generation: 1, Task: "build", Kind: "step", Place: 1, StartCommit: head,
+		Starts: 1, Claim: string(worker), Role: "implementer", Branch: branch, State: "open"}
+	withoutHead := old
+	withoutHead.Starts, withoutHead.StartCommit = 2, ""
+	source := legacyTaskWorkflow{LegacyTaskSource: store.LegacyTaskSource{Runs: []store.LegacyTaskRun{old, withoutHead}}}
+	input := dispatch.TaskWorkflowImport{ID: bootStoreImportID,
+		Plan: &dispatch.TaskImportPlan{WorkflowPlan: dispatch.WorkflowPlan{ID: bootStoreImportID, Generation: 1}}}
+	for _, run := range source.Runs {
+		place := source.placement(custodyTestIssue, legacyTaskDefinition{}, run)
+		place.Repository = repo
+		input.Attempts = append(input.Attempts, dispatch.TaskImportAttempt{
+			ID: run.ID(custodyTestIssue), Task: "build", TeamRun: team, Current: true,
+			Launches: []dispatch.TaskImportLaunch{{BindingID: bootStoreQueuedDelivery, WorkflowLaunch: dispatch.WorkflowLaunch{
+				Number: 1, Agent: string(worker), Placement: place,
+			}}},
+		})
+	}
+	recordSealedTaskWorkspaceImport(t, st, source, input)
+	for _, row := range []struct {
+		name, attempt, key, revision string
+		imported                     bool
+	}{
+		{"recorded starting commit", old.ID(custodyTestIssue), branch, head, true},
+		{"missing starting commit", withoutHead.ID(custodyTestIssue), branch, "", true},
+		{"native branch-like key", custodyTestAttempt, custodyTestIssue + "/" + branch, head, false},
+		{"native exact branch text", custodyTestAttempt, branch, head, false},
+		{"retained task with a different key", old.ID(custodyTestIssue), "legion/" + custodyTestIssue + ".another", head, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			attempt := dispatch.WorkflowAttempt{ID: row.attempt, Task: "build", TeamRun: team,
+				PlanID: bootStoreImportID, Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer"}}
+			place := report.Placement{Workspace: "worktree", PlaceKey: row.key, Revision: row.revision, Repository: repo}
+			launch, err := w.selectedTaskLaunchSpec(ctx, snapshot, attempt, custodyTestIssue, place)
+			if err != nil {
+				t.Fatal(err)
+			}
+			spawn, err := factory.workerSpawnSpec(withTaskLaunch(ctx, launch), execution)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if spawn.TaskWorktree == nil || spawn.TaskWorktree.Revision != row.revision || spawn.ReviewHead != row.revision {
+				t.Fatalf("got worktree %+v and review revision %q, want the confirmed revision %q", spawn.TaskWorktree, spawn.ReviewHead, row.revision)
+			}
+			if name := spawn.TaskWorktree.Name; row.imported && name != branch || !row.imported &&
+				(name == row.key || name == branch || name == claim.IssueBranch(custodyTestIssue)) {
+				t.Fatalf("got %q for place key %q, imported=%t, existing branch=%q", name, row.key, row.imported, branch)
+			}
+		})
+	}
+}
+
+func TestImportedPullLaunchWithNoRecordedStartReachesConfirmation(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name         string
+		sealed       bool
+		matchBinding bool
+	}{
+		{name: "sealed retained pull", sealed: true, matchBinding: true},
+		{name: "different binding", sealed: true},
+		{name: "native pull"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			st, rig := taskCustodyTestStore(t), newIssueRig(t)
+			rig.sup.store, rig.sup.deps.Store = st, st
+			rig.sup.deps.Specs = custodyPlacementSpecs{}
+			const task, repo, pull = "build", "acme/widgets", 41
+			worker := mustClaimToken(t, custodyTestIssue, claim.RoleImplementer)
+			take, err := st.ReserveTaskTake(ctx, custodyTestIssue, task, 5)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+				t.Fatal(err)
+			}
+			binding, err := st.ReserveTaskLaunch(ctx, claim.TaskLaunch{
+				Issue: custodyTestIssue, Task: task, Attempt: custodyTestAttempt, Launch: 1,
+			}, take.TeamRun, worker)
+			if err != nil {
+				t.Fatal(err)
+			}
+			run := store.LegacyTaskRun{Generation: 1, Task: task, Place: 1, Kind: "step", Starts: 1, Role: "implementer",
+				Branch: claim.TaskBranch(custodyTestIssue, task), State: "open", Claim: string(worker), PRRepo: repo, PRNumber: pull}
+			run.Record.ID = custodyTestAttempt
+			source := legacyTaskWorkflow{LegacyTaskSource: store.LegacyTaskSource{Runs: []store.LegacyTaskRun{run}}}
+			placement := source.placement(custodyTestIssue, legacyTaskDefinition{}, run)
+			prior := dispatch.WorkflowLaunch{Number: 1, Agent: string(worker), BindingID: binding.BindingID, Placement: placement}
+			if row.sealed {
+				sealedID := binding.BindingID
+				if !row.matchBinding {
+					sealedID = bootStoreQueuedDelivery
+				}
+				recordSealedTaskWorkspaceImport(t, st, source, dispatch.TaskWorkflowImport{ID: bootStoreImportID,
+					Plan: &dispatch.TaskImportPlan{WorkflowPlan: dispatch.WorkflowPlan{ID: bootStoreImportID, Generation: 1}},
+					Attempts: []dispatch.TaskImportAttempt{{ID: custodyTestAttempt, Task: task, TeamRun: take.TeamRun, Current: true,
+						Launches: []dispatch.TaskImportLaunch{{BindingID: sealedID, WorkflowLaunch: prior}},
+					}},
+				})
+			}
+			client := &importedPullPlacementClient{
+				taskConfirmationTestClient: taskConfirmationTestClient{team: take.TeamRun, acceptedRevision: 6},
+				placement:                  *placement, bindingID: binding.BindingID,
+			}
+			w := &workflowRuntime{bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion",
+				outbox: &outbox{supervisor: rig.sup}}
+			attempt := dispatch.WorkflowAttempt{ID: custodyTestAttempt, Task: task, TaskKey: task, TeamRun: take.TeamRun,
+				PlanID: bootStoreImportID, Current: true, Launches: []dispatch.WorkflowLaunch{prior},
+				Definition: dispatch.WorkflowTask{ID: task, Role: "implementer"}}
+			snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
+				Attempts: []dispatch.WorkflowAttempt{attempt}}
+			slot := dispatch.WorkflowTaskSlot{Key: task, TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
+			if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+				t.Fatal(err)
+			}
+			spawns := len(rig.rt.CallsOf("Spawn"))
+			if row.matchBinding {
+				if client.confirmations == 0 || spawns != 1 {
+					t.Fatalf("the retained pull reached %d confirmations and %d spawns, want a confirmed launch", client.confirmations, spawns)
+				}
+				replacement := binding
+				replacement.Launch, replacement.BindingID = 2, bootStoreQueuedDelivery
+				prior.Number, prior.BindingID = replacement.Launch, replacement.BindingID
+				attempt.Launches = append(attempt.Launches, prior)
+				allowed, err := w.revisionlessImportedPull(ctx, snapshot, attempt, custodyTestIssue, replacement,
+					report.Binding{Repository: repo, PullRequest: pull})
+				if err != nil || !allowed {
+					t.Fatalf("the replacement kept the same imported pull and worktree but its new binding could not register: %v", err)
+				}
+			} else if client.confirmations != 0 || spawns != 0 {
+				t.Fatalf("the unproved pull reached %d confirmations and %d spawns", client.confirmations, spawns)
+			}
+		})
+	}
+}
+
+type importedPullPlacementClient struct {
+	taskConfirmationTestClient
+	placement report.Placement
+	bindingID string
+}
+
+func (c *importedPullPlacementClient) ConfirmTaskLaunch(ctx context.Context, issue, attempt string, number uint64, binding report.Binding) (report.Confirmation, error) {
+	if binding.BindingID != c.bindingID || binding.Repository != c.placement.Repository ||
+		binding.PullRequest != c.placement.PullRequest || binding.Revision != c.placement.Revision {
+		return report.Confirmation{}, &dispatch.Error{Status: http.StatusConflict}
+	}
+	confirmed, err := c.taskConfirmationTestClient.ConfirmTaskLaunch(ctx, issue, attempt, number, binding)
+	if err == nil {
+		confirmed.Placement = &c.placement
+	}
+	return confirmed, err
+}
+
+func recordSealedTaskWorkspaceImport(t *testing.T, st *store.Store, source legacyTaskWorkflow, input dispatch.TaskWorkflowImport) {
+	t.Helper()
+	legacy, err := json.Marshal(source.LegacyTaskSource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Pool().Exec(t.Context(), `insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy, payload, imported_at)
+		values ($1, 'LEGION', $2, 1, '[]', $3::jsonb, $4::jsonb, now())`, custodyTestIssue, input.ID, legacy, payload); err != nil {
+		t.Fatal(err)
 	}
 }

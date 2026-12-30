@@ -194,10 +194,12 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 			spec.Repository = repo
 		}
 		if s.hostWorkspaces && task.Placement.Workspace == "worktree" {
-			key := sha256.Sum256([]byte(task.Placement.PlaceKey))
-			spec.TaskWorktree = &runtime.TaskWorktree{
-				Name: claim.TaskBranch(c.Issue, fmt.Sprintf("task-%x", key[:16])), Revision: task.Placement.Revision,
+			name := task.ImportedWorktree
+			if name == "" {
+				key := sha256.Sum256([]byte(task.Placement.PlaceKey))
+				name = claim.TaskBranch(c.Issue, fmt.Sprintf("task-%x", key[:16]))
 			}
+			spec.TaskWorktree = &runtime.TaskWorktree{Name: name, Revision: task.Placement.Revision}
 		}
 		spec.TaskScope = task.Outside
 		spec.TaskPodUID = task.PodUID
