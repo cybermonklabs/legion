@@ -126,6 +126,13 @@ func (hub *answerHub) restrict(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// settle waits until the answer's stream has stored everything sent to it so far: it stores in the order of arrival.
+func (hub *answerHub) settle(t *testing.T) {
+	t.Helper()
+	_, err := hub.js.Publish(strings.TrimSuffix(privacyAnswerKey, "answer")+"settled", nil)
+	require.NoError(t, err)
+}
+
 func (hub *answerHub) reads(t *testing.T) bus.LeaderEntry {
 	t.Helper()
 	for begun := time.Now(); ; {
@@ -334,7 +341,7 @@ func loginsMakeAListenerReadOpen(t *testing.T, servers int, tries func(forgery) 
 			if forged.settle != nil {
 				forged.settle(t)
 			}
-			require.NoError(t, hub.admin.Flush())
+			hub.settle(t)
 			entry := hub.reads(t)
 			switch {
 			case entry.Kind == bus.LeaderPut && string(entry.Value) == bus.PrivacyAnswerRestricted:
