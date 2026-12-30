@@ -2334,43 +2334,6 @@ test("with a mouse each action of Issue actions' menu is 28 px high, as in Add's
   });
 });
 
-test("a whole name typed in Issue actions' menu goes to its action and presses nothing", async ({
-  browser,
-}) => {
-  await phase(browser, seedHeader, async (page, seeded) => {
-    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expectHeaderDrawn(page);
-    await expectOpeningLanded(page);
-    const writes: string[] = [];
-    page.on("request", (request) => {
-      if (request.method() !== "GET" && request.postData()?.includes("last_read_seq") !== true) {
-        writes.push(`${request.method()} ${new URL(request.url()).pathname}`);
-      }
-    });
-    const names = [
-      CONTROL_LABELS.pin_issue,
-      CONTROL_LABELS.close_issue,
-      CONTROL_LABELS.edit_parent,
-    ];
-    for (const name of names) {
-      await actionsControl(page).focus();
-      await page.keyboard.press("Enter");
-      const actions = actionsMenu(page).getByRole("menuitem");
-      await expect(actions.first()).toBeFocused();
-      await page.keyboard.type(name);
-      await framesDrawn(page, 2);
-      await expect(
-        actionsMenu(page).getByRole("menuitem", { exact: true, name }),
-        `"${name}" does not reach its action`
-      ).toBeFocused();
-      await expect(page.getByRole("dialog"), `"${name}" opened a question`).toHaveCount(0);
-      await page.keyboard.press("Escape");
-      await expect(actionsMenu(page)).toHaveCount(0);
-    }
-    expect(writes, "a typed name wrote something").toEqual([]);
-  });
-});
-
 test("a key held down on Issue actions opens its menu and presses nothing in it, and Ctrl+K in the open menu gives way to the search", async ({
   browser,
 }) => {

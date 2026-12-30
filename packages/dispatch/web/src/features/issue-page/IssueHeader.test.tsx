@@ -2908,26 +2908,35 @@ test("an input method's Escape in the title's editor leaves the actions menu ope
   }
 });
 
-test("a key held down on the pin pins the issue once and leaves the focus on Issue actions", async () => {
-  const user = userEvent.setup();
-  const restore = stubHeader(issue);
-  const saved = { dismissed: [], last_read_seq: 0, pinned: true, seq: 1 };
-  const putIssueState = spyOn(api, "putIssueState").mockResolvedValue(saved);
-  const view = renderHeader();
+test.each([
+  ["Enter", "{Enter>6/}"],
+  ["Space", "[Space>6/]"],
+])(
+  "%s held down on the pin pins the issue once and leaves the focus on Issue actions",
+  async (_key, held) => {
+    const user = userEvent.setup();
+    const restore = stubHeader(issue);
+    const saved = { dismissed: [], last_read_seq: 0, pinned: true, seq: 1 };
+    const putIssueState = spyOn(api, "putIssueState").mockResolvedValue(saved);
+    const view = renderHeader();
 
-  try {
-    const { control } = await openIssueActionsByKey(user);
-    await user.keyboard("{Enter>6/}");
-    await waitFor(() => expect(control).toHaveFocus());
-    await afterFrameAndTasks();
-    expect(putIssueState).toHaveBeenCalledTimes(1);
-    expect(control, "the held key opened the menu again").toHaveAttribute("aria-expanded", "false");
-  } finally {
-    view.unmount();
-    putIssueState.mockRestore();
-    restore();
+    try {
+      const { control } = await openIssueActionsByKey(user);
+      await user.keyboard(held);
+      await waitFor(() => expect(control).toHaveFocus());
+      await afterFrameAndTasks();
+      expect(putIssueState).toHaveBeenCalledTimes(1);
+      expect(control, "the held key opened the menu again").toHaveAttribute(
+        "aria-expanded",
+        "false"
+      );
+    } finally {
+      view.unmount();
+      putIssueState.mockRestore();
+      restore();
+    }
   }
-});
+);
 
 test.each([CONTROL_LABELS.pin_issue, CONTROL_LABELS.close_issue, CONTROL_LABELS.set_parent])(
   "typing %s in Issue actions goes to that action and presses nothing",
@@ -2955,6 +2964,38 @@ test.each([CONTROL_LABELS.pin_issue, CONTROL_LABELS.close_issue, CONTROL_LABELS.
     }
   }
 );
+
+test("an action whose words change while Issue actions is open is found by its new name, and the typed space presses nothing", async () => {
+  const user = userEvent.setup();
+  const restore = stubHeader(issue);
+  const putIssueState = spyOn(api, "putIssueState");
+  const patchIssue = answerIssuePatches();
+  const queryClient = headerClient();
+  const view = renderHeader("/issues/CORE-1", queryClient);
+
+  try {
+    const { control, menu } = await openIssueActionsByKey(user);
+    const close = within(menu).getByRole("menuitem", { name: CONTROL_LABELS.close_issue });
+    await user.keyboard("{ArrowDown}");
+    await waitFor(() => expect(close).toHaveFocus());
+    act(() => {
+      queryClient.setQueryData<IssueDetails>(["issue", "CORE-1"], { ...issue, parent: "CORE-2" });
+    });
+    const edit = await within(menu).findByRole("menuitem", { name: CONTROL_LABELS.edit_parent });
+    await user.keyboard(CONTROL_LABELS.edit_parent);
+    await afterFrameAndTasks();
+    expect(patchIssue, "the typed space closed the issue").not.toHaveBeenCalled();
+    expect(putIssueState).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(control).toHaveAttribute("aria-expanded", "true");
+    expect(edit).toHaveFocus();
+  } finally {
+    view.unmount();
+    putIssueState.mockRestore();
+    patchIssue.mockRestore();
+    restore();
+  }
+});
 
 test("on a closed issue the parent's action is refused and says why", async () => {
   const user = userEvent.setup();
