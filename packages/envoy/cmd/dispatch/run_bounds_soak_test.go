@@ -83,12 +83,16 @@ func soakControls(t *testing.T) []string {
 // of R10; a run that reads a spec of about 1 MiB, the most one read answers; a run that loses its
 // lease, is claimed again and waits; and a run at whose first decision the agent panics, which
 // fails. Each run ends as its case says. After 250 plans of runs like them have filled the
-// caches the runs fill (soakWarm), the live heap of the server, and that of its agent, grows by
-// less than 1 KiB for each of the 1,000 plans that wait at the soak's end, so by less than 1 KiB
-// for each run of it; and goleak, run inside each of them against the goroutines it ran before
-// the soak, finds none beyond them, so the ended runs and waiting plans hold no goroutine and the
-// goroutines come back to their count at the start. The agent is the one process the server started for the whole
-// test, so no restart of it gave back what the runs held, and its panics did not end it.
+// caches the runs fill (soakWarm), the live heap of the server outside its document rooms, at
+// rest with the rooms closed as c26 reads it (rest), and the live heap of its agent, grow by less
+// than 1 KiB for each of the 1,000 plans that wait at the soak's end, so by less than 1 KiB for
+// each run of it; and goleak, run inside each of them against the goroutines it ran before the
+// soak, finds none beyond them, so the ended runs and waiting plans hold no goroutine and the
+// goroutines come back to their count at the start. The rooms are left out as c26 leaves them
+// out: dispatch://INFRA-179 bounds them, and the megabytes of the rooms that stay open after the
+// runs read their documents would hide a kilobyte a run. The agent is the one process the server
+// started for the whole test, so no restart of it gave back what the runs held, and its panics
+// did not end it.
 func TestBackgroundRunsHoldNoMemory(t *testing.T) { //nolint:paralleltest // it measures one server's heap, so it runs with no other test beside it
 	env := append([]string{runBoundsLeaksEnv + "=1", "GODEBUG=memprofilerate=" + strconv.Itoa(soakProfileRate),
 		runBoundsAgentPanicEnv + "=" + soakPanicWords}, soakControls(t)...)
@@ -99,7 +103,7 @@ func TestBackgroundRunsHoldNoMemory(t *testing.T) { //nolint:paralleltest // it 
 		t.Fatalf("the runs that fill the caches: %v\n%s", err, s.outputTail())
 	}
 	warmRuns, warmPlans := driver.total(), driver.waiting()
-	s.settle(t)
+	restBefore := s.rest(t)
 	serverStart, agentStart := s.signalLeaks(t, runBoundsServer), s.signalLeaks(t, runBoundsAgent)
 	for process, line := range map[string]leakLine{runBoundsServer: serverStart, runBoundsAgent: agentStart} {
 		if line.verdict != "marked" {
@@ -107,7 +111,7 @@ func TestBackgroundRunsHoldNoMemory(t *testing.T) { //nolint:paralleltest // it 
 		}
 	}
 	agent, _ := s.agentPID(t)
-	before := s.liveHeap(t)
+	before := restBefore.outside
 	sitesBefore := s.heapSites(t)
 	started := time.Now()
 	err := driver.drive(ctx, soakAhead, soakRuns)
@@ -116,8 +120,8 @@ func TestBackgroundRunsHoldNoMemory(t *testing.T) { //nolint:paralleltest // it 
 		t.Fatalf("the soak: %v\n%s", err, s.outputTail())
 	}
 	ran, planned := driver.total()-warmRuns, driver.waiting()-warmPlans
-	s.settle(t)
-	after := s.liveHeap(t)
+	restAfter := s.rest(t)
+	after := restAfter.outside
 	sitesAfter := s.heapSites(t)
 	serverEnd, agentEnd := s.signalLeaks(t, runBoundsServer), s.signalLeaks(t, runBoundsAgent)
 	agentAfter, agents := s.agentPID(t)
@@ -130,8 +134,8 @@ func TestBackgroundRunsHoldNoMemory(t *testing.T) { //nolint:paralleltest // it 
 	t.Logf("c21: %d runs ended in %v (%.1f a second), %d of them with a plan that waits; %d plans waiting at the end, %d agent processes started",
 		ran, soaked.Round(time.Second), float64(ran)/soaked.Seconds(), planned, states.total("waiting"), agents)
 	t.Logf("c21: the runs of the warming and the soak by case: %s", driver.words())
-	t.Logf("c21: the server's live heap %d KiB before and %d KiB after, %+.0f bytes a waiting plan (bound: under %d); goroutines %d before and %d after; goleak: %.2000s",
-		before>>10, after>>10, serverPerRun, soakPerRun, serverStart.goroutines, serverEnd.goroutines, serverEnd.verdict)
+	t.Logf("c21: the server's live heap outside the rooms %d KiB before and %d KiB after, %+.0f bytes a waiting plan (bound: under %d); the rooms %d KiB before and %d KiB after; goroutines %d before and %d after; goleak: %.2000s",
+		before>>10, after>>10, serverPerRun, soakPerRun, restBefore.rooms>>10, restAfter.rooms>>10, serverStart.goroutines, serverEnd.goroutines, serverEnd.verdict)
 	t.Logf("c21: the server's heap grew most at %s", heapGrowth(sitesBefore, sitesAfter, 12))
 	t.Logf("c21: the agent's live heap %d KiB before and %d KiB after, %+.0f bytes a waiting plan (bound: under %d); goroutines %d before and %d after; goleak: %.2000s",
 		agentStart.live>>10, agentEnd.live>>10, agentPerRun, soakPerRun, agentStart.goroutines, agentEnd.goroutines, agentEnd.verdict)
@@ -155,16 +159,17 @@ func TestBackgroundRunsHoldNoMemory(t *testing.T) { //nolint:paralleltest // it 
 	}
 	for _, bound := range []struct {
 		process    string
+		heap       string
 		perRun     float64
 		grew       int64
 		start, end leakLine
 	}{
-		{runBoundsServer, serverPerRun, after - before, serverStart, serverEnd},
-		{runBoundsAgent, agentPerRun, agentEnd.live - agentStart.live, agentStart, agentEnd},
+		{runBoundsServer, "live heap outside the rooms", serverPerRun, after - before, serverStart, serverEnd},
+		{runBoundsAgent, "live heap", agentPerRun, agentEnd.live - agentStart.live, agentStart, agentEnd},
 	} {
 		if bound.perRun >= soakPerRun {
-			t.Errorf("the %s's live heap grew %d KiB over %d runs with %d waiting plans, %.0f bytes a waiting plan, want under %d bytes",
-				bound.process, bound.grew>>10, ran, planned, bound.perRun, soakPerRun)
+			t.Errorf("the %s's %s grew %d KiB over %d runs with %d waiting plans, %.0f bytes a waiting plan, want under %d bytes",
+				bound.process, bound.heap, bound.grew>>10, ran, planned, bound.perRun, soakPerRun)
 		}
 		if bound.end.verdict != "none" {
 			t.Errorf("goleak found goroutines the %s did not run before the soak (%d then, %d now): %.4000s",
