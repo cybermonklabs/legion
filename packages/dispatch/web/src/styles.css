@@ -235,6 +235,14 @@ html[data-issue-page-drawn] {
   }
 }
 
+@media (width >= 48rem) and (any-pointer: coarse) {
+  [data-ask-head-controls] [data-inbox-mark]::before {
+    content: "";
+    position: absolute;
+    inset: -14px 0 -14px -28px;
+  }
+}
+
 [data-ask-bullet] {
   margin-top: calc((var(--copy-box) - 1.5rem) / 2);
 }
