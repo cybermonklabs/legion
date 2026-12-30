@@ -76,7 +76,8 @@ target_go_materialize "$root" \
   "$root/scripts/e2e/lib/login-dispatch-driver.go.txt" "$work/generated/driver_test.go" \
   "$root/scripts/e2e/lib/login-dispatch-measure.go.txt" "$work/generated/measure_test.go" \
   "$root/scripts/e2e/lib/login-dispatch-network.go.txt" "$work/generated/network_test.go" \
-  "$root/scripts/e2e/lib/login-dispatch-outage.go.txt" "$work/generated/outage_test.go"
+  "$root/scripts/e2e/lib/login-dispatch-outage.go.txt" "$work/generated/outage_test.go" \
+  "$root/scripts/e2e/lib/login-dispatch-stops.go.txt" "$work/generated/stops_test.go"
 cat >"$work/generated/direct.go" <<'GO'
 package testnats
 func (s *Server) DirectAddress() (string, error) { return s.address() }
@@ -91,7 +92,7 @@ if (work / "patch/packages/envoy/internal/cipher/logindb/logindb.go").exists():
     production[str(root / "packages/envoy/internal/cipher/logindb/logindb.go")] = str(work / "patch/packages/envoy/internal/cipher/logindb/logindb.go")
     (work / "unprepared.json").write_text(json.dumps({"Replace": production}))
 tests = {str(root / ("packages/envoy/cmd/cipherd/zz_follower_" + name + "_test.go")):
-         str(work / ("generated/" + name + "_test.go")) for name in ("driver", "measure", "network", "outage")}
+         str(work / ("generated/" + name + "_test.go")) for name in ("driver", "measure", "network", "outage", "stops")}
 tests[str(root / "packages/envoy/internal/testnats/zz_follower_direct.go")] = str(work / "generated/direct.go")
 (work / "driver.json").write_text(json.dumps({"Replace": tests}))
 PY
@@ -102,6 +103,13 @@ if [ "$mode" != dispatch-outage ]; then
   go -C "$root/packages/envoy" build -buildvcs=true "${flags[@]}" -o "$work/bin/candidate" ./cmd/cipherd
   go -C "$work/baseline/packages/envoy" build -buildvcs=false "${flags[@]}" -o "$work/bin/baseline" ./cmd/cipherd
   binding=production binaries+=(candidate baseline)
+  for more in ${LEGION_FOLLOWER_MORE:-}; do
+    mkdir -p "$work/more-${more%%=*}"
+    git -C "$root" cat-file -e "${more#*=}^{commit}" 2>/dev/null || git -C "$root" fetch --no-tags origin "${more#*=}"
+    git -C "$root" archive "${more#*=}" | tar -x -C "$work/more-${more%%=*}"
+    go -C "$work/more-${more%%=*}/packages/envoy" build -buildvcs=false "${flags[@]}" -o "$work/bin/${more%%=*}" ./cmd/cipherd
+    binaries+=("${more%%=*}")
+  done
 fi
 if [ "$mode" = distance ]; then
   go -C "$root/packages/envoy" build -buildvcs=true -overlay "$work/unprepared.json" "${flags[@]}" -o "$work/bin/unprepared" ./cmd/cipherd
