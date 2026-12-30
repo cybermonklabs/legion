@@ -811,11 +811,6 @@ func requireUnreadableOwnerMetrics(t *testing.T, met *metrics.Registry, sessions
 
 func requireUnreadableOwnerLine(t *testing.T, output, subject, kind, ownerKey, owner, writer string, from, newest uint64) {
 	t.Helper()
-	requireUnreadableReadLine(t, output, subject, kind, ownerKey, owner, writer, "next", from, newest)
-}
-
-func requireUnreadableReadLine(t *testing.T, output, subject, kind, ownerKey, owner, writer, read string, from, newest uint64) {
-	t.Helper()
 	const line = "envoy nats the stream's leader lists a message on the subject but cannot read it"
 	lines := linesIn(output, line, nil)
 	if len(lines) != 1 {
@@ -824,7 +819,7 @@ func requireUnreadableReadLine(t *testing.T, output, subject, kind, ownerKey, ow
 	}
 	for key, want := range map[string]any{
 		"level": "ERROR", "stream": "ENVOY_NOTIFICATIONS", "subject": subject,
-		"kind": kind, ownerKey: owner, "writer": writer, "read": read,
+		"kind": kind, ownerKey: owner, "writer": writer, "read": "next",
 		"from_sequence": float64(from), "newest_sequence": float64(newest),
 	} {
 		if got := lines[0][key]; got != want {
@@ -857,31 +852,31 @@ func TestAKeptCopyReadNamesTheRoleItsCallerKnows(t *testing.T) {
 	requireUnreadableOwnerMetrics(t, met, 0, 0)
 
 	before := logs.Len()
-	reads.Fail(bustest.SequenceRead, "", -1)
+	reads.Fail(bustest.NextRead, filter, -1)
 	kept, err := keepRoleMessage(harness.config, role, item, bus.Keep{})
 	if err != nil || kept.sequence == 0 || kept.repeat || kept.until == 0 {
 		t.Fatalf("the first keep whose store-time read fails = %+v, %v; want its acknowledged copy and existing keep-window fallback", kept, err)
 	}
-	requireUnreadableReadLine(t, logs.String()[before:], filter, "kept role lane", "role", role, "listener_role", "at", kept.sequence, kept.sequence)
+	requireUnreadableOwnerLine(t, logs.String()[before:], filter, "kept role lane", "role", role, "listener_role", kept.sequence, kept.sequence)
 	requireUnreadableOwnerMetrics(t, met, 0, 1)
 
 	before = logs.Len()
 	if _, err := keepRoleMessage(harness.config, role, item, bus.Keep{}); !errors.Is(err, bus.ErrUnreadableSubject) {
 		t.Fatalf("duplicate keep = %v; want the stored-copy validation to remain unfinished", err)
 	}
-	requireUnreadableReadLine(t, logs.String()[before:], filter, "kept role lane", "role", role, "listener_role", "at", kept.sequence, kept.sequence)
+	requireUnreadableOwnerLine(t, logs.String()[before:], filter, "kept role lane", "role", role, "listener_role", kept.sequence, kept.sequence)
 	requireUnreadableOwnerMetrics(t, met, 0, 2)
 
 	before = logs.Len()
 	if _, err := keptMarkAt(testwait.Context(t), harness.config, role, kept.sequence); !errors.Is(err, bus.ErrUnreadableSubject) {
 		t.Fatalf("the late-forward withdrawal mark read = %v; want bus.ErrUnreadableSubject", err)
 	}
-	requireUnreadableReadLine(t, logs.String()[before:], filter, "kept role lane", "role", role, "listener_role", "at", kept.sequence, kept.sequence)
+	requireUnreadableOwnerLine(t, logs.String()[before:], filter, "kept role lane", "role", role, "listener_role", kept.sequence, kept.sequence)
 	requireUnreadableOwnerMetrics(t, met, 0, 3)
 
 	reads.Heal()
 	before = logs.Len()
-	reads.Fail(bustest.SequenceRead, "", 1)
+	reads.Fail(bustest.NextRead, filter, 1)
 	if repeat, err := keepRoleMessage(harness.config, role, item, bus.Keep{}); err != nil || !repeat.repeat || repeat.sequence != kept.sequence {
 		t.Fatalf("duplicate keep after one transient miss = %+v, %v; want the original acknowledged copy", repeat, err)
 	}
@@ -896,7 +891,7 @@ func TestAKeptCopyReadNamesTheRoleItsCallerKnows(t *testing.T) {
 	if mark, err := keptMarkAt(testwait.Context(t), harness.config, role, kept.sequence); err != nil || mark {
 		t.Fatalf("the healed ordinary kept-copy mark = %t, %v; want no withdrawal mark", mark, err)
 	}
-	reads.Fail(bustest.SequenceRead, "", -1)
+	reads.Fail(bustest.NextRead, filter, -1)
 	if _, _, err := readKeptRoleAt(testwait.Context(t), harness.client, role, kept.sequence+1); !errors.Is(err, natsgo.ErrMsgNotFound) {
 		t.Fatalf("the real end past the kept copy = %v; want nats.ErrMsgNotFound", err)
 	}

@@ -908,12 +908,14 @@ func readKeptRoleAt(ctx context.Context, client *bus.Client, role string, seq ui
 		return bus.StoredMessage{}, keptLane{}, nats.ErrMsgNotFound
 	}
 	ctx = bus.WithStoredReadOwner(ctx, bus.KeptRoleReadOwner, role)
-	stored, err := client.StoredMessageAtOn(ctx, bus.KeptFilter(), seq)
+	// One filtered read from seq, as main sends: it answers a gone copy with the next kept message
+	// in the same request, where an exact read would need a second read of the filter's end.
+	stored, err := client.NextStoredMessage(ctx, bus.KeptFilter(), seq)
 	if err != nil {
 		return bus.StoredMessage{}, keptLane{}, err
 	}
 	lane, ok := keptLaneOf(stored.Subject)
-	if !ok || lane.role != role {
+	if stored.Sequence != seq || !ok || lane.role != role {
 		return bus.StoredMessage{}, keptLane{}, nats.ErrMsgNotFound
 	}
 	return stored, lane, nil
