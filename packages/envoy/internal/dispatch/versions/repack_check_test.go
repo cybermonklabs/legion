@@ -256,7 +256,7 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 			return func(ctx context.Context) (versions.PassReport, error) {
 				read = true
 				requireCopied()
-				result, err := versions.Pass(ctx, scratch.Pool, noGate, docs.TryLockDocumentRoom, versions.DefaultPassLimits, logger)
+				result, err := versions.Pass(ctx, scratch.Pool, noGate, store.ExecLockWait, docs.TryLockDocumentRoom, versions.DefaultPassLimits, logger)
 				requireCopied()
 				return result, err
 			}
@@ -287,7 +287,7 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 					stoppedMidway = !passDone(t, scratch)
 				}
 				calls++
-				return versions.Pass(ctx, scratch.Pool, noGate, docs.TryLockDocumentRoom, versions.PassLimits{Documents: 1, Rows: 3, TextBytes: 1 << 20}, logger)
+				return versions.Pass(ctx, scratch.Pool, noGate, store.ExecLockWait, docs.TryLockDocumentRoom, versions.PassLimits{Documents: 1, Rows: 3, TextBytes: 1 << 20}, logger)
 			}
 		})
 		if err != nil {
@@ -503,7 +503,7 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 		bounded.MaxTextBytes, bounded.MinVersions = plainBytes, 16
 		report, err := check(t, source, bounded, func(scratch *store.Store) func(context.Context) (versions.PassReport, error) {
 			return func(ctx context.Context) (versions.PassReport, error) {
-				return versions.Pass(ctx, scratch.Pool, noGate, docs.TryLockDocumentRoom, versions.DefaultPassLimits, logger)
+				return versions.Pass(ctx, scratch.Pool, noGate, store.ExecLockWait, docs.TryLockDocumentRoom, versions.DefaultPassLimits, logger)
 			}
 		})
 		if err != nil {
@@ -556,7 +556,7 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 						}
 					}
 				}
-				result, err := versions.Pass(ctx, scratch.Pool, noGate, docs.TryLockDocumentRoom, versions.DefaultPassLimits, logger)
+				result, err := versions.Pass(ctx, scratch.Pool, noGate, store.ExecLockWait, docs.TryLockDocumentRoom, versions.DefaultPassLimits, logger)
 				requireFacts(t, scratch.Pool, document, facts)
 				return result, err
 			}
@@ -596,7 +596,7 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 					}
 					deleted = true
 				}
-				return versions.Pass(ctx, scratch.Pool, noGate, docs.TryLockDocumentRoom, versions.DefaultPassLimits, logger)
+				return versions.Pass(ctx, scratch.Pool, noGate, store.ExecLockWait, docs.TryLockDocumentRoom, versions.DefaultPassLimits, logger)
 			}
 		})
 		if err != nil {
@@ -667,7 +667,7 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 		}}
 		report, err := checkTraced(t, growing, options, added, func(scratch *store.Store) func(context.Context) (versions.PassReport, error) {
 			return func(ctx context.Context) (versions.PassReport, error) {
-				return versions.Pass(ctx, scratch.Pool, noGate, docs.TryLockDocumentRoom, versions.DefaultPassLimits, logger)
+				return versions.Pass(ctx, scratch.Pool, noGate, store.ExecLockWait, docs.TryLockDocumentRoom, versions.DefaultPassLimits, logger)
 			}
 		})
 		if !added.ran {
@@ -693,7 +693,7 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 		}}
 		report, err := checkTraced(t, growing, options, added, func(scratch *store.Store) func(context.Context) (versions.PassReport, error) {
 			return func(ctx context.Context) (versions.PassReport, error) {
-				return versions.Pass(ctx, scratch.Pool, noGate, docs.TryLockDocumentRoom, versions.DefaultPassLimits, logger)
+				return versions.Pass(ctx, scratch.Pool, noGate, store.ExecLockWait, docs.TryLockDocumentRoom, versions.DefaultPassLimits, logger)
 			}
 		})
 		if !added.ran {

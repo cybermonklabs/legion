@@ -39,7 +39,7 @@ func passLogger(t *testing.T) *slog.Logger {
 
 func passOnce(t *testing.T, db *store.Store, limits versions.PassLimits) versions.PassReport {
 	t.Helper()
-	report, err := versions.Pass(context.Background(), db.Pool, noProcessLacks, docs.TryLockDocumentRoom, limits, passLogger(t))
+	report, err := versions.Pass(context.Background(), db.Pool, noProcessLacks, store.ExecLockWait, docs.TryLockDocumentRoom, limits, passLogger(t))
 	if err != nil {
 		t.Fatalf("versions.Pass: %v", err)
 	}
@@ -701,7 +701,7 @@ func TestAVersionWrittenWhileThePassHoldsItsDocumentKeepsItsMark(t *testing.T) {
 		}
 		firstDone := make(chan result, 1)
 		go func() {
-			report, err := versions.Pass(ctx, db.Pool, noProcessLacks, docs.TryLockDocumentRoom, versions.DefaultPassLimits, passLogger(t))
+			report, err := versions.Pass(ctx, db.Pool, noProcessLacks, store.ExecLockWait, docs.TryLockDocumentRoom, versions.DefaultPassLimits, passLogger(t))
 			firstDone <- result{report, err}
 		}()
 		select {
@@ -752,7 +752,7 @@ func TestThePassWritesNoDeltaWhileALiveProcessLacksTheVersionForms(t *testing.T)
 	lacking := func(context.Context, versions.Querier) ([]string, error) {
 		return []string{"commit before instance 1"}, nil
 	}
-	report, err := versions.Pass(ctx, db.Pool, lacking, docs.TryLockDocumentRoom, versions.DefaultPassLimits, passLogger(t))
+	report, err := versions.Pass(ctx, db.Pool, lacking, store.ExecLockWait, docs.TryLockDocumentRoom, versions.DefaultPassLimits, passLogger(t))
 	if err != nil {
 		t.Fatalf("versions.Pass: %v", err)
 	}
@@ -948,7 +948,7 @@ func TestThePassWaitsForTheIssuesSlotWithTheRoomFree(t *testing.T) {
 	passed := make(chan outcome, 1)
 	logger := passLogger(t)
 	go func() {
-		report, err := versions.Pass(ctx, db.Pool, noProcessLacks, docs.TryLockDocumentRoom, versions.DefaultPassLimits, logger)
+		report, err := versions.Pass(ctx, db.Pool, noProcessLacks, store.ExecLockWait, docs.TryLockDocumentRoom, versions.DefaultPassLimits, logger)
 		passed <- outcome{report, err}
 	}()
 	storetest.WaitForLockWaiters(t, holder, 1)

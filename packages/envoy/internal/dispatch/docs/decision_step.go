@@ -225,13 +225,13 @@ func (c *stepConn) lock(ctx context.Context, lock *stepLock, wait bool) (bool, e
 	c.held = lock
 	if wait {
 		if _, err := lock.take(advisorystore.Exclusive).Exec(ctx, c.conn); err != nil {
-			return false, duty.CloseSession(c.conn, err)
+			return false, duty.CloseSession(c.conn.Conn(), err)
 		}
 		return true, nil
 	}
 	locked, err := lock.take(advisorystore.Tried).Try(ctx, c.conn)
 	if err != nil {
-		return false, duty.CloseSession(c.conn, err)
+		return false, duty.CloseSession(c.conn.Conn(), err)
 	}
 	if !locked {
 		c.held = nil

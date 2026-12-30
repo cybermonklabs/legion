@@ -180,14 +180,15 @@ func TestKeptHeadReadsRestoreTheBoundAndRejectOtherInputs(t *testing.T) {
 	tx := storetest.BoundedTransaction(t, database, 3*time.Second)
 	for _, reader := range []struct {
 		name string
-		db   interface {
-			store.Queryer
-			store.LockWaiter
-		}
-		q storetest.RowQuerier
+		read func(number int, head string, kept keptRead) (*keptAttribution, error)
+		q    storetest.RowQuerier
 	}{
-		{name: "pool", db: database.Pool, q: database.Pool},
-		{name: "transaction", db: tx, q: tx},
+		{name: "pool", q: database.Pool, read: func(number int, head string, kept keptRead) (*keptAttribution, error) {
+			return readKeptHeadAlone(ctx, database.Pool, "example/kept", number, head, "main", kept)
+		}},
+		{name: "transaction", q: tx, read: func(number int, head string, kept keptRead) (*keptAttribution, error) {
+			return readKeptHead(ctx, tx, "example/kept", number, head, "main", kept)
+		}},
 	} {
 		t.Run(reader.name, func(t *testing.T) {
 			before := storetest.StatementTimeoutIn(t, reader.q, "before the kept head reads")
@@ -206,7 +207,7 @@ func TestKeptHeadReadsRestoreTheBoundAndRejectOtherInputs(t *testing.T) {
 				{name: "credited unknown repository ID", number: 8, head: "head-7", digest: "kept-inputs"},
 			} {
 				t.Run(input.name, func(t *testing.T) {
-					stored, err := readKeptHead(ctx, reader.db, "example/kept", input.number, input.head, "main", keptRead{digest: input.digest, heldID: input.heldID})
+					stored, err := reader.read(input.number, input.head, keptRead{digest: input.digest, heldID: input.heldID})
 					if err != nil {
 						t.Fatalf("read the kept attribution: %v", err)
 					}

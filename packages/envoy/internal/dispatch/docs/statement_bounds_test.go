@@ -279,9 +279,9 @@ func TestAWaitingRoomLockWaitsPastTheRolesDefault(t *testing.T) {
 
 // A prune's room lock (PruneAfter, a session lock on a connection of its own) waits for its holder
 // past the role's default statement_timeout. Here a transaction holds the room's lock until the
-// prune's connection queues behind it. The batch of the wait then reads the statement_timeout the
-// wait ran under (lockWaitBounds), which must be none. Once the lock is let go the prune answers nil
-// and the stored history stands at the prune's target.
+// prune's connection queues behind it. The wait records the statement_timeout it runs under, which
+// must be none (lockWaitBounds). Once the lock is let go the prune answers nil and the stored
+// history stands at the prune's target.
 func TestAPrunesRoomLockWaitsPastTheRolesDefault(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

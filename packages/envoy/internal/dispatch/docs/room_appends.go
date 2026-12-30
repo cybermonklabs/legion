@@ -121,30 +121,29 @@ func (p *PgVersioned) appendUpdates(ctx context.Context, room string, updates []
 	return p.appendRoomTx(ctx, room, nil, 0, nil, updates, owes)
 }
 
-type appendConn struct {
-	conn  *pgxpool.Conn
+type countedTx struct {
+	pgx.Tx
 	trips int
-	locks advisorystore.Batch
 }
 
-func (c *appendConn) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-	c.trips++
-	return c.conn.Exec(ctx, sql, args...)
+func (tx *countedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	tx.trips++
+	return tx.Tx.SendBatch(ctx, batch)
 }
 
-func (c *appendConn) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	c.trips++
-	return c.conn.Query(ctx, sql, args...)
+func (tx *countedTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	tx.trips++
+	return tx.Tx.Exec(ctx, sql, args...)
 }
 
-func (c *appendConn) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	c.trips++
-	return c.conn.QueryRow(ctx, sql, args...)
+func (tx *countedTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	tx.trips++
+	return tx.Tx.Query(ctx, sql, args...)
 }
 
-func (c *appendConn) send(ctx context.Context, batch *pgx.Batch) error {
-	c.trips++
-	return c.locks.Send(ctx, c.conn, batch).Close()
+func (tx *countedTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	tx.trips++
+	return tx.Tx.QueryRow(ctx, sql, args...)
 }
 
 func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *RoomFlush, through uint64, credit *UpdateCredit, given []BrowserUpdate, owes bool) (first persistence.Version, err error) {
@@ -179,7 +178,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	}()
 	defer release()
 
-	tx := &appendConn{conn: conn}
+	tx := &countedTx{Tx: &roomTx{roomConn: conn.Conn()}}
 	open := false
 	land := func() {
 		credit.landed()
@@ -197,7 +196,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 			rollback := &pgx.Batch{}
 			rollback.Queue(`rollback`)
 			rollbackCtx, cancel := duty.LeaseCall()
-			err := tx.send(rollbackCtx, rollback)
+			err := tx.SendBatch(rollbackCtx, rollback).Close()
 			cancel()
 			if err != nil {
 				closeRoomConnection(p.logger, conn, room, err)
@@ -210,10 +209,11 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 
 	opening := &pgx.Batch{}
 	opening.Queue(`begin`)
-	tx.locks.Queue(opening, advisorystore.LockDocumentRoom(room, advisorystore.Exclusive, advisorystore.Transaction))
+	var locks advisorystore.Batch
+	locks.Queue(opening, advisorystore.LockDocumentRoom(room, advisorystore.Exclusive, advisorystore.Transaction))
 	gate := queueAppendGate(opening, room, nil)
 	open = true
-	if err := tx.send(ctx, opening); err != nil {
+	if err := locks.Send(ctx, tx, opening).Close(); err != nil {
 		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 			finish()
 		}
@@ -230,7 +230,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 		pruneCeiling = read.pruneCeiling
 		rereading := &pgx.Batch{}
 		gate = queueAppendGate(rereading, room, pruneCeiling)
-		if err := tx.send(ctx, rereading); err != nil {
+		if err := tx.SendBatch(ctx, rereading).Close(); err != nil {
 			return 0, fmt.Errorf("finish the document's prune: %w", err)
 		}
 		if read, err = gate.result(); err != nil {
@@ -289,7 +289,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	for _, statement := range plan.statements {
 		statement.queue(writes)
 	}
-	if err := tx.send(ctx, writes); err != nil {
+	if err := tx.SendBatch(ctx, writes).Close(); err != nil {
 		return 0, fmt.Errorf("write document update: %w", err)
 	}
 	var state *roomState

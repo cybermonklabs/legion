@@ -952,7 +952,8 @@ func (tx *roomTx) Begin(context.Context) (pgx.Tx, error) {
 
 // Commit ends the transaction, as pgx's own does: a COMMIT the database answers with ROLLBACK -
 // a transaction already aborted - is reported as pgx.ErrTxCommitRollback rather than taken for a
-// commit. A COMMIT pgx never sent, since ctx had ended, leaves the transaction open with the
+// commit. A COMMIT that the database answers with COMMIT is stored, whatever error follows that
+// answer (store.Commit). A COMMIT pgx never sent, since ctx had ended, leaves the transaction open with the
 // document's lock, for its writer's rollback to end (end); any other failure ended the
 // transaction or the connection.
 func (tx *roomTx) Commit(ctx context.Context) error {
@@ -961,6 +962,9 @@ func (tx *roomTx) Commit(ctx context.Context) error {
 	}
 	tag, err := tx.Exec(ctx, `commit`)
 	tx.closed = err == nil || !pgconn.SafeToRetry(err)
+	if store.AnsweredCommit(tag) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}

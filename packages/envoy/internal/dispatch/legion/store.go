@@ -104,7 +104,7 @@ func QueueLockObservations(batch *pgx.Batch, locks *advisorystore.Batch) {
 }
 
 // insertObservations runs insert, a statement that inserts into legion_observations, in tx under
-// the observations' lock (QueueLockObservations), the two in one round trip, and answers how many
+// the observations' lock (QueueLockObservations), in the lock's round trip, and answers how many
 // rows it inserted.
 func insertObservations(ctx context.Context, tx pgx.Tx, insert string, args ...any) (int64, error) {
 	batch := &pgx.Batch{}

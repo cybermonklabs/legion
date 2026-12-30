@@ -431,7 +431,7 @@ func (a *Announcer) publish(ctx context.Context) (bool, error) {
 	publisher := advisorystore.TryBuildAnnounceSession()
 	locked, err := publisher.Try(ctx, conn)
 	if err != nil {
-		err = duty.CloseSession(conn, err)
+		err = duty.CloseSession(conn.Conn(), err)
 		conn.Release()
 		return false, err
 	}
