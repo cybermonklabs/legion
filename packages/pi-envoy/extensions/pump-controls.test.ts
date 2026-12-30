@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import { agentStreamControlSubject, agentStreamFramesSubject } from "@legion/contracts";
+import { AGENT_STREAM_HISTORY_PROBE, AGENT_STREAM_PROTOCOL, agentStreamControlSubject, agentStreamFramesSubject } from "@legion/contracts";
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream";
 import { LOOP_SLICE_MS, LoopSlice } from "@legion/pi-shared/loop-slice";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
@@ -354,3 +354,36 @@ test.each(["session switch", "same-session transport replacement"] as const)(
     }
   }
 );
+
+test("T15d the Pi pump answers history and Interrupt while a replay waits", async () => {
+  const original = AgentStreamPublisher.prototype.requestReplay;
+  const readiness = Promise.withResolvers<void>();
+  const host = await boot(branchWithMessages(1));
+  const capture = spyOn(AgentStreamPublisher.prototype, "requestReplay");
+  const replyOn = (subject: string): unknown => {
+    const reply = natsState.published.find((message) => message.subject === subject);
+    return reply === undefined ? undefined : JSON.parse(new TextDecoder().decode(reply.data));
+  };
+  try {
+    await replayAnswer(SESSION, "inbox-pump-watched");
+    capture.mockImplementation(function (this: AgentStreamPublisher, session: string) {
+      this.trackReady(readiness.promise);
+      return original.call(this, session);
+    });
+    const control = natsState.controls.get(agentStreamControlSubject(SESSION));
+    if (control === undefined) throw new Error("Expected the real Pi pump subscription");
+    sendStreamControl(SESSION, "replay", "inbox-pump-awaiting");
+    control.push(JSON.stringify({ before: AGENT_STREAM_HISTORY_PROBE, type: "history", v: AGENT_STREAM_PROTOCOL }), "inbox-pump-history");
+    control.push(JSON.stringify({ turnId: "old-turn", type: "interrupt", v: AGENT_STREAM_PROTOCOL }), "inbox-pump-interrupt");
+    await settle();
+    expect(replyOn("inbox-pump-history")).toMatchObject({ kind: "history", session_id: SESSION });
+    expect(replyOn("inbox-pump-interrupt")).toEqual({ outcome: "nothing_to_stop", v: AGENT_STREAM_PROTOCOL });
+    expect(replyOn("inbox-pump-awaiting")).toBeUndefined();
+    readiness.resolve();
+    await until("the deferred replay after both later replies", rowProbe(() => publishedOn("inbox-pump-awaiting")));
+  } finally {
+    readiness.resolve();
+    capture.mockRestore();
+    await host.stop();
+  }
+});

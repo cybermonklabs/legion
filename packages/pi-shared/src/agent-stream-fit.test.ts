@@ -10,6 +10,7 @@ import {
 import { AgentStreamPublisher } from "./agent-stream";
 import { historyCursor } from "./agent-stream-history";
 import type { AgentStreamToolDescriber } from "./agent-stream-tools";
+import { renderBody } from "./agent-stream-render";
 
 const subject = agentStreamFramesSubject("session");
 const secret = new Uint8Array(32);
@@ -97,4 +98,35 @@ test("T11 reads card details once at commit and once for a separate transcript r
   const page = await stream.history("session", historyCursor(secret, undefined));
   expect(page?.frames.filter((frame) => frame.kind === "message")).toHaveLength(2);
   expect(counts).toEqual([1, 1]);
+});
+
+test("T5 rendered plain, picture and overlay bytes each own an exact buffer", () => {
+  const raw = {
+    role: "assistant",
+    timestamp: 1,
+    content: [
+      { type: "image", data: "AQID", mimeType: "image/png" },
+      { type: "toolCall", id: "call", name: "read" },
+    ],
+  };
+  const describer = { call: () => ({ kind: "read" as const }), result: () => ({}) };
+  const result = renderBody({
+    kind: "message",
+    message: {
+      delivered: undefined, host: raw, isError: false, model: undefined, role: raw.role,
+      tag: undefined, timestamp: 1, toolCallId: undefined, toolName: undefined,
+    },
+  }, {
+    cursorPrefix: "", dispatchMessageId: undefined, key: "a:1", supersedes: [],
+    tools: { describer, ended: new Set(), started: new Map() },
+  });
+  if (result.kind !== "body") throw new Error("Expected a rendered body");
+  const { plain, described, pictures } = result.body;
+  if (described === undefined || pictures === undefined) throw new Error("The buffer probe must enumerate all three fields");
+  const arrays = [plain, described, pictures];
+  for (const array of arrays) {
+    expect(array.byteOffset).toBe(0);
+    expect(array.buffer.byteLength).toBe(array.byteLength);
+  }
+  expect(new Set(arrays.map((array) => array.buffer)).size).toBe(3);
 });

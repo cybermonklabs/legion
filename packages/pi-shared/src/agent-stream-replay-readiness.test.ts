@@ -157,3 +157,24 @@ test.each(["is unavailable", "throws"] as const)("T15d a whole-branch supplier t
   expect(calls).toBe(1);
   expect(failures).toEqual(["ordering"]);
 });
+
+test("T15d an old readiness operation cannot arm a newer operation in the same generation", () =>
+  fixture(async ({ stream, notices, expire }) => {
+    const old = Promise.withResolvers<void>();
+    const current = Promise.withResolvers<void>();
+    const priorGeneration = stream.generation;
+    const first = request(stream, old.promise);
+    const second = request(stream, current.promise);
+    expect(stream.generation).toBe(priorGeneration);
+    old.resolve();
+    await Promise.resolve();
+    expect(stream.watched).toBe(false);
+    expect(notices).toEqual([]);
+    expire();
+    expect(frames(await first)).toEqual([]);
+    expect(frames(await second)).toEqual([]);
+    current.resolve();
+    await Promise.resolve();
+    expect(stream.watched).toBe(true);
+    expect(notices).toHaveLength(1);
+  }));

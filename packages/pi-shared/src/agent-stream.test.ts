@@ -2202,7 +2202,7 @@ test("keeps a 109,033-character native event body whole live and on restored rep
   expect<readonly LiveFrame[]>(restored.replay("s1").frames).toEqual(unstamped(published));
 });
 
-test("caps native events only at the serialized replay byte limit", () => {
+test("caps native events at the widest serialized frame boundary", () => {
   const encoder = new TextEncoder();
   const bytes = (value: unknown) => encoder.encode(JSON.stringify(value)).length;
   const publish = (text: string, following?: string) => {
@@ -2230,23 +2230,36 @@ test("caps native events only at the serialized replay byte limit", () => {
   };
   const sample = '\u0000\b\t\n\f\r"\\\ud800界🚀'.repeat(12_000);
   const limit = AGENT_STREAM_LIMITS.historyBytes;
-  const full = sample + "x".repeat(limit - bytes([publish(sample)]));
+  const sampleFrame = publish(sample);
+  const wide = -2.2250738585072014e-308;
+  const padding = limit - bytes([
+    { kind: "conversation-cleared", seq: wide, v: AGENT_STREAM_PROTOCOL },
+    {
+      ...sampleFrame,
+      conversationSeq: wide,
+      message: { ...sampleFrame.message, at: wide, historyTie: "A".repeat(43) },
+      publishedAt: wide,
+      seq: wide,
+    },
+  ]);
+  const full = sample + "x".repeat(padding);
+  const actualLimit = bytes([sampleFrame]) + padding;
   const fits = publish(full);
-  expect(bytes([fits])).toBe(limit);
+  expect(bytes([fits])).toBe(actualLimit);
   expect(fits.message.parts[1]).toEqual({ text: full, type: "text" });
 
   const marker = AGENT_STREAM_TRUNCATION_SUFFIX;
   const markerBytes = bytes(marker) - 2;
   const prefix = full.slice(0, -markerBytes - 1);
   const overflow = publish(`${prefix}🚀 plus more text`);
-  expect(bytes([overflow])).toBe(limit - 1);
+  expect(bytes([overflow])).toBe(actualLimit - 1);
   expect(overflow.message.parts).toEqual([
     { text: "Oh My Pi background result:", type: "text" },
     { text: prefix + marker, type: "text" },
   ]);
 
   const afterFull = publish(full, "This part no longer fits.");
-  expect(bytes([afterFull])).toBe(limit);
+  expect(bytes([afterFull])).toBe(actualLimit);
   expect(afterFull.message.parts[1]).toEqual({
     text: full.slice(0, -markerBytes) + marker,
     type: "text",
@@ -2279,12 +2292,12 @@ test("a large newest event stays in replay alongside the session header", () => 
     throw new Error("missing the bounded event text");
   }
   expect(replayed?.message.id).toBe(live?.message.id);
-  expect(prefix.text.length).toBeLessThan(whole.text.length);
+  expect(prefix.text).toBe(whole.text);
   expect(prefix.text).toBe(
     body.slice(0, prefix.text.length - AGENT_STREAM_TRUNCATION_SUFFIX.length) +
       AGENT_STREAM_TRUNCATION_SUFFIX
   );
-  expect(new TextEncoder().encode(JSON.stringify(frames)).length).toBe(
+  expect(new TextEncoder().encode(JSON.stringify(frames)).length).toBeLessThan(
     AGENT_STREAM_LIMITS.historyBytes
   );
 });

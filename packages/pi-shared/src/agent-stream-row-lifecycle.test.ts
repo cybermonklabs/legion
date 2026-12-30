@@ -447,3 +447,48 @@ test("a cold tool part keeps no tool arguments after rendering even while the ho
   expect(part.id).toBe("cold-arguments");
   expect(ids(stream.replay(SESSION).frames)).toEqual(["a10"]);
 });
+
+test("T17 a skipped tool result ends its call without opening the result body", () => {
+  const { stream } = fixture({ describeTools: { call: () => ({}), result: () => ({}) } });
+  const id = "skipped-result";
+  const call = (timestamp: number) => ({ role: "assistant", timestamp, content: [{ id, name: "read", type: "toolCall" }] });
+  stream.record(SUBJECT, call(1), false);
+  stream.toolStarted(SUBJECT, id);
+  expect(message(stream.replay(SESSION).frames, "a1").message.parts[0]).toHaveProperty("status", "in_progress");
+  const result = countedMessage({ role: "toolResult", timestamp: 2, toolCallId: id, toolName: "read" }, () => []);
+  const rows = [result.host, ...Array.from({ length: 199 }, (_, index) => assistant(index + 3, "newer")), call(202)];
+  stream.commitBatch(SUBJECT, rows, () => undefined, (row) => ({ at: row.timestamp }));
+  expect(result.probe.reads.count).toBe(0);
+  const final = message(stream.replay(SESSION).frames, "a202").message.parts[0];
+  expect(final).toMatchObject({ startedAt: NOW, toolCallId: id });
+  expect(final).not.toHaveProperty("status");
+});
+
+test("T18 a throwing finalize releases the borrowed host and reports once", async () => {
+  const failures: unknown[] = [];
+  const stream = new AgentStreamPublisher({
+    failed: (_error, kind) => failures.push(kind),
+    now: () => NOW,
+    publish: () => undefined,
+    transcriptSources: () => ({ kind: "none" }),
+  });
+  stream.noteViewer();
+  let failing = false;
+  const start = () => {
+    const { host, probe } = countedMessage({ role: "assistant", timestamp: 10 }, () => {
+      if (failing) throw new Error("unreadable final content");
+      return [{ type: "text", text: "before finalize" }];
+    });
+    stream.record(SUBJECT, host, true);
+    return probe;
+  };
+  const probe = start();
+  expect(message(stream.replay(SESSION).frames, "a10").message.streaming).toBe(true);
+  expect(probe.reference.deref()).toBeDefined();
+  failing = true;
+  stream.finishLive(SUBJECT);
+  await collect();
+  expect(failures).toEqual(["frame-size"]);
+  expect(probe.reference.deref()).toBeUndefined();
+  expect(ids(stream.replay(SESSION).frames)).toEqual([]);
+});

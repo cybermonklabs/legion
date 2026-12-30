@@ -1,4 +1,5 @@
 import { describe, expect, spyOn, test } from "bun:test";
+import { setImmediate } from "node:timers/promises";
 import {
   AGENT_STREAM_HISTORY_PROBE,
   AGENT_STREAM_PROTOCOL,
@@ -474,30 +475,37 @@ describe("envoy OMP extension", () => {
         { at: 151, id: "u65" },
         { at: 200, id: "a200" },
       ]);
-      const beforeCut = await page(atCut.earlier, "inbox-follow-up-at-cut-page");
-      expect(placed(beforeCut.frames)).toEqual([{ at: 150, id: "a150" }]);
-      const firstTurns = await page(beforeCut.earlier, "inbox-follow-up-at-cut-first");
-      expect(placed(firstTurns.frames)).toEqual([
+      const pagesBefore = async (before: unknown, label: string) => {
+        const frames: AgentStreamFrame[] = [];
+        let cursor = before;
+        const seen = new Set<string>();
+        while (typeof cursor === "string") {
+          expect(seen.has(cursor)).toBe(false);
+          seen.add(cursor);
+          const answer = await page(cursor, `${label}-${seen.size}`);
+          frames.unshift(...answer.frames);
+          cursor = answer.earlier;
+        }
+        expect(cursor).toBeUndefined();
+        return placed(frames);
+      };
+      expect(await pagesBefore(atCut.earlier, "inbox-follow-up-at-cut")).toEqual([
         { at: 60, id: "u60" },
         { at: 100, id: "a100" },
+        { at: 150, id: "a150" },
       ]);
-      expect(firstTurns.earlier).toBeUndefined();
       await fixture.handlers.get("session_shutdown")?.({}, context);
 
       branch = [...written, compaction(answer.id)];
       await start();
       const cut = await replayAnswer(session, "inbox-follow-up-cut");
       expect(placed(cut.frames)).toEqual([{ at: 200, id: "a200" }]);
-      const first = await page(cut.earlier, "inbox-follow-up-first-page");
-      expect(placed(first.frames)).toEqual([{ at: 151, id: "u65" }]);
-      const second = await page(first.earlier, "inbox-follow-up-second-page");
-      expect(placed(second.frames)).toEqual([{ at: 150, id: "a150" }]);
-      const third = await page(second.earlier, "inbox-follow-up-third-page");
-      expect(placed(third.frames)).toEqual([
+      expect(await pagesBefore(cut.earlier, "inbox-follow-up-cut")).toEqual([
         { at: 60, id: "u60" },
         { at: 100, id: "a100" },
+        { at: 150, id: "a150" },
+        { at: 151, id: "u65" },
       ]);
-      expect(third.earlier).toBeUndefined();
     } finally {
       await fixture.handlers.get("session_shutdown")?.({}, context);
     }
@@ -560,6 +568,40 @@ test.each(["typed", "legacy text"] as const)("T17 the first Pi journal batch res
     expect(reads).toBe(input === "typed" ? 0 : 1);
   } finally {
     commit.mockRestore();
+    await fixture.handlers.get("session_shutdown")?.({}, context);
+  }
+});
+
+test("T18 Pi agent_end releases the streaming host before another message starts", async () => {
+  const session = "ses_finalize_stream";
+  const fixture = createPi();
+  const context = sessionContext(session);
+  const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?agent-stream-finalize");
+  await envoyExtension(fixture.pi);
+  await fixture.handlers.get("session_start")?.({}, context);
+  const start = async () => {
+    const host = { content: [{ type: "text", text: "final answer" }], role: "assistant", timestamp: 10 };
+    await fixture.handlers.get("message_start")?.({ message: host }, context);
+    return new WeakRef(host);
+  };
+  try {
+    const ref = await start();
+    const reply = await replayAnswer(session, "inbox-streaming");
+    expect(reply.frames).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: "message", message: expect.objectContaining({ id: "a10", streaming: true }) }),
+    ]));
+    expect(ref.deref()).toBeDefined();
+    await fixture.handlers.get("agent_end")?.({ messages: [] }, context);
+    for (let index = 0; index < 3; index++) {
+      await setImmediate();
+      Bun.gc(true);
+    }
+    expect(ref.deref()).toBeUndefined();
+    const after = await replayAnswer(session, "inbox-finalized");
+    expect(after.frames).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: "message", message: expect.objectContaining({ id: "a10", streaming: false }) }),
+    ]));
+  } finally {
     await fixture.handlers.get("session_shutdown")?.({}, context);
   }
 });

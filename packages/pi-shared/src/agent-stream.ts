@@ -1833,12 +1833,23 @@ export class AgentStreamPublisher {
   }
 
   #installRestore(rows: RingEntry[], plans?: RestorePicturePlans): void {
+    const remaining = this.#attachedHistory() === undefined ? new Set(this.#history.keys()) : undefined;
     for (const row of rows.reverse()) {
       if (this.#history.get(row.key)?.live !== undefined) continue;
+      if (remaining?.has(row.key) && !this.#deps.journalOrder && row.body?.noteSource === undefined) continue;
       this.#put(row.seq === 0 ? { ...row, seq: ++this.#seq } : row, false);
+      if (remaining?.delete(row.key)) this.#keepLast(row.key);
     }
+    for (const key of remaining ?? []) this.#keepLast(key);
     this.#evict();
     this.#admitRestoredPictures(rows, plans);
+  }
+
+  #keepLast(key: string): void {
+    const row = this.#history.get(key);
+    if (row === undefined) return;
+    this.#history.delete(key);
+    this.#history.set(key, row);
   }
 
   #admitRestoredPictures(rows: readonly RingEntry[], plans?: RestorePicturePlans): void {
@@ -2076,7 +2087,8 @@ export class AgentStreamPublisher {
   ): TranscriptEntry<M>[] {
     const rows = new Map<string, TranscriptEntry<M>>();
     for (const entry of this.#placed(messages, walk, positionOf, inBranch)) rows.set(entry.key, entry);
-    return [...rows.values()].sort(compareHistory);
+    const entries = [...rows.values()];
+    return this.#attachedHistory() === undefined ? entries : entries.sort(compareHistory);
   }
 
   #placeNext<M>(

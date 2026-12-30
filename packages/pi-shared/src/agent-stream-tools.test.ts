@@ -768,11 +768,23 @@ describe("a description at the byte budget", () => {
       const held = await publisher.history("s1", historyCursor(secret, undefined));
       return held?.frames.filter((frame) => frame.kind === "tool-result") ?? [];
     };
-    const overhead = bytesOf((await page(0))[0]);
-    const length = AGENT_STREAM_LIMITS.historyBytes - overhead - 12;
+    const frame = (await page(0))[0];
+    if (frame?.kind !== "tool-result") throw new Error("Expected a sizing tool result");
+    const wide = -2.2250738585072014e-308;
+    const width = bytesOf([
+      { kind: "conversation-cleared", seq: wide, v: frame.v },
+      {
+        ...frame,
+        result: { ...frame.result, at: wide },
+        seq: wide,
+        conversationSeq: wide,
+        publishedAt: wide,
+      },
+    ]);
+    const length = AGENT_STREAM_LIMITS.historyBytes - width;
     const plain = await page(length);
     expect(plain).toHaveLength(1);
-    expect(bytesOf(plain[0])).toBe(AGENT_STREAM_LIMITS.historyBytes - 12);
+    expect(bytesOf(plain[0])).toBe(bytesOf(frame) + length);
     expect(JSON.stringify(await page(length, execute))).toBe(JSON.stringify(plain));
     const smaller = await page(length - 200, execute);
     expect(smaller[0]?.kind === "tool-result" ? smaller[0].result.view : undefined).toBeDefined();

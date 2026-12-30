@@ -88,6 +88,7 @@ import { runFreezeScenario } from "@legion/envoy-client/test/stall-scenario";
 import { consumerDelivery, projectRefusal } from "@legion/envoy-client/test/subscribe-answer";
 import { envoyToolSpecs } from "@legion/envoy-client/tool-contract";
 import { UNRESPONSIVE_RULE, WITHOUT_CREDENTIAL_NOTICE } from "@legion/envoy-client/transport";
+import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream";
 import {
   HANDLED_ATTEMPT_ENTRY,
   HOST_RECORD_ENTRY,
@@ -21806,8 +21807,25 @@ describe("envoy OMP extension", () => {
           .filter((item) => item.subject === framesSubject)
           .map((item) => JSON.parse(new TextDecoder().decode(item.data)) as AgentStreamFrame);
       await attachViewer();
-      expect(await replayedFrames("inbox-during-walk")).toEqual([]);
-      expect(liveFrames()).toEqual([]);
+      const deferred = Promise.withResolvers<boolean>();
+      const original = AgentStreamPublisher.prototype.requestReplay;
+      const request = spyOn(AgentStreamPublisher.prototype, "requestReplay").mockImplementation(function (
+        this: AgentStreamPublisher,
+        session: string
+      ) {
+        const answer = original.call(this, session);
+        deferred.resolve(answer instanceof Promise);
+        return answer;
+      });
+      try {
+        const control = natsState.controls.get("agentstream.ses_delivery.control");
+        if (control === undefined) throw new Error("Expected the live view control");
+        control.push(JSON.stringify({ type: "replay", v: 1 }), "inbox-during-walk");
+        expect(await deferred.promise).toBe(true);
+        expect(liveFrames()).toEqual([]);
+      } finally {
+        request.mockRestore();
+      }
 
       branch.splice(0, branch.length, moved);
       await fixture.handlers.get("session_tree")?.({ newLeafId: moved.id }, context);
@@ -21816,6 +21834,7 @@ describe("envoy OMP extension", () => {
       expect(
         liveFrames().flatMap((frame) => (frame.kind === "message" ? [frame.message.id] : []))
       ).toEqual(["a50"]);
+      expect(natsState.published.some(({ subject }) => subject === "inbox-during-walk")).toBe(false);
       await fixture.handlers.get("session_shutdown")?.({}, context);
     });
 
@@ -21903,8 +21922,8 @@ describe("envoy OMP extension", () => {
       await twoPages(replayAfterMove.earlier);
       await request();
 
-      expect([...reads].filter(([key, count]) => named(key) && count > 1)).toEqual([]);
       const jobDetailKeys = new Set(jobCards.values());
+      expect([...reads].filter(([key, count]) => named(key) && !jobDetailKeys.has(key) && count > 1)).toEqual([]);
       expect(servedJobDetails.size).toBeGreaterThan(0);
       expect(servedJobDetails.size).toBeLessThan(jobDetailKeys.size);
       expect(new Set([...reads.keys()].filter((key) => jobDetailKeys.has(key)))).toEqual(

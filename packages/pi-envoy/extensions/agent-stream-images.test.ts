@@ -211,7 +211,7 @@ describe("an image in an Oh My Pi session", () => {
     }
   }, 30_000);
 
-  test("of a typed /skill: command is checked once, however often an earlier page or a piece read is answered", async () => {
+  test("a typed /skill: picture needs no decoded copy on transcript pages or piece reads", async () => {
     globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?agent-stream-images");
     const fixture = createPi();
@@ -271,8 +271,8 @@ describe("an image in an Oh My Pi session", () => {
       expect(again?.cursor).toBe(listed?.cursor ?? "");
       expect(await bytesOf(again?.cursor)).toBe(shown);
 
-      expect(afterFirst).toBe(1);
-      expect(decoded()).toBe(1);
+      expect(afterFirst).toBe(0);
+      expect(decoded()).toBe(0);
     } finally {
       decode.mockRestore();
       await fixture.handlers.get("session_shutdown")?.({}, context);
