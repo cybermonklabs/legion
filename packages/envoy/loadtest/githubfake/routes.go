@@ -89,7 +89,7 @@ var routes = compile([]route{
 		from, to, link := paginate(c.request, len(c.installation.repositories))
 		list := []any{}
 		for _, full := range c.installation.repositories[from:to] {
-			list = append(list, repositoryPayload(full))
+			list = append(list, c.fake.repositoryPayload(full))
 		}
 		return withLink(jsonAnswer(http.StatusOK, map[string]any{
 			"total_count": len(c.installation.repositories), "repository_selection": "all", "repositories": list,
@@ -100,7 +100,7 @@ var routes = compile([]route{
 	{method: "GET", pattern: "/user", answer: (*call).user},
 	{method: "DELETE", pattern: "/applications/{client_id}/token", answer: func(*call) answer { return noContent() }},
 	{method: "GET", pattern: "/repos/{owner}/{repo}", sample: repositoryClass, answer: func(c *call) answer {
-		return jsonAnswer(http.StatusOK, repositoryPayload(c.repository()))
+		return jsonAnswer(http.StatusOK, c.fake.repositoryPayload(c.repository()))
 	}},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/commits/{ref}", answer: func(c *call) answer {
 		sha := c.params["ref"]
@@ -148,6 +148,12 @@ var routes = compile([]route{
 			"object": map[string]string{"sha": c.fake.branchSHA(c.repository(), c.params["branch"]), "type": "commit"},
 		})
 	}},
+	{method: "GET", pattern: "/repos/{owner}/{repo}/git/ref/tags/{tag...}", answer: func(c *call) answer {
+		ref := "refs/tags/" + c.params["tag"]
+		return jsonAnswer(http.StatusOK, map[string]any{
+			"ref": ref, "object": map[string]string{"sha": c.fake.branchSHA(c.repository(), ref), "type": "commit"},
+		})
+	}},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/git/commits/{sha}", answer: func(c *call) answer {
 		sha := c.params["sha"]
 		return jsonAnswer(http.StatusOK, map[string]any{
@@ -179,6 +185,16 @@ var routes = compile([]route{
 			"conditions": map[string]any{"ref_name": map[string][]string{"include": {"~ALL"}, "exclude": {}}},
 			"rules":      []any{}, "created_at": recorded, "updated_at": time.Now().UTC().Truncate(time.Second),
 		})
+	}},
+	{method: "GET", pattern: "/repos/{owner}/{repo}/pulls", answer: func(c *call) answer {
+		head, list := c.request.URL.Query().Get("head"), []any{}
+		for _, number := range c.fake.openPulls(c.repository()) {
+			if head == "" || head == c.params["owner"]+":"+headBranch(number) {
+				list = append(list, c.fake.pullRequestPayload(c.repository(), number, ""))
+			}
+		}
+		from, to, link := paginate(c.request, len(list))
+		return withLink(jsonAnswer(http.StatusOK, list[from:to]), link)
 	}},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/pulls/{number}", sample: pullRequestClass, answer: func(c *call) answer {
 		return c.pullRequest("")
@@ -443,18 +459,13 @@ func (held *installation) payload() map[string]any {
 	}
 }
 
-func repositoryPayload(full string) map[string]any {
+func (f *Fake) repositoryPayload(full string) map[string]any {
 	owner, name, _ := strings.Cut(full, "/")
 	return map[string]any{
-		"id": repositoryID(full), "name": name, "full_name": full, "owner": map[string]string{"login": owner},
+		"id": f.repositoryID(full), "name": name, "full_name": full, "owner": map[string]string{"login": owner},
 		"private": false, "archived": false, "visibility": "public", "default_branch": "main",
 		"html_url": "https://github.com/" + full,
 	}
-}
-
-func repositoryID(full string) int64 {
-	sum := sha256.Sum256([]byte(full))
-	return int64(binary.BigEndian.Uint32(sum[:4]))
 }
 
 func commitPayload(sha string) map[string]any {
@@ -477,7 +488,7 @@ func (c *call) mint() answer {
 	if len(granted) == 0 {
 		granted = permissions
 	}
-	selected, known := held.selected(asked.Repositories, asked.RepositoryIDs)
+	selected, known := c.fake.selected(held, asked.Repositories, asked.RepositoryIDs)
 	if !known {
 		return jsonAnswer(http.StatusUnprocessableEntity, map[string]string{
 			"message": "There is at least one repository that does not exist or is not accessible to the parent installation.",
@@ -500,14 +511,14 @@ func (c *call) mint() answer {
 	if selected != nil {
 		list := make([]any, 0, len(selected))
 		for _, full := range selected {
-			list = append(list, repositoryPayload(full))
+			list = append(list, c.fake.repositoryPayload(full))
 		}
 		minted["repository_selection"], minted["repositories"] = "selected", list
 	}
 	return jsonAnswer(http.StatusCreated, minted)
 }
 
-func (held *installation) selected(names []string, ids []int64) ([]string, bool) {
+func (f *Fake) selected(held *installation, names []string, ids []int64) ([]string, bool) {
 	if len(names) == 0 && len(ids) == 0 {
 		return nil, true
 	}
@@ -521,13 +532,14 @@ func (held *installation) selected(names []string, ids []int64) ([]string, bool)
 	}
 	picked := []string{}
 	for _, full := range held.repositories {
+		id := f.repositoryID(full)
 		_, named := byName[strings.ToLower(full)]
-		_, numbered := byID[repositoryID(full)]
+		_, numbered := byID[id]
 		if named {
 			byName[strings.ToLower(full)] = true
 		}
 		if numbered {
-			byID[repositoryID(full)] = true
+			byID[id] = true
 		}
 		if named || numbered {
 			picked = append(picked, full)
@@ -599,8 +611,13 @@ func (c *call) pullRequest(state string) answer {
 	if err != nil {
 		return notFound()
 	}
-	full := c.repository()
-	facts := c.fake.pullOf(full, number)
+	return jsonAnswer(http.StatusOK, c.fake.pullRequestPayload(c.repository(), number, state))
+}
+
+func headBranch(number int) string { return "head-" + strconv.Itoa(number) }
+
+func (f *Fake) pullRequestPayload(full string, number int, state string) map[string]any {
+	facts, repository := f.pullOf(full, number), f.repositoryID(full)
 	if state == "" {
 		state = "open"
 		if facts.closed {
@@ -616,14 +633,15 @@ func (c *call) pullRequest(state string) answer {
 			labels = append(labels, map[string]string{"name": name})
 		}
 	}
-	return jsonAnswer(http.StatusOK, map[string]any{
-		"number": number, "state": state, "title": facts.title, "body": "",
-		"html_url": "https://github.com/" + full + "/pull/" + c.params["number"], "user": map[string]string{"login": author},
+	return map[string]any{
+		"id": facts.id, "number": number, "state": state, "title": facts.title, "body": "",
+		"html_url": "https://github.com/" + full + "/pull/" + strconv.Itoa(number), "user": map[string]string{"login": author},
 		"labels": labels, "merged": merged, "merged_at": mergedAt, "merge_commit_sha": mergeCommit, "locked": false,
 		"created_at": created, "updated_at": updated, "additions": 0, "deletions": 0, "changed_files": 0,
-		"head": map[string]any{"ref": "head-" + c.params["number"], "sha": facts.head, "repo": map[string]string{"full_name": full}},
-		"base": map[string]any{"ref": defaultBranch, "repo": map[string]any{"full_name": full, "archived": false}},
-	})
+		"head": map[string]any{"ref": headBranch(number), "sha": facts.head, "repo": map[string]any{"id": repository, "full_name": full}},
+		"base": map[string]any{"ref": defaultBranch, "sha": f.branchSHA(full, defaultBranch),
+			"repo": map[string]any{"id": repository, "full_name": full, "archived": false}},
+	}
 }
 
 func (c *call) mergeCommit() (string, bool) {

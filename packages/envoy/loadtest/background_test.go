@@ -893,6 +893,7 @@ func TestBackgroundCountsTheMergeStateRecordsWhoseReadIsDue(t *testing.T) {
 	reader := &mergestate.Reader{
 		Bucket: func() (mergestate.Bucket, error) { return &mergestate.Bound{Client: c}, nil },
 		GitHub: github, Now: func() time.Time { return now },
+		Installation: func(context.Context, string, string) (int64, error) { return 1, nil },
 		NewResolver: func() mergestate.RepositoryResolver {
 			return func(_ context.Context, p mergestate.PullRequest) ([]mergestate.PullRequest, error) {
 				return []mergestate.PullRequest{pull(p.Number)}, nil

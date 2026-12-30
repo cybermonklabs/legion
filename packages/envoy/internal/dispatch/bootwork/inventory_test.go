@@ -173,9 +173,9 @@ func releasePass(what string) string {
 
 var tablesOut = map[string]string{
 	"artifact_version_counts":       "a projection its triggers keep inside each write, which store.FillVersionCounts completes as a release pass before any process of the release serves (cmd/dispatch/release_passes.go)",
-	"document_search":               "a projection its trigger keeps inside each write; its boot fill is document_search_backfill's (internal/dispatch/store/document_search_fill.go)",
-	"issue_sessions":                "a projection its triggers keep inside each write; its boot fill is issue_sessions_fill's (internal/dispatch/store/issue_sessions_fill.go)",
-	"session_titles":                "a projection its trigger keeps inside each write; its boot fill is session_titles_backfill's (internal/dispatch/store/session_titles_fill.go)",
+	"document_search":               "a projection its trigger keeps inside each write (internal/dispatch/store/migrations/20261101182454_artifact_versions_document_search_trigger.up.sql)",
+	"issue_sessions":                "a projection its triggers keep inside each write (internal/dispatch/store/migrations/20261204124951_events_issue_sessions.up.sql)",
+	"session_titles":                "a projection its trigger keeps inside each write (internal/dispatch/store/migrations/20261117100015_events_session_titles.up.sql)",
 	"search_items_bm25_terms":       "a projection its triggers keep inside each write; its boot fill is search_items_bm25_terms_fill's (internal/dispatch/store/search_items.go)",
 	"issue_role_session_holders":    "a projection its trigger keeps inside each write (internal/dispatch/store/migrations/20261203183106_issue_role_holders_by_session.up.sql)",
 	"legion_current":                "a projection its trigger keeps inside each write (internal/dispatch/store/migrations/20261117022936_legion_current.up.sql)",
@@ -383,7 +383,7 @@ var tablesOut = map[string]string{
 	"issue_filings": "the issues Legion's sessions filed, which the facts consumer writes beside each issue's facts; what it owes is legionfacts.Owed's to read " +
 		"(internal/dispatch/legionfacts/settled.go)",
 	"issue_links":        schemaState("authored issue dependency links", "0094_issue_links.up.sql"),
-	"issue_resolved":     schemaState("resolved issue fields; issue_resolved_fill carries their boot progress", "20261205103100_issue_resolved.up.sql"),
+	"issue_resolved":     schemaState("resolved issue fields, which their triggers keep inside each write", "20261205103100_issue_resolved.up.sql"),
 	"issue_role_holders": schemaState("recorded role claims, not work a worker clears", "20261116163813_issue_role_holders.up.sql"),
 	"issue_task_progress_rules": schemaState("the rule and version already counted for each issue; the woken reconciliation owes another rule's stamps to task_progress_owed at boot and "+
 		"on membership changes (internal/dispatch/docs/task_progress.go)", "20261209152803_issue_task_progress_rules.up.sql"),
@@ -509,10 +509,10 @@ var tablesOut = map[string]string{
 	"route_roster": "the stored copy of the listener's session list, one row a read stores again from the listener once it is stale (internal/dispatch/api/issue_route_status.go)",
 	"schema_migrations": "the migration ledger, which a step-off process completes but for the optional indexes before it serves and envoy-dispatch migrate before a step-on process starts " +
 		"(cmd/dispatch/startup_database.go, cmd/dispatch/migrate.go)",
-	"search_coverage_counts": schemaState("coverage totals; search_coverage_filled and search_coverage_deltas carry their fill and update debt", "20261124011834_search_coverage_counts.up.sql"),
-	"search_coverage_issues": "each issue's coverage class, which its triggers keep inside each write and the counts' recount repairs where a write went around them; the first fill " +
-		"is search_coverage_filled's debt (internal/dispatch/embedqueue/counts.go)",
-	"search_items":                        schemaState("the search projection; search_items_fill and search_items_queue carry fill and update debt", "20261201082431_search_items.up.sql"),
+	"search_coverage_counts": schemaState("coverage totals; search_coverage_deltas carries their update debt", "20261124011834_search_coverage_counts.up.sql"),
+	"search_coverage_issues": "each issue's coverage class, which its triggers keep inside each write and the counts' recount repairs where a write went around them " +
+		"(internal/dispatch/embedqueue/counts.go)",
+	"search_items":                        schemaState("the search projection; search_items_queue carries its update debt", "20261201082431_search_items.up.sql"),
 	"search_opened_hits":                  schemaState("recorded search-hit opens, retained as observations", "20261130120654_search_records.up.sql"),
 	"search_records":                      schemaState("recorded search requests, retained as observations", "20261130120654_search_records.up.sql"),
 	"search_term_stats":                   schemaState("stored term counts; the timed search_term_queue refresh updates them", "0139_related_checks.up.sql"),

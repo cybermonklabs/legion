@@ -774,8 +774,7 @@ func TestCopyMultipliesRowsThatAConstraintWouldRefuse(t *testing.T) {
 // advancing root issue (with no parent), its child and grandchild, and an unrelated issue at
 // multiple 3 leaves priority_members equal to the recursive walk (graphcensus.CensusPriorityMembers)
 // and gives each replica of the root its own row (own true) and each replica of the child and
-// grandchild its inherited row (inherited true), matching the source's counts times 3, while
-// keeping the priority_members_fill singleton row intact.
+// grandchild its inherited row (inherited true), matching the source's counts times 3.
 func TestCopyKeepsPriorityMembersAcrossReplicas(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

@@ -155,15 +155,18 @@ type GraphQLPricing struct {
 }
 
 // Head is one pull request head of the copy: its repository (owner/name), its number, its head
-// commit, its state (open, closed or merged) and the issue it is attributed to, as
-// pull_request_heads holds them. The fake's title of the pull request names that issue, so a
+// commit, its state (open, closed or merged), the issue it is attributed to and GitHub's ids of
+// its repository and of the pull request (0 where the row holds none), as pull_request_heads holds
+// them. The fake's title of the pull request names that issue and its answers carry those ids, so a
 // Dispatch that reads the pull request attributes it as the copy did.
 type Head struct {
-	Repository string `json:"repo"`
-	Number     int    `json:"number"`
-	SHA        string `json:"sha"`
-	State      string `json:"state"`
-	IssueKey   string `json:"issue_key,omitempty"`
+	Repository    string `json:"repo"`
+	Number        int    `json:"number"`
+	SHA           string `json:"sha"`
+	State         string `json:"state"`
+	IssueKey      string `json:"issue_key,omitempty"`
+	RepositoryID  int64  `json:"repository_id,omitempty"`
+	PullRequestID int64  `json:"pull_request_id,omitempty"`
 }
 
 // Fake is the load test's GitHub. It is safe for concurrent use.

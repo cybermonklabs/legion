@@ -507,8 +507,8 @@ func TestCampaignStartsEachRunWithProductionsSettingsForItsShape(t *testing.T) {
 	}
 	settings := func(memory, cpus, scope, sessions string) map[string]string {
 		return map[string]string{"DISPATCH_MEANING_GRAPH_BUILD_MEMORY": memory, "DISPATCH_MEANING_GRAPH_BUILD_CPUS": cpus,
-			"DISPATCH_MEANING_GRAPH_BUILD_WORKERS": "0", "DISPATCH_INDEX_UPKEEP_TABLES": "public.meaning_vectors_p_*",
-			"DISPATCH_MEANING_PREWARM_SCOPE": scope, "DISPATCH_MEANING_PREWARM_SESSIONS": sessions}
+			"DISPATCH_MEANING_GRAPH_BUILD_WORKERS": "0",
+			"DISPATCH_MEANING_PREWARM_SCOPE":       scope, "DISPATCH_MEANING_PREWARM_SESSIONS": sessions}
 	}
 	for _, tc := range []struct {
 		shape string
@@ -538,9 +538,6 @@ func TestCampaignStartsEachRunWithProductionsSettingsForItsShape(t *testing.T) {
 		if got, want := pairs(args, "--dispatch-env"), map[string]string{"DISPATCH_MEANING_VECTOR_ARMS": "on"}; !maps.Equal(got, want) {
 			t.Errorf("%s's run takes --dispatch-env %v, want its table entry's %v", tc.shape, got, want)
 		}
-		if got := argAfter(args, "--database-gauge-project"); got != "example-project" {
-			t.Errorf("%s's run takes --database-gauge-project %q, want -project's example-project, whose clone the gauge reads", tc.shape, got)
-		}
 		if len(restarts) == 0 {
 			t.Errorf("%s's %s run takes no restart", tc.shape, kind)
 		}
@@ -554,7 +551,7 @@ func TestCampaignStartsEachRunWithProductionsSettingsForItsShape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if slices.Contains(args, "--production-env") || slices.Contains(args, "--database-gauge-project") || slices.Contains(args, "--dispatch-env") {
+	if slices.Contains(args, "--production-env") || slices.Contains(args, "--dispatch-env") {
 		t.Errorf("the base's control takes settings of the head's build: %v", args)
 	}
 }

@@ -69,7 +69,7 @@ func brokerClientRoutes(t *testing.T) map[string]map[string]bool {
 	for _, file := range pkg.files {
 		for _, decl := range file.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Recv == nil || len(fn.Recv.List[0].Names) != 1 || types(fn.Recv.List[0].Type) != "Client" || fn.Body == nil ||
+			if !ok || fn.Recv == nil || len(fn.Recv.List[0].Names) != 1 || exprName(fn.Recv.List[0].Type) != "Client" || fn.Body == nil ||
 				fn.Name.Name == "do" || fn.Name.Name == "send" {
 				continue
 			}
@@ -152,7 +152,7 @@ func brokerTokenCheckRoutes(t *testing.T) []string {
 				}
 				at := pkg.fset.Position(call.Pos())
 				var method, target ast.Expr
-				switch types(call.Fun) {
+				switch exprName(call.Fun) {
 				case "http.NewRequestWithContext":
 					if len(call.Args) == 4 {
 						method, target = call.Args[1], call.Args[2]
@@ -162,7 +162,7 @@ func brokerTokenCheckRoutes(t *testing.T) []string {
 						method, target = call.Args[0], call.Args[1]
 					}
 				case "http.Get", "http.Head", "http.Post", "http.PostForm":
-					t.Errorf("%s sends a request at %s through %s, which this test does not read", fn.Name.Name, at, types(call.Fun))
+					t.Errorf("%s sends a request at %s through %s, which this test does not read", fn.Name.Name, at, exprName(call.Fun))
 					return true
 				default:
 					return true
@@ -266,7 +266,7 @@ func apiClientReach(t *testing.T, field, typeName string, clientMethods map[stri
 		if star, ok := expr.(*ast.StarExpr); ok {
 			expr = star.X
 		}
-		return types(expr) == typeName
+		return exprName(expr) == typeName
 	}
 	clientAt := map[string]int{}
 	for _, file := range pkg.files {

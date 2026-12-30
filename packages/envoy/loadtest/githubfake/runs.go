@@ -14,6 +14,7 @@ const ciTook = time.Minute
 
 type headCI struct {
 	repository, sha string
+	repositoryID    int64
 	suite           int64
 	made            time.Time
 	runs            []CheckRun
@@ -22,8 +23,8 @@ type headCI struct {
 func (f *Fake) headCI(repository, sha string) headCI {
 	seed := sha256.Sum256([]byte(repository + "@" + sha))
 	ci := headCI{
-		repository: repository, sha: sha, suite: int64(binary.BigEndian.Uint64(seed[:8]) >> 24),
-		made: time.Unix(f.ciMade.Load(), 0).UTC(),
+		repository: repository, sha: sha, repositoryID: f.repositoryID(repository),
+		suite: int64(binary.BigEndian.Uint64(seed[:8]) >> 24), made: time.Unix(f.ciMade.Load(), 0).UTC(),
 	}
 	count := drawCount(f.checkRuns, sha)
 	ci.runs = make([]CheckRun, 0, count)
@@ -47,7 +48,7 @@ func (ci headCI) completedAt() time.Time {
 }
 
 func (ci headCI) repositoryPayload() map[string]any {
-	return map[string]any{"id": repositoryID(ci.repository), "full_name": ci.repository}
+	return map[string]any{"id": ci.repositoryID, "full_name": ci.repository}
 }
 
 func actionsApp() map[string]any {

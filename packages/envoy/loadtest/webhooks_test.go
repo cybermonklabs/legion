@@ -632,7 +632,8 @@ func TestTheSendersDeliveriesOweTheSubscribedPullRequestsReadsAtTheMultiple(t *t
 		t.Fatalf("%d copies of pull_request deliveries naming the subscribed pull requests owe %d reads, want the 2 subscribed on each of the %d replicas", copies, n, copies)
 	}
 
-	reader := &mergestate.Reader{Bucket: func() (mergestate.Bucket, error) { return &mergestate.Bound{Client: nc}, nil }, GitHub: &mergeStateGitHub{}}
+	reader := &mergestate.Reader{Bucket: func() (mergestate.Bucket, error) { return &mergestate.Bound{Client: nc}, nil }, GitHub: &mergeStateGitHub{},
+		Installation: func(context.Context, string, string) (int64, error) { return 1, nil }}
 	reader.Pass(context.Background())
 	if n := due(); n != 0 {
 		t.Fatalf("after Dispatch's reader read them, %d reads are owed, want 0", n)
