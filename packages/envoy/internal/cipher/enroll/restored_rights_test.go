@@ -15,7 +15,7 @@ import (
 
 func (r endRig) endRestored(ctx context.Context) (ended RestoredRights, err error) {
 	err = pgx.BeginTxFunc(ctx, r.svc.Store.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) (err error) {
-		ended, err = r.svc.EndRestoredRights(ctx, tx, nil)
+		ended, err = r.svc.EndRestoredRights(ctx, tx, nil, nil)
 		return err
 	})
 	return ended, err
