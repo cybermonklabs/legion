@@ -126,7 +126,7 @@ export function PopoverPopup({
   const placement = usePopupLayer(container);
   const { close, finalFocus, open, tabLeavesTo } = useContext(PopoverState);
   const [positioner, setPositioner] = useState<HTMLDivElement | null>(null);
-  const anchorOut = useAnchorWatch(positioner, open, anchor, close);
+  const button = useAnchorWatch(positioner, open, anchor, close);
   useFocusShown(positioner);
   const leaveByTab = (event: FocusEvent<HTMLElement>) => {
     const { currentTarget, relatedTarget } = event;
@@ -136,6 +136,8 @@ export function PopoverPopup({
     panelWithin(currentTarget)?.focus({ preventScroll: true });
     close();
   };
+  const palette = usePaletteMark();
+  if (button.waits) return null;
   return (
     <BasePopover.Portal container={placement.container}>
       <BasePopover.Positioner
@@ -148,7 +150,7 @@ export function PopoverPopup({
         collisionAvoidance={collisionAvoidance}
         positionMethod={staysInWindow ? "fixed" : "absolute"}
         ref={setPositioner}
-        sticky={staysInWindow && anchorOut}
+        sticky={staysInWindow && button.out}
         className={placement.layer}
         onFocus={goOnPastStuckGuard}
         onFocusCapture={tabLeavesTo === "trigger" ? leaveByTab : undefined}
@@ -156,7 +158,7 @@ export function PopoverPopup({
         <BasePopover.Popup
           {...props}
           {...PANEL_MARKER}
-          {...usePaletteMark()}
+          {...palette}
           onKeyDown={(event) => {
             onKeyDown?.(event);
             if (!lettersReachPage) stopPopupKey(event);

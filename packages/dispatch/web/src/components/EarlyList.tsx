@@ -1,6 +1,5 @@
 import { type ReactNode, useEffect, useLayoutEffect, useRef } from "react";
 
-import { PANEL_ATTRIBUTE } from "../features/shell/keymap";
 import { firstFocusableIn } from "./focus-place";
 import type { PanelPopoverProps } from "./PanelPopoverBody";
 import { loadPanelParts } from "./panel-parts-store";
@@ -45,7 +44,6 @@ export function EarlyList({
   return (
     <WaitingBox
       {...props}
-      {...{ [PANEL_ATTRIBUTE]: "" }}
       aria-label={label}
       className={className}
       id={id}

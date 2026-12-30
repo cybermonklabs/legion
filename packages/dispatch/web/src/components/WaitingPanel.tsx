@@ -1,14 +1,13 @@
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { ErrorBoundary } from "../features/shell/ErrorBoundary";
-import { PANEL_ATTRIBUTE, WAITING_PANEL_ATTRIBUTE } from "../features/shell/keymap";
+import { WAITING_PANEL_ATTRIBUTE } from "../features/shell/keymap";
 import type { PanelPopoverProps } from "./PanelPopoverBody";
 import { loadPanelParts } from "./panel-parts-store";
 import { useWaitingPanel, WaitingBox, type WaitingPlace } from "./waiting-box";
 
 const WORDS_AFTER_MS = 300;
 
-const PANEL_MARK = { [PANEL_ATTRIBUTE]: "" };
 const WAITING_MARK = { [WAITING_PANEL_ATTRIBUTE]: "" };
 
 interface Failure {
@@ -61,7 +60,6 @@ export function WaitingPanel({
   return (
     <WaitingBox
       {...props}
-      {...PANEL_MARK}
       {...(focusOnOpen ? WAITING_MARK : undefined)}
       className={`w-[294px] ${seen ? "" : "pointer-events-none opacity-0"} ${failure === undefined ? "p-3" : "border-0 p-0!"}`}
       id={id}

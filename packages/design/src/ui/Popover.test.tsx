@@ -1,6 +1,7 @@
-import { expect, test } from "bun:test";
-import { render, screen } from "@testing-library/react";
-import { Popover, PopoverTrigger } from "./Popover";
+import { afterEach, expect, test } from "bun:test";
+import { act, render, screen, waitFor } from "@testing-library/react";
+import { type ComponentProps, useEffect, useState } from "react";
+import { Popover, PopoverPopup, PopoverTrigger } from "./Popover";
 
 test("a popover's trigger is a button by default and a round pill with a look of its own while open when asked", () => {
   render(
@@ -21,4 +22,89 @@ test("a popover's trigger is a button by default and a round pill with a look of
   expect(pill.classList.contains("any-pointer-coarse:before:min-h-[min(44px,2.75rem)]")).toBe(true);
   expect(pill.hasAttribute("data-popup-open")).toBe(true);
   expect(pill.classList.contains("data-[popup-open]:border-accent")).toBe(true);
+});
+
+type Anchor = ComponentProps<typeof PopoverPopup>["anchor"];
+
+function Search({ seen }: { seen: string[] }) {
+  useEffect(() => {
+    seen.push("drawn");
+  }, [seen]);
+  return <input aria-label="Search" />;
+}
+
+function openedByCode(anchor: Anchor) {
+  const seen: string[] = [];
+  let open = () => {};
+  function Page() {
+    const [shown, setShown] = useState(false);
+    open = () => setShown(true);
+    return (
+      <>
+        <button onBlur={() => seen.push("focus left")} type="button">
+          Elsewhere
+        </button>
+        <Popover
+          onOpenChange={(next) => {
+            seen.push(next ? "opens" : "closes");
+            setShown(next);
+          }}
+          open={shown}
+        >
+          <PopoverPopup anchor={anchor}>
+            <Search seen={seen} />
+          </PopoverPopup>
+        </Popover>
+      </>
+    );
+  }
+  render(<Page />);
+  act(() => screen.getByRole("button", { name: "Elsewhere" }).focus());
+  act(() => open());
+  return seen;
+}
+
+const focusInPanel = () => screen.queryByRole("dialog")?.contains(document.activeElement) === true;
+
+const NOT_DRAWN = () => [] as unknown as DOMRectList;
+
+let anchored: HTMLElement | undefined;
+
+afterEach(() => anchored?.remove());
+
+function buttonInPage(): HTMLElement {
+  anchored = document.body.appendChild(document.createElement("button"));
+  anchored.getClientRects = NOT_DRAWN;
+  return anchored;
+}
+
+for (const [where, anchorOf] of Object.entries({
+  "in the page but not drawn": () => ({ current: buttonInPage() }),
+  "not in the page": () => ({ current: null }),
+  "the missing element of a place": () => ({
+    contextElement: undefined,
+    getBoundingClientRect: () => new DOMRect(),
+  }),
+})) {
+  test(`a popover opened by code whose button is ${where} draws nothing, leaves the focus where it is and says that it closes`, async () => {
+    const seen = openedByCode(anchorOf());
+    await waitFor(() => expect(seen).toContain("closes"));
+    expect(seen).toEqual(["closes"]);
+    expect(document.activeElement?.textContent).toBe("Elsewhere");
+    expect(screen.queryAllByRole("dialog")).toHaveLength(0);
+  });
+}
+
+test("a popover whose button is drawn one frame after it opens still opens, with the focus in it", async () => {
+  const button = buttonInPage();
+  requestAnimationFrame(() => Reflect.deleteProperty(button, "getClientRects"));
+  const seen = openedByCode({ current: button });
+  await waitFor(() => expect(focusInPanel()).toBe(true));
+  expect(seen).toEqual(["drawn", "focus left"]);
+});
+
+test("a popover at a place that names no button opens there, with the focus in it", async () => {
+  const seen = openedByCode({ getBoundingClientRect: () => new DOMRect(10, 10, 0, 0) });
+  await waitFor(() => expect(focusInPanel()).toBe(true));
+  expect(seen).toEqual(["drawn", "focus left"]);
 });

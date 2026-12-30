@@ -6,14 +6,26 @@ import { hearPresses } from "./presses";
 
 type Anchor = Popover.Positioner.Props["anchor"];
 
-function anchorElement(positioner: HTMLElement, anchor: Anchor): Element | null {
-  if (anchor === undefined || anchor === null) {
-    const popup = panelWithin(positioner)?.id;
-    return popup ? document.querySelector(`[aria-controls~="${CSS.escape(popup)}"]`) : null;
-  }
+const FRAMES_TO_BE_DRAWN = 2;
+
+function namedButton(anchor: Anchor): Element | null | undefined {
   const given = typeof anchor === "function" ? anchor() : anchor;
-  const place = given !== null && "current" in given ? given.current : given;
-  return place instanceof Element ? place : (place?.contextElement ?? null);
+  if (given === undefined || given === null) return undefined;
+  const place = "current" in given ? given.current : given;
+  if (place === null || place instanceof Element) return place;
+  return "contextElement" in place ? (place.contextElement ?? null) : undefined;
+}
+
+function triggerOf(positioner: HTMLElement): Element | null {
+  const popup = panelWithin(positioner)?.id;
+  return popup ? document.querySelector(`[aria-controls~="${CSS.escape(popup)}"]`) : null;
+}
+
+const isDrawn = (button: Element) => button.getClientRects().length > 0;
+
+function lacksButton(anchor: Anchor): boolean {
+  const button = namedButton(anchor);
+  return button !== undefined && (button === null || !isDrawn(button));
 }
 
 export function useAnchorWatch(
@@ -23,11 +35,26 @@ export function useAnchorWatch(
   close: () => void
 ) {
   const [out, setOut] = useState(false);
+  const [last, setLast] = useState({ begun: false, open: false });
+  const opens = open && !(last.open && last.begun);
+  const begun = opens ? !lacksButton(anchor) : last.begun;
+  if (last.open !== open || last.begun !== begun) setLast({ begun, open });
   const latest = useRef({ anchor, close });
   latest.current = { anchor, close };
   useLayoutEffect(() => {
+    if (!open || begun) return;
+    let frame = 0;
+    const look = (framesLeft: number) => {
+      if (!lacksButton(latest.current.anchor)) setLast({ begun: true, open: true });
+      else if (framesLeft === 0) latest.current.close();
+      else frame = requestAnimationFrame(() => look(framesLeft - 1));
+    };
+    look(FRAMES_TO_BE_DRAWN);
+    return () => cancelAnimationFrame(frame);
+  }, [begun, open]);
+  useLayoutEffect(() => {
     if (positioner === null || !open) return;
-    const watched = anchorElement(positioner, latest.current.anchor);
+    const watched = namedButton(latest.current.anchor) ?? triggerOf(positioner);
     if (watched === null) return;
     const follow = () => {
       const { bottom, left, right, top } = watched.getBoundingClientRect();
@@ -35,8 +62,8 @@ export function useAnchorWatch(
       setOut(bottom <= 0 || top >= innerHeight || right <= 0 || left >= innerWidth);
     };
     const look = () => {
-      if (watched.getClientRects().length === 0) latest.current.close();
-      else follow();
+      if (isDrawn(watched)) follow();
+      else latest.current.close();
     };
     const place = new IntersectionObserver(look);
     const size = new ResizeObserver(look);
@@ -49,7 +76,7 @@ export function useAnchorWatch(
       window.removeEventListener("scroll", follow, true);
     };
   }, [positioner, open]);
-  return out;
+  return { out, waits: !begun };
 }
 
 export function useFocusShown(positioner: HTMLElement | null) {

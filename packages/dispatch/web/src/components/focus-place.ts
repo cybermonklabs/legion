@@ -509,6 +509,11 @@ export function keepFocusThroughRedraw(press: WritePress, target: HTMLElement): 
   if (armed !== null && pressOf(press) === armed) armed.keepRedraw(target);
 }
 
+export function focusPanelOnPress(panel: HTMLElement | null, target: EventTarget): void {
+  if (panel === null || panel.contains(document.activeElement)) return;
+  if (target instanceof Node && panel.contains(target)) focusNoScroll(panel);
+}
+
 export function focusOnPressLandingFrom(dialog: HTMLElement): boolean {
   const press = armed;
   const landing = press?.redraw;

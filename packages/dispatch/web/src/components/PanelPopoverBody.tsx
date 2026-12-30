@@ -7,7 +7,7 @@ import {
 import { type ReactNode, type RefObject, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { dialogOpenWithin } from "../features/shell/useDialog";
-import { firstFocusableIn } from "./focus-place";
+import { firstFocusableIn, focusPanelOnPress } from "./focus-place";
 import { EnclosingPanel, usePanelNesting } from "./panel-nesting";
 import { useRoomToOpen } from "./panel-room";
 
@@ -141,11 +141,7 @@ export function PanelPopoverBody({
           collisionAvoidance={COLLISION}
           keepFocus
           lettersReachPage
-          onPointerDown={({ target }) => {
-            if (popup === null || popup.contains(document.activeElement)) return;
-            if (target instanceof Node && popup.contains(target))
-              popup.focus({ preventScroll: true });
-          }}
+          onPointerDown={({ target }) => focusPanelOnPress(popup, target)}
           ref={setPopup}
           staysInWindow
         >

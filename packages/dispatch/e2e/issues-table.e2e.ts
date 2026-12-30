@@ -2217,7 +2217,7 @@ test("the issues table box makes no unnamed Tab stop @firefox", async ({ browser
 });
 
 for (const width of [700, 1280]) {
-  test(`with a touch screen of ${width} px a finger on the right edge of a heading's sort button sorts, also where the column's name fills its room, and one 21 px left of the middle of its funnel opens the filter`, async ({
+  test(`with a touch screen of ${width} px a finger on the right edge of a heading's sort button sorts, also where the column's name fills its room, and one 21 px left or right of the middle of its funnel opens the filter`, async ({
     browser,
   }) => {
     await createPriority({ owner: "alice", title: "Heading row" });
@@ -2238,7 +2238,7 @@ for (const width of [700, 1280]) {
           const at = (across: number) =>
             document.elementFromPoint(across, right.top + right.height / 2)?.closest("button");
           return {
-            funnel: at(right.left + right.width / 2 - 21) === funnel,
+            funnel: [-21, 21].every((from) => at(right.left + right.width / 2 + from) === funnel),
             name: heading.getAttribute("data-column"),
             near: right.left - left.right < 10,
             sort: at(left.right - 1) === sort,

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { useEffect, useRef, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -35,6 +35,7 @@ beforeEach(async () => {
 afterEach(async () => {
   cleanup();
   document.removeEventListener("keydown", pageHears);
+  document.removeEventListener("focusin", pageFocus);
   load.mockRestore();
   resetPanelParts();
   await loadPanelParts();
@@ -50,6 +51,8 @@ const hears = (target: Element, event: Event) => act(() => void target.dispatchE
 
 const pageKeys: string[] = [];
 const pageHears = ({ key }: KeyboardEvent) => pageKeys.push(key);
+const focused: unknown[] = [];
+const pageFocus = ({ target }: FocusEvent) => focused.push((target as Element).tagName);
 
 function Page() {
   const [open, setOpen] = useState(false);
@@ -391,10 +394,8 @@ test("a list stays open when its owner puts the focus into it as it opens", asyn
 });
 
 for (const when of ["before", "after"] as const) {
-  const openList = async (
-    closings: ListClosing[],
-    { by, focusOnOpen = false }: { by?: "a key elsewhere"; focusOnOpen?: boolean } = {}
-  ) => {
+  type Opening = { by?: "a key elsewhere"; focusOnOpen?: boolean };
+  const drawPage = async (closings: ListClosing[], { by, focusOnOpen = false }: Opening) => {
     const user = userEvent.setup();
     render(<Picker closings={closings} focusOnOpen={focusOnOpen} fromRow={by !== undefined} />, {
       wrapper: MemoryRouter,
@@ -404,7 +405,12 @@ for (const when of ["before", "after"] as const) {
       await arrives();
       await act(() => asked);
     }
-    if (by === undefined) await user.click(screen.getByRole("button", { name: "Assignee" }));
+    return user;
+  };
+  const openList = async (closings: ListClosing[], opening: Opening = {}) => {
+    const user = await drawPage(closings, opening);
+    if (opening.by === undefined)
+      await user.click(screen.getByRole("button", { name: "Assignee" }));
     else {
       act(() => screen.getByRole("button", { name: "Elsewhere" }).focus());
       await user.keyboard("a");
@@ -476,6 +482,33 @@ for (const when of ["before", "after"] as const) {
     }
   });
 
+  for (const [button, later] of [
+    ["is not drawn", false],
+    ["is drawn one frame later", true],
+  ] as const) {
+    test(`a list opened ${when} the code has come by a key while its button ${button} ${later ? "opens with the focus in it" : "closes before it takes the focus"}`, async () => {
+      const closings: ListClosing[] = [];
+      const user = await drawPage(closings, { by: "a key elsewhere", focusOnOpen: true });
+      const row = screen.getByText("Row").parentElement as HTMLElement;
+      const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
+      act(() => elsewhere.focus());
+      row.getClientRects = () => [] as unknown as DOMRectList;
+      focused.length = 0;
+      document.addEventListener("focusin", pageFocus);
+      if (later) requestAnimationFrame(() => Reflect.deleteProperty(row, "getClientRects"));
+      await user.keyboard("a");
+      if (later) {
+        await waitFor(() => expect(searchPeople()).toHaveFocus());
+        expect(closings).toEqual([]);
+        return;
+      }
+      await waitFor(() => expect(closings).toEqual(["gone"]));
+      expect(screen.queryByRole("combobox")).toBeNull();
+      expect(focused).toEqual([]);
+      expect(elsewhere).toHaveFocus();
+    });
+  }
+
   test(`a list opened ${when} the code has come closes on a press in the control elsewhere that gets the focus back`, async () => {
     const closings: ListClosing[] = [];
     const user = await openList(closings, { by: "a key elsewhere" });
@@ -529,6 +562,22 @@ test("a list that waits for its code closes as a finger outside it scrolls the p
   scrolls(screen.getByRole("button", { name: "Assignee" }));
   expect(closings).toEqual([]);
   scrolls(document.body);
+  expect(closings).toEqual(["press"]);
+});
+
+test("a list that waits for its code closes as a finger lifts after a drag outside it that gives no click, and not after one in the list or on its button", async () => {
+  const user = userEvent.setup();
+  const closings: ListClosing[] = [];
+  render(<Picker closings={closings} />, { wrapper: MemoryRouter });
+  await user.click(screen.getByRole("button", { name: "Assignee" }));
+  const drags = (target: Element) => {
+    for (const type of ["pointerdown", "pointerup"])
+      hears(target, new PointerEvent(type, { bubbles: true, pointerType: "touch" }));
+  };
+  drags(searchPeople());
+  drags(screen.getByRole("button", { name: "Assignee" }));
+  expect(closings).toEqual([]);
+  drags(document.body);
   expect(closings).toEqual(["press"]);
 });
 

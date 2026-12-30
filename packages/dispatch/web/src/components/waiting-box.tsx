@@ -17,8 +17,9 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
+import { PANEL_ATTRIBUTE } from "../features/shell/keymap";
 import { inputMethodKey } from "../hooks/inputMethodKey";
-import { focusableIn } from "./focus-place";
+import { focusableIn, focusPanelOnPress } from "./focus-place";
 import type { PanelDismissal, PanelPopoverProps } from "./PanelPopoverBody";
 import { usePanelNesting } from "./panel-nesting";
 import { useRoomToOpen } from "./panel-room";
@@ -29,12 +30,17 @@ const GAP = 4;
 export function WaitingBox({
   className,
   layer,
+  waits = false,
   ...props
-}: ComponentPropsWithRef<"div"> & { readonly layer?: string }): ReactNode {
+}: ComponentPropsWithRef<"div"> & {
+  readonly layer?: string;
+  readonly waits?: boolean;
+}): ReactNode {
   const own = usePopupLayer();
   const palette = usePaletteMark();
   const { container } = own;
   const parent = container != null && "current" in container ? container.current : container;
+  if (waits) return null;
   return createPortal(
     <div
       {...props}
@@ -68,17 +74,13 @@ export function useWaitingPanel(
   const putAt = useRef<DOMRect | null>(null);
   usePanelNesting(box, anchorRef, () => close.current("dialog"));
   useRoomToOpen(loading ? null : box, anchorRef, putAt);
-  useAnchorWatch(box, true, anchorRef, () => close.current("gone"));
+  const { waits } = useAnchorWatch(box, true, anchorRef, () => close.current("gone"));
   useFocusShown(box);
 
   const place = useRef(() => {});
   place.current = () => {
     const anchor = anchorRef.current;
     if (box === null || anchor === null) return;
-    if (anchor.getClientRects().length === 0) {
-      close.current("gone");
-      return;
-    }
     const at = putAt.current ?? anchor.getBoundingClientRect();
     if (staysPut) putAt.current = at;
     placeWaiting(box, at, { align, gap: GAP });
@@ -122,9 +124,9 @@ export function useWaitingPanel(
       if (detail !== 0 && (from === undefined || from === "box")) return;
       if (!held(target, box, anchorRef.current)) close.current("press");
     };
-    const hearScroll = ({ pointerType }: PointerEvent) => {
+    const hearFinger = ({ pointerType, type }: PointerEvent) => {
       if (pointerType === "touch" && began === "outside") close.current("press");
-      began = undefined;
+      if (type === "pointercancel") began = undefined;
     };
     const hearMove = ({ target }: Event) => {
       if (own(target) || (pressing && began === "box")) return;
@@ -139,7 +141,8 @@ export function useWaitingPanel(
       close.current("escape");
     };
     document.addEventListener("click", hearClick, true);
-    document.addEventListener("pointercancel", hearScroll, true);
+    document.addEventListener("pointercancel", hearFinger, true);
+    document.addEventListener("pointerup", hearFinger, true);
     if (loading) {
       document.addEventListener("focusin", hearMove, true);
       document.addEventListener("input", hearMove, true);
@@ -148,7 +151,8 @@ export function useWaitingPanel(
     return () => {
       stopPresses();
       document.removeEventListener("click", hearClick, true);
-      document.removeEventListener("pointercancel", hearScroll, true);
+      document.removeEventListener("pointercancel", hearFinger, true);
+      document.removeEventListener("pointerup", hearFinger, true);
       document.removeEventListener("focusin", hearMove, true);
       document.removeEventListener("input", hearMove, true);
       window.removeEventListener("keydown", hearEscape, true);
@@ -161,9 +165,9 @@ export function useWaitingPanel(
     event.preventDefault();
     close.current("tab");
   };
-  const onPointerDown = ({ target }: ReactPointerEvent<HTMLDivElement>) => {
-    if (box === null || box.contains(document.activeElement)) return;
-    if (target instanceof Node && box.contains(target)) box.focus({ preventScroll: true });
+  const onPointerDown = ({ target }: ReactPointerEvent) => focusPanelOnPress(box, target);
+  return {
+    box,
+    props: { [PANEL_ATTRIBUTE]: "", onKeyDown, onPointerDown, ref: setBox, tabIndex: -1, waits },
   };
-  return { box, props: { onKeyDown, onPointerDown, ref: setBox, tabIndex: -1 } };
 }
