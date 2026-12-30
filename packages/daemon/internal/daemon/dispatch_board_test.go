@@ -121,6 +121,11 @@ func (b *liveDispatch) showsWorkflow(key string) bool {
 
 func (b *liveDispatch) serveWorkflow(key string, req *http.Request, w http.ResponseWriter) {
 	b.mu.Lock()
+	if b.refusesWorkflow[key] {
+		b.mu.Unlock()
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		return
+	}
 	snapshot, shown := b.workflows[key]
 	if !shown {
 		snapshot = b.rootWorkflow(key)
@@ -599,8 +604,6 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		b.putPlan(key, strings.TrimPrefix(path, "/api/v1/issues/"+key+"/plans/"), req, w)
 	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v1/issues/"+key+"/attestations/"):
 		b.putAttestation(key, req, w)
-	case req.Method == http.MethodGet && key != "" && path == "/api/v2/issues/"+key+"/workflow" && b.refusingWorkflow(key):
-		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 	case req.Method == http.MethodGet && key != "" && path == "/api/v2/issues/"+key+"/workflow" && b.showsWorkflow(key):
 		b.serveWorkflow(key, req, w)
 	case req.Method == http.MethodGet && key != "" && path == "/api/v2/issues/"+key+"/workflow":
@@ -1769,12 +1772,6 @@ func (b *liveDispatch) refuseWorkflowReads(key string, refuse bool) {
 	b.refusesWorkflow[key] = refuse
 }
 
-func (b *liveDispatch) refusingWorkflow(key string) bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.refusesWorkflow[key]
-}
-
 // liveRunLaunch is one launch the board binds to a run, as Dispatch's PUT
 // /api/v2/issues/{key}/runs/{run}/launches/{number} binds it (envoy api/workflow_reports.go, bindReportLaunch); a
 // DELETE of the same path retires it.
@@ -1963,6 +1960,11 @@ func (b *liveDispatch) runLaunchesOf(key, run string) []liveRunLaunch {
 //     holds that event; no approvals, asks, waits or notices, which the board holds none of. asks likewise.
 func (b *liveDispatch) answerWorkflow(key string, req *http.Request, w http.ResponseWriter) {
 	b.mu.Lock()
+	if b.refusesWorkflow[key] {
+		b.mu.Unlock()
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		return
+	}
 	snapshot, held := b.workflowLocked(key)
 	b.mu.Unlock()
 	if !held {
