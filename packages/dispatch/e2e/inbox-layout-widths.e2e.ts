@@ -8,6 +8,7 @@
  */
 import { chromium } from "@playwright/test";
 
+import { BAR_STEPS_LIST_WIDTH, LIST_MIN_WIDTH } from "../web/src/features/inbox/useInboxLayout";
 import { createIssue, requestApproval, withOpenedAsk } from "./api";
 import { designFindings } from "./design-audits";
 import { nextFrames, settledScrollTop } from "./frames";
@@ -748,6 +749,7 @@ test.describe("the middle-width Inbox", () => {
       const filter = head.getByRole("button", { exact: true, name: "Filter · 9" });
       const compose = head.getByRole("button", { exact: true, name: "New message" });
       const more = head.getByRole("button", { exact: true, name: "More" });
+      const steps = head.getByRole("button", { name: /^(Previous|Next) item$/ });
 
       const taps = await page.evaluateHandle(() => {
         const events: string[] = [];
@@ -762,12 +764,16 @@ test.describe("the middle-width Inbox", () => {
         }
         return events;
       });
-      for (const narrow of [false, true]) {
-        if (narrow) {
+      for (const list of [undefined, BAR_STEPS_LIST_WIDTH, LIST_MIN_WIDTH]) {
+        const narrow = list === LIST_MIN_WIDTH;
+        const named = list === undefined ? "default" : `${list}px`;
+        if (list !== undefined) {
           const start = await centerOf(divider);
-          await touchDrag(page, start, { x: start.x - 320, y: start.y }, 0);
-          await expect(divider).toHaveAttribute("aria-valuenow", "320");
+          const drawn = Number(await divider.getAttribute("aria-valuenow"));
+          await touchDrag(page, start, { x: start.x - drawn + list, y: start.y }, 0);
+          await expect(divider).toHaveAttribute("aria-valuenow", String(list));
         }
+        await expect(steps, `${named} list: Previous item and Next item`).toHaveCount(narrow ? 0 : 2);
         await expect(search).toBeVisible();
         const placeholderRoom = await search.evaluate((input: HTMLInputElement) => {
           const style = getComputedStyle(input);
@@ -777,7 +783,7 @@ test.describe("the middle-width Inbox", () => {
           const padding = Number.parseFloat(style.paddingLeft) + Number.parseFloat(style.paddingRight);
           return input.clientWidth - padding - canvas.measureText(input.placeholder).width;
         });
-        expect(placeholderRoom, `${size.width}px viewport, ${narrow ? "320 px list" : "default list"}`)
+        expect(placeholderRoom, `${size.width}px viewport, ${named} list`)
           .toBeGreaterThanOrEqual(0);
         const trailing = await boxOf(compose, "New message");
         const dividing = await boxOf(divider, "list divider");
@@ -786,12 +792,12 @@ test.describe("the middle-width Inbox", () => {
         await nextFrames(page);
         await page.screenshot({
           animations: "disabled",
-          path: info.outputPath(`${size.width}-${narrow ? "minimum" : "default"}-filters.png`),
+          path: info.outputPath(`${size.width}-${named}-filters.png`),
         });
 
         await filter.tap();
         const events = await taps.evaluate((seen) => seen.splice(0));
-        await info.attach(`${size.width}-${narrow ? "minimum" : "default"}-touch`, {
+        await info.attach(`${size.width}-${named}-touch`, {
           body: JSON.stringify(events),
           contentType: "application/json",
         });

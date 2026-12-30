@@ -265,6 +265,7 @@ import { AskSnoozeContext, AskSnoozeWritesProvider } from "./useAskSnooze";
 import { dismissRow, type InboxDismissRow } from "./useInboxDismiss";
 import { useInboxHandOff } from "./useInboxHandOff";
 import {
+  BAR_STEPS_LIST_WIDTH,
   columnTemplate,
   type InboxMode,
   useInboxLayout,
@@ -4406,10 +4407,12 @@ function InboxBody({
                 size="compact"
               />
             )}
-            <span
-              className="flex shrink-0 items-center empty:hidden"
-              ref={setBarItemControlsHost}
-            />
+            {listWidth < BAR_STEPS_LIST_WIDTH ? null : (
+              <span
+                className="flex shrink-0 items-center empty:hidden"
+                ref={setBarItemControlsHost}
+              />
+            )}
           </>
         ) : header.kind === "page" && !tightHead ? doneControl : null
       }
