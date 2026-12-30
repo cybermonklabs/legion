@@ -271,7 +271,12 @@ func TestTheControllerKeeperResumesAControllerSuspendedBeforeItsSourceWasRecorde
 	}
 }
 
-func readmissionRig(t *testing.T, suspend func(*supervisor, claim.Token)) (rt *fake.Runtime, sup *supervisor, architect, implementer claim.Token, readmit func(), tick func(time.Duration)) {
+// readmissionRig closes the tree of LEGION-208: the root is done and lingers, and suspend ends its
+// architect and the implementer of its open child LEGION-209. readmit is a person's move of the root
+// back to todo, then the outbox's runs. childAttempt is the roster pass over the child's task once
+// Dispatch makes it ready: the daemon takes it, Dispatch grants an attempt, and the daemon launches
+// that attempt (workflowRuntime.launchSelectedTask).
+func readmissionRig(t *testing.T, suspend func(*supervisor, claim.Token)) (rt *fake.Runtime, sup *supervisor, architect, implementer claim.Token, readmit, childAttempt func()) {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
@@ -281,11 +286,15 @@ func readmissionRig(t *testing.T, suspend func(*supervisor, claim.Token)) (rt *f
 		LingerUntil: &until, LastDispatchSeq: 5, HandedOver: true}
 	putOutboxIssue(t, pool, records, root)
 	parent := root.Key
-	putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: root.Key, Parent: &parent, Title: "Child",
-		Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V"})
+	child := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: root.Key, Parent: &parent, Title: "Child",
+		Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V"}
+	putOutboxIssue(t, pool, records, child)
 	sup, rt = newOutboxSupervisor(t, "legion", t.TempDir())
+	st := outboxTreeStore(t, pool, root.Key)
+	onTheClaimsStore(sup, st, false)
+	sup.deps.TaskClaim, sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
 	architect = launchedClaim(t, sup, root.Key, root.Key, claim.RoleArchitect)
-	implementer = launchedClaim(t, sup, root.Key, "LEGION-209", claim.RoleImplementer)
+	implementer = launchedClaim(t, sup, root.Key, child.Key, claim.RoleImplementer)
 	suspend(sup, architect)
 	suspend(sup, implementer)
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
@@ -293,7 +302,7 @@ func readmissionRig(t *testing.T, suspend func(*supervisor, claim.Token)) (rt *f
 	var clock time.Time
 	runner := &outbox{
 		dispatchProject: "LEGION",
-		pool:            pool, records: records, supervisor: sup, trees: outboxTreeStore(t, pool, root.Key), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
+		pool:            pool, records: records, supervisor: sup, trees: st, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 		githubAPI: newBranchGitHub(t, nil, branchExists).url,
 		dispatch:  &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "todo"}}, handlers: []intake.Handler{engine, admission},
 		now: func() time.Time { return clock }, log: quietLogger(),
@@ -304,16 +313,20 @@ func readmissionRig(t *testing.T, suspend func(*supervisor, claim.Token)) (rt *f
 		},
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock },
 	}
-	tick = func(by time.Duration) {
+	settled := func() {
 		t.Helper()
-		clock = time.Now().Add(by)
-		if err := runner.RunOnce(ctx); err != nil {
-			t.Fatalf("run the outbox: %v", err)
-		}
 		for _, token := range []claim.Token{architect, implementer} {
 			machine, _ := sup.Machine(token)
 			testwait.Returns(t, "the decisions in flight of "+string(token)+"'s machine to end", machine.Wait)
 		}
+	}
+	tick := func() {
+		t.Helper()
+		clock = time.Now()
+		if err := runner.RunOnce(ctx); err != nil {
+			t.Fatalf("run the outbox: %v", err)
+		}
+		settled()
 	}
 	readmit = func() {
 		t.Helper()
@@ -321,27 +334,69 @@ func readmissionRig(t *testing.T, suspend func(*supervisor, claim.Token)) (rt *f
 		applyFact(t, pool, "dispatch", "todo-again", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: "todo",
 			StatusChanged: true, Title: root.Title, Rank: root.Rank, HandedOver: true}, engine, admission)
 		applyFact(t, pool, "controller", "tick-after-the-readmission", intake.ControllerTick{}, engine, admission)
-		tick(0)
-		tick(0)
+		tick()
+		tick()
 	}
-	return rt, sup, architect, implementer, readmit, tick
+	const task = "build"
+	place := "worktree"
+	board := newReadmitTaskBoard("LEGION")
+	board.placement = report.Placement{Workspace: place, PlaceKey: child.Key + "/" + task, Repository: secondDeathRepo, PullRequest: secondDeathPull, Revision: secondDeathHead}
+	w := &workflowRuntime{pool: pool, bootStore: st, dispatch: board, dispatchProject: "LEGION", projectID: "legion", outbox: runner, records: records,
+		engine: engine, log: quietLogger(), now: time.Now}
+	childAttempt = func() {
+		t.Helper()
+		definition := dispatch.WorkflowTask{ID: task, Role: string(claim.RoleImplementer), Agent: string(claim.RoleImplementer), Workspace: &place,
+			Repository: secondDeathRepo, PullRequest: secondDeathPull}
+		snapshot := dispatch.WorkflowSnapshot{Issue: child.Key, Project: "LEGION", Open: true, Status: "in_progress",
+			PullRequests: []dispatch.WorkflowPull{{Repository: secondDeathRepo, Number: secondDeathPull, Head: secondDeathHead}}}
+		if err := w.launchSelectedTask(ctx, snapshot, dispatch.WorkflowTaskSlot{Key: task, Ready: true, ReadinessRevision: 1}); err != nil {
+			t.Fatalf("take the child's ready task: %v", err)
+		}
+		grants := board.granted()
+		team, err := st.TaskTeamRun(ctx, child.Key)
+		if len(grants) != 1 || err != nil || team == "" {
+			t.Fatalf("the take of the child's task left the attempts %v and the team %q (%v), want one attempt and a team", grants, team, err)
+		}
+		attempt := dispatch.WorkflowAttempt{ID: grants[0], TaskKey: task, TeamRun: team, Current: true, Definition: definition}
+		snapshot.Attempts = []dispatch.WorkflowAttempt{attempt}
+		if err := w.launchSelectedTask(ctx, snapshot, dispatch.WorkflowTaskSlot{Key: task, TeamRun: team, Attempt: attempt.ID, LaunchReady: true, ReadinessRevision: 2}); err != nil {
+			t.Fatalf("launch the child's attempt %s: %v", attempt.ID, err)
+		}
+		settled()
+	}
+	return rt, sup, architect, implementer, readmit, childAttempt
 }
 
+// A person's todo re-admits the lingering root, and the outbox relaunches the root's architect in the
+// session the linger suspended. The re-admission resumes no claim of the root's child (spec R36: resuming
+// a parent does not resume its descendants). The child's implementer goes on through the task attempt
+// Dispatch makes for the child's task: that attempt's launch relaunches it once, in its own session.
 func TestReadmissionResumesTheClaimsTheTreesCloseSuspended(t *testing.T) {
 	t.Parallel()
-	rt, sup, architect, implementer, readmit, _ := readmissionRig(t, func(sup *supervisor, token claim.Token) {
+	rt, sup, architect, implementer, readmit, childAttempt := readmissionRig(t, func(sup *supervisor, token claim.Token) {
 		machine, _ := sup.Machine(token)
 		if err := machine.Handle(context.Background(), supervise.RequestEnd{Claim: token, Reason: "the tree of LEGION-208 lingers"}); err != nil {
 			t.Fatalf("the linger's end of %s: %v", token, err)
 		}
 	})
-	readmit()
-	for _, token := range []claim.Token{architect, implementer} {
+	relaunchedOnce := func(token claim.Token, after string) {
+		t.Helper()
 		machine, _ := sup.Machine(token)
-		if got := machine.Claim().State; got != supervise.StateLaunching || len(resumesOf(rt, token)) != 1 {
-			t.Fatalf("after re-admission %s is %s with %d resumes, want its session relaunched once", token, got, len(resumesOf(rt, token)))
+		c := machine.Claim()
+		resumes := resumesOf(rt, token)
+		if c.State != supervise.StateLaunching || len(resumes) != 1 || resumes[0].Spec.ResumeSessionID != "ses-"+string(c.Role) {
+			t.Fatalf("after %s %s is %s with resumes %+v, want its own session relaunched once", after, token, c.State, resumes)
 		}
 	}
+
+	readmit()
+	relaunchedOnce(architect, "the re-admission")
+	if resumes := resumesOf(rt, implementer); len(resumes) != 0 {
+		t.Fatalf("the re-admission of the root resumed its child's implementer %d times, want none before the child's task attempt", len(resumes))
+	}
+
+	childAttempt()
+	relaunchedOnce(implementer, "the child's task attempt")
 }
 
 func seedWorkflowTree(t *testing.T, dsn, project string, root record.Issue, claims ...supervise.Claim) {
