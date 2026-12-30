@@ -156,6 +156,15 @@ test("rule 1: another program's higher place hides no unread copy that a later p
   expect(next.copies.map(({ message_id }) => message_id)).toEqual(["b", "c", "d"]);
 });
 
+test("rule 5: an unread copy in a numbered page below the answered place leaves that place answered", () => {
+  let state = complete(started(copy(1, "x")), "x", true);
+  state = acknowledge(state, spot(2), [], false, "m1");
+  state = answer(state, read({ ...state, reach: 2n }), [copy(2, "y")], 2).state;
+  expect(place(state)).toBeUndefined();
+  state = complete(state, "y", true);
+  expect(place(state)).toBeUndefined();
+});
+
 test("rule 4: what is handled behind an open copy still counts once that one is finished", () => {
   let state = started(copy(1, "a"), copy(2, "b"), copy(3, "c"));
   state = acknowledge(complete(state, "b", true), spot(2), [], false, "m1");
@@ -225,6 +234,21 @@ test("LV7: the page of the first read's second try that names another mailbox th
     expect(next.store).toBe(store);
     expect(next.otherStore).toBeUndefined();
   }
+});
+
+test("LV7: two tries of a read that named no mailbox bring pages of two, though the mailbox was known before", () => {
+  const known = otherMailbox(newMailbox("s"), "m1");
+  const unnamed = read(known);
+  expect(unnamed.mailbox_id).toBeUndefined();
+  const one = answer(known, unnamed, [], 0, { store: "m1" }).state;
+  expect(answer(one, unnamed, [], 0, { store: "m1" })).toMatchObject({ kind: "stale", state: one });
+  const two = answer(one, unnamed, [copy(1, "x")], 1, { store: "m2" });
+  expect(two).toMatchObject({ kind: "stale", copies: [] });
+  const again = readWanted(two.state, FREE);
+  expect(again).toMatchObject({ after: new Map(), otherStore: "m2" });
+  expect(answer(two.state, read(two.state), [copy(1, "x")], 1, { store: "m2" }).state.store).toBe(
+    "m2"
+  );
 });
 
 test("rule 4: a handled message that the first page shows again is confirmed again before it is forgotten", () => {

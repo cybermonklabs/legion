@@ -259,7 +259,7 @@ export function takePage(
     state.reading === "stands" && after.after.size === 0 && after.otherStore === undefined;
   const isOtherStore = state.store !== undefined && state.store !== page.mailbox_id;
   if (
-    (isDone && !(after.isFirst && isOtherStore)) ||
+    (isDone && !isOtherStore) ||
     after.version !== state.version ||
     (after.mailbox_id !== undefined && after.mailbox_id !== page.mailbox_id)
   )
@@ -269,7 +269,7 @@ export function takePage(
       gaps: [],
       copies: [],
     };
-  if (after.isFirst && isOtherStore)
+  if ((isDone || after.isFirst) && isOtherStore)
     return {
       kind: "stale",
       state: { ...state, otherStore: page.mailbox_id },
@@ -295,15 +295,18 @@ export function takePage(
   }
   let current = isOtherStore ? move(state, page.mailbox_id) : state;
   const { answered, ownPlace, ...unplaced } = current;
-  const stands = (place: Spot | undefined): place is Spot =>
-    place !== undefined &&
-    (from !== undefined || through.seq >= place.seq) &&
-    page.copies.every(({ seq, message_id }) => seq > place.seq || isComplete(current, message_id));
+  const isReached = (place: Spot | undefined): place is Spot =>
+    place !== undefined && (from !== undefined || through.seq >= place.seq);
   const isBack = from === undefined && page.copies.some(({ seq }) => seq <= (answered?.seq ?? 0n));
+  const isOwn = page.copies.every(
+    ({ seq, message_id }) => seq > (ownPlace?.seq ?? 0n) || isComplete(current, message_id)
+  );
   current = {
     ...unplaced,
-    ...(stands(answered) && !isBack ? { answered } : {}),
-    ...(stands(ownPlace) ? { ownPlace: ownPlace.seq === through.seq ? through : ownPlace } : {}),
+    ...(isReached(answered) && !isBack ? { answered } : {}),
+    ...(isReached(ownPlace) && isOwn
+      ? { ownPlace: ownPlace.seq === through.seq ? through : ownPlace }
+      : {}),
   };
   const lastHandled = handled(current);
   const number = from === undefined || through.seq >= current.number.seq ? through : current.number;

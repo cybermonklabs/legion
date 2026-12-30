@@ -260,6 +260,25 @@ describe("rule 10: a removal is told once", () => {
     expect(words(tell(saved(again), 14))).toEqual([OFF]);
   });
 
+  test("a follow that ends with the waiting notice explains no newer list, and a new follow does", () => {
+    for (const [wish, told] of [
+      [marked("late"), [OFF, BACK]],
+      [follow("late", "T"), [OFF]],
+    ] as const) {
+      const { state, call } = send(change(following(), [follow("x", "X")]));
+      const wished = change(tell(state, 12), [wish]);
+      expect(words(takeAnswer(wished, call, changed(list(13, ["T"])), 0, () => 0))).toEqual(told);
+    }
+  });
+
+  test("nor does it hide that another program ends the topic once more", () => {
+    const { state, call } = send(change(following(), [follow("x", "X")]));
+    let next = takeAnswer(tell(state, 12), call, changed(list(13, ["T"])), 0, () => 0);
+    next = change(next, [marked("late")]);
+    next = answer(beat(next, 14), changed(list(14)));
+    expect(words(next)).toEqual([OFF, BACK, GONE]);
+  });
+
   test("a newer stored list that holds it again is told too, and the word saved is over", () => {
     const { state, call } = send(change(following(), [follow("x", "X")]));
     const heard = saved(tell(state, 12));

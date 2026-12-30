@@ -8,6 +8,7 @@ import {
   endedBy,
   type Follows,
   isHostAsked,
+  isOfKnownTopic,
   type ListCall,
   type PendingChange,
   signIn,
@@ -18,6 +19,7 @@ import {
 import { newRemovals, stillTold, type ToldRemovals } from "./removals";
 import {
   isAnswerBeingSaved,
+  isRemovalBeingSaved,
   listAt,
   listBase,
   queueNews,
@@ -334,7 +336,7 @@ function differences(
     .map(([topic]) => topic);
   const isAdding = (topic: string): boolean => {
     const word = state.changes.get(topic);
-    return word?.kind === "follow" && !isAnswerBeingSaved(state, word.id);
+    return word?.kind === "follow" && !isEnding(state, topic, word);
   };
   const gone = [...before].filter(
     (topic) =>
@@ -376,11 +378,15 @@ function listNews(state: Follows, list: SessionList): Pick<SessionNews, "list"> 
 const isPartOf = (word: PendingChange | undefined, id: string): boolean =>
   word !== undefined && chain(word).some((one) => one.id === id);
 
+/** Whether the word ends with a `save` that is still to come: that of its answer, or of the topic's removal. */
+const isEnding = (state: Follows, topic: string, word: Omit<TopicChange, "topic">): boolean =>
+  isAnswerBeingSaved(state, word.id) || (isOfKnownTopic(word) && isRemovalBeingSaved(state, topic));
+
 function asksTo(state: Follows, kind: TopicChange["kind"], topic: string): boolean {
   const word = state.changes.get(topic);
   return (
     word !== undefined &&
-    chain(word).some((one) => one.kind === kind && !isAnswerBeingSaved(state, one.id))
+    chain(word).some((one) => one.kind === kind && !isEnding(state, topic, one))
   );
 }
 
