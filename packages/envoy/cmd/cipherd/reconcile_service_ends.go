@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -17,16 +19,23 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
-	"github.com/sjawhar/envoy/internal/oidc"
 )
 
 const reconcileServiceEndsCommand = "reconcile-service-ends"
 
+// reconcileSkew is the most that a stack can allow its clocks, since the command does not know what this one allows: with
+// less, a machine login of an ended account could stay and nobody would see it. With more than the stack's own, a
+// machine whose token is a few minutes younger than the end logs in once more.
+const reconcileSkew = config.MaxProofSkewSeconds * time.Second
+
 func runReconcileServiceEnds(ctx context.Context, stdout, stderr io.Writer) int {
-	cfg, err := config.Load(os.Getenv)
+	cfg, err := config.LoadDatabases(os.Getenv)
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", reconcileServiceEndsCommand, err)
 		return 2
+	}
+	if cfg.NATS.LoginDatabaseURL == "" {
+		fmt.Fprintf(stderr, "%s: %s is not set, so the login's tables are those in the broker's database\n", reconcileServiceEndsCommand, config.NATSLoginDatabaseVariable)
 	}
 	st, err := openStore(ctx, cfg)
 	if err != nil {
@@ -44,23 +53,24 @@ func runReconcileServiceEnds(ctx context.Context, stdout, stderr io.Writer) int 
 		return exitUnknown
 	}
 	defer login.Close()
-	// This command verifies no token, so it asks no issuer for its keys.
-	identities, err := identityboot.Open(ctx, cfg.Identity, func(_ context.Context, issuer string) (*oidc.Keys, error) { return oidc.NewKeysAt(issuer), nil })
-	if err != nil {
+	if err := bringTables(ctx, st, login); err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", reconcileServiceEndsCommand, err)
-		return 2
+		return exitUnknown
 	}
-	enrollments, err := enroll.New(&enroll.Service{
-		Store: st, Skew: time.Duration(cfg.ProofSkewSeconds) * time.Second, Subjects: identities.Registry, ActorPilot: cfg.ActorPilot,
-	}, requests.PendingEnder{})
+	subjects, err := identityboot.Subjects(ctx)
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", reconcileServiceEndsCommand, err)
-		return 2
+		return exitUnknown
+	}
+	enrollments, err := enroll.New(&enroll.Service{Store: st, Skew: reconcileSkew, Subjects: subjects}, requests.PendingEnder{})
+	if err != nil {
+		fmt.Fprintf(stderr, "%s: %v\n", reconcileServiceEndsCommand, err)
+		return exitUnknown
 	}
 	r := reconciler{login: ends.Store{Pool: login.Pool, Schema: login.Schema}, broker: serviceends.Store{Pool: st.Pool}, enrollments: enrollments}
 	changed, failed, err := r.run(ctx)
 	if err != nil {
-		fmt.Fprintf(stderr, "%s: changed nothing: %v\n", reconcileServiceEndsCommand, err)
+		fmt.Fprintf(stderr, "%s: stored no end: %v\n", reconcileServiceEndsCommand, err)
 		return exitUnknown
 	}
 	fmt.Fprintf(stdout, "ends stored in the login's database: %d\nends stored in the broker's database: %d\nmachine logins ended: %d\nenrollments ended: %d\n",
@@ -73,6 +83,50 @@ func runReconcileServiceEnds(ctx context.Context, stdout, stderr io.Writer) int 
 		return 1
 	}
 	return 0
+}
+
+// bringTables makes in both databases what a copy's start would make there, for a run on a restored backup before any
+// copy starts. While a copy serves it makes nothing and refuses a database that lacks a table. That a copy serves, the
+// broker's database tells for both, by the copies' beats: the login's database has no record of the copies that use it.
+func bringTables(ctx context.Context, st *store.Store, login *loginDatabase) error {
+	const brokers, logins = "the broker's database", "the login's database"
+	brokerDue, err := tablesDue(ctx, st.Pool, st.CheckVersions, false)
+	if err != nil {
+		return fmt.Errorf("changed nothing: %s: %w", brokers, err)
+	}
+	loginDue, err := tablesDue(ctx, login.Pool, login.CheckVersions, !login.Apart())
+	if err != nil {
+		return fmt.Errorf("changed nothing: %s: %w", logins, err)
+	}
+	var lacking []string
+	if brokerDue {
+		lacking = append(lacking, brokers)
+	}
+	if loginDue {
+		lacking = append(lacking, logins)
+	}
+	if len(lacking) == 0 {
+		return nil
+	}
+	err = enroll.RefuseBesideServing(ctx, st.Pool)
+	var serving *enroll.StillServingError
+	switch {
+	case errors.As(err, &serving):
+		return fmt.Errorf("changed nothing: %s: tables of this release are missing, and this command makes them only while no copy serves: stop each copy and run it again, or let a copy of this release start first: %w", strings.Join(lacking, " and "), err)
+	case err != nil:
+		return fmt.Errorf("changed nothing: %s: %w", brokers, err)
+	}
+	if brokerDue {
+		if err := st.Migrate(ctx); err != nil {
+			return fmt.Errorf("stored no end: make the tables of this release in %s: %w", brokers, err)
+		}
+	}
+	if loginDue {
+		if err := login.Migrate(ctx); err != nil {
+			return fmt.Errorf("stored no end: make the tables of this release in %s: %w", logins, err)
+		}
+	}
+	return nil
 }
 
 type reconciler struct {
@@ -89,20 +143,20 @@ type reconciled struct{ login, broker, logins, enrollments int }
 func (r reconciler) run(ctx context.Context) (changed reconciled, failed []error, err error) {
 	atLogin, err := r.login.Ends(ctx)
 	if err != nil {
-		return reconciled{}, nil, endsUnread("the login's database", err)
+		return reconciled{}, nil, fmt.Errorf("the login's database: %w", err)
 	}
 	atBroker, err := r.broker.Ends(ctx)
 	if err != nil {
-		return reconciled{}, nil, endsUnread("the broker's database", err)
+		return reconciled{}, nil, fmt.Errorf("the broker's database: %w", err)
 	}
-	for _, end := range mergeEnds(atLogin, atBroker) {
+	for _, end := range serviceends.Merge(atLogin, atBroker) {
 		met, err := r.endAtBroker(ctx, end)
 		if err != nil {
 			failed = append(failed, fmt.Errorf("the broker's database: the end of the %s %s: %w", end.Kind, end.Record, err))
 		} else {
 			changed.logins += met.NewLogins
 			changed.enrollments += met.NewEnrollments
-			if !slices.ContainsFunc(atBroker, func(stored serviceends.End) bool { return sameRecord(stored, end) && stored.At.Equal(end.At) }) {
+			if !slices.ContainsFunc(atBroker, func(stored serviceends.End) bool { return stored.Names(end) && stored.At.Equal(end.At) }) {
 				changed.broker++
 			}
 		}
@@ -116,37 +170,10 @@ func (r reconciler) run(ctx context.Context) (changed reconciled, failed []error
 	return changed, failed, nil
 }
 
-// endsUnread names the step that comes first where database came back from a backup of an older release: no
-// command applies a migration.
-func endsUnread(database string, err error) error {
-	if store.IsUndefinedTable(err) {
-		return fmt.Errorf("%s has no table of the ends yet: start one copy of this release that gets no calls, which makes the table, and run this again: %w", database, err)
-	}
-	return fmt.Errorf("%s: %w", database, err)
-}
-
 func (r reconciler) endAtBroker(ctx context.Context, end serviceends.End) (met enroll.Inspection, err error) {
 	err = pgx.BeginTxFunc(ctx, r.broker.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		met, err = r.enrollments.EndService(ctx, tx, end)
 		return err
 	})
 	return met, err
-}
-
-func sameRecord(a, b serviceends.End) bool { return a.Kind == b.Kind && a.Record == b.Record }
-
-// mergeEnds answers one end for each pod and each account of both sides: a pod's earliest and an account's
-// latest, with the reason and the operator of that one.
-func mergeEnds(sides ...[]serviceends.End) []serviceends.End {
-	var merged []serviceends.End
-	for _, end := range slices.Concat(sides...) {
-		i := slices.IndexFunc(merged, func(have serviceends.End) bool { return sameRecord(have, end) })
-		switch {
-		case i < 0:
-			merged = append(merged, end)
-		case end.Kind == serviceends.KindPod && end.At.Before(merged[i].At), end.Kind == serviceends.KindAccount && end.At.After(merged[i].At):
-			merged[i] = end
-		}
-	}
-	return merged
 }

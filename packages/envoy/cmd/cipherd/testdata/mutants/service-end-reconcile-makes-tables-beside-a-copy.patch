@@ -1,0 +1,16 @@
+# service-end-reconcile-makes-tables-beside-a-copy: in a rollout the command changes the tables under the copies that serve.
+# package: ./cmd/cipherd/
+# must fail: TestReconcileServiceEndsMakesTheTablesOfAnOlderBackup/login_while_a_copy_serves
+# must fail: TestReconcileServiceEndsMakesTheTablesOfAnOlderBackup/broker_while_a_copy_serves
+# must fail: TestReconcileServiceEndsMakesTheTablesOfAnOlderBackup/both_while_a_copy_serves
+--- a/packages/envoy/cmd/cipherd/reconcile_service_ends.go
++++ b/packages/envoy/cmd/cipherd/reconcile_service_ends.go
+@@ -108,7 +108,7 @@
+ 	if len(lacking) == 0 {
+ 		return nil
+ 	}
+-	err = enroll.RefuseBesideServing(ctx, st.Pool)
++	err = nil
+ 	var serving *enroll.StillServingError
+ 	switch {
+ 	case errors.As(err, &serving):

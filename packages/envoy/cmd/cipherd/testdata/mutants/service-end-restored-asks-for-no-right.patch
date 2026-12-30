@@ -1,0 +1,19 @@
+# service-end-restored-asks-for-no-right: a user that may not make the tables is not named with the right that it lacks.
+# package: ./cmd/cipherd/
+# must fail: TestEndRestoredRightsOnABackupOfAnotherRelease/a_user_that_may_not_make_tables
+# must fail: TestEndRestoredRightsOnABackupOfAnotherRelease/a_user_that_does_not_own_the_tables
+# must fail: TestReconcileServiceEndsMakesTheTablesOfAnOlderBackup/a_login_database_whose_user_may_not_make_tables_keeps_the_older_broker_database_as_it_is
+--- a/packages/envoy/cmd/cipherd/database_command.go
++++ b/packages/envoy/cmd/cipherd/database_command.go
+@@ -59,9 +59,9 @@
+ 		return false, fmt.Errorf("read whether the database's user may make tables: %w", err)
+ 	}
+ 	switch {
+-	case !creates:
++	case !creates && user == "":
+ 		return false, fmt.Errorf("it lacks tables of this release, and its user %s lacks the right to make them: CREATE on the schema %s", user, schema)
+-	case !owns:
++	case !owns && user == "":
+ 		return false, fmt.Errorf("it lacks tables of this release, and its user %s lacks the right to change those that are there: it does not own %s", user, check.Table)
+ 	}
+ 	return true, nil

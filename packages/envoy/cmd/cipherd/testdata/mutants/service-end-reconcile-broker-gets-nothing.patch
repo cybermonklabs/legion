@@ -4,10 +4,10 @@
 # must fail: TestStoredEndsAcrossCopiesAndRestores/ends-of-the-login-alone-and-a-restored-broker
 --- a/packages/envoy/cmd/cipherd/reconcile_service_ends.go
 +++ b/packages/envoy/cmd/cipherd/reconcile_service_ends.go
-@@ -96,7 +96,7 @@
- 		return reconciled{}, nil, endsUnread("the broker's database", err)
+@@ -150,7 +150,7 @@
+ 		return reconciled{}, nil, fmt.Errorf("the broker's database: %w", err)
  	}
- 	for _, end := range mergeEnds(atLogin, atBroker) {
+ 	for _, end := range serviceends.Merge(atLogin, atBroker) {
 -		met, err := r.endAtBroker(ctx, end)
 +		met, err := enroll.Inspection{}, error(nil)
  		if err != nil {

@@ -1,0 +1,14 @@
+# service-end-reconcile-allows-60-seconds: the command allows the clocks the default, so on a stack that allows more a machine login of an ended account stays.
+# package: ./cmd/cipherd/
+# must fail: TestReconcileServiceEndsAllowsTheClocksTheMostThatAStackCan
+--- a/packages/envoy/cmd/cipherd/reconcile_service_ends.go
++++ b/packages/envoy/cmd/cipherd/reconcile_service_ends.go
+@@ -26,7 +26,7 @@
+ // reconcileSkew is the most that a stack can allow its clocks, since the command does not know what this one allows: with
+ // less, a machine login of an ended account could stay and nobody would see it. With more than the stack's own, a
+ // machine whose token is a few minutes younger than the end logs in once more.
+-const reconcileSkew = config.MaxProofSkewSeconds * time.Second
++const reconcileSkew = 60 * time.Second
+ 
+ func runReconcileServiceEnds(ctx context.Context, stdout, stderr io.Writer) int {
+ 	cfg, err := config.LoadDatabases(os.Getenv)

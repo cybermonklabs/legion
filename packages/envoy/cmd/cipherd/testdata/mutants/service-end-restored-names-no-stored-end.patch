@@ -1,0 +1,14 @@
+# service-end-restored-names-no-stored-end: the command names no end that it stored.
+# package: ./cmd/cipherd/
+# must fail: TestEndRestoredRightsStoresTheEndsOfTheLog
+--- a/packages/envoy/cmd/cipherd/end_restored_rights.go
++++ b/packages/envoy/cmd/cipherd/end_restored_rights.go
+@@ -251,7 +251,7 @@
+ 	}
+ 	fmt.Fprintf(w, "lines %q: %d\n", api.OperatorActMessage, l.acts())
+ 	fmt.Fprintf(w, "  ends stored: %d\n", len(stored))
+-	for _, end := range stored {
++	for _, end := range stored[:0] {
+ 		what := "pod"
+ 		if end.Kind == serviceends.KindAccount {
+ 			what = "account"

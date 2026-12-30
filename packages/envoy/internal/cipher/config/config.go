@@ -2962,6 +2962,21 @@ func requiredSetting(name, value string) error {
 	return nil
 }
 
+// MaxProofSkewSeconds is the most that BROKER_PROOF_SKEW_SECONDS takes.
+const MaxProofSkewSeconds = 300
+
+// LoadDatabases reads the settings of the two databases alone, for a command that needs no other.
+func LoadDatabases(getenv func(string) string) (Config, error) {
+	cfg, err := LoadDatabase(getenv)
+	if err != nil {
+		return Config{}, err
+	}
+	if err := loadNATSLoginDatabase(getenv, &cfg.NATS); err != nil {
+		return Config{}, err
+	}
+	return cfg, nil
+}
+
 func LoadDatabase(getenv func(string) string) (Config, error) {
 	cfg := Config{DatabaseURL: getenv("BROKER_DATABASE_URL")}
 	if err := databasePlaceholderNamed("BROKER_DATABASE_URL", cfg.DatabaseURL); err != nil {
@@ -3443,7 +3458,7 @@ func Load(getenv func(string) string) (Config, error) {
 	}{
 		{"BROKER_LEASE_SECONDS", &cfg.LeaseSeconds, 900, 1, 3600},
 		{"BROKER_SESSION_CARRY_SECONDS", &cfg.SessionCarrySeconds, 43200, 0, 86400},
-		{"BROKER_PROOF_SKEW_SECONDS", &cfg.ProofSkewSeconds, 60, 1, 300},
+		{"BROKER_PROOF_SKEW_SECONDS", &cfg.ProofSkewSeconds, 60, 1, MaxProofSkewSeconds},
 		{"BROKER_ACCESS_TOKEN_SECONDS", &cfg.AccessTokenSeconds, 900, 1, 3600},
 		{"BROKER_LAUNCHER_CREDENTIAL_SECONDS", &cfg.LauncherCredentialSeconds, 2592000, 1, 2592000},
 		{"BROKER_SWEEP_SECONDS", &cfg.SweepSeconds, 5, 1, 60},
