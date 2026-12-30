@@ -1,0 +1,14 @@
+# nats-callout-reads-the-held-list-uncounted: a sign-in's read of the list is not counted, so an outage of its table shows nowhere.
+# package: ./cmd/cipherd/
+# must fail: TestTheListOfProjectsCountsUnderAWordOfItsOwn
+--- a/packages/envoy/cmd/cipherd/session_paths_boot.go
++++ b/packages/envoy/cmd/cipherd/session_paths_boot.go
+@@ -110,7 +110,7 @@
+ func (p sessionPaths) holdList(ctx context.Context, session string, list sessionlist.List, lasts time.Duration) (string, []string, error) {
+ 	ended := p.metrics.Reading(ctx, natscallout.ReadProjectList)
+ 	id, differs, err := p.lists.Hold(ctx, session, list, lasts)
+-	ended(natscallout.ReadOK, err)
++	_ = ended
+ 	return id, differs, err
+ }
+ 
