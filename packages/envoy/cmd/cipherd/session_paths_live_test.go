@@ -53,6 +53,7 @@ type pathStand struct {
 	cluster                  *oidctest.Issuer
 	key                      *oidctest.Key
 	brokers                  []*brokerProcess
+	generation               int64
 }
 
 func nativeBuild(times string) cmdtest.Command {
@@ -87,10 +88,10 @@ func newPathStandOn(t *testing.T, databaseURL string, build cmdtest.Command, obs
 	server, hub := testnats.StartWithCalloutServer(t, keys, observers...)
 	s := &pathStand{
 		server: server, hub: hub, databaseURL: databaseURL, keys: keys, cluster: cluster, key: key,
-		binary: cmdtest.BuildCommand(t, build),
+		binary: cmdtest.BuildCommand(t, build), generation: 1,
 	}
 	s.env = append(append(exchangeEnv(t, s.databaseURL, cluster, github, longAccessSeconds), calloutSeedEnv(t, keys)...),
-		giveUpLine(t), "BROKER_NATS_URLS="+s.hub, "BROKER_NATS_K8S_AUDIENCE="+pathHubAudience,
+		giveUpLine(t), "CIPHER_TEST_LOGIN_SECOND="+loginSecond.String(), "BROKER_NATS_URLS="+s.hub, "BROKER_NATS_K8S_AUDIENCE="+pathHubAudience,
 		"BROKER_NATS_SERVICES=operator/-/*="+pathOperator+" session-move/-/*="+pathMover, "BROKER_NATS_NATIVE_INSTALL="+pathInstall)
 	return s
 }

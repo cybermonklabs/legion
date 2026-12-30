@@ -1,9 +1,9 @@
 # nats-session-path-login-change-drops-what-the-release-before-reads: a change of the login's tables drops a column that the release before still reads, so its copies refuse the sessions.
 # package: ./cmd/cipherd/
-# must fail: TestAChangeOfTheTablesKeepsNoSessionOutOfALoneOrAnOlderCopy/7-the-release-before-serves-on-the-changed-tables
+# must fail: TestTheReleaseBeforeLetsEachNewSessionInAtItsFirstTryOnTheChangedTables/7-the-release-before-serves-on-the-changed-login
 --- a/packages/envoy/cmd/cipherd/quiet_migration_live_test.go
 +++ b/packages/envoy/cmd/cipherd/quiet_migration_live_test.go
-@@ -32,7 +32,7 @@
+@@ -31,7 +31,7 @@
  }
  
  var (

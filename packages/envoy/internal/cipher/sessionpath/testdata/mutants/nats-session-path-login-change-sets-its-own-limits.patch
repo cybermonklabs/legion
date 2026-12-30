@@ -1,0 +1,14 @@
+# nats-session-path-login-change-sets-its-own-limits: a change in one query may set how long it waits and runs, and holds each sign-in up for as long.
+# package: ./internal/pgmigrate/
+# must fail: TestTheOneQueryMarkerIsReadOnTheFirstLineAndByNoOtherRunner
+--- a/packages/envoy/internal/pgmigrate/onequery.go
++++ b/packages/envoy/internal/pgmigrate/onequery.go
+@@ -77,7 +77,7 @@
+ func refuseInOneQuery(sql string) error {
+ 	code := strings.ToLower(WithoutComments(sql))
+ 	for _, setting := range []string{"lock_timeout", "statement_timeout", "transaction_timeout"} {
+-		if strings.Contains(code, setting) {
++		if false && strings.Contains(code, setting) {
+ 			return fmt.Errorf("it names %s, and a migration in one query ends after %s, since it holds up every read of its tables: remove the setting", setting, oneQueryTime)
+ 		}
+ 	}
