@@ -1,5 +1,5 @@
 -- 20261230031032_asks_approval_decodes.up.sql — the database refuses an approval ask whose approval
--- holds a key its Go type does not name exactly, or a value docs.ScanAsk cannot decode, under the
+-- holds a key its Go type does not name exactly, or a value asks.Scan cannot decode, under the
 -- name asks_approval_kind_check.
 --
 -- Why it exists. asks_approval_kind_check (20261102110100) tests the approval's keys by their exact
@@ -7,7 +7,7 @@
 -- on any value nested past 10,000 levels. So "Version": 1.5, "Name": 5 or "verſion": 1.5 beside the
 -- exact key, or a key holding arrays 10,001 deep, passes the check and then fails every read of the
 -- ask: the ask, its issue, the Inbox, the answer, and each new version of its document, which
--- docs.OpenApprovalAsk reads it for. 0053's comment names this fix and gives it to
+-- asks.OpenRequest reads it for. 0053's comment names this fix and gives it to
 -- dispatch://LEGION-429, which does not exist; it is dispatch://INFRA-10391.
 --
 -- The rule, for two reasons. First, every key of the approval is a JSON name of the Go type at its
@@ -17,22 +17,25 @@
 -- refuses every other key, also one that Go would ignore or decode. Second, each value of such a key
 -- has a JSON type its field decodes, or is null; each document is an object; each scope is a string
 -- or null; and each int is written as an integer within int64 (jsonb keeps 1.0 as written, and an int
--- does not decode it): a value that fails here fails ScanAsk itself. The lead's four values and each
+-- does not decode it): a value that fails here fails asks.Scan itself. The lead's four values and each
 -- document's values other than the fraction are the check's own test, so a non-object approval or
 -- documents is left to it. With keys and types both tested, no value nests deeper than these levels.
 --
--- Why a trigger, not the check redefined. A check added to asks takes ACCESS EXCLUSIVE on it, which the
--- migration-lock test refuses on asks, a table of its held list (store/README.md, Rolling releases).
--- So, as 20261225135946 does for issues, a row trigger judges each insert of an approval ask, and each
--- update that leaves an approval ask with a kind or an approval other than it had, and raises
--- check_violation naming asks_approval_kind_check: a reader of the error sees one constraint. The
--- update trigger has no column list, so it also judges an approval that a BEFORE trigger of another
--- column rewrites, and it compares the approval as text, since jsonb compares numbers by value and
--- holds 1 and 1.0 equal; an update that leaves both as they were runs no function. Both triggers are
--- ENABLE ALWAYS, so a write under session_replication_role = replica is judged too; only
--- `alter table asks disable trigger` turns them off. The predicate runs under search_path pg_catalog,
--- pg_temp, so a schema of the caller's cannot supply a built-in it calls, nor a temporary table a type
--- it names; the trigger function names it with its schema.
+-- Why a trigger, not the check redefined. A check added to asks takes ACCESS EXCLUSIVE on it, which
+-- stops every read of asks. The migration-lock test refuses that lock on asks, a table of its held
+-- list, to a migration that testdata/lock_form_migrations.txt does not name (store/README.md, Rolling
+-- releases), and busy_tables.txt gives asks as free of every holder at 16% of the sampled moments of
+-- production, and of every writer at 100%. A trigger takes SHARE ROW EXCLUSIVE, which waits for
+-- writers alone. So, as 20261225135946 does for issues, a row trigger judges each insert of an
+-- approval ask, and each update that leaves an approval ask with a kind or an approval other than it
+-- had, and raises check_violation naming asks_approval_kind_check: a reader of the error sees one
+-- constraint. The update trigger has no column list, so it also judges an approval that a BEFORE
+-- trigger of another column rewrites, and it compares the approval as text, since jsonb compares
+-- numbers by value and holds 1 and 1.0 equal; an update that leaves both as they were runs no
+-- function. Both triggers are ENABLE ALWAYS, so a write under session_replication_role = replica is
+-- judged too; only `alter table asks disable trigger` turns them off. The predicate runs under
+-- search_path pg_catalog, pg_temp, so a schema of the caller's cannot supply a built-in it calls, nor
+-- a temporary table a type it names; the trigger function names it with its schema.
 --
 -- Why AFTER. An AFTER row trigger reads the row after every BEFORE trigger has run, as a check does,
 -- so a BEFORE trigger added later cannot change the approval after the rule has judged it, whatever
@@ -144,7 +147,7 @@ begin
     into checked, refused, first_refused
     from public.asks where kind = 'approval';
   if refused > 0 then
-    raise exception '% of the % stored approval asks hold an approval with a key its Go type does not name exactly, or a value docs.ScanAsk does not decode, % first by id: repair each before this migration', refused, checked, first_refused
+    raise exception '% of the % stored approval asks hold an approval with a key its Go type does not name exactly, or a value asks.Scan does not decode, % first by id: repair each before this migration', refused, checked, first_refused
       using errcode = 'check_violation', constraint = 'asks_approval_kind_check';
   end if;
   raise notice 'asks_approval_decodes holds for each of the % stored approval asks', checked;
