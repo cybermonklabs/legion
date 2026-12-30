@@ -35,6 +35,7 @@ func TestALossIsToldWhereTheRelayStartsAnewDuringTheJudgement(t *testing.T) {
 	rig.requireOwed(t, "before it is handed over", lost)
 	first := rig.attach(t, answerReceived)
 	first.receive(t, 1)
+	rig.awaitStartJudged(t)
 	look, err := rig.relays.lookAtOneExpiry(testwait.Context(t), rig.sessionID)
 	if err != nil || look.answer == nil || look.answer.Relay == nil || look.answer.Position.Consumer != 1 || look.answer.Position.FloorConsumer != 0 {
 		t.Fatalf("UNKNOWN: the look at the consumer is %+v (%v), want one delivery that waits for its answer at a relay here", look, err)

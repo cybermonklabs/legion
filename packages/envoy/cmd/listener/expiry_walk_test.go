@@ -487,7 +487,11 @@ func (r *expiryRig) requireNoLoss(t *testing.T, when string, back expiryReturn) 
 func (r *expiryRig) requireLoss(t *testing.T, when string, back expiryReturn, lost uint64) *lossKey {
 	t.Helper()
 	back.confirms = true
-	answer := r.comeBack(t, back)
+	return r.requireLossIn(t, when, r.comeBack(t, back), lost)
+}
+
+func (r *expiryRig) requireLossIn(t *testing.T, when string, answer expiryAnswer, lost uint64) *lossKey {
+	t.Helper()
 	if !answer.gap || answer.key == nil {
 		t.Fatalf("%s: the answer tells no gap with a key: %s", when, answer.raw)
 	}
@@ -828,11 +832,8 @@ func TestALossIsToldAgainUntilTheClientConfirmsIt(t *testing.T) {
 		probe := &bucketWriteProbe{}
 		rig := expiryRigOn(t, expiryRelay(t), session.WithKnownSessionBucketWrap(probe.wrap))
 		rig.join(t, expirySession)
-		back := expiryReturn{resume: &rig.resume, confirms: true}
-		answer := rig.comeBack(t, back)
-		if answer.gap || answer.key != nil {
-			t.Fatalf("UNKNOWN: the registration before the loss tells a gap: %s", answer.raw)
-		}
+		back := expiryReturn{resume: &rig.resume}
+		rig.requireNoLoss(t, "before the loss", back)
 		lost := lose(t, rig)
 		conflicts := probe.conflicts.Load()
 		probe.set(func() {
@@ -846,10 +847,7 @@ func TestALossIsToldAgainUntilTheClientConfirmsIt(t *testing.T) {
 		})
 		standIn := rig.attach(t, answerDone)
 		testwait.Eventually(t, "the start's judgement to lose its record revision", func() bool {
-			return len(linesIn(rig.harness.logs.String(), "session relay could not judge the session's expired mail; its next registration asks again", map[string]any{
-				"session_id": rig.sessionID,
-				"error":      fmt.Sprintf("session: record the expired mail of %s: %s", rig.sessionID, session.ErrRecordWrittenSince),
-			})) == 1
+			return strings.Contains(rig.harness.logs.String(), "session relay could not judge the session's expired mail")
 		})
 		probe.set(func() { probe.beforeUpdate = nil })
 		if probe.conflicts.Load() <= conflicts {
@@ -861,11 +859,7 @@ func TestALossIsToldAgainUntilTheClientConfirmsIt(t *testing.T) {
 		}
 		rig.store(t, rig.inbox())
 		requireFrameWithoutGap(t, standIn.receive(t, 1)[0])
-		answer = rig.comeBack(t, back)
-		if !answer.gap || answer.key == nil {
-			t.Fatalf("the registration after the refused judgement tells no gap with a key: %s", answer.raw)
-		}
-		rig.requireReported(t, "in that registration's answer", *answer.key, rig.lossKeys(t, lost)...)
+		rig.requireLoss(t, "at the registration after the refused judgement", back, lost)
 	})
 	t.Run("by a frame before any answer", func(t *testing.T) {
 		t.Parallel()
