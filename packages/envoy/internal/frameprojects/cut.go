@@ -54,6 +54,9 @@ var followerEventTypes = []string{
 	subscriptionRemoveRequested, "subscription.removed",
 }
 
+// IsFollowerEvent reports whether an event of kind names in session_id the agent that follows or stops following something.
+func IsFollowerEvent(kind string) bool { return slices.Contains(followerEventTypes, kind) }
+
 // Cut returns the message without what its Dispatch event holds that the reader may not see, and
 // the text itself where there is nothing to cut.
 //
@@ -79,7 +82,7 @@ func (t Text) Cut(reader Reader) (shown []byte, err error) {
 	if err != nil {
 		return nil, err
 	}
-	followerEvent := slices.Contains(followerEventTypes, kind)
+	followerEvent := IsFollowerEvent(kind)
 	originalBody := payload["body"]
 	projected, err := contracts.ProjectableDispatchEvent(kind).Apply(event["payload"], payload, reader.Sees,
 		reader.SeesUnknownQuote, reader.seesUnplaced)
@@ -279,7 +282,7 @@ func (r Reader) hideSessions(kind string, payload map[string]json.RawMessage) (b
 	_, changed := payload[approvalFollowers]
 	delete(payload, approvalFollowers)
 	others := func(id string) bool { return id != r.Session }
-	if follower, named := payload["session_id"]; named && slices.Contains(followerEventTypes, kind) &&
+	if follower, named := payload["session_id"]; named && IsFollowerEvent(kind) &&
 		others(roleframe.JSONText(follower)) && !r.seesUnplaced() {
 		delete(payload, "session_id")
 		changed = true

@@ -1,6 +1,8 @@
 kind: Fixed
 body: |-
   The event lists of Dispatch name nothing that their reader may not see. An event that the reader does see no longer names a hidden agent, issue, document, question, pull request or result, no longer quotes a hidden post, and no longer gives a limited member a priority or the name of somebody they do not know. This holds for the event log, for the events of an issue or a document and for the events of many issues, in both versions of the API.
+  Where a pull request moves between issues, its event no longer gives the reason if the move or the reason names a hidden issue. This also holds for the event that an agent's session gets.
+  A limited member does not learn a project's default assignee or who set it.
   A limited member can now read `GET /api/v1/events/log`, `GET /api/v2/events` and `GET /api/v2/events/pages`, which refused them before.
   While every project is public and nobody is a limited member, no answer changes.
 time: 2026-12-30T14:15:00Z

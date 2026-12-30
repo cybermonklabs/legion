@@ -286,7 +286,7 @@ func (d *socketEventDelivery) directConversationEventVisible(event model.Event) 
 		return true, nil
 	}
 	arguments := []any{event.ID, event.CreatedAt}
-	condition, judged := directConversationEventVisibleSQL(caller, &arguments)
+	condition, judged := directConversationEventVisibleSQL(caller, &arguments, nil)
 	if !judged {
 		return true, nil
 	}

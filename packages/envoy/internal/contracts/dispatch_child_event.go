@@ -10,7 +10,8 @@ const (
 )
 
 // DispatchChildEventTypes names the parent-owned events that also expose the child's project.
-// Both the listener and the activity queries must apply the child's visibility to these events.
+// The listener and the records of a project's issues must apply the child's visibility to these events.
+// Dispatch's event routes leave it to the row security of the events table.
 func DispatchChildEventTypes() []string {
 	return []string{DispatchChildAdded, DispatchChildRemoved, DispatchChildStatus}
 }

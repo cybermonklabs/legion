@@ -7,6 +7,8 @@ import (
 	"maps"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/prtext"
 )
 
 // DispatchPayloadSummary is the one-line summary in an outbox envelope. A listener uses the
@@ -293,6 +295,11 @@ func redactDispatchIssueEvent(kind string, payload map[string]json.RawMessage, s
 	nullKey("parent")
 	nullKey("priority_from")
 	if kind == "issue.pull_request_attribution_changed" {
+		if raw, given := payload["reason"]; given && (hiddenKey(payload["from"]) || hiddenKey(payload["to"]) ||
+			slices.ContainsFunc(prtext.Keys(strings.ToUpper(jsonText(raw))), hidden)) {
+			delete(payload, "reason")
+			changed = true
+		}
 		nullKey("from")
 		nullKey("to")
 	}
@@ -343,9 +350,20 @@ func redactEventReferences(payload map[string]json.RawMessage, sees func(string)
 		delete(payload, referencesChangedTruncatedKinds)
 		changed = true
 	}
+	hidden, err := KeepDispatchReferences(payload, func(reference DispatchReference) bool {
+		return !slices.ContainsFunc(reference.NamedProjects(), func(project string) bool {
+			return project == "" && !allowed(seesUnplaced) || project != "" && !sees(project)
+		})
+	})
+	return changed || hidden, err
+}
+
+// KeepDispatchReferences takes out of the payload of an event each changed reference that keeps refuses, and reports whether
+// that changed the payload.
+func KeepDispatchReferences(payload map[string]json.RawMessage, keeps func(DispatchReference) bool) (bool, error) {
 	raw := payload[referencesChanged]
 	if len(raw) == 0 {
-		return changed, nil
+		return false, nil
 	}
 	var values []json.RawMessage
 	if err := json.Unmarshal(raw, &values); err != nil {
@@ -360,14 +378,12 @@ func redactEventReferences(payload map[string]json.RawMessage, sees func(string)
 		if reference.Kind == "" {
 			return false, fmt.Errorf("reference change has no kind")
 		}
-		if !slices.ContainsFunc(reference.NamedProjects(), func(project string) bool {
-			return project == "" && !allowed(seesUnplaced) || project != "" && !sees(project)
-		}) {
+		if keeps(reference) {
 			kept = append(kept, value)
 		}
 	}
 	if len(kept) == len(values) {
-		return changed, nil
+		return false, nil
 	}
 	if len(kept) == 0 {
 		delete(payload, referencesChanged)
