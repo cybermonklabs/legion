@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/core"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 // Each read's pass returns a result of PrerequisitesOnly authority, nothing that claims effective
@@ -770,7 +770,7 @@ func TestTheStepReadChecksTheExpectedRender(t *testing.T) {
 		t.Helper()
 		require.NoError(t, os.WriteFile(s.in.ExpectedRender, []byte(text), 0o600))
 	}
-	stepDenies := []string{bus.CatchupSessionSubjects, "$JS.API.CONSUMER.CREATE.*", "$JS.API.CONSUMER.DURABLE.CREATE.>"}
+	stepDenies := append(natslayout.SessionCallSubjects(), "$JS.API.CONSUMER.CREATE.*", "$JS.API.CONSUMER.DURABLE.CREATE.>")
 	t.Run("all-four-denies", func(t *testing.T) {
 		s := releaseStack(t)
 		expected(t, s, stepRender(t, operator(append(requiredSubjects(), stepDenies...)...)))
@@ -783,17 +783,19 @@ func TestTheStepReadChecksTheExpectedRender(t *testing.T) {
 			expected(t, s, stepRender(t, operator(append(without(missingRows[name]), stepDenies...)...)))
 			result, err := s.stepRead()
 			requireRefused(t, result, err, Refusal{Rule: RuleUserAdmitsRequiredDeny, Object: s.in.ExpectedRender,
-				Users: []AdmittingUser{{Name: "example-operator", Account: "CLIENTS", Subjects: []string{missingRows[name]}}}})
+				Users: []AdmittingUser{{Name: "example-operator", Subjects: []string{missingRows[name]}}}})
 		})
 	}
 	t.Run("clients-user-missing-deny", func(t *testing.T) {
 		s := releaseStack(t)
 		text := stepRender(t)
-		require.Contains(t, text, "  CLIENTS {\n    users: [\n      # example-listener\n")
-		expected(t, s, strings.Replace(text, `"`+holdBarrier+`", `, "", 1))
+		require.Contains(t, text, "\n  CLIENTS {\n")
+		user := "    users: [\n      # example-operator\n      {\"nkey\": \"" + operatorKey + "\", \"permissions\": {\"publish\": {\"allow\": [\">\"], \"deny\": [\"" +
+			strings.Join(without(holdBarrier), "\", \"") + "\"]}}}\n    ]\n"
+		expected(t, s, strings.Replace(text, "\n  CLIENTS {\n", "\n  CLIENTS {\n"+user, 1))
 		result, err := s.stepRead()
 		requireRefused(t, result, err, Refusal{Rule: RuleUserAdmitsRequiredDeny, Object: s.in.ExpectedRender,
-			Users: []AdmittingUser{{Name: "example-listener", Account: "CLIENTS", Subjects: []string{holdBarrier}}}})
+			Users: []AdmittingUser{{Name: "example-operator", Account: "CLIENTS", Subjects: []string{holdBarrier}}}})
 	})
 	t.Run("absent", func(t *testing.T) {
 		s := releaseStack(t)

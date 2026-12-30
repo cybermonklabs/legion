@@ -1,0 +1,15 @@
+# nats-verify-catchup-session-publish-clients-only: catchup-session-publish judges the clients of CLIENTS alone, so a static user of $G may publish a session's call.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/catchup-session-static-user-in-the-global-account
+# must fail: TestTheVerifierRefuses/roles-session-static-user-in-the-global-account
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -992,7 +992,7 @@
+ }
+ 
+ func catchupSessionPublish(j *judge) {
+-	for _, o := range slices.Concat(j.placed(natslayout.ClientsAccount), j.placed(natslayout.GlobalAccount)) {
++	for _, o := range j.placed(natslayout.ClientsAccount) {
+ 		if o.hasGrant && o.Kind != natslayout.KindSession && slices.ContainsFunc(natslayout.SessionCallSubjects(), func(call string) bool { return publishes(o.grant, call) }) {
+ 			j.refuse(RuleCatchupSessionPublish, o.account, occupantName(o.Occupant), "it publishes a session's call beside the login that answers those")
+ 		}

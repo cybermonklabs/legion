@@ -1,6 +1,6 @@
 # nats-booking-role-notifications-delete: ROLE imports the stored-message delete of ENVOY_NOTIFICATIONS.
 # package: ./infra/core/
-# must fail: TestTheBookingImportsAreGone/containment/role/notifications-delete
+# must fail: TestTheBookingImportsAreGone/session/role/notifications-delete
 # package: ./natslayout/verify/
 # must fail: TestTheDeclaredStepsPass
 --- a/packages/envoy/natslayout/declared.go

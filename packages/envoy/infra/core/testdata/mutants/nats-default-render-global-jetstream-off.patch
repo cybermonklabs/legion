@@ -8,11 +8,11 @@
 # must fail: TestTheDefaultPlacesEveryUserAsOnMain/operator-held
 --- a/packages/envoy/infra/core/nats_auth.go
 +++ b/packages/envoy/infra/core/nats_auth.go
-@@ -396,6 +396,7 @@
+@@ -430,6 +430,7 @@
  func (a Authorization) render(header []string) string {
  	var b strings.Builder
  	b.WriteString(a.headerText(header))
 +	b.WriteString("accounts {\n  AUTH {\n  }\n}\n")
- 	b.WriteString("authorization {\n  users: [\n")
- 	a.writeUsers(&b, "    ")
- 	block, tail, timeout := a.calloutParts()
+ 	a.writeAuthorization(&b)
+ 	return b.String()
+ }

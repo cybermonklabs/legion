@@ -1,6 +1,6 @@
 # nats-readiness-msg-get-imported: ROLE also imports the stored-message get of envoy_fanout.
 # package: ./infra/core/
-# must fail: TestTheReadinessGetAnswersOnceInClientsAndRole/containment/role/msg-get
+# must fail: TestTheReadinessGetAnswersOnceInClientsAndRole/session/role/msg-get
 # package: ./natslayout/verify/
 # must fail: TestTheDeclaredStepsPass
 --- a/packages/envoy/natslayout/declared.go

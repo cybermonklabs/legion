@@ -508,7 +508,7 @@ func mainRender(t *testing.T) string {
 func stepRender(t *testing.T, users ...core.User) string {
 	t.Helper()
 	a := hubAuthorization(t, users...)
-	a.Layout = natslayout.StepContainment
+	a.Layout = natslayout.StepSession
 	return render(t, a)
 }
 
@@ -525,7 +525,7 @@ func heldRender(t *testing.T) string {
 		require.True(t, ok, "the fixture names no kind for %s", u.Name)
 		a.Users[i].Kind = kind
 	}
-	a.Layout, a.Held = natslayout.StepContainment, true
+	a.Layout, a.Held = natslayout.StepSession, true
 	return render(t, a)
 }
 

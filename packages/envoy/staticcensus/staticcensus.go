@@ -89,8 +89,8 @@ type StaticUsers struct{ users []staticUser }
 // render gains there is added here. It refuses each value it reads that is not of the form they
 // write: an nkey that is no public user key, a subject that is none, an import from an account that
 // the file does not declare, and an import of a subject with a placeholder ($1 or {{...}}), which
-// nats-server can replace there. It refuses an account whose name is not of capital letters, digits
-// and underscores, $SYS above all: nats-server imports services of $SYS into every account, and no
+// nats-server can replace there. It refuses an account other than $G whose name is not of capital
+// letters, digits and underscores, $SYS above all: nats-server imports services of $SYS into every account, and no
 // import in the file shows it. A refusal names the block and the key, and quotes no value, since
 // auth.conf can hold a credential.
 //
