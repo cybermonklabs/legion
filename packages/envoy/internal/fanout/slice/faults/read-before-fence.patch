@@ -1,0 +1,28 @@
+diff --git a/packages/envoy/internal/fanout/slice/takeover.go b/packages/envoy/internal/fanout/slice/takeover.go
+--- a/packages/envoy/internal/fanout/slice/takeover.go
++++ b/packages/envoy/internal/fanout/slice/takeover.go
+@@ -60,11 +60,7 @@
+ // a loss, and ErrStoreChanged where the place names another log or other mailboxes than those that stand.
+ func Take(ctx context.Context, cfg Config, d Takeover) (Start, error) {
+ 	cfg = cfg.withDefaults()
+-	owner, err := d.Claim(ctx, cfg.Slice)
+-	if err != nil {
+-		return Start{}, err
+-	}
+-	start := Start{Owner: owner, Taken: time.Now()}
++	start := Start{Taken: time.Now()}
+ 	log, err := storeOf(ctx, d.Log, bus.Stream)
+ 	if err != nil {
+ 		return Start{}, err
+@@ -76,6 +72,11 @@
+ 	if err := start.readKept(ctx, cfg, d); err != nil {
+ 		return Start{}, err
+ 	}
++	owner, err := d.Claim(ctx, cfg.Slice)
++	if err != nil {
++		return Start{}, err
++	}
++	start.Owner = owner
+ 	if err := start.lookAtPlace(ctx, cfg, d, log); err != nil {
+ 		return Start{}, err
+ 	}

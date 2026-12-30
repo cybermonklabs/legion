@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/first.go b/packages/envoy/internal/fanout/slice/first.go
+--- a/packages/envoy/internal/fanout/slice/first.go
++++ b/packages/envoy/internal/fanout/slice/first.go
+@@ -79,7 +79,7 @@
+ 		c.r.count.rowsLost.Add(1)
+ 		s.gapFirst = c.oweRowLost(s)
+ 	}
+-	if newest.Answer.Seq > s.row.Copy {
++	if newest.Answer.Seq > s.row.Copy && s.revision != 0 {
+ 		c.landed(s, newest)
+ 	}
+ 	c.send(s)

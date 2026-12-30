@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/fanout/slice/session.go b/packages/envoy/internal/fanout/slice/session.go
+--- a/packages/envoy/internal/fanout/slice/session.go
++++ b/packages/envoy/internal/fanout/slice/session.go
+@@ -364,9 +364,6 @@
+ 	if stands.revision != w.on {
+ 		switch compareRow(stands.row, w.row) {
+ 		case standingOlder:
+-			c.r.count.olderRows.Add(1)
+-			slog.ErrorContext(c.ctx, "fanout: an older row stood in place of the one the slice stored, and is written back whole",
+-				"slice", c.cfg.Slice, "session", w.s.name, "revision", stands.revision, "copy", w.row.Copy)
+ 		case standingOther:
+ 			c.stop(fmt.Errorf("%w: slice %d, revision %d", ErrRowContradicts, c.cfg.Slice, stands.revision))
+ 			return
