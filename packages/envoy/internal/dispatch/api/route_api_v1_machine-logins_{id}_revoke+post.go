@@ -3,7 +3,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
@@ -22,6 +22,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	ID:          &core.IdRoute{Reason: "a machine login id"},
 	ApproveOnly: true,
 	Shape: core.RouteShape{
-		Status: http.StatusOK, Response: wire.StateResponse{},
+		Status: http.StatusOK, Response: cipherwire.StateResponse{},
 	},
 })

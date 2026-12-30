@@ -8,9 +8,9 @@ package api
 import (
 	"reflect"
 
+	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/dispatchwire/invocations"
 	"github.com/sjawhar/envoy/dispatchwire/issues"
-	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
@@ -100,9 +100,9 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(docs.RebuildReport{}):   "ArtifactRebuildReport",
 	reflect.TypeOf(pmdoc.Candidate{}):      "TargetCandidate",
 
-	reflect.TypeOf(wire.PendingResponse{}):   "CredentialPendingResponse",
-	reflect.TypeOf(wire.PendingEntry{}):      "CredentialPendingRow",
-	reflect.TypeOf(wire.RecordSessionResp{}): "CredentialSession",
+	reflect.TypeOf(cipherwire.PendingResponse{}):   "CredentialPendingResponse",
+	reflect.TypeOf(cipherwire.PendingEntry{}):      "CredentialPendingRow",
+	reflect.TypeOf(cipherwire.RecordSessionResp{}): "CredentialSession",
 
 	reflect.TypeOf(goingplan.Plan{}):   "GoingPlan",
 	reflect.TypeOf(goingplan.Row{}):    "GoingPlanRow",

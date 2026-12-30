@@ -3,7 +3,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
@@ -20,7 +20,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:  (&server{Server: s}).listSignInsV2,
 		Resource: "signins", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Query:    core.BrokerListV2Query{},
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[wire.PersonSignInResp]{}, Refusals: core.BrokerRefusalAnswers(brokerSignInsCall)},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[cipherwire.PersonSignInResp]{}, Refusals: core.BrokerRefusalAnswers(brokerSignInsCall)},
 		Refusals: core.ListRefusals(core.BrokerRefusals(nil, brokerSignInsCall)...),
 	}
 })
