@@ -128,6 +128,11 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 	}
 	r.d = startDaemonLoggingFor(t, t, r.cfg, o, slog.New(r.daemon))
 	r.awaitReady(implementer)
+	_, implementerLaunch := firstMessageTaskAttempt(t, r, taskClient, issue, claim.RoleImplementer)
+	if held := r.claim(implementer); held.Session != implementerLaunch.Session {
+		t.Fatalf("claim %s runs session %s, want session %s of the launch Dispatch confirmed for the implementer task",
+			implementer, held.Session, implementerLaunch.Session)
+	}
 	impl := firstMessagePodClaim(t, r, implementer)
 	pod := impl.Locator.Sandbox
 	if pod == nil || pod.Container != runtime.IssuePodContainer {

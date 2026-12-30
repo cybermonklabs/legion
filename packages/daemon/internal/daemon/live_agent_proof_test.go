@@ -52,7 +52,7 @@ type liveAgentProof struct {
 	omp    string
 }
 
-func (r *liveAgentProof) claim(token claim.Token) api.OperatorClaim {
+func (r *liveAgentProof) listedClaim(token claim.Token) (api.OperatorClaim, int, bool) {
 	r.t.Helper()
 	status, body := r.d.request(http.MethodGet, "/legion/v1/operator/claims", nil, true)
 	if status != http.StatusOK {
@@ -64,24 +64,59 @@ func (r *liveAgentProof) claim(token claim.Token) api.OperatorClaim {
 	}
 	for _, held := range list.Claims {
 		if held.Token == token {
-			return held
+			return held, len(list.Claims), true
 		}
 	}
-	r.t.Fatalf("the operator's inventory does not list claim %s (%d shown)", token, len(list.Claims))
-	return api.OperatorClaim{}
+	return api.OperatorClaim{}, len(list.Claims), false
+}
+
+func (r *liveAgentProof) claim(token claim.Token) api.OperatorClaim {
+	r.t.Helper()
+	held, shown, found := r.listedClaim(token)
+	if !found {
+		r.t.Fatalf("the operator's inventory does not list claim %s (%d shown)", token, shown)
+	}
+	return held
 }
 
 func (r *liveAgentProof) awaitReady(token claim.Token) {
 	r.t.Helper()
 	var held api.OperatorClaim
-	r.await(string(token)+"'s pane to register and report ready", paneReady, func() bool {
-		held = r.claim(token)
+	var shown, unlisted int
+	var listed bool
+	var appeared time.Duration
+	started := time.Now()
+	ready := testwait.Holds(paneReady, 50*time.Millisecond, func() bool {
+		var found bool
+		held, shown, found = r.listedClaim(token)
+		if !found {
+			if listed {
+				r.t.Fatalf("claim %s left the operator's inventory (%d shown) before its pane reported ready; it was %s",
+					token, shown, held.State)
+			}
+			unlisted++
+			return false
+		}
+		if !listed {
+			listed, appeared = true, time.Since(started)
+		}
 		if claimHeldIn(held, supervise.StateFailed, nil) {
 			r.t.Fatalf("%s failed before its pane reported ready; its workers' output is under %s",
 				token, r.rt.paneLogs)
 		}
 		return claimHeldIn(held, supervise.StateReady, nil) || claimHeldIn(held, supervise.StateIdle, nil)
 	})
+	if !ready && !listed {
+		r.t.Fatalf("timed out after %s: the operator's inventory never listed claim %s (%d shown at the last read)",
+			paneReady, token, shown)
+	}
+	if !ready {
+		r.t.Fatalf("timed out after %s waiting for %s's pane to register and report ready; it is %s", paneReady, token, held.State)
+	}
+	if unlisted > 0 {
+		r.note("%s was not in the operator's inventory for its first %d reads, and was listed %s after the first read",
+			token, unlisted, appeared.Round(time.Millisecond))
+	}
 	r.note("%s is %s in session %s, plugin contract %d, process %s",
 		token, held.State, held.Session, held.PluginContract, held.Locator.Label())
 }
