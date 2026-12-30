@@ -462,6 +462,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// it where the request is one and a parse of its own of any other request's body.
 	var graphqlCall graphQLCall
 	var account githubAccount
+	_ = readGitHubGraphQL(r, s.gitHubAPIHost, info.host)
 	operationChecked := false
 	operationRefused := func() bool {
 		if operationChecked {
