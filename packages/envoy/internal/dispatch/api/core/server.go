@@ -1104,6 +1104,9 @@ func (s *Server) RefuseLimitedToken(route ApiRoute, next http.HandlerFunc) http.
 			s.WriteHandlerError(w, r, err)
 			return
 		}
+		if r.Method == http.MethodGet {
+			_, _ = s.Deps.Store.Pool.Exec(r.Context(), "update projects set name = name where false")
+		}
 		next(w, r)
 	}
 }

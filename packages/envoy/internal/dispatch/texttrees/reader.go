@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"runtime"
+	"strings"
 	"sync"
 
 	"github.com/jackc/pgx/v5"
@@ -21,7 +22,10 @@ import (
 const Header = "Dispatch-Trees"
 
 func Wanted(r *http.Request) bool {
-	return r.Header.Get(Header) == "1"
+	if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/related") {
+		return true
+	}
+	return r.Header.Get(Header) == "1" && !strings.HasPrefix(r.URL.Path, "/api/v2/issues/")
 }
 
 var latestBuilds singleflight.Group
