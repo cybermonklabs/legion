@@ -359,7 +359,7 @@ func TestMinutesAttributeReadsStoredCountsAndKeepsThoseAWriteLeavesUnchanged(t *
 			after, err := SetBlockBody(live, "timed-1", []*Node{paragraph}, nil)
 			holds("the edit beside duration "+row.Written, after, err)
 			if err == nil {
-				if err := RefuseMisreadWrite(live, after); err != nil {
+				if err := RefuseMisreadWrite(live, after, nil); err != nil {
 					t.Errorf("the edit beside duration %q reads back otherwise: %v", row.Written, err)
 				}
 				if err := RefuseMisreadDocument(after); err != nil {

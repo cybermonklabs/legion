@@ -296,6 +296,9 @@ type Service struct {
 	hostname                    string
 	logger                      *slog.Logger
 	beforePeerApply             func(room string)
+	readsBehind                 chan struct{}
+	beforeRowsBehindRead        func(room string)
+	beforeRowsBehindDecode      func(room string)
 
 	afterConditionalEditAdmission func(artifactID string)
 }
@@ -631,6 +634,10 @@ func New(deps Deps) *Service {
 	if blockIndexBound <= 0 {
 		blockIndexBound = deferBlockIndexBlocks
 	}
+	readsBehind := int32(store.DocumentChecksPoolSize)
+	if deps.Store != nil {
+		readsBehind = deps.Store.Pool.Sizes().DocumentChecks
+	}
 	readBudget := readBudgetFor(debug.SetMemoryLimit(-1))
 	processID := uuid.NewString()
 	persist := deps.Persistence
@@ -667,6 +674,7 @@ func New(deps Deps) *Service {
 		markingRule:       refs.BlockIndexMarkingRule,
 		blockIndexBound:   blockIndexBound,
 		reads:             newDocumentReads(readBudget),
+		readsBehind:       make(chan struct{}, readsBehind),
 		roomCap:           roomCap,
 		connectionCap:     connectionCap,
 		maxPendingItems:   maxUpdateItems,
@@ -1453,7 +1461,7 @@ func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledge
 		advanced = len(appended) > 0
 		exposedRepair = len(flush.repairs) > 0
 		if advanced {
-			inFlight = recordInFlightRun(inFlight, flush.cursor, appended)
+			inFlight = recordInFlightRun(inFlight, flush.cursor, appended, inFlightHeld)
 		}
 		captures = append(captures, flushCapture(flush))
 	}
@@ -1643,16 +1651,6 @@ func currentHistoryHead(ctx context.Context, q store.Queryer, artifactID string)
 		return historyHead{}, 0, fmt.Errorf("read document update cursor, history generation and deletes: %w", err)
 	}
 	return stored, deletes, nil
-}
-
-func currentHeadAndDeletes(ctx context.Context, q store.Queryer, artifactID string) (head, deletes int64, err error) {
-	if err := q.QueryRow(ctx, `
-		select coalesce(max(version), 0), (select coalesce(max(d.delete_count), 0) from artifact_deletions d where d.artifact_id = $1)
-		from doc_updates where artifact_id = $1
-	`, artifactID).Scan(&head, &deletes); err != nil {
-		return 0, 0, fmt.Errorf("read document update cursor: %w", err)
-	}
-	return head, deletes, nil
 }
 
 func transactionHistoryHead(ctx context.Context, tx pgx.Tx, artifactID string) (historyHead, error) {

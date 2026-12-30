@@ -278,7 +278,7 @@ func (r *StoreReport) Refused() bool {
 // that no row projects, named with its state.
 //
 // Two writes can state one fact twice by design and nothing here reads wrong for it: a tuple at
-// the source_event sentinel is outside both repeat keys, and the backfill writes every fact it
+// the source_event sentinel is outside every repeat key, and the backfill writes every fact it
 // cannot date from a row's own event at that sentinel, so two runs at once that both read a row
 // before either names its node each append a tuple stating the same fact. The current read takes
 // the newest asserting tuple per far end, which is that same fact, and this census counts nodes
