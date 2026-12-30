@@ -395,7 +395,7 @@ func (p *Persons) BoundManagedRecipient(ctx context.Context, claims identity.Pod
 	if !worker.Settings.protected(pod, held.Pod) {
 		return nil, ErrManagedPodUnverified
 	}
-	return p.managedRecipient(ctx, worker, claims, held.Pod, pod, nil)
+	return held, nil
 }
 
 // Admission protects controller references after the configured cutoff and permits only the
