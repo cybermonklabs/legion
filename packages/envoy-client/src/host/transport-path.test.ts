@@ -56,6 +56,7 @@ function token(
       approveRequest: null,
       path,
       pathProblem,
+      listDiffers: "",
       authority: rights,
     },
   };

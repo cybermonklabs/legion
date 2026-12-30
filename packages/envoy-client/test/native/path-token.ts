@@ -30,6 +30,7 @@ export function pathToken(accessToken: string, path: string, pathProblem = ""): 
       approveRequest: null,
       path,
       pathProblem,
+      listDiffers: "",
       authority: rightsTo("ACME"),
     },
   };

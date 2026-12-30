@@ -3,7 +3,8 @@ import { newDpopKey } from "@legion/cipher-client/dpop";
 import type { BrokerToken } from "@legion/cipher-client/token-client";
 import { decodeSignInAuthority } from "@legion/contracts/envoy-native";
 import { turn } from "@legion/test-fixtures/fake-clock";
-import { endsBeforeConnect, fakeConnection } from "../__tests__/nats-keeper-stand-ins";
+import { ProtocolHandler } from "@nats-io/nats-core/internal";
+import { endsBeforeConnect, fakeConnection, VIOLATION } from "../__tests__/nats-keeper-stand-ins";
 import {
   type BrokerNatsCredential,
   brokerNatsCredential,
@@ -55,8 +56,17 @@ function snapshot(number: number, path: string, renewsAt = Date.now() + 3_600_00
       approveRequest: null,
       path,
       pathProblem: "",
+      listDiffers: "",
       authority,
     },
+  };
+}
+
+function ofAnotherList(number: number): NatsToken {
+  const given = snapshot(number, "native");
+  return {
+    ...given,
+    token: { ...given.token, pathProblem: "another_list", listDiffers: "projects" },
   };
 }
 
@@ -341,8 +351,11 @@ async function nativeHost(...answers: readonly NatsToken[]) {
     startNative: async (given) => {
       paths.push("native");
       input = given;
-      first = await signIn();
-      given.connection(true);
+      first = await dial();
+      if (first.listDiffers() === undefined) {
+        first.admitted();
+        given.connection(true);
+      }
       return connection;
     },
     tell: () => {},
@@ -362,6 +375,9 @@ async function nativeHost(...answers: readonly NatsToken[]) {
     drops: () => input?.connection(false),
     makesRenewalDue: () => {
       isRenewalDue = true;
+    },
+    renewsForAnotherCaller: () => {
+      held = left.shift();
     },
   };
 }
@@ -422,5 +438,21 @@ test("a new sign-in never repeats the token of a sign-in that took over while th
   host.drops();
   await host.signIn();
   expect(host.shown).toEqual(["token-1", "token-2", "token-3"]);
+  await host.controller.close();
+});
+
+test("a first sign-in refused for another list of projects asks for one more token, and shows none once an answer to another caller names the relay", async () => {
+  const host = await nativeHost(ofAnotherList(1), ofAnotherList(2), snapshot(3, "legacy"));
+  const refusal = () => host.first?.refused(ProtocolHandler.toError(VIOLATION));
+  expect(refusal()).toEqual({ droppedBefore: false, dropped: false, listDiffers: "projects" });
+  expect(host.show(host.first)).toBe(true);
+  expect(refusal()).toEqual({ droppedBefore: false, dropped: true, listDiffers: "projects" });
+  await host.first?.renew();
+  expect(host.show(host.first)).toBe(true);
+  host.renewsForAnotherCaller();
+  expect(endsBeforeConnect(() => host.show(host.first))).toBe(true);
+  await turn();
+  expect(host.shown).toEqual(["token-1", "token-1", "token-2"]);
+  expect(host.paths).toEqual(["native", "relay"]);
   await host.controller.close();
 });
