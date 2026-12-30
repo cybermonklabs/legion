@@ -277,7 +277,7 @@ function AskRecordContext({
         <div className="mt-3 empty:hidden" data-ask-about="">
           <AskAnchorHeader ask={ask} inBlock={inBlock} palette={palette} tone="surface" />
           <OrphanedAnchorNotice artifactSlug={artifactSlug} ask={ask} palette={palette} />
-          <p className={`mt-1 empty:hidden ${tones.link}`}>
+          <p className={`mt-1 empty:hidden ${tones.link}`} data-quote-skip="">
             <AskBlockLink ask={ask} />
           </p>
         </div>

@@ -1661,7 +1661,7 @@ export function ProofDocument({
         // biome-ignore lint/plugin/literal-style: not a gap: the room of a block count, a button 44 px wide with 4 px before it
         className={`dispatch-doc relative${!page || hasBlockReferences ? " pr-12" : ""}`}
         {...{ [DOCUMENT_DRAWN_ATTRIBUTE]: editorHandle !== undefined || undefined }}
-        data-read-only={isClosed || schemaReadOnly}
+        data-read-only={editorAccess(page, isClosed, schemaReadOnly) !== "edit"}
         hidden={version !== undefined || admissionHidesEditor}
       >
         <div ref={root} />

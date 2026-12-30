@@ -794,6 +794,25 @@ test("a decision is drawn once, in its block, with its box in the pane's foot", 
   }
 });
 
+test("the document of a decision is a reader's in the pane, so its block draws no list to edit", async () => {
+  const { runtime, view } = renderPane({
+    ask: shipDecision(),
+    createEditor: drawShipItUnderRollout,
+    seed: (client) => seedDocument(client, document()),
+  });
+
+  try {
+    await drawnAt(runtime, "ship_it");
+    expect(runtime.editors[0]?.access).toBe("read");
+    expect(hostedBlock("ship_it").closest(".dispatch-doc")).toHaveAttribute(
+      "data-read-only",
+      "true"
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
 const REFERRING_BLOCK = SHIP_IT_BLOCK.replace(
   "Ship behind a flag?",
   "Ship behind dispatch://CORE-2?"

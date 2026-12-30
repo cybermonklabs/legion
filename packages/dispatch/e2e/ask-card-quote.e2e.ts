@@ -26,7 +26,17 @@ import {
   requestApproval,
   withOpenedAsk,
 } from "./api";
-import { asTester, defineRule, PROJECT, seedProject, seedSurface, selectWords } from "./ask-card";
+import {
+  asTester,
+  defineRule,
+  PICTURE_LINE,
+  PROJECT,
+  REF_LINE,
+  RUN_LINK,
+  seedProject,
+  seedSurface,
+  selectWords,
+} from "./ask-card";
 import {
   COMMENT_QUOTE,
   COMMENT_REWRITTEN,
@@ -2502,8 +2512,13 @@ test("in the Inbox a decision's card offers Quote reply and Define, and its bloc
   await page.goto(`/?item=${block.askId}`);
   const frame = inboxPane(page).locator('[data-proof-block-type="ask"]');
   await expect(frame).toBeVisible();
+  const options = await frame.locator("fieldset").boundingBox();
   await selectWords(frame.locator("[data-proof-block-content]"), "flip audit");
   expect(await barActions(page)).toEqual(["Quote replyq", "Defined"]);
+  expect(
+    await frame.locator("fieldset").boundingBox(),
+    "the options' place with words of the question selected"
+  ).toEqual(options);
   await page.keyboard.press("q");
   const answer = inboxPane(page).locator(
     `[data-ask-card="${block.askId}"] [data-held-foot] [data-ask-answer]`
@@ -2520,12 +2535,10 @@ test("in the Inbox a decision's card offers Quote reply and Define, and its bloc
   );
   expect(await barActions(page)).toEqual(["Quote replyq", "Defined"]);
   await page.keyboard.press("q");
-  await expect(answer).toHaveValue(/^> flip audit run before the ledger moves\?\n/);
-  await expect(answer).toHaveValue(/\n> Run it first\n\n$/);
-  expect(
-    (await answer.inputValue()).match(/Run it first/g),
-    "the option, quoted once"
-  ).toHaveLength(1);
+  await expectQuoted(
+    answer,
+    `> flip audit run before the ledger moves? The run that found it: ${RUN_LINK} ${REF_LINE} ${PICTURE_LINE}\n>\n> Run it first\n\n`
+  );
 });
 
 // SLOW(>=2s): the phone Inbox, a touch selection's settling time, and one quote.
