@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -53,10 +54,8 @@ func buildSearchIndexesWhereSmall(ctx context.Context, database *store.Store, fo
 			waited = true
 			slog.Info("dispatch: another session holds the search index build's advisory lock; waiting for it", "key", store.SearchIndexLockKey)
 		}
-		select {
-		case <-ctx.Done():
+		if clock.Real().Sleep(ctx, pause) != nil {
 			return true
-		case <-time.After(pause):
 		}
 		pause = store.NextKeyPollPause(pause)
 	}

@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  The OpenAPI description of an issue priority and the `priority` field of the `dispatch_issue`
+  and `dispatch_issue_update` tools now give one wording of what a numeric level still changes.
+  Board rank, not the level, orders admission, the merge window and the next issue. Two P0
+  effects remain until a later change retires them: P0 starts bypass ordinary start limits,
+  subject to a separate P0 cap, and P0 work uses the high model-gateway class. A holder's
+  resolved priority decides which cap counts it and which gateway class it gets. Before, the
+  OpenAPI description and the tool descriptions said different things, and neither named the
+  gateway class.
+time: 2026-12-29T23:35:15Z
+custom:
+    Issue: priority-level-words

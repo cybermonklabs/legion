@@ -871,7 +871,7 @@ describe("envoy OMP extension", () => {
         sessionManager: {
           ...base.sessionManager,
           getBranch: () => transcript,
-          getEntries: () => transcript,
+          getEntries: () => [...transcript, ...fixture.lines],
         },
       };
       await fixture.handlers.get("session_start")?.({}, resumed);
@@ -897,7 +897,7 @@ describe("envoy OMP extension", () => {
         sessionManager: {
           ...base.sessionManager,
           getBranch: () => transcript,
-          getEntries: () => transcript,
+          getEntries: () => [...transcript, ...fixture.lines],
         },
       };
       await fixture.handlers.get("session_start")?.({}, resumed);
@@ -944,7 +944,7 @@ describe("envoy OMP extension", () => {
         sessionManager: {
           ...base.sessionManager,
           getBranch: () => transcript,
-          getEntries: () => transcript,
+          getEntries: () => [...transcript, ...fixture.lines],
         },
       };
       await fixture.handlers.get("session_switch")?.({ reason: "resume" }, switched);
@@ -1015,7 +1015,7 @@ describe("envoy OMP extension", () => {
         sessionManager: {
           ...base.sessionManager,
           getBranch: () => earlier,
-          getEntries: () => earlier,
+          getEntries: () => [...earlier, ...fixture.lines],
         },
       };
       await fixture.handlers.get("session_start")?.({}, rolledBack);
@@ -1069,7 +1069,7 @@ describe("envoy OMP extension", () => {
         sessionManager: {
           ...base.sessionManager,
           getBranch: () => transcript,
-          getEntries: () => transcript,
+          getEntries: () => [...transcript, ...fixture.lines],
         },
       };
       await fixture.handlers.get("session_start")?.({}, watched);

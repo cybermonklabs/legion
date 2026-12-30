@@ -106,8 +106,12 @@ $$;
 -- that project can no longer be read: a post whose issue or document went first in the same
 -- transaction. An owner of no project, a post on an agent conversation's file or a direct message,
 -- has no copy, and nothing is deleted.
+--
+-- It runs as its owner, as the document mark's two functions below do. With the writer's rights it
+-- would miss each copy, issue or document that a row policy hides from the writer, and no error would
+-- say so.
 create function public.meaning_vectors_owner_hidden() returns trigger
-language plpgsql as $$
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
   v_project text;
   v_found boolean;
@@ -144,6 +148,7 @@ begin
   return null;
 end;
 $$;
+revoke all on function public.meaning_vectors_owner_hidden() from public;
 
 -- The hiding writes' triggers - each hard delete, and a post's soft delete - are created in the six
 -- migrations after this one, one existing table each (20261222230002 to 20261222230007), so that
@@ -159,15 +164,16 @@ $$;
 -- at its commit, as a hard delete does; the mark's clear queues the repair that copies its windows
 -- again.
 create function public.meaning_vectors_document_marked() returns trigger
-language plpgsql as $$
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
   perform public.meaning_vectors_delete_copies(a.project_key, 'document_block', array[a.id::text], array[a.id::text])
      from public.artifacts a where a.id = new.artifact_id and a.kind = 'doc';
   return null;
 end;
 $$;
+revoke all on function public.meaning_vectors_document_marked() from public;
 create function public.meaning_vectors_document_unmarked() returns trigger
-language plpgsql as $$
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
   if not exists (select 1 from public.artifact_deletions d where d.artifact_id = old.artifact_id and d.deleted_at is not null) then
     perform public.meaning_vectors_queue_owner_if_source('document_block', old.artifact_id::text);
@@ -175,4 +181,5 @@ begin
   return null;
 end;
 $$;
+revoke all on function public.meaning_vectors_document_unmarked() from public;
 

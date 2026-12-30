@@ -15,7 +15,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -317,7 +316,7 @@ func ReadOnSavepoint(ctx context.Context, tx pgx.Tx, read func(pgx.Tx) error) (r
 	readErr = read(tx)
 	end := "rollback to savepoint " + savepoint + "; release savepoint " + savepoint
 	_, err := tx.Exec(ctx, end)
-	if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "57014" {
+	if store.ReadCancellation(ctx, err) == store.TimedOut {
 		if readErr == nil {
 			readErr = fmt.Errorf("the rollback to the read's savepoint was cancelled, so it ran again: %w", err)
 		}
@@ -332,7 +331,7 @@ func ReadUnderBound(ctx context.Context, bound string, read func(pgx.Tx) error) 
 			return &adviceQueryError{query: "statement_timeout", err: err}
 		}
 		err := read(tx)
-		if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) {
+		if store.ReadSQLState(err).PgError() != nil {
 			return err
 		}
 		if _, resetErr := tx.Exec(ctx, "set local statement_timeout = default"); resetErr != nil && err == nil {

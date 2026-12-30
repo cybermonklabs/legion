@@ -45,9 +45,9 @@ const SearchIndexStepTimeout = 4 * time.Minute
 const SearchIndexStepLockTimeout = 40 * time.Second
 
 // SearchIndexStepApplicationName is the application_name of a step's transaction, and of nothing
-// else. pg_stat_activity shows a running step by it, and the reads that wait for each open
-// transaction that may write an event pass over a session that has it and the lease of the steps
-// (textVersionsOpenWritersQuery), since a step writes no row.
+// else. pg_stat_activity shows a running step by it, and the reads that wait for the open
+// transactions of all clients, or count them, pass over a session that has it and the lease of the
+// steps (WritingClientBackend), since a step writes no row.
 const SearchIndexStepApplicationName = "dispatch-search-index-compaction"
 
 const searchIndexCompactionLease = "search-index-compaction"
@@ -163,8 +163,8 @@ const searchIndexStepQuery = `
 //
 // The message that begins the transaction sets its name (SearchIndexStepApplicationName) and its
 // limits, so no moment of it holds the lease without them. The transaction writes no row of any
-// table, which is what lets the reads that wait for open writers of events pass over it. So nothing
-// that writes a row may be added to it.
+// table, which is what lets the reads that wait for open transactions, or count them, pass over it
+// (WritingClientBackend). So nothing that writes a row may be added to it.
 //
 // A join that a step has published stands whatever becomes of its transaction. A step that is cut
 // off answers the levels it left as well (ErrSearchIndexStepCut).

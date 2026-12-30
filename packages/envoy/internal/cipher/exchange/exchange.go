@@ -10,6 +10,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/oidc"
 )
 
 var (
@@ -204,7 +206,7 @@ func NewSet(listings []Listing) (*Set, error) {
 		}
 		for _, session := range listing.Session.Names() {
 			if other, fixed := fixedBy[session]; fixed {
-				return nil, fmt.Errorf("exchange: %s: %s fixes the same session name, and one name belongs to one identity", listing.Where, other)
+				return nil, fmt.Errorf("exchange: %s: %s fixes the session %q too, and one name belongs to one identity", listing.Where, other, session)
 			}
 			fixedBy[session] = listing.Where
 			set.reservations = append(set.reservations, Reservation{Session: session, Principal: listing.Principal})
@@ -229,6 +231,15 @@ func (s *Set) MappedProjects(principal string) (person string, projects []string
 		return "", nil, false
 	}
 	return entry.person, slices.Clone(entry.projects), true
+}
+
+// MappedProjectsFrom is MappedProjects while principal's entry names issuer: the same account name
+// in another cluster is another ServiceAccount.
+func (s *Set) MappedProjectsFrom(principal, issuer string) (person string, projects []string, ok bool) {
+	if listing, listed := s.Listed(principal); !listed || !oidc.NamesIssuer(listing.Issuers, issuer) {
+		return "", nil, false
+	}
+	return s.MappedProjects(principal)
 }
 
 func (s *Set) Listed(principal string) (Listing, bool) {
@@ -302,14 +313,14 @@ func CheckGrant(where, person, project string, job JobProjects, session FixedSes
 		}
 	}
 	names := session.Names()
-	if !account || !job.Listed() {
+	if len(names) > 1 && !(account && job.Listed()) {
 		names = []string{string(session)}
 	}
 	for i, name := range names {
 		switch {
 		case PersonPodNamed(name):
 			return fmt.Errorf("exchange: %s names a session %s", where, PersonPodSessionRule)
-		case session != "" && !ValidSession(name):
+		case !ValidSession(name):
 			return fmt.Errorf("exchange: %s: %s", where, SessionRule)
 		case slices.Contains(names[:i], name):
 			return fmt.Errorf("exchange: %s: the entry fixes the session %q twice; list each session once", where, name)
@@ -416,6 +427,18 @@ func ValidPersonPodSession(name string) bool {
 // writer refuses any other, so a stored name it refuses was written before those refusals.
 func ValidStoredSession(name string) bool {
 	return ValidSession(name) || ValidPersonPodSession(name)
+}
+
+// ReceiptSessionRule is the part of ReceiptSession's rule that ValidStoredSession does not hold, in
+// words, for a refusal.
+const ReceiptSessionRule = "it holds no '.', is not takeover and does not open " + contracts.TaskSubagentPrefix + ", since the broker sends that session its receipts through Envoy's listener, which refuses each of those as a target"
+
+// ReceiptSession reports whether name is a session name the broker records for an enrollment or a
+// request and sends their receipts to: a name some writer of the broker may store
+// (ValidStoredSession) that Envoy's listener takes as the target of the broker's receipt
+// (contracts.ServiceSendTarget).
+func ReceiptSession(name string) bool {
+	return ValidStoredSession(name) && contracts.ServiceSendTarget(name)
 }
 
 func validSessionSyntax(name string) bool {

@@ -51,6 +51,7 @@ func (index SearchIndex) bm25() bool {
 
 var searchIndexesOfThePresent = []SearchIndex{
 	searchIndexOf("search_items_kind_written_at", `USING btree (kind, written_at DESC, id)`),
+	searchIndexOf(SearchAuthorIndex, `USING btree (((author ->> 'id'::text)))`),
 	searchIndexOf("search_items_name_bm25_issue", `USING bm25 (name) `+searchBM25ConfigOption+` WHERE ((kind = 'issue'::text) AND (name <> ''::text))`),
 	searchIndexOf("search_items_name_bm25_document", `USING bm25 (name) `+searchBM25ConfigOption+` WHERE ((kind = 'document'::text) AND (name <> ''::text))`),
 	searchIndexOf("search_items_name_bm25", `USING bm25 (((name || ''::text))) `+searchBM25ConfigOption+` WHERE (name <> ''::text)`),
@@ -70,8 +71,17 @@ const (
 	issuesProjectStatusIndex        = "issues_project_status"
 )
 
+// FilteredPassAuthorIDSQL is the id of a row's author in search_items as the filtered count pass's
+// author index holds it and as the pass tests it, so that the pass finds an author's items there. It
+// is the text of author ->> 'id' in another form, and the index serves no test of author ->> 'id'.
+// Beside an index on the author alone (search_items_author), a word count of one author and one kind
+// reads that index and the words' index together. PostgreSQL ANDs no two bitmaps that share a
+// condition, and the words' index tests the kind, so a count that took this index for the author would
+// leave out one of the two.
+const FilteredPassAuthorIDSQL = `author #>> '{id}'::text[]`
+
 var searchFilteredPassIndexes = []SearchIndex{
-	searchIndexOf(searchIndexProjectKindAuthor, `USING btree (project_key, kind, ((author ->> 'id'::text)))`),
+	searchIndexOf(searchIndexProjectKindAuthor, `USING btree (project_key, kind, ((`+FilteredPassAuthorIDSQL+`)))`),
 	searchIndexOf(searchIndexProjectKindWrittenAt, `USING btree (project_key, kind, written_at)`),
 	searchIndexOf(searchIndexProjectKindIssueKey, `USING btree (project_key, kind, issue_key)`),
 }
@@ -91,7 +101,7 @@ func SearchIndexes() []SearchIndex {
 	return slices.Clone(searchIndexes)
 }
 
-// PresentSearchIndexes is the eleven indexes a search of the present reads, each at the place of
+// PresentSearchIndexes is the twelve indexes a search of the present reads, each at the place of
 // its bit in a SearchIndexSet, for a test that takes an index's bit from its place.
 func PresentSearchIndexes() []SearchIndex {
 	return slices.Clone(searchIndexesOfThePresent)

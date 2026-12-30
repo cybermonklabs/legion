@@ -9,7 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -314,6 +316,16 @@ func TestAStepThatALimitEndsSaysWhetherItLostItsJoin(t *testing.T) {
 				t.Errorf("the step that was cut off says it left %v, want %v", step.Levels, before.Levels)
 			}
 		})
+	}
+}
+
+func TestAStepWhoseCallerLeftIsNotCutByALimit(t *testing.T) {
+	t.Parallel()
+	left, leave := context.WithCancel(context.Background())
+	leave()
+	canceled := &pgconn.PgError{Code: pgerrcode.QueryCanceled}
+	if end := searchIndexStepEnd(left, canceled, time.Second, time.Minute); end != nil {
+		t.Errorf("the end of a step whose caller left = %v, want none of the limits' ends", end)
 	}
 }
 
