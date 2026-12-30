@@ -302,6 +302,34 @@ func (b *liveDispatch) place(key, status, parent string, handed bool) {
 	b.issues[key] = held
 }
 
+// create holds a new issue as Dispatch does. Dispatch numbers an issue's first event, its
+// issue.created, revision 1, and lists that revision, so a reader of the issue's history from its
+// start reads that event. The stand-in serves that history and stores each later event of the
+// issue in it, so each revision it lists is one the history holds.
+func (b *liveDispatch) create(key, status, parent string, handed bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if _, held := b.issues[key]; held {
+		b.t.Fatalf("create %s, an issue the Dispatch stand-in already holds", key)
+	}
+	const created = 1
+	b.issues[key] = liveDispatchIssue{status: status, parent: parent, handed: handed, listedSeq: created}
+	if b.fed == nil {
+		b.fed = map[string]int64{}
+	}
+	b.fed[key] = created
+	id := b.nextEventIDLocked()
+	raw, err := json.Marshal(map[string]any{
+		"id": id, "issue_key": key, "project": b.project, "seq": created, "type": "issue.created",
+		"actor": map[string]string{"kind": "user", "id": "operator"}, "notify": true,
+		"created_at": time.Now().UTC().Format(time.RFC3339Nano), "payload": b.issueBody(key),
+	})
+	if err != nil {
+		b.t.Fatalf("encode the creation of %s: %v", key, err)
+	}
+	b.putEvent(key, id, raw)
+}
+
 func (b *liveDispatch) sequence(key, rank string, seq int64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
