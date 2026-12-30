@@ -44,8 +44,8 @@ func TestAnAgentsEditOfWhatAnAnsweredAskAsksIsTakenNamedAndPutBack(t *testing.T)
 		"a word of the question": replaceWords("carries", "moves"),
 		"the label of an option": replaceWords("Morning", "Noon"),
 		"an option more":         {Op: "insert", After: "Leaves at six.", Markdown: "- Night: Leaves at one."},
-		"several answers":        {Op: "retype", Block: "parcels", Type: "ask", Attributes: map[string]any{"multiple": true}},
-		"the urgency":            {Op: "retype", Block: "parcels", Type: "ask", Attributes: map[string]any{"urgency": "high"}},
+		"several answers":        {Op: "retype", Block: "parcels", Type: "ask", Attributes: model.EditAttributes{"multiple": []byte(`true`)}},
+		"the urgency":            {Op: "retype", Block: "parcels", Type: "ask", Attributes: model.EditAttributes{"urgency": []byte(`"high"`)}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			requireRewordedAnsweredAsks(t, service, document, editAsAgent(t, service, document, op), ask)
