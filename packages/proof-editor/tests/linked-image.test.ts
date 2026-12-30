@@ -421,6 +421,25 @@ test.each([
   }
 );
 
+test.each([
+  {
+    html: `<a href="https://u.com"><img alt="x" src="i.png">${missingPicture("x").replace("<span", '<span data-proof="comment"')}</a>`,
+    name: "whose drawing carries a comment's attribute is linked and has no words beside it",
+    reading: "image:i.png",
+  },
+  {
+    html: `<span data-proof="comment" data-id="c1" data-by="user:alice"><a href="https://u.com"><img alt="x" src="i.png">${missingPicture("x")}</a></span>`,
+    name: "inside a comment is linked and keeps the comment",
+    reading: "image:i.png [proofComment]",
+  },
+])("a pasted picture that did not load $name", async ({ html, reading }) => {
+  await withMarksEditor("", ({ view }) => {
+    withHTMLElementGlobal(() => pasteHtml(view, html));
+    expect(inlineReading(view.state.doc)).toEqual([reading]);
+    expect(images(view.state.doc).map(linkOf)).toEqual(["https://u.com"]);
+  });
+});
+
 const LOOKALIKES: { html: string; shown: string[] }[] = [
   { html: missingPicture("other words"), shown: ["text:other words"] },
   { html: ` ${missingPicture("x")}`, shown: ["text:x"] },
