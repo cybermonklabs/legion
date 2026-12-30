@@ -289,6 +289,21 @@ def test_watch_library_is_the_compiled_source(library: str, tmp_path: pathlib.Pa
     assert pathlib.Path(library).read_bytes() == (tmp_path / "watch.so").read_bytes()
 
 
+# In these glibc versions nobody has to load more than libc.so.6 and libdl, which has the last three there.
+OLDEST, IN_LIBDL = (2, 28), {"dladdr", "dlsym", "dlvsym"}
+
+
+@pytest.mark.skipif(not shutil.which("readelf"), reason="no readelf")
+def test_each_program_has_what_the_library_asks_for(library: str):
+    """Each program that a stage starts loads it, also where the C library is an old one."""
+    words = ["readelf", "--dyn-syms", "--wide", library]
+    said = subprocess.run(words, capture_output=True, text=True, check=True).stdout
+    asked = dict(re.findall(r" UND (\w+)@GLIBC_([\d.]+)", said))
+    assert {"dlsym", "__register_atfork"} <= asked.keys()
+    late = {name for name, at in asked.items() if tuple(map(int, at.split("."))) > OLDEST}
+    assert late - IN_LIBDL == set()
+
+
 # Each function that the library stands in for, in a started program: a file that is there.
 
 OPENS = {
@@ -1834,8 +1849,96 @@ def test_a_library_whose_table_cannot_be_opened_to_a_change_is_said(
     stage = [sys.executable, "-c", f"MPROTECT = {number}\n{NO_CHANGE}", library]
     subprocess.run(stage, cwd=tmp_path, env=given, check=True, timeout=60)
     notes, _ = read(str(tmp_path / "late.notes"))
-    said = [n[1] for n in notes if n[0] == "U" and "own.so" in n[1]]
+    said = [n[1].replace("/./", "/") for n in notes if n[0] == "U" and "own.so" in n[1]]
     assert said == [f"{tmp_path}/own.so: its table of functions can't be changed"]
+
+
+LOADS = """
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <unistd.h>
+void ask(void) { dlsym(RTLD_DEFAULT, "nothing"); }
+void load_inner(void) { dlopen("./inner.so", RTLD_NOW); }
+static void *load(void *name) { return dlopen(name, RTLD_NOW); }
+int both(void) {
+    pthread_t one, two;
+    void *slow, *other;
+    pthread_create(&one, 0, load, "slow.so");
+    usleep(200000);
+    pthread_create(&two, 0, load, "./other.so");
+    pthread_join(one, &slow), pthread_join(two, &other);
+    return slow && other;
+}
+static void *load_many(void *first) {
+    long loaded = 0;
+    for (long i = (long)first; i < 160; i += 8) {
+        char name[32];
+        snprintf(name, sizeof name, "./many%ld.so", i);
+        loaded += dlopen(name, RTLD_NOW) != NULL;
+    }
+    return (void *)loaded;
+}
+int many(void) {
+    pthread_t all[8];
+    long sum = 0;
+    for (long i = 0; i < 8; i++) pthread_create(&all[i], 0, load_many, (void *)i);
+    for (int i = 0; i < 8; i++) {
+        void *loaded;
+        pthread_join(all[i], &loaded), sum += (long)loaded;
+    }
+    return sum;
+}
+"""
+# In its start `slow.so` is in the hands of the loader, which `other.so` waits for.
+SLOW = """
+#include <unistd.h>
+void ask(void);
+__attribute__((constructor)) static void start(void) { usleep(500000), ask(); }
+"""
+OTHER = """
+void load_inner(void);
+__attribute__((constructor)) static void start(void) { load_inner(); }
+"""
+INNER = """
+#include <fcntl.h>
+int reads(void) { return open("words.txt", O_RDONLY); }
+"""
+
+
+@pytest.fixture
+def loads(tmp_path: pathlib.Path) -> str:
+    """The start of a stage that has these libraries, and `loads` with the functions that load them."""
+    for name, text, *words in (
+        ("loads.so", LOADS, "-pthread"),
+        ("slow.so", SLOW),
+        ("other.so", OTHER),
+        ("inner.so", INNER, "-Wl,-z,relro,-z,now"),
+    ):
+        source = tmp_path / f"{name}.c"
+        source.write_text(text)
+        compile_c(tmp_path / name, "-shared", "-fPIC", source, *words)
+    return "loads = ctypes.CDLL('./loads.so', mode=ctypes.RTLD_GLOBAL)"
+
+
+@uses("watch_begin", "dlopen", "dlsym")
+def test_a_library_that_asks_in_its_start_waits_for_nobody_who_loads_another(
+    library: str, loads: str, tmp_path: pathlib.Path
+):
+    """Each would wait for the other. And who loads one can load one more in its start."""
+    given = {"LD_LIBRARY_PATH": str(tmp_path)}
+    _, said = host(library, tmp_path, f"{loads}; print(loads.both())", **given)
+    assert said == "1\n"
+
+
+@uses("watch_begin", "dlopen")
+def test_threads_that_load_libraries_at_once(library: str, loads: str, tmp_path: pathlib.Path):
+    for number in range(160):
+        shutil.copy(tmp_path / "inner.so", tmp_path / f"many{number}.so")
+    (notes, lost), said = host(library, tmp_path, f"{loads}; print(loads.many())")
+    assert (said, lost) == ("160\n", 0)
+    assert [n for n in notes if n[0] == "U"] == []
 
 
 # What a program may do to a library that it does not know of.

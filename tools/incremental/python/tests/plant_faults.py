@@ -539,6 +539,32 @@ FAULTS = {
         'for (const char *other = ""; *other; other++)',
         "look_after_a_change",
     ),
+    "the library asks for a name that an old libc.so.6 has not": (
+        "static int take_loading(int waits) {\n",
+        "extern int pthread_mutex_trylock(void *);\n"
+        "static int take_loading(int waits) {\n    if (waits > 1) return pthread_mutex_trylock(NULL);\n",
+        "has_what_the_library_asks_for",
+    ),
+    "a library that asks in its start waits for who loads another": (
+        "        if (!waits) return 0;\n",
+        "",
+        "waits_for_nobody",
+    ),
+    "who loads a library cannot load one more in its start": (
+        "while (atomic_load(&loading) != me && !atomic",
+        "while (!atomic",
+        "waits_for_nobody",
+    ),
+    "nobody is told that the next one can load": (
+        "    K3(SYS_futex, &loading, 129, 1);  // FUTEX_WAKE_PRIVATE\n",
+        "",
+        "load_libraries_at_once",
+    ),
+    "two threads change tables and load at once": (
+        "        if (!waits) return 0;\n        K4(SYS_futex, &loading, 128, held, NULL);",
+        "        if (!waits) return 0;\n        return 1;",
+        "load_libraries_at_once",
+    ),
     "what C code loads by a path is not looked at": (
         "if (answer) look_at_libraries(LOADED);",
         "",

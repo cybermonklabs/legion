@@ -117,7 +117,6 @@
 #include <link.h>
 #include <locale.h>
 #include <mntent.h>
-#include <pthread.h>
 #include <spawn.h>
 #include <stdarg.h>
 #include <stdatomic.h>
@@ -1334,7 +1333,28 @@ static struct library libraries[4096];
 static int library_count;
 static unsigned long long library_adds, library_subs;
 static _Atomic int is_due;  // one was loaded, and there was no pass since
-static pthread_mutex_t loads = PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;  // see dlopen_first
+static _Atomic int loading;  // the thread that loads a library or changes tables, or 0: see dlopen_first
+static int loading_depth;
+
+// One thread holds this, as often as it likes. pthread_mutex_trylock would do, but before glibc 2.34 it is in libpthread,
+// and each program that a stage starts would have to load that.
+static int take_loading(int waits) {
+    int me = (int)K0(SYS_gettid), held = 0;
+    while (atomic_load(&loading) != me && !atomic_compare_exchange_strong(&loading, &held, me)) {
+        if (!waits) return 0;
+        K4(SYS_futex, &loading, 128, held, NULL);  // FUTEX_WAIT_PRIVATE, while it has this value
+        held = 0;
+    }
+    loading_depth++;
+    return 1;
+}
+
+// A child forked meanwhile holds nothing: in_a_fork.
+static void give_loading(void) {
+    if (atomic_load(&loading) != (int)K0(SYS_gettid) || --loading_depth) return;
+    atomic_store(&loading, 0);
+    K3(SYS_futex, &loading, 129, 1);  // FUTEX_WAKE_PRIVATE
+}
 
 static int put_in_tables(const struct dl_phdr_info *info, struct library *one);
 
@@ -1468,7 +1488,7 @@ static int look_at_library(struct dl_phdr_info *info, size_t size, void *state) 
 
 extern int __register_atfork(void (*)(void), void (*)(void), void (*)(void), void *);  // pthread_atfork, without its start files
 static void in_a_fork(void) {
-    loads = (pthread_mutex_t)PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
+    atomic_store(&loading, 0), loading_depth = 0;
     is_unknown_fork = 1;
 }
 
@@ -1477,18 +1497,14 @@ static void look_at_libraries(enum when when) {
     int before = errno;
     // A dlsym can come from what a library does as it is loaded, with the loader's own lock: it waits for nobody who may
     // wait for that one. The pass stays due then.
-    if (in_stage && when == IF_NEW) {
-        if (pthread_mutex_trylock(&loads)) return;
-    } else if (in_stage) {
-        pthread_mutex_lock(&loads);
-    }
+    if (in_stage && !take_loading(when != IF_NEW)) return;
     atomic_store(&is_due, 0);
     asks_kept = 1;
     struct pass pass = {when, 0, 0};
     dl_iterate_phdr(look_at_library, &pass);
     if (pass.at > 1) library_count = pass.at;
     if (when == BEGIN) places_changed = 0;
-    if (in_stage) pthread_mutex_unlock(&loads);
+    if (in_stage) give_loading();
     errno = before;
 }
 
@@ -2064,10 +2080,10 @@ __attribute__((used)) struct loaded dlopen_first(const char *file, int mode) {
     errno = before;
     if (!in_stage || !file || !listening()) return (struct loaded){(void *)real_, NULL};
     if (!strchr(file, '/') || strchr(file, '$')) return atomic_store(&is_due, 1), (struct loaded){(void *)real_, NULL};
-    pthread_mutex_lock(&loads);
+    take_loading(1);
     void *answer = real_(file, mode);
     if (answer) look_at_libraries(LOADED);
-    pthread_mutex_unlock(&loads);
+    give_loading();
     return (struct loaded){NULL, answer};
 }
 

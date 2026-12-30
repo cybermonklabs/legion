@@ -509,7 +509,7 @@ def test_a_program_that_nobody_can_hear_is_said(
         given.write_text(what)
     ((one,), _) = do(root, str(given), "import os; os.system('cat words.txt')")
     assert one["files"] == [] and one["missed"] == []
-    of_all, of_sh = one["unheard"]
+    of_all, of_sh = sorted(one["unheard"])
     assert of_all.startswith("nobody hears what C code and programs use here: ")
     assert of_sh.startswith("nobody watched what sh used: ")
     assert str(given) in of_all and str(given) in of_sh
