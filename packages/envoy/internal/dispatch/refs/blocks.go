@@ -889,10 +889,14 @@ func (b BlockIndexing) Stated() graphstore.Uncaused {
 }
 
 // Cited is, of the blocks the indexing changes, restores or deletes (textIDs), each that a source
-// cites (citedBlocks), as q holds them before the indexing is written: such a block's text is what
-// every link to it and its own Referenced by panel show, so the version moved what they show. A
-// block whose citing link the indexing itself inserts or deletes is among Moved already, so the
-// read names the same targets the written index would.
+// cites, as q holds them before the indexing is written: such a block's text is what every link to
+// it and its own Referenced by panel show, so the version moved what they show. A block whose
+// citing link the indexing itself inserts or deletes is among Moved already, so the read names the
+// same targets the written index would.
+//
+// Once something may be hidden from somebody, it is every one of those blocks, cited or not. The
+// event names them to each reader of the document, and one named for a citation alone would tell a
+// reader that something they may not see cites it.
 func (b BlockIndexing) Cited(ctx context.Context, q store.Queryer) ([]Target, error) {
 	return citedBlocks(ctx, q, b.artifactID, b.textIDs)
 }
@@ -1607,8 +1611,6 @@ func uuidAfter(after string) string {
 	return after
 }
 
-// citedBlocks is, of the document's blocks named by ids, each that a source cites (a refs or a
-// block_refs row points at its node), as a block target.
 func citedBlocks(ctx context.Context, q store.Queryer, artifactID string, ids []string) ([]Target, error) {
 	if len(ids) == 0 {
 		return nil, nil
@@ -1621,7 +1623,8 @@ func citedBlocks(ctx context.Context, q store.Queryer, artifactID string, ids []
 			cross join (select ref_key from artifacts where id = $1::uuid) a
 			offset 0
 		) b
-		where exists (select 1 from refs r where r.to_kind = 'block' and r.to_id = b.node_id)
+		where (select `+store.MayHideSQL+`)
+		   or exists (select 1 from refs r where r.to_kind = 'block' and r.to_id = b.node_id)
 		   or exists (select 1 from block_refs r where r.to_kind = 'block' and r.to_id = b.node_id)
 	`, artifactID, ids))
 	if err != nil {
