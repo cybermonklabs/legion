@@ -1201,8 +1201,8 @@ What each part is for:
   string of its own, never the operator's, and give Dispatch the same value for this project
   (`DISPATCH_LEGION_STATE_TOKEN_DIR`), bound to this daemon's URL
   (`DISPATCH_LEGION_STATE_TOKEN_URLS`), the only URL Dispatch presents it to. Without it no service
-  reads the state. A file that cannot be read refuses the start. A daemon of an earlier release
-  refuses this key: where Dispatch does not yet present this bearer, another state reader presents
+  reads the state. A file that cannot be read refuses the start. A daemon from before the
+  `state-read-credential` contract refuses this key: where Dispatch does not yet present this bearer, another state reader presents
   no credential the state API accepts, or you cannot mount the file first and add the key in the
   same change as the daemon release, stop and ask the Legion owner.
 - **`nats_nkey_seed_file`** and **`nats_daemon_nkey_seed_file`** (optional) are the NATS nkey user
@@ -2525,7 +2525,7 @@ answered ask.
 
 A second `POST` to the same daemon process, a dry run's included, answers the release that process ran and starts no other, so the command run again reads the release.
 
-Where the result shows a left Sandbox that is not an issue pod, a left issue pod with no claim line, or a claim line that does not end `queued (the next boot does not start it)`, stop and ask the Legion owner before step 1.
+Where the result shows a left Sandbox that is not an issue pod, a left issue pod with no claim line, or a claim line of a left issue pod that does not end `queued (the next boot does not start it)`, stop and ask the Legion owner before step 1.
 
 Move nothing while such a pod stands, and recover it in this order:
 
@@ -2537,7 +2537,6 @@ Move nothing while such a pod stands, and recover it in this order:
    Leave a claim queued to give its unpushed work up: the next release reads a pod where no role process runs through its launcher, asks nobody, and deletes it (`deleted_lost` where that read finds work).
 
 3. Run the release again.
-   It asks the pod's roles and deletes the pod.
    It exits 1 where the release records a failure, ends before it finishes, or leaves a Sandbox, and 0 once it finishes with no failure and no pod left.
    Only then restart the daemon on the configuration of the cluster the project moves to.
 
