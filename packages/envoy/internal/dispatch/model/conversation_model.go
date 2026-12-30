@@ -36,21 +36,22 @@ type NodeChangedEventPayload struct {
 // ChangedNode is one node a node.changed names: its address and kind, its words as the write left
 // them (cut where TextCut says so; the node's read has them whole), the canonical reference of the
 // node it stands under, its state before the write (null for a node the write created) and after
-// it, what the write did to it, and its author, who wrote the node first.
+// it, what the write did to it, and its author, who wrote the node first. The session that wrote
+// it is the author's own (Actor.ActingSession) and has no member of its own: the listener's cut
+// hides a session only where the author names it.
 type ChangedNode struct {
-	Address       string            `json:"address"`
-	Kind          string            `json:"kind" enum:"requirement,check"`
-	Text          string            `json:"text"`
-	TextCut       bool              `json:"text_cut"`
-	Under         string            `json:"under"`
-	StateBefore   *string           `json:"state_before" enum:"proposed,settled,gone"`
-	StateAfter    string            `json:"state_after" enum:"proposed,settled,gone"`
-	Act           string            `json:"act" enum:"proposed,accepted,edited,rejected,withdrawn,restored,moved"`
-	Author        Actor             `json:"author"`
-	AuthorSession string            `json:"author_session"`
-	Fields        map[string]string `json:"fields,omitempty"`
-	FieldsCut     bool              `json:"fields_cut,omitempty"`
-	Serves        []string          `json:"serves,omitempty"`
+	Address     string            `json:"address"`
+	Kind        string            `json:"kind" enum:"requirement,check"`
+	Text        string            `json:"text"`
+	TextCut     bool              `json:"text_cut"`
+	Under       string            `json:"under"`
+	StateBefore *string           `json:"state_before" enum:"proposed,settled,gone"`
+	StateAfter  string            `json:"state_after" enum:"proposed,settled,gone"`
+	Act         string            `json:"act" enum:"proposed,accepted,edited,rejected,withdrawn,restored,moved"`
+	Author      Actor             `json:"author"`
+	Fields      map[string]string `json:"fields,omitempty"`
+	FieldsCut   bool              `json:"fields_cut,omitempty"`
+	Serves      []string          `json:"serves,omitempty"`
 }
 
 // ActingSession is the session that wrote as a: a session's own id, or the session a person's

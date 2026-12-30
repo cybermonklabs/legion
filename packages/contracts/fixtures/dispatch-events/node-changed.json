@@ -13,8 +13,7 @@
         "kind": "session",
         "id": "ses_architect01",
         "proven": true
-      },
-      "author_session": "ses_architect01"
+      }
     },
     {
       "address": "dispatch://check/7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
@@ -29,7 +28,6 @@
         "kind": "user",
         "id": "alice"
       },
-      "author_session": "",
       "fields": {
         "surface": "api"
       },

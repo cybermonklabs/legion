@@ -35,7 +35,7 @@ func TestANodeChangedReachesTheClaimantTheSpecAndEachNodesAuthorForAPersonsActAl
 			nodes[index] = model.ChangedNode{
 				Address: "dispatch://requirement/0b7e2a52-4c4f-4f3e-9d55-2f1a8f6f0c1" + strconv.Itoa(index), Kind: "requirement",
 				Text: "Writes keep their order.", Under: "dispatch://T-1/message/5a660655-04ad-4ce0-8a9b-93dd03c412b7",
-				StateBefore: new("proposed"), StateAfter: "settled", Act: act, Author: author, AuthorSession: author.ActingSession(),
+				StateBefore: new("proposed"), StateAfter: "settled", Act: act, Author: author,
 			}
 		}
 		payload := model.NodeChangedEventPayload{Nodes: nodes, ByPerson: actor.Kind == "user"}

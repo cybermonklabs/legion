@@ -178,7 +178,6 @@ func (s *server) queueNodeChanged(ctx context.Context, tx pgx.Tx, writer model.A
 		node := model.ChangedNode{
 			Address: conversationnodes.Address(key.kind, key.id), Kind: key.kind, Text: now.text,
 			Under: underReference(issue, now.underKind, now.underID), StateAfter: now.state, Act: act, Author: now.author,
-			AuthorSession: now.author.ActingSession(),
 		}
 		var before nodeSnapshot
 		if existed {
