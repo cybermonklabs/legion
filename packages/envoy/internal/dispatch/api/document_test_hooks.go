@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 const pauseParkedWait = 10 * time.Second
@@ -54,7 +55,7 @@ func (s *server) holdRoomLimit(w http.ResponseWriter, r *http.Request) {
 }
 
 type liveAskAttributes struct {
-	Blocks map[string]map[string]any `json:"blocks"`
+	Blocks map[string]pmdoc.BlockValues `json:"blocks"`
 }
 
 type liveWritePauseState struct {
