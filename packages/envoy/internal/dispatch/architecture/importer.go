@@ -366,26 +366,32 @@ func (i *Importer) inTransaction(ctx context.Context, write func(pgx.Tx) error) 
 }
 
 func lockSourceRow(ctx context.Context, tx pgx.Tx, source loadedSource) (locked lockedSource, moved bool, err error) {
+	if _, err := store.LockRows(ctx, tx, `select 1 from architecture_sources where project_key = $1 and id = $2 for update`, source.Project, source.ID); err != nil {
+		return lockedSource{}, false, fmt.Errorf("lock architecture source: %w", err)
+	}
 	var repo, branch string
 	if err := tx.QueryRow(ctx, `
 		select repo, branch, last_commit, last_error, xmin::text <> $3
-		from architecture_sources where project_key = $1 and id = $2 for update`,
+		from architecture_sources where project_key = $1 and id = $2`,
 		source.Project, source.ID, source.version).Scan(&repo, &branch, &locked.lastCommit, &locked.lastError, &locked.superseded); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return lockedSource{}, true, nil
 		}
-		return lockedSource{}, false, fmt.Errorf("lock architecture source: %w", err)
+		return lockedSource{}, false, fmt.Errorf("read the locked architecture source: %w", err)
 	}
 	return locked, repo != source.Repo || branch != source.Branch, nil
 }
 
 func lockProjectSources(ctx context.Context, tx pgx.Tx, source loadedSource) (locked lockedSource, repos map[int64]string, moved bool, err error) {
+	if _, err := store.LockRows(ctx, tx, `select 1 from architecture_sources where project_key = $1 order by id for update`, source.Project); err != nil {
+		return lockedSource{}, nil, false, fmt.Errorf("lock architecture sources: %w", err)
+	}
 	rows, err := tx.Query(ctx, `
 		select id, repo, branch, last_commit, last_error, xmin::text <> $2
-		from architecture_sources where project_key = $1 order by id for update`,
+		from architecture_sources where project_key = $1`,
 		source.Project, source.version)
 	if err != nil {
-		return lockedSource{}, nil, false, fmt.Errorf("lock architecture sources: %w", err)
+		return lockedSource{}, nil, false, fmt.Errorf("read the locked architecture sources: %w", err)
 	}
 	defer rows.Close()
 	repos = map[int64]string{}
@@ -395,7 +401,7 @@ func lockProjectSources(ctx context.Context, tx pgx.Tx, source loadedSource) (lo
 		var repo, branch string
 		var state lockedSource
 		if err := rows.Scan(&id, &repo, &branch, &state.lastCommit, &state.lastError, &state.superseded); err != nil {
-			return lockedSource{}, nil, false, fmt.Errorf("lock architecture sources: %w", err)
+			return lockedSource{}, nil, false, fmt.Errorf("read the locked architecture sources: %w", err)
 		}
 		repos[id] = repo
 		if id == source.ID {
@@ -405,7 +411,7 @@ func lockProjectSources(ctx context.Context, tx pgx.Tx, source loadedSource) (lo
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return lockedSource{}, nil, false, fmt.Errorf("lock architecture sources: %w", err)
+		return lockedSource{}, nil, false, fmt.Errorf("read the locked architecture sources: %w", err)
 	}
 	return locked, repos, moved || !found, nil
 }
@@ -416,8 +422,7 @@ type lockedSource struct {
 	superseded bool
 }
 
-func (i *Importer) abortMoved(ctx context.Context, tx pgx.Tx, source model.ArchitectureSource) (model.ArchitectureSource, error) {
-	_ = tx.Rollback(ctx)
+func (i *Importer) abortMoved(ctx context.Context, source model.ArchitectureSource) (model.ArchitectureSource, error) {
 	updated, err := i.reloadSource(ctx, source)
 	if err != nil {
 		return model.ArchitectureSource{}, err
@@ -475,30 +480,70 @@ func (i *Importer) project(
 	if err != nil {
 		return model.ArchitectureSource{}, fmt.Errorf("encode architecture snapshot: %w", err)
 	}
-	tx, err := i.store.Pool.Begin(ctx)
-	if err != nil {
-		return model.ArchitectureSource{}, fmt.Errorf("begin architecture import: %w", err)
-	}
-	defer tx.Rollback(ctx)
-	locked, repos, moved, err := lockProjectSources(ctx, tx, source)
+	var updated model.ArchitectureSource
+	var moved, changed, mapMoved, mapAdded bool
+	var event model.Event
+	err = i.store.Pool.InBackground(ctx, store.BackgroundStep{
+		Name: "architecture-sync", Subject: source.Project,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) (err error) {
+			var locked lockedSource
+			var repos map[int64]string
+			if locked, repos, moved, err = lockProjectSources(ctx, tx, source); err != nil {
+				return err
+			}
+			if i.afterSourcesLocked != nil {
+				i.afterSourcesLocked(tx)
+			}
+			if moved {
+				return nil
+			}
+			if locked.superseded {
+				return errSuperseded
+			}
+			if err := heldElsewhere(ctx, tx, source.ArchitectureSource, repos, parsed); err != nil {
+				return err
+			}
+			if changed = locked.lastCommit == nil || *locked.lastCommit != commit || locked.lastError != nil; !changed {
+				return nil
+			}
+			return store.LockOwner(ctx, tx, store.ProjectOwner(source.Project))
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
+			if moved {
+				return tx.Rollback(ctx)
+			}
+			if updated, err = storeProjection(ctx, tx, source, commit, treeSHA, encoded, parsed); err != nil {
+				return err
+			}
+			if mapMoved, mapAdded, err = writeCIChecksMap(ctx, tx, mapWrite); err != nil || !changed {
+				return err
+			}
+			event, err = i.events.Append(ctx, tx, model.ArchitectureSynced.New(model.Event{ProjectKey: &source.Project}, SystemActor,
+				model.ArchitectureSyncedEventPayload{Repo: source.Repo, Branch: source.Branch, Commit: commit, Components: len(parsed.Components)}))
+			if err != nil {
+				return fmt.Errorf("append architecture.synced: %w", err)
+			}
+			return nil
+		},
+	})
 	if err != nil {
 		return model.ArchitectureSource{}, err
-	}
-	if i.afterSourcesLocked != nil {
-		i.afterSourcesLocked(tx)
 	}
 	if moved {
-		return i.abortMoved(ctx, tx, source.ArchitectureSource)
+		return i.abortMoved(ctx, source.ArchitectureSource)
 	}
-	if locked.superseded {
-		return model.ArchitectureSource{}, errSuperseded
+	logStoredCIChecksMap(mapWrite, mapMoved, mapAdded)
+	if changed {
+		i.events.Publish(event)
+		flight.eventID = event.ID
 	}
-	if err := heldElsewhere(ctx, tx, source.ArchitectureSource, repos, parsed); err != nil {
-		return model.ArchitectureSource{}, err
-	}
+	i.storeComponentTrees(ctx, source.Project, parsed)
+	return updated, nil
+}
 
+func storeProjection(ctx context.Context, tx pgx.Tx, source loadedSource, commit, treeSHA string, encoded []byte, parsed notes.Model) (model.ArchitectureSource, error) {
 	var snapshotID int64
-	err = tx.QueryRow(ctx, `
+	err := tx.QueryRow(ctx, `
 		insert into architecture_snapshots (project_key, commit, files)
 		values ($1, $2, $3)
 		on conflict (project_key, commit) do nothing
@@ -566,29 +611,6 @@ func (i *Importer) project(
 	if err != nil {
 		return model.ArchitectureSource{}, fmt.Errorf("record architecture sync: %w", err)
 	}
-	mapMoved, mapAdded, err := writeCIChecksMap(ctx, tx, mapWrite)
-	if err != nil {
-		return model.ArchitectureSource{}, err
-	}
-
-	changed := locked.lastCommit == nil || *locked.lastCommit != commit || locked.lastError != nil
-	var event model.Event
-	if changed {
-		event, err = i.events.Append(ctx, tx, model.ArchitectureSynced.New(model.Event{ProjectKey: &source.Project}, SystemActor,
-			model.ArchitectureSyncedEventPayload{Repo: source.Repo, Branch: source.Branch, Commit: commit, Components: len(parsed.Components)}))
-		if err != nil {
-			return model.ArchitectureSource{}, fmt.Errorf("append architecture.synced: %w", err)
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return model.ArchitectureSource{}, fmt.Errorf("commit architecture import: %w", err)
-	}
-	logStoredCIChecksMap(mapWrite, mapMoved, mapAdded)
-	if changed {
-		i.events.Publish(event)
-		flight.eventID = event.ID
-	}
-	i.storeComponentTrees(ctx, source.Project, parsed)
 	return updated, nil
 }
 
@@ -692,56 +714,62 @@ func execBatch(ctx context.Context, tx pgx.Tx, batch *pgx.Batch, label func(inde
 
 func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failure error, flight *syncFlight, mapWrite *ciChecksMapWrite) (model.ArchitectureSource, error) {
 	message := capFailureMessage(failure)
-	tx, err := i.store.Pool.Begin(ctx)
-	if err != nil {
-		return model.ArchitectureSource{}, fmt.Errorf("begin architecture failure record: %w", err)
-	}
-	defer tx.Rollback(ctx)
-	locked, moved, err := lockSourceRow(ctx, tx, source)
-	if err != nil {
-		return model.ArchitectureSource{}, err
-	}
-	if moved {
-		return i.abortMoved(ctx, tx, source.ArchitectureSource)
-	}
-	if locked.superseded {
-		if i.afterFailureSuperseded != nil {
-			i.afterFailureSuperseded()
-		}
-		return model.ArchitectureSource{}, errSuperseded
-	}
-
 	var failedTree, failedKind, failedBuild *string
 	var refused *contentFailure
 	if errors.As(failure, &refused) {
 		failedTree, failedKind, failedBuild = &refused.tree, &refused.kind, &i.build
 	}
-	updated, err := ScanSource(tx.QueryRow(ctx, `
-		update architecture_sources
-		set last_sync_at = now(), last_error = $3,
-		    failed_tree_sha = $4, failed_tree_kind = $5, failed_tree_build = $6,
-		    failed_tree_at = case when $5::text is null then null else now() end,
-		    succeeded_at = case when $5::text is null then succeeded_at else coalesce(succeeded_at, '-infinity') end
-		where project_key = $1 and id = $2
-		returning `+SourceColumns, source.Project, source.ID, message, failedTree, failedKind, failedBuild))
-	if err != nil {
-		return model.ArchitectureSource{}, fmt.Errorf("record architecture sync failure: %w", err)
+	var updated model.ArchitectureSource
+	var moved, changed, mapMoved, mapAdded bool
+	var event model.Event
+	err := i.store.Pool.InBackground(ctx, store.BackgroundStep{
+		Name: "architecture-sync", Subject: source.Project,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) (err error) {
+			var locked lockedSource
+			if locked, moved, err = lockSourceRow(ctx, tx, source); err != nil || moved {
+				return err
+			}
+			if locked.superseded {
+				return errSuperseded
+			}
+			if changed = locked.lastError == nil || *locked.lastError != message; !changed {
+				return nil
+			}
+			return store.LockOwner(ctx, tx, store.ProjectOwner(source.Project))
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
+			if moved {
+				return tx.Rollback(ctx)
+			}
+			if updated, err = ScanSource(tx.QueryRow(ctx, `
+				update architecture_sources
+				set last_sync_at = now(), last_error = $3,
+				    failed_tree_sha = $4, failed_tree_kind = $5, failed_tree_build = $6,
+				    failed_tree_at = case when $5::text is null then null else now() end,
+				    succeeded_at = case when $5::text is null then succeeded_at else coalesce(succeeded_at, '-infinity') end
+				where project_key = $1 and id = $2
+				returning `+SourceColumns, source.Project, source.ID, message, failedTree, failedKind, failedBuild)); err != nil {
+				return fmt.Errorf("record architecture sync failure: %w", err)
+			}
+			if mapMoved, mapAdded, err = writeCIChecksMap(ctx, tx, mapWrite); err != nil || !changed {
+				return err
+			}
+			event, err = i.events.Append(ctx, tx, model.ArchitectureSyncFailed.New(model.Event{ProjectKey: &source.Project}, SystemActor,
+				model.ArchitectureSyncFailedEventPayload{Repo: source.Repo, Branch: source.Branch, Error: message}))
+			if err != nil {
+				return fmt.Errorf("append architecture.sync_failed: %w", err)
+			}
+			return nil
+		},
+	})
+	if errors.Is(err, errSuperseded) && i.afterFailureSuperseded != nil {
+		i.afterFailureSuperseded()
 	}
-	mapMoved, mapAdded, err := writeCIChecksMap(ctx, tx, mapWrite)
 	if err != nil {
 		return model.ArchitectureSource{}, err
 	}
-	changed := locked.lastError == nil || *locked.lastError != message
-	var event model.Event
-	if changed {
-		event, err = i.events.Append(ctx, tx, model.ArchitectureSyncFailed.New(model.Event{ProjectKey: &source.Project}, SystemActor,
-			model.ArchitectureSyncFailedEventPayload{Repo: source.Repo, Branch: source.Branch, Error: message}))
-		if err != nil {
-			return model.ArchitectureSource{}, fmt.Errorf("append architecture.sync_failed: %w", err)
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return model.ArchitectureSource{}, fmt.Errorf("commit architecture failure record: %w", err)
+	if moved {
+		return i.abortMoved(ctx, source.ArchitectureSource)
 	}
 	logStoredCIChecksMap(mapWrite, mapMoved, mapAdded)
 	if changed {
