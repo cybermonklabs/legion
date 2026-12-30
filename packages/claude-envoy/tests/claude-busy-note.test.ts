@@ -855,6 +855,38 @@ test.each([
 )
 
 test.each([
+  ["a person's message", WORDS],
+  ["an agent's message", CARD_WORDS],
+] as const)(
+  "an Escape just after a step began leaves %s unread where its line stands, and the next request carries that line",
+  async (_, words) => {
+    const at = await conversation()
+    const running = busyProcess(at, IDLE)
+    let isDone = false
+    const sent = words === WORDS ? running.send(FIRST).settled : running.card(words)
+    void sent.then(() => {
+      isDone = true
+    })
+    await until("the prompt's row", () => running.known.length === 1)
+    running.writer.turnStarted(TURN)
+    running.writer.stepBegins()
+    await running.writer.turnEnded(TURN, "aborted")
+    await settled()
+    expect(running.read).toEqual([])
+    expect(isDone).toBe(false)
+    expect(await running.outcomes()).toEqual([])
+
+    await running.writer.promptEnters()
+    running.writer.turnStarted("next")
+    running.request()
+    await sent
+    expect(running.read).toEqual([...running.known])
+    expect(await running.outcomes()).toEqual(["conversation"])
+    expect(await at.showing(words)).toHaveLength(1)
+  },
+)
+
+test.each([
   ["a person's message that shows as a card stays away", WORDS, 1],
   ["an agent's card comes again", CARD_WORDS, 2],
 ] as const)("after a Stop of the turn that it started, %s", async (_, words, rows) => {
