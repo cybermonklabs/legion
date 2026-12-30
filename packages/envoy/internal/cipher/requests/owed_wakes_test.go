@@ -103,7 +103,10 @@ func TestAnExpiryRecordsTheWakeItsSessionIsOwed(t *testing.T) {
 // transactions begin at REPEATABLE READ unless they name a level
 // (storetest.RepeatableReadByDefault), since ExpirePending names READ COMMITTED: on that pool an
 // expiry that read the session in its own statement finds none, and one at the pool's default
-// fails with SQLSTATE 40001.
+// fails with SQLSTATE 40001. The adoption rolls back in a defer, not a cleanup, so a failed run
+// ends it before the cleanups close the REPEATABLE READ pool, whose close waits for the expiry,
+// which waits for the adoption; and the cleanup that puts the server's pool back waits for the
+// expiry to return first, since the expiry reads the pool that cleanup writes.
 func TestAnExpiryThatWaitsOnAnAdoptionWakesTheAdoptingEnrollmentsSession(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -123,8 +126,6 @@ func TestAnExpiryThatWaitsOnAnAdoptionWakesTheAdoptingEnrollmentsSession(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A defer, not t.Cleanup: a failed run must roll the adoption back before the cleanups close the
-	// REPEATABLE READ pool, since that close waits for the expiry, which waits for the adoption.
 	defer adoption.Rollback(ctx)
 	var adopter string
 	if err := adoption.QueryRow(ctx, `insert into enrollments (id, kind, runtime_id, operator, thumbprint, subject, launcher_credential_id, lease_expires_at, session_id)
@@ -138,9 +139,14 @@ func TestAnExpiryThatWaitsOnAnAdoptionWakesTheAdoptingEnrollmentsSession(t *test
 	}
 
 	m.Store.Pool = storetest.RepeatableReadByDefault(t, m.Store)
-	t.Cleanup(func() { m.Store.Pool = serverDefault })
 	expired := make(chan error, 1)
+	returned := make(chan struct{})
+	t.Cleanup(func() {
+		<-returned
+		m.Store.Pool = serverDefault
+	})
 	go func() {
+		defer close(returned)
 		n, err := m.ExpirePending(ctx, time.Now())
 		if err == nil && n != 1 {
 			err = fmt.Errorf("ExpirePending ended %d requests; want 1", n)
