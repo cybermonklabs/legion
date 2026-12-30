@@ -22,12 +22,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const crossingSeed, graphSeeds = 51, 40
+const crossingSeed, graphSeeds = 14, 40
 
 var drawnKinds = []string{
 	"blocked_by", "needs_add", "needs_remove", "a reparent", "a reparent", "a reparent of a root", "a reparent of a root", "an unlink",
 	"a create under a parent with blockers", "a create with blockers", "an own priority set", "refuse_open_foreign_children",
 	"a close", "an unlink of two children by a state write", "a reopen", "a stop by a move to backlog", "a plan that needs an issue", "an import of a plan that needs an issue",
+	"a fold", "the end of an outage", "check_admission",
 }
 
 var drawnRoles = []string{"issue", "issue root", "parent", "kept", "added", "removed", "blocker", "source"}
@@ -80,8 +81,11 @@ func (roles dependencyRoles) draws(random *rand.Rand) []drawnWrite {
 		for place, issue := range random.Perm(len(planted))[:len(drawnRoles)] {
 			own.issues[drawnRoles[place]] = roles.key(planted[issue])
 		}
-		kind := drawnKinds[random.IntN(len(drawnKinds))]
-		writes[i] = roles.drawn(kind, own.issues)
+		writes[i] = drawnWrite{kind: drawnKinds[random.IntN(len(drawnKinds))], roles: own}
+		writes[i].prepare(random.IntN(4))
+	}
+	for i, write := range writes {
+		writes[i] = roles.drawn(write.kind, write.roles.issues)
 	}
 	if random.IntN(3) == 0 {
 		copy(writes, roles.crossing(random))
@@ -89,10 +93,37 @@ func (roles dependencyRoles) draws(random *rand.Rand) []drawnWrite {
 	return writes
 }
 
+func (write drawnWrite) prepare(tree int) {
+	roles := write.roles
+	roles.t.Helper()
+	issue := func(tree, place int) string { return roles.key(fmt.Sprintf("tree %d issue %d", tree%4, place)) }
+	switch write.kind {
+	case "a fold":
+		roles.issues["issue root"], roles.issues["issue"], roles.issues["carrier"] = issue(tree, 0), issue(tree, 1), issue(tree+1, 0)
+		for _, role := range []string{"issue root", "issue", "carrier"} {
+			roles.set(role, `status = 'todo', closed_at = null`)
+		}
+		roles.inProjectOf("issue").managed()
+		roles.send("title the issue", patching("v2", "issue", map[string]any{"title": "Fold this issue"})(roles))
+	case "the end of an outage":
+		roles.issues["issue"] = issue(tree, 0)
+		roles.inProjectOf("issue").joinsOutage("issue")
+		roles.waits("added", "issue")
+	case "check_admission":
+		roles.set("issue", `status = 'todo', closed_at = null, labels = '{legion}'`)
+		apitest.SeedExec(roles.t, roles.rig.Database, "the closed blockers of the admission",
+			`update issues set `+closedIssue+` where key in (select target_key from issue_links where kind = 'blocked_by' and issue_key = $1)`, roles.key("issue"))
+	}
+}
+
 func (roles dependencyRoles) drawn(kind string, issues map[string]string) drawnWrite {
 	roles.t.Helper()
 	roles.issues = issues
-	return drawnWrite{kind: kind, roles: roles, request: kindNamed(roles.t, kind).request(roles.inProjectOf("parent"))}
+	sender := "parent"
+	if slices.Contains([]string{"a fold", "the end of an outage", "check_admission"}, kind) {
+		sender = "issue"
+	}
+	return drawnWrite{kind: kind, roles: roles, request: kindNamed(roles.t, kind).request(roles.inProjectOf(sender))}
 }
 
 func (roles dependencyRoles) crossing(random *rand.Rand) []drawnWrite {
@@ -226,7 +257,7 @@ func TestConcurrentGraphWritesKeepItsInvariants(t *testing.T) {
 func TestAGraphWriteWithAWeakTreeClosesARing(t *testing.T) {
 	rig := newDependencyRig(t)
 	random := rand.New(rand.NewPCG(crossingSeed, 0))
-	roles := forest(random)(t, rig, "W")
+	roles := forest(random)(t, rig, "WEAK")
 	writes := roles.draws(random)
 	requests := make([]*http.Request, len(writes))
 	for i, write := range writes {

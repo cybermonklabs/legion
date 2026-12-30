@@ -262,6 +262,14 @@ func raceRows() []raceRow {
 			writes: []func(dependencyRoles) *http.Request{planning("A", 1, working("work", "B")), planning("B", 1, working("work", "A"))},
 		},
 		{
+			name: "two plans that need each other's task", commits: 1,
+			seed: both.then(func(roles dependencyRoles) {
+				roles.selects("A", apitest.GraphTask("a1"))
+				roles.selects("B", apitest.GraphTask("b1"))
+			}),
+			writes: []func(dependencyRoles) *http.Request{planning("A", 2, working("a1", "B/b1")), planning("B", 2, working("b1", "A/a1"))},
+		},
+		{
 			name: "a plan that needs an issue beside a move under that issue", seed: both, commits: 1,
 			writes: []func(dependencyRoles) *http.Request{planning("A root", 1, working("work", "B")), reparenting("A root", "B")},
 		},
@@ -385,6 +393,11 @@ func raceRows() []raceRow {
 			}},
 		},
 		{
+			name:   "a stop beside a new issue under the stopped one",
+			seed:   planting("I").then(func(roles dependencyRoles) { roles.set("I", `status = 'in_progress', labels = '{legion}'`) }),
+			writes: []func(dependencyRoles) *http.Request{movingTo("I", "backlog"), childOf("I")},
+		},
+		{
 			name: "a stop beside a move under a closed issue below it", openUnderClosed: true,
 			seed: apart("I", "moved").then(func(roles dependencyRoles) {
 				roles.set("I", `status = 'in_progress', labels = '{legion}'`)
@@ -402,10 +415,11 @@ func raceRows() []raceRow {
 			writes: []func(dependencyRoles) *http.Request{kindNamedRequest("check_admission"), planning("blocker", 1, working("work"))},
 		},
 		{
-			name: "a verified close beside the reopen of an issue that its plan needs",
+			name: "a verified close beside the reopen of an issue whose task its plan needs",
 			seed: kindNamedSeed("a verified close").then(func(roles dependencyRoles) {
 				roles.plant("needed", "")
-				roles.selects("issue", apitest.GraphTask("work", issueNeed(roles, "needed")))
+				roles.selects("needed", apitest.GraphTask("made"))
+				roles.selects("issue", apitest.GraphTask("work", taskNeed(roles, "needed", "made")))
 				apitest.SeedExec(roles.t, roles.rig.Database, "bind the merged pull request to the plan's task",
 					`insert into workflow_task_pull_requests (repo, number, issue_key, task_key)
 					select h.repo, h.number, s.issue_key, s.task_key from pull_request_heads h join workflow_task_slots s on s.issue_key = h.issue_key

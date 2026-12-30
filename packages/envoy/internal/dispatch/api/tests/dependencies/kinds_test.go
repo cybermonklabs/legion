@@ -252,6 +252,16 @@ func delegated(roles dependencyRoles) map[string]any {
 	return map[string]any{"id": "work", "role": "implementer", "child_issue": roles.key("child")}
 }
 
+const legionRun = `status = 'in_progress', labels = '{legion}'`
+
+func (roles dependencyRoles) managed() {
+	roles.t.Helper()
+	roles.set("issue root", legionRun)
+	roles.set("issue", `status = 'testing'`)
+	roles.send("publish the architect of the parent", roles.as(roles.daemon(), http.MethodPut, "/api/v2/issues/"+roles.key("issue root")+"/role-holder-session-set",
+		map[string]any{"holders": []any{map[string]any{"role": "architect", "session": "session-architect-" + roles.project}}}))
+}
+
 type dependencyKind struct {
 	name                       string
 	seed                       dependencySeed
@@ -262,7 +272,7 @@ type dependencyKind struct {
 }
 
 func dependencyKinds() []dependencyKind {
-	const closed, legionRun = `status = 'done', closed_at = now()`, `status = 'in_progress', labels = '{legion}'`
+	const closed = `status = 'done', closed_at = now()`
 	issue := []string{"issue"}
 	parent := []string{"parent"}
 	blockers := []string{"blocker", "far"}
@@ -281,12 +291,7 @@ func dependencyKinds() []dependencyKind {
 	waited := planting("issue", "waiter").then(func(roles dependencyRoles) { roles.waits("waiter", "issue") })
 	reopened := waited.then(func(roles dependencyRoles) { roles.set("issue", closed) })
 	running := planting("issue").then(func(roles dependencyRoles) { roles.set("issue", legionRun) })
-	managed := waited.then(func(roles dependencyRoles) {
-		roles.set("issue root", legionRun)
-		roles.set("issue", `status = 'testing'`)
-		roles.send("publish the architect of the parent", roles.as(roles.daemon(), http.MethodPut, "/api/v2/issues/"+roles.key("issue root")+"/role-holder-session-set",
-			map[string]any{"holders": []any{map[string]any{"role": "architect", "session": "session-architect-" + roles.project}}}))
-	})
+	managed := waited.then(dependencyRoles.managed)
 	sourced := planting("issue", "source", "far").then(func(roles dependencyRoles) { roles.waits("source root", "far") })
 	planned := sourced.then(func(roles dependencyRoles) {
 		roles.selects("source", apitest.GraphTask("made"))
