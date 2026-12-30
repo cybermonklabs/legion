@@ -441,7 +441,7 @@ func (q *taskIssueQueue) applyStopNotice(ctx context.Context, event int64, fact 
 		return err
 	}
 	if recipient != nil {
-		moved, err := q.doneMovedBeforeNotice(ctx, *recipient, fact.Seq)
+		moved, err := q.doneMovedBeforeNotice(ctx, *recipient, fact.By, fact.Seq)
 		if err != nil {
 			return err
 		}
@@ -465,12 +465,9 @@ func (q *taskIssueQueue) applyStopNotice(ctx context.Context, event int64, fact 
 		if err != nil || held == nil {
 			return err
 		}
-		by := stop.By
-		if held.StoppedBy != stop.By {
-			if held.StoppedBy == "" || held.StopSeq == 0 {
-				return nil
-			}
-			by = held.StoppedBy
+		by, raises := stopNoticeRaisesHold(*held, stop.By)
+		if !raises {
+			return nil
 		}
 		_, err = q.work.records.HoldStopSeq(ctx, tx, stop.Issue, by, stop.Seq)
 		return err
@@ -482,8 +479,8 @@ func (q *taskIssueQueue) applyStopNotice(ctx context.Context, event int64, fact 
 	return q.wakeUnheldBeneath(ctx, fact.Issue, fact.By)
 }
 
-func (q *taskIssueQueue) doneMovedBeforeNotice(ctx context.Context, recipient record.Issue, seq int64) (int64, error) {
-	if !recipient.Behind(seq - 1) {
+func (q *taskIssueQueue) doneMovedBeforeNotice(ctx context.Context, recipient record.Issue, by string, seq int64) (int64, error) {
+	if _, raises := stopNoticeRaisesHold(recipient, by); raises || !recipient.Behind(seq-1) {
 		return 0, nil
 	}
 	if done, err := q.stopShowsDone(ctx, recipient); err != nil || !done {
@@ -497,13 +494,26 @@ func (q *taskIssueQueue) doneMovedBeforeNotice(ctx context.Context, recipient re
 		return 0, nil
 	}
 	current, err := q.readTaskIssue(ctx, "read the recipient of a stop notice after its event log", recipient.Key)
-	if err != nil || current == nil || current.Generation != recipient.Generation || !current.Behind(moved.Seq) {
+	if err != nil || current == nil || !current.Behind(moved.Seq) {
 		return 0, err
+	}
+	if _, raises := stopNoticeRaisesHold(*current, by); raises {
+		return 0, nil
 	}
 	if done, err := q.stopShowsDone(ctx, *current); err != nil || !done {
 		return 0, err
 	}
 	return moved.Seq, nil
+}
+
+func stopNoticeRaisesHold(held record.Issue, by string) (string, bool) {
+	if held.StoppedBy == by {
+		return by, true
+	}
+	if held.StoppedBy == "" || held.StopSeq == 0 {
+		return "", false
+	}
+	return held.StoppedBy, true
 }
 
 func (q *taskIssueQueue) stopShowsDone(ctx context.Context, recipient record.Issue) (bool, error) {
