@@ -156,11 +156,11 @@ func (w *workflowRuntime) withTaskImportArchitect(ctx context.Context, issue str
 			if p.Claim != string(c.Token) || !claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
 				continue
 			}
-			p.ReleasedAt, p.Moved = nil, false
+			p.ReleasedAt = nil
 			// A claim that moved on to another session or a later process no longer holds the captured process: the
-			// import records that process ended, and the claim's own launch goes on.
+			// import records that process ended, as it does for a claim of any role (store.importEndedTaskProcess),
+			// and the claim's own launch goes on.
 			if !answersForCapturedProcess(c, *p) {
-				p.Moved = c.Session != p.Session || c.Generation > p.Generation
 				continue
 			}
 			ended, err := w.releasedTaskImportEnd(ctx, c, p.Generation)
