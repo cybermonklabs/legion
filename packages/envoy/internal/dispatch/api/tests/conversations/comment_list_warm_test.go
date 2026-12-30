@@ -35,6 +35,10 @@ func TestAStartingServerWarmsTheCommentListsOfActiveLargeIssues(t *testing.T) {
 		`update issues set last_event_at = now() - interval '2 hours' where key = $1`, quiet); err != nil {
 		t.Fatalf("age the quiet issue's newest event: %v", err)
 	}
+	system := api.ServerDepsForTest(served).System
+	testserver.SeedMember(t, system, *api.ServerDepsForTest(served), "carol", "restricted", "")
+	apitest.SeedExec(t, system, "a default assignee whose reads nobody shares", `update projects set default_assignee = 'carol' where key = 'WARMC'`)
+	apitest.SeedExec(t, system, "issues that name no assignee", `update issues set assignee = null where project_key = 'WARMC'`)
 
 	api.ServerWarmCommentListsForTest(served, (*api.ServerLifetimeForTest(served)), *api.NewCommentListWarmPlanForTest(api.CommentListWarmPlanFieldsForTest{Active: time.Hour, MinComments: 2, Lists: 10}))
 	for key, want := range map[string]bool{large: true, small: false, quiet: false} {

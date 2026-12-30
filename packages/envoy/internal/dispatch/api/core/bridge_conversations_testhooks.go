@@ -55,6 +55,8 @@ func CommentListKeyFilterForTest(v *CommentListKey) string { return v.filter }
 
 func CommentListKeyOwnerForTest(v *CommentListKey) string { return v.owner }
 
+func CommentListKeyReaderForTest(v *CommentListKey) string { return v.reader }
+
 type CommentListMarkFieldsForTest struct {
 	Comment [16]byte
 	Seq     int64
@@ -235,3 +237,5 @@ type SubscriptionRemovedPayloadForTest = SubscriptionRemovedPayload
 var UnsubscribeRequestsForTest = UnsubscribeRequests
 
 type UserAgentStatesForTest = UserAgentStates
+
+var ServerCommentListReaderForTest = (*Server).commentListReader

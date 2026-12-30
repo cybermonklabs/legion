@@ -250,6 +250,8 @@ var CommentListCacheGetForTest = (*CommentListCache).get
 type CommentListKeyFieldsForTest struct {
 	Filter string
 	Owner  string
+	Reader string
+	Sight  string
 	Trees  bool
 }
 
@@ -729,7 +731,7 @@ func NewCheckStatesScheduleForTest(f CheckStatesScheduleFieldsForTest) *CheckSta
 }
 
 func NewCommentListKeyForTest(f CommentListKeyFieldsForTest) *CommentListKey {
-	return &CommentListKey{filter: f.Filter, owner: f.Owner, trees: f.Trees}
+	return &CommentListKey{filter: f.Filter, owner: f.Owner, reader: f.Reader, sight: f.Sight, trees: f.Trees}
 }
 
 func NewDeliveryLiveSpecForTest(f DeliveryLiveSpecFieldsForTest) *deliveryLiveSpec {

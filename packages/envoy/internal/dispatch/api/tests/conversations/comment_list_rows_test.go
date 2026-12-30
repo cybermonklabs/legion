@@ -1010,17 +1010,18 @@ func TestReadOwnerCommentsAmongEmptyIDsReadsNoCommentList(t *testing.T) {
 func TestACommentListCacheKeyOwnsItsStrings(t *testing.T) {
 	t.Parallel()
 	request := strings.Repeat("x", 1<<20)
-	key := *core.NewCommentListKeyForTest(core.CommentListKeyFieldsForTest{Owner: request[10:20], Filter: request[30:40]})
+	key := *core.NewCommentListKeyForTest(core.CommentListKeyFieldsForTest{Owner: request[10:20], Filter: request[30:40], Reader: request[50:60]})
 	kept := core.NewCommentListForTest(core.CommentListStampForTest{}, time.Time{}, nil, nil)
 	cache := api.NewCommentListCacheForTest(1 << 20)
 	core.CommentListCachePutForTest(cache, key, kept)
 	entry := core.CommentListCacheOrderForTest(cache).Front().Value.(*core.CommentListEntryForTest)
-	for name, stored := range map[string]string{"owner": core.CommentListKeyOwnerForTest(core.CommentListEntryKeyForTest(entry)), "filter": core.CommentListKeyFilterForTest(core.CommentListEntryKeyForTest(entry))} {
-		original := core.CommentListKeyOwnerForTest(&key)
-		if name == "filter" {
-			original = core.CommentListKeyFilterForTest(&key)
-		}
-		if unsafe.StringData(stored) == unsafe.StringData(original) {
+	of := core.CommentListEntryKeyForTest(entry)
+	for name, held := range map[string]struct{ stored, original string }{
+		"owner":  {core.CommentListKeyOwnerForTest(of), core.CommentListKeyOwnerForTest(&key)},
+		"filter": {core.CommentListKeyFilterForTest(of), core.CommentListKeyFilterForTest(&key)},
+		"reader": {core.CommentListKeyReaderForTest(of), core.CommentListKeyReaderForTest(&key)},
+	} {
+		if unsafe.StringData(held.stored) == unsafe.StringData(held.original) {
 			t.Errorf("the kept key's %s pins the request's 1 MiB string", name)
 		}
 	}
@@ -1110,12 +1111,12 @@ func TestAKeptCommentListIsChargedItsEntryItsKeyAndTheArraysItHolds(t *testing.T
 	encoded := append(make([]byte, 0, 64<<10), `{"id":"00000000-0000-0000-0000-000000000001"}`...)
 	row := core.NewCommentListRowForTest(core.CommentListRowFieldsForTest{Id: "00000000-0000-0000-0000-000000000001", Encoded: encoded})
 	kept := core.NewCommentListForTest(*core.NewCommentListStampForTest(core.CommentListStampFieldsForTest{Watermark: 1}), time.Time{}, []*core.CommentListRowForTest{row}, nil)
-	key := *core.NewCommentListKeyForTest(core.CommentListKeyFieldsForTest{Owner: "KEPT-1", Filter: strings.Repeat("f", 8<<10)})
+	key := *core.NewCommentListKeyForTest(core.CommentListKeyFieldsForTest{Owner: "KEPT-1", Filter: strings.Repeat("f", 8<<10), Reader: strings.Repeat("r", 8<<10)})
 	core.CommentListCachePutForTest(cache, key, kept)
-	least := int64(cap(core.CommentListRowEncodedForTest(row)) + cap(core.CommentListPieceDeflatedForTest(&core.CommentListPiecesForTest(kept)[0])) + len(core.CommentListKeyOwnerForTest(&key)) + len(core.CommentListKeyFilterForTest(&key)))
+	least := int64(cap(core.CommentListRowEncodedForTest(row)) + cap(core.CommentListPieceDeflatedForTest(&core.CommentListPiecesForTest(kept)[0])) + len(core.CommentListKeyOwnerForTest(&key)) + len(core.CommentListKeyFilterForTest(&key)) + len(core.CommentListKeyReaderForTest(&key)))
 	if held, _, _ := commentListCacheHolds(cache); held < least {
 		t.Fatalf("a list of one row, its %d bytes of JSON in an array of %d, under a key of %d bytes is charged %d bytes, less than the %d its arrays and its key hold",
-			len(core.CommentListRowEncodedForTest(row)), cap(core.CommentListRowEncodedForTest(row)), len(core.CommentListKeyOwnerForTest(&key))+len(core.CommentListKeyFilterForTest(&key)), held, least)
+			len(core.CommentListRowEncodedForTest(row)), cap(core.CommentListRowEncodedForTest(row)), len(core.CommentListKeyOwnerForTest(&key))+len(core.CommentListKeyFilterForTest(&key))+len(core.CommentListKeyReaderForTest(&key)), held, least)
 	}
 
 	const most = limit / 256

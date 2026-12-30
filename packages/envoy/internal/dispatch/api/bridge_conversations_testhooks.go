@@ -194,6 +194,8 @@ func SendOutcomeRefusedForTest(v *sendOutcome) *ResolvedMention { return v.refus
 
 var ServerCommentListAnswerForTest = (*server).CommentListAnswer
 
+var ServerCommentListWarmReaderForTest = (*server).commentListWarmReader
+
 var ServerCreateBroadcastForTest = (*server).createBroadcast
 
 var ServerCreateStoredMessageForTest = (*server).CreateStoredMessage

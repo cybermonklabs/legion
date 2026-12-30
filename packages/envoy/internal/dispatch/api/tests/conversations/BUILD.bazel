@@ -50,6 +50,7 @@ go_test(
         "comment_list_error_author_test.go",
         "comment_list_rows_test.go",
         "comment_list_scope_test.go",
+        "comment_list_sight_test.go",
         "comment_list_warm_test.go",
         "comment_list_watermark_test.go",
         "comment_mention_expects_reply_test.go",

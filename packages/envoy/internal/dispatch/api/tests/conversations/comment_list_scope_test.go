@@ -309,13 +309,16 @@ func TestAKeptCommentListAnswersEachReaderTheDocumentOfTheBlockAReplyQuotes(t *t
 	readers := map[string]model.Actor{"alice": apitest.PrivateNodeAuthor(), "bob": apitest.PrivateNodeReader()}
 	quoted := map[string]string{"alice": `"` + private.Artifact.ID + `"`, "bob": "null"}
 
-	ctx := core.AsServerForTest(store.WithSystemWork(t.Context()))
-	basis, err := api.ServerReadCommentListBasisForTest(served, ctx, core.IssueOwnerForTest(world.Issue))
+	everybody := api.ServerCommentListWarmReaderForTest(served, *api.ServerLifetimeForTest(served))
+	basis, err := api.ServerReadCommentListBasisForTest(served, everybody, core.IssueOwnerForTest(world.Issue))
 	if err != nil {
 		t.Fatalf("read the list's basis: %v", err)
 	}
-	if _, err := api.ServerCommentListAnswerForTest(served, ctx, core.EveryReaderForTest, core.IssueOwnerForTest(world.Issue), "", world.Issue, true, basis); err != nil {
+	if _, err := api.ServerCommentListAnswerForTest(served, everybody, core.EveryReaderForTest, core.IssueOwnerForTest(world.Issue), "", world.Issue, true, basis); err != nil {
 		t.Fatalf("warm the list as every reader: %v", err)
+	}
+	if core.CommentListCacheGetForTest(served.CommentLists, *core.NewCommentListKeyForTest(core.CommentListKeyFieldsForTest{Owner: world.Issue, Trees: true})) == nil {
+		t.Fatal("the warmed list is not the one that everybody shares")
 	}
 	etags := map[string]string{}
 	for index, login := range []string{"alice", "bob", "alice", "bob", "bob", "alice"} {
