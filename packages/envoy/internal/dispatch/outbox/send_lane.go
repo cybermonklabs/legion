@@ -189,7 +189,7 @@ func (l *ownerLanes) placeCopies(ctx context.Context, c *chain, window int) bus.
 func (l *ownerLanes) placeCopy(ctx context.Context, send *chainSend) bool {
 	project, public := send.event.project(), false
 	send.reading = nil
-	if send.expiries == 0 {
+	if send.expiries >= 0 {
 		if reading, err := l.read(ctx); err == nil && reading.projects[project].PublicFor(send.event.privateAtWrite) {
 			send.reading, public = reading, true
 		}
