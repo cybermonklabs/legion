@@ -95,16 +95,6 @@ func (s *Store) DayStagings(ctx context.Context, repo string, day time.Time) ([]
 	return s.stagingList(ctx, stagingHistorySelect+`where s.repo=$1 and s.started_at >= $2 and s.started_at < $3 order by s.started_at,s.id`, repo, from, to)
 }
 
-func (s *Store) StagingRunsAt(ctx context.Context, repo, sha string) ([]int64, error) {
-	rows, err := s.pool.Query(ctx, `select distinct p.run
- from merge_bot_stagings s join merge_bot_staging_pushes p on p.repo=s.repo and p.staging=s.id
- where s.repo=$1 and s.sha=$2 and p.run is not null order by p.run`, repo, sha)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, pgx.RowTo[int64])
-}
-
 // StartStaging starts staging. A half's start (HalfOf) consumes its half of the split and records
 // drops, each a member the half's selection or a read of its head left out, as departures of the
 // split, in the same transaction (consumeStartedHalfTx). Any other start takes no drops.

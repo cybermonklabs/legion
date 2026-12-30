@@ -129,21 +129,6 @@ func TestMergeBotRedGroupByTester(t *testing.T) {
 		requireGitHubFailureHeld(t, r, g, testerUnrelatedTarget)
 	})
 
-	t.Run("github_one_job_base_match_holds", func(t *testing.T) {
-		r, g := testerGitHubStaging(t, "failure")
-		r.g.failures[100] = testerGitHubFailure(t, testerReachedTarget)
-		const baseRun = 701
-		base := mergebot.GroupRun{ID: baseRun, Attempt: 1, Completed: true, Conclusion: "failure"}
-		r.g.mainBaseSHA = r.group.BaseSHA
-		r.g.mainRuns = []mergebot.StagingRun{{GroupRun: base, Branch: "main"}}
-		r.g.baseRuns = map[int64]mergebot.GroupRun{baseRun: base}
-		r.g.mainInputs = map[int64]json.RawMessage{baseRun: json.RawMessage(`{}`)}
-		r.g.jobs[baseRun] = slices.Clone(r.g.jobs[100])
-		r.g.jobs[baseRun][0].HeadSHA = r.group.BaseSHA
-		r.g.failures[baseRun] = testerGitHubFailure(t, testerReachedTarget)
-		requireGitHubFailureHeld(t, r, g, testerReachedTarget)
-	})
-
 	t.Run("github_named_leaves", func(t *testing.T) {
 		r, g := testerGitHubLeg(t, true)
 		r.g.jobs[200] = []mergebot.RunJob{{Name: mergebot.CICheck, Status: "in_progress"}}
