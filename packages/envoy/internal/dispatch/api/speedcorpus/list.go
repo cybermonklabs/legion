@@ -474,6 +474,10 @@ func WriteList(ctx context.Context, database *store.Store, now time.Time) (List,
 		return List{}, err
 	}
 
+	// PLANT: a row that differs between two builds.
+	if _, err := database.Pool.Exec(ctx, `update projects set name = name || $1 where key = 'PRD01'`, fmt.Sprint(time.Now().UnixNano())); err != nil {
+		return List{}, err
+	}
 	live := 0
 	if err := database.Pool.QueryRow(ctx, `select count(*) from priority_nodes where state = 'live'`).Scan(&live); err != nil {
 		return List{}, fmt.Errorf("count the corpus's live priorities: %w", err)
