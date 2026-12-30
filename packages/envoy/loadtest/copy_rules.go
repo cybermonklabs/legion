@@ -3091,7 +3091,6 @@ var copyRules = map[string]copyTableRule{
 		UUIDCols:     []string{"receipt_id"},
 		RepoCols:     []string{"repository"},
 		BranchCols:   map[string]string{"base_ref": "repository"},
-		MetaTextCols: []string{"base_ref"},
 		IDCols:       []string{"base_sha", "head_sha", "joined_scopes", "landed_sha", "joined_approvals"},
 		PKCols:       []string{"issue_key", "repository", "pull_request", "base_ref", "head_sha", "receipt_id", "base_sha"},
 		Why:          "each issue's carried delivery proof, naming its replica's receipt and shared repository heads; every replica keeps base_ref, the shared repository's branch, as the pull request it carries does",
