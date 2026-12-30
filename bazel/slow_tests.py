@@ -318,7 +318,9 @@ def go_starts(log):
     if log.is_file():
         with log.open(errors="replace") as lines:
             for line in lines:
-                line = line.lstrip("\x16").rstrip()
+                if not line.startswith("\x16"):
+                    continue
+                line = line[1:]
                 if line.startswith("=== PAUSE "):
                     starts[line.removeprefix("=== PAUSE ").strip()] = True
                 elif line.startswith("=== RUN   "):
@@ -819,6 +821,8 @@ def judge(dirs, rows, bep=None, case_exceptions=None):
         by_time = defaultdict(list)
         for attempt_fallback, issues in ((True, problems), (False, ambiguous_go)):
             for index, reason in issues:
+                if index is not None and results[index]["cached"]:
+                    reason += CACHED
                 if failed_statuses := failing(index):
                     print(f"slow tests: {label} ({'/'.join(failed_statuses)}): {reason}; "
                           "Bazel failed it, so it is named, not judged")

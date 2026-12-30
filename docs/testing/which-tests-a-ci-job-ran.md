@@ -32,7 +32,7 @@ Cached reports describe the earlier execution, not a test run on this pull reque
 
 The artifact puts reports for failed attempts or failed targets under `failed-tests/` and the other reports under `test-reports/`.
 Failed attempts keep their available `test.xml` and full `test.log`.
-Passing attempts keep their available XML and the Go run and pause lines from the corresponding logs.
+Passing attempts keep their available XML and the Go runner's framed run, pause and continue lines.
 For a local run, Bazel writes these files under the directory reported by `bazel info bazel-testlogs`.
 For a benchmark part such as `pmdoc_bench_test`, `test.xml` can list benchmarks as errors with `failures="0"`; use Bazel's target status instead.
 

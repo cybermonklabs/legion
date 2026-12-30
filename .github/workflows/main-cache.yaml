@@ -1117,8 +1117,8 @@ jobs:
                           report.parent.mkdir(parents=True, exist_ok=True)
                           if name == 'test.log' and passed:
                               with source.open('rb') as log:
-                                  timing = b''.join(line for line in log
-                                                    if line.lstrip(b'\x16').startswith((b'=== RUN   ', b'=== PAUSE ')))
+                                  timing = b''.join(line for line in log if line.startswith(
+                                      (b'\x16=== RUN   ', b'\x16=== PAUSE ', b'\x16=== CONT  ')))
                               if timing:
                                   report.write_bytes(timing)
                           else:

@@ -233,7 +233,8 @@ class CaseTimes(unittest.TestCase):
 
     def test_an_unpaused_test_is_timed_with_its_parallel_subtests(self):
         report = go_report(70, ("TestSlow", 1), ("TestSlow/a", 40), ("TestSlow/b", 40))
-        status, _ = self.judge({"logs/pkg/go_test/test.xml": report, "logs/pkg/go_test/test.log": "=== RUN   TestSlow\n"})
+        status, _ = self.judge({"logs/pkg/go_test/test.xml": report,
+                                "logs/pkg/go_test/test.log": "\x16=== RUN   TestSlow\n"})
         self.assertEqual(status, 1)
 
     def test_a_paused_test_is_timed_by_its_longest_case(self):
@@ -248,7 +249,12 @@ class CaseTimes(unittest.TestCase):
             GO_FRAGMENT_FILE: '["TestSlow"]\t40\n',
             "logs/pkg/go_test/test.xml": go_report(50, ("TestSlow", 5), ("TestSlow/subtest", 30)),
         }
-        for log, expected in (("=== RUN   TestSlow\n", 1), ("=== PAUSE TestSlow\n", 0)):
+        run = "\x16=== RUN   TestSlow\n"
+        for log, expected in (
+            (run, 1),
+            (run + "=== PAUSE TestSlow\n", 1),
+            (run + "\x16=== PAUSE TestSlow\n\x16=== CONT  TestSlow\n", 0),
+        ):
             with self.subTest(log=log):
                 status, output = self.judge({**files, "logs/pkg/go_test/test.log": log},
                                             rules={"//pkg:go_test": go_action_rule("//pkg:go_test", GO_FRAGMENT)})
@@ -256,12 +262,13 @@ class CaseTimes(unittest.TestCase):
 
     def test_a_missing_log_leaves_an_ambiguous_go_case_unreadable(self):
         report = go_report(70, ("TestSlow", 1), ("TestSlow/a", 40))
-        for log in (None, "=== RUN   TestOther\n"):
+        events = [result("//pkg:go_test", status="PASSED", testAttemptDurationMillis="71000")]
+        for log in (None, "\x16=== RUN   TestOther\n", "=== RUN   TestSlow\n"):
             with self.subTest(log=log):
                 files = {"logs/pkg/go_test/test.xml": report}
                 if log is not None:
                     files["logs/pkg/go_test/test.log"] = log
-                status, output = self.judge(files)
+                status, output = self.judge(files, bep=events)
                 self.assertEqual(status, 2, output)
                 self.assertIn("slow tests UNREADABLE:", output)
                 self.assertIn("test.log has no run or pause evidence for TestSlow", output)
@@ -269,17 +276,20 @@ class CaseTimes(unittest.TestCase):
     def test_hosted_archive_keeps_the_passing_go_attempts_pause_evidence(self):
         root = Path(slow_tests.__file__).resolve().parent.parent
         label = "//pkg:go_test"
-        report = go_report(70, ("TestSlow", 1), ("TestSlow/a", 40))
+        report = go_report(1.4, ("TestSlow", 0.2), ("TestSlow/a", 0.7))
+        run = "\x16=== RUN   TestSlow\n"
+        paused = run + "\x16=== PAUSE TestSlow\n\x16=== CONT  TestSlow\n"
         for workflow in ("ci.yaml", "main-cache.yaml"):
             source = (root / ".github/workflows" / workflow).read_text()
             archive = source.split("      - name: Collect test reports\n", 1)[1]
             archive = archive.split("      - name: Check for slow test cases\n", 1)[0]
             archive = textwrap.dedent(archive.split("        run: |\n", 1)[1])
-            for log, status, message, sibling_failed in (
-                ("=== RUN   TestSlow\n", 1, "TestSlow took 70.0 s", False),
-                ("=== PAUSE TestSlow\n", 0, "0 refused, 0 unreadable", False),
-                (None, 2, "test.log has no run or pause evidence", False),
-                ("=== PAUSE TestSlow\n", 0, "0 refused, 0 unreadable", True),
+            for log, kept, status, message, sibling_failed in (
+                (run, run, 1, "TestSlow took 1.4 s, over the 1 s", False),
+                (run + "=== PAUSE TestSlow\n", run, 1, "TestSlow took 1.4 s, over the 1 s", False),
+                (paused, paused, 0, "0 refused, 0 unreadable", False),
+                (None, None, 2, "test.log has no run or pause evidence", False),
+                (paused, paused, 0, "0 refused, 0 unreadable", True),
             ):
                 with self.subTest(workflow=workflow, log=log, sibling_failed=sibling_failed), tempfile.TemporaryDirectory() as scratch:
                     runner = Path(scratch)
@@ -294,7 +304,7 @@ class CaseTimes(unittest.TestCase):
                     dest = runner / "bazel-bep"
                     dest.mkdir()
                     bep = dest / "bep.json"
-                    event = result(label, status="PASSED", testAttemptDurationMillis="71000", testActionOutput=[
+                    event = result(label, status="PASSED", testAttemptDurationMillis="1400", testActionOutput=[
                         {"name": "test.xml", "uri": xml.as_uri()},
                         {"name": "test.log", "uri": test_log.as_uri()},
                     ])
@@ -315,21 +325,21 @@ class CaseTimes(unittest.TestCase):
                                              capture_output=True, text=True)
                     self.assertEqual(collect.returncode, 0, collect.stdout + collect.stderr)
                     report_dir = dest / ("failed-tests" if sibling_failed else "test-reports") / "pkg/go_test"
-                    archived = report_dir / "test.log"
-                    if log is not None:
-                        self.assertTrue(archived.is_file(), "passing Go attempt lost its timing lines during archive")
-                        self.assertEqual(archived.read_text(), log)
                     if sibling_failed:
                         self.assertEqual((report_dir / "run-1-shard-2-attempt-1/test.log").read_text(),
                                          "fixture failed shard diagnostic\n")
                     rows = runner / "slow-tests.tsv"
-                    rows.touch()
+                    rows.write_text(f"{label}\tTestSlow\t1\tfixture limit\n")
                     verdict = subprocess.run([
                         sys.executable, "-I", str(root / "bazel/slow_tests.py"), "cases", "--bep", str(bep),
                         "--exceptions", str(rows), str(dest / "test-reports"), str(dest / "failed-tests"),
                     ], capture_output=True, text=True)
                     self.assertEqual(verdict.returncode, status, verdict.stdout + verdict.stderr)
                     self.assertIn(message, verdict.stdout)
+                    archived = report_dir / "test.log"
+                    if kept is not None:
+                        self.assertTrue(archived.is_file(), "passing Go attempt lost its timing lines during archive")
+                        self.assertEqual(archived.read_text(), kept)
 
     def test_an_unlisted_bun_case_over_60_s_is_refused_by_name(self):
         label = "//pkg:bun_test"
@@ -702,7 +712,7 @@ class CaseTimes(unittest.TestCase):
     def test_a_paused_test_under_a_row_below_60_s_is_timed_by_its_longest_case(self):
         rows = "//pkg:go_test\tTestSlow\t40\tslow\n"
         files = {"logs/pkg/go_test/test.xml": go_report(50, ("TestSlow", 10)),
-                 "logs/pkg/go_test/test.log": "=== RUN   TestSlow\n=== PAUSE TestSlow\n=== CONT  TestSlow\n"}
+                 "logs/pkg/go_test/test.log": "\x16=== RUN   TestSlow\n\x16=== PAUSE TestSlow\n\x16=== CONT  TestSlow\n"}
         status, _ = self.judge(files, rows)
         self.assertEqual(status, 0)
 
@@ -737,6 +747,28 @@ class CaseTimes(unittest.TestCase):
                 self.assertEqual(len(refusals), 1, output)
                 self.assertIn(f"Test{slow.title()} took 61.0 s", refusals[0])
                 self.assertEqual("(a cached result:" in refusals[0], slow == "cached", output)
+
+    def test_unreadable_reports_keep_their_configurations_cache_status(self):
+        label = "//pkg:go_test"
+        configurations = {"left": "TestLeft", "right": "TestRight"}
+        files = {}
+        for config, case in configurations.items():
+            digest = hashlib.sha256(config.encode()).hexdigest()
+            files[f"logs/pkg/go_test/run-1-shard-1-attempt-1/{digest}/test.xml"] = go_report(
+                70, (case, 1), (f"{case}/subtest", 40))
+        for cached_config in configurations:
+            with self.subTest(cached=cached_config):
+                events = []
+                for config in configurations:
+                    event = result(label, status="PASSED", cachedLocally=config == cached_config)
+                    event["id"]["testResult"]["configuration"] = {"id": config}
+                    events.append(event)
+                status, output = self.judge(files, bep=[*events, summary(label, "PASSED")])
+                self.assertEqual(status, 2, output)
+                for config, case in configurations.items():
+                    reason, = [line for line in output.splitlines()
+                               if "UNREADABLE:" in line and f"run or pause evidence for {case};" in line]
+                    self.assertEqual("a cached result:" in reason, config == cached_config, reason)
 
     def test_another_runners_case_over_60_s_is_refused(self):
         report = ('<testsuites id="" name="" tests="1" failures="0" time="71"><testsuite name="a.spec.ts" hostname="chromium" '
