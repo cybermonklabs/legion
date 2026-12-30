@@ -1793,7 +1793,7 @@ func settleStopReached(ctx context.Context, tx pgx.Tx, stop StopReached) (Fact, 
 	if err != nil {
 		return nil, false, 0, fmt.Errorf("read the record of %s before applying the stop of %s at %d: %w", stop.Issue, stop.By, stop.Seq, err)
 	}
-	if recorded != nil && recorded.ReadmittedSeq > stop.Seq {
+	if recorded != nil && recorded.ReadmittedSeq > stop.Seq && stop.Seq < 0 {
 		return nil, false, recorded.ReadmittedSeq, nil
 	}
 	return stop, true, 0, nil
