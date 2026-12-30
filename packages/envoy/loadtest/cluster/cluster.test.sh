@@ -3915,7 +3915,7 @@ jq -e '(.reasons | length) == 1 and (.reasons[0] | .kind == "restart" and .role 
 ((rc == 1)) || fail "open-docs over a roll with a crash exited $rc"
 pass "a pod that crashes between the start of a roll and its own removal fails the open-docs run"
 
-
+write_pods 2
 cat >"$tmp/cluster-short-removal.sh" <<EOF
 source "$cluster"
 ROLL_REMOVAL_SECONDS=1
