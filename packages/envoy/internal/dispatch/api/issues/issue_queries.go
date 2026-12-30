@@ -1116,7 +1116,7 @@ func (s *Server) readIssueDetails(ctx context.Context, who model.Actor, read *Is
 func issueOpenAsksOf(listed []asks.Shown, reader *texttrees.Reader) []core.IssueOpenAsk {
 	openAsks := make([]core.IssueOpenAsk, len(listed))
 	for index, read := range listed {
-		openAsks[index].ShapedAsk.Ask, openAsks[index].LastReply = read.Ask, read.LastReply
+		openAsks[index].ShapedAsk.Ask, openAsks[index].LastReply = read.Wire(), read.LastReply
 		reader.ShapeAsk(&openAsks[index].ShapedAsk)
 	}
 	return openAsks

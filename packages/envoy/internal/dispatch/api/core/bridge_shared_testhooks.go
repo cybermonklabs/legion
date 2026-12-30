@@ -1503,6 +1503,8 @@ var WriteReasoningNodesForTest = WriteReasoningNodes
 
 type WriteRecipientFieldsForTest = writeRecipientFields
 
+var ErrSearchOutOfTimeForTest = errSearchOutOfTime
+
 var AdmitCallerForTest = AdmitCaller
 
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
