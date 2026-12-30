@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -14,11 +15,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 const (
 	hiddenTargetsOutsiders = "acce5500-0000-4000-8000-000000000701"
 	hiddenTargetsInsiders  = "acce5500-0000-4000-8000-000000000702"
+	hiddenTargetsCited     = "acce5500-0000-4000-8000-000000000703"
+	hiddenTargetsFree      = "acce5500-0000-4000-8000-000000000704"
 )
 
 func seedHiddenTargets(t *testing.T, visibility string) (requests *store.Pool, outsider, insider context.Context) {
@@ -35,6 +39,10 @@ func seedHiddenTargets(t *testing.T, visibility string) (requests *store.Pool, o
 			('` + hiddenTargetsOutsiders + `', 'PUB-1', ` + alice + `, 'PRIV-1 PRIV-2'), ('` + hiddenTargetsInsiders + `', 'PUB-1', ` + alice + `, 'PRIV-1 PRIV-2')`},
 		{"cite two issues of PRIV from each", `insert into refs (from_kind, from_id, to_kind, to_id)
 			select 'comment', c.id::text, 'issue', cited from comments c cross join unnest(array['PRIV-1', 'PRIV-2']) cited`},
+		{"create the documents", `insert into artifacts (id, project_key, slug, name, kind, created_by) values
+			('` + hiddenTargetsCited + `', 'PUB', 'cited', 'cited', 'doc', ` + alice + `), ('` + hiddenTargetsFree + `', 'PUB', 'free', 'free', 'doc', ` + alice + `)`},
+		{"cite one of them from PRIV", `with citing as (insert into comments (issue_key, author, body) values ('PRIV-1', ` + alice + `, 'the document') returning id)
+			insert into refs (from_kind, from_id, to_kind, to_id) select 'comment', id::text, 'artifact', 'PUB/cited' from citing`},
 	})
 	sees := func(projects ...string) context.Context {
 		return store.WithViewer(t.Context(), store.Viewer{Person: "bob", Sees: projects})
@@ -170,6 +178,115 @@ func TestTheLimitCountsWhatTheRequestsWriterSees(t *testing.T) {
 						t.Errorf("PRIV %s, writer %d, %s: %d targets and %+v beside, want %d and PRIV-1 alone",
 							test.visibility, index, how, len(changes.Targets), changes.Beside, CountedChangeLimit)
 					}
+				}
+			})
+		}
+	}
+}
+
+func countOf(t *testing.T, ctx context.Context, q store.Queryer, statement string, args ...any) (count int) {
+	t.Helper()
+	if err := q.QueryRow(ctx, statement, args...).Scan(&count); err != nil {
+		t.Fatalf("%s: %v", statement, err)
+	}
+	return count
+}
+
+// TestADocumentThatOnlyAHiddenCommentLinksToIsCited: an empty document leaves with its writer, unless something links to
+// it, also a comment that the writer may not see.
+//
+// Control: read the links on the request's own role, as the first check does.
+func TestADocumentThatOnlyAHiddenCommentLinksToIsCited(t *testing.T) {
+	t.Parallel()
+	requests, outsider, insider := seedHiddenTargets(t, "private")
+	for _, writer := range []struct {
+		name string
+		ctx  context.Context
+		sees int
+	}{{"a writer who misses PRIV", outsider, 0}, {"a writer who sees PRIV", insider, 1}} {
+		inHiddenTargetsWrite(t, writer.ctx, requests, func(tx pgx.Tx) {
+			if own := countOf(t, writer.ctx, tx, `select count(*) from refs where to_kind = 'artifact' and to_id = 'PUB/cited'`); own != writer.sees {
+				t.Errorf("%s reads %d links to the document on their own role, want %d", writer.name, own, writer.sees)
+			}
+			for _, document := range []struct {
+				id, refKey string
+				want       bool
+			}{{hiddenTargetsCited, "PUB/cited", true}, {hiddenTargetsFree, "PUB/free", false}} {
+				cited, err := DocumentIsCited(writer.ctx, tx, document.id, document.refKey)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if cited != document.want {
+					t.Errorf("%s: %s is cited: %t, want %t", writer.name, document.refKey, cited, document.want)
+				}
+			}
+		})
+	}
+}
+
+// TestAWriteTakesBackTheHiddenLinksOfItsBlocks: a document and a comment of PUB lose the block link to an issue of PRIV that
+// their next text no longer names, whoever writes it.
+//
+// Control: read the links in ReadBlockIndex or heldItemBlockLinks, or delete them, on the request's own role.
+func TestAWriteTakesBackTheHiddenLinksOfItsBlocks(t *testing.T) {
+	t.Parallel()
+	requests, outsider, insider := seedHiddenTargets(t, "private")
+	const linked, unlinked = "This rests on PRIV-1.", "This rests on nothing."
+	at := time.Date(2026, 12, 30, 0, 0, 0, 0, time.UTC)
+	for _, writer := range []struct {
+		name string
+		ctx  context.Context
+		sees int
+	}{{"a writer who misses PRIV", outsider, 0}, {"a writer who sees PRIV", insider, 1}} {
+		for _, item := range []struct {
+			name, count, id string
+			index           func(tx pgx.Tx, body string) ([]Target, error)
+		}{
+			{"a document", `select count(*) from block_refs where artifact_id = $1 and to_id = 'PRIV-1'`, hiddenTargetsFree, func(tx pgx.Tx, body string) ([]Target, error) {
+				number := 1
+				if body == unlinked {
+					number = 2
+				}
+				version := renderTypedVersion(t, body+"\n")
+				if _, err := tx.Exec(writer.ctx, `insert into artifact_versions (artifact_id, number, markdown, authors)
+					values ($1, $2, $3, '[{"kind":"user","id":"bob"}]')`, hiddenTargetsFree, number, version.markdown); err != nil {
+					return nil, err
+				}
+				moved, _, _, err := IndexBlocks(writer.ctx, tx, versions.HeadForm, hiddenTargetsFree, number, at,
+					version.markdown, version.blocks, version.located, version.pointers, text.Origins{}, TypedFacts{})
+				return moved, err
+			}},
+			{"a comment", `select count(*) from comment_block_refs where comment_id = $1 and to_id = 'PRIV-1'`, hiddenTargetsOutsiders, func(tx pgx.Tx, body string) ([]Target, error) {
+				return IndexItem(writer.ctx, tx, ItemComment, hiddenTargetsOutsiders, body, testOrigins, at, text.ExtractAt(body, testOrigins), nil)
+			}},
+		} {
+			inHiddenTargetsWrite(t, writer.ctx, requests, func(tx pgx.Tx) {
+				stored := func(when string, own, want int) {
+					t.Helper()
+					if got := countOf(t, writer.ctx, tx, item.count, item.id); got != own {
+						t.Errorf("%s, %s, %s: they read %d links to PRIV-1 on their own role, want %d", writer.name, item.name, when, got, own)
+					}
+					if err := store.AsOwner(writer.ctx, tx, store.OwnerWritesTextReferences, func(q pgx.Tx) error {
+						if got := countOf(t, writer.ctx, q, item.count, item.id); got != want {
+							t.Errorf("%s, %s, %s: %d links to PRIV-1 are stored, want %d", writer.name, item.name, when, got, want)
+						}
+						return nil
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for _, step := range []struct {
+					when, body string
+					own, want  int
+				}{{"with the link", linked, writer.sees, 1}, {"without it", unlinked, 0, 0}} {
+					moved, err := item.index(tx, step.body)
+					if err != nil {
+						t.Fatalf("%s, %s, %s: %v", writer.name, item.name, step.when, err)
+					}
+					if !slices.Equal(moved, []Target{{Kind: "issue", ID: "PRIV-1"}}) {
+						t.Errorf("%s, %s, %s: the index moved %v, want PRIV-1", writer.name, item.name, step.when, moved)
+					}
+					stored(step.when, step.own, step.want)
 				}
 			})
 		}
