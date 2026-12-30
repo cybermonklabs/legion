@@ -290,6 +290,11 @@ function focusKeys(node: Element): readonly string[] {
   const picture = node.getAttribute("data-dispatch-picture");
   const reference = node.getAttribute("data-dispatch-ref");
   const kind = [node.tagName, node.getAttribute("data-dispatch-bare"), picture, reference];
+  const held = picture === null ? node.querySelector("[data-dispatch-picture]") : null;
+  const shows =
+    held === null
+      ? []
+      : [held.getAttribute("data-dispatch-picture"), held.getAttribute("data-picture-caption")];
   if (picture === null && reference === null) {
     return [
       JSON.stringify([
@@ -297,6 +302,7 @@ function focusKeys(node: Element): readonly string[] {
         node.getAttribute("href"),
         node.getAttribute("type"),
         node.textContent,
+        ...shows,
       ]),
     ];
   }
@@ -304,7 +310,7 @@ function focusKeys(node: Element): readonly string[] {
     picture === null
       ? (referenceWords.get(node) ?? node.textContent)
       : node.getAttribute("data-picture-caption");
-  return [JSON.stringify([...kind, words]), JSON.stringify(kind)];
+  return [JSON.stringify([...kind, words, ...shows]), JSON.stringify(kind)];
 }
 
 function focusMatches(
@@ -906,7 +912,8 @@ export function useRenderedMarkdown(
         const fail = (): void => {
           replacingPaint.current = undefined;
           try {
-            markSource(restoresSource);
+            hold.restore();
+            if (running) markSource(restoresSource);
             if (!settlePending()) onPaintFailedRef.current?.();
           } finally {
             letGo();

@@ -560,62 +560,68 @@ test("a link's preview that the reader closed with Escape stays closed when the 
   }
 });
 
-test("a link's preview that the reader closed with Escape stays closed when the link's new copy takes the focus back after the pointer opened another link's preview", async () => {
-  const titles: Record<string, string> = { "CORE-1": "Core one", "CORE-2": "Core two" };
-  const summary = spyOn(api, "getIssueSummary").mockImplementation(async (key: string) => ({
-    ...CORE_ONE,
-    key,
-    title: titles[key] ?? key,
-  }));
-  const issue = spyOn(api, "getIssue").mockImplementation(() => new Promise(() => {}));
-  const text = (tail: string) =>
-    `Read [the issue](dispatch://CORE-1) and [the other](dispatch://CORE-2).${tail}`;
-  const view = renderWithQueries(
-    <>
-      <MarkdownBody markdown={text("")} taskComments={WHOLE_TEXT} />
-      <RefPreviewHost />
-    </>,
-    { wrapper: MemoryRouter }
-  );
-  const link = (key: string) =>
-    view.container.querySelector<HTMLElement>(`a[data-dispatch-ref="dispatch://${key}"]`);
-  try {
-    await waitFor(() => expect(link("CORE-2")).not.toBeNull());
-    act(() => {
-      link("CORE-1")?.focus();
-    });
-    expect(screen.getByRole("tooltip")).toHaveTextContent("CORE-1");
-    await userEvent.setup().keyboard("{Escape}");
-    expect(screen.queryByRole("tooltip")).toBeNull();
-    const other = link("CORE-2");
-    if (other === null) throw new Error("The other link was not drawn.");
-    // A hover-intent pointer: user-event's hover names no pointerType, which this site needs.
-    fireEvent.pointerOver(other, { pointerType: "mouse" });
-    await waitFor(() => expect(screen.getByRole("tooltip")).toHaveTextContent("CORE-2"));
-    // The hover bridge reads relatedTarget; user-event's pointer API cannot set it.
-    fireEvent.pointerOut(other, { pointerType: "mouse", relatedTarget: document.body });
-    await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
-    const was = link("CORE-1");
-    expect(document.activeElement).toBe(was);
-    view.rerender(
+for (const closing of ["the pointer left it", "the reader closed it with Escape"] as const) {
+  test(`a link's preview that the reader closed with Escape stays closed when the link's new copy takes the focus back after the pointer opened another link's preview and ${closing}`, async () => {
+    const titles: Record<string, string> = { "CORE-1": "Core one", "CORE-2": "Core two" };
+    const summary = spyOn(api, "getIssueSummary").mockImplementation(async (key: string) => ({
+      ...CORE_ONE,
+      key,
+      title: titles[key] ?? key,
+    }));
+    const issue = spyOn(api, "getIssue").mockImplementation(() => new Promise(() => {}));
+    const text = (tail: string) =>
+      `Read [the issue](dispatch://CORE-1) and [the other](dispatch://CORE-2).${tail}`;
+    const view = renderWithQueries(
       <>
-        <MarkdownBody markdown={text(" Then more.")} taskComments={WHOLE_TEXT} />
+        <MarkdownBody markdown={text("")} taskComments={WHOLE_TEXT} />
         <RefPreviewHost />
-      </>
+      </>,
+      { wrapper: MemoryRouter }
     );
-    await waitFor(() => {
-      expect(view.container.textContent).toContain("Then more.");
-      expect(link("CORE-1")).not.toBe(was);
-      expect(document.activeElement).toBe(link("CORE-1"));
-    });
-    expect(screen.queryByRole("tooltip")).toBeNull();
-  } finally {
-    view.unmount();
-    closeRefPreview();
-    issue.mockRestore();
-    summary.mockRestore();
-  }
-});
+    const link = (key: string) =>
+      view.container.querySelector<HTMLElement>(`a[data-dispatch-ref="dispatch://${key}"]`);
+    try {
+      await waitFor(() => expect(link("CORE-2")).not.toBeNull());
+      act(() => {
+        link("CORE-1")?.focus();
+      });
+      expect(screen.getByRole("tooltip")).toHaveTextContent("CORE-1");
+      await userEvent.setup().keyboard("{Escape}");
+      expect(screen.queryByRole("tooltip")).toBeNull();
+      const other = link("CORE-2");
+      if (other === null) throw new Error("The other link was not drawn.");
+      // A hover-intent pointer: user-event's hover names no pointerType, which this site needs.
+      fireEvent.pointerOver(other, { pointerType: "mouse" });
+      await waitFor(() => expect(screen.getByRole("tooltip")).toHaveTextContent("CORE-2"));
+      if (closing === "the pointer left it") {
+        // The hover bridge reads relatedTarget; user-event's pointer API cannot set it.
+        fireEvent.pointerOut(other, { pointerType: "mouse", relatedTarget: document.body });
+      } else {
+        await userEvent.setup().keyboard("{Escape}");
+      }
+      await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+      const was = link("CORE-1");
+      expect(document.activeElement).toBe(was);
+      view.rerender(
+        <>
+          <MarkdownBody markdown={text(" Then more.")} taskComments={WHOLE_TEXT} />
+          <RefPreviewHost />
+        </>
+      );
+      await waitFor(() => {
+        expect(view.container.textContent).toContain("Then more.");
+        expect(link("CORE-1")).not.toBe(was);
+        expect(document.activeElement).toBe(link("CORE-1"));
+      });
+      expect(screen.queryByRole("tooltip")).toBeNull();
+    } finally {
+      view.unmount();
+      closeRefPreview();
+      issue.mockRestore();
+      summary.mockRestore();
+    }
+  });
+}
 
 test("a body that paints anew keeps focus on a picture's caption when an edit swaps two pictures of one artifact", async () => {
   const summary = spyOn(api, "getIssueSummary").mockResolvedValue(CORE_ONE);
@@ -639,6 +645,33 @@ test("a body that paints anew keeps focus on a picture's caption when an edit sw
     summary.mockRestore();
   }
 });
+
+for (const destination of ["dispatch://CORE-1", "https://example.com/a"]) {
+  test(`a body that paints anew keeps focus on a linked picture when an edit swaps two pictures linked to ${destination}`, async () => {
+    const summary = spyOn(api, "getIssueSummary").mockResolvedValue(CORE_ONE);
+    const shot = (caption: string) =>
+      `[![${caption}](dispatch://CORE-1/artifact/shot-png@v1)](${destination})`;
+    const view = mountPaint(`${shot("a.png")} and ${shot("b.png")}.`, MarkdownBody);
+    const links = () =>
+      Array.from(view.body.querySelectorAll<HTMLElement>("a")).filter(
+        (link) => link.querySelector("[data-dispatch-picture]") !== null
+      );
+    const captionOf = (link: Element | null | undefined) =>
+      link?.querySelector("[data-dispatch-picture]")?.getAttribute("data-picture-caption");
+    try {
+      await view.waitForPaint(0);
+      await waitFor(() => expect(links().map(captionOf)).toEqual(["a.png", "b.png"]));
+      links()[1]?.focus();
+      expect(document.activeElement).toBe(links()[1]);
+      await view.waitForPaint(view.rerender(`${shot("b.png")} and ${shot("a.png")}.`));
+      await waitFor(() => expect(links().map(captionOf)).toEqual(["b.png", "a.png"]));
+      expect(document.activeElement).toBe(links()[0]);
+    } finally {
+      view.unmount();
+      summary.mockRestore();
+    }
+  });
+}
 
 test("a large body that paints anew across tasks keeps a focused link focused when its text grows", async () => {
   const text = (tail: string) =>
@@ -718,6 +751,7 @@ const paintWhole: PaintMarkdown = (element, parsed, { serializer }) => {
 };
 
 interface GatedOptions {
+  readonly decorate?: (element: HTMLElement) => void;
   readonly keepsPlace?: boolean;
   readonly onPaintFailed?: () => void;
 }
@@ -738,6 +772,7 @@ function GatedBody({
     undefined,
     paintWhole,
     {
+      decorate: options.decorate,
       keepsPlace: options.keepsPlace,
       onPaintFailed: options.onPaintFailed,
       paintInSlices: paints.paintInSlices,
@@ -1082,6 +1117,34 @@ test("a paint across tasks whose layout read throws after it took the old words 
   }
 });
 
+for (const failure of ["its layout read", "a step of the drawing"] as const) {
+  test(`a paint across tasks that fails at ${failure} after it took the old words down gives the focus back to the link`, async () => {
+    const paints = gatedPaints();
+    const body = mountGated(paints);
+    const tasks = catchTaskErrors();
+    let layout: { mockRestore(): void } | undefined;
+    try {
+      await body.painted("second");
+      const first = body.link(FIRST);
+      first?.focus();
+      expect(document.activeElement).toBe(first);
+      paints.opened[1] = 1;
+      body.rerender(" More.");
+      await body.reach(1, "detached");
+      expect(document.activeElement).toBe(document.body);
+      if (failure === "its layout read") layout = failTheNextLayoutRead(body.root());
+      else paints.failing[1] = true;
+      await waitFor(() => expect(tasks.thrown).toHaveLength(1), { timeout: 10_000 });
+      expect(body.link(FIRST)).toBe(first);
+      expect(document.activeElement).toBe(first);
+    } finally {
+      body.unmount();
+      layout?.mockRestore();
+      tasks.restore();
+    }
+  });
+}
+
 const sourced = (tail: string) =>
   `${list(500)}\n\n[first](${FIRST}) and [second](${SECOND}).${tail}`;
 
@@ -1163,6 +1226,49 @@ test("a paint across tasks that failed over the text it showed as its source let
     );
   } finally {
     end();
+  }
+});
+
+test("a paint across tasks over the text it showed as its source that fails after its new text landed keeps that text marked as drawn", async () => {
+  const worker = installFakeParseWorker();
+  const paints = gatedPaints();
+  let armed = false;
+  let failures = 0;
+  const body = mountGated(paints, sourced, {
+    decorate: () => {
+      if (!armed) return;
+      armed = false;
+      throw new Error("the decoration failed");
+    },
+    onPaintFailed: () => {
+      failures += 1;
+    },
+  });
+  paints.opened[0] = 2;
+  const tasks = catchTaskErrors();
+  try {
+    await waitFor(() => expect(body.shows()).toBe("source"));
+    await act(() => worker.answer(0));
+    await body.reach(0, "partly");
+    armed = true;
+    paints.opened[0] = OPEN;
+    await waitFor(() => expect(tasks.thrown).toEqual(["the decoration failed"]), {
+      timeout: 10_000,
+    });
+    expect(body.link(SECOND)).not.toBeNull();
+    await waitFor(
+      () =>
+        expect({ failures, paint: body.paint(), shows: body.shows() }).toEqual({
+          failures: 1,
+          paint: "settled",
+          shows: "drawing",
+        }),
+      { timeout: 2_000 }
+    );
+  } finally {
+    body.unmount();
+    tasks.restore();
+    restoreParseWorker();
   }
 });
 

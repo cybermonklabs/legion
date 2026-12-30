@@ -77,7 +77,7 @@ interface PreviewState {
 }
 
 let state: PreviewState | undefined;
-let dismissed: WeakRef<Element> | undefined;
+const dismissed = new WeakSet<Element>();
 let openTimer = 0;
 let closeTimer = 0;
 const subscribers = new Set<() => void>();
@@ -87,7 +87,7 @@ function setState(next: PreviewState | undefined): void {
     window.clearTimeout(openTimer);
     window.clearTimeout(closeTimer);
   }
-  if (next?.phase === "open" && next.target.anchor === dismissed?.deref()) dismissed = undefined;
+  if (next?.phase === "open") dismissed.delete(next.target.anchor);
   state = next;
   for (const notify of subscribers) {
     notify();
@@ -242,8 +242,9 @@ function attachTriggers(): () => void {
       return;
     }
     const copied = focusedCopyOf(trigger);
-    if (copied !== undefined && copied === dismissed?.deref()) {
-      dismissed = new WeakRef(trigger);
+    if (copied !== undefined && dismissed.has(copied)) {
+      dismissed.delete(copied);
+      dismissed.add(trigger);
       return;
     }
     const route = routeOf(trigger);
@@ -727,7 +728,7 @@ export function RefPreviewHost(_props: { surface?: DispatchReadingSurface }): Re
         event.stopPropagation();
         const anchor = state.target.anchor;
         closeRefPreview();
-        dismissed = new WeakRef(anchor);
+        dismissed.add(anchor);
       }
     };
     const onScroll = (event: Event) => {
