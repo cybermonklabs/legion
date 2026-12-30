@@ -195,7 +195,13 @@ func (r *pendingNATSRig) start(t *testing.T, url string) {
 		t.Fatal(err)
 	}
 	timer := clock.Real()
-	driver := generation.New(r.object, bucket, mail, notes, timer)
+	driver := generation.New(r.object, bucket, mail, notes, generation.Sources{
+		Succession: leasetest.NewBucket(rolelease.SuccessionBucket, nil), Claims: leasetest.NewBucket(bus.RoleClaimBucket, nil), Presence: leasetest.NewPresence(),
+		Action: func(ctx context.Context, key string, record rolelease.SendRecord, now time.Time) (rolelease.ActionRead, rolelease.StreamPosition, error) {
+			return ActionEvidence(ctx, notes, key, record, now)
+		},
+		Unattributed: func(context.Context, string, uint64) {},
+	}, timer)
 	t.Cleanup(driver.Invalidate)
 	started, err := driver.Start(r.ctx)
 	if err != nil || !started.Serving() || started.Copy.Body.Generation != 1 {

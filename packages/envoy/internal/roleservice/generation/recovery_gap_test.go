@@ -16,7 +16,7 @@ import (
 const gapOldStream = "abcdef0123456789abcdef0123456789"
 
 type gapMailbox struct {
-	rolelease.Mailbox
+	generation.Mailbox
 	beforePublish func(rolelease.Publish)
 	readCopy      func(rolelease.MailboxCopy) rolelease.MailboxCopy
 	publish       func(context.Context, rolelease.Publish) (rolelease.Published, error)
@@ -93,8 +93,8 @@ func gapRig(t *testing.T, descriptor bool) (*rig, *gapMailbox) {
 		r.putRecord(t, 4, rolelease.AdmissionRecord{Send: &lost})
 	}
 	r.putLease(t, 4, state)
-	mailbox := &gapMailbox{Mailbox: r.mail}
-	r.d = generation.New(r.o, r.s, mailbox, r.notes, fixedClock{})
+	mailbox := &gapMailbox{Mailbox: r.mailbox}
+	r.d = r.driver(r.o, r.s, mailbox, r.notifications)
 	return r, mailbox
 }
 
@@ -210,7 +210,7 @@ func TestRecoveryGapLostReplyRestartKeepsTheOriginalMarker(t *testing.T) {
 			assertGapNotReady(t, r, result)
 			original := r.mail.Stored()[1]
 			gapSeed(t, r, gapSubject(t), "after-lost-reply")
-			r.d = generation.New(r.o, r.s, r.mail, r.notes, fixedClock{})
+			r.d = r.driver(r.o, r.s, r.mailbox, r.notifications)
 			result, err = r.d.Start(context.Background())
 			must(t, err)
 			stored := r.mail.Stored()
@@ -537,7 +537,7 @@ func TestRecoveryGapRejectsMalformedMarkerOnRestart(t *testing.T) {
 					}
 					return copy
 				}
-				r.d = generation.New(r.o, r.s, mailbox, r.notes, fixedClock{})
+				r.d = r.driver(r.o, r.s, mailbox, r.notifications)
 				result, err := r.d.Start(context.Background())
 				if err == nil {
 					t.Fatal("restart accepted malformed stored marker evidence")

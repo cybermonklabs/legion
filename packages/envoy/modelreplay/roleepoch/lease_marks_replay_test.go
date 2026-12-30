@@ -553,6 +553,22 @@ func (m markEngineMailbox) Last(ctx context.Context, subject string) (rolelease.
 	return copies[len(copies)-1], nil
 }
 
+func (m markEngineMailbox) RecoveryRecord(context.Context) (string, error) {
+	return m.w.mailboxRecord, nil
+}
+
+func (m markEngineMailbox) Delete(_ context.Context, copy rolelease.MailboxCopy) error {
+	return m.Mailbox.Delete(copy.Sequence)
+}
+
+func (m markEngineMailbox) Range(context.Context, uint64, ...string) (jsstore.MailboxRange, error) {
+	return jsstore.MailboxRange{}, errors.New("the mark corpus makes no move, which alone scans the old lanes")
+}
+
+func (m markEngineMailbox) Subjects(context.Context, string) ([]string, error) {
+	return nil, errors.New("the mark corpus makes no move, which alone lists the fence subjects")
+}
+
 func (m markEngineMailbox) Publish(ctx context.Context, p rolelease.Publish) (rolelease.Published, error) {
 	m.NextStoredAt(m.w.now())
 	before, _ := m.Mailbox.Info(ctx)
@@ -572,6 +588,10 @@ type markEngineStore struct {
 	*leasetest.Bucket
 	replica int64
 	replay  *markEngineReplay
+}
+
+func (s markEngineStore) Info(context.Context) (jsstore.BucketInfo, error) {
+	return jsstore.BucketInfo{StreamID: s.replay.w.bucketID, LastSequence: s.Bucket.LastSequence()}, nil
 }
 
 func (s markEngineStore) Leader(context.Context) (rolelease.LeaderRead, error) {
@@ -691,7 +711,13 @@ func newMarkEngineReplay(t *testing.T, w *lrWorld, fixture *markReaderFixture) *
 	notes := markEngineMailbox{Mailbox: w.notes, w: w, replay: r}
 	for i := range r.engines {
 		store := markEngineStore{Bucket: w.leases, replica: int64(i), replay: r}
-		driver := generation.New(markEngineObject{GenerationObject: w.object, w: w}, markEngineStore{Bucket: w.leases, replica: -1, replay: r}, mail, notes, markEngineClock{w})
+		driver := generation.New(markEngineObject{GenerationObject: w.object, w: w}, markEngineStore{Bucket: w.leases, replica: -1, replay: r}, mail, notes, generation.Sources{
+			Succession: leasetest.NewBucket(rolelease.SuccessionBucket, nil), Claims: leasetest.NewBucket("envoy_roles", nil), Presence: w.presence,
+			Action: func(ctx context.Context, key string, record rolelease.SendRecord, now time.Time) (rolelease.ActionRead, rolelease.StreamPosition, error) {
+				return roleservice.ActionEvidence(ctx, notes, key, record, now)
+			},
+			Unattributed: func(context.Context, string, uint64) {},
+		}, markEngineClock{w})
 		t.Cleanup(driver.Invalidate)
 		started, err := driver.Start(t.Context())
 		if err != nil || !started.Serving() {

@@ -3,6 +3,9 @@ package generation
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,163 +18,257 @@ import (
 	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
+	"github.com/sjawhar/envoy/roleturn"
 )
 
+// ErrRecoveryImport ends an attempt whose recovery asks for an import of its own from a role's old
+// lanes. Only a move imports, so this driver carries out no step of one.
+var ErrRecoveryImport = errors.New("generation: the recovery asks for an import, which only a move makes")
+
 type moveRecovery struct {
-	driver       *Driver
-	attempt      uint64
-	basis        rolelease.RecoveryBasis
-	keys         rolelease.Listing
-	keysRead     bool
-	copies       []rolelease.MailboxCopy
-	copiesRead   bool
-	deadLetters  []rolelease.MailboxCopy
-	notices      []rolelease.SentNotice
-	evidenceRead bool
-	roleSubjects map[string][]string
-	subjectRead  map[string]bool
-	sequences    []rolelease.SequenceRead
-	roles        []string
-	through      uint64
-	bound        uint64
-	checked      int
+	driver  *Driver
+	attempt uint64
+	copy    rolelease.GenerationCopy
+	basis   rolelease.RecoveryBasis
+	bound   uint64
 }
 
-func (d *Driver) recovery(ctx context.Context, attempt uint64, copy rolelease.GenerationCopy, movingAck uint64) (*moveRecovery, error) {
-	if err := d.active(ctx, attempt); err != nil {
-		return nil, err
+type recoveryPass struct {
+	*moveRecovery
+	pin       rolelease.RecoveryPin
+	keys      rolelease.Listing
+	keysRead  bool
+	keysOf    string
+	lease     rolelease.LeaseRead
+	copies    []rolelease.MailboxCopy
+	owners    map[uint64]string
+	through   uint64
+	checked   uint64
+	sequences []rolelease.SequenceRead
+	roles     map[string]map[string]bool
+	evidence  map[string][]rolelease.MailboxCopy
+	fences    map[string]rolelease.FenceLog
+	lanes     map[string]rolelease.RecoveryLanes
+	actions   map[string][]rolelease.RecoveryActionRead
+	stages    string
+}
+
+func (r *moveRecovery) newPass(pin rolelease.RecoveryPin) *recoveryPass {
+	return &recoveryPass{
+		moveRecovery: r, pin: pin, owners: map[uint64]string{}, roles: map[string]map[string]bool{}, evidence: map[string][]rolelease.MailboxCopy{},
+		fences: map[string]rolelease.FenceLog{}, lanes: map[string]rolelease.RecoveryLanes{}, actions: map[string][]rolelease.RecoveryActionRead{},
 	}
-	info, err := d.mailbox.Info(ctx)
-	if err != nil {
-		return nil, err
+}
+
+type passOver struct{ err error }
+
+func (e passOver) Error() string { return "generation: the recovery's pass is over: " + e.err.Error() }
+
+func (e passOver) Unwrap() error { return e.err }
+
+func endsPass(err error) error {
+	if unsettled(err) || errors.Is(err, rolelease.ErrPinLost) || errors.Is(err, rolelease.ErrReadBehind) {
+		return passOver{err}
 	}
-	basis, err := rolelease.CaptureRecovery(copy.Body.Generation, info, copy.Body.RecoveryID != rolelease.BootstrapRecoveryID, d.clock.Now())
-	if err != nil {
-		return nil, err
-	}
-	r := &moveRecovery{driver: d, attempt: attempt, basis: basis, bound: movingAck}
-	if err := r.scan(ctx); err != nil {
-		return nil, err
-	}
-	if err := r.listKeys(ctx); err != nil {
-		return nil, err
-	}
-	plan, err := rolelease.MoveCopy(copy, movingAck, r.keys, basis)
-	if err != nil {
-		return nil, err
-	}
-	plan, err = rolelease.ReconcileCopy(plan, basis, r.copies)
-	if err != nil {
-		return nil, err
-	}
-	if len(plan.Batches) != 0 {
-		r.keysRead = false
-		for _, batch := range plan.Batches {
-			ack, err := d.apply(ctx, attempt, batch)
-			if err != nil {
-				return nil, err
+	return err
+}
+
+func (r *moveRecovery) run(ctx context.Context) (rolelease.Stamp, error) {
+	var last error
+	for {
+		serving, err := r.pass(ctx)
+		over, again := errors.AsType[passOver](err)
+		if !again {
+			if ctx.Err() != nil {
+				err = errors.Join(err, last)
 			}
-			r.bound = max(r.bound, ack)
+			return serving, err
 		}
-		if err := r.listKeys(ctx); err != nil {
-			return nil, err
-		}
+		last = over
 	}
-	subjects, err := r.findRoles()
-	if err != nil {
-		return nil, err
-	}
-	if err := r.readEvidence(ctx, subjects); err != nil {
-		return nil, err
-	}
-	return r, nil
 }
 
-func (r *moveRecovery) listKeys(ctx context.Context) error {
-	r.keysRead = false
-	listing, err := r.driver.list(ctx, r.bound)
+func (r *moveRecovery) pass(ctx context.Context) (rolelease.Stamp, error) {
+	read, err := r.driver.leaderStamp(ctx, r.bound)
 	if err != nil {
-		return err
+		return rolelease.Stamp{}, err
 	}
-	r.keys, r.keysRead = listing, true
+	pin, err := rolelease.PinRecovery(r.basis, read)
+	if err != nil {
+		return rolelease.Stamp{}, err
+	}
+	p := r.newPass(pin)
+	if err := p.listKeys(ctx, ""); err != nil {
+		return rolelease.Stamp{}, err
+	}
+	if err := p.scan(ctx); err != nil {
+		return rolelease.Stamp{}, err
+	}
+	if err := p.census(ctx); err != nil {
+		return rolelease.Stamp{}, err
+	}
+	if err := p.recoverRoles(ctx); err != nil {
+		return rolelease.Stamp{}, err
+	}
+	return p.end(ctx)
+}
+
+func (r *moveRecovery) copySource(ctx context.Context) error {
+	for {
+		p := r.newPass(rolelease.RecoveryPin{})
+		if err := p.listKeys(ctx, ""); err != nil {
+			return err
+		}
+		plan, err := rolelease.MoveCopy(r.copy, r.bound, p.keys, r.basis)
+		if err != nil || len(plan.Batches) == 0 {
+			return err
+		}
+		if err := p.scan(ctx); err != nil {
+			return err
+		}
+		if plan, err = rolelease.ReconcileCopy(plan, r.basis, p.copies); err != nil {
+			return err
+		}
+		if err := r.applyPlan(ctx, plan); !unsettled(err) {
+			return err
+		}
+	}
+}
+
+func (r *moveRecovery) applyPlan(ctx context.Context, plan rolelease.CopyPlan) error {
+	for _, batch := range plan.Batches {
+		applied, err := r.driver.apply(ctx, r.attempt, batch)
+		if err != nil {
+			return err
+		}
+		r.bound = max(r.bound, lastRevision(applied))
+	}
 	return nil
 }
 
-// findRoles sets the roles to recover and returns the notification subjects that can hold evidence
-// of a decision of one of their sends.
-func (r *moveRecovery) findRoles() ([]string, error) {
-	byRole, allSubjects := make(map[string]map[string]bool), make(map[string]bool)
-	ensureRole := func(role string) map[string]bool {
-		if byRole[role] == nil {
-			byRole[role] = make(map[string]bool)
+func (r *moveRecovery) activation(role string) string {
+	sum := sha256.Sum256(fmt.Appendf(nil, "role-recovery\x00%d\x00%s\x00%s", r.basis.Generation, r.basis.RecoveryID, role))
+	return hex.EncodeToString(sum[:16])
+}
+
+func (p *recoveryPass) listKeys(ctx context.Context, role string, filters ...string) error {
+	p.keysRead = false
+	listing, err := p.driver.list(ctx, p.bound, filters...)
+	if err != nil {
+		return err
+	}
+	p.keys, p.keysOf, p.keysRead = listing, role, true
+	return nil
+}
+
+func (p *recoveryPass) census(ctx context.Context) error {
+	mailboxes := map[string]bool{}
+	expect := func(role, project string, subjects ...string) {
+		p.expect(role, subjects...)
+		claim, err := contracts.RoleClaimOf(role)
+		if err != nil {
+			return
 		}
-		return byRole[role]
-	}
-	addSubject := func(role, subject string) {
-		ensureRole(role)[subject] = true
-		allSubjects[subject] = true
-	}
-	found := func(send rolelease.SendRecord) {
-		ensureRole(send.Role)
-		for _, subject := range evidenceSubjects(send) {
-			addSubject(send.Role, subject)
+		if subject, err := native.RoleMailboxSubject(project, claim.Role); err == nil {
+			mailboxes[subject] = true
 		}
 	}
-	for _, entry := range r.keys.Entries {
+	for _, entry := range p.keys.Entries {
 		if entry.Deleted {
 			continue
 		}
 		info, err := rolelease.ParseKey(entry.Key)
 		if err != nil {
-			return nil, err
+			return err
+		}
+		if info.Role != "" {
+			p.expect(info.Role)
 		}
 		switch info.Kind {
 		case rolelease.KindLease:
-			if info.Generation == r.basis.Generation {
-				ensureRole(info.Role)
-				lease, err := rolelease.DecodeLease(entry.Key, entry.Value)
-				if err != nil {
-					return nil, err
-				}
-				if lease.Active != nil {
-					if claim, err := contracts.RoleClaimOf(info.Role); err == nil {
-						for project := range lease.Active.Projects {
-							if subject, err := native.RoleDeadLetterSubject(project, claim.Role); err == nil {
-								addSubject(info.Role, subject)
-							}
-						}
-					}
+			lease, err := rolelease.DecodeLease(entry.Key, entry.Value)
+			if err != nil {
+				return err
+			}
+			claim, err := contracts.RoleClaimOf(info.Role)
+			if err != nil || lease.Active == nil {
+				continue
+			}
+			for project := range lease.Active.Projects {
+				expect(info.Role, project)
+				if subject, err := native.RoleDeadLetterSubject(project, claim.Role); err == nil {
+					p.expect(info.Role, subject)
 				}
 			}
 		case rolelease.KindAdmission:
 			record, err := rolelease.DecodeAdmissionRecord(entry.Key, entry.Value)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			if record.Send != nil {
-				found(*record.Send)
+				expect(record.Send.Role, record.Send.Project, evidenceSubjects(*record.Send)...)
+			} else {
+				p.expect(record.Control.Role)
 			}
 		}
 	}
-	for _, copy := range r.copies {
-		if copy.Sequence > r.basis.Tail || !strings.HasPrefix(copy.Subject, native.RoleMailboxPrefix) || isMarker(copy) {
+	var markers []string
+	for _, copy := range p.copies {
+		if isMarker(copy) {
+			markers = append(markers, copy.Subject)
 			continue
 		}
 		envelope, wrapper, err := rolelease.DecodeStoredRoleCopy(copy.Body)
 		if err != nil {
-			return nil, &rolelease.RecoveryRefusal{Sequence: copy.Sequence, Err: err}
+			return &rolelease.RecoveryRefusal{Sequence: copy.Sequence, Err: err}
 		}
-		found(rolelease.SendRecord{
+		p.owners[copy.Sequence] = wrapper.Role
+		expect(wrapper.Role, wrapper.Project, evidenceSubjects(rolelease.SendRecord{
 			Role: wrapper.Role, Project: wrapper.Project, SenderKind: wrapper.SenderKind, Caller: wrapper.Caller,
 			Anchor: wrapper.Anchor, StatedSender: native.StatedSender(envelope), Message: string(envelope),
-		})
+		})...)
 	}
-	r.roles = slices.Sorted(maps.Keys(byRole))
-	r.roleSubjects = make(map[string][]string, len(byRole))
-	for _, role := range r.roles {
-		r.roleSubjects[role] = slices.Sorted(maps.Keys(byRole[role]))
+	for _, subject := range markers {
+		if !mailboxes[subject] {
+			p.expectNamed(strings.TrimPrefix(subject, native.RoleMailboxPrefix))
+		}
 	}
-	return slices.Sorted(maps.Keys(allSubjects)), nil
+	fences, err := p.driver.notifications.Subjects(ctx, roleturn.FenceSubject(">"))
+	if err != nil {
+		return err
+	}
+	for _, subject := range fences {
+		p.expectNamed(strings.TrimPrefix(subject, roleturn.FenceSubject("")))
+	}
+	suspended, err := p.driver.sources.Succession.List(ctx, "suspended.>")
+	if err != nil {
+		return err
+	}
+	for _, entry := range suspended.Entries {
+		if !entry.Deleted {
+			return fmt.Errorf("generation: %w: no codec reads the roles that %s names", rolelease.ErrIncompleteEvidence, entry.Key)
+		}
+	}
+	return nil
+}
+
+func (p *recoveryPass) expectNamed(name string) {
+	claim, err := contracts.RoleClaimOf(name)
+	if err != nil {
+		return
+	}
+	if _, err := rolelease.LeaseKey(p.basis.Generation, claim.Key); err == nil {
+		p.expect(claim.Key)
+	}
+}
+
+func (p *recoveryPass) expect(role string, subjects ...string) {
+	if p.roles[role] == nil {
+		p.roles[role] = map[string]bool{}
+	}
+	for _, subject := range subjects {
+		p.roles[role][subject] = true
+	}
 }
 
 // evidenceSubjects returns the notification subjects of send's role dead letter and sender notice,
@@ -200,72 +297,198 @@ func evidenceSubjects(send rolelease.SendRecord) []string {
 	return subjects
 }
 
-func (r *moveRecovery) run(ctx context.Context) error {
-	for _, role := range r.roles {
-		for {
-			if err := r.driver.active(ctx, r.attempt); err != nil {
-				return err
-			}
-			if err := r.scan(ctx); err != nil {
-				return err
-			}
-			in, err := r.input(ctx, role)
+func (p *recoveryPass) recoverRoles(ctx context.Context) error {
+	for waiting := slices.Sorted(maps.Keys(p.roles)); len(waiting) > 0; {
+		var scans []string
+		for _, role := range waiting {
+			ready, err := p.recoverRole(ctx, role)
 			if err != nil {
 				return err
 			}
-			if err := r.validateMarkers(in); err != nil {
+			if !ready {
+				scans = append(scans, role)
+			}
+		}
+		if len(scans) > 0 {
+			if err := p.readLanes(ctx, scans); err != nil {
 				return err
 			}
-			step, err := rolelease.DecideRecovery(in)
-			if err != nil {
-				return err
+		}
+		waiting = scans
+	}
+	return p.driver.active(ctx, p.attempt)
+}
+
+func (p *recoveryPass) recoverRole(ctx context.Context, role string) (ready bool, err error) {
+	for {
+		if err := p.driver.active(ctx, p.attempt); err != nil {
+			return false, err
+		}
+		in := p.input(role)
+		if in.Read {
+			if err := p.validateMarkers(); err != nil {
+				return false, err
 			}
-			if step.Action == rolelease.RecoverReady {
-				break
+		}
+		step, err := rolelease.DecideRecovery(in)
+		if err != nil {
+			return false, endsPass(err)
+		}
+		switch step.Action {
+		case rolelease.RecoverLanes:
+			return false, nil
+		case rolelease.RecoverReady:
+			return true, nil
+		}
+		if err := p.carryOut(ctx, in, step); err != nil {
+			return false, err
+		}
+	}
+}
+
+func (p *recoveryPass) carryOut(ctx context.Context, in rolelease.RecoveryInput, step rolelease.RecoveryStep) error {
+	switch step.Action {
+	case rolelease.RecoverStages:
+		return p.readStages(ctx, in.Role)
+	case rolelease.RecoverSequence:
+		read, err := p.readSequence(ctx, step.Sequence)
+		p.sequences = append(p.sequences, read)
+		return err
+	case rolelease.RecoverFenceRead:
+		return p.readFence(ctx, in.Role)
+	case rolelease.RecoverActionRead:
+		return p.readAction(ctx, in, step.Key)
+	case rolelease.RecoverFence:
+		return p.storeFence(ctx, in.Role, *step.Publish)
+	case rolelease.RecoverMark:
+		return p.publishOnFence(ctx, in.Role, *step.Publish)
+	case rolelease.RecoverRange, rolelease.RecoverEvidence, rolelease.RecoverRepairMarker, rolelease.RecoverLossMarker:
+		starts, err := p.noticeStarts(in, step)
+		if err != nil {
+			return err
+		}
+		p.stages = ""
+		return p.publishGap(ctx, *step.Publish, starts)
+	case rolelease.RecoverImportCopy, rolelease.RecoverImport, rolelease.RecoverCoverage, rolelease.RecoverCommit:
+		return fmt.Errorf("%w: role %s, step %s", ErrRecoveryImport, in.Role, step.Action)
+	}
+	switch {
+	case step.Delete != nil:
+		return p.deleteCopy(ctx, *step.Delete)
+	case step.Write != nil:
+		return p.write(ctx, *step.Write)
+	}
+	return fmt.Errorf("generation: recovery step %q has no operation", step.Action)
+}
+
+func (p *recoveryPass) write(ctx context.Context, batch rolelease.Batch) error {
+	p.stages, p.keysRead = "", false
+	applied, err := p.driver.apply(ctx, p.attempt, batch)
+	if err != nil {
+		return endsPass(err)
+	}
+	p.bound = max(p.bound, lastRevision(applied))
+	p.pin, err = p.pin.Advance(batch, applied)
+	return err
+}
+
+func (p *recoveryPass) end(ctx context.Context) (rolelease.Stamp, error) {
+	filters := rolelease.MoveFilters(p.basis.Generation)
+	listing, err := p.driver.list(ctx, p.bound, filters...)
+	if err != nil {
+		return rolelease.Stamp{}, err
+	}
+	batch, err := rolelease.MoveComplete(p.copy, p.pin, listing)
+	for {
+		if err != nil {
+			return rolelease.Stamp{}, endsPass(err)
+		}
+		if batch != nil {
+			if err := p.write(ctx, *batch); err != nil {
+				return rolelease.Stamp{}, err
 			}
-			switch {
-			case step.Action == rolelease.RecoverSequence:
-				seqRead, err := r.readSequence(ctx, step.Sequence)
-				if err != nil {
-					return err
-				}
-				r.sequences = append(r.sequences, seqRead)
-			case step.Write != nil:
-				r.keysRead = false
-				ack, err := r.driver.apply(ctx, r.attempt, *step.Write)
-				if err != nil {
-					return err
-				}
-				r.bound = max(r.bound, ack)
-				if err := r.listKeys(ctx); err != nil {
-					return err
-				}
-			case step.Publish != nil && isGapMarkerStep(step.Action):
-				starts, err := r.noticeStarts(ctx, in, step)
-				if err != nil {
-					return err
-				}
-				if err := r.publishGap(ctx, *step.Publish, starts); err != nil {
-					return err
-				}
-			default:
-				return fmt.Errorf("generation: recovery step %q has no pre-complete operation", step.Action)
+		}
+		if listing, err = p.driver.list(ctx, p.bound, filters...); err != nil {
+			return rolelease.Stamp{}, err
+		}
+		batch, err = rolelease.MoveFinish(p.copy, p.pin, listing, p.driver.clock.Now())
+		if err == nil && batch == nil {
+			break
+		}
+	}
+	if listing, err = p.driver.list(ctx, p.bound, filters...); err != nil {
+		return rolelease.Stamp{}, err
+	}
+	put, serving, err := rolelease.MoveServingStamp(p.copy, p.pin, listing, newNonce())
+	if err != nil {
+		return rolelease.Stamp{}, endsPass(err)
+	}
+	if _, err := p.driver.apply(ctx, p.attempt, put); err != nil {
+		return rolelease.Stamp{}, endsPass(err)
+	}
+	return serving, nil
+}
+
+func newNonce() string {
+	var nonce [16]byte
+	_, _ = rand.Read(nonce[:])
+	return hex.EncodeToString(nonce[:])
+}
+
+func (p *recoveryPass) copiesOf(role string) []rolelease.MailboxCopy {
+	var own []rolelease.MailboxCopy
+	for _, copy := range p.copies {
+		if owner, named := p.owners[copy.Sequence]; !named || owner == role {
+			own = append(own, copy)
+		}
+	}
+	return own
+}
+
+func (p *recoveryPass) input(role string) rolelease.RecoveryInput {
+	in := rolelease.RecoveryInput{
+		Basis: p.basis, Role: role, Pin: p.pin, Read: p.stages == role, Lease: p.lease, Keys: p.keys,
+		Mailbox: rolelease.StreamPosition{StreamID: p.basis.StreamID, Sequence: p.through}, Copies: p.copiesOf(role),
+		Sequences: p.sequences, Activation: p.activation(role), Fence: p.fences[role], Lanes: p.lanes[role],
+		Actions: p.actions[role], Now: p.driver.clock.Now(),
+	}
+	for subject := range p.roles[role] {
+		for _, copy := range p.evidence[subject] {
+			if strings.HasPrefix(subject, native.RoleDeadLetterPrefix) {
+				in.DeadLetters = append(in.DeadLetters, copy)
+			} else if notice, ok := SentNotice(copy); ok {
+				in.Notices = append(in.Notices, notice)
 			}
 		}
 	}
-	return r.driver.active(ctx, r.attempt)
+	return in
 }
 
-func isGapMarkerStep(action rolelease.RecoveryAction) bool {
-	switch action {
-	case rolelease.RecoverRange, rolelease.RecoverEvidence, rolelease.RecoverRepairMarker, rolelease.RecoverLossMarker:
-		return true
-	default:
-		return false
+func (p *recoveryPass) readStages(ctx context.Context, role string) error {
+	p.stages = ""
+	if !p.keysRead || len(p.keys.Filters) > 0 && p.keysOf != role {
+		if err := p.listKeys(ctx, role, rolelease.RecoveryFilters(p.basis.Generation, role)...); err != nil {
+			return err
+		}
 	}
+	key, err := rolelease.LeaseKey(p.basis.Generation, role)
+	if err != nil {
+		return err
+	}
+	if p.lease, err = leaseAtLeader(ctx, p.driver.store, key); err != nil {
+		return err
+	}
+	if err := p.scan(ctx); err != nil {
+		return err
+	}
+	if err := p.readEvidence(ctx, role); err != nil {
+		return err
+	}
+	p.stages = role
+	return nil
 }
 
-func (r *moveRecovery) noticeStarts(ctx context.Context, in rolelease.RecoveryInput, step rolelease.RecoveryStep) ([]rolelease.NoticeStart, error) {
+func (p *recoveryPass) noticeStarts(in rolelease.RecoveryInput, step rolelease.RecoveryStep) ([]rolelease.NoticeStart, error) {
 	if step.Action == rolelease.RecoverRange {
 		return []rolelease.NoticeStart{{}}, nil
 	}
@@ -282,34 +505,28 @@ func (r *moveRecovery) noticeStarts(ctx context.Context, in rolelease.RecoveryIn
 		if slot == nil {
 			return nil, fmt.Errorf("generation: %w: recovery evidence marker has no pending slot", rolelease.ErrRecoveryRefused)
 		}
-		key, err := slot.AdmissionKey(r.basis.Generation)
+		key, err := slot.AdmissionKey(p.basis.Generation)
 		if err != nil {
 			return nil, err
 		}
-		for _, entry := range r.keys.Entries {
+		gone := []rolelease.NoticeStart{rolelease.NoticeStartOf(in.Role, step.Project, *slot, rolelease.SendRecord{}, rolelease.ErrNotFound)}
+		for _, entry := range p.keys.Entries {
 			if entry.Key != key {
 				continue
 			}
 			if entry.Deleted {
-				return []rolelease.NoticeStart{rolelease.NoticeStartOf(*slot, rolelease.SendRecord{}, rolelease.ErrNotFound)}, nil
+				return gone, nil
 			}
 			record, err := rolelease.DecodeAdmissionRecord(entry.Key, entry.Value)
 			if err != nil {
 				return nil, err
 			}
 			if record.Send == nil {
-				return []rolelease.NoticeStart{rolelease.NoticeStartOf(*slot, rolelease.SendRecord{}, rolelease.ErrNotFound)}, nil
+				return gone, nil
 			}
-			return []rolelease.NoticeStart{rolelease.NoticeStartOf(*slot, *record.Send, nil)}, nil
+			return []rolelease.NoticeStart{rolelease.NoticeStartOf(in.Role, step.Project, *slot, *record.Send, nil)}, nil
 		}
-		absent, err := r.driver.store.Absent(ctx, key)
-		if err != nil {
-			return nil, err
-		}
-		if !absent {
-			return nil, rolelease.ErrAbsenceUnconfirmed
-		}
-		return []rolelease.NoticeStart{rolelease.NoticeStartOf(*slot, rolelease.SendRecord{}, rolelease.ErrNotFound)}, nil
+		return gone, nil
 	}
 	digest := headerValue(step.Publish.Headers, native.HeaderPublicationDigest)
 	if digest == "" {
@@ -322,7 +539,7 @@ func (r *moveRecovery) noticeStarts(ctx context.Context, in rolelease.RecoveryIn
 		send       rolelease.SendRecord
 	}
 	byHash := make(map[string]latestSend)
-	for _, entry := range r.keys.Entries {
+	for _, entry := range p.keys.Entries {
 		info, err := rolelease.ParseKey(entry.Key)
 		if err != nil {
 			return nil, err
@@ -351,7 +568,7 @@ func (r *moveRecovery) noticeStarts(ctx context.Context, in rolelease.RecoveryIn
 		if item.deleted {
 			continue
 		}
-		if item.generation != r.basis.Generation && item.send.State != rolelease.SendSettled && item.send.State != rolelease.SendEnded {
+		if item.generation != p.basis.Generation && item.send.State != rolelease.SendSettled && item.send.State != rolelease.SendEnded {
 			continue
 		}
 		if item.send.Project != step.Project || item.send.State == rolelease.SendRefused {
@@ -366,13 +583,13 @@ func (r *moveRecovery) noticeStarts(ctx context.Context, in rolelease.RecoveryIn
 		if err != nil || got.String() != digest {
 			continue
 		}
-		notice := &rolelease.PendingNotice{IDHash: item.idHash}
+		notice := &rolelease.PendingNotice{IDHash: item.idHash, Digest: digest}
 		if item.send.Copy != nil {
 			notice.Sequence = item.send.Copy.Sequence
 		} else if item.send.Decision != nil {
 			notice.Nonce = item.send.Decision.Nonce
 		}
-		start := rolelease.NoticeStartOf(rolelease.PendingSlot{Notice: notice}, item.send, nil)
+		start := rolelease.NoticeStartOf(in.Role, step.Project, rolelease.PendingSlot{Notice: notice}, item.send, nil)
 		if !start.Read || start.Gone {
 			return nil, fmt.Errorf("generation: %w: could not bind notice start for recovery marker", rolelease.ErrRecoveryRefused)
 		}
@@ -384,26 +601,26 @@ func (r *moveRecovery) noticeStarts(ctx context.Context, in rolelease.RecoveryIn
 	return starts, nil
 }
 
-func (r *moveRecovery) readSequence(ctx context.Context, sequence uint64) (rolelease.SequenceRead, error) {
-	if err := r.driver.active(ctx, r.attempt); err != nil {
+func (p *recoveryPass) readSequence(ctx context.Context, sequence uint64) (rolelease.SequenceRead, error) {
+	if err := p.driver.active(ctx, p.attempt); err != nil {
 		return rolelease.SequenceRead{}, err
 	}
-	copy, err := r.driver.mailbox.Get(ctx, sequence)
+	copy, err := p.driver.mailbox.Get(ctx, sequence)
 	if errors.Is(err, rolelease.ErrNotFound) {
-		return rolelease.SequenceRead{StreamID: r.basis.StreamID, Sequence: sequence, Empty: true}, nil
+		return rolelease.SequenceRead{StreamID: p.basis.StreamID, Sequence: sequence, Empty: true}, nil
 	}
 	if err != nil {
 		return rolelease.SequenceRead{}, err
 	}
-	if copy.StreamID != r.basis.StreamID || copy.Sequence != sequence {
+	if copy.StreamID != p.basis.StreamID || copy.Sequence != sequence {
 		return rolelease.SequenceRead{}, fmt.Errorf("generation: %w: mailbox sequence read answered a different history or sequence", rolelease.ErrRecoveryRefused)
 	}
-	return rolelease.SequenceRead{StreamID: r.basis.StreamID, Sequence: sequence, Empty: false}, nil
+	return rolelease.SequenceRead{StreamID: p.basis.StreamID, Sequence: sequence, Empty: false}, nil
 }
 
-func (r *moveRecovery) publishGap(ctx context.Context, template rolelease.Publish, starts []rolelease.NoticeStart) error {
+func (p *recoveryPass) publishGap(ctx context.Context, template rolelease.Publish, starts []rolelease.NoticeStart) error {
 	for {
-		predecessor, existing, err := r.subjectPredecessor(ctx, template.Subject, template.MsgID)
+		predecessor, existing, err := p.subjectPredecessor(ctx, template.Subject, template.MsgID)
 		if err != nil {
 			return err
 		}
@@ -416,52 +633,52 @@ func (r *moveRecovery) publishGap(ctx context.Context, template rolelease.Publis
 			if !storedGap(publish, *existing, ack, starts) {
 				return fmt.Errorf("generation: %w: the existing recovery marker differs from its publication", rolelease.ErrRecoveryRefused)
 			}
-			return r.verifyGapPredecessor(ctx, *existing)
+			return p.verifyGapPredecessor(ctx, *existing)
 		}
-		if err := r.driver.active(ctx, r.attempt); err != nil {
+		if err := p.driver.active(ctx, p.attempt); err != nil {
 			return err
 		}
-		ack, err := r.driver.mailbox.Publish(ctx, publish)
+		ack, err := p.driver.mailbox.Publish(ctx, publish)
 		if errors.Is(err, rolelease.ErrConditionFailed) {
 			continue
 		}
 		if err != nil {
 			return err
 		}
-		if err := r.driver.active(ctx, r.attempt); err != nil {
+		if err := p.driver.active(ctx, p.attempt); err != nil {
 			return err
 		}
-		if ack.StreamID != r.basis.StreamID || ack.Sequence <= r.through || ack.Sequence > rolelease.MaxCounter {
+		if ack.StreamID != p.basis.StreamID || ack.Sequence <= p.through || ack.Sequence > rolelease.MaxCounter {
 			return fmt.Errorf("generation: %w: the recovery publication acknowledgement names a different history or invalid sequence", rolelease.ErrRecoveryRefused)
 		}
-		stored, err := r.driver.mailbox.Get(ctx, ack.Sequence)
+		stored, err := p.driver.mailbox.Get(ctx, ack.Sequence)
 		if err != nil {
 			return err
 		}
 		if !storedGap(publish, stored, ack, starts) {
 			return fmt.Errorf("generation: %w: the recovery publication acknowledgement does not name its stored marker", rolelease.ErrRecoveryRefused)
 		}
-		if err := r.verifyGapPredecessor(ctx, stored); err != nil {
+		if err := p.verifyGapPredecessor(ctx, stored); err != nil {
 			return err
 		}
-		info, err := r.driver.mailbox.Info(ctx)
+		info, err := p.driver.mailbox.Info(ctx)
 		if err != nil {
 			return err
 		}
-		if info.StreamID != r.basis.StreamID || info.LastSequence < max(r.through, ack.Sequence) {
+		if info.StreamID != p.basis.StreamID || info.LastSequence < max(p.through, ack.Sequence) {
 			return fmt.Errorf("generation: %w: mailbox history changed while verifying the recovery marker", rolelease.ErrRecoveryRefused)
 		}
-		return r.driver.active(ctx, r.attempt)
+		return p.driver.active(ctx, p.attempt)
 	}
 }
 
-func (r *moveRecovery) verifyGapPredecessor(ctx context.Context, stored rolelease.MailboxCopy) error {
+func (p *recoveryPass) verifyGapPredecessor(ctx context.Context, stored rolelease.MailboxCopy) error {
 	var predecessor uint64
 	for {
-		if err := r.driver.active(ctx, r.attempt); err != nil {
+		if err := p.driver.active(ctx, p.attempt); err != nil {
 			return err
 		}
-		copies, err := r.driver.mailbox.Copies(ctx, stored.Subject, predecessor, 128)
+		copies, err := p.driver.mailbox.Copies(ctx, stored.Subject, predecessor, 128)
 		if err != nil {
 			return err
 		}
@@ -469,7 +686,7 @@ func (r *moveRecovery) verifyGapPredecessor(ctx context.Context, stored roleleas
 			return fmt.Errorf("generation: %w: the stored recovery marker is absent from its subject history", rolelease.ErrRecoveryRefused)
 		}
 		for _, copy := range copies {
-			if copy.StreamID != r.basis.StreamID || copy.Subject != stored.Subject || copy.Sequence <= predecessor || copy.Sequence > stored.Sequence {
+			if copy.StreamID != p.basis.StreamID || copy.Subject != stored.Subject || copy.Sequence <= predecessor || copy.Sequence > stored.Sequence {
 				return fmt.Errorf("generation: %w: the stored recovery marker has inconsistent subject history", rolelease.ErrRecoveryRefused)
 			}
 			if copy.Sequence == stored.Sequence {
@@ -477,33 +694,33 @@ func (r *moveRecovery) verifyGapPredecessor(ctx context.Context, stored roleleas
 				if !valid || claimed < predecessor || copy.MsgID != stored.MsgID || !bytes.Equal(copy.Body, stored.Body) {
 					return fmt.Errorf("generation: %w: the stored recovery marker does not follow its subject predecessor", rolelease.ErrRecoveryRefused)
 				}
-				return r.driver.active(ctx, r.attempt)
+				return p.driver.active(ctx, p.attempt)
 			}
 			predecessor = copy.Sequence
 		}
 	}
 }
 
-func (r *moveRecovery) subjectPredecessor(ctx context.Context, subject, msgID string) (uint64, *rolelease.MailboxCopy, error) {
+func (p *recoveryPass) subjectPredecessor(ctx context.Context, subject, msgID string) (uint64, *rolelease.MailboxCopy, error) {
 	for {
-		if err := r.driver.active(ctx, r.attempt); err != nil {
+		if err := p.driver.active(ctx, p.attempt); err != nil {
 			return 0, nil, err
 		}
-		before, err := r.driver.mailbox.Info(ctx)
+		before, err := p.driver.mailbox.Info(ctx)
 		if err != nil {
 			return 0, nil, err
 		}
-		if before.StreamID != r.basis.StreamID || before.LastSequence < r.through || before.LastSequence > rolelease.MaxCounter || before.FirstSequence == 0 && before.LastSequence != 0 || before.FirstSequence > before.LastSequence+1 {
+		if before.StreamID != p.basis.StreamID || before.LastSequence < p.through || before.LastSequence > rolelease.MaxCounter || before.FirstSequence == 0 && before.LastSequence != 0 || before.FirstSequence > before.LastSequence+1 {
 			return 0, nil, fmt.Errorf("generation: %w: mailbox history changed before binding the recovery marker", rolelease.ErrRecoveryRefused)
 		}
 		var predecessor uint64
 		var existing *rolelease.MailboxCopy
 		for {
-			if err := r.driver.active(ctx, r.attempt); err != nil {
+			if err := p.driver.active(ctx, p.attempt); err != nil {
 				return 0, nil, err
 			}
 			const pageSize = 128
-			copies, err := r.driver.mailbox.Copies(ctx, subject, predecessor, pageSize)
+			copies, err := p.driver.mailbox.Copies(ctx, subject, predecessor, pageSize)
 			if err != nil {
 				return 0, nil, err
 			}
@@ -515,9 +732,9 @@ func (r *moveRecovery) subjectPredecessor(ctx context.Context, subject, msgID st
 					return 0, nil, fmt.Errorf("generation: %w: mailbox subject read answered a different history, subject or sequence", rolelease.ErrRecoveryRefused)
 				}
 				predecessor = copy.Sequence
-				// The decision read every marker through r.through and still asked for this one, so an
+				// The decision read every marker through p.through and still asked for this one, so an
 				// earlier marker under the id is of an earlier send, past the stream's duplicate window.
-				if copy.MsgID == msgID && copy.Sequence > r.through {
+				if copy.MsgID == msgID && copy.Sequence > p.through {
 					if existing != nil {
 						return 0, nil, fmt.Errorf("generation: %w: more than one recovery marker has the same identity", rolelease.ErrRecoveryRefused)
 					}
@@ -528,10 +745,10 @@ func (r *moveRecovery) subjectPredecessor(ctx context.Context, subject, msgID st
 				break
 			}
 		}
-		if err := r.driver.active(ctx, r.attempt); err != nil {
+		if err := p.driver.active(ctx, p.attempt); err != nil {
 			return 0, nil, err
 		}
-		after, err := r.driver.mailbox.Info(ctx)
+		after, err := p.driver.mailbox.Info(ctx)
 		if err != nil {
 			return 0, nil, err
 		}
@@ -544,7 +761,7 @@ func (r *moveRecovery) subjectPredecessor(ctx context.Context, subject, msgID st
 		if predecessor > after.LastSequence {
 			return 0, nil, fmt.Errorf("generation: %w: the recovery marker predecessor exceeds the mailbox tail", rolelease.ErrRecoveryRefused)
 		}
-		return predecessor, existing, r.driver.active(ctx, r.attempt)
+		return predecessor, existing, p.driver.active(ctx, p.attempt)
 	}
 }
 
@@ -627,12 +844,15 @@ func gapHeader(copy rolelease.MailboxCopy, name string) string {
 	return headerValue(copy.Headers, name)
 }
 
-func (r *moveRecovery) validateMarkers(in rolelease.RecoveryInput) error {
-	for _, copy := range in.Copies[r.checked:] {
+func (p *recoveryPass) validateMarkers() error {
+	for _, copy := range p.copies {
+		if copy.Sequence <= p.checked {
+			continue
+		}
 		if !strings.HasPrefix(copy.MsgID, "role-gap:") {
 			continue
 		}
-		if gapHeader(copy, native.HeaderMailboxStreamID) != r.basis.StreamID {
+		if gapHeader(copy, native.HeaderMailboxStreamID) != p.basis.StreamID {
 			continue
 		}
 		refuse := func() error {
@@ -647,14 +867,14 @@ func (r *moveRecovery) validateMarkers(in rolelease.RecoveryInput) error {
 		}
 		predecessor := gapHeader(copy, native.HeaderRolePredecessor)
 		sequence, valid := native.ParseSequence(predecessor)
-		if copy.StreamID != r.basis.StreamID || gapHeader(copy, native.HeaderNatsMsgID) != copy.MsgID ||
+		if copy.StreamID != p.basis.StreamID || gapHeader(copy, native.HeaderNatsMsgID) != copy.MsgID ||
 			gapHeader(copy, native.HeaderMarker) != native.MarkerGap || !valid || sequence >= copy.Sequence {
 			return refuse()
 		}
 		if condition := gapHeader(copy, native.HeaderNatsExpectedLastSubjectSequence); condition != "" && predecessor != condition {
 			return refuse()
 		}
-		for _, prior := range in.Copies {
+		for _, prior := range p.copies {
 			if prior.Subject == copy.Subject && prior.Sequence > sequence && prior.Sequence < copy.Sequence {
 				return refuse()
 			}
@@ -687,7 +907,7 @@ func (r *moveRecovery) validateMarkers(in rolelease.RecoveryInput) error {
 		if body.RangeID != "" {
 			if kind != native.GapKindLost || body.Nonce != "" || !native.ValidStreamID(body.StreamID) || body.From == nil || body.Through == nil || body.Tail == nil ||
 				*body.From >= *body.Through || *body.Through > rolelease.MaxCounter || *body.Tail >= copy.Sequence ||
-				copy.MsgID != "role-gap:"+body.RangeID+":"+r.basis.StreamID {
+				copy.MsgID != "role-gap:"+body.RangeID+":"+p.basis.StreamID {
 				return refuse()
 			}
 			want, err := native.GapRangeDigest(copy.Subject, body.StreamID, *body.From, *body.Through)
@@ -707,67 +927,25 @@ func (r *moveRecovery) validateMarkers(in rolelease.RecoveryInput) error {
 			}
 		}
 	}
-	r.checked = len(in.Copies)
+	p.checked = p.through
 	return nil
 }
 
-func (r *moveRecovery) listsComplete(role string) bool {
-	if !r.keysRead || r.keys.LastSequence < r.bound || !r.copiesRead || r.through < r.basis.Tail || !r.evidenceRead {
-		return false
-	}
-	subjects, ok := r.roleSubjects[role]
-	if !ok {
-		return false
-	}
-	for _, subject := range subjects {
-		if !r.subjectRead[subject] {
-			return false
-		}
-	}
-	return true
-}
-
-func (r *moveRecovery) input(ctx context.Context, role string) (rolelease.RecoveryInput, error) {
-	key, err := rolelease.LeaseKey(r.basis.Generation, role)
-	if err != nil {
-		return rolelease.RecoveryInput{}, err
-	}
-	read := rolelease.LeaseRead{Key: key}
-	for _, entry := range r.keys.Entries {
-		if entry.Key == key {
-			read.Found, read.Entry = true, entry
-			break
-		}
-	}
-	if !read.Found {
-		read.Absent, err = r.driver.store.Absent(ctx, key)
-		if err != nil {
-			return rolelease.RecoveryInput{}, err
-		}
-	}
-	return rolelease.RecoveryInput{
-		Basis: r.basis, Role: role, Lease: read, Keys: r.keys, Copies: r.copies,
-		DeadLetters: r.deadLetters, Notices: r.notices, Sequences: r.sequences,
-		Read: r.listsComplete(role), Now: r.driver.clock.Now(),
-	}, nil
-}
-
-func (r *moveRecovery) scan(ctx context.Context) error {
-	r.copiesRead = false
-	info, err := r.driver.mailbox.Info(ctx)
+func (p *recoveryPass) scan(ctx context.Context) error {
+	info, err := p.driver.mailbox.Info(ctx)
 	if err != nil {
 		return err
 	}
-	if info.StreamID != r.basis.StreamID || info.LastSequence < max(r.through, r.basis.Tail) || info.LastSequence > rolelease.MaxCounter ||
+	if info.StreamID != p.basis.StreamID || info.LastSequence < max(p.through, p.basis.Tail) || info.LastSequence > rolelease.MaxCounter ||
 		info.FirstSequence == 0 && info.LastSequence != 0 || info.FirstSequence > info.LastSequence+1 {
 		return fmt.Errorf("generation: %w: mailbox history changed during recovery", rolelease.ErrRecoveryRefused)
 	}
-	first := max(info.FirstSequence, r.through+1)
+	first := max(info.FirstSequence, p.through+1)
 	for sequence := first; sequence <= info.LastSequence; sequence++ {
-		if err := r.driver.active(ctx, r.attempt); err != nil {
+		if err := p.driver.active(ctx, p.attempt); err != nil {
 			return err
 		}
-		copy, err := r.driver.mailbox.Get(ctx, sequence)
+		copy, err := p.driver.mailbox.Get(ctx, sequence)
 		if errors.Is(err, rolelease.ErrNotFound) {
 			continue
 		}
@@ -778,25 +956,19 @@ func (r *moveRecovery) scan(ctx context.Context) error {
 			return fmt.Errorf("generation: %w: mailbox scan answered a different history or sequence", rolelease.ErrRecoveryRefused)
 		}
 		if !strings.HasPrefix(copy.Subject, native.RoleMailboxPrefix) {
-			// A vanished role copy counts as received only while no message of any subject stands at its
-			// sequence, so the decision needs this one's position and none of its body.
-			copy = rolelease.MailboxCopy{StreamID: copy.StreamID, Sequence: copy.Sequence, Subject: copy.Subject}
+			continue
 		}
-		r.copies = append(r.copies, copy)
+		p.copies = append(p.copies, copy)
 	}
-	r.through = info.LastSequence
-	r.copiesRead = true
+	p.through = info.LastSequence
 	return nil
 }
 
-// readEvidence reads the role dead letters and sender notices on subjects. It reads subject by
-// subject, since the notification stream holds every other message of the bus for days, and a read
-// of it whole can outlast the attempt's deadline.
-func (r *moveRecovery) readEvidence(ctx context.Context, subjects []string) error {
-	r.evidenceRead = false
-	r.subjectRead = make(map[string]bool, len(subjects))
-	r.deadLetters, r.notices = nil, nil
-	info, err := r.driver.notifications.Info(ctx)
+// readEvidence reads the role dead letters and sender notices of role that the pass has not read yet.
+// It reads subject by subject, since the notification stream holds every other message of the bus for
+// days, and a read of it whole can outlast the attempt's deadline.
+func (p *recoveryPass) readEvidence(ctx context.Context, role string) error {
+	info, err := p.driver.notifications.Info(ctx)
 	if err != nil {
 		return err
 	}
@@ -804,13 +976,17 @@ func (r *moveRecovery) readEvidence(ctx context.Context, subjects []string) erro
 		return fmt.Errorf("generation: %w: notification history is invalid during recovery", rolelease.ErrRecoveryRefused)
 	}
 	const pageSize = 128
-	for _, subject := range subjects {
+	for subject := range p.roles[role] {
+		if _, read := p.evidence[subject]; read {
+			continue
+		}
+		var found []rolelease.MailboxCopy
 		var after uint64
 		for {
-			if err := r.driver.active(ctx, r.attempt); err != nil {
+			if err := p.driver.active(ctx, p.attempt); err != nil {
 				return err
 			}
-			copies, err := r.driver.notifications.Copies(ctx, subject, after, pageSize)
+			copies, err := p.driver.notifications.Copies(ctx, subject, after, pageSize)
 			if err != nil {
 				return err
 			}
@@ -818,7 +994,6 @@ func (r *moveRecovery) readEvidence(ctx context.Context, subjects []string) erro
 				return fmt.Errorf("generation: %w: notification subject read exceeded its page bound", rolelease.ErrRecoveryRefused)
 			}
 			if len(copies) == 0 {
-				r.subjectRead[subject] = true
 				break
 			}
 			for _, copy := range copies {
@@ -826,22 +1001,18 @@ func (r *moveRecovery) readEvidence(ctx context.Context, subjects []string) erro
 					return fmt.Errorf("generation: %w: notification history changed during recovery", rolelease.ErrRecoveryRefused)
 				}
 				after = copy.Sequence
-				if strings.HasPrefix(subject, native.RoleDeadLetterPrefix) {
-					r.deadLetters = append(r.deadLetters, copy)
-				} else if notice, ok := SentNotice(copy); ok {
-					r.notices = append(r.notices, notice)
-				}
 			}
+			found = append(found, copies...)
 		}
+		p.evidence[subject] = found
 	}
-	afterInfo, err := r.driver.notifications.Info(ctx)
+	afterInfo, err := p.driver.notifications.Info(ctx)
 	if err != nil {
 		return err
 	}
 	if afterInfo.StreamID != info.StreamID || afterInfo.LastSequence < info.LastSequence {
 		return fmt.Errorf("generation: %w: notification history changed during recovery", rolelease.ErrRecoveryRefused)
 	}
-	r.evidenceRead = true
 	return nil
 }
 

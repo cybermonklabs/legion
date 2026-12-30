@@ -83,6 +83,16 @@ func refuseUnattributed(t *testing.T) func(context.Context, string, uint64) {
 	}
 }
 
+func planImports(candidates []rolelease.ImportCandidate) ([]rolelease.PlannedImport, error) {
+	const activation = "ac71a710ac71a710ac71a710ac71a710"
+	return rolelease.PlanImports(rolelease.ImportPlanInput{
+		Generation: 1, ActivationID: activation, Candidates: candidates,
+		Lease: rolelease.RoleRecord{Key: "lease.1." + testRole, State: rolelease.RecordQuiesced, Lease: rolelease.Lease{
+			Generation: 1, Role: testRole, Activating: &rolelease.Activating{ActivationID: activation, Phase: rolelease.PhaseQuiesced},
+		}},
+	})
+}
+
 func requireImportable(t *testing.T, plan rolelease.PlannedImport) {
 	t.Helper()
 	decision, err := rolelease.DecideImport(1, plan.Candidate.Evidence, testTargetCopy(50))
@@ -92,7 +102,7 @@ func requireImportable(t *testing.T, plan rolelease.PlannedImport) {
 	if _, err := decision.ImportedRecord(plan.Candidate.Send); err != nil {
 		t.Fatalf("ImportedRecord: %v", err)
 	}
-	if _, err := plan.Copy(testMailboxStreamID, 0); err != nil {
+	if _, err := plan.Copy(testMailboxStreamID); err != nil {
 		t.Fatalf("PlannedImport.Copy: %v", err)
 	}
 }
@@ -220,7 +230,7 @@ func TestAssembleKeptCopyPastOldWindowWithDispatchExpiryNoticeEnds(t *testing.T)
 		t.Fatalf("SenderKind = %q, want %q", candidates[0].Send.SenderKind, rolelease.CallerDispatch)
 	}
 
-	plans, err := rolelease.PlanImports(rolelease.ImportPlanInput{Generation: 1, Candidates: candidates})
+	plans, err := planImports(candidates)
 	if err != nil {
 		t.Fatalf("PlanImports: %v", err)
 	}
@@ -251,7 +261,7 @@ func TestAssembleKeptCopyPastOldWindowWithoutNoticeStaysEligible(t *testing.T) {
 		t.Fatalf("occurrence = %+v, want live original at %d", occ, keptSeq)
 	}
 
-	plans, err := rolelease.PlanImports(rolelease.ImportPlanInput{Generation: 1, Candidates: candidates})
+	plans, err := planImports(candidates)
 	if err != nil {
 		t.Fatalf("PlanImports: %v", err)
 	}
@@ -268,7 +278,7 @@ func TestAssembleKeptCopyPastOldWindowWithoutNoticeStaysEligible(t *testing.T) {
 	if _, err := decision.ImportedRecord(plans[0].Candidate.Send); err != nil {
 		t.Fatalf("ImportedRecord: %v", err)
 	}
-	if _, err := plans[0].Copy(testMailboxStreamID, 0); err != nil {
+	if _, err := plans[0].Copy(testMailboxStreamID); err != nil {
 		t.Fatalf("PlannedImport.Copy: %v", err)
 	}
 
@@ -280,7 +290,7 @@ func TestAssembleKeptCopyPastOldWindowWithoutNoticeStaysEligible(t *testing.T) {
 	windowExcluded[0].Evidence.Occurrences = slices.Clone(candidates[0].Evidence.Occurrences)
 	windowExcluded[0].Evidence.Occurrences[0].Left = rolelease.ImportEnded
 	windowExcluded[0].Evidence.Occurrences[0].EndSequence = 1
-	dropped, err := rolelease.PlanImports(rolelease.ImportPlanInput{Generation: 1, Candidates: windowExcluded})
+	dropped, err := planImports(windowExcluded)
 	if err != nil {
 		t.Fatalf("negative control PlanImports: %v", err)
 	}
@@ -320,7 +330,7 @@ func TestAssembleKeptCopyWithSessionDeadLetterEnds(t *testing.T) {
 		t.Fatalf("send = %+v, want session sender ses_sender", candidates[0].Send)
 	}
 
-	plans, err := rolelease.PlanImports(rolelease.ImportPlanInput{Generation: 1, Candidates: candidates})
+	plans, err := planImports(candidates)
 	if err != nil {
 		t.Fatalf("PlanImports: %v", err)
 	}
@@ -375,14 +385,14 @@ func TestAssembleKeptCopyWithDaemonReportDeadLetterEnds(t *testing.T) {
 		t.Fatalf("daemon send = %+v, want CallerDaemon with populated Notice", candidates[1].Send)
 	}
 
-	plans, err := rolelease.PlanImports(rolelease.ImportPlanInput{Generation: 1, Candidates: candidates})
+	plans, err := planImports(candidates)
 	if err != nil {
 		t.Fatalf("PlanImports: %v", err)
 	}
 	if len(plans) != 1 || plans[0].Candidate.Evidence.EventID != "evt-daemon-live" {
 		t.Fatalf("plans = %+v, want only evt-daemon-live", plans)
 	}
-	if _, err := plans[0].Copy(testMailboxStreamID, 0); err != nil {
+	if _, err := plans[0].Copy(testMailboxStreamID); err != nil {
 		t.Fatalf("daemon PlannedImport.Copy: %v", err)
 	}
 }
@@ -448,7 +458,7 @@ func TestAssembleEndedEarliestOccurrenceAnchorsDeadline(t *testing.T) {
 		t.Fatalf("occurrences = %+v, want ended kept %d and live forward %d", got, keptSeq, fwdSeq)
 	}
 
-	plans, err := rolelease.PlanImports(rolelease.ImportPlanInput{Generation: 1, Candidates: candidates})
+	plans, err := planImports(candidates)
 	if err != nil {
 		t.Fatalf("PlanImports: %v", err)
 	}
@@ -515,7 +525,7 @@ func TestAssembleVerifiedWithdrawalExcludesNamedForwardOnly(t *testing.T) {
 		t.Fatalf("only-withdrawn occurrences = %+v, want single withdrawn seq %d", got, onlySeq)
 	}
 
-	plans, err := rolelease.PlanImports(rolelease.ImportPlanInput{Generation: 1, Candidates: candidates})
+	plans, err := planImports(candidates)
 	if err != nil {
 		t.Fatalf("PlanImports: %v", err)
 	}
@@ -544,7 +554,7 @@ func TestAssembleUnverifiedWithdrawnPrefixIsNotAWithdrawal(t *testing.T) {
 		t.Fatalf("unverified withdrawn copy = %+v, want live original seq %d", got, fakeSeq)
 	}
 
-	plans, err := rolelease.PlanImports(rolelease.ImportPlanInput{Generation: 1, Candidates: candidates})
+	plans, err := planImports(candidates)
 	if err != nil {
 		t.Fatalf("PlanImports: %v", err)
 	}
@@ -578,7 +588,7 @@ func TestAssembleRecoversSenderKeysAndPlansCollisions(t *testing.T) {
 			t.Fatalf("takeover occurrence = %+v, want OccurrenceTakeover with recovered identity %q", occ, origKey)
 		}
 
-		plans, err := rolelease.PlanImports(rolelease.ImportPlanInput{Generation: 1, Candidates: candidates})
+		plans, err := planImports(candidates)
 		if err != nil {
 			t.Fatalf("PlanImports: %v", err)
 		}
@@ -617,7 +627,7 @@ func TestAssembleRecoversSenderKeysAndPlansCollisions(t *testing.T) {
 			t.Fatalf("sender keys = (%q, %q), want both shared-key", candidates[0].SenderKey, candidates[1].SenderKey)
 		}
 
-		plans, err := rolelease.PlanImports(rolelease.ImportPlanInput{Generation: 1, Candidates: candidates})
+		plans, err := planImports(candidates)
 		if err != nil {
 			t.Fatalf("PlanImports: %v", err)
 		}
@@ -665,7 +675,7 @@ func TestAssembleAttributesUnassignedCopiesViaRoleframe(t *testing.T) {
 		t.Fatalf("candidate 1 = %+v, want forward seq %d", candidates[1], seqMark)
 	}
 
-	plans, err := rolelease.PlanImports(rolelease.ImportPlanInput{Generation: 1, Candidates: candidates})
+	plans, err := planImports(candidates)
 	if err != nil {
 		t.Fatalf("PlanImports: %v", err)
 	}
@@ -855,7 +865,7 @@ func TestAssembleImportsAMessageWhoseSenderKeyIsNoRecordText(t *testing.T) {
 		if got := candidates[0].Evidence.Occurrences[0].Identities; !slices.Equal(got, []string{"odd-message"}) {
 			t.Fatalf("identities = %q, want the usable message id alone", got)
 		}
-		plans, err := rolelease.PlanImports(rolelease.ImportPlanInput{Generation: 1, Candidates: candidates})
+		plans, err := planImports(candidates)
 		if err != nil {
 			t.Fatalf("PlanImports: %v", err)
 		}
@@ -902,7 +912,7 @@ func TestAssembleImportsAMessageWhoseSenderKeyIsNoRecordText(t *testing.T) {
 			if got := candidates[0].Send.Message; got != string(body) {
 				t.Fatalf("Send.Message = %q, want the stored body %q", got, body)
 			}
-			plans, err := rolelease.PlanImports(rolelease.ImportPlanInput{Generation: 1, Candidates: candidates})
+			plans, err := planImports(candidates)
 			if err != nil || len(plans) != 1 || plans[0].PublicationID != tc.publication {
 				t.Fatalf("PlanImports = (%+v, %v), want one plan with id %q", plans, err, tc.publication)
 			}
@@ -940,7 +950,7 @@ func TestAssembleRestoresDerivedKeysOnForwardAndTakeover(t *testing.T) {
 		if got := expiry.CopyKind(); got != bus.KeptCopyDispatchDelivery {
 			t.Fatalf("KeptCopyExpiry.CopyKind() = %q, want %q", got, bus.KeptCopyDispatchDelivery)
 		}
-		plans, err := rolelease.PlanImports(rolelease.ImportPlanInput{Generation: 1, Candidates: candidates})
+		plans, err := planImports(candidates)
 		if err != nil || len(plans) != 1 {
 			t.Fatalf("PlanImports = (%+v, %v), want 1 plan", plans, err)
 		}
@@ -951,7 +961,7 @@ func TestAssembleRestoresDerivedKeysOnForwardAndTakeover(t *testing.T) {
 		if _, err := decision.ImportedRecord(plans[0].Candidate.Send); err != nil {
 			t.Fatalf("ImportedRecord: %v", err)
 		}
-		if _, err := plans[0].Copy(testMailboxStreamID, 0); err != nil {
+		if _, err := plans[0].Copy(testMailboxStreamID); err != nil {
 			t.Fatalf("PlannedImport.Copy: %v", err)
 		}
 	})
@@ -1124,7 +1134,7 @@ func TestAssembleRestoresDerivedKeysOnForwardAndTakeover(t *testing.T) {
 		if len(candidates) != 1 {
 			t.Fatalf("len(candidates) = %d, want 1", len(candidates))
 		}
-		plans, err := rolelease.PlanImports(rolelease.ImportPlanInput{Generation: 1, Candidates: candidates})
+		plans, err := planImports(candidates)
 		if err != nil || len(plans) != 1 {
 			t.Fatalf("PlanImports = (%+v, %v), want 1 plan", plans, err)
 		}
@@ -1135,7 +1145,7 @@ func TestAssembleRestoresDerivedKeysOnForwardAndTakeover(t *testing.T) {
 		if _, err := decision.ImportedRecord(plans[0].Candidate.Send); err != nil {
 			t.Fatalf("ImportedRecord: %v", err)
 		}
-		if _, err := plans[0].Copy(testMailboxStreamID, 0); err != nil {
+		if _, err := plans[0].Copy(testMailboxStreamID); err != nil {
 			t.Fatalf("PlannedImport.Copy: %v", err)
 		}
 	})
@@ -1195,7 +1205,7 @@ func TestAssembleHandlesDualSpellingAndImmutableConflict(t *testing.T) {
 			t.Fatalf("dual takeover = %+v, want OccurrenceTakeover with sender key dual-takeover", got)
 		}
 
-		plans, err := rolelease.PlanImports(rolelease.ImportPlanInput{Generation: 1, Candidates: candidates})
+		plans, err := planImports(candidates)
 		if err != nil {
 			t.Fatalf("PlanImports: %v", err)
 		}
@@ -1217,7 +1227,7 @@ func TestAssembleHandlesDualSpellingAndImmutableConflict(t *testing.T) {
 		if len(candidates) != 1 || len(candidates[0].Evidence.Occurrences) != 2 {
 			t.Fatalf("candidates = %+v, want one group of two occurrences", candidates)
 		}
-		if _, err := rolelease.PlanImports(rolelease.ImportPlanInput{Generation: 1, Candidates: candidates}); !errors.Is(err, rolelease.ErrImmutableConflict) {
+		if _, err := planImports(candidates); !errors.Is(err, rolelease.ErrImmutableConflict) {
 			t.Fatalf("PlanImports err = %v, want %v", err, rolelease.ErrImmutableConflict)
 		}
 	})

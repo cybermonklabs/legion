@@ -249,7 +249,8 @@ func TestObjectUsesCurrentCloudStorageBackendOutsideSynctest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	serving, err := rolelease.MoveServe(ctx, o, read, rolelease.ServingStamp(1, read.Token, "0123456789abcdef0123456789abcdef"))
+	streams := rolelease.StreamIdentities{Lease: "1ea5e1ea5e1ea5e1ea5e1ea5e1ea5e1e", Mailbox: "0123456789abcdef0123456789abcdef"}
+	serving, err := rolelease.MoveServe(ctx, o, read, rolelease.ServingStamp(1, read.Token, "0123456789abcdef0123456789abcdef", streams))
 	if err != nil {
 		t.Fatal(err)
 	}

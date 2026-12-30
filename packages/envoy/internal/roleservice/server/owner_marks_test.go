@@ -156,7 +156,13 @@ func newIntakeTestRig(t *testing.T, route func(string) string) *intakeTestRig {
 	if _, err := object.Create(ctx, rolegeneration.Body{Generation: 1, RecoveryID: "bootstrap", State: rolegeneration.Moving}); err != nil {
 		t.Fatal(err)
 	}
-	driver := generation.New(authority.New(object), r.bucket, mailbox, notifications, clock.Real())
+	driver := generation.New(authority.New(object), r.bucket, mailbox, notifications, generation.Sources{
+		Succession: leasetest.NewBucket(rolelease.SuccessionBucket, nil), Claims: leasetest.NewBucket(bus.RoleClaimBucket, nil), Presence: leasetest.NewPresence(),
+		Action: func(ctx context.Context, key string, record rolelease.SendRecord, now time.Time) (rolelease.ActionRead, rolelease.StreamPosition, error) {
+			return roleservice.ActionEvidence(ctx, notifications, key, record, now)
+		},
+		Unattributed: func(context.Context, string, uint64) {},
+	}, clock.Real())
 	t.Cleanup(driver.Invalidate)
 	started, err := driver.Start(ctx)
 	if err != nil || !started.Serving() {

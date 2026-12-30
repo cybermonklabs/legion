@@ -56,6 +56,56 @@ type Census struct {
 	Control []rolelease.MailboxCopy
 }
 
+// Reader reads the retained copies of the notification stream through a fixed sequence, as
+// jsstore.Mailbox does at the stream's leader and a Snapshot does from memory.
+type Reader interface {
+	Range(ctx context.Context, through uint64, filters ...string) (jsstore.MailboxRange, error)
+}
+
+// Snapshot is one certified read of every subject that Collect and Assemble ask for, whatever the
+// role. The read makes one request for each retained sequence, so the scans of many roles through
+// one boundary share a Snapshot.
+type Snapshot struct {
+	filters []string
+	read    jsstore.MailboxRange
+}
+
+// Read takes the Snapshot of mailbox through one fixed sequence.
+func Read(ctx context.Context, mailbox Reader, through uint64) (*Snapshot, error) {
+	filters := []string{
+		bus.KeptTopicPrefix + ">", bus.TakeoverSubjectPrefix + ">", contracts.LegacyAgentSubject(">"), bus.LegionReportSubject("*"),
+	}
+	read, err := mailbox.Range(ctx, through, filters...)
+	if err != nil {
+		return nil, fmt.Errorf("importscan: read every role's sources through %d: %w", through, err)
+	}
+	return &Snapshot{filters: filters, read: read}, nil
+}
+
+// Range answers the copies of the Snapshot that filters match. It refuses another sequence than the
+// one that the Snapshot was read through, and a filter that reaches past what it holds.
+func (s *Snapshot) Range(_ context.Context, through uint64, filters ...string) (jsstore.MailboxRange, error) {
+	if through != s.read.ThroughSequence {
+		return jsstore.MailboxRange{}, fmt.Errorf("importscan: the snapshot is through %d, not %d", s.read.ThroughSequence, through)
+	}
+	if len(filters) == 0 {
+		return jsstore.MailboxRange{}, fmt.Errorf("importscan: the snapshot does not hold every subject")
+	}
+	for _, filter := range filters {
+		if !slices.ContainsFunc(s.filters, func(held string) bool { return bus.SubjectContains(held, filter) }) {
+			return jsstore.MailboxRange{}, fmt.Errorf("importscan: the snapshot does not hold %s", filter)
+		}
+	}
+	read := s.read
+	read.Copies = nil
+	for _, stored := range s.read.Copies {
+		if slices.ContainsFunc(filters, func(filter string) bool { return bus.SubjectContains(filter, stored.Subject) }) {
+			read.Copies = append(read.Copies, stored)
+		}
+	}
+	return read, nil
+}
+
 // Collect reads role's legacy evidence through boundary in one certified range of mailbox, which
 // must read the notification stream. role is a claim key, and holders are the session ids of the
 // role's frozen claim. ctx bounds the whole read, which makes one request for each retained
@@ -68,7 +118,7 @@ type Census struct {
 // An error returns no census. Collect refuses a record it must follow that does not decode,
 // disagrees with its subject or names an id no session can have, and any takeover subject that
 // names no role.
-func Collect(ctx context.Context, mailbox *jsstore.Mailbox, role string, boundary rolelease.StreamPosition, holders ...string) (Census, error) {
+func Collect(ctx context.Context, mailbox Reader, role string, boundary rolelease.StreamPosition, holders ...string) (Census, error) {
 	if _, err := rolelease.LeaseKey(1, role); err != nil {
 		return Census{}, fmt.Errorf("importscan: %q is no role key: %w", role, err)
 	}

@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roleframe"
-	"github.com/sjawhar/envoy/internal/roleservice/jsstore"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 	"github.com/sjawhar/envoy/roleturn"
@@ -59,7 +58,7 @@ type groupKey struct {
 // and stream sequence to count and log. Every call observes a retained copy again, and a refusal
 // ends the scan before the copies after it are observed. A nil observeUnattributed is refused.
 // No error holds text of a body.
-func Assemble(ctx context.Context, mailbox *jsstore.Mailbox, role string, census Census, observeUnattributed func(ctx context.Context, subject string, sequence uint64)) ([]rolelease.ImportCandidate, error) {
+func Assemble(ctx context.Context, mailbox Reader, role string, census Census, observeUnattributed func(ctx context.Context, subject string, sequence uint64)) ([]rolelease.ImportCandidate, error) {
 	if observeUnattributed == nil {
 		return nil, fmt.Errorf("importscan: an observer of unattributed copies is required")
 	}

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/roleservice/generation"
+	"github.com/sjawhar/envoy/internal/roleservice/jsstore"
 	"github.com/sjawhar/envoy/rolelease"
 )
 
@@ -16,7 +17,7 @@ func TestABehindStartReadCannotRaiseOrServe(t *testing.T) {
 	stale := r.s.Cut()
 	r.s.Skip(10)
 	wrapped := &laggingStampStore{store: r.s, beforeStamp: func() { r.s.Lag(stale, 1) }}
-	driver := generation.New(r.o, wrapped, r.mail, r.notes, fixedClock{})
+	driver := r.driver(r.o, wrapped, r.mailbox, r.notifications)
 	result, err := driver.Start(context.Background())
 	must(t, err)
 	if result.Answer != rolelease.StartReadAgain || result.Serving() {
@@ -48,7 +49,7 @@ func TestATokenChangeAcrossTheOrderedStartReadsWritesNothing(t *testing.T) {
 	r := newRig()
 	copy := r.serving(t)
 	wrapped := &changedObject{object: r.o, change: func() { r.o.Rollback(copy.Body) }}
-	driver := generation.New(wrapped, r.s, r.mail, r.notes, fixedClock{})
+	driver := r.driver(wrapped, r.s, r.mailbox, r.notifications)
 	result, err := driver.Start(context.Background())
 	must(t, err)
 	if result.Answer != rolelease.StartNewAttempt || result.Serving() {
@@ -101,9 +102,9 @@ func TestEveryMoveOperationUsesTheSuppliedContext(t *testing.T) {
 	}
 	o := contextObject{Object: r.o, check: checked}
 	s := contextStore{Store: r.s, check: checked}
-	mail := contextMailbox{Mailbox: r.mail, check: checked}
-	notes := contextMailbox{Mailbox: r.notes, check: checked}
-	driver := generation.New(o, s, mail, notes, fixedClock{})
+	mail := contextMailbox{Mailbox: r.mailbox, check: checked}
+	notes := contextNotifications{Notifications: r.notifications, check: checked}
+	driver := r.driver(o, s, mail, notes)
 	result, err := driver.Start(ctx)
 	must(t, err)
 	if !result.Serving() {
@@ -168,9 +169,19 @@ func (s contextStore) Apply(ctx context.Context, batch rolelease.Batch) (rolelea
 	return s.Store.Apply(ctx, batch)
 }
 
+func (s contextStore) Info(ctx context.Context) (jsstore.BucketInfo, error) {
+	s.check(ctx)
+	return s.Store.Info(ctx)
+}
+
 type contextMailbox struct {
-	rolelease.Mailbox
+	generation.Mailbox
 	check func(context.Context)
+}
+
+func (m contextMailbox) RecoveryRecord(ctx context.Context) (string, error) {
+	m.check(ctx)
+	return m.Mailbox.RecoveryRecord(ctx)
 }
 
 func (m contextMailbox) Info(ctx context.Context) (rolelease.MailboxInfo, error) {
@@ -191,4 +202,14 @@ func (m contextMailbox) Copies(ctx context.Context, subject string, after uint64
 func (m contextMailbox) Publish(ctx context.Context, publication rolelease.Publish) (rolelease.Published, error) {
 	m.check(ctx)
 	return m.Mailbox.Publish(ctx, publication)
+}
+
+type contextNotifications struct {
+	generation.Notifications
+	check func(context.Context)
+}
+
+func (n contextNotifications) Subjects(ctx context.Context, filter string) ([]string, error) {
+	n.check(ctx)
+	return n.Notifications.Subjects(ctx, filter)
 }

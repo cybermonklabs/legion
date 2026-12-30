@@ -38,6 +38,7 @@ func (r *rig) publishSend(t *testing.T, publicationID string, storedAt time.Time
 		}},
 		PublicationID: publicationID,
 		StatedSender:  session,
+		At:            now,
 	})
 	must(t, err)
 	record, _, err := rolelease.AdmitSend(rolelease.CanonicalSend{
@@ -114,7 +115,7 @@ func deadLetter(t *testing.T, send rolelease.SendRecord, kept *time.Time, drop r
 	letter, err := rolenotice.ServiceDeadLetter(rolenotice.Notice{
 		Role: send.Role, Copy: contracts.Envelope{EventID: "e-1", SourceSession: session}, Key: "dk-1",
 		Naming: &contracts.NoticeNaming{Form: contracts.NoticeNamingSummary, Summary: "a summary"},
-		KeptAt: kept, DroppedAt: now, Drop: drop,
+		KeptAt: kept, DroppedAt: now, Drop: drop, OriginalCopy: &contracts.EnvelopeOriginalCopy{StreamID: send.Copy.StreamID, Sequence: int64(send.Copy.Sequence)},
 	}, rolelease.NoticeMsgID(send.PublicationID, storedNonce))
 	must(t, err)
 	return letter
@@ -217,7 +218,10 @@ func TestARebuiltOrphanKeepsTheDecisionThatItsNoticeNames(t *testing.T) {
 	r := newRig()
 	r.moving(t, 8)
 	hash, stored := r.publishSend(t, "orphan-publication", now.Add(-30*time.Minute))
-	send := rolelease.SendRecord{PublicationID: "orphan-publication", OriginSubject: "envoy.roles.v1.send.session." + session, StatedSender: session, Role: role}
+	send := rolelease.SendRecord{
+		PublicationID: "orphan-publication", OriginSubject: "envoy.roles.v1.send.session." + session, StatedSender: session, Role: role,
+		Copy: &rolelease.StoredCopy{StreamID: stored.StreamID, Sequence: stored.Sequence, StoredAt: stored.StoredAt},
+	}
 	r.notes.NextStoredAt(now.Add(-10 * time.Minute))
 	_, err := r.notes.Publish(context.Background(), senderNotice(t, send, contracts.KeptSessionSubjectPrefix+project+"."+session, sessionLetter(t, send, "expired")))
 	must(t, err)
@@ -369,7 +373,7 @@ func TestInvalidationDuringAnchorIOCannotRestoreReadiness(t *testing.T) {
 	r := newRig()
 	r.serving(t)
 	wrapped := invalidateAnchor{Object: r.o}
-	driver := generation.New(&wrapped, r.s, r.mail, r.notes, fixedClock{})
+	driver := r.driver(&wrapped, r.s, r.mailbox, r.notifications)
 	wrapped.invalidate = driver.Invalidate
 	result, err := driver.Start(context.Background())
 	if !errors.Is(err, generation.ErrAttemptEnded) || result.Serving() {
@@ -388,10 +392,23 @@ func (o *invalidateAnchor) Anchor(ctx context.Context, copy rolelease.Generation
 	return created, err
 }
 
-func (r *rig) bootstrapMoving(t *testing.T, generation uint64) {
+func (r *rig) restoredMailbox(t *testing.T, generation uint64) {
 	t.Helper()
-	_, err := r.o.Create(rolelease.GenerationBody{Generation: generation, RecoveryID: rolelease.BootstrapRecoveryID, State: rolelease.GenerationMoving})
-	must(t, err)
+	r.moving(t, generation)
+	r.completeOver(t, generation-1, 0, rolelease.StreamIdentities{Lease: streams.Lease, Mailbox: gapOldStream})
+	r.mailbox.recovered = streams.Mailbox
+}
+
+type cutNotifications struct {
+	generation.Notifications
+	subject string
+}
+
+func (n *cutNotifications) Copies(ctx context.Context, subject string, after uint64, limit int) ([]rolelease.MailboxCopy, error) {
+	if subject == n.subject && after > 0 {
+		return nil, errors.New("notification scan cut off before end")
+	}
+	return n.Notifications.Copies(ctx, subject, after, limit)
 }
 
 func TestSentNoticeDecodesOriginalCopyWhenPresent(t *testing.T) {
@@ -450,8 +467,7 @@ func TestSentNoticeDecodesOriginalCopyWhenPresent(t *testing.T) {
 
 func TestNonLossyRecoveryEndsLostRecordAndVerifiesMarkerStart(t *testing.T) {
 	r := newRig()
-	r.bootstrapMoving(t, 5)
-	r.complete(t, 4, 0)
+	r.restoredMailbox(t, 5)
 	r.putLease(t, 4, rolelease.ProjectState{Handled: 88, Floor: 80, StreamID: streamID, ExposedThrough: 88})
 	lost := storedSend(t, "pub-lost", streamID, 99)
 	hash := r.putRecord(t, 4, rolelease.AdmissionRecord{Send: &lost})
@@ -470,20 +486,19 @@ func TestNonLossyRecoveryEndsLostRecordAndVerifiesMarkerStart(t *testing.T) {
 
 func TestNonLossyRecoveryRejectsEarlierSendsMarkerDuplicateAck(t *testing.T) {
 	r := newRig()
-	r.bootstrapMoving(t, 5)
-	r.complete(t, 4, 0)
+	r.restoredMailbox(t, 5)
 	r.putLease(t, 4, rolelease.ProjectState{Handled: 88, Floor: 80, StreamID: streamID, ExposedThrough: 88})
 	lost := storedSend(t, "pub-lost", streamID, 99)
 	r.putRecord(t, 4, rolelease.AdmissionRecord{Send: &lost})
 	gapSeed(t, r, gapSubject(t), "target-seed")
-	mailbox := &gapMailbox{Mailbox: r.mail}
+	mailbox := &gapMailbox{Mailbox: r.mailbox}
 	mailbox.publish = func(ctx context.Context, p rolelease.Publish) (rolelease.Published, error) {
 		r.mail.NextStoredAt(now.Add(-2 * rolelease.CopyWindow))
 		ack, err := r.mail.Publish(ctx, p)
 		ack.Duplicate = true
 		return ack, err
 	}
-	r.d = generation.New(r.o, r.s, mailbox, r.notes, fixedClock{})
+	r.d = r.driver(r.o, r.s, mailbox, r.notifications)
 	result, err := r.d.Start(context.Background())
 	if !errors.Is(err, rolelease.ErrRecoveryRefused) {
 		t.Fatalf("stale duplicate marker answered %+v, %v; want ErrRecoveryRefused", result, err)
@@ -495,8 +510,7 @@ func TestNonLossyRecoverySequenceReadDistinguishesEmptyAndOccupied(t *testing.T)
 	for _, occupied := range []bool{false, true} {
 		t.Run(map[bool]string{false: "empty", true: "another mailbox's message"}[occupied], func(t *testing.T) {
 			r := newRig()
-			r.bootstrapMoving(t, 5)
-			r.complete(t, 4, 0)
+			r.restoredMailbox(t, 5)
 			r.putLease(t, 4, rolelease.ProjectState{StreamID: streamID, Handled: 1, ExposedThrough: 1})
 			send := storedSend(t, "vanished-publication", streamID, 1)
 			hash := r.putRecord(t, 4, rolelease.AdmissionRecord{Send: &send})
@@ -525,8 +539,7 @@ func TestNonLossyRecoveryUsesSessionNoticeOriginalAssociation(t *testing.T) {
 	for _, withOriginal := range []bool{true, false} {
 		t.Run(map[bool]string{true: "matching-original", false: "missing-original"}[withOriginal], func(t *testing.T) {
 			r := newRig()
-			r.bootstrapMoving(t, 5)
-			r.complete(t, 4, 0)
+			r.restoredMailbox(t, 5)
 			r.putLease(t, 4, rolelease.ProjectState{StreamID: streamID})
 			send := storedSend(t, "told-publication", streamID, 5)
 			hash := r.putRecord(t, 4, rolelease.AdmissionRecord{Send: &send})
@@ -569,22 +582,15 @@ func TestNonLossyRecoveryUsesSessionNoticeOriginalAssociation(t *testing.T) {
 func TestNonLossyRecoveryRefusesReadinessOnIncompleteEvidenceScan(t *testing.T) {
 	sessionSubject := contracts.KeptSessionSubjectPrefix + project + "." + session
 	r := newRig()
-	r.bootstrapMoving(t, 5)
-	r.complete(t, 4, 0)
+	r.restoredMailbox(t, 5)
 	r.putLease(t, 4, rolelease.ProjectState{StreamID: streamID})
 	send := storedSend(t, "partial-evidence", streamID, 5)
 	r.putRecord(t, 4, rolelease.AdmissionRecord{Send: &send})
 	r.notes.NextStoredAt(now)
 	_, err := r.notes.Publish(context.Background(), senderNotice(t, send, sessionSubject, sessionLetter(t, send, "expired")))
 	must(t, err)
-	notes := &gapMailbox{Mailbox: r.notes}
-	notes.copies = func(ctx context.Context, subject string, after uint64, limit int) ([]rolelease.MailboxCopy, error) {
-		if subject == sessionSubject && after > 0 {
-			return nil, errors.New("notification scan cut off before end")
-		}
-		return r.notes.Copies(ctx, subject, after, limit)
-	}
-	r.d = generation.New(r.o, r.s, r.mail, notes, fixedClock{})
+	notes := &cutNotifications{Notifications: r.notifications, subject: sessionSubject}
+	r.d = r.driver(r.o, r.s, r.mailbox, notes)
 	result, err := r.d.Start(context.Background())
 	if err == nil {
 		t.Fatal("partial notification scan completed recovery")
@@ -594,8 +600,7 @@ func TestNonLossyRecoveryRefusesReadinessOnIncompleteEvidenceScan(t *testing.T) 
 
 func TestNonLossyRecoveryExpiresOverdueImportedCopy(t *testing.T) {
 	r := newRig()
-	r.bootstrapMoving(t, 5)
-	r.complete(t, 4, 0)
+	r.restoredMailbox(t, 5)
 	r.putLease(t, 4, rolelease.ProjectState{StreamID: streamID})
 	accepting := rolelease.SendRecord{
 		State: rolelease.SendAccepting, PublicationID: "overdue-import", OriginSubject: "notifications.envoy.kept.role.INFRA.reviewer",
