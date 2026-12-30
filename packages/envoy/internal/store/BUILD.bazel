@@ -65,6 +65,7 @@ go_test(
         "interest_delete_copy_behind_test.go",
         "interest_leader_lost_test.go",
         "interest_markers_test.go",
+        "interest_markers_unread_test.go",
         "interest_test.go",
         "interest_view_test.go",
         "interest_window_test.go",
