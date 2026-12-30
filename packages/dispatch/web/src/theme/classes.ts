@@ -744,6 +744,7 @@ export const pageStateText = {
 } as const;
 
 export const lineBoxLimit = "[--growing-limit:150px]";
+export const lineBoxFlush = `[--growing-pad:0px] [--growing-focus-offset:-1px] ${lineBoxLimit}`;
 export const overPageBoxLimit = "[--growing-limit:20dvh]";
 export const pageLineField = `min-w-0 flex-1 pb-px text-sm leading-prose text-page-ink ${lineBoxLimit}`;
 
