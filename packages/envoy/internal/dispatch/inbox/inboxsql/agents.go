@@ -153,6 +153,8 @@ var MyAgentRowFacts = `
 		       (select count(*) from replies where unread)::int as unread_count,
 		       coalesce((select array_agg(id::text order by created_at, id) from replies where unread),
 		                '{}'::text[]) as unread_reply_ids,
+		       coalesce((select array_agg(id::text order by created_at, id) from replies),
+		                '{}'::text[]) as reply_ids,
 		       newest.id as reply_id, newest.author as reply_author, newest.body as reply_body,
 		       newest.created_at as reply_at
 		from (select id, author, body, created_at from replies order by created_at desc, id desc limit 1) newest

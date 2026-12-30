@@ -910,6 +910,38 @@ func TestNamedAgentMarksCheckUnreadRepliesPerRoot(t *testing.T) {
 	}
 }
 
+func TestMutedAgentThreadStaysReadWhenItsClearMovesBack(t *testing.T) {
+	t.Parallel()
+	handler, _, root, reply, _ := testserver.DirectConversationOn(t, "alice", testserver.TestServerOptions{InboxMuteEnabled: true})
+	clearBefore := func(at time.Time) {
+		t.Helper()
+		answer := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/me/agents/s1/state", map[string]any{"cleared_before": at}, "alice")
+		if answer.Code != http.StatusOK {
+			t.Fatalf("Clear before %s: %d %s", at, answer.Code, answer.Body.String())
+		}
+	}
+	first := apitest.DecodeBody[model.Message](t, reply("The dashboard is ready."))
+	clearBefore(first.CreatedAt)
+	newest := apitest.DecodeBody[model.Message](t, reply("The graphs load too."))
+	drawn := requireInboxMuteRow(t, handler, api.MyRepliesStateInboxForTest, root.ID)
+	if drawn.Reply.ID != newest.ID || !slices.Equal(drawn.UnreadReplyIDs, []string{newest.ID}) {
+		t.Fatalf("the Clear must leave only the newest reply unread before the mute: %+v", drawn)
+	}
+	row := "agent:" + root.ID
+	apitest.RequireMuteCount(t, handler, "alice", map[string]any{
+		"threads": []string{row}, "seen_replies": map[string]any{
+			row: map[string]any{"newest_reply": newest.ID, "unread_replies": []string{newest.ID}},
+		},
+	}, 1)
+	clearBefore(root.CreatedAt)
+	done := requireInboxMuteRow(t, handler, api.MyRepliesStateDismissedForTest, root.ID)
+	state := testserver.UnreadReplies(t, handler, "alice", "s1")
+	if !done.Muted || done.Unread || done.UnreadCount != 0 || len(done.UnreadReplyIDs) != 0 ||
+		state.UnreadReplies != 0 || testserver.UnreadRepliesShownInWindow(t, handler, "s1", state) != 0 {
+		t.Errorf("a reply the earlier Clear covered is unread again in the muted thread: row=%+v state=%+v", done, state)
+	}
+}
+
 func requireInboxMuteRow(t *testing.T, handler http.Handler, state, id string) displaymodel.MyReplyRow {
 	t.Helper()
 	rows := apitest.ThreadRowsOf(t, handler, "/api/v2/me/threads", state)

@@ -55,7 +55,7 @@ var (
 		roots as (
 			select m.id as root_id from messages m
 			where `+inboxsql.MyAgentRootFilter("m")+`
-		)`, inboxAgentUnreadReplies, inboxDismissNamedRoots)
+		)`, `agent.reply_ids`, inboxDismissNamedRoots)
 )
 
 const inboxDismissLockAgentRoots = `
