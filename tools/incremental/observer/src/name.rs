@@ -362,15 +362,22 @@ mod tests {
         std::fs::remove_dir(&sub).expect("it goes");
         assert_eq!(looks(5), (false, swapped(4, false)));
         assert_eq!(looks(6), (false, vec![]));
-        // A new one can get the number of the one that is gone.
+        // A new one can get the number of the one that is gone, and then only the time at which it was made tells them apart.
+        // Whatever runs beside this can take that number first.
         std::fs::create_dir(&sub).expect("one more");
         assert_eq!(looks(7), (true, vec![]));
-        std::thread::sleep(std::time::Duration::from_millis(15)); // into another tick of the clock
-        let number = answer::directory(bytes(&sub)).expect("it is there").0;
-        std::fs::remove_dir(&sub).expect("it goes");
-        std::fs::create_dir(&sub).expect("one more");
-        let is_same = answer::directory(bytes(&sub)).expect("it is there").0 == number;
-        assert_eq!(looks(8), (true, swapped(7, is_same)));
+        let number = || answer::directory(bytes(&sub)).expect("it is there").0;
+        let (mut now, mut is_same) = (7, false);
+        while !is_same && now < 207 {
+            std::thread::sleep(std::time::Duration::from_millis(15)); // into another tick of the clock
+            let had = number();
+            std::fs::remove_dir(&sub).expect("it goes");
+            std::fs::create_dir(&sub).expect("one more");
+            is_same = number() == had;
+            now += 1;
+            assert_eq!(looks(now), (true, swapped(now - 1, is_same)));
+        }
+        assert!(is_same, "no new directory got the number of the one that was gone, so this shows nothing");
         std::fs::remove_dir_all(at).expect("it goes");
     }
 }
