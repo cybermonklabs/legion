@@ -158,6 +158,7 @@ const OTHER_TEXT_ROUTES: readonly TextRoute[] = [
       "ops.[].fields.time_limit",
     ],
   ],
+  ["PUT", "/api/v2/issues/{key}/runs/{run}/launches/{number}", "none", ["task_text.text"]],
   ["PUT", "/api/v2/issues/{key}/runs/{run}/report-returns/{receipt}", "none", ["reason"]],
   ["PUT", "/api/v2/issues/{key}/runs/{run}/reports", "none", ["body", "rating_reason", "summary"]],
   [
