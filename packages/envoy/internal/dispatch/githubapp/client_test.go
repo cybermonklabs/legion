@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -985,6 +986,69 @@ func TestRequestObserverReportsRedirectsAndUnansweredAttempts(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("observed %+v, want %+v", got, want)
+	}
+}
+
+func TestObservedRepairDoesNotReplayAnUnansweredGET(t *testing.T) {
+	t.Parallel()
+	for _, observed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("observed=%t", observed), func(t *testing.T) {
+			const warm = "/repos/acme/web/check-runs/1"
+			const object = "/repos/acme/web/check-runs/2"
+			var sends atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case warm:
+				case object:
+					if sends.Add(1) == 1 {
+						conn, _, err := w.(http.Hijacker).Hijack()
+						if err != nil {
+							t.Error(err)
+							return
+						}
+						_ = conn.Close()
+						return
+					}
+				default:
+					t.Errorf("unexpected request %s", r.URL.Path)
+					http.NotFound(w, r)
+					return
+				}
+				_, _ = io.WriteString(w, `{}`)
+			}))
+			defer server.Close()
+			counter := githubrate.NewCounter()
+			client, err := NewRepositoryReader(server.URL, func(context.Context, string, string) (string, int64, time.Time, error) {
+				return "installation-token", 1, time.Now().Add(time.Hour), nil
+			}, WithRateCounter(counter))
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := githubrate.WithCaller(t.Context(), "ci_repair")
+			token, err := client.RepositoryToken(ctx, "acme", "web")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, status, _, err := client.Read(ctx, token, warm); err != nil || status != http.StatusOK {
+				t.Fatalf("warm GET: status=%d err=%v", status, err)
+			}
+			if observed {
+				bucket := githubrate.Bucket{Limit: 15000, Used: 8999, Reset: time.Now().Add(30 * time.Minute)}
+				if _, err := counter.Observe("1", githubrate.Core, bucket); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ctx = WithRepairRateCeiling(ctx, githubrate.Core)
+			_, status, _, err := client.Read(ctx, token, object)
+			t.Logf("actual sends=%d status=%d err=%v", sends.Load(), status, err)
+			if observed {
+				if sends.Load() != 1 || err == nil || !counter.RepairBlocked("1", githubrate.Core) {
+					t.Error("the unanswered GET must send once and hold the last observed slot")
+				}
+			} else if sends.Load() != 2 || status != http.StatusOK || err != nil {
+				t.Error("the control must replay and answer the GET without a rate reading")
+			}
+		})
 	}
 }
 

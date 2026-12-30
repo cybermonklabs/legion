@@ -1,6 +1,7 @@
 package githubrate
 
 import (
+	"io"
 	"net/http"
 	"strconv"
 	"sync"
@@ -117,4 +118,44 @@ func TestIdleFirstAnswerDoesNotEstablishWindow(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestIdleSamplerReadingKeepsAnAmbiguousRepairCharge(t *testing.T) {
+	now := time.Now()
+	counter := NewCounterWithClock(func() time.Time { return now })
+	reset := now.Add(30 * time.Minute)
+	const installation = "101"
+	observe := func(used int) {
+		t.Helper()
+		if _, err := counter.Observe(installation, GraphQL, Bucket{Used: used, Limit: 15000, Reset: reset}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	observe(0)
+	ticket, admitted := counter.AdmitRepair(installation, GraphQL)
+	if !admitted {
+		t.Fatal("repair was refused against an idle sampler reading")
+	}
+	request, err := http.NewRequestWithContext(ticket.Context(t.Context()), http.MethodPost, "http://github.test/graphql", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := counter.CountingTransport("", unansweredRepairTransport{})
+	if _, err := transport.RoundTrip(request); err == nil {
+		t.Fatal("fixture did not lose the response")
+	}
+	observe(8999)
+	if !counter.RepairBlocked(installation, GraphQL) {
+		t.Error("the ambiguous request should still hold the last slot when the sampler approaches the ceiling")
+	}
+	now = now.Add(time.Hour)
+	if counter.RepairBlocked(installation, GraphQL) {
+		t.Error("expired observations still hold the repair")
+	}
+}
+
+type unansweredRepairTransport struct{}
+
+func (unansweredRepairTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, io.ErrUnexpectedEOF
 }
