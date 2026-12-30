@@ -232,7 +232,6 @@
 ["TestSuppliedServiceIsIgnored"]	300
 ["TestTheAnswerersSearchNamesNoSearchOnItsRequestLine"]	300
 ["TestTheAnswersListHoldsADeclineForEachSessionItReached"]	300
-["TestTheAnswersReadIsTimedAsTheAccessLogTimesIt"]	300
 ["TestTheBrowserHeaderLeavesAnOlderBrokersDecisionsWorking"]	300
 ["TestTheConversationFileIsReadByWhoSeesItsSession"]	300
 ["TestTheDismissRouteNamesHowManyThreadsItDismissed"]	300
@@ -259,7 +258,6 @@
 ["TestTheSpecFormTellsNoReaderATermOrFindingOfAHiddenIssue"]	300
 ["TestTheStreamHeartbeatStaysFifteenSecondsBesideAOneSecondCheck"]	300
 ["TestTheUseUpdateSkipsAnExpiredToken"]	300
-["TestTheV2AnswersReadIsTimedToo"]	300
 ["TestTheV2AuthorityGateHoldsANamedSessionToTheCallersOwn"]	300
 ["TestTheV2AuthorityGateHoldsEachDeclaredValue"]	300
 ["TestTimeAuthAndTimeSignInTimeNonTableMounts"]	300
