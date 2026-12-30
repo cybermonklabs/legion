@@ -87,7 +87,7 @@ func TestIssueAskEventsExposeOpenedEventID(t *testing.T) {
 
 	apitest.SeedExec(t, database, "an ask.answered that does not decode",
 		`update events set payload = jsonb_set(payload, '{options}', '7') where type = 'ask.answered' and payload->>'id' = $1`, ask.ID)
-	events = apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")
+	events = apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events?limit=50", nil, "alice")
 	if events.Code != http.StatusOK {
 		t.Fatalf("list events beside one that does not decode: status=%d body=%s", events.Code, events.Body.String())
 	}
