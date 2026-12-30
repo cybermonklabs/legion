@@ -95,6 +95,10 @@ func TestTheReportOfAWaitsWakeNamesTheWaitAndNotTheAgentsWords(t *testing.T) {
 					values ($1, $2, 1, 'implementer', $3)`, r.project, issue, r.clock.Now().UTC().Add(-2*time.Hour)); err != nil {
 					t.Fatalf("record a release of %s's pod: %v", issue, err)
 				}
+				if _, err := r.pool.Exec(r.ctx, `insert into claim_launches (claim, generation, role_profile)
+					values ($1, $2, 'rebuilt')`, worker.Token, worker.Generation); err != nil {
+					t.Fatalf("record the role profile of %s's launch: %v", worker.Token, err)
+				}
 			}
 			r.boot()
 			var sh *shim
