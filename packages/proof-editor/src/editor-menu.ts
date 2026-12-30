@@ -71,22 +71,6 @@ export function onMenuControlResize(
   return () => sizes.disconnect();
 }
 
-export function shownLeftEdge(box: HTMLElement): number {
-  const editorWindow = box.ownerDocument.defaultView;
-  let edge = 0;
-  for (
-    let ancestor = box.parentElement;
-    editorWindow && ancestor;
-    ancestor = ancestor.parentElement
-  ) {
-    const { overflowX } = editorWindow.getComputedStyle(ancestor);
-    if (overflowX && overflowX !== "visible") {
-      edge = Math.max(edge, ancestor.getBoundingClientRect().left + ancestor.clientLeft);
-    }
-  }
-  return edge;
-}
-
 export function positionMenuControl(
   button: HTMLButtonElement,
   box: HTMLElement,
@@ -96,12 +80,24 @@ export function positionMenuControl(
 ): void {
   const bounds = box.getBoundingClientRect();
   const editorWindow = box.ownerDocument.defaultView;
+  let clipLeft = 0;
+  for (
+    let ancestor = box.parentElement;
+    editorWindow && ancestor;
+    ancestor = ancestor.parentElement
+  ) {
+    const { overflowX } = editorWindow.getComputedStyle(ancestor);
+    if (overflowX && overflowX !== "visible") {
+      clipLeft = ancestor.getBoundingClientRect().left + ancestor.clientLeft;
+      break;
+    }
+  }
   const width = button.offsetWidth;
   const target = Number.parseFloat(editorWindow?.getComputedStyle(button, "::before").width ?? "");
   const reach = Number.isFinite(target) ? Math.max(0, (target - width) / 2) : 0;
   const gap = 4 + reach;
   const controlLeft =
-    left - shownLeftEdge(box) >= width + gap ? left - width - gap : fallbackLeft(width + reach);
+    left - clipLeft >= width + gap ? left - width - gap : fallbackLeft(width + reach);
   button.style.left = `${controlLeft - bounds.left - box.clientLeft + box.scrollLeft}px`;
   button.style.top = `${lineMiddle - bounds.top - box.clientTop + box.scrollTop}px`;
 }
