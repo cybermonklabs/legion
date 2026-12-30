@@ -132,6 +132,7 @@ export function Margin({
               if (model.composer !== undefined) {
                 grantComposeFocus(model.composer.anchor.artifact);
               }
+              model.sheet.reach();
               onCollapsedChange?.(false);
             }}
             type="button"

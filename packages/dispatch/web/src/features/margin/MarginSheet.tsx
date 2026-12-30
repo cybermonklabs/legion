@@ -1,4 +1,12 @@
-import { type ReactNode, type RefObject, useCallback, useLayoutEffect, useRef } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  type SyntheticEvent,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+} from "react";
 
 import type { Artifact, Ask, DispatchEvent } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
@@ -21,7 +29,10 @@ import {
 import type { ComposerKind } from "../conversation/composer-model";
 import type { SaveCommentEdit } from "../conversation/send-request";
 import type { AwayDraft } from "../conversation/unsent-drafts";
+import { thePageLeftItThereSince, thePagesOwnScrollCount } from "../doc/readers-place";
+import { movesTheReader, watchTheReadersScroll } from "../doc/readers-scroll";
 import { useMarginDrawer, useMarginSlotFill } from "../issue-page/margin-slot";
+import { isEditableTarget } from "../shell/keymap";
 import {
   COMPACT_VIEWPORT_QUERY,
   PHONE_VIEWPORT_QUERY,
@@ -133,6 +144,15 @@ export interface MarginSheetModel {
 }
 
 const SHEET_EXPANDED_ATTRIBUTE = "data-margin-sheet-expanded";
+const LIST_SCROLL_KEYS: Record<string, true> = {
+  " ": true,
+  ArrowDown: true,
+  ArrowUp: true,
+  End: true,
+  Home: true,
+  PageDown: true,
+  PageUp: true,
+};
 
 interface MarginSheetProps {
   collapsed?: boolean;
@@ -243,12 +263,44 @@ export function MarginSheet({
   });
   const covered = collapsed || (isPhoneViewport && phoneThread !== undefined);
   useFootInset(dialog.containerRef, compactSheet && owner !== undefined && !sheet.expanded, "page");
-  // Reaching for the margin's own list is opening it or scrolling it. A press inside a card or a
-  // composer is the reader working on that one item, and reads nothing of the issue's other asks.
-  const reachForTheList = (event: { target: EventTarget | null }) => {
-    const node = event.target instanceof Element ? event.target : null;
-    if (node?.closest("[data-margin-item], [data-margin-composer]") != null) return;
-    sheet.reach();
+  const listVisible = !covered && (drawer ? drawerOpen : !compactSheet || sheet.expanded);
+  const visibleIssueKey = listVisible && owner?.kind === "issue" ? owner.key : undefined;
+  const listScroll = useRef<{ top: number; pageMark: number; byPress: boolean } | undefined>(
+    undefined
+  );
+  useEffect(() => {
+    if (visibleIssueKey === undefined) return;
+    const stopWatching = watchTheReadersScroll(() => {
+      listScroll.current = undefined;
+    });
+    const notePress = (event: PointerEvent) => {
+      const list = marginRef.current;
+      listScroll.current =
+        list !== null && event.target === list && event.isTrusted && event.button === 0
+          ? { top: list.scrollTop, pageMark: thePagesOwnScrollCount(), byPress: true }
+          : undefined;
+    };
+    window.addEventListener("pointerdown", notePress, { capture: true, passive: true });
+    return () => {
+      window.removeEventListener("pointerdown", notePress, true);
+      stopWatching();
+      listScroll.current = undefined;
+    };
+  }, [marginRef, visibleIssueKey]);
+  const noteListScroll = (event: SyntheticEvent<HTMLElement>) => {
+    if (
+      visibleIssueKey !== undefined &&
+      event.isTrusted &&
+      !event.defaultPrevented &&
+      event.target instanceof Node &&
+      event.currentTarget.contains(event.target)
+    ) {
+      listScroll.current = {
+        top: event.currentTarget.scrollTop,
+        pageMark: thePagesOwnScrollCount(),
+        byPress: false,
+      };
+    }
   };
   const modalSheet = compactSheet && sheet.expanded;
   useLayoutEffect(() => {
@@ -285,6 +337,7 @@ export function MarginSheet({
         />
       ) : null}
       {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: aria-modal only applies while the compact review sheet is an open dialog */}
+      {/* biome-ignore lint/a11y/noStaticElementInteractions: the aside observes native scroll input without consuming keys or taking focus */}
       <aside
         aria-label={compactSheet ? "Review panel" : "Review margin"}
         aria-modal={sheet.expanded && compactSheet ? true : undefined}
@@ -303,12 +356,36 @@ export function MarginSheet({
         data-margin-sheet=""
         data-testid="margin-sheet"
         id="review-margin"
-        onFocusCapture={reachForTheList}
-        onPointerDownCapture={reachForTheList}
-        // A touch swipe that starts on a card scrolls the list and sends no wheel event, so the
-        // list's own scroll is a reach of its own.
-        onScroll={sheet.reach}
-        onWheelCapture={sheet.reach}
+        onKeyDown={(event) => {
+          if (
+            LIST_SCROLL_KEYS[event.key] === true &&
+            !isEditableTarget(event.target) &&
+            movesTheReader(event.nativeEvent)
+          ) {
+            noteListScroll(event);
+          }
+        }}
+        onScroll={(event) => {
+          const input = listScroll.current;
+          const list = event.currentTarget;
+          if (
+            visibleIssueKey !== undefined &&
+            input !== undefined &&
+            event.target === list &&
+            list.scrollTop !== input.top &&
+            !thePageLeftItThereSince(list, input.pageMark) &&
+            (!input.byPress || movesTheReader(event.nativeEvent))
+          ) {
+            listScroll.current = undefined;
+            sheet.reach();
+          }
+        }}
+        onTouchMove={(event) => {
+          if (event.touches.length === 1) noteListScroll(event);
+        }}
+        onWheel={(event) => {
+          if (event.deltaY !== 0 && !event.ctrlKey) noteListScroll(event);
+        }}
         ref={(element) => {
           dialog.containerRef.current = element;
           marginRef.current = element;
@@ -330,6 +407,7 @@ export function MarginSheet({
                   sheetDragMoved.current = false;
                   return;
                 }
+                if (!sheet.expanded) sheet.reach();
                 sheet.toggle();
               }}
               onPointerDown={(event) => {
@@ -342,7 +420,9 @@ export function MarginSheet({
                   return;
                 }
                 sheetDragMoved.current = true;
-                sheet.toggle(event.clientY < origin);
+                const opening = event.clientY < origin;
+                if (opening && !sheet.expanded) sheet.reach();
+                sheet.toggle(opening);
               }}
               type="button"
             >
@@ -374,7 +454,10 @@ export function MarginSheet({
                           : `min-h-11 px-3 py-2 text-sm ${textSecondaryOnSurface}`
                       }
                       key={name}
-                      onClick={() => tab.set(name)}
+                      onClick={() => {
+                        sheet.reach();
+                        tab.set(name);
+                      }}
                       ref={name === "comments" ? commentsTab : undefined}
                       role="tab"
                       type="button"
@@ -419,7 +502,10 @@ export function MarginSheet({
                   <span>References for this block</span>
                   <button
                     className={`min-h-11 font-medium ${textPrimaryOnSurface}`}
-                    onClick={filter.clear}
+                    onClick={() => {
+                      sheet.reach();
+                      filter.clear();
+                    }}
                     type="button"
                   >
                     Clear filter
@@ -493,7 +579,10 @@ export function MarginSheet({
               onRetryAnsweredAsk={actions.onRetryAnsweredAsk}
               onRetryComments={actions.onRetryComments}
               onSelectCard={onSelectCard}
-              onToggleResolved={actions.onToggleResolved}
+              onToggleResolved={() => {
+                if (!selection.showResolved) sheet.reach();
+                actions.onToggleResolved();
+              }}
               onToggleThread={actions.onToggleThread}
               pendingActionIds={pendingActionIds}
               resolvedThreads={resolvedThreads}
