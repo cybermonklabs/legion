@@ -102,9 +102,6 @@ func (r *resumeFloorMissRig) arm(n int32) {
 // TestResumeFloorRecoversFromATransientMiss verifies that resumeFloor recovers when the leader
 // lists the resume record but the first stored-message read misses. The storedPastMiss guard
 // inside LastStoredMessage retries and returns the recorded floor.
-//
-// Negative control: change session_resume.go:88 from s.client.LastStoredMessage to
-// s.client.lastStoredMessageOnce. The test fails: resumeFloor returns recorded=false.
 func TestResumeFloorRecoversFromATransientMiss(t *testing.T) {
 	t.Parallel()
 	rig := newResumeFloorMissRig(t)
@@ -130,9 +127,6 @@ func TestResumeFloorRecoversFromATransientMiss(t *testing.T) {
 // TestResumeFloorFailsOnAPersistentMiss verifies that resumeFloor returns an error when the
 // leader lists the resume record but every stored-message read misses. The registration is
 // refused rather than created on the wrong floor.
-//
-// Negative control: change session_resume.go:88 from s.client.LastStoredMessage to
-// s.client.lastStoredMessageOnce. The test fails: resumeFloor returns (0, false, nil).
 func TestResumeFloorFailsOnAPersistentMiss(t *testing.T) {
 	t.Parallel()
 	rig := newResumeFloorMissRig(t)
