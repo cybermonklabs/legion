@@ -180,14 +180,20 @@ function paintAcrossTasks(
   slices: Generator<SliceYield>,
   afterPageBatch: () => void,
   onComplete: () => void,
-  beforeSlice: () => void
+  beforeSlice: () => void,
+  onFail: () => void
 ): () => void {
   let timer: number | undefined;
   const nextSlice = (): void => {
-    beforeSlice();
-    if (paintSlice(slices, afterPageBatch)) {
-      onComplete();
-      return;
+    try {
+      beforeSlice();
+      if (paintSlice(slices, afterPageBatch)) {
+        onComplete();
+        return;
+      }
+    } catch (error) {
+      onFail();
+      throw error;
     }
     timer = window.setTimeout(nextSlice, 0);
   };
@@ -354,6 +360,9 @@ function holdFocus(
   const drop = (): void => {
     held = undefined;
   };
+  const left = ({ target }: FocusEvent): void => {
+    if (target instanceof Node && (target === element || !element.contains(target))) drop();
+  };
   const sample = (): void => {
     if (released) return;
     const now = page.activeElement;
@@ -367,13 +376,17 @@ function holdFocus(
     }
   };
   sample();
-  if (acrossTasks) page.addEventListener("pointerdown", drop, true);
+  if (acrossTasks) {
+    page.addEventListener("pointerdown", drop, true);
+    page.addEventListener("focusin", left, true);
+  }
   return {
     focused: () => held,
     release: () => {
       released = true;
       drop();
       page.removeEventListener("pointerdown", drop, true);
+      page.removeEventListener("focusin", left, true);
     },
     restore: () => {
       if (held === undefined) return false;
@@ -881,6 +894,10 @@ export function useRenderedMarkdown(
         setIsPending(true);
         const restoresSource = showsSource.current;
         let running = true;
+        const letGo = (): void => {
+          hold.release();
+          if (focusHold.current?.hold === hold) focusHold.current = undefined;
+        };
         const stop = paintAcrossTasks(
           replaceInSlices(element, parsed, paintEngine, taskComments, beforeAttach),
           () => {
@@ -894,18 +911,21 @@ export function useRenderedMarkdown(
             paintedTree.current = tree;
             finish();
           },
-          hold.sample
+          hold.sample,
+          letGo
         );
         if (running) {
           replacingPaint.current = () => {
-            hold.sample();
-            stop();
-            const unmatched = hold.restore() ? hold.focused() : undefined;
-            hold.release();
-            if (focusHold.current?.hold === hold) focusHold.current = undefined;
-            releasePlace();
-            markSource(restoresSource);
-            return unmatched;
+            try {
+              hold.sample();
+              stop();
+              const unmatched = hold.restore() ? hold.focused() : undefined;
+              releasePlace();
+              markSource(restoresSource);
+              return unmatched;
+            } finally {
+              letGo();
+            }
           };
         }
         return;

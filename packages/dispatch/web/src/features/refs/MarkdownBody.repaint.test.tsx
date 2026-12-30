@@ -530,16 +530,19 @@ test("a large body that paints anew across tasks keeps a focused link focused wh
 });
 
 interface GatedPaints {
+  readonly failing: boolean[];
   readonly opened: number[];
   readonly reached: string[];
   readonly paintInSlices: PaintMarkdownInSlices;
 }
 
 function gatedPaints(): GatedPaints {
+  const failing: boolean[] = [];
   const opened: number[] = [];
   const reached: string[] = [];
   let paints = 0;
   return {
+    failing,
     opened,
     *paintInSlices(element, parsed, { serializer }) {
       const at = paints;
@@ -552,7 +555,10 @@ function gatedPaints(): GatedPaints {
       reached[at] = "detached";
       let landed = false;
       try {
-        while ((opened[at] ?? 0) < 2) yield "page";
+        while ((opened[at] ?? 0) < 2) {
+          if (failing[at] === true) throw new Error("the paint failed partway");
+          yield "page";
+        }
         const lead = built.firstChild;
         if (lead !== null) element.append(lead);
         reached[at] = "partly";
@@ -697,6 +703,73 @@ test("a paint across tasks leaves the focus off a link the reader clicked away f
     expect(document.activeElement).toBe(document.body);
   } finally {
     body.unmount();
+  }
+});
+
+test("a paint across tasks leaves the focus off a link after the reader's focus went outside its body and back to the page while it built", async () => {
+  const paints = gatedPaints();
+  const body = mountGated(paints);
+  try {
+    await body.painted("second");
+    body.link(FIRST)?.focus();
+    paints.opened[1] = 1;
+    body.rerender(" More.");
+    await body.reach(1, "detached");
+    expect(document.activeElement).toBe(document.body);
+    const elsewhere = within(body.container).getByRole("button", { name: "Elsewhere" });
+    elsewhere.focus();
+    elsewhere.blur();
+    expect(document.activeElement).toBe(document.body);
+    paints.opened[1] = OPEN;
+    await body.painted("More.");
+    expect(document.activeElement).toBe(document.body);
+  } finally {
+    body.unmount();
+  }
+});
+
+function pageWatchers(calls: readonly (readonly unknown[])[]): unknown[] {
+  return calls
+    .filter(
+      ([type, , options]) => (type === "pointerdown" || type === "focusin") && options === true
+    )
+    .map(([, listener]) => listener);
+}
+
+test("a paint across tasks that throws partway takes its watchers off the page", async () => {
+  const paints = gatedPaints();
+  const body = mountGated(paints);
+  const later = window.setTimeout;
+  const thrown: string[] = [];
+  window.setTimeout = ((run: () => void, wait?: number) =>
+    later(() => {
+      try {
+        run();
+      } catch (error) {
+        thrown.push(error instanceof Error ? error.message : String(error));
+      }
+    }, wait)) as typeof window.setTimeout;
+  const added = spyOn(document, "addEventListener");
+  const removed = spyOn(document, "removeEventListener");
+  try {
+    await body.painted("second");
+    added.mockClear();
+    removed.mockClear();
+    body.link(FIRST)?.focus();
+    paints.opened[1] = 1;
+    body.rerender(" More.");
+    await body.reach(1, "detached");
+    paints.failing[1] = true;
+    await waitFor(() => expect(thrown).toContain("the paint failed partway"), { timeout: 10_000 });
+    const watching = pageWatchers(added.mock.calls);
+    const unwatched = pageWatchers(removed.mock.calls);
+    expect(watching.length).toBeGreaterThan(0);
+    expect(watching.filter((listener) => !unwatched.includes(listener))).toEqual([]);
+  } finally {
+    body.unmount();
+    removed.mockRestore();
+    added.mockRestore();
+    window.setTimeout = later;
   }
 });
 
