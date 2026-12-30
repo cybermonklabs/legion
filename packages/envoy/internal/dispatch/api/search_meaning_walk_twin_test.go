@@ -36,7 +36,7 @@ const (
 	walkTwinCheckTitle    = "Zenithprobe quillon"
 	walkTwinCheckText     = "Zenithprobe quillon."
 	walkTwinItems         = 120
-	walkTwinHiddenPassing = 2*walkTwinItems + 2
+	walkTwinHiddenPassing = 2*walkTwinItems + 3
 )
 
 func walkTwinVector(text string) []float32 {
@@ -120,10 +120,11 @@ func writeWalkTwinBase(t testing.TB, handler http.Handler, database *store.Store
 	t.Helper()
 	ctx := context.Background()
 	home := createInteractionIssue(t, handler, "HOME", "Home thread", "").Key
+	log := createSearchIssue(t, handler, "HOME", fmt.Sprintf("Home log %d", walkTwinItems), "")
 	for n := range walkTwinItems {
 		createSearchIssue(t, handler, "HOME", fmt.Sprintf("Meridian ledger %d", n+1), "")
 		createSearchAsk(t, handler, home, fmt.Sprintf("Is meridian gauge %d steady?", n+1), "Yes", "No")
-		createIssueMessage(t, handler, home, map[string]any{"body": fmt.Sprintf("Meridian log entry %d.", n+1)}, "alice")
+		createIssueMessage(t, handler, log, map[string]any{"body": fmt.Sprintf("Meridian log entry %d.", n+1)}, "alice")
 	}
 	side := createInteractionIssue(t, handler, "SIDE", "Side thread", "").Key
 	for n := range walkTwinItems {
@@ -441,8 +442,13 @@ func (w *walkTwinWorld) relatedWith(t *testing.T, handler http.Handler) walkTwin
 	for _, item := range offered.OtherProjects {
 		others = append(others, item.Kind+" "+item.ID)
 	}
-	if len(related) == 0 || len(others) == 0 {
-		t.Errorf("%s offers related %v and other projects' %v (%s), want both, so both legs are compared", what, related, others, offered.Search)
+	if len(others) == 0 {
+		t.Errorf("%s offers no question of another project (%s), so its cross-project leg is not compared", what, offered.Search)
+	}
+	for _, kind := range []string{"issue", "ask", "message"} {
+		if !slices.ContainsFunc(related, func(item string) bool { return strings.HasPrefix(item, kind+" ") }) {
+			t.Errorf("%s offers %v (%s), want one %s among them, so that arm's answer is compared", what, related, offered.Search, kind)
+		}
 	}
 	answer.named = append(slices.Clone(related), others...)
 	answer.related, answer.others = related, others
@@ -620,17 +626,22 @@ func (f *walkTwinFiltered) listAs(t *testing.T, target, graph string, rows int64
 // which hold every project's windows, so a hidden row can change which readable items it finds, and
 // TestASearchBeforeTheVectorArmsRunNamesNoHiddenRow holds what it still owes the reader.
 //
-// Each subtest, and each kind's present search, runs beside the others. All but the control, which
-// makes PRIV public on a fixture of its own, read one fixture and its twin, each through servers of
-// its own (walkTwinWorld.beside); the search at a past time reads through those the cut was taken
-// on.
+// The related-item check offers one item for each issue, so HOME's asks and its messages hang on two
+// issues: on one, either kind would hide the other's arm.
+//
+// The reads before the deletes, each kind's present search among them, and the control run beside
+// each other inside the test's own -parallel slot (sideBySide). All but the control, which makes PRIV
+// public on a fixture of its own, read one fixture and its twin, those before the deletes each
+// through servers of its own (walkTwinWorld.beside).
 func TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk(t *testing.T) {
 	t.Parallel()
 	fixture, twin := newWalkTwinPair(t)
 	fixture.takeCut(t)
 	twin.takeCut(t)
-	comparison := newWalkTwinComparison(t, fixture, twin)
-	t.Run("before the deletes", comparison.read)
+	run, wait := sideBySide(t)
+	run("before the deletes", func(t *testing.T) { compareWalkTwins(t, fixture, twin) })
+	run("control: the hidden rows made readable appear in each reader's answer", controlWalkTwinHiddenRows)
+	wait()
 	for _, w := range []*walkTwinWorld{fixture, twin} {
 		var id string
 		if err := w.database.Pool.QueryRow(t.Context(), `select m.id::text from messages m join issues i on i.key = m.issue_key
@@ -647,78 +658,54 @@ func TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk(t *testing.T) {
 	}
 	wantStatus(t, "delete the hidden message", dispatchRequest(t, fixture.production, http.MethodDelete, "/api/v1/messages/"+hidden, nil, "alice"), http.StatusOK)
 	fixture.settle(t)
-	t.Run("after the deletes", comparison.deleted)
+	t.Run("after the deletes", func(t *testing.T) { compareWalkTwinsAfterDeletes(t, fixture, twin) })
 	for _, w := range []*walkTwinWorld{fixture, twin} {
 		vacuumMeaningCopies(t, w.database)
 	}
-	t.Run("after VACUUM", comparison.deleted)
-	t.Run("control: the hidden rows made readable appear in each reader's answer", controlWalkTwinHiddenRows)
+	t.Run("after VACUUM", func(t *testing.T) { compareWalkTwinsAfterDeletes(t, fixture, twin) })
 }
 
-type walkTwinSides struct{ fixture, twin *walkTwinWorld }
-
-type walkTwinComparison struct {
-	present                 []walkTwinSides
-	related, filtered, past walkTwinSides
-	fixtureReads, twinReads *walkTwinFiltered
-}
-
-func newWalkTwinComparison(t *testing.T, fixture, twin *walkTwinWorld) *walkTwinComparison {
+func compareWalkTwins(t *testing.T, sharedFixture, sharedTwin *walkTwinWorld) {
 	t.Helper()
-	beside := func() walkTwinSides { return walkTwinSides{fixture.beside(t), twin.beside(t)} }
-	c := &walkTwinComparison{present: make([]walkTwinSides, len(store.MeaningGraphKinds)), related: beside(), filtered: beside(), past: beside()}
-	for index := range c.present {
-		c.present[index] = beside()
+	run, wait := sideBySide(t)
+	compare := func(name string, read func(t *testing.T, fixture, twin *walkTwinWorld)) {
+		run(name, func(t *testing.T) { read(t, sharedFixture.beside(t), sharedTwin.beside(t)) })
 	}
-	c.fixtureReads, c.twinReads = newWalkTwinFiltered(t, c.filtered.fixture), newWalkTwinFiltered(t, c.filtered.twin)
-	pairWalkTwinFilteredBounds(t, c.fixtureReads, c.twinReads)
-	return c
-}
 
-func (c *walkTwinComparison) read(t *testing.T) {
-	t.Helper()
-
-	t.Run("present search", func(t *testing.T) {
-		t.Parallel()
-		for index, kind := range store.MeaningGraphKinds {
-			fixture, twin := c.present[index].fixture, c.present[index].twin
-			t.Run(kind.Key, func(t *testing.T) {
-				t.Parallel()
-				search := strings.TrimSuffix(strings.TrimSuffix(kind.Key, "_part"), "_block")
-				approximate := false
-				for _, form := range walkTwinPresentForms(search) {
-					for _, reader := range []string{walkTwinReader, walkTwinCarol} {
-						for _, settings := range walkTwinSettings {
-							what := fmt.Sprintf("the %s arm, %s, as %s, at %s", kind.Key, form.name, reader, settings.name)
-							got := fixture.meaningListAs(t, form.target, settings.lowered, reader)
-							want := twin.meaningListAs(t, form.target, settings.lowered, reader)
-							if got.exact != want.exact {
-								t.Errorf("%s answered\n  %s\nwhere the twin answered\n  %s", what, got.exact, want.exact)
-							}
-							if settings.lowered {
-								exact := fixture.meaningListWith(t, form.target, fixture.exact, reader)
-								approximate = approximate || !slices.Equal(got.named, exact.named)
-							}
+	for _, kind := range store.MeaningGraphKinds {
+		compare("present search of "+kind.Key, func(t *testing.T, fixture, twin *walkTwinWorld) {
+			search := strings.TrimSuffix(strings.TrimSuffix(kind.Key, "_part"), "_block")
+			approximate := false
+			for _, form := range walkTwinPresentForms(search) {
+				for _, reader := range []string{walkTwinReader, walkTwinCarol} {
+					for _, settings := range walkTwinSettings {
+						what := fmt.Sprintf("the %s arm, %s, as %s, at %s", kind.Key, form.name, reader, settings.name)
+						got := fixture.meaningListAs(t, form.target, settings.lowered, reader)
+						want := twin.meaningListAs(t, form.target, settings.lowered, reader)
+						if got.exact != want.exact {
+							t.Errorf("%s answered\n  %s\nwhere the twin answered\n  %s", what, got.exact, want.exact)
+						}
+						if settings.lowered {
+							exact := fixture.meaningListWith(t, form.target, fixture.exact, reader)
+							approximate = approximate || !slices.Equal(got.named, exact.named)
 						}
 					}
 				}
-				if !approximate {
-					t.Errorf("the %s arm at the lowered settings answered what an exact read answers in every form, so no compared read walked approximately", kind.Key)
-				}
-				target := walkTwinPresentForms(search)[6].target
-				merged := fixture.meaningList(t, target, true)
-				unmerged := fixture.meaningListWith(t, target, fixture.unmerged, walkTwinReader)
-				if len(unmerged.named) <= len(merged.named) {
-					t.Errorf("the %s arm answered %d rows with merge depth %d and %d with depth %d, so no compared merge cut walk rows",
-						kind.Key, len(merged.named), walkTwinMergeDepth, len(unmerged.named), 2*walkTwinWalkDepth)
-				}
-			})
-		}
-	})
+			}
+			if !approximate {
+				t.Errorf("the %s arm at the lowered settings answered what an exact read answers in every form, so no compared read walked approximately", kind.Key)
+			}
+			target := walkTwinPresentForms(search)[6].target
+			merged := fixture.meaningList(t, target, true)
+			unmerged := fixture.meaningListWith(t, target, fixture.unmerged, walkTwinReader)
+			if len(unmerged.named) <= len(merged.named) {
+				t.Errorf("the %s arm answered %d rows with merge depth %d and %d with depth %d, so no compared merge cut walk rows",
+					kind.Key, len(merged.named), walkTwinMergeDepth, len(unmerged.named), 2*walkTwinWalkDepth)
+			}
+		})
+	}
 
-	t.Run("the related-item check", func(t *testing.T) {
-		t.Parallel()
-		fixture, twin := c.related.fixture, c.related.twin
+	compare("the related-item check", func(t *testing.T, fixture, twin *walkTwinWorld) {
 		var lowered walkTwinAnswer
 		for _, settings := range walkTwinSettings {
 			what := fmt.Sprintf("the check of HOME at %s", settings.name)
@@ -746,9 +733,7 @@ func (c *walkTwinComparison) read(t *testing.T) {
 		}
 	})
 
-	t.Run("search at a past time", func(t *testing.T) {
-		t.Parallel()
-		fixture, twin := c.past.fixture, c.past.twin
+	compare("search at a past time", func(t *testing.T, fixture, twin *walkTwinWorld) {
 		for _, kind := range []string{"issue", "ask", "message"} {
 			approximate := false
 			query := "/api/v1/search/results?q=" + url.QueryEscape(walkTwinQuery) + "&kind=" + kind + fmt.Sprintf("&limit=%d", searchMaxLimit)
@@ -776,9 +761,9 @@ func (c *walkTwinComparison) read(t *testing.T) {
 		}
 	})
 
-	t.Run("filtered slices beside a hidden project past R", func(t *testing.T) {
-		t.Parallel()
-		fixture, twin := c.filtered.fixture, c.filtered.twin
+	compare("filtered slices beside a hidden project past R", func(t *testing.T, fixture, twin *walkTwinWorld) {
+		fixtureReads, twinReads := newWalkTwinFiltered(t, fixture), newWalkTwinFiltered(t, twin)
+		pairWalkTwinFilteredBounds(t, fixtureReads, twinReads)
 		for _, kind := range filteredKinds {
 			forms := walkTwinPresentForms(kind)
 			for _, filter := range walkTwinPassFilters {
@@ -788,8 +773,8 @@ func (c *walkTwinComparison) read(t *testing.T) {
 					t.Fatalf("PRIV holds %d %s rows %s passes, want more than R %d", hidden, kind, filter.form, rows)
 				}
 				what := fmt.Sprintf("the %s arm, %s, at R %d", kind, filter.form, rows)
-				got, gotStarted := c.fixtureReads.list(t, forms[at].target, kind, rows)
-				want, wantStarted := c.twinReads.list(t, forms[at].target, kind, rows)
+				got, gotStarted := fixtureReads.list(t, forms[at].target, kind, rows)
+				want, wantStarted := twinReads.list(t, forms[at].target, kind, rows)
 				if got.exact != want.exact {
 					t.Errorf("%s answered\n  %s\nwhere the twin answered\n  %s", what, got.exact, want.exact)
 				}
@@ -807,16 +792,12 @@ func (c *walkTwinComparison) read(t *testing.T) {
 		}
 	})
 
+	wait()
 }
 
-func (c *walkTwinComparison) deleted(t *testing.T) {
+func compareWalkTwinsAfterDeletes(t *testing.T, fixture, twin *walkTwinWorld) {
 	t.Helper()
 	for _, atCut := range []bool{false, true} {
-		message := slices.IndexFunc(store.MeaningGraphKinds, func(kind store.MeaningGraphKind) bool { return kind.Key == "message" })
-		fixture, twin := c.present[message].fixture, c.present[message].twin
-		if atCut {
-			fixture, twin = c.past.fixture, c.past.twin
-		}
 		for _, form := range walkTwinPresentForms("message")[:2] {
 			for _, reader := range []string{walkTwinReader, walkTwinCarol} {
 				target, twinTarget := form.target, form.target
@@ -833,8 +814,8 @@ func (c *walkTwinComparison) deleted(t *testing.T) {
 			}
 		}
 	}
-	got := c.related.fixture.related(t, true)
-	want := c.related.twin.related(t, true)
+	got := fixture.related(t, true)
+	want := twin.related(t, true)
 	if got.exact != want.exact || !slices.Equal(got.related, want.related) || !slices.Equal(got.others, want.others) {
 		t.Errorf("the check of HOME at lowered settings answered\n  %+v\nwhere the twin answered\n  %+v", got, want)
 	}
