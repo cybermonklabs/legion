@@ -68,6 +68,9 @@ type taskIssueQueue struct {
 	bootPass     int64
 	pass         *rosterPass
 	retryReplays []listedReplay
+	// retryAdmissions are the issues whose admission the issue reconcile decides again once the paced
+	// retry is due (deferAdmissionRead).
+	retryAdmissions map[string]bool
 
 	// The notice composition offers delivery only while this exact parent task owns the remedy.
 	offerClosedChildCheckNotice func(context.Context, pgx.Tx, string, record.ClosedChildCheckNotice) error
@@ -1859,13 +1862,13 @@ func (q *taskIssueQueue) countInPass() func(error) {
 func (q *taskIssueQueue) owesRetry() bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	return q.retryRoster || len(q.retryReads) != 0 || len(q.retryReplays) != 0
+	return q.retryRoster || len(q.retryReads) != 0 || len(q.retryReplays) != 0 || len(q.retryAdmissions) != 0
 }
 
 func (q *taskIssueQueue) retry(ctx context.Context) {
 	q.mu.Lock()
-	roster, reads, replays := q.retryRoster, q.retryReads, q.retryReplays
-	q.retryRoster, q.retryReads, q.retryReplays = false, nil, nil
+	roster, reads, replays, admissions := q.retryRoster, q.retryReads, q.retryReplays, q.retryAdmissions
+	q.retryRoster, q.retryReads, q.retryReplays, q.retryAdmissions = false, nil, nil, nil
 	q.mu.Unlock()
 	if roster {
 		q.requestRoster()
@@ -1878,6 +1881,9 @@ func (q *taskIssueQueue) retry(ctx context.Context) {
 	}
 	for _, replay := range replays {
 		q.work.offerListedEvents(ctx, replay.events, replay.listed, func(rest []intake.IssueHint) { q.deferReplay(rest, replay.listed) })
+	}
+	for issue := range admissions {
+		q.work.wakeIssueReconcile(issue)
 	}
 }
 
@@ -1920,6 +1926,20 @@ func (q *taskIssueQueue) deferReplay(events []intake.IssueHint, listed intake.Is
 			replay.listed = listed
 		}
 	}
+	q.mu.Unlock()
+	wake(q.work.issueReconcileWake)
+}
+
+// deferAdmissionRead owes the issue reconcile of issue (reconcileIssues), which reads its row and
+// decides its admission again, once the paced retry is due. It is for a listing that could not read
+// what admission needs: a snapshot reload does not decide admission for an issue whose stop is
+// recorded (applyTaskSnapshot).
+func (q *taskIssueQueue) deferAdmissionRead(issue string) {
+	q.mu.Lock()
+	if q.retryAdmissions == nil {
+		q.retryAdmissions = make(map[string]bool)
+	}
+	q.retryAdmissions[issue] = true
 	q.mu.Unlock()
 	wake(q.work.issueReconcileWake)
 }
