@@ -295,9 +295,8 @@ func TestTheOwnerLockGateDrainCountsHiddenAndUntrackedTransactions(t *testing.T)
 			defer observer.Rollback(context.Background())
 			if !untracked {
 				role := readerProbeRole(t, observer)
-				if _, err := observer.Exec(ctx, "set local role "+role); err != nil {
-					t.Fatal(err)
-				}
+				readerSQL(t, observer, "grant select on schema_migrations to "+role)
+				readerSQL(t, observer, "set local role "+role)
 			}
 			var hidden bool
 			if err := observer.QueryRow(ctx, `select xact_start is null from pg_stat_activity where pid = $1`, int32(conn.PgConn().PID())).Scan(&hidden); err != nil || !hidden {

@@ -165,6 +165,7 @@ import {
   registerWithRelay,
 } from "@legion/envoy-client/relay-registration";
 import {
+  handedConfigFile,
   type SessionSettings,
   sessionConfigFile,
   sessionDispatchSettings,
@@ -419,6 +420,7 @@ import {
   type UserTurnOriginRecord,
   UserTurnOrigins,
 } from "../src/transcript-messages";
+import { createTranscriptSources } from "../src/transcript-sources";
 import { TypedPictures } from "../src/typed-pictures";
 import {
   runShellCommand,
@@ -817,6 +819,22 @@ function envoySkillsDirectory(): string {
 }
 
 const DISPATCH_FIRST_CONTEXT = readDispatchFirstContext(dispatchFirstSkillFile(SKILLS_DIRECTORY));
+
+const NATIVE_ASK_OFF =
+  "Dispatch is set up in this session, so Oh My Pi's ask tool is off: ask a person with `dispatch ask`. If that cannot post the question, ask the person in your reply.";
+
+async function dispatchSetUpInAgentShell(cwd: string): Promise<boolean> {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([, value]) => value));
+  const session = env.DISPATCH_SESSION_ID;
+  if (session === undefined) return false;
+  const file = handedConfigFile(env) ?? sessionConfigFile("omp", env);
+  const { dispatch } = await sessionDispatchSettings(file, env, {
+    cwd,
+    session,
+    tokenFiles: true,
+  });
+  return dispatch.enabled || dispatch.error !== null;
+}
 
 const PLUGIN_BIN = resolve(dirname(fileURLToPath(import.meta.url)), "..", "bin");
 const pluginBinOnPath = (process.env.PATH ?? "").split(delimiter).some((entry) => {
@@ -1238,6 +1256,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       ...inboundDialPart,
       ...unwrittenFramesPart,
       ...deliveryPart,
+      ...agentStreamPublishersPart,
       ...hostSessionPart,
     },
     vars,
@@ -5316,7 +5335,7 @@ function installAgentStreamPublishers(
   vars: EnvoyExtensionState,
   later: EnvoyExtensionLater
 ) {
-  const { logger } = scope;
+  const { logger, pi } = scope;
   const agentStreams = new Map<string, AgentStreamPublisher>();
   const restoredAgentStreams = new Map<string, TranscriptBranchPosition>();
   const agentStreamTip = new WeakMap<AgentStreamPublisher, string>();
@@ -5329,6 +5348,25 @@ function installAgentStreamPublishers(
       restoredAgentStreams.delete(session);
     }
   };
+  const transcriptSources = createTranscriptSources({
+    changed: (session) => {
+      try {
+        agentStreams.get(session)?.publishState(agentStreamFramesSubject(session));
+      } catch (error) {
+        logger.warn("envoy: could not tell a viewer which sessions the transcript comes from", {
+          error: messageFor(error),
+        });
+      }
+      if (vars.sessionID !== session) return;
+      later.registerSession().catch((error: unknown) => {
+        logger.warn("envoy: could not register again with the sessions the transcript comes from", {
+          error: messageFor(error),
+        });
+      });
+    },
+    files: () => pi.pi,
+    session: () => vars.activeSessionContext?.sessionManager,
+  });
   const agentStreamOf = (session: string): AgentStreamPublisher => {
     let ring = agentStreams.get(session);
     if (ring === undefined) {
@@ -5337,6 +5375,7 @@ function installAgentStreamPublishers(
         now: () => Date.now(),
         journalOrder: true,
         publish: (subject, payload) => publishOnConnection({ vars, subject, payload }),
+        transcriptSources: () => transcriptSources.current(session),
         failed: (error) =>
           logger.warn("envoy: the agent stream could not order the whole transcript", {
             error: messageFor(error),
@@ -5356,6 +5395,7 @@ function installAgentStreamPublishers(
     agentStreamUserOrigins,
     agentStreamDispatchFirst,
     pruneAgentStreams,
+    transcriptSources,
     agentStreamOf,
   };
 }
@@ -5496,6 +5536,7 @@ function installAgentStream(
     agentStreamUserOrigins,
     agentStreamDispatchFirst,
     pruneAgentStreams,
+    transcriptSources,
     agentStreamOf,
     managedStreamSession,
   } = scope;
@@ -5955,6 +5996,7 @@ function installAgentStream(
   const sessionFile = () => vars.activeSessionContext?.sessionManager.getSessionFile();
   const subagentTranscripts = new SubagentTranscripts({
     sessionFile,
+    sources: (signs) => transcriptSources.subagent(signs),
     storage: () => vars.activeSessionContext?.sessionManager.getStorage?.(),
   });
   const agentStreamWork = new SessionWork({
@@ -6610,6 +6652,7 @@ function installAgentStream(
     context?.sessionManager.getSessionId() ?? hostSessionID();
 
   pi.on("message_start", async (event, context) => {
+    transcriptSources.grew();
     const shown = typedPictures.started(event.message);
     if (shown !== undefined) markPicturesShown(shownPictures(vars.sessionID), shown);
     const session = eventSessionID(context);
@@ -6766,6 +6809,7 @@ function installRegistration(
     InboundDialPart &
     UnwrittenFramesPart &
     DeliveryPart &
+    AgentStreamPublishersPart &
     HostSessionPart,
   vars: EnvoyExtensionState,
   later: EnvoyExtensionLater
@@ -6796,6 +6840,7 @@ function installRegistration(
     takesFollowedBase,
     ledgerFollowedChanged,
     takeDeliveryAnswer,
+    transcriptSources,
     sessionOpen,
   } = scope;
   const ensureHeartbeat: EnvoyExtensionLater["ensureHeartbeat"] = (...args) =>
@@ -7037,6 +7082,7 @@ function installRegistration(
           driving: false,
           selfSubscribed: true,
           plugin: { name: packageName, version: packageVersion },
+          transcriptSources: transcriptSources.current(registeringFor),
           delivery,
           ...(place === undefined ? {} : { place }),
           fenced: sent.fenced,
@@ -7100,8 +7146,11 @@ function installRegistration(
   ): Promise<SubscribeResult> => {
     const id = vars.sessionID;
     const removing = childRemovalsOnWire.get(id);
-    if (removing === undefined) return sendRegistrationNow(send, sent, relayMissing);
-    return removing.then(() => {
+    const reading = transcriptSources.reading();
+    if (removing === undefined && reading === undefined) {
+      return sendRegistrationNow(send, sent, relayMissing);
+    }
+    return Promise.all([removing, reading]).then(() => {
       if (vars.shuttingDown || !sessionOpen(id)) throw new RegistrationStoppingError();
       sent.check();
       return sendRegistrationNow(send, sent, relayMissing);
@@ -8701,6 +8750,7 @@ function installSessionLifecycle(
     closeRelay,
     agentStreams,
     restoredAgentStreams,
+    transcriptSources,
     refreshAgentStreamBranch,
     recordStreamBranchEvents,
     forgetAgentStreamContext,
@@ -8744,6 +8794,7 @@ function installSessionLifecycle(
     });
     bindDispatchSession(context.sessionManager.getSessionId());
     restoreLocalSessionState(context, true);
+    transcriptSources.began(context.sessionManager);
     vars.lastHeard = context.sessionManager.getSessionId();
     if (startNotice !== "") notify(context, `envoy: ${startNotice}`, "warning");
     notifyAskNudgeProblems({ notify, askNudge, askNudgeState, askNudgeEnvironmentError, context });
@@ -8857,10 +8908,14 @@ function installSessionLifecycle(
     await rebind(reason, context, subagent);
   };
   pi.on("session_switch", (event, context) => {
+    if (event.reason === "new") transcriptSources.began(context.sessionManager);
     cardWake.noteIfIdle(context);
     return rebindDispatch(event.reason, context);
   });
-  pi.on("session_branch", (_event, context) => rebindDispatch(undefined, context));
+  pi.on("session_branch", (_event, context) => {
+    transcriptSources.branched(context.sessionManager);
+    return rebindDispatch(undefined, context);
+  });
   pi.on("session_tree", (_event, context) => {
     refreshAgentStreamOnTree({
       vars,
@@ -9386,7 +9441,10 @@ function installRunHooks(
   }
 
   const writeToolCallTitle = dispatchTitleWriter();
-  pi.on("tool_call", async (_event, context) => {
+  pi.on("tool_call", async (event, context) => {
+    if (event.toolName === "ask" && (await dispatchSetUpInAgentShell(context.cwd))) {
+      return { block: true, reason: NATIVE_ASK_OFF };
+    }
     if (context.agent?.kind !== "main") return undefined;
     writeToolCallTitle(context);
     return undefined;
