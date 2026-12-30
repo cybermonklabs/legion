@@ -65,10 +65,15 @@ func (r *ghRelay) roundTrip(request *http.Request) (*http.Response, error) {
 		at := time.Now()
 		if call := r.owner.call; call.logSink() != nil {
 			installation := r.quota.installationOf(request.Header)
+			caller := r.quotaCaller()
+			method := ghLineValue(request.Method)
+			observe := func(answer githubrate.QuotaResponse, inspected bool) {
+				call.writeObservedQuota(caller, method, answer, inspected)
+			}
 			if request.Method == http.MethodPost && request.URL.Path == "/graphql" {
-				githubrate.ObserveGraphQLQuotaResponse(installation, response, at, call.writeObservedQuota)
+				githubrate.ObserveGraphQLQuotaResponse(installation, response, at, observe)
 			} else {
-				githubrate.ObserveHTTPQuotaResponse(installation, request.URL.Path, response, at, call.writeObservedQuota)
+				githubrate.ObserveHTTPQuotaResponse(installation, request.URL.Path, response, at, observe)
 			}
 		}
 	}
@@ -76,9 +81,30 @@ func (r *ghRelay) roundTrip(request *http.Request) (*http.Response, error) {
 	return response, err
 }
 
+func (r *ghRelay) quotaCaller() string {
+	switch r.kind {
+	case ghKindGuardRead:
+		return "legion_gh:guard_read"
+	case ghKindCredential:
+		return "legion_gh:git_credential"
+	case ghKindPrePush:
+		return "legion_gh:pre_push"
+	}
+	call := r.owner.call
+	call.mu.Lock()
+	command := call.command
+	call.mu.Unlock()
+	if command != "" {
+		return "legion_gh:" + ghLineValue(command)
+	}
+	return "legion_gh"
+}
+
 type ghQuotaReceipt struct {
 	Msg          string `json:"msg"`
 	Source       string `json:"source"`
+	Caller       string `json:"caller"`
+	Method       string `json:"method"`
 	Installation string `json:"installation,omitempty"`
 	Resource     string `json:"resource"`
 	Status       int    `json:"status"`
@@ -96,12 +122,12 @@ type ghQuotaBudget struct {
 	Reset     int64 `json:"reset_timestamp_seconds"`
 }
 
-func (c *ghCallRecord) writeObservedQuota(answer githubrate.QuotaResponse, inspected bool) {
+func (c *ghCallRecord) writeObservedQuota(caller, method string, answer githubrate.QuotaResponse, inspected bool) {
 	hasQuota := !answer.Reset.IsZero() || answer.Kind != githubrate.NoLimit
 	if !hasQuota && inspected {
 		return
 	}
-	base := ghQuotaReceipt{Source: "response", Installation: answer.Installation,
+	base := ghQuotaReceipt{Source: "response", Caller: caller, Method: method, Installation: answer.Installation,
 		Resource: answer.Resource, Status: answer.Status, At: answer.At.Unix()}
 	if hasQuota {
 		line := base
