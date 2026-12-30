@@ -450,13 +450,18 @@ func TestASeedsCopyGetsItsCloneHeadsBeforeTheReplicaSeed(t *testing.T) {
 	if got := readPRHeadShares(t, tx); got.issuesWithOpenOrMerged != 9*multiple {
 		t.Errorf("%d issues hold an open or merged head, want %d", got.issuesWithOpenOrMerged, 9*multiple)
 	}
-	var noInputs, commitInputs int
+	var noInputs, commitInputs, bases int
 	if err := tx.QueryRow(ctx, `
 		select count(*) filter (where read_inputs_digest = ''),
 			count(*) filter (where commit_keys_head is not null or commit_keys_base is not null or commit_keys is not null
-				or commit_trailer_keys is not null or commit_keys_version is not null)
-		from pull_request_heads`).Scan(&noInputs, &commitInputs); err != nil {
+				or commit_trailer_keys is not null or commit_keys_version is not null),
+			count(*) filter (where base_sha <> '' and base_sha_head = head_sha and base_sha_ref = base_ref
+				and base_sha_event_at is not distinct from event_at and not base_sha_unordered)
+		from pull_request_heads`).Scan(&noInputs, &commitInputs, &bases); err != nil {
 		t.Fatal(err)
+	}
+	if bases != prHeadsSourceIssues*multiple {
+		t.Errorf("%d heads hold the base commit read at their own head, want all %d", bases, prHeadsSourceIssues*multiple)
 	}
 	if noInputs != prHeadsSourceIssues*multiple || commitInputs != 0 {
 		t.Errorf("the seed holds %d no-input stamps and %d invented commit inputs, want %d stamps and no commit inputs", noInputs, commitInputs, prHeadsSourceIssues*multiple)
@@ -768,7 +773,7 @@ func TestADeliveryLeavesAPullRequestItsIssueAndItsIDs(t *testing.T) {
 	}
 }
 
-func TestTheHeadSeedAcceptsSchemasBeforeReadInputs(t *testing.T) {
+func TestTheHeadSeedAcceptsOlderSchemas(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -776,21 +781,21 @@ func TestTheHeadSeedAcceptsSchemasBeforeReadInputs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, complete := range []bool{true, false} {
-		t.Run("attribution_complete "+strconv.FormatBool(complete), func(t *testing.T) {
+	for _, schema := range []struct{ name, older string }{
+		{"before read inputs", `alter table pull_request_heads drop column commit_keys_head, drop column commit_keys_base,
+			drop column commit_keys, drop column commit_trailer_keys, drop column commit_keys_version, drop column read_inputs_digest`},
+		{"before base commits", `drop trigger pull_request_heads_base_observation on pull_request_heads;
+			alter table pull_request_heads drop column base_sha, drop column base_sha_head, drop column base_sha_ref,
+				drop column base_sha_event_at, drop column base_sha_unordered`},
+	} {
+		t.Run(schema.name, func(t *testing.T) {
 			tx, err := database.Pool.Begin(ctx)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-			if _, err := tx.Exec(ctx, `alter table pull_request_heads drop column commit_keys_head, drop column commit_keys_base,
-				drop column commit_keys, drop column commit_trailer_keys, drop column commit_keys_version, drop column read_inputs_digest`); err != nil {
+			if _, err := tx.Exec(ctx, schema.older); err != nil {
 				t.Fatal(err)
-			}
-			if !complete {
-				if _, err := tx.Exec(ctx, `alter table pull_request_heads drop column attribution_complete`); err != nil {
-					t.Fatal(err)
-				}
 			}
 			writePRHeadsIssues(t, tx, 2)
 			written, err := writeSeedCloneHeads(ctx, tx, []copyProjectSpan{{Project: "PRH", Issues: prHeadsSourceIssues}}, []string{"acme/widgets"})

@@ -61,7 +61,7 @@ const seedCloneHeadsQuery = `
 
 const seedHeadsColumnQuery = `
 	select exists (select 1 from information_schema.columns
-			where table_schema = 'public' and table_name = 'pull_request_heads' and column_name = 'attribution_complete'),
+			where table_schema = 'public' and table_name = 'pull_request_heads' and column_name = 'base_sha_head'),
 		exists (select 1 from information_schema.columns
 			where table_schema = 'public' and table_name = 'pull_request_heads' and column_name = 'read_inputs_digest')`
 
@@ -86,15 +86,15 @@ func writeSeedCloneHeads(ctx context.Context, tx pgx.Tx, spans []copyProjectSpan
 	if len(repos) == 0 {
 		return 0, errors.New("a seed's copy holds no pull request head: -seed-repos names the repositories its clone heads are in")
 	}
-	var complete, inputs bool
-	if err := tx.QueryRow(ctx, seedHeadsColumnQuery).Scan(&complete, &inputs); err != nil {
+	var base, inputs bool
+	if err := tx.QueryRow(ctx, seedHeadsColumnQuery).Scan(&base, &inputs); err != nil {
 		return 0, fmt.Errorf("read pull_request_heads' columns: %w", err)
 	}
-	columns := `repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, title, url, checked_at, attribution_rule`
-	values := `$1, $2, $3, $4, 'main', $5, $6, 'title', $7, $8, now(), ` + strconv.Itoa(delivery.AttributionRuleVersion)
-	if complete {
-		columns += `, attribution_complete`
-		values += `, true`
+	columns := `repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, title, url, checked_at, attribution_complete, attribution_rule`
+	values := `$1, $2, $3, $4, '` + webhookBase + `', $5, $6, 'title', $7, $8, now(), true, ` + strconv.Itoa(delivery.AttributionRuleVersion)
+	if base {
+		columns += `, base_sha, base_sha_head, base_sha_ref`
+		values += `, $9, $3, '` + webhookBase + `'`
 	}
 	if inputs {
 		columns += `, read_inputs_digest`
@@ -124,8 +124,12 @@ func writeSeedCloneHeads(ctx context.Context, tx pgx.Tx, spans []copyProjectSpan
 				state = "closed"
 			}
 			sum := sha1.Sum([]byte("seed head " + repo + "#" + strconv.Itoa(number)))
-			if _, err := tx.Exec(ctx, insert, repo, number, hex.EncodeToString(sum[:]), "seed-"+strings.ToLower(key), state, key,
-				key+": change", "https://github.com/"+repo+"/pull/"+strconv.Itoa(number)); err != nil {
+			args := []any{repo, number, hex.EncodeToString(sum[:]), "seed-" + strings.ToLower(key), state, key,
+				key + ": change", "https://github.com/" + repo + "/pull/" + strconv.Itoa(number)}
+			if base {
+				args = append(args, githubfake.BranchSHA(repo, webhookBase))
+			}
+			if _, err := tx.Exec(ctx, insert, args...); err != nil {
 				return 0, fmt.Errorf("write the clone head of %s: %w", key, err)
 			}
 			written++
@@ -332,7 +336,7 @@ func seedPullRequestHeads(ctx context.Context, tx pgx.Tx, spans map[string]int, 
 			if ref, _ := source.row["head_ref"].(string); ref != "" {
 				row["head_ref"] = replicaHeadRef(ref, copyHeadKeys(heldKeys), replica)
 			}
-			for _, column := range []string{"ci_read_sha", "ci_read_whole_sha", "commit_keys_head"} {
+			for _, column := range []string{"ci_read_sha", "ci_read_whole_sha", "commit_keys_head", "base_sha_head"} {
 				if source.row[column] == source.head.SHA {
 					row[column] = sha
 				}
