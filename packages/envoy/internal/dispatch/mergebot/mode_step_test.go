@@ -13,10 +13,11 @@ import (
 type modeStepStore struct {
 	mergebot.BotStore
 	mergebot.StagingStore
-	groups         []mergebot.Group
-	excluded       map[int][]string
-	exclusionError error
-	stagingClaims  int
+	groups           []mergebot.Group
+	excluded         map[int][]string
+	exclusionError   error
+	stagingClaims    int
+	stagingIntervals []time.Duration // the interval of each staging claim, in call order
 }
 
 func (s *modeStepStore) LatestJudgement(context.Context, string) (int64, error) { return 0, nil }
@@ -39,8 +40,9 @@ func (s *modeStepStore) DesignGate(context.Context, string) (*bool, bool, bool, 
 func (s *modeStepStore) ClaimOutcomeStep(context.Context, string, time.Duration) (bool, error) {
 	return false, nil
 }
-func (s *modeStepStore) ClaimStagingStep(context.Context, string, time.Duration) (bool, error) {
+func (s *modeStepStore) ClaimStagingStep(_ context.Context, _ string, interval time.Duration) (bool, error) {
 	s.stagingClaims++
+	s.stagingIntervals = append(s.stagingIntervals, interval)
 	return false, nil
 }
 

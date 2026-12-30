@@ -1,6 +1,7 @@
 package mergebot_test
 
 import (
+	"context"
 	"fmt"
 	"reflect"
 	"strings"
@@ -140,6 +141,77 @@ func TestMergeBotRecoveryAnIncompleteRequiredJobIsNoPass(t *testing.T) {
 	if s.Verdict != "" || len(s.Pushes) != 2 || s.Cancels["test-arm64 (1)"] != 1 {
 		t.Fatalf("incomplete required work did not remain pending on a new push: %+v", s)
 	}
+}
+
+// A cancelled required job is no pass even when its run reports success: the job's own
+// conclusion, not the run's, restarts the staging.
+func TestMergeBotRecoveryACancelledRequiredJobIsNoPassInASuccessfulRun(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	holdRecoveryPushes(r)
+	r.d.ended = map[int64]string{100: "success"}
+	r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "completed", Conclusion: "success"},
+		{Name: mergebot.PrivateNamesCheck, Status: "completed", Conclusion: "success"},
+		{Name: "test-arm64 (1)", Status: "completed", Conclusion: "cancelled"}}
+	r.step(t)
+	s := r.first(t)
+	if s.Verdict != "" || len(s.Pushes) != 2 || s.Cancels["test-arm64 (1)"] != 1 || s.Cancels["workflow"] != 0 {
+		t.Fatalf("a cancelled job in a successful run did not restart on a new push: %+v", s)
+	}
+}
+
+// The fifteen-minute bound counts one staging interval from a cancel to the step that sees it:
+// each bot step claims the staging step at the bot's Staging interval, and the store grants the
+// next claim once that interval has passed since the last one, and not before.
+func TestMergeBotRecoveryPollsTheStagingStepEachStagingInterval(t *testing.T) {
+	t.Parallel()
+	t.Run("the bot claims at its interval", func(t *testing.T) {
+		t.Parallel()
+		for _, c := range []struct {
+			name      string
+			intervals mergebot.Intervals
+			want      time.Duration
+		}{{"deployment", mergebot.Intervals{}, mergebot.StagingInterval}, {"fast", mergebot.FastIntervals(), mergebot.FastIntervals().Staging}} {
+			s := &modeStepStore{excluded: map[int][]string{1: {botHead(1)}}}
+			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModeStage}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s,
+				Stagings: s, GitHub: newFakeReads(t), Writes: &modeWritePaths{}, Builder: &modeWritePaths{}, Tokens: &modeWritePaths{},
+				Intervals: c.intervals, Now: func() time.Time { return botPassAt }, Results: func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
+					return mergebot.IssueResults{Read: true}, nil
+				}}
+			in := botInput([]mergewindow.PullRequest{readyPull(1, 1)}, 4)
+			in.Evaluation.Judgement = 1
+			bot.OnEvaluation(t.Context(), botRepo, in.Snapshot, in.Evaluation)
+			bot.Step(t.Context())
+			if len(s.stagingIntervals) != 1 || s.stagingIntervals[0] != c.want {
+				t.Fatalf("%s: staging claims at %v; want one at %v", c.name, s.stagingIntervals, c.want)
+			}
+		}
+		if mergebot.StagingInterval >= 15*time.Minute {
+			t.Fatal("a cancel cannot be seen within fifteen minutes")
+		}
+	})
+	t.Run("the store grants the next claim after the interval", func(t *testing.T) {
+		t.Parallel()
+		r := newStagingRig(t)
+		claim := func(want bool, when string) {
+			t.Helper()
+			if got, err := r.s.ClaimStagingStep(t.Context(), stagingRepo, mergebot.StagingInterval); err != nil || got != want {
+				t.Fatalf("claim %s = %t, %v; want %t", when, got, err, want)
+			}
+		}
+		back := func(d time.Duration) {
+			t.Helper()
+			if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_claims set claimed_at=claimed_at-$2::bigint*interval '1 microsecond' where repo=$1`, stagingRepo, d.Microseconds()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		claim(true, "first")
+		claim(false, "at once")
+		back(mergebot.StagingInterval - 30*time.Second)
+		claim(false, "30 seconds before the interval")
+		back(30 * time.Second)
+		claim(true, "at the interval")
+	})
 }
 
 func cancelRecoveryThreeTimes(t *testing.T, r *stagingRig, jobs []mergebot.RunJob) mergebot.Staging {
