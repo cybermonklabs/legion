@@ -449,6 +449,52 @@ func TestARequestLeavesOnlyUnderAClaimThatStillRuns(t *testing.T) {
 	})
 }
 
+func TestASweepThatIsStoppedLeavesItsDeliveryToTheNextOne(t *testing.T) {
+	t.Parallel()
+
+	t.Run("while its request is open", func(t *testing.T) {
+		t.Parallel()
+		h := newHarnessWithoutRateStore(t)
+		h.sweptUpToNow()
+		failed := h.due("guid-cut-off", "push", http.StatusServiceUnavailable, 1, time.Hour)
+		ctx, stop := context.WithCancel(t.Context())
+		defer stop()
+		sweeper := h.sweeper()
+		sweeper.GitHub = askedGitHub{h.client, func(call string) error {
+			if call == "ask" {
+				stop()
+			}
+			return nil
+		}}
+		if _, err := sweeper.Sweep(ctx, redeliver.Options{}); !errors.Is(err, context.Canceled) || len(h.requests()) != 0 {
+			t.Fatalf("the stopped sweep answered %v after requests %v; want %v and no request that arrived", err, h.requests(), context.Canceled)
+		}
+		if got := outcome(h.sweep(redeliver.Options{}), failed.GUID); got != redeliver.Redelivered {
+			t.Fatalf("the sweep that follows at once: outcome %q, want %q, since GitHub refused nothing", got, redeliver.Redelivered)
+		}
+	})
+
+	t.Run("and that cannot write its claim back claims no other", func(t *testing.T) {
+		t.Parallel()
+		h := newHarnessWithoutRateStore(t)
+		h.sweptUpToNow()
+		for _, guid := range []string{"guid-claimed", "guid-behind-it"} {
+			h.due(guid, "push", http.StatusServiceUnavailable, 1, time.Hour)
+		}
+		ctx, stop := context.WithCancel(t.Context())
+		defer stop()
+		writes := 0
+		sweeper, _ := h.sweeperOver(refusingCall{KeyValue: h.state.Legacy(), call: "Update", prefix: "guid.", when: func() bool {
+			writes++
+			stop()
+			return writes > 1
+		}})
+		if _, err := sweeper.Sweep(ctx, redeliver.Options{}); !errors.Is(err, context.Canceled) || writes != 2 {
+			t.Fatalf("the stopped sweep answered %v after %d writes of a record; want %v after its claim and the claim's undoing", err, writes, context.Canceled)
+		}
+	})
+}
+
 func TestThePassLineCountsTheOpenDeliveriesLastAnswered422(t *testing.T) {
 	t.Parallel()
 	h := newHarnessWithoutRateStore(t)

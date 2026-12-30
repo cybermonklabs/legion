@@ -14,11 +14,11 @@ import (
 func TestDispatchIsBackAtOnceAfterItsLoginEnds(t *testing.T) {
 	t.Parallel()
 	for name, options := range map[string]func(func(string) (string, bool)) []bus.ConnectOption{
-		"client": func(environment func(string) (string, bool)) []bus.ConnectOption {
+		"dispatch": func(environment func(string) (string, bool)) []bus.ConnectOption {
 			return serverClient(bus.WithEnvironment(environment), bus.WithName("dispatch"))
 		},
-		"ci-backfill":        ciBackfillClient,
-		"redeliver-webhooks": redeliveryClient,
+		"dispatch-ci-backfill":        ciBackfillClient,
+		"dispatch-redeliver-webhooks": redeliveryClient,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -27,6 +27,7 @@ func TestDispatchIsBackAtOnceAfterItsLoginEnds(t *testing.T) {
 			require.NoError(t, err)
 			t.Cleanup(client.Close)
 			hub.RequireBackAfterTwoCuts(t, client.Connected)
+			require.True(t, hub.Holds(name), "the hub lists the connection under its own name")
 		})
 	}
 	t.Run("agent stream", func(t *testing.T) {

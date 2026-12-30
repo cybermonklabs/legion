@@ -4,6 +4,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -73,7 +74,7 @@ func redeliveryHook(env settingValues) (string, error) {
 }
 
 func redeliveryClient(environment func(string) (string, bool)) []bus.ConnectOption {
-	return []bus.ConnectOption{bus.WithEnvironment(environment), bus.WithPromptReconnect()}
+	return []bus.ConnectOption{bus.WithEnvironment(environment), bus.WithName("dispatch-redeliver-webhooks"), bus.WithPromptReconnect()}
 }
 
 func redeliverWebhooks(ctx context.Context, args []string, env settingValues, out io.Writer) int {
@@ -217,7 +218,7 @@ func redeliverUntilComplete(ctx context.Context, sweeper *redeliver.Sweeper, dat
 	ctx, end := untilClosed(ctx, conn)
 	defer end()
 	if err := sweeper.RunUntilComplete(ctx, leases); err != nil {
-		return context.Cause(ctx)
+		return cmp.Or(context.Cause(ctx), err)
 	}
 	return nil
 }
