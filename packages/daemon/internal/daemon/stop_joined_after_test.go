@@ -121,9 +121,10 @@ func (b *gcBoard) reparent(key, parent string) {
 // before the move, and the grandchild beneath the closed or unrecorded intermediate. The issue worker
 // reads the move and the notices with the lifecycle handlers production composes (readWithAdmission):
 // admission records the move on gcStopped, its status and sequence. With the workflow engine alone
-// that record stays behind Dispatch after the managing parent's park, which marks nothing, and the
-// daemon's walk then takes the park again from Dispatch's current facts (recoverTaskStopFromRead, R53)
-// as a stop no delivered event applied: that stop marks gcStopped and all that now stands beneath it.
+// that record stays behind Dispatch after the managing parent's park, which leaves no stop mark on
+// gcStopped itself. The daemon's walk then reads the park as a stop whose event may have been lost
+// (recoverTaskStopFromRead, R53) and stops gcStopped and the open descendants Dispatch shows now,
+// the issues that joined after the move among them.
 func TestADelayedStopLeavesWorkThatJoinedTheTreeAfterItRunning(t *testing.T) {
 	t.Parallel()
 	for _, cause := range []gcLocalCause{gcLocalBacklog, gcLocalPark} {
