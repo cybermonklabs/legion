@@ -143,6 +143,56 @@ def shell_run(step):
     return step.get("run", "").replace("\\\n", "")
 
 
+STOP_RECORD = "Record why the job stopped"
+UPLOADS = (
+    (".github/workflows/test-target-run.yaml", "test-target", "Upload commit-bound evidence"),
+    (".github/workflows/test-target.yaml", "trust", "Upload the request and the decision"),
+)
+
+
+class StopRecordTest(unittest.TestCase):
+    """A cancelled exact-target job must leave a record, so the run says why it stopped."""
+
+    def steps_of(self, path, job):
+        return yaml.safe_load((ROOT / path).read_bytes())["jobs"][job]["steps"]
+
+    def test_each_exact_target_job_records_a_cancellation_before_it_uploads(self):
+        for path, job, upload_name in UPLOADS:
+            with self.subTest(path=path, job=job):
+                steps = self.steps_of(path, job)
+                names = [step.get("name") for step in steps]
+                self.assertEqual(1, names.count(STOP_RECORD), f"expected one step named {STOP_RECORD!r}")
+                record = steps[names.index(STOP_RECORD)]
+                upload = steps[names.index(upload_name)]
+                self.assertLess(names.index(STOP_RECORD), names.index(upload_name),
+                                "the record must be written before the upload reads the directory")
+                self.assertEqual("cancelled()", record.get("if"),
+                                 "the record step runs on cancellation alone")
+                self.assertEqual("always()", upload.get("if"))
+                self.assertEqual("error", upload["with"]["if-no-files-found"],
+                                 "the upload still refuses a run that reached no evidence at all")
+                directory = record["env"]["STOP_DIR"]
+                self.assertEqual(upload["with"]["path"].rstrip("/"), directory,
+                                 "the record must land in the directory the upload takes")
+                self.assertEqual("${{ toJSON(steps) }}", record["env"]["STOP_STEPS"],
+                                 "the record needs the outcome of each step that ran")
+
+    def test_the_cancellation_record_needs_nothing_the_job_may_not_have_reached(self):
+        for path, job, _ in UPLOADS:
+            with self.subTest(path=path, job=job):
+                steps = self.steps_of(path, job)
+                names = [step.get("name") for step in steps]
+                script = shell_run(steps[names.index(STOP_RECORD)])
+                first, guard = script.index("stop-reason.txt"), script.index('[[ ! -f "$runner" ]]')
+                self.assertLess(first, guard,
+                                "a file must reach the directory before the step tests the checkout")
+                self.assertLess(script.index("mkdir -p"), first, "the directory may not exist yet")
+                self.assertIn("stop-steps.json", script[guard:],
+                              "the record keeps the step outcomes when the checkout is missing")
+                self.assertNotIn("$GITHUB_WORKSPACE", script,
+                                 "the tested checkout may never have happened")
+
+
 class BackgroundStepsTest(unittest.TestCase):
     def test_exact_targets_wait_for_background_disk_cleanup_before_testing(self):
         path = ROOT / ".github/workflows/test-target-run.yaml"

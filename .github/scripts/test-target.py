@@ -140,9 +140,14 @@ def stopped(args):
         "request_id": args.request_id, "labels": args.labels.split(), "evidence": args.evidence,
         "steps": steps, "evidence_files": files,
     }
-    write_json(args.output / "stop-reason.json", record)
-    ran = sorted(steps) if steps else []
+    draft = args.output / "stop-reason.json.part"
+    write_json(draft, record)
+    os.replace(draft, args.output / "stop-reason.json")
+    ran = sorted(name for name, step in (steps or {}).items() if step["conclusion"] != "skipped")
+    skipped = sorted(name for name, step in (steps or {}).items() if step["conclusion"] == "skipped")
     print(f"Stopped: {args.reason}. Steps that ran: {', '.join(ran) if ran else 'none'}.")
+    if skipped:
+        print(f"Steps the job skipped: {', '.join(skipped)}.")
     print(f"Evidence reached: {', '.join(item['name'] for item in files) if files else 'none'}.")
 
 
