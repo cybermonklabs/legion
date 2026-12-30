@@ -144,6 +144,7 @@ func TestOpenDocsReadsBothFormsOfTheSocketLine(t *testing.T) {
 		"text": textLine[:strings.Index(textLine, " status=")], "JSON": jsonLine[:len(jsonLine)-20], "encoded JSON": string(encoded[:len(encoded)-20]),
 		"encoded text":             string(encodedText[:len(encodedText)-20]),
 		"JSON that lost its front": frontLost(jsonLine), "JSON behind another writer's partial line": "gc 52 @0.554s 28%: 0.18" + jsonLine,
+		"JSON behind a partial JSON line": `{"time":"2026-12-18T17:42:13Z","severity":"ERROR","message":"dispatch: stream wri` + jsonLine,
 	} {
 		t.Run("a damaged request line, "+name, func(t *testing.T) {
 			if sock, ok, err := openDocsParseAccessLine("", "dispatch-pod-a", line); err == nil || ok {

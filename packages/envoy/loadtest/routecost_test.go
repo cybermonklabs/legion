@@ -287,6 +287,7 @@ func TestRouteCostReportsRequiredRoutes(t *testing.T) {
 		{"cut with newline", string(read(t, "cut-mid-line.log")) + "\n", "elapsed_ms"},
 		{"cut Cloud line", cloudInbox[:len(cloudInbox)-20] + "\n", "JSON object"},
 		{"Cloud line that lost its front", frontLost(cloudInbox), "lost its front"},
+		{"Cloud line behind a partial Cloud line", `{"time":"2026-12-03T08:00:01Z","severity":"ERROR","message":"dispatch: stream wri` + cloudInbox, "JSON object"},
 		{"Cloud line behind another writer's partial line", "gc 52 @0.554s 28%: 0.18" + cloudInbox, "lost its front"},
 		{"unparseable elapsed", strings.Replace(inbox, "elapsed_ms=", "elapsed_ms=bad", 1), "elapsed_ms"},
 		{"unparseable time", "time=not-a-time " + inbox[strings.IndexByte(inbox, ' ')+1:], "time"},

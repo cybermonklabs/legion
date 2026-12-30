@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { dispatchRequestLine, requestNumber } from "./dispatch-request-line";
+import { dispatchRequestLine, requestNumber, wholeRequestLine } from "./dispatch-request-line";
 
 const agent = "dispatch/21.41.1 (@sjawhar/pi-envoy) status=500";
 const text = `time=2026-12-18T17:42:40.802Z level=INFO msg="dispatch: request" method=POST route=/api/v1/issues/{key}/comments path=/api/v1/issues/ACME-7/comments caller_kind=session caller="" user_agent=${JSON.stringify(agent)} status=201 elapsed_ms=387 bytes=651`;
@@ -21,6 +21,7 @@ const json = JSON.stringify({
 test("A request line reads the same members in the JSON form and in slog's text form", () => {
   for (const line of [text, json]) {
     const request = dispatchRequestLine(line);
+    expect(wholeRequestLine(line)).toEqual(request);
     expect({
       method: request?.method,
       route: request?.route,
@@ -59,6 +60,7 @@ test("A request line that lost its front, or stands behind another writer's part
         user_agent: agent,
       });
       expect(requestNumber(request?.status), damaged).toBe(201);
+      if (line === json) expect(wholeRequestLine(damaged), damaged).toBeUndefined();
     }
   }
 });
@@ -87,6 +89,7 @@ test("Only a line whose message is the request's whole is a request line", () =>
     "",
   ]) {
     expect(dispatchRequestLine(line)).toBeUndefined();
+    expect(wholeRequestLine(line)).toBeUndefined();
   }
   expect(requestNumber("2x")).toBeUndefined();
   expect(requestNumber(1.5)).toBeUndefined();

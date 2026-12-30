@@ -546,6 +546,7 @@ func TestTheRawReadersFindAValueInADamagedLine(t *testing.T) {
 		{"text bare value", strings.Replace(text, "level=INFO", `level="INFO`, 1), "status", "101"},
 		{"text quoted value", strings.TrimPrefix(text, "time="), "msg", "dispatch: request"},
 		{"cloud JSON that lost the member", frontLost(cloud), "time", absent},
+		{"cloud JSON behind another writer's line, each with the member", note + `"roles":` + cloud, "time", absent},
 		{"cloud JSON cut inside the string", cloud[:len(`{"time":"2026-12-18T23:34`)], "time", absent},
 		{"cloud JSON cut inside the number", strings.TrimSuffix(cloud, "1}"), "status", absent},
 		{"text field inside a JSON string", frontLost(note + `"detail":"at time=2026-12-18T17:50:21.603Z today"}`), "time", absent},

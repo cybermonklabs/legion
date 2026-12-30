@@ -64,11 +64,13 @@ function goQuoted(value: string): string {
 }
 
 const REFUSAL_WARNING_TOPIC = /agent|frame|stream/i;
-const DAMAGED_ERROR = /(?<!\\)"(?:level|severity)"\s*:\s*"ERROR"|\blevel=(?:"ERROR"|ERROR\b)/;
-const DAMAGED_WARNING =
-  /(?<!\\)"(?:level|severity)"\s*:\s*"WARN(?:ING)?"|\blevel=(?:"WARN(?:ING)?"|WARN(?:ING)?\b)/;
-const DAMAGED_STATUS =
-  /(?<!\\)"status"\s*:\s*(?:"[45]\d\d"|[45]\d\d\b)|\bstatus=(?:"[45]\d\d"|[45]\d\d\b)/;
+const DAMAGED_JSON_ERROR = /(?<!\\)"(?:level|severity)"\s*:\s*"ERROR"/;
+const DAMAGED_JSON_WARNING = /(?<!\\)"(?:level|severity)"\s*:\s*"WARN(?:ING)?"/;
+const DAMAGED_JSON_STATUS = /(?<!\\)"status"\s*:\s*(?:"[45]\d\d"|[45]\d\d\b)/;
+const DAMAGED_TEXT_ERROR = /\blevel=(?:"ERROR"|ERROR\b)/;
+const DAMAGED_TEXT_WARNING = /\blevel=(?:"WARN(?:ING)?"|WARN(?:ING)?\b)/;
+const DAMAGED_TEXT_STATUS = /\bstatus=(?:"[45]\d\d"|[45]\d\d\b)/;
+const JSON_TEXT_MEMBER = /(?<!\\)"[^"\\]+":"(?:[^"\\]|\\.)*"(?=[,}])/g;
 
 function refusedStatus(value: unknown): boolean {
   const status = wholeNumber(value);
@@ -84,9 +86,13 @@ export function dispatchLogLineRefusal(line: string): boolean {
       refusedStatus(parsed.fields.status)
     );
   }
+  const text = line.replace(JSON_TEXT_MEMBER, "");
   return (
-    DAMAGED_ERROR.test(line) ||
-    (DAMAGED_WARNING.test(line) && REFUSAL_WARNING_TOPIC.test(line)) ||
-    DAMAGED_STATUS.test(line)
+    DAMAGED_JSON_ERROR.test(line) ||
+    DAMAGED_TEXT_ERROR.test(text) ||
+    ((DAMAGED_JSON_WARNING.test(line) || DAMAGED_TEXT_WARNING.test(text)) &&
+      REFUSAL_WARNING_TOPIC.test(line)) ||
+    DAMAGED_JSON_STATUS.test(line) ||
+    DAMAGED_TEXT_STATUS.test(text)
   );
 }

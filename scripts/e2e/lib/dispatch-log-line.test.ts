@@ -336,6 +336,7 @@ describe("dispatchLogLineRefusal", () => {
     '","message":"dispatch: request","route":"/api/v1/issues","status":503}',
     '  ✓  1 [chromium] › e2e/doc-li{"time":"2026-12-18T23:58:39.834Z","severity":"ERROR","message":"dispatch: stream write failed"}',
     '{"time":"2026-12-18T23:58:39.834Z","severity":"INtime=2026-12-18T23:58:39.834Z level=ERROR msg="dispatch: stream write failed"',
+    'level=ERROR msg="x{"time":"2026-12-18T23:58:39.834Z","severity":"INFO","message":"dispatch: request","status":200}',
   ];
 
   const nonLogAndBenignMalformed = [
@@ -356,6 +357,7 @@ describe("dispatchLogLineRefusal", () => {
     '{"time":"2026-12-18T23:58:39.834Z","severity":"INFO","message":"dispatch: listening',
     '{"time":"2026-12-18T23:58:39.834Z","severity":"WARNING","message":"dispatch: dev sign-in',
     '{"time":"2026-12-18T23:58:39.834Z","severity":"INFO","message":"dispatch: request","status":302',
+    '{"severity":"INFO","message":"dispatch: request","user_agent":"probe status=500 level=ERROR","status":200',
     '{"time":"2026-12-18T23:58:39.834Z","severity":"INFO","message":"saw \\"severity\\":\\"ERROR\\" \\"status\\":500',
     ':39.834Z","severity":"INFO","message":"dispatch: request","route":"/healthz","status":200}',
     'pane wrote {\\"severity\\":\\"ERROR\\",\\"message\\":\\"dispatch: stream write failed\\",\\"status\\":500}',

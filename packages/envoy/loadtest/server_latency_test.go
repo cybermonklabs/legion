@@ -532,6 +532,7 @@ func TestServerLatencyReadsBothFormsOfTheRequestLine(t *testing.T) {
 		{"a Cloud line that lost its front", frontLost(jsonLine), at, 1, 0, 0},
 		{"a Cloud line behind another writer's partial line", "gc 52 @0.554s 28%: 0.18" + jsonLine, at, 1, 0, 0},
 		{"a Cloud line behind a partial Cloud line from before the window", `{"time":"2026-12-18T17:42:13Z","severity":"IN` + jsonLine, at, 1, 0, 0},
+		{"a Cloud line inside the last member of a Cloud line from before the window", `{"time":"2026-12-18T17:42:13Z","severity":"INFO","message":"dispatch: roles","roles":` + jsonLine, at, 1, 0, 0},
 		{"a Cloud line that mentions the message inside another value", strings.Replace(jsonLine, `"message":"dispatch: request"`, `"message":"dispatch: note","detail":"\"message\":\"dispatch: request\""`, 1), at, 0, 0, 1},
 		{"a Cloud line with a longer message", longer, at, 0, 0, 1},
 		{"a Cloud line with a longer message that lost its front", frontLost(longer), at, 0, 0, 1},

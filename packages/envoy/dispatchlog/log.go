@@ -161,12 +161,15 @@ func HasRawField(raw, key, value string) bool {
 // partial line, does not begin as its form does. A mention inside another value is not found, and
 // neither is a value that the damage cut: a string with no closing quote, or a JSON number that the
 // line ends in. The damage can have taken one quote of any other value, so only the quote nearest
-// to a bare text field says whether that field lies inside a value.
+// to a bare text field says whether that field lies inside a value. A line that holds key twice
+// holds two writers' lines, and nothing says whose value is asked for, so it answers none.
 func RawField(raw, key string) (value string, found bool) {
-	rawValues(raw, key, key)(func(first string) bool {
-		value, found = first, true
-		return false
-	})
+	for each := range rawValues(raw, key, key) {
+		if found {
+			return "", false
+		}
+		value, found = each, true
+	}
 	return value, found
 }
 
