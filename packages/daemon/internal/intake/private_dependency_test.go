@@ -42,6 +42,7 @@ func TestBothDaemonIntakeModesReceiveTheirPrivateDependencyWake(t *testing.T) {
 			body, err := json.Marshal(map[string]any{
 				"event_id": "dispatch-71", "source": "dispatch", "source_event_id": "71", "trace_id": "dispatch-71",
 				"topic": subject, "dedupe_key": "dispatch-71:dependency:CAPTURE-3", "issued_at": 1,
+				"payload_summary": "CAPTURE-3 task dependency changed",
 				"payload": `{"id":71,"issue_key":"CAPTURE-3","project":"CAPTURE","type":"workflow.task.dependency_changed"}`,
 			})
 			if err != nil {
