@@ -4,6 +4,8 @@ use crate::answer::errno;
 use crate::span::Files;
 use libc::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fs::File;
+use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::ffi::OsStringExt;
 use std::path::Path;
@@ -108,7 +110,20 @@ fn clean(p: &[u8]) -> Vec<u8> {
 /// What the kernel says of a process. The name of its program is in it, cut behind 15 bytes, so that half a letter can stand
 /// there. That is no reason to say nothing of the process.
 pub fn text_of(path: impl AsRef<Path>) -> std::io::Result<String> {
-    let all = std::fs::read(path)?;
+    // `/proc` says of each file that it is empty. So `std::fs::read` would ask for its size and then begin with 32 bytes.
+    let (mut file, mut all, mut got) = (File::open(path)?, vec![0; 4096], 0);
+    loop {
+        match file.read(&mut all[got..]) {
+            Ok(0) => break,
+            Ok(more) => got += more,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+        if got == all.len() {
+            all.resize(2 * got, 0);
+        }
+    }
+    all.truncate(got);
     Ok(String::from_utf8(all).unwrap_or_else(|half| String::from_utf8_lossy(half.as_bytes()).into_owned()))
 }
 
@@ -465,8 +480,14 @@ pub fn now() -> u64 {
     now.tv_sec.unsigned_abs() * ticks + now.tv_nsec.unsigned_abs() * ticks / 1_000_000_000
 }
 
+// How often this thread looked at every process.
+#[cfg(test)]
+thread_local!(static LISTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
 /// Every process that is there now, with its parent and when it began. `None` where the recorder could not look at each.
 fn tree() -> Option<HashMap<i32, (i32, u64)>> {
+    #[cfg(test)]
+    LISTS.set(LISTS.get() + 1);
     let mut all = HashMap::new();
     for name in std::fs::read_dir("/proc").ok()? {
         if let Some(pid) = name.ok()?.file_name().to_str().and_then(|name| name.parse().ok())
@@ -758,6 +779,14 @@ static HEARD: std::sync::Mutex<AllHeard> =
     std::sync::Mutex::new(AllHeard { recorders: BTreeSet::new(), processes: BTreeMap::new(), stacks: BTreeMap::new() });
 
 impl AllHeard {
+    /// No program is this recorder's any more.
+    fn forget(&mut self, me: usize) {
+        self.stacks.retain(|_, who| {
+            who.remove(&me);
+            !who.is_empty()
+        });
+    }
+
     fn is_anothers(&self, me: usize, pid: i32, (began, stack): (u64, u64)) -> bool {
         match self.processes.get(&(pid, began)) {
             Some(who) => *who != me,
@@ -767,14 +796,18 @@ impl AllHeard {
 }
 
 /// What one recorder of this program heard.
-pub struct Heard(usize);
+pub struct Heard {
+    me: usize,
+    /// The kernel said that no process of its work is left.
+    is_over: bool,
+}
 
 impl Default for Heard {
     fn default() -> Self {
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let me = Self(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
-        Self::all().recorders.insert(me.0);
-        me
+        let me = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Self::all().recorders.insert(me);
+        Self { me, is_over: false }
     }
 }
 
@@ -787,15 +820,20 @@ impl Heard {
     /// ([`program`]).
     pub fn hears(&self, pid: i32, (began, stack): (u64, u64)) {
         let mut all = Self::all();
-        all.processes.insert((pid, began), self.0);
+        all.processes.insert((pid, began), self.me);
         if stack != 0 {
-            all.stacks.entry(stack).or_default().insert(self.0);
+            all.stacks.entry(stack).or_default().insert(self.me);
         }
     }
 
     /// Whether this process is of the work of another recorder of this program.
     pub fn is_anothers(&self, pid: i32, now: (u64, u64)) -> bool {
-        Self::all().is_anothers(self.0, pid, now)
+        Self::all().is_anothers(self.me, pid, now)
+    }
+
+    /// No process of its work is left, so none has to be looked for when this recorder goes.
+    pub fn is_over(&mut self) {
+        self.is_over = true;
     }
 }
 
@@ -804,28 +842,31 @@ impl Drop for Heard {
     fn drop(&mut self) {
         {
             let mut all = Self::all();
-            all.recorders.remove(&self.0);
+            all.recorders.remove(&self.me);
             if all.recorders.is_empty() {
                 all.processes.clear();
                 all.stacks.clear();
+                return;
+            }
+            if self.is_over {
+                all.processes.retain(|_, who| *who != self.me);
+                all.forget(self.me);
                 return;
             }
         }
         // Without the lock, since this reads of each process below this program.
         let here = below(std::process::id().cast_signed()).into_iter();
         let here: BTreeMap<i32, (u64, u64)> = here.filter_map(|pid| Some((pid, program(pid)?))).collect();
-        let AllHeard { recorders, processes, stacks } = &mut *Self::all();
+        let mut all = Self::all();
+        let AllHeard { recorders, processes, stacks } = &mut *all;
         for (pid, (began, stack)) in &here {
-            if stacks.get(stack).is_some_and(|who| who.iter().eq([&self.0])) {
-                processes.entry((*pid, *began)).or_insert(self.0);
+            if stacks.get(stack).is_some_and(|who| who.iter().eq([&self.me])) {
+                processes.entry((*pid, *began)).or_insert(self.me);
             }
         }
         let runs = |(pid, began): &(i32, u64)| here.get(pid).is_some_and(|now| now.0 == *began);
         processes.retain(|one, who| recorders.contains(who) || runs(one));
-        stacks.retain(|_, who| {
-            who.remove(&self.0);
-            !who.is_empty()
-        });
+        all.forget(self.me);
     }
 }
 
@@ -1051,6 +1092,24 @@ mod tests {
             assert_eq!(String::from_utf8(clean(written.as_bytes())).unwrap(), path, "{written}");
         }
     }
+    #[test]
+    fn nobody_looks_for_the_processes_of_a_work_that_is_over() {
+        let (stays, gone) = (Heard::default(), (i32::MAX, (7, 9)));
+        for (is_over, lists) in [(false, 1), (true, 0)] {
+            let mut goes = Heard::default();
+            goes.hears(gone.0, gone.1);
+            assert!(stays.is_anothers(gone.0, gone.1));
+            if is_over {
+                goes.is_over();
+            }
+            let before = LISTS.get();
+            drop(goes);
+            assert_eq!(LISTS.get() - before, lists, "is over: {is_over}");
+            assert!(!stays.is_anothers(gone.0, gone.1), "nothing is kept of one that has ended");
+            assert!(!Heard::all().stacks.contains_key(&gone.1.1));
+        }
+    }
+
     #[test]
     fn a_process_that_never_made_a_call_is_of_the_recorder_that_heard_its_maker() {
         use std::process::{Command, Stdio};
