@@ -1047,7 +1047,12 @@ fn a_look_that_was_let_go_and_is_not_made_yet_is_uncertain() {
     ];
     // Who may do what binds nobody who is root.
     if unsafe { libc::geteuid() } != 0 {
-        all.push(look("may r/d1/f", libc::SYS_access, "ok", "chmod 444 r/d1/f", "chmod 644 r/d1/f"));
+        // What the C library asks the kernel for `access`. Not every processor has that call.
+        #[cfg(target_arch = "x86_64")]
+        let may = libc::SYS_access;
+        #[cfg(not(target_arch = "x86_64"))]
+        let may = libc::SYS_faccessat;
+        all.push(look("may r/d1/f", may, "ok", "chmod 444 r/d1/f", "chmod 644 r/d1/f"));
     }
     let is_over = std::sync::atomic::AtomicBool::new(false);
     let mut wrong = Vec::new();
