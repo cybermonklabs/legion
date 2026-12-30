@@ -32,6 +32,8 @@ var AgentListenerWorkChangeForTest = (*AgentListener).workChange
 
 type AgentResponseForTest = AgentResponse
 
+var ServerSerializeGoingWritesForTest = (*Server).serializeGoingWrites
+
 const ChangeOnlyReplyForTest = changeOnlyReply
 
 type ChangeWorkFieldsForTest struct {
