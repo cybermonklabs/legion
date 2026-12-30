@@ -26,19 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-type unsubscribeRequestRow struct {
-	EventID     string    `json:"event_id"`
-	Topics      []string  `json:"topics"`
-	RequestedAt time.Time `json:"requested_at"`
-}
-
-type unsubscribeRequestPage struct {
-	Items  []unsubscribeRequestRow `json:"items"`
-	Total  int                     `json:"total"`
-	Limit  int                     `json:"limit"`
-	Offset int                     `json:"offset"`
-}
-
 func TestUnsubscribeRequestsListsOpenFormsOldestFirstAndExcludesClosed(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{})
@@ -110,11 +97,14 @@ func TestUnsubscribeRequestsListsOpenFormsOldestFirstAndExcludesClosed(t *testin
 		SessionID: "ses_other", By: user, Topics: []string{issueTopic},
 	}, base.Add(15*time.Minute))
 
+	contract, listRoute := testserver.NewTourContract(t), testserver.TableRoute(t, "GET /api/v2/agents/{session_id}/unsubscribe-requests")
+	reportRoute := testserver.TableRoute(t, "PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report")
 	response := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/agents/"+apitest.BrokerTestSession+"/unsubscribe-requests", token, nil))
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET unsubscribe-requests: status=%d body=%s", response.Code, response.Body.String())
 	}
-	got := apitest.DecodeBody[unsubscribeRequestPage](t, response)
+	contract.Hold(t, listRoute, response)
+	got := apitest.DecodeBody[core.PageForTest[api.UnsubscribeRequestForTest]](t, response)
 	wantIDs := []string{
 		fmt.Sprintf("dispatch-%d", kind1Open.ID),
 		fmt.Sprintf("dispatch-%d", kind1PendingFalse.ID),
@@ -142,7 +132,8 @@ func TestUnsubscribeRequestsListsOpenFormsOldestFirstAndExcludesClosed(t *testin
 	if paged.Code != http.StatusOK {
 		t.Fatalf("paged GET unsubscribe-requests: status=%d body=%s", paged.Code, paged.Body.String())
 	}
-	gotPaged := apitest.DecodeBody[unsubscribeRequestPage](t, paged)
+	contract.Hold(t, listRoute, paged)
+	gotPaged := apitest.DecodeBody[core.PageForTest[api.UnsubscribeRequestForTest]](t, paged)
 	if gotPaged.Total != len(wantIDs) || gotPaged.Limit != 1 || gotPaged.Offset != 1 || len(gotPaged.Items) != 1 || gotPaged.Items[0].EventID != wantIDs[1] {
 		t.Fatalf("paged = %+v, want total=%d limit=1 offset=1 item=%q", gotPaged, len(wantIDs), wantIDs[1])
 	}
@@ -152,7 +143,8 @@ func TestUnsubscribeRequestsListsOpenFormsOldestFirstAndExcludesClosed(t *testin
 	if shared.Code != http.StatusOK {
 		t.Fatalf("shared token reading path session: status=%d body=%s", shared.Code, shared.Body.String())
 	}
-	if sharedPage := apitest.DecodeBody[unsubscribeRequestPage](t, shared); sharedPage.Total != len(wantIDs) {
+	contract.Hold(t, listRoute, shared)
+	if sharedPage := apitest.DecodeBody[core.PageForTest[api.UnsubscribeRequestForTest]](t, shared); sharedPage.Total != len(wantIDs) {
 		t.Fatalf("shared token page = %+v, want %d items", sharedPage, len(wantIDs))
 	}
 
@@ -162,11 +154,13 @@ func TestUnsubscribeRequestsListsOpenFormsOldestFirstAndExcludesClosed(t *testin
 	if reportKind1.Code != http.StatusNoContent {
 		t.Fatalf("report kind 1 request: status=%d body=%s, want 204", reportKind1.Code, reportKind1.Body.String())
 	}
+	contract.Hold(t, reportRoute, reportKind1)
 	afterKind1 := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/agents/"+apitest.BrokerTestSession+"/unsubscribe-requests", token, nil))
 	if afterKind1.Code != http.StatusOK {
 		t.Fatalf("GET after reporting kind 1: status=%d body=%s", afterKind1.Code, afterKind1.Body.String())
 	}
-	if page := apitest.DecodeBody[unsubscribeRequestPage](t, afterKind1); page.Total != len(wantIDs)-1 {
+	contract.Hold(t, listRoute, afterKind1)
+	if page := apitest.DecodeBody[core.PageForTest[api.UnsubscribeRequestForTest]](t, afterKind1); page.Total != len(wantIDs)-1 {
 		t.Fatalf("after reporting kind 1 = %+v, want %d open requests", page, len(wantIDs)-1)
 	}
 }
@@ -326,6 +320,8 @@ func TestReportUnsubscribeRequestEndsOnlyTheNamedRequest(t *testing.T) {
 		SessionID: apitest.BrokerTestSession, By: user, Topics: []string{docTopic},
 	}, base.Add(2*time.Minute))
 
+	contract, listRoute := testserver.NewTourContract(t), testserver.TableRoute(t, "GET /api/v2/agents/{session_id}/unsubscribe-requests")
+	reportRoute := testserver.TableRoute(t, "PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report")
 	reportOne := func(id int64) {
 		t.Helper()
 		resp := rig.Serve(caller.Presenting(t, http.MethodPut,
@@ -334,6 +330,7 @@ func TestReportUnsubscribeRequestEndsOnlyTheNamedRequest(t *testing.T) {
 		if resp.Code != http.StatusNoContent {
 			t.Fatalf("report %d: status=%d body=%s, want 204", id, resp.Code, resp.Body.String())
 		}
+		contract.Hold(t, reportRoute, resp)
 	}
 	listIDs := func() []string {
 		t.Helper()
@@ -341,7 +338,8 @@ func TestReportUnsubscribeRequestEndsOnlyTheNamedRequest(t *testing.T) {
 		if list.Code != http.StatusOK {
 			t.Fatalf("list: status=%d body=%s", list.Code, list.Body.String())
 		}
-		got := apitest.DecodeBody[unsubscribeRequestPage](t, list)
+		contract.Hold(t, listRoute, list)
+		got := apitest.DecodeBody[core.PageForTest[api.UnsubscribeRequestForTest]](t, list)
 		ids := make([]string, len(got.Items))
 		for i, item := range got.Items {
 			ids[i] = item.EventID
@@ -537,7 +535,8 @@ func TestUnsubscribeRequestsAndReportRefuseAnotherSessionAndCookie(t *testing.T)
 	if stillOpen.Code != http.StatusOK {
 		t.Fatalf("owner GET after refusals: status=%d body=%s", stillOpen.Code, stillOpen.Body.String())
 	}
-	if page := apitest.DecodeBody[unsubscribeRequestPage](t, stillOpen); page.Total != 1 || page.Items[0].EventID != fmt.Sprintf("dispatch-%d", req.ID) {
+	testserver.NewTourContract(t).Hold(t, testserver.TableRoute(t, "GET /api/v2/agents/{session_id}/unsubscribe-requests"), stillOpen)
+	if page := apitest.DecodeBody[core.PageForTest[api.UnsubscribeRequestForTest]](t, stillOpen); page.Total != 1 || page.Items[0].EventID != fmt.Sprintf("dispatch-%d", req.ID) {
 		t.Fatalf("request did not stay open after refusals: %+v", page)
 	}
 }
@@ -570,11 +569,14 @@ func TestUnsubscribeRequestsAndReportIgnoreProjectScopeAndPrivateVisibility(t *t
 		SessionID: apitest.BrokerTestSession, By: user, Topics: []string{api.IssueSubscriberBaseForTest(privateFixture.Issue) + ".>"},
 	}, base.Add(2*time.Minute))
 
+	contract, listRoute := testserver.NewTourContract(t), testserver.TableRoute(t, "GET /api/v2/agents/{session_id}/unsubscribe-requests")
+	reportRoute := testserver.TableRoute(t, "PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report")
 	list := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/agents/"+apitest.BrokerTestSession+"/unsubscribe-requests", token, nil))
 	if list.Code != http.StatusOK {
 		t.Fatalf("GET unsubscribe-requests with project-named token: status=%d body=%s", list.Code, list.Body.String())
 	}
-	got := apitest.DecodeBody[unsubscribeRequestPage](t, list)
+	contract.Hold(t, listRoute, list)
+	got := apitest.DecodeBody[core.PageForTest[api.UnsubscribeRequestForTest]](t, list)
 	wantIDs := []string{
 		fmt.Sprintf("dispatch-%d", reqOwn.ID),
 		fmt.Sprintf("dispatch-%d", reqOther.ID),
@@ -594,12 +596,14 @@ func TestUnsubscribeRequestsAndReportIgnoreProjectScopeAndPrivateVisibility(t *t
 	if reportPrivate.Code != http.StatusNoContent {
 		t.Fatalf("PUT report on private-project request: status=%d body=%s, want 204", reportPrivate.Code, reportPrivate.Body.String())
 	}
+	contract.Hold(t, reportRoute, reportPrivate)
 
 	after := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/agents/"+apitest.BrokerTestSession+"/unsubscribe-requests", token, nil))
 	if after.Code != http.StatusOK {
 		t.Fatalf("GET after reporting private request: status=%d body=%s", after.Code, after.Body.String())
 	}
-	if page := apitest.DecodeBody[unsubscribeRequestPage](t, after); page.Total != 2 || len(page.Items) != 2 {
+	contract.Hold(t, listRoute, after)
+	if page := apitest.DecodeBody[core.PageForTest[api.UnsubscribeRequestForTest]](t, after); page.Total != 2 || len(page.Items) != 2 {
 		t.Fatalf("after reporting private request = %+v, want 2 remaining", page)
 	}
 }
@@ -630,6 +634,7 @@ func TestUnsubscribeRequestsPagesByOffsetWithLimitOneOldestFirst(t *testing.T) {
 		fmt.Sprintf("dispatch-%d", r2.ID),
 		fmt.Sprintf("dispatch-%d", r3.ID),
 	}
+	contract, listRoute := testserver.NewTourContract(t), testserver.TableRoute(t, "GET /api/v2/agents/{session_id}/unsubscribe-requests")
 	var seen []string
 	for offset := 0; offset < len(wantIDs); offset++ {
 		path := fmt.Sprintf("/api/v2/agents/%s/unsubscribe-requests?limit=1&offset=%d", apitest.BrokerTestSession, offset)
@@ -637,7 +642,8 @@ func TestUnsubscribeRequestsPagesByOffsetWithLimitOneOldestFirst(t *testing.T) {
 		if resp.Code != http.StatusOK {
 			t.Fatalf("GET %s: status=%d body=%s", path, resp.Code, resp.Body.String())
 		}
-		page := apitest.DecodeBody[unsubscribeRequestPage](t, resp)
+		contract.Hold(t, listRoute, resp)
+		page := apitest.DecodeBody[core.PageForTest[api.UnsubscribeRequestForTest]](t, resp)
 		if page.Total != 3 || page.Limit != 1 || page.Offset != offset || len(page.Items) != 1 {
 			t.Fatalf("offset %d page = %+v, want total=3 limit=1 offset=%d len(items)=1", offset, page, offset)
 		}
@@ -651,7 +657,8 @@ func TestUnsubscribeRequestsPagesByOffsetWithLimitOneOldestFirst(t *testing.T) {
 	if past.Code != http.StatusOK {
 		t.Fatalf("past-end GET: status=%d body=%s", past.Code, past.Body.String())
 	}
-	if page := apitest.DecodeBody[unsubscribeRequestPage](t, past); page.Total != 3 || len(page.Items) != 0 {
+	contract.Hold(t, listRoute, past)
+	if page := apitest.DecodeBody[core.PageForTest[api.UnsubscribeRequestForTest]](t, past); page.Total != 3 || len(page.Items) != 0 {
 		t.Fatalf("past-end page = %+v, want total=3 and empty items", page)
 	}
 }

@@ -1039,6 +1039,8 @@ const UnguardedReplacementsMetricForTest = unguardedReplacementsMetric
 
 var UnionMemberForTest = unionMember
 
+type UnsubscribeRequestForTest = unsubscribeRequest
+
 var V1RouteForTest = v1Route
 
 var WithAPIVersionForTest = withAPIVersion
