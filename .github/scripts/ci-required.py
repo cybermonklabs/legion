@@ -42,14 +42,10 @@ PUBLISH_ORDER = {
 }
 
 KNOWN_FAILURES = {
-    '//packages/claude-envoy:bun_test',
     '//packages/daemon/internal/core/workflow:workflow_test',
     '//packages/dispatch:e2e_cross_build_previous_store',
     '//packages/envoy-client:bun_test_dispatch',
     '//packages/envoy/internal/dispatch/delivery:delivery_test_shard_13',
-    '//packages/envoy/internal/dispatch/workflowstore:control_composed_workflows_live_manager',
-    '//packages/pi-legion:bun_test_controller_p0_api_fields',
-    '//scripts:bun_test_e2e_guide_links',
     '//scripts:parent_waits_held_boot_listing_test',
     '//scripts:parent_waits_held_boot_test',
     '//scripts:parent_waits_held_retry_test',
@@ -61,7 +57,6 @@ KNOWN_FAILURES = {
     '//scripts:parent_waits_retry_echo_test',
     '//scripts:parent_waits_retry_person_test',
     '//scripts:parent_waits_testing_echoes_test',
-    '//scripts/e2e/lib:bun_test_start_settings_checkout',
 }
 
 
