@@ -487,8 +487,9 @@ A write suggests the project-qualified topic when the client can read your subsc
 
 If your connection to Envoy drops, or your session stops and is resumed, what was sent to you
 directly, what was sent to a role you hold, and what was published on an issue topic you follow in
-the meantime still arrives once you are back, each message once and in the order it was
-published, for up to 72 hours. A person's BTW that arrives late this way starts no side turn, so
+the meantime still arrives once you are back, in the order it was published, for up to 72 hours.
+Each message arrives once, except that a crash can make your session show one again ([Messages a session missed](/legion/dispatch/envoy/#messages-a-session-missed)).
+A person's BTW that arrives late this way starts no side turn, so
 answer it with `dispatch message` and its `--in-reply-to` if it still matters. Where your listener
 cannot keep a consumer for your session (its NATS user lacks the grant, or it is of an earlier
 release), a missed message is recovered from the stream instead, marked as published while your

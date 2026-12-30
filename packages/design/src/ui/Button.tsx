@@ -24,7 +24,10 @@ const TEXT_LINK = `${CONTROL_TARGET} cursor-pointer select-none items-center tex
 const LINK_FITS = "inline-flex shrink-0 justify-center whitespace-nowrap";
 
 const WRAPS =
-  "h-auto! min-h-9 min-w-0 max-w-full shrink! whitespace-normal! text-left wrap-anywhere max-md:px-2! md:min-h-7";
+  "h-auto! min-h-9 min-w-0 max-w-full shrink! whitespace-normal! text-left wrap-anywhere md:min-h-7";
+
+const WRAPS_OVER_A_NOTE = `${WRAPS} py-[calc(0.5rem-1px)] max-md:px-2! md:py-[calc(0.25rem-1px)]`;
+
 const LINK_WRAPS = "inline-flex min-w-min text-left wrap-break-word";
 
 const LINK_TONE: Readonly<Record<LinkVariant, string>> = {
@@ -46,8 +49,15 @@ function isLink(variant: ButtonVariant | TextVariant): variant is LinkVariant {
   return variant === "link" || variant === "link-danger";
 }
 
-function pressLook(variant: ButtonVariant | TextVariant, square: boolean, wrap: boolean): string {
-  if (isStandard(variant)) return `${buttonLook(variant, square)}${wrap ? ` ${WRAPS}` : ""}`;
+function pressLook(
+  variant: ButtonVariant | TextVariant,
+  square: boolean,
+  wrap: boolean | "over-a-note"
+): string {
+  if (isStandard(variant)) {
+    const wraps = wrap === "over-a-note" ? WRAPS_OVER_A_NOTE : WRAPS;
+    return `${buttonLook(variant, square)}${wrap ? ` ${wraps}` : ""}`;
+  }
   if (isLink(variant)) return `${TEXT_LINK} ${wrap ? LINK_WRAPS : LINK_FITS} ${LINK_TONE[variant]}`;
   return OWN_LOOK[variant];
 }
@@ -87,7 +97,7 @@ export function PressButton({
     | {
         readonly square: false;
         readonly variant?: ButtonVariant | TextVariant;
-        readonly wrap?: boolean;
+        readonly wrap?: boolean | "over-a-note";
       }
   ) & { readonly children: ReactNode }) {
   const ownReasonId = useId();

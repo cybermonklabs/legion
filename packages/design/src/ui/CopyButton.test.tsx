@@ -1,7 +1,7 @@
 import { expect, mock, test } from "bun:test";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { CopyButton } from "./CopyButton";
-import { installClipboard } from "./clipboard-fixture";
+import { installClipboard, installExecCommand } from "./clipboard-fixture";
 
 test("CopyButton writes the exact text before confirming without moving focus", async () => {
   const { promise, resolve: finishCopy } = Promise.withResolvers<void>();
@@ -36,8 +36,7 @@ test("a refused clipboard write does not announce success", async () => {
     throw new Error("Clipboard permission denied");
   });
   const restore = installClipboard(writeText);
-  const original = Object.getOwnPropertyDescriptor(document, "execCommand");
-  Object.defineProperty(document, "execCommand", { configurable: true, value: () => false });
+  const restoreCommand = installExecCommand(() => false);
   try {
     render(<CopyButton label="Copy issue key" text="CORE-42" />);
     const button = screen.getByRole("button", { name: "Copy issue key" });
@@ -47,8 +46,7 @@ test("a refused clipboard write does not announce success", async () => {
     expect(writeText.mock.calls).toEqual([["CORE-42"]]);
     expect(screen.queryByText("Copied")).toBeNull();
   } finally {
-    if (original === undefined) Reflect.deleteProperty(document, "execCommand");
-    else Object.defineProperty(document, "execCommand", original);
+    restoreCommand();
     restore();
   }
 });
@@ -57,7 +55,6 @@ test("a browser's legacy copy writes the same selected text and restores focus a
   const restore = installClipboard(async () => {
     throw new Error("Clipboard API unavailable");
   });
-  const original = Object.getOwnPropertyDescriptor(document, "execCommand");
   const copy = mock((command: string) => {
     expect(command).toBe("copy");
     const field = document.querySelector<HTMLTextAreaElement>("textarea[readonly]");
@@ -66,7 +63,7 @@ test("a browser's legacy copy writes the same selected text and restores focus a
     expect(field?.selectionEnd).toBe(7);
     return true;
   });
-  Object.defineProperty(document, "execCommand", { configurable: true, value: copy });
+  const restoreCommand = installExecCommand(copy);
   try {
     render(
       <>
@@ -84,8 +81,7 @@ test("a browser's legacy copy writes the same selected text and restores focus a
     expect(document.querySelector("textarea[readonly]")).toBeNull();
     expect(document.activeElement).toBe(button);
   } finally {
-    if (original === undefined) Reflect.deleteProperty(document, "execCommand");
-    else Object.defineProperty(document, "execCommand", original);
+    restoreCommand();
     restore();
   }
 });
@@ -93,9 +89,8 @@ test("a browser's legacy copy writes the same selected text and restores focus a
 test("a refused copy leaves the focus where the reader moved it while the browser asked", async () => {
   const { promise, reject: refuse } = Promise.withResolvers<void>();
   const restore = installClipboard(() => promise);
-  const original = Object.getOwnPropertyDescriptor(document, "execCommand");
   const copy = mock(() => true);
-  Object.defineProperty(document, "execCommand", { configurable: true, value: copy });
+  const restoreCommand = installExecCommand(copy);
   try {
     render(
       <>
@@ -116,8 +111,7 @@ test("a refused copy leaves the focus where the reader moved it while the browse
     expect(taken).not.toHaveBeenCalled();
     expect(document.activeElement).toBe(comment);
   } finally {
-    if (original === undefined) Reflect.deleteProperty(document, "execCommand");
-    else Object.defineProperty(document, "execCommand", original);
+    restoreCommand();
     restore();
   }
 });

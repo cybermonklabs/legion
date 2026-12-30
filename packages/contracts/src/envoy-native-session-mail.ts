@@ -6,14 +6,14 @@ import {
   type NativeHeaders,
   parseSequence,
 } from "./envoy-native-frames";
-import { requestId } from "./envoy-native-heartbeat";
-import { RecordReader } from "./envoy-native-record-reader";
+import { RecordReader, requestId } from "./envoy-native-record-reader";
 import {
   answerText,
   count,
   type Field,
   isWord,
   list,
+  mailboxes,
   mapText,
   milliseconds,
   present,
@@ -22,7 +22,7 @@ import {
   storeId,
   word,
 } from "./envoy-native-session-call";
-import { AGENT_INPUT_REFUSED, isNativeSessionId } from "./envoy-native-subjects";
+import { AGENT_INPUT_REFUSED } from "./envoy-native-subjects";
 import {
   checked,
   DIGEST_HEX_LENGTH,
@@ -37,6 +37,7 @@ export {
   SESSION_CALL_REFUSALS,
   SESSION_STORE_ID_MAX_BYTES,
   SESSION_STORE_ID_PATTERN,
+  SESSION_WORD_MAX_BYTES,
   SESSION_WORD_PATTERN,
   type SessionCallAnswer,
   type SessionCallRefusal,
@@ -174,8 +175,8 @@ export interface SessionNewerCopy extends SessionCopyName {
 
 /**
  * A copy that could be named and not read, and why. A session refuses it alone, but for a live copy with a
- * wrong header (`decodeSessionLiveCopy`). `word` is its kind where that could be read. `before` and
- * `list_seq` are absent where they could not.
+ * wrong header (`decodeSessionLiveCopy`), and for one of `given_again`, which a receipt names. `word` is its
+ * kind where that could be read. `before` and `list_seq` are absent where they could not.
  */
 export interface SessionUnreadableCopy extends SessionCopyId {
   readonly before?: bigint;
@@ -292,20 +293,6 @@ export interface SessionRefuseRequest {
 const DIGEST = `${DIGEST_HEX_LENGTH} lowercase hexadecimal characters`;
 function messageId(reader: RecordReader): string {
   return reader.matching("message_id", isDigestHex, DIGEST);
-}
-
-function mailboxes<T>(
-  reader: RecordReader,
-  key: string,
-  read: (mailboxes: RecordReader, session: string) => T
-): ReadonlyMap<string, T> {
-  const members = reader.object(key);
-  return new Map(
-    members.names().map((session) => {
-      if (!isNativeSessionId(session)) members.fail("names no session id of the native path");
-      return [session, read(members, session)];
-    })
-  );
 }
 
 function ownLogId(reader: RecordReader, logId: string): string {

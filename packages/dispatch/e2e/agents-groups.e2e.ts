@@ -24,7 +24,7 @@ import {
   patchIssue,
   replyToMessageDelivery,
 } from "./api";
-import { designFindings, NOTHING_READ } from "./design-audits";
+import { coveredPresses, wordsUnder } from "./design-audits";
 import { expectFootClear } from "./foot-probe";
 import { pendingWrites } from "./keyed-writes";
 import { expectRailAgents } from "./rail";
@@ -467,7 +467,7 @@ test("an agent row stands at the height recorded for its width @phone", async ({
   }
 });
 
-// SLOW(>=2s): three sessions seeded and one page load on a phone.
+// SLOW(>=2s): four sessions seeded, one page load on a phone, and nine rows measured.
 test("on a phone the copy buttons of an agent row stand beside a short name, and no press area covers another control @phone @phone-only", async ({
   browser,
 }) => {
@@ -475,25 +475,137 @@ test("on a phone the copy buttons of an agent row stand beside a short name, and
     [TALKER, "Talker"],
     [SILENT, "Planner"],
     [DOZING, "Reviewer"],
+    [SLEEPER, "Implementer"],
   ] as const;
   await setLiveSessions(named.map(([id, title]) => session(id, title)));
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
     await page.goto("/agents");
-    for (const [id, title] of named) {
-      const row = agentRow(page, id);
-      await row.evaluate((element) => element.scrollIntoView({ block: "center" }));
-      const name = await boxOf(row.locator("[data-agent-toggle]"));
-      for (const copy of [`Copy session ID ${id}`, `Copy session title ${title}`]) {
-        const button = await boxOf(row.getByRole("button", { exact: true, name: copy }));
-        expect.soft(button.top, `"${copy}" is on a line under the name`).toBeLessThan(name.bottom);
-        expect.soft(button.height, `"${copy}" is lower than a finger`).toBeGreaterThanOrEqual(44);
+    for (const [width, fitting] of [
+      [390, 4],
+      [375, 3],
+      [360, 2],
+    ] as const) {
+      await page.setViewportSize({ height: 844, width });
+      for (const [id, title] of named.slice(0, fitting)) {
+        const row = agentRow(page, id);
+        await row.evaluate((element) => element.scrollIntoView({ block: "center" }));
+        const name = await boxOf(row.locator("[data-agent-toggle]"));
+        const said = `at ${width} px, in the row of ${title}`;
+        for (const copy of [`Copy session ID ${id}`, `Copy session title ${title}`]) {
+          const button = await boxOf(row.getByRole("button", { exact: true, name: copy }));
+          expect
+            .soft(button.top, `${said}, "${copy}" is on a line under the name`)
+            .toBeLessThan(name.bottom);
+          expect
+            .soft(button.height, `${said}, "${copy}" is lower than a finger`)
+            .toBeGreaterThanOrEqual(44);
+        }
+        expect.soft(await coveredPresses(page, `[data-agent-row="${id}"]`), said).toEqual([]);
       }
-      const covered = (await designFindings(page, `[data-agent-row="${id}"]`, "presses")).filter(
-        (finding) => finding.startsWith(NOTHING_READ) || finding.endsWith("'s press square")
-      );
-      expect.soft(covered, `the row of ${title}`).toEqual([]);
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): two sessions seeded, and one page load and eight copies at each of three sizes.
+test("the note of a copy in an agent row covers no words, on a phone, on a wide touch screen and with a 32 px font at 280 px @phone @phone-only", async ({
+  browser,
+}) => {
+  const named = [
+    [TALKER, "Planner"],
+    [SILENT, "Release coordinator of the nightly pipeline"],
+  ] as const;
+  await setLiveSessions(named.map(([id, title]) => session(id, title)));
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.addInitScript(() => {
+      navigator.clipboard.writeText = () =>
+        document.documentElement.hasAttribute("data-refuse-copies")
+          ? Promise.reject(new Error("refused"))
+          : Promise.resolve();
+      document.execCommand = () => false;
+    });
+    for (const [width, font] of [
+      [390, 16],
+      [1280, 16],
+      [280, 32],
+    ] as const) {
+      await page.setViewportSize({ height: 844, width });
+      await page.goto("/agents");
+      await page.evaluate((size) => {
+        document.documentElement.style.fontSize = `${size}px`;
+      }, font);
+      for (const says of ["Copied", "Copy failed"]) {
+        await page.evaluate(
+          (refuse) => document.documentElement.toggleAttribute("data-refuse-copies", refuse),
+          says === "Copy failed"
+        );
+        for (const [id, title] of named) {
+          for (const copy of [`Copy session ID ${id}`, `Copy session title ${title}`]) {
+            const button = agentRow(page, id).getByRole("button", { exact: true, name: copy });
+            const part = button.locator("..");
+            await button.tap();
+            const note = part.getByRole("status");
+            await expect(note).toHaveText(says);
+            const said = `at ${width} px with a font of ${font} px, "${says}" of "${copy}"`;
+            expect.soft(await wordsUnder(note), said).toEqual([]);
+            if (says === "Copied") continue;
+            expect.soft(await wordsUnder(part.locator("code")), `${said}, its text`).toEqual([]);
+          }
+        }
+      }
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): one session seeded and three page loads on a phone.
+test("on a phone a refused copy leaves both copy buttons of an agent row whole and apart @phone @phone-only", async ({
+  browser,
+}) => {
+  const title = "Legion implementer of the nightly release pipeline and its notes";
+  expect(title).toHaveLength(64);
+  await setLiveSessions([session(TALKER, title)]);
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.addInitScript(() => {
+      navigator.clipboard.writeText = () => Promise.reject(new Error("refused"));
+      document.execCommand = () => false;
+    });
+    const row = agentRow(page, TALKER);
+    const id = row.getByRole("button", { exact: true, name: `Copy session ID ${TALKER}` });
+    const name = row.getByRole("button", { exact: true, name: `Copy session title ${title}` });
+    const places = async () => {
+      const [card, ...faces] = await Promise.all([row, id, name].map((part) => part.boundingBox()));
+      if (!card || !faces[0] || !faces[1]) throw new Error("the row draws no copy buttons");
+      return { card, id: faces[0], name: faces[1] };
+    };
+    for (const refused of [["title"], ["ID"], ["ID", "title"]]) {
+      await page.goto("/agents");
+      await expect(id).toBeVisible();
+      const before = await places();
+      if (refused.includes("ID")) await id.tap();
+      if (refused.includes("title")) await name.tap();
+      await expect(row.getByText("Copy failed", { exact: true })).toHaveCount(refused.length);
+      const after = await places();
+      const said = `with ${refused.join(" and ")} refused`;
+      expect.soft(after.id.width, `${said}, the ID button is narrower`).toBe(before.id.width);
+      expect
+        .soft(after.name.width, `${said}, the title button is narrower`)
+        .toBe(before.name.width);
+      const apart =
+        after.id.x + after.id.width <= after.name.x || after.id.y + after.id.height <= after.name.y;
+      expect.soft(apart, `${said}, the ID button lies under the title button`).toBe(true);
+      expect
+        .soft(after.name.x + after.name.width, `${said}, the title button leaves the row`)
+        .toBeLessThanOrEqual(after.card.x + after.card.width);
+      expect.soft(await coveredPresses(page, `[data-agent-row="${TALKER}"]`), said).toEqual([]);
     }
   } finally {
     await context.close();

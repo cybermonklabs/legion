@@ -38,7 +38,7 @@ import {
   replyToMessageDelivery,
 } from "./api";
 import { recordClipboard } from "./clipboard";
-import { designFindings, NOTHING_READ } from "./design-audits";
+import { coveredPresses } from "./design-audits";
 import { holdFirstRequest } from "./editor";
 import { listTrigger, pickFromList } from "./filters";
 import { inboxList } from "./inbox-pane";
@@ -1841,11 +1841,7 @@ test("on a wide touch screen the press areas of an agent row's copy buttons cove
       Math.min(copy.x + copy.width, pill.x + pill.width) - Math.max(copy.x, pill.x),
       "Waiting on agent is not under the copy button"
     ).toBeGreaterThan(0);
-    const root = `[data-agent-row="${planner.session_id}"]`;
-    const covered = (await designFindings(page, root, "presses")).filter(
-      (finding) => finding.startsWith(NOTHING_READ) || finding.endsWith("'s press square")
-    );
-    expect(covered).toEqual([]);
+    expect(await coveredPresses(page, `[data-agent-row="${planner.session_id}"]`)).toEqual([]);
   } finally {
     await context.close();
     await setLiveSessions([]);

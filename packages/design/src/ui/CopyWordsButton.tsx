@@ -21,7 +21,7 @@ export function CopyWordsButton({ label, marks, text, words }: CopyWordsButtonPr
         square={false}
         title={label}
         variant="ghost"
-        wrap
+        wrap="over-a-note"
       >
         <Icon name="copy" />
         <span {...marks} className="relative select-text">
@@ -32,7 +32,7 @@ export function CopyWordsButton({ label, marks, text, words }: CopyWordsButtonPr
         className={
           failed
             ? ""
-            : "pointer-events-none absolute end-0 top-full z-10 rounded-sm bg-surface px-1"
+            : "pointer-events-none absolute end-0 top-[calc(100%-0.5rem)] z-10 rounded-sm bg-surface px-1 leading-none md:top-[calc(100%-0.25rem)]"
         }
         status={status}
       />

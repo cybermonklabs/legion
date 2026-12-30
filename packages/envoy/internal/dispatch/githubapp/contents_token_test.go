@@ -288,3 +288,43 @@ func TestScopedMintRefusesAnotherRepository(t *testing.T) {
 		})
 	}
 }
+
+func TestAScopedMintSendsItsExactSelectorAndPermission(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		permission, access string
+		mint               func(*Client, context.Context, string, string) (string, time.Time, error)
+		want               string
+	}{
+		{"checks", "write", (*Client).RepositoryChecksToken, `{"permissions":{"checks":"write"},"repository_ids":[11]}`},
+		{"contents", "read", (*Client).RepositoryContentsToken, `{"permissions":{"contents":"read"},"repository_ids":[11]}`},
+		{"pull_requests", "write", (*Client).RepositoryPullRequestsToken, `{"permissions":{"pull_requests":"write"},"repository_ids":[11]}`},
+	} {
+		t.Run(row.permission, func(t *testing.T) {
+			client, fake := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/repos/acme/web/installation":
+					_, _ = fmt.Fprint(w, `{"id":7,"permissions":{"checks":"write","contents":"read","pull_requests":"write","metadata":"read"}}`)
+				case "/repos/acme/web":
+					_, _ = fmt.Fprint(w, `{"id":11,"full_name":"acme/web"}`)
+				case "/app/installations/7/access_tokens":
+					if _, scoped := scopedMintRequest(t, w, r); !scoped {
+						return
+					}
+					w.WriteHeader(http.StatusCreated)
+					_, _ = fmt.Fprintf(w, `{"token":"ghs_scoped","expires_at":%q,"permissions":{%q:%q},"repositories":[{"id":11,"full_name":"acme/web"}]}`,
+						time.Now().Add(time.Hour).Format(time.RFC3339), row.permission, row.access)
+				default:
+					t.Errorf("unexpected GitHub path: %s", r.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			})
+			if token, _, err := row.mint(client, t.Context(), "acme", "web"); err != nil || token != "ghs_scoped" {
+				t.Fatalf("the scoped mint = %q, %v; want ghs_scoped", token, err)
+			}
+			if sent := fake.last(t); sent.path != "/app/installations/7/access_tokens" || sent.body != row.want {
+				t.Errorf("the scoped mint sent %s to %s, want exactly %s", sent.body, sent.path, row.want)
+			}
+		})
+	}
+}
