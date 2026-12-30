@@ -12,8 +12,11 @@ const (
 	principalIdentity  = "oidc:"
 )
 
+// Principal is who the caller's session is recorded and compared as. An omitted project counts as a
+// listed one, so that a token that lost its project stays who it was and never becomes the token of
+// the same person that lists none.
 func (c Caller) Principal() string {
-	return oauthwire.Principal(oauthwire.OnBehalfOf(c.Person, c.Service, c.Consented != nil, c.SignIn), c.ProjectScope, c.Projects, c.ReadOnly)
+	return oauthwire.Principal(oauthwire.OnBehalfOf(c.Person, c.Service, c.Consented != nil, c.SignIn), c.ProjectScope, withOmitted(c.Projects, c.OmittedProjects), c.ReadOnly)
 }
 
 func IdentityPrincipal(subject string) string {
