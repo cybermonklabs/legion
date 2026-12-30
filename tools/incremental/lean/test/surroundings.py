@@ -339,12 +339,18 @@ LINKED = 'name = "tools"\nbuildDir = "blink"\n\n[[lean_lib]]\nname = "Tools"\n'
 SPADE = "def spade : Nat := 3\n"
 OF_SPADE = '\n[[lean_lib]]\nname = "Spade"\n'
 SPADED = files() | {"lakefile.toml": TOOLED + LIB + OF_SPADE, "Garden.lean": "import Garden.B\nimport Spade\n", "Spade.lean": SPADE, "tools/lakefile.toml": LINKED, "tools/Tools.lean": TOOLS["Tools.lean"]}
+# The same package with the build directory of the project by `..`; one whose `..` comes after a link, where the file system goes up
+# from where the link leads (`build` of the project) and the text from the link (`tools/build`), and Lake writes to the one and
+# reads from the other; and C code above the project.
+DOTTED = LINKED.replace('"blink"', '"../.lake/build"')
+AFTER_LINK = TOOLS["lakefile.toml"].replace("\n\n", '\nbuildDir = "blink/../build"\n\n', 1)
+ABOVE = TOOLS["lakefile.toml"].replace("\n\n", '\nirDir = "../../../../outside/ir"\n\n', 1)
 
 
-def spade_moves(to_tools):
+def spade_moves(to_tools, tools=LINKED):
     """`Spade` goes to the package, or back to the project."""
     there, here = ("tools/Spade.lean", "Spade.lean") if to_tools else ("Spade.lean", "tools/Spade.lean")
-    return also(write("lakefile.toml", TOOLED + LIB + ("" if to_tools else OF_SPADE)), write("tools/lakefile.toml", LINKED + (OF_SPADE if to_tools else "")), remove(here), write(there, SPADE))
+    return also(write("lakefile.toml", TOOLED + LIB + ("" if to_tools else OF_SPADE)), write("tools/lakefile.toml", tools + (OF_SPADE if to_tools else "")), remove(here), write(there, SPADE))
 
 
 # Compile-time code that looks for a module in one directory after another. An earlier one counts, also when it has only a directory of
@@ -1378,13 +1384,33 @@ CASES = {
         outside={f"tools/{path}": text for path, text in TOOLS.items()},
         says="the engine keeps only files below the project",
     ),
-    "package-files-beside": Case(
-        "a package that puts its C code above the project",
+    "package-files-by-dots": Case(
+        "a package that puts its C code in a directory of its own by `..` from its build directory",
         files()
         | {"lakefile.toml": TOML + '\n[[require]]\nname = "tools"\npath = "tools"\n' + LIB, "Garden/A.lean": HAMMER}
         | {"tools/lakefile.toml": TOOLS["lakefile.toml"].replace("\n\n", '\nirDir = "../../outside/ir"\n\n', 1), "tools/Tools.lean": TOOLS["Tools.lean"]},
         two_changes("tools/Tools.lean", TOOLS["Tools.lean"], "def hammer : Nat := 2\n"),
-        says="is no path below the project",
+        packages=("tools",),
+    ),
+    "package-files-above": Case(
+        "a package that puts its C code above the project, and a module that imports one of its modules",
+        files() | {"lakefile.toml": TOOLED + LIB, "Garden/A.lean": HAMMER, "tools/lakefile.toml": ABOVE, "tools/Tools.lean": TOOLS["Tools.lean"]},
+        two_changes("tools/Tools.lean", TOOLS["Tools.lean"], "def hammer : Nat := 2\n"),
+        says="is outside the project",
+    ),
+    "build-dir-beside": Case(
+        "the build directory of the project is beside it",
+        files() | {"lakefile.toml": TOML + 'buildDir = "../build"\n' + LIB},
+        two_changes("Garden/A.lean", A, "def Garden.a : Nat := 2\n"),
+        says="is outside the project",
+    ),
+    "package-by-dots-after-a-link": Case(
+        "a package whose build directory has `..` after a link, so that it is elsewhere than its text says: Lake fails too",
+        files() | {"lakefile.toml": TOOLED + LIB, "Garden/A.lean": HAMMER, "deep/keep": "", "tools/lakefile.toml": AFTER_LINK, "tools/Tools.lean": TOOLS["Tools.lean"]},
+        two_changes("tools/Tools.lean", TOOLS["Tools.lean"], "def hammer : Nat := 2\n"),
+        first=[link("tools/blink", "../deep")],
+        packages=("tools",),
+        says="has `..` after a link",
     ),
     "package-inside": Case(
         "a package in a directory of the project",
@@ -1418,6 +1444,13 @@ CASES = {
         [("it goes to the package", spade_moves(True)), ("and back", spade_moves(False)), ("nothing changes", nothing), ("it goes again", spade_moves(True)), ("nor now", nothing)],
         first=[link("tools/blink", "../.lake/build")],
         packages=("tools",),
+    ),
+    "package-by-dots": Case(
+        "a module goes to a package whose build directory is that of the project by `..`, and back, and the project goes elsewhere",
+        SPADED | {"tools/lakefile.toml": DOTTED},
+        [("it goes to the package", spade_moves(True, DOTTED)), ("and back", spade_moves(False, DOTTED)), ("nothing changes", nothing), ("it goes again", spade_moves(True, DOTTED)), ("the project is elsewhere", elsewhere())],
+        packages=("tools",),
+        kept={"the project is elsewhere": ("Garden", "Garden.A", "Garden.B", "Spade")},
     ),
     "two-libraries": Case(
         "two libraries that have a module, with other settings",

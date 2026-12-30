@@ -66,6 +66,7 @@ A `lean` that still runs then writes into its own directory only, and the next p
 
 The directories for `.olean` and `.c` files are places of the engine: `lib <package>` and `ir <package>`.
 So after another `buildDir`, `leanLibDir` or `irDir` the engine puts the kept files into the new directory, as Lake does.
+A directory with `..` in its path is taken by its text without the `..`, where that leads to the same directory.
 
 ## When a file of the toolchain changes
 
@@ -123,7 +124,9 @@ A module fails here, with the reason, where this plug-in would not build it as `
 - its library or package needs targets that are built first (`needs`, `extraDepTargets`); `needs` may name an `input_file` or an `input_dir` that is there, since the engine asks for what a compile reads there;
 - it imports a module that several packages have, or the root of a program;
 - a default target names it as a module of one library, and an import finds it in another one, which compiles it in another way: `lake build` takes the one that it comes to first, which the names of the importers decide, and this plug-in does not follow that;
-- its package lies outside the project's directory.
+- its package lies outside the project's directory;
+- a directory of its outputs lies outside the project's directory, as `buildDir = "../build"` puts it. Two checkouts beside each other then share that directory: with `lake build` in one and then in the other, the second build replaces the first one's `.olean` files, and the next build in the first checkout replaces them again;
+- a directory of its outputs has `..` after a link. The file system goes up from where the link leads, so Lake writes the files there, and its importers read them where the text without the `..` leads; `lake build` fails too.
 
 Modules that import each other stop the whole build, and `lake build` builds the others.
 
