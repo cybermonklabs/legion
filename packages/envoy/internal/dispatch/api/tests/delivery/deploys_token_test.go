@@ -28,7 +28,8 @@ import (
 
 const (
 	deploysRouteRefusal = "this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (" +
-		"POST /api/v1/deploys, GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me)"
+		"POST /api/v1/deploys, GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me) and the caller-introspection routes (" +
+		"POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran"
 )
 
 func requireDeploysTokenRefusal(t *testing.T, method, path string, response *httptest.ResponseRecorder, message string) {

@@ -53,7 +53,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			},
 		},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
-		Refusals: core.DocumentRefusals(
+		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(
 			core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.IssueClosedRefusal, core.IssueStatusInvalidRefusal,
 			core.ParentStatusConflictRefusal,
 			apicode.Refusal{Condition: apicode.IssueChecksUnpassed, Code: apicode.IssueChecksNotPassing},
@@ -67,7 +67,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			apicode.Refusal{Condition: apicode.IssueSequenceMoved, Code: apicode.IssueChanged},
 			apicode.Refusal{Condition: apicode.ParentLockContended, Code: apicode.ParentContended},
 			core.DocumentPastSizeBoundRefusal,
-		),
+		)...),
 		RefusalForm: core.RefusalProblem,
 	}
 })

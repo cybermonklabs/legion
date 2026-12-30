@@ -65,7 +65,7 @@ func planWritePolicy(route core.ApiRoute, policy *apirefusal.RoutePolicy) *apire
 		return policy
 	}
 	planned := *policy
-	planned.HandlerCodes = policy.HandlerCodes.With(apicode.GoingPlanChanged)
+	planned.HandlerCodes = policy.HandlerCodes.With(apicode.GoingPlanChanged, apicode.IssueChanged, apicode.NotFound)
 	return &planned
 }
 

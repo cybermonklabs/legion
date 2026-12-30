@@ -260,8 +260,9 @@ func TestAProblemRefusalCarriesItsInvocationStepsUnderAMemberOfTheirOwn(t *testi
 	if index < 0 {
 		t.Fatal("the route table holds no DELETE /api/v2/comments/{id}")
 	}
-	route := routes[index]
+	route, plain := routes[index], routes[index]
 	route.RefusalForm = core.RefusalProblem
+	plain.RefusalForm = core.RefusalPlain
 	rendered, err := api.RenderV2OpenAPIDocumentForTest([]core.ApiRouteForTest{route}, false)
 	if err != nil {
 		t.Fatal(err)
@@ -270,13 +271,16 @@ func TestAProblemRefusalCarriesItsInvocationStepsUnderAMemberOfTheirOwn(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	mux := http.NewServeMux()
-	mux.Handle(route.Method+" "+route.Pattern, api.ServerRouteHandlerForTest(rig.Served, route))
-	probe := func(request *http.Request) *httptest.ResponseRecorder {
-		response := httptest.NewRecorder()
-		mux.ServeHTTP(response, request)
-		return response
+	served := func(route core.ApiRouteForTest) func(*http.Request) *httptest.ResponseRecorder {
+		mux := http.NewServeMux()
+		mux.Handle(route.Method+" "+route.Pattern, api.ServerRouteHandlerForTest(rig.Served, route))
+		return func(request *http.Request) *httptest.ResponseRecorder {
+			response := httptest.NewRecorder()
+			mux.ServeHTTP(response, request)
+			return response
+		}
 	}
+	probe := served(route)
 	digest := strings.Repeat("a", 64)
 	invoke := func(serve func(*http.Request) *httptest.ResponseRecorder, request *http.Request, key string) *httptest.ResponseRecorder {
 		t.Helper()
@@ -302,7 +306,7 @@ func TestAProblemRefusalCarriesItsInvocationStepsUnderAMemberOfTheirOwn(t *testi
 	testserver.AwaitBackgroundWrites(t, rig.Served)
 	refused := invoke(probe, person(http.MethodDelete, target, nil), "problem-refusal")
 	again := invoke(probe, person(http.MethodDelete, target, nil), `"problem-refusal"`)
-	stored := invoke(rig.Serve, person(http.MethodDelete, target, nil), "plain-refusal")
+	stored := invoke(served(plain), person(http.MethodDelete, target, nil), "plain-refusal")
 	if steps := apitest.DecodeBody[map[string]json.RawMessage](t, stored)["steps"]; stored.Code != http.StatusForbidden ||
 		stored.Header().Get("Content-Type") != "application/json" || string(steps) != `[{"key":"z-note","state":"answered","status":201}]` {
 		t.Fatalf("the plain route's refusal under the invocation: %d %s %s, want a plain 403 whose steps name z-note", stored.Code, stored.Header().Get("Content-Type"), stored.Body)

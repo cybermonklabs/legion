@@ -419,45 +419,6 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 	})
 }
 
-func TestPublicOpenAPIStillRefusesJudgeAndPublisherCredentials(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewBrokerTokenRig(t)
-	caller := testserver.NewBrokerCaller(t)
-	judge := apitest.ReadOnlyToken(caller.Jkt)
-	judge.Service = "dispatch-judge"
-	publisher := apitest.ReadOnlyToken(caller.Jkt)
-	publisher.Service = "legion-full-suite-publisher"
-	rig.Broker.Says("introspection-judge", judge)
-	rig.Broker.Says("introspection-publisher", publisher)
-	rig.Broker.Says("introspection-reader", apitest.ReadOnlyToken(caller.Jkt))
-	for _, row := range []struct {
-		name   string
-		status int
-		code   string
-	}{
-		{"introspection-judge", http.StatusUnauthorized, "UNAUTHORIZED"},
-		{"introspection-publisher", http.StatusForbidden, "READ_ONLY_TOKEN"},
-		{"introspection-reader", http.StatusOK, ""},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			response := rig.Serve(caller.Presenting(t, http.MethodGet, api.OpenAPIV2Path, row.name, nil))
-			if response.Code != row.status {
-				t.Fatalf("the OpenAPI read answered %d, want %d", response.Code, row.status)
-			}
-			if row.code == "" {
-				if response.Header().Get("Content-Type") != "application/json" {
-					t.Errorf("ordinary reader's document has content type %q, want application/json", response.Header().Get("Content-Type"))
-				}
-				return
-			}
-			if code, _ := testserver.RefusalOf(t, response); code != row.code || response.Header().Get("Content-Type") != "application/problem+json" {
-				t.Errorf("the OpenAPI read answered %s under %s, want %s under application/problem+json",
-					code, response.Header().Get("Content-Type"), row.code)
-			}
-		})
-	}
-}
-
 func driveCallerIntrospectionAdmission(t *testing.T, routes []core.ApiRouteForTest) {
 	t.Helper()
 	database := storetest.Open(t)

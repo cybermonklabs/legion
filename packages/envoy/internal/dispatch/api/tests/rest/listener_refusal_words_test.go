@@ -133,8 +133,9 @@ func (p plantedCIEvidence) ReadHeads(context.Context, []cievents.HeadRef) ([]cie
 //nolint:paralleltest // it swaps the default logger (captureDebugLog, logtest.SetDefault).
 func TestAnUnreadCIRecordOfAnAbsentJobResultNamesNoneOfItsWords(t *testing.T) {
 	const canary = "ghs_" + "canaryOfAnUnreadCIRecord"
+	_, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	logged := apitest.CaptureDebugLog(t)
-	s := testserver.DirectServer(core.Deps{CIEvidence: plantedCIEvidence{canary: canary}})
+	s := testserver.DirectServer(core.Deps{Store: database, CIEvidence: plantedCIEvidence{canary: canary}})
 	var check api.ResolvedCheckForTest
 	check.BlockID, check.Attributes.CICheck = "c1", "test"
 	subject := *core.NewCheckStateSubjectForTest(core.CheckStateSubjectFieldsForTest{Repo: "acme/widgets", Head: strings.Repeat("ab", 20)})

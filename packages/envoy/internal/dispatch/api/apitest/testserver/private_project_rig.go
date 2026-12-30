@@ -116,9 +116,9 @@ func (rig *PrivateProjectRig) RefusedAsMissing(t *testing.T, keys []string, stat
 func (rig *PrivateProjectRig) UnmarkKeptRefusals(t *testing.T, keys ...string) {
 	t.Helper()
 	unmarked, err := rig.Database.Pool.Exec(t.Context(), `
-		update request_keys set headers = headers - $2::text
-		where idempotency_key = any($1) and headers ? $2::text
-	`, keys, api.StoredProblemRepresentationForTest)
+		update request_keys set headers = headers - $2::text[]
+		where idempotency_key = any($1) and headers ?& $2::text[]
+	`, keys, []string{api.StoredProblemRepresentationForTest, api.StoredOwnRefusalForTest})
 	if err != nil {
 		t.Fatalf("take this build's marks off the kept refusals: %v", err)
 	}

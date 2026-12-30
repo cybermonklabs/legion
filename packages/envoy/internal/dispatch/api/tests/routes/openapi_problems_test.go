@@ -130,8 +130,12 @@ func holdV2Problems(t *testing.T, document map[string]any, routes []core.ApiRout
 			continue
 		}
 		bound++
-		if def := apitest.OpenAPIAt(responses, "default", "content"); referenceOf(def, apirefusal.ProblemContentType) != "Problem" || len(def) != 1 {
-			t.Errorf("%s is in the problem form, and its default answer lists %v, want Problem under %s alone", name, def, apirefusal.ProblemContentType)
+		problem := "Problem"
+		if core.KeyedMethodForTest(route) {
+			problem = "ProblemWithInvocationSteps"
+		}
+		if def := apitest.OpenAPIAt(responses, "default", "content"); referenceOf(def, apirefusal.ProblemContentType) != problem || len(def) != 1 {
+			t.Errorf("%s is in the problem form, and its default answer lists %v, want %s under %s alone", name, def, problem, apirefusal.ProblemContentType)
 		}
 		for _, status := range slices.Sorted(maps.Keys(responses)) {
 			code, err := strconv.Atoi(status)
