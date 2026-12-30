@@ -67,7 +67,7 @@ func TestAViewerGetsTheAgentsLastLines(t *testing.T) {
 	p.mu.Unlock()
 	p.sayEnded()
 	got, err := io.ReadAll(lines)
-	require.NoError(t, err)
+	require.ErrorIs(t, err, io.EOF)
 	require.True(t, string(got) == last, "%d of %d bytes came", len(got), len(last))
 	p.program.WaitExit(t, "the agent's end")
 }
