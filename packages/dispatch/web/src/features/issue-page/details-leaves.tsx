@@ -2,7 +2,6 @@ import {
   type ReactNode,
   type Ref,
   type RefObject,
-  useCallback,
   useEffect,
   useRef,
   useState,
@@ -57,8 +56,6 @@ export interface ListPages<E extends Element> {
   readonly drawn: number;
   readonly list: RefObject<E | null>;
   readonly more: (count: number, options?: ListMore) => ListMoreValue | null;
-  readonly reveal: (count: number) => void;
-  readonly words: ListMoreValue["words"];
 }
 
 export interface ListMore {
@@ -69,12 +66,9 @@ export function useListPages<E extends Element = HTMLElement>(): ListPages<E> {
   const [drawn, setDrawn] = useState(LIST_PAGE);
   const { busy, press } = usePressAndFocus();
   const list = useRef<E>(null);
-  const reveal = useCallback((count: number) => setDrawn(Math.max(LIST_PAGE, count)), []);
   return {
     drawn,
     list,
-    reveal,
-    words: LIST_MORE_WORDS,
     more: (count, { entry = (index: number) => list.current?.children[index] } = {}) => {
       if (count <= drawn) return null;
       return {
@@ -82,7 +76,7 @@ export function useListPages<E extends Element = HTMLElement>(): ListPages<E> {
         left: count - drawn,
         onMore: () =>
           void press({
-            draw: () => reveal(drawn + LIST_PAGE),
+            draw: () => setDrawn(drawn + LIST_PAGE),
             focusTarget: () => entry(drawn),
           }),
         words: LIST_MORE_WORDS,

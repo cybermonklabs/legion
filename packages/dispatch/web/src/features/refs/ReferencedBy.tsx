@@ -27,12 +27,7 @@ import { DeletedBody, EditedMark } from "./PostMarks";
 import { postDeletion } from "./post-marks";
 import { referencesQuery, standsFailed, useNewIssuePageFreshness } from "./reference-target";
 import { referenceTriggerProps } from "./reference-trigger";
-import {
-  blockItem,
-  citesFromIssueConversation,
-  edgesBySource,
-  referencedByRowKey,
-} from "./referenced-by-keys";
+import { blockItem, edgesBySource, referencedByRowKey } from "./referenced-by-keys";
 import { drawsEdge, NODE_LABELS } from "./referenced-by-kinds";
 import type { SourceSize } from "./referenced-by-pages";
 import type { DispatchReferenceRoute } from "./routes";
@@ -52,20 +47,6 @@ const STRUCTURAL_LABELS: Partial<Record<GraphEdge["kind"], string>> = {
   replies_to: "Reply",
   serves: "served by",
 };
-
-function listedEdges<E extends GraphEdge>(
-  edges: readonly E[] | null | undefined,
-  reference: string,
-  page: boolean
-): E[] | undefined {
-  const drawn = edges?.filter(drawsEdge);
-  const route = page ? parseNodeReference(reference) : undefined;
-  const issueKey = route !== undefined && "key" in route ? route.key : undefined;
-  if (issueKey === undefined) {
-    return drawn;
-  }
-  return drawn?.filter((edge) => !citesFromIssueConversation(edge, issueKey));
-}
 
 const LIST_TOKENS = {
   app: {
@@ -273,44 +254,24 @@ export type RowAt = (index: number) => Element | null | undefined;
 
 export interface ReferencedByProps {
   className?: string;
-  page?: boolean;
-  pages?: {
-    readonly drawn: number;
-    readonly more: (count: number, options: { readonly entry: RowAt }) => ListMoreValue | null;
-    readonly reveal: (count: number) => void;
-    readonly words: ListMoreValue["words"];
-  };
   reference: string;
-  retried?: RefObject<boolean>;
-  retryRef?: Ref<HTMLButtonElement>;
   toggle?: { id: string };
 }
 
-export function ReferencedBy({
-  page = false,
-  pages,
-  reference,
-  ...drawing
-}: ReferencedByProps): ReactNode {
+export function ReferencedBy({ reference, ...drawing }: ReferencedByProps): ReactNode {
   const freshness = useNewIssuePageFreshness();
   const query = useQuery({ ...referencesQuery(reference), ...freshness });
-  const edges = listedEdges(query.data?.edges, reference, page);
-  const paged = page ? pages : undefined;
+  const edges = query.data?.edges?.filter(drawsEdge);
   const unavailable = standsFailed(query) || query.isError;
   return (
     <ListDrawing
       {...drawing}
-      drawn={paged?.drawn}
       edges={edges}
       empty={edges?.length === 0}
       heading={edges?.length}
       loading={query.isPending && !unavailable}
-      page={page}
+      page={false}
       retry={() => query.refetch({ cancelRefetch: false }).then((answer) => !answer.isError)}
-      under={(rowCount, rowAt) => ({
-        kind: "details",
-        more: paged?.more(rowCount, { entry: rowAt }) ?? null,
-      })}
       unavailable={unavailable ? { retrying: query.isFetching } : undefined}
     />
   );
@@ -384,25 +345,25 @@ export function ListDrawing({
   toggle,
   under,
   unavailable,
-}: Pick<ReferencedByProps, "className" | "retried" | "retryRef" | "toggle"> & {
-  drawn: number | undefined;
+}: Pick<ReferencedByProps, "className" | "toggle"> & {
+  drawn?: number;
   edges: readonly ReadEdge[] | undefined;
   empty: boolean;
   heading?: number;
   loading: boolean;
   page: boolean;
+  retried?: RefObject<boolean>;
   retry: () => Promise<boolean>;
+  retryRef?: Ref<HTMLButtonElement>;
   sizeOf?: (key: string) => SourceSize | undefined;
-  under: (rowCount: number, rowAt: RowAt) => ListFooter;
+  under?: (rowAt: RowAt) => ListFooter;
   unavailable: { readonly retrying: boolean } | undefined;
 }): ReactNode {
   const groups = groupBySource(edges ?? [], sizeOf);
   const tokens = LIST_TOKENS[page ? "page" : "app"];
-  let rowCount = 0;
   if (drawn !== undefined) {
     let rowsLeft = drawn;
     const drawnGroups = groups.flatMap((group) => {
-      rowCount += group.edges.length;
       const drawnEdges = group.edges.slice(0, rowsLeft);
       rowsLeft -= drawnEdges.length;
       return drawnEdges.length === 0 ? [] : [{ ...group, edges: drawnEdges }];
@@ -531,7 +492,7 @@ export function ListDrawing({
           ))}
         </ul>
       )}
-      <ListFooterControl footer={under(rowCount, rowAt)} page={page} />
+      {under === undefined ? null : <ListFooterControl footer={under(rowAt)} page={page} />}
     </section>
   );
 }
