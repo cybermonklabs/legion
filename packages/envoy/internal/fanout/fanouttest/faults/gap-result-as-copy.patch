@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/fanouttest/harness.go b/packages/envoy/internal/fanout/fanouttest/harness.go
 --- a/packages/envoy/internal/fanout/fanouttest/harness.go
 +++ b/packages/envoy/internal/fanout/fanouttest/harness.go
-@@ -585,7 +585,7 @@
+@@ -792,7 +792,7 @@
  		return
  	}
  	logSeq := r.Header.LogSeq

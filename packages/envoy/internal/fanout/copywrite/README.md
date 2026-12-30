@@ -2,7 +2,7 @@
 
 `New` takes an existing JetStream handle and a mailbox identity.
 It creates no stream.
-The default stream is `ENVOY_MAILBOXES`, the request timeout is five seconds, and `QuietOpen` defaults to one.
+The default stream is `ENVOY_MAILBOXES`, `QuietOpen` defaults to one, and each request ends at `RequestTimeout`, by default the limit of the client itself.
 
 Call `Known(session, seq, at)` before queuing that session's copies.
 `at` is nanoseconds since 1970; zero means that the row does not know the time.
@@ -16,6 +16,13 @@ Only fan-out's copy headers and the two condition headers are published; sender 
 No copy, gap or word carries a `Nats-Msg-Id`: the stream would drop, as a duplicate, a message that a second stay owes shortly after the first stay got it.
 An ordinary success's `Result.At` is the writer's publish-start time, a conservative lower bound used by the quiet-session brake.
 When settlement finds an already stored copy, `At` is that copy's server metadata time.
+
+A write or a read that no server answers (`unanswered.Is`) ends no copy: the writer asks again, after a pause that grows from 10 to 250 ms, for as long as it takes.
+Meanwhile the session's next copy waits.
+After each such pause `Owned` says whether the session is still this process's; its error ends the copy with `Unknown` and nothing is written after it.
+A refusal asks `Owned` nothing: the number that it names leads to the copy of another writer.
+Between that look and the write another process can still take the session; the copy's own number then decides.
+`Noted` hears of each request that ended at its limit and of each whole wait.
 
 A numbered refusal starts an exact read at the number NATS names.
 A lost answer reads the session's newest copy from the stream leader with `last_by_subj`, then follows exact `Envoy-Mailbox-Before` links back to the known number.

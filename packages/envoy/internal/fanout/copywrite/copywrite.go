@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/route"
+	"github.com/sjawhar/envoy/internal/fanout/unanswered"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -34,12 +35,17 @@ type Answer struct {
 	Seq     uint64
 }
 
-// Config sets the mailbox identity, brake and request deadline.
+// Config sets the mailbox identity, brake and the limit of each request.
 type Config struct {
 	MailboxID      string
 	QuietOpen      int
 	Stream         string
 	RequestTimeout time.Duration
+	// Owned says, after each pause for a missing answer, whether the session's copies are still this
+	// process's to write. Its error ends the copy unwritten. Without it nobody else can take a session.
+	Owned func(session string) error
+	// Noted hears of each request that ended at its limit and of each whole wait for an answer.
+	Noted func(session string, note unanswered.Note)
 }
 
 // Result is the settled result of one queued copy.
@@ -85,13 +91,13 @@ type Writer struct {
 	readErr  error
 }
 
-// New creates a writer; zero QuietOpen and RequestTimeout use one and five seconds.
+// New creates a writer; zero QuietOpen and RequestTimeout use one and the client's own limit.
 func New(js jetstream.JetStream, cfg Config) *Writer {
 	if cfg.QuietOpen <= 0 {
 		cfg.QuietOpen = 1
 	}
 	if cfg.RequestTimeout <= 0 {
-		cfg.RequestTimeout = 5 * time.Second
+		cfg.RequestTimeout = js.Options().DefaultTimeout
 	}
 	if cfg.Stream == "" {
 		cfg.Stream = "ENVOY_MAILBOXES"
@@ -274,6 +280,11 @@ func (w *Writer) write(req request, known uint64, at int64) (Result, uint64, int
 		}
 	}
 	pattern := native.SessionMailboxPrefix + req.copy.Session + ".*"
+	wait := unanswered.Wait{What: "copy"}
+	if w.cfg.Noted != nil {
+		wait.Note = func(n unanswered.Note) { w.cfg.Noted(req.copy.Session, n) }
+	}
+	defer wait.End()
 	for {
 		r.Before = known
 		r.Header = native.CopyHeader{MailboxID: w.cfg.MailboxID, MailboxBefore: known, LogID: req.message.LogID, LogSeq: req.message.Seq, ListSeq: req.copy.ListSeq, MessageID: req.copy.MessageID, Kind: req.copy.Kind, LogTime: req.message.StoredAt, Change: req.copy.Change}
@@ -288,18 +299,30 @@ func (w *Writer) write(req request, known uint64, at int64) (Result, uint64, int
 		msg := &nats.Msg{Subject: subject, Header: nats.Header(lines), Data: req.copy.Body}
 		msg.Header.Set(jetstream.ExpectedLastSubjSeqHeader, strconv.FormatUint(known, 10))
 		msg.Header.Set(jetstream.ExpectedLastSubjSeqSubjHeader, pattern)
-		r.At = time.Now().UnixNano()
-		ctx, cancel := context.WithTimeout(w.ctx, w.cfg.RequestTimeout)
-		ack, err := w.js.PublishMsg(ctx, msg, jetstream.WithRetryAttempts(0))
-		cancel()
+		sent := time.Now()
+		r.At = sent.UnixNano()
+		ack, err := unanswered.Ask(w.ctx, w.cfg.RequestTimeout, func(ctx context.Context) (*jetstream.PubAck, error) {
+			return w.js.PublishMsg(ctx, msg, jetstream.WithRetryAttempts(0))
+		})
 		answer := classify(ack, err)
 		if answer.Outcome == Stored {
 			r.Answer = answer
 			return r, answer.Seq, r.At, standing
 		}
-		ctx, cancel = context.WithTimeout(w.ctx, w.cfg.RequestTimeout)
-		found, newest, fallback, settledErr := w.settle(ctx, msg, r.Header, pattern, req.message, known, answer, numberedRefusal(err))
-		cancel()
+		silent := answer.Outcome == Unknown && unanswered.Is(err)
+		if silent {
+			wait.Missed(sent, err)
+		}
+		sent = time.Now()
+		found, newest, fallback, settledErr := w.settle(msg, r.Header, pattern, req.message, known, answer, numberedRefusal(err))
+		for unanswered.Is(settledErr) {
+			wait.Missed(sent, settledErr)
+			if r.Err = w.pause(&wait, req.copy.Session); r.Err != nil {
+				return r, known, at, standing
+			}
+			sent = time.Now()
+			found, newest, fallback, settledErr = w.settle(msg, r.Header, pattern, req.message, known, answer, numberedRefusal(err))
+		}
 		if settledErr != nil {
 			r.Err = errors.Join(err, settledErr)
 			return r, known, at, standing
@@ -336,6 +359,12 @@ func (w *Writer) write(req request, known uint64, at int64) (Result, uint64, int
 			stored.Copy = req.copy
 			return stored, known, at, standing
 		}
+		if silent {
+			if r.Err = w.pause(&wait, req.copy.Session); r.Err != nil {
+				return r, known, at, standing
+			}
+			continue
+		}
 		select {
 		case <-w.ctx.Done():
 			r.Err = w.ctx.Err()
@@ -343,6 +372,17 @@ func (w *Writer) write(req request, known uint64, at int64) (Result, uint64, int
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
+}
+
+// pause returns once a request that got no answer may be followed by another of the same copy.
+func (w *Writer) pause(wait *unanswered.Wait, session string) error {
+	if err := wait.Pause(w.ctx); err != nil {
+		return err
+	}
+	if w.cfg.Owned == nil {
+		return nil
+	}
+	return w.cfg.Owned(session)
 }
 
 func classify(ack *jetstream.PubAck, err error) Answer {
@@ -362,7 +402,7 @@ func numberedRefusal(err error) bool {
 	return errors.As(err, &api) && api.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence && strings.HasPrefix(api.Description, "wrong last sequence: ")
 }
 
-func (w *Writer) settle(ctx context.Context, msg *nats.Msg, expected native.CopyHeader, pattern string, source route.Message, known uint64, answer Answer, numbered bool) (*nats.RawStreamMsg, *nats.RawStreamMsg, *nats.RawStreamMsg, error) {
+func (w *Writer) settle(msg *nats.Msg, expected native.CopyHeader, pattern string, source route.Message, known uint64, answer Answer, numbered bool) (*nats.RawStreamMsg, *nats.RawStreamMsg, *nats.RawStreamMsg, error) {
 	if numbered && answer.Seq < known {
 		return nil, nil, nil, fmt.Errorf("copywrite: refused number %d is below known copy %d; recovery is required", answer.Seq, known)
 	}
@@ -372,9 +412,11 @@ func (w *Writer) settle(ctx context.Context, msg *nats.Msg, expected native.Copy
 		if answer.Seq == 0 {
 			return nil, nil, nil, nil
 		}
-		newest, err = w.reads.GetMsg(w.cfg.Stream, answer.Seq, nats.Context(ctx))
+		newest, err = w.stored(answer.Seq)
 	} else {
-		newest, err = w.reads.GetLastMsg(w.cfg.Stream, pattern, nats.Context(ctx))
+		newest, err = unanswered.Ask(w.ctx, w.cfg.RequestTimeout, func(ctx context.Context) (*nats.RawStreamMsg, error) {
+			return w.reads.GetLastMsg(w.cfg.Stream, pattern, nats.Context(ctx))
+		})
 		if errors.Is(err, nats.ErrMsgNotFound) && known == 0 {
 			return nil, nil, nil, nil
 		}
@@ -407,12 +449,18 @@ func (w *Writer) settle(ctx context.Context, msg *nats.Msg, expected native.Copy
 		if header.MailboxBefore < known || header.MailboxBefore >= raw.Sequence {
 			return nil, nil, nil, errors.New("copywrite: mailbox chain does not reach the known copy; recovery is required")
 		}
-		raw, err = w.reads.GetMsg(w.cfg.Stream, header.MailboxBefore, nats.Context(ctx))
+		raw, err = w.stored(header.MailboxBefore)
 		if err != nil {
 			return nil, nil, nil, fmt.Errorf("copywrite: mailbox chain is unreadable; recovery is required: %w", err)
 		}
 	}
 	return found, newest, fallback, nil
+}
+
+func (w *Writer) stored(seq uint64) (*nats.RawStreamMsg, error) {
+	return unanswered.Ask(w.ctx, w.cfg.RequestTimeout, func(ctx context.Context) (*nats.RawStreamMsg, error) {
+		return w.reads.GetMsg(w.cfg.Stream, seq, nats.Context(ctx))
+	})
 }
 
 // Close stops admission and waits for all queued copies, up to ctx's deadline.

@@ -9,6 +9,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/fanout/route"
+	"github.com/sjawhar/envoy/internal/fanout/unanswered"
 )
 
 // Hole names an inclusive range absent from the log's delivery order.
@@ -27,6 +28,8 @@ type Reader struct {
 	messages                <-chan jetstream.Msg
 	pending                 route.Message
 	batchCancel             context.CancelFunc
+	beforePull              error
+	wait                    unanswered.Wait
 	terminal                error
 	dropped                 atomic.Uint64
 	ctx                     context.Context

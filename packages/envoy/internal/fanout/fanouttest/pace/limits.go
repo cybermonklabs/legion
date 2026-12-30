@@ -1,11 +1,10 @@
 // Package pace measures one fan-out replica that owns every slice reading a past day of the
-// notification log, under a hard bound of 2 CPUs and 8 GiB: the replica runs in a container of the
-// test's isolated Docker with those limits, and records the bound it read inside it.
+// notification log, under a hard bound of 2 CPUs and 8 GiB: the replica runs in a container with those
+// limits, of the test's isolated Docker or beside the run's own, and records the bound it read inside it.
 package pace
 
 import (
-	"bufio"
-	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -13,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 )
 
 // The bound the replica runs under.
@@ -97,21 +98,6 @@ func counters(text string) (map[string]int64, error) {
 	return values, nil
 }
 
-// AllowedCores is the Cpus_allowed_list of the process whose /proc status file is status.
-func AllowedCores(status string) (string, error) {
-	data, err := os.ReadFile(status)
-	if err != nil {
-		return "", err
-	}
-	scanner := bufio.NewScanner(bytes.NewReader(data))
-	for scanner.Scan() {
-		if list, ok := strings.CutPrefix(scanner.Text(), "Cpus_allowed_list:"); ok {
-			return strings.TrimSpace(list), nil
-		}
-	}
-	return "", fmt.Errorf("%s holds no Cpus_allowed_list", status)
-}
-
 // ReadSwapTotal is the swap of the host whose /proc/meminfo is meminfo, in bytes.
 func ReadSwapTotal(meminfo string) (int64, error) {
 	data, err := os.ReadFile(meminfo)
@@ -137,14 +123,21 @@ func ReadSwapTotal(meminfo string) (int64, error) {
 }
 
 // Limits is the bound the replica ran under: its cgroup as it read it before and after its run,
-// the host's swap as it read it, the GOMAXPROCS it ran with, and the cores each process of the
-// run may use, by process.
+// the host's swap as it read it, and, by process of the run, the cores it may use, its GOMAXPROCS and
+// the cores it sees.
 type Limits struct {
-	Before     *Cgroup           `json:"before"`
-	After      *Cgroup           `json:"after"`
-	SwapTotal  *int64            `json:"swap_total"`
-	GOMAXPROCS int               `json:"gomaxprocs"`
-	Cores      map[string]string `json:"cores"`
+	// Program is the program that the replica ran as, where it read it.
+	Program   fanouttest.File             `json:"program,omitzero"`
+	Before    *Cgroup                     `json:"before"`
+	After     *Cgroup                     `json:"after"`
+	SwapTotal *int64                      `json:"swap_total"`
+	Cores     map[string]string           `json:"cores"`
+	Procs     map[string]fanouttest.Procs `json:"procs"`
+	// Use is the CPU of the replica's container over its run, WindowCores the cores it took on average in
+	// the window, and Minutes its share of the bound in each minute of it.
+	Use         *fanouttest.MachineUse `json:"use"`
+	WindowCores float64                `json:"window_cores"`
+	Minutes     []fanouttest.MinuteUse `json:"minutes"`
 }
 
 // CoresUsed is the CPU the replica's cgroup used between its two readings, in CPU seconds a wall
@@ -160,9 +153,10 @@ func (l Limits) CoresUsed() float64 {
 	return float64(l.After.CPUStat["usage_usec"]-l.Before.CPUStat["usage_usec"]) / 1e6 / seconds
 }
 
-// JudgeLimits is every reason l does not show the replica held to BoundCPUs and BoundBytes: a
-// reading missing, a bound unlimited or above it, swap the host can give past memory.max, or no
-// cores read for one of processes.
+// JudgeLimits is every reason l does not show the replica held to BoundCPUs and BoundBytes: no reading
+// before its run, a bound unlimited or above it in either reading, swap the host can give past
+// memory.max, or no cores or GOMAXPROCS read for one of processes. A replica that did not end by itself
+// leaves no reading after its run.
 func JudgeLimits(l Limits, processes []string) []string {
 	var failures []string
 	for _, reading := range []struct {
@@ -170,7 +164,9 @@ func JudgeLimits(l Limits, processes []string) []string {
 		c    *Cgroup
 	}{{"before", l.Before}, {"after", l.After}} {
 		if reading.c == nil {
-			failures = append(failures, fmt.Sprintf("the replica's cgroup was not read %s its run", reading.name))
+			if reading.name == "before" {
+				failures = append(failures, "the replica's cgroup was not read before its run")
+			}
 			continue
 		}
 		if cpus, err := cpuBound(reading.c.CPUMax); err != nil {
@@ -187,8 +183,8 @@ func JudgeLimits(l Limits, processes []string) []string {
 			failures = append(failures, fmt.Sprintf("cpu.stat %s the run holds no usage_usec", reading.name))
 		}
 	}
-	if l.Before != nil && l.After != nil {
-		if open := swapOpen(l.Before, l.After); open != "" {
+	if l.Before != nil {
+		if open := swapOpen(l.Before, cmp.Or(l.After, l.Before)); open != "" {
 			switch {
 			case l.SwapTotal == nil:
 				failures = append(failures, fmt.Sprintf("memory.swap.max is %q and the host's SwapTotal was not read, so the replica may have paged past memory.max", open))
@@ -200,6 +196,9 @@ func JudgeLimits(l Limits, processes []string) []string {
 	for _, process := range processes {
 		if l.Cores[process] == "" {
 			failures = append(failures, fmt.Sprintf("no cores were read for %s", process))
+		}
+		if p := l.Procs[process]; p.GOMAXPROCS == 0 || p.Visible == 0 {
+			failures = append(failures, fmt.Sprintf("no GOMAXPROCS and number of visible cores were read for %s", process))
 		}
 	}
 	return failures
