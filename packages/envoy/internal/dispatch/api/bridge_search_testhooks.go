@@ -72,7 +72,7 @@ var SearchItemsWorkerForTest = searchItemsWorker
 
 const SearchItemsWorkerRetryForTest = searchItemsWorkerRetry
 
-const SearchMaxLimitForTest = core.SearchMaxLimit
+const SearchMaxLimitForTest = searchMaxLimit
 
 type SearchOpenedHitForTest = searchOpenedHit
 

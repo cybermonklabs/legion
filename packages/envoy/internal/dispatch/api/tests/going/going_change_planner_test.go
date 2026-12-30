@@ -149,7 +149,9 @@ func TestCommandBarPlansCarriesOutAndReversesAChange(t *testing.T) {
 
 	can := apitest.DispatchRequest(t, w.Alice, http.MethodGet, "/api/v1/going/capability", nil, "")
 	apitest.RequireCommandStatus(t, "read the capability", can, http.StatusOK)
-	if !apitest.DecodeBody[api.GoingCapabilityForTest](t, can).CanChange {
+	if !apitest.DecodeBody[struct {
+		CanChange bool `json:"can_change"`
+	}](t, can).CanChange {
 		t.Fatalf("a server with both models says it plans no changes: %s", can.Body)
 	}
 
