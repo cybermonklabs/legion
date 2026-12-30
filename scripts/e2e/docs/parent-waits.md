@@ -27,16 +27,19 @@ The script compares `PARENT_WAITS_DECLARED_PARTS` from Bazel with its matrix and
 | `no-child-input` | `TestParentWaitsWithoutAChildInputLive` | A default plan and an owner plan that bind no task to their open child start their work beside it and keep their slots, with no wait on the child. Dispatch refuses each parent's own close while the child is open, and the child's close starts a new close decision at a later revision. |
 | `older-wire` | `TestParentWaitsOnTheOlderWireLive` | Dispatch serves a plan whose tasks name no role (`PositionalPlan`). The release of a child that no task binds leaves the implementing root in its slot with its implementer working, and a root that already waited on its open child before the conversion keeps that wait (R20, R31). |
 | `held-boot` | `TestAnEqualSequenceTodoListingOfAClosedOwnTreeChildKeepsItsParentLive` | An already-applied `todo` at the same sequence in the boot listing cannot replace the child's recorded close or disturb the parent's work. |
-| `stream-orders` | `TestTheParentsWorkThroughEachStreamOrderOfItsChildsCloseLive` | Retired orders 1 to 3, below. |
-| `restart-orders` | `TestTheParentsWorkThroughARestartAroundItsChildsCloseLive` | Retired orders 4 to 7, below. |
-| `listing-orders` | `TestTheParentsWorkThroughABootListingAroundItsChildsCloseLive` | Retired orders 8 to 12, below. |
+| `stream-orders` | `TestTheParentsWorkThroughEachStreamOrderOfItsChildsCloseLive` | Order rows 1 to 3, below. |
+| `restart-orders` | `TestTheParentsWorkThroughARestartAroundItsChildsCloseLive` | Order rows 4 to 7, below. |
+| `listing-orders` | `TestTheParentsWorkThroughABootListingAroundItsChildsCloseLive` | Order rows 8 to 12, below. |
 
-### The retired close orders
+### The close orders
 
-#13801 retired twelve phase-era cases in which a child's close raced its echoes, a restart or a boot listing.
-The three order parts run each of them on the task wire, one tree a row, in one daemon, beside a parent whose plan binds no task to its open child.
+The three order parts race a child's close against its echoes, a restart or a boot listing on the task wire, one tree a row, in one daemon, beside a parent whose plan binds no task to its open child.
 In every row an earlier release's own `testing` write of the child sits in the child's log before the close, as a historical input: the daemon writes no `testing` now.
 Dispatch closes the child on the daemon's request.
+The stand-in holds the child's events from that echo on, and in the restart and listing parts its parent's `child.status` events too, until the row sends or discards them.
+The stand-in records an accepted close only after it has published the close's event and the parent's `child.status` event, so when a row reads the close, the stand-in already holds the close's event, and in the restart and listing parts the parent's event too.
+The row then checks that the stand-in holds the echo, the close and any move of a person, in that order.
+After the row's delivery it checks which of those events the stand-in sent, in which order, and which it discarded, and that it holds none.
 Each row checks that Dispatch refuses the parent's close while the child is open, that the parent keeps its slot and preceding attempt, that only the task that declares the child's result waits, that it is taken once and only while ready, that the child's task is taken and closed once, that the parent is closed once, and that no effect happens twice for one input.
 A row where a person moves the child after the close (rows 3, 6, 7, 10 and 11) adds no task, so the child's passed task still stands and the daemon asks Dispatch to close the child again at the person's revision.
 That row checks the second close, that the declared consumer is taken only after it, and that the child's task is taken once.
@@ -48,24 +51,23 @@ Each case counts those effects; a notice row published twice, or a notice whose 
 A person's move of the child after its close is a new input: the notices the daemon writes after that move are counted apart from the ones before it, so the child's admission notice after the person's `todo` is not a repeat.
 A notice row the outbox writes but never publishes is not an effect and is listed, not counted: for example, a catch-up that a newer catch-up for the same architect replaced before it was sent.
 
-| Row | Retired case | Order on the task wire |
-| :--- | :--- | :--- |
-| 1 | `TestAChildCloseBeforeItsTestingEchoKeepsTheParentsTaskLive` | The earlier echo, then the close, reach the stream after the daemon asked the close. |
-| 2 | `TestALateTestingEchoAfterTheChildCloseKeepsTheParentsTaskLive` | The close reaches the stream before the earlier echo. |
-| 3 | `TestAReopenSeenBeforeTheCloseEchoHoldsTheParentOnceTheEchoAppliesLive` | A person moves the child to `todo` as Dispatch closes it; the close and the move reach the stream after. |
-| 4 | `TestARestartBeforeTheLateTestingEchoKeepsTheParentsTaskLive` | The daemon stops before the echo and the close reach it; they reach the stream while it is down. |
-| 5 | `TestACaughtUpRestartListingOfTheDaemonsTestingKeepsTheParentsTaskLive` | The echo and the close never reach the stream; the boot's listing and the child's history carry them. |
-| 6 | `TestACaughtUpRestartListingOfAPersonsMoveHoldsTheParentLive` | As row 5, with a person's move to `in_progress` after the close. |
-| 7 | `TestACaughtUpRestartListingOfAPersonsRoundTripHoldsTheParentLive` | As row 5, with a person's round trip through `in_progress` back to `testing` after the close. |
-| 8 | `TestAHeldBootListingPreparedBeforeTheChecksCloseKeepsTheParentLive` | The boot lists the child as it stood before its close; the echo and the close reach the stream while the daemon is down. |
-| 9 | `TestARetryListingPreparedBeforeTheChecksCloseKeepsTheParentLive` | As row 8, with the echo and the close reaching the stream only after the boot applied the listing. |
-| 10 | `TestAHeldListingPreparedBeforeTheChecksCloseAppliesAPersonsMoveLive` | The boot lists a person's round trip through `in_progress` back to `testing` after the close; its events reach the stream after the boot. |
-| 11 | `TestARetryAfterTheChecksCloseAppliesAPersonsMoveTheBootLeftOutLive` | As row 10, with events that never reach the stream: the boot's listing and the child's history alone carry them. |
-| 12 | `TestARetryAfterTheChecksCloseKeepsTheCloseOverTheDaemonsEchoTheBootLeftOutLive` | The boot lists the close over the earlier echo; the events reach the stream after the boot. |
+| Row | Part | Order on the task wire | Held events the row sends |
+| :--- | :--- | :--- | :--- |
+| 1 | `stream-orders` | The earlier echo, then the close, reach the stream after the daemon asked the close. | The echo, then the close. |
+| 2 | `stream-orders` | The close reaches the stream before the earlier echo. | The close, then the echo. |
+| 3 | `stream-orders` | A person moves the child to `todo` as Dispatch closes it; the close and the move reach the stream after. | The echo, the close, then the move. |
+| 4 | `restart-orders` | The daemon stops before the echo and the close reach it; they reach the stream while it is down. | The child's and the parent's, while the daemon is down. |
+| 5 | `restart-orders` | The echo and the close never reach the stream; the boot's listing and the child's history carry them. | The parent's alone; the child's are discarded. |
+| 6 | `restart-orders` | As row 5, with a person's move to `in_progress` after the close. | As row 5. |
+| 7 | `restart-orders` | As row 5, with a person's round trip through `in_progress` back to `testing` after the close. | As row 5. |
+| 8 | `listing-orders` | The boot lists the child as it stood before its close; the echo and the close reach the stream while the daemon is down. | As row 4. |
+| 9 | `listing-orders` | As row 8, with the echo and the close reaching the stream only after the boot applied the listing. | The child's and the parent's, after the boot. |
+| 10 | `listing-orders` | The boot lists a person's round trip through `in_progress` back to `testing` after the close; its events reach the stream after the boot. | As row 9. |
+| 11 | `listing-orders` | As row 10, with events that never reach the stream: the boot's listing and the child's history alone carry them. | As row 5. |
+| 12 | `listing-orders` | The boot lists the close over the earlier echo; the events reach the stream after the boot. | As row 9. |
 
-The listing part keeps each row's order of listing, close and person's move, but not two mechanics the phase-era rows used.
-No live case holds a listing row behind an unrelated delivery stalled at the boot (rows 8 to 10).
-No live case answers the boot's history read with HTTP 503 and lets the refresher's retry read it again (rows 9, 11 and 12); `boot_listing_write_test.go` covers that retry.
+No live case holds a listing row behind an unrelated delivery stalled at the boot.
+No live case answers the boot's history read with HTTP 503 and lets the refresher's retry read it again; `boot_listing_write_test.go` covers that retry.
 
 The script runs `TestParentWaitsTemplate` once per invocation.
 It creates a connection-disabled database template and drops it after the case runner returns.
@@ -84,7 +86,7 @@ Run each mutation separately with the same fixture.
 A control must reach its named assertion and exit nonzero there.
 
 - Treat a task with no attempt as not ready while any child of the issue is open, in `taskGraphInputs` and in `launchSelectedTask`: a parent-wide wait.
-  `TestParentWaitsLive` and `TestParentWaitsWithoutAChildInputLive` each give up at step 1 waiting for the parent's first implementer process.
+  `TestParentWaitsLive`, `TestParentWaitsWithoutAChildInputLive` and the three order cases each give up at step 1 waiting for a parent's first implementer process; `held-boot` and `older-wire` pass.
 
 - Drop `delegated` from the needs of `waiting` in the plan of `TestParentWaitsLive`.
   Step 1 fails: the daemon takes the consumer while the child is open.
@@ -119,6 +121,9 @@ A control must reach its named assertion and exit nonzero there.
   `TestParentWaitsLive` fails at its effect check: the daemon published the same notice for the child twice for the first input.
   `TestTheParentsWorkThroughABootListingAroundItsChildsCloseLive` fails the same way for its first tree's child.
   In that run the catch-up that a newer catch-up replaced is listed as a row the outbox wrote and never published, and is not counted.
+
+- In the stream part, send row 2's held echo before its close.
+  `TestTheParentsWorkThroughEachStreamOrderOfItsChildsCloseLive` fails at step 2 when it reads back the held events: row 2's child sent its echo before its close.
 
 ## Related tests
 
