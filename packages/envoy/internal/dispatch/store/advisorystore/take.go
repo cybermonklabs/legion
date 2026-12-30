@@ -340,6 +340,10 @@ func TryBuildAnnounceSession() Take {
 
 func LockMigration() Take { return take(&Migration, Tried, Session, "", MigrationKey) }
 
+func LockWorkflowTaskAttemptKeysFill() Take {
+	return take(&WorkflowTaskAttemptKeysFill, Tried, Session, "", WorkflowTaskAttemptKeysFillKey)
+}
+
 func LockClickHouseMigration() Take {
 	return take(&ClickHouseMigration, Tried, Session, "", ClickHouseMigrationKey)
 }
