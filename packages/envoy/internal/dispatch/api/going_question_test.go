@@ -259,14 +259,10 @@ func TestTheFirstLineAsksTheDecisionModelWithThePageTheBarSends(t *testing.T) {
 	page := &goingContextInput{Path: "/issues/FERRY-1/artifacts/spec-md", Project: commandWitnessProject, Issue: "FERRY-1", Block: "b-r3"}
 	res := dispatchRequest(t, w.alice, http.MethodPost, commandBarLines, goingLineInput{Words: "resolve this thread", Context: page}, "")
 	requireCommandStatus(t, "read the first line", res, http.StatusOK)
-	want := question.LineState("resolve this thread", question.Page{Path: page.Path, Project: page.Project, Issue: page.Issue, Block: page.Block})
-	var wanted map[string]string
-	if err := json.Unmarshal(want, &wanted); err != nil {
-		t.Fatal(err)
-	}
+	wanted := map[string]string{"request": "resolve this thread", "page": "the document spec-md of issue FERRY-1, with its block b-r3 selected"}
 	select {
 	case got := <-states:
-		if !maps.Equal(got, wanted) || !strings.Contains(got["page"], "b-r3") {
+		if !maps.Equal(got, wanted) {
 			t.Fatalf("the decision model was asked with the state %v, want %v: the words and the page with its block", got, wanted)
 		}
 	default:
@@ -295,8 +291,8 @@ func TestTheFirstLineIsAskWhenTheDecisionsGiveNoAnswerIn500Milliseconds(t *testi
 	started := time.Now()
 	res := dispatchRequest(t, w.alice, http.MethodPost, commandBarLines, goingLineInput{Words: "close FERRY-1"}, "")
 	requireCommandStatus(t, "read the first line", res, http.StatusOK)
-	if got, took := decodeBody[goingLine](t, res), time.Since(started); got.Line != question.LineAsk || got.Decided || took > 5*time.Second {
-		t.Fatalf("a decision model that never answers gives %+v after %s, want ask, not decided, soon after 500 ms", got, took)
+	if got, took := decodeBody[goingLine](t, res), time.Since(started); got.Line != question.LineAsk || got.Decided || took < 500*time.Millisecond || took > 2*time.Second {
+		t.Fatalf("a decision model that never answers gives %+v after %s, want ask, not decided, once 500 ms are over and well within 2s", got, took)
 	}
 }
 

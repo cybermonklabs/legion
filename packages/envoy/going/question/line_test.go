@@ -25,7 +25,8 @@ func TestAWriteCountsOnlyWhenItsChoiceIsSureAndTheWordsTellTheAssistantToAct(t *
 	}{
 		{"a sure change", map[string]agentloop.Decision{WritesID: chose(WritesOther, 0.9), InstructsID: yesNo(0.9)}, change},
 		{"a sure new issue", map[string]agentloop.Decision{WritesID: chose(WritesNewIssue, 0.9), InstructsID: yesNo(0.9)}, create},
-		{"a change at the least sure probability", map[string]agentloop.Decision{WritesID: chose(WritesOther, SureWrite), InstructsID: yesNo(0.9)}, change},
+		{"a change at the least sure probability", map[string]agentloop.Decision{WritesID: chose(WritesOther, 0.7), InstructsID: yesNo(0.9)}, change},
+		{"a change a little over the least sure probability", map[string]agentloop.Decision{WritesID: chose(WritesOther, 0.75), InstructsID: yesNo(0.9)}, change},
 		{"a change under the least sure probability", map[string]agentloop.Decision{WritesID: chose(WritesOther, 0.69), InstructsID: yesNo(0.9)}, nothing},
 		{"a new issue under the least sure probability", map[string]agentloop.Decision{WritesID: chose(WritesNewIssue, 0.6), InstructsID: yesNo(0.9)}, nothing},
 		{"a sure change of words that tell the assistant nothing", map[string]agentloop.Decision{WritesID: chose(WritesOther, 0.9), InstructsID: yesNo(0.4)}, nothing},
@@ -34,6 +35,9 @@ func TestAWriteCountsOnlyWhenItsChoiceIsSureAndTheWordsTellTheAssistantToAct(t *
 			WritesID: {Type: "choice", Choice: WritesOther, Confidence: 0.8}, InstructsID: yesNo(0.9)}, change},
 		{"a change with no probabilities and an unsure confidence", map[string]agentloop.Decision{
 			WritesID: {Type: "choice", Choice: WritesOther, Confidence: 0.5}, InstructsID: yesNo(0.9)}, nothing},
+		{"a change whose probabilities leave it out, with a sure confidence", map[string]agentloop.Decision{
+			WritesID:    {Type: "choice", Choice: WritesOther, Confidence: 1, Probabilities: map[string]float64{WritesNothing: 1}},
+			InstructsID: yesNo(0.9)}, nothing},
 		{"no answer to whether the words tell the assistant to act", map[string]agentloop.Decision{WritesID: chose(WritesOther, 0.9)}, nil},
 		{"no answer to what the words write", map[string]agentloop.Decision{InstructsID: yesNo(0.9)}, nil},
 		{"a choice the question does not offer", map[string]agentloop.Decision{WritesID: chose("maybe", 0.9), InstructsID: yesNo(0.9)}, nil},
@@ -55,6 +59,19 @@ func TestTheReadingSaysWhetherTheWordsAskOnlyWhenTheModelAnswered(t *testing.T) 
 		found[AsksID] = yesNo(noul)
 		if asks := ReadLine(found).Asks; asks == nil || *asks != want {
 			t.Errorf("with %s at %.1f, Asks = %v, want %v", AsksID, noul, asks, want)
+		}
+	}
+}
+
+func TestNewIssuesWithoutTheAnswerToWhetherTheWordsAskAreNotYetFileOrDo(t *testing.T) {
+	found := map[string]agentloop.Decision{WritesID: chose(WritesNewIssue, 0.9), InstructsID: yesNo(0.9)}
+	if line, decided := FirstLine(ReadLine(found)); line != LineAsk || decided {
+		t.Errorf("new issues with no answer to %s give %s (decided %v), want %s, not decided", AsksID, line, decided, LineAsk)
+	}
+	for noul, want := range map[float64]string{0.9: LineDo, 0.1: LineFile} {
+		found[AsksID] = yesNo(noul)
+		if line, decided := FirstLine(ReadLine(found)); line != want || !decided {
+			t.Errorf("new issues with %s at %.1f give %s (decided %v), want %s, decided", AsksID, noul, line, decided, want)
 		}
 	}
 }
@@ -88,6 +105,8 @@ func TestTheLineStateGivesTheWordsAndThePageInWords(t *testing.T) {
 	}{
 		{Page{Path: "/"}, "the home page"},
 		{Page{}, "the home page"},
+		{Page{Project: "DEMO", Issue: "DEMO-12"}, "the page of issue DEMO-12"},
+		{Page{Project: "DEMO"}, "the page of project DEMO"},
 		{Page{Path: "/agents"}, "the list of agent sessions"},
 		{Page{Path: "/projects/DEMO", Project: "DEMO"}, "the page of project DEMO"},
 		{Page{Path: "/projects/DEMO/issues", Project: "DEMO"}, "the issue list of project DEMO"},

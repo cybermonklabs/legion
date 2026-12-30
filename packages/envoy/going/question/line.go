@@ -85,6 +85,10 @@ func (p Page) words() string {
 	parts := strings.Split(strings.Trim(p.Path, "/"), "/")
 	var said string
 	switch {
+	case p.Path == "" && p.Issue != "":
+		said = "the page of issue " + p.Issue
+	case p.Path == "" && p.Project != "":
+		said = "the page of project " + p.Project
 	case p.Path == "" || p.Path == "/":
 		said = "the home page"
 	case len(parts) == 1 && parts[0] == "agents":
@@ -108,15 +112,17 @@ func (p Page) words() string {
 
 // ReadLine reads the answers to LineQuestions. The words ask for the write that WritesID chooses
 // only when its probability is at least SureWrite and InstructsID answers yes; otherwise they ask
-// for no write. A missing answer to WritesID or InstructsID, or a choice that LineQuestions does
-// not offer, leaves Writes unread, as nil, and a missing answer to AsksID leaves Asks nil.
+// for no write. The confidence stands in for the probability only when the answer gives no
+// probabilities at all. A missing answer to WritesID or InstructsID, or a choice that
+// LineQuestions does not offer, leaves Writes unread, as nil, and a missing answer to AsksID leaves
+// Asks nil.
 func ReadLine(found map[string]agentloop.Decision) Reading {
 	var reading Reading
 	_, instructed := found[InstructsID]
 	if instructed && misanswered(map[string]agentloop.Question{WritesID: LineQuestions()[WritesID]}, found) == "" {
 		chosen := found[WritesID]
-		likely, given := chosen.Probabilities[chosen.Choice]
-		if !given {
+		likely := chosen.Probabilities[chosen.Choice]
+		if len(chosen.Probabilities) == 0 {
 			likely = chosen.Confidence
 		}
 		sure := likely >= SureWrite && decisions(found).yes(InstructsID)
@@ -156,12 +162,12 @@ func FirstLine(r Reading) (line string, decided bool) {
 		return LineAsk, false
 	case r.Writes.Change:
 		return LineDo, true
-	case r.Writes.Create && r.Asks != nil && *r.Asks:
+	case r.Asks == nil:
+		return LineAsk, false
+	case r.Writes.Create && *r.Asks:
 		return LineDo, true
 	case r.Writes.Create:
 		return LineFile, true
-	case r.Asks == nil:
-		return LineAsk, false
 	case *r.Asks:
 		return LineAsk, true
 	}

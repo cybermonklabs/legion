@@ -281,7 +281,7 @@ func TestTheFirstLineFollowsWhatTheWordsAskAndIsAskWithoutTheAnswerItNeeds(t *te
 		{Reading{Writes: &Writes{Change: true, Create: true}, Asks: &yes}, LineDo, true},
 		{Reading{Writes: &Writes{Create: true}, Asks: &yes}, LineDo, true},
 		{Reading{Writes: &Writes{Create: true}, Asks: &no}, LineFile, true},
-		{Reading{Writes: &Writes{Create: true}}, LineFile, true},
+		{Reading{Writes: &Writes{Create: true}}, LineAsk, false},
 		{Reading{Writes: &Writes{}, Asks: &yes}, LineAsk, true},
 		{Reading{Writes: &Writes{}, Asks: &no}, LineSearch, true},
 		{Reading{Writes: &Writes{}}, LineAsk, false},
