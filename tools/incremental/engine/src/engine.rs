@@ -50,6 +50,8 @@ enum Placing {
     /// It puts nothing back: the plug-in leaves what stands at each place as it is ([`PutAnswer::Leave`]), and the unit
     /// is kept.
     Keeps,
+    /// This output is not in its place any more, and the plug-in holds the unit only to keep it ([`Use::Keep`]).
+    Moved(String),
 }
 
 /// An output that the run puts in its place.
@@ -185,6 +187,8 @@ pub struct Engine<'a> {
     runs: bool,
     /// Why each of these units has to run that has a result by its record ([`Engine::is_decided_again`]).
     not_given: BTreeMap<String, Why>,
+    /// The units that were to be kept, and of which an output was not in its place any more as they were given out.
+    moved_on: BTreeSet<String>,
     /// Whether an answer turned out to be another one than the looks gave that served on after an output was put back
     /// ([`Engine::confirm_looks`]), so that something was decided with an old one.
     is_doubted: bool,
@@ -606,6 +610,7 @@ impl<'a> Engine<'a> {
             loaded_with: None,
             runs: false,
             not_given: BTreeMap::new(),
+            moved_on: BTreeSet::new(),
             is_doubted: false,
             is_careful: false,
             is_beside: false,
@@ -1835,7 +1840,10 @@ impl<'a> Engine<'a> {
         self.is_beside = true;
         self.moved();
         self.store.refresh()?;
-        units.iter().for_each(|unit| drop(self.held.remove(*unit)));
+        for unit in units {
+            self.held.remove(*unit);
+            self.moved_on.remove(*unit);
+        }
         self.begin_looks()?;
         // An output that can't be read now is not there: all units are decided again, as for one that is gone.
         let is_there = |kept: &Kept| match kept {
@@ -3027,6 +3035,7 @@ impl<'a> Engine<'a> {
         unit: &str,
         outputs: &BTreeMap<String, Kept>,
         ats: &[Option<At>],
+        what: Use,
         writable: &mut BTreeSet<PathBuf>,
     ) -> Result<Placing> {
         self.left.remove(unit);
@@ -3047,6 +3056,11 @@ impl<'a> Engine<'a> {
                     });
                 }
             }
+        }
+        if what == Use::Keep
+            && let Some((name, ..)) = gone.first()
+        {
+            return Ok(Placing::Moved((*name).clone()));
         }
         let places = self.world.places();
         let mut found = Vec::with_capacity(gone.len());
@@ -3131,8 +3145,9 @@ impl<'a> Engine<'a> {
     pub fn foresee(&mut self, unit: &str, outputs: &BTreeMap<String, Kept>) -> Result<Foresight> {
         let mut writable = self.world.foreseen_writable();
         let ats = self.ats_of(outputs);
-        let puts = match self.placing(unit, outputs, &ats, &mut writable)? {
+        let puts = match self.placing(unit, outputs, &ats, Use::PutBack, &mut writable)? {
             Placing::Runs(why) => return Ok(Foresight::Runs(why)),
+            Placing::Moved(name) => return Ok(Foresight::Runs(Why::OutputLost(name))),
             Placing::Unplaced(unplaced) => return Ok(Foresight::Unplaced(unplaced)),
             Placing::Keeps => return Ok(Foresight::Keeps),
             Placing::Puts(puts) => puts,
@@ -3268,7 +3283,7 @@ impl<'a> Engine<'a> {
     /// gives why: the unit can not be kept, and it does not run either. That is found before anything is written, where the
     /// system says so before.
     pub fn give(&mut self, unit: &str) -> Result<std::result::Result<Verdict, Unplaced>> {
-        let given = self.give_all(&[unit])?.pop().map(|(given, _)| given);
+        let given = self.give_all(&[(unit, Use::PutBack)])?.pop().map(|(given, _)| given);
         let kept = self.held.get(unit).and_then(|held| held.kept.clone());
         Ok(match given.zip(kept) {
             Some((Ok(None), (observed_by, outputs))) => Ok(Verdict::Keep { observed_by, outputs }),
@@ -3280,24 +3295,27 @@ impl<'a> Engine<'a> {
 
     /// Whether this unit runs by [`Engine::give_all`], and it was decided with looks from before an output was put back.
     /// What was put back is a change since then, so what the unit makes would have no record that is used. It has to be
-    /// given to [`Engine::hold`] once more, which finds all anew and says why it runs.
+    /// given to [`Engine::hold`] once more, which finds all anew and says why it runs. The same goes for a unit that was
+    /// given out only to be kept, and of which an output is not in its place any more: another run may be making it by now,
+    /// so nothing is put there before the plug-in was asked for that ([`Use::PutBack`]).
     pub fn is_decided_again(&self, unit: &str) -> bool {
-        self.not_given.contains_key(unit)
+        self.not_given.contains_key(unit) || self.moved_on.contains(unit)
     }
 
     /// The same for several units, one after the other: for each nothing where its result is given out, or why it has to
-    /// run, or why it can do neither, and how long the look at its outputs took, with what was put back.
+    /// run, or why it can do neither, and how long the look at its outputs took, with what was put back. Each comes with that
+    /// for which the plug-in holds it: of one to keep, nothing is put back.
     ///
     /// Whoever calls this starts nothing on one of these results before it has them all. So the withdrawals are looked at
     /// before the first unit and after the last, and one that came in between counts for all: then none of them is given out.
-    pub fn give_all(&mut self, units: &[&str]) -> Result<Vec<(Placed, Duration)>> {
+    pub fn give_all(&mut self, units: &[(&str, Use)]) -> Result<Vec<(Placed, Duration)>> {
         let _span = profile::Span::new(profile::Class::Give);
         let what = "something was withdrawn since it was decided";
         let withdrawn = || Why::Excluded(Excluded::new(NotUsed::Withdrawn, what));
         let number = self.store.withdrawn()?.number;
         let (mut given, mut before) = (Vec::with_capacity(units.len()), HashMap::new());
         let mut back: HashMap<&str, Vec<String>> = HashMap::new();
-        for unit in units {
+        for (unit, what) in units {
             let held = self.held.get(*unit).and_then(|held| Some((held.number, &held.kept.as_ref()?.1)));
             let (decided, outputs) = held.ok_or_else(|| Error::new(format!("{unit} has no result to give out")))?;
             if decided != number {
@@ -3307,7 +3325,7 @@ impl<'a> Engine<'a> {
             let (outputs, began) = (outputs.clone(), Instant::now());
             let mut ats = self.ats_of(&outputs);
             self.as_is.remove(*unit);
-            let placed = match self.place(unit, &outputs, &ats)? {
+            let placed = match self.place(unit, &outputs, &ats, *what)? {
                 Ok(names) => {
                     if !names.is_empty() {
                         back.entry(*unit).or_default().extend(names);
@@ -3321,19 +3339,19 @@ impl<'a> Engine<'a> {
                     before.entry(*unit).or_insert(was);
                     Ok(None)
                 }
-                Err(Ok(Some(why))) => self.has_to_run(unit, why),
+                Err(Ok(Some(why))) if !self.moved_on.contains(*unit) => self.has_to_run(unit, why),
                 Err(not) => not,
             };
             given.push((placed, began.elapsed()));
         }
         if self.store.withdrawn()?.number != number {
             self.unsettle(before);
-            for (unit, (one, _)) in units.iter().zip(&mut given).filter(|(_, (one, _))| matches!(one, Ok(None))) {
+            for ((unit, _), (one, _)) in units.iter().zip(&mut given).filter(|(_, (one, _))| matches!(one, Ok(None))) {
                 *one = self.has_to_run(unit, withdrawn());
             }
             return Ok(given);
         }
-        for (unit, _) in units.iter().zip(&given).filter(|(_, (one, _))| matches!(one, Ok(None))) {
+        for ((unit, _), _) in units.iter().zip(&given).filter(|(_, (one, _))| matches!(one, Ok(None))) {
             self.out.insert((*unit).to_owned(), number);
             if let Some(names) = back.remove(unit) {
                 self.restored.entry((*unit).to_owned()).or_default().extend(names);
@@ -3383,9 +3401,14 @@ impl<'a> Engine<'a> {
         unit: &str,
         outputs: &BTreeMap<String, Kept>,
         ats: &[Option<At>],
+        what: Use,
     ) -> Result<std::result::Result<Vec<String>, Placed>> {
-        let puts = match self.placing(unit, outputs, ats, &mut BTreeSet::new())? {
+        let puts = match self.placing(unit, outputs, ats, what, &mut BTreeSet::new())? {
             Placing::Runs(why) => return Ok(Err(Ok(Some(why)))),
+            Placing::Moved(name) => {
+                self.moved_on.insert(unit.to_owned());
+                return Ok(Err(Ok(Some(Why::OutputLost(name)))));
+            }
             Placing::Unplaced(unplaced) => return Ok(Err(Err(unplaced))),
             Placing::Keeps => return Ok(Ok(Vec::new())),
             Placing::Puts(puts) => puts,
