@@ -202,7 +202,7 @@ func (s *DispatchSessionAccess) Request(ctx context.Context, request DispatchSes
 		if conn == nil {
 			return nil, errors.New("session access: no NATS connection")
 		}
-		return askOnOwnReply(ctx, conn, s.replies, &nats.Msg{Subject: s.subject, Data: data})
+		return askOnce(ctx, conn, s.replies, &nats.Msg{Subject: s.subject, Data: data})
 	})
 	if err != nil {
 		return DispatchSessionAccessAnswer{}, err
