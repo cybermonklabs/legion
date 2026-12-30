@@ -3,10 +3,13 @@
 package docs
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -55,6 +58,40 @@ func TestATransactionSchemaRetryRollsBackItsRowsBeforeRetrying(t *testing.T) {
 	}
 	if rows != 1 || attempt != 2 {
 		t.Fatalf("stored rows=%d attempt=%d, want only the second attempt", rows, attempt)
+	}
+}
+
+// A judgment inside an owning step runs once for each run of the step. One with no such step
+// repeats itself.
+//
+//nolint:paralleltest // it installs a process-wide block schema.
+func TestTheStepThatOwnsAWriteRepeatsTheJudgmentItRestsOn(t *testing.T) {
+	for _, owned := range []bool{true, false} {
+		useCalloutKindUncreatable(t)
+		steps, judgments := 0, 0
+		var judged pmdoc.Schema
+		step := func(ctx context.Context) (_ struct{}, err error) {
+			steps++
+			_, judged, err = JudgeUnderSchema(ctx, func(pmdoc.Schema) (struct{}, error) {
+				if judgments++; judgments == 1 {
+					return struct{}{}, pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, 1))
+				}
+				return struct{}{}, nil
+			})
+			return struct{}{}, err
+		}
+		var err error
+		wantSteps := 1
+		if owned {
+			wantSteps = 2
+			_, err = UnderTransactionSchema(t.Context(), step)
+		} else {
+			_, err = step(t.Context())
+		}
+		if err != nil || steps != wantSteps || judgments != 2 || judged != pmdoc.ServedSchema() {
+			t.Errorf("owned by a write %t: %d steps made %d judgments, the last under the served schema %t (%v); want %d steps and 2 judgments",
+				owned, steps, judgments, judged == pmdoc.ServedSchema(), err, wantSteps)
+		}
 	}
 }
 
@@ -272,16 +309,13 @@ func TestAnOvertakenTransactionEndsWithItsCaller(t *testing.T) {
 	}
 }
 
-type ambiguousSchemaCommit struct {
+type schemaCommitAnswer struct {
 	pgx.Tx
-	after func() error
+	answer func(error) error
 }
 
-func (tx ambiguousSchemaCommit) Commit(ctx context.Context) error {
-	if err := tx.Tx.Commit(ctx); err != nil {
-		return err
-	}
-	return tx.after()
+func (tx schemaCommitAnswer) Commit(ctx context.Context) error {
+	return tx.answer(tx.Tx.Commit(ctx))
 }
 
 //nolint:paralleltest // it installs a process-wide block schema.
@@ -299,11 +333,8 @@ func TestAnAmbiguousTransactionCommitIsNeverRetriedAfterAnInstall(t *testing.T) 
 		if err != nil {
 			return struct{}{}, err
 		}
-		tx = FenceTransactionSchema(ctx, ambiguousSchemaCommit{Tx: tx, after: func() error {
-			if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, 1)); err != nil {
-				return err
-			}
-			return ambiguous
+		tx = FenceTransactionSchema(ctx, schemaCommitAnswer{Tx: tx, answer: func(err error) error {
+			return cmp.Or(err, pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, 1)), ambiguous)
 		}})
 		defer tx.Rollback(ctx)
 		if _, err := tx.Exec(ctx, `insert into transaction_schema_probe values ($1)`, attempts); err != nil {
@@ -320,6 +351,53 @@ func TestAnAmbiguousTransactionCommitIsNeverRetriedAfterAnInstall(t *testing.T) 
 	}
 	if rows != 1 || attempts != 1 {
 		t.Fatalf("stored rows=%d attempts=%d, want one committed attempt", rows, attempts)
+	}
+}
+
+// PostgreSQL refuses the first COMMIT at its deferred constraint, so nothing of that run is stored,
+// and an install lands before the answer does.
+//
+//nolint:paralleltest // it installs a process-wide block schema.
+func TestARefusedCommitThatAnInstallOvertakesRunsAgain(t *testing.T) {
+	database := serveCalloutKindUncreatable(t)
+	ctx := context.Background()
+	if _, err := database.Pool.Exec(ctx, `create table transaction_schema_probe (attempt integer primary key,
+		after integer references transaction_schema_probe (attempt) deferrable initially deferred)`); err != nil {
+		t.Fatal(err)
+	}
+	attempts, answered := 0, error(nil)
+	if _, err := UnderTransactionSchema(ctx, func(ctx context.Context) (struct{}, error) {
+		attempts++
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			return struct{}{}, err
+		}
+		tx = FenceTransactionSchema(ctx, schemaCommitAnswer{Tx: tx, answer: func(err error) error {
+			if attempts == 1 {
+				answered = err
+				if installed := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, 1)); installed != nil {
+					return installed
+				}
+			}
+			return err
+		}})
+		defer tx.Rollback(ctx)
+		if _, err := tx.Exec(ctx, `insert into transaction_schema_probe values ($1, case when $1 = 1 then 0 end)`, attempts); err != nil {
+			return struct{}{}, err
+		}
+		return struct{}{}, tx.Commit(ctx)
+	}); err != nil {
+		t.Fatalf("the write after %d runs: %v", attempts, err)
+	}
+	if !store.ReadSQLState(answered).Is(pgerrcode.ForeignKeyViolation) {
+		t.Fatalf("the first COMMIT answered %v, want the deferred constraint's refusal", answered)
+	}
+	var stored []int
+	if err := database.Pool.QueryRow(ctx, `select array_agg(attempt) from transaction_schema_probe`).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if attempts != 2 || !slices.Equal(stored, []int{2}) {
+		t.Fatalf("%d runs stored the rows %v, want the second run's alone", attempts, stored)
 	}
 }
 

@@ -154,11 +154,6 @@ func TestAColdEditOfKeystrokeRowsUsesTheFoldedCapDecision(t *testing.T) {
 				if err := refuseUndecodable(speculation{structs: canonical.StructCount()}); err != nil {
 					t.Fatalf("main's folded baseline and the identical delta were refused: %v", err)
 				}
-				if prior {
-					if kept, _ := write.private.GetMap("prior").Get("kept"); kept != true {
-						t.Fatal("the folded fallback dropped the transaction's earlier operation")
-					}
-				}
 				if write.loss == nil || write.loss.client != preload.ClientID() {
 					t.Fatal("the folded fallback lost its inserted text's original client attribution")
 				}
@@ -201,6 +196,19 @@ func TestAColdEditOfKeystrokeRowsUsesTheFoldedCapDecision(t *testing.T) {
 			}
 			if got := storedMarkdown(t, database, artifactID); got != want {
 				t.Fatalf("the near-cap edit stored %q, want %q", got, want)
+			}
+			if prior {
+				stored, err := persist.LoadRoom(context.Background(), artifactID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				held, err := buildFork(crdt.NewClientID(), stored.Update)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if kept, _ := held.GetMap("prior").Get("kept"); kept != true {
+					t.Fatal("the folded fallback dropped the transaction's earlier operation")
+				}
 			}
 		})
 	}

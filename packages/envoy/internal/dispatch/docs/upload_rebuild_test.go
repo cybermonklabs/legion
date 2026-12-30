@@ -226,9 +226,7 @@ func TestARebuildRefusedAtItsRecordKeepsNoLossClaimOnTheReplacedHistory(t *testi
 		{name: "an upload", kind: capRebuildUpload},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			service, artifactID := newTestService(t)
-			service.settle = time.Hour
-			seedServiceText(t, service, artifactID, lostEditDocument)
+			service, artifactID := newResidentReadService(t, lostEditDocument)
 			ctx := context.Background()
 			tx, err := service.store.Pool.Begin(ctx)
 			if err != nil {

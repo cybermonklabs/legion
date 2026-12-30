@@ -1,7 +1,6 @@
 package core
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -14,16 +13,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/roleframe"
 )
 
 const goingAnswerTreeMember = "text_tree"
 
 type GoingAnswerTree struct{ text going.AnswerText }
 
-func (a *GoingAnswerTree) endingWithTree(ctx context.Context, event string, data map[string]any) (map[string]any, bool, error) {
-	piece, _ := data["text"].(string)
-	a.text.Add(event, piece)
-	if !(going.Event{Name: event}).Terminal() || data["code"] == contracts.GoingErrorAnswerWithdrawn {
+func (a *GoingAnswerTree) endingWithTree(ctx context.Context, event string, data map[string]json.RawMessage) (map[string]json.RawMessage, bool, error) {
+	a.text.Add(event, roleframe.JSONText(data["text"]))
+	if !(going.Event{Name: event}).Terminal() || roleframe.JSONText(data["code"]) == contracts.GoingErrorAnswerWithdrawn {
 		return nil, false, nil
 	}
 	text := a.text.String()
@@ -38,7 +37,7 @@ func (a *GoingAnswerTree) endingWithTree(ctx context.Context, event string, data
 		return nil, false, nil
 	}
 	ending := maps.Clone(data)
-	ending[goingAnswerTreeMember] = tree
+	ending[goingAnswerTreeMember] = json.RawMessage(tree)
 	return ending, true, nil
 }
 
@@ -52,10 +51,8 @@ func (a *GoingAnswerTree) Streamed(ctx context.Context, frames []GoingEvent) err
 		if err != nil {
 			return err
 		}
-		var data map[string]any
-		decoder := json.NewDecoder(bytes.NewReader(stored))
-		decoder.UseNumber()
-		if err := decoder.Decode(&data); err != nil {
+		var data map[string]json.RawMessage
+		if err := json.Unmarshal(stored, &data); err != nil {
 			return fmt.Errorf("decode frame %d: %w", frames[index].Sequence, err)
 		}
 		ending, ok, err := a.endingWithTree(ctx, event.Name, data)

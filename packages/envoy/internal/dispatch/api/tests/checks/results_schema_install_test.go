@@ -58,18 +58,8 @@ func TestCheckViewsRetryTypedSelectionWithoutPublishingAnOvertakenAnswer(t *test
 			}
 			response := apitest.SchemaPageRequest(t, handler, target)
 			wrapped.After = nil
-			wantReads := 1
-			if moves != 0 {
-				wantReads = 2
-			}
-			if reads != wantReads {
-				t.Fatalf("check selection ran %d times, want %d", reads, wantReads)
-			}
-			if moves == 2 {
-				if response.Code != http.StatusServiceUnavailable || bytes.Contains(response.Body.Bytes(), []byte(`"checks"`)) {
-					t.Fatalf("two moves: %d %s, want refusal without checks", response.Code, response.Body.Bytes())
-				}
-				return
+			if reads != moves+1 {
+				t.Fatalf("check selection ran %d times, want %d", reads, moves+1)
 			}
 			stable := apitest.SchemaPageRequest(t, handler, target)
 			if response.Code != http.StatusOK || !bytes.Equal(response.Body.Bytes(), stable.Body.Bytes()) {
@@ -169,20 +159,10 @@ func TestCheckViewSchemaRetryReusesItsCIObservation(t *testing.T) {
 				}
 			}
 			answer := apitest.SchemaPageRequest(t, handler, "/api/v1/issues/"+issue.Key+"/results")
-			wantTypedReads := 1
-			if moves > 0 {
-				wantTypedReads = 2
-			}
-			if evidence.reads != 1 || typedReads != wantTypedReads {
-				t.Fatalf("CI reads=%d typed reads=%d, want one observation and %d complete projections", evidence.reads, typedReads, wantTypedReads)
+			if evidence.reads != 1 || typedReads != moves+1 {
+				t.Fatalf("CI reads=%d typed reads=%d, want one observation and %d complete projections", evidence.reads, typedReads, moves+1)
 			}
 			github.requireNoCIRead(t, "the schema-retried projection of recorded CI")
-			if moves == 2 {
-				if answer.Code != http.StatusServiceUnavailable || bytes.Contains(answer.Body.Bytes(), []byte(`"checks"`)) {
-					t.Fatalf("two moves returned %d %s, want a refusal without a stale CI projection", answer.Code, answer.Body.Bytes())
-				}
-				return
-			}
 			if answer.Code != http.StatusOK {
 				t.Fatalf("accepted CI projection: %d %s", answer.Code, answer.Body.Bytes())
 			}
@@ -230,21 +210,8 @@ func TestPastCheckViewSchemaRetriesKeepOnlyAcceptedOmissions(t *testing.T) {
 			}
 			response := apitest.SchemaPageRequest(t, handler, target)
 			installs.Install = nil
-			wantReads := 1
-			if moves != 0 {
-				wantReads = 2
-			}
-			if reads != wantReads {
-				t.Fatalf("historical selection ran %d times, want %d", reads, wantReads)
-			}
-			if moves == 2 {
-				if response.Code != http.StatusServiceUnavailable ||
-					response.Header().Get(contracts.DispatchAsOfHeader) != "" ||
-					response.Header().Get(contracts.DispatchAsOfAbsentHeader) != "" ||
-					bytes.Contains(response.Body.Bytes(), []byte(`"checks"`)) {
-					t.Fatalf("two moves: %d %v %s, want refusal without a historical answer", response.Code, response.Header(), response.Body.Bytes())
-				}
-				return
+			if reads != moves+1 {
+				t.Fatalf("historical selection ran %d times, want %d", reads, moves+1)
 			}
 			stable := apitest.SchemaPageRequest(t, handler, target)
 			if response.Code != http.StatusOK || response.Header().Get(contracts.DispatchAsOfHeader) != cut.String() ||
@@ -257,7 +224,7 @@ func TestPastCheckViewSchemaRetriesKeepOnlyAcceptedOmissions(t *testing.T) {
 			for _, field := range []string{"ci", "ci_unread"} {
 				_, held := apitest.ValueAt(t, response, "checks.0."+field)
 				omitted := slices.Contains(absent, "/checks/*/"+field)
-				if held || omitted != (moves == 0) {
+				if held || omitted != (moves != 1) {
 					t.Errorf("%s: present=%t omitted=%t after %d moves, want only the accepted schema's CI omission",
 						field, held, omitted, moves)
 				}
