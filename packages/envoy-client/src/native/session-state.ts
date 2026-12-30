@@ -118,7 +118,7 @@ export type Queued =
       readonly mail: SessionMailCopy;
       readonly item: Exclude<SessionItem, { kind: "gap" }>;
     }
-  | { readonly store: string; readonly gap: SessionMailPageGap; readonly followsSlept?: true };
+  | { readonly gap: SessionMailPageGap; readonly followsSlept?: true };
 
 export type Attempt = { readonly call: number } & (
   | { readonly kind: "list"; readonly list: ListCall }
@@ -198,7 +198,7 @@ export function lane(turn: Turn, name: Lane, pace: Pace): void {
 }
 
 export function later(turn: Turn, at: number | undefined): void {
-  if (at !== undefined && Number.isFinite(at) && at > turn.now) turn.due.push(at);
+  if (at !== undefined && at > turn.now) turn.due.push(at);
 }
 
 export function send(

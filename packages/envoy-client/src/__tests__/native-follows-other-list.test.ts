@@ -246,7 +246,9 @@ test("rule 13: where nothing is added again after a lower number, the sign-in go
 
 test("rule 13: a topic that the host has ended since is not told as added again", () => {
   let state = answer(
-    remembered(hostList(["T", "U"], HIGH), { changes: [unfollow("end-t", "T")] }),
+    remembered(hostList(["T", "U"], HIGH), {
+      changes: [follow("again-t", "T"), unfollow("end-t", "T")],
+    }),
     changed(list(12))
   );
   state = wholeListAfterMark(state, [follow("t", "T"), follow("u", "U")]);
