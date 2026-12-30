@@ -262,7 +262,13 @@ function HeadSteps({
   const fitted: DrawnHead =
     kind === undefined
       ? drawn
-      : { ...drawn, head: { ...drawn.head, kind: { ...kind, compact: !kindInWords } } };
+      : {
+          ...drawn,
+          head: {
+            ...drawn.head,
+            kind: { ...kind, compact: !kindInWords, compactInTightHead: "ask" },
+          },
+        };
   return (
     <span
       className="-col-start-2 row-start-1 flex shrink-0 items-center gap-1 justify-self-end"
