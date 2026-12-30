@@ -99,9 +99,8 @@ func (s *server) recordReceiptDeploy(ctx context.Context, actor model.Actor, inp
 	if err != nil {
 		return displaymodel.Deploy{}, false, err
 	}
-	if !s.Deps.DeployRecorderRows.Allows(actor, record.Repo, record.Program) {
-		return displaymodel.Deploy{}, false, core.Errorf(apicode.DeployReceiptForbidden,
-			"only this repository and program's configured deploy recorder records an Apply receipt")
+	if err := s.Deps.DeployRecorderRows.ReceiptRefusal(actor, record.Repo, record.Program); err != nil {
+		return displaymodel.Deploy{}, false, err
 	}
 	if s.Deps.DeployRecorderOrigin == 0 || receipt.OriginRepositoryID != s.Deps.DeployRecorderOrigin {
 		return displaymodel.Deploy{}, false, core.Errorf(apicode.DeployReceiptInvalid,

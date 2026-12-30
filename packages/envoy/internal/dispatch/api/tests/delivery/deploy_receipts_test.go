@@ -66,7 +66,7 @@ func receiptRecorderPolicy() string {
 func newReceiptRig(t *testing.T, switched bool) *receiptRig {
 	t.Helper()
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
-		DeployRecorderRows:   mustDeployRecorderRows(t, receiptRecorderPolicy()),
+		DeployRecorderRows:   testserver.MustDeployRecorderRows(t, receiptRecorderPolicy()),
 		DeployRecorderOrigin: receiptOrigin,
 	})
 	caller := testserver.NewBrokerCaller(t)
@@ -93,7 +93,7 @@ func (r *receiptRig) secondServer() *receiptRig {
 	r.t.Helper()
 	peer := testserver.NewBrokerTokenRigOn(r.t, testserver.TestServerOptions{
 		Store:                storetest.Reopened(r.t, r.Database, func(*pgxpool.Config) {}),
-		DeployRecorderRows:   mustDeployRecorderRows(r.t, receiptRecorderPolicy()),
+		DeployRecorderRows:   testserver.MustDeployRecorderRows(r.t, receiptRecorderPolicy()),
 		DeployRecorderOrigin: receiptOrigin,
 	})
 	answer := apitest.DeploysOnlyToken(r.caller.Jkt)

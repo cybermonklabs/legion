@@ -1644,6 +1644,17 @@ go_tagged_test(
     tags = [],
 )
 
+# A time limit of a few seconds, or a slow link beside one, decides these groups' cases, so each runs alone.
+_MULTIPROCESS_ALONE = [
+    "connections",
+    "kill_delivery",
+    "roll_topic_delivery",
+    "roll_topic_writes",
+    "short_drop",
+    "stop_order",
+    "stop_with_frames",
+]
+
 # keep
 go_test_part(
     name = "listener_multiprocess_state_test",
@@ -1689,6 +1700,7 @@ go_test_part(
         ],
         deadline = 60,
         shared = True,
+        tags = ["x86_64"] + (["exclusive-if-local"] if group in _MULTIPROCESS_ALONE else ["cpu:2"]),
     )
     for group, cases in [
         (
