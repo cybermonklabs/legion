@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
 	"sync"
 	"time"
 
@@ -68,15 +67,14 @@ func (c *repositoryCacheCatchup) wait(ctx context.Context) {
 }
 
 type repositoryCacheReceiver struct {
-	workflow    *workflowRuntime
-	js          jetstream.JetStream
-	gate        *repositoryCacheCatchup
-	log         *slog.Logger
-	name        string
-	dialOverlap func(string) (*nats.Conn, error)
+	workflow *workflowRuntime
+	js       jetstream.JetStream
+	gate     *repositoryCacheCatchup
+	log      *slog.Logger
+	name     string
 
 	bootFrom        time.Time
-	bootCovered     bool
+	initialized     bool
 	streamCreated   time.Time
 	consumerCreated time.Time
 	coveredThrough  uint64
@@ -85,7 +83,7 @@ type repositoryCacheReceiver struct {
 	lastFailure     string
 }
 
-func (w *workflowRuntime) watchRepositoryCache(ctx context.Context, js jetstream.JetStream, project string, dialOverlap func(string) (*nats.Conn, error)) {
+func (w *workflowRuntime) watchRepositoryCache(ctx context.Context, js jetstream.JetStream, project string) {
 	if w.roleFiles == nil && w.defaultBranches == nil {
 		return
 	}
@@ -98,14 +96,11 @@ func (w *workflowRuntime) watchRepositoryCache(ctx context.Context, js jetstream
 		w.roleFiles.replay.Store(gate)
 	}
 	if w.defaultBranches != nil {
-		w.defaultBranches.mu.Lock()
-		w.defaultBranches.log = logger
-		w.defaultBranches.mu.Unlock()
 		w.defaultBranches.replay.Store(gate)
 	}
 	r := &repositoryCacheReceiver{workflow: w, js: js, gate: gate, log: logger,
-		name:        consumernames.DaemonConsumerName(project, consumernames.DaemonRepositoryCache),
-		dialOverlap: dialOverlap, bootFrom: time.Now().Add(-repositoryCacheEventWindow)}
+		name:     consumernames.DaemonConsumerName(project, consumernames.DaemonRepositoryCache),
+		bootFrom: time.Now().Add(-repositoryCacheEventWindow)}
 	generation := js.Conn().Stats().Reconnects
 	consumer := r.recover(ctx, generation)
 	life := w.life
@@ -153,7 +148,7 @@ func (r *repositoryCacheReceiver) run(ctx context.Context, consumer jetstream.Co
 			continue
 		}
 		if err == nil {
-			err = r.record(message, true)
+			err = r.record(message)
 		}
 		if err != nil && ctx.Err() == nil {
 			r.unverified(generation, err)
@@ -215,17 +210,11 @@ func (r *repositoryCacheReceiver) catchUp(ctx context.Context, generation uint64
 	if errors.Is(err, jetstream.ErrConsumerNotFound) {
 		start := jetstream.ConsumerConfig{Durable: r.name, FilterSubject: listenerwire.GitHubRepositoryCacheSubject,
 			AckPolicy: jetstream.AckExplicitPolicy, AckWait: time.Second, DeliverPolicy: jetstream.DeliverByStartTimePolicy, OptStartTime: &r.bootFrom}
-		if r.bootCovered && (sameStream || observed.State.Msgs != 0) {
+		if r.initialized {
 			start.DeliverPolicy, start.OptStartTime = jetstream.DeliverByStartSequencePolicy, nil
 			start.OptStartSeq = max(r.coveredThrough+1, observed.State.FirstSeq)
-		} else if r.bootCovered {
-			from := time.Now().Add(-repositoryCacheEventWindow)
-			start.OptStartTime = &from
 		}
 		consumer, err = stream.CreateConsumer(ctx, start)
-		if err == nil {
-			r.bootCovered = true
-		}
 	}
 	if err != nil {
 		return nil, fmt.Errorf("open repository cache durable: %w", err)
@@ -239,13 +228,8 @@ func (r *repositoryCacheReceiver) catchUp(ctx context.Context, generation uint64
 		r.historyLost(observed)
 	}
 	r.consumerCreated = info.Created
-	if !r.bootCovered {
-		if err := r.replayOverlap(ctx); err != nil {
-			return nil, fmt.Errorf("read cold boot overlap: %w", err)
-		}
-		r.bootCovered = true
-	}
-	if err := r.drain(ctx, consumer, true); err != nil {
+	r.initialized = true
+	if err := r.drain(ctx, consumer); err != nil {
 		return nil, fmt.Errorf("drain repository cache durable: %w", err)
 	}
 	latest, err := stream.Info(ctx)
@@ -259,29 +243,7 @@ func (r *repositoryCacheReceiver) catchUp(ctx context.Context, generation uint64
 	return consumer, nil
 }
 
-func (r *repositoryCacheReceiver) replayOverlap(ctx context.Context) error {
-	name := consumernames.FreshName(r.name)
-	logical, suffix, _ := strings.Cut(name, "~")
-	conn, err := r.dialOverlap(logical + "/" + suffix)
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	js, err := jetstream.New(conn)
-	if err != nil {
-		return err
-	}
-	consumer, err := js.CreateConsumer(ctx, repositoryCacheStream, jetstream.ConsumerConfig{
-		Name: name, FilterSubject: listenerwire.GitHubRepositoryCacheSubject, AckPolicy: jetstream.AckNonePolicy, MemoryStorage: true,
-		DeliverPolicy: jetstream.DeliverByStartTimePolicy, OptStartTime: &r.bootFrom, InactiveThreshold: repositoryCacheEventWindow,
-	})
-	if err != nil {
-		return err
-	}
-	return r.drain(ctx, consumer, false)
-}
-
-func (r *repositoryCacheReceiver) drain(ctx context.Context, consumer jetstream.Consumer, ack bool) error {
+func (r *repositoryCacheReceiver) drain(ctx context.Context, consumer jetstream.Consumer) error {
 	for ctx.Err() == nil {
 		info, err := consumer.Info(ctx)
 		if err != nil {
@@ -295,7 +257,7 @@ func (r *repositoryCacheReceiver) drain(ctx context.Context, consumer jetstream.
 		batch, err := consumer.Fetch(int(min(waiting, repositoryCachePullBatch)), jetstream.FetchContext(pull))
 		if err == nil {
 			for msg := range batch.Messages() {
-				if err = r.record(msg, ack); err != nil {
+				if err = r.record(msg); err != nil {
 					break
 				}
 			}
@@ -311,16 +273,15 @@ func (r *repositoryCacheReceiver) drain(ctx context.Context, consumer jetstream.
 	return ctx.Err()
 }
 
-func (r *repositoryCacheReceiver) record(msg jetstream.Msg, ack bool) error {
+func (r *repositoryCacheReceiver) record(msg jetstream.Msg) error {
 	metadata, err := msg.Metadata()
 	if err != nil {
 		return fmt.Errorf("read repository cache message position: %w", err)
 	}
-	r.workflow.repositoryCacheEvent(msg.Subject(), msg.Data(), metadata.Sequence.Stream, &r.seen)
-	if ack {
-		return msg.Ack()
+	if metadata.Sequence.Stream > r.coveredThrough {
+		r.workflow.repositoryCacheEvent(msg.Subject(), msg.Data(), &r.seen)
 	}
-	return nil
+	return msg.Ack()
 }
 
 func (r *repositoryCacheReceiver) historyLost(info *jetstream.StreamInfo) {
@@ -331,9 +292,7 @@ func (r *repositoryCacheReceiver) historyLost(info *jetstream.StreamInfo) {
 	if files := r.workflow.roleFiles; files != nil {
 		files.mu.Lock()
 		clear(files.pushes)
-		for key, kept := range files.heads {
-			files.heads[key] = &repositoryRoleHead{confirmed: kept.confirmed}
-		}
+		clear(files.heads)
 		files.mu.Unlock()
 	}
 	if branches := r.workflow.defaultBranches; branches != nil {
@@ -341,9 +300,38 @@ func (r *repositoryCacheReceiver) historyLost(info *jetstream.StreamInfo) {
 		clear(branches.events)
 		clear(branches.pending)
 		for key, kept := range branches.read {
-			kept.at, kept.recheckAt, kept.event, kept.err = time.Time{}, time.Time{}, repositoryCacheEvent{}, nil
+			kept.at, kept.recheckAt = time.Time{}, time.Time{}
 			branches.read[key] = kept
 		}
 		branches.mu.Unlock()
 	}
+}
+
+const repositoryCacheDeliveriesKept = 4096
+
+type repositoryCacheDeliveries struct {
+	ids   map[string]struct{}
+	order []string
+	next  int
+}
+
+func (d *repositoryCacheDeliveries) duplicate(id string) bool {
+	if id == "" {
+		return false
+	}
+	if _, ok := d.ids[id]; ok {
+		return true
+	}
+	if d.ids == nil {
+		d.ids = make(map[string]struct{}, repositoryCacheDeliveriesKept)
+	}
+	if len(d.order) < repositoryCacheDeliveriesKept {
+		d.order = append(d.order, id)
+	} else {
+		delete(d.ids, d.order[d.next])
+		d.order[d.next] = id
+		d.next = (d.next + 1) % len(d.order)
+	}
+	d.ids[id] = struct{}{}
+	return false
 }

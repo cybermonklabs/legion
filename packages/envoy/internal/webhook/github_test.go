@@ -1228,11 +1228,10 @@ func TestGitHubHandlerPublishesOnlyRepositoryCacheFieldsOnTheDaemonSubject(t *te
 		body  string
 		want  string
 	}{
-		{"push", "push", `{"repository":{"full_name":"acme/widgets","id":541},"ref":"refs/heads/release/v7.1","before":"old-sha","after":"new-sha","pusher":{"name":"private-author"},"head_commit":{"message":"private-commit-message"}}`, `{"repository":"acme/widgets","branch":"release/v7.1","before":"old-sha","after":"new-sha"}`},
-		{"deleted branch", "push", `{"repository":{"full_name":"acme/widgets","id":541},"ref":"refs/heads/main","after":"0000000000000000000000000000000000000000","deleted":true}`, `{"repository":"acme/widgets","branch":"main","after":"0000000000000000000000000000000000000000"}`},
-		{"default branch edit", "repository", `{"action":"edited","repository":{"full_name":"acme/widgets","id":541,"default_branch":"trunk"},"changes":{"default_branch":{"from":"main"}}}`, `{"repository":"acme/widgets","repository_id":"541","before":"main","default_branch":"trunk"}`},
-		{"rename", "repository", `{"action":"renamed","repository":{"full_name":"acme/gadgets","id":541,"default_branch":"main"},"changes":{"repository":{"name":{"from":"widgets"}}}}`, `{"repository":"acme/gadgets","repository_id":"541","default_branch":"main"}`},
-		{"transfer", "repository", `{"action":"transferred","repository":{"full_name":"new-owner/widgets","id":541,"default_branch":"main"},"changes":{"owner":{"from":{"login":"private-old-owner"}}}}`, `{"repository":"new-owner/widgets","repository_id":"541","default_branch":"main"}`},
+		{"push", "push", `{"repository":{"full_name":"acme/widgets","id":541},"ref":"refs/heads/release/v7.1","after":"private-sha","pusher":{"name":"private-author"},"head_commit":{"message":"private-commit-message"}}`, `{"repository":"acme/widgets","branch":"release/v7.1"}`},
+		{"default branch edit", "repository", `{"action":"edited","repository":{"full_name":"acme/widgets","id":541,"default_branch":"private-new-default"},"changes":{"default_branch":{"from":"private-old-default"}}}`, `{"repository":"acme/widgets","repository_id":"541"}`},
+		{"rename", "repository", `{"action":"renamed","repository":{"full_name":"acme/gadgets","id":541},"changes":{"repository":{"name":{"from":"widgets"}}}}`, `{"repository":"acme/gadgets","repository_id":"541"}`},
+		{"transfer", "repository", `{"action":"transferred","repository":{"full_name":"new-owner/widgets","id":541},"changes":{"owner":{"from":{"login":"private-old-owner"}}}}`, `{"repository":"new-owner/widgets","repository_id":"541"}`},
 		{"tag", "push", `{"repository":{"full_name":"acme/widgets","id":541},"ref":"refs/tags/v7.1"}`, ""},
 		{"description edit", "repository", `{"action":"edited","repository":{"full_name":"acme/widgets","id":541},"changes":{"description":{"from":"private-description"}}}`, ""},
 	} {

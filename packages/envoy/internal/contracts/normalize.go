@@ -72,8 +72,6 @@ func GithubRepositoryCacheEnvelope(input GithubEnvelopeInput) (Envelope, bool) {
 			return Envelope{}, false
 		}
 		change.Branch = branch
-		change.Before = stringValue(input.Body["before"])
-		change.After = stringValue(input.Body["after"])
 	case GitHubAuthorityKindRepository:
 		action := stringValue(input.Body["action"])
 		if action != "renamed" && action != "transferred" && (action != "edited" || nested(input.Body, "changes", "default_branch") == nil) {
@@ -83,8 +81,6 @@ func GithubRepositoryCacheEnvelope(input GithubEnvelopeInput) (Envelope, bool) {
 		if change.RepositoryID == "" {
 			return Envelope{}, false
 		}
-		change.DefaultBranch = nestedString(input.Body, "repository", "default_branch")
-		change.Before = nestedString(input.Body, "changes", "default_branch", "from")
 	default:
 		return Envelope{}, false
 	}

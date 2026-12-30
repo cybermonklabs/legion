@@ -85,9 +85,7 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 			return fmt.Errorf("start the Dispatch task receiver: %w", err)
 		}
 	}
-	w.watchRepositoryCache(ctx, js, cfg.Project, func(name string) (*nats.Conn, error) {
-		return w.dial(cfg, nc, natsauth.ConnectionName(name, cfg.Revision))
-	})
+	w.watchRepositoryCache(ctx, js, cfg.Project)
 	if servesNone {
 		w.log.Info("workflow: no live record of the project names a repository, so the daemon serves no repository until an issue names one",
 			"project", cfg.Project)

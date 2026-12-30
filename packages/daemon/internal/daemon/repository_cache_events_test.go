@@ -532,9 +532,7 @@ func (bus repositoryCacheTestBus) watch(t *testing.T, w *workflowRuntime, conn *
 	if err != nil {
 		t.Fatal(err)
 	}
-	w.watchRepositoryCache(t.Context(), js, repositoryCacheTestProject, func(name string) (*nats.Conn, error) {
-		return nats.Connect("nats://"+bus.proxy.Addr, nats.Name(name))
-	})
+	w.watchRepositoryCache(t.Context(), js, repositoryCacheTestProject)
 }
 
 func (bus repositoryCacheTestBus) publish(t *testing.T, msg *nats.Msg) uint64 {
@@ -598,7 +596,7 @@ func TestRepositoryCacheRecoversAStoredNotice(t *testing.T) {
 					read, readOther = func() string { return readRole("main") }, func() string { return readRole("release/v7.1") }
 					count = func() int { return len(github.branchReads()) }
 					change = func() { github.moveBranch("main", movedHead) }
-					payload = `{"repository":"acme/widgets","branch":"main","before":"` + mainHead + `","after":"` + movedHead + `"}`
+					payload = `{"repository":"acme/widgets","branch":"main"}`
 				case "metadata":
 					old, current, other = "main", "trunk", "release"
 					var branch atomic.Value
@@ -627,7 +625,7 @@ func TestRepositoryCacheRecoversAStoredNotice(t *testing.T) {
 					read, readOther = func() string { return launch("acme/widgets") }, func() string { return launch("acme/other") }
 					count = func() int { return int(reads.Load()) }
 					change = func() { branch.Store(current) }
-					payload = `{"repository":"acme/widgets","repository_id":"541","default_branch":"trunk"}`
+					payload = `{"repository":"acme/widgets","repository_id":"541"}`
 				}
 				bus := startRepositoryCacheTestBus(t, w)
 				if got, unrelated := read(), readOther(); got != old || unrelated != other || count() != 2 {
@@ -661,7 +659,7 @@ func TestRepositoryCacheRecoversAStoredNotice(t *testing.T) {
 	}
 }
 
-func TestRepositoryCacheConfirmsTheNoticeAfterGitHubLag(t *testing.T) {
+func TestRepositoryCacheUsesBaseNoticePolicy(t *testing.T) {
 	t.Parallel()
 	for _, endpoint := range []string{"head", "Named", "Fresh"} {
 		for _, timing := range []string{"current", "lagging"} {
@@ -675,14 +673,14 @@ func TestRepositoryCacheConfirmsTheNoticeAfterGitHubLag(t *testing.T) {
 				var read, first func() string
 				var set func(string)
 				var count func() int
-				var old, intermediate, current, payload string
+				var old, current, payload string
 				switch endpoint {
 				case "head":
 					github := newRoleFileGitHub(t, nil)
 					files := newTestRoleFiles(github, nil, &bytes.Buffer{})
 					files.now = now
 					w.roleFiles = files
-					old, intermediate, current = mainHead, movedHead, thirdHead
+					old, current = mainHead, thirdHead
 					set = func(sha string) { github.moveBranch("main", sha) }
 					count = func() int { return len(github.branchReads()) }
 					read = func() string {
@@ -692,9 +690,9 @@ func TestRepositoryCacheConfirmsTheNoticeAfterGitHubLag(t *testing.T) {
 						}
 						return got
 					}
-					payload = `{"repository":"acme/widgets","branch":"main","before":"` + movedHead + `","after":"` + thirdHead + `"}`
+					payload = `{"repository":"acme/widgets","branch":"main"}`
 				default:
-					old, intermediate, current = "main", "intermediate", "trunk"
+					old, current = "main", "trunk"
 					github := newRepositoryGitHub(t, old)
 					branches := newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, now)
 					w.defaultBranches = branches
@@ -716,7 +714,7 @@ func TestRepositoryCacheConfirmsTheNoticeAfterGitHubLag(t *testing.T) {
 						return got.DefaultBranch
 					}
 					read, first = func() string { return readValue(false) }, func() string { return readValue(endpoint == "Fresh") }
-					payload = `{"repository":"acme/widgets","repository_id":"541","before":"intermediate","default_branch":"trunk"}`
+					payload = `{"repository":"acme/widgets","repository_id":"541"}`
 				}
 				if first == nil {
 					first = read
@@ -727,19 +725,19 @@ func TestRepositoryCacheConfirmsTheNoticeAfterGitHubLag(t *testing.T) {
 				}
 				firstAnswer, wantReads := current, 1
 				if timing == "lagging" {
-					firstAnswer, wantReads = intermediate, 2
+					firstAnswer, wantReads = old, 2
 				}
 				set(firstAnswer)
 				bus.drain(t, bus.publish(t, repositoryCacheMessage(t, payload)))
 				got := first()
-				if count() != 2 || got != firstAnswer && !(endpoint == "head" && timing == "lagging" && got == old) {
+				if count() != 2 || got != firstAnswer {
 					t.Fatalf("first lookup = %q with %d post-notice GETs, GitHub served %q with 1", got, count()-1, firstAnswer)
 				}
-				for second := int64(1); second <= 60; second++ {
+				for _, second := range []int64{1, 2, 4, 60} {
 					seconds.Store(second)
 					want := current
 					if timing == "lagging" && second < 4 {
-						want = got
+						want = old
 					} else if second == 4 {
 						set(current)
 					}
@@ -753,90 +751,24 @@ func TestRepositoryCacheConfirmsTheNoticeAfterGitHubLag(t *testing.T) {
 				}
 				t.Logf("GitHub %s GETs: 1 warm-up, %d in the minute after the notice", endpoint, count()-1)
 				set(old)
-				seconds.Store(int64(defaultBranchTTL/time.Second) + 61)
+				expiry := defaultBranchTTL
+				if endpoint == "head" {
+					expiry = repositoryRoleHeadMaxAge
+				}
+				if timing == "lagging" {
+					expiry += 4 * time.Second
+				}
+				seconds.Store(int64(expiry/time.Second) - 1)
+				if got := read(); got != current || count() != wantReads+1 {
+					t.Errorf("lookup before ordinary expiry = %q after %d total GETs, want %q", got, count(), current)
+				}
+				seconds.Store(int64(expiry / time.Second))
 				if got := read(); got != old || count() != wantReads+2 {
 					t.Errorf("lookup after the ordinary expiry with no new notice = %q after %d total GETs, want %q after %d", got, count(), old, wantReads+2)
 				}
 			})
 		}
 	}
-}
-
-func TestRepositoryCacheDoesNotFanOutContentsForAnUnconfirmedHead(t *testing.T) {
-	t.Parallel()
-	const tester = "/repos/acme/widgets/contents/.legion/roles/tester.md"
-	const implementer = "/repos/acme/widgets/contents/.legion/roles/implementer.md"
-	github := newRoleFileGitHub(t, map[string]string{
-		tester + "@" + mainHead: "Original test rules.", implementer + "@" + mainHead: "Original implementation rules.",
-		tester + "@" + movedHead: "Intermediate test rules.", implementer + "@" + movedHead: "Intermediate implementation rules.",
-		tester + "@" + thirdHead: "Current test rules.", implementer + "@" + thirdHead: "Current implementation rules.",
-	})
-	files := newTestRoleFiles(github, nil, &bytes.Buffer{})
-	origin := time.Now()
-	var seconds atomic.Int64
-	files.now = func() time.Time { return origin.Add(time.Duration(seconds.Load()) * time.Second) }
-	w := &workflowRuntime{roleFiles: files}
-	bus := startRepositoryCacheTestBus(t, w)
-	repo := ghrepo.MustParse("acme/widgets")
-	read := func(want string) {
-		t.Helper()
-		for _, row := range []struct {
-			role   claim.Role
-			suffix string
-		}{{claim.RoleTester, " test rules."}, {claim.RoleImplementer, " implementation rules."}} {
-			got, err := files.read(t.Context(), repo, "main", row.role)
-			if err != nil || got.Text != want+row.suffix {
-				t.Errorf("%s role = %q, %v, want %q", row.role, got.Text, err, want+row.suffix)
-			}
-		}
-	}
-	read("Original")
-	github.moveBranch("main", movedHead)
-	bus.drain(t, bus.publish(t, repositoryCacheMessage(t, `{"repository":"acme/widgets","branch":"main","before":"`+movedHead+`","after":"`+thirdHead+`"}`)))
-	read("Original")
-	if got := len(github.contentsReads()); got != 2 {
-		t.Errorf("unconfirmed head made %d contents GETs, want zero", got-2)
-	}
-	seconds.Store(4)
-	github.moveBranch("main", thirdHead)
-	read("Current")
-	if heads, contents := len(github.branchReads()), len(github.contentsReads()); heads != 3 || contents != 4 {
-		t.Errorf("GitHub received %d head and %d contents GETs, want 3 and 4", heads, contents)
-	}
-}
-
-func TestRepositoryCacheReturnsToOrdinaryExpiryAfterOneLagRetry(t *testing.T) {
-	t.Parallel()
-	github := newRepositoryGitHub(t, "main")
-	origin := time.Now()
-	var seconds atomic.Int64
-	branches := newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL,
-		func() time.Time { return origin.Add(time.Duration(seconds.Load()) * time.Second) })
-	bus := startRepositoryCacheTestBus(t, &workflowRuntime{defaultBranches: branches})
-	repo := ghrepo.MustParse("acme/widgets")
-	read := func(branch string, reads int32) {
-		t.Helper()
-		got, err := branches.Named(t.Context(), repo)
-		if err != nil || got.DefaultBranch != branch || github.reads.Load() != reads {
-			t.Errorf("lookup at %ds = %+v, %v, after %d GETs, want %s after %d", seconds.Load(), got, err, github.reads.Load(), branch, reads)
-		}
-	}
-	read("main", 1)
-	bus.drain(t, bus.publish(t, repositoryCacheMessage(t, `{"repository":"acme/widgets","repository_id":"541","before":"main","default_branch":"trunk"}`)))
-	read("main", 2)
-	seconds.Store(4)
-	read("main", 3)
-	github.mu.Lock()
-	github.defaultBranch = "trunk"
-	github.mu.Unlock()
-	seconds.Store(303)
-	read("main", 3)
-	seconds.Store(304)
-	read("main", 3)
-	seconds.Store(604)
-	read("main", 3)
-	seconds.Store(24*60*60 + 4)
-	read("trunk", 4)
 }
 
 func TestRepositoryCacheConfirmsRefDeletionWithGitHub(t *testing.T) {
@@ -852,7 +784,7 @@ func TestRepositoryCacheConfirmsRefDeletionWithGitHub(t *testing.T) {
 	github.mu.Lock()
 	delete(github.heads, "main")
 	github.mu.Unlock()
-	bus.drain(t, bus.publish(t, repositoryCacheMessage(t, `{"repository":"acme/widgets","branch":"main","after":"0000000000000000000000000000000000000000"}`)))
+	bus.drain(t, bus.publish(t, repositoryCacheMessage(t, `{"repository":"acme/widgets","branch":"main"}`)))
 	if got, err := files.head(t.Context(), repo, key); err == nil || got != "" || len(github.branchReads()) != 2 {
 		t.Fatalf("deleted head = %q, %v after %d GETs, want the GitHub not-found result after 2", got, err, len(github.branchReads()))
 	}
@@ -862,7 +794,7 @@ func TestRepositoryCacheConfirmsRefDeletionWithGitHub(t *testing.T) {
 	}
 }
 
-func TestRepositoryCacheRecoversARecentlyAcknowledgedHintAfterRestart(t *testing.T) {
+func TestRepositoryCacheReplaysPendingNoticeAfterRestart(t *testing.T) {
 	t.Parallel()
 	github := newRepositoryGitHub(t, "main")
 	origin := time.Now()
@@ -873,11 +805,13 @@ func TestRepositoryCacheRecoversARecentlyAcknowledgedHintAfterRestart(t *testing
 	}
 	w := &workflowRuntime{defaultBranches: newCache()}
 	bus := startRepositoryCacheTestBus(t, w)
-	bus.drain(t, bus.publish(t, repositoryCacheMessage(t, `{"repository":"acme/widgets","repository_id":"541","before":"main","default_branch":"trunk"}`)))
+	bus.drain(t, bus.publish(t, repositoryCacheMessage(t, `{"repository":"acme/other","repository_id":"999"}`)))
 	bus.subscriber.Close()
+	sequence := bus.publish(t, repositoryCacheMessage(t, `{"repository":"acme/widgets","repository_id":"541"}`))
 	restarted := &workflowRuntime{defaultBranches: newCache()}
 	reconnect := testnats.Connect(t, "nats://"+bus.proxy.Addr)
 	bus.watch(t, restarted, reconnect)
+	bus.drain(t, sequence)
 	repo := ghrepo.MustParse("acme/widgets")
 	if got, err := restarted.defaultBranches.Named(t.Context(), repo); err != nil || got.DefaultBranch != "main" || github.reads.Load() != 1 {
 		t.Fatalf("first lookup after restart = %+v, %v with %d GETs, want main with 1", got, err, github.reads.Load())
@@ -900,7 +834,7 @@ func TestRepositoryCacheDoesNotPromoteAReadAcrossANewerNotice(t *testing.T) {
 	if got, err := branches.Named(t.Context(), repo); err != nil || got.DefaultBranch != "main" {
 		t.Fatalf("warm default branch = %+v, %v, want main", got, err)
 	}
-	bus.drain(t, bus.publish(t, repositoryCacheMessage(t, `{"repository":"acme/widgets","repository_id":"541","default_branch":"intermediate"}`)))
+	bus.drain(t, bus.publish(t, repositoryCacheMessage(t, `{"repository":"acme/widgets","repository_id":"541"}`)))
 	started, resume := github.pauseNextRead(t, http.StatusOK, "intermediate", "")
 	finished := make(chan string, 1)
 	go func() {
@@ -911,7 +845,7 @@ func TestRepositoryCacheDoesNotPromoteAReadAcrossANewerNotice(t *testing.T) {
 		finished <- got.DefaultBranch
 	}()
 	testwait.Receive(t, "the first lookup to reach GitHub", started)
-	bus.drain(t, bus.publish(t, repositoryCacheMessage(t, `{"repository":"acme/gadgets","repository_id":"541","default_branch":"trunk"}`)))
+	bus.drain(t, bus.publish(t, repositoryCacheMessage(t, `{"repository":"acme/gadgets","repository_id":"541"}`)))
 	resume()
 	if got := testwait.Receive(t, "the first lookup to finish", finished); got != "intermediate" {
 		t.Errorf("first lookup got %q, want the response already in flight", got)
@@ -938,10 +872,11 @@ func TestRepositoryCacheDrainsAReplayBurstBeforeReadingGitHub(t *testing.T) {
 	}
 	read("main")
 	bus.cut(t)
-	for i := range 100 {
-		bus.publish(t, repositoryCacheMessage(t, `{"repository":"acme/widgets","repository_id":"541","default_branch":"preview-`+strconv.Itoa(i)+`"}`))
+	notice := `{"repository":"acme/widgets","repository_id":"541"}`
+	var tail uint64
+	for range 101 {
+		tail = bus.publish(t, repositoryCacheMessage(t, notice))
 	}
-	tail := bus.publish(t, repositoryCacheMessage(t, `{"repository":"acme/widgets","repository_id":"541","default_branch":"trunk"}`))
 	github.mu.Lock()
 	github.defaultBranch = "trunk"
 	github.mu.Unlock()
@@ -957,42 +892,87 @@ func TestRepositoryCacheDrainsAReplayBurstBeforeReadingGitHub(t *testing.T) {
 	}
 }
 
-func TestRepositoryCacheMakesWarmEntriesDueWhenTheStreamIsReplaced(t *testing.T) {
+func TestRepositoryCacheMakesEntriesDueWhenHistoryIsLost(t *testing.T) {
 	t.Parallel()
-	github := newRepositoryGitHub(t, "main")
-	logs := &syncBuffer{}
-	w := &workflowRuntime{defaultBranches: newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, time.Now), log: grantLogger(logs)}
-	bus := startRepositoryCacheTestBus(t, w)
-	repo := ghrepo.MustParse("acme/widgets")
-	if got, err := w.defaultBranches.Named(t.Context(), repo); err != nil || got.DefaultBranch != "main" || github.reads.Load() != 1 {
-		t.Fatalf("warm value = %+v, %v after %d GETs, want main after 1", got, err, github.reads.Load())
-	}
-	bus.cut(t)
-	if err := bus.js.DeleteStream(repositoryCacheTestStream); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := bus.js.AddStream(&nats.StreamConfig{
-		Name: repositoryCacheTestStream, Subjects: []string{listenerwire.GitHubRepositoryCacheSubject},
-		Storage: nats.MemoryStorage, MaxAge: 72 * time.Hour,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	github.mu.Lock()
-	github.defaultBranch = "trunk"
-	github.mu.Unlock()
-	bus.restore(t)
-	testwait.Eventually(t, "the daemon to report lost retained history and verify the replacement", func() bool {
-		logged := logs.String()
-		return strings.Contains(logged, "repository cache retained history lost") &&
-			strings.Count(logged, "repository cache catch-up verified") >= 2
-	})
-	if got := github.reads.Load(); got != 1 {
-		t.Fatalf("stream replacement made %d metadata GETs, want zero", got-1)
-	}
-	for range 2 {
-		if got, err := w.defaultBranches.Named(t.Context(), repo); err != nil || got.DefaultBranch != "trunk" || github.reads.Load() != 2 {
-			t.Fatalf("lookup after history loss = %+v, %v after %d GETs, want trunk after 2", got, err, github.reads.Load())
-		}
+	for _, tc := range []struct {
+		name    string
+		replace bool
+		held    bool
+	}{
+		{name: "stream replaced", replace: true},
+		{name: "retained suffix with a missing prefix"},
+		{name: "rate-limit hold", replace: true, held: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			github := newRepositoryGitHub(t, "main")
+			logs := &syncBuffer{}
+			origin := time.Now()
+			var seconds atomic.Int64
+			now := func() time.Time { return origin.Add(time.Duration(seconds.Load()) * time.Second) }
+			branches := newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, now)
+			bus := startRepositoryCacheTestBus(t, &workflowRuntime{defaultBranches: branches, log: grantLogger(logs)})
+			repo := ghrepo.MustParse("acme/widgets")
+			warm, err := branches.Named(t.Context(), repo)
+			if err != nil || warm.DefaultBranch != "main" || github.reads.Load() != 1 {
+				t.Fatalf("warm value = %+v, %v after %d GETs, want main after 1", warm, err, github.reads.Load())
+			}
+			if tc.held {
+				branches.mu.Lock()
+				entry := branches.read[repo.String()]
+				entry.holdUntil = origin.Add(time.Minute)
+				branches.read[repo.String()] = entry
+				branches.mu.Unlock()
+			}
+
+			bus.cut(t)
+			if tc.replace {
+				if err := bus.js.DeleteStream(repositoryCacheTestStream); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := bus.js.AddStream(&nats.StreamConfig{
+					Name: repositoryCacheTestStream, Subjects: []string{listenerwire.GitHubRepositoryCacheSubject},
+					Storage: nats.MemoryStorage, MaxAge: 72 * time.Hour,
+				}); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				missed := bus.publish(t, repositoryCacheMessage(t, `{"repository":"acme/widgets","repository_id":"541"}`))
+				if err := bus.js.PurgeStream(repositoryCacheTestStream); err != nil {
+					t.Fatal(err)
+				}
+				retained := bus.publish(t, repositoryCacheMessage(t, `{"repository":"acme/other","repository_id":"999"}`))
+				info, err := bus.js.StreamInfo(repositoryCacheTestStream)
+				if err != nil || info.State.FirstSeq != retained || retained != missed+1 {
+					t.Fatalf("replay boundary after removing sequence %d = %+v, %v, want first retained %d", missed, info, err, retained)
+				}
+			}
+			github.mu.Lock()
+			github.defaultBranch = "trunk"
+			github.mu.Unlock()
+
+			bus.restore(t)
+			testwait.Eventually(t, "the daemon to verify catch-up and report lost retained history", func() bool {
+				logged := logs.String()
+				return strings.Contains(logged, "repository cache retained history lost") &&
+					strings.Count(logged, "repository cache catch-up verified") >= 2
+			})
+			if got := github.reads.Load(); got != 1 {
+				t.Fatalf("catch-up made %d metadata GETs, want zero", got-1)
+			}
+			if tc.held {
+				seconds.Store(59)
+				if got, err := branches.Named(t.Context(), repo); err != nil || got.DefaultBranch != "main" || github.reads.Load() != 1 {
+					t.Fatalf("lookup before reset = %+v, %v after %d GETs, want main without a read", got, err, github.reads.Load())
+				}
+				seconds.Store(60)
+			}
+			for range 2 {
+				if got, err := branches.Named(t.Context(), repo); err != nil || got.DefaultBranch != "trunk" || github.reads.Load() != 2 {
+					t.Fatalf("eligible lookup after history loss = %+v, %v after %d GETs, want trunk after one new read", got, err, github.reads.Load())
+				}
+			}
+		})
 	}
 }
 
@@ -1030,7 +1010,7 @@ func TestRepositoryCacheReportsAConsumerGrantRefusal(t *testing.T) {
 	w := &workflowRuntime{defaultBranches: newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, time.Now), log: logger}
 	startup, cancel := context.WithTimeout(t.Context(), 800*time.Millisecond)
 	defer cancel()
-	w.watchRepositoryCache(startup, js, repositoryCacheTestProject, nil)
+	w.watchRepositoryCache(startup, js, repositoryCacheTestProject)
 	if logged := logs.String(); !strings.Contains(logged, "repository cache catch-up unverified") ||
 		!strings.Contains(logged, "open repository cache durable") {
 		t.Errorf("consumer grant refusal had no repository-cache diagnostic:\n%s", logged)
@@ -1043,62 +1023,6 @@ func TestRepositoryCacheReportsAConsumerGrantRefusal(t *testing.T) {
 		if got, err := w.defaultBranches.Named(t.Context(), repo); err != nil || got.DefaultBranch != "trunk" || github.reads.Load() != 1 {
 			t.Fatalf("lookup with refused consumer = %+v, %v after %d GETs, want trunk after 1", got, err, github.reads.Load())
 		}
-	}
-}
-
-func TestRepositoryCacheChecksGitHubAfterAnOutOfOrderPush(t *testing.T) {
-	t.Parallel()
-	github := newRoleFileGitHub(t, nil)
-	files := newTestRoleFiles(github, nil, &bytes.Buffer{})
-	bus := startRepositoryCacheTestBus(t, &workflowRuntime{roleFiles: files})
-	repo := ghrepo.MustParse("acme/widgets")
-	key := files.branchKey(repo, "main")
-	read := func(want string, reads int) {
-		t.Helper()
-		if got, err := files.head(t.Context(), repo, key); err != nil || got != want || len(github.branchReads()) != reads {
-			t.Fatalf("head = %q, %v after %d GETs, want %q after %d", got, err, len(github.branchReads()), want, reads)
-		}
-	}
-	publish := func(before, after string) {
-		t.Helper()
-		bus.drain(t, bus.publish(t, repositoryCacheMessage(t,
-			`{"repository":"acme/widgets","branch":"main","before":"`+before+`","after":"`+after+`"}`)))
-	}
-	read(mainHead, 1)
-	github.moveBranch("main", thirdHead)
-	publish(movedHead, thirdHead)
-	publish(mainHead, movedHead)
-	read(thirdHead, 2)
-	read(thirdHead, 2)
-	github.moveBranch("main", movedHead)
-	publish(thirdHead, movedHead)
-	read(movedHead, 3)
-}
-
-func TestRepositoryCacheRetriesAColdGitHubErrorAfterTheBackoff(t *testing.T) {
-	t.Parallel()
-	github := newRoleFileGitHub(t, nil)
-	files := newTestRoleFiles(github, nil, &bytes.Buffer{})
-	origin := time.Now()
-	var seconds atomic.Int64
-	files.now = func() time.Time { return origin.Add(time.Duration(seconds.Load()) * time.Second) }
-	bus := startRepositoryCacheTestBus(t, &workflowRuntime{roleFiles: files})
-	repo := ghrepo.MustParse("acme/widgets")
-	key := files.branchKey(repo, "main")
-	github.answer(http.StatusBadGateway)
-	bus.drain(t, bus.publish(t, repositoryCacheMessage(t, `{"repository":"acme/widgets","branch":"main","after":"`+movedHead+`"}`)))
-	if got, err := files.head(t.Context(), repo, key); err == nil || got != "" || len(github.branchReads()) != 1 {
-		t.Fatalf("first lookup = %q, %v with %d GETs, want a GitHub error with 1", got, err, len(github.branchReads()))
-	}
-	github.answer(http.StatusOK)
-	github.moveBranch("main", movedHead)
-	seconds.Store(1)
-	if got, err := files.head(t.Context(), repo, key); err == nil || got != "" || len(github.branchReads()) != 1 {
-		t.Fatalf("lookup during backoff = %q, %v after %d GETs, want the initial error and no new read", got, err, len(github.branchReads()))
-	}
-	seconds.Store(4)
-	if got, err := files.head(t.Context(), repo, key); err != nil || got != movedHead || len(github.branchReads()) != 2 {
-		t.Fatalf("lookup after GitHub recovers = %q, %v with %d GETs, want %q with 2", got, err, len(github.branchReads()), movedHead)
 	}
 }
 
@@ -1117,7 +1041,7 @@ func TestRepositoryCacheReplaysFirstRetainedNoticeAfterDurableDeletion(t *testin
 		t.Fatalf("warm branch = %+v, %v after %d GETs", got, err, github.reads.Load())
 	}
 	bus.cut(t)
-	sequence := bus.publish(t, repositoryCacheMessage(t, `{"repository":"acme/widgets","repository_id":"541","before":"main","default_branch":"trunk"}`))
+	sequence := bus.publish(t, repositoryCacheMessage(t, `{"repository":"acme/widgets","repository_id":"541"}`))
 	if sequence != 1 {
 		t.Fatalf("stored sequence = %d, want 1", sequence)
 	}
@@ -1163,165 +1087,6 @@ func TestRepositoryCacheReplaysFirstRetainedNoticeAfterDurableDeletion(t *testin
 	}
 }
 
-func TestRepositoryCacheBoundsGitHubErrorReadsAfterLag(t *testing.T) {
-	t.Parallel()
-	for _, endpoint := range []string{"head", "metadata"} {
-		t.Run(endpoint, func(t *testing.T) {
-			t.Parallel()
-			origin := time.Now()
-			var seconds atomic.Int64
-			now := func() time.Time { return origin.Add(time.Duration(seconds.Load()) * time.Second) }
-			w := &workflowRuntime{}
-			repo := ghrepo.MustParse("acme/widgets")
-			var read func() (string, error)
-			var count func() int
-			var answer func(int)
-			var lag func()
-			var old, prior, payload string
-			if endpoint == "head" {
-				github := newRoleFileGitHub(t, nil)
-				files := newTestRoleFiles(github, nil, &bytes.Buffer{})
-				files.now = now
-				w.roleFiles = files
-				read = func() (string, error) { return files.head(t.Context(), repo, files.branchKey(repo, "main")) }
-				count = func() int { return len(github.branchReads()) }
-				answer = github.answer
-				lag = func() { github.moveBranch("main", movedHead) }
-				old, prior = mainHead, movedHead
-				payload = `{"repository":"acme/widgets","branch":"main","before":"` + movedHead + `","after":"` + thirdHead + `"}`
-			} else {
-				github := newRepositoryGitHub(t, "main")
-				branches := newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, now)
-				w.defaultBranches = branches
-				read = func() (string, error) {
-					got, err := branches.Named(t.Context(), repo)
-					return got.DefaultBranch, err
-				}
-				count = func() int { return int(github.reads.Load()) }
-				answer = github.answer
-				lag = func() {
-					github.mu.Lock()
-					github.defaultBranch = "intermediate"
-					github.mu.Unlock()
-				}
-				old, prior = "main", "intermediate"
-				payload = `{"repository":"acme/widgets","repository_id":"541","before":"intermediate","default_branch":"trunk"}`
-			}
-			bus := startRepositoryCacheTestBus(t, w)
-			if got, err := read(); err != nil || got != old || count() != 1 {
-				t.Fatalf("warm lookup = %q, %v after %d GETs", got, err, count())
-			}
-			lag()
-			bus.drain(t, bus.publish(t, repositoryCacheMessage(t, payload)))
-			held, err := read()
-			if err != nil || held != old && held != prior || count() != 2 {
-				t.Fatalf("first post-notice lookup = %q, %v after %d GETs", held, err, count()-1)
-			}
-			answer(http.StatusBadGateway)
-			var bad int
-			for second := int64(1); second < 60; second++ {
-				seconds.Store(second)
-				if got, err := read(); err != nil || got != held {
-					bad++
-				}
-			}
-			t.Logf("%s returned the held value on %d/59 lookups and made %d post-notice GETs", endpoint, 59-bad, count()-1)
-			if bad != 0 || count() != 3 {
-				t.Error("want the held value on all lookups and two post-notice GETs")
-			}
-		})
-	}
-}
-
-func TestRepositoryCacheAcceptsGitHubAheadOfTheNotice(t *testing.T) {
-	t.Parallel()
-	github := newRoleFileGitHub(t, nil)
-	files := newTestRoleFiles(github, nil, &bytes.Buffer{})
-	origin := time.Now()
-	var seconds atomic.Int64
-	files.now = func() time.Time { return origin.Add(time.Duration(seconds.Load()) * time.Second) }
-	bus := startRepositoryCacheTestBus(t, &workflowRuntime{roleFiles: files})
-	repo := ghrepo.MustParse("acme/widgets")
-	key := files.branchKey(repo, "main")
-	if got, err := files.head(t.Context(), repo, key); err != nil || got != mainHead {
-		t.Fatalf("warm head = %q, %v", got, err)
-	}
-	github.moveBranch("main", thirdHead)
-	bus.drain(t, bus.publish(t, repositoryCacheMessage(t,
-		`{"repository":"acme/widgets","branch":"main","before":"`+mainHead+`","after":"`+movedHead+`"}`)))
-	for _, second := range []int64{0, 4, 304, 1799} {
-		seconds.Store(second)
-		if got, err := files.head(t.Context(), repo, key); err != nil || got != thirdHead || len(github.branchReads()) != 2 {
-			t.Errorf("head at %ds = %q, %v after %d GETs, want current after one post-notice GET", second, got, err, len(github.branchReads()))
-		}
-	}
-}
-
-func TestRepositoryCacheRetainsTheTipOfReversedNotices(t *testing.T) {
-	t.Parallel()
-	for _, endpoint := range []string{"head", "metadata"} {
-		t.Run(endpoint, func(t *testing.T) {
-			t.Parallel()
-			origin := time.Now()
-			var seconds atomic.Int64
-			now := func() time.Time { return origin.Add(time.Duration(seconds.Load()) * time.Second) }
-			repo := ghrepo.MustParse("acme/widgets")
-			w := &workflowRuntime{}
-			var read func() (string, error)
-			var count func() int
-			var move func(string)
-			var transition func(string, string) string
-			old, intermediate, current := "main", "intermediate", "trunk"
-			if endpoint == "head" {
-				github := newRoleFileGitHub(t, nil)
-				files := newTestRoleFiles(github, nil, &bytes.Buffer{})
-				files.now = now
-				w.roleFiles = files
-				read = func() (string, error) { return files.head(t.Context(), repo, files.branchKey(repo, "main")) }
-				count = func() int { return len(github.branchReads()) }
-				move = func(head string) { github.moveBranch("main", head) }
-				transition = func(before, after string) string {
-					return `{"repository":"acme/widgets","branch":"main","before":"` + before + `","after":"` + after + `"}`
-				}
-				old, intermediate, current = mainHead, movedHead, thirdHead
-			} else {
-				github := newRepositoryGitHub(t, old)
-				w.defaultBranches = newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, now)
-				read = func() (string, error) {
-					got, err := w.defaultBranches.Named(t.Context(), repo)
-					return got.DefaultBranch, err
-				}
-				count = func() int { return int(github.reads.Load()) }
-				move = func(branch string) {
-					github.mu.Lock()
-					defer github.mu.Unlock()
-					github.defaultBranch = branch
-				}
-				transition = func(before, after string) string {
-					return `{"repository":"acme/widgets","repository_id":"541","before":"` + before + `","default_branch":"` + after + `"}`
-				}
-			}
-			bus := startRepositoryCacheTestBus(t, w)
-			if got, err := read(); err != nil || got != old || count() != 1 {
-				t.Fatalf("warm lookup = %q, %v after %d GETs", got, err, count())
-			}
-			move(intermediate)
-			bus.drain(t, bus.publish(t, repositoryCacheMessage(t, transition(intermediate, current))))
-			bus.drain(t, bus.publish(t, repositoryCacheMessage(t, transition(old, intermediate))))
-			if got, err := read(); err != nil || got != old && got != intermediate || count() != 2 {
-				t.Fatalf("first post-notice lookup = %q, %v after %d GETs", got, err, count()-1)
-			}
-			move(current)
-			for _, second := range []int64{4, 60} {
-				seconds.Store(second)
-				if got, err := read(); err != nil || got != current || count() != 3 {
-					t.Errorf("lookup at %ds = %q, %v after %d post-notice GETs, want %q after 2", second, got, err, count()-1, current)
-				}
-			}
-		})
-	}
-}
-
 func TestRepositoryCachePropagatesPermanentMetadataErrors(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ status, attempts int }{{404, 2}, {401, 1}, {403, 1}} {
@@ -1335,73 +1100,11 @@ func TestRepositoryCachePropagatesPermanentMetadataErrors(t *testing.T) {
 				t.Fatalf("warm lookup = %+v, %v", got, err)
 			}
 			github.answer(row.status)
-			bus.drain(t, bus.publish(t, repositoryCacheMessage(t, `{"repository":"acme/widgets","repository_id":"541","before":"main","default_branch":"trunk"}`)))
+			bus.drain(t, bus.publish(t, repositoryCacheMessage(t, `{"repository":"acme/widgets","repository_id":"541"}`)))
 			for attempt := 1; attempt <= row.attempts; attempt++ {
 				if got, err := branches.Named(t.Context(), repo); err == nil || !got.Name.IsZero() || github.reads.Load() != int32(attempt+1) {
 					t.Errorf("HTTP %d lookup %d = %+v, %v after %d post-notice GETs, want the read error after %d", row.status, attempt, got, err, github.reads.Load()-1, attempt)
 				}
-			}
-		})
-	}
-}
-
-func TestRepositoryCacheRechecksTheColdRepositoryIdentity(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name    string
-		oldName string
-		oldID   uint64
-		at      int64
-	}{{"rename", "acme/widgets", 541, 4}, {"old ID after retry", "acme/gadgets", 542, 31}} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			var nowSeconds atomic.Int64
-			var current atomic.Bool
-			var reads atomic.Int32
-			origin := time.Now()
-			api := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != "GET" || r.URL.Path != "/repos/acme/gadgets" {
-					githubtest.Unexpected(t, w, r)
-					return
-				}
-				reads.Add(1)
-				id, name := row.oldID, row.oldName
-				if current.Load() {
-					id, name = 541, "acme/gadgets"
-				}
-				_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "full_name": name, "default_branch": "main"})
-			}})
-			newCache := func() *defaultBranches {
-				return newDefaultBranches(roleTokens{}, nil, api, defaultBranchTTL,
-					func() time.Time { return origin.Add(time.Duration(nowSeconds.Load()) * time.Second) })
-			}
-			bus := startRepositoryCacheTestBus(t, &workflowRuntime{defaultBranches: newCache()})
-			bus.drain(t, bus.publish(t, repositoryCacheMessage(t, `{"repository":"acme/gadgets","repository_id":"541","default_branch":"main"}`)))
-			bus.subscriber.Close()
-			restarted := &workflowRuntime{defaultBranches: newCache()}
-			bus.watch(t, restarted, testnats.Connect(t, "nats://"+bus.proxy.Addr))
-			repo := ghrepo.MustParse("acme/gadgets")
-			read := func(at int64, wantID uint64, wantName string, wantReads int32) {
-				t.Helper()
-				nowSeconds.Store(at)
-				got, err := restarted.defaultBranches.Named(t.Context(), repo)
-				if err != nil || got.ID != wantID || got.Name.String() != wantName || reads.Load() != wantReads {
-					t.Errorf("lookup at %ds = %+v, %v after %d GETs, want %d %s after %d", at, got, err, reads.Load(), wantID, wantName, wantReads)
-				}
-			}
-			read(0, row.oldID, row.oldName, 1)
-			if row.at == 31 {
-				read(4, row.oldID, row.oldName, 2)
-				current.Store(true)
-				read(29, row.oldID, row.oldName, 2)
-				if got, err := restarted.defaultBranches.Fresh(t.Context(), repo); err != nil || got.ID != row.oldID || reads.Load() != 2 {
-					t.Errorf("fresh lookup during short expiry = %+v, %v after %d GETs, want the provisional identity with no new read", got, err, reads.Load())
-				}
-				read(31, 541, "acme/gadgets", 3)
-			} else {
-				current.Store(true)
-				read(4, 541, "acme/gadgets", 2)
-				read(31, 541, "acme/gadgets", 2)
 			}
 		})
 	}

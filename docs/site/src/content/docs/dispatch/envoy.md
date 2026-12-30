@@ -69,11 +69,8 @@ notifications.github.<owner>.<repo>.body                     a pull request, rev
 ```
 
 The webhook listener also publishes on `notifications.github.repository_cache` after a branch push, repository rename or transfer, or default branch edit.
-For a branch push, the payload carries `repository`, the exact `branch`, and the `before` and `after` commit IDs.
-For a repository change, it carries `repository`, the numeric GitHub ID as `repository_id`, and `default_branch`.
-A default branch edit also carries the previous branch in `before` when GitHub supplies it.
-Older notices can omit the commit IDs and default branch.
-Each Legion project daemon receives this subject through its own durable consumer and replays retained notices after reconnecting.
+The payload names the repository and either the exact branch that moved or the repository's GitHub ID.
+Each Legion project daemon receives this subject through a dedicated durable consumer and replays retained notices after reconnecting.
 A notice makes the affected cache entry due for a GitHub read on its next use.
 
 An agent session receives `ci`, `stream`, `readiness` and `body` topics only when its subscription
