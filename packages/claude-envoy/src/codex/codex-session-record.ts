@@ -352,12 +352,16 @@ export async function codexThreadGone(
   const now = await processStartedLater(pid)
   if (now === undefined ? !processExists(pid) : started !== undefined && now !== started)
     return true
-  return generation === undefined
-    ? await sessionEnded(codexEndedFile(stateDirectory, pid, thread))
-    : !(await sharedCodexRecordActive(
-        sharedCodexRecordFile(stateDirectory, pid, thread),
-        generation,
-      ))
+  if (generation === undefined) {
+    return await sessionEnded(codexEndedFile(stateDirectory, pid, thread))
+  }
+  const file = sharedCodexRecordFile(stateDirectory, pid, thread)
+  if (await sharedCodexThreadEnded(file, generation)) return true
+  const text = await recordText(file)
+  if (text === undefined) return true
+  const record = parsedRecord(file, text)
+  if (record === undefined) throw new Error(`the Codex session file ${file} cannot be read`)
+  return record.generation !== generation
 }
 
 export function watchRecord(
@@ -400,17 +404,20 @@ export async function writeCodexSessionRecord(
   await rename(temporary, file)
 }
 
-export async function readCodexSessionRecord(
-  file: string,
-  refused?: (reason: string) => void,
-): Promise<CodexSessionRecord | undefined> {
-  let text: string
+async function recordText(file: string): Promise<string | undefined> {
   try {
-    text = await readFile(file, "utf8")
+    return await readFile(file, "utf8")
   } catch (error) {
     if (hasErrnoCode(error, "ENOENT")) return undefined
     throw error
   }
+}
+
+function parsedRecord(
+  file: string,
+  text: string,
+  refused?: (reason: string) => void,
+): CodexSessionRecord | undefined {
   try {
     const parsed = CodexSessionRecord.safeParse(JSON.parse(text))
     if (parsed.success) return parsed.data
@@ -421,6 +428,14 @@ export async function readCodexSessionRecord(
   } catch {
     return undefined
   }
+}
+
+export async function readCodexSessionRecord(
+  file: string,
+  refused?: (reason: string) => void,
+): Promise<CodexSessionRecord | undefined> {
+  const text = await recordText(file)
+  return text === undefined ? undefined : parsedRecord(file, text, refused)
 }
 
 export function codexHome(env: Readonly<Record<string, string | undefined>>): string {

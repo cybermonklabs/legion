@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   readdirSync,
+  readFileSync,
   renameSync,
   rmSync,
   symlinkSync,
@@ -11,6 +12,7 @@ import {
 } from "node:fs"
 import { join } from "node:path"
 import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts"
+import { messageFor } from "@legion/envoy-client/errors"
 import {
   digestOfWords,
   type HandledIdentity,
@@ -854,30 +856,53 @@ test.each(lostIndexes)(
   },
 )
 
+async function takenInASharedLoad(f: Fixture) {
+  const { pid, started } = processIdentity(codexProcessId(undefined, undefined, process.pid))
+  const file = sharedCodexRecordFile(f.home, pid, THREAD)
+  const generation = "first-load"
+  await writeSharedCodexRecord(file, {
+    codex_executable: null,
+    codex_home: f.home,
+    codex_started: started,
+    cwd: f.home,
+    generation,
+    session_id: THREAD,
+    source: "startup",
+    transcript_path: f.rollout.path,
+  })
+  f.rollout.append(turnStarted)
+  const entry = await putInbox(f.inbox, person)
+  expect((await runHook(f)).code).toBe(0)
+  const held = { inbox: f.inbox, entry, thread: THREAD, item: person }
+  return { file, generation, answer: () => f.takes().entry(held, THREAD) }
+}
+
 test("the message of a finished hook comes again once the shared Codex has unloaded its thread", async () => {
   const f = await fixture()
   try {
-    const { pid, started } = processIdentity(codexProcessId(undefined, undefined, process.pid))
-    const file = sharedCodexRecordFile(f.home, pid, THREAD)
-    const generation = "first-load"
-    await writeSharedCodexRecord(file, {
-      codex_executable: null,
-      codex_home: f.home,
-      codex_started: started,
-      cwd: f.home,
-      generation,
-      session_id: THREAD,
-      source: "startup",
-      transcript_path: f.rollout.path,
-    })
-    f.rollout.append(turnStarted)
-    const entry = await putInbox(f.inbox, person)
-    expect((await runHook(f)).code).toBe(0)
-    const held = { inbox: f.inbox, entry, thread: THREAD, item: person }
-    expect(await f.takes().entry(held, THREAD)).toBe("wait")
+    const { file, generation, answer } = await takenInASharedLoad(f)
+    expect(await answer()).toBe("wait")
 
     await markSharedCodexThreadEnded(file, generation)
-    expect(await f.takes().entry(held, THREAD)).toBe("again")
+    expect(await answer()).toBe("again")
+  } finally {
+    await f.close()
+  }
+})
+
+test("the message of a finished hook does not come again while the record of its load is damaged", async () => {
+  const f = await fixture()
+  try {
+    const { file, answer } = await takenInASharedLoad(f)
+    const whole = readFileSync(file)
+    writeFileSync(file, whole.subarray(0, 20))
+    expect(await answer().catch(messageFor)).toContain(file)
+
+    writeFileSync(file, whole)
+    expect(await answer()).toBe("wait")
+
+    rmSync(file)
+    expect(await answer()).toBe("again")
   } finally {
     await f.close()
   }
