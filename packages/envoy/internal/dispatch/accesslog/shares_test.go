@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -118,8 +119,8 @@ func counterSample(kind, seconds string) string {
 // Every function that writes the access line charges the request's database time to its caller,
 // so no line is written uncharged: Handler, HandlerOn, HandlerFunc and HandlerFuncOn charge the
 // person their handler noted, and Refused, whose request names no caller, the connection's
-// address its line names. Each charge is the line's own db_ms, which the counter of its kind
-// carries, and which the share line of the minute names once the minute has ended.
+// address its line names. Each charge is the request's database time, which the counter of its
+// kind carries, and which the share line of the minute names once the minute has ended.
 //
 //nolint:paralleltest // it swaps the default logger in each subtest (newLedgerRig's capture, logtest.SetDefault) and reads the access and share lines written there.
 func TestEveryEntryPointThatWritesTheLineChargesItsCaller(t *testing.T) {
@@ -173,7 +174,8 @@ func TestEveryEntryPointThatWritesTheLineChargesItsCaller(t *testing.T) {
 // The ledger's minutes: a share line names each caller above a tenth of the minute that ended,
 // strictly, largest first; a request is charged to the minute its line is written in; only the
 // current minute and the one before are held; a jump of the clock reports each held minute that
-// ended once; and a loop whose context ended logs nothing more while the counter keeps the time.
+// ended once; a loop whose context ended logs nothing more while the counter keeps the time; and
+// a caller whose requests each spend under a millisecond is charged their sum.
 //
 //nolint:paralleltest // it swaps the default logger in each subtest (newLedgerRig's capture, logtest.SetDefault) and reads the access and share lines written there.
 func TestCallerShares(t *testing.T) {
@@ -284,6 +286,19 @@ func TestCallerShares(t *testing.T) {
 			accesslogtest.ShareLine(testMinute, "session", "session-0123456789abcdef", 300, "0.300", 1000),
 			accesslogtest.ShareLine(testMinute, "person", "a@d.example", 200, "0.200", 1000))
 	})
+
+	t.Run("a caller whose requests each spend under 1 ms is charged their sum", func(t *testing.T) {
+		rig := newLedgerRig(t)
+		for range 3 {
+			spend(t, rig.logged, rig.shares, KindUser, "a@d.example", 400*time.Microsecond)
+		}
+		spend(t, rig.logged, rig.shares, KindSession, "session-0123456789abcdef", 10*time.Microsecond)
+		if text := string(rig.registry.Text(CallerDatabaseSeconds)); !strings.Contains(text, counterSample("person", "0.001")) {
+			t.Errorf("the counter reads\n%s\nwant its person series at 0.001, the 1.2 ms of three requests cut to the millisecond", text)
+		}
+		rig.reach(t, minutesAfter(1))
+		requireShareLines(t, rig.logged, accesslogtest.ShareLine(testMinute, "person", "a@d.example", 1, "0.992", 1))
+	})
 }
 
 // The counter carries a series for each of the four caller kinds from the first scrape on, at 0
@@ -299,15 +314,75 @@ func TestTheCounterOfEachKindRisesByTheTimeChargedToIt(t *testing.T) {
 		counterSample("session", "0.000")+counterSample("token", "0.000"); text != want {
 		t.Fatalf("before any charge the counter reads\n%s\nwant\n%s", text, want)
 	}
-	shares.charge(chargePerson, "a@d.example", 1500)
-	shares.charge(chargePerson, "b@d.example", 250)
-	shares.charge(chargeSession, "session-0123456789abcdef", 40)
-	shares.charge(chargeToken, "token-1", 7)
-	shares.charge(chargeAddress, "203.0.113.9", 3001)
+	shares.charge(chargePerson, "a@d.example", 1500*time.Millisecond)
+	shares.charge(chargePerson, "b@d.example", 250*time.Millisecond)
+	shares.charge(chargeSession, "session-0123456789abcdef", 40*time.Millisecond)
+	shares.charge(chargeToken, "token-1", 7*time.Millisecond)
+	shares.charge(chargeAddress, "203.0.113.9", 3001*time.Millisecond)
 	shares.charge(chargeAddress, "203.0.113.10", 0)
 	if text, want := string(registry.Text(CallerDatabaseSeconds)), header+
 		counterSample("address", "3.001")+counterSample("person", "1.750")+
 		counterSample("session", "0.040")+counterSample("token", "0.007"); text != want {
 		t.Fatalf("after the charges the counter reads\n%s\nwant\n%s", text, want)
+	}
+}
+
+// TestTheLedgerHoldsItsOwnCopyOfACallersKey: a caller's key that is part of a much longer string,
+// as the 256 bytes Clip keeps of a request's session parameter are, is held by the ledger as a
+// copy of its own, so the ledger's two minutes do not keep the whole request string alive.
+func TestTheLedgerHoldsItsOwnCopyOfACallersKey(t *testing.T) {
+	t.Parallel()
+	shares := NewShares(metrics.New(), clocktest.New(testMinute))
+	request := strings.Repeat("s", 1<<20)
+	key := Clip(request)
+	shares.charge(chargeSession, key, 7*time.Millisecond)
+	shares.charge(chargeSession, key, 7*time.Millisecond)
+	if len(shares.minutes) != 1 || len(shares.minutes[0].callers) != 1 {
+		t.Fatalf("the ledger holds %d minutes, want one with one caller", len(shares.minutes))
+	}
+	for caller, charged := range shares.minutes[0].callers {
+		if caller.key != key || *charged != 14*time.Millisecond {
+			t.Fatalf("the ledger holds %s %d bytes for %v, want the key's %d bytes for 14ms", caller.kind, len(caller.key), *charged, len(key))
+		}
+		if start, end := uintptr(unsafe.Pointer(unsafe.StringData(request))), uintptr(unsafe.Pointer(unsafe.StringData(caller.key))); end >= start && end < start+uintptr(len(request)) {
+			t.Errorf("the ledger's key points into the %d-byte request string, which it then keeps alive for the minutes it holds", len(request))
+		}
+	}
+}
+
+func TestASessionABrokerTokenProvedIsStoredWithAKeyOnlyWhereTheRequestNamesIt(t *testing.T) {
+	t.Parallel()
+	const proved, other = "ses_broker_1", "ses_broker_2"
+	for _, tc := range []struct {
+		name string
+		note func(ctx context.Context)
+		want string
+	}{
+		{"a request that names no session", func(context.Context) {}, ""},
+		{"a request that names it", func(ctx context.Context) { NoteActingSession(ctx, proved) }, proved},
+		{"a request that names another session", func(ctx context.Context) { NoteActingSession(ctx, other) }, ""},
+		{"a write recorded as the session, naming none", func(ctx context.Context) { Note(ctx, KindSession, proved) }, ""},
+		{"a write recorded as the session it then names", func(ctx context.Context) {
+			Note(ctx, KindSession, proved)
+			NoteActingSession(ctx, proved)
+		}, proved},
+		{"a write that names it and is then recorded as it", func(ctx context.Context) {
+			NoteActingSession(ctx, proved)
+			Note(ctx, KindSession, proved)
+		}, proved},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var got string
+			handler := Handler("/r", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				NoteBrokerToken(r.Context(), "alice@d.example", proved)
+				tc.note(r.Context())
+				got = ActingSession(r.Context())
+			}), nil)
+			handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/r", nil))
+			if got != tc.want {
+				t.Errorf("the session a key stores is %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
