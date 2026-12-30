@@ -882,3 +882,5 @@ test("k-keyboard-reach: on a project document page and on a past version of a sp
   await expect(version.getByRole("link", { name: /Ledger handover/ })).toBeVisible();
   await expectDocumentControlsReachable(page);
 });
+const bdlcPlantedTypeError: number = "not a number";
+void bdlcPlantedTypeError;
