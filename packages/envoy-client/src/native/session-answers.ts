@@ -262,9 +262,10 @@ function listAnswered(
   }
 }
 
-/** A recovery begins: its read goes as soon as its sign-in is stored, and pauses begin anew after that. */
 function owesRead(turn: Turn): void {
-  update(turn, { mailbox: outdateReads(turn.state.mailbox) });
+  const { attempts, mailbox } = turn.state;
+  update(turn, { mailbox: outdateReads(mailbox) });
+  if (attempts.some((open) => open.kind === "mail" && open.read.moment === mailbox.reads)) return;
   const { mail } = turn.state.lanes;
   lane(turn, "mail", unmoved(mail, opened(mail, turn.now), turn.now));
 }

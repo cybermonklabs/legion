@@ -22,7 +22,7 @@ export interface Mailbox {
   readonly readsFrom: number;
   readonly store?: string;
   readonly leftStores: ReadonlyMap<string, readonly Passed[]>;
-  readonly otherStore?: { readonly name: string; readonly since: number };
+  readonly otherStores?: ReadonlyMap<string, number>;
   readonly reading: "none" | "stands" | "again";
   readonly number: Spot;
   readonly passed: readonly Passed[];
@@ -127,7 +127,16 @@ export function otherMailbox(state: Mailbox, store: string): Mailbox {
 }
 
 function hearOther(state: Mailbox, name: string): Mailbox {
-  return { ...state, otherStore: { name, since: state.reads } };
+  return { ...state, otherStores: new Map(state.otherStores).set(name, state.reads) };
+}
+
+function unanswered(
+  words: Mailbox["otherStores"],
+  store: string,
+  moment = 0
+): Pick<Mailbox, "otherStores"> {
+  const open = [...(words ?? [])].filter(([name, since]) => name !== store && moment <= since);
+  return open.length === 0 ? {} : { otherStores: new Map(open) };
 }
 
 function move(state: Mailbox, store: string): Mailbox {
@@ -138,7 +147,7 @@ function move(state: Mailbox, store: string): Mailbox {
       state.passed.filter((one) => isUnfinished(state, one))
     );
   leftStores.delete(store);
-  const { answered, sentPlace, otherStore, wait, ...rest } = state;
+  const { answered, sentPlace, otherStores, wait, ...rest } = state;
   return {
     ...rest,
     store,
@@ -150,7 +159,7 @@ function move(state: Mailbox, store: string): Mailbox {
     lastHandled: newestHandled(state),
     reach: 0n,
     hasMore: false,
-    ...(otherStore === undefined || otherStore.name === store ? {} : { otherStore }),
+    ...unanswered(otherStores, store),
     ...(wait?.store === store ? { wait } : {}),
   };
 }
@@ -245,7 +254,7 @@ export function readWanted(
   if (options.listDue || (!state.isReadOwed && options.now < (options.until ?? 0)))
     return undefined;
   if (isWaiting(state, options.now)) return undefined;
-  const checkingStore = state.otherStore !== undefined;
+  const checkingStore = state.otherStores !== undefined;
   const fromPlace = state.reading !== "stands" || checkingStore;
   if (!fromPlace && !state.isReadOwed && (!options.isFree || options.hasWaiting)) return undefined;
   const hasUnread = state.hasMore || state.reach > state.number.seq;
@@ -373,10 +382,10 @@ export function takePage(
     if (!known.has(copy.message_id)) fresh.push(copy);
     known.add(copy.message_id);
   }
-  const { otherStore, isReadOwed, ...reading } = hear(current, page.mailbox_id, page.copies);
+  const { otherStores, isReadOwed, ...reading } = hear(current, page.mailbox_id, page.copies);
   const next: Mailbox = {
     ...reading,
-    ...(otherStore !== undefined && after.moment <= otherStore.since ? { otherStore } : {}),
+    ...unanswered(otherStores, page.mailbox_id, after.moment),
     readsFrom: state.reads,
     store: page.mailbox_id,
     number,
@@ -584,7 +593,7 @@ export function acknowledge(
 }
 
 function retire(state: Mailbox, now: number): Mailbox {
-  const isFromStartOwed = state.reading !== "stands" || state.otherStore !== undefined;
+  const isFromStartOwed = state.reading !== "stands" || state.otherStores !== undefined;
   if (isFromStartOwed || [...state.tries.values()].some((at) => now - at < TRY_MS)) return state;
   const own = standingPlace(state);
   const { answered, store } = state;
