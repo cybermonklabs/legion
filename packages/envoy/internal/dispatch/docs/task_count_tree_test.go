@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 const taskCountWritten = ":::ask{#plan urgency=\"med\" multiple=\"false\" state=\"answered\" answered_by=\"alice\"}\n" +
@@ -172,7 +173,7 @@ func TestAVersionsTaskRunStartsAreThoseOfTheTreeItsWriteStored(t *testing.T) {
 			return err
 		}
 		ledger := ledgerFrom(ctx)
-		if err := ledger.wroteWholeText(ctx, ledger.writes.Tx(), artifactID, markdown, tree, false); err != nil {
+		if err := ledger.wroteWholeText(ctx, ledger.writes.Tx(), artifactID, wholeText{markdown: markdown, schemaVersion: pmdoc.DocumentSince(tree), stamp: renderStampOf(service.logger, artifactID, tree)}, tree); err != nil {
 			return err
 		}
 		_, err := ledger.QueueVersion(ctx, artifactID, Stored{Markdown: markdown, Tree: tree}, []model.Actor{alice}, nil)
@@ -230,16 +231,33 @@ func TestTaskRunsContinueAcrossUnflushedLedgerVersions(t *testing.T) {
 		t.Fatalf("queue and commit the successive writes: %v", err)
 	}
 	for _, test := range []struct {
-		number int
-		starts map[string]int
+		number   int
+		markdown string
+		stamped  bool
+		starts   map[string]int
 	}{
-		{1, map[string]int{"parse-probe": 1, "nested-probe": 1}},
-		{2, map[string]int{"parse-probe": 1, "nested-probe": 1}},
-		{3, map[string]int{}},
-		{4, map[string]int{"parse-probe": 4, "nested-probe": 4}},
-		{5, map[string]int{"parse-probe": 4, "nested-probe": 4}},
+		{1, tasks, true, map[string]int{"parse-probe": 1, "nested-probe": 1}},
+		{2, tasks, false, map[string]int{"parse-probe": 1, "nested-probe": 1}},
+		{3, "The tasks were removed.\n", true, map[string]int{}},
+		{4, tasks, true, map[string]int{"parse-probe": 4, "nested-probe": 4}},
+		{5, tasks, false, map[string]int{"parse-probe": 4, "nested-probe": 4}},
 	} {
 		requireTaskCountRunStarts(t, database, artifactID, test.number, test.starts)
+		tree, err := pmdoc.Parse(test.markdown)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var token *string
+		var renderer *int
+		var declared int
+		if err := database.Pool.QueryRow(context.Background(), `
+			select v.document_token, v.renderer_version, coalesce(`+versions.SchemaVersionOf("v")+`, 0)
+			from artifact_versions v where v.artifact_id = $1 and v.number = $2`, artifactID, test.number).Scan(&token, &renderer, &declared); err != nil {
+			t.Fatalf("read version %d's render stamp and schema version: %v", test.number, err)
+		}
+		if (token != nil) != test.stamped || (renderer != nil) != test.stamped || declared != pmdoc.DocumentSince(tree) {
+			t.Errorf("version %d stored the render stamp %v, %v and the schema version %d, want both parts of the stamp %t and version %d", test.number, token, renderer, declared, test.stamped, pmdoc.DocumentSince(tree))
+		}
 	}
 }
 

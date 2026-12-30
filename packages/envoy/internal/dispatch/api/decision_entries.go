@@ -460,8 +460,11 @@ func (s *server) entryBlockSources(
 		return nil, prefixes, nil
 	}
 	var budget core.FootnoteDocuments
-	called, placed := core.CalledFootnotes(ctx, s.Server, keys, texts, 0, &budget)
+	called, placed, err := core.CalledFootnotes(ctx, s.Server, keys, texts, 0, &budget)
 	budget.WarnUnread("GET /api/v1/issues/{key}/decisions or /api/v2/issues/{key}/decisions")
+	if err != nil {
+		return nil, nil, err
+	}
 	maps.Copy(prefixes, placed)
 	return called, prefixes, nil
 }

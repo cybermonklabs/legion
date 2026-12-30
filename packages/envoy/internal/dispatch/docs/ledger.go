@@ -34,6 +34,12 @@ type Ledger struct {
 	service         *Service
 	tx              pgx.Tx
 	ownTx           bool
+	schema          pmdoc.Schema
+	schemas         map[string]pmdoc.Schema
+	pinned          bool
+	stepping        bool
+	fixed           bool
+	staged          stagedWrites
 	events          []model.Event
 	live            map[string]*liveWrite
 	order           []string
@@ -262,7 +268,7 @@ func (l *Ledger) QueueVersion(ctx context.Context, artifactID string, stored Sto
 	if !held || prepared.markdown != stored.Markdown {
 		return model.Version{}, fmt.Errorf("queue document %s version: no prepared metadata for the written text", artifactID)
 	}
-	return queueVersionInsert(withLedger(ctx, l), l.writes.Tx(), artifactID, stored.Markdown, authors, summary != nil, summary, nil, l.RenderStampOf(artifactID, stored.Markdown), prepared.schemaVersion, prepared.taskRuns)
+	return queueVersionInsert(withLedger(ctx, l), l.writes.Tx(), artifactID, stored.Markdown, authors, summary != nil, summary, nil, prepared.stamp, prepared.schemaVersion, prepared.taskRuns)
 }
 
 type pendingRoom struct {
@@ -549,6 +555,7 @@ type ledgerVersion struct {
 type ledgerSeed struct {
 	actor       model.Actor
 	rendered    renderedTree
+	askBlocks   map[string]struct{}
 	owesNothing bool
 }
 
@@ -556,8 +563,19 @@ type ledgerContextKey struct{}
 
 var errUnjoined = errors.New("docs: the operation needs a transaction joined with Service.Join")
 
+// Join opens a request's write on tx, under the block schema served now. Each schema-dependent
+// step of the write stages everything it decides and changes nothing shared before its check
+// (UnderWriteSchema); where the served schema is no longer the one the step's document was last
+// written under, the whole step runs once more under the served schema and its second result
+// replaces the first, so no step stores what it read or decided under two schemas. A second
+// install during that run answers ErrSchemaChangedDuringWrite, and so does one install that moved a
+// default under a version (pmdoc.KeptDefaultsSince), except in an issue close, which reads its
+// document again. Across steps, each row the write
+// stores is spelled whole under the one schema its step ran under, and the commit refuses no
+// install on its own: a row made before an install keeps its spelling, and the next writer that
+// meets it runs whole once. A read inside the write runs under its own schema (underOneSchema).
 func (s *Service) Join(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger) {
-	ledger := &Ledger{service: s, tx: tx}
+	ledger := &Ledger{service: s, tx: tx, schema: pmdoc.ServedSchema(), pinned: true}
 	ledger.openQueueWith(writequeue.New(tx, writequeue.Hooks{
 		Reads:        ledger.ReadContext,
 		LastWrites:   ledger.commitWrites,
@@ -924,7 +942,7 @@ func (l *Ledger) recordSettlementCredit(ctx context.Context) error {
 }
 
 func seededAskAuthors(seed ledgerSeed) map[string]model.Actor {
-	ids := askBlockIDs(seed.rendered.tree)
+	ids := seed.askBlocks
 	authors := make(map[string]model.Actor, len(ids))
 	for id := range ids {
 		authors[id] = seed.actor
@@ -963,7 +981,7 @@ func (l *Ledger) creditRooms() {
 		}
 		state := l.service.lockState(artifactID)
 		state.creditSeq.Add(1)
-		state.registerAskAuthors(askBlockIDs(seed.rendered.tree), seed.actor)
+		state.registerAskAuthors(seed.askBlocks, seed.actor)
 		l.service.unlockState(artifactID, state)
 	}
 	for _, artifactID := range l.order {
@@ -981,11 +999,11 @@ func (l *Ledger) creditRooms() {
 	}
 }
 
-func (l *Ledger) seeded(artifactID string, rendered renderedTree, actor model.Actor, owes bool) {
+func (l *Ledger) seeded(artifactID string, rendered renderedTree, askBlocks map[string]struct{}, actor model.Actor, owes bool) {
 	if l.seeds == nil {
 		l.seeds = make(map[string]ledgerSeed)
 	}
-	l.seeds[artifactID] = ledgerSeed{actor: actor, rendered: rendered, owesNothing: !owes}
+	l.seeds[artifactID] = ledgerSeed{actor: actor, rendered: rendered, askBlocks: askBlocks, owesNothing: !owes}
 }
 
 func (l *Ledger) seedOwes(artifactID string) bool {
@@ -1031,6 +1049,7 @@ type versionTaskRuns struct {
 type wholeText struct {
 	markdown      string
 	schemaVersion int
+	stamp         RenderStamp
 	repaired      bool
 	taskRuns      versionTaskRuns
 }
@@ -1046,7 +1065,7 @@ func planTaskIDs(tree *pmdoc.Node) []string {
 	return ids
 }
 
-func (l *Ledger) wroteWholeText(ctx context.Context, tx pgx.Tx, artifactID, markdown string, tree *pmdoc.Node, repaired bool) error {
+func (l *Ledger) wroteWholeText(ctx context.Context, tx pgx.Tx, artifactID string, written wholeText, tree *pmdoc.Node) error {
 	if l == nil {
 		return nil
 	}
@@ -1057,9 +1076,8 @@ func (l *Ledger) wroteWholeText(ctx context.Context, tx pgx.Tx, artifactID, mark
 	if l.wholeTexts == nil {
 		l.wholeTexts = make(map[string]wholeText, 1)
 	}
-	l.wholeTexts[artifactID] = wholeText{
-		markdown: markdown, schemaVersion: pmdoc.DocumentSince(tree), repaired: repaired, taskRuns: runs,
-	}
+	written.taskRuns = runs
+	l.wholeTexts[artifactID] = written
 	return nil
 }
 

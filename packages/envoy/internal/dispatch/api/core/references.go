@@ -34,10 +34,10 @@ type graphFootnotes struct {
 	Excerpts  map[int]BlockTreeSource `json:"-" dispatch:"private"`
 }
 
-func (s *Server) ReadGraphFootnotes(ctx context.Context, node model.GraphNode, edges []refs.Edge, trees bool, prefixes *graphPrefixes) graphFootnotes {
+func (s *Server) ReadGraphFootnotes(ctx context.Context, node model.GraphNode, edges []refs.Edge, trees bool, prefixes *graphPrefixes) (graphFootnotes, error) {
 	var footnotes graphFootnotes
 	if !trees {
-		return footnotes
+		return footnotes, nil
 	}
 	var documents FootnoteDocuments
 	var keys []int
@@ -66,7 +66,10 @@ func (s *Server) ReadGraphFootnotes(ctx context.Context, node model.GraphNode, e
 	}
 	if texts != nil {
 		var placed map[int]string
-		footnotes.Excerpts, placed = CalledFootnotes(ctx, s, keys, texts, 0, &documents)
+		var err error
+		if footnotes.Excerpts, placed, err = CalledFootnotes(ctx, s, keys, texts, 0, &documents); err != nil {
+			return graphFootnotes{}, err
+		}
 		footnotes.node = footnotes.Excerpts[graphNodeText]
 		delete(footnotes.Excerpts, graphNodeText)
 		if prefix, found := placed[graphNodeText]; found {
@@ -75,14 +78,17 @@ func (s *Server) ReadGraphFootnotes(ctx context.Context, node model.GraphNode, e
 	}
 	if pin := node.Pin; ofDocument && pin != nil && (prefixes.pinAmbiguous || prefixes.pinUnplaced || strings.Contains(pin.Text, "[^")) {
 		pinText := DrawnText{Block: block, Text: pin.Text, Ambiguous: prefixes.pinAmbiguous, Unplaced: prefixes.pinUnplaced}
-		pinned, placed := CalledFootnotes(ctx, s, []int{graphNodeText}, map[int]DrawnText{graphNodeText: pinText}, pin.Version, &documents)
+		pinned, placed, err := CalledFootnotes(ctx, s, []int{graphNodeText}, map[int]DrawnText{graphNodeText: pinText}, pin.Version, &documents)
+		if err != nil {
+			return graphFootnotes{}, err
+		}
 		footnotes.pin = pinned[graphNodeText]
 		if prefix, found := placed[graphNodeText]; found {
 			prefixes.pin = prefix
 		}
 	}
 	documents.WarnUnread("GET /api/v1/references or /api/v2/references")
-	return footnotes
+	return footnotes, nil
 }
 
 type graphPrefixes struct {
