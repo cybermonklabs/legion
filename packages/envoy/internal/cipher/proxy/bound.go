@@ -592,27 +592,45 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// replaces the signature, which is the Authorization header, the date, the session token and
 	// the canonical query, after it removes Cipher-Repository itself, as the swap would, so that
 	// header never reaches the service and the signature never covers it.
+	refuseChangedCredential := func() {
+		refuse(http.StatusServiceUnavailable, codeGrantUnreadable, "the credential changed while the proxy prepared the request. Try the request again")
+	}
 	header, rawQuery := http.Header(nil), r.URL.RawQuery
 	if way == proxyrules.WaySign {
 		if refused() || operationRefused() {
 			return
 		}
 		r.Header.Del(proxyrules.CipherRepositoryHeader)
-		signed, signedQuery, release, why := s.signAWS(r.Context(), r, hostHeaderOf(info.target), info.grant.Names[chosen.name].Slots, secret.Slots)
+		signing, release, why := s.prepareAWSSigning(r.Context(), r, info.grant.Names[chosen.name].Slots, secret.Slots)
 		if why != "" {
-			// A refusal gave back whatever of the hashing budget it took, so there is no
-			// release to defer here.
 			refuse(http.StatusForbidden, codeAWSSignature, why)
 			return
 		}
-		// The body signAWS read to hash it is what this request serves upstream, so the
-		// budget it is held against is given back when the round trip below has ended and
-		// not when the signature was made.
 		defer release()
-		if _, ok := s.valuesAfterBody(r, info, chosen, refuse); !ok {
+		again, ok := s.valuesAfterBody(r, info, chosen, refuse)
+		if !ok {
 			return
 		}
-		header, rawQuery = signed, signedQuery
+		if again.Limited || again.ChannelsOnly || again.Type != secret.Type {
+			refuseChangedCredential()
+			return
+		}
+		if refreshed := again.Slots[chosen.slot]; refreshed != value {
+			if allowed, _ := proxyrules.Decide(rules, grant, refreshed, request); !allowed {
+				refuseChangedCredential()
+				return
+			}
+			value = refreshed
+		}
+		header, rawQuery, why = s.signAWS(r.Context(), r, hostHeaderOf(info.target), signing, again.Slots)
+		if why != "" {
+			if !maps.Equal(again.Slots, secret.Slots) {
+				refuseChangedCredential()
+				return
+			}
+			refuse(http.StatusForbidden, codeAWSSignature, why)
+			return
+		}
 	} else {
 		// The swap first, and the decision only to explain a refusal. Decide and Rewrite take
 		// the same decision (proxyrules.check), which is deterministic and has no side effect, so
@@ -657,6 +675,20 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 				refuse(http.StatusForbidden, codeChannelNotAllowed, channelNotAllowed+": "+why)
 				return
 			}
+			if again.Type != secret.Type || again.GitHubValue != secret.GitHubValue {
+				refuseChangedCredential()
+				return
+			}
+			if refreshed := again.Slots[chosen.slot]; refreshed != value {
+				rewritten = proxyrules.Rewrite(rules, grant, refreshed, request)
+				if refreshed == "" || rewritten == nil {
+					refuseChangedCredential()
+					return
+				}
+				value = refreshed
+				header = headerOf(rewritten.Headers)
+			}
+			secret.ChannelsOnly = again.ChannelsOnly
 		}
 		if secret.ChannelsOnly {
 			// The Legion Slack bot token, whoever's grant it is
