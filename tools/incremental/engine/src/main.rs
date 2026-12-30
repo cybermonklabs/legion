@@ -49,7 +49,8 @@ collect   removes records that nobody used for 30 days or that were replaced 16 
           the directories sets and loads that older engines kept
 version   prints the commit from which this program was built, with +dirty where its tree differed from it
 
---force   each unit runs, whatever holds. Its record is as that of any run, so the next run without --force keeps it
+--force   each unit runs, whatever holds. Its record is as that of any run, so the next run without --force keeps it.
+          One that fails though nothing changed takes its earlier results with it: the next run starts it
 --by      who made a record, such as the directory of the project. It is no question: a unit kept on a record made with
           another text for a name given now says that text
 
