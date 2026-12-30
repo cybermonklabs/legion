@@ -1357,6 +1357,8 @@ go_test(
         "stopped_agent_thread_reply_test.go",
         "stored_copy_answer_test.go",
         "stored_copy_edges_test.go",
+        "stored_frame_door_expiry_test.go",
+        "stored_frame_door_test.go",
         "stream_read_lost_test.go",
         "stream_replicas_test.go",
         "subject_not_deployed_routes_test.go",

@@ -9,6 +9,7 @@ go_library(
         "finished_body.go",
         "lane_rule.go",
         "source.go",
+        "stored_frame.go",
         "topic.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/copyrules",
@@ -16,6 +17,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/frameprojects",
+        "//packages/envoy/internal/roleframe",
         "//packages/envoy/listenerwire/native",
     ],
 )
@@ -30,6 +32,7 @@ go_test(
         "lane_rule_test.go",
         "no_nats_test.go",
         "source_test.go",
+        "stored_frame_test.go",
         "topic_test.go",
     ],
     data = [
