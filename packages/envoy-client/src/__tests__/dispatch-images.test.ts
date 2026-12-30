@@ -279,7 +279,8 @@ describe("sending pictures", () => {
       if (pathname === "/api/v2/issues/DSP-41/asks/preflight") {
         return new Response(null, { status: 204 });
       }
-      if (pathname === route) return json({ code: "ISSUE_CLOSED", error: "The issue closed." }, 409);
+      if (pathname === route)
+        return json({ code: "ISSUE_CLOSED", error: "The issue closed." }, 409);
       return undefined;
     });
     const north = file("ridge-north.png", PNG);

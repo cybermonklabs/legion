@@ -17,7 +17,12 @@ import {
 } from "@legion/contracts";
 import { textHead } from "../ask-answer";
 import { askInputProblem, askWordingProblem, withAskPictures } from "../dispatch-ask-input";
-import { type AsOfRead, type DispatchClient, DispatchServiceError, isNoRoute } from "../dispatch-http";
+import {
+  type AsOfRead,
+  type DispatchClient,
+  DispatchServiceError,
+  isNoRoute,
+} from "../dispatch-http";
 import { issueTopic, type Owner, parseDispatchRef } from "../dispatch-owner";
 import { planPictureUploads } from "../dispatch-picture-tools";
 import { type LocalPicture, pictureAddresses, pictureLine } from "../dispatch-pictures";
@@ -317,7 +322,11 @@ async function previousAnswers(
   }
 }
 
-function legacyQuestion(question: string, ref: string | undefined, pictureLines: readonly string[]) {
+function legacyQuestion(
+  question: string,
+  ref: string | undefined,
+  pictureLines: readonly string[]
+) {
   return withAskPictures(ref ? `${question}\n\nRef: ${ref}` : question, pictureLines);
 }
 
@@ -341,10 +350,13 @@ function legacyQuestionAttachments(stored: string, replacement: string) {
 }
 
 function routeListed(routes: unknown, method: string, path: string): boolean {
-  return Array.isArray(routes) && routes.some((value) => {
-    const route = asObject(value);
-    return route?.method === method && route.path === path;
-  });
+  return (
+    Array.isArray(routes) &&
+    routes.some((value) => {
+      const route = asObject(value);
+      return route?.method === method && route.path === path;
+    })
+  );
 }
 
 async function prepareAsk(
@@ -357,7 +369,8 @@ async function prepareAsk(
 ) {
   const question = stringArg(args, "question");
   const problem = askInputProblem(question, "question");
-  if (problem !== undefined) throw new ToolInputError("dispatch_ask", [problem], { aboutAFlag: false });
+  if (problem !== undefined)
+    throw new ToolInputError("dispatch_ask", [problem], { aboutAFlag: false });
   const owner = targets.documentOwner();
   const anchorArgs = asObject(args.anchor);
   const artifactReference =
@@ -369,9 +382,10 @@ async function prepareAsk(
     resolved = await targets.resolveDocument(owner, artifactReference);
     target = { artifact: resolved.artifact.id };
   } else {
-    resolved = artifactReference === undefined
-      ? undefined
-      : await targets.resolveDocument(owner, artifactReference);
+    resolved =
+      artifactReference === undefined
+        ? undefined
+        : await targets.resolveDocument(owner, artifactReference);
     target = { issue: owner.issue };
   }
   const planned = await planPictureUploads(client, owner, photos);
@@ -400,7 +414,8 @@ async function prepareAsk(
       if (isNoRoute(error)) return undefined;
       throw error;
     });
-    const routes = index !== undefined && "payload" in index ? asObject(index.payload)?.items : undefined;
+    const routes =
+      index !== undefined && "payload" in index ? asObject(index.payload)?.items : undefined;
     if (index !== undefined && !Array.isArray(routes)) {
       throw new Error("Dispatch did not return its v2 route list.");
     }
@@ -480,10 +495,9 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
     () => actor
   );
   const uploaded = await uploadPictures(owner, planned);
-  const ask = await (
-    "artifact" in target
-      ? client.artifactAsk(target.artifact, askInput)
-      : client.ask(target.issue, askInput)
+  const ask = await ("artifact" in target
+    ? client.artifactAsk(target.artifact, askInput)
+    : client.ask(target.issue, askInput)
   ).catch((error: unknown) => {
     if (uploaded.length === 0) throw error;
     const files = `Dispatch uploaded these picture versions: ${uploaded.map(({ ref }) => ref).join(", ")}.`;
@@ -562,7 +576,9 @@ export async function editAskCommand(context: CommandContext): Promise<DispatchT
       ? undefined
       : legacyQuestionAttachments(current?.question ?? "", question);
   const rendered =
-    question === undefined ? undefined : legacyQuestion(question, ref ?? carried?.ref, carried?.pictures ?? []);
+    question === undefined
+      ? undefined
+      : legacyQuestion(question, ref ?? carried?.ref, carried?.pictures ?? []);
   const editInput = {
     ...(rendered === undefined ? {} : { question: rendered }),
     ...(question === undefined || rendered === question ? {} : { authored_question: question }),

@@ -1,0 +1,23 @@
+{
+  "properties": {
+    "header": {
+      "description": "Base64-encoded leading bytes used to detect the image type.",
+      "format": "byte",
+      "type": "string"
+    },
+    "mime": {
+      "description": "Media type to declare when uploading the file.",
+      "type": "string"
+    },
+    "size": {
+      "description": "File size in bytes.",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "size",
+    "mime",
+    "header"
+  ],
+  "type": "object"
+}

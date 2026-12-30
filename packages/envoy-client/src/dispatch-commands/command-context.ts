@@ -20,9 +20,16 @@ import {
 import { documentTargets } from "./document-targets";
 
 export async function toolActor(
-  input: Pick<ExecuteDispatchToolInput, "cwd" | "env" | "exec" | "host" | "sessionId" | "sessionTitle">
+  input: Pick<
+    ExecuteDispatchToolInput,
+    "cwd" | "env" | "exec" | "host" | "sessionId" | "sessionTitle"
+  >
 ): Promise<Actor> {
-  const origin = await resolveOrigin(input.env ?? process.env, input.exec ?? defaultExec, input.cwd);
+  const origin = await resolveOrigin(
+    input.env ?? process.env,
+    input.exec ?? defaultExec,
+    input.cwd
+  );
   return {
     kind: "session",
     id: goTrimSpace(input.sessionId ?? "") || "unknown",

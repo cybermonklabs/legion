@@ -223,5 +223,51 @@
       "403 RESULT_SUPERSESSION_FORBIDDEN, Idempotency-Key: named back": "shared",
       "403 RESULT_SUPERSESSION_FORBIDDEN, Idempotency-Key: named back, Dispatch-Token-Expires: named": "personal-noscope personal-person personal-person-approve personal-person-login"
     }
+  },
+  {
+    "method": "POST",
+    "pattern": "/api/v2/artifacts/{id}/asks/preflight",
+    "private": {
+      "204": "cookie daemon iap job session-other session-own",
+      "401 BROKER_TOKEN_NOT_A_SESSION": "session-none",
+      "401 NO_IDENTITY": "none",
+      "401 UNAUTHORIZED": "service-account-listed service-account-unlisted",
+      "403 APPROVE_ONLY_TOKEN": "approve-only",
+      "403 PROJECT_SCOPE": "daemon-other",
+      "403 READ_ONLY_TOKEN": "read-only read-only-cut",
+      "403 RESULTS_ONLY_TOKEN": "results",
+      "403 SIGN_IN_REQUIRED": "service-only",
+      "404 ARTIFACT_NOT_FOUND": "account-entry outsider restricted shared",
+      "404 ARTIFACT_NOT_FOUND, Dispatch-Token-Expires: named": "personal-noscope personal-person personal-person-approve personal-person-login",
+      "409 LOGIN_CHANGED": "cookie-changed-login service-only-login"
+    },
+    "public": {
+      "204": "account-entry daemon-other outsider",
+      "400 ACTOR_KIND": "shared",
+      "400 ACTOR_KIND, Dispatch-Token-Expires: named": "personal-noscope personal-person personal-person-approve personal-person-login"
+    }
+  },
+  {
+    "method": "POST",
+    "pattern": "/api/v2/issues/{key}/asks/preflight",
+    "private": {
+      "204": "cookie daemon iap job session-other session-own",
+      "401 BROKER_TOKEN_NOT_A_SESSION": "session-none",
+      "401 NO_IDENTITY": "none",
+      "401 UNAUTHORIZED": "service-account-listed service-account-unlisted",
+      "403 APPROVE_ONLY_TOKEN": "approve-only",
+      "403 PROJECT_SCOPE": "daemon-other",
+      "403 READ_ONLY_TOKEN": "read-only read-only-cut",
+      "403 RESULTS_ONLY_TOKEN": "results",
+      "403 SIGN_IN_REQUIRED": "service-only",
+      "404 ISSUE_NOT_FOUND": "account-entry outsider restricted shared",
+      "404 ISSUE_NOT_FOUND, Dispatch-Token-Expires: named": "personal-noscope personal-person personal-person-approve personal-person-login",
+      "409 LOGIN_CHANGED": "cookie-changed-login service-only-login"
+    },
+    "public": {
+      "204": "account-entry daemon-other outsider",
+      "400 ACTOR_KIND": "shared",
+      "400 ACTOR_KIND, Dispatch-Token-Expires: named": "personal-noscope personal-person personal-person-approve personal-person-login"
+    }
   }
 ]

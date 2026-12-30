@@ -282,9 +282,8 @@ func readCallerAnswers(t *testing.T) callerAnswers {
 	t.Helper()
 	var table callerAnswers
 	readCallerAnswerJSON(t, callerAnswersPath, &table)
-	// The base capture predates these six operations. The separate answers hold their
-	// full wire contract from the c8cfea40 run, including refusals and both project settings.
-	// Evidence: dispatch://INFRA-3570/artifact/c8cfea40-dispatch-api-baseline-tar-zst@v1.
+	// The supplemental table records HTTP answers for routes added after the base capture.
+	// First capture: dispatch://INFRA-3570/artifact/c8cfea40-dispatch-api-baseline-tar-zst@v1.
 	var newRoutes []struct {
 		Method, Pattern string
 		Private, Public map[string]string

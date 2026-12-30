@@ -536,6 +536,7 @@
                 "session_title": "Record the command surface"
               }
             },
+            "authored_question": "Release 4.2 is due Friday. The migration still needs review. When should it ship?",
             "options": [
               {
                 "description": "Release three days late, after a migration review.",

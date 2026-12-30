@@ -1,0 +1,82 @@
+{
+  "properties": {
+    "actor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "anchor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/AnchorInput"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "asked_of": {
+      "description": "A signed-in person's email; it stays selected even if the issue's assignee changes. When absent the issue assignee or project default receives the ask.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "authored_question": {
+      "description": "Authored text, at most 1,000 UTF-16 code units, when question carries the rendered text for older servers. Dispatch adds the supplied reference and pictures to this text.",
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "multiple": {
+      "type": [
+        "null",
+        "boolean"
+      ]
+    },
+    "options": {
+      "items": {
+        "$ref": "#/components/schemas/AskOption"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "pictures": {
+      "description": "Images uploaded before the ask, each named by its artifact version reference.",
+      "items": {
+        "$ref": "#/components/schemas/AskPictureInput"
+      },
+      "type": "array"
+    },
+    "question": {
+      "description": "Authored text, at most 1,000 UTF-16 code units. When authored_question is supplied, question carries the rendered text for older servers.",
+      "type": "string"
+    },
+    "ref": {
+      "description": "A Dispatch reference to attach to the question.",
+      "type": "string"
+    },
+    "uploads": {
+      "description": "When planning uploads, one entry for each picture in the same order.",
+      "items": {
+        "$ref": "#/components/schemas/AskPictureUpload"
+      },
+      "type": "array"
+    },
+    "urgency": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "question"
+  ],
+  "type": "object"
+}

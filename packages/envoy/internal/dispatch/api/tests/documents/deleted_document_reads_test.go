@@ -506,10 +506,10 @@ var deletedRoutes = map[string]deletedRoute{
 		fixed(map[string]any{"kind": "resolved", "reason": "The walk resolves it."})),
 	"PUT /api/v2/asks/{id}/state": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string { return "/api/v2/asks/" + s.ask + "/state" },
 		fixed(map[string]any{"state": "answered", "selected": []string{"Postgres"}, "expected_edited_at": nil})),
-	"POST /api/v1/issues/{key}/comments": sentAt(issueDocument, issueTarget("v1", "/comments"), anchored(map[string]any{"body": "A comment the walk anchors."})),
-	"POST /api/v2/issues/{key}/comments": sentAt(issueDocument, issueTarget("v2", "/comments"), anchored(map[string]any{"body": "A comment the walk anchors."})),
-	"POST /api/v1/issues/{key}/asks":     sentAt(issueDocument, issueTarget("v1", "/asks"), anchored(walkAsk)),
-	"POST /api/v2/issues/{key}/asks":     sentAt(issueDocument, issueTarget("v2", "/asks"), anchored(walkAsk)),
+	"POST /api/v1/issues/{key}/comments":       sentAt(issueDocument, issueTarget("v1", "/comments"), anchored(map[string]any{"body": "A comment the walk anchors."})),
+	"POST /api/v2/issues/{key}/comments":       sentAt(issueDocument, issueTarget("v2", "/comments"), anchored(map[string]any{"body": "A comment the walk anchors."})),
+	"POST /api/v1/issues/{key}/asks":           sentAt(issueDocument, issueTarget("v1", "/asks"), anchored(walkAsk)),
+	"POST /api/v2/issues/{key}/asks":           sentAt(issueDocument, issueTarget("v2", "/asks"), anchored(walkAsk)),
 	"POST /api/v2/issues/{key}/asks/preflight": sentAt(issueDocument, issueTarget("v2", "/asks/preflight"), anchored(walkAsk)),
 	"GET /api/v2/lenses": sentAt(issueDocument, func(_ *deletedFixture, s deletedSubject) string {
 		return "/api/v2/lenses?on=" + url.QueryEscape(s.ref)
