@@ -384,7 +384,7 @@ func (s *Service) coldDocument(ctx context.Context, write *liveWrite) (LoadedDoc
 	if err != nil {
 		return LoadedDocument{}, err
 	}
-	if document == nil {
+	if document == nil && !foldsFirst(ctx, write.artifactID) {
 		var loaded LoadedDocument
 		err := whileLoading(ctx, func() (err error) {
 			loaded, err = s.persistence.LoadForEdit(ctx, write.artifactID, write.clientID)
@@ -395,7 +395,7 @@ func (s *Service) coldDocument(ctx context.Context, write *liveWrite) (LoadedDoc
 		}
 		document = &loaded
 	}
-	if document.Doc != nil {
+	if document != nil && document.Doc != nil {
 		loaded := *document
 		*document = LoadedDocument{}
 		return loaded, nil
