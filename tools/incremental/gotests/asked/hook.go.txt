@@ -1,0 +1,20 @@
+package PACKAGE
+
+import (
+	early "0legionearly"
+	"runtime"
+)
+
+func init() {
+	if !Recording() {
+		early.Early.Hand(nil)
+		return
+	}
+	early.Early.Hand(Saw)
+	late = func() (seen []Seen) {
+		if runtime.LegionMasked() {
+			seen = append(seen, Seen{"mask", ""})
+		}
+		return seen
+	}
+}

@@ -9,7 +9,9 @@ mod outside;
 mod small;
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
@@ -475,6 +477,10 @@ fn cases() -> Vec<Case> {
             assert!(Command::new("/bin/sh").args(["-c", line, "sh"]).arg(d.join("t")).status().unwrap().success());
         }),
         odd("a path that is not UTF-8", &["look-ff", "{d}"], gap("name: ")),
+        odd("a path that is not UTF-8, in a directory of its own", &["own-ff", "{d}/t"], Want::Same),
+        odd("a link of its own to a path that is not UTF-8", &["own-link-ff", "{d}/t", "{d}"], gap("name: "))
+            .setup(|d| fs::write(d.join(OsStr::from_bytes(b"\xff")), "old").unwrap()),
+        odd("the same, and nothing is there", &["own-link-ff", "{d}/t", "{d}"], gap("name: ")),
         // The kernel seems to have none, so the program reads the file in the plain way.
         odd("a file by a program that would like io_uring", &["uring-or-read", "{d}/a"], changed("file a"))
             .setup(old())

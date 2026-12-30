@@ -1,0 +1,70 @@
+package project
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"example.com/project/hooks"
+	"example.com/project/shape"
+	"example.com/project/store"
+)
+
+func TestServerFirst(t *testing.T) {
+	if got := store.Shared().Name(); got != "one" {
+		t.Fatal(got)
+	}
+}
+
+func TestServerSecond(t *testing.T) {
+	if got := store.Shared().Name(); got != "one" {
+		t.Fatal(got)
+	}
+}
+
+func TestDescribe(t *testing.T) {
+	if got := Describe(shape.Square{Side: 2}); got != "{2}" {
+		t.Fatal(got)
+	}
+}
+
+func TestArea(t *testing.T) {
+	t.Run("small", func(t *testing.T) {
+		if got := (shape.Square{Side: 2}).Area(); got != shape.Sides {
+			t.Fatal(got)
+		}
+	})
+	t.Run("large", func(t *testing.T) {
+		if got := (shape.Square{Side: 3}).Area(); got != 9 {
+			t.Fatal(got)
+		}
+	})
+}
+
+func TestGreeting(t *testing.T) { t.Log(Greeting()) }
+
+func TestCount(t *testing.T) { t.Log(Count()) }
+
+func TestConfig(t *testing.T) { t.Log(Config()) }
+
+func TestHookIsSet(t *testing.T) { hooks.Set("mine") }
+
+func TestHookIsRead(t *testing.T) { t.Log(hooks.Hook()) }
+
+func TestSkips(t *testing.T) { t.Skip("not today") }
+
+func TestWritesItsOwn(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x")
+	if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.ReadFile(path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func ExampleGreeting() {
+	fmt.Println(len(Greeting()) > 0)
+	// Output: true
+}

@@ -7,13 +7,19 @@
 //! `asks:` asks it for that line, and it says that only the ends of units change it: another such fault. `memory` is a
 //! directory of its own that every unit reads and writes, and it answers for that. It answers for `gone` too, which a unit
 //! can make and remove. Before it says that a unit with a file ended, it waits until the clock moved after that file was
-//! written, as every plug-in has to.
+//! written, as every plug-in has to. It starts each process with the variable of a word `set:<name>:<value>`, where `{root}` is
+//! the root. A word `hears:<name>` goes into its first line, and `place:<name>:<path>` names a place there. A unit `sets:<file>`
+//! starts a program with `WHERE`, whose value is a slash and what the file says.
 //!
 //! A unit `start:` runs `prog`, a copy of this program in the project, and names that file in a part of the start. `prog` looks
 //! at `$INCREMENTAL_MARK/ready/<unit>` and then does what follows: `nothing`, `read:<path>`, `child` (it starts itself again,
 //! and the child marks nothing) or `again` (it becomes itself again in the same process). With `never` it does not look, and with
 //! `late` it reads its file before the look and again after it. With `looks` it asks before the look where its file is, and with
 //! `looks-late` it asks after it too what lies there. For a unit `warm:` this very process reads `prog`, looks, and does nothing more.
+//!
+//! A unit `after:<path>:<what>` is as `start:`, with a copy of the program at that path, and `bytes` stands for it where the program
+//! used it after its start. With `swaps` it puts another file into its place and reads that. With `memory` it reads itself and
+//! `store/x`, and a second part says that `store` is the memory of this program.
 //!
 //! A unit `by:<program>,<program>:<line>` gives the line to a shell, and says that `store` is the memory of these programs. If one
 //! of them is below `tools`, it answers for `tools` too. A unit `startby:<program>,<program>:<what>` is as `start:`, and its part
@@ -54,6 +60,12 @@ fn work(name: &str, how: &str, what: &str) -> Value {
             text(std::fs::read_to_string(format!("/{}/data/target.txt", part.trim())))
         }
         "list" => text(names(what)),
+        "sets" => {
+            let at = format!("/{}/data", text(std::fs::read_to_string(what)).trim());
+            let ended = std::process::Command::new("/bin/true").env("WHERE", at).status().expect("a program");
+            assert!(ended.success());
+            "started".to_owned()
+        }
         "told" | "asks" => what.to_owned(),
         "link" => text(std::fs::read_link(what).map(|to| to.display().to_string())),
         "variable" => std::env::var(what).unwrap_or_else(|_| "not set".to_owned()),
@@ -90,9 +102,11 @@ fn work(name: &str, how: &str, what: &str) -> Value {
             "cached".to_owned()
         }
         // The unit's own program, which does the rest.
-        "start" | "startby" => {
-            let what = if how == "start" { what } else { what.split_once(':').expect("programs and what it does").1 };
-            let out = std::process::Command::new("./prog").args(["started", name, what]).output();
+        "start" | "startby" | "after" => {
+            let (first, rest) = what.split_once(':').unwrap_or_default();
+            let what = if how == "start" { what } else { rest };
+            let program = if how == "after" { format!("./{first}") } else { "./prog".to_owned() };
+            let out = std::process::Command::new(program).args(["started", name, what]).output();
             text(out.map(|out| String::from_utf8_lossy(&out.stdout).into_owned()))
         }
         "warm" => {
@@ -138,6 +152,11 @@ fn remember(unit: &str) {
     writeln!(log.expect("its memory"), "{unit}").expect("its memory");
 }
 
+/// Stands for the bytes of a program, wherever that lies.
+fn bytes(at: &str) -> String {
+    format!("{} bytes", std::fs::read(at).map_or(0, |bytes| bytes.len()))
+}
+
 fn first_line() -> String {
     let plan = std::fs::read_to_string("plan.txt").unwrap_or_default();
     plan.lines().next().unwrap_or_default().to_owned()
@@ -164,6 +183,17 @@ fn started(unit: &str, what: &str) {
             drop(std::fs::read(at.trim()).expect("the file that it names"));
         }
         _ if what == "late" => drop(std::fs::read(&itself)),
+        _ if what == "swaps" => {
+            let mut other = std::fs::read(&itself).expect("its own file");
+            other.push(b'\n');
+            std::fs::write("other", other).expect("another file");
+            std::fs::rename("other", &itself).expect("its place");
+            drop(std::fs::read(&itself));
+        }
+        _ if what == "memory" => {
+            drop(std::fs::read(&itself).expect("its own file"));
+            drop(std::fs::read("store/x").expect("its memory"));
+        }
         _ if what == "looks-late" => drop(std::fs::symlink_metadata(&itself).expect("its own file")),
         _ if what == "child" => {
             let child = std::process::Command::new(&itself).arg("quiet").status().expect("a child");
@@ -192,11 +222,13 @@ fn main() {
     }
     let hands_out = std::env::var_os("HAND_OUT").is_some();
     let mut plan = String::new();
-    if units.first().is_some_and(|word| word == "work") {
+    if units.first().is_some_and(|word| word == "work" || word == "alone") {
         let (name, work_of) = units[1].split_once('=').expect("a unit");
         let (how, what) = work_of.split_once(':').expect("how and what");
         mark("begin", name);
-        remember(name);
+        if units[0] == "work" {
+            remember(name);
+        }
         let outputs = work(name, how, what);
         mark("end", name);
         return say(&outputs);
@@ -209,13 +241,24 @@ fn main() {
     if units.iter().any(|unit| unit == "stops") && plan != "it compiles" {
         std::process::exit(1);
     }
+    let root = if hands_out { std::env::current_dir().expect("the root").display().to_string() } else { String::new() };
+    let words = units.iter().filter(|unit| !unit.contains('='));
+    let words: Vec<Vec<String>> =
+        words.map(|word| word.splitn(3, ':').map(|part| part.replace("{root}", &root)).collect()).collect();
+    let of = |kind: &'static str| words.iter().filter(move |word| word[0] == kind);
+    let (sets, hears): (Vec<_>, Vec<_>) = (of("set").collect(), of("hears").map(|word| &word[1]).collect());
+    let places: std::collections::BTreeMap<_, _> = of("place").map(|word| (&word[1], &word[2])).collect();
     let loads = units.iter().any(|unit| unit == "loads");
     units.retain(|unit| unit.contains('='));
     let how_of = |name: &str| units.iter().find_map(|unit| unit.strip_prefix(name)?.strip_prefix('=')).expect("a unit");
     // With a unit that only looks, two requests can be open, and the one with that unit ends after the next one: another
     // unit then works while the first has not ended.
     let takes = if units.iter().any(|unit| unit.contains("=peek:")) { 2 } else { 1 };
-    let mut hello = json!({"speaks": 3, "name": "marked", "version": "1", "takes": takes});
+    let mut hello = json!({"speaks": 3, "name": "marked", "version": "1", "takes": takes, "places": places});
+    // Else as a plug-in that knows nothing of it.
+    if !hears.is_empty() {
+        hello["hears"] = json!(hears);
+    }
     if loads {
         hello["load"] = json!({"command": ["/bin/sh", "load.sh"]});
     }
@@ -230,6 +273,10 @@ fn main() {
                 _ if question.get("asks").is_some() => json!({"value": {}}),
                 _ if question.get("own") == Some(&json!(["line", "plan.txt"])) => {
                     json!({"answer": first_line(), "rests_on": [{"made": null}], "complete": true})
+                }
+                _ if question["own"][0] == "bytes" => {
+                    let at = units.iter().find_map(|unit| unit.split_once("=after:")?.1.split(':').next());
+                    json!(bytes(at.expect("a unit with a program of its own")))
                 }
                 _ => json!("yes"),
             };
@@ -246,8 +293,9 @@ fn main() {
                     _ => what.to_owned(),
                 };
                 let whole = format!("{name}={how}:{what}");
-                let done =
-                    std::process::Command::new(std::env::current_exe().expect("this")).args(["work", &whole]).output();
+                let mut worker = std::process::Command::new(std::env::current_exe().expect("this"));
+                worker.args(["work", &whole]).envs(sets.iter().map(|word| (&word[1], &word[2])));
+                let done = worker.output();
                 let outputs: Value = serde_json::from_slice(&done.expect("a worker").stdout).expect("what it made");
                 let files = match how {
                     "cache" | "peek" | "wait" | "waitcache" => json!(["memory", what]),
@@ -272,17 +320,39 @@ fn main() {
                 say(&json!({"ran": ran}));
                 continue;
             }
-            mark("begin", name);
-            let outputs = work(name, how, what);
-            // One that forgets to say where it ends.
-            if name != "open" {
-                mark("end", name);
-            }
+            // A process of its own makes the marks of such a unit. If this one did, what it reads itself would count for each later
+            // unit too, and so would the program of another one.
+            let at = what.split(':').next().filter(|_| how == "after");
+            let stands = at.map(bytes);
+            let outputs = if at.is_some() {
+                let whole = format!("{name}={how}:{what}");
+                let me = std::env::current_exe().expect("this");
+                let done =
+                    std::process::Command::new(me).args(["alone", &whole]).output().expect("a process of its own");
+                serde_json::from_slice(&done.stdout).expect("what it made")
+            } else {
+                mark("begin", name);
+                let outputs = work(name, how, what);
+                // One that forgets to say where it ends.
+                if name != "open" {
+                    mark("end", name);
+                }
+                outputs
+            };
             let mut ran = json!({"unit": name, "ended": "done", "outputs": outputs});
             // What stands for the content of that file does not change here.
             if ["start", "warm"].contains(&how) {
                 let asked = json!([[{"own": ["start", "prog"]}, "yes"]]);
                 ran["parts"] = json!([{"files": ["prog"], "asked": asked, "start": true}]);
+            }
+            if let Some(at) = at {
+                let (asked, after) =
+                    (json!([[{"own": ["start", "prog"]}, "yes"]]), json!([[{"own": ["bytes", "prog"]}, stands]]));
+                let mut parts = vec![json!({"files": [at], "asked": asked, "start": true, "after": after})];
+                if what.ends_with(":memory") {
+                    parts.push(json!({"files": ["store"], "asked": [], "by": [at]}));
+                }
+                ran["parts"] = json!(parts);
             }
             if ["by", "unless", "startby"].contains(&how) {
                 let me = std::env::current_exe().expect("this").display().to_string();
