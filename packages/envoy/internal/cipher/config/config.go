@@ -972,6 +972,9 @@ type Config struct {
 	PersonPodAccount string
 	// BROKER_MANAGED_PERSON_PODS: a JSON object keyed by worker issuer. Its settings govern
 	// verification of protected personal Pods and, on at most one worker, Engineering launches.
+	// A worker without engineering_role needs api and every setting
+	// podperson.ManagedSettings.MissingVerificationSettings names, three protection pins among
+	// them, since the broker refuses its namespaces' Pods without them.
 	ManagedPersonPods map[string]podperson.ManagedSettings
 	// BROKER_PERSON_DOMAIN: the one domain whose people the broker writes containers for
 	// (BROKER_PERSON_CONTAINERS) and whose people a person's pod acts for
@@ -2281,6 +2284,13 @@ func parseManagedPersonPods(cfg *Config, raw string) error {
 		}
 		if worker.ManagerAPI != "" && (len(worker.ManagerNamespaces) == 0 || !workloadVersion.MatchString(worker.WorkloadVersion)) {
 			return fmt.Errorf("%s needs manager namespaces and the Workload API version beside a manager API origin", setting)
+		}
+		missing := worker.MissingVerificationSettings()
+		if worker.API == "" {
+			missing = append([]string{"api"}, missing...)
+		}
+		if worker.Engineering == nil && len(missing) > 0 {
+			return fmt.Errorf("%s worker %s needs %s: without them or engineering_role the broker refuses every Pod in the worker's namespaces", setting, issuer, strings.Join(missing, ", "))
 		}
 		if role := worker.Engineering; role != nil {
 			if role.ServiceAccountUID == "" || strings.TrimSpace(role.ServiceAccountUID) != role.ServiceAccountUID {

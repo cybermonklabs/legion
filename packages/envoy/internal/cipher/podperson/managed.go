@@ -241,10 +241,32 @@ func (p *Persons) ManagedRecipient(ctx context.Context, token string, claims ide
 }
 
 func (m ManagedWorker) complete() bool {
-	s := m.Settings
-	return m.Worker != nil && s.Audience != "" && s.NamePrefix != "" && s.ClassAnnotation != "" && s.ClassValue != "" &&
-		s.OwnerAnnotation != "" && s.LauncherAnnotation != "" && s.OwnerIssuer != "" &&
-		s.SessionLabel != "" && len(s.Protection) == 3
+	return m.Worker != nil && len(m.Settings.MissingVerificationSettings()) == 0
+}
+
+// MissingVerificationSettings names, by their JSON keys, the settings a worker lacks to verify
+// a protected Pod that is no Engineering launch.
+func (s ManagedSettings) MissingVerificationSettings() []string {
+	var missing []string
+	for _, field := range []struct {
+		name string
+		set  bool
+	}{
+		{"audience", s.Audience != ""},
+		{"name_prefix", s.NamePrefix != ""},
+		{"class_annotation", s.ClassAnnotation != ""},
+		{"class_value", s.ClassValue != ""},
+		{"owner_annotation", s.OwnerAnnotation != ""},
+		{"owner_issuer", s.OwnerIssuer != ""},
+		{"launcher_annotation", s.LauncherAnnotation != ""},
+		{"session_label", s.SessionLabel != ""},
+		{"protection with three policy and binding pins", len(s.Protection) == 3},
+	} {
+		if !field.set {
+			missing = append(missing, field.name)
+		}
+	}
+	return missing
 }
 
 func (p *Persons) managedOwner(s ManagedSettings, pod Pod, name string) (string, error) {
