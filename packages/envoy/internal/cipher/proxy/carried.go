@@ -157,7 +157,7 @@ func (s *Server) watchCarried(presented requests.AirlockConnection, info connInf
 	w.seq++
 	call.joined = w.seq
 	podToken := ""
-	if presented.RequirePodProof {
+	if presented.RequirePodProof || !presented.LegacyOwnerUntil.IsZero() {
 		podToken = info.podToken
 	}
 	call.presented = s.joinLocked(now, presented.GrantID, info.password, presented.Operator, podToken, call)

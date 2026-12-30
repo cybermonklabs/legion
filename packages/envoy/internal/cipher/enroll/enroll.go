@@ -1373,7 +1373,8 @@ func (s *Service) legacyOwnerDeadline(issuer, service, subject *string, existed 
 }
 
 // LegacyEnrollmentDeadline bounds credential delivery under a legacy Pod enrollment.
-func (s *Service) LegacyEnrollmentDeadline(ctx context.Context, id string, issuer, service, subject *string) (time.Time, error) {
+// A supplied projected token also lets the broker read the original Pod by its verified name.
+func (s *Service) LegacyEnrollmentDeadline(ctx context.Context, id, token string, issuer, service, subject *string) (time.Time, error) {
 	_, until, scoped := s.legacyOwnerWindow(issuer, service, subject)
 	if !scoped {
 		return time.Time{}, nil
@@ -1382,13 +1383,31 @@ func (s *Service) LegacyEnrollmentDeadline(ctx context.Context, id string, issue
 		return time.Time{}, ErrNotLive
 	}
 	var existed time.Time
-	err := s.Store.Pool.QueryRow(ctx, `select coalesce(legacy_pod_created_at, created_at) from enrollments
+	var uid string
+	err := s.Store.Pool.QueryRow(ctx, `select coalesce(legacy_pod_created_at, created_at), runtime_id from enrollments
 		where id=$1 and kind='pod' and issuer is not distinct from $2 and subject=$3 and managed_recipient is null`,
-		id, issuer, subject).Scan(&existed)
+		id, issuer, subject).Scan(&existed, &uid)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return time.Time{}, ErrNotLive
 	}
 	if err != nil {
+		return time.Time{}, err
+	}
+	until, err = s.legacyOwnerDeadline(issuer, service, subject, existed)
+	if err != nil || token == "" {
+		return until, err
+	}
+	claims, err := s.verifyPodToken(ctx, token)
+	if errors.Is(err, oidc.ErrIssuerUnavailable) {
+		return time.Time{}, err
+	}
+	if err != nil || claims.Issuer != s.issuerName(issuer) || claims.Subject != *subject || claims.PodUID != uid {
+		return time.Time{}, ErrNotLive
+	}
+	if err := s.Persons.VerifyHeldLegacyPod(ctx, token, claims); err != nil {
+		if errors.Is(err, podperson.ErrPodGone) {
+			return time.Time{}, ErrNotLive
+		}
 		return time.Time{}, err
 	}
 	return s.legacyOwnerDeadline(issuer, service, subject, existed)

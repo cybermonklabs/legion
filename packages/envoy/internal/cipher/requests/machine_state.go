@@ -1095,7 +1095,11 @@ func (m *Machine) create(ctx context.Context, principal SessionPrincipal, compac
 		}
 	}
 	if !enr.managedRecipient || enr.engineeringRole() {
-		_, legacyUntil, err := m.verifyReleaseRecipient(ctx, enr, AirlockPodToken(ctx))
+		var podToken string
+		if enr.managedRecipient {
+			podToken = AirlockPodToken(ctx)
+		}
+		_, legacyUntil, err := m.verifyReleaseRecipient(ctx, enr, podToken)
 		if err != nil {
 			return Request{}, err
 		}
@@ -3748,7 +3752,7 @@ func (m *Machine) verifyReleaseRecipient(ctx context.Context, e enrollmentRow, t
 		if e.Kind != "pod" || m.Persons == nil {
 			return false, time.Time{}, nil
 		}
-		until, err := m.Persons.LegacyEnrollmentDeadline(ctx, e.ID, e.Issuer, e.Service, e.Subject)
+		until, err := m.Persons.LegacyEnrollmentDeadline(ctx, e.ID, token, e.Issuer, e.Service, e.Subject)
 		if errors.Is(err, enroll.ErrNotLive) {
 			err = ErrGrantNotLive
 		}

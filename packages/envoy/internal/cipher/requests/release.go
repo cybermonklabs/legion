@@ -240,6 +240,41 @@ type releaseRead struct {
 	// its own (HandedValues.take).
 	handed      *HandedValues
 	legacyUntil time.Time
+	podToken    string
+}
+
+type releaseMintRecipientKey struct{}
+
+type releaseMintRecipient struct {
+	enrollment enrollmentRow
+	token      string
+}
+
+// recipientMintRefusal belongs to the release that started a mint. A release waiting for the
+// same scope can try under its own recipient's authority.
+type recipientMintRefusal struct{ error }
+
+func (r recipientMintRefusal) Unwrap() error { return r.error }
+
+func recipientMintRefused(err error) bool {
+	var refused recipientMintRefusal
+	return errors.As(err, &refused)
+}
+
+func (m *Machine) withReleaseMintSendCheck(ctx context.Context) context.Context {
+	recipient, check := ctx.Value(releaseMintRecipientKey{}).(releaseMintRecipient)
+	if !check {
+		return m.withLegacyMintSendCheck(ctx)
+	}
+	return secrets.WithMintSendCheck(ctx, func() error {
+		if err := m.checkLegacyOwnerDeadline(ctx); err != nil {
+			return err
+		}
+		if _, _, err := m.verifyReleaseRecipient(ctx, recipient.enrollment, recipient.token); err != nil {
+			return recipientMintRefusal{err}
+		}
+		return m.checkLegacyOwnerDeadline(ctx)
+	})
 }
 
 // releasedName is one granted name as a release read it.
@@ -312,6 +347,9 @@ func (r *releasedName) takeSplit(way string, token secrets.Minted) error {
 // stores once it is a type.
 func (m *Machine) readRelease(ctx context.Context, grantID string, checked grantRelease, want releaseRead) (_ []releasedName, err error) {
 	ctx = withLegacyOwnerDeadline(ctx, want.legacyUntil)
+	if want.podToken != "" && (checked.enr.managedRecipient || !want.legacyUntil.IsZero()) {
+		ctx = context.WithValue(ctx, releaseMintRecipientKey{}, releaseMintRecipient{checked.enr, want.podToken})
+	}
 	read := make([]releasedName, 0, len(checked.granted))
 	defer func() {
 		if err != nil {

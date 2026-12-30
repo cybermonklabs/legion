@@ -309,6 +309,22 @@ func (p *Persons) personOfPod(ctx context.Context, token string, pod identity.Po
 	return person, nil
 }
 
+// VerifyHeldLegacyPod reads the Pod named by the worker's TokenReview for the bound token.
+func (p *Persons) VerifyHeldLegacyPod(ctx context.Context, token string, claims identity.PodClaims) error {
+	worker, configured := p.workerFor(claims.Issuer, claims.Subject)
+	if !configured || worker.Worker == nil {
+		return ErrClusterUnavailable
+	}
+	pod, _, err := reviewPod(ctx, worker.Worker, p.Audiences, token, claims, true)
+	if err != nil {
+		return err
+	}
+	if pod.Deleting {
+		return ErrPodGone
+	}
+	return nil
+}
+
 func reviewPod(ctx context.Context, cluster Cluster, audiences []string, token string, claims identity.PodClaims, exact bool) (Pod, string, error) {
 	review, err := cluster.ReviewToken(ctx, token, audiences)
 	if err != nil {
