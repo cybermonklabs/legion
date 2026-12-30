@@ -808,6 +808,11 @@ A session's reply brings back a direct conversation that a person dismissed.
 The blocks, references, search and windows of a comment come from its own text, so no later index of the message reaches it.
 A row that names a message and is written once names the comment too: a person named in the text, the key of a send, the source of a side question and the question of a rewrite.
 
+A person's reply on an issue goes to the recipient of its thread, and only release 1 finds that recipient for a reply below a comment (`addressReply` in `api/core`).
+So `name_recipient_of_older_reply` (`20261230200106_older_reply_recipient`) writes the mention, its attempt, the attempt's intent and the event's `mentions` for such a reply of the build before, as its `comment.created` is stored.
+It runs before the insert of the event, because the outbox of either build sends a mention, and leaves out the ordinary copy to the same session, only where the event names one.
+Every `comment.created` of release 1 holds the key `direct_session_id`, null on an issue, and none of the build before does: the trigger's condition reads that key, so no write of release 1 starts it.
+
 Two things go from the comment to the message: a delete, and an attempt at the message's own target with its state, its take and its withdrawal.
 So the build before release 1 shows no deleted text and runs no taken command again.
 Every other write of release 1 stays on the comment, so the two records differ on purpose.

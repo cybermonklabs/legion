@@ -621,6 +621,7 @@ func (s *Server) ValidateAndWriteComment(w http.ResponseWriter, r *http.Request,
 // page of the build before release 1 sends such a reply, since it knows no addressed_to. A request
 // with an empty mentions list reaches nobody but whom its text names, and so does a reply in an ask's
 // thread. A hidden issue's thread is not read, since the answer would tell whether it holds the post.
+// The trigger name_recipient_of_older_reply finds the same recipient for a reply that build stores.
 func addressReply(ctx context.Context, q Queryer, owner Owner, input *CommentInput) error {
 	if owner.IssueKey == nil || input.ReplyTo == nil || input.AskID != nil || input.Anchor != nil ||
 		input.Mentions != nil || access.HidesIssue(ctx, *owner.IssueKey) {
