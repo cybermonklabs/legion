@@ -155,3 +155,33 @@ def test_a_host_hears_of_outputs_before_they_are_put_back(
     # `2` still lies in each place when the host hears of it, and the question after comes later.
     assert [(unit, text) for unit, text, _ in again.heard] == [("u0", "2"), ("u1", "2")]
     assert again.heard[0][2] == _put_back(takes), (again.heard, takes.asked)
+
+
+class Decides(Hears):
+    """The same host, which is asked first whether each output is put back, and says `says`."""
+
+    says: Any = "put"
+
+    def before_put(self, unit: str, outputs: list[Any]) -> list[Any]:
+        self.heard.append((unit, "asked", len(self.asked)))
+        return [self.says for _ in outputs]
+
+
+@pytest.mark.parametrize(
+    ("says", "heard"),
+    [
+        pytest.param("put", ["asked", "2", "asked", "2"], id="put"),
+        pytest.param({"refuse": "it is mine"}, ["asked"], id="refuse"),
+        pytest.param({"leave": "it stays as it is"}, ["asked"], id="leave"),
+    ],
+)
+def test_a_host_hears_of_no_output_that_it_does_not_let_the_run_put_back(
+    module: Any, tmp_path: pathlib.Path, says: Any, heard: list[str]
+) -> None:
+    """The question comes first. After a refusal, or where the output stays as it is, nothing is
+    written, so there is nothing to hear of."""
+    again = _runs(module, tmp_path, type("Says", (Decides,), {"says": says}))[-1]
+
+    assert again.ran == []
+    assert [text for _, text, _ in again.heard] == heard
+    assert (tmp_path / "root/a").read_text() == ("1" if says == "put" else "2")
