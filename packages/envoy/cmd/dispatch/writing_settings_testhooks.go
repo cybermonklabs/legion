@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"slices"
@@ -14,6 +15,41 @@ import (
 type writingTestSettings struct {
 	TestModelURL string
 	TestModels   map[string]modelGroup
+}
+
+type modelGroupTestSettings struct {
+	StandIn bool
+}
+
+func (g modelGroupTestSettings) standInToken() func(context.Context) (string, error) {
+	if !g.StandIn {
+		return nil
+	}
+	return func(context.Context) (string, error) { return "stand-in", nil }
+}
+
+type standInModel struct {
+	URL     string
+	Unknown bool
+}
+
+func (s standInModel) takesEndpoint() bool { return s.URL != "" || s.Unknown }
+
+func (s standInModel) unknown() bool { return s.Unknown }
+
+func (s standInModel) giveEndpoint(group *modelGroup, prefix string, value func(string) string, refusal func(string) error, problems *settingProblems) {
+	if s.Unknown {
+		if endpoint := value("ENDPOINT"); endpoint != "" {
+			problems.invalid(prefix+"ENDPOINT", refusal(endpoint))
+		}
+		return
+	}
+	for _, field := range []string{"ENDPOINT", "KEY_FILE", "SCOPE"} {
+		if value(field) != "" {
+			problems.add(prefix+field, "conflict", fmt.Errorf("%s%s set beside DISPATCH_TEST_MODEL_URL: the stand-in model takes the place of the group's endpoint and credential, so set one or the other", prefix, field))
+		}
+	}
+	group.Endpoint, group.StandIn = s.URL, true
 }
 
 var testModelsLeastCharge = leastChargeText(testModelSpec(modelKindAzure))
@@ -182,7 +218,7 @@ func resolveTestModelKind(env settingValues, prefix, kind string, standIn standI
 	whose := testModelsWhose(kind)
 	if len(settingsSet(env, prefix)) == 0 {
 		missing := []string{prefix + "TOKENS_PER_MINUTE"}
-		if standIn.URL == "" && !standIn.Unknown {
+		if !standIn.takesEndpoint() {
 			missing = append(missing, prefix+"ENDPOINT")
 			if kind == modelKindAnthropic {
 				missing = append(missing, prefix+"KEY_FILE")
