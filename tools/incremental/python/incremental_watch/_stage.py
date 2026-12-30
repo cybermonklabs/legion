@@ -96,7 +96,8 @@ class Record(TypedDict):
     `began` and `as_of` say."""
     own_changed: list[str]
     """What the stage made, changed or took away, by its real name: the directory where links lead,
-    and then the last name. What it looked at there afterwards, the lists above leave out: it takes
+    and then the last name, with a slash at its end where it only made that directory, which changes
+    nothing of what lies there. What it looked at there afterwards, the lists above leave out: it takes
     that for its own. So where another stage that ran at the same time changed one of `own_seen`, or
     what lies in one of `own_listed`, nobody knows what this one found."""
     own_seen: list[str]
@@ -465,8 +466,7 @@ class _Forked:
 
     load = hand_on = read
 
-    def linked(self, source: str, made: str) -> None:
-        self._tell(b"H", f"{source}\0{made}")
+    def linked(self, source: str, made: str) -> None: ...  # the library hears it
 
     def write(self, path: str, *, anew: bool) -> None:
         self._tell(b"w" if anew else b"b", path)
@@ -1145,8 +1145,11 @@ def _own(seen: Seen, counts: _Counts) -> _Own:
     }
     # A list says which of its own names were there, and where the directory is its own, all of it.
     looks.update(path for path in changed if _folder(path) in seen.own_listed)
+    only_made = seen.folders - seen.removed - seen.wrote
     return {
-        "own_changed": names(changed),
+        "own_changed": sorted(
+            [*names(changed - only_made), *(path + "/" for path in names(only_made))]
+        ),
         "own_seen": names(looks),
         "own_listed": names(filter(seen.is_in_own, seen.own_listed)),
     }

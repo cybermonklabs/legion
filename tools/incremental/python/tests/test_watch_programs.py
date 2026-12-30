@@ -61,9 +61,12 @@ type Stages = Callable[..., list[watch.Record]]
 
 @pytest.fixture(scope="session")
 def library(tmp_path_factory: pytest.TempPathFactory) -> str:
-    made = tmp_path_factory.mktemp("library") / "watch.so"
-    flags = shlex.split((CRATE / "watch/cflags").read_text())
-    subprocess.run(["cc", *flags, "-o", made, CRATE / "watch/watch.c"], check=True)
+    """`WATCH_LIBRARY` names another build of it to test."""
+    given = os.environ.get("WATCH_LIBRARY")
+    made = pathlib.Path(given or tmp_path_factory.mktemp("library") / "watch.so")
+    if not given:
+        flags = shlex.split((CRATE / "watch/cflags").read_text())
+        subprocess.run(["cc", *flags, "-o", made, CRATE / "watch/watch.c"], check=True)
     return watch.write_library(made.read_bytes(), str(tmp_path_factory.mktemp("cache")))
 
 
@@ -231,14 +234,16 @@ def test_a_library_that_comes_to_the_place_of_another_is_heard(
     """The loader often gives the next one the memory of the one that was closed."""
     os.rename(reader, root.parent / "first.so")
     second = compiled(root.parent, READS, "-shared", "-fPIC")
+    loads = [(str(root.parent / "first.so"), b"words.txt"), (second, b"notes/one.txt")]
+    loads.append((second, b"config.ini"))
     (one,) = stages(f"""
         import _ctypes, ctypes
-        for path, reads in (({str(root.parent / "first.so")!r}, b'words.txt'), ({second!r}, b'notes/one.txt')):
+        for path, reads in {loads}:
             made = ctypes.CDLL(path)
             made.read_it(reads)
             _ctypes.dlclose(made._handle)
     """)
-    assert of_project(one) == ["notes/one.txt", "words.txt"]
+    assert of_project(one) == ["config.ini", "notes/one.txt", "words.txt"]
 
 
 def test_what_c_code_reads_between_two_stages_counts_for_the_later_ones(
@@ -678,14 +683,22 @@ def test_what_a_forked_process_used_before_it_was_killed(stages: Stages) -> None
 
 def test_a_forked_process_that_says_nothing_is_named(root: pathlib.Path, library: str) -> None:
     dies = """
-        import os, signal
+        import os
         from incremental_watch import _stage
-        _stage._Forked.is_here = lambda *_: os.kill(os.getpid(), signal.SIGKILL)
+        _stage._Forked.is_here = lambda *_: os._exit(9)
     """
     starts = "import subprocess; subprocess.run(['cat', 'words.txt'], check=True)"
     ((one, after), _) = do(root, library, FORKS.format(""), starts, before=dies)
     said = "nobody watched what a process that it forked used: it did not say that it can be heard"
     assert (one["unheard"], after["unheard"]) == ([said], [])
+
+
+def test_what_runs_first_in_a_forked_process_does_not_hide_that_python_knows_of_it(
+    root: pathlib.Path, library: str
+) -> None:
+    asks = "import os; os.register_at_fork(after_in_child=lambda: open('words.txt').close())"
+    ((one,), _) = do(root, library, FORKS.format("pass"), before=asks)
+    assert (of_project(one), one["unheard"]) == (["words.txt"], [])
 
 
 def test_c_code_that_a_forked_process_loads_is_heard(reader: str, stages: Stages) -> None:
@@ -903,7 +916,7 @@ def test_no_value_of_a_variable_is_written(root: pathlib.Path, library: str) -> 
         before=copies,
         LEVEL="a value that nobody else has",
     )
-    assert "LEVEL" in records[0]["of_project"] and "vLEVEL" in raw[0]
+    assert "LEVEL" in records[0]["of_project"] and any("vLEVEL" in notes for notes in raw)
     written = {
         str(path): path.read_bytes()
         for path in (root.parent / "scratch").rglob("*")
@@ -1011,9 +1024,10 @@ def test_a_database_that_a_stage_holds_stays_locked(stages: Stages, root: pathli
         ("subprocess.run(['sh', '-c', 'echo x > x; [ -e x ]; rm x'])", ["x"]),
         ("subprocess.run(['sh', '-c', '[ -e x ] || echo x > x'])", []),
         ("subprocess.run(['sh', '-c', 'echo x > x; ln x y; cat y'])", ["x", "y"]),
+        (FORKS.format("open('x', 'w').close(); os.link('x', 'y'); open('y').read()"), ["x", "y"]),
     ],
 )
 def test_where_it_looked_after_a_change_of_its_own(work: str, seen: list[str], stages: Stages):
     """Of Python and of a program nobody knows which came first: then it counts as if it did."""
-    (one,) = stages("import subprocess\n" + work)
+    (one,) = stages("import subprocess\n" + textwrap.dedent(work))
     assert one["own_seen"] == seen

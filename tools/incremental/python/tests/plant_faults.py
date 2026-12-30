@@ -12,6 +12,8 @@ import xml.etree.ElementTree as ElementTree
 
 from leave_out import SOURCE, TESTS, build, failed, pytest
 
+PROGRAMS = TESTS.with_name("test_watch_programs.py")
+
 LOCK = """static void put(char kind, const struct part *parts, int count) {
     static _Atomic int busy;
     while (atomic_exchange(&busy, 1)) {}
@@ -414,15 +416,65 @@ FAULTS = {
         "answer ? 0 : -1",
         "write_through_a_symbolic_link and fopen",
     ),
-    "a hard link reads nothing of its old name": (
-        "if (answer == 0) note_at('r', 0, od, old, from), note_at('w', 0, nd, new, from);",
+    "a hard link hands on nothing of its old name": (
+        "if (answer == 0) note_at('h', 0, od, old, from), note_at('w', 0, nd, new, from);",
         "if (answer == 0) note_at('w', 0, nd, new, from);",
-        "hard_link_reads",
+        "hard_link_hands_on",
     ),
-    "a rename reads nothing of its old name": (
-        "        note_at('r', 0, od, old, from);\n        if (swapped)",
+    "nobody says that two names are one file": (
+        "if (answer == 0 && listening() && old && *old && new) say_one_file(od, old, nd, new), errno = error;",
+        "",
+        "hard_link_hands_on or looked_after_a_change",
+    ),
+    "a rename hands on nothing of its old name": (
+        "        note_at('h', 0, od, old, from);\n        if (swapped)",
         "        if (swapped)",
-        "rename_reads_the_old_name",
+        "rename_hands_on_the_old_name",
+    ),
+    "a look at a file after a change of it is noted once": (
+        'is_made ? "grls" : "wabmrls"',
+        'is_made ? "g" : "wabm"',
+        "look_after_a_change",
+    ),
+    "a listing after a change of a name is noted once": (
+        'for (const char *other = "dD"; *other; other++)',
+        'for (const char *other = ""; *other; other++)',
+        "look_after_a_change",
+    ),
+    "what C code loads by a path is not looked at": (
+        "if (answer) look_at_libraries(LOADED);",
+        "",
+        "library_that_c_code_loads",
+    ),
+    "what C code loads by its name alone is not looked at": (
+        "return atomic_store(&is_due, 1), (struct loaded){(void *)real_, NULL};",
+        "return (struct loaded){(void *)real_, NULL};",
+        "library_that_c_code_loads",
+    ),
+    "a library that no pass reached is not named": (
+        "if (!is_known && in_stage && pass->when == LAST)",
+        "if (0)",
+        "never_asked_is_named",
+    ),
+    "a library at the place of a closed one is taken for that one": (
+        "if (pass->is_closed && libraries[i].name",
+        "if (0 && libraries[i].name",
+        "comes_to_the_place_of_another",
+    ),
+    "a library that was loaded anew at its old place has its old tables": (
+        "(!one->slot || *(void **)one->slot == one->ours)",
+        "1",
+        "comes_to_the_place_of_another",
+    ),
+    "what the host says is installed counts as the project's": (
+        "if ((!inside || !strncmp(place, places, size)) && !strncmp(path, place, strlen(place))) return 1;",
+        ";",
+        "leaves_no_note",
+    ),
+    "a fork by C code in which Python runs is silent": (
+        "    is_unknown_fork = 1;",
+        "",
+        "fork_that_c_code_makes",
     ),
     "a cut that keeps some of the file is noted as a cut to nothing": (
         "note_at(length ? 'b' : 'w', CUTS, AT_FDCWD, path, from);",
@@ -497,7 +549,7 @@ def main() -> int:
         started = time.monotonic()
         library = scratch / f"fault-{number}.so"
         build(source.replace(old, new), library)
-        pytest(library, scratch / f"fault-{number}.xml", str(TESTS), "-k", tests)
+        pytest(library, scratch / f"fault-{number}.xml", str(TESTS), str(PROGRAMS), "-k", tests)
         bad = failed(scratch / f"fault-{number}.xml")
         verdict = (
             "SEEN"

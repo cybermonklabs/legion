@@ -6,7 +6,6 @@ parameter which functions of the library it needs, so that taking one out fails 
 
 from __future__ import annotations
 
-import ctypes
 import dataclasses
 import fnmatch
 import importlib.util
@@ -21,6 +20,7 @@ import struct
 import subprocess
 import sys
 import textwrap
+from collections.abc import Iterator
 
 import pytest
 
@@ -141,26 +141,41 @@ def programs(tmp_path_factory: pytest.TempPathFactory) -> dict[str, pathlib.Path
 
 
 class Watcher:
-    """The library, loaded into this process as by `ctypes.CDLL`: it makes the notes for programs that are started with it."""
+    """The library in a process as that of a stage, loaded as by `ctypes.CDLL`: it makes the notes for programs that are
+    started with it. The tests are not in that process, so what they do themselves is not noted."""
 
     def __init__(self, path: str):
-        self.held = ctypes.CDLL(path)
-        self.held.watch_begin.argtypes, self.held.watch_begin.restype = (
-            [ctypes.c_char_p],
-            ctypes.c_int,
+        self.process = subprocess.Popen(
+            [sys.executable, "-c", STAGE, path], stdin=subprocess.PIPE, stdout=subprocess.PIPE
         )
-        self.held.watch_end.argtypes, self.held.watch_end.restype = [], None
 
-    def begin(self, notes: pathlib.Path) -> None:
-        assert self.held.watch_begin(os.fsencode(notes)) == 0
+    def begin(self, notes: pathlib.Path) -> int:
+        return self.answer(b"watch_begin", os.fsencode(notes))
 
     def end(self) -> None:
-        self.held.watch_end()
+        self.answer(b"watch_end")
+
+    def answer(self, *words: bytes) -> int:
+        assert self.process.stdin is not None and self.process.stdout is not None
+        self.process.stdin.write(b"\0".join(words) + b"\n")
+        self.process.stdin.flush()
+        return int(self.process.stdout.readline())
+
+
+STAGE = """
+import ctypes, sys
+held = ctypes.CDLL(sys.argv[1])
+for line in sys.stdin.buffer:
+    name, *given = line[:-1].split(b"\\0")
+    print(getattr(held, name.decode())(*given), flush=True)
+"""
 
 
 @pytest.fixture(scope="session")
-def watcher(library: str) -> Watcher:
-    return Watcher(library)
+def watcher(library: str) -> Iterator[Watcher]:
+    made = Watcher(library)
+    yield made
+    made.process.communicate()
 
 
 def environment(library: str, notes: pathlib.Path | str, **more: str) -> dict[str, str]:
@@ -173,7 +188,7 @@ class Stage:
 
     def __init__(self, watcher: Watcher, library: str, place: pathlib.Path):
         self.watcher, self.library, self.notes = watcher, library, place / "stage.notes"
-        watcher.begin(self.notes)
+        assert watcher.begin(self.notes) == 0
         self.ended = False
 
     def run(
@@ -564,9 +579,9 @@ def test_a_hard_link_hands_on_the_file_that_it_gives_a_new_name(
     inside = [(k, path) for k, path in stage.read()[0] if path.startswith(f"{tmp_path}/")]
     a, b = str(tmp_path / "a.txt"), str(tmp_path / "b.txt")
     assert [(k, path) for k, path in inside if k in "rwghH"] == [
+        ("H", f"{a}\0{b}"),
         ("h", a),
         ("w", b),
-        ("H", f"{a}\0{b}"),
     ]
 
 
@@ -604,10 +619,12 @@ def test_a_rename_hands_on_the_old_name_before_it_takes_it_away(
 def test_a_look_after_a_change_is_noted_again(stage: Stage, tmp_path: pathlib.Path):
     """Somebody else can have changed it since, so what it found the first time is not the answer."""
     (tmp_path / "words.txt").write_text("old")
-    lines = "[ -e words.txt ]; read a < words.txt; echo x > words.txt; [ -e words.txt ]; read a < words.txt"
-    assert stage.run("bash", "-c", f"{lines}; {lines}", cwd=tmp_path).returncode == 0
+    looks = "[ -e words.txt ]; read a < words.txt; : *"
+    lines = f"{looks}; {looks}; echo x > words.txt; {looks}; {looks}"
+    assert stage.run("bash", "-c", lines, cwd=tmp_path).returncode == 0
     of_it = [kind for kind, path in stage.read()[0] if path == str(tmp_path / "words.txt")]
-    assert "".join(of_it) == "lrwlrwlr"
+    assert "".join(of_it) == "lrwlr"
+    assert stage.kinds("d").count(str(tmp_path)) == 2
 
 
 @pytest.mark.parametrize("function", ["unlink", "unlinkat", "rmdir", "remove"])
@@ -1148,7 +1165,7 @@ def test_a_library_of_the_project_that_the_stage_loads_is_read_in_each_stage(
 def test_watch_begin_makes_the_notes_anew(watcher: Watcher, tmp_path: pathlib.Path):
     notes = tmp_path / "notes"
     notes.write_bytes(b"old" * 100_000)
-    watcher.begin(notes)
+    assert watcher.begin(notes) == 0
     watcher.end()
     data = notes.read_bytes()
     assert data[:8] == b"WATCH\0\0\1"
@@ -1163,8 +1180,8 @@ def test_watch_begin_makes_the_notes_anew(watcher: Watcher, tmp_path: pathlib.Pa
 def test_watch_begin_says_why_it_can_not(watcher: Watcher, tmp_path: pathlib.Path):
     closed = tmp_path / "closed"
     closed.mkdir(mode=0o555)
-    assert watcher.held.watch_begin(os.fsencode(closed / "notes")) == 13
-    assert watcher.held.watch_begin(os.fsencode(tmp_path / "absent/notes")) == 2
+    assert watcher.begin(closed / "notes") == 13
+    assert watcher.begin(tmp_path / "absent/notes") == 2
 
 
 @uses("watch_end", "posix_spawn")

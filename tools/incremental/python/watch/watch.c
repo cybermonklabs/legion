@@ -811,12 +811,10 @@ static void say_one_file(int od, const char *old, int nd, const char *new) {
 // both. A link of a descriptor (AT_EMPTY_PATH) has no old name. Where it failed, what that depended on, of both names.
 static long linked(long answer, int od, const char *old, int nd, const char *new, const void *from) {
     int error = errno;
+    if (answer == 0 && listening() && old && *old && new) say_one_file(od, old, nd, new), errno = error;
     if (left_out(LINKS, nd, from)) return answer;
-    if (answer == 0) {
-        note_at('h', 0, od, old, from), note_at('w', 0, nd, new, from);
-        if (listening() && old && *old && new) say_one_file(od, old, nd, new);
-        errno = error;
-    } else failed_at(error, 0, 0, od, old, from), failed_at(error, 0, 0, nd, new, from);
+    if (answer == 0) note_at('h', 0, od, old, from), note_at('w', 0, nd, new, from);
+    else failed_at(error, 0, 0, od, old, from), failed_at(error, 0, 0, nd, new, from);
     return answer;
 }
 
@@ -1422,8 +1420,10 @@ static char *const *made_variables(long me, struct place *p, char *const *envp, 
     *start = length;
     char **with = (char **)(start + 1), *preload = (char *)(with + count + 3), *at = preload;
     memcpy(at, PRELOAD, sizeof PRELOAD - 1), at += sizeof PRELOAD - 1;
-    memcpy(at, self, self_size), at += self_size;
-    if (theirs) *at++ = ':', memcpy(at, room, (size_t)size), at += size;
+    int is_first = theirs && !strncmp(room, self, self_size) && (!room[self_size] || room[self_size] == ':');
+    if (!is_first) memcpy(at, self, self_size), at += self_size;
+    if (theirs && !is_first) *at++ = ':';
+    if (theirs) memcpy(at, room, (size_t)size), at += size;
     *at = 0;
     size_t have = 0;
     for (long i = 0; i < count; i++)

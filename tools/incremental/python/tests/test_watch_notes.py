@@ -377,7 +377,14 @@ def test_where_it_looked_after_a_change_of_its_own(case: str, root: pathlib.Path
 
 def test_an_own_directory_that_it_listed(root: pathlib.Path) -> None:
     found = record(root, "m~/d", "w~/d/x", "d~/d", "d~/e", "g~/d/x")
-    assert (found["own_listed"], found["own_changed"]) == (["d"], ["d", "d/x"])
+    assert (found["own_listed"], found["own_changed"]) == (["d"], ["d/", "d/x"])
+
+
+def test_a_directory_that_it_put_in_the_place_of_another_changed_all_that_lies_there(
+    root: pathlib.Path,
+) -> None:
+    lines = ("m~/new", "g~/d", "m~/d", "h~/e.1", "w~/e", "g~/e.1")
+    assert record(root, *lines)["own_changed"] == ["d", "e", "e.1", "new/"]
 
 
 def test_a_lock_file_that_it_opened_again_is_no_look_at_it(root: pathlib.Path) -> None:
