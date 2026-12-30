@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  An issue create's access-log line (`POST /api/v1/issues`, `POST /api/v2/issues`) says how long
+  the create waited on each of its two searches: `near_copy_step` and `near_copy_ms` for the
+  near-copy check before the write, and `related_check_step` and `related_check_ms` for the
+  related-item check, timed from the commit to its answer, the write of its `related_checks` row
+  included, with `related_embed_ms`, how long the check's embedding call to the model provider ran,
+  where one ran.
+  A step is `ran`. The near-copy check is `bound` or `failed` where its read did not answer, and
+  `external` for an import of a GitHub issue, which it does not check. The related-item check is
+  `refused` for a create answered before its commit, the near-copy check's `409` among them.
+  A step that did not run names no time, and a create refused before the near-copy check names
+  neither step.
+time: 2026-12-18T19:34:48Z
+custom:
+    Issue: INFRA-7302
