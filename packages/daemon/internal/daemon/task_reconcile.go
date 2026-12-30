@@ -1454,18 +1454,21 @@ func (q *taskIssueQueue) recoverTaskStop(ctx context.Context, snapshot dispatch.
 	if err != nil || local == nil || !local.Behind(fact.Seq) {
 		return false, err
 	}
-	if park, err := q.missedParentPark(ctx, snapshot.Issue, local.LastDispatchSeq, fact.Seq); err != nil || park != nil {
-		if err == nil {
-			_, err = q.applyLifecycleEventShown(ctx, missedEventSnapshot(snapshot, park.Issue), snapshot, park.Hint, park.Change, park.Issue)
-		}
-		return false, err
-	}
 	change := intake.TaskIssueLifecycle{Parked: dispatch.Parked(snapshot.Status) || snapshot.Status == "triage",
 		RemovedLabel: local.HandedOver && !snapshot.Labeled && !fact.HandedOver}
 	if !taskLifecycleStops(snapshot, change) {
 		return false, nil
 	}
 	change.Actor = record.StopActorDispatch
+	if change.Parked && !change.RemovedLabel {
+		park, err := q.parentParkOfRead(ctx, snapshot, *local)
+		if err != nil || park != nil {
+			if err == nil {
+				_, err = q.applyLifecycleEventShown(ctx, missedEventSnapshot(snapshot, park.Issue), snapshot, park.Hint, park.Change, park.Issue)
+			}
+			return false, err
+		}
+	}
 	if change.Parked {
 		change.Actor = stopActorOfRead(snapshot, *local)
 	}
@@ -1490,8 +1493,24 @@ func (q *taskIssueQueue) recoverTaskStop(ctx context.Context, snapshot dispatch.
 	return true, nil
 }
 
-func (q *taskIssueQueue) missedParentPark(ctx context.Context, issue string, after, through int64) (*intake.TaskStopEvent, error) {
-	missed, err := intake.ReadTaskMissedStops(ctx, q.work.dispatch.EventsPage, issue, after, through)
+const managingParentWriter = "managing_parent"
+
+func (q *taskIssueQueue) parentParkOfRead(ctx context.Context, snapshot dispatch.WorkflowSnapshot, local record.Issue) (*intake.TaskStopEvent, error) {
+	if snapshot.Status != "backlog" || claim.IsTreeRoot(local.Key, local.Tree) {
+		return nil, nil
+	}
+	if status, source := statusSourceOfRead(snapshot, local); source != nil {
+		if status.WriterRole == nil || *status.WriterRole != managingParentWriter {
+			return nil, nil
+		}
+		hint := intake.IssueHint{Issue: snapshot.Issue, Kind: "issue.updated", Event: source.EventID, Revision: source.Sequence, Lifecycle: true}
+		change, fact, err := intake.ReadTaskIssueLifecycle(ctx, q.work.dispatch.IssueEvent, hint)
+		if err != nil || !change.ParentParked || fact.Status != snapshot.Status {
+			return nil, err
+		}
+		return &intake.TaskStopEvent{Hint: hint, Change: change, Issue: fact}, nil
+	}
+	missed, err := intake.ReadTaskMissedStops(ctx, q.work.dispatch.EventsPage, snapshot.Issue, local.LastDispatchSeq, snapshot.Revision)
 	if err != nil {
 		return nil, err
 	}
@@ -1499,12 +1518,25 @@ func (q *taskIssueQueue) missedParentPark(ctx context.Context, issue string, aft
 	for _, event := range missed {
 		if life := event.Lifecycle; life != nil {
 			park = nil
-			if life.Change.ParentParked {
+			if life.Change.ParentParked && life.Issue.Status == snapshot.Status {
 				park = life
 			}
 		}
 	}
 	return park, nil
+}
+
+func statusSourceOfRead(snapshot dispatch.WorkflowSnapshot, local record.Issue) (dispatch.WorkflowStatus, *dispatch.WorkflowPeopleSource) {
+	if snapshot.People == nil {
+		return dispatch.WorkflowStatus{}, nil
+	}
+	status := snapshot.People.Status
+	source := status.Changed
+	if status.Value != snapshot.Status || status.IssueRevision != snapshot.Revision || source == nil ||
+		source.Sequence <= local.LastDispatchSeq || source.Sequence > snapshot.Revision {
+		return status, nil
+	}
+	return status, source
 }
 
 // stopActorOfRead names who made a stop taken from a read. The workflow names who set the current
@@ -1513,13 +1545,8 @@ func (q *taskIssueQueue) missedParentPark(ctx context.Context, issue string, aft
 // the stop keeps record.StopActorDispatch, which no session can clear: a lost notification must not
 // weaken a person's or the controller's stop (R35, R36).
 func stopActorOfRead(snapshot dispatch.WorkflowSnapshot, local record.Issue) string {
-	if snapshot.People == nil {
-		return record.StopActorDispatch
-	}
-	status := snapshot.People.Status
-	source := status.Changed
-	if status.Value != snapshot.Status || status.IssueRevision != snapshot.Revision || source == nil ||
-		source.Sequence <= local.LastDispatchSeq || source.Sequence > snapshot.Revision {
+	status, source := statusSourceOfRead(snapshot, local)
+	if source == nil {
 		return record.StopActorDispatch
 	}
 	controller := status.WriterRole != nil && *status.WriterRole == record.StopActorController

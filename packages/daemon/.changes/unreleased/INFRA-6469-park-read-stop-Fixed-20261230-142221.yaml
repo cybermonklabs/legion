@@ -1,10 +1,13 @@
 kind: Fixed
 body: >-
   A managing parent's park of its child is no longer taken a second time from
-  a read of Dispatch. Where the child's own event log holds that park after
-  the record's cursor, the daemon's walk and the boot listing take the stored
-  park at its own event: the child stays unmarked, so its managing parent can
-  run it again, and work that joined the tree after the park keeps running.
+  a read of Dispatch. Where the read shows a backlog that it cannot attribute,
+  the daemon's walk and the boot listing take the managing parent's park at its
+  own event: the child stays unmarked, so its managing parent can run it again,
+  and work that joined the tree after the park keeps running. Where Dispatch
+  names a person or the controller as the writer of the status, the daemon
+  takes that stop without reading the history. A later move of the child
+  decides its stop, not the earlier park.
 time: 2026-12-30T14:22:21Z
 custom:
   Issue: INFRA-6469
