@@ -139,7 +139,6 @@ const (
 	OwnerLockGateKey               int32 = 0
 	PersonMarksNamespace           int32 = 0x4D41524B
 	TestHookNamespace              int32 = 0x484F4F4B
-	ConditionalEditQueueNamespace  int32 = 0x51554555
 	ProjectCopiesNamespace         int32 = 0x434F5059
 	LeaseNamespace                 int32 = 0x4C4F4F50
 	MergeWindowPostBudgetNamespace int32 = 0x4d575254
@@ -206,7 +205,6 @@ const (
 	dashboardAssetsExclusive = `select pg_advisory_xact_lock(hashtext($1))`
 	deployProgramSQL         = `select pg_advisory_xact_lock(hashtextextended('deploy:' || $1 || ':' || $2, 0))`
 	deliverySessionGroupsSQL = `select pg_advisory_xact_lock(hashtext('delivery-session-groups'))`
-	conditionalEditQueueSQL  = `select pg_advisory_xact_lock($1, hashtext($2))`
 	projectCopiesSQL         = `select pg_advisory_xact_lock($1, hashtext($2))`
 	projectCopiesTry         = `select pg_try_advisory_xact_lock($1, hashtext($2))`
 	decisionStepExclusive    = `select pg_advisory_lock($1)`
@@ -444,11 +442,6 @@ var (
 		Guards:     "The title rule for delivery sessions and the commit order of group updates.",
 		Why:        "A group write reads other groups; two concurrent changes could together strand a titled session.",
 		Statements: []Statement{{Exclusive, Transaction, deliverySessionGroupsSQL}},
-	}
-	ConditionalEditQueue = Row{
-		Name: "conditional-edit-queue", Key: pair(literal(int64(ConditionalEditQueueNamespace)), hashInput("")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
-		Guards: "Admission to a document's conditional edit queue.", ChanceMeeting: chance32,
-		Statements: []Statement{{Exclusive, Transaction, conditionalEditQueueSQL}},
 	}
 	ProjectCopies = Row{
 		Name: "project-copies", Key: pair(literal(int64(ProjectCopiesNamespace)), hashInput("")), Modes: Exclusive | Tried, Scopes: Transaction, Extent: PerEntity,
@@ -789,7 +782,7 @@ var Rows = []*Row{
 	&OwnerIssue, &OwnerArtifact, &OwnerProject, &OwnerLockGate, &SessionOwner, &MachineLoginApprovals,
 	&AccessGroupName, &SlackChannels, &GroupOwner, &AgentArtifacts, &ProjectIssueDependencies, &LensKind,
 	&DeploymentIssueDependencies, &IssueRank, &SpecTerms, &PersonMarks, &TestHook, &StoretestTemplateBuild,
-	&StoretestTemplateHold, &StoretestRun, &DashboardAssets, &DeployProgram, &DeliverySessionGroups, &ConditionalEditQueue,
+	&StoretestTemplateHold, &StoretestRun, &DashboardAssets, &DeployProgram, &DeliverySessionGroups,
 	&ProjectCopies, &DecisionStep, &DecisionRestore,
 	&ProjectArtifacts, &DocumentRoom, &DutyLease, &SearchCoverageCounts, &FilesBackfill, &PriorityRank,
 	&ProcessRegistry, &BuildAnnounce, &Migration, &DeliveryChangeLog,
