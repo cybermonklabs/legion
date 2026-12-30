@@ -1,0 +1,159 @@
+import type { SessionLiveCopy } from "@legion/contracts/envoy-native";
+import { shownIn, without } from "./dropped";
+import type { Facts } from "./facts";
+import type { Seen } from "./judge";
+import { doubtedBy, knownDone, movesTo, takenAgain } from "./mailbox";
+import { spotOf } from "./page-place";
+import { readingOf } from "./reading";
+import { isPageWaiting } from "./waits";
+
+const signsInAnew = ({ link, open }: Facts): boolean =>
+  [...open.values()].some(
+    ({ link: own, request }) =>
+      own === link &&
+      request.verb === "list" &&
+      !("end" in request.request) &&
+      request.request.start &&
+      request.request.base === null
+  );
+
+/** @internal Another log than that of the list begins a sign-in without a base, and an answer to a call from before settles
+ * nothing any more. A page of a read from before may be dropped, so the next read may name the number of before. While such a
+ * sign-in or a lost list is open, the name begins nothing new, and before the first list of the program it says nothing. While
+ * the host is asked for its topics, only a live copy begins one. Its base may be null, since the copy names another log, or
+ * the list that waited for the host, since a sign-in after `changed` stays owed on the answered base. A sign-in without a base
+ * that is out already serves for the log that a heartbeat names. */
+export function namesLog(facts: Facts, log: string, by: "heartbeat" | "live copy"): Facts {
+  if (facts.isRecovering || facts.listAnswers === 0) return facts;
+  if (facts.question === "open" && by === "heartbeat") return facts;
+  if (by === "heartbeat" && signsInAnew(facts)) return { ...facts, logHeard: log };
+  if (!facts.holdsList || facts.logHeard === log) return { ...facts, logHeard: log };
+  return {
+    ...facts,
+    logHeard: log,
+    holdsList: false,
+    startNeededAfter: facts.newest,
+    listResetThrough: facts.newest,
+    otherLogAt: facts.newest,
+    had: { ...facts.had, since: facts.newest + 1 },
+    trying: new Set(),
+  };
+}
+
+export function liveHeard(
+  facts: Facts,
+  {
+    store,
+    seq,
+    id,
+  }: { readonly store: string; readonly seq: bigint; readonly id: string | undefined }
+): Facts {
+  if (facts.left.has(store))
+    return {
+      ...doubtedBy(facts, store),
+      dropped: id === undefined ? facts.dropped : shownIn(facts, [{ store, seq, id }]),
+    };
+  const next = movesTo(facts, store);
+  return {
+    ...next,
+    causes: next.causes + 1,
+    completed: id === undefined ? next.completed : knownDone(next, id),
+    taken: id === undefined ? next.taken : takenAgain(next, id, { store, seq }),
+    dropped: id === undefined ? next.dropped : shownIn(next, [{ store, seq, id }]),
+    highestHeard: next === facts && seq > next.highestHeard ? seq : next.highestHeard,
+    highestById:
+      id === undefined ||
+      (next.highestById.get(id)?.store === store && (next.highestById.get(id)?.seq ?? 0n) >= seq)
+        ? next.highestById
+        : new Map(next.highestById).set(id, { store, seq }),
+    heard:
+      id === undefined
+        ? next.heard
+        : new Map(next.heard).set(id, {
+            store,
+            seq,
+            link: next.link,
+            rights: next.rights,
+            call: undefined,
+            after: next.newest,
+            behind: [],
+          }),
+  };
+}
+
+export function liveFacts(
+  facts: Facts,
+  live: SessionLiveCopy,
+  own: boolean,
+  { host, now }: Seen,
+  hostCalls: number,
+  isFirstOfStore: boolean
+): Facts {
+  if (!own) return facts;
+  const { copy } = live;
+  const heard = "log_id" in copy ? namesLog(facts, copy.log_id, "live copy") : facts;
+  if (facts.left.has(live.mailbox_id)) return heard;
+  const current = movesTo(heard, live.mailbox_id);
+  if (current !== heard) return current;
+  const observed = {
+    ...current,
+    highestHeard:
+      (isFirstOfStore && current.left.size > 0) || copy.seq <= current.highestHeard
+        ? current.highestHeard
+        : copy.seq,
+  };
+  const reading = readingOf(current);
+  const first = current.firstList?.list;
+  const waiting = [...current.putOff].some(([id]) => {
+    const heard = current.heard.get(id);
+    const isGone =
+      current.settled.has(id) ||
+      [...current.refusing.values()].some(({ store, seq }) =>
+        current.copies.some(
+          (one) => one.store === store && one.copy.seq === seq && one.copy.message_id === id
+        )
+      ) ||
+      current.copies.every((one) => one.copy.message_id !== id || one.isPast);
+    return (
+      heard === undefined ||
+      (!isGone &&
+        heard.store === live.mailbox_id &&
+        heard.link === current.link &&
+        heard.rights === current.rights)
+    );
+  });
+  if (
+    reading === undefined ||
+    first === undefined ||
+    !("log_id" in copy) ||
+    copy.list_seq === undefined ||
+    copy.log_id !== first.log_id ||
+    copy.list_seq < first.list_seq ||
+    copy.before !== reading.seq ||
+    host.open.length >= hostCalls ||
+    waiting ||
+    current.page?.page.more ||
+    isPageWaiting(current, now)
+  )
+    return observed;
+  if (copy.kind === "unreadable" && copy.word === undefined) return observed;
+  return {
+    ...observed,
+    liveThrough: { seq: copy.seq, log_id: copy.log_id, log_seq: copy.log_seq },
+    reached: copy.seq > current.reached ? copy.seq : current.reached,
+    dropped: without(current.dropped, { store: live.mailbox_id, seq: copy.seq }),
+    spots: new Set([...current.spots, spotOf(live.mailbox_id, copy)]),
+    copies: [
+      ...current.copies,
+      {
+        store: live.mailbox_id,
+        copy,
+        call: undefined,
+        link: current.link,
+        signIn: current.signIn,
+        isPutOff: false,
+        isPast: false,
+      },
+    ],
+  };
+}

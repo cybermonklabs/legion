@@ -274,3 +274,46 @@ for (const hasList of [false, true]) {
     });
   });
 }
+
+test.each([
+  ["a new follow", (rig: Rig) => rig.event(wish).run()],
+  ["a heartbeat's number", (rig: Rig) => hear(rig, 5n)],
+])(
+  "rights R19: a token counts no more once the answered rights were ours in between, as %s finds",
+  (_, finds) => {
+    const rig = signedIn(competing()).answer("list", changed(3n));
+    rig.advance(5_000).answer("list", changed(4n, own.context_id));
+    saveAll(rig);
+    const before = rig.calls("list").length;
+    finds(rig.advance(3_600_000)).answer("list", changed(5n));
+    saveAll(rig);
+    expect(signIns(rig)).toBe(2);
+    expect(rig.calls("list")).toHaveLength(before + 1);
+    signedIn(rig);
+    expect(rig.last("list").request).toMatchObject({
+      request: { base: { list_seq: 5n }, add: [], remove: [] },
+    });
+  }
+);
+
+test("rights R20: a list of ours that hears of lower ones under other rights goes after 5, 10 and 20 seconds", () => {
+  const rig = new Rig().event({ kind: "up", under: own }).run().answer("list", stored(9n));
+  saveAll(rig);
+  signedIn(hear(rig, 10n).answer("list", changed(10n)));
+  for (const [list_seq, pause] of [
+    [8n, 5_000],
+    [7n, 10_000],
+    [6n, 20_000],
+  ] as const) {
+    const { now } = rig;
+    saveAll(rig.answer("list", changed(list_seq)));
+    saveAll(rig.event({ kind: "whole", words: [] }).run());
+    const before = rig.calls("list").length;
+    rig.advance(now + pause - 1);
+    expect(rig.calls("list")).toHaveLength(before);
+    rig.advance(now + pause);
+    expect(rig.calls("list")).toHaveLength(before + 1);
+    expect(rig.last("list").request).toMatchObject({ request: { base: { list_seq }, add: [] } });
+  }
+  expect(signIns(rig)).toBe(1);
+});
