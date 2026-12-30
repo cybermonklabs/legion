@@ -40,6 +40,9 @@ const stepRecordText = "attempt its place among the issue's runs of the same tas
 	"pull_request the pull request the run worked on, its repository as owner/name and its number, each null " +
 	"where the run holds none"
 
+const dependencyConflictText = "A write that meets other writes of the same parents or dependencies at each of its attempts " +
+	"is 503 WRITE_CONFLICT with Retry-After: it changed nothing, so send the same request again. "
+
 const stepEventText = "A closed issue takes a write too, and a write that sets a field appends one step.recorded, " +
 	"carrying the record as this route answers it and changed, the fields that write set; a write that sets no " +
 	"field appends none. The event is published on notifications.dispatch.record.<PROJECT>.<KEY>.step.recorded, " +
@@ -59,6 +62,9 @@ const planEventText = "A closed issue takes a write too, and a write that sets a
 var (
 	parentLoopRefusal     = apicode.Refusal{Condition: apicode.ParentLoop, Code: apicode.ParentCycle}
 	dependencyLoopRefusal = apicode.Refusal{Condition: apicode.DependencyLoop, Code: apicode.DependencyCycle}
+
+	dependencyTreesRefusal = apicode.Refusal{Condition: apicode.DependencyTreesPastBound, Code: apicode.DependencyCycle}
+	graphMovedRefusal      = apicode.Refusal{Condition: apicode.DependencyGraphMoved, Code: apicode.WriteConflict}
 )
 
 var (
@@ -792,7 +798,7 @@ func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
-	read, reader, err := s.readIssueChecks(r.Context(), key, query.At, credential.ReadOnly, nil, trees)
+	read, reader, err := s.ReadIssueChecksView(r.Context(), key, query.At, credential.ReadOnly, nil, trees, core.ResultsView{QueueWriters: true})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
