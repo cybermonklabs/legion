@@ -54,6 +54,8 @@ func queryOne[T any](t *testing.T, ctx context.Context, database *store.Store, w
 	return value
 }
 
+const projectKeysOfAttempts = `'{project_key,owner,parties,target_project_keys,target_owner_required,target_parties,copied_project_keys,copied_owner_required,copied_parties}'::text[]`
+
 const copiedDifferences = `
 	select coalesce(array_agg(m.id || ' ' || field order by m.id, field), '{}') from messages m
 	left join comments c on c.id = m.id
@@ -70,9 +72,9 @@ const copiedDifferences = `
 		('mark', c.moved),
 		('mention', m.target is null or not exists (select from message_deliveries d where d.message_id = m.id)
 			or exists (select from comment_mentions n where n.comment_id = m.id and n.target = m.target and n.added_at is null)),
-		('attempts', (select jsonb_agg(to_jsonb(d) - '{message_id,owner,parties}'::text[] || jsonb_build_object('session_id', nullif(d.session_id, '')) order by d.attempt)
+		('attempts', (select jsonb_agg(to_jsonb(d) - ('{message_id}'::text[] || ` + projectKeysOfAttempts + `) || jsonb_build_object('session_id', nullif(d.session_id, '')) order by d.attempt)
 				from message_deliveries d where d.message_id = m.id)
-			is not distinct from (select jsonb_agg(to_jsonb(d) - '{comment_id,target,resolve_error,queues_unknown_session}'::text[] order by d.attempt)
+			is not distinct from (select jsonb_agg(to_jsonb(d) - ('{comment_id,target,resolve_error,queues_unknown_session}'::text[] || ` + projectKeysOfAttempts + `) order by d.attempt)
 				from comment_deliveries d where d.comment_id = m.id and d.target = m.target)),
 		('take', exists (select from message_deliveries d where d.message_id = m.id and d.accepted_at is not null)
 			= exists (select from comment_acceptances a where a.comment_id = m.id)),

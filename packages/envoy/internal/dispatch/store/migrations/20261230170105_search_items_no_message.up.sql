@@ -1,8 +1,8 @@
 -- 20261230170105_search_items_no_message.up.sql
 --
--- search_items holds no row of a message whose comment stands, whichever build writes it. A message
--- on an issue is a comment too (20261230170104), with a row of search_items of its own, so a row of
--- kind message beside it counts the post's words twice in search_word_counts and in the statistics
+-- From here on, no write of either build leaves search_items a row of a message whose comment stands.
+-- A message on an issue is a comment too (20261230170104), with a row of search_items of its own, so
+-- a row of kind message beside it counts the post's words twice in search_word_counts and in the statistics
 -- of the bm25 indexes, which every reader of search_items weighs a word by. The drain of the release
 -- before this one writes such rows, and its walk counts them.
 --
