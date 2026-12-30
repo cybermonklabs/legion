@@ -1337,6 +1337,11 @@ const LONG_SPEC = Array.from({ length: 24 }, (_, n) => `Step ${n + 1}: ${REPLY_W
 );
 const BLOCK = "lease-window";
 const LONG_REPLY = Array.from({ length: 5 }, () => REPLY_WORDS).join(" ");
+const LONG_OPTIONS = Array.from({ length: 6 }, (_, n) => ({
+  description: LONG_REPLY,
+  label: `Window ${n + 1}`,
+}));
+const LONG_ROOT = ["Root.", ...Array.from({ length: 8 }, () => LONG_REPLY)].join("\n\n");
 
 type CardType = "question" | "decision" | "approval" | "thread";
 const CARD_TYPES: readonly CardType[] = ["question", "decision", "approval", "thread"];
@@ -1361,7 +1366,7 @@ async function seedType(type: CardType): Promise<Seeded> {
   if (type === "thread") {
     await setLiveSessions([THREAD_SESSION]);
     const issue = await createIssue({ project: "HOLD", title: "Lease handover" });
-    const root = await createComment(issue.key, { body: `Root. ${LONG_REPLY}` });
+    const root = await createComment(issue.key, { body: LONG_ROOT });
     for (let n = 1; n <= 6; n++) {
       await createComment(
         issue.key,
@@ -1414,7 +1419,7 @@ async function seedType(type: CardType): Promise<Seeded> {
     return { card: "article[data-ask-card]", row: ask.id };
   }
   const issue = await createIssue({ project: "HOLD", title: "Lease mirror" });
-  const ask = await createAsk(issue.key, { options: OPTIONS, question: QUESTION }, agent);
+  const ask = await createAsk(issue.key, { options: LONG_OPTIONS, question: QUESTION }, agent);
   await seedReplies(issue.key, ask.id);
   return { card: "article[data-ask-card]", row: ask.id };
 }
@@ -1467,19 +1472,21 @@ for (const type of CARD_TYPES) {
     }) => {
       const seeded = await seedType(type);
       const card = await openType(page, width, seeded);
-      const overflow = await scroller(page).evaluate(
-        (column) => column.scrollHeight - column.clientHeight
-      );
-      const places = (
-        [
-          ["start", 0],
-          ["middle", 0.5],
-          ["end", 1],
-        ] as const
-      ).filter(([, part]) => part === 0 || overflow > 0);
+      await expect
+        .poll(
+          () => scroller(page).evaluate((column) => column.scrollHeight - column.clientHeight),
+          { message: "the item is longer than its column" }
+        )
+        .toBeGreaterThan(200);
+      const places = [
+        ["start", 0],
+        ["middle", 0.5],
+        ["end", 1],
+      ] as const;
       const footTops: number[] = [];
+      const scrolled: number[] = [];
       for (const [where, part] of places) {
-        await scrollTo(page, part);
+        scrolled.push(await scrollTo(page, part));
         await expect
           .poll(async () => footGap(page, card), {
             message: `${where}: the foot stands at the column's bottom`,
@@ -1491,6 +1498,7 @@ for (const type of CARD_TYPES) {
         footTops.map((top) => Math.round(top - (footTops[0] ?? 0))),
         "the foot stands at one place at the start, the middle and the end"
       ).toEqual(places.map(() => 0));
+      expect(new Set(scrolled).size, `the column stood at three places: ${scrolled}`).toBe(3);
       await expect
         .poll(
           async () => {
