@@ -286,6 +286,20 @@ function prepareDraftMarkdown(body: ParentNode): void {
 
 const referenceWords = new WeakMap<Element, string>();
 
+// A Dispatch picture in a link can draw text of its own: its caption while reads are held or
+// in a one-line body, or its short form when it does not load. That text belongs to the
+// picture, which the keys name by its address and caption, and it can land after the focus
+// is handed on, so the link's words leave it out.
+function wordsBeside(link: Element, picture: Element | null): string | null {
+  if (picture === null) return link.textContent;
+  let words = "";
+  const texts = link.ownerDocument.createTreeWalker(link, NodeFilter.SHOW_TEXT);
+  for (let text = texts.nextNode(); text !== null; text = texts.nextNode()) {
+    if (!picture.contains(text)) words += text.nodeValue ?? "";
+  }
+  return words;
+}
+
 function focusKeys(node: Element): readonly string[] {
   const picture = node.getAttribute("data-dispatch-picture");
   const reference = node.getAttribute("data-dispatch-ref");
@@ -305,7 +319,7 @@ function focusKeys(node: Element): readonly string[] {
       ...kind,
       node.getAttribute("href"),
       node.getAttribute("type"),
-      node.textContent,
+      wordsBeside(node, held),
     ];
     const link = JSON.stringify(address);
     return [held === null ? link : JSON.stringify([...address, ...shows]), link];
