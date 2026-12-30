@@ -279,7 +279,7 @@ func TestDeployJudgeSharesRecorderGrantWithTheMountedWrite(t *testing.T) {
 			var mounted *core.CapabilityStepAnswerForTest
 			if each.mountedAdvice {
 				response := rig.Serve(presenter.Presenting(t, http.MethodPost, apitest.CapabilityChecksPath, token,
-					api.CapabilityCheckRequestForTest{Command: "dispatch_deploy", Policy: body}))
+					api.CapabilityCheckRequestForTest{Command: "dispatch_deploy", Policy: apitest.GoingArguments(t, body)}))
 				if response.Code != http.StatusOK {
 					t.Fatalf("mounted capability advice = %d %s, want 200", response.Code, response.Body)
 				}
@@ -349,11 +349,9 @@ func TestDeployJudgeSharesRecorderGrantWithTheMountedWrite(t *testing.T) {
 			if response.Code != each.status {
 				t.Fatalf("mounted deploy write = %d %s, want %d", response.Code, response.Body, each.status)
 			}
-			if each.status != http.StatusForbidden {
-				contract.Hold(t, *route, response)
-			}
+			contract.HoldStatusOrDefault(t, *route, response)
 			if each.status != http.StatusCreated {
-				refusal := apitest.DecodeBody[core.ErrorBody](t, response)
+				refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response)
 				if refusal.Code != each.code || refusal.Error != each.message {
 					t.Errorf("mounted deploy refusal = %+v, want %s %q", refusal, each.code, each.message)
 				}

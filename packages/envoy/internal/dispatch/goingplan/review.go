@@ -188,7 +188,7 @@ func ResolveCreates(row Row, created map[int]string) (Row, error) {
 	if err != nil {
 		return Row{}, err
 	}
-	err = args.rewriteIssueRefs(row.Tool, func(create int) (string, error) {
+	err = rewriteIssueRefs(args, row.Tool, func(create int) (string, error) {
 		if key := created[create]; key != "" {
 			return key, nil
 		}

@@ -3,7 +3,11 @@
 
 package toolspec
 
-import "encoding/json"
+import (
+	"encoding/json"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+)
 
 var tool_dispatch_ask = dispatchToolEntry{
 	next: &tool_dispatch_edit_ask,
@@ -21,7 +25,7 @@ var tool_dispatch_ask = dispatchToolEntry{
 				{Name: "description", Kind: ToolFieldString, Description: "Consequence of choosing this option."},
 			}}},
 			{Name: "multiple", Kind: ToolFieldBoolean, Description: "Whether multiple choices may be selected."},
-			{Name: "urgency", Kind: ToolFieldEnum, Description: "Use high when work on this issue stops until the person answers.", Values: []string{"low", "med", "high", "blocking"}},
+			{Name: "urgency", Kind: ToolFieldEnum, Description: "Use high when work on this issue stops until the person answers.", Values: pmdoc.AskUrgencyChoices},
 			{Name: "anchor", Kind: ToolFieldObject, Description: "Select the document passage this question concerns. Dispatch marks the quoted text.", Fields: []ToolField{
 				{Name: "artifact", Kind: ToolFieldString, Required: true, Description: "Artifact slug or id containing the quoted text."},
 				{Name: "quote", Kind: ToolFieldString, Required: true, Description: "Exact text the decision concerns."},

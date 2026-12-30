@@ -108,21 +108,31 @@ func answerAsThePreviousBuild(t *testing.T, database *store.Store, issue, ask, s
 
 func previousBuildAnswer(ask, selected string) func(ctx context.Context, tx pgx.Tx) (model.Event, error) {
 	return func(ctx context.Context, tx pgx.Tx) (model.Event, error) {
-		answer, err := json.Marshal(model.AskAnswer{User: catchUpAlice.ID, Selected: []string{selected}, At: time.Now().UTC()})
-		if err != nil {
-			return model.Event{}, err
-		}
-		if _, err := tx.Exec(ctx, `update asks set state = 'answered', answer = $2 where id = $1::uuid`, ask, answer); err != nil {
-			return model.Event{}, err
-		}
-		answered, err := asks.Scan(tx.QueryRow(ctx, `select `+asks.Columns+` from asks a where a.id = $1::uuid`, ask))
-		if err != nil {
-			return model.Event{}, err
-		}
-		return model.Event{Type: "ask.answered", Actor: catchUpAlice, Payload: model.AskAnsweredEventPayload{
-			AskEventPayload: model.NewAskEventPayload(answered, model.ReferenceChanges{}, ""),
-		}}, nil
+		answer := model.AskAnswer{User: catchUpAlice.ID, Selected: []string{selected}, At: time.Now().UTC()}
+		answered, err := settleAsThePreviousBuild(ctx, tx, `update asks set state = 'answered', answer = $2 where id = $1::uuid`, ask, answer)
+		return model.Event{Type: "ask.answered", Actor: catchUpAlice, Payload: model.AskAnsweredEventPayload{AskEventPayload: answered}}, err
 	}
+}
+
+func retractAsThePreviousBuild(t *testing.T, database *store.Store, issue, ask string) int64 {
+	t.Helper()
+	return asThePreviousBuild(t, database, issue, func(ctx context.Context, tx pgx.Tx) (model.Event, error) {
+		resolution := model.AskResolution{Kind: "retracted", Reason: "Asked twice", Actor: catchUpAlice, At: time.Now().UTC()}
+		retracted, err := settleAsThePreviousBuild(ctx, tx, `update asks set state = 'resolved', resolution = $2 where id = $1::uuid`, ask, resolution)
+		return model.Event{Type: "ask.resolved", Actor: catchUpAlice, Payload: retracted}, err
+	})
+}
+
+func settleAsThePreviousBuild(ctx context.Context, tx pgx.Tx, update, ask string, outcome any) (model.AskEventPayload, error) {
+	stored, err := json.Marshal(outcome)
+	if err != nil {
+		return model.AskEventPayload{}, err
+	}
+	if _, err := tx.Exec(ctx, update, ask, stored); err != nil {
+		return model.AskEventPayload{}, err
+	}
+	settled, err := asks.Scan(tx.QueryRow(ctx, `select `+asks.Columns+` from asks a where a.id = $1::uuid`, ask))
+	return model.NewAskEventPayload(settled, model.ReferenceChanges{}, ""), err
 }
 
 func followAsThePreviousBuild(t *testing.T, database *store.Store, issue, ask string) int64 {
@@ -412,23 +422,33 @@ func TestTheCatchUpOfARollForwardAfterARollbackStatesWhatTheReleaseBeforeWroteIn
 				t.Fatalf("announce the release before ahead of migration %d: %d row(s) (%v), want one", askNodeMigration, before.RowsAffected(), err)
 			}
 			ask, issue := seedCatchUpAsk(t, database, "ROLL")
+			retracted, retractedIssue := seedCatchUpAsk(t, database, "DONE")
 			if err := NewDecisionStep(database, catchUpCommit, nil).Tick(ctx); err != nil {
 				t.Fatalf("run this build's final pass before the rollback: %v", err)
 			}
 			announce(catchUpCommit)
 
 			answered := answerAsThePreviousBuild(t, database, issue, ask, "Ship")
+			resolved := retractAsThePreviousBuild(t, database, retractedIssue, retracted)
 			announce(previousReleaseCommit)
-			if _, event := newestAnswerState(t, database, ask); event == answered {
-				t.Fatalf("the ask's node holds the release before's ask.answered %d before the roll forward, want it stated by none", answered)
+			settled := []struct {
+				ask, state string
+				event      int64
+			}{{ask, asks.StateAnswered, answered}, {retracted, asks.StateResolved, resolved}}
+			for _, want := range settled {
+				if _, event := newestAnswerState(t, database, want.ask); event == want.event {
+					t.Fatalf("the ask's node holds the release before's event %d, which makes the ask %s, before the roll forward, want it stated by none", want.event, want.state)
+				}
 			}
 
 			if err := NewDecisionStep(database, commit, nil).Tick(ctx); err != nil {
 				t.Fatalf("run the first tick of the roll forward: %v", err)
 			}
-			if state, event := newestAnswerState(t, database, ask); state != asks.StateAnswered || event != answered {
-				t.Errorf("the ask's node holds answer_state %q under event %d after the roll forward's first tick, want answered under the release before's ask.answered %d",
-					state, event, answered)
+			for _, want := range settled {
+				if state, event := newestAnswerState(t, database, want.ask); state != want.state || event != want.event {
+					t.Errorf("the ask's node holds answer_state %q under event %d after the roll forward's first tick, want %s under the release before's event %d",
+						state, event, want.state, want.event)
+				}
 			}
 		})
 	}

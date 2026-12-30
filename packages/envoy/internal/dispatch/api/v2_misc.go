@@ -245,7 +245,7 @@ type searchResultsV2Query struct {
 
 type searchFiltersV2 struct {
 	Project []string `json:"project"`
-	Status  string   `json:"status,omitempty"`
+	Status  string   `json:"status,omitempty" closedset:"issue_status"`
 	Author  string   `json:"author,omitempty"`
 	From    string   `json:"from,omitempty"`
 	To      string   `json:"to,omitempty"`

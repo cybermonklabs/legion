@@ -93,4 +93,8 @@ go_library(
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/toolspec",
     visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/pmdoc",
+    ],
 )

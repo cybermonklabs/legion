@@ -105,3 +105,10 @@ go_test_part(
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/model/model_check_states_test.tsv",
     data = ["//packages/contracts:check_state_contract"],
 )
+
+# keep
+filegroup(
+    name = "reads_contracts",
+    srcs = ["model.go"],
+    visibility = ["//packages/contracts:__pkg__"],
+)
