@@ -559,7 +559,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 			credited, uncredited := head.attributionRules()
 			if _, err := tx.Exec(ctx, insertHeadForAttribution,
 				head.Repo, head.Number, head.HeadSHA, head.HeadRef, head.BaseRef, head.State,
-				head.CheckedAt, credited, left, before.source, uncredited); err != nil {
+				head.CheckedAt, credited, left, before.source, uncredited, head.EventAt != nil); err != nil {
 				return headWritten{}, markHeadNotStored(err)
 			}
 			if left, _, err = headIssueBefore(ctx, tx, head.Repo, head.Number); err != nil {
@@ -1019,7 +1019,7 @@ const upsertHeadPush = `($17::boolean and excluded.head_before_sha is not null)`
 var insertHeadForAttribution = `
 	insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state,
 		event_at, checked_at, facts_at, attribution_rule, issue_key, attribution_source)
-	values ($1, $2, $3, $4, $5, $6, '-infinity', $7, $7, ` +
+	values ($1, $2, $3, $4, $5, $6, case when $12::boolean then '-infinity'::timestamptz end, $7, $7, ` +
 	headRules{credited: "$8::integer", uncredited: "$11::integer", hasIssue: issueNamed}.rule("$9::text") + `, $9, $10)
 	on conflict (lower(repo), number) do nothing`
 

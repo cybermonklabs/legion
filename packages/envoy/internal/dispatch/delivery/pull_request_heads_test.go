@@ -2769,3 +2769,20 @@ func TestOnePullRequestThatHeldBothCommitsIsReadFromStoredRowsAlone(t *testing.T
 		})
 	}
 }
+
+func TestAFirstEventWithoutATimeLeavesARowThatCanBeRead(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	head := attributedHeadRow(612, nil, sourceNone)
+	head.FromEvent = true
+	head.attributionCheck = &headAttributionCheck{attributor: &Attributor{}, headRepo: head.Repo, facts: withTestFactIDs(attributionFacts{
+		Repo: head.Repo, URL: head.URL, HeadRef: head.HeadRef, Title: head.Title, pull: PullRequestKey{Repo: head.Repo, Number: head.Number},
+	})}
+	if err := UpsertPullRequestHead(ctx, pool, events.NewBroker(), head); err != nil {
+		t.Fatal(err)
+	}
+	stored, found, err := headForRefresh(ctx, pool, head.Repo, head.Number, HeadAnswers{})
+	if err != nil || !found || stored.EventAt != nil {
+		t.Errorf("the row reads back as found %t with the time %v, %v; want a row with no time", found, stored.EventAt, err)
+	}
+}

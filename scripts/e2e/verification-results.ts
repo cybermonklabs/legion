@@ -184,9 +184,10 @@ async function record(key: string, input: Json): Promise<CheckResultRecorded> {
   })) as CheckResultRecorded;
 }
 
-function pullRequestEnvelope(payload: Record<string, string>): Record<string, string> {
+function pullRequestEnvelope(
+  payload: Record<string, string> & { repo: string }
+): Record<string, string> {
   const { number, repo: repository } = payload;
-  if (repository === undefined) throw new Error("the fixture names no repository");
   if (number === undefined || !/^[1-9][0-9]*$/.test(number))
     throw new Error(`the fixture names no pull request number: ${JSON.stringify(number)}`);
   const id = repositoryIdOf(repositoryIds, repository);

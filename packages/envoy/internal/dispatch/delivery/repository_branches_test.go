@@ -371,7 +371,8 @@ func TestARepositoryWithoutItsGitHubIDGoesBeforeOneWithAnOldBranch(t *testing.T)
 
 // A new default branch corrects the finished pull requests of its repository in batches. The pass goes
 // on where the last batch ended, and in the end each pull request's newest event has the answer of the
-// branch that stands, with one event for each change of that answer.
+// branch that stands, with one event for each change of that answer. The later batches need no answer of
+// GitHub, which refuses each read here.
 func TestADefaultBranchCorrectsItsFinishedPullRequestsInBatches(t *testing.T) {
 	t.Parallel()
 	const repo, pulls = "acme/widgets", repositoryBranchCorrectionBatch + 60
@@ -387,16 +388,31 @@ func TestADefaultBranchCorrectsItsFinishedPullRequestsInBatches(t *testing.T) {
 	record := func(ctx context.Context, pool *store.Pool, broker *events.Broker, branch string) error {
 		return recordRepositoryBranch(ctx, pool, broker, repo, branch, time.Now())
 	}
+	atOnce := func(statement string) func(context.Context, *store.Pool, *events.Broker, string) error {
+		return func(ctx context.Context, pool *store.Pool, _ *events.Broker, _ string) error {
+			_, err := pool.Exec(ctx, statement, repo)
+			return err
+		}
+	}
 	for name, tc := range map[string]struct {
 		change      func(context.Context, *store.Pool, *events.Broker, string) error
 		branch      string
 		protected   bool
 		first, rest int
+		reads       int32
 	}{
 		"one change":                                     {branch: "main", protected: true, first: 2, rest: 2},
 		"the branch changes back in the middle":          {change: record, branch: "trunk", first: 3, rest: 1},
 		"the release before changes it in the middle":    {change: previousRelease, branch: "trunk", first: 3, rest: 1},
 		"another writer records the same branch between": {change: record, branch: "main", protected: true, first: 2, rest: 2},
+		"the App loses the repository in the middle": {
+			change: atOnce(`update repository_default_branches set read_at = now() - interval '2 hours' where repo = $1`),
+			branch: "main", protected: true, first: 2, rest: 2, reads: 1,
+		},
+		"the repository waits after a refused read": {
+			change: atOnce(`insert into repository_default_branch_read_retries (repo, retry_at) values ($1, now() + interval '1 hour')`),
+			branch: "main", protected: true, first: 2, rest: 2,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -441,13 +457,18 @@ func TestADefaultBranchCorrectsItsFinishedPullRequestsInBatches(t *testing.T) {
 				wantPlace("after the second write", new(repositoryBranchCorrectionBatch))
 			}
 			fake := newFakeGitHub(t)
+			var reads atomic.Int32
 			fake.handle("GET /repos/"+repo, func(w http.ResponseWriter, _ *http.Request) {
-				fmt.Fprintf(w, `{"full_name":%q,"default_branch":%q}`, repo, tc.branch)
+				reads.Add(1)
+				http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
 			})
 			for range 2 {
 				if err := RefreshRepositoryBranches(ctx, pool, events.NewBroker(), fake.newTestClient()); err != nil {
 					t.Fatal(err)
 				}
+			}
+			if got := reads.Load(); got != tc.reads {
+				t.Errorf("the passes read the repository %d times, want %d", got, tc.reads)
 			}
 			wantPlace("after the passes", nil)
 			rows, err := pool.Query(ctx, `select (payload->>'number')::int, count(*), (array_agg((payload->>'protected')::bool order by seq desc))[1]

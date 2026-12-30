@@ -25,6 +25,8 @@ type PullRequestFinalizedEventPayload struct {
 	Protected  bool   `json:"protected"`
 }
 
+const creditedFinishedPullRequest = `h.attribution_complete and h.issue_key is not null and h.state in ('merged', 'closed')`
+
 const finalizedRowsQuery = `
 	select h.repo, h.number, h.issue_key, h.head_sha, coalesce(h.merge_commit_sha, ''), h.state, coalesce(h.base_ref, ''),
 		judged.protected
@@ -39,7 +41,7 @@ const finalizedRowsQuery = `
 			and e.payload->>'state' = h.state
 		order by e.seq desc limit 1
 	) previous on true
-	where h.attribution_complete and h.issue_key is not null and h.state in ('merged', 'closed')
+	where ` + creditedFinishedPullRequest + `
 		and not exists (
 			select 1 where previous.protected = judged.protected::text)`
 
