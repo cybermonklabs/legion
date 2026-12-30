@@ -297,6 +297,7 @@ func TestALossTheSessionMayReadIsToldBesideAReportItMayNot(t *testing.T) {
 		t.Run(fmt.Sprintf("by a frame: %t", framed), func(t *testing.T) {
 			t.Parallel()
 			access, rig := privateExpiryRig(t)
+			trace := traceSlow(t, rig.url, rig.harness.logs.String)
 			back := expiryReturn{resume: &rig.resume}
 			lose := func(project string) uint64 {
 				t.Helper()
@@ -311,14 +312,19 @@ func TestALossTheSessionMayReadIsToldBesideAReportItMayNot(t *testing.T) {
 			permitted := lose("INFRA")
 			rig.takes(t)
 			if framed {
+				trace.note("STEP attach")
 				standIn := rig.attach(t, answerDone)
 				frame := rig.awaitNoticeFrame(t, standIn)
+				trace.note(fmt.Sprintf("STEP notice in %d", frame.seq))
 				rig.requireFrameNames(t, frame, rig.lossKeys(t, permitted)...)
 				awaitAcked(t, rig.consumers, rig.sessionID, frame.seq)
+				trace.note("STEP acked")
 				standIn.close()
 				rig.relays.setOwned(false)
 			}
+			trace.note("STEP registers")
 			told := rig.requireLoss(t, "with PRIV forbidden", back, permitted)
+			trace.note("STEP told")
 			later := lose("PRIV")
 			rig.requireLoss(t, "after a second loss of PRIV", back, permitted)
 			rig.requireNoLoss(t, "at the permitted loss's confirmation, with PRIV forbidden", back.confirming(told))
