@@ -46,3 +46,21 @@ var (
 	LensVisibilityInvalid   = Condition{"lens visibility invalid"}
 	LensReadSelectorInvalid = Condition{"lens read selector invalid"}
 )
+
+// Conditions specific to the write of an issue's requirement and check nodes (POST
+// /api/v2/issues/{key}/node-operations).
+var (
+	NodeOperationInvalid      = Condition{"node operation input invalid"}
+	NodeSourceIneligible      = Condition{"node source ineligible"}
+	NodeRevisionMoved         = Condition{"node revision moved"}
+	NodeMissing               = Condition{"requirement or check missing"}
+	NodeHeldGone              = Condition{"requirement or check gone"}
+	NodeHeldNotProposed       = Condition{"requirement or check not proposed"}
+	NodeHeldNotSettled        = Condition{"requirement or check not settled"}
+	NodeHeldNotGone           = Condition{"requirement or check not gone"}
+	NodeSettleWithoutApprove  = Condition{"settle, unsettle or settled restore without approve"}
+	NodeDeleteNotOwn          = Condition{"delete or restore of another's node without approve"}
+	NodeCheckFieldInvalid     = Condition{"check field value outside its choices"}
+	NodeCheckControlMissing   = Condition{"before_merge check without negative control"}
+	RequirementChecksStranded = Condition{"checks left serving no requirement"}
+)

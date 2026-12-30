@@ -1,0 +1,14 @@
+# nats-session-list-words-lost-in-a-token-file: a program that takes its token from a file does not learn what differs.
+# package: ./internal/cipherclient/
+# must fail: TestATokenFileHandsOnThePathAndItsProblem/another_list
+--- a/packages/envoy/internal/cipherclient/tokenfile.go
++++ b/packages/envoy/internal/cipherclient/tokenfile.go
+@@ -83,7 +83,7 @@
+ 	}
+ 	return &Token{
+ 		AccessToken: file.AccessToken, TokenType: file.TokenType, Expiry: file.Expiry,
+-		Path: file.Path, PathProblem: file.PathProblem, ListDiffers: file.ListDiffers,
++		Path: file.Path, PathProblem: file.PathProblem,
+ 	}, nil
+ }
+ 
