@@ -76,7 +76,7 @@ func awaitPublishing(t *testing.T, what string, process *startupState) {
 func (p *outboxReadsPair) write(t *testing.T, label string) model.Event {
 	t.Helper()
 	written := []model.Event{{IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: "T-1-" + label, IssueKey: new("T-1"), Body: label}}}
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "T-1-" + label, IssueKey: new("T-1"), Body: label}}}}
 	appendEvents(t, p.database, p.broker, written)
 	return written[0]
 }
