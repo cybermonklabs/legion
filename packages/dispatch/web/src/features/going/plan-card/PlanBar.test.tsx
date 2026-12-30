@@ -7,6 +7,8 @@ import type { SearchResult } from "../../../api/types";
 import * as rum from "../../../lib/rum";
 import { TIMING_MARK } from "../../../lib/timing-contract";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
+import { markdownWorkerThreshold } from "../../refs/markdown-worker-threshold";
+import { installFakeParseWorker, restoreParseWorker } from "../../refs/parse-worker-fixture";
 import { appKeymap } from "../../shell/keymap";
 import { panelState, resetPanel } from "../panel/panel-store";
 import {
@@ -747,6 +749,26 @@ test("blank words taken back showed nothing, so the answer says nothing was repl
     expect(runView().querySelector("[data-plan-replaced]")).toBeNull();
   } finally {
     bar.restore();
+  }
+});
+
+test("words shown as raw text while the parser works, then taken back, say Dispatch replaced them", async () => {
+  const worker = installFakeParseWorker();
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    const long = `The parser waits for the printer.\n\n${"- x\n".repeat(Math.ceil(markdownWorkerThreshold / 4) + 50)}`;
+    await give(bar, "run-1", "text", { text: long });
+    await worker.waitForRequests(1);
+    expect(runView().textContent).toContain("The parser waits for the printer.");
+    await give(bar, "run-1", "replace", {});
+    await give(bar, "run-1", "text", { text: "The parser waits for the lexer." });
+    expect(runView().querySelector("[data-plan-replaced]")?.textContent).toBe(
+      "Dispatch replaced the first answer."
+    );
+  } finally {
+    bar.restore();
+    restoreParseWorker();
   }
 });
 

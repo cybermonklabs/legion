@@ -1043,6 +1043,10 @@ function RunText({
     if (words.trim() !== "") model.notePainted?.();
     painted?.(words, final);
   };
+  const onSourceShown = () => {
+    if (words.trim() !== "") model.notePainted?.();
+    painted?.(words, false);
+  };
   return (
     <div className="flex min-w-0 items-start gap-2" data-plan-answer="">
       <span className="inline-flex h-5 shrink-0 items-center">
@@ -1054,6 +1058,7 @@ function RunText({
           knownIssueKeys={model.items}
           markdown={words}
           onRendered={onRendered}
+          onSourceShown={onSourceShown}
           referenceText={model.items.join(" ")}
           softBreaks="line"
           surface="agent-turn-text"

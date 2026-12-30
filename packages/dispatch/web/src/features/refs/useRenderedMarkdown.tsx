@@ -202,6 +202,8 @@ export type RenderedMarkdownOptions = {
   transformReferences?: TransformReferenceAnchors;
   onRendered?: (current: boolean) => void;
   onPaintFailed?: () => void;
+  /** Called when the body's raw text is shown while its parse is pending. */
+  onSourceShown?: () => void;
   tracksDrawnReferences?: boolean;
   softBreaks?: SoftBreaks;
   rawHtml?: RawHtml;
@@ -476,6 +478,7 @@ export function useRenderedMarkdown(
     keepsPlace = true,
     onRendered,
     onPaintFailed,
+    onSourceShown,
     paintInSlices,
     buildInSlices,
     rawHtml = "refuse",
@@ -490,10 +493,12 @@ export function useRenderedMarkdown(
   const preserving = buildInSlices !== undefined;
   const onRenderedRef = useRef(onRendered);
   const onPaintFailedRef = useRef(onPaintFailed);
+  const onSourceShownRef = useRef(onSourceShown);
   useLayoutEffect(() => {
     onRenderedRef.current = onRendered;
     onPaintFailedRef.current = onPaintFailed;
-  }, [onPaintFailed, onRendered]);
+    onSourceShownRef.current = onSourceShown;
+  }, [onPaintFailed, onRendered, onSourceShown]);
   const keepsTheirPlace = useRef(keepsPlace);
   keepsTheirPlace.current = keepsPlace;
   const tracksDrawn = useRef(tracksDrawnReferences);
@@ -596,6 +601,7 @@ export function useRenderedMarkdown(
     function showSource(): void {
       element.replaceChildren(document.createTextNode(markdown));
       markSource(true);
+      onSourceShownRef.current?.();
       setAskHosts(NO_ASK_HOSTS);
       setAnchors(
         portalAnchors(element, decorate, transformReferences, references, host, { wholeText })

@@ -2970,6 +2970,33 @@ describe("A long body parsed in the worker", () => {
   });
 });
 
+test("says each time it shows raw text, to the callback of the render that shows it", async () => {
+  installFakeParseWorker();
+  const said: string[] = [];
+  const view = render(
+    <MarkdownBody
+      taskComments={WHOLE_TEXT}
+      markdown={longBody("The first body")}
+      onSourceShown={() => said.push("first")}
+    />
+  );
+  try {
+    await waitFor(() => expect(sourceMark(view.container)).toBe("true"));
+    expect(said).toEqual(["first"]);
+    view.rerender(
+      <MarkdownBody
+        taskComments={WHOLE_TEXT}
+        markdown={longBody("The second body")}
+        onSourceShown={() => said.push("second")}
+      />
+    );
+    await waitFor(() => expect(view.container.textContent).toContain("The second body"));
+    expect(said).toEqual(["first", "second"]);
+  } finally {
+    view.unmount();
+  }
+});
+
 describe("the task form's comment", () => {
   async function drawnBody(
     tree: DisplayTree,

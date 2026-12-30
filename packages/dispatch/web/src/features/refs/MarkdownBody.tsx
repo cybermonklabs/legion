@@ -250,6 +250,8 @@ type MarkdownBodyProps = {
   namesScrollers?: boolean;
   onRendered?: () => void;
   onPaintFailed?: () => void;
+  /** Called when the raw text is shown while the parse is pending. */
+  onSourceShown?: () => void;
   preservePaintedNodes?: boolean;
   referenceText?: string;
   resolveReferences?: boolean;
@@ -286,6 +288,7 @@ function PaintedBody({
   namesScrollers = true,
   onRendered,
   onPaintFailed,
+  onSourceShown,
   preservePaintedNodes = false,
   referenceText = markdown,
   resolveReferences = true,
@@ -368,6 +371,7 @@ function PaintedBody({
       pictures: inline ? "inline" : "block",
       onRendered: onRendered === undefined ? undefined : () => onRendered(),
       onPaintFailed,
+      onSourceShown,
       ...sliceOptions,
       rawHtml: "text",
       references,

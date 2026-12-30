@@ -122,9 +122,16 @@ function PanelBody({
       return;
     }
     if (login === undefined) return;
-    let open = true;
-    let passed: string | undefined;
+    const wanted = () => panelState().taking?.key === taking.key;
     const ask = (key: string, press: PressTiming) => {
+      let passed: string | undefined;
+      // Closing the panel, or another request in it, ends the press of a run it has not opened.
+      const stop = subscribePanel(() => {
+        if (wanted()) return;
+        stop();
+        if (passed === undefined) press.end("abandoned");
+        else dropTiming(passed);
+      });
       startChangeRun(
         {
           context: taking.context,
@@ -136,10 +143,8 @@ function PanelBody({
         login
       ).then(
         (made) => {
-          if (open) {
-            passTiming(made.id, press);
-            passed = made.id;
-          } else press.end("abandoned");
+          passTiming(made.id, press);
+          passed = made.id;
           const kept: KeptRun = {
             context: taking.context,
             draft: "",
@@ -163,10 +168,6 @@ function PanelBody({
       );
     };
     ask(newSendKey(), pressTiming(taking.line, taking.pressedAt));
-    return () => {
-      open = false;
-      if (passed !== undefined) dropTiming(passed);
-    };
   }, [login, taking]);
 
   useEffect(() => {

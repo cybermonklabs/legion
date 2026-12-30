@@ -6,6 +6,8 @@ import { ApiError } from "../../../api/client";
 import * as rum from "../../../lib/rum";
 import { TIMING_MARK } from "../../../lib/timing-contract";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
+import { markdownWorkerThreshold } from "../../refs/markdown-worker-threshold";
+import { installFakeParseWorker, restoreParseWorker } from "../../refs/parse-worker-fixture";
 import { changePlan, planRow } from "../plan-card/plan-fixture";
 import type { ChangeRun } from "../plan-card/run-api";
 import {
@@ -13,6 +15,7 @@ import {
   answered,
   flush,
   give,
+  giveTogether,
   openShell,
   panel,
   panelBox,
@@ -20,7 +23,7 @@ import {
   runsStarted,
   type Shell,
 } from "./panel-fixture";
-import { askInPanel, closePanel, keepAtSide, panelState } from "./panel-store";
+import { askInPanel, closePanel, keepAtSide, newConversation, panelState } from "./panel-store";
 
 const CONTEXT = {
   block: "",
@@ -213,6 +216,7 @@ test("an Ask whose panel closes before its run starts ends abandoned, and its ru
     await askedAt(1_000);
     act(() => closePanel());
     await flush();
+    expect(watch.marks()).toEqual([{ aid: "bar-run", outcome: "abandoned" }]);
     act(() => release());
     await flush();
     expect(watch.marks()).toEqual([{ aid: "bar-run", outcome: "abandoned" }]);
@@ -258,6 +262,118 @@ test("an Ask the panel cannot start sends bar-run failed, and Try again is timed
       { aid: "bar-run", outcome: "failed" },
       { aid: "bar-run", first_word_ms: 1_000, outcome: "shown", whole_ms: 1_000 },
     ]);
+  } finally {
+    shell.restore();
+    watch.restore();
+  }
+});
+
+test("an Ask whose panel closes before its start fails records only abandoned", async () => {
+  const watch = watchTiming();
+  const shell = openShell();
+  let refuse = () => {};
+  const away = new Promise<void>((_, reject) => {
+    refuse = () =>
+      reject(new ApiError(503, { code: "UNAVAILABLE", error: "the database is away" }));
+  });
+  away.catch(() => {});
+  shell.startHold.current = away;
+  try {
+    await askedAt(1_000);
+    act(() => closePanel());
+    await flush();
+    act(() => refuse());
+    await flush();
+    expect(watch.marks()).toEqual([{ aid: "bar-run", outcome: "abandoned" }]);
+  } finally {
+    shell.restore();
+    watch.restore();
+  }
+});
+
+test("an Ask whose first step and answer show in one paint records its first step", async () => {
+  const watch = watchTiming();
+  const shell = openShell();
+  try {
+    await askedAt(1_000);
+    ended(shell, "run-1", { state: "done" });
+    await give(shell, "run-1", "row", {});
+    watch.clock.now = 1_800;
+    await giveTogether(shell, "run-1", [
+      ["call", { label: "Read DEMO-1" }],
+      ["reply", { text: "Two are open." }],
+    ]);
+    expect(watch.marks()).toEqual([
+      {
+        aid: "bar-run",
+        first_step_ms: 800,
+        first_word_ms: 800,
+        outcome: "shown",
+        whole_ms: 800,
+      },
+    ]);
+  } finally {
+    shell.restore();
+    watch.restore();
+  }
+});
+
+test("an Ask's first word shown as raw text while the parser works is timed when it shows", async () => {
+  const worker = installFakeParseWorker();
+  const watch = watchTiming();
+  const shell = openShell();
+  const long = (lead: string) =>
+    `${lead}\n\n${"- x\n".repeat(Math.ceil(markdownWorkerThreshold / 4) + 50)}`;
+  try {
+    await askedAt(1_000);
+    watch.clock.now = 2_000;
+    await give(shell, "run-1", "text", { text: long("Two are open.") });
+    await worker.waitForRequests(1);
+    expect(within(panel()).getByTestId("plan-run").textContent).toContain("Two are open.");
+    watch.clock.now = 3_000;
+    await answered(shell, "run-1", "Two are open.");
+    expect(watch.marks()).toEqual([
+      { aid: "bar-run", first_word_ms: 1_000, outcome: "shown", whole_ms: 2_000 },
+    ]);
+  } finally {
+    shell.restore();
+    watch.restore();
+    restoreParseWorker();
+  }
+});
+
+test("an Ask in React's StrictMode, which mounts each effect twice, is timed once", async () => {
+  const watch = watchTiming();
+  const shell = openShell({ strict: true });
+  try {
+    await askedAt(1_000);
+    watch.clock.now = 2_000;
+    await answered(shell, "run-1", "Two are open.");
+    expect(watch.marks()).toEqual([
+      { aid: "bar-run", first_word_ms: 1_000, outcome: "shown", whole_ms: 1_000 },
+    ]);
+  } finally {
+    shell.restore();
+    watch.restore();
+  }
+});
+
+test("an Ask that a new conversation replaces before its run starts ends abandoned", async () => {
+  const watch = watchTiming();
+  const shell = openShell();
+  let release = () => {};
+  shell.startHold.current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  try {
+    await askedAt(1_000);
+    act(() => newConversation());
+    await flush();
+    expect(panelState().open).toBe(true);
+    expect(watch.marks()).toEqual([{ aid: "bar-run", outcome: "abandoned" }]);
+    act(() => release());
+    await flush();
+    expect(watch.marks()).toEqual([{ aid: "bar-run", outcome: "abandoned" }]);
   } finally {
     shell.restore();
     watch.restore();

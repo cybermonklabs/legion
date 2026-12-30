@@ -2,7 +2,7 @@ import { jest, spyOn } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, StrictMode, useState } from "react";
 import { Link, MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 
 import { tick } from "../../../__tests__/fake-clock";
@@ -83,10 +83,13 @@ export function openShell({
   asks = true,
   canChange = true,
   path = PAGE,
+  strict = false,
 }: {
   readonly asks?: boolean;
   readonly canChange?: boolean;
   readonly path?: string;
+  /** Renders the page in React's StrictMode, which mounts each effect twice. */
+  readonly strict?: boolean;
 } = {}): Shell {
   const runs = new Map<string, ChangeRun>();
   const sent: Sent[] = [];
@@ -162,7 +165,7 @@ export function openShell({
     login: ASKER,
   });
   const onBarClose = jest.fn(() => {});
-  const view = render(
+  const page = (
     <MemoryRouter initialEntries={[path]}>
       <QueryClientProvider client={queryClient}>
         <KeymapProvider>
@@ -171,6 +174,7 @@ export function openShell({
       </QueryClientProvider>
     </MemoryRouter>
   );
+  const view = render(strict ? <StrictMode>{page}</StrictMode> : page);
   return {
     onBarClose,
     restore: () => {
@@ -226,6 +230,26 @@ export async function give(shell: Shell, run: string, name: string, data: unknow
   await act(async () =>
     stream.give(`id: ${eventId}\nevent: ${name}\ndata: ${JSON.stringify(data)}\n\n`)
   );
+  await flush();
+}
+
+/** Gives frames in one read of the stream, as a server's flush can carry them. */
+export async function giveTogether(
+  shell: Shell,
+  run: string,
+  frames: readonly (readonly [string, unknown])[]
+): Promise<void> {
+  const stream = shell.streams
+    .filter((one) => one.path === `/api/v2/going-runs/${run}/events`)
+    .at(-1);
+  if (stream === undefined) throw new Error(`no stream reads ${run}`);
+  const text = frames
+    .map(([name, data]) => {
+      eventId += 1;
+      return `id: ${eventId}\nevent: ${name}\ndata: ${JSON.stringify(data)}\n\n`;
+    })
+    .join("");
+  await act(async () => stream.give(text));
   await flush();
 }
 

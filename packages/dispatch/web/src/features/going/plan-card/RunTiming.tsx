@@ -22,6 +22,7 @@ interface Timing extends PressTiming {
   done: boolean;
   moving: boolean;
   stepAt?: number;
+  views: number;
   wordAt?: number;
 }
 
@@ -37,6 +38,7 @@ export function pressTiming(line: string, pressedAt: number): PressTiming {
     },
     moving: false,
     pressedAt,
+    views: 0,
   };
   return timing;
 }
@@ -57,7 +59,6 @@ export function passTiming(id: string, press: PressTiming): void {
 export function takeTiming(id: string): PressTiming | undefined {
   const timing = passed.get(id);
   passed.delete(id);
-  if (timing !== undefined) timing.moving = false;
   return timing;
 }
 
@@ -110,12 +111,19 @@ export function RunTiming({
   readonly press: PressTiming | undefined;
 }): ReactNode {
   const timing = press as Timing | undefined;
-  useLayoutEffect(
-    () => () => {
-      if (timing !== undefined && !timing.moving) timing.end("abandoned");
-    },
-    [timing]
-  );
+  useLayoutEffect(() => {
+    if (timing === undefined) return;
+    timing.moving = false;
+    timing.views += 1;
+    return () => {
+      timing.views -= 1;
+      // React's StrictMode unmounts and mounts a view again at once: end only a press that no
+      // view shows after that.
+      queueMicrotask(() => {
+        if (timing.views === 0 && !timing.moving) timing.end("abandoned");
+      });
+    };
+  }, [timing]);
   useLayoutEffect(() => {
     if (timing === undefined || timing.done) return;
     const now = performance.now();
@@ -127,6 +135,7 @@ export function RunTiming({
   const painted: Painted = (words, final) => {
     if (timing === undefined || timing.done || words.trim() === "") return;
     const now = performance.now();
+    if (model.steps.length > 0) timing.stepAt ??= now;
     timing.wordAt ??= now;
     if (!final) return;
     if (timing.aid === "bar-run") shown(timing, now);
