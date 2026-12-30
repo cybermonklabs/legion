@@ -24,6 +24,11 @@ Each delivery reconcile pass scans at most 128 candidate receipt rows and sends 
 It sends object requests one at a time under the existing reconcile lease.
 The durable cursor resumes unfinished work; it stays open for late receipts during the coverage window.
 
+Dispatch stops sending a repair request when any live reading for its installation and resource is at 60% of its limit, including repair requests whose charges are still pending.
+The rate sampler and the responses Dispatch already receives supply these readings.
+When Dispatch has no live reading for that resource, the pass limit and GitHub's refusal holds govern the request.
+A sent repair request whose answer does not show a charge can spend one place under the ceiling for at least an hour.
+
 The repository's App authorizes the read.
 Check runs, suites and workflow jobs are read by object ID; workflow runs by ID and attempt; commit statuses by repository, commit and context.
 A commit status is read with one GraphQL query that asks for its own cost (`rateLimit` `cost`), so its receipt is priced in points from its own answer, not from the change in the installation's observed total, which another caller's queries move too.
