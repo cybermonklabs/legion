@@ -210,7 +210,7 @@ func TestAnAnswerThatNamesAProjectOfTheListIsWithheldOnceItsReaderLosesTheProjec
 		kept    bool
 	}{
 		"by its key":  {reply: "It holds VAULT."},
-		"by its name": {reply: "The vault is called Harbour code " + harbourCode + "."},
+		"by its name": {reply: "One is called Harbour code " + harbourCode + "."},
 		"in the title of a table": {reply: "There are none.", before: func(t *testing.T, run questionWork) error {
 			return run.Show(t.Context(), question.FrameBlock, going.BlockData{Kind: "table", Title: "Issues in VAULT"})
 		}},
