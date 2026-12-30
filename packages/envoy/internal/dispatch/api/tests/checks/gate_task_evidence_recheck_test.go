@@ -17,8 +17,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -156,5 +159,44 @@ func TestTheGateFailsOnMissingEvidenceItCannotTrust(t *testing.T) {
 		Failing: api.TaskGateResultFailingForTest(&got), MissingEvidence: api.TaskGateResultMissingForTest(&got), EvidenceHead: api.TaskGateResultEvidenceHeadForTest(&got)}
 	if r := botReadiness("GATE-1", head, apitest.SettlementPull, results); r.Ready || r.Reason != mergebot.LeftOutIssueResultsNotPassed {
 		t.Fatalf("the bot reads the untrusted evidence as %+v; want %s", r, mergebot.LeftOutIssueResultsNotPassed)
+	}
+}
+
+func TestTheMergersWaitAtAMergeOfMainIsNoWaitWhileATaskStepFails(t *testing.T) {
+	t.Parallel()
+	const producer, head = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
+	check := func(id, ci, reason string) displaymodel.CheckBlock {
+		return displaymodel.CheckBlock{BlockID: id, When: docs.CheckWhenBeforeMerge, CICheck: ci,
+			PassStands: displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: reason}}
+	}
+	manual := check("m1", "", model.PassStandsReasonNoResult)
+	shared := check(workflowstore.MissingJoinedMergeContent, "", model.PassStandsReasonNoResult)
+	for _, row := range []struct {
+		name        string
+		taskFailing []string
+		checks      []displaymodel.CheckBlock
+		failing     []string
+		want        bool
+	}{
+		{name: "only a manual check with no result fails", checks: []displaymodel.CheckBlock{manual}, failing: []string{"m1"}, want: true},
+		{name: "a task step fails beside it", taskFailing: []string{workflowstore.MissingDeliveryHead},
+			checks: []displaymodel.CheckBlock{manual}, failing: []string{"m1", workflowstore.MissingDeliveryHead}},
+		{name: "a task step fails under the name of a manual check with no result", taskFailing: []string{workflowstore.MissingJoinedMergeContent},
+			checks: []displaymodel.CheckBlock{shared}, failing: []string{workflowstore.MissingJoinedMergeContent, workflowstore.MissingJoinedMergeContent}},
+		{name: "a manual check failed", checks: []displaymodel.CheckBlock{check("m1", "", model.PassStandsReasonFail)}, failing: []string{"m1"}},
+		{name: "a check that CI proves has no result", checks: []displaymodel.CheckBlock{check("c1", "ci", model.PassStandsReasonNoResult)}, failing: []string{"c1"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var applicable []string
+			for _, c := range row.checks {
+				applicable = append(applicable, c.BlockID)
+			}
+			evidence := api.NewTaskGateResultForTest(api.TaskGateResultFieldsForTest{Accepted: true, Carried: []string{"r1"}, Failing: row.taskFailing,
+				Basis: workflowstore.MergeEvidenceBasis{Producer: workflowstore.DecidingReport{Commit: producer}}})
+			if got := api.AwaitsManualResultsForTest(*evidence, head, row.checks, applicable, row.failing); got != row.want {
+				t.Fatalf("with task steps %v failing and the gate failing %v, the merger's wait answers %t; want %t", row.taskFailing, row.failing, got, row.want)
+			}
+		})
 	}
 }
