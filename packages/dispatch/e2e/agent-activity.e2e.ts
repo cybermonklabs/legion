@@ -622,7 +622,10 @@ test("on a phone a to-do list taller than the screen opens in a list that Tab co
     await page.keyboard.press("Shift+Tab");
     await expect(pill, "Shift+Tab from the open list does not reach its pill").toBeFocused();
     await page.keyboard.press("Tab");
-    await expect(list, "Tab from the pill does not come back to the open list").toBeFocused();
+    await expect(
+      list.getByRole("button", { name: "Close To-do" }),
+      "Tab from the pill does not come back to the open list's ×"
+    ).toBeFocused();
     const scrolled = () => list.evaluate((box) => box.scrollTop);
     expect(await scrolled(), "the open list starts scrolled").toBe(0);
     await page.keyboard.press("PageDown");
@@ -669,31 +672,32 @@ test("on a phone Tab from the subagents pill goes into an open list that holds t
     await page.keyboard.press("Shift+Tab");
     await expect(pill, "Shift+Tab from the open list does not reach its pill").toBeFocused();
     await page.keyboard.press("Tab");
-    await expect
-      .poll(() => list.evaluate((box) => box.contains(document.activeElement)), {
-        message: "Tab from the pill does not go into the open list",
-      })
-      .toBe(true);
+    await expect(
+      list.getByRole("button", { name: "Close Subagents" }),
+      "Tab from the pill does not go into the open list, to its ×"
+    ).toBeFocused();
     const scrolled = () => list.evaluate((box) => box.scrollTop);
     const end = await list.evaluate((box) => box.scrollHeight - box.clientHeight);
     await list.evaluate((box) => {
       box.dataset["scrollEnded"] = "no";
       box.addEventListener("scrollend", () => {
-        if (box.scrollTop === 0) box.dataset["scrollEnded"] = "yes";
+        if (box.scrollTop >= box.scrollHeight - box.clientHeight - 1) {
+          box.dataset["scrollEnded"] = "yes";
+        }
       });
     });
-    await page.keyboard.press("Home");
-    await expect
-      .poll(scrolled, { message: "Home does not scroll the open list to its top" })
-      .toBe(0);
-    await expect(
-      list,
-      "the scroll to the top of the open list has not ended, so a key pressed now can be lost in it"
-    ).toHaveAttribute("data-scroll-ended", "yes");
     await page.keyboard.press("End");
     await expect
       .poll(scrolled, { message: "End does not scroll the open list to its end" })
       .toBeGreaterThanOrEqual(end - 1);
+    await expect(
+      list,
+      "the scroll to the end of the open list has not ended, so a key pressed now can be lost in it"
+    ).toHaveAttribute("data-scroll-ended", "yes");
+    await page.keyboard.press("Home");
+    await expect
+      .poll(scrolled, { message: "Home does not scroll the open list to its top" })
+      .toBe(0);
   } finally {
     await context.close();
   }
