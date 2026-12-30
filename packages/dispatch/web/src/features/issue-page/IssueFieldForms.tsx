@@ -164,6 +164,7 @@ function RouteForm({
         onChange={(event) => drafts.writeRoute(event.target.value)}
         placeholder="role:legion-controller-core"
         ref={input}
+        tabIndex={isClosed ? -1 : undefined}
         value={drafts.route}
       />
       <FormActions
@@ -218,6 +219,7 @@ function ParentForm({
         onChange={(event) => drafts.writeParent(event.target.value)}
         placeholder={`${issue.project}-12`}
         ref={input}
+        tabIndex={isClosed ? -1 : undefined}
         value={drafts.parent}
       />
       <FormActions
