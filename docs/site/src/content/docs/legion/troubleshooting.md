@@ -2408,7 +2408,8 @@ legion state --config legion.yaml --json | jq '.consumers[] | {name, waiting, ol
   ([Envoy](/legion/dispatch/envoy/#the-nats-grant-a-legion-daemon-needs)).
 
 With shared intake, recovery falls back to the stream's last sequence when it cannot confirm the
-last matching Dispatch event. It logs `the last stored message for the Dispatch consumer could not be read`.
+last matching Dispatch event. It logs `where the Dispatch consumer's
+stored messages end is not known`.
 If a hold persists while the consumer reports no waiting messages, look for
 `read Dispatch stream coverage for a quiet consumer`. This means the daemon could not confirm the
 hold's target sequence. Check the logged `error` and any NATS permission refusal for the leader probes on
@@ -2426,8 +2427,14 @@ minutes. When a retry calls for a longer wait, the daemon waits that long. Each 
 writes one warning, which carries the failure's `error`, the wait (`retry_in`), JetStream's count
 of the message's deliveries (`delivered`), and the message's `subject` and `stream_seq`. Search for
 `retry_in` and `delivered` together to find every one of them, because the warning's message is
-the step that failed. A Dispatch event takes these five steps
-before every other step, for its read-back
+the step that failed.
+
+An event of an issue goes to the daemon's issue worker. When the worker fails, the warning is
+`intake: the issue worker could not settle the notification`, with `issue`, `revision`, `event` and
+`error`. It carries no `retry_in`: the event comes again after the same short delay each time.
+
+A Dispatch event that the issue worker does not take, such as one of a project, takes these four
+steps before every other step, for its read-back
 ([A Dispatch event that Dispatch does not store](#a-dispatch-event-that-dispatch-does-not-store)):
 
 - `read whether the Dispatch fact is applied`: the daemon's database did not answer whether the
@@ -2440,12 +2447,20 @@ before every other step, for its read-back
   An empty issue-feed page confirms a miss instead, including for a watched foreign issue.
 - `decode the Dispatch event read back`: Dispatch stores the event, and the daemon cannot decode
   what Dispatch answered for it.
-- `delete the open failure of a Dispatch fact Dispatch does not store`: Dispatch does not store
-  the event, and the database did not take the delete of the message's recorded failure, which
-  the daemon makes before it drops the message.
 
-The daemon then logs the preparation that failed, `prepare the issue's repository` or `prepare
-the review's issue`, or `retryable intake processing failure` for a failure in the transaction.
+A failure in the transaction that applies a message logs `retryable intake processing failure`.
+
+A hand-off, a message for a stopped agent that the listener gives to its daemon, has one step of its
+own:
+
+- `hand-off not recorded; it is delivered again`: the daemon did not record what it did with the
+  message.
+
+A message that changes nothing by itself has one more step, such as an event that Dispatch does not
+store, and an issue event that the daemon's issue worker has settled:
+
+- `delete the open failure of a message acknowledged unapplied`: the database did not take the
+  delete of the message's recorded failure, which the daemon makes before it acknowledges the message.
 
 Two more name a write of the record itself, which failed, so the message waits for its next
 delivery rather than being given up: `record the give-up of a message that does not decode` and
@@ -2722,8 +2737,10 @@ A person can end the repeated line with an edit or move that writes the issue's 
   The daemon could not apply its owed admission pass: `error` says why, and `failures` counts the owed pass's failures in a row.
   The pass stays owed, and the daemon applies it again once the rest after the failure has passed, which counts the time the failed apply took as it counts a committed pass's `duration`.
   While `failures` grows no owed pass commits, and an issue that a fact made ready waits for the pass of a fact that keeps its own, such as the controller tick's, which pays what is owed.
-- **A head got no `CI settled` message.** Check the head's CI state in Dispatch.
+- **The Envoy listener published no settlement event for a head.** Check the head's CI state in Dispatch.
   The Envoy listener's logs show whether it published a settlement for that head.
+  Look in the logs of every listener pod of the machine: only the pod that held the delivery lease then
+  logged it.
   - The listener writes `checks held a head` for a head's record that it has
     not settled after 10 minutes with no event. The line names what holds the record: `running`
     names each check run that has not finished, `suites` names each check suite that holds it,
