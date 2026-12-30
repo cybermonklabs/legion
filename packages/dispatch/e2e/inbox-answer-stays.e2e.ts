@@ -1,4 +1,6 @@
 /** @stack real a session's reply arrives while the reader is about to answer. */
+import type { Locator } from "@playwright/test";
+
 import {
   createAsk,
   createComment,
@@ -241,7 +243,8 @@ test("rewriting and toggling the original wording leave the reader's place alone
 
 // SLOW(>=2s): rewrite a question, then wait for a session's thread reply.
 // If this test fails because it is brittle, delete it.
-test("a later reply preserves Answer after a rewrite", async ({ page }) => {
+for (let turn = 1; turn <= 100; turn += 1) {
+test(`ZZ later reply ${turn}`, async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 1000 });
   await seedProject();
   const seeded = await seedSurface("reading pane");
@@ -253,12 +256,18 @@ test("a later reply preserves Answer after a rewrite", async ({ page }) => {
   await hand.grab();
   await page.keyboard.press("r");
   await expect(badgeOf(hand.frame)).toHaveText("Rewritten", { timeout: 20_000 });
+  await expect(hand.question).toHaveAttribute("data-ask-wording", "saved");
   await expect(hand.question).toContainText(longer);
   await expect(hand.question.getByRole("img", { name: "Flip rate" })).toHaveJSProperty(
     "naturalWidth",
     1
   );
   await frameAndTask(page);
+  await expect
+    .poll(() => questionAtRest(hand.question), {
+      message: "the question box reaches the height of its rewritten words",
+    })
+    .toBe(true);
   const pane = inboxPane(page);
   const answer = pane.locator(`[data-ask-card="${seeded.askId}"] [data-ask-action]`);
   await expect(answer).toBeInViewport();
@@ -270,6 +279,29 @@ test("a later reply preserves Answer after a rewrite", async ({ page }) => {
   const after = await answer.evaluate((element) => element.getBoundingClientRect().top);
   expect(Math.abs(after - before), "the later reply leaves Answer in place").toBeLessThanOrEqual(1);
 });
+}
+
+function questionAtRest(question: Locator): Promise<boolean> {
+  return question.evaluate((box) => {
+    const words = box.firstElementChild;
+    if (words === null) return false;
+    const inside = window.getComputedStyle(words);
+    const around = window.getComputedStyle(box);
+    const edges = [
+      inside.marginTop,
+      inside.marginBottom,
+      around.paddingTop,
+      around.paddingBottom,
+      around.borderTopWidth,
+      around.borderBottomWidth,
+    ].reduce((sum, edge) => sum + (Number.parseFloat(edge) || 0), 0);
+    const natural = words.getBoundingClientRect().height + edges;
+    const easing = box
+      .getAnimations()
+      .some((ease) => ease instanceof CSSTransition && ease.transitionProperty === "height");
+    return !easing && Math.abs(box.getBoundingClientRect().height - natural) <= 0.5;
+  });
+}
 
 // SLOW(>=2s): hold stale reads while the asker changes the question, then receive a reply.
 // If this test fails because it is brittle, delete it.
