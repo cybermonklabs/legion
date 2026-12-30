@@ -39,6 +39,9 @@ The deploy fan-out also scans on a timer, because a pass that failed, or a deplo
 Each of its transactions skips a deploy that another process has locked, so two processes never announce a deploy to the same issue twice.
 The settlement resumption stores each try in `doc_settlements_pending`, because the next pass can run in another process.
 It also settles a live, readable document that nobody opens, whether or not its issue is closed, because that document's last edits would otherwise stay unsettled.
+A document with no room left under the 1,048,576 items that ygo decodes in one update stays owed, until an edit or upload through the API rebuilds the document's history without its deleted items, or the document is loaded again after compaction merged enough of them.
+The passes try such a document again ten minutes after its last try, and each try logs one warning.
+They wait because a try opens the document, and Dispatch refuses an edit that must rebuild the history while the document is open.
 The comment-list warm-up starts after a random wait, to spread the work of processes that one deploy starts.
 At its start, a process moves the rows that wait in the outbox of the delivery change log, because a process that stopped between a commit and its own move leaves rows there.
 
