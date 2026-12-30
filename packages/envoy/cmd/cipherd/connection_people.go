@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"log/slog"
-	"strings"
 	"sync/atomic"
 
 	"github.com/jackc/pgx/v5"
@@ -15,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/login/people"
-	"github.com/sjawhar/envoy/internal/login/people/rights"
 )
 
 const listUnread = "list_unread"
@@ -43,15 +41,7 @@ func newDispatchLosses(store people.Store, keys accesswire.Keys) *dispatchLosses
 		}
 		authorities := people.Authorities{Held: make([]people.Authority, 0, len(held)), Legacy: legacy}
 		for _, row := range held {
-			kind, identity, _ := strings.Cut(row.List.Identity, ":")
-			subject := rights.Subject{Scope: row.List.Access, Granted: row.List.Projects}
-			switch kind {
-			case "person":
-				subject.Person = identity
-			case "service":
-				subject.Service = identity
-			}
-			authorities.Held = append(authorities.Held, people.Authority{Session: row.Session, ID: row.ID, Subject: subject})
+			authorities.Held = append(authorities.Held, people.Authority{Session: row.Session, ID: row.ID, Subject: row.List.Subject()})
 		}
 		return authorities, nil
 	}}

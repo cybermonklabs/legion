@@ -85,6 +85,10 @@ func TestEffectiveRightsMatchTheSourceRule(t *testing.T) {
 		{"a shared machine in a private project that names it", rights.Subject{Service: job, SharedMachine: true, Scope: rights.ScopeNamed, Granted: []string{"KITE"}}, rights.ErrRenew},
 		{"a shared machine in a private project of the person who uses it", rights.Subject{Person: ana, Member: rights.MemberFull, SharedMachine: true, Scope: rights.ScopeNamed, Granted: []string{"KITE"}}, rights.ErrRenew},
 		{"a shared machine whose person is on hold", rights.Subject{Person: linus, Member: rights.MemberFull, SharedMachine: true, Scope: rights.ScopeNamed}, rights.ErrHeld},
+		{"a machine under the name of a held person", rights.Subject{Service: "example-box", HoldPerson: "Linus@Example.com", SharedMachine: true, Scope: rights.ScopePerson}, rights.ErrHeld},
+		{"a machine under the name of a person in a private project", rights.Subject{Service: "example-box", HoldPerson: ana, Scope: rights.ScopeNamed, Granted: []string{"KITE"}}, rights.ErrRenew},
+		{"a machine under the name of a limited person, in an open project", rights.Subject{Service: "example-box", HoldPerson: kim, Scope: rights.ScopeNamed, Granted: []string{"MOTH"}}, nil},
+		{"nobody but the person of the name", rights.Subject{HoldPerson: ana, Scope: rights.ScopePerson}, rights.ErrScope},
 		{"a Dispatch sign-in", rights.Subject{Person: ana, Member: rights.MemberFull, Scope: rights.ScopeConsented, Granted: []string{"KITE"}}, nil},
 		{"a token that only reads", rights.Subject{Person: ana, Member: rights.MemberFull, Scope: "read-person", Granted: []string{"KITE"}}, rights.ErrScope},
 		{"a token that only writes results", rights.Subject{Person: ana, Member: rights.MemberFull, Scope: "results", Granted: []string{"KITE"}}, rights.ErrScope},
@@ -108,10 +112,15 @@ func TestEffectiveRightsMatchTheSourceRule(t *testing.T) {
 	if err := lifted.Check(colleague(linus, rights.MemberFull, "WREN")); err != nil {
 		t.Errorf("after the hold: %v", err)
 	}
-	if loss := lifted.Losses(view, colleague(linus, rights.MemberFull, "WREN")); !loss.Hold || loss.Membership || len(loss.Projects) != 0 {
-		t.Errorf("a new hold: loss %+v, want the hold alone", loss)
+	for name, held := range map[string]rights.Subject{
+		"a person":                           colleague(linus, rights.MemberFull, "WREN"),
+		"a machine under their session name": {Service: "example-box", HoldPerson: linus, SharedMachine: true, Scope: rights.ScopePerson},
+	} {
+		if loss := view.Losses(held); !loss.Hold || loss.Membership || len(loss.Projects) != 0 {
+			t.Errorf("a hold of %s: loss %+v, want the hold alone", name, loss)
+		}
+		requireNoLoss(t, lifted.Losses(held), "the end of the hold of "+name)
 	}
-	requireNoLoss(t, view.Losses(lifted, colleague(linus, rights.MemberFull, "WREN")), "the end of a hold")
 
 	preparing := changed(func(list *accesswire.List) { list.Projects[1].State = accesswire.Preparing })
 	for _, row := range []struct {
@@ -126,8 +135,10 @@ func TestEffectiveRightsMatchTheSourceRule(t *testing.T) {
 		{"a person whom the project names", colleague(kim, rights.MemberLimited, "LARK"), nil},
 		{"a person who does not hold it", colleague(max, rights.MemberFull, "MOTH"), nil},
 		{"a job for every open project that does not hold it", rights.Subject{Service: "another-job", Scope: rights.ScopePublic}, nil},
+		{"a machine under the name of a person whom the project names", rights.Subject{Service: "example-box", HoldPerson: kim, Scope: rights.ScopeNamed, Granted: []string{"LARK"}}, []string{"LARK"}},
 	} {
-		loss := view.Losses(preparing, row.subject)
+		requireNoLoss(t, view.Losses(row.subject), "before LARK turns private, "+row.name)
+		loss := preparing.Losses(row.subject)
 		if !slices.Equal(loss.Projects, row.want) || loss.Hold || loss.Membership || loss.Any() != (row.want != nil) {
 			t.Errorf("LARK turns private, %s: loss %+v, want the projects %v", row.name, loss, row.want)
 		}
@@ -147,7 +158,7 @@ func TestEffectiveRightsMatchTheSourceRule(t *testing.T) {
 	gone := changed(func(list *accesswire.List) { list.Projects[3].Named = nil })
 	leftOut := colleague(ana, rights.MemberFull, "KITE")
 	leftOut.Omitted = []string{"WREN"}
-	requireNoLoss(t, view.Losses(gone, leftOut), "a project that the token leaves out is lost")
+	requireNoLoss(t, gone.Losses(leftOut), "a project that the token leaves out is lost")
 }
 
 func TestRecreatedKeyUsesCurrentVisibility(t *testing.T) {
@@ -159,36 +170,31 @@ func TestRecreatedKeyUsesCurrentVisibility(t *testing.T) {
 			list.Projects[0].Named = named
 		})
 	}
-	before := made(first, ana, max)
 	again := made(first.AddDate(0, 1, 0), ana)
 	kept, lost := colleague(ana, rights.MemberFull, "KITE"), colleague(max, rights.MemberFull, "KITE")
 
 	if err := again.Check(kept); err != nil {
 		t.Errorf("the key names a new project that still names the person: %v", err)
 	}
-	requireNoLoss(t, before.Losses(again, kept), "the key names a new project that still names the person")
+	requireNoLoss(t, made(first, ana, max).Losses(lost), "the key names the first project, with the person")
+	requireNoLoss(t, again.Losses(kept), "the key names a new project that still names the person")
 
 	if err := again.Check(lost); !errors.Is(err, rights.ErrRenew) {
 		t.Errorf("the key names a new project without the person: %v, want %v", err, rights.ErrRenew)
 	}
-	if loss := before.Losses(again, lost); !slices.Equal(loss.Projects, []string{"KITE"}) || loss.Hold || loss.Membership {
+	if loss := again.Losses(lost); !slices.Equal(loss.Projects, []string{"KITE"}) || loss.Hold || loss.Membership {
 		t.Errorf("the key names a new project without the person: loss %+v, want KITE", loss)
 	}
-	later := changed(func(list *accesswire.List) {
-		list.Projects[0].CreatedAt, list.Projects[0].Named = first.AddDate(0, 1, 0), []string{ana}
-		list.Limited = nil
-	})
-	requireNoLoss(t, again.Losses(later, kept), "a later list, for the person who sees the new project")
-	requireNoLoss(t, again.Losses(later, lost), "a later list, for the person who lost the key before")
 
 	open := changed(func(list *accesswire.List) {
 		list.Projects[0].CreatedAt, list.Projects[0].State = first.AddDate(0, 1, 0), accesswire.Public
 	})
+	requireNoLoss(t, open.Losses(lost), "the key names a new project that is open")
 	restored := made(first, ana)
 	if err := restored.Check(lost); !errors.Is(err, rights.ErrRenew) {
 		t.Errorf("a restore brings the old private project back: %v, want %v", err, rights.ErrRenew)
 	}
-	if loss := open.Losses(restored, lost); !slices.Equal(loss.Projects, []string{"KITE"}) {
+	if loss := restored.Losses(lost); !slices.Equal(loss.Projects, []string{"KITE"}) {
 		t.Errorf("a restore brings the old private project back: loss %+v, want KITE", loss)
 	}
 }
@@ -198,22 +204,19 @@ func TestMissingMemberDoesNotInventALoss(t *testing.T) {
 	before := rights.New(sourceList())
 	after := changed(func(list *accesswire.List) { list.Limited = append(list.Limited, ana) })
 	for _, row := range []struct {
-		name          string
-		before, after rights.View
-		member        rights.Member
-		want          bool
+		name   string
+		list   rights.View
+		member rights.Member
+		want   bool
 	}{
-		{"full, and the person becomes limited", before, after, rights.MemberFull, true},
-		{"full, and the first list has the person limited", rights.View{}, after, rights.MemberFull, true},
-		{"full, and the person was limited before", after, after, rights.MemberFull, false},
-		{"full, and the person becomes full", after, before, rights.MemberFull, false},
-		{"unknown, and the person becomes limited", before, after, rights.MemberUnknown, true},
-		{"unknown, and the first list has the person limited", rights.View{}, after, rights.MemberUnknown, true},
-		{"unknown, and the list is unchanged", before, before, rights.MemberUnknown, false},
-		{"unknown, and the person was limited before", after, after, rights.MemberUnknown, false},
-		{"limited, and the person becomes limited", before, after, rights.MemberLimited, false},
+		{"full, and the list limits the person", after, rights.MemberFull, true},
+		{"full, and the list does not", before, rights.MemberFull, false},
+		{"unknown, and the list limits the person", after, rights.MemberUnknown, true},
+		{"unknown, and the list does not", before, rights.MemberUnknown, false},
+		{"limited, and so does the list", after, rights.MemberLimited, false},
+		{"limited, and the list does not", before, rights.MemberLimited, false},
 	} {
-		loss := row.before.Losses(row.after, colleague(ana, row.member, "KITE"))
+		loss := row.list.Losses(colleague(ana, row.member, "KITE"))
 		if loss.Membership != row.want || loss.Any() != row.want || loss.Hold || len(loss.Projects) != 0 {
 			t.Errorf("the token says %s: loss %+v, want the membership %t and nothing else", row.name, loss, row.want)
 		}
@@ -224,18 +227,17 @@ func TestMissingMemberDoesNotInventALoss(t *testing.T) {
 	if err := after.Check(colleague(ana, rights.MemberUnknown, "MOTH")); !errors.Is(err, rights.ErrRenew) {
 		t.Errorf("an old token of a limited person, with an open project: %v, want %v", err, rights.ErrRenew)
 	}
-	if loss := before.Losses(after, colleague(ana, rights.MemberUnknown, "MOTH")); !slices.Equal(loss.Projects, []string{"MOTH"}) || !loss.Membership {
+	if loss := after.Losses(colleague(ana, rights.MemberUnknown, "MOTH")); !slices.Equal(loss.Projects, []string{"MOTH"}) || !loss.Membership {
 		t.Errorf("an old login with an open project whose person becomes limited: loss %+v, want MOTH and membership", loss)
 	}
 	if err := after.Check(colleague(ana, rights.MemberLimited, "KITE")); err != nil {
 		t.Errorf("a replacement token after the kind changes is refused: %v", err)
 	}
-	requireNoLoss(t, before.Losses(rights.View{}, colleague(ana, rights.MemberFull, "KITE")), "no list can be read")
+	requireNoLoss(t, rights.View{}.Losses(colleague(ana, rights.MemberFull, "KITE")), "no list can be read")
 }
 
 func TestAlreadyAdmittedAuthorityStillLosesWithUnknownWords(t *testing.T) {
 	t.Parallel()
-	before := rights.New(sourceList())
 	held := changed(func(list *accesswire.List) { list.OnHold = append(list.OnHold, ana) })
 	private := changed(func(list *accesswire.List) { list.Projects[1].State = accesswire.Preparing })
 	for _, row := range []struct {
@@ -246,10 +248,10 @@ func TestAlreadyAdmittedAuthorityStillLosesWithUnknownWords(t *testing.T) {
 		{"future membership", colleague(ana, "future", "LARK")},
 		{"old metadata", rights.Subject{Person: ana, Granted: []string{"LARK"}}},
 	} {
-		if loss := before.Losses(held, row.subject); !loss.Hold {
+		if loss := held.Losses(row.subject); !loss.Hold {
 			t.Errorf("%s hid a new hold: %+v", row.name, loss)
 		}
-		if loss := before.Losses(private, row.subject); !slices.Equal(loss.Projects, []string{"LARK"}) {
+		if loss := private.Losses(row.subject); !slices.Equal(loss.Projects, []string{"LARK"}) {
 			t.Errorf("%s hid a project loss: %+v", row.name, loss)
 		}
 	}
@@ -278,7 +280,13 @@ func TestVerifiedMemberIsTheOnlyColleagueEvidence(t *testing.T) {
 			if got := view.Dependent(subject); got != row.dependent {
 				t.Errorf("member %q with %s: dependent %t, want %t", row.member, row.project, got, row.dependent)
 			}
-			requireNoLoss(t, view.Losses(view, subject), "unchanged authority")
+			if loss := view.Losses(subject); loss.Any() == row.admitted {
+				t.Errorf("member %q with %s: loss %+v of an authority that is admitted: %t", row.member, row.project, loss, row.admitted)
+			}
 		})
+	}
+	machine := rights.Subject{Service: "example-box", HoldPerson: kim, Scope: rights.ScopeNamed, Granted: []string{"MOTH"}}
+	if view.Dependent(machine) {
+		t.Error("a machine in an open project ends with the contact for the limits of the person whose session name it has")
 	}
 }

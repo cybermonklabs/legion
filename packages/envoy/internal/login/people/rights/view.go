@@ -38,8 +38,11 @@ var (
 // Service identifies a personless session. SharedMachine restricts that session to public projects.
 // Granted alone gives project rights. Omitted contains verified issuer omissions used only for
 // request comparison. Member alone says who is a colleague: neither an address nor a granted key does.
+// HoldPerson is somebody whose hold the session is judged by although it does not act for them, such as
+// the person under whose session name a machine works. Their projects, kind and limits do not count.
 type Subject struct {
 	Person        string
+	HoldPerson    string
 	Service       string
 	SharedMachine bool
 	Scope         string
@@ -173,7 +176,7 @@ func (v View) sees(s Subject, key string) bool {
 	return true
 }
 
-// Loss identifies newly lost admitted authority, not permanent credential ends. A hold reaches
+// Loss identifies lost admitted authority, not permanent credential ends. A hold reaches
 // every connection of the person, so it needs no separate project or membership cause.
 type Loss struct {
 	Hold       bool
@@ -181,21 +184,21 @@ type Loss struct {
 	Projects   []string
 }
 
-// Any reports whether the comparison found a loss.
+// Any reports whether anything is lost.
 func (l Loss) Any() bool { return l.Hold || l.Membership || len(l.Projects) != 0 }
 
-// Losses compares the same admitted authority under two applied lists. A missing before view
-// reconciles that authority against the first list. A missing after view proves no new loss.
-func (v View) Losses(after View, s Subject) Loss {
-	if after.projects == nil {
+// Losses answers what of an admitted authority the list no longer permits, whatever an earlier list
+// said. The zero view proves no loss.
+func (v View) Losses(s Subject) Loss {
+	if v.projects == nil {
 		return Loss{}
 	}
-	if after.held(s) && !v.held(s) {
+	if v.held(s) {
 		return Loss{Hold: true}
 	}
-	loss := Loss{Membership: !s.limited() && after.limited(s) && !v.limited(s)}
+	loss := Loss{Membership: !s.limited() && v.limited(s)}
 	for _, key := range s.Granted {
-		if (v.projects == nil || v.sees(s, key)) && !after.sees(s, key) && !slices.Contains(loss.Projects, key) {
+		if !v.sees(s, key) && !slices.Contains(loss.Projects, key) {
 			loss.Projects = append(loss.Projects, key)
 		}
 	}

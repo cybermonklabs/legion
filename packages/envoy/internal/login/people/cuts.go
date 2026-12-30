@@ -33,6 +33,11 @@ type Authority struct {
 	Subject rights.Subject
 }
 
+// NoList is the id in the label of a connection whose session holds no list, since its program is too
+// old for its session's path: the listener judges its mail, as on the old path. A stored list's id is 64
+// hexadecimal digits.
+const NoList = "none"
+
 // Path positively identifies listener-held project authority, which project cuts must exclude.
 type Path struct {
 	Session string
@@ -182,7 +187,7 @@ func (r resolving) heldResults(judge func(rights.Subject) bool) map[*admittedAut
 }
 
 func (r resolving) losses(subject rights.Subject) rights.Loss {
-	return rights.View{}.Losses(r.now.Source.Rights, subject)
+	return r.now.Source.Rights.Losses(subject)
 }
 
 func (r resolving) lost(row ends.Row) func(string, []string) bool {

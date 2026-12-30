@@ -12,7 +12,10 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/accesswire"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/login/people/rights"
+	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -83,9 +86,61 @@ func (s *signedStand) requireRefusedByEachCopy(t *testing.T, one standing, token
 	s.untilEachCopyDecides(t, refusedFor(reason), func() { one.outAt(t, one.address, token, when) })
 }
 
+type fleetBoxes struct {
+	*signedStand
+	google *oidctest.Issuer
+	key    *oidctest.Key
+}
+
+func (s *signedStand) withFleet(t *testing.T) fleetBoxes {
+	t.Helper()
+	google := oidctest.New(t)
+	s.env = append(s.env, "BROKER_GOOGLE_OIDC_ISSUER="+google.URL(), "BROKER_GOOGLE_OIDC_AUDIENCE="+machineAudience,
+		"BROKER_VM_SERVICES="+poolFleetService+"="+poolFleetAccount)
+	return fleetBoxes{s, google, google.PublishKey(t, "google-key")}
+}
+
+func (f fleetBoxes) ofNobody(t *testing.T, session string) pathSession {
+	t.Helper()
+	return pathSession{pathStand: f.pathStand, name: session, proof: proofKey(t)}
+}
+
+func (f fleetBoxes) enrolledBy(t *testing.T, launcher personMachine, session string) pathSession {
+	t.Helper()
+	thumbprint, err := proof.Thumbprint(&launcher.proof.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	credential := valueOf[string](t, f.cutStand, `select id::text from launcher_credentials where key_thumbprint = $1`, thumbprint)
+	addr := f.brokers[0].Addr
+	enrolled := carryRig{t: t, addr: addr, base: "http://" + addr}.enrol(launcher.proof, credential, "session-"+session, session)
+	return pathSession{pathStand: f.pathStand, name: session, proof: enrolled.key}
+}
+
+func (f fleetBoxes) tokenOf(t *testing.T, box pathSession) string {
+	t.Helper()
+	form := with(machineForm(mintMachineToken(t, f.google, f.key, poolFleetAccount, machineAudience, true, "", ""), box.name), oauthwire.FormPaths, "legacy native")
+	form.Set(oauthwire.FormLauncherCredential, oauthwire.FormLauncherCredentialDeclined)
+	token, path, problem := box.tokenFor(t, f.brokers[0], form)
+	if path != "native" || problem != "" {
+		t.Fatalf("a token of the fleet's machine for %s names the path %q and the problem %q, want native and none", box.name, path, problem)
+	}
+	return token
+}
+
+func (f fleetBoxes) requireNamesNoPerson(t *testing.T, boxes []standing) {
+	t.Helper()
+	for _, one := range boxes {
+		if labels := labelsAt(t, one.hub.MonitorURL(), one.conn); labels["envoy-service"] == "" || labels["envoy-person"] != "" {
+			t.Fatalf("%s has the labels %v, want one of its service and none of a person", one.whose, labels)
+		}
+	}
+}
+
 func TestHeldPersonCutsWithoutAnotherTokenRequest(t *testing.T) {
 	// Not parallel: it holds the end of connections to ten seconds of the wall clock.
 	s := newSignedStand(t)
+	fleet := s.withFleet(t)
 	open := accesswire.List{Projects: []accesswire.Project{
 		{Key: project, State: accesswire.Private, Named: []string{person}}, {Key: "QQ", State: accesswire.Public},
 	}}
@@ -93,9 +148,13 @@ func TestHeldPersonCutsWithoutAnotherTokenRequest(t *testing.T) {
 	s.startCopies(t, true, true)
 	s.awaitList(t, 10)
 	own, machine := s.session(t, "ses_held_person"), s.machineOf(t, person)
+	named, nobodys := fleet.enrolledBy(t, machine, "ses_held_name"), fleet.ofNobody(t, "ses_name_of_nobody")
+	underTheirName := s.onBothTransports(t, "a fleet's machine under the held person's session name", named, fleet.tokenOf(t, named))
+	underNobodys := s.onBothTransports(t, "a fleet's machine under a name of nobody", nobodys, fleet.tokenOf(t, nobodys))
+	fleet.requireNamesNoPerson(t, slices.Concat(underTheirName, underNobodys))
 	lost := slices.Concat(s.onBothTransports(t, "the held person", own, s.nativeToken(t, own)),
-		s.onMachine(t, machine, "the machine of the held person", "ses_held_machine", "QQ"))
-	stay := s.staying(t, s.onMachine(t, s.machineOf(t, keepsP), "somebody who is not held", "ses_not_held", "QQ"))
+		s.onMachine(t, machine, "the machine of the held person", "ses_held_machine", "QQ"), underTheirName)
+	stay := s.staying(t, s.onMachine(t, s.machineOf(t, keepsP), "somebody who is not held", "ses_not_held", "QQ"), underNobodys)
 	s.awaitCuts(t, "list_reconciled")
 	requireStay(t, stay, "before the hold")
 
@@ -103,7 +162,7 @@ func TestHeldPersonCutsWithoutAnotherTokenRequest(t *testing.T) {
 	held.OnHold = []string{person}
 	s.requireCut(t, lost, 11, held, "person_held")
 	requireStay(t, stay, "with the held person's")
-	renewed := map[string]string{own.name: s.nativeToken(t, own), "ses_held_machine": machine.nativeTokenFor(t, "ses_held_machine", "QQ")}
+	renewed := map[string]string{own.name: s.nativeToken(t, own), "ses_held_machine": machine.nativeTokenFor(t, "ses_held_machine", "QQ"), named.name: fleet.tokenOf(t, named)}
 	for _, one := range lost {
 		s.requireRefusedByEachCopy(t, one, one.token, "membership_held", "by its old token while its person is held")
 		s.requireRefusedByEachCopy(t, one, renewed[one.name], "membership_held", "by a new token while its person is held")
