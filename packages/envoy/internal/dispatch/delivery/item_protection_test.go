@@ -626,7 +626,7 @@ func TestItemClaimAnswerStampsPreserveStoredWordsAndUncertainty(t *testing.T) {
 	}
 }
 
-func TestAnAnswerReadThroughAForkLeavesTheWordsUnread(t *testing.T) {
+func TestAnAnswerReadThroughAForkHoldsTheKeysOfTheBody(t *testing.T) {
 	t.Parallel()
 	const number, sha = 941, "9419419419419419419419419419419419419419"
 	for _, from := range []string{forkRepo, parentRepo} {
@@ -652,18 +652,14 @@ func TestAnAnswerReadThroughAForkLeavesTheWordsUnread(t *testing.T) {
 			if err != nil || len(pulls.Heads) != 1 || pulls.Heads[0].itemEvidence == nil {
 				t.Fatalf("read the pull request of the commit: %+v, %v", pulls, err)
 			}
-			if evidence := pulls.Heads[0].itemEvidence; !evidence.whole {
-				t.Fatalf("control: every commit was read, and the evidence holds whole: %t, commits read: %t", evidence.whole, evidence.commitsRead)
-			}
 			var answers HeadAnswers
 			answers.Add(pulls)
 			use := readAnswerItemUseIn(t, rig, parentRepo, number, answers, []string{deliveryProject, "GDGT", "HIDE"}, true)
-			want := "HIDE"
-			if from == forkRepo {
-				want = store.EveryProjectTarget
+			if !slices.Contains(use.TargetProjectKeys, "HIDE") {
+				t.Errorf("a pull request whose body names %s, found in %s, is for readers of %v, want HIDE among them", hiddenIssue, from, use.TargetProjectKeys)
 			}
-			if !slices.Contains(use.TargetProjectKeys, want) {
-				t.Errorf("a pull request whose body names %s, found in %s, is for readers of %v, want %s among them", hiddenIssue, from, use.TargetProjectKeys, want)
+			if use := readAnswerItemUseIn(t, rig, parentRepo, number, answers, []string{deliveryProject, "GDGT"}, false); !use.Hidden {
+				t.Errorf("a reader without HIDE sees it: %+v", use)
 			}
 		})
 	}

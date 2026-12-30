@@ -22,8 +22,8 @@ type itemHeadEvidence struct {
 	whole       bool
 }
 
-// readWhole answers whether the evidence holds every word of head. One that was read through another repository has neither
-// the title nor the body, which attribution must not use there.
+// readWhole answers whether the evidence can stand for every word of repo's pull request until one changes. The digest of
+// a head that was read through another repository leaves out the title and the body, so a change of them would not show.
 func (e *itemHeadEvidence) readWhole(repo string) bool {
 	return e != nil && e.whole && strings.EqualFold(e.check.facts.Repo, repo)
 }
@@ -87,19 +87,25 @@ type itemAnswerHead struct {
 	CommitTrailerKeys   []string   `json:"commit_trailer_keys"`
 }
 
-func itemEvidenceOf(facts attributionFacts, headRepo string, attributor *Attributor, whole bool) *itemHeadEvidence {
-	body := facts.bodyInputs()
-	body.Keys, body.Cites, body.Trailers = slices.Clone(body.Keys), slices.Clone(body.Cites), slices.Clone(body.Trailers)
-	inputs := attributionInputsFrom(facts)
+func itemEvidenceOf(facts, own attributionFacts, headRepo string, attributor *Attributor, whole bool) *itemHeadEvidence {
+	held, body := ownedBodyInputs(facts), ownedBodyInputs(own)
+	own.CommitMessages, own.commits = facts.CommitMessages, facts.commits
+	inputs := attributionInputsFrom(own)
 	inputs.CommitKeys, inputs.CommitTrailerKeys = slices.Clone(inputs.CommitKeys), slices.Clone(inputs.CommitTrailerKeys)
 	commitsRead := facts.CommitMessages != nil || facts.commits != nil
 	inputs.HeadRepo = &headRepo
 	facts.Body, facts.CommitMessages, facts.commits = "", nil, nil
-	facts.body = &body
+	facts.body = &held
 	return &itemHeadEvidence{
 		check:  headAttributionCheck{attributor: attributor, facts: facts, headRepo: headRepo},
 		inputs: inputs, body: body, commitsRead: commitsRead, whole: whole,
 	}
+}
+
+func ownedBodyInputs(facts attributionFacts) attributiontext.BodyInputs {
+	body := facts.bodyInputs()
+	body.Keys, body.Cites, body.Trailers = slices.Clone(body.Keys), slices.Clone(body.Cites), slices.Clone(body.Trailers)
+	return body
 }
 
 func itemAnswerOf(head PullRequestHead, stamp bool) itemHeadAnswer {
