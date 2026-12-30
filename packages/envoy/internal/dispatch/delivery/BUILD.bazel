@@ -20,6 +20,7 @@ go_library(
         "ci_event_intake_gaps.go",
         "ci_event_intake_open.go",
         "ci_event_intake_tuning.go",
+        "ci_event_intake_watch.go",
         "ci_event_intake_window.go",
         "ci_merged_heads.go",
         "ci_read_whole.go",

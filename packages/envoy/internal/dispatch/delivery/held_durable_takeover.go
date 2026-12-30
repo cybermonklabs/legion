@@ -37,64 +37,50 @@ func (d *heldDurable) takeOver(ctx context.Context) {
 	if d.refusalFresh() {
 		wanted = d.fallback(wanted)
 	}
-	name := wanted.Durable
-	create := wanted
-	deleteFirst := false
 	info, err := d.readDurable(ctx)
-	switch {
-	case errors.Is(err, natsgo.ErrConsumerNotFound):
-		stream, read := d.readStreamEnds(ctx)
-		if !read {
-			return
-		}
-		start, wentBack, settled := d.settleStart(ctx, createStart(d.recorded.start, stream.LastSeq), stream)
-		if !settled {
-			return
-		}
-		if d.createdPast != nil && (d.recorded.start == 0 || d.recorded.start < stream.FirstSeq) {
-			if err := d.createdPast(ctx, d.recorded.start); err != nil {
-				d.tuning.log.Error("dispatch delivery: record that the durable has no saved start or its saved start precedes retained history", "name", name, "error", err)
-				return
-			}
-		}
-		create = startingAt(wanted, start)
-		if wentBack && !d.recordStart(ctx, start) {
-			return
-		}
-	case err != nil:
-		d.tuning.log.Error("dispatch delivery: look up NATS consumer", "name", name, "error", err)
+	found := err == nil
+	if err != nil && !errors.Is(err, natsgo.ErrConsumerNotFound) {
+		d.tuning.log.Error("dispatch delivery: look up NATS consumer", "name", d.name, "error", err)
 		return
-	case d.boundElsewhere(info):
+	}
+	if found && d.boundElsewhere(info) {
 		return
-	default:
-		stream, read := d.readStreamEnds(ctx)
-		if !read {
+	}
+	stream, read := d.readStreamEnds(ctx)
+	if !read {
+		return
+	}
+	plan := createStart(d.recorded.start, stream.LastSeq)
+	if found {
+		plan = takeOverStart(info, d.recorded.start, stream.LastSeq)
+	}
+	start, wentBack, settled := d.settleStart(ctx, plan, stream)
+	if !settled {
+		return
+	}
+	passedOver := d.recorded.start < stream.FirstSeq
+	if d.recorded.start == 0 {
+		passedOver = !found
+	}
+	if d.createdPast != nil && passedOver {
+		if err := d.createdPast(ctx, d.recorded.start); err != nil {
+			d.tuning.log.Error("dispatch delivery: record that the durable has no saved start or its saved start precedes retained history", "name", d.name, "error", err)
 			return
 		}
-		plan := takeOverStart(info, stream.LastSeq)
-		start, wentBack, settled := d.settleStart(ctx, plan, stream)
-		if !settled {
-			return
-		}
-		if d.createdPast != nil && d.recorded.start != 0 && d.recorded.start < stream.FirstSeq {
-			if err := d.createdPast(ctx, d.recorded.start); err != nil {
-				d.tuning.log.Error("dispatch delivery: record that the durable's saved start precedes retained history", "name", name, "error", err)
-				return
-			}
-		}
+	}
+	create := startingAt(wanted, start)
+	if found {
+		create = takeOverConfig(info, wanted, start)
 		if plan.keep && !wentBack && !info.PushBound {
 			if kept, ok := keptConfig(info, wanted); ok {
 				d.keepDurable(kept, info, start)
 				return
 			}
 		}
-		create = takeOverConfig(info, wanted, start)
-		if !d.recordStart(ctx, start) {
-			return
-		}
-		deleteFirst = true
 	}
-	d.finishTakeOver(create, deleteFirst)
+	if d.recordStart(ctx, start) {
+		d.finishTakeOver(create, found)
+	}
 }
 
 func (d *heldDurable) recordStart(ctx context.Context, start uint64) bool {
@@ -106,7 +92,6 @@ func (d *heldDurable) recordStart(ctx context.Context, start uint64) bool {
 		d.tuning.log.Error("dispatch delivery: record the take-over's start before creating NATS consumer", "name", d.name, "start_seq", start, "error", err)
 		return false
 	}
-	d.oldEnd.forget()
 	return true
 }
 
@@ -215,6 +200,7 @@ func (d *heldDurable) handlingContext(call context.Context) (context.Context, co
 func (d *heldDurable) recordBound(finish context.Context, config natsgo.ConsumerConfig, resumeAt uint64, attributes ...any) {
 	bound := intakeHoldToken{subject: config.DeliverSubject, start: resumeAt}
 	d.recorded.start = resumeAt
+	d.oldEnd.forget()
 	if d.retryHeld(finish, "record the intake's deliver subject", func(call context.Context) error {
 		return d.hold.SetToken(call, bound.String())
 	}) != nil {

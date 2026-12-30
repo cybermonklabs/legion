@@ -202,7 +202,17 @@ func TestAStartWhoseRecordGotNoAnswerOutlivesALateDeleteOfTheDurable(t *testing.
 			}
 			tuningFor(t).retrying.Store(&retrying)
 			tried := firstTryEnded(holder)
-			fault.Arm(commitfaulttest.LostAnswer, "update duty_holds set token = ")
+			lose := sync.OnceFunc(func() { fault.Arm(commitfaulttest.LostAnswer, "update duty_holds set token = ") })
+			if row.failed == boundUnrecorded {
+				tuning := tuningFor(t)
+				create := tuning.createDurable
+				tuning.createDurable = func(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts ...natsgo.JSOpt) (*natsgo.ConsumerInfo, error) {
+					lose()
+					return create(js, config, opts...)
+				}
+			} else {
+				lose()
+			}
 			stop := runIntake(t, holder)
 			testwait.Receive(t, "the intake's first try to end", tried)
 			holdName := intakeHoldName(consumernames.DispatchDeliveryDurable)

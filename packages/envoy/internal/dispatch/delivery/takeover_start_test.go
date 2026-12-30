@@ -113,6 +113,26 @@ func TestATakeOverStartsAtTheFloorRuleOrTheTip(t *testing.T) {
 			want: startPlan{start: 31, handed: 31 + intakeMaxAckPending, keep: true},
 		},
 		{
+			name: "a durable that stands with a start after the recorded one, whose delete never landed, starts at the recorded one",
+			deployed: &natsgo.ConsumerInfo{
+				Config:   natsgo.ConsumerConfig{OptStartSeq: 42},
+				AckFloor: natsgo.SequenceInfo{Stream: 60, Consumer: 19}, Delivered: natsgo.SequenceInfo{Stream: 60, Consumer: 19},
+			},
+			recorded: 1,
+			last:     100,
+			want:     startPlan{start: 1},
+		},
+		{
+			name: "a durable that stands with the recorded start as its own starts right after its floor",
+			deployed: &natsgo.ConsumerInfo{
+				Config:   natsgo.ConsumerConfig{OptStartSeq: 42},
+				AckFloor: natsgo.SequenceInfo{Stream: 60, Consumer: 19}, Delivered: natsgo.SequenceInfo{Stream: 60, Consumer: 19},
+			},
+			recorded: 42,
+			last:     100,
+			want:     startPlan{start: 61, handed: 60},
+		},
+		{
 			name:     "a recorded start is kept",
 			recorded: 7,
 			last:     20,
@@ -128,7 +148,7 @@ func TestATakeOverStartsAtTheFloorRuleOrTheTip(t *testing.T) {
 			t.Parallel()
 			var got startPlan
 			if row.deployed != nil {
-				got = takeOverStart(row.deployed, row.last)
+				got = takeOverStart(row.deployed, row.recorded, row.last)
 				created := takeOverConfig(row.deployed, deliveryConsumerConfig(tuningFor(t)), got.start)
 				if created.DeliverPolicy != natsgo.DeliverByStartSequencePolicy || created.OptStartSeq != got.start {
 					t.Fatalf("the take-over creates the durable with deliver policy %v at start %d, want an explicit start at %d",

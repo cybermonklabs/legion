@@ -147,11 +147,13 @@ The events before that end are skipped, a GitHub authority event among them, so 
 NATS can answer with an old state of the stream: a copy that sees no leader answers from what it holds, and a busy leader can answer late.
 So where the stream has more than one copy, an end before the last event that was handed out moves no position by itself.
 The take-over then stores nothing and deletes nothing, logs an ERROR line that names the position and that end, at most one in 30 seconds, and the next attempt asks again.
-The process remembers the time of the first such answer until it has a start for the durable or until the position changes.
+The process remembers the time of the first such answer until it has bound the durable or until the position changes.
 Each later attempt reads when the stream stored one event: the last one that was handed out, or the stream's last one where the stream still ends before that.
 Where that time is more than 5 seconds after the first answer, the stream lost events and gave their numbers to new ones, so the durable starts at the first event that the stream holds.
 Where each answer since then was about the same stream and none named an end before the last event that was handled, the durable starts right after that event instead, so that a loss of the newest few events does not replay the rest.
-An ERROR line names the position and the chosen start, which the hold's row records before the durable is created.
+An ERROR line names the position and the chosen start.
+The hold's row records each start before the take-over deletes a durable or creates one.
+A durable that stands with a start of its own after the recorded one is one whose delete never landed, so the next take-over creates it at the recorded start.
 A stream of one copy has no copy that can be behind, so there the first such answer decides.
 The 5 seconds are Dispatch's own choice: the server that stores an event and the server that answers each name their own time, so an event from before the answer can carry a later one.
 They cost the events stored since a real loss where the stream passes the position within those 5 seconds: the durable then starts at the position.

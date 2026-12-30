@@ -28,31 +28,31 @@ func TestAnOldAnswerIsToldFromARealLossByWhenAMessageWasStored(t *testing.T) {
 		name    string
 		answers []answer
 	}{
-		{"a message stored 5 s after the first answer can be from before it, by another server's clock", []answer{
+		{"a message stored 4 s after the first answer can be from before it, by another server's clock", []answer{
 			{first: 1, last: 10, epoch: 7, copies: 3, place: at(21, 20), old: true},
-			{first: 1, last: 12, epoch: 7, copies: 3, place: at(21, 20), read: 12, storedAfter: serverClocksApart, old: true},
-			{first: 1, last: 30, epoch: 7, copies: 3, place: at(21, 20), read: 20, storedAfter: serverClocksApart, start: 21},
+			{first: 1, last: 12, epoch: 7, copies: 3, place: at(21, 20), read: 12, storedAfter: 4 * time.Second, old: true},
+			{first: 1, last: 30, epoch: 7, copies: 3, place: at(21, 20), read: 20, storedAfter: 4 * time.Second, start: 21},
 		}},
-		{"a message stored later than that is a real loss", []answer{
+		{"a message stored 10 s after it is a real loss", []answer{
 			{first: 1, last: 10, epoch: 7, copies: 3, place: at(21, 20), old: true},
-			{first: 3, last: 12, epoch: 7, copies: 3, place: at(21, 20), read: 12, storedAfter: serverClocksApart + 1, start: 3, wentBack: true},
+			{first: 3, last: 12, epoch: 7, copies: 3, place: at(21, 20), read: 12, storedAfter: 10 * time.Second, start: 3, wentBack: true},
 		}},
 		{"an end that passed the position after a real loss moves the start back too", []answer{
 			{first: 1, last: 10, epoch: 7, copies: 3, place: at(21, 20), old: true},
-			{first: 1, last: 30, epoch: 7, copies: 3, place: at(21, 20), read: 20, storedAfter: serverClocksApart + 1, start: 1, wentBack: true},
+			{first: 1, last: 30, epoch: 7, copies: 3, place: at(21, 20), read: 20, storedAfter: 10 * time.Second, start: 1, wentBack: true},
 		}},
 		{"the messages before the position stay handled where the stream never ended before it", []answer{
 			{first: 1, last: 22, epoch: 7, copies: 3, place: at(21, 25), old: true},
-			{first: 1, last: 30, epoch: 7, copies: 3, place: at(21, 25), read: 25, storedAfter: serverClocksApart + 1, start: 21, wentBack: true},
+			{first: 1, last: 30, epoch: 7, copies: 3, place: at(21, 25), read: 25, storedAfter: 10 * time.Second, start: 21, wentBack: true},
 		}},
 		{"one end before the position is enough to move the start back, though a later one passed it", []answer{
 			{first: 1, last: 10, epoch: 7, copies: 3, place: at(21, 25), old: true},
-			{first: 1, last: 22, epoch: 7, copies: 3, place: at(21, 25), read: 22, storedAfter: serverClocksApart, old: true},
-			{first: 1, last: 30, epoch: 7, copies: 3, place: at(21, 25), read: 25, storedAfter: serverClocksApart + 1, start: 1, wentBack: true},
+			{first: 1, last: 22, epoch: 7, copies: 3, place: at(21, 25), read: 22, storedAfter: 4 * time.Second, old: true},
+			{first: 1, last: 30, epoch: 7, copies: 3, place: at(21, 25), read: 25, storedAfter: 10 * time.Second, start: 1, wentBack: true},
 		}},
 		{"the messages before the position are new ones where the stream was created again", []answer{
 			{first: 1, last: 22, epoch: 7, copies: 3, place: streamPlace{start: 21, handed: 25}, old: true},
-			{first: 1, last: 30, epoch: 8, copies: 3, place: streamPlace{start: 21, handed: 25}, read: 25, storedAfter: serverClocksApart + 1, start: 1, wentBack: true},
+			{first: 1, last: 30, epoch: 8, copies: 3, place: streamPlace{start: 21, handed: 25}, read: 25, storedAfter: 10 * time.Second, start: 1, wentBack: true},
 		}},
 		{"another position starts another comparison", []answer{
 			{first: 1, last: 10, epoch: 7, copies: 3, place: at(21, 20), old: true},
@@ -72,7 +72,20 @@ func TestAnOldAnswerIsToldFromARealLossByWhenAMessageWasStored(t *testing.T) {
 		}},
 		{"an earlier creation time of a stream that goes on is a real loss", []answer{
 			{first: 1, last: 90, epoch: 6, copies: 3, place: at(21, 20), old: true},
-			{first: 1, last: 91, epoch: 6, copies: 3, place: at(21, 20), read: 20, storedAfter: serverClocksApart + 1, start: 1, wentBack: true},
+			{first: 1, last: 91, epoch: 6, copies: 3, place: at(21, 20), read: 91, storedAfter: 10 * time.Second, start: 1, wentBack: true},
+		}},
+		{"an earlier creation time of a stream that stores nothing more stays an old answer", []answer{
+			{first: 1, last: 90, epoch: 6, copies: 3, place: at(21, 20), old: true},
+			{first: 1, last: 90, epoch: 6, copies: 3, place: at(21, 20), read: 90, storedAfter: -time.Hour, old: true},
+			{first: 1, last: 90, epoch: 5, copies: 3, place: at(21, 20), read: 90, storedAfter: -time.Hour, old: true},
+		}},
+		{"an earlier creation time is compared on while the position moves", []answer{
+			{first: 1, last: 90, epoch: 6, copies: 3, place: at(21, 20), old: true},
+			{first: 1, last: 95, epoch: 6, copies: 3, place: at(26, 25), read: 95, storedAfter: 10 * time.Second, start: 1, wentBack: true},
+		}},
+		{"an earlier creation time is settled where nothing was handed out yet", []answer{
+			{first: 1, last: 90, epoch: 6, copies: 3, place: at(1, 0), old: true},
+			{first: 1, last: 91, epoch: 6, copies: 3, place: at(1, 0), read: 91, storedAfter: 10 * time.Second, start: 1, wentBack: true},
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {

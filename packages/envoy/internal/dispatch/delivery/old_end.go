@@ -31,20 +31,26 @@ func (o *oldEnd) startAt(ctx context.Context, place streamPlace, stream bus.Noti
 ) (start uint64, wentBack bool, err error) {
 	olderStream := stream.Epoch < place.epoch
 	behind := olderStream || place.handed > stream.LastSeq
-	first := o.answered.IsZero() || o.place != place
+	same := o.place == place || olderStream && o.epoch == stream.Epoch && o.place.epoch == place.epoch
+	first := !o.unsettled() || !same
 	if first {
 		o.forget()
 		if !behind {
 			return place.start, false, nil
 		}
-		o.place, o.epoch, o.lowest, o.answered = place, stream.Epoch, stream.LastSeq, stream.Now
+		o.epoch, o.lowest, o.answered = stream.Epoch, stream.LastSeq, stream.Now
 	}
+	o.place = place
 	o.lowest = min(o.lowest, stream.LastSeq)
 	if olderStream || stream.Epoch != o.epoch {
 		o.lowest = 0
 	}
+	read := min(place.handed, stream.LastSeq)
+	if olderStream {
+		read = stream.LastSeq
+	}
 	cut := behind && stream.Replicas == 1
-	if read := min(place.handed, stream.LastSeq); !cut && !first && read != 0 {
+	if !cut && !first && read != 0 {
 		stored, err := storedAt(ctx, read)
 		if err != nil {
 			return 0, false, err
@@ -63,6 +69,8 @@ func (o *oldEnd) startAt(ctx context.Context, place streamPlace, stream bus.Noti
 	o.forget()
 	return place.start, false, nil
 }
+
+func (o *oldEnd) unsettled() bool { return !o.answered.IsZero() }
 
 func (o *oldEnd) forget() { *o = oldEnd{said: o.said} }
 

@@ -78,7 +78,10 @@ func filterOf(config natsgo.ConsumerConfig) string {
 	return strings.Join(config.FilterSubjects, ",")
 }
 
-func takeOverStart(deployed *natsgo.ConsumerInfo, last uint64) startPlan {
+func takeOverStart(deployed *natsgo.ConsumerInfo, recorded, last uint64) startPlan {
+	if recorded != 0 && recorded < deployed.Config.OptStartSeq {
+		return createStart(recorded, last)
+	}
 	if startsAtTheTip(deployed) {
 		return startPlan{start: last + 1, handed: last}
 	}

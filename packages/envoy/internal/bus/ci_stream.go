@@ -159,7 +159,8 @@ func (c *Client) MessageStoredAt(ctx context.Context, seq uint64) (time.Time, er
 		return time.Time{}, err
 	}
 	message, err := readStoredMessage[struct {
-		Time time.Time `json:"time"`
+		Sequence uint64    `json:"seq"`
+		Time     time.Time `json:"time"`
 	}](Stream, reply.Data)
 	eventline.APIError("Client.MessageStoredAt", "STREAM.MSG.GET", err)
 	if errors.Is(err, nats.ErrMsgNotFound) {
@@ -167,6 +168,9 @@ func (c *Client) MessageStoredAt(ctx context.Context, seq uint64) (time.Time, er
 	}
 	if err != nil {
 		return time.Time{}, fmt.Errorf("bus: read when %s stored the message at %d: %w", Stream, seq, err)
+	}
+	if message.Sequence != seq {
+		return time.Time{}, otherSequence(seq, message.Sequence)
 	}
 	return message.Time, nil
 }
