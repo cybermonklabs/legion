@@ -455,9 +455,12 @@ func TestABootResumesASuspendedClaimThatOwnsItsIssuesPhase(t *testing.T) {
 				w.WriteHeader(http.StatusConflict)
 				return true
 			}
-			body = map[string]any{"placement": report.Placement{
-				Workspace: "issue", PlaceKey: root, Repository: liveRepo, Revision: "0123456789abcdef0123456789abcdef01234567",
-			}}
+			body = report.Confirmation{
+				ReportWriteRoute: report.DurableWriteRoute,
+				Placement: &report.Placement{
+					Workspace: "issue", PlaceKey: root, Repository: liveRepo, Revision: "0123456789abcdef0123456789abcdef01234567",
+				},
+			}
 		default:
 			return false
 		}
