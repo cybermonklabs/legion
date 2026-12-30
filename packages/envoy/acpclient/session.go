@@ -22,7 +22,7 @@ type ReopenRequest struct {
 	// McpServers are the servers to connect for the session, and nil is none. The SDK writes an
 	// empty list where session/load states one and nothing where session/resume does not, so this
 	// package passes the caller's list on unchanged.
-	McpServers []acp.McpServer
+	McpServers   []acp.McpServer
 	SystemPrompt *acp.SystemPrompt
 	// Meta goes in the request's _meta.
 	Meta map[string]any
