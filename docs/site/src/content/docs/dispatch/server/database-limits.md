@@ -52,6 +52,7 @@ The product leaves out four kinds of connection:
 - A connection whose statement still runs 15 seconds after its connection closed, because the request that sent it ended or its own deadline passed.
   The pool counts it until then, and can open another one after that.
   The `room-appends` pool can open another one at once.
+  The `health` pool can too, while no other of its connections is still closing, but the product counts that one.
 
 The `gcp:Dispatch` component sets both settings from its `connectionBudget` input and checks at preview that all the declared processes fit the database instance.
 Its [Connection budget](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/gcp-dispatch-inputs.md#connection-budget) section says how it counts the pods and the migrate Jobs, and how to declare the lock watch.
