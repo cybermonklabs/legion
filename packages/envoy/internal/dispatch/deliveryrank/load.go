@@ -63,7 +63,8 @@ func load(ctx context.Context, tx pgx.Tx, project string, returned, starting, ho
 		}
 	}
 	var found int
-	var seq, revision int64
+	var seq int64
+	var revision *int64
 	err := tx.QueryRow(ctx, `
 		with `+readableProjects+`
 		select p.last_seq, `+store.ProjectRankRevisionOf("p.key")+`,
@@ -73,14 +74,15 @@ func load(ctx context.Context, tx pgx.Tx, project string, returned, starting, ho
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return Loaded{}, readFailure(ctx, "read delivery rank candidates", err)
 	}
-	if errors.Is(err, pgx.ErrNoRows) {
+	// The revision is null where the transaction's reader does not see a project that readable names.
+	if errors.Is(err, pgx.ErrNoRows) || revision == nil {
 		return unread(RankInputMissing, "the requested project was not found"), nil
 	}
 	if found != len(keys) {
 		return unread(RankInputMissing, "one or more requested issues were not found in the requested project"), nil
 	}
 	data := newLoaded()
-	data.readProject(project, seq, revision)
+	data.readProject(project, seq, *revision)
 	return data.rank(ctx, tx, keys, readable, closureLimit)
 }
 
