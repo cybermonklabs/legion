@@ -227,7 +227,7 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"A q under 2 characters that is not a digit, or a from not before to, is 400 INVALID_QUERY. A q over "+
 	"%d characters is 400 CAP_EXCEEDED; a project or number_project that is not a project key is 400 INVALID_PROJECT or "+
 	"INVALID_NUMBER_PROJECT, and a status or an author that is none is 400 INVALID_STATUS or INVALID_AUTHOR. %s",
-	searchKeywordRankDescription, contracts.SearchTotalCap, contracts.SearchKindDepth, core.SearchOwnWindowBudgetDescription(), searchMaxLimit,
+	searchKeywordRankDescription, contracts.SearchTotalCap, contracts.SearchKindDepth, core.SearchOwnWindowBudgetDescription(), core.SearchMaxLimit,
 	core.SearchDefaultLimit, contracts.SearchQueryMax, searchRefusalDescription())
 
 type searchResultsV2Query struct {

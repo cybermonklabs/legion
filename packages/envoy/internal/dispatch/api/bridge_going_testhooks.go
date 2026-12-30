@@ -28,6 +28,8 @@ var ErrGoingRunGoneForTest = errGoingRunGone
 
 type GoingCancellationForTest = goingCancellation
 
+type GoingCapabilityForTest = goingCapability
+
 type GoingCatalogueBodyForTest = goingCatalogueBody
 
 type GoingContextInputForTest = goingContextInput
