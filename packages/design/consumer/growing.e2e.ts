@@ -186,9 +186,9 @@ test("a growing text area is exactly as high as its lines where its place takes 
   await open(page, 1440);
   const flush = page.getByRole("textbox", { name: "Notes as high as their lines" });
   const line = await flush.evaluate((node) => Number.parseFloat(getComputedStyle(node).lineHeight));
-  expect(await drawn(page, flush)).toEqual({ height: line, scrolls: false });
+  expect.soft(await drawn(page, flush)).toEqual({ height: line, scrolls: false });
   await flush.fill("1\n2\n3");
-  expect(await drawn(page, flush)).toEqual({ height: 3 * line, scrolls: false });
+  expect.soft(await drawn(page, flush)).toEqual({ height: 3 * line, scrolls: false });
 
   await page.emulateMedia({ forcedColors: "active" });
   expect(
@@ -203,8 +203,8 @@ test("a growing text area is exactly as high as its lines where its place takes 
       return `${outlineWidth} ${outlineStyle}, ${outlineOffset} outside`;
     });
   };
-  expect(await outline("Notes as high as their lines")).toBe("2px solid, -1px outside");
-  expect(await outline("Notes in a line of its own look")).toBe("2px solid, 2px outside");
+  expect.soft(await outline("Notes as high as their lines")).toBe("2px solid, -1px outside");
+  expect.soft(await outline("Notes in a line of its own look")).toBe("2px solid, 2px outside");
 });
 
 test("a growing text area opens at the height of its draft, grows for text that the page sets, and shrinks when a paste takes lines away or the text is deleted", async ({

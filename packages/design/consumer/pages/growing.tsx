@@ -42,7 +42,7 @@ export function Page() {
       <div className="flex rounded-md border border-border p-2 text-lg focus-within:border-focus">
         <GrowingTextarea focusShownBy="container" label="Notes in a line of its own look" />
       </div>
-      <div style={{ "--growing-pad": "0px", "--growing-focus-offset": "-1px" } as CSSProperties}>
+      <div style={{ "--growing-pad": "1px", "--growing-focus-offset": "-1px" } as CSSProperties}>
         <GrowingTextarea focusShownBy="container" label="Notes as high as their lines" />
       </div>
       <div className="h-screen rounded-md bg-surface-hover" />

@@ -8,7 +8,7 @@ const LOOK = {
   outline:
     "[--growing-frame:calc(1rem+2px)] [--growing-least:2.75rem] any-pointer-coarse:[--growing-floor:2.75rem] rounded-lg border border-border-strong bg-surface-recessed px-3 py-2 text-sm font-normal text-text focus:border-focus aria-invalid:border-danger data-palette:placeholder:text-empty-state max-xl:text-[1rem]",
   container:
-    "[--growing-frame:calc(2*var(--growing-pad,1px))] [--growing-least:0px] min-w-0 bg-transparent py-[var(--growing-pad,1px)] [font:inherit] placeholder:truncate placeholder:text-empty-state focus-visible:outline-hidden forced-colors:focus-visible:outline-offset-[var(--growing-focus-offset,2px)]",
+    "[--growing-frame:calc(2*var(--growing-pad,1px))] [--growing-least:0px] min-w-0 bg-transparent py-[var(--growing-pad,1px)] [font:inherit] placeholder:truncate placeholder:text-empty-state focus-visible:outline-hidden forced-colors:focus-visible:outline-offset-[2px]",
 } as const;
 
 export type GrowingTextareaProps = Omit<

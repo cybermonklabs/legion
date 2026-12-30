@@ -23,7 +23,7 @@ const WRITING = dispatchWritingBox("conversation-composer", "comment");
 
 const LINE_DOORS: readonly RefPickerDoor[] = ["all", "parties"];
 
-const LINE_LOOK = `w-full min-w-0 text-page-ink ${lineBoxFlush}`;
+const LINE_LOOK = `w-full min-w-0 text-page-ink [--growing-pad:1px] [--growing-limit:150px]`;
 
 const CHECK_LOOK = `block w-full resize-none border-0 ${bgTransparent} p-0 text-page-ink outline-none placeholder:text-page-quiet`;
 
