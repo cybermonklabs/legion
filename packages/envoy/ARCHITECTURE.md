@@ -802,7 +802,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The intake's head write, the reconcile's refresh, backfill and partial completion, and a merge's completion read the comparison of the base and the head once and file its commit keys under a version that no parser version equals.
   Those keys then decide the pull request at its merged head and base branch: only a read that shows the pull request merged, in the row's own repository, at that head and base, with its last commit at the head, files keys under that version, and a merged pull request's head and base no longer move.
   Intake completion, partial completion and backfill apply one verified read in a fenced transaction under the existing repository and head locks.
-  It creates no head row: without a head it computes the qualified delivery verdict; an existing merged head with absent or mismatched immutable IDs, unless it was read through a fork, leaves the application not applied and the head due for an authenticated refresh, without borrowing delivery identity.
+  It creates no head row: without a head it computes the qualified delivery verdict; an existing merged head of the delivery's own repository with absent or mismatched immutable IDs leaves the application not applied and the head due for an authenticated refresh, without borrowing delivery identity.
   A stored open or closed head that is not newer than the answer becomes merged in that transaction, with the credit of the whole history, because a merge is final on GitHub.
   A head read through a fork is judged against the fork, not the delivery's repository, so the transaction changes neither that head's facts nor its credit.
   The delivery row takes the inputs of the fork's judgement and that head's issue, and the stored pass makes it follow the head and never moves the head's credit.
@@ -826,7 +826,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Where the head shares no ID with the response, or no head row exists, it refuses a response under any name where a delivery row's merge commit and merge time both differ from the response's.
   The intake's write of a head and a head's refresh accept a response under the row's own name.
   A parent's pull request held through a fork uses the fork's recorded repository ID and its stored head commit, never the fork's own delivery row with the same number.
-  A contradiction refuses that history read; an unidentified delivery stays on its existing retry delay, and one whose head contradicts the response waits so until an event or a refresh writes that head.
+  A contradiction refuses that history read; an unidentified delivery stays on its existing retry delay, and one refused because its head contradicts the response waits so until an event or a refresh writes that head.
   A refused long-head read certifies no history, but its ordinary head write can store the answer's IDs, so that refusal does not promise to last beyond the pass.
 
 - An accepted head write separately certifies direct, cut-list or whole-history credit at the identity, head, base and credit its guarded statement returned, after its input and key writes; any statement naming its credit, attribution inputs or coordinates invalidates that certificate, including an older build's same-value write.

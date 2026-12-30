@@ -382,21 +382,21 @@ func markHeadNotStored(err error) error {
 // incomplete and unread instead.
 //
 // A delivery step applies its verified history through one fenced transaction
-// (applyVerifiedHistory), using a captured head-row version and each listed delivery-row version.
-// A superseded read certifies nothing. The transaction creates no head row: it applies to an
-// existing head and all delivery spellings, and marks proof and immutable ids only on the rows its
-// guarded statements returned. With no head it computes the qualified delivery verdict itself.
-// An existing merged head supplies its entire identity tuple, including missing ids. An existing
-// open or closed head that is not newer than the answer becomes merged in that transaction. An
-// answer that contradicts an id of the head, or that shares none with it and is another merge than
-// the delivery's, is refused before, unless the head is a merged one of the delivery's own
-// repository, whose refresh writes the answer's ids (identifiedPullRequest). A head read through a
-// fork is judged against the fork: the transaction changes neither its facts nor its credit, gives
-// the delivery the inputs of that judgement and the head's issue (followForkHead), and marks the
-// head due for its own refresh where the answer shows more than it holds, an open one or a merged
-// one whose long history was never read whole. Unknown legacy credit is recovered only from
-// matching current payload metadata and immutable history, not from an older envelope's text. A
-// body-cut event leaves its head incomplete while delivery stores the history's keys. A complete
+// (applyVerifiedHistory), using a captured head-row version and each listed delivery-row version. A
+// superseded read certifies nothing. The transaction creates no head row: it applies to an existing
+// head and all delivery spellings, and marks proof and immutable ids only on the rows its guarded
+// statements returned. With no head it computes the qualified delivery verdict itself. An existing
+// merged head of the delivery's own repository supplies its entire identity tuple, including
+// missing ids. An existing open or closed head that is not newer than the answer becomes merged in
+// that transaction. An answer that contradicts an id of the head, or that shares none with it and
+// is another merge than the delivery's, is refused before, unless the head is a merged one of the
+// delivery's own repository, whose refresh writes the answer's ids (identifiedPullRequest). A head
+// read through a fork is judged against the fork: the transaction changes neither its facts nor its
+// credit, gives the delivery the inputs of that judgement and the head's issue (followForkHead),
+// and marks the head due for its own refresh where the answer shows more than it holds, an open one
+// or a merged one whose long history was never read whole. Unknown legacy credit is recovered only
+// from matching current payload metadata and immutable history, not from an older envelope's text.
+// A body-cut event leaves its head incomplete while delivery stores the history's keys. A complete
 // write of a merged head from a list that may be cut (a results write, the read-through of a
 // recorded result: PullRequestHead.cutList) takes, under the lock, the issue the keys a whole read
 // stored at its head and base after its own read name, where there are such keys, so it does not
@@ -439,9 +439,10 @@ func markHeadNotStored(err error) error {
 //     timer reads again an hour on (PullRequestHead.owesRead), a delivery step's write over a row
 //     that the same event's cut body left incomplete (applyVerifiedHistory), and an envelope that
 //     does not say the pull request's state (envelopeHeadState);
-//   - a delivery step that finds a merged head, not read through a fork, whose ids are missing or
-//     differ from the answer's, whose head commit or base branch differs, or whose long history
-//     was never read whole and whose credit is of unknown origin (applyVerifiedHistory);
+//   - a delivery step that finds a merged head of the delivery's own repository whose ids are
+//     missing or differ from the answer's, whose head commit or base branch differs, or whose
+//     credit of unknown origin a long history cannot recover, because the answer is older than the
+//     head's last event (applyVerifiedHistory);
 //   - a delivery step whose head was read through a fork and is open, or merged with a long history
 //     that was never read whole (followForkHead);
 //   - an event's copy no newer than the row that conflicts on state, head, base branch, or an
@@ -454,6 +455,7 @@ func markHeadNotStored(err error) error {
 //     closed event reaching Dispatch (LeaveClosedHeadsUnread);
 //   - a failed whole-history read that clears a certified cut-list credit and does not stamp the
 //     row (above);
+//   - a write older than a cut-list credit that keeps that credit (keepCutListCredit);
 //   - an event or refresh whose attribution a change of what it reads from Dispatch, a link most
 //     often, overtook before its write (the write judges the pull request again in its own
 //     transaction), one whose whole history GitHub refused for good included.
