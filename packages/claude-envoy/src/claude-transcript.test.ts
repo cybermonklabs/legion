@@ -682,6 +682,75 @@ test("a batch of parallel tool calls comes back with every call and every result
   ])
 })
 
+function at(offset: number) {
+  return { timestamp: new Date(AT + offset).toISOString() }
+}
+
+async function reloadedTexts(rows: readonly object[]) {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  await mkdir(project, { recursive: true })
+  await writeFile(
+    join(project, `${SESSION}.jsonl`),
+    rows.map((row) => `${JSON.stringify(row)}\n`).join(""),
+  )
+  const view = liveView(configDir)
+  await view.restore()
+  return view
+    .replayed()
+    .flatMap(({ parts }) => parts.flatMap((part) => (part.type === "text" ? [part.text] : [])))
+}
+
+test.each([
+  [5_000, ["the first question", "the first answer", "the second question", "the second answer"]],
+  [5_001, ["the second question", "the second answer"]],
+])(
+  "a row whose parent the transcript lacks goes on from a row %i ms before it as Claude Code resumes it",
+  async (gap, shown) => {
+    const rows = [
+      { ...user("q1", null, "the first question"), ...at(0) },
+      { ...assistant("a1", "q1", "msg_1", 0, text("the first answer")), ...at(1_000) },
+      { ...user("q2", "lost", "the second question"), ...at(1_000 + gap) },
+      { ...assistant("a2", "q2", "msg_2", 0, text("the second answer")), ...at(2_000 + gap) },
+    ]
+    expect(await reloadedTexts(rows)).toEqual(shown)
+  },
+)
+
+test("an answer Claude Code wrote above the prompt it answers shows once after a reload", async () => {
+  const rows = [
+    { ...user("q1", null, "the first question"), ...at(0) },
+    { ...assistant("a2", "q2", "msg_2", 0, text("the second answer")), ...at(11_000) },
+    { ...assistant("a1", "q1", "msg_1", 0, text("the first answer")), ...at(1_000) },
+    { ...user("q2", "a1", "the second question"), ...at(10_000) },
+  ]
+  const shown = [
+    "the first question",
+    "the first answer",
+    "the second question",
+    "the second answer",
+  ]
+  expect((await reloadedTexts(rows)).toSorted()).toEqual(shown.toSorted())
+})
+
+test("a row whose parent the walk already took goes on from the row before it in time as Claude Code resumes it", async () => {
+  const rows = [
+    { ...user("q1", null, "the first question"), ...at(0) },
+    { ...assistant("a1", "q1", "msg_1", 0, text("the first answer")), ...at(1_000) },
+    { ...user("aside", "q2", "a row of the second question"), ...at(3_900) },
+    { ...user("q2", "lost", "the second question"), ...at(4_000) },
+    { ...assistant("a2", "q2", "msg_2", 0, text("the second answer")), ...at(4_500) },
+  ]
+  const shown = [
+    "the first question",
+    "the first answer",
+    "a row of the second question",
+    "the second question",
+    "the second answer",
+  ]
+  expect(await reloadedTexts(rows)).toEqual(shown)
+})
+
 test("a transcript that keeps growing by appends while it is read is still read", async () => {
   const configDir = temp()
   const project = join(configDir, "projects", "-workspace")

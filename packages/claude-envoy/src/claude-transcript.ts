@@ -602,11 +602,13 @@ function activeRows(native: JsonlIndex<NativeRow>, inFileOrder = false): NativeR
   const chain: NativeRow[] = []
   const visited = new Set<string>()
   const seenResults = new Set<string>()
-  let leaf = native.leaf
-  while (leaf !== undefined && !visited.has(leaf)) {
-    const row = native.rows.get(leaf)
+  let leaf = resumedLeaf(native)
+  while (leaf !== undefined) {
+    const row =
+      (visited.has(leaf) ? undefined : native.rows.get(leaf)) ??
+      parentByTime(native, chain.at(-1), visited)
     if (row === undefined) break
-    visited.add(leaf)
+    visited.add(row.uuid)
     chain.push(row)
     for (const result of row.append?.results ?? []) seenResults.add(result.toolCallId)
     leaf = row.parent
@@ -647,6 +649,49 @@ function activeRows(native: JsonlIndex<NativeRow>, inFileOrder = false): NativeR
   }
   if (chain.length === chainLength) return chain.reverse()
   return chain.sort((left, right) => left.start - right.start)
+}
+
+function resumedLeaf({ leaf, rows }: JsonlIndex<NativeRow>): string | undefined {
+  if (leaf === undefined) return undefined
+  const children = new Map<string, NativeRow[]>()
+  for (const row of rows.values()) {
+    if (row.parent === undefined) continue
+    const siblings = children.get(row.parent)
+    if (siblings === undefined) children.set(row.parent, [row])
+    else siblings.push(row)
+  }
+  const seen = new Set([leaf])
+  const below = [...(children.get(leaf) ?? [])]
+  let newest: NativeRow | undefined
+  for (let row = below.pop(); row !== undefined; row = below.pop()) {
+    if (seen.has(row.uuid)) continue
+    seen.add(row.uuid)
+    below.push(...(children.get(row.uuid) ?? []))
+    const later =
+      newest === undefined ||
+      ((row.time ?? Number.NEGATIVE_INFINITY) - (newest.time ?? Number.NEGATIVE_INFINITY) ||
+        row.start - newest.start) > 0
+    if (later) newest = row
+  }
+  return newest?.uuid ?? leaf
+}
+
+const PARENT_BY_TIME_MS = 5_000
+
+function parentByTime(
+  { rows }: JsonlIndex<NativeRow>,
+  child: NativeRow | undefined,
+  walked: ReadonlySet<string>,
+): NativeRow | undefined {
+  const time = child?.time
+  if (time === undefined) return undefined
+  let closest: NativeRow | undefined
+  for (const row of rows.values()) {
+    if (walked.has(row.uuid) || row.time === undefined || row.time > time) continue
+    if (time - row.time > PARENT_BY_TIME_MS) continue
+    if (closest?.time === undefined || row.time > closest.time) closest = row
+  }
+  return closest
 }
 
 interface TimelinePlaces {
