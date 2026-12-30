@@ -577,6 +577,10 @@ A file whose times changed and whose bytes, kind, permissions and target did not
 ## Running all again
 
 `incremental-engine run --force` runs each unit that it settles, whatever holds, and `status --force` says so of each.
+Where such a unit fails and an earlier result of it still holds, the same content gave a result once and none now.
+Nobody knows which of the two is right, so the engine withdraws the earlier results, says so on standard error, and the next run starts the unit.
+A result of that next run is kept as any other.
+Where something that the unit uses changed meanwhile, or the unit did not run because of another one, the earlier results stay.
 Do not answer `may_keep` with null for this: null means that the unit can never be kept, so it goes into the record of that run, and the next run cannot use that record.
 
 ## If something else holds the order
