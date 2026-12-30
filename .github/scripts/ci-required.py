@@ -76,7 +76,6 @@ PUBLISH_ORDER = {
 }
 
 KNOWN_FAILURES = {
-    '//packages/envoy/internal/dispatch/delivery:delivery_test_shard_13',
 }
 
 

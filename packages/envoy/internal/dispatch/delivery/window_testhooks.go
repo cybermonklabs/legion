@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -70,7 +72,13 @@ func RecordWindowEnvelope(ctx context.Context, pool *store.Pool, repos []string,
 	if err := json.Unmarshal([]byte(payload), &fields); err != nil {
 		return false, err
 	}
-	return recordWindowFields(withWindowReadAt(ctx, windowObservedAt(ctx)), pool, repos, flatPayload(fields), fields)
+	var wrote bool
+	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		var err error
+		wrote, err = recordWindowFields(withWindowReadAt(ctx, windowObservedAt(ctx)), tx, repos, flatPayload(fields), fields)
+		return err
+	})
+	return wrote, err
 }
 
 // RecordWindowEvents journals an envelope without writing facts or claiming delivery.

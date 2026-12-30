@@ -155,4 +155,4 @@ func getSessionGroup(context.Context, store.Queryer, string) (SessionGroup, erro
 
 func lockSessionGroups(context.Context, pgx.Tx) error { return errNeedsTag }
 
-func queueLockChanges(*pgx.Batch) { panic(errNeedsTag) }
+func queueLockChanges(*store.LockBatch) { panic(errNeedsTag) }
