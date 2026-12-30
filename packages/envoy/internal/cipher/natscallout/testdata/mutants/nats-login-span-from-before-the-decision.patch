@@ -1,8 +1,7 @@
-# nats-login-span-from-before-the-decision: a login's span is counted from before its decision, so it is longer by the time that the decision took.
+# nats-login-span-from-before-the-decision: a login's span is counted from before its decision, so it is longer by the time that the decision took. The fault starts the relative caps at the decision's end, so counting from receipt adds the decision time to the configured login lifetime.
 # package: ./internal/cipher/natscallout/
 # must fail: TestEveryAdmittedUserExpiresWithin900Seconds/a_session_whose_token_lives_an_hour
 # must fail: TestEveryAdmittedUserExpiresWithin900Seconds/service_operator
-# The fault starts the relative caps at the decision's end, so counting from receipt adds the decision time to the configured login lifetime.
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
 @@ -311,7 +311,7 @@
