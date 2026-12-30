@@ -542,6 +542,10 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		if g.broker != nil {
 			answer = `{"id":1,"full_name":"` + windowOffRepo + `","default_branch":"main","private":true}`
 		}
+	case "GET " + windowOffRepoPath + "/pulls/7", "GET " + windowOffRepoPath + "/pulls/8":
+		// The delivery reconcile reads an open pull request's head again at its interval. A pull
+		// request GitHub does not find leaves its issue unread, and the evaluator then posts no check.
+		window, answer = false, g.pullRequest(strings.HasSuffix(label, "/8"))
 	case "POST /app/installations/1/access_tokens":
 		var grant struct {
 			Permissions   map[string]string `json:"permissions"`
@@ -618,6 +622,20 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(status)
 	_, _ = fmt.Fprint(w, answer)
+}
+
+func (g *windowOffGitHub) pullRequest(peer bool) string {
+	number, issue, ref, head := 7, "ACME-1", "feature", windowOffHead
+	if g.broker != nil {
+		head = g.broker.head
+	}
+	if peer {
+		number, issue, ref, head = 8, "ACME-2", "queued", g.broker.peer
+	}
+	return fmt.Sprintf(`{"number":%d,"state":"open","title":%q,"body":%q,"html_url":%q,"created_at":"2026-01-01T00:00:00Z",
+		"head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}}}`,
+		number, issue+": Window test", "Dispatch: "+issue, fmt.Sprintf("https://github.com/%s/pull/%d", windowOffRepo, number),
+		ref, head, windowOffRepo, windowOffRepo)
 }
 
 func (g *windowOffGitHub) graphQL(query string, variables map[string]any) (kind, data string) {
