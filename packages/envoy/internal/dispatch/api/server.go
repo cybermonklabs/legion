@@ -44,10 +44,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 
-	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
-	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -158,23 +156,18 @@ type DepsInput struct {
 	// (startCompactionQueue) would run for the rest of the process.
 	Docs docs.API
 	// RewriteDefine is Rewrite and Define; nil is none. See Deps.RewriteDefine.
-	RewriteDefine *core.RewriteDefine
-	// TestModels are the models the Dispatch-Test-Model header may name; see Deps.TestModels.
-	TestModels               map[string]reviewer.Model
+	RewriteDefine            *core.RewriteDefine
 	Events                   *events.Broker
 	ResolveWriteDestinations core.WriteDestinationResolver
 	// Files is the uploaded-file store; nil keeps files in Postgres. See Deps.Files.
 	Files files.Store
+
+	// TestHooks is the test hooks' switch; see Deps.TestHooks.
+	TestHooks core.TestHooks
 	// LargeFileStorage is DISPATCH_LARGE_FILE_STORAGE. See Deps.LargeFileStorage.
 	LargeFileStorage string
-	TestHooksEnabled bool
 	// InvocationsDeclared is DISPATCH_INVOCATIONS. See Deps.InvocationsDeclared.
 	InvocationsDeclared bool
-	// SafeDeleteHooks are the safe delete's test switches; see Deps.SafeDeleteHooks.
-	SafeDeleteHooks *safedeletehooks.Switches
-	// BeforeDeliveryCommit is for test processes only (cmd/dispatch:
-	// DISPATCH_TEST_DELIVERY_COMMIT); see Deps.BeforeDeliveryCommit.
-	BeforeDeliveryCommit func(ctx context.Context, postKind, postID string) error
 	// Notices is the process's one shared LISTEN hub, on which register registers the relay's
 	// settle notices a waiting request reads (delivery_intent_wait.go); see Deps.Notices. Its
 	// caller runs the hub after it builds the server, since a hub takes no registration once it
@@ -182,7 +175,7 @@ type DepsInput struct {
 	Notices *pglisten.Hub
 	// CredentialCheck replaces how often the document and live sockets resolve their caller again
 	// (Deps.CredentialCheck). Zero keeps one second; only a test process sets another
-	// (cmd/dispatch: DISPATCH_TEST_CREDENTIAL_CHECK, under the test hooks).
+	// (cmd/dispatch: DISPATCH_TEST_CREDENTIAL_CHECK, in dispatchd-test).
 	CredentialCheck time.Duration
 	// RouteRosterTTL replaces the five seconds a stored listener answer serves issue reads and
 	// agents lists; see Deps.RouteRosterTTL.
@@ -311,7 +304,6 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		SearchDeps:               newSearchDeps(input.SearchDepsInput),
 		GoingDeps:                core.GoingDeps(input.GoingDepsInput),
 		RewriteDefine:            input.RewriteDefine,
-		TestModels:               input.TestModels,
 		Envoy:                    directory,
 		Events:                   input.Events,
 		ResolveWriteDestinations: input.ResolveWriteDestinations,
@@ -324,10 +316,8 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		DeploysDeps:              core.DeploysDeps(input.DeploysDepsInput),
 		Files:                    input.Files,
 		LargeFileStorage:         input.LargeFileStorage,
-		TestHooksEnabled:         input.TestHooksEnabled,
+		TestHooks:                input.TestHooks,
 		InvocationsDeclared:      input.InvocationsDeclared,
-		SafeDeleteHooks:          input.SafeDeleteHooks,
-		BeforeDeliveryCommit:     input.BeforeDeliveryCommit,
 		Notices:                  input.Notices,
 		CredentialCheck:          check,
 		RouteRosterTTL:           input.RouteRosterTTL,
@@ -405,7 +395,7 @@ type RouteMux interface {
 // which every events subscription reads and which starts its own listening connection on the
 // first of them, also on lifetime. lifetime is the process's own context, cancelled when the
 // server is shutting down (server.lifetime says what else it ends).
-// With Deps.TestHooksEnabled and a Store, the server also holds the test hooks' listening
+// With Deps.TestHooks on and a Store, the server also holds the test hooks' listening
 // connection (test_hooks_fanout.go), started here, also on lifetime. The returned Background's
 // Wait blocks until every keyed write's handler, every delivery a handler detached from its
 // request (a broadcast's recipients) and the comment lists' warm-up (WarmCommentLists) have
@@ -541,9 +531,7 @@ func (s *server) waitBackground() {
 	s.DeliveryHub.Wait()
 	s.EventRelay.Wait()
 	s.HorizonObserver.Wait()
-	if s.TestHooks != nil {
-		s.TestHooks.Wait()
-	}
+	s.waitTestHooks()
 }
 
 // register is Register, answering the server it mounted, whose delivery hub and event stream
@@ -551,7 +539,7 @@ func (s *server) waitBackground() {
 // must stay cheap and must not dial or read the nil Store: whatever reaches the database or the
 // network starts later, from a handler, the relay's first subscriber or the hub's, or on a
 // goroutine of its own, as the event log's boot mark does (takeBootMark), for a server that has a
-// Store. The test hooks' listener is one of those: it needs Deps.TestHooksEnabled and a Store and
+// Store. The test hooks' listener is one of those: it needs Deps.TestHooks on and a Store and
 // dials on a goroutine of its own, since a process has to be listening before another process
 // calls a hook.
 func register(mux RouteMux, lifetime context.Context, deps core.Deps) *server {
@@ -616,16 +604,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 		deps.Notices.OnConnected(s.SocketAccess.Invalidate)
 		deps.Notices.OnConnected(s.SessionRecords.Forget)
 	}
-	// A test process's hold or rollback of every delivery write (Deps.BeforeDeliveryCommit) is
-	// the server's own seam, with the write's transaction dropped: the setting that sets it names
-	// the post alone, and the seam's other callers are this package's tests, which read the
-	// transaction.
-	if deps.BeforeDeliveryCommit != nil {
-		hook := deps.BeforeDeliveryCommit
-		s.BeforeDeliveryCommit = func(ctx context.Context, _ pgx.Tx, write core.DeliveryWrite) error {
-			return hook(ctx, write.PostKind, write.PostID)
-		}
-	}
+	s.wireDeliveryCommitHook()
 	registerDocumentsState(s, deps)
 	registerResultsMetrics(s, deps)
 	s.AuthSeconds = registerAuthSeconds(deps.Metrics)
@@ -634,9 +613,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	registerAgentsState(s, deps)
 	s.registerInstruments(deps.Metrics)
 	s.DeliveryHub = newDeliveryHub(s, lifetime, hubClockOf{s.Clock()})
-	if deps.TestHooksEnabled && deps.Store != nil {
-		s.TestHooks = startTestHookFanout(s, lifetime)
-	}
+	s.startTestHooks(lifetime)
 	s.OpenAPIV2Handler = s.getOpenAPIV2
 	routes := s.routes()
 	s.ResultsRefusal = resultsOnlyRefusal(routes)
@@ -675,7 +652,7 @@ func (s *server) mountRouteTable(mux RouteMux, routes []core.ApiRoute) {
 	v2Routes := servedAt(core.ApiV2, routes)
 	composedV2 := servedAt(core.ApiV2, composed)
 	s.RouteIndexV2 = routeIndexV2Entries(composedV2)
-	s.openAPI.routes, s.CapabilityRoutes = v2Routes, composedV2
+	s.openAPI.routes, s.CapabilityRoutes = s.servedOpenAPIRoutes(v2Routes), composedV2
 	s.openAPI.invocationsDeclared = s.Deps.InvocationsDeclared
 	// The single reads GET /api/v2/reference-reads answers, each behind its own route's layers
 	// (reference_reads.go); a read it names that the table does not hold refuses the table.

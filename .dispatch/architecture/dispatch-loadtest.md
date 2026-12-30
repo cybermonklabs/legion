@@ -5,6 +5,7 @@ depends_on:
   clock: build
   contracts: build
   dispatch-asks: build
+  dispatch-asks-rows: build
   dispatch-corpora: build
   dispatch-docs: build
   dispatch-documents: build

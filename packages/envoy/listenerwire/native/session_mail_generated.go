@@ -65,10 +65,11 @@ const (
 	SessionCallRefusalBadRequest   = "bad_request"
 	SessionCallRefusalOtherMailbox = "other_mailbox"
 	SessionCallRefusalNoList       = "no_list"
+	SessionCallRefusalListTooLarge = "list_too_large"
 )
 
 // sessionCallRefusals is every code, in SESSION_CALL_REFUSALS's order.
-var sessionCallRefusals = []string{SessionCallRefusalUnavailable, SessionCallRefusalBadRequest, SessionCallRefusalOtherMailbox, SessionCallRefusalNoList}
+var sessionCallRefusals = []string{SessionCallRefusalUnavailable, SessionCallRefusalBadRequest, SessionCallRefusalOtherMailbox, SessionCallRefusalNoList, SessionCallRefusalListTooLarge}
 
 // Generated from SESSION_MAIL_COPY_KINDS.
 const (
