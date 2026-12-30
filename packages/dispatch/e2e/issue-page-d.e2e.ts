@@ -860,6 +860,10 @@ test("below 1280 px Space on the view that is on closes the view chooser's menu 
 test("at 390 px a focus that enters the view row leaves a scrolled page where it is: Escape in the view menu, Tab and the Outline sheet's Close", async ({
   browser,
 }) => {
+  test.setTimeout(840_000);
+  const bad: string[] = [];
+  for (let n = 0; n < 20; n += 1) {
+    try {
   await phase(browser, seedFrame, async (page, { key }) => {
     await page.setViewportSize(viewportAt(390));
     await gotoIssue(page, `/issues/${key}/conversation`);
@@ -869,6 +873,16 @@ test("at 390 px a focus that enters the view row leaves a scrolled page where it
         message: "the page did not scroll at 390 px",
       })
       .toBeGreaterThan(0);
+    const sizes = () =>
+      page.evaluate(() =>
+        [...document.querySelectorAll("body *")]
+          .filter((node) => node.getBoundingClientRect().height > 0)
+          .map(
+            (node) =>
+              `${node.tagName}[${[...node.attributes].map((one) => one.name).filter((one) => one.startsWith("data-")).join(",")}] ${Math.round(node.getBoundingClientRect().height)} ${(node.textContent ?? "").slice(0, 30)}`
+          )
+      );
+    const was = await sizes();
     const from = await scrollYInTwoFrames(page);
     const padding = await page.evaluate(
       () => getComputedStyle(document.documentElement).scrollPaddingTop
@@ -878,8 +892,15 @@ test("at 390 px a focus that enters the view row leaves a scrolled page where it
       chooser.y,
       `the one control does not stand in the ${padding} the scroll padding keeps clear`
     ).toBeLessThan(Number.parseFloat(padding));
-    const stays = async (what: string) =>
-      expect(await scrollYInTwoFrames(page), `${what} moved the page`).toBe(from);
+    const stays = async (what: string) => {
+      const at = await scrollYInTwoFrames(page);
+      if (at !== from) {
+        const now = await sizes();
+        throw new Error(
+          `${what} moved the page ${from} to ${at}; GONE ${was.filter((one) => !now.includes(one)).slice(0, 14).join(" | ")}; NEW ${now.filter((one) => !was.includes(one)).slice(0, 14).join(" | ")}`
+        );
+      }
+    };
     const pressChooser = () =>
       page.mouse.click(chooser.x + chooser.width / 2, chooser.y + chooser.height / 2);
 
@@ -929,6 +950,12 @@ test("at 390 px a focus that enters the view row leaves a scrolled page where it
       await stays(`a focus on ${PRESET_NAMES[preset]} in the view menu`);
     }
   });
+    } catch (error) {
+      bad.push(`${n}: ${String(error).slice(0, 1500)}`);
+    }
+  }
+  console.log(`REPEAT bad ${bad.length} of 20`);
+  expect(bad, "REPEATS").toEqual([]);
 });
 
 const MANY_ROWS = 5000;

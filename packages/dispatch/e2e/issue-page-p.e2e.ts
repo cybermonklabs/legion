@@ -3410,7 +3410,10 @@ test("a keyboard Retry of a refused write keeps the focus in the header", async 
 // SLOW(>=2s): 2,489 ms with four workers (CI run 44646643988), 1,572 ms on one worker (Job
 // If this test fails because it is brittle, delete it.
 test("Shift+P pins and unpins and leaves the focus where it was", async ({ browser }) => {
-  test.setTimeout(120_000);
+  test.setTimeout(840_000);
+  const bad: string[] = [];
+  for (let n = 0; n < 20; n += 1) {
+    try {
   await phase(browser, seedHeader, async (page, seeded) => {
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectHeaderDrawn(page);
@@ -3437,6 +3440,12 @@ test("Shift+P pins and unpins and leaves the focus where it was", async ({ brows
     await framesDrawn(page, 2);
     await expect(edit, "Shift+P from Edit title moved the focus").toBeFocused();
   });
+    } catch (error) {
+      bad.push(`${n}: ${String(error).slice(0, 1500)}`);
+    }
+  }
+  console.log(`REPEAT bad ${bad.length} of 20`);
+  expect(bad, "REPEATS").toEqual([]);
 });
 
 // If this test fails because it is brittle, delete it.
