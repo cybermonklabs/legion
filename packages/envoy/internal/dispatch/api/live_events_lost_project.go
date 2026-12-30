@@ -6,13 +6,13 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 const (
 	projectAccessChanged = "project.access_changed"
 	accessGroupChanged   = "access_group.changed"
-	projectCreated       = "project.created"
 )
 
 const projectLostSQL = `(e.type = 'project.access_changed' and e.payload->>'project' <> all($2::text[]) and (
@@ -68,7 +68,8 @@ func (d *socketEventDelivery) follow(ctx context.Context, after int64, privateNo
 
 func (d *socketEventDelivery) followAccessEvent(ctx context.Context, event model.Event, after int64) (again, ok bool) {
 	viewer, held := socketViewer(d.ctx)
-	if !held {
+	live, streams := d.stream.(*core.LiveSubscriptionStream)
+	if !held || !streams {
 		return false, true
 	}
 	var privateNow *string
@@ -81,14 +82,15 @@ func (d *socketEventDelivery) followAccessEvent(ctx context.Context, event model
 		} else if access.SeesEveryRow(viewer) {
 			return false, true
 		}
-	case accessGroupChanged, projectCreated:
+	case accessGroupChanged:
 		if access.SeesEveryRow(viewer) {
 			return false, true
 		}
 	default:
 		return false, true
 	}
-	current, _, err := d.server.renewedSocketView(ctx, d.stream)
+	live.Socket.ForgetReader()
+	current, _, err := d.server.socketViewContext(ctx, d.stream)
 	if err != nil {
 		endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not resolve the socket's viewer", err: err})
 		return true, false
@@ -103,4 +105,9 @@ func accessChangeOf(event model.Event) (change model.ProjectAccessEventPayload) 
 		return model.ProjectAccessEventPayload{}
 	}
 	return change
+}
+
+func (d *socketEventDelivery) accessEventVisible(event model.Event) bool {
+	viewer, held := socketViewer(d.ctx)
+	return event.Type != projectAccessChanged || !held || access.SeesEveryRow(viewer) || viewer.Reads(accessChangeOf(event).Project)
 }

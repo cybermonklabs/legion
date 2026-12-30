@@ -3,12 +3,10 @@
 package api
 
 import (
-	"context"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -43,8 +41,6 @@ const AgentStreamBufferBytesForTest = agentStreamBufferBytes
 func AgentStreamReplayStateForTest(v *agentStreamReplay) replayAnswer { return v.state }
 
 const AgentStreamRetryForTest = agentStreamRetry
-
-const AgentStreamSightTimeoutForTest = agentStreamSightTimeout
 
 var AnswerReplyForTest = answerReply
 
@@ -226,9 +222,7 @@ var ServerReplayAgentStreamForTest = (*server).replayAgentStream
 
 var ServerSendResolvedDeliveryForTest = (*server).sendResolvedDelivery
 
-func ServerStartAgentSubscriptionForTest(v *server, ctx context.Context, stream core.LiveStreamer, sub, sessionID string) core.LiveSubscription {
-	return v.startAgentSubscription(model.WithSocketReader(ctx, model.ServerReader), stream, sub, sessionID)
-}
+var ServerStartAgentSubscriptionForTest = (*server).startAgentSubscription
 
 var ServerWaitForAgentStopForTest = (*server).waitForAgentStop
 

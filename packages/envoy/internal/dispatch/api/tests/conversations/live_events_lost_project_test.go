@@ -5,7 +5,6 @@ package conversations_test
 import (
 	"bytes"
 	"encoding/json"
-	"net"
 	"slices"
 	"strconv"
 	"sync"
@@ -24,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -122,20 +120,17 @@ type lostProjectRig struct {
 
 func newLostProjectRig(t *testing.T, noticeLost bool) *lostProjectRig {
 	t.Helper()
-	return newLostProjectRigOn(t, storetest.Open(t), noticeLost, testserver.TestServerOptions{}, nil)
-}
-
-func newLostProjectRigOn(t *testing.T, database *store.Store, noticeLost bool, options testserver.TestServerOptions, listen func(net.Listener) net.Listener) *lostProjectRig {
-	t.Helper()
+	database := storetest.Open(t)
 	apitest.SeedPeople(t, database, "alice", bob, carol)
 	fake := clocktest.New(time.Now())
-	options.Store, options.SocketAccessClock = database, fake
-	options.LiveSocketPingClock, options.LiveSocketClock = clocktest.Held(), clocktest.Held()
+	options := testserver.TestServerOptions{
+		Store: database, SocketAccessClock: fake, LiveSocketPingClock: clocktest.Held(), LiveSocketClock: clocktest.Held(),
+	}
 	notices := apitest.NewNoticeHub(database)
 	if !noticeLost {
 		options.Notices = notices.Hub
 	}
-	rig := &lostProjectRig{fake: fake, LiveSocketRig: testserver.NewLiveSocketRig(t, options, listen)}
+	rig := &lostProjectRig{fake: fake, LiveSocketRig: testserver.NewLiveSocketRig(t, options, nil)}
 	if !noticeLost {
 		notices.Run(t)
 	}

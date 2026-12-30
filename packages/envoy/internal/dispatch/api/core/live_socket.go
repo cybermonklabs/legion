@@ -300,8 +300,6 @@ func (socket *LiveSocket) writeStreamFrame(ctx context.Context, queued LiveStrea
 		}
 		queued.from.progress.Written = frame.Position
 		return true
-	case LiveAgentFrame:
-		return queued.from.Withdrawn.Load() || socket.writeFrame(ctx, frame)
 	default:
 		return socket.writeFrame(ctx, queued.frame)
 	}

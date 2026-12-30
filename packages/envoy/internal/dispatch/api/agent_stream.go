@@ -18,7 +18,6 @@ const (
 	agentStreamWatchInterval = 10 * time.Second
 	agentStreamBufferBytes   = 8 << 20
 	agentStreamRetry         = time.Second
-	agentStreamSightTimeout  = 3 * time.Second
 )
 
 func agentStreamSessionID(raw string) (string, string) {
