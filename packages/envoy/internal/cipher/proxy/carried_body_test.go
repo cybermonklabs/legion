@@ -601,6 +601,7 @@ func TestABufferedCallSendsOnlyTheValuesReadAfterItsBody(t *testing.T) {
 		t.Helper()
 		return gitHubWith(t, subscriptions, nil, path, body, status, seen, account, accounts...)
 	}
+	operationQuery := []proxyrules.Allow{{Method: http.MethodPost, PathPrefix: githubGraphQLPath, Operation: proxyrules.OperationQuery}}
 	gitHubByID := func(t *testing.T) bufferedCall {
 		t.Helper()
 		return gitHub(t, false, githubGraphQLPath, enqueueByID("PR_kwDOcT-zys4AAAAB"), http.StatusOK, 3, "beta", "acme", "beta")
@@ -721,8 +722,7 @@ func TestABufferedCallSendsOnlyTheValuesReadAfterItsBody(t *testing.T) {
 			return c
 		}},
 		{"a GitHub GraphQL call whose held body an operation row refuses", func(t *testing.T) bufferedCall {
-			return gitHubWith(t, false, []proxyrules.Allow{{Method: http.MethodPost, PathPrefix: githubGraphQLPath, Operation: proxyrules.OperationQuery}},
-				githubGraphQLPath, enqueueByID("PR_kwDOcT-zys4AAAAB"), http.StatusOK, 3, "beta", "acme", "beta")
+			return gitHubWith(t, false, operationQuery, githubGraphQLPath, enqueueByID("PR_kwDOcT-zys4AAAAB"), http.StatusOK, 3, "beta", "acme", "beta")
 		}},
 		{"a status whose held body the operation row refuses", func(t *testing.T) bufferedCall {
 			c := statusPost(t)
@@ -835,6 +835,20 @@ func TestABufferedCallSendsOnlyTheValuesReadAfterItsBody(t *testing.T) {
 			delete(c.refreshed[routedApp].Slots, requests.GitHubSlot("beta"))
 			got := c.send(t, c.refreshed, tenMinutes)
 			refusedUnsent(t, c.r, got, http.StatusForbidden, codeNoValue, noSlotValue(pair{name: routedApp, slot: requests.GitHubSlot("beta")}))
+		}},
+		{"a GitHub GraphQL call that names its repository by id, whose held body an operation row refuses, after its grant withdrew an installation", func(t *testing.T) {
+			c := gitHubWith(t, false, operationQuery, githubGraphQLPath, enqueueByID("PR_kwDOcT-zys4AAAAB"), http.StatusOK, 3, "beta", "acme", "beta")
+			delete(c.refreshed[routedApp].Slots, requests.GitHubSlot("beta"))
+			got := c.send(t, c.refreshed, tenMinutes)
+			refusedUnsent(t, c.r, got, http.StatusForbidden, codeNoValue, noSlotValue(pair{name: routedApp, slot: requests.GitHubSlot("beta")}))
+		}},
+		{"a GitHub GraphQL call that names its account, whose held body an operation row refuses, after its grant withdrew that account's installation", func(t *testing.T) {
+			body := graphQL(`mutation{addComment(input:{subjectId:"I_1",body:"done"}){clientMutationId}}`, `{}`)
+			c := gitHubWith(t, false, operationQuery, githubGraphQLPath, body, http.StatusOK, 1, "acme", "acme")
+			c.request.Header.Set(proxyrules.CipherRepositoryHeader, "acme/a")
+			delete(c.refreshed[routedApp].Slots, requests.GitHubSlot("acme"))
+			got := c.send(t, c.refreshed, tenMinutes)
+			refusedUnsent(t, c.r, got, http.StatusForbidden, codeNoValue, noSlotValue(pair{name: routedApp, slot: requests.GitHubSlot("acme")}))
 		}},
 	} {
 		t.Run(row.name, row.run)
