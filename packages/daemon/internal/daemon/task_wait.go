@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/wait"
+	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
 func (w *workflowRuntime) scheduleTaskWaits(ctx context.Context, snapshot dispatch.WorkflowSnapshot, team string) error {
@@ -160,6 +161,12 @@ func (r *outbox) deliverTaskWait(ctx context.Context, row record.OutboxRow, task
 		return fmt.Errorf("cannot deliver task wait %s without a session sender", taskWait.ID)
 	}
 	text := fmt.Sprintf("The time of your wait %s came.\nYou waited on this: %s\nContinue the work as it stands. If you must wait more, declare a new wait.", taskWait.ID, taskWait.WaitingOn)
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return r.queueWorkerEvent(ctx, tx, workerevent.Event{Kind: workerevent.Prompt, Issue: row.Issue, Role: "tester", Session: taskWait.Session,
+			Delivery: taskWait.ID, Send: taskWait.ID, Reason: "wake wait_time: " + taskWait.WaitingOn})
+	}); err != nil {
+		return err
+	}
 	if err := r.reportSender(ctx, notify.Message{Target: taskWait.Session, SourceSession: dispatch.DaemonSession(r.dispatchProject),
 		Text: text, IdempotencyKey: record.OutboxPublishKey(row.ID, row.CreatedAt), LiveOnly: true}); err != nil {
 		return err
