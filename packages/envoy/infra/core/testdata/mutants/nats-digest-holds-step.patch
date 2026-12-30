@@ -14,7 +14,7 @@
 +	if err != nil {
 +		return "", err
 +	}
-+	tags, err := confSubjects(confValue(parsed, "server_tags"), "server_tags")
++	tags, err := confStrings(parsed["server_tags"], "server_tags")
 +	if err != nil {
 +		return "", err
 +	}
