@@ -121,6 +121,12 @@ export function MessageBox({
   );
   const words = body.trimStart().startsWith("/") ? body.trim() : body;
   const empty = ownWords(body).trim() === "";
+  const reason =
+    address === undefined
+      ? THREADS_WORDS.choose_first
+      : empty
+        ? THREADS_WORDS.write_first
+        : undefined;
   const send = () => {
     if (empty || sendHeld() || address === undefined) return;
     write.mutate({ body, input: messageInput(words, address) });
@@ -160,13 +166,8 @@ export function MessageBox({
             <PageSend
               busy={held ? ANSWER_LINES.sending : undefined}
               mark={pageChrome}
-              reason={
-                address === undefined
-                  ? THREADS_WORDS.choose_first
-                  : empty
-                    ? THREADS_WORDS.write_first
-                    : undefined
-              }
+              reason={reason}
+              tabIndex={reason === undefined || held ? undefined : -1}
             >
               {CONTROL_LABELS.send}
             </PageSend>

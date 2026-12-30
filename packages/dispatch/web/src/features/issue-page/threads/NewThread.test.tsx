@@ -199,7 +199,7 @@ describe("New thread (R10, R11, R15)", () => {
     }
   });
 
-  test("no agent chosen or no words: Send is refused with its reason, and a press sends nothing", async () => {
+  test("no agent chosen or no words: Send is refused with its reason, Tab passes it, and a press sends nothing", async () => {
     const at = drawWithParties();
     const user = userEvent.setup();
     const create = spyOn(api, "createMessage");
@@ -207,6 +207,9 @@ describe("New thread (R10, R11, R15)", () => {
       const send = sendButton();
       expect(heldNotDisabled(send, "Send"), reason).toBe(true);
       expect(send).toHaveAccessibleDescription(reason);
+      await user.click(messageField());
+      await user.tab();
+      expect(send, `Tab reaches Send: ${reason}`).not.toHaveFocus();
       await user.click(send);
       expect(send).toHaveFocus();
       expect(create).not.toHaveBeenCalled();
@@ -221,6 +224,9 @@ describe("New thread (R10, R11, R15)", () => {
       expect(option(STOPPED_ROLE)).toHaveAttribute("aria-selected", "false");
       expect(sendButton()).not.toHaveAttribute("aria-disabled");
       expect(sendButton()).not.toHaveAccessibleDescription();
+      await user.click(messageField());
+      await user.tab();
+      expect(sendButton(), "Tab passes Send once an agent and words are there").toHaveFocus();
       await user.clear(messageField());
       await refusedFor(THREADS_WORDS.write_first);
     } finally {
@@ -262,6 +268,9 @@ describe("New thread (R10, R11, R15)", () => {
       await waitFor(() => expect(heldNotDisabled(messageField(), "Message")).toBe(true));
       expect(sendButton()).toHaveTextContent(ANSWER_LINES.sending);
       expect(heldNotDisabled(sendButton() as HTMLButtonElement, "Send")).toBe(true);
+      await user.click(messageField());
+      await user.tab();
+      expect(sendButton(), "Tab passes Send while the message is sent").toHaveFocus();
       expect(messageField().value, "the send took the reader's words").toBe(WORDS);
     } finally {
       await act(async () => answered.resolve(CREATED));

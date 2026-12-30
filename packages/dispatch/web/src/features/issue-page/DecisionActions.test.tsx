@@ -384,7 +384,7 @@ test("guard: Keep pressed by keyboard puts the focus on the decision's row at it
   }
 });
 
-test("Send change is refused with its reason while the box is blank, and a press keeps the focus and sends nothing", async () => {
+test("Send change is refused with its reason while the box is blank: Tab passes it, and a press keeps the focus and sends nothing", async () => {
   const posted = answerIssueComments();
   const user = userEvent.setup();
   const { unmount } = renderActions(read, DOCUMENT_TEXT, { page: true });
@@ -399,13 +399,16 @@ test("Send change is refused with its reason while the box is blank, and a press
     expect(send).toHaveAccessibleDescription(DECISION_ACT_WORDS.change_blank);
     await user.type(box, "   ");
     await user.tab();
-    expect(send, "Tab does not reach Send change while the box is blank").toHaveFocus();
-    await user.keyboard("{Enter}");
+    expect(screen.getByRole("button", { name: CONTROL_LABELS.cancel })).toHaveFocus();
     await user.click(send);
+    expect(send).toHaveFocus();
+    await user.keyboard("{Enter}");
     expect(send).toHaveFocus();
     expect(posted).not.toHaveBeenCalled();
 
     await user.type(box, "Use a queue.");
+    await user.tab();
+    expect(send, "Tab passes Send change once the box has words").toHaveFocus();
     expect(send).not.toHaveAttribute("aria-disabled");
     expect(send).not.toHaveAccessibleDescription();
   } finally {

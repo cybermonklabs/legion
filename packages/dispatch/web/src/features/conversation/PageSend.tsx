@@ -11,6 +11,7 @@ export function PageSend({
   onRefusedPress,
   reason,
   reasonShownBy,
+  tabIndex,
 }: {
   readonly busy: string | undefined;
   readonly children: string;
@@ -19,6 +20,7 @@ export function PageSend({
   readonly onRefusedPress?: (() => void) | undefined;
   readonly reason: string | undefined;
   readonly reasonShownBy?: string | undefined;
+  readonly tabIndex?: number | undefined;
 }): ReactNode {
   const pending = held || busy !== undefined;
   return (
@@ -33,6 +35,7 @@ export function PageSend({
             ? reason
             : { id: reasonShownBy, words: reason }
         }
+        tabIndex={tabIndex}
         type="submit"
         variant="primary"
       >

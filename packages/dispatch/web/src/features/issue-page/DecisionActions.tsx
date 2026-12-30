@@ -361,6 +361,7 @@ function ChangeComposer({
     surface: "decision-change-quote",
   });
   const tones = TONES[useTooltips() ? "main" : "page"];
+  const blank = body.trim() === "";
   const field = useRef<MentionFieldHandle | null>(null);
   useLayoutEffect(() => {
     if (focusField) field.current?.textarea()?.focus();
@@ -371,7 +372,7 @@ function ChangeComposer({
       className="flex min-w-0 flex-col gap-1"
       onSubmit={(event) => {
         event.preventDefault();
-        if (body.trim() === "" || pending) return;
+        if (blank || pending) return;
         keepFocusOnRow(event.currentTarget);
         onSend();
       }}
@@ -409,7 +410,8 @@ function ChangeComposer({
         <PaletteScope name={tones.palette}>
           <Button
             pending={pending}
-            refused={!pending && body.trim() === "" ? DECISION_ACT_WORDS.change_blank : undefined}
+            refused={blank && !pending ? DECISION_ACT_WORDS.change_blank : undefined}
+            tabIndex={blank ? -1 : undefined}
             type="submit"
             variant="primary"
             {...pageChrome}
