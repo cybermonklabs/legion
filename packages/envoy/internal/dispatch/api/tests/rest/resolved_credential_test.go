@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -28,30 +29,41 @@ func TestARefusedCallerIsNeitherReadOnlyNorApproveOnly(t *testing.T) {
 	approveOnly := &model.Credential{ApproveOnly: true}
 	refusal := core.ErrorfForTest(apicode.BrokerTokenNotActive, "the secrets broker does not hold this access token as live")
 	carrying := func(caller core.ResolvedCallerForTest) *http.Request {
-		request := httptest.NewRequest(http.MethodGet, "/api/v1/whoami", nil)
+		request := httptest.NewRequest(http.MethodPost, "/api/v1/widgets", nil)
 		return request.WithContext(context.WithValue(request.Context(), core.ResolvedCallerKeyForTest{}, caller))
 	}
+	served := &api.ServerForTest{Server: &core.Server{}}
+	refusedBy := func(request *http.Request) string {
+		t.Helper()
+		response, passed := httptest.NewRecorder(), false
+		api.ServerRefuseLimitedTokenForTest(served, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v1/widgets"}}),
+			func(http.ResponseWriter, *http.Request) { passed = true })(response, request)
+		if passed {
+			return ""
+		}
+		code := apitest.GateRefusalOf(response).Code
+		if code == "" {
+			t.Errorf("the limited-token gate neither passes the request on nor names a refusal: %d %q", response.Code, response.Body.String())
+		}
+		return code
+	}
 
-	if got := core.ReadOnlyCredentialForTest(carrying(*core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Credential: readOnly}, Err: refusal})).Context()); got != nil {
-		t.Errorf("readOnlyCredential of a refused caller holding a read-only credential = %+v; want nil", got)
+	if got := refusedBy(carrying(*core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Credential: readOnly}, Err: refusal}))); got != "" {
+		t.Errorf("the limited-token gate answers a refused caller holding a read-only credential %s; want it passed", got)
 	}
-	if core.ApproveOnlyRequestForTest(carrying(*core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Credential: approveOnly}, Err: refusal}))) {
-		t.Error("approveOnlyRequest of a refused caller holding an approve-only credential = true; want false")
-	}
-
-	if got := core.ReadOnlyCredentialForTest(carrying(*core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Credential: readOnly}})).Context()); got != readOnly {
-		t.Errorf("readOnlyCredential of a resolved read-only caller = %+v; want its credential", got)
-	}
-	if !core.ApproveOnlyRequestForTest(carrying(*core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Credential: approveOnly}}))) {
-		t.Error("approveOnlyRequest of a resolved approve-only caller = false; want true")
+	if got := refusedBy(carrying(*core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Credential: approveOnly}, Err: refusal}))); got != "" {
+		t.Errorf("the limited-token gate answers a refused caller holding an approve-only credential %s; want it passed", got)
 	}
 
-	undecided := httptest.NewRequest(http.MethodGet, "/api/v1/whoami", nil)
-	if got := core.ReadOnlyCredentialForTest(undecided.Context()); got != nil {
-		t.Errorf("readOnlyCredential of a request no layer decided = %+v; want nil", got)
+	if got := refusedBy(carrying(*core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Credential: readOnly}}))); got != contracts.DispatchReadOnlyToken {
+		t.Errorf("the limited-token gate answers a resolved read-only caller %q; want %s", got, contracts.DispatchReadOnlyToken)
 	}
-	if core.ApproveOnlyRequestForTest(undecided) {
-		t.Error("approveOnlyRequest of a request no layer decided = true; want false")
+	if got := refusedBy(carrying(*core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Credential: approveOnly}}))); got != contracts.DispatchApproveOnlyToken {
+		t.Errorf("the limited-token gate answers a resolved approve-only caller %q; want %s", got, contracts.DispatchApproveOnlyToken)
+	}
+
+	if got := refusedBy(httptest.NewRequest(http.MethodPost, "/api/v1/widgets", nil)); got != "" {
+		t.Errorf("the limited-token gate answers a request no layer decided %s; want it passed", got)
 	}
 }
 
