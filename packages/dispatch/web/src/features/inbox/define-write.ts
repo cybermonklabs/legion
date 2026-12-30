@@ -30,7 +30,6 @@ export class DefineFailedError extends Error {
 const defineWrite = defineWriteKind<null>({
   kept: (value): value is null => value === null,
   name: "define",
-  resume: () => undefined,
 });
 
 const DEFINE_REFUSALS: ReadonlySet<string> = new Set(["INTERNAL", "DEFINE_NO_MODEL"]);
@@ -236,6 +235,7 @@ export function runningDefine(
         label: `Definition of “${words}”`,
         method: "POST",
         presentation: "quiet",
+        stored: false,
         subject,
         write: (bounds) => defineAttempt(place, words, bounds),
       })

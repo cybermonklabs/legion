@@ -234,6 +234,23 @@ test("a second press of the same words in the same place joins the running Defin
   expect(await second.definition).toBe(definition);
 });
 
+test("a running Define is not kept over a reload, and its row does not say that it is", async () => {
+  const answer = Promise.withResolvers<Definition>();
+  restores.push(spyOn(api, "defineWords").mockReturnValue(answer.promise));
+  const client = signedIn();
+  const run = runningDefine(client, { ask_id: "ask-1" }, "lease");
+  expect(
+    writesOf(client)
+      .rows()
+      .map(({ label, stored }) => ({ label, stored }))
+  ).toEqual([{ label: "Definition of “lease”", stored: false }]);
+  expect(Object.keys(sessionStorage).filter((name) => name.startsWith("dispatch.write:"))).toEqual(
+    []
+  );
+  answer.resolve(definitionOf());
+  await run.definition;
+});
+
 test("other words start their own Define while the first is running", async () => {
   const lease = Promise.withResolvers<Definition>();
   const shard = Promise.withResolvers<Definition>();
