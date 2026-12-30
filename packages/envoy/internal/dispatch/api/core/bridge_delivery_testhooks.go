@@ -37,6 +37,10 @@ func DeliveryHubNoteThroughForTest(v *deliveryHubNote) int64 { return v.through 
 
 func DeliveryHubRunningForTest(v *DeliveryHub) *duty.Work { return &v.running }
 
+var DeliveryHubViewContextForTest = (*DeliveryHub).viewContext
+
+var DeliveryInputsSQLForTest = deliveryInputsSQL
+
 func DeliveryLiveClassesWithChangesOfForTest(v deliveryLiveClasses) []string { return v.withChanges }
 
 type DeliveryLiveConnForTest = deliveryLiveConn
