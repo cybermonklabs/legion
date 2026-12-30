@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The package comment of `cmd/dispatch` and the comments on `textversions.Run`, `embedqueue.Run` and
+  `embedqueue.RunCounts`, which held text moved out of the server README, are deleted.
+  The boot's advice on `pg_textsearch` gives the statement with its schema, `CREATE EXTENSION
+  pg_textsearch WITH SCHEMA public`, and the help of `merge-bot-check` no longer says that exit 3
+  stands for unreadable or empty evidence alone.
+time: 2026-12-29T04:30:00Z
+custom:
+    Issue: INFRA-7393

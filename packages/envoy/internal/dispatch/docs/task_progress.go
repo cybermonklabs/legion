@@ -183,6 +183,19 @@ func (s *Service) RunTaskProgressReconciliation(ctx context.Context, owed, membe
 	})
 }
 
+// TaskProgressCause is what started a round of the task progress reconciliation's loop
+// (RunTaskProgressReconciliation).
+type TaskProgressCause string
+
+const (
+	// TaskProgressBoot is the round the loop runs as it starts.
+	TaskProgressBoot TaskProgressCause = "boot"
+	// TaskProgressOwed is a round a wake or a due time started: a notification that a commit owed
+	// an issue its count, a change of the registry's membership, the listener hub's signal after a
+	// LISTEN, or the retry of an issue a round could not lock or record.
+	TaskProgressOwed TaskProgressCause = "owed"
+)
+
 const taskProgressOweBatch = 1000
 
 const (
