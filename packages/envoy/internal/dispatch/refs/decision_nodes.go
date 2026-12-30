@@ -436,6 +436,8 @@ func (d DecisionIndexing) Queue(batch *store.WriteBatch) error {
 // whether a row or a current part_of still places them. It runs under the owner's lock, where a probe of graph_nodes
 // for each placed address would grow with the document. No bound made of the prefix alone is right in every
 // collation. placed is materialized: else Postgres can answer min and max by a walk of an index of every document.
+// Each link of a block repeats its address, and to compare two addresses costs more than to hash one, so the links are
+// grouped before min and max compare them.
 // The three checks are one union: Postgres can answer an exists over one table by a hash of all its rows of the document.
 func unheldTypedNodes(ctx context.Context, q store.Queryer, artifactID string, document IndexedVersion, versionAt time.Time, version versionNodes, supertags map[string]string) ([]graphstore.Node, error) {
 	refKey := document.RefKey
@@ -448,7 +450,7 @@ func unheldTypedNodes(ctx context.Context, q store.Queryer, artifactID string, d
 			select t.from_id from graph_tuples t
 			where t.to_kind = 'artifact' and t.to_id = $2 and t.kind = '`+graphstore.TuplePartOf+`'
 			union all
-			select r.node_address from block_refs r where r.artifact_id = $1::uuid and r.node_kind = $3
+			select r.node_address from block_refs r where r.artifact_id = $1::uuid and r.node_kind = $3 group by r.node_address
 		),
 		span as (
 			select min(p.id) as low, max(p.id) as high from placed p
