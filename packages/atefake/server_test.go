@@ -533,6 +533,29 @@ func TestUpdateActorMatchesTheFork(t *testing.T) {
 	if st := status.Convert(err); st.Code() != codes.NotFound || st.Message() != "actor test/actor-missing not found" {
 		t.Fatalf("guarded UpdateActor of a missing actor = %v, want the fork's NotFound \"actor test/actor-missing not found\"", err)
 	}
+	ref, uid := actor(t, c, nil)
+	stale := readActor(t, c, ref).GetMetadata().GetVersion()
+	_, err = resume(t.Context(), c, ref, uid)
+	must(t, err)
+	if readActor(t, c, ref).GetMetadata().GetVersion() == stale {
+		t.Fatalf("resume kept version %d, so no version is stale", stale)
+	}
+	for _, row := range []struct {
+		name  string
+		guard func(*ateapi.ResourceMetadata)
+		msg   string
+	}{
+		{"stale uid", func(m *ateapi.ResourceMetadata) { m.Uid = missing.Metadata.Uid }, "Actor test/counter does not have uid " + missing.Metadata.Uid},
+		{"stale version", func(m *ateapi.ResourceMetadata) { m.Version = stale }, "concurrent update conflict, please retry"},
+	} {
+		before, after, err := updateActor(t, c, ref, func(a *ateapi.Actor) { row.guard(a.Metadata) })
+		if st := status.Convert(err); st.Code() != codes.Aborted || st.Message() != row.msg {
+			t.Fatalf("UpdateActor with a %s = %v, want Aborted %q", row.name, err, row.msg)
+		}
+		if !proto.Equal(before, after) {
+			t.Fatalf("UpdateActor with a %s changed the actor:\nbefore %s\nafter  %s", row.name, before, after)
+		}
+	}
 }
 
 func holdActorUpdate(t *testing.T, s *Server, c ateapi.ControlClient, a *ateapi.Actor) func() error {
@@ -851,6 +874,25 @@ func TestEgressPolicyWritesMatchTheFork(t *testing.T) {
 	created, err := c.CreateActorEgressPolicy(t.Context(), &ateapi.CreateActorEgressPolicyRequest{Actor: ref, EgressPolicy: spec()})
 	must(t, err)
 	uid, version := created.GetMetadata().GetUid(), created.GetMetadata().GetVersion()
+	current := spec()
+	current.Metadata.Uid, current.Metadata.Version = uid, version
+	created, err = c.UpdateActorEgressPolicy(t.Context(), &ateapi.UpdateActorEgressPolicyRequest{Actor: ref, EgressPolicy: current})
+	must(t, err)
+	stale := version
+	uid, version = created.GetMetadata().GetUid(), created.GetMetadata().GetVersion()
+	if version == stale {
+		t.Fatalf("a guarded update kept version %d, so no version is stale", stale)
+	}
+	for _, row := range []struct {
+		meta *ateapi.ResourceMetadata
+		msg  string
+	}{
+		{&ateapi.ResourceMetadata{Atespace: "test", Name: "default", Uid: guarded.Metadata.Uid, Version: version}, "EgressPolicy UID conflict"},
+		{&ateapi.ResourceMetadata{Atespace: "test", Name: "default", Uid: uid, Version: stale}, "EgressPolicy version conflict"},
+	} {
+		_, err = c.UpdateActorEgressPolicy(t.Context(), &ateapi.UpdateActorEgressPolicyRequest{Actor: ref, EgressPolicy: &ateapi.EgressPolicy{Metadata: row.meta}})
+		statusMessage(t, err, codes.Aborted, row.msg)
+	}
 	for _, row := range []struct {
 		opts *ateapi.DeleteOptions
 		msg  string
@@ -865,7 +907,7 @@ func TestEgressPolicyWritesMatchTheFork(t *testing.T) {
 	got, err := c.GetActorEgressPolicy(t.Context(), &ateapi.GetActorEgressPolicyRequest{Actor: ref, Name: "default"})
 	must(t, err)
 	if !proto.Equal(created, got) {
-		t.Fatalf("refused deletes changed the policy:\ncreated %s\ngot     %s", created, got)
+		t.Fatalf("refused writes changed the policy:\nwant %s\ngot  %s", created, got)
 	}
 	deleted, err := c.DeleteActorEgressPolicy(t.Context(), &ateapi.DeleteActorEgressPolicyRequest{Actor: ref, Name: "default", Options: &ateapi.DeleteOptions{Uid: uid, Version: version}})
 	must(t, err)
