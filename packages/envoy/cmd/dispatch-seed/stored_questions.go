@@ -38,7 +38,7 @@ func StoreQuestions(ctx context.Context, databaseURL string, r io.Reader) (store
 		return 0, fmt.Errorf("open database: %w", err)
 	}
 	defer database.Pool.Close()
-	err = withLaterObjects(ctx, database, func() error {
+	err = func(fill func() error) error { return fill() }(func() error {
 		stored, err = storeQuestions(ctx, database, json.NewDecoder(r))
 		return err
 	})
