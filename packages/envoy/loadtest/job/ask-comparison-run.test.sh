@@ -117,7 +117,23 @@ BASH
 }
 
 mkdir -p -- "$scratch/pg-bin" "$scratch/cgroup"
-printf '#!/usr/bin/env bash\nprintf "psql (PostgreSQL) 18.1\\n"\n' >"$scratch/pg-bin/psql"
+cat >"$scratch/pg-bin/psql" <<'BASH'
+#!/usr/bin/env bash
+data=${HOME:-}/../pg/data calls=${HOME:-}/../../calls
+case $* in
+  --version) printf 'psql (PostgreSQL) 18.1\n' ;;
+  *truncate*refs_forms_owed*)
+    : >"$data/forgotten"
+    printf 'forget the indexed texts\n' >>"$calls"
+    ;;
+  *windows_owed_at*)
+    [ -e "$data/forgotten" ] || exit 1
+    [ -e "$data/settled" ] || printf 'embedding windows\n'
+    : >"$data/settled"
+    printf 'read what is owed\n' >>"$calls"
+    ;;
+esac
+BASH
 chmod +x -- "$scratch/pg-bin/psql"
 printf '0-19\n' >"$scratch/cgroup/cpuset.cpus.effective"
 printf '00000000-0000-4000-8000-000000000001\n' >"$scratch/boot-id"
@@ -220,6 +236,8 @@ case_first() {
   said 'the box stayed busier'
   blocks_are 'head-1'
   called '^start base within 10800$'
+  [ "$(grep -E '^(forget|start base within 10800|read what)' "$ASK_WORK/calls" | paste -sd, -)" = 'forget the indexed texts,start base within 10800,read what is owed,read what is owed' ] ||
+    fail 'the first start did not follow the emptied queues, or the database was kept while it owed work'
   run_script 0 1
   blocks_are 'head-1 base-1 control-1'
   not_called '^start base within 10800$'
@@ -232,6 +250,7 @@ case_first() {
   jq -e --arg load "$load" '.open_issues == 490 and .seeded_at_commit == $load and has("seed_seconds") and has("first_start_seconds") and .bytes > 0' "$kept/after.json" >/dev/null || fail 'the kept database does not say what it holds'
   grep -qx 'DISPATCH_ASK_COMPARE_MODEL_TOKENS_PER_MINUTE=325000' "$ASK_WORK"/env-head-* || fail 'the head has not the token limit of production'
   [ "$(cat -- "$ASK_WORK"/env-*-* | grep -cx 'DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE=1000000')" = 3 ] || fail 'a server lacks the quota that it does not start without'
+  [ "$(cat -- "$ASK_WORK"/env-*-* | grep -cx 'DISPATCH_VERSION_PASS=off')" = 3 ] || fail 'a server packs document versions beside a measurement'
   ! grep -q ASK_COMPARE "$ASK_WORK"/env-base-* || fail 'the merge base was given a setting it does not know'
   [ "$(<"$ASK_WORK/root/server-control.txt")" = "$(printf 'the create\nwaits for the comparison\nthe comparison')" ] || fail 'the control is not the head with the patch'
   [ "$(<"$ASK_WORK/verdicts-given")" = "$(printf '5000000 yes\n4000000 no\n3000000 no\n2000000 no')" ] || fail "the verdicts of run 1: $(<"$ASK_WORK/verdicts-given")"

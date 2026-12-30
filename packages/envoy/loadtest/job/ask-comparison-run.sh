@@ -136,6 +136,7 @@ DISPATCH_AZURE_EMBED_ENDPOINT=https://$embed_address
 DISPATCH_AZURE_EMBED_DEPLOYMENT=$embed_deployment
 DISPATCH_AZURE_EMBED_KEY=stub-key
 DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE=1000000
+DISPATCH_VERSION_PASS=off
 SSL_CERT_FILE=$work/stub-embed.pem
 ENV
 }
@@ -172,6 +173,29 @@ restore_data() {
   rm -rf -- "$LOADTEST_ROOT/pg/data"
   gcloud storage cat "$1.tar" | tar -C "$LOADTEST_ROOT/pg" -xf - || fail "could not restore the database from $1.tar"
   logged stack start
+}
+
+forget_indexed_texts() {
+  sql_dispatch -c 'truncate refs_grammar_owed, refs_forms_owed, refs_decisions_forms_owed, refs_decisions_forms_seed_owed,
+    refs_store_forms_owed, refs_result_forms_owed, refs_one_source_owed, refs_one_source_seed_owed' >/dev/null ||
+    fail "could not empty the queues of the texts whose references the seed indexed"
+}
+
+wait_until_nothing_is_owed() {
+  local began=$SECONDS owed
+  while ((SECONDS - began < first_start_seconds)); do
+    owed=$(sql_dispatch -At -c "select concat_ws(', ',
+      case when exists (select from backlink_pending) then 'backlink counts' end,
+      case when exists (select from refs_grammar_owed) or exists (select from refs_forms_owed) then 'references' end,
+      case when exists (select from document_block_versions where windows_owed_at is not null)
+        or exists (select from comment_block_state where windows_owed_at is not null)
+        or exists (select from message_block_state where windows_owed_at is not null)
+        or exists (select from ask_block_state where windows_owed_at is not null) then 'embedding windows' end)") ||
+      fail "could not read what the database $1 owes its server"
+    [ -n "$owed" ] || return 0
+    sleep 1
+  done
+  fail "after ${first_start_seconds}s the database $1 still owes its server work that would run beside a measurement: $owed"
 }
 
 keep_database() {
@@ -211,10 +235,12 @@ keep_database() {
     keep_data "$url/before" "$record"
     logged stack start
   fi
+  forget_indexed_texts
   began=$SECONDS
   start_embedder
   start_dispatch_within "$first_start_seconds" "$work/base.env" "$out/first-start-$name.log"
   seconds=$((SECONDS - began))
+  wait_until_nothing_is_owed "$name"
   database_url >"$work/pg-url"
   stack loadgen ask-comparison ready -pg-file "$work/pg-url" -embedder "$embedder" -quiet-wait "${first_start_seconds}s" -out "$work/ready.json" >"$out/ready-$name.log" 2>&1 ||
     { tail -n 5 -- "$out/ready-$name.log" >&2; fail "the database $name is not ready to be measured (out/ready-$name.log)"; }

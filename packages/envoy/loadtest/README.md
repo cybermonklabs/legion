@@ -5421,7 +5421,9 @@ Its header names the placeholders to fill, each by its name alone, as the lists'
 The negative control is the head with `job/ask-comparison-negative-control.patch`, which makes a create wait for its comparison.
 The script commits it on the head in a second worktree, and stops before it builds or seeds anything when the patch is missing or does not apply.
 
-Each database is kept twice under `$ASK_BUCKET/databases/<name>-<merge base>/`: `before.tar` from before a server started on it, and `after.tar` from after the merge base's first start, once the database was quiet.
+Each database is kept twice under `$ASK_BUCKET/databases/<name>-<merge base>/`: `before.tar` from before a server started on it, and `after.tar` from after the merge base's first start, once the database was quiet and owed its server nothing.
+Before that start, the script empties the queues of texts to index for references, since the seed has indexed them: a server would index each one again, for hours on the larger database.
+Each Dispatch runs with `DISPATCH_VERSION_PASS=off`, so none packs the seeded document versions beside a measurement.
 Every part of a run starts from a fresh `after.tar`.
 
 The script saves each block under `$ASK_BUCKET/$ASK_RUN/<part>/` as soon as it ends, so a start with the same name goes on after the last pair of blocks that is whole, or after the last block of the head where the merge base is not measured.
