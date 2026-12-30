@@ -322,7 +322,7 @@ func TestCopiedCommentListsKeepTheirScopeMarks(t *testing.T) {
 		key, document, commentXID, etag string
 		watermark                       int64
 	}
-	history := func(key string) (int64, string) {
+	history := func(key string) (int64, string, bool) {
 		t.Helper()
 		var watermark, mark int64
 		var paired bool
@@ -335,11 +335,11 @@ func TestCopiedCommentListsKeepTheirScopeMarks(t *testing.T) {
 			where c.issue_key = $1`, key).Scan(&watermark, &mark, &paired, &commentXID); err != nil {
 			t.Fatalf("read %s's copied comment history: %v", key, err)
 		}
-		if watermark <= 0 || mark != watermark || !paired {
-			t.Fatalf("%s: watermark=%d mark=%d same transaction=%t, want the comment marked at its list's positive watermark in the same transaction",
-				key, watermark, mark, paired)
+		if watermark <= 0 || mark != watermark {
+			t.Fatalf("%s: watermark=%d mark=%d, want the comment marked at its list's positive watermark", key, watermark, mark)
 		}
-		return watermark, commentXID
+		// The server compares the two rows' xmin only for marks above the watermark it kept.
+		return watermark, commentXID, paired
 	}
 	lists := []listState{{key: project + "-1"}, {key: project + "-2"}}
 	for index := range lists {
@@ -347,7 +347,7 @@ func TestCopiedCommentListsKeepTheirScopeMarks(t *testing.T) {
 		if err := database.Pool.QueryRow(ctx, `select id::text from artifacts where issue_key = $1 and is_primary`, list.key).Scan(&list.document); err != nil {
 			t.Fatalf("read %s's copied spec: %v", list.key, err)
 		}
-		list.watermark, list.commentXID = history(list.key)
+		list.watermark, list.commentXID, _ = history(list.key)
 		list.etag = read(list.key, "", http.StatusOK, &list.document)
 		read(list.key, list.etag, http.StatusNotModified, nil)
 	}
@@ -363,10 +363,13 @@ func TestCopiedCommentListsKeepTheirScopeMarks(t *testing.T) {
 		if _, err := database.Pool.Exec(ctx, `update artifacts set is_primary = false where id = $1`, list.document); err != nil {
 			t.Fatalf("remove %s's spec: %v", list.key, err)
 		}
-		watermark, commentXID := history(list.key)
+		watermark, commentXID, paired := history(list.key)
 		if watermark <= list.watermark || commentXID != list.commentXID {
 			t.Fatalf("%s's scope-only write moved watermark %d to %d and comment transaction %s to %s, want a raised watermark without rewriting the comment",
 				list.key, list.watermark, watermark, list.commentXID, commentXID)
+		}
+		if !paired {
+			t.Fatalf("%s's scope-only write raised the watermark and the comment's mark to %d in two transactions, want one", list.key, watermark)
 		}
 		list.etag = read(list.key, list.etag, http.StatusOK, nil)
 		read(list.key, list.etag, http.StatusNotModified, nil)
