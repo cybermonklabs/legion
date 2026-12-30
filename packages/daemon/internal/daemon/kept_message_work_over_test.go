@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/notify/rolestandin"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -327,7 +327,7 @@ func planOfTwoTasks(ctx context.Context, tx pgx.Tx, records record.Store) error 
 		}
 		tasks = append(tasks, task)
 		steps = append(steps, record.PlanStep{Issue: keptIssue, Generation: 1, Task: name, Position: 1, Role: string(claim.RoleImplementer),
-			Type: plan.TypeImplementation, AgentKey: "k"})
+			Type: stepplan.TypeImplementation, AgentKey: "k"})
 	}
 	steps = record.NameAgents(nil, nil, nil, steps)
 	if agents := []claim.Agent{steps[0].AgentName(), steps[1].AgentName()}; !slices.Equal(agents, []claim.Agent{"implementer", "implementer"}) {
