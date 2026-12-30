@@ -3,15 +3,60 @@
 package docs
 
 import (
+	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/persistence"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func requireKeptNotAheadOfRow(t *testing.T, kept, row RoomHead, what string) {
+	t.Helper()
+	if kept.Generation > row.Generation || (kept.Generation == row.Generation && kept.Head > row.Head) {
+		t.Fatalf("%s: the kept room head (%d, %d) stands ahead of the row (%d, %d)",
+			what, kept.Generation, kept.Head, row.Generation, row.Head)
+	}
+}
+
+type readerStatements struct {
+	reader atomic.Uint64
+	count  atomic.Int64
+}
+
+func (c *readerStatements) during(read func()) int64 {
+	c.reader.Store(goroutinetest.ID())
+	read()
+	return c.count.Load()
+}
+
+func (c *readerStatements) started(statements int) {
+	if reader := c.reader.Load(); reader != 0 && goroutinetest.ID() == reader {
+		c.count.Add(int64(statements))
+	}
+}
+
+func (c *readerStatements) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	c.started(1)
+	return ctx
+}
+
+func (c *readerStatements) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (c *readerStatements) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	c.started(data.Batch.Len())
+	return ctx
+}
+
+func (c *readerStatements) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (c *readerStatements) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 // TestTheResidentRoomHeadIsNeverAheadOfTheRow: the value a
 // resident room keeps, read with no statement, is the stored row or a pair that row held before

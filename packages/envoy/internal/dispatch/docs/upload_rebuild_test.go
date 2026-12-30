@@ -415,11 +415,6 @@ func TestARebuiltRoomRefusesTheHistoryItReplaced(t *testing.T) {
 	}
 }
 
-func silentMember(t *testing.T, service *Service) func() {
-	t.Helper()
-	return listenerConnection(t, service, uuid.NewString())
-}
-
 func listenerConnection(t *testing.T, service *Service, id string) func() {
 	t.Helper()
 	conn, err := service.store.Pool.Dedicated(context.Background(), store.ListenerApplicationPrefix+id)

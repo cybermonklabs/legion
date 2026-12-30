@@ -22,9 +22,7 @@ import (
 	ygsync "github.com/reearth/ygo/sync"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -61,30 +59,6 @@ func tapPostgresAwareness(t *testing.T, pair processPair) <-chan string {
 		<-stopped
 		_ = listener.Close(context.Background())
 	})
-	return payloads
-}
-
-func tapBusAwareness(t *testing.T, pair processPair) <-chan string {
-	t.Helper()
-	subject, err := envoybus.RoomSubject(pair.artifactID, string(roombus.KindAwareness))
-	if err != nil {
-		t.Fatalf("name the document's awareness subject: %v", err)
-	}
-	payloads := make(chan string, 256)
-	tap, err := pair.roomsB.Subscribe(subject, envoybus.QueueBound{Messages: 256, Bytes: 4 << 20}, func(message envoybus.RoomMessage) {
-		select {
-		case payloads <- string(message.Data):
-		default:
-			t.Errorf("the test read no awareness message on %s", message.Subject)
-		}
-	}, func(message envoybus.RoomMessage) {
-		t.Errorf("the tap dropped an awareness message on %s", message.Subject)
-	})
-	if err != nil {
-		t.Fatalf("tap the document's awareness subject: %v", err)
-	}
-	testcleanup.Add(t, func() { _ = tap.Close() })
-	awaitTap(t, pair)
 	return payloads
 }
 
@@ -379,14 +353,6 @@ func sendPageMessage(t *testing.T, socket *gws.Conn, message []byte) {
 	if err := socket.WriteMessage(gws.BinaryMessage, message); err != nil {
 		t.Fatalf("send a page's message: %v", err)
 	}
-}
-
-func answersFor(service *Service, room string, client uint64) bool {
-	relay := service.awarenessRelay
-	relay.mu.Lock()
-	defer relay.mu.Unlock()
-	_, listed := relay.roomIn(room).local[client]
-	return listed
 }
 
 type hearingRelayHost struct {

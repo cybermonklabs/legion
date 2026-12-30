@@ -4,15 +4,12 @@ import (
 	"context"
 	"fmt"
 	"sync"
-	"sync/atomic"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -40,14 +37,6 @@ func requireKeptRoomHead(t *testing.T, service *Service, artifactID string, gene
 		t.Fatalf("%s: the process holds no room of the document, want the one it loaded", what)
 	}
 	requireRoomHead(t, kept, RoomHead{Generation: generation, Head: head}, what)
-}
-
-func requireKeptNotAheadOfRow(t *testing.T, kept, row RoomHead, what string) {
-	t.Helper()
-	if kept.Generation > row.Generation || (kept.Generation == row.Generation && kept.Head > row.Head) {
-		t.Fatalf("%s: the kept room head (%d, %d) stands ahead of the row (%d, %d)",
-			what, kept.Generation, kept.Head, row.Generation, row.Head)
-	}
 }
 
 func appendAsTheBuildBefore(t *testing.T, database *store.Store, artifactID string) int64 {
@@ -284,36 +273,3 @@ func holdCatchUpLane(t *testing.T, service *Service) (release func()) {
 	testwait.Receive(t, "the catch-up lane to reach the work the test holds it with", reached)
 	return release
 }
-
-type readerStatements struct {
-	reader atomic.Uint64
-	count  atomic.Int64
-}
-
-func (c *readerStatements) during(read func()) int64 {
-	c.reader.Store(goroutinetest.ID())
-	read()
-	return c.count.Load()
-}
-
-func (c *readerStatements) started(statements int) {
-	if reader := c.reader.Load(); reader != 0 && goroutinetest.ID() == reader {
-		c.count.Add(int64(statements))
-	}
-}
-
-func (c *readerStatements) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
-	c.started(1)
-	return ctx
-}
-
-func (c *readerStatements) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-func (c *readerStatements) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
-	c.started(data.Batch.Len())
-	return ctx
-}
-
-func (c *readerStatements) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
-
-func (c *readerStatements) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}

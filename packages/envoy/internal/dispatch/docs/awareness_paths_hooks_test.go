@@ -7,10 +7,44 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func tapBusAwareness(t *testing.T, pair processPair) <-chan string {
+	t.Helper()
+	subject, err := envoybus.RoomSubject(pair.artifactID, string(roombus.KindAwareness))
+	if err != nil {
+		t.Fatalf("name the document's awareness subject: %v", err)
+	}
+	payloads := make(chan string, 256)
+	tap, err := pair.roomsB.Subscribe(subject, envoybus.QueueBound{Messages: 256, Bytes: 4 << 20}, func(message envoybus.RoomMessage) {
+		select {
+		case payloads <- string(message.Data):
+		default:
+			t.Errorf("the test read no awareness message on %s", message.Subject)
+		}
+	}, func(message envoybus.RoomMessage) {
+		t.Errorf("the tap dropped an awareness message on %s", message.Subject)
+	})
+	if err != nil {
+		t.Fatalf("tap the document's awareness subject: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = tap.Close() })
+	awaitTap(t, pair)
+	return payloads
+}
+
+func answersFor(service *Service, room string, client uint64) bool {
+	relay := service.awarenessRelay
+	relay.mu.Lock()
+	defer relay.mu.Unlock()
+	_, listed := relay.roomIn(room).local[client]
+	return listed
+}
 
 func TestAPeerSeesOneCursorChangeOnce(t *testing.T) {
 	t.Parallel()

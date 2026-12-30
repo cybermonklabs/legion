@@ -25,6 +25,69 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func lostChangeNamed(t *testing.T, name string) lostChange {
+	t.Helper()
+	at := slices.IndexFunc(lostChanges, func(change lostChange) bool { return change.name == name })
+	if at < 0 {
+		t.Fatalf("no change of a document's stored state is named %q", name)
+	}
+	return lostChanges[at]
+}
+
+func refuseCommits(t *testing.T, database *store.Store) (refused func() (int64, bool), allow func()) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `
+		create sequence refused_commits;
+		create function refuse_commit() returns trigger language plpgsql as $$
+		begin
+			perform nextval('refused_commits');
+			raise exception 'the test refuses this commit';
+		end $$;
+		create constraint trigger refuse_commit after insert or update of generation, head, removed on doc_room_state
+			deferrable initially deferred for each row execute function refuse_commit();
+		create constraint trigger refuse_commit after insert on artifact_retirements
+			deferrable initially deferred for each row execute function refuse_commit();
+		create constraint trigger refuse_commit after update of closed_at on issues
+			deferrable initially deferred for each row execute function refuse_commit()
+	`); err != nil {
+		t.Fatalf("refuse every commit of a room's stored state: %v", err)
+	}
+	refused = func() (count int64, some bool) {
+		if err := database.Pool.QueryRow(testwait.Context(t),
+			`select case when is_called then last_value else 0 end from refused_commits`).Scan(&count); err != nil {
+			t.Fatalf("count the refused commits: %v", err)
+		}
+		return count, count > 0
+	}
+	return refused, func() {
+		if _, err := database.Pool.Exec(context.Background(), `drop function refuse_commit() cascade`); err != nil {
+			t.Errorf("accept commits again: %v", err)
+		}
+	}
+}
+
+func ownerReading(t *testing.T, rig *lostSignalRig, want string) func() (string, bool) {
+	return func() (string, bool) {
+		standing, err := roomowner.Read(testwait.Context(t), rig.database.Pool, rig.artifactID)
+		if err != nil {
+			t.Fatalf("read the document's owner: %v", err)
+		}
+		return fmt.Sprintf("the document's owner is %q, want %q", standing.Owner, want), standing.Owner == want
+	}
+}
+
+func takeFromOwner(t *testing.T, owner *Service, artifactID string) {
+	t.Helper()
+	testwait.Eventually(t, "the process to own the document whose room it holds", func() bool {
+		return owner.roomOwners.Owns(artifactID)
+	})
+	if _, err := owner.store.Pool.Exec(testwait.Context(t), `
+		update doc_room_state set owner = null, owner_fence = owner_fence + 1 where artifact_id = $1
+	`, artifactID); err != nil {
+		t.Fatalf("take the document from its owner: %v", err)
+	}
+}
+
 func setRoomFaults(t *testing.T, service *Service, settings roombus.FaultSettings) {
 	t.Helper()
 	if service.roomFaults == nil {
