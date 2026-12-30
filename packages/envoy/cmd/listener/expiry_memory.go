@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -81,6 +82,23 @@ func (m *sessionRelays) expirySettled(sessionID string, key session.ExpiryKey) {
 	for record := range m.expiryRecordsLocked(sessionID, key.StreamID) {
 		record.expiry.progress.Answer(key.Sequence)
 	}
+}
+
+func (m *sessionRelays) repeatAnswered(sessionID string, key session.ExpiryKey) {
+	m.framesMu.Lock()
+	defer m.framesMu.Unlock()
+	m.answeredLocked(sessionID, key, slices.Collect(m.expiryRecordsLocked(sessionID, key.StreamID))...)
+}
+
+func (m *sessionRelays) expiryWaits(sessionID string, key session.ExpiryKey) bool {
+	m.framesMu.Lock()
+	defer m.framesMu.Unlock()
+	for record := range m.expiryRecordsLocked(sessionID, key.StreamID) {
+		if record.expiry.progress.Waits(key.Sequence) {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *sessionRelays) expiryRecordsLocked(sessionID, streamID string) func(yield func(*relayRecord) bool) {
@@ -170,10 +188,17 @@ type expiryLook struct {
 func (m *sessionRelays) expiryRelay(sessionID, streamID string) *session.ExpiryProgress {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
+	return m.expiryRelayLocked(sessionID, streamID)
+}
+
+func (m *sessionRelays) expiryRelayLocked(sessionID, streamID string) *session.ExpiryProgress {
+	var relay *session.ExpiryProgress
 	for record := range m.expiryRecordsLocked(sessionID, streamID) {
-		return record.expiry.progress
+		if relay == nil || !record.superseded {
+			relay = record.expiry.progress
+		}
 	}
-	return nil
+	return relay
 }
 
 // lookAtExpiry asks where the consumer of each session stands, and reads the stream only after the last answer. The
@@ -213,32 +238,23 @@ func (m *sessionRelays) lookAtOneExpiry(ctx context.Context, sessionID string) (
 
 // expiryReadOf is what the listener knows of sessionID for a judgement of its record.
 func (m *sessionRelays) expiryReadOf(sessionID string, look expiryLook) session.ExpiryRead {
-	read, _ := m.expiryReadBeside(sessionID, look)
-	return read
-}
-
-func (m *sessionRelays) expiryReadBeside(sessionID string, look expiryLook) (read session.ExpiryRead, relayGone bool) {
 	stream, now := look.stream, m.clk().Now()
 	old := expiryOld(now, stream.MaxAge)
-	read = session.ExpiryRead{
+	read := session.ExpiryRead{
 		StreamID: stream.StreamID, First: max(stream.First, 1), FirstAt: stream.FirstTime.UnixMilli(), MaxAge: stream.MaxAge,
-		Now: now,
+		Now: now, Answered: m.answeredExpiry(sessionID, stream.StreamID),
 	}
 	young := m.expiryYoung(stream.StreamID, old)
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
-	read.Answered = m.answeredExpiryLocked(sessionID, stream.StreamID)
-	var relay *session.ExpiryProgress
-	for record := range m.expiryRecordsLocked(sessionID, stream.StreamID) {
-		relay = record.expiry.progress
+	relay := m.expiryRelayLocked(sessionID, stream.StreamID)
+	if relay != nil {
 		read.Unanswered = relay.Unanswered(old)
-		break
 	}
 	if look.answer != nil {
 		read.Proof = look.answer.Prove(relay, young, old)
-		relayGone = look.answer.Relay != nil && relay == nil
 	}
-	return read, relayGone
+	return read
 }
 
 // writtenExpiry is read as it may be written now. It does not say that the session has caught up where the walk has passed
@@ -262,8 +278,14 @@ func (m *sessionRelays) expiryGone(sessionID string, read session.ExpiryRead) {
 	}
 }
 
-func (record *relayRecord) expiryAnsweredLocked(key session.ExpiryKey) {
-	if record != nil && record.expiry.streamID == key.StreamID {
+func (m *sessionRelays) expiryAnsweredLocked(record *relayRecord, key session.ExpiryKey, withheld bool) {
+	if record == nil || key.Sequence == 0 {
+		return
+	}
+	if !withheld {
+		m.answeredLocked(record.sessionID, key, record)
+	}
+	if record.expiry.streamID == key.StreamID {
 		record.expiry.front.answered = true
 		if message, waited := record.expiry.progress.Answer(key.Sequence); waited {
 			record.expiry.answered = message

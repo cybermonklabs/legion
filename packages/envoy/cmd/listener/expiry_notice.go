@@ -235,57 +235,6 @@ func (m *sessionDelivery) expiryRelays() *sessionRelays {
 	return relays
 }
 
-// keepSettledPosition judges a stopping session's record by its consumer, which is about to be deleted, and keeps what
-// that consumer settles of the mail that the walk has still to pass. Its losses are then due at the session's return.
-func (m *sessionDelivery) keepSettledPosition(ctx context.Context, sessionID string) {
-	relays := m.expiryRelays()
-	if relays == nil {
-		return
-	}
-	look, walk, read, gone, err := relays.lookAtStoppingExpiry(ctx, sessionID)
-	if gone {
-		if again, walked, reread, _, failed := relays.lookAtStoppingExpiry(ctx, sessionID); failed == nil && again.answer != nil &&
-			again.stream.StreamID == look.stream.StreamID && again.answer.Position.Created.Equal(look.answer.Position.Created) {
-			look, walk, read = again, walked, reread
-		}
-	}
-	if err == nil && look.answer == nil {
-		return
-	}
-	if err == nil {
-		stream := look.stream
-		first := look.answer.Position.Start
-		if !read.Proof.At.IsZero() {
-			first = read.Proof.From
-		}
-		err = relays.updateExpiry(ctx, sessionID, func(record *session.KnownSession, _ uint64) error {
-			if record.Expiry == nil {
-				record.Expiry = &session.KnownExpiry{StreamID: stream.StreamID}
-			}
-			record.Expiry.Reconcile(relays.writtenExpiry(read))
-			record.Expiry.KeepSettled(session.ExpirySettled{StreamID: stream.StreamID, FirstSequence: max(stream.First, walk.Through+1, first), Sequence: look.answer.Position.Floor})
-			record.Expiry.Stop()
-			return nil
-		})
-		if err == nil {
-			err = relays.expiryJudged(ctx, sessionID, read)
-		}
-	}
-	if err != nil {
-		m.logger.Warn("listener could not save a session's position before its consumer's delete; the session can be told of mail it had read",
-			slog.String("session_id", sessionID), slog.String("error", err.Error()))
-	}
-}
-
-func (m *sessionRelays) lookAtStoppingExpiry(ctx context.Context, sessionID string) (look expiryLook, walk session.ExpiryWalk, read session.ExpiryRead, relayGone bool, err error) {
-	if look, err = m.lookAtOneExpiry(ctx, sessionID); err != nil || look.answer == nil {
-		return look, walk, read, false, err
-	}
-	walk, _ = m.expiryWalkOf(look.stream.StreamID)
-	read, relayGone = m.expiryReadBeside(sessionID, look)
-	return look, walk, read, relayGone, nil
-}
-
 func (m *sessionDelivery) registeredExpiry(body listenerwire.SubscribeRequest, outcome sessionDeliveryOutcome) *session.KnownExpiry {
 	if m.expiryRelays() == nil || outcome.answer == nil || outcome.answer.StreamID == "" {
 		return nil

@@ -181,6 +181,8 @@ Keep no project private while a listener of the hub runs under a host's user: gi
 | `ENVOY_GITHUB_WEBHOOK_SECRET` | conditional | Required when GitHub webhooks are enabled. |
 | `ENVOY_SLACK_SIGNING_SECRET` | conditional | Required when Slack webhooks are enabled. |
 
+### Rolling out the exact-copy absence proof
+
 Before a session-serving listener uses the exact-copy absence proof, install `$JS.API.STREAM.INFO.ENVOY_CI_COPIES` beside its existing copy GET.
 For static users, apply a hub render from the updated infrastructure plugin; add the same exact allow to an explicit `permissions` user whose configuration copies an edge grant.
 For callout users, deploy the updated auth service to every answering replica and reconnect the listeners afterward so their issued grants include it.
