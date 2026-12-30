@@ -658,7 +658,8 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 			t.Fatalf("%d supervise/issue_suspend rows of the parked child remain, want the declined start finished with the park's own", left)
 		}
 
-		applyFact(t, rig.pool, "dispatch", "child-todo", intake.DispatchIssue{Key: child.Key, ResolvedRepo: child.Repo, Seq: 3, Type: "issue.updated", Status: "todo", Title: child.Title, Parent: rig.root.Key, Rank: "V"}, rig.engine, rig.admission)
+		applyFact(t, rig.pool, "dispatch", "child-todo", intake.DispatchIssue{Key: child.Key, ResolvedRepo: child.Repo, Seq: 3, Type: "issue.updated", Status: "todo", StatusChanged: true, Title: child.Title, Parent: rig.root.Key, Rank: "V"}, rig.engine, rig.admission)
+		startFirstPhaseOf(t, rig.pool, rig.engine, child.Key)
 		back := readIssue(t, rig.pool, child.Key)
 		if back == nil {
 			t.Fatalf("the re-entered child %s is gone from the records", child.Key)
@@ -686,6 +687,7 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 
 		stopController := rig.api.runSuspensionOnly(t)
 		rig.run("the re-entered child's branch and status")
+		holdSlot(t, rig.pool, child.Key)
 		rig.run("the re-entered child's planner start")
 		stopController()
 		if !slices.Contains(rig.api.created, child.sandbox) {
