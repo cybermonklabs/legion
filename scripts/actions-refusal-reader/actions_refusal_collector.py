@@ -417,9 +417,10 @@ def collect_logs(db, end, jobs, result, repositories, carried_unknown=None):
         if 'matches' in outcome:
             cell['logs_read'] += 1
             cell['logs_reused'] += int(original_hour is not None)
-            # A reused log's missing scan counts in its original hour, as its refusal lines do.
+            # A reused log's scan counts in its original hour, as its refusal lines do.
             if not original_hour or original_hour == hour:
                 cell['job_log_scans_unavailable'] += int(scan['records'] is None or not scan['scan_complete'])
+                cell['job_log_scan_refusals'] += len(scan['records'] or ())
             record_rate_limit_lines(cell, url, outcome['matches'], base.iso(end), original_hour, repositories)
         else:
             cell['unknown_logs'].append(dict(job_url=url, status='UNKNOWN', reason=outcome['reason']))
@@ -559,8 +560,13 @@ def remember_jobs(db, end, pending, failed_at, result):
         cell['fixture_rate_limit_lines'] = []
         cell['job_log_scans'] = []
         cell['job_log_scans_unavailable'] = 0
+        cell['job_log_scan_refusals'] = 0
     return [(repo, run, job) for job, (repo, run, _) in
             sorted(saved.items(), key=lambda item: (item[1][2], item[0]), reverse=True)]
+
+
+def observed_result(found, unknown):
+    return 'OBSERVED' if found else 'UNKNOWN' if unknown else 'NO_OBSERVED'
 
 
 def summarize_refusals(result):
@@ -569,12 +575,14 @@ def summarize_refusals(result):
         cell['refusals_found'] = len(cell['refusals'])
         cell['fixture_rate_limit_lines_found'] = len(cell['fixture_rate_limit_lines'])
         cell['coverage_status'] = 'UNKNOWN'
-        cell['observed_result'] = ('OBSERVED' if cell['refusals'] else 'UNKNOWN'
-                                   if cell['unknown_logs'] or result['unknown_reasons'] else 'NO_OBSERVED')
+        cell['observed_result'] = observed_result(
+            cell['refusals_found'] + cell['job_log_scan_refusals'],
+            cell['unknown_logs'] or result['unknown_reasons'] or cell['job_log_scans_unavailable'])
     result['refusals_found'] = sum(cell['refusals_found'] for cell in cells)
     result['fixture_rate_limit_lines_found'] = sum(cell['fixture_rate_limit_lines_found'] for cell in cells)
-    result['observed_result'] = ('OBSERVED' if result['refusals_found'] else 'UNKNOWN'
-                                 if result['unknown_by_reason'] or result['unknown_reasons'] else 'NO_OBSERVED')
+    result['observed_result'] = observed_result(
+        result['refusals_found'] + result['job_log_scan_refusals'],
+        result['unknown_by_reason'] or result['unknown_reasons'] or result['job_log_scans_unavailable'])
 
 
 def capture(end, stored=None):
@@ -616,6 +624,7 @@ def capture(end, stored=None):
     result['logs_read'] = sum(cell['logs_read'] for cell in cells)
     result['logs_reused'] = sum(cell['logs_reused'] for cell in cells)
     result['job_log_scans_unavailable'] = sum(cell['job_log_scans_unavailable'] for cell in cells)
+    result['job_log_scan_refusals'] = sum(cell['job_log_scan_refusals'] for cell in cells)
     result['unknown_by_reason'] = dict(Counter(log['reason'] for cell in cells for log in cell['unknown_logs']))
     result['identifiable_job_log_coverage_percent'] = (
         round(100 * result['logs_read'] / len(pending), 2) if pending else 'UNKNOWN')
@@ -625,8 +634,8 @@ def capture(end, stored=None):
 
 def is_exception(result):
     failed, read = result['failed_jobs_seen'], result['logs_read']
-    return (result['refusals_found'] > 0 or result.get('job_log_scans_unavailable', 0) > 0
-            or (failed > 0 and 100 * read < 90 * failed))
+    return (result['refusals_found'] > 0 or result.get('job_log_scan_refusals', 0) > 0
+            or result.get('job_log_scans_unavailable', 0) > 0 or (failed > 0 and 100 * read < 90 * failed))
 
 
 def write_json(path, data):
@@ -681,6 +690,9 @@ def notified_refusals(notified):
     return int(match[1]) if match else None
 
 
+NOTICE_COUNTS = ('refusals_found', 'job_log_scan_refusals', 'job_log_scans_unavailable')
+
+
 def notify_exception(slot, recipient, evidence_prefix):
     path = slot / 'actions-report.json'
     stamped = slot / 'actions-notified.json'
@@ -691,29 +703,37 @@ def notify_exception(slot, recipient, evidence_prefix):
     result = report['actions_job_tokens']
     if not is_exception(result):
         return
-    refusal_count = result['refusals_found']
+    counts = {name: result.get(name, 0) for name in NOTICE_COUNTS}
+    told = dict.fromkeys(NOTICE_COUNTS, 0)
+    suffix = ''
     if notified is not None:
-        previous_count = notified_refusals(notified)
-        if previous_count is None or refusal_count <= previous_count:
+        # A notice from before the scan counts existed told none of them.
+        told = {name: notified.get(name, 0) for name in NOTICE_COUNTS}
+        told['refusals_found'] = notified_refusals(notified)
+        if not any(told[name] is not None and counts[name] > told[name] for name in NOTICE_COUNTS):
             return
-    suffix = f'-{refusal_count}-refusal-lines' if notified is not None else ''
+        suffix = (f"-{counts['refusals_found']}-refusal-lines-{counts['job_log_scan_refusals']}-records"
+                  f"-{counts['job_log_scans_unavailable']}-unscanned")
     destination = f'{evidence_prefix.rstrip("/")}/{slot.name}-actions-report{suffix}.json'
     upload = subprocess.run(['gcloud', 'storage', 'cp', '--no-clobber', str(path), destination],
                             capture_output=True, text=True, timeout=60)
     if upload.returncode:
         raise RuntimeError(f'Actions exception report upload exited {upload.returncode}')
-    failed, read, refusals = result['failed_jobs_seen'], result['logs_read'], result['refusals_found']
+    failed, read = result['failed_jobs_seen'], result['logs_read']
     link = destination.replace('gs://', 'https://storage.cloud.google.com/', 1)
-    message = (f"Actions hour ending {report['hour_end_utc']}. Read {read} of {failed} identifiable failed-job logs "
-               f"({result['identifiable_job_log_coverage_percent']}%). {refusals} refusal lines. "
-               f"{result.get('job_log_scans_unavailable', 0)} job-log scans unavailable. "
+    message = (f"Actions hour ending {report['hour_end_utc']}: {result['observed_result']}. "
+               f"Read {read} of {failed} identifiable failed-job logs "
+               f"({result['identifiable_job_log_coverage_percent']}%). {counts['refusals_found']} refusal lines. "
+               f"{counts['job_log_scan_refusals']} structured refusal records. "
+               f"{counts['job_log_scans_unavailable']} job-log scans unavailable. "
                f"{result['charged_requests']} charged requests. Report {link}\n")
     sent = subprocess.run(['envoy', 'send', '--message-file', '-', recipient],
                           input=message, capture_output=True, text=True, timeout=30)
     if sent.returncode:
         raise RuntimeError(f'Actions exception notification exited {sent.returncode}')
+    # The stamp keeps the highest count of each kind sent for the hour, so only a rise above it sends again.
     write_json(stamped, dict(sent_at_utc=base.iso(clock_utc()), report=destination, receipt=sent.stdout.strip(),
-                             refusals_found=refusal_count))
+                             **{name: max(counts[name], told[name] or 0) for name in NOTICE_COUNTS}))
 
 
 def finish_slot(slot, recipient, prefix):
@@ -783,7 +803,9 @@ def run_hour(end, refresh=False):
 def print_result(end, result):
     print(json.dumps(dict(hour_end=base.iso(end), failed=result['failed_jobs_seen'],
                           read=result['logs_read'], charged=result['charged_requests'],
-                          refusal_lines=result['refusals_found'], unknown=result['unknown_by_reason'])),
+                          refusal_lines=result['refusals_found'], scan_refusals=result['job_log_scan_refusals'],
+                          scans_unavailable=result['job_log_scans_unavailable'], observed=result['observed_result'],
+                          unknown=result['unknown_by_reason'])),
           flush=True)
 
 
@@ -810,6 +832,8 @@ def main():
         parser.error('--paced-installation must be positive')
     if args.hourly_request_cap <= 0:
         parser.error('--hourly-request-cap must be positive')
+    if not all(owner.strip() for owner in args.observed_owner):
+        parser.error('--observed-owner must name an owner')
     for binding in args.publisher_app:
         app, _, name = binding.partition('=')
         if not app.isdecimal() or not name:

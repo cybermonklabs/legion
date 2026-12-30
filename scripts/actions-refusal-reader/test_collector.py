@@ -1,5 +1,7 @@
+import contextlib
 import datetime as dt
 import fcntl
+import io
 import json
 import os
 from pathlib import Path
@@ -9,6 +11,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 
 HERE = Path(__file__).resolve().parent
@@ -17,6 +20,7 @@ INSTALLATION = 42
 REFUSAL = 'gh: API rate limit exceeded for installation ID 77. (HTTP 403)'
 SCANNER_RUNFILE = os.environ.get('ACTIONS_TEST_SCANNER_RUNFILE')
 SCANNER = str(Path(os.environ['TEST_SRCDIR'], SCANNER_RUNFILE)) if SCANNER_RUNFILE else 'event-jobs'
+SCANNER_STUBS = ('broken', 'killed', 'garbled', 'incomplete', 'clean', 'record')
 WIRE = '''#!{python}
 import json
 import os
@@ -49,6 +53,11 @@ if name == 'tq':
             print(json.dumps(dict(repository='example/widgets', number=7, received_at=event,
                 failed_checks=['CI'], check_apps=[['CI', 15368]], projection_lag_seconds=1,
                 failing_checks=[dict(name='CI', url='https://github.com/example/widgets/actions/runs/91/job/13')])))
+        elif case == 'quiet':
+            # A passing pull request in the hour and a receipt at its end leave no source unknown.
+            for number, received_at in ((8, event), (9, end)):
+                print(json.dumps(dict(repository='example/widgets', number=number, received_at=received_at,
+                    failed_checks=[], check_apps=[], projection_lag_seconds=1, failing_checks=[])))
 elif name == 'agent-secrets':
     assert args[:5] == ['TEST_PROFILE', '--target', 'example', '--wait', '0s']
     assert args[-3:] == ['--', 'printenv', 'TEST_PROFILE']
@@ -76,6 +85,8 @@ elif name == 'curl':
                              '2026-12-30T00:59:52Z gh: API rate limit exceeded (HTTP 403)\\n'
                              '2026-12-30T00:59:52Z run 4242 could not be read: GitHub API rate limit exceeded, reset 2030-01-01T00:00:00Z\\n'
                              '2026-12-30T00:59:53Z gh: Resource not accessible by integration (HTTP 403)\\n200')
+        elif case == 'quiet':
+            sys.stdout.write('2026-12-30T00:59:51Z ##[error]Process completed with exit code 1.\\n200')
         else:
             sys.stdout.write('2026-12-30T00:59:51Z ' + {refusal} + '\\n200')
     else:
@@ -88,10 +99,20 @@ elif name == 'curl':
         location = 'https://fixture.actions.githubusercontent.com/log?job=' + job if status == '302' else ''
         body = 'API rate limit exceeded' if status == '403' else ''
         print('\\n'.join([body, status, 'core', '500', '15000', '14500', str(reset), '', location]))
-elif name == 'broken-scanner':
+elif name.endswith('-scanner'):
     assert args == ['scan-actions-log']
     record('scan')
-    sys.exit(3)
+    sys.stdin.read()
+    if name == 'killed-scanner':
+        os.kill(os.getpid(), signal.SIGKILL)
+    answers = {{'clean-scanner': '{{"records": [], "complete": true}}',
+               'incomplete-scanner': '{{"records": [], "complete": false}}', 'garbled-scanner': '{{"records": [',
+               'record-scanner': '{{"records": [{{"Class": "primary", "Credential": "actions-job-token", '
+                                 '"Request": "", "Identity": "mark", "RefusedAt": "2026-12-30T00:59:51Z", "Line": 1}}], '
+                                 '"complete": true}}'}}
+    if name not in answers:
+        sys.exit(3)
+    print(answers[name])
 else:
     raise AssertionError(name)
 '''
@@ -99,6 +120,9 @@ else:
 
 class CollectorTest(unittest.TestCase):
     def setUp(self):
+        self.fresh_state()
+
+    def fresh_state(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
@@ -121,21 +145,28 @@ class CollectorTest(unittest.TestCase):
         stub = self.root / 'wire-stub'
         stub.write_text(WIRE.format(python=sys.executable, refusal=repr(REFUSAL)))
         stub.chmod(0o700)
-        for cmd in ('agent-secrets', 'curl', 'tq', 'broken-scanner'):
+        for cmd in ('agent-secrets', 'curl', 'tq', *(f'{name}-scanner' for name in SCANNER_STUBS)):
             (self.root / cmd).symlink_to(stub)
 
-    def invoke(self, case, scanner=SCANNER, cap='300', paced=('paced-fixture', '43'), end=None):
-        return subprocess.run([sys.executable, '-B', str(HERE / 'actions_refusal_collector.py'), 'once',
-                               (end or self.end).isoformat(), '--state-dir', str(self.root),
-                               '--broker-profile', 'TEST_PROFILE', '--scanner', scanner, '--hourly-request-cap', cap,
-                               '--paced-owner', paced[0], '--paced-installation', paced[1]],
-                              env=os.environ | {'PATH': f'{self.root}:{os.environ["PATH"]}',
-                                                'ACTIONS_TEST_ROOT': str(self.root), 'ACTIONS_TEST_CASE': case},
-                              capture_output=True, text=True, timeout=30)
+    def arguments(self, scanner=SCANNER, cap='300', paced=('paced-fixture', '43'), end=None, owners=()):
+        return ['once', (end or self.end).isoformat(), '--state-dir', str(self.root),
+                '--broker-profile', 'TEST_PROFILE', '--scanner', scanner, '--hourly-request-cap', cap,
+                '--paced-owner', paced[0], '--paced-installation', paced[1],
+                *(flag for owner in owners for flag in ('--observed-owner', owner))]
+
+    def environment(self, case):
+        return {'PATH': f'{self.root}:{os.environ["PATH"]}', 'ACTIONS_TEST_ROOT': str(self.root),
+                'ACTIONS_TEST_CASE': case}
+
+    def invoke(self, case, **options):
+        return subprocess.run([sys.executable, '-B', str(HERE / 'actions_refusal_collector.py'),
+                               *self.arguments(**options)],
+                              env=os.environ | self.environment(case), capture_output=True, text=True, timeout=30)
 
     def run_case(self, case, **options):
         result = self.invoke(case, **options)
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.printed = [json.loads(line) for line in result.stdout.splitlines() if line.startswith('{')]
         report = json.loads((self.slot / 'report.json').read_text())['actions_job_tokens']
         calls = sorted(self.trace.read_text().splitlines()) if self.trace.exists() else []
         return report, calls
@@ -180,6 +211,20 @@ class CollectorTest(unittest.TestCase):
         self.assertEqual(report['repositories'][REPO]['job_log_scans'][0]['report_hour_utc'], earlier_utc)
         self.assertEqual(report['job_log_scans_unavailable'], 0)
 
+    def test_reused_scanned_refusal_counts_only_in_its_original_hour(self):
+        scanner = str(self.root / 'record-scanner')
+        earlier = self.end - dt.timedelta(hours=1)
+        slot = self.root / 'hourly' / earlier.strftime('%Y%m%dT%H%MZ')
+        slot.mkdir()
+        (slot / 'report.json').write_text(json.dumps({'hour_end_utc': earlier.isoformat().replace('+00:00', 'Z')}))
+        first = self.invoke('quiet', scanner=scanner, end=earlier)
+        self.assertEqual(first.returncode, 0, first.stderr + first.stdout)
+        original = json.loads((slot / 'report.json').read_text())['actions_job_tokens']
+        self.assertEqual((original['job_log_scan_refusals'], original['observed_result']), (1, 'OBSERVED'))
+        report, calls = self.run_case('quiet', scanner=scanner)
+        self.assertEqual(calls, ['api 11', 'broker', 'scan', 'signed 11'])
+        self.assertEqual((report['job_log_scan_refusals'], report['observed_result']), (0, 'NO_OBSERVED'))
+
     def test_absent_scanner_refuses_before_broker(self):
         result = self.invoke('warm', scanner=str(self.root / 'no-such-scanner'))
         self.assertEqual(result.returncode, 2, result.stderr)
@@ -199,12 +244,85 @@ class CollectorTest(unittest.TestCase):
         self.assertEqual(replay_calls, calls)
         self.assertEqual(repeated['job_log_scans_unavailable'], 1)
 
-    def test_unavailable_scan_is_an_exception(self):
+    def test_unscanned_log_leaves_the_hour_unknown_and_names_the_count(self):
+        # The clean scanner is the control: a complete scan of the same log leaves the hour NO_OBSERVED.
+        for name, observed, unavailable in (('clean', 'NO_OBSERVED', 0), ('broken', 'UNKNOWN', 1),
+                                            ('killed', 'UNKNOWN', 1), ('garbled', 'UNKNOWN', 1),
+                                            ('incomplete', 'UNKNOWN', 1)):
+            with self.subTest(scanner=name):
+                self.fresh_state()
+                report, calls = self.run_case('quiet', scanner=str(self.root / f'{name}-scanner'))
+                self.assertEqual(calls, ['api 11', 'broker', 'scan', 'signed 11'])
+                cell = report['repositories'][REPO]
+                self.assertEqual((cell['observed_result'], cell['job_log_scans_unavailable']), (observed, unavailable))
+                self.assertEqual((report['observed_result'], report['job_log_scans_unavailable']),
+                                 (observed, unavailable))
+                self.assertEqual([(line['observed'], line['scans_unavailable']) for line in self.printed],
+                                 [(observed, unavailable)])
+
+    def test_scanner_timeout_leaves_the_hour_unknown(self):
         sys.path.insert(0, str(HERE))
         import actions_refusal_collector as collector
-        quiet = dict(failed_jobs_seen=1, logs_read=1, refusals_found=0, job_log_scans_unavailable=0)
+        send = subprocess.run
+
+        def run(args, *rest, **options):
+            if args[1:] == ['scan-actions-log']:
+                raise subprocess.TimeoutExpired(args, options['timeout'])
+            return send(args, *rest, **options)
+
+        argv = ['actions_refusal_collector.py', *self.arguments(scanner=str(self.root / 'clean-scanner'))]
+        with mock.patch.dict(os.environ, self.environment('quiet')), mock.patch.object(sys, 'argv', argv), \
+                mock.patch.object(subprocess, 'run', run), contextlib.redirect_stdout(io.StringIO()):
+            collector.main()
+        report = json.loads((self.slot / 'report.json').read_text())['actions_job_tokens']
+        self.assertEqual(report['repositories'][REPO]['job_log_scans'][0]['reason'],
+                         'structured scan failed (TimeoutExpired)')
+        self.assertEqual((report['observed_result'], report['job_log_scans_unavailable']), ('UNKNOWN', 1))
+
+    def test_unavailable_scan_or_scanned_refusal_is_an_exception(self):
+        sys.path.insert(0, str(HERE))
+        import actions_refusal_collector as collector
+        quiet = dict(failed_jobs_seen=1, logs_read=1, refusals_found=0, job_log_scans_unavailable=0,
+                     job_log_scan_refusals=0)
         self.assertFalse(collector.is_exception(quiet))
         self.assertTrue(collector.is_exception(quiet | dict(job_log_scans_unavailable=1)))
+        self.assertTrue(collector.is_exception(quiet | dict(job_log_scan_refusals=1)))
+
+    def test_a_rise_in_any_exception_count_sends_a_new_notice(self):
+        sys.path.insert(0, str(HERE))
+        import actions_refusal_collector as collector
+        sent = []
+
+        def run(args, **options):
+            sent.append((args, options.get('input')))
+            return subprocess.CompletedProcess(args, 0, '{"payload": "sent"}', '')
+
+        def notify(**counts):
+            result = dict(failed_jobs_seen=2, logs_read=1, identifiable_job_log_coverage_percent=50.0,
+                          charged_requests=1, observed_result='UNKNOWN', refusals_found=0, job_log_scan_refusals=0,
+                          job_log_scans_unavailable=0)
+            collector.write_json(self.slot / 'actions-report.json', dict(
+                hour_end_utc=self.end.isoformat().replace('+00:00', 'Z'), phase='final',
+                actions_job_tokens=result | counts))
+            before = len(sent)
+            with mock.patch.object(subprocess, 'run', run):
+                collector.notify_exception(self.slot, 'agent://recipient', 'gs://evidence/prefix')
+            return [args[0] for args, _ in sent[before:]]
+
+        notice = ['gcloud', 'envoy']
+        self.assertEqual(notify(), notice)
+        self.assertEqual(notify(), [])
+        self.assertEqual(notify(job_log_scans_unavailable=1), notice)
+        self.assertIn('UNKNOWN. ', sent[-1][1])
+        self.assertIn(' 1 job-log scans unavailable. ', sent[-1][1])
+        self.assertEqual(notify(job_log_scan_refusals=1), notice)
+        self.assertIn(' 1 structured refusal records. ', sent[-1][1])
+        self.assertEqual(notify(job_log_scan_refusals=1, job_log_scans_unavailable=1), [])
+        uploads = [args[-1] for args, _ in sent if args[0] == 'gcloud']
+        self.assertEqual(len(set(uploads)), len(uploads), uploads)
+        # The running collector's notice names only its refusal lines.
+        (self.slot / 'actions-notified.json').write_text(json.dumps(dict(refusals_found=0)))
+        self.assertEqual(notify(job_log_scans_unavailable=1), notice)
 
     def test_failed_check_without_failed_job_projection_is_selected(self):
         report, calls = self.run_case('check-only')
@@ -239,6 +357,10 @@ class CollectorTest(unittest.TestCase):
         self.assertTrue(scan['scan_complete'])
         self.assertEqual([(record['Class'], record['Credential'], record['Request']) for record in scan['records']],
                          [('primary', 'actions-job-token', 'ABCD:1234:5432:ABCD')])
+        self.assertEqual((cell['refusals_found'], cell['job_log_scan_refusals'], cell['observed_result']),
+                         (0, 1, 'OBSERVED'))
+        self.assertEqual((report['refusals_found'], report['job_log_scan_refusals'], report['observed_result']),
+                         (0, 1, 'OBSERVED'))
 
     def test_missing_api_log_never_calls_signed_storage(self):
         report, calls = self.run_case('missing')
@@ -272,6 +394,17 @@ class CollectorTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('unable to open database file', result.stderr)
         self.assertFalse(self.trace.exists())
+
+    def test_blank_observed_owner_refuses_before_broker(self):
+        clean = str(self.root / 'clean-scanner')
+        for owner in ('', ' '):
+            with self.subTest(owner=owner):
+                result = self.invoke('warm', scanner=clean, owners=('example', owner))
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn('--observed-owner must name an owner', result.stderr)
+                self.assertFalse(self.trace.exists())
+        accepted = self.invoke('warm', scanner=clean, owners=('example',))
+        self.assertEqual(accepted.returncode, 0, accepted.stderr)
 
 
 if __name__ == '__main__':

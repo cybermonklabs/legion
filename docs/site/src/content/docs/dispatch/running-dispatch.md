@@ -1125,6 +1125,7 @@ python3 -B scripts/actions-refusal-reader/actions_refusal_collector.py watch "$h
 
 Use the current collector's broker profile, approval reason, paced owner, installation and hourly request cap.
 Pass each recognized owner name with its own `--observed-owner` flag: a line that names none of them can be classed as a fixture.
+The collector refuses a blank owner name, which would match every line.
 Preserve check publisher display names with `--publisher-app ID=NAME`.
 Keep the current `--recipient` and `--evidence-prefix` together where the supervisor sends exception notices.
 Replace only the collector process.
@@ -1143,7 +1144,10 @@ Under `actions_job_tokens.repositories`, `job_log_scans` contains each selected 
 The original report hour lets census readers count a reused result once.
 `records: null` means the scan is unavailable, and `scan_complete: false` means the records may be incomplete.
 The collector refuses to start when `--scanner` names no executable.
-A log read in the report's hour without a complete scan counts in `job_log_scans_unavailable` and makes the hour an exception.
+A log read in the report's hour without a complete scan counts in `job_log_scans_unavailable`, including a scan that timed out or was killed.
+It makes the hour's `observed_result` UNKNOWN, unless a refusal was observed, and makes the hour an exception.
+Each structured record of a log read in the report's hour counts in `job_log_scan_refusals`, makes `observed_result` OBSERVED and makes the hour an exception, also where no line matched the refusal wording.
+After a notice, the collector sends another for that hour only when its refusal lines, structured records or unavailable scans rise above the highest count already sent.
 A reused log counts in its original hour only, so a log read before the replacement adds to no later hour.
 The ledger keeps that result, so the collector does not download the log again.
 A complete scan describes the downloaded log after the collector blanks the fixture lines its classifier excludes, and does not establish coverage for an entire repository hour.

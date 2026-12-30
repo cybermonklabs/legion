@@ -4,7 +4,8 @@ body: |-
   It selects failed workflow jobs and jobs linked by failed pull request checks, using the event store.
   It reserves one download per job in its existing ledger before it contacts GitHub.
   Its scanner reads the log the collector downloaded, with the fixture lines the collector excludes blanked, and an interrupted download is reported as unread.
-  A failed scan is reported as unavailable and makes the hour an exception; the collector does not download that log again.
+  A failed, timed-out or incomplete scan is reported as unavailable and makes the hour UNKNOWN and an exception; the collector does not download that log again.
+  A refusal that only the scanner records makes the hour OBSERVED and an exception, and a later rise in any exception count sends a new notice.
   Passing jobs that appear in neither source contribute through their in-job records.
 time: 2026-12-24T22:53:53Z
 custom:
