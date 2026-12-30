@@ -1201,11 +1201,17 @@ func runTaskWaitCapacity(t *testing.T, terminalStatus string, missingDeadline bo
 			return false
 		}
 		aState = aClaim.State
-		if err := built.store.Pool().QueryRow(ctx, `select count(*) from pending_task_deliveries where claim_token = $1 and confirmed_at is null`,
-			string(a.request.ClaimToken)).Scan(&unconfirmed); err != nil {
+		count, err := store.ReadOnly(ctx, built.store.Pool(), "read A's unconfirmed deliveries", func(ctx context.Context, tx pgx.Tx) (int, error) {
+			var count int
+			err := tx.QueryRow(ctx, `select count(*) from pending_task_deliveries where claim_token = $1 and confirmed_at is null`,
+				string(a.request.ClaimToken)).Scan(&count)
+			return count, err
+		})
+		if err != nil {
 			observeErr = err
 			return false
 		}
+		unconfirmed = count
 		snapshot, err := client.WorkflowSnapshot(ctx, issue.Key)
 		if err != nil {
 			observeErr = err
