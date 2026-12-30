@@ -52,7 +52,6 @@ go_test(
         "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testwait",
         "//packages/envoy/natsconn",
-        "//packages/envoy/natscred",
         "//packages/envoy/natsversion",
         "//packages/envoy/testnatscallout",
         "//packages/envoy/tlstimeout/tlstimeouttest",

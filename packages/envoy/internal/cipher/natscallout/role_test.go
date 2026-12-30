@@ -125,8 +125,7 @@ func startChangedRoleHub(t *testing.T, change func(natsgrant.Permissions) natsgr
 
 func (h roleHub) roleService(t *testing.T) *nats.Conn {
 	t.Helper()
-	option, _ := natscred.RoleService(hourLong(roleServiceAccount))
-	return connectWith(t, h.url, option, natsgrant.RoleServiceInbox).Conn
+	return connectWith(t, h.url, natscred.RoleService(hourLong(roleServiceAccount)), natsgrant.RoleServiceInbox).Conn
 }
 
 func (h roleHub) service(t *testing.T, account string) *nats.Conn {
