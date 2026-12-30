@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -88,6 +89,22 @@ func TestALimitedMembersStatusChangeAnswersNoPriority(t *testing.T) {
 			if entry.Issue != nil && (len(entry.Issue.Advances) != 0 || entry.Issue.AdvancesRevision != 0) {
 				t.Errorf("%s of a limited member gives %s the priorities %v at revision %d", call.name, entry.Key, entry.Issue.Advances, entry.Issue.AdvancesRevision)
 			}
+		}
+	}
+}
+
+func TestTheActsOfAPriorityAreMissingForALimitedMember(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	const goal = "goal-with-acts"
+	apitest.CreateTestPriority(t, rig.Handler, map[string]any{"id": goal, "title": "The goal"}, apitest.BrokerTestPerson)
+	testserver.SeedMember(t, rig.Database, rig.Deps, limitedPriorityMember, "restricted", apitest.BrokerTestProject)
+	for _, path := range []string{"/api/v1/priorities/" + goal + "/history", "/api/v2/priorities/" + goal + "/acts"} {
+		full := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path, nil, apitest.BrokerTestPerson)
+		apitest.RequireTaken(t, "read the acts as a full member", full, http.StatusOK)
+		limited := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path, nil, limitedPriorityMember)
+		if refusal := apitest.DecodeBody[core.ErrorBody](t, limited); limited.Code != http.StatusNotFound || refusal.Code != apicode.PriorityNotFound.Name() {
+			t.Errorf("GET %s answers a limited member %d %s, want 404 %s", path, limited.Code, limited.Body, apicode.PriorityNotFound.Name())
 		}
 	}
 }

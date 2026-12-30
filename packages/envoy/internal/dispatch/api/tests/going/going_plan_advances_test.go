@@ -120,7 +120,7 @@ func TestACommandPlanHoldsThePrioritiesThatItsPersonReads(t *testing.T) {
 				t.Fatalf("the plan has not one row: %s, %v", answer.Body, err)
 			}
 			var stored json.RawMessage
-			if err := w.Db.Pool.QueryRow(t.Context(), `select before from going_plan_rows where run_id = $1::uuid`, run).Scan(&stored); err != nil {
+			if err := w.Db.Pool.QueryRow(t.Context(), `select shown->'before' from going_plan_rows where run_id = $1::uuid`, run).Scan(&stored); err != nil {
 				t.Fatal(err)
 			}
 			want := planAdvances{}
