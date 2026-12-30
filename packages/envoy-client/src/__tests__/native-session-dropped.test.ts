@@ -91,7 +91,7 @@ test("section 2: a read whose answer is lost keeps no finished message in memory
     places: new Map([[session, { seq: 2n, log_seq: 20n, log_id: "l1" }]]),
   });
   expect(rig.state.mailbox.identities.size).toBe(0);
-  expect(rig.state.mailbox.passed).toEqual([]);
+  expect(rig.state.mailbox.passed).toEqual([{ seq: 2n, log_seq: 20n, log_id: "l1" }]);
 });
 
 test("rule 13: an empty mailbox confirms a gap after its log was restored under another name", () => {

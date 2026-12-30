@@ -55,7 +55,11 @@ export function takeAnswer(
     otherList === undefined ||
     call.call > otherList.after ||
     isReached(otherList.listSeq, state.base, answer.list);
-  const next = isSettled ? rest : { ...rest, otherList };
+  const next = {
+    ...rest,
+    newestList: answer.list.list_id,
+    ...(isSettled ? {} : { otherList }),
+  };
   if (answer.status === "stored") return takeStored(next, call, answer, now, random);
   return takeChanged(next, call, answer, saving);
 }
@@ -63,11 +67,13 @@ export function takeAnswer(
 const canSplit = ({ whole, changes }: ListCall): boolean =>
   !whole && changes.some(({ kind }) => kind === "follow");
 
+/** Whether the list settles the question about a number that a heartbeat named, which belongs to the log of the base. */
 function isReached(
   named: bigint | null,
   base: SessionListBase | undefined,
-  { list_seq }: SessionList
+  { log_id, list_seq }: SessionList
 ): boolean {
+  if (base !== undefined && base.log_id !== log_id) return true;
   if (named === null || base === undefined) return false;
   return named === list_seq || (base.list_seq < named && named < list_seq);
 }
@@ -225,7 +231,7 @@ function takeStored(
 }
 
 function adopt(state: Follows, list: SessionList, isStored: boolean): Follows {
-  const { log_id, list_seq, list_id } = list;
+  const { log_id, list_seq } = list;
   const base = listBase(listAt(list));
   const { firstList, lostList, ...rest } = state;
   const isFirst =
@@ -233,7 +239,7 @@ function adopt(state: Follows, list: SessionList, isStored: boolean): Follows {
     (firstList === undefined || firstList.log_id !== log_id || list_seq < firstList.list_seq);
   return {
     ...rest,
-    base: { ...base, list_id },
+    base,
     ...(isFirst ? { firstList: base } : firstList === undefined ? {} : { firstList }),
   };
 }
@@ -263,7 +269,7 @@ function settle(
   if (!isRestore(call)) return { changes, answered, made };
   for (const topic of later.topics) {
     const open = changes.get(topic);
-    if (open !== undefined && !isAnswerBeingSaved(state, open.id)) continue;
+    if (open !== undefined && chain(open).some((one) => !isEnding(state, topic, one))) continue;
     const word: TopicChange = { id: `${list.list_id}/${topic}`, topic, kind: "follow" };
     made.push(word);
     changes.set(topic, { ...word, until, before: open === undefined ? [] : chain(open) });

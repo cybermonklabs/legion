@@ -75,6 +75,16 @@ describe("FO18: the end of a session waits for a sign-in that is out, and names 
     nothingMore(rig);
   });
 
+  test("another log takes the base away and leaves the newest name", () => {
+    const rig = idle();
+    const mail = { ...known(), log_id: "l2", list_seq: null, replaces_wanted: true };
+    rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
+    expect(rig.last("list").request).toMatchObject({ request: { start: true, base: null } });
+    end(rig).answer("list", { status: "no_list" });
+    expect([presences(rig), ends(rig)]).toEqual([1, ["list1"]]);
+    nothingMore(rig);
+  });
+
   test("a changed that waits for the host names it, and the question holds nothing", () => {
     const rig = withOptions({
       changes: [],

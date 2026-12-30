@@ -455,6 +455,33 @@ describe("rule 10: a removal is told once", () => {
   });
 });
 
+function laterWith(word: TopicChange): Follows {
+  let state = answer(forgotten(remembered(hostList())), changed(without(12)));
+  state = answer(state, changed(list(13, ["T"])));
+  expect(words(state)).toEqual([OFF, BACK]);
+  state = change(answer(state, { status: "no_list" }), [word]);
+  const later = { topics: ["T"], retry_after_ms: 1_000 };
+  return answer(state, { status: "stored", list: list(14), refused: [], added: [], later });
+}
+
+test("rule 7: a remembered topic in later goes again though the notice of its removal ends the host's marked follow of it", () => {
+  const state = saved(laterWith(marked("w")));
+  expect(ids(state)).toEqual(["list-14/T"]);
+  const { state: out, call } = send(state, 1_000);
+  expect(call.add).toEqual(["T"]);
+  const done = saved(takeAnswer(out, call, stored(list(15, ["T"])), 1_000, () => 0));
+  expect(ids(done)).toEqual([]);
+  expect(nextList(done, 1_000)).toBeUndefined();
+});
+
+test("rule 7: a host's new follow of such a topic counts, so the library makes none beside it", () => {
+  const waiting = laterWith(follow("w", "T"));
+  expect(waiting.news.at(-1)?.news.changes ?? []).toEqual([]);
+  const state = saved(waiting);
+  expect(ids(state)).toEqual(["w"]);
+  expect(nextList(state, 1_000)?.add).toEqual(["T"]);
+});
+
 test("rule 10: a topic added back is not one that the notice in the queue takes off", () => {
   const state = saved(answer(remembered(hostList(["T", "U"])), stored(list(20, ["T", "U"]))));
   const asked = tell(answer(beat(state, 9), changed(list(9))), 9);

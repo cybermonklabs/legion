@@ -1,4 +1,4 @@
-import { endSent, type Follows, isSignInOwed, nextList, retryList, startList } from "./follows";
+import { endSent, isSignInOwed, nextList, retryList, startList } from "./follows";
 import {
   handled,
   isPlaceNew,
@@ -229,10 +229,6 @@ export function callRefusals(turn: Turn): void {
   update(turn, { refusals });
 }
 
-/** The list that an answer of this program named last, also one that still waits for the host. */
-const newestList = ({ hostQuestion, base }: Follows): string | undefined =>
-  hostQuestion?.taken?.list.list_id ?? base?.list_id;
-
 export function callEnds(turn: Turn): void {
   let end = turn.state.end;
   if (end === undefined || turn.now >= end.last) return;
@@ -248,7 +244,7 @@ export function callEnds(turn: Turn): void {
       later(turn, end.sendAt);
       return;
     }
-    const listId = newestList(turn.state.follows);
+    const listId = turn.state.follows.newestList;
     end = { ...end, sent: true, listId, answered: !end.forever || listId === undefined };
     update(turn, {
       end,
