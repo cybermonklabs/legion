@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `listenerwire.ProjectWakeSubject` gives a private project's wakes the subject
+  `private.<KEY>.notifications.legion.wake`, which a Legion daemon with a project-scoped login
+  already reads through `legion-go-<KEY>-private-wake`. The form with the project's token before
+  `wake` is gone, so a private project has one wake subject.
+time: 2026-12-30T11:20:00Z
+custom:
+  Issue: INFRA-9626

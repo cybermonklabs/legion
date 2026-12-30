@@ -27,8 +27,8 @@ class ScopedDaemonProofTest(unittest.TestCase):
         nats.write_text("""#!/usr/bin/env bash
 case "$*" in
     *'$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS'*) [ ! -e "$0.lost" ] && echo '{"state":{"messages":0}}' ;;
-    *'$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-wake-project%2'*)
-        echo '{"config":{"filter_subject":"private.EXAMPLE.notifications.legion.example.wake","ack_policy":"explicit"}}' ;;
+    *'$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-wake'*)
+        echo '{"config":{"filter_subject":"private.EXAMPLE.notifications.legion.wake","ack_policy":"explicit"}}' ;;
     *'$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-wake-project'*)
         echo '{"config":{"filter_subject":"notifications.legion.example.wake","ack_policy":"explicit"}}' ;;
     *) . "$0.ack" ;;
@@ -123,14 +123,18 @@ esac
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("scoped inbox", result.stderr)
 
-    def test_the_consumer_is_the_fixed_reader_of_its_subject(self):
-        public, private = "legion-go-EXAMPLE-wake-project", "legion-go-EXAMPLE-wake-project%2"
+    def test_the_consumer_is_the_reader_of_its_subject(self):
+        public, private = "legion-go-EXAMPLE-wake-project", "legion-go-EXAMPLE-private-wake"
+        generation = "~0123456789abcdefghijkl"
         for code, options in (
             (3, {"consumer": public}),
             (3, {"consumer": private, "private": True}),
+            (3, {"consumer": private + generation, "private": True}),
             (2, {"consumer": private}),
             (2, {"consumer": public, "private": True}),
-            (2, {"consumer": public + "~0123456789abcdefghijkl"}),
+            (2, {"consumer": public + "%2", "private": True}),
+            (2, {"consumer": public + generation}),
+            (2, {"consumer": private + generation[:-1], "private": True}),
         ):
             with self.subTest(options=options):
                 self.acknowledge(self.refusal(options["consumer"]))

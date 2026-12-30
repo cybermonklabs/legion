@@ -124,7 +124,7 @@ func TestTheScopedGrantKeepsAReachingDenyItCarries(t *testing.T) {
 
 // Grants lists each scoped daemon grant for the table's projects, so every test that walks the
 // table walks them too: WithinProjects of Daemon(), and DaemonGenerationGrant for each consumer
-// name of each project but the two project wakes, which keep their fixed names.
+// name of each project but the project wake, which keeps its fixed name.
 func TestGrantsListsTheScopedDaemonGrants(t *testing.T) {
 	t.Parallel()
 	grants := grantTable(t)

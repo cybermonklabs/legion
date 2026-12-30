@@ -706,13 +706,14 @@ Its [guide](../../packages/envoy/scripts/README.md#daemon-release-gatesh) names 
 Run `packages/envoy/scripts/scoped-daemon-proof.py --help` for the release proof inputs.
 The proof exits 0 when every check passed, 1 when a check failed, 2 for an invalid input, and 3 (`UNKNOWN`) when it could not read the candidate or its scratch data, or when the hub refused a check at the second try alone.
 Start the exact candidate daemon on a disposable loopback hub named `legion-scoped-proof-<id>` with scratch-only credentials and a scoped broker entry.
-The release must include and enable the [per-project wake consumer](https://github.com/cybermonklabs/legion/pull/12670).
+The proof checks one of the daemon's two readers of its project's wakes.
+Without `--private` that is `legion-go-<KEY>-wake-project`, so the release must be one whose daemon opens its own project's public wake reader.
+With `--private` it is `legion-go-<KEY>-private-wake`, which each daemon with `scoped_nats_intake: true` opens.
 Use a scratch NATS auth callout configuration that places the daemon in the global account.
 Give the proof's NATS administrator permission to publish fixture wakes and make the stream and consumer reads below, but do not grant it an acknowledgement subject.
 Start `packages/envoy/internal/testnats/cmd/calloutd` with `-keys <scratch-keys>`, `-nats <loopback-url>`, `-services daemon/-/-=<account>`, `-service-tokens <scratch-tokens>` and `-daemon-projects '<account>=<KEY>'`.
 The daemon presents the scratch token from the file named `<account>` in `<scratch-tokens>`.
 Give the scratch notification stream both wake subjects and enable direct reads.
-Start the daemon with a scratch wake boundary so it opens its own project durable.
 Give only that daemon write access to the disposable PostgreSQL database named after the hub with hyphens replaced by underscores.
 Give the proof's reader access to `public.processed_events`.
 The proof verifies the running build and reply inbox, stores one wake for each project, and requires both an acknowledgement and the daemon database's exact applied event.
@@ -724,8 +725,8 @@ Run it while the old daemon is connected: a daemon that has left the hub gives `
 The narrower grant keeps the shared wake and public role-delivery exceptions.
 It reads public Dispatch issue and rank events and public GitHub events across projects, and private Dispatch and wake subjects, and the notices that Envoy stores for a daemon, only for the account's exchange projects.
 Each intake consumer has one filter.
-A project's own wakes have two readers with fixed names, one for each subject: `legion-go-<KEY>-wake-project` for the public one and `legion-go-<KEY>-wake-project%2` for the private one.
-The scoped grant lets the daemon make each with its own subject alone, and delete, pause or reset neither.
+The scoped grant names two readers of a project's own wakes, one for each subject: `legion-go-<KEY>-wake-project` for the public `notifications.legion.<token>.wake`, and `legion-go-<KEY>-private-wake` for the private `private.<KEY>.notifications.legion.wake`.
+It lets the daemon make each with its own subject alone, and delete, pause or reset neither.
 Boot creates the new Dispatch consumers at the old Dispatch consumer's acknowledgement floor plus one.
 The private wake consumer starts at the old shared wake consumer's floor plus one.
 A daemon that has no old consumer starts them at the next message.

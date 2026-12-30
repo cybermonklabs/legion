@@ -445,12 +445,15 @@ func TestProtectedConsumerGrantsRefuseAListTheyCannotName(t *testing.T) {
 func TestHostWakeLaneGrantDeniesEachProjectsLane(t *testing.T) {
 	grant := natsgrant.Host("hub-a")
 	require.Contains(t, grant.PublishDeny, "notifications.legion.*.wake")
-	require.Contains(t, grant.PublishDeny, "private.*.notifications.legion.*.wake")
+	require.Contains(t, grant.PublishDeny, bus.PrivateLegionWakeSubjects())
 	for _, project := range []string{"INFRA", "AB2"} {
-		for _, private := range []bool{false, true} {
-			subject, err := listenerwire.ProjectWakeSubject(project, private)
-			require.NoError(t, err)
-			require.True(t, slices.ContainsFunc(grant.PublishDeny, func(deny string) bool { return natsserver.SubjectMatchesFilter(subject, deny) }), "%s", subject)
+		public, err := listenerwire.ProjectWakeSubject(project, false)
+		require.NoError(t, err)
+		require.True(t, slices.ContainsFunc(grant.PublishDeny, func(deny string) bool { return natsserver.SubjectMatchesFilter(public, deny) }), "%s", public)
+		private, err := listenerwire.ProjectWakeSubject(project, true)
+		require.NoError(t, err)
+		for _, subject := range []string{public, private} {
+			require.False(t, publishes(grant, subject), "Host publishes %s", subject)
 		}
 	}
 	for _, deny := range grant.PublishDeny {
