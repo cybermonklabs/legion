@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  A live view that opens or reconnects can now tell a to-do list or subagent the session kept from one
+  that has just changed, so a screen reader hears only the change.
+time: 2026-12-30T13:25:00Z
+custom:
+  Issue: LINUX-2501

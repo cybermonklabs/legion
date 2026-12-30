@@ -27,7 +27,7 @@ import (
 
 // An approval request reads the document's approval twice inside its own transaction, once
 // before and once after it opens or renews the ask, each a batch on that transaction
-// (queueApprovals). Run in two concurrent waves, one on documents of their own
+// (QueueApprovals). Run in two concurrent waves, one on documents of their own
 // and one on a single document, every request finishes, none fails, each document is left
 // awaiting its one open request, and the transactions give every connection back. What one
 // request answers in sequence - 201 for the first, 200 for a repeat - is reviews_test.go's
@@ -120,7 +120,7 @@ func countedApprovalRequest(t *testing.T, handler http.Handler, artifactID strin
 // One approval request on a document with no request open costs at most twenty-three round trips,
 // counted as the issue read's are (roundTrips): one for each statement it runs on its own and one
 // for each batch, whatever that batch holds, beside the sight gate's one resolve of the caller's
-// viewer before the handler, which the count requires once and leaves out (withoutViewerResolve),
+// viewer before the handler, which the count requires once and leaves out (WithoutViewerResolve),
 // as it leaves out the sign-in lookup. The budget is a ceiling, and the enumeration below
 // is where it goes today: the first eight read the coverage the answer reports, before the
 // request's transaction opens (approvalCoverage); the thirteen after those are
@@ -132,10 +132,10 @@ func countedApprovalRequest(t *testing.T, handler http.Handler, artifactID strin
 // work has ended, as the ask reads count theirs (TestEachAskReadLooksItsCallerUpOnceARequest). In
 // the order it sends them:
 //
-//  1. the artifact row the coverage is read for (loadArtifact);
+//  1. the artifact row the coverage is read for (LoadArtifact);
 //  2. a batch of 3: that artifact's versions, its latest review and its open approval request
-//     (loadArtifactDetails, queueArtifactDetails);
-//  3. the issue's spec and whether it has a plan (issueCoverage);
+//     (LoadArtifactDetails, QueueArtifactDetails);
+//  3. the issue's spec and whether it has a plan (IssueCoverage);
 //  4. the spec's stamp - the version at its head and that row's transaction id - which its text
 //     is read at (docs.Text, through requirementBlocksIn), from no cache, so the read loads it;
 //  5. begin, that load's read-only snapshot;
@@ -145,16 +145,16 @@ func countedApprovalRequest(t *testing.T, handler http.Handler, artifactID strin
 //  8. commit, which ends the text read; this spec marks no requirement, so the coverage asks
 //     nothing further - no descendant walk and no count of what serves each requirement;
 //  9. begin, the request's own transaction;
-//  10. the artifact row (loadArtifact);
+//  10. the artifact row (LoadArtifact);
 //  11. a batch of 3: that artifact's versions, its latest review and its open approval request
-//     (loadArtifactDetails, queueArtifactDetails);
+//     (LoadArtifactDetails, QueueArtifactDetails);
 //  12. a batch of 2: the owning issue's owner lock, and in the statement after it the row that
-//     lock guards (requireOpenOwner, through store.LockOwnerAndRead). The lock assigns no
+//     lock guards (HoldOwnerForWrite, through store.HoldOwnerAndRead). The lock assigns no
 //     transaction id, and the read is a statement of its own because a statement's snapshot is
 //     taken before it waits;
-//  13. the document's settled version number (settledVersionNumber);
+//  13. the document's settled version number (SettledVersionNumber);
 //  14. a batch of 3: the approval before the write - the latest review and the open request
-//     (queueApprovals) - and, in one statement, the transaction's now(), which
+//     (QueueApprovals) - and, in one statement, the transaction's now(), which
 //     dates the new ask's node and is the default its row's created_at takes, with the spec of the
 //     document's issue, the question map its events name (requestApproval);
 //  15. the open approval ask naming this document, which there is none of
@@ -188,9 +188,9 @@ func countedApprovalRequest(t *testing.T, handler http.Handler, artifactID strin
 //     which reads nothing for an ask this request creates);
 //  21. commit;
 //  22. the display trees of the texts the ask.opened event carries - its question and both option
-//     labels - stored in one statement by the publish path (storeEventDisplayTrees);
+//     labels - stored in one statement by the publish path (StoreEventDisplayTrees);
 //  23. the display tree of the question the request wrote, stored by the route itself
-//     (storeDisplayTrees): the route stores what it wrote whether or not the event it published
+//     (StoreDisplayTrees): the route stores what it wrote whether or not the event it published
 //     carried the same text, and the table keeps a tree it already holds (`on conflict do
 //     nothing`). Each of these two stores is a goroutine of its own, so they reach the pool in
 //     either order.

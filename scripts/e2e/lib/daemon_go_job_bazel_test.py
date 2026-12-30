@@ -10,7 +10,7 @@ from pathlib import Path
 PLANNER = Path(__file__).resolve().with_name("daemon-go-job-bazel.py")
 
 # Stands in for go: a package's tests are the lines of its tests file, "<name>" or "<name> <tag that it needs>".
-# As go does, it lists no package whose every file needs a tag that the call does not give.
+# Each test has a file of its own, so a package whose tests all lack their tag has no Go file.
 GO = """
     #!/usr/bin/env python3
     import json, os, sys
@@ -18,8 +18,8 @@ GO = """
     tags = next((arg.removeprefix("-tags=").split(",") for arg in args if arg.startswith("-tags=")), [])
     if args[0] == "list":
         directory = os.path.normpath(os.path.join(module, args[-1]))
-        if not any(set(line.split()[1:]) <= set(tags) for line in open(os.path.join(directory, "tests"))):
-            sys.exit(f"build constraints exclude all Go files in {directory}")
+        if all(set(line.split()[1:]) - set(tags) for line in open(os.path.join(directory, "tests"))):
+            sys.exit("package " + args[-1] + ": build constraints exclude all Go files in " + directory)
         print(json.dumps({"Dir": directory, "ImportPath": "example.test/" + os.path.relpath(directory, os.environ["TREE"])}))
         sys.exit()
     for path in args[args.index("-list") + 2:]:
@@ -65,6 +65,9 @@ class PlannerTest(unittest.TestCase):
     def test_a_step_of_the_envoy_module_lists_and_runs_with_testhooks(self):
         self.assertEqual(self.plan("packages/envoy", ["./a", "./b"], ["TestHook", "TestPlain"]),
                          [("envoy", ["testhooks"], ["./a"], ["TestHook"]), ("envoy", ["testhooks"], ["./b"], ["TestPlain"])])
+
+    def test_a_package_whose_files_all_need_the_tag_resolves(self):
+        self.assertEqual(self.plan("packages/envoy", ["./a"], ["TestHook"]), [("envoy", ["testhooks"], ["./a"], ["TestHook"])])
 
     def test_a_step_from_the_root_takes_each_packages_own_tags(self):
         packages = [f"./{path}" for path in self.tests]
