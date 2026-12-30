@@ -1125,9 +1125,9 @@ const (
 		where login = $1 and ($2::text is null or issue_key = $2) order by issue_key`
 	frozenDocumentMarks = `select artifact_id::text, version, read_at from user_document_reads
 		where login = $1 and ($2::text is null or artifact_id::text = $2) order by artifact_id`
-	frozenThreadMarks = `select thread_id::text, read_through, dismissed_at, version from user_threads
+	frozenThreadMarks = `select thread_id::text, read_through, dismissed_at, version, muted from user_threads
 		where login = $1 and ($2::text is null or thread_id::text = $2) order by thread_id`
-	frozenMessageMarks = `select message_id::text, dismissed_at from user_agent_thread_dismissed
+	frozenMessageMarks = `select message_id::text, dismissed_at, muted from user_agent_thread_dismissed
 		where login = $1 and ($2::text is null or message_id::text = $2) order by message_id`
 	frozenAskMarks = `select ask_id::text, snoozed_until from user_ask_snooze
 		where login = $1 and ($2::text is null or ask_id::text = $2) order by ask_id`
@@ -1260,14 +1260,16 @@ func frozenMarks(t *testing.T, database *store.Store, login string) []listedMark
 		var readThrough time.Time
 		var dismissed *time.Time
 		var version int64
-		err := row.Scan(&id, &readThrough, &dismissed, &version)
-		return listedMark{"thread", id, fmt.Sprintf("read_through=%s dismissed_at=%s", stamp(&readThrough), stamp(dismissed))}, err
+		var muted bool
+		err := row.Scan(&id, &readThrough, &dismissed, &version, &muted)
+		return listedMark{"thread", id, fmt.Sprintf("read_through=%s dismissed_at=%s muted=%v version=%d", stamp(&readThrough), stamp(dismissed), muted, version)}, err
 	}, login, nil)...)
 	marks = append(marks, read("message", frozenMessageMarks, func(row pgx.CollectableRow) (listedMark, error) {
 		var id string
 		var at time.Time
-		err := row.Scan(&id, &at)
-		return listedMark{"message", id, "dismissed_at=" + stamp(&at)}, err
+		var muted bool
+		err := row.Scan(&id, &at, &muted)
+		return listedMark{"message", id, fmt.Sprintf("dismissed_at=%s muted=%v", stamp(&at), muted)}, err
 	}, login, nil)...)
 	return append(marks, read("ask", frozenAskMarks, func(row pgx.CollectableRow) (listedMark, error) {
 		var id string
@@ -1298,6 +1300,8 @@ type markItem struct {
 	ReadVersion   *int    `json:"read_version"`
 	ReadAt        *string `json:"read_at"`
 	DismissedAt   *string `json:"dismissed_at"`
+	Muted         bool    `json:"muted"`
+	Version       *int64  `json:"version"`
 	SnoozedUntil  *string `json:"snoozed_until"`
 }
 
@@ -1311,9 +1315,10 @@ func (item markItem) listed() listedMark {
 	case "document":
 		return listedMark{item.Kind, item.ID, fmt.Sprintf("read_version=%d read_at=%s", orZero(item.ReadVersion), answeredStamp(item.ReadAt))}
 	case "thread":
-		return listedMark{item.Kind, item.ID, fmt.Sprintf("read_through=%s dismissed_at=%s", answeredStamp(item.ReadThrough), answeredStamp(item.DismissedAt))}
+		return listedMark{item.Kind, item.ID, fmt.Sprintf("read_through=%s dismissed_at=%s muted=%v version=%d",
+			answeredStamp(item.ReadThrough), answeredStamp(item.DismissedAt), item.Muted, orZero(item.Version))}
 	case "message":
-		return listedMark{item.Kind, item.ID, "dismissed_at=" + answeredStamp(item.DismissedAt)}
+		return listedMark{item.Kind, item.ID, fmt.Sprintf("dismissed_at=%s muted=%v", answeredStamp(item.DismissedAt), item.Muted)}
 	case "ask":
 		return listedMark{item.Kind, item.ID, "snoozed_until=" + answeredStamp(item.SnoozedUntil)}
 	}
@@ -1469,6 +1474,110 @@ func TestTheV2MarksPageReadsAtMostItsPageOfRows(t *testing.T) {
 		}
 		reads.Log(t, what)
 		requireMarksPageRead(t, reads, what, limit, slices.ContainsFunc(want, func(mark listedMark) bool { return mark.kind == "agent" }))
+	}
+}
+
+const threadSightMarks = 10000
+
+// TestTheV2MarksPageListsAndCountsOnlyTheThreadsItsCallerSees: three people each hold a mark on the
+// same 10,000 threads, half of them in a private project, and one message mark. One is on that
+// project's access list, one is not, and one is a restricted member who sees no project. Every page
+// lists the threads its caller sees and no other, its total counts them alone, and it reads at most
+// its page of rows of user_threads on both plans, so neither the count nor the walk past the
+// threads it leaves out fetches a row.
+func TestTheV2MarksPageListsAndCountsOnlyTheThreadsItsCallerSees(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database, _ := apitest.RosterTemplate.Open(t)
+	_, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database})
+	testserver.MakeProjectPrivate(t, database, deps, listseed.SecondProject)
+	callers := []struct {
+		name, login, kind, project string
+		seen                       []string
+		total                      int
+	}{
+		{"who sees all", "sees-all@example.com", "full", listseed.SecondProject, []string{listseed.ListsProject, listseed.SecondProject}, threadSightMarks},
+		{"who sees half", "sees-half@example.com", "full", "", []string{listseed.ListsProject}, threadSightMarks / 2},
+		{"who sees none", "sees-none@example.com", "restricted", "", []string{}, 0},
+	}
+	for _, caller := range callers {
+		testserver.SeedMember(t, database, deps, caller.login, caller.kind, caller.project)
+		apitest.SeedExec(t, database, caller.name+"'s thread marks", `
+			insert into user_threads (login, thread_id, kind, project_key, read_through, dismissed_at, muted, version)
+			select $1::text, md5('thread sight/' || n)::uuid, 'comment', case when n % 2 = 0 then $2::text else $3::text end,
+			       $4::timestamptz + n * interval '1 second',
+			       case when n % 6 < 2 then $4::timestamptz + n * interval '1 second' + interval '1 hour' end, n % 12 < 2, n
+			from generate_series(1, $5::int) n`,
+			caller.login, listseed.ListsProject, listseed.SecondProject, time.Date(2026, time.March, 1, 0, 0, 0, 0, time.UTC), threadSightMarks)
+		apitest.SeedExec(t, database, caller.name+"'s message mark", `
+			insert into user_agent_thread_dismissed (login, message_id, dismissed_at, muted)
+			values ($1::text, md5('thread sight/message')::uuid, $2::timestamptz, true)`,
+			caller.login, time.Date(2026, time.March, 2, 0, 0, 0, 0, time.UTC))
+	}
+	if _, err := apitest.VacuumUntilAllVisible(ctx, database.Pool); err != nil {
+		t.Fatalf("vacuum the thread marks: %v", err)
+	}
+	rig := newRecordedRig(t, database, testserver.TestServerOptions{}, nil)
+	threadIDIn := func(project string) string {
+		var id string
+		if err := database.Pool.QueryRow(ctx, `select max(thread_id::text) from user_threads where login = $1 and project_key = $2`,
+			callers[0].login, project).Scan(&id); err != nil {
+			t.Fatalf("read a thread of %s: %v", project, err)
+		}
+		return id
+	}
+	named := "id=" + threadIDIn(listseed.ListsProject) + "&id=" + threadIDIn(listseed.SecondProject)
+	for _, caller := range callers {
+		var hidden []string
+		if err := database.Pool.QueryRow(ctx, `select coalesce(array_agg(thread_id::text), '{}') from user_threads where login = $1 and project_key <> all($2::text[])`,
+			caller.login, caller.seen).Scan(&hidden); err != nil {
+			t.Fatalf("read the threads hidden from the caller %s: %v", caller.name, err)
+		}
+		slices.Sort(hidden)
+		all := frozenMarks(t, database, caller.login)
+		marks := slices.DeleteFunc(slices.Clone(all), func(mark listedMark) bool {
+			_, held := slices.BinarySearch(hidden, mark.id)
+			return held
+		})
+		if threads := len(marks) - 1; len(all) != threadSightMarks+1 || threads != caller.total {
+			t.Fatalf("the caller %s holds %d marks and sees %d of the threads, want %d and %d", caller.name, len(all), threads, threadSightMarks+1, caller.total)
+		}
+		for _, page := range []struct {
+			query  string
+			limit  int
+			offset int
+			named  bool
+		}{
+			{"kind=thread", 50, 0, false},
+			{"kind=thread", 50, caller.total / 2, false},
+			{"kind=thread", 50, max(caller.total-25, 0), false},
+			{"kind=thread", 200, caller.total + 100, false},
+			{"kind=thread&" + named, 50, 0, true},
+			{"", 50, 0, false},
+			{"", 50, max(caller.total-25, 0), false},
+			{named, 50, 0, true},
+		} {
+			wanted := slices.DeleteFunc(slices.Clone(marks), func(mark listedMark) bool {
+				return strings.Contains(page.query, "kind=thread") && mark.kind != "thread" || page.named && !strings.Contains(named, mark.id)
+			})
+			start := min(page.offset, len(wanted))
+			want := wanted[start : start+min(page.limit, len(wanted)-start)]
+			target := fmt.Sprintf("/api/v2/me/marks?limit=%d&offset=%d", page.limit, page.offset)
+			if page.query != "" {
+				target += "&" + page.query
+			}
+			what := "GET " + target + " of the caller " + caller.name
+			response, reads := rig.Read(t, target, caller.login)
+			if response.Code != http.StatusOK {
+				t.Fatalf("%s: status %d %s", what, response.Code, response.Body.String())
+			}
+			answered := apitest.DecodeBody[marksPage](t, response)
+			if got := answered.listed(); answered.Total != len(wanted) || !slices.Equal(got, want) {
+				t.Fatalf("%s answered %d marks of a total %d, want %d of %d: %v", what, len(got), answered.Total, len(want), len(wanted), apitest.FirstItemDifference(got, want))
+			}
+			reads.Log(t, what)
+			requireMarksPageRead(t, reads, what, page.limit, false)
+		}
 	}
 }
 
