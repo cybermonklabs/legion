@@ -992,6 +992,45 @@ test("a comment drawn under its block in a document quotes into its thread's rep
   );
 });
 
+test("words selected in a message on the Conversation tab stay selected for Quote reply when a reply moves an older turn above it", async ({
+  page,
+}) => {
+  await page.setViewportSize(WIDE);
+  await seedProject();
+  const issue = await createIssue({
+    assignee: "alice",
+    force: true,
+    project: PROJECT,
+    spec: "# Rollout\n",
+    title: "Rollout",
+  });
+  const older = await createComment(issue.key, { body: "Which runner builds at night?" });
+  const message = await createMessage(
+    issue.key,
+    { body: "The mirror can move on any day.\n\nThe ledger follows on **Thursday**." },
+    asSession()
+  );
+  await page.goto(`/issues/${issue.key}/conversation`);
+  const turns = page.getByRole("list", { name: "Conversation turns" }).locator("[data-turn]");
+  const body = page.locator(`[data-turn="message:${message.id}"] .dispatch-markdown`).first();
+  await expect(turns.first()).toContainText("The ledger follows on Thursday.");
+  await selectAcross(body, "The ledger", body, ".");
+  expect(await barActions(page)).toEqual(["Quote replyq"]);
+
+  await createComment(issue.key, { body: "The north runner.", reply_to: older.id }, asSession());
+  await expect(turns.first(), "the reply moves its turn to the top").toContainText(
+    "Which runner builds at night?"
+  );
+  expect(await barActions(page)).toEqual(["Quote replyq"]);
+  await page.keyboard.press("q");
+  await expectQuoted(
+    page
+      .getByRole("form", { name: "Comment composer" })
+      .getByRole("textbox", { exact: true, name: "Comment" }),
+    "> The ledger follows on **Thursday**.\n\n"
+  );
+});
+
 // SLOW(>=2s): three pages - the Conversation tab, the Agents page and the Inbox - each quoted once.
 test("a message on the Conversation tab and on the Agents page sets the composer to reply to it with the quote, and one read in the Inbox quotes into its thread's reply box", async ({
   page,
