@@ -231,11 +231,12 @@ func (c heldAnswer) served(t *testing.T, what string) {
 	}
 }
 
-// grantUsed is how many grant.used rows grantID has: one for each release.
-func (b *heldBroker) grantUsed(t *testing.T, grantID string) int {
+// grantUsed is how many grant.used rows grantID has in st: one for each release of it, the session's
+// or the proxy's, that answered.
+func grantUsed(t *testing.T, st *store.Store, grantID string) int {
 	t.Helper()
 	var n int
-	if err := b.st.Pool.QueryRow(t.Context(), `select count(*) from audit where kind='grant.used' and grant_id=$1`, grantID).Scan(&n); err != nil {
+	if err := st.Pool.QueryRow(t.Context(), `select count(*) from audit where kind='grant.used' and grant_id=$1`, grantID).Scan(&n); err != nil {
 		t.Fatalf("count grant %s's grant.used rows: %v", grantID, err)
 	}
 	return n
@@ -286,12 +287,12 @@ func TestACachedValueIsNotANewRelease(t *testing.T) {
 	b := newHeldBroker(t)
 	grantID, password, held := b.grant(t)
 	client := b.client(password)
-	used := b.grantUsed(t, grantID)
+	used := grantUsed(t, b.st, grantID)
 	b.call(client, held).served(t, "the first call of the grant")
 	if got := b.grants.releases.Load(); got != 1 {
 		t.Fatalf("the first call ran AirlockValues %d times; want once", got)
 	}
-	if got := b.grantUsed(t, grantID); got != used+1 {
+	if got := grantUsed(t, b.st, grantID); got != used+1 {
 		t.Fatalf("the first call wrote %d grant.used rows; want the one of its release", got-used)
 	}
 	letGo := b.holdHead(t)
@@ -303,7 +304,7 @@ func TestACachedValueIsNotANewRelease(t *testing.T) {
 	if got := b.grants.releases.Load(); got != 1 {
 		t.Fatalf("the cached calls ran AirlockValues %d more times; want none", got-1)
 	}
-	if got := b.grantUsed(t, grantID); got != used+1 {
+	if got := grantUsed(t, b.st, grantID); got != used+1 {
 		t.Fatalf("the cached calls wrote %d grant.used rows; want none", got-used-1)
 	}
 	if err := b.grants.RevokeGrant(t.Context(), grantID, b.enrollmentID, nil); err != nil {
@@ -350,7 +351,7 @@ func TestAStaleReleaseAtTheProxyAnswers503PolicyStale(t *testing.T) {
 	b := newHeldBroker(t)
 	grantID, password, held := b.grant(t)
 	policytest.Roll(t, b.grants.Policy, b.local, b.st, heldFile)
-	used := b.grantUsed(t, grantID)
+	used := grantUsed(t, b.st, grantID)
 	stale := b.call(b.client(password), held)
 	if stale.status != http.StatusServiceUnavailable || stale.code != codePolicyStale || len(stale.seen) != 0 || strings.Contains(stale.body, heldRealValue) {
 		t.Fatalf("the proxy's release on a broker behind the committed generation answered %d %s %q and reached the service %d times; want 503 %s and nothing carried", stale.status, stale.code, stale.body, len(stale.seen), codePolicyStale)
@@ -358,7 +359,7 @@ func TestAStaleReleaseAtTheProxyAnswers503PolicyStale(t *testing.T) {
 	if got := b.grants.releases.Load(); got != 1 {
 		t.Fatalf("the call ran AirlockValues %d times; want once", got)
 	}
-	if got := b.grantUsed(t, grantID); got != used {
+	if got := grantUsed(t, b.st, grantID); got != used {
 		t.Fatalf("the refused release wrote %d grant.used rows; want none", got-used)
 	}
 	b.requireUnrevoked(t, grantID, "after the stale release,")

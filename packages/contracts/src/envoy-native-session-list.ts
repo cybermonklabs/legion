@@ -5,6 +5,7 @@ import {
   count,
   type Field,
   list,
+  mailboxes,
   mapText,
   milliseconds,
   present,
@@ -363,7 +364,13 @@ function readResult(reader: RecordReader): SessionListResult {
       };
     }),
     ...readLater(reader),
-    ...(reader.has("replaced") ? { replaced: readReplaced(reader.object("replaced")) } : {}),
+    ...(reader.has("replaced")
+      ? {
+          replaced: mailboxes(reader, "replaced", (replaced, session) =>
+            readReplacedStatus(replaced.object(session))
+          ),
+        }
+      : {}),
     ...readPathChangeSaved(reader),
   };
 }
@@ -376,15 +383,6 @@ function readLater(reader: RecordReader): { readonly later?: SessionTopicsLater 
     retry_after_ms: milliseconds(wait, "retry_after_ms"),
   };
   return later.topics.length === 0 ? {} : { later };
-}
-
-function readReplaced(reader: RecordReader): ReadonlyMap<string, SessionReplaced> {
-  return new Map(
-    reader.names().map((session) => {
-      if (!isNativeSessionId(session)) reader.fail("names no session id of the native path");
-      return [session, readReplacedStatus(reader.object(session))];
-    })
-  );
 }
 
 function readReplacedStatus(reader: RecordReader): SessionReplaced {
