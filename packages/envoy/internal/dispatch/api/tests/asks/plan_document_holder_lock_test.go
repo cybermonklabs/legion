@@ -171,7 +171,7 @@ func (rig planHolderRig) activate(t *testing.T, issue string) planHolder {
 
 func (rig planHolderRig) take(t *testing.T, holder planHolder) string {
 	t.Helper()
-	workflow := apitest.DecodeBody[api.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the source workflow",
+	workflow := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the source workflow",
 		rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 	if workflow.PlanCustody == nil || workflow.PlanCustody.ReadinessRevision < 1 {
 		t.Fatalf("no plan task in the source workflow: %+v", workflow)
