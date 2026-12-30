@@ -25,6 +25,21 @@ func TestEntriesRoundTripAndCatchDrift(t *testing.T) {
 	if err := Check(path, original); err != nil {
 		t.Fatal(err)
 	}
+	declared := []byte("{\n  \"openapi\": \"3.1.0\",\n  \"info\": {\n    \"title\": \"test\"\n  },\n  \"paths\": {},\n  \"components\": {},\n  \"x-dispatch-invocations\": false\n}\n")
+	declaredPath := filepath.Join(t.TempDir(), "declared.json")
+	if err := Write(declaredPath, declared); err != nil {
+		t.Fatal(err)
+	}
+	got, err = Read(declaredPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, declared) {
+		t.Fatalf("round trip drops the root declaration:\n%s", got)
+	}
+	if err := Check(declaredPath, declared); err != nil {
+		t.Fatal(err)
+	}
 	entry := filepath.Join(Directory(path), "paths", "%2Fitems.json")
 	if err := os.WriteFile(entry, []byte("{\"get\":{}}\n"), 0o644); err != nil {
 		t.Fatal(err)

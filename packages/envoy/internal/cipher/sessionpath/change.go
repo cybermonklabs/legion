@@ -9,32 +9,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cipher/logindb"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-const rollbackLimit = time.Second
-
 func (s Store) in(ctx context.Context, options pgx.TxOptions, fn func(pgx.Tx) (commit bool, err error)) error {
-	tx, err := s.Pool.BeginTx(ctx, options)
-	if err != nil {
-		return fmt.Errorf("sessionpath: begin: %w", err)
-	}
-	defer func() {
-		ending, cancel := context.WithTimeout(ctx, rollbackLimit)
-		defer cancel()
-		_ = tx.Rollback(ending)
-	}()
-	if _, err := tx.Exec(ctx, `set local search_path = pg_catalog, pg_temp`); err != nil {
-		return fmt.Errorf("sessionpath: set the search path: %w", err)
-	}
-	commit, err := fn(tx)
-	if err != nil || !commit {
-		return err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("sessionpath: commit: %w", err)
-	}
-	return nil
+	return logindb.InTx(ctx, s.Pool, options, fn)
 }
 
 // Change makes the change that r asks for, or refuses it and changes nothing. A request whose
