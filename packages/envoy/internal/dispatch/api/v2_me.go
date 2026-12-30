@@ -466,7 +466,7 @@ func markItemWrite(item markItemV2) (markWrite, error) {
 	}
 	value := reflect.New(arm)
 	if err := json.Unmarshal(item.members, value.Interface()); err != nil {
-		return markWrite{}, core.Errorf(apicode.InvalidJSON, "the %s mark on %s: %v", item.Kind, item.ID, err)
+		return markWrite{}, core.Errorf(apicode.InvalidJSON, "the %s mark on %s: %s", item.Kind, item.ID, core.JSONFaultText(err))
 	}
 	return markWrite{kind: item.Kind, id: markTargetID(item.Kind, item.ID), arm: value.Elem().Interface()}, nil
 }

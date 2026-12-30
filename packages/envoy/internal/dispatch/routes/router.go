@@ -1172,7 +1172,8 @@ const (
 
 var apiV2Roots = []string{"/api/v2"}
 
-// RefuseWhileStarting answers an application request before the server opens its routes.
+// RefuseWhileStarting answers an application request before the server opens its routes, and after
+// a stop has closed them.
 func RefuseWhileStarting(w http.ResponseWriter, _ *http.Request) {
 	writeCodeError(w, http.StatusServiceUnavailable, "Dispatch is not ready to serve requests", codeNotReady)
 }

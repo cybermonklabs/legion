@@ -384,6 +384,7 @@ exports_files(
         "fixtures/dispatch-events/task-dependency-wake.json",
     ],
     visibility = [
+        "//packages/daemon/internal/intake:__pkg__",
         "//packages/envoy/internal/dispatch/outbox:__pkg__",
         "//packages/envoy/internal/dispatch/telemetry:__pkg__",
     ],
