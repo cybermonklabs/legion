@@ -28,8 +28,6 @@ type askServer struct {
 	*Server `dispatch:"private"`
 }
 
-func (s askServer) Begin(ctx context.Context) (pgx.Tx, error) { return s.Server.Begin(ctx) }
-
 func (s askServer) HoldOwner(ctx context.Context, tx pgx.Tx, owner asking.Owner) (store.OwnerLock, *string, error) {
 	return HoldOwnerForWrite(ctx, tx, OwnerOf(owner.IssueKey, owner.ArtifactID), RefusedWhenClosed)
 }
