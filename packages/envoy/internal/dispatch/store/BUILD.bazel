@@ -5,9 +5,14 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # keep
 ISOLATED = {
-    "store_down_files_test": "TestEveryDownFileRestoresTheSchemaBeforeItsUp",
     "store_drop_index_wait_test": "TestTheBlockRefsTargetIndexDropWaitsOutAReaderPastTheRunnersAttempts",
 }
+
+# keep
+_DOWN_FILES = ["TestEveryDownFileRestoresTheSchemaBeforeItsUp"]
+
+# keep
+_DOWN_FILE_PARTS = 4
 
 # keep
 RANKERS = {
@@ -75,7 +80,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(ISOLATED.values() + _READS_REST_ON + _TABLE_CLASSES + [
+        anchored(ISOLATED.values() + _DOWN_FILES + _READS_REST_ON + _TABLE_CLASSES + [
             test
             for _, tests in RANKERS.values()
             for test in tests
@@ -226,9 +231,32 @@ go_test_part(
         deadline = 60,
         services = [service],
         shared = service == "postgres",
+        shared_inner = service == "postgres17",
         tags = ["cpu:3"],
     )
     for service, (name, tests) in RANKERS.items()
+]
+
+# keep
+[
+    go_test_part(
+        name = "store_down_files_%d_test" % (part + 1),
+        size = "small",
+        timeout = "short",
+        of = "store_builtin_ranker_test",
+        args = [
+            "-test.run",
+            anchored(_DOWN_FILES),
+            "-down-file-part-index=%d" % part,
+            "-down-file-part-count=%d" % _DOWN_FILE_PARTS,
+        ],
+        deadline = 60,
+        services = ["postgres"],
+        shared = True,
+        tags = ["cpu:3"],
+        tools = ["postgresql"],
+    )
+    for part in range(_DOWN_FILE_PARTS)
 ]
 
 # keep

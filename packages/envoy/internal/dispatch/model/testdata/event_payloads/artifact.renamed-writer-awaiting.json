@@ -1,0 +1,122 @@
+{
+  "type": "artifact.renamed",
+  "payload": {
+    "artifact": {
+      "id": "46464646-4646-4646-8646-464646464646",
+      "issue_key": "ACME-1",
+      "project": "ACME",
+      "session_id": null,
+      "ref_key": "ACME-1/verification-md",
+      "slug": "verification-md",
+      "name": "Widget verification",
+      "kind": "doc",
+      "primary": false,
+      "role": "verification",
+      "created_by": {
+        "kind": "session",
+        "id": "session-builder",
+        "origin": {
+          "host": "builder-pod",
+          "session_title": "Build widgets"
+        },
+        "service": "system:serviceaccount:agents:builder"
+      },
+      "created_at": "2026-12-01T10:00:00.123456Z",
+      "versions": [
+        {
+          "number": 1,
+          "named": false,
+          "summary": null,
+          "authors": [
+            {
+              "kind": "session",
+              "id": "session-builder",
+              "origin": {
+                "host": "builder-pod",
+                "session_title": "Build widgets"
+              },
+              "service": "system:serviceaccount:agents:builder"
+            }
+          ],
+          "created_at": "2026-12-01T10:00:00.223456Z",
+          "size": 41,
+          "mime": "application/octet-stream",
+          "sha256": "6bcdcfc145339611d33bf5eab92d5265bc75433e71fa3b66a6aaa2f6da73d5c3"
+        },
+        {
+          "number": 2,
+          "named": true,
+          "summary": "Write the first check.",
+          "authors": [
+            {
+              "kind": "session",
+              "id": "session-example",
+              "origin": {
+                "host": "devbox",
+                "machine": "example-machine",
+                "cwd": "/workspace/widgets",
+                "tmux": "work",
+                "pane": "1",
+                "session_title": "Review widgets"
+              },
+              "owner": "alice@example.com",
+              "act": {
+                "session": "session-example",
+                "session_proven": true,
+                "scopes": [
+                  "person"
+                ]
+              },
+              "proven": true
+            }
+          ],
+          "created_at": "2026-12-01T11:00:00.223456Z",
+          "size": 155
+        }
+      ],
+      "approval": {
+        "state": "awaiting",
+        "latest_version": 2,
+        "ask_id": "55555555-5555-4555-8555-555555555555",
+        "requested_by": {
+          "kind": "session",
+          "id": "session-example",
+          "origin": {
+            "host": "devbox",
+            "machine": "example-machine",
+            "cwd": "/workspace/widgets",
+            "tmux": "work",
+            "pane": "1",
+            "session_title": "Review widgets"
+          },
+          "owner": "alice@example.com",
+          "act": {
+            "session": "session-example",
+            "session_proven": true,
+            "scopes": [
+              "person"
+            ]
+          },
+          "proven": true
+        },
+        "waiting_on": "human",
+        "carries_version": null,
+        "documents": [
+          {
+            "artifact_id": "44444444-4444-4444-8444-444444444444",
+            "name": "spec.md",
+            "version": 3,
+            "requested_version": 2
+          },
+          {
+            "artifact_id": "46464646-4646-4646-8646-464646464646",
+            "name": "verification.md",
+            "version": 2,
+            "requested_version": 2
+          }
+        ]
+      }
+    },
+    "previous_name": "verification.md"
+  }
+}
