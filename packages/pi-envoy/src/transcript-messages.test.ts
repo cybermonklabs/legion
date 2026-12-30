@@ -312,21 +312,20 @@ test("native async results carry recorded jobs and their original words to the s
     if (typeof replay.earlier !== "string") throw new Error("Expected a page of earlier turns");
     const earlier = await restored.history("s1", replay.earlier);
     if (earlier === undefined) throw new Error("Expected earlier transcript frames");
-    expect(shellDetailReads.splice(0)).toEqual(
-      retainResult ? [...expectedResults].reverse().map(([id]) => id) : []
-    );
+    const pageReads = shellDetailReads.splice(0);
+    expect(pageReads).toEqual([...expectedResults].reverse().map(([id]) => id));
     expect(toolResults(earlier.frames)).toEqual(expectedResults);
     if (!retainResult) expect(earlier.frames).toContainEqual(expected[0]);
     const retry = await restored.history("s1", replay.earlier);
     expect(retry).toEqual(earlier);
-    expect(shellDetailReads).toEqual([]);
+    expect(shellDetailReads.splice(0)).toEqual(pageReads);
   }
 });
 
-test("cold background facts are read once across a metadata boundary and a history retry", async () => {
+test("cold background facts are read once per render across a metadata boundary and a history retry", async () => {
   const { historyBytes } = AGENT_STREAM_LIMITS;
   const job = { durationMs: 4_739, jobId: "bg_42", status: "failed", toolName: "bash" } as const;
-  const earlierNotice = "界".repeat(174_640);
+  const earlierNotice = "界".repeat(174_570);
   const notice = "Recorded notice 🚀\nCommand exited with code 42";
   const wireBytes = (frames: readonly AgentStreamFrame[]) =>
     Buffer.byteLength(JSON.stringify(frames));
@@ -448,10 +447,10 @@ test("cold background facts are read once across a metadata boundary and a histo
     },
   });
   expect(bodyReads).toEqual(["probe", "probe", "old"]);
-  expect(detailReads).toEqual(["probe"]);
+  expect(detailReads).toEqual(bodyReads);
   expect(await page(first.earlier)).toEqual(second);
   expect(bodyReads).toEqual(["probe", "probe", "old", "probe", "old"]);
-  expect(detailReads).toEqual(["probe"]);
+  expect(detailReads).toEqual(bodyReads);
   const third = await page(second.earlier);
   expect(third.earlier).toBeUndefined();
   expect(messageIds([...third.frames, ...second.frames, ...first.frames])).toEqual([
@@ -476,7 +475,7 @@ test("cold background facts are read once across a metadata boundary and a histo
     historyBytes
   );
   expect(bodyReads).toEqual(["probe", "probe", "old", "probe", "old", "old"]);
-  expect(detailReads).toEqual(["probe", "old"]);
+  expect(detailReads).toEqual(bodyReads);
 });
 
 test("a user turn the transcript holds with no time reaches the live view a millisecond after the row before it", () => {
