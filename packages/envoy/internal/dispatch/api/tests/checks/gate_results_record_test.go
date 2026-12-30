@@ -412,6 +412,31 @@ func TestTheGateAnswersAFailedReadOfTheStoredHeadsWithAnErrorAlone(t *testing.T)
 	}
 }
 
+// TestTheGateReadsFormerHeadsOnlyForAWaiver: the gate reads the pull request's former heads
+// (pullHeadsOf) only where it would waive a check (NoBranchNoResult). With that read failed
+// (GateReader.faults), a read where k1 passes at the head still answers with nothing failing, and
+// a read where k1 has no result at the head answers the planted error and nothing else, so the bot
+// waives nothing.
+func TestTheGateReadsFormerHeadsOnlyForAWaiver(t *testing.T) {
+	t.Parallel()
+	planted := errors.New("the former heads read failed")
+	passing := newGateRig(t, gateCheck)
+	passing.Pass(t, "k1", apitest.HeadCommit)
+	(*api.GateReaderFaultsForTest(passing.gate)) = map[string]error{"former heads": planted}
+	if got, err := passing.gate.ResultsAt(t.Context(), passing.issue, apitest.HeadCommit, passing.repo, passing.base, 70); err != nil || !got.Read || len(got.Failing) != 0 {
+		t.Fatalf("with k1 passing at the head the gate answers %+v (%v); want a read with nothing failing", got, err)
+	}
+	waived := newGateRig(t, gateCheck)
+	if got, err := waived.gate.ResultsAt(t.Context(), waived.issue, apitest.HeadCommit, waived.repo, waived.base, 70); err != nil || !slices.Equal(got.NoBranchNoResult, []string{"k1"}) {
+		t.Fatalf("without a failed read the gate answers %+v (%v); want k1 waived", got, err)
+	}
+	(*api.GateReaderFaultsForTest(waived.gate)) = map[string]error{"former heads": planted}
+	got, err := waived.gate.ResultsAt(t.Context(), waived.issue, apitest.HeadCommit, waived.repo, waived.base, 70)
+	if want := (mergebot.IssueResults{}); !errors.Is(err, planted) || !reflect.DeepEqual(got, want) {
+		t.Errorf("with the former heads read failed the gate answers %+v (%v); want the planted error with %+v", got, err, want)
+	}
+}
+
 // TestTheGateAnswersBranchlessCIForTheExplicitBodyClaim: #70's stored head names another issue
 // by its branch, and the merge bot's claim of #70 names the rig's issue in its body alone. The gate
 // takes #70 for the rig's issue from that explicit claim (gateOpenHeads), so c1, a check CI proves

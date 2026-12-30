@@ -122,7 +122,7 @@ type Readiness struct {
 //     A check is not among them where its newest standing result at the pull request's head or
 //     at a head that a push replaced (pull_request_former_heads) is a failure: a merge of the
 //     base can leave a manual check with no result at the new head, and that does not clear its
-//     failure (INFRA-4843). A result at another pull request's head does not decide it.
+//     failure (INFRA-4843). A result at a commit that is none of those heads does not decide it.
 func Ready(pr mergewindow.PullRequest, admission mergewindow.Admission, results IssueResults, required []string, apps map[string][]int64, defaultBranch string, approval mergewindow.ApprovalCheck) Readiness {
 	return readiness(pr, &admission, results, required, apps, defaultBranch, approval)
 }

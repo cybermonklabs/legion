@@ -211,8 +211,8 @@ func gatePullRequest(issue, head string, number int) mergewindow.PullRequest {
 // another check beside it, and so does no result once a check of the issue names branches: at the
 // issue's own head, after the one pull request on that check's branch merged. A fail at a head that
 // a push replaced, the check's newest result there, keeps the pull request out too, also beside a
-// newer pass at another pull request's head; a fail at another pull request's head, current or
-// replaced by a push, does not.
+// newer pass at another pull request's head and where another pull request still holds that
+// commit; a fail at another pull request's head, current or replaced by a push, does not.
 // The results route at the head answers no pass of each check the gate fails.
 func TestTheGateAnswerAtAHead(t *testing.T) {
 	t.Parallel()
@@ -296,6 +296,13 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 				r.push(t, 70, "legion/work", apitest.HeadCommit, apitest.NewHeadCommit)
 				r.Head(t, 71, "legion/other", ciEachHeadH3, nil)
 				r.Pass(t, "k1", ciEachHeadH3)
+			}},
+		{name: "a check that names no branch, with no result at the head, whose newest result is a fail at a head a push replaced that another pull request still holds", verification: gateCheck,
+			head: apitest.NewHeadCommit, want: resultsNotPassed, failing: []string{"k1"},
+			arrange: func(t *testing.T, r gateRig) {
+				r.Head(t, 71, "legion/other", apitest.HeadCommit, nil)
+				r.fail(t, "k1", apitest.HeadCommit)
+				r.push(t, 70, "legion/work", apitest.HeadCommit, apitest.NewHeadCommit)
 			}},
 		{name: "a check that names no branch, with no result at the head, whose only fail is at another pull request's head", verification: gateCheck,
 			head: apitest.HeadCommit, want: ready, failing: []string{"k1"},

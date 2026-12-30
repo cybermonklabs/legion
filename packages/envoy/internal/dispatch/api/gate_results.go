@@ -194,6 +194,9 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 }
 
 func (g *GateReader) pullHeadsOf(ctx context.Context, row delivery.AttributedHead) (map[string]bool, error) {
+	if err := g.faults["former heads"]; err != nil {
+		return nil, err
+	}
 	rows, err := g.s.Deps.Store.Pool.Query(ctx, `select head_sha from pull_request_former_heads
 		where lower(repo) = any(check_states_repo_spellings($1)) and number = $2`, row.RowRepo(), row.Number)
 	if err != nil {
