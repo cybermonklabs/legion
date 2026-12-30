@@ -9,7 +9,7 @@ import {
 } from "./dispatch-records.ts";
 import { grouped } from "./grouped.ts";
 import type { List, Program, SessionLists, SessionStanding } from "./session-lists.ts";
-import { type ConversationRow, type TurnAfter, turnAfter } from "./turns.ts";
+import { type ConversationRow, notReadAfter, type TurnAfter, turnAfter } from "./turns.ts";
 
 export const CASES = [
   "case_1",
@@ -346,16 +346,13 @@ export class Pair {
     if (turns === undefined) throw new Error(`the turns of ${this.sessionId} were not read`);
     if (this.shownUnderAnotherId(session.cards)) return "other_id";
     const last = turns.at(-1);
-    const lastSentAt = this.sentAt.at(-1);
-    if (last === undefined || lastSentAt === undefined) return "no_send_time";
-    if (last.laterAt === undefined && last.open && standing.live) return "in_turn";
-    if (last.nextRowAt === undefined) return "no_later_row";
-    if (session.format === "claude" && turns.some((turn) => turn.sentInATurn)) {
-      return "in_claude_turn";
+    if (last !== undefined && last.laterAt === undefined && last.open && standing.live) {
+      return "in_turn";
     }
-    if (last.nextRowAt - Date.parse(lastSentAt) > DELIVERY_DUPLICATE_WINDOW_MS) return "expired";
-    if (last.laterAt === undefined && !standing.live) return "no_later_turn";
-    return this.lossCase(last.laterAt);
+    const notRead = notReadAfter(turns, this.sentAt, session.format);
+    if (notRead !== undefined) return notRead;
+    if (last?.laterAt === undefined && !standing.live) return "no_later_turn";
+    return this.lossCase(last?.laterAt);
   }
 
   judged(turns: readonly TurnAfter[] | undefined): Judged {
