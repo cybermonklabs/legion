@@ -92,11 +92,11 @@ func TestOneJobBEPRetainsFailedTargetWithoutNamingAMember(t *testing.T) {
 {"id":{"buildFinished":{}},"aborted":{"reason":"OUT_OF_MEMORY"},"lastMessage":true}`, "pkg/source.go", "", "no failed-target file", nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			zipped := stagingZip(t, "bep.json", []byte(row.events), row.extra...)
+			zipped := stagingZip(t, "bep.json", []byte(stagedBEP(row.events)), row.extra...)
 			reads, _ := stagingAPI(t, func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/repos/" + repo + "/actions/runs/100":
-					_, _ = fmt.Fprint(w, `{"id":100,"run_attempt":1}`)
+					_, _ = fmt.Fprintf(w, `{"id":100,"run_attempt":1,"head_sha":%q,"event":"push"}`, head)
 				case "/repos/" + repo + "/actions/runs/100/attempts/1/jobs":
 					_, _ = fmt.Fprintf(w, `{"total_count":1,"jobs":[{"name":"ci","head_sha":%q,"status":"completed","conclusion":"failure","check_run_url":"https://api.github.com/repos/acme/widgets/check-runs/502","steps":[{"name":"Build and test","status":"completed","conclusion":"failure"}]}]}`, head)
 				case "/repos/" + repo + "/actions/runs/100/artifacts":
@@ -111,7 +111,9 @@ func TestOneJobBEPRetainsFailedTargetWithoutNamingAMember(t *testing.T) {
 					http.NotFound(w, r)
 				}
 			})
-			failures, err := reads.ForStaging(nil).FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: 100, Attempt: 1, Completed: true, Conclusion: "failure"})
+			failures, err := reads.ForStaging(nil).FailedTargets(t.Context(), repo, mergebot.GroupRun{
+				ID: 100, Attempt: 1, HeadSHA: head, BaseSHA: mergeBase, Completed: true, Conclusion: "failure",
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -138,7 +140,7 @@ const oneJobTestBEP = `{"id":{"started":{}},"started":{"command":"test"}}
 
 func TestStagingPackageJobsSelectNativeSetupAndBEP(t *testing.T) {
 	t.Parallel()
-	zipped := stagingZip(t, "bep.json", []byte(oneJobTestBEP))
+	zipped := stagingZip(t, "bep.json", []byte(stagedBEP(oneJobTestBEP)))
 	for _, test := range []struct {
 		name, partHead  string
 		staging, native bool
@@ -150,19 +152,23 @@ func TestStagingPackageJobsSelectNativeSetupAndBEP(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			reads, _ := stagingAPI(t, func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
-				case "/repos/" + repo + "/actions/runs/100/attempts/1/jobs", "/repos/" + repo + "/actions/runs/101/attempts/1/jobs":
+				case "/repos/" + repo + "/actions/runs/100/attempts/1/jobs", "/repos/" + repo + "/actions/runs/101/attempts/1/jobs", "/repos/" + repo + "/actions/runs/102/attempts/1/jobs":
 					step := "Build and test"
 					if strings.Contains(r.URL.Path, "/100/") {
 						step = "Run ./.github/actions/setup-bazel"
 					}
+					var later string
+					if strings.Contains(r.URL.Path, "/102/") {
+						later = `,{"name":"Check for runner out-of-memory kills","status":"completed","conclusion":"failure"}`
+					}
 					_, _ = fmt.Fprintf(w, `{"total_count":3,"jobs":[
 						{"name":"prepare-packages","head_sha":%q,"status":"completed","conclusion":"skipped"},
-						{"name":"ci","head_sha":%q,"status":"completed","conclusion":"failure","check_run_url":"https://api.github.com/repos/acme/widgets/check-runs/502","steps":[{"name":%q,"status":"completed","conclusion":"failure"}]},
+						{"name":"ci","head_sha":%q,"status":"completed","conclusion":"failure","check_run_url":"https://api.github.com/repos/acme/widgets/check-runs/502","steps":[{"name":%q,"status":"completed","conclusion":"failure"}%s]},
 						{"name":"package-part","head_sha":%q,"status":"completed","conclusion":"skipped","steps":[]}
-					]}`, head, head, step, test.partHead)
+					]}`, head, head, step, later, test.partHead)
 				case "/repos/" + repo + "/actions/runs/100/artifacts":
 					_, _ = fmt.Fprint(w, `{"total_count":0,"artifacts":[]}`)
-				case "/repos/" + repo + "/actions/runs/101/artifacts":
+				case "/repos/" + repo + "/actions/runs/101/artifacts", "/repos/" + repo + "/actions/runs/102/artifacts":
 					_, _ = fmt.Fprintf(w, `{"total_count":1,"artifacts":[{"id":1,"name":"bazel-bep","size_in_bytes":%d,"digest":"sha256:%x"}]}`, len(zipped), sha256.Sum256(zipped))
 				case "/repos/" + repo + "/actions/artifacts/1/zip":
 					if !test.native {
@@ -172,8 +178,9 @@ func TestStagingPackageJobsSelectNativeSetupAndBEP(t *testing.T) {
 					w.WriteHeader(http.StatusFound)
 				case "/storage/1":
 					_, _ = w.Write(zipped)
-				case "/repos/" + repo + "/actions/runs/101":
-					_, _ = fmt.Fprint(w, `{"id":101,"run_attempt":1}`)
+				case "/repos/" + repo + "/actions/runs/101", "/repos/" + repo + "/actions/runs/102":
+					runID := strings.TrimPrefix(r.URL.Path, "/repos/"+repo+"/actions/runs/")
+					_, _ = fmt.Fprintf(w, `{"id":%s,"run_attempt":1,"event":"push","head_sha":%q}`, runID, head)
 				default:
 					githubtest.Unexpected(t, w, r)
 				}
@@ -189,9 +196,20 @@ func TestStagingPackageJobsSelectNativeSetupAndBEP(t *testing.T) {
 			if err != nil || len(setup.Jobs) != 1 || setup.Jobs[0].SetupOnly != test.native {
 				t.Fatalf("setup evidence = %+v, %v, want setup only = %t", setup, err, test.native)
 			}
-			build, err := reads.FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: 101, Attempt: 1})
+			build, err := reads.FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: 101, Attempt: 1, HeadSHA: head, BaseSHA: mergeBase})
 			if err != nil || len(build.Jobs) != 1 || build.Jobs[0].Name != "ci" || build.Jobs[0].Evidence.Present() != test.native {
 				t.Fatalf("build evidence = %+v, %v, want bazel-bep = %t", build, err, test.native)
+			}
+			extra, err := reads.FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: 102, Attempt: 1, HeadSHA: head, BaseSHA: mergeBase})
+			if err != nil || len(extra.Jobs) != 1 || extra.Jobs[0].Evidence.Present() != test.native {
+				t.Fatalf("want selected CI diagnostic after a second failed step = %t, got %+v, %v", test.native, extra, err)
+			}
+			if test.native {
+				file := extra.Jobs[0].Evidence.File
+				if file == nil || len(file.Targets) != 1 || file.Targets[0].Label != "//pkg:x_test" ||
+					!strings.Contains(file.Infrastructure, "The runner memory check failed.") {
+					t.Fatalf("want the original Bazel failure and the later step error: %+v", file)
+				}
 			}
 		})
 	}

@@ -52,7 +52,7 @@ type FailedJob struct {
 }
 
 // RunFailures retains one entry per failed job, including unexplained work.
-// Cancelled forbids landing when a sibling was cancelled (see FailedTargetsStep).
+// Cancelled forbids landing when a sibling was cancelled (see StagingConfig.FailedTargetsStep).
 type RunFailures struct {
 	Jobs      []FailedJob
 	Cancelled bool
@@ -63,6 +63,8 @@ type RunFailures struct {
 type GroupRun struct {
 	ID          int64
 	Attempt     int
+	HeadSHA     string
+	BaseSHA     string
 	Completed   bool
 	Conclusion  string
 	CompletedAt time.Time
