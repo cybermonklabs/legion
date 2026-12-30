@@ -213,7 +213,7 @@ func (r *EventStreamRelay) readPageAheadLocked(ctx context.Context, g *relayGene
 		ahead.owed = true
 		return false
 	}
-	if log != g.log {
+	if log != g.log && ahead == nil {
 		r.endResetLocked(g)
 		return true
 	}
