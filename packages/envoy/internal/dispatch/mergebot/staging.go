@@ -520,59 +520,24 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 			}
 		}
 	}
-	if state == RunGreen {
-		return b.endStaging(ctx, s, push.N, push.Run, StagingPassed, nil, nil)
+	result := GroupResult{Push: push, Attempt: 1, At: dbNow, Passed: state == RunGreen, Cause: cause}
+	for _, job := range jobs {
+		if cievidence.Conclusion(job.Conclusion).Class() == cievidence.ClassCancelled {
+			result.RunAgain = append(result.RunAgain, job.Name)
+		}
 	}
-	record, verdict := runCauseOf(RunCause{Repo: s.Repo, Run: push.Run, Attempt: 1, GroupSHA: s.SHA, At: dbNow}, cause)
-	named := record.Named
-	if _, err := b.Store.RecordRunCause(ctx, record); err != nil {
-		return false, err
+	for _, failure := range failedJobs {
+		if failure.SetupOnly {
+			result.RunAgain = append(result.RunAgain, failure.Name)
+		}
 	}
-	switch verdict {
-	case CauseLands:
-		return b.endStaging(ctx, s, push.N, push.Run, StagingLands, nil, nil)
-	case CauseRunsAgain:
-		var works []string
-		for _, job := range jobs {
-			if cievidence.Conclusion(job.Conclusion).Class() == cievidence.ClassCancelled {
-				works = append(works, job.Name)
-			}
+	o := DecideGroupOutcome(s, result)
+	if !result.Passed {
+		if _, err := b.Store.RecordRunCause(ctx, o.Record); err != nil {
+			return false, err
 		}
-		for _, failure := range failedJobs {
-			if failure.SetupOnly {
-				works = append(works, failure.Name)
-			}
-		}
-		return b.cancelStaging(ctx, s, push, works, PushRunsAgain)
-	case CauseLeaves:
-		var left []StagingLeft
-		for _, number := range named {
-			if m, ok := memberNumber(s.Members, number); ok {
-				target := namingTarget(cause, number)
-				l := stagingLeft(s, m, LeftOwnFailure, push.Run, target.Label)
-				l.Log = target.Log
-				left = append(left, l)
-			}
-		}
-		return b.endStaging(ctx, s, push.N, push.Run, StagingLeaves, left, nil)
-	default:
-		halves := splitStaging(s.Members)
-		if len(halves) < 2 {
-			if cause.Unknown == "" && !cause.Complete {
-				numbers := make([]int, len(s.Members))
-				for i, m := range s.Members {
-					numbers[i] = m.Number
-				}
-				return b.endStaging(ctx, s, push.N, push.Run, StagingLeaves, stagingLefts(s, numbers, LeftFailedAlone, push.Run, strings.Join(record.Tests, ", ")), nil)
-			}
-			reason := cause.Unknown
-			if reason == "" {
-				reason = "the failed targets do not identify a unique responsible member of this unit"
-			}
-			return stagingCAS(b.Stagings.EndUnknownStaging(ctx, s.Repo, s.ID, push.N, push.Run, reason, b.endMode(s), b.departureIssueChanges(s)))
-		}
-		return b.endStaging(ctx, s, push.N, push.Run, StagingSplits, nil, halves)
 	}
+	return b.applyGroupOutcome(ctx, s, push, o)
 }
 
 func stagingLeft(s Staging, m Member, reason string, run int64, test string) StagingLeft {
