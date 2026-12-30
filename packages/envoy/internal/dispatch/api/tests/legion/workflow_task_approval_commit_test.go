@@ -352,6 +352,13 @@ func TestAMergeOfMainLeavesAManualCheckOpenUntilTheMergerRecordsItsCarry(t *test
 		t.Fatalf("the merger cannot launch again at the merge of main %s to record proof's decision", r.forward)
 	}
 	r.requireStanding(t, r.forward, false)
+	if held, err := r.gate.ResultsAt(t.Context(), f.Issue.Key, r.forward, mergewindowtest.Repo, r.base, apitest.SettlementPull); err != nil ||
+		!held.Read || !held.AcceptancePassed || !slices.Equal(held.Failing, []string{"proof"}) {
+		t.Fatalf("the gate at %s while the merger can launch = %+v, %v; want proof still failing, as no result or carry exists there", r.forward, held, err)
+	}
+	if stored := apitest.CountRows(t, f.Database, `select count(*) from check_results where commit_sha = $1`, r.forward); stored != 0 {
+		t.Fatalf("Dispatch stored %d check results at %s before the merger recorded any", stored, r.forward)
+	}
 
 	carried := apitest.WantStatus(t, "the merger records proof's carry", f.Call(t, http.MethodPost, "/result-carries", worker, map[string]any{
 		"check": "proof", "commit": r.forward, "carried_from": r.reported,
