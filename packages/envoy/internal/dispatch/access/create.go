@@ -36,22 +36,39 @@ func CreateProject(ctx context.Context, tx pgx.Tx, ev *events.Broker, project Ne
 	return createProject(ctx, tx, ev, project, false, by)
 }
 
+// ProjectRefusal is the error that CreateProject would refuse project with, read with no lock, and
+// nil where it would create the project.
+func ProjectRefusal(ctx context.Context, q store.Queryer, project NewProject) error {
+	if err := keyRefusal(ctx, q, project.Key, false); err != nil {
+		return err
+	}
+	_, err := OwnerAllowedRead(ctx, q, project.DefaultAssignee)
+	return err
+}
+
+func keyRefusal(ctx context.Context, q store.Queryer, key string, again bool) error {
+	var exists, ranked bool
+	if err := q.QueryRow(ctx, `
+		select exists (select 1 from projects where key = $1), exists (select 1 from project_rank_orders where project_key = $1)
+	`, key).Scan(&exists, &ranked); err != nil {
+		return fmt.Errorf("read what holds the key %s: %w", key, err)
+	}
+	switch {
+	case exists:
+		return fmt.Errorf("%w: %s", ErrProjectExists, key)
+	case ranked && !again:
+		return fmt.Errorf("%w: %s", ErrRankOrderHeld, key)
+	}
+	return nil
+}
+
 func createProject(ctx context.Context, tx pgx.Tx, ev *events.Broker, project NewProject, again bool, by model.Actor) (CreatedProject, model.Event, error) {
 	refused := func(err error) (CreatedProject, model.Event, error) { return CreatedProject{}, model.Event{}, err }
 	if err := lockProject(ctx, tx, project.Key); err != nil {
 		return refused(err)
 	}
-	var exists, ranked bool
-	if err := tx.QueryRow(ctx, `
-		select exists (select 1 from projects where key = $1), exists (select 1 from project_rank_orders where project_key = $1)
-	`, project.Key).Scan(&exists, &ranked); err != nil {
-		return refused(fmt.Errorf("read what holds the key %s: %w", project.Key, err))
-	}
-	switch {
-	case exists:
-		return refused(fmt.Errorf("%w: %s", ErrProjectExists, project.Key))
-	case ranked && !again:
-		return refused(fmt.Errorf("%w: %s", ErrRankOrderHeld, project.Key))
+	if err := keyRefusal(ctx, tx, project.Key, again); err != nil {
+		return refused(err)
 	}
 	owner, err := OwnerAllowed(ctx, tx, project.DefaultAssignee)
 	if err != nil {
@@ -76,15 +93,15 @@ func createProject(ctx context.Context, tx pgx.Tx, ev *events.Broker, project Ne
 	if _, err := tx.Exec(ctx, `insert into project_rank_orders (project_key) values ($1) on conflict do nothing`, created.Key); err != nil {
 		return refused(fmt.Errorf("store the delivery-rank setting of project %s: %w", created.Key, err))
 	}
-	event, err := ev.Append(ctx, tx, model.Event{
-		ProjectKey: &created.Key, Type: "project.created", Actor: by,
-		Payload: model.ProjectCreatedPayload{Project: created.Project, Visibility: visibility},
-	})
+	event, err := ev.Append(ctx, tx, model.ProjectCreated.New(model.Event{ProjectKey: &created.Key}, by,
+		model.ProjectCreatedPayload{Project: created.Project, Visibility: visibility}))
 	if err != nil {
 		return refused(fmt.Errorf("append project.created: %w", err))
 	}
-	if payload, ok := event.Payload.(model.ProjectCreatedPayload); ok {
-		created.RankRevision = payload.RankRevision
+	payload, err := model.ProjectCreated.Payload(event)
+	if err != nil {
+		return refused(fmt.Errorf("read the appended project.created: %w", err))
 	}
+	created.RankRevision = payload.RankRevision
 	return created, event, nil
 }

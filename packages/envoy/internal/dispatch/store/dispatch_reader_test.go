@@ -16,14 +16,23 @@ const (
 	readerGrantFile                      = "20261224052013_dispatch_reader_columns.up.sql"
 	readerTaskRunStartsGrantVersion      = 20261226015608
 	readerRunReportsGrantVersion         = 20261227104800
+	readerIssueListGrantVersion          = 20261228150000
 	readerReplacedTextsGrantVersion      = 20261228183200
+	readerReplayKeyCopiesVersion         = 20261230101500
 	readerNewestOnMainAtTheCutoversMerge = 20261226082000
+	searchUpkeepFirstVersion             = 20261224030000
+	searchUpkeepLastVersion              = 20261224030651
 )
 
 var readerFormerReplayGrants = []string{
+	"dpop_proofs.htu",
+	"message_send_request_keys.send_request_key",
+	"request_key_steps.idempotency_key",
+	"request_keys.headers",
 	"request_keys.idempotency_key",
 	"request_keys.recovery",
 	"request_keys.request_digest",
+	"request_keys.response",
 }
 
 var dispatchReaderNeverRead = slices.Concat([]string{
@@ -33,6 +42,7 @@ var dispatchReaderNeverRead = slices.Concat([]string{
 	"github_connections.refresh_token",
 	"github_pending_links.nonce",
 	"merge_bot_stagings.first_failure",
+	"messages.send_request_key",
 	"passkey_links.token_sha256",
 	"people.refresh_token",
 	"push_deliveries.endpoint",
@@ -40,6 +50,7 @@ var dispatchReaderNeverRead = slices.Concat([]string{
 	"push_subscriptions.endpoint",
 	"push_subscriptions.p256dh",
 	"qualified_need_activation.fence",
+	"workflow_launch_task_texts.text",
 	"workflow_run_launches.binding_id",
 	"workflow_run_report_acceptances.original_reply",
 	"workflow_run_report_acceptances.request_digest",
@@ -49,7 +60,14 @@ var dispatchReaderNeverRead = slices.Concat([]string{
 	"workflow_task_import_continuations.contents",
 	"workflow_task_imports.contents",
 	"workflow_task_slots.release_id",
-}, readerFormerReplayGrants)
+}, readerFormerReplayGrants, readerFormerInvocationGrants)
+
+var readerFormerInvocationGrants = []string{
+	"request_invocation_steps.physical_key",
+	"request_invocation_steps.step_key",
+	"request_invocations.digest",
+	"request_invocations.invocation_id",
+}
 
 // readerTaskWorkflowWithheld are the task workflow's columns that
 // 20261228210345_dispatch_reader_task_workflow_columns does not grant: the activation fence, the
@@ -72,9 +90,21 @@ var readerColumnsOfReplacedTexts = []string{
 	"server_processes.keyword_spec_vectors",
 }
 
-var withheldAfterTheCutover = append([]string{"passkey_links.token_sha256", "workflow_run_launches.binding_id"}, readerTaskWorkflowWithheld...)
+var withheldAfterTheCutover = append([]string{"passkey_links.token_sha256", "workflow_launch_task_texts.text", "workflow_run_launches.binding_id", "messages.send_request_key"}, slices.Concat(readerTaskWorkflowWithheld, readerFormerInvocationGrants)...)
 
 var readerColumnsBeforeTheCutover = []string{"priority_members.newest_event_hour", "pull_request_heads.ci_read_whole_sha"}
+
+var readerLegionFenceColumns = []string{
+	"issue_role_holder_revisions.issue_key",
+	"issue_role_holder_revisions.revision",
+	"issue_role_holder_revisions.xid",
+	"legion_fences.epoch",
+	"legion_fences.project_key",
+	"legion_fences.raised_at",
+	"legion_fences.raised_by",
+	"server_process_fence_protocols.fence_protocol",
+	"server_process_fence_protocols.instance",
+}
 
 var readerRunReportColumns = []string{
 	"duty_lease_generations.generation",
@@ -111,6 +141,34 @@ var readerRunReportColumns = []string{
 	"workflow_run_reports.state",
 	"workflow_run_reports.summary",
 	"workflow_run_reports.verdict",
+}
+
+var readerSearchColumns = []string{
+	"related_checks.cross_project_drop_reason",
+	"related_checks.cross_project_dropped",
+	"related_checks.cross_project_ms",
+	"search_records.degraded",
+	"search_records.degraded_cause",
+}
+
+var issueListVersions = []int{20261204160000, 20261218234549, issueListTimesVersion}
+
+var readerIssueListColumns = []string{
+	"issue_continuation_keys.chunk",
+	"issue_continuation_keys.continuation_id",
+	"issue_continuation_keys.keys",
+	"issue_continuations.created_at",
+	"issue_continuations.expires_at",
+	"issue_continuations.filters",
+	"issue_continuations.id",
+	"issue_continuations.owner",
+	"issue_continuations.path",
+	"issue_continuations.projects",
+	"issue_continuations.route",
+	"issue_continuations.total",
+	"issue_list_times.closed_at",
+	"issue_list_times.key",
+	"issue_list_times.updated_at",
 }
 
 // readerTaskWorkflowColumnsBeforeTheAdditiveGrant are the task workflow's columns that fresh
@@ -282,6 +340,19 @@ func readerSQL(t *testing.T, tx pgx.Tx, sql string) {
 	}
 }
 
+func grantReaderUnread(t *testing.T, tx pgx.Tx, names []string) {
+	t.Helper()
+	unread := unreadColumns(readColumnCensus(t, tx))
+	for _, name := range names {
+		if !slices.Contains(unread, name) {
+			t.Errorf("before its grant the census finds %v unread, want %s among them", unread, name)
+			continue
+		}
+		table, column, _ := strings.Cut(name, ".")
+		readerSQL(t, tx, "grant select ("+column+") on "+table+" to dispatch_reader")
+	}
+}
+
 func readerTx(t *testing.T, st *Store) pgx.Tx {
 	t.Helper()
 	tx, err := st.Pool.Begin(t.Context())
@@ -326,9 +397,12 @@ func TestTheReadRoleReadsEveryColumnButTheWithheldAtItsMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	tx := readerTx(t, st)
+	grantReaderUnread(t, tx, readerLegionFenceColumns)
 	columns := readColumnCensus(t, tx)
-	if unread := unreadColumns(columns); !slices.Equal(unread, readerColumnsBeforeTheCutover) {
-		t.Errorf("reader cannot read %v at the cutover, want %v alone; name non-secret columns in the grant migration", unread, readerColumnsBeforeTheCutover)
+	want := slices.Concat(readerSearchColumns, readerIssueListColumns, readerColumnsBeforeTheCutover)
+	slices.Sort(want)
+	if unread := unreadColumns(columns); !slices.Equal(unread, want) {
+		t.Errorf("reader cannot read %v at the cutover, want %v alone; name non-secret columns in the grant migration", unread, want)
 	}
 	if !columns["schema_migrations.version"] {
 		t.Error("reader cannot read schema_migrations.version after the runner's migrate")
@@ -360,15 +434,15 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 	}
 	headRead := "select " + strings.Join(headColumns, ", ") + " from public.pull_request_heads limit 1"
 	const everyProcess = "select * from public.server_processes limit 1"
-	withheld := slices.Concat(readerTaskWorkflowWithheld, readerFormerReplayGrants)
+	withheld := slices.Concat(readerTaskWorkflowWithheld, readerFormerReplayGrants, readerFormerInvocationGrants)
 	expectFormerReplayGrants := func(t *testing.T, tx pgx.Tx, role string, columns map[string]bool) {
 		t.Helper()
 		if got := readableCredentials(columns); !slices.Equal(got, readerFormerReplayGrants) {
 			t.Errorf("before the correction, reader can read withheld columns %v, want %v", got, readerFormerReplayGrants)
 		}
 		for _, name := range readerFormerReplayGrants {
-			_, column, _ := strings.Cut(name, ".")
-			query := "select " + column + " from public.request_keys limit 1"
+			table, column, _ := strings.Cut(name, ".")
+			query := "select " + column + " from public." + table + " limit 1"
 			if err := readAs(t, tx, role, query); err != nil {
 				t.Errorf("before the correction, %s as a member of dispatch_reader: %v", query, err)
 			}
@@ -378,6 +452,18 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 		name string
 		open func(*testing.T) *Store
 	}{
+		{name: "deployed cutover before the search upkeep tables", open: func(t *testing.T) *Store {
+			st := openMigratedTestStore(t, migrationBefore(t, searchUpkeepFirstVersion))
+			if _, err := st.applyPending(t.Context(), shippedMigrations(t), func(version int) bool {
+				return version > searchUpkeepLastVersion && version <= readerGrantVersion
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.Migrate(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			return st
+		}},
 		{name: "fresh version order", open: func(t *testing.T) *Store {
 			before := migrationBefore(t, readerGrantVersion)
 			st := openMigratedTestStore(t, before)
@@ -386,7 +472,7 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 				t.Fatal(err)
 			}
 			tx := readerTx(t, st)
-			wantUnread := slices.Concat(readerRunReportColumns, readerColumnsBeforeTheCutover, readerTaskWorkflowColumnsBeforeTheAdditiveGrant, []string{
+			wantUnread := slices.Concat(readerRunReportColumns, readerIssueListColumns, readerColumnsBeforeTheCutover, readerTaskWorkflowColumnsBeforeTheAdditiveGrant, []string{
 				"artifact_version_forms.task_run_starts",
 				"issue_folds.key",
 				"issue_folds.key_folded",
@@ -400,6 +486,8 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 				"pull_request_heads.commit_trailer_keys",
 				"pull_request_heads.read_inputs_digest",
 			})
+			wantUnread = append(wantUnread, readerLegionFenceColumns...)
+			wantUnread = append(wantUnread, readerSearchColumns...)
 			slices.Sort(wantUnread)
 			columns := readColumnCensus(t, tx)
 			if unread := unreadColumns(columns); !slices.Equal(unread, wantUnread) {
@@ -427,7 +515,7 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 				alter table server_processes add column keyword_spec_vectors integer not null default 0;
 				alter table server_processes add column excerpts_owed_by_document boolean;
 			`)
-			if err := migrateSubset(t, t.Context(), st, migrationFiles, func(version int) bool {
+			if _, err := st.applyPending(t.Context(), shippedMigrations(t), func(version int) bool {
 				return version > readerGrantVersion && version <= readerNewestOnMainAtTheCutoversMerge &&
 					version != readerTaskRunStartsGrantVersion && version != readerRunReportsGrantVersion
 			}); err != nil {
@@ -477,6 +565,45 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 			}
 			if err := readAs(t, tx, readerProbeRole(t, tx), everyProcess); err != nil {
 				t.Errorf("after the grant of the replaced texts' columns, %s as a member of dispatch_reader: %v", everyProcess, err)
+			}
+			if err := tx.Rollback(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.Migrate(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			return st
+		}},
+		{name: "deployed cutover before the issue-list tables", open: func(t *testing.T) *Store {
+			st := openMigratedTestStore(t, migrationBefore(t, issueListVersions[0]))
+			if _, err := st.applyPending(t.Context(), shippedMigrations(t), func(version int) bool {
+				return version < readerIssueListGrantVersion && !slices.Contains(issueListVersions, version)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.MigrateThrough(t.Context(), migrationBefore(t, readerIssueListGrantVersion)); err != nil {
+				t.Fatal(err)
+			}
+			tx := readerTx(t, st)
+			unreadBefore := unreadColumns(readColumnCensus(t, tx))
+			unreadLists := slices.DeleteFunc(slices.Clone(unreadBefore), func(name string) bool {
+				return !slices.Contains(readerIssueListColumns, name)
+			})
+			if !slices.Equal(unreadLists, readerIssueListColumns) {
+				t.Errorf("before the issue-list grant the census finds %v of its columns unread, want %v", unreadLists, readerIssueListColumns)
+			}
+			if err := tx.Rollback(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.MigrateThrough(t.Context(), readerIssueListGrantVersion); err != nil {
+				t.Fatal(err)
+			}
+			tx = readerTx(t, st)
+			wantUnread := slices.DeleteFunc(unreadBefore, func(name string) bool {
+				return slices.Contains(readerIssueListColumns, name)
+			})
+			if unread := unreadColumns(readColumnCensus(t, tx)); !slices.Equal(unread, wantUnread) {
+				t.Errorf("the issue-list grant changed the unread census to %v, want %v", unread, wantUnread)
 			}
 			if err := tx.Rollback(t.Context()); err != nil {
 				t.Fatal(err)
@@ -546,7 +673,7 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 				}
 			}
 			for _, query := range []string{
-				"select response from public.request_keys limit 1",
+				"select status from public.request_keys limit 1",
 				"select activated_at, singleton from public.qualified_need_activation",
 				"select key_owner, receipt_id, submitter_session from public.workflow_run_report_acceptances limit 1",
 				"select code, issue_key, key_owner, launch, reason, run_id, status, submitter_session from public.workflow_run_report_refusals limit 1",
@@ -663,6 +790,92 @@ select coalesce(string_agg(g, ', ' order by g), '') from (
    where x.grantee = 'dispatch_reader'::regrole
 ) wide`
 
+func TestTheReadRoleHasItsColumnsAgainAfterADownFileAndAMigrate(t *testing.T) {
+	t.Parallel()
+	for down, column := range map[string]string{
+		"20261220171500_issue_list_times":    "issue_list_times.key",
+		"20261228154500_request_invocations": "request_invocations.invocation_id",
+	} {
+		t.Run(down, func(t *testing.T) {
+			t.Parallel()
+			st := openTestStore(t)
+			if err := runDownScript(t, st, down, psqlStops); err != nil {
+				t.Fatal(err)
+			}
+			if _, left := readColumnCensus(t, st.Pool)[column]; left {
+				t.Fatalf("control: the down file left %s in place", column)
+			}
+			if err := st.Migrate(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			columns := readColumnCensus(t, st.Pool)
+			if _, made := columns[column]; !made {
+				t.Fatalf("the migrate after the down file did not make %s again", column)
+			}
+			if unread := unreadColumns(columns); len(unread) > 0 {
+				t.Errorf("after the down file and a migrate, reader cannot read %v", unread)
+			}
+			if got := readableCredentials(columns); len(got) > 0 {
+				t.Errorf("after the down file and a migrate, reader can read %v", got)
+			}
+		})
+	}
+}
+
+func TestTheReadRoleReadsNoReplayKeyThatAnOlderReleaseStoredInTheAnswersHeaders(t *testing.T) {
+	t.Parallel()
+	before := migrationBefore(t, readerReplayKeyCopiesVersion)
+	st := openMigratedTestStore(t, before)
+	if _, err := st.Pool.Exec(t.Context(), `insert into request_keys (login, idempotency_key, request_digest, method, path, leased_at, status, headers)
+		values ('alice', 'planted-key', 'digest', 'POST', '/api/v1/issues', null, 201, '{"Content-Type":["application/json"],"Idempotency-Key":["planted-key"]}')`); err != nil {
+		t.Fatal(err)
+	}
+	read := func() (string, error) {
+		tx := readerTx(t, st)
+		readerSQL(t, tx, "set local role "+readerProbeRole(t, tx))
+		var key string
+		err := tx.QueryRow(t.Context(), `select coalesce(headers #>> '{Idempotency-Key,0}', '') from public.request_keys`).Scan(&key)
+		if rollback := tx.Rollback(t.Context()); rollback != nil {
+			t.Fatal(rollback)
+		}
+		return key, err
+	}
+	if key, err := read(); err != nil || key != "planted-key" {
+		t.Fatalf("control: before the migration a member of dispatch_reader reads the key %q (%v), want the planted one", key, err)
+	}
+	if err := st.MigrateThrough(t.Context(), readerReplayKeyCopiesVersion); err != nil {
+		t.Fatal(err)
+	}
+	if key, err := read(); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
+		t.Errorf("after the migration a member of dispatch_reader reads the key %q (%v), want permission denied", key, err)
+	}
+}
+
+func TestEachColumnThatReferencesAReplayKeyIsListedAsWithheld(t *testing.T) {
+	t.Parallel()
+	rows, err := openTestStore(t).Pool.Query(t.Context(), `
+select distinct f.conrelid::regclass || '.' || a.attname
+  from pg_constraint f cross join lateral unnest(f.conkey, f.confkey) k(from_column, to_column)
+  join pg_attribute a on a.attrelid = f.conrelid and a.attnum = k.from_column
+  join pg_attribute r on r.attrelid = f.confrelid and r.attnum = k.to_column
+ where f.contype = 'f' and f.confrelid = 'request_keys'::regclass and r.attname = 'idempotency_key'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(keys) == 0 {
+		t.Fatal("no column references request_keys.idempotency_key, so this test shows nothing")
+	}
+	for _, name := range keys {
+		if !slices.Contains(dispatchReaderNeverRead, name) {
+			t.Errorf("%s references request_keys.idempotency_key, so it holds a replay key, and dispatchReaderNeverRead does not name it", name)
+		}
+	}
+}
+
 func TestTheReadRoleMigrationEndsTheFormerGrants(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -727,7 +940,7 @@ const readerLiveCheck = `select (select count(*) from information_schema.table_p
 func TestTheReadRoleRunsTheOperatorsReads(t *testing.T) {
 	t.Parallel()
 	st := openEmptyTestStore(t)
-	if err := st.MigrateForServing(t.Context()); err != nil {
+	if err := st.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	tx := readerTx(t, st)
@@ -755,7 +968,8 @@ func TestTheReadRoleRunsTheOperatorsReads(t *testing.T) {
 		"select relid, last_autovacuum from pg_catalog.pg_stat_user_tables limit 1",
 		"select * from public.answer_agreements limit 1",
 		"select repo, id, group_id, verdict, started_at, ended_at from public.merge_bot_stagings limit 1",
-		"select response from public.request_keys limit 1",
+		"select status from public.request_keys limit 1",
+		"explain select ctid, kind, id from public.search_items limit 1",
 	} {
 		if err := readAs(t, tx, role, query); err != nil {
 			t.Errorf("%s as a member of dispatch_reader: %v", query, err)
@@ -773,9 +987,12 @@ func TestTheReadRoleRunsTheOperatorsReads(t *testing.T) {
 		"select auth from push_subscriptions",
 		"select p256dh from push_subscriptions",
 		"select token_hash from agent_tokens",
+		"select htu from public.dpop_proofs",
+		"select headers from public.request_keys",
 		"select idempotency_key from public.request_keys",
 		"select recovery from public.request_keys",
 		"select request_digest from public.request_keys",
+		"select response from public.request_keys",
 	} {
 		if err := readAs(t, tx, role, query); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 			t.Errorf("%s as a member of dispatch_reader: %v, want permission denied", query, err)
@@ -787,7 +1004,7 @@ func TestTheReadRoleRunsTheOperatorsReads(t *testing.T) {
 func TestTheRunnerGrantsTheReadRoleTheVersionTable(t *testing.T) {
 	t.Parallel()
 	st := openEmptyTestStore(t)
-	migrateAbove(t, st, 0, readerGrantVersion)
+	applyTheFilesThrough(t, st, readerGrantVersion)
 	columns := []string{"version", "applied_at", "name", "checksum", "applied_checksum"}
 	tx := readerTx(t, st)
 	role := readerProbeRole(t, tx)
@@ -821,6 +1038,18 @@ func TestTheRunnerGrantsTheReadRoleTheVersionTable(t *testing.T) {
 	if wide := readText(t, st, readerWideGrants); wide != "" {
 		t.Errorf("after the runner's grant, dispatch_reader holds %s", wide)
 	}
+}
+
+// applyTheFilesThrough applies every shipped file through version to st's empty database, one at
+// a time in version order and at its text in this build, the files the baseline covers included:
+// a database the pre-baseline set partly migrated still runs those files, not the baseline. Each
+// file runs as the down-file ladder runs it, after the runner's per-step ledger check
+// (applyRecheckingForTemplate): a file that writes a wrong row of schema_migrations fails the test
+// at the next file, as it fails the runner, even when a later file puts the row right. The runner's
+// per-step lock and pin are not what the test's first check is about.
+func applyTheFilesThrough(t *testing.T, st *Store, version int) {
+	t.Helper()
+	applyAboveWith(t, st, shippedMigrations(t), 0, version, applyRecheckingForTemplate)
 }
 
 func TestABootWithTheVersionTableGrantedWritesNoCatalogRow(t *testing.T) {

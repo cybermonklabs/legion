@@ -29,10 +29,6 @@ const HeartbeatPauseMaxMs = 30000
 // Generated from HEARTBEAT_MAIL_RETRY_MS.
 const HeartbeatMailRetryMs = 60000
 
-// HeartbeatMailMaxMailboxes is the most mailboxes, its own and those of replaced sessions, whose copies
-// a program names. Generated from HEARTBEAT_MAIL_MAX_MAILBOXES.
-const HeartbeatMailMaxMailboxes = 64
-
 const (
 	HeartbeatMailStateKnown   = "known"
 	HeartbeatMailStateUnknown = "unknown"

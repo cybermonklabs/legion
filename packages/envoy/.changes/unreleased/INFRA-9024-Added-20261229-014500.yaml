@@ -9,8 +9,9 @@ body: |-
   it stands.
   `path_change` is the session's newest move between the two paths, as
   its sign-in named it, and `path_change_saved` the word that the service gave with the last answer after
-  a move, which only the service reads. `list_too_large` joins the codes of a refusal. No released program
-  sends or reads this call yet.
+  a move, which only the service reads. `changed` has in `context_id` the rights of the list in force, and like
+  `no_list` it can have `lacks`: the projects whose mail was not copied for a time. `list_too_large` joins the
+  codes of a refusal. No released program sends or reads this call yet.
 time: 2026-12-29T01:45:00Z
 custom:
   Issue: INFRA-9024

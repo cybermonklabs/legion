@@ -67,7 +67,7 @@ test("an encoder refuses what its decoder refuses", () => {
   const change: lists.SessionListChange = {
     request_id: "0123456789abcdef0123456789abcdef",
     start: false,
-    base: { log_id: "l", list_seq: 1n },
+    base: { log_id: "l", list_seq: 1n, write: "4f".repeat(16) },
     add: [],
     remove: [],
     whole: false,
@@ -80,7 +80,14 @@ test("an encoder refuses what its decoder refuses", () => {
   expect(refused({ replaces: ["ses_b"] })).toBeUndefined();
   expect(refused({ start: true })).toContain("only one of start and presence");
   expect(refused({ whole: true })).toContain("without start");
-  expect(refused({ base: { log_id: "", list_seq: 1n } })).toContain("log_id");
+  expect(refused({ last_write: null })).toContain("only one of whole and last_write");
+  expect(refused({ came_by: null })).toContain("only one of whole and came_by");
+  expect(refused({ base: { log_id: "", list_seq: 1n, write: "4f".repeat(16) } })).toContain(
+    "log_id"
+  );
+  for (const write of ["", "4".repeat(31), "4F".repeat(16)]) {
+    expect(refused({ base: { log_id: "l", list_seq: 1n, write } })).toContain("write");
+  }
   expect(refused({ add: ["\ud800"] })).toBeDefined();
 });
 
@@ -125,6 +132,7 @@ test("an answer is not written that its decoder refuses", () => {
   const list: lists.SessionList = {
     log_id: "l",
     list_seq: 1n,
+    write: "4f".repeat(16),
     list_id: "s1",
     topics: [],
     leaves_out: [],
@@ -140,9 +148,42 @@ test("an answer is not written that its decoder refuses", () => {
   expect(refused({})).toBeUndefined();
   expect(refused({ list_seq: 0n })).toContain("list_seq");
   expect(refused({ list_id: "" })).toContain("list_id");
+  expect(refused({ write: "" })).toContain("write");
+  expect(refused({ came_by: 0n })).toContain("came_by");
+  expect(refused({ came_by: 1n })).toBeUndefined();
+  expect(refused({ came_by: 9007199254740991n })).toBeUndefined();
+  expect(refused({ came_by: 9007199254740992n })).toContain("whole number");
+  expect(refused({ taken_off: new Map([["later_word", ["a"]]]) })).toBeUndefined();
+  expect(refused({ taken_off: new Map([["No Right", ["a"]]]) })).toContain("a reason is not");
+  expect(refused({ leaves_out: [{ topic: "a", what: ["later_word"] }] })).toBeUndefined();
+  expect(refused({ leaves_out: [{ topic: "a", what: ["later_word", ""] }] })).toContain(
+    "what 1 is not"
+  );
   expect(refused({ left_out: 0n })).toBeUndefined();
   expect(refused({ left_out: 1n })).toContain("left_out_since");
   expect(refused({ left_out_since: 1 })).toContain("left_out_since without left_out");
+});
+
+test("an answer leaves out what is empty", () => {
+  const list: lists.SessionList = {
+    log_id: "l",
+    list_seq: 1n,
+    write: "4f".repeat(16),
+    list_id: "s1",
+    topics: [],
+    leaves_out: [],
+    taken_off: new Map(),
+  };
+  const lacks = { projects: [], others: false };
+  const later = { topics: [], retry_after_ms: 1 };
+  for (const result of [
+    { status: "changed", list, context_id: "5e".repeat(32), lacks },
+    { status: "no_list", last_write: null, lacks },
+    { status: "stored", list, added: [], refused: [], later },
+  ] as const) {
+    const text = lists.encodeSessionListAnswer({ request_id: "0".repeat(32), result });
+    expect(text).not.toMatch(/lacks|later/);
+  }
 });
 
 test("a word on a replaced session carries its own fields alone", () => {
@@ -155,6 +196,7 @@ test("a word on a replaced session carries its own fields alone", () => {
           list: {
             log_id: "l",
             list_seq: 1n,
+            write: "4f".repeat(16),
             list_id: "s1",
             topics: [],
             leaves_out: [],
@@ -175,4 +217,58 @@ test("a word on a replaced session carries its own fields alone", () => {
     "retry_after_ms beside the status held"
   );
   expect(refused({ status: "Later" })).toContain("status is not one lowercase word");
+});
+
+test("list answers carry only their own gap and move fields", () => {
+  const list: lists.SessionList = {
+    log_id: "l",
+    list_seq: 1n,
+    write: "4f".repeat(16),
+    list_id: "s1",
+    topics: [],
+    leaves_out: [],
+    taken_off: new Map(),
+  };
+  const gap = {
+    gap_id: "7c".repeat(16),
+    kind: "lost",
+    session: "ses_a",
+    mailbox_id: "m",
+    since: 1,
+    open_start: true,
+  } as const;
+  for (const result of [
+    { status: "stored", list, added: [], refused: [], gap },
+    { status: "changed", list, context_id: "5e".repeat(32), gap },
+    { status: "no_list", last_write: "4f".repeat(16), came_by: 1n },
+    { status: "no_list", last_write: null },
+  ] as const) {
+    const answer = { request_id: "0".repeat(32), result };
+    expect(lists.decodeSessionListAnswer(lists.encodeSessionListAnswer(answer))).toEqual(answer);
+  }
+  for (const status of ["no_list", "ended"] as const) {
+    const result = { status, last_write: null, gap };
+    expect(() => lists.encodeSessionListAnswer({ request_id: "0".repeat(32), result })).toThrow(
+      /gap/
+    );
+  }
+  for (const change of [
+    { gap_id: "" },
+    { kind: "went_to" },
+    { kind: "went_back" },
+    { kind: "lost", to: "ses_b" },
+  ]) {
+    expect(() =>
+      lists.encodeSessionListAnswer({
+        request_id: "0".repeat(32),
+        result: { status: "stored", list, added: [], refused: [], gap: { ...gap, ...change } },
+      })
+    ).toThrow();
+  }
+  expect(() =>
+    lists.encodeSessionListAnswer({
+      request_id: "0".repeat(32),
+      result: { status: "no_list", last_write: null, came_by: 0n },
+    })
+  ).toThrow(/came_by/);
 });

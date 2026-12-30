@@ -1,304 +1,81 @@
 package api
 
 import (
-	"context"
 	"net/http"
 	"slices"
 	"strings"
-	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownhistory"
+
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-const personNodeTitleRunes = 240
-
-type personNode struct {
-	Kind       string                   `json:"kind"`
-	ID         string                   `json:"id"`
-	Relations  []string                 `json:"relations"`
-	Title      string                   `json:"title"`
-	TitlePiece bool                     `json:"title_piece,omitempty" description:"True where title is a piece of the node's text rather than its start, so a U+FEFF it starts with is its first character, as title_tree reads it. Absent where title starts the node's text, whose one leading U+FEFF is a byte order mark. Sent only beside title_tree, for a caller that sent Dispatch-Trees: 1."`
-	TitleTree  displaymodel.DisplayTree `json:"title_tree,omitempty"`
-	CreatedAt  time.Time                `json:"created_at"`
-	Href       string                   `json:"href"`
-	State      string                   `json:"state,omitempty" enum:"live,gone,proposed,settled,overtaken"`
-	Visibility string                   `json:"visibility,omitempty" enum:"project,author"`
-	EditedAt   *time.Time               `json:"edited_at,omitempty"`
-	DeletedAt  *time.Time               `json:"deleted_at,omitempty"`
-	DeletedBy  *model.Actor             `json:"deleted_by,omitempty"`
-	model.NamedDocument
-}
-
-type personNodes struct {
-	Person string       `json:"person"`
-	Rows   []personNode `json:"rows"`
-	Total  int          `json:"total"`
-	Limit  int          `json:"limit"`
-	Offset int          `json:"offset"`
-}
-
-var personNodeTies = `
-	with authored as (
-		select current.from_kind, current.from_id, '` + graphstore.TupleAuthoredBy + `'::text as relation
-		from (
-			` + graphstore.CurrentTupleRead(`t.from_kind, t.from_id`, `t.from_kind, t.from_id, t.asserted`,
-	`t.to_kind = '`+graphstore.KindPerson+`' and t.to_id = $1
-			  and t.kind = '`+graphstore.TupleAuthoredBy+`'`) + `
-		) current
-		where current.asserted
-	), aliases as (
-		select current.session
-		from (
-			` + graphstore.CurrentTupleRead(`t.from_id`, `t.from_id as session, t.asserted`,
-	`t.to_kind = '`+graphstore.KindPerson+`' and t.to_id = $1
-			  and t.kind = '`+graphstore.TupleAliasOf+`' and t.from_kind = '`+graphstore.KindSession+`'`) + `
-		) current
-		where current.asserted
-	), received as (
-		select current.from_kind, current.from_id, '` + graphstore.TupleDeliveredTo + `'::text as relation
-		from (
-			` + graphstore.CurrentTupleRead(`t.from_kind, t.from_id, t.to_id`, `t.from_kind, t.from_id, t.asserted`,
-	`t.to_kind = '`+graphstore.KindSession+`' and t.to_id in (select session from aliases)
-			  and t.kind = '`+graphstore.TupleDeliveredTo+`'`) + `
-		) current
-		where current.asserted
-	)`
-
-const personNodeNotGone = refs.StoredState + ` is distinct from '` + graphstore.StateGone + `'`
-
-var tieStoredJoin, _ = refs.StoredNodeJoin("tie.from_kind", "tie.from_id")
-
-var personPageShownQuery = personNodeTies + `
-	select exists (
-		select 1 from graph_nodes
-		where kind = '` + graphstore.KindPerson + `' and id = $1 and state <> '` + graphstore.StateGone + `'
-		  and ` + refs.VisibleRow("graph_nodes", "$2") + `
-	) and exists (
-		select 1 from (select from_kind, from_id from authored union all select from_kind, from_id from received) tie
-		` + tieStoredJoin + `
-		where ` + refs.VisibleNode("tie.from_kind", "tie.from_id", "$2") + `
-		  and ` + personNodeNotGone + `
-	)`
-
-var personNodeKinds = append([]string{graphstore.KindComment, graphstore.KindInteraction}, refs.StandingKinds()...)
-
-var commentsStored, commentStoredColumns, commentSeen = refs.StoredComments("h.from_id",
-	`array(select from_id from related where from_kind = '`+graphstore.KindComment+`')`, "$2")
-
-var personNodesQuery = personNodeTies + `, related as (
-		select from_kind, from_id, array_agg(distinct relation order by relation) as relations
-		from (select * from authored union all select * from received) ties
-		where ` + graphstore.AddressKindSQL("from_kind", "from_id") + ` in (` + store.QuoteLiterals(personNodeKinds) + `)
-		group by from_kind, from_id
-	), ` + commentsStored + `, items as (
-		select * from (
-			select h.from_kind, h.from_id, h.relations, c.created_at, h.from_kind, ` + commentStoredColumns + `, null::text,
-			       coalesce(i.project_key, a.project_key)
-			from related h
-			join comments c on h.from_kind = '` + graphstore.KindComment + `' and h.from_id = c.id::text
-			left join issues i on i.key = c.issue_key
-			left join artifacts a on a.id = c.artifact_id
-			where (i.key is not null or a.id is not null)
-			  and ` + commentSeen + `
-		) comment (kind, id, relations, created_at, stored_kind, stored_state, stored_visibility, issue_key, project)
-		where comment.stored_state is distinct from '` + graphstore.StateGone + `'
-		union all
-		select * from (
-			select ` + graphstore.AddressKindSQL("n.kind", "n.id") + ` as kind, n.id, h.relations, n.made_at, n.kind as stored_kind,
-			       ` + refs.StoredRowOf("n") + `,
-			       case when n.kind <> '` + graphstore.KindInteraction + `' then ` + refs.StandingIssueSQL("n.kind", "n.id", "$6") + ` end as issue_key,
-			       n.project_key
-			from related h
-			join graph_nodes n on n.kind = h.from_kind and n.id = h.from_id
-			where h.from_kind <> '` + graphstore.KindComment + `' and n.state <> '` + graphstore.StateGone + `'
-			  and ` + refs.VisibleRow("n", "$2") + `
-			offset 0
-		) stored
-		where stored.kind = '` + graphstore.KindInteraction + `' or stored.issue_key is not null
-	)
-	select page.total, page.kind, page.id, page.relations,
-	       coalesce(case page.kind
-	         when '` + graphstore.KindComment + `' then comment.body
-	         when '` + graphstore.KindInteraction + `' then stored.attributes->>'` + graphstore.AttributeWords + `'
-	         else ` + refs.StandingTextSQL("stored", "$2") + `
-	       end, ''),
-	       page.created_at,
-	       case
-	         when page.kind <> '` + graphstore.KindComment + `' then coalesce('/issues/' || page.issue_key, '')
-	         when comment.issue_key is not null then '/issues/' || comment.issue_key || '/comments/' || page.id
-	         else '/projects/' || comment.project_key || '/documents/' || comment.slug || '?comment=' || page.id
-	       end,
-	       page.stored_state, page.stored_visibility, comment.edited_at, comment.deleted_at, comment.deleted_by,
-	       ` + refs.ScopeColumnByKind("page.kind", store.CastableUUID("page.id"), "$2") + `
-	from (
-		select count(*) over () as total, items.*
-		from items
-		where cardinality($5::text[]) = 0 or project = any($5::text[])
-		order by created_at desc, kind, id desc
-		limit $3 offset $4
-	) page
-	left join lateral (
-		select c.body, c.issue_key, c.edited_at, c.deleted_at, c.deleted_by, owner.project_key, owner.slug
-		from comments c
-		left join artifacts owner on owner.id = c.artifact_id
-		where page.kind = '` + graphstore.KindComment + `' and c.id::text = page.id
-		limit 1
-	) comment on true
-	left join lateral (
-		select n.kind, n.id, n.attributes from graph_nodes n
-		where page.kind <> '` + graphstore.KindComment + `' and n.kind = page.stored_kind and n.id = page.id
-		limit 1
-	) stored on true
-	order by page.created_at desc, page.kind, page.id desc`
-
 func (s *server) listPersonNodes(w http.ResponseWriter, r *http.Request) {
-	credential, _, ok := s.admittedCaller(w, r)
+	credential, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
 	}
-	caller, ok := s.actingPerson(w, r)
+	caller, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
 	}
-	limit, offset, err := parseMyAnswersPage(r)
+	limit, offset, err := ownhistory.Page(r)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	read, shown, err := s.readPersonNodes(r.Context(), caller, credential, r.PathValue("login"), nil, limit, offset)
+	read, shown, err := s.ReadPersonNodes(r.Context(), caller, credential, r.PathValue("login"), nil, limit, offset)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if !shown {
-		writeError(w, r, apicode.NotFound, "not found")
+		core.WriteError(w, r, apicode.NotFound, "not found")
 		return
 	}
-	personNodeTitleTrees(read.Rows, wantsDisplayTrees(r))
-	WriteJSON(w, http.StatusOK, read)
-}
-
-func (s *server) readPersonNodes(ctx context.Context, caller, credential model.Actor, rawLogin string, projects []string, limit, offset int) (personNodes, bool, error) {
-	login := model.CanonicalLogin(rawLogin)
-	if projects == nil {
-		projects = []string{}
-	}
-	seen := refs.VisibilityArg(credential)
-	reader, err := s.graphReader(ctx, credential)
-	if err != nil {
-		return personNodes{}, false, err
-	}
-	viewer, err := refs.ViewerArg(reader)
-	if err != nil {
-		return personNodes{}, false, err
-	}
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return personNodes{}, false, err
-	}
-	defer tx.Rollback(ctx)
-	response := personNodes{Person: login, Rows: []personNode{}, Limit: limit, Offset: offset}
-	var shown bool
-	if err := tx.QueryRow(ctx, personPageShownQuery, login, seen).Scan(&shown); err != nil {
-		return personNodes{}, false, err
-	}
-	if !shown {
-		return response, login == caller.ID, nil
-	}
-	if s.betweenPersonPageReads != nil {
-		s.betweenPersonPageReads()
-	}
-	rows, err := tx.Query(ctx, personNodesQuery, login, seen, limit, offset, projects, viewer)
-	if err != nil {
-		return personNodes{}, false, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var row personNode
-		var body string
-		var stored refs.StoredNode
-		var editedAt, deletedAt *time.Time
-		var deletedBy []byte
-		var scope *string
-		if err := rows.Scan(&response.Total, &row.Kind, &row.ID, &row.Relations, &body, &row.CreatedAt, &row.Href,
-			&stored.State, &stored.Visibility, &editedAt, &deletedAt, &deletedBy, &scope); err != nil {
-			return personNodes{}, false, err
-		}
-		row.State, row.Visibility = refs.StoredStateAndVisibility(stored)
-		row.Title, row.TitlePiece = refs.FirstLineWithin(body, s.deps.Origins, personNodeTitleRunes)
-		row.CreatedAt = row.CreatedAt.UTC()
-		if editedAt != nil {
-			edited := editedAt.UTC()
-			row.EditedAt = &edited
-		}
-		if row.DeletedAt, row.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
-			return personNodes{}, false, err
-		}
-		if row.Kind == graphstore.KindComment {
-			row.NamedDocument = model.NamedDocumentOf(model.ScopeNamed(scope))
-		}
-		response.Rows = append(response.Rows, row)
-	}
-	return response, true, rows.Err()
+	core.PersonNodeTitleTrees(read.Rows, texttrees.Wanted(r))
+	core.WriteJSON(w, http.StatusOK, read)
 }
 
 type personNodesV2Query struct {
-	pageQuery
-	Person  *string  `query:"person"`
-	Project []string `query:"project"`
+	core.PageQuery `dispatch:"private"`
+	Person         *string  `query:"person"`
+	Project        []string `query:"project"`
 }
 
 func (s *server) listPersonNodesV2(w http.ResponseWriter, r *http.Request) {
-	credential, _, ok := s.admittedCaller(w, r)
+	credential, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
 	}
-	caller, ok := s.actingPerson(w, r)
+	caller, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
 	}
-	query := v2Query[personNodesV2Query](r)
+	query := core.V2Query[personNodesV2Query](r)
 	if query.Person == nil || strings.TrimSpace(*query.Person) == "" {
-		writeError(w, r, apicode.InvalidQuery, "person is required: the login of the person whose nodes this lists")
+		core.WriteError(w, r, apicode.InvalidQuery, "person is required: the login of the person whose nodes this lists")
 		return
 	}
 	projects := []string{}
 	for _, value := range query.Project {
 		project := strings.TrimSpace(value)
-		if !projectKeyPattern.MatchString(project) {
-			writeError(w, r, apicode.InvalidProject, projectKeyProblem("project", project))
+		if !core.ProjectKeyPattern.MatchString(project) {
+			core.WriteError(w, r, apicode.InvalidProject, core.ProjectKeyProblem("project", project))
 			return
 		}
 		if !slices.Contains(projects, project) {
 			projects = append(projects, project)
 		}
 	}
-	read, _, err := s.readPersonNodes(r.Context(), caller, credential, *query.Person, projects, query.Limit, query.Offset)
+	read, _, err := s.ReadPersonNodes(r.Context(), caller, credential, *query.Person, projects, query.Limit, query.Offset)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	personNodeTitleTrees(read.Rows, wantsDisplayTrees(r))
-	WriteJSON(w, http.StatusOK, newPage(read.Rows, read.Total, query.pageQuery))
-}
-
-func personNodeTitleTrees(rows []personNode, trees bool) {
-	shapeBuilt(trees, func(reader *displayTreeReader) {
-		for index := range rows {
-			row := &rows[index]
-			reader.firstLineIn(texttrees.ModeOfKind(row.Kind), &row.TitleTree, row.Title, row.TitlePiece)
-		}
-	})
-	for index := range rows {
-		row := &rows[index]
-		row.TitlePiece = row.TitlePiece && len(row.TitleTree) != 0
-	}
+	core.PersonNodeTitleTrees(read.Rows, texttrees.Wanted(r))
+	core.WriteJSON(w, http.StatusOK, core.NewPage(read.Rows, read.Total, query.PageQuery))
 }
