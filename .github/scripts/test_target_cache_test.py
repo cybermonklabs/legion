@@ -432,6 +432,16 @@ esac
             '</system-out></testsuite><testsuite tests="1" skipped="1">'
             '<testcase name="TestNeedsFixture"><skipped/></testcase></testsuite></testsuites>'
         )
+        marker = '<system-out>Generated test.log (if the file is not UTF-8, then this may be unreadable):</system-out>'
+        two_wrappers = (
+            f'<testsuites><testsuite name="first"><testcase name="first"/>{marker}</testsuite>'
+            f'<testsuite name="second"><testcase name="second"><skipped/></testcase>{marker}</testsuite></testsuites>'
+        )
+        wrapper_with_properties = (
+            f'<testsuites><testsuite name="wrapper"><properties/><testcase name="wrapper"/>{marker}</testsuite>'
+            '<testsuite tests="1" skipped="1"><testcase name="TestNeedsFixture"><skipped/></testcase>'
+            '</testsuite></testsuites>'
+        )
         declared_error = (
             '<testsuite tests="2" skipped="1" errors="1"><testcase name="TestRan"/>'
             '<testcase name="TestNeedsFixture"><skipped/></testcase></testsuite>'
@@ -456,6 +466,10 @@ esac
             ("a suite inside a skip", suite_inside_a_skip, None, "test.xml has a test case outside a suite"),
             ("a case beside a suite", beside_a_suite, None, "test.xml has a test case outside a suite"),
             ("a generated wrapper beside a skip", wrapper_beside_a_skip, None,
+             "mixes a Bazel-generated wrapper with other suites"),
+            ("two generated wrappers, one skipped", two_wrappers, None,
+             "mixes a Bazel-generated wrapper with other suites"),
+            ("a generated wrapper with properties beside a skip", wrapper_with_properties, None,
              "mixes a Bazel-generated wrapper with other suites"),
             ("a declared error beside a skip", declared_error, None, "test.xml reports errors cases"),
             ("a reported error beside a skip", reported_error, None, "test.xml contains a error case"),

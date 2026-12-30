@@ -332,8 +332,8 @@ def suite_cases(root):
                 cases.append(child)
     if len(cases) != len(list(root.iter("testcase"))):
         raise ValueError("test.xml has a test case outside a suite")
-    wrapped = [case for suite in root.iter("testsuite") if wrapper_suite(suite) for case in suite if case.tag == "testcase"]
-    if wrapped and len(wrapped) != len(cases):
+    marked = any((output.text or "").lstrip().startswith(GENERATED_LOG_MARKER) for output in root.iter("system-out"))
+    if marked and not (generated_wrapper(root) or wrapper_suite(root)):
         raise ValueError("test.xml mixes a Bazel-generated wrapper with other suites")
     return cases
 
