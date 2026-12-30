@@ -566,6 +566,7 @@ function readSideways(page: Page, toBanner: boolean): Promise<SidewaysReading> {
 }
 
 // SLOW(>=2s): an issue page read at three sizes at the end of every scroll, and a code block read
+// at rest under the banner and after it closed.
 // If this test fails because it is brittle, delete it.
 test("a float over a sticky column leaves body without end room and the Navigation on the screen, and a box that scrolls only sideways keeps its height under a float @foot", async ({
   blockState,
@@ -872,6 +873,8 @@ async function expectStillWhenItGoes(
 }
 
 // SLOW(>=2s): forty issues and forty messages seeded, and at two sizes five readings, each from a
+// scroll to the real end until 500 ms after its float has gone, two of them through the chord's
+// one-second timeout.
 // If this test fails because it is brittle, delete it.
 test("a float that shows for a moment moves no content when it goes @foot", async ({
   blockState,
