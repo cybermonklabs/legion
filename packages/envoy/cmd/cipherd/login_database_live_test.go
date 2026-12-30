@@ -64,6 +64,29 @@ func rowsOf(t *testing.T, conn *pgx.Conn, table string) int {
 	return countRows(t, conn, `select count(*) from `+table)
 }
 
+func requireHoldChangesLogged(t *testing.T, broker *brokerProcess, login *pgx.Conn) {
+	t.Helper()
+	rows, err := login.Query(t.Context(), `select gen, phase, hold_id, written_by, written_at from nats_hold_log order by gen`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changes, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (map[string]any, error) {
+		var gen int
+		var phase, holdID, by string
+		var at time.Time
+		err := row.Scan(&gen, &phase, &holdID, &by, &at)
+		return map[string]any{"act": "hold_changed", "gen": gen, "phase": phase, "hold": holdID, "by": by, "at": at.UTC().Format(time.RFC3339Nano)}, err
+	})
+	if err != nil || len(changes) != 3 {
+		t.Fatalf("the hold's log has the changes %v, %v, want three", changes, err)
+	}
+	for _, change := range changes {
+		testwait.Until(t, fmt.Sprintf("the broker's log line for %v", change), func() (struct{}, bool) {
+			return struct{}{}, len(recordsWith(broker.Log(), endActLine, change)) == 1
+		})
+	}
+}
+
 func TestEveryUseOfTheLoginsTablesIsInTheDatabaseThatItsSettingNames(t *testing.T) {
 	t.Parallel()
 	loginURL := storetest.DatabaseURL(t)
@@ -76,6 +99,7 @@ func TestEveryUseOfTheLoginsTablesIsInTheDatabaseThatItsSettingNames(t *testing.
 	s.requireOperatorWritesAndReads(t)
 	p := s.session(t, "ses_moved")
 	login, broker := connectTo(t, loginURL), connectTo(t, s.databaseURL)
+	requireHoldChangesLogged(t, s.brokers[0], login)
 	p.holdListForAnHour(t, login)
 	s.moved(t, p.name, pathAsked{Transfer: moveID(1), From: "native", To: "legacy"})
 	if status, answer := s.ask(t, p.name, pathAsked{Transfer: moveID(2), From: "native", To: "legacy"}); status != http.StatusConflict {

@@ -1,0 +1,14 @@
+# nats-hold-line-not-for-a-move: a change of the stop's row leaves no line in the log, so after a restore nobody can see that a stop began or ended since the backup.
+# package: ./internal/cipher/api/
+# must fail: TestTheLogHasALineForEachStoredChangeOfTheHold
+# must fail: TestAChangeOfTheHoldThatIsNotCommittedLeavesNoLine/a_move
+--- a/packages/envoy/internal/cipher/api/handlers_nats_hold.go
++++ b/packages/envoy/internal/cipher/api/handlers_nats_hold.go
+@@ -454,7 +454,6 @@
+ 		writeInternal(w, "move the hold row", err)
+ 		return
+ 	}
+-	logHoldChange(asked, &row)
+ 	if err := s.acceptWritten(row); err != nil {
+ 		writeHoldRefusal(w, http.StatusConflict, "below_floor", "the move's row reads as unknown: "+err.Error(), nil)
+ 		return

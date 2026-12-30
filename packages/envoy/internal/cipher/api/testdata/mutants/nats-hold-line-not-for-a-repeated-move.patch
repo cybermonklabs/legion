@@ -1,0 +1,13 @@
+# nats-hold-line-not-for-a-repeated-move: a change of the stop's row whose answer was lost before its line was written never gets its line.
+# package: ./internal/cipher/api/
+# must fail: TestTheLogHasALineForEachStoredChangeOfTheHold
+--- a/packages/envoy/internal/cipher/api/handlers_nats_hold.go
++++ b/packages/envoy/internal/cipher/api/handlers_nats_hold.go
+@@ -441,7 +441,6 @@
+ 		s.writeHoldConflict(w, http.StatusNotFound, "no_row", err.Error(), conflict)
+ 		return
+ 	case errors.Is(err, natshold.ErrGenMismatch):
+-		logHoldChange(asked, conflict.Current)
+ 		s.writeHoldConflict(w, http.StatusConflict, "gen_mismatch", err.Error(), conflict)
+ 		return
+ 	case errors.Is(err, natshold.ErrHoldMismatch):

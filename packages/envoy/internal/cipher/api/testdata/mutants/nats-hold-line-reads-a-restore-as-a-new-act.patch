@@ -1,0 +1,14 @@
+# nats-hold-line-reads-a-restore-as-a-new-act: the log's line for a row that the operator puts back does not say so, and a reader takes it for a new act.
+# package: ./internal/cipher/api/
+# must fail: TestTheLogHasALineForEachStoredChangeOfTheHold
+--- a/packages/envoy/internal/cipher/api/handlers_nats_hold_restore.go
++++ b/packages/envoy/internal/cipher/api/handlers_nats_hold_restore.go
+@@ -111,7 +111,7 @@
+ 		writeInternal(w, "restore the hold row", err)
+ 		return
+ 	}
+-	logHoldChange(asked, &row, "restored", true)
++	logHoldChange(asked, &row)
+ 	if err := s.acceptWritten(row); err != nil {
+ 		writeHoldRefusal(w, http.StatusConflict, "below_floor", "the restored row reads as unknown: "+err.Error(), nil)
+ 		return
