@@ -543,7 +543,7 @@ func postIsDeleted(ctx context.Context, q store.Queryer, kind refs.ItemKind, ite
 }
 
 func (s *server) writeMissingReference(w http.ResponseWriter, r *http.Request, who model.Actor, ref text.Ref, missing error) {
-	if refused, ok := errors.AsType[*core.ApiError](missing); ok && refused.Code == apicode.NotFound && !s.directMessageReadable(w, r, who, ref) {
+	if refused, ok := errors.AsType[*apicode.Refused](missing); ok && refused.Code == apicode.NotFound && !s.directMessageReadable(w, r, who, ref) {
 		return
 	}
 	s.WriteHandlerError(w, r, missing)
