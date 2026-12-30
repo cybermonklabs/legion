@@ -814,6 +814,7 @@ go_test(
         "caller_loss_test.go",
         "caller_record_test.go",
         "callers_loss_recovery_test.go",
+        "census_records_hooks_test.go",
         "census_records_live_helpers_test.go",
         "census_records_live_test.go",
         "census_records_test.go",
