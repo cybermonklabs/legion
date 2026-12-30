@@ -239,9 +239,9 @@ type DispatchArgs struct {
 
 	SharedAgentToken *bool `pulumi:"sharedAgentToken,optional"`
 
-	PushKeySecretName string `pulumi:"pushKeySecretName,optional"`
-	PushKeySecretKey  string `pulumi:"pushKeySecretKey,optional"`
-	GeneratedPushKey  *bool  `pulumi:"generatedPushKey,optional"`
+	PushKeySecretName    string `pulumi:"pushKeySecretName,optional"`
+	PushKeySecretKey     string `pulumi:"pushKeySecretKey,optional"`
+	KeepGeneratedPushKey bool   `pulumi:"keepGeneratedPushKey,optional"`
 
 	ListenerSharedToken *bool `pulumi:"listenerSharedToken,optional"`
 
@@ -336,16 +336,17 @@ func (a *DispatchArgs) Annotate(an infer.Annotator) {
 			"The first entry signs and seals, and every entry verifies and opens. "+
 			"An entry is a generation, which the component generates, or the name and key of an existing Secret. "+
 			"The list holds one generation at most. "+
-			"Beside a list without a generation, signingKeyGenerations keeps generated keys that no pod reads any more.")
+			"Beside a list without a generation, signingKeyGenerations keeps replaced keys for one more update, and no new pod reads them.")
 	an.Describe(&a.PushKeySecretName,
 		"The existing Secret that holds the Web Push key, set together with pushKeySecretKey. "+
-			"Set, the component generates no Web Push key unless generatedPushKey is true.")
-	an.Describe(&a.GeneratedPushKey,
-		"Whether the component generates a Web Push key. True when unset, and false when unset beside pushKeySecretName. "+
-			"True beside pushKeySecretName keeps the generated key, which no pod reads any more, and takes its protection off.")
+			"Set, the component generates no Web Push key unless keepGeneratedPushKey is true.")
+	an.Describe(&a.KeepGeneratedPushKey,
+		"Whether the component keeps the Web Push key that it generated beside the one that pushKeySecretName names. "+
+			"Set it in the update that sets pushKeySecretName, and unset it in the next. "+
+			"No new pod reads the kept key, and Pulumi no longer protects it.")
 	an.Describe(&a.SignInClientSecretName,
 		"The existing Secret that holds the sign-in client's secret, set together with signInClientSecretKey. "+
-			"Beside it, signInClientSecret only stays in the component's Secret, and no pod reads it.")
+			"Beside it, signInClientSecret only stays in the component's Secret for one more update, and no new pod reads it there.")
 	an.Describe(&a.ListenerSharedToken,
 		"Whether the listener accepts a shared bearer token, which Dispatch also holds. True when unset. "+
 			"When false, the component generates no such token, and the listener admits only the service-account token of Dispatch.")
@@ -1181,7 +1182,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"sharedAgentToken", args.SharedAgentToken != nil},
 		{"pushKeySecretName", args.PushKeySecretName != ""},
 		{"pushKeySecretKey", args.PushKeySecretKey != ""},
-		{"generatedPushKey", args.GeneratedPushKey != nil},
+		{"keepGeneratedPushKey", args.KeepGeneratedPushKey},
 		{"listenerSharedToken", args.ListenerSharedToken != nil},
 		{"appCpu", args.AppCpu != nil},
 		{"appMemory", args.AppMemory != nil},

@@ -214,7 +214,7 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"sharedAgentToken", func(a *gcp.DispatchArgs) { a.SharedAgentToken = pulumi.BoolRef(false) }},
 		{"pushKeySecretName", func(a *gcp.DispatchArgs) { a.PushKeySecretName = "example-push-key" }},
 		{"pushKeySecretKey", func(a *gcp.DispatchArgs) { a.PushKeySecretKey = "value" }},
-		{"generatedPushKey", func(a *gcp.DispatchArgs) { a.GeneratedPushKey = pulumi.BoolRef(true) }},
+		{"keepGeneratedPushKey", func(a *gcp.DispatchArgs) { a.KeepGeneratedPushKey = true }},
 		{"signInClientSecretName", func(a *gcp.DispatchArgs) { a.SignInClientSecretName = "example-sign-in" }},
 		{"signInClientSecretKey", func(a *gcp.DispatchArgs) { a.SignInClientSecretKey = "value" }},
 		{"listenerSharedToken", func(a *gcp.DispatchArgs) { a.ListenerSharedToken = pulumi.BoolRef(false) }},

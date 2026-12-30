@@ -31,7 +31,7 @@ A group set in part is refused by the per-input refusal, followed by a clause th
 input of that group still unset. For example, when only `tags` and the credential are missing:
 `(the tailnet inputs are set together or not at all; unset: tags,
 tailnetAuthKey or tailnetIdentity)`.
-The fourteen are optional in the schema because a generated SDK's constructor refuses a nil
+The sixteen are optional in the schema because a generated SDK's constructor refuses a nil
 required input. A cluster-only consumer, which sets none of them, could not call the component
 while they stayed required. `tailnetAuthKey`, `natsUrl`, `natsSeedSecret`, `signInClientSecret`,
 `iapAudience`, `databaseWaitsFor`, `databasePassword`, `existingDatabaseInstance` and the five
@@ -882,7 +882,10 @@ name before it registers a resource, and `clusterOnly` refuses both inputs by na
 
 ### Signing keys and agent tokens
 
-`signingKeyGenerations`, `[0]` by default, is the ordered key set `DISPATCH_SIGNING_KEY` holds:
+`signingKeyGenerations`, `[0]` by default, is the ordered key set `DISPATCH_SIGNING_KEY` holds
+where `signingKeys` is unset. Beside `signingKeys` it has no default and neither signs nor
+verifies: it only keeps replaced keys for one more update
+([Values in Secrets of your own](#values-in-secrets-of-your-own)). As the key set,
 the first generation in the list signs every new session cookie and seals every new refresh
 token, and every generation in it verifies a cookie and opens a seal. A generation names one
 generated key: generation 0 is the `RandomPassword` `<hostname>-signing-key`, the key a running
@@ -895,7 +898,7 @@ server refuses at its boot; each refusal is a `core.InputError` naming `signingK
 and the position and generation it refuses. Rotating the key is three applies of this input,
 under [Changing the session key](../../../../docs/site/src/content/docs/dispatch/running-dispatch.md#changing-the-session-key).
 
-The component generates the Web Push key unless `pushKeySecretName` names one (below).
+The component generates the Web Push key unless `pushKeySecretName` names one (below); `keepGeneratedPushKey: true` beside that name keeps the generated one for one more update.
 It generates 32 random bytes once per Dispatch deployment and stores them as unpadded base64url in `DISPATCH_PUSH_VAPID_KEY` in the Secret `<hostname>-dispatch`.
 Signing-key rotation does not replace the Web Push key.
 The Web Push key has a fixed length and no inputs that cause Pulumi to replace it.
@@ -947,8 +950,9 @@ Give each new value a Secret name of its own: the changed name rolls the pods, a
 **Keep a replaced value for one more update.**
 An update changes `<hostname>-dispatch` before the migration Job and the roll.
 So a value that leaves it at once is missing for each pod from before the update whose container restarts in between, and that container cannot start.
-The old input beside the new one keeps the value there while no new pod reads it: `signingKeyGenerations` beside a `signingKeys` without a generation, `generatedPushKey: true` beside `pushKeySecretName`, and `signInClientSecret` beside `signInClientSecretName`.
+The old input beside the new one keeps the value there while no new pod reads it: `signingKeyGenerations` beside a `signingKeys` without a generation, `keepGeneratedPushKey: true` beside `pushKeySecretName`, and `signInClientSecret` beside `signInClientSecretName`.
 Leave the old input out in the next update, once every pod from before is gone. Each of the two updates rolls the app's pods.
+For the signing key this is step 3 of the four below, and never the first one.
 
 To move a running deployment's signing key without signing anyone out, apply these in turn, each once every server runs the one before.
 `<n>` is the generation that the deployment runs now: the entry of its `signingKeyGenerations`, or 0 where that was never set.
@@ -965,13 +969,14 @@ A deployment that runs two generations finishes that rotation first.
 4. `signingKeys: [{secretName, secretKey}]`: the generated key is destroyed.
 
 `deletionProtection` protects the generated Web Push key, and Pulumi refuses to delete a protected resource.
-The update with `generatedPushKey: true` beside `pushKeySecretName` takes that protection off, so the next one can delete the key.
-Without that update, take it off first with `pulumi state unprotect <urn>`.
+So it refuses an update that sets `pushKeySecretName` alone.
+The update with `keepGeneratedPushKey: true` beside it takes the protection off, and the next one, without `keepGeneratedPushKey`, deletes the key.
 A key other than the generated one ends every existing push subscription.
 
 `listenerSharedToken`, `true` by default, gives the listener the shared bearer token `<hostname>-listener-token` as `ENVOY_API_TOKEN`, and Dispatch the same token as `ENVOY_TOKEN`.
 `false` makes no such token and no Secret `<hostname>-listener`.
 The listener then admits only the service-account token that Dispatch presents, and a caller that sends the former token gets `401`.
+Pulumi deletes that Secret after the roll. With `replaceUnderHold` it doesn't wait for the roll, so set the two in different updates.
 
 `clusterOnly` refuses each input of this section by name.
 
@@ -1546,10 +1551,9 @@ Deployment's replica count, a `databaseAvailabilityType` other than `ZONAL` or `
 which names no resource, or a repeated one, which would render the same key twice and which the
 server refuses at its boot, a `signingKeys` with a second generation, with one beside
 `signingKeyGenerations`, with a negative one or a repeated entry, or with an entry that gives
-neither a generation nor a Secret or gives both, a `generatedPushKey` of `false` without
-`pushKeySecretName`, one half of a Secret's name and key without the other, a name in one of these
-that is not a DNS subdomain or is `<hostname>-dispatch`, a key that is no Secret's key, missing
-inputs, and nkey seeds in its own name and in plain inputs
+neither a generation nor a Secret or gives both, one half of a Secret's name and key without the
+other, a name in one of these that is not a DNS subdomain or is `<hostname>-dispatch`, a key that
+is no Secret's key, missing inputs, and nkey seeds in its own name and in plain inputs
 before it registers a resource; it refuses the two NATS
 credentials together and neither of them: `natsAudience` beside `natsSeedSecret`, naming
 `natsAudience`, and neither, naming `natsSeedSecret` (`natsSeedSecret is required unless

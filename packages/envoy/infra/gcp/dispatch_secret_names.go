@@ -1,6 +1,7 @@
 package gcp
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strconv"
@@ -45,11 +46,14 @@ func refuseDispatchSecretKey(nameInput, keyInput string, named dispatchSecretKey
 	return nil
 }
 
-func refuseDispatchOwnSecret(nameInput string, named, own dispatchSecretKey) error {
-	if named.name != own.name {
-		return nil
+func newDispatchNamedSecret(nameInput, keyInput string, named, own dispatchSecretKey) (dispatchSecretKey, error) {
+	if err := refuseDispatchSecretKey(nameInput, keyInput, named); err != nil {
+		return dispatchSecretKey{}, err
 	}
-	return dispatchSecretKeyError(nameInput, "%s %q is the Secret that the component writes, and a value named here leaves it: name a Secret of your own", nameInput, named.name)
+	if named.name == own.name {
+		return dispatchSecretKey{}, dispatchSecretKeyError(nameInput, "%s %q is the Secret that the component writes, and a value named here leaves it: name a Secret of your own", nameInput, named.name)
+	}
+	return cmp.Or(named, own), nil
 }
 
 func dispatchSecretKeyError(input, format string, args ...any) error {
@@ -66,34 +70,15 @@ func (s *dispatchSettings) setDispatchSecretKeys(args *DispatchArgs) error {
 		return err
 	}
 	s.sharedAgentToken = args.SharedAgentToken == nil || *args.SharedAgentToken
-	for _, value := range []struct {
-		named               *dispatchSecretKey
-		nameInput, keyInput string
-		given, own          dispatchSecretKey
-	}{
-		{&s.pushKey, "pushKeySecretName", "pushKeySecretKey",
-			dispatchSecretKey{args.PushKeySecretName, args.PushKeySecretKey}, own("DISPATCH_PUSH_VAPID_KEY")},
-		{&s.signInClientSecret, "signInClientSecretName", "signInClientSecretKey",
-			dispatchSecretKey{args.SignInClientSecretName, args.SignInClientSecretKey}, own("DISPATCH_SIGNIN_CLIENT_SECRET")},
-	} {
-		if err := refuseDispatchSecretKey(value.nameInput, value.keyInput, value.given); err != nil {
-			return err
-		}
-		if err := refuseDispatchOwnSecret(value.nameInput, value.given, value.own); err != nil {
-			return err
-		}
-		*value.named = value.given
-		if !value.given.set() {
-			*value.named = value.own
-		}
+	if s.pushKey, err = newDispatchNamedSecret("pushKeySecretName", "pushKeySecretKey",
+		dispatchSecretKey{args.PushKeySecretName, args.PushKeySecretKey}, own("DISPATCH_PUSH_VAPID_KEY")); err != nil {
+		return err
 	}
-	s.generatedPushKey = args.PushKeySecretName == ""
-	if args.GeneratedPushKey != nil {
-		if s.generatedPushKey && !*args.GeneratedPushKey {
-			return core.InputErrorf("generatedPushKey", "generatedPushKey is false without pushKeySecretName, which leaves Dispatch no Web Push key: name one, or unset generatedPushKey")
-		}
-		s.generatedPushKey = *args.GeneratedPushKey
+	if s.signInClientSecret, err = newDispatchNamedSecret("signInClientSecretName", "signInClientSecretKey",
+		dispatchSecretKey{args.SignInClientSecretName, args.SignInClientSecretKey}, own("DISPATCH_SIGNIN_CLIENT_SECRET")); err != nil {
+		return err
 	}
+	s.generatedPushKey = args.PushKeySecretName == "" || args.KeepGeneratedPushKey
 	s.listenerSharedToken = args.ListenerSharedToken == nil || *args.ListenerSharedToken
 	return nil
 }
@@ -107,18 +92,14 @@ func newDispatchSigningKeys(args *DispatchArgs, own dispatchSecretKey) ([]int, [
 	keys := make([]dispatchSecretKey, len(args.SigningKeys))
 	for i, entry := range args.SigningKeys {
 		named := dispatchSecretKey{entry.SecretName, entry.SecretKey}
-		nameInput := fmt.Sprintf("signingKeys[%d].secretName", i)
 		switch {
 		case entry.Generation == nil && !named.set():
 			return nil, nil, core.InputErrorf("signingKeys", "signingKeys[%d] names no key: give a generation, or secretName and secretKey", i)
 		case entry.Generation == nil:
-			if err := refuseDispatchSecretKey(nameInput, fmt.Sprintf("signingKeys[%d].secretKey", i), named); err != nil {
+			var err error
+			if keys[i], err = newDispatchNamedSecret(fmt.Sprintf("signingKeys[%d].secretName", i), fmt.Sprintf("signingKeys[%d].secretKey", i), named, own); err != nil {
 				return nil, nil, err
 			}
-			if err := refuseDispatchOwnSecret(nameInput, named, own); err != nil {
-				return nil, nil, err
-			}
-			keys[i] = named
 		case named.set():
 			return nil, nil, core.InputErrorf("signingKeys", "signingKeys[%d] gives a generation and a Secret, and an entry is one key: make them two entries", i)
 		case *entry.Generation < 0:
@@ -136,7 +117,7 @@ func newDispatchSigningKeys(args *DispatchArgs, own dispatchSecretKey) ([]int, [
 		return generations, keys, nil
 	}
 	if len(generations) > 0 {
-		return nil, nil, core.InputErrorf("signingKeys", "signingKeys has a generation beside signingKeyGenerations: beside signingKeys, signingKeyGenerations only keeps the keys that no pod reads any more, so give the generation in one of them")
+		return nil, nil, core.InputErrorf("signingKeyGenerations", "signingKeyGenerations is set while signingKeys names a generation: unset signingKeyGenerations now, and leave signingKeys as it is. Set it again only in the later update that takes the generation out of signingKeys, where it keeps that key for one more update")
 	}
 	kept, err := newDispatchSigningKeyGenerations(args)
 	return kept, keys, err
@@ -149,7 +130,6 @@ func secretListEnv(name string, values []dispatchSecretKey) corev1.EnvVarArray {
 	env := make(corev1.EnvVarArray, 0, len(values)+1)
 	references := make([]string, len(values))
 	for i, value := range values {
-		// envoy-dispatch config check refuses a DISPATCH_ name that is no setting.
 		part := strings.TrimPrefix(name, "DISPATCH_") + "_" + strconv.Itoa(i+1)
 		env = append(env, secretEnv(part, value.name, value.key))
 		references[i] = "$(" + part + ")"
