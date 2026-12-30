@@ -157,6 +157,7 @@ func TestLiveAccountsOfAFileWithASettingThatNoServerShowsAreNotCompared(t *testi
 		"a shared import":               {firstImport, strings.TrimSuffix(firstImport, "}") + `, "share": true}`, `account "EXAMPLE_B": an import: share`},
 		"a traced import":               {firstImport, strings.TrimSuffix(firstImport, "}") + `, "allow_trace": true}`, `account "EXAMPLE_B": an import: allow_trace`},
 		"a JetStream limit":             {"  EXAMPLE_C {}\n", "  EXAMPLE_C {\n    jetstream {\n      max_streams: 5\n    }\n  }\n", `account "EXAMPLE_C": a jetstream`},
+		"a setting of no server":        {"  EXAMPLE_C {}\n", "  EXAMPLE_C {\n    example_setting: 5\n  }\n", `account "EXAMPLE_C": example_setting`},
 		"an option of the server":       {"  timeout: 2\n}\n", "  timeout: 2\n}\nmax_payload: 1024\n", "the top level: max_payload"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -203,6 +204,49 @@ func TestLiveAccountsOfAFileThatDoesNotNameItselfAreNotCompared(t *testing.T) {
 			require.ErrorContains(t, err, natslayout.FileEntryKey)
 			require.NotErrorIs(t, err, natsproof.ErrDiffers)
 			require.Zero(t, *readings)
+		})
+	}
+}
+
+// A reader that gives back other servers than the hub's, or one twice, gives no complete reading,
+// whatever the servers in it run.
+func TestLiveAccountsOfAReaderWithOtherServersAreNotCompared(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct {
+		change func(servers []natscensus.ServerAccounts) []natscensus.ServerAccounts
+		named  string
+	}{
+		"one left out": {func(servers []natscensus.ServerAccounts) []natscensus.ServerAccounts { return servers[:2] }, `"n3" did not answer`},
+		"one twice": {func(servers []natscensus.ServerAccounts) []natscensus.ServerAccounts {
+			return append(servers, servers[0])
+		}, `"n1" answered twice`},
+		"one more": {func(servers []natscensus.ServerAccounts) []natscensus.ServerAccounts {
+			more := servers[0]
+			more.Name = "n4"
+			return append(servers, more)
+		}, `"n4" answered and is no server of the hub`},
+		"one without an id": {func(servers []natscensus.ServerAccounts) []natscensus.ServerAccounts {
+			servers[1].Before.ID, servers[1].After.ID = "", ""
+			return servers
+		}, `"n2" gave no id`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			hub, readings := answeringHub(t, openFile(t), nil)
+			ctx, end := context.WithCancel(testwait.Context(t))
+			defer end()
+			read := hub.Read
+			hub.Read = func(ctx context.Context) ([]natscensus.ServerAccounts, error) {
+				servers, err := read(ctx)
+				if *readings == 2 {
+					end()
+				}
+				return row.change(servers), err
+			}
+			_, err := natsproof.Compare(ctx, hub)
+			require.ErrorContains(t, err, row.named)
+			require.NotErrorIs(t, err, natsproof.ErrDiffers)
+			require.Equal(t, 2, *readings)
 		})
 	}
 }

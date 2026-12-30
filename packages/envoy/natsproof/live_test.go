@@ -87,6 +87,14 @@ func TestLiveAccountsThatOneServerRunsOtherwiseAreFound(t *testing.T) {
 			}, []string{`"CLIENTS" has 1 stream import`, `"JETSTREAM" has 1 stream export`}},
 			{"an import of the system account", edited("  \"$SYS\" {\n", "  \"$SYS\" {\n    imports: [\n      {\"service\": {\"account\": \"EXAMPLE_A\", \"subject\": \"example.project-7.open\"}}\n    ]\n"), []string{`"$SYS" has 1 service import`}},
 		},
+		"closed": {
+			{"a crossing of the link too few", func(t *testing.T, text string) string {
+				text = replacedOnce(t, text, `      {"service": "$JS.FC.EXAMPLE.*.*", "accounts": ["JETSTREAM"]}`+"\n", "")
+				return replacedOnce(t, text, `      {"service": {"account": "HUB_LINK", "subject": "$JS.FC.EXAMPLE.*.*"}}`+"\n", "")
+			}, []string{`"HUB_LINK" lacks 1 service export`, `"JETSTREAM" lacks 1 service import`}},
+			{"a crossing of the link too many", edited(`      {"service": "$JS.FC.EXAMPLE.*.*", "accounts": ["JETSTREAM"]}`+"\n",
+				`      {"service": "$JS.FC.EXAMPLE.*.*", "accounts": ["JETSTREAM"]}`+"\n"+`      {"stream": "MIRROR.OTHER.>", "accounts": ["JETSTREAM"]}`+"\n"), []string{`"HUB_LINK" has 1 stream export`}},
+		},
 		"mappings and JetStream": {
 			{"a mapping too many", edited(`"example.project-7.old": `, `"example.project-7.more": "example.new", "example.project-7.old": `), []string{`"EXAMPLE_A" has 1 mapping`}},
 			{"a mapping too few", edited(`"example.project-7.old": "example.project-7.new", `, ""), []string{`"EXAMPLE_A" lacks 1 mapping`}},
@@ -99,7 +107,11 @@ func TestLiveAccountsThatOneServerRunsOtherwiseAreFound(t *testing.T) {
 	} {
 		t.Run(group, func(t *testing.T) {
 			t.Parallel()
-			r := startRig(t, openText(t))
+			text := openText(t)
+			if group == "closed" {
+				text = closedText(t, text)
+			}
+			r := startRig(t, text)
 			for _, row := range rows {
 				other := row.edit(t, string(r.file))
 				if strings.Contains(row.name, "machine") {
@@ -173,9 +185,37 @@ func TestLiveAccountsOfAServerThatNamesAnotherFileAreRefused(t *testing.T) {
 	} {
 		r.give(t, 2, row.file)
 		err := r.requireRefusedInTime(t, true)
-		require.Contains(t, err, `"n3"`, name)
+		require.Contains(t, err, `"n3" (nats-server 2.`, name)
+		require.Contains(t, err, "runs another file", name)
 		require.Contains(t, err, row.named, name)
 		require.NotContains(t, err, `"n1"`, name)
+	}
+}
+
+// A server that names the hub's file before its first answer and another one after its last does not
+// run the file for the whole of the reading, however often it is read.
+func TestLiveAccountsOfAServerThatLeavesTheFileAreRefused(t *testing.T) {
+	t.Parallel()
+	for name, leave := range map[string]func(server *natscensus.ServerAccounts, other map[string]string){
+		"after the last answer":   func(server *natscensus.ServerAccounts, other map[string]string) { server.After.Metadata = other },
+		"before the first answer": func(server *natscensus.ServerAccounts, other map[string]string) { server.Before.Metadata = other },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			other, err := natslayout.FileEntryOf(named(t, "another-config", openText(t)))
+			require.NoError(t, err)
+			ctx, end := context.WithCancel(testwait.Context(t))
+			defer end()
+			hub, _ := answeringHub(t, openFile(t), func(reading int, servers []natscensus.ServerAccounts) {
+				leave(&servers[2], map[string]string{natslayout.FileEntryKey: other})
+				if reading == 2 {
+					end()
+				}
+			})
+			_, err = natsproof.Compare(ctx, hub)
+			require.ErrorIs(t, err, natsproof.ErrDiffers)
+			require.ErrorContains(t, err, `"n3" (nats-server 1.2.3) runs another file`)
+		})
 	}
 }
 
@@ -191,14 +231,13 @@ func TestLiveAccountsOfAnotherSetOfServersAreNotCompared(t *testing.T) {
 	require.Contains(t, r.requireRefusedInTime(t, false), `"n3"`)
 }
 
-// A server that takes the hub's file, or starts anew on it, while Compare reads does not fail a good
-// hub: the reading that it was in is not compared, and the next one is.
+// A server that takes the hub's file, leaves it for a moment or starts anew on it while Compare reads
+// does not fail a good hub: the reading that it was in is not compared, and the next one is.
 func TestLiveAccountsOfAServerThatIsAMomentLateAreReadAgain(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, openText(t))
 	text := string(r.file)
-	older := []byte(replacedOnce(t, text, "  EXAMPLE_C {}\n", ""))
-	older = named(t, configMap, string(older))
+	older := named(t, configMap, "# an older text\n"+text)
 	take := func(t *testing.T) { r.give(t, 2, r.file) }
 	for _, row := range []struct {
 		name          string
@@ -207,6 +246,7 @@ func TestLiveAccountsOfAServerThatIsAMomentLateAreReadAgain(t *testing.T) {
 	}{
 		{"the file after the first reading", older, take, nil},
 		{"the file between two answers", older, nil, take},
+		{"another file between two answers", r.file, take, func(t *testing.T) { r.give(t, 2, older) }},
 		{"a new start between two answers", r.file, nil, func(t *testing.T) {
 			r.cluster.RestartMember(t, 2, string(r.file))
 			r.cluster.AwaitReady(t)
@@ -227,9 +267,6 @@ func TestLiveAccountsOfAServerThatIsAMomentLateAreReadAgain(t *testing.T) {
 			after, err := r.read(ctx)
 			for i := range after {
 				read[i].After = after[i].After
-				if i == 2 {
-					read[i].Accounts = after[i].Accounts
-				}
 			}
 			return read, err
 		}

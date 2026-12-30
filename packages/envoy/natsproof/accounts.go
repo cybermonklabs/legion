@@ -125,7 +125,9 @@ func (d declaration) judge(servers []string, read []natscensus.ServerAccounts) f
 		switch {
 		case !ok:
 			missing(name, "did not answer")
-		case server.Before.ID == "" || server.Before.ID != server.After.ID:
+		case server.Before.ID == "":
+			missing(name, "gave no id")
+		case server.Before.ID != server.After.ID:
 			missing(name, "started anew between two of its answers")
 		case before != d.entry || after != d.entry:
 			found.otherFile = append(found.otherFile, fmt.Sprintf("%s runs another file: it named %s, then %s, and the hub's file is %s",
