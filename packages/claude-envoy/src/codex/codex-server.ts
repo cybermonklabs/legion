@@ -46,7 +46,7 @@ import {
   startHostAbiServer,
 } from "@legion/host-abi"
 import type { UserTurnAcceptFrame } from "@legion/pi-shared/accept-user-turn"
-import type { PersonTurnDisposition, PersonTurnEvent } from "@legion/pi-shared/person-turn-event"
+import type { CodexPersonTurnEvent, PersonTurnDisposition } from "@legion/pi-shared/person-turn-event"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import {
@@ -1980,14 +1980,14 @@ function startCodexThreadRuntime(
       personTurnGate = async (rendered, frame, conversation) => {
         const delivery = rendered.delivery
         if (delivery === undefined) return "standalone"
-        const eventData: PersonTurnEvent = {
+        const eventData: CodexPersonTurnEvent = {
           type: "person-turn",
           content: rendered.content,
           session: runningSession(),
           conversation: conversation ?? following ?? runningSession(),
           delivery,
           envelopeSource: rendered.envelope?.source ?? "dispatch",
-          actor: (rendered.dispatchActor ?? { kind: "user" }) as PersonTurnEvent["actor"],
+          actor: (rendered.dispatchActor ?? { kind: "user" }) as CodexPersonTurnEvent["actor"],
           ...(frame !== undefined
             ? {
                 frame: {

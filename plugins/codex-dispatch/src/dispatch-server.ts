@@ -21,9 +21,9 @@ import {
 import { HostAbiClient, HostAbiError, findHostAbiPointerFile } from "@legion/host-abi";
 import { acceptUserTurn, type UserTurnRefusal } from "@legion/pi-shared/accept-user-turn";
 import {
+  type CodexPersonTurnEvent,
   type PersonTurnAccepted,
   type PersonTurnDisposition,
-  type PersonTurnEvent,
   renderFromEvent,
 } from "@legion/pi-shared/person-turn-event";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
@@ -652,7 +652,7 @@ async function serve(): Promise<void> {
           return { id: event.id, accepted: false, result: validationError };
         }
 
-        const personEvent = data as unknown as PersonTurnEvent;
+        const personEvent = data as unknown as CodexPersonTurnEvent;
         const rendered = renderFromEvent(personEvent);
 
         const result = await acceptUserTurn({
