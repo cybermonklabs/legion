@@ -591,6 +591,26 @@ func TestAPrivateProjectsSessionsRolesAndTopicsAreHiddenFromATokenThatDoesNotNam
 		if err := json.Unmarshal(read.Body.Bytes(), &info); err != nil || read.Code != http.StatusOK || slices.Contains(info.Roles, privRole) || slices.Contains(info.Topics, privTopic) {
 			t.Errorf("the INFRA token's read of the service session answers %d %s, want 200 without PRIV's role and topic", read.Code, read.Body.String())
 		}
+		t.Run("pagingVisibilityProbe", func(t *testing.T) {
+			const totalHeader = "Envoy-Total"
+			target := "/v1/sessions?limit=1&ids=" + privOwner + "," + service
+			answer := rig.call(t, http.MethodGet, intruder, target, "")
+			if answer.Code != http.StatusOK || answer.Header().Get(totalHeader) != "1" || answer.Header().Get("Link") != "" {
+				t.Errorf("scoped HTTP response has status %d, total %q, Link %q", answer.Code, answer.Header().Get(totalHeader), answer.Header().Get("Link"))
+			}
+			if rows := listed(t, answer); len(rows) != 1 || rows[service].SessionID != service {
+				t.Errorf("scoped page lists %+v, want only %s", rows, service)
+			}
+
+			owner := rig.personToken("ses_priv_reader", "INFRA", "PRIV")
+			control := rig.call(t, http.MethodGet, owner, target, "")
+			if control.Code != http.StatusOK || control.Header().Get(totalHeader) != "2" || control.Header().Get("Link") == "" {
+				t.Errorf("authorized HTTP response has status %d, total %q, Link %q", control.Code, control.Header().Get(totalHeader), control.Header().Get("Link"))
+			}
+			if rows := listed(t, control); len(rows) != 1 || rows[privOwner].SessionID != privOwner {
+				t.Errorf("authorized page lists %+v, want only %s", rows, privOwner)
+			}
+		})
 	})
 	for _, control := range []struct {
 		name    string
