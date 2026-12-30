@@ -92,9 +92,10 @@ var (
 	UploadInputRefused = Condition{"upload input refused"}
 	// UploadKindMismatch is an upload under the name of an artifact of another kind.
 	UploadKindMismatch = Condition{"upload of another kind than its artifact"}
-	UploadPinChanged   = Condition{"the planned image upload would write another artifact version"}
-	UploadRetired      = Condition{"the upload or anchor names a retired document"}
-	DecisionsName      = Condition{"the issue's decisions document cannot take uploads or anchors"}
+	// UploadRetired is an upload, or an anchor, that names a retired document.
+	UploadRetired = Condition{"the upload or anchor names a retired document"}
+	// DecisionsName is an upload, or an anchor, under the name of an issue's decisions document.
+	DecisionsName = Condition{"the issue's decisions document cannot take uploads or anchors"}
 	// RoleDocumentName is a file, or a document with no content, under the name of an issue's
 	// plan or Verification document, or a title giving another document one.
 	RoleDocumentName = Condition{"name of a role document"}

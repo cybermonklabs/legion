@@ -55,14 +55,15 @@ type AskPictureInput struct {
 	Ref  string `json:"ref" required:"true"`
 }
 
-// CreateAskPreflightInput describes an ask and any images that will be uploaded before it.
+// CreateAskPreflightInput describes an ask and the images that will be uploaded before it.
 type CreateAskPreflightInput struct {
 	CreateAskInput
-	Uploads []AskPictureUpload `json:"uploads,omitempty" description:"When planning uploads, one entry for each picture in the same order."`
+	Uploads []AskPictureUpload `json:"uploads,omitempty" description:"Images to upload before the ask, each one more picture after pictures, in order. Dispatch gives each upload the address its upload would get once the earlier ones are stored, refuses an upload as the upload itself would be refused, and checks the question with every picture's line."`
 }
 
-// AskPictureUpload describes the bytes and media type of a planned image upload.
+// AskPictureUpload describes a planned image upload.
 type AskPictureUpload struct {
+	Name   string `json:"name" required:"true" description:"The file name that the upload will send, which is also the picture's caption."`
 	Size   int    `json:"size" required:"true" description:"File size in bytes."`
 	MIME   string `json:"mime" required:"true" description:"Media type to declare when uploading the file."`
 	Header string `json:"header" required:"true" format:"byte" description:"Base64-encoded leading bytes used to detect the image type."`
@@ -70,15 +71,36 @@ type AskPictureUpload struct {
 
 // Preflight checks a new ask and its planned uploads without storing any of them.
 func (h *Routes) Preflight(w http.ResponseWriter, r *http.Request, owner Owner, input CreateAskPreflightInput) {
-	ask, actor, err := h.prepareOpen(r, owner, input.CreateAskInput, false)
-	if err == nil {
-		err = h.Kit.Preflight(r.Context(), ask, actor, input.Pictures, input.Uploads)
-	}
-	if err != nil {
+	if err := h.preflightOpen(r, owner, input); err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// preflightOpen checks what the request itself shows first, then gives each upload the address
+// Dispatch would give it, and then checks the ask that the uploads' pictures complete as open would.
+func (h *Routes) preflightOpen(r *http.Request, owner Owner, input CreateAskPreflightInput) error {
+	actor, _, err := h.Kit.Writer(r, input.Actor)
+	if err != nil {
+		return err
+	}
+	opening := input.CreateAskInput
+	if len(input.Uploads) > 0 {
+		if _, err := NewAskOf(opening, true, true); err != nil {
+			return err
+		}
+		uploaded, err := h.Kit.PlanPictures(r.Context(), owner.Owner, input.Uploads)
+		if err != nil {
+			return err
+		}
+		opening.Pictures = append(slices.Clip(opening.Pictures), uploaded...)
+	}
+	ask, err := h.askOf(r, owner, opening)
+	if err != nil {
+		return err
+	}
+	return h.Kit.PreflightOpen(r.Context(), ask, actor)
 }
 
 // Create opens an ask on /api/v1.
@@ -117,7 +139,7 @@ func (h *Routes) open(w http.ResponseWriter, r *http.Request, owner Owner, input
 		h.Kit.Refuse(w, r, err)
 		return asking.Written{}, nil, false
 	}
-	ask, actor, err := h.prepareOpen(r, owner, input, true)
+	ask, actor, err := h.prepareOpen(r, owner, input)
 	if err != nil {
 		return refused(err)
 	}
@@ -132,17 +154,21 @@ func (h *Routes) open(w http.ResponseWriter, r *http.Request, owner Owner, input
 	return opened, offered(opened.Ask, committed), true
 }
 
-func (h *Routes) prepareOpen(r *http.Request, owner Owner, input CreateAskInput, charge bool) (asking.NewAsk, model.Actor, error) {
+func (h *Routes) prepareOpen(r *http.Request, owner Owner, input CreateAskInput) (asking.NewAsk, model.Actor, error) {
 	actor, session, err := h.Kit.Writer(r, input.Actor)
 	if err != nil {
 		return asking.NewAsk{}, model.Actor{}, err
 	}
-	if charge {
-		h.Kit.ChargeWriter(r, session, input.Actor)
-	}
+	h.Kit.ChargeWriter(r, session, input.Actor)
+	ask, err := h.askOf(r, owner, input)
+	return ask, actor, err
+}
+
+// askOf is the ask that a request opens on owner, or why it is refused before the write begins.
+func (h *Routes) askOf(r *http.Request, owner Owner, input CreateAskInput) (asking.NewAsk, error) {
 	ask, err := NewAskOf(input, true, false)
 	if err != nil {
-		return asking.NewAsk{}, model.Actor{}, err
+		return asking.NewAsk{}, err
 	}
 	ask.Owner, ask.Quote = owner.Owner, input.Anchor
 	if input.AskedOf != nil {
@@ -150,16 +176,16 @@ func (h *Routes) prepareOpen(r *http.Request, owner Owner, input CreateAskInput,
 			return h.Asks.Reads.OwnerProject(r.Context(), owner.IssueKey, owner.ArtifactID)
 		})
 		if err != nil {
-			return asking.NewAsk{}, model.Actor{}, err
+			return asking.NewAsk{}, err
 		}
 		ask.AskedOf = &login
 	}
 	if owner.Missing != nil {
 		if err := owner.Missing(r.Context()); err != nil {
-			return asking.NewAsk{}, model.Actor{}, err
+			return asking.NewAsk{}, err
 		}
 	}
-	return ask, actor, nil
+	return ask, nil
 }
 
 // NewAskOf is the ask that a request opens, or why its form is refused. When a

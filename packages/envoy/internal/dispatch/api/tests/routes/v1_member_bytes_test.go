@@ -325,7 +325,6 @@ func v1MemberReadOperations() []string {
 func v1MemberWriteOperations() []string {
 	return []string{
 		"PATCH /api/v1/asks/{id}",
-		"PATCH /api/v1/asks/{id}/reference",
 		"PATCH /api/v1/comments/{id}",
 		"POST /api/v1/agents/{session_id}/messages",
 		"POST /api/v1/artifacts/{id}/approval-requests",
@@ -350,8 +349,8 @@ func v1MemberWriteOperations() []string {
 
 func v1MemberContractCoverage(t *testing.T, strict bool, reads, writes []string) {
 	t.Helper()
-	if len(reads) != 27 || len(writes) != 21 {
-		t.Fatalf("proof inventory has %d reads and %d writes; want 27 and 21", len(reads), len(writes))
+	if len(reads) != 27 || len(writes) != 20 {
+		t.Fatalf("proof inventory has %d reads and %d writes; want 27 and 20", len(reads), len(writes))
 	}
 	var document struct {
 		Paths      map[string]map[string]any `json:"paths"`
@@ -665,35 +664,18 @@ func seedV1MemberFixture(t *testing.T) *v1MemberFixture {
 	f.bind(apitest.DecodeBody[model.Message](t, replied).ID, "CALLBACK_MESSAGE_REPLY")
 	f.Write(t, "POST /api/v1/messages/{id}/reply", "message-reply-duplicate", http.MethodPost, "/api/v1/messages/"+callbackMessage.ID+"/reply",
 		messageCallback, true, http.StatusOK)
-	v1MemberSeedGraph(t, f)
-	citer := f.bind(testserver.CreateProjectIssue(t, handler, v1MemberProject, "The citing issue", "A separate spec.\n"), "CITER_ISSUE")
-	f.bind(apitest.CreateThreadComment(t, handler, citer, map[string]any{"body": "See dispatch://" + f.issue + " for the answer."}, "alice").ID, "CITER_COMMENT")
-	f.seedV1MemberAskReference(t)
-	if len(f.writeCases) != 21 {
-		t.Fatalf("seed exercised %d distinct write operations, want 21", len(f.writeCases))
+	if len(f.writeCases) != 20 {
+		t.Fatalf("seed exercised %d distinct write operations, want 20", len(f.writeCases))
 	}
 	for _, operation := range v1MemberWriteOperations() {
 		if !f.writeCases[operation] {
 			t.Errorf("no successful write case for %s", operation)
 		}
 	}
+	v1MemberSeedGraph(t, f)
+	citer := f.bind(testserver.CreateProjectIssue(t, handler, v1MemberProject, "The citing issue", "A separate spec.\n"), "CITER_ISSUE")
+	f.bind(apitest.CreateThreadComment(t, handler, citer, map[string]any{"body": "See dispatch://" + f.issue + " for the answer."}, "alice").ID, "CITER_COMMENT")
 	return f
-}
-
-// seedV1MemberAskReference changes the attached reference of an ask on an issue of its own, which the
-// fixture's reads do not name, and then resolves the ask so that no inbox holds it.
-func (f *v1MemberFixture) seedV1MemberAskReference(t *testing.T) {
-	t.Helper()
-	key := f.bind(testserver.CreateProjectIssue(t, f.handler, v1MemberProject, "The referenced ask", "A spec of its own.\n"), "REFERENCE_ISSUE")
-	opened := apitest.SessionRequest(t, f.handler, http.MethodPost, "/api/v1/issues/"+key+"/asks",
-		map[string]any{"question": "Which reference holds?", "actor": apitest.SessionActor()})
-	v1MemberResponse(t, "seed the referenced ask", opened, http.StatusCreated)
-	ask := f.bind(apitest.DecodeBody[model.Ask](t, opened).ID, "REFERENCE_ASK")
-	f.Write(t, "PATCH /api/v1/asks/{id}/reference", "ask-reference", http.MethodPatch, "/api/v1/asks/"+ask+"/reference",
-		map[string]any{"ref": "dispatch://" + key, "urgency": "high", "actor": apitest.SessionActor()}, true, http.StatusOK)
-	resolved := apitest.SessionRequest(t, f.handler, http.MethodPost, "/api/v1/asks/"+ask+"/resolve",
-		map[string]any{"kind": "resolved", "reason": "The reference is attached.", "actor": apitest.SessionActor()})
-	v1MemberResponse(t, "resolve the referenced ask", resolved, http.StatusOK)
 }
 
 func v1MemberSeedGraph(t *testing.T, f *v1MemberFixture) {

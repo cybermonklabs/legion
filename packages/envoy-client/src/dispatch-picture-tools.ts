@@ -87,10 +87,16 @@ async function localPicture(
 
 export type UploadedPicture = NonNullable<CreateAskInput["pictures"]>[number];
 
-export async function planPictureUploads(
+// An older Dispatch server, one that lists no ask preflight, stores an ask's question as the CLI
+// writes it and counts all of it toward its question limit, so the CLI must judge the question's
+// picture lines before it uploads anything. This projects the address each upload would get from
+// the owner's artifact list. It is only that gate: the list can omit artifacts whose slugs the
+// server still holds, such as retired ones, and the server assigns the real address. The CLI
+// writes the address each upload answer names, never this projection.
+export async function projectPictureAddresses(
   client: DispatchClient,
   owner: Owner,
-  pictures: readonly LocalPicture[]
+  pictures: readonly Pick<LocalPicture, "name">[]
 ): Promise<UploadedPicture[]> {
   if (pictures.length === 0) return [];
   const scope = owner.kind === "issue" ? owner.issue : owner.project;
@@ -136,20 +142,13 @@ export async function uploadPictures(
   pictures: readonly Pick<LocalPicture, "path" | "name" | "file">[],
   owner: string,
   upload: (input: CreateArtifactInput) => Promise<ArtifactUploadResponse>,
-  actor: Actor,
-  planned?: readonly UploadedPicture[]
+  actor: Actor
 ): Promise<UploadedPicture[]> {
   const uploads: UploadedPicture[] = [];
-  for (const [index, picture] of pictures.entries()) {
-    const expected = planned?.[index]?.ref;
+  for (const picture of pictures) {
     let uploaded: ArtifactUploadResponse;
     try {
-      uploaded = await upload({
-        name: picture.name,
-        file: picture.file,
-        actor,
-        ...(expected === undefined ? {} : { expected_picture_ref: expected }),
-      });
+      uploaded = await upload({ name: picture.name, file: picture.file, actor });
     } catch (error) {
       const earlier =
         uploads.length === 0
@@ -180,14 +179,10 @@ export async function uploadPictures(
           "again, which uploads it again."
       );
     }
-    const ref = `dispatch://${owner}/artifact/${uploaded.artifact.slug}@v${uploaded.version.number}`;
-    if (expected !== undefined && ref !== expected) {
-      const uploaded = [...uploads.map((picture) => picture.ref), ref].join(", ");
-      throw new Error(
-        `images: Dispatch stored ${uploaded}. The planned picture address changed, so the ask was not sent.`
-      );
-    }
-    uploads.push({ name: picture.name, ref });
+    uploads.push({
+      name: picture.name,
+      ref: `dispatch://${owner}/artifact/${uploaded.artifact.slug}@v${uploaded.version.number}`,
+    });
   }
   return uploads;
 }

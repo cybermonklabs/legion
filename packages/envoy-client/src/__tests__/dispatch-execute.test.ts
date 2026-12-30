@@ -1177,7 +1177,6 @@ describe("executeDispatchTool", () => {
       const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
         const target = new URL(String(url));
         if (target.pathname === "/api/v2") return response({ items: [] });
-        if (target.pathname === "/api/v1") return response({ routes: [] });
         if (target.pathname === "/api/v1/issues/DSP-41") {
           return response({
             artifacts: [{ id: "artifact-spec", primary: true }],

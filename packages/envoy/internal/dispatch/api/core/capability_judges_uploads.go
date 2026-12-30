@@ -163,9 +163,14 @@ func (s *Server) fileUploadRefusal(ctx context.Context, q Queryer, writer IssueW
 	return fileBaseRefusal(kind, input.name, input.precondition, destination.standing())
 }
 
+// fileUploadDestination is where an upload of a file lands, or the refusal the upload meets before and
+// after it writes the file's object. planned holds the uploads that the same preflight plans before
+// this one. The check before the object reads the stored artifacts alone: a name that an earlier
+// planned upload takes meets no refusal there that its first upload did not, and the destination
+// reads planned.
 func (s *Server) fileUploadDestination(ctx context.Context, q Queryer, target ArtifactTarget, input artifactUploadInput, kind string, planned plannedArtifacts) (uploadDestination, error) {
 	if kind != "doc" && s.Deps.Files != nil {
-		if err := s.refuseUploadBeforeItsObject(ctx, q, target, input, kind, planned); err != nil {
+		if err := s.refuseUploadBeforeItsObject(ctx, q, target, input, kind); err != nil {
 			return uploadDestination{}, err
 		}
 	}

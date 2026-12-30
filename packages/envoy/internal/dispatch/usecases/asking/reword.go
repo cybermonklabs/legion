@@ -17,6 +17,9 @@ import (
 type Edit struct {
 	Question *string
 	Ref      *string
+	// Pictures, where not nil, are the picture lines that the ask ends with from now on, after its
+	// wording and its reference footer; an empty list ends it with none.
+	Pictures *[]string
 	Options  *[]model.AskOption
 	Multiple *bool
 	Urgency  *string
@@ -54,7 +57,7 @@ func (a *Asks) Reword(
 		if err != nil {
 			return err
 		}
-		if err := refuseRewording(current.Ask, edit, editor); err != nil {
+		if err := RefuseEdit(current.Ask, edit, editor); err != nil {
 			return err
 		}
 		who := editor.Who
@@ -73,14 +76,16 @@ func (a *Asks) Reword(
 
 // RefuseRewording refuses an edit of the stored ask's words that the ask does not take from the editor.
 func (a *Asks) RefuseRewording(ctx context.Context, q store.Queryer, ask asks.Ask, edit Edit, editor Editor) error {
-	if err := refuseRewording(ask, edit, editor); err != nil {
+	if err := RefuseEdit(ask, edit, editor); err != nil {
 		return err
 	}
 	_, err := a.rewording(ctx, q, ask, edit)
 	return err
 }
 
-func refuseRewording(ask asks.Ask, edit Edit, editor Editor) error {
+// RefuseEdit refuses an edit that the stored ask does not take from the editor, before the words it
+// gives are read.
+func RefuseEdit(ask asks.Ask, edit Edit, editor Editor) error {
 	switch {
 	case ask.State != asks.StateOpen:
 		return apicode.Refuse(apicode.AskNotOpen, "only open asks may be edited")
@@ -91,12 +96,14 @@ func refuseRewording(ask asks.Ask, edit Edit, editor Editor) error {
 			"only the asking session, or a credential holding the person scope, may edit an ask")
 	case ask.BlockID != nil && edit.Ref != nil:
 		return apicode.RefuseInput("ref", apicode.AskBlockText, "edit the :::ask block to change its references")
+	case ask.BlockID != nil && edit.Pictures != nil:
+		return apicode.RefuseInput("pictures", apicode.AskBlockText, "edit the :::ask block to change its pictures")
 	}
 	return nil
 }
 
 func (a *Asks) rewording(ctx context.Context, q store.Queryer, ask asks.Ask, edit Edit) (asks.Wording, error) {
-	if ask.BlockID == nil && ask.QuestionRef == nil && (edit.Question != nil || edit.Ref != nil) {
+	if ask.BlockID == nil && ask.QuestionRef == nil && edit.rewordsQuestion() {
 		ref, err := a.heldLegacyRef(ctx, q, ask)
 		if err != nil {
 			return asks.Wording{}, err
@@ -104,12 +111,17 @@ func (a *Asks) rewording(ctx context.Context, q store.Queryer, ask asks.Ask, edi
 		ask.QuestionRef = ref
 	}
 	wording := edit.of(ask)
-	if edit.Ref != nil {
+	if edit.Ref != nil || edit.Pictures != nil {
 		if err := RefuseEmptyQuestion(wording.Question); err != nil {
 			return asks.Wording{}, err
 		}
 	}
 	return wording, RefuseLongWording(wording.Question, wording.Options)
+}
+
+// rewordsQuestion says that the edit writes the question: its wording, its reference or its pictures.
+func (e Edit) rewordsQuestion() bool {
+	return e.Question != nil || e.Ref != nil || e.Pictures != nil
 }
 
 func (a *Asks) heldLegacyRef(ctx context.Context, q store.Queryer, ask asks.Ask) (*model.AskQuestionRef, error) {
@@ -173,28 +185,38 @@ func (a *Asks) rewordHeld(ctx context.Context, tx store.Tx, ledger *docs.Ledger,
 
 func (e Edit) of(ask asks.Ask) asks.Wording {
 	wording := asks.Wording{Question: ask.Question, QuestionRef: ask.QuestionRef, Options: ask.Options, Multiple: ask.Multiple, Urgency: ask.Urgency, Rewrite: e.Rewrite}
-	if e.Question != nil || e.Ref != nil {
+	if e.rewordsQuestion() {
 		question, ref := questionWithoutRef(ask.Question, ask.QuestionRef), ""
 		if ask.QuestionRef != nil {
 			ref = ask.QuestionRef.Target
 		}
-		if e.Question != nil {
-			question = *e.Question
-			if ask.BlockID == nil {
-				_, pictures := splitQuestionPictures(ask.Question)
-				question = keepQuestionPictures(question, pictures)
-			}
-		}
 		if e.Ref != nil {
 			ref = *e.Ref
 		}
-		if ask.BlockID != nil {
-			wording.Question, wording.QuestionRef = QuestionWithRef(question, ref)
-		} else {
-			wording.Question, wording.QuestionRef = questionWithRefBeforePictures(question, ref)
-			if ref == "" {
-				wording.QuestionRef = &model.AskQuestionRef{}
+		switch {
+		case ask.BlockID != nil:
+			if e.Question != nil {
+				question = *e.Question
 			}
+			wording.Question, wording.QuestionRef = QuestionWithRef(question, ref)
+		case e.Pictures != nil:
+			// The supplied pictures replace the trailing ones; new wording is kept as written.
+			if e.Question != nil {
+				question = *e.Question
+			} else {
+				question, _ = splitQuestionPictures(question)
+			}
+			question, wording.QuestionRef = QuestionWithRef(question, ref)
+			wording.Question = withPictures(question, *e.Pictures)
+		default:
+			if e.Question != nil {
+				_, pictures := splitQuestionPictures(ask.Question)
+				question = keepQuestionPictures(*e.Question, pictures)
+			}
+			wording.Question, wording.QuestionRef = questionWithRefBeforePictures(question, ref)
+		}
+		if ask.BlockID == nil && ref == "" {
+			wording.QuestionRef = &model.AskQuestionRef{}
 		}
 	}
 	if e.Options != nil {

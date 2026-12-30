@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -26,7 +25,7 @@ func (s *Server) putUploadedFile(w http.ResponseWriter, r *http.Request, kind, s
 	if kind == "doc" || s.Deps.Files == nil {
 		return true
 	}
-	if err := s.refuseUploadBeforeItsObject(r.Context(), s.Deps.Store.Pool, target, input, kind, nil); err != nil {
+	if err := s.refuseUploadBeforeItsObject(r.Context(), s.Deps.Store.Pool, target, input, kind); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return false
 	}
@@ -40,16 +39,14 @@ func (s *Server) putUploadedFile(w http.ResponseWriter, r *http.Request, kind, s
 	return true
 }
 
-func (s *Server) refuseUploadBeforeItsObject(ctx context.Context, q Queryer, target ArtifactTarget, input artifactUploadInput, kind string, planned plannedArtifacts) error {
+func (s *Server) refuseUploadBeforeItsObject(ctx context.Context, q Queryer, target ArtifactTarget, input artifactUploadInput, kind string) error {
 	name := input.name
 	if target.IssueKey == nil && target.Session == "" {
 		if _, err := s.LoadProject(ctx, q, target.Project); err != nil {
 			return err
 		}
 	}
-	artifact, err := planned.lookup(name, func() (model.Artifact, error) {
-		return LookupArtifactByNameOrSlug(ctx, q, target, name)
-	})
+	artifact, err := LookupArtifactByNameOrSlug(ctx, q, target, name)
 	switch {
 	case err == nil:
 		if refusal := ArtifactDeletedError(artifact); refusal != nil {
@@ -64,17 +61,14 @@ func (s *Server) refuseUploadBeforeItsObject(ctx context.Context, q Queryer, tar
 		if artifact.Kind != kind {
 			return artifactKindMismatch(name, artifact, kind)
 		}
-		if input.precondition == nil && input.expectedPictureRef == "" {
+		if input.precondition == nil {
 			return nil
 		}
 		standing, err := newestFileVersion(ctx, q, kind, artifact.ID)
 		if err != nil {
 			return err
 		}
-		if refusal := fileBaseRefusal(kind, name, input.precondition, standing); refusal != nil {
-			return refusal
-		}
-		return pictureUploadRefusal(target, artifact.Slug, standing.Number+1, input.expectedPictureRef)
+		return fileBaseRefusal(kind, name, input.precondition, standing)
 	case !errors.Is(err, pgx.ErrNoRows):
 		return err
 	}
@@ -84,7 +78,7 @@ func (s *Server) refuseUploadBeforeItsObject(ctx context.Context, q Queryer, tar
 	if refusal := DecisionsAreNodes(target, name); refusal != nil {
 		return refusal
 	}
-	slug, err := s.nextArtifactSlug(ctx, q, target, name, planned)
+	slug, err := s.nextArtifactSlug(ctx, q, target, name)
 	if err != nil {
 		return err
 	}
@@ -97,7 +91,7 @@ func (s *Server) refuseUploadBeforeItsObject(ctx context.Context, q Queryer, tar
 	if input.precondition != nil {
 		return uploadNoTokenRefusal(name)
 	}
-	return pictureUploadRefusal(target, slug, 1, input.expectedPictureRef)
+	return nil
 }
 
 func fleetServesFilesFromRows(ctx context.Context, db store.Queryer) (bool, error) {

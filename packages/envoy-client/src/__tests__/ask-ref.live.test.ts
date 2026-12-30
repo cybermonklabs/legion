@@ -14,7 +14,7 @@ import { dispatchStackEnabled } from "../../test/dispatch-stack";
 const directories = useDispatchCliDirectories();
 
 describe.skipIf(!dispatchStackEnabled)("ask reference edits through Dispatch", () => {
-  const { addRef, asPerson, ask, cli, createIssue, editQuestionFile, expectAsk, runAs } =
+  const { addRef, asPerson, ask, cli, createIssue, editQuestionFile, expectAsk, picture, runAs } =
     useAskRefStack(directories);
 
   test("question-file alone keeps the stored Ref line and its artifact edge", async () => {
@@ -117,5 +117,38 @@ describe.skipIf(!dispatchStackEnabled)("ask reference edits through Dispatch", (
     const output = run.stdout + run.stderr;
     expect(run.code, output).not.toBe(0);
     await expectAsk(key, id, `${QUESTION}\n\nRef: ${ref}`, [ref]);
+  }, 5_000);
+
+  test("--image replaces the pictures, --clear-images removes them, and a later --ref leaves them removed", async () => {
+    const { key } = await createIssue(PROJECT, "Replace and clear route pictures");
+    const ref = await addRef(key, FIRST_NAME);
+    const other = await addRef(key, "southern-route.md");
+    const north = await picture(key, "north.png");
+    const south = await picture(key, "south.png");
+    const northRef = `dispatch://${key}/artifact/north-png`;
+    const southRef = `dispatch://${key}/artifact/south-png`;
+    const id = await ask(key, QUESTION, "--ref", ref, "--image", north);
+    await expectAsk(key, id, `${QUESTION}\n\nRef: ${ref}\n\n![north.png](${northRef}@v1)`, [
+      ref,
+      northRef,
+    ]);
+
+    await cli("edit-ask", "--ask", id, "--image", south);
+    await expectAsk(key, id, `${QUESTION}\n\nRef: ${ref}\n\n![south.png](${southRef}@v1)`, [
+      ref,
+      southRef,
+    ]);
+
+    await cli("edit-ask", "--ask", id, "--question", REWORDED, "--image", north);
+    await expectAsk(key, id, `${REWORDED}\n\nRef: ${ref}\n\n![north.png](${northRef}@v2)`, [
+      ref,
+      northRef,
+    ]);
+
+    await cli("edit-ask", "--ask", id, "--clear-images");
+    await expectAsk(key, id, `${REWORDED}\n\nRef: ${ref}`, [ref]);
+
+    await cli("edit-ask", "--ask", id, "--ref", other);
+    await expectAsk(key, id, `${REWORDED}\n\nRef: ${other}`, [other]);
   }, 5_000);
 });

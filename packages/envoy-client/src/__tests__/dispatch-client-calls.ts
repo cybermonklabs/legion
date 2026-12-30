@@ -149,10 +149,7 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   mergeBotShadow: (client) => client.mergeBotShadow("acme/widgets", "2026-12-07"),
   mergeBotStaging: (client) => client.mergeBotStaging("acme/widgets", "2026-12-07"),
   issueCoverage: (client) => client.issueCoverage("DSP-1"),
-  editAsk: (client) =>
-    client
-      .editAsk("ask-1", { question: "Which one?", actor } as never)
-      .finally(() => client.editAsk("ask-2", { ref: "", multiple: false, actor })),
+  editAsk: (client) => client.editAsk("ask-1", { question: "Which one?", actor } as never),
   comment: (client) => client.comment("DSP-1", { body: "Shipped.", actor }),
   listIssueAsks: (client) => client.listIssueAsks("DSP-1", undefined, AT),
   getArtifactAsks: (client) => client.getArtifactAsks("artifact-1", undefined, AT),

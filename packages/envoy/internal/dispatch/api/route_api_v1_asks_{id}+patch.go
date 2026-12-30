@@ -47,18 +47,3 @@ var routePatchV1AsksId = core.DeclareRoute(core.RouteDecl{
 	HidesRow:      core.MissingRowV1,
 	Shape:         core.RouteShape{Status: http.StatusOK, Response: displaymodel.ShapedAsk{}, Request: askroutes.EditAskInput{}},
 })
-
-var _ = core.DeclareRoute(core.RouteDecl{
-	Method:      http.MethodPatch,
-	Pattern:     "/api/v1/asks/{id}/reference",
-	Caller:      core.CallerRule{Kind: core.CallerSignedInForAPI},
-	Sight:       core.SightPathForAPI,
-	Description: "Change an open ask's attached reference together with options, multiple or urgency. Supply ref and at least one of those fields. An empty ref clears the reference. Omit question and authored_question. Both changes are made by the same edit. A block ask is refused 400 ASK_BLOCK_TEXT: edit its `:::ask` block instead, so this route writes no document text.",
-	Handler:     askRoute((*askroutes.Routes).EditReference),
-	Successor:   core.SuccessorIs(http.MethodPatch, "/asks/{id}"),
-	GoingExempt: "the edit-ask action uses the regular edit route on the server serving the catalogue",
-	WriteClass:  core.ScopeProjectForAPI,
-	ID:          &core.IdRoute{Kind: "ask", NotFound: apicode.NotFound},
-	HidesRow:    core.MissingRowV1,
-	Shape:       core.RouteShape{Status: http.StatusOK, Response: displaymodel.ShapedAsk{}, Request: askroutes.EditAskReferenceInput{}},
-})

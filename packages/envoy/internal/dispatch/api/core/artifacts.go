@@ -63,17 +63,16 @@ func IncludeDeletedQuery(w http.ResponseWriter, r *http.Request) (includeDeleted
 }
 
 type artifactUploadInput struct {
-	name               string
-	content            []byte
-	precondition       *model.EditPrecondition
-	deleteCount        *int64
-	contentType        string
-	expectedPictureRef string
-	summary            string
-	Supplied           *model.Actor `json:"-" dispatch:"private"`
-	blank              bool
-	file               bool
-	filePicker         bool
+	name         string
+	content      []byte
+	precondition *model.EditPrecondition
+	deleteCount  *int64
+	contentType  string
+	summary      string
+	Supplied     *model.Actor `json:"-" dispatch:"private"`
+	blank        bool
+	file         bool
+	filePicker   bool
 }
 
 type ArtifactTarget struct {
@@ -425,15 +424,14 @@ func multipartArtifactUploadInput(r *http.Request, queryErr error) (input artifa
 	contentType := uploadContentType(header.Header.Get("Content-Type"), name)
 	sources := r.MultipartForm.Value[contracts.DispatchUploadSourceField]
 	return artifactUploadInput{
-		name:               name,
-		precondition:       precondition,
-		deleteCount:        deleteCount,
-		contentType:        contentType,
-		expectedPictureRef: r.FormValue("expected_picture_ref"),
-		summary:            strings.TrimSpace(r.FormValue("summary")),
-		Supplied:           input.Supplied,
-		file:               true,
-		filePicker:         slices.Equal(sources, []string{contracts.DispatchFilePickerUploadSource}),
+		name:         name,
+		precondition: precondition,
+		deleteCount:  deleteCount,
+		contentType:  contentType,
+		summary:      strings.TrimSpace(r.FormValue("summary")),
+		Supplied:     input.Supplied,
+		file:         true,
+		filePicker:   slices.Equal(sources, []string{contracts.DispatchFilePickerUploadSource}),
 	}, header, true, nil
 }
 
@@ -761,10 +759,6 @@ func (s *Server) storeArtifact(
 			}
 		}
 	}
-	if err := pictureUploadRefusal(target, artifact.Slug, version.Number, input.expectedPictureRef); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		return QueueRequestKeyRecovery(r.Context(), b, uploadRecovery{ArtifactID: artifact.ID, Version: version.Number})
 	}); err != nil {
@@ -916,18 +910,8 @@ func (destination uploadDestination) standing() model.Version {
 	return model.Version{}
 }
 
-func pictureUploadRefusal(target ArtifactTarget, slug string, version int, expected string) error {
-	if expected == "" {
-		return nil
-	}
-	actual := fmt.Sprintf("dispatch://%s/artifact/%s@v%d", target.RefPrefix(), slug, version)
-	if actual == expected {
-		return nil
-	}
-	return Errorf(apicode.PreconditionFailed,
-		"the upload would create %s, but the request names %s. Read the artifact versions before uploading again", actual, expected)
-}
-
+// plannedArtifacts holds, by slug, the artifacts that the earlier uploads a preflight plans would
+// store: a later upload of the same request finds them as it would find a stored artifact.
 type plannedArtifacts map[string]model.Artifact
 
 func (planned plannedArtifacts) lookup(name string, stored func() (model.Artifact, error)) (model.Artifact, error) {
@@ -962,7 +946,7 @@ func (s *Server) uploadDestinationOf(ctx context.Context, q Queryer, target Arti
 		if refusal := DecisionsAreNodes(target, name); refusal != nil {
 			return uploadDestination{}, refusal
 		}
-		slug, err := s.nextArtifactSlug(ctx, q, target, name, planned)
+		slug, err := s.nextPlannedArtifactSlug(ctx, q, target, name, planned)
 		if err != nil {
 			return uploadDestination{}, err
 		}
@@ -3162,7 +3146,13 @@ func newArtifactKeyRefusal(target ArtifactTarget, slug string) error {
 		target.RefPrefix(), key, MaxNewArtifactKeyBytes)
 }
 
-func (s *Server) nextArtifactSlug(ctx context.Context, q Queryer, target ArtifactTarget, name string, planned plannedArtifacts) (string, error) {
+func (s *Server) nextArtifactSlug(ctx context.Context, q Queryer, target ArtifactTarget, name string) (string, error) {
+	return s.nextPlannedArtifactSlug(ctx, q, target, name, nil)
+}
+
+// nextPlannedArtifactSlug is the slug a new artifact named name gets once the planned uploads of the
+// same request are stored: their slugs are taken as a stored artifact's are.
+func (s *Server) nextPlannedArtifactSlug(ctx context.Context, q Queryer, target ArtifactTarget, name string, planned plannedArtifacts) (string, error) {
 	base := model.ArtifactSlug(name)
 	for suffix := 1; ; suffix++ {
 		candidate := base

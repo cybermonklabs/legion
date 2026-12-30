@@ -164,11 +164,10 @@ type unknownIDRouteProbe struct {
 }
 
 var unknownIDRouteProbes = map[string]unknownIDRouteProbe{
-	"PATCH /api/v1/asks/{id}":           {body: map[string]any{"question": "Which way?"}},
-	"PATCH /api/v1/asks/{id}/reference": {body: map[string]any{"ref": "", "multiple": false}},
-	"PUT /api/v1/asks/{id}/asked-of":    {body: map[string]any{"asked_of": "alice"}},
-	"PUT /api/v1/asks/{id}/agreement":   {body: map[string]any{"answer_event_id": 1, "agreed": true}},
-	"POST /api/v1/asks/{id}/resolve":    {body: map[string]any{"kind": "resolved", "reason": "Settled elsewhere."}},
+	"PATCH /api/v1/asks/{id}":         {body: map[string]any{"question": "Which way?"}},
+	"PUT /api/v1/asks/{id}/asked-of":  {body: map[string]any{"asked_of": "alice"}},
+	"PUT /api/v1/asks/{id}/agreement": {body: map[string]any{"answer_event_id": 1, "agreed": true}},
+	"POST /api/v1/asks/{id}/resolve":  {body: map[string]any{"kind": "resolved", "reason": "Settled elsewhere."}},
 	"PUT /api/v1/me/asks/{id}/snooze": {at: func(t *testing.T, database core.QueryerForTest) any {
 		return map[string]any{"snoozed_until": testserver.DatabaseNow(t, database).Add(apitest.PastTheRun).UTC().Format(time.RFC3339)}
 	}},

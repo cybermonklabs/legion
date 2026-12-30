@@ -44,7 +44,9 @@ export function dispatch_ask() {
       ref: z
         .string()
         .describe(
-          "Pass a dispatch:// reference to an issue, document, block, message, or ask. Dispatch appends it unless the question already includes it."
+          "Pass a dispatch:// reference to an issue, document, block, message, or ask. " +
+            "An updated Dispatch server attaches it to the ask and adds a Ref: line only when the question does not already cite it. " +
+            "With an older Dispatch server, the CLI writes the Ref: line into the question, also when the question cites the reference."
         )
         .optional(),
       question: z

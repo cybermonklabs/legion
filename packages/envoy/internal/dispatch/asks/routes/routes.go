@@ -42,7 +42,6 @@ type Kit interface {
 	// Writer is who writes, and the session to charge where the route goes on as them. It charges
 	// nothing, since a route may act as the caller's person instead. supplied is whom the body names.
 	Writer(r *http.Request, supplied *model.Actor) (writer model.Actor, session string, err error)
-	Preflight(ctx context.Context, ask asking.NewAsk, actor model.Actor, pictures []AskPictureInput, uploads []AskPictureUpload) error
 	// ChargeWriter charges the request's database time to the session that Writer returned for supplied.
 	ChargeWriter(r *http.Request, session string, supplied *model.Actor)
 	// ChargeActing charges it to a session that the caller's person acts through, once MayNameSession
@@ -50,6 +49,22 @@ type Kit interface {
 	ChargeActing(r *http.Request, session string)
 	// MayNameSession refuses a session that person names and that acts for somebody else.
 	MayNameSession(ctx context.Context, person model.Actor, session string) error
+
+	// PlanPictures gives each image upload that a preflight plans on owner the picture its upload
+	// would store, in order, each as if the earlier ones were stored, or the refusal the upload would
+	// meet. It stores nothing.
+	PlanPictures(ctx context.Context, owner asking.Owner, uploads []AskPictureUpload) ([]AskPictureInput, error)
+	// PreflightOpen checks a new ask against its owner, its anchor and the people it names, as opening
+	// it would, without storing it.
+	PreflightOpen(ctx context.Context, ask asking.NewAsk, actor model.Actor) error
+	// PreflightReword checks an edit of the words of the stored ask id, and the image uploads it
+	// plans on the ask's owner, as the edit and the uploads would, without storing any of them. Each
+	// upload is one more picture after the edit's pictures, which uploads requires to be set.
+	PreflightReword(ctx context.Context, id string, input EditAskInput, editor asking.Editor, uploads []AskPictureUpload) error
+	// PreflightHandOn checks that the stored ask id may be handed to another person, as handing it on
+	// would, without storing anything.
+	PreflightHandOn(ctx context.Context, id string) error
+
 	// Viewer is what the caller may see.
 	Viewer(ctx context.Context, caller model.Actor) (model.Viewer, error)
 

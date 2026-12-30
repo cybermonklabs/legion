@@ -12,16 +12,16 @@ import { dispatchStackEnabled } from "../../test/dispatch-stack";
 
 const directories = useDispatchCliDirectories();
 
-describe.skipIf(!dispatchStackEnabled)("ask length and pinned uploads through Dispatch", () => {
+describe.skipIf(!dispatchStackEnabled)("ask length and picture addresses through Dispatch", () => {
   const {
     addRef,
     asPerson,
     ask,
-    bearingUpload,
     createIssue,
     expectAsk,
     picture,
     readArtifacts,
+    retireDocument,
     runAs,
   } = useAskRefStack(directories);
 
@@ -223,22 +223,31 @@ describe.skipIf(!dispatchStackEnabled)("ask length and pinned uploads through Di
     5_000
   );
 
-  test("multipart upload with a stale picture pin leaves the artifact inventory unchanged", async () => {
-    const { key, ref, post, before, expectNextPin } = await bearingUpload(
-      "Refuse a stale bearing picture pin"
-    );
-    const stale = await post(`${ref}@v1`);
-    const body = await stale.text();
+  test("an ask's picture gets the address Dispatch assigns when a retired document holds its slug", async () => {
+    const { key } = await createIssue(PROJECT, "Picture a ridge whose slug a retired document holds");
+    await retireDocument(key);
+    const ridge = await picture(key, "ridge.png");
+    const listAsks = () =>
+      asPerson<AskRead["ask"][]>("GET", `/api/v1/issues/${key}/asks?state=all`);
+    const artifactsBefore = await readArtifacts(key);
+    const asksBefore = await listAsks();
 
-    expect(await readArtifacts(key), `${stale.status}: ${body}`).toEqual(before);
-    expect(stale.status, body).toBeGreaterThanOrEqual(400);
-    expect(stale.status, body).toBeLessThan(500);
+    const dry = await runAs(SESSION, "ask", [
+      "--issue",
+      key,
+      "--question",
+      QUESTION,
+      "--image",
+      ridge,
+      "--dry-run",
+    ]);
+    expect(dry.code, dry.stdout + dry.stderr).toBe(0);
+    expect(await readArtifacts(key)).toEqual(artifactsBefore);
+    expect(await listAsks()).toEqual(asksBefore);
 
-    await expectNextPin();
-  }, 5_000);
+    const id = await ask(key, QUESTION, "--image", ridge);
 
-  test("multipart upload with the next picture pin stores version 2", async () => {
-    const { expectNextPin } = await bearingUpload("Keep the next bearing picture pin");
-    await expectNextPin();
+    const address = `dispatch://${key}/artifact/ridge-png-2`;
+    await expectAsk(key, id, `${QUESTION}\n\n![ridge.png](${address}@v1)`, [address]);
   }, 5_000);
 });

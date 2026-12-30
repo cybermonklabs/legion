@@ -68,7 +68,6 @@ func askPreflightRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append(core.AskOpenRefusals(more...),
 		apicode.Refusal{Condition: apicode.UploadInvalid, Code: apicode.InvalidArtifact},
 		apicode.Refusal{Condition: apicode.UploadKindMismatch, Code: apicode.ArtifactKindMismatch},
-		apicode.Refusal{Condition: apicode.UploadPinChanged, Code: apicode.PreconditionFailed},
 		apicode.Refusal{Condition: apicode.UploadRetired, Code: apicode.DocumentRetired},
 		apicode.Refusal{Condition: apicode.DecisionsName, Code: apicode.DecisionsAreNodes},
 		roleDocumentNameRefusal,

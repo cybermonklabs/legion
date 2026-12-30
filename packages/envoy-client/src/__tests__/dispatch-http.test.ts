@@ -2943,6 +2943,46 @@ describe("DispatchClient waits out Retry-After", () => {
     }
   );
 
+  test.each([
+    "/api/v2/issues/DSP-1/asks/preflight",
+    "/api/v2/issues/DSP-1/asks/preflight?session=s",
+    "/api/v2/artifacts/artifact-1/asks/preflight",
+    "/api/v2/artifacts/artifact-1/asks/preflight?session=s",
+    "/api/v2/asks/a1/preflight",
+    "/api/v2/asks/a1/preflight?session=s",
+  ])("sendRoute's POST %s stores nothing, so its 503 is Dispatch's refusal", async (path) => {
+    const { fetchImpl, requests } = fakeFetch([refusal(503, "DATABASE_BUSY", "1")]);
+    const { state, writeRetry } = fakeClock();
+    const client = retryClient(fetchImpl, writeRetry);
+
+    const error = await client.sendRoute("POST", path, "{}").then(
+      () => undefined,
+      (caught: unknown) => caught
+    );
+
+    expect(error).toBeInstanceOf(DispatchServiceError);
+    expect(error).not.toBeInstanceOf(DispatchWriteUnsettledError);
+    expect(error).toMatchObject({ code: "DATABASE_BUSY", status: 503 });
+    expect(requests).toHaveLength(1);
+    expect(new Headers(requests[0]?.init.headers).get("Prefer")).toBeNull();
+    expect(state.waits).toEqual([]);
+  });
+
+  test.each([
+    "/api/v2/asks/a1/answers?session=s",
+    "/api/v2/asks/a1/answers?then=/api/v2/asks/a1/preflight",
+  ])("sendRoute's POST %s is a write, so its 503 ends unsettled", async (path) => {
+    const { fetchImpl, requests } = fakeFetch([refusal(503, "DATABASE_BUSY", "1")]);
+    const { writeRetry } = fakeClock();
+    const client = retryClient(fetchImpl, writeRetry);
+
+    const error = await unsettled(client.sendRoute("POST", path, "{}"));
+
+    expect(error.last).toMatchObject({ code: "DATABASE_BUSY", status: 503 });
+    expect(requests).toHaveLength(1);
+    expect(new Headers(requests[0]?.init.headers).get("Prefer")).not.toBeNull();
+  });
+
   test("sendRoute's POST answered 503 CHECK_STATES_UNSETTLED is not sent again and ends as Dispatch's refusal", async () => {
     const { fetchImpl, requests } = fakeFetch([refusal(503, CHECK_STATES_UNSETTLED)]);
     const { state, writeRetry } = fakeClock();
