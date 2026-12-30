@@ -39,9 +39,10 @@ const webhookMaxInFlight = 4096
 
 const webhookUnrecordedMaxInFlight = 256
 
-// The listener takes a commit status from this App's webhook alone (webhook.WithStatusApp), and
-// answers 200 to one from any other without recording it.
-const webhookStatusApp = "5341305"
+// GitHub names in each delivery the App whose webhook it calls. The listener takes a commit status
+// from this App's webhook alone (webhook.WithStatusApp), and answers 200 to one from any other
+// without recording it.
+const webhookTargetApp = "5341305"
 
 type webhookDraw struct {
 	event, action string
@@ -573,10 +574,8 @@ func (p webhookPoster) post(ctx context.Context, d webhookDraw) (answer string, 
 	req.Header.Set("X-GitHub-Event", d.event)
 	req.Header.Set("X-GitHub-Delivery", d.guid())
 	req.Header.Set("X-Hub-Signature-256", verify.GithubSignature(p.secret, body))
-	if d.event == "status" {
-		req.Header.Set("X-GitHub-Hook-Installation-Target-Type", "integration")
-		req.Header.Set("X-GitHub-Hook-Installation-Target-ID", webhookStatusApp)
-	}
+	req.Header.Set("X-GitHub-Hook-Installation-Target-Type", "integration")
+	req.Header.Set("X-GitHub-Hook-Installation-Target-ID", webhookTargetApp)
 	var receiptID uint64
 	if p.receipts != nil {
 		receiptID = p.receipts.begin("webhooks", "http-relay", "", d.guid(), time.Now().UTC())

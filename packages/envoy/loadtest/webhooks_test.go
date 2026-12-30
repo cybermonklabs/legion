@@ -283,8 +283,14 @@ func testHead(repo string, number int) prHead {
 func TestTheListenersGitHubRouteTakesEachDeliveryTheSenderSigns(t *testing.T) {
 	t.Parallel()
 	const secret = "the copy's webhook secret"
-	srv, spy := listenerRoute(t, secret, webhook.WithStatusApp(webhookStatusApp))
-	poster := webhookPoster{client: srv.Client(), listener: srv.URL, secret: secret}
+	srv, spy := listenerRoute(t, secret, webhook.WithStatusApp(webhookTargetApp))
+	var sent http.Header
+	route := srv.Client().Transport
+	keepHeader := apiTestTransport(func(r *http.Request) (*http.Response, error) {
+		sent = r.Header.Clone()
+		return route.RoundTrip(r)
+	})
+	poster := webhookPoster{client: &http.Client{Transport: keepHeader}, listener: srv.URL, secret: secret}
 	for seq, event := range slices.Sorted(maps.Keys(webhookBodies)) {
 		want, ok := webhookActions[event]
 		if !ok {
@@ -295,6 +301,9 @@ func TestTheListenersGitHubRouteTakesEachDeliveryTheSenderSigns(t *testing.T) {
 		if got, _ := poster.post(context.Background(), d); got != "200" {
 			t.Errorf("the listener's GitHub route answered the sender's %s %s %s, want 200", event, want.action, got)
 			continue
+		}
+		if kind, app := sent.Get("X-GitHub-Hook-Installation-Target-Type"), sent.Get("X-GitHub-Hook-Installation-Target-ID"); kind != "integration" || app != webhookTargetApp {
+			t.Errorf("the sender's %s names the target %q %q, want the App %s, as GitHub names it in each delivery", event, kind, app, webhookTargetApp)
 		}
 		published, recorded, lane := spy.take()
 		switch {
@@ -327,8 +336,8 @@ func TestTheSendersStatusesNameTheAppTheCopysListenerTakesThemFrom(t *testing.T)
 	if app == nil {
 		t.Fatalf("%s sets no ENVOY_MERGE_WINDOW_APP_ID, so the copy's listener takes no commit status", path)
 	}
-	if app[1] != webhookStatusApp {
-		t.Errorf("the sender's commit statuses name the App %s, and the copy's listener takes them from %s alone", webhookStatusApp, app[1])
+	if app[1] != webhookTargetApp {
+		t.Errorf("the sender's commit statuses name the App %s, and the copy's listener takes them from %s alone", webhookTargetApp, app[1])
 	}
 }
 

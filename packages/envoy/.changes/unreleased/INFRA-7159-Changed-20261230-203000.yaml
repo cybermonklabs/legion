@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The load test's webhook sender names the App whose webhook GitHub calls on every delivery, as
+  GitHub does, and not on commit statuses alone.
+time: 2026-12-30T20:30:00Z
+custom:
+  Issue: INFRA-7159
