@@ -265,8 +265,8 @@ func (v visibleProjects) seesChild(payload json.RawMessage) bool {
 }
 
 func (v visibleProjects) redact(project, eventType string, payload json.RawMessage) (json.RawMessage, error) {
-	projection := contracts.ProjectableDispatchEvent(eventType)
-	if !projection.Needed() || !bytes.HasPrefix(payload, []byte("{")) {
+	projection := contracts.ProjectableDispatchRelationships(eventType)
+	if !projection.NeedsPayload() || !bytes.HasPrefix(payload, []byte("{")) {
 		return payload, nil
 	}
 	var fields map[string]json.RawMessage
