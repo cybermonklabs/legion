@@ -181,7 +181,7 @@ func TestAHandOverRaisesTheCarriedRootsArchitectEntryAtThePhaseItCarries(t *test
 	})
 
 	apply(t, pool, admission, "handover", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-		Status: "todo", Title: root, Parent: oldRoot, Rank: "A", HandedOver: true, DaemonActor: true}, admission.engine)
+		Status: "todo", StatusChanged: true, Title: root, Parent: oldRoot, Rank: "A", HandedOver: true, DaemonActor: true}, admission.engine)
 
 	stands := issue(t, pool, root)
 	if stands.Tree != root || stands.Generation != 2 || stands.Phase != phase.Accepting || stands.Status != "in_progress" || stands.HandedOverFrom != "" {
@@ -286,7 +286,7 @@ func TestAReadmittedTreeWhoseMemberRunsGetsTheEarlierGenerationsShapeThoughItsAr
 	midPhaseChild(t, pool, root, child, phase.Planning, "in_progress")
 
 	apply(t, pool, admission, "readmitted", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 5,
-		Type: "issue.updated", Status: "todo", Title: "root", Rank: "A", HandedOver: true}, admission.engine)
+		Type: "issue.updated", Status: "todo", StatusChanged: true, Title: "root", Rank: "A", HandedOver: true}, admission.engine)
 
 	if readmitted := issue(t, pool, root); readmitted.Generation != 2 || readmitted.Phase != phase.Admitted || readmitted.TakenBack {
 		t.Fatalf("the re-admitted %s = generation %d at %s, taken back %t; want generation 2 at admitted, its run never in a phase of its own",
