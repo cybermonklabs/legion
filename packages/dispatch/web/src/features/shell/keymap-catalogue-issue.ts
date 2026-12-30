@@ -106,7 +106,7 @@ export const ISSUE_ACTIONS = {
     label: "Activity tab",
     keys: ["t v"],
     palette: true,
-    surface: "issue",
+    surface: "issue-both",
   },
   "tab-decisions": {
     label: "Decisions: open its tab (on the new page, its filter)",
@@ -118,7 +118,7 @@ export const ISSUE_ACTIONS = {
     label: "Collaborators tab",
     keys: ["t o"],
     palette: true,
-    surface: "issue",
+    surface: "issue-both",
   },
   "previous-tab": {
     label: "Previous tab",

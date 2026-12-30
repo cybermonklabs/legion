@@ -3162,8 +3162,11 @@ function InboxBody({
       when: () => mode !== "reading" && !viewOpen,
     },
     {
+      // Registered before the Inbox's own actions in the drawer's dialog scope: as the scope's
+      // fallback it takes only a press that no Inbox action takes, as on the page.
       action: "global.help",
       effect: "moves the reader",
+      fallback: true,
       id: "help-inbox-drawer",
       palette: false,
       run: () => showShortcutHelp?.(),
