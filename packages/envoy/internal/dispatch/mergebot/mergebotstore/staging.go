@@ -21,6 +21,9 @@ const stagingPassedAtSQL = `coalesce(s.tested_at,case when s.verdict in ('passed
 // A revoked staging keeps its passing verdict, so its discard alone withdraws that proof.
 const stagingAuthoritySQL = `s.verdict in ('passed','lands') and s.discarded_at is null and ` + stagingPassedAtSQL + ` is not null`
 
+// runVerdicts are the ends that a run's result gives a staging.
+var runVerdicts = []mergebot.StagingVerdict{mergebot.StagingPassed, mergebot.StagingLands, mergebot.StagingLeaves, mergebot.StagingSplits}
+
 // Every read returns the database clock in the statement that reads its state.
 // Pushes and cancellation counts are read in the same snapshot as their parent.
 const stagingSelectPrefix = `select now(), s.repo, s.id, s.group_id,
@@ -341,9 +344,17 @@ func (s *Store) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n
 // EndStaging ends staging id with verdict, its departures and its halves, in mode. A passing
 // verdict keeps the staging in flight to land only when it ends in land and land started it: a
 // staging another mode started was built at that mode's group size, so it ends with no landing,
-// and its members are staged again.
+// and its members are staged again. A verdict read from a run does not end a staging whose push
+// expectPush has stored lost work: a pod that read the run before that store leaves the push to its
+// recovery. The other ends still end it.
 func (s *Store) EndStaging(ctx context.Context, repo string, id uuid.UUID, expectPush int, expectRun int64, verdict mergebot.StagingVerdict, left []mergebot.StagingLeft, halves [][]int, mode string) (bool, error) {
 	return s.transition(ctx, repo, id, expectPush, expectRun, func(tx pgx.Tx) (bool, error) {
+		if slices.Contains(runVerdicts, verdict) {
+			var lost bool
+			if err := tx.QueryRow(ctx, `select exists(select from merge_bot_staging_cancels where repo=$1 and staging=$2 and n=$3)`, repo, id, expectPush).Scan(&lost); err != nil || lost {
+				return false, err
+			}
+		}
 		count := 0
 		if verdict == mergebot.StagingCancelledThrice {
 			var err error

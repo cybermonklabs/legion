@@ -373,6 +373,84 @@ func TestRecordStagingTimeoutKeepsAnEarlierCompletion(t *testing.T) {
 	}
 }
 
+// A pod of the release before the stored timeouts stores a push's lost work with its own insert. The
+// database refuses that insert for a push with a stored timeout, and takes it for any other push.
+func TestAPushWithAStoredTimeoutRefusesAnEarlierBuildsLostWork(t *testing.T) {
+	t.Parallel()
+	for _, timedOut := range []bool{true, false} {
+		t.Run(fmt.Sprintf("timed_out=%t", timedOut), func(t *testing.T) {
+			t.Parallel()
+			s, p, g := pushStaging(t)
+			if timedOut {
+				if ok, err := s.RecordStagingTimeout(t.Context(), g.Repo, g.ID, 1, 101, []string{"slow test"}); !ok || err != nil {
+					t.Fatalf("timeout = %v, %v", ok, err)
+				}
+			}
+			_, err := p.Exec(t.Context(), `insert into merge_bot_staging_cancels(repo,staging,n,run,work) select $1,$2,$3,$4,work from unnest($5::text[]) work on conflict do nothing`, g.Repo, g.ID, 1, 101, []string{"start"})
+			var rows int
+			if err := p.QueryRow(t.Context(), `select count(*) from merge_bot_staging_cancels where repo=$1 and staging=$2`, g.Repo, g.ID).Scan(&rows); err != nil {
+				t.Fatal(err)
+			}
+			if refused := err != nil && strings.Contains(err.Error(), "(SQLSTATE 23514)"); refused != timedOut || (err != nil) != timedOut || rows != map[bool]int{true: 0, false: 1}[timedOut] {
+				t.Fatalf("the earlier build's insert = %v, %d rows; want it refused only beside a stored timeout", err, rows)
+			}
+		})
+	}
+}
+
+// A pod that read a push's run before another pod stored the push's lost work ends the staging with
+// no verdict from that run. The ends that read no run still end it.
+func TestEndStagingWaitsForAPushsStoredLostWork(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		verdict mergebot.StagingVerdict
+		ends    bool
+	}{
+		{mergebot.StagingPassed, false},
+		{mergebot.StagingLands, false},
+		{mergebot.StagingLeaves, false},
+		{mergebot.StagingSplits, false},
+		{mergebot.StagingNotReady, true},
+		{mergebot.StagingRetryUnproven, true},
+		{mergebot.StagingCancelledThrice, true},
+	} {
+		t.Run(string(tc.verdict), func(t *testing.T) {
+			t.Parallel()
+			s, p, g := pushStaging(t)
+			if _, ok, err := s.ObserveCancels(t.Context(), g.Repo, g.ID, 1, 101, []string{"start"}, nil, mergebot.PushOutsideCancel); !ok || err != nil {
+				t.Fatalf("lost work = %v, %v", ok, err)
+			}
+			left := []mergebot.StagingLeft{{Repo: g.Repo, Staging: g.ID, Number: 2, Head: "head-2", Reason: mergebot.LeftOwnFailure, Run: 101, Test: "//pkg:x_test"}}
+			ok, err := s.EndStaging(t.Context(), g.Repo, g.ID, 1, 101, tc.verdict, left, nil, mergebot.ModeStage)
+			var verdict *string
+			var departures int
+			if err := p.QueryRow(t.Context(), `select verdict,(select count(*) from merge_bot_staging_left where repo=$1 and staging=$2) from merge_bot_stagings where repo=$1 and id=$2`, g.Repo, g.ID).Scan(&verdict, &departures); err != nil {
+				t.Fatal(err)
+			}
+			if ok != tc.ends || err != nil || (verdict != nil) != tc.ends || (departures == 1) != tc.ends {
+				t.Fatalf("end = %v, %v; verdict %v, %d departures; want it to end: %t", ok, err, verdict, departures, tc.ends)
+			}
+		})
+	}
+}
+
+// A pod that read a push's run before another pod stored the push's lost work stores no end of
+// that run.
+func TestRecordStagingCompletionWaitsForAPushsStoredLostWork(t *testing.T) {
+	t.Parallel()
+	s, _, g := pushStaging(t)
+	if _, ok, err := s.ObserveCancels(t.Context(), g.Repo, g.ID, 1, 101, []string{"start"}, nil, mergebot.PushOutsideCancel); !ok || err != nil {
+		t.Fatalf("lost work = %v, %v", ok, err)
+	}
+	if ok, err := s.RecordStagingCompletion(t.Context(), g.Repo, g.ID, 1, 101); ok || err != nil {
+		t.Fatalf("completion = %v, %v; want it refused", ok, err)
+	}
+	got, _, _, err := s.InFlightStaging(t.Context(), g.Repo)
+	if err != nil || !got.Pushes[0].CompletedAt.IsZero() {
+		t.Fatalf("stored push = %+v, %v; want no completion", got.Pushes, err)
+	}
+}
+
 func TestEndStagingRefusesStaleStateAndRollsBackLeftFailure(t *testing.T) {
 	t.Parallel()
 	s, p, g := pushStaging(t)
