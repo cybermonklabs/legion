@@ -52,6 +52,7 @@ const (
 	jobSearchItemsWorker
 	jobFileTextExtractor
 	jobSearchWordCountsWalk
+	jobAnchorArtifactSpellingFill
 	jobSearchIndexBuild
 	jobIndexRetirement
 	jobOwedIndexBuild
@@ -101,6 +102,7 @@ const (
 	jobEventStoreMigrations
 	jobBootRepairs
 	jobCIIntake
+	jobChangePlanner
 )
 
 const (
@@ -143,6 +145,7 @@ var jobs = [...]struct {
 	jobSearchItemsWorker:              {"search items worker", workerRole, nil, []string{"search-items-worker"}},
 	jobFileTextExtractor:              {"file text extractor", workerRole, nil, nil},
 	jobSearchWordCountsWalk:           {"search word counts walk", workerRole, []string{"search word counts walk"}, []string{"search-word-counts-fill"}},
+	jobAnchorArtifactSpellingFill:     {"anchor artifact spelling fill", workerRole, []string{"anchor artifact spelling fill"}, []string{"anchor-artifact-spelling-fill"}},
 	jobSearchIndexBuild:               {"search index build", workerRole, nil, nil},
 	jobIndexRetirement:                {"index retirement", workerRole, nil, nil},
 	jobOwedIndexBuild:                 {"owed index build", workerRole, nil, nil},
@@ -192,6 +195,7 @@ var jobs = [...]struct {
 	jobEventStoreMigrations:           {"event store migrations", workerRole, nil, nil},
 	jobBootRepairs:                    {"boot repairs", workerRole, []string{"boot repairs"}, oneShotBootRepairLeases()},
 	jobCIIntake:                       {"CI intake", workerRole, delivery.CIIntakeLeaseCallers(), delivery.CIIntakeDuties()},
+	jobChangePlanner:                  {"change planner", apiRole, nil, nil},
 }
 
 func leaseCallersOf(set roles.Set) []string {

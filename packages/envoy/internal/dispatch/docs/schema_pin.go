@@ -97,6 +97,7 @@ type stagedWrites struct {
 	renamed   map[string]map[string]struct{}
 	carried   map[string]map[string]model.Actor
 	losses    map[string]*lossCheck
+	marks     map[string]*stagedMarks
 }
 
 func (l *Ledger) schemaOf(artifactID string) pmdoc.Schema {
@@ -208,6 +209,11 @@ func (l *Ledger) applyStaged(succeeded bool) {
 			if write := l.live[artifactID]; write != nil {
 				mergeInto(&write.renamedAskBlockIDs, renamed)
 				mergeInto(&write.carriedAskAuthors, staged.carried[artifactID])
+			}
+		}
+		for artifactID, marks := range staged.marks {
+			if write := l.live[artifactID]; write != nil {
+				marks.record(write)
 			}
 		}
 	}

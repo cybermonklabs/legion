@@ -39,7 +39,12 @@ type stampedAsk struct {
 	copied           bool
 }
 
-func stampAskBlockIDs(tree *pmdoc.Node, mint func() string) (int, []stampedAsk) {
+func stampAskBlockIDs(tree *pmdoc.Node) []stampedAsk {
+	_, stamped := stampAskBlockIDsWith(tree, nil)
+	return stamped
+}
+
+func stampAskBlockIDsWith(tree *pmdoc.Node, mint func() string) (int, []stampedAsk) {
 	blocks := pmdoc.CreditedBlocks(tree)
 	before := make([]string, len(blocks))
 	for index, block := range blocks {
@@ -194,7 +199,7 @@ func (sources askBlockSources) author(id string, fallback model.Actor) (model.Ac
 	return fallback, true
 }
 
-func storableAskBlockID(id string) bool {
+func storableID(id string) bool {
 	return id != "" && strings.IndexByte(id, 0) < 0
 }
 
@@ -212,7 +217,7 @@ func askAuthorsArgs(room string, authors map[string]model.Actor) ([]any, []strin
 	blocks := make([]string, 0, len(authors))
 	encoded := make([]string, 0, len(authors))
 	for block, actor := range authors {
-		if !storableAskBlockID(block) {
+		if !storableID(block) {
 			continue
 		}
 		raw, err := json.Marshal(actor)
@@ -265,7 +270,7 @@ func writeAskAuthors(ctx context.Context, tx pgx.Tx, statement, room string, aut
 func recordStampedAskAuthors(ctx context.Context, tx pgx.Tx, room string, stamped []stampedAsk, carried map[string]model.Actor) error {
 	renames := make([]stampedAsk, 0, len(stamped))
 	for _, ask := range stamped {
-		if ask.copied || !storableAskBlockID(ask.previous) || !storableAskBlockID(ask.minted) {
+		if ask.copied || !storableID(ask.previous) || !storableID(ask.minted) {
 			continue
 		}
 		renames = append(renames, ask)
@@ -336,7 +341,7 @@ func deleteSettledAskAuthors(ctx context.Context, tx pgx.Tx, room string, indexe
 	}
 	kept := make([]string, 0, len(held))
 	for block := range held {
-		if storableAskBlockID(block) {
+		if storableID(block) {
 			kept = append(kept, block)
 		}
 	}

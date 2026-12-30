@@ -389,8 +389,12 @@ const kept: Readonly<Record<string, string>> = {
   workflow_step_counts: keptWorkflowStepOrder,
   workflow_step_fill:
     "the singleton that migration inserts to track the step order fill. Readiness requires this row to say the fill is done",
+  workflow_task_attempt_keys_fill:
+    "the singleton that migration inserts to track the attempt key fill. Readiness requires this row to say the fill is done",
   search_builtin_ranking:
     "a table that the server neither reads nor writes, whatever its migration's header says (migration 20261225134546_search_builtin_ranking)",
+  anchor_artifact_spelling_fill:
+    "the anchor spelling fill's one row (migration 20261228205500), its counts and its done state, which its migration inserts: without it the fill stops for good (docs.ErrAnchorArtifactSpellingFillGone), and an anchor whose document id is spelled in a legacy form stays outside every reader of that document's anchors",
   meaning_vectors_fill:
     "the meaning-vector fill's one row (migration 20261212052520), its cursor and its done and paused state, which its migration inserts: without it the fill stops for good (store.ErrMeaningVectorsFillProgressGone) and no partition gets its index, since the index build reads it first (internal/dispatch/store/meaning_vectors_indexes.go)",
   session_projects_filled: "marks a fill done",

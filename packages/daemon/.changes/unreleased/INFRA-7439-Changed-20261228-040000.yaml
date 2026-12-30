@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The worker image's test PostgreSQL allows eight more connections, because a Dispatch server
+  process now opens one more: its anchor artifact spelling fill takes a lease connection. Eight
+  such processes, the suite's own clients and the connections reserved for superusers still fit,
+  so a pod's tests keep production's pool sizes.
+time: 2026-12-28T04:00:00Z
+custom:
+  Issue: INFRA-7439

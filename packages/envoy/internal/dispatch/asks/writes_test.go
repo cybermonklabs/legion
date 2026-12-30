@@ -275,6 +275,46 @@ func TestAQueuedAskCanBeResolvedBeforeItsInsertRuns(t *testing.T) {
 	}
 }
 
+func TestAnAskThatOpensAndEndsInOneTransactionNamesItsLastAnchorInBothEvents(t *testing.T) {
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seedIssues(t, database)
+	document := seedDocument(t, database, "spec")
+	quoting := question("Who follows the crew?")
+	quoting.Anchor = &model.Anchor{ArtifactID: document, Quote: "the crew", BlockID: new("before")}
+
+	x := begin(t, database)
+	ask, opened, err := Open(ctx, x.unsent, x.lock, quoting)
+	if err != nil {
+		t.Fatalf("open the ask: %v", err)
+	}
+	ended, resolved, err := Settle(ctx, x.unsent, x.lock, ask.ID, withdrawn())
+	if err != nil {
+		t.Fatalf("withdraw the ask: %v", err)
+	}
+	if _, err := RefreshAnchors(ctx, x.unsent, x.lock, []RefreshedAnchor{{ID: ask.ID, Quote: "a crew", BlockID: new("after")}}, alice); err != nil {
+		t.Fatalf("move the ask's quote: %v", err)
+	}
+	x.wrote(ask, opened, nil)
+	x.wrote(ended, resolved, nil)
+	x.commit()
+
+	rows, err := database.Pool.Query(ctx, `
+		select format('%s: %s in %s', type, payload->'anchor'->>'quote', payload->'anchor'->>'block_id')
+		from events where payload->>'id' = $1 order by id
+	`, ask.ID)
+	if err != nil {
+		t.Fatalf("read the ask's events: %v", err)
+	}
+	events, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the ask's events: %v", err)
+	}
+	if want := []string{"ask.opened: a crew in after", "ask.resolved: a crew in after"}; !slices.Equal(events, want) {
+		t.Errorf("the ask's events read %q, want %q: each names the anchor that the transaction leaves", events, want)
+	}
+}
+
 func TestAnEventThatNobodyQueuedFailsTheCommit(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -527,6 +567,10 @@ func TestAWriteNeedsTheLockOfItsAsksOwner(t *testing.T) {
 		"RenewApproval": renewTo(named), "HandBack": handBack, "HandTo": handTo("bob"),
 		"RefreshAnchors": func(ctx context.Context, u *Unsent, lock store.OwnerLock, id string) (Ask, *Event, error) {
 			_, err := RefreshAnchors(ctx, u, lock, []RefreshedAnchor{{ID: id, Quote: "the crew"}}, alice)
+			return Ask{}, nil, err
+		},
+		"RespellAnchor": func(ctx context.Context, u *Unsent, lock store.OwnerLock, id string) (Ask, *Event, error) {
+			_, err := RespellAnchor(ctx, u.writes.Tx(), lock, id)
 			return Ask{}, nil, err
 		},
 		"Follow": func(ctx context.Context, u *Unsent, lock store.OwnerLock, id string) (Ask, *Event, error) {
