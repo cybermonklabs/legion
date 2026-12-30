@@ -453,7 +453,7 @@ func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 			name:  "a person's issue update does not reach the claimant",
 			claim: &claimant,
 			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
-				return model.Event{IssueKey: issue, Type: "issue.updated", Actor: alice, Payload: map[string]any{"title": "Renamed"}}, ""
+				return model.Event{IssueKey: issue, Type: "issue.updated", Actor: alice, Payload: model.IssueEventPayload{Issue: model.Issue{Title: "Renamed"}}}, ""
 			},
 			want: []string{issueTopic + "issue.updated"},
 		},
@@ -461,8 +461,8 @@ func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 			name:  "a person's named version of the issue's document does not reach the claimant",
 			claim: &claimant,
 			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
-				return model.Event{IssueKey: issue, Type: "artifact.version", Actor: alice, Payload: map[string]any{
-					"version": map[string]any{"named": true},
+				return model.Event{IssueKey: issue, Type: "artifact.version", Actor: alice, Payload: model.ArtifactVersionEventPayload{
+					Version: model.Version{Named: true},
 				}}, ""
 			},
 			want: []string{issueTopic + "artifact.version"},

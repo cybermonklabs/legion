@@ -394,25 +394,38 @@ func insertCommentEvent(t *testing.T, database *store.Store, eventType string, a
 func TestAFillStopsAtAnEventItsRulesCannotRead(t *testing.T) {
 	t.Parallel()
 	key := textversionstest.Project + "-1"
+	owner, alice := model.Event{IssueKey: &key}, model.Actor{Kind: "user", ID: "alice"}
+	edited := func(event model.Event, payload string) func(*testing.T, *store.Store, *events.Broker) int64 {
+		return func(t *testing.T, database *store.Store, broker *events.Broker) int64 {
+			var id int64
+			textversionstest.Commit(t, database, func(tx pgx.Tx) {
+				appended, err := broker.Append(t.Context(), tx, event)
+				if err != nil {
+					t.Fatalf("append the unreadable event: %v", err)
+				}
+				if _, err := tx.Exec(t.Context(), `update events set payload = `+payload+` where id = $1`, appended.ID); err != nil {
+					t.Fatalf("make the event's payload unreadable by %s: %v", payload, err)
+				}
+				id = appended.ID
+			})
+			return id
+		}
+	}
 	for _, unreadable := range []struct {
 		name   string
 		insert func(t *testing.T, database *store.Store, broker *events.Broker) int64
 	}{
-		{"a comment with no body", func(t *testing.T, database *store.Store, broker *events.Broker) int64 {
-			var event int64
-			textversionstest.Commit(t, database, func(tx pgx.Tx) {
-				appended, err := broker.Append(t.Context(), tx, model.Event{IssueKey: &key, Type: "comment.created",
-					Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: model.CommentEventPayload{Comment: model.Comment{ID: uuid.NewString(), IssueKey: &key}}})
-				if err != nil {
-					t.Fatalf("append the unreadable event: %v", err)
-				}
-				if _, err := tx.Exec(t.Context(), `update events set payload = payload - 'body' where id = $1`, appended.ID); err != nil {
-					t.Fatalf("take the body from the unreadable event: %v", err)
-				}
-				event = appended.ID
-			})
-			return event
-		}},
+		{"a comment with no body", edited(model.CommentCreated.New(owner, alice,
+			model.CommentEventPayload{Comment: model.Comment{ID: uuid.NewString(), IssueKey: &key}}), `payload - 'body'`)},
+		{"an issue's create with no title", edited(model.IssueCreated.New(owner, alice, model.IssueEventPayload{Issue: model.Issue{Key: key}}), `payload - 'title'`)},
+		{"an issue's update with no title", edited(model.IssueUpdated.New(owner, alice, model.IssueEventPayload{Issue: model.Issue{Key: key}}), `payload - 'title'`)},
+		{"an issue's update whose title is a number", edited(model.IssueUpdated.New(owner, alice, model.IssueEventPayload{Issue: model.Issue{Key: key}}), `payload || '{"title":7}'`)},
+		{"a document's version with no document", edited(model.ArtifactVersion.New(owner, alice,
+			model.ArtifactVersionEventPayload{Version: model.Version{Number: 3}}), `payload - 'artifact_id'`)},
+		{"a document's version with no number", edited(model.ArtifactVersion.New(owner, alice,
+			model.ArtifactVersionEventPayload{ArtifactID: uuid.NewString()}), `payload #- '{version,number}'`)},
+		{"a document's version whose number is text", edited(model.ArtifactVersion.New(owner, alice,
+			model.ArtifactVersionEventPayload{ArtifactID: uuid.NewString()}), `payload || '{"version":{"number":"3"}}'`)},
 		{"a comment that names an issue and no project", func(t *testing.T, database *store.Store, _ *events.Broker) int64 {
 			return insertCommentEvent(t, database, "comment.created", nil,
 				map[string]any{"id": uuid.NewString(), "issue_key": key, "body": "The keys rotate."})
@@ -461,7 +474,7 @@ func TestAnIssueWithAnEmptyPrimaryDocumentIDHasVersionsThatNameNone(t *testing.T
 	key := textversionstest.Issue
 	event := func(eventType, title string) model.Event {
 		return model.Event{IssueKey: &key, Type: eventType, Actor: model.Actor{Kind: "user", ID: "alice"},
-			Payload: map[string]any{"key": key, "title": title, "primary_artifact_id": ""}}
+			Payload: model.IssueEventPayload{Issue: model.Issue{Key: key, Title: title}}}
 	}
 	ids := textversionstest.CommitEvents(t, database, broker,
 		event("issue.created", "Rotate the signing keys"), event("issue.updated", "Rotate the signing keys, then audit"))
@@ -492,12 +505,12 @@ func TestOnlyAnIDTheFillCastsMustBeAUUID(t *testing.T) {
 	issueEvent := func(eventType string) func(primary string) model.Event {
 		return func(primary string) model.Event {
 			return model.Event{IssueKey: &key, Type: eventType, Actor: actor,
-				Payload: map[string]any{"key": key, "title": "Audit the verifiers", "primary_artifact_id": primary}}
+				Payload: model.IssueEventPayload{Issue: model.Issue{Key: key, Title: "Audit the verifiers", PrimaryArtifactID: primary}}}
 		}
 	}
 	artifactVersion := func(artifactID string) model.Event {
-		return model.Event{IssueKey: &key, Type: "artifact.version", Actor: actor,
-			Payload: map[string]any{"artifact_id": artifactID, "version": map[string]any{"number": 1, "size": 40}}}
+		return model.ArtifactVersion.New(model.Event{IssueKey: &key}, actor,
+			model.ArtifactVersionEventPayload{ArtifactID: artifactID, Version: model.Version{Number: 1, Size: new(40)}})
 	}
 	post := func(eventType string, cut bool) func(id string) model.Event {
 		return func(id string) model.Event {

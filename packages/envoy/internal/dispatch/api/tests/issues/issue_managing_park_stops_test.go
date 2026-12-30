@@ -237,7 +237,7 @@ func TestAnInheritedStopKeepsAnotherTeamsExactTaskLaunch(t *testing.T) {
 	apitest.WantStatus(t, "a person stops the ancestor",
 		apitest.DispatchRequest(t, source.Handler, http.MethodPatch, "/api/v2/issues/"+parent.Key,
 			map[string]any{"status": "backlog", "include_children": true}, "alice"), http.StatusOK)
-	notice := apitest.NewestEventPayload[core.StopNoticeForTest](t, source.Database, contracts.DispatchIssueStopped, source.Issue.Key)
+	notice := apitest.NewestEventPayload[model.IssueStoppedEventPayload](t, source.Database, contracts.DispatchIssueStopped, source.Issue.Key)
 	if notice.By != parent.Key || notice.Cause != contracts.DispatchStopCauseBacklog {
 		t.Fatalf("the source did not receive its ancestor's backlog stop: %+v", notice)
 	}
@@ -279,7 +279,7 @@ func TestAnArchitectsLaterParkCannotClearARecordedStop(t *testing.T) {
 						case "ancestor":
 							apitest.RequireTaken(t, "stop the parent without rewriting the child's status",
 								patch.Write(t, rig, stopper, parent, "backlog", false), http.StatusOK)
-							if notice := apitest.NewestEventPayload[core.StopNoticeForTest](t, rig.Database, contracts.DispatchIssueStopped, child); notice.By != parent {
+							if notice := apitest.NewestEventPayload[model.IssueStoppedEventPayload](t, rig.Database, contracts.DispatchIssueStopped, child); notice.By != parent {
 								t.Fatalf("the stop of %s did not reach %s: %+v", parent, child, notice)
 							}
 							reason = "ancestor"
@@ -465,7 +465,7 @@ func TestManagingArchitectCascadeParkKeepsItsProvenance(t *testing.T) {
 						architect.Send(t, http.MethodPatch, "/api/v2/issues/"+parent,
 							map[string]any{"status": "backlog", "include_children": scenario.includeChildren}), http.StatusOK)
 					stored.RequireIssue(t, parent, "backlog", root)
-					notice := apitest.NewestEventPayload[core.StopNoticeForTest](t, rig.Database, contracts.DispatchIssueStopped, child)
+					notice := apitest.NewestEventPayload[model.IssueStoppedEventPayload](t, rig.Database, contracts.DispatchIssueStopped, child)
 					if notice.By != parent || notice.Cause != contracts.DispatchStopCauseBacklog {
 						t.Fatalf("the child's stop notice is %+v, want the parent's backlog stop", notice)
 					}
@@ -487,7 +487,7 @@ func TestManagingArchitectCascadeParkKeepsItsProvenance(t *testing.T) {
 								"/api/v2/issues/"+parent, map[string]any{"status": status}), http.StatusOK)
 							stored.RequireIssue(t, child, "backlog", parent)
 						}
-						stop := apitest.NewestEventPayload[core.StopNoticeForTest](t, rig.Database, contracts.DispatchIssueStopped, child)
+						stop := apitest.NewestEventPayload[model.IssueStoppedEventPayload](t, rig.Database, contracts.DispatchIssueStopped, child)
 						if stop.By != parent || stop.BySeq <= notice.BySeq {
 							t.Fatalf("the later person stop %+v did not supersede the architect's %+v", stop, notice)
 						}
@@ -582,7 +582,7 @@ func TestAnArchitectCannotMaskAnEarlierParkByAnotherWriter(t *testing.T) {
 					if scenario.name == "inherited park" {
 						apitest.RequireTaken(t, "the original architect parks the parent without moving the child",
 							patch.Write(t, rig, original, parent, "backlog", false), http.StatusOK)
-						if notice := apitest.NewestEventPayload[core.StopNoticeForTest](t, rig.Database, contracts.DispatchIssueStopped, child); notice.By != parent {
+						if notice := apitest.NewestEventPayload[model.IssueStoppedEventPayload](t, rig.Database, contracts.DispatchIssueStopped, child); notice.By != parent {
 							t.Fatalf("the child received %+v, want a notice from %s", notice, parent)
 						}
 					} else {

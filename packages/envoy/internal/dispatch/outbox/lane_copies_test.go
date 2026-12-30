@@ -79,19 +79,27 @@ func (s *laneScene) routeToReader(t *testing.T) {
 	}
 }
 
-func (s *laneScene) appendOf(t *testing.T, typ string, actor model.Actor, count int) []model.Event {
+func (s *laneScene) appendEach(t *testing.T, count int, event func(number int) model.Event) []model.Event {
 	t.Helper()
 	written := make([]model.Event, count)
 	for index := range written {
-		written[index] = model.Event{IssueKey: new("T-1"), Type: typ, Actor: actor, Payload: map[string]any{"number": index + 1}}
+		written[index] = event(index + 1)
 	}
 	return appendEvents(t, s.database, s.broker, written...)
+}
+
+func laneBothEvent(number int) model.Event {
+	return model.IssueClosed.New(model.Event{IssueKey: new("T-1")}, model.Actor{Kind: "user", ID: "alice"},
+		model.IssueEventPayload{Issue: model.Issue{Number: number}})
 }
 
 func (s *laneScene) appendWaking(t *testing.T, count int) []model.Event {
 	t.Helper()
 	s.giveParent(t)
-	return s.appendOf(t, laneWakingType, model.Actor{Kind: "system", ID: "attribution"}, count)
+	return s.appendEach(t, count, func(number int) model.Event {
+		return model.IssuePullRequestAttributionChanged.New(model.Event{IssueKey: new("T-1")}, model.Actor{Kind: "system", ID: "attribution"},
+			model.IssuePullRequestAttributionEventPayload{Number: number})
+	})
 }
 
 func (s *laneScene) appendCopied(t *testing.T, count int) []model.Event {
@@ -163,7 +171,7 @@ func TestALanesCopiesStayBehindATopicPublishThatWasLost(t *testing.T) {
 	scene.giveParent(t)
 	scene.routeToReader(t)
 	scene.publisher.firstGate = make(chan struct{})
-	written := scene.appendOf(t, laneBothType, model.Actor{Kind: "user", ID: "alice"}, 20)
+	written := scene.appendEach(t, 20, laneBothEvent)
 	topics := laneSubjectsOf(laneBothType)
 	copies := []string{laneWakeSubject(), laneReaderSubject()}
 	lost := scene.proxy.Withhold(topics[0], laneEventKey(written[4]))
@@ -210,7 +218,7 @@ func TestAStoppedRunOfCopiesReplaysItsRestInOrder(t *testing.T) {
 	scene.giveParent(t)
 	scene.routeToReader(t)
 	scene.publisher.firstGate, scene.publisher.gated = make(chan struct{}), []int{1, 2}
-	written := scene.appendOf(t, laneBothType, model.Actor{Kind: "user", ID: "alice"}, 20)
+	written := scene.appendEach(t, 20, laneBothEvent)
 	kinds := []laneCopies{laneWakes(), laneReads()}
 	withhold := func(event int) []*testnats.Withheld {
 		held := make([]*testnats.Withheld, len(kinds))

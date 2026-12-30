@@ -147,7 +147,7 @@ func TestTheCommentOnAnUndeliveredEventNamesNoRoleOfAnotherProject(t *testing.T)
 	}
 	rig := newPostRig(t)
 	alice := model.Actor{Kind: "user", ID: "alice"}
-	appended := func(t *testing.T, on core.OwnerForTest, eventType string, payload map[string]any) (int64, string) {
+	appended := func(t *testing.T, on core.OwnerForTest, eventType string, payload any) (int64, string) {
 		t.Helper()
 		tx, err := rig.database.Pool.Begin(t.Context())
 		if err != nil {
@@ -169,12 +169,12 @@ func TestTheCommentOnAnUndeliveredEventNamesNoRoleOfAnotherProject(t *testing.T)
 	}
 	for _, row := range undeliveredRoles() {
 		t.Run(row.name, func(t *testing.T) {
-			on, eventType := core.IssueOwnerForTest(rig.issue), "issue.updated"
+			on, eventType, payload := core.IssueOwnerForTest(rig.issue), "issue.updated", any(model.IssueEventPayload{})
 			if row.onDocument {
 				document := testserver.CreateProjectDocument(t, rig.handler, "TEST", "Notes of "+row.name, "For the role.\n")
-				on, eventType = core.DocumentOwnerForTest(document.ID), "artifact.version"
+				on, eventType, payload = core.DocumentOwnerForTest(document.ID), "artifact.version", model.ArtifactVersionEventPayload{}
 			}
-			id, what := appended(t, on, eventType, map[string]any{})
+			id, what := appended(t, on, eventType, payload)
 			var secrets []string
 			if row.hidden {
 				secrets = []string{row.role}
@@ -188,15 +188,15 @@ func TestTheCommentOnAnUndeliveredEventNamesNoRoleOfAnotherProject(t *testing.T)
 		own, another = "legion-test-test-7-tester", "legion-other-other-9-tester"
 		inTheLog     = ". The details are in the server's log."
 	)
-	child := func(key string) map[string]any {
-		return map[string]any{contracts.DispatchChildKeyField: key, "from": "todo", "to": "done"}
+	child := func(key string) any {
+		return model.ChildStatusEventPayload{ChildKey: key, From: "todo", To: "done"}
 	}
-	result := func(from string) map[string]any {
+	result := func(from string) any {
 		return map[string]any{"result_id": "r-1", "issue": from, "check_issue": rig.issue, "verdict": "pass"}
 	}
 	for _, row := range []struct {
 		name, eventType, key string
-		payload              func(key string) map[string]any
+		payload              func(key string) any
 		role, want           string
 		known                rolesend.Account
 	}{
@@ -220,7 +220,7 @@ func TestTheCommentOnAnUndeliveredEventNamesNoRoleOfAnotherProject(t *testing.T)
 	}
 	for _, row := range []struct {
 		name, eventType string
-		payload         map[string]any
+		payload         any
 	}{
 		{"a child of the own project", contracts.DispatchChildStatus, child("TEST-9")},
 		{"a result that an issue of the own project recorded", "result.recorded", result("TEST-9")},

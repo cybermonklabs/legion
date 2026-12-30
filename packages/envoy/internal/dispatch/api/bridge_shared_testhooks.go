@@ -331,10 +331,6 @@ type IssueProposedForTest = issueProposed
 
 type IssueRoleHolderForTest = issueRoleHolder
 
-type IssueRoleHolderRecordForTest = issueRoleHolderRecord
-
-type IssueRoleHoldersChangeForTest = issueRoleHoldersChange
-
 type IssueRoleHoldersForTest = issueRoleHolders
 
 var IssueSubscriberBaseForTest = issueSubscriberBase

@@ -556,10 +556,8 @@ func (r *issueRestore) writeVersion(ctx context.Context, document issueDocument,
 		return graphstore.NoEvent, nil
 	}
 	*number = written.Version.Number
-	event, err := r.service.events.Append(ctx, r.tx, model.Event{
-		IssueKey: new(r.issue), Type: "artifact.version", Actor: DecisionStepActor,
-		Payload: ArtifactVersionEventPayload(document.id, document.name, written.Version, nil, written.Changes),
-	})
+	event, err := r.service.events.Append(ctx, r.tx, model.ArtifactVersion.New(model.Event{IssueKey: new(r.issue)}, DecisionStepActor,
+		ArtifactVersionEventPayload(document.id, document.name, written.Version, nil, written.Changes)))
 	if err != nil {
 		return graphstore.NoEvent, fmt.Errorf("append the version event of %s: %w", document.address, err)
 	}

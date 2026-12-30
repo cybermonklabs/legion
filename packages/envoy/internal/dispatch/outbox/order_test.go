@@ -1124,7 +1124,7 @@ func TestABatchThatAsksEveryLookupKindRunsNineLookupStatements(t *testing.T) {
 		edited := seedDocument(t, database, new("T-1"), fmt.Sprintf("spec-%d", index), model.Actor{Kind: "session", ID: fmt.Sprintf("spec-author-%d", index)})
 		seeded = append(seeded, model.Event{
 			IssueKey: new("T-1"), Type: "artifact.human_edited", Actor: alice,
-			Payload: map[string]any{"artifact_id": edited, "name": "spec.md", "from_version": 1, "to_version": 2, "editors": []any{alice.ID}},
+			Payload: model.ArtifactHumanEditedEventPayload{ArtifactID: edited, Name: "spec.md", FromVersion: 1, ToVersion: 2, Editors: []string{alice.ID}},
 		})
 		seeded = append(seeded, model.Event{
 			IssueKey: new("T-2"), Type: "comment.created", Actor: alice,
@@ -1254,7 +1254,7 @@ func TestOneBrokenRowOfARecipientReadCostsTheBatchAboutTwoStatementsPerHalving(t
 		}
 		edits[index] = model.Event{
 			IssueKey: new(issueKey), Type: "artifact.human_edited", Actor: alice,
-			Payload: map[string]any{"artifact_id": document, "name": "spec.md", "from_version": 1, "to_version": 2, "editors": []any{alice.ID}},
+			Payload: model.ArtifactHumanEditedEventPayload{ArtifactID: document, Name: "spec.md", FromVersion: 1, ToVersion: 2, Editors: []string{alice.ID}},
 		}
 	}
 	edits = appendEvents(t, database, broker, edits...)

@@ -151,7 +151,7 @@ func writeIssue(t Failer, tx pgx.Tx, broker *events.Broker, n int) []Written {
 		{second, 1},
 		{issue.Event("issue.updated", title+", then audit"), 1},
 		{issue.Event("issue.updated", title+", then audit"), 0},
-		{model.Event{IssueKey: &key, Type: "issue.claimed", Actor: author, Payload: map[string]any{"key": key}}, 0},
+		{model.IssueClaimed.New(model.Event{IssueKey: &key}, author, model.IssueClaimEventPayload{Key: key}), 0},
 		{issue.Event("issue.closed", title+", audited"), 1},
 		{post("comment.created", comment, "The verifiers read the old key until Monday."), 1},
 		{post("comment.answered", uuid.NewString(), "Monday works; the audit starts Tuesday."), 1},
@@ -212,7 +212,7 @@ func InsertIssue(t Failer, tx pgx.Tx, n int, title string, markdown ...string) W
 func (issue WrittenIssue) Event(eventType, title string) model.Event {
 	key := issue.Key
 	return model.Event{IssueKey: &key, Type: eventType, Actor: author,
-		Payload: map[string]any{"key": issue.Key, "title": title, "primary_artifact_id": issue.Artifact}}
+		Payload: model.IssueEventPayload{Issue: model.Issue{Key: issue.Key, Title: title, PrimaryArtifactID: issue.Artifact}}}
 }
 
 func (issue WrittenIssue) postEvent(eventType, id, body string) model.Event {
@@ -254,8 +254,8 @@ func (issue WrittenIssue) InsertVersion(t Failer, tx pgx.Tx, number int, markdow
 
 func (issue WrittenIssue) versionEvent(number, size int) model.Event {
 	key := issue.Key
-	return model.Event{IssueKey: &key, Type: "artifact.version", Actor: author,
-		Payload: map[string]any{"artifact_id": issue.Artifact, "version": map[string]any{"number": number, "size": size}}}
+	return model.ArtifactVersion.New(model.Event{IssueKey: &key}, author, model.ArtifactVersionEventPayload{
+		ArtifactID: issue.Artifact, Version: model.Version{Number: number, Size: &size}})
 }
 
 const versionSchemaVersion = 1

@@ -428,8 +428,6 @@ func StatusChangeRunResumedForTest(v *statusChangeRun) *core.StatusChangeRecover
 
 type StoredVersionAnswerForTest = storedVersionAnswer
 
-const TestEventArtifactRemovedForTest = testEventArtifactRemoved
-
 var TreeCursorEncodeForTest = treeCursor.encode
 
 type TreeCursorForTest = treeCursor

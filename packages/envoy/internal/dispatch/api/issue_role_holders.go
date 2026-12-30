@@ -18,14 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
-type issueRoleHoldersChange struct {
-	Key             string                  `json:"key"`
-	Holders         []issueRoleHolderRecord `json:"holders"`
-	PreviousHolders []issueRoleHolderRecord `json:"previous_holders"`
-}
-
-func sameRoleHolders(a, b []issueRoleHolderRecord) bool {
-	return slices.EqualFunc(a, b, func(x, y issueRoleHolderRecord) bool {
+func sameRoleHolders(a, b []model.IssueRoleHolderRecord) bool {
+	return slices.EqualFunc(a, b, func(x, y model.IssueRoleHolderRecord) bool {
 		return x.Role == y.Role && x.Session == y.Session
 	})
 }
@@ -35,15 +29,9 @@ type issueRoleHolder struct {
 	Session string `json:"session" required:"true"`
 }
 
-type issueRoleHolderRecord struct {
-	Role       string    `json:"role" pattern:"^[a-z][a-z0-9-]{0,31}$"`
-	Session    string    `json:"session"`
-	RecordedAt time.Time `json:"recorded_at"`
-}
-
 type issueRoleHolders struct {
-	Issue   string                  `json:"issue"`
-	Holders []issueRoleHolderRecord `json:"holders"`
+	Issue   string                        `json:"issue"`
+	Holders []model.IssueRoleHolderRecord `json:"holders"`
 }
 
 type issueRoleHoldersInput struct {
@@ -82,7 +70,7 @@ func readIssueRoleHolders(ctx context.Context, q core.Queryer, issueKey string) 
 	return issueRoleHolders{Issue: set.Issue, Holders: foldRoleHolders(set.Holders)}, found, nil
 }
 
-func readLegacyRoleHolders(ctx context.Context, q core.Queryer, issueKey string) ([]issueRoleHolderRecord, error) {
+func readLegacyRoleHolders(ctx context.Context, q core.Queryer, issueKey string) ([]model.IssueRoleHolderRecord, error) {
 	rows, err := q.Query(ctx, `
 		select role, session, recorded_at
 		from issue_role_holders
@@ -92,7 +80,7 @@ func readLegacyRoleHolders(ctx context.Context, q core.Queryer, issueKey string)
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, pgx.RowToStructByPos[issueRoleHolderRecord])
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[model.IssueRoleHolderRecord])
 }
 
 func writeRoleHoldersIssueNotFound(w http.ResponseWriter, r *http.Request, key string) {
@@ -108,17 +96,17 @@ func writeRoleHoldersNotProven(w http.ResponseWriter, r *http.Request, project, 
 
 const maxRoleHolderSessionBytes = 256
 
-func v1RoleHoldersAnswer(issue string, storedV1 []issueRoleHolderRecord, _ []core.IssueRoleHolderSetRecord) issueRoleHolders {
+func v1RoleHoldersAnswer(issue string, storedV1 []model.IssueRoleHolderRecord, _ []core.IssueRoleHolderSetRecord) issueRoleHolders {
 	return issueRoleHolders{Issue: issue, Holders: storedV1}
 }
 
-func sessionRoleHoldersAnswer(issue string, _ []issueRoleHolderRecord, storedSession []core.IssueRoleHolderSetRecord) core.IssueRoleHolderSet {
+func sessionRoleHoldersAnswer(issue string, _ []model.IssueRoleHolderRecord, storedSession []core.IssueRoleHolderSetRecord) core.IssueRoleHolderSet {
 	return core.IssueRoleHolderSet{Issue: issue, Holders: storedSession}
 }
 
 type roleHolderShape[A any] struct {
 	oneSessionPerRole bool
-	answer            func(issue string, storedV1 []issueRoleHolderRecord, storedSession []core.IssueRoleHolderSetRecord) A
+	answer            func(issue string, storedV1 []model.IssueRoleHolderRecord, storedSession []core.IssueRoleHolderSetRecord) A
 }
 
 var v1RoleHolderShape = roleHolderShape[issueRoleHolders]{oneSessionPerRole: true, answer: v1RoleHoldersAnswer}
@@ -144,18 +132,18 @@ func foldWins(a, b core.IssueRoleHolderSetRecord) bool {
 	return a.Session > b.Session
 }
 
-func foldRoleHolders(records []core.IssueRoleHolderSetRecord) []issueRoleHolderRecord {
+func foldRoleHolders(records []core.IssueRoleHolderSetRecord) []model.IssueRoleHolderRecord {
 	winner := make(map[string]int, len(records))
 	for index, holder := range records {
 		if best, named := winner[holder.Role]; !named || foldWins(holder, records[best]) {
 			winner[holder.Role] = index
 		}
 	}
-	fold := make([]issueRoleHolderRecord, 0, len(winner))
+	fold := make([]model.IssueRoleHolderRecord, 0, len(winner))
 	for _, index := range winner {
-		fold = append(fold, issueRoleHolderRecord{Role: records[index].Role, Session: records[index].Session, RecordedAt: records[index].RecordedAt})
+		fold = append(fold, model.IssueRoleHolderRecord{Role: records[index].Role, Session: records[index].Session, RecordedAt: records[index].RecordedAt})
 	}
-	slices.SortFunc(fold, func(a, b issueRoleHolderRecord) int {
+	slices.SortFunc(fold, func(a, b model.IssueRoleHolderRecord) int {
 		return core.CompareRoleHolderOrder(a.Role, a.Session, b.Role, b.Session)
 	})
 	return fold
@@ -328,8 +316,10 @@ func putIssueRoleHoldersFrom[A any](
 	}
 	var changed []model.Event
 	if !sameRoleHolders(previous, storedV1) {
-		event, err := s.AppendEvent(r.Context(), tx, core.IssueOwner(issue).Event("issue.role_holders_changed", writer.Actor,
-			issueRoleHoldersChange{Key: issue, Holders: storedV1, PreviousHolders: previous}))
+		event, err := s.AppendEvent(r.Context(), tx, model.IssueRoleHoldersChanged.New(
+			core.IssueOwner(issue).Event("", writer.Actor, nil), writer.Actor,
+			model.IssueRoleHoldersChangedEventPayload{Key: issue, Holders: storedV1, PreviousHolders: previous},
+		))
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -344,7 +334,7 @@ func putIssueRoleHoldersFrom[A any](
 	core.WriteJSON(w, http.StatusOK, shape.answer(issue, storedV1, storedSession))
 }
 
-func roleHoldersToStore(entries []core.IssueRoleHolderSetEntry, before []core.IssueRoleHolderSetRecord, now time.Time) ([]core.IssueRoleHolderSetRecord, []issueRoleHolderRecord) {
+func roleHoldersToStore(entries []core.IssueRoleHolderSetEntry, before []core.IssueRoleHolderSetRecord, now time.Time) ([]core.IssueRoleHolderSetRecord, []model.IssueRoleHolderRecord) {
 	kept := make(map[roleSession]time.Time, len(before))
 	for _, holder := range before {
 		kept[roleSession{holder.Role, holder.Session}] = holder.RecordedAt

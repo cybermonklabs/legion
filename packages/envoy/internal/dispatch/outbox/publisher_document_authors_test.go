@@ -337,9 +337,9 @@ func TestAPersonsSpecEditReachesEachSessionThatWroteTheSpecOnce(t *testing.T) {
 	spec := seedDocument(t, database, new("T-1"), "spec", writer, []model.Actor{writer}, []model.Actor{editor, writer}, []model.Actor{alice})
 	event := model.Event{
 		ID: 100, CreatedAt: fixtureTime, IssueKey: new("T-1"), Type: "artifact.human_edited", Actor: alice,
-		Payload: map[string]any{
-			"artifact_id": spec, "name": "spec.md", "from_version": 2, "to_version": 3,
-			"editors": []any{alice.ID}, "diff": "--- previous\n+++ current\n", "diff_truncated": false,
+		Payload: model.ArtifactHumanEditedEventPayload{
+			ArtifactID: spec, Name: "spec.md", FromVersion: 2, ToVersion: 3,
+			Editors: []string{alice.ID}, Diff: "--- previous\n+++ current\n",
 		},
 	}
 	event.Notify = events.NewBroker().Notify(event)
@@ -380,9 +380,9 @@ func TestAPersonsSpecEditOnAClaimedIssueStillReachesEachSessionThatWroteIt(t *te
 	spec := seedDocument(t, database, new("T-1"), "spec", writer, []model.Actor{writer}, []model.Actor{editor})
 	event := model.Event{
 		ID: 100, CreatedAt: fixtureTime, IssueKey: new("T-1"), Type: "artifact.human_edited", Actor: alice,
-		Payload: map[string]any{
-			"artifact_id": spec, "name": "spec.md", "from_version": 1, "to_version": 2,
-			"editors": []any{alice.ID}, "diff": "--- previous\n+++ current\n", "diff_truncated": false,
+		Payload: model.ArtifactHumanEditedEventPayload{
+			ArtifactID: spec, Name: "spec.md", FromVersion: 1, ToVersion: 2,
+			Editors: []string{alice.ID}, Diff: "--- previous\n+++ current\n",
 		},
 	}
 	event.Notify = events.NewBroker().Notify(event)

@@ -346,7 +346,7 @@ func TestRunCountsEveryDeniedJetStreamDestinationOfOneEvent(t *testing.T) {
 	seedIssue(t, database, "T-1", &route)
 	event := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: map[string]any{"title": "A person renamed the issue"},
+		Payload: model.IssueEventPayload{Issue: model.Issue{Title: "A person renamed the issue"}},
 	})
 	if !event.Notify {
 		t.Fatalf("the appended event does not notify, so it has no session route and proves nothing: %#v", event)

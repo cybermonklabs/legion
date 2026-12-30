@@ -59,7 +59,7 @@ func lockOrderExec(t *testing.T, ctx context.Context, tx pgx.Tx, what, sql strin
 func appendTitled(t *testing.T, ctx context.Context, tx pgx.Tx, issueKey, eventType string) {
 	t.Helper()
 	key := issueKey
-	var payload any = map[string]any{}
+	var payload any = model.IssueEventPayload{}
 	if eventType == model.CommentCreated.Type() {
 		payload = model.CommentEventPayload{}
 	}

@@ -76,7 +76,7 @@ func TestTheCopyRuleReadsAnEarlierEventsRecordInOneSnapshot(t *testing.T) {
 					t.Fatalf("move the route: %v", err)
 				}
 				if _, err := broker.Append(ctx, tx, model.Event{
-					IssueKey: new("T-1"), Type: "issue.updated", Actor: alice, Payload: map[string]any{"changed_fields": []string{"route"}},
+					IssueKey: new("T-1"), Type: "issue.updated", Actor: alice, Payload: model.IssueEventPayload{Changed: []string{"route"}},
 				}); err != nil {
 					t.Fatalf("append issue.updated: %v", err)
 				}

@@ -1495,8 +1495,8 @@ func taskDependencySource(event model.Event, record *recordIssue) (source string
 		if _, undecoded := event.Payload.(model.UndecodedEventPayload); undecoded {
 			return *event.IssueKey, true, false
 		}
-		changed := payloadStrings(event.Payload, "changed")
-		if !slices.Contains(changed, "status") && !slices.Contains(changed, "blocked_by") {
+		update, _ := issueOf(event)
+		if !slices.Contains(update.Changed, "status") && !slices.Contains(update.Changed, "blocked_by") {
 			return "", false, false
 		}
 		return *event.IssueKey, true, false
@@ -1877,36 +1877,15 @@ func addClaimantRoute(event model.Event, claimant string, d *destinations) {
 // ignores Notify — the losing session must hear it whoever acted, and it would otherwise learn
 // only by subscribing to the whole issue.
 func addPreviousClaimant(event model.Event, d *destinations) {
-	if event.Type != "issue.claimed" && event.Type != "issue.released" {
+	change, _ := claimChangeOf(event)
+	if change.Previous == nil {
 		return
 	}
-	sessionID := payloadPreviousClaimSession(event.Payload)
-	if sessionID == "" || event.Actor.SameAs(model.Actor{Kind: "session", ID: sessionID}) {
+	lost := change.Previous.Actor
+	if lost.Kind != "session" || lost.ID == "" || event.Actor.SameAs(lost) {
 		return
 	}
-	d.addSessions([]string{sessionID}, "publish claim change to")
-}
-
-// payloadPreviousClaimSession reads the session id out of an event payload's previous claim,
-// or "" when there was none or a human held it.
-func payloadPreviousClaimSession(payload any) string {
-	values, ok := payload.(map[string]any)
-	if !ok {
-		return ""
-	}
-	claim, ok := values["previous_claim"].(map[string]any)
-	if !ok {
-		return ""
-	}
-	actor, ok := claim["actor"].(map[string]any)
-	if !ok {
-		return ""
-	}
-	if kind, _ := actor["kind"].(string); kind != "session" {
-		return ""
-	}
-	id, _ := actor["id"].(string)
-	return id
+	d.addSessions([]string{lost.ID}, "publish claim change to")
 }
 
 // addFollowerRoutes delivers an ask's answer, edit, hand-back, resolution, and every reply on it
@@ -2322,8 +2301,8 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 			consider(sessionID)
 		}
 	case "artifact.human_edited":
-		if document := payloadString(event.Payload, "artifact_id"); document != "" {
-			authors, err := look.documentAuthors(document)
+		if edit, _ := model.ArtifactHumanEdited.Payload(event); edit.ArtifactID != "" {
+			authors, err := look.documentAuthors(edit.ArtifactID)
 			if err != nil {
 				return err
 			}
@@ -2573,7 +2552,8 @@ func payloadSummary(event model.Event, slug string) string {
 		detail = followerSession(event)
 	case event.Type == "issue.claimed", event.Type == "issue.released":
 		// "claimed", "takeover", "forced", "released", or "closed": why the holder changed.
-		detail = payloadString(event.Payload, "reason")
+		change, _ := claimChangeOf(event)
+		detail = change.Reason
 	case event.Type == "handoff.recorded":
 		// The phase and version (a JSON number decodes to float64, which %v prints as 2), never a
 		// body: the event carries none.
@@ -2660,6 +2640,16 @@ func commentOf(event model.Event) (model.CommentEventPayload, bool) {
 func messageOf(event model.Event) (model.MessageEventPayload, bool) {
 	message, ok := model.DecodedEventPayload(event).(model.MessageEventPayload)
 	return message, ok
+}
+
+func issueOf(event model.Event) (model.IssueEventPayload, bool) {
+	issue, ok := model.DecodedEventPayload(event).(model.IssueEventPayload)
+	return issue, ok
+}
+
+func claimChangeOf(event model.Event) (model.IssueClaimEventPayload, bool) {
+	change, ok := model.DecodedEventPayload(event).(model.IssueClaimEventPayload)
+	return change, ok
 }
 
 func followerSession(event model.Event) string {

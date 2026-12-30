@@ -475,12 +475,12 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 		daemon := model.Actor{Kind: "session", ID: core.LegionDaemonSessionOfForTest(key)}
 		t1 := time.Date(2026, 10, 26, 9, 0, 0, 0, time.UTC)
 		t2 := t1.Add(50 * time.Millisecond)
-		a := api.IssueRoleHolderRecordForTest{Role: "implementer", Session: "ses-a", RecordedAt: t2}
-		b := api.IssueRoleHolderRecordForTest{Role: "implementer", Session: "ses-b", RecordedAt: t1}
+		a := model.IssueRoleHolderRecord{Role: "implementer", Session: "ses-a", RecordedAt: t2}
+		b := model.IssueRoleHolderRecord{Role: "implementer", Session: "ses-b", RecordedAt: t1}
 		apitest.InsertEventAt(t, database, key, "issue.role_holders_changed", daemon,
-			api.IssueRoleHoldersChangeForTest{Key: key, Holders: []api.IssueRoleHolderRecordForTest{a}, PreviousHolders: []api.IssueRoleHolderRecordForTest{}}, t2)
+			model.IssueRoleHoldersChangedEventPayload{Key: key, Holders: []model.IssueRoleHolderRecord{a}, PreviousHolders: []model.IssueRoleHolderRecord{}}, t2)
 		apitest.InsertEventAt(t, database, key, "issue.role_holders_changed", daemon,
-			api.IssueRoleHoldersChangeForTest{Key: key, Holders: []api.IssueRoleHolderRecordForTest{b}, PreviousHolders: []api.IssueRoleHolderRecordForTest{a}}, t2.Add(time.Millisecond))
+			model.IssueRoleHoldersChangedEventPayload{Key: key, Holders: []model.IssueRoleHolderRecord{b}, PreviousHolders: []model.IssueRoleHolderRecord{a}}, t2.Add(time.Millisecond))
 		if _, err := database.Pool.Exec(context.Background(), `
 			insert into issue_role_holders (issue_key, role, session, recorded_at) values ($1, $2, $3, $4)
 		`, key, b.Role, b.Session, b.RecordedAt); err != nil {

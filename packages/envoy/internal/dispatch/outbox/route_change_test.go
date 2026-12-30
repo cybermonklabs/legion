@@ -118,7 +118,7 @@ func recordAfterARouteMove(t *testing.T, record string) routeMoveRecord {
 	}
 	updated, err := broker.Append(ctx, tx, model.Event{
 		IssueKey: new("T-1"), Type: "issue.updated", Actor: alice,
-		Payload: map[string]any{"changed_fields": []string{"route"}},
+		Payload: model.IssueEventPayload{Changed: []string{"route"}},
 	})
 	if err != nil {
 		t.Fatalf("append issue.updated: %v", err)
