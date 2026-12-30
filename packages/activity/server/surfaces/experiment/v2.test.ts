@@ -2258,6 +2258,33 @@ test("the collection over a window the model covers only in part sends total nul
   });
 });
 
+test("the collection over a window that runs past the model's end sends total null with window_not_covered", async () => {
+  using model = experimentModel();
+  withProject(model);
+  const covered = await get(model, collectionPath, {
+    from: "2026-12-26T12:00:00Z",
+    to: "2026-12-27T00:00:00Z",
+  });
+  expect([covered.status, covered.body.total, covered.body.total_unknown]).toEqual([200, 2, null]);
+  const partial = await get(model, collectionPath, {
+    from: "2026-12-26T12:00:00Z",
+    to: "2026-12-27T12:00:00Z",
+  });
+  expect([partial.status, partial.body.total, partial.body.total_unknown]).toEqual([
+    200,
+    null,
+    {
+      reason: "window_not_covered",
+      detail: "The available window is 2026-12-26T12:00:00.000Z to 2026-12-27T00:00:00.000Z.",
+    },
+  ]);
+  expect(partial.body.items).toEqual(covered.body.items);
+  expect(partial.body.window).toEqual({
+    from: "2026-12-26T12:00:00.000Z",
+    to: "2026-12-27T00:00:00.000Z",
+  });
+});
+
 test("the collection leaves out a stored label whose ID names no experiment, and lists the rest", async () => {
   using model = experimentModel();
   withProject(model);
