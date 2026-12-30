@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { CodexHost } from "./host-records-codex-host";
 import type { CodexScenarios } from "./host-records-codex-scenarios";
@@ -37,7 +38,9 @@ export async function noticeWithoutATool(
     const from = model.requests.length;
     const calls = toolCalls(host);
     await host.prompt(words);
-    const read = model.requests.slice(from).filter(({ whole }) => whole.includes(words));
+    const read = model.requests
+      .slice(from)
+      .filter(({ thread, whole }) => thread === host.thread && whole.includes(words));
     assert(read.length > 0, `The model got no request for the turn ${label}`);
     assert.equal(toolCalls(host), calls, `The turn ${label} called a tool, so it proves nothing`);
     const last = read.at(-1)!.whole;
@@ -50,6 +53,32 @@ export async function noticeWithoutATool(
       waiting: { began: times(host.waitingItems(), BEGAN), ended: times(host.waitingItems(), ENDED) },
     });
     return last;
+  };
+
+  const toldThatItEnded = (count: number) =>
+    until(
+      "the notice that the records answer again",
+      async () =>
+        times(host.waitingItems(), ENDED) + (await shows(ENDED)) >= count ? true : undefined,
+      60_000
+    );
+
+  /** A turn that runs, and calls a tool once it is let go. */
+  const heldBeforeATool = async (): Promise<() => Promise<void>> => {
+    const words = session.tag("held-before-a-tool");
+    const calls = toolCalls(host);
+    model.hold(words);
+    await host.type(`${words} HOST-RECORDS-TOOL:${randomUUID()}:1`);
+    await until("the held turn to reach the model", () =>
+      model.requests.some(({ latest }) => latest.includes(words)) ? true : undefined
+    );
+    return async () => {
+      model.release(words);
+      await until("the turn to call its tool", () =>
+        toolCalls(host) > calls ? true : undefined
+      );
+      await host.idle();
+    };
   };
 
   const outage = async (label: string) => {
@@ -96,6 +125,7 @@ export async function noticeWithoutATool(
   await host.capture("told-without-a-tool");
 
   await repaired(first);
+  await toldThatItEnded(1);
   await turnWithoutATool("after-the-repair");
   assert.equal(
     await shows(ENDED),
@@ -105,12 +135,15 @@ export async function noticeWithoutATool(
   await session.agentReads();
   assert.equal(await shows(ENDED), 1, "A later tool call showed the second notice again");
 
+  const letGo = await heldBeforeATool();
   const second = await outage("waits-for-the-records-again");
-  await session.agentReads();
+  assert.equal(await shows(BEGAN), 1, "The second notice showed before the running turn called a tool");
+  await letGo();
   assert.equal(await shows(BEGAN), 2, "A tool call did not show the notice of the second outage once");
   await turnWithoutATool("after-the-tool-call");
   assert.equal(await shows(BEGAN), 2, "A prompt showed again what a tool call had shown");
   await repaired(second);
+  await toldThatItEnded(2);
   await turnWithoutATool("after-the-second-repair");
   assert.equal(await shows(ENDED), 2, "The agent was not told once that the second outage has ended");
   assert.equal(await shows(old.words), 1, "The handled message showed again");
