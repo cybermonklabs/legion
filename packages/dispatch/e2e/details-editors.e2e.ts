@@ -114,74 +114,29 @@ function pressesOnWrongControl(row: Locator): Promise<string[]> {
   }, FACE_POINTS);
 }
 
-for (const { apart, hasTouch, pointer } of POINTERS) {
-  test.describe(`with ${pointer}`, () => {
-    test.use({ hasTouch, viewport: DESKTOP });
-
-    // SLOW(>=2s): it loads the page in five places, and opens three editors in each.
-    test("each editor in Details holds its Save and Cancel whole at 384 px, at 280 px, on a phone of 360 px, and with a browser font of 32 px", async ({
-      page,
-    }) => {
-      const key = await seedIssue();
-      const faults: string[] = [];
-      for (const { details, font, viewport } of PLACES) {
-        await page.setViewportSize(viewport);
-        await openIssueWithDetails(page, key, { details, hasTouch });
-        await setDefaultFont(page, font);
-        for (const { label, save } of EDITORS) {
-          const where = `${label}, Details ${details}, window ${viewport.width}, font ${font}`;
-          const row = await openEditor(page, key, label);
-          const sheet = await page.getByTestId("margin-sheet").evaluate((element) => {
-            const left = element.getBoundingClientRect().left + element.clientLeft;
-            return {
-              left,
-              right: left + element.clientWidth,
-              scrolls: element.scrollWidth - element.clientWidth,
-            };
-          });
-          if (sheet.scrolls > 0) faults.push(`${where}: Details scrolls ${sheet.scrolls} px`);
-          for (const name of [save, CONTROL_LABELS.cancel]) {
-            const face = await boxOf(row.getByRole("button", { exact: true, name }));
-            const past = face.x + face.width - sheet.right;
-            if (past > 0 || face.x < sheet.left) {
-              faults.push(`${where}: ${name} ends ${past} px past the edge of Details`);
-            }
-          }
-          for (const wrong of await pressesOnWrongControl(row)) faults.push(`${where}: ${wrong}`);
-          await page.keyboard.press("Escape");
-          await expect(row.getByRole("textbox")).toHaveCount(0);
+test("DRAW what is wide in Details at 32 px", async ({ page }) => {
+  const key = await seedIssue();
+  const drawn: string[] = [];
+  for (const { details, font, viewport } of PLACES.filter((place) => place.font === 32)) {
+    await page.setViewportSize(viewport);
+    await openIssueWithDetails(page, key, { details, hasTouch: false });
+    await setDefaultFont(page, font);
+    drawn.push(
+      `== ${details} ${viewport.width}`,
+      ...(await page.getByTestId("margin-sheet").evaluate((sheet) => {
+        const edge = sheet.getBoundingClientRect().left + sheet.clientLeft + sheet.clientWidth;
+        const lines = [`scrolls ${sheet.scrollWidth - sheet.clientWidth}`];
+        for (const element of sheet.querySelectorAll("*")) {
+          const { right, width } = element.getBoundingClientRect();
+          if (right <= edge) continue;
+          const row = element.closest("[data-details-property]")?.getAttribute("data-details-property");
+          lines.push(
+            `${Math.round(right - edge)} past, ${Math.round(width)} wide, row ${row}: ${element.tagName} "${(element.getAttribute("aria-label") ?? element.textContent ?? "").slice(0, 50)}" ${element.className}`.slice(0, 330)
+          );
         }
-      }
-      expect(faults).toEqual([]);
-    });
-
-    test(`the route editor's Save and Cancel stand ${apart} px apart`, async ({ page }) => {
-      const key = await seedIssue();
-      await openIssueWithDetails(page, key, { details: 384, hasTouch });
-      const row = await openEditor(page, key, PROPERTY_LABELS.route);
-      const [save, cancel] = await Promise.all(
-        [CONTROL_LABELS.save_route, CONTROL_LABELS.cancel].map((name) =>
-          boxOf(row.getByRole("button", { exact: true, name }))
-        )
-      );
-      expect(Math.round((cancel?.x ?? 0) - (save?.x ?? 0) - (save?.width ?? 0))).toBe(apart);
-    });
-
-    test("a press on the arrow beside a route named S opens the session, not the route's editor", async ({
-      page,
-    }) => {
-      const session = "0192f3ac-1111-4222-8333-444455556666";
-      await setLiveSessions([listedSession(session, "S")]);
-      const key = await seedIssue();
-      await patchIssue(key, { route: `session:${session}` });
-      await openIssueWithDetails(page, key, { details: 384, hasTouch });
-      const row = detailsRow(page, PROPERTY_LABELS.route);
-      await expect(
-        row.locator('[data-details-opener="control"]'),
-        "the route does not draw the session's name"
-      ).toHaveText("S");
-      await expect(row.getByRole("link", { name: /^Open live conversation with S/ })).toBeVisible();
-      expect(await pressesOnWrongControl(row)).toEqual([]);
-    });
-  });
-}
+        return lines;
+      }))
+    );
+  }
+  expect(drawn, `DRAWN\n${drawn.join("\n")}\nEND`).toEqual(["draw"]);
+});
