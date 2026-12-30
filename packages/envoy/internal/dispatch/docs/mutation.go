@@ -713,18 +713,16 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 	if !joined {
 		return Stored{}, errUnjoined
 	}
-	judgment, judged := ctx.Value(seedJudgmentKey{}).(seedJudgment)
-	if judged {
-		ledgerFrom(ctx).tookSchema(artifactID, judgment.schema)
+	judged, held := ctx.Value(seedSchemaKey{}).(pmdoc.Schema)
+	if held {
+		ledgerFrom(ctx).tookSchema(artifactID, judged)
 	}
-	again := false
+	ran := false
 	made, err := underDocumentSchema(ctx, artifactID, func() (seedWrite, error) {
-		if again && judged {
-			if err := judgment.judge(); err != nil {
-				return seedWrite{}, err
-			}
+		if held && ran {
+			return seedWrite{}, ErrSeedOvertaken
 		}
-		again = true
+		ran = true
 		seeded, read, err := seedRendering(markdown)
 		if err != nil {
 			return seedWrite{}, err
@@ -765,19 +763,13 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 	return Stored{Markdown: seeded.markdown, Tree: seeded.tree}, nil
 }
 
-type seedJudgmentKey struct{}
+type seedSchemaKey struct{}
 
-type seedJudgment struct {
-	schema pmdoc.Schema
-	judge  func() error
-}
-
-// WithSeedJudgment has the seed of a document written on ctx take judge, a judgment of its text
-// made under schema before the write joined, into its step: where the served schema is no longer
-// schema at the seed's check, judge runs again before the seed's second run, so the judgment and
-// the seed take one schema.
-func WithSeedJudgment(ctx context.Context, schema pmdoc.Schema, judge func() error) context.Context {
-	return context.WithValue(ctx, seedJudgmentKey{}, seedJudgment{schema: schema, judge: judge})
+// WithSeedSchema holds the seed of a document written on ctx to schema, the one its caller judged
+// the text under: where an install overtakes it, the seed answers ErrSeedOvertaken in place of a
+// second run, so the caller judges the text again before it writes.
+func WithSeedSchema(ctx context.Context, schema pmdoc.Schema) context.Context {
+	return context.WithValue(ctx, seedSchemaKey{}, schema)
 }
 
 type seedWrite struct {
@@ -1684,7 +1676,7 @@ func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor 
 }
 
 func readsAs(stored string, declared int, markdown string) bool {
-	if pmdoc.AdmitDeclared(declared) != nil {
+	if pmdoc.AdmitDeclared(declared, stored) != nil {
 		return false
 	}
 	again, rendered := renderAgain(stored)

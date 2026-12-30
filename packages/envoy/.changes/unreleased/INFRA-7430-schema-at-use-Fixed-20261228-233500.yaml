@@ -8,17 +8,17 @@ body: |-
   read runs once more, and a write repeats its whole schema-dependent step, including its
   judgments and staged metadata, once under the installed schema. Only a second
   install during that run answers a 503 that says the same request can be sent again. Approval
-  requests and issue-create duplicate judgments follow that rule too. Repeated duplicate checks
-  reuse the create's transaction and preserve the existing recorded-refusal and unchecked-create
-  fallback answers. A write step that is refused for a reason other than an install still leaves
+  requests follow that rule too. An issue create that an install overtakes checks for duplicates
+  again and starts over once, and its answers to a refused and to an unchecked create are
+  unchanged. A write step that is refused for a reason other than an install still leaves
   the write the loss check of the text it wrote, so an edit's `lost_ops` and a later version's
   refusal of lost text answer as they did before. Footnote reads return the retryable refusal
   instead of omitting definitions.
-  A browser commit that inserts, deletes or replaces blocks without changing the rendered
-  Markdown still changes no content after an install, even when the stored version uses
-  another equivalent spelling.
-  Overtaken index and excerpt work stays owed
-  without failure backoff. A settlement that has stamped ids but written no repairs stores the
+  After an install, browser commits classify content with the previous rendering's document
+  context, preserving footnote labels and unchanged blocks' spelling. The room retains the
+  whole rendering under the installed schema. Overtaken index and excerpt work stays owed
+  without failure backoff; excerpt work requests another pass at the worker's minimum gap,
+  without needing another wake. A settlement that has stamped ids but written no repairs stores the
   stamp alone and schedules its next pass without closing the room or counting a failure.
   After repairs, it retries the version stage once more and keeps the ordinary abandon path if
   that stage is overtaken again. A history
