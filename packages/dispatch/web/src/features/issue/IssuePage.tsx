@@ -313,7 +313,8 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     search
   );
   const waitsOnThreads =
-    conversationPage.threads === undefined && (route.kind === "threads" || isItemRoute(route));
+    conversationPage.threads === undefined &&
+    (route.kind === "threads" || route.kind === "handoff" || isItemRoute(route));
   const { pathname } = usePageAddress();
   const conversationTree = conversationPage.tree;
   const treeViews = conversationPage.views;

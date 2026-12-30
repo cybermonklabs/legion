@@ -26,6 +26,9 @@ export function useThreadsLanding(
     ...messageQuery(route.key, item?.id),
     enabled: item?.kind === "message",
   }).data?.message;
+  const threadsAt = (record: string) =>
+    `${buildIssuePath({ key: route.key, kind: "threads", record })}${keptThreadsSwitch(search)}`;
+  if (threads && route.kind === "handoff") return threadsAt(route.handoffId);
   if (item === undefined || landing === undefined) return undefined;
   if (landing.kind !== "turn" && !(landing.kind === "redirect" && landing.owner === undefined)) {
     return undefined;
@@ -40,7 +43,5 @@ export function useThreadsLanding(
         : message === undefined
           ? undefined
           : (message.in_reply_to ?? message.id);
-  return thread === undefined
-    ? undefined
-    : `${buildIssuePath({ key: route.key, kind: "threads", record: thread })}${keptThreadsSwitch(search)}`;
+  return thread === undefined ? undefined : threadsAt(thread);
 }
