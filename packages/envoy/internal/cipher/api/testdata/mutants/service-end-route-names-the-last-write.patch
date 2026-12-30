@@ -1,0 +1,18 @@
+# service-end-route-names-the-last-write: the 503 names the half that was written last, and not the one that is not confirmed.
+# package: ./cmd/cipherd/
+# must fail: TestTheEndRouteAcrossTwoDatabases/one-database/a-side-that-refuses-the-write
+# must fail: TestTheEndRouteAcrossTwoDatabases/two-databases/a-side-that-refuses-the-write
+--- a/packages/envoy/internal/cipher/api/handlers_nats_ends.go
++++ b/packages/envoy/internal/cipher/api/handlers_nats_ends.go
+@@ -191,9 +191,9 @@
+ func unconfirmedEnd(atBroker, atLogin error) string {
+ 	const again = " Send the call again from a caller that this end does not name."
+ 	switch {
+-	case atBroker == nil:
++	case atLogin != nil:
+ 		return "HTTP refusal is stored. The end at the hub is not confirmed. The hub may still admit the ended pod or account." + again
+-	case atLogin == nil:
++	case atBroker != nil:
+ 		return "The end at the hub is stored. HTTP refusal is not confirmed. Broker routes may still accept the ended pod's or account's token." + again
+ 	}
+ 	return "Neither HTTP refusal nor the end at the hub is confirmed." + again

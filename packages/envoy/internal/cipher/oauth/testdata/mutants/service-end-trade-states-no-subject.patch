@@ -1,0 +1,14 @@
+# service-end-trade-states-no-subject: the open answer of a trade does not name the pod or the account of its subject.
+# package: ./internal/cipher/api/
+# must fail: TestTheOpenAnswerOfATradeAndOfAPaneCallClosesWithItsOrigins/a_trade_of_a_pod
+# must fail: TestTheOpenAnswerOfATradeAndOfAPaneCallClosesWithItsOrigins/a_trade_of_a_Google_account
+--- a/packages/envoy/internal/cipher/oauth/exchange.go
++++ b/packages/envoy/internal/cipher/oauth/exchange.go
+@@ -710,7 +710,6 @@
+ 		}
+ 		if err == nil {
+ 			session.Origin, err = p.platformOrigin(subjectTokenType, subjectToken)
+-			openanswer.State(ctx, session.Origin.Platform())
+ 		}
+ 		// The machine is named here and not by its own decision, which comes after the trade has waited
+ 		// for Dispatch. An actor whose origin cannot be read is refused by admitTrade.
