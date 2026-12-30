@@ -8,7 +8,9 @@ body: |-
   for a call the runtime records as denied, and what its row's `toolUseResult` names: an edit's
   changed lines, or the to-do list with what changed in it. A call carries no start time and no
   `in_progress`, since Claude Code records no start of a tool call. MCP and other tools are
-  `other`. Frames without these fields are as before.
+  `other`. A result whose row's record reaches the view only after that result was sent carries
+  no view, reads failed where it was denied, and keeps the end time the stream itself saw, until
+  the page is built again. Frames without these fields are as before.
 time: 2026-12-29T23:01:43Z
 custom:
   Issue: LINUX-2501
