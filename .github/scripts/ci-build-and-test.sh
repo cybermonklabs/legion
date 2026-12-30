@@ -62,7 +62,11 @@ ci_bazel_run() {
       "${bazel_locale[@]}" "$ci_bazel_binary" "${argv[@]}" 3>&2 2>&1 >&4 4>&- | ci_bazel_said || ended=("${PIPESTATUS[@]}"); } 4>&1 || ended=(1 0)
     status=${ended[0]}
     printf '%s\n' "$status" > "$state/$command.exit" || unwritten=1
-    if [[ -n ${ci_bazel_remote[*]-} ]] && ! bash "$script_dir/build-service.sh" publish "$BEP_DIR"; then
+    # A stopped client (a timeout, Bazel's 8, a signal) can leave its server still writing the files, so
+    # they stay private: snapshot_sizes counts what the server wrote until then, and publish_events runs
+    # after it.
+    if [[ -n ${ci_bazel_remote[*]-} ]] && (( status != 8 && status != 124 && status < 128 )) &&
+      ! bash "$script_dir/build-service.sh" publish "$BEP_DIR"; then
       echo '::error::build-service.sh could not publish every event file. The rest stay private.' >&2 || :
     fi
     # 137 is also the status of a client that something else killed.

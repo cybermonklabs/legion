@@ -43,7 +43,14 @@ for arg; do
     --build_event_json_file=*) jq -cn '{optionsParsed: {cmdLine: $ARGS.positional}}' --args -- "$@" > "${arg#*=}" ;;
     --execution_log_compact_file=*) printf 'spawn %s\n' "$*" | zstd -qf -o "${arg#*=}" ;;
   esac
+  # A server that goes on writing the event file through its descriptor after the client stopped:
+  # once $FAKE_BAZEL_LATE.go exists, it adds an event and makes $FAKE_BAZEL_LATE.done.
+  if [[ $arg == --build_event_json_file=* && -n ${FAKE_BAZEL_LATE-} ]]; then
+    (exec 5>> "${arg#*=}"; until [[ -e $FAKE_BAZEL_LATE.go ]]; do sleep 0.1; done
+      printf '%s\n' '{"before_stop":1}' >&5; : > "$FAKE_BAZEL_LATE.done") < /dev/null > /dev/null 2>&1 &
+  fi
 done
+exit "${FAKE_BAZEL_EXIT:-0}"
 SH
 chmod +x "$work/bin/curl" "$work/bin/bazel"
 
@@ -312,20 +319,52 @@ check "publish exits 0 with both files, and neither names a private value" \
 check "they keep their sizes" "$(is "$(wc -c < "$run_dir/bazel-bep/bep.json"):$(zstd -dqc "$run_dir/bazel-bep/test-exec.binpb.zst" | wc -c)" \
   "$json_size:$plain_size")"
 
-echo "An event that a cut-off write ends inside a value is masked to its end, in both kinds of file:"
+echo "An event file that a cut-off write ends inside a value is masked from its last line's start; a cut log stays private:"
 run_dir=$work/cut
 mkdir -p "$run_dir/build-service/raw" "$run_dir/bazel-bep"
 printf '%s\n' "$long" "$short" > "$run_dir/build-service/redact"
 printf '{"id":1}\n{"image":"%s' "${long:0:${#long}-8}" > "$run_dir/build-service/raw/bep.json"
-printf 'spawn %s' "${long:0:${#long}-8}" | zstd -qc > "$run_dir/build-service/raw/test-exec.binpb.zst"
-check "control: both cut-off files name the private host" "$(is "$(grep -lr registry.private.test "$run_dir/build-service/raw" |
-  wc -l):$(zstd -dqc "$run_dir/build-service/raw/test-exec.binpb.zst" | grep -c registry.private.test)" 2:1)"
+whole=$(printf 'spawn %s\n' "$long" | zstd -qc | wc -c)
+printf 'spawn %s\n' "$long" | zstd -qc | head -c $((whole - 6)) > "$run_dir/build-service/raw/test-exec.binpb.zst"
+check "control: the cut event file names the private host, and zstd refuses the cut log" "$(is "$(
+  grep -c registry.private.test "$run_dir/build-service/raw/bep.json"):$(
+  zstd -dqc "$run_dir/build-service/raw/test-exec.binpb.zst" > /dev/null 2>&1 || echo refused)" 1:refused)"
 cut_status=0
 RUNNER_TEMP="$run_dir" bash "$script" publish > /dev/null 2>&1 || cut_status=$?
-check "publish exits 0, neither file names the host, and both keep their sizes and the whole first event" "$(is "$cut_status:$(
-  grep -c registry "$run_dir/bazel-bep/bep.json"):$(zstd -dqc "$run_dir/bazel-bep/test-exec.binpb.zst" | grep -c registry):$(
-  wc -c < "$run_dir/bazel-bep/bep.json"):$(zstd -dqc "$run_dir/bazel-bep/test-exec.binpb.zst" | wc -c):$(sed -n 1p "$run_dir/bazel-bep/bep.json")" \
-  "0:0:0:$((19 + ${#long} - 8)):$((6 + ${#long} - 8)):{\"id\":1}")"
+check "the event file names no private value and keeps its size and its whole first event" "$(is "$cut_status:$(
+  named "$run_dir/bazel-bep"):$(wc -c < "$run_dir/bazel-bep/bep.json"):$(sed -n 1p "$run_dir/bazel-bep/bep.json")" \
+  "3:0:$((19 + ${#long} - 8)):{\"id\":1}")"
+check "the cut log stays private and is named" "$(is "$(inputs "$run_dir/build-service/raw"):$(
+  grep -c '^test-exec.binpb.zst: zstd exited' "$run_dir/bazel-bep/REDACTION-FAILED.txt")" 1:1)"
+
+echo "A whole execution log whose last byte is the first byte of a value is published unchanged:"
+run_dir=$work/whole
+mkdir -p "$run_dir/build-service/raw" "$run_dir/bazel-bep"
+printf '%s\n' "$long" > "$run_dir/build-service/redact"
+printf 'spawn\x80\xb1\x91d' > "$work/whole.bin"
+zstd -qc "$work/whole.bin" > "$run_dir/build-service/raw/test-exec.binpb.zst"
+whole_status=0
+RUNNER_TEMP="$run_dir" bash "$script" publish > /dev/null 2>&1 || whole_status=$?
+check "publish exits 0 and the log keeps every byte" "$(is "$whole_status:$(
+  zstd -dqc "$run_dir/bazel-bep/test-exec.binpb.zst" | cmp - "$work/whole.bin" 2>&1 && echo same)" 0:same)"
+
+echo "A stopped command's files stay private, so the size snapshot counts what Bazel's server wrote after it:"
+for code in 8 124 137 143 0; do
+  run_dir=$work/stopped-$code
+  FAKE_BAZEL_EXIT=$code FAKE_BAZEL_LATE=$run_dir/server step_test "$run_dir" "$work/bin" "$secret"
+  kept=$(inputs "$run_dir/build-service/raw")
+  : > "$run_dir/server.go"
+  for _ in {1..100}; do if [[ -e $run_dir/server.done ]]; then break; fi; sleep 0.1; done
+  RUNNER_TEMP="$run_dir" bash "$script_dir/ci-build-and-test.sh" sizes
+  RUNNER_TEMP="$run_dir" bash "$script_dir/ci-build-and-test.sh" publish > /dev/null 2>&1
+  want=2:1 label="exit $code: both files stay private; the snapshot and the published file hold the later event"
+  if [[ $code == 0 ]]; then
+    want=0:0 label="control, exit 0: Bazel ended, so publish ran at once and an event written after it is lost"
+  fi
+  check "$label" "$(is "$(test -e "$run_dir/server.done" && echo written):$kept:$(< "$run_dir/ci-build-and-test/bep.size"):$(
+    grep -c before_stop "$run_dir/bazel-bep/bep.json"):$(named "$run_dir/bazel-bep")" \
+    "written:${want%:*}:$(wc -c < "$run_dir/bazel-bep/bep.json"):${want#*:}:0")"
+done
 
 echo "Compressed bytes that Bazel adds after publish first looks at a file are not published as plain text:"
 run_dir=$work/late

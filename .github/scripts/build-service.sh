@@ -136,24 +136,28 @@ def clean(data):
     return mask(data)[0]
 
 
-def unfinished(data):
-    """How many bytes at the end of data start a value and stop before its end, as a cut-off write leaves them."""
-    return max((size for value in values for size in range(1, len(value)) if data.endswith(value[:size])), default=0)
+def cut_off(data):
+    """Where the last line of event text starts when a cut-off write left it without its newline.
+
+    Bazel ends each JSON event with a newline. Only the last keep bytes can hold the start of a value that
+    the cut left, and data holds at least those."""
+    return len(data) if data.endswith(b'\n') else data.rfind(b'\n') + 1
 
 
-def stream(read, write):
+def stream(read, write, text):
     """Copies read's bytes to write masked, until the first read that returns nothing.
 
     It holds back the last keep bytes as read, not masked, so that a value that starts in them is found
-    whole with the next bytes; held carries the spans that already cover some of them. At the end it
-    also masks the start of a value that a cut-off write left there."""
+    whole with the next bytes; held carries the spans that already cover some of them. At the end of event
+    text it also masks a last line that a cut-off write left. A cut execution log needs no such step: zstd
+    refuses a frame that stops early."""
     tail, held = b'', []
     while True:
         chunk = read(CHUNK)
         data = tail + chunk
         masked, spans = mask(data, held)
         if not chunk:
-            cut = len(data) - unfinished(data)
+            cut = cut_off(data) if text else len(data)
             write(masked[:cut] + b'x' * (len(data) - cut))
             return
         cut = max(len(data) - keep, 0)
@@ -179,13 +183,13 @@ def redact(source, target):
         with open(target, 'wb') as out:
             if head != ZSTD:
                 pending, ended = [head], len(head) < len(ZSTD)
-                stream(lambda size: pending.pop() if pending else b'' if ended else os.read(fd, size), out.write)
+                stream(lambda size: pending.pop() if pending else b'' if ended else os.read(fd, size), out.write, True)
             else:
                 os.lseek(fd, 0, os.SEEK_SET)
                 unzip = subprocess.Popen(['zstd', '-dqc'], stdin=fd, stdout=subprocess.PIPE)
                 rezip = subprocess.Popen(['zstd', '-qc'], stdin=subprocess.PIPE, stdout=out)
                 try:
-                    stream(unzip.stdout.read, rezip.stdin.write)
+                    stream(unzip.stdout.read, rezip.stdin.write, False)
                 finally:
                     rezip.stdin.close()
                 if unzip.wait() or rezip.wait():
