@@ -2,9 +2,11 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -26,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/workerevent"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -56,8 +60,11 @@ type readyWorkerRig struct {
 
 	client   *readyWorkerDispatch
 	tasks    *workflowRuntime
-	snapshot dispatch.WorkflowSnapshot
-	slot     dispatch.WorkflowTaskSlot
+	queue    *taskIssueQueue
+	endLife  context.CancelFunc
+	taskLogs *syncBuffer
+	passMu   sync.Mutex
+	passes   []*taskPass
 }
 
 func newReadyWorkerBase(t *testing.T) *readyWorkerRig {
@@ -148,25 +155,123 @@ type readyWorkerDispatch struct {
 	store     *store.Store
 	team      string
 	placement report.Placement
+	mu        sync.Mutex
+	snapshot  dispatch.WorkflowSnapshot
 	retired   []claim.TaskLaunch
+}
+
+func readyWorkerAttemptIn(s *dispatch.WorkflowSnapshot, id string) *dispatch.WorkflowAttempt {
+	for i := range s.Attempts {
+		if s.Attempts[i].ID == id {
+			return &s.Attempts[i]
+		}
+	}
+	return nil
+}
+
+func (d *readyWorkerDispatch) copied() dispatch.WorkflowSnapshot {
+	s := d.snapshot
+	s.Tasks = slices.Clone(s.Tasks)
+	s.Attempts = slices.Clone(s.Attempts)
+	for i := range s.Attempts {
+		s.Attempts[i].Launches = slices.Clone(s.Attempts[i].Launches)
+	}
+	return s
+}
+
+func (d *readyWorkerDispatch) read() dispatch.WorkflowSnapshot {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.copied()
+}
+
+func (d *readyWorkerDispatch) slot() dispatch.WorkflowTaskSlot {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.snapshot.Tasks[0]
+}
+
+func (d *readyWorkerDispatch) change(edit func(*dispatch.WorkflowSnapshot)) int64 {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	edit(&d.snapshot)
+	d.snapshot.Revision++
+	return d.snapshot.Revision
+}
+
+func (d *readyWorkerDispatch) wasRetired(l claim.TaskLaunch) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Contains(d.retired, l)
+}
+
+func (d *readyWorkerDispatch) WorkflowSnapshot(_ context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if issue != d.snapshot.Issue {
+		return dispatch.WorkflowSnapshot{}, fmt.Errorf("read the workflow of %s, want %s", issue, d.snapshot.Issue)
+	}
+	return d.copied(), nil
+}
+
+func (d *readyWorkerDispatch) ListIssues(_ context.Context, project string, _ []string) ([]dispatch.IssueSummary, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if project != d.snapshot.Project {
+		return nil, fmt.Errorf("list the issues of %s, want %s", project, d.snapshot.Project)
+	}
+	return []dispatch.IssueSummary{{Key: d.snapshot.Issue, Status: d.snapshot.Status, HandedOver: true, LastSeq: d.snapshot.Revision}}, nil
+}
+
+func (*readyWorkerDispatch) OutsideTaskGrants(context.Context, string) ([]dispatch.OutsideTaskGrant, error) {
+	return nil, nil
 }
 
 func (d *readyWorkerDispatch) ConfirmTaskLaunch(ctx context.Context, issue, attempt string, number uint64, binding report.Binding) (report.Confirmation, error) {
 	l, err := d.store.ReadTaskLaunch(ctx, claim.TaskLaunch{Issue: issue, Task: readyWorkerTask, Attempt: attempt, Launch: number}, d.team)
-	if err != nil || binding.TeamRun != d.team || binding.BindingID != l.BindingID || l.EndedAt != nil {
-		return report.Confirmation{}, fmt.Errorf("unexpected confirmation of launch %d of %s/%s: binding=%+v launch=%+v err=%v",
-			number, issue, attempt, binding, l, err)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	a := readyWorkerAttemptIn(&d.snapshot, attempt)
+	at := -1
+	if a != nil {
+		at = slices.IndexFunc(a.Launches, func(row dispatch.WorkflowLaunch) bool { return row.Number == number })
 	}
-	return report.Confirmation{Placement: &d.placement}, nil
+	previous := claim.TaskLaunch{Issue: issue, Task: readyWorkerTask, Attempt: attempt, Launch: number - 1}
+	if err != nil || a == nil || binding.TeamRun != d.team || binding.BindingID != l.BindingID || l.EndedAt != nil ||
+		number > 1 && !slices.Contains(d.retired, previous) ||
+		at >= 0 && (a.Launches[at].Retired || a.Launches[at].BindingID != binding.BindingID) {
+		return report.Confirmation{}, fmt.Errorf("unexpected confirmation of launch %d of %s/%s: binding=%+v launch=%+v retired=%v err=%v",
+			number, issue, attempt, binding, l, d.retired, err)
+	}
+	if at < 0 {
+		placement := d.placement
+		a.Launches = append(a.Launches, dispatch.WorkflowLaunch{Number: number, BindingID: binding.BindingID, Placement: &placement})
+		at = len(a.Launches) - 1
+		d.snapshot.Revision++
+	}
+	if binding.Session != "" && a.Launches[at].Session != binding.Session {
+		a.Launches[at].Session = binding.Session
+		d.snapshot.Revision++
+	}
+	placement := d.placement
+	return report.Confirmation{Placement: &placement}, nil
 }
 
 func (d *readyWorkerDispatch) RetireReportLaunch(ctx context.Context, issue, attempt string, number uint64) (report.Retirement, error) {
 	key := claim.TaskLaunch{Issue: issue, Task: readyWorkerTask, Attempt: attempt, Launch: number}
 	l, err := d.store.ReadTaskLaunch(ctx, key, d.team)
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	if err != nil || l.EndedAt == nil {
 		return report.Retirement{}, fmt.Errorf("retirement of launch %d of %s/%s has no durable end: launch=%+v err=%v", number, issue, attempt, l, err)
 	}
+	if a := readyWorkerAttemptIn(&d.snapshot, attempt); a != nil {
+		for i := range a.Launches {
+			a.Launches[i].Retired = a.Launches[i].Retired || a.Launches[i].Number == number
+		}
+	}
 	d.retired = append(d.retired, key)
+	d.snapshot.Revision++
 	return report.Retirement{}, nil
 }
 
@@ -192,16 +297,17 @@ func newTaskReadyWorkerRig(t *testing.T) *readyWorkerRig {
 	if err := rig.st.RecordTaskTake(ctx, take, readyWorkerAttempt); err != nil {
 		t.Fatalf("record the taken task: %v", err)
 	}
+	slot := dispatch.WorkflowTaskSlot{Key: readyWorkerTask, TeamRun: take.TeamRun, Attempt: readyWorkerAttempt, LaunchReady: true, ReadinessRevision: 6}
 	rig.client = &readyWorkerDispatch{store: rig.st, team: take.TeamRun,
-		placement: report.Placement{Workspace: "issue", PlaceKey: rig.issue.Key, Repository: rig.issue.Repo}}
-	rig.tasks = &workflowRuntime{pool: rig.pool, bootStore: rig.st, dispatch: rig.client, dispatchProject: "LEGION", projectID: "legion",
-		outbox: &outbox{supervisor: rig.sup}}
-	rig.snapshot = dispatch.WorkflowSnapshot{Issue: rig.issue.Key, Project: "LEGION", Open: true,
-		Attempts: []dispatch.WorkflowAttempt{readyWorkerAttemptOf(readyWorkerAttempt, take.TeamRun, "Test it.")}}
-	rig.slot = dispatch.WorkflowTaskSlot{Key: readyWorkerTask, TeamRun: take.TeamRun, Attempt: readyWorkerAttempt, LaunchReady: true, ReadinessRevision: 6}
+		placement: report.Placement{Workspace: "issue", PlaceKey: rig.issue.Key, Repository: rig.issue.Repo},
+		snapshot: dispatch.WorkflowSnapshot{Issue: rig.issue.Key, Project: "LEGION", Open: true, Status: "in_progress", Labeled: true, Revision: 6,
+			Attempts: []dispatch.WorkflowAttempt{readyWorkerAttemptOf(readyWorkerAttempt, take.TeamRun, "Test it.")},
+			Tasks:    []dispatch.WorkflowTaskSlot{slot}}}
+	rig.taskLogs = &syncBuffer{}
+	rig.startTasks(rig.sup, 0)
 
-	rig.reconcile("start the tester's first process")
-	if l := rig.latest(); l.Launch != 1 || l.Claim != rig.token || l.ProcessGeneration == 0 || rig.starts() != 1 {
+	rig.notify("the daemon reads the tester's taken task", func(*dispatch.WorkflowSnapshot) {})
+	if l := rig.awaitProcess(1, ""); l.Claim != rig.token || rig.starts() != 1 {
 		t.Fatalf("the first launch is %+v after %d starts, want launch 1 with the tester's one process", l, rig.starts())
 	}
 	_, unpin, found, err := rig.sup.MachineOf(ctx, rig.token)
@@ -210,39 +316,138 @@ func newTaskReadyWorkerRig(t *testing.T) *readyWorkerRig {
 	}
 	t.Cleanup(unpin)
 	rig.boot()
-	rig.given(1)
+	rig.awaitTask(1)
 	return rig
 }
 
-func (r *readyWorkerRig) reconcile(stage string) {
+type taskPass struct {
+	saw   supervise.Claim
+	ended bool
+}
+
+func (r *readyWorkerRig) startTasks(sup *supervisor, boot int64) {
+	r.t.Helper()
+	life, end := context.WithCancel(r.t.Context())
+	r.t.Cleanup(end)
+	work := &workflowRuntime{pool: r.pool, bootStore: r.st, dispatch: r.client, dispatchProject: "LEGION", projectID: "legion",
+		outbox: &outbox{supervisor: sup}, log: jsonLogger(r.taskLogs), life: life}
+	queue, err := newTaskIssueQueue(work, r.client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
+		pass := &taskPass{}
+		if m, held := sup.Machine(r.token); held {
+			pass.saw = m.View().Claim
+		}
+		r.passMu.Lock()
+		r.passes = append(r.passes, pass)
+		r.passMu.Unlock()
+		err := work.settleTaskDeliveries(ctx, snapshot)
+		if err == nil {
+			err = work.launchSelectedTask(ctx, snapshot, snapshot.Tasks[0])
+		}
+		r.passMu.Lock()
+		pass.ended = true
+		r.passMu.Unlock()
+		return err
+	})
+	if err != nil {
+		r.t.Fatalf("make the task queue: %v", err)
+	}
+	queue.life, queue.bootPass = life, boot
+	work.taskIssues = queue
+	go queue.runRoster(pg.Worker(life, pg.ClassSupervise))
+	sup.OnDurableState((&workflowRuntime{pool: r.pool, records: r.records, handlers: []intake.Handler{r.engine}, log: jsonLogger(r.taskLogs),
+		bootStore: r.st, life: life, taskIssues: queue}).claimDurableState)
+	r.tasks, r.queue, r.endLife = work, queue, end
+}
+
+func (r *readyWorkerRig) endTasks() {
+	r.sup.OnDurableState(func(supervise.Claim, supervise.ClaimState) {})
+	r.endLife()
+}
+
+func (r *readyWorkerRig) await(what string, holds func() bool) {
+	r.t.Helper()
+	var trouble []string
+	testwait.Eventually(r.t, what, func() bool {
+		trouble = trouble[:0]
+		for _, line := range strings.Split(r.taskLogs.String(), "\n") {
+			if strings.Contains(line, `"level":"WARN"`) || strings.Contains(line, `"level":"ERROR"`) {
+				trouble = append(trouble, line)
+			}
+		}
+		return len(trouble) != 0 || holds()
+	})
+	if len(trouble) != 0 {
+		r.t.Fatalf("waiting for %s, the task workflow logged: %v", what, trouble)
+	}
+}
+
+func (r *readyWorkerRig) notify(what string, edit func(*dispatch.WorkflowSnapshot)) {
+	r.t.Helper()
+	read := make(chan error, 1)
+	hint := intake.IssueHint{Issue: r.issue.Key, Revision: r.client.change(edit), Reload: true}
+	if err := r.queue.enqueue(r.t.Context(), hint, func(err error) { read <- err }); err != nil {
+		r.t.Fatalf("%s: offer the issue's read: %v", what, err)
+	}
+	if err := testwait.Receive(r.t, what+": the issue's read to end", read); err != nil {
+		r.t.Fatalf("%s: %v", what, err)
+	}
+}
+
+func (r *readyWorkerRig) passSawTheEnd() {
+	r.t.Helper()
+	generation := r.claim().Generation
+	r.await(fmt.Sprintf("a task pass that saw process %d end", generation), func() bool {
+		r.passMu.Lock()
+		defer r.passMu.Unlock()
+		return slices.ContainsFunc(r.passes, func(p *taskPass) bool {
+			return p.ended && p.saw.Generation == generation && !p.saw.ProcessEndedAt().IsZero()
+		})
+	})
+}
+
+func (r *readyWorkerRig) bootRoster(boot int64) {
+	r.t.Helper()
+	r.queue.requestRoster()
+	event := bootPassEvent("LEGION", boot)
+	r.await("the boot's first task roster pass to end", func() bool {
+		var marked bool
+		if err := r.pool.QueryRow(context.Background(), `select exists (select 1 from processed_events where source = 'daemon' and event_id = $1)`,
+			event).Scan(&marked); err != nil {
+			r.t.Fatalf("read the boot pass mark: %v", err)
+		}
+		return marked
+	})
+}
+
+func (r *readyWorkerRig) awaitProcess(number uint64, gone string) store.SavedTaskLaunch {
 	r.t.Helper()
 	ctx := context.Background()
-	if err := r.tasks.settleTaskDeliveries(ctx, r.snapshot); err != nil {
-		r.t.Fatalf("%s: settle the task deliveries: %v", stage, err)
-	}
-	if err := r.tasks.launchSelectedTask(ctx, r.snapshot, r.slot); err != nil {
-		r.t.Fatalf("%s: %v", stage, err)
-	}
+	var l store.SavedTaskLaunch
+	r.await(fmt.Sprintf("launch %d's process", number), func() bool {
+		var found bool
+		var err error
+		if l, found, err = r.st.LatestTaskLaunch(ctx, r.issue.Key, readyWorkerTask, r.client.slot().Attempt); err != nil {
+			r.t.Fatalf("read the task's latest launch: %v", err)
+		}
+		if !found || l.Launch != number || l.ProcessGeneration == 0 {
+			return false
+		}
+		c, found, err := r.st.ReadClaim(ctx, r.token)
+		if err != nil {
+			r.t.Fatalf("read the tester's claim: %v", err)
+		}
+		return found && c.Generation == l.ProcessGeneration && c.Locator != nil && c.Locator.Incarnation != gone
+	})
 	r.follow()
 	if r.machine != nil {
 		testwait.Returns(r.t, "the tester's machine's decisions in flight to end", r.machine.Wait)
 	}
-}
-
-func (r *readyWorkerRig) current() *dispatch.WorkflowAttempt {
-	r.t.Helper()
-	for i := range r.snapshot.Attempts {
-		if r.snapshot.Attempts[i].ID == r.slot.Attempt {
-			return &r.snapshot.Attempts[i]
-		}
-	}
-	r.t.Fatalf("the snapshot holds no attempt %s", r.slot.Attempt)
-	return nil
+	return l
 }
 
 func (r *readyWorkerRig) latest() store.SavedTaskLaunch {
 	r.t.Helper()
-	l, found, err := r.st.LatestTaskLaunch(context.Background(), r.issue.Key, readyWorkerTask, r.slot.Attempt)
+	l, found, err := r.st.LatestTaskLaunch(context.Background(), r.issue.Key, readyWorkerTask, r.client.slot().Attempt)
 	if err != nil || !found {
 		r.t.Fatalf("read the task's latest launch: found=%t err=%v", found, err)
 	}
@@ -263,21 +468,16 @@ func (r *readyWorkerRig) handle(events ...supervise.Event) {
 	testwait.Returns(r.t, "the tester's machine's decisions in flight to end", r.machine.Wait)
 }
 
-func (r *readyWorkerRig) given(number uint64) *supervise.Delivery {
+func (r *readyWorkerRig) awaitTask(number uint64) *supervise.Delivery {
 	r.t.Helper()
-	attempt := r.current()
-	for i := range attempt.Launches {
-		attempt.Launches[i].Retired = attempt.Launches[i].Number < number
-	}
-	attempt.Launches = append(attempt.Launches, dispatch.WorkflowLaunch{Number: number, Placement: &r.client.placement})
-	r.reconcile(fmt.Sprintf("bind launch %d to the tester's ready process", number))
 	var held supervise.Claim
-	testwait.Eventually(r.t, fmt.Sprintf("the task of launch %d to be acknowledged", number), func() bool {
+	r.await(fmt.Sprintf("the task of launch %d to be acknowledged", number), func() bool {
 		held = r.claim()
-		return held.Pending != nil && !held.Pending.DeliveredAt.IsZero()
+		p := held.Pending
+		return p != nil && p.TaskLaunch != nil && p.TaskLaunch.Launch == number && !p.DeliveredAt.IsZero()
 	})
 	if l := r.latest(); l.Launch != number || l.EndedAt != nil || l.ProcessGeneration != held.Generation || l.Session != held.Session ||
-		held.Pending.ID != l.BindingID || held.Pending.TaskLaunch == nil || *held.Pending.TaskLaunch != l.TaskLaunch {
+		held.Pending.ID != l.BindingID || *held.Pending.TaskLaunch != l.TaskLaunch {
 		r.t.Fatalf("the tester of session %q at generation %d holds %+v, want the task of launch %d under its binding: %+v",
 			held.Session, held.Generation, held.Pending, number, l)
 	}
@@ -296,9 +496,9 @@ func (r *readyWorkerRig) workTheLaunch(status string) store.SavedTaskLaunch {
 		supervise.StreamTurnEnd{Claim: r.token},
 		supervise.StreamPromptResult{Claim: r.token, DeliveryID: pending.ID, AgentInvoked: true, Status: status},
 	)
-	testwait.Eventually(r.t, fmt.Sprintf("the turn's end to leave the task of launch %d owed", l.Launch), func() bool {
+	testwait.Eventually(r.t, fmt.Sprintf("the turn's end to leave the task of launch %d owed and run", l.Launch), func() bool {
 		c := r.claim()
-		return c.State != supervise.StateWorking && c.Pending != nil && c.Pending.ID == l.BindingID
+		return c.State != supervise.StateWorking && c.Pending != nil && c.Pending.ID == l.BindingID && c.Pending.Ran
 	})
 	r.report()
 	return l
@@ -307,12 +507,11 @@ func (r *readyWorkerRig) workTheLaunch(status string) store.SavedTaskLaunch {
 func (r *readyWorkerRig) reportTheLaunch() {
 	r.t.Helper()
 	l := r.latest()
-	r.current().Report = &report.Receipt{ID: "report-" + l.BindingID, Issue: r.issue.Key, Run: l.Attempt, Launch: l.Launch,
-		Session: l.Session, Status: report.Accepted}
-	r.reconcile("settle the reported task")
-	if held := r.claim().Pending; held != nil {
-		r.t.Fatalf("after its report the tester holds %+v, want the reported task settled", held)
-	}
+	r.notify("Dispatch accepts the launch's report", func(s *dispatch.WorkflowSnapshot) {
+		readyWorkerAttemptIn(s, l.Attempt).Report = &report.Receipt{ID: "report-" + l.BindingID, Issue: r.issue.Key, Run: l.Attempt,
+			Launch: l.Launch, Session: l.Session, Status: report.Accepted}
+	})
+	r.await("the reported task to settle", func() bool { return r.claim().Pending == nil })
 }
 
 func (r *readyWorkerRig) retireNotice() {
@@ -338,50 +537,59 @@ func (r *readyWorkerRig) retireNotice() {
 func (r *readyWorkerRig) taskComeBack(displaced bool, session string) (ended, next store.SavedTaskLaunch) {
 	r.t.Helper()
 	ended = r.latest()
+	gone := r.claim().Locator.Incarnation
 	r.observe(runtime.Gone, displaced)
-	r.reconcile("retire the ended launch and start the next")
-	next = r.latest()
-	if next.Launch != ended.Launch+1 || next.Claim != r.token || next.ProcessGeneration <= ended.ProcessGeneration ||
-		!slices.Contains(r.client.retired, ended.TaskLaunch) {
-		r.t.Fatalf("after the come-back the launch is %+v and the retired launches %v, want launch %d with a new process and launch %d retired",
-			next, r.client.retired, ended.Launch+1, ended.Launch)
+	next = r.awaitProcess(ended.Launch+1, gone)
+	if next.Claim != r.token || next.ProcessGeneration <= ended.ProcessGeneration || !r.client.wasRetired(ended.TaskLaunch) {
+		r.t.Fatalf("after the come-back the launch is %+v, want launch %d with a new process and launch %d retired in Dispatch",
+			next, ended.Launch+1, ended.Launch)
 	}
 	r.bootSession(session)
 	r.retireNotice()
-	r.given(next.Launch)
+	r.awaitTask(next.Launch)
 	return ended, r.latest()
 }
 
-func (r *readyWorkerRig) outboxText() string {
+func (r *readyWorkerRig) resumedThenStartedFresh(from int, session string) {
 	r.t.Helper()
-	rows, err := r.pool.Query(context.Background(), "select kind, payload::text from outbox where "+notStateRows+" order by id")
+	var starts []string
+	for _, call := range r.rt.Calls()[from:] {
+		if (call.Method == "Resume" || call.Method == "Spawn") && call.Spec.Claim == r.token {
+			starts = append(starts, fmt.Sprintf("%s(%q, %q)", call.Method, call.Spec.ResumeSessionID, call.Spec.ResumeSessionFile))
+		}
+	}
+	if want := []string{fmt.Sprintf("Resume(%q, %q)", session, "/tmp/tester.jsonl"), `Spawn("", "")`}; !slices.Equal(starts, want) {
+		r.t.Fatalf("the tester was started by %v, want a resume of the saved session from its file and then a fresh spawn: %v", starts, want)
+	}
+}
+
+func (r *readyWorkerRig) rowsBesideExecutionEnd(ended store.SavedTaskLaunch) []string {
+	r.t.Helper()
+	rows, err := r.pool.Query(context.Background(), "select kind, issue, payload::text from outbox where "+notStateRows+" order by id")
 	if err != nil {
 		r.t.Fatalf("read the outbox: %v", err)
 	}
 	defer rows.Close()
-	var text []string
+	var others []string
+	allowed := true
 	for rows.Next() {
-		var kind, payload string
-		if err := rows.Scan(&kind, &payload); err != nil {
+		var kind, issue, payload string
+		if err := rows.Scan(&kind, &issue, &payload); err != nil {
 			r.t.Fatalf("read an outbox row: %v", err)
 		}
-		text = append(text, kind+" "+payload)
+		var end workerevent.TaskLaunchExecution
+		if allowed && kind == workerevent.TaskLaunchExecutionKind && issue == ended.Issue && json.Unmarshal([]byte(payload), &end) == nil &&
+			end.SourceIssue == ended.Issue && end.Attempt == ended.Attempt && end.Launch == ended.Launch &&
+			end.Execution.TeamRun == ended.TeamRun && end.Execution.BindingID == ended.BindingID && end.Execution.EndedAt != nil {
+			allowed = false
+			continue
+		}
+		others = append(others, kind+" "+issue+" "+payload)
 	}
 	if err := rows.Err(); err != nil {
 		r.t.Fatalf("read the outbox: %v", err)
 	}
-	return fmt.Sprint(text)
-}
-
-func (r *readyWorkerRig) rowsBesideExecutionEnd(ended claim.TaskLaunch) int {
-	r.t.Helper()
-	var rows int
-	if err := r.pool.QueryRow(context.Background(), `select count(*) from outbox where `+notStateRows+`
-		and not (kind = $1 and payload->>'attempt' = $2 and (payload->>'launch')::bigint = $3)`,
-		string(record.OutboxKindTaskLaunchExecution), ended.Attempt, int64(ended.Launch)).Scan(&rows); err != nil {
-		r.t.Fatalf("count the outbox rows: %v", err)
-	}
-	return rows
+	return others
 }
 
 var taskComeBacks = map[string]bool{
@@ -479,19 +687,6 @@ func (r *readyWorkerRig) noCompletedPhase() {
 	}
 }
 
-func (r *readyWorkerRig) gaveNoTask(reason string) {
-	r.t.Helper()
-	launch := r.claim().Generation
-	lines := linesOf(r.t, r.logs, workflow.ReadyNoTaskLine)
-	for _, line := range lines {
-		if line["reason"] == reason && line["launch"] == float64(launch) {
-			return
-		}
-	}
-	r.t.Fatalf("the ready of launch %d logged no line %q with reason %q; its lines of that message: %v",
-		launch, workflow.ReadyNoTaskLine, reason, lines)
-}
-
 func (r *readyWorkerRig) relaunched() int { return len(resumesOf(r.rt, r.token)) }
 
 func (r *readyWorkerRig) observe(kind runtime.ObservationKind, displaced bool) {
@@ -529,7 +724,7 @@ func TestACompletedPhaseTaskIsNotRepeatedOnTheSameSession(t *testing.T) {
 			prompts, starts := len(rig.conn.Prompts()), rig.starts()
 
 			rig.observe(runtime.Gone, displaced)
-			rig.reconcile("the pass after the reported tester's process ended")
+			rig.passSawTheEnd()
 			rig.run()
 
 			if l, got := rig.latest(), rig.starts(); l.Launch != 1 || got != starts {
@@ -552,13 +747,15 @@ func TestEveryComeBackDeliversOwedWorkWithinTwoMinutes(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			rig := newTaskReadyWorkerRig(t)
 			rig.workTheLaunch("")
+			firstReady := rig.claim().LastReady
 			_, next := rig.taskComeBack(displaced, "ses-tester")
 			got := rig.claim()
-			if got.Pending == nil || got.Pending.ID != next.BindingID || got.Pending.DeliveredAt.IsZero() || got.LastReady.IsZero() {
-				t.Fatalf("the returned worker has ready %v and pending %+v, want its acknowledged owed task under launch %d", got.LastReady, got.Pending, next.Launch)
+			if got.Pending == nil || got.Pending.ID != next.BindingID || got.Pending.DeliveredAt.IsZero() || !got.LastReady.After(firstReady) {
+				t.Fatalf("the returned worker has ready %v (the first process's was %v) and pending %+v, want the new process's ready and its acknowledged owed task under launch %d",
+					got.LastReady, firstReady, got.Pending, next.Launch)
 			}
 			if elapsed := got.Pending.DeliveredAt.Sub(got.LastReady); elapsed < 0 || elapsed > taskWithinOfReady {
-				t.Fatalf("the task was acknowledged %s after ready, want within %s", elapsed, taskWithinOfReady)
+				t.Fatalf("the task was acknowledged %s after the new process's ready, want within %s", elapsed, taskWithinOfReady)
 			}
 		})
 	}
@@ -575,9 +772,9 @@ func TestAComeBackWithATaskStillPendingGivesNoSecondCopy(t *testing.T) {
 
 			first, second := rig.taskComeBack(displaced, "ses-tester")
 
-			if rows, relaunched := rig.rowsBesideExecutionEnd(first.TaskLaunch), rig.relaunched(); rows != 0 || relaunched != 1 {
-				t.Fatalf("the come-back of a tester that holds its task relaunched the session %d times and left %d outbox rows beside launch %d's execution end, want one relaunch and no other row: %s",
-					relaunched, rows, first.Launch, rig.outboxText())
+			if others, relaunched := rig.rowsBesideExecutionEnd(first), rig.relaunched(); len(others) != 0 || relaunched != 1 {
+				t.Fatalf("the come-back of a tester that holds its task relaunched the session %d times and left outbox rows %v beside one execution end of launch %d, want one relaunch and no other row",
+					relaunched, others, first.Launch)
 			}
 			var given []string
 			for _, prompt := range rig.conn.Prompts() {
@@ -588,7 +785,9 @@ func TestAComeBackWithATaskStillPendingGivesNoSecondCopy(t *testing.T) {
 			if want := []string{first.BindingID, second.BindingID}; !slices.Equal(given, want) {
 				t.Fatalf("the task was sent under %v, want once to each launch, under %v: %+v", given, want, rig.conn.Prompts())
 			}
-			rig.gaveNoTask(workflow.ReadyNoTaskTaskSynchronized)
+			if lines := linesOf(t, rig.logs, workflow.ReadyNoTaskLine); len(lines) != 0 {
+				t.Fatalf("the workflow engine handled the task claim's ready, want the task workflow to own it: %v", lines)
+			}
 		})
 	}
 }
@@ -597,9 +796,10 @@ func TestAReplacementWithAMissingSessionReceivesThePhaseTask(t *testing.T) {
 	t.Parallel()
 	rig := newTaskReadyWorkerRig(t)
 	rig.workTheLaunch("completed")
-	prompts := len(rig.conn.Prompts())
+	prompts, calls := len(rig.conn.Prompts()), len(rig.rt.Calls())
 	rig.rt.ScriptResume(fake.SpawnResult{Err: runtime.ErrSessionFileMissing})
 	_, next := rig.taskComeBack(true, "ses-replacement")
+	rig.resumedThenStartedFresh(calls, "ses-tester")
 	if held := rig.claim(); held.Session != "ses-replacement" || next.Session != "ses-replacement" {
 		t.Fatalf("the replacement is session %q and launch %d records session %q, want both the replacement session", held.Session, next.Launch, next.Session)
 	}
@@ -677,20 +877,23 @@ func TestANewerPhaseEntryIsDeliveredAfterACompletedTask(t *testing.T) {
 	rig.workTheLaunch("completed")
 	rig.reportTheLaunch()
 	const newTask = "Test the revised entry."
-	rig.current().Current = false
-	revised := readyWorkerAttemptOf(readyWorkerRevisedAttempt, rig.slot.TeamRun, newTask)
-	revised.Previous = readyWorkerAttempt
-	rig.snapshot.Attempts = append(rig.snapshot.Attempts, revised)
-	rig.slot.Attempt = readyWorkerRevisedAttempt
 	before, starts := len(rig.conn.Prompts()), rig.starts()
+	gone := rig.claim().Locator.Incarnation
 	rig.observe(runtime.Gone, false)
-	rig.reconcile("start the tester for the revised attempt")
-	if l := rig.latest(); l.Launch != 1 || l.ProcessGeneration == 0 || rig.starts() != starts+1 {
+	rig.passSawTheEnd()
+	rig.notify("Dispatch revises the tester's attempt", func(s *dispatch.WorkflowSnapshot) {
+		readyWorkerAttemptIn(s, readyWorkerAttempt).Current = false
+		revised := readyWorkerAttemptOf(readyWorkerRevisedAttempt, s.Tasks[0].TeamRun, newTask)
+		revised.Previous = readyWorkerAttempt
+		s.Attempts = append(s.Attempts, revised)
+		s.Tasks[0].Attempt = readyWorkerRevisedAttempt
+	})
+	if l := rig.awaitProcess(1, gone); rig.starts() != starts+1 {
 		t.Fatalf("the revised attempt's launch is %+v after %d starts, want launch 1 with one new process", l, rig.starts()-starts)
 	}
 	rig.boot()
 	rig.retireNotice()
-	held := rig.given(1)
+	held := rig.awaitTask(1)
 	rig.noCompletedPhase()
 	if !strings.Contains(held.Task, newTask) || held.TaskLaunch.Attempt != readyWorkerRevisedAttempt {
 		t.Fatalf("the tester holds %+v, want the revised attempt's task", held)
@@ -700,14 +903,21 @@ func TestANewerPhaseEntryIsDeliveredAfterACompletedTask(t *testing.T) {
 	}
 }
 
-func bootAfterTask(t *testing.T, reported, missing, legacy bool) (rig *readyWorkerRig, prompts, starts int) {
+type bootedTester struct {
+	*readyWorkerRig
+	promptsBefore, startsBefore, callsBefore int
+	gone                                     string
+}
+
+func bootAfterTask(t *testing.T, reported, missing, legacy bool) bootedTester {
 	t.Helper()
-	rig = newTaskReadyWorkerRig(t)
+	rig := newTaskReadyWorkerRig(t)
 	ctx := context.Background()
 	rig.workTheLaunch("completed")
 	if reported {
 		rig.reportTheLaunch()
 	}
+	rig.endTasks()
 	rig.handle(supervise.RequestEnd{Claim: rig.token})
 	if legacy {
 		tag, err := rig.pool.Exec(ctx, `update claims set completed_phase_session = 'ses-tester', completed_phase_generation = 1,
@@ -721,17 +931,21 @@ func bootAfterTask(t *testing.T, reported, missing, legacy bool) (rig *readyWork
 	if err != nil || !found || saved.State != supervise.StateQueued {
 		t.Fatalf("stored claim = %+v, found %v, err %v; want the suspended tester", saved, found, err)
 	}
+	b := bootedTester{readyWorkerRig: rig}
+	if saved.Locator != nil {
+		b.gone = saved.Locator.Incarnation
+	}
 	rig.restart(saved)
 	if missing {
 		rig.rt.ScriptResume(fake.SpawnResult{Err: runtime.ErrSessionFileMissing})
 	}
-	prompts, starts = len(rig.conn.Prompts()), rig.starts()
+	b.promptsBefore, b.startsBefore, b.callsBefore = len(rig.conn.Prompts()), rig.starts(), len(rig.rt.Calls())
 	if _, err := intake.ApplyFact(ctx, rig.pool, "daemon", "resume-proof-boot", intake.DaemonBooted{Boot: 1}, rig.engine); err != nil {
 		t.Fatalf("apply the daemon boot: %v", err)
 	}
 	rig.run()
-	rig.reconcile("the boot's pass over the tester's task")
-	return rig, prompts, starts
+	rig.bootRoster(1)
+	return b
 }
 
 func (r *readyWorkerRig) restart(saved supervise.Claim) {
@@ -745,62 +959,64 @@ func (r *readyWorkerRig) restart(saved supervise.Claim) {
 	sup.deps.TaskClaim, sup.deps.TaskProcessHeld = r.st.HasTaskClaim, r.st.TaskProcessHeld
 	sup.deps.StepStands = (&workflowRuntime{pool: r.pool, records: r.records}).stepStands
 	sup.deps.Conns.(*fake.Conns).Register(r.token, r.conn)
-	sup.OnDurableState((&workflowRuntime{pool: r.pool, records: r.records, handlers: []intake.Handler{r.engine}, log: quietLogger()}).claimDurableState)
 	if _, err := sup.restore(ctx, []supervise.Claim{saved}); err != nil {
 		r.t.Fatalf("restore the tester: %v", err)
 	}
-	r.sup, r.runner.supervisor, r.tasks.outbox.supervisor = sup, sup, sup
+	if _, held := sup.Machine(r.token); !held {
+		r.t.Fatal("the restored supervisor holds no machine for the tester")
+	}
+	r.sup, r.runner.supervisor = sup, sup
 	_, unpin, found, err := sup.MachineOf(ctx, r.token)
 	if err != nil || !found {
-		r.t.Fatalf("load the restored tester: found=%t err=%v", found, err)
+		r.t.Fatalf("pin the restored tester: found=%t err=%v", found, err)
 	}
 	r.t.Cleanup(unpin)
 	r.machine, _ = sup.Machine(r.token)
+	r.startTasks(sup, 1)
 }
 
 func TestDaemonBootRestoresTheWorkerWithoutRepeatingItsCompletedTask(t *testing.T) {
 	t.Parallel()
-	rig, prompts, starts := bootAfterTask(t, true, false, false)
-	held := rig.claim()
+	b := bootAfterTask(t, true, false, false)
+	held := b.claim()
 	if held.State != supervise.StateQueued || held.Session != "ses-tester" || held.Pending != nil {
 		t.Fatalf("the restored tester is %s in session %q holding %+v, want it queued in its session with no repeated task", held.State, held.Session, held.Pending)
 	}
-	if l, got := rig.latest(), rig.starts(); l.Launch != 1 || got != starts {
-		t.Fatalf("daemon boot left launch %d and started the tester %d times, want launch 1 and no start", l.Launch, got-starts)
+	if l, got := b.latest(), b.starts(); l.Launch != 1 || got != b.startsBefore {
+		t.Fatalf("daemon boot left launch %d and started the tester %d times, want launch 1 and no start", l.Launch, got-b.startsBefore)
 	}
-	if got := len(rig.conn.Prompts()); got != prompts {
-		t.Fatalf("daemon boot sent %d prompts, want %d without a repeated task", got, prompts)
+	if got := len(b.conn.Prompts()); got != b.promptsBefore {
+		t.Fatalf("daemon boot sent %d prompts, want %d without a repeated task", got, b.promptsBefore)
 	}
 }
 
 func TestDaemonBootDeliversWorkWhenTheSavedSessionIsMissing(t *testing.T) {
 	t.Parallel()
-	rig, prompts, starts := bootAfterTask(t, false, true, false)
-	if l := rig.latest(); l.Launch != 2 || l.ProcessGeneration == 0 || rig.starts() <= starts {
-		t.Fatalf("daemon boot left launch %+v after %d starts, want launch 2 with a new process for the owed task", l, rig.starts()-starts)
-	}
-	rig.bootSession("ses-boot-replacement")
-	rig.retireNotice()
-	rig.given(2)
-	if held := rig.claim(); held.Session != "ses-boot-replacement" {
+	b := bootAfterTask(t, false, true, false)
+	b.awaitProcess(2, b.gone)
+	b.resumedThenStartedFresh(b.callsBefore, "ses-tester")
+	b.bootSession("ses-boot-replacement")
+	b.retireNotice()
+	b.awaitTask(2)
+	if held := b.claim(); held.Session != "ses-boot-replacement" {
 		t.Fatalf("the owed task went to session %q, want the replacement session", held.Session)
 	}
-	if got := len(rig.conn.Prompts()); got <= prompts {
-		t.Fatalf("the replacement received no task after boot: %d prompts before and %d after", prompts, got)
+	if got := len(b.conn.Prompts()); got <= b.promptsBefore {
+		t.Fatalf("the replacement received no task after boot: %d prompts before and %d after", b.promptsBefore, got)
 	}
 }
 
 func TestDaemonBootRecoversACompletionWithNoWorkRevision(t *testing.T) {
 	t.Parallel()
-	rig, prompts, starts := bootAfterTask(t, false, false, true)
-	if l := rig.latest(); l.Launch != 2 || l.ProcessGeneration == 0 || rig.starts() <= starts {
-		t.Fatalf("daemon boot left launch %+v after %d starts, want launch 2 with a new process for the owed task", l, rig.starts()-starts)
+	b := bootAfterTask(t, false, false, true)
+	if l := b.awaitProcess(2, b.gone); b.starts() <= b.startsBefore {
+		t.Fatalf("daemon boot left launch %+v after %d starts, want launch 2 with a new process for the owed task", l, b.starts()-b.startsBefore)
 	}
-	rig.boot()
-	rig.retireNotice()
-	rig.given(2)
-	if got := len(rig.conn.Prompts()); got <= prompts {
-		t.Fatalf("the legacy completion suppressed the task: %d prompts before and %d after", prompts, got)
+	b.boot()
+	b.retireNotice()
+	b.awaitTask(2)
+	if got := len(b.conn.Prompts()); got <= b.promptsBefore {
+		t.Fatalf("the legacy completion suppressed the task: %d prompts before and %d after", b.promptsBefore, got)
 	}
 }
 
