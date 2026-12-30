@@ -7,8 +7,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func TestAQuestionWithAnIDIsItsTypistsWhereTheDocumentCannotBeRead(t *testing.T) {
@@ -160,6 +164,55 @@ func TestTheFirstQuestionTypedAfterALoadIsItsTypistsWhereTheDocumentCannotBeRend
 
 	if author := askAuthorByQuestion(t, service, artifactID, "With an id?"); author != bob {
 		t.Errorf("Bob's question is by %s, want bob", author.ID)
+	}
+}
+
+func TestAQuestionKeepsItsTypistWhileItsBlockCannotBeReadAlone(t *testing.T) {
+	t.Parallel()
+	question := func(id, text string) string {
+		return fmt.Sprintf(":::ask{#%s urgency=\"med\" multiple=\"false\"}\n%s\n:::\n", id, text)
+	}
+	alice, bob, carol := model.Actor{Kind: "user", ID: "alice"}, model.Actor{Kind: "user", ID: "bob"}, model.Actor{Kind: "user", ID: "carol"}
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "Kept.\n")
+	settleCurrentGeneration(t, service, artifactID)
+	editAsBrowserPeer(t, service, artifactID, 1, alice, appendBlocks(t, question("alices", "Alice's question?")))
+	_, bobsEdit := peerEdit(t, service.srv.GetDoc(artifactID), appendBlocks(t, question("bobs", "Bob's question?")))
+	apply := func(connection uint64, actor model.Actor, update []byte) {
+		service.addConnection(artifactID, connection, actor)
+		defer service.removeConnection(artifactID, connection)
+		if err := crdt.ApplyUpdateV1(service.srv.GetDoc(artifactID), update, "peer"); err != nil {
+			t.Fatalf("apply %s's edit to the room: %v", actor.ID, err)
+		}
+	}
+	editAlicesText := func(connection uint64, actor model.Actor, change func(*crdt.Transaction, *crdt.YXmlText)) {
+		peer := newDocumentCopy()
+		testcleanup.Add(t, peer.Destroy)
+		if err := crdt.ApplyUpdateV1(peer, crdt.EncodeStateAsUpdateV1(service.srv.GetDoc(artifactID), nil), nil); err != nil {
+			t.Fatalf("sync %s's copy from the room: %v", actor.ID, err)
+		}
+		text := firstPageText(t, elementOfType(t, peer.GetXmlFragment(fragmentName), "ask"))
+		apply(connection, actor, docspeer.Transact(peer, func(tx *crdt.Transaction) { change(tx, text) }))
+	}
+
+	editAlicesText(1, alice, func(tx *crdt.Transaction, text *crdt.YXmlText) {
+		text.InsertEmbed(tx, 0, map[string]any{"unreadable": true}, nil)
+	})
+	waitForLandedAppends(t, service, artifactID)
+	if err := service.Evict(t.Context(), artifactID); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.warmLiveDocument(t.Context(), artifactID); err != nil {
+		t.Fatal(err)
+	}
+	apply(2, bob, bobsEdit)
+	editAlicesText(3, carol, func(tx *crdt.Transaction, text *crdt.YXmlText) { text.Delete(tx, 0, 1) })
+	settleCurrentGeneration(t, service, artifactID)
+	settleCurrentGeneration(t, service, artifactID)
+
+	if author := askAuthorByQuestion(t, service, artifactID, "Alice's question?"); author != alice {
+		t.Errorf("Alice's question is by %s after Carol made its block readable again, want alice", author.ID)
 	}
 }
 
