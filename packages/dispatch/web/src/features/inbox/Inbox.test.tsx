@@ -12607,7 +12607,7 @@ const INBOX_RETRY_SURFACES: readonly InboxRetrySurface[] = [
   {
     a: "ask-a",
     answered: answerAskSnoozes,
-    code: "ASK_NOT_FOUND",
+    code: "SNOOZE_INVALID",
     doubt: { made: "saved", what: "the snooze" },
     kept: {
       label: "Ask snoozed",
@@ -12620,10 +12620,10 @@ const INBOX_RETRY_SURFACES: readonly InboxRetrySurface[] = [
     route: "/?item=ask-a",
     withoutKey: {
       retry: true,
-      said: 'Dispatch has not confirmed the snooze: it may have been saved. Dispatch\'s last answer: "ask not found". A Retry sends the same change again, which is the same however often it is made.',
-      status: 404,
+      said: 'Dispatch has not confirmed the snooze: it may have been saved. Dispatch\'s last answer: "this ask cannot be snoozed". A Retry sends the same change again, which is the same however often it is made.',
+      status: 422,
     },
-    words: "ask not found",
+    words: "this ask cannot be snoozed",
   },
   {
     a: "ask-c",

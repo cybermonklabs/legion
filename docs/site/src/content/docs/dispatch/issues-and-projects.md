@@ -464,17 +464,19 @@ refusal shown after a lost answer reads that way.
 
 The place where you made the change says the same, and follows its line in the corner: a **Retry** or a
 **Discard** there changes what the page says too. If a **Retry** of a change that a reload interrupted
-is refused, both keep the reason until you choose **Discard** or a **Retry** succeeds; a new answer,
-approval, hand-on or snooze takes the place of a refused one too. If Dispatch read the change on that
-later try and refused it, most places give the reason and no **Retry**, and neither does the corner,
-since Dispatch would refuse the next try as well. A change for which Dispatch does not look for the
-first try, such as a pin or an unfollow, keeps its **Retry**, unless the answer itself says that no try
-can succeed, as for a question that is closed when you hand it to someone else. Such an answer takes
-the **Retry** away in both places even if no answer was lost before. A change that replaces a version,
-such as an edit of a comment or an upload whose page you have left, can also be refused because that
-version is no longer the current one. Its line in the corner then has only **Discard**: read what is
-there now, then make the change again. If Dispatch could not read the document that an upload would
-replace, nothing was uploaded, and **Retry** reads the document again.
+is refused, both keep the reason until you choose **Discard** or a **Retry** succeeds. A new answer,
+approval, hand-on or snooze takes the place of a refused one too. A refused change of an answer that
+was saved before, or a refused request for changes on a document, stays, since its line alone still
+has its words.
+
+Both offer **Retry** after a refusal as long as Dispatch can take the same change later. For example,
+a refusal because the issue is closed keeps it, since the issue can be reopened. They offer none where
+only a different change can succeed: the question is already answered or was edited since, the time of
+a snooze has passed, the text is too large, or a spec does not have the form it needs. A change that
+replaces a version, such as an edit of a comment or an upload whose page you have left, can also be
+refused because that version is no longer the current one. Its line in the corner then has only
+**Discard**: read what is there now, then make the change again. If Dispatch could not read the
+document that an upload would replace, nothing was uploaded, and **Retry** reads the document again.
 
 A closed issue takes no upload: the Artifacts tab's **Upload** says **This issue is closed. Reopen
 it to upload.** and picks no file, no key opens a file picker there, and a file dropped on it is

@@ -8,7 +8,6 @@ import { MemoryRouter } from "react-router-dom";
 import { jump, onFakeClock, settle } from "../../__tests__/fake-clock";
 import { pickIn } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { refusedNamingNoKey } from "../../__tests__/refused-before-key";
 import {
   keptBeforeReload,
   keptWriteOf,
@@ -1018,22 +1017,20 @@ test("a kept snooze's refused own Retry is the control's one alert, in Dispatch'
       .setup()
       .click(within(note.parentElement as HTMLElement).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(snoozed).toHaveBeenCalledTimes(2));
-    const words = "snoozed_until must be in the future";
+    const words = "this ask cannot be snoozed";
     await act(async () => {
-      refused.reject(refusedNamingNoKey(400, "SNOOZE_INPUT", words));
+      refused.reject(new ApiError(422, { code: "SNOOZE_INVALID", error: words }));
     });
     await waitFor(() => expect(screen.getAllByRole("alert")).toHaveLength(1));
     const alert = screen.getByRole("alert");
     expect(alert.textContent).toContain(words);
     expect(control).toContainElement(alert);
-    expect(within(control).queryByRole("button", { name: "Retry" })).toBeNull();
     const corner = screen.getByTestId("pending-writes");
     expect(corner).not.toContainElement(alert);
-    expect(within(corner).queryByRole("button", { name: "Retry" })).toBeNull();
     expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
     expect(
       within(corner).getByText(
-        `Not confirmed: Ask snoozed — it may have been saved. Dispatch's last answer: "${words}".`
+        `Not confirmed: Ask snoozed — it may have been saved. Dispatch's last answer: "${words}". A Retry sends the same change again, which is the same however often it is made.`
       )
     ).toBeInTheDocument();
     expect(within(corner).queryByRole("alert")).toBeNull();
