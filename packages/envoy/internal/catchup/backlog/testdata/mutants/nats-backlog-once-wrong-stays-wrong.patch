@@ -1,0 +1,10 @@
+# nats-backlog-once-wrong-stays-wrong: damage after an earlier beyond result leaves the session unable to ride.
+# package: ./internal/catchup/backlog/
+# must fail: TestChainWrongNewestCanBecomeDamaged
+--- a/packages/envoy/internal/catchup/backlog/mail.go
++++ b/packages/envoy/internal/catchup/backlog/mail.go
+@@ -500,3 +500,3 @@
+ 	}
+-	if found != FoundOther && found != FoundBeyond {
++	if found == FoundCopy {
+ 		w.wrong, w.shown, w.told = 0, 0, false

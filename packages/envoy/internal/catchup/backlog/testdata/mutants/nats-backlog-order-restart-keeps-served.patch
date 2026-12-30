@@ -1,0 +1,9 @@
+# nats-backlog-order-restart-keeps-served: a mailbox change keeps the served memory of its predecessor.
+# package: ./internal/catchup/backlog/
+# must fail: TestMailboxChangeForgetsServedRush
+--- a/packages/envoy/internal/catchup/backlog/mail.go
++++ b/packages/envoy/internal/catchup/backlog/mail.go
+@@ -158,3 +158,2 @@
+ 	m.mailbox, m.nears, m.fars, m.first, m.last = mailbox, sweep[T]{}, sweep[T]{}, 0, 0
+-	clear(m.served)
+ }

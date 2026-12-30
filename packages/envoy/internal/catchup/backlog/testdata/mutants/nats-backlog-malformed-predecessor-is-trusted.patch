@@ -1,0 +1,15 @@
+# nats-backlog-malformed-predecessor-is-trusted: a predecessor at or above the copy is accepted as a chain link.
+# package: ./internal/catchup/backlog/
+# must fail: TestChainMalformedPredecessorIsDamaged
+--- a/packages/envoy/internal/catchup/backlog/mail.go
++++ b/packages/envoy/internal/catchup/backlog/mail.go
+@@ -248,3 +248,3 @@
+ 	}
+-	if before >= number {
++	if false {
+ 		m.asksFor(now, w, number, w.blind)
+@@ -497,3 +497,3 @@
+ 	}
+-	if found == FoundCopy && text.BacklogBefore() >= text.BacklogNumber() {
++	if false {
+ 		found = FoundUnread

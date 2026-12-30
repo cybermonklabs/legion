@@ -1,0 +1,10 @@
+# nats-backlog-wave-restarts-after-fifteen-seconds: a wave keeps restarting after fifteen seconds.
+# package: ./internal/catchup/backlog/
+# must fail: TestFullPlay/three_hours_evenly_over_200_s
+--- a/packages/envoy/internal/catchup/backlog/position.go
++++ b/packages/envoy/internal/catchup/backlog/position.go
+@@ -30,3 +30,3 @@
+ 	p.prunesArrivals(now)
+-	return len(p.came) >= Rush && now.Sub(w.since) < RushHold
++	return len(p.came) >= Rush
+ }

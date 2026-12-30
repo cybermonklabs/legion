@@ -30,6 +30,7 @@ all_files()
         "./dispatchbody/...",
         "./dispatchwire/...",
         "./going/...",
+        "./internal/catchup/backlog/...",
         "./internal/cistore/...",
         "./internal/contracts/...",
         "./internal/dispatch/...",

@@ -1,0 +1,10 @@
+# nats-backlog-order-touch-loses-generation: the first riding generation is not touched.
+# package: ./internal/catchup/backlog/
+# must fail: TestReaderTouchKeepsRidingGeneration
+--- a/packages/envoy/internal/catchup/backlog/order.go
++++ b/packages/envoy/internal/catchup/backlog/order.go
+@@ -173,3 +173,3 @@
+ func (m *Mail[T]) touch(w *session[T]) {
+-	if w.order.owner != nil && w.order.generation <= w.order.owner.generation {
++	if w.order.owner != nil && w.order.generation < w.order.owner.generation {
+ 		w.rides = true

@@ -1,0 +1,316 @@
+package backlog
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+func chainPlay(t *testing.T, after uint64, whole, misfit bool, listed ...uint64) *fullPlay {
+	t.Helper()
+	p := newFullPlay(t, 0, 2)
+	p.fits = false
+	chainAsk(p, after, whole, misfit, listed...)
+	return p
+}
+
+func chainAsk(p *fullPlay, after uint64, whole, misfit bool, listed ...uint64) {
+	p.mail.Ask(p.clock(), 1, Request{SID: playSID(1), After: after, Listed: listed, Whole: whole, Misfit: misfit, Old: 100, Last: 99, Mailbox: "first", Rowed: p.clock().UnixNano()}, func(answer Answer[fullText]) {
+		p.said = append(p.said, fullPlaySaid{session: 1, answer: answer})
+	})
+}
+
+func chainSweep(t *testing.T, p *fullPlay, through, first uint64, copies ...fullText) {
+	t.Helper()
+	work := p.mail.Work(p.clock())
+	if work.Count == 0 {
+		t.Fatal("the required chain sweep was not scheduled")
+	}
+	var reads []Read[fullText]
+	for _, text := range copies {
+		if text.Number >= work.From && text.Number <= through {
+			reads = append(reads, Read[fullText]{Session: 1, Text: text})
+		}
+	}
+	p.mail.Brought(p.clock(), work, reads, through, first)
+}
+
+func chainLookup(t *testing.T, p *fullPlay, number uint64, finding Finding, before uint64) {
+	t.Helper()
+	lookup, ok := p.mail.NextLookup(p.clock())
+	if !ok || lookup.Number != number {
+		t.Fatalf("leader lookup = %d, %t; want %d", lookup.Number, ok, number)
+	}
+	p.mail.LookedUp(p.clock(), lookup, finding, fullText{Number: number, Before: before}, 1)
+}
+
+func chainAnswers(p *fullPlay) (copies, beside []uint64, losses []Answer[fullText]) {
+	for _, said := range p.said {
+		answer := said.answer
+		for _, text := range answer.Texts {
+			copies = append(copies, text.Number)
+		}
+		beside = append(beside, answer.Beside...)
+		if answer.Gone != 0 {
+			losses = append(losses, answer)
+		}
+	}
+	return copies, beside, losses
+}
+
+func chainFinish(t *testing.T, p *fullPlay) {
+	t.Helper()
+	if why := checkReaderOrder(p.mail); why != "" {
+		t.Fatal(why)
+	}
+	for _, said := range p.said {
+		p.mail.Answered(len(said.answer.Texts))
+	}
+	p.now += 2 * time.Minute
+	p.mail.Tick(p.clock())
+	if state := p.mail.Stats(); state.Held != 0 || state.Waiting != 0 || state.Answering != 0 {
+		t.Fatalf("finished chain retains %+v", state)
+	}
+}
+
+func TestChainPassesByChecksPredecessor(t *testing.T) {
+	for _, finding := range []Finding{FoundCopy, FoundUnread} {
+		t.Run(fmt.Sprint(finding), func(t *testing.T) {
+			p := chainPlay(t, 0, true, false, 4, 2, 1)
+			for range 2 {
+				chainSweep(t, p, 4, 1, fullText{1, 0}, fullText{3, 1}, fullText{4, 2})
+			}
+			chainLookup(t, p, 2, finding, 1)
+			if work := p.mail.Work(p.clock()); work.Count != 0 {
+				var reads []Read[fullText]
+				for _, text := range []fullText{{3, 1}, {4, 2}} {
+					if text.Number >= work.From {
+						reads = append(reads, Read[fullText]{Session: 1, Text: text})
+					}
+				}
+				p.mail.Brought(p.clock(), work, reads, 4, 1)
+			}
+			if finding != FoundCopy {
+				chainAsk(p, 1, true, false, 4, 2)
+			}
+			copies, beside, losses := chainAnswers(p)
+			if finding == FoundCopy {
+				if !slices.Equal(copies, []uint64{1, 2, 4}) || !slices.Equal(beside, []uint64{3}) || len(losses) != 0 {
+					t.Fatalf("copies %v, beside %v, losses %v; want 1,2,4 and only beside 3", copies, beside, losses)
+				}
+			} else if len(losses) != 1 || losses[0].Gone != 2 || len(p.alerts) < 1 {
+				t.Fatalf("missing predecessor has losses %v and alerts %v", losses, p.alerts)
+			}
+			chainFinish(t, p)
+		})
+	}
+}
+
+func TestChainOmittedPredecessorIsDamaged(t *testing.T) {
+	p := chainPlay(t, 0, true, false, 3, 2, 1)
+	for range 2 {
+		chainSweep(t, p, 3, 1, fullText{3, 2})
+	}
+	chainLookup(t, p, 2, FoundUnread, 0)
+	chainLookup(t, p, 1, FoundCopy, 0)
+	chainSweep(t, p, 3, 1, fullText{3, 2})
+	chainAsk(p, 1, true, false, 3, 2)
+	copies, _, losses := chainAnswers(p)
+	if !slices.Equal(copies, []uint64{1, 3}) || len(losses) != 1 || losses[0].Gone != 2 || len(p.alerts) != 1 {
+		t.Fatalf("damaged omitted predecessor gives copies %v, losses %v, alerts %v; want 1,3 and only loss 2", copies, losses, p.alerts)
+	}
+	chainFinish(t, p)
+}
+
+func TestChainAsideRereadCountsOnce(t *testing.T) {
+	p := chainPlay(t, 0, false, false, 4, 3)
+	chainSweep(t, p, 4, 1, fullText{1, 0}, fullText{2, 1}, fullText{4, 3})
+	chainLookup(t, p, 3, FoundCopy, 1)
+	if work := p.mail.Work(p.clock()); work.Count != 0 {
+		var reads []Read[fullText]
+		for _, text := range []fullText{{3, 1}, {4, 3}} {
+			if text.Number >= work.From {
+				reads = append(reads, Read[fullText]{Session: 1, Text: text})
+			}
+		}
+		p.mail.Brought(p.clock(), work, reads, 4, 1)
+	}
+	copies, beside, losses := chainAnswers(p)
+	if !slices.Equal(copies, []uint64{1, 3, 4}) || !slices.Equal(beside, []uint64{2}) || len(losses) != 0 || p.mail.held != 3 {
+		t.Fatalf("copies %v, beside %v, losses %v, held %d; want 1,3,4, beside 2 and three charges", copies, beside, losses, p.mail.held)
+	}
+	chainFinish(t, p)
+}
+
+func TestChainWrongNewestCanBecomeDamaged(t *testing.T) {
+	p := chainPlay(t, 0, false, true, 9)
+	chainLookup(t, p, 9, FoundBeyond, 0)
+	p.now += QuestionHold
+	p.mail.Tick(p.clock())
+	chainAsk(p, 0, false, true, 9)
+	chainLookup(t, p, 9, FoundUnread, 0)
+	chainSweep(t, p, 9, 1, fullText{5, 0}, fullText{7, 5})
+	chainLookup(t, p, 9, FoundUnread, 0)
+	chainAsk(p, 7, false, true, 9)
+	_, _, losses := chainAnswers(p)
+	if len(losses) != 1 || losses[0].Gone != 9 || !strings.Contains(strings.Join(p.alerts, " "), "is damaged") {
+		t.Fatalf("the healed wrong row has losses %v, alerts %v", losses, p.alerts)
+	}
+	chainFinish(t, p)
+}
+
+func TestChainDistrustRetainsAside(t *testing.T) {
+	p := chainPlay(t, 0, true, false, 6, 5, 3, 1)
+	chainSweep(t, p, 4, 1, fullText{1, 0}, fullText{3, 1}, fullText{4, 1})
+	chainSweep(t, p, 5, 1)
+	w := p.mail.sessions[1]
+	if !w.distrusts || len(w.aside) != 1 || w.aside[0].Number != 4 || p.mail.held != 3 {
+		t.Fatalf("switch to a blind ride discarded an unresolved copy: %+v, held %d", w.aside, p.mail.held)
+	}
+	chainSweep(t, p, 6, 1, fullText{6, 4})
+	copies, beside, losses := chainAnswers(p)
+	if !slices.Equal(copies, []uint64{1, 4, 6}) || !slices.Equal(beside, []uint64{3}) || len(losses) != 0 {
+		t.Fatalf("copies %v, beside %v, losses %v; want 1,4,6 and beside 3", copies, beside, losses)
+	}
+	chainFinish(t, p)
+}
+
+func TestChainMalformedPredecessorIsDamaged(t *testing.T) {
+	for _, before := range []uint64{1, 50} {
+		for _, sweep := range []bool{false, true} {
+			t.Run(fmt.Sprintf("before_%d_sweep_%t", before, sweep), func(t *testing.T) {
+				p := chainPlay(t, 0, true, false, 1)
+				for range 2 {
+					if sweep {
+						chainSweep(t, p, 1, 1, fullText{1, before})
+					} else {
+						chainSweep(t, p, 1, 1)
+					}
+					chainLookup(t, p, 1, FoundCopy, before)
+				}
+				copies, _, losses := chainAnswers(p)
+				if len(copies) != 0 || len(losses) != 1 || losses[0].Gone != 1 || len(p.alerts) != 1 {
+					t.Fatalf("malformed copy gives copies %v, losses %v, alerts %v", copies, losses, p.alerts)
+				}
+				chainFinish(t, p)
+			})
+		}
+	}
+}
+
+func TestChainDamageRecoversListedCopies(t *testing.T) {
+	for _, before := range []uint64{3, 5} {
+		t.Run(fmt.Sprintf("six_names_%d", before), func(t *testing.T) {
+			p := chainPlay(t, 0, true, false, 8, 6, 3)
+			for range 2 {
+				chainSweep(t, p, 8, 1, fullText{3, 0})
+			}
+			chainLookup(t, p, 8, FoundUnread, 0)
+			chainLookup(t, p, 6, FoundCopy, before)
+			if before == 5 {
+				chainLookup(t, p, 5, FoundCopy, 3)
+			}
+			chainAsk(p, 6, true, false, 8)
+			copies, _, losses := chainAnswers(p)
+			want := []uint64{3, 6}
+			if before == 5 {
+				want = []uint64{3, 5, 6}
+			}
+			if !slices.Equal(copies, want) || len(losses) != 1 || losses[0].Gone != 8 || len(p.alerts) != 1 {
+				t.Fatalf("copies %v, losses %v, alerts %v; want %v and only loss 8", copies, losses, p.alerts, want)
+			}
+			if lookup, ok := p.mail.NextLookup(p.clock()); ok {
+				t.Fatalf("already recovered listed copy is asked for again: %+v", lookup)
+			}
+			chainFinish(t, p)
+		})
+	}
+}
+
+func TestChainUnfoundListedNumberJoinsLoss(t *testing.T) {
+	for _, finding := range []Finding{FoundUnread, FoundGone, FoundOther} {
+		t.Run(fmt.Sprint(finding), func(t *testing.T) {
+			p := chainPlay(t, 0, true, false, 8, 5, 3)
+			for range 2 {
+				chainSweep(t, p, 8, 1, fullText{3, 0})
+			}
+			chainLookup(t, p, 8, FoundUnread, 0)
+			chainLookup(t, p, 5, finding, 0)
+			chainAsk(p, 3, true, false, 8, 5)
+			copies, _, losses := chainAnswers(p)
+			if !slices.Equal(copies, []uint64{3}) || len(losses) != 1 || losses[0].Gone != 8 || len(p.alerts) != 1 {
+				t.Fatalf("copies %v, losses %v, alerts %v; want 3 and one loss through 8 with one alert", copies, losses, p.alerts)
+			}
+			chainFinish(t, p)
+		})
+	}
+}
+
+func TestChainLossStartsAtNamedCopy(t *testing.T) {
+	p := chainPlay(t, 0, true, false, 8, 3)
+	chainSweep(t, p, 8, 1, fullText{3, 0}, fullText{6, 3})
+	chainLookup(t, p, 8, FoundUnread, 0)
+	chainSweep(t, p, 8, 1)
+	chainLookup(t, p, 8, FoundUnread, 0)
+	chainAsk(p, 6, true, false, 8)
+	copies, _, losses := chainAnswers(p)
+	if !slices.Equal(copies, []uint64{3, 6}) || len(losses) != 1 || losses[0].Gone != 8 || losses[0].Behind != 3 {
+		t.Fatalf("copies %v, losses %+v; want 3,6 and loss 8 behind 3", copies, losses)
+	}
+	chainFinish(t, p)
+}
+
+func TestChainLossAfterConfirmedOffchainCopy(t *testing.T) {
+	p := chainPlay(t, 0, true, false, 8, 3)
+	chainSweep(t, p, 7, 1, fullText{3, 0}, fullText{6, 3}, fullText{7, 6})
+	p.now += RetryLeast
+	chainAsk(p, 0, true, false, 8, 3)
+	chainAsk(p, 6, true, false, 8)
+	chainSweep(t, p, 8, 1)
+	chainLookup(t, p, 8, FoundUnread, 0)
+	chainSweep(t, p, 8, 1)
+	chainLookup(t, p, 8, FoundUnread, 0)
+	chainAsk(p, 7, true, false, 8)
+	_, _, losses := chainAnswers(p)
+	if len(losses) != 1 || losses[0].Gone != 8 || losses[0].Behind != 0 {
+		t.Fatalf("loss after confirmed 6 = %+v; want 8 with no named entry above After", losses)
+	}
+	chainFinish(t, p)
+}
+
+func TestChainPassedCopyRequiresNamedLookup(t *testing.T) {
+	p := chainPlay(t, 0, true, false, 14, 8, 7)
+	for range 8 {
+		if work := p.mail.Work(p.clock()); work.Count != 0 {
+			var reads []Read[fullText]
+			for _, text := range []fullText{{7, 0}, {8, 7}, {11, 7}, {12, 11}, {14, 8}} {
+				if text.Number >= work.From {
+					reads = append(reads, Read[fullText]{Session: 1, Text: text})
+				}
+			}
+			p.mail.Brought(p.clock(), work, reads, 14, 1)
+		}
+		if lookup, ok := p.mail.NextLookup(p.clock()); ok {
+			if lookup.Number != 8 {
+				t.Fatalf("two off-chain copies ask for %d, want the named dependency 8", lookup.Number)
+			}
+			p.mail.LookedUp(p.clock(), lookup, FoundCopy, fullText{8, 7}, 1)
+		}
+		if copies, _, _ := chainAnswers(p); slices.Equal(copies, []uint64{7, 8, 14}) {
+			break
+		}
+	}
+	copies, beside, losses := chainAnswers(p)
+	slices.Sort(beside)
+	if !slices.Equal(copies, []uint64{7, 8, 14}) || !slices.Equal(beside, []uint64{11, 12}) || len(losses) != 0 {
+		t.Fatalf("two off-chain copies give copies %v, beside %v, losses %v", copies, beside, losses)
+	}
+	for _, said := range p.said {
+		if said.answer.RetryAfter != 0 {
+			t.Fatalf("complete healthy mailbox waits: %+v", said.answer)
+		}
+	}
+	chainFinish(t, p)
+}

@@ -1,0 +1,10 @@
+# nats-backlog-gets-old-copies-singly: old copies are fetched one by one.
+# package: ./internal/catchup/backlog/
+# must fail: TestFullPlay/five_sessions_with_ten_copies_each
+--- a/packages/envoy/internal/catchup/backlog/mail.go
++++ b/packages/envoy/internal/catchup/backlog/mail.go
+@@ -183,3 +183,3 @@
+ 	m.comesNear(w)
+-	m.joins(w)
++	m.asksFor(now, w, w.next(), false)
+ 	return w
