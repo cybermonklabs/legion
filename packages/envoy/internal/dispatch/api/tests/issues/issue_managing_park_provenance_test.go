@@ -25,7 +25,7 @@ func TestManagingParentCannotResumePersonStopFromTheSameSession(t *testing.T) {
 		})
 	}
 	person, architect := credential(false), credential(true)
-	patch := childStatusRoutes[1]
+	patch := testserver.ChildStatusRoutes[1]
 	personStopped := rig.Issue(t, nil, parent, "in_progress")
 	parentParked := rig.Issue(t, nil, parent, "in_progress")
 	apitest.RequireTaken(t, "the person parks using the session", patch.Write(t, rig, person, personStopped, "backlog", false), http.StatusOK)
@@ -59,7 +59,7 @@ func TestManagingParentRepeatingBacklogCannotTakeOverAPersonsPark(t *testing.T) 
 	testserver.SetChildStatusAsPerson(t, rig, child, "backlog")
 	before := childStatusSnapshotOf(t, rig, child, parent)
 	architect := rig.ProvenSession(t, apitest.ChildStatusArchitect)
-	patch := childStatusRoutes[0]
+	patch := testserver.ChildStatusRoutes[0]
 	apitest.RequireTaken(t, "a repeat of backlog by the parent", patch.Write(t, rig, architect, child, "backlog", false), http.StatusOK)
 	requireChildStatusRefusal(t, patch.Write(t, rig, architect, child, "todo", false), "STATUS_WRITE_NOT_PERMITTED", "a person stopped")
 	requireChildStatusUnchanged(t, rig, before, child, parent)

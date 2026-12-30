@@ -75,8 +75,14 @@ func nameAskStatements(t *testing.T, ctx context.Context, add func(name, sql str
 			add(name+" page", queued[1].SQL)
 		}
 	}
-	for _, of := range []*string{nil, &alice} {
-		add("asks.Waiting", QueuedCase(t, ctx, asks.Reader{Snoozes: alice}, asks.Waiting(nil, "", of, false))[0].SQL)
+	for _, viewer := range []model.Viewer{apitest.EveryProjectViewer, {}} {
+		ctx := core.WithHeldViewerForTest(ctx, viewer)
+		for _, of := range []*string{nil, &alice} {
+			add("asks.Waiting", QueuedCase(t, ctx, asks.Reader{Snoozes: alice}, asks.Waiting(nil, "", of, false))[0].SQL)
+		}
+		probe := new(apitest.StatementProbe)
+		_, _ = api.ServerAskReadsForTest(UnsentAskServer()).In(probe).ListOpen(ctx, nil, asks.OpenScope{}, nil)
+		add("asks.ListOpen", probe.Sql)
 	}
 	for index, queued := range QueuedBeside(t, ctx, model.Actor{}, []string{apitest.MissingReadID}) {
 		add(apitest.AskBesideNames[index], queued.SQL)
@@ -84,7 +90,4 @@ func nameAskStatements(t *testing.T, ctx context.Context, add func(name, sql str
 	for index, queued := range QueuedHistories(ctx, []string{apitest.MissingReadID}) {
 		add(apitest.AskHistoryNames[index], queued.SQL)
 	}
-	probe := new(apitest.StatementProbe)
-	_, _ = api.ServerAskReadsForTest(UnsentAskServer()).In(probe).ListOpen(ctx, nil, asks.OpenScope{}, nil)
-	add("asks.ListOpen", probe.Sql)
 }

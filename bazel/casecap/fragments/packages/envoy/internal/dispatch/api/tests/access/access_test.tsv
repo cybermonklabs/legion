@@ -96,8 +96,6 @@
 ["TestARequestLineNamesWhereItsCutCameFrom"]	300
 ["TestARestoredRequestsReasonNamesNoHiddenIssue"]	300
 ["TestAResultOfASeenIssueResolvesNoHiddenAncestorsCheck"]	300
-["TestAResultOnAPrivateProjectsCheckAnswersAsAMissingCheckToAnotherProjectsToken"]	300
-["TestAResultsTokenOfAPrivateProjectWritesItsResultsByItsList"]	300
 ["TestARevocationOnTheSameProcessIsRefusedAtTheNextRequest"]	300
 ["TestARevokedCredentialClosesItsSocketAtTheNextCheckAfterItsEntryEnds"]	300
 ["TestARouteThatResolvesNoCallerRecordsNoAuthTime"]	300
@@ -124,7 +122,6 @@
 ["TestAStatusChangeLeavesOutAPrivateProjectsIssue"]	300
 ["TestAStatusChangeWhoseIssueTurnedPrivateAnswersAsAMissingOne"]	300
 ["TestATokenFromItsExpiryOnGets401TokenExpired"]	300
-["TestATokenNamingAPrivateProjectWritesByItsListWhereNoDocumentIDIsNamed"]	300
 ["TestATokenNamingAPrivateProjectWritesOnlyWhatItsPersonReads"]	300
 ["TestATokensUseIsWrittenAtMostOnceAMinuteAcrossRefills"]	300
 ["TestAViewerWhoSeesARowWritesIt"]	300

@@ -555,7 +555,7 @@ func TestAPlanReviewPastItsLimitIsServiceUnavailable(t *testing.T) {
 	plan := w.ReadPlan(t, path)
 	hold := lockstep.HoldRow(t, w.Db, &lockstep.Hold{Name: "the run's row"}, `select 1 from going_runs where id = $1::uuid for update`, plan.Run)
 	const limit = 300 * time.Millisecond
-	err := api.ServerWithinReviewLimitForTest(w.Server, context.Background(), limit, func(ctx context.Context) error {
+	err := api.ServerWithinReviewLimitForTest(w.Server, testserver.AsRequestOf(w.Server, apitest.CommandWitnessAlice), limit, func(ctx context.Context) error {
 		_, err := api.ServerKeepGoingReviewForTest(w.Server, ctx, limit, plan.Run, model.Actor{Kind: "user", ID: apitest.CommandWitnessAlice}, *core.NewGoingGrantForTest(core.GoingGrantFieldsForTest{Kind: core.GoingGrantSignInForTest}),
 			api.GoingReviewInputForTest{Decision: "approve", Plan: plan.Number, Version: plan.Version, Rows: nil})
 		return err
@@ -609,7 +609,7 @@ func TestAPlanReviewWhoseCommitLostItsConnectionIsUnknownOnlyPastItsLimit(t *tes
 		}
 		gate.Arm(isCommit, atItsCommit)
 	})
-	_, lost := api.ServerKeepGoingReviewForTest(w.Server, context.Background(), time.Minute, plan.Run, person, signIn,
+	_, lost := api.ServerKeepGoingReviewForTest(w.Server, testserver.AsRequestOf(w.Server, apitest.CommandWitnessAlice), time.Minute, plan.Run, person, signIn,
 		api.GoingReviewInputForTest{Decision: "reject", Plan: plan.Number, Version: plan.Version})
 	var unknown *core.CommitUnknownErrorForTest
 	if !reached || !errors.As(lost, &unknown) {

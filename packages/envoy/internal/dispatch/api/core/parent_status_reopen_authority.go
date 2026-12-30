@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type closedIssueFields uint8
@@ -55,7 +56,11 @@ func (rule ParentStatusRule) decidePatchReopen(ctx context.Context, q Queryer, c
 		}
 		return reopenAsController, nil
 	}
-	if !rule.childReopenNeedsController(call.Writer, before, chain) {
+	needsController, err := rule.childReopenNeedsController(ctx, q, call.Writer, before, chain)
+	if err != nil {
+		return reopenNoCheck, err
+	}
+	if !needsController {
 		return reopenNoCheck, nil
 	}
 	if fields == closedStatus && call.Step == nil && call.WriteID == "" && call.Fields.ExpectedSeq != nil && call.Writer.ProvesProjectDaemon(before.Project) {
@@ -80,7 +85,8 @@ func (call IssueWriteCall) acceptancePreviousStatus(before, after model.Issue, c
 }
 
 func (call IssueWriteCall) canUndoAcceptanceClose(ctx context.Context, q Queryer, before model.Issue, chain []string) (undo, kept bool, err error) {
-	err = q.QueryRow(ctx, `
+	err = store.AsOwnerIn(ctx, q, store.OwnerWalksIssueTree, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
 		with child_close as (
 			select id, payload->>'acceptance_previous_status' = $2 and actor->>'id' = $3
 				and (payload->>'closed_at')::timestamptz = $4 as matches
@@ -99,23 +105,33 @@ func (call IssueWriteCall) canUndoAcceptanceClose(ctx context.Context, q Queryer
 					and (closer.actor->>'kind' = 'user' or (closer.payload->>'closed_by_person')::boolean is true)
 			)
 	`, before.Key, *call.Fields.Status, call.Writer.Actor.ID, before.ClosedAt, chain).Scan(&undo, &kept)
+	})
 	if err != nil {
 		return false, false, fmt.Errorf("read the current acceptance close of %s: %w", before.Key, err)
 	}
 	return undo, kept, nil
 }
 
-func (rule ParentStatusRule) childReopenNeedsController(writer IssueWriter, issue model.Issue, ancestors []string) bool {
+func (rule ParentStatusRule) childReopenNeedsController(ctx context.Context, q Queryer, writer IssueWriter, issue model.Issue, ancestors []string) (bool, error) {
 	if !rule.On() || issue.Parent == nil || writer.Actor == ParentStatusRuleActor || writer.Credential.IsPerson() {
-		return false
+		return false, nil
 	}
-	return rule.Holds(issue.Project) || slices.ContainsFunc(ancestors, func(key string) bool {
-		return rule.Holds(LegionProjectOf(key))
-	})
+	if rule.Holds(issue.Project) {
+		return true, nil
+	}
+	projects, err := ReadIssueProjects(ctx, q, ancestors)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(ancestors, func(key string) bool { return rule.Holds(projects[key]) }), nil
 }
 
 func (rule ParentStatusRule) RequireChildReopenAuthority(ctx context.Context, q Queryer, writer IssueWriter, issue model.Issue, above []string) error {
-	if !rule.childReopenNeedsController(writer, issue, above) {
+	needsController, err := rule.childReopenNeedsController(ctx, q, writer, issue, above)
+	if err != nil {
+		return err
+	}
+	if !needsController {
 		return nil
 	}
 	return requireChildReopenController(projectStatusControllerMatches(ctx, q, writer, issue.Project))

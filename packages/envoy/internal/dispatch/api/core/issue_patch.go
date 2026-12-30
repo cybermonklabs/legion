@@ -70,7 +70,7 @@ type UpdateIssueInput struct {
 
 type IssuePatchAnswer struct {
 	model.Issue
-	NeedsChange      *issueNeedsChange `json:"needs_change,omitempty"`
+	NeedsChange      *IssueNeedsChange `json:"needs_change,omitempty"`
 	AdmissionChecked bool              `json:"admission_checked,omitempty"`
 }
 
@@ -97,6 +97,7 @@ type IssueWriteCall struct {
 	Close          *issueCloseRequest `json:"-" dispatch:"private"`
 	WriteID        string             `json:"-" dispatch:"private"`
 	rankVisibility []byte
+	seenBlockers   []string
 }
 
 type IssueWriteCallStep struct {
@@ -205,7 +206,7 @@ type IssueWriteResult struct {
 	Closed          bool                      `json:"-" dispatch:"private"`
 	Withdrawn       []model.Ask               `json:"-" dispatch:"private"`
 	Moved           *StatusChangeMove         `json:"-" dispatch:"private"`
-	NeedsChange     *issueNeedsChange         `json:"-" dispatch:"private"`
+	NeedsChange     *IssueNeedsChange         `json:"-" dispatch:"private"`
 	ReopenedAbove   reopenedIssues            `json:"-" dispatch:"private"`
 	Displays        map[string]string         `json:"-" dispatch:"private"`
 	AdmissionReply  json.RawMessage           `json:"-" dispatch:"private"`
@@ -263,7 +264,7 @@ func StatusWriteLocksDependencies(prior string, open bool, status string) bool {
 }
 
 func IssuesWaitingOn(ctx context.Context, tx pgx.Tx, blockers []string) ([]string, error) {
-	notices, err := events.IssueEligibilityNotices(ctx, tx, blockers, IssueEligibilityActor)
+	notices, err := ReadEligibilityNotices(ctx, tx, blockers)
 	if err != nil {
 		return nil, err
 	}
@@ -277,7 +278,7 @@ func IssuesWaitingOn(ctx context.Context, tx pgx.Tx, blockers []string) ([]strin
 // issueEligibilityActor writes the issue.eligibility_changed notice on each open issue a blocker
 // waits: the notice is Dispatch's, never the blocker's writer's, whose project a reader of the
 // waiting issue may not see.
-var IssueEligibilityActor = model.Actor{Kind: "system", ID: "issue-eligibility"}
+var issueEligibilityActor = model.Actor{Kind: "system", ID: "issue-eligibility"}
 
 type issueWriteRead struct {
 	changesBlockers               bool
@@ -319,10 +320,10 @@ func ReadIssueWrite(ctx context.Context, q Queryer, call IssueWriteCall) (issueW
 		return issueWriteRead{}, Errorf(apicode.BlockedByInput, "%s cannot be set beside needs_add or needs_remove", input.Waits.field)
 	}
 	var err error
-	if read.waits, err = resolveIssueWaits(input.Waits); err != nil {
+	if read.waits, err = resolveIssueWaits(input.Waits, call.seenBlockers...); err != nil {
 		return issueWriteRead{}, err
 	}
-	if read.blockerAdds, read.blockerRemoves, err = normalizeNeedsChange(input.NeedsAdd, input.NeedsRemove); err != nil {
+	if read.blockerAdds, read.blockerRemoves, err = normalizeNeedsChange(input.NeedsAdd, input.NeedsRemove, call.seenBlockers); err != nil {
 		return issueWriteRead{}, err
 	}
 	if input.Advances != nil {
@@ -437,7 +438,16 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 	if s.Deps.Store != nil {
 		pool = s.Deps.Store.Pool
 	}
-	read, err := ReadIssueWrite(ctx, pool, call)
+	var read issueWriteRead
+	var err error
+	if AdmittedIssueWriteProject(ctx) == "" {
+		read, err = ReadIssueWrite(ctx, pool, call)
+	} else {
+		err = s.ReadIssueWritePreflight(ctx, func(q Queryer) (err error) {
+			read, err = ReadIssueWrite(ctx, q, call)
+			return err
+		})
+	}
 	if err != nil {
 		return IssueWriteResult{}, err
 	}
@@ -488,7 +498,15 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 			}
 		}()
 	}
-	if err := verifiedRead.lockDeployInputs(ctx, tx); err != nil {
+	if err := GoingMutation(ctx).PrepareIssueWrite(ctx, tx); err != nil {
+		return IssueWriteResult{}, err
+	}
+	if verifiedRead != nil {
+		err = lockCloseDeploys(ctx, tx, verifiedRead.comparisons.deploys)
+	} else {
+		err = LockCloseReads(ctx, tx, call.CloseRead)
+	}
+	if err != nil {
 		return IssueWriteResult{}, err
 	}
 	documentCtx, ledger := s.Deps.Docs.Join(ctx, tx)
@@ -518,7 +536,9 @@ func (s *Server) readCloseBeforeWrite(ctx context.Context, q Queryer, call *Issu
 	if err := probeEqualMove(ctx, q, *call); err != nil {
 		return nil, err
 	}
-	if err := refuseP0BeforeSettlement(ctx, q, call.Writer, call.Key, read.p0()); err != nil {
+	if err := s.ReadIssueWritePreflight(ctx, func(q Queryer) error {
+		return refuseP0BeforeSettlement(ctx, q, call.Writer, call.Key, read.p0())
+	}); err != nil {
 		return nil, err
 	}
 	if !call.Close.needsManagingParent() {
@@ -561,7 +581,7 @@ func (s *Server) PrepareIssueWrite(
 	mutation := GoingMutation(ctx)
 	restoreRank := mutation != nil && mutation.Rank != nil
 	waits, waitsProvided, changesBlockers := read.waits, read.waits.Provided, read.changesBlockers
-	blockerAdds, blockerRemoves, advances, status := read.blockerAdds, read.blockerRemoves, read.advances, read.status
+	blockerAdds, advances, status := read.blockerAdds, read.advances, read.status
 	priority, priorityProvided, assignee, assigneeProvided := read.priority, read.priorityProvided, read.assignee, read.assigneeProvided
 	parent, parentProvided, components, componentsProvided := read.parent, read.parentProvided, read.components, read.componentsProvided
 	repo, repoProvided, dueDate, dueDateProvided := read.repo, read.repoProvided, read.dueDate, read.dueDateProvided
@@ -569,9 +589,6 @@ func (s *Server) PrepareIssueWrite(
 	closes, p0 := read.closes, read.p0()
 	fold, verifiedRead := read.fold, opened.verified
 	tx, ledger, documentCtx := opened.Tx, opened.Ledger, opened.DocumentCtx
-	if err := mutation.PrepareIssueWrite(ctx, tx); err != nil {
-		return IssueWriteResult{}, err
-	}
 	if err := s.nameIssueWrite(ctx, tx); err != nil {
 		return IssueWriteResult{}, err
 	}
@@ -680,19 +697,6 @@ func (s *Server) PrepareIssueWrite(
 		}
 	}
 
-	if call.outageEnd != nil {
-		replayed, err := call.outageEnd.prepare(ctx, tx, key)
-		if err != nil {
-			return IssueWriteResult{}, err
-		}
-		if replayed {
-			if err := tx.Commit(ctx); err != nil {
-				return IssueWriteResult{}, err
-			}
-			return IssueWriteResult{}, nil
-		}
-	}
-
 	parentAbsent, err := readPatchIssues(ctx, tx, key, parentKey)
 	if err != nil {
 		return IssueWriteResult{}, err
@@ -792,6 +796,18 @@ func (s *Server) PrepareIssueWrite(
 	if err != nil {
 		return IssueWriteResult{}, err
 	}
+	if call.outageEnd != nil {
+		replayed, err := call.outageEnd.prepare(ctx, tx, key)
+		if err != nil {
+			return IssueWriteResult{}, err
+		}
+		if replayed {
+			if err := tx.Commit(ctx); err != nil {
+				return IssueWriteResult{}, err
+			}
+			return IssueWriteResult{}, nil
+		}
+	}
 	if rankPlan.Equal {
 		if err := boardrank.TryRankKeys(ctx, tx, rankPlan.RankProjects); err != nil {
 			return IssueWriteResult{}, err
@@ -803,6 +819,10 @@ func (s *Server) PrepareIssueWrite(
 		}
 	}
 	before, err := s.LoadIssue(ctx, tx, key)
+	if err != nil {
+		return IssueWriteResult{}, err
+	}
+	before, err = s.OwnerIssueRead(ctx, tx, before)
 	if err != nil {
 		return IssueWriteResult{}, err
 	}
@@ -914,13 +934,13 @@ func (s *Server) PrepareIssueWrite(
 			return IssueWriteResult{}, err
 		}
 	}
-	var needsChange *issueNeedsChange
+	blockersMoved, err := blockerChangeOf(ctx, tx, callerProject, before, read)
+	if err != nil {
+		return IssueWriteResult{}, err
+	}
+	var needsChange *IssueNeedsChange
 	if changesBlockers {
-		change, err := mergeNeeds(before.BlockedBy, blockerAdds, blockerRemoves)
-		if err != nil {
-			return IssueWriteResult{}, err
-		}
-		needsChange = &change
+		needsChange = &blockersMoved
 	}
 	labels, labelsAfter, labelsMerged, err := patchLabelsOf(call, read, before)
 	if err != nil {
@@ -1038,8 +1058,7 @@ func (s *Server) PrepareIssueWrite(
 	if dueDateProvided {
 		set("due_date", dueDate)
 	}
-	linksMoved := needsChange != nil && needsChange.moved()
-	changed := len(sets) > 0 || componentsProvided || waitsProvided || linksMoved || input.Advances != nil
+	changed := len(sets) > 0 || componentsProvided || waitsProvided || blockersMoved.moved() || input.Advances != nil
 	var closingAsks *asking.Withdrawal
 	var restored asking.Restoration
 	switch {
@@ -1054,7 +1073,7 @@ func (s *Server) PrepareIssueWrite(
 	restoredEvents := restored.Events
 	var above reopenAbove
 	if reopening && s.Deps.ParentStatusRule.On() {
-		if above, err = s.planReopenAbove(documentCtx, tx, ledger, s.Deps.ParentStatusRule, key, chain); err != nil {
+		if above, err = s.planReopenAbove(documentCtx, tx, ledger, s.Deps.ParentStatusRule, before, chain); err != nil {
 			return IssueWriteResult{}, err
 		}
 		if joined != nil {
@@ -1089,7 +1108,7 @@ func (s *Server) PrepareIssueWrite(
 		}
 	}
 	var rankOrdersBefore rankOrders
-	if statusChanged || input.Rank != nil || restoreRank || priorityProvided || parentChanged || waitsProvided || linksMoved || len(above.moves) > 0 {
+	if statusChanged || input.Rank != nil || restoreRank || priorityProvided || parentChanged || waitsProvided || blockersMoved.moved() || len(above.moves) > 0 {
 		seeds := slices.Concat([]string{key}, before.BlockedBy, targets.targets, above.keys())
 		for _, position := range rankPlaced.Rewritten {
 			seeds = append(seeds, position.Key)
@@ -1135,6 +1154,9 @@ func (s *Server) PrepareIssueWrite(
 		}
 		if waitsProvided {
 			if err := writeBlockedBy(ctx, tx, key, before.Project, callerProject, waits); err != nil {
+				return IssueWriteResult{}, err
+			}
+			if err := removeBlockers(ctx, tx, key, blockersMoved.Removed); err != nil {
 				return IssueWriteResult{}, err
 			}
 		}
@@ -1231,7 +1253,7 @@ func (s *Server) PrepareIssueWrite(
 		var eligibility []model.Event
 		if joined != nil {
 			joined.Unblocked = append(joined.Unblocked, blockers...)
-		} else if eligibility, err = events.IssueEligibilityNotices(ctx, tx, blockers, IssueEligibilityActor); err != nil {
+		} else if eligibility, err = ReadEligibilityNotices(ctx, tx, blockers); err != nil {
 			return IssueWriteResult{}, err
 		}
 		for _, notice := range eligibility {
@@ -1254,6 +1276,10 @@ func (s *Server) PrepareIssueWrite(
 			}
 		}
 		after, err := s.LoadIssue(ctx, tx, key)
+		if err != nil {
+			return IssueWriteResult{}, err
+		}
+		after, err = s.OwnerIssueRead(ctx, tx, after)
 		if err != nil {
 			return IssueWriteResult{}, err
 		}
@@ -1417,7 +1443,7 @@ func (s *Server) PrepareIssueWrite(
 				return IssueWriteResult{}, Errorf(apicode.ParentContended,
 					"%s's open descendants changed while this request waited to lock them. Read the issue and retry.", key)
 			}
-			stopEvents, err := s.queueDescendantStops(ledger, actor, key, cause, recipients)
+			stopEvents, err := s.queueDescendantStops(ctx, tx, ledger, actor, key, cause, recipients)
 			if err != nil {
 				return IssueWriteResult{}, err
 			}
@@ -1431,36 +1457,38 @@ func (s *Server) PrepareIssueWrite(
 			appended = append(appended, released)
 		}
 		if statusChanged && after.Parent != nil {
-			childEvent, err := s.queueChildStatusEvent(ledger, actor, before.Status, after)
+			childEvent, err := s.queueChildStatusEvent(ctx, tx, ledger, actor, before.Status, after)
 			if err != nil {
 				return IssueWriteResult{}, err
 			}
-			appended = append(appended, childEvent)
+			if childEvent != nil {
+				appended = append(appended, childEvent)
+			}
 		}
 		movedAbove, aboveEvents, aboveComments, err := s.queueReopenAboveEvents(ctx, tx, ledger, above, joined)
 		if err != nil {
 			return IssueWriteResult{}, err
 		}
 		appended = append(appended, aboveEvents...)
-		for _, notice := range eligibility {
-			event, err := s.QueueEvent(ledger, notice)
-			if err != nil {
-				return IssueWriteResult{}, err
-			}
-			appended = append(appended, event)
+		noticed, err := s.QueueEligibilityNotices(ctx, tx, ledger, eligibility)
+		if err != nil {
+			return IssueWriteResult{}, err
 		}
+		appended = append(appended, noticed...)
 		if err := s.QueueRankOrderChanges(ctx, tx, ledger, actor, rankOrdersBefore, &appended); err != nil {
 			return IssueWriteResult{}, err
 		}
 		if parentChanged {
 			if before.Parent != nil {
-				removedEvent, err := s.QueueEvent(ledger, IssueOwner(*before.Parent).Event(
+				removedEvent, err := s.queueDerivedIssueEvent(ctx, tx, ledger, IssueOwner(*before.Parent).Event(
 					contracts.DispatchChildRemoved, actor, map[string]any{contracts.DispatchChildKeyField: after.Key},
 				))
 				if err != nil {
 					return IssueWriteResult{}, err
 				}
-				appended = append(appended, removedEvent)
+				if removedEvent != nil {
+					appended = append(appended, removedEvent)
+				}
 			}
 			if after.Parent != nil {
 				addedEvent, err := s.QueueEvent(ledger, IssueOwner(*after.Parent).Event(
@@ -1575,10 +1603,6 @@ func (s *Server) PrepareIssueWrite(
 				if err != nil {
 					return fmt.Errorf("encode the checked admission reply: %w", err)
 				}
-				reply, err = ProjectAdmissionLinks(ctx, tx, reply)
-				if err != nil {
-					return err
-				}
 				admissionReply = reply
 				point := IssueAdmissionRecovery{Reply: string(reply), Issue: issue.Key, Project: issue.Project, Revision: issue.LastSeq}
 				for _, event := range appended {
@@ -1621,10 +1645,15 @@ func writeReopenedAbove(ctx context.Context, tx pgx.Tx, above reopenAbove) error
 	if len(above.moves) == 0 {
 		return nil
 	}
-	if _, err := tx.Exec(ctx, `
-		update issues set status = 'in_progress', closed_at = null, updated_at = `+issueUpdatedNow+`
-		where key = any($1)
-	`, above.keys()); err != nil {
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		store.QueueAsOwner(b, store.OwnerRepairsIssueTree, func(b *store.WriteBatch) {
+			b.Queue("", `
+				update issues set status = 'in_progress', closed_at = null, updated_at = `+issueUpdatedNow+`
+				where key = any($1)
+			`, above.keys())
+		})
+		return nil
+	}); err != nil {
 		return fmt.Errorf("reopen the closed issues above %s: %w", above.cause, err)
 	}
 	return nil
@@ -1747,7 +1776,12 @@ func (s *Server) queueInheritedPriorityEvents(
 		chains[below.Key] = append(append(chain, below.Parent), above...)
 		keys = append(keys, below.Key)
 	}
-	issues, err := s.loadIssues(ctx, tx, keys)
+	var issues map[string]model.Issue
+	err := store.AsOwnerIn(ctx, tx, store.OwnerRecordsIssueWrites, func(q store.Queryer) error {
+		var err error
+		issues, err = s.loadIssues(ctx, q, keys)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -1761,11 +1795,13 @@ func (s *Server) queueInheritedPriorityEvents(
 		payload.Changed = changed
 		payload.Ancestors = chains[key]
 		markParkUnchanged(&payload)
-		event, err := s.QueueEvent(ledger, IssueOwner(key).Event("issue.updated", actor, payload))
+		event, err := s.queueDerivedIssueEvent(ctx, tx, ledger, IssueOwner(key).Event("issue.updated", actor, payload))
 		if err != nil {
 			return nil, err
 		}
-		queued = append(queued, event)
+		if event != nil {
+			queued = append(queued, event)
+		}
 	}
 	return queued, nil
 }
@@ -1855,30 +1891,32 @@ func refuseTakenExternalLinks(ctx context.Context, q Queryer, key string, existi
 			exactURLs = append(exactURLs, link.URL)
 		}
 	}
-	rows, err := q.Query(ctx, `select l.url, l.issue_key, i.project_key from issue_external_links l join issues i on i.key = l.issue_key
-		where (l.url = any($1) or lower(l.url) = any(array(select lower(url) from unnest($2::text[]) as input(url))))
-			and l.issue_key <> $3
-		order by l.issue_key`, exactURLs, foldedURLs, key)
-	if err != nil {
-		return err
-	}
-	viewer, held := ViewerFrom(ctx)
-	hides := held && !access.SeesEveryRow(viewer)
-	const hiddenOwner = "an issue of another project"
+	viewer := ViewerFrom(ctx)
+	hides := !access.SeesEveryRow(viewer)
 	exactOwners := make(map[string]string, len(links))
 	foldedOwners := make(map[string]string, len(foldedURLs))
-	var url, owner, project string
-	if _, err := pgx.ForEachRow(rows, []any{&url, &owner, &project}, func() error {
-		if hides && !slices.Contains(viewer.Sees, project) {
-			owner = hiddenOwner
+	if err := store.AsOwnerIn(ctx, q, store.OwnerFiltersIssueKeys, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, `select l.url, l.issue_key, i.project_key from issue_external_links l join issues i on i.key = l.issue_key
+			where (l.url = any($1) or lower(l.url) = any(array(select lower(url) from unnest($2::text[]) as input(url))))
+				and l.issue_key <> $3
+			order by l.issue_key`, exactURLs, foldedURLs, key)
+		if err != nil {
+			return err
 		}
-		exactOwners[url] = owner
-		if github, ok := githubLinkForms(url); ok {
-			if prior := foldedOwners[github.comparison]; prior == "" || prior == hiddenOwner {
-				foldedOwners[github.comparison] = owner
+		var url, owner, project string
+		_, err = pgx.ForEachRow(rows, []any{&url, &owner, &project}, func() error {
+			if hides && !slices.Contains(viewer.Sees, project) {
+				owner = hiddenIssueHolder
 			}
-		}
-		return nil
+			exactOwners[url] = owner
+			if github, ok := githubLinkForms(url); ok {
+				if prior := foldedOwners[github.comparison]; prior == "" || prior == hiddenIssueHolder {
+					foldedOwners[github.comparison] = owner
+				}
+			}
+			return nil
+		})
+		return err
 	}); err != nil {
 		return err
 	}
@@ -1891,7 +1929,7 @@ func refuseTakenExternalLinks(ctx context.Context, q Queryer, key string, existi
 			return err
 		}
 		owner := exactOwners[link.URL]
-		if (owner == "" || owner == hiddenOwner) && !retained[link.URL] {
+		if (owner == "" || owner == hiddenIssueHolder) && !retained[link.URL] {
 			if github, ok := githubLinkForms(link.URL); ok {
 				owner = cmp.Or(foldedOwners[github.comparison], owner)
 			}
@@ -1904,7 +1942,6 @@ func refuseTakenExternalLinks(ctx context.Context, q Queryer, key string, existi
 	return nil
 }
 
-// transaction holds its id. refuseTakenExternalLinks refused a URL another issue held before the
 func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []model.ExternalLink) error {
 	urls := make([]string, len(links))
 	kinds := make([]string, len(links))

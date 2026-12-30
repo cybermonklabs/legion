@@ -9,11 +9,16 @@ import (
 
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // What the tests of access alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
+
+const AgentTokenUseForTest = agentTokenUse
 
 var AllowedProjectLoginForTest = AllowedProjectLogin
 
@@ -71,15 +76,25 @@ type BrokerSocketKeptKeyForTest = BrokerSocketKeptKey
 
 func CallerKindFactsBrowserLateOfForTest(v CallerKindFacts) bool { return v.BrowserLate }
 
+func CallerKindFactsNoCredentialOfForTest(v CallerKindFacts) bool { return v.NoCredential }
+
+type ClaimAnswerForTest = ClaimAnswer
+
+const CredentialPersonalTokenForTest = credentialPersonalToken
+
 const CredentialSharedTokenForTest = credentialSharedToken
 
 const CredentialSignInForTest = CredentialSignIn
+
+var CurrentSessionMoveForTest = CurrentSessionMove
 
 var ErrCredentialExpiredForTest = ErrCredentialExpired
 
 type ForeignChildOpenErrorForTest = ForeignChildOpenError
 
 type ForeignChildOpenForTest = foreignChildOpen
+
+var GitHubSnippetFilesInitForTest = (*GitHubSnippetFiles).init
 
 var HoldLegionIssueToSightForTest = holdLegionIssueToSight
 
@@ -106,6 +121,13 @@ type LiveStreamFrameFieldsForTest struct {
 	From  *LiveSubscriptionStream
 }
 
+var LoggedLostReadersForTest = &loggedLostReaders
+
+type LoneCRWarnerFieldsForTest struct {
+	Callers *auth.CallerLog
+	Clock   clock.Clock
+}
+
 type MountFieldsForTest struct {
 	Route *ApiRoute
 }
@@ -119,6 +141,8 @@ func NewAuthTimeForTest(f AuthTimeFieldsForTest) *AuthTime {
 func NewIssueWaitsInputForTest(f IssueWaitsInputFieldsForTest) *IssueWaitsInput {
 	return &IssueWaitsInput{field: f.Field, Provided: f.Provided, targets: f.Targets}
 }
+
+var NewLensForTest = NewLens
 
 func NewLiveStreamFrameForTest(f LiveStreamFrameFieldsForTest) *LiveStreamFrame {
 	return &LiveStreamFrame{frame: f.Frame, from: f.From}
@@ -161,15 +185,23 @@ type ParentStatusConflictIssueForTest = parentStatusConflictIssue
 
 var ProjectKeptIssueKeysForTest = ProjectKeptIssueKeys
 
+const ProjectPathSessionForTest = ProjectPathSessionForAPI
+
+var ProjectSeenForTest = ProjectSeen
+
 var ReadCreateParentForTest = readCreateParent
 
 var ReadNoHistoryForTest = ReadNoHistory
+
+var ReferenceSeenForTest = ReferenceSeen
 
 type RefusedBatchFieldsForTest struct {
 	Err error
 }
 
 const RelationParentForTest = relationParent
+
+var RestrictedPersonViewerForTest = RestrictedPersonViewer
 
 type RouteAnswerForTest = RouteAnswer
 
@@ -179,6 +211,8 @@ const SearchFallbackKeywordForTest = searchFallbackKeyword
 
 var SeenDescendantsForTest = seenDescendants
 
+var ServerRecordSessionTokenForTest = (*Server).recordSessionToken
+
 var ServiceTokenClaimsTokenIDForTest = serviceTokenClaims.tokenID
 
 func SessionMoveCurrentSandboxForTest(v *sessionMoveCurrent) string { return v.Sandbox }
@@ -186,8 +220,6 @@ func SessionMoveCurrentSandboxForTest(v *sessionMoveCurrent) string { return v.S
 type SessionRecordsForTest = sessionRecords
 
 var ServerLookUpPersonalTokenForTest = (*Server).lookUpPersonalToken
-
-var ServerRecordSessionTokenForTest = (*Server).recordSessionToken
 
 func SessionRecordsItemsForTest(v *sessionRecords) map[string]*list.Element { return v.items }
 

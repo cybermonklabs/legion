@@ -368,10 +368,13 @@ func readCutChainKeys(t *testing.T, handler http.Handler, trace *testserver.Spee
 		if response.Code != http.StatusOK {
 			return response
 		}
-		summaries := core.V2IssueListTextKeyNameForTest((*core.NewV2IssueListTextKeyForTest(core.V2IssueListTextKeyFieldsForTest{Filters: core.V2IssueFilterSetForTest{Key: true}})))
+		summaries := []string{
+			core.V2IssueListTextKeyNameForTest((*core.NewV2IssueListTextKeyForTest(core.V2IssueListTextKeyFieldsForTest{Filters: core.V2IssueFilterSetForTest{Key: true}}))),
+			core.V2IssueListTextKeyNameForTest((*core.NewV2IssueListTextKeyForTest(core.V2IssueListTextKeyFieldsForTest{Filters: core.V2IssueFilterSetForTest{Key: true, HidesRows: true}}))),
+		}
 		var texts []string
 		for _, statement := range sent {
-			if name, ok := names[statement.Sql]; ok && name != summaries {
+			if name, ok := names[statement.Sql]; ok && !slices.Contains(summaries, name) {
 				texts = append(texts, name)
 			}
 		}

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -26,7 +27,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: workflowstore.TaskWorkflowImport{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: workflowstore.TaskWorkflowImportReceipt{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
-		NoCommand: "program-only:workflow-import",
+		OwnerRules: []store.OwnerRule{store.OwnerWalksIssueTree},
+		NoCommand:  "program-only:workflow-import",
 		Refusals: core.DocumentRefusals(core.UndeclaredKeyRefusal, core.IssueMissingRefusal, runReportInputRefusal, runReportForbiddenRefusal,
 			runReportConflictRefusal, apicode.Refusal{Condition: apicode.PlanInputInvalid, Code: apicode.PlanInput}),
 	}

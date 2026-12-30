@@ -60,7 +60,7 @@ const (
 )
 
 var poolTable = [poolKindCount]PoolRow{
-	sharedPool:                {"shared", roles.All, true, "DISPATCH_POOL_SIZE_SHARED", sharedPoolSize, 2, "pool", "shared", ""},
+	sharedPool:                {"shared", roles.All, true, "DISPATCH_POOL_SIZE_SHARED", sharedPoolSize, 2 * sharedPartFloor, "pool", "shared", ""},
 	healthPool:                {"health", roles.All, false, "", healthPoolSize, 0, "health", "", healthApplicationName},
 	healthRetirement:          {"health retirement", roles.All, false, "", healthRetirementAllowance, 0, "", "", ""},
 	registryPool:              {"registry", roles.All, false, "", registryPoolSize, 0, "registry", "", "dispatch-registry"},
@@ -112,7 +112,7 @@ func LeaseCallersFor(set roles.Set) int {
 		count int
 	}{
 		{roles.Set(roles.API), 3},
-		{roles.Set(roles.Worker), 45},
+		{roles.Set(roles.Worker), 49},
 	} {
 		if set&callers.roles != 0 {
 			count += callers.count

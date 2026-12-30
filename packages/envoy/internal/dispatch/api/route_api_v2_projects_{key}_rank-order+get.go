@@ -3,14 +3,18 @@ package api
 import (
 	"net/http"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/projects/{key}/rank-order", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		OwnerRules: []store.OwnerRule{store.OwnerReadsIssueEligibility, store.OwnerReadsRankOrders},
+		Method:     http.MethodGet, Pattern: "/projects/{key}/rank-order", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
 		Read:  core.ReadNoHistory,
 		Description: "The committed delivery-rank order of the project, computed at the read from one snapshot: keys, its " +
@@ -59,8 +63,11 @@ func (s *server) getProjectRankOrder(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	order, err := deliveryrank.ReadProjectOrder(ctx, tx, key)
-	if err != nil {
+	var order deliveryrank.ProjectOrder
+	if err := store.AsOwner(ctx, tx, store.OwnerReadsRankOrders, func(tx pgx.Tx) (err error) {
+		order, err = deliveryrank.ReadProjectOrder(ctx, tx, key)
+		return err
+	}); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}

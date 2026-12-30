@@ -1979,7 +1979,11 @@ func TestTheCommentOnTheNamedIssueListsWhatOneBlockHoldsAndCountsTheRest(t *test
 	earlier := moved(2, 3000)[:3000]
 	run := api.NewStatusChangeRunForTest(api.StatusChangeRunFieldsForTest{Key: named, CallerName: "alice", Resumed: &core.StatusChangeRecoveryForTest{Moved: earlier}, Moved: moved(3002, 2000)})
 	all := append(slices.Clone(api.StatusChangeRunResumedForTest(run).Moved), api.StatusChangeRunMovedForTest(run)...)
-	body := api.StatusChangeRunNamedCommentForTest(run)
+	projects := map[string]string{named: "ACME"}
+	for _, move := range all {
+		projects[move.Key] = "ACME"
+	}
+	body := api.StatusChangeRunNamedCommentForTest(run, projects)
 	if err := itemblocks.Check("body", body); err != nil {
 		t.Fatalf("the comment for %d moves is refused: %v", len(all), err)
 	}
@@ -2009,7 +2013,7 @@ func TestTheCommentOnTheNamedIssueListsWhatOneBlockHoldsAndCountsTheRest(t *test
 	}
 
 	few := api.NewStatusChangeRunForTest(api.StatusChangeRunFieldsForTest{Key: named, CallerName: "alice", Moved: moved(2, 2)})
-	got := named + " " + core.ParentStatusRuleActorForTest.Kind + ":" + core.ParentStatusRuleActorForTest.ID + ": " + api.StatusChangeRunNamedCommentForTest(few)
+	got := named + " " + core.ParentStatusRuleActorForTest.Kind + ":" + core.ParentStatusRuleActorForTest.ID + ": " + api.StatusChangeRunNamedCommentForTest(few, projects)
 	if want := namedComment(named, "alice", "`include_children` and `unlink_children`",
 		movedLine("ACME-2", "in_progress", "done", core.OptionIncludeChildrenForTest), movedLine("ACME-3", "in_progress", "done", core.OptionIncludeChildrenForTest),
 		removedLine("ACME-99999", named)); got != want {

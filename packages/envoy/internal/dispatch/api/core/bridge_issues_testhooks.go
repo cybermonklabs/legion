@@ -44,7 +44,40 @@ var ClaimBlockedByForTest = ClaimBlockedBy
 
 var CloneActorForTest = cloneActor
 
+// CloseDeploySampleForTest is what the read of a close holds of one repository's deploys.
+type CloseDeploySampleForTest struct {
+	Held, Implicit bool
+	Deploys        []displaymodel.Deploy
+}
+
+func closeDeploySampleForTest(reads closeDeployReads, repo string) CloseDeploySampleForTest {
+	read, held := reads[repo]
+	return CloseDeploySampleForTest{Held: held, Implicit: read.implicit, Deploys: read.before}
+}
+
+func CloseDeploysForTest(read *CloseCheckRead, repo string) CloseDeploySampleForTest {
+	return closeDeploySampleForTest(read.comparisons.deploys, repo)
+}
+
+// CloseReadOfDeploysForTest is a passing close check read that holds samples by repository, where a
+// sample that is not implicit names the program of each of its deploys.
+func CloseReadOfDeploysForTest(samples map[string]CloseDeploySampleForTest) *CloseCheckRead {
+	deploys := make(closeDeployReads, len(samples))
+	for repo, sample := range samples {
+		read := closeDeployRead{implicit: sample.Implicit, before: sample.Deploys}
+		if !sample.Implicit {
+			for _, deploy := range sample.Deploys {
+				read.programs = append(read.programs, deploy.Program)
+			}
+		}
+		deploys[repo] = read
+	}
+	return &CloseCheckRead{comparisons: closeCheckComparisons{deploys: deploys}}
+}
+
 const CloseOutcomeAlreadyClosedForTest = closeOutcomeAlreadyClosed
+
+var CollectDeclaredMembersForTest = collectDeclaredMembers
 
 type ComponentsScanForTest = ComponentsScan
 
@@ -82,6 +115,8 @@ var ErrListenerSilenceForTest = errListenerSilence
 
 var EventPayloadJSONForTest = eventPayloadJSON
 
+var ExternalURLForTest = externalURL
+
 func GithubExternalLinkLockKeyForTest(v *githubExternalLink) string { return v.lockKey }
 
 var GithubLinkFormsForTest = githubLinkForms
@@ -118,6 +153,18 @@ type IssueCommentFieldsForTest struct {
 
 var IssueComponentsTermsAtCutForTest = IssueComponentsTermsAtCut
 
+const IssueContinuationRowArgumentCountForTest = issueContinuationRowArguments
+
+var IssueContinuationRowArgumentsForTest = issueContinuationRow.arguments
+
+type IssueContinuationRowForTest = issueContinuationRow
+
+const IssueContinuationTransactionStatementForTest = issueContinuationTransactionStatement
+
+var IssueContinuedFilteredForTest = issueContinuedFiltered
+
+var IssueContinuedKeyWriteForTest = issueContinuedKeyWrite
+
 var IssueCrossParentSQLForTest = issueCrossParentSQL
 
 type IssueDependencyMembersFieldsForTest struct {
@@ -130,6 +177,16 @@ type IssueDetailForTest = IssueDetail
 const IssueExternalLinksStatementForTest = IssueExternalLinksStatement
 
 func IssueFactRowsRowsForTest(v *IssueFactRows) []int32 { return v.rows }
+
+var IssueKeyStatementPinsForTest = issueKeyStatementPins
+
+var IssueKeyStatementPlannerForTest = issueKeyStatementPlanner
+
+const IssueKeyStatementRandomPageCostForTest = issueKeyStatementRandomPageCost
+
+const IssueKeyStatementWorkMemForTest = issueKeyStatementWorkMem
+
+const IssueListFiltersV2WithAccessParametersForTest = issueListFiltersV2WithAccessParameters
 
 type IssueListItemV2ForTest = issueListItemV2
 
@@ -149,9 +206,17 @@ var IssueListRowV2ResolveForTest = (*issueListRowV2).resolve
 
 var IssueMovedJoinForTest = IssueMovedJoin
 
+type IssuePatchAnswerForTest = IssuePatchAnswer
+
+var IssuePriorityFilterTermsOverForTest = IssuePriorityFilterTermsOver
+
 var IssueProgressLateralAtCutForTest = IssueProgressLateralAtCut
 
 type IssuePullRequestForTest = IssuePullRequest
+
+const IssueRefKeysQueryForTest = issueRefKeysQuery
+
+const IssueRowCTEsStartForTest = issueRowCTEsStart
 
 var IssueRowSelectForTest = issueRowSelect
 
@@ -203,6 +268,10 @@ type JudgementFieldsForTest struct {
 
 type JudgementForTest = Judgement
 
+func KeyStatementSettingsRestoreForTest(v *keyStatementSettings) string { return v.restore }
+
+func KeyStatementSettingsSetForTest(v *keyStatementSettings) string { return v.set }
+
 var LabelFilterLimitForTest = LabelFilterLimit
 
 var LabelFoldMapForTest = LabelFoldMap
@@ -236,6 +305,10 @@ func NewIssueCommentForTest(f IssueCommentFieldsForTest) *IssueComment {
 	return &IssueComment{Author: f.Author, Words: f.Words}
 }
 
+func NewIssueContinuationRowForTest(id uuid.UUID, owner, route, path, filters string, projects []string) IssueContinuationRowForTest {
+	return issueContinuationRow{id: id, owner: owner, route: route, path: path, filters: filters, projects: projects}
+}
+
 func NewIssueDependencyMembersForTest(f IssueDependencyMembersFieldsForTest) *IssueDependencyMembers {
 	return &IssueDependencyMembers{BlockedBy: f.BlockedBy, Owner: f.Owner}
 }
@@ -262,6 +335,10 @@ func NewPersonRuleForTest(f PersonRuleFieldsForTest) *PersonRule {
 	return &PersonRule{Forcible: f.Forcible, Override: f.Override}
 }
 
+func NewRelatedMatchesForTest(f RelatedMatchesFieldsForTest) *relatedMatches {
+	return &relatedMatches{ids: f.Ids, kinds: f.Kinds, ranks: f.Ranks, writtenAt: f.WrittenAt}
+}
+
 func NewRouteRosterForTest(f RouteRosterFieldsForTest) *RouteRoster {
 	return &RouteRoster{Reason: f.Reason}
 }
@@ -270,9 +347,17 @@ func NewServiceSubjectListForTest(f ServiceSubjectListFieldsForTest) *serviceSub
 	return &serviceSubjectList{entries: f.Entries}
 }
 
+var NextParametersForTest = NextParameters
+
 var NormalizeLabelsForTest = NormalizeLabels
 
+var P0ClearRefusalForTest = p0ClearRefusal
+
 func PageOfForTest[T any](items []T, query PageQuery) Page[T] { return PageOf[T](items, query) }
+
+const PageTokenExpiredMessageForTest = pageTokenExpiredMessage
+
+const PageTokenLostMessageForTest = pageTokenLostMessage
 
 var ParentDepthCapSQLForTest = ParentDepthCapSQL
 
@@ -301,11 +386,15 @@ const PrioritiesLiveAtCutTermForTest = PrioritiesLiveAtCutTerm
 
 var PriorityBacklogStatusesForTest = PriorityBacklogStatuses
 
+const PriorityMembersLiveForTest = PriorityMembersLive
+
 type ProgressScanForTest = progressScan
 
 var ProgressScanResolveForTest = (*progressScan).resolve
 
 var ProgressScanTargetsForTest = (*progressScan).targets
+
+var ProjectWrittenIssueForTest = ProjectWrittenIssue
 
 var QueuedRouteRosterFinishForTest = (*queuedRouteRoster).finish
 
@@ -317,7 +406,18 @@ func QueuedRouteRosterSentForTest(v *queuedRouteRoster) time.Time { return v.sen
 
 func QueuedRouteRosterSetNowForTest(v *queuedRouteRoster, now time.Time) { v.now = now }
 
+var ReadKeptKeysForTest = readKeptKeys
+
 var ReadOutageItemForTest = ReadOutageItem
+
+type RelatedMatchesFieldsForTest struct {
+	Ids       []string
+	Kinds     []string
+	Ranks     []float64
+	WrittenAt []time.Time
+}
+
+var RelatedTermCountsSQLForTest = relatedTermCountsSQL
 
 const RepoLabelPrefixForTest = repoLabelPrefix
 
@@ -416,6 +516,8 @@ var ServerSendRouteRosterForTest = (*Server).sendRouteRoster
 
 var ServerStoreRouteRosterForTest = (*Server).storeRouteRoster
 
+var ServerPrioritySideDropsForTest = (*Server).prioritySideDrops
+
 var ServesServiceTokenForTest = servesServiceToken
 
 const ServiceListAccessAccountsForTest = serviceListAccessAccounts
@@ -434,9 +536,13 @@ type ServiceSubjectListsForTest = serviceSubjectLists
 
 var SettingsScopeForTest = SettingsScope
 
+type StatusChangeConflictForTest = StatusChangeConflict
+
 type StatusChangeMoveForTest = StatusChangeMove
 
 type StatusChangeRecoveryForTest = StatusChangeRecovery
+
+type StatusChangeRefusalForTest = StatusChangeRefusal
 
 const StatusChangeRuleSentenceForTest = StatusChangeRuleSentence
 
@@ -464,13 +570,13 @@ var V2IssueListBuiltByKeyForTest = V2IssueListBuiltByKey
 
 var V2IssueListTextForTest = v2IssueListText
 
+func V2IssueListTextKeyContinuedForTest(v *v2IssueListTextKey) bool { return v.continued }
+
 func V2IssueListTextKeyCountForTest(v *v2IssueListTextKey) bool { return v.count }
 
-func V2IssueListTextKeyFiltersForTest(v *v2IssueListTextKey) v2IssueFilterSet { return v.filters }
+func V2IssueListTextKeyFiltersForTest(v *v2IssueListTextKey) *v2IssueFilterSet { return &v.filters }
 
 type V2IssueListTextKeyForTest = v2IssueListTextKey
-
-func V2IssueListTextKeyContinuedForTest(v *v2IssueListTextKey) bool { return v.continued }
 
 func V2IssueListTextKeyRoutesForTest(v *v2IssueListTextKey) bool { return v.routes }
 
@@ -488,48 +594,18 @@ const V2OrderStatusForTest = v2OrderStatus
 
 const V2OrderStatusReversedForTest = v2OrderStatusReversed
 
-var NextParametersForTest = NextParameters
-
-var IssueContinuedFilteredForTest = issueContinuedFiltered
-
-var IssueContinuedKeyWriteForTest = issueContinuedKeyWrite
-
-type IssueContinuationRowForTest = issueContinuationRow
-
-func NewIssueContinuationRowForTest(id uuid.UUID, owner, route, path, filters string, projects []string) IssueContinuationRowForTest {
-	return issueContinuationRow{id: id, owner: owner, route: route, path: path, filters: filters, projects: projects}
-}
-
-var IssueContinuationRowArgumentsForTest = issueContinuationRow.arguments
-
-var ReadKeptKeysForTest = readKeptKeys
-
-const PageTokenExpiredMessageForTest = pageTokenExpiredMessage
-
-const PageTokenLostMessageForTest = pageTokenLostMessage
-
-const IssueContinuationRowArgumentCountForTest = issueContinuationRowArguments
-
-const IssueContinuationTransactionStatementForTest = issueContinuationTransactionStatement
-
-var IssueKeyStatementPinsForTest = issueKeyStatementPins
-
-var IssueKeyStatementPlannerForTest = issueKeyStatementPlanner
-
-func KeyStatementSettingsSetForTest(v *keyStatementSettings) string { return v.set }
-
-func KeyStatementSettingsRestoreForTest(v *keyStatementSettings) string { return v.restore }
-
-const IssueKeyStatementWorkMemForTest = issueKeyStatementWorkMem
-
-const IssueKeyStatementRandomPageCostForTest = issueKeyStatementRandomPageCost
-
-const IssueListFiltersV2WithAccessParametersForTest = issueListFiltersV2WithAccessParameters
-
 var V2OrdersForTest = v2Orders
-
-var ServerPrioritySideDropsForTest = (*Server).prioritySideDrops
 
 var V2PersonScopeForTest = V2PersonScope
 
+var WithAdmittedReadsForTest = WithAdmittedReads
+
 var WriteIssueComponentsForTest = writeIssueComponents
+
+func VerifiedCloseDeploysForTest(read *verifiedCloseCheckRead, repo string) CloseDeploySampleForTest {
+	return closeDeploySampleForTest(read.comparisons.deploys, repo)
+}
+
+func VerifiedCloseReadsExactBranchesForTest(read *verifiedCloseCheckRead) bool {
+	return read.readsExactBranches()
+}

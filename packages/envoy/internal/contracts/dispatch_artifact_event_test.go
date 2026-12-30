@@ -50,3 +50,41 @@ func TestDispatchArtifactEventsProjectVersionAuthors(t *testing.T) {
 		})
 	}
 }
+
+func TestDispatchArtifactEventsLeaveOutAHiddenReference(t *testing.T) {
+	t.Parallel()
+	const hidden = `{"kind":"issue","id":"PRIVATE-1"},{"kind":"block","id":"PRIVATE-1/artifact/plan-md#b-first","ref":"dispatch://PRIVATE-1/artifact/plan-md#b-first"}`
+	const seen = `{"kind":"issue","id":"PUBLIC-2"}`
+	for kind, members := range map[string]string{
+		"artifact.version": `"artifact_id":"document","version":{"number":2}`,
+		"artifact.created": `"artifact":{"id":"document","created_by":{"kind":"user","id":"alice"},"versions":[{"number":1}]}`,
+		"artifact.removed": `"artifact":{"id":"document"}`,
+	} {
+		for references, want := range map[string]string{
+			`[` + hidden + `,` + seen + `]`: `{` + members + `,"references_changed":[` + seen + `]}`,
+			`[` + hidden + `]`:              `{` + members + `}`,
+			`[` + seen + `]`:                "",
+		} {
+			stored := `{` + members + `,"references_changed":` + references + `}`
+			for _, seesPrivate := range []bool{true, false} {
+				var fields map[string]json.RawMessage
+				if err := json.Unmarshal([]byte(stored), &fields); err != nil {
+					t.Fatal(err)
+				}
+				projected, err := ProjectableDispatchRelationships(kind).Apply(json.RawMessage(stored), fields, "PUBLIC", func(project string) bool {
+					return seesPrivate || project == "PUBLIC"
+				}, func() bool { return seesPrivate })
+				if err != nil {
+					t.Fatal(err)
+				}
+				if seesPrivate {
+					if projected != nil {
+						t.Errorf("a reader who sees every project got %s with %s replaced by %s", kind, stored, projected)
+					}
+				} else if string(projected) != want {
+					t.Errorf("a reader without PRIVATE got %s of %s as %q, want %q", kind, stored, projected, want)
+				}
+			}
+		}
+	}
+}

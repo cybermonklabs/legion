@@ -42,7 +42,7 @@ func (w *callerWorld) readsTarget(t *testing.T, mount callerMount, presented *ht
 	if mount.socket || mount.rule().Kind != core.CallerResultSupersession {
 		return true
 	}
-	asked := presented.Clone(presented.Context())
+	asked := core.RequestWithViewerForTest(presented.Clone(api.ServerRequestContextForTest(w.served, presented.Context())), call.actor)
 	for name, value := range call.path {
 		asked.SetPathValue(name, value)
 	}

@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -99,18 +100,20 @@ func (f *hookedFlow) Refresh(ctx context.Context, refreshToken string) (oidc.Ses
 func TestCommandApprovalRenewsLapsedMembership(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name          string
-		tokenStarted  bool
-		lapseAtClaim  bool
-		endBeforeCall bool
-		outage        string
-		signsInAgain  string
-		againLapsed   bool
+		name              string
+		tokenStarted      bool
+		lapseAtClaim      bool
+		endBeforeCall     bool
+		outage            string
+		signsInAgain      string
+		againLapsed       bool
+		inheritedPriority bool
 	}{
 		{name: "cookie_started", lapseAtClaim: true},
 		{name: "ended_approver", tokenStarted: true, endBeforeCall: true},
 		{name: "token_started_claim", tokenStarted: true, lapseAtClaim: true},
 		{name: "token_started_call", tokenStarted: true},
+		{name: "token_started_hidden_priority_clear", tokenStarted: true, lapseAtClaim: true, inheritedPriority: true},
 		{name: "issuer_unavailable_at_claim", tokenStarted: true, lapseAtClaim: true, outage: "claim"},
 		{name: "issuer_unavailable_at_call", tokenStarted: true, outage: "call"},
 		{name: "signs_in_again_at_cookie_started_claim", lapseAtClaim: true, signsInAgain: "claim"},
@@ -158,14 +161,25 @@ func TestCommandApprovalRenewsLapsedMembership(t *testing.T) {
 			requireMembership("fixture: before approval", false)
 
 			const original, revised = "Original ferry timetable", "Approved ferry timetable"
-			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, original)
+			var issue string
+			var priorityFixture goingPriorityFixture
+			if tc.inheritedPriority {
+				priorityFixture = newGoingPriorityFixture(t, w, true)
+				issue = priorityFixture.target
+			} else {
+				issue = testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, original)
+			}
 			before := w.Issues(t)
 			input := api.GoingRunInputForTest{Words: "Rename the ferry timetable"}
 			var started string
 			wantGrant := "sign_in"
 			var token apitest.AgentTokenResponse
 			if tc.tokenStarted {
-				token = apitest.MintPersonalToken(t, w.Alice, "", "command starter", nil)
+				var scopes []string
+				if tc.inheritedPriority {
+					scopes = []string{model.ScopePerson}
+				}
+				token = apitest.MintPersonalToken(t, w.Alice, "", "command starter", scopes)
 				if token.Token == "" || token.ID == "" {
 					t.Fatal("fixture: mint returned no personal token")
 				}
@@ -183,6 +197,9 @@ func TestCommandApprovalRenewsLapsedMembership(t *testing.T) {
 				t.Fatalf("fixture: run grant = %q, token match=%t, err=%v; want %q", grant, tokenID == token.ID, err, wantGrant)
 			}
 			change := apitest.E4Rename(t, issue, revised)
+			if tc.inheritedPriority {
+				change = priorityFixture.change(t, "clear")
+			}
 			client, proposal := testserver.E4Lease(t, w.Server, started)
 			proposal.Proposal = &agentwire.PlanProposal{Summary: input.Words, Changes: []agentwire.PlanChange{change}}
 			answer, err := client.Call(ctx, proposal)
@@ -313,6 +330,14 @@ func TestCommandApprovalRenewsLapsedMembership(t *testing.T) {
 			var title string
 			if err := w.Db.Pool.QueryRow(ctx, `select title from issues where key = $1`, issue).Scan(&title); err != nil || title != revised {
 				t.Fatalf("approved call wrote title %q, want %q: %v", title, revised, err)
+			}
+			if tc.inheritedPriority {
+				res := apitest.DispatchRequest(t, w.Alice, http.MethodGet, "/api/v2/issues/"+issue, nil, "")
+				apitest.RequireCommandStatus(t, "read the approved priority clear", res, http.StatusOK)
+				got := apitest.DecodeBody[model.Issue](t, res)
+				if got.Priority != nil || got.ResolvedPriority == nil || *got.ResolvedPriority != 1 || got.PriorityFrom != nil {
+					t.Fatalf("the approved clear lost its hidden-source inherited priority: %s", res.Body)
+				}
 			}
 		})
 	}

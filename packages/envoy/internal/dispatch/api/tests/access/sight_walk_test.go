@@ -5,6 +5,7 @@ package access_test
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -19,13 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
-var sightKnownLeaks = map[string][]string{
-	"GET /api/v1/issues/{key}":          {"blocked_by[]", "children[].key", "children[].title", "needs[]"},
-	"GET /api/v2/issues/{key}":          {"blocked_by[]", "needs[]"},
-	"GET /api/v2/projects/{key}/issues": {"items[].blocked_by[]", "items[].needs[]"},
-	"GET /api/v1/issues/{key}/map":      {"lanes[].cards[].key", "lanes[].cards[].title"},
-	"GET /api/v2/issues/{key}/map":      {"lanes[].cards[].key", "lanes[].cards[].title"},
-}
+var sightKnownLeaks = map[string][]string{}
 
 var sightBlindExempt = map[string]string{
 	"GET /api/v1/credential-requests":                          "a credential request names a machine and the person asked, never a project's row",
@@ -145,6 +140,32 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 	otherWorker := testserver.NewReportReadWorker(t, f.Rig, apitest.SightSeen, apitest.SightOutsider)
 	reportMarkers := []string{apitest.SightHidden, privateReport.ID, privateReport.Run, privateReport.HandoffID, privateReport.Session, privateReport.Summary, privateReportText}
 	f.Empty = seedEmptyProject(t, f.Rig)
+	for _, of := range []apitest.ProjectFixture{f.Hidden, f.Seen, f.Empty} {
+		apitest.SeedExec(t, f.Rig.Database, "link the sight walk's external issue reference",
+			`insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
+			of.Issue, "https://github.com/example/sight-"+strings.ToLower(of.Key)+"/issues/1")
+	}
+	for _, ref := range []string{f.Hidden.Issue, "example/sight-hidden#1"} {
+		path := "/api/v1/issues/resolve?ref=" + url.QueryEscape(ref)
+		allowed := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, path, nil, apitest.SightControl)
+		if allowed.Code != http.StatusOK {
+			t.Fatalf("resolve %q as %s: %d %s", ref, apitest.SightControl, allowed.Code, allowed.Body.String())
+		}
+		if answer := apitest.DecodeBody[api.IssueRefResolvedForTest](t, allowed); answer.Key != f.Hidden.Issue {
+			t.Errorf("resolve %q as %s: key %q, want %q", ref, apitest.SightControl, answer.Key, f.Hidden.Issue)
+		}
+		for _, login := range []string{apitest.SightRestricted, apitest.SightOutsider} {
+			hidden := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, path, nil, login)
+			missingRef := "example/sight-missing#1"
+			missingPath := "/api/v1/issues/resolve?ref=" + url.QueryEscape(missingRef)
+			missing := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, missingPath, nil, login)
+			if hidden.Code != http.StatusNotFound || hidden.Code != missing.Code || hidden.Body.String() != missing.Body.String() ||
+				!apitest.SightSameHeaders(hidden.Header(), apitest.SightCall{Sent: []string{url.QueryEscape(ref)}}, missing.Header(), apitest.SightCall{Sent: []string{url.QueryEscape(missingRef)}}) {
+				t.Errorf("resolve %q as %s: hidden %d %s %v, missing %d %s %v; want one missing-reference answer",
+					ref, login, hidden.Code, hidden.Body.String(), hidden.Header(), missing.Code, missing.Body.String(), missing.Header())
+			}
+		}
+	}
 	if searched := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v2/search-results?q=Hidden+work", nil, apitest.SightControl); searched.Code != http.StatusOK {
 		t.Fatalf("search HIDDEN's work as %s: %d %s", apitest.SightControl, searched.Code, searched.Body.String())
 	}
@@ -220,7 +241,6 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 							name, response.Code, response.Body.String(), missing.Code, missing.Body.String())
 					}
 				case route.Sight == core.SightPathForTest || route.Sight == core.SightProjectSettingsForTest:
-					// hidden-target check holds (withinSeenTarget), the route's own answer of a
 					missingCall := f.MissingCall(route, call)
 					missing := f.Serve(route, missingCall, login)
 					hidden, absent := apitest.SightNormalized(response.Body.String(), call), apitest.SightNormalized(missing.Body.String(), missingCall)

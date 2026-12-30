@@ -20,7 +20,10 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const speedCustomPlans = 5
@@ -145,9 +148,9 @@ func measureSpeedCorpus(t *testing.T) speedReadings {
 		advancesUnread: countSpeedPage(t, corpus, "the same issues with the relation read taken out", factsWithoutAdvances(t), keys),
 		scanRead:       speedScanAllocs(t, corpus, keys, true),
 		scanUnread:     speedScanAllocs(t, corpus, keys, false),
-		pagedIssues:    countSpeedRequest(t, corpus, "the paged listing of every open issue", speedPagedListingTarget),
-		prioritiesFull: countSpeedRequest(t, corpus, speedPriorityFullName, "/api/v1/priorities"),
-		prioritiesLite: countSpeedRequest(t, corpus, "the priorities summary", "/api/v1/priorities?summary=true"),
+		pagedIssues:    countSpeedRequest(t, corpus, "the paged listing of every open issue", speedPagedListingTarget, 2),
+		prioritiesFull: countSpeedRequest(t, corpus, speedPriorityFullName, "/api/v1/priorities", 1),
+		prioritiesLite: countSpeedRequest(t, corpus, "the priorities summary", "/api/v1/priorities?summary=true", 1),
 	}
 	if read, unread := readings.advancesRead.Answered, readings.advancesUnread.Answered; read != unread+2 {
 		t.Fatalf("a run answers %.0f kinds of value with the advances relation read and %.0f without it, want the relation's two more", read, unread)
@@ -158,7 +161,7 @@ func measureSpeedCorpus(t *testing.T) speedReadings {
 
 func speedPriorityAllocs(t *testing.T, corpus speedCorpusShape, summary bool) float64 {
 	t.Helper()
-	ctx := context.Background()
+	ctx := testserver.AsRequest(corpus.server)
 	var failed error
 	allocs := testing.AllocsPerRun(speedScanRuns, func() {
 		if _, _, err := api.ServerReadPrioritiesForTest(corpus.server, ctx, []string{}, summary); err != nil {
@@ -192,7 +195,7 @@ func (g speedPriorityGrowth) perRelation(summary bool) float64 {
 
 func growSpeedPriorities(t *testing.T, corpus speedCorpusShape) speedPriorityGrowth {
 	t.Helper()
-	ctx := context.Background()
+	ctx := testserver.AsRequest(corpus.server)
 	faults := func() string {
 		body, _, err := api.ServerReadPrioritiesForTest(corpus.server, ctx, []string{}, false)
 		if err != nil {
@@ -234,7 +237,7 @@ func speedPageKeys(t *testing.T, corpus speedCorpusShape) []string {
 		"", []string{}, "", (*time.Time)(nil), []string{}, true, []int16{}, false,
 		(*time.Time)(nil), (*time.Time)(nil), []string{}, false, false, false, false, "", "",
 	}
-	issues, total, err := api.ServerReadIssuePageForTest(corpus.server, t.Context(), (*api.ListingTextPairEveryForTest(api.ListingTextsNowForTest(&api.ListingTextsV1ForTest))), filters, api.NewIssuePageForTest(api.IssuePageFieldsForTest{Limit: speedCorpusPage}), false)
+	issues, total, err := api.ServerReadIssuePageForTest(corpus.server, testserver.AsRequest(corpus.server), (*api.ListingTextPairEveryForTest(api.ListingTextsNowForTest(&api.ListingTextsV1ForTest))), filters, api.NewIssuePageForTest(api.IssuePageFieldsForTest{Limit: speedCorpusPage}), false)
 	if err != nil {
 		t.Fatalf("read a page of the listing: %v", err)
 	}
@@ -242,6 +245,19 @@ func speedPageKeys(t *testing.T, corpus speedCorpusShape) []string {
 		t.Fatalf("the page holds %d issues of %d, want %d of %d", len(issues), total, speedCorpusPage, speedCorpusIssues)
 	}
 	return summaryKeys(issues)
+}
+
+func beginCounting(t *testing.T, served *api.ServerForTest, name string) pgx.Tx {
+	t.Helper()
+	tx, err := beginAsRequest(served)
+	if err != nil {
+		t.Fatalf("take a request's connection to count %s: %v", name, err)
+	}
+	if _, err := tx.Exec(context.Background(), "set local stats_fetch_consistency = none"); err != nil {
+		_ = tx.Rollback(context.Background())
+		t.Fatalf("read each count of %s's tables afresh: %v", name, err)
+	}
+	return tx
 }
 
 func factsWithoutAdvances(t *testing.T) string {
@@ -256,13 +272,10 @@ func factsWithoutAdvances(t *testing.T) string {
 
 func countSpeedPage(t *testing.T, corpus speedCorpusShape, name, factsQuery string, keys []string) apitest.SpeedWork {
 	t.Helper()
-	connection, err := corpus.database.Pool.Acquire(context.Background())
-	if err != nil {
-		t.Fatalf("take a connection to count %s: %v", name, err)
-	}
-	defer connection.Release()
-	facts := countSpeedStatement(t, connection.Conn(), name, factsQuery, []any{keys}, false)
-	rows := countSpeedStatement(t, connection.Conn(), name, api.IssueRowsQueryForTest, []any{keys, false}, false)
+	request := beginCounting(t, corpus.server, name)
+	defer func() { _ = request.Rollback(context.Background()) }()
+	facts := countSpeedStatement(t, store.ConnForTest(request), name, factsQuery, []any{keys}, false)
+	rows := countSpeedStatement(t, store.ConnForTest(request), name, api.IssueRowsQueryForTest, []any{keys, false}, false)
 	if rows.Answered != float64(len(keys)) {
 		t.Fatalf("%s answered %.0f rows over %d plan nodes, want the page's %d rows answered: the plan was not read, so nothing was measured",
 			name, rows.Answered, rows.Nodes, len(keys))
@@ -440,7 +453,7 @@ func (w speedRequestWork) total(generic bool) apitest.SpeedWork {
 	return total
 }
 
-func countSpeedRequest(t *testing.T, corpus speedCorpusShape, name, target string) speedRequestWork {
+func countSpeedRequest(t *testing.T, corpus speedCorpusShape, name, target string, resolves int) speedRequestWork {
 	t.Helper()
 	ctx := context.Background()
 	corpus.trace.Take()
@@ -449,27 +462,30 @@ func countSpeedRequest(t *testing.T, corpus speedCorpusShape, name, target strin
 	if len(sent) == 0 {
 		t.Fatalf("%s sent no statement the trace saw, so nothing was counted", name)
 	}
-	texts := make([]string, len(sent))
+	texts := make([]storetest.SentStatement, len(sent))
 	for index, statement := range sent {
-		texts[index] = statement.Sql
+		texts[index].SQL = statement.Sql
 	}
-	apitest.WithoutViewerResolve(t, texts)
-	connection, err := corpus.database.Pool.Acquire(ctx)
+	apitest.WithoutViewerResolves(t, texts, resolves)
+	system, err := corpus.database.Pool.Acquire(ctx)
 	if err != nil {
-		t.Fatalf("take a connection to count %s: %v", name, err)
+		t.Fatalf("take a system connection to count %s: %v", name, err)
 	}
-	defer connection.Release()
+	defer system.Release()
+	request := beginCounting(t, corpus.server, name)
+	defer func() { _ = request.Rollback(ctx) }()
 	work := speedRequestWork{name: name, roundTrips: roundTrips}
 	for index, statement := range sent {
 		described := fmt.Sprintf("statement %d of %s (%.60s…)", index+1, name, strings.Join(strings.Fields(statement.Sql), " "))
-		resolve := apitest.IsViewerResolve(statement.Sql)
+		connection, resolve := store.ConnForTest(request), apitest.IsViewerResolve(statement.Sql)
 		if resolve {
+			connection = system.Conn()
 			described += ", the sight gate's resolve of what the caller sees (access.Resolve)"
 		}
 		work.sent = append(work.sent, described)
-		custom := countSpeedStatement(t, connection.Conn(),
+		custom := countSpeedStatement(t, connection,
 			described+" under the plan made for its arguments", statement.Sql, statement.Arguments, false)
-		generic := countSpeedStatement(t, connection.Conn(),
+		generic := countSpeedStatement(t, connection,
 			described+" under the generic plan", statement.Sql, statement.Arguments, true)
 		if resolve {
 			work.resolve = [2]apitest.SpeedWork{custom, generic}
@@ -488,7 +504,7 @@ type speedScan struct {
 
 func speedScanAllocs(t *testing.T, corpus speedCorpusShape, keys []string, readsRelation bool) speedScan {
 	t.Helper()
-	ctx := context.Background()
+	ctx := testserver.AsRequest(corpus.server)
 	tx, err := corpus.database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the reads of a page's issues: %v", err)

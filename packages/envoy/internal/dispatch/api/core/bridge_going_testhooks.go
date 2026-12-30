@@ -4,7 +4,6 @@ package core
 
 import (
 	"context"
-
 	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
@@ -17,14 +16,14 @@ var AgentListenerClaimOneForTest = (*AgentListener).claimOne
 
 type AgentResponseForTest = AgentResponse
 
+var ServerSerializeGoingWritesForTest = (*Server).serializeGoingWrites
+
 var CheckGoingArgumentsForTest = CheckGoingArguments
 
 type DeciderFieldsForTest struct {
 	Model   agentloop.Model
 	Timeout time.Duration
 }
-
-var GoingCLIOnlyForTest = GoingCLIOnly
 
 func GoingAnswerItemsErrForTest(v *goingAnswerItems) error { return v.err }
 
@@ -37,6 +36,8 @@ type GoingAnswerItemsFieldsForTest struct {
 
 var GoingBarCallerForTest = GoingBarCaller
 
+var GoingCLIOnlyForTest = GoingCLIOnly
+
 const GoingCallTimeForTest = GoingCallTime
 
 type GoingDocumentBaseForTest = goingDocumentBase
@@ -47,6 +48,10 @@ const GoingGrantSessionEndedForTest = goingGrantSessionEnded
 
 const GoingGrantSignInExpiredForTest = goingGrantSignInExpired
 
+const GoingGrantTokenExpiredForTest = goingGrantTokenExpired
+
+const GoingGrantTokenRevokedForTest = goingGrantTokenRevoked
+
 var GoingOneOfArgumentsForTest = goingOneOfArguments
 
 const GoingReplyFrameForTest = goingReplyFrame
@@ -54,6 +59,8 @@ const GoingReplyFrameForTest = goingReplyFrame
 var GoingRequestBodyForTest = GoingRequestBody
 
 type GoingRosterForTest = goingRoster
+
+const HiddenAncestorForTest = hiddenAncestor
 
 func NewDeciderForTest(f DeciderFieldsForTest) *Decider {
 	return &Decider{ModelForAPI: f.Model, Timeout: f.Timeout}
@@ -64,3 +71,5 @@ func NewGoingAnswerItemsForTest(f GoingAnswerItemsFieldsForTest) *goingAnswerIte
 }
 
 var PlanBackendAskForTest = (*PlanBackend).ask
+
+var ReadIssuePriorityStandingForTest = readIssuePriorityStanding

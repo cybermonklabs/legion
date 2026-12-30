@@ -96,8 +96,8 @@ const defaultSocketCheckBound = 3 * time.Second
 // DepsInput contains raw boot values used to construct API dependencies. A module's new field goes
 // in its part, in deps_<module>.go.
 type DepsInput struct {
-	Store    *store.Store
-	Identity identity.Identity
+	Store, System *store.Store
+	Identity      identity.Identity
 	// IdentityCache is the process's one identity cache, which the caller also gives each
 	// identity it builds (cmd/dispatch's requestIdentityFor), so a sign-in's entries and a
 	// personal token's live in one cache and every writer that ends a credential drops its entry
@@ -228,6 +228,7 @@ type DepsInput struct {
 // NewDeps parses boot configuration once and returns API dependencies. It refuses an input with
 // no document service (DepsInput.Docs).
 func NewDeps(input DepsInput) (core.Deps, error) {
+	input.System = cmp.Or(input.System, input.Store)
 	issues, err := newIssuesDeps(input.IssuesDepsInput)
 	if err != nil {
 		return core.Deps{}, err
@@ -271,7 +272,7 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		}
 		directory = envoy.New(envoyURL, options...)
 	}
-	gitHub, err := newGitHubDeps(input.GitHubDepsInput, input.Store)
+	gitHub, err := newGitHubDeps(input.GitHubDepsInput, input.System)
 	if err != nil {
 		return core.Deps{}, err
 	}
@@ -286,6 +287,7 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 	}
 	deps := core.Deps{
 		Store:                    input.Store,
+		System:                   input.System,
 		Identity:                 input.Identity,
 		IdentityCache:            identityCache,
 		AgentTokens:              input.AgentTokens,
@@ -308,7 +310,7 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		Events:                   input.Events,
 		ResolveWriteDestinations: input.ResolveWriteDestinations,
 		GithubDeps:               gitHub,
-		ArchitectureDeps:         newArchitectureDeps(input.Store, gitHub.GitHub, input.Events, input.BuildCommit),
+		ArchitectureDeps:         newArchitectureDeps(input.System, gitHub.GitHub, input.Events, input.BuildCommit),
 		DeliveryDeps:             newDeliveryDeps(input.DeliveryDepsInput),
 		IdentityDeps:             identityPart,
 		AgentsDeps:               core.AgentsDeps(input.AgentsDepsInput),
@@ -413,24 +415,37 @@ func Register(mux RouteMux, lifetime context.Context, deps core.Deps) Background
 	return register(mux, lifetime, deps).background()
 }
 
-// background is the Background of s, which Register answers.
+func asSystemWork(run func(context.Context) error) func(context.Context) error {
+	return func(ctx context.Context) error { return run(store.WithSystemWork(ctx)) }
+}
+
 func (s *server) background() Background {
 	return Background{
-		Wait:                      s.waitBackground,
-		ListenAgent:               s.listenAgentAtItsDirectory,
-		ArmExit:                   s.NatsExit.Arm,
-		SettleDeliveries:          s.settleOwedDeliveries,
-		EventHead:                 s.eventFeedHead,
-		PageLogin:                 s.pageLogin,
-		EventHorizon:              s.Horizon,
-		RunRankOrders:             s.runRankOrders,
-		RunCheckStates:            s.runCheckStates,
-		PostSystemMessage:         s.postSystemMessage,
-		QueueUndelivered:          s.queueUndelivered,
-		RelayIntent:               s.relayIntent,
-		TimeAuth:                  s.timeAuth,
-		RunGitHubSnippetEvictions: (&github.Server{Server: s.Server}).RunGitHubSnippetEvictions,
-		PrepareOpenAPI:            s.openAPI.load,
+		Wait:             s.waitBackground,
+		ListenAgent:      s.listenAgentAtItsDirectory,
+		ArmExit:          s.NatsExit.Arm,
+		SettleDeliveries: asSystemWork(s.settleOwedDeliveries),
+		EventHead:        s.eventFeedHead,
+		PageLogin:        s.pageLogin,
+		EventHorizon:     s.Horizon,
+		RunRankOrders: func(ctx context.Context, wake <-chan struct{}) {
+			s.runRankOrders(store.WithSystemWork(ctx), wake)
+		},
+		RunCheckStates: func(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
+			s.runCheckStates(store.WithSystemWork(ctx), leases, wake)
+		},
+		PostSystemMessage: func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error) {
+			return s.postSystemMessage(store.WithSystemWork(ctx), actor, message)
+		},
+		QueueUndelivered: func(ctx context.Context, tx pgx.Tx, end rolesend.End) (model.CommitComment, error) {
+			return s.queueUndelivered(store.WithSystemWork(ctx), tx, end)
+		},
+		RelayIntent: s.relayIntent,
+		TimeAuth:    s.timeAuth,
+		RunGitHubSnippetEvictions: func(ctx context.Context, wake <-chan struct{}) {
+			(&github.Server{Server: s.Server}).RunGitHubSnippetEvictions(store.WithSystemWork(ctx), wake)
+		},
+		PrepareOpenAPI: s.openAPI.load,
 		WarmCommentLists: func() {
 			s.Detached.Go(func() { s.warmCommentLists(s.Lifetime, commentListWarm) })
 		},
@@ -550,6 +565,8 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	if lifetime == nil {
 		panic("api.Register: the lifetime parameter is required: it is the context that ends the delivery hub, the event stream relay and every live socket (a test passes t.Context())")
 	}
+	deps.System = cmp.Or(deps.System, deps.Store)
+	lifetime = store.WithSystemWork(lifetime)
 	if splitting := indexesSplittingReaders(core.SearchRowNodeKinds, graphstore.Visibilities(), rowVisibilityAdmitted); len(splitting) > 0 {
 		panic("api.Register: the search indexes would hold rows that only some readers of their project may read: " + strings.Join(splitting, "; "))
 	}
@@ -698,23 +715,21 @@ func (s *server) startRefusals(routes []core.ApiRoute) []string {
 func (s *server) routeHandler(route core.ApiRoute) http.HandlerFunc {
 	handler := s.routeLayers(route)
 	handler = s.addInvocationStepsToRefusals(route, handler)
-	// The row's request context is made once, with its transaction tracking and its calls to
-	// GitHub tagged as the API's (routeContext).
-	handler = s.decideServiceToken(s.decideBrokerToken(routeContext(handler)))
+	handler = s.decideServiceToken(s.decideBrokerToken(s.routeContext(handler)))
 	if route.StatusChangeForm {
 		handler = addChangedToRefusals(handler)
 	}
-	// The access-log line is outermost but for the authentication time (timeAuth), the mount and,
-	// on /api/v1, the Link writer (linkSuccessor), none of which answers anything itself, so it
-	// records what every layer answered - a keyed replay, a refused login, an early answer the
-	// drain held - and the caller the first of them resolved. Compression sits just inside it,
-	// with nothing between them but the conditional-read layer and the answers read's timing
-	// below, so every one of those answers is compressed for a caller that takes gzip and the line
-	// counts the bytes that went on the wire. The two websockets register mounts beside the table
-	// carry no compressed answer: the upgrade is not a body, and the frames after it are the
-	// socket's (compressAnswers). The route and its version are put on the request before any of
-	// them, so every layer that refuses answers for the version, and the code behind reads the
-	// route rather than the path (withMountedRoute).
+	// The access-log line is outermost but for the authentication time (timeAuth), the mount and
+	// the writers that answer nothing themselves - on /api/v1 the Link writer (linkSuccessor), and
+	// the caller's (NameCaller) - so it records what every layer answered - a keyed replay, a
+	// refused login, an early answer the drain held - and the caller the first of them resolved.
+	// Compression sits just inside it, with nothing between them but the conditional-read layer and
+	// the answers read's timing below, so every one of those answers is compressed for a caller that
+	// takes gzip and the line counts the bytes that went on the wire. The two websockets register
+	// mounts beside the table carry no compressed answer: the upgrade is not a body, and the frames
+	// after it are the socket's (compressAnswers). The route and its version are put on the request
+	// before any of them, so every layer that refuses answers for the version, and the code behind
+	// reads the route rather than the path (withMountedRoute).
 	served := compressAnswers(handler)
 	if route.TagsItsAnswers() {
 		// Just outside compression, so the ETag of a tagged read's JSON answer - each /api/v2
@@ -736,12 +751,12 @@ func (s *server) routeHandler(route core.ApiRoute) http.HandlerFunc {
 	// its line is written, once, however many layers inside resolved its caller (timeAuth).
 	served = s.timeAuth(served)
 	if route.Version == core.ApiV1 {
-		// Outermost of the writers, so the Link it sets when the status is written follows every
-		// layer's answer - a refusal before the handler, a keyed replay, the handler's own - and
-		// reads whatever value the handler resolved for it (v1_successor.go).
+		// Outermost of the writers but the caller's, so the Link it sets when the status is
+		// written follows every layer's answer - a refusal before the handler, a keyed replay, the
+		// handler's own - and reads whatever value the handler resolved for it (v1_successor.go).
 		served = linkSuccessor(route, served)
 	}
-	return withMountedRoute(route, core.LoneCRWarner{Callers: &s.LoneCRCallers, Clock: s.Clock()}, served)
+	return withMountedRoute(route, core.LoneCRWarner{Callers: &s.LoneCRCallers, Clock: s.Clock()}, NameCaller(served))
 }
 
 // routeLayers is the part of routeHandler's chain that decides what one route answers: the
@@ -847,6 +862,12 @@ func routeLayerTable() []routeLayer {
 		// (withinSeenTarget).
 		{applies: everyRoute, wrap: (*server).withinSeenTarget, judge: (*server).judgeSeenTarget},
 		{applies: everyRoute, wrap: (*server).resolveIDPrefixes, judge: (*server).judgeIDPrefixes},
+		{applies: routeTakesCredential, wrap: func(s *server, _ core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+			return s.viewRequest(next)
+		}, judge: (*server).judgeViewer},
+		{applies: routeReads, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+			return s.readAgainWhereGrantsChanged(route.Pattern, next)
+		}, judge: (*server).judgesNothing},
 		{applies: everyRoute, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 			return s.refuseUnstorableParameters(route.Pattern, next)
 		}, judge: (*server).judgesNothing},
@@ -880,6 +901,7 @@ func routeLayerTable() []routeLayer {
 		// (answerDrainedRepeat), which TestAnEarlyAnswerToAClientWaitingToContinueAsksForNoBody
 		// pins: without either, the client is told to continue and the answer waits on its body.
 		{applies: routeWrites, wrap: (*server).drainBeforeAnswer, judge: (*server).judgeBodyDrain},
+		{applies: everyRoute, wrap: (*server).withRouteOwnerRules, judge: (*server).judgeOwnerRules},
 	}
 }
 
@@ -888,11 +910,11 @@ func everyRoute(core.ApiRoute) bool { return true }
 func routeWrites(route core.ApiRoute) bool { return route.Method != http.MethodGet }
 
 func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
-	admitted := s.RefuseLimitedToken(core.SocketRoute(core.LiveSocketPattern), trackTransactions(s.socketGate(core.LiveSocketPattern,
+	admitted := s.RefuseLimitedToken(core.SocketRoute(core.LiveSocketPattern), s.trackTransactions(s.socketGate(core.LiveSocketPattern,
 		s.holdUntilPrivate("GET "+core.LiveSocketPattern, s.liveSocketViewer, s.WriteAuthenticationError,
 			s.refuseUnstorableParameters(core.LiveSocketPattern, serve)))))
-	return accesslog.HandlerOn(core.LiveSocketPattern, s.trackBrokerSocketKept(awaitLiveUpgrade(s.whileCallerResolves(
-		s.callerStillResolves, nil, s.timeAuth(s.decideBrokerToken(admitted))))), s.Clock(), s.Deps.Logger, s.Deps.Shares)
+	return NameCaller(accesslog.HandlerOn(core.LiveSocketPattern, s.trackBrokerSocketKept(awaitLiveUpgrade(s.whileCallerResolves(
+		s.callerStillResolves, nil, s.timeAuth(s.decideBrokerToken(admitted))))), s.Clock(), s.Deps.Logger, s.Deps.Shares))
 }
 
 // liveSocketViewer is the live socket's viewer read for its sight gate (holdUntilPrivate). The
@@ -952,21 +974,15 @@ func liveUpgradeResolved(r *http.Request) {
 	}
 }
 
-// trackTransactions marks the request's context for the pool's nested-acquire check
-// (poolguard.WithTransactionTracking), for a mount beside the route table: the websockets.
-func trackTransactions(handler http.HandlerFunc) http.HandlerFunc {
+func (s *server) trackTransactions(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		handler(w, r.WithContext(poolguard.WithTransactionTracking(r.Context())))
+		handler(w, r.WithContext(s.RequestContext(r.Context())))
 	}
 }
 
-// routeContext is the request context of a row of the route table, made in one copy of the
-// request: transaction tracking, as trackTransactions marks it, and every call to GitHub the row
-// makes tagged as the API's (GitHubCaller), as TagGitHubCalls tags it. The results read tags its
-// own calls narrower (ResultsCaller, deriveCIResults).
-func routeContext(handler http.HandlerFunc) http.HandlerFunc {
+func (s *server) routeContext(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		ctx := githubrate.WithCaller(poolguard.WithTransactionTracking(r.Context()), core.GitHubCaller)
+		ctx := githubrate.WithCaller(s.RequestContext(r.Context()), core.GitHubCaller)
 		handler(w, r.WithContext(webcaps.WithRequest(ctx, r)))
 	}
 }
@@ -1083,7 +1099,7 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 		ctx, closeConnection := context.WithCancelCause(r.Context())
 		defer closeConnection(nil)
 		end := &socketCheckEnd{}
-		check := r.WithContext(poolguard.ForConcurrentWorker(accesslog.Detached(ctx)))
+		check := r.WithContext(core.WithHeldCaller(poolguard.ForConcurrentWorker(accesslog.Detached(ctx)), nil))
 		closeFor := func(err error) {
 			// Only a close the loop decides is held: a check the client's own close cut answers
 			// as one with no answer in time would, which is no answer to give that client.
@@ -1506,7 +1522,7 @@ func (s *server) asOfGate(route core.ApiRoute, next http.HandlerFunc) http.Handl
 		// The database's present time, read once a request. The context carries no cut yet, so
 		// the store sends the statement as it is written.
 		var now time.Time
-		if err := s.Deps.Store.Pool.QueryRow(r.Context(), selectNowQuery).Scan(&now); err != nil {
+		if err := s.Deps.System.Pool.QueryRow(r.Context(), selectNowQuery).Scan(&now); err != nil {
 			s.WriteHandlerError(w, r, fmt.Errorf("read the database's present time to check as_of: %w", err))
 			return
 		}

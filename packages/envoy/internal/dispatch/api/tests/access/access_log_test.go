@@ -1572,7 +1572,7 @@ func TestTheAnswerersSearchNamesNoSearchOnItsRequestLine(t *testing.T) {
 	before := len(apitest.AccessLines(t, logged))
 	found := 0
 	accesslog.HandlerFuncOn(goingRoute, func(w http.ResponseWriter, r *http.Request) {
-		answer, err := api.ServerGoingSearchForTest(served, searchorigin.ForAnswerRun(r), "GOING", model.Actor{}, model.BrowserActor("alice"))(r.Context(), "lighthouse")
+		answer, err := api.ServerGoingSearchForTest(served, searchorigin.ForAnswerRun(r), "GOING", model.Actor{}, model.BrowserActor("alice"))(api.ServerRequestContextForTest(served, r.Context()), "lighthouse")
 		if err != nil {
 			t.Errorf("the answerer's search: %v", err)
 		}

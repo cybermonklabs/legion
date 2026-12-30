@@ -14,7 +14,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -432,6 +434,58 @@ func TestAResultsBranchReadRetriesAfterItsCorrectionRollsBack(t *testing.T) {
 	}
 	if found := finalizedPayloads(t, ctx, pool, issue); len(found) != 2 || found[0].Protected || !found[1].Protected {
 		t.Fatalf("the retry left %+v, want one protected correction after the original event", found)
+	}
+}
+
+func TestARequestsBranchReadCorrectsTheMergeOfAHiddenIssue(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	pool, ctx := database.Pool, t.Context()
+	blocker, waiting := seedHeadIssue(t, ctx, pool, 195), seedHeadIssue(t, ctx, pool, 196)
+	if _, err := pool.Exec(ctx, `insert into issue_links (issue_key, kind, target_key) values ($1, 'blocked_by', $2)`, waiting, blocker); err != nil {
+		t.Fatal(err)
+	}
+	broker := events.NewBroker()
+	head := attributedHeadRow(195, &blocker, sourceBranch)
+	head.State, head.MergeCommitSHA = "merged", finalizedMerge
+	if err := UpsertPullRequestHead(ctx, pool, broker, head); err != nil {
+		t.Fatal(err)
+	}
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/"+head.Repo, func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main"}`, head.Repo)
+	})
+	requests := storetest.Request(t, database).Pool
+	request := store.WithViewer(ctx, store.Viewer{Person: "outsider@example.com", Sees: []string{"OTHER"}})
+	var seen int
+	if err := requests.QueryRow(request, `select count(*) from issues`).Scan(&seen); err != nil || seen != 0 {
+		t.Fatalf("the request sees %d issues (%v), want both hidden", seen, err)
+	}
+	for _, step := range []struct {
+		name        string
+		rules       []store.OwnerRule
+		corrections int
+	}{
+		{"a route that does not store pull request heads", []store.OwnerRule{store.OwnerFiltersIssueKeys}, 0},
+		{"a route that stores pull request heads", []store.OwnerRule{store.OwnerStoresPullRequestHeads}, 1},
+	} {
+		served := store.WithOwnerRules(request, step.name, step.rules)
+		branch, read := (&Branches{}).DefaultBranchOf(served, fake.newTestClient(), &BranchWrite{Pool: requests, Broker: broker}, head.Repo, time.Now())
+		if branch != "main" || read != RepositoryReadable {
+			t.Fatalf("%s: GitHub answered %q, %v, want main and readable", step.name, branch, read)
+		}
+		var recorded, told int
+		if err := pool.QueryRow(ctx, `
+			select (select count(*) from repository_default_branches where repo = $1 and default_branch = 'main'),
+			       (select count(*) from events where issue_key = $2 and type = $3)`,
+			head.Repo, waiting, model.IssueEligibilityChangedEventType).Scan(&recorded, &told); err != nil {
+			t.Fatal(err)
+		}
+		found := finalizedPayloads(t, ctx, pool, blocker)
+		if recorded != step.corrections || told != step.corrections || len(found) != 1+step.corrections || found[len(found)-1].Protected != (step.corrections == 1) {
+			t.Fatalf("%s stored %d default branches, told %s %d times and left %+v, want %d of each correction",
+				step.name, recorded, waiting, told, found, step.corrections)
+		}
 	}
 }
 

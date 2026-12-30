@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type StepReason string
@@ -68,6 +69,10 @@ type UnreadTargetQueryer struct {
 
 func (q UnreadTargetQueryer) sessionAuthorityQueryer() Queryer {
 	return q.Authority
+}
+
+func (q UnreadTargetQueryer) WithOwnerReads(_ context.Context, _ store.OwnerRule, fn func(store.Queryer) error) error {
+	return fn(q)
 }
 
 func (UnreadTargetQueryer) QueryRow(context.Context, string, ...any) pgx.Row {

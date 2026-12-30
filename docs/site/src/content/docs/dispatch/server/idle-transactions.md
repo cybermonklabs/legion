@@ -48,7 +48,7 @@ The log takes the pool's name from `store.PoolTable`, and the `pool` label of `/
 
 | Log | `/metrics` |
 | --- | --- |
-| `shared` | `requests` |
+| `shared` | `system` |
 | `lease` | `leases` |
 | `listener` | `listen` |
 | `delivery relay` | `relay` |

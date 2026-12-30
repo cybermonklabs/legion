@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -190,7 +191,7 @@ func TestTheEventFeedReplaysExactlyItsByteBoundAndNotOneByteMore(t *testing.T) {
 			head := apitest.SeedEvents(t, rig.Database, issue, 1, 0)
 			encoded := func() int {
 				t.Helper()
-				backlog, err := api.ServerReadEventsAfterIDForTest(rig.Served, t.Context(), model.Actor{}, since, head, api.MaxLiveReplayForTest)
+				backlog, err := api.ServerReadEventsAfterIDForTest(rig.Served, core.AsServerForTest(store.WithSystemWork(t.Context())), model.Actor{}, since, head, api.MaxLiveReplayForTest)
 				if err != nil {
 					t.Fatalf("read the backlog: %v", err)
 				}
@@ -498,7 +499,7 @@ func TestARelayDropWithinTheBoundsCatchesTheSubscriptionUp(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	issue := testserver.CreatePlainIssue(t, handler, "TEST")
-	ctx, err := poolguard.ForConcurrentRead(poolguard.WithTransactionTracking(t.Context()))
+	ctx, err := poolguard.ForConcurrentRead(poolguard.WithTransactionTracking(core.AsServerForTest(t.Context())))
 	if err != nil {
 		t.Fatalf("mark the subscription's context for the pool: %v", err)
 	}
@@ -547,7 +548,7 @@ func TestARelayDropPastTheBoundsEndsTheSubscriptionAsBehind(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	issue := testserver.CreatePlainIssue(t, handler, "TEST")
-	ctx, err := poolguard.ForConcurrentRead(poolguard.WithTransactionTracking(t.Context()))
+	ctx, err := poolguard.ForConcurrentRead(poolguard.WithTransactionTracking(core.AsServerForTest(t.Context())))
 	if err != nil {
 		t.Fatalf("mark the subscription's context for the pool: %v", err)
 	}
@@ -619,7 +620,7 @@ func TestAnEventsSubscriptionWhoseReadFailsEndsAsBehind(t *testing.T) {
 	records := &logtest.Recorder{}
 	_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Clock: fake, Logger: slog.New(records)})
 	testwait.Returns(t, "every connection of the server's pool to come back, so the pool closes", database.Pool.Close)
-	ctx, err := poolguard.ForConcurrentRead(poolguard.WithTransactionTracking(t.Context()))
+	ctx, err := poolguard.ForConcurrentRead(poolguard.WithTransactionTracking(core.AsServerForTest(t.Context())))
 	if err != nil {
 		t.Fatalf("mark the subscription's context for the pool: %v", err)
 	}
@@ -657,7 +658,7 @@ func TestAnEventCommittedDuringTheCatchUpIsSentOnce(t *testing.T) {
 	hold := newCatchUpHold(t)
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: hold})
 	issue := testserver.CreatePlainIssue(t, handler, "TEST")
-	ctx, err := poolguard.ForConcurrentRead(poolguard.WithTransactionTracking(t.Context()))
+	ctx, err := poolguard.ForConcurrentRead(poolguard.WithTransactionTracking(core.AsServerForTest(t.Context())))
 	if err != nil {
 		t.Fatalf("mark the subscription's context for the pool: %v", err)
 	}

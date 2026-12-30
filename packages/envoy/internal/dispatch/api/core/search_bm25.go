@@ -1138,7 +1138,7 @@ func (s *Server) DrainSearchItemsBeforeSearch(ctx context.Context) error {
 	}
 	worker, stop := searchItemsWorkerContext(ctx)
 	defer stop()
-	_, err := s.Deps.Store.DrainSearchItemsQueue(worker, versions.HeadForm)
+	_, err := s.Deps.System.DrainSearchItemsQueue(worker, versions.HeadForm)
 	if ended := ctx.Err(); err != nil && ended != nil {
 		return fmt.Errorf("%w: %v", ended, err)
 	}

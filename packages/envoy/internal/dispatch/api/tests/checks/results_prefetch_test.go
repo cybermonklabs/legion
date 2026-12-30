@@ -22,7 +22,7 @@ func TestParallelResultsFetchesKeepReadOnlyParity(t *testing.T) {
 		t.Run(fmt.Sprintf("branch=%t", branch), func(t *testing.T) {
 			t.Parallel()
 			pair := newParityPair(t, apitest.FixtureAppPEM(t))
-			verification, check := siblingChecks, "k1"
+			verification, check := apitest.SiblingChecks, "k1"
 			if branch {
 				verification, check = apitest.ParityDefaultBranchCheck, "d1"
 			}
@@ -72,7 +72,7 @@ func TestParallelResultsFetchesKeepReadOnlyParity(t *testing.T) {
 func TestSpeculativeCommitAnswersAreAppliedInDocumentOrder(t *testing.T) {
 	t.Parallel()
 	pair := newParityPair(t, apitest.FixtureAppPEM(t))
-	issue := pair.Issue(t, "ORD", siblingChecks)
+	issue := pair.Issue(t, "ORD", apitest.SiblingChecks)
 	pair.Record(t, issue, "k1", behindHeadCommit)
 	pair.Record(t, issue, "k3", apitest.HeadCommit)
 	pair.each(func(stack *parityStack) {
@@ -104,7 +104,7 @@ func TestReadOnlyBranchApplicationStoresNoAnswer(t *testing.T) {
 	_, database, served := testserver.ResultsGitHubServed(t, map[string]bool{parityRepo: true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	now := api.ServerResultsNowForTest(served)
-	if branch, read := api.ServerBranchesForTest(served).DefaultBranchOf(t.Context(), api.ServerDepsForTest(served).GitHub, api.ServerBranchWriteForTest(served), parityRepo, now); read != delivery.RepositoryReadable || branch != "main" {
+	if branch, read := api.ServerBranchesForTest(served).DefaultBranchOf(api.ServerRequestContextForTest(served, t.Context()), api.ServerDepsForTest(served).GitHub, api.ServerBranchWriteForTest(served), parityRepo, now); read != delivery.RepositoryReadable || branch != "main" {
 		t.Fatalf("resolved branch = %q, read = %v", branch, read)
 	}
 	var carry delivery.BranchCarry
@@ -128,7 +128,7 @@ func TestCancelledBranchApplicationDiscardsACompletedFetch(t *testing.T) {
 	_, database, served := testserver.ResultsGitHubServed(t, map[string]bool{parityRepo: true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	now := api.ServerResultsNowForTest(served)
-	if branch, read := api.ServerBranchesForTest(served).DefaultBranchOf(t.Context(), api.ServerDepsForTest(served).GitHub, api.ServerBranchWriteForTest(served), parityRepo, now); read != delivery.RepositoryReadable || branch != "main" {
+	if branch, read := api.ServerBranchesForTest(served).DefaultBranchOf(api.ServerRequestContextForTest(served, t.Context()), api.ServerDepsForTest(served).GitHub, api.ServerBranchWriteForTest(served), parityRepo, now); read != delivery.RepositoryReadable || branch != "main" {
 		t.Fatalf("resolved branch = %q, read = %v", branch, read)
 	}
 	fetched := api.ServerBranchesForTest(served).PrefetchDefaultBranchCommit(t.Context(), database.Pool, api.ServerDepsForTest(served).GitHub,

@@ -392,7 +392,7 @@ func TestRelatedCheckHoldsNoSlotWhileItsTermsWait(t *testing.T) {
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		answered <- api.ServerRelatedMeaningStageForTest(srv, core.WithHeldViewerForTest(t.Context(), apitest.EveryProjectViewer), nil, "SLOT", "astrolabe", nil, apitest.EveryProjectViewer, pick, nil, false)
+		answered <- api.ServerRelatedMeaningStageForTest(srv, core.WithRequestViewerForTest(api.ServerRequestContextForTest(srv, t.Context()), model.BrowserActor("alice")), nil, "SLOT", "astrolabe", nil, apitest.EveryProjectViewer, pick, nil, false)
 	}()
 	releaseAll := sync.OnceFunc(func() { close(e.release) })
 	testcleanup.Add(t, func() { <-stopped })
@@ -474,7 +474,7 @@ func TestDecisionBlockChecksLeaveASlotForSearch(t *testing.T) {
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
-		checked <- api.ServerDecisionBlockChecksForTest(srv, core.WithRequestViewerForTest(t.Context(), model.BrowserActor("alice")), model.Artifact{ID: document.ID, Project: "FANO"}, blocks,
+		checked <- api.ServerDecisionBlockChecksForTest(srv, core.WithRequestViewerForTest(api.ServerRequestContextForTest(srv, t.Context()), model.BrowserActor("alice")), model.Artifact{ID: document.ID, Project: "FANO"}, blocks,
 			model.Actor{Kind: "user", ID: "alice"}, api.ServerClockForTest(srv).Now(), func(ctx context.Context) (model.Viewer, error) {
 				return api.ServerViewerOfForTest(srv, ctx, model.BrowserActor("alice"))
 			})
@@ -572,7 +572,7 @@ func requireMeaningSlotsFree(t *testing.T, srv *api.ServerForTest, after string)
 func requireStoredRelatedLegDrop(t *testing.T, srv *api.ServerForTest, database *store.Store, project string, outcome *asks.CrossProject, wantReason string) {
 	t.Helper()
 	source := apitest.SeedRelatedTitles(t, database, project, []string{"Ledger close checklist"})[0]
-	core.ServerRecordRelatedCheckForTest(srv.Server, t.Context(),
+	core.ServerRecordRelatedCheckForTest(srv.Server, testserver.AsRequest(srv),
 		*core.NewSuggestionSourceForTest(core.SuggestionSourceFieldsForTest{Kind: "issue", IssueKey: source, Actor: model.Actor{Kind: "user", ID: "alice"}}),
 		&displaymodel.Suggestions{
 			Outcome: core.RelatedNoneForTest, Search: core.RelatedMeaningAndKeywordsForTest, Related: []displaymodel.WriteSuggestion{},
@@ -606,7 +606,7 @@ func TestRelatedLegQueuedBehindLaterQuestionsSaysItWaitedForASlot(t *testing.T) 
 	if err := places.Acquire(t.Context(), 2); err != nil {
 		t.Fatalf("hold two internal places for the earlier questions: %v", err)
 	}
-	meaning, endMeaning := context.WithCancel(core.WithHeldViewerForTest(t.Context(), apitest.EveryProjectViewer))
+	meaning, endMeaning := context.WithCancel(core.WithRequestViewerForTest(api.ServerRequestContextForTest(srv, t.Context()), model.BrowserActor("alice")))
 	defer endMeaning()
 	stageRead, legRead := concurrentReads(t, meaning)
 	var running sync.WaitGroup
@@ -657,7 +657,7 @@ func TestRelatedLegCutInItsReadSaysItsReadDidNotAnswer(t *testing.T) {
 		<-ctx.Done()
 		return ctx.Err()
 	}
-	meaning, endMeaning := context.WithCancel(core.WithHeldViewerForTest(t.Context(), apitest.EveryProjectViewer))
+	meaning, endMeaning := context.WithCancel(core.WithRequestViewerForTest(api.ServerRequestContextForTest(srv, t.Context()), model.BrowserActor("alice")))
 	defer endMeaning()
 	stageRead, legRead := concurrentReads(t, meaning)
 

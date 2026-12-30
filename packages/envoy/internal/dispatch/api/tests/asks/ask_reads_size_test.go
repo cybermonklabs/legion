@@ -188,7 +188,7 @@ func (b *readSize) issueAskLists(call askSizeCall) {
 	for _, form := range []struct {
 		thread bool
 		limit  int
-	}{{false, fallback}, {true, core.IncludedPageDefaultForTest(core.V2AskListForTest)}} {
+	}{{false, fallback}, {true, core.IncludedPageDefault(core.V2AskListForTest)}} {
 		call.route = apitest.V2IssueAsksRoute
 		if form.thread {
 			call.route += "?include=thread"
@@ -294,6 +294,17 @@ func (b *readSize) Credential(call askSizeCall) []byte {
 	return credential
 }
 
+func (b *readSize) viewer(call askSizeCall) model.Viewer {
+	b.t.Helper()
+	who := call.who
+	who.Credential = &model.Credential{}
+	viewer, err := access.Resolve(b.t.Context(), b.conn, who)
+	if err != nil {
+		b.t.Fatalf("resolve what %s sees: %v", call.reader, err)
+	}
+	return viewer
+}
+
 func (b *readSize) inboxReads(call askSizeCall, open []string) {
 	login := model.CanonicalLogin(call.who.ID)
 	credential := b.Credential(call)
@@ -336,7 +347,7 @@ func (b *readSize) inboxReads(call askSizeCall, open []string) {
 			filter.WaitsOn = &call.who.ID
 		}
 		b.Stage(call, "asks.SnapshotTime", asks.SnapshotTime)
-		ids := b.askPage(call, "asks.Across("+mode+")", asks.Across(credential, filter, &asks.Page{Limit: core.IncludedPageDefaultForTest(core.V2AskListForTest)}))
+		ids := b.askPage(call, "asks.Across("+mode+")", asks.Across(credential, filter, &asks.Page{Limit: core.IncludedPageDefault(core.V2AskListForTest)}))
 		b.askDetails(call, ids)
 		b.askThreads(call, ids, true)
 	}
@@ -355,13 +366,7 @@ func (b *readSize) commentThread(call askSizeCall) {
 	call.route = apitest.V2CommentRoute + "?include=blocks"
 	kind := refs.ItemComment
 	b.Stage(call, "itemBlockRowsQueries(comment)", api.ItemBlockRowsQueriesForTest[kind], id)
-	who := call.who
-	who.Credential = &model.Credential{}
-	viewer, err := access.Resolve(b.t.Context(), b.conn, who)
-	if err != nil {
-		b.t.Fatalf("resolve what %s sees: %v", call.reader, err)
-	}
-	who = call.who
+	viewer, who := b.viewer(call), call.who
 	who.Viewer = &viewer
 	probe := new(apitest.StatementProbe)
 	if _, _, err := refs.Node(b.t.Context(), probe, who, string(kind), id, false); !errors.Is(err, apitest.ErrStatementProbe) {
@@ -378,13 +383,7 @@ func (b *readSize) personalReplies(call askSizeCall) {
 	s := &api.ServerForTest{Server: &core.Server{}}
 	ctx := b.t.Context()
 	b.Stage(call, "clock", api.SelectNowQueryForTest)
-	who := call.who
-	who.Credential = &model.Credential{}
-	viewer, err := access.Resolve(ctx, b.conn, who)
-	if err != nil {
-		b.t.Fatalf("resolve what %s sees: %v", call.reader, err)
-	}
-	countArgs := []any{model.CanonicalLogin(call.who.ID), "", (*string)(nil), access.VisibilityArgument(viewer)}
+	countArgs := []any{model.CanonicalLogin(call.who.ID), "", (*string)(nil), access.VisibilityArgument(b.viewer(call))}
 	b.Stage(call, "myRepliesCountQuery", api.MyRepliesCountQueryForTest, countArgs...)
 	b.Stage(call, "myRepliesPageQuery", api.MyRepliesPageQueryForTest, append(api.MyRepliesPageArgsForTest(countArgs, nil, nil), refs.VisibilityArg(call.who))...)
 	reach := 50

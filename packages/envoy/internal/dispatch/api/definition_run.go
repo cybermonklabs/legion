@@ -49,7 +49,7 @@ type definitionDraft struct {
 var visibleDefinitionByID = `from definitions where id = $1 and person = $2 and ` + core.DefinitionVisible("definitions", "$3")
 
 func (s *server) checkDefinitionAccess(ctx context.Context, id, person string, caller model.Actor) error {
-	viewer, err := s.ViewerOf(ctx, caller)
+	viewer, err := s.ViewerAt(ctx, caller)
 	if err != nil {
 		return err
 	}

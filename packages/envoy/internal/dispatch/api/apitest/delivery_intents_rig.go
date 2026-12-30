@@ -50,7 +50,7 @@ func AwaitEveryIntentSettled(t *testing.T, database *store.Store) {
 	t.Helper()
 	testwait.Until(t, "the relay to settle every delivery intent", func() (int, bool) {
 		var pending int
-		if err := database.Pool.QueryRow(context.Background(), `select count(*) from delivery_intents where state = 'pending'`).Scan(&pending); err != nil {
+		if err := database.Pool.QueryRow(store.WithSystemWork(context.Background()), `select count(*) from delivery_intents where state = 'pending'`).Scan(&pending); err != nil {
 			t.Fatalf("count the pending delivery intents: %v", err)
 		}
 		return pending, pending == 0

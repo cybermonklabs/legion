@@ -54,7 +54,7 @@ func (s *server) judgeHolder(
 
 func (s *server) readIssueClaim(ctx context.Context, key string) (*model.IssueClaim, error) {
 	var claim core.ClaimScan
-	if err := s.Deps.Store.Pool.QueryRow(ctx, `
+	if err := s.Deps.Store.Pool.QueryRow(core.WithAdmittedReads(ctx), `
 		select `+core.IssueClaimColumns+` from issues i where i.key = $1
 	`, key).Scan(claim.Targets()...); err != nil {
 		return nil, err
@@ -131,6 +131,10 @@ func (s *server) claimWrite(
 		return claimApplied{}, err
 	}
 	before, err := s.LoadIssue(ctx, tx, key)
+	if err != nil {
+		return claimApplied{}, err
+	}
+	before, err = s.OwnerIssueRead(ctx, tx, before)
 	if err != nil {
 		return claimApplied{}, err
 	}

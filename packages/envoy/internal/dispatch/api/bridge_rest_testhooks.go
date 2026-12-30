@@ -38,6 +38,8 @@ var BoundIssueReadAtCutForTest = boundIssueReadAtCut
 
 var BoundedTransactionForTest = boundedTransaction
 
+type CallerWriterForTest = callerWriter
+
 type CheckResultRecordedForTest = checkResultRecorded
 
 var CliBindingStepsForTest = cliBindingSteps
@@ -216,8 +218,6 @@ func PreparedPullObservationUpdatedAtForTest(v *preparedPullObservation) time.Ti
 var PushWaitingIDsForTest = pushWaitingIDs
 
 func QueryKeyUnknownErrorDeclaredForTest(v *queryKeyUnknownError) []string { return v.declared }
-
-type QueryKeyUnknownErrorForTest = queryKeyUnknownError
 
 func QueryKeyUnknownErrorKeyForTest(v *queryKeyUnknownError) string { return v.key }
 

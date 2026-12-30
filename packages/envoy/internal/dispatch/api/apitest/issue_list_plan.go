@@ -12,12 +12,14 @@ import (
 
 type AnalyzedNode struct {
 	NodeType         string         `json:"Node Type"`
+	JoinType         string         `json:"Join Type,omitempty"`
 	Relationship     string         `json:"Parent Relationship,omitempty"`
 	SubplanName      string         `json:"Subplan Name,omitempty"`
 	RelationName     string         `json:"Relation Name,omitempty"`
 	Alias            string         `json:"Alias,omitempty"`
 	IndexName        string         `json:"Index Name,omitempty"`
 	CTEName          string         `json:"CTE Name,omitempty"`
+	FunctionName     string         `json:"Function Name,omitempty"`
 	ScanDirection    string         `json:"Scan Direction,omitempty"`
 	IndexCond        string         `json:"Index Cond,omitempty"`
 	Filter           string         `json:"Filter,omitempty"`
@@ -57,10 +59,20 @@ func (node AnalyzedNode) EveryNode() []AnalyzedNode {
 
 func AnalyzePlan(t *testing.T, database *store.Store, statement string, arguments ...any) (AnalyzedNode, string) {
 	t.Helper()
+	return analyzePlanOn(t, context.Background(), database.Pool, statement, arguments...)
+}
+
+func analyzePlanOn(t *testing.T, ctx context.Context, pool *store.Pool, statement string, arguments ...any) (AnalyzedNode, string) {
+	t.Helper()
 	var raw []byte
-	if err := database.Pool.QueryRow(context.Background(), "explain (analyze, format json) "+statement, arguments...).Scan(&raw); err != nil {
+	if err := pool.QueryRow(ctx, "explain (analyze, format json) "+statement, arguments...).Scan(&raw); err != nil {
 		t.Fatalf("explain the statement: %v", err)
 	}
+	return analyzedPlanOf(t, raw)
+}
+
+func analyzedPlanOf(t *testing.T, raw []byte) (AnalyzedNode, string) {
+	t.Helper()
 	var plans []struct {
 		Plan AnalyzedNode `json:"Plan"`
 	}

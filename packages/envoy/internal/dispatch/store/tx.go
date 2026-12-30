@@ -137,18 +137,20 @@ type classedTx struct {
 }
 
 type transactionState struct {
-	root            classedTx
-	active          *classedTx
-	fenceStep       BeforeCommit
-	beforeCommit    BeforeCommit
-	release         func()
-	releaseConn     func()
-	readOnly        bool
-	sending         bool
-	snapshot        bool
-	snapshotStarted bool
-	oracle          oracleStatements
-	savepoints      int
+	root          classedTx
+	active        *classedTx
+	fenceStep     BeforeCommit
+	beforeCommit  BeforeCommit
+	release       func()
+	releaseConn   func()
+	readOnly      bool
+	sending       bool
+	snapshot      bool
+	viewed        bool
+	role          *txRole
+	viewerContext context.Context
+	oracle        oracleStatements
+	savepoints    int
 }
 
 var _ pgx.Tx = (*classedTx)(nil)
@@ -217,7 +219,6 @@ func (t *classedTx) Begin(ctx context.Context) (pgx.Tx, error) {
 		return nil, err
 	}
 	t.state.savepoints++
-	t.state.snapshotStarted = true
 	name := "sp_" + strconv.Itoa(t.state.savepoints)
 	if _, err := t.inner.Exec(ctx, "savepoint "+name); err != nil {
 		return nil, err
@@ -333,10 +334,15 @@ func (t *classedTx) sendsOn() (*pgx.Conn, error) {
 	return conn, refuseTextSettings(conn)
 }
 
-func (t *classedTx) record(sql string, args []any) (sent func(), err error) {
+func (t *classedTx) record(ctx context.Context, sql string, args []any) (sent func(), err error) {
 	conn, err := t.sendsOn()
 	if err != nil {
 		return nil, err
+	}
+	if t.state.viewed {
+		if err := requireStatementRules(ctx, sql); err != nil {
+			return nil, err
+		}
 	}
 	if err := refuseWrittenArguments(conn, args); err != nil {
 		return nil, err
@@ -349,13 +355,18 @@ func (t *classedTx) record(sql string, args []any) (sent func(), err error) {
 	return t.state.send(), nil
 }
 
-func (t *classedTx) recordBatch(batch *pgx.Batch, unnamed bool) (recorded *pgx.Batch, sent func(), err error) {
+func (t *classedTx) recordBatch(ctx context.Context, batch *pgx.Batch, unnamed bool) (recorded *pgx.Batch, sent func(), err error) {
 	conn, err := t.sendsOn()
 	if err != nil {
 		return nil, nil, err
 	}
 	if err := refuseBatchBegin(batch); err != nil {
 		return nil, nil, err
+	}
+	if t.state.viewed {
+		if err := requireBatchRules(ctx, batch); err != nil {
+			return nil, nil, err
+		}
 	}
 	if unnamed && !t.state.readOnly {
 		return nil, nil, &RefusedMethodError{Method: "an unnamed batch in a transaction that did not begin read-only"}
@@ -399,7 +410,7 @@ func (t *classedTx) commitReadBatch(ctx context.Context, batch *pgx.Batch) error
 	if batch.Len() == 0 {
 		return t.Commit(ctx)
 	}
-	closing, sent, err := t.recordBatch(batch, false)
+	closing, sent, err := t.recordBatch(ctx, batch, false)
 	if err != nil {
 		return err
 	}
@@ -415,7 +426,6 @@ func (t *classedTx) commitReadBatch(ctx context.Context, batch *pgx.Batch) error
 func writesRows(class Class) bool { return class == Write || class == Copy }
 
 func (s *transactionState) record(sql string, class Class) {
-	s.snapshotStarted = s.snapshotStarted || sql != ""
 	if writesRows(class) {
 		s.active.wrote = true
 	}
@@ -427,6 +437,9 @@ func (s *transactionState) admittedClass(sql string, args []any) (Class, error) 
 	if err != nil {
 		return class, err
 	}
+	if slices.Contains(roleStatements, sql) {
+		return Read, nil
+	}
 	if s.snapshot {
 		return class, refuseInSnapshot(statementClasses.of(sql))
 	}
@@ -434,6 +447,13 @@ func (s *transactionState) admittedClass(sql string, args []any) (Class, error) 
 		return Read, &RefusedMethodError{Method: "a text that can set the modes of a transaction that began read-only"}
 	}
 	return class, nil
+}
+
+func (s *transactionState) admittedSettings(settings string) (Class, error) {
+	if s.viewed && statementClasses.of(settings).setsUnbound {
+		return Read, &RefusedMethodError{Method: "a begin whose settings can change the modes of a transaction under a request's viewer"}
+	}
+	return s.admittedClass(settings, nil)
 }
 
 func admittedClass(sql string, args []any) (Class, error) {
@@ -456,7 +476,7 @@ func admittedClass(sql string, args []any) (Class, error) {
 }
 
 func (t *classedTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-	sent, err := t.record(sql, args)
+	sent, err := t.record(ctx, sql, args)
 	if err != nil {
 		return pgconn.CommandTag{}, err
 	}
@@ -465,7 +485,7 @@ func (t *classedTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.C
 }
 
 func (t *classedTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	sent, err := t.record(sql, args)
+	sent, err := t.record(ctx, sql, args)
 	if err != nil {
 		return failedRows(err), err
 	}
@@ -475,7 +495,7 @@ func (t *classedTx) Query(ctx context.Context, sql string, args ...any) (pgx.Row
 }
 
 func (t *classedTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	sent, err := t.record(sql, args)
+	sent, err := t.record(ctx, sql, args)
 	if err != nil {
 		return errRow{err: err}
 	}
@@ -484,7 +504,7 @@ func (t *classedTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.R
 }
 
 func (t *classedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
-	recorded, sent, err := t.recordBatch(batch, false)
+	recorded, sent, err := t.recordBatch(ctx, batch, false)
 	if err != nil {
 		return pgx.FailedBatchResults(&pgx.Batch{}, err)
 	}
@@ -520,6 +540,7 @@ func failedRows(err error) pgx.Rows {
 }
 
 func pgxConnOf(tx pgx.Tx) *pgx.Conn {
+	tx = unwrapped(tx)
 	if classed, ok := tx.(*classedTx); ok {
 		tx = classed.inner
 	}

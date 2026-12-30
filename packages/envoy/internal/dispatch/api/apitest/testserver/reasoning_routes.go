@@ -17,7 +17,7 @@ import (
 )
 
 type ReasoningRig struct {
-	t                                                *testing.T
+	T                                                *testing.T
 	Handler                                          http.Handler
 	Database                                         *store.Store
 	Deps                                             core.Deps
@@ -36,7 +36,7 @@ func NewReasoningRigOn(t *testing.T, options TestServerOptions) ReasoningRig {
 	handler, database, deps := NewTestServer(t, options)
 	issue := apitest.CreateInteractionIssue(t, handler, "RSN", "Reasoned work",
 		"An opening paragraph.\n\n:::requirement{#r1}\nEvery write is idempotent.\n:::\n")
-	rig := ReasoningRig{t: t, Handler: handler, Database: database, Deps: deps, Issue: issue.Key}
+	rig := ReasoningRig{T: t, Handler: handler, Database: database, Deps: deps, Issue: issue.Key}
 	rig.Spec = "dispatch://" + issue.Key + "/spec"
 	rig.Requirement = refs.BlockRef(rig.Spec, "r1")
 	rig.Paragraph = refs.BlockRef(rig.Spec, FirstBlockOf(t, handler, issue.PrimaryArtifactID))
@@ -52,42 +52,42 @@ func NewReasoningRigOn(t *testing.T, options TestServerOptions) ReasoningRig {
 }
 
 func (r ReasoningRig) Post(path string, body map[string]any, login string) *httptest.ResponseRecorder {
-	r.t.Helper()
-	return apitest.DispatchRequest(r.t, r.Handler, http.MethodPost, "/api/v1/issues/"+r.Issue+path, body, login)
+	r.T.Helper()
+	return apitest.DispatchRequest(r.T, r.Handler, http.MethodPost, "/api/v1/issues/"+r.Issue+path, body, login)
 }
 
 func (r ReasoningRig) As() apitest.Sender {
 	return func(method, path string, body any) *httptest.ResponseRecorder {
-		return apitest.DispatchRequest(r.t, r.Handler, method, path, body, "alice")
+		return apitest.DispatchRequest(r.T, r.Handler, method, path, body, "alice")
 	}
 }
 
 func (r ReasoningRig) Invoke(on, kind, login string, extra map[string]any) api.LensInvokedForTest {
-	r.t.Helper()
+	r.T.Helper()
 	body := map[string]any{"on": on, "kind": kind}
 	for key, value := range extra {
 		body[key] = value
 	}
 	response := r.Post("/lenses", body, login)
 	if response.Code != http.StatusCreated {
-		r.t.Fatalf("invoke a %s lens on %s as %s: status=%d body=%s", kind, on, login, response.Code, response.Body.String())
+		r.T.Fatalf("invoke a %s lens on %s as %s: status=%d body=%s", kind, on, login, response.Code, response.Body.String())
 	}
-	return apitest.DecodeBody[api.LensInvokedForTest](r.t, response)
+	return apitest.DecodeBody[api.LensInvokedForTest](r.T, response)
 }
 
 func (r ReasoningRig) Counts(kind, tupleKind string) (nodes, tuples int) {
-	r.t.Helper()
+	r.T.Helper()
 	if err := r.Database.Pool.QueryRow(context.Background(), `
 		select (select count(*) from graph_nodes where kind = $1), (select count(*) from graph_tuples where kind = $2)
 	`, kind, tupleKind).Scan(&nodes, &tuples); err != nil {
-		r.t.Fatalf("count the %s nodes and the %s tuples: %v", kind, tupleKind, err)
+		r.T.Fatalf("count the %s nodes and the %s tuples: %v", kind, tupleKind, err)
 	}
 	return nodes, tuples
 }
 
 func (r ReasoningRig) Current(fromKind, fromID, kind string) []string {
-	r.t.Helper()
-	ends := apitest.FarEnds(r.t, r.Database, fromKind, fromID, kind)
+	r.T.Helper()
+	ends := apitest.FarEnds(r.T, r.Database, fromKind, fromID, kind)
 	slices.Sort(ends)
 	return ends
 }

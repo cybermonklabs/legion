@@ -29,6 +29,8 @@ const AsOfMemberReadsV2RowForTest = asOfMemberReadsV2Row
 
 const AsOfUnsetForTest = asOfUnset
 
+const BodyNoneForTest = bodyNone
+
 type BoundaryMaskFieldsForTest struct {
 	Boundary []byte
 	W        io.Writer
@@ -64,6 +66,11 @@ var CallerRuleAlternativeForTest = callerRuleAlternative
 
 var CallerRuleRefusalsForTest = callerRuleRefusals
 
+type CommentThreadOptionsFieldsForTest struct {
+	IncludeBlocks bool
+	V2            bool
+}
+
 var ComposedRoutesForTest = composedRoutes
 
 const DocumentOwnerNoneForTest = documentOwnerNone
@@ -98,8 +105,14 @@ type MarkStaleV2ForTest = markStaleV2
 
 var MaskedBoundaryForTest = maskedBoundary
 
+var MeOfForTest = meOf
+
 func NewBoundaryMaskForTest(f BoundaryMaskFieldsForTest) *boundaryMask {
 	return &boundaryMask{boundary: f.Boundary, w: f.W}
+}
+
+func NewCommentThreadOptionsForTest(f CommentThreadOptionsFieldsForTest) *commentThreadOptions {
+	return &commentThreadOptions{includeBlocks: f.IncludeBlocks, v2: f.V2}
 }
 
 var NewOpenAPIEmitterForTest = newOpenAPIEmitter
@@ -135,6 +148,8 @@ type RawFieldForTest = rawField
 type RawFieldKeyOfForTest = rawFieldKeyOf
 
 var RawFieldMatchForTest = rawFieldMatch
+
+const ReadAttemptsForTest = readAttempts
 
 type ReadWritesForTest = readWrites
 
@@ -202,13 +217,23 @@ var ServerJudgeCallerScopesForTest = (*server).judgeCallerScopes
 
 var ServerJudgeRulesForTest = (*server).judgeRules
 
+func ServerListInboxFuncForTest(v *server) func(w http.ResponseWriter, r *http.Request) {
+	return v.listInbox
+}
+
+func ServerListMyRepliesFuncForTest(v *server) func(w http.ResponseWriter, r *http.Request) {
+	return v.listMyReplies
+}
+
 var ServerNameWriteRecipientsForTest = (*server).NameWriteRecipients
 
 var ServerPrepareKeyedRequestForTest = (*server).prepareKeyedRequest
 
 type ServerProcessForTest = serverProcess
 
-var ServerReadEventRowsForTest = (*server).ReadEventRows
+var ServerReadAgainWhereGrantsChangedForTest = (*server).readAgainWhereGrantsChanged
+
+var ServerReadCommentThreadForTest = (*server).readCommentThread
 
 var ServerReadEventsForTest = (*server).ReadEvents
 
@@ -225,6 +250,8 @@ var ServerServedOpenAPIRoutesForTest = (*server).servedOpenAPIRoutes
 var ServerSettleRequestKeyForTest = (*server).settleRequestKey
 
 var ServerThroughLayersForTest = (*server).throughLayers
+
+var ServerTransactionViewerForTest = (*server).TransactionViewer
 
 func ServerUndecidableWritesFuncForTest(v *server) func(routes []core.ApiRoute) []string {
 	return v.undecidableWrites
@@ -259,5 +286,9 @@ const WorkflowRecordTypesSQLForTest = workflowRecordTypesSQL
 var WorkflowRecordVisibleSQLForTest = workflowRecordVisibleSQL
 
 type WorkflowWaitAcknowledgementForTest = workflowWaitAcknowledgement
+
+func ServerGetAskFuncForTest(v *server) func(w http.ResponseWriter, r *http.Request) {
+	return v.askRoutes().Get
+}
 
 var ServerFenceDaemonWritesForTest = (*server).fenceDaemonWrites

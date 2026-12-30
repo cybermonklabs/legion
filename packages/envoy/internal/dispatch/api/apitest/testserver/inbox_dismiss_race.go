@@ -24,7 +24,7 @@ func WriteAgentReply(t *testing.T, into core.QueryerForTest, parent, kind, id st
 func DatabaseNow(t *testing.T, into core.QueryerForTest) time.Time {
 	t.Helper()
 	var at time.Time
-	if err := into.QueryRow(context.Background(), `select now()`).Scan(&at); err != nil {
+	if err := into.QueryRow(core.AsServer(context.Background()), `select now()`).Scan(&at); err != nil {
 		t.Fatalf("read the transaction's own now(): %v", err)
 	}
 	return at

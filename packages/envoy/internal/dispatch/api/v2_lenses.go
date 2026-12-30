@@ -26,7 +26,7 @@ type lensKindsRead struct {
 
 func (s *server) listLensKindsV2(w http.ResponseWriter, r *http.Request) {
 	query := core.V2Query[lensKindsQuery](r)
-	catalogue, err := refs.LensCatalogue(r.Context(), s.Deps.Store.Pool, model.Actor{})
+	catalogue, err := refs.LensCatalogue(r.Context(), s.Deps.System.Pool, model.Actor{})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

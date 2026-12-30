@@ -34,13 +34,17 @@ func DeliveryHubNoteChannelForTest(v *deliveryHubNote) string { return v.channel
 
 func DeliveryHubNotePayloadForTest(v *deliveryHubNote) string { return v.payload }
 
-func DeliveryLiveClassesReadsOfForTest(v deliveryLiveClasses) viewReads { return v.reads }
+var DeliveryHubReadLegionBoardViewForTest = (*DeliveryHub).readLegionBoardView
+
+func DeliveryLiveClassesReadsOfForTest(v deliveryLiveClasses) viewReads { return v.Reads }
 
 func DeliveryLiveSpecIssueForTest(v *deliveryLiveSpec) string { return v.issue }
 
 func DeliverySubscriptionReaderEpochForTest(v *DeliverySubscription) *<-chan struct{} {
 	return &v.ReaderEpoch
 }
+
+func DeliveryViewReadViewerForTest(v *deliveryViewRead) *model.Viewer { return v.viewer }
 
 func DeliveryViewSpecForTest(v *deliveryView) deliveryLiveSpec { return v.spec }
 
@@ -60,13 +64,15 @@ var ReadTaskPlanHolderForTest = ReadTaskPlanHolder
 
 const ReportSessionRefusalForTest = reportSessionRefusal
 
+var SocketReaderContextForTest = socketReaderContext
+
 var TaskDependencyContextForTest = TaskDependencyContext
 
 const TelemetryNotConfiguredForTest = telemetryNotConfigured
 
 const ViewMaxWaitForTest = viewMaxWait
 
-const ViewReadsLegionForTest = viewReadsLegion
+const ViewReadsLegionForTest = ViewReadsLegion
 
 var VisibleArtifactAttributionForTest = VisibleArtifactAttribution
 

@@ -81,12 +81,30 @@ func RunTests(m *testing.M) int {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
 		return 1
 	}
+	store.ObserveUndeclaredRulesForTest(recordUndeclaredRule)
+	(*core.ObserveSnapshotOnceBeganForTest) = recordSnapshotOnceBegan
+	(*core.LostReaderObserverForTest) = apitest.RecordLostReader
 	code := listenerservertest.Run(func() int {
 		return storetest.RunEagerFrom(func() int { return mergewindowtest.Main(m) }, from, filled...)
 	})
 	if undeclared := undeclaredContentWrites(); len(undeclared) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: routes not declared WritesContent wrote caller content in this run (TestOnlyDeclaredRoutesWriteContent):\n\t%s\n",
 			strings.Join(undeclared, "\n\t"))
+		code = max(code, 1)
+	}
+	if refused := apitest.RefusedUndeclaredRules(); len(refused) > 0 {
+		fmt.Fprintf(os.Stderr, "FAIL: requests of this run were refused an owner rule that their route does not declare (OwnerRules):\n\t%s\n",
+			strings.Join(refused, "\n\t"))
+		code = max(code, 1)
+	}
+	if late := apitest.SnapshotsOnceBegan(); len(late) > 0 {
+		fmt.Fprintf(os.Stderr, "FAIL: reads of this run opened a snapshot after they had begun to answer, where a change of their caller's grants can no longer start them again:\n\t%s\n",
+			strings.Join(late, "\n\t"))
+		code = max(code, 1)
+	}
+	if lost := apitest.AskedWithNoReader(); len(lost) > 0 {
+		fmt.Fprintf(os.Stderr, "FAIL: this run built answers with no reader (viewerFrom), so a lost reader would read as one who sees nothing:\n\t%s\n",
+			strings.Join(lost, "\n\t"))
 		code = max(code, 1)
 	}
 	census := takeContentWriteCensus()
@@ -284,6 +302,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	if options.Tracer != nil {
 		database = &store.Store{Pool: storetest.Traced(t, database.Pool, options.Tracer, nil)}
 	}
+	requests := storetest.RequestClosedBy(t, database, atEnd)
 	broker := events.NewBroker()
 	documentPersistence := apitest.DocsTestPersistence(options.DocsTestOptions, database)
 	brokerTokens := identityTestBrokerTokens(options.identityTestOptions, database)
@@ -311,7 +330,8 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	identityInput := identityTestInput(t, options.identityTestOptions, brokerTokens)
 	graphInput := graphTestInput(options.GraphTestOptions)
 	deps, err := api.NewDeps(api.DepsInput{
-		Store:                  database,
+		Store:                  requests,
+		System:                 database,
 		Identity:               people,
 		IdentityCache:          options.IdentityCache,
 		IdentityCacheOff:       options.IdentityCacheOff,
@@ -383,6 +403,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		registered.Notices = notices.Hub
 	}
 	served := api.RegisterForTest(apitest.RouteCounting{ServeMux: mux, Own: options.routeRequests}, lifetime, registered)
+	deps.Store = database
 	maps.Copy(api.ServerLiveKindsForTest(served), options.LiveKinds)
 	issuesTestServed(options.IssuesTestOptions, served)
 	graphTestServed(options.GraphTestOptions, served)
@@ -427,7 +448,8 @@ func RegisterJoined(t testing.TB, mux api.RouteMux, deps core.Deps) {
 }
 
 func DirectServer(deps core.Deps) *api.ServerForTest {
-	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: deps, Lifetime: context.Background(), Telemetry: deps.Telemetry})
+	deps.System = cmp.Or(deps.System, deps.Store)
+	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: deps, Lifetime: store.WithSystemWork(context.Background()), Telemetry: deps.Telemetry})
 	(*api.ServerBrokerTokenCheckForTest(served)) = api.ServerBrokerTokenStillLiveFuncForTest(served)
 	(*api.ServerEmbedBudgetForTest(served)), (*api.ServerWriteSearchBudgetForTest(served)) = apitest.PastTheRun, apitest.PastTheRun
 	return served
@@ -698,7 +720,7 @@ func storeServing(handler http.Handler) (*store.Store, bool) {
 	for _, servers := range quietServers.byDatabase {
 		for _, quiet := range servers {
 			if quiet.handler == handler {
-				return api.ServerDepsForTest(quiet.Served).Store, true
+				return api.ServerDepsForTest(quiet.Served).System, true
 			}
 		}
 	}

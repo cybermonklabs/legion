@@ -154,7 +154,7 @@ func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter(t *testing
 		for first := range worlds {
 			running.Go(func() {
 				t.Run(fmt.Sprintf("world %d of %d", first+1, worlds), func(t *testing.T) {
-					world := newDriveWorld(t)
+					world := testserver.NewDriveWorld(t)
 					world.Calibrate(t)
 					world.Precheck(t)
 					tally := apitest.DriveTally{Writes: map[string]int{}}

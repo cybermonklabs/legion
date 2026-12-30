@@ -53,12 +53,16 @@ type JudgedConn struct {
 	sending bool
 }
 
-// AcquireJudged takes a pooled connection that the caller holds until it releases it.
+// AcquireJudged takes a pooled connection that the caller holds until it releases it. A request pool gives
+// one of the system pool for the server's own work (WithSystemWork), and refuses every other caller.
 func (p *Pool) AcquireJudged(ctx context.Context) (*JudgedConn, error) {
+	if carried, _ := ctx.Value(scopeKey{}).(*scope); p.request != nil && carried != nil && carried.system {
+		return p.request.system.AcquireJudged(ctx)
+	}
 	if err := p.guard(ctx); err != nil {
 		return nil, err
 	}
-	if err := p.conn.CheckContext(ctx, "AcquireJudged"); err != nil {
+	if err := p.mayLend(ctx, "AcquireJudged"); err != nil {
 		return nil, err
 	}
 	conn, err := checkedConn(ctx, p.pgxFor(ctx))

@@ -81,7 +81,7 @@ type startupState struct {
 	agentStream      agentstream.Source
 	agentPublisher   core.AgentPublisher
 
-	database                  *store.Store
+	database, requests        *store.Store
 	mergeWindow               []string
 	approvalCheck             mergewindow.ApprovalCheck
 	mergeableReadSince        time.Time
@@ -155,6 +155,7 @@ type startupState struct {
 }
 
 type startupWakes struct {
+	upkeep                                            <-chan struct{}
 	embeddings, settings, legionSettings, gitHubReads <-chan struct{}
 	ciServing                                         <-chan struct{}
 	gitHubAuthority                                   <-chan struct{}

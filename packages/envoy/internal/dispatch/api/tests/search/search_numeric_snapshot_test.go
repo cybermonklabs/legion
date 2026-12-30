@@ -80,14 +80,14 @@ type numericSnapshotArm struct {
 
 type numericSnapshotWorld struct {
 	testserver.ProjectAccessFixture
-	hook             *apitest.AfterTheViewerRead
+	hook             *testserver.AfterTheViewerRead
 	trace            *apitest.StatementTrace
 	meaning, keyword string
 }
 
 func newNumericSnapshotWorld(t *testing.T, filled storetest.Filled, arm numericSnapshotArm) *numericSnapshotWorld {
 	t.Helper()
-	hook, trace := &apitest.AfterTheViewerRead{}, &apitest.StatementTrace{}
+	hook, trace := &testserver.AfterTheViewerRead{}, &apitest.StatementTrace{}
 	database := storetest.OpenFilled(t, filled)
 	options := testserver.TestServerOptions{Store: database, Tracer: multitracer.New(hook, trace)}
 	if !arm.keywords {

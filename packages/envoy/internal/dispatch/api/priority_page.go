@@ -100,41 +100,46 @@ var (
 )
 
 const (
-	priorityPageMembers = `m.priority_id = $1 and (not $2::boolean or m.closed_at is null)`
-	priorityPageLive    = `exists (select from priority_nodes live where live.kind = '` + prioritystore.KindPriority + `'
+	priorityPageMembers        = `m.priority_id = $1 and (not $2::boolean or m.closed_at is null)`
+	priorityPageMembersLimited = priorityPageMembers + `
+		and exists (select 1 from issues visible_issue where visible_issue.key = m.issue_key)`
+	priorityPageLive = `exists (select from priority_nodes live where live.kind = '` + prioritystore.KindPriority + `'
 			and live.id = $1 and live.state = '` + prioritystore.StateLive + `')`
 )
-
-const priorityPageMatches = `
-		from priority_members m
-		where ` + priorityPageMembers + ` and ` + priorityPageLive
 
 type priorityListingTexts struct {
 	keys, atOffset, after, count string
 }
 
-var priorityListings = priorityListingTexts{
-	keys: priorityPageKeysQuery(""),
-	atOffset: priorityPageKeysQuery("") + `
+var priorityListings, priorityListingsLimited = priorityListingTextsOf(priorityPageMembers), priorityListingTextsOf(priorityPageMembersLimited)
+
+func priorityListingTextsOf(members string) priorityListingTexts {
+	matches := `
+		from priority_members m
+		where ` + members + ` and ` + priorityPageLive
+	keys := func(cursor string) string {
+		return `select m.issue_key` + matches + cursor + `
+		order by ` + priorityPageOrder
+	}
+	return priorityListingTexts{
+		keys: keys(""),
+		atOffset: keys("") + `
 		limit $3 offset $4`,
-	after: priorityPageKeysQuery(`
+		after: keys(`
 		  and (`+priorityPageOrder+`) > ($4::integer, $5::text, $6::timestamptz, $7::text)`) + `
 		limit $3`,
-	count: `select count(*)` + priorityPageMatches,
-}
-
-func priorityPageKeysQuery(cursor string) string {
-	return `select m.issue_key` + priorityPageMatches + cursor + `
-		order by ` + priorityPageOrder
+		count: `select count(*)` + matches,
+	}
 }
 
 func (s *server) readPriorityPage(ctx context.Context, priority string, open bool, page *issuePage) (issues []displaymodel.IssueSummary, total int, more bool, err error) {
-	query, arguments := priorityListings.atOffset, []any{priority, open, page.limit + 1, page.offset}
+	texts := textsForViewer(ctx, priorityListings, priorityListingsLimited)
+	query, arguments := texts.atOffset, []any{priority, open, page.limit + 1, page.offset}
 	if after := page.after; after != nil {
-		query, arguments = priorityListings.after, []any{priority, open, page.limit + 1, after.Status, after.Rank, after.CreatedAt, after.Key}
+		query, arguments = texts.after, []any{priority, open, page.limit + 1, after.Status, after.Rank, after.CreatedAt, after.Key}
 	}
 	issues, err = s.readIssuePageByKeys(ctx, query, arguments, false, func(batch *pgx.Batch, keys []string) []string {
-		batch.Queue(priorityListings.count, priority, open).QueryRow(func(row pgx.Row) error { return row.Scan(&total) })
+		batch.Queue(texts.count, priority, open).QueryRow(func(row pgx.Row) error { return row.Scan(&total) })
 		if more = len(keys) > page.limit; more {
 			keys = keys[:page.limit]
 		}

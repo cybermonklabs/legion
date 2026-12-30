@@ -145,7 +145,7 @@ func TestEachOwnerlessCommentGateIsJudgedAtItsLayer(t *testing.T) {
 	rig := newCapabilityMatrixRig(t, capabilityMatrixFamilies["comments"], "browser")
 	served := rig.Check.Served
 	actor := model.Actor{Kind: "user", ID: apitest.BrokerTestPerson, Credential: core.PersonCredentialForTest, Proven: true}
-	caller := *core.NewRuleCallerForTest(core.RuleCallerFieldsForTest{Actor: actor, Human: true, Credential: actor.Credential, Viewer: *model.ServerViewer})
+	caller := *core.NewRuleCallerForTest(core.RuleCallerFieldsForTest{Actor: actor, Human: true, Credential: actor.Credential, Viewer: model.Viewer{Open: true}})
 	for _, name := range []string{"PATCH /api/v2/comments/{id}", "DELETE /api/v2/comments/{id}", "PUT /api/v2/comments/{id}/state"} {
 		route := testserver.TableRoute(t, name)
 		for _, wrap := range []func(*api.ServerForTest, core.ApiRouteForTest, http.HandlerFunc) http.HandlerFunc{
@@ -174,7 +174,7 @@ func TestEachOwnerlessCommentGateIsJudgedAtItsLayer(t *testing.T) {
 						request := httptest.NewRequest(route.Method, path, nil)
 						request.SetPathValue("id", row.id)
 						request = core.AdmitCallerForTest(request, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: actor, Human: true}))
-						request = testserver.VersionedRequest(route, request.WithContext(core.WithHeldViewerForTest(request.Context(), core.RuleCallerViewerForTest(&caller))))
+						request = testserver.VersionedRequest(route, request.WithContext(core.WithHeldViewerForTest(api.ServerRequestContextForTest(served, request.Context()), core.RuleCallerViewerForTest(&caller))))
 						gate := testserver.GateVerdict(t, func(next http.HandlerFunc) http.HandlerFunc {
 							return api.RouteLayerWrapForTest(&layer)(served, route, next)
 						}, request)

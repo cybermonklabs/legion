@@ -31,6 +31,7 @@ type PlanBackend struct {
 	writer     IssueWriter
 	Lookups    goingplan.Lookups `json:"-" dispatch:"private"`
 	issues     map[string]model.Issue
+	inherits   bool
 }
 
 func (s *Server) GoingPlanBackend(ctx context.Context, q Queryer, person model.Actor) (*PlanBackend, error) {
@@ -38,12 +39,23 @@ func (s *Server) GoingPlanBackend(ctx context.Context, q Queryer, person model.A
 	if credential == nil || credential.ReadOnly || credential.ResultsOnly || credential.ApproveOnly {
 		return nil, goingplan.Refusal{Reason: "the run credential does not permit changes"}
 	}
-	return s.GoingPlanReader(ctx, q, person)
+	b, err := s.GoingPlanReader(ctx, q, person)
+	if err != nil {
+		return nil, err
+	}
+	b.inherits = !access.SeesEveryRow(b.viewer)
+	return b, nil
 }
 
 func (s *Server) GoingPlanReader(ctx context.Context, q Queryer, person model.Actor) (*PlanBackend, error) {
 	credential := person.Credential
-	viewer, err := access.Resolve(ctx, q, person)
+	var viewer model.Viewer
+	var err error
+	if carried, ok := ctx.Value(RequestViewerKey{}).(*LazyViewer); ok && !access.ResolvesAlike(carried.Caller, person) {
+		viewer, err = access.Resolve(ctx, q, person)
+	} else {
+		_, viewer, err = SnapshotViewerOf(WithRequestViewer(ctx, person), q)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -55,6 +67,7 @@ func (s *Server) GoingPlanReader(ctx context.Context, q Queryer, person model.Ac
 }
 
 func (b *PlanBackend) Authorize(ctx context.Context, change agentwire.PlanChange, earlier []goingplan.Row) error {
+	ctx = WithHeldViewer(ctx, b.viewer)
 	var args struct {
 		Issue    string `json:"issue"`
 		Artifact string `json:"artifact"`
@@ -455,6 +468,9 @@ var goingPlanIssueRow = issueRowCTEsStart + `select $1::text as key),
 	issueRowColumnsAfterProgress + `, ` + IssueRowLinksColumn + issueRowFrom + issueRowJoins +
 	`i.key = $1 and ` + access.IssueProjectClause("i.key", "$2") + "\n\t"
 
+var goingPlanIssueRowVisible = issueRowCTEsStart + issueRowSelectWithInheritance(`select $1::text as key`, `, `+IssueRowLinksColumn,
+	`i.key = $1 and `+access.IssueProjectClause("i.key", "$2"), IssueComponentsTerms, ``, false)
+
 func (b *PlanBackend) IssueForAPI(ctx context.Context, ref string) (model.Issue, error) {
 	if issue, ok := b.issues[ref]; ok {
 		return issue, nil
@@ -468,8 +484,14 @@ func (b *PlanBackend) IssueForAPI(ctx context.Context, ref string) (model.Issue,
 	}
 	var issue model.Issue
 	for _, key := range keys {
+		var row pgx.Row
+		if b.inherits {
+			row = b.Q.QueryRow(ctx, goingPlanIssueRowVisible, key, b.visibility)
+		} else {
+			row = b.Q.QueryRow(ctx, goingPlanIssueRow, key, b.visibility)
+		}
 		var links []byte
-		next, _, err := ScanIssueRow(b.Q.QueryRow(ctx, goingPlanIssueRow, key, b.visibility), &links)
+		next, _, err := ScanIssueRow(row, &links)
 		if errors.Is(err, pgx.ErrNoRows) {
 			continue
 		}
