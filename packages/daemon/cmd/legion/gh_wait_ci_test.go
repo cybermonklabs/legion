@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/execfile"
 )
 
 func TestGhWaitCIReturnsOnlyMatchingSettlements(t *testing.T) {
@@ -71,6 +73,7 @@ func TestGhWaitCIReturnsOnlyMatchingSettlements(t *testing.T) {
 	}
 }
 
+// Not parallel: sets the command's Envoy URL and PATH.
 func TestGhWaitCIReceivesDeliveryLossAfterItsDeadline(t *testing.T) {
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		timeout, err := time.ParseDuration(r.URL.Query().Get("timeout"))
@@ -90,7 +93,7 @@ func TestGhWaitCIReceivesDeliveryLossAfterItsDeadline(t *testing.T) {
 	defer listener.Close()
 
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "dispatch"), []byte("#!/bin/sh\nprintf 'Authorization: Bearer fixture\\n'\n"), 0700); err != nil {
+	if err := execfile.Write(filepath.Join(dir, "dispatch"), []byte("#!/bin/sh\nprintf 'Authorization: Bearer fixture\\n'\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("ENVOY_URL", listener.URL)

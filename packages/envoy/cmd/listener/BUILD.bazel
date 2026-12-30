@@ -1474,6 +1474,7 @@ go_test(
         "//packages/envoy/natsversion",
         "//packages/envoy/pace",
         "//packages/envoy/roleholder",
+        "//packages/envoy/testexec",
         "//packages/envoy/testnatscallout",
         "//packages/envoy/testnatsstream",
         "//packages/envoy/topology",
@@ -1798,17 +1799,35 @@ go_test_part(
     of = "listener_test",
     args = [
         "-test.run",
-        anchored(_CI_WAIT + [_CI_WAIT_CLI]),
+        anchored(_CI_WAIT),
     ],
-    data = ["//packages/daemon/cmd/legion"],
     deadline = 60,
-    env = {
-        "CI_WAIT_LEGION_BINARY": "$(rlocationpath //packages/daemon/cmd/legion)",
-        "ENVOY_TEST_BINARIES": _ENVOY_TEST_BINARIES,
-    },
     services = ["postgres"],
     shared = True,
     tags = ["manual"],
+)
+
+# keep
+go_test_part(
+    name = "listener_ci_wait_cli_test",
+    size = "small",
+    timeout = "short",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored([_CI_WAIT_CLI]),
+    ],
+    data = ["//packages/daemon/cmd/legion"],
+    deadline = 60,
+    env = {"ENVOY_TEST_BINARIES": json.encode({
+        "command": "legion",
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath //packages/daemon/cmd/legion)",
+        }],
+    })},
+    services = [],
+    shared = True,
 )
 
 # keep

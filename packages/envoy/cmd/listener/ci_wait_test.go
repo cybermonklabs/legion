@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -31,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 func TestCIWaitMatchesStoredHeadAndNeverReportsAnAbsentHead(t *testing.T) {
@@ -284,15 +286,9 @@ func TestCIWaitOrdersSettlementsForOneSHA(t *testing.T) {
 
 func TestCIWaitReportsDeliveryLossAndTimeoutToLegion(t *testing.T) {
 	t.Parallel()
-	binary := os.Getenv("CI_WAIT_LEGION_BINARY")
-	if binary == "" {
-		t.Fatal("run listener_ci_wait_test with Bazel or set CI_WAIT_LEGION_BINARY to a built Legion executable")
-	}
-	if !filepath.IsAbs(binary) {
-		binary = filepath.Join(os.Getenv("TEST_SRCDIR"), binary)
-	}
+	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "legion", Dir: "../../../daemon/cmd/legion"})
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "dispatch"), []byte("#!/bin/sh\nprintf 'Authorization: Bearer fixture\\n'\n"), 0700); err != nil {
+	if err := testexec.WriteFile(filepath.Join(dir, "dispatch"), []byte("#!/bin/sh\nprintf 'Authorization: Bearer fixture\\n'\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	const head = "1234567890abcdef1234567890abcdef12345678"
@@ -329,7 +325,6 @@ func TestCIWaitReportsDeliveryLossAndTimeoutToLegion(t *testing.T) {
 		}
 		t.Cleanup(client.Close)
 		const consumerPrefix = bus.Stream + ".ci-wait-"
-		pull := hold.WatchReply("$JS.API.CONSUMER.MSG.NEXT." + consumerPrefix)
 		cleanup := hold.Hold("$JS.API.CONSUMER.DELETE." + consumerPrefix)
 		mux := http.NewServeMux()
 		registerV1Routes(mux, &listenerDeps{client: client}, "ci-wait-loss", logging.New("ci-wait-loss"))
@@ -349,7 +344,7 @@ func TestCIWaitReportsDeliveryLossAndTimeoutToLegion(t *testing.T) {
 		defer server.Close()
 		defer hold.Release()
 
-		const timeout = 900 * time.Millisecond
+		const timeout = 3 * time.Second
 		start := time.Now()
 		answer := run(t, server.URL, timeout)
 		consumer := testwait.Until(t, "the CLI's pending settlement pull", func() (string, bool) {
@@ -360,17 +355,19 @@ func TestCIWaitReportsDeliveryLossAndTimeoutToLegion(t *testing.T) {
 			}
 			return pendingCIWaitConsumer(t, admin, subject)
 		})
+		waitUntil := testwait.Receive(t, "the listener's wait deadline", listenerDeadline)
+		loseDelivery := time.NewTimer(time.Until(waitUntil.Add(-600 * time.Millisecond)))
+		defer loseDelivery.Stop()
+		testwait.Receive(t, "the wait to approach its deadline", loseDelivery.C)
 		if err := admin.JS().DeleteConsumer(bus.Stream, consumer); err != nil {
 			t.Fatalf("delete %q while its pull is pending: %v", consumer, err)
 		}
-		testwait.Receive(t, "JetStream to report that the pull's consumer is gone", pull)
 		testwait.Receive(t, "the listener to start cleanup before the deadline", cleanup.Withheld())
 		if elapsed := time.Since(start); elapsed >= timeout {
 			t.Fatalf("delivery loss did not reach cleanup before the wait deadline: %v", elapsed)
 		}
 		check(t, testwait.Receive(t, "Legion's loss verdict", answer), 1, "HTTP 503")
 
-		waitUntil := testwait.Receive(t, "the listener's wait deadline", listenerDeadline)
 		deadline := time.NewTimer(time.Until(waitUntil))
 		defer deadline.Stop()
 		testwait.Receive(t, "the listener's wait deadline to pass", deadline.C)
@@ -385,9 +382,14 @@ func TestCIWaitReportsDeliveryLossAndTimeoutToLegion(t *testing.T) {
 	t.Run("no settlement before the deadline", func(t *testing.T) {
 		mux := http.NewServeMux()
 		registerV1Routes(mux, &listenerDeps{client: setupPublishTestClient(t)}, "ci-wait-timeout", logging.New("ci-wait-timeout"))
-		server := httptest.NewServer(mux)
+		requestStarted := make(chan struct{})
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			close(requestStarted)
+			mux.ServeHTTP(w, r)
+		}))
 		defer server.Close()
-		answer := run(t, server.URL, 300*time.Millisecond)
+		answer := run(t, server.URL, time.Second)
+		testwait.Receive(t, "Legion to reach the listener before timing out", requestStarted)
 		check(t, testwait.Receive(t, "Legion's deadline verdict", answer), 4, "timed out")
 	})
 }
