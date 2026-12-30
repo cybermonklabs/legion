@@ -1296,3 +1296,88 @@ func TestARequestThatReadItsRoomBeforeTheRoomFailedIsRefused(t *testing.T) {
 		})
 	}
 }
+
+// A close copies each document of its issue under that document's lock before it flushes the first
+// one, so it can hold its copy of one document while it waits for the lock of the next. A browser's
+// save that waits for the first document's lock can fail in that time. Its edit is then in the
+// close's copy, in no stored history and in no queue.
+func TestACloseThatCopiedADocumentBeforeItsSaveFailedStoresNoLostText(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	service.hooks = newTestHooks()
+	documents := []string{artifactID, createIssueDocument(t, service.store, 1, "# Second")}
+	slices.Sort(documents)
+	copied, awaited := documents[0], documents[1]
+	for _, document := range documents {
+		seedServiceText(t, service, document, "First.\n\nSecond.\n")
+		if err := service.warmLiveDocument(ctx, document); err != nil {
+			t.Fatalf("load the room of document %s: %v", document, err)
+		}
+		waitForLandedAppends(t, service, document)
+	}
+	saved := savedVersion(t, service.store, copied)
+	editAsBrowserPeer(t, service, copied, 1, model.Actor{Kind: "user", ID: "alice"}, replaceRun("First.", "First, stored in no version."))
+	waitForLandedAppends(t, service, copied)
+	if repairs := pmdoc.BlockIDRepairCount(storedProofTree(t, service, copied)); repairs != 0 {
+		t.Fatalf("%d blocks of the document have no id, so the close changes the document and nothing here is tested", repairs)
+	}
+	if err := service.HoldRoomPersistenceUntilFlush(copied, time.Hour); err != nil {
+		t.Fatalf("hold the room's appends: %v", err)
+	}
+	testcleanup.Add(t, func() { service.hooks.releaseFlushHold(copied) })
+	const lost = "Second, lost with its save."
+	typeInRoom(t, service, copied, 1, model.Actor{Kind: "user", ID: "bob"}, replaceRun("Second.", lost))
+	testwait.Eventually(t, "the browser's edit to be handed to the room's persistence and held there", func() bool {
+		return !service.hasPendingUpdates(copied) && service.hasDurableAppend(copied)
+	})
+	head := storedHead(t, service.store, copied)
+	_, reload := holdFailedEviction(t, service, copied)
+	defer reload()
+
+	holder, err := service.store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the next document's lock: %v", err)
+	}
+	free := sync.OnceFunc(func() { _ = holder.Rollback(context.Background()) })
+	testcleanup.Add(t, free)
+	if err := lockDocumentRoom(ctx, holder, awaited); err != nil {
+		t.Fatal(err)
+	}
+	closed := make(chan error, 1)
+	go func() {
+		closed <- joinedWrite(service, func(ctx context.Context) error { return service.PrepareIssueClose(ctx, "DOC-1", nil) })
+	}()
+	waitForLockWait(t, ctx, service.store, "%pg_advisory_xact_lock(hashtext%", closed)
+
+	service.hooks.releaseFlushHold(copied)
+	testwait.Until(t, "the save to wait for the document's lock and lose its connection there", func() (int, bool) {
+		var ended int
+		if err := service.store.Pool.QueryRow(ctx, `
+			select count(*) filter (where pg_terminate_backend(pid)) from pg_locks
+			where locktype = 'advisory' and not granted and objsubid = 1
+				and database = (select oid from pg_database where datname = current_database())
+				and objid = (hashtext($1)::bigint & 4294967295)::oid
+		`, copied).Scan(&ended); err != nil {
+			t.Fatalf("end the save's connection: %v", err)
+		}
+		return ended, ended == 1
+	})
+	testwait.Eventually(t, "the save to fail its room and its edit to leave the queue", func() bool {
+		return service.roomFailure(copied) != nil && !service.hasDurableAppend(copied)
+	})
+	free()
+
+	if err := testwait.Receive(t, "the close to answer", closed); !errors.Is(err, ErrServiceUnavailable) {
+		t.Errorf("the close answered %v, want the failed room's refusal", err)
+	}
+	for number, markdown := range savedVersionsOf(t, service, copied) {
+		if strings.Contains(markdown, lost) {
+			t.Errorf("version %d holds %q, which no stored history of the document holds", number, lost)
+		}
+	}
+	if number, stored := savedVersion(t, service.store, copied), storedHead(t, service.store, copied); number != saved || stored != head {
+		t.Errorf("the document is at version %d and update %d, want %d and %d as before the close", number, stored, saved, head)
+	}
+}

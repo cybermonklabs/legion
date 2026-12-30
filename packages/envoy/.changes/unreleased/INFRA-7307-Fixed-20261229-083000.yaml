@@ -5,8 +5,13 @@ body: |-
   waited behind that write could then read the open document before Dispatch dropped it. Dispatch now
   marks the open document as failed before the waiting request can read it. A browser's own save can
   also fail after such a request read the document, so an ask and a named version now check for that
-  before they are stored. The request answers `503`, and a repeat works on the document as it is
-  stored.
+  before they are stored. The close of an issue checks each of its documents too, so it no longer
+  stores a version with text that Dispatch never saved. Each of them answers `503`, and a repeat
+  works on the document as it is stored.
+
+  A caller who joins an architecture sync that a Legion daemon started no longer gets that daemon's
+  `409 STALE_EPOCH`, whose text named the daemon's project and epoch. Dispatch runs the sync again
+  for that caller. This holds for a push and for the five-minute import too.
 
   A keyed run report whose GitHub call meets a rate limit no longer loses its `Idempotency-Key`. The
   record of the limit marked the key committed, so a repeat after the limit answered
