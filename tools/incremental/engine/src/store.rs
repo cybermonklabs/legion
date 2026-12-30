@@ -19,7 +19,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, ErrorKind, Read as _, Write as _};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::{FileExt as _, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{FileExt as _, MetadataExt as _, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::LazyLock;
@@ -1270,7 +1270,10 @@ impl Store {
             (&file).read_to_end(&mut half).on(note.display())?;
             let half = PathBuf::from(OsString::from_vec(half));
             let is_half = half.file_name().is_some_and(|name| name.to_string_lossy().contains(".incremental-"));
-            if is_half && half.starts_with(root) {
+            // An engine that was killed while it wrote its note had no half yet, and nobody else would take the note away.
+            if note_of(&dir, &half) != note {
+                remove(&note)?;
+            } else if is_half && half.starts_with(root) {
                 remove(&half)?;
                 remove(&note)?;
             }
@@ -2070,13 +2073,19 @@ fn note_of(halves: &Path, half: &Path) -> PathBuf {
 fn note_half(halves: &Path, half: &Path) -> Result<fs::File> {
     let note = note_of(halves, half);
     let write = || -> io::Result<fs::File> {
-        let mut file = fs::File::create(&note)?;
-        // Before the path is in it: a note without one is of an engine that has no half yet. Only [`Store::clean`] of
-        // another engine can hold it now, for a moment. Where the file system has no locks, it can take this half, and the
-        // engine that writes it then says so.
-        let _ = file.lock();
-        file.write_all(half.as_os_str().as_bytes())?;
-        Ok(file)
+        loop {
+            let mut file = fs::File::create(&note)?;
+            // Before the path is in it: a note without one is of an engine that has no half yet. Only [`Store::clean`] of
+            // another engine can hold it now, for a moment. Where the file system has no locks, it can take this half, and the
+            // engine that writes it then says so.
+            let _ = file.lock();
+            // That one can have taken the note away before, as one whose write was cut.
+            if file.metadata()?.nlink() == 0 {
+                continue;
+            }
+            file.write_all(half.as_os_str().as_bytes())?;
+            return Ok(file);
+        }
     };
     write().on(note.display())
 }
@@ -2093,6 +2102,39 @@ mod tests {
     use super::*;
     use std::io::Read;
     use std::os::fd::FromRawFd;
+
+    /// Other engines take away each note whose write was cut, over and over, while this one writes its own. They can find a note
+    /// before there is anything in it. Each is there all the same once it is written.
+    #[test]
+    fn a_note_is_there_once_it_is_written() {
+        let dir = std::env::temp_dir().join(format!("notes-{}", std::process::id()));
+        let halves = Store::open(&dir).unwrap().halves();
+        let is_done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    let other = Store::open(&dir).unwrap();
+                    while !is_done.load(std::sync::atomic::Ordering::Relaxed) {
+                        other.clean(Path::new("/nowhere/else")).unwrap();
+                    }
+                });
+            }
+            let write = |number: u32| {
+                let half = PathBuf::from(format!("/nowhere/.x.incremental-{number}"));
+                let held = note_half(&halves, &half).unwrap();
+                let note = note_of(&halves, &half);
+                let is_there = fs::read(&note).is_ok_and(|text| text == half.as_os_str().as_bytes());
+                // The next one is alone there then, and is found more often.
+                let _ = fs::remove_file(note);
+                drop(held);
+                is_there
+            };
+            let lost = (0..20_000).filter(|number| !write(*number)).count();
+            is_done.store(true, std::sync::atomic::Ordering::Relaxed);
+            assert_eq!(lost, 0, "so many of 20,000 notes are gone");
+        });
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     /// Nobody looks whether something has the name of a scratch file already, so no two are the same, also in the copy after
     /// a `fork(2)`, which goes on with all that this process had.

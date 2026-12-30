@@ -8,6 +8,7 @@ use common::*;
 use incremental::Error;
 use incremental::drive::{End, drive};
 use incremental::message::{Answer, Asked, Claim, Ended, Given, Own, Question, Ran, Use, Why};
+use incremental::world::digest;
 use serde_json::json;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -349,7 +350,7 @@ fn a_half_of_a_living_engine_stays() {
     let scratch = project();
     let store = scratch.store();
     let half = scratch.path(".out.incremental-1");
-    let note = store.halves().join("note");
+    let note = store.halves().join(digest(half.as_os_str().as_encoded_bytes()));
     fs::write(&half, "half").unwrap();
     fs::write(&note, half.to_str().unwrap()).unwrap();
     let living = fs::File::open(&note).unwrap();
@@ -359,6 +360,32 @@ fn a_half_of_a_living_engine_stays() {
     drop(living);
     store.clean(&scratch.path("")).unwrap();
     assert!(!half.exists() && !note.exists());
+}
+
+/// An engine that was killed while it noted its half left a note with a part of the path, or with none. It had no half yet, and
+/// nobody else takes that note away. The note of a living engine stays, whatever is in it by then.
+#[test]
+fn a_note_whose_write_was_cut_goes() {
+    let scratch = project();
+    let store = scratch.store();
+    let half = scratch.path("dir.incremental-of/.out.incremental-12");
+    fs::create_dir_all(half.parent().unwrap()).unwrap();
+    let text = half.to_str().unwrap();
+    let note = store.halves().join(digest(text.as_bytes()));
+    let part = text.find("/.out").unwrap() + 3;
+    for (cut, stays) in [(0, false), (part, false), (text.len() - 1, false), (text.len(), true)] {
+        fs::write(&half, "half").unwrap();
+        fs::write(&note, &text[..cut]).unwrap();
+        let living = fs::File::open(&note).unwrap();
+        living.lock().unwrap();
+        store.clean(&scratch.path("")).unwrap();
+        assert!(note.exists() && half.exists(), "{cut}: it took away what a living engine has");
+        drop(living);
+        // Another project has this store too, and its half is its own.
+        store.clean(&scratch.path("elsewhere")).unwrap();
+        assert_eq!(note.exists(), stays, "{cut}: the note");
+        assert!(half.exists(), "{cut}: a half that the note does not name");
+    }
 }
 
 /// Answers of the plug-in are asked anew too, and not only the looks of the engine.
