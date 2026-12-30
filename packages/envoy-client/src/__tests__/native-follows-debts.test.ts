@@ -1,34 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import {
-  answer,
-  changed,
-  follow,
-  forgotten,
-  hostList,
-  knownMail,
-  list,
-  nextList,
-  pageEnded,
-  remembered,
-  saved,
-  send,
-  signed,
-  stored,
-  takeAnswer,
-  unfollow,
-  wholeListAfterMark,
-} from "../../test/native/follows-bench";
-import {
-  change,
-  type Follows,
-  heartbeat,
-  isHostAsked,
-  isRecoveryOpen,
-  newFollows,
-  reconnect,
-  retryList,
-  signIn,
-} from "../native/follows";
+import { answer, changed, follow, forgotten, hostList, knownMail, list, newFollows, nextList, pageEnded, remembered, saved, send, signed, stored, takeAnswer, unfollow, wholeListAfterMark } from "../../test/native/follows-bench";
+import { change, type Follows, heartbeat, isHostAsked, isRecoveryOpen, reconnect, retryList, signIn } from "../native/follows";
 import { wholeList } from "../native/list-answer";
 import { askEndFailed, endAsk, saveNews } from "../native/list-save";
 import { queueNews } from "../native/session-news";

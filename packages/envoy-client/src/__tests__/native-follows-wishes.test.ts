@@ -1,18 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import {
-  answer,
-  follow,
-  list,
-  nextList,
-  saved,
-  send,
-  signed,
-  stored,
-  takeAnswer,
-  unfollow,
-  wholeListAfterMark,
-} from "../../test/native/follows-bench";
-import { change, newFollows } from "../native/follows";
+import { answer, follow, list, newFollows, nextList, saved, send, signed, stored, takeAnswer, unfollow, wholeListAfterMark } from "../../test/native/follows-bench";
+import { change } from "../native/follows";
 import { saveNews } from "../native/list-save";
 
 describe("a wish and its own answer", () => {

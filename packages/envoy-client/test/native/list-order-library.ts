@@ -25,7 +25,7 @@ export class ListLibrary {
   #state: Follows;
 
   constructor(disk: Disk) {
-    this.#state = newFollows(disk);
+    this.#state = newFollows("s", disk);
   }
 
   get saves(): readonly NewsEntry[] {

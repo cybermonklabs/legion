@@ -3,7 +3,7 @@ import {
   type Follows,
   isHostAsked,
   type ListCall,
-  newFollows,
+  newFollows as followsOf,
   type SessionMailOptions,
   startList,
 } from "../../src/native/follows";
@@ -13,6 +13,8 @@ import type { TopicChange } from "../../src/native/session-news";
 
 export const follow = (id: string, topic = id): TopicChange => ({ id, topic, kind: "follow" });
 export const unfollow = (id: string, topic = id): TopicChange => ({ id, topic, kind: "unfollow" });
+export const SESSION = "me";
+export const newFollows = (options: SessionMailOptions): Follows => followsOf(SESSION, options);
 export type ListAnswer = SessionListResult | "list_too_large";
 export const list = (seq = 10, topics: readonly string[] = [], log_id = "l1"): SessionList => ({
   log_id,
@@ -69,6 +71,9 @@ export const wholeListAfterMark = (
 ): Follows => hostNamed(asked(state), words);
 export function forgotten(state: Follows): Follows {
   return saved(answer(state, { status: "no_list" }));
+}
+export function asStored(seq: number, topics: readonly string[]) {
+  return { status: "stored" as const, list: list(seq, topics), refused: [], added: [] };
 }
 export type SavedList = NonNullable<SessionMailOptions["savedList"]>;
 export const hostList = (topics: readonly string[] = ["T"], listSeq = 10n): SavedList => ({

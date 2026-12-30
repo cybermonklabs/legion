@@ -61,6 +61,7 @@ export interface TakenList {
 }
 
 export interface Follows extends NewsQueue {
+  readonly session: string;
   readonly base?: SessionListBase;
   /** The list that an answer of this program named last. It outlives the base, since the end of the session names it. */
   readonly newestList?: string;
@@ -97,9 +98,10 @@ export interface Follows extends NewsQueue {
 /** What had been answered and saved when a call went out: its answer is older than all that came since. */
 export type ListMoment = Pick<Follows, "answeredCall" | "savedNews">;
 
-export function newFollows(options: SessionMailOptions): Follows {
+export function newFollows(session: string, options: SessionMailOptions): Follows {
   return change(
     {
+      session,
       debts: { start: 1 },
       debtCount: 1,
       ...(options.savedList === undefined

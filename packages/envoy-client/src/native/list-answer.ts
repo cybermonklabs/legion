@@ -17,6 +17,7 @@ import {
   wordsOnceSaved,
 } from "./follows";
 import { newRemovals, stillTold, type ToldRemovals } from "./removals";
+import { isOwnName } from "./session-names";
 import {
   isOfKnownTopic,
   type KnownList,
@@ -275,8 +276,7 @@ function settle(
   for (const topic of later.topics) {
     const open = changes.get(topic);
     if (open?.kind === "follow") changes.set(topic, { ...open, until });
-    if (!isRestore(call) || !known.includes(topic) || wordsOnceSaved(state, topic).length > 0)
-      continue;
+    if (!known.includes(topic) || wordsOnceSaved(state, topic).length > 0) continue;
     const word: TopicChange = { id: `${list.list_id}/${topic}`, topic, kind: "follow" };
     made.push(word);
     changes.set(topic, { ...word, until, before: open === undefined ? [] : chain(open) });
@@ -342,9 +342,7 @@ function differences(
   const isAdding = (topic: string): boolean =>
     wordsOnceSaved(state, topic).at(-1)?.kind === "follow";
   const again = [...(addsBack ? state.changes.keys() : [])]
-    .filter(
-      (topic) => isAdding(topic) && !now.has(topic) && !told.has(topic) && !removedNow.has(topic)
-    )
+    .filter((topic) => isAdding(topic) && !now.has(topic) && !removedNow.has(topic))
     .filter((topic) => before.has(topic) || wordsOnceSaved(state, topic).some(isOfKnownTopic));
   const gone = [...before].filter(
     (topic) =>
@@ -367,9 +365,13 @@ function differences(
           !own.has(topic) &&
           !asksTo(state, "follow", topic)))
   );
+  const isForeign = (topic: string): boolean => !isOwnName(state.session, topic);
   return {
-    takenOff: [...removals, ...gone.map((topic) => ({ topic, reason: "changed_elsewhere" }))],
-    takenOn: [...come, ...again].map((topic) => ({
+    takenOff: [
+      ...removals,
+      ...gone.filter(isForeign).map((topic) => ({ topic, reason: "changed_elsewhere" })),
+    ],
+    takenOn: [...come, ...again].filter(isForeign).map((topic) => ({
       topic,
       reason: moved.has(topic) ? "move" : "changed_elsewhere",
     })),
