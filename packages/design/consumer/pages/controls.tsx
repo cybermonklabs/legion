@@ -131,7 +131,7 @@ export function Page() {
           </div>
           <div className={`flex w-64 flex-col ${CONTROL_CLEARANCE}`} data-case="scroller">
             <div
-              className={`flex h-16 flex-col items-start overflow-y-auto p-1 text-sm ${CONTROL_CLEARANCE}`}
+              className={`flex h-16 flex-col items-start overflow-y-auto px-1 py-3 text-sm ${CONTROL_CLEARANCE}`}
               data-scroller=""
             >
               <Button onClick={press} variant="link">
