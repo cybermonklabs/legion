@@ -172,7 +172,10 @@ func matchStamps(t *testing.T, path string, tables ...string) {
 		}
 		written += stamp
 	}
-	matchContentMigration(t, path, triggersAtOnce(written))
+	if len(tables) > 1 {
+		written = triggersAtOnce(written)
+	}
+	matchContentMigration(t, path, written)
 }
 
 // otherPoliciesTables are the tables whose policies came after the busy ones and those of content_policy_other.

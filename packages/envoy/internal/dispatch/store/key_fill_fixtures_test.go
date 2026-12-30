@@ -153,7 +153,7 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 	case "workflow_run_reports":
 		fixture.row = map[string]string{"run_id": keyFillID("workflow_run_reports-run", "n")}
 	case "workflow_step_order":
-		fixture.row = map[string]string{"edge": `1000000 + n`}
+		fixture.row = map[string]string{"edge": `1000000 + n`, "issue": keyFillIssue}
 	case "comment_watermarks":
 		fixture.row = map[string]string{"issue_key": keyFillIssue, "artifact_id": `null`}
 		fixture.guard = "comment_watermarks_guard"

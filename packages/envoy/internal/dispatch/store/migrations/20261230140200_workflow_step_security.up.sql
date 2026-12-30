@@ -1,8 +1,6 @@
 -- The stamp gives each row that is stored without its project the project of its issue. The key fill of the table gives the
--- rows that are stored already theirs.
+-- rows that are stored already theirs. One table alone can wait for its writers.
 set local lock_timeout = '500ms';
-lock table "public"."workflow_step_order"
-  in share row exclusive mode nowait;
 create or replace function public.workflow_step_order_row_security_stamp() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
