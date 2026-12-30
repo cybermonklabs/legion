@@ -74,6 +74,42 @@ func TestFindQuoteStripsInlineMarkdownFromQuote(t *testing.T) {
 			want:     Range{From: 3, To: 8},
 		},
 		{
+			name:     "strikethrough",
+			markdown: "A ~~struck~~ statement.\n",
+			quote:    "~~struck~~",
+			want:     Range{From: 3, To: 9},
+		},
+		{
+			name:     "strikethrough with text after it",
+			markdown: "~~Plum4~~ ripens late 4.\n",
+			quote:    "~~Plum4~~ ripens late 4.",
+			want:     Range{From: 1, To: 21},
+		},
+		{
+			name:     "strikethrough inside strong emphasis",
+			markdown: "A **~~struck~~** statement.\n",
+			quote:    "**~~struck~~**",
+			want:     Range{From: 3, To: 9},
+		},
+		{
+			name:     "strikethrough alone, inside strong emphasis",
+			markdown: "A **~~struck~~** statement.\n",
+			quote:    "~~struck~~",
+			want:     Range{From: 3, To: 9},
+		},
+		{
+			name:     "two tildes that strike nothing",
+			markdown: "Plums ~~ pears.\n",
+			quote:    "Plums ~~ pears",
+			want:     Range{From: 1, To: 15},
+		},
+		{
+			name:     "two escaped tildes, by their characters",
+			markdown: "Plums \\~~and pears~~.\n",
+			quote:    "~~and pears~~",
+			want:     Range{From: 7, To: 20},
+		},
+		{
 			name:     "link",
 			markdown: "Read [the guide](https://example.com).\n",
 			quote:    "Read [the guide](https://example.com)",
@@ -113,6 +149,7 @@ func TestFindQuoteDoesNotStripLiteralMarkdownCharacters(t *testing.T) {
 		{name: "intraword underscore", markdown: "snakecase\n", quote: "snake_case"},
 		{name: "URL underscore", markdown: "https://x/ab\n", quote: "https://x/a_b"},
 		{name: "code block", markdown: "```text\ncode\n```\n", quote: "`code`"},
+		{name: "strikethrough over text that is not struck", markdown: "Plum4 ripens.\n", quote: "~~Plum4~~ ripens."},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			doc, err := Parse(test.markdown)

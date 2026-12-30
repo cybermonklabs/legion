@@ -112,6 +112,14 @@ func TestReplaceInsideAMarkedSpanKeepsTheSpanWhole(t *testing.T) {
 			text:     "Sami wrote this and Sami answered bold.",
 		},
 		{
+			name:     "a find that writes a struck span's markup, with text after it, leaves the mark to the with",
+			markdown: "~~Plum4~~ ripens late 4.\n",
+			find:     "~~Plum4~~ ripens late 4.",
+			with:     "~~Plum4~~ ripens early.",
+			want:     "~~Plum4~~ ripens early.\n",
+			text:     "Plum4 ripens early.",
+		},
+		{
 			name:     "a find that spells a link's markup across its edge leaves the link to the with",
 			markdown: "Sami wrote [this](https://example.com/Sami) today.\n",
 			find:     "wrote [this](https://example.com/Sami)",
