@@ -1165,8 +1165,7 @@ type AirlockSecret struct {
 // which every release of that scope, of this grant or another, is served once one of them has
 // minted it (scope_tokens.go), after its own checks have passed. The proxy calls this for the
 // first value generation of a grant on its own pod, and for each generation after it (proxy's
-// valuesFor); a session's release that minted a value for its check hands that value to the
-// generation in its place (HandedValues.Read), so that generation mints nothing of it again.
+// valuesFor).
 //
 // It answers beside the values the policy version those checks ran under. The proxy holds the
 // two together and asks PolicyVersion whether that version still stands, which is what makes a
@@ -1190,16 +1189,6 @@ type AirlockSecret struct {
 // minted kinds' branch (mintedValues) releases a capability of oauthstore's tokens, not a policy
 // grant, and is no part of the fence.
 func (m *Machine) AirlockValues(ctx context.Context, grantID string) (map[string]AirlockSecret, string, error) {
-	return m.airlockValues(ctx, grantID, nil)
-}
-
-// airlockValues is AirlockValues, taking each name handed holds from handed rather than minting
-// it (HandedValues.Read): only while the policy version the checks run under is the one the
-// hand-off was minted under, since a value minted under another policy is no value this one
-// releases. Every handed value this read does not answer goes back to its upstream, so a read that
-// failed, or found the policy moved, leaves no handed token live with nobody holding it.
-func (m *Machine) airlockValues(ctx context.Context, grantID string, handed *HandedValues) (map[string]AirlockSecret, string, error) {
-	defer handed.GiveBack()
 	if kind, id, minted := m.mintedKindOfGrant(grantID); minted {
 		return m.mintedValues(ctx, kind, id)
 	}
@@ -1208,20 +1197,19 @@ func (m *Machine) airlockValues(ctx context.Context, grantID string, handed *Han
 		version string
 	}
 	got, err := fenced(ctx, m, func(ctx context.Context) (held, error) {
-		values, version, err := m.airlockValuesUnder(ctx, m.Policy.Get(), grantID, handed)
+		values, version, err := m.airlockValuesUnder(ctx, m.Policy.Get(), grantID)
 		return held{values, version}, err
 	})
 	return got.values, got.version, err
 }
 
-// airlockValuesUnder is one run of airlockValues under set, the set it captured, taking the names
-// handed holds from it.
-func (m *Machine) airlockValuesUnder(ctx context.Context, set *policy.Set, grantID string, handed *HandedValues) (map[string]AirlockSecret, string, error) {
+// airlockValuesUnder is one run of AirlockValues under set, the set it captured.
+func (m *Machine) airlockValuesUnder(ctx context.Context, set *policy.Set, grantID string) (map[string]AirlockSecret, string, error) {
 	checked, err := m.preflight(ctx, set, grantID, "", "airlock")
 	if err != nil {
 		return nil, "", err
 	}
-	read, err := m.readRelease(ctx, grantID, checked, releaseRead{airlockOnly: true, handed: handed})
+	read, err := m.readRelease(ctx, grantID, checked, releaseRead{airlockOnly: true})
 	if err != nil {
 		return nil, "", err
 	}

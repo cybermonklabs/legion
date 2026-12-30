@@ -58,16 +58,19 @@ const (
 // (watchCarried): a WebSocket the proxy joined, a gRPC call whose answers stream, a server-sent
 // event stream, a long poll. No request is read on such a call once it has started, so the watch
 // is the whole of what ends one once its grant has ended. The next watch read begins at most
-// thirteen seconds after a revocation commits, even one that commits just after a read, so the
-// grant's open calls end within fifteen seconds while that read, its hold check, any values it
-// reads and the cut finish within two seconds of the read's start. A slower read ends the calls
-// when it finishes. A read that fails ends no call (readCarried), so a database failover cuts no
-// stream the airlock carries, and the next interval's read decides. The fifteen-second bound
-// therefore applies while the broker can complete those reads. Thirteen seconds is short
-// beside the shortest grant the broker issues. A call that ends within the interval reads nothing
-// more. While any call of a grant runs longer, the grant costs one connection read per interval,
-// the three indexed reads AirlockConnection makes, whatever the count of its calls, and beside it
-// a read of the policy version and the clock to see whether the cached values need refreshing.
+// thirteen seconds after a revocation commits, even one that commits just after a read. The grant's
+// open calls then end within fifteen seconds while that read, its hold check, any values it reads and
+// the cut finish within two seconds of the read's start. A slower read ends the calls when it
+// finishes. Where a read already runs as the revocation commits, and still runs at the next moment
+// of the grid, the next one begins as it ends (watchGrant), and the calls can end later than that.
+// A read that fails ends no call (readCarried), so a database failover cuts no stream the airlock
+// carries, and the next read decides. The fifteen-second bound therefore applies while the broker
+// can complete those reads.
+// Thirteen seconds is short beside the shortest grant the broker issues. A call that ends within the
+// interval reads nothing more. While any call of a grant runs longer, the grant costs one connection
+// read per interval, the three indexed reads AirlockConnection makes, whatever the count of its
+// calls, and beside it a read of the policy version and the clock to see whether the cached values
+// need refreshing.
 const watchInterval = 13 * time.Second
 
 // GrantSource is the reads of requests.Machine the proxy makes: one per connection, one per value
@@ -95,10 +98,7 @@ type GrantSource interface {
 	// every name, with when each name must be read or minted again, and the policy version it
 	// ran under. The proxy calls it once for each value generation of a grant on this pod -
 	// the grant's first request here, and each read after its held values stopped being usable -
-	// and keeps what it answered, that version with it (valuesFor). A generation a session's
-	// release on this pod handed a value it minted for its check is read through that hand-off
-	// instead (requests.HandedValues.Read, Server.HandOff), which is the in-process memory of
-	// this pod and no part of this interface.
+	// and keeps what it answered, that version with it (valuesFor).
 	AirlockValues(ctx context.Context, grantID string) (map[string]requests.AirlockSecret, string, error)
 	// PolicyVersion is the version of the policy and the group members the broker holds now. The
 	// values a pod holds are the ones a read made under one version, and a version that has moved
@@ -402,6 +402,10 @@ type connInfo struct {
 	// proves (handledFor), and "" otherwise: the watch of the call reads that grant again by it
 	// (watchCarried). It is set on the copy of this one request, never on the connection's own.
 	handledBy string
+	// unswapped is, on the copy one request reads, unswappedCredential's word for a request that
+	// takes nothing of the grant it is handled for to GitHub, and "" for every other: serveBound and
+	// the watch of the call read no value of the grant for it.
+	unswapped string
 	// cut is the connection under this one's TLS, which the cut of a joined connection
 	// stops before it writes close_notify (cutJoined). It travels here so that the watcher
 	// of a join reaches it as it reaches everything else it was opened with, rather than
