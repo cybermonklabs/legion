@@ -228,7 +228,12 @@ func (f seedFinisher) waitWindows(ctx context.Context, db pgSession) error {
 		return nil
 	}
 	f.lg.Print("waiting for Dispatch to write the search windows it owes")
-	return f.waitZero(ctx, db, sqlWindowsOwed(tables), "Dispatch still owes the search windows of %d documents, comments, messages and asks")
+	for _, table := range tables {
+		if err := f.waitZero(ctx, db, sqlWindowsOwed([]string{table}), "Dispatch still owes the search windows of %d documents, comments, messages and asks"); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func sqlWindowsOwed(tables []string) string {
@@ -250,8 +255,9 @@ func (f seedFinisher) waitZero(ctx context.Context, db pgSession, query, pending
 			return nil
 		}
 		if n < least {
-			least, deadline = n, time.Now().Add(f.timeout)
+			deadline = time.Now().Add(f.timeout)
 		}
+		least = n
 		last = fmt.Sprintf(" (at the last answer, "+pending+")", n)
 		next := time.Now().Add(f.poll)
 		if next.After(deadline) {
