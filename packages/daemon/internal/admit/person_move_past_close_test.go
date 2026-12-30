@@ -181,7 +181,7 @@ func TestAPassOfAdmissionRecordsAPersonsMovePastAChecksClose(t *testing.T) {
 	seedChildAwaitingItsClose(t, pool, true)
 
 	runPass(t, pool, quiet(t, 1), func(ctx context.Context, tx pgx.Tx, admission *Admission) error {
-		_, err := admission.Recover(ctx, tx, []intake.DispatchIssue{listedMove("testing", 2, false, "smoke")}, 0, intake.DispatchConsumerPosition{Idle: true})
+		_, err := admission.Recover(ctx, tx, []intake.DispatchIssue{listedMove("testing", 2, false, "smoke")}, intake.NoBarrier(), intake.DispatchConsumerPosition{Idle: true})
 		return err
 	})
 
@@ -288,13 +288,12 @@ func TestAStaleResponseAfterThePersonsMoveOverwritesNeitherTheMoveNorTheWait(t *
 // and all, which the summary-shaped helpers cannot carry.
 func reconcileFacts(t *testing.T, pool *pgxpool.Pool, admission *Admission, facts []intake.DispatchIssue, target, ackFloorStream int64) {
 	t.Helper()
-	position := intake.DispatchConsumerPosition{AckFloorStream: ackFloorStream}
 	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), testpg.ForProject(pool), func(ctx context.Context, tx pgx.Tx) error {
 		if err := testpg.TakeExclusive(ctx, tx); err != nil {
 			return err
 		}
 		ctx, settle := intake.OpenSettlers(ctx, admission)
-		if _, err := admission.Reconcile(ctx, tx, facts, target, position); err != nil {
+		if _, err := admission.Reconcile(ctx, tx, facts, intake.BarrierAt(heldSource, target), consumerAt(admission, ackFloorStream, false)); err != nil {
 			return err
 		}
 		return settle(ctx, tx)

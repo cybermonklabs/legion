@@ -114,7 +114,7 @@ func TestEachPublisherWritesItsOwnSessionForm(t *testing.T) {
 	t.Parallel()
 	t.Run("the send route, for Dispatch", func(t *testing.T) {
 		t.Parallel()
-		rig := newDispatchSendRig(t, natsgrant.Dispatch("form-dispatch"))
+		rig := newDispatchSendRig(t, natsgrant.Dispatch("form-dispatch", storeWords))
 		const role = "form-marked"
 		for _, row := range []struct {
 			name, target, project string
@@ -189,7 +189,7 @@ func TestEachPublisherWritesItsOwnSessionForm(t *testing.T) {
 			const machine, follower = "form-webhook", "ses_form_conflict"
 			pull := mergestate.PullRequest{Owner: "acme", Repo: "widgets.js", Number: "7"}
 			conflict := mergestate.Event{Head: "head", Base: "main", ConfirmedAt: 1}
-			server, seed := startGrantedServer(t, natsgrant.WebhookListener(machine))
+			server, seed := startGrantedServer(t, natsgrant.WebhookListener(machine, storeWords))
 			owner := connectOwner(t, server)
 			seedConflict(t, owner, pull, conflict, follower)
 
@@ -254,7 +254,7 @@ func seedConflict(t *testing.T, owner *bus.Client, pull mergestate.PullRequest, 
 // listener reads the first copy where it lies and answers the repeat as its duplicate.
 func TestARepeatedSendIsStoredOnceWhicheverSubjectHoldsIt(t *testing.T) {
 	t.Parallel()
-	rig := newDispatchSendRig(t, natsgrant.Dispatch("form-repeats"))
+	rig := newDispatchSendRig(t, natsgrant.Dispatch("form-repeats", storeWords))
 	for _, row := range []struct {
 		name, target, first, repeat string
 		enrolled                    bool
@@ -332,7 +332,7 @@ func TestOnlyDispatchNamesTheProjectOfASend(t *testing.T) {
 // send nowhere, and still stores a send that names no project.
 func TestAListenerWithoutDispatchsLaneRefusesASendThatNamesAProject(t *testing.T) {
 	t.Parallel()
-	rig := newDispatchSendRig(t, natsgrant.Listener("form-listener"))
+	rig := newDispatchSendRig(t, natsgrant.Listener("form-listener", storeWords))
 	for _, row := range []struct {
 		name, target string
 		enrolled     bool

@@ -59,7 +59,7 @@ func TestAnOlderFactOfDispatchLeavesTheNewerPriority(t *testing.T) {
 			putIssue(t, pool, queued)
 			runPass(t, pool, admission, func(ctx context.Context, tx pgx.Tx, admission *Admission) error {
 				_, err := admission.Recover(ctx, tx, []intake.DispatchIssue{{Key: key, ResolvedRepo: "acme/widgets", Seq: 8, Listed: true, Status: "todo",
-					Title: "a new title", Rank: "A", HandedOver: true, Resolved: older}}, 0, intake.DispatchConsumerPosition{Idle: true})
+					Title: "a new title", Rank: "A", HandedOver: true, Resolved: older}}, intake.NoBarrier(), intake.DispatchConsumerPosition{Idle: true})
 				return err
 			})
 		}},
