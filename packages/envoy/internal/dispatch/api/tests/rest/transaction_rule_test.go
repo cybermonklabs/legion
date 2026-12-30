@@ -515,7 +515,8 @@ func (p *postgresProxy) holdReadyAfterErrorOf(text string) {
 }
 
 func (p *postgresProxy) dialPostgres(ctx context.Context, _, _ string) (net.Conn, error) {
-	return new(net.Dialer).DialContext(ctx, p.network, p.address)
+	conn, _, err := p.postgres.Dial(ctx)
+	return conn, err
 }
 
 func (p *postgresProxy) cut() {
