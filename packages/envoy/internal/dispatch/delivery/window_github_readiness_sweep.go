@@ -381,7 +381,7 @@ func (r *WindowReconcile) readReadinessCensus(ctx context.Context, repo windowRe
 				} `json:"pullRequests"`
 			} `json:"repository"`
 		}
-		started, err := r.query(ctx, repo.windowRepo, query, map[string]any{"owner": repo.owner, "name": repo.name, "cursor": cursor}, &data, cost)
+		started, err := r.query(ctx, repo.windowRepo, query, windowPageVariables{Owner: repo.owner, Name: repo.name, Cursor: cursor}, &data, cost)
 		if err != nil {
 			return windowReadinessCensus{}, err
 		}
@@ -507,7 +507,7 @@ func readinessCoverageError(uncovered map[int]error) error {
 
 func (r *WindowReconcile) queryReadinessBatch(ctx context.Context, repo windowRepo, numbers []int,
 	repairs map[int]windowReadinessRepair, cost *windowPassCost) (map[int]*windowGitHubPull, time.Time, error) {
-	vars := map[string]any{"owner": repo.owner, "name": repo.name}
+	vars := windowPullVariables{Owner: repo.owner, Name: repo.name, Numbers: numbers}
 	var declared, fields strings.Builder
 	for i, number := range numbers {
 		fmt.Fprintf(&declared, ",$n%d:Int!", i)
@@ -517,7 +517,6 @@ func (r *WindowReconcile) queryReadinessBatch(ctx context.Context, repo windowRe
 				` latestOpinionatedReviews(` + windowReviewArgs + `){` + windowReadinessReviewNodes + `}`
 		}
 		fmt.Fprintf(&fields, " p%d:pullRequest(number:$n%d){%s}", i, i, selection)
-		vars["n"+strconv.Itoa(i)] = number
 	}
 	if writes, ok := ctx.Value(readinessWriteContextKey{}).(context.Context); ok {
 		ctx = githubapp.WithGraphQLAnswerContext(ctx, writes)
