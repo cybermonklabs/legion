@@ -208,7 +208,7 @@ func TestCIFileCommandStockGhFollowsRedirectsAndRoutedHolds(t *testing.T) {
 				t.Fatal(err)
 			}
 			now := time.Now()
-			longest := filepath.Join(holdDir, "stamp-a")
+			longest := filepath.Join(holdDir, "stamp-b")
 			if err := os.WriteFile(longest, []byte(strconv.FormatInt(now.Add(time.Hour).Unix(), 10)), 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -216,7 +216,7 @@ func TestCIFileCommandStockGhFollowsRedirectsAndRoutedHolds(t *testing.T) {
 			if err := os.Chtimes(longest, past, past); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(filepath.Join(holdDir, "stamp-b"), []byte(strconv.FormatInt(past.Unix(), 10)), 0o600); err != nil {
+			if err := os.WriteFile(filepath.Join(holdDir, "stamp-a"), []byte(strconv.FormatInt(past.Unix(), 10)), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			if code, body, stderr := legionIn(t, dir, env, "", "ci-file", fixture.kind, "old_owner/widgets", "123"); code != 1 || body != "" || !strings.Contains(stderr, "budget for example-org is held") {
@@ -268,7 +268,7 @@ func TestCIFileCommandStockGhInterruptedClaim(t *testing.T) {
 		t.Fatalf("interrupted process sent %v, want one GET %s", calls, endpoint)
 	}
 
-	claim := filepath.Join(env["TMPDIR"], "gh-"+strconv.Itoa(os.Getuid()), "example-org", "widgets", "job-321.log.claim")
+	claim := filepath.Join(env["TMPDIR"], "gh-"+strconv.Itoa(os.Getuid()), "old_owner", "widgets", "job-321.log.claim")
 	past := time.Now().Add(-10 * time.Minute)
 	if err := os.Chtimes(claim, past, past); err != nil {
 		t.Fatal(err)
@@ -280,5 +280,53 @@ func TestCIFileCommandStockGhInterruptedClaim(t *testing.T) {
 	}
 	if calls := proxy.relayTake(); len(calls) != 0 {
 		t.Fatalf("retry of an interrupted claim sent requests: %v", calls)
+	}
+}
+
+func TestCIFileCommandStockGhRetriesAfterLocalGuardFailure(t *testing.T) {
+	env, proxy := ciFileRealGhFixture(t)
+	dir := t.TempDir()
+	const endpoint = "/repos/old_owner/widgets/actions/jobs/322/logs"
+	proxy.relayReplies("api.github.com", "GET", endpoint, ghRelayReply{Body: "the completed log\n"})
+	args := []string{"ci-file", "job-log", "old_owner/widgets", "322"}
+
+	check := env["PUBLIC_LEAK_CHECK"]
+	env["PUBLIC_LEAK_CHECK"] = filepath.Join(dir, "missing-check")
+	if code, body, stderr := legionIn(t, dir, env, "", args...); code != 2 || body != "" || !strings.Contains(stderr, "shared public leak check could not be found") {
+		t.Fatalf("missing check: exit %d, body %q, diagnostic %q", code, body, stderr)
+	}
+	if calls := proxy.relayTake(); len(calls) != 0 {
+		t.Fatalf("missing check sent requests: %v", calls)
+	}
+
+	env["PUBLIC_LEAK_CHECK"] = check
+	if code, body, stderr := legionIn(t, dir, env, "", args...); code != 0 || body != "the completed log\n" {
+		t.Fatalf("restored check: exit %d, body %q, diagnostic %q", code, body, stderr)
+	}
+	if calls := proxy.relayTake(); len(calls) != 1 || calls[0].uri != endpoint {
+		t.Fatalf("restored check sent %v, want one GET %s", calls, endpoint)
+	}
+}
+
+func TestCIFileCommandStockGhRetainsAGitHubFailure(t *testing.T) {
+	env, proxy := ciFileRealGhFixture(t)
+	dir := t.TempDir()
+	const endpoint = "/repos/old_owner/widgets/actions/jobs/323/logs"
+	proxy.relayReplies("api.github.com", "GET", endpoint,
+		ghRelayReply{Status: http.StatusNotFound, Body: `{"message":"missing job log"}`},
+		ghRelayReply{Body: "a second download would succeed"},
+	)
+	args := []string{"ci-file", "job-log", "old_owner/widgets", "323"}
+	if code, body, stderr := legionIn(t, dir, env, "", args...); code != 1 || body != "" || !strings.Contains(stderr, "HTTP 404") {
+		t.Fatalf("GitHub failure: exit %d, body %q, diagnostic %q", code, body, stderr)
+	}
+	if calls := proxy.relayTake(); len(calls) != 1 || calls[0].uri != endpoint {
+		t.Fatalf("failed download sent %v, want one GET %s", calls, endpoint)
+	}
+	if code, body, stderr := legionIn(t, dir, env, "", args...); code != 1 || body != "" || !strings.Contains(stderr, "previous download") {
+		t.Fatalf("cached failure: exit %d, body %q, diagnostic %q", code, body, stderr)
+	}
+	if calls := proxy.relayTake(); len(calls) != 0 {
+		t.Fatalf("cached failure sent requests: %v", calls)
 	}
 }

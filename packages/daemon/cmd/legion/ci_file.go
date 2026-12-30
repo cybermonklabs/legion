@@ -91,15 +91,58 @@ func readCIFile(ctx context.Context, root string, args []string, stdout, stderr 
 	default:
 		return ciFileUsage(stderr)
 	}
-	canonical, legacy, err := ciFileRepositories(requested, os.Getenv("LEGION_GH_OWNERS_DIR"))
+	selected, err := selectCIFile(ctx, root, requested, nameOnDisk)
 	if err != nil {
 		return ciFileUnknown(stderr, err)
 	}
-	if err := ciFileDirectory(root); err != nil {
+	if selected.file != nil {
+		defer selected.file.Close()
+		_, err := io.Copy(stdout, selected.file)
 		return ciFileUnknown(stderr, err)
 	}
+	claim := selected.path + ".claim"
+	if selected.wait {
+		return waitForCIFile(ctx, selected.path, claim, stdout, stderr)
+	}
+	return downloadCIFile(ctx, selected.path, claim, download, stdout, stderr, fetch)
+}
+
+type ciFileSelection struct {
+	path string
+	file *os.File
+	wait bool
+}
+
+func selectCIFile(ctx context.Context, root string, requested ghrepo.Repository, nameOnDisk string) (ciFileSelection, error) {
+	if err := ciFileDirectory(root); err != nil {
+		return ciFileSelection{}, err
+	}
+	lock, err := ghOpenDir(root)
+	if err != nil {
+		return ciFileSelection{}, err
+	}
+	defer lock.Close()
+	if err := ghFlockContext(ctx, lock); err != nil {
+		return ciFileSelection{}, err
+	}
+	opened, err := lock.Stat()
+	if err != nil {
+		return ciFileSelection{}, err
+	}
+	info, err := ciFileDirectoryInfo(root)
+	if err != nil {
+		return ciFileSelection{}, err
+	}
+	if !os.SameFile(opened, info) {
+		return ciFileSelection{}, errGhReplaced
+	}
+
+	alias, err := ciFilePartner(requested, os.Getenv("LEGION_GH_OWNERS_DIR"))
+	if err != nil {
+		return ciFileSelection{}, err
+	}
 	var copies []string
-	for _, repo := range []ghrepo.Repository{canonical, legacy} {
+	for _, repo := range []ghrepo.Repository{requested, alias} {
 		if repo.IsZero() {
 			continue
 		}
@@ -108,61 +151,59 @@ func readCIFile(ctx context.Context, root string, args []string, stdout, stderr 
 			continue
 		}
 		if err != nil {
-			return ciFileUnknown(stderr, err)
+			return ciFileSelection{}, err
 		}
-		copyPath := filepath.Join(dir, nameOnDisk)
-		if done, err := copyCIFile(copyPath, stdout); done {
-			return ciFileUnknown(stderr, err)
+		path := filepath.Join(dir, nameOnDisk)
+		if file, err := openCIFile(path); err == nil {
+			return ciFileSelection{path: path, file: file}, nil
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return ciFileSelection{}, err
 		}
-		copies = append(copies, copyPath)
+		copies = append(copies, path)
 	}
-	for _, copyPath := range copies {
-		claim := copyPath + ".claim"
-		if _, err := os.Lstat(claim); !errors.Is(err, os.ErrNotExist) {
-			return waitForCIFile(ctx, copyPath, claim, stdout, stderr)
+	for _, path := range copies {
+		if _, err := os.Lstat(path + ".claim"); err == nil {
+			return ciFileSelection{path: path, wait: true}, nil
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return ciFileSelection{}, err
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		return ciFileUnknown(stderr, err)
+		return ciFileSelection{}, err
 	}
-	dir, err := ciFileRepoDir(root, canonical, ciFileDirectory)
+	dir, err := ciFileRepoDir(root, requested, ciFileDirectory)
 	if err != nil {
-		return ciFileUnknown(stderr, err)
+		return ciFileSelection{}, err
 	}
-	copyPath := filepath.Join(dir, nameOnDisk)
-	claim := copyPath + ".claim"
+	path := filepath.Join(dir, nameOnDisk)
+	claim := path + ".claim"
 	if err := os.Mkdir(claim, 0o700); err != nil {
-		if !errors.Is(err, os.ErrExist) {
-			return ciFileUnknown(stderr, err)
+		if errors.Is(err, os.ErrExist) {
+			return ciFileSelection{path: path, wait: true}, nil
 		}
-		return waitForCIFile(ctx, copyPath, claim, stdout, stderr)
+		return ciFileSelection{}, err
 	}
-	if done, err := copyCIFile(copyPath, stdout); done {
-		if releaseErr := releaseCIFileClaim(claim); releaseErr != nil {
-			return ciFileUnknown(stderr, errors.Join(err, releaseErr))
-		}
-		return ciFileUnknown(stderr, err)
+	file, err := openCIFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return ciFileSelection{}, errors.Join(err, releaseCIFileClaim(claim))
 	}
-	return downloadCIFile(ctx, copyPath, claim, download, stdout, stderr, fetch)
+	return ciFileSelection{path: path, file: file}, nil
 }
 
-func ciFileRepositories(requested ghrepo.Repository, owners string) (canonical, legacy ghrepo.Repository, err error) {
+func ciFilePartner(requested ghrepo.Repository, owners string) (ghrepo.Repository, error) {
 	if owners == "" {
-		return requested, legacy, nil
+		return ghrepo.Repository{}, nil
 	}
 	pairs, err := ghconfig.ReadPairs(owners)
 	if err != nil {
-		return canonical, legacy, err
+		return ghrepo.Repository{}, err
 	}
 	renames, err := ghrepo.NewRenames(pairs)
 	if err != nil {
-		return canonical, legacy, err
+		return ghrepo.Repository{}, err
 	}
-	if moved, ok := renames.MovedTo(requested); ok {
-		return moved, requested, nil
-	}
-	legacy, _ = renames.Partner(requested.String())
-	return requested, legacy, nil
+	partner, _ := renames.Partner(requested.String())
+	return partner, nil
 }
 
 func ciFileRepoDir(root string, repo ghrepo.Repository, directory func(string) error) (string, error) {
@@ -338,9 +379,7 @@ func ciFileFailure(claim *os.Root, stderr io.Writer) (int, error) {
 func downloadCIFile(ctx context.Context, copyPath, claim string, args []string, stdout, stderr io.Writer, fetch ciFileFetch) int {
 	file, err := os.CreateTemp(claim, "download-*")
 	if err != nil {
-		if removeErr := releaseCIFileClaim(claim); removeErr != nil {
-		}
-		return ciFileUnknown(stderr, err)
+		return ciFileUnknown(stderr, errors.Join(err, releaseCIFileClaim(claim)))
 	}
 	temp := file.Name()
 	defer os.Remove(temp)

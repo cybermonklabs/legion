@@ -197,13 +197,14 @@ func runGhWithPolicy(ctx context.Context, args []string, stdout, stderr io.Write
 			guardEnv = environ
 		}
 		guard := leakguard.New(leakguardOptions(leakguard.Options{
-			OnVisibility: call.guardAnswered,
-			OnCurl:       call.curlRead(ghKindGuardRead),
-			OnStep:       steps.write,
-			OnTLSTimeout: guardTLS.told,
-			RoleState:    ghRoleStateBase,
-			GhRead:       ghGuardRead(env, relays, nil),
-			Env:          guardEnv,
+			OnVisibility:            call.guardAnswered,
+			OnCurl:                  call.curlRead(ghKindGuardRead),
+			OnStep:                  steps.write,
+			OnTLSTimeout:            guardTLS.told,
+			OnPossibleGitHubRequest: policy.maySend,
+			RoleState:               ghRoleStateBase,
+			GhRead:                  ghGuardRead(env, relays, nil),
+			Env:                     guardEnv,
 		}))
 		guardCtx := beforeGh
 		if deadline, ok := ghCallerDeadline(env, time.Now()); ok {
@@ -213,9 +214,12 @@ func runGhWithPolicy(ctx context.Context, args []string, stdout, stderr io.Write
 		}
 		var privateNodes func(context.Context, []byte) ([]byte, error)
 		if target.PrivateNamesGraphQL {
-			privateNodes = ghPrivateNodes(gh, ghCallDir(env, target), environ, relays)
+			query := ghPrivateNodes(gh, ghCallDir(env, target), environ, relays)
+			privateNodes = func(ctx context.Context, payload []byte) ([]byte, error) {
+				policy.maySend()
+				return query(ctx, payload)
+			}
 		}
-		policy.maySend()
 		answer, err := guard.GhCall(guardCtx, leakguard.GhRequest{
 			Args:                args,
 			FileArguments:       target.FileArguments,
@@ -281,8 +285,7 @@ func runGhWithPolicy(ctx context.Context, args []string, stdout, stderr io.Write
 		return status
 	}
 	steps.write(ghStepGh)
-	policy.maySend()
-	status = runGhChild(ctx, gh, args, childEnv, buffered, checkedFiles, stdout, stderr, call)
+	status = runGhChild(ctx, gh, args, childEnv, buffered, checkedFiles, stdout, stderr, call, policy)
 	relays.close()
 	if status != 0 {
 		relays.reportFailures()

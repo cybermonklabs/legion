@@ -166,10 +166,10 @@
   The role then writes the wait's end time and follows the wait.
 - **CI reads.** Read runs, attempts, jobs and conclusions from the event store, and read them from GitHub only where the GitHub App budget above allows.
   `tq sql "SELECT job_id, name, status, conclusion FROM events.ci_jobs_public WHERE run_id = <run id> AND run_attempt = <attempt> ORDER BY action_rank DESC LIMIT 1 BY job_id"` lists an attempt's jobs, and `events.ci_runs_public` holds the attempt's own status and conclusion.
-  In an issue pod (`POD_UID` is set), read a completed job's log with `legion ci-file job-log "$owner/$repo" "$job_id"` and an artifact ZIP with `legion ci-file artifact-zip "$owner/$repo" "$artifact_id"`.
+  When `POD_UID` and `LEGION_ISSUE` both have values, read a completed job's log with `legion ci-file job-log "$owner/$repo" "$job_id"` and an artifact ZIP with `legion ci-file artifact-zip "$owner/$repo" "$artifact_id"`.
   Both commands write the file bytes to standard output and reuse a successful copy in this pod, including when several callers request it at once.
   On a failed download or wait, report the file UNKNOWN with the reason from the command.
-  In a tmux pane, read each completed job's log and each artifact from GitHub at most once into `${TMPDIR:-/tmp}/gh-$(id -u)/<owner>/<repo>/` as `job-<job id>.log` (the output of `gh api --allow-escape-sequences repos/<owner>/<repo>/actions/jobs/<job id>/logs`) or `artifact-<artifact id>.zip` (the output of `gh api repos/<owner>/<repo>/actions/artifacts/<artifact id>/zip`).
+  Otherwise read each completed job's log and each artifact from GitHub at most once into `${TMPDIR:-/tmp}/gh-$(id -u)/<owner>/<repo>/` as `job-<job id>.log` (the output of `gh api --allow-escape-sequences repos/<owner>/<repo>/actions/jobs/<job id>/logs`) or `artifact-<artifact id>.zip` (the output of `gh api repos/<owner>/<repo>/actions/artifacts/<artifact id>/zip`).
   Read the copy if it exists.
   Otherwise claim it in a shell with `mkdir -p <its directory> && mkdir <copy>.claim`.
   If you made the claim, download the file to a temporary name in that directory and rename it to the copy.
@@ -177,7 +177,7 @@
   If the claim already exists, check only the local copy and error files for up to five minutes.
   Read the copy if it appears.
   If neither file appears, write `timeout` to the error file the same way.
-  Without the copy, report the file UNKNOWN with the error or timeout.
+  Without the copy, report the file UNKNOWN with the error or timeout and send no further request for that file.
   Leave the copy, claim and any error in place.
   Give each brief that can read GitHub the **GitHub App budget** and **CI reads** sections, or the exact path of a file that holds them and that the subagent can read.
   If you cannot give them, make that GitHub read yourself.

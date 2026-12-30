@@ -85,6 +85,7 @@ func (g *Guard) visibility(ctx context.Context, slug string, kept bool) (Visibil
 			return visibility, nil
 		}
 	}
+	g.possibleGitHubRequest()
 	visibility, err := g.readVisibility(ctx, slug)
 	var limited *rateLimitError
 	if errors.As(err, &limited) {

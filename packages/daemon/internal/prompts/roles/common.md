@@ -32,8 +32,18 @@ Find faults that threaten the goal. Say when a request conflicts with the goal o
   > Give that section or its path with this block in each brief you write that can read GitHub.
   > The resends after that wait are the only CI reads you repeat.
   > Where `tq` is on `PATH`, read Actions runs and jobs with `tq sql` from `events.ci_runs_public` and `events.ci_jobs_public`: the store holds each run attempt's and job's newest state (largest `action_rank`), including queued and running, within seconds of each change for repositories the GitHub App sees, since 19 Dec 2026 17:24Z. Read step times from `events.ci_job_steps_public`. These public views exclude repositories named by private projects. Zero rows for an expected run mean the store does not cover it, not that no run exists. If the store cannot answer for a run attempt, or its row is still not completed at a deadline set past the attempt's expected end, read that attempt once from GitHub. In a pod without `tq`, use the same queries with `printf 'Authorization: Bearer %s\n' "$(cat "$TRANSCRIPT_STORE_TOKEN_FILE")" | curl -sS --fail-with-body -H @- "$TRANSCRIPT_STORE_URL" --data-binary '<query>'` if `TRANSCRIPT_STORE_URL` is set and `TRANSCRIPT_STORE_TOKEN_FILE` points to a readable, nonempty token. Without a store URL and token, read GitHub once, at the deadline if you are waiting; do not poll.
-  > For completed job logs and artifact ZIPs, follow **CI reads** in the pod role prompt.
-  > Give that section or the exact path of a file that holds it with each brief that can read GitHub.
+  > For completed job logs and artifact ZIPs, follow **CI reads** from the role prompt if your brief supplies it.
+  > Pass that section or its exact file path to your own subagents when you have it.
+  > When your brief omits **CI reads**, read each completed job's log and each artifact from GitHub at most once, into `${TMPDIR:-/tmp}/gh-$(id -u)/<owner>/<repo>/` as `job-<job id>.log` (the output of `gh api --allow-escape-sequences repos/<owner>/<repo>/actions/jobs/<job id>/logs`) or `artifact-<artifact id>.zip` (the output of `gh api repos/<owner>/<repo>/actions/artifacts/<artifact id>/zip`).
+  > Read the copy if it exists.
+  > Otherwise claim it in a shell with `mkdir -p <its directory> && mkdir <copy>.claim`.
+  > If you made the claim, download the file to a temporary name in that directory and rename it to the copy.
+  > If any step fails, write the reason to a temporary file in `<copy>.claim` and rename it to `<copy>.claim/error`.
+  > If the claim already exists, check only the local copy and error files for up to five minutes.
+  > Read the copy if it appears.
+  > If neither file appears, write `timeout` to the error file the same way.
+  > Without the copy, report the file UNKNOWN with the error or timeout and send no further request for that file.
+  > Leave the copy, claim and any error in place.
   > Return the result to your caller.
   > Your caller waits for CI on Envoy events.
   > Copy this block into each brief you write.
