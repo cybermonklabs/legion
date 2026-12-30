@@ -52,6 +52,7 @@ go_test(
     size = "small",
     srcs = [
         "api_pin_test.go",
+        "cgroup_linux_test.go",
         "fork_test.go",
         "paging_test.go",
         "server_test.go",
