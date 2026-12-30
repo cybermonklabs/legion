@@ -8,29 +8,38 @@ import { type Json, record, until } from "./host-records-runtime";
 const TOLD_AFTER_MS = 60_000;
 const QUIET_MS = 75_000;
 const STAYS_MS = 20_000;
-const BEGAN = "Envoy cannot use this session's message records";
-const ENDED = "Envoy can use this session's message records again";
+export const BEGAN = "Envoy cannot use this session's message records";
+export const ENDED = "Envoy can use this session's message records again";
 
 interface Mail {
   readonly words: string;
   readonly delivery: Json;
 }
 
+/** A running session of one host, whose records the schedule takes away and gives back. */
 export interface RecordsHost {
   readonly relay: Relay;
   readonly id: string;
   readonly dir: string;
   readonly recordsFile: string;
   readonly tag: (label: string) => string;
+  /** Sends a message, and waits until the conversation shows it and its delivery is settled. */
   readonly handle: (label: string) => Promise<Mail>;
+  /** The text of each row that the conversation shows the agent, in order. */
   readonly rows: () => Promise<readonly string[]>;
+  /** The notices that the host has queued for the agent. */
   readonly queued: () => string | Promise<string>;
+  /** Brings the agent to the point where it reads the queued notices. */
   readonly agentReads: () => Promise<void>;
+  /** How often the host has asked its records to do `operation`. */
   readonly asked: (operation: "read" | "append") => Promise<number>;
+  /** Makes each `operation` of the records fail, or everything work again, also while the host is stopped. */
   readonly silence: (operation: "read" | "append" | undefined) => void;
+  /** Asks the agent to follow `topic`, and does not wait for the end of that turn. */
   readonly askToFollow: (topic: string) => Promise<unknown>;
   readonly follows: (topic: string) => Promise<boolean>;
   readonly stop: () => Promise<void>;
+  /** Starts the session again, and does not wait for its registration. */
   readonly start: () => Promise<void>;
   readonly capture: (label: string) => Promise<void>;
 }
@@ -40,6 +49,7 @@ interface Withheld {
   readonly giveBack: () => void;
 }
 
+/** Takes the records away from the session that has handled `old`. */
 type Withhold = (session: RecordsHost, old: Mail) => Withheld;
 
 const silent: Withhold = (session) => {
@@ -59,7 +69,7 @@ function writeByte(file: string, at: number, byte: string): void {
   }
 }
 
-const damaged: Withhold = ({ recordsFile }, { delivery }) => {
+export const damaged: Withhold = ({ recordsFile }, { delivery }) => {
   const { event_id: eventId } = JSON.parse(delivery.data);
   const lines = readFileSync(recordsFile, "utf8").split("\n");
   const index = lines.findIndex(
@@ -160,6 +170,7 @@ async function allShown(session: RecordsHost, waiting: readonly string[]): Promi
   );
 }
 
+/** The agent follows a topic while no save works, so the records are asked and refuse, and no message waits. */
 async function withNoneWaiting(session: RecordsHost, old: Mail): Promise<void> {
   const topic = `notifications.team.host-records-quiet-${randomUUID()}`;
   const from = await session.asked("append");
@@ -233,6 +244,7 @@ export async function withSomeWaiting(
   await session.capture(`${step}-answered`);
 }
 
+/** The records of a session give no answer: with no message waiting, with two waiting, and at a start. */
 export async function silentRecords(session: RecordsHost): Promise<void> {
   const old = await session.handle("before");
   await withNoneWaiting(session, old);
@@ -240,6 +252,7 @@ export async function silentRecords(session: RecordsHost): Promise<void> {
   await withSomeWaiting(session, silent, old, true);
 }
 
+/** The record of a handled message is damaged and then whole again: with two messages waiting, and at a start. */
 export async function damagedRecords(session: RecordsHost): Promise<void> {
   const old = await session.handle("before");
   await withSomeWaiting(session, damaged, old, false);
