@@ -416,7 +416,10 @@ test("Back from the loading Inbox refocuses the addressed comment @phone", async
         browser,
         async () => {
           await createProject({ key: "FRM", name: "Frame" });
-          const { key } = await createIssue({ project: "FRM", title: "A conversation to return to" });
+          const { key } = await createIssue({
+            project: "FRM",
+            title: "A conversation to return to",
+          });
           await createComment(key, { body: "The first comment." });
           const comment = await createComment(key, { body: "The comment to return to." });
           return { key, commentId: comment.id };
@@ -429,8 +432,8 @@ test("Back from the loading Inbox refocuses the addressed comment @phone", async
             expect(await page.evaluate(() => window.innerWidth)).toBe(width);
             await expect.poll(() => focusedNodeId(page)).toBe(commentId);
             const issueUrl = page.url();
-            await tree(page).evaluate(
-              (outline) => Reflect.set(window, "outlineBeforeBack", outline)
+            await tree(page).evaluate((outline) =>
+              Reflect.set(window, "outlineBeforeBack", outline)
             );
 
             if (width === 390) {

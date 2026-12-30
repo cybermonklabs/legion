@@ -5,8 +5,7 @@
 # and bounds: token (claims_pkey, one row a token in each scan), upsert (claims_pkey as the
 # conflict arbiter), boot-hash (claims_boot_token_hash), issue (claims_issue, that issue's
 # claims), issue-probe (claims_issue, the claims of the issues it probes), issues (claims_issue,
-# the named issues' claims), issue-architects (claims_issue, that issue's claims, and
-# claims_architect, the live architects of its tree), session (claims_session), tree (claims_tree),
+# the named issues' claims), session (claims_session), tree (claims_tree),
 # tree-live and live (claims_live), release-stopped (claims_release_stopped, the project's claims
 # its release stopped), shown (claims_live or claims_issue_lifecycle, claims_issue and
 # claims_tree, with indexed roots), project (claims_project, every claim of the project, which only
@@ -55,7 +54,7 @@ internal/record Postgres.SessionClaim 1 token
 internal/record Postgres.SessionClaimsTree 1 session
 internal/record Postgres.SessionOfTree 1 session
 internal/record Postgres.SlottedIssues 1 token
-internal/record Postgres.StepAgentClaims 1 issue-architects
+internal/record Postgres.StepAgentClaims 1 issue
 internal/record Postgres.StoppedStep 1 token
 internal/record Postgres.TaskActsOf 1 token
 internal/record Postgres.TreeIssues 1 token
@@ -99,6 +98,7 @@ internal/store Store.PutClaimStep 1 token
 internal/store Store.ReadClaim 1 token
 internal/store Store.RecordClaimsTx 1 live
 internal/store Store.ReleasePodReplacement 1 token
+internal/store Store.RetireObsoleteWorkAtBoot 1 issue-probe
 internal/store Store.ShownClaimsPage 1 shown
 internal/store Store.ShownClaimsTx 1 shown
 internal/store Store.StoredClaimMayRun 1 token

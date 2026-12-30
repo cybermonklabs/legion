@@ -19,6 +19,9 @@ The GitHub `ci` job runs on pull requests and on the merge bot's staging pushes.
 It builds affected targets and runs affected small tests, using Bazel's target graph and Sky Query's build-file loading edges.
 Separately, the deployment runs `bazel test //...` and publishes `legion/full-suite` on the tested commit.
 Bazel reuses results where every declared input matches.
+By default, `linux-sandbox` passes through the machine's `/etc/hosts` and `/etc/resolv.conf` without including their contents in the test's cache key, so machines with different copies can share a cached result.
+With `--nosandbox_default_allow_network`, `linux-sandbox` gives actions without `requires-network` only loopback, so they cannot reach external nameservers listed in `/etc/resolv.conf`.
+`processwrapper-sandbox` does not isolate the network.
 
 What a test needs beyond `bazel test --config=ci` is an attribute of its target: `race = "on"`, a Go build tag (`gotags`, or `go_tagged_test`), a `deadline`, and the variables it reads in `env_inherit`, as the top of `.bazelrc` says.
 A target's `gotags` reach a third-party package only if the tag selects files of the standard library, as `netgo` does, or if `_THIRD_PARTY_TAGS` in [`rules_go-control-patch-config.patch`](../../bazel/patches/rules_go-control-patch-config.patch) lists it, as it lists `pgquery_cgo`.
@@ -114,6 +117,7 @@ A target that fails by a cap alone has no `--- FAIL` line: look for `; cap <cap>
 Before you call the case the change's or `main`'s, run its whole shard at both commits on the same kind of machine.
 The case can be in another shard at the other commit: "A case can be in another shard at another commit" below says how to find it.
 A case of a `medium` or larger target can be over its cap on `main` while the `ci` and `main-cache` jobs pass, since both run `small` tests alone.
+The exception is the daemon test's shards (`RUNNER_BOUND` in `.github/scripts/ci-larger-parts.py`): `main-cache` runs them, caps included, in its `runner-bound-K` jobs.
 A missing or incomplete runner report fails instead of appearing as a fast test.
 If a new case exceeds the cap, shorten its work or split independent assertions; do not add an exception.
 Existing exceptions can only tighten.

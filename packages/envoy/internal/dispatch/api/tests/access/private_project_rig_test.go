@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -603,7 +604,11 @@ func TestCommittedIssueReplyOmitsUnverifiedRelationships(t *testing.T) {
 			}
 			issue := apitest.DecodeBody[model.Issue](t, answer)
 			if tc.method == http.MethodPost {
-				issue = apitest.DecodeBody[core.StatusChangeAnswerForTest](t, answer).Issue
+				change := apitest.DecodeBody[core.StatusChangeAnswerForTest](t, answer)
+				issue = change.Issue
+				if keys := testserver.ChangedKeys(change.Changed); !slices.Equal(keys, []string{tc.issue}) {
+					t.Errorf("the reply says that %v changed, want the issue that the caller named", keys)
+				}
 			}
 			if issue.Key != tc.issue || issue.Title != tc.wantTitle || issue.Status != tc.wantStatus ||
 				issue.ResolvedPriority == nil || *issue.ResolvedPriority != 1 || issue.Parent != nil || issue.PriorityFrom != nil {
@@ -613,7 +618,7 @@ func TestCommittedIssueReplyOmitsUnverifiedRelationships(t *testing.T) {
 	}
 }
 
-func TestKeptIssueWriteAnswersMaskAParentMadePrivate(t *testing.T) {
+func TestKeptIssueWriteAnswersMaskWhatWasMadePrivate(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, version string
@@ -625,7 +630,8 @@ func TestKeptIssueWriteAnswersMaskAParentMadePrivate(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
 			parent := rig.Issue(t, apitest.PrivateTestProject, "Parent with priority", map[string]any{"priority": 1})
-			child := rig.Issue(t, apitest.BrokerTestProject, "Visible child", map[string]any{"parent": parent})
+			blocker := rig.Issue(t, apitest.PrivateTestProject, "Open blocker", nil)
+			child := rig.Issue(t, apitest.BrokerTestProject, "Visible child", map[string]any{"parent": parent, "blocked_by": []string{blocker}})
 			path := "/api/" + tc.version + "/issues/" + child
 			insideKey, outsideKey := uuid.NewString(), uuid.NewString()
 			inside := func() *httptest.ResponseRecorder {
@@ -650,6 +656,19 @@ func TestKeptIssueWriteAnswersMaskAParentMadePrivate(t *testing.T) {
 			if !strings.Contains(public.Body.String(), parent) {
 				t.Fatalf("the first scoped answer did not carry the public parent: %s", public.Body)
 			}
+			unmet := func(response *httptest.ResponseRecorder) []string {
+				if tc.version == "v2" {
+					return apitest.DecodeBody[core.StatusChangeAnswerForTest](t, response).Issue.UnmetBlockers
+				}
+				return apitest.DecodeBody[model.Issue](t, response).UnmetBlockers
+			}
+			var named, masked []string
+			if tc.version == "v2" {
+				named, masked = []string{blocker}, []string{}
+			}
+			if got := unmet(public); !reflect.DeepEqual(got, named) {
+				t.Fatalf("the first scoped answer names the unmet blockers %#v, want %#v", got, named)
+			}
 
 			rig.MakePrivate(t)
 			apitest.RequireTaken(t, "the parent is now inaccessible",
@@ -667,6 +686,9 @@ func TestKeptIssueWriteAnswersMaskAParentMadePrivate(t *testing.T) {
 			if strings.Contains(replayedScoped.Body.String(), parent) {
 				t.Errorf("the kept answer names the now-private parent: %s", replayedScoped.Body)
 			}
+			if got := unmet(replayedScoped); !reflect.DeepEqual(got, masked) {
+				t.Errorf("the scoped replay names the unmet blockers %#v, want %#v", got, masked)
+			}
 			issue := apitest.DecodeBody[model.Issue](t, replayedScoped)
 			if tc.version == "v2" {
 				answer := apitest.DecodeBody[core.StatusChangeAnswerForTest](t, replayedScoped)
@@ -678,6 +700,143 @@ func TestKeptIssueWriteAnswersMaskAParentMadePrivate(t *testing.T) {
 			if issue.Key != child || issue.ResolvedPriority == nil || *issue.ResolvedPriority != 1 ||
 				issue.Parent != nil || issue.PriorityFrom != nil {
 				t.Errorf("the scoped replay changed the visible issue or exposed its priority source: %s", replayedScoped.Body)
+			}
+		})
+	}
+}
+
+func TestARepeatedStatusWriteLeavesOutWhatItsCallerMayNotSee(t *testing.T) {
+	t.Parallel()
+	patch := func(key string) string { return "/api/v2/issues/" + key }
+	change := func(key string) string { return "/api/v1/issues/" + key + "/status-change" }
+	for _, route := range []struct {
+		name, method string
+		path         func(string) string
+		body         map[string]any
+		lost, nested bool
+	}{
+		{"PUT state", http.MethodPut, apitest.IssueStatePath, map[string]any{"state": "done", "include_children": true, "reason": "Both are finished."}, false, false},
+		{"PUT state, its answer lost", http.MethodPut, apitest.IssueStatePath, map[string]any{"state": "done", "include_children": true, "reason": "Both are finished."}, true, false},
+		{"PUT state, dry run", http.MethodPut, apitest.IssueStatePath, map[string]any{"state": "done", "unlink_children": true, "dry_run": true}, false, false},
+		{"PUT state, dry run, below the private child", http.MethodPut, apitest.IssueStatePath, map[string]any{"state": "done", "include_children": true, "dry_run": true}, false, true},
+		{"PATCH", http.MethodPatch, patch, map[string]any{"status": "done", "include_children": true}, false, false},
+		{"PATCH, dry run", http.MethodPatch, patch, map[string]any{"status": "done", "include_children": true, "dry_run": true}, false, false},
+		{"status-change", http.MethodPost, change, map[string]any{"status": "done", "include_children": true}, false, false},
+		{"status-change, dry run", http.MethodPost, change, map[string]any{"status": "done", "include_children": true, "dry_run": true}, false, false},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+			parent := rig.Issue(t, apitest.BrokerTestProject, "Public parent", nil)
+			const title = "Private child of a public parent"
+			hidden := rig.Issue(t, apitest.PrivateTestProject, title, map[string]any{"parent": parent})
+			above := parent
+			if route.nested {
+				above = hidden
+			}
+			child := rig.Issue(t, apitest.BrokerTestProject, "Public child", map[string]any{"parent": above})
+			rig.MakePrivate(t)
+			key := uuid.NewString()
+			whole := func() *httptest.ResponseRecorder {
+				return apitest.KeyedRequest(t, rig.Handler, route.method, route.path(parent), route.body, apitest.BrokerTestPerson, key)
+			}
+			first := whole()
+			apitest.RequireTaken(t, "the person's own write", first, http.StatusOK)
+			want := apitest.DecodeBody[core.StatusChangeAnswerForTest](t, first)
+			visible := slices.DeleteFunc(slices.Clone(want.Changed), func(entry core.StatusChangeEntryForTest) bool { return entry.Key == hidden })
+			if len(want.Changed) != 3 || len(visible) != 2 {
+				t.Fatalf("the person's own answer names %v, want the parent and both children", testserver.ChangedKeys(want.Changed))
+			}
+			if route.nested {
+				below := slices.IndexFunc(visible, func(entry core.StatusChangeEntryForTest) bool { return entry.Key == child })
+				if parent := visible[below].Parent; parent == nil || *parent != hidden {
+					t.Fatalf("the person's own answer gives %s the parent %v, want %s", child, parent, hidden)
+				}
+				visible[below].Parent = nil
+			}
+			want.Changed = visible
+			if route.lost {
+				apitest.LoseAnswer(t, rig.Database, key)
+				testserver.LapseRequestKeyLease(t, &testserver.KeyedRig{Database: rig.Database}, key)
+			}
+
+			request := rig.Caller.Presenting(t, route.method, route.path(parent), apitest.ScopedToken, route.body)
+			request.Header.Set(contracts.IdempotencyKeyHeader, key)
+			scoped := rig.Serve(request)
+			apitest.RequireTaken(t, "the repeat with a token for the public project", scoped, http.StatusOK)
+			if scoped.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" {
+				t.Fatalf("the request did not replay its kept answer: %s", scoped.Body)
+			}
+			if text := scoped.Body.String(); strings.Contains(text, hidden) || strings.Contains(text, title) {
+				t.Errorf("the repeat names the private child: %s", text)
+			}
+			if got := apitest.DecodeBody[core.StatusChangeAnswerForTest](t, scoped); !reflect.DeepEqual(got, want) {
+				t.Errorf("the repeat = %+v, want the first answer without the private child, %+v", got, want)
+			}
+			if again := whole(); !route.lost && (again.Code != first.Code || again.Body.String() != first.Body.String()) {
+				t.Errorf("the person's own repeat = %d %s, want the first answer whole", again.Code, again.Body)
+			}
+		})
+	}
+}
+
+func TestARepeatedRefusalNamesNoIssueThatItsCallerMayNotSee(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, method, path string
+		status             int
+		code               string
+	}{
+		{"checks of the child, PUT state", http.MethodPut, "/api/v2/issues/%s/state", http.StatusConflict, apitest.CloseCheckNotPassing},
+		{"checks of the child, status-change", http.MethodPost, "/api/v1/issues/%s/status-change", http.StatusConflict, apitest.CloseCheckNotPassing},
+		{"authority over the child, PUT state", http.MethodPut, "/api/v2/issues/%s/state", http.StatusForbidden, "STATUS_WRITE_NOT_PERMITTED"},
+		{"authority over the child, PATCH", http.MethodPatch, "/api/v2/issues/%s", http.StatusForbidden, "STATUS_WRITE_NOT_PERMITTED"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{ParentStatusRuleProjects: []string{apitest.PrivateTestProject}})
+			parent := rig.Issue(t, apitest.BrokerTestProject, "Public parent", nil)
+			child := rig.Issue(t, apitest.PrivateTestProject, "Private child", map[string]any{"parent": parent, "labels": []string{"legion"}})
+			apitest.SetIssueStatus(t, rig.Handler, child, "in_progress")
+			token := apitest.NamingToken
+			if row.code == apitest.CloseCheckNotPassing {
+				token = ""
+				apitest.CloseCheckDocument(t, rig.Handler, child, apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary))
+				apitest.CloseCheckStoredMerge(t, rig.Database, child)
+			}
+			rig.MakePrivate(t)
+			body := map[string]any{"status": "done", "include_children": true}
+			if row.method == http.MethodPut {
+				body = map[string]any{"state": "done", "include_children": true}
+			}
+			path, key := fmt.Sprintf(row.path, parent), uuid.NewString()
+			send := func(token string) *httptest.ResponseRecorder {
+				if token == "" {
+					return apitest.KeyedRequest(t, rig.Handler, row.method, path, body, apitest.BrokerTestPerson, key)
+				}
+				request := rig.Caller.Presenting(t, row.method, path, token, body)
+				request.Header.Set(contracts.IdempotencyKeyHeader, key)
+				return rig.Serve(request)
+			}
+			first := send(token)
+			apitest.RequireTaken(t, "the first refusal", first, row.status)
+			if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, first); refusal.Code != row.code || !strings.Contains(refusal.Error, child) {
+				t.Fatalf("the first refusal = %s, want %s naming %s", first.Body, row.code, child)
+			}
+
+			scoped := send(apitest.ScopedToken)
+			apitest.RequireTaken(t, "the repeat with a token for the public project", scoped, row.status)
+			if scoped.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" {
+				t.Fatalf("the request did not replay its kept refusal: %s", scoped.Body)
+			}
+			if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, scoped); refusal.Code != row.code || refusal.Error != "this request was refused because of an issue that you may not see." {
+				t.Errorf("the repeat = %s, want %s and no word of the private child", scoped.Body, row.code)
+			}
+			if strings.Contains(scoped.Body.String(), child) {
+				t.Errorf("the repeat names the private child: %s", scoped.Body)
+			}
+			if again := send(token); again.Code != first.Code || again.Body.String() != first.Body.String() {
+				t.Errorf("the first caller's own repeat = %d %s, want the refusal whole", again.Code, again.Body)
 			}
 		})
 	}

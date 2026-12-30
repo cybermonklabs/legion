@@ -7,6 +7,7 @@ go_test(
     name = "access_test",
     size = "medium",  # keep
     srcs = [
+        "accepted_session_charge_test.go",
         "access_cases_test.go",
         "access_cases_world_test.go",
         "access_log_test.go",
@@ -23,6 +24,7 @@ go_test(
         "broker_socket_answers_test.go",
         "broker_token_approve_test.go",
         "broker_token_test.go",
+        "caller_header_test.go",
         "caller_introspection_test.go",
         "caller_kind_checks_test.go",
         "caller_share_test.go",
@@ -38,6 +40,7 @@ go_test(
         "identity_cache_test.go",
         "main_test.go",
         "me_inbox_test.go",
+        "member_refusal_test.go",
         "named_person_restricted_test.go",
         "named_person_scoped_test.go",
         "oidc_actor_test.go",
@@ -51,6 +54,7 @@ go_test(
         "person_page_marks_test.go",
         "person_page_snapshot_test.go",
         "person_pod_decisions_test.go",
+        "personal_token_rls_test.go",
         "private_project_ask_writes_test.go",
         "private_project_cascade_test.go",
         "private_project_document_credentials_test.go",
@@ -76,6 +80,7 @@ go_test(
         "sight_seeds_test.go",
         "sight_snippet_source_test.go",
         "sight_test.go",
+        "sight_walk_deal_test.go",
         "sight_walk_test.go",
         "token_expires_header_test.go",
         "user_agent_pin_test.go",
@@ -104,17 +109,17 @@ go_test(
         "source_tree",
     ],  # keep
     deps = [
+        "//packages/envoy/cievidence",
+        "//packages/envoy/cirecord",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/dispatchwire/report",
-        "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/wire",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
-        "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
@@ -124,7 +129,9 @@ go_test(
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/apitest",
         "//packages/envoy/internal/dispatch/api/apitest/testserver",
+        "//packages/envoy/internal/dispatch/api/callerheadertest",
         "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/apirefusal",
         "//packages/envoy/internal/dispatch/app",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
@@ -138,6 +145,7 @@ go_test(
         "//packages/envoy/internal/dispatch/graphstore/graphseedtest",
         "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
         "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/modeltest",
         "//packages/envoy/internal/dispatch/outbox",
@@ -152,6 +160,7 @@ go_test(
         "//packages/envoy/internal/dispatch/specform",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/accessrule",
+        "//packages/envoy/internal/dispatch/store/dpopreplay",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/issuelistseed",
@@ -181,9 +190,5 @@ go_test(
 )
 
 test_parts(
-    capped_parts = ["no_database_test"],
-    long_parts = [
-        "access_cases_test",
-        "no_database_test",
-    ],
+    long_parts = ["access_cases_test"],
 )
