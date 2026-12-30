@@ -466,15 +466,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			refuseChanged()
 			return requests.AirlockSecret{}, false
 		}
-		for held, refreshed := range again.Slots {
-			if refreshed == secret.Slots[held] {
-				continue
-			}
-			if allowed, _ := proxyrules.Decide(rules, grant, refreshed, request); !allowed {
-				refuseChanged()
-				return requests.AirlockSecret{}, false
-			}
-		}
+		// MUTANT: no value the read after the body changed is decided.
 		return again, true
 	}
 	// bound is whether the slot this request is handled for is known: from the start, but for a
