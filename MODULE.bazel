@@ -193,6 +193,11 @@ go_deps.module_override(
     ],
     path = "github.com/pganalyze/pg_query_go/v6",
 )
+go_deps.module_override(
+    patch_strip = 1,
+    patches = ["//patches:nats-server-stamp.patch"],
+    path = "github.com/nats-io/nats-server/v2",
+)
 # The upstream native parser tests need HuJSON; no workspace package imports it.
 go_deps.module(
     indirect = True,

@@ -32,8 +32,8 @@ Every pod of a machine id, active or standby:
   — and says it is alive and reporting on the same topic at its start and every `listenerReadyInterval` after it, except while its last one still waits for NATS (`wake.go`).
   Every pod reports, because every pod serves those routes and one request reaches one of them;
   the report an agent delivery raises when it gives up is the holder's, off the durable path.
-  Each report carries a fresh event id (`wake.go`), so the two pods share none;
-  each report says that this pod can report wakes, not that it holds the delivery lease.
+  An agent wake takes its id from the session and the message (`agentWakeID`), so the route, every shared listener and a pod that takes over store one wake of that message.
+  Each pod's liveness report carries a fresh event id and says that this pod can report wakes, not that it holds the delivery lease.
 
 Only the pod holding the machine's **delivery lease** receives the durable consumer, writes its policy, and runs the loops one deliverer runs (`holderLoops`, `holder_loops.go`):
 the interest reaper, the role-claim reaper, the session reaper, the interest marker collector, the sweep of the kept role lanes with the takeover passes it runs (`startKeptRoleSweep`), the session consumer sweep and, on a listener with the GitHub webhook route, the CI summary and merge-state loops.
@@ -135,14 +135,15 @@ Durable replies use the client's current connection, including replies for messa
 A term that has ended takes no new message, but keeps its in-hand message alive with `InProgress` and answers it once: ACK when done, NAK when cancelled.
 Queued messages that it never began are dropped on lease loss, or handed back with a NAK when it leaves for an old build or stops.
 
-With fixed consumer names, the receiver opens the cutover marker's gate itself (`bus.Client.OpenMarker`) before it creates, corrects or subscribes to the durable.
-It does not wait for the reconnect hook that reads the same marker, which runs late when an earlier hook is slow.
-An earlier hook's error does not skip the later hooks; the run reports its errors, and each retry for that connection event runs only the hooks that have not succeeded.
-It opens the gate before the read that a policy change is judged by, and the change itself is refused at once if the gate has shut since, so no wait comes between the judgment and the write.
-A marker that the pod cannot read, or that says the cutover is done, still refuses all three.
-The exception is a read that the NATS grant refuses: as for the listener beside Dispatch, that refusal means no marker and opens the gate.
-A resubscription that such a marker refuses is tried again after 1 s (`durablePoll`) in the same term, until the lease's 3 s bound on a lost receive connection ends that term.
-Fresh names, a host's listener and a listener with `ENVOY_NO_SESSION_CONSUMER_GRANT=true` have no such gate.
+The listener's own durable always uses `listener-<machine id>`, independently of `ENVOY_CONSUMER_NAMES`.
+Its create, read, policy correction and subscription neither read the sessions' selection bucket nor wait for its cutover marker.
+A start with fixed session names still waits for that marker before it receives, since the sessions need it.
+A host's listener and one with `ENVOY_NO_SESSION_CONSUMER_GRANT=true` read no marker, and a read that the NATS grant refuses means that there is none, so neither waits.
+`ENVOY_CONSUMER_NAMES` selects session consumer names alone.
+Fixed session consumers still read the marker before consumer calls and refuse a converted store.
+Fresh session consumers still require an admitted selection, which `/healthz` reads at each probe whose earlier checks passed.
+
+A reconnect hook's error does not skip the hooks after it; the run reports its errors, and each retry for that connection event runs only the hooks that have not succeeded.
 The interest registry also opens a read handle on the replacement connection before it restarts its watch, so a failed watch does not stop a live session's relay from reading its row.
 Rows read through that handle do not enter the cache until the watch has reopened with its matching epoch.
 Interest-row writes still use the watch's handle.
@@ -517,7 +518,7 @@ Every pod of a machine id reads and writes the same records, so a pod that takes
   A pod whose cache has not seen a registration reads the bucket before `/v1/messages/send` or `/v1/roles/set` answers that the session is unknown.
 
 Some records are each pod's own:
-the delivery caches of what the pod delivered and attempted (`listenerDeliveryHandlerConfig`'s `dedupeCache` and `attemptCache`, `internal/dedupe`'s in-process caches), so a pod that takes over forwards again a role message the pod before it forwarded, which the stream stores once under its `Nats-Msg-Id`, and reports again, under a new event id, a refusal or give-up the pod before it reported;
+the delivery caches of what the pod delivered and attempted (`listenerDeliveryHandlerConfig`'s `dedupeCache` and `attemptCache`, `internal/dedupe`'s in-process caches), so a pod that takes over forwards again a role message the pod before it forwarded, which the stream stores once under its `Nats-Msg-Id`, and reports again, under a new event id, an exception the pod before it reported (`deliveryExceptionEnvelope`);
 a lapsed session's `last_seen`, which each pod answers from its own memory of the session's registrations (`session.SessionRegistry.LastSeen`), so two pods can answer one session differently;
 the renewals of a role's claim that failed on this pod (`store.Registry.RenewalFailedWithin`), so the guard that then refuses the role to a second process of its live holder's session (`roleOwnSessionVerdict`) knows of no renewal that failed on another pod;
 and, deliberately, the **publish route's confirmation record** (`listenerDeps.confirmed`, `internal/dedupe`'s in-process cache), which holds each (dedupe key, session) the stream stored a forward of through `/v1/messages/publish` on this pod, with the stream sequence of that stored copy, and each such forward under the request that made it (`forwardRequest`: the source, the source session, the role topic and the dedupe key).
@@ -528,6 +529,8 @@ A send retried against another pod of the machine forwards again, and the stream
 An echo that reaches the other pod, after a take-over say, finds no forward recorded there under its request:
 it forwards nothing, as an echo never does, and is answered 200 with its own envelope, whose event id no stored message carries, so it gives no session a second copy.
 The control of `TestARoleRepeatFromTheSenderThatTookTheRoleAnswersTheStoredForward`, a holder's first publish to its own role, shows that answer.
+
+An agent wake's id is shared instead: it names the session and the message, so another pod's report stores no second wake of that message.
 
 ### When a session can see a message twice
 
@@ -594,7 +597,8 @@ During a roll two builds run for one machine id, and each must deliver what the 
   Session registrations, interests, role claims and the lease record keep every JSON field they carry across every read-modify-write, and a known-session record (`session.KnownSession`) across every rewrite this listener makes of its copy of it.
 
 A listener build without the delivery lease, whose `/healthz` carries no `role`, binds the durable with `nats.Bind`.
-Run one beside this build only during a roll from the old build to this one:
+An earlier build with `ENVOY_CONSUMER_NAMES=fresh` is bound to a consumer of another name, for which this build does not wait: stop it before the first pod of this build starts (`packages/envoy/deploy/README.md`, "Moving a listener off a fresh durable name").
+Run one with fixed names beside this build only during a roll from the old build to this one:
 this build's lease holder waits out a push binding unless the record carries `stale_binding` and the durable has this build's policy.
 Once the binding ends, it subscribes at the next poll, within a second, unless the old build left messages outstanding.
 Then it first allows up to one ack wait of this build (6 s) for the old build to acknowledge its messages.
@@ -640,6 +644,7 @@ The check can also end such a restart between its delete and its create, which l
 An unreleased record stays in the bucket for 20 minutes.
 Its `subscribed` and `stale_binding` fields, rather than its expiration, identify a binding that a leased holder may have left.
 Rolling back to a build without the lease works: that build corrects the durable's filter and binds once this build's pods have stopped.
+With `ENVOY_CONSUMER_NAMES=fresh` that build goes back to its own fresh-named consumer instead (`packages/envoy/deploy/README.md`, "Moving a listener off a fresh durable name").
 That build sets the durable's `MaxDeliver` to 20 again, and the server then drops each waiting message that already has 20 deliveries or more.
 A completed two-step clean release removes this pod's subscription evidence, so a later roll forward waits out that old build.
 A bound durable's policy is checked before any correction, even when the lease record carries `subscribed` or `stale_binding`.
@@ -720,7 +725,7 @@ To run the same suite locally with `go test`:
 
 ```bash
 cd packages/envoy
-go test -tags multiprocess -count=1 -timeout 20m -v -run '^Test(TwoPods|TwoBuilds)' ./cmd/listener
+go test $(scripts/nats-server-stamp.sh) -tags multiprocess -count=1 -timeout 20m -v -run '^Test(TwoPods|TwoBuilds)' ./cmd/listener
 ```
 
 `TestTwoBuildsTheFirstRollFromTheReleasedBuildSkipsOrDoublesNoMessage` skips if `ENVOY_LISTENER_OLD_BINARY` is unset or empty.
@@ -735,7 +740,7 @@ To watch both processes until 60 seconds after their first refusal or unavailabl
 
 ```bash
 cd packages/envoy
-go test -count=1 -timeout 15m -run '^(TestAListenerWhoseGrantRefusesItsDurablesCreateStaysLiveAndUnready|TestAListenerWhoseJetStreamIsTemporarilyUnavailableWarnsAndStaysUnready)$' ./cmd/listener -args -startwatch=60s
+go test $(scripts/nats-server-stamp.sh) -count=1 -timeout 15m -run '^(TestAListenerWhoseGrantRefusesItsDurablesCreateStaysLiveAndUnready|TestAListenerWhoseJetStreamIsTemporarilyUnavailableWarnsAndStaysUnready)$' ./cmd/listener -args -startwatch=60s
 ```
 
 Both observations require the process to stay alive, `/healthz` to answer 503 and `/livez` to answer 204.
@@ -757,7 +762,7 @@ Each fact has its own proof and ownership.
 | Fresh consumer naming admits this pod | First readiness proves selection once; later selection loss is degraded. Fixed naming has no selection gate. | `TestAPodIsFirstReadyOnlyOnceEachFactIsProven` |
 | A lease-backed pod has observed a live delivery term | It has held once or observed another holder's current unreleased record advance in revision; a binding wait may still be ready. | `TestAPodIsFirstReadyOnlyOnceEachFactIsProven` |
 | The server accepted the durable subscription | A subscribe/flush/refusal round trip precedes activation; health and the probe also require `PushBound` and matching subject. | `TestARefusedDurableSubscriptionIsNotActive` |
-| The receiver uses the current connection | Its lifetime connection watcher takes the change channel before the current connection, and each durable write and subscription reads the fixed-naming marker itself, both without waiting for reconnect hooks. | `TestAReceiverWhoseConnectionIsReplacedDuringItsStartTakesTheLease`, `TestAReplacedConnectionBehindAFailingHookStillDelivers` |
+| The receiver uses the current connection | Its lifetime connection watcher takes the change channel before the current connection without waiting for reconnect hooks; durable calls have no session marker gate. | `TestAReceiverWhoseConnectionIsReplacedDuringItsStartTakesTheLease`, `TestAReplacedConnectionBehindAFailingHookStillDelivers` |
 | Broker tokens use the current connection without losing cached answers | A reconnect hook replaces only the spent-proof bucket handle. | `TestBrokerTokensAreCheckedOnAReplacedConnection`, `TestBrokerTokensAreServedAfterTheServerRefusedTheListenersCredential`, `TestBrokerTokensAreServedAfterTheServerClosedTheListenersConnection` |
 | A store follows a replacement before hook registration | The hook checks the current connection after registration and repairs a missed replacement. | `TestAStoreWhoseConnectionIsReplacedBeforeItsHookMovesToTheNewOne` |
 | A lost or unanswered lease call grants no extra validity | The term's timer expires independently of bucket I/O; each call has a deadline and unknown writes are reconciled. | `TestEveryLeaseAnswerKeepsTheTermRules`, `TestATermHandlesOnlyItsOwnMessages`, `TestTwoPodsFailingRenewalsEndTheOldPodsRelaysBeforeTheTakeover` |

@@ -155,7 +155,7 @@ Error text masks credentials, and failed setup retains the bounded sanitized chi
 Two native-reader regressions use real owned client children, another child's connection and a foreign parent connection:
 
 ```sh
-go -C packages/envoy/infra test -race -p=1 -count=1 -v -run '^TestOwnedTCPReading(ExcludesAnotherProcessesEstablishedSocket|RejectsAStoppedOrReplacedGeneration)$' ./writerhold/holdnative
+go -C packages/envoy/infra test $(packages/envoy/scripts/nats-server-stamp.sh) -race -p=1 -count=1 -v -run '^TestOwnedTCPReading(ExcludesAnotherProcessesEstablishedSocket|RejectsAStoppedOrReplacedGeneration)$' ./writerhold/holdnative
 ```
 
 The first regression rejects namespace-only ownership, a different remote endpoint and a LISTEN socket.

@@ -23,8 +23,6 @@ import (
 
 var deliveryTypes = []string{"ask.answered", "message.created", "message.answered", "comment.created", "ask.resolved"}
 
-const documentTopicPrefix = "notifications.dispatch.document."
-
 const messageReplyPreviewRunes = 160
 
 const oldDeliverySpan = 60 * 24 * time.Hour
@@ -265,7 +263,7 @@ func (r *seedRun) ownerColumns(owner eventOwner) eventOwnerColumns {
 func (r *seedRun) ownerTopic(owner eventOwner, eventType string) string {
 	if owner.document >= 0 {
 		document := r.plan.documents[owner.document]
-		return documentTopicPrefix + r.plan.projects[document.Project].Key + "." + document.Slug + "." + eventType
+		return contracts.DispatchDocumentSubject(r.plan.projects[document.Project].Key, document.Slug, eventType)
 	}
 	return contracts.LegacyDispatchIssueSubject(r.plan.issues[owner.issue].Key, eventType)
 }

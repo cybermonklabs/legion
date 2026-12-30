@@ -508,8 +508,8 @@ type NotificationDurable struct {
 }
 
 // NotificationDurables are the durables of the notification stream that this package's grants
-// name, each grant building its subjects from these names: each listener's, the family of
-// consumernames.ListenerDurablePrefix by machine id (bus.ListenerDurable); the listener's CI
+// name, each grant building its subjects from these names: each listener's, the family that
+// bus.ListenerDurable names by machine id; the listener's CI
 // repairs durable (bus.ListenerCIRepairsDurable), whose name begins with that prefix and is no
 // machine's; Dispatch's
 // (DispatchReservedDurables: DispatchDurables, its CI intake's bus.DispatchCIDurable and its merge
@@ -523,7 +523,7 @@ type NotificationDurable struct {
 // survives a hold.
 func NotificationDurables() []NotificationDurable {
 	durables := []NotificationDurable{
-		{Name: consumernames.ListenerDurablePrefix, Family: true}, {Name: bus.ListenerCIRepairsDurable},
+		{Name: bus.ListenerDurable(""), Family: true}, {Name: bus.ListenerCIRepairsDurable},
 	}
 	for _, durable := range DispatchReservedDurables() {
 		durables = append(durables, NotificationDurable{Name: durable})
