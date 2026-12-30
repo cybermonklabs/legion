@@ -282,7 +282,7 @@ func TestEachRuleOfTheStreamsFrontLeavesMailTheWalkHasSeenToIt(t *testing.T) {
 			frame := standIn.receive(t, 1)[0]
 			rig.awaitStartJudged(t)
 			if told {
-				rig.awaitReport(t)
+				rig.awaitReport(t, 1)
 				rig.requireFrameNames(t, frame, rig.frontKey(t, gone))
 			} else {
 				requireFrameWithoutGap(t, frame)

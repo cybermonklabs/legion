@@ -87,7 +87,7 @@ func TestALossIsToldWithNoWaitingMessage(t *testing.T) {
 	rig.requireOwed(t, "before it expires", lost)
 	rig.ageOut(t, lost)
 	standIn := rig.attach(t, answerDone)
-	rig.awaitReport(t)
+	rig.awaitReport(t, 1)
 	later := rig.store(t, rig.inbox())
 	frame := standIn.receive(t, 1)[0]
 	if gap := frame.msg.Header.Get(bus.RelayHeaderGap); frame.seq != later || gap != "true" {

@@ -764,6 +764,27 @@ func expiryWideTopics(count int) []string {
 	return topics
 }
 
+func (r *expiryRig) joinUntilItsConsumerIsMade(t *testing.T, sessionID string, topics ...string) {
+	t.Helper()
+	r.sessionID = sessionID
+	body := r.registration(t, expiryReturn{topics: topics})
+	answer := testwait.Until(t, "a registration of "+sessionID+" to have its consumer made", func() (expiryAnswer, bool) {
+		recorder := r.send(t, body)
+		if recorder.Code == http.StatusServiceUnavailable {
+			return expiryAnswer{raw: recorder.Body.String()}, false
+		}
+		answer := expiryAnswerOf(t, recorder)
+		if creating := r.deps.consumers.inFlight(sessionID); creating != nil {
+			testwait.Receive(t, "the create of the consumer of "+sessionID+" to end", creating.done)
+		}
+		return answer, r.deps.consumers.keptStart(sessionID).start == 0
+	})
+	if answer.start == 0 {
+		t.Fatalf("the registration's answer names no consumer start: %s", answer.raw)
+	}
+	r.resume = answer.start - 1
+}
+
 func TestASessionWithManyTopicsHoldsTheWalkForNoOther(t *testing.T) {
 	t.Parallel()
 	const wide, other, otherTopic = "ses_expiry_wide", "ses_expiry_beside_wide", "notifications.team.expiry-beside-wide"
@@ -777,7 +798,7 @@ func TestASessionWithManyTopicsHoldsTheWalkForNoOther(t *testing.T) {
 			rig.join(t, other, otherTopic)
 			rig.leave(t)
 			topics := expiryWideTopics(row.topics)
-			rig.join(t, wide, topics...)
+			rig.joinUntilItsConsumerIsMade(t, wide, topics...)
 			first := rig.store(t, topics[0])
 			if err := rig.walkAt(ctx, rig.aged(t, walkedAge)); err != nil {
 				t.Fatalf("the walk past the first message: %v", err)
@@ -816,7 +837,7 @@ func TestASessionWithManyTopicsIsToldOfItsLossAtItsFirstRegistration(t *testing.
 		t.Run(fmt.Sprintf("%d topics at %s", row.topics, row.roundTrip), func(t *testing.T) {
 			rig, proxy := expiryWideRig(t)
 			topics := expiryWideTopics(row.topics)
-			rig.join(t, "ses_expiry_wide", topics...)
+			rig.joinUntilItsConsumerIsMade(t, "ses_expiry_wide", topics...)
 			rig.leave(t)
 			lost := rig.store(t, topics[0])
 			if err := rig.walkAt(testwait.Context(t), time.Now().Add(walkedAge)); err != nil {
