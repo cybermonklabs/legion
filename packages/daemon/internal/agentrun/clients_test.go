@@ -2,6 +2,7 @@ package agentrun_test
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -562,15 +563,112 @@ func TestAProgramThatHangsShowsWithinAMinute(t *testing.T) {
 		last := v.lines[len(v.lines)-1]
 		v.mu.Unlock()
 		since, err := time.Parse(time.RFC3339Nano, strings.TrimPrefix(last, "the program: silent since "))
-		if err != nil || since.Before(hung) || since.After(time.Now()) {
-			t.Fatalf("a minute after the program hung at %s, the last line is %q", hung, last)
+		if err != nil || since.Before(hung) || since.After(hung.Add(20*time.Second)) {
+			t.Fatalf("a minute after the program hung at %s, the last line is %q, want the time of the first question after it", hung, last)
 		}
 		lines = append(lines, last)
 		pass(time.Hour)
 		v.wants(lines...)
 		hang.Store(false)
 		close(stuck)
-		v.wants(append(lines, "the program: answers since "+time.Now().UTC().Format(time.RFC3339Nano))...)
+		lines = append(lines, "the program: answers since "+time.Now().UTC().Format(time.RFC3339Nano))
+		v.wants(lines...)
+
+		stuck = make(chan struct{})
+		hang.Store(true)
+		pass(time.Minute)
+		hang.Store(false)
+		close(stuck)
+		synctest.Wait()
+		v.mu.Lock()
+		defer v.mu.Unlock()
+		if again := v.lines[len(lines):]; len(again) != 2 || !strings.HasPrefix(again[0], "the program: silent") || !strings.HasPrefix(again[1], "the program: answers") {
+			t.Fatalf("after the second time that the program hung, the client has the new lines %q", again)
+		}
+	})
+}
+
+type asks struct {
+	agentrun.Program
+	ask func() error
+}
+
+func (a asks) Ask(context.Context, *acpclient.Conn, *acpclient.Session) error { return a.ask() }
+
+func TestEachAnswerShowsThatTheProgramAnswers(t *testing.T) {
+	const silent, answers = "the program: silent", "the program: answers"
+	for name, tc := range map[string]struct {
+		first time.Duration
+		err   error
+		want  []string
+	}{
+		"after 25 seconds":                         {25 * time.Second, nil, nil},
+		"after 40 seconds":                         {40 * time.Second, nil, []string{silent, answers}},
+		"a refusal after 40 seconds":               {40 * time.Second, acp.NewInvalidRequest(nil), []string{silent, answers}},
+		"after 40 seconds, and nobody can read it": {40 * time.Second, errors.New("json: cannot unmarshal"), []string{silent, answers}},
+		"at once, and nobody can read any of them": {0, errors.New("json: cannot unmarshal"), nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				var asked atomic.Int64
+				r.wrap = func(program agentrun.Program) agentrun.Program {
+					return asks{program, func() error {
+						if asked.Add(1) == 1 {
+							time.Sleep(tc.first)
+						}
+						return tc.err
+					}}
+				}
+				r.launch()
+				v := r.view("watch")
+				pass(10 * time.Minute)
+				if n := asked.Load(); n < 25 {
+					t.Errorf("the program was asked %d times in ten minutes, want a question every 20 seconds", n)
+				}
+				v.mu.Lock()
+				defer v.mu.Unlock()
+				if !slices.EqualFunc(v.lines, tc.want, strings.HasPrefix) {
+					t.Errorf("the client has the lines %q, want %q", v.lines, tc.want)
+				}
+			})
+		})
+	}
+}
+
+func TestEachBlockOfAMessageComes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := start(t)
+		v := r.view("watch")
+		began := ask(r, launcherwire.TurnRequest{
+			ID: "q-1", Conversation: r.opened, Message: "m-1", Blocks: []acp.ContentBlock{acp.TextBlock("First."), acp.TextBlock("Second.")},
+		}, launcherwire.DecodeTurnAnswer).next().(launcherwire.TurnStarted)
+		v.wants("begins "+began.Turn+` for "m-1"`, "in: First.", "in: Second.", "out: OK", "ends "+began.Turn+" with end_turn")
+	})
+}
+
+func TestTheClientsHaveTheEndWhileAReportWaits(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := start(t)
+		v := r.view("watch")
+		r.daemon.dispatchAway(true)
+		r.save(report())
+		pass(time.Second)
+		r.host.die()
+		pass(time.Second)
+		if v.wants("over: program_ended"); !v.closed {
+			t.Error("the connection is still open a second after the end of the program")
+		}
+		pass(time.Hour)
+		select {
+		case err := <-r.ended:
+			t.Fatalf("the run ended with %v before its report had an answer, so this shows nothing", err)
+		default:
+		}
+		r.daemon.dispatchAway(false)
+		if err := r.over(); !errors.Is(err, agentrun.ErrProgramEnded) {
+			t.Fatalf("the runner returned %v, want ErrProgramEnded", err)
+		}
 	})
 }
 

@@ -107,6 +107,7 @@ type rig struct {
 	log      *record
 	listener *listener
 	served   chan struct{}
+	finish   func()
 }
 
 type disk struct {
@@ -194,13 +195,16 @@ func newRigIn(t *testing.T, dir string) *rig {
 	hub := acphub.New(dir, agent, slog.New(slog.NewTextHandler(io.MultiWriter(log, t.Output()), nil)))
 	r := &rig{t: t, hub: hub, agent: agent, log: log, listener: &listener{open: make(chan net.Conn), closed: make(chan struct{})}, served: make(chan struct{})}
 	ctx, end := context.WithCancel(context.Background())
+	r.finish = sync.OnceFunc(func() {
+		end()
+		_ = r.listener.Close()
+	})
 	go func() {
 		defer close(r.served)
 		hub.Serve(ctx, r.listener)
 	}()
 	t.Cleanup(func() {
-		end()
-		_ = r.listener.Close()
+		r.finish()
 		<-r.served
 	})
 	return r
@@ -634,6 +638,36 @@ func TestALineThatHasNoRoomOnTheDiskLeavesItsNumberFree(t *testing.T) {
 	})
 }
 
+func TestTheHistoryGoesOnBeforeLostLines(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, on := opened(t), &disk{room: 1 << 20}
+		r.hub.KeepOn(on.create)
+		r.says("1", "2")
+		on.is(func(d *disk) { d.room = 0 })
+		r.says("lost", "lost")
+		on.is(func(d *disk) { d.room = 1 << 20 })
+		r.says("5")
+		c, state := r.join("watch")
+		if state.Meta.First != 1 || state.Meta.Last != 5 {
+			t.Fatalf("the join says that the lines %d to %d are there, want 1 to 5", state.Meta.First, state.Meta.Last)
+		}
+		var got []int64
+		for to := int64(5); to >= 1; {
+			part := call[legionacp.SessionHistoryResult[line]](c, legionacp.MethodSessionHistory, map[string]any{"sessionId": session, "from": 1, "to": to})
+			for _, line := range slices.Backward(part.Updates) {
+				got = append(got, line.Meta.Line)
+			}
+			if part.From > to {
+				t.Fatalf("a part up to line %d says that it begins at %d", to, part.From)
+			}
+			to = part.From - 1
+		}
+		if !slices.Equal(got, []int64{5, 2, 1}) {
+			t.Fatalf("all parts together have the lines %v, want each one but the two that were lost", got)
+		}
+	})
+}
+
 func TestLostLinesTakeNoMemory(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r, on := opened(t), &disk{}
@@ -716,6 +750,27 @@ func TestAnAnswerThatWasTakenTakesNoMemory(t *testing.T) {
 			if now := held(); now > before+10 {
 				t.Fatalf("memory holds %d MiB more after %d requests of 1 MiB, each of them answered", now-before, sent+1)
 			}
+		}
+	})
+}
+
+func TestAnswersThatNobodyTakesDoNotHoldTheEnd(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := opened(t)
+		c := r.dial()
+		go func() {
+			for {
+				if _, err := io.WriteString(c.conn, `{"jsonrpc":"2.0","id":1,"method":"session/unknown"}`+"\n"); err != nil {
+					return
+				}
+			}
+		}()
+		synctest.Wait()
+		r.finish()
+		select {
+		case <-r.served:
+		case <-time.After(time.Minute):
+			t.Fatal("the hub did not end in a minute")
 		}
 	})
 }
@@ -1227,6 +1282,7 @@ func TestACompactionEndsWhenTheProgramIsGone(t *testing.T) {
 	}{
 		"in the middle of a compaction": {[]string{began}, legionacp.StopReasonInterrupted, []string{"compaction_update in_progress", "compaction_update failed", "turn_complete ", "_session_ended "}},
 		"after its end":                 {[]string{began, done}, legionacp.StopReasonInterrupted, []string{"compaction_update in_progress", "compaction_update completed", "turn_complete ", "_session_ended "}},
+		"in one of a subagent":          {nil, legionacp.StopReasonInterrupted, []string{"compaction_update in_progress", "turn_complete ", "_session_ended "}},
 		"after the turn's own end":      {[]string{began}, acp.StopReasonEndTurn, []string{"compaction_update in_progress", "turn_complete ", "compaction_update failed", "_session_ended "}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -1236,6 +1292,9 @@ func TestACompactionEndsWhenTheProgramIsGone(t *testing.T) {
 				c, _ := r.join("watch")
 				for _, update := range tc.updates {
 					r.update(session, update)
+				}
+				if tc.updates == nil {
+					r.update("child-1", began)
 				}
 				r.hub.TurnEnded("turn-1", "m-1", tc.reason)
 				r.hub.Close("program_ended")
