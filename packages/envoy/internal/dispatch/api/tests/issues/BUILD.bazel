@@ -8,6 +8,7 @@ go_test(
     size = "medium",  # keep
     srcs = [
         "a_new_issue_gets_its_default_assignee_test.go",
+        "ask_recipient_privacy_test.go",
         "chosen_label_trees_test.go",
         "close_checks_test.go",
         "closed_issue_writes_test.go",
@@ -50,6 +51,7 @@ go_test(
         "issue_close_unloadable_hooks_test.go",
         "issue_close_unloadable_test.go",
         "issue_closed_at_test.go",
+        "issue_collaborators_privacy_test.go",
         "issue_collaborators_test.go",
         "issue_components_test.go",
         "issue_continuation_token_test.go",
@@ -222,6 +224,7 @@ go_test(
         "priority_test.go",
         "project_access_test.go",
         "project_artifacts_test.go",
+        "project_controller_privacy_test.go",
         "project_controller_recheck_test.go",
         "project_controller_test.go",
         "project_default_assignee_test.go",
@@ -249,6 +252,7 @@ go_test(
         "rank_route_status_test.go",
         "rank_test.go",
         "server_test.go",
+        "shown_roster_privacy_test.go",
         "statement_timing_test.go",
         "status_change_comment_visibility_test.go",
         "status_change_test.go",
