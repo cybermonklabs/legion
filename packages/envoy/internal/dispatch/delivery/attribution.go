@@ -100,7 +100,7 @@ import (
 // repository that takes the name of another gives its pull requests the other's numbers. The write
 // compares the id that it names, also where the row stores none, as for a merge without its commit.
 // The issue is read before the ids that judge it (headAttribution), so an id recorded between the two
-// leaves it kept and the row due, where the other order would miss it.
+// credits the issue at once or leaves it kept and the row due, where the other order would miss it.
 const AttributionRuleVersion = 20
 
 const (
