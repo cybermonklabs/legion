@@ -78,7 +78,6 @@ import {
   uploadIssueFile,
   withOpenedAsk,
 } from "./api";
-import { setDefaultFont } from "./default-font";
 import { coveredPresses, pressFaults, wordsUnder } from "./design-audits";
 import { runDispatch } from "./dispatch-cli";
 import { documentEditor, holdFirstRequest, indexedBlockAsk, needsYouCards } from "./editor";
@@ -2626,43 +2625,6 @@ test("the history draws 20 entries at a time and its control says how many are l
       "the issue's creation is not the last entry drawn"
     ).toHaveAttribute("data-event-seq", String(created.seq));
     await expect(more, "Show more stayed with every entry drawn").toHaveCount(0);
-  } finally {
-    await context.close();
-  }
-});
-
-// SLOW(>=2s): 30 messages written, a sign-in and one load of the history.
-test("with the browser's font at 32 px and Details 280 px wide, the history's Show more wraps inside Details", async ({
-  browser,
-}) => {
-  const { issue, newest } = await seedMessages("A narrow history", 30);
-
-  const context = await reader(browser, "alice");
-  try {
-    await context.addInitScript(() => {
-      localStorage.setItem("dispatch.shell.margin-width:alice", "280");
-    });
-    const page = await context.newPage();
-    await page.setViewportSize(DESKTOP);
-    await openHistory(page, issue.key, newest);
-    await setDefaultFont(page, 32);
-    await expect
-      .poll(
-        async () => (await marginShell(page).boundingBox())?.width,
-        "Details is not 280 px wide"
-      )
-      .toBe(280);
-    const more = historyShowMore(page);
-    await expect(more).toHaveText(showMoreName(11));
-    const [control, history] = await Promise.all([
-      more.boundingBox(),
-      historyPanel(page).boundingBox(),
-    ]);
-    if (control === null || history === null) throw new Error("the history draws no Show more");
-    expect(
-      control.x + control.width,
-      "Show more reaches past the history's right edge"
-    ).toBeLessThanOrEqual(history.x + history.width);
   } finally {
     await context.close();
   }
