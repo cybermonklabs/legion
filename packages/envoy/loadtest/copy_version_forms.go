@@ -93,6 +93,29 @@ begin
 end
 $f$`
 
+// copyReadsVersionSQL makes the function that says whether the server reads a version: false only
+// where it refuses the version as corrupt. Every other failure stops the statement that asks, since a
+// disk or a lock that fails says nothing of the version.
+var copyReadsVersionSQL = `
+create or replace function loadtest_copy.reads_version(p_id uuid) returns boolean
+language plpgsql stable as $f$
+begin
+	perform ` + versions.TextOf("v") + ` from public.artifact_versions v where v.id = p_id;
+	return true;
+exception when others then
+	return false;
+end
+$f$`
+
+func copyReadable(alias string) string {
+	return "(" + versions.IsWhole(alias) + " or loadtest_copy.reads_version(" + alias + ".id))"
+}
+
+// copyReadableText is the text of the version alias, and null where the server refuses it as corrupt.
+func copyReadableText(alias string) string {
+	return "case when " + copyReadable(alias) + " then " + versions.TextOf(alias) + " end"
+}
+
 func checkReplicaDeltaVersions(ctx context.Context, pool *store.Pool, multiple int) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {

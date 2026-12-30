@@ -1063,6 +1063,9 @@ func (mp *copyMultiplier) maps(ctx context.Context, tables []string) error {
 		if _, err := tx.Exec(ctx, copyFunctionsSQL); err != nil {
 			return fmt.Errorf("copy functions: %w", err)
 		}
+		if _, err := tx.Exec(ctx, copyReadsVersionSQL); err != nil {
+			return fmt.Errorf("copy functions over versions: %w", err)
+		}
 		if _, err := tx.Exec(ctx, copyEventPayloadFunctionsSQL()); err != nil {
 			return fmt.Errorf("copy functions over events' payloads: %w", err)
 		}
@@ -1546,7 +1549,7 @@ func copyKeywordVectorSQL(body string) string {
 	spec := func(column string) string {
 		return "(select " + column + " from public.artifact_versions a where a.artifact_id = loadtest_copy.uid(t.spec_artifact_id, $1) and a.number = t.spec_version)"
 	}
-	whole := vector(spec(versions.TextOf("a")))
+	whole := vector(spec(copyReadableText("a")))
 	return `case when t.kind = 'issue' and exists (select 1 from public.search_text_versions_spec m where m.id = t.id and m.event_seq = t.event_seq and m.spec_vector = 'version')
 		then coalesce(ts_filter(` + vector("''") + `, '{a}') || strip(` + spec(versions.SearchOf("a")) + `), ` + whole + `)
 		when t.kind = 'issue' then ` + whole + `
@@ -1622,8 +1625,8 @@ func (mp *copyMultiplier) roomShard(ctx context.Context, r, shard int) error {
 		from loadtest_copy.src_artifacts s
 		join artifacts sa on sa.id = s.id
 		join artifacts ra on ra.id = loadtest_copy.uid(sa.id, $1)
-		join lateral (select `+versions.TextOf("v")+` as body from artifact_versions v where v.artifact_id = sa.id order by v.number desc limit 1) sv on true
-		join lateral (select `+versions.TextOf("v")+` as body from artifact_versions v where v.artifact_id = ra.id order by v.number desc limit 1) rv on true
+		join lateral (select `+copyReadableText("v")+` as body from artifact_versions v where v.artifact_id = sa.id order by v.number desc limit 1) sv on true
+		join lateral (select `+copyReadableText("v")+` as body from artifact_versions v where v.artifact_id = ra.id order by v.number desc limit 1) rv on true
 		where s.id between ($2 || '000000-0000-0000-0000-000000000000')::uuid and ($2 || 'ffffff-ffff-ffff-ffff-ffffffffffff')::uuid
 			and sa.kind = 'doc' and rv.body is not null and sv.body is distinct from rv.body
 		order by ra.id`, r, first)

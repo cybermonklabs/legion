@@ -183,7 +183,8 @@ func (mp *copyMultiplier) treeShards(ctx context.Context) ([]copyTreeShard, erro
 }
 
 // versionTreeShards are the source's versions and those of each replica that hold a text of their
-// own.
+// own. A version the server refuses as corrupt has no tree to store: every read of it is refused
+// before a tree is asked for.
 func (mp *copyMultiplier) versionTreeShards(ctx context.Context, kind texttreefill.Kind) ([]copyTreeShard, error) {
 	const table = "artifact_versions"
 	if _, err := mp.runStep(ctx, copyStepTrees+" shards", table, 0, func(tx pgx.Tx) error {
@@ -195,16 +196,17 @@ func (mp *copyMultiplier) versionTreeShards(ctx context.Context, kind texttreefi
 	if err != nil {
 		return nil, err
 	}
+	readable := " and " + copyReadable("stored")
 	var shards []copyTreeShard
 	for _, shard := range cut {
 		shards = append(shards, copyTreeShard{kind: kind, name: fmt.Sprintf("%s#%d", kind.Name, shard.number),
-			where: "stored.id in (select s.id from " + mp.meta[table].sourceList() + " s where " + shard.where("s") + ")"})
+			where: "stored.id in (select s.id from " + mp.meta[table].sourceList() + " s where " + shard.where("s") + ")" + readable})
 	}
 	for r := 1; r < mp.rec.Multiple; r++ {
 		for n := range copyTreeReplicaShards {
 			shards = append(shards, copyTreeShard{kind: kind, name: fmt.Sprintf("%s#%d", kind.Name, n), r: r, args: []any{r, copyTreeReplicaShards, n},
 				where: "stored.id in (select loadtest_copy.uid((rm.k::jsonb ->> 0)::uuid, $2) from " + copyTextsTable(table) +
-					" rm where rm.r = $2 and abs(hashtext(rm.k)::bigint) % $3::bigint = $4::bigint)"})
+					" rm where rm.r = $2 and abs(hashtext(rm.k)::bigint) % $3::bigint = $4::bigint)" + readable})
 		}
 	}
 	return shards, nil
