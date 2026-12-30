@@ -293,8 +293,11 @@ export function createCodexRecordRows(options: {
     for (const rollout of held.values()) rollout.placed = false
     for (const thread of options.threads()) {
       for (const path of await threadRollouts(options.codexHome, thread, true)) {
-        const rollout = await place(await realpath(path))
-        rollout.owner = thread
+        const rollout = await realpath(path).then(place).catch((error: unknown) => {
+          if (thread === options.thread) throw error
+          return undefined
+        })
+        if (rollout !== undefined) rollout.owner = thread
       }
     }
     const named = options.transcriptPath?.()

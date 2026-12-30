@@ -331,7 +331,6 @@ export function codexWhereabouts(places: CodexPlaces): CodexWhereabouts {
       return { kind: "with codex", spot: "hook", isSame: isSame(withHook), held }
     }
     const [reason] = unread
-    if (reason !== undefined) return { kind: "not known", reason }
     const [left] = taken
     if (left !== undefined) {
       return { kind: "in our inbox", lane: "taken", isSame: isSame(left), held: left.entry }
