@@ -1,0 +1,2 @@
+kind: Fixed
+body: Stream current project artifact lists in batches while keeping every matching artifact and version in the reply.

@@ -3,8 +3,11 @@
 package issues_test
 
 import (
+	"bytes"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -232,4 +235,69 @@ func TestTheProjectArtifactListKeepsASecondaryDocumentsApproval(t *testing.T) {
 		artifacts[0].Approval == nil || artifacts[0].Approval.State != "draft" || len(artifacts[0].Versions) != 1 {
 		t.Fatalf("unlinked artifacts = %#v, want only the draft project document with its version", artifacts)
 	}
+}
+
+func TestAProjectArtifactListKeepsDeepHistoriesAndGzip(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	apitest.CreateInteractionIssue(t, handler, "APGE", "Project artifacts", "# Spec\n")
+	deep := testserver.CreateProjectDocument(t, handler, "APGE", "Deep history", "# Deep history\n")
+	last := testserver.CreateProjectDocument(t, handler, "APGE", "Following document", "# Following document\n")
+	if _, err := database.Pool.Exec(t.Context(), `
+		with first as (
+			update artifacts set created_at = '2000-01-01' where id = $1 returning id, project_key, created_by
+		), history as (
+			insert into artifact_versions (artifact_id, number, markdown, authors, created_at)
+			select id, n, '# An earlier edition', jsonb_build_array(created_by), '2000-01-02'::timestamptz
+			from first cross join generate_series(2, 701) n
+		)
+		insert into artifacts (id, project_key, slug, name, kind, created_by, created_at)
+		select ('e9100000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid,
+			project_key, 'tied-' || n, 'Tied ' || n, 'doc', created_by, '2000-01-03'::timestamptz
+		from first cross join generate_series(1, 160) n
+	`, deep.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	const target = "/api/v1/projects/APGE/artifacts"
+	plain := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+	if plain.Code != http.StatusOK {
+		t.Fatalf("read project artifacts: status=%d body=%s", plain.Code, plain.Body.String())
+	}
+	artifacts := apitest.DecodeBody[[]model.Artifact](t, plain)
+	if len(artifacts) != 162 || artifacts[0].ID != deep.ID || artifacts[161].ID != last.ID {
+		t.Fatalf("the list must contain the deep and following documents around all 160 tied rows, got %d rows", len(artifacts))
+	}
+	history := artifacts[0]
+	if len(history.Versions) != 701 || history.Approval == nil || history.Approval.State != "draft" || history.Approval.LatestVersion != 701 {
+		t.Fatalf("the deep document must have all 701 versions and their newest approval state, got %d versions and approval %+v", len(history.Versions), history.Approval)
+	}
+	for index, version := range history.Versions {
+		if version.Number != index+1 {
+			t.Fatalf("position %d holds version %d", index, version.Number)
+		}
+	}
+	for index := 1; index <= 160; index++ {
+		artifact := artifacts[index]
+		wantSlug := "tied-" + strconv.Itoa(index)
+		if artifact.Slug != wantSlug || artifact.Versions == nil || len(artifact.Versions) != 0 {
+			t.Fatalf("position %d must hold %q with an empty version list, got %q with versions %+v", index, wantSlug, artifact.Slug, artifact.Versions)
+		}
+	}
+	if len(artifacts[161].Versions) != 1 || artifacts[161].Versions[0].Number != 1 {
+		t.Errorf("the following document lost its first version")
+	}
+
+	request := httptest.NewRequest(http.MethodGet, target, nil)
+	request.Header.Set("X-Dispatch-User", "alice")
+	request.Header.Set("Accept-Encoding", "gzip")
+	compressed := httptest.NewRecorder()
+	handler.ServeHTTP(compressed, request)
+	if compressed.Code != http.StatusOK || compressed.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatalf("read project artifacts with gzip: status=%d encoding=%q", compressed.Code, compressed.Header().Get("Content-Encoding"))
+	}
+	if decoded := apitest.Gunzip(t, compressed.Body.Bytes()); !bytes.Equal(decoded, plain.Body.Bytes()) {
+		t.Fatalf("gzip decoded %d bytes, with a different body than the %d identity bytes", len(decoded), plain.Body.Len())
+	}
+	t.Logf("project artifacts with 701 versions: gzip %d bytes, identity %d bytes", compressed.Body.Len(), plain.Body.Len())
 }
