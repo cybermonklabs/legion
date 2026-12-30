@@ -1495,6 +1495,7 @@ Read a project's items by author or date with a range over the index's columns (
 The primary key of `search_items` starts with the kind, and PostgreSQL chose it for two separate tests where one author wrote most items: it read the items of every project and then dropped the others.
 PostgreSQL estimates such a range by its first column alone, so it cannot tell which of an author's items, the items of some dates and the issues in a status are the fewest.
 `keptItems` therefore fixes the order of a filter that tests items and their issues: it starts from the author's items if they are no more than the list may hold, otherwise from the asks or messages of the dates if they are, and otherwise from the issues.
+While a move takes a project's vectors apart (`MeaningReachMoving`), a list finds only the vectors that are in `meaning_vectors`, as does the exact read after a list that passes its bound, and the search is marked before either runs.
 
 A search reads the fill's record and marks its helpers' connections before its transaction opens, because `poolguard` refuses a second connection to a caller that holds one.
 It exports its snapshot as the transaction's first statement: a failed export aborts the transaction, which is cheap to begin again only before any read, and PostgreSQL refuses an export inside a savepoint.
