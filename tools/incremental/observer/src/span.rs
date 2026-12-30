@@ -431,6 +431,9 @@ const LINES: usize = 8192;
 /// A list of uses that is new: whose it is, its name, and the uses.
 pub type New = (usize, String, Vec<Item>);
 
+/// The places that a unit used, each with whether that was before its start was over.
+pub type StartUses = Vec<(usize, bool)>;
+
 /// Every span of one watched process.
 pub struct Spans {
     mark: Option<Mark>,
@@ -944,7 +947,7 @@ impl Spans {
 
     /// The uses of paths that count for a unit, each with whether it came before the unit's own code began, and the files that
     /// were held at that moment, if somebody could tell. `None` where nobody can tell which uses came before.
-    pub fn of_start(&self, unit: &str) -> Option<(Vec<(usize, bool)>, Option<&Files>)> {
+    pub fn of_start(&self, unit: &str) -> Option<(StartUses, Option<&Files>)> {
         let (one, mut uses) = (self.units.get(unit)?, Vec::new());
         let start = &self.starts[one.start?];
         for of in self.shared_with(one.target).0.into_iter().chain([one.target]) {
