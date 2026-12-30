@@ -198,16 +198,17 @@ func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node
 		rightY := ychildren[yEnd-1]
 		rightP := pchildren[pEnd-1]
 
+		held := firstHeld(ychildren, y, yEnd)
+		if held > y && (!leftP.isText() || held < yEnd && isText(ychildren[held])) {
+			y = held
+			continue
+		}
 		if ytext, ok := leftY.(*crdt.YXmlText); ok && leftP.isText() {
 			if err := updateYText(txn, ytext, leftP.text); err != nil {
 				return err
 			}
 			y++
 			p++
-			continue
-		}
-		if isEmptyText(leftY) {
-			y++
 			continue
 		}
 
@@ -255,35 +256,63 @@ func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node
 		}
 	}
 
-	if len(ychildren) == 1 && len(pchildren) == 0 {
-		if text, ok := ychildren[0].(*crdt.YXmlText); ok {
+	if len(pchildren) == 0 {
+		if text := onlyText(ychildren); text != nil {
 			length := text.Len()
 			countUpdateWork(length)
 			text.Delete(txn, 0, length)
 			return nil
 		}
 	}
-	for end := yEnd; end > y; {
-		start := end
-		for start > y && !isEmptyText(ychildren[start-1]) {
-			start--
-		}
-		if start == end {
-			end--
-			continue
-		}
-		frag.Delete(txn, start, end-start)
-		countUpdateWork(end - start)
-		end = start
+	deleteChildren := func(from, to int) {
+		frag.Delete(txn, from, to-from)
+		countUpdateWork(to - from)
 	}
+	joinsWords := yEnd < len(ychildren) && isText(ychildren[yEnd])
+	end, beforeWords := yEnd, joinsWords
+	for at := yEnd - 1; at >= y; at-- {
+		switch {
+		case !isEmptyText(ychildren[at]):
+			beforeWords = isText(ychildren[at])
+		case beforeWords || !joinsWords:
+			deleteChildren(at+1, end)
+			end = at
+		}
+	}
+	deleteChildren(y, end)
 	return insertPChildren(txn, frag, y, pchildren[p:pEnd], buffers)
 }
 
 // isEmptyText reports whether child is a text that holds nothing. A document's tree holds no node
-// for one, so the writer counts it nowhere. It deletes none, since a page can be typing into it.
+// for one, so the writer counts it nowhere, and keeps it, since a page can be typing into it: it is
+// the text of an empty place. Where a write joins it to words that follow, those are the text of the
+// place and the empty one goes, or two pages that type there at once store the words twice.
 func isEmptyText(child any) bool {
 	text, ok := child.(*crdt.YXmlText)
 	return ok && text.Len() == 0
+}
+
+func isText(child any) bool {
+	_, ok := child.(*crdt.YXmlText)
+	return ok
+}
+
+// onlyText is the text that alone of children is not an empty text, or nil.
+func onlyText[Y any](children []Y) *crdt.YXmlText {
+	only := firstHeld(children, 0, len(children))
+	if only == len(children) || firstHeld(children, only+1, len(children)) < len(children) {
+		return nil
+	}
+	text, _ := any(children[only]).(*crdt.YXmlText)
+	return text
+}
+
+// firstHeld is the index of the first child of children[from:to] that is not an empty text, or to.
+func firstHeld[Y any](children []Y, from, to int) int {
+	for from < to && isEmptyText(children[from]) {
+		from++
+	}
+	return from
 }
 
 // unequalMiddle is what is left of both lists, ychildren[y:yEnd] and pchildren[p:pEnd], without the
@@ -291,10 +320,7 @@ func isEmptyText(child any) bool {
 func unequalMiddle[Y any](ychildren []Y, pchildren []normalizedChild, unchanged map[*Node]*crdt.YXmlElement) (y, p, yEnd, pEnd int) {
 	yEnd, pEnd = len(ychildren), len(pchildren)
 	for p < pEnd {
-		next := y
-		for next < yEnd && isEmptyText(ychildren[next]) {
-			next++
-		}
+		next := firstHeld(ychildren, y, yEnd)
 		if next == yEnd || !equalYChildPChild(ychildren[next], pchildren[p], unchanged) {
 			break
 		}
@@ -462,9 +488,7 @@ func equalYElementPNode(element *crdt.YXmlElement, node *Node, unchanged map[*No
 	countUpdateWork(len(ychildren))
 	child := 0
 	for index := 0; index < len(node.Children); child++ {
-		for child < len(ychildren) && isEmptyText(ychildren[child]) {
-			child++
-		}
+		child = firstHeld(ychildren, child, len(ychildren))
 		if child >= len(ychildren) {
 			return false
 		}
@@ -486,10 +510,7 @@ func equalYElementPNode(element *crdt.YXmlElement, node *Node, unchanged map[*No
 		}
 		index = run
 	}
-	for child < len(ychildren) && isEmptyText(ychildren[child]) {
-		child++
-	}
-	return child == len(ychildren)
+	return firstHeld(ychildren, child, len(ychildren)) == len(ychildren)
 }
 
 func equalYElementAttrs(raw map[string]any, node *Node) bool {

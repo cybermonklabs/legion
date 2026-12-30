@@ -4,6 +4,9 @@ body: |-
   an agent's edit or an upload changes the document at the same moment. Before, an edit that
   added or deleted a line above it could put them into another line, or lose them, and an edit
   that put a line break into the line lost them.
+
+  An edit that deletes the line break between an emptied line and the words below it no longer
+  leaves a line in which two people who type at once find all its words twice.
 time: 2026-12-31T18:40:00Z
 custom:
     Issue: INFRA-7437

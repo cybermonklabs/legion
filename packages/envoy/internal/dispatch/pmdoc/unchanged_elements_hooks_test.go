@@ -28,12 +28,27 @@ func tableOf(t *testing.T, rows, columns int) *Node {
 	return tree
 }
 
-func emptyStored(t *testing.T, doc *crdt.Doc, fragment *crdt.YXmlFragment, tree, node *Node) {
+// harmedParagraphs are what the paragraph at path is before an edit elsewhere: as it was written,
+// emptied, which the reader still calls exact, and of two texts, which it calls inexact.
+var harmedParagraphs = map[string]func(t *testing.T, doc *crdt.Doc, fragment *crdt.YXmlFragment, tree *Node, path ...int){
+	"its written text": func(*testing.T, *crdt.Doc, *crdt.YXmlFragment, *Node, ...int) {},
+	"an emptied text": func(t *testing.T, doc *crdt.Doc, fragment *crdt.YXmlFragment, tree *Node, path ...int) {
+		t.Helper()
+		nodeAtPath(tree, path).Children = nil
+		writeUpdate(t, doc, fragment, tree)
+		requireInexact(t, fragment, false)
+	},
+	"two texts": func(t *testing.T, doc *crdt.Doc, fragment *crdt.YXmlFragment, _ *Node, path ...int) {
+		t.Helper()
+		tearStored(t, doc, fragment, path)
+		requireInexact(t, fragment, true)
+	},
+}
+
+func requireInexact(t *testing.T, fragment *crdt.YXmlFragment, want bool) {
 	t.Helper()
-	node.Children = nil
-	writeUpdate(t, doc, fragment, tree)
-	if valid, err := ReadUnshared(fragment); err != nil || len(valid.inexact.nodes) == 0 {
-		t.Fatalf("the emptied %s left no inexact node (%v)", node.Type, err)
+	if valid, err := ReadUnshared(fragment); err != nil || (len(valid.inexact.nodes) > 0) != want {
+		t.Fatalf("the read ends with %v, want it to call a node inexact: %t", err, want)
 	}
 }
 
@@ -64,22 +79,20 @@ func childrenListedBy(t *testing.T, doc *crdt.Doc, fragment *crdt.YXmlFragment, 
 //nolint:paralleltest // it counts the children that the writes of the whole process list (UpdateWork).
 func TestAnEditOfOneCellListsTheOtherRowsAndNotTheirCells(t *testing.T) {
 	const short, long, listsOfTheTable = 186, 787, 6
-	for _, emptied := range []bool{false, true} {
+	for name, harm := range harmedParagraphs {
 		for _, columns := range []int{2, 8} {
 			listed := func(rows int) uint64 {
 				tree := tableOf(t, rows, columns)
 				doc, fragment := writeTree(t, tree, crdt.WithClientID(1))
-				if emptied {
-					emptyStored(t, doc, fragment, tree, tree.Children[1].Children[1].Children[0].Children[0])
-				}
+				harm(t, doc, fragment, tree, 1, 1, 0, 0)
 				return childrenListedBy(t, doc, fragment, func(doc *Node) {
 					row := doc.Children[1].Children[rows]
 					row.Children[columns-1].Children[0].Children = []*Node{{Type: "text", Text: "changed"}}
 				})
 			}
 			if grown := listed(long) - listed(short); grown > listsOfTheTable*(long-short) {
-				t.Errorf("%d columns, a cell emptied %t: %d more rows made the write list %d more children, want at most %d a row",
-					columns, emptied, long-short, grown, listsOfTheTable)
+				t.Errorf("%d columns, a cell with %s: %d more rows made the write list %d more children, want at most %d a row",
+					columns, name, long-short, grown, listsOfTheTable)
 			}
 		}
 	}
@@ -87,22 +100,20 @@ func TestAnEditOfOneCellListsTheOtherRowsAndNotTheirCells(t *testing.T) {
 
 //nolint:paralleltest // it counts the children that the writes of the whole process list (UpdateWork).
 func TestAnEditOfOneBlockListsNothingInTheOthers(t *testing.T) {
-	for _, emptied := range []bool{false, true} {
+	for name, harm := range harmedParagraphs {
 		listed := func(items int) uint64 {
 			tree, err := Parse("Intro.\n\n" + strings.Repeat("- an item\n", items) + "\nAfter.\n")
 			if err != nil {
 				t.Fatal(err)
 			}
 			doc, fragment := writeTree(t, tree, crdt.WithClientID(1))
-			if emptied {
-				emptyStored(t, doc, fragment, tree, tree.Children[0])
-			}
+			harm(t, doc, fragment, tree, 0)
 			return childrenListedBy(t, doc, fragment, func(doc *Node) {
 				doc.Children[2].Children = []*Node{{Type: "text", Text: "changed"}}
 			})
 		}
 		if short, long := listed(5), listed(500); long != short {
-			t.Errorf("a block emptied %t: beside a list of 500 items the write lists %d children, beside one of 5 items %d", emptied, long, short)
+			t.Errorf("a block with %s: beside a list of 500 items the write lists %d children, beside one of 5 items %d", name, long, short)
 		}
 	}
 }
