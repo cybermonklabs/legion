@@ -46,6 +46,7 @@ type projectArtifactStream struct {
 }
 
 func (s *server) streamProjectArtifacts(w http.ResponseWriter, r *http.Request, query, project string) {
+	httpanswer.DeclareReadBound(w, s.issueStreamReadBound())
 	ctx, cancel := context.WithTimeout(poolguard.WithTransactionTracking(r.Context()), s.issueStreamBound())
 	defer cancel()
 	deadline, _ := ctx.Deadline()

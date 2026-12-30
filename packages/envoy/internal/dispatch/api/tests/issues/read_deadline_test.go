@@ -53,6 +53,23 @@ func TestAStreamedListingOutlivesTheDefaultFromItsStart(t *testing.T) {
 	}
 }
 
+func TestAStreamedArtifactListingOutlivesTheDefaultFromItsStart(t *testing.T) {
+	t.Parallel()
+	statements := &apitest.SlowStatements{Clock: clocktest.New(time.Now())}
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: statements})
+	document := testserver.CreateProjectDocument(t, handler, "RDA", "Design notes", "# Design notes\n")
+	const bound = time.Minute
+	setIssueStreamBound(served, bound)
+	response := statements.Read(t, handler, apitest.NewDispatchRequest(t, http.MethodGet, "/api/v1/projects/RDA/artifacts", nil, "alice"),
+		map[string]time.Duration{"declare project_artifact_stream": bound})
+	if response.Code != http.StatusOK {
+		t.Fatalf("an artifact listing whose first batch takes %s answered %d %s, want 200", bound, response.Code, response.Body.String())
+	}
+	if listed := apitest.DecodeBody[[]model.Artifact](t, response); len(listed) != 1 || listed[0].ID != document.ID {
+		t.Fatalf("the slow artifact listing holds %+v, want the project's one document", listed)
+	}
+}
+
 func TestThePersonLookupOfAPinnedListingTakesNoneOfTheStreamsBound(t *testing.T) {
 	t.Parallel()
 	statements := &apitest.SlowStatements{Clock: clocktest.New(time.Now())}

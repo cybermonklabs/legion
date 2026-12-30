@@ -127,8 +127,8 @@ Dispatch's TypeScript clients send the `GET` again after that answer.
 
 The deadline does not reach these answers:
 
-- an answer from the moment its handler declares it a download, an event stream, the unpaged issue listing or a socket upgrade;
-  before that moment the 20 s holds, except that the unpaged listing declares a bound of its own at its start (below) and names itself only at its first write, so an error before that write is a whole answer;
+- an answer from the moment its handler declares it a download, an event stream, a streamed listing or a socket upgrade;
+  before that moment the 20 s holds, except that a streamed listing declares a bound of its own at its start (below) and names itself only at its first write, so an error before that write is a whole answer;
 
 - a request of any other method, an upload among them;
 
@@ -146,7 +146,8 @@ A route declares its own bound where its code bounds the work before its answer 
 | `GET /api/v2/agents/pods` | 35 s | before the read of the pods' bindings, and again before the pods' series read |
 | the agents list, `GET /api/v2/agents/states` and the subscribers reads, where the caller's sight of an agent depends on its pod | 35 s | before the read of the pods' bindings |
 | `GET /api/v2/repositories/{owner}/{repo}/snippet` | 35 s | before the refresh of a linked GitHub token that has expired, and again before that refresh's request to GitHub, before the file's read and before each new check of the repository's authority |
-| the unpaged issue listing | its own bound plus 10 s | the start of its own bound; with `pinned=true`, also before the read of who is asking |
+| the streamed issue listing, `GET /api/v1/issues` without a page | its own bound plus 10 s | the start of its own bound; with `pinned=true`, also before the read of who is asking |
+| the streamed document listing, `GET /api/v1/projects/{key}/artifacts` | its own bound plus 10 s | the start of its own bound, after the read of the project |
 
 A route whose answers production's access log showed reaching their header after more than 20 s declares at least twice its longest such time, before its first database read:
 
