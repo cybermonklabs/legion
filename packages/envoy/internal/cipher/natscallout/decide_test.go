@@ -590,7 +590,7 @@ func TestTheRoleServicesStorageIsAnsweredWithItsGrantInItsOwnAccount(t *testing.
 		"roles-token": {account: account, issued: now, expiry: now.Add(time.Hour)},
 	})}
 	storage := serviceRequest("roles-token")
-	storage.User = natscred.RoleStorageUser
+	storage.User, storage.Received = natscred.RoleStorageUser, now
 	for step, tag := range stepTags {
 		storage.ServerTags = []string{tag}
 		decision, err := Decide(t.Context(), deps, services, storage)
