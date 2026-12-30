@@ -276,7 +276,7 @@ export function FootConversation({
           </span>
         ) : (
           <span className="min-w-0 flex-1 truncate" data-foot-line-text="">
-            <span className="font-medium">{mine ? "You" : names.label(newest.author)}</span>{" "}
+            
             <span className={pageQuietText}>{compactAgeWords(newest.created_at)}</span>
             {": "}
             <PlainText markdown={newest.body} max={240} taskComments={EMPTY_CUT} tree={newest.tree}>
