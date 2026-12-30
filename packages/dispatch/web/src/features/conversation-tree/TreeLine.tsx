@@ -12,7 +12,9 @@ import {
   MARGIN_COLOUR,
   marginWord,
   ROW_ATTRIBUTE,
+  ROW_SPACE,
   rowDomId,
+  SELECTED_FILL,
 } from "./TreeRow";
 import { kindsTyped, type Line, type LineKind, saysNeedsFailsWhen } from "./tree-lines";
 import { TREE_WORDS } from "./tree-words";
@@ -117,7 +119,7 @@ function TreeLineView({
       aria-posinset={position}
       aria-selected={selected}
       aria-setsize={siblings}
-      className={`grid grid-cols-[14px_20px_minmax(0,1fr)] gap-x-1 rounded-md py-2 pr-2 outline-none @min-[600px]/tree:grid-cols-[14px_20px_minmax(0,1fr)_7rem] @min-[900px]/tree:grid-cols-[14px_20px_minmax(0,1fr)_9rem] ${live || selected ? "bg-page-mark" : ""} ${selected && !live ? "forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-solid" : ""}`}
+      className={`grid grid-cols-[14px_20px_minmax(0,1fr)] gap-x-1 rounded-md ${ROW_SPACE} pr-2 outline-none @min-[600px]/tree:grid-cols-[14px_20px_minmax(0,1fr)_7rem] @min-[900px]/tree:grid-cols-[14px_20px_minmax(0,1fr)_9rem] ${live || selected ? SELECTED_FILL : ""} ${selected && !live ? "forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-solid" : ""}`}
       data-tree-kind={line.kind}
       data-tree-line=""
       data-tree-parent={parent ?? undefined}
@@ -142,7 +144,7 @@ function TreeLineView({
       </span>
       <div
         // biome-ignore lint/plugin/literal-style: a field under 16 px makes a phone zoom the page when it takes the focus, so every field is 16 px below 80rem (styles.css), and the words of a row are drawn at that size there too
-        className={`col-start-3 row-start-1 flex min-w-0 flex-wrap text-sm leading-prose max-xl:text-base max-xl:leading-6 ${live || line.kind === "post" ? "border-l-2 border-page-person pl-3" : ""}`}
+        className={`col-start-3 row-start-1 flex min-w-0 flex-wrap text-sm leading-prose max-xl:text-base max-xl:leading-6 ${live || line.kind === "post" ? "border-l-2 border-page-person pl-2.5" : ""}`}
         /* The same column as a saved row's words, and marked as such: on a touch screen the words
            of a row stand 8 px further in, and the line a writer types in must stand there too, so
            nothing moves when the line saves itself and the row takes its place. */

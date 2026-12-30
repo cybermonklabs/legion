@@ -163,13 +163,19 @@ export const MARGIN_COLOUR: Record<RowKind, string> = {
   requirement: "text-page-statement",
 };
 
-function rowTint(row: Row, selected: boolean): string {
-  if (selected) return "bg-page-mark";
-  if (isRemoved(row.state)) return "";
-  if (row.kind === "requirement") return "bg-page-statement-tint";
-  if (row.kind === "check") return "bg-page-check-tint";
-  return "";
-}
+/** A row has no fill of its own: its kind shows in its bullet and its margin word, as in the
+    approved outline mockup ("No borders, backgrounds, headers or footers"). Only the selected row,
+    and the line being written, which is the selected row, carry a fill, and a quiet one with no
+    ring, so nothing moves when a row is selected. */
+export const SELECTED_FILL = "bg-page-selected";
+
+/** The ground the rows are read on, the outline and its views alike: the page's paper, as in both
+    approved mockups, so the selected row's quiet fill shows on it and every word keeps 4.5:1. */
+export const READING_PAPER = "bg-page-paper";
+
+/** A row's space above and below its words: the outliner mockup's 6 px from 48rem up, and 8 px on
+    a narrower screen, where a row is a finger's target. */
+export const ROW_SPACE = "py-2 md:py-1.5";
 
 function Field({
   name,
@@ -772,7 +778,7 @@ function TreeRowView({
       aria-posinset={position}
       aria-selected={selected}
       aria-setsize={siblings}
-      className={`grid grid-cols-[14px_20px_minmax(0,1fr)] gap-x-1 rounded-md py-2 pr-2 outline-none @min-[600px]/tree:grid-cols-[14px_20px_minmax(0,1fr)_7rem] @min-[900px]/tree:grid-cols-[14px_20px_minmax(0,1fr)_9rem] ${rowTint(row, selected)} ${selected ? "forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-solid" : ""}`}
+      className={`grid grid-cols-[14px_20px_minmax(0,1fr)] gap-x-1 rounded-md ${ROW_SPACE} pr-2 outline-none @min-[600px]/tree:grid-cols-[14px_20px_minmax(0,1fr)_7rem] @min-[900px]/tree:grid-cols-[14px_20px_minmax(0,1fr)_9rem] ${selected ? `${SELECTED_FILL} forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-solid` : ""}`}
       data-tree-kind={row.kind}
       data-tree-parent={parentNode ?? undefined}
       data-tree-state={row.state}
@@ -832,7 +838,7 @@ function TreeRowView({
       </span>
       <div
         // biome-ignore lint/plugin/literal-style: a field under 16 px makes a phone zoom the page when it takes the focus, so every field is 16 px below 80rem (styles.css); a row's words are drawn at that size there too, so nothing moves when a line saves itself and the row takes its place
-        className={`col-start-3 row-start-1 min-w-0 text-sm leading-prose max-xl:text-base max-xl:leading-6 max-xl:[&_.prose-sm]:text-base max-xl:[&_.prose-sm]:leading-6 ${personLine ? "border-l-2 border-page-person pl-3" : ""}`}
+        className={`col-start-3 row-start-1 min-w-0 text-sm leading-prose max-xl:text-base max-xl:leading-6 max-xl:[&_.prose-sm]:text-base max-xl:[&_.prose-sm]:leading-6 ${personLine ? "border-l-2 border-page-person pl-2.5" : ""}`}
         data-tree-words=""
         ref={words}
       >

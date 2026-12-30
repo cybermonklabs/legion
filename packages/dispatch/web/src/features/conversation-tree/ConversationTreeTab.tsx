@@ -51,7 +51,14 @@ interface MovePlaces {
 
 import { type LineHands, TreeLineItem } from "./TreeLine";
 import { TreeMap } from "./TreeMap";
-import { ROW_ATTRIBUTE, type RowAct, type RowHands, rowDomId, TreeRowItem } from "./TreeRow";
+import {
+  READING_PAPER,
+  ROW_ATTRIBUTE,
+  type RowAct,
+  type RowHands,
+  rowDomId,
+  TreeRowItem,
+} from "./TreeRow";
 import {
   drawnItems,
   isLineKey,
@@ -1196,7 +1203,7 @@ export default function ConversationTreeTab({
                   {map}
                 </div>
               </aside>
-              <div className="@container/tree min-w-0 flex-1">
+              <div className={`@container/tree min-w-0 flex-1 ${READING_PAPER}`}>
                 <div className="py-3 @min-[300px]/tab:px-2 @min-[600px]/tab:px-4">
                   {entries.length === 0 ? null : (
                     <div className="mb-2 @min-[600px]/tab:hidden">
