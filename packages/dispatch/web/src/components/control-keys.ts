@@ -47,7 +47,7 @@ function handBackOnEscape(
   const watch = new AbortController();
   handBack = { from, row, trigger, watch };
   const { signal } = watch;
-  const openers = more === undefined ? [trigger] : [trigger, more];
+  const openers = [trigger];
   const closed = new MutationObserver(() => {
     if (openers.some((opener) => opener.getAttribute("aria-expanded") !== "true")) watch.abort();
   });
