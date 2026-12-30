@@ -39,6 +39,7 @@ func TestDirectSchemaRouteCensusCommitsNothingAfterTwoMoves(t *testing.T) {
 		"POST /api/v2/artifacts/{id}/reviews":                 false,
 		"POST /api/v2/artifacts/{id}/approval-requests":       false,
 		"PUT /api/v2/issues/{key}/runs/{run}/reports":         false,
+		"PUT /api/v2/issues/{key}/state":                      false,
 	}
 	refusals := map[string]string{
 		"PATCH /api/v2/asks/{id}: the reword of an answered ask":                                         "ASK_NOT_OPEN",
