@@ -21,6 +21,7 @@ import {
   dragDividerTo,
   expectUnreadFromTheFirst,
   inboxPane,
+  openFootConversation,
   readingView,
   selectRow,
 } from "./inbox-pane";
@@ -312,6 +313,10 @@ async function shownReplies(card: Locator): Promise<string[]> {
 }
 
 async function formByTheRule(card: Locator): Promise<"line" | "open"> {
+  await expect(
+    scroller(card).locator('[aria-busy="true"]'),
+    "the item is drawn before the rule is read"
+  ).toHaveCount(0);
   return card.evaluate((frame) => {
     const column = frame.querySelector("[data-held-foot-slot]")?.parentElement;
     const scroller = column?.querySelector<HTMLElement>(":scope > [data-inbox-pane-scroller]");
@@ -1334,7 +1339,7 @@ for (const kind of ["question", "thread"] as const) {
     if (kind === "thread") await markThreadRead(root, newest.created_at);
 
     const card = await openItem(page, WINDOWS[0] as Config, seeded);
-    await openTheConversation(card);
+    await openFootConversation(foot(card));
     await expect(conversation(card).getByText("The map is above.")).toBeVisible();
     await twoFrames(page);
     const before = await newestReply(card);
@@ -1411,11 +1416,6 @@ async function replyPlaces(card: Locator): Promise<string[]> {
   );
 }
 
-async function openTheConversation(card: Locator): Promise<void> {
-  if ((await formByTheRule(card)) === "line") await line(card).click();
-  await expect(line(card), "the conversation is open").toHaveAttribute("aria-expanded", "true");
-}
-
 for (const kind of ["question", "thread"] as const) {
   // SLOW(>=2s): one item with three replies seeded, then read with Thread order on "Newest first".
   test(`Part 5 at 1440 px: with Thread order on Newest first a ${kind}'s conversation in the pane still holds its replies oldest first, with the newest last above the line and the box`, async ({
@@ -1434,7 +1434,7 @@ for (const kind of ["question", "thread"] as const) {
     ).toBeChecked();
     await shutDisplayMenu(page);
 
-    await openTheConversation(card);
+    await openFootConversation(foot(card));
     const fold = foot(card).getByRole("button", { name: /^Show \d+ earlier (reply|replies)$/ });
     if ((await fold.count()) > 0) await fold.click();
     await expect
@@ -1473,7 +1473,7 @@ for (const kind of ["approval", "decision", "question"] as const) {
     });
 
     const card = await openItem(page, WINDOWS[0] as Config, seeded);
-    await openTheConversation(card);
+    await openFootConversation(foot(card));
     await expectUnreadFromTheFirst(foot(card), 5, "Reply 1");
 
     const replies = foot(card).locator("[data-foot-replies]");

@@ -10,6 +10,7 @@ import {
 } from "./api";
 import { openSpec } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { openFootConversation } from "./inbox-pane";
 import {
   ANCHOR,
   conversationTurn,
@@ -151,7 +152,9 @@ async function readReplies(
 
   answered = settled();
   await page.goto("/");
-  const inbox = page.getByTestId(`ask-${replies.ask}`).getByTestId(`thread-${replies.ask}`);
+  const item = page.getByTestId(`ask-${replies.ask}`);
+  await openFootConversation(item);
+  const inbox = item.getByTestId(`thread-${replies.ask}`);
   const inboxReplies = inbox.locator("li");
   const fold = inbox.getByRole("button", { name: /^Show \d+ earlier repl/u });
   const shown = await settledState("the Inbox's ask thread", [
