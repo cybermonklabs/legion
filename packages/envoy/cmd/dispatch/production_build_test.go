@@ -26,6 +26,20 @@ func runProductionBuild(t *testing.T, env map[string]string, args ...string) (in
 	return command.ProcessState.ExitCode(), out.String(), errOut.String()
 }
 
+func TestDeployedDispatchDoesNotReadTheHoldTestDivisor(t *testing.T) {
+	t.Parallel()
+	code, out, errOut := runProductionBuild(t, map[string]string{
+		"DISPATCH_TEST_HOOKS": "1",
+		holdBoundDivisorEnv:   "4",
+	}, "migrate")
+	if code != 1 || out != "" || !strings.Contains("\n"+errOut, "\nDISPATCH_TEST_HOOKS: refused\n") {
+		t.Fatalf("production migrate with test hooks set exited %d, want exit 1 and refusal of DISPATCH_TEST_HOOKS:\n%s%s", code, out, errOut)
+	}
+	if strings.Contains("\n"+errOut, "\n"+holdBoundDivisorEnv+": ") {
+		t.Errorf("production migrate read the hold test divisor, want it ignored:\n%s", errOut)
+	}
+}
+
 func TestTheProductionServerRefusesToStartWithATestSetting(t *testing.T) {
 	t.Parallel()
 	for _, name := range testSettingNames {

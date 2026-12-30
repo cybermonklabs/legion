@@ -116,7 +116,8 @@ func (s *server) judgeAskResolve(ctx context.Context, q core.Queryer, caller cor
 	if err != nil {
 		return nil, err
 	}
-	if askroutes.CloserActsAsPerson(writer.Actor, caller.Credential.IsPerson()) && !ask.Author.SameAs(writer.Actor) {
+	asPerson, _ := askroutes.CloserActsAsPerson(writer.Actor, caller.Credential.IsPerson(), func() (model.Actor, bool) { return ask.Author, true })
+	if asPerson {
 		person, err := stepActingPerson(ctx, q, caller, step)
 		if err != nil {
 			return nil, err
@@ -189,11 +190,12 @@ func (s *server) judgeAskDecline(ctx context.Context, q core.Queryer, caller cor
 	if err != nil {
 		return nil, err
 	}
-	if err := askroutes.RefusePersonPod(caller.Credential, "a decline"); err != nil {
+	if err := askroutes.RefusePersonPod(caller.Credential, askroutes.ToDecline); err != nil {
 		return nil, err
 	}
 	if askroutes.DeclineChangesNothing(ask, body, person) {
-		return nil, nil
+		_, err := core.UnchangedActSessionOf(ctx, q, person, body.Actor)
+		return nil, err
 	}
 	if _, err := core.ActSessionOf(ctx, q, person, body.Actor); err != nil {
 		return nil, err
@@ -216,17 +218,17 @@ func (s *server) judgeAskAnswer(ctx context.Context, q core.Queryer, caller core
 	if err != nil {
 		return nil, err
 	}
-	if err := askroutes.RefusePersonPod(caller.Credential, "an answer"); err != nil {
+	if err := askroutes.RefusePersonPod(caller.Credential, askroutes.ToAnswer); err != nil {
 		return nil, err
 	}
 	approveOnly := caller.Credential != nil && caller.Credential.ApproveOnly
-	if ask.State == asks.StateAnswered && ask.Answer != nil {
-		if err := asking.RefuseAnswerer(ask.Kind, person, approveOnly); err != nil {
-			return nil, err
-		}
-		if askroutes.AnswerChangesNothing(ask, body, person) {
-			return nil, nil
-		}
+	repeats, err := askroutes.RepeatsAnswer(ask, body, person, approveOnly)
+	if err != nil {
+		return nil, err
+	}
+	if repeats {
+		_, err := core.UnchangedActSessionOf(ctx, q, person, body.Actor)
+		return nil, err
 	}
 	if person, err = core.ActSessionOf(ctx, q, person, body.Actor); err != nil {
 		return nil, err
@@ -252,15 +254,11 @@ func (s *server) judgeAskAnswer(ctx context.Context, q core.Queryer, caller core
 		if err != nil {
 			return nil, err
 		}
-		artifact, err := s.LoadArtifact(ctx, q, stored.Approval.ArtifactID)
+		artifact, lead, err := s.RequestedDocument(ctx, q, stored)
 		if err != nil {
 			return nil, err
 		}
-		lead := stored.Approval.Document(artifact.ID)
-		if lead == nil {
-			return nil, fmt.Errorf("the approval request %s names no entry for the document %s it was opened on", stored.ID, artifact.ID)
-		}
-		if _, err := s.Deps.SpecForm.OnSnapshot().ApprovalDocuments(ctx, q, stored.Approval, *lead, state); err != nil {
+		if _, err := s.Deps.SpecForm.OnSnapshot().ApprovalDocuments(ctx, q, stored.Approval, lead, state); err != nil {
 			return nil, err
 		}
 		if cited, err := judgeTaskSpecCitations(ctx, q, artifact); err != nil || cited != nil {
@@ -281,7 +279,11 @@ func (s *server) judgeAskFollower(ctx context.Context, q core.Queryer, caller co
 		input, _ := step.Decoded.Body.(core.ActorInput)
 		named := input.Actor
 		asTheSession, sessionErr := core.SessionActorOf(ctx, q, caller.Actor, named)
-		if askroutes.FollowerActsAsPerson(asTheSession, sessionErr, caller.Credential.Holds(model.ScopePerson), sessionID) {
+		asPerson, err := askroutes.FollowerActsAsPerson(asTheSession, sessionErr, caller.Credential.Holds(model.ScopePerson), sessionID)
+		if err != nil {
+			return nil, err
+		}
+		if asPerson {
 			acting, err := stepActingPerson(ctx, q, caller, step)
 			if err != nil {
 				return nil, err
@@ -292,8 +294,6 @@ func (s *server) judgeAskFollower(ctx context.Context, q core.Queryer, caller co
 			if _, err := core.ActSessionOf(ctx, q, acting, named); err != nil {
 				return nil, err
 			}
-		} else if sessionErr != nil {
-			return nil, sessionErr
 		}
 	}
 	if _, err := askFacts(ctx, q, askID); err != nil {
@@ -313,7 +313,7 @@ func judgeAskHandOn(ctx context.Context, q core.Queryer, caller core.RuleCaller,
 	if _, err := stepActingPerson(ctx, q, caller, step); err != nil {
 		return err
 	}
-	if err := askroutes.RefusePersonPod(caller.Credential, "handing the ask to another person"); err != nil {
+	if err := askroutes.RefusePersonPod(caller.Credential, askroutes.ToHandOn); err != nil {
 		return err
 	}
 	if err := askroutes.RefuseNobodyAsked(named); err != nil {
@@ -323,10 +323,11 @@ func judgeAskHandOn(ctx context.Context, q core.Queryer, caller core.RuleCaller,
 	if err != nil {
 		return err
 	}
-	if _, err := core.AllowedProjectLogin(ctx, q, named, func() (string, error) {
-		project, _, err := askProject(ctx, q, id)
-		return project, err
-	}); err != nil {
+	var project string
+	if facts.Project != nil {
+		project = *facts.Project
+	}
+	if _, err := core.AllowedProjectLogin(ctx, q, named, func() (string, error) { return project, nil }); err != nil {
 		return err
 	}
 	if err := core.OpenOwnerRefusal(ctx, q, core.OwnerOf(facts.IssueKey, facts.ArtifactID), core.RefusedWhenClosed); err != nil {

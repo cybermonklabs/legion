@@ -33,6 +33,7 @@ import (
 	cipherstoretest "github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
@@ -56,6 +57,15 @@ const (
 	brokerAccountAudience  = "dispatch"
 	brokerAccountTokenFile = "BROKER_PROJECT_ACCESS_TOKEN_FILE"
 )
+
+const holdBoundDivisorEnv = "DISPATCH_TEST_HOLD_BOUND_DIVISOR"
+
+func TestHoldBoundDefaultSweepKeepsTheDeployedInterval(t *testing.T) {
+	t.Parallel()
+	if got := (bootConfig{}).maintenanceSweepInterval(); got != time.Minute {
+		t.Fatalf("default maintenance sweep interval = %s, want 1m", got)
+	}
+}
 
 func TestTheRigSignsPeopleInAndMintsTheirCredentials(t *testing.T) {
 	t.Parallel()
@@ -113,7 +123,6 @@ type credentialsRig struct {
 	transport           *http.Transport
 	secretsMu           sync.Mutex
 	secrets             map[string]string
-	admissions          *boundAdmissions
 	holdScale           clock.DurationScale
 }
 
@@ -124,6 +133,7 @@ type rigOptions struct {
 	withoutPrincipal    bool
 	holdTimingScale     clock.DurationScale
 	measureHoldBound    bool
+	testHooks           core.TestHooks
 }
 
 func newCredentialsRig(t *testing.T, options rigOptions) *credentialsRig {
@@ -152,8 +162,7 @@ func newCredentialsRig(t *testing.T, options rigOptions) *credentialsRig {
 	if options.machineSignIn {
 		brokerOptions = append(brokerOptions, ciphertest.WithPersonSignIn(google))
 	}
-	admissions := &boundAdmissions{at: map[string]time.Time{}}
-	broker := ciphertest.NewRig(t, append(brokerOptions, ciphertest.WithDispatchAccess(listener.URL, account, nil), ciphertest.WithAdmitted(admissions.brokerAdmitted))...)
+	broker := ciphertest.NewRig(t, append(brokerOptions, ciphertest.WithDispatchAccess(listener.URL, account, nil))...)
 	front := newBrokerFront(t, broker.URL, transport)
 
 	boot := resolveWith(t, googleSignInEnvironment(map[string]string{
@@ -193,8 +202,8 @@ func newCredentialsRig(t *testing.T, options rigOptions) *credentialsRig {
 	appCtx, err := appContextFor(t, boot, routes.AppContextOptions{
 		SignIn: signIn, People: signInPeople, Store: database, Sessions: peoplestore.NewPgSessionStore(database.Pool),
 		BrokerTokens: brokerTokens, OIDC: serviceTokens, ServerURL: rigOrigin, Lifetime: t.Context(),
-		IdentityCache:       identity.NewCacheWithHoldTiming(clock.Real(), options.holdTimingScale),
-		BrokerTokenAdmitted: admissions.dispatchAdmitted,
+		IdentityCache: identity.NewCacheWithHoldTiming(clock.Real(), options.holdTimingScale),
+		TestHooks:     options.testHooks,
 	})
 	if err != nil {
 		t.Fatalf("build the router: %v", err)
@@ -213,7 +222,6 @@ func newCredentialsRig(t *testing.T, options rigOptions) *credentialsRig {
 		people: people, brokerFront: front, transport: transport, secrets: map[string]string{},
 		brokerAccessTimeout: brokerAccessTimeout,
 		identityCache:       appCtx.APIDeps().IdentityCache,
-		admissions:          admissions,
 		holdScale:           options.holdTimingScale,
 	}
 }
