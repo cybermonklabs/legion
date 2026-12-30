@@ -12,6 +12,7 @@ import (
 )
 
 // ReopenRequest is what Resume and Load need beside the session's ID.
+// An agent does not keep the system prompt of session/new, so a caller that wants it gives it again.
 type ReopenRequest struct {
 	// Cwd is the session's working directory. An agent that holds the session open keeps the
 	// directory it was opened with: Codex answers a resume with another Cwd without an error and
@@ -22,8 +23,6 @@ type ReopenRequest struct {
 	// empty list where session/load states one and nothing where session/resume does not, so this
 	// package passes the caller's list on unchanged.
 	McpServers []acp.McpServer
-	// SystemPrompt is the session's system prompt. An agent does not keep that of session/new, so a
-	// caller that wants it again gives it again.
 	SystemPrompt *acp.SystemPrompt
 	// Meta goes in the request's _meta.
 	Meta map[string]any
