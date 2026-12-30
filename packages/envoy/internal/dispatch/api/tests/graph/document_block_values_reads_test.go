@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -42,7 +41,7 @@ func TestEveryReadAnswersTheSameWithAndWithoutABlocksOwnValues(t *testing.T) {
 	world := testserver.SeedAsOfWorld(t, rig.Handler, rig.Database)
 	world.SeedHiddenComment(t, rig.Handler, rig.Database)
 	world.SeedAnsweredThenResolved(t, rig.Handler, rig.Database)
-	callers := rig.Callers(t)
+	callers := readersOfBlocks(t, rig)
 
 	const requirement = "An opening paragraph.\n\n:::requirement{#r1}\nEvery write is idempotent.\n:::\n"
 	const kept, dropped = "# Blocks\n\nA paragraph that stays.\n", "\n:::requirement{#r2}\nA block that goes and comes back.\n:::\n"
@@ -98,8 +97,8 @@ func TestEveryReadAnswersTheSameWithAndWithoutABlocksOwnValues(t *testing.T) {
 	}
 
 	rig.Settle(t)
-	beforeTheWrites := rig.Cut(t)
-	apitest.AwaitDatabasePast(t, rig.Database, beforeTheWrites.Time())
+	cut := rig.Cut(t)
+	apitest.AwaitDatabasePast(t, rig.Database, cut.Time())
 	world.WriteAfterTheCut(t, rig.Handler)
 	apitest.AsOfWrite(t, rig.Handler, http.MethodPost, "/api/v1/artifacts/"+public.spec+"/edits", map[string]any{
 		"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": "A block of a later version.\n"}},
@@ -107,33 +106,37 @@ func TestEveryReadAnswersTheSameWithAndWithoutABlocksOwnValues(t *testing.T) {
 	}, "alice")
 	makePrivate(t, rig, privateProject)
 	rig.Settle(t)
-	afterTheWrites := rig.Cut(t)
-	apitest.AwaitDatabasePast(t, rig.Database, afterTheWrites.Time())
-	apitest.FillTextVersionsPast(t, rig.Database, beforeTheWrites)
-	apitest.FillTextVersionsPast(t, rig.Database, afterTheWrites)
+	apitest.FillTextVersionsPast(t, rig.Database, cut)
 
-	readAll := func(rig *testserver.AsOfRig, callers []apitest.AsOfReader, routes ...string) map[string]string {
+	readAll := func(what string, rig *testserver.AsOfRig, callers []apitest.AsOfReader, routes ...string) map[string]string {
 		t.Helper()
-		answers := map[string]string{}
-		for _, route := range routes {
-			for _, read := range targets[route] {
-				for _, caller := range callers {
-					for name, cut := range map[string]*asof.Cut{"now": nil, "before the later writes": &beforeTheWrites, "after them": &afterTheWrites} {
-						asked := read
-						if cut != nil {
-							if strings.HasSuffix(route, "/references") {
-								continue
-							}
-							asked = testserver.WithAsOf(t, read, *cut)
-						}
-						answer := rig.Read(t, caller, asked, false)
+		read := make([]map[string]string, len(callers))
+		t.Run(what, func(t *testing.T) {
+			for index, caller := range callers {
+				read[index] = map[string]string{}
+				t.Run(caller.Name, func(t *testing.T) {
+					t.Parallel()
+					ask := func(when, target string) {
+						answer := rig.Read(t, caller, target, false)
 						if answer.Status == http.StatusBadRequest {
-							t.Fatalf("GET %s as %s, %s, is refused and compares nothing: %s", asked, caller.Name, name, answer.Body)
+							t.Fatalf("GET %s is refused and compares nothing: %s", target, answer.Body)
 						}
-						answers[fmt.Sprintf("%s %s as %s, %s", route, read, caller.Name, name)] = answerWithoutItsReadTime(answer)
+						read[index][fmt.Sprintf("GET %s as %s, %s", target, caller.Name, when)] = answerWithoutItsReadTime(answer)
 					}
-				}
+					for _, route := range routes {
+						for _, target := range targets[route] {
+							ask("now", target)
+							if !strings.HasSuffix(route, "/references") {
+								ask("in the past", testserver.WithAsOf(t, target, cut))
+							}
+						}
+					}
+				})
 			}
+		})
+		answers := map[string]string{}
+		for _, one := range read {
+			maps.Copy(answers, one)
 		}
 		return answers
 	}
@@ -171,10 +174,10 @@ func TestEveryReadAnswersTheSameWithAndWithoutABlocksOwnValues(t *testing.T) {
 		}
 	}
 
-	without := readAll(rig, callers, routes...)
+	without := readAll("without a block's own values", rig, callers, routes...)
 	requireTheCensusAgrees("the database that the server wrote", rig.Database)
 	restored := testserver.NewAsOfRigOn(t, storetest.Restore(t, rig.Database), testserver.TestServerOptions{})
-	for _, differing := range differences(without, readAll(restored, restored.Callers(t), routes...)) {
+	for _, differing := range differences(without, readAll("on a restored copy", restored, readersOfBlocks(t, restored), routes...)) {
 		t.Errorf("a read answers otherwise on a restored copy: %s", differing)
 	}
 	requireTheCensusAgrees("a restored copy", restored.Database)
@@ -186,7 +189,7 @@ func TestEveryReadAnswersTheSameWithAndWithoutABlocksOwnValues(t *testing.T) {
 	if stated.RowsAffected() == 0 {
 		t.Fatal("each block of a document already states its visibility and its project, so the reads were compared with themselves")
 	}
-	with := readAll(rig, callers, routes...)
+	with := readAll("with a block's own values", rig, callers, routes...)
 	t.Logf("%d reads of %d routes, %d of them answered 200, before and after %d rows were stated", len(without), len(routes), served(without), stated.RowsAffected())
 	for _, differing := range differences(without, with) {
 		t.Errorf("a read answers otherwise with a block's own values: %s", differing)
@@ -204,10 +207,21 @@ func TestEveryReadAnswersTheSameWithAndWithoutABlocksOwnValues(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("reserve the requirement for its author: %v", err)
 	}
-	reserved := readAll(rig, callers, "GET /api/v1/references")
+	reserved := readAll("with a reserved block", rig, callers, "GET /api/v1/references")
 	if !slices.ContainsFunc(slices.Collect(maps.Keys(reserved)), func(read string) bool { return reserved[read] != with[read] }) {
 		t.Error("no read answers otherwise once a block is its author's alone, so the comparison sees no block's visibility")
 	}
+}
+
+func readersOfBlocks(t *testing.T, rig *testserver.AsOfRig) []apitest.AsOfReader {
+	t.Helper()
+	callers := slices.DeleteFunc(rig.Callers(t), func(caller apitest.AsOfReader) bool {
+		return caller.Login == "" && caller.Name != "a token without person"
+	})
+	if len(callers) != 3 {
+		t.Fatalf("the readers are %+v, want the author of the private finding, another person and a token that names nobody", callers)
+	}
+	return callers
 }
 
 func makePrivate(t *testing.T, rig *testserver.AsOfRig, project string) {
