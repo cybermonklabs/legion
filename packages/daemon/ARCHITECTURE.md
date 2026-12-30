@@ -277,8 +277,9 @@ Where the disk lacks entries of that list and the transcript there holds no word
 - A root of its own tree stays one when a person links it under another issue: the link alone binds it to nothing, and only a parent task that Dispatch serves makes it wait as a child.
   So its architect starts after a readmission whatever parent link the root has, and an edit of that link after the `todo` takes nothing back.
   The architect waits while Dispatch's log holds a stop, a close, a label change or another actor's status change after that `todo`, also one the daemon has not taken yet; a person's later `todo` frees it.
-  The link itself makes the daemon tell the root and the architect of the new parent's live tree once that the root stays its own tree.
-  It leaves the parent that the root's record holds until the next status event, because the daemon looks for a close or a stop it has not seen only while that record holds no parent (`TaskRootNeedsHistory` in `internal/record/record.go`).
+  The link itself makes the daemon record the new parent, and tell the root and the architect of that parent's live tree once that the root stays its own tree.
+  It moves nothing else of the record: a close, a stop or a `todo` in Dispatch's log that the daemon has not taken is still read and taken later, as for a root with no parent (`TaskRootNeedsHistory` in `internal/record/record.go`).
+  A stop is taken also when the log before it shows a history that the daemon cannot settle; only a failed read of that log makes it wait for the next read.
 
 - The design gate is the tree root's, and decisions are nodes of the spec.
   A closed gate holds a merger's start; closing it over a merger already running sends a notice and moves no phase.
