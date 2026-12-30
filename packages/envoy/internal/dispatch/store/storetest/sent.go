@@ -103,16 +103,19 @@ func (s SentStatement) Text(index int) (string, bool) {
 	return string(s.values[index]), true
 }
 
-func (s SentStatement) Int8(index int) (int64, bool) {
+func (s SentStatement) Integer(index int) (int64, bool) {
 	if index >= len(s.values) || s.values[index] == nil {
 		return 0, false
 	}
 	value := s.values[index]
 	if s.format(index) == 1 {
-		if len(value) != 8 {
-			return 0, false
+		switch len(value) {
+		case 4:
+			return int64(int32(binary.BigEndian.Uint32(value))), true
+		case 8:
+			return int64(binary.BigEndian.Uint64(value)), true
 		}
-		return int64(binary.BigEndian.Uint64(value)), true
+		return 0, false
 	}
 	number, err := strconv.ParseInt(string(value), 10, 64)
 	return number, err == nil

@@ -212,7 +212,6 @@ type Service struct {
 	beforeSettleCommit          func(room string)
 	afterSettleStamp            func(room string)
 	afterSettleCommitFailed     func(room string)
-	afterCommitFailed           func(room string)
 	beforeObserveUpdate         func(room string)
 	afterCreditUpdate           func(room string)
 	afterLiveCommit             func(room string)

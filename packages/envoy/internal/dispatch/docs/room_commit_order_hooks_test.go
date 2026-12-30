@@ -188,9 +188,8 @@ func TestARequestQueuedBehindAFailedCommitFindsItsRoomFailed(t *testing.T) {
 				cursor := residentCursor(t, service, artifactID)
 				saved, head := savedVersion(t, service.store, artifactID), storedHead(t, service.store, artifactID)
 				_, reload := holdFailedEviction(t, service, artifactID)
-				var letGo <-chan struct{}
-				var goOn func()
-				service.afterCommitFailed, letGo, goOn = holdFirst(t, artifactID)
+				failed, letGo, goOn := holdFirst(t, artifactID)
+				service.AfterCommitFailedForTest(failed)
 
 				var anchored Anchored
 				answered := make(chan error, 1)

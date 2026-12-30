@@ -10,6 +10,8 @@ type commitNotes struct{}
 
 func (*roomRendering) noted(*commitNote) {}
 
+func (*commitHooks) commitFailed(string) {}
+
 func (*commitHooks) classDelivered(string, *roomCursor, uint64, crdt.LoggedUpdate, *commitNote) {}
 
 func (*commitHooks) classQueued(string, *roomCursor, uint64, bool, bool) {}

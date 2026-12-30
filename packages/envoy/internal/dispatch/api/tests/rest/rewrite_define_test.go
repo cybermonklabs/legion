@@ -1298,42 +1298,66 @@ func TestRewriteAtAPendingBrowserEdit(t *testing.T) {
 	}
 }
 
+// losesTheSave holds write where it has read the open document, fails the browser's save, so the
+// document's room fails and drops the words, and lets write go on.
+func (p *pendingRewrite) losesTheSave(t *testing.T, write func()) {
+	t.Helper()
+	evicting, failed, _ := apitest.HoldRoom(t, p.artifact)
+	p.service.BeforeFailedEvictionForTest(evicting)
+	reading, read, resume := apitest.HoldRoom(t, p.artifact)
+	p.service.OnReadPointDrainForTest(reading)
+	write()
+	testwait.Receive(t, "the write to read the open document", read)
+	p.service.OnReadPointDrainForTest(nil)
+	p.release()
+	testwait.Receive(t, "the document's room to fail with the browser's save", failed)
+	testwait.Eventually(t, "the failed room to drop the browser's edit", func() bool {
+		return p.service.RoomFigures().DurableAppends == 0
+	})
+	resume()
+}
+
+func (p *pendingRewrite) requireAskAsStored(t *testing.T, before string) {
+	t.Helper()
+	if stored := p.stored(t); stored != plainPendingQuestion {
+		t.Fatalf("the document holds %q, want %q, what it held before the browser's edit", stored, plainPendingQuestion)
+	}
+	if after := p.Question(p.id); after != before || len(p.Edits(p.id)) != 0 {
+		t.Errorf("the ask reads %q with %d edits, want %q with none, while its document holds %q", after, len(p.Edits(p.id)), before, plainPendingQuestion)
+	}
+}
+
 // A Rewrite reads the words that it would write from the open document, where a browser typed them.
-// The browser's save then fails, so the document's room fails and the words are lost, before the
-// Rewrite stores what it read. The ask keeps the words that its document holds.
+// Where the browser's save then fails, the ask keeps the words that its document holds.
 func TestARewriteWhoseWordsWereLostWithABrowsersSaveStoresNoneOfThem(t *testing.T) {
 	t.Parallel()
 	rig := newPendingRewrite(t, "Check the flag before moving it.", errors.New("the test fails this save"))
-	hold := func() (hook func(string), reached <-chan struct{}, release func()) {
-		at, held := make(chan struct{}), make(chan struct{})
-		release = sync.OnceFunc(func() { close(held) })
-		var once sync.Once
-		return func(room string) {
-			if room == rig.artifact {
-				once.Do(func() { close(at); <-held })
-			}
-		}, at, release
-	}
-	evicting, failed, evict := hold()
-	defer evict()
-	rig.service.BeforeFailedEvictionForTest(evicting)
-	reading, read, resume := hold()
-	defer resume()
-	rig.service.OnReadPointDrainForTest(reading)
 	question := rig.Question(rig.id)
-	rig.Rewrite(rig.id)
-	testwait.Receive(t, "the Rewrite to read the open document", read)
-	rig.service.OnReadPointDrainForTest(nil)
-	rig.release()
-	testwait.Receive(t, "the document's room to fail with the browser's save", failed)
-	resume()
-	state := rig.finish(t)
-	if stored := rig.stored(t); stored != plainPendingQuestion {
-		t.Fatalf("the document holds %q, so the browser's save did not fail", stored)
+	rig.losesTheSave(t, func() { rig.Rewrite(rig.id) })
+	if state := rig.finish(t); state != model.RewriteFailed {
+		t.Errorf("the Rewrite ended %s, want %s", state, model.RewriteFailed)
 	}
-	if after := rig.Question(rig.id); state != model.RewriteFailed || after != question || len(rig.Edits(rig.id)) != 0 {
-		t.Errorf("the Rewrite ended %s, and the ask reads %q with %d edits, while its document holds %q", state, after, len(rig.Edits(rig.id)), plainPendingQuestion)
+	rig.requireAskAsStored(t, question)
+}
+
+// An edit of an ask that asks for what the open document already shows takes the ask's words from it.
+func TestAnAskEditWhoseWordsWereLostWithABrowsersSaveStoresNoneOfThem(t *testing.T) {
+	t.Parallel()
+	const typed = "Check the flag before moving it."
+	rig := newPendingRewrite(t, typed, errors.New("the test fails this save"))
+	question := rig.Question(rig.id)
+	answered := make(chan int, 1)
+	rig.losesTheSave(t, func() {
+		go func() {
+			answered <- apitest.AgentRequest(t, rig.Handler, http.MethodPatch, "/api/v1/asks/"+rig.id, map[string]any{
+				"question": typed, "actor": map[string]any{"kind": "session", "id": apitest.AskWriter},
+			}, "agent-token").Code
+		}()
+	})
+	if status := testwait.Receive(t, "the edit's answer", answered); status != http.StatusServiceUnavailable {
+		t.Errorf("the edit answered %d, want 503", status)
 	}
+	rig.requireAskAsStored(t, question)
 }
 
 // A person's Rewrite of a decision block writes a new version of its document, through the one

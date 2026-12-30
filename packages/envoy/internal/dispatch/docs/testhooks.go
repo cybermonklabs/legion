@@ -354,7 +354,7 @@ func (s *Service) AfterSettleVersionWriteForTest(hook func(room string) error) {
 
 // AfterCommitFailedForTest sets the hook a failed document commit runs after releasing its room state.
 func (s *Service) AfterCommitFailedForTest(hook func(room string)) {
-	s.afterCommitFailed = hook
+	s.commitHooks.afterCommitFailed.Store(&hook)
 }
 
 // BeforeFailedEvictionForTest sets the hook a failed room runs before its eviction starts.

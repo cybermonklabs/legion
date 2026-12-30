@@ -827,9 +827,9 @@ func (s *Service) commitConsuming(ctx context.Context, commit func(context.Conte
 	for _, held := range locked {
 		s.unlockState(held.room, held.capture.state)
 	}
-	if err != nil && s.afterCommitFailed != nil {
+	if err != nil {
 		for _, held := range locked {
-			s.afterCommitFailed(held.room)
+			s.commitHooks.commitFailed(held.room)
 		}
 	}
 	for _, failure := range replaced {

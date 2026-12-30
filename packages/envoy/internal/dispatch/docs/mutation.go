@@ -2509,15 +2509,22 @@ func (s *Service) refuseFailedRoom(room string, state *roomState) error {
 	return err
 }
 
+// storeRoomAhead stores, in tx, the updates that write's room took before write read it, ahead of
+// what the caller stores from that read. It refuses where the room has failed: an update that the
+// failed room dropped is in the read, and will never be stored.
+func (s *Service) storeRoomAhead(ctx context.Context, tx pgx.Tx, write *liveWrite, ahead string) error {
+	if err := ledgerFrom(ctx).flushThrough(ctx, tx, write.artifactID, write.point); err != nil {
+		return fmt.Errorf("store the room's updates ahead of %s: %w", ahead, err)
+	}
+	return s.refuseFailedRoom(write.artifactID, write.state)
+}
+
 func (s *Service) captureWrite(ctx context.Context, tx pgx.Tx, room string, write *liveWrite, actor *model.Actor) (renderedTree, authorCapture, error) {
 	fork, err := s.forkLive(ctx, write)
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
-	if err := ledgerFrom(ctx).flushThrough(ctx, tx, room, write.point); err != nil {
-		return renderedTree{}, authorCapture{}, fmt.Errorf("store the room's updates ahead of a version: %w", err)
-	}
-	if err := s.refuseFailedRoom(room, write.state); err != nil {
+	if err := s.storeRoomAhead(ctx, tx, write, "a version"); err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
 	bound := s.readCreditBound(ctx, room, write.forkSeq, write.point)

@@ -12,6 +12,7 @@ import (
 )
 
 type commitHooks struct {
+	afterCommitFailed          atomic.Pointer[func(room string)]
 	afterCommitNote            atomic.Pointer[func(room string, note []byte)]
 	afterClassDelivered        atomic.Pointer[func(room string, cursor *roomCursor, seq uint64, logged crdt.LoggedUpdate, note *commitNote)]
 	afterClassQueued           atomic.Pointer[func(room string, cursor *roomCursor, seq uint64, contentChanged, stored bool)]
@@ -40,6 +41,12 @@ func (r *roomRendering) noted(note *commitNote) {
 	}
 	r.notes = append(r.notes, raw)
 	(*hook)(r.room, raw)
+}
+
+func (h *commitHooks) commitFailed(room string) {
+	if hook := h.afterCommitFailed.Load(); hook != nil {
+		(*hook)(room)
+	}
 }
 
 func (h *commitHooks) classDelivered(room string, cursor *roomCursor, seq uint64, logged crdt.LoggedUpdate, note *commitNote) {

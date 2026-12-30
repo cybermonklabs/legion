@@ -19,10 +19,11 @@ The database does not refuse a roll back past the later release that repaired th
 The notes of that release, a `legion-envoy-v*` release on GitHub, hold the entry "A comment, an ask or a named version no longer keeps the id of a block that Dispatch never stored."
 It brings these faults back.
 A write that a daemon makes with a token borrowed from another session is not checked against the fence.
-Callers who share an architecture sync all get the `409 STALE_EPOCH` of the daemon that started it.
+Callers who share an architecture sync can all get the `409 STALE_EPOCH` of the daemon that started it.
 A comment, an ask or a named version that waited behind a write whose commit failed, such as a refused close, can keep the id of a block that Dispatch never stored.
 The close of an issue can store a version with text that Dispatch never saved.
-A refused close of an issue moves the next settlement of a document at its item limit by ten minutes.
+A Rewrite of a decision can leave it with words that its document lost.
+A refused close of an issue can move the next settlement of a document at its item limit by ten minutes.
 So stop every Legion daemon that names an epoch before such a roll back.
 
 Finish the one-time fills of an older database ([Migrations](/legion/dispatch/running-dispatch/#migrations)) before this release's migrations first run, as that section requires.

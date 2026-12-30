@@ -303,57 +303,100 @@ func (rig CapabilityRig) recordFirstUse(t *testing.T, class apitest.CredentialCl
 
 func (rig CapabilityRig) TracedSend(t *testing.T, class apitest.CredentialClass, body map[string]any) (*httptest.ResponseRecorder, []apitest.RequestTraceStatement) {
 	t.Helper()
-	return rig.tracedSend(t, class, body, nil)
+	response, check := rig.recordedSend(t, class, body, func() { rig.recordFirstUse(t, class) })
+	statements := check.marked()
+	apitest.RequireCapabilityReadOnlyTransaction(t, statements)
+	if check.caller.cookie && !slices.ContainsFunc(statements[:apitest.CheckBegins(statements)], func(statement apitest.RequestTraceStatement) bool {
+		return apitest.NormalizedStatement(statement.Sql) == apitest.CallerSessionStatement && statement.CallerResolution
+	}) {
+		t.Errorf("the browser's check recorded no caller session-generation lookup before its transaction: %+v", statements)
+	}
+	return response, statements
 }
 
-// BorrowedCheckFaults sends the check as TracedSend does, with a token that a Legion daemon
-// borrowed, and answers the faults of the statements it ran under each change of them or of the
-// daemon.
-func (rig CapabilityRig) BorrowedCheckFaults(t *testing.T, class apitest.CredentialClass, body map[string]any) map[string][]string {
+type recordedCheck struct {
+	caller     capabilityCaller
+	statements []apitest.RequestTraceStatement
+	sent       []storetest.SentStatement
+}
+
+func (check recordedCheck) marked() []apitest.RequestTraceStatement {
+	statements := slices.Clone(check.statements)
+	check.caller.markCallerStatements(statements, check.sent)
+	return statements
+}
+
+// BorrowedCheck is one capability check of a token that a Legion daemon borrowed, as the server ran
+// it or changed. Each method that changes it answers a changed copy.
+type BorrowedCheck struct {
+	recordedCheck
+	fence, use, useStep, person, personStep int
+}
+
+// BorrowedCheck sends the check as TracedSend does, with a token that a Legion daemon borrowed.
+func (rig CapabilityRig) BorrowedCheck(t *testing.T, class apitest.CredentialClass, body map[string]any) BorrowedCheck {
 	t.Helper()
-	faults := map[string][]string{}
-	rig.tracedSend(t, class, body, func(caller capabilityCaller, statements []apitest.RequestTraceStatement, sent []storetest.SentStatement) {
-		if caller.borrowingProject == "" {
-			t.Fatalf("no Legion daemon borrowed %s's token", class.Name)
-		}
-		after := func(start int, sql string) int {
-			found := slices.IndexFunc(statements[start:], func(statement apitest.RequestTraceStatement) bool {
-				return apitest.NormalizedStatement(statement.Sql) == sql
-			})
-			if found < 0 {
-				t.Fatalf("the check ran no %q at or after its statement %d: %+v", sql, start, statements)
-			}
-			return start + found
-		}
-		_, _, use := store.SessionUseStatementsForTest()
-		fence := after(0, apitest.FenceReadStatement)
-		used := after(fence, apitest.NormalizedStatement(use))
-		usedStep := after(used, apitest.FenceStepReadStatement)
-		tied := after(usedStep, apitest.SessionTieWriteStatement)
-		tiedStep := after(tied, apitest.FenceStepReadStatement)
-		judge := func(change, borrowingProject string, statements []apitest.RequestTraceStatement, sent []storetest.SentStatement) {
-			caller := caller
-			caller.borrowingProject = borrowingProject
-			caller.markCallerStatements(statements, sent)
-			faults[change] = apitest.CapabilityTransactionFaults(statements)
-		}
-		judge("none", caller.borrowingProject, slices.Clone(statements), sent)
-		judge("no daemon borrowed the token", "", slices.Clone(statements), sent)
-		judge("another project's daemon borrowed the token", "OTHER", slices.Clone(statements), sent)
-		judge("a second read of the fence", caller.borrowingProject,
-			slices.Insert(slices.Clone(statements), fence, statements[fence]), slices.Insert(slices.Clone(sent), fence, sent[fence]))
-		judge("a record of the use without the fence's step", caller.borrowingProject,
-			slices.Delete(slices.Clone(statements), used+1, usedStep+1), slices.Delete(slices.Clone(sent), used+1, usedStep+1))
-		judge("a record of the person without the fence's step", caller.borrowingProject,
-			slices.Delete(slices.Clone(statements), tied+1, tiedStep+1), slices.Delete(slices.Clone(sent), tied+1, tiedStep+1))
+	_, recorded := rig.recordedSend(t, class, body, func() {
+		rig.recordFirstUse(t, class)
+		rig.Check.Served.SessionRecords.Forget()
 	})
-	return faults
+	if recorded.caller.borrowingProject == "" {
+		t.Fatalf("no Legion daemon borrowed %s's token", class.Name)
+	}
+	after := func(start int, sql string) int {
+		found := slices.IndexFunc(recorded.statements[start:], func(statement apitest.RequestTraceStatement) bool {
+			return apitest.NormalizedStatement(statement.Sql) == sql
+		})
+		if found < 0 {
+			t.Fatalf("the check ran no %q at or after its statement %d: %+v", sql, start, recorded.statements)
+		}
+		return start + found
+	}
+	_, _, use := store.SessionUseStatementsForTest()
+	check := BorrowedCheck{recordedCheck: recorded, fence: after(0, apitest.FenceReadStatement)}
+	check.use = after(check.fence, apitest.NormalizedStatement(use))
+	check.useStep = after(check.use, apitest.FenceStepReadStatement)
+	check.person = after(check.useStep, apitest.SessionTieWriteStatement)
+	check.personStep = after(check.person, apitest.FenceStepReadStatement)
+	return check
 }
 
-func (rig CapabilityRig) tracedSend(
-	t *testing.T, class apitest.CredentialClass, body map[string]any,
-	judge func(caller capabilityCaller, statements []apitest.RequestTraceStatement, sent []storetest.SentStatement),
-) (*httptest.ResponseRecorder, []apitest.RequestTraceStatement) {
+// Faults is what is wrong with the check's statements (apitest.CapabilityTransactionFaults).
+func (check BorrowedCheck) Faults() []string {
+	return apitest.CapabilityTransactionFaults(check.marked())
+}
+
+// BorrowedBy is the check as one of a token that project's daemon borrowed, or no daemon where
+// project is empty.
+func (check BorrowedCheck) BorrowedBy(project string) BorrowedCheck {
+	check.caller.borrowingProject = project
+	return check
+}
+
+// WithASecondFenceRead is the check with its read of the fence run twice.
+func (check BorrowedCheck) WithASecondFenceRead() BorrowedCheck {
+	check.statements = slices.Insert(slices.Clone(check.statements), check.fence, check.statements[check.fence])
+	check.sent = slices.Insert(slices.Clone(check.sent), check.fence, check.sent[check.fence])
+	return check
+}
+
+// WithTheUseUnfenced is the check whose record of the session's use has no step of the fence.
+func (check BorrowedCheck) WithTheUseUnfenced() BorrowedCheck {
+	return check.without(check.use+1, check.useStep+1)
+}
+
+// WithThePersonUnfenced is the check whose record of the session's person has no step of the fence.
+func (check BorrowedCheck) WithThePersonUnfenced() BorrowedCheck {
+	return check.without(check.person+1, check.personStep+1)
+}
+
+func (check BorrowedCheck) without(from, to int) BorrowedCheck {
+	check.statements = slices.Delete(slices.Clone(check.statements), from, to)
+	check.sent = slices.Delete(slices.Clone(check.sent), from, to)
+	return check
+}
+
+func (rig CapabilityRig) recordedSend(t *testing.T, class apitest.CredentialClass, body map[string]any, before func()) (*httptest.ResponseRecorder, recordedCheck) {
 	t.Helper()
 	recorded, ok := apitest.CapabilityWires.Load(rig.Check)
 	if !ok {
@@ -362,10 +405,7 @@ func (rig CapabilityRig) tracedSend(
 	wire := recorded.(*apitest.CapabilityWire)
 	wire.Mu.Lock()
 	defer wire.Mu.Unlock()
-	rig.recordFirstUse(t, class)
-	if judge != nil {
-		rig.Check.Served.SessionRecords.Forget()
-	}
+	before()
 	request := class.Request(t, http.MethodPost, apitest.CapabilityChecksPath, body)
 	caller := capabilityRequestCaller(t, rig.Check, wire.Database, request)
 	AwaitQuietDatabase(t, wire.Database, false)
@@ -416,20 +456,10 @@ func (rig CapabilityRig) tracedSend(
 	if matched != len(status) {
 		t.Errorf("the check's wire stream accounts for %d of %d status observations: %+v", matched, len(status), status)
 	}
-	if judge != nil {
-		judge(caller, statements, sentStatements)
-	}
-	caller.markCallerStatements(statements, sentStatements)
-	apitest.RequireCapabilityReadOnlyTransaction(t, statements)
-	if caller.cookie && !slices.ContainsFunc(statements[:apitest.CheckBegins(statements)], func(statement apitest.RequestTraceStatement) bool {
-		return apitest.NormalizedStatement(statement.Sql) == apitest.CallerSessionStatement && statement.CallerResolution
-	}) {
-		t.Errorf("the browser's check recorded no caller session-generation lookup before its transaction: %+v", statements)
-	}
 	if response.Code != http.StatusOK {
 		t.Fatalf("%s's check answered %d %s, want 200", class.Name, response.Code, response.Body)
 	}
-	return response, statements
+	return response, recordedCheck{caller: caller, statements: statements, sent: sentStatements}
 }
 
 func (rig CapabilityRig) Send(t *testing.T, class apitest.CredentialClass, body map[string]any, headers http.Header) apitest.Checked {

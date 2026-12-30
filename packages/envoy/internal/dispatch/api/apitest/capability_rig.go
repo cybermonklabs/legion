@@ -131,8 +131,12 @@ func OneStep(t *testing.T, what string, answer CapabilityAnswerForTest) Capabili
 
 func RequireCapabilityReadOnlyTransaction(t *testing.T, statements []RequestTraceStatement) {
 	t.Helper()
-	for _, fault := range CapabilityTransactionFaults(statements) {
+	faults := CapabilityTransactionFaults(statements)
+	for _, fault := range faults {
 		t.Error(fault)
+	}
+	if len(faults) != 0 {
+		t.Logf("the check's statements: %+v", statements)
 	}
 	if CheckBegins(statements) < 0 {
 		t.FailNow()
@@ -146,7 +150,7 @@ func CapabilityTransactionFaults(statements []RequestTraceStatement) (faults []s
 	fault := func(format string, arguments ...any) { faults = append(faults, fmt.Sprintf(format, arguments...)) }
 	begun := CheckBegins(statements)
 	if begun < 0 {
-		fault("the check began no transaction: %+v", statements)
+		fault("the check began no transaction")
 		return faults
 	}
 	begin := statements[begun]
@@ -205,10 +209,10 @@ func CapabilityTransactionFaults(statements []RequestTraceStatement) (faults []s
 		}
 	}
 	if !visible {
-		fault("the check recorded no healthy caller visibility read inside its transaction: %+v", statements)
+		fault("the check recorded no healthy caller visibility read inside its transaction")
 	}
 	if !ended {
-		fault("the check ended no transaction: %+v", statements)
+		fault("the check ended no transaction")
 	}
 	return faults
 }
