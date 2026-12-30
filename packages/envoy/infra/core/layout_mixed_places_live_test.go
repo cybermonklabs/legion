@@ -24,9 +24,11 @@ import (
 
 // Three servers, of which one has taken the file with the accounts and two have not: a sign-in goes
 // to the global account at a server without that file. At the server with it, a sign-in goes to its
-// kind's own account once the setting names the kind, and to the global account before that. A user
-// that has a place in a layout alone, a store account's operator or reader, is refused at a server
-// without the file, and the hold's census user sits in the system account at each.
+// kind's own account once the setting names the kind, and to the global account before that. A store
+// account's operator has a place in a layout alone and is refused at a server without the file, and
+// the hold's census user sits in the system account at each. The diagnostic readers' one entry
+// admits service where their kind has not changed over and refuses each store account's reader
+// there; where it has, each reader sits in its own account and service is refused.
 func TestASignInGoesToItsAccountWhileTheServersTakeTheFile(t *testing.T) {
 	t.Parallel()
 	step := natslayout.StepSession
@@ -43,19 +45,25 @@ func TestASignInGoesToItsAccountWhileTheServersTakeTheFile(t *testing.T) {
 			c := startRigCluster(t, with, without, without)
 			callout := h.startCallout(t, c.urls(), "held")
 			for i, s := range c.servers {
-				for _, p := range reviewed.Placements(string(step)) {
+				asService := reviewed.Placement{Occupant: reviewed.Occupant{Kind: natsgrant.KindJSRead, User: natscred.ServiceUser}}
+				for _, p := range append(reviewed.Placements(string(step)), asService) {
 					signIn := h.signIn(callout, p.Occupant)
 					if signIn == nil {
 						continue
 					}
+					changedOver := i == 0 && slices.Contains(changed, p.Kind)
 					want := natslayout.GlobalAccount
-					if i == 0 && (p.Always || slices.Contains(changed, p.Kind)) || p.Account == natslayout.SystemAccount {
+					if i == 0 && p.Always || changedOver || p.Account == natslayout.SystemAccount {
 						want = p.Account
+					}
+					refused := i > 0 && p.Always && p.Kind != natslayout.KindStatic && p.Account != natslayout.SystemAccount
+					if p.Kind == natsgrant.KindJSRead {
+						refused = changedOver == (p.User == natscred.ServiceUser)
 					}
 					t.Run(c.names[i]+"/"+p.Kind+"/"+p.User, func(t *testing.T) {
 						conn, err := signIn(t, s.url)
-						if i > 0 && p.Always && p.Kind != natslayout.KindStatic && p.Account != natslayout.SystemAccount {
-							requireAuthorizationViolation(t, err, p.User+" at a server without the file")
+						if refused {
+							requireAuthorizationViolation(t, err, p.User+" at "+c.names[i])
 							return
 						}
 						require.NoError(t, err)

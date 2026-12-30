@@ -1,0 +1,15 @@
+# nats-jsread-service-after-the-changeover: service is still admitted once the readers have changed over, so a reader that asks the old way takes one account's streams for all of them.
+# package: ./internal/cipher/natscallout/
+# must fail: TestServiceIsRefusedForJSReadOnceTheReadersHaveAccounts/a-service/the_step_and_the_setting
+# must fail: TestServiceIsRefusedForJSReadOnceTheReadersHaveAccounts/an-agent/the_step_and_the_setting
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -579,8 +579,6 @@
+ 
+ func refusedReader(user string, changedOver bool) *Refusal {
+ 	switch {
+-	case changedOver && user == natscred.ServiceUser:
+-		return refuse(labelReaderRequired, "reader_user_required: the user "+user+" would read one account's streams alone; connect once as each of "+strings.Join(natslayout.JSReadUsers(), ", ")+" to read them all")
+ 	case !changedOver && user != natscred.ServiceUser:
+ 		return refuse(labelReaderNotPlaced, "reader_user_not_placed: the user "+user+" is admitted only at a server with a layout step once "+natslayout.KindsVariable+" names "+natsgrant.KindJSRead+"; until then connect as "+natscred.ServiceUser)
+ 	}
