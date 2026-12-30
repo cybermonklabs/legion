@@ -48,6 +48,35 @@ func (w *callerWorld) hidesTarget(t *testing.T, mount callerMount, presented *ht
 	return hidden
 }
 
+// seesTarget reads whether the caller sees the row its path names, through the sight statement
+// the server itself reads in callerReadsRow. A gate that reads that row before it judges the
+// caller, as gateResultSupersession reads the result, answers a caller that does not see it as on
+// a missing row, before it reaches refuseCaller. A route whose path names no such row, and a
+// socket mount, read nothing.
+func (w *callerWorld) seesTarget(t *testing.T, mount callerMount, presented *http.Request, call callerCall) bool {
+	t.Helper()
+	if mount.socket {
+		return true
+	}
+	read, held := w.served.SightOf(core.ProjectPathOf(mount.route.ProjectOf, mount.route.Pattern))
+	if !held {
+		return true
+	}
+	viewer := call.viewer
+	if access.SeesEveryRow(viewer) {
+		viewer = *model.ServerViewer
+	}
+	asked := presented.Clone(presented.Context())
+	for name, value := range call.path {
+		asked.SetPathValue(name, value)
+	}
+	found, sees, err := read(asof.WithoutCut(asked.Context()), w.database.Pool, asked, viewer)
+	if err != nil {
+		t.Fatalf("read whether %s's caller sees the row its path names: %v", mount.Name(), err)
+	}
+	return found && sees
+}
+
 func (w *callerWorld) callOf(t *testing.T, mount callerMount, kind capturedCaller, send callerSend, target callerTarget) (callerCall, bool) {
 	t.Helper()
 	presented := kind.present(t, w, send.rekeyed(), target)
@@ -74,13 +103,16 @@ func (w *callerWorld) callOf(t *testing.T, mount callerMount, kind capturedCalle
 	call := callerCall{actor: actor, human: human, viewer: viewer, path: mount.pathValues(send.target)}
 	_, call.dpop = ciphertoken.Presented(presented)
 	call.hidden = w.hidesTarget(t, mount, presented, call)
+	call.seesTarget = w.seesTarget(t, mount, presented, call)
 	if strings.HasPrefix(presented.Header.Get("Content-Type"), "application/json") {
 		var body struct {
-			Actor *model.Actor `json:"actor"`
+			Actor                *model.Actor `json:"actor"`
+			AttestLegacyBranches bool         `json:"attest_legacy_branches"`
 		}
 		raw, err := io.ReadAll(presented.Body)
 		call.json = err == nil && json.Unmarshal(raw, &body) == nil
 		call.supplied = body.Actor
+		call.attestsLegacyBranches = body.AttestLegacyBranches
 	}
 	return call, true
 }
@@ -111,14 +143,16 @@ func (admission callerAdmission) String() string {
 }
 
 type callerCall struct {
-	actor    model.Actor
-	human    bool
-	dpop     bool
-	viewer   model.Viewer
-	hidden   bool
-	supplied *model.Actor
-	json     bool
-	path     map[string]string
+	actor                 model.Actor
+	human                 bool
+	dpop                  bool
+	viewer                model.Viewer
+	hidden                bool
+	seesTarget            bool
+	attestsLegacyBranches bool
+	supplied              *model.Actor
+	json                  bool
+	path                  map[string]string
 }
 
 func (call callerCall) proves() string {
@@ -202,7 +236,13 @@ var callerRuleTable = map[core.CallerKindForTest]func(w *callerWorld, mount call
 		return callerExpect(call.dpop && call.actor.Kind == "session" && call.actor.Proven && call.actor.ID != "", true)
 	},
 	core.CallerResultSupersession: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
-		return callerExpect(!call.hidden && (call.human || call.dpop && call.proves() != "" && call.actor.Proven), true)
+		// gateResultSupersession calls requireResultV2 before it judges the caller, so a caller
+		// that does not see the result is answered as on a missing one, whatever its credential
+		// proves. It then calls refuseCaller for a caller that signs in at no browser and proves
+		// no session of its own, and writeError for one that proved its session and whose body
+		// attests to legacy branches. A person at a browser may attest.
+		session := call.dpop && call.proves() != "" && call.actor.Proven && !call.attestsLegacyBranches
+		return callerExpect(call.seesTarget && (call.human || session), true)
 	},
 	core.CallerWorkflowWaitSessionForTest: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
 		session := call.proves()
@@ -329,8 +369,14 @@ var callerRuleTable = map[core.CallerKindForTest]func(w *callerWorld, mount call
 	core.CallerIssueCloserForTest: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
 		project, _, _ := strings.Cut(call.path["key"], "-")
 		credential := call.Credential()
-		person := credential.IsPerson() && (call.human || call.proves() != "")
-		return callerExpect(person || call.provesProjectDaemon(project), true)
+		// gateIssueCloser calls refuseCaller for a credential that is neither a person's nor a
+		// session's, then requestWriter(r, nil), which reads no actor from the body: a bearer
+		// that holds person and proves no session of its own is answered for its actor's kind.
+		// With no reason it calls refuseCaller again for a caller that is no person and proves
+		// no project daemon. A reason reaches prepareIssueClose, whose request.authorize reads
+		// stored authority, and the close fixture of this sweep sends no reason.
+		named := call.human || call.proves() != ""
+		return callerExpect((credential.IsPerson() || call.provesProjectDaemon(project)) && named, true)
 	},
 	core.CallerTaskReleaseForTest: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
 		project, _, _ := strings.Cut(call.path["key"], "-")
