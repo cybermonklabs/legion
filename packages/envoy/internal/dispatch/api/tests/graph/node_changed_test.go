@@ -400,7 +400,9 @@ func TestANodeChangedCutsTheWordsOfABatchToOneEventBody(t *testing.T) {
 // What a write did to a node follows from its state and content before and after the write and
 // from its writer: an agent's delete of its own proposal, which it may make without approve, is
 // withdrawn, as a person's delete of what she wrote is, and a delete by a writer that holds
-// approve of another's node is rejected.
+// approve of another's node is rejected. A write that leaves a node in the state it held, with the
+// content it held, did nothing to it, whatever revision its ops wrote, and so does a write that
+// leaves a deleted node deleted.
 func TestANodesActFollowsItsStatesItsContentAndItsWriter(t *testing.T) {
 	t.Parallel()
 	agent := model.Actor{Kind: "session", ID: "ses_tree_writer01", Proven: true}
@@ -446,7 +448,13 @@ func TestANodesActFollowsItsStatesItsContentAndItsWriter(t *testing.T) {
 		{"new words and a new parent", &proposal, with(func(n *api.NodeSnapshotFieldsForTest) { n.Text, n.UnderID = "Reads see writes.", "m-2" }), agent, model.NodeActEdited},
 		{"a change of fields alone", &proposal, with(func(n *api.NodeSnapshotFieldsForTest) { n.Fields = map[string]string{"when": "after_merge"} }), agent, model.NodeActEdited},
 		{"a change of serves alone", &proposal, with(func(n *api.NodeSnapshotFieldsForTest) { n.Serves = []string{"r-1"} }), agent, model.NodeActEdited},
-		{"a new revision alone, as a change of informed_by writes", &proposal, with(func(*api.NodeSnapshotFieldsForTest) {}), agent, model.NodeActEdited},
+		{"a change of informed_by alone", &proposal, with(func(n *api.NodeSnapshotFieldsForTest) { n.InformedBy = []string{"comment/c-1"} }), agent, model.NodeActEdited},
+		{"a delete and a restore in one write", &proposal, with(func(*api.NodeSnapshotFieldsForTest) {}), alice, ""},
+		{"an undo of an accept and an accept in one write", &settledProposal, with(func(n *api.NodeSnapshotFieldsForTest) { n.State = graphstore.StateSettled }), alice, ""},
+		{"a restore and a delete of a deleted node in one write", new(with(func(n *api.NodeSnapshotFieldsForTest) { n.State, n.Revision = graphstore.StateGone, "1" })),
+			with(func(n *api.NodeSnapshotFieldsForTest) { n.State = graphstore.StateGone }), alice, ""},
+		{"a restore, an edit and a delete of a deleted node in one write", new(with(func(n *api.NodeSnapshotFieldsForTest) { n.State, n.Revision = graphstore.StateGone, "1" })),
+			with(func(n *api.NodeSnapshotFieldsForTest) { n.State, n.Text = graphstore.StateGone, "Reads see writes." }), alice, ""},
 	} {
 		if got := api.NodeActForTest(tc.was, tc.now, tc.writer); got != tc.want {
 			t.Errorf("%s: act %q, want %q", tc.name, got, tc.want)
@@ -459,6 +467,33 @@ func TestANodesActFollowsItsStatesItsContentAndItsWriter(t *testing.T) {
 	}
 	if got := api.NodeActForTest(&gone, settled, alice); got != model.NodeActRestored {
 		t.Errorf("an undo of a delete: act %q, want restored", got)
+	}
+}
+
+// A write that leaves a node in the state and with the content it held before names it in no
+// node.changed, though each of its ops wrote a tuple of it: a delete and a restore, an undo of an
+// accept and an accept, and a restore and a delete of a deleted node, each in one write. Control: a
+// write that does the same to a node and edits another names the other alone.
+func TestAWriteThatLeavesANodeAsItWasNamesItInNoNodeChanged(t *testing.T) {
+	t.Parallel()
+	rig := newNodeOperationsRig(t)
+	source := rig.source()
+	live, other := rig.requirement("alice", source), rig.requirement("alice", source)
+	gone := rig.write("alice deletes a third requirement", "alice", nodeOp("delete", rig.requirement("alice", source)))[0]
+	before := len(nodeChangedEvents(t, rig.database, rig.issue))
+	live = rig.write("alice deletes and restores a requirement in one write", "alice", nodeOp("delete", live), nodeOp("restore", live))[1]
+	live = rig.write("alice undoes her accept and accepts again in one write", "alice", nodeOp("unsettle", live), nodeOp("settle", live))[1]
+	rig.write("alice restores the deleted requirement and deletes it again in one write", "alice", nodeOp("restore", gone), nodeOp("delete", gone))
+	if logged := nodeChangedEvents(t, rig.database, rig.issue); len(logged) != before {
+		for _, row := range logged[before:] {
+			t.Errorf("a write that left its node as it was appended a node.changed naming %q, want none", describeAll(row.payload.Nodes))
+		}
+	}
+	rig.write("alice deletes and restores a requirement and edits another in one write", "alice",
+		nodeOp("delete", live), nodeOp("restore", live), nodeOp("text", other, "text", "Every write keeps its order."))
+	logged := nodeChangedEvents(t, rig.database, rig.issue)
+	if got, want := describeAll(logged[len(logged)-1].payload.Nodes), []string{"edited requirement settled->settled under " + source}; !slices.Equal(got, want) {
+		t.Errorf("control: the write that also edited another requirement names %q, want %q", got, want)
 	}
 }
 
