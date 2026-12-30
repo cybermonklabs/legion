@@ -74,13 +74,32 @@ const CONTROLS = [
   '[role="tab"]',
 ].join(", ");
 
+export const PRESS_AREAS: readonly string[] = [
+  ".ds-control:is(a, button, label, [role])::before",
+  ".ds-press::before",
+  '[class~="any-pointer-coarse:before:min-w-11"]::before',
+  ':is([data-control="control-row"] :is(button, a[href]), [data-list-group-toggle])::after',
+  '[class~="max-md:after:w-11"]::after',
+];
+
 export async function designFindings(
   page: Page,
   roots: string,
   audit: DesignAudit
 ): Promise<string[]> {
   return page.evaluate(
-    ({ audit, controls, heights, iconSize, nothing, pressSquare, roots, scale, sizes }) => {
+    ({
+      audit,
+      controls,
+      heights,
+      iconSize,
+      nothing,
+      pressAreas,
+      pressSquare,
+      roots,
+      scale,
+      sizes,
+    }) => {
       const counts = new Map<string, number>();
       const report = (line: string) => counts.set(line, (counts.get(line) ?? 0) + 1);
 
@@ -128,7 +147,7 @@ export async function designFindings(
         element.matches("input, select, textarea") &&
         element.parentElement?.matches("label.ds-control, .bar-control") === true;
       const markInput = (element: Element) =>
-        element instanceof HTMLInputElement && ["checkbox", "radio"].includes(element.type);
+        element.matches('input[type="checkbox"], input[type="radio"], [role="checkbox"]');
 
       if (audit === "controls") {
         const measured = new Set(
@@ -186,8 +205,10 @@ export async function designFindings(
             const x = face.left + face.width / 2;
             const y = face.top + face.height / 2;
             const footer = scroller.querySelector(":scope > :last-child:not([role=listbox])");
-            const floor = footer?.getBoundingClientRect().top ?? scroller.getBoundingClientRect().bottom;
-            const ceiling = scroller.querySelector(":scope > label")?.getBoundingClientRect().bottom ??
+            const floor =
+              footer?.getBoundingClientRect().top ?? scroller.getBoundingClientRect().bottom;
+            const ceiling =
+              scroller.querySelector(":scope > label")?.getBoundingClientRect().bottom ??
               scroller.getBoundingClientRect().top;
             for (const dy of [1 - pressSquare / 2, 0, pressSquare / 2 - 1]) {
               if (y + dy < ceiling || y + dy >= floor) continue;
@@ -343,10 +364,21 @@ export async function designFindings(
 
       if (audit === "overflow") {
         if (boxes.length === 0) return [`${nothing} no drawn box under ${roots}`];
+        const noPressAreas = document.createElement("style");
+        noPressAreas.textContent = `${pressAreas} { display: none; }`;
+        document.head.append(noPressAreas);
+        let past: Map<Element, number>;
+        try {
+          past = new Map(
+            boxes.map((element) => [element, element.scrollWidth - element.clientWidth])
+          );
+        } finally {
+          noPressAreas.remove();
+        }
         for (const element of boxes) {
-          const over = element.scrollWidth - element.clientWidth;
-          if (element.clientWidth === 0 || over <= 2) continue;
           const { overflowX } = getComputedStyle(element);
+          const over = past.get(element) ?? 0;
+          if (element.clientWidth === 0 || over <= 2) continue;
           if (overflowX === "visible") {
             report(
               `${nameOf(element)}: draws ${over} px past its box ${element.clientWidth} px wide`
@@ -458,6 +490,7 @@ export async function designFindings(
       heights: CONTROL_HEIGHT,
       iconSize: ICON_SIZE,
       nothing: NOTHING_READ,
+      pressAreas: PRESS_AREAS.join(", "),
       pressSquare: PRESS_SQUARE,
       roots,
       scale: [...SPACING_SCALE],

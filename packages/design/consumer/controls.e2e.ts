@@ -4,9 +4,11 @@ import {
   expectedRoles,
   measureTargets,
   openControls as open,
+  openPage,
   pointers,
   SCHEMES,
   seriousAxeFindings,
+  targetsKeepOff,
 } from "./rows";
 
 const ROWS = [...CONTROL_ROWS, "labels"] as const;
@@ -260,6 +262,15 @@ test.describe("with a touch screen", () => {
     await measureTargets(page);
   });
 
+  test("at 1280 px no press area lies over a neighbour, the words beside it or a scroll box's side", async ({
+    page,
+  }) => {
+    await open(page, 1280);
+    const media = await pointers(page);
+    expect(media.anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
+    expect(await targetsKeepOff(page)).toEqual([]);
+  });
+
   test("a text button keeps a 44 px target", async ({ page }) => {
     await open(page, 1440);
     const media = await pointers(page);
@@ -369,6 +380,33 @@ test("a checkbox, radio and switch change by keyboard and pointer", async ({ pag
   await page.keyboard.press("ArrowRight");
   await expect(high).toHaveAttribute("aria-checked", "true");
   await expect(high).toBeFocused();
+});
+
+test("a tick leaves the checkbox of a table row where it stands, with the tick in its middle", async ({
+  page,
+}) => {
+  await open(page, 1440);
+  const box = page.getByRole("checkbox", { name: "Select INFRA-1" });
+  const place = () =>
+    box.evaluate((node) => {
+      const row = node.closest("tr")?.getBoundingClientRect();
+      const { height, top } = node.getBoundingClientRect();
+      return { height, inRow: top - (row?.top ?? Number.NaN), rowHeight: row?.height };
+    });
+  const empty = await place();
+  await box.click();
+  await expect(box).toBeChecked();
+  expect(await place()).toEqual(empty);
+  const offCentre = await box.evaluate((node) => {
+    const tick = node.querySelector("svg")?.getBoundingClientRect();
+    const own = node.getBoundingClientRect();
+    if (tick === undefined) return null;
+    return [
+      tick.left + tick.width / 2 - (own.left + own.width / 2),
+      tick.top + tick.height / 2 - (own.top + own.height / 2),
+    ].map((off) => Math.abs(off) < 0.01);
+  });
+  expect(offCentre).toEqual([true, true]);
 });
 
 async function pressSendKey(page: Page, browserName: string, held: "Control" | "Meta") {
@@ -657,6 +695,28 @@ function renderedContrast(target: Locator, paint: "text" | "border"): Promise<nu
 }
 
 for (const scheme of SCHEMES) {
+  test(`the linked theme paints the background and readable text in ${scheme}`, async ({
+    page,
+  }) => {
+    await openPage(page, { hash: "theme", heading: "Colour roles", scheme });
+    const swatch = page.locator('[data-role="bg"]');
+    await expect(swatch).toBeVisible();
+    const sheet = await swatch.evaluate((node) => {
+      const root = getComputedStyle(document.documentElement);
+      return {
+        background: root.backgroundColor,
+        linked: [...document.styleSheets].some((css) => css.href && css.cssRules.length > 0),
+        swatch: getComputedStyle(node).backgroundColor,
+        token: root.getPropertyValue("--color-bg").trim(),
+      };
+    });
+    expect(sheet.linked).toBe(true);
+    expect(sheet.token).not.toBe("");
+    expect(sheet.swatch).not.toBe("rgba(0, 0, 0, 0)");
+    expect(sheet.swatch).toBe(sheet.background);
+    expect(await renderedContrast(page.locator("html"), "text")).toBeGreaterThanOrEqual(4.5);
+  });
+
   test(`attention Count text contrast in ${scheme}`, async ({ page }) => {
     await open(page, 1440, scheme);
     const count = page.locator('[data-row="labels"]').getByText(/^\d+$/).nth(1);

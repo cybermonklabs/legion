@@ -70,6 +70,35 @@ func TestTheEdgeProjectsIssueRelationshipsForItsReader(t *testing.T) {
 	}
 }
 
+func TestTheEdgeKeepsAReasonFromAReaderWhoMayNotSeeItsIssue(t *testing.T) {
+	t.Parallel()
+	const reason = "The words of this reason belong to one issue."
+	for _, typ := range []string{"issue.updated", "issue.closed"} {
+		for _, named := range []string{"PRIV-2", "ALPHA-2"} {
+			t.Run(typ+" caused by "+named, func(t *testing.T) {
+				cause := model.IssueEventCause{Kind: model.IssueEventCauseStatus, Issue: named}
+				original := issueEvent("ALPHA", typ, model.IssueEventPayload{
+					Issue: model.Issue{Key: "ALPHA-1", Title: "The reader's issue", Status: "todo"}, Reason: new(reason), Cause: &cause,
+				})
+				subject := contracts.DispatchIssueSubject("ALPHA", "ALPHA-1", typ)
+				data := routed(t, original, subject, "")
+				verdict := edgeFrameVerdict(nil, []string{"ALPHA"}, storedScope(payloadSession, subject, data))
+				if verdict.action != framePass {
+					t.Fatalf("the reader of ALPHA did not receive the event: %+v", verdict)
+				}
+				relayed := verdict.data(data)
+				if named == "ALPHA-2" {
+					if !bytes.Equal(relayed, data) || !bytes.Contains(data, []byte(reason)) {
+						t.Fatalf("a reason given on a visible issue changed: %s", relayed)
+					}
+				} else if bytes.Contains(relayed, []byte(reason)) || bytes.Contains(relayed, []byte(named)) || !bytes.Contains(relayed, []byte("The reader's issue")) {
+					t.Fatalf("the event must lose the reason and its private issue, and nothing else: %s", relayed)
+				}
+			})
+		}
+	}
+}
+
 func TestTheEdgeProjectsStoredGeneratedStatusComments(t *testing.T) {
 	t.Parallel()
 	const hidden = "PRIV-2"
@@ -95,9 +124,20 @@ func TestTheEdgeProjectsStoredGeneratedStatusComments(t *testing.T) {
 				t.Fatalf("the parent-only token did not receive the comment: %+v", limited)
 			}
 			data := limited.data(original)
+			var envelope contracts.Envelope
+			if err := json.Unmarshal(data, &envelope); err != nil {
+				t.Fatal(err)
+			}
+			var got struct{ Payload model.CommentEventPayload }
+			if err := json.Unmarshal([]byte(envelope.Payload), &got); err != nil {
+				t.Fatal(err)
+			}
+			if len(got.Payload.ReferencesChanged) != 1 || got.Payload.ReferencesChanged[0].ID != "ALPHA-2" {
+				t.Fatalf("references_changed must keep the visible issue only: %+v", got.Payload.ReferencesChanged)
+			}
 			if author.Kind != "system" {
-				if !bytes.Equal(data, original) {
-					t.Fatal("the person's identical comment changed")
+				if got.Payload.Body != body {
+					t.Fatalf("the person's identical comment body changed: got %q, want %q", got.Payload.Body, body)
 				}
 			} else if bytes.Contains(data, []byte(hidden)) || bytes.Contains(data, []byte("triage")) ||
 				!bytes.Contains(data, []byte("ALPHA-2 moved from")) {

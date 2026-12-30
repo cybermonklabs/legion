@@ -20,6 +20,7 @@ go_library(
         "consumerstate.go",
         "fill.go",
         "fixture_write.go",
+        "forged_reply.go",
         "gate.go",
         "grant.go",
         "handshake_hold.go",

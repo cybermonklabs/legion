@@ -1,8 +1,21 @@
+import { readdir, readFile } from "node:fs/promises"
 import { basename, dirname, join } from "node:path"
+import type { AgentStreamHistoryPage } from "@legion/contracts"
 import { messageFor } from "@legion/envoy-client/errors"
-import { type Fields, fields } from "./agent-work"
+import type { AgentStreamHistorySource } from "@legion/pi-shared/agent-stream"
+import { AgentStreamChildren } from "@legion/pi-shared/agent-stream-children"
+import type { ClaudeAgentStream } from "./agent-stream-claude"
+import { type Fields, fields, WORK_ROWS_MAX } from "./agent-work"
+import { rememberBoundedEntry } from "./bounded-set"
 import type { ChildFollower } from "./child-followers"
+import {
+  type ClaudeTranscript,
+  type ClaudeTranscriptRead,
+  createClaudeTranscript,
+} from "./claude-transcript"
 import { followTranscript } from "./codex/codex-transcript"
+
+type ChildMessage = ClaudeTranscriptRead["messages"][number]
 
 export interface ClaudeChildOptions {
   readonly path: string
@@ -12,6 +25,13 @@ export interface ClaudeChildOptions {
   readonly pollMs?: number
 }
 
+export interface ClaudeChildPagesOptions {
+  readonly appendMessages: ClaudeAgentStream["appendMessages"]
+  readonly canShowNativeAppend: ClaudeAgentStream["canShowNativeAppend"]
+  readonly configDir: string
+  readonly warn: (text: string) => void
+}
+
 export function claudeChildTranscript(transcript: string, agentId: string): string {
   return join(
     dirname(transcript),
@@ -19,6 +39,37 @@ export function claudeChildTranscript(transcript: string, agentId: string): stri
     "subagents",
     `agent-${agentId}.jsonl`,
   )
+}
+
+const CHILD_META = /^agent-([\w-]{1,128})\.meta\.json$/
+
+export async function readClaudeChildCalls(
+  transcript: string,
+  known: (agentId: string) => boolean,
+  warn: (text: string) => void,
+): Promise<readonly (readonly [agentId: string, toolUseId: string])[]> {
+  const directory = join(dirname(transcript), basename(transcript, ".jsonl"), "subagents")
+  const names = await readdir(directory).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") {
+      warn(`the live view could not list this session's subagent records — ${messageFor(error)}`)
+    }
+    return []
+  })
+  const calls: (readonly [string, string])[] = []
+  for (const name of names) {
+    const agentId = CHILD_META.exec(name)?.[1]
+    if (agentId === undefined || known(agentId)) continue
+    const meta = await readFile(join(directory, name), "utf8").catch(() => undefined)
+    let read: unknown
+    try {
+      read = meta === undefined ? undefined : JSON.parse(meta)
+    } catch {
+      read = undefined
+    }
+    const toolUseId = fields(read)?.["toolUseId"]
+    if (typeof toolUseId === "string" && toolUseId !== "") calls.push([agentId, toolUseId])
+  }
+  return calls
 }
 
 export function followClaudeChild(options: ClaudeChildOptions): ChildFollower {
@@ -56,5 +107,76 @@ export function followClaudeChild(options: ClaudeChildOptions): ChildFollower {
       follower.stop()
       readEnded()
     },
+  }
+}
+
+function childSource(transcript: ClaudeTranscript): AgentStreamHistorySource<unknown> {
+  return {
+    read: async () => {
+      const read = await transcript.read()
+      if (read === undefined) return undefined
+      return {
+        messages: read.messages,
+        positionOf: (message) => read.positionOf?.(message as ChildMessage),
+        withMessageBodies: (use) =>
+          read.withMessageBodies((materialize) =>
+            use((message) => materialize(message as ChildMessage)),
+          ),
+      }
+    },
+  }
+}
+
+export class ClaudeChildPages {
+  readonly #options: ClaudeChildPagesOptions
+  readonly #children = new AgentStreamChildren()
+  readonly #sources = new Map<string, AgentStreamHistorySource<unknown>>()
+  #record: { readonly transcript: string; readonly sessionId: string } | undefined
+  #generation = 0
+
+  constructor(options: ClaudeChildPagesOptions) {
+    this.#options = options
+  }
+
+  reads(transcript: string, sessionId: string): void {
+    this.#record = { sessionId, transcript }
+  }
+
+  cursor(agentId: string): string | undefined {
+    const record = this.#record
+    if (record === undefined) return undefined
+    const path = claudeChildTranscript(record.transcript, agentId)
+    let source = this.#sources.get(path)
+    if (source === undefined) {
+      source = childSource(
+        createClaudeTranscript({
+          appendMessages: this.#options.appendMessages,
+          canShowNativeAppend: this.#options.canShowNativeAppend,
+          child: { agentId, path },
+          configDir: this.#options.configDir,
+          sessionId: record.sessionId,
+          warn: this.#options.warn,
+        }),
+      )
+      rememberBoundedEntry(this.#sources, path, source, WORK_ROWS_MAX)
+    }
+    return this.#children.cursor(path, source)
+  }
+
+  owns(before: string): boolean {
+    return this.#children.owns(before)
+  }
+
+  async history(sessionId: string, before: string): Promise<AgentStreamHistoryPage | undefined> {
+    const generation = this.#generation
+    const page = await this.#children.history(sessionId, before)
+    return this.#generation === generation ? page : undefined
+  }
+
+  clear(): void {
+    this.#generation += 1
+    this.#children.clear()
+    this.#sources.clear()
+    this.#record = undefined
   }
 }

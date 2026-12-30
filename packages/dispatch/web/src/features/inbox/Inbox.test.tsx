@@ -840,6 +840,60 @@ test("in a window of 1024 to 1279 px, Blocked on you shows You and its count, an
   }
 });
 
+test.each([1024, 1279])(
+  "beside the column at %i px Blocked on you draws its short words at one size, and More ticks Done",
+  async (width) => {
+    const user = userEvent.setup();
+    const restoreViewport = setInboxViewport({ width });
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue([issueAsk()]);
+    const listed = Promise.withResolvers<{ pending: CredentialPendingRow[] }>();
+    mocks.getCredentialPending.mockReturnValue(listed.promise);
+    const getCredentialCapabilities = spyOn(api, "getCredentialCapabilities").mockResolvedValue({
+      dispatch_sign_in: false,
+      machine_code_page: false,
+    });
+    const listMyAnswers = spyOn(api, "listMyAnswers").mockResolvedValue(answersPage([]));
+    const listMyReplies = spyOn(api, "listMyReplies").mockResolvedValue(threadsAnswer([]));
+    const { unmount } = renderInbox();
+    const hidden = (control: HTMLElement) =>
+      control.querySelector<HTMLElement>("[aria-hidden='true']");
+    const doneItem = () => screen.getByRole("menuitemcheckbox", { name: "Done" });
+    try {
+      const waiting = await screen.findByRole("button", { name: "Blocked on you" });
+      expect(waiting.textContent).toBe("You");
+      expect(hidden(waiting)).toHaveClass("text-xs", "tabular-nums");
+
+      listed.resolve({ pending: [secretRequest()] });
+      const counted = await screen.findByRole("button", {
+        name: /^Blocked on you: 2 items, oldest /,
+      });
+      expect(counted.textContent).toBe("You 2");
+      expect(hidden(counted)).toHaveClass("text-xs", "tabular-nums");
+
+      const [more] = screen
+        .getAllByRole("button", { name: "More" })
+        .filter((button) => button.getAttribute("data-control") === "more-menu");
+      if (more === undefined) throw new Error("the bar drew no More");
+      await user.click(more);
+      expect(doneItem()).toHaveAttribute("aria-checked", "false");
+      expect(hidden(doneItem())).toHaveTextContent("✓");
+      expect(hidden(doneItem())).toHaveClass("invisible");
+
+      await user.click(doneItem());
+      await waitFor(() => expect(doneItem()).toHaveAttribute("aria-checked", "true"));
+      expect(hidden(doneItem())).toHaveTextContent("✓");
+      expect(hidden(doneItem())).not.toHaveClass("invisible");
+    } finally {
+      unmount();
+      listMyReplies.mockRestore();
+      listMyAnswers.mockRestore();
+      getCredentialCapabilities.mockRestore();
+      getInbox.mockRestore();
+      restoreViewport();
+    }
+  }
+);
+
 test("Blocked on you draws no number after the credential list's first read failed", async () => {
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([issueAsk()]);
   mocks.getCredentialPending.mockRejectedValue(
@@ -5413,7 +5467,7 @@ function layRowsDown(scrollY: number, above: () => number = () => 0): () => void
       const count = document.querySelectorAll("[data-inbox-row]").length;
       return new DOMRect(0, above() - window.scrollY, 200, count * LAID_ROW_PX);
     }
-    const row = this.matches('[data-inbox-row], input[type="checkbox"]')
+    const row = this.matches('[data-inbox-row], [role="checkbox"]')
       ? this.closest("[data-inbox-row]")
       : null;
     if (row === null) return real.call(this);
@@ -7734,13 +7788,17 @@ test("j and k move the selection down and up the list, the address following eac
     await user.keyboard("k");
     await waitFor(() => expect(selectedIds()).toEqual(["ask-a"]));
     expect(address()).toBe("/?item=ask-a");
+    const ticked = () =>
+      rowIds().filter((row) => markOf(row).getAttribute("aria-checked") === "true");
+    const marked: string[] = [];
     for (const [id, key] of [
       ["ask-a", "k"],
       ["ask-b", "j"],
     ] as const) {
       await user.click(shortRow(id));
       await user.keyboard("x");
-      const marked = rowIds().map((row) => (markOf(row) as HTMLInputElement).checked);
+      marked.push(id);
+      expect(ticked()).toEqual(marked);
       const scroller = screen.getByTestId("inbox-pane-scroller");
       act(() => scroller.focus());
       for (const press of [key, `{Shift>}${key}{/Shift}`]) {
@@ -7748,7 +7806,7 @@ test("j and k move the selection down and up the list, the address following eac
         expect(selectedIds()).toEqual([id]);
         expect(address()).toBe(`/?item=${id}`);
         expect(scroller).toHaveFocus();
-        expect(rowIds().map((row) => (markOf(row) as HTMLInputElement).checked)).toEqual(marked);
+        expect(ticked()).toEqual(marked);
       }
     }
   } finally {
@@ -8258,9 +8316,7 @@ test("a short row's checkbox marks the row without selecting it or writing the a
 
     await user.click(within(shortRow("ask-b")).getByRole("checkbox"));
     await screen.findByText("1 selected");
-    expect((within(shortRow("ask-b")).getByRole("checkbox") as HTMLInputElement).checked).toBe(
-      true
-    );
+    expect(within(shortRow("ask-b")).getByRole("checkbox")).toBeChecked();
     expect(selectedIds()).toEqual(["ask-a"]);
     expect(address()).toBe("/?item=ask-a");
   } finally {
@@ -8286,7 +8342,7 @@ test("an Escape inside the View menu closes it and clears nothing, and the next 
 
   try {
     await screen.findByTestId("inbox-pane");
-    const mark = within(shortRow("ask-b")).getByRole<HTMLInputElement>("checkbox");
+    const mark = within(shortRow("ask-b")).getByRole("checkbox");
     await user.click(mark);
     await screen.findByText("1 selected");
 
@@ -8299,11 +8355,11 @@ test("an Escape inside the View menu closes it and clears nothing, and the next 
     expect(screen.queryByRole("dialog", { name: "View" })).not.toBeInTheDocument();
     await waitFor(() => expect(trigger).toHaveFocus());
     expect(screen.getByText("1 selected")).toBeInTheDocument();
-    expect(mark.checked).toBe(true);
+    expect(mark).toBeChecked();
 
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByText("1 selected")).not.toBeInTheDocument());
-    expect(mark.checked).toBe(false);
+    expect(mark).not.toBeChecked();
   } finally {
     unmount();
     narrow();
@@ -9476,9 +9532,7 @@ test("the keys act on the selected row and the pane: Enter, 1-9, x, h and Escape
     shortRow("ask-a").focus();
     await user.keyboard("x");
     await screen.findByText("1 selected");
-    expect((within(shortRow("ask-a")).getByRole("checkbox") as HTMLInputElement).checked).toBe(
-      true
-    );
+    expect(within(shortRow("ask-a")).getByRole("checkbox")).toBeChecked();
   } finally {
     unmount();
     narrow();
@@ -9524,9 +9578,8 @@ test("the Inbox's range keys", async () => {
     await user.keyboard("{Shift>}X{/Shift}{Shift>}J{/Shift}{Shift>}K{/Shift}");
     expect(document.activeElement).toBe(document.body);
     expect(screen.queryByRole("toolbar", { name: "Selected rows" })).not.toBeInTheDocument();
-    expect(
-      screen.getAllByRole("checkbox").filter((box) => (box as HTMLInputElement).checked)
-    ).toEqual([]);
+    expect(screen.getAllByRole("checkbox", { checked: false })).toHaveLength(rows.length);
+    expect(screen.queryAllByRole("checkbox", { checked: true })).toEqual([]);
     await user.keyboard("{Shift>}");
     await user.click(markOf("ask-c"));
     await user.keyboard("{/Shift}");
@@ -9534,8 +9587,7 @@ test("the Inbox's range keys", async () => {
     expect(markOf("ask-c")).toHaveFocus();
     expect(
       screen
-        .getAllByRole("checkbox")
-        .filter((box) => (box as HTMLInputElement).checked)
+        .getAllByRole("checkbox", { checked: true })
         .map((box) => box.closest("[data-inbox-row]")?.getAttribute("data-inbox-row"))
     ).toEqual(["ask-c"]);
 
@@ -12924,7 +12976,7 @@ function focusPlace(): string {
   const row = focused.closest<HTMLElement>("[data-inbox-row]")?.dataset.inboxRow;
   const what = focused.matches("[data-inbox-row]")
     ? "the row"
-    : focused.matches('input[type="checkbox"]')
+    : focused.matches('[role="checkbox"]')
       ? "the mark"
       : (focused.getAttribute("aria-label") ?? focused.tagName);
   return row === undefined ? what : `${what} of ${row}`;

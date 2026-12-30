@@ -197,6 +197,10 @@ func (r *outbox) noticeUnread(ctx context.Context, row record.OutboxRow, payload
 	return nil
 }
 
+func wakesRoot(root record.Issue, held supervise.ClaimView) bool {
+	return held.State == supervise.StateQueued && held.Session != "" && !held.StopHolds() && record.InWorkflow(root) && !root.Lingers()
+}
+
 func (r *outbox) wakeRootForNotice(ctx context.Context, tree treeSnapshot, architect claim.Token) error {
 	root := tree.root
 	own, err := claim.NewToken(tree.project, root.Key, claim.RoleArchitect)
@@ -204,7 +208,7 @@ func (r *outbox) wakeRootForNotice(ctx context.Context, tree treeSnapshot, archi
 		return nil
 	}
 	held := r.supervisedClaim(architect)
-	if held.State != supervise.StateQueued || held.Session == "" || !record.InWorkflow(root) || root.Lingers() {
+	if !wakesRoot(root, held) {
 		return nil
 	}
 	return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,9 +17,11 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -209,13 +212,22 @@ func (p *rolePass) publish(answer *passedAnswer, data []byte, arrived time.Time)
 		record.refuse(answer, http.StatusForbidden, outcomeAuthRefused, err.Error())
 		return
 	}
-	request, vouched, err := readPassedSend(pass)
+	envelope, lane, err := readPassedEnvelope(pass)
+	if err != nil {
+		record.refuse(answer, http.StatusBadRequest, outcomeInvalidRequest, err.Error())
+		return
+	}
+	r = r.WithContext(ctx)
+	if !countedElsewhere(pass, envelope, lane) {
+		record.enterRoleSend(r, p.deps.dispatchPrincipal, eventline.ViaRoleService, cmp.Or(store.RoleClaimKeyOf(lane), lane), envelope.SourceSession)
+	}
+	request, vouched, err := readPassedSend(pass, envelope, lane)
 	if err != nil {
 		record.refuse(answer, http.StatusBadRequest, outcomeInvalidRequest, err.Error())
 		return
 	}
 	p.requests.Inc([2]string{"credential", credentialRolePass}, [2]string{"path", native.RolePassSubject})
-	publishMessage(answer, r.WithContext(ctx), p.deps, p.logger, record, request, arrived, vouched)
+	publishMessage(answer, r, p.deps, p.logger, record, request, arrived, vouched)
 }
 
 func (p *rolePass) reply(msg *nats.Msg, answer *passedAnswer) {

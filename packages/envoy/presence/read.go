@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -125,6 +126,7 @@ func leaderMessages(ctx context.Context, legacy nats.JetStreamContext, subjects 
 			defer gets.Done()
 			for i := range next {
 				message, err := legacy.GetLastMsg(presenceStream, subjects[i], nats.Context(ctx))
+				eventline.APIError("leaderMessages", "STREAM.MSG.GET", err)
 				switch {
 				case errors.Is(err, nats.ErrMsgNotFound):
 				case err != nil:
@@ -194,6 +196,7 @@ func leaderPage(ctx context.Context, conn *nats.Conn, request string, body []byt
 	}
 	switch {
 	case page.Error != nil:
+		eventline.APIError("leaderPage", "STREAM.INFO", page.Error)
 		return streamInfoPage{}, page.Error
 	case page.Cluster == nil || page.Cluster.Leader == "":
 		return streamInfoPage{}, errNoLeader

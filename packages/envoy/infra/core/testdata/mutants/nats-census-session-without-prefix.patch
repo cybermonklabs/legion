@@ -3,9 +3,9 @@
 # must fail: TestTheCensusReadsTheDefaultRender
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -506,7 +506,7 @@
- 	if err != nil {
- 		return Decision{}, refuse(labelBadSessionID, "session id is not one subject token")
+@@ -513,7 +513,7 @@
+ 	if len(session) > exchange.MaxSessionBytes {
+ 		return Decision{}, refuse(labelBadSessionID, fmt.Sprintf("session id is longer than %d bytes", exchange.MaxSessionBytes))
  	}
 -	return Decision{Name: sessionNamePrefix + session, Grant: grant,
 +	return Decision{Name: session, Grant: grant,

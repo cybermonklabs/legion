@@ -62,6 +62,7 @@ type Manifest struct {
 	PatchesBase   string            `json:"patches_base,omitempty"`
 	BazelFormat   bool              `json:"bazel_format,omitempty"`
 	BazelRenames  map[string]string `json:"bazel_renames,omitempty"`
+	BiomeFormat   bool              `json:"biome_format,omitempty"`
 	Registry      string            `json:"-"`
 }
 

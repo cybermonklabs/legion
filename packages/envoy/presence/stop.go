@@ -9,6 +9,7 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/kvpublish"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -88,6 +89,7 @@ func StopIf(ctx context.Context, js jetstream.JetStream, sid string, conditions 
 	case err != nil:
 		return StopOutcome{}, deleteFailure(ctx, op+": delete "+key, err, func(ctx context.Context) error {
 			_, err := js.Stream(ctx, presenceStream)
+			eventline.APIError("StopIf", "STREAM.INFO", err)
 			return err
 		})
 	}

@@ -88,6 +88,7 @@ go_library(
         "//packages/daemon/internal/shim",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/stagefault",
+        "//packages/daemon/internal/stateevent",
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/stream",
@@ -176,7 +177,7 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/daemon/internal/store:testdata/claims-statements.txt",  # keep
     "//packages/daemon/internal/supervise:all_files",  # keep
     "//packages/daemon/internal/workflow:all_files",  # keep
-    "//packages/envoy/githubrate:all_files",  # keep
+    "//packages/envoy/githubreceipts:all_files",  # keep
     "//packages/envoy/internal/dispatch/text:testdata/cases/body-parties.json",  # keep
 ] + _DAEMON_TEST_BINARIES
 
@@ -285,6 +286,7 @@ go_test(
         "//packages/daemon/internal/sessionproxy",
         "//packages/daemon/internal/shim",
         "//packages/daemon/internal/shimwire",
+        "//packages/daemon/internal/stateevent",
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/store/migrations",
         "//packages/daemon/internal/store/storetext",
@@ -336,6 +338,7 @@ go_test(
         "//packages/envoy/fixtureenv",
         "//packages/envoy/githubrate",
         "//packages/envoy/githubrateevents",
+        "//packages/envoy/githubreceipts",
         "//packages/envoy/hosttool",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
@@ -345,6 +348,7 @@ go_test(
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
         "//packages/envoy/presence",
+        "//packages/envoy/procchildren",
         "//packages/envoy/rolecaller",
         "//packages/envoy/roleholder",
         "//packages/envoy/sessiontiming",

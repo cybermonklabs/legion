@@ -7,7 +7,7 @@ It has no release of its own and depends at run time on `zod` and `uuid` alone.
 
 ## Where each contract's source is
 
-The side that defines a shape holds its source; the other side is generated from it or held to it by a fixture, apart from the delivery modes' hand-written checks (Invariants).
+The side that defines a shape holds its source; the other side is generated from it or held to it by a fixture, apart from the delivery modes' hand-written checks (Invariants) and the capability check's copy of the `dispatch` command's requests.
 
 - Written here, in TypeScript or JSON Schema: the Envoy envelope and subjects, the shared limits, the words and bounds of native delivery (`src/envoy-native-*.ts`), the `delivery_ready` wake report (`src/legion-wake-report.ts`), the Dispatch specs the `dispatch` command is built from, the typed-block schema, and the launcher's local connection with the requests that the `dispatch` command saves (`schemas/launcher.schema.json`).
   `scripts/gen-go.ts` writes their Go into `packages/envoy` and `packages/daemon`: the native words and bounds, with the one Go reader of a stored envelope, go into `listenerwire/native`, `LegionProjectToken` and the `delivery_ready` reader `DecodeDeliveryReady` into `listenerwire`, the launcher's contract into `launcherwire`, and the header of the question who holds a role into `rolecaller`.
@@ -17,7 +17,7 @@ The side that defines a shape holds its source; the other side is generated from
   Its ACP content blocks are a copy of the ones in `github.com/coder/acp-go-sdk`, for TypeScript alone: Go uses the SDK's types, and a Go test holds the copy's fields to them.
 
 - Written twice by hand, in TypeScript and in Go: the codecs of native delivery, each in a `src/envoy-native-*.ts` file or `src/publisher-source.ts` and in a Go file of `packages/envoy/listenerwire/native` beside it, which the committed vectors of `fixtures/envoy-native/` hold to the same bytes.
-  The Go copies are `subjects.go` and `agentinput.go` of `envoy-native-subjects.ts`; `context.go` of `envoy-native-context.ts`; `tokenanswer.go` of `envoy-native-token.ts`; `position.go`, `presence.go`, `transfer.go` and `sizes.go` of `envoy-native-records.ts`; `records.go` of `envoy-native-record-reader.ts`; `json.go` of `envoy-native-text.ts`; `digest.go` of `envoy-native-digest.ts`, and `gap.go` of it and of `envoy-native-context-records.ts`; `header.go`, `frame.go` and `budget.go` of `envoy-native-frames.ts`; `catchup.go` of `envoy-native-catchup.ts`; `context_records.go` of `envoy-native-context-records.ts`; `dead_letter.go` of `envoy-native-dead-letter.ts`; `lane_message_id.go` of `envoy-native-lane-message-id.ts`; `publishersource.go` of `publisher-source.ts`; `role_calls.go` of `envoy-native-role-calls.ts`; `role_chain.go` of `envoy-native-role-chain.ts`; `role_push.go` of `envoy-native-role-push.ts`; `session_mail.go` of `envoy-native-session-mail.ts` and `envoy-native-session-call.ts`; `role_service.go` of `envoy-native-role-service.ts`, beside the role service's hand-over to a listener, which only Go speaks; `marks.go` of `envoy-native-marks.ts`; and `leaseread.go` of `envoy-native-roles.ts`.
+  The Go copies are `subjects.go` and `agentinput.go` of `envoy-native-subjects.ts`; `context.go` of `envoy-native-context.ts`; `tokenanswer.go` of `envoy-native-token.ts`; `position.go`, `presence.go`, `transfer.go` and `sizes.go` of `envoy-native-records.ts`; `records.go` of `envoy-native-record-reader.ts`; `json.go` of `envoy-native-text.ts`; `digest.go` of `envoy-native-digest.ts`, and `gap.go` of it and of `envoy-native-context-records.ts`; `header.go`, `frame.go` and `budget.go` of `envoy-native-frames.ts`; `catchup.go` of `envoy-native-catchup.ts`; `context_records.go` of `envoy-native-context-records.ts`; `dead_letter.go` of `envoy-native-dead-letter.ts`; `lane_message_id.go` of `envoy-native-lane-message-id.ts`; `publishersource.go` of `publisher-source.ts`; `role_calls.go` of `envoy-native-role-calls.ts`; `role_chain.go` of `envoy-native-role-chain.ts`; `role_push.go` of `envoy-native-role-push.ts`; `session_mail.go` of `envoy-native-session-mail.ts` and `envoy-native-session-call.ts`; `session_list.go` of `envoy-native-session-list.ts`; `role_service.go` of `envoy-native-role-service.ts`, beside the role service's hand-over to a listener, which only Go speaks; `marks.go` of `envoy-native-marks.ts`; and `leaseread.go` of `envoy-native-roles.ts`.
   One Go copy stands in `packages/envoy/rolecaller`: `rolecaller.go` of `envoy-native-role-question.ts`, for the rule which callers may ask who holds a role as a service.
 
 - Written twice by hand in the same way: a session's heartbeat to the read service, its answer, and that service's record of itself, in `src/envoy-native-heartbeat.ts` and in `heartbeat.go`.
@@ -31,7 +31,7 @@ The side that defines a shape holds its source; the other side is generated from
   A present delivery request must have an unambiguous, known string `mode`; additive fields are allowed.
 
 - Dispatch's HTTP API is written in Go, in the server's route table.
-  `go run ./cmd/dispatch openapi` in `packages/envoy` reflects it into `schemas/dispatch-openapi*/`, from which `scripts/gen-api.ts` renders the TypeScript on install and before each typecheck.
+  `go run ./cmd/dispatch openapi` in `packages/envoy` reflects it into the two public trees, `schemas/dispatch-openapi/` and `schemas/dispatch-openapi-v2/`, and `go run -tags testhooks ./cmd/dispatch openapi` into those and the test hooks' `schemas/dispatch-openapi-test-hooks/`; `scripts/gen-api.ts` renders the TypeScript from them on install and before each typecheck.
   The runtime readers of a run report receipt and its write recipients check their field names and decoded types against those generated types.
 
 - The daemon's wire shapes are written in Go (`packages/daemon/internal/api`); `src/legion-api.ts` mirrors them by hand, held to them by fixtures the Go tests write (`fixtures/daemon-api/`).
@@ -50,6 +50,19 @@ The side that defines a shape holds its source; the other side is generated from
   The raw `wait-declaration-sequence` and `observed-wait-7` vectors exercise both the TypeScript writers and the Go reader.
 
 - The Dispatch server's cut of a long body is written in Go (`model.EventBody`); `dispatchEventBody` in `src/agent-stream.ts` copies it by hand, held to it by the fixture the Go test writes (`fixtures/dispatch-event-body.json`).
+
+- The command with which a Legion pane starts Claude Code is written in Go (`Argv` in `packages/daemon/internal/claudelaunch`).
+  `PANE_OPTIONS` in `packages/claude-envoy/src/claude-launch.ts` copies by hand the options of it that the plugin accepts from Legion's bridge alone: `--append-system-prompt-file`, `--input-format` and `--thinking-display`.
+  `fixtures/claude-pane/argv.json` holds a fresh and a resumed start: a Go test compares both with what it builds, and the plugin's tests read both, so an option that the plugin does not know fails them.
+  The same fixture fixes the bridge's session environment variable and the source-list filename suffix: the Go fixture test checks the producer's variable and path construction, and the plugin's hook and reader tests use the fixture's names.
+
+- The list of sources beside a transcript is the plugin's (`packages/claude-envoy/src/transcript-sources.ts`), and a pod's launcher writes one line of it by hand, the one that says that sources may be missing (`KeeperIncompleteSources` in `packages/daemon/internal/ompsessions/keeper_sources.go`).
+  `fixtures/claude-pane/moved-sources.ndjson` holds a list with that line: a Go test compares it with what the session table and a new disk get, and a test of the plugin reads it as `incomplete`.
+  The keeper fences each owner by adding empty lines to the database row and strips them before writing the source list locally.
+  A missing last newline or an entry with `complete: false` still makes the list `incomplete`, retaining each known source.
+
+- What the `dispatch` command sends for each argument is written in TypeScript (`packages/envoy-client/src/dispatch-commands/`); `commandCallOf` in the Dispatch server's `internal/dispatch/api` copies it by hand, for `POST /api/v2/me/capability-checks`.
+  Nothing holds the copy to its source: a change to what a command sends changes `commandCallOf` too.
 
 The Go that `gen-go.ts` writes, `src/block-schema.generated.ts`, `src/launcher.generated.ts` and the `schemas/dispatch-openapi*/` trees are committed.
 The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so two branches that each add a route never edit one generated file; neither is `dist/`.
@@ -73,12 +86,15 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
   A reader keeps four cases apart: `none`, `sessions` (all of them), `incomplete` (others may be missing; with no ids, the plugin cannot tell), and no statement at all, which is a build that makes none.
   Only `none` and `sessions` prove that nothing is missing.
   A plugin that reads a chain late states a longer list under the same session, or `none` where it said `incomplete` before, so a reader applies the newest statement to everything it holds of that session.
+  A history page of a subagent's record, which was asked for through the subagent's `transcriptCursor` or through the `earlier` cursor of such a page, needs two statements: its own and the session's newest one together, and neither takes the other's place.
+  Only the page's own statement names a session that the subagent alone consulted, so a later `none` of the session says nothing about the words on that page.
   A state frame that only restates the sources keeps its `seq`, so a viewer that draws drops it as applied, and a reader of the sources must not.
 
 - A role's claim token comes only from `roleToken` (`src/legion-roles.ts`), which matches the daemon's `claim.NewToken` byte for byte.
 
 - `publisherSourceAllowed` and its hand-written Go twin `PublisherSourceAllowed` allow a publisher-only source only on the subject prefixes in that source's row.
   A source with no row is refused, except for `agent` and an absent source, which are sender claims rather than publisher identities.
+  Those two are refused on the topics under `notifications.team.program.`, where the source `program` alone passes.
   No row authorizes the listener's kept lane or delivery-exception lanes.
   Each row added, removed or altered raises `PUBLISHER_SOURCE_TABLE_VERSION` and `PublisherSourceTableVersion` by one; both vector tests require the fixture's `table_version` to match.
 
@@ -106,7 +122,7 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
 ## Build and deploy
 
 Bun and browser bundles read `src/` through `exports`; Node reads `dist/`, which `bun run build` writes.
-In CI, `bun run check:go` and `go run ./cmd/dispatch openapi --check` refuse a stale generated file.
+In CI, `bun run check:go`, `go run ./cmd/dispatch openapi --check` over the two public trees and the same command with `-tags testhooks` over all three refuse a stale generated file.
 
 ## Where to start
 

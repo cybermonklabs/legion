@@ -25,7 +25,7 @@ What Envoy keeps:
     After the hour, a refusal records the listener's reason on the failed attempt.
 
   - A kept copy that names no sender session and that Dispatch does not answer for can end without notice.
-    This can happen at its hour, on a delivery-mode refusal, or at a terminal key conflict.
+    This can happen at its hour, on a delivery-mode refusal, at a terminal key conflict, or when the copy that Envoy forwards to a holder is too large for the server.
     The walk logs at ERROR and increments `envoy_role_kept_expired_unaccounted_total`.
     Only the hour-end drop also increments `envoy_role_kept_expired_total`.
 
@@ -91,6 +91,6 @@ What the daemon's own messages do on a stack whose listener serves the roles:
 - a merge-conflict notice, which tells a role that its pull request conflicts with its base, waits in its row until the session of the role's current launch holds the role (`deliverHeld`, `internal/daemon/conflict_notice.go`).
   It ends undelivered once the role's claim has failed to start, or once the workflow no longer owes it, as when the conflict is gone;
 
-- the daemon's informational role message (`outbox.roleMessage`: a head's `CI settled` message, a design gate's move, an approved round stuck on its merge state) finishes undelivered when no live session holds the role, since it reports a moment that has passed by the time anyone claims the role; one that a project's pause held for a role a pause stopped waits for that role instead ([Pausing a project](pausing-a-project.md#pausing-a-project)).
+- the daemon's informational role message (`outbox.roleMessage`: a design gate's move or an approved round stuck on its merge state) finishes undelivered when no live session holds the role, since it reports a moment that has passed by the time anyone claims the role; one that a project's pause held for a role a pause stopped waits for that role instead ([Pausing a project](pausing-a-project.md#pausing-a-project)).
 
 With `role_service: true`, the role service keeps nothing for a role that nobody holds, and the daemon does what the list above says on that service's answers, with that service's alerts in place of `role_send_overdue` ([Sending role messages through the role service](sending-role-messages-through-the-role-service.md)).

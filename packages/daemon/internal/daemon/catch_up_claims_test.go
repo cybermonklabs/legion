@@ -244,8 +244,11 @@ func TestACatchUpThatAnOlderDaemonSettledGivesBackAllItNamed(t *testing.T) {
 				c := newPublishedCatchUp(t)
 				tells(c)
 				c.settlesAsAnOlderDaemon()
-				c.owes(unread(c), c.approval, c.answer, c.review)
-				c.warnedOnceThatNothingWasRecorded()
+				reason := unread(c)
+				c.owes(reason, c.approval, c.answer, c.review)
+				c.tellsWhatIsOwedAgain()
+				c.endsOnceMore(reason)
+				c.owesNothing()
 			})
 		}
 	}
@@ -256,10 +259,7 @@ func TestACatchUpThatAnOlderDaemonSettledGivesBackAllItNamed(t *testing.T) {
 			c.isToldByAnOlderDaemon()
 			c.settlesAsAnOlderDaemon()
 			c.finished()
-			c.write("take the spec's gate away", func(ctx context.Context, tx pgx.Tx) error {
-				_, err := tx.Exec(ctx, "delete from design_gates where issue = 'INFRA-12'")
-				return err
-			})
+			c.losesItsGates()
 			approval := c.approval
 			if later {
 				c.readmit()
@@ -292,8 +292,9 @@ func TestACatchUpThatAnOlderDaemonSettledGivesBackAllItNamed(t *testing.T) {
 func TestACatchUpThatAnOlderDaemonSettledGivesBackNothingThatStandsOrWasReplaced(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		since func(*publishedCatchUp)
-		owed  func(*publishedCatchUp) map[string]record.ParkedDecision
+		since          func(*publishedCatchUp)
+		owed           func(*publishedCatchUp) map[string]record.ParkedDecision
+		approval, held bool
 	}{
 		"the ask has a newer answer": {func(c *publishedCatchUp) {
 			c.write("keep a newer answer of the same ask", func(ctx context.Context, tx pgx.Tx) error {
@@ -301,7 +302,7 @@ func TestACatchUpThatAnOlderDaemonSettledGivesBackNothingThatStandsOrWasReplaced
 			})
 		}, func(c *publishedCatchUp) map[string]record.ParkedDecision {
 			return map[string]record.ParkedDecision{c.answer.Ref: c.newerAnswer(), c.review.Ref: c.review}
-		}},
+		}, true, false},
 		"a start holds the same answer again": {func(c *publishedCatchUp) {
 			c.write("keep the same answer again", func(ctx context.Context, tx pgx.Tx) error {
 				return c.runner.records.AddParkedDecision(ctx, tx, c.answer)
@@ -311,11 +312,17 @@ func TestACatchUpThatAnOlderDaemonSettledGivesBackNothingThatStandsOrWasReplaced
 			held := c.answer
 			held.HeldBy = record.DeliveryHold{Claim: string(storedArchitect(c.t, "INFRA-12")), Delivery: "start-delivery"}
 			return map[string]record.ParkedDecision{c.answer.Ref: held, c.review.Ref: c.review}
-		}},
+		}, true, true},
 		"a newer approval replaced the request for changes": {func(c *publishedCatchUp) { c.approve(9) },
 			func(c *publishedCatchUp) map[string]record.ParkedDecision {
 				return map[string]record.ParkedDecision{c.answer.Ref: c.answer}
-			}},
+			}, false, false},
+		"a new admission found no gate for the approval's step": {func(c *publishedCatchUp) {
+			c.losesItsGates()
+			c.readmit()
+		}, func(c *publishedCatchUp) map[string]record.ParkedDecision {
+			return map[string]record.ParkedDecision{c.answer.Ref: c.answer, c.review.Ref: c.review}
+		}, false, false},
 	} {
 		for _, reason := range []string{listenerwire.ReasonExpired, listenerwire.ReasonRecipientRefused} {
 			t.Run(name+", then "+reason, func(t *testing.T) {
@@ -336,7 +343,16 @@ func TestACatchUpThatAnOlderDaemonSettledGivesBackNothingThatStandsOrWasReplaced
 						t.Errorf("the root owes %+v, want %+v", got, w)
 					}
 				}
-				c.warnedOnceThatNothingWasRecorded()
+				if row, kept := readKeptApproval(t, c.pool, "INFRA-12"); kept != tc.approval {
+					t.Errorf("the root is owed an approval: %t (%+v), want %t", kept, row, tc.approval)
+				}
+				if tc.held {
+					c.endsOnceMore(reason)
+					return
+				}
+				c.tellsWhatIsOwedAgain()
+				c.endsOnceMore(reason)
+				c.owesNothing()
 			})
 		}
 	}
@@ -364,6 +380,37 @@ func (c *publishedCatchUp) warnedOnceThatNothingWasRecorded() {
 	if len(lines) != 1 {
 		c.t.Errorf("the daemon warned %d times %q, want once", len(lines), warning)
 	}
+}
+
+func (c *publishedCatchUp) tellsWhatIsOwedAgain() {
+	c.t.Helper()
+	c.write("queue a catch-up for what is owed again", func(ctx context.Context, tx pgx.Tx) error {
+		return c.runner.engine.CatchUpTheTreesOwed(ctx, tx, []string{"INFRA-12"}, c.clock)
+	})
+	later := *c
+	later.queuedOne()
+	later.sends(notify.Published{}, nil)
+}
+
+func (c *publishedCatchUp) endsOnceMore(reason string) {
+	c.t.Helper()
+	owed := func() (owed []string) {
+		for _, decision := range keptDecisions(c.t, c.pool, c.runner.records, "INFRA-12") {
+			owed = append(owed, fmt.Sprintf("%s at %s, claimed by row %d, held by %+v", decision.Ref, decision.At.UTC(), decision.ClaimedBy, decision.HeldBy))
+		}
+		if approval, kept := readKeptApproval(c.t, c.pool, "INFRA-12"); kept {
+			owed = append(owed, fmt.Sprintf("the approval %+v", approval))
+		}
+		return append(owed, fmt.Sprintf("%d catch-ups queued", len(catchUpRows(c.t, c.pool, "INFRA-12"))))
+	}
+	before := owed()
+	again := c.storedEnd(reason, c.sent.key)
+	again.id = "a-second-stored-notice-of-a-catch-up"
+	c.acknowledged(c.publish(again))
+	if after := owed(); !slices.Equal(after, before) {
+		c.t.Errorf("once the catch-up ended a second time the root owes %q, want what it owed before, %q", after, before)
+	}
+	c.warnedOnceThatNothingWasRecorded()
 }
 
 func (c *publishedCatchUp) settlesAsAnOlderDaemon() {
@@ -512,12 +559,6 @@ func (c *publishedCatchUp) startHoldsInItsOwnTree(child string) record.DeliveryH
 func TestASettlementLeavesTheApprovalOfAnotherRunOrTree(t *testing.T) {
 	t.Parallel()
 	const gone, free = "gone", "free"
-	unregistered := func(c *publishedCatchUp) {
-		c.write("take the spec's gate away", func(ctx context.Context, tx pgx.Tx) error {
-			_, err := tx.Exec(ctx, "delete from design_gates where issue = 'INFRA-12'")
-			return err
-		})
-	}
 	for name, tc := range map[string]struct {
 		settledFirst                 bool
 		between                      func(*publishedCatchUp)
@@ -535,15 +576,15 @@ func TestASettlementLeavesTheApprovalOfAnotherRunOrTree(t *testing.T) {
 			})
 		}, "INFRA-12", gone, gone},
 		"admitted again without a gate, then settled": {false, func(c *publishedCatchUp) {
-			unregistered(c)
+			c.losesItsGates()
 			c.readmit()
 		}, "INFRA-12", gone, free},
 		"settled, then admitted again without a gate": {true, func(c *publishedCatchUp) {
-			unregistered(c)
+			c.losesItsGates()
 			c.readmit()
 		}, "INFRA-12", gone, free},
 		"settled, then admitted again with a gate of the criteria alone": {true, func(c *publishedCatchUp) {
-			unregistered(c)
+			c.losesItsGates()
 			c.write("register the criteria, approved at their latest version", func(ctx context.Context, tx pgx.Tx) error {
 				latest := 4
 				return c.runner.records.PutGate(ctx, tx, record.DesignGate{Issue: "INFRA-12", Step: record.DesignStepCriteria, ArtifactID: "artifact-criteria",
@@ -597,6 +638,16 @@ func TestASettlementLeavesTheApprovalOfAnotherRunOrTree(t *testing.T) {
 			})
 		}
 	}
+	readAKeptApprovalOverAnAdmission(t)
+	readAKeptApprovalWhoseStartIsReplaced(t)
+}
+
+func (c *publishedCatchUp) losesItsGates() {
+	c.t.Helper()
+	c.write("take the root's gates away", func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, "delete from design_gates where issue = 'INFRA-12'")
+		return err
+	})
 }
 
 // A third transaction holds the approval until both others wait, so the end of the message always reaches

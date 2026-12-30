@@ -1,0 +1,15 @@
+# nats-session-list-admitted-out-of-time: a sign-in is admitted by an answer that ran out while its list was stored.
+# package: ./internal/cipher/natscallout/
+# must fail: TestASessionsAnswerIsHeldToItsDeadlineAfterItsPathAndList/a_list_stored_at_the_deadline
+--- a/packages/envoy/internal/cipher/natscallout/stored_path.go
++++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
+@@ -47,9 +47,6 @@
+ 			return Decision{}, err
+ 		}
+ 		labels = append(labels, list...)
+-		if refused := valid.refusal(deps.clock().Now()); refused != nil {
+-			return Decision{}, refused
+-		}
+ 	}
+ 	decision.Labels = labels
+ 	return decision, nil

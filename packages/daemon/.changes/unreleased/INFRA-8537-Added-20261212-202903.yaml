@@ -21,8 +21,9 @@ body: |-
   every answer and every approval that was kept as a decision comes back. The approval that the
   admission keeps does not come back then: it stands already. An `expired` or `recipient_refused`
   notice about another send of the daemon's own (a key beginning `legion-outbox:`, `legion-answer:` or
-  `legion-update-ask:`) ends nothing and writes one warning. A stored notice with no `Nats-Msg-Id`,
-  or whose body does not decode, is given up as undecodable.
+  `legion-update-ask:`) ends nothing and writes one warning. The daemon now keeps the key it
+  published a notice under for 7 days, not 72 hours. A stored notice with no `Nats-Msg-Id`, or whose
+  body does not decode, is given up as undecodable.
 time: 2026-12-12T20:29:03Z
 custom:
     Issue: pr9239

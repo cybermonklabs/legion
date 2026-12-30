@@ -563,7 +563,10 @@ func TestNoCopyOfACatchUpThatNobodyReadIsSent(t *testing.T) {
 				var last uint64
 				c.runner.records = claimsTakenOver{Store: c.runner.records, then: func(ctx context.Context) {
 					last = c.publish(ended)
-					c.awaitBlocked(ctx, "the stored notice waiting for the claims that the copy takes over", 1)
+					c.awaitBlocked(ctx, "the stored notice waiting for the copy that takes over the claims", 1)
+					if waiting := c.pool.FactGateWaiting(); waiting != 1 {
+						c.t.Errorf("%d writes wait for the tree lock of the copy, want the stored notice there, before it locks a row", waiting)
+					}
 				}}
 				timesOut(c)
 				if last == 0 {
@@ -617,8 +620,7 @@ func (s claimsTakenOver) MoveKeptClaims(ctx context.Context, tx pgx.Tx, from, to
 }
 
 // The case sets the tree by hand and leaves the issue's generation as it was, so it shows the look at
-// the root alone. An adoption and a re-admission raise the generation, which refuses the approval of
-// an older catch-up too.
+// the root alone.
 func TestATreesKeptApprovalDoesNotFollowItsIssueUnderAnotherRoot(t *testing.T) {
 	t.Parallel()
 	for name, end := range map[string]func(*publishedCatchUp){
@@ -660,53 +662,50 @@ func TestATreesKeptApprovalDoesNotFollowItsIssueUnderAnotherRoot(t *testing.T) {
 // one of its own. After expired that tree gets the one new catch-up, and after recipient_refused none.
 func TestTheDaemonOwesAChildsDecisionAgainWhereTheChildStands(t *testing.T) {
 	t.Parallel()
-	const child = "INFRA-13"
-	for _, row := range []struct {
-		name, tree string
-		move       func(*publishedCatchUp)
-	}{
-		{"in the root's tree", "INFRA-12", func(*publishedCatchUp) {}},
-		{"in the root's tree, admitted again", "INFRA-12", (*publishedCatchUp).readmit},
-		{"in a tree of its own", child, func(c *publishedCatchUp) {
-			c.write("move the child to a tree of its own", func(ctx context.Context, tx pgx.Tx) error {
-				_, err := tx.Exec(ctx, "update issues set tree = key, parent = null where key = $1", child)
-				return err
-			})
-		}},
+	const root, child = "INFRA-12", "INFRA-13"
+	for name, move := range map[string]func(*publishedCatchUp){
+		"in the root's tree":                 func(*publishedCatchUp) {},
+		"in the root's tree, admitted again": (*publishedCatchUp).readmit,
 	} {
 		for reason, catchUps := range map[string]int{listenerwire.ReasonExpired: 1, listenerwire.ReasonRecipientRefused: 0} {
-			t.Run(row.name+", "+reason, func(t *testing.T) {
+			t.Run(name+", "+reason, func(t *testing.T) {
 				t.Parallel()
-				parent := "INFRA-12"
+				parent := root
 				c := &publishedCatchUp{storedNoticeRig: newStoredNoticeRig(t), answer: record.ParkedDecision{Issue: child, Ref: "dispatch://INFRA-13/ask/ask-2",
 					Decision: record.DecisionAskAnswered, Actor: "user:alice", At: time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)}}
 				c.root(phase.Implementing, "in_progress")
 				putOutboxIssue(t, c.pool, c.runner.records, record.Issue{Key: child, Parent: &parent, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-					Project: storedNoticeProject, Tree: parent, Title: "Child", Phase: phase.Implementing, Generation: 1, Status: "in_progress"})
+					Project: storedNoticeProject, Tree: root, Title: "Child", Phase: phase.Implementing, Generation: 1, Status: "in_progress"})
 				c.gates(record.DesignStepSpec)
 				c.write("keep the child's decision and queue the catch-up that names it", func(ctx context.Context, tx pgx.Tx) error {
 					if err := c.runner.records.AddParkedDecision(ctx, tx, c.answer); err != nil {
 						return err
 					}
-					return c.runner.engine.CatchUpTheTreesOwed(ctx, tx, []string{parent}, c.clock)
+					return c.runner.engine.CatchUpTheTreesOwed(ctx, tx, []string{root}, c.clock)
 				})
 				c.queuedOne()
 				c.run(c.connect(), c.handler())
 				c.told()
 				c.settled()
-				row.move(c)
-				if owed := keptDecisions(t, c.pool, c.runner.records, row.tree); len(owed) != 0 {
-					t.Fatalf("%s owes %+v before the notice, want nothing", row.tree, owed)
+				move(c)
+				if owed := keptDecisions(t, c.pool, c.runner.records, root); len(owed) != 0 {
+					t.Fatalf("%s owes %+v before the notice, want nothing", root, owed)
 				}
 				c.ends(reason)
-				if owed := keptDecisions(t, c.pool, c.runner.records, row.tree); len(owed) != 1 || owed[0].Ref != c.answer.Ref {
-					t.Errorf("%s owes %+v, want the decision %s alone", row.tree, owed, c.answer.Ref)
+				if owed := keptDecisions(t, c.pool, c.runner.records, root); len(owed) != 1 || owed[0].Ref != c.answer.Ref {
+					t.Errorf("%s owes %+v, want the decision %s alone", root, owed, c.answer.Ref)
 				}
-				if queued := catchUpRows(t, c.pool, row.tree); len(queued) != catchUps {
-					t.Errorf("%s has %d catch-ups queued, want %d", row.tree, len(queued), catchUps)
+				if queued := catchUpRows(t, c.pool, root); len(queued) != catchUps {
+					t.Errorf("%s has %d catch-ups queued, want %d", root, len(queued), catchUps)
 				}
 			})
 		}
+	}
+	for _, reason := range keptUnreadReasons {
+		t.Run("in a tree of its own, "+reason, func(t *testing.T) {
+			t.Parallel()
+			handOverAfterASettledCatchUp(t, reason)
+		})
 	}
 }
 

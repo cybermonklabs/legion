@@ -41,6 +41,7 @@ export function UnsubscribeDialog({
                 armHeldClick(event);
                 onConfirm();
               }}
+              variant="primary"
             >
               Confirm
             </Button>
