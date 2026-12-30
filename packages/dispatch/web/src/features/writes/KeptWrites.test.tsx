@@ -396,7 +396,7 @@ test("a stopped change that a later one replaces on the sign-in page moves to th
   }
 });
 
-test("Discard pressed with the pointer on the sign-in page's kept list gives the focus to the list, not to the next Discard", async () => {
+test("Discard pressed with the pointer on the sign-in page's kept list moves no focus to the next Discard", async () => {
   const user = userEvent.setup();
   const { client, writes } = await refusedWhileSignedOut([
     "CORE-1 set to done",

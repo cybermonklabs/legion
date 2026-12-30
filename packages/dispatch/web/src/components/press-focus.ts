@@ -6,6 +6,7 @@ import { afterComponents } from "./after-components";
 import {
   actsAtOnce,
   controlOfPress,
+  DIALOG,
   firstFocusableIn,
   focusEndsWithPress,
   focusLossOwnerOf,
@@ -55,6 +56,21 @@ function focusNamed({ byPointer, landings }: ReaderPress): boolean {
   return false;
 }
 
+const MODAL = '[aria-modal="true"]';
+
+function modalOverPageOf(control: Element): () => boolean {
+  const dialogs: Element[] = [];
+  for (
+    let dialog = control.closest(DIALOG);
+    dialog !== null;
+    dialog = dialog.parentElement?.closest(DIALOG) ?? null
+  ) {
+    dialogs.push(dialog);
+  }
+  const modal = dialogs.some((dialog) => dialog.matches(MODAL));
+  return () => modal && !dialogs.some(present);
+}
+
 const pageMovesAhead = new Set<object>();
 
 export function pageMoveAhead(move: object): () => void {
@@ -70,6 +86,7 @@ interface ReaderPress {
   readonly from: Location;
   readonly handledByPart: () => boolean;
   readonly landings: readonly NamedLanding[];
+  readonly modalWent: () => boolean;
 }
 
 function readerPressOf(event: Event, from: Location): ReaderPress | null {
@@ -84,6 +101,7 @@ function readerPressOf(event: Event, from: Location): ReaderPress | null {
     from,
     handledByPart: () => owner?.() === true,
     landings: landingsNamedAt(control),
+    modalWent: modalOverPageOf(control),
   };
 }
 
@@ -96,7 +114,7 @@ export function useFocusAfterPress(main: RefObject<HTMLElement | null>): void {
     let forget = () => {};
     const handOn = (press: ReaderPress, again: boolean) => {
       forget = afterComponents(() => {
-        const { back, byPointer, followsLink, from, handledByPart } = press;
+        const { back, byPointer, followsLink, from, handledByPart, modalWent } = press;
         if (!focusWentWith() || pageMovesAhead.size > 0) return;
         if (pressArmed()) {
           if (again) handOn(press, false);
@@ -107,7 +125,7 @@ export function useFocusAfterPress(main: RefObject<HTMLElement | null>): void {
         if (handledByPart()) return;
         if (!focusNamed(press)) {
           if (focusEndsWithPress()) return;
-          back(byPointer ? isIdle : undefined);
+          if (!modalWent()) back(byPointer ? isIdle : undefined);
           if (focusLost()) focusPageMain(main.current, { preventScroll: true });
         }
         readPageFrom(main.current);

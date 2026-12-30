@@ -768,6 +768,18 @@ const TAKEN_AWAY: Record<string, (page: Page) => Promise<TakenAway>> = {
     const control = card.getByRole("button", { exact: true, name: "Discard my draft" });
     return { act: () => control.press("Enter"), control, target: focusedIn(card) };
   },
+  "Discard my draft of a reply to a deleted comment, in the Inbox": async (page) => {
+    await setLiveSessions([THREAD_SESSION]);
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({ project: "CORE", title: "Replay budget" });
+    const root = await seedCommentThread(issue.key, "How far back?", "One hour.");
+    await page.goto("/");
+    await selectRow(page, replyRowId(root));
+    await inboxPane(page).getByRole("textbox", { name: "Reply" }).fill("Call it umber.");
+    await deleteComment(root);
+    const control = inboxPane(page).getByRole("button", { exact: true, name: "Discard my draft" });
+    return { act: () => control.press("Enter"), control, target: paneScroller(page) };
+  },
   "Discard my edit of a deleted comment": async (page) => {
     const { card, root } = await quoteCard(page);
     await card.getByRole("button", { exact: true, name: "Edit" }).click();
@@ -1044,6 +1056,12 @@ for (const [name, first] of [
       order[1 - first] ?? ""
     );
     await expectHandoff(page, control, name);
+    await page.keyboard.press("Tab");
+    await expect(page.locator(":focus"), `${name}: Tab reaches a control`).toHaveCount(1);
+    await expect(control, `${name}: Tab leaves it`).not.toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await expect(page.locator(":focus"), `${name}: Shift+Tab reaches a control`).toHaveCount(1);
+    await expect(control, `${name}: Shift+Tab passes by it`).not.toBeFocused();
   });
 }
 
@@ -1121,14 +1139,12 @@ async function closeTheShortcuts(page: Page) {
   }
 }
 
-async function openWithTheFocusOnTheBody(page: Page, address: string, drawn: Locator) {
-  await page.goto(address);
-  await expect(drawn).toBeVisible();
-  await expect
-    .poll(() => page.evaluate(() => document.activeElement?.tagName), {
-      message: "the page opened with the focus on its body",
-    })
-    .toBe("BODY");
+async function leaveTheFocusOnTheBody(page: Page): Promise<void> {
+  const at = await page.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    return document.activeElement?.tagName;
+  });
+  expect(at, "the focus before the shortcuts open").toBe("BODY");
 }
 
 async function openDecisions(page: Page): Promise<Locator> {
@@ -1137,31 +1153,68 @@ async function openDecisions(page: Page): Promise<Locator> {
   const issue = await createIssue({ project: "CORE", title: "Two decisions" });
   for (const question of ["Which mirror moves first?", "Which ledger moves last?"])
     await createAsk(issue.key, { question, urgency: "med" });
+  await page.goto(`/issues/${issue.key}/decisions`);
   const first = nodeRows(page).first();
-  await openWithTheFocusOnTheBody(page, `/issues/${issue.key}/decisions`, first);
+  await expect(first, "the opened view places the focus").toBeFocused();
+  await leaveTheFocusOnTheBody(page);
   return first;
 }
 
 async function openInboxAsk(page: Page, ask: "approvalAskId" | "plainAskId"): Promise<void> {
   const seed = await seedPaneInbox();
-  await openWithTheFocusOnTheBody(page, inboxAt(seed[ask]), inboxRow(page, seed[ask]));
+  await page.goto(inboxAt(seed[ask]));
+  await expect(inboxRow(page, seed[ask])).toBeVisible();
+  await leaveTheFocusOnTheBody(page);
+}
+
+async function drawPanesLate(page: Page): Promise<void> {
+  await page.addInitScript((delay) => {
+    const { scheduler } = window as Window & {
+      scheduler?: { postTask(task: () => void, options: object): Promise<void> };
+    };
+    if (scheduler === undefined) throw new Error("The browser has no scheduler");
+    const post = scheduler.postTask.bind(scheduler);
+    scheduler.postTask = (task, options) => post(task, { ...options, delay });
+  }, 1500);
 }
 
 const PAGE_KEYS: Record<
   string,
-  { readonly key: string; readonly open: (page: Page) => Promise<() => Promise<void>> }
+  { readonly keys: readonly string[]; readonly open: (page: Page) => Promise<() => Promise<void>> }
 > = {
   "Enter in the Inbox": {
-    key: "Enter",
+    keys: ["Enter"],
     open: async (page) => {
       await openInboxAsk(page, "plainAskId");
-      const answer = inboxPane(page).getByRole("textbox", { name: "Your answer" });
+      const answer = inboxPane(page).locator("[data-ask-answer]");
       await expect(answer).toBeVisible();
       return () => expect(answer).toBeFocused();
     },
   },
+  "j and at once Enter in the Inbox": {
+    keys: ["j", "Enter"],
+    open: async (page) => {
+      await drawPanesLate(page);
+      await createProject({ key: "CORE", name: "Core" });
+      const issue = await createIssue({ project: "CORE", title: "Two questions" });
+      for (const question of ["Which mirror moves first?", "Which ledger moves last?"])
+        await createAsk(issue.key, { question, urgency: "med" });
+      await page.goto(INBOX);
+      const rows = inboxList(page).locator("[data-inbox-row]");
+      await expect(rows).toHaveCount(2);
+      const [first = "", next = ""] = await rows.evaluateAll((all) =>
+        all.map((row) => row.getAttribute("data-inbox-row") ?? "")
+      );
+      await page.goto(inboxAt(first));
+      const answerOf = (ask: string) =>
+        inboxPane(page).getByTestId(`ask-${ask}`).locator("[data-ask-answer]");
+      await expect(answerOf(first)).toBeVisible();
+      await leaveTheFocusOnTheBody(page);
+      return () => expect(answerOf(next)).toBeFocused();
+    },
+  },
   "Space in the Inbox": {
-    key: "Space",
+    keys: ["Space"],
     open: async (page) => {
       await openInboxAsk(page, "approvalAskId");
       const scroller = paneScroller(page);
@@ -1174,36 +1227,48 @@ const PAGE_KEYS: Record<
     },
   },
   "Tab in an issue's decisions": {
-    key: "Tab",
+    keys: ["Tab"],
     open: async (page) => {
       const first = await openDecisions(page);
       return () => expect(first).toBeFocused();
     },
   },
   "j in an issue's decisions": {
-    key: "j",
+    keys: ["j"],
     open: async (page) => {
       const first = await openDecisions(page);
       return () => expect(first).toBeFocused();
     },
   },
+  "j in an issue's decisions, once Details has closed too,": {
+    keys: ["Shift+M", "Escape", "j"],
+    open: async (page) => {
+      const first = await openDecisions(page);
+      return async () => {
+        await expect(marginShell(page)).toBeHidden();
+        await expect(first).toBeFocused();
+      };
+    },
+  },
   "j in the plan's chart": {
-    key: "j",
+    keys: ["j"],
     open: async (page) => {
       await withIssuePage(page.context(), "alice");
       const { key } = await seedTimedPlan();
-      const row = planChart(page).locator("[data-plan-bar-row]").first();
-      await openWithTheFocusOnTheBody(page, `/issues/${key}/plan`, row);
-      return () => expect(row).toBeFocused();
+      await page.goto(`/issues/${key}/plan`);
+      const focused = planChart(page).locator("[data-plan-bar-row]:focus");
+      await expect(focused, "the opened view places the focus").toHaveCount(1);
+      await leaveTheFocusOnTheBody(page);
+      return () => expect(focused).toHaveCount(1);
     },
   },
 };
 
-for (const [label, { key, open }] of Object.entries(PAGE_KEYS)) {
+for (const [label, { keys, open }] of Object.entries(PAGE_KEYS)) {
   test(`${label} acts after the shortcuts close as it does before they open`, async ({ page }) => {
     const acted = await open(page);
     await closeTheShortcuts(page);
-    await page.keyboard.press(key);
+    for (const key of keys) await page.keyboard.press(key);
     await acted();
   });
 }
@@ -1212,6 +1277,7 @@ test("Tab after the skip link of an issue page goes to the first control of the 
   page,
 }) => {
   const first = await openDecisions(page);
+  await closeTheShortcuts(page);
   await page.getByRole("link", { exact: true, name: "Skip to content" }).press("Enter");
   await expect(page.getByRole("main")).toBeFocused();
   await page.keyboard.press("Tab");

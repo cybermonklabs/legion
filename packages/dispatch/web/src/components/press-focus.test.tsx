@@ -157,6 +157,32 @@ test("a click passes over the named control where the reader's next key would ac
 });
 
 for (const named of [true, false]) {
+  test(`a press that closes a modal dialog drawn after the page's controls gives the focus to ${named ? "the control it named" : "the main part"}`, async () => {
+    function Asked(): ReactNode {
+      const [open, setOpen] = useState(true);
+      return open ? (
+        <div aria-modal="true" role="dialog" {...(named ? focusGoesTo("#next-row") : {})}>
+          <button onClick={() => setOpen(false)} type="button">
+            Done
+          </button>
+        </div>
+      ) : null;
+    }
+    shell(
+      <>
+        <button id="next-row" type="button">
+          Next row
+        </button>
+        <button type="button">Last row</button>
+        <Asked />
+      </>
+    );
+    button("Done").focus();
+    await userEvent.keyboard("{Enter}");
+    await settled();
+    expect(named ? button("Next row") : screen.getByRole("main")).toHaveFocus();
+  });
+
   test(`a press in a part whose focus ends with the press gives the focus to ${named ? "the control it named" : "nothing, since the part places it later"}`, async () => {
     shell(
       <div {...FOCUS_ENDS_WITH_PRESS}>

@@ -1157,13 +1157,15 @@ test("Send is held until the answer and Done returns the focus", async ({ browse
       `after Done the focus is on ${await describeFocus(page)}`
     ).toBe(true);
 
-    await blurFocus(page);
-    await page.keyboard.press("n");
-    await expect(dialog).toBeVisible();
-    await writeAndSend();
-    await done.click();
-    await expect(dialog).toHaveCount(0);
-    await expect(page.getByRole("main")).toBeFocused();
+    for (const close of [() => done.click(), () => done.press("Enter")]) {
+      await blurFocus(page);
+      await page.keyboard.press("n");
+      await expect(dialog).toBeVisible();
+      await writeAndSend();
+      await close();
+      await expect(dialog).toHaveCount(0);
+      await expect(page.getByRole("main")).toBeFocused();
+    }
   } finally {
     await alice.close();
   }

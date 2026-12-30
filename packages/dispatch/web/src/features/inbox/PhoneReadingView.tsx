@@ -217,6 +217,7 @@ export function PhoneReadingView({
         className={phoneControl}
         data-inbox-previous=""
         onClick={previous}
+        tabIndex={previous === undefined ? -1 : undefined}
         type="button"
       >
         <PhoneShape shape="previous" />
@@ -227,6 +228,7 @@ export function PhoneReadingView({
         className={phoneControl}
         data-inbox-next=""
         onClick={next}
+        tabIndex={next === undefined ? -1 : undefined}
         type="button"
       >
         <PhoneShape shape="next" />

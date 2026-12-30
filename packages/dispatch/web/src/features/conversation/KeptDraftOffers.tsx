@@ -2,6 +2,7 @@ import type { MutationKey } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 import type { Actor } from "../../api/types";
+import { focusGoesTo } from "../../components/press-focus";
 import { quoteAccentBorder, quoteBodyText } from "../../theme/classes";
 import {
   dangerText,
@@ -97,9 +98,11 @@ export function DraftOffer({
 }
 
 export function KeptReplyOffer({
+  landing,
   lead,
   mutationKey,
 }: {
+  readonly landing?: string;
   readonly lead: ReactNode;
   readonly mutationKey: MutationKey;
 }): ReactNode {
@@ -112,7 +115,7 @@ export function KeptReplyOffer({
   const draft = refused?.draft.draft ?? typed;
   if (draft === undefined) return null;
   return (
-    <div className="mt-2">
+    <div className="mt-2" {...(landing === undefined ? {} : focusGoesTo(landing))}>
       <DraftOffer
         body={draft.body}
         drop={{
@@ -139,16 +142,19 @@ export function KeptReplyOffer({
 export function KeptReplyToDeleted({
   actor,
   agentNames = "live",
+  landing,
   mutationKey,
   parentKind,
 }: {
   readonly actor: Actor;
   readonly agentNames?: AgentNames;
+  readonly landing?: string;
   readonly mutationKey: MutationKey;
   readonly parentKind: ReplyTarget["parentKind"];
 }): ReactNode {
   return (
     <KeptReplyOffer
+      landing={landing}
       lead={<GoneReply actor={actor} agentNames={agentNames} deleted parentKind={parentKind} />}
       mutationKey={mutationKey}
     />
