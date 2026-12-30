@@ -124,3 +124,48 @@ test("Ctrl-Shift-K keeps the bar's open plan at the right, and starts no second 
   ).toHaveCount(1);
   expect(started, "the one run the bar started").toHaveLength(1);
 });
+
+test("words that ask and name an issue Dispatch cannot find keep the answer, then the planner's question, also when History opens the run later", async ({
+  page,
+}) => {
+  needsStandIns();
+  await createProject({ key: "CORE", name: "Core" });
+  const rigging = (await createIssue({ project: "CORE", title: "Rigging inspection" })).key;
+  const unknown = "CORE-999";
+  const words = `is ${unknown} still open, and close it`;
+  const answer = "Nothing in Dispatch goes by that name.";
+  const asked = `I cannot find ${unknown}. Which issue do you mean?`;
+  await setDecisions({ picks: {}, yes: ["asks", "op:status", `key:${unknown}`] });
+  await setModelRules([{ contains: `Question: ${words}\n`, reply: { text: answer } }]);
+  await page.goto(`/issues/${rigging}`);
+  await expect(page.getByRole("heading", { name: "Rigging inspection" })).toBeVisible();
+
+  await openBar(page);
+  await box(page).fill(words);
+  await expect(
+    bar(page).getByRole("option").first(),
+    "the Do row for words that ask and change"
+  ).toHaveId("search-option-do");
+  await page.keyboard.press("Enter");
+  const parts = bar(page).getByTestId("plan-run").locator("[data-plan-answer]");
+  await expect(parts, "the two parts of the turn").toHaveCount(2, { timeout: 8000 });
+  await expect(parts.nth(0), "the answer, first").toContainText(answer);
+  await expect(parts.nth(1), "the planner's question, after the answer").toContainText(asked);
+  expect((await writerCalls(words)).length, "the writer's calls for the words").toBe(1);
+
+  await bar(page).getByRole("button", { name: "History" }).click();
+  await page.waitForURL(/\/command-bar$/u);
+  await page
+    .getByTestId("command-bar-history")
+    .locator("[data-conversation]")
+    .getByRole("link")
+    .click();
+  await page.waitForURL(/\/command-bar\/[0-9a-f-]+$/u);
+  const later = page
+    .getByTestId("command-bar-conversation")
+    .getByTestId("plan-run")
+    .locator("[data-plan-answer]");
+  await expect(later, "the two parts of the turn, opened later").toHaveCount(2);
+  await expect(later.nth(0), "the answer, first, opened later").toContainText(answer);
+  await expect(later.nth(1), "the planner's question, opened later").toContainText(asked);
+});

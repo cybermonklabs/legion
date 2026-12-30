@@ -99,6 +99,7 @@ export interface RunModel {
   readonly phase: RunPhase;
   readonly plan: ChangePlan | undefined;
   readonly readable: boolean;
+  readonly answer: string | undefined;
   readonly reply: string | undefined;
   readonly spoken?: string;
   readonly status: string;
@@ -999,6 +1000,33 @@ export function RunHead({
   );
 }
 
+function RunWords({
+  model,
+  words,
+}: {
+  readonly model: RunModel;
+  readonly words: string;
+}): ReactNode {
+  return (
+    <div className="flex min-w-0 items-start gap-2" data-plan-answer="">
+      <span className="inline-flex h-5 shrink-0 items-center">
+        <Sparkle />
+      </span>
+      <div className={`min-w-0 flex-1 break-words text-sm leading-prose ${textPrimaryOnSurface}`}>
+        <MarkdownBody
+          chips
+          knownIssueKeys={model.items}
+          markdown={words}
+          referenceText={model.items.join(" ")}
+          softBreaks="line"
+          surface="agent-turn-text"
+          taskComments={WHOLE_TEXT}
+        />
+      </div>
+    </div>
+  );
+}
+
 export function RunView({
   children,
   model,
@@ -1031,6 +1059,7 @@ export function RunView({
           {PLAN_MOVED_WORDS}
         </p>
       ) : null}
+      {model.answer === undefined ? null : <RunWords model={model} words={model.answer} />}
       {plan === undefined ||
       phase === "working" ||
       phase === "question" ||
@@ -1038,24 +1067,7 @@ export function RunView({
         <PlanList model={model} now plan={plan} />
       )}
       {phase === "question" && model.reply !== undefined ? (
-        <div className="flex min-w-0 items-start gap-2" data-plan-answer="">
-          <span className="inline-flex h-5 shrink-0 items-center">
-            <Sparkle />
-          </span>
-          <div
-            className={`min-w-0 flex-1 break-words text-sm leading-prose ${textPrimaryOnSurface}`}
-          >
-            <MarkdownBody
-              chips
-              knownIssueKeys={model.items}
-              markdown={model.reply}
-              referenceText={model.items.join(" ")}
-              softBreaks="line"
-              surface="agent-turn-text"
-              taskComments={WHOLE_TEXT}
-            />
-          </div>
-        </div>
+        <RunWords model={model} words={model.reply} />
       ) : null}
       {(phase === "failure" || phase === "result") && model.failure !== undefined ? (
         <div
