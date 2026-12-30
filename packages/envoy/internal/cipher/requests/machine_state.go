@@ -540,8 +540,8 @@ type Machine struct {
 	// no tagged secret (policy.Configuration.ProjectChecks).
 	Projects projectaccess.Access
 	// Exchange is the broker's token exchange configuration, read for the project an operator's
-	// entry maps a pod's account to (exchange.Set.Listed, oidc.NamesIssuer and MappedProjects, for
-	// the issuer the pod's enrollment recorded) or a machine's account to
+	// entry maps a pod's account to (exchange.Set.MappedProjectsFrom, for the issuer the pod's
+	// enrollment recorded) or a machine's account to
 	// (exchange.Set.MappedProjects), which is the project such a credential names. nil names none.
 	Exchange *exchange.Set
 	// Issuers is BROKER_K8S_OIDC_ISSUER, the issuers whose tokens a pod enrolls with, in the

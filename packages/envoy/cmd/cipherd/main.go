@@ -611,7 +611,8 @@ func main() {
 			DaemonProjects: identities.Registry.ProjectsForAccount,
 			Paths:          paths.atTheHub, NativeGrant: nativeGrant(), Lists: paths.holdList, Label: login.connectionLabel,
 			Log: slog.Default(), Metrics: natsMetrics,
-			ClickHouseIssuer: cfg.NATS.ClickHouseIssuer,
+			StreamsOperatorMade: cfg.NATS.StreamsOperatorMade,
+			ClickHouseIssuer:    cfg.NATS.ClickHouseIssuer,
 		}
 		if cfg.NATS.HoldRead {
 			holdPool, err := login.OpenPool("the hold read", cfg.NATS.HoldPoolSize, natshold.Store{Schema: login.Schema}.PrepareRead)

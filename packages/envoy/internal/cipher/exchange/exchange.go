@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/oidc"
 )
 
 var (
@@ -229,6 +230,15 @@ func (s *Set) MappedProjects(principal string) (person string, projects []string
 		return "", nil, false
 	}
 	return entry.person, slices.Clone(entry.projects), true
+}
+
+// MappedProjectsFrom is MappedProjects while principal's entry names issuer: the same account name
+// in another cluster is another ServiceAccount.
+func (s *Set) MappedProjectsFrom(principal, issuer string) (person string, projects []string, ok bool) {
+	if listing, listed := s.Listed(principal); !listed || !oidc.NamesIssuer(listing.Issuers, issuer) {
+		return "", nil, false
+	}
+	return s.MappedProjects(principal)
 }
 
 func (s *Set) Listed(principal string) (Listing, bool) {
