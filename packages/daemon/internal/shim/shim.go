@@ -306,11 +306,7 @@ func (s *shim) connect() (acked bool, err error) {
 	}
 	s.out.attach(conn, w, ack.TurnEndAcks)
 	defer s.out.detach(conn)
-	defer func() {
-		if s.github.step != "" && !s.github.ready {
-			_ = s.github.stop()
-		}
-	}()
+	defer s.github.disconnected()
 	s.sendTaskScopeEnd()
 	for {
 		line, err := r.ReadLine()

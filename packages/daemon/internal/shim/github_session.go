@@ -118,6 +118,15 @@ func (g *gitHubSession) close() {
 	}
 }
 
+// disconnected ends a step whose start the dropped stream left unfinished. A ready step keeps its
+// socket and a legacy step keeps its owner credential route, so the worker's gh works until the
+// daemon sends the step again.
+func (g *gitHubSession) disconnected() {
+	if g.step != "" && !g.ready && !g.legacy {
+		_ = g.stop()
+	}
+}
+
 func (s *shim) githubSessionStep(frame shimwire.GitHubSessionStep) error {
 	if err := frame.Validate(); err != nil {
 		return err
