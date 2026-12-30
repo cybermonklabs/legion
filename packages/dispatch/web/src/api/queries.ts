@@ -38,6 +38,7 @@ import { anyPendingMutation, subscribeToPendingMutations } from "./pending-write
 import { APP_QUERY_DEFAULTS, queryRetry } from "./query-client";
 import type {
   ArtifactV2,
+  AuthenticatedUser,
   DeliveryLiveView,
   InboxRow,
   IssueCheckResults,
@@ -49,10 +50,20 @@ import type {
   ReferenceTarget,
 } from "./types";
 
+/** The signed-in person: whoami's answer without the event head, which moves with every event. */
+export type SignedInUser = Omit<AuthenticatedUser, "event_head">;
+
+// One function for every observer, so a refetch that moves only the event head selects the same
+// person and redraws no observer.
+function signedInUser({ event_head: _eventHead, ...user }: AuthenticatedUser): SignedInUser {
+  return user;
+}
+
 export const whoAmIQuery = () =>
   queryOptions({
     queryKey: ["whoami"],
     queryFn: () => api.whoAmI(),
+    select: signedInUser,
   });
 
 export const goingCapabilityQuery = () =>
