@@ -11,10 +11,12 @@ Dispatch refuses a write of that daemon that names an older epoch, or none once 
 Once a row of `legion_fences` holds an epoch above 0, do not roll Dispatch back past the release that brought the fence.
 That release is then the rollback floor, in place of the older one that [Running Dispatch](/legion/dispatch/running-dispatch/#migrations) names.
 A trigger of the database refuses the registration of an earlier build (SQLSTATE `LF002`), so that build exits at its start: only the database can hold back a build that never reads the fence.
-To go back past it, first delete every row of `legion_fences`.
-That leaves every daemon unfenced until it raises its fence again.
+To go back past it, stop every Legion daemon, then delete every row of `legion_fences`.
+A daemon that still runs can raise its fence again, and that brings the refusal back.
+Without those rows, every daemon is unfenced until it raises its fence again.
 
-Finish the one-time fills of an older database ([Migrations](/legion/dispatch/running-dispatch/#migrations)) before the first raise of a fence: `legion-envoy-v51.1.1`, which runs them, cannot start once a fence stands.
+Finish the one-time fills of an older database ([Migrations](/legion/dispatch/running-dispatch/#migrations)) before this release's migrations first run, as that section requires.
+Once a fence stands it is too late: `legion-envoy-v51.1.1`, which runs the fills, cannot start then.
 
 ## A raise waits for every server process
 
