@@ -611,7 +611,7 @@ fn a_file_that_was_another_one_for_a_while_is_a_gap_for_the_unit_that_ran() {
 
 /// What somebody can make where a unit found nothing, or change in a directory that it listed, and take back: the question of the unit,
 /// both changes, and the path that the gap is about.
-const CAME_AND_WENT: [(&str, &str, &str, &str, &str); 15] = [
+const CAME_AND_WENT: [(&str, &str, &str, &str, &str); 16] = [
     ("a file", "read n", "echo z > n", "rm n", "n"),
     ("a file that is moved there", "read n", "echo z > old; mv old n", "mv n old", "n"),
     ("a link", "read n", "ln -s a.txt n", "rm n", "n"),
@@ -651,6 +651,13 @@ const CAME_AND_WENT: [(&str, &str, &str, &str, &str); 15] = [
         "a.txt/n",
     ),
     (
+        "the same one above, in a directory that nobody may read",
+        "read shut/up/b/a",
+        "mv shut/up old; mkdir -p shut/up/b; echo z > shut/up/b/a",
+        "rm -r shut/up; mv old shut/up",
+        "shut/up/b/a",
+    ),
+    (
         "the same by two links",
         "read two/b/a",
         "mv up old; mkdir -p up/b; echo z > up/b/a",
@@ -668,8 +675,9 @@ fn what_came_and_went_while_a_unit_ran_is_a_gap_for_that_unit() {
             let (scratch, settings) = ready(&format!("came-and-went-{number}-{is_known}"));
             sh(
                 &scratch.at,
-                "mkdir -p dir up/b; echo a > dir/a; echo a > up/b/a; ln -s dir way; ln -s up/b far; ln -s up one; ln -s one two",
+                "mkdir -p dir up/b shut; echo a > dir/a; echo a > up/b/a; ln -s dir way; ln -s up/b far; ln -s up one; ln -s one two",
             );
+            sh(&scratch.at, "cp -r up shut; chmod 311 shut");
             let mut worker = start(&settings, &scratch.at);
             let mut gaps_of = |unit: &str, order: &str, comes: bool| {
                 assert_eq!(worker.ask(&format!("begin {unit}")), "ok");
@@ -698,6 +706,7 @@ fn what_came_and_went_while_a_unit_ran_is_a_gap_for_that_unit() {
                 "{how}, known {is_known}: nobody was there"
             );
             worker.end();
+            sh(&scratch.at, "chmod 755 shut");
         }
     }
 }
@@ -706,7 +715,7 @@ fn what_came_and_went_while_a_unit_ran_is_a_gap_for_that_unit() {
 #[test]
 fn a_directory_that_the_kernel_does_not_watch_is_named() {
     let (scratch, settings) = ready("not-watched");
-    sh(&scratch.at, "mkdir shut; echo a > shut/a; chmod 111 shut");
+    sh(&scratch.at, "mkdir -p shut/sub; echo a > shut/a; echo a > shut/sub/a; chmod 111 shut");
     let mut worker = start(&settings, &scratch.at);
     let mut says = |unit: &str, order: &str| {
         for order in [&format!("begin {unit}"), order, &format!("end {unit}")] {
@@ -720,32 +729,74 @@ fn a_directory_that_the_kernel_does_not_watch_is_named() {
         let said = says(unit, "read shut/n");
         assert!(matches!(&said[..], [one] if one.starts_with("not watched: shut: ")), "{unit}: {said:?}");
     }
-    // What is there has a stamp, and the directory itself is watched as a name in the one above it.
-    assert_eq!(says("three", "read shut/a"), Vec::<String>::new());
+    // What is there has a stamp, and the directory itself is watched as a name in the one above it. One in it says itself that it was
+    // moved, and where directories are missing, the first of them is a name in one that is there.
+    for (number, order) in
+        ["read shut/a", "read shut/sub/a", "read none/one/two", "read none/one/three"].iter().enumerate()
+    {
+        assert_eq!(says(&format!("three{number}"), order), Vec::<String>::new(), "{order}");
+    }
     worker.end();
     sh(&scratch.at, "chmod 755 shut");
 }
 
-/// After a directory on the way was replaced for good, the one below it is watched in the new one.
+/// Something on the way is another one for good from now on: what a unit read, how that came to be, and the directory that is watched then.
+const CAME_AND_STAYED: [(&str, &str, &str, &str); 5] = [
+    ("one above", "up/b/c/a", "mv up old; cp -r new up", "up/b/c"),
+    ("one above where a link leads", "far/c/a", "mv up old; cp -r new up", "up/b/c"),
+    ("the link", "far/c/a", "ln -sfn new/b far", "new/b/c"),
+    ("a link in the middle", "two/c/a", "ln -sfn new/b far", "new/b/c"),
+    ("one in a directory that nobody may read", "shut/up/b/c/a", "mv shut/up old; cp -r new shut/up", "shut/up/b/c"),
+];
+
+/// What is on the way is another one from now on. So what is below it is watched in the new one.
 #[test]
-fn a_directory_that_was_replaced_for_good_is_watched_again() {
-    let (scratch, settings) = ready("came-and-stayed");
-    sh(&scratch.at, "mkdir -p up/b/c; echo a > up/b/c/a");
+fn what_was_replaced_on_the_way_for_good_is_watched_again() {
+    for (what, path, change, dir) in CAME_AND_STAYED {
+        // A directory that the work itself put there is its own.
+        for is_by_the_work in [false, true].into_iter().take(1 + usize::from(change.starts_with("ln"))) {
+            let (scratch, settings) = ready("came-and-stayed");
+            sh(
+                &scratch.at,
+                "mkdir -p up/b/c shut; echo a > up/b/c/a; cp -r up new; cp -r up shut; ln -s up/b far; ln -s far two; chmod 311 shut",
+            );
+            std::fs::write(scratch.at.join("change"), change).unwrap();
+            let mut worker = start(&settings, &scratch.at);
+            let mut asks = |orders: &[&str]| {
+                orders.iter().for_each(|order| assert_eq!(worker.ask(order), "ok", "{what}: {order}"));
+            };
+            let read = format!("read {path}");
+            asks(&["begin one", &read]);
+            if is_by_the_work {
+                asks(&["runs /bin/sh change", "end one"]);
+            } else {
+                asks(&["end one"]);
+                sh(&scratch.at, change);
+            }
+            asks(&["begin two", &read]);
+            sh(&scratch.at, &format!("mv {dir} away; mkdir {dir}; echo z > {dir}/a"));
+            asks(&[&format!("runs /bin/cat {path}")]);
+            sh(&scratch.at, &format!("rm -r {dir}; mv away {dir}"));
+            asks(&["end two"]);
+            let gaps = worker.watched.seen("two", &[], &[]).gaps;
+            let is_seen = gaps.iter().any(|gap| gap.starts_with(&format!("moved: {path}: ")));
+            assert!(is_seen, "{what}, by the work {is_by_the_work}: {gaps:?}");
+            worker.end();
+            sh(&scratch.at, "chmod 755 shut");
+        }
+    }
+}
+
+/// The unit moves a directory that it made, and what it makes there afterwards is its own under the new name.
+#[test]
+fn what_a_unit_makes_in_a_directory_that_it_moved_is_no_gap() {
+    let (scratch, settings) = ready("came-after-the-move");
     let mut worker = start(&settings, &scratch.at);
-    for order in ["begin one", "read up/b/c/a", "end one"] {
+    let lists = ["begin one", "dir own", "dir own/sub", "list own", "list own/sub"];
+    for order in lists.into_iter().chain(["runs /bin/mv own other", "make other/x", "make other/sub/x", "end one"]) {
         assert_eq!(worker.ask(order), "ok", "{order}");
     }
     assert_eq!(worker.watched.seen("one", &[], &[]).gaps, Vec::<String>::new());
-    sh(&scratch.at, "mv up old; mkdir -p up/b/c; echo b > up/b/c/a");
-    for order in ["begin two", "read up/b/c/a"] {
-        assert_eq!(worker.ask(order), "ok", "{order}");
-    }
-    sh(&scratch.at, "mv up/b/c away; mkdir up/b/c; echo z > up/b/c/a");
-    assert_eq!(worker.ask("runs /bin/cat up/b/c/a"), "ok");
-    sh(&scratch.at, "rm -r up/b/c; mv away up/b/c");
-    assert_eq!(worker.ask("end two"), "ok");
-    let gaps = worker.watched.seen("two", &[], &[]).gaps;
-    assert!(gaps.iter().any(|gap| gap.starts_with("moved: up/b/c/a: ")), "{gaps:?}");
     worker.end();
 }
 

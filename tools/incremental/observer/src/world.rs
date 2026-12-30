@@ -1016,9 +1016,6 @@ impl World {
         if is_link {
             self.close_below(&mut state, path);
         }
-        if is_link {
-            state.watch.forget_paths();
-        }
         state.owned.make(path, who, true, is_link);
     }
 
@@ -1092,9 +1089,6 @@ impl World {
         }
         self.close(&mut state, tid, path);
         self.close_listing(&mut state, path);
-        if leads {
-            state.watch.forget_paths();
-        }
         state.owned.take(path, who, leads);
     }
 
@@ -1195,8 +1189,9 @@ impl World {
             let to = real(&mut state, to);
             state.bound.insert(to, by);
         }
-        if is_dir || is_link {
-            state.watch.forget_paths();
+        if is_dir {
+            let [from, to] = [from, to].map(|path| join(&state.owned.real_dir(split(path).0), split(path).1));
+            state.watch.moves(&from, &to);
         }
         state.owned.rename(from, to, who, is_new, is_link, is_dir);
     }

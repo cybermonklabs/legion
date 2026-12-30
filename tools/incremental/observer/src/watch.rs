@@ -72,10 +72,12 @@ pub struct Watch {
     list: Option<i32>,
     dirs: HashMap<i32, Dir>,
     /// The watch at each path.
-    at: HashMap<Vec<u8>, i32>,
+    at: BTreeMap<Vec<u8>, i32>,
     /// The directories whose way is watched up to the root, each with the first one on it that is not.
-    ways: HashMap<Vec<u8>, Option<Unwatched>>,
-    /// Where a directory is that the work asked for by a link: the place, and the path by which it asked.
+    ways: BTreeMap<Vec<u8>, Option<Unwatched>>,
+    /// Those paths of both that go through a link.
+    by_link: HashSet<Vec<u8>>,
+    /// Where a directory is that the work asked for by a link, and where each link on that way is, with the path by which it asked.
     led: HashSet<(Vec<u8>, Vec<u8>)>,
     pub counts: Counts,
 }
@@ -87,6 +89,11 @@ pub type Unwatched = (Vec<u8>, i32);
 fn unwatched(dir: &[u8], error: i32) -> Option<Unwatched> {
     let is_full = matches!(error, ENOSPC | EMFILE | ENFILE | ENOMEM);
     (error != ENOSYS).then(|| (if is_full { Vec::new() } else { dir.to_vec() }, error))
+}
+
+/// Whether a directory is at this path itself, and no link to one.
+fn is_dir(path: &[u8]) -> bool {
+    answer::stat(path, false).is_ok_and(|there| there.st_mode & S_IFMT == S_IFDIR)
 }
 
 impl Watch {
@@ -122,7 +129,11 @@ impl Watch {
         }
         self.counts.watches += 1;
         let dir = self.dirs.entry(number).or_default();
-        for path in [Some(path.to_vec()), crate::mem::realpath(path)].into_iter().flatten() {
+        let real = crate::mem::realpath(path);
+        if real.as_deref() != Some(path) {
+            self.by_link.insert(path.to_vec());
+        }
+        for path in [Some(path.to_vec()), real].into_iter().flatten() {
             if !dir.paths.contains(&path) {
                 dir.paths.push(path);
             }
@@ -161,15 +172,21 @@ impl Watch {
         if let Some(known) = self.ways.get(dir) {
             return known.clone();
         }
-        let real = crate::mem::realpath(dir).filter(|real| real != dir);
-        self.led.extend(real.iter().map(|real| (real.clone(), dir.to_vec())));
-        let there = real.and_then(|real| self.watches_way(&real));
-        let lacks = self.watches_way(dir).or(there);
+        let links = answer::links(dir, true);
+        if links.is_empty() {
+            return self.watches_way(dir);
+        }
+        let mut lacks = None;
+        for at in links.into_iter().chain(crate::mem::realpath(dir)) {
+            lacks = lacks.or(self.watches_way(&at));
+            self.led.insert((at, dir.to_vec()));
+        }
+        self.by_link.insert(dir.to_vec());
         self.ways.insert(dir.to_vec(), lacks.clone());
         lacks
     }
 
-    /// Watches each directory from the root to this one, as a name in the one above it.
+    /// Watches each directory from the root to this path, and in it the name that the path has there.
     fn watches_way(&mut self, dir: &[u8]) -> Option<Unwatched> {
         let mut new = Vec::new();
         let mut at = dir;
@@ -185,6 +202,10 @@ impl Watch {
                     self.counts.ways += 1;
                     self.dirs.entry(number).or_default().on_the_way.insert(name.to_vec());
                 }
+                // The first one that is missing is a name in one that is there.
+                Err(ENOENT | ENOTDIR) => {}
+                // A directory tells itself that it was moved or taken away.
+                Err(_) if is_dir(at) && self.dir(at).is_ok() => {}
                 Err(error) => lacks = lacks.or_else(|| unwatched(above, error)),
             }
             self.ways.insert(at.to_vec(), lacks.clone());
@@ -213,10 +234,35 @@ impl Watch {
         }
     }
 
-    /// The paths can lead elsewhere from now on.
-    pub fn forget_paths(&mut self) {
-        self.at.clear();
-        self.ways.clear();
+    /// What is at this path is another one now, or nothing, so what is watched below it is in the old one. A path that goes by a link
+    /// can come through there too.
+    fn forget(&mut self, path: &[u8]) {
+        let from = join(path, b"");
+        let is_below = |at: &&Vec<u8>| at.starts_with(&from);
+        let mut gone: Vec<_> = self.by_link.drain().collect();
+        gone.push(path.to_vec());
+        gone.extend(self.at.range(from.clone()..).map(|(at, _)| at).take_while(is_below).cloned());
+        gone.extend(self.ways.range(from.clone()..).map(|(at, _)| at).take_while(is_below).cloned());
+        for at in &gone {
+            self.at.remove(at);
+            self.ways.remove(at);
+        }
+    }
+
+    /// The paths by which the work asked for what is at these or below them.
+    fn asked_through(&self, paths: &[Vec<u8>]) -> Vec<Vec<u8>> {
+        let is_there = |real: &[u8]| paths.iter().any(|path| below(real, path));
+        let by_link = self.led.iter().filter(|(real, _)| is_there(real)).map(|(_, asked)| asked);
+        by_link.chain(paths).cloned().collect()
+    }
+
+    /// The work moves a directory. It is the same one, and what comes to it from now on has the new name.
+    pub fn moves(&mut self, from: &[u8], to: &[u8]) {
+        for dir in self.dirs.values_mut() {
+            let new = dir.paths.iter().filter(|path| below(path, from)).map(|path| [to, &path[from.len()..]].concat());
+            let new: Vec<_> = new.filter(|path| !dir.paths.contains(path)).collect();
+            dir.paths.extend(new);
+        }
     }
 
     /// The names that came or went since the last time.
@@ -243,15 +289,24 @@ impl Watch {
 
     fn one(&mut self, number: i32, mask: u32, name: &[u8]) -> Option<News> {
         if mask & IN_Q_OVERFLOW != 0 {
-            self.forget_paths();
+            (self.at, self.ways) = Default::default();
             return Some(News::Lost(self.dirs.values().flat_map(|dir| dir.of.iter().copied()).collect()));
         }
         if mask & (IN_IGNORED | IN_DELETE_SELF | IN_MOVE_SELF) != 0 {
-            self.at.retain(|_, at| *at != number);
+            let paths = self.dirs.get(&number).map(|dir| dir.paths.clone()).unwrap_or_default();
+            for path in &paths {
+                if self.at.get(path) == Some(&number) {
+                    self.forget(path);
+                }
+            }
             if mask & IN_IGNORED != 0 {
                 self.dirs.remove(&number);
+                return None;
             }
-            return None;
+            return paths.first().map(|path| split(path).1.to_vec()).map(|name| {
+                let through = self.asked_through(&paths);
+                News::Name(Came { paths, name, listed: Vec::new(), absent: Vec::new(), through, of: Vec::new() })
+            });
         }
         let dir = self.dirs.get(&number)?;
         let absent = dir.absent.get(name).cloned().unwrap_or_default();
@@ -263,11 +318,9 @@ impl Watch {
         let (listed, of) = (dir.listed.clone(), dir.of.clone());
         let mut through = Vec::new();
         if is_on_the_way {
-            let is_there = |real: &[u8]| paths.iter().any(|path| below(real, path));
-            through.extend(self.led.iter().filter(|(real, _)| is_there(real)).map(|(_, asked)| asked.clone()));
-            through.extend(paths.iter().cloned());
+            through = self.asked_through(&paths);
             // Another directory can be there from now on, and what is watched below it is in the old one.
-            self.forget_paths();
+            paths.iter().for_each(|path| self.forget(path));
         }
         Some(News::Name(Came { paths, name: name.to_vec(), listed, absent, through, of }))
     }
