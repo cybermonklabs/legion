@@ -1096,7 +1096,8 @@ async function auditsAt(page: Page, scene: LayoutItems, width: number): Promise<
   if (width === 1440) {
     const fault = await more.evaluateHandle((button) => {
       const style = document.createElement("style");
-      style.textContent = '[data-inbox-head] button[aria-label="More"] { height: 40px !important; }';
+      style.textContent =
+        '[data-inbox-head] button[aria-label="More"] { height: 40px !important; }';
       button.ownerDocument.head.append(style);
       return style;
     });
