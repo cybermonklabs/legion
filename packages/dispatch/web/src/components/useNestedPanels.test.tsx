@@ -101,7 +101,7 @@ test("after Shift+Tab out of a list, Escape closes the filter panel and puts the
   }
 });
 
-test("a list the focus has left never holds the filter panel open: Escape closes both, and the next open starts with no list open", async () => {
+test("Escape closes a list the focus has left, then the filter panel, and the next open starts with no list open", async () => {
   const user = userEvent.setup();
   const view = render(<FilterPanel />);
   try {
@@ -111,6 +111,9 @@ test("a list the focus has left never holds the filter panel open: Escape closes
     await user.click(within(panel).getByRole("button", { name: "Project" }));
     act(() => within(panel).getByRole("button", { name: "Author" }).focus());
     expect(screen.getByRole("dialog", { name: "Project" })).toBeTruthy();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Project" })).not.toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Filter" })).toBeTruthy();
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(trigger).toHaveFocus();

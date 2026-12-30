@@ -8,23 +8,25 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
 func (s *server) getDeliverySettings(w http.ResponseWriter, r *http.Request) {
-	settings, err := delivery.GetSettings(r.Context(), s.deps.Store.Pool)
+	settings, err := delivery.GetSettings(r.Context(), s.Deps.Store.Pool)
 	if err != nil {
 		if errors.Is(err, delivery.ErrNoSettings) {
-			WriteJSON(w, http.StatusOK, nil)
+			core.WriteJSON(w, http.StatusOK, nil)
 			return
 		}
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, settings)
+	core.WriteJSON(w, http.StatusOK, settings)
 }
 
 type deliverySettingsInput struct {
@@ -43,18 +45,18 @@ type deliverySettingsInput struct {
 
 func (s *server) putDeliverySettings(w http.ResponseWriter, r *http.Request) {
 	var input deliverySettingsInput
-	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, r, err)
+	if err := core.DecodeJSON(r, &input); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	actor, ok := s.requireActor(w, r, input.Actor)
+	actor, ok := s.RequireActor(w, r, input.Actor)
 	if !ok {
 		return
 	}
 	warnDeliverySettingsLoneCR(r, &input)
-	repoOwner, repoName, err := parseSourceRepo(input.DeployRepo)
+	repoOwner, repoName, err := core.ParseSourceRepo(input.DeployRepo)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	workflows := [...]struct {
@@ -66,22 +68,22 @@ func (s *server) putDeliverySettings(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, workflow := range workflows {
 		if strings.TrimSpace(*workflow.path) == "" {
-			writeError(w, r, apicode.DeliverySettingsInput, workflow.field+" is required")
+			core.WriteError(w, r, apicode.DeliverySettingsInput, workflow.field+" is required")
 			return
 		}
 	}
 	if len(input.PopulationAuthors) == 0 {
-		writeError(w, r, apicode.DeliverySettingsInput, "population_authors must name at least one author")
+		core.WriteError(w, r, apicode.DeliverySettingsInput, "population_authors must name at least one author")
 		return
 	}
 	productionJobNames, refusal := trimmedProductionJobNames(input.ProductionJobNames)
 	if refusal != "" {
-		writeError(w, r, apicode.DeliverySettingsInput, refusal)
+		core.WriteError(w, r, apicode.DeliverySettingsInput, refusal)
 		return
 	}
 
 	ctx := r.Context()
-	client := s.deps.GitHub
+	client := s.Deps.GitHub
 	source, err := client.CheckSource(ctx, repoOwner, repoName)
 	var token string
 	if err == nil {
@@ -89,10 +91,10 @@ func (s *server) putDeliverySettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		if errors.Is(err, githubapp.ErrNoAppKey) || errors.Is(err, githubapp.ErrNoInstallation) || errors.Is(err, githubapp.ErrNoContentsRead) {
-			writeError(w, r, apicode.DeliverySettingsAccess, err.Error())
+			core.WriteError(w, r, apicode.DeliverySettingsAccess, err.Error())
 			return
 		}
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 
@@ -103,26 +105,26 @@ func (s *server) putDeliverySettings(w http.ResponseWriter, r *http.Request) {
 			limited, rateLimited := githubapp.AsRateLimit(err)
 			switch {
 			case rateLimited || (ok && status.Status >= http.StatusInternalServerError):
-				refusal := errorf(apicode.GitHubUnreadable, "GitHub did not answer the read of %s %q: %s. Nothing was saved", workflow.field, *workflow.path, gitHubReason(err))
+				refusal := core.Errorf(apicode.GitHubUnreadable, "GitHub did not answer the read of %s %q: %s. Nothing was saved", workflow.field, *workflow.path, githubapp.Reason(err))
 				if rateLimited && limited.Wait > 0 {
-					refusal.retryAfter = ratelimit.RetryAfterSeconds(limited.Wait)
+					refusal.RetryAfter = ratelimit.RetryAfterSeconds(limited.Wait)
 				}
-				s.writeHandlerError(w, r, refusal)
+				s.WriteHandlerError(w, r, refusal)
 				return
 			case ok && status.Status == http.StatusNotFound:
-				writeError(w, r, apicode.DeliverySettingsInput, fmt.Sprintf("%s %q was not found in %s/%s", workflow.field, *workflow.path, repoOwner, repoName))
+				core.WriteError(w, r, apicode.DeliverySettingsInput, fmt.Sprintf("%s %q was not found in %s/%s", workflow.field, *workflow.path, repoOwner, repoName))
 				return
 			case ok && status.Status == http.StatusForbidden:
-				writeError(w, r, apicode.DeliverySettingsAccess, fmt.Sprintf("the GitHub App cannot read the workflows of %s/%s: %s", repoOwner, repoName, gitHubReason(err)))
+				core.WriteError(w, r, apicode.DeliverySettingsAccess, fmt.Sprintf("the GitHub App cannot read the workflows of %s/%s: %s", repoOwner, repoName, githubapp.Reason(err)))
 				return
 			}
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		*workflow.path = path
 	}
 
-	settings, err := delivery.PutSettings(ctx, s.deps.Store.Pool, delivery.DeliverySettings{
+	settings, err := delivery.PutSettings(ctx, s.Deps.Store.Pool, delivery.DeliverySettings{
 		DeployRepo:              repoOwner + "/" + repoName,
 		DeployWorkflowPath:      input.DeployWorkflowPath,
 		ProductionJobNames:      productionJobNames,
@@ -135,10 +137,10 @@ func (s *server) putDeliverySettings(w http.ResponseWriter, r *http.Request) {
 		PRChecksRollupJobName:   optionalJobName(input.PRChecksRollupJobName),
 	}, actor)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, settings)
+	core.WriteJSON(w, http.StatusOK, settings)
 }
 
 func optionalJobName(name *string) *string {
@@ -165,7 +167,7 @@ func warnDeliverySettingsLoneCR(r *http.Request, input *deliverySettingsInput) {
 		{"pr_checks_rollup_job_name", input.PRChecksRollupJobName},
 	} {
 		if text.value != nil {
-			warnOfALoneCR(r, text.name, *text.value)
+			apiform.WarnLoneCR(r.Context(), text.name, *text.value)
 		}
 	}
 	for _, list := range []struct {
@@ -176,7 +178,7 @@ func warnDeliverySettingsLoneCR(r *http.Request, input *deliverySettingsInput) {
 		{"population_authors", input.PopulationAuthors},
 		{"excluded_repos", input.ExcludedRepos},
 	} {
-		warnOfALoneCR(r, list.name, list.values...)
+		apiform.WarnLoneCR(r.Context(), list.name, list.values...)
 	}
 }
 
