@@ -34,8 +34,9 @@ const (
 func repairSHA(n int) string { return fmt.Sprintf("%040x", 0xc0000000+n) }
 
 type gitHubAnswer struct {
-	status int
-	body   string
+	status  int
+	body    string
+	headers http.Header
 }
 
 type repairClock struct {
@@ -131,6 +132,13 @@ func (rig *repairRig) newStep() *cievents.RepairStep {
 }
 
 func (rig *repairRig) answer(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet && r.URL.Path == "/rate_limit" {
+		// The repair reads the installation's counts before its first read of a pass.
+		reset := time.Now().Add(time.Hour).Unix()
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"resources":{"core":{"limit":15000,"used":1,"remaining":14999,"reset":%d},"graphql":{"limit":12500,"used":1,"remaining":12499,"reset":%d}}}`, reset, reset)
+		return
+	}
 	key := r.Method + " " + r.URL.Path
 	if page := r.URL.Query().Get("page"); page != "" {
 		key += "?page=" + page
@@ -160,6 +168,9 @@ func (rig *repairRig) answer(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
 		return
+	}
+	for name, values := range a.headers {
+		w.Header()[name] = values
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(a.status)
