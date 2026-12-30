@@ -34,16 +34,6 @@ func deploymentSchemaDatabase(t *testing.T) (*store.Store, pmdoc.Schema) {
 	return database, deployment
 }
 
-func latestVersionDigest(t *testing.T, service *Service, id string) string {
-	t.Helper()
-	var digest string
-	if err := service.store.Pool.QueryRow(context.Background(), `select f.schema_digest from artifact_version_forms f
-		join artifact_versions v on v.id = f.version_id where v.artifact_id = $1 order by v.number desc limit 1`, id).Scan(&digest); err != nil {
-		t.Fatalf("read the stored spelling's schema: %v", err)
-	}
-	return digest
-}
-
 //nolint:paralleltest // it installs block schemas for the whole process.
 func TestAfterAnInstallTheStoredTextReadAndAResidentReadAgree(t *testing.T) {
 	useCalloutKindUncreatable(t)
