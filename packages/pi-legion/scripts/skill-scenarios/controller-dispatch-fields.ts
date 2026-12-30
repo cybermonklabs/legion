@@ -52,7 +52,7 @@ const BODY = exclusions(
     "routing or membership",
   ],
   [
-    "advances.[] after artifact artifact_id ask_id blocked_by.[] check components.ids.[] folded_into id issue key needs.[] needs_add.[] needs_remove.[] parent project project.[] projects.[] team_run under",
+    "advances.[] after artifact artifact_id ask_id blocked_by.[] check components.ids.[] folded_into id issue key needs.[] needs_add.[] needs_remove.[] parent project project.[] projects.[] responds_to team_run under",
     "references to other records",
   ],
   [

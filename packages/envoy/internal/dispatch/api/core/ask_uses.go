@@ -58,15 +58,29 @@ func (s askServer) HoldAsk(ctx context.Context, tx pgx.Tx, askID string, write a
 }
 
 func (s askServer) PlaceUnder(ctx context.Context, tx pgx.Tx, issue string, under asking.Under, askID string, at time.Time) (*asks.Under, error) {
-	place, err := askUnderPlace(ctx, tx, under.Reader, issue, &under.Address)
-	if err != nil || place == nil {
-		return nil, err
-	}
-	rank, err := afterKey(ctx, tx, issue, under.Address, under.After, graphstore.KindAsk, askID, at)
+	responds, err := readRespondsTo(ctx, tx, under.Reader, issue, under.RespondsTo, "the ask")
 	if err != nil {
 		return nil, err
 	}
-	return &asks.Under{Kind: place.kind, ID: place.id, Address: place.ref, Rank: rank}, nil
+	address := under.Address
+	if responds != nil && under.Address == "" {
+		address = responds.parentAddress
+	} else if err := responds.refuseUnder(address); err != nil {
+		return nil, err
+	}
+	place, err := askUnderPlace(ctx, tx, under.Reader, issue, &address)
+	if err != nil || place == nil {
+		return nil, err
+	}
+	rank, err := treePlaceKey(ctx, tx, issue, address, under.After, responds, graphstore.KindAsk, askID, at)
+	if err != nil {
+		return nil, err
+	}
+	placed := &asks.Under{Kind: place.kind, ID: place.id, Address: place.ref, Rank: rank}
+	if responds != nil {
+		placed.RespondsKind, placed.RespondsID = responds.kind, responds.id
+	}
+	return placed, nil
 }
 
 func (s askServer) RefuseDeleted(document *asks.Document) error {

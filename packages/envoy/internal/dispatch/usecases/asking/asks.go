@@ -49,10 +49,12 @@ type Server interface {
 	RefuseDeletedScope(ctx context.Context, tx store.Tx, ask asks.Ask) error
 
 	// PlaceUnder reads, under the owner's lock that the transaction holds, the node of the issue's
-	// conversation tree that a new ask names as the node it is written under, and with after the
-	// place key of the new ask askID, made at at, among the nodes right under it. It refuses an
-	// address that names no node of the issue that the reader may read, and an after that names no
-	// node right under it, in the same words whatever the cause.
+	// conversation tree that a new ask names as the node it is written under, or else the node that
+	// the row its responds_to names stands right under, with that row; and with after, or else with
+	// responds_to, the place key of the new ask askID, made at at, among the nodes right under that
+	// node. It refuses an address that names no node of the issue that the reader may read, an after
+	// that names no node right under it, and a responds_to that names no ask or comment right under
+	// it, each in the same words whatever the cause.
 	PlaceUnder(ctx context.Context, tx store.Tx, issue string, under Under, askID string, at time.Time) (*asks.Under, error)
 
 	// Quote anchors a new ask on the text that it quotes.

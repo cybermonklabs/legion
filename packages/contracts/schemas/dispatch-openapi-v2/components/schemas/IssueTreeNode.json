@@ -114,6 +114,9 @@
     "resolution": {
       "$ref": "#/components/schemas/IssueTreeResolution"
     },
+    "responds_to": {
+      "type": "string"
+    },
     "revision": {
       "type": "string"
     },

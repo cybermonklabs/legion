@@ -95,7 +95,11 @@ func conversationPost(kind, id, of string) string {
 	return `(case when ` + kind + ` = '` + of + `' then ` + id + ` end)::uuid`
 }
 
-func conversationParent(kind, id string) string {
+// ConversationParentSQL reads the node the conversation read stands the post or node kind/id under,
+// as kind, id and placed: the comment a comment answers or replies to, else the ask it answers,
+// the message a message replies to, else the node its current part_of names, placed. It reads no
+// row for a root with no place of its own, which the read stands under the issue.
+func ConversationParentSQL(kind, id string) string {
 	return `select above.kind, above.id, above.placed from (
 		select 'comment'::text as kind, coalesce(c.answers, c.reply_to)::text as id, false as placed, null::bigint as seq
 		from comments c where c.id = ` + conversationPost(kind, id, "comment") + ` and coalesce(c.answers, c.reply_to) is not null
@@ -137,7 +141,7 @@ func conversationChildren(kind, id string) string {
 				and t.to_kind <> '`+graphstore.KindValue+`' and t.from_kind in (`+conversationPlacedKinds+`)`) + `
 		) placed
 		where placed.asserted and ` + kind + ` in (` + conversationParentKinds + `)
-			and exists (select from (` + conversationParent("placed.from_kind", "placed.from_id") + `) above
+			and exists (select from (` + ConversationParentSQL("placed.from_kind", "placed.from_id") + `) above
 				where above.placed and above.kind = ` + kind + ` and above.id = ` + id + `)`
 }
 
@@ -156,18 +160,18 @@ var conversationWalk = `with recursive owned as materialized (
 	select owned.kind, owned.id from owned
 	union
 	select above.kind, above.id from up u
-	cross join lateral (` + conversationParent("u.kind", "u.id") + `) above
+	cross join lateral (` + ConversationParentSQL("u.kind", "u.id") + `) above
 	where above.kind <> '` + graphstore.KindIssue + `'
 ), roots as (
 	select placed.from_kind as kind, placed.from_id as id, true as placed
 	from (` + graphstore.CurrentTupleRead(`t.from_kind, t.from_id`, `t.from_kind, t.from_id, t.asserted`,
 	`t.to_kind = '`+graphstore.KindIssue+`' and t.to_id = $1 and t.kind = '`+graphstore.TuplePartOf+`'
 		and t.from_kind in (`+conversationPostKinds+`, '`+graphstore.KindConstraint+`')`) + `) placed
-	where placed.asserted and exists (select from (` + conversationParent("placed.from_kind", "placed.from_id") + `) above
+	where placed.asserted and exists (select from (` + ConversationParentSQL("placed.from_kind", "placed.from_id") + `) above
 		where above.kind = '` + graphstore.KindIssue + `' and above.id = $1)
 	union all
 	select u.kind, u.id, false from up u
-	where u.kind in (` + conversationPostKinds + `) and not exists (` + conversationParent("u.kind", "u.id") + `)
+	where u.kind in (` + conversationPostKinds + `) and not exists (` + ConversationParentSQL("u.kind", "u.id") + `)
 ), walk(kind, id, parent_kind, parent_id, placed) as (
 	select r.kind, r.id, '` + graphstore.KindIssue + `'::text, $1::text, r.placed from roots r
 	where case r.kind
@@ -236,7 +240,8 @@ var conversationBodies = `select k.position, k.kind, k.id,
 	c.anchor is not null, coalesce(c.anchor->>'quote', ''), document.issue_key, document.project_key, document.session_id,
 	document.slug, document.kind, document.is_primary, document.seen, document.gone,
 	coalesce(removal.who, retraction.who), coalesce(removal.at, retraction.at),
-	coalesce(c.deleted_at, m.deleted_at), coalesce(c.deleted_by, m.deleted_by)
+	coalesce(c.deleted_at, m.deleted_at), coalesce(c.deleted_by, m.deleted_by),
+	responds.to_kind, responds.to_id
 	from unnest($1::text[], $2::text[], $3::text[], $4::text[]) with ordinality k(kind, id, above_kind, above_id, position)
 	left join graph_nodes n on n.kind = k.kind and n.id = k.id
 	left join comments c on c.id = (case when k.kind = 'comment' then k.id end)::uuid
@@ -293,6 +298,13 @@ var conversationBodies = `select k.position, k.kind, k.id,
 			when 'message' then (select pm.author from messages pm where pm.id = k.above_id::uuid)
 		end as author
 	) above on true
+	left join lateral (
+		select r.to_kind, r.to_id from (` + graphstore.RespondsToSQL("k.kind", "k.id") + `) r
+		where k.kind in ('` + graphstore.KindAsk + `', '` + graphstore.KindComment + `') and case r.to_kind
+			when '` + graphstore.KindAsk + `' then ` + refs.VisibleKind(graphstore.KindAsk, "r.to_id", "$5") + `
+			when '` + graphstore.KindComment + `' then ` + refs.VisibleKind(graphstore.KindComment, "r.to_id", "$5") + `
+			else false end
+	) responds on true
 	order by k.position`
 
 const (
@@ -453,7 +465,7 @@ func (s *StoreSource) conversationOrder(walked []conversationWalked) []conversat
 		counts[above]++
 		if node.placed && (node.kind == graphstore.KindAsk || node.kind == graphstore.KindComment) &&
 			above == (end{node.parentKind, node.parentID}) {
-			order[index].under = conversationAddress(s.issue, node.parentKind, node.parentID)
+			order[index].under = ConversationAddress(s.issue, node.parentKind, node.parentID)
 		}
 		drawn[index] = here
 	}
@@ -463,7 +475,9 @@ func (s *StoreSource) conversationOrder(walked []conversationWalked) []conversat
 	return order
 }
 
-func conversationAddress(issue, kind, id string) string {
+// ConversationAddress is the canonical dispatch:// address of the node kind/id of the issue's
+// conversation tree, or "" for a kind that stands in no tree.
+func ConversationAddress(issue, kind, id string) string {
 	switch kind {
 	case graphstore.KindIssue:
 		return "dispatch://" + id
@@ -495,13 +509,13 @@ func (s *StoreSource) conversationNodes(ctx context.Context, listed []conversati
 		var madeAt *time.Time
 		var editedAt, removedAt, deletedAt *time.Time
 		var author, aboveAuthor, attributes, values, answer, nodeAnswer, resolution, removedBy, deletedBy []byte
-		var askState, revision *string
+		var askState, revision, respondsKind, respondsID *string
 		var serves []string
 		var on conversationAnchor
 		if err := rows.Scan(&position, &kind, &id, &text, &supertag, &state, &visibility, &madeAt, &author, &editedAt,
 			&attributes, &values, &askState, &answer, &nodeAnswer, &resolution, &serves, &revision, &aboveWords, &aboveAuthor,
 			&on.anchored, &on.quote, &on.issue, &on.project, &on.session, &on.slug, &on.kind, &on.primary, &on.seen, &on.gone,
-			&removedBy, &removedAt, &deletedAt, &deletedBy); err != nil {
+			&removedBy, &removedAt, &deletedAt, &deletedBy, &respondsKind, &respondsID); err != nil {
 			return nil, fmt.Errorf("read a conversation node of %s: %w", s.issue, err)
 		}
 		who, err := conversationActor(author)
@@ -548,6 +562,9 @@ func (s *StoreSource) conversationNodes(ctx context.Context, listed []conversati
 		}
 		if revision != nil {
 			n.Revision = *revision
+		}
+		if respondsKind != nil && respondsID != nil {
+			n.RespondsTo = ConversationAddress(s.issue, *respondsKind, *respondsID)
 		}
 		if who.Kind != "" {
 			n.Author = append(n.Author, who)
