@@ -22,4 +22,11 @@ paths:
   - packages/envoy/internal/dispatch/api/apicode/asks_conditions.go
   - packages/envoy/internal/dispatch/api/apitest/testserver_asks.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/testserver_asks.go
+  - packages/envoy/internal/dispatch/api/apitest/module_asks.go
+  - packages/envoy/internal/dispatch/api/apitest/testserver/module_asks.go
+  - packages/envoy/internal/dispatch/api/testdata/issue_key_census/asks.txt
+  - packages/envoy/internal/dispatch/api/tests/documents/module_asks_test.go
+  - packages/envoy/internal/dispatch/api/tests/issues/module_asks_test.go
+  - packages/envoy/internal/dispatch/api/tests/rest/module_asks_test.go
+  - packages/envoy/internal/dispatch/api/tests/routes/module_asks_test.go
 ---
