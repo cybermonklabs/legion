@@ -7,6 +7,19 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 	"maps"
 	"net/http"
 	"net/url"
@@ -16,97 +29,89 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/google/uuid"
-
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
 const callerSessionOfPerson = "session-person"
 
-var sideBySideCallers = sync.OnceValue(func() []capturedCaller {
-	return []capturedCaller{
-		{id: sidebyside.CallerElsewhere, what: "the broker token of the request's own session, named for " + callerOtherProject + " alone",
-			present: callerBrokered(func(_ *testing.T, w *callerWorld, target callerTarget) string {
-				session := cmp.Or(target.session, w.session)
-				if target.person {
-					return w.personSessionToken(session, "alice", []string{callerOtherProject}, false)
+var sideBySideCallers = sync.OnceValue(func() []callerfixture.CapturedCaller {
+	return []callerfixture.CapturedCaller{
+		{Id: sidebyside.CallerElsewhere, What: "the broker token of the request's own session, named for " + callerfixture.CallerOtherProject + " alone",
+			Present: callerfixture.CallerBrokered(func(_ *testing.T, w *callerfixture.CallerWorld, target callerfixture.CallerTarget) string {
+				session := cmp.Or(target.Session, w.Session)
+				if target.Person {
+					return w.PersonSessionToken(session, "alice", []string{callerfixture.CallerOtherProject}, false)
 				}
-				return w.sessionToken(session, "dispatch.write", []string{callerOtherProject})
+				return w.SessionToken(session, "dispatch.write", []string{callerfixture.CallerOtherProject})
 			})},
-		{id: callerSessionOfPerson, what: "the broker token of the request's own session, acting for alice under the project scope person",
-			only: []string{"PATCH /api/v1/priorities/{id}", "PATCH /api/v2/priorities/{id}"},
-			present: callerBrokered(func(_ *testing.T, w *callerWorld, target callerTarget) string {
-				return w.personSessionToken(cmp.Or(target.session, w.session), "alice", target.projects, false)
+		{Id: callerSessionOfPerson, What: "the broker token of the request's own session, acting for alice under the project scope person",
+			Only: []string{"PATCH /api/v1/priorities/{id}", "PATCH /api/v2/priorities/{id}"},
+			Present: callerfixture.CallerBrokered(func(_ *testing.T, w *callerfixture.CallerWorld, target callerfixture.CallerTarget) string {
+				return w.PersonSessionToken(cmp.Or(target.Session, w.Session), "alice", target.Projects, false)
 			})},
-		{id: "personal-unknown", what: "a personal token no row holds",
-			present: callerPresentsBearer(func(*testing.T, *callerWorld, callerTarget) string {
+		{Id: "personal-unknown", What: "a personal token no row holds",
+			Present: callerfixture.CallerPresentsBearer(func(*testing.T, *callerfixture.CallerWorld, callerfixture.CallerTarget) string {
 				return access.PersonalAgentTokenPrefix + strings.Repeat("A", 43)
 			})},
-		{id: "personal-revoked", what: "alice's personal token that she revoked",
-			present: callerPresentsBearer(func(t *testing.T, w *callerWorld, _ callerTarget) string { return w.endedTokens(t)["revoked_at"] })},
-		{id: "personal-expired", what: "alice's personal token that expired",
-			present: callerPresentsBearer(func(t *testing.T, w *callerWorld, _ callerTarget) string { return w.endedTokens(t)["expires_at"] })},
-		{id: "service-account-forged", what: "a service-account token whose signature does not verify",
-			present: callerPresentsBearer(func(_ *testing.T, w *callerWorld, _ callerTarget) string {
-				return w.serviceListed[:strings.LastIndex(w.serviceListed, ".")+1] + strings.Repeat("A", 342)
+		{Id: "personal-revoked", What: "alice's personal token that she revoked",
+			Present: callerfixture.CallerPresentsBearer(func(t *testing.T, w *callerfixture.CallerWorld, _ callerfixture.CallerTarget) string {
+				return callerWorldEndedTokens(w, t)["revoked_at"]
 			})},
-		{id: "broker-no-proof", what: "the broker token of the request's session, with no DPoP proof",
-			present: func(t *testing.T, w *callerWorld, send callerSend, target callerTarget) *http.Request {
-				request := w.brokered(t, send, w.sessionCaller(cmp.Or(target.session, w.session), target))
+		{Id: "personal-expired", What: "alice's personal token that expired",
+			Present: callerfixture.CallerPresentsBearer(func(t *testing.T, w *callerfixture.CallerWorld, _ callerfixture.CallerTarget) string {
+				return callerWorldEndedTokens(w, t)["expires_at"]
+			})},
+		{Id: "service-account-forged", What: "a service-account token whose signature does not verify",
+			Present: callerfixture.CallerPresentsBearer(func(_ *testing.T, w *callerfixture.CallerWorld, _ callerfixture.CallerTarget) string {
+				return w.ServiceListed[:strings.LastIndex(w.ServiceListed, ".")+1] + strings.Repeat("A", 342)
+			})},
+		{Id: "broker-no-proof", What: "the broker token of the request's session, with no DPoP proof",
+			Present: func(t *testing.T, w *callerfixture.CallerWorld, send callerfixture.CallerSend, target callerfixture.CallerTarget) *http.Request {
+				request := w.Brokered(t, send, w.SessionCaller(cmp.Or(target.Session, w.Session), target))
 				request.Header.Del("DPoP")
 				return request
 			}},
-		{id: "broker-other-key", what: "the broker token of the request's session, bound to another key than the one that signs its proof",
-			present: callerBrokered(func(_ *testing.T, w *callerWorld, target callerTarget) string {
-				return w.says(ciphertoken.Introspection{
-					Active: true, Session: cmp.Or(target.session, w.session), Person: "alice", ProjectScope: ciphertoken.ProjectScopeNamed,
-					Projects: []string{target.project}, Scope: "dispatch.write", ExpiresAt: time.Now().Add(apitest.PastTheRun).Unix(),
+		{Id: "broker-other-key", What: "the broker token of the request's session, bound to another key than the one that signs its proof",
+			Present: callerfixture.CallerBrokered(func(_ *testing.T, w *callerfixture.CallerWorld, target callerfixture.CallerTarget) string {
+				return w.Says(ciphertoken.Introspection{
+					Active: true, Session: cmp.Or(target.Session, w.Session), Person: "alice", ProjectScope: ciphertoken.ProjectScopeNamed,
+					Projects: []string{target.Project}, Scope: "dispatch.write", ExpiresAt: time.Now().Add(apitest.PastTheRun).Unix(),
 					ClientID: ciphertoken.ExchangeClientID, Thumbprint: strings.Repeat("A", 43),
 				})
 			})},
-		{id: "broker-unknown", what: "a broker token the broker does not know",
-			present: callerBrokered(func(*testing.T, *callerWorld, callerTarget) string { return "caller-token-nobody-minted" })},
-		{id: "deploys-only", what: "a deploys-only broker token",
-			present: callerAnswering(func(w *callerWorld, _ callerTarget) ciphertoken.Introspection {
-				return apitest.DeploysOnlyToken(w.key.Jkt)
+		{Id: "broker-unknown", What: "a broker token the broker does not know",
+			Present: callerfixture.CallerBrokered(func(*testing.T, *callerfixture.CallerWorld, callerfixture.CallerTarget) string {
+				return "caller-token-nobody-minted"
 			})},
-		{id: "delegation-only", what: "a delegated broker token: the Legion daemon of the request's project acting for alice's session",
-			present: callerBrokered(func(t *testing.T, w *callerWorld, target callerTarget) string {
+		{Id: "deploys-only", What: "a deploys-only broker token",
+			Present: callerAnswering(func(w *callerfixture.CallerWorld, _ callerfixture.CallerTarget) ciphertoken.Introspection {
+				return apitest.DeploysOnlyToken(w.Key.Jkt)
+			})},
+		{Id: "delegation-only", What: "a delegated broker token: the Legion daemon of the request's project acting for alice's session",
+			Present: callerfixture.CallerBrokered(func(t *testing.T, w *callerfixture.CallerWorld, target callerfixture.CallerTarget) string {
 				var answer ciphertoken.Introspection
-				if err := json.Unmarshal([]byte(apitest.DelegationWireAnswer(t, w.key.Jkt, cmp.Or(target.session, w.session))), &answer); err != nil {
+				if err := json.Unmarshal([]byte(apitest.DelegationWireAnswer(t, w.Key.Jkt, cmp.Or(target.Session, w.Session))), &answer); err != nil {
 					t.Fatalf("decode the delegated answer: %v", err)
 				}
-				answer.Projects, answer.Act.Subject = []string{target.project}, core.LegionDaemonSessionPrefixForTest+target.project
+				answer.Projects, answer.Act.Subject = []string{target.Project}, core.LegionDaemonSessionPrefixForTest+target.Project
 				answer.ExpiresAt = time.Now().Add(apitest.PastTheRun).Unix()
-				return w.says(answer)
+				return w.Says(answer)
 			})},
-		{id: "judge", what: "the Dispatch judge's read-only broker token",
-			present: callerAnswering(func(w *callerWorld, _ callerTarget) ciphertoken.Introspection {
-				answer := apitest.ReadOnlyToken(w.key.Jkt)
+		{Id: "judge", What: "the Dispatch judge's read-only broker token",
+			Present: callerAnswering(func(w *callerfixture.CallerWorld, _ callerfixture.CallerTarget) ciphertoken.Introspection {
+				answer := apitest.ReadOnlyToken(w.Key.Jkt)
 				answer.Session, answer.Service = "dispatch-judge", "dispatch-judge"
 				return answer
 			})},
-		{id: "legion-publisher", what: "the Legion publisher's read-only broker token",
-			present: callerAnswering(func(w *callerWorld, _ callerTarget) ciphertoken.Introspection {
-				answer := apitest.ReadOnlyToken(w.key.Jkt)
+		{Id: "legion-publisher", What: "the Legion publisher's read-only broker token",
+			Present: callerAnswering(func(w *callerfixture.CallerWorld, _ callerfixture.CallerTarget) ciphertoken.Introspection {
+				answer := apitest.ReadOnlyToken(w.Key.Jkt)
 				answer.Session, answer.Service = "legion-full-suite-publisher", "legion-full-suite-publisher"
 				return answer
 			})},
-		{id: "box-approve", what: "alice's box sign-in token that holds person and approve, on the routes that create a credential",
-			only: credentialMounts(),
-			present: callerAnswering(func(w *callerWorld, _ callerTarget) ciphertoken.Introspection {
-				answer := apitest.SignInApproveAnswer(w.key.Jkt)
+		{Id: "box-approve", What: "alice's box sign-in token that holds person and approve, on the routes that create a credential",
+			Only: credentialMounts(),
+			Present: callerAnswering(func(w *callerfixture.CallerWorld, _ callerfixture.CallerTarget) ciphertoken.Introspection {
+				answer := apitest.SignInApproveAnswer(w.Key.Jkt)
 				answer.Session, answer.Machine = "ses_caller_box00001", "callers-box"
 				return answer
 			})},
@@ -115,7 +120,7 @@ var sideBySideCallers = sync.OnceValue(func() []capturedCaller {
 
 func credentialMounts() []string {
 	var mounts []string
-	for _, route := range testserver.ReadOnlyTable() {
+	for _, route := range callerfixture.ComposedTable(true) {
 		if route.CreatesCredential || len(route.CreatesCredentialStates) > 0 {
 			mounts = append(mounts, route.Method+" "+route.Pattern)
 		}
@@ -123,27 +128,27 @@ func credentialMounts() []string {
 	return mounts
 }
 
-func callerAnswering(answer func(w *callerWorld, target callerTarget) ciphertoken.Introspection) func(*testing.T, *callerWorld, callerSend, callerTarget) *http.Request {
-	return callerBrokered(func(_ *testing.T, w *callerWorld, target callerTarget) string {
+func callerAnswering(answer func(w *callerfixture.CallerWorld, target callerfixture.CallerTarget) ciphertoken.Introspection) func(*testing.T, *callerfixture.CallerWorld, callerfixture.CallerSend, callerfixture.CallerTarget) *http.Request {
+	return callerfixture.CallerBrokered(func(_ *testing.T, w *callerfixture.CallerWorld, target callerfixture.CallerTarget) string {
 		answered := answer(w, target)
 		answered.ExpiresAt = time.Now().Add(apitest.PastTheRun).Unix()
-		return w.says(answered)
+		return w.Says(answered)
 	})
 }
 
-func sideBySideCaller(t *testing.T, id string) capturedCaller {
+func sideBySideCaller(t *testing.T, id string) callerfixture.CapturedCaller {
 	t.Helper()
-	for _, kind := range slices.Concat(capturedCallers, sideBySideCallers()) {
-		if kind.id == id {
+	for _, kind := range slices.Concat(callerfixture.CapturedCallers, sideBySideCallers()) {
+		if kind.Id == id {
 			return kind
 		}
 	}
 	t.Fatalf("no caller is named %q", id)
-	return capturedCaller{}
+	return callerfixture.CapturedCaller{}
 }
 
 type admittedCaller struct {
-	kind   capturedCaller
+	kind   callerfixture.CapturedCaller
 	answer sidebyside.Answer
 }
 
@@ -151,9 +156,9 @@ var admittedFirst = []string{"cookie", "iap", "personal-person-approve", "person
 
 func admittedOf(answers map[string]sidebyside.Answer) (string, bool) {
 	order := slices.Clone(admittedFirst)
-	for _, kind := range capturedCallers {
-		if kind.id != sidebyside.CallerNone {
-			order = append(order, kind.id)
+	for _, kind := range callerfixture.CapturedCallers {
+		if kind.Id != sidebyside.CallerNone {
+			order = append(order, kind.Id)
 		}
 	}
 	for _, id := range append(order, sidebyside.CallerNone) {
@@ -164,20 +169,20 @@ func admittedOf(answers map[string]sidebyside.Answer) (string, bool) {
 	return admittedFirst[0], false
 }
 
-func (w sideBySideWorld) generates() bool { return !w.server.public && !w.server.issueCreateScope }
+func (w sideBySideWorld) generates() bool { return !w.server.Public && !w.server.IssueCreateScope }
 
-func (w *callerWorld) endedTokens(t *testing.T) map[string]string {
+func callerWorldEndedTokens(w *callerfixture.CallerWorld, t *testing.T) map[string]string {
 	t.Helper()
-	if w.ended == nil {
-		w.ended = map[string]string{}
+	if w.Ended == nil {
+		w.Ended = map[string]string{}
 		for _, column := range []string{"revoked_at", "expires_at"} {
-			token := testserver.PersonalTokenOwnedBy(t, w.database, "alice", model.ScopePerson)
-			w.ended[column] = token
-			apitest.SeedExec(t, w.database, "the end of a personal token", `update agent_tokens set `+column+` = now() - interval '1 hour' where prefix = $1`,
+			token := testserver.PersonalTokenOwnedBy(t, w.Database, "alice", model.ScopePerson)
+			w.Ended[column] = token
+			apitest.SeedExec(t, w.Database, "the end of a personal token", `update agent_tokens set `+column+` = now() - interval '1 hour' where prefix = $1`,
 				token[len(access.PersonalAgentTokenPrefix):len(access.PersonalAgentTokenPrefix)+access.AgentTokenPrefixLengthForTest])
 		}
 	}
-	return w.ended
+	return w.Ended
 }
 
 var sideBySideHeaders = map[string]map[string][]string{
@@ -200,22 +205,22 @@ var sendHeaders = map[string][]string{
 	contracts.DispatchWebCapabilitiesHeader: {contracts.WebCapabilitySendAtCommit},
 }
 
-func sideBySideOptional(mount callerMount) []string {
-	if mount.socket {
+func sideBySideOptional(mount callerfixture.CallerMount) []string {
+	if mount.Socket {
 		return nil
 	}
 	headers := slices.Collect(maps.Keys(sideBySideHeaders[mount.Name()]))
-	if core.KeyedMethodForTest(mount.route) {
+	if core.KeyedMethodForTest(mount.Route) {
 		headers = append(headers, contracts.IdempotencyKeyHeader)
 	}
-	if mount.method != http.MethodGet {
+	if mount.Method != http.MethodGet {
 		headers = append(headers, contracts.GoingRunHeader)
 	}
 	var query []sidebyside.QueryKey
-	if !mount.route.NoSession {
+	if !mount.Route.NoSession {
 		query = append(query, sidebyside.QueryKey{Name: "session"})
 	}
-	if params := core.ApiRouteShapeForTest(mount.route).Params; params != nil {
+	if params := core.ApiRouteShapeForTest(mount.Route).Params; params != nil {
 		query = append(query, sidebyside.QueryKeys(reflect.TypeOf(params))...)
 	}
 	return sidebyside.OptionalOf(query, headers, declaredBodies(mount)...)
@@ -241,22 +246,22 @@ var oddTexts = map[string]string{
 	"a check whose branches name no Git branch": apitest.CheckStatesBlock("zz_odd", `when="before_merge" branches="no branch"`, "The part passes."),
 }
 
-func sideBySideDeclared(mount callerMount, target callerTarget, cut string, valid sidebyside.Template) sidebyside.Declared {
-	route := mount.route
+func sideBySideDeclared(mount callerfixture.CallerMount, target callerfixture.CallerTarget, cut string, valid sidebyside.Template) sidebyside.Declared {
+	route := mount.Route
 	declared := sidebyside.Declared{
-		Pattern: mount.pattern, Socket: mount.socket, Headers: maps.Clone(sideBySideHeaders[mount.Name()]),
+		Pattern: mount.Pattern, Socket: mount.Socket, Headers: maps.Clone(sideBySideHeaders[mount.Name()]),
 		Samples: map[string]string{
-			"as_of": cut, "project": target.project, "number_project": target.project, "author": "alice", "person": "alice", "assignee": "alice",
+			"as_of": cut, "project": target.Project, "number_project": target.Project, "author": "alice", "person": "alice", "assignee": "alice",
 			"q": "tour", "text": "tour", "title": "tour", "status": "open", "since": cut, "until": cut, "updated_since": cut,
 			"from": "2026-01-01T00:00:00Z", "to": cut, "wait": "false",
 		},
 	}
-	if mount.socket {
+	if mount.Socket {
 		return declared
 	}
 	shape := core.ApiRouteShapeForTest(route)
 	declared.Decoded, declared.Keyed, declared.BodyLimit = core.ApiRouteDecodedForTest(route), core.KeyedMethodForTest(route), core.ApiRouteBodyLimitForTest(route).Bytes
-	if mount.method != http.MethodGet {
+	if mount.Method != http.MethodGet {
 		// Every write asks whether it is made for a run of the command bar (withinGoingRun).
 		if declared.Headers == nil {
 			declared.Headers = map[string][]string{}
@@ -266,7 +271,7 @@ func sideBySideDeclared(mount callerMount, target callerTarget, cut string, vali
 	declared.OddTexts = oddTexts
 	declared.NoItem = maps.Clone(noItem)
 	declared.NoItem["ids"] = sidebyside.MissingID
-	if strings.HasSuffix(mount.pattern, "/events") {
+	if strings.HasSuffix(mount.Pattern, "/events") {
 		declared.NoItem["ids"] = "999999999"
 	}
 	switch mount.Name() {
@@ -279,7 +284,7 @@ func sideBySideDeclared(mount callerMount, target callerTarget, cut string, vali
 	case apitest.TaskLaunchReadRow:
 		declared.NoItemReason = "getTaskLaunch checks one exact launch and returns TaskLaunchEligibility; authorizeTaskLaunch uses task to select its slot and returns errReportMissing when it does not match, never an empty list"
 	}
-	declared.AnswersAsOf = mount.method == http.MethodGet && route.Read.AsOf == routing.AsOfAnswers
+	declared.AnswersAsOf = mount.Method == http.MethodGet && route.Read.AsOf == routing.AsOfAnswers
 	if shape.Params != nil {
 		declared.Query = sidebyside.QueryKeys(reflect.TypeOf(shape.Params))
 	}
@@ -309,19 +314,19 @@ func unionArm(route core.ApiRouteForTest, valid sidebyside.Template) any {
 		return route.Body.Arms[head.State]
 	}
 	kind := head.Kind
-	if named := (callerMount{pattern: route.Pattern}).pathValues(valid.Target)["kind"]; named != "" {
+	if named := (callerfixture.CallerMount{Pattern: route.Pattern}).PathValues(valid.Target)["kind"]; named != "" {
 		kind = named
 	}
 	return route.Body.Arms[kind]
 }
 
-func sideBySideTemplate(t *testing.T, send callerSend) sidebyside.Template {
+func sideBySideTemplate(t *testing.T, send callerfixture.CallerSend) sidebyside.Template {
 	t.Helper()
-	template := sidebyside.Template{Method: send.method, Target: send.target, Header: send.header.Clone(), Type: send.contentType, Body: send.raw}
-	if send.raw == nil && send.body != nil {
-		encoded, err := json.Marshal(send.body)
+	template := sidebyside.Template{Method: send.Method, Target: send.Target, Header: send.Header.Clone(), Type: send.ContentType, Body: send.Raw}
+	if send.Raw == nil && send.Body != nil {
+		encoded, err := json.Marshal(send.Body)
 		if err != nil {
-			t.Fatalf("encode the body of %s %s: %v", send.method, send.target, err)
+			t.Fatalf("encode the body of %s %s: %v", send.Method, send.Target, err)
 		}
 		template.Body, template.Type = encoded, "application/json"
 	}
@@ -334,15 +339,15 @@ func (rec *sideBySideRecording) cannot(mount string, unmade ...sidebyside.Unmade
 	}
 }
 
-func noItemTarget(t *testing.T, w *callerWorld, mount callerMount, built callerBuilt) (callerBuilt, bool) {
+func noItemTarget(t *testing.T, w *callerfixture.CallerWorld, mount callerfixture.CallerMount, built callerfixture.CallerBuilt) (callerfixture.CallerBuilt, bool) {
 	t.Helper()
 	switch mount.Name() {
 	case "GET /api/v1/artifacts/{id}/asks":
-		owner := w.artifactOwner(t, mount, built)
-		named, artifact := besideDocument(t, mount, built, apitest.DispatchRequest(t, w.handler, http.MethodPost, owner+"/artifacts", map[string]string{
+		owner := callerWorldArtifactOwner(w, t, mount, built)
+		named, artifact := besideDocument(t, mount, built, apitest.DispatchRequest(t, w.Handler, http.MethodPost, owner+"/artifacts", map[string]string{
 			"name": "narrow-" + uuid.NewString()[:8] + ".md", "content": "# Narrowed asks\n\nA document with an open question.\n",
 		}, "alice"))
-		opened := apitest.DispatchRequest(t, w.handler, http.MethodPost, "/api/v1/artifacts/"+artifact.ID+"/asks", map[string]string{
+		opened := apitest.DispatchRequest(t, w.Handler, http.MethodPost, "/api/v1/artifacts/"+artifact.ID+"/asks", map[string]string{
 			"question": "Which way does this document go?",
 		}, "alice")
 		if opened.Code != http.StatusCreated {
@@ -351,27 +356,27 @@ func noItemTarget(t *testing.T, w *callerWorld, mount callerMount, built callerB
 		return named, true
 	case "GET /api/v1/projects/{key}/artifacts":
 		project := "NR" + strings.ToUpper(uuid.NewString()[:6])
-		apitest.CreateTestProject(t, w.handler, project)
-		created := apitest.DispatchRequest(t, w.handler, http.MethodPost, "/api/v1/issues", map[string]any{
+		apitest.CreateTestProject(t, w.Handler, project)
+		created := apitest.DispatchRequest(t, w.Handler, http.MethodPost, "/api/v1/issues", map[string]any{
 			"project": project, "title": "An issue with a linked document", "force": true,
 		}, "alice")
 		if created.Code != http.StatusCreated {
 			t.Fatalf("create the narrowing document's issue: %d %s", created.Code, created.Body)
 		}
 		issue := apitest.DecodeBody[model.Issue](t, created)
-		apitest.UploadDocument(t, w.handler, "/api/v1/issues/"+issue.Key, "linked.md", "# Linked document\n\nThis document belongs to its issue.\n")
-		w.privatize(t)
+		apitest.UploadDocument(t, w.Handler, "/api/v1/issues/"+issue.Key, "linked.md", "# Linked document\n\nThis document belongs to its issue.\n")
+		w.Privatize(t)
 		named := renamed(t, mount, built, func(values map[string]string) { values["key"] = project })
-		named.target.project = project
-		named.target.projects = append(slices.Clone(built.target.projects), project)
+		named.Target.Project = project
+		named.Target.Projects = append(slices.Clone(built.Target.Projects), project)
 		return named, true
 	case "GET /api/v2/issues/{key}/tree":
 		var leaf string
-		if err := w.database.Pool.QueryRow(t.Context(), `
+		if err := w.Database.Pool.QueryRow(t.Context(), `
 			select child.key from issues child
 			where child.parent_key = $1
 				and not exists (select 1 from issues grandchild where grandchild.parent_key = child.key)
-			order by child.key limit 1`, mount.pathValues(built.send.target)["key"]).Scan(&leaf); err != nil {
+			order by child.key limit 1`, mount.PathValues(built.Send.Target)["key"]).Scan(&leaf); err != nil {
 			t.Fatalf("read a leaf child of the seeded issue: %v", err)
 		}
 		return renamed(t, mount, built, func(values map[string]string) { values["key"] = leaf }), true
@@ -379,7 +384,7 @@ func noItemTarget(t *testing.T, w *callerWorld, mount callerMount, built callerB
 	return built, false
 }
 
-func (rec *sideBySideRecording) generate(t *testing.T, w *callerWorld, mount callerMount, request callerRequest, answers map[string]sidebyside.Answer) {
+func (rec *sideBySideRecording) generate(t *testing.T, w *callerfixture.CallerWorld, mount callerfixture.CallerMount, request callerfixture.CallerRequest, answers map[string]sidebyside.Answer) {
 	t.Helper()
 	id, admitted := admittedOf(answers)
 	if !admitted {
@@ -387,18 +392,18 @@ func (rec *sideBySideRecording) generate(t *testing.T, w *callerWorld, mount cal
 			Reason: cmp.Or(callerUnadmitted[mount.Name()], "the recorder answered no caller's valid request 2xx")})
 	}
 	valid := admittedCaller{kind: sideBySideCaller(t, id), answer: answers[id]}
-	build := w.builds(request(t, w, mount))
-	var built callerBuilt
+	build := callerWorldBuilds(w, request(t, w, mount))
+	var built callerfixture.CallerBuilt
 	spent := true
 	send := func(variant sidebyside.Variant) {
 		rec.kind, rec.detail = variant.Kind, variant.Detail
 		switch {
 		case variant.Follows:
 		case spent:
-			rec.Setup(valid.kind.id)
+			rec.Setup(valid.kind.Id)
 			built, spent = build(t), false
 		default:
-			built.send = built.send.rekeyed()
+			built.Send = callerSendRekeyed(built.Send)
 		}
 		as := valid.kind
 		if variant.As != "" {
@@ -406,54 +411,54 @@ func (rec *sideBySideRecording) generate(t *testing.T, w *callerWorld, mount cal
 		}
 		named, narrowing := built, false
 		if variant.Kind == sidebyside.KindNoItem {
-			rec.Setup(as.id)
+			rec.Setup(as.Id)
 			named, narrowing = noItemTarget(t, w, mount, built)
 		}
-		sending := named.send
-		if strings.HasPrefix(as.id, "personal-") || as.id == "shared" {
-			sending = sending.withBearerActor(w.session)
+		sending := named.Send
+		if strings.HasPrefix(as.Id, "personal-") || as.Id == "shared" {
+			sending = sending.WithBearerActor(w.Session)
 		}
 		if narrowing {
-			selected, bound := w.forCaller(t, mount, as)
+			selected, bound := w.ForCaller(t, mount, as)
 			rec.kind, rec.detail = sidebyside.KindOptionalKey, variant.Detail+" absent"
-			rec.sends(as.id)
-			selected.Send(t, bound, as.present(t, selected, sending, named.target))
+			rec.sends(as.Id)
+			selected.Send(t, bound, as.Present(t, selected, sending, named.Target))
 			rec.kind, rec.detail = variant.Kind, variant.Detail
 		}
 		changed := variant.Make(sideBySideTemplate(t, sending))
-		sending.target, sending.header, sending.raw, sending.contentType, sending.body = changed.Target, changed.Header, changed.Body, changed.Type, nil
+		sending.Target, sending.Header, sending.Raw, sending.ContentType, sending.Body = changed.Target, changed.Header, changed.Body, changed.Type, nil
 		if changed.Pad != nil {
-			sending.raw, rec.pad, rec.short = changed.Pad.Of(changed.Body), changed.Pad, changed.Body
+			sending.Raw, rec.pad, rec.short = changed.Pad.Of(changed.Body), changed.Pad, changed.Body
 			defer func() { rec.pad, rec.short = nil, nil }()
 		}
-		selected, bound := w.forCaller(t, mount, as)
-		presented := as.present(t, selected, sending, named.target)
-		rec.sends(as.id)
+		selected, bound := w.ForCaller(t, mount, as)
+		presented := as.Present(t, selected, sending, named.Target)
+		rec.sends(as.Id)
 		reply := selected.Send(t, bound, presented)
-		spent = spent || mount.Writes() && !reply.leavesItsTarget()
+		spent = spent || mount.Writes() && !callerReplyLeavesItsTarget(reply)
 	}
 	rec.kind = sidebyside.KindSession
-	rec.Setup(valid.kind.id)
+	rec.Setup(valid.kind.Id)
 	built, spent = build(t), false
-	template := sideBySideTemplate(t, built.send)
-	variants, unmade := sidebyside.Generate(sideBySideDeclared(mount, built.target, w.cut, template), template, valid.answer)
+	template := sideBySideTemplate(t, built.Send)
+	variants, unmade := sidebyside.Generate(sideBySideDeclared(mount, built.Target, w.Cut, template), template, valid.answer)
 	rec.cannot(mount.Name(), unmade...)
 	for _, variant := range variants {
 		send(variant)
 	}
 	for _, kind := range sideBySideCallers() {
-		if kind.only == nil || slices.Contains(kind.only, mount.Name()) {
-			send(sidebyside.Variant{Kind: sidebyside.KindCredential, Detail: kind.what, As: kind.id, Make: func(valid sidebyside.Template) sidebyside.Template { return valid }})
+		if kind.Only == nil || slices.Contains(kind.Only, mount.Name()) {
+			send(sidebyside.Variant{Kind: sidebyside.KindCredential, Detail: kind.What, As: kind.Id, Make: func(valid sidebyside.Template) sidebyside.Template { return valid }})
 		}
 	}
 	if slices.Contains(sideBySideSessionMounts, mount.Name()) {
-		for _, kind := range capturedCallers {
-			if kind.only == nil || slices.Contains(kind.only, mount.Name()) {
-				send(sidebyside.SessionAs(kind.id))
+		for _, kind := range callerfixture.CapturedCallers {
+			if kind.Only == nil || slices.Contains(kind.Only, mount.Name()) {
+				send(sidebyside.SessionAs(kind.Id))
 			}
 		}
 	}
-	target := func(t *testing.T) callerBuilt {
+	target := func(t *testing.T) callerfixture.CallerBuilt {
 		if spent {
 			built, spent = build(t), false
 		}
@@ -508,11 +513,11 @@ func (rec *sideBySideRecording) Refusal(t *testing.T, tour *testserver.RouteTour
 	}
 }
 
-func sideBySideRefusals(mount callerMount) []sidebyside.Refusal {
-	if mount.socket {
+func sideBySideRefusals(mount callerfixture.CallerMount) []sidebyside.Refusal {
+	if mount.Socket {
 		return nil
 	}
-	route := mount.route
+	route := mount.Route
 	refusals := map[string]sidebyside.Refusal{}
 	add := func(code apicode.Code) {
 		name, status, answers := core.CodePairForTest(route.Version, code)
@@ -562,18 +567,18 @@ func alwaysHeld(typ reflect.Type) []string {
 func TestTheGeneratorReadsEachRoutesDeclaration(t *testing.T) {
 	t.Parallel()
 	bodies := 0
-	for _, mount := range callerMounts(t) {
-		valid := sidebyside.Template{Method: mount.method, Target: mount.pattern}
-		declared := sideBySideDeclared(mount, callerTarget{}, "2026-12-20T09:00:00Z", valid)
+	for _, mount := range callerfixture.CallerMounts(t) {
+		valid := sidebyside.Template{Method: mount.Method, Target: mount.Pattern}
+		declared := sideBySideDeclared(mount, callerfixture.CallerTarget{}, "2026-12-20T09:00:00Z", valid)
 		keys := []string{}
-		if !mount.route.NoSession {
+		if !mount.Route.NoSession {
 			keys = append(keys, "session")
 		}
 		for _, key := range declared.Query {
 			keys = append(keys, key.Name)
 		}
 		slices.Sort(keys)
-		route := mount.route
+		route := mount.Route
 		if route.Query == nil {
 			route.Query = core.ApiRouteShapeForTest(route).Params
 		}
@@ -604,11 +609,11 @@ func TestTheGeneratorReadsEachRoutesDeclaration(t *testing.T) {
 // a target in another state that a refusal answers that refusal.
 func TestTheRecorderSendsEachKindOfRequestARouteDeclares(t *testing.T) {
 	t.Parallel()
-	service, iap := apitest.NewServiceTokenIssuer(t), newCallerIAP(t)
+	service, iap := apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t)
 	var unmade []sidebyside.UnmadeFor
-	generated := func(w *callerWorld, names ...string) []sidebyside.Request {
+	generated := func(w *callerfixture.CallerWorld, names ...string) []sidebyside.Request {
 		t.Helper()
-		lines, missing := recordMounts(t, w, names, func(t *testing.T, rec *sideBySideRecording, mount callerMount, request callerRequest) {
+		lines, missing := recordMounts(t, w, names, func(t *testing.T, rec *sideBySideRecording, mount callerfixture.CallerMount, request callerfixture.CallerRequest) {
 			rec.generate(t, w, mount, request, rec.Callers(t, w, mount, request))
 		})
 		unmade = append(unmade, missing...)
@@ -617,8 +622,8 @@ func TestTheRecorderSendsEachKindOfRequestARouteDeclares(t *testing.T) {
 	const edits, asks, comments = "POST /api/v2/artifacts/{id}/edits", "POST /api/v1/issues/{key}/asks", "GET /api/v2/issues/{key}/comments"
 	const comment, runs, deletes = "PATCH /api/v2/comments/{id}", "POST /api/v2/going-runs", "DELETE /api/v2/artifacts/{id}"
 	const remark, message = "GET /api/v2/comments/{id}", "GET /api/v1/issues/{key}/messages/{id}"
-	lines := generated(newCallerWrites(t, callerServer{}, service, iap, callerQuiet), edits, asks, comment, runs, deletes)
-	lines = append(lines, generated(newCallerReads(t, callerServer{}, service, iap, callerQuiet), comments, remark, message)...)
+	lines := generated(callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, service, iap, callerfixture.CallerQuiet), edits, asks, comment, runs, deletes)
+	lines = append(lines, generated(callerfixture.NewCallerReads(t, callerfixture.CallerServer{}, service, iap, callerfixture.CallerQuiet), comments, remark, message)...)
 	statuses := map[string][]int{}
 	kinds := map[string]map[sidebyside.Kind]bool{}
 	for _, line := range lines {
@@ -748,9 +753,9 @@ func TestTheRecorderFiltersAListToNoItems(t *testing.T) {
 	const asks = "GET /api/v1/artifacts/{id}/asks"
 	const artifacts = "GET /api/v1/projects/{key}/artifacts"
 	const tree = "GET /api/v2/issues/{key}/tree"
-	w := newCallerReads(t, callerServer{}, apitest.NewServiceTokenIssuer(t), newCallerIAP(t), callerQuiet)
+	w := callerfixture.NewCallerReads(t, callerfixture.CallerServer{}, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet)
 	lines, _ := recordMounts(t, w, []string{asks, artifacts, tree},
-		func(t *testing.T, rec *sideBySideRecording, mount callerMount, request callerRequest) {
+		func(t *testing.T, rec *sideBySideRecording, mount callerfixture.CallerMount, request callerfixture.CallerRequest) {
 			rec.generate(t, w, mount, request, rec.Callers(t, w, mount, request))
 		})
 	filters := map[string]string{asks: "state=answered", artifacts: "unlinked=true", tree: "kind=issue"}
@@ -814,22 +819,22 @@ func TestTheRecorderFiltersAListToNoItems(t *testing.T) {
 	}
 }
 
-func recordMounts(t *testing.T, w *callerWorld, names []string, send func(t *testing.T, rec *sideBySideRecording, mount callerMount, request callerRequest)) ([]sidebyside.Request, []sidebyside.UnmadeFor) {
+func recordMounts(t *testing.T, w *callerfixture.CallerWorld, names []string, send func(t *testing.T, rec *sideBySideRecording, mount callerfixture.CallerMount, request callerfixture.CallerRequest)) ([]sidebyside.Request, []sidebyside.UnmadeFor) {
 	t.Helper()
-	mounts := callerMounts(t)
-	requests := callerRequests(t, mounts)
+	mounts := callerfixture.CallerMounts(t)
+	requests := callerfixture.CallerRequests(t, mounts)
 	var written bytes.Buffer
-	rec := &sideBySideRecording{world: sidebyside.World{Name: "recorded"}, lines: json.NewEncoder(&written), database: w.database.Pool,
-		settle: func(t *testing.T) { sideBySideSettle(t, w.served, w.database) }}
+	rec := &sideBySideRecording{world: sidebyside.World{Name: "recorded"}, lines: json.NewEncoder(&written), database: w.Database.Pool,
+		settle: func(t *testing.T) { sideBySideSettle(t, w.Served, w.Database) }}
 	if _, err := sidebyside.InstallChangeLog(t.Context(), rec.database); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := rec.logged.Next(t.Context(), rec.database); err != nil {
 		t.Fatal(err)
 	}
-	w.handler = rec.Handler(w.handler, "")
-	if w.tour != nil {
-		w.tour.Handler = w.handler
+	w.Handler = rec.Handler(w.Handler, "")
+	if w.Tour != nil {
+		w.Tour.Handler = w.Handler
 	}
 	for _, mount := range mounts {
 		if slices.Contains(names, mount.Name()) {
