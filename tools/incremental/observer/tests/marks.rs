@@ -1875,6 +1875,32 @@ fn each_call_that_was_made_is_in_the_record_once() {
     }
 }
 
+/// A process can outlive the recorder of its work without a call that anybody heard. The unit that runs here meanwhile did not leave it.
+#[test]
+fn a_process_that_outlives_another_recorder_was_not_left_by_a_unit_here() {
+    let (there, mut settings) = ready("outlives-there");
+    settings.mark = None;
+    let line = "mkfifo wait; exec 3<>wait; read go; (read end <&3 >/dev/null 2>&1 & echo ok); read stop";
+    let mut other = Worker::start(&["/bin/sh", "-c", line], &there.at, &settings);
+    let (here, settings) = ready("outlives-here");
+    let mut worker = start(&settings, &here.at);
+    assert_eq!(worker.ask("begin one"), "ok");
+    assert_eq!(other.ask("go"), "ok");
+    assert_eq!(other.end(), 1); // nobody told it to stop
+    let lets_go = || {
+        use std::{io::Write, os::unix::fs::OpenOptionsExt};
+        let wait = std::fs::File::options().write(true).custom_flags(libc::O_NONBLOCK).open(there.at.join("wait"));
+        wait.is_ok_and(|mut wait| wait.write_all(b"\n").is_ok())
+    };
+    for order in ["run /bin/true", "end one"] {
+        assert_eq!(worker.ask(order), "ok", "{order}");
+    }
+    let gaps = worker.watched.seen("one", &[], &[]).gaps;
+    assert!(lets_go(), "it has ended before, so this shows nothing");
+    assert_eq!(gaps, Vec::<String>::new());
+    worker.end();
+}
+
 /// The kernel gives the orphans of two works to the one program that records both. A unit left only those of its own.
 #[test]
 fn an_orphan_of_another_recorder_in_this_program_was_not_left_by_a_unit_here() {
