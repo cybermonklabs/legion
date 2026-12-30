@@ -522,12 +522,15 @@ describe("the pills", () => {
     expect(screen.getByTestId("agent-activity-pills")).toHaveClass(HIDDEN_WITH_KEYBOARD);
   });
 
-  function SheetView(props: Partial<ComponentProps<typeof ActivityPills>>): ReactNode {
+  function SheetView({
+    wide = false,
+    ...props
+  }: Partial<ComponentProps<typeof ActivityPills>> & { wide?: boolean }): ReactNode {
     const [view, setView] = useState<HTMLDivElement | null>(null);
     return (
       <MemoryRouter>
         <div data-testid="narrow-view" ref={setView}>
-          <PillSheet.Provider value={view}>
+          <PillSheet.Provider value={wide ? null : view}>
             <ActivityPills paneShown={false} {...props} />
           </PillSheet.Provider>
         </div>
@@ -559,6 +562,16 @@ describe("the pills", () => {
       }
     }
   );
+
+  test("a narrow view that grows past the sheet's width while the focus is on its × moves the focus to the open list", async () => {
+    const { rerender } = render(<SheetView plan={PLAN} />);
+    const sheet = await openPill(/1\/4 done/u, "To-do");
+    act(() => within(sheet).getByRole("button", { name: "Close To-do" }).focus());
+    rerender(<SheetView plan={PLAN} wide />);
+    const list = screen.getByRole("dialog", { name: "To-do" });
+    expect(list).not.toHaveAttribute("data-sheet");
+    await waitFor(() => expect(list).toHaveFocus());
+  });
 
   test("outside a narrow view a pill opens its list in a popover with no ×", async () => {
     render(pillsPage({ plan: PLAN }));

@@ -187,6 +187,12 @@ function ActivityPill<Frame>({
     open,
     useCallback(() => onOpenChange(false), [onOpenChange])
   );
+  const wasSheet = useRef(sheet !== null);
+  useLayoutEffect(() => {
+    const lost = document.activeElement === null || document.activeElement === document.body;
+    if (open && wasSheet.current && sheet === null && lost) popup.current?.focus();
+    wasSheet.current = sheet !== null;
+  }, [open, sheet]);
   return (
     <Popover
       onOpenChange={onOpenChange}
