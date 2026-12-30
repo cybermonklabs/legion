@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -211,8 +212,8 @@ func (s *unloadableStore) RebuildSource(ctx context.Context, room string) (Rebui
 	return source, err
 }
 
-func (s *unloadableStore) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loaded persistence.Version, generation int64, seed []byte) (RebuildReport, error) {
-	report, err := s.VersionedStore.RebuildTx(ctx, tx, room, loaded, generation, seed)
+func (s *unloadableStore) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loaded persistence.Version, generation int64, seed []byte, claim roomowner.Claim) (RebuildReport, error) {
+	report, err := s.VersionedStore.RebuildTx(ctx, tx, room, loaded, generation, seed, claim)
 	if err == nil {
 		s.broken.Store(false)
 	}

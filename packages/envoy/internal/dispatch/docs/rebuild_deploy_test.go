@@ -15,17 +15,24 @@ func TestARebuildIsRefusedBesideAProcessOfAnotherBuild(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		name        string
-		join        func(*testing.T, *Service) func()
+		join        func(*testing.T, *Service, string) func()
 		cause, next string
 	}{
-		{"a process of another build", func(t *testing.T, service *Service) func() {
+		{"a process of another build", func(t *testing.T, service *Service, _ string) func() {
 			return registerProcess(t, service.store, service.buildCommit+"-next")
-		}, roomOtherBuild, "Ask again after the deploy, in a few minutes"},
-		{"a process that does not answer, beside a process of another build", func(t *testing.T, service *Service) func() {
-			deregister, disconnect := registerProcess(t, service.store, service.buildCommit+"-next"), silentMember(t, service)
-			return func() { deregister(); disconnect() }
-		}, roomUnanswered, "Ask again after the deploy, in a few minutes"},
-		{"a process that does not answer", silentMember, roomUnanswered, "Stop. Ask a person whether to rebuild the document after two minutes"},
+		}, roomOtherBuild, askAfterDeploy},
+		{"a process of another build, with the document open here", func(t *testing.T, service *Service, artifactID string) func() {
+			if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+				t.Fatalf("open the document's room: %v", err)
+			}
+			deregister := registerProcess(t, service.store, service.buildCommit+"-next")
+			return func() {
+				deregister()
+				if err := service.Evict(context.Background(), artifactID); err != nil {
+					t.Fatalf("close the document's room: %v", err)
+				}
+			}
+		}, roomOpenHere, askAfterDeploy},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -37,9 +44,9 @@ func TestARebuildIsRefusedBesideAProcessOfAnotherBuild(t *testing.T) {
 			if err := service.Evict(context.Background(), artifactID); err != nil {
 				t.Fatalf("close the document's room: %v", err)
 			}
+			leave := test.join(t, service, artifactID)
 			corruptStoredHistory(t, database, artifactID)
 			history, saved := historyCountOf(t, service, artifactID), savedVersionsOf(t, service, artifactID)
-			leave := test.join(t, service)
 
 			_, _, err := rebuildDocument(t, service, artifactID, nil)
 			if !errors.Is(err, ErrDocumentLive) || !strings.Contains(err.Error(), test.cause) || !strings.Contains(err.Error(), test.next) {
