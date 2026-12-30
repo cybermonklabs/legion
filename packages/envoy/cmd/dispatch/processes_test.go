@@ -8,19 +8,14 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"sync"
 	"testing"
-	"time"
 
-	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -122,90 +117,6 @@ func stop(t *testing.T, processes ...*dispatchProcess) {
 		p.WaitExit(t, "SIGTERM")
 	}
 }
-
-type otherBuild struct {
-	stop func()
-}
-
-func registerOtherBuild(t *testing.T, ctx context.Context, databaseURL, commit, beside string) otherBuild {
-	t.Helper()
-	removal := testwait.ReadingContext(t)
-	remove, err := tryRegisterOtherBuild(ctx, removal, databaseURL, commit, beside)
-	if err != nil {
-		t.Fatal(err)
-	}
-	stop := func() {
-		if err := remove(); err != nil {
-			t.Error(err)
-		}
-	}
-	t.Cleanup(stop)
-	return otherBuild{stop: stop}
-}
-
-func tryRegisterOtherBuild(ctx, removal context.Context, databaseURL, commit, beside string) (stop func() error, err error) {
-	conn, err := pgx.Connect(ctx, databaseURL)
-	if err != nil {
-		return nil, fmt.Errorf("connect to register a process of the build %s: %w", commit, err)
-	}
-	instance := uuid.NewString()
-	remove := func() error {
-		defer conn.Close(removal)
-		if _, err := conn.Exec(removal, `delete from server_processes where instance = $1::uuid`, instance); err != nil {
-			return fmt.Errorf("remove the process of the build %s: %w", commit, err)
-		}
-		return nil
-	}
-	defer func() {
-		if err != nil {
-			_ = remove()
-		}
-	}()
-	tag, err := conn.Exec(ctx, `
-		insert into server_processes (instance, commit, dashboard_build, signing_keys, started_at, heartbeat_at,
-			schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol)
-		select $1::uuid, $2, dashboard_build, signing_keys, now(), now(), $4, $5, embedder_identity, file_store, owner_lock_protocol
-		from server_processes where commit = $3 order by heartbeat_at desc limit 1
-	`, instance, commit, beside, pmdoctest.MarkdownAnswersSchemaVersion, pmdoctest.MarkdownAnswersSchemaCreatable)
-	if err != nil || tag.RowsAffected() != 1 {
-		return nil, fmt.Errorf("register a process of the build %s beside the build %q: %v (%d rows)", commit, beside, err, tag.RowsAffected())
-	}
-	var protocol int
-	if err := conn.QueryRow(ctx, `select owner_lock_protocol from server_processes where instance = $1::uuid`, instance).Scan(&protocol); err != nil {
-		return nil, fmt.Errorf("read the owner lock protocol of the process of the build %s: %w", commit, err)
-	}
-	if protocol != store.OwnerLockProtocol {
-		return nil, fmt.Errorf("the process of the build %s registers owner_lock_protocol %d; want %d", commit, protocol, store.OwnerLockProtocol)
-	}
-	done := make(chan struct{})
-	var wait sync.WaitGroup
-	wait.Add(1)
-	heartbeatContext := context.WithoutCancel(ctx)
-	go func() {
-		defer wait.Done()
-		ticker := time.NewTicker(2 * time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-done:
-				return
-			case <-ticker.C:
-				_, _ = conn.Exec(heartbeatContext, `update server_processes set heartbeat_at = now() where instance = $1::uuid`, instance)
-			}
-		}
-	}()
-	var once sync.Once
-	return func() (err error) {
-		once.Do(func() {
-			close(done)
-			wait.Wait()
-			err = remove()
-		})
-		return err
-	}, nil
-}
-
-const earlierBuildStamp = "1149114911491149114911491149114911491149"
 
 func uniqueProjectKey(t *testing.T, prefix string) string {
 	t.Helper()
