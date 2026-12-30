@@ -2,8 +2,9 @@ import { expect, test } from "bun:test";
 import { act, render, screen } from "@testing-library/react";
 import { type ReactNode, Suspense } from "react";
 
-import { ROUTES } from "./route-data";
-import { preloadableLazy, preloadRoute, ROUTE_LOADERS, routeAt } from "./route-table";
+import { preloadableLazy } from "./lib/preloadable-lazy";
+import { ROUTES, type RouteEntry } from "./route-data";
+import { preloadRoute, ROUTE_LOADERS, routeAt } from "./route-table";
 
 const entry = ROUTES[0];
 
@@ -18,7 +19,7 @@ test("a lazy page whose load answered draws in its first render, and one still l
     return <p>loading</p>;
   }
 
-  const preloaded = preloadableLazy(() => Promise.resolve(Page));
+  const preloaded = preloadableLazy<{ route: RouteEntry }>(() => Promise.resolve(Page));
   await preloaded.preload();
   const Preloaded = preloaded.component;
   const first = render(
@@ -34,7 +35,7 @@ test("a lazy page whose load answered draws in its first render, and one still l
   }
 
   const load = Promise.withResolvers<typeof Page>();
-  const pending = preloadableLazy(() => load.promise);
+  const pending = preloadableLazy<{ route: RouteEntry }>(() => load.promise);
   const Pending = pending.component;
   const second = render(
     <Suspense fallback={<Loading name="pending" />}>

@@ -1,9 +1,10 @@
-import { type ComponentType, type FunctionComponent, lazy } from "react";
+import type { ComponentType, FunctionComponent } from "react";
 import { matchRoutes } from "react-router-dom";
 
 import { LiveViewRoute } from "./features/agent-view/MountedLiveViews";
 import { MachineLoginRoute } from "./features/credentials/MachineLoginRoute";
 import { NotFoundPage } from "./features/shell/NotFoundPage";
+import { type PreloadableComponent, preloadableLazy } from "./lib/preloadable-lazy";
 import { ROUTES, type RouteEntry, type RouteId } from "./route-data";
 import { RouteRedirect } from "./route-redirect";
 
@@ -35,38 +36,7 @@ export const ROUTE_LOADERS = {
   person: () => import("./features/people/PersonPage").then((module) => module.PersonPage),
 } satisfies Record<LazyRouteId, () => Promise<RouteComponent>>;
 
-interface PreloadableRoute {
-  readonly component: RouteComponent;
-  readonly preload: () => Promise<RouteComponent>;
-}
-
-export function preloadableLazy(load: () => Promise<RouteComponent>): PreloadableRoute {
-  let loading: Promise<RouteComponent> | undefined;
-  let loaded: RouteComponent | undefined;
-  const preload = (): Promise<RouteComponent> => {
-    if (loading === undefined) {
-      loading = load();
-      loading.then(
-        (page) => {
-          loaded = page;
-        },
-        () => undefined
-      );
-    }
-    return loading;
-  };
-  const component = lazy(() => {
-    const page = loaded;
-    if (page === undefined) return preload().then((module) => ({ default: module }));
-    const answered = {
-      // biome-ignore lint/suspicious/noThenProperty: a thenable is what `lazy` reads, and one that answers inside `then` is what lets it draw the loaded page in the same render.
-      then: (onLoaded: (module: { default: RouteComponent }) => void) =>
-        onLoaded({ default: page }),
-    };
-    return answered as unknown as Promise<{ default: RouteComponent }>;
-  });
-  return { component, preload };
-}
+type PreloadableRoute = PreloadableComponent<{ route: RouteEntry }>;
 
 const LAZY_ROUTES = Object.fromEntries(
   (Object.keys(ROUTE_LOADERS) as LazyRouteId[]).map((id): [LazyRouteId, PreloadableRoute] => [
