@@ -483,7 +483,8 @@ const (
 	whyCopyNATS      = "the copy's NATS runs without auth, so the listener presents no credential"
 	whyNoBrokerToken = "the listener's broker check, set as one with ENVOY_AGENT_SECRETS_URL or not at all: the copy's callers present the listener's API token (ENVOY_API_TOKEN), never a broker token, so the listener asks no broker"
 	whyGitHubRoute   = "production's GitHub route, which the copy's listener runs under --github-fake (# @githubfake), checking each webhook's signature against the run's own secret"
-	whyCopyIdentity  = "the copy's Dispatch presents the namespace's default account's token, which the copy's own issuer signs (manifests/oidc-issuer.yaml), and the listener takes a send's role mark from that account alone; production renders none of these"
+	whyNoIdentity    = "Dispatch calls dispatch-listener, which holds the identity settings (copyDispatchListenerSettings), and every other caller presents the listener's API token; production renders none of these"
+	whyCopyIdentity  = "the copy's Dispatch presents the namespace's default account's token, which the copy's own issuer signs (manifests/oidc-issuer.yaml), and dispatch-listener takes a send's role mark from that account alone, as production's does from Dispatch's own account"
 	whyLive          = "production's live listener has it; the agent-infra commit of " + productionListenerFile + " is older than its input"
 	whyRenderedNot   = "production's stack does not set the input the component renders it from, so production renders none"
 )
@@ -522,7 +523,7 @@ var copyListenerUnsetSettings = map[string]unrendered{
 	"NATS_NKEY_SEED_FILE": {"", "production's stack runs its listener in the token mode (webhookListenerToken on), which renders NATS_SERVICE_TOKEN_FILE in place of the seed's file; " + whyCopyNATS},
 	"ENVOY_NATS_REPLICAS": {"3", "production renders it only where its hub has no tailnet entrance and this listener is the one session listener, one replica on each hub server; " +
 		"production's hub has the entrance, and its own session listener makes ENVOY_NOTIFICATIONS on three replicas. " +
-		"The copy's listener is the copy's one session listener, so it makes the stream, on the three pods of the copy's hub"},
+		"The copy's listener is the copy's one session listener and starts before dispatch-listener, so it makes the stream, on the three pods of the copy's hub"},
 	"ENVOY_STREAM_MAX_BYTES":                {"", "production renders it only where its hub has no tailnet entrance, and production's hub has one"},
 	"ENVOY_NOTIFICATIONS_RETENTION":         {"", "production's listener is rendered with none, so production's stream keeps limits retention, the default; the copy's listener sets none, so its stream keeps the same retention, beside the retention durable the session listener makes whatever this setting"},
 	"ENVOY_NOTIFICATIONS_ALLOW_MSG_TTL":     {"", whyDefault},
@@ -530,10 +531,10 @@ var copyListenerUnsetSettings = map[string]unrendered{
 	"ENVOY_STREAMS_OPERATOR_MADE":           {"", whyRenderedNot + " (streamsOperatorMade)"},
 	"ENVOY_AGENT_SECRETS_GOOGLE_AUDIENCE":   {"", "the listener's other identity at the broker, beside which production renders the account token file; " + whyNoBrokerToken},
 	"CIPHER_POLICY_STALE_RETRY_BUDGET":      {"", "production's listener is rendered with none, and the copy's sets none: it bounds an account session's retries of a grant's request and release after the broker's 503 POLICY_STALE, 5m where unset (internal/cipherclient/policy_retry.go:15-18,45-48, accountsession.go:359-361,406-411), and the listener links that package through natscred but makes no account session"},
-	"ENVOY_OIDC_ISSUER":                     {"http://oidc-issuer.__NAMESPACE__.svc:8080", whyCopyIdentity},
-	"ENVOY_OIDC_AUDIENCE":                   {"envoy-listener-loadtest", whyCopyIdentity},
-	"ENVOY_OIDC_ACCOUNTS":                   {"system:serviceaccount:__NAMESPACE__:default", whyCopyIdentity},
-	"ENVOY_DISPATCH_PRINCIPAL":              {"system:serviceaccount:__NAMESPACE__:default", whyCopyIdentity},
+	"ENVOY_OIDC_ISSUER":                     {"", whyNoIdentity},
+	"ENVOY_OIDC_AUDIENCE":                   {"", whyNoIdentity},
+	"ENVOY_OIDC_ACCOUNTS":                   {"", whyNoIdentity},
+	"ENVOY_DISPATCH_PRINCIPAL":              {"", whyNoIdentity},
 	"PORT":                                  {"9020", "the port of the copy's Service and its readiness probe; production sets none and listens on the default"},
 	"ENVOY_ABSENCE_CENSUS":                  {"", whyDefault},
 	"ENVOY_ALLOWED_HOSTS":                   {"", whyDefault},
@@ -546,7 +547,7 @@ var copyListenerUnsetSettings = map[string]unrendered{
 	"ENVOY_GITHUB_REPOSITORY_RENAMES":       {"", whyDefault},
 	"ENVOY_HOST_BRIDGE":                     {"", whyDefault},
 	"ENVOY_INSTANCE_ID":                     {"", whyDefault},
-	"ENVOY_LEGION_KEY_POLICY":               {"", "production renders none and the copy sets none, so both use legionKeyPolicyFrom's observe default, which records the daemon-credential verdict without changing publish outcomes; the copy keeps its own API token and OIDC identity, never a production broker token"},
+	"ENVOY_LEGION_KEY_POLICY":               {"enforce", whyLive},
 	"ENVOY_LISTENER_ROLE":                   {"", whyDefault},
 	"ENVOY_LISTEN_FD":                       {"", whyDefault},
 	"ENVOY_MERGE_BOT_APP_ID":                {"5341240", whyLive},
@@ -574,6 +575,21 @@ var copyListenerUnsetSettings = map[string]unrendered{
 	"NATS_NKEY_SEED":                        {"", whyDefault},
 	"NATS_SERVICE_GOOGLE_AUDIENCE":          {"", whyDefault},
 	"TEST_TIMEOUT":                          {"", whyTest + ": Bazel's whole-run budget, which testwait.OuterBudget reads when deadline.sh supplies no outer deadline"},
+}
+
+var copyDispatchListenerSettings = map[string]listenerCopy{
+	"PORT":                     {"9020", whyProductions},
+	"ENVOY_LISTEN_HOST":        {"0.0.0.0", whyProductions},
+	"ENVOY_MACHINE_ID":         {"dispatch", whyProductions},
+	"NATS_URLS":                {"nats://nats.__NAMESPACE__.svc:4222", "the copy's own NATS; " + whyCopyNATS},
+	"ENVOY_ALLOW_REMOTE_NATS":  {"1", whyProductions},
+	"ENVOY_NATS_REPLICAS":      {"3", whyProductions},
+	"ENVOY_API_TOKEN":          {"secretKeyRef listener-credentials/ENVOY_API_TOKEN", "the run's own random token, from the run's Secret"},
+	"ENVOY_OIDC_ISSUER":        {"http://oidc-issuer.__NAMESPACE__.svc:8080", whyCopyIdentity},
+	"ENVOY_OIDC_AUDIENCE":      {"envoy-listener-loadtest", whyCopyIdentity},
+	"ENVOY_OIDC_ACCOUNTS":      {"system:serviceaccount:__NAMESPACE__:default", whyCopyIdentity},
+	"ENVOY_DISPATCH_PRINCIPAL": {"system:serviceaccount:__NAMESPACE__:default", whyCopyIdentity},
+	"ENVOY_LEGION_KEY_POLICY":  {"enforce", whyProductions},
 }
 
 var goRuntimeSettings = []string{"GOGC", "GODEBUG", "GOMAXPROCS", "GOMEMLIMIT", "GOTRACEBACK"}
@@ -665,6 +681,26 @@ func TestTheCopysListenerSetsEachSettingAsClassified(t *testing.T) {
 		for _, name := range slices.Sorted(maps.Keys(renders[shape.name]["listener.yaml"].names)) {
 			if _, ok := want[name]; !ok {
 				t.Errorf("listener.yaml in run shape %s sets %s, which no table of the listener's settings holds", shape.name, name)
+			}
+		}
+	}
+}
+
+func TestTheCopysDispatchListenerSetsProductionsSettings(t *testing.T) {
+	t.Parallel()
+	want := map[string]struct{ copy, why string }{}
+	for name, row := range copyDispatchListenerSettings {
+		want[name] = struct{ copy, why string }{row.copy, row.why}
+	}
+	checkCopyRenders(t, []string{"dispatch-listener.yaml"}, want)
+	renders, err := copyRenders()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, shape := range copyRunShapes {
+		for _, name := range slices.Sorted(maps.Keys(renders[shape.name]["dispatch-listener.yaml"].names)) {
+			if _, ok := want[name]; !ok {
+				t.Errorf("dispatch-listener.yaml in run shape %s sets %s, which copyDispatchListenerSettings does not hold", shape.name, name)
 			}
 		}
 	}

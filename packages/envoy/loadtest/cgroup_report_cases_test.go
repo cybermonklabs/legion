@@ -92,7 +92,7 @@ func TestCgroupResourcesUseMeasuredRoles(t *testing.T) {
 	late.from = curveCGStart.Add(4 * time.Second)
 	sum := summary{Resources: &resourcesSummary{}, Events: eventsSummary{Committed: 100}, Requests: requestsSummary{Sent: 1100}}
 	good := cgroupReportStep(t, "c-1x", sum,
-		defaultSeries("dispatch", 2).lines(nil, nil), defaultSeries("postgres", 1.5).lines(nil, nil), defaultSeries("listener", 0.25).lines(nil, nil),
+		defaultSeries("dispatch", 2).lines(nil, nil), defaultSeries("postgres", 1.5).lines(nil, nil), defaultSeries("listener", 0.25).lines(nil, nil), defaultSeries("dispatch-listener", 0.5).lines(nil, nil),
 		defaultSeries("nats-0", 0.1).lines(nil, nil), defaultSeries("nats-1", 0.2).lines(nil, nil), defaultSeries("nats-2", 0.3).lines(nil, nil), late.lines(nil, nil))
 	gap := func(at time.Time) bool {
 		return at.After(curveCGStart.Add(100*time.Second)) && at.Before(curveCGStart.Add(200*time.Second))
@@ -114,6 +114,7 @@ func TestCgroupResourcesUseMeasuredRoles(t *testing.T) {
 		{dispatch, "%f / %f", []float64{2, 2}},
 		{"Postgres cores", "%f", []float64{1.5}},
 		{"listener cores", "%f", []float64{0.25}},
+		{"dispatch-listener cores", "%f", []float64{0.5}},
 		{"NATS cores", "%f", []float64{0.6}},
 		{workingSet, "%f", []float64{2048}},
 		{perOp, "%f", []float64{1}},
@@ -134,7 +135,7 @@ func TestCgroupResourcesUseMeasuredRoles(t *testing.T) {
 	if !strings.Contains(label, "sampler_gap") {
 		t.Errorf("failed row %q omits the sampler gap", label)
 	}
-	for _, col := range []string{dispatch, "Postgres cores", "listener cores", "NATS cores", "loadgen cores", workingSet, perOp} {
+	for _, col := range []string{dispatch, "Postgres cores", "listener cores", "dispatch-listener cores", "NATS cores", "loadgen cores", workingSet, perOp} {
 		if got[col] != "-" {
 			t.Errorf("failed row %s = %q, want no measured value", col, got[col])
 		}
