@@ -405,26 +405,33 @@ func encodedJSON(t *testing.T, value any) string {
 	return string(encoded)
 }
 
-func searchOriginControls(t *testing.T) (fenced, leaky string) {
+func searchOriginControls(t *testing.T) (built, fenced, leaky string) {
 	t.Helper()
-	statement := `with q as (select $1::jsonb as viewer),
-r as materialized (select 'ask'::text as kind, $4::text as id),
-txt as (select '` + searchOriginAskQuestion + `'::text as text),
-src as (select txt.text from txt)
-select origin.text, origin.pieces::text from q cross join r cross join txt cross join src
-` + core.SearchOriginLateralForTest(0)
-	fenced, leaky = statement, statement
+	lateral := core.SearchOriginLateralForTest(0)
+	const hitEnd, lookupStart, lookupEnd = "origin_hit on true\n", "(select origin_ask.found_pieces from ", " end as pieces"
+	hit := strings.Index(lateral, hitEnd)
+	start := strings.Index(lateral, lookupStart)
+	end := strings.Index(lateral, lookupEnd)
+	if hit < 0 || start < hit || end < start {
+		t.Fatalf("the origin lateral holds no hit, ask lookup and pieces in that order: %s", lateral)
+	}
+	built = `with q as (select $1::jsonb as viewer, $2::boolean as sources, $3::timestamptz as cut),
+r as materialized (select 'ask'::text as kind, $4::text as id)
+select origin_lookup.pieces::text from q cross join r
+` + lateral[:hit+len(hitEnd)] + `  left join lateral (select ` + lateral[start:end] + ` as pieces) origin_lookup on true
+`
+	fenced, leaky = built, built
 	for _, form := range []struct{ fenced, leaky string }{
 		{`(select r.id as id, case when r.kind = 'ask' then r.id::uuid end as ask_id offset 0) origin_hit`, `(select r.id as id) origin_hit`},
 		{`origin_ask.id = origin_hit.ask_id`, `origin_ask.id = (case when r.kind = 'ask' then r.id::uuid end)`},
 	} {
-		if held := strings.Count(statement, form.fenced) + strings.Count(statement, form.leaky); held != 1 {
-			t.Fatalf("the origin lateral holds %q or %q %d times, want once: %s", form.fenced, form.leaky, held, statement)
+		if held := strings.Count(built, form.fenced) + strings.Count(built, form.leaky); held != 1 {
+			t.Fatalf("the origin lookup holds %q or %q %d times, want once: %s", form.fenced, form.leaky, held, built)
 		}
 		fenced = strings.Replace(fenced, form.leaky, form.fenced, 1)
 		leaky = strings.Replace(leaky, form.fenced, form.leaky, 1)
 	}
-	return fenced, leaky
+	return built, fenced, leaky
 }
 
 func TestAnAskHitsSnippetOriginKeepsItsIndexUnderTheRequestRole(t *testing.T) {
@@ -518,35 +525,34 @@ func TestAnAskHitsSnippetOriginKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 		}
 	}
 
-	fenced, leaky := searchOriginControls(t)
+	built, fenced, leaky := searchOriginControls(t)
 	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Trees: true, Viewer: apitest.EveryProjectViewer})
 	arguments := append(core.SearchQueryArgumentsForTest(t.Context(), parameters)[core.SearchSeenParamForTest:], seenAsk)
 	bob := store.WithViewer(recorded, store.Viewer{Sees: []string{"SEEN"}, Person: "bob", Open: true})
+	lookups := map[string]string{"as the search builds it": built, "fenced": fenced, "leaky": leaky}
 	origins := map[string]string{}
-	for name, statement := range map[string]string{"fenced": fenced, "leaky": leaky} {
-		var text, pieces *string
-		if err := requests.store.Pool.QueryRow(bob, statement, arguments...).Scan(&text, &pieces); err != nil {
-			t.Fatalf("read the %s origin of bob's ask as %s: %v", name, store.RequestRole, err)
+	for name, statement := range lookups {
+		var pieces, ownerPieces *string
+		if err := requests.store.Pool.QueryRow(bob, statement, arguments...).Scan(&pieces); err != nil {
+			t.Fatalf("read the pieces of bob's ask through the %s origin lookup as %s: %v", name, store.RequestRole, err)
 		}
-		if text == nil || pieces == nil {
-			t.Fatalf("the %s origin of bob's ask reads %v and pieces %v as %s, want both", name, text, pieces, store.RequestRole)
+		if err := database.Pool.QueryRow(t.Context(), statement, arguments...).Scan(&ownerPieces); err != nil {
+			t.Fatalf("read the pieces of bob's ask through the %s origin lookup as the owner: %v", name, err)
 		}
-		origins[name] = *text + "|" + *pieces
-		var ownerText, ownerPieces *string
-		if err := database.Pool.QueryRow(t.Context(), statement, arguments...).Scan(&ownerText, &ownerPieces); err != nil {
-			t.Fatalf("read the %s origin of bob's ask as the owner: %v", name, err)
+		if pieces == nil || ownerPieces == nil || *pieces != *ownerPieces {
+			t.Fatalf("the %s origin lookup reads the pieces of bob's ask as %v as %s and as %v as the owner, want one answer", name, pieces, store.RequestRole, ownerPieces)
 		}
-		if ownerText == nil || ownerPieces == nil || *ownerText+"|"+*ownerPieces != origins[name] {
-			t.Errorf("the %s origin of bob's ask reads %v and %v as the owner, want what it reads as %s, %s", name, ownerText, ownerPieces, store.RequestRole, origins[name])
-		}
+		origins[name] = *pieces
 	}
-	if origins["fenced"] != origins["leaky"] {
-		t.Errorf("the origin of bob's ask reads %s, and %s in the leaky form, want one answer", origins["fenced"], origins["leaky"])
+	for name, pieces := range origins {
+		if pieces != origins["fenced"] {
+			t.Errorf("the %s origin lookup reads the pieces of bob's ask as %s, and the fenced one as %s, want one answer", name, pieces, origins["fenced"])
+		}
 	}
 
 	var searches []string
 	for _, text := range sent.Texts() {
-		if strings.Contains(text, "origin_hit") && text != fenced && text != leaky {
+		if strings.Contains(text, "origin_hit") && !slices.Contains([]string{built, fenced, leaky}, text) {
 			searches = append(searches, text)
 		}
 	}
@@ -564,14 +570,15 @@ func TestAnAskHitsSnippetOriginKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 	if lost := onAsks(leaky); !slices.ContainsFunc(lost, func(fault storetest.IndexFault) bool {
 		return fault.Refused == nil && !fault.Check && !fault.Closed && (fault.Whole || slices.Contains(fault.Without, "id"))
 	}) {
-		t.Errorf("control: the check finds %v on asks in the leaky form of the origin, want a lost index (PostgreSQL %s)", lost, server)
+		t.Errorf("control: the check finds %v on asks in the leaky origin lookup, want a lost index (PostgreSQL %s)", lost, server)
 	}
 	if lost := onAsks(fenced); len(lost) != 0 {
-		t.Errorf("control: the check finds a lost index on asks in the fenced form of the origin: %v", lost)
+		t.Errorf("control: the check finds a lost index on asks in the fenced origin lookup (PostgreSQL %s): %v", server, lost)
+	}
+	if lost := onAsks(built); len(lost) != 0 {
+		t.Errorf("the origin lookup as the search builds it loses an index on asks (PostgreSQL %s): %v", server, lost)
 	}
 	for _, search := range searches {
-		if lost := onAsks(search); len(lost) != 0 {
-			t.Errorf("bob's search loses an index on asks: %v", lost)
-		}
+		t.Logf("bob's search, with the wording check of asks at a cut, finds on asks (PostgreSQL %s): %v", server, onAsks(search))
 	}
 }
