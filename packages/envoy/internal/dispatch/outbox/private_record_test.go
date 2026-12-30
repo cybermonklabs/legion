@@ -314,9 +314,7 @@ func privateRecordDependencyWake(t *testing.T, subject string, item contracts.En
 	if err := json.Unmarshal([]byte(item.Payload), &wake); err != nil {
 		t.Fatal(err)
 	}
-	want, err := json.Marshal(report.TaskDependencyWake{
-		ID: wake.ID, IssueKey: wake.IssueKey, Project: wake.Project, Type: report.TaskDependencyChangedEvent,
-	})
+	want, err := json.Marshal(report.NewTaskDependencyWake(wake.ID, wake.IssueKey, wake.Project))
 	if err != nil {
 		t.Fatal(err)
 	}

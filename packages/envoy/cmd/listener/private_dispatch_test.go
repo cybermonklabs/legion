@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
@@ -13,8 +14,12 @@ import (
 func TestPrivateDependencyFramesRequireTheirTargetProjectAndExactPayload(t *testing.T) {
 	t.Parallel()
 	const subject = "private.BB.notifications.dispatch.issue.BB.BB-1.workflow.task.dependency_changed"
+	wake, err := json.Marshal(report.NewTaskDependencyWake(71, "BB-1", "BB"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	base := contracts.Envelope{EventID: "dispatch-71", Source: "dispatch", SourceEventID: "71", TraceID: "dispatch-71",
-		Topic: subject, DedupeKey: "dispatch-71:dependency:BB-1", Payload: `{"id":71,"issue_key":"BB-1","project":"BB","type":"workflow.task.dependency_changed"}`}
+		Topic: subject, DedupeKey: "dispatch-71:dependency:BB-1", Payload: string(wake)}
 	for _, row := range []struct {
 		name     string
 		projects []string
@@ -26,6 +31,9 @@ func TestPrivateDependencyFramesRequireTheirTargetProjectAndExactPayload(t *test
 		{name: "empty scope"},
 		{name: "wrong target", projects: []string{"BB"}, alter: func(item *contracts.Envelope) { item.Payload = strings.ReplaceAll(item.Payload, "BB-1", "AA-1") }},
 		{name: "source field added", projects: []string{"BB"}, alter: func(item *contracts.Envelope) { item.Payload = strings.TrimSuffix(item.Payload, "}") + `,"source_issue":"AA-1"}` }},
+		{name: "another writer", projects: []string{"BB"}, alter: func(item *contracts.Envelope) {
+			item.Payload = strings.Replace(item.Payload, "dispatch-task-dependency", "alice", 1)
+		}},
 		{name: "wrong receipt", projects: []string{"BB"}, alter: func(item *contracts.Envelope) { item.EventID = "dispatch-72" }},
 		{name: "wrong trace receipt", projects: []string{"BB"}, alter: func(item *contracts.Envelope) { item.TraceID = "dispatch-72" }},
 		{name: "wrong source receipt", projects: []string{"BB"}, alter: func(item *contracts.Envelope) { item.SourceEventID = "72" }},

@@ -442,10 +442,11 @@ A public project's records use that subject.
 A private project's use `private.<PROJECT>.notifications.dispatch.record.<PROJECT>.<KEY>.<type>` instead, with no copy on the public subject.
 The outbox reads the project's visibility with the record, so a record it read before the visibility changed can still go out on the earlier subject, and a record already sent stays where it is.
 A task dependency wake uses only `notifications.dispatch.issue.<PROJECT>.<KEY>.workflow.task.dependency_changed`, with `private.<PROJECT>.` at the start when the target project is private.
-Its payload has exactly `id`, `issue_key`, `project` and `type`, and a receiving daemon rereads the target's current task state.
+Its payload has exactly `id`, `issue_key`, `project`, `seq`, `type`, `actor`, `notify`, `quiet` and an empty `payload`.
+`seq` is always 1, `notify` false, `quiet` true and `actor` the system actor `dispatch-task-dependency`, and a receiving daemon rereads the target's current task state.
 A private source in another project creates a separate event owned by the target issue, so the wake's ID and time belong to the target.
 That event advances the target's history, `last_seq`, `last_event_at` and `updated_at`, can affect list order and can make a write using an earlier `expected_sequence` return `ISSUE_CHANGED` or a verified close return `CLOSE_REVISION_STALE`.
-The wake reveals the time of target reconciliation and carries no source issue, actor or receipt.
+The wake reveals the time of target reconciliation and carries no issue, actor or receipt of the source.
 Same-project and public-source wakes keep their source event identity.
 When the source project turns private before its wake is confirmed, the target can get a second wake, under its own event.
 Both the default daemon and a daemon scoped to a project consume that project's private issue family.
@@ -691,11 +692,12 @@ dropped it. A dead letter quotes nothing of a message from Dispatch. A comment o
 named by its id and its `dispatch://` reference, where its event carries them, because its author
 can edit or delete it; any other message from Dispatch, such as an ask's, an issue's or a delivery
 receipt, is named by its event id alone. The listener also sends one when it drops a kept message
-inside its hour because the live holder does not take the message's delivery mode, and when its
-copy fits the server's payload limit only without the `Envoy-Origin-Subject` header, and a reader
-needs that header to tell who may see the message. `envoy_role_dead_letters_total` counts each of these. A
-message that a listener ends for that last reason before it keeps it, or while it takes over or hands
-over its session's messages, also sends one, which quotes nothing of the message;
+inside its hour because the live holder does not take the message's delivery mode, and when what Envoy
+adds to send the message to that holder takes it past the server's payload limit. That addition includes
+the `Envoy-Origin-Subject` header where a reader needs it to tell who may see the message.
+`envoy_role_dead_letters_total` counts each of these. A message that is too large in the same way when a
+listener takes over or hands over its session's messages also sends one, as does one that a
+listener cannot keep, forward or relay with that header; each quotes nothing of the message;
 `envoy_origin_copies_too_large_total` counts those. A dead letter gives the id of no session but
 its reader and the session that a direct message was sent to. Where another session may have
 received the message, the letter says so, and asks you to say in a repeat that it may repeat an

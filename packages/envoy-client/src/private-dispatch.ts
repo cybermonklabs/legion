@@ -23,6 +23,21 @@ export function privateIssueSubjectParts(
   return { project, issue, type };
 }
 
+// A wake with anything beside these fields could name a project the reader cannot see.
+function dependencyWake(id: number, issue: string, project: string): string {
+  return JSON.stringify({
+    id,
+    issue_key: issue,
+    project,
+    seq: 1,
+    type: "workflow.task.dependency_changed",
+    actor: { kind: "system", id: "dispatch-task-dependency" },
+    notify: false,
+    quiet: true,
+    payload: {},
+  });
+}
+
 export function privateDispatchMatches(
   subject: string,
   envelope: {
@@ -61,10 +76,10 @@ export function privateDispatchMatches(
   if (type === "workflow.task.dependency_changed") {
     return (
       issue !== undefined &&
-      Object.keys(fields).length === 4 &&
       typeof fields.id === "number" &&
       Number.isSafeInteger(fields.id) &&
       fields.id > 0 &&
+      envelope.payload === dependencyWake(fields.id, issue.issue, issue.project) &&
       envelope.event_id === `dispatch-${fields.id}` &&
       envelope.source_event_id === String(fields.id) &&
       envelope.trace_id === envelope.event_id &&

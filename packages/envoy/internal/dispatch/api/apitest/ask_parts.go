@@ -4,12 +4,10 @@ package apitest
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -63,18 +61,6 @@ func RequireAskParts(t *testing.T, database *store.Store, askID, step, layout st
 	}
 }
 
-func AskPartText(t *testing.T, database *store.Store, askID, blockID string, revision int) *string {
-	t.Helper()
-	var text *string
-	if err := database.Pool.QueryRow(context.Background(), `
-		select text from ask_block_texts where ask_id = $1::uuid and block_id = $2 and revision <= $3
-		order by revision desc limit 1
-	`, askID, blockID, revision).Scan(&text); err != nil {
-		t.Fatalf("read the text of %s of ask %s at revision %d: %v", blockID, askID, revision, err)
-	}
-	return text
-}
-
 func CreatePartAsk(t *testing.T, handler http.Handler, issueKey, question string, options ...map[string]string) model.Ask {
 	t.Helper()
 	body := map[string]any{"actor": SessionActor(), "question": question}
@@ -110,46 +96,6 @@ func AnswerPartAsk(t *testing.T, handler http.Handler, ask model.Ask, login stri
 		t.Fatalf("answer the ask: status=%d body=%s", response.Code, response.Body.String())
 	}
 	return DecodeBody[model.Ask](t, response)
-}
-
-func AskPartChangedAt(t *testing.T, database *store.Store, askID, blockID string) time.Time {
-	t.Helper()
-	var changed time.Time
-	if err := database.Pool.QueryRow(context.Background(), `
-		select changed_at from ask_blocks where ask_id = $1::uuid and block_id = $2
-	`, askID, blockID).Scan(&changed); err != nil {
-		t.Fatalf("read the change time of %s of ask %s: %v", blockID, askID, err)
-	}
-	return changed.UTC()
-}
-
-func RewordAsAnEarlierRelease(t *testing.T, database *store.Store, issueKey string, ask model.Ask, question string, options []model.AskOption) {
-	t.Helper()
-	ctx := context.Background()
-	encoded, err := json.Marshal(options)
-	if err != nil {
-		t.Fatalf("encode the rewording's options: %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx, `
-		update asks set question = $2, options = $3, edited_at = now() where id = $1::uuid
-	`, ask.ID, question, encoded); err != nil {
-		t.Fatalf("reword the decided ask's row: %v", err)
-	}
-	payload, err := json.Marshal(map[string]any{
-		"id":        ask.ID,
-		"previous":  model.NewAskEditPrevious(ask),
-		"edited_by": model.Actor{Kind: "session", ID: "session-0123456789abcdef"},
-	})
-	if err != nil {
-		t.Fatalf("encode the rewording's payload: %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx, `
-		insert into events (issue_key, seq, type, actor, payload, notify)
-		select $1, coalesce(max(seq), 0) + 1, 'ask.edited', '{"kind":"session","id":"session-0123456789abcdef"}', $2::jsonb, false
-		from events where issue_key = $1
-	`, issueKey, payload); err != nil {
-		t.Fatalf("append the rewording's ask.edited: %v", err)
-	}
 }
 
 func AskPartRef(issueKey, askID, blockID string) string {

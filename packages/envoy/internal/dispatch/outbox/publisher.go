@@ -1649,8 +1649,8 @@ func readTaskDependentIssues(ctx context.Context, db store.Queryer, sources, own
 }
 
 func taskDependentDestination(source contracts.Envelope, sourceID int64, target taskDependentIssue) (destination, error) {
-	typeName := report.TaskDependencyChangedEvent
-	topic := contracts.DispatchIssueSubject(target.project, target.issue, typeName)
+	wake := report.NewTaskDependencyWake(sourceID, target.issue, target.project)
+	topic := contracts.DispatchIssueSubject(target.project, target.issue, wake.Type)
 	for _, visibility := range []string{target.visibility, target.sourceVisibility} {
 		if visibility != model.ProjectPublic && visibility != model.ProjectPrivate {
 			return destination{}, fmt.Errorf("task dependency wake for %s requires stored project visibility, got %q", target.issue, visibility)
@@ -1659,7 +1659,7 @@ func taskDependentDestination(source contracts.Envelope, sourceID int64, target 
 	if target.visibility == model.ProjectPrivate {
 		topic = contracts.PrivateSubject(target.project, topic)
 	}
-	payload, err := json.Marshal(report.TaskDependencyWake{ID: sourceID, IssueKey: target.issue, Project: target.project, Type: typeName})
+	payload, err := json.Marshal(wake)
 	if err != nil {
 		return destination{}, fmt.Errorf("encode task dependency wake for %s: %w", target.issue, err)
 	}

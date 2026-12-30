@@ -3,6 +3,17 @@ import { renderInbound } from "../delivery";
 import { privateDispatchMatches, privateIssueSubjectParts } from "../private-dispatch";
 
 const subject = "private.BB.notifications.dispatch.issue.BB.BB-1.workflow.task.dependency_changed";
+const wakeEvent = {
+  id: 71,
+  issue_key: "BB-1",
+  project: "BB",
+  seq: 1,
+  type: "workflow.task.dependency_changed",
+  actor: { kind: "system", id: "dispatch-task-dependency" },
+  notify: false,
+  quiet: true,
+  payload: {},
+};
 const wake = {
   source: "dispatch",
   event_id: "dispatch-71",
@@ -11,12 +22,7 @@ const wake = {
   topic: subject,
   dedupe_key: "dispatch-71:dependency:BB-1",
   issued_at: 1,
-  payload: JSON.stringify({
-    id: 71,
-    issue_key: "BB-1",
-    project: "BB",
-    type: "workflow.task.dependency_changed",
-  }),
+  payload: JSON.stringify(wakeEvent),
 };
 
 test("private dependency frames retain their target and canonical receipt", () => {
@@ -24,18 +30,18 @@ test("private dependency frames retain their target and canonical receipt", () =
   expect(privateDispatchMatches(subject.replace("private.BB", "private.AA"), wake)).toBe(false);
   expect(privateDispatchMatches(subject, { ...wake, event_id: "dispatch-72" })).toBe(false);
   expect(privateDispatchMatches(subject, { ...wake, trace_id: "dispatch-72" })).toBe(false);
-  expect(
-    privateDispatchMatches(subject, {
-      ...wake,
-      payload: JSON.stringify({
-        id: 71,
-        issue_key: "BB-1",
-        project: "BB",
-        type: "workflow.task.dependency_changed",
-        source_issue: "AA-1",
-      }),
-    })
-  ).toBe(false);
+  for (const more of [
+    { source_issue: "AA-1" },
+    { actor: { kind: "user", id: "alice" } },
+    { payload: { source_issue: "AA-1" } },
+  ]) {
+    expect(
+      privateDispatchMatches(subject, {
+        ...wake,
+        payload: JSON.stringify({ ...wakeEvent, ...more }),
+      })
+    ).toBe(false);
+  }
   expect(
     renderInbound(JSON.stringify({ ...wake, event_id: "dispatch-72" }), "reader", subject).skip
   ).toBe(true);

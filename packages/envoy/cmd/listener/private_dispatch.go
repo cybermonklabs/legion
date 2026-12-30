@@ -1,12 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/roleframe"
@@ -55,9 +57,12 @@ func privateRecordFrame(scope copyScope) (string, frameVerdict, bool) {
 		}
 		fields, err := roleframe.JSONObject(raw)
 		var id int64
-		if err != nil || len(fields) != 4 || json.Unmarshal(fields["id"], &id) != nil || id <= 0 ||
-			roleframe.JSONText(fields["project"]) != project || roleframe.JSONText(fields["issue_key"]) != issue ||
-			roleframe.JSONText(fields["type"]) != contracts.TaskDependencyChangedEvent {
+		if err != nil || json.Unmarshal(fields["id"], &id) != nil || id <= 0 {
+			return "", frameDrops(withheldDispatchProjectUnread), true
+		}
+		// A byte more than the wake that names only its target could name a project the reader cannot see.
+		exact, err := json.Marshal(report.NewTaskDependencyWake(id, issue, project))
+		if err != nil || !bytes.Equal(raw, exact) {
 			return "", frameDrops(withheldDispatchProjectUnread), true
 		}
 		var item contracts.Envelope

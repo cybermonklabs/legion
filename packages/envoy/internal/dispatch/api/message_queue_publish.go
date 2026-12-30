@@ -56,7 +56,7 @@ func (s *server) queueForUnknownSession(
 		if errors.Is(err, errQueuedPublishWaitAtExit) {
 			return sendOutcome{sendMade: true}, err
 		}
-		return sendOutcome{failure: queueFailure(failure, err), sendMade: true}, nil
+		return sendOutcome{failure: queueFailure(failure, err), queueUnanswered: bus.PublishUnanswered(err), sendMade: true}, nil
 	}
 	if duplicate {
 		return sendOutcome{duplicate: true, queued: true, destination: "session", sendMade: true, roundTrip: roundTrip}, nil
