@@ -339,24 +339,28 @@ type beginner interface {
 // ReadHeads' own snapshot is read-only and leaves out the steps that a request takes before a commit (store.WithoutBeforeCommit).
 // The one that marks a request's key is an UPDATE, which PostgreSQL refuses in a read-only transaction even where it matches no row.
 func ReadHeads(ctx context.Context, q store.Queryer, refs []HeadRef) ([]Head, error) {
+	return readHeadsAtReceiptBoundary(ctx, q, refs, receiptCheckpoint{covered: true})
+}
+
+func readHeadsAtReceiptBoundary(ctx context.Context, q store.Queryer, refs []HeadRef, checkpoint receiptCheckpoint) ([]Head, error) {
 	if len(refs) == 0 {
 		return nil, nil
 	}
 	db, begins := q.(beginner)
 	if !begins {
-		return readHeads(ctx, q, refs)
+		return readHeads(ctx, q, refs, checkpoint)
 	}
 	var heads []Head
 	err := pgx.BeginTxFunc(store.WithoutBeforeCommit(ctx), db, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) (err error) {
-		heads, err = readHeads(ctx, tx, refs)
+		heads, err = readHeads(ctx, tx, refs, checkpoint)
 		return err
 	})
 	return heads, err
 }
 
-func readHeads(ctx context.Context, q store.Queryer, refs []HeadRef) ([]Head, error) {
+func readHeads(ctx context.Context, q store.Queryer, refs []HeadRef, checkpoint receiptCheckpoint) ([]Head, error) {
 	asked := askHeads(refs)
-	lanes, err := lanesOf(ctx, q, asked)
+	lanes, err := lanesOf(ctx, q, asked, checkpoint)
 	if err != nil {
 		return nil, fmt.Errorf("cievents: read the lane's state at %s: %w", asked, err)
 	}
@@ -399,6 +403,9 @@ func readHeads(ctx context.Context, q store.Queryer, refs []HeadRef) ([]Head, er
 	heads := make([]Head, len(records))
 	for i := range records {
 		heads[i] = records[i].finish()
+		if !lanes[i].receiptsCaughtUp {
+			heads[i].Missing = append(heads[i].Missing, Gap{Reason: GapCIReceiptsUnprocessed})
+		}
 	}
 	return heads, nil
 }

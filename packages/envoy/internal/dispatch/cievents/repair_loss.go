@@ -504,38 +504,58 @@ type receiptCoverage struct {
 	coveredAt    time.Time
 }
 
+type receiptCheckpoint struct {
+	epoch, consumerCreated, seq int64
+	covered                     bool
+}
+
+func (c receiptCheckpoint) reached(ctx context.Context, q store.Queryer) (bool, error) {
+	if c.epoch == 0 {
+		return c.covered, nil
+	}
+	var reached bool
+	err := q.QueryRow(ctx, `select exists (select 1 from ci_event_positions
+		where durable=$1 and worker=0 and stream_epoch=$2 and consumer_created=$3 and last_applied_seq >= $4)`,
+		cievidence.ReceiptsDurable, c.epoch, c.consumerCreated, c.seq).Scan(&reached)
+	return reached, err
+}
+
 func (s *RepairStep) readReceiptCoverage(ctx context.Context) (receiptCoverage, error) {
 	return readReceiptCoverage(ctx, s.Pool, s.Publisher.Bus)
 }
 
 func readReceiptCoverage(ctx context.Context, q store.Queryer, b *bus.Client) (receiptCoverage, error) {
+	r, checkpoint, sampledAt, err := sampleReceiptCoverage(ctx, b)
+	if err != nil {
+		return r, err
+	}
+	r.caughtUp, err = checkpoint.reached(ctx, q)
+	if r.caughtUp {
+		r.coveredAt = sampledAt
+	}
+	return r, err
+}
+
+func sampleReceiptCoverage(ctx context.Context, b *bus.Client) (receiptCoverage, receiptCheckpoint, time.Time, error) {
 	before, err := b.CIStreamInfo(ctx, cievidence.ReceiptsStream)
 	if err != nil {
-		return receiptCoverage{}, err
+		return receiptCoverage{}, receiptCheckpoint{}, time.Time{}, err
 	}
 	consumer, err := b.CIConsumerInfoOn(ctx, cievidence.ReceiptsStream, cievidence.ReceiptsDurable)
 	if err != nil {
-		return receiptCoverage{}, err
+		return receiptCoverage{}, receiptCheckpoint{}, time.Time{}, err
 	}
 	after, err := b.CIStreamInfo(ctx, cievidence.ReceiptsStream)
 	if err != nil {
-		return receiptCoverage{}, err
+		return receiptCoverage{}, receiptCheckpoint{}, time.Time{}, err
 	}
 	r := receiptCoverage{stream: after, epochChanged: before.Epoch != after.Epoch}
 	r.fromLeader = before.FromLeader && after.FromLeader
 	if r.epochChanged || after.Epoch <= 0 || before.LastSeq > math.MaxInt64 || after.LastSeq < before.LastSeq ||
 		!consumer.IsReceiptConsumer() || consumer.AckFloorStreamSeq < before.LastSeq {
-		return r, nil
+		return r, receiptCheckpoint{}, time.Time{}, nil
 	}
-	err = q.QueryRow(ctx, `select exists (select 1 from ci_event_positions
-		where durable=$1 and worker=0 and stream_epoch=$2 and consumer_created=$3 and last_applied_seq >= $4)`,
-		cievidence.ReceiptsDurable, after.Epoch, consumer.Created, int64(before.LastSeq)).Scan(&r.caughtUp)
-	if r.caughtUp {
-		// The receipt tail observed with this clock sample is committed. New
-		// receipts do not move this pass's coverage cutoff.
-		r.coveredAt = before.Now
-	}
-	return r, err
+	return r, receiptCheckpoint{epoch: after.Epoch, consumerCreated: consumer.Created, seq: int64(before.LastSeq)}, before.Now, nil
 }
 
 type missingReceiptStreamError struct{ error }
@@ -549,17 +569,20 @@ func (missingReceiptStreamError) RefusalLogFields() []any {
 // NewServingReader reads only heads covered by the broker's receipt stream and the durable
 // receipt consumer's committed position. It keeps unprocessed receipts visible as a gap.
 func NewServingReader(q store.Queryer, broker *bus.Client) StoreReader {
-	return StoreReader{Queryer: q, receiptCoverage: func(ctx context.Context, q store.Queryer) (bool, error) {
+	return StoreReader{Queryer: q, receiptBoundary: func(ctx context.Context) (receiptCheckpoint, error) {
 		if broker == nil {
-			return false, nil
+			return receiptCheckpoint{}, nil
 		}
 		ctx, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
 		defer cancel()
-		coverage, err := readReceiptCoverage(ctx, q, broker)
+		coverage, checkpoint, _, err := sampleReceiptCoverage(ctx, broker)
 		if errors.Is(err, jetstream.ErrStreamNotFound) {
 			err = missingReceiptStreamError{err}
 		}
-		return coverage.caughtUp && coverage.fromLeader, err
+		if !coverage.fromLeader {
+			return receiptCheckpoint{}, err
+		}
+		return checkpoint, err
 	}}
 }
 

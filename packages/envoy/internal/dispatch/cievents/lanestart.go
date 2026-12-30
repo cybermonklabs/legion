@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -120,6 +121,7 @@ type laneState struct {
 	heldByCheck       bool
 	receiptContexts   []string
 	receiptFromStatus []bool
+	receiptsCaughtUp  bool
 }
 
 const uncoveredReceipts = `ci_receipt_uncovered where repo = lower(asked.repo) and head_sha = asked.sha`
@@ -134,7 +136,9 @@ const readLaneStates = `with latest as (
 			where h.generation = l.generation and h.repo = lower(asked.repo) and h.head_sha = asked.sha),
 		exists (select 1 from ci_lane_head_holds h, latest l
 			where h.generation = l.generation and h.repo = lower(asked.repo) and h.head_sha = asked.sha and h.cause_kind <> $3),
-		receipts.contexts, receipts.from_status
+		receipts.contexts, receipts.from_status,
+		($4::boolean or ($6::bigint > 0 and exists (select 1 from ci_event_positions
+			where durable=$5 and worker=0 and stream_epoch=$6 and consumer_created=$7 and last_applied_seq >= $8)))
 	from ` + eachAsked + `
 	left join lateral (
 		select coalesce(array_agg(gap.context order by gap.context), '{}'::text[]) as contexts,
@@ -147,11 +151,12 @@ const readLaneStates = `with latest as (
 
 func (l *laneState) scanTargets() []any {
 	return []any{&l.isolation, &l.op, &l.activation, &l.activatedAt, &l.covered, &l.heldRow, &l.heldByCheck,
-		&l.receiptContexts, &l.receiptFromStatus}
+		&l.receiptContexts, &l.receiptFromStatus, &l.receiptsCaughtUp}
 }
 
-func lanesOf(ctx context.Context, q store.Queryer, asked askedHeads) ([]laneState, error) {
-	return collect(ctx, q, readLaneStates, (*laneState).scanTargets, asked.repos, asked.shas, contracts.GithubStatusKind)
+func lanesOf(ctx context.Context, q store.Queryer, asked askedHeads, checkpoint receiptCheckpoint) ([]laneState, error) {
+	return collect(ctx, q, readLaneStates, (*laneState).scanTargets, asked.repos, asked.shas, contracts.GithubStatusKind,
+		checkpoint.covered, cievidence.ReceiptsDurable, checkpoint.epoch, checkpoint.consumerCreated, checkpoint.seq)
 }
 
 const holdOnReplace = `insert into ci_lane_head_holds (generation, repo, head_sha, held_at, cause_kind, cause_delivery)

@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -28,16 +29,24 @@ var ErrReceiptCoverage = errors.New("CI receipt coverage could not be read")
 // StoreReader is the HeadsReader of the record in a database.
 type StoreReader struct {
 	Queryer         store.Queryer
-	receiptCoverage func(context.Context, store.Queryer) (bool, error)
+	receiptBoundary func(context.Context) (receiptCheckpoint, error)
 }
 
 // AtReceiptBoundary samples broker receipt coverage once and uses it for this request's head reads.
 func (r StoreReader) AtReceiptBoundary(ctx context.Context) (StoreReader, bool, error) {
-	if r.receiptCoverage == nil {
+	if r.receiptBoundary == nil {
 		return r, true, nil
 	}
-	covered, err := r.receiptCoverage(ctx, r.Queryer)
-	r.receiptCoverage = func(context.Context, store.Queryer) (bool, error) { return covered, err }
+	ctx, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
+	defer cancel()
+	checkpoint, err := r.receiptBoundary(ctx)
+	var covered bool
+	if err == nil {
+		covered, err = checkpoint.reached(ctx, r.Queryer)
+	}
+	r.receiptBoundary = func(context.Context) (receiptCheckpoint, error) {
+		return receiptCheckpoint{covered: covered}, err
+	}
 	return r, covered, err
 }
 
@@ -56,21 +65,14 @@ func (r StoreReader) ReadHeads(ctx context.Context, refs []HeadRef) ([]Head, err
 	if len(refs) == 0 {
 		return nil, nil
 	}
-	covered := true
-	if r.receiptCoverage != nil {
-		var err error
-		covered, err = r.receiptCoverage(ctx, r.Queryer)
-		if err != nil {
-			return nil, fmt.Errorf("%w: %w", ErrReceiptCoverage, err)
-		}
+	if r.receiptBoundary == nil {
+		return ReadHeads(ctx, r.Queryer, refs)
 	}
-	heads, err := ReadHeads(ctx, r.Queryer, refs)
-	if err == nil && !covered {
-		for i := range heads {
-			heads[i].Missing = append(heads[i].Missing, Gap{Reason: GapCIReceiptsUnprocessed})
-		}
+	checkpoint, err := r.receiptBoundary(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrReceiptCoverage, err)
 	}
-	return heads, err
+	return readHeadsAtReceiptBoundary(ctx, r.Queryer, refs, checkpoint)
 }
 
 // Checks is h as the check selection reads it (SelectionInput): a commit status proves no check,

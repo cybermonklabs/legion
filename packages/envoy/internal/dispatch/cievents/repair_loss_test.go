@@ -76,9 +76,9 @@ func TestAResultsRequestUsesOneReceiptBoundary(t *testing.T) {
 	ctx := t.Context()
 	calls := 0
 	unavailable := errors.New("broker unavailable")
-	reader := StoreReader{receiptCoverage: func(context.Context, store.Queryer) (bool, error) {
+	reader := StoreReader{receiptBoundary: func(context.Context) (receiptCheckpoint, error) {
 		calls++
-		return false, unavailable
+		return receiptCheckpoint{}, unavailable
 	}}
 	for request := 1; request <= 2; request++ {
 		scoped, _, err := reader.AtReceiptBoundary(ctx)
@@ -92,6 +92,16 @@ func TestAResultsRequestUsesOneReceiptBoundary(t *testing.T) {
 		}
 		if calls != request {
 			t.Fatalf("after %d requests: read broker coverage %d times, want %d", request, calls, request)
+		}
+	}
+	calls = 0
+	heads := []HeadRef{{Repo: testRepo, SHA: readerSHA}, {Repo: testRepo, SHA: headSHA(91)}}
+	for request := 1; request <= 2; request++ {
+		if _, err := reader.ReadHeads(ctx, heads); !errors.Is(err, unavailable) {
+			t.Errorf("results request %d: read heads: error=%v, want %v", request, err, unavailable)
+		}
+		if calls != request {
+			t.Fatalf("after %d results requests: read broker coverage %d times, want %d", request, calls, request)
 		}
 	}
 }
