@@ -2,8 +2,30 @@
 
 package session
 
+import (
+	"context"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+)
+
+type knownHooks struct{}
+
+func (knownHooks) opening(js nats.JetStreamContext) nats.JetStreamContext { return js }
+
+func (knownHooks) repairEnded(error) {}
+
+type registrationWriteFault struct{}
+
+func (*registrationWriteFault) met(context.Context, *Admission, string, []byte) error { return nil }
+
 type storedByWriterSeam struct{}
 
-func (*storedByWriterSeam) lookup(string) (storedByWriterResult, bool) {
-	return storedByWriterResult{}, false
+func (*storedByWriterSeam) readForClear(ctx context.Context, kv bus.KeyValue, sessionID string) (SessionEntry, uint64, bool, error) {
+	return readEntryFromLeader(ctx, kv, sessionID)
+}
+
+func (*storedByWriterSeam) storedByWriter(ctx context.Context, r *SessionRegistry, sessionID string) (SessionEntry, bool, error) {
+	return r.readStoredByWriter(ctx, sessionID)
 }

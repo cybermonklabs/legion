@@ -2,10 +2,79 @@
 
 package session
 
-import "sync/atomic"
+import (
+	"context"
+	"sync/atomic"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+)
+
+type knownHooks struct {
+	openings func(nats.JetStreamContext) nats.JetStreamContext
+	repairs  func(error)
+}
+
+func (h knownHooks) opening(js nats.JetStreamContext) nats.JetStreamContext {
+	if h.openings == nil {
+		return js
+	}
+	return h.openings(js)
+}
+
+func (h knownHooks) repairEnded(err error) {
+	if h.repairs != nil {
+		h.repairs(err)
+	}
+}
+
+func WithKnownSessionRepairs(report func(error)) KnownSessionsOption {
+	return func(o *knownSessionsOpts) { o.repairs = report }
+}
+
+type registrationWriteFault struct {
+	installed atomic.Pointer[func(ctx context.Context, sessionID string, value []byte) error]
+}
+
+func (f *registrationWriteFault) met(ctx context.Context, admission *Admission, sessionID string, value []byte) error {
+	if fault := f.installed.Load(); admission != nil && fault != nil {
+		return (*fault)(ctx, sessionID, value)
+	}
+	return nil
+}
+
+func (s *KnownSessions) SetRegistrationWriteFault(fault func(ctx context.Context, sessionID string, value []byte) error) {
+	if fault == nil {
+		s.writeFault.installed.Store(nil)
+		return
+	}
+	s.writeFault.installed.Store(&fault)
+}
+
+type storedByWriterResult struct {
+	entry   SessionEntry
+	written bool
+	err     error
+}
 
 type storedByWriterSeam struct {
 	overrides atomic.Pointer[map[string]storedByWriterResult]
+}
+
+func (s *storedByWriterSeam) readForClear(ctx context.Context, kv bus.KeyValue, sessionID string) (SessionEntry, uint64, bool, error) {
+	stored, revision, found, err := readEntryFromLeader(ctx, kv, sessionID)
+	if res, ok := s.lookup(sessionID); ok {
+		return res.entry, revision, res.written, res.err
+	}
+	return stored, revision, found, err
+}
+
+func (s *storedByWriterSeam) storedByWriter(ctx context.Context, r *SessionRegistry, sessionID string) (SessionEntry, bool, error) {
+	if res, ok := s.lookup(sessionID); ok {
+		return res.entry, res.written, res.err
+	}
+	return r.readStoredByWriter(ctx, sessionID)
 }
 
 func (s *storedByWriterSeam) lookup(sessionID string) (storedByWriterResult, bool) {

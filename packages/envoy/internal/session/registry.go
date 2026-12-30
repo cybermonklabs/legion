@@ -298,12 +298,6 @@ type SessionRegistry struct {
 	leaderSeam storedByWriterSeam
 }
 
-type storedByWriterResult struct {
-	entry   SessionEntry
-	written bool
-	err     error
-}
-
 // Change is one change of a session's cached entry, as OnChange reports it: the session, the entry
 // the cache held for it before the change, nil where it held none (an entry it first loads), and
 // the entry the change left, nil where the change removed it. Both point into rows the cache no
@@ -542,13 +536,9 @@ func (c sessionCache) BeginRead(read kvwatch.Read) {
 // Apply takes one record the read delivered (kvwatch.Copy.Delivered), and logs a value it could not
 // decode, which evicted the session. A delete or purge marker that removed the entry the copy held
 // is reported to OnDelete, unless a delete of this registry's own is in flight for the session
-// (beginOwnDeleteLocked), whose marker it can be. A record BeforeMoveHeard takes is applied when
-// that hook applies it, and not here.
+// (beginOwnDeleteLocked), whose marker it can be.
 func (c sessionCache) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
-	if hold := BeforeMoveHeard; hold != nil && hold(entry.Key, func() { c.apply(entry) }) {
-		return
-	}
-	c.apply(entry)
+	c.hear(entry)
 }
 
 func (c sessionCache) apply(entry kvwatch.Entry) {
@@ -568,20 +558,6 @@ func (c sessionCache) apply(entry kvwatch.Entry) {
 		}
 	}
 }
-
-// BeforeMoveHeard, when not nil, is offered each record the session cache's watcher delivers, by
-// the session it is keyed by, before the cache applies it; nil, as everywhere but the listener's
-// observation build, applies each record at once. It answers true when it takes the record: the
-// cache then leaves the record unapplied, with every reader (Get, List, OnChange) still answering
-// the session's earlier entry, until the hook calls apply, once, from a goroutine of its own. It
-// answers false to have the cache apply the record at once. It runs on the watcher's goroutine and
-// outside the registry's lock, so it must not block: a record it takes waits in the hook, and every
-// other session's records apply meanwhile. A record that a whole read of the bucket delivers counts
-// as that read's evidence of the session only once it is applied, so a read that completes while
-// the hook holds the session's record removes the session's entry. The listener's observation build
-// sets it before the registry opens (cmd/listener's relay-before-move-heard barrier), so no
-// watcher reads it while it is written.
-var BeforeMoveHeard func(sessionID string, apply func()) bool
 
 func (c sessionCache) CompleteRead(kvwatch.Read) {
 	r := c.r
@@ -1050,12 +1026,12 @@ func (r *SessionRegistry) rewriteStoredEntry(ctx context.Context, sessionID, wha
 // out, over the record the one read of each pass finds, so a forged record is cleared and the
 // session's own registration is kept. It writes no credential of the claim's: the claim may yet be
 // refused, and a refused claim leaves the session's credential as it stood (ClaimCredentialWithin
-// writes the credential of a claim that landed). Each pass reads the stream leader (readForClear),
-// never the cache or a direct get, since neither can tell a RePublish from a registration, decides
-// from that read, and writes at that read's revision (writeEntryAt): a write the server, or any
-// writer, lands between the read and the write moves the revision, so this write loses and the next
-// pass reads and decides again, and no field of a record stored in between survives a decision made
-// on the record before it. The record a pass reads decides what it writes:
+// writes the credential of a claim that landed). Each pass reads the stream leader
+// (readEntryFromLeader), never the cache or a direct get, since neither can tell a RePublish from a
+// registration, decides from that read, and writes at that read's revision (writeEntryAt): a write
+// the server, or any writer, lands between the read and the write moves the revision, so this write
+// loses and the next pass reads and decides again, and no field of a record stored in between
+// survives a decision made on the record before it. The record a pass reads decides what it writes:
 //   - the session's own writer's record (DecodeEntry binds it and its SessionID is the key): that
 //     record with machineID and selfSubscribed written, UpdatedAt stamped and Port
 //     written out, and every other field kept - the gap mark, the delivery set (Delivery, Epoch,
@@ -1132,7 +1108,7 @@ func (r *SessionRegistry) putClearingGap(ctx context.Context, sessionID, machine
 	kv, epoch := r.watcher.Handle()
 	started := r.now().UnixMilli()
 	for range entryWriteLosses {
-		stored, revision, found, err := r.readForClear(ctx, kv, sessionID)
+		stored, revision, found, err := r.leaderSeam.readForClear(ctx, kv, sessionID)
 		if err != nil {
 			return SessionEntry{}, false, ClaimRegistration{}, fmt.Errorf("read session %s from the bucket's stream leader before writing it: %w", sessionID, err)
 		}
@@ -1176,7 +1152,7 @@ func (r *SessionRegistry) putClearingGap(ctx context.Context, sessionID, machine
 			return stored, true, claimRegistrationOf(entry), nil
 		}
 	}
-	if stored, _, found, err := r.readForClear(ctx, kv, sessionID); err == nil && found && stored.SessionID == sessionID &&
+	if stored, _, found, err := r.leaderSeam.readForClear(ctx, kv, sessionID); err == nil && found && stored.SessionID == sessionID &&
 		(stored.MachineID == machineID || (keepMachine && stored.MachineID != "")) && stored.SelfSubscribed == selfSubscribed && stored.Port == 0 && stored.UpdatedAt >= started {
 		return stored, true, claimRegistrationOf(stored), nil
 	}
@@ -1281,14 +1257,6 @@ func readEntryFromLeader(ctx context.Context, kv bus.KeyValue, sessionID string)
 		return SessionEntry{}, read.Revision, false, nil
 	}
 	return entry, read.Revision, true, nil
-}
-
-func (r *SessionRegistry) readForClear(ctx context.Context, kv bus.KeyValue, sessionID string) (SessionEntry, uint64, bool, error) {
-	stored, revision, found, err := readEntryFromLeader(ctx, kv, sessionID)
-	if res, ok := r.leaderSeam.lookup(sessionID); ok {
-		return res.entry, revision, res.written, res.err
-	}
-	return stored, revision, found, err
 }
 
 func (r *SessionRegistry) SetRepositoryGap(ctx context.Context, sessionID, mark string, sent bus.Sent) error {
@@ -1420,9 +1388,10 @@ func (r *SessionRegistry) RefreshNewestFromLeader(ctx context.Context, sessionID
 }
 
 func (r *SessionRegistry) StoredByWriter(ctx context.Context, sessionID string) (SessionEntry, bool, error) {
-	if res, ok := r.leaderSeam.lookup(sessionID); ok {
-		return res.entry, res.written, res.err
-	}
+	return r.leaderSeam.storedByWriter(ctx, r, sessionID)
+}
+
+func (r *SessionRegistry) readStoredByWriter(ctx context.Context, sessionID string) (SessionEntry, bool, error) {
 	kv, _ := r.watcher.Handle()
 	entry, _, found, err := readEntryFromLeader(ctx, kv, sessionID)
 	switch {
