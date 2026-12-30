@@ -11,27 +11,21 @@
   Read the rules with `gh api --paginate repos/cybermonklabs/legion/rules/branches/main`.
   If GitHub reports the pull request merged, follow “After GitHub confirms each merge” under “Working with Legion”.
   If the rules read fails, tell the architect what the read showed and end the turn.
-  Do the same if `main` both requires `merge-bot` and requires `ci`.
-  Do the same if `main` both requires `merge-bot` and has a `merge_queue` rule.
   A pull request into any other branch, such as a task's pull request into its tree's join branch, and a pull request of another repository take your role's steps as they stand, whatever legion's `main` rules hold.
 
-- **Choose the route before handling an open pull request, including one from a fork.**
-  If `main` requires `merge-bot`, select Dispatch’s merge bot without looking up or contacting the train.
-  Otherwise call `envoy_role_get` with `{"role":"_.infra-7964-train"}`.
+- **Choose the route from those rules before handling an open pull request, including one from a fork.**
+  If `main` requires `merge-bot`, Dispatch’s merge bot merges: select it without looking up or contacting the train.
+  Otherwise the train merges: call `envoy_role_get` with `{"role":"_.infra-7964-train"}` alone, and wait for its answer before any other call.
   Use that literal repository-wide role name for every pull request. The issue key never changes it.
   A holder last seen within the hour, live or unresponsive, selects the train.
-  An `unclaimed` answer and a `merge_queue` rule select GitHub’s queue.
-  If the holder is gone or the role read fails, tell the architect once with the read and end the turn.
-
-- **After rollback, the train runs with its Envoy role unclaimed.**
-  If the claim is `unclaimed` and the rules hold neither `merge-bot` nor `merge_queue`, tell the architect once with the reads.
-  Send the notice immediately after the role lookup. End the turn before the fork instructions or any `legion` tool call.
+  If the role is unclaimed, its holder is gone or the role read fails, no route takes the pull request.
+  Then send the architect one notice with the rules and the role read, read nothing more, and end the turn.
 
 - **Read the open pull request’s head and source with `gh pr view -R cybermonklabs/legion <number> --json headRefOid,isCrossRepository`.**
   Before declaring any timed wait below, read the current time with `date -u`.
   Set `wake_at` to an RFC 3339 time in the next 24 hours.
 
-- **A pull request from a fork waits for a route when you selected the train or Dispatch’s merge bot.**
+- **A pull request from a fork waits for a route.** Neither the train nor Dispatch’s merge bot takes one.
   Read the issue’s comments for a merger note about this head.
   Record the note once per head with `dispatch comment --issue <issue> --body 'Fork pull request #<number> at <full head> waits for a merge route.'`
   After recording or finding that note, declare a timed wait naming the pull request, head and missing route.
@@ -58,50 +52,12 @@
   Rerun none of the train's jobs.
   If the change did not cause the failure, tell the architect once with the train's evidence, then declare the wait above.
 
-- **If you selected GitHub’s queue, use its squash-merge route.**
-  The pull request's title becomes the commit's subject.
-  Enqueue an approved pull request at the back of the queue, whatever its labels: never with GitHub's jump option (`jump: true` on `enqueuePullRequest`), and ask no one to jump it.
-  Wait for a pending required check before enqueuing.
-  If GitHub refuses to enqueue because a required check failed, follow “Diagnosis”.
-  The queue removes an entry that no longer merges onto the entries ahead of it.
-  Then merge `main` only where `git merge-tree` of the head onto `main`'s tip shows the conflict, and queue it again.
-
-- **From cutover, Dispatch’s merge bot tests groups of ready heads and merges the members of each passing group.**
+- **If you selected Dispatch’s merge bot, it tests groups of ready heads and merges the members of each passing group.**
   Leave every pull request on this route with the bot. Take no queue step and make no merge.
   Use `handoff_complete` on this route only to report a merge GitHub confirms.
   On each wake, read the current head’s checks and reviews and the issue’s comments (`dispatch read --ref dispatch://<issue>/comments`).
   For a failed required check other than `merge-bot`, follow “Diagnosis” and “Return”.
-  Dispatch judges the pull request’s own `ci` even though `main` no longer requires it.
-  A pass or a verified stop at the 20-minute `Build and test` limit satisfies that fact.
-  When optional `ci` shows a completed result other than success, use this checklist before handling staging departures or waiting.
-
-  1. Use the GitHub Actions check named `ci` and its run link to identify the workflow.
-     Find its newest run started by a pull-request event at the current head.
-     Read that run’s latest attempt and the job that publishes `ci`.
-     If that job passed or has yet to complete, continue with the review and staging checks below.
-  2. A completed job can qualify as a timeout only on attempt 1, with conclusion `failure`, and with `Build and test` as the only step whose conclusion is neither `success` nor `skipped`.
-     Otherwise go to step 5.
-  3. Read the annotations for that job’s check run.
-     Require a `failure` annotation whose exact message is `The action 'Build and test' has timed out after 20 minutes.`
-     If the complete annotation list lacks that message, go to step 5.
-  4. Read `event.json` and the build and test streams from the run’s `bazel-bep` artifact.
-     The artifact must belong to this run and head and be created after the attempt started.
-     The event must name this pull request, its base branch and the event’s base commit.
-     The records must name the `pull-request` comparison kind and record a base equal to the merge base of the event’s base commit and this head.
-     Read that merge base from GitHub’s comparison of those commits.
-     The final stream must end without a finished event.
-     Any preceding stream must have finished successfully.
-     No build action, target or test may show a failure or abort before the limit.
-     If all these conditions hold, continue with the review and staging checks below.
-     If a successful read shows required records are missing, mismatched or show an earlier failure, go to step 5.
-  5. Confirm the selected run and attempt are still current.
-     If either changed, use the latest result.
-     Post one `dispatch comment` for this head and attempt, giving the implementer the full head, run link, completed conclusion and the reason it cannot qualify as a timeout.
-     If the note already exists, keep it.
-     End the turn without a `legion` tool call.
-
   If a GitHub request fails, declare the timed wait below and retry the read on the next wake.
-
   Send a missing required review to the reviewer, or to the architect where only a person can give it.
   A staging departure comment starts `#<number> at <first 12 characters of the head> left merge bot staging` and holds a `Reason:` line.
   Follow “Diagnosis” and “Return” for a departure of this head with `Reason: the failed test reads a file that this pull request changes`, a `Reason:` that starts `its staging held only it`, or the line `This unit is held until a new head.`
