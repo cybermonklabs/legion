@@ -118,8 +118,12 @@
       "BROKER_UNAVAILABLE": 503,
       "DELEGATION_ONLY_TOKEN": 403,
       "DEPLOYS_ONLY_TOKEN": 403,
+<<<<<<< 0b2effafefb7054bdfef152bad1cecdb4f3f2c10
       "EPOCH_INPUT": 400,
       "EPOCH_NOT_RAISED": 409,
+=======
+      "EDIT_QUEUE_FULL": 429,
+>>>>>>> 1911fd76bed4131c783d8d4e13f88d50e497c2a2
       "GOING_REQUEST_NOT_FOUND": 404,
       "IDENTITY_ERROR": 500,
       "INTERNAL": 500,
