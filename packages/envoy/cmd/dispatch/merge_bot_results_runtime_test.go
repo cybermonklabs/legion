@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -765,15 +766,9 @@ func TestMergeBotResultsApplyEachCheckToItsBranchRuntime(t *testing.T) {
 	}
 	h := startMergeBotRuntime(t, "print", scenario)
 	decided := waitForRuntimeResultsGroups(h)
-	records := mergebotstore.New(h.database.Pool)
-
-	var groups []mergebot.Group
-	for _, day := range slices.Compact([]time.Time{h.day, time.Now().UTC().Truncate(24 * time.Hour)}) {
-		recorded, err := records.DayGroups(t.Context(), runtimeRepo, day)
-		if err != nil {
-			t.Fatal(err)
-		}
-		groups = append(groups, recorded...)
+	groups, err := runtimeGroups(testwait.Context(t), h)
+	if err != nil {
+		t.Fatal(err)
 	}
 	forResults := func(left mergebot.LeftOut) bool {
 		return left.Reason == mergebot.LeftOutIssueResultsNotPassed ||
@@ -872,6 +867,19 @@ func (g runtimeJudged) each(numbers ...int) map[int]string {
 	return judged
 }
 
+func runtimeGroups(ctx context.Context, h *mergeBotRuntime) ([]mergebot.Group, error) {
+	records := mergebotstore.New(h.database.Pool)
+	var groups []mergebot.Group
+	for _, day := range slices.Compact([]time.Time{h.day, time.Now().UTC().Truncate(24 * time.Hour)}) {
+		recorded, err := records.DayGroups(ctx, runtimeRepo, day)
+		if err != nil {
+			return nil, err
+		}
+		groups = append(groups, recorded...)
+	}
+	return groups, nil
+}
+
 func waitForRuntimeResultsGroups(h *mergeBotRuntime) []runtimeJudged {
 	t := h.t
 	t.Helper()
@@ -883,14 +891,20 @@ func waitForRuntimeResultsGroups(h *mergeBotRuntime) []runtimeJudged {
 		}
 	}
 	var first mergebot.Group
-	testwait.Until(t, "the bot to record a decision for each expected head", func() (withOutput[string], bool) {
+	testwait.Until(t, "the bot to record a group that decides each expected head", func() (withOutput[string], bool) {
 		h.alive()
-		var found bool
-		var err error
-		first, found, err = records.LastGroup(reading, runtimeRepo)
-		complete := err == nil && found && runtimeGroupDecides(h, first, want) &&
+		groups, err := runtimeGroups(reading, h)
+		at := slices.IndexFunc(groups, func(g mergebot.Group) bool { return runtimeGroupDecides(h, g, want) })
+		var last mergebot.Group
+		if len(groups) > 0 {
+			last = groups[len(groups)-1]
+		}
+		if at >= 0 {
+			first = groups[at]
+		}
+		complete := err == nil && at >= 0 &&
 			h.process.loggedLine(logLine("dispatch: merge bot: recorded the group it would build", "group", first.ID.String()))
-		return readWith(fmt.Sprintf("group %+v, found %t, error %v, expected heads %v", first, found, err, want), h.process.Output), complete
+		return readWith(fmt.Sprintf("%d groups, the first that decides each expected head at %d, the last %+v, error %v, expected heads %v", len(groups), at, last, err, want), h.process.Output), complete
 	})
 	h.nextRecord()
 	later, found, err := records.LastGroup(testwait.Context(t), runtimeRepo)
