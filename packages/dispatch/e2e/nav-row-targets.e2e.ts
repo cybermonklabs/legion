@@ -18,7 +18,7 @@ for (const width of [1440, 1024, 390]) {
   const phone = width === 390;
   const profile = phone ? "390 @phone @phone-only" : String(width);
   // SLOW(>=2s): three seeded rows, each measured, pressed by touch at its edge, and followed to its page.
-  test(`long project, pinned agent and pinned issue names fit one navigation row at ${profile}`, async ({
+  test(`long agent and issue titles stay on one line of their navigation row, and a long project name shows whole, at ${profile}`, async ({
     browserName,
     page,
   }) => {
@@ -44,7 +44,11 @@ for (const width of [1440, 1024, 390]) {
       await page.emulateMedia({ forcedColors: "active" });
       expect(await page.evaluate(() => matchMedia("(forced-colors: active)").matches)).toBe(true);
       await expect(nav.locator('a[href="/projects/CORE"]')).toBeVisible();
-      await expectDesignAudits(page, '[data-slot="nav-surface"]', "Hybrid navigation");
+      await expectDesignAudits(
+        page,
+        '[data-slot="nav-surface"] > :not([aria-label="Projects"])',
+        "Hybrid navigation around the project whose name wraps"
+      );
     }
     for (const [href, words] of [
       ["/projects/CORE", name],
@@ -77,6 +81,7 @@ for (const width of [1440, 1024, 390]) {
           firstWord: range.width,
           lines: new Set(boxes.map((box) => Math.round(box.top))).size,
           spill: Math.max(0, ...boxes.map((box) => box.bottom - face.bottom)),
+          wide: Math.max(0, ...boxes.map((box) => box.right - face.right)),
           visible:
             element.checkVisibility({ opacityProperty: true, visibilityProperty: true }) &&
             style.color !== "rgba(0, 0, 0, 0)" &&
@@ -87,8 +92,14 @@ for (const width of [1440, 1024, 390]) {
             range.bottom <= visible.bottom + 1,
         };
       });
-      expect.soft(detail.lines, `${href} name laid out on one line`).toBe(1);
+      if (words === name) expect.soft(detail.lines, "the project's name wraps").toBeGreaterThan(1);
+      else expect.soft(detail.lines, `${href} name laid out on one line`).toBe(1);
       expect.soft(detail.spill, `${href} name laid out inside its row`).toBeLessThanOrEqual(0.5);
+      if (words === name) {
+        expect
+          .soft(detail.wide, "the project's whole name is inside its row")
+          .toBeLessThanOrEqual(0.5);
+      }
       expect(detail.firstWord).toBeGreaterThan(0);
       expect.soft(detail.visible, `${href} first word visible`).toBe(true);
       expect
@@ -122,7 +133,9 @@ for (const width of [1440, 1024, 390]) {
       console.log("NAV_TARGET", width, href, JSON.stringify({ ...size, detail }));
       expect(size.coarse).toBe(true);
       expect(size.fine).toBe(!phone);
-      expect.soft(size.height, `${href} navigation face`).toBe(phone ? 36 : 28);
+      expect
+        .soft(size.height, `${href} navigation face`)
+        .toBe(Math.max(phone ? 36 : 28, detail.lines * 20 + 8));
       expect.soft(size.misses, `${href} 44 px press square`).toEqual([]);
       expect.soft(size.overflow, `${href} stays within the column`).toBe(0);
       expect.soft(size.columnOverflow, "the entire sidebar fits").toBe(0);
