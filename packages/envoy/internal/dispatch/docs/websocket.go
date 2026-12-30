@@ -22,6 +22,7 @@ type connectionState struct {
 	issue         issueRead
 	added         bool
 	admission     *schemaAdmission
+	page          *pageAwareness
 	held          *roomState
 	previousHolds []*roomState
 	received      time.Time
@@ -433,8 +434,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 			return err
 		}
 	}
-	mark := s.markEditSource(room)
-	owed, lastActor, err := readOwedSettlement(ctx, rooms, room)
+	owed, _, err := readOwedSettlement(ctx, rooms, room)
 	if err != nil {
 		return err
 	}
@@ -489,9 +489,13 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	if s.afterLoadDeletesVerified != nil {
 		s.afterLoadDeletesVerified(room)
 	}
+	issue, gone, err := s.roomReread.readAtLoad(ctx, rooms, room, issue)
+	if err != nil {
+		return err
+	}
 	state := s.lockState(room)
+	settlementLoads := state.settleWarming > 0
 	state.recordIssueLocked(issue)
-	open := !state.closed
 	if isSettlementLoad(ctx) && state.liveWriter == nil {
 		state.warmed = &warmedRoom{doc: doc, load: counted}
 	}
@@ -503,19 +507,13 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	} else {
 		state.observeAskBlocks(askBlocks, nil)
 	}
-	switch {
-	case !open || !mark.rowIsCurrent(state):
-	case owed && lastActor != nil:
-		state.lastActor = lastActor
-		state.unsettled = true
-	default:
-		state.lastActor = nil
-		state.unsettled = false
-	}
-	if state.failed == nil && owed && !state.settleWarming {
+	if state.failed == nil && owed && !settlementLoads {
 		s.scheduleSettleLocked(room, state)
 	}
 	s.unlockState(room, state)
+	if gone && !settlementLoads {
+		s.roomReread.roomRemoved(ctx, room)
+	}
 	rendering := s.keepRendering(room, doc, doc.OpenUpdateLog(), rendered.rendering, rendered.tree, renderErr)
 	instance := s.keepInstance(room, doc, counted, retired, refused, deletes)
 	rendering.cursor, rendering.instance = &instance.cursor, instance
@@ -750,8 +748,6 @@ func (s *Service) creditContentChange(room string, origin any, hold *roomHold, a
 	record := connectedCreditLocked(state)
 	record.seq = state.creditSeq.Add(1)
 	state.inflight[record.seq] = record
-	state.lastActor = record.lastActor
-	state.unsettled = true
 	return &UpdateCredit{service: s, room: room, state: state, record: record, hold: hold, askAuthors: askAuthors}
 }
 

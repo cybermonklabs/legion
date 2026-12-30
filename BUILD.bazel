@@ -29,20 +29,30 @@ tool_harness_test(
     tools = ["pyyaml"],
 )
 
-# keep
-tool_harness_test(
-    name = "check_release_credentials_test",
-    size = "medium",
-    src = ".github/scripts/check-release-credentials.test.sh",
-    data = [
-        ".github/scripts/check-release-credentials.sh",
-        ".github/scripts/shell_commands.py",
-        ".github/scripts/workflow_conditions.py",
-        ".github/workflows/dispatch-ci-inputs.yaml",
-        "//bazel/sh:test-lib.sh",
-    ],
-    tools = ["pyyaml"],
-)
+# Each part writes every fixture of the test but makes only every eighth of its
+# check runs, so no part makes them all one after another.
+_CHECK_RELEASE_CREDENTIALS_PARTS = 8
+
+[
+    tool_harness_test(
+        name = "check_release_credentials_test_part_%d" % part,
+        size = "small",
+        src = ".github/scripts/check-release-credentials.test.sh",
+        args = ["%d/%d" % (part, _CHECK_RELEASE_CREDENTIALS_PARTS)],
+        data = [
+            ".github/scripts/check-release-credentials.sh",
+            ".github/scripts/shell_commands.py",
+            ".github/scripts/workflow_conditions.py",
+            ".github/workflows/dispatch-ci-inputs.yaml",
+            "//bazel/sh:test-lib.sh",
+        ],
+        tools = ["pyyaml"],
+    )
+    for part in range(
+        1,
+        _CHECK_RELEASE_CREDENTIALS_PARTS + 1,
+    )
+]
 
 # keep
 tool_harness_test(
@@ -182,6 +192,7 @@ tool_harness_test(
         ".github/scripts/ci-build-and-test.sh",
         ".github/scripts/ci-disk-floor.py",
         ".github/scripts/ci-failed-targets.py",
+        ".github/scripts/ci-larger-parts.py",
         ".github/scripts/ci-oom-kills.sh",
         ".github/scripts/main-cache-parts.py",
         ".github/scripts/main_cache_parts_test.py",
@@ -192,6 +203,25 @@ tool_harness_test(
         "git",
         "pyyaml",
     ],
+)
+
+# keep
+tool_harness_test(
+    name = "ci_larger_parts_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "ci_larger_parts_test",
+    ],
+    data = [
+        ".github/scripts/ci-larger-parts.py",
+        ".github/scripts/ci_larger_parts_test.py",
+        ".github/workflows/ci.yaml",
+        ".github/workflows/main-cache.yaml",
+    ],
+    tags = ["block-network"],
+    tools = ["pyyaml"],
 )
 
 # keep
@@ -335,6 +365,7 @@ _CI_REQUIRED_PARTS = [
         args = [".github/scripts"] + suites,
         data = [
             ".github/changelog-packages",
+            ".github/scripts/ci-larger-parts.py",
             ".github/scripts/ci-merge.py",
             ".github/scripts/ci-package-parts.py",
             ".github/scripts/ci-required.py",
@@ -1035,7 +1066,10 @@ filegroup(
         "//packages/proof-editor:sdk_tarballs",
         "//packages/test-fixtures:package.json",
         "//patches:tree",
+        "//plugins/claude-code-cipher:package.json",
+        "//plugins/codex-cipher:package.json",
         "//plugins/host-abi:package.json",
+        "//plugins/pi-cipher:package.json",
         "//plugins/pi-dispatch:package.json",
         "//scripts:package.json",
     ],
