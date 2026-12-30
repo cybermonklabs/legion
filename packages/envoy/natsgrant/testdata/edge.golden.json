@@ -87,7 +87,11 @@
     "$JS.API.STREAM.INFO.KV_envoy_consumer_repairs",
     "$JS.API.STREAM.MSG.GET.KV_envoy_consumer_repairs",
     "$KV.envoy_consumer_repairs.>",
-    "envoy.private.direct_send.handled.*.*.*.*.*.*"
+    "$JS.API.STREAM.INFO.KV_envoy_presence",
+    "$JS.API.STREAM.MSG.GET.KV_envoy_presence",
+    "$KV.envoy_presence.*.*",
+    "envoy.private.direct_send.handled.*.*.*.*.*.*",
+    "envoy.roles.v1.successors.listener.m"
   ],
   "subscribe": [
     "_INBOX_envoy_edge_m.>",

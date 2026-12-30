@@ -1,7 +1,8 @@
 import { ROLE_TOPIC_PREFIX } from "@legion/contracts";
 import { messageFor } from "@legion/envoy-client/errors";
-import { type EnvoyClient, isBusUnanswered, stopHandBack } from "@legion/envoy-client/transport";
-import { listenerRoleKey } from "./listener-role-name";
+import { listenerRoleKey } from "@legion/envoy-client/host/listener-role-name";
+import type { SessionRegistry } from "@legion/envoy-client/host/session-registry";
+import { isBusUnanswered, stopHandBack } from "@legion/envoy-client/transport";
 
 export interface HandBackLedger {
   readonly handBackOrAbandon: (
@@ -31,7 +32,7 @@ export interface Hold {
 }
 
 export interface HandBackLedgerDeps {
-  readonly client: () => EnvoyClient;
+  readonly client: () => SessionRegistry;
   readonly clientInstanceID: string;
   readonly warn: (message: string, context: Record<string, unknown>) => void;
 }
