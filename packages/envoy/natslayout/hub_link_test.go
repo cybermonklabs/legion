@@ -20,7 +20,7 @@ const (
 
 const otherHub = `server_tags: [ "envoy-private-projects", "envoy-layout-containment" ]
 max_payload: 2MB
-# closed, leafnodes, HUB_LINK and mappings are words of a comment here.
+` + levelLine + `# closed, leafnodes, HUB_LINK and mappings are words of a comment here.
 accounts {
 	STORE {
 		jetstream: enabled
@@ -114,13 +114,19 @@ func inserted(t *testing.T, text, after, piece string) string {
 	return strings.Replace(text, after, after+piece, 1)
 }
 
-func TestAClosedHubOpensToTheFileItWas(t *testing.T) {
-	t.Parallel()
-	for name, open := range map[string]string{
+func newHubs(t *testing.T) map[string]string {
+	t.Helper()
+	return map[string]string{
 		"render":               newHub(t),
 		"another text":         otherHub,
 		"an empty import list": inserted(t, newHub(t), "\n  STORE {", "\n    imports: [\n    ]"),
-	} {
+		"a login level":        inserted(t, newHub(t), `"$SYS.REQ.USER.AUTH`, " envoy-auth-1") + levelLine,
+	}
+}
+
+func TestAClosedHubOpensToTheFileItWas(t *testing.T) {
+	t.Parallel()
+	for name, open := range newHubs(t) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			closed, key := closeHub(t, open)
@@ -376,7 +382,7 @@ func TestAHubThatLetsAClientInHoldsNoLink(t *testing.T) {
 
 func oldHubs(t *testing.T) map[string]string {
 	t.Helper()
-	hubs := map[string]string{"other": "authorization {\n\ttoken: \"a\"\n}\nmax_payload: 2MB"}
+	hubs := map[string]string{"other": "authorization {\n\ttoken: \"a\"\n}\n" + levelLine + "max_payload: 2MB"}
 	for _, name := range coreGoldens {
 		if name != containmentGolden {
 			hubs[name] = readGolden(t, name)
@@ -403,6 +409,65 @@ func TestALinkedOldHubGoesBackToTheFileItWas(t *testing.T) {
 			delete(is, "mappings")
 			delete(is, "leafnodes")
 			require.Equal(t, was, is)
+		})
+	}
+}
+
+type hubChange struct {
+	file         string
+	change, back func(conf string) (string, error)
+}
+
+func hubChanges(t *testing.T) map[string]hubChange {
+	t.Helper()
+	key, _ := linkPublicKey(t)
+	changes := map[string]hubChange{}
+	for name, file := range newHubs(t) {
+		changes["new hub, "+name] = hubChange{file, func(conf string) (string, error) { return natslayout.CloseHub(conf, key) }, natslayout.OpenHub}
+	}
+	for name, file := range oldHubs(t) {
+		changes["old hub, "+name] = hubChange{file, func(conf string) (string, error) { return natslayout.LinkOldHub(conf, newHubAddress) }, natslayout.UnlinkOldHub}
+	}
+	return changes
+}
+
+// A file that names itself (natslayout.FileEntryKey) does so by its hash, so whoever changes the file
+// writes the entry again, and a file without one gets none.
+func TestAChangedHubFileNamesItselfAnew(t *testing.T) {
+	t.Parallel()
+	for name, hub := range hubChanges(t) {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			unnamed, err := hub.change(hub.file)
+			require.NoError(t, err)
+			require.NotContains(t, unnamed, natslayout.FileEntryKey)
+
+			was := withEntry(t, "example-config", hub.file)
+			changed, err := hub.change(was)
+			require.NoError(t, err)
+			_, err = natslayout.FileEntryOf([]byte(changed))
+			require.NoError(t, err)
+			require.Equal(t, withEntry(t, "example-config", unnamed), changed)
+
+			back, err := hub.back(changed)
+			require.NoError(t, err)
+			_, err = natslayout.FileEntryOf([]byte(back))
+			require.NoError(t, err)
+			require.Equal(t, was, back)
+		})
+	}
+}
+
+// The way back could not give the file its wrong hash again.
+func TestAHubFileUnderAnotherFilesHashIsRefused(t *testing.T) {
+	t.Parallel()
+	for name, hub := range hubChanges(t) {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			was := withEntry(t, "example-config", hub.file)
+			changed, err := hub.change("# a change by hand\n" + was)
+			require.ErrorContains(t, err, "holds a hash that is not the hash of this file; render the file again, then repeat the command")
+			require.Empty(t, changed)
 		})
 	}
 }

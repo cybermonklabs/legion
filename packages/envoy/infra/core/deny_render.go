@@ -89,8 +89,13 @@ func parsedConf(parsed map[string]any, lines []string) (renderedConf, error) {
 		return renderedConf{}, err
 	}
 	var read renderedConf
-	if read.metadata, err = confBlock(top["server_metadata"], "server_metadata", natslevel.MetadataKey); err != nil {
+	if read.metadata, err = confBlock(top["server_metadata"], "server_metadata", natslevel.MetadataKey, natslayout.FileEntryKey); err != nil {
 		return renderedConf{}, err
+	}
+	if entry, ok := read.metadata[natslayout.FileEntryKey]; ok {
+		if text, _ := plain(entry).(string); !natslayout.IsFileEntry(text) {
+			return renderedConf{}, fmt.Errorf("auth.conf: server_metadata's %s is not a ConfigMap's name and a hash", natslayout.FileEntryKey)
+		}
 	}
 	noAuthUser, ok := plain(top["no_auth_user"]).(string)
 	if top["no_auth_user"] != nil && !ok {
