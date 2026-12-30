@@ -732,7 +732,7 @@ func TestACapabilityCheckRequiresACommandBeforeItPlansTheCall(t *testing.T) {
 		{"a null command", map[string]any{"command": nil}, "INVALID_BODY", "command"},
 		{"no command and actor in targets", map[string]any{"targets": map[string]string{"actor": apitest.BrokerTestSession}}, "INVALID_BODY", "command"},
 		{"a command of the wrong kind", map[string]any{"command": 5}, "INVALID_JSON", "command"},
-		{"a policy of the wrong kind", map[string]any{"command": "dispatch_comment", "policy": []int{1}}, "INVALID_JSON", "invalid JSON body: json: cannot unmarshal array into Go struct field plain.policy of type map[string]interface {}"},
+		{"a policy of the wrong kind", map[string]any{"command": "dispatch_comment", "policy": []int{1}}, "INVALID_JSON", "invalid JSON body: policy takes an object, not a list"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			response := rig.Send(t, writer, row.body, nil).Response

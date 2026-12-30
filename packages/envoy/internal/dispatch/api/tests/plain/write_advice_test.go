@@ -406,7 +406,7 @@ func appendAdviceSystemEvent(t *testing.T, database *store.Store, issueKey strin
 	defer tx.Rollback(context.Background())
 	broker := events.NewBroker()
 	if _, err := broker.Append(context.Background(), tx, core.OwnerEventForTest(core.IssueOwnerForTest(issueKey),
-		"system.test", model.Actor{Kind: "system", ID: "test-system"}, map[string]bool{"ok": true},
+		model.CheckStateChangedEventType, model.CheckStatesActor, model.CheckStateChangedEventPayload{Issue: issueKey},
 	)); err != nil {
 		t.Fatalf("append system event: %v", err)
 	}

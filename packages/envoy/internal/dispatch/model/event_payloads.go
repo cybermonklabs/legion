@@ -108,13 +108,6 @@ func DecodedEventPayload(event Event) any {
 	return event.Payload
 }
 
-// StoredPayloadString reads a string member by its exact JSON name, including after a decode fails.
-func StoredPayloadString(payload any, key string) string {
-	var value string
-	_ = json.Unmarshal(StoredPayloadMembers(payload)[key], &value)
-	return value
-}
-
 // StoredPayloadMembers is a payload's JSON object by its exact member names, whichever Go form holds
 // the payload, for a reader that withholds and so may not depend on a decode. It is nil for no object.
 func StoredPayloadMembers(payload any) map[string]json.RawMessage {
