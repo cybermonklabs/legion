@@ -50,6 +50,7 @@ go_test(
     srcs = [
         "answers_test.go",
         "control_test.go",
+        "fakemodels_test.go",
         "grade_try_test.go",
         "judge_test.go",
         "limiter_test.go",

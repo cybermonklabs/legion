@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -211,14 +212,14 @@ func fakeJudgement(user string) string {
 }
 
 type fakeDecisions struct {
-	byWords map[string]eval.Kind
+	byWords map[string]eval.Task
 	allAsk  bool
 }
 
 func newFakeDecisions(tasks []eval.Task, checks map[string]answerCheck, allAsk bool) *fakeDecisions {
-	d := &fakeDecisions{byWords: map[string]eval.Kind{}, allAsk: allAsk}
+	d := &fakeDecisions{byWords: map[string]eval.Task{}, allAsk: allAsk}
 	for _, task := range tasks {
-		d.byWords[typedWords(task, checks[task.ID])] = task.Kind
+		d.byWords[typedWords(task, checks[task.ID])] = task
 	}
 	return d
 }
@@ -233,20 +234,19 @@ func (d *fakeDecisions) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	words, _ := asked.State["request"].(string)
-	kind, known := d.byWords[words]
+	task, known := d.byWords[words]
+	wants := fakeWants{}
+	if known && !d.allAsk {
+		wants = fakeWants(task.Grade.EndState)
+	}
 	answers := map[string]agentloop.Decision{}
 	for id, question := range asked.Questions {
 		decision := agentloop.Decision{Type: question.Type, Confidence: 1}
-		yes := false
-		switch id {
-		case "asks":
-			yes = d.allAsk || known && !kind.Changes()
-		case "op:create":
-			yes = !d.allAsk && known && kind == eval.KindNewIssue
-		case "beyond":
-			yes = !d.allAsk && known && kind.Changes() && kind != eval.KindNewIssue
-		}
-		if yes {
+		if question.Type == "choice" {
+			var options map[string]string
+			_ = json.Unmarshal(question.Criteria, &options)
+			decision.Choice = wants.pick(id, options)
+		} else if id == "asks" && (d.allAsk || known && !task.Kind.Changes()) || id != "asks" && wants.yes(id) {
 			decision.Noul = 1
 		}
 		answers[id] = decision
@@ -254,6 +254,108 @@ func (d *fakeDecisions) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{"model": "jev-latest", "answers": answers,
 		"usage": map[string]int{"input_tokens": 1, "output_tokens": 1}})
+}
+
+type fakeWants []eval.Want
+
+var fakeOperations = map[string]eval.Field{
+	"op:create": eval.FieldCreate, "op:status": eval.FieldStatus, "op:priority": eval.FieldPriority,
+	"op:assignee": eval.FieldAssignee, "op:label_add": eval.FieldLabels, "op:parent": eval.FieldParent,
+	"op:block": eval.FieldBlockedBy, "op:title": eval.FieldTitle, "op:claim": eval.FieldClaim, "op:release": eval.FieldClaim,
+}
+
+func (f fakeWants) of(item string, field eval.Field) []eval.Want {
+	var found []eval.Want
+	for _, want := range f {
+		if want.Field == field && (item == "*" || want.Item == item) {
+			found = append(found, want)
+		}
+	}
+	return found
+}
+
+func (f fakeWants) values(item string, field eval.Field) []any {
+	var values []any
+	for _, want := range f.of(item, field) {
+		var value any
+		if json.Unmarshal(want.Value, &value) != nil {
+			continue
+		}
+		if list, ok := value.([]any); ok {
+			values = append(values, list...)
+			continue
+		}
+		values = append(values, value)
+	}
+	return values
+}
+
+func (f fakeWants) yes(id string) bool {
+	if field, ok := fakeOperations[id]; ok {
+		return len(f.of("*", field)) > 0
+	}
+	parts := strings.Split(id, ":")
+	switch {
+	case len(parts) == 1:
+		return slices.ContainsFunc(f, func(want eval.Want) bool { return want.Item == id })
+	case len(parts) == 3 && parts[0] == "wait":
+		return slices.Contains(f.values(parts[1], eval.FieldBlockedBy), any(parts[2]))
+	case len(parts) == 3 && parts[0] == "add":
+		return slices.Contains(f.values(parts[1], eval.FieldLabels), any(parts[2]))
+	case len(parts) == 2 && (parts[0] == "claim" || parts[0] == "release"):
+		values := f.values(parts[1], eval.FieldClaim)
+		return len(values) > 0 && (values[0] == nil) == (parts[0] == "release")
+	}
+	return false
+}
+
+var fakeEmpty = map[eval.Field][]string{
+	eval.FieldPriority: {"none"}, eval.FieldAssignee: {"nobody", "unassigned"}, eval.FieldParent: {"none"},
+}
+
+func (f fakeWants) pick(id string, options map[string]string) string {
+	field, item, _ := strings.Cut(id, ":")
+	var candidates []string
+	switch eval.Field(field) {
+	case eval.FieldStatus, eval.FieldPriority, eval.FieldAssignee, eval.FieldParent:
+		for _, value := range f.values(item, eval.Field(field)) {
+			if value == nil {
+				candidates = append(candidates, fakeEmpty[eval.Field(field)]...)
+				continue
+			}
+			candidates = append(candidates, fmt.Sprint(value))
+		}
+	case eval.FieldTitle:
+		for _, value := range f.values(item, eval.FieldTitle) {
+			for key, title := range options {
+				if title == value {
+					candidates = append(candidates, key)
+				}
+			}
+		}
+	case "project":
+		for _, want := range f.of("*", eval.FieldCreate) {
+			if want.New != nil {
+				candidates = append(candidates, want.New.Project)
+			}
+		}
+	}
+	if eval.Field(field) == eval.FieldParent && len(candidates) == 0 {
+		for _, want := range f.of("*", eval.FieldCreate) {
+			if want.New != nil && want.New.Parent != "" {
+				candidates = append(candidates, want.New.Parent)
+			}
+		}
+	}
+	for _, candidate := range append(candidates, "unchanged", "none", "unassigned", "all") {
+		if _, held := options[candidate]; held {
+			return candidate
+		}
+	}
+	if keys := slices.Sorted(maps.Keys(options)); len(keys) > 0 {
+		return keys[0]
+	}
+	return ""
 }
 
 type fakeModels struct {
