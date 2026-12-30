@@ -135,6 +135,7 @@ for (const { owner, path } of [
             draft: { ask: request.ask, draft },
             mutationKey,
             request: { ...request, draft, owner, sendKey: key },
+            rowKey: key,
           }),
           key,
           keyed: true,
