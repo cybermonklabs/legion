@@ -763,6 +763,131 @@ async function storedAnswer(key: string, ask: string): Promise<ReadAnswer | unde
   return (node as (ReadNode & { readonly answer?: ReadAnswer }) | undefined)?.answer;
 }
 
+// SLOW(>=2s): a seeded issue, one page load and a resize with an open editor.
+test("tree-edit-fits: an open row editor grows to show its words after a resize", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 1400, width: 1440 });
+  await createProject({ key: PROJECT, name: "Ordered log" });
+  const issue = await createIssue({ project: PROJECT, title: "Edit a post after resizing" });
+  const postId = await postAtTop(issue.key, "A short post.");
+  await page.goto(`/issues/${issue.key}/conversation?conversation=tree`);
+
+  const post = rowOf(page, postId);
+  await expect(post).toBeVisible();
+  await post.focus();
+  await page.keyboard.press("e");
+  const editor = post.getByRole("textbox", { name: "Row words" });
+  await expect(editor).toBeFocused();
+  await expect(editor).toHaveValue("A short post.");
+  const wide = await editor.evaluate((field) => field.clientWidth);
+
+  await page.setViewportSize({ height: 1400, width: 800 });
+  await expect.poll(() => editor.evaluate((field) => field.clientWidth)).toBeLessThan(wide);
+  await page.evaluate(() => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+    return promise;
+  });
+  const typed = "Keep the order.\nCheck the log.\nWait for the reader.\nWrite the result.";
+  await editor.fill(typed);
+  await expect(editor).toHaveValue(typed);
+  await expect
+    .poll(() => editor.evaluate((field) => field.scrollHeight - field.clientHeight), {
+      message: "the textarea shows every line without scrolling",
+    })
+    .toBeLessThanOrEqual(0);
+});
+
+// SLOW(>=2s): one issue seed and page load, then two keyboard actions with a held frame.
+test("tree-edit-after-escape: closing an empty reply leaves focus in the editor opened next", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 1400, width: 800 });
+  await createProject({ key: PROJECT, name: "Ordered log" });
+  const issue = await createIssue({ project: PROJECT, title: "Edit after closing a reply" });
+  const words = "The reader keeps her place.";
+  const postId = await postAtTop(issue.key, words);
+  await page.goto(`/issues/${issue.key}/conversation?conversation=tree`);
+
+  const post = rowOf(page, postId);
+  await post.focus();
+  await expect(post).toBeFocused();
+  await page.keyboard.press("Enter");
+  const reply = treeOf(page).locator("[data-tree-line]");
+  const draft = reply.locator("textarea");
+  await expect(draft).toBeFocused();
+  await expect(draft).toHaveValue("");
+
+  const handoff = await draft.evaluateHandle((field, id) => {
+    const requestFrame = window.requestAnimationFrame;
+    const held: FrameRequestCallback[] = [];
+    let returnedBeforeRemoval = false;
+    const recordReturn = (event: FocusEvent) => {
+      const target = event.target;
+      if (
+        field.isConnected &&
+        target instanceof HTMLElement &&
+        target.getAttribute("data-tree-row") === id
+      ) {
+        returnedBeforeRemoval = true;
+      }
+    };
+    document.addEventListener("focusin", recordReturn);
+    window.requestAnimationFrame = (callback) => {
+      const event = window.event;
+      if (
+        event instanceof KeyboardEvent &&
+        event.type === "keydown" &&
+        event.key === "Escape" &&
+        event.target === field &&
+        event.defaultPrevented
+      ) {
+        held.push(callback);
+        return requestFrame.call(window, () => {});
+      }
+      return requestFrame.call(window, callback);
+    };
+    return {
+      restore: () => {
+        window.requestAnimationFrame = requestFrame;
+        document.removeEventListener("focusin", recordReturn);
+        return { held: held.length, returnedBeforeRemoval };
+      },
+      release: () => {
+        const { promise, resolve } = Promise.withResolvers<void>();
+        requestFrame.call(window, (at) => {
+          for (const callback of held) callback(at);
+          requestFrame.call(window, () => resolve());
+        });
+        return promise;
+      },
+    };
+  }, postId);
+  try {
+    await page.keyboard.press("Escape");
+    const observed = await handoff.evaluate((frame) => frame.restore());
+    await expect(reply).toHaveCount(0);
+    expect(observed.held, "Escape schedules at most one focus handoff").toBeLessThanOrEqual(1);
+    expect(
+      observed.held === 1 || observed.returnedBeforeRemoval,
+      "Escape queues the handoff or returns focus to the post before removing the reply"
+    ).toBe(true);
+    await post.focus();
+    await expect(post).toBeFocused();
+    await page.keyboard.press("e");
+    const editor = post.locator("textarea[data-tree-editor]");
+    await expect(editor).toBeFocused();
+
+    await handoff.evaluate((frame) => frame.release());
+    await expect(editor, "the Escape handoff leaves focus in the post editor").toBeFocused();
+    await expect(editor).toHaveValue(words);
+  } finally {
+    await handoff.evaluate((frame) => frame.restore());
+    await handoff.dispose();
+  }
+});
+
 for (const width of [1440, 800] as const) {
   const mouse = width === 1440;
   // SLOW(>=2s): a seeded issue, a stored edit and a stored answer change, and a reload.

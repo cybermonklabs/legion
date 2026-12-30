@@ -30,12 +30,18 @@ export function timeInReaderZone(instant: string): string {
   return readerTime.format(new Date(instant));
 }
 
+export function isCanonicalDateMention(instant: string, words: string | null): boolean {
+  return words === instant && isCalendarDay(instant.slice(0, 10));
+}
+
 export function drawDateMentions(root: ParentNode): void {
   for (const time of root.querySelectorAll<HTMLTimeElement>(TIME_LINK_SELECTOR)) {
     const instant = time.dateTime;
-    if (time.textContent !== instant || !isCalendarDay(instant.slice(0, 10))) continue;
+    if (!isCanonicalDateMention(instant, time.textContent)) continue;
+    const label = timeInReaderZone(instant);
     time.setAttribute(TIME_LINK_ATTRIBUTE, instant);
-    time.textContent = timeInReaderZone(instant);
+    time.textContent = label;
+    time.title = label;
   }
 }
 

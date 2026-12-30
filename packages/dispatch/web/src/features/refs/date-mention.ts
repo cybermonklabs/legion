@@ -17,8 +17,19 @@ function twoDigits(value: number): string {
 }
 
 function localOffset(day: string, time: string): string | undefined {
+  const [year, month, date] = day.split("-").map(Number);
+  const [hour, minute] = time.split(":").map(Number);
   const local = new Date(`${day}T${time}:00`);
-  if (`${twoDigits(local.getHours())}:${twoDigits(local.getMinutes())}` !== time) return undefined;
+  if (
+    local.getFullYear() !== year ||
+    local.getMonth() + 1 !== month ||
+    local.getDate() !== date ||
+    local.getHours() !== hour ||
+    local.getMinutes() !== minute ||
+    local.getSeconds() !== 0
+  ) {
+    return undefined;
+  }
   const west = local.getTimezoneOffset();
   const minutes = Math.abs(west);
   return `${west > 0 ? "-" : "+"}${twoDigits(Math.floor(minutes / 60))}:${twoDigits(minutes % 60)}`;

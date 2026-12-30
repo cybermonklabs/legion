@@ -48,8 +48,7 @@ export function registerCopiedReferences(
 
 export function registerBodyReferences(
   root: HTMLElement,
-  references: readonly ReferenceAnchor[],
-  agentTimestamps: boolean
+  references: readonly ReferenceAnchor[]
 ): () => void {
   return registerCopiedReferences(root, () => {
     const copied: CopiedWord[] = references.map(({ anchor, reads, route }) => ({
@@ -57,8 +56,7 @@ export function registerBodyReferences(
       element: anchor,
       reads,
     }));
-    const selector = agentTimestamps ? TIMESTAMP_SELECTOR : TIME_LINK_SELECTOR;
-    for (const element of root.querySelectorAll(selector)) {
+    for (const element of root.querySelectorAll(TIMESTAMP_SELECTOR)) {
       const literal = writtenTimestamp(element);
       if (literal !== undefined) copied.push({ element, literal });
     }

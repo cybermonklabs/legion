@@ -1,9 +1,8 @@
 import { Button, Field, Input, Popover, PopoverPopup } from "@legion/design/ui";
 import { type ComponentProps, type ReactNode, useRef, useState } from "react";
 
-import { timeTitle } from "../../components/list/age";
 import { type DateMention, dateMention } from "./date-mention";
-import { instantOf } from "./time-link";
+import { instantOf, timeInReaderZone } from "./time-link";
 
 export interface OpenDateMention {
   readonly anchor: ComponentProps<typeof PopoverPopup>["anchor"];
@@ -98,7 +97,7 @@ export function DateMentionPicker({
             />
           </Field>
           {instant === undefined ? null : (
-            <output aria-label="Local time">{timeTitle(new Date(instant))}</output>
+            <output aria-label="Local time">{timeInReaderZone(instant)}</output>
           )}
           {error === undefined ? null : <p role="alert">{error}</p>}
           <Button type="submit">{saved === undefined ? "Insert date" : "Update date"}</Button>

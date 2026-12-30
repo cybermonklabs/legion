@@ -890,8 +890,8 @@ export function useRenderedMarkdown(
   useLayoutEffect(() => {
     const element = root.current;
     if (element === null) return;
-    return registerBodyReferences(element, referenceAnchors, localizeAgentTimestamps);
-  }, [localizeAgentTimestamps, referenceAnchors, root]);
+    return registerBodyReferences(element, referenceAnchors);
+  }, [referenceAnchors, root]);
 
   const portals = useHeldMarkdown(referenceAnchors, pictureAnchors);
 

@@ -640,10 +640,7 @@ function Editor({
     element.setSelectionRange(element.value.length, element.value.length);
   }, []);
   return (
-    <span
-      className="block text-page-ink forced-colors:outline-1 forced-colors:outline-solid"
-      data-tree-editor={id}
-    >
+    <span className="block text-page-ink forced-colors:outline-1 forced-colors:outline-solid">
       <MentionField
         body={draft}
         fieldRef={box}
@@ -656,9 +653,32 @@ function Editor({
         onChange={(change) => hands.draft(id, change.body)}
         pickerFloats
         textarea={RowTextarea}
+        textareaDataAttributes={{ "data-tree-editor": id }}
         writing={dispatchWritingBox("conversation-composer", "message-reply")}
       />
     </span>
+  );
+}
+
+export function TreeRowMarkdown({
+  row,
+  issueKey,
+}: {
+  readonly row: Row;
+  readonly issueKey: string;
+}): ReactNode {
+  const source =
+    row.kind === "answer"
+      ? undefined
+      : textSourceOf(textSourceKind(row.node.kind), row.node.id, issueKey, null, row.by?.kind);
+  return (
+    <MarkdownBody
+      localizeAgentTimestamps={source?.kind === "comment" && source.authorKind === "session"}
+      markdown={row.text}
+      source={source}
+      taskComments={WHOLE_TEXT}
+      tree={row.tree}
+    />
   );
 }
 
@@ -682,23 +702,13 @@ function Words({
       ? "text-page-ink"
       : "text-page-words";
   if (row.text === "") return null;
-  const source =
-    row.kind === "answer"
-      ? undefined
-      : textSourceOf(textSourceKind(row.node.kind), row.node.id, issueKey, null, row.by?.kind);
   return (
     <QuotableText onQuote={onQuote}>
       <div
         className={`min-w-0 ${beside ? "[overflow-wrap:normal] [&_.dispatch-markdown]:[overflow-wrap:normal]" : "[overflow-wrap:anywhere]"} ${tone}`}
       >
         {near ? (
-          <MarkdownBody
-            localizeAgentTimestamps={source?.kind === "comment" && source.authorKind === "session"}
-            markdown={row.text}
-            source={source}
-            taskComments={WHOLE_TEXT}
-            tree={row.tree}
-          />
+          <TreeRowMarkdown issueKey={issueKey} row={row} />
         ) : (
           <span className="whitespace-pre-wrap">{row.text}</span>
         )}

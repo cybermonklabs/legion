@@ -1,4 +1,5 @@
 import type { DisplayTree } from "../../api/types";
+import { plainHeadlineText } from "../refs/markdown-engine";
 import { usePlainHeadline } from "../refs/plain-text";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
@@ -16,9 +17,10 @@ export function useControlName(
     source: textSourceOf("ask", ask.id, askIssueKey(ask), ask.question_document),
     surface: "inbox-control-name",
   });
+  const questionTitle = plainHeadlineText(text);
   return {
-    name: controlName(ask, ordinal, text?.text ?? ask.question),
+    name: controlName(ask, ordinal, questionTitle ?? ask.question),
     reads,
-    questionTitle: text?.text,
+    questionTitle,
   };
 }

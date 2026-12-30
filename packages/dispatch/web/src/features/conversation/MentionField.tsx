@@ -275,6 +275,7 @@ export function MentionField({
   sharedDraft,
   targets,
   textarea: Textarea = "textarea",
+  textareaDataAttributes,
   writing,
 }: {
   readonly askAnswer?: boolean;
@@ -315,8 +316,10 @@ export function MentionField({
     readonly nameOf: (target: string) => string;
   };
   readonly textarea?: "textarea" | ComponentType<ComponentPropsWithRef<"textarea">>;
+  readonly textareaDataAttributes?: Readonly<Record<`data-${string}`, string>>;
   readonly writing: DispatchWritingBoxRow;
 }): ReactNode {
+  const autoFit = Textarea === "textarea";
   const tooltips = useTooltips();
   const fieldLook =
     fieldClassName ?? (tooltips ? `${inputClasses(true)} ${textPrimaryOnSurface}` : ON_PAGE.field);
@@ -476,28 +479,28 @@ export function MentionField({
   useLayoutEffect(() => {
     lookLineMinimum.current = 0;
     const node = element.current;
-    if ((look === undefined && !inline) || node === null) return;
+    if (!autoFit || (look === undefined && !inline) || node === null) return;
     return watchFit(node, () => {
       if (look === undefined) fitInline(node);
       else lookLineMinimum.current = fitToText(node);
     });
-  }, [fitInline, inline, look]);
+  }, [autoFit, fitInline, inline, look]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: `body` is the trigger: each commit of another text fits the look's line to the box, which the effect reads from the box itself, as the commit left it
   useLayoutEffect(() => {
     const node = element.current;
-    if (look === undefined || node === null || Textarea !== "textarea") return;
+    if (!autoFit || look === undefined || node === null) return;
     const grown = onlyAdded(lookLineText.current, node.value);
     lookLineText.current = node.value;
     lookLineMinimum.current = fitToText(node, lookLineMinimum.current, LOOK_LINE_MAX, grown);
-  }, [body, look, Textarea]);
+  }, [autoFit, body, look]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: `body` is the trigger: each commit of another text fits the inline box again, and the effect reads the text from the box itself, as the commit left it
   useLayoutEffect(() => {
     const node = element.current;
-    if (!inline || look !== undefined || node === null) return;
+    if (!autoFit || !inline || look !== undefined || node === null) return;
     if (inlineFit.current.minimum === 0 || node.value !== inlineFit.current.text) fitInline(node);
-  }, [body, fitInline, inline, look]);
+  }, [autoFit, body, fitInline, inline, look]);
 
   return (
     <>
@@ -525,7 +528,7 @@ export function MentionField({
           onChange={(event) => changed(event.target.value, event.target.selectionStart)}
           onDrop={onDrop}
           onInput={
-            inline && look === undefined
+            autoFit && inline && look === undefined
               ? (event: SyntheticEvent<HTMLTextAreaElement>) => fitInline(event.currentTarget)
               : undefined
           }
@@ -553,6 +556,7 @@ export function MentionField({
           ref={bodyFieldRef}
           rows={rows}
           value={body}
+          {...textareaDataAttributes}
           {...(askAnswer ? { "data-ask-answer": "" } : {})}
         />
       </label>

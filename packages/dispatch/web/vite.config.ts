@@ -202,6 +202,12 @@ export default defineConfig({
       "panel-parts",
       "importPanelParts"
     ),
+    nativeImport(
+      "./src/features/refs/date-mention-picker-loader.ts",
+      "./src/features/refs/DateMentionPicker.tsx",
+      "DateMentionPicker",
+      "importDateMentionPicker"
+    ),
   ],
   worker: {
     format: "es",

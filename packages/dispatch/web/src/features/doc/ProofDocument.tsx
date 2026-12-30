@@ -1389,7 +1389,7 @@ export function ProofDocument({
             surface="document-open-decision"
             tree={openDecision.question_tree}
           >
-            {(question) => (
+            {(question, label) => (
               <a
                 className={`block min-w-0 max-w-[90ch] ${tooltips ? "truncate" : "[overflow-wrap:anywhere]"} text-sm font-medium underline ${tooltips ? `${linkText} ${linkHoverText}` : pageInkText}`}
                 href={blockFragment(openDecision.block_id ?? "")}
@@ -1402,7 +1402,7 @@ export function ProofDocument({
                   window.location.hash = blockFragment(blockID);
                   focusInEditor((reveal) => editorRef.current?.focusBlock(blockID, { reveal }));
                 }}
-                title={tooltips ? (question ?? openDecision.question) : undefined}
+                title={tooltips ? (label ?? openDecision.question) : undefined}
               >
                 {tooltips ? (
                   <TruncatedText>{question ?? openDecision.question}</TruncatedText>

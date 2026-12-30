@@ -1,3 +1,4 @@
+import { SEARCH_HIGHLIGHT_SELECTOR } from "./search-highlight";
 import { TIME_LINK_ATTRIBUTE, timeInReaderZone } from "./time-link";
 
 export const AGENT_TIMESTAMP_ATTRIBUTE = "data-agent-timestamp";
@@ -12,7 +13,8 @@ const RAW_HTML = '[data-type="html"]';
 const PROSE_BLOCK = "p, li, h1, h2, h3, h4, h5, h6, td, th";
 const SKIP = `a, code, pre, time, [${TIME_LINK_ATTRIBUTE}], ${RAW_HTML}`;
 
-export interface AgentTimestampMatch {
+export interface TimestampMatch {
+  readonly canonicalDate?: true;
   readonly start: number;
   readonly end: number;
   readonly literal: string;
@@ -26,7 +28,7 @@ export function isTimestampProse(value: string, start: number, end: number): boo
   );
 }
 
-export function* readAgentTimestamps(value: string): Iterable<AgentTimestampMatch> {
+export function* readAgentTimestamps(value: string): Iterable<TimestampMatch> {
   if (HTML_TEXT.test(value)) return;
   for (const match of value.matchAll(UTC_LITERAL)) {
     const [literal, date, clock, zone] = match;
@@ -43,51 +45,67 @@ export function* readAgentTimestamps(value: string): Iterable<AgentTimestampMatc
   }
 }
 
-export function agentTimestampDisplay({ datetime, literal }: AgentTimestampMatch) {
+export function timestampDisplay({ canonicalDate, datetime, literal }: TimestampMatch) {
+  const text = timeInReaderZone(datetime);
   return {
-    attributes: { dateTime: datetime, [AGENT_TIMESTAMP_ATTRIBUTE]: literal },
-    text: timeInReaderZone(datetime),
+    attributes: canonicalDate
+      ? { dateTime: datetime, title: text, [TIME_LINK_ATTRIBUTE]: literal }
+      : { dateTime: datetime, [AGENT_TIMESTAMP_ATTRIBUTE]: literal },
+    text,
   };
 }
 
-function localizedText(value: string): DocumentFragment | undefined {
-  let fragment: DocumentFragment | undefined;
-  let previous = 0;
-  for (const match of readAgentTimestamps(value)) {
-    const { start, end } = match;
-    const { attributes, text } = agentTimestampDisplay(match);
+function replaceProseTimestamps(
+  prose: string,
+  spans: readonly { node: Text; start: number }[]
+): void {
+  let at = spans.length - 1;
+  for (const match of [...readAgentTimestamps(prose)].reverse()) {
+    while (spans[at].start >= match.end) at -= 1;
+    const end = spans[at];
+    while (spans[at].start > match.start) at -= 1;
+    const start = spans[at];
     const time = document.createElement("time");
-    time.dateTime = attributes.dateTime;
-    time.setAttribute(AGENT_TIMESTAMP_ATTRIBUTE, attributes[AGENT_TIMESTAMP_ATTRIBUTE]);
-    time.textContent = text;
-    fragment ??= document.createDocumentFragment();
-    fragment.append(value.slice(previous, start), time);
-    previous = end;
+    time.dateTime = match.datetime;
+    time.setAttribute(AGENT_TIMESTAMP_ATTRIBUTE, match.literal);
+    time.textContent = timeInReaderZone(match.datetime);
+    const range = document.createRange();
+    range.setStart(start.node, match.start - start.start);
+    range.setEnd(end.node, match.end - end.start);
+    // A partially covered search mark would lose its matched words.
+    if (range.cloneContents().querySelector(SEARCH_HIGHLIGHT_SELECTOR) !== null) continue;
+    range.deleteContents();
+    range.insertNode(time);
   }
-  fragment?.append(value.slice(previous));
-  return fragment;
 }
 
 export function drawAgentTimestamps(body: ParentNode): void {
   const rawBlocks = new Set(
-    Array.from(
-      body.querySelectorAll(RAW_HTML),
-      (html) => html.closest(PROSE_BLOCK) ?? html.parentNode
-    )
+    Array.from(body.querySelectorAll(RAW_HTML), (html) => html.closest(PROSE_BLOCK) ?? body)
   );
-  const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
-  const replacements: { text: Text; fragment: DocumentFragment }[] = [];
-  for (let text = walker.nextNode(); text !== null; text = walker.nextNode()) {
-    if (!(text instanceof Text)) continue;
-    const parent = text.parentElement;
-    if (
-      (parent !== null && parent.closest(SKIP) !== null) ||
-      rawBlocks.has(parent?.closest(PROSE_BLOCK) ?? text.parentNode)
-    ) {
+  const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+  const runs: { prose: string; spans: { node: Text; start: number }[] }[] = [];
+  let run: (typeof runs)[number] | undefined;
+  let block: ParentNode | undefined;
+  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+    if (node instanceof Element) {
+      if (node.matches(`${SKIP}, br, img, hr`)) run = undefined;
       continue;
     }
-    const fragment = localizedText(text.data);
-    if (fragment !== undefined) replacements.push({ text, fragment });
+    if (!(node instanceof Text) || node.data === "") continue;
+    const parent = node.parentElement;
+    const nextBlock = parent?.closest(PROSE_BLOCK) ?? body;
+    if ((parent !== null && parent.closest(SKIP) !== null) || rawBlocks.has(nextBlock)) {
+      run = undefined;
+      continue;
+    }
+    if (run === undefined || block !== nextBlock) {
+      run = { prose: "", spans: [] };
+      runs.push(run);
+      block = nextBlock;
+    }
+    run.spans.push({ node, start: run.prose.length });
+    run.prose += node.data;
   }
-  for (const { text, fragment } of replacements) text.replaceWith(fragment);
+  for (const { prose, spans } of runs) replaceProseTimestamps(prose, spans);
 }

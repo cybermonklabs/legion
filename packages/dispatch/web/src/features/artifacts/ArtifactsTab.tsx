@@ -39,10 +39,9 @@ import {
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
-import type { MarkdownHeadline } from "../refs/markdown-engine";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
 import { buildIssuePath, buildProjectPath, parseIssuePath } from "../refs/page-routes";
-import { PlainText, renderPlainHeadline } from "../refs/plain-text";
+import { PlainText } from "../refs/plain-text";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import {
   buildReferencePath,
@@ -185,22 +184,20 @@ function nameSource(node: ReferenceLink["node"]): TextSource | undefined {
 }
 
 function NodeName({
+  children,
   deleted,
   edited,
-  headline,
   href,
-  name,
 }: {
+  children: ReactNode;
   deleted: PostDeletion | null;
   edited: string | null | undefined;
-  headline?: MarkdownHeadline | undefined;
   href: string | undefined;
-  name: string;
 }): ReactNode {
   const drawn =
     deleted === null ? (
       <>
-        {renderPlainHeadline(name, headline)}
+        {children}
         <EditedMark at={edited} className={`font-normal ${textMutedOnSurface}`} />
       </>
     ) : (
@@ -232,7 +229,9 @@ function ReferenceLinkRow({
   return (
     <li className={`rounded-lg border p-3 text-sm ${borderDefault}`}>
       {source === undefined || deleted !== null ? (
-        <NodeName deleted={deleted} edited={node.edited_at} href={href} name={row.name} />
+        <NodeName deleted={deleted} edited={node.edited_at} href={href}>
+          {row.name}
+        </NodeName>
       ) : (
         <PlainText
           taskComments={EMPTY_CUT}
@@ -241,14 +240,10 @@ function ReferenceLinkRow({
           surface="artifacts-reference-name"
           tree={row.name_tree}
         >
-          {(name, headline) => (
-            <NodeName
-              deleted={null}
-              edited={node.edited_at}
-              headline={headline}
-              href={href}
-              name={name ?? ""}
-            />
+          {(name) => (
+            <NodeName deleted={null} edited={node.edited_at} href={href}>
+              {name ?? ""}
+            </NodeName>
           )}
         </PlainText>
       )}

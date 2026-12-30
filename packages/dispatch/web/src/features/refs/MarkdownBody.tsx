@@ -7,7 +7,7 @@ import type { DisplayTree } from "../../api/types";
 import { useNamedScrollers } from "../../components/scroll-box-names";
 import { ItemChip } from "./ItemChip";
 import { type MarkdownEngine, markdownClassName, type SoftBreaks } from "./markdown-engine";
-import { paintInlineMarkdown } from "./paint-inline-markdown";
+import { paintAgentInlineMarkdown, paintInlineMarkdown } from "./paint-inline-markdown";
 import type { ReferenceAnchor } from "./RefLink";
 import { nodeCount, type SliceYield } from "./reconcile-markdown";
 import { hostDrawsMarkup, hostLinksReferences, useReferenceHost } from "./reference-host";
@@ -360,15 +360,17 @@ function PaintedBody({
     setChipAnchors(chips.length === 0 ? NO_CHIPS : chips);
     return chips.length === 0 ? anchors : others;
   }, []);
+  const localizeTimestamps = !asEditor && (localizeAgentTimestamps || isSessionMessage(source));
+  const inlinePaint = localizeTimestamps ? paintAgentInlineMarkdown : paintInlineMarkdown;
   const { drawnReferences, isFallback, isPending, isSource, portals } = useRenderedMarkdown(
     inline ? inlineRoot : blockRoot,
     markdown,
     tree,
-    inline ? paintInlineMarkdown : (editor?.paint ?? paintBlock),
+    inline ? inlinePaint : (editor?.paint ?? paintBlock),
     {
       decorate: !inline && retainBlocks ? markPreservedBlock : undefined,
       keepsPlace,
-      localizeAgentTimestamps: !asEditor && (localizeAgentTimestamps || isSessionMessage(source)),
+      localizeAgentTimestamps: !inline && localizeTimestamps,
       pictures: inline ? "inline" : "block",
       onRendered: onRendered === undefined ? undefined : () => onRendered(),
       onPaintFailed,

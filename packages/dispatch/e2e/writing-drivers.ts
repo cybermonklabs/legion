@@ -183,8 +183,8 @@ async function expectStoredDocumentDates(
     ]);
   await editor.page().close();
   const readers = [
-    { local: "3/7/2026, 11:30:00 PM", timezoneId: "America/Los_Angeles" },
-    { local: "3/8/2026, 4:30:00 PM", timezoneId: "Asia/Tokyo" },
+    { local: "3/7/2026, 11:30:00 PM PST", timezoneId: "America/Los_Angeles" },
+    { local: "3/8/2026, 4:30:00 PM GMT+9", timezoneId: "Asia/Tokyo" },
   ];
   for (const { local, timezoneId } of readers) {
     const reader = await asUser(browser, "alice", { locale: "en-US", timezoneId });

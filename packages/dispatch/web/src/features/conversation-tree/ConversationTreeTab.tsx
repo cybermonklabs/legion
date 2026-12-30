@@ -1009,7 +1009,7 @@ export default function ConversationTreeTab({
           if (line.text.trim() === "" && line.stored === undefined) {
             const back = previousOf(key);
             held.remove(key);
-            closeTo(back);
+            if (back !== undefined) select(back, false);
             return;
           }
           held.leave(key);
@@ -1039,7 +1039,7 @@ export default function ConversationTreeTab({
         else held.type(key, text.replace(/^\s+/u, ""));
       },
     };
-  }, [focusRow]);
+  }, [focusRow, select]);
 
   useTreeKeys({
     acts,

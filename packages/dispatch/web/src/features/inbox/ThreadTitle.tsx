@@ -39,7 +39,7 @@ export function ThreadLine({
       surface="inbox-thread-title"
       tree={thread.subject_tree}
     >
-      {children}
+      {(_, label) => children(label)}
     </PlainText>
   ) : (
     children(deletedLineText(deleted, text))

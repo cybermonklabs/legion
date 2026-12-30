@@ -1,5 +1,6 @@
 import { type ReactNode, useRef } from "react";
 import type { DisplayTree } from "../../api/types";
+import { plainHeadlineText } from "../refs/markdown-engine";
 import { usePlainHeadline } from "../refs/plain-text";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
@@ -19,6 +20,6 @@ export function useQuestionLabel(ask: Question): { line: () => string; reads: Re
     surface: "write-label",
   });
   const latest = useRef(ask.question);
-  latest.current = text?.text ?? ask.question;
+  latest.current = plainHeadlineText(text) ?? ask.question;
   return { line: () => latest.current, reads };
 }

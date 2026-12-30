@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-import { displayTree } from "../../__tests__/display-trees";
+import { displayTree, snippetTree } from "../../__tests__/display-trees";
 import { TEST_ORIGIN } from "../../__tests__/register-dom";
 import { ApiError, api } from "../../api/client";
 import type { CommentRead, IssueReferenceSummary } from "../../api/types";
@@ -13,9 +13,11 @@ import { RowText } from "../issue-page/RowText";
 import { MarkdownBody } from "./MarkdownBody";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { warmMarkdownRenderer } from "./markdown-engine";
+import { PlainText } from "./plain-text";
 import type { CitedPost } from "./post-citation";
 import { ReferenceNamesProvider } from "./reference-names";
 import { WHOLE_TEXT } from "./task-comments";
+import { textSourceOf } from "./text-references";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -157,6 +159,171 @@ test("a picked time shows the reader's time and both clipboard formats keep the 
     expect(copied.prevented).toBe(true);
     expect(copied.text).toBe(instant);
     expect(markup(copied.html).querySelector("time")?.textContent).toBe(instant);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a Date in a human-authored heading matches the body and copies with the written offset", async () => {
+  const instant = "2026-03-08T03:30:00-04:00";
+  const markdown = `Handoff [${instant}](dispatch-time:${instant}).`;
+  const source = textSourceOf("message", COMMENT_ID, undefined, undefined, "user");
+  const view = page(
+    <>
+      <div data-testid="heading">
+        <PlainText taskComments={WHOLE_TEXT} markdown={markdown} source={source}>
+          {(heading) => heading}
+        </PlainText>
+      </div>
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} source={source} />
+    </>
+  );
+  try {
+    const heading = view.getByTestId("heading");
+    const bodyTime = await waitFor(() => {
+      const time = paragraph(view.container).querySelector("time");
+      if (time === null) throw new Error("The body Date did not render.");
+      expect(time.textContent).not.toBe(instant);
+      return time;
+    });
+    const headingTime = await waitFor(() => {
+      const time = heading.querySelector("time");
+      if (time === null) throw new Error("The heading Date did not render.");
+      expect(time.dateTime).toBe(instant);
+      expect(time.textContent).toBe(bodyTime.textContent);
+      return time;
+    });
+    const copied = copy(whole(headingTime));
+    expect(copied.text).toBe(instant);
+    expect(markup(copied.html).querySelector("time")?.textContent).toBe(instant);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("formatted agent prose localizes as one instant and keeps a split filename literal", async () => {
+  const literal = "2026-03-08 06:30:00 UTC";
+  const filename = "snapshot-2026-03-08T06:30:00Z.log";
+  const markdown =
+    "Set for 2026-03-08 **06:30:00 UTC**. See snapshot-**2026-03-08T06:30:00Z**.log.";
+  const source = textSourceOf("message", COMMENT_ID, undefined, undefined, "session");
+  const view = page(
+    <>
+      <div data-testid="heading">
+        <PlainText taskComments={WHOLE_TEXT} markdown={markdown} source={source}>
+          {(heading) => heading}
+        </PlainText>
+      </div>
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} source={source} />
+    </>
+  );
+  try {
+    const heading = view.getByTestId("heading");
+    await waitFor(() => {
+      const body = paragraph(view.container);
+      const bodyTime = body.querySelector("time");
+      expect(body.querySelectorAll("time")).toHaveLength(1);
+      expect(bodyTime?.dateTime).toBe("2026-03-08T06:30:00Z");
+      expect(bodyTime?.textContent).not.toBe(literal);
+      expect(body.textContent).toContain(filename);
+      expect(heading.querySelectorAll("time")).toHaveLength(1);
+      expect(heading.querySelector("time")?.textContent).toBe(bodyTime?.textContent);
+      expect(heading.textContent).toContain(filename);
+    });
+    const copied = copy(whole(paragraph(view.container)));
+    expect(copied.text).toBe(`Set for ${literal}. See ${filename}.`);
+    expect(markup(copied.html).querySelector("time")?.textContent).toBe(literal);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("formatted agent prose localizes in a preview while filenames and separate paragraphs stay literal", async () => {
+  const literal = "2026-03-08 06:30:00 UTC";
+  const filename = "snapshot-2026-03-08T07:30:00Z.log";
+  const markdown = [
+    "Set for 2026-03-08 **06:30:00 UTC**.",
+    "See snapshot-**2026-03-08T07:30:00Z**.log.",
+    "Separate day 2026-03-09",
+    "08:15:00 UTC belongs to a different paragraph.",
+  ].join("\n\n");
+  const source = textSourceOf("message", COMMENT_ID, undefined, undefined, "session");
+  const view = page(
+    <MarkdownPreview taskComments={WHOLE_TEXT} lines={2} markdown={markdown} source={source} />
+  );
+  try {
+    const preview = view.container.querySelector("[data-markdown-preview]");
+    if (preview === null) throw new Error("The preview did not render.");
+    await waitFor(() => {
+      const times = Array.from(preview.querySelectorAll("time"), (time) => time.dateTime);
+      expect(times).toEqual(["2026-03-08T06:30:00Z"]);
+      expect(preview.textContent).toContain(filename);
+      expect(preview.textContent).toContain("2026-03-09 08:15:00 UTC");
+    });
+    const copied = copy(whole(preview));
+    expect(copied.text).toBe(
+      `Set for ${literal}. See ${filename}. Separate day 2026-03-09 08:15:00 UTC belongs to a different paragraph.`
+    );
+    expect(markup(copied.html).querySelector("time")?.textContent).toBe(literal);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a search preview keeps partial timestamp highlights and localizes a whole highlighted timestamp", async () => {
+  const instant = "2026-03-08T06:30:00Z";
+  const literal = "2026-03-08 06:30:00 UTC";
+  const snippets = [
+    "Set for <mark>2026-03-08</mark> 06:30:00 UTC.",
+    "Set for 2026-03-08 <mark>06:30</mark>:00 UTC.",
+    `Set for <mark>${literal}</mark>.`,
+  ];
+  const source = textSourceOf("message", COMMENT_ID, undefined, undefined, "session");
+  const view = page(
+    snippets.map((snippet) => (
+      <MarkdownPreview
+        key={snippet}
+        lines={2}
+        markdown={`Set for ${literal}.`}
+        source={source}
+        taskComments={WHOLE_TEXT}
+        tree={snippetTree(snippet)}
+      />
+    ))
+  );
+  try {
+    await waitFor(() => {
+      const previews = view.container.querySelectorAll("[data-markdown-preview]");
+      expect(previews).toHaveLength(3);
+      expect(previews[0].querySelector("mark[data-search-highlight]")?.textContent).toBe(
+        "2026-03-08"
+      );
+      expect(previews[0].textContent).toBe(`Set for ${literal}.`);
+      expect(previews[1].querySelector("mark[data-search-highlight]")?.textContent).toBe("06:30");
+      expect(previews[1].textContent).toBe(`Set for ${literal}.`);
+      expect(
+        previews[2].querySelector<HTMLTimeElement>("mark[data-search-highlight] time")?.dateTime
+      ).toBe(instant);
+    });
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a preview keeps a formatted agent timestamp in a raw HTML paragraph as written", async () => {
+  const markdown = "Read <kbd>Enter</kbd> and **2026-03-08 06:30:00 UTC**.";
+  const source = textSourceOf("message", COMMENT_ID, undefined, undefined, "session");
+  const view = page(
+    <MarkdownPreview taskComments={WHOLE_TEXT} lines={2} markdown={markdown} source={source} />
+  );
+  try {
+    await waitFor(() => {
+      const preview = view.container.querySelector("[data-markdown-preview]");
+      expect(preview?.querySelector('[data-type="html"]')?.textContent).toBe("<kbd>");
+      expect(preview?.querySelector("strong")?.textContent).toBe("2026-03-08 06:30:00 UTC");
+      expect(preview?.querySelector("time")).toBeNull();
+      expect(preview?.textContent).toBe("Read <kbd>Enter</kbd> and 2026-03-08 06:30:00 UTC.");
+    });
   } finally {
     view.unmount();
   }

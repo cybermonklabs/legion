@@ -21,11 +21,7 @@ import { useLayoutEffect, useState } from "react";
 import type { DisplayTree } from "../../api/types";
 import { compiledBlockSchema } from "../doc/schema";
 import { renderAskBlockShell, renderTypedBlock } from "../doc/typed-block-drawing";
-import {
-  type AgentTimestampMatch,
-  isTimestampProse,
-  readAgentTimestamps,
-} from "./agent-timestamps";
+import { isTimestampProse, readAgentTimestamps, type TimestampMatch } from "./agent-timestamps";
 import type { TextExtent } from "./code-ranges";
 import type { ParsedBody, ParseRequest } from "./markdown-parse.worker";
 import { markdownWorkerThreshold } from "./markdown-worker-threshold";
@@ -43,6 +39,7 @@ import {
 } from "./routes";
 import { drawnTree, type TaskCommentScope } from "./task-comments";
 import { readTextReferences, type TextReference, type TextReferenceForm } from "./text-references";
+import { instantOf, isCanonicalDateMention, isTimeAddress, timeInReaderZone } from "./time-link";
 import { rememberUpTo, type WorkerJob, WorkerQueue } from "./worker-queue";
 
 export type { RawHtml, SoftBreaks };
@@ -363,7 +360,7 @@ interface ProjectedText {
   readonly addresses: readonly string[];
   readonly named: readonly string[];
   readonly questions: boolean;
-  readonly timestamps: readonly AgentTimestampMatch[];
+  readonly timestamps: readonly TimestampMatch[];
 }
 
 interface LineReferences {
@@ -410,23 +407,14 @@ function nameReferences(
   text: string,
   naming: ReferenceNaming,
   references: LineReferences,
-  appendTimestamp?: (timestamp: AgentTimestampMatch) => void
+  markProse?: (start: number, end: number) => void
 ): { words: string; questions: boolean } {
   const reading = readTextReferences(text, { questions: naming.questions });
   let words = "";
   let cursor = 0;
   const appendProse = (end: number): void => {
-    const prose = text.slice(cursor, end);
-    if (appendTimestamp !== undefined) {
-      for (const timestamp of readAgentTimestamps(prose)) {
-        appendTimestamp({
-          ...timestamp,
-          start: words.length + timestamp.start,
-          end: words.length + timestamp.end,
-        });
-      }
-    }
-    words += prose;
+    markProse?.(words.length, words.length + end - cursor);
+    words += text.slice(cursor, end);
   };
   for (const found of reading.references) {
     const target = candidateTarget(found, naming.projects);
@@ -535,11 +523,21 @@ function plainLines(
   let words = "";
   let references: LineReferences = { addresses: [], named: [] };
   let questions = false;
-  let timestamps: AgentTimestampMatch[] | undefined;
+  let timeSpans: { start: number; end: number; canonicalDate?: true }[] | undefined;
   let containsRawHTML = false;
   let rowEnd = -1;
   let reading: { link: Mark; drawn: boolean } | undefined;
   let numbers: { readonly end: number; readonly text: string } | undefined;
+  const markProse = (start: number, end: number): void => {
+    if (start === end) return;
+    timeSpans ??= [];
+    const previous = timeSpans.at(-1);
+    if (previous !== undefined && !previous.canonicalDate && previous.end === start) {
+      previous.end = end;
+    } else {
+      timeSpans.push({ start, end });
+    }
+  };
   const breakLine = (position: number): void => {
     if (position < rowEnd) {
       words += " ";
@@ -550,14 +548,25 @@ function plainLines(
       questions,
       words,
       timestamps:
-        containsRawHTML || timestamps === undefined
-          ? NO_TIMESTAMPS
-          : timestamps.filter(({ start, end }) => isTimestampProse(words, start, end)),
+        timeSpans?.flatMap<TimestampMatch>(({ start, end, canonicalDate }) => {
+          const literal = words.slice(start, end);
+          if (canonicalDate) return [{ start, end, literal, datetime: literal, canonicalDate }];
+          if (containsRawHTML) return [];
+          const prose: TimestampMatch[] = [];
+          for (const match of readAgentTimestamps(literal)) {
+            const from = start + match.start;
+            const to = start + match.end;
+            if (isTimestampProse(words, from, to)) {
+              prose.push({ ...match, start: from, end: to });
+            }
+          }
+          return prose;
+        }) ?? NO_TIMESTAMPS,
     });
     words = "";
     references = { addresses: [], named: [] };
     questions = false;
-    timestamps = undefined;
+    timeSpans = undefined;
     containsRawHTML = false;
   };
   const write = (position: number, text: string, name: boolean): void => {
@@ -578,14 +587,7 @@ function plainLines(
         naming,
         references,
         localizeAgentTimestamps
-          ? (timestamp) => {
-              timestamps ??= [];
-              timestamps.push({
-                ...timestamp,
-                start: words.length + timestamp.start,
-                end: words.length + timestamp.end,
-              });
-            }
+          ? (start, end) => markProse(words.length + start, words.length + end)
           : undefined
       );
       words += named.words;
@@ -610,6 +612,18 @@ function plainLines(
       const href = link?.attrs.href;
       if (link !== undefined && parent !== null) {
         const written = linkWordsAt(parent, index, link);
+        const instant = isTimeAddress(href) ? instantOf(href) : undefined;
+        if (instant !== undefined && isCanonicalDateMention(instant, written.words)) {
+          reading = { drawn: true, link };
+          write(position, instant, false);
+          timeSpans ??= [];
+          timeSpans.push({
+            start: words.length - instant.length,
+            end: words.length,
+            canonicalDate: true,
+          });
+          return true;
+        }
         const drawn =
           typeof href === "string"
             ? linkDrawn(href, written.words, written.formatting, naming, references)
@@ -645,7 +659,7 @@ function plainLines(
   return lines;
 }
 
-const NO_TIMESTAMPS: readonly AgentTimestampMatch[] = [];
+const NO_TIMESTAMPS: readonly TimestampMatch[] = [];
 
 function plainWords(
   doc: ProseMirrorNode,
@@ -654,20 +668,18 @@ function plainWords(
   localizeAgentTimestamps: boolean
 ): ProjectedText {
   const lines = plainLines(doc, naming, taskComments, localizeAgentTimestamps);
-  let timestamps: AgentTimestampMatch[] | undefined;
-  if (localizeAgentTimestamps) {
-    let offset = 0;
-    for (const line of lines) {
-      for (const timestamp of line.timestamps) {
-        timestamps ??= [];
-        timestamps.push({
-          ...timestamp,
-          start: offset + timestamp.start,
-          end: offset + timestamp.end,
-        });
-      }
-      offset += line.words.length + 1;
+  let timestamps: TimestampMatch[] | undefined;
+  let offset = 0;
+  for (const line of lines) {
+    for (const timestamp of line.timestamps) {
+      timestamps ??= [];
+      timestamps.push({
+        ...timestamp,
+        start: offset + timestamp.start,
+        end: offset + timestamp.end,
+      });
     }
+    offset += line.words.length + 1;
   }
   return {
     addresses: lines.flatMap((line) => line.addresses),
@@ -703,7 +715,26 @@ export interface MarkdownHeadline {
   readonly addresses: readonly string[];
   readonly named: readonly string[];
   readonly questions: boolean;
-  readonly timestamps?: readonly AgentTimestampMatch[];
+  readonly timestamps?: readonly TimestampMatch[];
+}
+
+export function* headlineTimestamps(line: string, headline: MarkdownHeadline | undefined) {
+  for (const timestamp of headline?.timestamps ?? []) {
+    if (line.slice(timestamp.start, timestamp.end) !== timestamp.literal) break;
+    yield timestamp;
+  }
+}
+
+export function plainHeadlineText(headline: MarkdownHeadline | undefined): string | undefined {
+  if (headline?.timestamps === undefined) return headline?.text;
+  const line = headline.text;
+  let text = "";
+  let previous = 0;
+  for (const timestamp of headlineTimestamps(line, headline)) {
+    text += line.slice(previous, timestamp.start) + timeInReaderZone(timestamp.datetime);
+    previous = timestamp.end;
+  }
+  return text + line.slice(previous);
 }
 
 export function useMarkdownHeadline(
@@ -749,8 +780,8 @@ function sameReferences(one: readonly string[], other: readonly string[]): boole
 }
 
 function sameTimestamps(
-  one: readonly AgentTimestampMatch[] | undefined,
-  other: readonly AgentTimestampMatch[] | undefined
+  one: readonly TimestampMatch[] | undefined,
+  other: readonly TimestampMatch[] | undefined
 ): boolean {
   if (one === undefined || other === undefined) return one === other;
   return (
@@ -758,6 +789,7 @@ function sameTimestamps(
     one.every((timestamp, at) => {
       const next = other[at];
       return (
+        timestamp.canonicalDate === next.canonicalDate &&
         timestamp.start === next.start &&
         timestamp.end === next.end &&
         timestamp.literal === next.literal &&
@@ -793,24 +825,28 @@ function headlineOf(
   const projected = firstLine
     ? firstLineOf(document, naming, taskComments, localizeAgentTimestamps)
     : plainWords(document, naming, taskComments, localizeAgentTimestamps);
-  const characters = Array.from(projected.words.replace(/\s+/g, " ").trim());
+  const characters = Array.from(projected.words.replace(/\s+/gu, " ").trim());
   const cut = characters.length > max;
-  const visible = characters.slice(0, max).join("");
-  const normalizedOffset = (offset: number): number =>
-    projected.words.slice(0, offset).replace(/\s+/g, " ").trimStart().length;
-  const normalizedTimestamps = projected.timestamps.map(({ start, end, ...timestamp }) => ({
-    ...timestamp,
-    start: normalizedOffset(start),
-    end: normalizedOffset(end),
-  }));
-  const clipped = normalizedTimestamps.find(
-    ({ start, end }) => start < visible.length && end > visible.length
-  );
-  const words = clipped === undefined ? visible : visible.slice(0, clipped.start).trimEnd();
-  const text = cut ? `${words}…` : words;
-  const timestamps = normalizedTimestamps.filter(
-    ({ start, end, literal }) => text.slice(start, end) === literal
-  );
+  let visible = characters.slice(0, max).join("");
+  const timestamps: TimestampMatch[] = [];
+  const spaces = projected.words.matchAll(/\s+/gu);
+  let space = projected.timestamps.length === 0 ? undefined : spaces.next();
+  let removed = 0;
+  for (const timestamp of projected.timestamps) {
+    while (space?.done === false && space.value.index < timestamp.start) {
+      removed += space.value[0].length - (space.value.index === 0 ? 0 : 1);
+      space = spaces.next();
+    }
+    const start = timestamp.start - removed;
+    if (start >= visible.length) break;
+    const end = start + timestamp.literal.length;
+    if (end > visible.length) {
+      visible = visible.slice(0, start).trimEnd();
+      break;
+    }
+    timestamps.push({ ...timestamp, start, end });
+  }
+  const text = cut ? `${visible}…` : visible;
   return {
     addresses: projected.addresses,
     named: projected.named,

@@ -57,6 +57,7 @@ import { isDocumentBlock, itemOfBlock } from "./block-reference";
 import { knownSessionQuery } from "./known-sessions";
 import {
   type MarkdownHeadline,
+  plainHeadlineText,
   type ReferenceNaming,
   useMarkdownHeadline,
 } from "./markdown-engine";
@@ -1033,7 +1034,7 @@ export function useReferenceTarget(
   let shown: ShownTarget;
   if (kind === "message") {
     shown = {
-      title: headline?.text,
+      title: plainHeadlineText(headline),
       description: message?.message.body,
       descriptionTree: message?.message.body_tree,
       picture: undefined,
@@ -1056,7 +1057,7 @@ export function useReferenceTarget(
     };
   } else if (kind === "ask" || kind === "comment" || kind === "block") {
     shown = {
-      title: headline?.text,
+      title: plainHeadlineText(headline),
       description: headline?.cut === true ? authored : undefined,
       descriptionTree: headline?.cut === true ? authoredTree : undefined,
       picture: undefined,

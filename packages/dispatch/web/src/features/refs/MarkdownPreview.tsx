@@ -2,9 +2,9 @@ import type { DispatchReadingSurface } from "@legion/contracts";
 import { type ReactNode, useCallback, useLayoutEffect, useRef } from "react";
 
 import type { DisplayTree } from "../../api/types";
-import { markdownClassName } from "./markdown-engine";
-import { paintInlineMarkdown } from "./paint-inline-markdown";
-import { plainHeadlineText, usePlainHeadline } from "./plain-text";
+import { markdownClassName, plainHeadlineText } from "./markdown-engine";
+import { paintAgentInlineMarkdown, paintInlineMarkdown } from "./paint-inline-markdown";
+import { usePlainHeadline } from "./plain-text";
 import { RecordIssue } from "./role-holders";
 import { SEARCH_HIGHLIGHT_SELECTOR, SearchHighlightClassName } from "./search-highlight";
 import type { TaskCommentScope } from "./task-comments";
@@ -115,11 +115,10 @@ export function MarkdownPreview({
     root,
     markdown,
     tree,
-    paintInlineMarkdown,
+    isSessionMessage(source) ? paintAgentInlineMarkdown : paintInlineMarkdown,
     {
       pictures: "inline",
       decorate,
-      localizeAgentTimestamps: isSessionMessage(source),
       onRendered: textPaint,
       rawHtml: "text",
       references,

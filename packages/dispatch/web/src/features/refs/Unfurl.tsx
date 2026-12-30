@@ -73,7 +73,7 @@ function DispatchUnfurl({ card }: { card: DispatchCard }): ReactNode {
         {deleted === null ? (
           <>
             <span className={`block font-medium ${linkText}`} data-reference-card-heading="">
-              {renderPlainHeadline(title, headline) ?? card.text}
+              {renderPlainHeadline(headline?.text ?? title, headline) ?? card.text}
               <EditedMark at={edited} className={`font-normal ${textMutedOnSurfaceMuted}`} />
             </span>
             {description === undefined ? null : (

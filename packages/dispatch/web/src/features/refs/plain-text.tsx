@@ -12,11 +12,13 @@ import {
 } from "react";
 
 import type { DisplayTree } from "../../api/types";
-import { agentTimestampDisplay } from "./agent-timestamps";
+import { timestampDisplay } from "./agent-timestamps";
 import { registerBodyReferences } from "./copy-references";
 import {
   citedReferences,
+  headlineTimestamps,
   type MarkdownHeadline,
+  plainHeadlineText,
   type ReferenceName,
   type ReferenceNameLookup,
   type ReferenceNaming,
@@ -296,26 +298,7 @@ export function usePlainHeadline(
 }
 
 function registerHeadlineCopy(root: HTMLSpanElement | null): (() => void) | undefined {
-  return root === null ? undefined : registerBodyReferences(root, [], true);
-}
-
-function* headlineTimestamps(line: string, headline: MarkdownHeadline | undefined) {
-  for (const timestamp of headline?.timestamps ?? []) {
-    if (line.slice(timestamp.start, timestamp.end) !== timestamp.literal) break;
-    yield timestamp;
-  }
-}
-
-export function plainHeadlineText(headline: MarkdownHeadline | undefined): string | undefined {
-  if (headline === undefined) return undefined;
-  const line = headline.text;
-  let text = "";
-  let previous = 0;
-  for (const timestamp of headlineTimestamps(line, headline)) {
-    text += line.slice(previous, timestamp.start) + agentTimestampDisplay(timestamp).text;
-    previous = timestamp.end;
-  }
-  return text + line.slice(previous);
+  return root === null ? undefined : registerBodyReferences(root, []);
 }
 
 export type RenderedPlainHeadline =
@@ -332,7 +315,7 @@ export function renderPlainHeadline(
   let previous = 0;
   for (const timestamp of headlineTimestamps(line, headline)) {
     const { start, end } = timestamp;
-    const { attributes, text } = agentTimestampDisplay(timestamp);
+    const { attributes, text } = timestampDisplay(timestamp);
     parts.push(
       line.slice(previous, start),
       <time key={start} {...attributes}>
@@ -361,7 +344,7 @@ export function PlainText({
   taskComments,
   tree,
 }: {
-  children: (text: string | undefined, headline: MarkdownHeadline | undefined) => ReactNode;
+  children: (content: RenderedPlainHeadline, label: string | undefined) => ReactNode;
   markdown: string | undefined;
   max?: number;
   names?: SeededNames;
@@ -380,7 +363,7 @@ export function PlainText({
   return (
     <>
       {reads}
-      {children(text?.text, text)}
+      {children(renderPlainHeadline(text?.text, text), plainHeadlineText(text))}
     </>
   );
 }

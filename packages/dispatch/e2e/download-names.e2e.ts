@@ -202,6 +202,7 @@ test("saved date links keep their day and written instant when copied or exporte
       await expect(body.getByText(`Calendar day: ${day}`, { exact: true })).toBeVisible();
       await expect(body.locator("time")).toHaveAttribute("datetime", instant);
       await expect(body.locator("time")).toHaveText(time);
+      await expect(body.locator("time")).toHaveAttribute("title", time);
       await expect(body.getByRole("link")).toHaveCount(0);
 
       await body.evaluate((element) => {
