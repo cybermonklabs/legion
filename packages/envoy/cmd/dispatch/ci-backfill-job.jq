@@ -28,8 +28,9 @@
 # HOME, where it finds its data directory and the user's configuration (os.UserHomeDir);
 # DATABASE_URL; DISPATCH_GITHUB_API_BASE; the App (auth.LoadAppFromEnv); envoy.json's directory and
 # overrides (config.Load); and NATS's permission for a remote server, SOCKS5 proxy and credential,
-# and whether the hub's operator makes its stores (bus.Connect). ci_backfill_job_test.go runs the
-# command with these alone.
+# and whether the hub's operator makes its stores (bus.Connect); and
+# DISPATCH_TEST_CI_BACKFILL_SPACING (ci_backfill_pace.go), which only the testhooks build reads and
+# no deployment's app sets. ci_backfill_job_test.go runs the command with these alone.
 def settings: [
   "HOME",
   "DATABASE_URL",
@@ -37,7 +38,8 @@ def settings: [
   "DISPATCH_APP_CLIENT_ID", "DISPATCH_APP_ID", "DISPATCH_APP_PEM_B64", "DISPATCH_APP_SLUG", "DISPATCH_APP_NAME",
   "XDG_CONFIG_HOME", "DISPATCH_SERVER_URL", "NATS_URLS",
   "ENVOY_ALLOW_REMOTE_NATS", "ENVOY_NATS_SOCKS5_PROXY", "ENVOY_STREAMS_OPERATOR_MADE",
-  "NATS_SERVICE_TOKEN_FILE", "NATS_SERVICE_GOOGLE_AUDIENCE", "NATS_NKEY_SEED_FILE", "NATS_NKEY_SEED"
+  "NATS_SERVICE_TOKEN_FILE", "NATS_SERVICE_GOOGLE_AUDIENCE", "NATS_NKEY_SEED_FILE", "NATS_NKEY_SEED",
+  "DISPATCH_TEST_CI_BACKFILL_SPACING"
 ];
 
 # holds($path): whether the volume mount that is the input holds $path, a setting's value: the path

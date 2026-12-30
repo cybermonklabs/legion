@@ -31,9 +31,13 @@ const (
 const serverBoot = "runDispatch"
 
 var (
-	fillLoops   = []string{envoyModule + "/internal/dispatch/api.runLeasedFill", envoyModule + "/internal/dispatch/api.runUnleasedFill"}
-	loopRunners = []string{envoyModule + "/internal/dispatch/duty.RunJittered", envoyModule + "/internal/dispatch/duty.RunLeasedOn",
-		envoyModule + "/internal/dispatch/duty.RunLeasedAfterEachPassOn", envoyModule + "/internal/dispatch/duty.RunWoken"}
+	fillLoops   = []string{envoyModule + "/internal/dispatch/api.runLeasedFill"}
+	loopRunners = []string{envoyModule + "/internal/dispatch/duty.RunJittered", envoyModule + "/internal/dispatch/duty.runLeased",
+		envoyModule + "/internal/dispatch/duty.RunLeasedAfterEachPassOn", envoyModule + "/internal/dispatch/duty.RunWoken",
+		envoyModule + "/internal/dispatch/duty.RunWokenFenced"}
+	// jobStarters are the methods of cmd/dispatch's job runner that run the function literal they are
+	// given in a goroutine of its own.
+	jobStarters = []string{"startJob", "startTrackedJob"}
 )
 
 var bootWorks = map[string]string{
@@ -43,6 +47,7 @@ var bootWorks = map[string]string{
 	"startSearchIndexBuild: api.RunSearchIndexBuild":               "search_indexes",
 	"startSearchIndexBuildOnceReady: api.RunSearchIndexBuild":      "search_indexes",
 	"startStoreLoops: api.RunIndexRetirement":                      "index_retirement",
+	"startStoreLoops: api.RunSearchWordCountsFill":                 "search_word_projects",
 	"startMeaningVectorIndexBuild: api.RunMeaningVectorIndexBuild": "meaning_vectors",
 	"prepareServer: textversions.Run":                              "search_text_versions_fill",
 }
@@ -51,7 +56,7 @@ var bootOut = map[string]string{
 	"openDatabase: database.MigrateForServing": "applies the migrations but the optional indexes before a step-off process serves, and a failure ends the boot; a step-on process applies none, " +
 		"since envoy-dispatch migrate applies every one before it starts, and its readiness gate opens only once readiness reads each recorded " +
 		"(cmd/dispatch/migrate.go, cmd/dispatch/startup_database.go, internal/dispatch/readiness/readiness.go)",
-	"serve: database.MigrateDeferredIndexes": "the optional index migrations a step-off process applies once it serves; a step-on process applies none, since envoy-dispatch migrate " +
+	"startDeferredIndexMigrations: state.database.MigrateDeferredIndexes": "the optional index migrations a step-off process applies once it serves; a step-on process applies none, since envoy-dispatch migrate " +
 		"applied them before it started, and the load test starts each build that way (loadtest/stack.sh, loadtest/cluster/cluster.sh, cmd/dispatch/startup_http.go, cmd/dispatch/migrate.go)",
 	"openDatabase: delivery.DrainPending": "moves the change rows left pending before the process listens; the rows later writes leave are moved by the hub before each read and by each Legion facts pass, " +
 		"which the freeze proof reads as Legion facts debt (internal/dispatch/delivery/changes.go)",
@@ -59,16 +64,22 @@ var bootOut = map[string]string{
 		"it records (internal/dispatch/texttreefill/texttreefill.go, cmd/dispatch/startup_database.go)",
 	"ensureTextTreePartitionAtBoot: store.EnsureTextTreePartition": "makes the display tree partition of this build's version before a step-off process serves; where it fails, " +
 		"the first store at that version makes the partition and the display tree fill repairs a pending one (cmd/dispatch/startup_database.go, internal/dispatch/store/text_tree_partitions.go)",
-	"releasePasses[versionCountsReleasePass].Run: store.FillVersionCounts":           releasePass("the release pass that fills artifact_version_counts"),
-	"releasePasses[versionCountsReleasePass].Run: readiness.RecordPassReceipt":       releasePass("the receipt the version counts release pass records once it is done"),
-	"releasePasses[decisionsReleasePass].Run: env.DecisionStep.Boot":                 releasePass("the decisions step's first phase, which states on its node every ask an earlier release wrote"),
-	"releasePasses[decisionsReleasePass].Run: readiness.RecordPassReceipt":           releasePass("the receipt of the decisions step's first phase"),
-	"releasePasses[parentStatusReleasePass].Run: api.RunParentStatusRepairAtBoot":    releasePass("the parent status repair, which reads and writes nothing while DISPATCH_PARENT_STATUS_RULE_PROJECTS lists no project"),
-	"releasePasses[parentStatusReleasePass].Run: readiness.RecordPassReceipt":        releasePass("the receipt of the parent status repair"),
-	"releasePasses[projectOwnersReleasePass].Run: projectowners.EnsureProjectOwners": releasePass("the release pass that gives every project an owner and fails while one has none"),
-	"runReleaseDashboard: dashboard.Publish":                                         releasePass("the release pass that stores this build's dashboard assets, which owe no later work"),
-	"runReleaseDashboard: dashboard.Prune":                                           releasePass("the dashboard builds the dashboard release pass prunes once it stored this build's"),
-	"bootRepairJobs[fill-review-content-hashes].run: docs.FillReviewContentHashes":   bootRepair("the content hash of each review stored before its hash"),
+	"releasePasses[versionCountsReleasePass].Run: store.FillVersionCounts":                releasePass("the release pass that fills artifact_version_counts"),
+	"releasePasses[versionCountsReleasePass].Run: readiness.RecordPassReceipt":            releasePass("the receipt the version counts release pass records once it is done"),
+	"releasePasses[issueLastEventReleasePass].Run: env.Database.FillIssueLastEventIDs":    releasePass("the release pass that fills issue_last_event"),
+	"releasePasses[issueLastEventReleasePass].Run: readiness.RecordPassReceipt":           releasePass("the receipt of the issue_last_event fill"),
+	"releasePasses[personAnswersReleasePass].Run: store.FillPersonAnswers":                releasePass("the release pass that fills person_answers"),
+	"releasePasses[personAnswersReleasePass].Run: readiness.RecordPassReceipt":            releasePass("the receipt of the person_answers fill"),
+	"releasePasses[workflowStepOrderReleasePass].Run: env.Database.FillWorkflowStepOrder": releasePass("the release pass that fills workflow_step_order"),
+	"giveOwnerlessProject: access.GiveOwnerless":                                          releasePass("the owner the project owners release pass gives a project that has none"),
+	"releasePasses[decisionsReleasePass].Run: env.DecisionStep.Boot":                      releasePass("the decisions step's first phase, which states on its node every ask an earlier release wrote"),
+	"releasePasses[decisionsReleasePass].Run: readiness.RecordPassReceipt":                releasePass("the receipt of the decisions step's first phase"),
+	"releasePasses[parentStatusReleasePass].Run: api.RunParentStatusRepairAtBoot":         releasePass("the parent status repair, which reads and writes nothing while DISPATCH_PARENT_STATUS_RULE_PROJECTS lists no project"),
+	"releasePasses[parentStatusReleasePass].Run: readiness.RecordPassReceipt":             releasePass("the receipt of the parent status repair"),
+	"releasePasses[projectOwnersReleasePass].Run: projectowners.EnsureProjectOwners":      releasePass("the release pass that gives every project an owner and fails while one has none"),
+	"runReleaseDashboard: dashboard.Publish":                                              releasePass("the release pass that stores this build's dashboard assets, which owe no later work"),
+	"runReleaseDashboard: dashboard.Prune":                                                releasePass("the dashboard builds the dashboard release pass prunes once it stored this build's"),
+	"bootRepairJobs[fill-review-content-hashes].run: docs.FillReviewContentHashes":        bootRepair("the content hash of each review stored before its hash"),
 	"bootRepairJobs[parent-status-repair-once-ready].run: api.RunParentStatusRepairAtBoot": bootRepair("in a step-on process with a project in DISPATCH_PARENT_STATUS_RULE_PROJECTS, " +
 		"a parent a process of the earlier list closed over an open issue"),
 	"bootRepairJobs[restore-decided-wordings].run: deps.documents.RestoreDecidedWordings": bootRepair("a decided ask's wording an earlier release's task reworded"),
@@ -105,7 +116,6 @@ var bootOut = map[string]string{
 	"ciRepairStep: cievents.Readers":                    gitHubClient("the CI repair step's readers of GitHub"),
 	"mergeGroupCancelClient: githubapp.NewCancelClient": gitHubClient("the merge group cancel's GitHub App client"),
 	"mergeStateLoop: githubapp.New":                     gitHubClient("the merge state reader's GitHub App client"),
-	"mergeStateLoop: reader.Pass":                       gitHubClient("the merge state reader's pass over GitHub"),
 	"newMergeWindowLabels: githubapp.New":               gitHubClient("the merge window labels' GitHub App client"),
 	"openMergeBotWriter: githubapp.New":                 gitHubClient("the merge bot writer's GitHub App client"),
 	"webhookSweeper: githubapp.New":                     gitHubClient("the webhook sweeper's GitHub App client"),
@@ -115,8 +125,8 @@ var bootOut = map[string]string{
 		"(internal/dispatch/duty/exclusive.go, internal/dispatch/redeliver/sweep.go)",
 	"startGitHubLoops: bot.Run": "the merge bot, which records the merge groups, stagings and claims it reads from GitHub as it acts on them; tablesOut gives why each of those tables " +
 		"holds no boot work (internal/dispatch/mergebot/bot.go, internal/dispatch/mergebot/mergebotstore/store.go)",
-	"startOutbox: running.Run": "the outbox publisher, which publishes each event as its writer commits, releases the hold of each publish and settles the mention copies a delivery " +
-		"left; tablesOut gives why each of its tables holds no boot work (internal/dispatch/outbox/lease.go, internal/dispatch/outbox/mentions.go)",
+	"startOutbox: running.Run": "the outbox publisher, which publishes each event as its writer commits and releases the hold of each publish; tablesOut gives why each of its " +
+		"tables holds no boot work (internal/dispatch/outbox/lease.go)",
 	"startStoreLoops: mergewindow.RunJournalPrune": "the merge window journal prune, which deletes the journal rows older than their life, so nothing is owed by what it leaves " +
 		"(internal/dispatch/mergewindow/decisions.go)",
 	"startLateBackgroundLoops: refs.KeptCounts.Run": "the kept backlink count worker, which turns backlink_pending rows into backlink_marks and stores the counts they mark as " +
@@ -141,7 +151,26 @@ var bootOut = map[string]string{
 		"apart from this listener's (cmd/dispatch/load_test_series.go, internal/dispatch/events/live_delivery.go, internal/pglisten/listener.go)",
 	"startStoreLoops: documentService.RegisterRoomSync": roomSync,
 	"startStoreLoops: runRoomSync":                      roomSync,
-	"prepareServer: routes.New":                         "mounts the HTTP routes, whose handlers write only as requests arrive (internal/dispatch/routes/router.go)",
+	"openDatabase: database.DecideSearchRanking": "decides, once per database and before the process serves, whether keyword search ranks with the extension or with PostgreSQL's own text search, " +
+		"and a failure ends the boot (internal/dispatch/store/search_ranking.go, cmd/dispatch/startup_database.go)",
+	"openDatabase: delivery.ConfigureTaskReadinessRepositories": "records the repositories whose readiness the merge window reads, in one statement before the process serves, and a failure ends the boot " +
+		"(internal/dispatch/delivery/window_task_readiness.go, cmd/dispatch/startup_database.go)",
+	"mergeStateHolder: duty.TryHold": mergeStateHold,
+	"Run: m.reader.Run":              mergeStateHold,
+	"prepareServer: embedqueue.RunCounts": "the recount and the folds of the search coverage counts, which every process repeats on its timer for as long as rows are written; the changes it folds are " +
+		"search_coverage_deltas's, which that Work reads (internal/dispatch/embedqueue/counts.go)",
+	"startLateBackgroundLoops: background.StartHorizonObserver": "observes the safe horizon of the event log on a timer and keeps the last one in event_horizon, which a process without it reads the log for " +
+		"(internal/dispatch/api/metrics_horizon.go, internal/dispatch/events/horizon.go)",
+	"startStoreLoops: core.RunMeaningVectorPrewarm": "reads the meaning graphs into memory on its timer and records which it read; each start of the database server empties that memory, so nothing it " +
+		"leaves is owed (internal/dispatch/api/core/meaning_vectors_residency.go, internal/dispatch/store/meaning_vectors_residency.go)",
+	"runVersionPass: dispatchversions.Pass":      versionPass,
+	"runVersionPass: dispatchversions.CountLeft": versionPass,
+	"mountedMethods: api.DeclaredRoutes": "reads the route table for the methods it mounts and serves no request, so none of the handlers this reading follows runs " +
+		"(cmd/dispatch/request_series.go, internal/dispatch/api/declared_routes.go)",
+	"prepareServer: background.PrepareOpenAPI": "renders the OpenAPI document from the route table and serves no request, so none of the handlers this reading follows runs " +
+		"(cmd/dispatch/startup_http.go)",
+	"prepareServices: api.NewSpecForm": "builds the check of a spec's form, whose reads and writes run only as requests arrive (cmd/dispatch/startup_services.go)",
+	"prepareServer: routes.New":        "mounts the HTTP routes, whose handlers write only as requests arrive (internal/dispatch/routes/router.go)",
 }
 
 func bootRepair(what string) string {
@@ -156,7 +185,7 @@ func gitHubClient(what string) string {
 
 func gitHubReadRecorder(reader string) string {
 	return "the recorder of GitHub reads this call hands " + reader + ", whose only write is the newest attempt of each read in github_read_attempts, an outcome kept " +
-		"for status that owes no boot work (internal/dispatch/store/github_read_attempts.go)"
+		"for status that owes no boot work (internal/dispatch/githubreads/attempts.go)"
 }
 
 const roomSync = "the document rooms' sync between processes, which writes a document as the edits of its peers arrive and leaves each settlement owed in " +
@@ -164,6 +193,12 @@ const roomSync = "the document rooms' sync between processes, which writes a doc
 
 const decisionStep = "the decisions step's ticks, kept for one release, which catch up what a process of the earlier build writes during a roll; " +
 	"the decisions release pass settles the step's work before any process of the release serves (cmd/dispatch/release_passes.go, internal/dispatch/docs/decision_step.go)"
+
+const mergeStateHold = "the hold the merge state reader takes while it reads GitHub, one row that names its live holder and owes no work " +
+	"(cmd/dispatch/merge_state.go, internal/dispatch/duty/hold.go)"
+
+const versionPass = "the version pass, which stores older document versions as deltas at a steady pace for as long as documents are written, so no wait ends it; " +
+	"tablesOut gives why its tables hold no boot work (cmd/dispatch/startup_version_pass.go, internal/dispatch/versions/pass.go)"
 
 func releasePass(what string) string {
 	return what + ": a step-off process runs it before it serves and ends its boot on a failure, and envoy-dispatch migrate runs it before a step-on process starts, " +
@@ -220,7 +255,6 @@ var tablesOut = map[string]string{
 	"podview_metric_cache":                     "the pod view's BigQuery metrics of each session, which a pod view read refreshes on its cadence (internal/dispatch/podview/shared_metrics.go)",
 	"podview_metric_refreshes":                 "the pod view's refresh attempts of each metric, which pace its BigQuery scans (internal/dispatch/podview/shared_metrics.go)",
 	"session_projects_filled":                  "the marker that session_projects is filled, which no loop of this build writes and the visibility rule reads (internal/dispatch/access/access.go)",
-	"access_events_scrubbed":                   schemaState("the marker that no stored project.access_changed event carries an access list, which no code of the server writes or reads", "20261116085957_project_access_changes.up.sql"),
 	"access_group_members":                     schemaState("access-group membership changed by access-management writes", "20261116015736_project_access.up.sql"),
 	"access_groups":                            schemaState("access-group definitions changed by access-management writes", "20261116015736_project_access.up.sql"),
 	"agent_read_tokens":                        schemaState("read-token credentials and revocation state, not a fill cursor", "20261120023712_agent_read_tokens.up.sql"),
@@ -249,7 +283,6 @@ var tablesOut = map[string]string{
 	"block_refs":               schemaState("stored block-reference edges; document_block_versions and form queues carry index debt", "0121_block_graph.up.sql"),
 	"branch_commits":           schemaState("cached GitHub branch membership that only a GitHub read refreshes", "20261107234701_branch_commits.up.sql"),
 	"broadcasts":               schemaState("authored broadcasts retained beside the messages they produced", "0050_broadcasts.up.sql"),
-	"broker_revocations":       schemaState("revocations owed the secrets broker, which no code of the server writes or reads", "20261116232217_broker_revocations.up.sql"),
 	"browser_principals":       schemaState("browser sign-in bindings, not work a boot worker can clear", "20261208222018_browser_principals.up.sql"),
 	"check_result_retractions": schemaState("recorded retractions of check results, retained as evidence", "20261111015507_check_result_retractions.up.sql"),
 	"check_results":            schemaState("recorded check evidence; check_states_owed carries live CI-settlement debt", "20261102122200_check_results.up.sql"),
@@ -281,8 +314,8 @@ var tablesOut = map[string]string{
 	"comment_blocks":       schemaState("indexed comment blocks; comment_block_state carries index debt", "0142_item_blocks.up.sql"),
 	"comment_deliveries": "each comment mention's delivery attempts; one a dead process left pending the maintenance loop's delivery sweep sends through the listener within the mention " +
 		"sweep's window, or settles where nothing can send it (internal/dispatch/api/delivery_sweep.go)",
-	"comment_fallback_copies": "the copies of a mentioned comment the outbox held after its mention's send lapsed, which the outbox's fallback pass publishes or settles; the outbox runs " +
-		"only with NATS (internal/dispatch/outbox/mentions.go)",
+	"comment_fallback_copies": "the copies of a mentioned comment an earlier build's outbox held after its mention's send lapsed, which this build reads and no loop of it settles " +
+		"(internal/dispatch/outbox/role_expiry_notices.go)",
 	"comment_list_marks":     schemaState("write-history marks that validate process-local comment caches, not queued jobs", "20261213074229_comment_list_marks.up.sql"),
 	"comment_mentions":       schemaState("comment mention targets; comment_deliveries records their delivery attempts", "0039_comment_mentions.up.sql"),
 	"comment_thread_follows": schemaState("a session's chosen thread subscriptions, not work a worker owes", "20261128175523_comment_thread_follows.up.sql"),
@@ -460,7 +493,6 @@ var tablesOut = map[string]string{
 	"outbox_role_copy_expiries": schemaState("expiry observations of copies held by the external transport", "20261124134448_outbox_role_copy_expiries.up.sql"),
 	"outbox_role_undelivered_notes": "the events recorded undelivered to a role, which the outbox posts one message about for each issue and role when each hour's window ends; the " +
 		"outbox runs only with NATS (internal/dispatch/outbox/role_undelivered_notes.go)",
-	"parent_status_fix":              schemaState("the receipt of an earlier release's one-time parent-status fix, which no code of the server writes or reads", "20261120131444_parent_status_fix.up.sql"),
 	"people":                         schemaState("registered identities whose confirmation needs the identity provider", "0068_people.up.sql"),
 	"post_body_history":              schemaState("retained correction history of authored posts", "20261110224508_post_corrections.up.sql"),
 	"priority_members":               schemaState("resolved priority membership; its fill tables carry boot progress", "20261203101732_priority_members.up.sql"),
@@ -554,6 +586,65 @@ var tablesOut = map[string]string{
 	"workflow_tuples":      "the facts of each run and plan of an issue's workflow, which only workflowstore appends and never updates or deletes (internal/dispatch/workflowstore/workflowstore.go)",
 	"write_suggestions":    schemaState("recorded suggestions whose outcome depends on a person's later action", "0070_write_suggestions.up.sql"),
 	"writing_check_events": schemaState("audit outcomes of writing checks, retained as observations", "20261119050001_writing_check_events.up.sql"),
+
+	"agent_sessions":                         schemaState("the project each agent session belongs to and who has used it, which the session's own requests write", "20261229080001_agent_sessions.up.sql"),
+	"artifact_version_pass_owed":             "the documents the version pass owes a look: every document version written marks one, and a worker's pass takes at most 16 documents and 64 rows a call, two seconds apart, for as long as documents are written, so it is steady paced work and no wait ends it (internal/dispatch/versions/pass.go, cmd/dispatch/startup_version_pass.go)",
+	"artifact_version_pass_sweep":            "the version pass's cursor over the documents stored before it, which it marks owed 500 a call and then works at its steady pace (internal/dispatch/versions/pass.go)",
+	"check_result_supersessions":             schemaState("which later check measurement explains an earlier one, written with the later one", "20261225212227_check_result_supersessions.up.sql"),
+	"check_state_pull_scope_owed":            "the check states settler's marks of an issue whose pull requests' scope changed, which it settles with check_states_owed's (internal/dispatch/api/check_states.go)",
+	"delivery_rank_order_wakes":              "the project orders a write moved, each deleted by the publisher that the write wakes; its triggers write none while planned blockers are off (internal/dispatch/api/rank_order.go, internal/dispatch/store/migrations/20261227025657_delivery_rank_delivery_inputs.up.sql)",
+	"doc_room_state":                         schemaState("each document's history generation and stored head, which each change of its history writes in its own transaction", "20261202233927_doc_room_state.up.sql"),
+	"duty_lease_generations":                 "the generation of each fenced lease or hold, which its holder advances before it writes: a counter, not a queue (internal/dispatch/duty/fence.go)",
+	"event_recipients":                       schemaState("the recipients of each event, which the event's own write records", "20261223090100_event_recipients.up.sql"),
+	"event_recipients_catch_up":              "the cursor of store.CatchUpRecipients, which no loop of the server runs (internal/dispatch/store/event_recipients_catch_up.go)",
+	"event_recipients_written":               schemaState("the mark of each event whose write recorded its recipients", "20261223090100_event_recipients.up.sql"),
+	"going_plan_landings":                    schemaState("the outcome of each landed row of a plan, which commits with the change it lands", "20261222210429_going_plan_execution.up.sql"),
+	"going_request_sources":                  schemaState("the items a short answer's run gave its model, written before the model's first call", "20261224032541_going_request_sources.up.sql"),
+	"issue_close_requests":                   schemaState("the first answer of each verified close request, kept so a repeat gets the same one", "20261225052826_issue_close_requests.up.sql"),
+	"issue_continuation_keys":                "the keys of each kept list of a continued issue list, which the maintenance sweep deletes once it expires (internal/dispatch/api/maintenance.go, internal/dispatch/store/migrations/20261204160000_issue_continuations.up.sql)",
+	"issue_continuations":                    "the kept lists of the continued issue lists, which the maintenance sweep deletes once they expire (internal/dispatch/api/maintenance.go, internal/dispatch/store/migrations/20261204160000_issue_continuations.up.sql)",
+	"issue_folds":                            "a projection its triggers keep inside each write, which its migration fills (internal/dispatch/store/migrations/20261224090108_issue_folds.up.sql)",
+	"issue_last_event":                       "a projection its triggers keep inside each write, which store.FillIssueLastEventIDs completes as a release pass before any process of the release serves (cmd/dispatch/release_passes.go)",
+	"issue_list_times":                       "a projection its triggers keep inside each write (internal/dispatch/store/migrations/20261220171500_issue_list_times.up.sql)",
+	"issues_never_appended":                  "a projection its triggers keep inside each write, which its migration fills (internal/dispatch/store/migrations/20261224163837_issues_never_appended.up.sql)",
+	"meaning_vectors_repeat_queue":           "the owners whose repeated windows a write of a meaning vector may have changed, which each maintenance pass marks for a bounded time; an owner of a partition with no graph stays queued, so its rows do not tell what the server still owes (internal/dispatch/store/meaning_vectors_repeat_pass.go, internal/dispatch/api/maintenance.go)",
+	"meaning_vectors_residency":              schemaState("the partitions a prewarm pass has read into memory since the server's start, a cache's record", "20261221080933_meaning_vectors_residency.up.sql"),
+	"meaning_vectors_residency_epochs":       schemaState("the epoch of the database server's current start, which the first prewarm pass after it replaces", "20261221080933_meaning_vectors_residency.up.sql"),
+	"meaning_vectors_stale_sweep":            "the cursor of the maintenance pass's sweep of copies only an earlier release left, which this build's writes owe none of (internal/dispatch/store/meaning_vectors_stale_sweep.go)",
+	"person_answers":                         "a projection each answer's and reply's write keeps, which store.FillPersonAnswers completes as a release pass before any process of the release serves (cmd/dispatch/release_passes.go)",
+	"project_repository_ids":                 schemaState("each project's GitHub repository ids, which only a read of GitHub records", "20261228052543_project_repository_ids.up.sql"),
+	"qualified_need_activation":              schemaState("the qualified-need rollout's fence and activation, which only the deployment's owner writes", "20261228190652_qualified_need_activation.up.sql"),
+	"qualified_need_legacy_instances":        schemaState("the processes of a build below the qualified-need floor, which the deployment's owner certifies gone", "20261228190652_qualified_need_activation.up.sql"),
+	"repository_default_branch_read_retries": schemaState("when a refused read of a repository's default branch may be tried again, a backoff deadline that clears with time", "20261225181936_repository_default_branch_read_retries.up.sql"),
+	"repository_default_branches":            schemaState("the default branch GitHub last reported for each repository, which only a read of GitHub records", "20261225163730_repository_default_branches.up.sql"),
+	"search_builtin_ranking":                 "the record that keyword search ranks with PostgreSQL's own text search, which a boot decides before it serves (internal/dispatch/store/search_ranking.go)",
+	"search_word_counts":                     "a projection its triggers keep inside each write; its boot fill is search_word_projects's (internal/dispatch/store/search_word_counts.go)",
+	"workflow_launch_task_texts":             schemaState("the text of a task for one launch, saved in the transaction that confirms the launch", "20261229054329_workflow_launch_task_texts.up.sql"),
+	"workflow_merge_inclusions":              schemaState("GitHub's answer whether a protected merge holds a reported commit, which only a read of GitHub records", "20261226042116_workflow_merge_inclusions.up.sql"),
+	"workflow_people_waits":                  schemaState("the asks an issue's workflow waits on people for, which end with an answer and not with a worker", "20261225015405_workflow_people_waits.up.sql"),
+	"workflow_plan_cancellation_answers":     schemaState("the recorded answers to a plan's cancellation", "20261227072855_plan_cancellation_answers_table.up.sql"),
+	"workflow_run_launch_seals":              schemaState("the launches that take no further report", "20261224210442_workflow_run_reports.up.sql"),
+	"workflow_run_launches":                  schemaState("the binding of each launch of a run, written as the launch is recorded", "20261224210442_workflow_run_reports.up.sql"),
+	"workflow_run_report_acceptances":        schemaState("the receipt of each accepted report of a run", "20261228080402_workflow_run_report_acceptances.up.sql"),
+	"workflow_run_report_refusals":           schemaState("the answer to each refused report of a run, kept for its repeat", "20261228022900_workflow_run_report_refusals.up.sql"),
+	"workflow_run_reports":                   schemaState("the reports of each run, written as they arrive", "20261224210442_workflow_run_reports.up.sql"),
+	"workflow_step_fill":                     "the cursor of the fill of workflow_step_order, which store.FillWorkflowStepOrder ends as a release pass before any process of the release serves (cmd/dispatch/release_passes.go)",
+	"workflow_step_order":                    schemaState("a projection its triggers keep inside each write; its fill is workflow_step_fill's", "20261228222140_workflow_step_order.up.sql"),
+	"workflow_task_attempt_inputs":           schemaState("the inputs each attempt of a task was given, which never change", "20261224235001_workflow_task_attempts.up.sql"),
+	"workflow_task_attempts":                 schemaState("the attempts of each task, which its daemon and its reports drive", "20261224235001_workflow_task_attempts.up.sql"),
+	"workflow_task_carried_heads":            schemaState("the heads a task's later attempt carries over from an earlier one", "20261225081157_workflow_task_carried_heads.up.sql"),
+	"workflow_task_ci_failures":              schemaState("the CI failures recorded against each attempt of a task", "20261224235001_workflow_task_attempts.up.sql"),
+	"workflow_task_defects":                  schemaState("the defects recorded against each attempt of a task", "20261224235001_workflow_task_attempts.up.sql"),
+	"workflow_task_failure_rounds":           schemaState("the rounds that gather a task's failed inputs, which its attempts' reports drive", "20261224235001_workflow_task_attempts.up.sql"),
+	"workflow_task_github_readiness_owed":    "the merge window's readings of GitHub that a task's checks wait for, which the check states settler settles with check_states_owed's marks (internal/dispatch/api/check_states.go, internal/dispatch/delivery/window_task_readiness.go)",
+	"workflow_task_import_continuations":     schemaState("the resumed older launches of an imported workflow, written with the import", "20261226231808_task_import_continuations.up.sql"),
+	"workflow_task_imports":                  schemaState("the identity and input of each imported workflow, kept for its repeat", "20261225025459_task_workflow_import.up.sql"),
+	"workflow_task_pull_requests":            schemaState("the pull requests that supplied work to each task", "20261225050738_workflow_task_pull_requests.up.sql"),
+	"workflow_task_readiness_base_tips":      schemaState("the last known tip of each base branch a readiness reading compares", "20261226200346_workflow_task_readiness_base_tips.up.sql"),
+	"workflow_task_readiness_repositories":   "the repositories whose readiness the merge window reads, which each boot records before it serves (internal/dispatch/delivery/window_task_readiness.go, cmd/dispatch/startup_database.go)",
+	"workflow_task_slots":                    schemaState("the state of each task of a workflow, which its daemon, its reports and its checks drive", "20261224235001_workflow_task_attempts.up.sql"),
+	"workflow_task_take_requests":            schemaState("the first answer of each request to take a task, kept for its repeat", "20261224235001_workflow_task_attempts.up.sql"),
+	"workflow_task_waits":                    schemaState("the waits each task's session declares, which that session ends", "20261225121819_workflow_task_waits.up.sql"),
 }
 
 func schemaState(reason, migration string) string {
@@ -605,7 +696,14 @@ func (startup *startupState) openDatabase() {
 func (startup *startupState) startStoreLoops() {
 	go api.RunPlantedFill(startup.ctx)
 	go api.RunPlantedSweep(startup.ctx)
+	startJob(func() { api.RunPlantedJob(startup.ctx) })
+	startJob(func() { startup.runPlantedJobs() })
+	startJob(func() { api.RepairPlantedKeys(startup.ctx) })
 }
+
+func (startup *startupState) runPlantedJobs() { api.RunPlantedInnerJob(startup.ctx) }
+
+func startJob(job func()) { go job() }
 `,
 		"internal/dispatch/api/planted.go": `package api
 
@@ -633,6 +731,14 @@ func RunPlantedFill(ctx context.Context) { runPlantedFillOn(ctx) }
 
 func runPlantedFillOn(ctx context.Context) { runLeasedFill(ctx, fillLoop{table: "planted_owed"}) }
 
+func RepairPlantedKeys(ctx context.Context) {
+	plantedPool.Exec(ctx, "update public.issues set key = upper(key) where key <> upper(key)")
+}
+
+func RunPlantedJob(ctx context.Context) { RunPlantedSweep(ctx) }
+
+func RunPlantedInnerJob(ctx context.Context) { RunPlantedSweep(ctx) }
+
 func RunPlantedSweep(ctx context.Context) {
 	duty.RunLeased(ctx, func(ctx context.Context) {
 		plantedPool.Exec(ctx, "delete from public.planted_records where due_at < now()")
@@ -644,16 +750,14 @@ type fillLoop struct{ table string }
 func runLeasedFill(ctx context.Context, fill fillLoop) {
 	plantedPool.Exec(ctx, "insert into public.planted_owed (id) values (1)")
 }
-
-func runUnleasedFill(ctx context.Context) {}
 `,
 		"internal/dispatch/duty/duty.go": `package duty
 
 import "context"
 
-func RunLeased(ctx context.Context, pass func(context.Context)) { RunLeasedOn(ctx, pass) }
+func RunLeased(ctx context.Context, pass func(context.Context)) { runLeased(ctx, pass) }
 
-func RunLeasedOn(ctx context.Context, pass func(context.Context)) {
+func runLeased(ctx context.Context, pass func(context.Context)) {
 	for ctx.Err() == nil {
 		pass(ctx)
 	}
@@ -664,6 +768,8 @@ func RunJittered(ctx context.Context) {}
 func RunLeasedAfterEachPassOn(ctx context.Context) {}
 
 func RunWoken(ctx context.Context) {}
+
+func RunWokenFenced(ctx context.Context) {}
 `,
 	} {
 		path = filepath.Join(root, path)
@@ -675,13 +781,15 @@ func RunWoken(ctx context.Context) {}
 		}
 	}
 	problems := strings.Join(inventoryProblems(t, ctx, database.Pool, root), "\n")
-	for _, want := range []string{"openDatabase: api.RepairPlantedTitles", "openDatabase: repair", "startStoreLoops: api.RunPlantedFill", "planted_owed", "planted_records"} {
+	for _, want := range []string{"openDatabase: api.RepairPlantedTitles", "openDatabase: repair", "startStoreLoops: api.RunPlantedFill", "startStoreLoops: api.RepairPlantedKeys", "planted_owed", "planted_records"} {
 		if !strings.Contains(problems, want) {
 			t.Errorf("the inventory does not name %s, which no Work reads and no reason leaves out:\n%s", want, problems)
 		}
 	}
-	if strings.Contains(problems, "RunPlantedSweep") {
-		t.Errorf("the inventory names RunPlantedSweep, a loop the server runs on duty's runner, as boot work:\n%s", problems)
+	for _, loop := range []string{"RunPlantedSweep", "RunPlantedJob", "RunPlantedInnerJob"} {
+		if strings.Contains(problems, loop) {
+			t.Errorf("the inventory names %s, a loop the server runs on duty's runner, as boot work:\n%s", loop, problems)
+		}
 	}
 }
 
@@ -817,6 +925,7 @@ func bootCalls(t *testing.T, root string) map[string]*bootCall {
 	if err != nil {
 		t.Fatalf("UNKNOWN: %v", err)
 	}
+	inJob := jobLines(t, filepath.Join(root, "cmd", "dispatch"))
 	calls := map[string]*bootCall{}
 	for _, c := range found {
 		var fill, loop string
@@ -826,7 +935,7 @@ func bootCalls(t *testing.T, root string) map[string]*bootCall {
 		for _, target := range loopRunners {
 			loop = cmp.Or(loop, c.Reaches[target])
 		}
-		if fill == "" && (c.Effect == "" || c.Started && loop != "") {
+		if fill == "" && (c.Effect == "" || loop != "" && (c.Started || inJob[c.At])) {
 			continue
 		}
 		call := calls[c.Key]
@@ -840,13 +949,70 @@ func bootCalls(t *testing.T, root string) map[string]*bootCall {
 	return calls
 }
 
+// jobLines answers the lines of the boot's package, as a gosource.Call's At names them, that run in
+// a goroutine the job runner starts: those of each function literal a jobStarters method takes, and
+// of each function of the package such a line calls.
+func jobLines(t *testing.T, command string) map[string]bool {
+	t.Helper()
+	fset := token.NewFileSet()
+	files, err := gosource.ParseDir(fset, command, gosource.BuildSelected)
+	if err != nil {
+		t.Fatalf("UNKNOWN: %v", err)
+	}
+	called := func(call *ast.CallExpr) string {
+		switch fun := ast.Unparen(call.Fun).(type) {
+		case *ast.Ident:
+			return fun.Name
+		case *ast.SelectorExpr:
+			return fun.Sel.Name
+		}
+		return ""
+	}
+	bodies := map[string][]ast.Node{}
+	var started []ast.Node
+	for _, file := range files {
+		for _, decl := range file.Decls {
+			if fn, ok := decl.(*ast.FuncDecl); ok && fn.Body != nil {
+				bodies[fn.Name.Name] = append(bodies[fn.Name.Name], fn.Body)
+			}
+		}
+		ast.Inspect(file, func(node ast.Node) bool {
+			if call, ok := node.(*ast.CallExpr); ok && slices.Contains(jobStarters, called(call)) {
+				for _, arg := range call.Args {
+					if job, ok := arg.(*ast.FuncLit); ok {
+						started = append(started, job.Body)
+					}
+				}
+			}
+			return true
+		})
+	}
+	lines, walked := map[string]bool{}, map[ast.Node]bool{}
+	for len(started) > 0 {
+		body := started[0]
+		started = started[1:]
+		if walked[body] {
+			continue
+		}
+		walked[body] = true
+		ast.Inspect(body, func(node ast.Node) bool {
+			if call, ok := node.(*ast.CallExpr); ok {
+				at := fset.Position(call.Pos())
+				lines["cmd/dispatch/"+filepath.Base(at.Filename)+":"+strconv.Itoa(at.Line)] = true
+				started = append(started, bodies[called(call)]...)
+			}
+			return true
+		})
+	}
+	return lines
+}
+
 type leasedFill struct{ table, at string }
 
 func leasedFills(t *testing.T) []leasedFill {
 	t.Helper()
 	fset := token.NewFileSet()
-	var fills, cursorCalls []leasedFill
-	leased := 0
+	var fills []leasedFill
 	apiFiles, err := gosource.ParseDir(fset, apiDir, gosource.BuildSelected)
 	if err != nil {
 		t.Fatalf("UNKNOWN: %v", err)
@@ -863,7 +1029,7 @@ func leasedFills(t *testing.T) []leasedFill {
 					return true
 				}
 				fun, ok := call.Fun.(*ast.Ident)
-				if !ok || (fun.Name != "runLeasedFill" && fun.Name != "runUnleasedFill") || len(call.Args) == 0 {
+				if !ok || fun.Name != "runLeasedFill" || len(call.Args) == 0 {
 					return true
 				}
 				at := fset.Position(call.Pos()).String()
@@ -871,66 +1037,17 @@ func leasedFills(t *testing.T) []leasedFill {
 				if local, ok := last.(*ast.Ident); ok {
 					last = locals[local.Name]
 				}
-				if fun.Name == "runLeasedFill" {
-					leased++
-					table, ok := compositeString(last, "table")
-					if !ok {
-						t.Fatalf("UNKNOWN: %s: a runLeasedFill call whose fillLoop table this test cannot read", at)
-					}
-					fills = append(fills, leasedFill{table, at})
-					return true
+				table, ok := compositeString(last, "table")
+				if !ok {
+					t.Fatalf("UNKNOWN: %s: a runLeasedFill call whose fillLoop table this test cannot read", at)
 				}
-				if name, ok := storePointer(last); ok {
-					cursorCalls = append(cursorCalls, leasedFill{name, at})
-					return true
-				}
-				t.Fatalf("UNKNOWN: %s: a runUnleasedFill call that names no &store.<CursorFill> this test can read", at)
-				return false
+				fills = append(fills, leasedFill{table, at})
+				return true
 			})
 		}
 	}
-	if leased == 0 || len(cursorCalls) == 0 {
-		t.Fatalf("UNKNOWN: %s holds %d runLeasedFill and %d runUnleasedFill calls, so its fills were not all read", apiDir, leased, len(cursorCalls))
-	}
-	cursorFills := map[string]string{}
-	storeFiles, err := gosource.ParseDir(fset, storeDir, gosource.BuildSelected)
-	if err != nil {
-		t.Fatalf("UNKNOWN: %v", err)
-	}
-	for _, file := range storeFiles {
-		for _, decl := range file.Decls {
-			gen, ok := decl.(*ast.GenDecl)
-			if !ok || gen.Tok != token.VAR {
-				continue
-			}
-			for _, spec := range gen.Specs {
-				value := spec.(*ast.ValueSpec)
-				for i, name := range value.Names {
-					if i >= len(value.Values) {
-						break
-					}
-					literal, ok := value.Values[i].(*ast.CompositeLit)
-					if !ok {
-						continue
-					}
-					if typ, ok := literal.Type.(*ast.Ident); !ok || typ.Name != "CursorFill" {
-						continue
-					}
-					table, ok := compositeString(literal, "table")
-					if !ok {
-						t.Fatalf("UNKNOWN: %s: a CursorFill whose table this test cannot read", fset.Position(literal.Pos()))
-					}
-					cursorFills[name.Name] = table
-				}
-			}
-		}
-	}
-	for _, call := range cursorCalls {
-		table, found := cursorFills[call.table]
-		if !found {
-			t.Fatalf("UNKNOWN: %s hands its loop store.%s, which %s declares as no CursorFill", call.at, call.table, storeDir)
-		}
-		fills = append(fills, leasedFill{table, call.at})
+	if len(fills) == 0 {
+		t.Fatalf("UNKNOWN: %s holds no runLeasedFill call, so its fills were not read", apiDir)
 	}
 	return fills
 }
@@ -965,21 +1082,6 @@ func localValues(body *ast.BlockStmt) map[string]ast.Expr {
 		}
 	}
 	return values
-}
-
-func storePointer(expr ast.Expr) (string, bool) {
-	pointer, ok := expr.(*ast.UnaryExpr)
-	if !ok || pointer.Op != token.AND {
-		return "", false
-	}
-	selector, ok := pointer.X.(*ast.SelectorExpr)
-	if !ok {
-		return "", false
-	}
-	if pkg, ok := selector.X.(*ast.Ident); !ok || pkg.Name != "store" {
-		return "", false
-	}
-	return selector.Sel.Name, true
 }
 
 func compositeString(expr ast.Expr, key string) (string, bool) {
