@@ -777,7 +777,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So the program that runs the loop compares it with its runtime, and the loop itself never calls the runtime or an agent.
   In each pass the program goes through every agent that its runtime lists, also one without a row, and it compares again before it hands out a record that says that the agent runs or is suspending.
   It reads the record, then the runtime, and saves on the record that it has read, so a suspend by another process in between stands.
-  An agent that sleeps against its record is started, and once more where a start had no effect (`marks.Agent.FoundSuspended`), but for one that the owner deletes or keeps suspended for maintenance.
+  An agent that sleeps against its record is started, and once more where a start had no effect (`marks.Agent.FoundSuspended`), but for one that the owner deletes.
+  One that the owner keeps suspended for maintenance starts only once that is over.
+  Until then its record stays as it is, unless the owner could end a mark of the agent by it: then the agent counts as found suspended at once, so that no mark ends while it sleeps (`marks.Agent.FoundHeld`).
   A runtime that gives no answer, or lists some agents only, proves nothing: the record stays as it is, and the work on the others goes on.
   After a loss of the store of marks, an owner writes `complete` once each of its records allows it and the runtime has given the state of every agent.
 
@@ -785,6 +787,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The owner writes both.
   Fan-out ends a mark when its session has ended or has moved.
   An operator ends one, or says in `complete` that the owner is gone, for an owner that does not do it itself (`envoy-infra fanout marks`).
+  While a service cannot read or decode `complete.<owner>`, the key can hold that word, so neither service writes a first "nothing waits" for a mark of that owner, and each answer that is there stays.
   Each writer of an answer to a mark keeps it in its own store: fan-out in `envoy_fanout`, and the role service beside its suspended roles.
   An answer goes only with the end of the mark that it names (`marks.Ends`), and not where that mark is missing: the servers can have lost it, and then its two answers are all that tells of an agent that sleeps.
   So an owner begins no new suspend while an answer to the last one is left, and ends the answered mark again until its service has read that.

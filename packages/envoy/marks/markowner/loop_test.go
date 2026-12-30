@@ -213,14 +213,13 @@ func TestAnAnswerAboutAnAgentAtRestLeadsToAMarkThatTheReaderDoesNotBring(t *test
 		} {
 			begins(t, func(r *rig) {
 				forgets(r)
-				data, err := native.EncodeMark(native.Mark{State: native.MarkStateStands, ID: older, At: time.Now(), Host: "h", Title: "t"})
-				require.NoError(r, err)
+				data := r.markData(older, native.MarkStateStands, "")
 				r.isDeaf = true
 				r.values[keyOf(native.MarkKindMark, session)] = marks.Found{Data: data, Revision: 1}
 			}, func(r *rig) {
 				r.after(markowner.PassEvery)
 				require.Equal(r, native.MarkStateStands, r.mark().State, "the reader left it out")
-				waits := r.encoded(native.Answer{ID: older, State: native.AnswerStateWaits, Since: time.Now().UTC().Truncate(time.Millisecond)})
+				waits := r.waitsFor(older)
 				r.news[kind] <- markstore.Look{Key: keyOf(kind, session), Found: marks.Found{Data: waits, Revision: 2}}
 				synctest.Wait()
 				if name == "at rest" {
@@ -269,8 +268,7 @@ func TestAnOwedEndOutlivesAnEarlierMarkThatIsTakenIn(t *testing.T) {
 		r.freezesByLooks()
 		slept, reports := r.mark().ID, func() { r.record.changes(reportsBack) }
 		r.record.changes(marks.Agent.Start)
-		stands, err := native.EncodeMark(native.Mark{State: native.MarkStateStands, ID: older, At: time.Now(), Host: "h", Title: "t"})
-		require.NoError(r, err)
+		stands := r.markData(older, native.MarkStateStands, "")
 		r.finds(keyOf(native.MarkKindMark, session), marks.Found{Data: stands, Revision: 1})
 		reports()
 		require.NoError(r, r.loop.Look(r.Context(), session))
@@ -292,8 +290,7 @@ func TestAFoundMarkStandsUntilTheReportWhateverItsAnswersSay(t *testing.T) {
 	t.Parallel()
 	mark, mail := keyOf(native.MarkKindMark, session), keyOf(native.MarkKindMail, session)
 	stands := func(r *rig, id string, revision uint64) marks.Found {
-		data, err := native.EncodeMark(native.Mark{State: native.MarkStateStands, ID: id, At: time.Now(), Host: "h", Title: "t"})
-		require.NoError(r, err)
+		data := r.markData(id, native.MarkStateStands, "")
 		return marks.Found{Data: data, Revision: revision}
 	}
 	const earlier = "33333333333333333333333333333333"
@@ -310,7 +307,7 @@ func TestAFoundMarkStandsUntilTheReportWhateverItsAnswersSay(t *testing.T) {
 		begins(t, func(r *rig) {
 			r.keepsAnswers = true
 			r.revision = 9
-			r.values[mail] = marks.Found{Data: r.encoded(native.Answer{ID: older, State: native.AnswerStateWaits, Since: time.Now().UTC().Truncate(time.Millisecond)}), Revision: 8}
+			r.values[mail] = marks.Found{Data: r.waitsFor(older), Revision: 8}
 			r.values[mark] = stands(r, older, 9)
 		}, func(r *rig) {
 			r.after(2 * markowner.PassEvery)
@@ -451,7 +448,7 @@ func TestAnAnswerOfAnAgentAtRestIsLookedAtUntilItIsFound(t *testing.T) {
 				r.hub.mu.Lock()
 				heals := fails(r)
 				r.revision++
-				answer := marks.Found{Data: r.encoded(native.Answer{ID: older, State: native.AnswerStateWaits, Since: time.Now().UTC().Truncate(time.Millisecond)}), Revision: r.revision}
+				answer := marks.Found{Data: r.waitsFor(older), Revision: r.revision}
 				r.values[mail] = answer
 				r.hub.mu.Unlock()
 				r.news[native.MarkKindMail] <- markstore.Look{Key: mail, Found: answer}
@@ -478,7 +475,7 @@ func TestAnAnswerOfAnAgentAtRestIsLookedAtUntilItIsFound(t *testing.T) {
 			left := marks.Agent{IsDeleted: !hasRow}.Owes("", false)
 			r.record.agents[session] = left
 			r.revision = 9
-			r.values[mail] = marks.Found{Data: r.encoded(native.Answer{ID: older, State: native.AnswerStateWaits, Since: time.Now().UTC().Truncate(time.Millisecond)}), Revision: 7}
+			r.values[mail] = marks.Found{Data: r.waitsFor(older), Revision: 7}
 		}, func(r *rig) {
 			r.after(2 * markowner.PassEvery)
 			require.True(r, r.record.get().FoundID == older || r.mark().ID == older, "a process that starts later finds what the last one has noted")
@@ -512,7 +509,7 @@ func TestAReaderThatBringsAnAnswerUndoesALookThatIsHalfDone(t *testing.T) {
 				r.record.changes(startsAndReports)
 				r.after(markowner.PassEvery)
 				require.True(r, r.record.get().IsOver())
-				r.puts(mail, r.encoded(native.Answer{ID: older, State: native.AnswerStateWaits, Since: time.Now().UTC().Truncate(time.Millisecond)}))
+				r.puts(mail, r.waitsFor(older))
 				r.hub.mu.Lock()
 				answer := r.values[mail]
 				delete(r.values, mail)
@@ -606,16 +603,59 @@ func TestASecondLookThatFailsWaitsForTheNextPass(t *testing.T) {
 	})
 }
 
+// No writer of this module makes a mark that stands under the id of an operator's end that names no mark.
+func TestAMarkUnderTheReservedIDIsTakenInOnce(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct {
+		session string
+		change  func(marks.Agent) marks.Agent
+		reason  string
+	}{
+		"its agent runs":       {session, reportsBack, native.MarkEndResumed},
+		"its agent is deleted": {session, marks.Agent.Delete, native.MarkEndDeleted},
+		"it has no agent":      {"gone", reportsBack, native.MarkEndDeleted},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			begins(t, nil, func(r *rig) {
+				r.record.changes(row.change)
+				saves := 0
+				r.set(func() {
+					r.record.before = func(call, _ string) {
+						r.record.mu.Lock()
+						defer r.record.mu.Unlock()
+						if call == "save" {
+							saves++
+						}
+						if saves > 20 {
+							r.record.saveErr = errDown
+						}
+					}
+				})
+				mark := keyOf(native.MarkKindMark, row.session)
+				r.puts(mark, r.markData(native.UndecodableMarkID, native.MarkStateStands, ""))
+				r.after(time.Second)
+				r.record.changes(reportsBack)
+				r.after(3 * markowner.PassEvery)
+				require.Equal(r, []string{"mark: stands, and the record does not name it"}, r.record.whys, "it is taken in once")
+				ended, err := native.DecodeMark(r.values[mark].Data)
+				require.NoError(r, err)
+				require.Equal(r, []string{native.MarkStateEnded, row.reason}, []string{ended.State, ended.Reason})
+				require.True(r, r.record.agents[row.session].IsAtRest())
+			})
+		})
+	}
+}
+
 // The record has come back from before a suspend and is at rest. An answer names the mark that stands, and the look at that mark
 // misses it.
 func TestAnAnswerDoesNotEndAMarkThatTheRecordNeverHad(t *testing.T) {
 	t.Parallel()
 	mark, mail := keyOf(native.MarkKindMark, session), keyOf(native.MarkKindMail, session)
 	begins(t, func(r *rig) { r.isDeaf, r.keepsAnswers = true, true }, func(r *rig) {
-		stands, err := native.EncodeMark(native.Mark{State: native.MarkStateStands, ID: older, At: time.Now(), Host: "h", Title: "t"})
-		require.NoError(r, err)
+		stands := r.markData(older, native.MarkStateStands, "")
 		r.puts(mark, stands)
-		r.puts(mail, r.encoded(native.Answer{ID: older, State: native.AnswerStateWaits, Since: time.Now().UTC().Truncate(time.Millisecond)}))
+		r.puts(mail, r.waitsFor(older))
 		r.finds(mark, make([]marks.Found, 4)...)
 		r.news[native.MarkKindMail] <- markstore.Look{Key: mail, Found: r.values[mail]}
 		r.after(markowner.PassEvery - time.Second)
@@ -650,7 +690,7 @@ func TestNoEndTakesThePlaceOfOneThatAnAnswerWaitsFor(t *testing.T) {
 				slept := r.mark().ID
 				prepares(r)
 				reason := r.mark().Reason
-				r.puts(mail, r.encoded(native.Answer{ID: older, State: native.AnswerStateWaits, Since: time.Now().UTC().Truncate(time.Millisecond)}))
+				r.puts(mail, r.waitsFor(older))
 				if isMissed {
 					r.finds(mail, marks.Found{})
 				}
@@ -680,7 +720,7 @@ func TestARecoveryLeavesTheEndThatAnAnswerWaitsFor(t *testing.T) {
 		r.record.changes(startsAndReports)
 		r.passesOnce()
 		require.Equal(r, []string{slept, native.MarkStateEnded}, []string{r.mark().ID, r.mark().State})
-		r.puts(mail, r.encoded(native.Answer{ID: older, State: native.AnswerStateWaits, Since: time.Now().UTC().Truncate(time.Millisecond)}))
+		r.puts(mail, r.waitsFor(older))
 		r.record.changes(func(a marks.Agent) marks.Agent { return a.FoundSuspended().Delete() })
 		r.finds(roles, marks.Found{})
 		for range 4 {
@@ -706,8 +746,7 @@ func TestAnAnswerNamesTheEndThatItsRecordHasForgotten(t *testing.T) {
 		r.removes(native.MarkKindMail)
 		r.record.changes(func(a marks.Agent) marks.Agent { return a.FoundSuspended().Delete() })
 		require.False(r, r.record.get().HasMark(slept))
-		stands, err := native.EncodeMark(native.Mark{State: native.MarkStateStands, ID: older, At: time.Now(), Host: "h", Title: "t"})
-		require.NoError(r, err)
+		stands := r.markData(older, native.MarkStateStands, "")
 		r.puts(mark, stands)
 		r.after(3 * markowner.PassEvery)
 		require.Equal(r, []string{slept, native.MarkStateEnded}, []string{r.mark().ID, r.mark().State})
@@ -732,10 +771,9 @@ func TestAnOlderLookTakesNoReasonAway(t *testing.T) {
 		require.Error(r, r.loop.Look(r.Context(), session))
 		noted := r.record.get()
 		require.Equal(r, []string{older, native.MarkEndMoved}, []string{noted.MarkID, noted.MarkEndedAs})
-		ended, err := native.EncodeMark(native.Mark{State: native.MarkStateEnded, ID: third, At: time.Now(), Host: "h", Title: "t", Reason: native.MarkEndResumed})
-		require.NoError(r, err)
+		ended := r.markData(third, native.MarkStateEnded, native.MarkEndResumed)
 		r.finds(mark, marks.Found{Data: ended, Revision: 1})
-		r.finds(mail, marks.Found{Data: r.encoded(native.Answer{ID: third, State: native.AnswerStateWaits, Since: time.Now().UTC().Truncate(time.Millisecond)}), Revision: 1})
+		r.finds(mail, marks.Found{Data: r.waitsFor(third), Revision: 1})
 		_ = r.loop.Look(r.Context(), session)
 		require.Equal(r, noted, r.record.get())
 		r.hub.mu.Lock()
@@ -754,8 +792,7 @@ func TestTheOwnersEndKeepsTheReasonOfTheEndThatIsThere(t *testing.T) {
 	mail := keyOf(native.MarkKindMail, session)
 	begins(t, func(r *rig) { r.isDeaf, r.keepsAnswers = true, true }, func(r *rig) {
 		r.after(time.Second)
-		stands, err := native.EncodeMark(native.Mark{State: native.MarkStateStands, ID: older, At: time.Now(), Host: "h", Title: "t"})
-		require.NoError(r, err)
+		stands := r.markData(older, native.MarkStateStands, "")
 		r.puts(keyOf(native.MarkKindMark, session), stands)
 		require.NoError(r, r.loop.Look(r.Context(), session))
 		require.Equal(r, older, r.record.get().FoundID)
@@ -768,7 +805,7 @@ func TestTheOwnersEndKeepsTheReasonOfTheEndThatIsThere(t *testing.T) {
 	begins(t, func(r *rig) { r.keepsAnswers, r.record.agents = true, map[string]marks.Agent{} }, func(r *rig) {
 		r.somebodyEnds(older, native.MarkEndMoved)
 		r.after(native.MarkEndedTTLSeconds*time.Second - time.Hour)
-		r.puts(mail, r.encoded(native.Answer{ID: older, State: native.AnswerStateWaits, Since: time.Now().UTC().Truncate(time.Millisecond)}))
+		r.puts(mail, r.waitsFor(older))
 		r.after(2 * markowner.PassEvery)
 		require.Equal(r, []string{older, native.MarkEndMoved}, []string{r.mark().ID, r.mark().Reason}, "an agent without a row")
 		require.WithinDuration(r, time.Now(), r.mark().At, 2*markowner.PassEvery, "the end is written again before it goes")
@@ -788,7 +825,7 @@ func TestASuspendThatFindsAnAnswerBesideItsEndAsksForNoReport(t *testing.T) {
 	begins(t, func(r *rig) { r.isDeaf, r.keepsAnswers = true, true }, func(r *rig) {
 		r.after(time.Second)
 		r.somebodyEnds(older, native.MarkEndResumed)
-		r.puts(keyOf(native.MarkKindMail, session), r.encoded(native.Answer{ID: older, State: native.AnswerStateWaits, Since: time.Now().UTC().Truncate(time.Millisecond)}))
+		r.puts(keyOf(native.MarkKindMail, session), r.waitsFor(older))
 		r.record.changes(marks.Agent.Suspend)
 		require.NoError(r, r.loop.Look(r.Context(), session))
 		r.after(2 * marks.SecondLookAfter)
@@ -807,10 +844,9 @@ func TestEachEndStaysUntilItsAnswerHasGone(t *testing.T) {
 		r.freezesByLooks()
 		slept := r.mark().ID
 		r.record.changes(func(a marks.Agent) marks.Agent { return a.Start().Opens(older, a.MarkStore, time.Now()) })
-		stands, err := native.EncodeMark(native.Mark{State: native.MarkStateStands, ID: older, At: time.Now(), Host: "h", Title: "t"})
-		require.NoError(r, err)
+		stands := r.markData(older, native.MarkStateStands, "")
 		r.puts(keyOf(native.MarkKindMark, session), stands)
-		r.puts(mail, r.encoded(native.Answer{ID: older, State: native.AnswerStateWaits, Since: time.Now().UTC().Truncate(time.Millisecond)}))
+		r.puts(mail, r.waitsFor(older))
 		r.record.changes(reportsBack)
 		require.NoError(r, r.loop.Look(r.Context(), session))
 		require.Equal(r, []string{slept, native.MarkStateEnded}, []string{r.mark().ID, r.mark().State}, "no other end comes first")
@@ -835,7 +871,7 @@ func TestADeletedAgentThatWasFoundSuspendedWaitsForItsAnswers(t *testing.T) {
 	t.Parallel()
 	begins(t, func(r *rig) {
 		r.keepsAnswers = true
-		r.values[keyOf(native.MarkKindMail, session)] = marks.Found{Data: r.encoded(native.Answer{ID: older, State: native.AnswerStateWaits, Since: time.Now().UTC().Truncate(time.Millisecond)}), Revision: 2}
+		r.values[keyOf(native.MarkKindMail, session)] = marks.Found{Data: r.waitsFor(older), Revision: 2}
 		r.record.agents[session] = marks.Agent{}.FoundSuspended().Delete()
 	}, func(r *rig) {
 		require.False(r, r.record.get().IsAtRest(), "nobody has looked at its answers")
@@ -862,8 +898,7 @@ func TestTheEndThatAnAnswerWaitsForTakesThePlaceOfAMarkThatWasFound(t *testing.T
 			slept := r.mark().ID
 			r.record.changes(startsAndReports)
 			prepares(r)
-			stands, err := native.EncodeMark(native.Mark{State: native.MarkStateStands, ID: older, At: time.Now(), Host: "h", Title: "t"})
-			require.NoError(r, err)
+			stands := r.markData(older, native.MarkStateStands, "")
 			r.puts(keyOf(native.MarkKindMark, session), stands)
 			require.NoError(r, r.loop.Look(r.Context(), session))
 			require.Equal(r, []string{slept, older}, []string{r.record.get().MarkID, r.record.get().FoundID}, name)
@@ -890,8 +925,7 @@ func TestAnEarlierEndTakesNotThePlaceOfTheOneThatTheRecordOwes(t *testing.T) {
 	t.Parallel()
 	for name, isUnread := range map[string]bool{"that answer cannot be read": true, "both answers are there": false} {
 		begins(t, func(r *rig) { r.isDeaf, r.keepsAnswers = true, true }, func(r *rig) {
-			old, err := native.EncodeMark(native.Mark{State: native.MarkStateEnded, ID: older, At: time.Now(), Reason: native.MarkEndResumed})
-			require.NoError(r, err)
+			old := r.markData(older, native.MarkStateEnded, native.MarkEndResumed)
 			r.after(native.MarkEndedTTL / 2)
 			r.freezesByLooks()
 			slept := r.mark().ID
@@ -986,7 +1020,7 @@ func TestAnAgentThatWasFoundSuspendedStillWaitsForItsOldAnswer(t *testing.T) {
 	t.Parallel()
 	begins(t, func(r *rig) {
 		r.keepsAnswers = true
-		r.values[keyOf(native.MarkKindMail, session)] = marks.Found{Data: r.encoded(native.Answer{ID: older, State: native.AnswerStateWaits, Since: time.Now().UTC().Truncate(time.Millisecond)}), Revision: 2}
+		r.values[keyOf(native.MarkKindMail, session)] = marks.Found{Data: r.waitsFor(older), Revision: 2}
 		r.record.agents[session] = marks.Agent{MarkID: older, MarkStore: "one", IsMarkOver: true}.FoundSuspended()
 		r.silent = func(key native.MarkKeyName) bool { return key.Kind == native.MarkKindMark }
 	}, func(r *rig) {
@@ -1124,8 +1158,7 @@ func TestASuspendHasOneMarkAndIsGivenUpWithoutIt(t *testing.T) {
 		"an older value stands in its place": func(r *rig) {
 			r.hub.mu.Lock()
 			defer r.hub.mu.Unlock()
-			data, err := native.EncodeMark(native.Mark{State: native.MarkStateEnded, ID: older, At: time.Now(), Reason: native.MarkEndResumed})
-			require.NoError(r, err)
+			data := r.markData(older, native.MarkStateEnded, native.MarkEndResumed)
 			r.revision++
 			r.values[keyOf(native.MarkKindMark, session)] = marks.Found{Data: data, Revision: r.revision}
 		},
@@ -1392,8 +1425,7 @@ func TestTheReasonOfSomebodyElsesEndStaysWithItsMark(t *testing.T) {
 		r.somebodyEnds(r.mark().ID, native.MarkEndSession)
 		r.after(markowner.PassEvery)
 		r.record.changes(reportsBack)
-		data, err := native.EncodeMark(native.Mark{State: native.MarkStateStands, ID: older, At: time.Now()})
-		require.NoError(r, err)
+		data := r.markData(older, native.MarkStateStands, "")
 		slept := r.record.get().MarkID
 		for _, end := range [][]string{{slept, native.MarkEndSession}, {older, native.MarkEndResumed}} {
 			r.puts(keyOf(native.MarkKindMark, session), data)
@@ -1665,7 +1697,7 @@ func TestAnOldRemovalDoesNotProveThatAnAnswerIsGone(t *testing.T) {
 		require.True(r, r.record.get().IsAtRest())
 		r.hub.mu.Lock()
 		r.revision++
-		r.values[mail] = marks.Found{Revision: r.revision, Data: r.encoded(native.Answer{ID: older, State: native.AnswerStateWaits, Since: time.Now().UTC().Truncate(time.Millisecond)})}
+		r.values[mail] = marks.Found{Revision: r.revision, Data: r.waitsFor(older)}
 		r.hub.mu.Unlock()
 		r.finds(mail, stale)
 		r.keeps(true)
@@ -2214,8 +2246,7 @@ func TestASecondLookNeverTakesAFirstOneThatIsYoung(t *testing.T) {
 func TestAMarkOfNoAgentIsEndedUnlessTheRecordCannotBeRead(t *testing.T) {
 	t.Parallel()
 	stranger := func(r *rig) {
-		data, err := native.EncodeMark(native.Mark{State: native.MarkStateStands, ID: older, At: time.Now(), Host: "h", Title: "t"})
-		require.NoError(r, err)
+		data := r.markData(older, native.MarkStateStands, "")
 		r.values[keyOf(native.MarkKindMark, session)] = marks.Found{Data: data, Revision: 1}
 		r.record.agents = map[string]marks.Agent{}
 	}
@@ -2326,7 +2357,6 @@ func TestAPassSaysWhatFailedInIt(t *testing.T) {
 	})
 }
 
-// asleep gives the record count agents that sleep, named b0, b1 and so on, with their marks and answers.
 func TestAStoreThatIsSilentHoldsNoWakeBack(t *testing.T) {
 	t.Parallel()
 	begins(t, nil, func(r *rig) {
@@ -2375,8 +2405,7 @@ func TestTheEndOfASuspendThatWasGivenUpHoldsNoWakeBack(t *testing.T) {
 			r.record.mu.Lock()
 			r.record.agents["c0"] = marks.Agent{State: marks.AgentSuspending, MarkID: older, MarkStore: "one", SuspendedAt: time.Now(), MayHaveAnswers: true}
 			r.record.mu.Unlock()
-			mark, err := native.EncodeMark(native.Mark{State: native.MarkStateStands, ID: older, At: time.Now()})
-			require.NoError(r, err)
+			mark := r.markData(older, native.MarkStateStands, "")
 			r.hub.mu.Lock()
 			r.isMute = isMute
 			r.silent = func(key native.MarkKeyName) bool { return !isMute && key.Kind == native.MarkKindMark }
@@ -2427,7 +2456,7 @@ func TestAPassOverManySessionsWorksOnThemSideBySide(t *testing.T) {
 		r.hub.mu.Unlock()
 		oneAfterTheOther := 3 * count * 2 * r.delay
 		r.after(markowner.PassEvery + oneAfterTheOther/20)
-		require.Equal(r, 2, r.passes)
+		require.Equal(r, 2, r.passes, "the pass takes less than a twentieth of the time that one session after the other would")
 		require.Less(r, r.took, oneAfterTheOther/20)
 		require.Empty(r, r.news[native.MarkKindMark], "all marks that the reader brings again")
 		gone, err := native.DecodeMark(r.values[keyOf(native.MarkKindMark, "gone")].Data)
@@ -2690,8 +2719,7 @@ func TestAReaderIsToldOfAlsoBehindMoreThanAPassCanWorkOn(t *testing.T) {
 	} {
 		begins(t, func(r *rig) {
 			r.behind, r.record.slow = row.behind, 4*time.Second
-			ended, err := native.EncodeMark(native.Mark{State: native.MarkStateEnded, ID: older, At: time.Now(), Reason: native.MarkEndResumed})
-			require.NoError(r, err)
+			ended := r.markData(older, native.MarkStateEnded, native.MarkEndResumed)
 			for number := range row.readable {
 				r.values[keyOf(native.MarkKindMark, fmt.Sprintf("b%d", number))] = marks.Found{Data: ended, Revision: uint64(number) + 1}
 			}
@@ -2706,13 +2734,11 @@ func TestAReaderIsToldOfAlsoBehindMoreThanAPassCanWorkOn(t *testing.T) {
 func TestABusyReaderBringsAMarkAgainThatTheOwnerCouldNotWorkOn(t *testing.T) {
 	t.Parallel()
 	begins(t, func(r *rig) {
-		data, err := native.EncodeMark(native.Mark{State: native.MarkStateStands, ID: older, At: time.Now(), Host: "h", Title: "t"})
-		require.NoError(r, err)
+		data := r.markData(older, native.MarkStateStands, "")
 		r.values[keyOf(native.MarkKindMark, session)] = marks.Found{Data: data, Revision: 1}
 		r.record.badRow, r.record.loadErr = session, errors.New("the database is away")
 	}, func(r *rig) {
-		ended, err := native.EncodeMark(native.Mark{State: native.MarkStateEnded, ID: older, At: time.Now(), Reason: native.MarkEndResumed})
-		require.NoError(r, err)
+		ended := r.markData(older, native.MarkStateEnded, native.MarkEndResumed)
 		busy := func(waits int) {
 			for range waits {
 				r.after(3 * time.Second)

@@ -194,7 +194,7 @@ func DecodeAnswer(kind string, stored []byte) (native.Answer, error) {
 type Left struct{ Mail, Roles Found }
 
 // Equal reports whether two looks have found the same.
-func (l Left) Equal(other Left) bool { return l.Mail.equal(other.Mail) && l.Roles.equal(other.Roles) }
+func (l Left) Equal(other Left) bool { return l.Mail.Equal(other.Mail) && l.Roles.Equal(other.Roles) }
 
 // IsNone reports whether a look has found no answer to a mark.
 func (l Left) IsNone() bool {

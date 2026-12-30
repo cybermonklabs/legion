@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -68,14 +69,17 @@ type world struct {
 	holds              *holds
 	marksLimit         int64
 	marksCopies        int
-	firstMark          uint64
+	firstNumbers       map[string]uint64
 	withoutMarks       bool
 	comparesEachMinute bool
 	readsAnew          bool
 	copiesTogether     bool
 }
 
-const adminName = "admin"
+const (
+	adminName = "admin"
+	endTool   = "end-tool"
+)
 
 func newID() string { return marks.NewID(rand.Reader) }
 
@@ -126,9 +130,12 @@ func startWorldOn(t *testing.T, start startCluster) *world {
 	seed, public := testnats.User(t)
 	w.seeds[adminName] = seed
 	users := []user{{Nkey: public}}
+	grants := map[string]testnats.Grant{endTool: endToolGrant()}
 	for owner := range bothOwners {
-		grant := ownerGrant(owner)
-		w.seeds[owner], public = testnats.User(t)
+		grants[owner] = ownerGrant(owner)
+	}
+	for name, grant := range grants {
+		w.seeds[name], public = testnats.User(t)
 		users = append(users, user{public, &grant})
 	}
 	var admitted strings.Builder
@@ -159,6 +166,14 @@ func ownerGrant(owner string) testnats.Grant {
 		allow = append(allow, "$JS.API.CONSUMER.INFO."+reader, "$JS.API.CONSUMER.MSG.NEXT."+reader)
 	}
 	return testnats.Grant{Publish: testnats.GrantRules{Allow: allow}, Subscribe: testnats.GrantRules{Allow: []string{"_INBOX.>"}}}
+}
+
+func endToolGrant() testnats.Grant {
+	keys := "$KV." + native.MarksBucket + "."
+	return testnats.Grant{Publish: testnats.GrantRules{Allow: []string{
+		"$JS.API.STREAM.INFO." + marksStore, "$JS.API.STREAM.MSG.GET." + marksStore,
+		keys + native.MarkKindMark + ".*.*", keys + native.MarkKindComplete + ".*",
+	}}, Subscribe: testnats.GrantRules{Allow: []string{"_INBOX.>"}}}
 }
 
 func reconnects(options *nats.Options) error {
@@ -230,15 +245,15 @@ func (w *world) remake(store, identity string) {
 func (w *world) declared(store, identity string) (jetstream.StreamConfig, []jetstream.ConsumerConfig) {
 	var config jetstream.StreamConfig
 	var readers []jetstream.ConsumerConfig
+	number, err := topology.FirstMarkNumber(rand.Reader)
+	if err != nil {
+		w.t.Errorf("draw the first number of %s: %v", store, err)
+	}
+	if first := w.firstNumbers[store]; first > 0 {
+		number = first
+	}
 	if store == marksStore {
-		number, err := topology.FirstMarkNumber(rand.Reader)
-		if w.firstMark > 0 {
-			number = w.firstMark
-		}
-		var row topology.Store
-		if err == nil {
-			row, err = topology.SessionMarks(identity, number)
-		}
+		row, err := topology.SessionMarks(identity, number)
 		if err == nil {
 			err = recode(row.Stream, &config)
 		}
@@ -262,6 +277,9 @@ func (w *world) declared(store, identity string) (jetstream.StreamConfig, []jets
 		default:
 			config.Subjects = []string{"$KV." + strings.TrimPrefix(store, "KV_") + ".>"}
 			config.MaxMsgsPerSubject, config.AllowMsgTTL = 1, true
+		}
+		if store == rolesStore {
+			config.FirstSeq = number
 		}
 		config.Duplicates = min(time.Minute, max(100*time.Millisecond, config.MaxAge))
 		if config.MaxAge == 0 {
@@ -333,6 +351,90 @@ func write(ctx context.Context, conn *nats.Conn, k key, value any, revision uint
 		return 0, err
 	}
 	return kvpublish.Update(ctx, conn, k.subject(), text, revision)
+}
+
+type load struct {
+	*process
+	w               *world
+	js              jetstream.JetStream
+	perSecond       int
+	stored, refused atomic.Int64
+}
+
+type progress struct {
+	stored           int64
+	copied           uint64
+	storedAt, readAt time.Time
+}
+
+func (w *world) startLoad(perSecond, size int) *load {
+	w.t.Helper()
+	l := &load{w: w, perSecond: perSecond}
+	var err error
+	l.js, err = jetstream.New(w.connect(adminName), jetstream.WithPublishAsyncMaxPending(perSecond),
+		jetstream.WithPublishAsyncAckHandler(func(jetstream.JetStream, *nats.Msg, *jetstream.PubAck) { l.stored.Add(1) }),
+		jetstream.WithPublishAsyncErrHandler(func(jetstream.JetStream, *nats.Msg, error) { l.refused.Add(1) }))
+	require.NoError(w.t, err)
+	text, began, sent := make([]byte, size), time.Now(), 0
+	l.process = w.start(5*time.Millisecond, func(ctx context.Context) error {
+		for ctx.Err() == nil && sent < int(time.Since(began).Seconds()*float64(perSecond)) {
+			sent++
+			subject := fmt.Sprintf("%s%c-awake-%d", directPrefix, "ab"[sent%2], sent%2000)
+			if _, err := l.js.PublishAsync(subject, text, jetstream.WithStallWait(time.Minute)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return l
+}
+
+func (l *load) progress() progress {
+	l.w.t.Helper()
+	at := progress{stored: l.stored.Load(), storedAt: time.Now()}
+	ctx, cancel := l.w.context()
+	defer cancel()
+	mailbox, err := l.w.js.Stream(ctx, mailboxStore)
+	require.NoError(l.w.t, err)
+	at.copied, at.readAt = mailbox.CachedInfo().State.LastSeq, mailbox.CachedInfo().TimeStamp
+	return at
+}
+
+func (p progress) since(from progress) (stored, copied float64) {
+	return float64(p.stored-from.stored) / p.storedAt.Sub(from.storedAt).Seconds(), float64(p.copied-from.copied) / p.readAt.Sub(from.readAt).Seconds()
+}
+
+func (l *load) holds(stored float64) bool { return stored >= 0.95*float64(l.perSecond) }
+
+func (l *load) reachesItsRate() (from progress) {
+	l.w.t.Helper()
+	var stored float64
+	defer func() {
+		if l.w.t.Failed() {
+			l.w.t.Logf("the servers stored %.0f of %d messages in the last second", stored, l.perSecond)
+		}
+	}()
+	from = l.progress()
+	testwait.Eventually(l.w.t, "the servers store the messages of the load at its rate", func() bool {
+		time.Sleep(time.Second)
+		now := l.progress()
+		stored, _ = now.since(from)
+		from = now
+		return l.holds(stored)
+	})
+	return from
+}
+
+func (l *load) finishes() {
+	l.w.t.Helper()
+	l.ends()
+	require.Empty(l.w.t, l.String(), "each message of the load is sent")
+	select {
+	case <-l.js.PublishAsyncComplete():
+	case <-testwait.Context(l.w.t).Done():
+		require.Fail(l.w.t, "the servers have not confirmed every message of the load")
+	}
+	require.Zero(l.w.t, l.refused.Load(), "the servers refuse no message of the load")
 }
 
 type holds struct {

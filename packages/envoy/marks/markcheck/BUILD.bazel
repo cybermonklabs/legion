@@ -83,6 +83,8 @@ go_test(
         "//packages/envoy/alertrules",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/fanout/marks",
+        "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire/native",
@@ -164,8 +166,10 @@ _LIMITS = {
     "TestLoss3TheMarksAreLostAndTheOwnerNeverComesBack": 40,
     "TestLoss7TheOwnersReaderBreaksDuringAWake": 35,
     "TestLoss8ACompleteThatTheServerOfTheOwnersReaderCannotRead": 35,
+    "TestLoss8ACompleteThatTheStoresLeaderCannotRead": 35,
     "TestLoss8AMarkThatTheServerOfTheOwnersReaderCannotRead": 35,
     "TestLoss8AMarkThatTheStoresLeaderCannotRead": 45,
+    "TestLoss8AnEndThatOnlyTheRoleServiceReadsAndCannotRead": 35,
     "TestSuspend10ASliceThatStartsWithoutTheStoreOfMarksWakes": 35,
     "TestSuspend2AMessageAtEachStepUpToTheFreeze": 30,
     "TestSuspend5ASuspendedAgentKeepsItsListAndHearsOfWhatWasLost": 30,
@@ -254,6 +258,12 @@ _FAULTS = [
         "the role of a1 is kept",
     ),
     (
+        "end-tool-changes-the-readers-leader",
+        ":markcheck",
+        "TestLoss13AReaderOfTheOwnerThatStandsStillIsTold",
+        "CONSUMER.LEADER.STEPDOWN",
+    ),
+    (
         "grace-counts-from-the-ends-own-time",
         ":markcheck",
         "TestEnds11AnOlderEndFreesNoRoleEarly",
@@ -330,6 +340,12 @@ _FAULTS = [
         "//packages/envoy/internal/fanout/marks",
         "TestSuspend5AListThatLeavesTheLogWakesItsAgent",
         "the agent is started, since the next owner",
+    ),
+    (
+        "load-counts-what-it-sends",
+        ":markcheck",
+        "TestWakeTime1TheRateBesideTheWakesIsWhatTheServersStored",
+        "the servers have stored no message meanwhile",
     ),
     (
         "longest-wait-is-missing-while-nothing-waits",
@@ -434,10 +450,28 @@ _FAULTS = [
         "fan-out reports: envoy_marks_owner_incomplete",
     ),
     (
+        "nothing-waits-beside-an-unreadable-complete",
+        "//packages/envoy/internal/fanout/marks",
+        "TestLoss8ACompleteThatTheStoresLeaderCannotRead",
+        "fan-out says nothing yet",
+    ),
+    (
         "nothing-waits-under-an-owner-that-is-gone",
         "//packages/envoy/internal/fanout/marks",
         "TestLoss14NoAgentFreezesWhileItsOwnerCountsAsGone",
         "fan-out says nothing yet",
+    ),
+    (
+        "off-is-over-once-no-end-is-owed",
+        ":markcheck",
+        "TestSuspend7OffStartsEveryAgentAndSetsNoMark",
+        "no end is owed, and both answers to each mark are left",
+    ),
+    (
+        "off-is-over-once-the-agents-run",
+        ":markcheck",
+        "TestSuspend7OffStartsEveryAgentAndSetsNoMark",
+        "both agents run, and the ends of their marks are owed",
     ),
     (
         "old-look-writes-over-a-new-connection",
@@ -548,10 +582,28 @@ _FAULTS = [
         "no agent is started for nothing",
     ),
     (
+        "role-answers-beside-an-unreadable-complete",
+        ":markcheck",
+        "TestLoss8ACompleteThatTheStoresLeaderCannotRead",
+        "the role service says nothing yet",
+    ),
+    (
         "role-is-free-at-the-end",
         ":markcheck",
         "TestEnds1EndsWhileFanOutRuns",
         "the role of a3 is kept",
+    ),
+    (
+        "role-service-counts-no-unreadable-mark",
+        ":markcheck",
+        "TestLoss8AnEndThatOnlyTheRoleServiceReadsAndCannotRead",
+        "the claim that is refused counts the value",
+    ),
+    (
+        "role-store-starts-at-one",
+        ":markcheck",
+        "TestLoss12TheNewStoreOfTheRoleServiceHoldsTheSameWordsAtTheSamePlace",
+        "a1 is started",
     ),
     (
         "role-waits-for-fan-out",
@@ -686,6 +738,12 @@ _FAULTS = [
 ]
 
 _HEAVY_FAULTS = [
+    (
+        "load-ends-before-the-wakes",
+        ":markcheck",
+        "TestWakeTime1AtTenTimesTodaysLoad",
+        "messages a second beside the wakes",
+    ),
     (
         "wake-is-late",
         "//packages/envoy/internal/fanout/marks",

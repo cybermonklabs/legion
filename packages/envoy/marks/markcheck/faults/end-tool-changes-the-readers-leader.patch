@@ -1,0 +1,10 @@
+--- a/packages/envoy/marks/markcheck/world.go
++++ b/packages/envoy/marks/markcheck/world.go
+@@ -172,6 +172,7 @@
+ 	keys := "$KV." + native.MarksBucket + "."
+ 	return testnats.Grant{Publish: testnats.GrantRules{Allow: []string{
+ 		"$JS.API.STREAM.INFO." + marksStore, "$JS.API.STREAM.MSG.GET." + marksStore,
++		"$JS.API.CONSUMER.LEADER.STEPDOWN." + marksStore + ".*",
+ 		keys + native.MarkKindMark + ".*.*", keys + native.MarkKindComplete + ".*",
+ 	}}, Subscribe: testnats.GrantRules{Allow: []string{"_INBOX.>"}}}
+ }

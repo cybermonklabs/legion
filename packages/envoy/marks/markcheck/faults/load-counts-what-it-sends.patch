@@ -1,0 +1,18 @@
+--- a/packages/envoy/marks/markcheck/world.go
++++ b/packages/envoy/marks/markcheck/world.go
+@@ -372,13 +372,14 @@
+ 	l := &load{w: w, perSecond: perSecond}
+ 	var err error
+ 	l.js, err = jetstream.New(w.connect(adminName), jetstream.WithPublishAsyncMaxPending(perSecond),
+-		jetstream.WithPublishAsyncAckHandler(func(jetstream.JetStream, *nats.Msg, *jetstream.PubAck) { l.stored.Add(1) }),
++		jetstream.WithPublishAsyncAckHandler(func(jetstream.JetStream, *nats.Msg, *jetstream.PubAck) {}),
+ 		jetstream.WithPublishAsyncErrHandler(func(jetstream.JetStream, *nats.Msg, error) { l.refused.Add(1) }))
+ 	require.NoError(w.t, err)
+ 	text, began, sent := make([]byte, size), time.Now(), 0
+ 	l.process = w.start(5*time.Millisecond, func(ctx context.Context) error {
+ 		for ctx.Err() == nil && sent < int(time.Since(began).Seconds()*float64(perSecond)) {
+ 			sent++
++			l.stored.Add(1)
+ 			subject := fmt.Sprintf("%s%c-awake-%d", directPrefix, "ab"[sent%2], sent%2000)
+ 			if _, err := l.js.PublishAsync(subject, text, jetstream.WithStallWait(time.Minute)); err != nil {
+ 				return err

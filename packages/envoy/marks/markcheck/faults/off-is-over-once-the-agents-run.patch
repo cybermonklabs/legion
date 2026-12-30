@@ -1,0 +1,16 @@
+--- a/packages/envoy/marks/markcheck/case.go
++++ b/packages/envoy/marks/markcheck/case.go
+@@ -147,12 +147,7 @@
+ }
+ 
+ func (b *book) allowsRemoval() bool {
+-	for _, session := range b.sessions() {
+-		if !b.see(session).IsAtRest() {
+-			return false
+-		}
+-	}
+-	return b.remains() == remains{}
++	return b.remains().unfinished == 0
+ }
+ 
+ func (c *rigCase) runs(session string) {

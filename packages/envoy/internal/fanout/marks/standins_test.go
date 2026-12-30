@@ -296,9 +296,13 @@ type fakeStore struct {
 	unreadable   bool
 	isRecovering bool
 	isOwnerGone  bool
+	damaged      *markstore.Value
 }
 
 func (s *fakeStore) complete() markstore.Value {
+	if s.damaged != nil {
+		return *s.damaged
+	}
 	names := s.identity()
 	if s.isRecovering {
 		names = "marks-0"

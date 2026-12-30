@@ -180,6 +180,7 @@ type owner struct {
 
 	isBehind atomic.Bool
 	complete atomic.Pointer[markstore.Look]
+	missesAt atomic.Pointer[native.MarkKeyName]
 }
 
 func (w *world) startOwner(name, ownerName string, b *book, options ...func(*owner)) *owner {
@@ -318,10 +319,13 @@ func (o *owner) compares(ctx context.Context, session string) (entry, error) {
 		if err := o.reaches(ctx, fmt.Sprintf("has read the record of %s, %s", session, read.State)); err != nil {
 			return entry{}, err
 		}
-		if read.agent == nil || read.isHeld || !read.agent.frozen() {
+		if read.agent == nil || !read.agent.frozen() {
 			return read, nil
 		}
 		next := read.FoundSuspended()
+		if read.isHeld {
+			next = read.FoundHeld()
+		}
 		if next.State != marks.AgentStarting || read.State == marks.AgentStarting && !read.hasStarted {
 			return read, nil
 		}
@@ -405,6 +409,8 @@ func (r ownerRow) Save(ctx context.Context, agent marks.Agent, why string) error
 	return nil
 }
 
+const readerWait = time.Second
+
 type ownerKeys struct{ *owner }
 
 func (k ownerKeys) Store(ctx context.Context) (string, error) {
@@ -426,7 +432,7 @@ func (k ownerKeys) Restart(ctx context.Context) error {
 func (k ownerKeys) Changes(ctx context.Context, kind string, wait time.Duration) (markstore.Brought, error) {
 	k.goesOn()
 	if kind != native.MarkKindMark {
-		return k.side.Changes(ctx, kind, max(wait, time.Second))
+		return k.side.Changes(ctx, kind, max(wait, readerWait))
 	}
 	k.reading.Lock()
 	brought, err := k.side.Changes(ctx, kind, wait)
@@ -449,6 +455,9 @@ func (k ownerKeys) Look(ctx context.Context, kind, session string) (markstore.Lo
 		return *k.complete.Load(), nil
 	}
 	look, err := k.side.Look(ctx, kind, session)
+	for at := k.missesAt.Load(); err == nil && look.Data != nil && at != nil && *at == look.Key; {
+		look, err = k.side.Look(ctx, kind, session)
+	}
 	if err == nil && kind == native.MarkKindComplete {
 		k.complete.Store(&look)
 	}

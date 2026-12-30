@@ -21,6 +21,11 @@
 // A patch of a file of this package breaks one of those, or the rights in world.go. It proves that the case would
 // see such a fault in the real part, and nothing about this module's code.
 //
+// The logins of the owners and of the tool that ends marks are stand-ins too. Each has the rights that its part is to have
+// in production. The operator's command and the search for the mark at which a reader stands still run under the tool's: it
+// reads the store of marks at its leader, writes there, and reaches no answer and no reader. The server cannot hold it to
+// writing ends alone. So no case here proves the rights of a production login.
+//
 // # Targets
 //
 // CI refuses a new test whose limit is above 60 seconds. So cases_test and waketime_cases_test run in parts, and
@@ -45,9 +50,10 @@
 // # The time of a wake
 //
 // waketime_test.go measures it beside 290 and beside 700 messages a second of 3,250 bytes: ten times production's
-// busiest hour and its busiest two minutes. It is a measurement, so it runs by hand only. promtool judges the
-// repository's hour rule over what fan-out served: the test reads that once a second, and gives it to promtool as one
-// sample a minute.
+// busiest hour and its busiest two minutes. That rate counts the messages that the servers have confirmed, from before the
+// first wake is sent until the last one is heard. The case fails where it falls short by more than a twentieth. It is a
+// measurement, so it runs by hand only. promtool judges the repository's hour rule over what fan-out served: the test
+// reads that once a second, and gives it to promtool as one sample a minute.
 //
 // The slice copies one message after the other, and each copy waits for two writes on a majority of the servers. That is
 // close to the busiest rate on a slow machine. So at the full size alone a slice that has fallen behind copies up to 32

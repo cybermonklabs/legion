@@ -91,7 +91,7 @@ func (w *work) settles(ctx context.Context, tells func(error)) (isUnread bool, e
 		err = errors.Join(err, w.judges(ctx))
 		return isSilent && err == nil, err
 	}
-	w.next.isHeldBack = w.reading.IsOwnerGone()
+	w.next.isHeldBack = w.reading.MayOwnerBeGone()
 	standing, mark := w.reading.Judge(w.owners)
 	isMissing := w.reading.Mark.Data == nil && !w.reading.Mark.IsUnreadable
 	switch {

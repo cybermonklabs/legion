@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvpublish"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/marks"
 	"github.com/sjawhar/envoy/marks/markstore"
@@ -37,12 +38,13 @@ var (
 
 type roles struct {
 	*process
-	w     *world
-	name  string
-	conn  *nats.Conn
-	api   bus.JetStreamAPI
-	store *markstore.Store
-	isOff atomic.Bool
+	w      *world
+	name   string
+	conn   *nats.Conn
+	api    bus.JetStreamAPI
+	store  *markstore.Store
+	served *metrics.Registry
+	isOff  atomic.Bool
 
 	judging sync.Mutex
 	mu      sync.Mutex
@@ -56,10 +58,10 @@ func (w *world) startRoles(name string) *roles {
 
 func (w *world) startRolesOn(name string, marksOver *nats.Conn) *roles {
 	w.t.Helper()
-	r := &roles{w: w, name: name, conn: w.connect(adminName), counted: map[string]time.Time{}, counts: map[string]bool{}}
+	r := &roles{w: w, name: name, conn: w.connect(adminName), served: metrics.New(), counted: map[string]time.Time{}, counts: map[string]bool{}}
 	r.api = bus.JetStreamAPI{Requests: r.conn}
 	var err error
-	r.store, err = markstore.New(marksOver, name, nil)
+	r.store, err = markstore.New(marksOver, name, bus.RegisterUnreadableSubjects(r.served))
 	require.NoError(w.t, err)
 	r.process = w.start(w.ages.pass, r.pass)
 	return r
@@ -244,7 +246,7 @@ func (r *roles) judge(ctx context.Context, owner, session string) error {
 	switch {
 	case doesWait:
 		next.State, next.Since = native.AnswerStateWaits, time.Now()
-	case answered != "", reading.IsOwnerGone():
+	case answered != "", reading.MayOwnerBeGone():
 		return nil
 	}
 	value, err := native.EncodeAnswer(next)

@@ -1,0 +1,11 @@
+--- a/packages/envoy/marks/markcheck/roles.go
++++ b/packages/envoy/marks/markcheck/roles.go
+@@ -246,7 +246,7 @@
+ 	switch {
+ 	case doesWait:
+ 		next.State, next.Since = native.AnswerStateWaits, time.Now()
+-	case answered != "", reading.MayOwnerBeGone():
++	case answered != "", reading.IsOwnerGone():
+ 		return nil
+ 	}
+ 	value, err := native.EncodeAnswer(next)

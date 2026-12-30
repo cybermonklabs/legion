@@ -235,30 +235,3 @@ func (c *crowd) stillMarked(sessions []string) int {
 	}))
 	return int(standing.Load())
 }
-
-type load struct {
-	*process
-	began         time.Time
-	sent, refused atomic.Int64
-}
-
-func (w *world) startLoad(perSecond, size int) *load {
-	w.t.Helper()
-	l := &load{began: time.Now()}
-	js, err := jetstream.New(w.connect(adminName), jetstream.WithPublishAsyncMaxPending(64*perSecond),
-		jetstream.WithPublishAsyncErrHandler(func(jetstream.JetStream, *nats.Msg, error) { l.refused.Add(1) }))
-	require.NoError(w.t, err)
-	text := make([]byte, size)
-	l.process = w.start(5*time.Millisecond, func(context.Context) error {
-		for owed := int64(time.Since(l.began).Seconds() * float64(perSecond)); l.sent.Load() < owed; {
-			n := l.sent.Add(1)
-			if _, err := js.PublishAsync(fmt.Sprintf("%s%c-awake-%d", directPrefix, "ab"[n%2], n%2000), text); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	return l
-}
-
-func (l *load) perSecond() float64 { return float64(l.sent.Load()) / time.Since(l.began).Seconds() }

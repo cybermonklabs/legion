@@ -272,19 +272,51 @@ func TestSuspend6AFullStoreRefusesAMarkAndAnEndAndNoWake(t *testing.T) {
 	c.ended("a1")
 }
 
+// The switch is off while the store has no room for an end, and then while no service is there to remove an answer. Until both
+// are over, the owner stays among ENVOY_MARK_OWNERS, its readers stay, and no build without marks may run.
 func TestSuspend7OffStartsEveryAgentAndSetsNoMark(t *testing.T) {
 	t.Parallel()
-	c := begin(t)
-	first, second := c.agent("a1", statement{}), c.agent("a2", statement{})
-	c.owns(first, second)
+	c := begin(t, func(w *world) { w.marksLimit = 64 << 10 })
+	c.owns(c.agent("a1", statement{}), c.agent("a2", statement{}))
 	c.freezes("a1", "a2")
+	records := c.owner.book
+	filled := c.fills()
 	c.owner.isOff.Store(true)
-	testwait.Eventually(t, "both agents run", func() bool { return !first.frozen() && !second.frozen() })
-	c.ended("a1")
-	c.ended("a2")
+	testwait.Eventually(t, "both agents run and have reported back, and the store has refused both ends", func() bool {
+		failures := c.owner.failures()
+		return records.remains().unfinished == 0 && strings.Contains(failures, "end the mark of a1") && strings.Contains(failures, "end the mark of a2")
+	})
+	require.Equal(t, remains{owed: 2, draining: 2}, records.remains())
+	require.False(t, records.allowsRemoval(), "both agents run, and the ends of their marks are owed")
+
+	c.fanout.ends()
+	c.roles.ends()
+	c.empties(filled)
+	testwait.Eventually(t, "the store has taken both ends", func() bool { return records.remains().owed == 0 })
 	c.owner.suspends("a1")
 	c.passes(3)
-	require.Len(t, c.owner.book.see("a1").ids, 1)
+	require.Equal(t, remains{draining: 2}, records.remains())
+	require.False(t, records.allowsRemoval(), "no end is owed, and both answers to each mark are left")
+
+	c.fanout = c.startFanout("fanout-2", 0, 1)
+	for _, session := range []string{"a1", "a2"} {
+		testwait.Eventually(t, "fan-out has removed its answer about "+session, func() bool { return c.mail(ownerA, session) == nil })
+	}
+	c.passes(8)
+	require.Equal(t, remains{draining: 2}, records.remains(), "the answers of the role service are left")
+
+	c.roles = c.startRoles("roles-2")
+	for _, session := range []string{"a1", "a2"} {
+		c.rests(session)
+	}
+	require.True(t, records.allowsRemoval(), "nothing is left of either mark")
+	c.passes(8)
+	require.Len(t, records.see("a1").ids, 1, "an owner that is off sets no mark")
+	for _, session := range []string{"a1", "a2"} {
+		require.Equal(t, native.MarkEndResumed, c.ended(session).Reason)
+		require.Equal(t, 1, c.agents[session].begun(), "an owner that is off starts each agent once")
+	}
+	require.True(t, records.allowsRemoval(), "nothing is left of either mark")
 }
 
 func TestSuspend8NoAgentIsFrozenWhileMailOfASessionThatItReplacedCanCome(t *testing.T) {
@@ -428,10 +460,7 @@ func TestSuspend9AnOwnerReadsNothingOfAnotherOwner(t *testing.T) {
 		_, err := conn.SubscribeSync(subject)
 		require.NoError(t, err)
 		c.refused(conn, "Subscription to \""+subject+"\"")
-		for _, subject := range asked {
-			require.NoError(t, conn.PublishRequest(subject, "_INBOX.markcheck", nil))
-			c.refused(conn, "Publish to \""+subject+"\"")
-		}
+		c.asksInVain(conn, asked...)
 	}
 }
 

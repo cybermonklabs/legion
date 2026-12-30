@@ -1,0 +1,11 @@
+--- a/packages/envoy/infra/fanoutcmd/marks.go
++++ b/packages/envoy/infra/fanoutcmd/marks.go
+@@ -195,7 +195,7 @@
+ 	if _, err := call.store.End(ctx, reading, native.MarkEndOperator, time.Now()); err != nil {
+ 		return refusedEnd(ctx, call, owner, session, err)
+ 	}
+-	return readBack(ctx, call, owner, session)
++	return 0
+ }
+ 
+ func refusedEnd(ctx context.Context, call marksCall, owner, session string, refusal error) int {

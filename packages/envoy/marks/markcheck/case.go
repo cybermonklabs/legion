@@ -128,6 +128,33 @@ func (c *rigCase) ended(session string) (mark native.Mark) {
 	return mark
 }
 
+type remains struct{ unfinished, owed, draining int }
+
+func (b *book) remains() (left remains) {
+	for _, session := range b.sessions() {
+		e := b.see(session)
+		if e.State != marks.AgentRunning || e.ReportID != "" {
+			left.unfinished++
+		}
+		if e.EndID() != "" && !e.IsMarkOver || len(e.OwedEnds) > 0 || e.FoundID != "" {
+			left.owed++
+		}
+		if e.MayHaveAnswers {
+			left.draining++
+		}
+	}
+	return left
+}
+
+func (b *book) allowsRemoval() bool {
+	for _, session := range b.sessions() {
+		if !b.see(session).IsAtRest() {
+			return false
+		}
+	}
+	return b.remains() == remains{}
+}
+
 func (c *rigCase) runs(session string) {
 	c.t.Helper()
 	testwait.Eventually(c.t, session+" runs", func() bool {
@@ -339,6 +366,14 @@ func (c *rigCase) refused(conn *nats.Conn, what string) {
 	})
 }
 
+func (c *rigCase) asksInVain(conn *nats.Conn, subjects ...string) {
+	c.t.Helper()
+	for _, subject := range subjects {
+		require.NoError(c.t, conn.PublishRequest(subject, "_INBOX.markcheck", nil))
+		c.refused(conn, "Publish to \""+subject+"\"")
+	}
+}
+
 func (c *rigCase) stopsLeader(store string) (restart func()) {
 	c.t.Helper()
 	ctx, cancel := c.context()
@@ -379,7 +414,7 @@ func operatorsProgram(t *testing.T) string {
 func (c *rigCase) operates(args ...string) string {
 	c.t.Helper()
 	seed := filepath.Join(c.t.TempDir(), "seed")
-	require.NoError(c.t, os.WriteFile(seed, []byte(c.seeds[adminName]), 0o600))
+	require.NoError(c.t, os.WriteFile(seed, []byte(c.seeds[endTool]), 0o600))
 	at := 2
 	args = slices.Concat([]string{"fanout"}, args[:at], []string{"--servers", c.cluster.URL(), "--seed-file", seed}, args[at:])
 	printed, err := exec.CommandContext(testwait.Context(c.t), operatorsProgram(c.t), args...).CombinedOutput()
@@ -389,10 +424,8 @@ func (c *rigCase) operates(args ...string) string {
 
 func (c *rigCase) operatorEnds(session string) {
 	c.t.Helper()
-	c.operates("marks", "end", "--look-again-after", "0s", ownerA, session)
-	standing, mark := c.standing(ownerA, session)
-	require.Equal(c.t, marks.Ended, standing)
-	require.Equal(c.t, native.MarkEndOperator, mark.Reason)
+	printed := c.operates("marks", "end", "--look-again-after", "0s", ownerA, session)
+	require.Regexp(c.t, "(?m)^the store holds: mark[.]"+ownerA+"[.]"+session+", ended at [^ ]+: "+native.MarkEndOperator+"$", printed)
 }
 
 func roleOf(session string) string { return "role-of-" + session }
@@ -445,11 +478,14 @@ func (c *rigCase) losesRoles(sessions ...string) {
 
 func (c *rigCase) revision(session string) uint64 {
 	c.t.Helper()
+	return c.numberOf(markKey(ownerA, session))
+}
+
+func (c *rigCase) numberOf(at key) uint64 {
+	c.t.Helper()
 	ctx, cancel := c.context()
 	defer cancel()
-	name, err := native.MarkKey(ownerA, session)
-	require.NoError(c.t, err)
-	stored, err := bus.LastValue(ctx, c.api, marksStore, key{marksStore, name}.subject(), "markcheck")
+	stored, err := bus.LastValue(ctx, c.api, at.store, at.subject(), "markcheck")
 	require.NoError(c.t, err)
 	return stored.Seq
 }
