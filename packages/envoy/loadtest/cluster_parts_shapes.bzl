@@ -118,5 +118,6 @@ CLUSTER_TEST_PARTS_SHAPES = [
     "fleet-shape",
     "fleet-marked",
     "rollout-marked",
+    "fleet-dump-marked",
     "end-run",
 ]
