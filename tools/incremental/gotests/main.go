@@ -131,6 +131,7 @@ func run() error {
 		return errors.New("-p takes a number from 1 on")
 	}
 	p.building = make(chan struct{}, min(p.packages, builders))
+	watchPauses()
 	made, err := p.open(*binary, *file, *dir, flag.Args())
 	if err != nil {
 		return err
