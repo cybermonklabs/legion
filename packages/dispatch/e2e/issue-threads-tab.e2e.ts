@@ -1875,7 +1875,7 @@ async function expectOnScreenOnce(act: Locator, what: string): Promise<void> {
           const { bottom, height, left, right, top, width } = button.getBoundingClientRect();
           const seen = document.elementFromPoint(left + width / 2, top + height / 2);
           return {
-            covered: seen === null || !(button.contains(seen) || seen.contains(button)),
+            covered: seen === null || !button.contains(seen),
             inside: top >= 0 && left >= 0 && bottom <= innerHeight && right <= innerWidth,
           };
         }),
