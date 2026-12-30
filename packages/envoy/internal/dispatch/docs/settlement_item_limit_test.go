@@ -106,6 +106,45 @@ func TestSettlingAnIssueTriesItsFullDocumentOnce(t *testing.T) {
 	}
 }
 
+func TestTheRefusedSettlementOfAFullDocumentLeavesNoAnchorOnAnotherBlock(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name string
+		room int
+	}{
+		{name: "the later half's own id fits and the ask's repair does not", room: 1},
+		{name: "the later half's own id does not fit", room: 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			full := newLimitedDocument(t, testItemLimit, "Alpha beta.\n"+limitedAsk, "Outro.\n", 512)
+			settleNow(full.service, full.id)
+			full.requireOwed(false, "with room for its repairs")
+			held := anchorCommentOn(t, full.service, full.id, "beta")
+			if err := full.service.Evict(t.Context(), full.id); err != nil {
+				t.Fatal(err)
+			}
+			full.updateStored(func(tree *pmdoc.Node) *pmdoc.Node {
+				emptyMalformedOption(tree)
+				return splitKeepingTheBlockID(t, "beta")(tree)
+			})
+			full.fillStored(test.room)
+
+			settleNow(full.service, full.id)
+
+			full.requireOwed(true, "after the refused settlement")
+			stored := persistedProofTree(t, full.database, full.id)
+			first, later := stored.Children[0].ID(), stored.Children[1].ID()
+			if first != held || (later == held) != (test.room == 0) || later == "" {
+				t.Fatalf("the halves of the split hold %q and %q, want the first to keep %q and the later one an id of its own only where it fits", first, later, held)
+			}
+			if block, cleared := anchorBlockAndClear(t, full.service, "comments", anchoredStageComment); block != later || cleared != "" {
+				t.Errorf("the comment names the block %q and records the cleared id %q, want %q, the half its mark lies in, and none", block, cleared, later)
+			}
+		})
+	}
+}
+
 func TestSettlingAnIssueReportsADocumentPastTheItemLimit(t *testing.T) {
 	t.Parallel()
 	full := newLimitedDocument(t, testItemLimit, limitedText, typedThree, 1)
