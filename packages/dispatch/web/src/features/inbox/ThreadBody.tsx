@@ -345,17 +345,18 @@ function ThreadTurns({
   const fold = (
     <ThreadEarlierReplies folded={folded} key={`earlier-replies:${threadId}`} turnView={turnView} />
   );
+  const inFlow = held ? null : composer;
   return (
     <div className={framed ? "space-y-4" : "mt-2 space-y-2"} data-inbox-thread={threadId}>
       {framed ? (
         <RepliesHead count={replies.length} onOrderChange={setOrder} order={order} />
       ) : null}
       {root === undefined ? null : turnView(root)}
-      {composerFirst ? (held ? null : composer) : fold}
+      {composerFirst ? inFlow : fold}
       {shown.length === 0 ? null : (
         <div className={framed ? "space-y-4" : "space-y-2"}>{shown.map(turnView)}</div>
       )}
-      {composerFirst ? fold : held ? null : composer}
+      {composerFirst ? fold : inFlow}
       {held && composer !== null ? <HeldFoot held>{composer}</HeldFoot> : null}
     </div>
   );
@@ -491,7 +492,7 @@ function CommentThreadBody({
     [comments.data?.replies]
   );
   if (comments.isPending) return <LoadingSkeleton label="Opening the thread" />;
-  if (comments.isError) {
+  if (comments.isLoadingError) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
   }
   const root = comments.data.comment;
@@ -613,7 +614,7 @@ function MessageThreadBody({
   });
   useInboxOpenResult(timing.open, messages.data, thread.thread_id);
   if (messages.isPending) return <LoadingSkeleton label="Opening the thread" />;
-  if (messages.isError) {
+  if (messages.isLoadingError) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
   }
   const read = messages.data;
@@ -707,7 +708,7 @@ function AskThreadBody({
     thread.thread_id
   );
   if (read.isPending) return <LoadingSkeleton label="Opening the thread" />;
-  if (read.isError) {
+  if (read.isLoadingError) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
   }
   return (
@@ -794,7 +795,7 @@ function AgentThreadBody({
   );
   const markNewest = useAgentThreadRead(thread, read?.replies ?? NO_REPLIES);
   if (messages.isPending) return <LoadingSkeleton label="Opening the conversation" />;
-  if (messages.isError) {
+  if (messages.isLoadingError) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this conversation.</p>;
   }
   const newest = read === undefined ? undefined : ((read.replies ?? []).at(-1) ?? read.message);

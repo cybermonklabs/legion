@@ -95,6 +95,17 @@ test("a keyboard opens the card's question picture at full size", async () => {
   }
 });
 
+test("a press a screen reader sends to the picture's button opens it at full size", async () => {
+  const view = draw(<Body framed ask={askingWith(`![Flip rate](${WEB_PICTURE})`)} />);
+  try {
+    const question = within(cardQuestion(view.container));
+    (await question.findByRole("button", { name: "Flip rate" })).click();
+    expect(lightbox()?.open).toBe(true);
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a failed picture keeps the card's frame, with its alt text reachable", async () => {
   const view = draw(<Body framed ask={askingWith(`![Flip rate](${WEB_PICTURE})`)} />);
   try {

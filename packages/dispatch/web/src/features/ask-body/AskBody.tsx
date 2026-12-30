@@ -350,11 +350,12 @@ export function AskBody({
     words,
   } = form;
   const reasonRequired = changesPicked && approvalAwaits;
+  const inFoot = framed && holdsFoot;
   const answerWords = useAnswerDraft(displayedAsk.id);
   const replySent = useReplySent(
     useSyncExternalStore(answerWords.subscribe, answerWords.read),
     clarification.isSuccess ? clarification.submittedAt : 0,
-    framed && holdsFoot
+    inFoot
   );
   const boxPlaceholder =
     approvalFoot !== undefined && !reasonRequired
@@ -501,6 +502,11 @@ export function AskBody({
     uploading,
   });
   const keyRoot = useAskCardScope(root, menu.actions, inInbox);
+  const askBackBox = menu.asksBack && approvalFoot === undefined;
+  const answerClosed = framed && isApproval && !approvalAwaits && !menu.asksBack;
+  const changesOption = approvalAwaits
+    ? (displayedAsk.options ?? []).find((option) => requiresReason(option.label))
+    : undefined;
 
   const filledLook = tooltips
     ? `${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`
@@ -673,20 +679,13 @@ export function AskBody({
               </RefusableButton>
               {menu.splitButton({ look: "card", menuOnly: true })}
               {approvalFoot({ held: questionBackOut || uploading, note: words.read })}
-              {!approvalAwaits ||
-              !(displayedAsk.options ?? []).some((option) =>
-                requiresReason(option.label)
-              ) ? null : (
+              {changesOption === undefined ? null : (
                 <RefusableButton
                   held={refusing}
                   look="card-secondary"
                   onPress={() => {
-                    const label = (displayedAsk.options ?? []).find((option) =>
-                      requiresReason(option.label)
-                    )?.label;
-                    if (label === undefined) return;
                     focusReasonOnShow.current = true;
-                    selectRealOption(label);
+                    selectRealOption(changesOption.label);
                   }}
                   refusal={null}
                   wordsMark={{ ...marks?.pageChrome, "data-ask-request-changes": "" }}
@@ -727,21 +726,19 @@ export function AskBody({
     >
       {(answerText) => (
         <AskAnswerArea
-          actions={
-            framed && isApproval && !approvalAwaits && !menu.asksBack ? () => null : answerActions
-          }
+          actions={answerClosed ? () => null : answerActions}
           draft={answerText}
           field={(props) => (
             <MentionField
               {...props}
               askAnswer={true}
-              className={`font-normal ${framed && holdsFoot ? "" : growingField}`}
+              className={`font-normal ${inFoot ? "" : growingField}`}
               fieldRef={answerFieldRef}
               held={refusing}
-              inline={framed && holdsFoot}
+              inline={inFoot}
               issueKey={displayedAsk.issue_key ?? undefined}
               label={
-                menu.asksBack && approvalFoot === undefined
+                askBackBox
                   ? ASK_FORM_WORDS.placeholder.ask_back
                   : reasonRequired
                     ? ASK_FORM_WORDS.reason_required
@@ -749,27 +746,17 @@ export function AskBody({
                       ? boxPlaceholder
                       : ASK_FORM_WORDS.your_answer
               }
-              labelHidden={(menu.asksBack && approvalFoot === undefined) || !reasonRequired}
+              labelHidden={askBackBox || !reasonRequired}
               onKeyDown={props.onKeyDown}
               pickerWords={REF_PICKER_ASK_ANSWER_WORDS}
-              placeholder={
-                menu.asksBack && approvalFoot === undefined
-                  ? ASK_FORM_WORDS.placeholder.ask_back
-                  : boxPlaceholder
-              }
+              placeholder={askBackBox ? ASK_FORM_WORDS.placeholder.ask_back : boxPlaceholder}
               project={askDocumentProject(displayedAsk, askOwner)}
-              rows={framed && holdsFoot ? 1 : props.rows}
+              rows={inFoot ? 1 : props.rows}
               sharedDraft={sharedDraft}
               writing={dispatchWritingBox("ask-answer", "ask-answer")}
             />
           )}
-          keySends={
-            choiceShown || (framed && isApproval && !approvalAwaits && !menu.asksBack)
-              ? undefined
-              : menu.asksBack
-                ? "askBack"
-                : "answer"
-          }
+          keySends={choiceShown || answerClosed ? undefined : menu.asksBack ? "askBack" : "answer"}
           onDraftChange={(text) => {
             words.set(text);
             setQuestionChoice(false);
@@ -989,7 +976,7 @@ export function AskBody({
   const answerForm = (
     <form
       {...(inInbox ? ARM_ON_PRESS : undefined)}
-      className={framed && holdsFoot ? "space-y-3" : "mt-3 space-y-3"}
+      className={inFoot ? "space-y-3" : "mt-3 space-y-3"}
       data-ask-answer-at={displayedAsk.answer?.at}
       data-ask-answer-form={displayedAsk.id}
       id={formId}
@@ -1004,7 +991,7 @@ export function AskBody({
       }}
       onSubmit={(event) => {
         const press = answerPress.take(event);
-        if (refusing || (framed && isApproval && !approvalAwaits && !menu.asksBack)) {
+        if (refusing || answerClosed) {
           event.preventDefault();
         } else if (menu.asksBack) {
           event.preventDefault();
@@ -1077,7 +1064,16 @@ export function AskBody({
         {thread}
       </div>
     );
-  const questionPictures = framed ? "framed" : undefined;
+  const questionText = renderText({
+    markdown: ownWording ?? blockQuestion ?? displayedAsk.question,
+    pictures: framed ? "framed" : undefined,
+    source,
+    surface: "ask-card-question",
+    tree:
+      ownWording === undefined && blockQuestion === undefined
+        ? displayedAsk.question_tree
+        : undefined,
+  });
   const questionClass = framed
     ? `text-sm leading-5 touch-floor:leading-6 ${tooltips ? textPrimaryOnSurface : ON_PAGE.ink}`
     : `text-[15px] leading-relaxed font-medium ${tooltips ? `${textPrimaryOnSurface} ${askQuestionProse}` : `${ON_PAGE.ink} ${ON_PAGE.prose}`}`;
@@ -1093,28 +1089,7 @@ export function AskBody({
         data-ask-wording={onCard ? (ownWording === undefined ? "saved" : "shown") : undefined}
         ref={onCard ? questionBox : undefined}
       >
-        {onCard ? (
-          <div className="flow-root">
-            {renderText({
-              markdown: ownWording ?? blockQuestion ?? displayedAsk.question,
-              pictures: questionPictures,
-              source,
-              surface: "ask-card-question",
-              tree:
-                ownWording === undefined && blockQuestion === undefined
-                  ? displayedAsk.question_tree
-                  : undefined,
-            })}
-          </div>
-        ) : (
-          renderText({
-            markdown: ownWording ?? blockQuestion ?? displayedAsk.question,
-            pictures: questionPictures,
-            source,
-            surface: "ask-card-question",
-            tree: undefined,
-          })
-        )}
+        {onCard ? <div className="flow-root">{questionText}</div> : questionText}
       </div>
     );
   const about = (
@@ -1145,7 +1120,6 @@ export function AskBody({
       )}
     </>
   );
-  const turnLast = framed && holdsFoot;
   const turnRegion = (
     <div className="contents" data-ask-turn-region="" key="turn">
       <AskTurnLine
@@ -1223,7 +1197,7 @@ export function AskBody({
           {documentPanel}
         </div>
       )}
-      {turnLast ? null : turnRegion}
+      {inFoot ? null : turnRegion}
       {askChanged ? (
         <p
           className={`mt-3 text-sm font-medium ${tooltips ? inlineWarningText : ON_PAGE.warning}`}
@@ -1238,12 +1212,12 @@ export function AskBody({
             <div className="mt-4 min-w-0" data-ask-documents="" key="documents">
               {documents}
             </div>,
-            turnLast ? turnRegion : null,
+            inFoot ? turnRegion : null,
             heldForm,
           ]
-        : answerFirst && !turnLast
+        : answerFirst && !inFoot
           ? [heldForm, threadBlock]
-          : [threadBlock, turnLast ? turnRegion : null, heldForm]}
+          : [threadBlock, inFoot ? turnRegion : null, heldForm]}
       {menu.overlays}
     </>
   );

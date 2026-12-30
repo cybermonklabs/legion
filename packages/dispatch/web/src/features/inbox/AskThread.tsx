@@ -563,6 +563,7 @@ export function AskThread({
     <UnsentReply text={unsentReply} />
   );
   const bare = replies.length === 0 && (held || composer === null);
+  const inFlow = held ? null : composer;
 
   return (
     <section
@@ -579,9 +580,9 @@ export function AskThread({
       {framed ? (
         <RepliesHead count={replies.length} onOrderChange={setOrder} order={order} />
       ) : null}
-      {composerFirst ? (held ? null : composer) : fold}
+      {composerFirst ? inFlow : fold}
       {replyList}
-      {composerFirst ? fold : held ? null : composer}
+      {composerFirst ? fold : inFlow}
       {held && composer !== null ? <HeldFoot held>{composer}</HeldFoot> : null}
     </section>
   );

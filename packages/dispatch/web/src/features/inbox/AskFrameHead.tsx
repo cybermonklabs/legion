@@ -20,8 +20,8 @@ import { isDecisionAsk } from "./ask-decision";
 import type { AskOrdinal, OwnedAsk } from "./ask-name";
 import { CardHead } from "./card-head";
 import type { HeadIssue, HeadMark } from "./head-parts";
+import { askWaitingOnPerson } from "./list-row";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
-import { isUnassigned } from "./sections";
 import { isSnoozed } from "./snooze";
 import type { AskSnoozeState } from "./useAskSnooze";
 import { useControlName } from "./useControlName";
@@ -98,7 +98,7 @@ export function AskFrameHead({
   reference,
   snoozeState,
 }: {
-  ask: OwnedAsk;
+  ask: OwnedAsk & Partial<Pick<InboxRow, "priority" | "priority_from" | "resolved_priority">>;
   head: AskCardHead;
   owner?: DocumentOwner;
   reference: DispatchReferenceRoute | undefined;
@@ -110,8 +110,7 @@ export function AskFrameHead({
   const handset = useMediaQuery(PHONE_VIEWPORT_QUERY);
   const assignInMenu = inReadingView && handset;
   const [compactKind, setCompactKind] = useState(false);
-  const row = ask as OwnedAsk & Partial<InboxRow>;
-  const issueKey = head.issue?.key ?? ask.issue_key ?? row.issue?.key ?? null;
+  const issueKey = head.issue?.key ?? ask.issue_key ?? ask.issue?.key ?? null;
   const documentOwner = ask.document ?? owner;
   const projectDocument = useQuery(
     projectArtifactQuery(
@@ -121,34 +120,31 @@ export function AskFrameHead({
     )
   ).data;
   const documentName = ask.document?.name ?? projectDocument?.name;
-  const hasRowPriority = "priority" in row || "resolved_priority" in row;
-  const rowStatus = head.issue?.status ?? row.issue?.status ?? undefined;
+  const hasRowPriority = "priority" in ask || "resolved_priority" in ask;
+  const rowStatus = head.issue?.status ?? ask.issue?.status ?? undefined;
   const readKey = head.readsIssue === false ? undefined : (issueKey ?? undefined);
   const needsIssue =
     readKey !== undefined &&
     ((head.priority === undefined && !hasRowPriority) ||
-      (head.issue?.title === undefined && row.issue?.title === undefined) ||
+      (head.issue?.title === undefined && ask.issue?.title === undefined) ||
       rowStatus === undefined);
   const issue = useQuery({ ...issueQuery(readKey), enabled: needsIssue }).data;
-  const issueTitle = head.issue?.title ?? row.issue?.title ?? issue?.title;
+  const issueTitle = head.issue?.title ?? ask.issue?.title ?? issue?.title;
   const issueStatus = rowStatus ?? issue?.status;
   const issueClosed = issue === undefined ? issueStatus === "done" : issue.closed_at !== null;
-  const facts = head.priority ?? (hasRowPriority ? row : issue);
+  const facts = head.priority ?? (hasRowPriority ? ask : issue);
   const priority = issueKey === null || facts === undefined ? undefined : issuePriority(facts);
   const kind = askKind(ask);
   const { name: label, reads } = useControlName(ask, head.ordinal);
   const state = ask.state;
-  const settled = askSettledState(ask);
-  const word = state === "open" ? undefined : settled.word;
-  const version = settled.version;
+  const { version, word } = askSettledState(ask);
   const actions = head.actions;
   const assign: AssignFacts | undefined =
     issueKey !== null && actions?.assigns === true && actions.viewer !== undefined
       ? {
           askId: ask.id,
           issueKey,
-          unassigned:
-            actions.unassigned === true || isUnassigned({ ask: row as InboxRow, kind: "ask" }),
+          unassigned: actions.unassigned === true || askWaitingOnPerson(ask) === null,
           viewer: actions.viewer,
         }
       : undefined;

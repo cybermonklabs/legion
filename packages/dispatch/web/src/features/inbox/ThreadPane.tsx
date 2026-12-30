@@ -11,7 +11,7 @@ import { isDecisionAsk } from "./ask-decision";
 import { useInboxAskRead, useInboxOpenResult } from "./inbox-open-timing";
 import { rowApprovalGate, threadOwner } from "./list-row";
 import { type DocumentAtBlock, DocumentPane, PaneFrame } from "./PaneDocument";
-import { PANE_CARD_COLUMN, PANE_FILL, PaneCardColumn, usePaneScroll } from "./pane-scroll";
+import { PANE_FILL, PaneCardColumn, usePaneScroll } from "./pane-scroll";
 import { ApprovalLines } from "./ReadingPaneHead";
 import {
   ColumnThread,
@@ -79,10 +79,7 @@ function ThreadPaneCard({
   thread: MyReplyRow;
 }): ReactNode {
   return (
-    <article
-      className={`${ASK_CARD_FRAME} ${PANE_CARD_COLUMN}`}
-      data-inbox-thread-card={thread.thread_id}
-    >
+    <article className={`${ASK_CARD_FRAME} ${PANE_FILL}`} data-inbox-thread-card={thread.thread_id}>
       <FramedThread value={true}>
         <ThreadFrameHead value={<ThreadPaneHead thread={thread} />}>{children}</ThreadFrameHead>
       </FramedThread>
@@ -93,7 +90,7 @@ function ThreadPaneCard({
 function AnchoredThreadCard({ children }: { children: ReactNode }): ReactNode {
   const pane = usePaneScroll();
   return (
-    <article className={pane === null ? ASK_CARD_FRAME : `${ASK_CARD_FRAME} ${PANE_CARD_COLUMN}`}>
+    <article className={pane === null ? ASK_CARD_FRAME : `${ASK_CARD_FRAME} ${PANE_FILL}`}>
       {pane === null ? children : <PaneCardColumn pane={pane}>{children}</PaneCardColumn>}
     </article>
   );
@@ -165,8 +162,7 @@ function ThreadDocumentBody({
           </ThreadPaneCard>
         )
       }
-      around={(document, at) => around(document, at)}
-      head={() => null}
+      around={around}
       hostedBlockId={hostedBlockId}
       issueKey={issueKey}
       item={thread.thread_id}
@@ -240,7 +236,7 @@ export function AskThreadPane({
     <ThreadBodyPane
       askHead={head}
       body="ask"
-      carded={read.isSuccess && ask !== undefined}
+      carded={ask !== undefined}
       frame={frame}
       quote={false}
       thread={thread}
