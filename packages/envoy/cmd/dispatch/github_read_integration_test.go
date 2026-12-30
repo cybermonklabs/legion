@@ -223,7 +223,7 @@ func TestGitHubComparisonReaderUsesOnlyTheConfiguredBrokerGrant(t *testing.T) {
 				}
 				switch r.URL.Path {
 				case "/repos/example/widgets":
-					fmt.Fprint(w, `{"id":123456789,"full_name":"example/widgets","private":true}`)
+					fmt.Fprint(w, `{"id":123456789,"full_name":"example/widgets","private":true,"default_branch":"main"}`)
 				case "/repos/example/widgets/git/ref/heads/main":
 					fmt.Fprintf(w, `{"ref":"refs/heads/main","object":{"sha":%q}}`, comparisonTestSHA)
 				case "/repos/example/widgets/compare/main..." + comparisonTestSHA:
