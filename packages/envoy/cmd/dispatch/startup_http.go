@@ -340,7 +340,7 @@ func (state *startupState) serve() {
 	close(serving)
 	waits := slices.Concat([]stopStep{
 		{"background work of the API", background.Wait},
-		{jobs[jobBootRepairs].name, repairWorkers.Wait},
+		{jobs[jobIssueAskRepair].name + ", " + jobs[jobBootRepairs].name, repairWorkers.Wait},
 		{jobs[jobArchitectureImport].name, func() { appCtx.Architecture().Close() }},
 		{jobs[jobKeywordFill].name, waitFill},
 	}, state.countStops, []stopStep{
@@ -355,6 +355,7 @@ func (state *startupState) serve() {
 	if !boot.MigrateStep {
 		state.serveErr = startServing(ctx, cancel, state.server, state.listener)
 	}
+	state.stopping.registration = registration
 	exitDeadline, err := serveUntilStopped(ctx, cancel, &state.stopping, state.server, state.serveErr, documentService, database.Pool, state.beginStop, waits,
 		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain, shutdownProbes(boot.ShutdownProbe), state.accessLines)
 	state.exitDeadline = exitDeadline

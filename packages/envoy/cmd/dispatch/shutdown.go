@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -107,6 +108,7 @@ func (state *startupState) startLogLines() func() {
 }
 
 func (state *startupState) closeLogLines() {
+	state.stopping.begin("log lines")
 	by := time.Now().Add(accessDrainBound)
 	if exit := state.exitDeadline.Add(shutdownExitReserve - logExitMargin); !state.exitDeadline.IsZero() && exit.Before(by) {
 		by = exit
@@ -214,8 +216,8 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, progress 
 
 func shutdown(progress *stopProgress, server *http.Server, documentService *docs.Service, pool *store.Pool, waits []stopStep, deregister func(), outboxStopped <-chan struct{}, httpDrain time.Duration, exitDeadline time.Time, probes silenceBounds) {
 	c := progress.clock
-	progress.reportPast(exitDeadline, pool)
 	progress.begin("requests in flight")
+	progress.reportPast(exitDeadline, pool)
 	drained := make(chan struct{})
 	go func() {
 		defer close(drained)
@@ -261,7 +263,8 @@ func waitAll(steps []stopStep) {
 }
 
 type stopProgress struct {
-	clock clock.Clock
+	clock        clock.Clock
+	registration *processes.Registration
 
 	mu    sync.Mutex
 	name  func() string
@@ -296,15 +299,13 @@ func (p *stopProgress) end() {
 	}
 }
 
-const probesPool = "health"
-
 func (p *stopProgress) report(exitDeadline time.Time, pool *store.Pool) {
 	p.mu.Lock()
 	name, began := p.name, p.began
 	p.mu.Unlock()
 	var inUse []string
-	for _, stats := range pool.Stats() {
-		if n := stats.Stat.AcquiredConns(); n > 0 && stats.Name != probesPool {
+	for _, stats := range collectPoolStats(pool, p.registration) {
+		if n := stats.Stat.AcquiredConns(); n > 0 && stats.Name != store.HealthPoolName {
 			inUse = append(inUse, fmt.Sprintf("%s=%d", stats.Name, n))
 		}
 	}

@@ -55,6 +55,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -682,13 +683,14 @@ func TestAStopPastItsExitDeadlineSaysWhatHoldsIt(t *testing.T) {
 	exitDeadline := began.Add(stopGrace - shutdownExitReserve)
 	reported := exitDeadline.Add(stopReportAfter)
 	for _, row := range []struct {
-		name, waitsFor, inUse             string
-		job, request, connection, lastJob bool
+		name, waitsFor, inUse                       string
+		job, request, connection, registry, lastJob bool
 	}{
 		{name: "a job that does not end", waitsFor: "the held job", job: true},
 		{name: "a connection that does not come back", waitsFor: "connections in use", inUse: "requests=1", connection: true},
 		{name: "a request that does not end", waitsFor: "requests in flight", request: true},
 		{name: "a request and a connection", waitsFor: "requests in flight, connections in use", inUse: "requests=1", request: true, connection: true},
+		{name: "a registry entry that does not go", waitsFor: "registry entry", inUse: "registry=1", registry: true},
 		{name: "a wait after the shutdown", waitsFor: "the held last job", lastJob: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -702,8 +704,12 @@ func TestAStopPastItsExitDeadlineSaysWhatHoldsIt(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hold() }))
 			defer server.Close()
 			var held *pgxpool.Conn
+			var entryLock pgx.Tx
 			letGo := sync.OnceFunc(func() {
 				close(release)
+				if entryLock != nil {
+					_ = entryLock.Rollback(context.Background())
+				}
 				if held != nil {
 					held.Release()
 				}
@@ -732,11 +738,35 @@ func TestAStopPastItsExitDeadlineSaysWhatHoldsIt(t *testing.T) {
 			if row.job {
 				waits = append(waits, stopStep{"the held job", hold})
 			}
-			progress := stopProgressOn(t, fake)
+			progress, deregister := stopProgressOn(t, fake), func() {}
+			if row.registry {
+				registration, err := processes.Register(t.Context(), database.Pool, processes.Instance{Commit: "held-entry", SigningKeys: []string{"held-entry-key"}}, nil)
+				if err != nil {
+					t.Fatalf("register the process: %v", err)
+				}
+				locker, err := pgx.Connect(t.Context(), database.Pool.Config().ConnString())
+				if err != nil {
+					t.Fatalf("connect to lock the registry entry: %v", err)
+				}
+				t.Cleanup(func() { _ = locker.Close(context.Background()) })
+				if entryLock, err = locker.Begin(t.Context()); err != nil {
+					t.Fatalf("begin the lock on the registry entry: %v", err)
+				}
+				progress.registration = registration
+				deregister = func() {
+					if _, err := entryLock.Exec(context.Background(), `select from server_processes where instance = $1::uuid for update`, registration.ID); err != nil {
+						t.Errorf("lock the registry entry: %v", err)
+					}
+					close(entered)
+					if err := registration.Deregister(context.Background()); err != nil {
+						t.Errorf("deregister the process: %v", err)
+					}
+				}
+			}
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				shutdown(progress, server.Config, documentService, database.Pool, waits, func() {}, nil, httpDrainBeforeDocuments, exitDeadline, probes)
+				shutdown(progress, server.Config, documentService, database.Pool, waits, deregister, nil, httpDrainBeforeDocuments, exitDeadline, probes)
 				if row.lastJob {
 					progress.wait("the held last job", hold)
 				}
@@ -750,6 +780,9 @@ func TestAStopPastItsExitDeadlineSaysWhatHoldsIt(t *testing.T) {
 				fake.AwaitArmedAt(t, "the pause between two looks at what is still open", heldSince.Add(probes.pause))
 			} else {
 				testwait.Receive(t, "the stop to wait for the held job", entered)
+				if row.registry {
+					storetest.WaitForLockWaiters(t, entryLock, 1)
+				}
 			}
 			fake.Set(exitDeadline)
 			if said := logged.Lines(line); said != "" {

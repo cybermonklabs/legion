@@ -53,7 +53,7 @@ func TestAWaitForAnExitThatDoesNotComePrintsTheEndOfTheOutputAndTheStacks(t *tes
 	switch os.Getenv(refusesToExitEnv) {
 	case "process":
 		signal.Ignore(syscall.SIGTERM)
-		fmt.Printf("the first line\n%sthe last line\n", strings.Repeat("a line between them\n", giveUpLimit/len("a line between them\n")))
+		fmt.Printf("the first line\n%s", strings.Repeat("a line between them\n", giveUpLimit/len("a line between them\n")))
 		refuseToExit()
 	case "wait":
 		cmd := exec.Command(os.Args[0], "-test.run="+run)
@@ -78,7 +78,10 @@ func TestAWaitForAnExitThatDoesNotComePrintsTheEndOfTheOutputAndTheStacks(t *tes
 	}
 }
 
-func refuseToExit() { select {} }
+func refuseToExit() {
+	fmt.Println("the last line")
+	time.Sleep(time.Hour)
+}
 
 type dueNow struct{ *testing.T }
 

@@ -364,6 +364,9 @@ const roomAppendsApplicationName = "dispatch-room-appends"
 // so one is not a ration but the whole design.
 const healthPoolSize = 1
 
+// HealthPoolName is the name that Pool.Stats gives the health probe's pool.
+const HealthPoolName = "health"
+
 // healthRetirementAllowance is how many failed health connections may finish closing on Postgres
 // outside the health pool while the pool opens a replacement on its one slot. A probe whose round
 // trip fails closes the failed connection's underlying transport socket synchronously before
@@ -1971,7 +1974,7 @@ func (p *Pool) Stats() []PoolStats {
 		{"rooms", poolTable[roomsPool].Name, p.rooms},
 		{"document-checks", poolTable[documentChecksPool].Name, p.documentChecks},
 		{"room-appends", poolTable[roomAppendsPool].Name, p.roomAppends},
-		{"health", poolTable[healthPool].Name, p.health},
+		{HealthPoolName, poolTable[healthPool].Name, p.health},
 		{"listen", "", p.listen},
 		{"leases", poolTable[leasesPool].Name, p.leases},
 		{"outbox", poolTable[outboxPool].Name, p.outbox},
