@@ -25,6 +25,8 @@ const replayDSN = "LEGION_ROLLBACK_MIGRATION_DSN"
 const replayMarker = "rollback replay applied candidate migrations: "
 const replayClone = "rollback replay used a candidate-migrated clone"
 const exactCatalogTest = "TestMigrateAppliesNothingASecondTime"
+const catalogEquivalenceTest = "TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase"
+const replayTestSkip = "^(" + exactCatalogTest + "|" + catalogEquivalenceTest + ")$"
 
 func applyReplayMigrations(ctx context.Context, out io.Writer, dir string) error {
 	dsn := os.Getenv(replayDSN)
@@ -97,10 +99,8 @@ func replayMigrations(out io.Writer, previous, release, candidate string, pendin
 }
 
 func runReplayTests(out io.Writer, tree, overlay, binary, migrationsDir string, pending int) (replaySuite, error) {
-	// This test asserts that the old catalog's last version is the last version in the
-	// database. The replay tests whether the old store works after a later migration.
-	const skip = "^" + exactCatalogTest + "$"
-	cmd := exec.Command("go", "test", "-json", "-timeout=30m", "-count=1", "-skip", skip, "-overlay", overlay, "./internal/store", "./internal/record")
+	// These two tests compare the original release's exact catalog, even when later migrations exist.
+	cmd := exec.Command("go", "test", "-json", "-timeout=30m", "-count=1", "-skip", replayTestSkip, "-overlay", overlay, "./internal/store", "./internal/record")
 	cmd.Dir = tree
 	cmd.Env = append(os.Environ(), "LEGION_ROLLBACK_APPLIER="+binary, "LEGION_ROLLBACK_MIGRATIONS="+migrationsDir,
 		"LEGION_ROLLBACK_EXPECTED="+strconv.Itoa(pending))
@@ -154,12 +154,55 @@ func prepareReplayOverlay(base, previousTree string) (string, error) {
 	if err := os.WriteFile(replacement, []byte(body), 0o600); err != nil {
 		return "", err
 	}
-	contents, err := json.Marshal(map[string]map[string]string{"Replace": {original: replacement}})
+	replacements := map[string]string{original: replacement}
+	historical := filepath.Join(previousTree, daemon, "internal/store/migration_20261225235305_test.go")
+	switch fixture, err := os.ReadFile(historical); {
+	case err == nil:
+		ordered := orderHistoricalClaimFixtures(string(fixture))
+		if ordered != string(fixture) {
+			path := filepath.Join(base, filepath.Base(historical))
+			if err := os.WriteFile(path, []byte(ordered), 0o600); err != nil {
+				return "", err
+			}
+			replacements[historical] = path
+		}
+	case !errors.Is(err, os.ErrNotExist):
+		return "", fmt.Errorf("read historical claim fixture: %w", err)
+	}
+	contents, err := json.Marshal(map[string]map[string]string{"Replace": replacements})
 	if err != nil {
 		return "", err
 	}
 	overlay := filepath.Join(base, "overlay.json")
 	return overlay, os.WriteFile(overlay, contents, 0o600)
+}
+
+func orderHistoricalClaimFixtures(source string) string {
+	const signature = "func TestTheUpgradeMarksEachRetiredClaimAsOneWhoseEndKeptItsTask("
+	const unordered = `	for token, want := range map[string]bool{
+		"legion-legion-legion-2-implementer": true,
+		"legion-legion-legion-2-planner":     false,
+		"legion-legion-legion-2-tester":      false,
+	} {`
+	const ordered = `	for _, fixture := range []struct {
+		token string
+		want bool
+	}{
+		{"legion-legion-legion-2-implementer", true},
+		{"legion-legion-legion-2-planner", false},
+		{"legion-legion-legion-2-tester", false},
+	} {
+		token, want := fixture.token, fixture.want`
+	prefix, testAndRest, found := strings.Cut(source, signature)
+	if !found {
+		return source
+	}
+	test, rest, hasNext := strings.Cut(testAndRest, "\nfunc ")
+	test = strings.Replace(test, unordered, ordered, 1)
+	if hasNext {
+		test += "\nfunc " + rest
+	}
+	return prefix + signature + test
 }
 
 func injectReplay(source string) (string, error) {
@@ -315,6 +358,7 @@ func (suite replaySuite) validate(schema string) error {
 
 func compareReplay(out io.Writer, release string, baseline, migrated replaySuite) error {
 	fmt.Fprintf(out, "%s not covered: asserts no newer migration exists\n", exactCatalogTest)
+	fmt.Fprintf(out, "%s not covered: exact catalog-equivalence assertion\nThe private database is upgraded only through the old catalog, so it lacks candidate columns and migration versions.\n", catalogEquivalenceTest)
 	var problems []error
 	if err := errors.Join(baseline.validate("untouched"), migrated.validate("candidate-migrated")); err != nil {
 		if len(baseline.cases) == 0 || len(migrated.cases) == 0 {

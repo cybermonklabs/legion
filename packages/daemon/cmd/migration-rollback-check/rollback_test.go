@@ -5,6 +5,7 @@ package main
 import (
 	"io"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -175,6 +176,14 @@ func TestComparePublishedReplayRuns(t *testing.T) {
 		return `{"Package":"` + record + `","Action":"output","Output":"sqlcheck: ` + count +
 			` statements sent under a tree scope; 0 of them the daemon's reads of tree state across the project, or not classed"}` + "\n"
 	}
+	historicalFailure := func(column string) string {
+		const test = "TestTheUpgradeMarksEachRetiredClaimAsOneWhoseEndKeptItsTask"
+		return `{"Package":"` + store + `","Test":"` + test + `","Action":"output","Output":"migration_20261225235305_test.go:50: the store reads legion-legion-legion-2-implementer with EndKeptTask false (found false, error ERROR: column ` + column + ` does not exist (SQLSTATE 42703)), want true"}` + "\n" +
+			`{"Package":"` + store + `","Test":"` + test + `","Action":"fail"}` + "\n"
+	}
+	failedStorePackages := strings.Replace(packages, `"Action":"pass"`, `"Action":"fail"`, 1)
+	historicalBase := pass + recordPass + oldFailure("missing relation at 127.0.0.1:20413 in 14.1ms") + historicalFailure("d.task_launch") + failedStorePackages
+	historicalMigrated := clone + pass + recordClone + recordPass + progress + failure
 	for _, tc := range []struct {
 		name, baseline, migrated, wantError, wantOutput string
 	}{
@@ -182,6 +191,8 @@ func TestComparePublishedReplayRuns(t *testing.T) {
 		{"identical failure with different trace counts", base + traceSummary("12"), good + traceSummary("16"), "", "not covered: fails on the untouched v41.11.9 schema"},
 		{"new failure", base, clone + writeFailure + recordClone + recordPass + failure + packages, store + "/TestOldWrite", ""},
 		{"changed failure", base, clone + pass + recordClone + recordPass + oldFailure("missing column") + packages, "failure changed", ""},
+		{"ordered historical failure", historicalBase, historicalMigrated + historicalFailure("d.task_launch") + failedStorePackages, "", "TestTheUpgradeMarksEachRetiredClaimAsOneWhoseEndKeptItsTask not covered: fails on the untouched v41.11.9 schema"},
+		{"ordered historical failure changed", historicalBase, historicalMigrated + historicalFailure("d.native_task_start_binding") + failedStorePackages, "TestTheUpgradeMarksEachRetiredClaimAsOneWhoseEndKeptItsTask failure changed", ""},
 		{"changed package failure", base, good + `{"Package":"` + record + `","Action":"output","Output":"testdb: drop the cloned database: lost connection"}` + "\n", "package failure changed", ""},
 		{"missing outcome", base, clone + pass + recordClone + recordPass + packages, "has no migrated result", ""},
 		{"no migrated clone", base, pass + recordPass + failure + packages, "no passing test against a candidate-migrated database", ""},
@@ -203,6 +214,10 @@ func TestComparePublishedReplayRuns(t *testing.T) {
 			if !strings.Contains(out.String(), excluded) {
 				t.Errorf("output did not explain the exact-catalog exclusion: %q", out.String())
 			}
+			const equivalent = "TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase not covered: exact catalog-equivalence assertion"
+			if !strings.Contains(out.String(), equivalent) || !strings.Contains(out.String(), "private database is upgraded only through the old catalog") {
+				t.Errorf("output did not explain the exact schema comparison exclusion: %q", out.String())
+			}
 			if tc.wantError == "" && err != nil || tc.wantError != "" && (err == nil || !strings.Contains(err.Error(), tc.wantError)) {
 				t.Errorf("result = %v, want %q", err, tc.wantError)
 			}
@@ -210,5 +225,60 @@ func TestComparePublishedReplayRuns(t *testing.T) {
 				t.Errorf("output = %q, want %q", out.String(), tc.wantOutput)
 			}
 		})
+	}
+}
+
+func TestReplayExcludesOnlyTheTwoOldCatalogAssertions(t *testing.T) {
+	t.Parallel()
+	pattern := regexp.MustCompile(replayTestSkip)
+	for name, want := range map[string]bool{
+		"TestMigrateAppliesNothingASecondTime":                          true,
+		"TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase":      true,
+		"TestMigrateAppliesNothingASecondTimeAfterRollback":             false,
+		"TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabaseReads": false,
+		"TestTheUpgradeMarksEachRetiredClaimAsOneWhoseEndKeptItsTask":   false,
+	} {
+		if got := pattern.MatchString(name); got != want {
+			t.Errorf("excluded %s = %t, want %t", name, got, want)
+		}
+	}
+}
+
+func TestReplayKeepsHistoricalClaimAssertionsInAnOrderedFixture(t *testing.T) {
+	t.Parallel()
+	const original = `func TestTheUpgradeMarksEachRetiredClaimAsOneWhoseEndKeptItsTask(t *testing.T) {
+	for token, want := range map[string]bool{
+		"legion-legion-legion-2-implementer": true,
+		"legion-legion-legion-2-planner":     false,
+		"legion-legion-legion-2-tester":      false,
+	} {
+		c, found, err := st.ReadClaim(ctx, claim.Token(token))
+		if err != nil || !found || c.EndKeptTask != want {
+			t.Fatal(err, want)
+		}
+	}
+}`
+	const expected = `func TestTheUpgradeMarksEachRetiredClaimAsOneWhoseEndKeptItsTask(t *testing.T) {
+	for _, fixture := range []struct {
+		token string
+		want bool
+	}{
+		{"legion-legion-legion-2-implementer", true},
+		{"legion-legion-legion-2-planner", false},
+		{"legion-legion-legion-2-tester", false},
+	} {
+		token, want := fixture.token, fixture.want
+		c, found, err := st.ReadClaim(ctx, claim.Token(token))
+		if err != nil || !found || c.EndKeptTask != want {
+			t.Fatal(err, want)
+		}
+	}
+}`
+	if got := orderHistoricalClaimFixtures(original); got != expected {
+		t.Errorf("ordered fixture = %s\nwant %s", got, expected)
+	}
+	unrelated := strings.Replace(original, "TestTheUpgradeMarksEachRetiredClaimAsOneWhoseEndKeptItsTask", "TestAnotherHistoricalFixture", 1)
+	if got := orderHistoricalClaimFixtures(unrelated); got != unrelated {
+		t.Error("the overlay changed a different historical test")
 	}
 }
