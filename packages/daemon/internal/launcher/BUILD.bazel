@@ -206,6 +206,7 @@ go_test(
         "sessionpeer_linux_test.go",
         "sessionpeer_test.go",
         "testpg_disk_test.go",
+        "testpg_recovery_test.go",
         "testpg_reset_line_test.go",
         "testpg_test.go",
         "virtual_test.go",

@@ -11,6 +11,8 @@ import (
 	"reflect"
 	"slices"
 
+	"github.com/sjawhar/envoy/dispatchwire/invocations"
+	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -33,6 +35,12 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(askroutes.OpenAskOwner{}):               "OpenAskItemOwner",
 	reflect.TypeOf(displaymodel.MyAnswerItem{}):            "MyAnswerRow",
 	reflect.TypeOf(core.Page[displaymodel.MyAnswerItem]{}): "PageOfMyAnswerRow",
+	reflect.TypeOf(issues.Actor{}):                         "IssueStateActor",
+	reflect.TypeOf(issues.ActorAct{}):                      "IssueStateActorAct",
+	reflect.TypeOf(issues.ActorOrigin{}):                   "IssueStateActorOrigin",
+	reflect.TypeOf(issues.StateInput{}):                    "IssueStateInput",
+	reflect.TypeOf(invocations.Response{}):                 "InvocationRead",
+	reflect.TypeOf(invocations.Step{}):                     "InvocationStep",
 	reflect.TypeOf(issueWorkflowRead{}):                    "IssueWorkflowSnapshot",
 
 	reflect.TypeOf(core.AcceptedComment{}):          "AcceptSuggestionResponse",
