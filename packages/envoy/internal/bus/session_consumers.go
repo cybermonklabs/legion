@@ -94,12 +94,15 @@ var ErrSessionConsumerNotFound = errors.New("bus: no session consumer")
 var ErrNoSessionConsumerName = errors.New("bus: a session id no consumer can be named after")
 
 // UnconfirmedCreateError is the error of a restart that has a new consumer for its session and
-// either could not give it the restart's filter, where it adopted it, or did not read after the
-// create that the stream is the one the consumer's start names. A consumer is created by the
+// either could not give it the restart's filter, where it adopted it, or read after the create that
+// the stream is another than the one the consumer's start names, or that it has no identity. A start
+// that names no stream, as an adopted consumer's, always gives it. A consumer is created by the
 // stream's name, so a stream made again since the restart's plan takes it, and that stream's
-// sequences name other messages. The read proves only that the stream was still the planned one
-// when it was answered. The consumer exists whatever the cause, so the caller keeps what Start
-// says of it, and pulls nothing on Start: the next restart reads the stream again.
+// sequences name other messages. A read that fails proves nothing, and a restart whose start names a
+// stream goes on with it: another listener's relay can take a message from the new consumer
+// meanwhile, and one more restart would have it sent again. The consumer exists whatever the cause,
+// so the caller keeps what Start says of it, and pulls nothing on Start: the next restart reads the
+// stream again.
 type UnconfirmedCreateError struct {
 	Start SessionConsumerStart
 	cause error
@@ -113,7 +116,7 @@ func (e *UnconfirmedCreateError) Unwrap() error { return e.cause }
 
 // ErrStreamUnconfirmed is an UnconfirmedCreateError's cause where the stream has an identity and
 // it is not the one the start names, or the start names none, as that of a consumer whose create
-// was never answered does. A stream with no identity gives ErrNoStreamID.
+// was never answered does.
 var ErrStreamUnconfirmed = errors.New("bus: a created session consumer's stream is not the one its start names")
 
 var ErrNoStreamID = fmt.Errorf("bus: %s carries no %s metadata", Stream, StreamIDMetadataKey)
@@ -383,7 +386,9 @@ type SessionConsumerStart struct {
 
 // GapFloor is the floor that Gap was judged from. Where a restart keeps a consumer that another process
 // made again meanwhile, it is the floor of the consumer that the restart read first, whose messages the
-// session was owed, and AckFloor is the new consumer's own. Everywhere else the two are the same.
+// session was owed, and AckFloor is the new consumer's own. Everywhere else the two are the same, also
+// once OnItsStream has moved such a start to another stream, where the first consumer's floor names
+// other messages.
 func (start SessionConsumerStart) GapFloor() uint64 {
 	if start.MadeAgain {
 		return start.readFloor
@@ -518,7 +523,8 @@ func (s *SessionConsumers) UpdateFilter(ctx context.Context, sessionID string, s
 // again answers the first update of a consumer with a copy from its own start (nats-server's
 // consumer.initialInfo): another creation time, and the settings from before the update. So an answer
 // that lacks a setting that the update sent, or its mark in Description, names no other consumer, and
-// the answer to the update that shortens AckWait tells only whether a pull request waits. A replacement
+// the answer to the update that shortens AckWait tells only whether a pull request waits and whether the
+// consumer is gone. A replacement
 // starts after the floor first read, whatever floor an answer shows: an older filter from a third
 // process can have let a waiting pull request pass a message before one that it confirmed.
 //
@@ -825,9 +831,16 @@ func (start SessionConsumerStart) replacing(prior *jetstream.ConsumerInfo) Sessi
 	return start.withPrior(prior)
 }
 
+const createdStreamReadMost = time.Second
+
 func (s *SessionConsumers) createdOnItsStream(ctx context.Context, start SessionConsumerStart) error {
-	state, err := s.streamState(ctx)
+	reading, cancel := clock.WithShownTimeout(s.client.ownClock(), ctx, createdStreamReadMost)
+	defer cancel()
+	state, err := s.streamState(reading)
 	if err != nil {
+		if start.StreamID != "" {
+			return nil
+		}
 		return err
 	}
 	id, err := state.streamID()

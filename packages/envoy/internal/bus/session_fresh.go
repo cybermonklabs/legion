@@ -432,10 +432,11 @@ func (s *SessionConsumers) freshInfo(ctx context.Context, sessionID string) (*je
 // (SessionConsumerStart.PriorDelivered), and reports Redeliver where that predecessor had delivered
 // messages awaiting an acknowledgement, which the replacement delivers again. A current Step 0
 // published for an open operation is the fixed mode's create at the start a failed restart left
-// pending: no prior consumer and no Redeliver. Either is answered only once the stream is read as
-// the one its start names, and is an UnconfirmedCreateError otherwise. A candidate the server
-// already held names no stream, so the restart that adopts it is always one, whether or not it
-// could give the consumer its filter, and the next restart keeps the consumer.
+// pending: no prior consumer and no Redeliver. The stream is read after either. Its start is answered
+// where that read finds the stream it names, and where the read fails; it is an UnconfirmedCreateError
+// where the read finds another stream, or one with no identity. A candidate the server already held
+// names no stream, so the restart that adopts it is always one, whether or not it could give the
+// consumer its filter, and the next restart keeps the consumer.
 func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID string, subjects []string, drops restartDrops) (SessionConsumerStart, error) {
 	filters, err := freshTarget(sessionID, subjects)
 	if err != nil {

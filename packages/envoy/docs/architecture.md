@@ -131,11 +131,11 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   An update answers the consumer's creation time, so where the filter's update or the second of the two names another time than the one read, the restart goes on with the consumer that the answer describes, its ack floor and its delivered position: those it read are the deleted consumer's, and a relay that took them for the new one's would forget which messages the session has completed.
   It sends no further request for it: the messages that the new consumer has unconfirmed come once the relay restarts again (`relayRequeueRepeats`), or once their ack wait has passed.
   Such an answer counts only where it shows everything that the update sent: the filter, the other settings and, where the update carries one, its mark in the consumer's description.
-  A single server that started again answers a consumer's first update with everything as it was at its start, the time of that start as the consumer's creation, and then the restart goes on with what it read; for the same reason the answer to the first of the two updates of `AckWait` tells the restart only whether a pull request waits.
+  A single server that started again answers a consumer's first update with everything as it was at its start, the time of that start as the consumer's creation, and then the restart goes on with what it read; for the same reason the answer to the first of the two updates of `AckWait` tells the restart only whether a pull request waits, and that the consumer is gone.
   Where the restart then deletes that consumer and creates it again, it starts after the floor that it read first, or after the last delivered message where the last answer shows none that awaits an acknowledgement, and no answer's floor counts: an older filter that a third process put on the new consumer can have let a waiting pull request pass a message before one that it confirmed.
   So what the new consumer had confirmed can come again.
   Where the restart keeps that consumer, it judges whether the stream has lost messages of the session from the floor that it read first (`GapFloor`).
-  The relay then reads the stream once more, for at most a second, after it has set the filter, and where the stream was replaced before that consumer was made, the start takes the new stream's identity and sequences (`bus.Client.OnItsStream`).
+  The relay then reads the stream once more, for at most a second, after it has set the filter, and where the stream was replaced before that consumer was made, the start takes the new stream's identity and sequences, and judges that loss from the new consumer's own floor (`bus.Client.OnItsStream`).
   A read that fails, or a stream newer than the consumer, leaves the start as it was.
   Where the server answers the first of the two that the consumer is gone, the restart makes its own at the floor it read, whatever the second answers, and deletes a consumer that another listener made meanwhile, so that session can be sent messages again.
   A restart deletes the consumer and creates it again at its ack floor only where the consumer has delivered past the stream's end, where the server answers an update that the consumer is gone, where a message awaits an acknowledgement and either a pull request waits, the filter changed or the probe's message is outside it, or where a pull request still waits after a pull of this listener's own relay ended and the server may still hold its request, in this receive term or in the one before (`sessionRelays.mayMeetOwnRequest`), or where a pull request waits and either the probe's message is outside the filter or a relay that found no consumer looks again (`sessionRelays.restart`, `run.unfollowed`, `run.missingUntil`).
@@ -1202,16 +1202,20 @@ Every other first receipt counts as `received`, and a later receipt for the same
 In one case a later receipt in the same relay counts again: the server lost the session's consumer, and a registration made it again from a start below messages that the relay had completed and a floor had passed, because it had no resume point or because the session's resume record lowered its start.
 The relay has forgotten those messages by then, and its boundary stays where it was, because no create of the relay's own made that consumer.
 So each of them comes again and counts a receipt and `done` a second time: the receipt is `received` above the boundary, and a hand-over receipt at or below it.
-`PriorDelivered` is the consumer's delivered position as a start read it, or, where the start had messages put back, as its last update answered.
+`PriorDelivered` is the consumer's delivered position as a start read it, or, where the start had messages put back or another process made the consumer again meanwhile, as an update answered.
 `LostDelivered` is the highest delivered position of the consumers that the same restart read before that one on the same stream, where another process made the session's consumer again meanwhile; only the classification of copies reads it.
 Only fixed names have it.
 Both classify copies and never receipts: a first send of the relay at or below the largest such position of its starts on that same stream counts as `redelivered`, and after a restart that found its stream replaced, so does one at or below the old consumer's position.
 No boundary from another stream classifies a new stream's messages, and no other prior-delivered position does.
 A consumer is created by the stream's name, so a restart that creates one reads the stream's identity again after the create.
-Where that read fails, or finds another stream than the start names or none, the restart starts no pull and is retried (`bus.UnconfirmedCreateError`), as it is where a consumer it adopted could not be given its filter, so messages of a stream made again between the restart's plan and its create are not counted under the old stream's identity, where a done sequence would fold them and hold back their role receipts.
+Where that read finds another stream than the start names, or one with no identity, the restart starts no pull and is retried (`bus.UnconfirmedCreateError`), as it is where a consumer it adopted could not be given its filter, so messages of a stream made again between the restart's plan and its create are not counted under the old stream's identity, where a done sequence would fold them and hold back their role receipts.
 The read is a check and no binding: it says nothing of a stream made again after it was answered.
+It takes at most a second, and where it is refused or gets no answer, a start that names a stream goes on as it is.
+Another listener's session can be working on a message that it took from the new consumer meanwhile, and one more restart would have that message sent again.
+The start of a consumer that the restart adopted names no stream, so that restart is retried whatever the read answers.
 The consumer exists whether or not the restart can use it, so a create that gives the relay no start still counts its restart, invalidates the registration and checks the filter against the stored row, and the relay's next start takes its boundary and its gap from that create (`relayLooks`).
 That check writes nothing where the row has not changed since the restart read it, so a filter an adopted consumer was not given is written by the next start that keeps it, before its pull.
+It has what is left of the restart's time, and at least a second where the restart succeeded or ended with a `bus.UnconfirmedCreateError` (`relaySettleLeast`).
 A start that keeps that consumer has the replaced one's creation and sends, which judge the relay's move; a start on the stream the create named has its last sequence for the boundary, its `PriorDelivered`, its `LostDelivered` and its gap.
 A start's gap stays with the relay until a published frame of that stream carries it (`relayRecord.gapStream`), since the server moves a consumer created below the stream's first message up to it, and a later start of that consumer finds no gap.
 A copy of a message another relay framed counts as a first send, not as `redelivered`, when this relay has not sent it before, receives it as delivery 1, and holds it at a sequence above every delivered position its starts read, since no record across listeners says that an earlier relay framed it.
@@ -1224,7 +1228,7 @@ It also comes after a restart of the relay that forgot what the lost consumer ha
 
 - With fixed names, a restart that finds the consumer gone and goes round again because another process wrote the session's resume record first, and then keeps another process's consumer.
 
-- With fixed names, a restart during which other processes make the consumer again twice: it keeps the delivered position of the first one alone.
+- With fixed names, a restart during which other processes make the consumer again twice: it keeps the delivered position of the consumer that it read first alone.
   All messages count so that only an earlier relay had sent, that nobody had confirmed, and that the new consumer delivers for the first time.
   What this relay sent itself still counts right, and no message is lost, sent twice or refused.
 
@@ -1900,10 +1904,11 @@ A consumer is known by its creation time.
 A listener relays a session from the first bind of its receive term until that term ends, while the session's entry names consumer delivery on its machine and the listener does not run with `ENVOY_NO_SESSION_CONSUMER_GRANT=true`, whether or not a relay of the session runs.
 
 It looks at these points, each time at a read made under the session's lock that the look still holds, so the looks come in the order of their reads.
-The one read made without that lock is the list of the binding's gain, and a start takes the consumer from it only while no call of this listener on that consumer ended since the list began.
+The one read made without that lock is the list of the binding's gain, and a start takes the consumer from it only where each call of this listener for the session that ended since the list began found exactly the listed consumer, by its name and its creation time.
 
 - each start of its relay, at the consumer that the start read and at the one it ends on;
-  the first start after the binding's gain takes the consumer from the gain's list, or reads it again (`consumerLooks.hasCalled`);
+  the first start after the binding's gain takes the consumer from the gain's list, or reads it again (`consumerLooks.listStands`);
+  where a registration that this listener serves makes the listed consumer again before that start, the start reads it again, and a message that another listener's session is already working on is sent once more: nothing is lost, and nothing comes again after it was confirmed;
 
 - a start of its relay that finds no consumer;
 
@@ -1996,7 +2001,7 @@ A NATS server that runs in no cluster and starts again during a restart can make
 That takes a second event: another process makes the consumer again between the restart's two updates of `AckWait`, or another process's restart has just set `AckWait` back, so that the server's old copy shows exactly the settings that this restart sent.
 The start then names a wrong creation time, and until the relay's next start:
 
-- `envoy_session_consumer_restarts_total` counts a replacement under `other` that never happened, and one more once the true time is found.
+- `envoy_session_consumer_restarts_total` counts a replacement under `other`, which in the second of these orders never happened, and one more once the true time is found.
 
 - After a pause the relay starts again after the last confirmed message, so unconfirmed messages can come once more.
 

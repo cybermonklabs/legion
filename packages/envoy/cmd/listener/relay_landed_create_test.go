@@ -152,22 +152,31 @@ func (r *landedCreateRig) restart(t *testing.T) landedRestart {
 	return landedRestart{start: start, pull: pull, outcome: outcome}
 }
 
-func (r *landedCreateRig) restartUnread(t *testing.T, answer []byte) landedRestart {
+func (r *landedCreateRig) restartReading(t *testing.T, answer []byte, reading func()) landedRestart {
 	t.Helper()
-	refuse := refuseStreamReadAfterCreate(t, r.stall, r.deps.consumers.consumers, r.admin, answer)
-	if answer == nil {
-		refuse = func() {
-			testwait.Next(t, "the restart to read the stream after its create", &r.stall.dropped, func(request droppedRequest) bool { return request.subject == "$JS.API.STREAM.INFO."+bus.Stream })
-			r.fake.Set(r.fake.Now().Add(relayRestartCallBudget()))
-		}
-	}
+	const read = "$JS.API.STREAM.INFO." + bus.Stream
+	r.stall.pass(`"subjects_filter"`)
+	r.deps.consumers.consumers.SetCreateFault(func(string) error {
+		r.deps.consumers.consumers.SetCreateFault(nil)
+		r.stall.stallFirst(1, read)
+		return nil
+	})
 	restarted := make(chan landedRestart, 1)
 	go func() {
 		start, pull, outcome := r.relays.restart(testwait.Context(t), r.run)
 		restarted <- landedRestart{start: start, pull: pull, outcome: outcome}
 	}()
-	refuse()
+	dropped := testwait.Next(t, "the restart to read the stream after its create", &r.stall.dropped, func(request droppedRequest) bool { return request.subject == read })
+	reading()
+	if answer != nil {
+		answerDropped(t, r.admin, dropped, answer)
+	}
 	return testwait.Receive(t, "the restart to end", restarted)
+}
+
+func (r *landedCreateRig) restartMisread(t *testing.T) landedRestart {
+	t.Helper()
+	return r.restartReading(t, anotherStreamAnswer, func() {})
 }
 
 func (r *landedCreateRig) requireReadings(t *testing.T, wrote []map[string]any, run string, boundary uint64, readings ...uint64) {
@@ -255,18 +264,16 @@ func (r *landedCreateRig) leaveStartBelowFirst(t *testing.T) contracts.Envelope 
 	return later
 }
 
-// A create that lands gives the session a new consumer whether or not the restart can then confirm
-// the stream it stands on. The restart counts it, invalidates the registration and checks the
-// filter against the stored row, and starts no pull. The relay's next start writes the filter
-// where it is still wrong, before it pulls, and has what the create decided: the facts of the
+// A create that lands gives the session a new consumer also where the stream is then read as another
+// than the planned one, or names no identity. The restart counts it, invalidates the registration and
+// checks the filter against the stored row, and starts no pull. The relay's next start writes the
+// filter where it is still wrong, before it pulls, and has what the create decided: the facts of the
 // consumer where that start keeps it, and those of its positions where that start is on the stream
 // the create named.
 func TestALandedCreateKeepsItsFactsForTheRelaysNextStart(t *testing.T) {
 	t.Parallel()
 	const (
-		unreadable    = "the stream's read is not decodable"
-		refused       = "the stream's read is refused"
-		unanswered    = "the stream's read gets no answer within the restart's time"
+		misread       = "the stream's read names another stream"
 		anotherStream = "the stream is made again before the create"
 		nameless      = "the stream names no identity"
 		namelessStart = "the stream names no identity at the relay's first start either"
@@ -278,7 +285,7 @@ func TestALandedCreateKeepsItsFactsForTheRelaysNextStart(t *testing.T) {
 		recovered     = "an earlier restart's create is recovered, and its consumer cannot be given its filter"
 	)
 	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
-		rows := []string{unreadable, refused, unanswered, anotherStream, nameless, namelessStart, anotherCreate, ended, belowFirst, filterHeld}
+		rows := []string{misread, anotherStream, nameless, namelessStart, anotherCreate, ended, belowFirst, filterHeld}
 		if mode == consumernames.ModeFresh {
 			rows = append(rows, uncorrected, recovered)
 		}
@@ -299,12 +306,6 @@ func TestALandedCreateKeepsItsFactsForTheRelaysNextStart(t *testing.T) {
 				before, began := r.pulls(), streamLastSeq(t, r.harness.client)
 				var failed landedRestart
 				switch row {
-				case unreadable:
-					r.deps.consumers.afterStoredRowRead = addTopic
-					failed = r.restartUnread(t, []byte("{"))
-				case unanswered:
-					r.deps.consumers.afterStoredRowRead = addTopic
-					failed = r.restartUnread(t, nil)
 				case anotherStream, nameless, namelessStart:
 					if row != anotherStream {
 						r.nameStream(t, "")
@@ -322,7 +323,7 @@ func TestALandedCreateKeepsItsFactsForTheRelaysNextStart(t *testing.T) {
 					failed = r.restart(t)
 				case belowFirst:
 					r.leaveStartBelowFirst(t)
-					failed = r.restartUnread(t, leaderlessStreamAnswer)
+					failed = r.restartMisread(t)
 				case uncorrected, recovered:
 					r.createThen(t, replaced.Config, 3, []string{contracts.LegacyAgentSubject("ses_landed_create_other")}, answerLost)
 					if row == recovered {
@@ -353,7 +354,7 @@ func TestALandedCreateKeepsItsFactsForTheRelaysNextStart(t *testing.T) {
 					failed = r.restart(t)
 				default:
 					r.deps.consumers.afterStoredRowRead = addTopic
-					failed = r.restartUnread(t, leaderlessStreamAnswer)
+					failed = r.restartMisread(t)
 				}
 				r.deps.consumers.afterStoredRowRead = nil
 				created := r.info(t)
@@ -370,7 +371,7 @@ func TestALandedCreateKeepsItsFactsForTheRelaysNextStart(t *testing.T) {
 				if view.started {
 					t.Errorf("the restart that gives the relay no start started it: %+v", view)
 				}
-				if row == unreadable || row == refused || row == unanswered {
+				if row == misread {
 					if !slices.Contains(created.Config.FilterSubjects, heldAdded) {
 						t.Errorf("the created consumer filters %q, want the topic stored since the restart's read, %s", created.Config.FilterSubjects, heldAdded)
 					}
@@ -423,7 +424,7 @@ func TestALandedCreateKeepsItsFactsForTheRelaysNextStart(t *testing.T) {
 				var filter []string
 				r.relays.beforeStartRecord = func(observationPoint) { filter = r.info(t).Config.FilterSubjects }
 				next := r.restart(t)
-				if row != unreadable && row != refused && row != unanswered && row != anotherCreate && !slices.Equal(filter, replaced.Config.FilterSubjects) {
+				if row != misread && row != anotherCreate && !slices.Equal(filter, replaced.Config.FilterSubjects) {
 					t.Errorf("the consumer filters %q when the relay starts on it, before its pull; want the session's own, %q", filter, replaced.Config.FilterSubjects)
 				}
 				if next.pull == nil || next.start.StreamID != r.streamID(t) {
@@ -462,6 +463,75 @@ func TestALandedCreateKeepsItsFactsForTheRelaysNextStart(t *testing.T) {
 				wrote := r.requireRestarts(t, "after the next start", map[string]float64{consumerRestartRedeliver: redelivering}, records)
 				r.requireReadings(t, wrote, r.run.id, read, readings...)
 				requireCounts(t, r.met, outcomeCounts{moveSeries(moveBinding): 1})
+			})
+		}
+	}
+}
+
+// A read of the stream after a restart's create that fails leaves the relay its start. Another
+// listener's pull takes the unconfirmed message from the new consumer during that read, and its
+// session works on it, so it comes once. The restart still sets the newest filter, also where the read
+// used up its time. Control: a restart that starts no pull after such a read is made again, and has
+// the message sent again.
+func TestAFailedReadOfTheStreamAfterACreateStartsTheRelay(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
+		for _, row := range []struct {
+			name   string
+			answer []byte
+			passes time.Duration
+		}{
+			{name: "is refused", answer: leaderlessStreamAnswer},
+			{name: "is not decodable", answer: []byte("{")},
+			{name: "gets no answer for a second", passes: time.Second},
+			{name: "gets no answer within the restart's time", passes: relayRestartCallBudget()},
+		} {
+			t.Run(fmt.Sprintf("names %s, the read %s", mode, row.name), func(t *testing.T) {
+				t.Parallel()
+				r, replaced := newLandedCreateRig(t, mode)
+				planned, other := r.streamID(t), r.otherProcess(t, mode)
+				r.deps.consumers.afterStoredRowRead = func() {
+					if _, err := r.harness.registry.Upsert(store.Interest{SessionID: landedCreateSession}, []string{heldAdded}); err != nil {
+						t.Errorf("store a newer row for the session: %v", err)
+					}
+				}
+				var held uint64
+				next := r.restartReading(t, row.answer, func() {
+					r.deps.consumers.afterStoredRowRead = nil
+					pull, err := other.Pull(testwait.Context(t), landedCreateSession, r.info(t).Name)
+					if err != nil {
+						t.Fatalf("pull on another listener's behalf: %v", err)
+					}
+					msg, err := pull.Next(testwait.Context(t))
+					if err != nil {
+						t.Fatalf("take the unconfirmed message on another listener's behalf: %v", err)
+					}
+					held = msg.StreamSeq
+					pull.Stop()
+					testwait.Until(t, "the other listener's request to leave the consumer", func() (int, bool) {
+						waiting := r.info(t).NumWaiting
+						return waiting, waiting == 0
+					})
+					r.fake.Set(r.fake.Now().Add(row.passes))
+				})
+				if held == 0 || r.info(t).Created.Equal(replaced.Created) {
+					t.Fatalf("the plant did not take: the restart kept the consumer created at %s, and the other listener took message %d", replaced.Created, held)
+				}
+				if next.pull == nil {
+					t.Errorf("the restart whose read of the stream failed = %+v, want a pull", next)
+					next = r.restart(t)
+				}
+				if next.pull == nil || !next.start.Created || next.start.StreamID != planned {
+					t.Fatalf("the restart = %+v, want a pull by a consumer it created on the stream %s", next, planned)
+				}
+				if filter := r.info(t).Config.FilterSubjects; !slices.Contains(filter, heldAdded) {
+					t.Errorf("the created consumer filters %q, want the topic stored since the restart's read, %s", filter, heldAdded)
+				}
+				_, later := storeAs(t, r.relayRig, landedCreateSession, "later-")
+				if msg, err := next.pull.Next(testwait.Context(t)); err != nil || msg.StreamSeq != later {
+					t.Fatalf("the relay is sent message %d, %v; want %d, since the other listener's session works on %d", msg.StreamSeq, err, later, held)
+				}
+				r.requireRestarts(t, "after the restart", map[string]float64{consumerRestartRedeliver: 1}, 1)
 			})
 		}
 	}
@@ -767,7 +837,7 @@ func TestTheGapOfAReplacementFinishedForAnotherProcessWaitsForAStart(t *testing.
 			r.relays.looks.forget(landedCreateSession)
 			var first landedRestart
 			if answered {
-				first = r.restartUnread(t, []byte("{"))
+				first = r.restartMisread(t)
 			} else {
 				r.createThen(t, replaced.Config, replaced.AckFloor.Stream+1, replaced.Config.FilterSubjects, answerLost)
 				first = r.restart(t)

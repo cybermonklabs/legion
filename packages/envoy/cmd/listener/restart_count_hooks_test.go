@@ -136,17 +136,26 @@ func restartUpdateRows() []restartRow {
 			r.starts(t)
 			requireNow(t, r, lost)
 		}},
-		{name: "the consumer is gone at the first of the two updates of the relay's restart, the second gets no answer, and nobody makes it", only: consumernames.ModeFresh, want: []countedRestart{{reason: lost, raises: true}}, play: func(t *testing.T, r *restartRig) {
-			held := r.leavesMessage(t)
+		{name: "the consumer is gone at the first of the two updates of the relay's restart, the second gets no answer, and a registration makes it", only: consumernames.ModeFresh, want: []countedRestart{{reason: lost, from: byRegistration}}, play: func(t *testing.T, r *restartRig) {
+			r.leavesMessage(t)
 			gone, consumers := r.info(t), r.deps.consumers.consumers
 			second := "$JS.API.CONSUMER.CREATE." + bus.Stream + "." + gone.Name
 			consumers.SetRequeueFault(func() bool { r.vanishes(t); return false })
 			defer consumers.SetRequeueFault(nil)
 			consumers.SetRequeueHold(func(context.Context) error { r.stall.stall(second); return nil })
 			defer consumers.SetRequeueHold(nil)
-			r.createsAfterFloor(t, gone, held)
-			r.stall.stall()
+			restarted := make(chan landedRestart, 1)
+			go func() {
+				start, pull, outcome := r.relays.restart(testwait.Context(t), r.run)
+				restarted <- landedRestart{start: start, pull: pull, outcome: outcome}
+			}()
 			testwait.Next(t, "the second update of the consumer that is gone to get no answer", &r.stall.dropped, func(request droppedRequest) bool { return strings.HasPrefix(request.subject, second) })
+			r.fake.Set(r.fake.Now().Add(bus.SessionConsumerCallTimeout))
+			if failed := testwait.Receive(t, "the restart to end", restarted); failed.pull != nil {
+				t.Fatalf("the plant did not take: the restart whose second update got no answer = %+v", failed)
+			}
+			r.stall.stall()
+			r.registers(t)
 			requireNow(t, r, lost)
 		}},
 		{name: "the consumer is gone at the first of the two updates of the relay's restart, and another process makes it and writes the session's resume record before the restart does", only: consumernames.ModeFixed, want: []countedRestart{{reason: lost}}, play: func(t *testing.T, r *restartRig) {

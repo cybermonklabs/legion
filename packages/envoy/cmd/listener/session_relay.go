@@ -1718,8 +1718,10 @@ func (m *sessionRelays) relayReturned(ctx context.Context, run *relayRun) {
 // consumer as that burst listed it (relayRun.listed): when the restart would keep it unchanged
 // (bus.SessionConsumers.KeepListed), the relay takes no turn and sends no call before it pulls,
 // and its mark is the one taken before that list (relayRun.listedAt), recorded before the release
-// as well. Where a call of this listener on that consumer ended since the list began, the restart
-// reads the consumer again (consumerLooks.hasCalled).
+// as well. Where a call of this listener on the session's consumer ended since the list began, the
+// restart reads the consumer again, unless each such call found exactly the listed one
+// (consumerLooks.listStands): that read can find a message that another listener's session works on, and
+// the restart then has it sent again.
 //
 // The observation build holds the restart at relay-before-restart, before the start call and
 // before it takes a turn or the session's lock, and at relay-after-restart-before-pull, once the
@@ -1738,7 +1740,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	if listed := run.listed; listed != nil {
 		run.attemptedAt.Store(run.listedAt)
 		unlock := m.delivery.locks.lock(sessionID)
-		if m.looks.hasCalled(sessionID) {
+		if !m.looks.listStands(sessionID, listed.Name, listed.Created) {
 			listed = nil
 		}
 		run.dropList()

@@ -101,7 +101,7 @@ func TestARestartWhoseConsumerIsRemovedUnderItLosesNoMessage(t *testing.T) {
 // A session's first consumer was reserved, with its start, and is not made yet. A restart finds none, and
 // the read of the session's record after that gets no answer, so the restart fails. The filter's correction
 // after it gives the reservation up, and the consumer that is made next still begins at the saved start.
-// Control: a create that takes its start from the stream begins after the session's message.
+// Control: a create that forgets the saved start begins at the names' own, before an earlier message.
 func TestAConsumerMadeAfterAFailedRecordReadBeginsAtTheSavedStart(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -110,6 +110,7 @@ func TestAConsumerMadeAfterAFailedRecordReadBeginsAtTheSavedStart(t *testing.T) 
 	store, ctx := selectionStore(t, conn), testwait.Context(t)
 	const session = "ses_open_first_create"
 	filters := []string{contracts.LegacyAgentSubject(session)}
+	publishStored(t, owner, filters[0], "before the saved start")
 	first := publishStored(t, owner, filters[0], "first")
 	op := &consumernames.Op{Kind: consumernames.OpCreate, Owner: "another process", Candidate: consumernames.FreshName(SessionConsumerNamePrefix), ReservedAt: time.Now().Add(-time.Minute)}
 	if _, err := store.Write(ctx, session, consumernames.Record{Start: first, Op: op}, 0); err != nil {

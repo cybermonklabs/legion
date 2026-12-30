@@ -824,10 +824,10 @@ func (r *madeAgainRig) leavePullWaiting(t *testing.T, session, name string) {
 
 // A consumer is created by the stream's name, so a stream made again after a restart planned its
 // consumer takes that consumer. The restart then fails, rather than answer the old stream's
-// identity for the new stream's messages. So does one whose read of the identity after the create
-// fails, and one that adopts a consumer whose create it had no answer to or no record of, whose
-// start names no stream. The next restart answers the stream the consumer stands on. Control: a stream that stands
-// is answered at once.
+// identity for the new stream's messages. So does one that finds no identity after the create, and one
+// that adopts a consumer whose create it had no answer to or no record of, whose start names no
+// stream. The next restart answers the stream the consumer stands on. Control: a stream that stands is
+// answered at once, and so is the planned one where the read of the identity after the create fails.
 func TestARestartAnswersOnlyTheStreamItsConsumerStandsOn(t *testing.T) {
 	t.Parallel()
 	const (
@@ -862,7 +862,6 @@ func TestARestartAnswersOnlyTheStreamItsConsumerStandsOn(t *testing.T) {
 					want = ErrStreamUnconfirmed
 					r.onceBeforeCreate(func() { r.replaceStream(t) })
 				case unread:
-					want = context.Canceled
 					r.afterCreate(true, cancel)
 				case unnamed:
 					want = context.Canceled
@@ -878,9 +877,9 @@ func TestARestartAnswersOnlyTheStreamItsConsumerStandsOn(t *testing.T) {
 					})
 				}
 				start, err := r.consumers.RestartAtFloor(ctx, session, filters)
-				if row == stands {
-					if err != nil || start.StreamID != planned || !start.Created {
-						t.Fatalf("the restart = %+v, %v; want a consumer created on %s", start, err, planned)
+				if want == nil {
+					if err != nil || start.StreamID != planned || !start.Created || !start.Redeliver || start.PriorSent != 1 || (ctx.Err() != nil) != (row == unread) {
+						t.Fatalf("the restart = %+v, %v; want a consumer created on %s, with what the one before had sent", start, err, planned)
 					}
 					return
 				}

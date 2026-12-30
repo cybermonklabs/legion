@@ -812,13 +812,8 @@ func testAConsumerARestartRecreatedIsAnsweredAtItsNewStart(t *testing.T, refused
 	old := c.a.startSeq(t, s.id)
 	var recreated []func()
 	if refused {
-		refuse := refuseStreamReadAfterCreate(t, stall, c.a.deps.consumers.consumers, testnats.Connect(t, url), leaderlessStreamAnswer)
-		recreated = append(recreated, func() {
-			refuse()
-			retry := relayClock.Now().Add(relayRetryFirst)
-			relayClock.AwaitArmedAt(t, "the restart's retry", retry)
-			relayClock.Set(retry)
-		})
+		refuse := refuseStreamReadAfterCreate(t, stall, c.a.deps.consumers.consumers, testnats.Connect(t, url))
+		recreated = append(recreated, refuse)
 	}
 	c.recreateAtFloor(t, s, relayClock, recreated...)
 	start := c.a.startSeq(t, s.id)

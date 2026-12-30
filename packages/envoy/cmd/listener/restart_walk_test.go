@@ -222,7 +222,7 @@ func (w *walk) dropsList() {
 
 func (w *walk) startsFirst() []string {
 	listed, at := w.listed, w.listedAt
-	trusted := w.p.listIsTrue()
+	trusted := w.p.listIsTrue(listed)
 	w.dropsList()
 	if trusted {
 		if a, kept := w.keepsListed(listed); kept {

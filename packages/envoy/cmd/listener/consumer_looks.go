@@ -263,7 +263,16 @@ type consumerLooks struct {
 	seen      map[string]*consumerSeen
 	latest    map[string]*relayLooks
 	holds     int
-	called    map[string]struct{}
+	called    map[string]calledConsumer
+}
+
+type calledConsumer struct {
+	name    string
+	created time.Time
+}
+
+func (c calledConsumer) is(name string, created time.Time) bool {
+	return !created.IsZero() && c.name == name && c.created.Equal(created)
 }
 
 func (l *consumerLooks) seenLocked(sessionID string, look consumerLook) (seen *consumerSeen, finds bool) {
@@ -303,7 +312,7 @@ func (l *consumerLooks) look(sessionID string, look consumerLook) {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.calledLocked(sessionID)
+	l.calledLocked(sessionID, calledConsumer{name: look.start.Name, created: look.start.CreatedAt})
 	if l.onLook != nil {
 		l.onLook(look)
 	}
@@ -546,7 +555,7 @@ func (l *consumerLooks) holdCalls() (release func()) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.holds++; l.called == nil {
-		l.called = map[string]struct{}{}
+		l.called = map[string]calledConsumer{}
 	}
 	return sync.OnceFunc(func() {
 		l.mu.Lock()
@@ -557,10 +566,14 @@ func (l *consumerLooks) holdCalls() (release func()) {
 	})
 }
 
-func (l *consumerLooks) calledLocked(sessionID string) {
-	if l.called != nil {
-		l.called[sessionID] = struct{}{}
+func (l *consumerLooks) calledLocked(sessionID string, found calledConsumer) {
+	if l.called == nil {
+		return
 	}
+	if before, called := l.called[sessionID]; called && !before.is(found.name, found.created) {
+		found = calledConsumer{}
+	}
+	l.called[sessionID] = found
 }
 
 func (l *consumerLooks) calls(sessionID string) {
@@ -569,12 +582,12 @@ func (l *consumerLooks) calls(sessionID string) {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.calledLocked(sessionID)
+	l.calledLocked(sessionID, calledConsumer{})
 }
 
-func (l *consumerLooks) hasCalled(sessionID string) bool {
+func (l *consumerLooks) listStands(sessionID, name string, created time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	_, called := l.called[sessionID]
-	return called
+	found, called := l.called[sessionID]
+	return !called || found.is(name, created)
 }
