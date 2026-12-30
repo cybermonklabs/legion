@@ -15,6 +15,7 @@ import (
 	pgx "github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -52,6 +53,7 @@ type ApiRouteFieldsForTest struct {
 	Successor           Successor
 	Version             ApiVersion
 	Columns             bool
+	Ref                 RouteRef
 	RouteRow            RouteRow
 }
 
@@ -60,6 +62,8 @@ type ApiRouteForTest = ApiRoute
 var ApiRoutePolicyForTest = ApiRoute.Policy
 
 func ApiRouteRefForTest(v *ApiRoute) *RouteRef { return &v.Ref }
+
+var ApiRouteRefusalFormForTest = ApiRoute.RefusalFormForAPI
 
 func ApiRouteRouteRowForTest(v *ApiRoute) RouteRow { return v.RouteRow }
 
@@ -236,8 +240,6 @@ const CiSupersededFailureForTest = ciSupersededFailure
 const CloseOutcomeClosedForTest = closeOutcomeClosed
 
 const CloseOutcomeRefusedForTest = closeOutcomeRefused
-
-var CodePairForTest = CodePair
 
 var CollectDeclaredMembersForTest = collectDeclaredMembers
 
@@ -685,6 +687,12 @@ const MessageDeliveryColumnsForTest = MessageDeliveryColumns
 
 type MessageRecoveryForTest = MessageRecovery
 
+type MountFieldsForTest struct {
+	Policy  *apirefusal.RoutePolicy
+	Route   *ApiRoute
+	Version ApiVersion
+}
+
 type MyReviewsReadForTest = MyReviewsRead
 
 func NamedTargetDocumentForTest(v *NamedTarget) string { return v.Document }
@@ -696,7 +704,7 @@ var NearCopyCheckNotMadeForTest = nearCopyCheckNotMade
 const NearCopyNotMadeBoundForTest = NearCopyNotMadeBound
 
 func NewApiRouteForTest(f ApiRouteFieldsForTest) *ApiRoute {
-	return &ApiRoute{ApproveApprovalAsks: f.ApproveApprovalAsks, ApproveStates: f.ApproveStates, Delegation: f.Delegation, Successor: f.Successor, Version: f.Version, Columns: f.Columns, RouteRow: f.RouteRow}
+	return &ApiRoute{ApproveApprovalAsks: f.ApproveApprovalAsks, ApproveStates: f.ApproveStates, Delegation: f.Delegation, Successor: f.Successor, Version: f.Version, Columns: f.Columns, Ref: f.Ref, RouteRow: f.RouteRow}
 }
 
 func NewCheckStatePullRequestForTest(f CheckStatePullRequestFieldsForTest) *checkStatePullRequest {
@@ -727,6 +735,10 @@ func NewLiveKindForTest(f LiveKindFieldsForTest) *LiveKind {
 
 func NewLiveSubscriptionStreamForTest(f LiveSubscriptionStreamFieldsForTest) *LiveSubscriptionStream {
 	return &LiveSubscriptionStream{Socket: f.Socket}
+}
+
+func NewMountForTest(f MountFieldsForTest) *Mount {
+	return &Mount{Policy: f.Policy, Route: f.Route, Version: f.Version}
 }
 
 func NewParentChangeForTest(f ParentChangeFieldsForTest) *parentChange {
@@ -1060,8 +1072,6 @@ func RelaySubscriptionEventsForTest(v *RelaySubscription) <-chan RelayedEvent { 
 func RelaySubscriptionHeadForTest(v *RelaySubscription) int64 { return v.Head }
 
 type RelayedEventForTest = RelayedEvent
-
-var RenderCodeForTest = RenderCode
 
 var ReplayKeptMembersForTest = replayKeptMembers
 
@@ -1423,6 +1433,8 @@ type StateTargetFieldsForTest struct {
 type StatusChangeAnswerForTest = StatusChangeAnswer
 
 type StatusChangeEntryForTest = StatusChangeEntry
+
+type StatusChangeRecoveryForTest = StatusChangeRecovery
 
 type StepPathForTest = StepPath
 
