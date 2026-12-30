@@ -313,6 +313,9 @@ func (s *server) decisionEntriesForSpec(ctx context.Context, who model.Actor, ke
 	if err != nil {
 		return nil, nil, err
 	}
+	if err := s.concealDecisionPlanReferences(ctx, tx, entries, decided); err != nil {
+		return nil, nil, err
+	}
 	if err := decisionDeciderTitles(ctx, tx, entries); err != nil {
 		return nil, nil, fmt.Errorf("name the deciders of the decisions of %s: %w", key, err)
 	}
@@ -366,6 +369,27 @@ func (s *server) decisionEntriesForSpec(ctx context.Context, who model.Actor, ke
 		registerBlockTree(reader, pmdoc.DisplayLatest, &decisions[index].TextTree, decisions[index].Text, called[compatNodes[index]])
 	}
 	return entries, decisions, nil
+}
+
+func (s *server) concealDecisionPlanReferences(ctx context.Context, q queryer, entries []decisionEntry, decided []displaymodel.Decision) error {
+	var texts []*string
+	for i := range entries {
+		for j := range entries[i].Readings {
+			if text := entries[i].Readings[j].Text; text != nil {
+				texts = append(texts, text)
+			}
+		}
+	}
+	for i := range decided {
+		if decided[i].NodeKind == refs.BlockNodeKind {
+			texts = append(texts, &decided[i].Text)
+		}
+		for j := range decided[i].Links {
+			texts = append(texts, &decided[i].Links[j].To.Text)
+		}
+	}
+	_, err := s.concealPlanPieces(ctx, q, texts)
+	return err
 }
 
 func (s *server) entryFootnotes(ctx context.Context, entries []decisionEntry, reader *displayTreeReader) map[decisionEntryNode]blockTreeSource {

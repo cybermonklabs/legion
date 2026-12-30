@@ -121,6 +121,10 @@ func (s *server) readReferences(
 				return graphReferencesRead{}, false
 			}
 			footnotes := s.readGraphFootnotes(r.Context(), node, nil, trees, &prefixes)
+			if err := s.concealGraphPlanReferences(r.Context(), &node, nil, nil); err != nil {
+				s.writeHandlerError(w, r, err)
+				return graphReferencesRead{}, false
+			}
 			reader := s.readDisplayTrees(r.Context(), trees)
 			answer := graphReferencesRead{Node: graphNodeRead{GraphNode: node}, Edges: []graphEdgeRead{}, UnknownKinds: unknownKinds}
 			answer.Node.shape(reader, footnotes, prefixes)
@@ -190,15 +194,50 @@ func (s *server) readReferences(
 		return graphReferencesRead{}, false
 	}
 	footnotes := s.readGraphFootnotes(r.Context(), node, edges, trees, &prefixes)
+	hidden := s.graphExcerptsHidden(listed, trees)
+	if err := s.concealGraphPlanReferences(r.Context(), &node, edges, hidden); err != nil {
+		s.writeHandlerError(w, r, err)
+		return graphReferencesRead{}, false
+	}
 	reader := s.readDisplayTrees(r.Context(), trees)
 	answer := graphReferencesRead{
 		Node:         graphNodeRead{GraphNode: node},
-		Edges:        graphEdgeReads(edges, trees, footnotes.excerpts, s.graphExcerptsHidden(listed, trees)),
+		Edges:        graphEdgeReads(edges, trees, footnotes.excerpts, hidden),
 		UnknownKinds: unknownKinds,
 	}
 	answer.Node.shape(reader, footnotes, prefixes)
 	reader.resolve()
 	return answer, true
+}
+
+func (s *server) concealGraphPlanReferences(ctx context.Context, node *model.GraphNode, edges []refs.Edge, hidden map[int][]int) error {
+	var texts []*string
+	if _, ofDocument := graphDocumentBlock(*node, ""); ofDocument {
+		texts = append(texts, &node.Text)
+		if node.Pin != nil {
+			texts = append(texts, &node.Pin.Text)
+		}
+	}
+	ofNode := len(texts)
+	var excerpted []int
+	for index, edge := range edges {
+		if edge.Excerpt == nil {
+			continue
+		}
+		if _, ofDocument := graphDocumentBlock(edge.Node, edge.Excerpt.BlockID); ofDocument {
+			texts, excerpted = append(texts, &edge.Excerpt.Text), append(excerpted, index)
+		}
+	}
+	projections, err := s.concealPlanPieces(ctx, s.deps.Store.Pool, texts)
+	if err != nil || projections == nil {
+		return err
+	}
+	for at, index := range excerpted {
+		for i, start := range hidden[index] {
+			hidden[index][i] = projections[ofNode+at].projectOffset(start)
+		}
+	}
+	return nil
 }
 
 func isGeneratedStatusReference(node *model.GraphNode) bool {
@@ -678,39 +717,16 @@ func (s *server) blockReferenceNode(ctx context.Context, who model.Actor, query 
 		if err != nil {
 			return model.GraphNode{}, err
 		}
-		answer, err := pinnedBlockNode(ctx, pool, who, document, node, current, query.ID, ref)
-		if err != nil {
-			return model.GraphNode{}, err
-		}
-		pinned := answer.Pin.Text
-		answer.Pin.Text, err = s.visiblePlanMarkdown(ctx, pool, pinned)
-		if err != nil {
-			return model.GraphNode{}, err
-		}
-		if answer.Text == pinned {
-			answer.Text = answer.Pin.Text
-		} else {
-			answer.Text, err = s.visiblePlanMarkdown(ctx, pool, answer.Text)
-			if err != nil {
-				return model.GraphNode{}, err
-			}
-		}
-		return answer, nil
+		return pinnedBlockNode(ctx, pool, who, document, node, current, query.ID, ref)
 	}
 	node, current, err := s.blockWithText(ctx, who, query.ID)
 	if err != nil {
 		return node, err
 	}
 	if !current {
-		node, err = s.movedBlockNode(ctx, who, query.ID, ref, document)
-		if err != nil {
-			return node, err
-		}
+		return s.movedBlockNode(ctx, who, query.ID, ref, document)
 	}
-	if _, documentBlock := graphDocumentBlock(node, ""); documentBlock {
-		node.Text, err = s.visiblePlanMarkdown(ctx, pool, node.Text)
-	}
-	return node, err
+	return node, nil
 }
 
 func (s *server) blockWithText(ctx context.Context, who model.Actor, address string) (model.GraphNode, bool, error) {

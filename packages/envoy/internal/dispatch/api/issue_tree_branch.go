@@ -207,7 +207,7 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 	}
 	source := issuetree.NewStoreSource(tx, key, who, viewer)
 	if asked.view == "plan" {
-		s.writeIssuePlan(w, r, key, source, asked)
+		s.writeIssuePlan(w, r, key, tx, source, asked)
 		return
 	}
 	position := issuetree.Position{Kind: "issue", ID: key}
@@ -300,9 +300,23 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 		refusal.retryAfter = blockIndexOwedRetryAfter
 		err = refusal
 	}
+	if err == nil {
+		err = s.concealTreePlanReferences(ctx, tx, answer.Nodes)
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, answer)
+}
+
+func (s *server) concealTreePlanReferences(ctx context.Context, q store.Queryer, nodes []displaymodel.IssueTreeNode) error {
+	var texts []*string
+	for i := range nodes {
+		if nodes[i].Kind == "block" {
+			texts = append(texts, &nodes[i].Text)
+		}
+	}
+	_, err := s.concealPlanPieces(ctx, q, texts)
+	return err
 }

@@ -191,6 +191,16 @@ func (s *server) wholeID(
 func (s *server) writeIDPrefixError(w http.ResponseWriter, r *http.Request, err error) {
 	var ambiguous *refs.ErrPrefixAmbiguous
 	if errors.As(err, &ambiguous) {
+		var firstLines []*string
+		for index := range ambiguous.Candidates {
+			if candidate := &ambiguous.Candidates[index]; candidate.Kind == "block" {
+				firstLines = append(firstLines, &candidate.FirstLine)
+			}
+		}
+		if _, err := s.concealPlanPieces(r.Context(), s.deps.Store.Pool, firstLines); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 		writeAmbiguousID(w, r, ambiguous)
 		return
 	}

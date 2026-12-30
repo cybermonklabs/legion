@@ -387,6 +387,19 @@ func (s *server) listIssueProposed(w http.ResponseWriter, r *http.Request) {
 	}
 	wantsTrees := wantsDisplayTrees(r)
 	footnotes := s.proposedFootnotes(ctx, targets, resolved, wantsTrees)
+	var excerpts []*string
+	for _, node := range resolved {
+		if node.Excerpt == nil {
+			continue
+		}
+		if _, ofDocument := graphDocumentBlock(node.Node, node.Excerpt.BlockID); ofDocument {
+			excerpts = append(excerpts, &node.Excerpt.Text)
+		}
+	}
+	if _, err := s.concealPlanPieces(ctx, pool, excerpts); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	read := issueProposed{Issue: key, Nodes: []proposedNode{}}
 	shapeBuilt(wantsTrees, func(trees *displayTreeReader) {
 		for _, target := range targets {
