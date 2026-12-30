@@ -255,3 +255,22 @@ func TestDeclaredGraphDigestTracksOnlyTheDeclaredGraph(t *testing.T) {
 		})
 	})
 }
+
+func TestTheGraphDigestTakesAClosedHubWithItsLink(t *testing.T) {
+	t.Parallel()
+	open := newHub(t)
+	closed, _ := closeHub(t, open)
+	openDigest, closedDigest := graphDigest(t, open), graphDigest(t, closed)
+	require.NotEqual(t, openDigest, closedDigest)
+	opened, err := natslayout.OpenHub(closed)
+	require.NoError(t, err)
+	require.Equal(t, openDigest, graphDigest(t, opened))
+
+	pieces := linkPieces(t, closed)
+	for _, part := range []string{"the listener of the link", "the account HUB_LINK", "the crossings of the link"} {
+		t.Run("without "+part, func(t *testing.T) {
+			require.NotEmpty(t, pieces[part])
+			require.NotEqual(t, closedDigest, graphDigest(t, without(t, closed, pieces[part]...)))
+		})
+	}
+}

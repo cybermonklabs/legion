@@ -1,0 +1,15 @@
+# nats-hub-link-account-not-in-the-digest: the digest of the declared graph leaves out the link's account, so a closed hub whose servers lack it, or hold another, passes for the declared one.
+# package: ./natslayout/
+# must fail: TestTheGraphDigestTakesAClosedHubWithItsLink/without_the_account_HUB_LINK
+--- a/packages/envoy/natslayout/graph_digest.go
++++ b/packages/envoy/natslayout/graph_digest.go
+@@ -38,6 +38,9 @@
+ 			return "", errGraphConfiguration
+ 		}
+ 		for name, raw := range block {
++			if name == HubLinkAccount {
++				continue
++			}
+ 			fields, ok := raw.(map[string]any)
+ 			if !ok {
+ 				return "", errGraphConfiguration

@@ -1125,6 +1125,14 @@ func operatorPrepare() []string {
 	)
 }
 
+var barrierBuckets = []string{
+	"envoy_interests", "envoy_sessions", "envoy_known_sessions", "legion_agents", "envoy_dpop_proofs", "envoy_roles", "envoy_ci_state",
+	"envoy_merge_state", "envoy_private_projects", "envoy_role_leases", "envoy_role_succession", "envoy_presence", "envoy_webhook_redelivery",
+	"envoy_last_seen", "envoy_refusals", "envoy_session_consumers", "envoy_consumer_repairs", "envoy_session_marks", "envoy_fanout",
+	"envoy_fanout_liveness", "envoy_session_positions", "envoy_context_records", "envoy_transfers", "envoy_sender_budget", "envoy_listener",
+	"legion_tasks",
+}
+
 func operatorHeld() []string {
 	publish := append(operatorPrepare(),
 		"$JS.API.STREAM.CREATE.ENVOY_HOLD_BARRIER",
@@ -1150,7 +1158,6 @@ func operatorHeld() []string {
 			"$JS.SNAPSHOT.ACK.KV_"+b+".>",
 			"$JS.API.STREAM.RESTORE.KV_"+b,
 			"$JS.SNAPSHOT.RESTORE.KV_"+b+".*",
-			"$KV."+b+".hold.barrier.*",
 		)
 	}
 	publish = append(publish,
@@ -1175,9 +1182,16 @@ func operatorHeld() []string {
 			"$JS.SNAPSHOT.RESTORE."+s+".*",
 		)
 	}
+	publish = append(publish, "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier")
+	for _, b := range barrierBuckets {
+		publish = append(publish, "$KV."+b+".hold.barrier")
+		if b == "envoy_session_marks" {
+			publish = append(publish, "$JS.API.STREAM.MSG.GET.KV_"+b, "$JS.API.STREAM.MSG.DELETE.KV_"+b)
+		} else {
+			publish = append(publish, "$JS.API.STREAM.PURGE.KV_"+b)
+		}
+	}
 	return append(publish,
-		"notifications.envoy.hold.barrier",
-		"notifications.envoy.mailbox.hold.barrier",
 		"notifications.envoy.agentinput.cut",
 		"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
 		"$KV.envoy_role_leases.accounts.moved",

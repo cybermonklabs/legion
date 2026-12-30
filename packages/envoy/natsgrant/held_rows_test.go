@@ -83,6 +83,46 @@ func TestEveryOtherGrantIsDeniedTheBarriers(t *testing.T) {
 	}
 }
 
+// Beside the held operator no entry of natsgrant.Builders, in any phase, may publish the barrier of a
+// stream or of the role leases, and one that may publish another bucket's writes that whole bucket. That
+// is no harm: the hold takes the sequence of its own put's acknowledgement as the store's floor, which
+// another put on the key does not move. The map names those writers, so that a new one shows here.
+func TestOnlyWhoWritesAWholeBucketMayAlsoWriteItsHoldBarrier(t *testing.T) {
+	t.Parallel()
+	writers := map[string][]string{}
+	for _, builder := range natsgrant.Builders() {
+		name, grant := builder.Name, builder.Grant
+		if heldOperator(name) {
+			continue
+		}
+		for _, barrier := range []string{holdBarrier, mailboxBarrier, leaseBarrier} {
+			require.False(t, serverPublishes(grant, barrier), "%s publishes %s", name, barrier)
+		}
+		for _, bucket := range barrierBuckets {
+			if serverPublishes(grant, "$KV."+bucket+".hold.barrier") {
+				require.Contains(t, grant.Publish, "$KV."+bucket+".>", "%s publishes the hold's barrier of %s and not the whole bucket", name, bucket)
+				writers[bucket] = append(writers[bucket], name)
+			}
+		}
+	}
+	fullListeners := []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost"}
+	listeners := append([]string{"Edge"}, fullListeners...)
+	everyListenerBucket := append([]string{"Dispatch", "Edge", "Host"}, fullListeners...)
+	require.Equal(t, map[string][]string{
+		"envoy_interests":          everyListenerBucket,
+		"envoy_sessions":           everyListenerBucket,
+		"envoy_known_sessions":     everyListenerBucket,
+		"envoy_dpop_proofs":        everyListenerBucket,
+		"envoy_roles":              everyListenerBucket,
+		"envoy_ci_state":           everyListenerBucket,
+		"envoy_merge_state":        everyListenerBucket,
+		"legion_agents":            everyListenerBucket,
+		"envoy_consumer_repairs":   listeners,
+		"envoy_session_consumers":  fullListeners,
+		"envoy_webhook_redelivery": {"Dispatch"},
+	}, writers)
+}
+
 // For a sample subject of each family the publisher census finds a client publishing, each Legion
 // lane and the agent and role lanes, each listener-built entry of natsgrant.Builders publishes it
 // exactly as that entry without the denies of a barrier does: they refuse no such subject.
@@ -132,6 +172,10 @@ var heldStreams = []string{
 	"KV_envoy_session_consumers", "KV_envoy_interests", "KV_envoy_roles", "KV_envoy_sessions",
 	"KV_envoy_known_sessions", "KV_envoy_ci_state", "KV_legion_agents", "KV_envoy_dpop_proofs",
 	"KV_envoy_webhook_redelivery", "KV_envoy_role_leases", "ENVOY_CI_COPIES",
+	"KV_envoy_merge_state", "KV_envoy_private_projects", "KV_envoy_role_succession", "KV_envoy_presence", "KV_envoy_listener",
+	"KV_envoy_last_seen", "KV_envoy_refusals", "KV_legion_tasks", "KV_envoy_fanout", "KV_envoy_fanout_liveness",
+	"KV_envoy_consumer_repairs", "KV_envoy_session_positions", "KV_envoy_context_records", "KV_envoy_session_marks",
+	"KV_envoy_transfers", "KV_envoy_sender_budget",
 }
 
 var operatorHeldShared = []string{
@@ -252,7 +296,9 @@ func TestEveryHeldEntryIsAttributed(t *testing.T) {
 		"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS":        "ENVOY_NOTIFICATIONS",
 		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*":       "ENVOY_NOTIFICATIONS",
 		"$JS.SNAPSHOT.RESTORE.KV_envoy_roles.*":             "KV_envoy_roles",
-		"$KV.envoy_roles.hold.barrier.*":                    "KV_envoy_roles",
+		"$KV.envoy_roles.hold.barrier":                      "KV_envoy_roles",
+		"$JS.API.STREAM.PURGE.KV_envoy_roles":               "KV_envoy_roles",
+		"$JS.API.STREAM.MSG.DELETE.KV_envoy_session_marks":  "KV_envoy_session_marks",
 		"$JS.API.STREAM.CREATE.ENVOY_HOLD_BARRIER":          "ENVOY_HOLD_BARRIER",
 		"notifications.envoy.mailbox.hold.barrier":          "ENVOY_MAILBOXES",
 		"notifications.envoy.agentinput.cut":                "ENVOY_NOTIFICATIONS",

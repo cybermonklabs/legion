@@ -1,0 +1,15 @@
+# nats-hold-barrier-purge-not-held: the held operator may put the barrier on a bucket and not purge it again.
+# package: ./internal/cipher/natscallout/
+# must fail: TestEachHoldBarrierIsOneOperatorUsersAlone
+# must fail: TestTheHeldOperatorPutsAndRemovesTheBarrierOfItsOwnStoresAlone/hub-in-use
+--- a/packages/envoy/natsgrant/held_rows.go
++++ b/packages/envoy/natsgrant/held_rows.go
+@@ -52,7 +52,7 @@
+ 		legiontasks.Bucket,
+ 	} {
+ 		stream := kvStream + bucket
+-		removal := []string{jsAPI + "STREAM.PURGE." + stream}
++		var removal []string
+ 		if topology.DeniesPurge(stream) {
+ 			removal = []string{jsAPI + "STREAM.MSG.GET." + stream, jsAPI + "STREAM.MSG.DELETE." + stream}
+ 		}

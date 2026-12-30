@@ -32,17 +32,7 @@ func SessionMarks(identity string, owners ...string) (Store, error) {
 	if _, err := native.EncodeComplete(native.Complete{Store: identity}); err != nil {
 		return Store{}, fmt.Errorf("topology: the store of marks under identity %q: %w", identity, err)
 	}
-	marks := bucketStream(&nats.KeyValueConfig{
-		Bucket:   SessionMarksBucket,
-		History:  1,
-		MaxBytes: sessionMarksMaxBytes,
-		Storage:  nats.FileStorage,
-		Replicas: 3,
-	})
-	marks.DenyDelete = false
-	marks.DenyPurge = true
-	marks.AllowRollup = false
-	marks.AllowMsgTTL = true
+	marks := sessionMarksStream()
 	marks.Metadata = map[string]string{consumernames.StreamIdentityMetadataKey: identity}
 	store := Store{
 		Stream: &marks,
@@ -57,6 +47,21 @@ func SessionMarks(identity string, owners ...string) (Store, error) {
 		store.Consumers = append(store.Consumers, readers[0].Consumer)
 	}
 	return store, nil
+}
+
+func sessionMarksStream() nats.StreamConfig {
+	marks := bucketStream(&nats.KeyValueConfig{
+		Bucket:   SessionMarksBucket,
+		History:  1,
+		MaxBytes: sessionMarksMaxBytes,
+		Storage:  nats.FileStorage,
+		Replicas: 3,
+	})
+	marks.DenyDelete = false
+	marks.DenyPurge = true
+	marks.AllowRollup = false
+	marks.AllowMsgTTL = true
+	return marks
 }
 
 // OwnerReader is the fixed reader of one owner in one stream.

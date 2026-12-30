@@ -1,0 +1,16 @@
+# nats-hub-link-client-closed-in: CloseHub closes a file that lets a client in past the auth service.
+# package: ./natslayout/
+# must fail: TestAHubThatLetsAClientInHoldsNoLink/the_render_with_static_users
+# must fail: TestAHubThatLetsAClientInHoldsNoLink/a_client_without_a_credential
+--- a/packages/envoy/natslayout/hub_link.go
++++ b/packages/envoy/natslayout/hub_link.go
+@@ -66,9 +66,6 @@
+ 	}
+ 	if held, _ := hub.closedParts(); len(held) > 0 {
+ 		return "", fmt.Errorf("natslayout: this auth.conf already holds %s", strings.Join(held, ", "))
+-	}
+-	if err := hub.admitsNoClient(); err != nil {
+-		return "", err
+ 	}
+ 	pieces, err := hub.closingPieces(linkKey)
+ 	if err != nil {

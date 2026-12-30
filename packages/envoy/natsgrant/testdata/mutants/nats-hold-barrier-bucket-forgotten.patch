@@ -1,0 +1,13 @@
+# nats-hold-barrier-bucket-forgotten: HoldBarrier does not know the bucket of the sessions' positions, so nobody holds a right to its barrier.
+# package: ./natslayout/
+# must fail: TestEachStoreHasItsHoldBarrierOrSaysItHasNone
+--- a/packages/envoy/natsgrant/held_rows.go
++++ b/packages/envoy/natsgrant/held_rows.go
+@@ -44,7 +44,6 @@
+ 		native.MarksBucket,
+ 		native.FanoutBucket,
+ 		topology.FanoutLivenessBucket,
+-		native.PositionsBucket,
+ 		native.ContextRecordsBucket,
+ 		native.TransfersBucket,
+ 		topology.SenderBudgetBucket,
