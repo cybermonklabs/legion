@@ -67,6 +67,7 @@ import { gotoIssue, presetChooser, presetMenu } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
 import { rowSnooze } from "./keyboard-inbox";
 import { modKey } from "./keyboard-palette";
+import { inboxRead } from "./pick-writes";
 import { hasReadingPane, isPhone } from "./reading-pane";
 import { navigateInApp } from "./sends";
 import { expandedState, settledState, settledValue } from "./settled";
@@ -1411,6 +1412,27 @@ test("a panel with no room under its trigger opens over it, and one with room on
   await expect.poll(place(filter, filterPanel)).toBe("over its trigger, cut, in the window");
 });
 
+async function projectListDrawn(page: Page, rows: number): Promise<void> {
+  const main = page.getByTestId("main-content");
+  await expect(main.getByTestId("issues-table-status")).toContainText("in Legion's queue");
+  await expect(
+    main.getByRole("table", { exact: true, name: "Project issues table" })
+  ).toHaveAttribute("aria-rowcount", String(rows + 1));
+  await expect(main.locator("[data-issue-row]").first()).toBeVisible();
+  await expect(main.getByText("Checking for an architecture…")).toHaveCount(0);
+  await settledValue(
+    "the place of the list's filter button and the height of the page",
+    async () => {
+      await nextFrames(page);
+      return control(controlRow(main), CONTROL.panelTrigger).evaluate((node) => [
+        node.getBoundingClientRect().top,
+        document.documentElement.scrollHeight,
+      ]);
+    },
+    { intervals: [0] }
+  );
+}
+
 // SLOW(>=2s): twenty issues seeded, and a panel opened in a window too low for one of its rows.
 // If this test fails because it is brittle, delete it.
 test("a panel with room for no row on either side of its trigger opens with its first control whole, as the page scrolls to give it that, at 390 @firefox @webkit", async ({
@@ -1420,6 +1442,7 @@ test("a panel with room for no row on either side of its trigger opens with its 
   await createProject({ key: "CORE", name: "Core" });
   for (let row = 0; row < 20; row++) await createIssue({ project: "CORE", title: `Row ${row}` });
   await page.goto("/projects/CORE/issues");
+  await projectListDrawn(page, 20);
   const main = page.getByTestId("main-content");
   const trigger = control(controlRow(main), CONTROL.panelTrigger);
   const at = await trigger.boundingBox();
@@ -1459,6 +1482,7 @@ test("a panel stays in the window with the focus when the page scrolls its trigg
   await createProject({ key: "CORE", name: "Core" });
   for (let row = 0; row < 20; row++) await createIssue({ project: "CORE", title: `Row ${row}` });
   await page.goto("/projects/CORE/issues");
+  await projectListDrawn(page, 20);
   const main = page.getByTestId("main-content");
   const trigger = control(controlRow(main), CONTROL.panelTrigger);
   const panel = await openFilterPanel(page, main);
@@ -3126,13 +3150,17 @@ test("at 390 px narrowings over one line scroll nothing in the bar sideways and 
   ] as const) {
     const at = `${name} at 390x664 with narrowings over one line`;
     const firstRow = page.locator(rows).first();
+    const drawn = async () => {
+      await expect(firstRow).toBeVisible();
+      await expect(page.getByText("Checking for an architecture…")).toHaveCount(0);
+    };
     await page.goto(address);
-    await expect(firstRow).toBeVisible();
+    await drawn();
     await resetScroll(page, firstRow);
     // One read is the measure: the list is drawn with no narrowing, scrolled to its top.
     const plain = await topOf(firstRow);
     await page.goto(narrowed);
-    await expect(firstRow).toBeVisible();
+    await drawn();
     if (name === "Inbox") {
       const options = page.getByRole("button", { exact: true, name: "Inbox options" });
       await expect(options).toHaveAccessibleDescription("16 active filters");
@@ -4613,7 +4641,7 @@ test("the Inbox bar's Snooze with the Inbox's own read held lands while the read
   const held = Promise.withResolvers<void>();
   page.on("requestfinished", (request) => unanswered.delete(request));
   page.on("requestfailed", (request) => unanswered.delete(request));
-  await page.route(/\/api\/v1\/inbox(?:\?|$)/u, async (route) => {
+  await page.route(inboxRead, async (route) => {
     unanswered.add(route.request());
     heldNow += 1;
     await held.promise;
@@ -4633,7 +4661,7 @@ test("the Inbox bar's Snooze with the Inbox's own read held lands while the read
   await expect(page.locator(`[data-inbox-row="${lower}"]`)).toHaveCount(0);
   held.resolve();
   await expect.poll(() => heldNow, { timeout: 15_000 }).toBe(0);
-  await page.unroute(/\/api\/v1\/inbox(?:\?|$)/u);
+  await page.unroute(inboxRead);
   await expect.poll(() => unanswered.size, { timeout: 15_000 }).toBe(0);
   await nextFrames(page);
   await expect(landing).toBeFocused();

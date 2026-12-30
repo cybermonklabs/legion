@@ -1,0 +1,19 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "applied": {
+      "type": "string"
+    },
+    "key": {
+      "type": "string"
+    },
+    "step": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "step",
+    "applied"
+  ],
+  "type": "object"
+}

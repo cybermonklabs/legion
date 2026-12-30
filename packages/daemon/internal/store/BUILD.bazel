@@ -49,6 +49,7 @@ go_library(
         "task_wait.go",
         "task_workflow_import.go",
         "task_workflow_prepared_basis.go",
+        "taskway.go",
         "tree_lifecycle.go",
         "update_asks.go",
         "volume_notices.go",
@@ -68,6 +69,7 @@ go_library(
         "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/pods",
         "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/store/migrations",
         "//packages/daemon/internal/store/noticelog",
         "//packages/daemon/internal/store/storetext",
@@ -107,6 +109,7 @@ go_test(
         "resources:memory:1000",
         "x86_64",
     ],  # keep
+    tools = ["postgresql"],  # keep
     deps = [
         "//packages/daemon/internal/capabilities",
         "//packages/daemon/internal/claim",
