@@ -129,10 +129,10 @@ func TestAProtectedProjectRefusesEachUnauthorizedStopAndKeepsEachLawfulOne(t *te
 // verification, each in a fresh one-tree project: the current controller's park where both of
 // Dispatch's gates are on, and an ordinary session's park, which Dispatch accepts only where both
 // gates are off. The idle rig cannot reach verification through a real merge, so each trial writes the
-// child's daemon record into verifying with a pending close-wait check, as the checker-wait test does
-// on its live rig. That record is the only seeded state: each park is a real write to Dispatch under
-// the writer's own proven session. The controller's park keeps the verification, stopped and with its
-// wait; the ordinary session's park ends it.
+// child's daemon record into verifying, with the issue's own state verifying and a pending close-wait
+// check, as the checker-wait test does on its live rig. That record is the only seeded state: each park
+// is a real write to Dispatch under the writer's own proven session. The controller's park keeps the
+// verification, stopped and with its wait; the ordinary session's park ends it.
 func TestOnlyTheCurrentControllersParkKeepsAVerifyingChildStopped(t *testing.T) {
 	t.Parallel()
 	began := time.Now()
@@ -454,16 +454,16 @@ func (p *protectedParkRig) verifying(t *testing.T, key string) time.Time {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.pool.Exec(t.Context(), `update issues set phase = $2, status = $3, close_wait_since = $4, close_wait = $5 where key = $1`,
-		key, string(phase.Verifying), "testing", entered, wait); err != nil {
+	if _, err := p.pool.Exec(t.Context(), `update issues set phase = $2, status = $3, close_wait_since = $4, close_wait = $5, issue_state = $6 where key = $1`,
+		key, string(phase.Verifying), "testing", entered, wait, string(record.IssueVerifying)); err != nil {
 		t.Fatalf("write %s's daemon record into verifying: %v", key, err)
 	}
 	got := readIssue(t, p.pool, key)
-	t.Logf("seeded: %s's daemon record, which stood in %s at %s, now stands in %s at %s with a close wait since %s on check c-%s, generation %d; Dispatch shows %s",
-		key, read.Phase, read.Status, got.Phase, got.Status, entered.Format(time.RFC3339Nano), key, got.Generation, p.issueRead(t, key).Status)
-	if got.Phase != phase.Verifying || got.Status != "testing" || got.CloseWaitSince == nil || !got.CloseWaitSince.Equal(entered) {
-		t.Fatalf("premise: %s's daemon record stands in %s at %s with a close wait since %v, want verifying at testing since %s",
-			key, got.Phase, got.Status, got.CloseWaitSince, entered)
+	t.Logf("seeded: %s's daemon record, which stood in %s at %s with issue state %q, now stands in %s at %s with issue state %q and a close wait since %s on check c-%s, generation %d; Dispatch shows %s",
+		key, read.Phase, read.Status, read.OwnState, got.Phase, got.Status, got.OwnState, entered.Format(time.RFC3339Nano), key, got.Generation, p.issueRead(t, key).Status)
+	if got.Phase != phase.Verifying || got.Status != "testing" || got.OwnState != record.IssueVerifying || got.CloseWaitSince == nil || !got.CloseWaitSince.Equal(entered) {
+		t.Fatalf("premise: %s's daemon record stands in %s at %s with issue state %q and a close wait since %v, want verifying at testing, issue state verifying, since %s",
+			key, got.Phase, got.Status, got.OwnState, got.CloseWaitSince, entered)
 	}
 	return entered
 }
