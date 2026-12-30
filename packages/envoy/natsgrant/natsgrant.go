@@ -742,7 +742,6 @@ func Daemon() Permissions {
 			githubRateLane,
 		},
 		Subscribe: []string{
-			bus.ExceptionTopicPrefix + contracts.RoleTopicPrefix + ">",
 			listenerwire.GitHubRepositoryCacheSubject,
 			inboxes,
 		},
