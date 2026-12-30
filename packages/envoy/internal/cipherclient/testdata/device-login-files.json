@@ -1,0 +1,240 @@
+[
+  {
+    "name": "minimal",
+    "text": "{\"key\":\"MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgU8NU/VO977ApY7U7hEFAddRrEN16oMoGOXcDvbt8fpChRANCAAQCR+2PTuvJeehD2r6PUUcPOrhM5dbk11GIBPh7NBs80kK04h9PET5JIBRxfWrkLAxvE+h66SKlaPe0nOd3y214\",\"credential_id\":\"fixture-login\",\"refresh_token\":\"fixture-refresh\",\"expires_at\":\"2040-01-02T15:04:05.006Z\",\"broker\":\"https://broker.example\"}",
+    "saved": "{\"key\":\"MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgU8NU/VO977ApY7U7hEFAddRrEN16oMoGOXcDvbt8fpChRANCAAQCR+2PTuvJeehD2r6PUUcPOrhM5dbk11GIBPh7NBs80kK04h9PET5JIBRxfWrkLAxvE+h66SKlaPe0nOd3y214\",\"credential_id\":\"fixture-login\",\"refresh_token\":\"fixture-refresh\",\"expires_at\":\"2040-01-02T15:04:05.006Z\",\"broker\":\"https://broker.example\"}",
+    "want": {
+      "credential_id": "fixture-login",
+      "refresh_token": "fixture-refresh",
+      "expires_at": "2040-01-02T15:04:05.006Z",
+      "broker": "https://broker.example"
+    }
+  },
+  {
+    "name": "every optional field",
+    "text": "{\"key\":\"MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgU8NU/VO977ApY7U7hEFAddRrEN16oMoGOXcDvbt8fpChRANCAAQCR+2PTuvJeehD2r6PUUcPOrhM5dbk11GIBPh7NBs80kK04h9PET5JIBRxfWrkLAxvE+h66SKlaPe0nOd3y214\",\"credential_id\":\"fixture-login <&>   \\\\u2028\",\"refresh_token\":\"fixture-refresh\",\"expires_at\":\"2040-01-02T15:04:05.006Z\",\"broker\":\"https://broker.example\",\"dispatch_scopes\":[\"p0\",\"person\"],\"access_token\":\"fixture-access\",\"access_expires_at\":\"2040-01-02T12:34:56.789Z\",\"access_life_seconds\":301}",
+    "saved": "{\"key\":\"MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgU8NU/VO977ApY7U7hEFAddRrEN16oMoGOXcDvbt8fpChRANCAAQCR+2PTuvJeehD2r6PUUcPOrhM5dbk11GIBPh7NBs80kK04h9PET5JIBRxfWrkLAxvE+h66SKlaPe0nOd3y214\",\"credential_id\":\"fixture-login <&>   \\\\u2028\",\"refresh_token\":\"fixture-refresh\",\"expires_at\":\"2040-01-02T15:04:05.006Z\",\"broker\":\"https://broker.example\",\"dispatch_scopes\":[\"p0\",\"person\"],\"access_token\":\"fixture-access\",\"access_expires_at\":\"2040-01-02T12:34:56.789Z\",\"access_life_seconds\":301}",
+    "want": {
+      "credential_id": "fixture-login <&>   \\u2028",
+      "refresh_token": "fixture-refresh",
+      "expires_at": "2040-01-02T15:04:05.006Z",
+      "broker": "https://broker.example",
+      "dispatch_scopes": [
+        "p0",
+        "person"
+      ],
+      "access_token": "fixture-access",
+      "access_expires_at": "2040-01-02T12:34:56.789Z",
+      "access_life_seconds": 301
+    }
+  },
+  {
+    "name": "empty scope list is distinct from absent",
+    "text": "{\"key\":\"MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgU8NU/VO977ApY7U7hEFAddRrEN16oMoGOXcDvbt8fpChRANCAAQCR+2PTuvJeehD2r6PUUcPOrhM5dbk11GIBPh7NBs80kK04h9PET5JIBRxfWrkLAxvE+h66SKlaPe0nOd3y214\",\"credential_id\":\"fixture-login\",\"refresh_token\":\"fixture-refresh\",\"expires_at\":\"2040-01-02T15:04:05.006Z\",\"broker\":\"https://broker.example\",\"dispatch_scopes\":[]}",
+    "saved": "{\"key\":\"MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgU8NU/VO977ApY7U7hEFAddRrEN16oMoGOXcDvbt8fpChRANCAAQCR+2PTuvJeehD2r6PUUcPOrhM5dbk11GIBPh7NBs80kK04h9PET5JIBRxfWrkLAxvE+h66SKlaPe0nOd3y214\",\"credential_id\":\"fixture-login\",\"refresh_token\":\"fixture-refresh\",\"expires_at\":\"2040-01-02T15:04:05.006Z\",\"broker\":\"https://broker.example\",\"dispatch_scopes\":[]}",
+    "want": {
+      "credential_id": "fixture-login",
+      "refresh_token": "fixture-refresh",
+      "expires_at": "2040-01-02T15:04:05.006Z",
+      "broker": "https://broker.example",
+      "dispatch_scopes": []
+    }
+  },
+  {
+    "name": "date offset and sub-millisecond precision",
+    "text": "{\"key\":\"MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgU8NU/VO977ApY7U7hEFAddRrEN16oMoGOXcDvbt8fpChRANCAAQCR+2PTuvJeehD2r6PUUcPOrhM5dbk11GIBPh7NBs80kK04h9PET5JIBRxfWrkLAxvE+h66SKlaPe0nOd3y214\",\"credential_id\":\"fixture-login\",\"refresh_token\":\"fixture-refresh\",\"expires_at\":\"2040-01-02T17:04:05.006999+02:00\",\"broker\":\"https://broker.example\"}",
+    "saved": "{\"key\":\"MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgU8NU/VO977ApY7U7hEFAddRrEN16oMoGOXcDvbt8fpChRANCAAQCR+2PTuvJeehD2r6PUUcPOrhM5dbk11GIBPh7NBs80kK04h9PET5JIBRxfWrkLAxvE+h66SKlaPe0nOd3y214\",\"credential_id\":\"fixture-login\",\"refresh_token\":\"fixture-refresh\",\"expires_at\":\"2040-01-02T15:04:05.006Z\",\"broker\":\"https://broker.example\"}",
+    "want": {
+      "credential_id": "fixture-login",
+      "refresh_token": "fixture-refresh",
+      "expires_at": "2040-01-02T15:04:05.006Z",
+      "broker": "https://broker.example"
+    }
+  },
+  {
+    "name": "malformed JSON",
+    "text": "}",
+    "error": "the device login AGENT_SECRETS_DEVICE_LOGIN_FILE names (default ~/.config/legion/device-login.json) is not a device login: it does not read as one JSON object"
+  },
+  {
+    "name": "JSON array",
+    "text": "[]",
+    "error": "the device login AGENT_SECRETS_DEVICE_LOGIN_FILE names (default ~/.config/legion/device-login.json) is not a device login: it does not read as one JSON object"
+  },
+  {
+    "name": "credential id is not a string",
+    "text": "{\"key\":\"MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgU8NU/VO977ApY7U7hEFAddRrEN16oMoGOXcDvbt8fpChRANCAAQCR+2PTuvJeehD2r6PUUcPOrhM5dbk11GIBPh7NBs80kK04h9PET5JIBRxfWrkLAxvE+h66SKlaPe0nOd3y214\",\"credential_id\":5,\"refresh_token\":\"fixture-refresh\",\"expires_at\":\"2040-01-02T15:04:05.006Z\",\"broker\":\"https://broker.example\"}",
+    "error": "the device login AGENT_SECRETS_DEVICE_LOGIN_FILE names (default ~/.config/legion/device-login.json): credential_id, refresh_token, broker and an RFC 3339 expires_at are all required"
+  },
+  {
+    "name": "refresh token is empty",
+    "text": "{\"key\":\"MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgU8NU/VO977ApY7U7hEFAddRrEN16oMoGOXcDvbt8fpChRANCAAQCR+2PTuvJeehD2r6PUUcPOrhM5dbk11GIBPh7NBs80kK04h9PET5JIBRxfWrkLAxvE+h66SKlaPe0nOd3y214\",\"credential_id\":\"fixture-login\",\"refresh_token\":\"\",\"expires_at\":\"2040-01-02T15:04:05.006Z\",\"broker\":\"https://broker.example\"}",
+    "error": "the device login AGENT_SECRETS_DEVICE_LOGIN_FILE names (default ~/.config/legion/device-login.json): credential_id, refresh_token, broker and an RFC 3339 expires_at are all required"
+  },
+  {
+    "name": "broker is missing",
+    "text": "{\"key\":\"MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgU8NU/VO977ApY7U7hEFAddRrEN16oMoGOXcDvbt8fpChRANCAAQCR+2PTuvJeehD2r6PUUcPOrhM5dbk11GIBPh7NBs80kK04h9PET5JIBRxfWrkLAxvE+h66SKlaPe0nOd3y214\",\"credential_id\":\"fixture-login\",\"refresh_token\":\"fixture-refresh\",\"expires_at\":\"2040-01-02T15:04:05.006Z\"}",
+    "error": "the device login AGENT_SECRETS_DEVICE_LOGIN_FILE names (default ~/.config/legion/device-login.json): credential_id, refresh_token, broker and an RFC 3339 expires_at are all required"
+  },
+  {
+    "name": "expiry is not a date",
+    "text": "{\"key\":\"MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgU8NU/VO977ApY7U7hEFAddRrEN16oMoGOXcDvbt8fpChRANCAAQCR+2PTuvJeehD2r6PUUcPOrhM5dbk11GIBPh7NBs80kK04h9PET5JIBRxfWrkLAxvE+h66SKlaPe0nOd3y214\",\"credential_id\":\"fixture-login\",\"refresh_token\":\"fixture-refresh\",\"expires_at\":\"not-a-date\",\"broker\":\"https://broker.example\"}",
+    "error": "the device login AGENT_SECRETS_DEVICE_LOGIN_FILE names (default ~/.config/legion/device-login.json): credential_id, refresh_token, broker and an RFC 3339 expires_at are all required"
+  },
+  {
+    "name": "key is not PKCS#8",
+    "text": "{\"key\":\"dGVzdA==\",\"credential_id\":\"fixture-login\",\"refresh_token\":\"fixture-refresh\",\"expires_at\":\"2040-01-02T15:04:05.006Z\",\"broker\":\"https://broker.example\"}",
+    "error": "the device login AGENT_SECRETS_DEVICE_LOGIN_FILE names (default ~/.config/legion/device-login.json): key is not a base64 PKCS#8 key"
+  },
+  {
+    "name": "unexpected curve",
+    "text": "{\"key\":\"MIG2AgEAMBAGByqGSM49AgEGBSuBBAAiBIGeMIGbAgEBBDDYJ702fpxuGNsvDFxvICuNO04ZdpMgriW2UBTP91QUa4mNhVoxVdqbJ2OC/9UHYymhZANiAAQeEwHJZUFPoUmF1Jo2jqCg00+Lhqi8pHawREYk2uK8SmhRO3YcjlGGwnMduRZCx6hwIkVnqlM2NA9uixr1ytQNX7FgPn5SWMkHJ7VT/XDAnvKP7d68kcbkDEwcxyFr/hc=\",\"credential_id\":\"fixture-login\",\"refresh_token\":\"fixture-refresh\",\"expires_at\":\"2040-01-02T15:04:05.006Z\",\"broker\":\"https://broker.example\"}",
+    "error": "the device login AGENT_SECRETS_DEVICE_LOGIN_FILE names (default ~/.config/legion/device-login.json): key is not a P-256 key"
+  },
+  {
+    "name": "null scopes",
+    "text": "{\"key\":\"MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgU8NU/VO977ApY7U7hEFAddRrEN16oMoGOXcDvbt8fpChRANCAAQCR+2PTuvJeehD2r6PUUcPOrhM5dbk11GIBPh7NBs80kK04h9PET5JIBRxfWrkLAxvE+h66SKlaPe0nOd3y214\",\"credential_id\":\"fixture-login\",\"refresh_token\":\"fixture-refresh\",\"expires_at\":\"2040-01-02T15:04:05.006Z\",\"broker\":\"https://broker.example\",\"dispatch_scopes\":null}",
+    "error": "the device login AGENT_SECRETS_DEVICE_LOGIN_FILE names (default ~/.config/legion/device-login.json): dispatch_scopes, where it is given, is a list of distinct Dispatch scopes a sign-in may hold"
+  },
+  {
+    "name": "duplicate scopes",
+    "text": "{\"key\":\"MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgU8NU/VO977ApY7U7hEFAddRrEN16oMoGOXcDvbt8fpChRANCAAQCR+2PTuvJeehD2r6PUUcPOrhM5dbk11GIBPh7NBs80kK04h9PET5JIBRxfWrkLAxvE+h66SKlaPe0nOd3y214\",\"credential_id\":\"fixture-login\",\"refresh_token\":\"fixture-refresh\",\"expires_at\":\"2040-01-02T15:04:05.006Z\",\"broker\":\"https://broker.example\",\"dispatch_scopes\":[\"p0\",\"p0\"]}",
+    "error": "the device login AGENT_SECRETS_DEVICE_LOGIN_FILE names (default ~/.config/legion/device-login.json): dispatch_scopes, where it is given, is a list of distinct Dispatch scopes a sign-in may hold"
+  },
+  {
+    "name": "unknown scope",
+    "text": "{\"key\":\"MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgU8NU/VO977ApY7U7hEFAddRrEN16oMoGOXcDvbt8fpChRANCAAQCR+2PTuvJeehD2r6PUUcPOrhM5dbk11GIBPh7NBs80kK04h9PET5JIBRxfWrkLAxvE+h66SKlaPe0nOd3y214\",\"credential_id\":\"fixture-login\",\"refresh_token\":\"fixture-refresh\",\"expires_at\":\"2040-01-02T15:04:05.006Z\",\"broker\":\"https://broker.example\",\"dispatch_scopes\":[\"unknown-scope\"]}",
+    "error": "the device login AGENT_SECRETS_DEVICE_LOGIN_FILE names (default ~/.config/legion/device-login.json): dispatch_scopes, where it is given, is a list of distinct Dispatch scopes a sign-in may hold"
+  },
+  {
+    "name": "non-string scope",
+    "text": "{\"key\":\"MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgU8NU/VO977ApY7U7hEFAddRrEN16oMoGOXcDvbt8fpChRANCAAQCR+2PTuvJeehD2r6PUUcPOrhM5dbk11GIBPh7NBs80kK04h9PET5JIBRxfWrkLAxvE+h66SKlaPe0nOd3y214\",\"credential_id\":\"fixture-login\",\"refresh_token\":\"fixture-refresh\",\"expires_at\":\"2040-01-02T15:04:05.006Z\",\"broker\":\"https://broker.example\",\"dispatch_scopes\":[false]}",
+    "error": "the device login AGENT_SECRETS_DEVICE_LOGIN_FILE names (default ~/.config/legion/device-login.json): dispatch_scopes, where it is given, is a list of distinct Dispatch scopes a sign-in may hold"
+  },
+  {
+    "name": "access token is not a string",
+    "text": "{\"key\":\"MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgU8NU/VO977ApY7U7hEFAddRrEN16oMoGOXcDvbt8fpChRANCAAQCR+2PTuvJeehD2r6PUUcPOrhM5dbk11GIBPh7NBs80kK04h9PET5JIBRxfWrkLAxvE+h66SKlaPe0nOd3y214\",\"credential_id\":\"fixture-login <&>   \\\\u2028\",\"refresh_token\":\"fixture-refresh\",\"expires_at\":\"2040-01-02T15:04:05.006Z\",\"broker\":\"https://broker.example\",\"dispatch_scopes\":[\"p0\",\"person\"],\"access_token\":17,\"access_expires_at\":\"2040-01-02T12:34:56.789Z\",\"access_life_seconds\":301}",
+    "saved": "{\"key\":\"MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgU8NU/VO977ApY7U7hEFAddRrEN16oMoGOXcDvbt8fpChRANCAAQCR+2PTuvJeehD2r6PUUcPOrhM5dbk11GIBPh7NBs80kK04h9PET5JIBRxfWrkLAxvE+h66SKlaPe0nOd3y214\",\"credential_id\":\"fixture-login <&>   \\\\u2028\",\"refresh_token\":\"fixture-refresh\",\"expires_at\":\"2040-01-02T15:04:05.006Z\",\"broker\":\"https://broker.example\",\"dispatch_scopes\":[\"p0\",\"person\"]}",
+    "want": {
+      "credential_id": "fixture-login <&>   \\u2028",
+      "refresh_token": "fixture-refresh",
+      "expires_at": "2040-01-02T15:04:05.006Z",
+      "broker": "https://broker.example",
+      "dispatch_scopes": [
+        "p0",
+        "person"
+      ]
+    }
+  },
+  {
+    "name": "access expiry is not a date",
+    "text": "{\"key\":\"MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgU8NU/VO977ApY7U7hEFAddRrEN16oMoGOXcDvbt8fpChRANCAAQCR+2PTuvJeehD2r6PUUcPOrhM5dbk11GIBPh7NBs80kK04h9PET5JIBRxfWrkLAxvE+h66SKlaPe0nOd3y214\",\"credential_id\":\"fixture-login <&>   \\\\u2028\",\"refresh_token\":\"fixture-refresh\",\"expires_at\":\"2040-01-02T15:04:05.006Z\",\"broker\":\"https://broker.example\",\"dispatch_scopes\":[\"p0\",\"person\"],\"access_token\":\"fixture-access\",\"access_expires_at\":\"not-a-date\",\"access_life_seconds\":301}",
+    "saved": "{\"key\":\"MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgU8NU/VO977ApY7U7hEFAddRrEN16oMoGOXcDvbt8fpChRANCAAQCR+2PTuvJeehD2r6PUUcPOrhM5dbk11GIBPh7NBs80kK04h9PET5JIBRxfWrkLAxvE+h66SKlaPe0nOd3y214\",\"credential_id\":\"fixture-login <&>   \\\\u2028\",\"refresh_token\":\"fixture-refresh\",\"expires_at\":\"2040-01-02T15:04:05.006Z\",\"broker\":\"https://broker.example\",\"dispatch_scopes\":[\"p0\",\"person\"]}",
+    "want": {
+      "credential_id": "fixture-login <&>   \\u2028",
+      "refresh_token": "fixture-refresh",
+      "expires_at": "2040-01-02T15:04:05.006Z",
+      "broker": "https://broker.example",
+      "dispatch_scopes": [
+        "p0",
+        "person"
+      ]
+    }
+  },
+  {
+    "name": "access life is a string",
+    "text": "{\"key\":\"MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgU8NU/VO977ApY7U7hEFAddRrEN16oMoGOXcDvbt8fpChRANCAAQCR+2PTuvJeehD2r6PUUcPOrhM5dbk11GIBPh7NBs80kK04h9PET5JIBRxfWrkLAxvE+h66SKlaPe0nOd3y214\",\"credential_id\":\"fixture-login <&>   \\\\u2028\",\"refresh_token\":\"fixture-refresh\",\"expires_at\":\"2040-01-02T15:04:05.006Z\",\"broker\":\"https://broker.example\",\"dispatch_scopes\":[\"p0\",\"person\"],\"access_token\":\"fixture-access\",\"access_expires_at\":\"2040-01-02T12:34:56.789Z\",\"access_life_seconds\":\"301\"}",
+    "saved": "{\"key\":\"MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgU8NU/VO977ApY7U7hEFAddRrEN16oMoGOXcDvbt8fpChRANCAAQCR+2PTuvJeehD2r6PUUcPOrhM5dbk11GIBPh7NBs80kK04h9PET5JIBRxfWrkLAxvE+h66SKlaPe0nOd3y214\",\"credential_id\":\"fixture-login <&>   \\\\u2028\",\"refresh_token\":\"fixture-refresh\",\"expires_at\":\"2040-01-02T15:04:05.006Z\",\"broker\":\"https://broker.example\",\"dispatch_scopes\":[\"p0\",\"person\"],\"access_token\":\"fixture-access\",\"access_expires_at\":\"2040-01-02T12:34:56.789Z\"}",
+    "want": {
+      "credential_id": "fixture-login <&>   \\u2028",
+      "refresh_token": "fixture-refresh",
+      "expires_at": "2040-01-02T15:04:05.006Z",
+      "broker": "https://broker.example",
+      "dispatch_scopes": [
+        "p0",
+        "person"
+      ],
+      "access_token": "fixture-access",
+      "access_expires_at": "2040-01-02T12:34:56.789Z"
+    }
+  },
+  {
+    "name": "access life is fractional",
+    "text": "{\"key\":\"MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgU8NU/VO977ApY7U7hEFAddRrEN16oMoGOXcDvbt8fpChRANCAAQCR+2PTuvJeehD2r6PUUcPOrhM5dbk11GIBPh7NBs80kK04h9PET5JIBRxfWrkLAxvE+h66SKlaPe0nOd3y214\",\"credential_id\":\"fixture-login <&>   \\\\u2028\",\"refresh_token\":\"fixture-refresh\",\"expires_at\":\"2040-01-02T15:04:05.006Z\",\"broker\":\"https://broker.example\",\"dispatch_scopes\":[\"p0\",\"person\"],\"access_token\":\"fixture-access\",\"access_expires_at\":\"2040-01-02T12:34:56.789Z\",\"access_life_seconds\":301.5}",
+    "saved": "{\"key\":\"MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgU8NU/VO977ApY7U7hEFAddRrEN16oMoGOXcDvbt8fpChRANCAAQCR+2PTuvJeehD2r6PUUcPOrhM5dbk11GIBPh7NBs80kK04h9PET5JIBRxfWrkLAxvE+h66SKlaPe0nOd3y214\",\"credential_id\":\"fixture-login <&>   \\\\u2028\",\"refresh_token\":\"fixture-refresh\",\"expires_at\":\"2040-01-02T15:04:05.006Z\",\"broker\":\"https://broker.example\",\"dispatch_scopes\":[\"p0\",\"person\"],\"access_token\":\"fixture-access\",\"access_expires_at\":\"2040-01-02T12:34:56.789Z\"}",
+    "want": {
+      "credential_id": "fixture-login <&>   \\u2028",
+      "refresh_token": "fixture-refresh",
+      "expires_at": "2040-01-02T15:04:05.006Z",
+      "broker": "https://broker.example",
+      "dispatch_scopes": [
+        "p0",
+        "person"
+      ],
+      "access_token": "fixture-access",
+      "access_expires_at": "2040-01-02T12:34:56.789Z"
+    }
+  },
+  {
+    "name": "access life is zero",
+    "text": "{\"key\":\"MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgU8NU/VO977ApY7U7hEFAddRrEN16oMoGOXcDvbt8fpChRANCAAQCR+2PTuvJeehD2r6PUUcPOrhM5dbk11GIBPh7NBs80kK04h9PET5JIBRxfWrkLAxvE+h66SKlaPe0nOd3y214\",\"credential_id\":\"fixture-login <&>   \\\\u2028\",\"refresh_token\":\"fixture-refresh\",\"expires_at\":\"2040-01-02T15:04:05.006Z\",\"broker\":\"https://broker.example\",\"dispatch_scopes\":[\"p0\",\"person\"],\"access_token\":\"fixture-access\",\"access_expires_at\":\"2040-01-02T12:34:56.789Z\",\"access_life_seconds\":0}",
+    "saved": "{\"key\":\"MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgU8NU/VO977ApY7U7hEFAddRrEN16oMoGOXcDvbt8fpChRANCAAQCR+2PTuvJeehD2r6PUUcPOrhM5dbk11GIBPh7NBs80kK04h9PET5JIBRxfWrkLAxvE+h66SKlaPe0nOd3y214\",\"credential_id\":\"fixture-login <&>   \\\\u2028\",\"refresh_token\":\"fixture-refresh\",\"expires_at\":\"2040-01-02T15:04:05.006Z\",\"broker\":\"https://broker.example\",\"dispatch_scopes\":[\"p0\",\"person\"],\"access_token\":\"fixture-access\",\"access_expires_at\":\"2040-01-02T12:34:56.789Z\"}",
+    "want": {
+      "credential_id": "fixture-login <&>   \\u2028",
+      "refresh_token": "fixture-refresh",
+      "expires_at": "2040-01-02T15:04:05.006Z",
+      "broker": "https://broker.example",
+      "dispatch_scopes": [
+        "p0",
+        "person"
+      ],
+      "access_token": "fixture-access",
+      "access_expires_at": "2040-01-02T12:34:56.789Z"
+    }
+  },
+  {
+    "name": "access life is negative",
+    "text": "{\"key\":\"MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgU8NU/VO977ApY7U7hEFAddRrEN16oMoGOXcDvbt8fpChRANCAAQCR+2PTuvJeehD2r6PUUcPOrhM5dbk11GIBPh7NBs80kK04h9PET5JIBRxfWrkLAxvE+h66SKlaPe0nOd3y214\",\"credential_id\":\"fixture-login <&>   \\\\u2028\",\"refresh_token\":\"fixture-refresh\",\"expires_at\":\"2040-01-02T15:04:05.006Z\",\"broker\":\"https://broker.example\",\"dispatch_scopes\":[\"p0\",\"person\"],\"access_token\":\"fixture-access\",\"access_expires_at\":\"2040-01-02T12:34:56.789Z\",\"access_life_seconds\":-3}",
+    "saved": "{\"key\":\"MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgU8NU/VO977ApY7U7hEFAddRrEN16oMoGOXcDvbt8fpChRANCAAQCR+2PTuvJeehD2r6PUUcPOrhM5dbk11GIBPh7NBs80kK04h9PET5JIBRxfWrkLAxvE+h66SKlaPe0nOd3y214\",\"credential_id\":\"fixture-login <&>   \\\\u2028\",\"refresh_token\":\"fixture-refresh\",\"expires_at\":\"2040-01-02T15:04:05.006Z\",\"broker\":\"https://broker.example\",\"dispatch_scopes\":[\"p0\",\"person\"],\"access_token\":\"fixture-access\",\"access_expires_at\":\"2040-01-02T12:34:56.789Z\"}",
+    "want": {
+      "credential_id": "fixture-login <&>   \\u2028",
+      "refresh_token": "fixture-refresh",
+      "expires_at": "2040-01-02T15:04:05.006Z",
+      "broker": "https://broker.example",
+      "dispatch_scopes": [
+        "p0",
+        "person"
+      ],
+      "access_token": "fixture-access",
+      "access_expires_at": "2040-01-02T12:34:56.789Z"
+    }
+  },
+  {
+    "name": "access life is outside safe integer range",
+    "text": "{\"key\":\"MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgU8NU/VO977ApY7U7hEFAddRrEN16oMoGOXcDvbt8fpChRANCAAQCR+2PTuvJeehD2r6PUUcPOrhM5dbk11GIBPh7NBs80kK04h9PET5JIBRxfWrkLAxvE+h66SKlaPe0nOd3y214\",\"credential_id\":\"fixture-login <&>   \\\\u2028\",\"refresh_token\":\"fixture-refresh\",\"expires_at\":\"2040-01-02T15:04:05.006Z\",\"broker\":\"https://broker.example\",\"dispatch_scopes\":[\"p0\",\"person\"],\"access_token\":\"fixture-access\",\"access_expires_at\":\"2040-01-02T12:34:56.789Z\",\"access_life_seconds\":9007199254740992}",
+    "saved": "{\"key\":\"MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgU8NU/VO977ApY7U7hEFAddRrEN16oMoGOXcDvbt8fpChRANCAAQCR+2PTuvJeehD2r6PUUcPOrhM5dbk11GIBPh7NBs80kK04h9PET5JIBRxfWrkLAxvE+h66SKlaPe0nOd3y214\",\"credential_id\":\"fixture-login <&>   \\\\u2028\",\"refresh_token\":\"fixture-refresh\",\"expires_at\":\"2040-01-02T15:04:05.006Z\",\"broker\":\"https://broker.example\",\"dispatch_scopes\":[\"p0\",\"person\"],\"access_token\":\"fixture-access\",\"access_expires_at\":\"2040-01-02T12:34:56.789Z\"}",
+    "want": {
+      "credential_id": "fixture-login <&>   \\u2028",
+      "refresh_token": "fixture-refresh",
+      "expires_at": "2040-01-02T15:04:05.006Z",
+      "broker": "https://broker.example",
+      "dispatch_scopes": [
+        "p0",
+        "person"
+      ],
+      "access_token": "fixture-access",
+      "access_expires_at": "2040-01-02T12:34:56.789Z"
+    }
+  },
+  {
+    "name": "key accepts the base64url alphabet and missing padding",
+    "text": "{\"key\":\"MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgU8NU_VO977ApY7U7hEFAddRrEN16oMoGOXcDvbt8fpChRANCAAQCR-2PTuvJeehD2r6PUUcPOrhM5dbk11GIBPh7NBs80kK04h9PET5JIBRxfWrkLAxvE-h66SKlaPe0nOd3y214\",\"credential_id\":\"fixture-login\",\"refresh_token\":\"fixture-refresh\",\"expires_at\":\"2040-01-02T15:04:05.006Z\",\"broker\":\"https://broker.example\"}",
+    "saved": "{\"key\":\"MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgU8NU/VO977ApY7U7hEFAddRrEN16oMoGOXcDvbt8fpChRANCAAQCR+2PTuvJeehD2r6PUUcPOrhM5dbk11GIBPh7NBs80kK04h9PET5JIBRxfWrkLAxvE+h66SKlaPe0nOd3y214\",\"credential_id\":\"fixture-login\",\"refresh_token\":\"fixture-refresh\",\"expires_at\":\"2040-01-02T15:04:05.006Z\",\"broker\":\"https://broker.example\"}",
+    "want": {
+      "credential_id": "fixture-login",
+      "refresh_token": "fixture-refresh",
+      "expires_at": "2040-01-02T15:04:05.006Z",
+      "broker": "https://broker.example"
+    }
+  }
+]

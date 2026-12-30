@@ -3,53 +3,342 @@ package cipherclient
 import (
 	"context"
 	"crypto/ecdsa"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
+	"net/url"
+	"strings"
+	"sync"
 	"time"
+	"unicode"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/internal/redirects"
 )
 
 const (
+	// IdentityDeviceLogin names the identity from a machine's device-login file.
 	IdentityDeviceLogin = "device-login"
-	DeviceLoginFileVar  = "AGENT_SECRETS_DEVICE_LOGIN_FILE"
+	// DeviceLoginFileVar overrides the device-login file path.
+	DeviceLoginFileVar = "AGENT_SECRETS_DEVICE_LOGIN_FILE"
 )
-
-var errDeviceLoginSkeleton = errors.New("device login: skeleton")
 
 // DeviceLoginIdentity is this machine's device login, kept in the file DeviceLoginFile names.
 type DeviceLoginIdentity struct {
 	path   string
 	broker cipheraddr.Address
 	http   *http.Client
-}
 
-// DeviceLoginFile is the path of the device login: DeviceLoginFileVar, else
-// $HOME/.config/legion/device-login.json.
-func DeviceLoginFile(getenv func(string) string) (string, error) {
-	return "", errDeviceLoginSkeleton
+	mu         sync.Mutex
+	key        *ecdsa.PrivateKey
+	thumbprint string
 }
 
 // NewDeviceLoginIdentity checks brokerURL and reads nothing.
 func NewDeviceLoginIdentity(path string, brokerURL cipheraddr.Address, client *http.Client) (*DeviceLoginIdentity, error) {
-	return nil, errDeviceLoginSkeleton
+	broker, err := deviceLoginBroker(brokerURL)
+	if err != nil {
+		return nil, err
+	}
+	if client == nil {
+		client = HTTPClient()
+	}
+	return &DeviceLoginIdentity{path: path, broker: broker, http: client}, nil
+}
+
+func deviceLoginBroker(address cipheraddr.Address) (cipheraddr.Address, error) {
+	raw := strings.TrimRight(strings.TrimSpace(address.Raw()), "/")
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Hostname() == "" || parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return cipheraddr.Address{}, errors.New(BrokerURLVar + " is not an http or https URL")
+	}
+	if parsed.Scheme == "http" && !loopbackHost(strings.ToLower(parsed.Hostname())) {
+		return cipheraddr.Address{}, errors.New(BrokerURLVar + " is an http URL of a host off this machine's loopback: a device login sends its refresh token and access tokens to the broker, so it takes https, or http to 127.0.0.1, ::1 or localhost")
+	}
+	return cipheraddr.New(raw), nil
 }
 
 // DeviceLoginSessionName is the session a device login's trade names when its caller names none.
-func DeviceLoginSessionName(thumbprint string) string { return "" }
+func DeviceLoginSessionName(thumbprint string) string {
+	return "device-login-" + thumbprint[:min(len(thumbprint), 12)]
+}
 
-func (d *DeviceLoginIdentity) Describe() string { return "" }
+// Describe names the identity without quoting the login file's contents or location.
+func (d *DeviceLoginIdentity) Describe() string {
+	return "this machine's device login (" + deviceLoginFileNamed + ")"
+}
 
+// Token returns the device login's live subject token and its exchange type.
 func (d *DeviceLoginIdentity) Token(ctx context.Context) (string, string, error) {
-	return "", "", errDeviceLoginSkeleton
+	var token, kind string
+	err := d.Spend(ctx, 0, func(subject, subjectType string) error {
+		token, kind = subject, subjectType
+		return nil
+	})
+	if err != nil {
+		return "", "", err
+	}
+	return token, kind, nil
 }
 
-func (d *DeviceLoginIdentity) Spend(ctx context.Context, leastLife time.Duration, trade func(subject, subjectType string) error) error {
-	return errDeviceLoginSkeleton
+// Key is the login's DPoP key, kept after the first successful read.
+func (d *DeviceLoginIdentity) Key() (*ecdsa.PrivateKey, error) {
+	key, _, err := d.loaded()
+	return key, err
 }
-
-// Key is the login's DPoP key, read from its file.
-func (d *DeviceLoginIdentity) Key() (*ecdsa.PrivateKey, error) { return nil, errDeviceLoginSkeleton }
 
 // Thumbprint is the JWK thumbprint of Key.
-func (d *DeviceLoginIdentity) Thumbprint() (string, error) { return "", errDeviceLoginSkeleton }
+func (d *DeviceLoginIdentity) Thumbprint() (string, error) {
+	_, thumbprint, err := d.loaded()
+	return thumbprint, err
+}
+
+func (d *DeviceLoginIdentity) loaded() (*ecdsa.PrivateKey, string, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.key == nil {
+		login, err := readDeviceLogin(d.path)
+		if err != nil {
+			return nil, "", err
+		}
+		thumbprint, err := proof.Thumbprint(&login.key.PublicKey)
+		if err != nil {
+			return nil, "", errors.New("could not compute the device login key's thumbprint")
+		}
+		d.key, d.thumbprint = login.key, thumbprint
+	}
+	return d.key, d.thumbprint, nil
+}
+
+func leastAccessLifeMs(leastLife time.Duration, lifeSeconds float64) time.Duration {
+	margin := 2 * deviceLoginAttempt
+	if leastLife == 0 || lifeSeconds == 0 {
+		return margin
+	}
+	half := lifeSeconds * float64(time.Second) / 2
+	if half < float64(leastLife) {
+		leastLife = time.Duration(half)
+	}
+	return max(margin, leastLife)
+}
+
+// Spend trades the device login's access token while it holds the file's lock.
+func (d *DeviceLoginIdentity) Spend(ctx context.Context, leastLife time.Duration, trade func(subject, subjectType string) error) error {
+	thumbprint, err := d.Thumbprint()
+	if err != nil {
+		return err
+	}
+	stale := deviceLoginAttempt / 2
+	return withDeviceLoginLock(ctx, d.path, stale, func(held func() (bool, error)) error {
+		login, err := readDeviceLogin(d.path)
+		if err != nil {
+			return err
+		}
+		if strings.TrimRight(login.broker, "/") != d.broker.Raw() {
+			return fmt.Errorf("%s was made at another secrets broker than %s names; log in at this one again with: %s", deviceLoginFileNamed, BrokerURLVar, deviceLoginCommandFor(login.dispatchScopes))
+		}
+		current, err := proof.Thumbprint(&login.key.PublicKey)
+		if err != nil {
+			return errors.New("could not compute the device login key's thumbprint")
+		}
+		if current != thumbprint {
+			return fmt.Errorf("%s holds another login than the one this process started with, since %s ran again; start a new session to trade the new one: the secrets broker keeps a session's name for the principal that wrote under it, and each Dispatch sign-in is a principal of its own, as is each person's machine login, so this session started again is refused, except where a machine login replaced the same person's machine login, which this process cannot tell, since the login file names no person", deviceLoginFileNamed, deviceLoginCommand)
+		}
+		original := login
+		least := leastAccessLifeMs(leastLife, login.accessLifeSeconds)
+		refreshed := login.accessToken == "" || login.accessExpiresAt.Sub(time.Now().Truncate(time.Millisecond)) < least
+		if refreshed {
+			login, err = d.refreshDeviceLogin(ctx, login, held)
+			if err != nil {
+				return err
+			}
+		}
+		for {
+			err := trade(login.accessToken, oauthwire.SubjectTokenTypeAccessToken)
+			if !subjectNotHonoured(err) {
+				return deviceLoginTradeError(err, original, login)
+			}
+			if owned, err := held(); err != nil {
+				return err
+			} else if !owned {
+				return deviceLoginLockLost(stale)
+			}
+			if refreshed {
+				return deviceLoginTradeError(err, original, login)
+			}
+			login, err = d.refreshDeviceLogin(ctx, login, held)
+			if err != nil {
+				return err
+			}
+			refreshed = true
+		}
+	})
+}
+
+func subjectNotHonoured(err error) bool {
+	var refused *RefusedError
+	return errors.As(err, &refused) && refused.Status == http.StatusBadRequest &&
+		(refused.Code == "invalid_request" && strings.HasSuffix(refused.Description, "Token is not valid or has expired.") ||
+			refused.Code == "invalid_grant" && strings.HasSuffix(refused.Description, "The machine login the subject token belongs to has ended."))
+}
+
+func deviceLoginTradeError(err error, original, current deviceLoginRecord) error {
+	if err == nil {
+		return nil
+	}
+	text := err.Error()
+	key, _ := x509.MarshalPKCS8PrivateKey(current.key)
+	for _, value := range []string{original.refreshToken, original.accessToken, current.refreshToken, current.accessToken, base64.StdEncoding.EncodeToString(key)} {
+		if value != "" && strings.Contains(text, value) {
+			const withheld = "(description not printed: it may hold a credential)"
+			var refusal *RefusedError
+			if errors.As(err, &refusal) {
+				return newRefusedError("this machine's device login", refusal.Status, deviceLoginOAuthCode(refusal.Code), withheld)
+			}
+			return errors.New("the device login trade failed: " + withheld)
+		}
+	}
+	return err
+}
+
+func deviceLoginCommandFor(scopes []string) string {
+	if scopes == nil {
+		return deviceLoginCommand
+	}
+	words := strings.Join(scopes, ",")
+	if words == "" {
+		words = "none"
+	}
+	return deviceLoginCommand + " --scope " + words
+}
+
+func deviceLoginOAuthCode(code string) string {
+	if redact.RegisteredCode(code) {
+		return code
+	}
+	return ""
+}
+
+func (d *DeviceLoginIdentity) refreshDeviceLogin(ctx context.Context, login deviceLoginRecord, held func() (bool, error)) (deviceLoginRecord, error) {
+	base := d.http.Transport
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	client := redirects.Refused(&http.Client{Transport: NewDPoPTransport(login.key, base), Timeout: d.http.Timeout})
+	endpoint := d.broker.Raw() + TokenPath
+	shown := d.broker.Call(endpoint)
+	form := url.Values{"grant_type": {"refresh_token"}, "client_id": {oauthwire.ClientID}, "refresh_token": {login.refreshToken}}
+	for sent := 0; ; sent++ {
+		if ok, err := held(); err != nil {
+			return deviceLoginRecord{}, err
+		} else if !ok {
+			return deviceLoginRecord{}, deviceLoginLockLost(deviceLoginAttempt / 2)
+		}
+		attempt, cancel := context.WithTimeout(ctx, deviceLoginAttempt/2)
+		request, err := http.NewRequestWithContext(attempt, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
+		if err != nil {
+			cancel()
+			return deviceLoginRecord{}, errors.New("refresh " + d.Describe() + " at " + shown + ": could not make the token request")
+		}
+		if request.URL.Scheme == "http" {
+			request.URL.Host = strings.ToLower(request.URL.Host)
+		}
+		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		response, err := client.Do(request)
+		if err != nil {
+			cancel()
+			if sent == 0 && ctx.Err() == nil {
+				continue
+			}
+			return deviceLoginRecord{}, fmt.Errorf("refresh %s at %s: %s", d.Describe(), shown, redact.Class(err))
+		}
+		answer, err := d.readDeviceLoginRefresh(response, login, shown)
+		cancel()
+		if err != nil {
+			return deviceLoginRecord{}, err
+		}
+		if err := saveDeviceLogin(d.path, answer, held); err != nil {
+			return deviceLoginRecord{}, err
+		}
+		return answer, nil
+	}
+}
+
+func (d *DeviceLoginIdentity) readDeviceLoginRefresh(response *http.Response, login deviceLoginRecord, shown string) (deviceLoginRecord, error) {
+	defer response.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(response.Body, redact.AnswerLimit+1))
+	failed := fmt.Sprintf("refresh %s at %s: HTTP %d", d.Describe(), shown, response.StatusCode)
+	if err != nil || len(body) > redact.AnswerLimit {
+		return deviceLoginRecord{}, errors.New(failed + ": could not read the token answer")
+	}
+	var fields map[string]json.RawMessage
+	decoded := json.Unmarshal(body, &fields)
+	if response.StatusCode != http.StatusOK {
+		code := deviceLoginString(fields["error"])
+		if code == "invalid_grant" && (response.StatusCode == http.StatusBadRequest || response.StatusCode == http.StatusUnauthorized) {
+			return deviceLoginRecord{}, fmt.Errorf("the secrets broker no longer honours %s: it was revoked or ran out; run: %s", d.Describe(), deviceLoginCommandFor(login.dispatchScopes))
+		}
+		if response.StatusCode/100 == 4 && code != "" {
+			var description string
+			if said := deviceLoginString(fields["error_description"]); said != "" {
+				description = redact.Description(said)
+			}
+			return deviceLoginRecord{}, deviceLoginTradeError(newRefusedError(d.Describe(), response.StatusCode, deviceLoginOAuthCode(code), description), login, login)
+		}
+		return deviceLoginRecord{}, errors.New(failed)
+	}
+	if decoded != nil || fields == nil {
+		return deviceLoginRecord{}, errors.New(failed + ": the answer is not a JSON token")
+	}
+	credential := deviceLoginString(fields["credential_id"])
+	expires, dateErr := parseDeviceLoginDate(deviceLoginString(fields["credential_expires_at"]))
+	refresh := deviceLoginString(fields["refresh_token"])
+	access := deviceLoginString(fields["access_token"])
+	var expiry json.Number
+	_ = json.Unmarshal(fields["expires_in"], &expiry)
+	seconds, expiryErr := expiry.Float64()
+	seconds = min(seconds, 3600)
+	if credential == "" || dateErr != nil || refresh == "" || access == "" || expiryErr != nil || !(seconds > 0) || !strings.EqualFold(deviceLoginString(fields["token_type"]), "DPoP") {
+		return deviceLoginRecord{}, fmt.Errorf("the secrets broker at %s answered the device login without a credential_id, an RFC 3339 credential_expires_at, a refresh_token, a positive expires_in or a DPoP-bound token", shown)
+	}
+	if strings.ContainsFunc(credential, func(r rune) bool { return unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cf, r) }) {
+		return deviceLoginRecord{}, fmt.Errorf("the secrets broker at %s answered a credential_id holding a control or format character, which this machine does not print", shown)
+	}
+	var scopes []string
+	scope := deviceLoginString(fields["scope"])
+	if login.dispatchScopes != nil {
+		var ok bool
+		scopes, ok = deviceLoginScopes(fields["dispatch_scopes"], login.dispatchScopes)
+		if scope != oauthwire.ScopeDispatch || !ok || len(scopes) != len(login.dispatchScopes) {
+			words := strings.Join(login.dispatchScopes, ", ")
+			if words == "" {
+				words = "none"
+			}
+			return deviceLoginRecord{}, fmt.Errorf("the secrets broker at %s answered the refresh of a Dispatch sign-in without the scope dispatch and the scopes its person approved (%s). The sign-in stays live; revoke it in Dispatch's Machine logins page, then log in again with: %s", shown, words, deviceLoginCommandFor(login.dispatchScopes))
+		}
+	} else if scope == oauthwire.ScopeDispatch {
+		var ok bool
+		scopes, ok = deviceLoginScopes(fields["dispatch_scopes"], oauthwire.ConsentableScopes)
+		if !ok {
+			return deviceLoginRecord{}, fmt.Errorf("the secrets broker at %s answered the refresh under the scope dispatch, so this is a Dispatch sign-in, with dispatch_scopes that are not distinct scopes a sign-in may hold, and %s names none its person approved. The sign-in stays live; revoke it in Dispatch's Machine logins page, then log in again with: %s --scope <the scopes to approve>", shown, deviceLoginFileNamed, deviceLoginCommand)
+		}
+	}
+	return deviceLoginRecord{
+		key:               login.key,
+		credentialID:      credential,
+		refreshToken:      refresh,
+		expiresAt:         expires,
+		broker:            login.broker,
+		accessToken:       access,
+		accessExpiresAt:   time.Now().Truncate(time.Millisecond).Add(time.Duration(seconds*1000) * time.Millisecond),
+		accessLifeSeconds: seconds,
+		dispatchScopes:    scopes,
+	}, nil
+}
