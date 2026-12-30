@@ -1,0 +1,397 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/accesswire"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/ends"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
+	"github.com/sjawhar/envoy/internal/cipher/natscallout"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
+	"github.com/sjawhar/envoy/internal/login/people"
+	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+const (
+	outageListPath     = "/api/v2/access/list"
+	outagePreparing    = "PREPARING"
+	outageLimited      = "limited@example.com"
+	outageServiceToken = "platform"
+	outageTokenLasts   = 30 * time.Minute
+	outageContactLasts = 10 * time.Minute
+	outageLasts        = 11 * time.Minute
+)
+
+var (
+	outageDependent   = []string{"private", "preparing", "limited"}
+	outageIndependent = []string{"public", outageServiceToken}
+	outageReason      = regexp.MustCompile(`reason="([^"]*)"`)
+)
+
+type outageSource struct {
+	server, list *httptest.Server
+	members      http.Handler
+	bearer       string
+	pool         *pgxpool.Pool
+	unanswered   map[string]*atomic.Int64
+
+	mu      sync.RWMutex
+	away    bool
+	noting  sync.Mutex
+	answers []time.Time
+}
+
+func newOutageSource(t *testing.T, pool *pgxpool.Pool, services ...string) (*outageSource, accesswire.Keys) {
+	t.Helper()
+	signed := newFollowerSource(t)
+	body, err := accesswire.Encode(accesswire.List{Projects: []accesswire.Project{
+		{Key: project, State: accesswire.Private, Named: []string{person}},
+		{Key: outagePreparing, State: accesswire.Preparing, Revision: 1, Named: []string{person}},
+		{Key: otherProject, State: accesswire.Public, Named: []string{outageLimited}},
+	}, Limited: []string{outageLimited}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed.mu.Lock()
+	signed.body = body
+	signed.mu.Unlock()
+	members := projectaccesstest.NewServer(t, nil, map[string]string{person: projectaccess.MemberFull, outageLimited: projectaccess.MemberRestricted})
+	behind, err := url.Parse(members.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &outageSource{list: signed.server, members: httputil.NewSingleHostReverseProxy(behind), bearer: members.Token, pool: pool, unanswered: map[string]*atomic.Int64{}}
+	for _, service := range services {
+		s.unanswered[service] = &atomic.Int64{}
+	}
+	s.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != outageListPath {
+			r.Header.Set("Authorization", "Bearer "+s.bearer)
+			s.members.ServeHTTP(w, r)
+			return
+		}
+		service := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+		if s.away {
+			s.unanswered[service].Add(1)
+			panic(http.ErrAbortHandler)
+		}
+		var at time.Time
+		if err := s.pool.QueryRow(context.WithoutCancel(r.Context()), `select clock_timestamp()`).Scan(&at); err != nil {
+			t.Errorf("the time of an answer to %s: %v", service, err)
+			panic(http.ErrAbortHandler)
+		}
+		s.noting.Lock()
+		s.answers = append(s.answers, at)
+		s.noting.Unlock()
+		r.Header.Set("Authorization", "Bearer follower-fixture")
+		s.list.Config.Handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(s.server.Close)
+	return s, signed.keys
+}
+
+func (s *outageSource) set(away bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.away = away
+}
+
+func (s *outageSource) answeredSince(at time.Time) (after int, last time.Time) {
+	s.noting.Lock()
+	defer s.noting.Unlock()
+	for _, answer := range s.answers {
+		if answer.After(at) {
+			after++
+		} else if answer.After(last) {
+			last = answer
+		}
+	}
+	return after, last
+}
+
+type outageService struct {
+	*movedStand
+	name, metrics string
+}
+
+type outageLogin struct {
+	who, service, opened string
+	conn                 *nats.Conn
+	id                   uint64
+}
+
+type outage struct {
+	*movedStand
+	source       *outageSource
+	services     []outageService
+	short        bool
+	firstContact time.Time
+	aged         time.Duration
+	away         time.Time
+	kept         []outageLogin
+}
+
+func newOutage(t *testing.T) *outage {
+	t.Helper()
+	ahead := newMovedStand(t, time.Minute)
+	behind := &movedStand{pathStand: ahead.pathStand, clock: movedClock{clock.Real(), -time.Minute}, pool: ahead.pool,
+		schema: ahead.schema, seeds: ahead.seeds, paths: ahead.paths, proof: ahead.proof}
+	o := &outage{movedStand: ahead, short: os.Getenv("LEGION_FOLLOWER_FORM") == "short",
+		services: []outageService{{movedStand: ahead, name: "ahead"}, {movedStand: behind, name: "behind"}}}
+	source, keys := newOutageSource(t, o.pool, "ahead", "behind")
+	o.source = source
+	followerEmit(t, map[string]any{"kind": "configuration", "case": "dispatch-outage", "form": os.Getenv("LEGION_FOLLOWER_FORM"),
+		"binding": "test-process", "candidate": os.Getenv("LEGION_FOLLOWER_COMMIT"),
+		"clocks_ns": map[string]int64{"ahead": int64(ahead.clock.ahead), "behind": int64(behind.clock.ahead)}})
+
+	platform := identity.Account{Kind: kubernetes.Kind, Address: cutReader}
+	for i := range o.services {
+		s := &o.services[i]
+		client := projectaccess.New(source.server.URL, projectaccesstest.StaticAccount(s.name), &http.Client{})
+		s.paths.withDispatch(config.Config{NATS: config.NATSCallout{AccessKeys: &keys}}, client)
+		registry := metrics.New()
+		scraped := httptest.NewServer(registry.Handler())
+		t.Cleanup(scraped.Close)
+		s.metrics = strings.TrimPrefix(scraped.URL, "http://")
+		limited := s.answer(t, "ses_limited", otherProject, outageTokenLasts)
+		limited.Person = outageLimited
+		s.serve(t, map[string]oauthwire.Introspection{
+			"private":   s.answer(t, "ses_private", project, outageTokenLasts),
+			"preparing": s.answer(t, "ses_preparing", outagePreparing, outageTokenLasts),
+			"public":    s.answer(t, "ses_public", otherProject, outageTokenLasts),
+			"limited":   limited,
+		}, natscallout.Deps{
+			Clock: s.clock, Member: s.paths.member, Metrics: natscallout.NewMetrics(registry),
+			ServiceToken: func(context.Context, string) (identity.Caller, error) {
+				return identity.Caller{Account: platform, IssuedAt: s.clock.Now(), Expiry: s.clock.Now().Add(outageTokenLasts)}, nil
+			},
+		}, config.NATSService{Kind: config.NATSJSRead, Account: platform, AllProjects: true})
+		follower := &people.Follower{Store: people.Store{Pool: s.pool, Schema: s.schema, Cuts: ends.Store{Pool: s.pool, Schema: s.schema}},
+			Keys: keys, Ask: client.AccessList, Clock: s.clock, Log: slog.Default().With("service", s.name)}
+		whileTheTestRuns(t, "the follower of the service "+s.name+" to end", follower.Run)
+	}
+	testwait.Until(t, "the first signed list to be applied", func() (people.State, bool) {
+		state, err := people.Store{Pool: o.pool, Schema: o.schema}.Read(testwait.Context(t), keys)
+		return state, err == nil && state.Usable && state.Source.Record.Number() == 10
+	})
+	return o
+}
+
+func (o *outage) contact(t *testing.T) (at, contact time.Time) {
+	t.Helper()
+	if err := o.pool.QueryRow(t.Context(), `select clock_timestamp(), contact_at from dispatch_access_state`).Scan(&at, &contact); err != nil {
+		t.Fatal(err)
+	}
+	return at, contact
+}
+
+func (o *outage) emit(t *testing.T, at, contact time.Time, row map[string]any) {
+	t.Helper()
+	row["db_at_ns"], row["contact_at_ns"] = at.UnixNano(), contact.UnixNano()
+	followerEmit(t, row)
+}
+
+func (o *outage) moment(t *testing.T, name string) {
+	t.Helper()
+	at, contact := o.contact(t)
+	o.emit(t, at, contact, map[string]any{"kind": "moment", "name": name, "aged_ns": int64(o.aged), "away_ns": int64(time.Since(o.away))})
+}
+
+func (o *outage) awaitAge(t *testing.T, age, shortFormFrom time.Duration) {
+	t.Helper()
+	if o.short {
+		o.aged = o.firstContact.Sub(ageContact(t, o.pool, outageContactLasts-shortFormFrom).Add(-outageContactLasts))
+	}
+	testwait.UntilPolling(t, 100*time.Millisecond, "the contact to be "+age.String()+" old", func() (time.Duration, bool) {
+		at, contact := o.contact(t)
+		return at.Sub(contact), at.Sub(contact) >= age
+	})
+}
+
+func (o *outage) decisions(t *testing.T) []map[string]float64 {
+	t.Helper()
+	counts := make([]map[string]float64, len(o.services))
+	for i, service := range o.services {
+		counts[i] = scrapeMetric(t, service.metrics, "broker_nats_callout_decisions_total")
+	}
+	return counts
+}
+
+func (o *outage) attempt(who string) (*nats.Conn, error) {
+	if who == outageServiceToken {
+		return serviceAt(o.hub, who)
+	}
+	awaitEarlyInASecond()
+	return pathSession{pathStand: o.pathStand, proof: o.proof}.signIn(who)
+}
+
+// awaitEarlyInASecond waits for the first half of a second of the wall clock. A proof names its time in
+// whole seconds and is taken for 61 seconds, so a service that is a minute ahead refuses one that was
+// signed at a second's end.
+func awaitEarlyInASecond() {
+	if into := time.Duration(time.Now().Nanosecond()); into >= 500*time.Millisecond {
+		testwait.Pause(time.Second - into)
+	}
+}
+
+func (o *outage) signInAtBoth(t *testing.T, moment, who string, keep bool) {
+	t.Helper()
+	left := map[string]bool{}
+	for _, service := range o.services {
+		left[service.name] = true
+	}
+	for range 60 {
+		at, contact := o.contact(t)
+		before := o.decisions(t)
+		conn, err := o.attempt(who)
+		if err != nil && !errors.Is(err, nats.ErrAuthorization) {
+			t.Fatalf("the sign-in of %s, %s: %v", who, moment, err)
+		}
+		var by, labels string
+		testwait.WithinPolling(t, 10*time.Second, 5*time.Millisecond, "a service to count its decision about "+who, func() bool {
+			for i, counts := range o.decisions(t) {
+				for series, count := range counts {
+					if count > before[i][series] {
+						by, labels = o.services[i].name, series
+						return true
+					}
+				}
+			}
+			return false
+		})
+		if admitted := strings.Contains(labels, `outcome="admitted"`); admitted != (err == nil) {
+			t.Fatalf("the service %s counted %s for %s, %s, and the hub answered %v", by, labels, who, moment, err)
+		}
+		reason := outageReason.FindStringSubmatch(labels)
+		if reason == nil {
+			t.Fatalf("the decision %s names no reason", labels)
+		}
+		o.emit(t, at, contact, map[string]any{"kind": "login", "moment": moment, "who": who, "service": by, "admitted": err == nil, "reason": reason[1]})
+		if err == nil && keep && left[by] {
+			t.Cleanup(conn.Close)
+			o.kept = append(o.kept, outageLogin{who: who, service: by, opened: moment, conn: conn, id: clientID(t, conn)})
+		} else if err == nil {
+			conn.Close()
+		}
+		if reason[1] != refusedToTryAgain {
+			delete(left, by)
+		}
+		if len(left) == 0 {
+			return
+		}
+	}
+	t.Fatalf("no decision about %s, %s, by the services %v", who, moment, left)
+}
+
+func (o *outage) stands(t *testing.T, moment, opened string, names []string) {
+	t.Helper()
+	for _, login := range o.kept {
+		if login.opened == opened && slices.Contains(names, login.who) {
+			at, contact := o.contact(t)
+			err := login.conn.FlushTimeout(5 * time.Second)
+			o.emit(t, at, contact, map[string]any{"kind": "stands", "moment": moment, "who": login.who, "service": login.service, "opened": opened, "alive": err == nil})
+		}
+	}
+}
+
+func (o *outage) watchDependentEnds(t *testing.T) {
+	t.Helper()
+	open := slices.DeleteFunc(slices.Clone(o.kept), func(login outageLogin) bool { return !slices.Contains(outageDependent, login.who) })
+	for {
+		at, contact := o.contact(t)
+		over := at.Sub(contact) > outageContactLasts
+		open = slices.DeleteFunc(open, func(login outageLogin) bool {
+			if !login.conn.IsClosed() {
+				return false
+			}
+			at, contact := o.contact(t)
+			o.emit(t, at, contact, map[string]any{"kind": "ended", "who": login.who, "service": login.service, "opened": login.opened,
+				"reason": o.ended(t, login.id).Reason})
+			return true
+		})
+		if over {
+			return
+		}
+		testwait.Pause(50 * time.Millisecond)
+	}
+}
+
+func TestFollowerOutage(t *testing.T) {
+	o := newOutage(t)
+	everybody := slices.Concat(outageDependent, outageIndependent)
+	signIn := func(moment string, names []string, keep bool) {
+		for _, who := range names {
+			o.signInAtBoth(t, moment, who, keep)
+		}
+	}
+	signIn("wave", everybody, true)
+
+	o.source.set(true)
+	o.away = time.Now()
+	stopped, _ := o.contact(t)
+	for service, unanswered := range o.source.unanswered {
+		testwait.Eventually(t, "the service "+service+" to have asked in vain", func() bool { return unanswered.Load() > 0 })
+	}
+	_, o.firstContact = o.contact(t)
+	o.moment(t, "stopped")
+
+	o.awaitAge(t, time.Minute+time.Second, time.Minute+time.Second)
+	o.moment(t, "minute-1")
+	o.stands(t, "minute-1", "wave", everybody)
+
+	o.awaitAge(t, 9*time.Minute, outageContactLasts-25*time.Second)
+	o.moment(t, "minute-9")
+	o.stands(t, "minute-9", "wave", everybody)
+	signIn("minute-9", everybody, true)
+	o.watchDependentEnds(t)
+
+	o.moment(t, "minute-10")
+	signIn("minute-10", everybody, false)
+	o.stands(t, "minute-10", "minute-9", outageIndependent)
+
+	o.awaitAge(t, outageLasts, outageLasts)
+	if !o.short {
+		testwait.Pause(outageLasts - time.Since(o.away))
+	}
+	o.moment(t, "minute-11")
+	answered, last := o.source.answeredSince(stopped)
+	unanswered := map[string]int64{}
+	for service, count := range o.source.unanswered {
+		unanswered[service] = count.Load()
+	}
+	followerEmit(t, map[string]any{"kind": "source", "answered": answered, "unanswered": unanswered, "last_answer_ns": last.UnixNano()})
+
+	o.source.set(false)
+	o.aged = 0
+	testwait.Until(t, "the contact to be renewed", func() (time.Time, bool) {
+		at, contact := o.contact(t)
+		return contact, at.Sub(contact) < time.Minute
+	})
+	o.moment(t, "back")
+	signIn("back", outageDependent, false)
+}
