@@ -439,6 +439,9 @@ CONTAINER_PARTS = {
     "telemetry_containers_public_view_isolation_issue_events_test": [
         "TestThePublicViewOfIssueEventsReturnsItsPublicRowsAlone",
     ],
+    "telemetry_containers_reader_settings_test": [
+        "TestAReadersQuerySetsTheListedSettingsAlone",
+    ],
     "telemetry_containers_public_view_isolation_repository_test": [
         "TestAPublicViewOfARepositorysCIReturnsItsSourcesRows",
     ],
@@ -462,6 +465,7 @@ _PART_BUDGETS = {
     "telemetry_containers_public_view_isolation_derived_ci_test": ("small", 60),
     "telemetry_containers_public_view_isolation_github_use_test": ("small", 60),
     "telemetry_containers_public_view_isolation_issue_events_test": ("small", 60),
+    "telemetry_containers_reader_settings_test": ("small", 60),
     "telemetry_containers_public_view_isolation_repository_test": ("small", 60),
     "telemetry_containers_bus_writer_test": ("small", 60),
     "telemetry_containers_check_attempt_request_test": ("small", 60),
@@ -592,6 +596,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_public_view_isolation_derived_ci_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_public_view_isolation_github_use_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_public_view_isolation_issue_events_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_reader_settings_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_public_view_isolation_repository_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_bus_writer_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_check_attempt_request_test": _EXPANDED_MIGRATED_CLICKHOUSE,

@@ -182,7 +182,10 @@ bun_output(
         "bash",
         "packages/claude-envoy/tests/built.sh",
     ],
-    visibility = ["//scripts:__pkg__"],
+    visibility = [
+        "//packages/daemon/cmd/legion:__pkg__",
+        "//scripts:__pkg__",
+    ],
 )
 
 bun_build(
@@ -614,7 +617,10 @@ exports_files(
 )
 
 exports_files(
-    ["codex/.codex-plugin/plugin.json"],
+    [
+        "codex/.codex-plugin/plugin.json",
+        "codex/hooks/hooks.json",
+    ],
     visibility = ["//packages/daemon/cmd/legion:__pkg__"],
 )
 
