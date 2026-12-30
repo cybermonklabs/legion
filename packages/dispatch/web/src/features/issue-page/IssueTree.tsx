@@ -401,7 +401,7 @@ export function IssueTree({
     const row = body.current?.querySelector<HTMLElement>(nodeRowSelectorOf(wanted.id));
     if (row === null || row === undefined) return;
     focusForFollowing(wanted.following, row);
-    if (wanted.byKey === true) holdInPlaceOf(row, onScreenHold, true);
+    if (wanted.byKey === true && !zoomLanding.current) holdInPlaceOf(row, onScreenHold, true);
   }, [wanted]);
 
   const zoomHold = useRef<AbortController | undefined>(undefined);
