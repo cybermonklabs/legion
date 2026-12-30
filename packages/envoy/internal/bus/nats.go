@@ -2599,7 +2599,7 @@ func KeptMsgID(dedupeKey, role string) string {
 }
 
 func StoredMsgID(item contracts.Envelope) string {
-	if contracts.IsPrivateDispatchEventSubject(item.Topic) {
+	if contracts.IsPrivateDispatchEventSubject(item.Topic) && item.Topic == "" {
 		item.Topic = contracts.PublicForm(item.Topic)
 	}
 	if strings.HasPrefix(item.Topic, ExceptionTopicPrefix) {
