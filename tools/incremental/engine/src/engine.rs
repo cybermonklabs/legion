@@ -177,6 +177,8 @@ pub struct Engine<'a> {
     gate: Option<Gate<'a>>,
     /// Whether [`Engine::look_back`] was called.
     looks_back: bool,
+    /// When each unit that ran had ended: what it says that it made or wrote was there before.
+    ended_by: HashMap<String, SystemTime>,
 }
 
 /// The moment that a run named for its look at something ([`Asked::AsOf`]).
@@ -503,6 +505,7 @@ impl<'a> Engine<'a> {
             is_old: false,
             gate: None,
             looks_back: false,
+            ended_by: HashMap::new(),
         })
     }
 
@@ -541,7 +544,7 @@ impl<'a> Engine<'a> {
             return Err(Error::guessed_wrong("the project is not what this run began with"));
         }
         let _span = profile::Span::new(profile::Class::Look);
-        if let Some(path) = self.world.found_another(true, |_| false) {
+        if let Some(path) = self.world.found_another(true, |_, _| false) {
             return Err(Error::guessed_wrong(format!("{} changed while the project was loaded", path.display())));
         }
         if !self.looks_back {
@@ -734,19 +737,56 @@ impl<'a> Engine<'a> {
         }
     }
 
-    /// A path at which this run looked and something else is now, or was in between, while none of the units that did something
+    /// A path at which this run looked and something else is now, or was in between, while no unit that ended after the look
     /// says that it made or wrote anything there. A unit can write where it does not say so: compile-time code of a language
     /// that renames a file, or a program that it runs. Whoever read there before that was decided, or ran, on what was there
     /// before, and nothing else shows it before the next run. An edit of somebody else during the run is seen too. `None`
     /// where nobody asked for it.
-    pub fn saw_another(&mut self, did: &BTreeSet<&str>) -> Option<PathBuf> {
+    ///
+    /// What a unit says that it wrote is no news: whoever read there before that unit ended was decided again
+    /// ([`Engine::sees_another`]). It says nothing of what came there later.
+    pub fn saw_another(&mut self) -> Option<PathBuf> {
         if !self.looks_back {
             return None;
         }
         let _span = profile::Span::new(profile::Class::Confirm);
         self.moved();
-        let says = |makers: &Makers, path: &Path| makers.around(path).into_iter().any(|unit| did.contains(unit));
-        self.world.found_another(false, |path| says(&self.made, path) || says(&self.touched, path))
+        let says = |makers: &Makers, path: &Path, then: SystemTime| {
+            makers.around(path).into_iter().any(|unit| self.ended_by.get(unit).is_some_and(|by| *by > then))
+        };
+        let is_said = |path: &Path, then| says(&self.made, path, then) || says(&self.touched, path, then);
+        self.ran_on_another(is_said).or_else(|| self.world.found_another(false, is_said))
+    }
+
+    /// A path of which a unit that ran says that it found something else there than is there now, where that changed after the
+    /// unit ended: the engine did not look there itself for a unit without a record. What changed before its end can be its
+    /// own doing, which another run would do again. That is for the next run, which decides by the same record.
+    fn ran_on_another(&self, is_said: impl Fn(&Path, SystemTime) -> bool) -> Option<PathBuf> {
+        let facts = &self.store.facts;
+        let mut is_so: Set<NoteNo> = Set::default();
+        for (unit, by) in &self.ended_by {
+            let (Some(held), Some(record)) = (self.held.get(unit), self.store.records(unit).first()) else { continue };
+            let ended = by.duration_since(SystemTime::UNIX_EPOCH).ok();
+            let ended = ended.and_then(|by| held.at.as_of(u64::try_from(by.as_nanos()).ok()?));
+            for number in record.notes.iter().flat_map(|list| list.iter()) {
+                if is_so.contains(number) {
+                    continue;
+                }
+                let note = facts.notes.get(*number);
+                let question = facts.questions.get(note.question);
+                let Some(path) = world::path_of(question) else { continue };
+                if self.world.answer(question).is_some_and(|now| holds(&note.answer, &now)) {
+                    is_so.insert(*number);
+                    continue;
+                }
+                let path = self.world.place(path);
+                let is_later = || ended.is_none_or(|ended| self.world.since(question, ended, false) != Since::Same);
+                if !is_said(&path, held.seen_by) && is_later() {
+                    return Some(path);
+                }
+            }
+        }
+        None
     }
 
     /// Why the plug-in may answer from what is no longer so, where a unit of this run made something anew after the plug-in
@@ -2792,6 +2832,7 @@ impl<'a> Engine<'a> {
             return Err(Error::new(format!("{unit} ended, and it was not asked to run")));
         }
         // It can have written anything, also what it does not name as an output.
+        self.ended_by.insert(unit.clone(), SystemTime::now());
         self.moved();
         let mut outputs = BTreeMap::new();
         if ran.ended == Ended::Done {
