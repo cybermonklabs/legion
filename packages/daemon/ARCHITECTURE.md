@@ -56,6 +56,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   Each file of a run is read in the pod's image before the run begins, and the error names the file, the sandbox and the pod, because the launcher knows no name of its image.
   The keeper takes a fence for each conversation of the run, and it reads that its generation still holds the claim before it turns to another conversation, a new one or one it left; a launcher whose claim a later generation took then saves nothing more.
   Each conversation's source list goes with its transcript: the keeper claims, saves and reads both again under that conversation's fence, and a list whose row holds entries already goes on growing where the transcript beside it is no longer saved.
+Where the disk lacks entries of that list and the transcript there holds no words beyond its row, the keeper appends them and never replaces the file, because the plugin can be writing to it.
   An end of a turn that was saved before a restart goes out under the run and the conversation in which the turn ran, not under the one that sends it, and the hello says which of these frames the daemon takes.
 
 - A command of the role holds its generation before it makes its home, and no command starts for a generation that has ended, so a stop that reads no child and a next start cannot run beside the commands of the generation before them.

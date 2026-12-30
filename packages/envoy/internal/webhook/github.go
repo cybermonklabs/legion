@@ -47,7 +47,7 @@ func githubSenderField(payload map[string]any, field string) string {
 	}
 	s, ok := v.(string)
 	if !ok {
-		return fmt.Sprintf("<non-string %s: %T=%v>", field, v, v)
+		return fmt.Sprintf("<non-string %s: %T>", field, v)
 	}
 	return s
 }

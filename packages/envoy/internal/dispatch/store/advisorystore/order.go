@@ -440,15 +440,17 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 // link-read lock before any owner lock (delivery.UpsertPullRequestHead); the lens catalogue's add
 // takes a kind's lock first in its own transaction (graphstore.AddLensKind); the meaning vectors'
 // owner lock comes after every lock a writer of embeddings holds, since the triggers of that write
-// take it, shared, and the fill's batch and the owner repair, which has locked its queue entry before,
-// only try it; a merge bot staging's start, the snippet
+// take it, shared, and the fill's batch, a move of a project's vectors, which holds the partition
+// attach's lock, and the owner repair, which has locked its queue entry before, only try it; a merge
+// bot staging's start, the snippet
 // cache's publication, the write of a merged head's kept CI runs, a session move's reservation,
 // consumption and assignment, a CI lane control's apply, a receipt debt's claim, the push waits'
 // comparison and an enrollment's seed of them (pushstore.LockWaits), a storetest binary's claim of
-// its run and a sweep's try of an ended run's key (storetest's claimRun, sweepOrphans), the meaning
-// vector partition's attach, the display tree partitions' ensure and repair, the meaning vector
-// index build, the index retirement, the optional index builds and the ClickHouse migration runner
-// take their lock with no other; the kept backlink counts' worker tries the expansion's key, or the
+// its run and a sweep's try of an ended run's key (storetest's claimRun, sweepOrphans), the display
+// tree partitions' ensure and repair, the meaning vector index build, the index retirement, the
+// optional index builds and the ClickHouse migration runner take their lock with no other; a step of
+// a meaning vector partition only tries the partition attach's lock, and the step that attaches takes
+// the project's owner lock before it; the kept backlink counts' worker tries the expansion's key, or the
 // keys of the asks it
 // counts, with no other lock; an HNSW freeze pass tries its work guard under its duty lease, on a
 // connection of its own; a move between equal neighbours tries its issue rank keys after its owner
