@@ -96,6 +96,7 @@ func (q *taskIssueQueue) offer(ctx context.Context, hint intake.IssueHint, compl
 	refreshRank := local && (discoverOutside || hint.Kind == "plan.recorded" || hint.Kind == "pull_request.finalized" ||
 		hint.Kind == "issue.pull_request_attribution_changed")
 	if hint.Reload && pending.reload != nil {
+		q.work.log.Info("DIAG offer coalesced into a pending reload", "issue", hint.Issue, "kind", hint.Kind, "revision", hint.Revision, "count", pending.count)
 		pending.reload.discoverOutside = pending.reload.discoverOutside || discoverOutside
 		pending.reload.refreshRank = pending.reload.refreshRank || refreshRank
 		if hint.Revision > pending.reload.hint.Revision {
@@ -108,6 +109,7 @@ func (q *taskIssueQueue) offer(ctx context.Context, hint intake.IssueHint, compl
 		return true
 	}
 	if pending.count >= 2 {
+		q.work.log.Info("DIAG offer refused: two reads pending", "issue", hint.Issue, "kind", hint.Kind, "revision", hint.Revision, "reload", hint.Reload)
 		q.mu.Unlock()
 		return false
 	}
@@ -191,6 +193,10 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 	if snapshot.Issue != hint.Issue {
 		return fmt.Errorf("received workflow %s from project %s for %s", snapshot.Issue, snapshot.Project, hint.Issue)
 	}
+	q.work.log.Info("DIAG reconcile read", "issue", hint.Issue, "kind", hint.Kind, "hintRevision", hint.Revision, "reload", hint.Reload,
+		"lifecycle", hint.Lifecycle, "revision", snapshot.Revision, "status", snapshot.Status, "open", snapshot.Open, "labeled", snapshot.Labeled,
+		"plan", snapshot.Plan != nil, "planTask", snapshot.PlanTask != nil, "tasks", len(snapshot.Tasks), "eligible", snapshot.Admission.Eligible,
+		"blockedBy", snapshot.Admission.BlockedBy)
 	if snapshot.Revision < hint.Revision {
 		return fmt.Errorf("workflow of %s is at revision %d, need at least %d", hint.Issue, snapshot.Revision, hint.Revision)
 	}
@@ -268,6 +274,7 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 		case hint.Reload && snapshot.Open && snapshot.Status == "todo" && snapshot.Parent == nil && snapshot.Labeled:
 			var history *intake.TaskRootHistoryRead
 			history, resumed, err = q.recoverTaskRootReopen(ctx, snapshot)
+			q.work.log.Info("DIAG reconcile took a todo root's reopen path", "issue", hint.Issue, "history", history != nil, "resumed", resumed, "error", err)
 			if errors.Is(err, errTaskRootAdmissionMoved) {
 				return nil
 			}
@@ -2117,6 +2124,9 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 		w.wakeIssueReconcile(snapshot.Issue)
 	}
 	facts, slots, waitingOn := taskGraphInputs(snapshot, local, team, w.clockNow())
+	w.log.Info("DIAG task apply", "issue", snapshot.Issue, "revision", snapshot.Revision, "status", snapshot.Status,
+		"local", fmt.Sprintf("%+v", local), "team", team, "facts", fmt.Sprintf("%+v", facts),
+		"actions", fmt.Sprintf("%+v", taskgraph.Decide(facts)), "waitingOn", waitingOn)
 	if w.admission != nil && facts.Runnable && waitingOn != "" {
 		cleared, err := w.clearedOutsideTakes(ctx, plans, snapshot.Issue, team)
 		if err != nil {

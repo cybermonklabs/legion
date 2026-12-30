@@ -518,7 +518,9 @@ func (w *workflowRuntime) applyCommittedTaskFold(ctx context.Context, recorded *
 func (w *workflowRuntime) readAdmittedTask(issue string) {
 	queue := w.taskIssues
 	hint := intake.IssueHint{Issue: issue, Reload: true}
-	if !queue.offer(w.life, hint, queue.retryAfter(w.life, hint)) && w.life.Err() == nil {
+	offered := queue.offer(w.life, hint, queue.retryAfter(w.life, hint))
+	w.log.Info("DIAG readAdmittedTask", "issue", issue, "offered", offered)
+	if !offered && w.life.Err() == nil {
 		queue.deferRead(hint)
 	}
 }
