@@ -395,6 +395,39 @@ func TestThePlannerReadsAsItsPerson(t *testing.T) {
 	}
 }
 
+func TestThePlannerPlansNoChangeToAnIssueHiddenFromItsPerson(t *testing.T) {
+	t.Parallel()
+	ctx, w := store.WithSystemWork(t.Context()), testserver.NewCommandWitness(t)
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
+	path := w.Ask(t, api.GoingRunInputForTest{Words: "close " + issue, Line: "do"})
+	planner := core.ServerChangePlannerForTest(w.Server.Server, ctx)
+	claim, refusal := core.AgentListenerClaimForTest(planner, ctx, agentwire.ClaimRequest{Instance: "plan-witness"})
+	if refusal != nil || claim.Run == nil {
+		t.Fatalf("claim the run: %+v, %v", claim, refusal)
+	}
+	propose := func(named string) *agentwire.Error {
+		_, refusal := core.AgentListenerCallForTest(planner, ctx, agentwire.CallRequest{
+			Run: claim.Run.ID, LeaseToken: claim.Run.LeaseToken, Step: 1, Call: 1, Kind: agentwire.KindPlan,
+			Proposal: &agentwire.PlanProposal{Summary: "close it", Changes: []agentwire.PlanChange{apitest.GoingClose(t, named)}},
+		})
+		return refusal
+	}
+	apitest.SeedExec(t, w.Db, "make the project private", `update projects set visibility = 'private', owner = $2 where key = $1`,
+		apitest.CommandWitnessProject, apitest.CommandWitnessBob)
+	missing, hidden := propose(apitest.CommandWitnessProject+"-999"), propose(issue)
+	if missing == nil || missing.Code != agentwire.CodeCallRefused || hidden == nil || *hidden != *missing {
+		t.Fatalf("a plan that names the hidden issue answers %+v, and one that names no issue %+v; want one refusal", hidden, missing)
+	}
+	apitest.SeedExec(t, w.Db, "give the project to the person", `update projects set owner = $2 where key = $1`,
+		apitest.CommandWitnessProject, apitest.CommandWitnessAlice)
+	if refusal := propose(issue); refusal != nil {
+		t.Fatalf("the same plan is refused for the project's owner: %+v", refusal)
+	}
+	if plan := w.ReadPlan(t, path); plan.Number != 1 || len(plan.Rows) != 1 {
+		t.Fatalf("the run holds plan %d with %d rows, want its first plan with one", plan.Number, len(plan.Rows))
+	}
+}
+
 func TestThePlannerFindsSubIssuesInEachProjectThePersonMaySee(t *testing.T) {
 	t.Parallel()
 	ctx, w := store.WithSystemWork(t.Context()), testserver.NewCommandWitness(t)
