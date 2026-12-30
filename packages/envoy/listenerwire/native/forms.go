@@ -16,7 +16,9 @@ func readKnown[T any](r *recordReader, key string, read func(*recordReader) *T) 
 		return nil
 	}
 	own := r.apart()
-	v := read(own.object(key, r.fields[key]))
+	value := own.object(key, r.fields[key])
+	value.refuseRepeatedMember(r.fields[key])
+	v := read(value)
 	if own.failed() != nil {
 		return nil
 	}

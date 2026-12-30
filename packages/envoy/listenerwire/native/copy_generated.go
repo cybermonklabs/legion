@@ -30,7 +30,7 @@ const (
 )
 
 // copyKindWords is every kind that fan-out writes, in COPY_KINDS's order.
-var copyKindWords = append(slices.Clone(sessionMailCopyKinds), SessionLiveGap)
+var copyKindWords = []string{"message", "too_large", "project_removed", "gap"}
 
 // CopyHeader names a stored mailbox copy or a gap entry. A gap entry names no source message: its
 // LogSeq, ListSeq and LogTime are zero.

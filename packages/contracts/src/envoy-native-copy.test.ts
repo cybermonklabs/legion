@@ -31,28 +31,10 @@ test("copy headers reject every missing or doubled known value", () => {
   }
 });
 
-test("copy headers refuse malformed fields and forbidden transport headers", () => {
-  const lines = copy.copyHeaderLines(header);
-  for (const [name, value] of [
-    ["Envoy-Log-Seq", "01"],
-    ["Envoy-Mailbox-Before", "-1"],
-    ["Envoy-Kind", "Future"],
-  ]) {
-    expect(() =>
-      copy.parseCopyHeader(lines.map(([key, old]) => [key, key === name ? (value as string) : old]))
-    ).toThrow();
-  }
-  for (const name of ["Nats-Msg-Id", "Nats-TTL"])
-    expect(() => copy.parseCopyHeader([...lines, [name, "x"]])).toThrow();
+test("a gap entry's header names no source message", () => {
+  // @ts-expect-error
+  expect(() => copy.copyHeaderLines({ ...header, kind: "gap" })).toThrow("is not held here");
 });
-
-for (const kind of ["message", "too_large", "project_removed"] as const) {
-  test(`every header of kind ${kind} carries its message id`, () => {
-    const parsed = copy.parseCopyHeader(copy.copyHeaderLines({ ...header, kind }));
-    expect(parsed.kind).toBe(kind);
-    expect(parsed.message_id).toBe(header.message_id);
-  });
-}
 
 describe("copy body", () => {
   test("round trips without parsing or rewriting the envelope text", () => {

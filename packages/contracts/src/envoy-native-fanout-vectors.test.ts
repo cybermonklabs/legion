@@ -30,8 +30,7 @@ for (const name of Object.keys(codecs) as (keyof typeof codecs)[]) {
 function bodyCodec(kind: string): (text: string) => string {
   if (kind === "project_removed")
     return (text) => copy.encodeRemovalBody(copy.decodeRemovalBody(text));
-  const k = kind as copy.CopyKind;
-  return (text) => copy.encodeCopyBody(k, copy.decodeCopyBody(k, text));
+  return (text) => copy.encodeCopyBody(kind as copy.CopyKind, copy.decodeCopyBody(kind, text));
 }
 
 test("copy bodies read and write in the form that their kind gives", () => {

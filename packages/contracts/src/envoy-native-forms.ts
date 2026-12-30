@@ -128,9 +128,9 @@ export interface NumberRange {
   readonly most: bigint;
 }
 
-/** @internal The range of a number field, which TypeScript's engine and the Go generator both
- *  read: 1 to 2^53 − 1 for `uint`, `ms` and the items of `uints`, and 1 to the int64 bound for
- *  `time`. A field's `zero` cites the part of the contract that lets it hold 0. Undefined for a
+/** @internal The range of a number field: 1 to 2^53 − 1 for `uint`, `ms` and the items of
+ *  `uints`, and 1 to the int64 bound for `time`. TypeScript's engine reads both ends and the Go
+ *  generator the least; `forms.go` holds Go's upper ends. A field's `zero` cites the part of the contract that lets it hold 0. Undefined for a
  *  field of no number kind. */
 export function numberRange(field: FormField): NumberRange | undefined {
   const least = field.zero === undefined ? 1n : 0n;
@@ -314,12 +314,18 @@ function mentionsText(mentions: Readonly<Record<string, string>>): string {
 
 type Sources = WeakMap<object, NativeJsonSource>;
 
-function namesAMemberTwice(value: unknown, sources: Sources): boolean {
+function namesAMemberTwice(
+  value: unknown,
+  sources: Sources,
+  apart: readonly string[] = []
+): boolean {
   if (Array.isArray(value)) return value.some((item) => namesAMemberTwice(item, sources));
   if (!isObject(value)) return false;
   return (
     sources.get(value)?.doubled === true ||
-    Object.values(value).some((item) => namesAMemberTwice(item, sources))
+    Object.entries(value).some(
+      ([name, item]) => !apart.includes(name) && namesAMemberTwice(item, sources)
+    )
   );
 }
 
@@ -428,7 +434,8 @@ function readKnown(
   reader: RecordReader,
   sources: Sources
 ): unknown {
-  if (!reader.has(field.name)) return undefined;
+  if (!reader.has(field.name) || namesAMemberTwice(reader.value(field.name), sources))
+    return undefined;
   try {
     return readValue(forms, field, reader, sources);
   } catch {
@@ -657,7 +664,15 @@ export function decodeForm<T>(
 ): T {
   const sources: Sources = new WeakMap();
   const value = readBody(name, body, maxBytes, sources);
-  if (namesAMemberTwice(value, sources)) throw new Error(`${name}: a member is named twice`);
+  const known = formOf(forms, name).filter((field) => field.readOptional !== undefined);
+  if (
+    namesAMemberTwice(
+      value,
+      sources,
+      known.map((field) => field.name)
+    )
+  )
+    throw new Error(`${name}: a member is named twice`);
   return readForm(forms, name, RecordReader.of(name, value), sources) as T;
 }
 
