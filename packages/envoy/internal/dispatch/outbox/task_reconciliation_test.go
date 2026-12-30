@@ -155,30 +155,74 @@ func TestHiddenSourceCreatesOneGenuineTargetReconciliationAndRetriesItsReceipt(t
 	}
 }
 
-func TestTargetReconciliationAssociationRollsBackWithItsEvent(t *testing.T) {
-	t.Parallel()
-	scene := newPrivateRecordScene(t)
-	seedRecordProjects(t, scene.database)
-	source := appendEvent(t, scene.database, scene.broker, model.Event{IssueKey: new("AA-1"), Type: report.TaskChangedEvent,
-		Actor: model.Actor{Kind: "system", ID: "source"}, Payload: report.TaskChanged{Task: "work"}})
-	stop := errors.New("roll back target work")
-	err := pgx.BeginFunc(t.Context(), scene.database.Pool, func(tx pgx.Tx) error {
-		_, err := appendTaskReconciliation(t.Context(), tx, scene.broker, source.ID, taskDependentIssue{project: "BB", issue: "BB-1"})
-		if err != nil {
-			return err
-		}
-		return stop
-	})
-	if !errors.Is(err, stop) {
+const inlineBB1Wake = "notifications.dispatch.issue.BB.BB-1.workflow.task.dependency_changed"
+
+func recordInlineBB1Wake(t *testing.T, database *store.Store, sourceID int64) {
+	t.Helper()
+	if _, err := database.Pool.Exec(t.Context(), `insert into outbox_task_reconciliations (source_event_id, target_issue, legacy_subject)
+		values ($1, 'BB-1', $2)`, sourceID, inlineBB1Wake); err != nil {
 		t.Fatal(err)
-	}
-	var rows, seq int
-	if err := scene.database.Pool.QueryRow(t.Context(), `select (select count(*) from outbox_task_reconciliations), last_seq from issues where key = 'BB-1'`).Scan(&rows, &seq); err != nil || rows != 0 || seq != 0 {
-		t.Fatalf("rollback kept target work or moved its sequence: rows=%d seq=%d %v", rows, seq, err)
 	}
 }
 
-func TestLegacyUnknownHiddenSourceDoesNotSelectATransition(t *testing.T) {
+func readBB1Pair(t *testing.T, database *store.Store, sourceID int64) (targetID int64, inline string) {
+	t.Helper()
+	if err := database.Pool.QueryRow(t.Context(), `select coalesce(max(target_event_id), 0), coalesce(max(legacy_subject), '')
+		from outbox_task_reconciliations where source_event_id = $1 and target_issue = 'BB-1'`, sourceID).Scan(&targetID, &inline); err != nil {
+		t.Fatal(err)
+	}
+	return targetID, inline
+}
+
+func countBB1Events(t *testing.T, database *store.Store) int {
+	t.Helper()
+	var count int
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from events where issue_key = 'BB-1'`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	return count
+}
+
+func TestTargetReconciliationAssociationRollsBackWithItsEvent(t *testing.T) {
+	t.Parallel()
+	for _, inline := range []bool{false, true} {
+		t.Run(fmt.Sprintf("recorded inline wake %t", inline), func(t *testing.T) {
+			t.Parallel()
+			scene := newPrivateRecordScene(t)
+			seedRecordProjects(t, scene.database)
+			source := appendEvent(t, scene.database, scene.broker, model.Event{IssueKey: new("AA-1"), Type: report.TaskChangedEvent,
+				Actor: model.Actor{Kind: "system", ID: "source"}, Payload: report.TaskChanged{Task: "work"}})
+			want := ""
+			if inline {
+				recordInlineBB1Wake(t, scene.database, source.ID)
+				want = inlineBB1Wake
+			}
+			stop := errors.New("roll back target work")
+			err := pgx.BeginFunc(t.Context(), scene.database.Pool, func(tx pgx.Tx) error {
+				written, err := appendTaskReconciliation(t.Context(), tx, scene.broker, source.ID, taskDependentIssue{project: "BB", issue: "BB-1"})
+				if err != nil {
+					return err
+				}
+				if written.ID == 0 {
+					return errors.New("the pair got no target event")
+				}
+				return stop
+			})
+			if !errors.Is(err, stop) {
+				t.Fatal(err)
+			}
+			var seq int
+			if err := scene.database.Pool.QueryRow(t.Context(), `select last_seq from issues where key = 'BB-1'`).Scan(&seq); err != nil {
+				t.Fatal(err)
+			}
+			if mapped, recorded := readBB1Pair(t, scene.database, source.ID); mapped != 0 || recorded != want || seq != 0 || countBB1Events(t, scene.database) != 0 {
+				t.Fatalf("rollback kept target work, moved its sequence or lost the recorded wake: mapped=%d recorded=%q seq=%d", mapped, recorded, seq)
+			}
+		})
+	}
+}
+
+func TestAnUnansweredInlinePairOfAHiddenSourceBecomesOneScheduledTargetEvent(t *testing.T) {
 	t.Parallel()
 	scene := newPrivateRecordScene(t)
 	seedRecordProjects(t, scene.database)
@@ -187,53 +231,27 @@ func TestLegacyUnknownHiddenSourceDoesNotSelectATransition(t *testing.T) {
 	}
 	source := appendEvent(t, scene.database, scene.broker, model.Event{IssueKey: new("AA-1"), Type: report.TaskChangedEvent,
 		Actor: model.Actor{Kind: "system", ID: "source"}, Payload: report.TaskChanged{Task: "work"}})
-	if _, err := scene.database.Pool.Exec(t.Context(), `delete from outbox_task_wake_sources where event_id = $1`, source.ID); err != nil {
-		t.Fatal(err)
+	recordInlineBB1Wake(t, scene.database, source.ID)
+	var written [2]model.Event
+	for attempt := range written {
+		if err := pgx.BeginFunc(t.Context(), scene.database.Pool, func(tx pgx.Tx) error {
+			var err error
+			written[attempt], err = appendTaskReconciliation(t.Context(), tx, events.NewBroker(), source.ID, taskDependentIssue{project: "BB", issue: "BB-1"})
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	err := pgx.BeginFunc(t.Context(), scene.database.Pool, func(tx pgx.Tx) error {
-		_, err := appendTaskReconciliation(t.Context(), tx, scene.broker, source.ID, taskDependentIssue{project: "BB", issue: "BB-1"})
-		return err
-	})
-	if !errors.Is(err, errLegacyTaskReconciliationUnknown) {
-		t.Fatalf("legacy uncertainty selected a transition: %v", err)
+	if written[0].ID == 0 || written[1].ID != 0 || countBB1Events(t, scene.database) != 1 {
+		t.Fatalf("two attempts appended events %d and %d, want one event from the first alone", written[0].ID, written[1].ID)
 	}
-	var count int
-	if err := scene.database.Pool.QueryRow(t.Context(), `select count(*) from outbox_task_reconciliations`).Scan(&count); err != nil || count != 0 {
-		t.Fatalf("legacy uncertainty minted %d replacements, %v", count, err)
+	if mapped, inline := readBB1Pair(t, scene.database, source.ID); mapped != written[0].ID || inline != "" {
+		t.Fatalf("the recorded pair names event %d and inline wake %q, want event %d alone", mapped, inline, written[0].ID)
 	}
+	assertTaskQueueInvariant(t, scene.database)
 }
 
-func TestTaskWakeSourceEligibilityCommitsAndRollsBackWithItsSource(t *testing.T) {
-	t.Parallel()
-	scene := newPrivateRecordScene(t)
-	seedRecordProjects(t, scene.database)
-	tx, err := scene.database.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(t.Context())
-	source, err := scene.broker.Append(t.Context(), tx, model.Event{IssueKey: new("AA-1"), Type: report.TaskChangedEvent,
-		Actor: model.Actor{Kind: "system", ID: "source"}, Payload: report.TaskChanged{Task: "work"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	outsideContext := poolguard.ForConcurrentWorker(t.Context())
-	var inside, outside bool
-	if err := tx.QueryRow(t.Context(), `select exists (select from outbox_task_wake_sources where event_id = $1)`, source.ID).Scan(&inside); err != nil {
-		t.Fatal(err)
-	}
-	if err := scene.database.Pool.QueryRow(outsideContext, `select exists (select from outbox_task_wake_sources where event_id = $1)`, source.ID).Scan(&outside); err != nil || !inside || outside {
-		t.Fatalf("source eligibility is not atomic with its event: inside=%t outside=%t %v", inside, outside, err)
-	}
-	if err := tx.Rollback(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if err := scene.database.Pool.QueryRow(t.Context(), `select exists (select from outbox_task_wake_sources where event_id = $1)`, source.ID).Scan(&outside); err != nil || outside {
-		t.Fatalf("rolled-back source remains eligible: %t %v", outside, err)
-	}
-}
-
-func TestRestartBeforeFirstAssociationUsesDurableSourceEligibility(t *testing.T) {
+func TestRestartedPublishersAppendOneTargetEventForAnUnrecordedPair(t *testing.T) {
 	t.Parallel()
 	scene := newPrivateRecordScene(t)
 	seedRecordProjects(t, scene.database)
@@ -252,7 +270,7 @@ func TestRestartBeforeFirstAssociationUsesDurableSourceEligibility(t *testing.T)
 			_, err := appendTaskReconciliation(t.Context(), tx, restarted, source.ID, taskDependentIssue{project: "BB", issue: "BB-1"})
 			return err
 		}); err != nil {
-			t.Fatalf("restarted publisher could not resolve durable new source: %v", err)
+			t.Fatalf("restarted publisher could not resolve its unrecorded pair: %v", err)
 		}
 	}
 	var count int
@@ -263,67 +281,74 @@ func TestRestartBeforeFirstAssociationUsesDurableSourceEligibility(t *testing.T)
 
 func TestTwoPublishersAssociateOneTargetEvent(t *testing.T) {
 	t.Parallel()
-	scene := newPrivateRecordScene(t)
-	seedRecordProjects(t, scene.database)
-	source := appendEvent(t, scene.database, scene.broker, model.Event{IssueKey: new("AA-1"), Type: report.TaskChangedEvent,
-		Actor: model.Actor{Kind: "system", ID: "source"}, Payload: report.TaskChanged{Task: "work"}})
-	start := make(chan struct{})
-	answers := make(chan error, 2)
-	var workers sync.WaitGroup
-	for range 2 {
-		workers.Go(func() {
-			ctx := poolguard.ForConcurrentWorker(t.Context())
-			<-start
-			answers <- pgx.BeginFunc(ctx, scene.database.Pool, func(tx pgx.Tx) error {
-				_, err := appendTaskReconciliation(ctx, tx, events.NewBroker(), source.ID, taskDependentIssue{project: "BB", issue: "BB-1"})
-				return err
-			})
+	for _, inline := range []bool{false, true} {
+		t.Run(fmt.Sprintf("recorded inline wake %t", inline), func(t *testing.T) {
+			t.Parallel()
+			scene := newPrivateRecordScene(t)
+			seedRecordProjects(t, scene.database)
+			source := appendEvent(t, scene.database, scene.broker, model.Event{IssueKey: new("AA-1"), Type: report.TaskChangedEvent,
+				Actor: model.Actor{Kind: "system", ID: "source"}, Payload: report.TaskChanged{Task: "work"}})
+			if inline {
+				recordInlineBB1Wake(t, scene.database, source.ID)
+			}
+			start := make(chan struct{})
+			answers := make(chan error, 2)
+			var workers sync.WaitGroup
+			for range 2 {
+				workers.Go(func() {
+					ctx := poolguard.ForConcurrentWorker(t.Context())
+					<-start
+					answers <- pgx.BeginFunc(ctx, scene.database.Pool, func(tx pgx.Tx) error {
+						_, err := appendTaskReconciliation(ctx, tx, events.NewBroker(), source.ID, taskDependentIssue{project: "BB", issue: "BB-1"})
+						return err
+					})
+				})
+			}
+			close(start)
+			busy := 0
+			for range 2 {
+				err := testwait.Receive(t, "both target association transactions", answers)
+				switch {
+				case errors.Is(err, errTaskWakePairBusy), errors.Is(err, errTaskWakeSourceBusy):
+					busy++
+				case err != nil:
+					t.Fatal(err)
+				}
+			}
+			if busy == 2 {
+				t.Fatal("both racing publishers found the pair busy")
+			}
+			for range busy {
+				if err := pgx.BeginFunc(t.Context(), scene.database.Pool, func(tx pgx.Tx) error {
+					_, err := appendTaskReconciliation(t.Context(), tx, events.NewBroker(), source.ID, taskDependentIssue{project: "BB", issue: "BB-1"})
+					return err
+				}); err != nil {
+					t.Fatalf("retry of the pair that was busy: %v", err)
+				}
+			}
+			workers.Wait()
+			var mappings, targets, seq int
+			if err := scene.database.Pool.QueryRow(t.Context(), `select
+				(select count(*) from outbox_task_reconciliations where source_event_id = $1 and target_event_id is not null),
+				(select count(*) from events where issue_key = 'BB-1' and type = $2),
+				last_seq from issues where key = 'BB-1'`, source.ID, report.TaskDependencyChangedEvent).Scan(&mappings, &targets, &seq); err != nil || mappings != 1 || targets != 1 || seq != 1 {
+				t.Fatalf("racing publishers created mappings=%d targets=%d seq=%d: %v", mappings, targets, seq, err)
+			}
 		})
-	}
-	close(start)
-	busy := 0
-	for range 2 {
-		err := testwait.Receive(t, "both target association transactions", answers)
-		switch {
-		case errors.Is(err, errTaskWakePairBusy), errors.Is(err, errTaskWakeSourceBusy):
-			busy++
-		case err != nil:
-			t.Fatal(err)
-		}
-	}
-	if busy == 2 {
-		t.Fatal("both racing publishers found the pair busy")
-	}
-	for range busy {
-		if err := pgx.BeginFunc(t.Context(), scene.database.Pool, func(tx pgx.Tx) error {
-			_, err := appendTaskReconciliation(t.Context(), tx, events.NewBroker(), source.ID, taskDependentIssue{project: "BB", issue: "BB-1"})
-			return err
-		}); err != nil {
-			t.Fatalf("retry of the pair that was busy: %v", err)
-		}
-	}
-	workers.Wait()
-	var mappings, targets, seq int
-	if err := scene.database.Pool.QueryRow(t.Context(), `select
-		(select count(*) from outbox_task_reconciliations where source_event_id = $1),
-		(select count(*) from events where issue_key = 'BB-1' and type = $2),
-		last_seq from issues where key = 'BB-1'`, source.ID, report.TaskDependencyChangedEvent).Scan(&mappings, &targets, &seq); err != nil || mappings != 1 || targets != 1 || seq != 1 {
-		t.Fatalf("racing publishers created mappings=%d targets=%d seq=%d: %v", mappings, targets, seq, err)
 	}
 }
 
-func TestLegacyPairRequiresItsExactPublishedWakeAndNeverTreatsRefusalAsCompletion(t *testing.T) {
+func TestOnlyItsExactPublishedWakeSparesAHiddenInlinePairATargetEvent(t *testing.T) {
 	t.Parallel()
-	const canonical = "notifications.dispatch.issue.BB.BB-1.workflow.task.dependency_changed"
 	for _, row := range []struct {
 		name, published, refused string
 		complete                 bool
 	}{
-		{name: "completed canonical", published: canonical, complete: true},
-		{name: "completed private canonical", published: "private.BB." + canonical, complete: true},
+		{name: "completed canonical", published: inlineBB1Wake, complete: true},
+		{name: "completed private canonical", published: "private.BB." + inlineBB1Wake, complete: true},
 		{name: "ordinary event receipt", published: "notifications.dispatch.issue.BB.BB-1.workflow.task.changed"},
 		{name: "other target", published: "notifications.dispatch.issue.AA.AA-1.workflow.task.dependency_changed"},
-		{name: "refused wake", refused: canonical},
+		{name: "refused wake", refused: inlineBB1Wake},
 		{name: "closed without receipt"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -345,22 +370,27 @@ func TestLegacyPairRequiresItsExactPublishedWakeAndNeverTreatsRefusalAsCompletio
 			}); err != nil {
 				t.Fatal(err)
 			}
-			err := pgx.BeginFunc(t.Context(), scene.database.Pool, func(tx pgx.Tx) error {
-				_, err := appendTaskReconciliation(t.Context(), tx, events.NewBroker(), source.ID, target)
-				return err
-			})
-			if row.complete && err != nil || !row.complete && !errors.Is(err, errLegacyTaskReconciliationUnknown) {
-				t.Fatalf("complete=%t selected wrong legacy outcome: %v", row.complete, err)
+			for range 2 {
+				if err := pgx.BeginFunc(t.Context(), scene.database.Pool, func(tx pgx.Tx) error {
+					_, err := appendTaskReconciliation(t.Context(), tx, events.NewBroker(), source.ID, target)
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
 			}
-			var targets int
-			if err := scene.database.Pool.QueryRow(t.Context(), `select count(*) from events where issue_key = 'BB-1' and type = $1`, report.TaskDependencyChangedEvent).Scan(&targets); err != nil || targets != 0 {
-				t.Fatalf("legacy pair minted %d replacements: %v", targets, err)
+			mapped, inline := readBB1Pair(t, scene.database, source.ID)
+			targets := countBB1Events(t, scene.database)
+			if row.complete && (targets != 0 || mapped != 0 || inline != inlineBB1Wake) {
+				t.Fatalf("a published wake got %d target events; its pair names event %d and inline wake %q", targets, mapped, inline)
+			}
+			if !row.complete && (targets != 1 || mapped == 0 || inline != "") {
+				t.Fatalf("a wake with no receipt got %d target events, want one; its pair names event %d and inline wake %q", targets, mapped, inline)
 			}
 		})
 	}
 }
 
-func TestReadablePairModeSurvivesRestartBeforeAHiddenRetry(t *testing.T) {
+func TestAHiddenRetryAfterARestartMapsTheRecordedInlinePair(t *testing.T) {
 	t.Parallel()
 	scene := newPrivateRecordScene(t)
 	seedRecordProjects(t, scene.database)
@@ -391,9 +421,12 @@ func TestReadablePairModeSurvivesRestartBeforeAHiddenRetry(t *testing.T) {
 	}
 	restarted := scene.outbox.deps
 	restarted.Broker, restarted.prior = events.NewBroker(), nil
-	for _, targets := range [][]taskDependentIssue{{target}, nil} {
-		if destinations, err = taskWakeDestinations(t.Context(), restarted, event, targets); !errors.Is(err, errLegacyTaskReconciliationUnknown) || len(destinations) != 0 {
-			t.Fatalf("hidden retry reclassified legacy work: %+v %v", destinations, err)
+	for _, targets := range [][]taskDependentIssue{nil, {target}} {
+		if destinations, err = taskWakeDestinations(t.Context(), restarted, event, targets); err != nil || len(destinations) != 0 {
+			t.Fatalf("hidden retry kept a destination of the source event: %+v %v", destinations, err)
+		}
+		if mapped, inline := readBB1Pair(t, scene.database, source.ID); mapped == 0 || inline != "" || countBB1Events(t, scene.database) != 1 {
+			t.Fatalf("hidden retry left the recorded pair with event %d and inline wake %q, want one target event", mapped, inline)
 		}
 	}
 }
@@ -474,7 +507,7 @@ func TestOnlyMappedPendingReconciliationsReachTheNewPublisher(t *testing.T) {
 	}
 }
 
-func TestEventLogResetRemovesSourceEligibilityAndPairIdentity(t *testing.T) {
+func TestEventLogResetRemovesPairIdentity(t *testing.T) {
 	t.Parallel()
 	scene := newPrivateRecordScene(t)
 	seedRecordProjects(t, scene.database)
@@ -489,40 +522,9 @@ func TestEventLogResetRemovesSourceEligibilityAndPairIdentity(t *testing.T) {
 	if _, err := scene.database.Pool.Exec(t.Context(), `truncate events restart identity cascade`); err != nil {
 		t.Fatal(err)
 	}
-	var sources, pairs int
-	if err := scene.database.Pool.QueryRow(t.Context(), `select (select count(*) from outbox_task_wake_sources),
-		(select count(*) from outbox_task_reconciliations)`).Scan(&sources, &pairs); err != nil || sources != 0 || pairs != 0 {
-		t.Fatalf("event reset retained source=%d pair=%d identities: %v", sources, pairs, err)
-	}
-}
-
-func TestSourceEligibilityCoversEveryWakingEventWithoutEnrollingReconciliations(t *testing.T) {
-	t.Parallel()
-	scene := newPrivateRecordScene(t)
-	seedRecordProjects(t, scene.database)
-	for _, row := range []struct {
-		kind    string
-		payload any
-		wakes   bool
-	}{
-		{report.TaskChangedEvent, report.TaskChanged{Task: "work"}, true},
-		{report.TaskGitHubReadinessChangedEvent, map[string]any{}, true},
-		{report.Event, map[string]any{}, true},
-		{model.PlanRecordedEventType, map[string]any{}, true},
-		{"issue.closed", map[string]any{}, true},
-		{"issue.pull_request_attribution_changed", map[string]any{}, true},
-		{"pull_request.finalized", map[string]any{}, true},
-		{"issue.updated", map[string]any{"changed": []string{"status"}}, true},
-		{"issue.updated", map[string]any{"changed": []string{"blocked_by"}}, true},
-		{"issue.updated", map[string]any{"changed": []string{"title"}}, false},
-		{report.TaskDependencyChangedEvent, map[string]any{"pending": true}, false},
-	} {
-		source := appendEvent(t, scene.database, scene.broker, model.Event{IssueKey: new("AA-1"), Type: row.kind,
-			Actor: model.Actor{Kind: "system", ID: "source"}, Payload: row.payload})
-		var marked bool
-		if err := scene.database.Pool.QueryRow(t.Context(), `select exists (select from outbox_task_wake_sources where event_id = $1)`, source.ID).Scan(&marked); err != nil || marked != row.wakes {
-			t.Fatalf("%s %+v eligibility=%t want=%t: %v", row.kind, row.payload, marked, row.wakes, err)
-		}
+	var pairs int
+	if err := scene.database.Pool.QueryRow(t.Context(), `select count(*) from outbox_task_reconciliations`).Scan(&pairs); err != nil || pairs != 0 {
+		t.Fatalf("event reset retained %d pair identities: %v", pairs, err)
 	}
 }
 

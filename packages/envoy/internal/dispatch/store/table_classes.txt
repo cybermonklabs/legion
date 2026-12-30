@@ -295,7 +295,6 @@ outbox_role_copy_expiries owned content
 outbox_role_undelivered_notes server content
 outbox_task_reconciliation_queue server content
 outbox_task_reconciliations server content
-outbox_task_wake_sources server content
 owner_lock_legacy_mark none issues
 people none issues
 person_answers project content

@@ -3,12 +3,12 @@ package outbox
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -42,7 +42,6 @@ func readTaskWakeDestinations(ctx context.Context, db store.Queryer, event *batc
 		return nil, err
 	}
 	var destinations []destination
-	var unresolved error
 	for _, target := range targets {
 		if err := db.QueryRow(ctx, `select visibility from projects where key = $1`, target.project).Scan(&target.visibility); err != nil {
 			return nil, err
@@ -53,25 +52,25 @@ func readTaskWakeDestinations(ctx context.Context, db store.Queryer, event *batc
 				return nil, fmt.Errorf("task dependency wake for %s requires stored project visibility, got %q", target.issue, visibility)
 			}
 		}
+		source, sourceID, unappended := event.item, event.event.ID, false
 		if sourceProject != target.project {
 			plan, err := readTaskWakePlan(ctx, db, event.event.ID, target, sourceVisibility == model.ProjectPrivate)
 			if err != nil {
-				if !errors.Is(err, errLegacyTaskReconciliationUnknown) {
-					return nil, err
-				}
-				unresolved = errors.Join(unresolved, err)
-				continue
+				return nil, err
 			}
 			if plan.mode == taskWakeMapped || plan.mode == taskWakeComplete {
 				continue
 			}
+			if plan.mode == taskWakeAppend {
+				source, sourceID, unappended = contracts.Envelope{}, 0, true
+			}
 		}
-		dest, err := taskDependentDestination(event.item, event.event.ID, target)
+		dest, err := taskDependentDestination(source, sourceID, target)
 		if err != nil {
-			unresolved = errors.Join(unresolved, err)
-			continue
+			return nil, err
 		}
+		dest.unappended = unappended
 		destinations = append(destinations, dest)
 	}
-	return destinations, unresolved
+	return destinations, nil
 }

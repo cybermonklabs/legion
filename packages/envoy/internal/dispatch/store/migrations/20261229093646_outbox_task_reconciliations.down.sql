@@ -48,5 +48,4 @@ $$;
 
 drop table outbox_task_reconciliation_queue;
 drop table outbox_task_reconciliations;
-drop table outbox_task_wake_sources;
 delete from schema_migrations where version in (20261229093646, 20261229165838, 20261229165922);

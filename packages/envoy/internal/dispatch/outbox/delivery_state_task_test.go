@@ -212,8 +212,8 @@ func TestDeliveryStateAssociationReadsAuthoritativeSourceCompletion(t *testing.T
 				if err != nil {
 					return err
 				}
-				if !pair.eligible || !slices.Equal(pair.published, []string{subject}) {
-					return fmt.Errorf("source completion eligible=%t reached=%v", pair.eligible, pair.published)
+				if !slices.Equal(pair.published, []string{subject}) {
+					return fmt.Errorf("source completion reached=%v", pair.published)
 				}
 				written, err := appendTaskReconciliation(t.Context(), tx, broker, source.ID, taskDependentIssue{project: "TT", issue: "T-2"})
 				if err == nil && written.ID != 0 {
@@ -304,7 +304,6 @@ func TestDeliveryStateTaskRollbackRefusesOwedTargets(t *testing.T) {
 	if err := database.Pool.QueryRow(t.Context(), `select
 		to_regclass('public.outbox_task_reconciliation_queue') is null
 		and to_regclass('public.outbox_task_reconciliations') is null
-		and to_regclass('public.outbox_task_wake_sources') is null
 		and not exists (select from schema_migrations where version = 20261229093646)`).Scan(&removed); err != nil || !removed {
 		t.Fatalf("rollback retained task schema or its version: removed=%t %v", removed, err)
 	}

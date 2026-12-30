@@ -1,10 +1,6 @@
 -- 20261229093646_outbox_task_reconciliations.up.sql
 -- Store dependency-pair identity and schedule exactly the unpublished mapped target events.
 
-create table outbox_task_wake_sources (
-    event_id bigint primary key references events (id) on delete cascade check (event_id > 0)
-);
-
 create table outbox_task_reconciliations (
     source_event_id bigint not null references events (id) on delete cascade constraint outbox_task_reconciliations_source_check check (source_event_id > 0),
     target_issue text not null,
@@ -88,5 +84,5 @@ begin
     return null;
 end
 $$;
-create trigger outbox_task_reconciliation_scheduled after insert on outbox_task_reconciliations
+create trigger outbox_task_reconciliation_scheduled after insert or update of target_event_id on outbox_task_reconciliations
     for each row execute function outbox_task_reconciliation_scheduled();
