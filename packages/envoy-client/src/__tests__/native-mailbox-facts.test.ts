@@ -1,0 +1,371 @@
+import { describe, expect, test } from "bun:test";
+import {
+  askNow,
+  confirmed,
+  copy,
+  gap,
+  ids,
+  MailboxRun,
+  mailPage,
+  numbered,
+  numberOf,
+  page,
+  ready,
+  spot,
+  started,
+  take,
+} from "../../test/native/mailbox-bench";
+import {
+  complete,
+  cut,
+  handled,
+  isSafe,
+  type Mailbox,
+  newMailbox,
+  otherMailbox,
+  saveGap,
+  standingPlace,
+} from "../native/mailbox";
+
+describe("a try of a read", () => {
+  const wait = { retry_after_ms: 60 * 60_000 };
+  function twoTries() {
+    const run = new MailboxRun();
+    run.reads([copy(1, "a")], 1);
+    run.beats(2);
+    const older = run.asks();
+    const newer = run.asks();
+    run.isAnswered(newer, [copy(2, "b")], 2);
+    return { run, older, newer };
+  }
+
+  test("a page of the other try gives nothing, although its read asked after the same number", () => {
+    const { run, older } = twoTries();
+    const late = run.isAnswered(older, [copy(2, "b"), copy(3, "c")], 3);
+    expect(late).toMatchObject({ kind: "stale", copies: [] });
+    expect(run.given).toEqual(["a", "b"]);
+    expect(run.state.number.seq).toBe(2n);
+  });
+
+  test("a second answer to one request says nothing: no number, no wait and no higher end", () => {
+    const { run, newer } = twoTries();
+    run.isAnswered(newer, [copy(5, "b")], 5, wait);
+    expect(numberOf(run.state, "b")).toBe(2n);
+    expect(run.isReadDue({ gaps: true })).toBe(true);
+    expect(run.isReadDue()).toBe(false);
+  });
+
+  test("the page of a try that was given up says nothing", () => {
+    const { run, older } = twoTries();
+    run.givesUp(older);
+    run.isAnswered(older, [copy(5, "b")], 5, wait);
+    expect(numberOf(run.state, "b")).toBe(2n);
+    expect(run.isReadDue({ gaps: true })).toBe(true);
+  });
+
+  for (const [ms, number] of [
+    [119_999, 5n],
+    [120_000, 2n],
+  ] as const)
+    test(`its page is heard for less than two minutes: after ${ms} ms message b has the number ${number}`, () => {
+      const { run, older } = twoTries();
+      run.now = ms;
+      run.isAnswered(older, [copy(5, "b")], 5);
+      expect(numberOf(run.state, "b")).toBe(number);
+    });
+
+  for (const [ms, isKnown] of [
+    [119_999, true],
+    [120_000, false],
+  ] as const)
+    test(`a handled message stays known while a try is on its way: after ${ms} ms it is ${isKnown}`, () => {
+      const { run } = twoTries();
+      for (const id of ["a", "b"]) run.handles(id);
+      const receipt = run.sends();
+      run.now = ms;
+      run.isConfirmed(receipt);
+      expect(run.state.identities.has("b")).toBe(isKnown);
+    });
+});
+
+describe("a dropped page", () => {
+  function moved() {
+    const run = new MailboxRun();
+    run.reads([copy(1, "a")], 1);
+    run.beats(2);
+    const older = run.asks();
+    run.reads([copy(2, "b")], 2);
+    return { run, older };
+  }
+
+  test("raises the highest number that was heard of, and one read goes for it", () => {
+    const { run, older } = moved();
+    run.isAnswered(older, [copy(2, "b"), copy(4, "d")], 4);
+    expect(run.isReadDue()).toBe(true);
+    expect(run.asks()).toEqual(expect.objectContaining({ after: new Map([["s", 2n]]), reach: 4n }));
+  });
+
+  test("raises nothing for the present mailbox if it names one that was left", () => {
+    const { run, older } = moved();
+    run.names("m2");
+    run.reads([], 0, { mailbox_id: "m2" });
+    run.isAnswered(older, [copy(4, "d")], 4, { retry_after_ms: 60_000 });
+    expect(run.isReadDue()).toBe(false);
+    run.beats(1, "m2");
+    expect(run.asks()).toMatchObject({ mailbox_id: "m2", reach: 1n });
+  });
+
+  test("asks for no further read by its word more", () => {
+    const { run, older } = moved();
+    run.isAnswered(older, [], 2, { more: true });
+    expect(run.isReadDue()).toBe(false);
+    expect(run.hears(copy(3, "c"))).toBe("give");
+  });
+
+  test("tells no gap and raises no place", () => {
+    const { run, older } = moved();
+    expect(run.isAnswered(older, [], 5, { gaps: [gap] }).gaps).toEqual([]);
+    for (const id of ["a", "b"]) run.handles(id);
+    expect(run.sends()?.place).toBe(2n);
+  });
+});
+
+describe("a page that names another mailbox than the present one", () => {
+  test("counts nothing for the mailbox that a live copy has named meanwhile", () => {
+    const run = new MailboxRun();
+    const first = run.asks();
+    expect(run.hears(copy(3, "x"), "m2")).toBe("read");
+    expect(run.isAnswered(first, [copy(5, "x")], 5)).toMatchObject({ kind: "stale", copies: [] });
+    expect(run.state).toMatchObject({ store: "m2", reading: "none", reach: 3n });
+    expect(numberOf(run.state, "x")).toBe(3n);
+  });
+});
+
+describe("a page without a place for the own mailbox", () => {
+  const waits = { through: new Map(), retry_after_ms: 1000 };
+
+  test("begins no reading, so what was put off and dropped comes again and no receipt passes it", () => {
+    const run = new MailboxRun();
+    const five = [1, 2, 3, 4, 5].map((seq) => copy(seq));
+    run.reads(five, 5);
+    run.connects();
+    run.reads(five, 5);
+    run.handles("m1");
+    for (const { message_id } of five.slice(1)) run.putsOff(message_id);
+    run.isAnswered(run.asks(), [], 0, waits);
+    expect(run.sends()?.place).toBe(1n);
+    expect(run.isReadDue()).toBe(false);
+    run.now = 1000;
+    const next = run.asks();
+    expect(next.after).toEqual(new Map());
+    expect(ids(run.isAnswered(next, five, 5).copies)).toEqual(["m2", "m3", "m4", "m5"]);
+  });
+
+  test("leaves the read of a recovery owed, and brings its gaps", () => {
+    const run = new MailboxRun();
+    run.reads([copy(1, "a")], 1);
+    run.recovers();
+    run.isAnswered(run.asks(), [], 0, { ...waits, gaps: [gap] });
+    expect(run.told).toEqual([gap]);
+    run.now = 1000;
+    expect(run.isReadDue({ isFree: false, hasWaiting: true })).toBe(true);
+  });
+
+  test("ends its read, so the page of the other try is late", () => {
+    const run = new MailboxRun();
+    run.reads([], 1);
+    run.beats(2);
+    const [first, second] = [run.asks(), run.asks()];
+    run.isAnswered(first, [], 0, waits);
+    expect(run.isAnswered(second, [copy(2, "b")], 2)).toMatchObject({ kind: "stale", copies: [] });
+  });
+});
+
+describe("the check for another mailbox is a read from the start", () => {
+  function checking() {
+    const run = new MailboxRun();
+    run.reads([], 0, { mailbox_id: "m0" });
+    run.names("m1");
+    run.reads([copy(1, "a"), copy(2, "b")], 2);
+    return run;
+  }
+
+  test("a receipt that is answered while it is owed lets no message be forgotten", () => {
+    const run = checking();
+    run.handles("a");
+    const receipt = run.sends();
+    expect(run.hears(copy(9, "z"), "m0")).toBe("read");
+    run.isConfirmed(receipt);
+    run.isAnswered(run.asks(), [copy(1, "a"), copy(2, "b")], 2);
+    expect(run.sends()?.place).toBe(1n);
+    expect(run.given).toEqual(["a", "b"]);
+  });
+
+  test("a page of it that ends below the number leaves the higher number as heard of", () => {
+    const run = checking();
+    expect(run.hears(copy(3, "c"))).toBe("give");
+    run.names("m0");
+    run.isAnswered(run.asks(), [copy(1, "a"), copy(2, "b")], 2);
+    expect(run.isReadDue()).toBe(true);
+    expect(run.asks()).toEqual(expect.objectContaining({ after: new Map([["s", 2n]]), reach: 3n }));
+  });
+});
+
+describe("a receipt counts for the mailbox that it names", () => {
+  function crossed() {
+    const run = new MailboxRun();
+    run.reads([copy(1, "a"), copy(2, "b")], 2);
+    run.handles("a");
+    return { run, receipt: run.sends() };
+  }
+
+  test("a lower place that a page has shown there still counts after a way over another mailbox", () => {
+    const { run, receipt } = crossed();
+    run.connects();
+    run.reads([copy(1, "a"), copy(2, "b")], 2);
+    run.names("m2");
+    run.reads([copy(2, "b")], 2);
+    run.isConfirmed(receipt);
+    expect(run.state.answered).toBeUndefined();
+  });
+
+  test("a lower place that a page has shown in another mailbox does not count", () => {
+    const { run, receipt } = crossed();
+    run.names("m2");
+    run.reads([copy(1, "x")], 1, { mailbox_id: "m2" });
+    run.names("m1");
+    run.reads([copy(2, "b")], 2);
+    run.isConfirmed(receipt);
+    expect(run.state.answered).toEqual(spot(1));
+    expect(run.sends()).toBeUndefined();
+  });
+
+  test("an answer that no longer counts for the place still confirms the gaps that it names", () => {
+    const run = new MailboxRun();
+    run.reads([copy(1, "a"), copy(2, "b")], 2, { gaps: [gap] });
+    run.saves(gap);
+    run.handles("a");
+    const receipt = run.sends();
+    run.connects();
+    run.reads([copy(1, "a"), copy(2, "b")], 2);
+    run.isConfirmed(receipt);
+    expect(run.sends()).toMatchObject({ place: 1n, gaps: [] });
+  });
+
+  test("a second receipt that went out after the page counts", () => {
+    const { run, receipt } = crossed();
+    run.connects();
+    run.reads([copy(1, "a"), copy(2, "b")], 2);
+    run.isConfirmed(receipt);
+    run.isConfirmed(run.sends());
+    expect(run.sends()).toBeUndefined();
+  });
+
+  test("a place of another program above the one that a page has shown does not count", () => {
+    const { run, receipt } = crossed();
+    run.connects();
+    run.reads([copy(2, "b")], 2);
+    run.isConfirmed(receipt, spot(2));
+    expect(run.sends()?.place).toBe(1n);
+  });
+});
+
+test("a message that came live and that the first page does not show keeps its number there", () => {
+  const run = new MailboxRun();
+  const first = run.asks();
+  run.hears(copy(3, "x"));
+  run.isAnswered(first, [], 3);
+  run.connects();
+  run.reads([copy(2, "x")], 2, { more: true });
+  run.handles("x");
+  run.isConfirmed(run.sends());
+  run.reads([copy(3, "x")], 3);
+  expect(run.given).toEqual(["x"]);
+});
+
+test("a heartbeat with a higher number leads to one read, and one with an older number to none", () => {
+  const run = new MailboxRun();
+  run.reads([], 4);
+  run.beats(6);
+  run.beats(5);
+  expect(run.asks().reach).toBe(6n);
+  run.reads([], 6);
+  run.beats(5);
+  expect(run.isReadDue()).toBe(false);
+});
+
+test("a copy whose number a page names under the restored log is confirmed under that log", () => {
+  let state = numbered(started(copy(1, "a")), [], 1, {
+    through: new Map([["s", spot(1, 4, "l2")]]),
+  }).state;
+  expect(standingPlace(state)).toBeUndefined();
+  state = complete(state, "a", true);
+  expect(standingPlace(state)).toEqual(spot(1, 4, "l2"));
+  expect(isSafe(state, [], new Map(), spot(1, 4, "l2"))).toBe(true);
+});
+
+describe("the newest message that the host handled outlives its mailbox", () => {
+  const inTwo = (log_id: string, seq: number) => {
+    const first = complete(page(newMailbox("s"), [copy(5, "a", "l2")], 5).state, "a", true);
+    const moved = page(otherMailbox(first, "m2"), [copy(seq, "b", log_id)], seq).state;
+    return complete(moved, "b", true);
+  };
+  const names = (state: Mailbox, log: string) => [
+    handled(state, log)?.message_id,
+    handled(confirmed(state, spot(9), [], "m2"), log)?.message_id,
+  ];
+
+  test("within one log the later place in the log counts, whichever mailbox it is of", () => {
+    expect(names(inTwo("l2", 3), "l2")).toEqual(["a", "a"]);
+    expect(names(inTwo("l2", 9), "l2")).toEqual(["b", "b"]);
+  });
+  test("between two logs the message of the present log counts", () => {
+    expect(names(inTwo("l1", 9), "l2")).toEqual(["a", "a"]);
+    expect(names(inTwo("l1", 9), "l1")).toEqual(["b", "b"]);
+  });
+  test("a copy that the host still had open at the move counts once it is handled", () => {
+    const first = page(newMailbox("s"), [copy(5, "a")], 5).state;
+    const moved = page(otherMailbox(first, "m2"), [], 0).state;
+    expect(handled(moved, "l1")).toBeNull();
+    expect(handled(complete(moved, "a", true), "l1")?.message_id).toBe("a");
+  });
+});
+
+test("a confirmed gap stays known: a page that names it much later tells nothing, and a receipt names it again", () => {
+  let state = confirmed(saveGap(ready(), gap), spot(40), [gap]);
+  state = confirmed(numbered(state, [copy(41)], 41).state, spot(40));
+  const next = numbered(state, [], 41, { gaps: [gap] });
+  expect(next.gaps).toEqual([]);
+  expect(next.state.savedGaps).toEqual([gap]);
+});
+
+test("rule 8: a refused message stays known, also once both places have passed it", () => {
+  const state = confirmed(complete(started(copy(1, "a")), "a", false), spot(1));
+  expect(state.passed).toEqual([spot(1)]);
+  const next = page(cut(state), [copy(1, "a"), copy(2, "b")], 2);
+  expect(ids(next.copies)).toEqual(["b"]);
+  expect(standingPlace(next.state)).toEqual(spot(1));
+});
+
+describe("the end of a recovery: a page is past the gaps of the own mailbox", () => {
+  const wait = { retry_after_ms: 1000 };
+  test("with a copy of the own session, although it names a wait", () => {
+    expect(numbered(ready(), [copy(41)], 41, wait).isPastGaps).toBe(true);
+    const first = take(askNow(newMailbox("s")), mailPage([copy(1)], spot(1), wait));
+    expect(first.isPastGaps).toBe(true);
+  });
+  test("with a place that only goes further than the read's number, although it names a wait", () => {
+    expect(numbered(ready(), [], 41, wait).isPastGaps).toBe(true);
+  });
+  test("as the last page, without a wait", () => {
+    expect(numbered(ready(), [], 40).isPastGaps).toBe(true);
+    expect(page(newMailbox("s"), [], 0).isPastGaps).toBe(true);
+  });
+  test("but not with none of these", () => {
+    expect(numbered(ready(), [], 40, wait).isPastGaps).toBe(false);
+    const first = take(askNow(newMailbox("s")), mailPage([], spot(40), wait));
+    expect(first.isPastGaps).toBe(false);
+    const other = { ...copy(41), session: "s0" };
+    expect(numbered(ready(), [other], 40, wait).isPastGaps).toBe(false);
+  });
+});

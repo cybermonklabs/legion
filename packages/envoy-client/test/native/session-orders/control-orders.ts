@@ -1,6 +1,6 @@
 import { EVENTS, type OrderEvent, play } from "./events";
-import { STARTS, startAt } from "./starts";
 import { mailStart, RIGHTS_STARTS } from "./mail-starts";
+import { STARTS, startAt } from "./starts";
 import { wayOutAlone } from "./way-out";
 import type { World } from "./world";
 
