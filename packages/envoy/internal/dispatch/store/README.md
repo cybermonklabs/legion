@@ -699,6 +699,8 @@ It goes only in a transaction that began read-only, where Postgres refuses a wri
 ### How the tests hold the record
 
 The tests hold the record to the database: under the write oracle (`storetest.UnderWriteOracle`), each commit whose record holds no write asks `pg_locks` for a table that it wrote, and a test program that finds one names the transaction's statements and fails.
+One lock looks like a write there: the store of embeddings takes `lock table embeddings, embedding_queue in row exclusive mode` before it knows whether one of its rows is free.
+The oracle lets those two tables pass only in a transaction whose every statement stands in its list (`besideQueueTablesLock`), so a new text beside that lock is a miss until someone has read it.
 `storetest.SentStatements` leaves out the oracle's own statement, so a test that counts what the code sends counts the same with it.
 `DISPATCH_TEST_WRITE_ORACLE=off` turns the oracle off.
 A write in a function that the test itself creates is a miss too, since the record knows the functions of the migrations alone: run such a call on a connection from `Acquire`.
