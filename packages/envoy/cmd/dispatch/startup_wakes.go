@@ -33,7 +33,7 @@ func (state *startupState) configureWakes() {
 		return nil
 	}
 	var embeddingsWake, settingsWake, legionSettingsWake, gitHubReadsWake <-chan struct{}
-	var gitHubAuthorityWake, privateProjectsWake, eventStoreWake, jobLogsWake <-chan struct{}
+	var gitHubAuthorityWake, privateProjectsWake, eventStoreWake <-chan struct{}
 	if embedder != nil {
 		embeddingsWake = wakeFor(jobEmbeddingQueue, embedqueue.WakeChannel)
 	}
@@ -62,7 +62,6 @@ func (state *startupState) configureWakes() {
 	if appCfg != nil {
 		gitHubReadsWake = wakeFor(jobGitHubReadsCopy, githubreads.Channel)
 		gitHubAuthorityWake = wakeFor(jobGitHubSnippetEvictions, store.GitHubAuthorityChannel)
-		jobLogsWake = wakeFor(jobLogRefusals, cievents.JobLogOwedChannel)
 	}
 	if state.boot.ClickHouse.Enabled() {
 		eventStoreWake = wakeFor(jobEventStoreMigrations, core.EventsChannel)
@@ -109,7 +108,6 @@ func (state *startupState) configureWakes() {
 		legionSettings:         legionSettingsWake,
 		gitHubReads:            gitHubReadsWake,
 		gitHubAuthority:        gitHubAuthorityWake,
-		jobLogs:                jobLogsWake,
 		excerpts:               excerptsWake,
 		editNotices:            editNoticesWake,
 		blockIndexTest:         blockIndexTestWakeOf(boot, wakeFor),

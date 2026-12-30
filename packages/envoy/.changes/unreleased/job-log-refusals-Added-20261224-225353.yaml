@@ -1,71 +1,11 @@
 kind: Added
 body: |-
-  Dispatch reads, at most once each, the logs of the workflow jobs that may hold a GitHub rate
-  refusal, and writes one JSON line `github_job_log_refusal` for each refused answer a log holds. A
-  refusal of an Actions job token, or of an App token a job mints, is written only in the job's log,
-  so these lines are how such a refusal is counted.
-
-  Which logs are downloaded: the log of each job the CI lane delivers completed with the conclusion
-  failure or timed_out, and of each job whose refusal receipt counts a refusal, says `lost` or says
-  `unknown`. A receipt is an `if: always()` step whose name GitHub expands as the step runs:
-  `github-rate-refusals <n> whole`, `github-rate-refusals <n> lost` or `github-rate-refusals
-  unknown`; a name GitHub did not expand is no receipt. A receipt only adds downloads: a failed job's
-  log is read whatever its receipt says. A job cancelled after one of its steps ran with no receipt
-  (GitHub delivers a job past its `timeout-minutes` as cancelled) is not downloaded: Dispatch writes
-  its `github_job_log_unread` line with the result `no_receipt`, and a census reads its hours as
-  unknown.
-
-  How a log is read: each print of an answer is a line that shows its evidence (a 403 or 429
-  status, `x-ratelimit-remaining: 0`, `retry-after`, the limit's sentence, a secondary limit's
-  words, "Too Many Requests", GraphQL's RATE_LIMITED type, git's words for GitHub's 429) or a mark
-  line a script wrote (`github-rate-refusal class=<c> credential=<cred> [request=<id>] [answer=<n>]
-  [words=<gh's words>]`). The prints of one answer are joined only by what names it: one request ID,
-  a copy of a mark and the mark the mark step prints of the same line, a mark's `words=` and the
-  print that holds them, gh's line and the plain lines right after it in its step (unless gh's line
-  shows one of the documented messages below as its own), or one message printed in two forms in
-  one step. Each answer's class is decided once, by one rule over all its prints, with the kind
-  githubrate's rule gives on each status: a documented message that is no rate limit's ("Resource
-  not accessible by integration", "Must have admin rights") as the answer's own message on a 403,
-  whether GitHub's print or a mark's `words=` shows it, is no refusal unless a limit's words or
-  GraphQL's RATE_LIMITED show too (headers alone do not undo it); a 429 or a 403 is a refusal, a 422
-  only with remaining 0, a Retry-After or a limit's words, a query's 200 only where its errors name
-  a limit, and any other status, or the request's own URLs of hosts other than GitHub's (on a line
-  that shows the answer, never a folded line or a line of a URL alone), never; then a mark's class;
-  then remaining 0 is primary, Retry-After secondary, a secondary limit's words (a 422's "was
-  submitted too quickly" among them) secondary, the limit's sentence primary, git's words
-  git_transport; any other refusal evidence is unclassified, never clean. A mark of a
-  class this reader does not know yields to the class GitHub's words give. A run step's script
-  header, Bazel's test output, shell traces, diffs and go test's own lines are skipped. No rule takes
-  a record away: where a job lost marks (a copy with no file mark, the mark step's cat finding no
-  marks file, the mark step failing, a script's `github-rate-refusal lost=<what>` token), its
-  records are written and its unread line says `marks_lost`.
-
-  Each refusal line carries the job's repository and ids, `record` (its place among the job's
-  records, from 1), `class` (primary, secondary, git_transport or unclassified), `credential`,
-  `identity` (`request`, `mark`, `echo`, `line`, or `none` for a mark that names no request, answer
-  or words, which a census counts apart as a possible over-count), and where known `request`,
-  `refused_at` (the log time of the answer's first print) and the job's `job_started_at` and
-  `job_completed_at`. A census counts one refusal for each (job_id, record), by `refused_at`.
-
-  The queue: a reader claims a row before it downloads the log and gives it its result after the
-  lines are written; the first result wins. A row claimed more than 10 minutes ago with no result
-  (its process stopped between the download and the result) is claimed again, one more download for
-  each such stop. Each repository owner (one App installation) has at most 1,000 log downloads a
-  clock hour across all processes (`ci_job_log_downloads`); a row past the cap waits, oldest first,
-  for the next hour. A read also waits, with the other logs of its owner, for a rate limit's end, and
-  for the reset of its installation's REST budget while 60% or more of it is used. Each pass writes
-  a `github_job_log_queue` line for each owner with rows left or read in the pass: `depth` and
-  `oldest_unread_hour`, from which a census reads that owner's hours as unknown.
-
-  `envoy_dispatch_job_log_reads_total{result}` counts the rows finished; `gone`, `too_large`,
-  `unread`, `marks_lost` and `no_receipt` mean refusals Dispatch could not count, so a census reads
-  UNKNOWN for those jobs' hours. `clean` is a log with no record whose receipt says `0 whole`;
-  `log_alone` is a log with no record of a job with no receipt step. Each job read whole with no
-  receipt step writes a `github_job_log_alone` line with its result and records: no receipt
-  confirms what its log shows, so a census counts those jobs apart and never reads the count of
-  their hours as complete. Each download is one GitHub call under
-  the caller kind `ci_job_log`. The release adds the tables `ci_job_logs_owed` and
-  `ci_job_log_downloads`.
+  The Actions refusal collector writes structured scan records into its hourly census report.
+  It selects failed workflow jobs and jobs linked by failed pull request checks, using the event store.
+  It reserves one download per job in its existing ledger before it contacts GitHub.
+  Its scanner reads the log the collector downloaded, with the fixture lines the collector excludes blanked, and an interrupted download is reported as unread.
+  A failed scan is reported as unavailable and makes the hour an exception; the collector does not download that log again.
+  Passing jobs that appear in neither source contribute through their in-job records.
 time: 2026-12-24T22:53:53Z
 custom:
   Issue: INFRA-3663

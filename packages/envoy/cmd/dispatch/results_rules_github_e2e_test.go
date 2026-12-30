@@ -304,13 +304,6 @@ func (g *rulesGitHubEvent) serve(w http.ResponseWriter, r *http.Request) {
 		g.serveStatuses(w, r, repo, strings.TrimSuffix(strings.TrimPrefix(rest, "/commits/"), "/statuses"))
 	case rest == "/actions/runs" && r.URL.Query().Get("head_sha") != "":
 		g.serveWorkflowRuns(w, r, repo, r.URL.Query().Get("head_sha"))
-	case strings.HasPrefix(rest, "/actions/jobs/") && strings.HasSuffix(rest, "/logs"):
-		jobID := strings.TrimSuffix(strings.TrimPrefix(rest, "/actions/jobs/"), "/logs")
-		if id, err := strconv.ParseInt(jobID, 10, 64); err != nil || id <= 0 {
-			githubtest.Unexpected(g.t, w, r)
-			return
-		}
-		w.WriteHeader(http.StatusGone)
 	case len(branches) == 0:
 		githubtest.Unexpected(g.t, w, r)
 	case refAsked && branches[refBranch] != "":

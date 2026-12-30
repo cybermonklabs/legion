@@ -74,8 +74,6 @@ ci_event_parked server repositories
 ci_event_positions none repositories
 ci_event_projections none repositories
 ci_head_evidence server repositories
-ci_job_log_downloads server repositories
-ci_job_logs_owed server repositories
 ci_lane_controls none repositories
 ci_lane_covers server repositories
 ci_lane_head_holds server repositories

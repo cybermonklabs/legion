@@ -14,11 +14,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
-	"github.com/sjawhar/envoy/internal/dispatch/joblogrefusals"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -227,17 +225,6 @@ func (startup *startupState) startGitHubLoops() func() {
 			})
 		} else {
 			slog.Info("dispatch: GitHub rate reading off: it needs the GitHub App private key")
-		}
-	}
-	if runner.allows(jobLogRefusals) {
-		if gitHub := appCtx.GitHub(); gitHub != nil {
-			slog.Info("dispatch: reading once, for GitHub rate refusals, the log of each failed or timed-out workflow job and of each whose refusal receipt counts one",
-				"hourly_cap_per_installation", joblogrefusals.HourlyCap)
-			runner.startJob(jobLogRefusals, func() {
-				duty.RunWoken(ctx, jobLogLoop(database, gitHub, startup.met, gitHubCalls, wakes.jobLogs))
-			})
-		} else {
-			slog.Info("dispatch: workflow job log reads off: they need the GitHub App private key")
 		}
 	}
 	var gitHubRateStopped <-chan struct{}

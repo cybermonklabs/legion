@@ -4,19 +4,11 @@ go_library(
     name = "joblogrefusals",
     srcs = [
         "mark.go",
-        "reader.go",
         "scan.go",
         "table.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/joblogrefusals",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = [
-        "//packages/envoy/githubrate",
-        "//packages/envoy/internal/dispatch/githubapp",
-        "//packages/envoy/internal/metrics",
-        "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_jackc_pgx_v5//pgconn",
-    ],
 )
 
 go_test(
@@ -24,25 +16,9 @@ go_test(
     size = "small",
     timeout = "short",
     srcs = [
-        "main_test.go",
-        "queue_test.go",
-        "reader_test.go",
         "records_test.go",
         "scan_test.go",
     ],
     data = glob(["testdata/**"]),
     embed = [":joblogrefusals"],
-    services = ["postgres"],  # keep
-    deps = [
-        "//packages/envoy/clock/clocktest",
-        "//packages/envoy/githubrate",
-        "//packages/envoy/internal/dispatch/auth",
-        "//packages/envoy/internal/dispatch/duty",
-        "//packages/envoy/internal/dispatch/githubapp",
-        "//packages/envoy/internal/dispatch/githubapp/ratelimit",
-        "//packages/envoy/internal/dispatch/store/storetest",
-        "//packages/envoy/internal/githubtest",
-        "//packages/envoy/internal/metrics",
-        "//packages/envoy/internal/testwait",
-    ],
 )

@@ -99,7 +99,6 @@ const (
 	jobDeferredIndexMigrations
 	jobBootRepairs
 	jobCIIntake
-	jobLogRefusals
 )
 
 const (
@@ -190,7 +189,6 @@ var jobs = [...]struct {
 	jobDeferredIndexMigrations:        {"deferred index migrations", workerRole, nil, nil},
 	jobBootRepairs:                    {"boot repairs", workerRole, []string{"boot repairs"}, oneShotBootRepairLeases()},
 	jobCIIntake:                       {"CI intake", workerRole, delivery.CIIntakeLeaseCallers(), delivery.CIIntakeDuties()},
-	jobLogRefusals:                    {"job-log refusal reads", workerRole, nil, nil},
 }
 
 func leaseCallersOf(set roles.Set) []string {
