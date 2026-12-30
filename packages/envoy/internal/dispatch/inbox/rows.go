@@ -110,10 +110,11 @@ type AgentRow struct {
 }
 
 // Gates is what the approval gates of the page's issues are read from: each gate document's
-// newest review (inboxsql.GateReviews), its open approval request (inboxsql.GateOpenAsks), and
-// each issue's documents with their newest version and retirement (inboxsql.GateVersions).
+// newest review (inboxsql.GateReviews), its open approval request (inboxsql.GateOpenAsks),
+// each issue's documents with their newest version and retirement (inboxsql.GateVersions), and,
+// outside a cut, the snapshot each newest review binds (inboxsql.GateBindings).
 type Gates struct {
-	Reviews, Requests, Versions []Record
+	Reviews, Requests, Versions, Bindings []Record
 }
 
 // Counts are the reader's whole Inbox, whatever the request narrows: the asks that wait on them,

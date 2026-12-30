@@ -39,6 +39,13 @@ func RoleOfDocumentSlug(slug string) string {
 // owner's row lock orders its events as they commit, so Seq places the review
 // among them where At, its transaction's start, cannot. Seq orders; Version, not
 // Seq, says which version the review covers.
+//
+// QueryRevision, CurrentSHA256 and DigestOwed are present only where the latest review of an
+// issue's spec binds a stored snapshot of its spec query (ArtifactReview.QueryRevision):
+// QueryRevision is that revision, CurrentSHA256 the digest of the spec query's head, and
+// DigestOwed false. Such an approval is approved while the snapshot's digest is the head's,
+// whatever the document's version, and stale once a write changes the digest. Every other
+// approval holds none of the three and reads by its version.
 type ArtifactApproval struct {
 	State               string                `json:"state"`
 	LatestVersion       int                   `json:"latest_version"`
@@ -50,6 +57,9 @@ type ArtifactApproval struct {
 	AskID               *string               `json:"ask_id,omitempty"`
 	ContentSHA256       *string               `json:"content_sha256,omitempty"`
 	ContentSHA256Source *string               `json:"content_sha256_source,omitempty"`
+	QueryRevision       *int64                `json:"query_revision,omitempty"`
+	CurrentSHA256       *string               `json:"current_sha256,omitempty"`
+	DigestOwed          *bool                 `json:"digest_owed,omitempty"`
 	RequestedBy         *Actor                `json:"requested_by,omitempty"`
 	WaitingOn           string                `json:"waiting_on,omitempty"`
 	Kind                string                `json:"kind,omitempty"`
@@ -75,6 +85,26 @@ type ArtifactReviewEventPayload struct {
 	AskID               *string `json:"ask_id"`
 	ContentSHA256       *string `json:"content_sha256,omitempty"`
 	ContentSHA256Source *string `json:"content_sha256_source,omitempty"`
+}
+
+// ArtifactDigestEventType is the event a write appends on an issue whose approval of its spec
+// binds a stored snapshot of its spec query, when the write changes the query's digest or records
+// an approval of a snapshot whose digest is not the head's.
+const ArtifactDigestEventType = "artifact.digest"
+
+// ArtifactDigestEventPayload is the payload of artifact.digest: the issue's spec and its latest
+// version, ContentSHA256 the digest of the spec query's head after the write, and ApprovalCurrent
+// whether the latest review of the spec approves a snapshot of that digest. ApprovedVersion and
+// ApprovedSHA256 name the version and the snapshot digest the latest review approved, absent where
+// that review asks for changes.
+type ArtifactDigestEventPayload struct {
+	ArtifactID      string  `json:"artifact_id"`
+	Name            string  `json:"name"`
+	Version         int     `json:"version"`
+	ContentSHA256   string  `json:"content_sha256"`
+	ApprovalCurrent bool    `json:"approval_current"`
+	ApprovedVersion *int    `json:"approved_version,omitempty"`
+	ApprovedSHA256  *string `json:"approved_sha256,omitempty"`
 }
 
 // DocumentRetiredEventPayload is the payload of document.retired: the document, the role it

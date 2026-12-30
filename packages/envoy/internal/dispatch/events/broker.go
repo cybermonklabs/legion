@@ -428,7 +428,7 @@ func Quiet(e model.Event) bool {
 		}
 	}
 	switch e.Type {
-	case "references.published":
+	case "references.published", model.ArtifactDigestEventType:
 		return true
 	case "issue.updated":
 		if resolvedPriorityOnly(e.Payload) {

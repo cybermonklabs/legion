@@ -500,7 +500,14 @@ func decodeInboxGates(records inbox.Gates) (map[string][]displaymodel.ApprovalGa
 	if len(records.Versions) == 0 {
 		return nil, nil
 	}
-	facts := approvalFacts{reviews: map[string]model.ArtifactReview{}, requests: map[string]openApprovalRequest{}}
+	facts := approvalFacts{reviews: map[string]model.ArtifactReview{}, requests: map[string]openApprovalRequest{}, bindings: map[string]approvalBinding{}}
+	for _, record := range records.Bindings {
+		artifactID, binding, err := scanApprovalBinding(record)
+		if err != nil {
+			return nil, err
+		}
+		facts.bindings[artifactID] = binding
+	}
 	for _, record := range records.Reviews {
 		review, err := docs.ScanReview(record)
 		if err != nil {

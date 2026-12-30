@@ -266,6 +266,7 @@ func mergeHalves(asks, threads Page) Page {
 		Reviews:  append(asks.Gates.Reviews, threads.Gates.Reviews...),
 		Requests: append(asks.Gates.Requests, threads.Gates.Requests...),
 		Versions: append(asks.Gates.Versions, threads.Gates.Versions...),
+		Bindings: append(asks.Gates.Bindings, threads.Gates.Bindings...),
 	}
 	page.Counts.AsksWaiting += threads.Counts.AsksWaiting
 	page.Counts.ThreadsUnread += threads.Counts.ThreadsUnread
@@ -303,7 +304,7 @@ type columns struct {
 	askBlocks, commentBlocks              []pgtype.UndecodedBytes
 	edits, followers, reaches             []pgtype.UndecodedBytes
 	parts, rewrites, backlinks            []pgtype.UndecodedBytes
-	reviews, requests, versions           []pgtype.UndecodedBytes
+	reviews, requests, versions, bindings []pgtype.UndecodedBytes
 	threads, answers, threadRanks, agents []pgtype.UndecodedBytes
 	titles, trees                         []pgtype.UndecodedBytes
 }
@@ -316,7 +317,7 @@ func (c *columns) targets(counting bool) []any {
 	return append(head,
 		&c.entries, &c.asks, &c.replies, &c.sides, &c.askBlocks, &c.commentBlocks,
 		&c.edits, &c.followers, &c.reaches, &c.parts, &c.rewrites, &c.backlinks,
-		&c.reviews, &c.requests, &c.versions,
+		&c.reviews, &c.requests, &c.versions, &c.bindings,
 		&c.threads, &c.answers, &c.threadRanks, &c.agents, &c.titles,
 		&c.trees)
 }
@@ -447,7 +448,8 @@ func scanPage(rows pgx.Rows, built statement) (Page, error) {
 			return Page{}, err
 		}
 	}
-	page.Gates = Gates{Reviews: records(types, c.reviews), Requests: records(types, c.requests), Versions: records(types, c.versions)}
+	page.Gates = Gates{Reviews: records(types, c.reviews), Requests: records(types, c.requests), Versions: records(types, c.versions),
+		Bindings: records(types, c.bindings)}
 	page.Titles = records(types, c.titles)
 	page.Trees = records(types, c.trees)
 	return page, nil

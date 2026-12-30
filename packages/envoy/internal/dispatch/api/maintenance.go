@@ -98,7 +98,7 @@ func RunMaintenanceSweep(ctx context.Context, pool *store.Pool, interval time.Du
 }
 
 func runMaintenanceSweepOn(ctx context.Context, c clock.Clock, pool *store.Pool, interval time.Duration, leases duty.Leases, commit string) {
-	heads := &specHeadsPass{pool: pool, commit: commit}
+	heads := &specHeadsPass{pool: pool, commit: commit, interval: interval, now: c.Now}
 	duty.RunLeasedOn(ctx, c, nil, leases, maintenanceLease, interval, duty.TickAfterInterval, func(ctx context.Context) {
 		pass, stop := withSweepCutoff(ctx, c, interval)
 		defer stop()
@@ -107,13 +107,27 @@ func runMaintenanceSweepOn(ctx context.Context, c clock.Clock, pool *store.Pool,
 	})
 }
 
+// specHeadsPass runs specquery.Reconcile once while every live process serves commit, and again
+// once this process has seen a process of another build, or has not run the pass for a period:
+// done lives in this process alone, and only the process that wins a period's lease reads the
+// fleet, so a period another process ran may have held a process of another build that this one
+// never saw. A gap of more than half a period beyond the period between two of its runs says it
+// missed one: the ticks of the lease fall a period apart.
 type specHeadsPass struct {
-	pool   *store.Pool
-	commit string
-	done   bool
+	pool     *store.Pool
+	commit   string
+	interval time.Duration
+	now      func() time.Time
+	done     bool
+	last     time.Time
 }
 
 func (p *specHeadsPass) run(ctx context.Context) {
+	at := p.now()
+	if !p.last.IsZero() && at.Sub(p.last) > p.interval+p.interval/2 {
+		p.done = false
+	}
+	p.last = at
 	if sweepStopped(ctx) {
 		return
 	}

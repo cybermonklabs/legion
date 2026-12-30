@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/specquery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore/reviewbasis"
 )
@@ -85,7 +86,7 @@ func standingDesignVersionSQL(artifactID, cutoff, authority string) string {
 }
 
 // ReviewColumns selects one artifact_reviews row in the order ScanReview reads it.
-const ReviewColumns = `id::text, artifact_id::text, version, state, kind, carries_version, actor, reason, ask_id::text, created_at, event_seq, content_sha256, content_sha256_source, parent_issue_key`
+const ReviewColumns = `id::text, artifact_id::text, version, state, kind, carries_version, actor, reason, ask_id::text, created_at, event_seq, content_sha256, content_sha256_source, parent_issue_key, query_revision`
 
 // ReviewOrder sorts a document's reviews newest first by the order their events committed: the
 // event sequence each review kept on its document's owner, then, for a review recorded before the
@@ -107,7 +108,7 @@ const ReviewOrder = reviewbasis.ReviewOrder
 func ScanReview(row pgx.Row) (model.ArtifactReview, error) {
 	var review model.ArtifactReview
 	var actor []byte
-	if err := row.Scan(&review.ID, &review.ArtifactID, &review.Version, &review.State, &review.Kind, &review.CarriesVersion, &actor, &review.Reason, &review.AskID, &review.CreatedAt, &review.EventSeq, &review.ContentSHA256, &review.ContentSHA256Source, &review.ParentIssueKey); err != nil {
+	if err := row.Scan(&review.ID, &review.ArtifactID, &review.Version, &review.State, &review.Kind, &review.CarriesVersion, &actor, &review.Reason, &review.AskID, &review.CreatedAt, &review.EventSeq, &review.ContentSHA256, &review.ContentSHA256Source, &review.ParentIssueKey, &review.QueryRevision); err != nil {
 		return model.ArtifactReview{}, err
 	}
 	if err := json.Unmarshal(actor, &review.Actor); err != nil {
@@ -143,28 +144,29 @@ func ScanReview(row pgx.Row) (model.ArtifactReview, error) {
 // the default logger as it is when the batch runs. A caller joined to a service's transaction
 // queues through its ledger instead (Ledger.QueueReview), whose warning goes to that service's.
 func QueueReview(b *store.WriteBatch, broker *events.Broker, artifact model.Artifact, version int, state, kind string, actor model.Actor, reason *string, askID *string, written func(model.ArtifactReview, model.Event)) error {
-	return queueReview(nil, b, broker, artifact, version, state, kind, actor, reason, askID, nil, nil, written)
+	return queueReview(nil, b, broker, artifact, version, state, kind, actor, reason, askID, nil, nil, nil, written)
 }
 
 // QueueReview is the package's QueueReview for a caller joined to this ledger's transaction, its
 // warning going to the logger of the service that joined it (Join), or where the default points
-// for a ledger of no service.
-func (l *Ledger) QueueReview(b *store.WriteBatch, broker *events.Broker, artifact model.Artifact, version int, state, kind string, actor model.Actor, reason *string, askID *string, written func(model.ArtifactReview, model.Event)) error {
-	return queueReview(l.logger(), b, broker, artifact, version, state, kind, actor, reason, askID, nil, nil, written)
+// for a ledger of no service. A non-nil binding is the stored snapshot of the issue's spec query
+// that a person's review of the spec binds (ReadReviewBinding).
+func (l *Ledger) QueueReview(b *store.WriteBatch, broker *events.Broker, artifact model.Artifact, version int, state, kind string, actor model.Actor, reason *string, askID *string, binding *ReviewBinding, written func(model.ArtifactReview, model.Event)) error {
+	return queueReview(l.logger(), b, broker, artifact, version, state, kind, actor, reason, askID, nil, nil, binding, written)
 }
 
 // PlanParentReview queues an exact-version approval and publishes its event after commit.
 func (l *Ledger) PlanParentReview(ctx context.Context, broker *events.Broker, artifact model.Artifact, version int, parent string, actor model.Actor, reason string, written func(model.ArtifactReview, model.Event)) error {
 	sink := eventSink(ctx)
 	return l.Queue(func(b *store.WriteBatch) error {
-		return queueReview(l.logger(), b, broker, artifact, version, "approved", ReviewKindParentOwner, actor, &reason, nil, nil, &parent, func(review model.ArtifactReview, event model.Event) {
+		return queueReview(l.logger(), b, broker, artifact, version, "approved", ReviewKindParentOwner, actor, &reason, nil, nil, &parent, nil, func(review model.ArtifactReview, event model.Event) {
 			sink(event)
 			written(review, event)
 		})
 	})
 }
 
-func queueReview(logger *slog.Logger, b *store.WriteBatch, broker *events.Broker, artifact model.Artifact, version int, state, kind string, actor model.Actor, reason *string, askID *string, carriesVersion *int, parentIssueKey *string, written func(model.ArtifactReview, model.Event)) error {
+func queueReview(logger *slog.Logger, b *store.WriteBatch, broker *events.Broker, artifact model.Artifact, version int, state, kind string, actor model.Actor, reason *string, askID *string, carriesVersion *int, parentIssueKey *string, binding *ReviewBinding, written func(model.ArtifactReview, model.Event)) error {
 	actorJSON, err := json.Marshal(actor)
 	if err != nil {
 		return fmt.Errorf("encode review actor: %w", err)
@@ -176,10 +178,14 @@ func queueReview(logger *slog.Logger, b *store.WriteBatch, broker *events.Broker
 	id := uuid.NewString()
 	var review model.ArtifactReview
 	var event model.Event
+	var queryRevision *int64
+	if binding != nil {
+		queryRevision = &binding.Revision
+	}
 	b.Queue("", `
-		insert into artifact_reviews (id, artifact_id, version, state, kind, carries_version, actor, reason, ask_id, parent_issue_key)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-		returning `+ReviewColumns, id, artifact.ID, version, state, kind, carriesVersion, actorJSON, reason, askID, parentIssueKey).QueryRow(func(row pgx.Row) error {
+		insert into artifact_reviews (id, artifact_id, version, state, kind, carries_version, actor, reason, ask_id, parent_issue_key, query_revision)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		returning `+ReviewColumns, id, artifact.ID, version, state, kind, carriesVersion, actorJSON, reason, askID, parentIssueKey, queryRevision).QueryRow(func(row pgx.Row) error {
 		scanned, err := ScanReview(row)
 		if err != nil {
 			return fmt.Errorf("insert artifact review: %w", err)
@@ -238,7 +244,64 @@ func queueReview(logger *slog.Logger, b *store.WriteBatch, broker *events.Broker
 		written(review, event)
 		return nil
 	})
+	if binding != nil && binding.Stale != nil {
+		if err := broker.QueueAppend(b, binding.Stale.Event(actor), func(appended model.Event) {
+			if binding.Appended != nil {
+				binding.Appended(appended)
+			}
+		}); err != nil {
+			return fmt.Errorf("append artifact.digest after %s: %w", eventType, err)
+		}
+	}
 	return nil
+}
+
+// ReviewBinding is the stored snapshot of an issue's spec query that a person's review of the
+// issue's spec binds: Revision, the snapshot's revision, and Stale, the verdict that the review's
+// write appends as artifact.digest after its own event where the review approves a snapshot whose
+// digest is not the head's. The review's own event says approved, which a reader of events takes
+// for an approval that stands; the digest event that follows it in the same transaction says it
+// does not, as the approval read says.
+// Appended, where set, receives that event as the batch leaves it, for its caller to publish.
+type ReviewBinding struct {
+	Revision int64
+	Stale    *specquery.Verdict
+	Appended func(model.Event)
+}
+
+// ReadReviewBinding reads, in q, the binding of a review in state of version of artifact, the
+// spec of its issue, at revision of the issue's spec query, whose snapshot its caller stored; nil
+// for a review that binds no revision.
+func ReadReviewBinding(ctx context.Context, q store.Queryer, artifact model.Artifact, version int, state string, revision *int64) (*ReviewBinding, error) {
+	if revision == nil {
+		return nil, nil
+	}
+	if artifact.IssueKey == nil {
+		return nil, fmt.Errorf("a review of the document %s binds revision %d of a spec query, and the document belongs to no issue", artifact.ID, *revision)
+	}
+	binding := &ReviewBinding{Revision: *revision}
+	if state != "approved" {
+		return binding, nil
+	}
+	var latest int
+	var retired bool
+	var current, approved *string
+	if err := q.QueryRow(ctx, `
+		select coalesce((select max(v.number) from artifact_versions v where v.artifact_id = $2::uuid), 0),
+			exists (select from artifact_retirements r where r.artifact_id = $2::uuid),
+			(select h.digest from spec_query_heads h where h.issue_key = $1),
+			(select s.digest from spec_query_snapshots s where s.issue_key = $1 and s.revision = $3)`,
+		*artifact.IssueKey, artifact.ID, *revision).Scan(&latest, &retired, &current, &approved); err != nil {
+		return nil, fmt.Errorf("read the spec query of %s that a review binds: %w", *artifact.IssueKey, err)
+	}
+	if current == nil || approved == nil {
+		return nil, fmt.Errorf("a review of %s binds revision %d of its spec query, which has no head or no snapshot stored at that revision", *artifact.IssueKey, *revision)
+	}
+	verdict := specquery.NewVerdict(*artifact.IssueKey, artifact.ID, artifact.Name, latest, retired, *current, state, version, *approved)
+	if !verdict.Current {
+		binding.Stale = &verdict
+	}
+	return binding, nil
 }
 
 // ReviewHashFill counts rows pinned by the repair and rows whose version has no stored text.

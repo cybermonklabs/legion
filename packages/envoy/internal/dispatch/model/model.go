@@ -663,7 +663,9 @@ var RoleDocumentSlugs = map[string]string{
 // ArtifactReview approves or requests changes to one version of a document. EventSeq is the
 // sequence of the artifact.* event the review appended on its document's owner, nil
 // for a review recorded before Dispatch kept it; the approval read returns it as
-// ArtifactApproval.Seq, and the review list does not carry it.
+// ArtifactApproval.Seq, and the review list does not carry it. QueryRevision is the revision of
+// the issue's spec query whose stored snapshot a person's review of the spec binds, absent for
+// every other review (artifact_reviews.query_revision).
 type ArtifactReview struct {
 	ID                  string    `json:"id"`
 	ArtifactID          string    `json:"artifact_id"`
@@ -678,6 +680,7 @@ type ArtifactReview struct {
 	CreatedAt           time.Time `json:"created_at"`
 	ContentSHA256       *string   `json:"content_sha256"`
 	ContentSHA256Source *string   `json:"content_sha256_source"`
+	QueryRevision       *int64    `json:"query_revision,omitempty"`
 	EventSeq            *int64    `json:"-"`
 }
 
@@ -927,12 +930,16 @@ type AskApproval struct {
 	Documents        []AskApprovalDocument `json:"documents"`
 }
 
-// AskApprovalDocument is one document an approval request names.
+// AskApprovalDocument is one document an approval request names. QueryRevision is the revision of
+// the issue's spec query whose snapshot the request stored and showed, on the one entry of a
+// request of the spec of an issue with requirement or check nodes; the review that answers the
+// request binds it. Every other entry holds none.
 type AskApprovalDocument struct {
 	ArtifactID       string `json:"artifact_id"`
 	Name             string `json:"name"`
 	Version          int    `json:"version"`
 	RequestedVersion int    `json:"requested_version"`
+	QueryRevision    *int64 `json:"query_revision,omitempty"`
 }
 
 // MarshalJSON writes the approval with its four lead fields taken from Documents[0], whatever

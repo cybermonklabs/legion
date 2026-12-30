@@ -430,13 +430,16 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 	)`
 	keys := `(select keys from gate_keys)`
 	openRequests := inboxsql.GateOpenAsks
+	bindings := `array(select row(binding.*) from (` + bindFragment(inboxsql.GateBindings, keys) + `) binding)`
 	if atCut {
 		openRequests = inboxsql.GateOpenAsksAtCut
+		bindings = `null::record[]`
 	}
 	columns = append(columns,
 		`array(select row(review.*) from (`+bindFragment(inboxsql.GateReviews, keys)+`) review)`,
 		`array(select row(request.*) from (`+bindFragment(openRequests, keys)+`) request)`,
 		`array(select row(version.*) from (`+bindFragment(inboxsql.GateVersions, keys)+`) version)`,
+		bindings,
 	)
 	if asks {
 		columns = append(columns, nulls(threadPartColumns)...)

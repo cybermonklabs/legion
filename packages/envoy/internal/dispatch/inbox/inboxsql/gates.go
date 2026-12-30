@@ -94,6 +94,25 @@ var GateReviews = GateArtifactsTerms + `
 	where d.kind = 'doc'
 `
 
+// GateBindings reads the snapshot each gate document's latest review binds (ApprovalBindingsOf).
+var GateBindings = ApprovalBindingsOf(GateReviews)
+
+// ApprovalBindingsOf reads, of each latest review that reviews answers (in docs.ReviewColumns),
+// the stored snapshot of its issue's spec query that it binds: the review's id, its document, the
+// snapshot's revision and digest, and the digest of the issue's spec query head now. A review of
+// any document but its issue's spec binds none. The heads keep no history, so no read at a cut
+// takes it.
+func ApprovalBindingsOf(reviews string) string {
+	return `
+	with latest as (` + reviews + `)
+	select latest.id, latest.artifact_id, latest.query_revision, s.digest, h.digest
+	from latest
+	join artifacts a on a.id = latest.artifact_id::uuid and a.is_primary
+	join spec_query_heads h on h.issue_key = a.issue_key
+	join spec_query_snapshots s on s.issue_key = h.issue_key and s.revision = latest.query_revision
+	where latest.query_revision is not null`
+}
+
 // GateOpenAsks and GateOpenAsksAtCut read the open approval request of each gate document, at the
 // present and at a cut.
 var GateOpenAsks = GateArtifactsTerms + OpenApprovalAsksFor(gateDocumentTextIDs)

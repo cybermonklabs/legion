@@ -385,8 +385,17 @@ func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, bro
 		}
 		askID = &open.ID
 	}
+	// A carry keeps the snapshot the carried review binds: the approval of an issue's spec that
+	// binds one stands by the digest, whatever the document's version.
+	binding, err := ReadReviewBinding(ctx, tx, artifact, number, "approved", review.QueryRevision)
+	if err != nil {
+		return err
+	}
+	if binding != nil {
+		binding.Appended = sink
+	}
 	if err := write(ctx, tx, func(b *store.WriteBatch) error {
-		return queueReview(logger, b, broker, artifact, number, "approved", kind, review.Actor, &reason, askID, &carries, nil, func(_ model.ArtifactReview, event model.Event) {
+		return queueReview(logger, b, broker, artifact, number, "approved", kind, review.Actor, &reason, askID, &carries, nil, binding, func(_ model.ArtifactReview, event model.Event) {
 			sink(event)
 		})
 	}); err != nil {
@@ -401,6 +410,7 @@ func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, bro
 		Actor:          review.Actor,
 		Reason:         &reason,
 		AskID:          askID,
+		QueryRevision:  review.QueryRevision,
 	})
 }
 

@@ -6,11 +6,15 @@ go_library(
         "head.go",
         "specquery.go",
         "touch.go",
+        "verdict.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/specquery",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/workflowstore/reviewbasis",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

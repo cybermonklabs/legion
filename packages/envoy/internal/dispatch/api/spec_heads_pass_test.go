@@ -62,7 +62,12 @@ func TestTheSpecHeadPassWaitsForEveryProcessToServeThisBuild(t *testing.T) {
 			values (gen_random_uuid(), 'a-build-before-the-heads', '{fingerprint}', now() + interval '1 hour', $1)`, store.OwnerLockProtocol)
 	}
 	earlierBuildGone := func() { exec(`delete from server_processes where commit = 'a-build-before-the-heads'`) }
-	pass := &specHeadsPass{pool: database.Pool, commit: "this-build"}
+	now := time.Date(2026, 12, 30, 1, 0, 0, 0, time.UTC)
+	pass := &specHeadsPass{pool: database.Pool, commit: "this-build", interval: time.Minute, now: func() time.Time { return now }}
+	tick := func(periods int) {
+		now = now.Add(time.Duration(periods) * time.Minute)
+		pass.run(ctx)
+	}
 
 	forget()
 	earlierBuild()
@@ -76,15 +81,24 @@ func TestTheSpecHeadPassWaitsForEveryProcessToServeThisBuild(t *testing.T) {
 		t.Fatal("control: the pass made no head once every process serves this build")
 	}
 	forget()
-	pass.run(ctx)
+	tick(1)
 	if !headless() {
 		t.Error("the pass ran a second time while the same build serves alone")
 	}
 	earlierBuild()
-	pass.run(ctx)
+	tick(1)
 	earlierBuildGone()
-	pass.run(ctx)
+	tick(1)
 	if headless() {
 		t.Error("the pass did not run again after a process of another build served")
+	}
+	forget()
+	tick(1)
+	if !headless() {
+		t.Error("control: the pass ran again in the next period, with no period missed")
+	}
+	tick(2)
+	if headless() {
+		t.Error("the pass did not run again after this process missed a period, in which another process may have seen another build")
 	}
 }

@@ -68,3 +68,7 @@ var (
 // SpecSnapshotMissing is a revision of an issue's spec query whose snapshot no approval request
 // and no review recorded (GET /api/v2/issues/{key}/requirements?revision=<n>).
 var SpecSnapshotMissing = Condition{"spec query snapshot not stored"}
+
+// ReviewedRevisionMoved is a review naming the revision of the issue's spec query its caller
+// read, where the review would bind another revision, or none.
+var ReviewedRevisionMoved = Condition{"reviewed spec query revision moved"}

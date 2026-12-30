@@ -25,7 +25,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/specanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
+	"github.com/sjawhar/envoy/internal/dispatch/specquery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -171,11 +173,51 @@ func scanOpenApprovalRequest(row pgx.Row) (string, openApprovalRequest, error) {
 type approvalFacts struct {
 	reviews  map[string]model.ArtifactReview
 	requests map[string]openApprovalRequest
+	bindings map[string]approvalBinding
 }
 
+// approvalBinding is the stored snapshot of an issue's spec query that the latest review of the
+// issue's spec binds (inboxsql.ApprovalBindingsOf): the review, the snapshot's revision and
+// digest, and the digest of the spec query's head now.
+type approvalBinding struct {
+	review            string
+	revision          int64
+	approved, current string
+}
+
+func scanApprovalBindings(rows pgx.Rows, bindings map[string]approvalBinding) error {
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("load the snapshots approvals bind: %w", err)
+	}
+	for rows.Next() {
+		artifactID, binding, err := scanApprovalBinding(rows)
+		if err != nil {
+			return err
+		}
+		bindings[artifactID] = binding
+	}
+	return rows.Err()
+}
+
+func scanApprovalBinding(row pgx.Row) (string, approvalBinding, error) {
+	var artifactID string
+	var binding approvalBinding
+	if err := row.Scan(&binding.review, &artifactID, &binding.revision, &binding.approved, &binding.current); err != nil {
+		return "", approvalBinding{}, fmt.Errorf("read the snapshot an approval binds: %w", err)
+	}
+	return artifactID, binding, nil
+}
+
+// applyApprovals is the approval of the document id at its latest version. The latest review
+// decides it. A review that binds a stored snapshot of its issue's spec query (approvalBinding)
+// approves while the snapshot's digest is the head's, whatever the document's version, and the
+// approval then names the revision, the head's digest and digest_owed false; every other review
+// approves its own version only while that version is the latest.
 func applyApprovals(id string, latest int, retired bool, facts approvalFacts) *model.ArtifactApproval {
 	approval := &model.ArtifactApproval{State: "draft", LatestVersion: latest}
 	if review, ok := facts.reviews[id]; ok {
+		binding, bound := facts.bindings[id]
+		bound = bound && binding.review == review.ID
 		version := review.Version
 		at := review.CreatedAt.UTC().Format(time.RFC3339Nano)
 		actor := review.Actor
@@ -192,10 +234,19 @@ func applyApprovals(id string, latest int, retired bool, facts approvalFacts) *m
 		switch {
 		case review.State == "changes_requested":
 			approval.State = "changes_requested"
+		case bound:
+			approval.State = "stale"
+			if binding.approved == binding.current && !retired {
+				approval.State = "approved"
+			}
 		case review.Version == latest && !retired:
 			approval.State = "approved"
 		default:
 			approval.State = "stale"
+		}
+		if bound {
+			revision, current, owed := binding.revision, binding.current, false
+			approval.QueryRevision, approval.CurrentSHA256, approval.DigestOwed = &revision, &current, &owed
 		}
 	}
 	if request, ok := facts.requests[id]; ok && (approval.State != "approved" || approval.Kind == docs.ReviewKindParentOwner) {
@@ -236,12 +287,22 @@ func queueApprovals(ctx context.Context, b *pgx.Batch, artifacts []*model.Artifa
 	}
 }
 
+// queueApprovalFacts queues on b the reads of the approvals of keys: reviews, the latest review of
+// each document, requests (requestsAtCut at a cut), each document's open approval request, and,
+// outside a cut, the snapshot each latest review binds. The heads of the spec queries keep no
+// history, so at a cut every review reads by its version.
 func queueApprovalFacts(ctx context.Context, b *pgx.Batch, keys []string, reviews, requests, requestsAtCut string) approvalFacts {
-	facts := approvalFacts{reviews: map[string]model.ArtifactReview{}, requests: map[string]openApprovalRequest{}}
+	facts := approvalFacts{reviews: map[string]model.ArtifactReview{}, requests: map[string]openApprovalRequest{}, bindings: map[string]approvalBinding{}}
 	b.Queue(reviews, keys).Query(func(rows pgx.Rows) error {
 		return scanLatestReviews(rows, facts.reviews)
 	})
-	if _, atCut := asof.CutFrom(ctx); atCut {
+	_, atCut := asof.CutFrom(ctx)
+	if !atCut {
+		b.Queue(inboxsql.ApprovalBindingsOf(reviews), keys).Query(func(rows pgx.Rows) error {
+			return scanApprovalBindings(rows, facts.bindings)
+		})
+	}
+	if atCut {
 		requests = requestsAtCut
 	}
 	b.Queue(requests, keys).Query(func(rows pgx.Rows) error {
@@ -326,10 +387,16 @@ func (s *server) recordArtifactReview(w http.ResponseWriter, r *http.Request, ve
 		}
 		readVersion = &number
 	}
-	s.recordReview(w, r, actor, input, readVersion)
+	s.recordReview(w, r, actor, input, readVersion, nil)
 }
 
-func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor model.Actor, input createArtifactReviewInput, readVersion *int) {
+// recordReview records a person's review of the document the request names. readVersion and
+// readRevision are what the caller read, guards: a review that would record another version is
+// refused 409 REVIEW_VERSION_MOVED, and one that would bind another revision of the issue's spec
+// query, or none, 409 SNAPSHOT_MOVED. With an approval request open the review takes the version
+// and the revision the request names; with none, a review of the spec of an issue with
+// requirement or check nodes binds the head's revision, whose snapshot it stores.
+func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor model.Actor, input createArtifactReviewInput, readVersion *int, readRevision *int64) {
 	state := strings.TrimSpace(input.State)
 	if state != "approved" && state != "changes_requested" {
 		writeError(w, r, apicode.InvalidReview, "state must be approved or changes_requested")
@@ -404,6 +471,20 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 			recorded, artifact.Name, *readVersion, recorded))
 		return
 	}
+	if open == nil {
+		snapshot, bound, err := specSnapshotFor(r.Context(), tx, artifact)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if bound {
+			reviewed.QueryRevision = &snapshot.Revision
+		}
+	}
+	if err := snapshotMoved(artifact, reviewed.QueryRevision, readRevision); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	appended := []*model.Event{}
 	var askID *string
 	if open != nil {
@@ -466,18 +547,60 @@ func (s *server) queueApprovalReviews(
 		if err := taskApprovalReviewChanged(ctx, tx, reviewed.ID, document.Version, state, askID != nil && document.RequestedVersion == document.Version); err != nil {
 			return nil, nil, err
 		}
-		reviewEvent := new(model.Event)
+		binding, err := docs.ReadReviewBinding(ctx, tx, reviewed, document.Version, state, document.QueryRevision)
+		if err != nil {
+			return nil, nil, err
+		}
+		reviewEvent, digestEvent := new(model.Event), (*model.Event)(nil)
+		if binding != nil && binding.Stale != nil {
+			digestEvent = new(model.Event)
+			binding.Appended = func(event model.Event) { *digestEvent = event }
+		}
 		if err := ledger.Queue(func(b *store.WriteBatch) error {
 			return ledger.QueueReview(b, s.deps.Events, reviewed, document.Version, state, docs.ReviewKindPerson,
-				actor, reason, askID, func(written model.ArtifactReview, event model.Event) {
+				actor, reason, askID, binding, func(written model.ArtifactReview, event model.Event) {
 					*review, *reviewEvent = written, event
 				})
 		}); err != nil {
 			return nil, nil, err
 		}
 		appended = append(appended, reviewEvent)
+		if digestEvent != nil {
+			appended = append(appended, digestEvent)
+		}
 	}
 	return named, appended, nil
+}
+
+// specSnapshotFor stores, in tx, the snapshot of the spec query of artifact's issue at its head's
+// revision, where artifact is the spec of an issue with requirement or check nodes, after it
+// brings the head to those nodes (specquery.ReconcileIssue): the head of an issue that the
+// maintenance sweep has not reached can lack nodes a release before the head wrote. It answers
+// false for every other document. Its caller holds the owner lock of the document's issue.
+func specSnapshotFor(ctx context.Context, tx pgx.Tx, artifact model.Artifact) (specanswer.Snapshot, bool, error) {
+	if !isSpecDocument(artifact) {
+		return specanswer.Snapshot{}, false, nil
+	}
+	if err := specquery.ReconcileIssue(ctx, tx, *artifact.IssueKey); err != nil {
+		return specanswer.Snapshot{}, false, err
+	}
+	return specanswer.TakeSnapshot(ctx, tx, *artifact.IssueKey)
+}
+
+// snapshotMoved refuses a review whose caller read revision of the issue's spec query where the
+// review would bind recorded, or bind none.
+func snapshotMoved(artifact model.Artifact, recorded, revision *int64) error {
+	switch {
+	case revision == nil || (recorded != nil && *recorded == *revision):
+		return nil
+	case recorded == nil:
+		return errorf(apicode.SnapshotMoved,
+			"query_revision names revision %d of a spec query, and the review of %s would bind none: only a review of the spec of an issue with requirement or check nodes binds one, and an approval request that names no revision keeps its review unbound; omit query_revision",
+			*revision, artifact.Name)
+	}
+	return errorf(apicode.SnapshotMoved,
+		"the review would bind revision %d of the issue's spec query, not revision %d: read revision %d (GET /api/v2/issues/{key}/requirements?revision=%d) and review it",
+		*recorded, *revision, *recorded, *recorded)
 }
 
 type approvalRequestInput struct {
@@ -551,10 +674,21 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	documents, err := s.approvalRequestDocuments(r.Context(), tx, artifact, input.IncludeVerification, requestAPIVersion(r))
+	// On the spec of an issue with requirement or check nodes the request stores the snapshot of
+	// the issue's spec query and names the spec alone, at that revision: one approval covers the
+	// requirements and the checks, so include_verification adds no second document there.
+	snapshot, bound, err := specSnapshotFor(r.Context(), tx, artifact)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	documents, err := s.approvalRequestDocuments(r.Context(), tx, artifact, input.IncludeVerification && !bound, requestAPIVersion(r))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if bound {
+		documents[0].QueryRevision = &snapshot.Revision
 	}
 	version := documents[0].Version
 	question, err := approvalQuestion(documents, summary)
@@ -578,8 +712,11 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 		return
 	}
 	applyApproval()
+	// A request that binds a snapshot is settled only by an approval that binds one and stands by
+	// its digest; an approval read by its version leaves it to ask.
 	settled, err := docs.NamedDocumentsApproved(r.Context(), tx, documents, artifact.ID,
-		artifact.Approval != nil && artifact.Approval.State == "approved" && artifact.Approval.Kind == docs.ReviewKindPerson)
+		artifact.Approval != nil && artifact.Approval.State == "approved" && artifact.Approval.Kind == docs.ReviewKindPerson &&
+			(!bound || artifact.Approval.QueryRevision != nil))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -904,16 +1041,34 @@ func openApprovalOver(ctx context.Context, q queryer, documents []model.AskAppro
 	return open, renewedApprovalDocuments(open.Approval.Documents, documents), nil
 }
 
+// renewedApprovalDocuments is the open request's documents with each requested one it does not
+// name added, and each entry that a requested one binds to a revision of the issue's spec query
+// moved to that revision.
 func renewedApprovalDocuments(open, requested []model.AskApprovalDocument) []model.AskApprovalDocument {
 	renewed := slices.Clone(open)
 	for _, document := range requested {
-		if !slices.ContainsFunc(renewed, func(named model.AskApprovalDocument) bool {
+		at := slices.IndexFunc(renewed, func(named model.AskApprovalDocument) bool {
 			return named.ArtifactID == document.ArtifactID
-		}) {
+		})
+		switch {
+		case at < 0:
 			renewed = append(renewed, document)
+		case document.QueryRevision != nil:
+			renewed[at].QueryRevision = document.QueryRevision
 		}
 	}
 	return renewed
+}
+
+// revisionMoved reports whether renewed binds an entry of open to another revision.
+func revisionMoved(open, renewed []model.AskApprovalDocument) bool {
+	for index := range min(len(open), len(renewed)) {
+		before, after := open[index].QueryRevision, renewed[index].QueryRevision
+		if (before == nil) != (after == nil) || (before != nil && *before != *after) {
+			return true
+		}
+	}
+	return false
 }
 
 type approvalRenewal struct {
@@ -937,11 +1092,16 @@ func readApprovalRenewal(ctx context.Context, q queryer, open *model.Ask, docume
 	if err != nil {
 		return approvalRenewal{}, err
 	}
-	changed := summary != openSummary || len(renewed) != len(open.Approval.Documents)
+	moved := revisionMoved(open.Approval.Documents, renewed)
+	changed := summary != openSummary || len(renewed) != len(open.Approval.Documents) || moved
 	if waitingOn == "human" && changed {
+		what := "a different summary or another document"
+		if moved {
+			what = "a newer revision of the issue's requirements and checks"
+		}
 		return approvalRenewal{}, errorf(apicode.ApprovalWaitsOnHuman,
-			"the approval request already waits on the human, asking %q, and a different summary or another document would rewrite the card they are reading, so nothing was changed; raise what changed with the human first, in the request's thread or as an ask block in the document, and once they have agreed to every point in it and a reply or a new version leaves the request waiting on you, hand it back with the new summary",
-			open.Question)
+			"the approval request already waits on the human, asking %q, and %s would rewrite the card they are reading, so nothing was changed; raise what changed with the human first, in the request's thread or as an ask block in the document, and once they have agreed to every point in it and a reply or a new version leaves the request waiting on you, hand it back with the new summary",
+			open.Question, what)
 	}
 	return approvalRenewal{summary: summary, documents: renewed, changed: changed, waitingOn: waitingOn}, nil
 }
@@ -1063,7 +1223,7 @@ func (s *server) recordPlanReview(w http.ResponseWriter, r *http.Request, input 
 	reviewEvent := new(model.Event)
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		return ledger.QueueReview(b, s.deps.Events, artifact, input.Version, "approved", docs.ReviewKindPlanReview,
-			actor, nil, nil, func(written model.ArtifactReview, event model.Event) {
+			actor, nil, nil, nil, func(written model.ArtifactReview, event model.Event) {
 				review, *reviewEvent = written, event
 			})
 	}); err != nil {

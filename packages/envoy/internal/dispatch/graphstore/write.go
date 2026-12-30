@@ -78,12 +78,14 @@ func WriteEach(ctx context.Context, tx pgx.Tx, writes func(write WriteFunc) erro
 	return advanceSpecHeads(ctx, tx, changed)
 }
 
+// advanceSpecHeads advances the heads of the issues whose requirements or checks changed. The
+// artifact.digest it may append names the writer of the write's first change of either kind.
 func advanceSpecHeads(ctx context.Context, tx pgx.Tx, changed []conversationChange) error {
 	if len(changed) == 0 {
 		return nil
 	}
 	kinds, ids := conversationKeys(changed)
-	return specquery.Advance(ctx, tx, kinds, ids)
+	return specquery.Advance(ctx, tx, kinds, ids, changed[0].writer)
 }
 
 func WriteState(ctx context.Context, tx pgx.Tx, roots []Node, state string, at time.Time, who model.Actor) ([]Node, error) {

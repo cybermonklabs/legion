@@ -797,7 +797,8 @@ func (s *server) listArtifactReviewsV2(w http.ResponseWriter, r *http.Request) {
 
 type artifactReviewV2Input struct {
 	createArtifactReviewInput
-	Version *int `json:"version"`
+	Version       *int   `json:"version"`
+	QueryRevision *int64 `json:"query_revision" description:"The revision of the issue's spec query the caller read, a guard on a review of the spec of an issue with requirement or check nodes: a review that would bind another revision, or none, is 409 SNAPSHOT_MOVED, naming the revision it would bind, with nothing written."`
 }
 
 func (s *server) createArtifactReviewV2(w http.ResponseWriter, r *http.Request) {
@@ -814,7 +815,7 @@ func (s *server) createArtifactReviewV2(w http.ResponseWriter, r *http.Request) 
 		writeError(w, r, apicode.InvalidReview, "version must name a version of the document, 1 or more")
 		return
 	}
-	s.recordReview(w, r, actor, input.createArtifactReviewInput, input.Version)
+	s.recordReview(w, r, actor, input.createArtifactReviewInput, input.Version, input.QueryRevision)
 }
 
 type artifactSubscribersV2Query struct {

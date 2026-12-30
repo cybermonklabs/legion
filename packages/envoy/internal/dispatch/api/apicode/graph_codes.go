@@ -67,4 +67,7 @@ var (
 	// The refusal of GET /api/v2/issues/{key}/requirements?revision=<n> for a revision no approval
 	// request and no review recorded (specanswer.ReadSnapshot).
 	SnapshotNotStored = v2Only("SNAPSHOT_NOT_STORED", http.StatusNotFound)
+	// The refusal of a review whose query_revision is not the revision of the issue's spec query
+	// that the review would bind: the open approval request's, or with none the head's.
+	SnapshotMoved = v2Only("SNAPSHOT_MOVED", http.StatusConflict)
 )

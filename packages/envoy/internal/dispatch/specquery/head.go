@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -56,11 +57,17 @@ const headsMadeSQL = `
 
 var headLock = ` for no key update`
 
+// headsAdvancedSQL advances the heads its caller holds, and answers each issue whose digest the
+// advance changed: prior reads the rows as they stood before the update, which no other writer
+// can move while the caller holds them.
 const headsAdvancedSQL = `
+	with prior as (select issue_key, digest from spec_query_heads where issue_key = any($1::text[]))
 	update spec_query_heads h
 	set revision = h.revision + 1, digest = advanced.digest, definition = $3, changed_at = now()
 	from unnest($1::text[], $2::text[]) as advanced(issue_key, digest)
-	where h.issue_key = advanced.issue_key`
+	join prior on prior.issue_key = advanced.issue_key
+	where h.issue_key = advanced.issue_key
+	returning h.issue_key, prior.digest <> advanced.digest`
 
 // Advance advances the head of each issue whose requirements or checks the nodes kinds/ids are, in
 // tx, the transaction that wrote them: it makes the head where the issue has none, takes the heads
@@ -68,8 +75,9 @@ const headsAdvancedSQL = `
 // digest of its record at the next revision. The query is read only once the head is held, so a
 // writer that waits for it reads what the writer before it committed, and no two writes of an
 // issue's nodes take one revision. It runs under READ COMMITTED, whose each statement reads what
-// committed before it began.
-func Advance(ctx context.Context, tx pgx.Tx, kinds, ids []string) error {
+// committed before it began. Where the write changed an issue's digest, it appends artifact.digest
+// as writer's in tx on each such issue whose approval binds a stored snapshot (appendVerdicts).
+func Advance(ctx context.Context, tx pgx.Tx, kinds, ids []string, writer model.Actor) error {
 	rows, err := tx.Query(ctx, issuesOfSQL, kinds, ids)
 	if err != nil {
 		return fmt.Errorf("read the issues of the requirements and checks a write changed: %w", err)
@@ -95,10 +103,32 @@ func Advance(ctx context.Context, tx pgx.Tx, kinds, ids []string) error {
 		}
 		digests[index] = Digest(Record(query))
 	}
-	if _, err := tx.Exec(ctx, headsAdvancedSQL, issues, digests, Definition); err != nil {
-		return fmt.Errorf("advance the spec query heads of %v: %w", issues, err)
+	changed, err := advanceHeads(ctx, tx, issues, digests)
+	if err != nil {
+		return err
 	}
-	return nil
+	return appendVerdicts(ctx, tx, changed, writer)
+}
+
+// advanceHeads stores digests at the next revision of the heads of issues, which tx holds, and
+// answers the issues whose digest that changed.
+func advanceHeads(ctx context.Context, tx pgx.Tx, issues, digests []string) ([]string, error) {
+	rows, err := tx.Query(ctx, headsAdvancedSQL, issues, digests, Definition)
+	if err != nil {
+		return nil, fmt.Errorf("advance the spec query heads of %v: %w", issues, err)
+	}
+	var changed []string
+	var issue string
+	var moved bool
+	if _, err := pgx.ForEachRow(rows, []any{&issue, &moved}, func() error {
+		if moved {
+			changed = append(changed, issue)
+		}
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("advance the spec query heads of %v: %w", issues, err)
+	}
+	return changed, nil
 }
 
 func takeHeads(ctx context.Context, tx pgx.Tx, issues []string) error {
@@ -121,7 +151,9 @@ const nodeIssuesSQL = `
 // advances by one the head whose digest or definition is not the record's, as Advance does. A
 // server of a release before Advance leaves both, by a write before this release deployed or
 // during its roll, so its caller runs it only once no such server serves. It answers the issues
-// whose heads it made or advanced, and leaves every other head as it stands.
+// whose heads it made or advanced, and leaves every other head as it stands. Where it changes a
+// head's digest, it appends artifact.digest in the issue's transaction as Advance does
+// (appendVerdicts), as ReconcileActor's.
 func Reconcile(ctx context.Context, pool *store.Pool) ([]string, error) {
 	rows, err := pool.Query(ctx, nodeIssuesSQL)
 	if err != nil {
@@ -152,8 +184,35 @@ func Reconcile(ctx context.Context, pool *store.Pool) ([]string, error) {
 	return reconciled, errors.Join(failed...)
 }
 
+// ReconcileIssue brings the head of issue to its record in tx as Reconcile does, where the issue
+// holds a requirement or a check, and makes no head for an issue that holds neither: an approval
+// request or a review that snapshots the head calls it first, since the head of an issue that
+// Reconcile has not reached can lack its nodes. Its caller holds the issue's owner lock.
+func ReconcileIssue(ctx context.Context, tx pgx.Tx, issue string) error {
+	var holds bool
+	if err := tx.QueryRow(ctx, issueHoldsNodesSQL, issue).Scan(&holds); err != nil {
+		return fmt.Errorf("read whether %s holds a requirement or a check: %w", issue, err)
+	}
+	if !holds {
+		return nil
+	}
+	_, err := reconcileHead(ctx, tx, issue)
+	return err
+}
+
+const issueHoldsNodesSQL = `
+	select exists (
+		select from graph_tuples o
+		where o.to_kind = 'issue' and o.to_id = $1 and o.kind = 'of_issue'
+		  and o.from_kind in ('` + kindRequirement + `', '` + kindCheck + `'))`
+
+// reconcileHead takes the issue's owner lock before its head, the order every writer of the
+// issue's nodes takes them in, since the artifact.digest it may append takes that lock.
 func reconcileHead(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
 	issues := []string{issue}
+	if err := store.LockOwner(ctx, tx, store.IssueOwner(issue)); err != nil {
+		return false, fmt.Errorf("lock the issue %s for its spec query head: %w", issue, err)
+	}
 	made, err := tx.Exec(ctx, headsMadeSQL, issues, Digest(nil), Definition)
 	if err != nil {
 		return false, fmt.Errorf("make the spec query head of %s: %w", issue, err)
@@ -173,8 +232,9 @@ func reconcileHead(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
 	if made.RowsAffected() == 0 && head.Digest == digest && head.Definition == Definition {
 		return false, nil
 	}
-	if _, err := tx.Exec(ctx, headsAdvancedSQL, issues, []string{digest}, Definition); err != nil {
-		return false, fmt.Errorf("advance the spec query head of %s: %w", issue, err)
+	changed, err := advanceHeads(ctx, tx, issues, []string{digest})
+	if err != nil {
+		return false, err
 	}
-	return true, nil
+	return true, appendVerdicts(ctx, tx, changed, ReconcileActor)
 }
