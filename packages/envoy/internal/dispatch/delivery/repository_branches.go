@@ -206,9 +206,6 @@ func writeRepositoryBranch(ctx context.Context, pool *store.Pool, broker *events
 		return err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
-		return err
-	}
 	if _, err := advisorystore.LockRepositoryDefaultBranch(repo).Exec(ctx, tx); err != nil {
 		return err
 	}
