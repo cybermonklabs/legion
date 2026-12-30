@@ -30,6 +30,7 @@ go_test(
         "answers_test.go",
         "control_test.go",
         "outside_test.go",
+        "said_number_test.go",
         "said_test.go",
     ],
     data = glob(["testdata/**"]),

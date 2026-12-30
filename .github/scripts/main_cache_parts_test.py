@@ -39,6 +39,12 @@ class MainGroupsTest(unittest.TestCase):
             'packages/envoy': 'envoy',
             'packages/envoy/internal/bus': 'libraries',
             'packages/envoy/internal/dispatch/api': 'dispatch',
+            'packages/envoy/internal/dispatch/telemetry': 'server',
+            'packages/envoy/internal/dispatch/telemetry/reader': 'server',
+            'packages/envoy/internal/dispatch/telemetrytools': 'dispatch',
+            'packages/envoy/loadtest': 'scenarios',
+            'packages/envoy/loadtest/listenerclient': 'scenarios',
+            'packages/envoy/loadtestdata': 'envoy',
             'packages/envoy/scripts': 'scenarios',
             'packages/envoy/cmd/dispatch': 'server',
             'packages/envoy/cmd/dispatch-seed': 'programs',
@@ -52,7 +58,9 @@ class MainGroupsTest(unittest.TestCase):
             'bazel/tools': 'rest',
         }
         for package, group in packages.items():
-            self.assertEqual(MODULE['part_of'](f'@@//{package}:test'), group, package)
+            for prefix in ('', '@', '@@'):
+                label = f'{prefix}//{package}:test'
+                self.assertEqual(MODULE['part_of'](label), group, label)
 
     def test_layout_and_its_shards_stay_together_without_expanding_individual_labels(self):
         for prefix in ('', '@', '@@'):
