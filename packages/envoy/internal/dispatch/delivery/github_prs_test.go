@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -15,6 +16,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -546,6 +548,58 @@ func TestFetchCommitMessagesAsksForATokenPerPage(t *testing.T) {
 	}
 	if len(messages) != 105 || expired.Load() != 0 {
 		t.Fatalf("read %d commit messages, want 105; %d requests carried an expired token, want none", len(messages), expired.Load())
+	}
+}
+
+// TestCommitMessageReadsAsksGitHubOnceForEachKey: a second attribution of one request takes the
+// first's answer or its error, for a pull request's own list and for the comparison that readAt makes
+// where that list is of another head.
+func TestCommitMessageReadsAsksGitHubOnceForEachKey(t *testing.T) {
+	t.Parallel()
+	fake := newFakeGitHub(t)
+	var asks atomic.Int64
+	commit := func(sha, message string) map[string]any {
+		return map[string]any{"sha": sha, "commit": map[string]any{"message": message}}
+	}
+	fake.handle("GET /repos/acme/widgets/pulls/7/commits", func(w http.ResponseWriter, _ *http.Request) {
+		asks.Add(1)
+		mustEncode(t, w, []map[string]any{commit("moved", "feat: a later head")})
+	})
+	fake.handle("GET /repos/acme/widgets/compare/{basehead}", func(w http.ResponseWriter, _ *http.Request) {
+		asks.Add(1)
+		mustEncode(t, w, map[string]any{"commits": []map[string]any{commit("head", "feat: this head")}})
+	})
+	fake.handle("GET /repos/acme/widgets/pulls/8/commits", func(w http.ResponseWriter, _ *http.Request) {
+		asks.Add(1)
+		w.WriteHeader(http.StatusNotFound)
+	})
+	client := fake.newTestClient()
+	token := func() (string, error) { return client.RepositoryToken(t.Context(), "acme", "widgets") }
+	var memo CommitMessageReads
+	for _, row := range []struct {
+		number  int
+		want    []string
+		refused bool
+	}{
+		{number: 7, want: []string{"feat: this head"}},
+		{number: 8, refused: true},
+	} {
+		read := func() ([]string, error) {
+			return memo.readAt(t.Context(), clock.Real(), client, token, "acme", "widgets", row.number,
+				commitHead{sha: "head", base: "main", baseRead: true})
+		}
+		first, firstErr := read()
+		if !slices.Equal(first, row.want) || (firstErr != nil) != row.refused {
+			t.Fatalf("the first read of #%d = %q, %v; want %q, refused %v", row.number, first, firstErr, row.want, row.refused)
+		}
+		sent := asks.Load()
+		again, againErr := read()
+		if !slices.Equal(again, first) || !errors.Is(againErr, firstErr) {
+			t.Errorf("the second read of #%d = %q, %v; want the first's %q, %v", row.number, again, againErr, first, firstErr)
+		}
+		if more := asks.Load() - sent; more != 0 {
+			t.Errorf("the second read of #%d asked GitHub %d more times, want 0", row.number, more)
+		}
 	}
 }
 

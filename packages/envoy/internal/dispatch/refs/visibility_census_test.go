@@ -369,7 +369,7 @@ func graphReads(t *testing.T, ctx context.Context, database *store.Store, linked
 			{Kind: "block", Scope: Scope{Document: "CORE-1/spec", Version: 1}, Prefix: "00000000"},
 		} {
 			record("ResolvePrefixes", fmt.Sprintf("ResolvePrefixes of kind %s in %+v", asked.Kind, asked.Scope), func() error {
-				_, _, err := ResolvePrefixes(ctx, recorder, &who, Viewer{Projects: everyProject}, []ShortID{asked})
+				_, _, err := ResolvePrefixes(ctx, recorder, &who, everyProject, []ShortID{asked})
 				return err
 			})
 		}
@@ -520,7 +520,7 @@ func seedBlockLink(t *testing.T, ctx context.Context, database *store.Store) str
 	artifact, _ := createReferenceArtifact(t, tx, "", "LINK", "links-md")
 	const source = "See dispatch://LINK/artifact/links-md#b-target.\n"
 	markdown := source + "The target.\n"
-	blocks := []model.ArtifactBlock{
+	blocks := []pmdoc.BlockOffset{
 		{ID: "source", Type: "paragraph", From: 0, To: len(source)},
 		{ID: "target", Type: "paragraph", From: len(source), To: len(markdown)},
 	}

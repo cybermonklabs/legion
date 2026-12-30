@@ -268,6 +268,7 @@ export function badgeOf(frame: Locator): Locator {
 }
 
 export async function selectWords(scope: Locator, words: string): Promise<void> {
+  await expect(scope).toContainText(words);
   await scope.evaluate((root, wanted) => {
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {

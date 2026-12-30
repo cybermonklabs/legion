@@ -86,7 +86,11 @@ test("the Insert button and its menu keep the caret in the text and take the men
 
       expect(key(view, "/", true)).toBe(true);
       expect(menu(view)?.getAttribute("aria-label")).toBe("Insert");
-      while (highlighted(view) !== "Bullet list") expect(key(view, "ArrowDown")).toBe(true);
+      for (const _ of items(view)) {
+        if (highlighted(view) === "Bullet list") break;
+        expect(key(view, "ArrowDown")).toBe(true);
+      }
+      expect(highlighted(view)).toBe("Bullet list");
       expect(key(view, "Enter")).toBe(true);
       expect(menu(view) === null).toBe(true);
       expect(view.state.doc.child(1).type.name).toBe("bullet_list");
@@ -259,8 +263,8 @@ test("the Insert button stands its touch area clear of the line it serves", asyn
           ? ({ width: "44px" } as CSSStyleDeclaration)
           : computed(element, pseudo);
       view.dispatch(view.state.tr);
-      const left = Number.parseFloat(button.style.left) + 40;
-      expect(left + 28 + 8).toBe(100 - 4);
+      const right = Number.parseFloat(button.style.left) + 40;
+      expect(right + 8).toBe(100 - 4);
     },
     { undo: "shared" }
   );

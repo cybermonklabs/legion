@@ -1,6 +1,10 @@
 """Check workflow and action pins, workflow file sizes, and safe use of background steps."""
 
+import json
+import os
 import re
+import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -141,6 +145,126 @@ class WorkflowFilesTest(unittest.TestCase):
 
 def shell_run(step):
     return step.get("run", "").replace("\\\n", "")
+
+
+STOP_RECORD = "Record why the job stopped"
+NOTE_RECORD = "Note the cancellation"
+UPLOADS = (
+    (".github/workflows/test-target-run.yaml", "test-target", "Upload commit-bound evidence"),
+    (".github/workflows/test-target.yaml", "trust", "Upload the request and the decision"),
+)
+
+
+class StopRecordTest(unittest.TestCase):
+    """A cancelled exact-target job must leave a record, so the run says why it stopped."""
+
+    def steps_of(self, path, job):
+        return yaml.safe_load((ROOT / path).read_bytes())["jobs"][job]["steps"]
+
+    def test_each_exact_target_job_records_a_cancellation_before_it_uploads(self):
+        for path, job, upload_name in UPLOADS:
+            with self.subTest(path=path, job=job):
+                steps = self.steps_of(path, job)
+                names = [step.get("name") for step in steps]
+                self.assertEqual(1, names.count(STOP_RECORD), f"expected one step named {STOP_RECORD!r}")
+                record = steps[names.index(STOP_RECORD)]
+                upload = steps[names.index(upload_name)]
+                self.assertLess(names.index(STOP_RECORD), names.index(upload_name),
+                                "the record must be written before the upload reads the directory")
+                self.assertEqual("cancelled()", record.get("if"),
+                                 "the record step runs on cancellation alone")
+                self.assertEqual("always()", upload.get("if"))
+                self.assertEqual("error", upload["with"]["if-no-files-found"],
+                                 "the upload still refuses a run that reached no evidence at all")
+                directory = record["env"]["STOP_DIR"]
+                self.assertEqual(upload["with"]["path"].rstrip("/"), directory,
+                                 "the record must land in the directory the upload takes")
+                self.assertEqual("${{ toJSON(steps) }}", record["env"]["STOP_STEPS"],
+                                 "the record needs the outcome of each step that ran")
+
+    def test_the_cancellation_record_needs_nothing_the_job_may_not_have_reached(self):
+        for path, job, _ in UPLOADS:
+            with self.subTest(path=path, job=job):
+                steps = self.steps_of(path, job)
+                names = [step.get("name") for step in steps]
+                script = shell_run(steps[names.index(STOP_RECORD)])
+                first, guard = script.index("stop-reason.txt"), script.index('[[ ! -f "$runner" ]]')
+                self.assertLess(first, guard,
+                                "a file must reach the directory before the step tests the checkout")
+                self.assertLess(script.index("mkdir -p"), first, "the directory may not exist yet")
+                self.assertIn("stop-steps.json", script[guard:],
+                              "the record keeps the step outcomes when the checkout is missing")
+                self.assertNotIn("$GITHUB_WORKSPACE", script,
+                                 "the tested checkout may never have happened")
+                self.assertIn('runner="$RUNNER_TEMP/test-target-runner/.github/scripts/test-target.py"', script)
+                self.assertIn('python3 "$runner" stopped --reason=cancelled --steps-env=STOP_STEPS', script,
+                              "the step must call the collector's stopped command by its own name")
+                self.assertIn('--output "$STOP_DIR"', script,
+                              "the record must be written where the upload reads")
+
+    def test_a_cancellation_is_noted_before_teardown_can_use_up_the_cancellation_window(self):
+        path, job = UPLOADS[0][0], UPLOADS[0][1]
+        steps = self.steps_of(path, job)
+        names = [step.get("name") for step in steps]
+        self.assertEqual(1, names.count(NOTE_RECORD), f"expected one step named {NOTE_RECORD!r}")
+        note = steps[names.index(NOTE_RECORD)]
+        self.assertEqual("cancelled()", note.get("if"))
+        self.assertEqual(1, note.get("timeout-minutes"), "the note must not take time the record needs")
+        self.assertLess(names.index(NOTE_RECORD), names.index("Stop isolated test Docker"),
+                        "Docker teardown and evidence collection can use the whole cancellation window")
+        self.assertLess(names.index("Test exact labels"), names.index(NOTE_RECORD))
+        script = shell_run(note)
+        self.assertIn("stop-reason.txt", script)
+        self.assertNotIn("python3", script, "the note may not need the workflow checkout")
+        self.assertEqual(
+            steps[names.index(STOP_RECORD)]["env"]["STOP_DIR"], note["env"]["STOP_DIR"],
+            "the note and the record must land in the same directory",
+        )
+        for name in ("Stop isolated test Docker", "Collect and verify test evidence"):
+            self.assertTrue(steps[names.index(name)].get("id"),
+                            f"{name} needs an id so the record can name its outcome")
+
+    def run_step(self, step, runner_temp):
+        bash = shutil.which("bash")
+        self.assertIsNotNone(bash, "the recorder runs under bash")
+        stop_dir = runner_temp / "bazel-bep"
+        self.assertEqual("${{ runner.temp }}/bazel-bep", step["env"]["STOP_DIR"])
+        environment = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"), "RUNNER_TEMP": str(runner_temp),
+            "STOP_DIR": str(stop_dir), "GITHUB_RUN_ID": "52571754081", "GITHUB_RUN_ATTEMPT": "2",
+            "STOP_STEPS": json.dumps({"checkout-runner": {"outcome": "cancelled", "conclusion": "cancelled"}}),
+            "WORKFLOW_SHA": "a" * 40, "TESTED_SHA": "b" * 40, "BASE_SHA": "",
+            "REQUESTED_LABELS": "//example:proof_test", "REQUEST_ID": "r", "EVIDENCE": "target-exit",
+        }
+        done = subprocess.run([bash, "-c", step["run"]], env=environment, capture_output=True, text=True,
+                              timeout=30)
+        self.assertEqual(0, done.returncode, done.stdout + done.stderr)
+        return stop_dir
+
+    def test_a_job_cancelled_before_its_workflow_checkout_leaves_a_whole_record(self):
+        for path, job, _ in UPLOADS:
+            with self.subTest(path=path, job=job), tempfile.TemporaryDirectory() as temp:
+                steps = self.steps_of(path, job)
+                names = [step.get("name") for step in steps]
+                stop_dir = self.run_step(steps[names.index(STOP_RECORD)], Path(temp))
+                self.assertEqual(["stop-reason.txt", "stop-steps.json"], sorted(p.name for p in stop_dir.iterdir()))
+                text = (stop_dir / "stop-reason.txt").read_text()
+                self.assertRegex(text, r"^cancel[^\n]* at 20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z in run 52571754081 attempt 2\n$")
+                self.assertEqual("cancelled", json.loads((stop_dir / "stop-steps.json").read_text())
+                                 ["checkout-runner"]["outcome"])
+                self.assertEqual([], [p.name for p in Path(temp).glob("*.part")])
+
+    def test_the_early_note_names_the_cancellation_and_the_record_adds_to_it(self):
+        path, job = UPLOADS[0][0], UPLOADS[0][1]
+        steps = self.steps_of(path, job)
+        names = [step.get("name") for step in steps]
+        with tempfile.TemporaryDirectory() as temp:
+            stop_dir = self.run_step(steps[names.index(NOTE_RECORD)], Path(temp))
+            self.run_step(steps[names.index(STOP_RECORD)], Path(temp))
+            lines = (stop_dir / "stop-reason.txt").read_text().splitlines()
+        self.assertEqual(2, len(lines), lines)
+        self.assertTrue(lines[0].startswith("cancellation seen at "), lines[0])
+        self.assertTrue(lines[1].startswith("cancellation record written at "), lines[1])
 
 
 class BackgroundStepsTest(unittest.TestCase):

@@ -57,33 +57,24 @@ func TestAFormerHeadIsAStoredHead(t *testing.T) {
 	}
 }
 
-// An answer naming no pull request headed at its commit, made while pull request events arrive, is
-// stored to be kept until a head is written at the commit, and is kept so only while its commit has
-// a result recorded within CommitPullRereadHorizon, as only such an answer is read again by the
-// backstop (TakeCommitPullRereads). A commit with no such result, here none at all, has its answer
-// held as an answer naming no pull request was before: until CommitPullHeldUntil of the moment it
-// was answered, 36 to 72 hours after it, so a read after that asks GitHub again (INFRA-3663).
-func TestAnAnswerOfACommitWithNoRecentResultIsHeldAsBefore(t *testing.T) {
+func TestAStoredAnswerExpiresWithoutANewResult(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	const sha = "5555555555555555555555555555555555555555"
-	if err := RecordCommitPullAnswered(ctx, pool, "acme/widgets", sha, CommitPullHeldForGood, time.Now(), false); err != nil {
+	claimed := time.Now().UTC().Truncate(time.Second)
+	end := CommitPullHeldUntil(sha, claimed)
+	if err := RecordCommitPullAnswered(ctx, pool, "acme/widgets", sha, end, claimed, false); err != nil {
 		t.Fatal(err)
 	}
-	var answeredAt time.Time
-	if err := pool.QueryRow(ctx, `select answered_at from commit_pull_reads where sha = $1`, sha).Scan(&answeredAt); err != nil {
-		t.Fatalf("read when the answer was stored: %v", err)
-	}
-	end := CommitPullHeldUntil(sha, answeredAt)
 	for _, row := range []struct {
 		what     string
 		at       time.Time
 		answered bool
 	}{
-		{"an hour after it was answered", answeredAt.Add(time.Hour), true},
+		{"an hour after it was answered", claimed.Add(time.Hour), true},
 		{"a second before its hold ends", end.Add(-time.Second), true},
 		{"when its hold ends", end, false},
-		{"30 days after it was answered", answeredAt.Add(30 * 24 * time.Hour), false},
+		{"30 days after it was answered", claimed.Add(30 * 24 * time.Hour), false},
 	} {
 		answered, err := AnsweredCommitPulls(ctx, pool, []string{sha}, row.at)
 		if err != nil {

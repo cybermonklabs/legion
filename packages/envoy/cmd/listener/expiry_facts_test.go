@@ -126,3 +126,22 @@ func TestANoticeAfterChangedAccessFactsNamesOnlyTheMessageThatWasNotRead(t *test
 		})
 	}
 }
+
+func TestTheWalkRecordsAnAgentWithoutAProjectAsAnotherOnlyToTheOtherSessions(t *testing.T) {
+	t.Parallel()
+	const acting, beside = "ses_expiry_acting", "ses_expiry_beside"
+	rig := expiryRigOn(t, expiryRelay(t))
+	for _, sessionID := range []string{acting, beside} {
+		rig.join(t, sessionID, issueWild)
+	}
+	event := issueEvent("PRIV", "comment.created", comment("PRIV-1", "a comment"))
+	event.Actor = personThroughAgent(acting)
+	message := rig.storeRaw(t, privEvent, routed(t, event, privEvent, ""))
+	rig.pass(t, walkedAge)
+	for sessionID, unplaced := range map[string]bool{acting: false, beside: true} {
+		owed := rig.readExpiry(t, sessionID).Owed
+		if len(owed) != 1 || owed[0].Sequence != message || owed[0].AccessFacts.Asks == nil || owed[0].AccessFacts.Asks.Unplaced != unplaced {
+			t.Errorf("%s is owed %s, want the message at %d, which names another session: %t", sessionID, mustJSON(t, owed), message, unplaced)
+		}
+	}
+}

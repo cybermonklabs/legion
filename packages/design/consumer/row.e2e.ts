@@ -442,6 +442,7 @@ test("the copy action copies and says Copied in place", async ({ browserName, pa
   await openRows(page, 390);
   const row = page.getByTestId("general-row");
   const copy = row.getByRole("button", { name: "Copy reference" });
+  await copy.scrollIntoViewIfNeeded();
   const before = await box(copy);
   await copy.click();
   await expect(row.getByText("Copied", { exact: true })).toBeVisible();

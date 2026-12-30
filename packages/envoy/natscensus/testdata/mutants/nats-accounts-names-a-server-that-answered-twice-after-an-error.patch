@@ -1,0 +1,14 @@
+# nats-accounts-names-a-server-that-answered-twice-after-an-error: a refused read gives what a server said that had an error for one account and answered twice about a later one.
+# package: ./natscensus/
+# must fail: TestLiveAccountsOfARefusedReadComeWithWhatTheServerNamed/that_has_an_error_for_one_account_and_answers_twice_about_a_later_one
+--- a/packages/envoy/natscensus/census.go
++++ b/packages/envoy/natscensus/census.go
+@@ -390,7 +390,7 @@
+ 			continue
+ 		}
+ 		if _, again := errors.AsType[repeated](errs[i]); again {
+-			twice = true
++			twice = loud == nil
+ 		}
+ 		loud = cmp.Or(loud, errs[i])
+ 		if answers[i].Server.Name != "" {
