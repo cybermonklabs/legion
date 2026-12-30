@@ -213,3 +213,154 @@ export async function arrivalsAboveMoveNothing(
     throw new Error(`${failed.length} cases failed:\n\n${failed.map(String).join("\n\n")}`);
   }
 }
+
+export type ProbeHow = "observe" | "render" | "scroll";
+
+interface ProbeShape {
+  readonly label: string;
+  readonly moved: readonly (number | "gone")[];
+  readonly log: readonly unknown[][];
+}
+
+async function probeOn(
+  page: Page,
+  tree: FarTree,
+  project: string,
+  how: ProbeHow,
+  round: number
+): Promise<readonly ProbeShape[]> {
+  await page.goto(`/issues/${tree.key}/conversation?conversation=tree`);
+  const deep = page.locator(`[data-tree-row="comment/${tree.deep}"]`);
+  await expect(deep).toBeAttached();
+  await deep.evaluate((row) => row.scrollIntoView({ block: "center" }));
+  await page.waitForTimeout(400);
+  if (how === "scroll") {
+    await page.evaluate(() => {
+      const box = document.createElement("div");
+      box.setAttribute("data-probe-box", "");
+      box.style.cssText =
+        "position:fixed;right:0;bottom:0;width:24px;height:24px;overflow:auto;z-index:99";
+      const inner = document.createElement("div");
+      inner.style.height = "400px";
+      box.append(inner);
+      document.body.append(box);
+    });
+  }
+  const far = `dispatch://${tree.key}/comment/${tree.far}`;
+  const token = await mintAgentToken(`tree-probe-${project.toLowerCase()}-${round}`, "alice");
+  const shapes: ProbeShape[] = [];
+  for (const [shape, words] of [
+    ["one-line", "A short word from the architect."],
+    ["several-lines", `${LONG} ${LONG}`],
+    ["another-one-line", "One more short word."],
+  ] as const) {
+    const before = await topsInView(page);
+    await page.evaluate((mode) => {
+      const probe = window as Window & { __treeLog?: unknown[][]; __treeRender?: () => void };
+      probe.__treeLog = [];
+      const log = probe.__treeLog;
+      const tree = document.querySelector('[role="tree"]');
+      if (tree === null) return;
+      const grown = tree.querySelector<HTMLElement>('[role="treeitem"]');
+      const where = (node: Node | null): string => {
+        if (!(node instanceof Element)) return node?.nodeName ?? "none";
+        const row = node.closest("[data-tree-row]");
+        const mark = row === null ? node.tagName : (row.getAttribute("data-tree-row") ?? "");
+        return `${mark.slice(0, 16)}${node === row ? ":row" : `>${node.tagName}`}`;
+      };
+      const watch = new MutationObserver((records) => {
+        watch.disconnect();
+        const page = document.scrollingElement?.scrollTop ?? -1;
+        log.push([
+          Math.round(performance.now() * 10) / 10,
+          "pad",
+          records.length,
+          records
+            .slice(0, 3)
+            .map(
+              (record) =>
+                `${where(record.target)}+${record.addedNodes.length}${where(record.addedNodes[0] ?? null)}-${record.removedNodes.length}`
+            ),
+          page,
+        ]);
+        if (grown !== null) {
+          grown.style.paddingBottom = `${(Number.parseFloat(grown.style.paddingBottom) || 0) + 24}px`;
+        }
+        if (mode === "render") probe.__treeRender?.();
+        if (mode === "scroll") {
+          const box = document.querySelector<HTMLElement>("[data-probe-box]");
+          if (box !== null) box.scrollTop += 1;
+        }
+        let frames = 0;
+        const tick = () => {
+          log.push([
+            Math.round(performance.now() * 10) / 10,
+            "frame",
+            document.scrollingElement?.scrollTop ?? -1,
+          ]);
+          frames += 1;
+          if (frames < 3) requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+      });
+      watch.observe(tree, { childList: true, subtree: true });
+    }, how);
+    const id = await ownedComment(token, tree.key, far, words);
+    const arrived = page.locator(`[data-tree-row="comment/${id}"]`);
+    await expect(arrived).toBeAttached();
+    await expect(arrived).toContainText(words.slice(0, 20));
+    await page.waitForTimeout(800);
+    const after = await topsNow(page, [...before.keys()]);
+    const moved = [...before.values()]
+      .map((top, at) => {
+        const now = after[at] ?? null;
+        return now === null ? ("gone" as const) : Math.round((now - top) * 10) / 10;
+      })
+      .filter((by) => by === "gone" || Math.abs(by) >= 1);
+    const log = await page.evaluate(
+      () => (window as Window & { __treeLog?: unknown[][] }).__treeLog ?? []
+    );
+    shapes.push({ label: `${project} ${how} round ${round} ${shape}`, log, moved });
+  }
+  return shapes;
+}
+
+export async function probeArrivals(
+  page: Page,
+  how: ProbeHow,
+  projects: readonly string[],
+  rounds: number
+): Promise<void> {
+  await setLiveSessions([{ session_id: sessionIds.planner, title: "Architect" }]);
+  const size = page.viewportSize();
+  const others = await Promise.all(projects.slice(1).map(() => page.context().newPage()));
+  const pages = [page, ...others];
+  const results: ProbeShape[] = [];
+  const ran = await Promise.allSettled(
+    projects.map(async (project, at) => {
+      const own = pages[at];
+      if (own === undefined) throw new Error(`${project}: no page`);
+      if (size !== null) await own.setViewportSize(size);
+      for (let round = 0; round < rounds; round += 1) {
+        const tree = await farTree(`${project}${round}`);
+        results.push(...(await probeOn(own, tree, project, how, round)));
+      }
+    })
+  );
+  await Promise.all(others.map((other) => other.close()));
+  for (const one of results) {
+    console.log(
+      `PROBE ${one.label} moved=${JSON.stringify(one.moved)} log=${JSON.stringify(one.log)}`
+    );
+  }
+  const failed = ran.flatMap((one) => (one.status === "rejected" ? [one.reason] : []));
+  if (failed.length > 0) throw new Error(failed.map(String).join("\n\n"));
+  const movedShapes = results.filter((one) => one.moved.length > 0);
+  console.log(`PROBE ${how}: ${movedShapes.length} of ${results.length} shapes moved`);
+  if (how !== "observe") {
+    expect(
+      results.map((one) => `${one.label}: ${JSON.stringify(one.moved)}`),
+      `${how}: the rows in the window moved`
+    ).toEqual(results.map((one) => `${one.label}: []`));
+  }
+}

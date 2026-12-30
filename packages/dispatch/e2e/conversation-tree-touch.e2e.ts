@@ -8,7 +8,7 @@ import { setLiveSessions } from "./agents";
 import { baseUrl, createIssue, createProject, e2eAgentToken, userHeaders } from "./api";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
-import { arrivalsAboveMoveNothing } from "./tree-arrivals";
+import { arrivalsAboveMoveNothing, probeArrivals } from "./tree-arrivals";
 
 const PROJECT = "TOUCH";
 
@@ -719,4 +719,28 @@ test("tree-touch-arrive-above: rows a session writes far above the reader move n
     { project: "TOUCHSLOW", slowReads: true },
     { lateGrowth: true, project: "TOUCHLATE", select: false },
   ]);
+});
+
+test("probe-observe: the order of the injected growth, the tree's renders and its ResizeObserver", async ({
+  page,
+}) => {
+  test.setTimeout(240_000);
+  await page.setViewportSize({ height: 1000, width: 800 });
+  await probeArrivals(page, "observe", ["PRBOBS", "PRBOBT", "PRBOBU"], 4);
+});
+
+test("probe-render: a render of the tree between a growth above and the next frame", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize({ height: 1000, width: 800 });
+  await probeArrivals(page, "render", ["PRBRND"], 2);
+});
+
+test("probe-scroll: a scroll of another box between a growth above and the next frame", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize({ height: 1000, width: 800 });
+  await probeArrivals(page, "scroll", ["PRBSCR"], 2);
 });

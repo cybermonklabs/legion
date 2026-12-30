@@ -13,6 +13,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { flushSync } from "react-dom";
 
 import { api, type WriteRequest } from "../../api/client";
 import { askThreadQuery, issueAsksQuery, whoAmIQuery } from "../../api/queries";
@@ -99,6 +100,19 @@ interface Editing {
 
 function placeOf(element: HTMLElement | null): number | undefined {
   return element === null ? undefined : element.getBoundingClientRect().top;
+}
+
+type ProbeWindow = Window & { __treeLog?: unknown[][]; __treeRender?: () => void };
+
+function probeLog(...entry: unknown[]): void {
+  const log = (window as ProbeWindow).__treeLog;
+  if (log !== undefined) log.push([Math.round(performance.now() * 10) / 10, ...entry]);
+}
+
+function probeDrift(anchor: { id: string; top: number } | undefined): number | null {
+  if (anchor === undefined) return null;
+  const top = placeOf(document.getElementById(rowDomId(anchor.id)));
+  return top === undefined ? null : Math.round((top - anchor.top) * 10) / 10;
 }
 
 function scrollerOf(element: HTMLElement): HTMLElement | null {
@@ -404,6 +418,7 @@ export default function ConversationTreeTab({
       const top = placeOf(element);
       if (element === null || top === undefined || drawn.getClientRects().length === 0) return;
       const moved = top - before.top;
+      probeLog("hold", Math.round(moved * 10) / 10);
       if (Math.abs(moved) < 1) return;
       const grow = (by: number) => {
         if (room.current !== null) {
@@ -429,6 +444,7 @@ export default function ConversationTreeTab({
         selected: chosen,
         visible: shownNow,
       } = anchorState.current;
+      probeLog("record", probeDrift(anchor.current));
       if (drawn === null || !shownNow || drawn.getClientRects().length === 0) {
         anchor.current = undefined;
         return;
@@ -457,9 +473,17 @@ export default function ConversationTreeTab({
     },
   });
   afterOwnScroll.current = keeper.current.record;
-  if (list !== null) keeper.current.record();
+  const [, setProbeTick] = useState(0);
+  useEffect(() => {
+    (window as ProbeWindow).__treeRender = () => flushSync(() => setProbeTick((tick) => tick + 1));
+  }, []);
+  if (list !== null) {
+    probeLog("render", read.nodes.length, asks?.length ?? null, read.retrying, selected);
+    keeper.current.record();
+  }
   // biome-ignore lint/correctness/useExhaustiveDependencies: `list` and `shown` are the triggers: each commit that draws other rows puts the held row back at its place, which the keeper reads from refs
   useLayoutEffect(() => {
+    probeLog("layout");
     keeper.current.hold();
     keeper.current.record();
   }, [list, shown]);
@@ -467,6 +491,7 @@ export default function ConversationTreeTab({
     if (list === null) return;
     const { hold, record } = keeper.current;
     const watch = new ResizeObserver(() => {
+      probeLog("ro", Math.round(list.getBoundingClientRect().height));
       hold();
       record();
     });
@@ -474,6 +499,15 @@ export default function ConversationTreeTab({
       const own = ownScroll.current;
       ownScroll.current = undefined;
       const target = event.target === document ? document.scrollingElement : event.target;
+      probeLog(
+        "scroll",
+        target === document.scrollingElement
+          ? "page"
+          : target instanceof Element
+            ? `${target.tagName}${target.hasAttribute("data-probe-box") ? ":probe" : ""}`
+            : "?",
+        own !== undefined && target === own.box && own.box.scrollTop === own.top ? "own" : "other"
+      );
       if (own !== undefined && target === own.box && own.box.scrollTop === own.top) return;
       record();
     };
