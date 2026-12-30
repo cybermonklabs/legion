@@ -221,6 +221,17 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 		{`insert into post_body_history (comment_id, body, edited_by) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb)`, []any{commentResp.ID, planted}},
 		{`insert into check_result_retractions (result_id, reason, session, actor) values ($1::uuid, $2, 'ses-priv', '{"kind":"user","id":"alice"}'::jsonb)`, []any{resResp.Result.ID, planted}},
 		{`update check_results set screenshots = array['shot-' || $2 || '.png'] where id = $1::uuid`, []any{resResp.Result.ID, planted}},
+		{`insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256, role, commit_sha, verdict, actor)
+			select issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256, role, repeat('b', 40), verdict, actor
+			from check_results where id = $1::uuid`, []any{resResp.Result.ID}},
+		{`insert into check_result_supersessions (later_result_id, earlier_result_id, reason, earlier_context, later_context, recorded_by)
+			select id, $2::uuid, $3, '{}', '{}', '{"kind":"user","id":"alice"}'::jsonb from check_results where issue_key = $1 and id <> $2::uuid`, []any{privDBIssue.Key, resResp.Result.ID, planted}},
+		{`insert into workflow_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+			values ('plan', '7a2d4e5f-6b7c-4d8e-9f0a-1b2c3d4e5f60', 'plan', 'project', 'live', now(), '{"kind":"user","id":"alice"}'::jsonb, 0)`, nil},
+		{`insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+			values ('plan', '7a2d4e5f-6b7c-4d8e-9f0a-1b2c3d4e5f60', 'part_of', 'issue', $1, now(), '{"kind":"user","id":"alice"}'::jsonb, 0, true)`, []any{privDBIssue.Key}},
+		{`insert into workflow_plan_cancellation_answers (plan_id, plan_version, request_body, answer, event_id)
+			select '7a2d4e5f-6b7c-4d8e-9f0a-1b2c3d4e5f60', 1, '{}', '{}', min(id) from events where issue_key = $1`, []any{privDBIssue.Key}},
 		{`update events set publish_error = $2 where issue_key = $1`, []any{privDBIssue.Key, planted}},
 		{`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, project_key) values ('document_block', $1 || '#b-priv-1', $2, 'oldhash', 'oldhash', 'test-model', $3::vector, 'PRIVDB') on conflict (kind, id) do update set text_snapshot = excluded.text_snapshot, embedding = excluded.embedding`, []any{privArtID, planted, origVecStr}},
 		{`insert into doc_snapshots (artifact_id, name, version, state) values ($1::uuid, 'snap-1', 1, $2) on conflict (artifact_id, name) do update set state = excluded.state`, []any{privArtID, yjsMarkerBytes}},
