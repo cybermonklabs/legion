@@ -371,7 +371,7 @@ func (p *turnProcess) count(t *testing.T, calls []*turnCall) turnCount {
 	t.Helper()
 	rows, err := p.seen.Pool.Query(testwait.ReadingContext(t), `
 		select pid::bigint from pg_stat_activity
-		where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'advisory'`)
+		where datname = current_database() and wait_event_type = 'Lock'`)
 	if err != nil {
 		t.Fatalf("read who waits at a lock: %v", err)
 	}
