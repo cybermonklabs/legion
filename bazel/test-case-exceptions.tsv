@@ -19545,7 +19545,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/envoy:envoy_test	go	["TestAGoogleIdentityTokenTheListenerRefusedIsMintedAgainAndMintsAreShared"]	300	-
 //packages/envoy/internal/dispatch/envoy:envoy_test	go	["TestAPublishForARolesFirstHolderIsMadeOnlyOnDispatchsOwnIdentity"]	300	-
 //packages/envoy/internal/dispatch/envoy:envoy_test	go	["TestARetryAfterTooLongForTheWindowEndsTheCallAfterOneTry"]	300	-
-//packages/envoy/internal/dispatch/envoy:envoy_test	go	["TestARewrittenAccountTokenFileIsPresentedOnceTheHeldTokenIsRefused"]	300	-
 //packages/envoy/internal/dispatch/envoy:envoy_test	go	["TestARoleLookupsNoHolderRefusalCarriesTheListenersAnswering"]	300	-
 //packages/envoy/internal/dispatch/envoy:envoy_test	go	["TestARoleRefusedForAnUnresponsiveHolderResolvesToThatHolder"]	300	-
 //packages/envoy/internal/dispatch/envoy:envoy_test	go	["TestASecondTryThatWasNeverWrittenIsNoReceiptTimeout"]	300	-

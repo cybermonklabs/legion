@@ -6,7 +6,6 @@
 ["TestAGoogleIdentityTokenTheListenerRefusedIsMintedAgainAndMintsAreShared"]	300
 ["TestAPublishForARolesFirstHolderIsMadeOnlyOnDispatchsOwnIdentity"]	300
 ["TestARetryAfterTooLongForTheWindowEndsTheCallAfterOneTry"]	300
-["TestARewrittenAccountTokenFileIsPresentedOnceTheHeldTokenIsRefused"]	300
 ["TestARoleLookupsNoHolderRefusalCarriesTheListenersAnswering"]	300
 ["TestARoleRefusedForAnUnresponsiveHolderResolvesToThatHolder"]	300
 ["TestASecondTryThatWasNeverWrittenIsNoReceiptTimeout"]	300
