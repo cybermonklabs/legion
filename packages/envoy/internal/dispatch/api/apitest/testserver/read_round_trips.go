@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -51,11 +50,7 @@ func RoundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 		}
 	}
 	for name, sql := range map[string]string{
-		"askEditsAndRewriteStatement": api.AskEditsAndRewriteStatementForTest, "inboxsql.AskRewrites": inboxsql.AskRewrites,
-		"inboxsql.AskReaches":     inboxsql.AskReaches,
-		"inboxsql.AskFollowers":   inboxsql.AskFollowers,
 		"inboxsql.AskReplyChains": inboxsql.AskReplyChains, "routeRosterQuery": core.RouteRosterQueryForTest,
-		"replyChainQuery(ask_id)":       fmt.Sprintf(core.ReplyChainQueryForTest, "ask_id"),
 		"commentThreadRepliesQuery":     api.CommentThreadRepliesQueryForTest,
 		"commentRowQuery":               core.CommentRowQueryForTest,
 		"scopedCommentSideTablesQuery":  core.ScopedCommentSideTablesQueryForTest,
@@ -63,11 +58,10 @@ func RoundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 		"inboxsql.GateReviews":          inboxsql.GateReviews, "inboxsql.GateVersions": inboxsql.GateVersions,
 		"inboxsql.GateOpenAsks": inboxsql.GateOpenAsks, "inboxsql.GateOpenAsksAtCut": inboxsql.GateOpenAsksAtCut,
 		"itemBlockRowsQueries(comment)": api.ItemBlockRowsQueriesForTest[refs.ItemComment],
-		"readerIssueAsksQueryAll":       core.ReaderIssueAsksQueryAllForTest, "readerArtifactAsksQueryAll": core.ReaderArtifactAsksQueryAllForTest,
-		"askThreadPageQueryAll": api.AskThreadPageQueryAllForTest, "askThreadRowsQuery": api.AskThreadRowsQueryForTest,
-		"issueHeldQuery":      core.IssueHeldQueryForTest,
-		"askSnapshotV2Query":  api.AskSnapshotV2QueryForTest,
-		"myRepliesCountQuery": api.MyRepliesCountQueryForTest, "myRepliesPageQuery": api.MyRepliesPageQueryForTest,
+		"asks.ThreadPageStatements":     asks.ThreadPageStatements[asks.StateAll],
+		"issueHeldQuery":                core.IssueHeldQueryForTest,
+		"asks.SnapshotTime":             asks.SnapshotTime,
+		"myRepliesCountQuery":           api.MyRepliesCountQueryForTest, "myRepliesPageQuery": api.MyRepliesPageQueryForTest,
 		"myAgentPageQuery": api.MyAgentPageQueryForTest(api.MyRepliesStateUnreadForTest, nil, true), "inboxsql.MyReplyAnswers": inboxsql.MyReplyAnswers,
 		"artifactByIDStatement":                        core.ArtifactByIDStatementForTest,
 		"asof.AsksWordingUnknownStatement":             asof.AsksWordingUnknownStatement,
@@ -91,10 +85,6 @@ func RoundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 	for _, sql := range []string{apitest.BeginRead, apitest.BeginSnapshot, apitest.CommitRead, apitest.RollbackRead} {
 		add(sql, sql)
 	}
-	add("openAsksStatement", api.OpenAsksStatementForTest(false))
-	add("openAsksStatement", api.OpenAsksStatementForTest(true))
-	add("inboxRowsQuery", api.InboxRowsQueryForTest(true))
-	add("inboxRowsQuery", api.InboxRowsQueryForTest(false))
 	var batch pgx.Batch
 	for _, kind := range []refs.ItemKind{refs.ItemAsk, refs.ItemComment} {
 		if err := refs.QueueReplyBlocks(&batch, model.Actor{}, kind, nil, nil, nil); err != nil {
@@ -103,8 +93,6 @@ func RoundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 		add("refs.ReplyBlocksStatement("+string(kind)+")", batch.QueuedQueries[batch.Len()-1].SQL)
 	}
 	ids := []string{apitest.MissingReadID}
-	asks.QueueFollowers(&batch, apitest.MissingReadID, nil)
-	add("asks.FollowersQuery", batch.QueuedQueries[batch.Len()-1].SQL)
 	kind := refs.ItemComment
 	refs.QueueBlockEmbeddingStates(&batch, kind.WindowKind(), kind.WindowOwnerKey(apitest.MissingReadID), nil)
 	add("refs.BlockEmbeddingStatesQuery", batch.QueuedQueries[batch.Len()-1].SQL)
@@ -113,14 +101,8 @@ func RoundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 		ctxs = append(ctxs, asof.WithCut(t.Context(), cut))
 	}
 	for _, ctx := range ctxs {
-		add("askRowStatement", api.AskRowStatementForTest(ctx))
-		add("inboxsql.AskEdits", inboxsql.AskEdits(ctx))
-		add("askAnswersStatement", core.AskAnswersStatementForTest(ctx))
-		events.QueueOpenedEventIDs(ctx, &batch, ids, nil)
-		add("openedEventIDsStatement", batch.QueuedQueries[batch.Len()-1].SQL)
+		nameAskStatements(t, ctx, add)
 	}
-	refs.QueueAskPartRows(&batch, ids)
-	add("refs.AskPartRowsStatement", batch.QueuedQueries[batch.Len()-1].SQL)
 	for _, ids := range [][]string{ids, {apitest.MissingReadID, apitest.MissingReadID}} {
 		from := batch.Len()
 		if err := refs.QueueAskBacklinkCounts(t.Context(), &batch, model.Actor{}, ids, nil); err != nil {
@@ -141,46 +123,8 @@ func RoundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 	_, _ = delivery.ResolveSessionTitles(t.Context(), probe, ids)
 	add("resolveSessionTitlesQuery", probe.Sql)
 	add("access.VisibleProjectsSQL", access.VisibleProjectsSQL)
-	add("localSettingSQL", core.LocalSettingSQLForTest)
-
-	byID := *core.NewAskV2ReadForTest(core.AskV2ReadFieldsForTest{Order: "a.id", Conditions: []string{"a.id = $1"}, Arguments: []any{apitest.MissingReadID}, ScopeFor: &model.Actor{}})
-	sql, _ := core.AskV2RowsQueryForTest(byID, nil)
-	add("askV2RowsQuery(by id)", sql)
-	for _, owner := range []string{"issue", "artifact"} {
-		read := *core.NewAskV2ReadForTest(core.AskV2ReadFieldsForTest{Order: "a.created_at, a.id", Conditions: []string{"a." + owner + "_" + map[string]string{"issue": "key", "artifact": "id"}[owner] + " = $1"}, Arguments: []any{apitest.MissingReadID}, ScopeFor: &model.Actor{}})
-		sql, _ := core.AskV2RowsQueryForTest(read, &core.PageQueryForTest{})
-		add("askV2RowsQuery("+owner+")", sql)
-		add("askV2Read.ownerCountQuery("+owner+")", core.AskV2ReadOwnerCountQueryForTest(read))
-	}
-	for _, filter := range []string{"all", "me"} {
-		for _, projects := range [][]string{nil, {"RINB"}} {
-			read := *core.NewAskV2ReadForTest(core.AskV2ReadFieldsForTest{Order: api.AskListOrderForTest(core.QuerySort{}), Conditions: []string{core.AskStateConditionForTest("open", true)}, ScopeFor: &model.Actor{}})
-			if projects != nil {
-				core.AskV2ReadWhereForTest(&read, inboxsql.AskOwnerProject+" = any("+core.AskV2ReadArgumentForTest(&read, projects)+"::text[])")
-			}
-			if filter == "me" {
-				core.AskV2ReadWhereForTest(&read, inboxsql.AskedOfPersonExpression+" = "+core.AskV2ReadArgumentForTest(&read, "alice"))
-			}
-			core.AskV2ReadWhereForTest(&read, inboxsql.InboxAskVisible(access.ResolveArgumentSQL(core.AskV2ReadArgumentForTest(&read, ""))))
-			sql, _ := core.AskV2RowsQueryForTest(read, &core.PageQueryForTest{})
-			add("askV2RowsQuery("+filter+")", sql)
-			add("askV2Read.countsQuery("+filter+")", core.AskV2ReadCountsQueryForTest(read))
-		}
-	}
+	add("store.LocalSettingSQL", store.LocalSettingSQL)
 	return names, descriptions
-}
-
-type ReadWireRig struct {
-	Handler        http.Handler
-	Database       *store.Store
-	pool           *store.Pool
-	sent           *storetest.SentStatements
-	arguments      *storetest.LargeArguments
-	prepared       *apitest.PreparedTexts
-	application    string
-	Login          string
-	ReadsDocuments bool
-	AnchoredRoot   bool
 }
 
 func NewReadWireRig(t *testing.T, database *store.Store, maxConns int32, options TestServerOptions) ReadWireRig {
@@ -196,6 +140,19 @@ func NewReadWireRig(t *testing.T, database *store.Store, maxConns int32, options
 	return ReadWireRig{Handler: handler, Database: database, pool: recorded.Pool, sent: sent, arguments: arguments,
 		prepared:    &apitest.PreparedTexts{ByConnection: map[int]map[string]bool{}},
 		application: recorded.Pool.Config().ConnConfig.RuntimeParams["application_name"], Login: "alice"}
+}
+
+type ReadWireRig struct {
+	Handler        http.Handler
+	Database       *store.Store
+	pool           *store.Pool
+	sent           *storetest.SentStatements
+	arguments      *storetest.LargeArguments
+	prepared       *apitest.PreparedTexts
+	application    string
+	Login          string
+	ReadsDocuments bool
+	AnchoredRoot   bool
 }
 
 func (r ReadWireRig) Acquire(t *testing.T) *pgxpool.Conn {
@@ -217,7 +174,7 @@ func (r ReadWireRig) Request(t *testing.T, target string, trees bool) (*httptest
 	r.arguments.Begin(measured)
 	request := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, r.Login)
 	if trees {
-		request.Header.Set(core.DisplayTreesHeaderForTest, "1")
+		request.Header.Set(texttrees.Header, "1")
 	}
 	response := httptest.NewRecorder()
 	r.Handler.ServeHTTP(response, request)

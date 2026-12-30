@@ -252,6 +252,10 @@ func runAirlock(ctx context.Context, rep *report, o options) error {
 		return storedSecret{Name: secretsPrefix + name, Value: string(appValue), Tags: map[string]string{
 			"owner": owner, "tier": tier, policy.TagType: policy.TypeGitHubApp, policy.TagGitHubOwners: githubOwner, policy.TagProxy: "github"}}
 	}
+	// A profile's own allow narrows a source that carries this tag, and no other profile may use
+	// such a source.
+	narrowed := app("revocation-app-narrowed", serviceName, "agent")
+	narrowed.Tags[policy.TagProxyNarrowed] = "true"
 	secrets := []storedSecret{
 		stored("revocation-socket-a", socketAValue),
 		stored("revocation-socket-b", socketBValue),
@@ -259,6 +263,7 @@ func runAirlock(ctx context.Context, rep *report, o options) error {
 		stored("revocation-evict-http2", "evict-http2-stand-in-value"),
 		app(proxiedAppSecret, serviceName, "agent"),
 		app("revocation-app-human", ada, "human"),
+		narrowed,
 	}
 	secretsFile, err := writeJSONFile(o.dir, "memory-secrets.json", map[string]any{"secrets": secrets})
 	if err != nil {
@@ -273,10 +278,13 @@ func runAirlock(ctx context.Context, rep *report, o options) error {
 		return map[string]any{"name": name, "source": source, "github": block}
 	}
 	proofs := []string{githubOwner + "/proofs"}
-	// A release is served the token the broker holds for its scope (requests/scope_tokens.go), and
-	// both App secrets hold one value, so on proofs alone the automatic grant would be served the
-	// token the approved grant's release minted and would make no mint for its row to count.
+	// A grant's first call is served the token the broker holds for its scope
+	// (requests/scope_tokens.go), and both App secrets hold one value, so on proofs alone the
+	// automatic grant's first call would be served the token the approved grant's minted, and would
+	// make no mint for its row to count.
 	automatic := []string{githubOwner + "/proofs", githubOwner + "/automatic"}
+	narrow := profile("REVOCATION_APP_NARROW", "REVOCATION_APP_NARROWED", nil)
+	narrow["allow"] = []map[string]string{{"method": "GET", "pathPrefix": "/repos/"}}
 	profilesFile, err := writeJSONFile(o.dir, "profiles.json", map[string]any{
 		"kinds": []map[string]any{
 			{"name": "github", "hosts": []string{githubHost}, "ways": []string{"mint"},
@@ -289,6 +297,7 @@ func runAirlock(ctx context.Context, rep *report, o options) error {
 			profile("REVOCATION_APP_FIRST_USE", "REVOCATION_APP_PROXIED", nil),
 			profile("REVOCATION_APP_AUTOMATIC", "REVOCATION_APP_PROXIED", automatic),
 			profile("REVOCATION_APP_APPROVED", "REVOCATION_APP_HUMAN", proofs),
+			narrow,
 		},
 	})
 	if err != nil {
@@ -532,23 +541,25 @@ func (w *airlockWorld) mintRows(ctx context.Context) {
 		fmt.Sprintf("approved on the broker's page, released and used twice (%s); GitHub was sent %d token requests and %d revokes", words, t2-t1, r2-r1),
 		map[string]any{"mints": t2 - t1, "revokes": r2 - r1})
 
-	// A request nobody is asked about costs one mint in total, its release check's.
+	// A request nobody is asked about, for a profile that names repositories: its release mints
+	// nothing, and its calls cost one mint.
 	t0, r0 = w.mints()
 	g, err := w.grantOf(ctx, w.first, "REVOCATION_APP_AUTOMATIC")
+	tRelease, _ := w.mints()
 	ok, words = false, errText(err)
 	if err == nil {
 		ok, words = w.useTwice(ctx, g)
 	}
 	t1, r1 = w.mints()
-	w.rep.check("airlock.mint.automatic-one-mint", ok && t1-t0 == 1 && r1-r0 == 0,
-		"a request nobody is asked about, released and used twice, costs one mint in total and no revoke",
-		fmt.Sprintf("granted at once, released and used twice (%s); GitHub was sent %d token requests and %d revokes", words, t1-t0, r1-r0),
-		map[string]any{"mints": t1 - t0, "revokes": r1 - r0})
+	w.rep.check("airlock.mint.automatic-one-mint", ok && tRelease == t0 && t1-t0 == 1 && r1-r0 == 0,
+		"the release of a request nobody is asked about mints nothing, and its two calls cost one mint and no revoke",
+		fmt.Sprintf("granted at once, its release sent GitHub %d token requests; used twice (%s); in all GitHub was sent %d token requests and %d revokes", tRelease-t0, words, t1-t0, r1-r0),
+		map[string]any{"release_mints": tRelease - t0, "mints": t1 - t0, "revokes": r1 - r0})
 
 	// A release that mints nothing, and eight first calls at once: one mint.
 	t0, r0 = w.mints()
 	g, err = w.grantOf(ctx, w.first, "REVOCATION_APP_FIRST_USE")
-	tRelease, _ := w.mints()
+	tRelease, _ = w.mints()
 	forwarded := 0
 	if err == nil {
 		var calls sync.WaitGroup
@@ -1428,25 +1439,28 @@ func (w *airlockWorld) connectHost(ctx context.Context, password, host string) (
 	return answer.StatusCode, answer.Header.Values(removedHeader), nil
 }
 
-// outsideProfileRow sends what the socket kind does not allow: neither reaches the upstream.
+// outsideProfileRow sends what a GitHub profile's own allow leaves out: a write, and a read that its
+// kind allows and the profile alone refuses. Neither reaches the upstream, and a read inside the
+// profile does.
 func (w *airlockWorld) outsideProfileRow(ctx context.Context) {
-	expected := "a write and a read outside the profile's allow are refused by the proxy, 403 not forwarded, and the upstream receives neither"
-	g, err := w.grantOf(ctx, w.first, "REVOCATION_SOCKET_B")
-	if err != nil {
-		g, err = w.grantOf(ctx, w.second, "REVOCATION_SOCKET_B")
-	}
+	expected := "a read inside the profile's allow is forwarded; a write and a read outside it, the read one that its kind allows, are refused by the proxy, 403 REQUEST_NOT_ALLOWED not forwarded, and the upstream receives neither"
+	g, err := w.grantOf(ctx, w.first, "REVOCATION_APP_NARROW")
 	if err != nil {
 		w.rep.add("airlock.outside-profile.refused", false, expected, "the grant: "+err.Error(), nil)
 		return
 	}
-	writesBefore, readsBefore := w.up.sent(socketHost, "/v1/write"), w.up.sent(socketHost, "/v2/outside")
+	refused := func(c call) bool {
+		return c.status == http.StatusForbidden && c.forwarded == "false" && c.code == "REQUEST_NOT_ALLOWED"
+	}
 	c := w.client(g, false)
-	write := w.get(ctx, c, g, http.MethodPost, socketHost, "/v1/write")
-	read := w.get(ctx, c, g, http.MethodGet, socketHost, "/v2/outside")
-	writes, reads := w.up.sent(socketHost, "/v1/write")-writesBefore, w.up.sent(socketHost, "/v2/outside")-readsBefore
+	inside := w.get(ctx, c, g, http.MethodGet, githubHost, mintPath)
+	writesBefore, readsBefore := w.up.sent(githubHost, mintPath), w.up.sent(githubHost, "/user")
+	write := w.get(ctx, c, g, http.MethodPost, githubHost, mintPath)
+	read := w.get(ctx, c, g, http.MethodGet, githubHost, "/user")
+	writes, reads := w.up.sent(githubHost, mintPath)-writesBefore, w.up.sent(githubHost, "/user")-readsBefore
 	w.rep.check("airlock.outside-profile.refused",
-		write.status == http.StatusForbidden && write.forwarded == "false" && read.status == http.StatusForbidden && read.forwarded == "false" && writes == 0 && reads == 0,
-		expected, fmt.Sprintf("POST /v1/write %s; GET /v2/outside %s; the upstream received %d writes and %d reads", write, read, writes, reads), nil)
+		inside.status == http.StatusOK && inside.forwarded == "true" && refused(write) && refused(read) && writes == 0 && reads == 0,
+		expected, fmt.Sprintf("GET %s %s; POST %s %s; GET /user %s; the upstream received %d writes and %d reads", mintPath, inside, mintPath, write, read, writes, reads), nil)
 }
 
 // --- Grant-isolated conditional GETs and the repeat counter -----------------------------------------

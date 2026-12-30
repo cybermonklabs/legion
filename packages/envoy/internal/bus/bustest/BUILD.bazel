@@ -7,6 +7,7 @@ go_library(
         "client.go",
         "exact_absence.go",
         "fixture.go",
+        "forged_privacy_answer.go",
         "legacy.go",
         "narrow.go",
         "no_batches.go",

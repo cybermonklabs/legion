@@ -292,8 +292,13 @@ func checkedPageStored(t *testing.T, db *store.Store, id string) *crdt.Doc {
 
 func checkedPageRoom(t *testing.T, p *dispatchProcess, id string) *docstest.Peer {
 	t.Helper()
-	page := docstest.Dial(t, p.documentURL(id), asUser(dispatchTestLogin), id, crdt.New())
-	if _, err := page.AwaitAuthentication(t, strconv.Itoa(pmdoc.SchemaVersion())); err != nil {
+	return checkedPageRoomAt(t, p.documentURL(id), strconv.Itoa(pmdoc.SchemaVersion()), id)
+}
+
+func checkedPageRoomAt(t *testing.T, address, token, id string) *docstest.Peer {
+	t.Helper()
+	page := docstest.Dial(t, address, asUser(dispatchTestLogin), id, crdt.New())
+	if _, err := page.AwaitAuthentication(t, token); err != nil {
 		t.Fatalf("authenticate the page: %v", err)
 	}
 	testwait.Receive(t, "the room to send the page the document", page.Answers)
@@ -352,6 +357,7 @@ func checkedPageRefusalLines(p *dispatchProcess, id string) []dispatchlog.Line {
 func requireNoCheckedPageRefusal(t *testing.T, id string, processes ...*dispatchProcess) {
 	t.Helper()
 	for _, p := range processes {
+		p.awaitLinesQueuedSoFar(t)
 		if lines := checkedPageRefusalLines(p, id); len(lines) > 0 {
 			t.Fatalf("a process logged a refusal for document %s:\n%s", id, rawLines(lines))
 		}
