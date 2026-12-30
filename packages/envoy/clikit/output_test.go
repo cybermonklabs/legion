@@ -51,7 +51,7 @@ func TestValidateFields(t *testing.T) {
 			t.Errorf("ValidateFields(%q) = %v", selection, err)
 		}
 	}
-	for _, selection := range []string{"absent", "id,absent", "/owner", "/owner/other", "/a~2b", "ID"} {
+	for _, selection := range []string{"absent", "id,absent", "/owner", "/owner/other", "/id/extra", "/a~2b", "ID"} {
 		err := clikit.ValidateFields(selection, schema)
 		var refusal *clikit.CommandError
 		if !errors.As(err, &refusal) || refusal.Exit != clikit.BadUsage || !strings.Contains(refusal.Problem.Problems[0], "Available fields: id, name, /owner/session, a/b") {
