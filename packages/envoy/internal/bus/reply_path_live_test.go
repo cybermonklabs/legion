@@ -331,7 +331,7 @@ func TestDialReplyPathWaitsForNoTryOfTheBackground(t *testing.T) {
 		}
 	}, "ends", "ends")
 	rp, err := DialReplyPath(urls, liveInbox, nil, WithEnvironment(noEnvironment), WithName(t.Name()), WithLogger(slog.New(slog.DiscardHandler)),
-		WithCredential(nats.UserInfo("service", "service"), nil), WithConnectInBackground(), WithRedialWait(func(int, time.Duration) time.Duration { <-held; return 0 }))
+		WithCredential(nats.UserInfo("service", "service"), nil), WithClock(clocktest.New(time.Now())), WithConnectInBackground(), WithRedialWait(func(int, time.Duration) time.Duration { <-held; return 0 }))
 	require.NoError(t, err)
 	t.Cleanup(rp.Close)
 	t.Cleanup(release)
