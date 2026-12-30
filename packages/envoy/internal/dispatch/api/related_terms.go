@@ -435,11 +435,6 @@ select l.lexeme, (
 
 var relatedTermReadOptions = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
 
-func relatedTermPickedOf(lexemes string) string {
-	const picked = `array_to_tsvector($1::text[])`
-	return `tsvector_to_array(ts_delete(` + picked + `, tsvector_to_array(ts_delete(` + picked + `, ` + lexemes + `))))`
-}
-
 var relatedTermSetSQL = `
 with kept as materialized (
   select not coalesce(p.listed, false) as answers,
@@ -464,15 +459,16 @@ held (kind, id) as (
   select 'ask', k.id::text from asks k
    where k.artifact_id = $4::uuid or coalesce(k.block_artifact_id, (k.anchor->>'artifact_id')::uuid) = $4::uuid
 ),
-owned as materialized (
-  select ` + relatedTermPickedOf("tsvector_to_array(s.search)") + ` as held
+owned (lexeme) as (
+  select u.lexeme
     from held h join search_items s on s.kind = h.kind and s.id = h.id
-   where s.project_key = $2 and ` + relatedTermRowOwn + `
+   cross join lateral unnest(tsvector_to_array(s.search)) u (lexeme)
+   where s.project_key = $2 and u.lexeme = any($1::text[]) and ` + relatedTermRowOwn + `
 ),
 changed (lexeme, delta) as (
   select w.word, w.items from search_word_counts w where w.project_key = $2 and w.word = any($1::text[])
   union all
-  select u.lexeme, -1 from owned r cross join lateral unnest(r.held) u (lexeme)
+  select o.lexeme, -1 from owned o
 )
 select null::text, case when k.answers then k.items end from kept k
 union all
@@ -502,32 +498,77 @@ const (
 	priceUnheldTerms = false
 )
 
-func (s *server) pickRelatedTerms(
-	ctx context.Context, q queryer, project, text, title string, exclude relatedExclusion,
-	who model.Actor, viewer model.Viewer, drop bool,
-) (relatedTerms, error) {
+type relatedText struct {
+	text, title string
+	candidates  []relatedCandidate
+	noLexemes   bool
+}
+
+func (read *relatedText) of(text, title string) bool {
+	return read != nil && read.title == title && sameWords(read.text, text)
+}
+
+const asciiSpace = " \t\n\v\f\r"
+
+func sameWords(a, b string) bool {
+	for {
+		a, b = strings.TrimLeft(a, asciiSpace), strings.TrimLeft(b, asciiSpace)
+		end := strings.IndexAny(a, asciiSpace)
+		if end < 0 {
+			return a == strings.TrimRight(b, asciiSpace)
+		}
+		if !strings.HasPrefix(b, a[:end]) {
+			return false
+		}
+		a, b = a[end:], b[end:]
+		if b != "" && !strings.ContainsRune(asciiSpace, rune(b[0])) {
+			return false
+		}
+	}
+}
+
+func readRelatedText(ctx context.Context, q queryer, text, title string) (*relatedText, error) {
 	rows, err := q.Query(ctx, relatedTermsSQL, text, title)
 	if err != nil {
-		return relatedTerms{}, err
+		return nil, err
 	}
-	var candidates []relatedCandidate
+	read := &relatedText{text: text, title: title}
 	for rows.Next() {
 		var candidate relatedCandidate
 		if err := rows.Scan(&candidate.Lexeme, &candidate.tf, &candidate.quoted, &candidate.Surface); err != nil {
 			rows.Close()
-			return relatedTerms{}, err
+			return nil, err
 		}
-		candidates = append(candidates, candidate)
+		read.candidates = append(read.candidates, candidate)
 	}
 	if err := rows.Err(); err != nil {
-		return relatedTerms{}, err
+		return nil, err
 	}
-	if len(candidates) == 0 {
-		return relatedTerms{NoLexemes: true}, nil
-	}
-	candidates = slices.DeleteFunc(candidates, func(candidate relatedCandidate) bool {
+	read.noLexemes = len(read.candidates) == 0
+	read.candidates = slices.DeleteFunc(read.candidates, func(candidate relatedCandidate) bool {
 		return relatedNoise(candidate.Lexeme)
 	})
+	return read, nil
+}
+
+func (s *server) pickRelatedTerms(
+	ctx context.Context, q queryer, project, text, title string, exclude relatedExclusion,
+	who model.Actor, viewer model.Viewer, drop bool,
+) (relatedTerms, error) {
+	read, err := readRelatedText(ctx, q, text, title)
+	if err != nil {
+		return relatedTerms{}, err
+	}
+	return read.pick(ctx, q, project, exclude, who, viewer, drop)
+}
+
+func (read *relatedText) pick(
+	ctx context.Context, q queryer, project string, exclude relatedExclusion, who model.Actor, viewer model.Viewer, drop bool,
+) (relatedTerms, error) {
+	if read.noLexemes {
+		return relatedTerms{NoLexemes: true}, nil
+	}
+	candidates := slices.Clone(read.candidates)
 	if len(candidates) == 0 {
 		return chooseRelatedTerms(candidates, 0, drop), nil
 	}

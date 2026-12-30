@@ -248,6 +248,7 @@ type scoredDuplicate struct {
 type duplicateGateResult struct {
 	NotMade    string
 	Candidates []scoredDuplicate
+	Read       *relatedText
 	ReadMS     *int
 	ReadStage  string
 }
@@ -306,12 +307,12 @@ func (s *server) duplicateGate(
 	start := clock.Now()
 	gateCtx, cancel := clock.WithTimeout(ctx, bound)
 	defer cancel()
-	candidates, err := s.readDuplicateCandidates(gateCtx, who, project, title, spec, ancestors, bound, duplicateNudgeScore)
+	candidates, read, err := s.readDuplicateCandidates(gateCtx, who, project, title, spec, ancestors, bound, duplicateNudgeScore)
 	readMS, stage := milliseconds(clock.Now().Sub(start)), nearCopyReadStage(err)
 	reason := nearCopyNotMadeReason(err)
 	switch reason {
 	case "":
-		return duplicateGateResult{Candidates: candidates, ReadMS: readMS, ReadStage: stage}
+		return duplicateGateResult{Candidates: candidates, Read: read, ReadMS: readMS, ReadStage: stage}
 	case nearCopyNotMadeBound:
 		s.log().Warn("dispatch: the near-copy check did not answer within its bound",
 			"project", project, "bound", bound, "read_ms", *readMS, "read_stage", stage, "error", err)
@@ -319,7 +320,7 @@ func (s *server) duplicateGate(
 		s.log().Error("dispatch: the near-copy check failed",
 			"project", project, "read_ms", *readMS, "read_stage", stage, "error", err)
 	}
-	return duplicateGateResult{NotMade: reason, ReadMS: readMS, ReadStage: stage}
+	return duplicateGateResult{NotMade: reason, Read: read, ReadMS: readMS, ReadStage: stage}
 }
 
 type nearCopyReadError struct {
@@ -344,7 +345,7 @@ func nearCopyReadStage(err error) string {
 func (s *server) readDuplicateCandidates(
 	ctx context.Context, who model.Actor, project, title, spec string, ancestors []string,
 	bound time.Duration, floor float64,
-) (candidates []scoredDuplicate, err error) {
+) (candidates []scoredDuplicate, read *relatedText, err error) {
 	stage := nearCopyStageConnect
 	defer func() {
 		if err != nil {
@@ -353,19 +354,19 @@ func (s *server) readDuplicateCandidates(
 	}()
 	if s.beforeDuplicateRead != nil {
 		if err := s.beforeDuplicateRead(ctx); err != nil {
-			return nil, err
+			return nil, read, err
 		}
 	}
 	if err := s.drainSearchItemsBeforeSearch(ctx); err != nil {
-		return nil, err
+		return nil, read, err
 	}
 	pool, err := s.readyPool()
 	if err != nil {
-		return nil, err
+		return nil, read, err
 	}
 	tx, err := pool.BeginTx(ctx, relatedTermReadOptions)
 	if err != nil {
-		return nil, fmt.Errorf("begin transaction: %w", err)
+		return nil, read, fmt.Errorf("begin transaction: %w", err)
 	}
 	defer func() {
 		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), readRollbackBound)
@@ -373,21 +374,24 @@ func (s *server) readDuplicateCandidates(
 		_ = tx.Rollback(rollback)
 	}()
 	if _, err := tx.Exec(ctx, fmt.Sprintf("set local statement_timeout = '%dms'", bound.Milliseconds())); err != nil {
-		return nil, err
+		return nil, read, err
 	}
 	ctx, viewer, err := snapshotViewerOf(ctx, tx)
 	if err != nil {
-		return nil, fmt.Errorf("read what the creator may read: %w", err)
+		return nil, read, fmt.Errorf("read what the creator may read: %w", err)
 	}
 	stage = nearCopyStageTerms
-	picked, err := s.pickRelatedTerms(ctx, tx, project, duplicateGateText(title, spec), title, relatedExclusion{}, who, viewer, priceUnheldTerms)
+	if read, err = readRelatedText(ctx, tx, duplicateGateText(title, spec), title); err != nil {
+		return nil, read, err
+	}
+	picked, err := read.pick(ctx, tx, project, relatedExclusion{}, who, viewer, priceUnheldTerms)
 	if err != nil {
-		return nil, err
+		return nil, read, err
 	}
 	stage = nearCopyStageKeys
 	keyLexemes, err := duplicateKeyLexemes(ctx, tx, project)
 	if err != nil {
-		return nil, err
+		return nil, read, err
 	}
 	stage = nearCopyStageScore
 	lexemes, weights := nearCopyScoreTerms(picked, keyLexemes)
@@ -399,19 +403,21 @@ func (s *server) readDuplicateCandidates(
 		rows, err := tx.Query(ctx, duplicateEqualLexemesQuery,
 			project, title, storedMarkdown(spec), ancestors, seen, sees)
 		if err != nil {
-			return nil, err
+			return nil, read, err
 		}
-		return scanDuplicateCandidates(rows)
+		candidates, err = scanDuplicateCandidates(rows)
+		return candidates, read, err
 	}
 	if _, err := tx.Exec(ctx, duplicateScorePlanSetting); err != nil {
-		return nil, err
+		return nil, read, err
 	}
 	rows, err := tx.Query(ctx, duplicateScoreQuery,
 		project, lexemes, weights, ancestors, nearCopyDecimal(floor), title, seen, sees)
 	if err != nil {
-		return nil, err
+		return nil, read, err
 	}
-	return scanDuplicateCandidates(rows)
+	candidates, err = scanDuplicateCandidates(rows)
+	return candidates, read, err
 }
 
 func scanDuplicateCandidates(rows pgx.Rows) ([]scoredDuplicate, error) {
