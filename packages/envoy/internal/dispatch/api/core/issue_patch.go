@@ -818,6 +818,9 @@ func (s *Server) prepareOpenedIssue(
 	fold, verifiedRead := read.fold, opened.verified
 	tx, ledger, documentCtx := opened.Tx, opened.Ledger, opened.DocumentCtx
 	before, step, move, inheriting, chain := opening.before, call.Step, opening.move, opening.inheriting, opening.chain
+	if err := LockDeploymentIssueDependencies(ctx, tx); err != nil {
+		return IssueWriteResult{}, err
+	}
 	if err := mutation.CheckIssue(before); err != nil {
 		return IssueWriteResult{}, err
 	}
