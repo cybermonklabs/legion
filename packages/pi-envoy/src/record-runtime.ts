@@ -25,16 +25,18 @@ import type {
   RecordView,
   Unavailable,
 } from "@legion/envoy-client/host/records";
+import { hostRecord } from "@legion/envoy-client/host/records";
 import type { RecordsOutage } from "@legion/envoy-client/host/records-outage";
-import { followChange, relayPosition, savedFollows } from "@legion/envoy-client/host/saved-follows";
+import type { Removal } from "@legion/envoy-client/host/removals";
+import {
+  followChange,
+  relayPosition,
+  savedFollows,
+  withoutRemoved,
+} from "@legion/envoy-client/host/saved-follows";
 import { LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
-import {
-  createEntryRecords,
-  type HandledOutcome,
-  hostRecord,
-  type RecordHost,
-} from "./host-records";
+import { createEntryRecords, type HandledOutcome, type RecordHost } from "./host-records";
 import type { HeldReplayNotice } from "./missed-messages";
 import { takeOverRecords } from "./record-takeover";
 
@@ -103,6 +105,7 @@ export interface RecordRuntime {
     show: (identity: HandledIdentity, content: string) => Promise<HandledOutcome>
   ): Promise<void>;
   saveFollows(state: LedgerState): Promise<void>;
+  saveRemoval(removal: Removal): Promise<void>;
   savePosition(position: ConsumerDeliverySnapshot): void;
   confirmLateRows(): Promise<void>;
   branchMoved(): void;
@@ -340,6 +343,11 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
         const change = followChange(follows ?? savedFollows(await view()).state, state);
         if (change !== undefined) await save("follow-change", change);
         follows = state;
+      }),
+    saveRemoval: (removal) =>
+      inOrder(async () => {
+        await save("removal", removal);
+        if (removal.state === "taken-out") follows = withoutRemoved(follows, removal.topics);
       }),
     savePosition(next) {
       position = next;

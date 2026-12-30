@@ -27,6 +27,8 @@ function editedAt(payload: string | undefined): string | undefined {
 
 const named = (value: string | undefined): string | undefined => (value === "" ? undefined : value);
 
+const TOO_LARGE_NOTICE_KEY = "envoy.too_large.";
+
 export function frameIdentity(
   sessionId: string,
   rendered: RenderInboundResult,
@@ -37,6 +39,10 @@ export function frameIdentity(
   const senderSession = named(envelope?.source_session);
   const sourceEventId = named(envelope?.source_event_id);
   const dedupeKey = named(envelope?.dedupe_key);
+  const replaced =
+    !(process.env["LEGION_CONTROL"] === "b10-name") && source === "envoy" && dedupeKey?.startsWith(TOO_LARGE_NOTICE_KEY) === true
+      ? sourceEventId
+      : undefined;
   const edited = delivery === undefined ? undefined : editedAt(envelope?.payload);
   const person =
     delivery === undefined || source !== "dispatch"
@@ -61,7 +67,9 @@ export function frameIdentity(
           sessionMail: true,
           sender: senderSession ?? source,
           wordsDigest: digestOfWords(
-            readInboundCard(rendered.content)?.said ?? JSON.stringify([null, rendered.content])
+            replaced ??
+              readInboundCard(rendered.content)?.said ??
+              JSON.stringify([null, rendered.content])
           ),
         }
       : {}),
@@ -72,6 +80,7 @@ export function frameIdentity(
         : `relay:${frame.streamID}:${frame.streamSeq}`),
     ...(sourceEventId === undefined ? {} : { sourceEventId }),
     ...(dedupeKey === undefined ? {} : { dedupeKey }),
+    ...(replaced === undefined ? {} : { publicationDigest: digestOfWords(replaced) }),
     ...(person === undefined ? {} : { person }),
   };
 }

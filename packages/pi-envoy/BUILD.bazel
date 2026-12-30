@@ -502,3 +502,68 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "control_r6_omp",
+    size = "small",
+    srcs = ["extensions/consumer-delivery.test.ts"],
+    data = _TEST_DATA,
+    bun_args = _TIMEOUT + ["-t", "'an unsubscribe is reported to Dispatch'"],
+    env = {"LEGION_CONTROL": "r6-omp"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:4", "x86_64"],
+    tools = ["omp"],
+)
+
+bun_test(
+    name = "control_c2",
+    size = "small",
+    srcs = ["src/host-records-follows.test.ts"],
+    data = _TEST_DATA,
+    bun_args = _TIMEOUT + ["-t", "'holds up no later change of it'"],
+    env = {"LEGION_CONTROL": "c2"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:4", "x86_64"],
+    tools = ["omp"],
+)
+
+bun_test(
+    name = "control_c3",
+    size = "small",
+    srcs = ["src/subagent-inbox.test.ts"],
+    data = _TEST_DATA,
+    bun_args = _TIMEOUT + ["-t", "'.'"],
+    env = {"LEGION_CONTROL": "c3"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:4", "x86_64"],
+    tools = ["omp"],
+)
+
+bun_test(
+    name = "control_c5",
+    size = "small",
+    srcs = ["src/record-takeover.test.ts"],
+    data = _TEST_DATA,
+    bun_args = _TIMEOUT + ["-t", "'a fork of a conversation that only an older plugin wrote'"],
+    env = {"LEGION_CONTROL": "c5"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:4", "x86_64"],
+    tools = ["omp"],
+)
+
+bun_test(
+    name = "control_c7",
+    size = "small",
+    srcs = ["src/host-records-follows.test.ts"],
+    data = _TEST_DATA,
+    bun_args = _TIMEOUT + ["-t", "'whose records never opened is told as not saved'"],
+    env = {"LEGION_CONTROL": "c7"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:4", "x86_64"],
+    tools = ["omp"],
+)
