@@ -7,8 +7,8 @@
  		return "", oauth2.ErrInvalidRequest.WithHintf("Send %s=true exactly once to ask for the word member of the token's rights.", oauthwire.FormMember)
  	case decided.BindingID != "":
  		return "", nil
--	case keyHolder != "" && (!listed || holder.Person != ""):
-+	case listed && holder.Person != "":
+-	case decided.HeldFor != "" || keyHolder != "" && !listed:
++	case decided.HeldFor != "" && listed:
  		return "", nil
  	case decided.Person == "":
  		return string(rights.MemberFull), nil

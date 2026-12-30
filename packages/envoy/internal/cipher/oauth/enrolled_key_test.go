@@ -50,6 +50,25 @@ func (f *signInFixture) enrolsBox(t *testing.T, key *ecdsa.PrivateKey, session s
 	return enrolledBox{svc: svc, cred: cred, enr: enr}
 }
 
+func (f *signInFixture) machineEnrols(t *testing.T, machine google.GoogleEntry, key *ecdsa.PrivateKey, session string) {
+	t.Helper()
+	svc, err := enroll.New(&enroll.Service{Store: &store.Store{Pool: f.pool}, Lease: time.Hour, Sessions: f.store,
+		Subjects: f.config.Registry, Policy: f.config.Registry.Policy()}, requests.PendingEnder{})
+	if err != nil {
+		t.Fatalf("enroll.New: %v", err)
+	}
+	subject := google.MachineSubject(google.Identity{Account: machine.Account}, thumbprint(t, key))
+	cred := enroll.Credential{ID: uuid.MustParse(f.newCredential(t)), Service: &machine.Service, Subject: &subject, Host: "example-host"}
+	if _, err := svc.Create(t.Context(), cred, enroll.Enrollment{
+		Kind: "session", RuntimeID: "runtime-" + session, Thumbprint: thumbprint(t, key), SessionID: &session,
+	}); err != nil {
+		t.Fatalf("the machine %s enrols its session: %v", machine.Account, err)
+	}
+	if got, want := f.holderOf(t, session), google.Principal(machine.Account); got != want {
+		t.Fatalf("the name %s is held by %q, want the machine that enrolled it, %q", session, got, want)
+	}
+}
+
 func (f *signInFixture) holderOf(t *testing.T, session string) string {
 	t.Helper()
 	var principal string

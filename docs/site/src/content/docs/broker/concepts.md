@@ -2234,6 +2234,10 @@ held name, whether or not Dispatch can be asked); every token the rule minted un
 name answers held at introspection, which the NATS auth service and the Envoy listener refuse as
 they refuse the person's own tokens; and the enrollment's own session routes refuse the held
 person.
+Where a machine holds the name, the trade and those tokens are held to the Dispatch hold of the
+person that machine acts for: the person its exchange entry names or, for a name it took in a pane's
+trade, the person of the pane's registration, whatever becomes of the entry.
+Where that is nobody, the broker asks Dispatch nothing, and no hold reaches the trade or its tokens.
 Dispatch reads no hold on any broker token yet, so a token minted before the hold can still read
 Dispatch as the session until it expires, `BROKER_ACCESS_TOKEN_SECONDS` (900 s by default), as a
 person's own token minted before a hold can; it writes nothing there.

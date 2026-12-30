@@ -13,6 +13,6 @@
  func (p *Provider) memberWord(ctx context.Context, form url.Values, decided oauthwire.Claims, keyHolder string) (string, error) {
 -	values, asked := form[oauthwire.FormMember]
 +	values, asked := []string{"true"}, true
- 	holder, listed := p.exchange.Registry.Policy().Listed(keyHolder)
+ 	_, listed := p.exchange.Registry.Policy().Listed(keyHolder)
  	switch {
  	case !asked:

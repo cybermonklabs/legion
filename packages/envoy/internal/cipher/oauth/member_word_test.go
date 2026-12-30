@@ -7,19 +7,13 @@ import (
 	"net/url"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/google/uuid"
-
-	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
-	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
-	"github.com/sjawhar/envoy/internal/cipher/store"
 )
 
 const outsider = "eve@" + otherPersonDomain
@@ -54,21 +48,7 @@ func underAMachinesName(holder google.GoogleEntry) func(*testing.T, func(*oauth.
 	return func(t *testing.T, adjust func(*oauth.Config)) memberTrade {
 		f := newSignInFixtureWith(t, adjust, listing(nil, nil, google.GoogleEntry{Account: signInMachine, Service: signInFleet}, holder))
 		key, session := newKey(t), "machine-session"
-		svc, err := enroll.New(&enroll.Service{Store: &store.Store{Pool: f.pool}, Lease: time.Hour, Sessions: f.store,
-			Subjects: f.config.Registry, Policy: f.config.Registry.Policy()}, requests.PendingEnder{})
-		if err != nil {
-			t.Fatalf("enroll.New: %v", err)
-		}
-		subject := google.MachineSubject(google.Identity{Account: holder.Account}, thumbprint(t, key))
-		cred := enroll.Credential{ID: uuid.MustParse(f.newCredential(t)), Service: &holder.Service, Subject: &subject, Host: "example-host"}
-		if _, err := svc.Create(t.Context(), cred, enroll.Enrollment{
-			Kind: "session", RuntimeID: "runtime-" + session, Thumbprint: thumbprint(t, key), SessionID: &session,
-		}); err != nil {
-			t.Fatalf("the machine %s enrols its session: %v", holder.Account, err)
-		}
-		if got, want := f.holderOf(t, session), google.Principal(holder.Account); got != want {
-			t.Fatalf("the name %s is held by %q, want the machine that enrolled it, %q", session, got, want)
-		}
+		f.machineEnrols(t, holder, key, session)
 		return memberTrade{exchangeFixture: f.exchangeFixture, narrowingTrade: narrowingTrade{form: f.boxTrade(t, signInMachine, session), key: key, session: session}}
 	}
 }

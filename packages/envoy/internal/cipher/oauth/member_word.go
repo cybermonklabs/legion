@@ -15,7 +15,7 @@ import (
 
 func (p *Provider) memberWord(ctx context.Context, form url.Values, decided oauthwire.Claims, keyHolder string) (string, error) {
 	values, asked := form[oauthwire.FormMember]
-	holder, listed := p.exchange.Registry.Policy().Listed(keyHolder)
+	_, listed := p.exchange.Registry.Policy().Listed(keyHolder)
 	switch {
 	case !asked:
 		return "", nil
@@ -23,7 +23,7 @@ func (p *Provider) memberWord(ctx context.Context, form url.Values, decided oaut
 		return "", oauth2.ErrInvalidRequest.WithHintf("Send %s=true exactly once to ask for the word member of the token's rights.", oauthwire.FormMember)
 	case decided.BindingID != "":
 		return "", nil
-	case keyHolder != "" && (!listed || holder.Person != ""):
+	case decided.HeldFor != "" || keyHolder != "" && !listed:
 		return "", nil
 	case decided.Person == "":
 		return string(rights.MemberFull), nil

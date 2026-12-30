@@ -191,6 +191,10 @@ A session name belongs to one principal: a service account, workflow, result ent
 A service account is that principal by its name alone, whichever cluster's issuer signed its token.
 A result entry's workflow keeps its principal across refs.
 Another principal naming that session is refused, except for the transfers and the admission below and the ordinary trade, under the holder's enrolled key, of a machine whose token names no person and no project (`claimSession`, `packages/envoy/internal/cipher/oauth/exchange.go`).
+Such a machine is held to the Dispatch hold of the person whose name it is: the holder or, where a machine holds the name, the person that machine acts for (`enrolledKeyHolder`, the same file).
+That is the person whom the holding machine's entry names, or, for a name it took in a pane's trade, the person of the pane's registration (`holdingPerson`, `packages/envoy/internal/cipher/oauth/pane_sessions.go`).
+While Dispatch holds that person, the trade gets no token, and each token that the machine got before answers `held` at introspection.
+Where that is nobody, the broker asks Dispatch nothing.
 
 An account that `BROKER_SESSION_ACCOUNT_PAIRS` pairs with the holding service account can take the name.
 The broker logs that paired-account take at WARN as `broker: the token exchange took a session name from the account paired with its own`.

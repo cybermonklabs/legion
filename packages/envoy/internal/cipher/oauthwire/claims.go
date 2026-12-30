@@ -46,8 +46,8 @@ const (
 	ClaimCredentialCreatedAt = "credential_created_at"
 	// ClaimAsOf is a narrowed token's cut.
 	ClaimAsOf = "as_of"
-	// ClaimHeldFor is the person who held the session name when a machine's trade under it was
-	// offered the enrolled-key rule.
+	// ClaimHeldFor is the person who held the session name, or whom the machine that held it acted
+	// for, when a machine's trade under it was offered the enrolled-key rule.
 	ClaimHeldFor = "held_for"
 	// ClaimCI is the run a result entry's token, and the result grant its trade wrote, carry: the
 	// JSON object CIRun declares.
@@ -157,11 +157,13 @@ type Claims struct {
 	// AsOf is a narrowed token's cut, "" for a token that names none.
 	AsOf string `json:"as_of,omitempty"`
 	// HeldFor is the person who held the session name when a machine's trade under it was offered
-	// the enrolled-key rule (oauth's enrolledKeyHolder, oauthstore.ExchangeClaim.Key): the token
-	// names no person, and introspection holds every use of it to this person's Dispatch hold, as
-	// it holds that person's own tokens, so a token minted before a hold is refused from the hold
-	// on. Nothing else reads it: it gives the token none of the person's authority. "" for every
-	// other token.
+	// the enrolled-key rule (oauth's enrolledKeyHolder, oauthstore.ExchangeClaim.Key), or, where a
+	// machine held it, the person that machine acted for: the one its exchange entry named, or the
+	// one of the pane registration under which it took the name. The token names no person, and
+	// introspection holds every use of it to this person's Dispatch hold, as it holds that person's
+	// own tokens, so a token minted before a hold is refused from the hold on. A token that has it
+	// gets no word Member. Nothing else reads it: it gives the token none of the person's authority.
+	// "" for every other token, one under the name of a machine that acts for nobody among them.
 	HeldFor string `json:"held_for,omitempty"`
 	// CI is a result entry's run, nil for every other token.
 	CI *CIRun `json:"ci,omitempty"`

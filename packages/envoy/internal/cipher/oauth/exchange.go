@@ -1181,10 +1181,11 @@ func (p *Provider) enrolledKeyHolder(ctx context.Context, subjectTokenType, prin
 	if _, fixed := p.reservations[name]; fixed {
 		return "", "", nil
 	}
-	holder, err := p.store.SessionHolder(ctx, name)
+	held, err := p.store.SessionHolder(ctx, name)
 	if err != nil {
 		return "", "", oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 	}
+	holder := held.Holder
 	if holder == "" || holder == principal {
 		return "", "", nil
 	}
@@ -1195,16 +1196,16 @@ func (p *Provider) enrolledKeyHolder(ctx context.Context, subjectTokenType, prin
 	if enrollment == "" {
 		return "", "", nil
 	}
-	login, person := strings.CutPrefix(holder, exchange.PersonPrincipal(""))
-	if !person || login == "" {
+	person := p.holdingPerson(held)
+	if person == "" {
 		return holder, "", nil
 	}
-	switch v := p.exchange.Hold.Decide(ctx, login); v.Kind {
+	switch v := p.exchange.Hold.Decide(ctx, person); v.Kind {
 	case hold.Served:
-		return holder, login, nil
+		return holder, person, nil
 	case hold.Held:
 		slog.WarnContext(ctx, "broker: the token exchange offered no enrolled key's write under a session name whose holder Dispatch holds",
-			"session", name, "holder", holder, "principal", principal, "enrollment", enrollment)
+			"session", name, "holder", holder, "person", person, "principal", principal, "enrollment", enrollment)
 		return "", "", nil
 	case hold.BrokerRefused:
 		return "", "", refusedByDispatch(v.Err)

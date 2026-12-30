@@ -183,7 +183,7 @@ func (p *Provider) heldForAnotherPerson(ctx context.Context, session, person str
 	return &oauthstore.PaneSessionHeldError{Session: session, Holder: held.Holder, Person: acting, Bound: true}
 }
 
-// holdingPerson answers the person the identity holding a session name's live binding acts for,
+// holdingPerson answers the person the identity holding a session name's binding acts for,
 // as held reads it. For a holder that last claimed the name through a pane's trade it is the
 // person the name's pane registration records, or, where the registration records none, the one
 // its first machine's entry names now (panePerson), as the registration's own check reads it
@@ -192,7 +192,7 @@ func (p *Provider) heldForAnotherPerson(ctx context.Context, session, person str
 // holder acted for when it claimed the name, whatever its entry names now. For any other holder,
 // a pod's among them, it is the person the holder's exchange entry names, or that of its own or
 // Dispatch sign-in principal (oauthstore.KindOf), and "" for none.
-func (p *Provider) holdingPerson(held oauthstore.LiveSessionHolding) string {
+func (p *Provider) holdingPerson(held oauthstore.SessionHolding) string {
 	if held.Pane {
 		if held.Person != "" {
 			return held.Person
