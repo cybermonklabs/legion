@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 )
 
 type heldCardAnswerer struct {
@@ -101,4 +102,32 @@ func TestACancelledCardStopsItsModelCallWithinOneSecond(t *testing.T) {
 
 func TestOnlyTheAskerCancelsACard(t *testing.T) {
 	assertGoingCancel(t, "stopped", "ANSWER_STOPPED", true)
+}
+
+func TestACancellationOfARunWithNoNodeWritesTheNodeFirst(t *testing.T) {
+	t.Parallel()
+	held := heldCardAnswerer{started: make(chan struct{}), release: make(chan struct{}), stopped: make(chan error, 1)}
+	rig := newGoingRoutesRig(t, held)
+	t.Cleanup(func() { close(held.release) })
+	asked := apitest.DecodeBody[apitest.AskedRun](t, apitest.WantStatus(t, "start a card", apitest.DispatchRequest(t, rig.Handler, http.MethodPost,
+		"/api/v2/going-requests", map[string]string{"words": "When do pelicans arrive?"}, "alice"), http.StatusCreated))
+	pool := rig.Database.Pool
+	var id string
+	if err := pool.QueryRow(t.Context(), `
+		insert into going_requests (author, project, words, ends_at)
+		select author, project, 'what did the older pod record?', now() + interval '1 hour' from going_requests where id = $1::uuid
+		returning id::text
+	`, asked.ID).Scan(&id); err != nil {
+		t.Fatalf("record alice's run as a pod of the release before: %v", err)
+	}
+	if _, stands, err := graphstore.ReadNode[graphstore.InteractionAttributes](t.Context(), pool, graphstore.KindInteraction, id); err != nil || stands {
+		t.Fatalf("the older pod's run holds a node %t (%v) before its cancellation", stands, err)
+	}
+	apitest.WantStatus(t, "cancel the older pod's run", apitest.DispatchRequest(t, rig.Handler, http.MethodPut,
+		"/api/v2/going-requests/"+id+"/cancellation", map[string]string{"reason": "stopped"}, "alice"), http.StatusOK)
+	node, stands, err := graphstore.ReadNode[graphstore.InteractionAttributes](t.Context(), pool, graphstore.KindInteraction, id)
+	if err != nil || !stands || node.MadeBy.ID != "alice" {
+		t.Fatalf("the cancelled run's node: held %t by %+v, %v, want one that alice made", stands, node.MadeBy, err)
+	}
+	apitest.RequireFramesHeldAsValues(t, rig.Database, id, 1)
 }
