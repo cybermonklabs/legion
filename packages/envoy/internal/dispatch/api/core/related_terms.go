@@ -379,7 +379,7 @@ var relatedTermShownSetSQL = relatedTermSetOf(`,
   select u.lexeme, -1 from unread r cross join lateral unnest(`+relatedTermPickedOf("r.stored")+`) u (lexeme)
   union all
   select u.lexeme, 1 from unread r
-   cross join lateral unnest(`+relatedTermPickedOf("tsvector_to_array("+searchStatusCommentVectorSQL(refs.StatusCommentProjectedSQL("r.body", "$5"))+")")+`) u (lexeme)
+   cross join lateral unnest(`+relatedTermPickedOf("tsvector_to_array("+searchStatusCommentVectorSQL(refs.StatusCommentCountedSQL("r.body", "$5"))+")")+`) u (lexeme)
    where r.body is not null`)
 
 func relatedTermSetOf(unread, changes string) string {
