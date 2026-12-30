@@ -125,7 +125,7 @@ var positionQuery = `
 	cross join lateral (
 		select min(e.created_at) as unpublished
 		from event_delivery_outstanding q join event_delivery e on e.id = q.id
-		where e.published_at is null and (e.payload ->> 'pending') is distinct from 'true'
+		where q.id <= $1 and e.published_at is null and (e.payload ->> 'pending') is distinct from 'true'
 		  and ` + personWords + `
 		  and e.id <= $1 and ` + readableEvent("$3") + `
 	) u
@@ -133,7 +133,9 @@ var positionQuery = `
 		select min(e.created_at) as uncaught
 		from (select catch_up.published_at, catch_up.event_id from event_recipients_catch_up catch_up limit 1) k
 		join event_delivery_published d on (d.published_at, d.id) > (k.published_at, k.event_id)
-		join event_delivery e on e.id = d.id
+		cross join lateral (
+			select e.* from event_delivery e where e.id = d.id offset 0
+		) e
 		where ` + personWords + `
 		  and d.published_at is not null and e.id <= $1
 		  and d.published_at >= f.event_from and e.created_at >= f.event_from
