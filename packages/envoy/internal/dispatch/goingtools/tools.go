@@ -111,9 +111,6 @@ var specIndex = func() map[string]int {
 // WritesV2 returns the legacy catalogue's write bindings. Do not modify the table or its rows.
 func WritesV2() map[string][]Route { return writeRoutesV2 }
 
-// The legacy caller sends body arguments by their own names. Leave out rows whose
-// bindings it cannot honor: sending blocked_by instead of needs_add or needs_remove
-// would replace an issue's whole blocker list.
 func legacyWritesV2(table map[string][]Route) map[string][]Route {
 	for name, write := range fieldWrites {
 		if !slices.ContainsFunc(write.routes, func(row Route) bool { return len(row.BodyArguments) != 0 }) {
