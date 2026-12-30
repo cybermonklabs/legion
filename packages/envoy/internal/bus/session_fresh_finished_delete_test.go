@@ -94,7 +94,7 @@ var finishingFreshCalls = []freshCall{
 		return err
 	}},
 	{"Prepare", func(ctx context.Context, consumers *SessionConsumers, session string, filters []string, _ *jetstream.ConsumerInfo) error {
-		_, _, err := consumers.Prepare(ctx, session, filters, 0, 0, false)
+		_, _, err := consumers.Prepare(ctx, session, filters, 0, 0, false, 0)
 		return err
 	}},
 	{"CleanRetired", func(ctx context.Context, consumers *SessionConsumers, session string, _ []string, _ *jetstream.ConsumerInfo) error {
