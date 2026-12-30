@@ -364,7 +364,7 @@ test("Back with Name this version open leaves nothing of it on the tab before, a
     await expect(summary).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);
-    await expect(opener).toBeFocused();
+    await expect(page.locator(":focus")).toHaveText("Current version");
   } finally {
     await alice.close();
   }
