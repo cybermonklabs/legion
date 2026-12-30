@@ -25,8 +25,9 @@ import (
 // person's sign-in cookie, the deployment's shared bearer token and a person's own tokens, so
 // neither the declaration nor GET /api/v1 can describe a route the server refuses (or admits)
 // differently. Every rule but callerNone refuses the anonymous request, and each kind is held to
-// what its caller gate does (gateCallerScopes, gateCallerRule, gateCallerRuleLate), each refusal
-// of a caller of a kind the rule does not admit under the rule's own code (callerRuleRefusalCode):
+// what its caller gate does (gateCallerScopes, gateCallerRule, gateCallerRuleLate and, for
+// callerFenceRaiser, fenceDaemonWrites), each refusal of a caller of a kind the rule does not admit
+// under the rule's own code (CallerRuleRefusalCode):
 //
 //   - callerNone admits the anonymous request.
 //   - callerSignedIn and callerOwnSession admit the cookie, the shared token and a token holding
@@ -59,6 +60,9 @@ import (
 //     as the handler did: none is that daemon's own broker token, which the router test admits.
 //     callerReportSession and callerReportDaemon answer each of them the same way: none is a
 //     broker token that proves a session.
+//   - callerFenceRaiser refuses the cookie, the shared token, also where its body names the daemon of
+//     the path's project, and the person's tokens with its code, before the body is read: none
+//     proves that daemon's session.
 //   - callerResultsToken refuses the cookie, the shared token and the person's tokens with its
 //     code: none is a CI job's results token.
 //   - callerAuthor refuses the shared token, which names nobody, with its code, and admits the
@@ -251,6 +255,10 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 				expectRefusedWith(t, route, cookie, http.StatusForbidden, core.CallerRuleRefusalCodeForTest(rule))
 				for _, caller := range []authProbe{bearer, daemon, personal, withP0} {
 					expectRefusedWith(t, route, caller, http.StatusBadRequest, apicode.ActorKind)
+				}
+			case core.CallerFenceRaiserForTest:
+				for _, caller := range []authProbe{cookie, bearer, daemon, personal, withP0} {
+					expectRefusedWith(t, route, caller, http.StatusForbidden, core.CallerRuleRefusalCodeForTest(rule))
 				}
 			case core.CallerIssuePlanForTest:
 				const positional = `{"actor":{"kind":"session","id":"legion-daemon:AUTH"},"generation":1,"source":"default","tasks":[{"id":"legacy","steps":["tester"]}]}`
