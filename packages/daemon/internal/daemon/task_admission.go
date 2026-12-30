@@ -124,7 +124,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			(recorded.Parent != nil && *recorded.Parent == fact.Parent ||
 				(recorded.Parent != nil || fact.Parent != "") && recorded.StoppedBy != "" && claim.IsTreeRoot(recorded.Key, recorded.Tree)) {
 			hint := intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true}
-			settled, err := w.recoverListedTaskChildTodo(ctx, fact)
+			settled, err := w.recoverListedTaskChildTodo(ctx, *recorded, fact)
 			if err != nil {
 				w.log.Warn("could not settle the child before admitting its listed todo", "issue", fact.Key, "error", err)
 				w.taskIssues.deferRead(hint)
@@ -180,9 +180,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 				}
 			}
 			if recoverClose {
-				if !w.taskIssues.offer(ctx, hint, w.taskIssues.retryAfter(w.life, hint)) && ctx.Err() == nil {
-					w.taskIssues.deferRead(hint)
-				}
+				w.offerListedRead(ctx, hint)
 				continue
 			}
 		}
@@ -310,7 +308,14 @@ func (w *workflowRuntime) applyUnseenListedStatus(ctx context.Context, fact inta
 		return nil
 	}
 	if taskSnapshotStops(snapshot) {
-		_, err := w.taskIssues.recoverTaskStop(ctx, snapshot, fact)
+		recorded, err := w.recordOf(ctx, fact.Key)
+		if err != nil || recorded == nil {
+			return err
+		}
+		if waits, err := w.parkWaitsForMissedEvents(ctx, snapshot, *recorded); err != nil || waits {
+			return err
+		}
+		_, err = w.taskIssues.recoverTaskStop(ctx, snapshot, fact)
 		return err
 	}
 	if snapshot.Open || fact.Status != record.DoneStatus {
@@ -421,7 +426,7 @@ func (w *workflowRuntime) recoverListedRootStop(ctx context.Context, snapshot di
 	if !snapshot.Open {
 		return true, nil
 	}
-	if err := w.taskIssues.recoverMissedTaskStop(ctx, snapshot, snapshot.Revision, 0, &missedStopScan{}); err != nil {
+	if err := w.taskIssues.recoverMissedTaskStop(ctx, snapshot, snapshot.Revision, new(int64)); err != nil {
 		return false, err
 	}
 	current, err := w.recordOf(ctx, snapshot.Issue)
@@ -431,7 +436,41 @@ func (w *workflowRuntime) recoverListedRootStop(ctx context.Context, snapshot di
 	return current == nil || !awaitsFirstHandout(*current), nil
 }
 
-func (w *workflowRuntime) recoverListedTaskChildTodo(ctx context.Context, fact intake.DispatchIssue) (bool, error) {
+func awaitsFirstHandout(issue record.Issue) bool {
+	return claim.IsTreeRoot(issue.Key, issue.Tree) && issue.Phase == phase.Admitted && issue.HandoutSeq == 0 &&
+		issue.Status == "todo" && issue.DispatchStatus != "in_progress" && issue.StoppedBy == ""
+}
+
+func (w *workflowRuntime) parkWaitsForMissedEvents(ctx context.Context, snapshot dispatch.WorkflowSnapshot, recorded record.Issue) (bool, error) {
+	if claim.IsTreeRoot(recorded.Key, recorded.Tree) || !recorded.Behind(snapshot.Revision-1) {
+		return false, nil
+	}
+	if recorded.StoppedBy != "" && (snapshot.People == nil || snapshot.People.Status.Changed == nil ||
+		snapshot.People.Status.Changed.Sequence <= recorded.StopSeq) {
+		return false, nil
+	}
+	missed, _, err := intake.ReadTaskMissedStops(ctx, w.dispatch.EventsPage, recorded.Key, recorded.LastDispatchSeq, snapshot.Revision)
+	if err != nil || len(missed) < 2 {
+		return false, err
+	}
+	w.offerListedRead(ctx, intake.IssueHint{Issue: recorded.Key, Revision: snapshot.Revision, Reload: true})
+	return true, nil
+}
+
+func (w *workflowRuntime) reopenWaitsForMissedStop(ctx context.Context, snapshot dispatch.WorkflowSnapshot, recorded record.Issue) (bool, error) {
+	reopen, err := w.taskIssues.readTaskChildReopen(ctx, snapshot)
+	if err != nil || reopen == nil {
+		return false, err
+	}
+	missed, _, err := intake.ReadTaskMissedStops(ctx, w.dispatch.EventsPage, recorded.Key, recorded.LastDispatchSeq, snapshot.Revision)
+	if err != nil || !slices.ContainsFunc(missed, func(event intake.TaskMissedEvent) bool { return missedEventStops(snapshot, event) }) {
+		return false, err
+	}
+	w.offerListedRead(ctx, intake.IssueHint{Issue: recorded.Key, Revision: snapshot.Revision, Reload: true})
+	return true, nil
+}
+
+func (w *workflowRuntime) recoverListedTaskChildTodo(ctx context.Context, recorded record.Issue, fact intake.DispatchIssue) (bool, error) {
 	snapshot, err := w.taskIssues.client.WorkflowSnapshot(ctx, fact.Key)
 	if err != nil {
 		return false, err
@@ -444,6 +483,9 @@ func (w *workflowRuntime) recoverListedTaskChildTodo(ctx context.Context, fact i
 	}
 	if snapshot.Parent == nil {
 		return snapshot.Revision > fact.Seq, nil
+	}
+	if waits, err := w.reopenWaitsForMissedStop(ctx, snapshot, recorded); err != nil || waits {
+		return waits, err
 	}
 	return w.taskIssues.recoverTaskChildTodo(ctx, snapshot)
 }
@@ -576,6 +618,12 @@ func (w *workflowRuntime) applyTaskFold(ctx context.Context, recorded *record.Is
 	id := fmt.Sprintf("%s:%s:%d", kind, recorded.Key, fact.Seq)
 	_, err = intake.ApplyFact(ctx, w.pool, "dispatch", id, fact, w.handlers...)
 	return err
+}
+
+func (w *workflowRuntime) offerListedRead(ctx context.Context, hint intake.IssueHint) {
+	if !w.taskIssues.offer(ctx, hint, w.taskIssues.retryAfter(w.life, hint)) && ctx.Err() == nil {
+		w.taskIssues.deferRead(hint)
+	}
 }
 
 func (w *workflowRuntime) readAdmittedTask(issue string) {

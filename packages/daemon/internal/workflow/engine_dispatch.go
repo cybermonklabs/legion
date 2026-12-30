@@ -38,12 +38,8 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		return e.recordChildUnderLiveTree(ctx, tx, fact)
 	}
 	proof := intake.TaskIndependentRootProofOf(ctx, fact.Key, fact.Seq)
-	if proof != nil {
-		if proof.Project != issue.Project || proof.Tree != issue.Tree || proof.Generation != issue.Generation ||
-			!claim.IsTreeRoot(issue.Key, issue.Tree) || proof.Close.Event != 0 &&
-			(issue.ClosedOnChecksAt == nil || !proof.ClosedAt.Equal(*issue.ClosedOnChecksAt)) {
-			return intake.Result{}, fmt.Errorf("the independent root %s changed before its proven reopen", fact.Key)
-		}
+	if proof != nil && (!proof.Identifies(*issue) || proof.Close.Event != 0 && !proof.ClosedAs(*issue)) {
+		return intake.Result{}, fmt.Errorf("the independent root %s changed before its proven reopen", fact.Key)
 	}
 	if proof == nil && (e.TaskRootStatusWaitsForHistory(*issue, fact) ||
 		e.NeedsTaskRootReopen(*issue) && fact.Status != record.DoneStatus && !intake.TaskRootReopened(ctx, fact.Key, fact.Seq)) {
@@ -155,6 +151,9 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 			issue.StoppedBy = ""
 			resumed = true
 		} else if fact.Status != "" && !record.OutOfWorkflow(fact.Status) {
+			if reopened, err := e.reopenHeldChild(ctx, tx, *issue, fact); err != nil || reopened {
+				return intake.Result{}, err
+			}
 			return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 		}
 	}

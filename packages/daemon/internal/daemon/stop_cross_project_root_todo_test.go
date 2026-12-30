@@ -277,7 +277,6 @@ func TestAStoppedLocalRootWhoseRecordShowsTodoRestartsOnItsOwnTodo(t *testing.T)
 		got.StoppedBy != xpStopped || got.Generation != observed.Generation {
 		t.Fatalf("the retained display-only todo seed changed held state: %+v", got)
 	}
-	t.Log("retained-state fixture: only the stored Dispatch display is todo; actual Dispatch remains in_progress until the person's own move")
 	todo := r.todo()
 	raw, found, err := r.board.IssueEvent(t.Context(), xpRoot, todo.Event)
 	if err != nil || !found {

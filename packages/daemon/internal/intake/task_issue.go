@@ -172,6 +172,7 @@ func taskCloseFactOf(event dispatchEvent) (Fact, error) {
 
 // TaskChildClose proves a result belongs to the currently observed verified close of a bound child.
 type TaskChildClose struct {
+	event      int64
 	result     DispatchResultChanged
 	project    string
 	parent     string
@@ -279,6 +280,7 @@ type TaskChildReopen struct {
 	tree        string
 	generation  uint64
 	through     int64
+	recorded    int64
 }
 
 type taskChildReopenKey struct{}
@@ -308,14 +310,31 @@ func (reopen *TaskChildReopen) Matches(issue record.Issue) bool {
 // Result returns the exact stored failure that the close proof authorizes.
 func (close TaskChildClose) Result() DispatchResultChanged { return close.result }
 
-// ReadTaskChildReopen binds the latest authorized todo to the current selected parent task and stored close.
+// Event returns the id of the stored event of a failure that was read from the child's own log.
+func (close TaskChildClose) Event() int64 { return close.event }
+
+// ReadTaskChildFailures reads the failed results of the verified closed period that the child's record holds,
+// also where that period ended before the revision `before`: the record has not taken the event that ended it.
+func ReadTaskChildFailures(ctx context.Context, pages func(context.Context, string, int64) (dispatch.EventPage, error), local record.Issue, before int64) ([]TaskChildClose, error) {
+	if local.Parent == nil || local.Tree == "" || claim.IsTreeRoot(local.Key, local.Tree) {
+		return nil, nil
+	}
+	period := &TaskChildReopen{Hint: IssueHint{Issue: local.Key, Revision: before}, Issue: DispatchIssue{Key: local.Key, Parent: *local.Parent},
+		project: local.Project, tree: local.Tree, generation: local.Generation, through: before - 1, recorded: local.LastDispatchSeq}
+	err := period.readLastClosedPeriod(ctx, pages, local)
+	return period.Failures, err
+}
+
+// ReadTaskChildReopen binds the authorized todo the snapshot names to the parent the child is recorded
+// under and to the stored close before it. The snapshot's own parent task proves only that Dispatch binds
+// the child to a task: a child that moved since is bound under another parent than the todo's.
 func ReadTaskChildReopen(ctx context.Context, read taskIssueEventReader, pages func(context.Context, string, int64) (dispatch.EventPage, error),
 	snapshot dispatch.WorkflowSnapshot, local record.Issue,
 ) (*TaskChildReopen, error) {
 	parent := snapshot.Parent
 	if !snapshot.Open || snapshot.Status != "todo" || parent == nil || parent.TaskKey == "" ||
-		parent.Issue == local.Key || !claim.KeyOfProject(snapshot.Project, parent.Issue) || snapshot.People == nil ||
-		local.Key != snapshot.Issue || local.Project != snapshot.Project || local.Parent == nil || *local.Parent != parent.Issue ||
+		snapshot.People == nil || local.Key != snapshot.Issue || local.Project != snapshot.Project ||
+		local.Parent == nil || *local.Parent == local.Key || !claim.KeyOfProject(snapshot.Project, *local.Parent) ||
 		local.Tree == "" || claim.IsTreeRoot(local.Key, local.Tree) {
 		return nil, nil
 	}
@@ -344,23 +363,27 @@ func ReadTaskChildReopen(ctx context.Context, read taskIssueEventReader, pages f
 		return nil, nil
 	}
 	change, fact, err := decodeTaskIssueLifecycle(event)
-	if err != nil || !change.Reopened || change.ParentChanged || fact.Parent != parent.Issue {
+	if err != nil || !change.Reopened || change.ParentChanged || fact.Parent != *local.Parent {
 		return nil, err
 	}
 	recovered := &TaskChildReopen{Hint: IssueHint{Issue: fact.Key, Event: event.ID, Revision: event.Seq, Kind: event.Type, Lifecycle: true},
 		Issue: fact, Change: change, project: local.Project, tree: local.Tree, generation: local.Generation, through: snapshot.Revision}
+	if err := recovered.readLastClosedPeriod(ctx, pages, local); err != nil || len(recovered.Failures) == 0 && len(recovered.Retractions) == 0 {
+		return nil, err
+	}
+	return recovered, nil
+}
+
+func (reopen *TaskChildReopen) readLastClosedPeriod(ctx context.Context, pages func(context.Context, string, int64) (dispatch.EventPage, error), local record.Issue) error {
 	after := local.LastDispatchSeq
 	if local.Status == record.DoneStatus {
 		after = max(0, after-1)
 	}
-	boundary, err := recovered.readClosedPeriod(ctx, pages, after)
+	boundary, err := reopen.readClosedPeriod(ctx, pages, after)
 	if err == nil && !boundary && after > 0 {
-		_, err = recovered.readClosedPeriod(ctx, pages, 0)
+		_, err = reopen.readClosedPeriod(ctx, pages, 0)
 	}
-	if err != nil || len(recovered.Failures) == 0 && len(recovered.Retractions) == 0 {
-		return nil, err
-	}
-	return recovered, nil
+	return err
 }
 
 func (reopen *TaskChildReopen) readClosedPeriod(ctx context.Context, pages func(context.Context, string, int64) (dispatch.EventPage, error),
@@ -368,6 +391,13 @@ func (reopen *TaskChildReopen) readClosedPeriod(ctx context.Context, pages func(
 ) (bool, error) {
 	var closedAt *time.Time
 	var boundary bool
+	endPeriod := func(seq int64) (taken bool) {
+		closedAt = nil
+		if taken = reopen.recorded == 0 || seq <= reopen.recorded; taken {
+			boundary, reopen.Failures, reopen.Retractions = true, nil, nil
+		}
+		return taken
+	}
 	err := walkTaskIssueRange(ctx, pages, reopen.Issue.Key, after, reopen.through, func(event dispatchEvent) error {
 		switch event.Type {
 		case "issue.closed", "issue.updated", "issue.reopened":
@@ -384,14 +414,11 @@ func (reopen *TaskChildReopen) readClosedPeriod(ctx context.Context, pages func(
 					return err
 				}
 				close := fact.(DispatchIssue)
-				boundary, closedAt = true, nil
-				reopen.Failures, reopen.Retractions = nil, nil
-				if event.Seq < reopen.Hint.Revision && close.Parent == reopen.Issue.Parent && event.Actor.Kind != "" && event.Actor.ID != "" {
+				if endPeriod(event.Seq) && event.Seq < reopen.Hint.Revision && close.Parent == reopen.Issue.Parent && event.Actor.Kind != "" && event.Actor.ID != "" {
 					closedAt = close.VerifiedCloseAt
 				}
 			case "issue.reopened":
-				boundary, closedAt = true, nil
-				reopen.Failures, reopen.Retractions = nil, nil
+				endPeriod(event.Seq)
 			case "issue.updated":
 				payload, err := taskLifecyclePayloadOf(event)
 				if err != nil {
@@ -399,8 +426,7 @@ func (reopen *TaskChildReopen) readClosedPeriod(ctx context.Context, pages func(
 				}
 				if slices.Contains(payload.Changed, "parent") || slices.Contains(payload.Changed, "closed_at") ||
 					statusChanged(event.Type, payload.Changed) && payload.Status != record.DoneStatus {
-					boundary, closedAt = true, nil
-					reopen.Failures, reopen.Retractions = nil, nil
+					endPeriod(event.Seq)
 				}
 			}
 		case "result.recorded", "result.retracted":
@@ -424,7 +450,7 @@ func (reopen *TaskChildReopen) readClosedPeriod(ctx context.Context, pages func(
 					})
 				}
 			} else if result.Verdict == "fail" && event.Seq < reopen.Hint.Revision {
-				reopen.Failures = append(reopen.Failures, TaskChildClose{result: result, project: reopen.project,
+				reopen.Failures = append(reopen.Failures, TaskChildClose{event: event.ID, result: result, project: reopen.project,
 					parent: reopen.Issue.Parent, tree: reopen.tree, generation: reopen.generation, through: reopen.through})
 			}
 		}
@@ -516,6 +542,17 @@ type TaskMissedEvent struct {
 	Close     *TaskMissedClose
 }
 
+// At answers the id and the sequence of the stored event in the issue's own log.
+func (e TaskMissedEvent) At() (id, seq int64) {
+	switch {
+	case e.Notice != nil:
+		return e.Notice.Event, e.Notice.Fact.Seq
+	case e.Close != nil:
+		return e.Close.Event, e.Close.Fact.Seq
+	}
+	return e.Lifecycle.Hint.Event, e.Lifecycle.Hint.Revision
+}
+
 // TaskMissedClose is one stored issue.closed event that ends an issue's work: Dispatch's verified
 // close, a fold into another issue or a reasoned cancellation.
 type TaskMissedClose struct {
@@ -525,14 +562,16 @@ type TaskMissedClose struct {
 
 // ReadTaskMissedStops reads the issue's stored events after `after` through `through` and answers,
 // in sequence order, each park, each label removal, each move to todo that can resume the issue (a
-// person's or the controller's, TaskIssueLifecycle.Resumed, or the daemon's own, OwnTodo), each
+// person's or the controller's, TaskIssueLifecycle.Resumed, the daemon's own, OwnTodo, or a
+// session's, SessionResume, which reopens only a child that Dispatch binds to a parent task), each
 // close that ends its work and each issue.stopped notice. It drops none: the issue worker takes
 // each at its own event (R36), so a stop it missed still ends the run that stop reached, and a
 // later move resumes only what it resumes. A stored move to todo proves no run, so it outdates no
 // notice: only a readmission the daemon proved does (settleStopReached).
-func ReadTaskMissedStops(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) ([]TaskMissedEvent, error) {
-	var missed []TaskMissedEvent
-	err := walkTaskIssueRange(ctx, read, issue, after, through, func(event dispatchEvent) error {
+//
+// It also answers the parent the last issue event of the interval names, empty where none names one.
+func ReadTaskMissedStops(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (missed []TaskMissedEvent, parent string, err error) {
+	err = walkTaskIssueRange(ctx, read, issue, after, through, func(event dispatchEvent) error {
 		switch event.Type {
 		case StopReachedEventType:
 			fact, err := decodeStopReached(event)
@@ -545,7 +584,9 @@ func ReadTaskMissedStops(ctx context.Context, read func(context.Context, string,
 			if err != nil {
 				return fmt.Errorf("decode the close of %s at revision %d: %w", issue, event.Seq, err)
 			}
-			if closed := fact.(DispatchIssue); closed.VerifiedCloseAt != nil || closed.FoldedCloseSeq != 0 || closed.CancelledCloseSeq != 0 {
+			closed := fact.(DispatchIssue)
+			parent = closed.Parent
+			if closed.VerifiedCloseAt != nil || closed.FoldedCloseSeq != 0 || closed.CancelledCloseSeq != 0 {
 				missed = append(missed, TaskMissedEvent{Close: &TaskMissedClose{Event: event.ID, Fact: closed}})
 			}
 		case "issue.updated":
@@ -553,14 +594,15 @@ func ReadTaskMissedStops(ctx context.Context, read func(context.Context, string,
 			if err != nil {
 				return err
 			}
-			if change.Resumed || change.OwnTodo || change.Parked || change.RemovedLabel {
+			parent = fact.Parent
+			if change.Resumed || change.OwnTodo || change.SessionResume || change.Parked || change.RemovedLabel {
 				missed = append(missed, TaskMissedEvent{Lifecycle: &TaskStopEvent{Change: change, Issue: fact,
 					Hint: IssueHint{Issue: issue, Kind: event.Type, Event: event.ID, Revision: event.Seq, Lifecycle: true}}})
 			}
 		}
 		return nil
 	})
-	return missed, err
+	return missed, parent, err
 }
 
 // TaskIndependentRootEvent keeps an independent root's exact stored event and lifecycle decision.
@@ -646,10 +688,20 @@ type TaskIndependentRootProof struct {
 	Recovery   TaskReopenRecovery
 }
 
+// Identifies reports whether the proof is of the root's own recorded run.
+func (proof *TaskIndependentRootProof) Identifies(issue record.Issue) bool {
+	return proof != nil && proof.Issue == issue.Key && proof.Project == issue.Project && proof.Tree == issue.Tree &&
+		claim.IsTreeRoot(issue.Key, issue.Tree) && proof.Generation == issue.Generation
+}
+
+// ClosedAs reports whether the root's recorded verified close is the one the proof reopens.
+func (proof *TaskIndependentRootProof) ClosedAs(issue record.Issue) bool {
+	return issue.ClosedOnChecksAt != nil && proof.ClosedAt.Equal(*issue.ClosedOnChecksAt)
+}
+
 // Matches checks the exact local identity before any lifecycle or evidence write.
 func (proof *TaskIndependentRootProof) Matches(issue record.Issue, actor string) bool {
-	return proof != nil && proof.Issue == issue.Key && proof.Project == issue.Project && proof.Tree == issue.Tree &&
-		claim.IsTreeRoot(issue.Key, issue.Tree) && proof.Generation == issue.Generation && proof.Cursor == issue.LastDispatchSeq &&
+	return proof.Identifies(issue) && proof.Cursor == issue.LastDispatchSeq &&
 		proof.StoppedBy == issue.StoppedBy && proof.StopSeq == issue.StopSeq && proof.StopActor == actor
 }
 

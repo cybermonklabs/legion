@@ -1363,9 +1363,7 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 		return nil
 	}
 	if proof := intake.TaskIndependentRootProofOf(ctx, observation.Key, observation.Seq); proof != nil {
-		if proof.Project != stored.Project || proof.Tree != stored.Tree || proof.Generation != stored.Generation ||
-			stored.StoppedBy != "" || proof.Close.Event != 0 &&
-			(stored.ClosedOnChecksAt == nil || !proof.ClosedAt.Equal(*stored.ClosedOnChecksAt)) ||
+		if !proof.Identifies(stored) || stored.StoppedBy != "" || proof.Close.Event != 0 && !proof.ClosedAs(stored) ||
 			!workflow.TodoMoveClearsStop(stored, observation) || !observation.HandedOver {
 			return fmt.Errorf("the independent root %s no longer matches its proven todo", observation.Key)
 		}

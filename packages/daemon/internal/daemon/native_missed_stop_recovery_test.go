@@ -27,7 +27,11 @@ type nativeRecoveryBoard struct {
 
 func (b *nativeRecoveryBoard) IssueRow(context.Context, string) (dispatch.Issue, error) {
 	s := b.snapshot
-	return dispatch.Issue{Key: s.Issue, Project: s.Project, Title: s.Issue, Status: s.Status, HandedOver: s.Labeled, LastSeq: s.Revision}, nil
+	row := dispatch.Issue{Key: s.Issue, Project: s.Project, Title: s.Issue, Status: s.Status, HandedOver: s.Labeled, LastSeq: s.Revision}
+	if s.Parent != nil {
+		row.Parent = &s.Parent.Issue
+	}
+	return row, nil
 }
 
 func (b *nativeRecoveryBoard) EventsPage(_ context.Context, issue string, after int64) (dispatch.EventPage, error) {

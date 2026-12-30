@@ -114,33 +114,61 @@ func (e *Engine) reenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 	if len(retained) == 0 && RunsNextChange(child) {
 		return e.keepNextChange(ctx, tx, child, fact)
 	}
+	entered, err := e.enterNextGeneration(ctx, tx, *root, child, fact, retained)
+	if err != nil || !entered {
+		return err
+	}
+	return e.notice(ctx, tx, child.Key, ChildReenteredNotice(child.Key, root.Key))
+}
+
+func (e *Engine) reopenHeldChild(ctx context.Context, tx pgx.Tx, child record.Issue, fact intake.DispatchIssue) (bool, error) {
+	if claim.IsTreeRoot(child.Key, child.Tree) || !record.ClosedByItsRecord(child) || !TodoMoveClearsStop(child, fact) {
+		return false, nil
+	}
+	root, err := e.store.Issue(ctx, tx, child.Tree)
+	if err != nil || root == nil {
+		return false, err
+	}
+	var retained []int64
+	if reopen := intake.TaskChildReopenOf(ctx, fact); reopen != nil {
+		if retained, err = e.retainTaskChildReopen(ctx, tx, child, reopen); err != nil {
+			return false, err
+		}
+	}
+	entered, err := e.enterNextGeneration(ctx, tx, *root, child, fact, retained)
+	if err != nil || !entered {
+		return entered, err
+	}
+	held, err := e.store.Issue(ctx, tx, child.Key)
+	if err != nil || held == nil {
+		return true, err
+	}
+	return true, e.endTaskWithLeave(ctx, tx, held, "backlog")
+}
+
+func (e *Engine) enterNextGeneration(ctx context.Context, tx pgx.Tx, root, child record.Issue, fact intake.DispatchIssue, retained []int64) (bool, error) {
 	move, proven := ReadmissionOf(child, fact)
 	if !proven {
 		e.logOnCommit(ctx, unprovenReentryLine, "issue", child.Key, "seq", fact.Seq)
 		e.RereadOnCommit(ctx, child.Key)
-		return nil
+		return false, nil
 	}
 	fact.TodoMoveSeq = move
 	next := child.Generation + 1
 	if err := e.RetireOpenLook(ctx, tx, child.Key); err != nil {
-		return err
+		return false, err
 	}
 	if err := e.EndOpenRetro(ctx, tx, child, record.RetroEndTodo); err != nil {
-		return err
+		return false, err
 	}
 	if err := e.ClearGeneration(ctx, tx, child, e.now()); err != nil {
-		return err
+		return false, err
 	}
 	readmitted := fact.Requester != claim.RoleArchitect
-	if err := e.enterChild(ctx, tx, *root, fact, next, readmitted, recordedResolution(child)); err != nil {
-		return err
+	if err := e.enterChild(ctx, tx, root, fact, next, readmitted, recordedResolution(child)); err != nil {
+		return false, err
 	}
-	if len(retained) != 0 {
-		if err := e.store.CarryDefects(ctx, tx, child.Key, next, "", retained); err != nil {
-			return err
-		}
-	}
-	return e.notice(ctx, tx, child.Key, ChildReenteredNotice(child.Key, root.Key))
+	return true, e.store.CarryDefects(ctx, tx, child.Key, next, "", retained)
 }
 
 func (e *Engine) enterChild(ctx context.Context, tx pgx.Tx, root record.Issue, fact intake.DispatchIssue, generation uint64,

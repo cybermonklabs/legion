@@ -154,10 +154,18 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A managing parent's park releases the source without marking it, since that parent may resume it.
   A session's source receipt stays absent on replay; its recorded actor and the descendant receipt fences still apply.
   Closed-period recovery binds the original close, failed results, retractions and authorized `todo` to the recorded root's identity; raw-parent changes do not change that identity, while actual child bindings keep their separate proof rules.
-  The closes and authorized reopenings of a child that the worker missed settle in order, each at its own event, before the stop that follows them is taken.
+  The person's own park or `todo` still stops or resumes the root under its new parent.
+
+- A child settles the events that the issue worker missed as delivery in order would, each at its own event, while Dispatch shows the child open.
+  The worker decides each one from the record and the child's event log alone, so a retry or a restart after any commit ends in the same state.
+  A child more than one revision behind settles its whole missed interval before any other step of the read, since such a step moves the cursor past the events.
+  A missed close or authorized `todo` applies where a stop follows it in the log or where the child's hold is older than it; any other waits for its own delivery.
   So each closed period keeps its check failures, which no read finds once the cursor has passed them, and the child stands in the generation that delivery in order would leave.
-  A task binding that Dispatch served for the child must still hold while they settle.
-  The person's own park or `todo` still stops or resumes it under its new parent.
+  An authorized `todo` that finds a closed child under a newer hold opens the next generation under that hold and starts no agent.
+  A session's `todo` reopens a closed child only where Dispatch serves a parent task for it.
+  A stop notice that is marked processed, and left neither a hold nor a receipt on the child, applies again at its own event.
+  The parent that the log ends with must be the parent task that Dispatch serves, and that binding must still hold while the events settle.
+  Only the issue worker moves the child here: a listing that would pass a missed stop, or take it out of order, moves nothing and owes the issue a read.
 
 - Legion admits a root, or an orphan as a root of its own, only when it carries the `legion` label, so it can share a Dispatch project with people and other agents; a child runs under its tree without the label.
   Under the main admission rule, P0 issues hold slots outside `admission_cap`, under a bound of their own where `admission_p0_bound` sets one.

@@ -1,6 +1,8 @@
 package daemon
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,14 +18,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const (
 	missedReopenFirstResult  = "6bb8ade0-6c22-46a9-a4b2-e0291a1a5cdd"
 	missedReopenSecondResult = "7ac44e3d-ff55-4eab-918b-336a1ab25c99"
 	missedReopenHead         = "8d393bec13e211a3d9c8d00b5ea2fa543897ebea"
+	missedReopenOtherParent  = "CAPTURE-872"
 )
 
 func missedReopenAt(seq int64) time.Time {
@@ -53,7 +58,9 @@ type missedReopenRig struct {
 	w       *workflowRuntime
 	queue   *taskIssueQueue
 	board   *racingRecoveryBoard
+	orders  *missedOrderBoard
 	served  *dispatch.WorkflowSnapshot
+	ready   chan struct{}
 	history []json.RawMessage
 }
 
@@ -92,18 +99,90 @@ func newMissedOrderRig(t *testing.T, open bool, history []json.RawMessage) misse
 	}
 	board := &racingRecoveryBoard{nativeRecoveryBoard: &nativeRecoveryBoard{nativeStopBoard: &nativeStopBoard{events: events},
 		log: map[string][]json.RawMessage{writeChild: history}, snapshot: served}}
-	w.dispatch = board
-	queue, err := newTaskIssueQueue(w, nativeRecoverySnapshots{snapshot: served},
+	orders := &missedOrderBoard{racingRecoveryBoard: board,
+		root: &dispatch.WorkflowSnapshot{Issue: writeRoot, Project: "CAPTURE", Open: true, Labeled: true, Status: "in_progress", Revision: 1}}
+	board.log[writeRoot] = []json.RawMessage{nativeStatusMove(writeRoot, 1, listedProofPerson, "in_progress", nil)}
+	w.dispatch = orders
+	queue, err := newTaskIssueQueue(w, orders,
 		func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
 	life, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	queue.life, queue.ready = life, make(chan struct{})
-	queue.lifecycleHandlers = admit.Handlers(w.records, "CAPTURE", w.engine, w.admission)
+	ready := make(chan struct{})
+	queue.life, queue.ready = life, ready
+	queue.lifecycleHandlers = append([]intake.Handler{orders}, admit.Handlers(w.records, "CAPTURE", w.engine, w.admission)...)
 	w.taskIssues, w.life = queue, life
-	return missedReopenRig{t: t, w: w, queue: queue, board: board, served: served, history: history}
+	return missedReopenRig{t: t, w: w, queue: queue, board: board, orders: orders, served: served, ready: ready, history: history}
+}
+
+type missedOrderBoard struct {
+	*racingRecoveryBoard
+	dispatch.TaskIssueClient
+	root       *dispatch.WorkflowSnapshot
+	interrupts bool
+	committed  bool
+}
+
+func (b *missedOrderBoard) interrupted() error {
+	if !b.committed {
+		return nil
+	}
+	b.committed = false
+	return errors.New("interrupted after a commit")
+}
+
+func (b *missedOrderBoard) Apply(ctx context.Context, _ pgx.Tx, _ intake.Fact) (intake.Result, error) {
+	if b.interrupts {
+		pg.OnCommit(ctx, func() { b.committed = true })
+	}
+	return intake.Result{}, b.interrupted()
+}
+
+func (b *missedOrderBoard) WorkflowSnapshot(_ context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+	if key == writeRoot {
+		return *b.root, b.interrupted()
+	}
+	return *b.snapshot, b.interrupted()
+}
+
+func (b *missedOrderBoard) IssueRow(ctx context.Context, key string) (dispatch.Issue, error) {
+	if key == writeRoot {
+		return dispatch.Issue{Key: key, Project: b.root.Project, Title: key, Status: b.root.Status, Rank: "A", ResolvedRepo: "acme/widgets",
+			HandedOver: true, LastSeq: b.root.Revision}, b.interrupted()
+	}
+	row, err := b.racingRecoveryBoard.IssueRow(ctx, key)
+	row.Rank, row.ResolvedRepo = "B", "acme/widgets"
+	return row, errors.Join(err, b.interrupted())
+}
+
+func (b *missedOrderBoard) IssueEvent(ctx context.Context, issue string, id int64) (json.RawMessage, bool, error) {
+	if err := b.interrupted(); err != nil {
+		return nil, false, err
+	}
+	return b.racingRecoveryBoard.IssueEvent(ctx, issue, id)
+}
+
+func (b *missedOrderBoard) EventsPage(ctx context.Context, issue string, after int64) (dispatch.EventPage, error) {
+	if err := b.interrupted(); err != nil {
+		return dispatch.EventPage{}, err
+	}
+	return b.racingRecoveryBoard.EventsPage(ctx, issue, after)
+}
+
+func (b *missedOrderBoard) EventsAfter(_ context.Context, issue string, after int64) ([]json.RawMessage, error) {
+	log := b.log[issue]
+	return log[min(after, int64(len(log))):], b.interrupted()
+}
+
+func (b *missedOrderBoard) ListChildren(_ context.Context, parent string) ([]dispatch.IssueSummary, error) {
+	if parent != writeRoot || b.snapshot.Parent != nil && b.snapshot.Parent.Issue != writeRoot {
+		return nil, b.interrupted()
+	}
+	under := parent
+	return []dispatch.IssueSummary{{Key: writeChild, Title: writeChild, Status: b.snapshot.Status, Parent: &under, HandedOver: b.snapshot.Labeled,
+		LastSeq: b.snapshot.Revision}}, b.interrupted()
 }
 
 type missedReopenEvent struct {
@@ -112,6 +191,7 @@ type missedReopenEvent struct {
 	Actor   dispatch.Actor `json:"actor"`
 	Payload struct {
 		Status  string   `json:"status"`
+		Parent  string   `json:"parent"`
 		Changed []string `json:"changed"`
 		Labels  []string `json:"labels"`
 		Removed string   `json:"legion_label_change"`
@@ -134,6 +214,9 @@ func (r missedReopenRig) show(revision int64) {
 		event := r.event(seq + 1)
 		if event.Payload.Labels != nil {
 			r.served.Labeled = dispatch.CarriesLegionLabel(event.Payload.Labels)
+			if r.served.Parent != nil {
+				r.served.Parent = &dispatch.WorkflowTaskReference{Issue: event.Payload.Parent, TaskKey: "default/child"}
+			}
 		}
 		if event.Type == "issue.closed" || event.Type == "issue.updated" && slices.Contains(event.Payload.Changed, "status") {
 			status.Value = event.Payload.Status
@@ -149,25 +232,152 @@ func (r missedReopenRig) deliver(seq int64) {
 	r.t.Helper()
 	event := r.event(seq)
 	moved := event.Type == "issue.updated" && slices.Contains(event.Payload.Changed, "status")
-	hint := intake.IssueHint{Issue: writeChild, Kind: event.Type, Event: 1000 + seq, Revision: seq,
+	hint := intake.IssueHint{Issue: writeChild, Kind: event.Type, Event: 1000 + seq, Revision: seq, Parent: slices.Contains(event.Payload.Changed, "parent"),
 		Lifecycle: event.Payload.Removed == "removed" || moved && (event.Payload.Status == "todo" || dispatch.Parked(event.Payload.Status))}
-	if err := r.queue.reconcile(r.t.Context(), hint); err != nil {
+	err := r.queue.reconcile(r.t.Context(), hint)
+	for again := 0; err != nil && r.orders.interrupts && again < 4*len(r.history); again++ {
+		err = r.queue.reconcile(r.t.Context(), hint)
+	}
+	if err != nil {
 		r.t.Fatalf("deliver %s at %d: %v", event.Type, seq, err)
 	}
 }
 
+func (r missedReopenRig) list() {
+	r.t.Helper()
+	parent := writeRoot
+	if r.served.Parent != nil {
+		parent = r.served.Parent.Issue
+	}
+	summary := dispatch.IssueSummary{Key: writeChild, ResolvedRepo: "acme/widgets", Title: writeChild, Status: r.served.Status, Rank: "B",
+		Parent: &parent, LastSeq: r.served.Revision, HandedOver: r.served.Labeled}
+	if err := r.w.reconcileTaskAdmission(r.t.Context(), []dispatch.IssueSummary{summary}, false); err != nil {
+		r.t.Fatalf("the listing of %s at %d: %v", writeChild, r.served.Revision, err)
+	}
+	if !r.working() {
+		close(r.ready)
+	}
+	r.queue.retry(r.t.Context())
+}
+
+func (r missedReopenRig) working() bool {
+	select {
+	case <-r.ready:
+		return true
+	default:
+		return false
+	}
+}
+
+func (r missedReopenRig) finishWork() {
+	r.t.Helper()
+	if !r.working() {
+		return
+	}
+	testwait.Eventually(r.t, "the issue worker finishes the work it was given", func() bool {
+		r.queue.mu.Lock()
+		defer r.queue.mu.Unlock()
+		return len(r.queue.issues) == 0
+	})
+}
+
+func (r missedReopenRig) interrupt(read func()) {
+	r.orders.interrupts = true
+	read()
+	r.orders.interrupts, r.orders.committed = false, false
+}
+
+func (r missedReopenRig) mirror() {
+	r.t.Helper()
+	parent := writeRoot
+	if r.served.Parent != nil {
+		parent = r.served.Parent.Issue
+	}
+	if _, err := r.w.pool.Exec(r.t.Context(), `insert into dispatch_issues (key, project, status, status_seq, blockers, dispatch_seq, parent)
+		values ($1, 'CAPTURE', $2, $3, '{}', $3, $4)
+		on conflict (key) do update set status = excluded.status, status_seq = excluded.status_seq, dispatch_seq = excluded.dispatch_seq, parent = excluded.parent`,
+		writeChild, r.served.Status, r.served.Revision, parent); err != nil {
+		r.t.Fatalf("show the mirror the newest status of %s: %v", writeChild, err)
+	}
+}
+
+func (r missedReopenRig) markNotices() {
+	r.t.Helper()
+	for seq := int64(1); seq <= int64(len(r.history)); seq++ {
+		if r.event(seq).Type != intake.StopReachedEventType {
+			continue
+		}
+		if _, err := r.w.pool.Exec(r.t.Context(), `insert into processed_events (source, event_id) values ('dispatch', $1)`,
+			intake.DispatchEventID(1000+seq)); err != nil {
+			r.t.Fatalf("mark the stop notice at %d: %v", seq, err)
+		}
+	}
+}
+
+func (r missedReopenRig) park() {
+	r.t.Helper()
+	const event = 2002
+	raw := bytes.Replace(nativeStatusMove(writeRoot, 2, listedProofPerson, "backlog", nil), []byte(`"id":1002`), []byte(`"id":2002`), 1)
+	r.board.events[event] = raw
+	r.board.log[writeRoot] = append(r.board.log[writeRoot][:1:1], raw)
+	r.orders.root.Status, r.orders.root.Revision = "backlog", 2
+	if err := r.queue.reconcile(r.t.Context(), intake.IssueHint{Issue: writeRoot, Kind: "issue.updated", Event: event, Revision: 2, Lifecycle: true}); err != nil {
+		r.t.Fatalf("park %s: %v", writeRoot, err)
+	}
+	if got := readIssue(r.t, r.w.pool, writeRoot); got.StoppedBy != writeRoot {
+		r.t.Fatalf("premise: %s is stopped by %q after its own park", writeRoot, got.StoppedBy)
+	}
+}
+
+func (r missedReopenRig) waitOnChildren() {
+	r.t.Helper()
+	waited := missedReopenAt(1)
+	putOutboxIssue(r.t, r.w.pool, r.w.records, record.Issue{Key: writeRoot, Tree: writeRoot, Project: "CAPTURE", Title: writeRoot,
+		Phase: phase.AwaitingChildren, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "A", HandedOver: true, LastDispatchSeq: 1,
+		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", ChildrenWaitedAt: &waited,
+		ChildrenWait: &record.ChildrenWait{Start: phase.Testing, Task: "Continue " + writeRoot + ".", Reason: "a child is open", Since: waited, Children: []string{writeChild}}})
+}
+
+const (
+	missedOrderActor  = "stop actor "
+	missedOrderOutbox = "outbox "
+)
+
+func missedOrderWithout(custody string, prefixes ...string) string {
+	return strings.Join(slices.DeleteFunc(strings.Split(custody, "\n"), func(line string) bool {
+		return slices.ContainsFunc(prefixes, func(prefix string) bool { return strings.HasPrefix(line, prefix) })
+	}), "\n")
+}
+
 func (r missedReopenRig) custody() string {
 	r.t.Helper()
-	issue := readIssue(r.t, r.w.pool, writeChild)
-	var actor string
-	if err := r.w.pool.QueryRow(r.t.Context(), `select stop_actor from issues where key = $1`, writeChild).Scan(&actor); err != nil {
+	r.finishWork()
+	issue, root := readIssue(r.t, r.w.pool, writeChild), readIssue(r.t, r.w.pool, writeRoot)
+	parent := "none"
+	if issue.Parent != nil {
+		parent = *issue.Parent
+	}
+	var actor, receipts string
+	if err := r.w.pool.QueryRow(r.t.Context(), `select stop_actor, coalesce((select string_agg(by_key || ' at ' || by_seq, ', ' order by by_key)
+		from issue_stops_seen where issue = key), 'none') from issues where key = $1`, writeChild).Scan(&actor, &receipts); err != nil {
 		r.t.Fatal(err)
 	}
 	lines := []string{
+		fmt.Sprintf("tree %s, parent %s", issue.Tree, parent),
 		fmt.Sprintf("generation %d, re-admitted in %d at %d", issue.Generation, issue.ReadmittedGeneration, issue.ReadmittedSeq),
-		fmt.Sprintf("stopped by %q (%q) at %d, receipt %d", issue.StoppedBy, actor, issue.StopSeq, r.receipt()),
-		fmt.Sprintf("%s at %s, closed on checks at %v", issue.Status, issue.Phase, issue.ClosedOnChecksAt),
+		fmt.Sprintf("stopped by %q at %d, receipts %s", issue.StoppedBy, issue.StopSeq, receipts),
+		missedOrderActor + fmt.Sprintf("%q", actor),
+		fmt.Sprintf("%s at %s, Dispatch shows %s, closed on checks at %v", issue.Status, issue.Phase, issue.DispatchStatus, issue.ClosedOnChecksAt),
+		fmt.Sprintf("%s at %s, waiting on its children %t", writeRoot, root.Phase, root.WaitsOnChildren()),
 	}
+	var owed string
+	if err := r.w.pool.QueryRow(r.t.Context(), `select coalesce(string_agg(line, ', ' order by line), 'none') from (
+		select issue || ' ' || kind || coalesce(' ' || (payload->>'op'), '') || coalesce(' ' || (payload->>'kind'), '')
+			|| coalesce(' "' || (payload->>'body') || '"', '') || ' ' || count(*) as line
+		from outbox where issue in ($1, $2) group by issue, kind, payload->>'op', payload->>'kind', payload->>'body') owed`, writeChild, writeRoot).Scan(&owed); err != nil {
+		r.t.Fatal(err)
+	}
+	lines = append(lines, missedOrderOutbox+owed)
 	for _, defect := range r.defects() {
 		lines = append(lines, fmt.Sprintf("failure %s found in %d, carried by %d, open %t", defect.Result, defect.Generation, defect.CarriedBy, defect.Open()))
 	}
@@ -418,9 +628,9 @@ func TestAMissedTodoReopensAClosedChildOnlyForTheStopAfterIt(t *testing.T) {
 				listedProofMove(7, listedProofPerson, "backlog", false), title(8, "backlog")}},
 		{name: "control: the only stop is before the todo", read: 7, shown: "todo",
 			later: []json.RawMessage{listedProofNotice(4, 9), todo, title(6, "todo"), title(7, "todo")}},
-		{name: "control: a session's todo", read: 7, shown: "todo",
+		{name: "a session's todo of a child that a parent task binds", read: 7, shown: "todo", reopened: true,
 			later: []json.RawMessage{title(4, record.DoneStatus), listedProofMove(5, session, "todo", false), listedProofNotice(6, 9), title(7, "todo")}},
-		{name: "control: a stop already holds the closed child", read: 7, shown: "todo", held: true,
+		{name: "an older stop holds the closed child", read: 7, shown: "todo", held: true, reopened: true,
 			later: []json.RawMessage{title(4, record.DoneStatus), todo, listedProofNotice(6, 9), title(7, "todo")}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -436,7 +646,6 @@ func TestAMissedTodoReopensAClosedChildOnlyForTheStopAfterIt(t *testing.T) {
 				wantBy, wantGeneration, wantReadmitted = listedProofSource, 3, 5
 			}
 			if tc.held {
-				wantBy = writeChild
 				if _, err := r.w.pool.Exec(t.Context(), `update issues set stopped_by = $1, stop_actor = 'user:a-person', stop_seq = 3 where key = $1`,
 					writeChild); err != nil {
 					t.Fatalf("seed the stop that holds %s: %v", writeChild, err)
@@ -475,88 +684,281 @@ func TestAMissedClosedPeriodSettlesAsItsEventsDoInOrder(t *testing.T) {
 		return cancelled(seq, map[string]any{"folded_into": writeRoot, "reason": "The parent carries the remaining work.",
 			"actor": map[string]any{"kind": nativeManager.Kind, "id": nativeManager.ID, "proven": true}, "request_id": nil})
 	}
-	first := []json.RawMessage{move(1, "in_progress", nil), missedReopenClose(2), missedReopenFailure(3, missedReopenFirstResult), missedReopenTodo(4)}
+	begin := move(1, "in_progress", nil)
+	closed := []json.RawMessage{begin, missedReopenClose(2), missedReopenFailure(3, missedReopenFirstResult)}
+	reopening := map[string]any{"changed": []string{"status", "closed_at"}, "closed_at": nil}
+	todoOf := func(seq int64, session string) json.RawMessage {
+		return nativeStatusMove(writeChild, seq, dispatch.Actor{Kind: "session", ID: session}, "todo",
+			map[string]any{"parent": writeRoot, "rank": "B", "changed": []string{"status", "closed_at"}, "closed_at": nil})
+	}
+	sessionTodo := func(seq int64) json.RawMessage { return todoOf(seq, "ses-other") }
+	underOther := func(raw json.RawMessage) json.RawMessage {
+		return bytes.ReplaceAll(raw, []byte(`"parent":"`+writeRoot+`"`), []byte(`"parent":"`+missedReopenOtherParent+`"`))
+	}
+	moved := func(seq int64, status string) json.RawMessage {
+		return underOther(move(seq, status, map[string]any{"changed": []string{"parent"}}))
+	}
 	for _, tc := range []struct {
 		name    string
 		open    bool
 		unbound bool
+		held    bool
+		waits   bool
+		brief   bool
+		idle    bool
+		kept    []string
+		whole   []json.RawMessage
 		later   []json.RawMessage
 		read    int64
 	}{
 		{name: "the stop after one todo", read: 5, later: []json.RawMessage{listedProofNotice(5, 9)}},
 		{name: "the stop after one todo of a child that no task binds", unbound: true, read: 5, later: []json.RawMessage{listedProofNotice(5, 9)}},
-		{name: "the stop after a second todo", read: 7,
+		{name: "the stop after a second todo", brief: true, read: 7,
 			later: []json.RawMessage{move(5, "in_progress", nil), move(6, "todo", nil), listedProofNotice(7, 9)}},
-		{name: "a later edit finds the stop after a second todo", read: 8,
+		{name: "a later edit finds the stop after a second todo", brief: true, read: 8,
 			later: []json.RawMessage{move(5, "in_progress", nil), move(6, "todo", nil), listedProofNotice(7, 9),
 				move(8, "todo", map[string]any{"changed": []string{"title"}})}},
 		{name: "the stop after a second closed period", read: 8,
 			later: []json.RawMessage{missedReopenClose(5), missedReopenFailure(6, missedReopenSecondResult), missedReopenTodo(7), listedProofNotice(8, 9)}},
-		{name: "the stop after a second closed period with no failure", read: 7,
+		{name: "the stop after a second closed period with no failure", brief: true, read: 7,
 			later: []json.RawMessage{missedReopenClose(5), missedReopenTodo(6), listedProofNotice(7, 9)}},
-		{name: "the stop after a first close that is itself missed", open: true, read: 5, later: []json.RawMessage{listedProofNotice(5, 9)}},
+		{name: "the stop after a first close that is itself missed", brief: true, open: true, read: 5, later: []json.RawMessage{listedProofNotice(5, 9)}},
 		{name: "the stop after two closes that are both missed", open: true, read: 8,
 			later: []json.RawMessage{missedReopenClose(5), missedReopenFailure(6, missedReopenSecondResult), missedReopenTodo(7), listedProofNotice(8, 9)}},
 		{name: "the child's own park after one todo", read: 5, later: []json.RawMessage{move(5, "backlog", nil)}},
-		{name: "a later edit finds the child's own park after one todo", read: 6,
+		{name: "a later edit finds the child's own park after one todo", brief: true, read: 6,
 			later: []json.RawMessage{move(5, "backlog", nil), move(6, "backlog", map[string]any{"changed": []string{"title"}})}},
-		{name: "the child's own park after a second closed period", read: 8,
+		{name: "the child's own park after a second closed period", brief: true, read: 8,
 			later: []json.RawMessage{missedReopenClose(5), missedReopenFailure(6, missedReopenSecondResult), missedReopenTodo(7), move(8, "backlog", nil)}},
 		{name: "the removal of the label after one todo", read: 5,
 			later: []json.RawMessage{move(5, "todo", map[string]any{"changed": []string{"labels"}, "labels": []string{}, "legion_label_change": "removed"})}},
-		{name: "a closed period with no failure between two stops", read: 8,
+		{name: "a closed period with no failure between two stops", brief: true, read: 8,
 			later: []json.RawMessage{listedProofNotice(5, 9), missedReopenClose(6), missedReopenTodo(7), listedProofNotice(8, 10)}},
 		{name: "a closed period with a failure between two stops", read: 9,
 			later: []json.RawMessage{listedProofNotice(5, 9), missedReopenClose(6), missedReopenFailure(7, missedReopenSecondResult), missedReopenTodo(8), listedProofNotice(9, 10)}},
-		{name: "a closed period after a stop and its todo", read: 10,
+		{name: "a closed period after a stop and its todo", brief: true, read: 10,
 			later: []json.RawMessage{listedProofNotice(5, 9), move(6, "todo", nil), missedReopenClose(7), missedReopenFailure(8, missedReopenSecondResult),
 				missedReopenTodo(9), listedProofNotice(10, 10)}},
 		{name: "the child's own park after a stop and a closed period", read: 9,
 			later: []json.RawMessage{listedProofNotice(5, 9), missedReopenClose(6), missedReopenFailure(7, missedReopenSecondResult), missedReopenTodo(8), move(9, "backlog", nil)}},
-		{name: "the stop after a fold", read: 7, later: []json.RawMessage{fold(5), missedReopenTodo(6), listedProofNotice(7, 9)}},
-		{name: "the stop after a cancelled close", read: 7,
+		{name: "the stop after a fold", brief: true, read: 7, later: []json.RawMessage{fold(5), missedReopenTodo(6), listedProofNotice(7, 9)}},
+		{name: "the stop after a cancelled close that ends its parent's wait", waits: true, read: 7,
 			later: []json.RawMessage{cancelled(5, map[string]any{"reason": "Nothing is left to do.", "request_id": "a45df778-7cbd-44bf-88a8-904d3f019d26"}),
 				missedReopenTodo(6), listedProofNotice(7, 9)}},
-		{name: "the stop after a close that nothing verified", read: 7,
+		{name: "the stop after a close that nothing verified", brief: true, read: 7,
 			later: []json.RawMessage{cancelled(5, map[string]any{"request_id": nil}), missedReopenTodo(6), listedProofNotice(7, 9)}},
+		{name: "the child's own park after a close that is itself missed", brief: true, open: true, read: 5, later: []json.RawMessage{move(5, "backlog", nil)}},
+		{name: "a todo between the stops of two sources", open: true, read: 4,
+			whole: []json.RawMessage{begin, listedProofNotice(2, 9), move(3, "todo", nil),
+				issueEvent(writeChild, 4, intake.StopReachedEventType, listedProofPerson, map[string]any{"by": "CAPTURE-861", "by_seq": 5, "cause": "backlog"})}},
+		{name: "the stop after one todo of a child that an older stop holds", held: true, read: 5, later: []json.RawMessage{listedProofNotice(5, 9)}},
+		{name: "the stop after a session's todo", read: 5,
+			whole: append(slices.Clone(closed), sessionTodo(4), listedProofNotice(5, 9))},
+		{name: "the stop after a session's todo and a close that is itself missed", brief: true, open: true, read: 5,
+			whole: append(slices.Clone(closed), sessionTodo(4), listedProofNotice(5, 9))},
+		{name: "the stop after the daemon's own todo", brief: true, read: 5,
+			whole: append(slices.Clone(closed), todoOf(4, dispatch.DaemonSession(writeChild)), listedProofNotice(5, 9))},
+		{name: "the stop after a closed child moved under another parent and its todo", read: 6,
+			whole: append(slices.Clone(closed), moved(4, record.DoneStatus), underOther(missedReopenTodo(5)), listedProofNotice(6, 9))},
+		{name: "the stop after a move of the closed child to in_progress", idle: true, read: 5,
+			whole: append(slices.Clone(closed), move(4, "in_progress", reopening), listedProofNotice(5, 9))},
+		{name: "the child's own park out of a closed period", idle: true, read: 4, whole: append(slices.Clone(closed), move(4, "backlog", reopening))},
+		{name: "the stop after a session's todo of a child that no task binds", brief: true, unbound: true, read: 5,
+			whole: append(slices.Clone(closed), sessionTodo(4), listedProofNotice(5, 9))},
+		{name: "the stop after a session's todo of a child that a person's stop holds", brief: true, held: true, read: 5,
+			whole: append(slices.Clone(closed), sessionTodo(4), listedProofNotice(5, 9))},
+		{name: "the stop after a move under another parent", brief: true, read: 6, later: []json.RawMessage{moved(5, "todo"), listedProofNotice(6, 9)}},
+		{name: "the stop after a missed close and a move under another parent", brief: true, open: true, read: 6,
+			later: []json.RawMessage{moved(5, "todo"), listedProofNotice(6, 9)}},
+		{name: "the stop after a closed period under another parent", open: true, read: 6,
+			kept: []string{"issue_suspend 1, CAPTURE-871 notice", "issue_suspend 2, CAPTURE-871 notice child-closed 1, CAPTURE-871 notice",
+				"end_session 6", "end_session 6, CAPTURE-871 supervise issue_close 6",
+				"events taken besides results [5 6]", "failure " + missedReopenFirstResult + " found in 2, carried by 3, open true\nevents taken besides results [3 5 6]"},
+			whole: []json.RawMessage{begin, moved(2, "in_progress"), underOther(missedReopenClose(3)), missedReopenFailure(4, missedReopenFirstResult),
+				underOther(missedReopenTodo(5)), listedProofNotice(6, 9)}},
+		{name: "the stop after a cancelled close under another parent", brief: true, open: true, read: 5,
+			whole: []json.RawMessage{begin, moved(2, "in_progress"),
+				underOther(cancelled(3, map[string]any{"reason": "Nothing is left to do.", "request_id": "a45df778-7cbd-44bf-88a8-904d3f019d26"})),
+				underOther(missedReopenTodo(4)), listedProofNotice(5, 9)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			history := append(slices.Clone(first), tc.later...)
+			history := tc.whole
+			if history == nil {
+				history = slices.Concat(closed, []json.RawMessage{missedReopenTodo(4)}, tc.later)
+			}
+			last := int64(len(history))
 			rig := func(t *testing.T) missedReopenRig {
 				r := newMissedOrderRig(t, tc.open, history)
+				root := writeRoot
+				putOutboxIssue(t, r.w.pool, r.w.records, record.Issue{Key: missedReopenOtherParent, Tree: writeRoot, Project: "CAPTURE", Title: missedReopenOtherParent,
+					Parent: &root, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "C", LastDispatchSeq: 1,
+					HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
 				if tc.unbound {
 					r.served.Parent = nil
+				}
+				if tc.waits {
+					r.waitOnChildren()
+				}
+				if tc.held {
+					if _, err := r.w.pool.Exec(t.Context(), `update issues set stopped_by = $1, stop_actor = 'user:a-person', stop_seq = 2 where key = $1`,
+						writeChild); err != nil {
+						t.Fatalf("seed the stop that holds %s: %v", writeChild, err)
+					}
 				}
 				return r
 			}
 			var start int64
+			var want, mirrored string
+			for _, inOrder := range []struct {
+				name  string
+				skip  bool
+				after func(missedReopenRig)
+				left  *string
+			}{
+				{name: "each event delivered in order", after: func(missedReopenRig) {}, left: &want},
+				{name: "each event delivered in order beside the mirror", skip: tc.brief, after: missedReopenRig.mirror, left: &mirrored},
+			} {
+				if inOrder.skip {
+					continue
+				}
+				if !t.Run(inOrder.name, func(t *testing.T) {
+					r := rig(t)
+					start = readIssue(t, r.w.pool, writeChild).LastDispatchSeq + 1
+					for seq := start; seq <= last; seq++ {
+						r.show(seq)
+						inOrder.after(r)
+						r.deliver(seq)
+					}
+					*inOrder.left = r.custody()
+				}) {
+					return
+				}
+			}
+			if ended := fmt.Sprintf("%s at %s, waiting on its children false", writeRoot, phase.Testing); tc.waits && !strings.Contains(want, ended) {
+				t.Fatalf("premise: the cancelled close, delivered in order, did not end its parent's wait:\n%s", want)
+			}
+			kept := strings.NewReplacer(tc.kept...)
+			late := kept.Replace(want)
+			if tc.kept != nil && late == want {
+				t.Fatalf("premise: delivery in order already keeps what only the late read keeps:\n%s", want)
+			}
+			for _, order := range []struct {
+				name string
+				skip bool
+				idle bool
+				want string
+				run  func(missedReopenRig)
+			}{
+				{name: "one late read", run: func(r missedReopenRig) { r.deliver(tc.read) }},
+				{name: "a late read of the first event it missed", skip: tc.brief, run: func(r missedReopenRig) { r.deliver(start) }},
+				{name: "a listing", skip: tc.brief, idle: tc.idle, run: missedReopenRig.list},
+				{name: "a late read while the mirror is ahead", skip: tc.brief, want: kept.Replace(mirrored),
+					run: func(r missedReopenRig) { r.mirror(); r.deliver(tc.read) }},
+				{name: "a late read that fails after each commit", skip: tc.brief, run: func(r missedReopenRig) { r.interrupt(func() { r.deliver(tc.read) }) }},
+				{name: "a late read of notices marked with no hold", skip: tc.brief || tc.held,
+					run: func(r missedReopenRig) { r.markNotices(); r.deliver(tc.read) }},
+			} {
+				if order.skip {
+					continue
+				}
+				t.Run(order.name, func(t *testing.T) {
+					t.Parallel()
+					r := rig(t)
+					r.show(last)
+					want := cmp.Or(order.want, late)
+					left := want
+					if order.idle {
+						left = r.custody()
+					}
+					order.run(r)
+					if got := r.custody(); got != left {
+						t.Errorf("%s left\n%s\nwant:\n%s", order.name, got, left)
+					}
+					for seq := start; seq <= last; seq++ {
+						r.deliver(seq)
+					}
+					if got := r.custody(); got != want {
+						t.Errorf("the later delivery of each event left\n%s\nwant what each event leaves in order:\n%s", got, want)
+					}
+				})
+			}
+			if !tc.brief && bytes.Contains(history[last-1], []byte(`"type":"`+intake.StopReachedEventType+`"`)) {
+				t.Run("a reload that missed only the last event", func(t *testing.T) {
+					t.Parallel()
+					r := rig(t)
+					for seq := start; seq < last; seq++ {
+						r.show(seq)
+						r.deliver(seq)
+					}
+					r.show(last)
+					if err := r.queue.reconcile(t.Context(), intake.IssueHint{Issue: writeChild, Revision: last, Reload: true}); err != nil {
+						t.Fatalf("the reload at %d: %v", last, err)
+					}
+					if got := r.custody(); got != want {
+						t.Errorf("the reload at %d left\n%s\nwant what each event leaves in order:\n%s", last, got, want)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestAChildSettlesItsMissedEventsInEachOrderAroundItsParentsPark(t *testing.T) {
+	t.Parallel()
+	for _, open := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the first close is missed %t", open), func(t *testing.T) {
+			t.Parallel()
+			history := []json.RawMessage{
+				nativeStatusMove(writeChild, 1, listedProofPerson, "in_progress", map[string]any{"parent": writeRoot, "rank": "B"}),
+				missedReopenClose(2), missedReopenFailure(3, missedReopenFirstResult), missedReopenTodo(4),
+				missedReopenClose(5), missedReopenFailure(6, missedReopenSecondResult), missedReopenTodo(7),
+				issueEvent(writeChild, 8, intake.StopReachedEventType, listedProofPerson, map[string]any{"by": writeRoot, "by_seq": 2, "cause": "backlog"}),
+			}
+			last := int64(len(history))
+			var start int64
 			var want string
-			if !t.Run("each event delivered in order", func(t *testing.T) {
-				r := rig(t)
+			if !t.Run("each event in order around the park", func(t *testing.T) {
+				r := newMissedOrderRig(t, open, history)
 				start = readIssue(t, r.w.pool, writeChild).LastDispatchSeq + 1
-				for seq := start; seq <= int64(len(history)); seq++ {
+				for seq := start; seq < last; seq++ {
 					r.show(seq)
 					r.deliver(seq)
 				}
+				r.park()
+				r.show(last)
+				r.deliver(last)
 				want = r.custody()
 			}) {
 				return
 			}
-			t.Run("one late read", func(t *testing.T) {
-				r := rig(t)
-				r.show(int64(len(history)))
-				r.deliver(tc.read)
-				if got := r.custody(); got != want {
-					t.Errorf("the read of %d alone left\n%s\nwant what each event leaves in order:\n%s", tc.read, got, want)
-				}
-				for seq := start; seq <= int64(len(history)); seq++ {
-					r.deliver(seq)
-				}
-				if got := r.custody(); got != want {
-					t.Errorf("the later delivery of each event left\n%s\nwant what each event leaves in order:\n%s", got, want)
-				}
-			})
+			walked := []string{missedOrderActor, missedOrderOutbox}
+			for _, order := range []struct {
+				name   string
+				leaves []string
+				run    func(missedReopenRig)
+			}{
+				{name: "one late read, then the park", run: func(r missedReopenRig) { r.deliver(last); r.park() }},
+				{name: "the park, then one late read", leaves: walked, run: func(r missedReopenRig) { r.park(); r.deliver(last) }},
+				{name: "the park, then a listing", leaves: walked, run: func(r missedReopenRig) { r.park(); r.list() }},
+				{name: "the park, then each event", leaves: walked, run: func(r missedReopenRig) {
+					r.park()
+					for seq := start; seq <= last; seq++ {
+						r.deliver(seq)
+					}
+				}},
+			} {
+				t.Run(order.name, func(t *testing.T) {
+					t.Parallel()
+					r := newMissedOrderRig(t, open, history)
+					r.show(last)
+					order.run(r)
+					want := missedOrderWithout(want, order.leaves...)
+					if got := missedOrderWithout(r.custody(), order.leaves...); got != want {
+						t.Errorf("%s left\n%s\nwant what each event leaves in order:\n%s", order.name, got, want)
+					}
+				})
+			}
 		})
 	}
 }

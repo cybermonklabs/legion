@@ -558,16 +558,16 @@ func TestAListingReplaysTheFirstPersonTodoOfALinkedStoppedRoot(t *testing.T) {
 		{name: "removed parent"},
 	} {
 		for _, tc := range []struct {
-			name        string
-			eventFirst  bool
-			restart     bool
-			missingRead bool
-			mover       dispatch.Actor
+			name       string
+			eventFirst bool
+			restart    bool
+			failedRead bool
+			mover      dispatch.Actor
 		}{
 			{name: "listing before delivery", mover: nativePerson},
 			{name: "listing after restart before delivery", mover: nativePerson, restart: true},
 			{name: "control event before listing", mover: nativePerson, eventFirst: true},
-			{name: "unavailable authoritative event", mover: nativePerson, missingRead: true},
+			{name: "failed read of the authoritative event", mover: nativePerson, failedRead: true},
 			{name: "a session todo authorizes no resume", mover: nativeManager},
 		} {
 			t.Run(rawParent.name+"/"+tc.name, func(t *testing.T) {
@@ -627,7 +627,10 @@ func TestAListingReplaysTheFirstPersonTodoOfALinkedStoppedRoot(t *testing.T) {
 					return queue
 				}
 				queue := makeQueue()
-				pages := &parentRootListingBoard{eventLogDispatch: board, missingRead: tc.missingRead}
+				pages := &parentRootListingBoard{eventLogDispatch: board}
+				if tc.failedRead {
+					pages.failedReads = map[int64]error{1003: errors.New("the event service answered 503")}
+				}
 				w.dispatch = pages
 				if err := queue.reconcile(ctx, intake.IssueHint{Issue: writeChild, Kind: "issue.updated", Event: 1002, Revision: 2, Parent: true}); err != nil {
 					t.Fatalf("link the stopped root: %v", err)
@@ -658,7 +661,7 @@ func TestAListingReplaysTheFirstPersonTodoOfALinkedStoppedRoot(t *testing.T) {
 					}
 				}
 				list("first-linked-root-listing")
-				wantResume := !tc.missingRead && tc.mover.Kind == "user"
+				wantResume := !tc.failedRead && tc.mover.Kind == "user"
 				if !tc.eventFirst && wantResume {
 					drainFixtureRank(t, w.pool, w.admission, w.dispatch, w.handlers...)
 					got := readIssue(t, w.pool, writeChild)
@@ -709,7 +712,7 @@ func TestAListingReplaysTheFirstPersonTodoOfALinkedStoppedRoot(t *testing.T) {
 					}
 				} else {
 					wantSeq, wantParent := int64(3), rawParent.key
-					if tc.missingRead {
+					if tc.failedRead {
 						wantSeq, wantParent = 2, writeRoot
 					}
 					if got.StoppedBy != writeChild || got.StopSeq != 1 || stopActor != record.StopActorOf(nativeManager.Kind, nativeManager.ID, false) ||
@@ -723,10 +726,10 @@ func TestAListingReplaysTheFirstPersonTodoOfALinkedStoppedRoot(t *testing.T) {
 					t.Fatal(err)
 				}
 				id := intake.DispatchEventID(1003)
-				if wantResume && !taken[id] || tc.missingRead && taken[id] {
-					t.Fatalf("first todo processed = %t, resumed=%t deferred=%t", taken[id], wantResume, tc.missingRead)
+				if wantResume && !taken[id] || tc.failedRead && taken[id] {
+					t.Fatalf("first todo processed = %t, resumed=%t deferred=%t", taken[id], wantResume, tc.failedRead)
 				}
-				if !wantResume && !tc.missingRead {
+				if !wantResume && !tc.failedRead {
 					if err := queue.reconcile(ctx, nativeLifecycleHint(writeChild, 3)); err != nil {
 						t.Fatalf("replay the refused session todo: %v", err)
 					}
@@ -792,8 +795,7 @@ func newParentRootOrderRig(t *testing.T, events []json.RawMessage) *parentRootOr
 		return records.ConfirmNeverMerged(ctx, tx, writeChild)
 	})
 	r := &parentRootOrderRig{t: t, w: w, board: &parentRootListingBoard{eventLogDispatch: board},
-		snapshot: dispatch.WorkflowSnapshot{Issue: writeChild, Project: "CAPTURE", Open: true, Labeled: true, Status: "backlog", Revision: 2,
-			Admission: dispatch.WorkflowAdmission{Eligible: true}}}
+		snapshot: dispatch.WorkflowSnapshot{Issue: writeChild, Project: "CAPTURE", Open: true, Labeled: true, Status: "backlog", Revision: 2}}
 	w.dispatch = r.board
 	r.reconstruct()
 	return r
@@ -836,6 +838,7 @@ func (r *parentRootOrderRig) show(seq int64) {
 	}
 	issue := fact.(intake.DispatchIssue)
 	r.snapshot.Revision, r.snapshot.Status, r.snapshot.Labeled = seq, issue.Status, issue.HandedOver
+	r.snapshot.Admission.Eligible = r.snapshot.Open && r.snapshot.Labeled && !record.OutOfWorkflow(issue.Status)
 	for i := range r.board.listed {
 		if r.board.listed[i].Key == writeChild {
 			r.board.listed[i].Status, r.board.listed[i].LastSeq, r.board.listed[i].Parent = issue.Status, seq, record.ParentOf(issue.Parent)
@@ -1580,7 +1583,7 @@ func TestNativeIndependentRootOrderedClosedHistory(t *testing.T) {
 					t.Fatal("unreadable closed history spent the triggering event")
 				}
 				r.board.historyErr = nil
-				r.board.exactErr = transport
+				r.board.failedReads = map[int64]error{1009: transport}
 				if err := r.deliver(revision); !errors.Is(err, transport) {
 					t.Fatalf("the readable park's later exact-authority failure was hidden: %v", err)
 				}
@@ -1588,7 +1591,7 @@ func TestNativeIndependentRootOrderedClosedHistory(t *testing.T) {
 				if r.marks(3) || r.marks(7) || r.marks(9) {
 					t.Fatal("the unreadable exact todo spent the safety interval")
 				}
-				r.board.exactErr = nil
+				r.board.failedReads = nil
 			}
 			r.board.historyErr = nil
 			r.board.missingResult = false
@@ -1815,7 +1818,7 @@ type parentRootListingBoard struct {
 	missingTodo   bool
 	during        func()
 	pageRead      func(context.Context, string, int64) (dispatch.EventPage, error)
-	exactErr      error
+	failedReads   map[int64]error
 	children      map[string][]dispatch.IssueSummary
 }
 
@@ -1860,8 +1863,8 @@ func (b *parentRootListingBoard) EventsPage(ctx context.Context, key string, aft
 }
 
 func (b *parentRootListingBoard) IssueEvent(ctx context.Context, key string, id int64) (json.RawMessage, bool, error) {
-	if b.exactErr != nil && id == 1009 {
-		return nil, false, b.exactErr
+	if err := b.failedReads[id]; err != nil {
+		return nil, false, err
 	}
 	if (b.missingRead || b.missingTodo) && id == 1003 || b.missingResult && id == 1004 {
 		return nil, false, nil

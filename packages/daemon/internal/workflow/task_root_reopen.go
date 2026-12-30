@@ -89,8 +89,7 @@ func (e *Engine) StartRequestedChange(ctx context.Context, tx pgx.Tx, key string
 		return nil, err
 	}
 	proof := intake.TaskIndependentRootProofOf(ctx, issue.Key, issue.LastDispatchSeq)
-	provenIndependent := proof != nil && proof.Project == issue.Project && proof.Tree == issue.Tree &&
-		proof.Generation == issue.Generation && issue.ClosedOnChecksAt != nil && proof.ClosedAt.Equal(*issue.ClosedOnChecksAt)
+	provenIndependent := proof.Identifies(*issue) && proof.ClosedAs(*issue)
 	if !taskSynchronize || issue.ClosedOnChecksAt == nil || issue.Parent != nil && !provenIndependent || !claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return nil, nil
 	}

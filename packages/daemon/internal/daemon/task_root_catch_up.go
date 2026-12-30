@@ -62,6 +62,29 @@ func (q *taskIssueQueue) captureIndependentRoot(ordered *orderedTaskRoot) intake
 	return independentRootCapture{queue: q, ordered: ordered}
 }
 
+func (q *taskIssueQueue) holdIndependentRoot(ordered *orderedTaskRoot) intake.Handler {
+	return taskLifecycleWrite(func(ctx context.Context, tx pgx.Tx) error { return q.lockIndependentRoot(ctx, tx, ordered) })
+}
+
+func (q *taskIssueQueue) lockIndependentRoot(ctx context.Context, tx pgx.Tx, ordered *orderedTaskRoot) error {
+	if err := store.LockAdmission(ctx, tx); err != nil {
+		return err
+	}
+	return q.checkIndependentRoot(ctx, tx, ordered)
+}
+
+func (q *taskIssueQueue) transactIndependentRoot(ctx context.Context, what string, ordered *orderedTaskRoot, write func(context.Context, pgx.Tx) error) error {
+	return store.TransactScoped(ctx, q.work.pool, what, treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := q.lockIndependentRoot(ctx, tx, ordered); err != nil {
+			return err
+		}
+		if err := write(ctx, tx); err != nil {
+			return err
+		}
+		return independentRootCapture{queue: q, ordered: ordered}.SettleFact(ctx, tx)
+	})
+}
+
 func (q *taskIssueQueue) pinIndependentRoot(ctx context.Context, key string) (*orderedTaskRoot, error) {
 	var pin *orderedTaskRoot
 	options := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
@@ -172,14 +195,8 @@ func (q *taskIssueQueue) catchUpIndependentRoot(ctx context.Context, snapshot di
 			issues = append(issues, fact)
 		}
 	}
-	if err := store.TransactScoped(ctx, q.work.pool, "settle own writes for the validated independent-root interval", treelock.Exclusive(),
+	if err := q.transactIndependentRoot(ctx, "settle own writes for the validated independent-root interval", pin,
 		func(ctx context.Context, tx pgx.Tx) error {
-			if err := store.LockAdmission(ctx, tx); err != nil {
-				return err
-			}
-			if err := q.checkIndependentRoot(ctx, tx, pin); err != nil {
-				return err
-			}
 			return intake.SettleOwnWrites(ctx, q.work.pool, pin.issue.Key, pin.issue.LastDispatchSeq, issues, through)
 		}); err != nil {
 		return true, err
@@ -231,14 +248,8 @@ func (q *taskIssueQueue) catchUpIndependentRoot(ctx context.Context, snapshot di
 		applyCtx := applyBase
 		fact.TaskRootHistory = &intake.TaskRootHistoryRead{After: pin.issue.LastDispatchSeq, Through: fact.Seq}
 		if (event.Change.Resumed || event.Change.OwnTodo || event.Change.SessionResume) && fact.Seq < latestStop {
-			write := taskLifecycleWrite(func(ctx context.Context, tx pgx.Tx) error {
-				if err := store.LockAdmission(ctx, tx); err != nil {
-					return err
-				}
-				return q.checkIndependentRoot(ctx, tx, pin)
-			})
 			if _, err := intake.ApplyFact(applyCtx, q.work.pool, "dispatch", intake.DispatchEventID(event.Hint.Event), fact,
-				write, q.captureIndependentRoot(pin)); err != nil {
+				q.holdIndependentRoot(pin), q.captureIndependentRoot(pin)); err != nil {
 				return true, err
 			}
 			continue
@@ -269,29 +280,13 @@ func (q *taskIssueQueue) catchUpIndependentRoot(ctx context.Context, snapshot di
 	if !pin.issue.Behind(through) {
 		return true, nil
 	}
-	return true, store.TransactScoped(ctx, q.work.pool, "settle the independent root's judged history interval", treelock.Exclusive(),
+	return true, q.transactIndependentRoot(ctx, "settle the independent root's judged history interval", pin,
 		func(ctx context.Context, tx pgx.Tx) error {
-			if err := store.LockAdmission(ctx, tx); err != nil {
-				return err
-			}
-			if err := q.checkIndependentRoot(ctx, tx, pin); err != nil {
-				return err
-			}
 			current, err := q.work.records.Issue(ctx, tx, pin.issue.Key)
 			if err != nil || current == nil {
 				return err
 			}
-			if err := q.work.engine.SettleJudgedHistory(ctx, tx, *current, through); err != nil {
-				return err
-			}
-			next, err := q.readIndependentRootPin(ctx, tx, pin.issue.Key)
-			if err != nil {
-				return err
-			}
-			if next != nil {
-				pg.OnCommit(ctx, func() { pin.advance(next) })
-			}
-			return nil
+			return q.work.engine.SettleJudgedHistory(ctx, tx, *current, through)
 		})
 }
 
@@ -334,22 +329,13 @@ func (q *taskIssueQueue) checkIndependentRoot(ctx context.Context, tx pgx.Tx, or
 
 func (q *taskIssueQueue) applyIndependentObservation(ctx context.Context, fact intake.DispatchIssue, source, id string) error {
 	ordered := orderedTaskRootOf(ctx, fact.Key)
-	write := taskLifecycleWrite(func(ctx context.Context, tx pgx.Tx) error {
-		if err := store.LockAdmission(ctx, tx); err != nil {
-			return err
-		}
-		return q.checkIndependentRoot(ctx, tx, ordered)
-	})
-	handlers := append([]intake.Handler{write}, q.lifecycleHandlers...)
+	handlers := append([]intake.Handler{q.holdIndependentRoot(ordered)}, q.lifecycleHandlers...)
 	handlers = append(handlers, q.captureIndependentRoot(ordered))
 	_, err := intake.ApplyFact(ctx, q.work.pool, source, id, fact, handlers...)
 	return err
 }
 
 func (q *taskIssueQueue) takeIndependentSafetyStops(ctx context.Context, pin *orderedTaskRoot, events []intake.TaskIndependentRootEvent) error {
-	if pin == nil || !recordedIndependentRoot(&pin.issue, q.work.dispatchProject) {
-		return nil
-	}
 	applyBase := context.WithValue(ctx, orderedTaskRootKey{}, pin)
 	for _, event := range events {
 		if notice, ok := event.Fact.(intake.StopReached); ok {
@@ -369,13 +355,7 @@ func (q *taskIssueQueue) takeIndependentSafetyStops(ctx context.Context, pin *or
 		if stopCustody == nil {
 			continue
 		}
-		if err := store.TransactScoped(ctx, q.work.pool, "take safety custody before independent-root history settles", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-			if err := store.LockAdmission(ctx, tx); err != nil {
-				return err
-			}
-			if err := q.checkIndependentRoot(ctx, tx, pin); err != nil {
-				return err
-			}
+		if err := q.transactIndependentRoot(ctx, "take safety custody before independent-root history settles", pin, func(ctx context.Context, tx pgx.Tx) error {
 			current, err := stopCustody.mark(ctx, tx, q.work.records)
 			if err != nil || current == nil {
 				return err
@@ -384,17 +364,7 @@ func (q *taskIssueQueue) takeIndependentSafetyStops(ctx context.Context, pin *or
 			if err := q.work.engine.ApplyTaskSafetyStop(ctx, tx, *current, fact); err != nil {
 				return err
 			}
-			if err := settle(ctx, tx); err != nil {
-				return err
-			}
-			next, err := q.readIndependentRootPin(ctx, tx, pin.issue.Key)
-			if err != nil {
-				return err
-			}
-			if next != nil {
-				pg.OnCommit(ctx, func() { pin.advance(next) })
-			}
-			return nil
+			return settle(ctx, tx)
 		}); err != nil {
 			if errors.Is(err, errTaskStopOutdated) {
 				q.work.log.Info("issue worker: a stop older than the issue's current run leaves that run", "issue", fact.Key,
