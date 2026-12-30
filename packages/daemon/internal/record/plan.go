@@ -1486,9 +1486,14 @@ func (s *Postgres) IssuesWithAgentWaiters(ctx context.Context, tx pgx.Tx, keys [
 	return waited, nil
 }
 
+// IssuesWithJoinWaiters reads which of keys hold a running task whose step waits for its join, the wait an
+// older release left for the boot's legacy join recovery. An issue with a task_workflow_imports row is left
+// out: the upgrade staged it for the native import, which owns its tasks from then on, and no path gives it
+// back to the positional workflow.
 func (s *Postgres) IssuesWithJoinWaiters(ctx context.Context, tx pgx.Tx, keys []string) ([]string, error) {
 	rows, err := tx.Query(ctx, `select i.key from issues i where i.key = any($1::text[]) and exists (select 1 from plan_tasks t
-		where t.issue = i.key and t.generation = i.generation and t.state = $2 and t.step_wait = $3) order by i.key`, keys, string(TaskRunning), string(StepWaitJoin))
+		where t.issue = i.key and t.generation = i.generation and t.state = $2 and t.step_wait = $3)
+		and not exists (select 1 from task_workflow_imports m where m.issue = i.key) order by i.key`, keys, string(TaskRunning), string(StepWaitJoin))
 	if err != nil {
 		return nil, fmt.Errorf("read which of %d issues hold a step that waits for its join: %w", len(keys), err)
 	}
