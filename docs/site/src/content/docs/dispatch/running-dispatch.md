@@ -109,6 +109,7 @@ It logs an error, `dispatch outbox: role sends are not taken`, when somebody has
 
 Dispatch writes each of these lines once a minute at most, and `count` is how many sends the line stands for.
 To go back, set `listener`: the waiting messages then go out that way.
+After that, the comment on an undelivered event that Dispatch first sent at `service` can say that the event did not arrive when it did: at `listener` Dispatch does not count a `service` try whose answer it lost.
 
 People sign in through a Cognito sign-in pool or with Google directly by default, and Dispatch
 names each person by their lowercase email. `DISPATCH_IDENTITY=iap` names people from the
@@ -646,6 +647,7 @@ For `gcp:Dispatch` at one replica or with `replaceUnderHold`, and a single-task 
 
 At `DISPATCH_ROLE_DELIVERY=service`, `/readyz` of a process with the `worker` role also answers `503`, with `role_service_replies` in `missing`, while NATS has not yet admitted the subscription that the role service's answers arrive on, or refuses it.
 The process waits up to five seconds for that answer at its start.
+Before the process first reaches NATS it has asked for no subscription, so `/readyz` does not name it, and the server serves.
 Once NATS has admitted the subscription, `/readyz` does not name it again: a right that goes away later takes no server out.
 Whenever NATS refuses it, Dispatch logs the error `dispatch: NATS access is missing` once a minute, with `role_service_replies` in `access` and NATS's words in `error`.
 

@@ -221,12 +221,14 @@ func TestTheServerStartHandsEveryConnectionTheSeedItReadOnce(t *testing.T) {
 		process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
 			NATSURL:       natsURL,
 			SkipProvision: true,
-			Env:           map[string]string{"NATS_NKEY_SEED_FILE": fifoPath},
+			Env: map[string]string{
+				"NATS_NKEY_SEED_FILE": fifoPath, roleDeliverySetting: roleDeliveryService, machineIDSetting: "example-dispatch",
+			},
 		})
 		if err := testwait.Receive(t, "the FIFO's one writer to finish", writeErr); err != nil {
 			t.Fatalf("write the seed to the FIFO: %v", err)
 		}
-		for _, name := range []string{"dispatch", "dispatch-outbox", "dispatch-agent-stream", "dispatch-rooms", "dispatch-ci-intake", "dispatch-ci-record-watch", "dispatch-legion-intake"} {
+		for _, name := range []string{"dispatch", "dispatch-outbox", "dispatch-agent-stream", "dispatch-rooms", "dispatch-ci-intake", "dispatch-ci-record-watch", "dispatch-legion-intake", roleServiceConnection} {
 			process.awaitLoggedLine(t, logLine("envoy nats connected", "name", name))
 		}
 		process.awaitLoggedLine(t, logLine("dispatch: listening"))

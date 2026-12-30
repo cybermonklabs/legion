@@ -6,13 +6,15 @@ body: |-
   `ENVOY_MACHINE_ID`, Dispatch's id in the NATS auth service, one word with no dot. Without that id, or
   with `DISPATCH_NATS_DISABLED=1`, the server, `config check` and `migrate` stop and name the setting. At
   `service`, a message that the role service does not take waits and is sent again. It never goes to the
-  listener instead. To go back, set `listener`: the waiting messages then go out that way. Where a
-  comment mentions a session that also holds the role, and the setting changes in between, that session
-  can see the comment twice.
+  listener instead. To go back, set `listener`: the waiting messages then go out that way. The comment on
+  an undelivered event that was first sent at `service` can then say that it did not arrive when it did.
+  Where a comment mentions a session that also holds the role, and the setting changes in between, that
+  session can see the comment twice.
 
   A process with the `worker` role sends the messages, on a NATS connection of its own, and it waits up
-  to five seconds at its start for NATS to admit the subscription for the answers. While NATS has never
-  admitted it, `/readyz` answers `503` and names `role_service_replies`. `/healthz` gains
+  to five seconds at its start for NATS to admit the subscription for the answers. Once the
+  process has reached NATS, `/readyz` answers `503` and names `role_service_replies` until NATS admits it
+  for the first time. Before that connection, `/readyz` does not name it. `/healthz` gains
   `role_delivery`, the value of the setting, and `role_service_replies`: `not_connected`, `pending`,
   `confirmed`, `refused`, or `null` in a process that asks the role service nothing. Neither changes the
   status of `/healthz`.

@@ -143,6 +143,18 @@ func (rig *servedRig) pass(t *testing.T) {
 	rig.outbox.scan(t.Context(), unfenced{})
 }
 
+// passWithNoRecord is a pass of a process that is gone once its sends have left: none of them is recorded.
+func (rig *servedRig) passWithNoRecord(t *testing.T) {
+	t.Helper()
+	rig.exec(t, `
+		create function refuse_the_record() returns trigger language plpgsql as $$ begin raise exception 'the process is gone'; end $$;
+		create trigger refuse_the_record before update on delivery_intents for each row
+		when (new.attempt_count > old.attempt_count or new.state <> old.state) execute function refuse_the_record()
+	`)
+	rig.pass(t)
+	rig.exec(t, `drop trigger refuse_the_record on delivery_intents; drop function refuse_the_record()`)
+}
+
 func (rig *servedRig) age(t *testing.T, by time.Duration) {
 	t.Helper()
 	rig.exec(t, `update events set created_at = created_at - $1::interval`, by)
@@ -320,6 +332,23 @@ func TestEachEndOfARoleSendIsTold(t *testing.T) {
 		{"expired after a try that never left", func(t *testing.T, rig *servedRig, write func(*testing.T) sentPost) sentPost {
 			rig.told.tell(rolesend.Answer{Outcome: rolesend.NotSent})
 			post := write(t)
+			rig.pass(t)
+			return post
+		}, []string{notDelivered, "(`expired`)", sendAgain}},
+		{"expired after a failed try and one that left no record", func(t *testing.T, rig *servedRig, write func(*testing.T) sentPost) sentPost {
+			rig.told.tell(unavailable)
+			post := write(t)
+			rig.pass(t)
+			rig.passWithNoRecord(t)
+			if sends := len(rig.askedFor(post)); sends != 2 {
+				t.Fatalf("the %s was sent %d times, want 2", post.kind, sends)
+			}
+			return post
+		}, []string{mayBeThere, "(`expired`), but an earlier try may have arrived", lookFirst}},
+		{"expired after a failed try and one that never left", func(t *testing.T, rig *servedRig, write func(*testing.T) sentPost) sentPost {
+			rig.told.tell(rolesend.Answer{Outcome: rolesend.NotSent}, unavailable)
+			post := write(t)
+			rig.pass(t)
 			rig.pass(t)
 			return post
 		}, []string{notDelivered, "(`expired`)", sendAgain}},

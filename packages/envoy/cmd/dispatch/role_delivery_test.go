@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -139,7 +140,7 @@ func TestARoleSendGetsItsAnswerUnderItsReplyPrefix(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			client, err := connectRoleService(boot.RoleCaller, []string{hub.URL()}, testnats.SeedOnly(seed))
+			client, err := connectRoleService(boot.RoleCaller, []string{hub.URL()}, testnats.SeedOnly(seed), natscred.EnvironmentCredential(testnats.SeedOnly(seed)))
 			if err != nil {
 				t.Fatalf("connect Dispatch to the role service: %v", err)
 			}
