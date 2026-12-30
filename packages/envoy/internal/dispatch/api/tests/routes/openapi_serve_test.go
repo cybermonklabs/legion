@@ -8,18 +8,18 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 func TestServedOpenAPIDocument(t *testing.T) {
@@ -45,7 +45,7 @@ func TestServedOpenAPIDocument(t *testing.T) {
 			return parameter.In == "header" && parameter.Name == contracts.IdempotencyKeyHeader && parameter.Required
 		})
 		if !mounted || !requiredKey {
-			t.Fatalf("%s must be mounted with a required Idempotency-Key header", reportWriteRow)
+			t.Fatalf("%s must be mounted with a required Idempotency-Key header", callerfixture.ReportWriteRow)
 		}
 		oldPath := strings.TrimPrefix(apitest.LatestReportReadRow, "GET ")
 		if _, mounted := operations[oldPath]["put"]; mounted {

@@ -6,21 +6,19 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"testing/iotest"
-
-	"github.com/google/uuid"
-
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/app"
 )
 
 type layerRefusal struct {
@@ -33,7 +31,7 @@ type layerRefusal struct {
 
 func TestEachLayersRefusalIsAmongItsOperationsCodes(t *testing.T) {
 	t.Parallel()
-	tour := testserver.NewRouteTourServing(t, registerGitHubRoutes)
+	tour := testserver.NewRouteTourServing(t, callerfixture.RegisterGitHubRoutes)
 	_, document := testserver.ReadOpenAPI(t, app.RenderOpenAPI, core.ApiV2ForTest)
 	asPerson := func(request *http.Request) *http.Request {
 		request.Header.Set("X-Dispatch-User", "alice")

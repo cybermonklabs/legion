@@ -3,14 +3,14 @@
 package routes_test
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 	"maps"
 	"net/http"
 	"slices"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 // routeInventory is a value that a walk takes, so a test can give one walk a module's routes and rows
@@ -36,7 +36,7 @@ func tableInventory(t *testing.T, routes []core.ApiRouteForTest) routeInventory 
 	maps.Copy(drives, testserver.ReadRowDrives)
 	return routeInventory{
 		routes:   routes,
-		register: registerGitHubRoutes,
+		register: callerfixture.RegisterGitHubRoutes,
 		document: testserver.CommittedOpenAPIOf(t, core.ApiV2ForTest),
 		moduleRows: moduleRows{
 			tour: testserver.TourSteps(), drives: drives, asOf: testserver.AsOfEqualityRows,

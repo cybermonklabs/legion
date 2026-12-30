@@ -5,6 +5,11 @@ package routes_test
 import (
 	"context"
 	"fmt"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -14,11 +19,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 const driveRowsVariable = "DISPATCH_READ_DRIVE_ROWS"
@@ -144,7 +144,7 @@ func drivenRows(t *testing.T, inventory routeInventory, class routing.ReadWrites
 // If this test fails because it is brittle, delete it.
 func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter(t *testing.T) {
 	t.Parallel()
-	everyReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter(t, tableInventory(t, composedTable(true)))
+	everyReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter(t, tableInventory(t, callerfixture.ComposedTable(true)))
 }
 
 func everyReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter(t *testing.T, inventory routeInventory) {
@@ -191,7 +191,7 @@ const driveWorlds = 2
 // the row's rows before it and one after.
 func TestEveryGETThatWritesMakesItsWrite(t *testing.T) {
 	t.Parallel()
-	everyGETThatWritesMakesItsWrite(t, tableInventory(t, composedTable(true)))
+	everyGETThatWritesMakesItsWrite(t, tableInventory(t, callerfixture.ComposedTable(true)))
 }
 
 func everyGETThatWritesMakesItsWrite(t *testing.T, inventory routeInventory) {

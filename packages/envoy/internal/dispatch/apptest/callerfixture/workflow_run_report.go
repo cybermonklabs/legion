@@ -1,11 +1,11 @@
 //go:build testhooks
 
-package routes_test
+package callerfixture
 
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
 
 const (
-	reportWriteRow = "PUT /api/v2" + apitest.RunReportSubmissionPattern
+	ReportWriteRow = "PUT /api/v2" + apitest.RunReportSubmissionPattern
 )

@@ -4,16 +4,16 @@ package routes_test
 
 import (
 	"context"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
+	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 )
 
 // TestEveryV2CreateStoresItsNode holds each /api/v2 route v2CreateCalls holds to leaving no row of
@@ -24,7 +24,7 @@ import (
 // any row left without a node, with no project, or with another than its row's.
 func TestEveryV2CreateStoresItsNode(t *testing.T) {
 	t.Parallel()
-	everyV2CreateStoresItsNode(t, tableInventory(t, composedTable(true)))
+	everyV2CreateStoresItsNode(t, tableInventory(t, callerfixture.ComposedTable(true)))
 }
 
 func everyV2CreateStoresItsNode(t *testing.T, inventory routeInventory) {

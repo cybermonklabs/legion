@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 
 # gazelle:build_tags testhooks
 
@@ -73,4 +73,29 @@ go_test(
         "@com_github_danielgtaylor_huma_v2//:huma",
         "@com_github_jackc_pgx_v5//pgconn",
     ],
+)
+
+# keep
+go_tagged_test(
+    name = "app_required_members_test",
+    size = "small",
+    timeout = "short",
+    data = [
+        "//packages/envoy/cmd/dispatch:dispatch_test_plain",
+        "//packages/envoy/internal/dispatch/asof:testdata/absent-fields.json",
+    ] + glob(
+        ["testdata/required-members-mismatches.txt"],
+        allow_empty = True,
+    ),
+    deadline = 60,
+    env = {"ENVOY_TEST_BINARIES": json.encode([{
+        "binaries": [{
+            "flags": ["-tags", "testhooks"],
+            "path": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
+        }],
+        "command": "envoy-dispatch",
+    }])},
+    of = ":app_test",
+    services = ["postgres"],
+    tag = "testhooks",
 )
