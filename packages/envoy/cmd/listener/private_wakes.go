@@ -310,7 +310,7 @@ func (u *unsentWakes) first(interval time.Time, reason, key, projects string) (c
 		u.unnamed = false
 	}
 	_, counted := u.counted[digest]
-	if !counted && len(u.counted) < unsentWakesKept {
+	if !counted {
 		u.counted[digest] = struct{}{}
 	}
 	if _, logged := u.logged[line]; !logged {
