@@ -642,7 +642,8 @@ ${storeDeletes.map((entry) => `        UNION SELECT ${sqlLiteral(entry.table)}::
  * whose declared class is not the one its writers give it, a table both ordinary and ALWAYS
  * triggers write, a member of the set an ALWAYS or REPLICA trigger writes during the restore, a
  * rebuilt table that is a member or that no ALWAYS trigger alone writes, and a notice
- * restoreNotices (e2e/harness-postgres.ts) misses or holds with no trigger sending it.
+ * restoreNotices (e2e/harness-postgres.ts) misses, holds with no trigger sending it, or sends for
+ * other tables than those whose ordinary triggers send it.
  */
 export async function readSnapshotClasses(): Promise<{
   readonly lines: readonly string[];
@@ -702,7 +703,14 @@ export async function readSnapshotClasses(): Promise<{
       );
     }
   }
-  const declared = new Set(restoreNotices.map((notice) => `${notice.channel} ${notice.payload}`));
+  // Each notice's tables, as restoreNotices names them: the restore sends a notice only where its
+  // snapshot holds one of them.
+  const declared = new Map(
+    restoreNotices.map((notice) => [
+      `${notice.channel} ${notice.payload}`,
+      ("from" in notice ? [notice.from] : [...notice.tables]).sort().join(" "),
+    ])
+  );
   const sent = new Set<string>();
   for (const notice of reading.notices) {
     if (notice.channel === undefined) {
@@ -714,11 +722,21 @@ export async function readSnapshotClasses(): Promise<{
     const key = `${notice.channel} ${notice.payload}`;
     sent.add(key);
     lines.push(`NOTICE ${key} (${notice.by})`);
-    if (!declared.has(key)) {
+    const named = declared.get(key);
+    // notice.by names each trigger that sends it as <table>.<trigger>.
+    const tables = [...new Set(notice.by.split(" ").map((by) => by.split(".")[0] ?? ""))]
+      .sort()
+      .join(" ");
+    if (named === undefined) {
       faults.push(`restoreNotices misses pg_notify(${notice.call}), which ${notice.by} send`);
+    } else if (named !== tables) {
+      faults.push(
+        `restoreNotices sends ${key} for the tables ${named}, and the ordinary triggers that ` +
+          `send it are on ${tables}`
+      );
     }
   }
-  for (const key of declared) {
+  for (const key of declared.keys()) {
     if (!sent.has(key)) {
       faults.push(`restoreNotices holds ${key}, which no ordinary trigger of the set sends`);
     }

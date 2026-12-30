@@ -893,19 +893,38 @@ export type KeptClass = "restored" | "fires" | "server";
  * some writes only by such a notice: the delivery workers, for one, read delivery_settings again
  * only when dispatch_delivery_settings arrives (internal/dispatch/delivery/settings_cache.go), so
  * without it they would keep the settings of the row before. Each entry is a pg_notify call of a
- * trigger function as the catalog spells it, its whitespace folded to one space: a payload that
- * is a string literal is sent once, since PostgreSQL delivers a channel's equal payloads of one
- * transaction once; a payload that reads the trigger's row (`new.`) is sent for each row of the
- * table `from` names, read under the alias `new`, after the load. block-state.e2e.ts's first row
- * reads the catalog's calls (readSnapshotCatalog, below) and fails on one this list misses or on
- * an entry no trigger sends.
+ * trigger function as the catalog spells it, its whitespace folded to one space. A payload that
+ * is a string literal is sent once, and only where the snapshot holds one of `tables`, the tables
+ * whose ordinary triggers make the call; PostgreSQL delivers a channel's equal payloads of one
+ * transaction once. A payload that reads the trigger's row (`new.`) is sent for each row the
+ * restore put back into the table `from` names, read from the snapshot's copy under the alias
+ * `new`. block-state.e2e.ts's first row reads the catalog's calls (readSnapshotCatalog, below) and
+ * fails on one this list misses, on an entry no trigger sends, and on other tables than those
+ * whose triggers send it.
  */
 export type RestoreNotice =
-  | { readonly channel: string; readonly payload: `'${string}'` }
+  | {
+      readonly channel: string;
+      readonly payload: `'${string}'`;
+      readonly tables: readonly string[];
+    }
   | { readonly channel: string; readonly payload: string; readonly from: string };
 
 export const restoreNotices: readonly RestoreNotice[] = [
-  { channel: "delivery_changes", payload: "''" },
+  {
+    channel: "delivery_changes",
+    payload: "''",
+    tables: [
+      "delivery_pull_requests",
+      "delivery_run_jobs",
+      "delivery_runs",
+      "delivery_session_group_members",
+      "delivery_session_groups",
+      "delivery_settings",
+      "issue_facts",
+      "issue_filings",
+    ],
+  },
   {
     channel: "delivery_freshness",
     from: "delivery_settings",
@@ -913,30 +932,78 @@ export const restoreNotices: readonly RestoreNotice[] = [
       "json_build_object( 'last_event_at', new.last_event_at, 'last_reconcile_at', " +
       "new.last_reconcile_at, 'last_error', left(new.last_error, 1000))::text",
   },
-  { channel: "dispatch_block_schema", payload: "''" },
-  { channel: "dispatch_broker_revocations", payload: "''" },
-  { channel: "dispatch_check_states_owed", payload: "''" },
-  { channel: "dispatch_check_states_owed", payload: "'review_checks'" },
-  { channel: "dispatch_delivery_intents", payload: "''" },
-  { channel: "dispatch_delivery_settings", payload: "''" },
-  { channel: "dispatch_edit_notices", payload: "''" },
-  { channel: "dispatch_embeddings", payload: "''" },
-  { channel: "dispatch_events", payload: "''" },
-  { channel: "dispatch_excerpts_owed", payload: "''" },
+  { channel: "dispatch_block_schema", payload: "''", tables: ["graph_nodes"] },
+  { channel: "dispatch_broker_revocations", payload: "''", tables: ["machine_login_revocations"] },
+  {
+    channel: "dispatch_check_states_owed",
+    payload: "''",
+    tables: [
+      "artifact_reviews",
+      "artifact_versions",
+      "check_result_retractions",
+      "check_results",
+      "check_state_serials",
+      "check_states_owed",
+      "ci_check_map_heads",
+      "document_blocks",
+      "issue_external_links",
+      "issue_role_session_holders",
+      "merge_bot_pull_request_claims",
+      "merge_window_repositories",
+      "pull_request_former_heads",
+      "pull_request_heads",
+      "pull_request_window_facts",
+    ],
+  },
+  {
+    channel: "dispatch_check_states_owed",
+    payload: "'review_checks'",
+    tables: ["ci_head_evidence"],
+  },
+  { channel: "dispatch_delivery_intents", payload: "''", tables: ["delivery_intents"] },
+  { channel: "dispatch_delivery_settings", payload: "''", tables: ["delivery_settings"] },
+  { channel: "dispatch_edit_notices", payload: "''", tables: ["document_edit_notices"] },
+  { channel: "dispatch_embeddings", payload: "''", tables: ["artifact_versions", "issues"] },
+  { channel: "dispatch_events", payload: "''", tables: ["events", "search_items_queue"] },
+  { channel: "dispatch_excerpts_owed", payload: "''", tables: ["refs"] },
   { channel: "dispatch_github_read_attempts", from: "github_read_attempts", payload: "new.read" },
-  { channel: "dispatch_merge_window", payload: "''" },
-  { channel: "dispatch_rank_orders", payload: "''" },
-  { channel: "dispatch_task_progress_owed", payload: "''" },
+  {
+    channel: "dispatch_merge_window",
+    payload: "''",
+    tables: [
+      "merge_window_dispatch_changes",
+      "merge_window_events",
+      "merge_window_merge_groups",
+      "merge_window_repositories",
+      "pull_request_event_window_checks",
+      "pull_request_reviews",
+      "pull_request_window_checks",
+      "pull_request_window_facts",
+    ],
+  },
+  { channel: "dispatch_rank_orders", payload: "''", tables: ["delivery_rank_order_wakes"] },
+  {
+    channel: "dispatch_task_progress_owed",
+    payload: "''",
+    tables: ["artifact_versions", "issues"],
+  },
 ];
 
-function restoreNoticeStatements(): string {
+// The restore's notices for the snapshot in the schema `at`: e2e_tables names each table it put
+// back, and its copy column the snapshot's copy of that table's rows (null where it held none).
+function restoreNoticeStatements(at: string): string {
   return restoreNotices
     .map((notice) =>
       "from" in notice
-        ? `        IF to_regclass(${quoted(notice.from)}) IS NOT NULL THEN
-          PERFORM pg_notify(${quoted(notice.channel)}, ${notice.payload}) FROM ${notice.from} AS new;
+        ? `        SELECT copy INTO notice_copy FROM ${at}.e2e_tables WHERE name = ${quoted(notice.from)};
+        IF notice_copy IS NOT NULL THEN
+          EXECUTE format('SELECT pg_notify(%L, %s) FROM %s AS new', ${quoted(notice.channel)},
+            ${quoted(notice.payload)}, notice_copy);
         END IF;`
-        : `        PERFORM pg_notify(${quoted(notice.channel)}, ${notice.payload});`
+        : `        IF EXISTS (SELECT FROM ${at}.e2e_tables
+            WHERE name IN (${notice.tables.map(quoted).join(", ")})) THEN
+          PERFORM pg_notify(${quoted(notice.channel)}, ${notice.payload});
+        END IF;`
     )
     .join("\n");
 }
@@ -1138,8 +1205,9 @@ export function restoreStatements(
         RAISE LOG 'restore: sequences % ms', ${elapsed};
         phase_start := clock_timestamp();
         -- The notices the ordinary triggers of these tables would have sent for the deletes and
-        -- inserts above (restoreNotices says why); each is delivered at the commit.
-${restoreNoticeStatements()}`,
+        -- inserts above, for the tables of this snapshot alone (restoreNotices says why); each is
+        -- delivered at the commit.
+${restoreNoticeStatements(at)}`,
     declare: `snap record;
         snap_sequence record;
         table_start timestamptz;
@@ -1147,7 +1215,8 @@ ${restoreNoticeStatements()}`,
         deletes text;
         tables int := 0;
         reloaded bigint := 0;
-        slowest text[] := '{}';`,
+        slowest text[] := '{}';
+        notice_copy text;`,
     prelude: `
         PERFORM set_config('session_replication_role', 'replica', true);
         SELECT array_agg(rel::regclass ORDER BY ord) INTO locked

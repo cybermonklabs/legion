@@ -6,6 +6,7 @@ import { hostTool } from "@legion/test-fixtures/host-tools";
 import * as api from "../api";
 import {
   interleavedWriter,
+  restoreNotices,
   snapshotBlock,
   snapshotDifference,
   snapshotRowCount,
@@ -334,6 +335,7 @@ test("an array with a property beside its elements, or another shape JSON drops 
 });
 
 async function listening(channels: readonly string[]): Promise<{
+  /** The notices printed since the listener started or since the call before, in order. */
   readonly heard: () => Promise<{ channel: string; payload: string }[]>;
   readonly close: () => void;
 }> {
@@ -375,11 +377,37 @@ async function listening(channels: readonly string[]): Promise<{
       while (![...out.matchAll(notices)].some(([, channel]) => channel === done)) {
         await answered("");
       }
-      return [...out.matchAll(notices)]
+      const heard = [...out.matchAll(notices)]
         .map(([, channel = "", payload = ""]) => ({ channel, payload }))
         .filter(({ channel }) => channel !== done);
+      out = "";
+      return heard;
     },
   };
+}
+
+const deliverySettings = [
+  `create table delivery_settings (id int primary key, deploy_repo text not null,
+     last_event_at timestamptz, last_reconcile_at timestamptz, last_error text)`,
+  `create function delivery_settings_changed() returns trigger language plpgsql as $$
+   begin
+     perform pg_notify('dispatch_delivery_settings', '');
+     if tg_op <> 'DELETE' then
+       perform pg_notify('delivery_freshness', json_build_object(
+         'last_event_at', new.last_event_at, 'last_reconcile_at', new.last_reconcile_at,
+         'last_error', left(new.last_error, 1000))::text);
+     end if;
+     return null;
+   end $$`,
+  `create trigger delivery_settings_changed after insert or update or delete on delivery_settings
+     for each row execute function delivery_settings_changed()`,
+];
+
+// Each channel a restore can send on (restoreNotices), so a listener hears any notice it sends.
+const noticeChannels = [...new Set(restoreNotices.map(({ channel }) => channel))];
+
+function tableSet(table: string, scenario = "NULL::text"): string {
+  return `SELECT '${table}'::regclass AS rel, false AS row_locked, ${scenario} AS scenario`;
 }
 
 test.skipIf(!live)(
@@ -389,27 +417,11 @@ test.skipIf(!live)(
       // The restore's lock list reads schema_migrations (recordedTables); the toy test above may
       // not have run before this one.
       "create table if not exists schema_migrations (version bigint primary key)",
-      `create table delivery_settings (id int primary key, deploy_repo text not null,
-         last_event_at timestamptz, last_reconcile_at timestamptz, last_error text)`,
-      `create function delivery_settings_changed() returns trigger language plpgsql as $$
-       begin
-         perform pg_notify('dispatch_delivery_settings', '');
-         if tg_op <> 'DELETE' then
-           perform pg_notify('delivery_freshness', json_build_object(
-             'last_event_at', new.last_event_at, 'last_reconcile_at', new.last_reconcile_at,
-             'last_error', left(new.last_error, 1000))::text);
-         end if;
-         return null;
-       end $$`,
-      `create trigger delivery_settings_changed after insert or update or delete on delivery_settings
-         for each row execute function delivery_settings_changed()`,
+      ...deliverySettings,
       "insert into delivery_settings values (1, 'acme/seeded', '2026-01-02T03:04:05Z', null, 'seeded')"
     );
     const schema = "e2e_block_00000000000000bb";
-    await snapshotBlock(
-      schema,
-      "SELECT 'delivery_settings'::regclass AS rel, false AS row_locked, NULL::text AS scenario"
-    );
+    await snapshotBlock(schema, tableSet("delivery_settings"));
     await sql("update delivery_settings set deploy_repo = 'acme/row', last_error = 'the row'");
     const listener = await listening(["dispatch_delivery_settings", "delivery_freshness"]);
     try {
@@ -432,6 +444,61 @@ test.skipIf(!live)(
         `DROP SCHEMA IF EXISTS ${schema} CASCADE`,
         "drop table delivery_settings",
         "drop function delivery_settings_changed()"
+      );
+    }
+  }
+);
+
+test.skipIf(!live)(
+  "a restore sends only the notices of the tables its snapshot holds, and a row's notice only for the rows it puts back",
+  async () => {
+    await sql(
+      "create table if not exists schema_migrations (version bigint primary key)",
+      ...deliverySettings,
+      "create table github_read_attempts (read text primary key)",
+      `create function github_read_attempts_notify() returns trigger language plpgsql as $$
+       begin
+         perform pg_notify('dispatch_github_read_attempts', new.read);
+         return null;
+       end $$`,
+      `create trigger github_read_attempts_notify after insert or update on github_read_attempts
+         for each row execute function github_read_attempts_notify()`,
+      "create table e2e_notice_rows (id int primary key)",
+      "insert into delivery_settings (id, deploy_repo) values (1, 'acme/seeded')",
+      "insert into github_read_attempts values ('kept'), ('seeded')",
+      "insert into e2e_notice_rows values (1)"
+    );
+    const rowsOnly = "e2e_block_00000000000000cc";
+    const readsOnly = "e2e_block_00000000000000dd";
+    await snapshotBlock(rowsOnly, tableSet("e2e_notice_rows"));
+    await snapshotBlock(readsOnly, tableSet("github_read_attempts", "'read <> ''kept'''"));
+    await sql(
+      "insert into e2e_notice_rows values (2)",
+      "insert into github_read_attempts values ('row')"
+    );
+    const listener = await listening(noticeChannels);
+    try {
+      await restoreBlock(rowsOnly);
+      expect(await sql("select string_agg(id::text, ' ' order by id) from e2e_notice_rows")).toBe(
+        "1"
+      );
+      // No table any notice comes from is in this snapshot: delivery_settings and
+      // github_read_attempts hold rows, and the restore touched neither.
+      expect(await listener.heard()).toEqual([]);
+      await restoreBlock(readsOnly);
+      expect(
+        await sql("select string_agg(read, ' ' order by read) from github_read_attempts")
+      ).toBe("kept seeded");
+      // The restore put back 'seeded' alone: 'kept' is outside the snapshot's rows.
+      expect(await listener.heard()).toEqual([
+        { channel: "dispatch_github_read_attempts", payload: "seeded" },
+      ]);
+    } finally {
+      listener.close();
+      await sql(
+        `DROP SCHEMA IF EXISTS ${rowsOnly}, ${readsOnly} CASCADE`,
+        "drop table delivery_settings, github_read_attempts, e2e_notice_rows",
+        "drop function delivery_settings_changed(), github_read_attempts_notify()"
       );
     }
   }

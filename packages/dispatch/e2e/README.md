@@ -26,7 +26,7 @@ Before running Playwright directly, run `bun run build:contracts` once.
 Rows that share a seed and write to the database can use `test.use({ seededByBlock: true })` and call `blockState(seed)` before using the seed.
 The fixture copies the seeded tables and sequence values into a snapshot schema in the worker's database.
 Before each later row, it quiesces live document work, restores those tables in place, and clears server caches that depend on the restored data.
-The restore turns ordinary triggers off, so at its end it sends the notices they would have sent (`restoreNotices` in `e2e/harness-postgres.ts`).
+The restore turns ordinary triggers off, so at its end it sends the notices they would have sent for the tables of its snapshot (`restoreNotices` in `e2e/harness-postgres.ts`).
 Each row uses its own browser context and replays any fake service state declared by the seed.
 `foot-sweep.e2e.ts` uses block states, and `block-state.e2e.ts` checks the restore lifecycle and, against the migrated schema's catalog, the class of each table the reset keeps and the restore's notices.
 
