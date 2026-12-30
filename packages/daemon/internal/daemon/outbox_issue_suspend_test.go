@@ -841,43 +841,18 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 			t.Fatalf("%d supervise/issue_suspend rows of the parked child remain, want the declined start finished with the park's own", left)
 		}
 
-		applyFact(t, rig.pool, "dispatch", "child-todo", intake.DispatchIssue{Key: child.Key, ResolvedRepo: child.Repo, Seq: 3, Type: "issue.updated", Status: "todo", Title: child.Title, Parent: rig.root.Key, Rank: "V"}, rig.engine, rig.admission)
-		back := readIssue(t, rig.pool, child.Key)
-		if back == nil {
-			t.Fatalf("the re-entered child %s is gone from the records", child.Key)
+		started := rig.reopenChildAndStartPlanner(t, child)
+		if started.ResumeFile != "" || started.ResumeSession != "" || started.ResumeSessionID != "" {
+			t.Fatalf("the re-entered child's first planning task asked its launcher to resume a prior session: %q, %q, %q",
+				started.ResumeFile, started.ResumeSession, started.ResumeSessionID)
 		}
-		if back.Generation != child.Generation+1 || back.Phase != phase.Planning || back.Tree != rig.root.Key {
-			t.Fatalf("the re-entered child = %s at generation %d in tree %s, want its first phase at generation %d under the tree it was parked in",
-				back.Phase, back.Generation, back.Tree, child.Generation+1)
-		}
-		queued := startRequestsOf(t, rig.pool, child.Key)
-		if len(queued) != 2 {
-			t.Fatalf("the re-entry queued %d starts, want the child's architect's and the one of the planner's first phase: %+v", len(queued), queued)
-		}
-		readmission := record.Readmission{Issue: child.Key, Seq: 3}
-		if row := queued[0]; !reflect.DeepEqual(row, record.SuperviseRequest{Op: "start", Tree: rig.root.Key, Role: claim.RoleArchitect, Generation: back.Generation,
-			Readmission: &readmission}) {
-			t.Fatalf("the re-entry's first start = %+v (re-admission %v), want the plain start of the child's own architect at generation %d naming the re-admission %+v",
-				row, row.Readmission, back.Generation, readmission)
-		}
-		if row := queued[1]; row.Role != claim.RolePlanner || row.Generation != back.Generation || row.Phase != phase.Planning || row.ResumeTask {
-			t.Fatalf("the re-entry queued %+v, want a start of the planner at %s generation %d carrying no resume of the old run", row, phase.Planning, back.Generation)
-		}
-		if row := queued[1]; row.Task == "" || row.Entry == 0 {
-			t.Fatalf("the re-entry's start = %+v, want it carrying the phase's own task at the entry the transition raised", row)
-		}
-
-		stopController := rig.api.runSuspensionOnly(t)
-		rig.run("the re-entered child's branch and status")
-		rig.run("the re-entered child's planner start")
-		stopController()
 		if !slices.Contains(rig.api.created, child.sandbox) {
 			t.Fatalf("the re-entered child's start created %v, want the Sandbox %s built again: the way back is the way in", rig.api.created, child.sandbox)
 		}
 		if uid := rig.api.uid(child.sandbox); uid == "" || uid == "sandbox-uid-child" {
 			t.Fatalf("the re-entered child's Sandbox uid = %q, want one other than the Sandbox its park deleted", uid)
 		}
-		if got := rig.storedClaim("legion-legion-legion-209-planner"); got.LastStartRow == 0 || got.SessionFile != "" {
+		if got := rig.storedClaim(mustClaimToken(t, child.Key, claim.RolePlanner)); got.Session != "" || got.SessionFile != "" {
 			t.Fatalf("the re-entered child's planner = %+v, want a fresh launch of the new run's first phase", got)
 		}
 		if got := rig.storedClaim(child.suspended.Token); got.LastStartRow != 0 || got.State != supervise.StateQueued || got.Session != child.suspended.Session {
