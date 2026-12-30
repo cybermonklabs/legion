@@ -187,7 +187,7 @@ func answerWithoutAPath(kind string) string {
 		scope = "read"
 	}
 	return "200 map[Cache-Control:[no-store] Content-Type:[application/json; charset=utf-8] Pragma:[no-cache]]\n" +
-		`{"access_token":0,` + credential + `"expires_in":0,"issued_token_type":"urn:ietf:params:oauth:token-type:access_token","scope":"` + scope + `","token_type":"DPoP"}`
+		`{"access_token":0,"authority":` + tradeAuthorities[kind].text() + `,` + credential + `"expires_in":0,"issued_token_type":"urn:ietf:params:oauth:token-type:access_token","scope":"` + scope + `","token_type":"DPoP"}`
 }
 
 func TestAClientThatSendsNoPathFieldIsAnsweredAsWithoutTheQuestion(t *testing.T) {
@@ -683,7 +683,7 @@ func TestAnIntrospectionThatAsksIsAnsweredTheStoredPathAndTheHubsJudgement(t *te
 	const install = "example-program 1.2.3 or later"
 	var paths storedPaths
 	f := newExchangeFixture(t, func(c *oauth.Config) {
-		c.Paths = oauth.PathSettings{Stored: paths.stored, Install: install}
+		c.Paths.Stored, c.Paths.Install = paths.stored, install
 	})
 	mint := func(t *testing.T, change func(*oauthstore.MintedGrant)) string {
 		t.Helper()

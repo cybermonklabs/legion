@@ -10,6 +10,7 @@ import {
   EditorMenu,
   insertControl,
   type MenuChoice,
+  onMenuControlResize,
   positionMenuControl,
   registerMenuShortcut,
 } from "./editor-menu";
@@ -41,6 +42,7 @@ class InsertMenu {
   private readonly input: HTMLInputElement;
   private readonly choices: readonly MenuChoice[];
   private readonly unregisterShortcut: () => void;
+  private readonly stopWatchingSize: () => void;
   private opened: (Place & { menu: EditorMenu }) | undefined;
   private chosenLine: string | null = null;
 
@@ -70,6 +72,7 @@ class InsertMenu {
     view.dom.addEventListener("focus", this.update);
     view.dom.addEventListener("blur", this.update);
     this.update();
+    this.stopWatchingSize = onMenuControlResize(view, this.button, this.update);
   }
 
   open(trigger: Place["trigger"]): boolean {
@@ -193,6 +196,7 @@ class InsertMenu {
   destroy(): void {
     this.opened?.menu.close();
     this.unregisterShortcut();
+    this.stopWatchingSize();
     this.chosenLine = null;
     this.view.dom.removeEventListener("focus", this.update);
     this.view.dom.removeEventListener("blur", this.update);
