@@ -926,6 +926,8 @@ var RowSecurityClasses = RowSecurityList{
 	"word_questions":                   {Class: RowSecurityLink, Unfound: "it is the person's own question, and its project places it where its definition is gone", Key: "subject_project", NobodyWhen: "t.person is null and " + noneOf(wordQuestionSources), Parents: wordQuestionSources, Owner: `case when t.person is null then 'deployment' else 'person:' || t.person end`, Targets: secondProjectsOf(wordQuestionSources[:2]), EachTarget: true},
 	"write_suggestions":                {Class: RowSecurityLink, Parents: from{issueOf("source_issue_key"), documentOf("source_artifact_id"), askOf("source_ask_id")}, Targets: append(from{issueOf("suggested_issue_key"), rowOf("projects", `p.key = t.suggested_project_key`)}, withSecondProjects(itemNamed("suggested_kind", "suggested_id"))...), EachTarget: true},
 
+	"agent_activity":                       {Class: RowSecurityServer, Holds: "how many questions of an agent are open and when it last wrote, over every project", Requests: true},
+	"agent_activity_fill":                  {Class: RowSecurityServer, Holds: "the agent that the fill of agent_activity reached"},
 	"agent_tokens":                         {Class: RowSecurityServer, Holds: "the projects that a token is held to", Requests: true},
 	"artifact_version_pass_owed":           {Class: RowSecurityServer, Holds: "a document whose versions a worker owes a repack", Requests: true, Surface: "content"},
 	"artifact_version_pass_sweep":          {Class: RowSecurityServer, Holds: "the document that the version pass's sweep reached, with its progress and remaining row count", Surface: "content"},
@@ -1051,12 +1053,14 @@ var RowSecurityClasses = RowSecurityList{
 	"text_tree_rebuild":                    {Class: RowSecurityServer, Holds: "the text that a rebuild reached", Requests: true},
 	"text_trees":                           {Class: RowSecurityServer, Holds: "parsed text; requests read only authorized hashes through dispatch_read_display_trees", Requests: true},
 	"text_trees_legacy":                    {Class: RowSecurityServer, Holds: "a text, as its parsed tree", Requests: true, PartitionOf: "text_trees", Retirable: true},
+	"user_agent_unread_fill":               {Class: RowSecurityServer, Holds: "the person and the agent that the fill of user_agent_unread reached"},
 	"word_records_cursor":                  {Class: RowSecurityServer, Holds: "the event that a pass reached"},
 	"writing_check_events":                 {Class: RowSecurityServer, Holds: "a write that the writing checks judged, with its actor and project", Requests: true},
 
 	"access_group_members":                     {Class: RowSecurityNone},
 	"access_groups":                            {Class: RowSecurityNone},
 	"agent_read_tokens":                        {Class: RowSecurityNone},
+	"agent_roster_state":                       {Class: RowSecurityNone},
 	"applied_deliveries":                       {Class: RowSecurityNone},
 	"block_index_event_cursors":                {Class: RowSecurityNone, Surface: "content"},
 	"browser_principals":                       {Class: RowSecurityNone},
@@ -1118,6 +1122,7 @@ var RowSecurityClasses = RowSecurityList{
 	"pull_request_serving_window_checks": {Class: RowSecurityLink, View: true},
 
 	// Whose rows these hold has to be decided before a project can be private.
+	"agent_roster":                           {Class: RowSecurityOpen},
 	"check_result_supersessions":             {Class: RowSecurityOpen},
 	"delivery_rank_order_wakes":              {Class: RowSecurityOpen},
 	"doc_room_state":                         {Class: RowSecurityOpen},
@@ -1129,6 +1134,7 @@ var RowSecurityClasses = RowSecurityList{
 	"project_repository_ids":                 {Class: RowSecurityOpen},
 	"repository_default_branch_read_retries": {Class: RowSecurityOpen},
 	"repository_default_branches":            {Class: RowSecurityOpen},
+	"user_agent_unread":                      {Class: RowSecurityOpen},
 	"workflow_launch_task_texts":             {Class: RowSecurityOpen},
 	"workflow_merge_inclusions":              {Class: RowSecurityOpen},
 	"workflow_people_waits":                  {Class: RowSecurityOpen},
