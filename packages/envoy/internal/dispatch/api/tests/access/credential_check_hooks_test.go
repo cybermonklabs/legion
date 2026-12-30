@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -72,7 +73,7 @@ func (rig *refusedSocketRig) Refuse(t *testing.T, socket *core.LiveSocketForTest
 func TestTheLiveSocketWritesNoDataFrameOnceItsContextIsDone(t *testing.T) {
 	t.Parallel()
 	const rounds = 8
-	hubFrame := core.LiveRefusalForTest("hub", "INVALID_FRAME", "a frame on the hub's queue")
+	hubFrame := core.LiveRefusalForTest("hub", apicode.InvalidFrame, "a frame on the hub's queue")
 	streamFrame := core.LiveEventFrame{Type: "event", Sub: "stream", ID: "1", Event: json.RawMessage(`{}`)}
 	for _, row := range []struct {
 		name  string
