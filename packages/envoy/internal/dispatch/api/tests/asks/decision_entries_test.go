@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -19,12 +20,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -161,7 +164,7 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 		t.Fatalf("read asks on the notes: %d %s", onlyNotes.Code, onlyNotes.Body)
 	}
 	var noteAsks []string
-	for _, row := range apitest.DecodeBody[[]core.IssueAskRowForTest](t, onlyNotes) {
+	for _, row := range apitest.DecodeBody[[]displaymodel.IssueAskRow](t, onlyNotes) {
 		noteAsks = append(noteAsks, row.ID)
 	}
 	if !slices.Equal(noteAsks, []string{answered, openInNotes}) {
@@ -212,7 +215,7 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 	if err != nil || !stated {
 		t.Fatalf("read the answered ask's answer off its node: stated %t, %v", stated, err)
 	}
-	if ask.Question == nil || *ask.Question != question || question != "Which transport?" || !reflect.DeepEqual(ask.Options, core.AskOptionReadsForTest(wantOptions)) ||
+	if ask.Question == nil || *ask.Question != question || question != "Which transport?" || !reflect.DeepEqual(ask.Options, texttrees.AskOptions(wantOptions)) ||
 		ask.Answer == nil || *ask.Answer != storedAnswer || storedAnswer != viewAnswer {
 		t.Errorf("the answered ask's entry = %s, want the question %q as the store holds it, the options %+v the fixture wrote and the answer %q",
 			apitest.AsJSON(t, ask), question, wantOptions, storedAnswer)
@@ -837,29 +840,41 @@ func TestAnAnsweredAsksVersionMovesWithItsOwnWordsAloneAndNotWithTheServersAttri
 				what, entry.ChangedVersion, entry.ChangedAt, opened, openedAt)
 		}
 	}
-	apitest.WhileTheReleaseBeforeServes(t, database, func() {
-		apitest.AnswerDecisionBlock(t, handler, askID, "bob", []string{"REST"}, "Plain HTTP until a client streams.", nil)
-		apitest.SettleIssue(t, documents, issue.Key)
-	})
+	apitest.AnswerDecisionBlock(t, handler, askID, "bob", []string{"REST"}, "Plain HTTP until a client streams.", nil)
+	apitest.SettleIssue(t, documents, issue.Key)
 	inStep := apitest.RowChangedVersion(t, database, asks, "a1")
-	if stored := versionMarkdownAt(t, database, asks.Id, inStep); inStep <= opened || !strings.Contains(stored, `state="answered"`) {
-		t.Fatalf("the roll window left a1's row at version %d, holding\n%s\nwant a version past %d whose ask block holds the answer's state", inStep, stored, opened)
+	stored := versionMarkdownAt(t, database, asks.Id, inStep)
+	if inStep <= opened || !strings.Contains(stored, `state="answered"`) {
+		t.Fatalf("the answer left a1's row at version %d, holding\n%s\nwant a version past %d whose ask block holds the answer's state", inStep, stored, opened)
 	}
-	requireAtOpened("after the roll window wrote the answer into its block,")
+	opener := apitest.AskDirective(t, stored, "a1")
+	withWords := strings.TrimSuffix(opener, "}") + ` selected="[&#x22;REST&#x22;]" answer="Plain HTTP until a client streams."}`
+	apitest.SeedExec(t, database, "version "+strconv.Itoa(inStep)+" holding the answer's words, as an earlier release stored it",
+		`update artifact_versions set markdown = $3 where artifact_id = $1::uuid and number = $2`, asks.Id, inStep, strings.Replace(stored, opener, withWords, 1))
+	var text string
+	if err := database.Pool.QueryRow(context.Background(), `
+		update document_block_texts set text = replace(text, $3, $4)
+		where artifact_id = $1::uuid and block_id = 'a1' and version = $2 returning text
+	`, asks.Id, inStep, opener, withWords).Scan(&text); err != nil || !strings.Contains(text, withWords) {
+		t.Fatalf("store a1's text at version %d with the answer's words: %v: %s", inStep, err, text)
+	}
+	apitest.SeedExec(t, database, "the sum of that text",
+		`update document_blocks set text_sha256 = $2 where artifact_id = $1::uuid and block_id = 'a1'`, asks.Id, refs.BlockTextSum(text))
+	requireAtOpened("with the answer's words in its block,")
 	testserver.EditIssueDocumentAs(t, handler, issue.Key, "asks-md", "alice", []map[string]any{{"op": "replace", "find": "A note.", "with": "A note, edited."}})
 	apitest.SettleIssue(t, documents, issue.Key)
-	oneBuild := apitest.RowChangedVersion(t, database, asks, "a1")
-	if stored := versionMarkdownAt(t, database, asks.Id, oneBuild); oneBuild <= inStep || strings.Contains(stored, `selected="`) ||
+	withoutWords := apitest.RowChangedVersion(t, database, asks, "a1")
+	if stored := versionMarkdownAt(t, database, asks.Id, withoutWords); withoutWords <= inStep || strings.Contains(stored, `selected="`) ||
 		strings.Contains(stored, ` answer="`) || !strings.Contains(stored, `state="answered" answered_by="bob" answered_at="`) {
-		t.Fatalf("the first write on one build left a1's row at version %d, holding\n%s\nwant a version past %d whose ask block holds the answer's state, answerer and time and none of its words", oneBuild, stored, inStep)
+		t.Fatalf("the next write left a1's row at version %d, holding\n%s\nwant a version past %d whose ask block holds the answer's state, answerer and time and none of its words", withoutWords, stored, inStep)
 	}
-	requireAtOpened("after the first write on one build took them out,")
-	pointed := strings.Replace(versionMarkdownAt(t, database, asks.Id, oneBuild), `:::ask{#a1 `, `:::ask{#a1 shaped="dispatch://`+issue.Key+`/spec#b-r1" `, 1)
+	requireAtOpened("after the next write took them out,")
+	pointed := strings.Replace(versionMarkdownAt(t, database, asks.Id, withoutWords), `:::ask{#a1 `, `:::ask{#a1 shaped="dispatch://`+issue.Key+`/spec#b-r1" `, 1)
 	apitest.UploadAs(t, handler, issue.Key, "asks.md", pointed, "alice")
 	apitest.SettleIssue(t, documents, issue.Key)
 	shaped := apitest.RowChangedVersion(t, database, asks, "a1")
-	if stored := versionMarkdownAt(t, database, asks.Id, shaped); shaped <= oneBuild || !strings.Contains(stored, `shaped="dispatch://`+issue.Key+`/spec#b-r1"`) {
-		t.Fatalf("the write of a shaped pointer left a1's row at version %d, holding\n%s\nwant a version past %d whose ask block holds the pointer", shaped, stored, oneBuild)
+	if stored := versionMarkdownAt(t, database, asks.Id, shaped); shaped <= withoutWords || !strings.Contains(stored, `shaped="dispatch://`+issue.Key+`/spec#b-r1"`) {
+		t.Fatalf("the write of a shaped pointer left a1's row at version %d, holding\n%s\nwant a version past %d whose ask block holds the pointer", shaped, stored, withoutWords)
 	}
 	requireAtOpened("after a write that gave its block a shaped pointer,")
 }

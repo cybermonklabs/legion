@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
@@ -158,12 +159,16 @@ func moveListenerDurable(ctx context.Context, client *bus.Client, consumer strin
 		if err := client.UpdateConsumer(ctx, own); err != nil {
 			return nil, err
 		}
-		return client.JS().ConsumerInfo(bus.Stream, info.Name, nats.Context(ctx))
+		moved, err := client.JS().ConsumerInfo(bus.Stream, info.Name, nats.Context(ctx))
+		eventline.APIError("moveListenerDurable", "CONSUMER.INFO", err)
+		return moved, err
 	}
 	own := info.Config
 	applyListenerConsumerPolicy(&own)
 	own.DeliverSubject = subject
-	return client.JS().UpdateConsumer(bus.Stream, &own, nats.Context(ctx))
+	moved, err := client.JS().UpdateConsumer(bus.Stream, &own, nats.Context(ctx))
+	eventline.APIError("moveListenerDurable", "CONSUMER.CREATE", err)
+	return moved, err
 }
 
 func durableRefusalCode(err error) (nats.ErrorCode, bool) {

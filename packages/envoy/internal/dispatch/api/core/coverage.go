@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 const (
@@ -25,13 +26,13 @@ const (
 	noPlanTaskReason  = "has no plan task"
 )
 
-func (s *Server) IssueCoverage(ctx context.Context, q Queryer, who model.Actor, issueKey string, trees *DisplayTreeReader) (displaymodel.IssueCoverage, error) {
+func (s *Server) IssueCoverage(ctx context.Context, q Queryer, who model.Actor, issueKey string, trees *texttrees.Reader) (displaymodel.IssueCoverage, error) {
 	coverage := displaymodel.IssueCoverage{Issue: issueKey, Requirements: []displaymodel.RequirementCoverage{}, Gaps: []string{}}
 	var specRefKey string
 	err := q.QueryRow(ctx, `
 		select coalesce((select a.id::text from artifacts a where a.issue_key = $1 and a.is_primary), ''),
 		       coalesce((select a.ref_key from artifacts a where a.issue_key = $1 and a.is_primary), ''),
-		       exists (select 1`+roleDocumentFrom("a", "", "$1", model.ArtifactRolePlan)+`)
+		       exists (select 1`+RoleDocumentFrom("a", "", "$1", model.ArtifactRolePlan)+`)
 	`, issueKey).Scan(&coverage.SpecArtifactID, &specRefKey, &coverage.HasPlan)
 	if err != nil {
 		return displaymodel.IssueCoverage{}, fmt.Errorf("read the documents of %s: %w", issueKey, err)
@@ -115,7 +116,7 @@ func queueRequirementStates(b *pgx.Batch, who model.Actor, refKey string, requir
 	})
 }
 
-func (s *Server) requirementBlocksIn(ctx context.Context, artifactID string, trees *DisplayTreeReader) ([]displaymodel.RequirementCoverage, error) {
+func (s *Server) requirementBlocksIn(ctx context.Context, artifactID string, trees *texttrees.Reader) ([]displaymodel.RequirementCoverage, error) {
 	var requirements []displaymodel.RequirementCoverage
 	var typedTrees []TypedBlockTree
 	err := s.TypedBlocksIn(ctx, artifactID, "requirement", trees != nil, func(node *pmdoc.Node, id string, tree TypedBlockTree) {

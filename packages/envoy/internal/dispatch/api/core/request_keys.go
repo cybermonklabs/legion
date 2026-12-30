@@ -189,13 +189,6 @@ func ResolvedCredential(ctx context.Context) *model.Credential {
 	return actor.Credential
 }
 
-func readOnlyCredential(ctx context.Context) *model.Credential {
-	if credential := ResolvedCredential(ctx); credential != nil && credential.ReadOnly {
-		return credential
-	}
-	return nil
-}
-
 func RequestKeyHeader(r *http.Request) (key string, present bool, err error) {
 	values := r.Header.Values(contracts.IdempotencyKeyHeader)
 	if len(values) == 0 {
@@ -387,7 +380,7 @@ func (s *Server) refuseAnswerNotKept(w http.ResponseWriter, r *http.Request, rou
 		return
 	}
 	err := Errorf(apicode.AnswerNotKept, "%s", message)
-	err.statusOverride = *held.Status
+	err.StatusOverride = *held.Status
 	s.RefuseKeyed(w, r, route, err, held.Recovery)
 }
 

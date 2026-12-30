@@ -3,18 +3,18 @@ package core
 import (
 	"context"
 	"errors"
-
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -52,7 +52,7 @@ func (s *Server) CallerSession(r *http.Request) (string, bool, error) {
 	return actor.ID, true, nil
 }
 
-type ProjectResolver func(ctx context.Context, q Queryer, r *http.Request) (project string, private bool, err error)
+type ProjectResolver func(ctx context.Context, q Queryer, path PathValues) (project string, private bool, err error)
 
 func ProjectPathOf(stated ProjectPathForAPI, pattern string) ProjectPathForAPI {
 	if stated != ProjectPathNoneForAPI {
@@ -96,28 +96,12 @@ func IssueProject(ctx context.Context, q Queryer, key string) (project string, p
 	`, key))
 }
 
-func PostgresUUID(value string) (string, bool) {
-	if strings.HasPrefix(value, "{") {
-		if !strings.HasSuffix(value, "}") {
-			return "", false
-		}
-		value = value[1 : len(value)-1]
-	}
-	digits := make([]byte, 0, 32)
-	for index := range len(value) {
-		c := value[index]
-		switch {
-		case c == '-' && len(digits) > 0 && len(digits)%4 == 0 && len(digits) < 32 && value[index-1] != '-':
-		case len(digits) < 32 && ('0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F'):
-			digits = append(digits, c|0x20)
-		default:
-			return "", false
-		}
-	}
-	if len(digits) != 32 || strings.HasSuffix(value, "-") {
-		return "", false
-	}
-	return string(digits[:8]) + "-" + string(digits[8:12]) + "-" + string(digits[12:16]) + "-" + string(digits[16:20]) + "-" + string(digits[20:]), true
+// isRowID says that value is an id in a spelling that a query may take as it stands. uuid.Parse
+// also takes a URN and any two characters around an id, and PostgreSQL refuses both.
+func isRowID(value string) bool {
+	_, err := uuid.Parse(value)
+	_, stored := access.CanonicalID(value)
+	return err == nil && stored
 }
 
 func CheckIssueProject(ctx context.Context, q Queryer, caller, checkIssue string) (string, bool, error) {
@@ -138,7 +122,7 @@ func ProjectVisibility(ctx context.Context, q Queryer, key string) (private, fou
 		return false, false, nil
 	}
 	if err != nil {
-		return false, false, err
+		return false, false, fmt.Errorf("read whether project %s is private: %w", key, err)
 	}
 	return private, true, nil
 }
@@ -163,7 +147,7 @@ func Unaddressed(err error) bool {
 // name and an invented one would say something about what exists. withinProjectScope answers it
 // (refuseRetractionOfUncoveredCheck), and planStatusChangeUnderLocks answers it for a named issue
 // whose project turned private after withinProjectScope, so each answers as for a target that does
-func OutsideProjectScopeError(covers string) *ApiError {
+func OutsideProjectScopeError(covers string) *apicode.Refused {
 	return Errorf(apicode.ProjectScope,
 		"this request's credential names project %s, and this write resolves to no project", covers)
 }
@@ -174,13 +158,20 @@ func AddressesOneSession(route ApiRoute) bool {
 
 func (s *Server) SignInRequired(r *http.Request) (string, bool, error) {
 	actor, broker, err := s.BrokerCredentialActor(r)
-	if err != nil {
+	if err != nil || SignInRefusal(actor, broker) == nil {
 		return "", false, err
 	}
-	if !broker || actor.Owner != nil || actor.Service == nil || writesAsItsService(actor.Credential) || (actor.Credential != nil && actor.Credential.ReadOnly) {
-		return "", false, nil
-	}
 	return *actor.Service, true, nil
+}
+
+func SignInRefusal(actor model.Actor, broker bool) error {
+	if !broker || actor.Owner != nil || actor.Service == nil || writesAsItsService(actor.Credential) || (actor.Credential != nil && actor.Credential.ReadOnly) {
+		return nil
+	}
+	return Errorf(apicode.SignInRequired,
+		"this request's credential acts for service %s and no person, so there is nobody to "+
+			"record this write under; run `agent-secrets login` on this machine and try again",
+		*actor.Service)
 }
 
 var writingServiceScopes = []string{ciphertoken.ProjectScopeNamed, ciphertoken.ProjectScopePublic, ciphertoken.ProjectScopeDeploys}

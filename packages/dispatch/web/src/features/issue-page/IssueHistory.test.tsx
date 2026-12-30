@@ -29,6 +29,7 @@ import {
   type IntersectionControl,
   installIntersectionObserver,
 } from "../../__tests__/intersection-observer";
+import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
 import { installFakeLiveSockets } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { installResizeObserver } from "../../__tests__/scroll-box";
@@ -422,6 +423,76 @@ test("a repaired block's words are a link to its question's address, and its id 
   } finally {
     unmount?.();
     for (const read of reads) read.mockRestore();
+  }
+});
+
+test("the line of a mention's delivery links its session only if the delivery found it or Dispatch has a record of it", async () => {
+  const delivered = (seq: number, session: string, found: string | null) =>
+    ({
+      ...claim(seq),
+      payload: {
+        attempt: 1,
+        comment_id: "comment-1",
+        delivery: "btw",
+        duplicate: false,
+        ...(found === null ? { error: `no live session ${session}` } : {}),
+        reply_id: null,
+        session_id: found,
+        state: found === null ? "failed" : "sent",
+        target: `session:${session}`,
+      },
+      type: "comment.delivery",
+    }) as DispatchEvent;
+  const asked: Comment = {
+    ...commentDeliveryFields(),
+    anchor: null,
+    ask_id: null,
+    author: { id: "planner", kind: "session" },
+    body: "Over to you.",
+    created_at: new Date(Date.now() - 60_000).toISOString(),
+    edited_at: null,
+    id: "comment-1",
+    issue_key: KEY,
+    reply_to: null,
+    resolved: false,
+    resolved_at: null,
+    resolved_by: null,
+    suggestion: null,
+    turn: null,
+  };
+  const reads = stubHistoryReads(
+    [delivered(3, "nobody", null), delivered(2, "recorded", null), delivered(1, "found", "found")],
+    { comments: [asked] }
+  );
+  const known = stubKnownSessions(async (sessions) => ({
+    sessions: sessions
+      .filter((session) => session === "recorded")
+      .map((session) => ({ session_id: session, title: null })),
+  }));
+  let unmount: (() => void) | undefined;
+
+  try {
+    unmount = drawHistory(undefined).unmount;
+    const lines = () =>
+      ["nobody", "recorded", "found"].map((session) => {
+        const name = document.querySelector(`[data-event-seq] [data-agent-name="${session}"]`);
+        const line = name?.closest("[data-node-words]")?.textContent;
+        return [
+          line?.includes("a comment mention to ") === true,
+          name?.querySelector("a")?.getAttribute("href"),
+        ];
+      });
+    await waitFor(() =>
+      expect(lines()).toEqual([
+        [true, undefined],
+        [true, "/agents/recorded/live"],
+        [true, "/agents/found/live"],
+      ])
+    );
+  } finally {
+    unmount?.();
+    reads.restore();
+    known.mockRestore();
   }
 });
 

@@ -56,6 +56,12 @@ It depends on `@legion/contracts`, `jose` and `openid-client`.
 - The hub refuses a token whose answer names the problem `try_again` for as long as the token lives, since the broker could not tell its session's mail path.
   So both clients trade again 30 seconds after such an answer, and 30 seconds after each trade that fails while such a token is in hand.
 
+- An answer with the problem `another_list` also says in which parts the token's list of projects differs from the one that another connection of its session holds (`envoy_list_differs`).
+  The hub admits that same token once the other list is free, so this client renews it at half its life, as any other.
+  A connection's keeper trades once more at the hub's second refusal of it, as for any other token too.
+  A token file hands on both fields.
+  This client takes from `envoy_list_differs` only the words `projects`, `access` and `identity`, since hosts show them to a person and to an agent.
+
 - Each trade names the sessions that its session replaces until the hub has admitted a connection of the session.
   This client opens no connection, so its host calls `admitted()`.
 

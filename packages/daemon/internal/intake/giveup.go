@@ -158,18 +158,16 @@ func (r consumerRun) position(metadata *jetstream.MsgMetadata, mayHaveFailed boo
 		time: metadata.Timestamp, openFailure: mayHaveFailed}
 }
 
-func (r consumerRun) cleared(ctx context.Context, metadata *jetstream.MsgMetadata) {
-	ctx = pg.Worker(ctx, pg.ClassSupervise)
-	consumer := logicalConsumer(metadata)
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := record.NewStore().ClearIntakeFailure(ctx, tx, r.spec.Project, consumer, metadata.Sequence.Stream, metadata.Timestamp)
-		return err
-	}); err != nil {
-		r.spec.Logger.Warn("intake: the open failure of a message acknowledged with no transaction was not deleted; the sweep may give it up",
-			"consumer", consumer, "stream_seq", metadata.Sequence.Stream, "error", err)
-		return
+func (r consumerRun) acknowledgeUnapplied(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decoded decodedMessage) bool {
+	mayHaveFailed := r.mayHaveFailed(metadata)
+	work, cancel := context.WithTimeout(pg.Worker(ctx, pg.ClassSupervise), r.spec.AckWait)
+	defer cancel()
+	if err := r.position(metadata, mayHaveFailed).clearFailure(work, r.pool); err != nil {
+		outcome := nakOutcome("delete the open failure of a message acknowledged unapplied", "nak a message to acknowledge unapplied", err)
+		outcome.settled = true
+		return r.failed(ctx, message, metadata, decoded, outcome)
 	}
-	r.remade.forget(consumer, metadata.Sequence.Stream)
+	return acknowledged(message, metadata, r, mayHaveFailed)
 }
 
 func (r consumerRun) undecodable(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decodeErr error) bool {
@@ -276,10 +274,17 @@ func (r consumerRun) recordFailure(ctx context.Context, message jetstream.Msg, m
 	delivered := metadata.NumDelivered
 	lastError := outcome.err.Error()
 	failing := r.intakeMessage(message, metadata, decoded.Source, decoded.EventID)
+	note := func(ctx context.Context, tx pgx.Tx) (record.IntakeFailure, bool, error) {
+		if outcome.settled {
+			return record.NewStore().NoteOpenFailure(ctx, tx, failing, int(delivered), lastError, now)
+		}
+		failure, err := record.NewStore().NoteFailure(ctx, tx, failing, int(delivered), lastError, now)
+		return failure, err == nil, err
+	}
 	var givenUp, givingUp bool
 	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		failure, err := record.NewStore().NoteFailure(ctx, tx, failing, int(delivered), lastError, now)
-		if err != nil {
+		failure, noted, err := note(ctx, tx)
+		if err != nil || !noted {
 			return err
 		}
 		var reason record.IntakeGiveUpReason
@@ -303,16 +308,12 @@ func (r consumerRun) recordFailure(ctx context.Context, message jetstream.Msg, m
 	case err == nil:
 		return givingUp, nil
 	case givingUp && !stopping:
-		return false, errors.Join(err, r.noteFailureAlone(ctx, failing, int(delivered), lastError, now))
+		return false, errors.Join(err, store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			_, _, err := note(ctx, tx)
+			return err
+		}))
 	}
 	return false, err
-}
-
-func (r consumerRun) noteFailureAlone(ctx context.Context, failing record.IntakeMessage, delivered int, lastError string, now time.Time) error {
-	return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := record.NewStore().NoteFailure(ctx, tx, failing, delivered, lastError, now)
-		return err
-	})
 }
 
 func (r consumerRun) giveUpOpen(ctx context.Context, tx pgx.Tx, metadata *jetstream.MsgMetadata, id int64, reason record.IntakeGiveUpReason, lastError string, now time.Time) error {

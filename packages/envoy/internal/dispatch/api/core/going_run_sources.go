@@ -392,7 +392,7 @@ func (w *changeWork) earlierTurns(ctx context.Context, login string) ([]goingTur
 	for i, turn := range found {
 		runs[i] = turn.ID
 	}
-	sights, err := w.a.S.GoingRunSights(ctx, goingVisibilityActor(caller.Actor), runs)
+	sights, err := w.a.S.GoingRunSights(ctx, caller.Actor, runs)
 	if err != nil {
 		return nil, err
 	}
@@ -467,7 +467,7 @@ func (s *Server) ListedRunSights(ctx context.Context, reader model.Actor, runs [
 // person sees at that moment. It leaves out the sessions themselves: a run that read them has
 // the projects they work in as sources too.
 func (b *PlanBackend) hidesWordsOf(ctx context.Context, run string) (bool, error) {
-	reader := goingVisibilityActor(b.Writer.Actor)
+	reader := b.Writer.Actor
 	sights, err := runsMadeFrom(ctx, b.Q, []string{run})
 	if err != nil {
 		return false, err

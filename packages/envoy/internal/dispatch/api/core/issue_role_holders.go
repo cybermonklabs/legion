@@ -74,19 +74,13 @@ func LegionDaemonSessionOf(key string) string {
 	return LegionDaemonSessionPrefix + LegionProjectOf(key)
 }
 
-func (s *Server) IsIssueDaemon(r *http.Request, actor model.Actor, key string) bool {
+func (s *Server) isIssueDaemon(r *http.Request, actor model.Actor, key string) bool {
 	if actor.Kind != "session" {
 		return false
 	}
 	if actor.ID == LegionDaemonSessionOf(key) {
 		caller, _, ok := AdmittedCallerOf(r)
-		switch {
-		case !ok || caller.Credential.Holds(model.ScopePerson):
-			return false
-		case CredentialProvesSession(caller):
-			return caller.ID == actor.ID && caller.Credential.Holds(model.ScopeLegionStatus)
-		}
-		return caller.Owner == nil
+		return ok && OwnDaemonCaller(caller, actor.ID)
 	}
 	project, daemon := strings.CutPrefix(actor.ID, LegionDaemonSessionPrefix)
 	if !daemon {
@@ -98,6 +92,16 @@ func (s *Server) IsIssueDaemon(r *http.Request, actor model.Actor, key string) b
 	}
 	named, ok, err := s.CallerProject(r)
 	return err == nil && proved && session == actor.ID && ok && named == project && s.CallerHoldsScope(r, model.ScopeLegionStatus)
+}
+
+func OwnDaemonCaller(caller model.Actor, daemon string) bool {
+	switch {
+	case caller.Credential.Holds(model.ScopePerson):
+		return false
+	case CredentialProvesSession(caller):
+		return caller.ID == daemon && caller.Credential.Holds(model.ScopeLegionStatus)
+	}
+	return caller.Owner == nil
 }
 
 func UnprovenRoleHolderNotice(issue, role, session string) string {
@@ -130,7 +134,7 @@ func ReadIssueActorRole(ctx context.Context, q Queryer, issueKey string, actor m
 		return IssueActorRole{}, nil
 	}
 	if err != nil {
-		return IssueActorRole{}, err
+		return IssueActorRole{}, fmt.Errorf("read the role that a session holds on %s: %w", issueKey, err)
 	}
 	switch {
 	case provenSessions && !actor.Proven:

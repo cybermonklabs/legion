@@ -32,11 +32,12 @@ const (
 	handBackDelay             = 2 * time.Second
 	handBackNaksMax           = 3
 	handBackDrainWait         = 2 * time.Second
+	handBackRelayWritesWait   = 250 * time.Millisecond
 	handBackReleaseWait       = 2 * time.Second
 	handBackClearWait         = 250 * time.Millisecond
 	handBackReadWait          = 250 * time.Millisecond
 	receiveFlushWait          = time.Second
-	handBackMax               = inflightGrace + inflightCancelWait + receiveFlushWait + handBackReleaseWait + handBackDrainWait + handBackReadWait + handBackClearWait
+	handBackMax               = inflightGrace + inflightCancelWait + receiveFlushWait + handBackRelayWritesWait + handBackReleaseWait + handBackDrainWait + handBackReadWait + handBackClearWait
 	receiveQueueCapacity      = 2 * consumerMaxAckPending
 )
 

@@ -217,7 +217,7 @@ func (w *changeWork) maySeeSources(ctx context.Context) error {
 	if refusal != nil {
 		return refusal
 	}
-	hidden, err := w.a.S.HiddenSources(ctx, goingVisibilityActor(caller.Actor), w.sources.all())
+	hidden, err := w.a.S.HiddenSources(ctx, caller.Actor, w.sources.all())
 	switch {
 	case err != nil:
 		return err
@@ -350,7 +350,8 @@ func passingRefusal(refusal *agentwire.Error) bool {
 }
 
 func (w *changeWork) propose(ctx context.Context, login string) (string, error) {
-	page, err := goingrun.ReadContext(ctx, w.a.S.Deps.Store.Pool, w.run.ID, login)
+	pool := w.a.S.Deps.Store.Pool
+	page, err := goingrun.ReadContext(ctx, pool, w.run.ID, login)
 	if err != nil {
 		return "", err
 	}
@@ -424,7 +425,7 @@ func changeEnding(err error) (state, reason string) {
 }
 
 func goingEndKnown(code string) bool {
-	_, known := goingEndReason(code)
+	_, known := GoingEndReason(code)
 	return known
 }
 

@@ -340,7 +340,7 @@ func TestTheEndOfARunKeepsItsStateWithoutAReasonThatNamesAHiddenIssue(t *testing
 	}
 	end(claim.Run.ID, claim.Run.LeaseToken, open)
 
-	check := func(reader string, handler http.Handler, token, reason string, told bool) {
+	check := func(reader string, handler http.Handler, token, reason string) {
 		t.Helper()
 		var res *httptest.ResponseRecorder
 		if token == "" {
@@ -350,13 +350,10 @@ func TestTheEndOfARunKeepsItsStateWithoutAReasonThatNamesAHiddenIssue(t *testing
 		}
 		apitest.RequireCommandStatus(t, "read the run", res, http.StatusOK)
 		run := apitest.DecodeBody[api.GoingRunWithPlanForTest](t, res)
-		if run.State != "failed" || (run.StopReason != nil) != told || told && *run.StopReason != reason {
-			t.Errorf("%s reads a run that ended with %q as %s, want failed with the reason told: %t", reader, reason, res.Body, told)
+		if run.State != "failed" || run.StopReason == nil || *run.StopReason != unknownEndWords || strings.Contains(res.Body.String(), reason) {
+			t.Errorf("%s reads a run that ended with %q as %s, want failed with the reason %q", reader, reason, res.Body, unknownEndWords)
 		}
-		want := map[string]any{"state": "failed", "offers": []any{}}
-		if told {
-			want["reason"] = reason
-		}
+		want := map[string]any{"state": "failed", "offers": []any{}, "reason": unknownEndWords}
 		events := replayEvents(t, handler, paths[reason], token, "")
 		var last map[string]any
 		if data, ok := strings.CutPrefix(events[len(events)-1], "end "); !ok || json.Unmarshal([]byte(data), &last) != nil ||
@@ -365,12 +362,12 @@ func TestTheEndOfARunKeepsItsStateWithoutAReasonThatNamesAHiddenIssue(t *testing
 		}
 	}
 	for _, reason := range []string{hidden, open} {
-		check("control: alice", w.Alice, "", reason, true)
-		check("a token for "+apitest.CommandWitnessProject+" alone", w.Handler, token, reason, reason == open)
+		check("alice", w.Alice, "", reason)
+		check("a token for "+apitest.CommandWitnessProject+" alone", w.Handler, token, reason)
 	}
 	w.LeaveVault(t, private)
 	for _, reason := range []string{hidden, open} {
-		check("alice, who lost VAULT,", w.Alice, "", reason, reason == open)
+		check("alice, who lost VAULT,", w.Alice, "", reason)
 	}
 }
 
@@ -666,5 +663,134 @@ func TestAnEventOfARunCarriesOnlyANameDispatchKnows(t *testing.T) {
 	}
 	if strings.Contains(told, private) {
 		t.Errorf("the replay tells %q, want no event named %s", told, private)
+	}
+}
+
+func TestTheWordsOfARunReachOnlyAReaderWhoStillSeesWhatTheRunRead(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	issue, private := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work"), w.VaultIssue(t)
+	apitest.SeedExec(t, w.Db, "name the private project", `update projects set name = 'Quiet observatory' where key = 'VAULT'`)
+	apitest.SeedExec(t, w.Db, "title the private issue", `update issues set title = 'Unannounced moon launch' where key = $1`, private)
+	read := func(key string) string {
+		res := apitest.DispatchRequest(t, w.Alice, http.MethodGet, "/api/v2/issues/"+key, nil, "")
+		apitest.RequireCommandStatus(t, "alice reads "+key, res, http.StatusOK)
+		return res.Body.String()
+	}
+	hidden, visible := read(private), read(issue)
+	replied := func(result, reply string) string {
+		path := w.Ask(t, api.GoingRunInputForTest{Words: "close the login bugs", Line: "do"})
+		client, lease := testserver.E4Lease(t, w.Server, strings.TrimPrefix(path, apitest.CommandBarRuns+"/"))
+		w.ReadThrough(t, path, result)
+		if _, err := client.Frames(t.Context(), agentwire.FramesRequest{Run: lease.Run, LeaseToken: lease.LeaseToken,
+			Frames: []agentwire.Frame{{Name: "call", Data: apitest.CommandJSON(t, map[string]string{"label": "Read the issue"})},
+				{Name: "reply", Data: apitest.CommandJSON(t, map[string]string{"text": reply})}}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := client.End(t.Context(), agentwire.EndRequest{Run: lease.Run, LeaseToken: lease.LeaseToken, State: agentwire.StateDone}); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	told := func(path string) (run, events string) {
+		res := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path, nil, "")
+		apitest.RequireCommandStatus(t, "read the run", res, http.StatusOK)
+		return res.Body.String(), strings.Join(append(replayEvents(t, w.Alice, path, "", ""), replayEvents(t, w.Alice, path, "", "1")...), "\n")
+	}
+	paths := map[string]string{}
+	for _, reply := range []string{"Read vault", "Read VaUlT", "Read Quiet observatory", "Read Unannounced moon launch"} {
+		paths[reply] = replied(hidden, reply)
+	}
+	const kept = "Read the ferry work"
+	paths[kept] = replied(visible, kept)
+	for reply, path := range paths {
+		if run, events := told(path); !strings.Contains(run, reply) || !strings.Contains(events, reply) {
+			t.Fatalf("control: the run reads %s and replays %q, want %q in both", run, events, reply)
+		}
+	}
+	w.LeaveVault(t, private)
+	for reply, path := range paths {
+		run, events := told(path)
+		if shown := strings.Contains(run, reply) || strings.Contains(events, reply); shown != (reply == kept) {
+			t.Errorf("after alice lost VAULT the run reads %s and replays %q; want %q in them only where the run read nothing of VAULT", run, events, reply)
+		}
+	}
+}
+
+func TestThePlanOfARunIsWithheldFromAReaderWhoLostWhatTheRunRead(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	issue, private := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work"), w.VaultIssue(t)
+	apitest.SeedExec(t, w.Db, "title the private issue", `update issues set title = 'Unannounced moon launch' where key = $1`, private)
+	res := apitest.DispatchRequest(t, w.Alice, http.MethodGet, "/api/v2/issues/"+private, nil, "")
+	apitest.RequireCommandStatus(t, "alice reads "+private, res, http.StatusOK)
+	const title = "Ferry work after the Unannounced moon launch"
+	path, _ := w.Propose(t, "rename it", apitest.E4Rename(t, issue, title))
+	w.ReadThrough(t, path, res.Body.String())
+	plan := w.ReadPlan(t, path)
+	const key = "read-plan"
+	if first := w.ApproveUnderKey(t, path, plan, key); first.Code != http.StatusOK || !strings.Contains(first.Body.String(), title) {
+		t.Fatalf("control: the review answers HTTP %d %s, want the plan with %q", first.Code, first.Body, title)
+	}
+	w.LeaveVault(t, private)
+	if res := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path+"/plan", nil, ""); res.Code != http.StatusNotFound || strings.Contains(res.Body.String(), title) {
+		t.Errorf("after alice lost VAULT the plan answers HTTP %d %s, want 404", res.Code, res.Body)
+	}
+	if res := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path, nil, ""); strings.Contains(res.Body.String(), title) {
+		t.Errorf("after alice lost VAULT the run reads HTTP %d %s, want it without the plan", res.Code, res.Body)
+	}
+	if res := w.ApproveUnderKey(t, path, plan, key); res.Code != http.StatusNotFound || strings.Contains(res.Body.String(), title) {
+		t.Errorf("after alice lost VAULT the kept review answers HTTP %d %s (replayed %t), want 404", res.Code, res.Body, apitest.Replayed(res))
+	}
+}
+
+func TestARepeatedStopOfARunNamesNoIssueThatItsReaderLost(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	issue, private := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work"), w.VaultIssue(t)
+	path, _ := w.Propose(t, "rename it", apitest.E4Rename(t, issue, "Rename for "+private))
+	stop := func() *httptest.ResponseRecorder {
+		return apitest.KeyedRequest(t, w.Alice, http.MethodPut, path+"/state", map[string]string{"state": "stopped"}, "", "stop-answer")
+	}
+	if first := stop(); first.Code != http.StatusOK || !strings.Contains(first.Body.String(), private) {
+		t.Fatalf("control: the stop answers HTTP %d %s, want the plan that names %s", first.Code, first.Body, private)
+	}
+	w.LeaveVault(t, private)
+	again := stop()
+	if again.Code != http.StatusOK || !apitest.Replayed(again) || strings.Contains(again.Body.String(), private) {
+		t.Errorf("after alice lost VAULT the same stop answers HTTP %d (replayed %t) %s, want the run as she reads it now", again.Code, apitest.Replayed(again), again.Body)
+	}
+	if run := apitest.DecodeBody[api.GoingRunWithPlanForTest](t, again); run.State != "stopped" || run.Plan != nil {
+		t.Errorf("after alice lost VAULT the same stop answers %s, want the stopped run without its plan", again.Body)
+	}
+}
+
+func TestAStopReasonThatDispatchDidNotWriteReachesNoReader(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	for _, row := range []struct{ stored, want string }{
+		{"outside transport diagnostic 731", unknownEndWords},
+		{"CALL_FAILED: could not read the ferry list", unknownEndWords},
+		{"CALL_FAILED: approved changes 1, 2 and 3 were not made", "CALL_FAILED: approved changes 1, 2 and 3 were not made"},
+		{"STOPPED: its person stopped it", "STOPPED: its person stopped it"},
+	} {
+		path := w.Ask(t, api.GoingRunInputForTest{Words: "close the login bugs", Line: "do"})
+		client, lease := testserver.E4Lease(t, w.Server, strings.TrimPrefix(path, apitest.CommandBarRuns+"/"))
+		if err := client.End(t.Context(), agentwire.EndRequest{Run: lease.Run, LeaseToken: lease.LeaseToken, State: agentwire.StateFailed}); err != nil {
+			t.Fatal(err)
+		}
+		apitest.SeedExec(t, w.Db, "keep a reason an earlier build wrote", `update going_runs set stop_reason = $2 where id = $1::uuid`, lease.Run, row.stored)
+		apitest.SeedExec(t, w.Db, "keep the end event an earlier build wrote", `update going_run_events set data = jsonb_set(data, '{reason}', to_jsonb($2::text))
+			where run_id = $1::uuid and name = 'end'`, lease.Run, row.stored)
+		res := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path, nil, "")
+		apitest.RequireCommandStatus(t, "read the ended run", res, http.StatusOK)
+		run := apitest.DecodeBody[api.GoingRunWithPlanForTest](t, res)
+		events := strings.Join(replayEvents(t, w.Alice, path, "", ""), "\n")
+		if run.StopReason == nil || *run.StopReason != row.want || !strings.Contains(events, strconv.Quote(row.want)) {
+			t.Errorf("with the stored reason %q the run reads %s and replays %q, want the reason %q in both", row.stored, res.Body, events, row.want)
+		}
+		if row.want != row.stored && (strings.Contains(res.Body.String(), row.stored) || strings.Contains(events, row.stored)) {
+			t.Errorf("the stored reason %q reached the reader: the run reads %s and replays %q", row.stored, res.Body, events)
+		}
 	}
 }

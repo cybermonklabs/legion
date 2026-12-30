@@ -283,3 +283,18 @@ func TestDelegationPolicyHoldsRowReadsToComputations(t *testing.T) {
 		})
 	}
 }
+
+func TestADelegatedWriteWithTwoForbiddenMembersIsRefusedForTheFirstByName(t *testing.T) {
+	t.Parallel()
+	data := []byte(`{"target":"role:planner","mentions":[],"body":"A note."}`)
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(data, &members); err != nil {
+		t.Fatal(err)
+	}
+	for range 100 {
+		err := dispatchapi.DelegationBodyRefusalForTest(core.ApiRouteForTest{Delegation: core.DelegationIssueCommentForTest}, members, data)
+		if err == nil || !strings.Contains(err.Error(), `member "mentions" `) {
+			t.Fatalf("the refusal of a delegated comment that sends mentions and target = %v, want it to name mentions", err)
+		}
+	}
+}

@@ -103,7 +103,6 @@ func (w QuestionWork) Get(ctx context.Context, label, path string) (question.Rea
 	if refusal != nil {
 		return question.Read{}, refusal
 	}
-	caller.Actor = goingVisibilityActor(caller.Actor)
 	arguments, err := questionReadArguments(path)
 	if err != nil {
 		return question.Read{}, err

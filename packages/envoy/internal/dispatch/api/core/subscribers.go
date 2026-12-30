@@ -112,7 +112,7 @@ func (s *Server) requireSeenProject(w http.ResponseWriter, r *http.Request, call
 			s.WriteHandlerError(w, r, err)
 			return false
 		}
-		if ViewerReads(viewer, project) {
+		if viewer.Reads(project) {
 			return true
 		}
 	}
@@ -250,8 +250,12 @@ func (s *Server) SubscriptionRemover(w http.ResponseWriter, r *http.Request, nam
 	case CredentialProvesSession(caller) && sessionErr == nil && asTheSession.ID == r.PathValue("session_id"):
 		return asTheSession, true
 	case caller.Credential.Holds(model.ScopePerson):
-		acting, ok := s.actingPersonOf(w, r, caller)
-		if !ok || !s.pathSessionOfThePerson(w, r, acting, r.PathValue("session_id")) {
+		acting, err := s.actingPersonFrom(r, caller)
+		if err == nil {
+			err = s.mayNameSession(r.Context(), acting, r.PathValue("session_id"))
+		}
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
 			return model.Actor{}, false
 		}
 		return s.ActSessionFromBody(w, r, acting, named)
@@ -324,7 +328,7 @@ func (s *Server) listedTopics(ctx context.Context, sessionID string, bases ...st
 }
 
 func namesNoTopicToRemove(err error) bool {
-	refused, ok := errors.AsType[*ApiError](err)
+	refused, ok := errors.AsType[*apicode.Refused](err)
 	return ok && (refused.Code == apicode.SubscriberNotFound || refused.Code == apicode.NotRemovable)
 }
 
@@ -402,7 +406,7 @@ func (s *Server) UnsubscribeSession(
 			"session_id", sessionID, "event_id", request.ID, "error", refusal)
 	}
 	if len(listed) > 0 {
-		if err := s.unlistUnlessReported(ctx, own, request.ID, sessionID, listed); err != nil {
+		if err := s.unlistUnlessReported(ctx, actor, own, request.ID, sessionID, listed); err != nil {
 			s.Log().WarnContext(ctx, "dispatch: the topics of an unsubscribe request stay in the Envoy listener's record; the request stands",
 				"session_id", sessionID, "event_id", request.ID, "topics", listed, "error", err)
 		}
@@ -410,12 +414,16 @@ func (s *Server) UnsubscribeSession(
 	WriteJSON(w, http.StatusAccepted, UnsubscribeAnswer{})
 }
 
-func (s *Server) unlistUnlessReported(ctx context.Context, own Owner, requestID int64, sessionID string, topics []string) error {
+func (s *Server) unlistUnlessReported(ctx context.Context, actor model.Actor, own Owner, requestID int64, sessionID string, topics []string) error {
 	open, err := s.unsubscribeRequestOpen(ctx, own, requestID)
 	if err != nil || !open {
 		return err
 	}
-	_, err = s.Deps.Envoy.Unsubscribe(ctx, sessionID, topics)
+	var asker envoy.Asker
+	if actor.Kind == "session" {
+		asker.SessionID = actor.ID
+	}
+	_, err = s.Deps.Envoy.Unsubscribe(ctx, sessionID, topics, asker)
 	return err
 }
 

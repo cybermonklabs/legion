@@ -344,6 +344,15 @@ export function rowView(
   plan: Pick<ChangePlan, "rows" | "titles">,
   edits: RowEdits
 ): RowView {
+  const drawn = classView(row, plan, edits);
+  return row.undoable === undefined ? drawn : { ...drawn, kept: !row.undoable };
+}
+
+function classView(
+  row: PlanRow,
+  plan: Pick<ChangePlan, "rows" | "titles">,
+  edits: RowEdits
+): RowView {
   const reader = new RowReader(plan, edits);
   const after = valuesOf(row.after);
   const before = row.before === null ? null : valuesOf(row.before);

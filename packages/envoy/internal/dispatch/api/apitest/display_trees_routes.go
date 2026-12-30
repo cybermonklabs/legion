@@ -195,12 +195,11 @@ const (
 		"and a markdown, an approval and an ask block are a document's"
 	noBlockAboveARoot = "the rows are thread roots, which reply to nothing, and a reply_block is the block the " +
 		"post it replies to holds (hydrateThreadReplyBlocks, from in_reply_to_block)"
-	noAnswerOnAnOpenAsk = "the rows are open asks, which have neither an answer nor a resolution " +
-		"(asks.go's askOpenOf, and inbox.go's askThread: \"`answers` is empty on an Inbox row, which is an open ask\")"
+	noAnswerOnAnOpenAsk = "the rows are open asks, which have neither an answer nor a resolution"
 	noThreadOnTheseAsks = "these ask rows carry no thread: specOpenQuestions (decisions.go) sets none, and " +
-		"openIssueAsksV2 (v2_issues.go) completes its rows with thread false (completeAsksV2)"
+		"openIssueAsksV2 (v2_issues.go) completes its rows without one"
 	noRewriteOnTheseAsks = "these ask rows carry no rewrite: specOpenQuestions (decisions.go) attaches none, " +
-		"where the ask reads a person is shown queue it (queueAskReadDetails, loadAskReadDetails), " +
+		"where the ask reads a person is shown read it (asks.Reads.Queue), " +
 		"/api/v2's decisions read among them"
 	noTextOnACitedDocument = "the document row is built from its artifact columns alone " +
 		"(newArtifactV2 through loadReferenceRowsV2 and citedArtifactV2, refs.Outgoing and loadArtifactsByRefKey), " +

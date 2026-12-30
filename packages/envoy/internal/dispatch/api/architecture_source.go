@@ -220,7 +220,7 @@ func (s *server) deleteArchitectureSourceAs(w http.ResponseWriter, r *http.Reque
 		key, repo))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			writeSourceNotFound(w, r, key, repo)
+			s.WriteHandlerError(w, r, sourceNotFoundError(key, repo))
 			return
 		}
 		s.WriteHandlerError(w, r, err)
@@ -258,7 +258,7 @@ func (s *server) syncArchitectureSource(w http.ResponseWriter, r *http.Request) 
 	case err == nil:
 		core.WriteJSON(w, http.StatusOK, source)
 	case errors.Is(err, architecture.ErrNoSource):
-		writeSourceNotFound(w, r, key, repo)
+		s.WriteHandlerError(w, r, sourceNotFoundError(key, repo))
 	case source.Project == "":
 		s.WriteHandlerError(w, r, err)
 	case architecture.IsAccessFailure(err):
@@ -296,7 +296,7 @@ func (s *server) syncProjectSources(w http.ResponseWriter, r *http.Request) ([]m
 	key := r.PathValue("key")
 	results, err := s.Deps.Architecture.SyncProject(r.Context(), key)
 	if errors.Is(err, architecture.ErrNoSource) || (err == nil && len(results) == 0) {
-		core.WriteError(w, r, apicode.SourceNotFound, "no architecture source configured for "+key)
+		s.WriteHandlerError(w, r, projectSourceMissingError(key))
 		return nil, false
 	}
 	if err != nil {
@@ -314,12 +314,11 @@ func (s *server) syncProjectSources(w http.ResponseWriter, r *http.Request) ([]m
 	return sources, true
 }
 
-func writeSourceNotFound(w http.ResponseWriter, r *http.Request, key, repo string) {
-	err := sourceNotFoundError(key, repo)
-	core.WriteError(w, r, err.Code, err.Message)
+func projectSourceMissingError(key string) *apicode.Refused {
+	return core.Errorf(apicode.SourceNotFound, "no architecture source configured for %s", key)
 }
 
-func sourceNotFoundError(key, repo string) *core.ApiError {
+func sourceNotFoundError(key, repo string) *apicode.Refused {
 	return core.Errorf(apicode.SourceNotFound, "no architecture source from %s configured for %s", repo, key)
 }
 

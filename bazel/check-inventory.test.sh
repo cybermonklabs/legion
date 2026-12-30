@@ -118,6 +118,7 @@ finding_base=$(git -C "$root" rev-parse HEAD)
 cat > "$root/bazel/test-inventory.sh" <<'INVENTORY'
 #!/usr/bin/env bash
 set -euo pipefail
+printf '%s:%s\n' "${PWD##*/}" "$(<bazel/slow_tests.py)" >> "$RULE_LOG.checker"
 rules= base_rules=
 while (( $# )); do
   case $1 in
@@ -144,12 +145,20 @@ echo "test inventory: complete"
 exit 1
 INVENTORY
 
+printf 'original\n' > "$root/bazel/slow_tests.py"
+git -C "$root" add bazel/slow_tests.py
 git -C "$root" commit -q -am "base with saved comparison graph support"
 base=$(git -C "$root" rev-parse HEAD)
+printf 'reviewed\n' > "$root/bazel/slow_tests.py"
+git -C "$root" commit -q -am "teach the checker to count moved shards"
+reviewed=$(git -C "$root" rev-parse HEAD)
+reviewed_blob=$(git -C "$root" rev-parse HEAD:bazel/slow_tests.py)
+printf 'candidate\n' > "$root/bazel/slow_tests.py"
 
 cat > "$root/bazel/test-inventory.sh" <<'INVENTORY'
 #!/usr/bin/env bash
 set -euo pipefail
+printf '%s:%s\n' "${PWD##*/}" "$(<bazel/slow_tests.py)" >> "$RULE_LOG.checker"
 printf '%s\n' "$#" > "$RULE_LOG.count"
 if [[ ${EDIT_DURING_INVENTORY:-} == yes ]]; then
   printf 'changed\n' >> bazel/query-input.py
@@ -251,5 +260,35 @@ check "the check names the base whose inventory writes no records" "$(contains "
 check "no inventory runs" "$(is "$(grep -c '^::group::Test inventory on' <<< "$output" || true)" 0)"
 check "the check fails" "$(is "$status" 1)"
 [[ $FAIL == 0 ]] || printf '%s\n' "$output"
+
+echo "case: only the reviewed moved-shard checker may replace the old one in both replays"
+shard_replay() {
+  sed -e "s/^  shard_base=.*/  shard_base=$1/" -e "s/^  shard_change=.*/  shard_change=$2/" \
+    -e "s/^  shard_blob=.*/  shard_blob=$3/" "$script_dir/check-inventory.sh" > "$root/bazel/check-inventory.sh"
+  : > "$RULE_LOG.checker"
+  status=0
+  output=$(env -u LEGION_TARGET_BAZEL -u LEGION_INVENTORY_BAZEL BAZEL="$work/bazel" LEGION_BASE_SHA="$base" \
+    bash "$root/bazel/check-inventory.sh" 2>&1) || status=$?
+  copies=$(LC_ALL=C sort "$RULE_LOG.checker")
+}
+shard_replay "$base" "$reviewed" "$reviewed_blob"
+check "both replays use the reviewed checker and the current inventory uses its own" \
+  "$(is "$status:$copies" $'0:base-tree:reviewed\ncandidate:candidate\nhead-tree:reviewed')"
+shard_replay "$old_base" "$reviewed" "$reviewed_blob"
+check "another comparison base keeps its own checker" \
+  "$(is "$status:$copies" $'0:base-tree:original\ncandidate:candidate\nhead-tree:original')"
+unrelated=$(git -C "$root" commit-tree -m 'unrelated checker' "$reviewed^{tree}")
+shard_replay "$base" "$unrelated" "$reviewed_blob"
+check "an unrelated change with the same checker does not replace the base checker" \
+  "$(is "$status:$copies" $'0:base-tree:original\ncandidate:candidate\nhead-tree:original')"
+shard_replay "$base" "$reviewed" "$(git -C "$root" rev-parse HEAD:bazel/slow_tests.py)"
+check "a wrong checker digest stops before either replay" "$(is "$status:$copies" '1:')"
+check "the error names the content mismatch" "$(contains "$output" 'does not match its reviewed contents')"
+shard_replay "$base" "$old_base" "$reviewed_blob"
+check "a missing checker stops before either replay" "$(is "$status:$copies" '1:')"
+check "the error names the missing checker" "$(contains "$output" 'could not read the merged slow-test checker')"
+shard_replay "$base" 0000000000000000000000000000000000000000 "$reviewed_blob"
+check "unavailable history stops the comparison" "$(is "$status:$copies" '1:')"
+check "the error names the unavailable history" "$(contains "$output" 'could not check the ancestry')"
 
 summary "check-inventory.sh"

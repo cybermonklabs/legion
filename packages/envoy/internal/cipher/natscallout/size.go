@@ -157,7 +157,8 @@ func admittedClients(settings Settings, deps Deps, userKey string) []admittedCli
 		return decision, true, err
 	}}}
 	if deps.NativeGrant != nil {
-		clients = append(clients, admittedClient{answerSubject{kind: credentialSession, path: sessionpath.Native}, session, func(layout natslayout.Layout) (Decision, bool, error) {
+		native := labels(append(sessionRecords(measuredLogin, measuredID), record{"list", measuredID})...)
+		clients = append(clients, admittedClient{answerSubject{kind: credentialSession, path: sessionpath.Native}, native, func(layout natslayout.Layout) (Decision, bool, error) {
 			decision, err := sessionDecision(measuredSession, layout)
 			if err != nil {
 				return Decision{}, false, err

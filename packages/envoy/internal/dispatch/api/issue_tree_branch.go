@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
 )
 
 type issueTreeQuery struct {
@@ -79,9 +80,9 @@ func parseIssueTreeQuery(query issueTreeQuery, who model.Actor, projectScope str
 			return treeQuery{}, core.Errorf(apicode.InvalidQuery, "comments_before does not go beside branch or kind")
 		}
 		at, id, _ := strings.Cut(before, ",")
-		stamp, timeErr := time.Parse(core.ThreadActivityTime, at)
+		stamp, timeErr := time.Parse(threadpage.ActivityTime, at)
 		parsed, idErr := uuid.Parse(id)
-		if timeErr != nil || idErr != nil || stamp.UTC().Format(core.ThreadActivityTime)+","+parsed.String() != before {
+		if timeErr != nil || idErr != nil || stamp.UTC().Format(threadpage.ActivityTime)+","+parsed.String() != before {
 			return treeQuery{}, core.Errorf(apicode.InvalidQuery, "comments_before must be <made_at>,<id>")
 		}
 		asked.before = &treeCommentPosition{madeAt: stamp, id: parsed.String()}
@@ -243,7 +244,7 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 		return c.encode()
 	}
 	if window != nil && window.HasOlder {
-		value := window.Oldest.MadeAt.UTC().Format(core.ThreadActivityTime) + "," + window.Oldest.ID
+		value := window.Oldest.MadeAt.UTC().Format(threadpage.ActivityTime) + "," + window.Oldest.ID
 		answer.CommentsBefore = &value
 	}
 	var root *displaymodel.IssueTreeNode

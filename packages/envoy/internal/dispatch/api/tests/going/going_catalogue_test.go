@@ -1,16 +1,15 @@
 //go:build testhooks
 
+// going_catalogue_test.go holds the catalogue to the tool specs it is built from and to the
+// route table it is served beside: every row a tool names is a write of that table.
 package going_test
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"maps"
 	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
@@ -231,6 +230,21 @@ func TestAGoingActionTheCatalogueDoesNotHoldIsRefusedWithNoRequestMade(t *testin
 		}
 	})
 
+	t.Run("a board move is sent in rank", func(t *testing.T) {
+		doer := &countingDoer{}
+		caller := core.GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Doer: doer}
+		if _, err := caller.Do(context.Background(), "dispatch_issue_update", map[string]any{"issue": "INFRA-1042", "before": "INFRA-7", "after": "INFRA-3"}); err != nil {
+			t.Fatalf("a board move: %v", err)
+		}
+		var body map[string]any
+		if err := json.NewDecoder(doer.requests[0].Body).Decode(&body); err != nil {
+			t.Fatalf("read the body of a board move: %v", err)
+		}
+		if want := map[string]any{"rank": map[string]any{"before": "INFRA-7", "after": "INFRA-3"}}; !reflect.DeepEqual(body, want) {
+			t.Fatalf("a board move sent %v, want %v", body, want)
+		}
+	})
+
 	t.Run("a row addressing the calling session takes it from the caller", func(t *testing.T) {
 		doer := &countingDoer{}
 		caller := core.GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Session: "sess-7", Doer: doer}
@@ -327,20 +341,55 @@ func TestAGoingCarryUsesOnlyTheDedicatedRoute(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		for _, screenshots := range []bool{false, true} {
+			arguments := map[string]any{
+				"issue": "ACME-1", "check": "k1", "commit": apitest.FormerB, "carried_from": apitest.FormerA, "reason": "the tests still pass",
+			}
+			wantBody := map[string]any{
+				"check": "k1", "commit": apitest.FormerB, "carried_from": apitest.FormerA, "reason": "the tests still pass",
+			}
+			if screenshots {
+				arguments["screenshots"] = []any{"dispatch://ACME-1/artifact/carry-png"}
+				wantBody["screenshots"] = []any{"dispatch://ACME-1/artifact/carry-png"}
+			}
+			doer := &countingDoer{}
+			caller := core.GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Doer: doer}
+			if _, err := caller.Do(t.Context(), "dispatch_result", arguments); err != nil {
+				t.Fatalf("carry at v%d with screenshots=%v: %v", version, screenshots, err)
+			}
+			want := core.VersionPrefixForTest(version) + "/issues/ACME-1/result-carries"
+			if len(doer.requests) != 1 || doer.requests[0].Method != http.MethodPost || doer.requests[0].URL.Path != want {
+				t.Fatalf("carry at v%d sent %v, want only POST %s", version, doer.requests, want)
+			}
+			var body map[string]any
+			if err := json.NewDecoder(doer.requests[0].Body).Decode(&body); err != nil || !reflect.DeepEqual(body, wantBody) {
+				t.Fatalf("carry at v%d sent %v (decode error %v), want %v", version, body, err, wantBody)
+			}
+		}
 		doer := &countingDoer{}
 		caller := core.GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Doer: doer}
 		if _, err := caller.Do(t.Context(), "dispatch_result", map[string]any{
-			"issue": "ACME-1", "check": "k1", "commit": apitest.FormerB, "carried_from": apitest.FormerA, "reason": "the tests still pass",
+			"retract": "01234567-0000-4000-8000-000000000001", "issue": "ACME-1", "carried_from": apitest.FormerA, "reason": "the result was wrong",
 		}); err != nil {
-			t.Fatalf("carry at v%d: %v", version, err)
+			t.Fatalf("retract naming a carry source at v%d: %v", version, err)
 		}
-		want := core.VersionPrefixForTest(version) + "/issues/ACME-1/result-carries"
-		if len(doer.requests) != 1 || doer.requests[0].URL.Path != want {
-			t.Fatalf("carry at v%d sent %v, want only %s", version, doer.requests, want)
+		want := core.VersionPrefixForTest(version) + "/results/01234567-0000-4000-8000-000000000001"
+		method := http.MethodPut
+		if version == core.ApiV1ForTest {
+			want += "/retract"
+			method = http.MethodPost
+		} else {
+			want += "/state"
+		}
+		if len(doer.requests) != 1 || doer.requests[0].Method != method || doer.requests[0].URL.Path != want {
+			t.Fatalf("retract at v%d sent %v, want only %s %s", version, doer.requests, method, want)
 		}
 		var body map[string]any
-		if err := json.NewDecoder(doer.requests[0].Body).Decode(&body); err != nil || body["carried_from"] != apitest.FormerA || len(body) != 4 {
-			t.Fatalf("carry at v%d sent %v (decode error %v), want the four carry fields", version, body, err)
+		if err := json.NewDecoder(doer.requests[0].Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		if version == core.ApiV2ForTest && !reflect.DeepEqual(body, map[string]any{"state": "retracted", "reason": "the result was wrong"}) {
+			t.Fatalf("retract at v2 sent %v, want only its state and reason", body)
 		}
 	}
 }
@@ -520,29 +569,4 @@ func TestTheGoingCatalogueIsMountedOnTheServedTable(t *testing.T) {
 			t.Fatalf("the ask resolve names the routes %+v, want PUT /api/v2/asks/{id}/state carrying state resolved, then retracted", resolve)
 		}
 	})
-}
-
-type handlerDoer struct {
-	handler http.Handler
-	login   string
-	sent    []map[string]any
-}
-
-func (d *handlerDoer) Do(request *http.Request) (*http.Response, error) {
-	data, err := io.ReadAll(request.Body)
-	if err != nil {
-		return nil, err
-	}
-	var body map[string]any
-	if err := json.Unmarshal(data, &body); err != nil {
-		return nil, err
-	}
-	d.sent = append(d.sent, body)
-	request.Body = io.NopCloser(bytes.NewReader(data))
-	request.Header.Set("X-Dispatch-User", d.login)
-	response := httptest.NewRecorder()
-	d.handler.ServeHTTP(response, request)
-	answer := response.Result()
-	answer.Request = request
-	return answer, nil
 }
