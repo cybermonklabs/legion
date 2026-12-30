@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipherclient"
@@ -232,8 +233,8 @@ func identityModeRefusal(mode string) error {
 	return fmt.Errorf("DISPATCH_IDENTITY=%q (expected cookie, iap or header:%s)", mode, identity.UserHeader)
 }
 
-// iapAudienceShapeRefusal is the refusal of audience, DISPATCH_IAP_AUDIENCE's value, where
-// iapAudienceShape does not match it.
+var iapAudienceShape = regexp.MustCompile(`^/projects/[0-9]+/\S+$`)
+
 func iapAudienceShapeRefusal(audience string) error {
 	return fmt.Errorf("DISPATCH_IAP_AUDIENCE=%q must be the audience IAP signs its assertions for, which begins /projects/<project number>/, such as /projects/<project number>/global/backendServices/<backend service id>", audience)
 }
