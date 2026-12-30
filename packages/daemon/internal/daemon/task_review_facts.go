@@ -24,7 +24,7 @@ func (q *taskIssueQueue) applyReviewFact(ctx context.Context, hint intake.IssueH
 	if err != nil || fact == nil {
 		return err
 	}
-	if request, err := w.ofRequest(ctx, fact); err != nil || !request {
+	if handed, err := w.handsQuestionToPerson(ctx, fact); err != nil || handed {
 		return err
 	}
 	if artifact, ok := fact.(intake.DispatchArtifact); ok {
@@ -36,25 +36,21 @@ func (q *taskIssueQueue) applyReviewFact(ctx context.Context, hint intake.IssueH
 	return err
 }
 
-func (w *workflowRuntime) ofRequest(ctx context.Context, fact intake.Fact) (bool, error) {
-	var key, ask, kind string
+func (w *workflowRuntime) handsQuestionToPerson(ctx context.Context, fact intake.Fact) (bool, error) {
 	switch fact := fact.(type) {
 	case intake.DispatchAskOpened:
-		key, ask, kind = fact.Key, fact.Ask, fact.Kind
-	case intake.DispatchAskRestored:
-		key, ask, kind = fact.Key, fact.Ask, fact.Kind
-	case intake.DispatchAskClosed:
-		key, ask, kind = fact.Key, fact.Ask, fact.Kind
+		return fact.Kind == record.AskQuestion && fact.AuthorSession != "", nil
 	case intake.DispatchAskReply:
-		key, ask, kind = fact.Key, fact.Ask, fact.Kind
-	default:
-		return true, nil
+		if fact.WaitingOn != "human" || fact.Actor.Kind != "session" {
+			return false, nil
+		}
+		if fact.Kind != "" {
+			return fact.Kind == record.AskQuestion, nil
+		}
+		return store.ReadOnly(ctx, w.pool, "read the kind of ask "+fact.Ask+" of "+fact.Key, func(ctx context.Context, tx pgx.Tx) (bool, error) {
+			row, err := w.records.RootAsk(ctx, tx, fact.Key, fact.Ask)
+			return row != nil && row.Question(), err
+		})
 	}
-	if kind != "" {
-		return kind == record.AskApproval, nil
-	}
-	return store.ReadOnly(ctx, w.pool, "read the kind of ask "+ask+" of "+key, func(ctx context.Context, tx pgx.Tx) (bool, error) {
-		row, err := w.records.RootAsk(ctx, tx, key, ask)
-		return row != nil && row.Kind == record.AskApproval, err
-	})
+	return false, nil
 }
