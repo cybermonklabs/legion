@@ -268,12 +268,12 @@ func commentsShadow(cut string) string {
 		c.deleted_by as deleted_by,
 		c.replies_to_quote as replies_to_quote,
 		c.replies_to_occurrence as replies_to_occurrence,
+		c.project_key,
 		c.direct_session_id as direct_session_id,
 		c.broadcast_id as broadcast_id,
 		c.broadcast_position as broadcast_position,
 		c.moved as moved,
-		c.answer_target as answer_target,
-		c.project_key
+		c.answer_target as answer_target
 	from public.comments c
 	cross join lateral (
 		select 1 from (` + postEvents("c.id", commentCreatedList) + `) r
@@ -339,6 +339,10 @@ func commentDeliveriesShadow(cut string) string {
 		null::timestamptz as claimed_at,
 		case when r.id is not null then coalesce((r.payload->>'duplicate')::boolean, false) else false end as duplicate,
 		case when r.id is not null or y.id is not null then d.requested_by end as requested_by,
+		d.project_key,
+		d.target_project_keys, d.target_owner_required, d.target_parties,
+		d.copied_project_keys, d.copied_owner_required, d.copied_parties,
+		d.error_author,
 		case when d.accepted_at <= ` + cut + ` then d.accepted_at end as accepted_at,
 		case when d.accepted_at <= ` + cut + ` then d.accepted_as end as accepted_as,
 		case when r.id is not null or y.id is not null then d.urgency end as urgency,
@@ -348,11 +352,7 @@ func commentDeliveriesShadow(cut string) string {
 			then d.command_outcome end as command_outcome,
 		case when (r.id is not null or y.id is not null) and d.command_outcome_at <= ` + cut + `
 			then d.command_outcome_at end as command_outcome_at,
-		d.queues_unknown_session as queues_unknown_session,
-		d.project_key,
-		d.target_project_keys, d.target_owner_required, d.target_parties,
-		d.copied_project_keys, d.copied_owner_required, d.copied_parties,
-		d.error_author
+		d.queues_unknown_session as queues_unknown_session
 	from public.comment_deliveries d
 	join public.comments c on c.id = d.comment_id
 	left join lateral (

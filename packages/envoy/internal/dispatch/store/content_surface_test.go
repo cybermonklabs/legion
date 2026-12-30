@@ -772,6 +772,7 @@ func contentSeedOverrides(table string) map[string]string {
 		"artifact_reviews":            {"version": "1", "actor": `'{"kind":"user","id":"carol"}'`, "content_sha256": "null", "content_sha256_source": "null", "carries_version": "null", "event_seq": "null", "ask_id": "null"},
 		"asks":                        {"issue_key": issue, "artifact_id": "null", "author": `'{"kind":"user","id":"carol"}'`, "node_kind": "null", "node_address": "null", "block_artifact_id": "null", "block_id": "null"},
 		"comments":                    {"issue_key": issue, "artifact_id": "null", "author": `'{"kind":"user","id":"carol"}'`, "reply_to": "null", "answers": "null", "ask_id": "null", "turn": "null", "node_kind": "null", "node_address": "null", "direct_session_id": "null", "broadcast_id": "null", "broadcast_position": "null"},
+		"comment_deliveries":          {"command_outcome": "null", "command_outcome_at": "null"},
 		"comment_fallback_copies":     {"comment_id": comment},
 		"comment_list_marks":          {"comment_id": comment, "issue_key": issue, "artifact_id": "null"},
 		"comment_watermarks":          {"issue_key": issue, "artifact_id": "null"},

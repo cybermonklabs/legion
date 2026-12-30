@@ -94,8 +94,6 @@ function sourceId(source: IssueThreadSource): string {
       return source.row.id;
     case "comment":
       return source.row.comment.id;
-    case "message":
-      return source.row.message.id;
   }
 }
 
@@ -105,8 +103,6 @@ function sourceEntries(source: IssueThreadSource): string[] {
       return [source.row.id, ...(source.row.thread.replies ?? []).map((reply) => reply.id)];
     case "comment":
       return [source.row.comment.id, ...(source.row.replies ?? []).map((reply) => reply.id)];
-    case "message":
-      return [source.row.message.id, ...(source.row.replies ?? []).map((reply) => reply.id)];
   }
 }
 

@@ -458,23 +458,23 @@ func (try relayTry) String() string {
 		try.attempt.State, session, failure, try.claimed, try.tries, last)
 }
 
-var messageTry = `
-		select d.session_id, d.state, d.error, i.attempt_count, i.last_error, not ` + model.DeliveryClaimFreeRowSQL("d") + `
-		from message_deliveries d
-		join delivery_intents i on i.post_kind = 'message' and i.post_id = d.message_id and i.attempt = d.attempt
-		where d.message_id = $1 and d.attempt = 1`
+var mentionTry = `
+	select d.session_id, d.state, d.error, i.attempt_count, i.last_error, not ` + model.DeliveryClaimFreeRowSQL("d") + `
+	from comment_deliveries d
+	join delivery_intents i on i.post_kind = 'comment' and i.post_id = d.comment_id and i.target = d.target and i.attempt = d.attempt
+	where d.comment_id = $1 and d.target = $2 and d.attempt = 1`
 
 func settled(try relayTry) bool { return try.attempt.State != "pending" }
 
-func (rig *dispatchRig) awaitTry(t *testing.T, what, query string, done func(relayTry) bool, args ...any) relayTry {
+func (rig *dispatchRig) awaitTry(t *testing.T, what string, done func(relayTry) bool, post, target string) relayTry {
 	t.Helper()
 	var try relayTry
 	testwait.Until(t, what, func() (string, bool) {
 		try = relayTry{}
-		if err := rig.database.Pool.QueryRow(t.Context(), query, args...).Scan(
+		if err := rig.database.Pool.QueryRow(t.Context(), mentionTry, post, target).Scan(
 			&try.attempt.SessionID, &try.attempt.State, &try.attempt.Error, &try.tries, &try.lastError, &try.claimed,
 		); err != nil {
-			t.Fatalf("read the first attempt of %v and its delivery intent: %v", args, err)
+			t.Fatalf("read the first attempt of %s's mention of %s and its delivery intent: %v", post, target, err)
 		}
 		if done(try) {
 			return try.String(), true

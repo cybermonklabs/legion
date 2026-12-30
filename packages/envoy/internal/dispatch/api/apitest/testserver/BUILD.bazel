@@ -434,6 +434,7 @@ go_library(
         "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/going",
         "//packages/envoy/going/agentwire",
+        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/api",
         "//packages/envoy/internal/cipher/ciphertest",
         "//packages/envoy/internal/cipher/enroll",
