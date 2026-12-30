@@ -130,6 +130,18 @@ def _part(
         tools = tools,
     )
 
+_NO_DATABASE = {
+    "check": "//packages/envoy/scripts:api_no_database_skips_check",
+    "data": _CONTRACTS_DATA,
+    "env": {
+        "BROKER_TEST_DATABASE_URL": _NO_DATABASE_URL,
+        "DISPATCH_TEST_DATABASE_URL": _NO_DATABASE_URL,
+        "GO_TEST_WRAP_TESTV": "1",
+    },
+    "services": [],
+    "tags": ["resources:memory:4000"],
+}
+
 # Each part by its target's name. `limit` is for a package that names the part in long_parts; in every
 # other package the part ends at 60 s.
 _PARTS = {
@@ -217,18 +229,10 @@ _PARTS = {
         limit = _SHORT,
         check = _SKIPS_CHECK,
     ),
-    "no_database_test": _part(
-        ["no_database"],
-        check = "//packages/envoy/scripts:api_no_database_skips_check",
-        data = _CONTRACTS_DATA,
-        env = {
-            "BROKER_TEST_DATABASE_URL": _NO_DATABASE_URL,
-            "DISPATCH_TEST_DATABASE_URL": _NO_DATABASE_URL,
-            "GO_TEST_WRAP_TESTV": "1",
-        },
-        services = [],
-        tags = ["resources:memory:4000"],
-    ),
+    "no_database_test": _part(["no_database"], **_NO_DATABASE),
+    # Package routes' tests that render the OpenAPI documents themselves: most of the time of its
+    # tests that use no database, which cannot all run inside 60 s beside the other tests of a CI run.
+    "openapi_documents_test": _part(["openapi_documents"], **_NO_DATABASE),
     "personal_tokens_test": _part(
         ["personal_tokens"],
         check = _SKIPS_CHECK,
