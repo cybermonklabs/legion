@@ -316,10 +316,6 @@ func TestASameHeadCorrectionOrCancellationReachesTheGateAndKeepsTheDelivery(t *t
 // records the carry of proof's pass from H to F through the result-carries route, and the gate then
 // passes at F on that stored result. The merge bot reads the gate at each head it judges; the test
 // reads it in the bot's place.
-//
-// Red control: main's gate reused proof's pass at H for F by itself (carryManualChecks), so it
-// passed at F before any carry, and main's merger hold needed a joined approval at F, so the merger
-// could not launch there.
 func TestAMergeOfMainLeavesAManualCheckOpenUntilTheMergerRecordsItsCarry(t *testing.T) {
 	t.Parallel()
 	r := newApprovalCommitRig(t)

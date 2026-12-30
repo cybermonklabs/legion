@@ -33,9 +33,7 @@ type taskGateResult struct {
 	verificationBasis checkapply.VerificationBasis
 	sourceReceipt     string
 	joinedProof       *workflowstore.JoinedMergeProof
-	// awaiting is set where only checks that hold no result at a merge of the base fail
-	// (awaitsManualResults): the carry is recorded, and no joined approval stands.
-	awaiting bool
+	awaiting          bool
 }
 
 // taskMergeEvidence calls the one R24 decision, workflowstore's MergeEvidence, on the snapshot w and

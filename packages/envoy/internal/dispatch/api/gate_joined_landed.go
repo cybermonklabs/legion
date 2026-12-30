@@ -288,9 +288,6 @@ func (g *GateReader) recordLandedTaskCarry(ctx context.Context, prior *workflows
 	return g.publishTaskCarry(ctx, tx, held, source.Task)
 }
 
-// withdrawJoinedCarry withdraws the joined approval of source's receipt at pull's head and base, and
-// the carry of every receipt there: a check failed, or a step the approval rested on no longer
-// passes. A carry that withdrawJoinedApprovalKeepingCarry kept is withdrawn too.
 func (g *GateReader) withdrawJoinedCarry(ctx context.Context, tx pgx.Tx, held *workflowstore.TaskWorkflow, pull *workflowstore.TaskPull, base string, source *workflowstore.TaskAttempt) error {
 	changed, err := tx.Exec(ctx, `
 		update workflow_task_carried_heads c
@@ -312,12 +309,6 @@ func (g *GateReader) withdrawJoinedCarry(ctx context.Context, tx pgx.Tx, held *w
 	return g.publishTaskCarry(ctx, tx, held, source.Task)
 }
 
-// withdrawJoinedApprovalKeepingCarry withdraws the joined approval of the receipt at head and base,
-// and keeps the carry of that receipt (carry_kept). It is for a head the producer did not report,
-// where only checks that CI does not run and that hold no result there fail (awaitsManualResults):
-// R41 asks their decider for a new result or a carry, and the merger, the decider when it made the
-// merge, needs the carry to get its task. The caller has proved the carry again in the same
-// transaction (recordTaskCarry). It answers whether a row changed.
 func withdrawJoinedApprovalKeepingCarry(ctx context.Context, tx pgx.Tx, issue, repo string, number int, baseRef, base, head, receipt string) (bool, error) {
 	changed, err := tx.Exec(ctx, `
 		update workflow_task_carried_heads c

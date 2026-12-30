@@ -107,7 +107,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 		{name: "forward_merge_ours", joinRunner: true, group: mergesOfMain, headChange: "ours", wantCarries: 5},
 		{name: "forward_merge_theirs", joinRunner: true, group: mergesOfMain, headChange: "theirs", wantCarries: 5},
 		{name: "forward_merge_extra_edit", joinRunner: true, group: mergesOfMain, headChange: "extra edit", wantCarries: 5},
-		{name: "forward_merge_keeps_intermediate_verification_failure", joinRunner: true, group: mergesOfMain, headChange: "extra edit", wantCarries: 5},
+		{name: "forward_merge_counts_no_intermediate_verification_result", joinRunner: true, group: mergesOfMain, headChange: "extra edit", wantCarries: 5},
 		{name: "ordinary_commit_after_approval", joinRunner: true, group: changedJoins, headChange: "ordinary commit", wantCarries: 5},
 		{name: "forward_merge_with_replaced_runner_input", joinRunner: true, group: changedJoins, wantCarries: 5},
 		{name: "changed_before_write", joinRunner: true, editVerification: "check", editBeforeWrite: true, wantCarries: 5},
@@ -240,10 +240,6 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 					set base_sha = $3, base_sha_head = head_sha, base_sha_ref = base_ref, base_sha_event_at = event_at
 					where repo = $1 and number = $2`, repo, number, observedBase)
 			}
-			// pushJoined moves the joined pull request to head as GitHub's synchronize event does. The
-			// production head writer keeps the replaced head as a former head (delivery's
-			// writeHeadLifetime, from the event's `before`); the harness's Push sends no `before`, so
-			// this keeps it here. The result-carries route reads that row.
 			pushJoined := func(head string) {
 				t.Helper()
 				h.Exec(`insert into pull_request_former_heads (repo, number, head_sha, event_at)
@@ -1342,7 +1338,6 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 				if !wantForward {
 					wantFailing = []string{"task_delivery_head"}
 				} else if originalManual != "" {
-					// R41: Dispatch counts no pass at the reviewed head for the merge of main by itself.
 					wantFailing = []string{forwardManual}
 				}
 				if err != nil || !result.Read || !result.AcceptanceRequired || result.AcceptancePassed != wantForward ||
@@ -1357,9 +1352,6 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 					wantTotal += len(forwardedReceipts)
 					assertCarries("after verifying the forward merge", next, wantTotal, forwardedReceipts)
 					if originalManual != "" {
-						// The gate fails the Verification check, which holds no result here, but records the
-						// carry of the receipts with no joined approval. The merger then gets its task to record
-						// the check's decision, once the settler publishes the check scope of this head.
 						if n := joinedApprovals(next); n != 0 {
 							t.Fatalf("the gate recorded %d joined approvals at %s while the Verification check holds no result there", n, next)
 						}
@@ -1428,9 +1420,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 						t.Helper()
 						apitest.WantStatus(t, "retract the exact Verification result", apitest.RetractAsPerson(t, f.Handler, id, "Withdraw this Verification result."), http.StatusCreated)
 					}
-					if tc.name == "forward_merge_keeps_intermediate_verification_failure" {
-						// R41: no result at an earlier head counts at a later merge of main by itself, a
-						// failure or a pass. Only a result at the head or a recorded carry decides there.
+					if tc.name == "forward_merge_counts_no_intermediate_verification_result" {
 						currentFailure := recordJoinedVerification(t, f, forwardManual, next, "fail", "The check found a failure at the forward merge.")
 						assertVerification("with a failure at the first merge of main", []string{forwardManual}, forwardedReceipts, 0, false)
 						intermediate := next
@@ -1489,8 +1479,6 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 						t.Logf("original Verification pass %s at %s, later failure %s at %s, no result at %s", originalManual, joinHead, currentFailure, intermediate, next)
 						h.Settle(joinPull, next)
 						const stage = "second forward merge after an unretracted intermediate Verification failure"
-						// With no merge bot, the check settler decides the new head: the gate it runs records
-						// the carry of the receipts, as only the Verification check, with no result here, fails.
 						settle(stage + ", decided by the settler")
 						wantTotal += len(forwardedReceipts)
 						assertCarries(stage+", decided by the settler", next, wantTotal, forwardedReceipts)
@@ -1516,15 +1504,10 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 							t.Fatalf("carrying the Verification pass wrote task report receipts: before %d, after %d", originalReports, got)
 						}
 						retract(carried)
-						// The approval is withdrawn, and the carry of the receipts is kept, so the merger
-						// gets its task to decide again while the protected write waits.
 						assertVerification("after retracting the sole carry", []string{forwardManual}, forwardedReceipts, 1, false)
 						if n := liveApprovals(next); n != 0 {
 							t.Fatalf("after retracting the sole carry at %s, %d joined approvals stand, want none", next, n)
 						}
-						// A plan change withdraws a carry that is only kept, as it withdraws a live one
-						// (endChangedPlanApprovals): a review of the join added in the plan changes the
-						// joined task's merge, so no carry stands at the head and none stays kept.
 						f.SetPlan(t, append(slices.Clone(tasks), apitest.ReviewOfJoin(extraReview))...)
 						const changedPlan = "after a plan change while the carry is only kept"
 						assertCarries(changedPlan, next, wantTotal, nil)
@@ -1537,7 +1520,6 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 						}
 						return
 					}
-					// The merger's decision: the pass at the reviewed head carries to the merge of main.
 					carried := carryJoinedVerification(t, f, forwardManual, joinHead, next)
 					settle("the settler records the joined approval after the carry")
 					if n := joinedApprovals(next); n != 1 {
@@ -1549,14 +1531,10 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 					retract(currentFailure)
 					assertVerification("after retracting the current failure", nil, forwardedReceipts, 1, true)
 					retract(carried)
-					// The approval is withdrawn, and the carry of the receipts is kept, so the merger gets
-					// its task to decide again while the protected write waits.
 					assertVerification("after retracting the carry", []string{forwardManual}, forwardedReceipts, 1, false)
 					if n := liveApprovals(next); n != 0 {
 						t.Fatalf("after retracting the carry at %s, %d joined approvals stand, want none", next, n)
 					}
-					// A failure withdraws the kept carry too; its retraction leaves the check without a
-					// result again, and the carry is kept again.
 					laterFailure := recordJoinedVerification(t, f, forwardManual, next, "fail", "The check found a failure after the carry was retracted.")
 					assertVerification("with a failure after the carry was retracted", []string{forwardManual}, nil, 0, false)
 					retract(laterFailure)
@@ -1697,8 +1675,6 @@ func recordJoinedVerification(t *testing.T, f testserver.TaskSettlementFixture, 
 	return result.ID
 }
 
-// carryJoinedVerification records, through the result-carries route, the carry of check's pass at
-// from to head: the decision that R41 asks after a merge of main. It returns the stored result.
 func carryJoinedVerification(t *testing.T, f testserver.TaskSettlementFixture, check, from, head string) string {
 	t.Helper()
 	response := apitest.WantStatus(t, "record the carry of the Verification pass", apitest.DispatchRequest(t, f.Handler, http.MethodPost,

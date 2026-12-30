@@ -187,18 +187,8 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 	return results, nil
 }
 
-// awaitsManualResults reports whether the decision carries the producer's receipt to head, a head
-// the producer did not report, and every check that fails there is a before_merge check that CI
-// does not prove and that holds no result at head. After a merge of the base, such a check needs a
-// new result or a carry that its decider records (R41: the merger when it made the merge, else the
-// tester, else the reviewer); Dispatch counts no earlier head's pass by itself. The carry of the
-// receipt rests on its own proof (MergeEvidence: the acceptance carry and the conflict worker's
-// read), and the merger's readiness needs it (pullHoldsReport), so the gate records it while the
-// check waits, and the merger gets its task. A joined approval recorded there before, when the
-// check passed, is withdrawn and the carry kept (withdrawJoinedApprovalKeepingCarry). A failure, a
-// check CI proves, or a missing task step is no such wait.
 func awaitsManualResults(evidence taskGateResult, head string, checks []displaymodel.CheckBlock, applicable, failing []string) bool {
-	if len(evidence.carried) == 0 || !evidence.accepted || len(failing) == 0 ||
+	if len(evidence.carried) == 0 || !evidence.accepted || len(evidence.failing) != 0 || len(failing) == 0 ||
 		evidence.basis.Producer.Commit == "" || evidence.basis.Producer.Commit == head {
 		return false
 	}
