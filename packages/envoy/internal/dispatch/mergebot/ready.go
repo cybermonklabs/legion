@@ -53,7 +53,7 @@ type Readiness struct {
 	Check  string
 	Fact   string
 
-	Copied bool
+	NamesKnown bool
 }
 
 // Ready decides whether the bot takes pr at its current head and admission pass.
@@ -136,25 +136,25 @@ func readiness(pr mergewindow.PullRequest, admission *mergewindow.Admission, res
 	approvalRules := required
 	headChecks := mergewindow.RequiredHeadChecks(required)
 	if pr.CrossRepository {
-		return Readiness{Reason: LeftOutFromFork}
+		return Readiness{Reason: LeftOutFromFork, NamesKnown: true}
 	}
 	if pr.Draft {
-		return Readiness{Reason: LeftOutDraft}
+		return Readiness{Reason: LeftOutDraft, NamesKnown: true}
 	}
 	if pr.ClaimIssueMissing {
-		return Readiness{Reason: LeftOutDispatchClaimUnknownIssue}
+		return Readiness{Reason: LeftOutDispatchClaimUnknownIssue, NamesKnown: true}
 	}
 	if admission != nil {
 		switch admission.Kind {
 		case mergewindow.Free:
 		case mergewindow.Held:
-			return Readiness{Reason: LeftOutHeld}
+			return Readiness{Reason: LeftOutHeld, NamesKnown: true}
 		case mergewindow.WaitsForCap:
-			return Readiness{Reason: LeftOutWaitsForCap}
+			return Readiness{Reason: LeftOutWaitsForCap, NamesKnown: true}
 		case mergewindow.WaitsForLayer:
-			return Readiness{Reason: LeftOutWaitsForLayer}
+			return Readiness{Reason: LeftOutWaitsForLayer, NamesKnown: true}
 		default:
-			return Readiness{Reason: LeftOutNotJudged}
+			return Readiness{Reason: LeftOutNotJudged, NamesKnown: true}
 		}
 	}
 	switch {
@@ -168,15 +168,15 @@ func readiness(pr mergewindow.PullRequest, admission *mergewindow.Admission, res
 		case r.Fact != "":
 			return notRead(r.Fact)
 		case pr.Mergeable == mergewindow.MergeableConflicting:
-			return Readiness{Reason: LeftOutNotMergeable}
+			return Readiness{Reason: LeftOutNotMergeable, NamesKnown: true}
 		case r.Failed != "":
 			return notPassed(r.Failed)
 		}
-		return Readiness{Reason: LeftOutNotApproved}
+		return Readiness{Reason: LeftOutNotApproved, NamesKnown: true}
 	}
 	switch {
 	case pr.Mergeable != mergewindow.MergeableYes:
-		return Readiness{Reason: LeftOutNotMergeable}
+		return Readiness{Reason: LeftOutNotMergeable, NamesKnown: true}
 	case pr.ChecksHead != pr.Head:
 		return notRead(LeftOutFactChecks)
 	}
@@ -191,27 +191,27 @@ func readiness(pr mergewindow.PullRequest, admission *mergewindow.Admission, res
 
 func issueReadiness(results IssueResults) Readiness {
 	if results.DesignGateNotOpen {
-		return Readiness{Reason: LeftOutDesignGateNotOpen}
+		return Readiness{Reason: LeftOutDesignGateNotOpen, NamesKnown: true}
 	}
 	if !results.Read {
 		return notRead(LeftOutFactIssueResults)
 	}
 	if results.AcceptanceRequired && !results.AcceptancePassed {
-		return Readiness{Reason: LeftOutIssueAcceptanceNotPassed}
+		return Readiness{Reason: LeftOutIssueAcceptanceNotPassed, NamesKnown: true}
 	}
 	if slices.ContainsFunc(results.Failing, func(check string) bool { return !slices.Contains(results.NoBranchNoResult, check) }) {
-		return Readiness{Reason: LeftOutIssueResultsNotPassed}
+		return Readiness{Reason: LeftOutIssueResultsNotPassed, NamesKnown: true}
 	}
-	return Readiness{Ready: true}
+	return Readiness{Ready: true, NamesKnown: true}
 }
 
 func notPassed(name string) Readiness {
 	if name == CIOKCheck {
-		return Readiness{Reason: LeftOutCIOKNotPassed, Copied: true}
+		return Readiness{Reason: LeftOutCIOKNotPassed}
 	}
-	return Readiness{Reason: LeftOutCheckNotPassed, Check: name, Copied: true}
+	return Readiness{Reason: LeftOutCheckNotPassed, Check: name}
 }
 
 func notRead(fact string) Readiness {
-	return Readiness{Reason: LeftOutFactNotRead, Fact: fact}
+	return Readiness{Reason: LeftOutFactNotRead, Fact: fact, NamesKnown: true}
 }

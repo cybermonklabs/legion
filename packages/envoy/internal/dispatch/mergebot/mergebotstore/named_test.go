@@ -101,8 +101,13 @@ func TestTheNoticeOfAnUnknownUnitNamesItsOtherMembers(t *testing.T) {
 			if err != nil {
 				return false, err
 			}
-			return s.EndStalledStaging(t.Context(), g.Repo, g.ID, running.Progress(), "the staging push did not finish within its 30-minute send budget", mergebot.ModeLand)
+			return s.EndStalledStaging(t.Context(), g.Repo, g.ID, running.Progress(), "the staging push did not finish within its 30-minute send budget", true, mergebot.ModeLand)
 		}, map[int][]int{1: {2}, 2: {1}}, map[int][]int{1: {}}},
+		{"for a stall that an older build stored", func(t *testing.T, _ *mergebotstore.Store, p *store.Pool, g mergebot.Staging) (bool, error) {
+			tag, err := p.Exec(t.Context(), `update merge_bot_stagings set verdict='stalled',unknown_reason='GitHub refused the push: see #42',cooldown_count=1,ended_at=now()
+				where repo=$1 and id=$2`, g.Repo, g.ID)
+			return tag.RowsAffected() == 1, err
+		}, map[int][]int{1: nil, 2: nil}, map[int][]int{1: nil}},
 	} {
 		for size, want := range map[string]map[int][]int{"pair": row.pair, "singleton": row.singleton} {
 			t.Run(row.name+"/"+size, func(t *testing.T) {

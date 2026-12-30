@@ -31,7 +31,7 @@ func TestReadinessApprovalSource(t *testing.T) {
 	passed := func(commit string, app int64) *ApprovalCheckRun {
 		return &ApprovalCheckRun{Head: commit, AppID: app, ID: 41, Conclusion: "success", CompletedAt: completedAt}
 	}
-	noRun := Readiness{Reason: "no run of the approval check dispatch-approval by App 7 at abcdef0", Copied: true}
+	noRun := Readiness{Reason: "no run of the approval check dispatch-approval by App 7 at abcdef0"}
 	for _, row := range []struct {
 		name     string
 		required []string
@@ -39,11 +39,11 @@ func TestReadinessApprovalSource(t *testing.T) {
 		want     Readiness
 	}{
 		{"review mode before cutover", beforeCutover, func(p *PullRequest) { p.Approvals = reviewed(head) },
-			Readiness{Ready: true, Basis: "approved at abcdef0", Since: reviewedAt}},
+			Readiness{Ready: true, Basis: "approved at abcdef0", Since: reviewedAt, NamesKnown: true}},
 		{"review mode before cutover, a review of an earlier head", beforeCutover, func(p *PullRequest) { p.Approvals = reviewed(older) },
-			Readiness{Ready: true, Basis: "approved at fedcba9", Since: reviewedAt}},
+			Readiness{Ready: true, Basis: "approved at fedcba9", Since: reviewedAt, NamesKnown: true}},
 		{"check mode current head check", afterCutover, func(p *PullRequest) { p.ApprovalCheck = passed(head, 7) },
-			Readiness{Ready: true, Basis: "approval check dispatch-approval passed at abcdef0", Since: completedAt, Copied: true}},
+			Readiness{Ready: true, Basis: "approval check dispatch-approval passed at abcdef0", Since: completedAt}},
 		// The other App's run is in the CI view, which keys it by its name alone.
 		{"check mode check of another app", afterCutover, func(p *PullRequest) {
 			p.ApprovalCheck, p.PassedChecks = passed(head, 99), append(p.PassedChecks, approval.Name)
@@ -53,7 +53,7 @@ func TestReadinessApprovalSource(t *testing.T) {
 		{"check mode queued", afterCutover, func(p *PullRequest) {
 			p.Queued, p.QueueHead = true, head
 			p.PassedChecks, p.FailedChecks = nil, []string{"ci-ok"}
-		}, Readiness{Ready: true, Basis: "queued"}},
+		}, Readiness{Ready: true, Basis: "queued", NamesKnown: true}},
 		// Head merged the base and resolved a conflict: the review of the earlier head would count
 		// at Head in review mode, and the approval check passed there, but no check ran at Head.
 		{"check mode conflict resolution", afterCutover, func(p *PullRequest) {
@@ -64,7 +64,7 @@ func TestReadinessApprovalSource(t *testing.T) {
 			p := PullRequest{Number: 7, Head: head, FactsHead: head, BaseRef: "main", ChecksHead: head, PassedChecks: []string{"ci-ok"}}
 			row.change(&p)
 			got := Ready(p, row.required, approval)
-			if got.Ready != row.want.Ready || got.Basis != row.want.Basis || got.Unread != row.want.Unread || got.Reason != row.want.Reason || got.Copied != row.want.Copied || !got.Since.Equal(row.want.Since) {
+			if got.Ready != row.want.Ready || got.Basis != row.want.Basis || got.Unread != row.want.Unread || got.Reason != row.want.Reason || got.NamesKnown != row.want.NamesKnown || !got.Since.Equal(row.want.Since) {
 				t.Fatalf("Ready = %+v, want %+v", got, row.want)
 			}
 		})
@@ -85,11 +85,11 @@ func TestReadinessApprovalCheckRun(t *testing.T) {
 		want   Readiness
 	}{
 		{"not read", func(p *PullRequest) { p.Unread = []string{UnreadApprovalCheck} },
-			Readiness{Unread: "the approval check of #7 at abcdef0", Fact: UnreadApprovalCheck}},
+			Readiness{Unread: "the approval check of #7 at abcdef0", Fact: UnreadApprovalCheck, NamesKnown: true}},
 		{"still running", func(p *PullRequest) { p.ApprovalCheck.Conclusion, p.ApprovalCheck.CompletedAt = "", time.Time{} },
-			Readiness{Reason: "the approval check dispatch-approval is still running at abcdef0", Copied: true}},
+			Readiness{Reason: "the approval check dispatch-approval is still running at abcdef0"}},
 		{"concluded failure", func(p *PullRequest) { p.ApprovalCheck.Conclusion = "failure" },
-			Readiness{Reason: "the approval check dispatch-approval concluded failure at abcdef0", Copied: true}},
+			Readiness{Reason: "the approval check dispatch-approval concluded failure at abcdef0"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			p := PullRequest{Number: 7, Head: head, FactsHead: head, ChecksHead: head, PassedChecks: []string{"ci-ok"},

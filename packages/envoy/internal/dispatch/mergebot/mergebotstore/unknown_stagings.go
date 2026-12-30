@@ -77,14 +77,14 @@ func (s *Store) StagingUnitHold(ctx context.Context, repo string, members []merg
 // mergebot.Cause.UnknownNamesOnlyMembers of that reason. Where it is false, as in a row stored
 // without it, UntoldLeft says that the pull requests the unit's notices name are not known.
 func (s *Store) EndUnknownStaging(ctx context.Context, repo string, id uuid.UUID, n int, run int64, reason string, namesOnlyMembers bool, mode string) (bool, error) {
-	return s.endUnclassifiedStaging(ctx, repo, id, n, run, mergebot.StagingUnknown, reason, &namesOnlyMembers, mode, nil)
+	return s.endUnclassifiedStaging(ctx, repo, id, n, run, mergebot.StagingUnknown, reason, namesOnlyMembers, mode, nil)
 }
 
-func (s *Store) EndStalledStaging(ctx context.Context, repo string, id uuid.UUID, expected mergebot.StagingProgress, reason, mode string) (bool, error) {
-	return s.endUnclassifiedStaging(ctx, repo, id, expected.Push, expected.Run, mergebot.StagingStalled, reason, nil, mode, &expected)
+func (s *Store) EndStalledStaging(ctx context.Context, repo string, id uuid.UUID, expected mergebot.StagingProgress, reason string, namesOnlyMembers bool, mode string) (bool, error) {
+	return s.endUnclassifiedStaging(ctx, repo, id, expected.Push, expected.Run, mergebot.StagingStalled, reason, namesOnlyMembers, mode, &expected)
 }
 
-func (s *Store) endUnclassifiedStaging(ctx context.Context, repo string, id uuid.UUID, n int, run int64, verdict mergebot.StagingVerdict, reason string, namesOnlyMembers *bool, mode string, expected *mergebot.StagingProgress) (bool, error) {
+func (s *Store) endUnclassifiedStaging(ctx context.Context, repo string, id uuid.UUID, n int, run int64, verdict mergebot.StagingVerdict, reason string, namesOnlyMembers bool, mode string, expected *mergebot.StagingProgress) (bool, error) {
 	if reason == "" {
 		return false, errors.New("unclassified staging needs a reason")
 	}

@@ -314,7 +314,7 @@ func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, r
 			p.QueueHead = ""
 			p.Unread = slices.DeleteFunc(slices.Clone(p.Unread), func(s string) bool { return s == UnreadQueue })
 			if p.Queued {
-				v.readiness[i] = Readiness{Ready: true, Basis: "queued"}
+				v.readiness[i] = Readiness{Ready: true, Basis: "queued", NamesKnown: true}
 				v.priority[i] = rankEligible
 				if !v.recorded(p.Number) {
 					if !copiedQueue {

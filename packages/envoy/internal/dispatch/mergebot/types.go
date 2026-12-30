@@ -125,7 +125,8 @@ type Member struct {
 // row also gives the layer's OwnReadiness: OwnReadinessReady, a readiness reason, or empty if
 // unrecorded. Check, Behind and Fact describe the readiness reason when it supplies those details.
 // NamesKnown says that the row's text names no pull request but Behind. It is false where Check copies
-// a name that others chose, and in a row that an older build recorded.
+// a name that others chose, in a ci_ok_not_passed row, which has no Check, and in a row that an older
+// build recorded.
 type LeftOut struct {
 	Number       int
 	Head         string

@@ -110,10 +110,6 @@ func requireLeftOut(t *testing.T, g mergebot.Group, want ...mergebot.LeftOut) {
 	}
 }
 
-// leftOutEqual is whether two records of pull requests left out are the same rows in the same
-// order, each rank compared by what it says (reflect.DeepEqual follows its priority's pointer),
-// and an empty record equal to none. Whether a row's names are known is not compared:
-// TestAGroupSaysWhetherTheNamesOfEachLeftOutRowAreKnown covers it.
 func leftOutEqual(got, want []mergebot.LeftOut) bool {
 	return slices.EqualFunc(got, want, func(x, y mergebot.LeftOut) bool {
 		x.NamesKnown = y.NamesKnown

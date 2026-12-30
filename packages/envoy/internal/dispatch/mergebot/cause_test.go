@@ -404,6 +404,20 @@ func TestMergeBotRedGroupNamesNoMemberForAnInfrastructureBuildFailure(t *testing
 			wantVerdict(t, c, mergebot.CauseSplits, nil)
 		})
 	}
+	for name, target := range map[string]mergebot.FailedTarget{
+		"a target that failed to build": {Label: "//a:retest_42", Status: "FAILED_TO_BUILD", Class: "worker.NO_RESPONSE"},
+		"a target that a signal ended":  {Label: "//a:retest_42", Status: "FAILED", Exit: 137},
+	} {
+		t.Run("targets-only with "+name, func(t *testing.T) {
+			t.Parallel()
+			file := mergebot.FailedTargetsFile{Version: mergebot.FailedTargetsVersion, TargetsOnly: true, Targets: []mergebot.FailedTarget{target}}
+			c := mergebot.FindCause([]mergebot.FailedJob{{Evidence: mergebot.FailedTargetEvidence{File: &file}}}, members)
+			if !strings.Contains(c.Unknown, target.Label) || c.UnknownNamesOnlyMembers {
+				t.Fatalf("cause %+v, want an unknown cause that copies %s", c, target.Label)
+			}
+			wantVerdict(t, c, mergebot.CauseSplits, nil)
+		})
+	}
 	t.Run("a member's compile error", func(t *testing.T) {
 		t.Parallel()
 		c := mergebot.FindCause(failureEntries(buildFailure(t, "spawn.NON_ZERO_EXIT", false, line)), members)

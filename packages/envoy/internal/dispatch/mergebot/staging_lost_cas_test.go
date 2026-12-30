@@ -25,9 +25,9 @@ func (s *competingStagingBuild) RecordStagingBuild(ctx context.Context, repo str
 	return s.StagingStore.RecordStagingBuild(ctx, repo, id, sha, tree, commits)
 }
 
-func (s *competingStagingBuild) EndStalledStaging(ctx context.Context, repo string, id uuid.UUID, expected mergebot.StagingProgress, reason, mode string) (bool, error) {
+func (s *competingStagingBuild) EndStalledStaging(ctx context.Context, repo string, id uuid.UUID, expected mergebot.StagingProgress, reason string, namesOnlyMembers bool, mode string) (bool, error) {
 	s.stallAttempts++
-	return s.StagingStore.EndStalledStaging(ctx, repo, id, expected, reason, mode)
+	return s.StagingStore.EndStalledStaging(ctx, repo, id, expected, reason, namesOnlyMembers, mode)
 }
 
 func TestLostBuildCASPreservesTheOtherPodsProgress(t *testing.T) {

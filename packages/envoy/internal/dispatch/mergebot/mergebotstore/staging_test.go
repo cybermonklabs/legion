@@ -265,7 +265,7 @@ func TestUnclassifiedEndingLeavesAPassedLandingInFlight(t *testing.T) {
 				if ending == "unknown" {
 					ended, err = s.EndUnknownStaging(t.Context(), g.Repo, g.ID, 1, 101, "late unknown ending", true, mergebot.ModeLand)
 				} else {
-					ended, err = s.EndStalledStaging(t.Context(), g.Repo, g.ID, before.Progress(), "late stall", mergebot.ModeLand)
+					ended, err = s.EndStalledStaging(t.Context(), g.Repo, g.ID, before.Progress(), "late stall", true, mergebot.ModeLand)
 				}
 				if err != nil || ended == passed {
 					t.Fatalf("%s ending of a staging with passed=%t = %t %v", ending, passed, ended, err)

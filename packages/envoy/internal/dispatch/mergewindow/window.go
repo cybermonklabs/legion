@@ -263,7 +263,7 @@ func newWindow(s Snapshot) *window {
 					w.strictQueueUnread[i] = true
 					w.unreadLayer[i] = p.unreadAs(UnreadQueue, fmt.Sprintf("the queue of #%d", p.Number))
 				}
-				w.readiness[i] = Readiness{Failed: name, Reason: "the required check " + name + " has no successful run at " + p.Head[:min(7, len(p.Head))], Copied: true}
+				w.readiness[i] = Readiness{Failed: name, Reason: "the required check " + name + " has no successful run at " + p.Head[:min(7, len(p.Head))]}
 			}
 		}
 		w.priority[i] = w.approvalRank(p, w.readiness[i])
@@ -1414,6 +1414,7 @@ func (w *window) render(h headJudgement) HeadVerdict {
 		v.Line = w.line(i, *v, topNumbers, &names)
 		if h.queued >= 0 && (v.Kind == Held || v.Kind == NotJudged) {
 			v.Line += fmt.Sprintf(" This shared check cannot hold #%d while #%d is queued.", v.Number, queuedNumber)
+			names.add(queuedNumber)
 		}
 		v.Named = names.besides(v.Number)
 	}

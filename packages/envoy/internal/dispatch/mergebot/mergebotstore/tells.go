@@ -65,7 +65,7 @@ from(
  select s.repo,s.id,(m->>'number')::int,m->>'head',coalesce(m->'rank'->>'issue_key',''),s.verdict,
  coalesce((select p.run from merge_bot_staging_pushes p where p.repo=s.repo and p.staging=s.id order by p.n desc limit 1),0),
  '','',s.unknown_reason,s.hold_count,case when s.verdict='stalled' then ` + stagingCooldownUntil + ` else null end,
- case when s.verdict='stalled' or s.unknown_names_only_members then
+ case when s.unknown_names_only_members then
  array(select (other->>'number')::int from jsonb_array_elements(s.members) other where other->>'number'<>m->>'number') end
  from units s cross join lateral jsonb_array_elements(s.members) m where not (m->>'number')::int=any(s.told_members)
 ) l order by l.staging,l.number limit $2`

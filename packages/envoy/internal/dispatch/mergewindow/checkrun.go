@@ -329,6 +329,10 @@ func basisText(r Readiness) string {
 	return "not ready"
 }
 
+func (r Readiness) namesKnown() bool {
+	return r.NamesKnown || r.Basis == "" && r.Unread == "" && r.Reason == ""
+}
+
 // unreadText is v's unread facts as its line names them, in order, each followed by the answer
 // of the read that left it unread where one is recorded (PullRequestVerdict.Causes), on one line
 // and cut at maxCauseRunes.
@@ -374,7 +378,7 @@ func (n *lineNames) besides(own int) []int {
 func (w *window) line(i int, v PullRequestVerdict, tops []int, names *lineNames) string {
 	p := w.prs[i]
 	name := fmt.Sprintf("#%d (%s; %s)", p.Number, w.effectiveRankText(i, w.sources[i].judged), basisText(w.readiness[i]))
-	names.copied = !p.Rank.Known || w.readiness[i].Copied
+	names.copied = !p.Rank.Known || !w.readiness[i].namesKnown()
 	for _, lender := range w.sources[i].judged[1:] {
 		names.add(w.prs[lender].Number)
 	}

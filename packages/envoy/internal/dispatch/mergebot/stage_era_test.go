@@ -129,7 +129,7 @@ func TestMergeBotLandsDirectSettlesStageEraHalves(t *testing.T) {
 		if ok, err := r.s.StartStaging(t.Context(), stalled, nil); err != nil || !ok {
 			t.Fatal(ok, err)
 		}
-		if ok, err := r.s.EndStalledStaging(t.Context(), stagingRepo, stalled.ID, stalled.Progress(), "temporary worker outage", mergebot.ModeStage); err != nil || !ok {
+		if ok, err := r.s.EndStalledStaging(t.Context(), stagingRepo, stalled.ID, stalled.Progress(), "temporary worker outage", true, mergebot.ModeStage); err != nil || !ok {
 			t.Fatal(ok, err)
 		}
 
