@@ -26,11 +26,13 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
+	"github.com/sjawhar/envoy/internal/cipher/openanswer"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/ratelimit"
@@ -217,6 +219,10 @@ type Deps struct {
 	// NATSEnds is the operator's route that ends a pod of a service or a Google account's tokens at the NATS
 	// hub. Every Deps mounts it, and NATSHold's operator is its one caller.
 	NATSEnds NATSEnds
+	// OpenAnswers asks whether a caller has ended, holds each answer that is open, and closes those of a
+	// caller that ends meanwhile. A process has one for both its servers, and runs it. Nil makes one over
+	// Enroll's database that nothing runs, so each caller is still asked for when it comes in.
+	OpenAnswers *openanswer.Answers
 	// SessionPaths is the routes of a session's mail path, under /v1/nats/sessions, which the
 	// operator and the move tool call (SessionPaths). Every Deps mounts them; the zero SessionPaths
 	// refuses every caller 403 not_operator, as the zero NATSHold does.
@@ -253,6 +259,17 @@ func (d Deps) pingDatabase(ctx context.Context) error {
 		return d.DatabasePing(ctx)
 	}
 	return d.Enroll.Store.Pool.Ping(ctx)
+}
+
+func (d Deps) openAnswers() *openanswer.Answers {
+	if d.OpenAnswers != nil {
+		return d.OpenAnswers
+	}
+	var ends serviceends.Store
+	if d.Enroll != nil && d.Enroll.Store != nil {
+		ends.Pool = d.Enroll.Store.Pool
+	}
+	return openanswer.New(ends)
 }
 
 // timers is Clock, or clock.Real() when it names none.
@@ -342,6 +359,7 @@ func Register(mux *http.ServeMux, deps Deps) {
 			panic("api: Deps.SettingsFields holds " + key + ", a fixed field of GET /v1/settings")
 		}
 	}
+	deps.OpenAnswers = deps.openAnswers()
 	limits := DefaultLauncherLimits
 	if deps.LauncherLimits != nil {
 		limits = *deps.LauncherLimits
@@ -425,6 +443,16 @@ func (s *server) handle(route apiRoute) http.HandlerFunc {
 			r = r.WithContext(ctx)
 		}
 		recorder := answer.FromContext(r.Context())
+		if route.Pattern != "/v1/nats/ends" {
+			ctx, done := s.deps.OpenAnswers.Begin(r.Context())
+			defer done()
+			defer func() {
+				if openanswer.Closed(ctx) {
+					recorder.NoteCallerEnded()
+				}
+			}()
+			r = r.WithContext(ctx)
+		}
 		who, ok := s.authenticate(w, r, route)
 		if !ok {
 			recorder.NoteCaller(answer.CallerUnauthenticated, "")
@@ -466,6 +494,9 @@ const (
 // (edgeListenerCaller). The NATS writer hold's routes (operatorAuth) and a session path's
 // (sessionMoveAuth) spend that bucket before the caller's token is verified, for the same reason,
 // and the approval page's routes spend it too: see the authSignIn case.
+// Each identity token whose pod or account the operator has ended is 403 service_ended, and the 503 of the
+// database while that cannot be read (refuseServiceEnded). A session's enrollment and a launcher's login say
+// that themselves, so authenticate states their pod for the answer and asks nothing.
 // A session route and a launcher route ask the hold gate after authenticate, as their own step in
 // handle (routeHandler.hold).
 func (s *server) authenticate(w http.ResponseWriter, r *http.Request, route apiRoute) (caller, bool) {
@@ -586,6 +617,7 @@ func (s *server) launcherCaller(w http.ResponseWriter, r *http.Request) (caller,
 		writeUnavailable(w, "DATABASE_UNAVAILABLE", "read launcher credential", err)
 		return caller{}, false
 	}
+	openanswer.State(r.Context(), serviceends.Origin{Pod: cred.PodUID})
 	return caller{launcher: cred}, true
 }
 
@@ -617,6 +649,7 @@ func (s *server) sessionCaller(w http.ResponseWriter, r *http.Request, notLiveCo
 		writeError(w, http.StatusUnauthorized, "PROOF_INVALID", "this route needs a session proof, not a launcher proof")
 		return caller{}, false
 	}
+	openanswer.State(r.Context(), serviceends.Origin{Pod: subject.Enrollment.Pod})
 	session := requests.SessionPrincipal{Enrollment: subject.EnrollmentID}
 	if s.deps.Machine != nil {
 		session = s.deps.Machine.ProvedSession(subject)
@@ -790,7 +823,8 @@ func identityKeysContext(ctx context.Context) (context.Context, context.CancelFu
 // document has not been read, is no refusal: it is 503 ISSUER_UNAVAILABLE with Retry-After
 // (refuseIssuerUnavailable), whichever kind it is. The check's wait for that key set, or for that
 // discovery document, ends before the request's deadline (identityKeysContext), so an issuer that
-// does not answer is that 503 too, never the 401 of a check whose request ended first.
+// does not answer is that 503 too, never the 401 of a check whose request ended first. A sound token whose pod or
+// account the operator has ended is 403 service_ended, whether a setting lists the account or not.
 func (s *server) identityAccount(w http.ResponseWriter, r *http.Request) (identity.Caller, bool) {
 	if len(s.deps.Callers) == 0 {
 		writeError(w, http.StatusUnauthorized, "ACCOUNT_TOKENS_OFF", "this broker trusts no token issuer for its API callers, so no caller authenticates with an identity token")
@@ -810,7 +844,7 @@ func (s *server) identityAccount(w http.ResponseWriter, r *http.Request) (identi
 			writeError(w, http.StatusUnauthorized, "ACCOUNT_TOKEN_INVALID", none.Reason)
 			return identity.Caller{}, false
 		}
-		return verified, s.liveIdentityToken(w, err, verified.IssuedAt, verified.Expiry)
+		return verified, s.liveIdentityToken(w, err, verified.IssuedAt, verified.Expiry) && !s.refuseServiceEnded(w, r, callerOrigin(verified))
 	}
 	writeError(w, http.StatusUnauthorized, "ACCOUNT_TOKEN_INVALID", "the caller's token names no issuer this broker trusts for its API callers")
 	return identity.Caller{}, false
@@ -848,7 +882,8 @@ func (s *server) liveIdentityToken(w http.ResponseWriter, err error, issuedAt, e
 // 503 ISSUER_UNAVAILABLE with Retry-After. No refusal repeats the token.
 //
 // A verified account mapped to a person, or a role-pod account with no exact service-login entry,
-// is 403 PERSON_ACCOUNT, whether its token is bound to a pod or not.
+// is 403 PERSON_ACCOUNT, whether its token is bound to a pod or not. A caller that the operator has ended is
+// 403 service_ended (refuseServiceEnded).
 func (s *server) serviceCaller(w http.ResponseWriter, r *http.Request) (caller, bool) {
 	keysDeadline, release := identityKeysContext(r.Context())
 	defer release()
@@ -881,6 +916,9 @@ func (s *server) serviceCaller(w http.ResponseWriter, r *http.Request) (caller, 
 	if account.Person != "" {
 		writeError(w, http.StatusForbidden, "PERSON_ACCOUNT",
 			fmt.Sprintf("BROKER_POD_OPERATORS maps the ServiceAccount %s to a person, or it is a person's pod's, and a person's account calls no service route", account.Subject))
+		return caller{}, false
+	}
+	if s.refuseServiceEnded(w, r, accountOrigin(account)) {
 		return caller{}, false
 	}
 	return caller{service: account}, true

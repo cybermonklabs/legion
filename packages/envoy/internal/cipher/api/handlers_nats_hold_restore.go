@@ -82,6 +82,8 @@ func (s *server) restoreNATSHold(w http.ResponseWriter, r *http.Request, operato
 	var conflict *natshold.Conflict
 	switch {
 	case err == nil:
+	case refuseHoldEnded(w, err):
+		return
 	case errors.Is(err, errRowSkewed):
 		writeHoldRefusal(w, http.StatusConflict, "clock_skew", "the restore stores nothing: "+err.Error(), nil)
 		return

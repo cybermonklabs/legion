@@ -1,0 +1,13 @@
+# service-end-broker-never-looks: the broker does not run the readings.
+# package: ./cmd/cipherd/
+# must fail: TestTheBrokerClosesTheOpenAnswerOfAnEndedAccount
+--- a/packages/envoy/cmd/cipherd/main.go
++++ b/packages/envoy/cmd/cipherd/main.go
+@@ -592,7 +592,6 @@
+ 		edgeServer = newEdgeServer(edgeMux, answers, slog.Default(), srv)
+ 		deps.OpenAnswers.Watch(edgeServer)
+ 	}
+-	go deps.OpenAnswers.Run(serving)
+ 	metricsServer := &http.Server{
+ 		Handler:           metricsHandler(registry, &callout),
+ 		ReadHeaderTimeout: srv.ReadHeaderTimeout,

@@ -25,6 +25,12 @@ NATS_MUTANT_PACKAGES=(
 	internal/cipher/oauth
 	internal/cipher/proxy
 	internal/cipher/store/serviceends
+	internal/cipher/openanswer
+	internal/cipher/secrets
+	internal/cipher/requests
+	internal/cipher/natshold
+	internal/cipher/podperson
+	cmd/cipherd
 	internal/cipherclient
 	natscred
 	internal/bus
@@ -70,8 +76,10 @@ A nats-*.patch or a service-end-*.patch lives in the testdata/mutants of natsgra
 natslayout/reviewed, natslayout/verify, natscensus, internal/cipher/natscallout,
 internal/cipher/closer, internal/cipher/ends, internal/cipher/sessionlist,
 internal/cipher/sessionpath, internal/cipher/api, internal/cipher/oauth, internal/cipher/proxy,
-internal/cipher/store/serviceends, internal/cipherclient, natscred, internal/bus, infra/core,
-infra/gcp or infra/barrierread. Its header names each package whose tests must fail,
+internal/cipher/store/serviceends, internal/cipher/openanswer, internal/cipher/secrets,
+internal/cipher/requests, internal/cipher/natshold, internal/cipher/podperson, cmd/cipherd,
+internal/cipherclient, natscred, internal/bus, infra/core, infra/gcp or infra/barrierread.
+Its header names each package whose tests must fail,
 `# package: ./<dir>/` (a directory of packages/envoy, such as ./natsgrant/ or ./infra/core/),
 each followed by its `# must fail: <Test>` lines; a test may be a subtest, Test<Name>/<row> or
 Test<Name>/<group>/<row>, each level of letters, digits, _ and -. Every other line of the header

@@ -345,6 +345,20 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedVerbatimOnV1(t *testing.T) {
 			want: apicode.RateLimited, message: "too many requests", members: map[string]any{"answer_id": "answer-10"},
 		},
 		{
+			name: "Dispatch's own pod, which the operator has ended", v2Route: "GET /api/v2/me/signins",
+			v2Path: "/api/v2/me/signins", v1Method: http.MethodGet, v1Path: "/api/v1/signins",
+			call: brokerSignInsCall, status: http.StatusForbidden,
+			body: `{"code":"service_ended","error":"the operator has ended the pod","answer_id":"answer-15"}`,
+			want: apicode.ServiceEnded, message: "the operator has ended the pod", members: map[string]any{"answer_id": "answer-15"},
+		},
+		{
+			name: "nobody can read whether Dispatch's pod has ended", v2Route: "GET /api/v2/me/signins",
+			v2Path: "/api/v2/me/signins", v1Method: http.MethodGet, v1Path: "/api/v1/signins",
+			call: brokerSignInsCall, status: http.StatusServiceUnavailable,
+			body: `{"code":"DATABASE_UNAVAILABLE","error":"broker unavailable (read whether the caller's pod or account has ended)"}`,
+			want: apicode.DatabaseUnavailable, message: "broker unavailable (read whether the caller's pod or account has ended)",
+		},
+		{
 			name: "a sign-in of anyone else's", v2Route: "DELETE /api/v2/me/signins/{id}",
 			v2Path: "/api/v2/me/signins/signin1", v1Method: http.MethodPost, v1Path: "/api/v1/signins/signin1/revoke",
 			call: brokerRevokeSignInCall, status: http.StatusNotFound,
