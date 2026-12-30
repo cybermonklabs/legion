@@ -1,6 +1,7 @@
 package agentrun
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -64,9 +65,9 @@ func (r *runner) prompt(t *turn) {
 	r.mu.Lock()
 	t.sent = !t.stopped
 	session := r.session
-	var quiet []Job
+	var note []acp.ContentBlock
 	if t.sent {
-		quiet = r.before(t.blocks)
+		note = r.before(t)
 		writer := legionacp.ActorLegion
 		if t.message != "" && !slices.ContainsFunc(r.items, func(it *item) bool { return it.id == t.message }) {
 			writer = ""
@@ -82,16 +83,7 @@ func (r *runner) prompt(t *turn) {
 	if !t.sent {
 		return
 	}
-	var blocks []acp.ContentBlock
-	for _, job := range quiet {
-		blocks = append(blocks, job.Blocks...)
-	}
-	response, err := session.Prompt(r.life, acp.PromptRequest{SessionId: session.ID(), Prompt: append(blocks, t.blocks...)})
-	if err != nil {
-		r.mu.Lock()
-		r.quiet = append(quiet, r.quiet...)
-		r.mu.Unlock()
-	}
+	response, err := session.Prompt(r.life, acp.PromptRequest{SessionId: session.ID(), Prompt: append(note, t.blocks...)})
 	if errors.Is(err, acpclient.ErrLost) || err != nil && r.isClosing() {
 		return
 	}
@@ -473,9 +465,18 @@ func (h handler) Update(update acpclient.Update) {
 	h.reading.Lock()
 	defer h.reading.Unlock()
 	h.mu.Lock()
-	h.calls.read(update, h.session == nil && !h.program.Nested(update))
+	if h.own(update) {
+		h.calls.read(update, h.session == nil)
+	}
 	h.mu.Unlock()
 	h.heard(h.program.Update(update))
+}
+
+// own says whether an update is about the agent itself, and not about a subagent. While the program opens
+// the conversation, the runner knows only the ID that it asked for.
+func (r *runner) own(update acpclient.Update) bool {
+	conversation := cmp.Or(r.conversation, r.settings.Conversation)
+	return (conversation == "" || string(update.SessionID) == conversation) && !r.program.Nested(update)
 }
 
 func (h handler) Extension(_ context.Context, method string, params json.RawMessage) (any, *acp.RequestError) {

@@ -1,6 +1,7 @@
 package codex
 
 import (
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -15,7 +16,9 @@ type row struct {
 	Type      string    `json:"type"`
 	Timestamp time.Time `json:"timestamp"`
 	Payload   struct {
+		Type    string `json:"type"`
 		ID      string `json:"id"`
+		Author  string `json:"author"`
 		Role    string `json:"role"`
 		Content []part `json:"content"`
 		Passed  struct {
@@ -86,13 +89,55 @@ func (r row) is(sought agentrun.Sought) bool {
 		return false
 	}
 	want, held := written(sought.Blocks), r.Payload.Content
-	for len(held) > len(want) && strings.HasPrefix(held[0].Text, stoppedSubagent) {
-		held = held[1:]
-	}
-	if len(want) == 0 || len(held) < len(want) || len(held) > len(want) && !sought.More {
+	return begins(held, want, sought.More) ||
+		len(held) > 0 && strings.HasPrefix(held[0].Text, agentrun.StoppedNote) && begins(held[1:], want, sought.More)
+}
+
+func begins(held, want []part, more bool) bool {
+	return len(want) > 0 && (len(held) == len(want) || more && len(held) > len(want)) && slices.Equal(held[:len(want)], want)
+}
+
+// knows says whether the model has this many results of a subagent from after since, as the agent's own
+// files show it. Codex puts such a result into the conversation as a row whose author is the subagent's path,
+// which the first row of the subagent's own file gives. The row alone does not say that the model saw it: at
+// the end of a turn, Codex writes what waits and asks the model nothing more. An answer after the row does
+// say it, and so does a person's stop after it, because the next request then has the row too.
+func (c *Codex) knows(agent, thread string, since time.Time, ends int) bool {
+	own, err := c.files(thread)
+	if err != nil || len(own) == 0 {
 		return false
 	}
-	return slices.Equal(held[:len(want)], want)
+	type head struct {
+		Payload struct {
+			Path string `json:"agent_path"`
+		} `json:"payload"`
+	}
+	var path string
+	_, err = rows.Read(own[0], 0, []string{`"type":"session_meta"`}, func(first head) bool {
+		path = first.Payload.Path
+		return false
+	})
+	if err != nil || path == "" {
+		return false
+	}
+	files, err := c.files(agent)
+	waiting, seen := make(map[string]bool), make(map[string]bool)
+	for _, file := range files {
+		if err != nil {
+			return false
+		}
+		_, err = rows.Read(file, 0, results, func(line row) bool {
+			switch {
+			case line.Type == "token_usage_record", line.Payload.Type == "turn_aborted":
+				maps.Copy(seen, waiting)
+			case line.Payload.Type == "agent_message" && line.Payload.Author == path && line.Timestamp.After(since) &&
+				len(line.Payload.Content) > 0 && strings.HasPrefix(line.Payload.Content[0].Text, "Message Type: FINAL_ANSWER"):
+				waiting[line.Payload.ID] = true
+			}
+			return true
+		})
+	}
+	return err == nil && len(seen) >= ends
 }
 
 func written(blocks []acp.ContentBlock) []part {
@@ -134,4 +179,7 @@ func link(name, uri string) string {
 	}
 }
 
-var marks = []string{`"role":"user"`, `"type":"compacted"`}
+var (
+	marks   = []string{`"role":"user"`, `"type":"compacted"`}
+	results = []string{`"type":"agent_message"`, `"type":"token_usage_record"`, `"type":"turn_aborted"`}
+)

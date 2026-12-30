@@ -21,10 +21,11 @@
 // last step failed. A process that is killed during a save leaves the state before the change or the
 // state after it.
 //
-// The journal holds IDs, times, the model, the cost and the error of a turn, and the titles of the tool
-// calls that an interrupted turn left without an answer. Such a title can be a whole command line,
-// with all that it holds, as in the conversation's own file. The journal holds no text of a message,
-// a prompt or a task.
+// The journal holds IDs, times, the model, the cost and the error of a turn, the titles of the tool
+// calls that an interrupted turn left without an answer, and the names of the background jobs whose end
+// the conversation does not show yet. Such a title or name can be a whole command line, with all that it
+// holds, as in the conversation's own file. The journal holds no text of a message, a prompt or a task,
+// and no result of a job.
 package journal
 
 import (
@@ -170,11 +171,25 @@ func cut(calls []Call) []Call {
 	}
 	calls = slices.Clone(calls[max(0, len(calls)-keptCalls):])
 	for i := range calls {
-		if title := []rune(calls[i].Title); len(title) > keptTitle {
-			calls[i].Title = string(title[:keptTitle])
-		}
+		calls[i].Title = short(calls[i].Title)
 	}
 	return calls
+}
+
+func short(title string) string {
+	if title := []rune(title); len(title) > keptTitle {
+		return string(title[:keptTitle])
+	}
+	return title
+}
+
+// Held is a background job of the agent that ended, while the conversation does not show its end yet. The
+// journal keeps no result of it: after a restart, the launcher can only say that the result may be lost.
+// Name is cut at 200 characters. Quiet says that a person's stop ended the job, so that it has no result.
+type Held struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Quiet bool   `json:"quiet,omitempty"`
 }
 
 // End is the recorded end of a turn. Conversation and Run are the ones of the turn, also when the
@@ -321,28 +336,27 @@ func (j *Journal) SetConversation(conversation Conversation) error {
 	})
 }
 
-// Hold records that the launcher holds the result of the agent's background job with this ID, which is in
-// the conversation not yet. The journal keeps no text of it: after a restart, the launcher can only say
-// that the result may be lost. Release drops the record.
-func (j *Journal) Hold(id string) error {
+// Hold records that the launcher holds the end of this job. A job with the same ID stays as it is.
+func (j *Journal) Hold(job Held) error {
 	return j.change(func(s *state, _ time.Time) error {
-		if !slices.Contains(s.Held, id) {
-			s.Held = append(s.Held, id)
+		if !slices.ContainsFunc(s.Held, func(held Held) bool { return held.ID == job.ID }) {
+			job.Name = short(job.Name)
+			s.Held = append(s.Held, job)
 		}
 		return nil
 	})
 }
 
-// Release drops what Hold recorded for this ID.
-func (j *Journal) Release(id string) error {
+// Release drops what Hold recorded for these IDs.
+func (j *Journal) Release(ids ...string) error {
 	return j.change(func(s *state, _ time.Time) error {
-		s.Held = slices.DeleteFunc(s.Held, func(held string) bool { return held == id })
+		s.Held = slices.DeleteFunc(s.Held, func(held Held) bool { return slices.Contains(ids, held.ID) })
 		return nil
 	})
 }
 
-// Held gives the IDs that Hold recorded and Release did not drop, the oldest first.
-func (j *Journal) Held() []string {
+// Held gives what Hold recorded and Release did not drop, the oldest first.
+func (j *Journal) Held() []Held {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	return slices.Clone(j.state.Held)
