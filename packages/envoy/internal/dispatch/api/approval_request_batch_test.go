@@ -204,6 +204,9 @@ func countedApprovalRequest(t *testing.T, handler http.Handler, artifactID strin
 // and gives it up at 21; the per-route window test measures that window, and this test bounds what
 // the route sends around it. The one-phase route sent thirty-seven, its write statements each a
 // round trip of its own between the reads.
+//
+// The session's first request costs at most twenty-one more, once: it puts the use on record, and each step of that
+// record reads what the step before it wrote under the session's locks. A later request of the session costs none.
 func TestApprovalRequestsCostAtMostTwentyThreeRoundTrips(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -245,7 +248,7 @@ func TestApprovalRequestsCostAtMostTwentyThreeRoundTrips(t *testing.T) {
 	firstTrips := measure("first", first.PrimaryArtifactID)
 	secondTrips := measure("second", second.PrimaryArtifactID)
 	thirdTrips := measure("third", third.PrimaryArtifactID)
-	const ceiling, firstUseBound = 23, 7
+	const ceiling, firstUseBound = 23, 21
 	if len(secondTrips) > ceiling {
 		t.Fatalf("the second approval request made %d round trips, want at most %d:\n%s",
 			len(secondTrips), ceiling, strings.Join(roundTripLines(secondTrips), "\n"))

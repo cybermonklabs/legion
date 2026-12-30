@@ -420,7 +420,7 @@ func (w *KeptCounts) count(ctx context.Context, tx pgx.Tx, asks []string) error 
 	if err != nil {
 		return err
 	}
-	statement, _ := backlinkCountSQL("ask", AskBacklinkExclusions, true)
+	statement := keptAskCountSQL()
 	definition := keptAskCountDefinition()
 	for _, ask := range asks {
 		count, keys, deltas, err := keptAskParts(ctx, tx, statement, ask)

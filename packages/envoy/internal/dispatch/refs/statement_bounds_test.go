@@ -130,8 +130,7 @@ func TestTheAsksCountRunsUnderTheBacklinkCountsBound(t *testing.T) {
 	}
 	defer func() { _ = unit.Rollback(ctx) }()
 	probe := &workerBoundProbe{Tx: unit, t: t}
-	statement, _ := backlinkCountSQL("ask", AskBacklinkExclusions, true)
-	if _, _, _, err := keptAskParts(ctx, probe, statement, uuid.NewString()); err != nil {
+	if _, _, _, err := keptAskParts(ctx, probe, keptAskCountSQL(), uuid.NewString()); err != nil {
 		t.Fatalf("count an ask as the worker does: %v", err)
 	}
 	if want := []time.Duration{keptCountStatementBound, keptCountStatementBound}; !slices.Equal(probe.seen, want) {

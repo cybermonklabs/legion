@@ -105,11 +105,17 @@ func keptCountTriggers() []store.StorageTrigger {
 	return triggers
 }
 
-var keptAskCountDefinition = sync.OnceValue(func() string {
+// keptAskCountSQL is the count of an ask that the worker stores. The row rule of the ask passes for the worker, which is
+// no request, so the count leaves it out: the storage identity would else have to name each function that the rule calls.
+var keptAskCountSQL = sync.OnceValue(func() string {
 	statement, _ := backlinkCountSQL("ask", AskBacklinkExclusions, true)
+	return strings.Replace(statement, sourceVisibility("'ask'", "edge.to_id"), "true", 1)
+})
+
+var keptAskCountDefinition = sync.OnceValue(func() string {
 	sum := sha256.New()
 	for _, part := range []string{
-		statement, strings.Join(AskBacklinkExclusions, ","), strings.Join(nodeKinds, ","),
+		keptAskCountSQL(), strings.Join(AskBacklinkExclusions, ","), strings.Join(nodeKinds, ","),
 		strings.Join(credentialComparedKinds, ","), keptCountKeysSQL, keptSourceRestrictedSQL, "canonical-source-readers-v1",
 	} {
 		sum.Write([]byte(part))

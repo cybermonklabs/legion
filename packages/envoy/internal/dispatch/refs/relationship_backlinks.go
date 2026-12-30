@@ -49,10 +49,8 @@ func keptStorageTriggers() []store.StorageTrigger {
 
 func keptSourceCalled() []string {
 	return []string{
-		"dispatch_graph_node_recorded(text, text)", "dispatch_privacy_active()", "dispatch_viewer_marks()",
-		"dispatch_viewer_open()", "dispatch_viewer_parties()", "dispatch_viewer_person()", "dispatch_viewer_projects()",
-		"dispatch_viewer_sees_every_project()", "dispatch_viewer_session()",
-		"session_use_undecided(text)", "session_use_unmarked(text[])",
+		"dispatch_graph_node_recorded(text, text)", "dispatch_privacy_active()", "dispatch_viewer_open()",
+		"dispatch_viewer_projects()", "dispatch_viewer_sees_every_project()",
 	}
 }
 

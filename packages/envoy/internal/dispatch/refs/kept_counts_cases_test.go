@@ -560,8 +560,7 @@ func TestACountFromAnOlderSnapshotNeverReplacesANewerOne(t *testing.T) {
 
 	tx = older()
 	w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'third-writer', 'ask', $1, 'mentions')`, ask)
-	statement, _ := backlinkCountSQL("ask", AskBacklinkExclusions, true)
-	count, keys, deltas, err := keptAskParts(w.ctx, tx, statement, ask)
+	count, keys, deltas, err := keptAskParts(w.ctx, tx, keptAskCountSQL(), ask)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -619,8 +618,7 @@ func TestAFunctionReplacedAndRestoredAroundAUnitsCountLeavesItsCountUntrusted(t 
 		t.Fatal(err)
 	}
 	w.exec(`create or replace function public.block_ref_listed(to_types text[], to_id text) returns boolean language sql stable as $$ select $1 is null $$`)
-	statement, _ := backlinkCountSQL("ask", AskBacklinkExclusions, true)
-	count, keys, deltas, err := keptAskParts(w.ctx, tx, statement, ask)
+	count, keys, deltas, err := keptAskParts(w.ctx, tx, keptAskCountSQL(), ask)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -829,7 +827,6 @@ func TestTheKeptAskCountReadsOnlyRelationsThatMarkItOrLeaveItToTheLiveStatement(
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := t.Context()
-	statement, _ := backlinkCountSQL("ask", AskBacklinkExclusions, true)
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -839,7 +836,7 @@ func TestTheKeptAskCountReadsOnlyRelationsThatMarkItOrLeaveItToTheLiveStatement(
 	var relations, called []string
 	// The worker stores what these three answer: the count, what each reader's own keys add to it, and whether a citation
 	// leaves it to the live statement.
-	for name, stored := range map[string]string{"count": statement, "keys": keptCountKeysSQL, "restriction": keptSourceRestrictedSQL} {
+	for name, stored := range map[string]string{"count": keptAskCountSQL(), "keys": keptCountKeysSQL, "restriction": keptSourceRestrictedSQL} {
 		read, calls := keptViewReads(t, tx, "kept_"+name+"_reads", arguments.Replace(stored))
 		relations, called = append(relations, read...), append(called, calls...)
 	}
