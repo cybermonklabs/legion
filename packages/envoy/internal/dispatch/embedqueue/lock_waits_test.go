@@ -2,6 +2,7 @@ package embedqueue
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -40,7 +41,12 @@ func TestTheQueuesLockWaitsPastTheRolesDefault(t *testing.T) {
 		}
 	}
 	kinds, ids, hashes := []string{"comment"}, []string{"LOCK-1"}, []string{"h1"}
-	tables := func(ctx context.Context, tx pgx.Tx) error { _, err := lockItems(ctx, tx, nil); return err }
+	tables := func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := lockItems(ctx, tx, nil); !errors.Is(err, errNoRowFree) {
+			return err
+		}
+		return nil
+	}
 	vectors := func(ctx context.Context, tx pgx.Tx) error { return lockVectorRows(ctx, tx, kinds, ids) }
 	queued := func(ctx context.Context, tx pgx.Tx) error { return lockQueuedRows(ctx, tx, kinds, ids, hashes) }
 	items := func(ctx context.Context, tx pgx.Tx) error { return lockQueueItemRows(ctx, tx, kinds, ids) }

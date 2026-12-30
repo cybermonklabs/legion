@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -27,40 +26,6 @@ var tablesWritten = func() string {
 	  and c.relname::text not in ('` + strings.Join(bookkeeping[:], "', '") + `')
 	order by c.relname`
 }()
-
-// queueTablesLock takes the lock of a write before the store of embeddings knows which of its rows are
-// free. Where other transactions hold the owner of each, that transaction writes nothing and commits.
-const queueTablesLock = `lock table embeddings, embedding_queue in row exclusive mode`
-
-var queueLockedTables = []string{"embeddings", "embedding_queue"}
-
-// besideQueueTablesLock is every other text of that transaction where it writes nothing. None writes a
-// table, so a transaction of these alone holds the lock and no write. The first is the begin's.
-var besideQueueTablesLock = []string{
-	"",
-	`select holder = $2 and expires_at > clock_timestamp() from duty_holds where name = $1`,
-	store.SaveStatementTimeout,
-	store.LiftDefaultStatementTimeout,
-	store.RestoreStatementTimeout,
-	`lock table issues, artifacts, artifact_versions in access share mode`,
-	`select locked_key from public.owner_lock('try'::pg_catalog.text, $1::pg_catalog.int4, $2::pg_catalog.text[], 0::pg_catalog.float8, 0::pg_catalog.float8) as owner_lock`,
-	"select marking and activated_at is not null\n\t\tfrom search_upkeep_state where id for share",
-	`select holder = $2 and expires_at > clock_timestamp() from duty_holds where name = $1 for share`,
-}
-
-func onlyLockedQueueTables(tables []string, statements []store.RecordedStatement) bool {
-	locked := false
-	for _, statement := range statements {
-		if statement.SQL == queueTablesLock {
-			locked = true
-		} else if !slices.Contains(besideQueueTablesLock, statement.SQL) {
-			return false
-		}
-	}
-	return locked && !slices.ContainsFunc(tables, func(table string) bool {
-		return !slices.Contains(queueLockedTables, table)
-	})
-}
 
 type writeOracle struct {
 	out             io.Writer
@@ -109,7 +74,7 @@ func (o *writeOracle) check(ctx context.Context, conn *pgx.Conn, recorded bool, 
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.checked++
-	if len(tables) == 0 || onlyLockedQueueTables(tables, statements) {
+	if len(tables) == 0 {
 		return nil
 	}
 	o.misses++
