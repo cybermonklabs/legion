@@ -76,6 +76,7 @@ go_library(
         "//packages/envoy/steprecord",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_swaggest_jsonschema_go//:jsonschema-go",
     ],
 )
 
@@ -106,6 +107,8 @@ go_test(
     services = ["postgres"],
     shards = 12,  # keep
     tags = [
+        "cpu:8",
+        "resources:memory:1280",
         "x86_64",
     ],  # keep
     tools = ["jj"],  # keep
@@ -170,6 +173,8 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
+        "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
+        "@com_github_swaggest_jsonschema_go//:jsonschema-go",
     ],
 )
 
