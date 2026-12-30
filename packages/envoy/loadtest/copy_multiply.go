@@ -347,6 +347,11 @@ var copyWrittenAfter = map[string][]string{
 	"check_state_serials":           {"artifact_reviews"},
 }
 
+var copyReplicaIDs = map[string][]string{
+	"workflow_run_launches": {"binding_id"},
+	"workflow_task_imports": {"import_id"},
+}
+
 func copyReplicatedTables(meta map[string]*copyTableMeta) (order []string, deferred map[string][]string) {
 	var tables []string
 	for name, rule := range copyRules {
@@ -1046,9 +1051,13 @@ func (mp *copyMultiplier) maps(ctx context.Context, tables []string) error {
 					return fmt.Errorf("uuid set of workflow_nodes: %w", err)
 				}
 			}
-			if table == "workflow_run_launches" {
-				if _, err := tx.Exec(ctx, `insert into loadtest_copy.uuid_set select binding_id from workflow_run_launches on conflict do nothing`); err != nil {
-					return fmt.Errorf("uuid set of workflow_run_launches: %w", err)
+			for _, column := range copyReplicaIDs[table] {
+				if meta.column(column).Name == "" {
+					continue
+				}
+				if _, err := tx.Exec(ctx, fmt.Sprintf(`insert into loadtest_copy.uuid_set select %[1]s from %[2]s where %[1]s is not null on conflict do nothing`,
+					quoteIdent(column), quoteIdent(table))); err != nil {
+					return fmt.Errorf("uuid set of %s.%s: %w", table, column, err)
 				}
 			}
 			if table == "events" {
@@ -1345,9 +1354,6 @@ func (meta *copyTableMeta) column(name string) copyColumn {
 	return copyColumn{}
 }
 
-// columnExpr is the value a replica takes for a column, and false for one the insert leaves out. A
-// transaction's number (xid8) is left out, since another writes the replica's row, but for the two
-// of check_state_serials, which say that the issue owes its check states a settle.
 func columnExpr(table string, rule copyTableRule, c copyColumn) (string, bool) {
 	if c.Generated {
 		return "", false
@@ -1358,7 +1364,7 @@ func columnExpr(table string, rule copyTableRule, c copyColumn) (string, bool) {
 		return "case when " + col + " is not null then " + copyOwedToken + " end", true
 	case table == "artifact_reviews" && c.Name == "content_sha256":
 		return copyReviewPinSQL, true
-	case c.UDT == "xid8":
+	case c.UDT == "xid8" && table != "check_state_pull_scope_owed":
 		return "", false
 	case table == "events" && c.Name == "id":
 		return "em.new_id", true
@@ -1504,6 +1510,9 @@ func (meta *copyTableMeta) replicaInsertSQL(rule copyTableRule, remapped []copyC
 				expr = fmt.Sprintf("coalesce(rm.c%d, %s)", i, expr)
 			}
 		}
+		if meta.Name == "workflow_run_reports" && c.Name == "rating_reason" {
+			expr = copyRatingReason(expr)
+		}
 		if v, ok := copyTextVectors[meta.Name]; ok && c.Name == v.column {
 			for i, rc := range remapped {
 				if rc.Name == v.of {
@@ -1550,6 +1559,10 @@ func (meta *copyTableMeta) replicaInsertSQL(rule copyTableRule, remapped []copyC
 		return stmt + fmt.Sprintf(" on conflict (%s) do nothing", quotedList(meta.PK))
 	}
 	return stmt + fmt.Sprintf(" on conflict (%s) do update set %s", quotedList(meta.PK), strings.Join(sets, ", "))
+}
+
+func copyRatingReason(expr string) string {
+	return fmt.Sprintf("right(%s, %d)", expr, contracts.PlanReasonMax)
 }
 
 // copyKeywordVectorSQL is the vector of a replica's keyword row, narrowed as textversions narrows it
