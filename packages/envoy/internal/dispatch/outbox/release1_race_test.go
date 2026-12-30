@@ -672,7 +672,11 @@ func TestAnAttemptTheLaterReleaseTakesDuringABatchFailsNoEvent(t *testing.T) {
 	})
 	deps.Intents = func(ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, fence model.Fence) (model.IntentOutcome, error) {
 		take()
-		return relay(ctx, intent, turn, fence)
+		outcome, err := relay(ctx, intent, turn, fence)
+		if intent.ID == intents[0].ID && (err != nil || !outcome.LeftToLaterRelease || !outcome.Unsent || outcome.Settled || outcome.Retry) {
+			t.Errorf("the relay of the attempt the later release took answered %+v, %v, want it left pending without a send or retry", outcome, err)
+		}
+		return outcome, err
 	}
 	outbox := holding(t, deps)
 	scan := func() {

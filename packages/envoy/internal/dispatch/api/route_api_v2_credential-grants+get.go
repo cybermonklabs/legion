@@ -4,13 +4,14 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/credential-grants", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
-		Sight: sightOwn,
-		Read:  s.declaredRead("GET /api/v1/credential-grants"),
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/credential-grants", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightOwnForAPI,
+		Read:  s.DeclaredRead("GET /api/v1/credential-grants"),
 		Description: "The live credential grants of the caller's Live grants page, from the secrets broker, newest " +
 			"first: those whose recorded approver is the caller, including those the model judge approved in the " +
 			"caller's stead; those whose approver is a group that lists the caller; and those of the sessions that " +
@@ -30,12 +31,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"sessions that act for them alone; while the broker cannot ask Dispatch what kind of member the caller " +
 			"is, the list holds no other grant either, unless the broker kept the caller as a full member within the " +
 			"hour. The list is not the set of grants the caller may revoke: the revoke route decides that by its " +
-			"own rule. Needs the person scope. " + brokerPageText + ". " +
-			brokerRelayText + ".",
-		Handler:  s.listCredentialGrantsV2,
-		Resource: "credential-grants", Kind: kindCollection, Key: "{id}",
-		Query:    brokerListV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[wire.ApproverGrantResp]{}, Refusals: brokerRefusalAnswers(brokerGrantsCall)},
-		Refusals: listRefusals(brokerRefusals(nil, brokerGrantsCall)...),
+			"own rule. Needs the person scope. " + core.BrokerPageText + ". " +
+			core.BrokerRelayText + ".",
+		Handler:  (&server{Server: s}).listCredentialGrantsV2,
+		Resource: "credential-grants", Kind: core.KindCollectionForAPI, Key: "{id}",
+		Query:    core.BrokerListV2Query{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[wire.ApproverGrantResp]{}, Refusals: core.BrokerRefusalAnswers(brokerGrantsCall)},
+		Refusals: core.ListRefusals(core.BrokerRefusals(nil, brokerGrantsCall)...),
 	}
 })
