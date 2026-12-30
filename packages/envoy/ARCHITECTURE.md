@@ -518,11 +518,26 @@ The three share one module, which pins their dependency versions, and one image;
 - Each route of the table and each socket declares who may call it, its caller rule, and the router refuses a caller the rule does not admit before the handler runs (`internal/dispatch/api/route_callers.go`).
   The server refuses to start with a route or a socket that declares none, so a new route cannot leave it out.
   Every layer and handler behind the gate reads the caller the gate admitted and resolves only what that caller does not carry.
+  A write's late body and an open socket or event stream resolve the credential again only to stop once it has ended, and take no caller from that answer.
   A v1 agent upload establishes its body's actor before a key can release a kept or recovered success; unrelated form errors do not replace independently established admission.
   An ordinary parser failure keeps the keyed layer's claim, failure storage and replay rules, but never grants actor admission or executes an upload.
   Ordinary and discarded inspection share complete request Content-Type, ordinary multipart byte and count eligibility, typed JSON and storable-text validity before establishing an actor, so a key's state cannot change that validity boundary.
   The keyed layer owns original-byte hashing, bounded reads and the decision never to execute a repeat already observed in flight.
   Such a repeat discards file payloads through a private Go-derived multipart reader paired with one metadata-only standard count parser, retaining or spooling no file payload; ordinary uploads retain the standard parser and its temporary-file lifecycle.
+
+- Each read that decides what a request's caller sees or what its credential covers runs on that request's timer (`internal/dispatch/api/core/auth_series.go`), but for the reads that the description of `envoy_dispatch_auth_duration_seconds` in `docs/site/src/content/docs/dispatch/running-dispatch.md` leaves out.
+  No other work runs on it.
+  Dispatch's limit on that time is judged from the series the timer feeds, `envoy_dispatch_auth_duration_seconds`, so a gate that is not timed, a wait that is, or a request nothing observes makes the judgement false.
+  A timer stops before an answer is written, since the answer can wait for the client, and each request is observed once, under the credential the server acted on.
+  The packages that `api` imports cannot import it, so the request's context carries the timer to them: `access.Resolve` runs on it, and `access.Span` opens it for a gate in one of them.
+
+- A credential that has ended stops what it opened within ten seconds: a socket, an event stream, and a write whose body is still arriving.
+  A request's caller is resolved before its body is read, and no limit is set on how long a client takes to send one, so an answer given once would let a revoked credential write for as long as its holder kept a body open.
+  Every write of the route table asks again in the body its handler reads (`internal/dispatch/api/body_drain.go`), but for a command bar change that its person approved, which carries no credential and whose transaction checks that person's grant.
+  A body asks at the bytes that come a second or more after its last question, and a socket's checks run each second beside its frames.
+  An event stream sends its header before the first read that a frame comes from, and after that asks, writes and flushes each frame with nothing between, since the credential can end during any wait (`sendFrame`; a draft's stream reads and asks before each of its frames).
+  A new event stream, and a route outside the table that reads a body, has to ask for itself (`CallerStillResolves`, `routes/rum.go`).
+  What was admitted whole and in time runs on: a download, a listing from one snapshot, a run already started.
 
 - The source issue owns task custody, confirmation, release, reports and failure rounds.
   A write that needs current authority from a different executing issue locks both owners in key order.

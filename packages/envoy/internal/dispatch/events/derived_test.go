@@ -417,11 +417,11 @@ func TestOwnerAppendsKeepSpecializedPayloadsAtTheirInputPositions(t *testing.T) 
 		ID: "00000000-0000-4000-8000-000000000001", IssueKey: new("PP-1"), Question: "Ship it?", Author: alice,
 	}, model.ReferenceChanges{}, "")
 	planned := []model.Event{
-		{IssueKey: new("PP-1"), Type: "comment.anchor_refreshed", Actor: alice, Payload: map[string]any{"position": 0}},
+		{IssueKey: new("PP-1"), Type: "comment.anchor_refreshed", Actor: alice, Payload: model.CommentEventPayload{}},
 		{IssueKey: new("PP-1"), Type: "ask.opened", Actor: alice, Payload: ask},
-		{IssueKey: new("PP-1"), Type: "comment.anchor_refreshed", Actor: alice, Payload: map[string]any{"position": 2}},
+		{IssueKey: new("PP-1"), Type: "comment.anchor_refreshed", Actor: alice, Payload: model.CommentEventPayload{}},
 		{IssueKey: new("PP-1"), Type: "issue.closed", Actor: alice, Payload: model.IssueEventPayload{Issue: model.Issue{Key: "PP-1"}}},
-		{IssueKey: new("PP-1"), Type: "comment.anchor_refreshed", Actor: alice, Payload: map[string]any{"position": 4}},
+		{IssueKey: new("PP-1"), Type: "comment.anchor_refreshed", Actor: alice, Payload: model.CommentEventPayload{}},
 	}
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {

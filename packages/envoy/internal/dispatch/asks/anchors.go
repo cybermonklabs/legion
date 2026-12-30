@@ -80,7 +80,7 @@ func RefreshAnchors(ctx context.Context, u *Unsent, lock store.OwnerLock, anchor
 func (u *Unsent) handRefresh(ask Ask, scope string, refresh model.AnchorRefresh, who model.Actor) *Event {
 	payload := model.NewAskEventPayload(ask.Wire(), model.ReferenceChanges{}, scope)
 	payload.ClearedBlockID, payload.OrphanedBefore = refresh.ClearedBlockID, &refresh.OrphanedBefore
-	return u.handOut(ask, anchorRefreshed, who, payload, Event{})
+	return handOut(u, ask, model.AskAnchorRefreshed, who, payload, Event{})
 }
 
 type storedAnchor struct {

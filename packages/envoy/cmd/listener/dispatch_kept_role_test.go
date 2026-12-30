@@ -51,7 +51,7 @@ func outboxIssueEvent(t *testing.T, database *dispatchstore.Store, broker *event
 	t.Helper()
 	return outboxEvent(t, database, broker, model.Event{
 		IssueKey: new(key), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: messageID, IssueKey: new(key), Body: body},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: messageID, IssueKey: new(key), Body: body}},
 	})
 }
 

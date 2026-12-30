@@ -873,6 +873,7 @@ filegroup(
 filegroup(
     name = "reads_contracts",
     srcs = [
+        "block_views_generated.go",
         "schema/blocks.json",
         "schema_generated.go",
         "testdata/ask-block-scanner.json",
