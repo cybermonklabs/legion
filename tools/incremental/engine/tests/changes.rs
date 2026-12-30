@@ -895,13 +895,16 @@ fn a_unit_that_skipped_itself_though_all_that_can_matter_is_known() {
     };
     let run = |name: &str| {
         let mut ran = done(name, Vec::new());
-        ran.complete = Complete::No("it skipped itself".to_owned());
+        ran.complete = Complete::No("it skipped itself".into());
         ran
     };
     let mut plugin = Closures::new(vec![unit("u")], answer, run);
     scratch.drive(&mut plugin);
     let ends = scratch.drive(&mut plugin);
-    assert!(ran_without(&ends["u"], "it skipped itself"), "it runs each time and is never kept: {ends:?}");
+    assert!(
+        ran_without(&ends["u"], "incomplete/said", "it skipped itself"),
+        "it runs each time and is never kept: {ends:?}"
+    );
 }
 
 #[test]
@@ -1455,7 +1458,7 @@ fn an_output_of_a_unit_that_ran_beside_the_one_that_asked_for_it() {
         engine.hear(Event::Ran(done("a", vec![Asked::Alone(output.clone())]))).unwrap();
         engine.finish_all().unwrap();
         let complete = scratch.store().records("a")[0].complete.clone();
-        let misses = matches!(&complete, Complete::No(why) if why.contains("its needs do not name p"));
+        let misses = matches!(&complete, Complete::No(one) if kind_of(one) == "no_need" && one.why.contains("its needs do not name p"));
         assert_eq!((misses, complete == Complete::Yes), (!needed, needed), "{complete:?}");
     }
 }
@@ -1596,7 +1599,7 @@ fn the_records_of_another_version_wait_until_a_unit_has_no_other() {
     let (ends, now) = open(&mut plugin, &["a"]);
     assert!(is_kept(&ends) && now[0].0 == 0, "nobody asked for it: {now:?}");
     let (ends, _) = open(&mut plugin, &[]);
-    assert!(ran_without(&ends["d"], "closures 1 made it, and this is closures 2"), "{ends:?}");
+    assert!(ran_without(&ends["d"], "version", "closures 1 made it, and this is closures 2"), "{ends:?}");
     assert_eq!(names.map(|name| ends[name].clone()), names.map(|_| KEPT));
 }
 
@@ -1843,7 +1846,7 @@ fn a_withdrawal_that_is_lost_forbids_all_until_reuse_is_switched_on() {
     scratch.store().withdraw(&Withdrawal::On).unwrap();
     scratch.store().withdraw(&Withdrawal::Record { id: "another".to_owned(), why: String::new() }).unwrap();
     fs::remove_file(scratch.store_dir().join("withdrawals/1")).unwrap();
-    assert!(ran_without(&scratch.drive(&mut plugin)["u"], "the store lost withdrawal 1"));
+    assert!(ran_without(&scratch.drive(&mut plugin)["u"], "withdrawn", "the store lost withdrawal 1"));
     scratch.store().withdraw(&Withdrawal::On).unwrap();
     assert_eq!(scratch.drive(&mut plugin)["u"], KEPT);
 }
@@ -1922,7 +1925,10 @@ fn a_time_limit_while_what_a_process_shares_is_not_said_yet() {
     assert_eq!(engine.abandon().unwrap(), ["slow"]);
     engine.close().unwrap();
     let complete = scratch.store().records("quick")[0].complete.clone();
-    assert!(matches!(&complete, Complete::No(why) if why.contains("before it had said all")), "{complete:?}");
+    assert!(
+        matches!(&complete, Complete::No(one) if kind_of(one) == "cut_off" && one.why.contains("before it had said all")),
+        "{complete:?}"
+    );
 }
 
 #[test]
@@ -2163,7 +2169,7 @@ fn a_foreign_file_with_a_large_number_among_the_withdrawals() {
     let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), |name| done(name, Vec::new()));
     runs_then_keeps(&scratch, &mut plugin);
     fs::write(scratch.store_dir().join("withdrawals").join(u64::MAX.to_string()), "").unwrap();
-    assert!(ran_without(&scratch.drive(&mut plugin)["u"], "the store lost withdrawal"));
+    assert!(ran_without(&scratch.drive(&mut plugin)["u"], "withdrawn", "the store lost withdrawal"));
 }
 
 #[test]
@@ -2258,7 +2264,10 @@ fn what_ended_counts_only_where_the_plug_in_vouches_for_it() {
     assert_eq!((&ends["a"], &ends["b"], scratch.read("b").as_str()), (&KEPT, &ran, "made"));
     plugin.refuses = None;
     let ends = scratch.drive(&mut plugin);
-    assert!(ends["a"] == KEPT && ran_without(&ends["b"], "somebody wrote to the compiler"), "{ends:?}");
+    assert!(
+        ends["a"] == KEPT && ran_without(&ends["b"], "incomplete/said", "somebody wrote to the compiler"),
+        "{ends:?}"
+    );
     assert_eq!(scratch.drive(&mut plugin)["b"], KEPT);
 }
 
@@ -2323,7 +2332,7 @@ fn a_withdrawal_that_cannot_be_read_forbids_all() {
     let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), |name| done(name, Vec::new()));
     runs_then_keeps(&scratch, &mut plugin);
     fs::write(scratch.store_dir().join("withdrawals/1"), "{").unwrap();
-    assert!(ran_without(&scratch.drive(&mut plugin)["u"], "the store lost withdrawal 1"));
+    assert!(ran_without(&scratch.drive(&mut plugin)["u"], "withdrawn", "the store lost withdrawal 1"));
 }
 
 #[test]
@@ -2365,7 +2374,10 @@ fn a_known_question_under_which_another_unit_wrote_the_same() {
     engine.hear(Event::Ran(done("u", Vec::new()))).unwrap();
     engine.finish_all().unwrap();
     let complete = scratch.store().records("u")[0].complete.clone();
-    assert!(matches!(&complete, Complete::No(why) if why.contains("changed while it ran")), "{complete:?}");
+    assert!(
+        matches!(&complete, Complete::No(one) if kind_of(one) == "changed" && one.why.contains("changed while it ran")),
+        "{complete:?}"
+    );
 }
 
 #[test]
@@ -2379,8 +2391,7 @@ fn a_file_without_times_that_changed_while_the_unit_ran() {
     scratch.drive(&mut plugin);
     scratch.drive(&mut plugin);
     let complete = scratch.store().records("u")[0].complete.clone();
-    let changed =
-        matches!(&complete, Complete::No(why) if why.ends_with("changed while it ran") && !why.contains("nobody"));
+    let changed = matches!(&complete, Complete::No(one) if kind_of(one) == "changed" && one.why.ends_with("changed while it ran"));
     assert!(changed, "the second run has what was there before it: {complete:?}");
 }
 
@@ -2538,7 +2549,10 @@ fn a_run_that_says_what_it_got_is_kept_whatever_else_came_into_the_directory() {
             let _ = fs::remove_file(scratch.path("d/mine"));
         }
         let end = &scratch.drive(&mut plugin)["u"];
-        assert!(if says { *end == KEPT } else { ran_without(end, "the answer that the run got") }, "{says}: {end:?}");
+        assert!(
+            if says { *end == KEPT } else { ran_without(end, "incomplete/unsure", "the answer that the run got") },
+            "{says}: {end:?}"
+        );
     }
 }
 
@@ -2666,7 +2680,8 @@ fn a_run_that_wrote_where_it_looked() {
     }
 }
 
-/// Both units are in one request. The first has read the file when the second writes it, and both end after that.
+/// Both units are in one request. The first has read the file when the second writes it, and both end after that. So nobody
+/// knows which of the two files the first has read. It starts once in that run, which says so, and the next run starts it.
 #[test]
 fn a_unit_that_read_what_another_one_wrote_after_it() {
     let scratch = Scratch::new();
@@ -2680,9 +2695,12 @@ fn a_unit_that_read_what_another_one_wrote_after_it() {
         with_path(done(name, vec![Asked::Alone(file("made"))]), "text", "copy")
     };
     let mut plugin = Closures::new(vec![asker("reads", "P"), asker("makes", "P")], |_, asked| yes(asked), run);
-    let ends = scratch.drive(&mut plugin);
+    let (ends, later) = drive_and_later(&scratch, &mut plugin);
     assert_eq!(plugin.started.borrow()[0].len(), 2, "they are in one request");
-    assert_eq!(scratch.read("copy"), "2", "the same run makes it right: {ends:?}");
+    assert_eq!(plugin.started.borrow().len(), 1, "none starts twice: {ends:?}");
+    assert_eq!(later.keys().collect::<Vec<_>>(), ["reads"], "{ends:?}");
+    the_next_run_starts(&scratch, &mut plugin, "reads", &later["reads"]);
+    assert_eq!(scratch.read("copy"), "2");
 }
 
 /// While the unit runs, `d` trades names with `e` and back, so that the run reads `e/in`, and then `d` gets an entry. `d/in`
@@ -2767,8 +2785,9 @@ fn a_warm_process_that_shares_what_it_read_at_its_start_without_the_answer() {
         assert!(matches!(verdict[..], [Verdict::Run(_)]), "{what}: b has {:?}: {verdict:?}", scratch.read("b.out"));
         if !says {
             let records = scratch.store().records("b").to_vec();
-            let Complete::No(why) = &records[0].complete else { panic!("{what}: {:?}", records[0].complete) };
-            assert!(why.contains(r#"{"file":"conf"} is shared without the answer"#), "{what}: {why}");
+            let Complete::No(one) = &records[0].complete else { panic!("{what}: {:?}", records[0].complete) };
+            assert_eq!(kind_of(one), "no_answer", "{what}: {one}");
+            assert!(one.why.contains(r#"{"file":"conf"} is shared without the answer"#), "{what}: {one}");
         }
     }
 }
@@ -2991,8 +3010,8 @@ fn the_others_are_decided_while_a_unit_runs() {
     }
 }
 
-/// A unit reads the output of another one for the first time, and that one ends after the first was decided. Nothing is at a
-/// new path, and the one that read is decided again all the same.
+/// A unit reads the output of another one for the first time, and that one writes it while the first runs and ends after it.
+/// Nothing is at a new path, and the one that read is decided again all the same: the run says that the next one starts it.
 #[test]
 fn a_unit_that_read_from_one_that_ended_later_is_decided_again() {
     let scratch = Scratch::new();
@@ -3013,8 +3032,10 @@ fn a_unit_that_read_from_one_that_ended_later_is_decided_again() {
     scratch.write("reads", "made");
     scratch.write("in", "2");
     (plugin.takes, plugin.slowest) = (4, Some("makes".to_owned()));
-    let ends = drive(&mut scratch.engine(&mut plugin), &[], 4).unwrap();
-    assert_eq!(scratch.read("read"), "2", "{ends:?}");
+    let (ends, later) = drive_and_later(&scratch, &mut plugin);
+    assert_eq!(later.keys().collect::<Vec<_>>(), ["reader"], "{ends:?}");
+    the_next_run_starts(&scratch, &mut plugin, "reader", &later["reader"]);
+    assert_eq!(scratch.read("read"), "2");
 }
 
 /// What the compile of a changed unit waits for is decided before it starts, and the hundreds that no compile waits for

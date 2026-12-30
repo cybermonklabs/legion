@@ -1,11 +1,13 @@
 //! Reads of a process that waits in a call: its memory, its working directory, its descriptors.
 
 use crate::answer::errno;
+use crate::span::Files;
 use libc::*;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::ffi::OsStringExt;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 const PAGE: usize = 4096;
 
@@ -113,34 +115,162 @@ pub fn fd_path(tid: i32, fd: i32) -> Result<Vec<u8>, i32> {
     link(&format!("/proc/{tid}/fd/{fd}"))
 }
 
-/// The regular files that these processes have open, by device and inode. `None` where nobody can tell: one of them says
-/// it to nobody, or has a file of `/proc` open, which is another file for each who looks.
-pub fn open_files(pids: &[i32]) -> Option<crate::span::Files> {
+/// How long a look at what is held waits for the calls of other threads.
+const DONE_WITHIN: Duration = Duration::from_millis(20);
+const OPENS: [c_long; 5] = [SYS_open, SYS_openat, SYS_openat2, SYS_creat, SYS_open_by_handle_at];
+
+/// Whether a thread can be in the middle of a call that opens a file. The recorder let that call go on, so the file can be
+/// open a moment from now though it is not yet.
+fn is_opening(tid: i32) -> bool {
+    let Ok(stat) = std::fs::read_to_string(format!("/proc/{tid}/stat")) else { return false };
+    let state = stat[stat.rfind(')').map_or(0, |at| at + 1)..].trim_start().chars().next();
+    // It has ended or is ending, or it is stopped, and then it waits for the tracer with a call that nobody has read yet.
+    if state.is_none_or(|state| "ZXTt".contains(state)) || state_in(&stat).is_some_and(|(_, is_ending)| is_ending) {
+        return false;
+    }
+    match std::fs::read_to_string(format!("/proc/{tid}/syscall")) {
+        // Where it runs, no number is there, and nothing says whether it does so inside a call.
+        Ok(now) => {
+            let call = now.split_ascii_whitespace().next().and_then(|word| word.parse().ok());
+            call.is_none_or(|call: c_long| OPENS.contains(&call))
+        }
+        // gVisor has no such file. There a thread that sleeps is in a call that waits for something, and to open is none.
+        Err(error) if error.raw_os_error() == Some(ENOENT) => state != Some('S'),
+        Err(_) => true,
+    }
+}
+
+/// Adds the regular file at a name in `/proc/<tid>/fd`. `None` where nobody can tell which one it is.
+fn add_open(name: &Path, held: &mut Files) -> Option<()> {
     use std::os::unix::fs::MetadataExt;
-    let mut open = crate::span::Files::new();
-    for pid in pids {
-        // A thread that has ended has nothing open, and it can be the first one.
-        let Some(tid) = threads(*pid).find(|tid| !is_ending(*tid)) else { continue };
-        let Ok(entries) = std::fs::read_dir(format!("/proc/{tid}/fd")) else {
-            if is_over(*pid) {
-                continue;
-            }
-            return None;
-        };
-        for entry in entries.flatten() {
-            // The process goes on while this looks, so one can be closed by now.
-            match std::fs::metadata(entry.path()) {
-                Ok(there) if !there.is_file() => {}
-                Ok(_) if std::fs::read_link(entry.path()).is_ok_and(|to| to.starts_with("/proc")) => return None,
-                Ok(there) => {
-                    open.insert((there.dev(), there.ino()));
-                }
-                Err(error) if error.raw_os_error() == Some(ENOENT) => {}
-                Err(_) => return None,
-            }
+    match std::fs::metadata(name) {
+        Ok(there) if !there.is_file() => {}
+        // It is another file for each who looks.
+        Ok(_) if std::fs::read_link(name).is_ok_and(|to| to.starts_with("/proc")) => return None,
+        Ok(there) => drop(held.insert((there.dev(), there.ino()))),
+        // The process goes on meanwhile, so one can be closed by now.
+        Err(error) if matches!(error.raw_os_error(), Some(ENOENT | ESRCH)) => {}
+        Err(_) => return None,
+    }
+    Some(())
+}
+
+/// Adds the files that a process has mapped, but not the program that it runs. `None` where one has no name any more.
+fn add_mapped(tid: i32, maps: &[u8], held: &mut Files) -> Option<()> {
+    let program = link(&format!("/proc/{tid}/exe")).unwrap_or_default();
+    let mut last: &[u8] = b"";
+    for line in maps.split(|byte| *byte == b'\n') {
+        // The addresses, the rights, the offset, the device, the inode, and after some spaces the path.
+        let Some(path) = line.iter().position(|byte| *byte == b'/').map(|at| &line[at..]) else { continue };
+        if path == last || path == program {
+            continue;
+        }
+        last = path;
+        // The kernel names so what is memory and no file.
+        let is_memory = || path == b"/dev/zero (deleted)" || path.starts_with(b"/memfd:") || path.starts_with(b"/SYSV");
+        match crate::answer::stat(path, true) {
+            Ok(there) if there.st_mode & S_IFMT == S_IFREG => drop(held.insert((there.st_dev, there.st_ino))),
+            Ok(_) => {}
+            Err(_) if is_memory() => {}
+            Err(_) => return None,
         }
     }
-    Some(open)
+    Some(())
+}
+
+/// Adds what one process holds.
+fn add_held(pid: i32, by: Instant, held: &mut Files) -> Option<()> {
+    let threads: Vec<i32> = threads(pid).collect();
+    for tid in &threads {
+        while is_opening(*tid) {
+            if Instant::now() > by {
+                return None;
+            }
+            std::thread::sleep(Duration::from_micros(50));
+        }
+    }
+    // A thread can have a table of its own, and the first one can have ended before the others.
+    for tid in &threads {
+        match std::fs::read_dir(format!("/proc/{pid}/task/{tid}/fd")) {
+            Ok(names) => {
+                for name in names.flatten() {
+                    add_open(&name.path(), held)?;
+                }
+            }
+            Err(_) if is_ending(*tid) => {}
+            Err(_) => return None,
+        }
+    }
+    // Their memory is one, and a thread that has ended says nothing of it.
+    let maps = |tid: &i32| {
+        std::fs::read(format!("/proc/{pid}/task/{tid}/maps"))
+            .ok()
+            .filter(|maps| !maps.is_empty())
+            .map(|maps| (*tid, maps))
+    };
+    match threads.iter().find_map(maps) {
+        Some((tid, maps)) => add_mapped(tid, &maps, held),
+        None => is_over(pid).then_some(()),
+    }
+}
+
+/// Whose files are looked at ([`held`]).
+pub struct Holders {
+    /// These processes with all below them, and so are these, but there without those of `others`.
+    pub own: Vec<i32>,
+    pub around: Vec<i32>,
+    pub others: Vec<i32>,
+}
+
+/// The regular files that these processes hold, by device and inode: a read of one of them does not stop. `None` where nobody
+/// can tell.
+pub fn held(of: &Holders) -> Option<Files> {
+    let by = Instant::now() + DONE_WITHIN;
+    let (mut held, mut seen) = (Files::new(), HashSet::new());
+    loop {
+        let all = tree();
+        let counts = |pid: i32| {
+            let mut is_others = false;
+            up(&all, pid, |at, _, _| {
+                is_others |= of.others.contains(&at);
+                if of.own.contains(&at) { Some(true) } else { of.around.contains(&at).then_some(!is_others) }
+            })
+        };
+        // One that came in the meantime has what it holds from the one that made it.
+        let new: Vec<i32> = all.keys().copied().filter(|pid| !seen.contains(pid) && counts(*pid)).collect();
+        if new.is_empty() {
+            return Some(held);
+        }
+        for pid in new {
+            add_held(pid, by, &mut held)?;
+            seen.insert(pid);
+        }
+    }
+}
+
+/// The regular files whose descriptors a message carries: until somebody takes it, only the message holds them. `at` is where
+/// the parts are that say so. `None` where nobody can tell.
+pub fn sent(tid: i32, at: u64, len: u64) -> Option<Files> {
+    let mut all = vec![0; usize::try_from(len).ok().filter(|len| *len <= 2 * PAGE)?];
+    if read(tid, at, &mut all).ok()? < all.len() {
+        return None;
+    }
+    let mut rest = &all[..];
+    let mut held = Files::new();
+    // Each has its length, its level and its kind, and then the descriptors.
+    while let Some((head, _)) = rest.split_at_checked(16) {
+        let word = |at: usize| c_int::from_ne_bytes(head[at..at + 4].try_into().unwrap());
+        let size = u64::from_ne_bytes(head[..8].try_into().unwrap()) as usize;
+        if (word(8), word(12)) == (SOL_SOCKET, SCM_RIGHTS) {
+            for fd in rest.get(16..size.min(rest.len())).unwrap_or_default().as_chunks().0 {
+                let fd = c_int::from_ne_bytes(*fd);
+                add_open(Path::new(&format!("/proc/{tid}/fd/{fd}")), &mut held)?;
+            }
+        }
+        let Some(next) = rest.get(size.max(16).next_multiple_of(8)..) else { break };
+        rest = next;
+    }
+    Some(held)
 }
 
 /// A link of a process in /proc: `cwd`, `root`, `exe`, `fd/N`.
@@ -234,8 +364,12 @@ pub fn sockaddr(tid: i32, at: u64, len: usize) -> Result<Vec<u8>, i32> {
 
 /// Whether a process has the network that the recorder has.
 pub fn has_our_network(tid: i32) -> bool {
-    let ours = link("/proc/self/ns/net");
-    ours.is_ok() && ours == link(&format!("/proc/{tid}/ns/net"))
+    shares_our_network(tid) == Ok(true)
+}
+
+/// The same, with the error where nobody can tell.
+pub fn shares_our_network(tid: i32) -> Result<bool, i32> {
+    Ok(link("/proc/self/ns/net")? == link(&format!("/proc/{tid}/ns/net"))?)
 }
 
 /// The kernel's number for a socket, the same for every process that holds it.
@@ -281,7 +415,7 @@ pub fn program(pid: i32) -> Option<(u64, u64)> {
 }
 
 /// The parent of a process, and what [`program`] says of it, in one look.
-fn look(pid: i32) -> Option<(i32, (u64, u64))> {
+pub fn look(pid: i32) -> Option<(i32, (u64, u64))> {
     let of = |thread: &str| {
         let text = std::fs::read_to_string(format!("/proc/{thread}/stat")).ok()?;
         let mut words = text[text.rfind(')')? + 1..].split_ascii_whitespace().skip(1);
@@ -309,17 +443,52 @@ fn tree() -> HashMap<i32, (i32, u64)> {
     pids.filter_map(|pid| Some((pid, process(pid)?))).collect()
 }
 
-/// The processes that began at this time or later and still can do something, below `by`, or as orphans of the work, with when
-/// each began. `first` is the first process of the work. `is_adopted` says of a parent and of the time at which its child began,
-/// whether it only took it in. `is_others` says of an orphan that something else than `by` made it.
-pub fn started_below(
-    by: i32,
-    first: i32,
-    at: u64,
-    is_adopted: &dyn Fn(i32, u64) -> bool,
-    is_others: &dyn Fn(i32) -> bool,
-) -> Vec<(i32, u64)> {
-    let me = std::process::id().cast_signed();
+/// Goes from a process up to those above it, until `ask` says something of one of them, given its parent and when it began.
+fn up(all: &HashMap<i32, (i32, u64)>, pid: i32, mut ask: impl FnMut(i32, i32, u64) -> Option<bool>) -> bool {
+    let mut at = pid;
+    for _ in 0..256 {
+        let Some((parent, began)) = all.get(&at) else { return false };
+        if let Some(said) = ask(at, *parent, *began) {
+            return said;
+        }
+        at = *parent;
+    }
+    false
+}
+
+/// Which processes are orphans of one unit or family.
+pub struct Orphans<'a> {
+    /// The first process of the work.
+    pub first: i32,
+    /// Says of a parent and of the time at which its child began, whether it only took it in.
+    pub is_adopted: &'a dyn Fn(i32, u64) -> bool,
+    /// Says of an orphan that somebody else made it.
+    pub is_others: &'a dyn Fn(i32) -> bool,
+}
+
+impl Orphans<'_> {
+    /// Whether this process is one of them. `None` where it is no orphan.
+    fn has(&self, pid: i32, parent: i32, began: u64) -> Option<bool> {
+        if parent == std::process::id().cast_signed() {
+            // Another recorder in this program has a first process of its own.
+            Some(pid != self.first && !is_owned(pid) && !is_beside(pid) && !(self.is_others)(pid))
+        } else {
+            (self.is_adopted)(parent, began).then(|| !(self.is_others)(pid))
+        }
+    }
+
+    pub fn all(&self) -> Vec<i32> {
+        let all = tree();
+        all.iter()
+            .filter(|(pid, (parent, began))| self.has(**pid, *parent, *began) == Some(true))
+            .map(|(pid, _)| *pid)
+            .collect()
+    }
+}
+
+/// The processes that began at this time or later and still can do something, below `by`, or as one of these orphans, with when
+/// each began.
+pub fn started_below(by: i32, at: u64, orphans: &Orphans) -> Vec<(i32, u64)> {
     let all = tree();
     // None where one above it has ended by now. It has another parent then, and what was said of that one says nothing.
     let is_below = |pid: i32, look: &dyn Fn(i32) -> Option<(i32, u64)>| {
@@ -328,18 +497,13 @@ pub fn started_below(
             let Some((parent, began)) = look(at) else {
                 return if is_gone(at) { None } else { Some(false) }; // `/proc` can hide one that is there
             };
-            let is_one = match parent {
-                0 => return Some(false),
-                _ if parent == by => return Some(true),
-                // Another recorder in this program has a first process of its own.
-                _ if parent == me => at != first && !is_owned(at) && !is_beside(at) && !is_others(at),
-                _ if is_adopted(parent, began) => !is_others(at),
-                _ => {
-                    at = parent;
-                    continue;
-                }
-            };
-            return (!is_one || at == pid || !is_over(at)).then_some(is_one);
+            if parent == by || parent == 0 {
+                return Some(parent == by);
+            }
+            if let Some(is_one) = orphans.has(at, parent, began) {
+                return (!is_one || at == pid || !is_over(at)).then_some(is_one);
+            }
+            at = parent;
         }
         None
     };
@@ -369,17 +533,7 @@ pub fn orphans() -> Vec<i32> {
     }
     let me = std::process::id().cast_signed();
     let all = tree();
-    let is_orphan = |pid: i32| {
-        let mut at = pid;
-        for _ in 0..256 {
-            match all.get(&at) {
-                Some((parent, _)) if *parent == me => return !is_owned(at),
-                Some((parent, _)) => at = *parent,
-                None => return false,
-            }
-        }
-        false
-    };
+    let is_orphan = |pid: i32| up(&all, pid, |at, parent, _| (parent == me).then(|| !is_owned(at)));
     let own = filters(me);
     all.keys().copied().filter(|pid| is_orphan(*pid) && filters(*pid) > own).collect()
 }
@@ -406,6 +560,11 @@ pub fn signals(tid: i32, key: &str) -> Option<u64> {
     let text = std::fs::read_to_string(format!("/proc/{tid}/status")).ok()?;
     let line = text.lines().find_map(|line| line.strip_prefix(key)?.strip_prefix(':'))?;
     u64::from_str_radix(line.trim(), 16).ok()
+}
+
+/// Whether this thread may take a port that not everybody may take (`CAP_NET_BIND_SERVICE`).
+pub fn may_take_any_port(tid: i32) -> bool {
+    signals(tid, "CapEff").is_none_or(|all| all & 1 << 10 != 0)
 }
 
 pub fn status(pid: i32, key: &str) -> Option<i32> {
@@ -443,8 +602,14 @@ pub fn group(tid: i32) -> i32 {
     status(tid, "Tgid").unwrap_or(tid)
 }
 
-/// The thread's process and every process above it, up to and without the recorder, each with what [`program`] says of
-/// it. The kernel uses its numbers again, so a caller forgets these at each mark.
+/// Whether this thread is one of this process now, and not of another one that got its number. It is false also where nobody
+/// may know it.
+pub fn is_of(tid: i32, pid: i32) -> bool {
+    unsafe { syscall(SYS_tgkill, pid, tid, 0) == 0 }
+}
+
+/// The thread's process and every process above it, up to and without the recorder, each with what [`program`] says of it.
+/// [`crate::ends`] keeps the same.
 pub fn parents(tid: i32) -> Vec<(i32, Option<(u64, u64)>)> {
     let me = std::process::id() as i32;
     let mut chain = Vec::new();
@@ -469,6 +634,11 @@ pub fn threads(pid: i32) -> impl Iterator<Item = i32> {
 /// Whether a process has ended, also where nobody has buried it yet. Its first thread can end before the others.
 pub fn has_ended(pid: i32) -> bool {
     is_dead(pid) && threads(pid).all(is_dead)
+}
+
+/// Whether the process that had this number at that time does nothing any more. Another one can have it by now.
+pub fn is_over_since(pid: i32, at: u64) -> bool {
+    is_over(pid) || process(pid).is_none_or(|(_, began)| began > at)
 }
 
 /// Whether a process does nothing any more: each thread of it has ended or is ending ([`is_ending`]).
@@ -706,17 +876,7 @@ pub fn runs(tid: i32) -> Option<Vec<u8>> {
 /// All processes below this one.
 pub fn below(first: i32) -> Vec<i32> {
     let all = tree();
-    let is_below = |pid: &i32| {
-        let mut at = *pid;
-        for _ in 0..256 {
-            match all.get(&at) {
-                Some((parent, _)) if *parent == first => return true,
-                Some((parent, _)) => at = *parent,
-                None => return false,
-            }
-        }
-        false
-    };
+    let is_below = |pid: &i32| up(&all, *pid, |_, parent, _| (parent == first).then_some(true));
     all.keys().filter(|pid| is_below(pid)).copied().collect()
 }
 
@@ -901,8 +1061,9 @@ mod tests {
         }
         let is_there = (has_ended(pid), is_over(pid));
         let me = std::process::id().cast_signed();
-        let left = started_below(me, -1, before, &|_, _| false, &|_| false);
-        let open = open_files(&[pid]);
+        let orphans = Orphans { first: -1, is_adopted: &|_, _| false, is_others: &|_| false };
+        let left = started_below(me, before, &orphans);
+        let open = held(&Holders { own: vec![pid], around: Vec::new(), others: Vec::new() });
         end(pid);
         assert_eq!(is_there, (false, false));
         assert!(left.iter().any(|(one, _)| *one == pid), "{left:?}");
@@ -951,7 +1112,8 @@ mod tests {
                 }
                 one == made && is_anothers
             };
-            let left = started_below(-1, -1, before, &|_, _| false, &is_others);
+            let orphans = Orphans { first: -1, is_adopted: &|_, _| false, is_others: &is_others };
+            let left = started_below(-1, before, &orphans);
             let has_ended = is_dead(top);
             end(made);
             assert!(has_ended, "nobody asked for the one above it");

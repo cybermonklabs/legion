@@ -28,7 +28,6 @@ options of run:
   --unit <name>      write the record of this unit, and not of the whole process
   --by notify|trace|none   how to watch
   --threads <n>      how many threads serve the stops
-  --no-hand-over     a stopped thread does not give its processor to the one that serves it
   --cache <file>     the digests of files whose stamp has not moved
 
 Exit status of check: 0 nothing changed. 10 something did. 11 the record is incomplete. 65 the record could not be read.";
@@ -98,7 +97,6 @@ fn options(given: &mut impl Iterator<Item = OsString>) -> Result<Options, String
             Some("--blind") => {
                 options.settings.blind.push(text(value()?)?.parse().map_err(|_| "--blind needs a call number")?);
             }
-            Some("--no-hand-over") => options.settings.hand_over = false,
             Some("--threads") => {
                 options.settings.threads = text(value()?)?.parse().map_err(|_| "--threads needs a number")?;
             }

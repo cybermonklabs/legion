@@ -8,6 +8,7 @@
 
 use crate::clock::Said;
 use crate::place::Below;
+use crate::reason::{Excluded, Missing};
 use serde::de::{self, Deserializer, Visitor};
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
@@ -73,8 +74,8 @@ impl<'de> Deserialize<'de> for Answer {
 pub enum Complete {
     /// Nothing is missing.
     Yes,
-    /// Why something may be missing.
-    No(String),
+    /// Why something may be missing. A message has only the words of it.
+    No(Missing),
     /// Nobody said it, so something may be missing.
     #[default]
     Unsaid,
@@ -84,7 +85,7 @@ impl Serialize for Complete {
     fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
         match self {
             Self::Yes => to.serialize_bool(true),
-            Self::No(why) => to.serialize_str(why),
+            Self::No(missing) => to.serialize_str(&missing.why),
             Self::Unsaid => to.serialize_unit(),
         }
     }
@@ -101,8 +102,8 @@ impl<'de> Deserialize<'de> for Complete {
         }
         Ok(match Read::deserialize(from)? {
             Read::Said(true) => Self::Yes,
-            Read::Said(false) => Self::No("the plug-in says so".to_owned()),
-            Read::Why(why) => Self::No(why),
+            Read::Said(false) => Self::No("the plug-in says so".into()),
+            Read::Why(why) => Self::No(why.into()),
             Read::Unsaid(()) => Self::Unsaid,
         })
     }
@@ -146,8 +147,8 @@ pub enum Question {
     Arguments(()),
     /// `{"host": "cpus"}`: a fact of the machine that no path names. It has the same answer each time on one machine: `uname`
     /// (the kernel), `cpus` (how many the process may use), `processors` (which the machine has), `memory` (how much it is given), `identity` (its user, its groups
-    /// and its umask), `limits` (its 16 limits), `nice` (its priority, where it asked for its own), and `interfaces` (of the
-    /// network). The engine answers it.
+    /// and its umask), `limits` (its 16 limits), `nice` (its priority, where it asked for its own), `interfaces` (of the
+    /// network), and `address 10.0.0.5` (whether the machine has it). The engine answers it.
     Host(String),
     /// `{"accepted": "host: cpus"}`: something that a run used, and that the engine could not see or does not compare,
     /// because the client accepts that. The engine answers it, with a text for as long as the client still accepts it.
@@ -281,6 +282,12 @@ pub struct Unit {
     /// The units that must be settled before this one, as far as that is known now.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub needs: Vec<String>,
+    /// The units that it comes after, where they are in the run, and that it does not need: it is decided once each of them
+    /// is settled as with `needs`, after whatever end, with all that its listing removed. One of them without a result keeps
+    /// nothing from it, and a status does not say that it waits for them. Where such an order would close a circle, the
+    /// engine drops it and says which. A name that is not listed orders nothing. No record holds this.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub after: Vec<String>,
     /// It makes other units. Once it is settled, the engine asks which, and a unit that needs this one needs them too.
     #[serde(default, skip_serializing_if = "is_false")]
     pub makes: bool,
@@ -311,10 +318,10 @@ pub struct Unit {
     /// it rests on what the run of its record asked.
     #[serde(rename = "older", default, skip_serializing_if = "is_zero")]
     pub carry_runs: usize,
-    /// The paths, as an output's are given, at which a run of it writes, where the plug-in knows them before it has a
-    /// result, as for a unit that is new. Once it has one, the outputs of its results say where it writes. A status says
-    /// that a unit that holds and that read at such a path waits for it, as nothing orders the two in the run. Without them
-    /// nobody waits for a unit without a result.
+    /// The paths, as an output's are given, at which a run of it, or of the units that it makes, can write or remove
+    /// something, beside the outputs that its results name: of a unit that is new, or of one that makes others and removes
+    /// the outputs of those that it no longer makes. A unit that read at such a path is decided after it, and a status
+    /// says that such a unit waits for it while it is not settled. Without them nobody waits for a unit that never ran.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub writes: Vec<Below>,
 }
@@ -637,6 +644,31 @@ pub enum Observer {
     User,
 }
 
+/// What a run changed where no output of it is, where it looked after that, and when it ran ([`Ran::own`]). A path is where the
+/// thing really is: its directory without a link on the way, then its name. It counts from the root, or from the root of the
+/// file system.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Own {
+    /// Each path that it made, changed, renamed or removed. A directory that it only made ends with `/`: what is below that
+    /// stays as it was. Any other path stands for all below it too. An output of the unit counts without being named here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changed: Vec<String>,
+    /// Those of its own places at which it looked after that.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seen: Vec<String>,
+    /// The directories that it made and listed after that: whoever makes or removes an entry there changes what it saw.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub listed: Vec<String>,
+    /// A moment before it did anything, in nanoseconds of the system clock. Where it is left out, the one counts at which the
+    /// engine gave the unit out: units of one request that run one after the other then all count as run at the same time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub began: Option<u64>,
+    /// A moment after all that it did. Where it is left out, the one counts at which the engine heard of its end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<u64>,
+}
+
 /// How a unit ran.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -673,6 +705,11 @@ pub struct Ran<Q = Question> {
     /// are no outputs: nothing is kept of them, nothing is put back, and two units may write the same one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub touched: Vec<Below>,
+    /// The places that are its own doing and that no output of it stands for, where it looked at them after it had changed
+    /// them. A look at such a place is in no question of the record. Another unit that changed the place while this one ran
+    /// can have left what it found there: then nobody knows on what it rests, and its record is not used ([`crate::races`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own: Option<Box<Own>>,
     /// The names of the [`Reply::Shared`] lines that count for it, before or after this line.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shared: Vec<String>,
@@ -827,8 +864,8 @@ pub enum Kept {
 pub enum Why {
     /// It has no record.
     NoRecord,
-    /// The record may not be used, whatever is found today.
-    Excluded(String),
+    /// The record may not be used, whatever is found today: `{"excluded": {"kind": "failed", "why": "it failed"}}`.
+    Excluded(Excluded),
     /// The first question whose answer is not the same today.
     Changed {
         /// The question.
@@ -866,11 +903,12 @@ pub enum Why {
 pub struct Unplaced {
     /// The name of the output.
     pub output: String,
-    /// Where the system refused: a directory that can not be written in, or the place of the output.
+    /// Where the system refused: a directory that can not be written in, or the place of the output. Where the plug-in
+    /// refused ([`Step::Refused`]), the place of the output.
     pub path: String,
     /// The number of the error, where the system gave one.
     pub errno: Option<i32>,
-    /// The error, as the system says it.
+    /// The error, as the system says it, or the plug-in's words where it refused.
     pub error: String,
     /// What could not be done.
     pub step: Step,
@@ -884,6 +922,8 @@ pub enum Step {
     Put,
     /// To read what is in its place.
     Read,
+    /// To put it in its place, which the plug-in refused ([`PutAnswer::Refuse`]).
+    Refused,
 }
 
 impl Unplaced {
@@ -895,6 +935,12 @@ impl Unplaced {
     /// The output of this name, whose place the system did not let the run read, at this path with this error.
     pub fn read(output: &str, path: &std::path::Path, error: &std::io::Error) -> Self {
         Self::new(output, path, error, Step::Read)
+    }
+
+    /// The output of this name, at this place, which the plug-in does not let the run put back, in its words.
+    pub fn refused(output: &str, path: &std::path::Path, words: &str) -> Self {
+        let path = path.to_string_lossy().into_owned();
+        Self { output: output.to_owned(), path, errno: None, error: words.to_owned(), step: Step::Refused }
     }
 
     fn new(output: &str, path: &std::path::Path, error: &std::io::Error, step: Step) -> Self {
@@ -914,9 +960,35 @@ impl fmt::Display for Unplaced {
         let doing = match self.step {
             Step::Put => "put back",
             Step::Read => "read",
+            Step::Refused => return write!(to, "its output {} is not put back: {}", self.output, self.error),
         };
         write!(to, "its output {} can not be {doing}: {}: {}", self.output, self.path, self.error)
     }
+}
+
+/// An output of a unit whose result holds, which the run would put back in its place ([`crate::plugin::Plugin::before_put`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToPut {
+    /// The name of the output.
+    pub name: String,
+    /// Its place.
+    pub at: PathBuf,
+    /// The file in the store that holds what would be put there, where that is one file, which the plug-in may read and not
+    /// change.
+    pub file: Option<PathBuf>,
+}
+
+/// What the plug-in says of an output that the run would put back ([`crate::plugin::Plugin::before_put`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PutAnswer {
+    /// Put it back.
+    Put,
+    /// Put nothing of the unit back, in these words: the unit has no result, and it does not run ([`Step::Refused`]).
+    Refuse(String),
+    /// Leave what is in its place as it is, and keep the unit, with this note to the user. Only for an output that no unit
+    /// reads: one that the plug-in writes beside a result for itself.
+    Leave(String),
 }
 
 fn is_false(value: &bool) -> bool {

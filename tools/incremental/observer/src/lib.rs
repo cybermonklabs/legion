@@ -14,6 +14,7 @@
 pub mod answer;
 mod cache;
 mod child;
+mod ends;
 mod filter;
 mod guard;
 mod mem;
@@ -93,7 +94,7 @@ pub enum Ask {
     May(String, String),
     /// An environment variable.
     Variable(String),
-    /// A fact of the machine: one of [`answer::HOST`].
+    /// A fact of the machine: one of [`answer::HOST`], or whether it has an address ([`answer::address`]).
     Host(String),
     /// Where a place is, with the empty name for the root: the work named a path below it by a whole path, so a result of
     /// it holds in that checkout alone. The engine gives the answer.
@@ -153,9 +154,6 @@ pub struct Settings {
     pub way: Way,
     /// How many threads serve the stops.
     pub threads: usize,
-    /// Whether a stopped thread gives its processor straight to the one that serves it. Without this, a machine whose
-    /// processors are all busy spends about twice the time on each stop.
-    pub hand_over: bool,
     /// A file with the digests of files whose stamp has not moved, from an earlier run.
     pub cache: Option<PathBuf>,
     /// The same from a client that keeps them itself, without the ` x` of a file that may be run.
@@ -177,7 +175,6 @@ impl Default for Settings {
             mark: None,
             way: Way::Either,
             threads: 2,
-            hand_over: true,
             cache: None,
             known: Arc::default(),
             blind: Vec::new(),
@@ -287,7 +284,7 @@ pub fn start(
         let filter = || filter::build(filter::RET_USER_NOTIF, &settings.blind);
         let keeper = child::Keeper::new(filter())?;
         let _ = world.guard.set(guard::Guard::new(filter()));
-        Some(notify::watch(keeper, &world, settings.threads, settings.hand_over))
+        Some(notify::watch(keeper, &world, settings.threads))
     } else {
         None
     };
@@ -325,8 +322,11 @@ impl Watched {
     ///
     /// The program says that its start is over by a look at `<mark>/ready/<unit>` ([`Settings::mark`]) right before the unit's
     /// own code. That counts from the process that made the begin mark or from one below it, once in the life of a process.
-    /// Where several units are open there it has to come for each of them, and the start was over at the first. A file that is used again after the look is none of these, whoever uses it and
-    /// by which path, and so is one that was open at the look. Without the look there are none.
+    /// Where several units are open there it has to come for each of them, and the start was over at the first. A file that is
+    /// used again after the look is none of these, whoever uses it and by which path. Nor is one that a process of the unit or
+    /// of its family still held at the look, since a read of that does not stop: it had it open or mapped, a message that
+    /// nobody has taken yet carried it, or a thread was just opening it. The program that such a process runs is not meant.
+    /// Without the look there are none, and also where nobody could tell what was held.
     pub fn at_start(&self, unit: &str, files: &[PathBuf]) -> Vec<String> {
         self.world.at_start(unit, files)
     }

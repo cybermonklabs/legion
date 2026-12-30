@@ -8,6 +8,7 @@
 
 use crate::message::Output;
 use crate::place::Places;
+use crate::reason::Gap;
 use crate::store::moment_in;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -110,11 +111,38 @@ fn judged(time: io::Result<Time>, dir: &Path) -> Result<Time, String> {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Said(BTreeMap<u64, Result<Time, String>>);
 
+/// What is so of an output that may not be what its unit made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// It changed after its unit had ended.
+    Changed,
+    /// It is not there any more.
+    Gone,
+    /// Nobody can read it.
+    Unread,
+    /// Nobody can tell whether it changed.
+    Unsure,
+}
+
+impl Kind {
+    /// What the record then misses, for the output of this name.
+    pub fn gap(self, output: String) -> Gap {
+        match self {
+            Self::Changed => Gap::OutputChanged { output },
+            Self::Gone => Gap::OutputGone { output },
+            Self::Unread => Gap::OutputUnread { output },
+            Self::Unsure => Gap::OutputUnsure { output },
+        }
+    }
+}
+
 /// Why an output may not be what its unit made.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Doubt {
     /// What is so of the output, said after its name.
     pub why: String,
+    /// The same as a kind.
+    pub kind: Kind,
     /// The file system whose clock is to blame, where it is, and what is so of it: then nothing there can be kept.
     pub clock: Option<(u64, String)>,
 }
@@ -123,26 +151,26 @@ impl Said {
     /// Why what is at this path may not be what the unit made: it, or anything below it where it is a directory, has the time
     /// of the line or a later one, or its file system gave no time then, or it is gone. A link counts as the link alone.
     pub fn changed(&self, path: &Path) -> Option<Doubt> {
+        let doubt = |why, kind| Some(Doubt { why, kind, clock: None });
         let mut look = |at: &Path, there: &Metadata| {
             let (why, clock) = match self.0.get(&there.dev()) {
                 None => (format!("the file system of {} gave no time when the line came", at.display()), None),
                 Some(Err(why)) => (why.clone(), Some((there.dev(), why.clone()))),
                 Some(Ok(time)) => match changed(there).cmp(time) {
                     Ordering::Less => return None,
-                    Ordering::Equal => return Some(Doubt { why: UNWAITED.to_owned(), clock: None }),
+                    Ordering::Equal => return doubt(UNWAITED.to_owned(), Kind::Unsure),
                     Ordering::Greater => {
                         let why = "changed after the line that says that its unit ended".to_owned();
-                        return Some(Doubt { why, clock: None });
+                        return doubt(why, Kind::Changed);
                     }
                 },
             };
-            Some(Doubt { why: format!("cannot be told from a later change: {why}"), clock })
+            Some(Doubt { why: format!("cannot be told from a later change: {why}"), kind: Kind::Unsure, clock })
         };
-        let gone = |why: String| Some(Doubt { why, clock: None });
         match first(path, &mut look) {
             Ok(doubt) => doubt,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => gone("is gone".to_owned()),
-            Err(error) => gone(format!("cannot be read ({error})")),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => doubt("is gone".to_owned(), Kind::Gone),
+            Err(error) => doubt(format!("cannot be read ({error})"), Kind::Unread),
         }
     }
 

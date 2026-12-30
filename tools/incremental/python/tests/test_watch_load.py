@@ -344,10 +344,14 @@ def test_what_the_host_asks_for_itself_in_a_load_is_not_told(root: pathlib.Path)
         "def own():\n    os.listdir('.'), os.path.exists('own.txt'), lib.ask('of-host')\n"
         "    open('log.txt', 'a').close(), subprocess.run(['true'])\n"
         "    try:\n        import only_the_host_wants_it\n    except ImportError:\n        pass\n"
+        "    lib.wants()\n"
         "def read(path):\n    lib.ask('by-host')\n    return open(path).read()\n"
     )
     lib = root / "site-packages/lib.py"
-    lib.write_text("import os\ndef ask(path): os.path.exists(path)\n")
+    lib.write_text(
+        "import os\ndef ask(path): os.path.exists(path)\n"
+        "def wants():\n    try:\n        import only_the_host_wants_this\n    except ImportError:\n        pass\n"
+    )
     (root / "data.txt").write_text("")
     (root / "project.py").write_text("import more, lib\nmore.read('data.txt')\nlib.ask('x')\n")
     program = f"""
@@ -418,6 +422,96 @@ def load(name):
 """
 
 
+LOADS_THE_PROJECT = """
+import runs, sys, incremental_watch as watch
+
+
+def load(root, how, name):
+    watch.load_begins(root, until=__file__, own=[sys.path[-1]])
+    sys.meta_path.insert(0, runs.Finder)
+    how(name)
+    watch.load_is_over()
+
+
+def imports(name):
+    runs.importlib.import_module(name)
+
+
+def executes(name):
+    path = runs.importlib.machinery.PathFinder.find_spec(name).origin
+    exec(compile(open(path).read(), path, "exec"), {"__name__": name})
+
+
+def calls(what):
+    what()
+"""
+
+
+@pytest.mark.parametrize("how", ["imports", "executes"])
+@pytest.mark.parametrize(
+    ("place", "text"),
+    [
+        ("", "import keeper"),
+        ("site-packages/", "import keeper"),
+        ("", "import keeps, loads; loads.calls(lambda: keeps.now('kept.txt'))"),
+        ("site-packages/", "import keeps, loads; loads.calls(lambda: keeps.now('kept.txt'))"),
+    ],
+)
+def test_what_a_library_keeps_is_the_library_s_however_the_host_runs_the_project(
+    place: str, text: str, how: str, root: pathlib.Path
+) -> None:
+    host = root.parent / "host"
+    host.mkdir()
+    (host / "runs.py").write_text(RUNS_EACH_MODULE)
+    (host / "loads.py").write_text(LOADS_THE_PROJECT)
+    (root / "kept.txt").write_text("")
+    (root / "site-packages/keeps.py").write_text("def now(path): open(path).close()\n")
+    (root / "site-packages/keeper.py").write_text("HELD = open('kept.txt').read()\n")
+    (root / f"{place}pipeline.py").write_text(text + "\n")
+    program = f"""
+        import os, sys, incremental_watch as watch
+        sys.path[:0] = [os.getcwd(), os.getcwd() + "/site-packages"]
+        sys.path.append({str(host)!r})
+        import loads
+        loads.load(os.getcwd(), loads.{how}, "pipeline")
+        print({{"file": "kept.txt"}} in watch.questions()[0])
+        by = [os.path.basename(by) for _, path, by in watch.asked_by_libraries() if path == "kept.txt"]
+        print("keeper.py" in by or "keeps.py" in by)
+    """
+    assert in_a_process(root, program) == "True\nTrue\n"
+
+
+def test_a_library_that_finds_a_module_for_the_host_s_import_asks_for_the_project(
+    root: pathlib.Path,
+) -> None:
+    """As an editable install does, whose finder the host's own one asks."""
+    host = root.parent / "host"
+    host.mkdir()
+    (host / "loads.py").write_text(
+        "import finds, sys, incremental_watch as watch\n"
+        "class Finder:\n"
+        "    @staticmethod\n"
+        "    def find_spec(name, path=None, target=None): return finds.find(name)\n"
+        "def load(root):\n"
+        "    watch.load_begins(root, until=__file__, own=[])\n"
+        "    sys.meta_path.insert(0, Finder)\n"
+        "    import pipeline\n"
+        "    watch.load_is_over()\n"
+    )
+    (root / "site-packages/finds.py").write_text(
+        "import os\ndef find(name): os.path.exists('places/' + name)\n"
+    )
+    (root / "pipeline.py").write_text("")
+    program = f"""
+        import os, sys, incremental_watch as watch
+        sys.path[:0] = [os.getcwd(), os.getcwd() + "/site-packages", {str(host)!r}]
+        import loads
+        loads.load(os.getcwd())
+        print({{"link": "places/pipeline"}} in watch.questions()[0])
+    """
+    assert in_a_process(root, program) == "True\n"
+
+
 @pytest.mark.parametrize("until", ["runs.py", "small.py"])
 @pytest.mark.parametrize("name", ["pipeline", "pipeline_of_all"])
 def test_a_host_that_runs_each_module_itself_asks_for_none_of_them(
@@ -482,6 +576,25 @@ runpy.run_path(sys.argv[0], run_name="__main__")
         env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
     )
     assert done.stdout == "['words.txt']\n", done.stderr
+
+
+def test_what_another_thread_of_the_load_asks_counts(root: pathlib.Path) -> None:
+    """Nothing on its stack says who started it."""
+    (root / "words.txt").write_text("")
+    (root / "project.py").write_text("""
+import concurrent.futures, os
+with concurrent.futures.ThreadPoolExecutor(1) as pool:
+    pool.submit(os.path.getsize, "words.txt").result()
+""")
+    program = """
+        import os, sys, incremental_watch as watch
+        sys.path[:0] = [os.getcwd()]
+        watch.load_begins(os.getcwd(), until=__file__)
+        import project
+        watch.load_is_over()
+        print([one["file"] for one in watch.questions()[0] if one.get("file", "")[-4:] == ".txt"])
+    """
+    assert in_a_process(root, program) == "['words.txt']\n"
 
 
 @pytest.mark.parametrize("begins", ["import host", "import host; host.begins()"])

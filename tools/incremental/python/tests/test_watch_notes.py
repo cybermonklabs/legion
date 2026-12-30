@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import pathlib
 import struct
 import types
@@ -42,7 +43,7 @@ def record(root: pathlib.Path, *lines: str | None, lost: int = 0) -> watch.Recor
     path = root.parent / f"{root.name}.notes"
     path.write_bytes(notes((line and line.replace("~", str(root)) for line in lines), lost=lost))
     seen = _stage.Seen()
-    _stage._merge(seen, str(path))
+    _stage._merge(seen, _library.Notes(str(path)))
     _stage._find_searches(seen)
     _stage._find_modules(seen)
     assert not path.exists()
@@ -53,6 +54,43 @@ def test_the_reader_steps_over_a_line_whose_writer_was_killed(tmp_path: pathlib.
     path = tmp_path / "notes"
     path.write_bytes(notes(["r/a", None, "s/b"], lost=2))
     assert _library.read(str(path)) == ([("r", "/a"), ("s", "/b")], 3)
+
+
+def whole_file(lines: Iterable[str | None], *, lost: int = 0) -> bytes:
+    """As `notes`, with the place where the library has the count of the stages that are over."""
+    return notes(lines, lost=lost).ljust(_library._TURN + 8, b"\0")
+
+
+def test_the_next_read_has_what_came_since_and_a_half_note_once_it_is_whole(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "notes"
+    monkeypatch.setattr(_library, "_is_shared", lambda notes: True)
+    kept = _library.Notes(str(path))
+    path.write_bytes(whole_file(["r/a", None, "s/b"]))
+    assert kept.read() == ([("r", "/a"), ("s", "/b")], 1)
+    path.write_bytes(whole_file(["r/a", "r/half", "s/b", "r/c"]))
+    assert kept.read() == ([("r", "/half"), ("s", "/b"), ("r", "/c")], 0)
+    path.write_bytes(whole_file(["r/a", "r/half", "s/b", "r/c", None], lost=2))
+    assert kept.read() == ([], 3)
+    assert kept.read() == ([], 1), "its writer can still be at it"
+    assert kept.read() == ([], 0)
+    assert path.exists()
+
+
+@pytest.mark.parametrize(("line", "stays"), [("r/a", False), ("P7 8", True), ("X7 /bin/cat", True)])
+def test_where_the_kernel_does_not_say_who_has_the_notes_they_stay_for_a_stage_with_programs(
+    line: str, stays: bool, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuses(*given: object) -> None:
+        raise OSError(errno.EINVAL, "no leases here")
+
+    monkeypatch.setattr(_library.fcntl, "fcntl", refuses)
+    path = tmp_path / "notes"
+    path.write_bytes(whole_file([line]))
+    kept = _library.Notes(str(path))
+    kept.read()
+    assert (kept.goes_on, path.exists()) == (stays, stays)
 
 
 def test_a_note_whose_writer_was_killed_before_it_counted_is_lost(tmp_path: pathlib.Path) -> None:
@@ -116,6 +154,20 @@ def test_a_file_that_a_program_saw_in_a_list_and_wrote_then_is_no_new_name(
     names = "n~/dir\0fone\0"
     assert record(root, "d~/dir", names, "w~/dir/one")["made_in"] == {}
     assert record(root, names, "w~/dir/one", "d~/dir")["made_in"] == {"dir": ["one"]}
+
+
+def test_a_directory_that_a_program_made_and_listed_counts_by_the_names_of_others(
+    root: pathlib.Path,
+) -> None:
+    (root / "dir").mkdir()
+    (root / "dir/own").write_text("")
+    found = record(root, "m~/dir", "w~/dir/own", "d~/dir", "s~/dir/no")
+    assert (found["dirs"], found["others_in"]) == ([], {"dir": ["own"]})
+    assert found["got"] == {"dir/no": None}
+    assert found["as_of"].keys() == {"dir", "dir/no"}
+    (root / "dir/other").write_text("")
+    found = record(root, "m~/dir", "w~/dir/own", "d~/dir")
+    assert (found["others_in"], found["as_of"]) == ({"dir": ["own"]}, {})
 
 
 def test_a_file_that_a_program_made_as_it_wrote_at_its_end_is_a_new_name(

@@ -140,6 +140,10 @@ FAULTS = {
             )
         ],
     ),
+    "rights-beside": (
+        "nobody notices that another module of the same build changed how a file can be opened, once it is decided who opened it",
+        [("plug.rs", "Question::Own(kind, path) if kind == opens::OPENS => {\n", 'Question::Own(kind, path) if kind == opens::OPENS => {\n                if crate::fault("rights-beside") {\n                    return Given::Answer(opens::answer(&shared.project.root.join(path)));\n                }\n')],
+    ),
     "denied": (
         "nothing is said of the files that a compile read by itself, nor of how they can be opened",
         [
@@ -195,9 +199,13 @@ FAULTS = {
         "a module that ran in a build is decided once more in it by its record alone, as one that did not",
         [("engine/engine.rs", "let own = self.ran_already(&unit.unit, withdrawn);", 'let own = if crate::fault("all-again") { None } else { self.ran_already(&unit.unit, withdrawn) };')],
     ),
+    "answered": (
+        "a module that ran in a build does not start again in it for what the plug-in answers, whatever that rests on",
+        [("engine/engine.rs", "                    && below(unit, number).into_iter().any(&mut others_make)\n", '                    && !crate::fault("answered")\n                    && below(unit, number).into_iter().any(&mut others_make)\n')],
+    ),
     "leftover": (
         "what a second compile in one build made counts as what a build from nothing makes, whatever the first one left",
-        [("engine/engine.rs", "self.left.as_ref().and_then(|left| left.get(&unit))\n", 'self.left.as_ref().and_then(|left| left.get(&unit)).filter(|_| !crate::fault("leftover"))\n')],
+        [("engine/engine.rs", "self.wrote_first.as_ref().and_then(|wrote| wrote.get(&unit))\n", 'self.wrote_first.as_ref().and_then(|wrote| wrote.get(&unit)).filter(|_| !crate::fault("leftover"))\n')],
     ),
     "unread": (
         "a file of the build directory that nobody can read counts as whole",
@@ -263,7 +271,7 @@ ARMS        other => panic!("there is no kind {other}"),
 }
 """
 
-OF_SURROUNDINGS = {"rights", "denied", "programs", "before", "during", "late", "unlooked", "all-again", "leftover", "unread", "settled"}
+OF_SURROUNDINGS = {"rights", "rights-beside", "denied", "programs", "before", "during", "late", "unlooked", "all-again", "answered", "leftover", "unread", "settled"}
 
 
 def names():
@@ -298,6 +306,16 @@ def plant(root):
             files[name].write_text(text)
 
 
+def copied(work):
+    """A copy of these sources below this directory with all faults planted, and where its programs go."""
+    copy = work / "incremental"
+    shutil.rmtree(copy, ignore_errors=True)
+    # the crate needs the engine and what that is built from
+    shutil.copytree(CRATE.parent, copy, ignore=shutil.ignore_patterns("target", ".lake", ".codegraph", "test"))
+    plant(copy)
+    return copy, work / "target"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--list", action="store_true")
@@ -311,12 +329,7 @@ def main():
     if not options.work or not options.out:
         parser.error("--work and --out are needed")
     work, out = pathlib.Path(options.work).resolve(), pathlib.Path(options.out).resolve()
-    copy = work / "incremental"
-    shutil.rmtree(copy, ignore_errors=True)
-    # the crate needs the engine and what that is built from
-    shutil.copytree(CRATE.parent, copy, ignore=shutil.ignore_patterns("target", ".lake", ".codegraph", "test"))
-    plant(copy)
-    target = work / "target"
+    copy, target = copied(work)
     subprocess.run(["cargo", "build", "--release", f"-j{options.jobs}"], cwd=copy / "lean", env=os.environ | {"CARGO_TARGET_DIR": str(target)}, check=True)
     out.mkdir(parents=True, exist_ok=True)
     shutil.copy2(target / "release/leanplug", out / "leanplug-faulty.new")

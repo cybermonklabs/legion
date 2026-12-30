@@ -26,6 +26,10 @@ pub struct Watch {
     /// The digests that are known already, so that no file is read for one. They spare the recorder a read, and change no
     /// answer.
     pub stamps: Stamps,
+    /// Where the work writes its results. What a process asked about a path below one of these, and then wrote there
+    /// itself, is no input: it is the work's own, as the outputs that a unit names are ([`Started::seen`]). A client that
+    /// starts one piece of work for itself gives them here, because it has no unit whose outputs say it.
+    pub results: Vec<PathBuf>,
     /// The program marks no unit, such as a load program: it is told no path to mark, and a look at that path is a look at
     /// a path where nothing is, as any other. So nothing that it used goes to a unit, out of [`Started::whole`].
     pub unmarked: bool,
@@ -322,7 +326,7 @@ mod watched {
         fn start(&mut self, command: &[OsString], root: &Path) -> Result<Box<dyn Started>> {
             let program = command.first().ok_or_else(|| Error::new("there is no program to start"))?.display();
             let handed = handover(&self.0, command, root)?;
-            let Watch { given, accepted, stamps, .. } = &self.0;
+            let Watch { given, accepted, stamps, results, .. } = &self.0;
             let environment = environment(Some(given), &handed.root);
             let mut born = vec![(Question::Variables(()), super::variables(&environment))];
             let word = format!("{PLUG_IN}: its arguments");
@@ -334,6 +338,7 @@ mod watched {
             // All that the program gets is from what it was handed, and nothing beside it.
             let settings = Settings {
                 root: handed.root.clone(),
+                results: results.clone(),
                 variables: handed.variables.clone(),
                 accepted: handed.accepted.clone(),
                 mark: handed.mark.clone().map(PathBuf::from),
@@ -509,5 +514,44 @@ mod tests {
         for what in ["host: uname", "host", "locks: a", "host: /other: how much space is free"] {
             assert!(!accepts(&accepted, what), "{what}");
         }
+    }
+
+    /// A client that starts one piece of work by itself, and no plug-in that marks units, says where the results are
+    /// ([`Watch::results`]). Without that the work's own output is an input of it, and nothing that makes it again can
+    /// ever be kept.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn what_the_work_wrote_where_the_results_are_is_no_input() {
+        use super::{Watch, recorder};
+        use crate::message::Question;
+        use std::ffi::OsString;
+        use std::path::PathBuf;
+        let root = std::env::temp_dir().join(format!("incremental-results-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("out")).unwrap();
+        std::fs::write(root.join("in.txt"), "one").unwrap();
+        let work = "cat in.txt > out/made.txt; cat out/made.txt > /dev/null";
+        let command: Vec<OsString> = ["/bin/sh", "-c", work].iter().map(OsString::from).collect();
+        let asked = |results: Vec<PathBuf>| {
+            let watch = Watch { given: vec!["PATH".to_owned()], results, ..Watch::default() };
+            let mut starter = recorder(watch).unwrap();
+            let mut process = starter.start(&command, &root).unwrap();
+            assert_eq!(process.wait().unwrap(), None, "the work failed");
+            let seen = process.seen("one", &[], &[]).expect("the recorder saw the work");
+            let all = seen.own.into_iter().chain(seen.lists.into_iter().flat_map(|(_, used)| used));
+            let named = |question: Question| match question {
+                Question::File(path) | Question::Link(path) | Question::Dir(path) | Question::May(path, _) => {
+                    Some(path)
+                }
+                _ => None,
+            };
+            all.filter_map(|(question, _)| named(question)).collect::<Vec<String>>()
+        };
+        let told = asked(vec![root.join("out")]);
+        assert!(told.iter().any(|path| path == "in.txt"), "it read in.txt: {told:?}");
+        assert!(!told.iter().any(|path| path.starts_with("out/")), "it wrote out/made.txt itself: {told:?}");
+        // The control: the same work, and nobody said where its results are.
+        let untold = asked(Vec::new());
+        assert!(untold.iter().any(|path| path == "out/made.txt"), "then it is an input: {untold:?}");
     }
 }

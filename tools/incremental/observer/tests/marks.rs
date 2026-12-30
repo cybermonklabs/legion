@@ -175,6 +175,46 @@ fn a_process_that_outlives_its_unit_is_named_and_its_unit_has_no_record() {
     worker.end();
 }
 
+/// What a unit leaves running can still change what the unit made, and by another thread than its first one as well. By the
+/// first answer that one has ended, and so has the shell that started the process in the second scene.
+#[test]
+fn a_process_that_writes_after_its_unit_by_its_second_thread_is_named() {
+    const ODD: &str = env!("CARGO_BIN_EXE_odd");
+    let its_number = |at: &std::path::Path| {
+        let begin = std::time::Instant::now();
+        loop {
+            match std::fs::read_to_string(at).ok().and_then(|text| text.parse::<i32>().ok()) {
+                Some(pid) => return pid,
+                None => assert!(begin.elapsed().as_secs() < 20, "nobody wrote {at:?}"),
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    };
+    for (by_a_child, name) in [(false, "writes-late"), (true, "writes-late-below")] {
+        let (scratch, settings) = ready(name);
+        // It has both ends of its input, so that has no end of its own.
+        scratch.write("starts.sh", &format!("mkfifo in; {ODD} writes <>in &\n"));
+        let mut worker = start(&settings, &scratch.at);
+        let writes = |worker: &mut Worker, file: &str| {
+            match by_a_child {
+                false => assert_eq!(worker.ask(&format!("ask {file}")), "ok"),
+                true => std::fs::write(scratch.at.join("in"), format!("{file}\n")).unwrap(),
+            }
+            its_number(&scratch.at.join(file))
+        };
+        let starts = if by_a_child { "runs /bin/sh starts.sh".to_owned() } else { format!("starts {ODD} writes") };
+        assert_eq!((worker.ask("begin one"), worker.ask(&starts)), ("ok".to_owned(), "ok".to_owned()));
+        let pid = writes(&mut worker, "early.txt");
+        assert_eq!(worker.ask("end one"), "ok");
+        assert_eq!(writes(&mut worker, "late.txt"), pid, "{name}: it is at work after the unit");
+        let gaps = worker.watched.seen("one", &[], &[]).gaps;
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+        let left = format!("left the process {pid} running");
+        assert!(gaps.iter().any(|gap| gap.contains(&left)), "{name}: {pid} is not named in {gaps:?}");
+        worker.end();
+    }
+}
+
 /// No process of the work is left, also none whose maker and whose first thread have ended.
 #[test]
 fn who_ends_the_work_ends_each_orphan_of_it() {
@@ -1065,6 +1105,90 @@ fn nothing_is_of_a_program_where_the_client_does_not_answer_for_what_one_hands_t
     worker.end();
 }
 
+#[test]
+fn a_file_that_somebody_still_holds_at_the_look_is_not_of_the_start() {
+    let cases: &[(&str, &[&str], &[&str])] = &[
+        ("it is mapped", &["map a.txt", "ready one"], &[]),
+        ("it is mapped and has no name any more", &["read b.txt", "map a.txt", "take a.txt", "ready one"], &[]),
+        ("it is on its way over a socket", &["send a.txt", "ready one"], &[]),
+        (
+            "an earlier unit sent it",
+            &["begin two", "send a.txt", "end two", "begin one", "read a.txt", "ready one"],
+            &[],
+        ),
+        ("a thread has it open in a table of its own", &["apart a.txt", "ready one"], &[]),
+        // The recorder let that call go on, and it is open a moment later.
+        ("a thread is opening one, and nobody can tell which", &["read a.txt", "opens pipe", "ready one"], &[]),
+        ("the process that forked the one of the unit has it open", &["hold a.txt", "forks one", "let-go"], &[]),
+        ("that one had it open", &["hold a.txt", "let-go", "forks one"], &["a.txt"]),
+        ("another unit beside it has it open", &["read a.txt", "beside a.txt", "forks one"], &["a.txt"]),
+    ];
+    let mut bad = Vec::new();
+    for is_accepted in [false, true] {
+        for (name, orders, wants) in cases {
+            let begins = orders.contains(&"begin one");
+            let forks = orders.iter().any(|order| order.starts_with("forks"));
+            // Without that the unit has nothing of what was used before it began.
+            if forks && !is_accepted {
+                continue;
+            }
+            let before: &[&str] = if forks || begins { &[] } else { &["begin one"] };
+            let after: &[&str] = if forks { &[] } else { &["end one"] };
+            let (at_start, _) = started(is_accepted, &[before, *orders, after].concat(), "one", &["a.txt", "b.txt"]);
+            if at_start != *wants {
+                bad.push(format!("{name}, {is_accepted}: {at_start:?}"));
+            }
+        }
+    }
+    // The program that the process runs is mapped too, and that alone says nothing.
+    let program = worker().to_str().expect("its path").to_owned();
+    let (at_start, _) = started(true, &["begin one", "ready one", "end one"], "one", &[&program]);
+    if at_start != [program] {
+        bad.push(format!("the program itself: {at_start:?}"));
+    }
+    assert_eq!(bad, Vec::<String>::new());
+}
+
+/// Whose use it is what a thread does changes where another process ends the unit that its own began.
+#[test]
+fn what_a_process_does_after_another_one_ended_its_unit_counts_for_the_next() {
+    let (scratch, settings) = ready("ended-by-another");
+    script(&scratch, "end", "test -e $M/end/one");
+    let mut worker = start(&settings, &scratch.at);
+    // It uses something in its first unit, so that it is known whose its uses are. And the unit of a process below it is still
+    // open when the first one ends, since else nobody has to ask whose a use is.
+    for order in ["begin one", "read c.txt", "begins three", "run ./end", "read b.txt", "begin two", "end two"] {
+        assert_eq!(worker.ask(order), "ok", "{order}");
+    }
+    let mut lists = Lists::default();
+    let two = files(&lists.all(&worker.watched.seen("two", &[], &[])));
+    assert!(two.contains(&"b.txt".to_owned()), "{two:?}");
+    worker.end();
+}
+
+/// The same for a process below the one that makes the marks, which was at work for its unit before.
+#[test]
+fn what_a_helper_does_in_the_next_unit_counts_for_that_one() {
+    for accepted in [vec![], vec![observer::PLUG_IN.to_owned()]] {
+        let (scratch, mut settings) = ready("helper-goes-on");
+        settings.accepted = accepted;
+        let mut worker = start(&settings, &scratch.at);
+        for order in ["reader", "begin one", "ask c.txt", "end one", "begin two", "ask a.txt", "end two"] {
+            assert_eq!(worker.ask(order), "ok", "{order}");
+        }
+        let mut lists = Lists::default();
+        let two = files(&lists.all(&worker.watched.seen("two", &[], &[])));
+        assert!(two.contains(&"a.txt".to_owned()), "{:?}: {two:?}", settings.accepted);
+        worker.end();
+    }
+}
+
+fn script(scratch: &Scratch, name: &str, lines: &str) {
+    scratch.write(name, &format!("#!/bin/sh\nM=$INCREMENTAL_MARK\n{lines}\n"));
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(scratch.at.join(name), mode).expect("a program");
+}
+
 /// Does these orders. Gives whether the unit `one` looked at this path, and the same once its record is made.
 fn looked_at(number: usize, orders: &[&str], file: &str, accepts: bool) -> (bool, bool) {
     let (scratch, mut settings) = ready(&format!("looked-at-{number}"));
@@ -1083,6 +1207,27 @@ fn looked_at(number: usize, orders: &[&str], file: &str, accepts: bool) -> (bool
     worker.end();
     set_mode(0o755).unwrap();
     (looked, after)
+}
+
+/// The recorder hears what the kernel gave for a `bind` behind the call, and the process can be about to end by then.
+#[test]
+fn an_address_counts_for_the_unit_whose_process_asked_for_it_and_ended_at_once() {
+    for is_accepted in [false, true] {
+        let (scratch, mut settings) = ready(&format!("binds-{is_accepted}"));
+        settings.accepted.extend(is_accepted.then(|| observer::PLUG_IN.to_owned()));
+        let mut worker = start(&settings, &scratch.at);
+        let mut lists = Lists::default();
+        for number in 0..20 {
+            for order in ["begin", "binds 192.0.2.1:0 #", "end"] {
+                assert_eq!(worker.ask(&format!("{order} {number}")), "ok", "{order}");
+            }
+            let seen = worker.watched.seen(&number.to_string(), &[], &[]);
+            let asked = lists.all(&seen);
+            let is_known = asked.iter().any(|(ask, _)| *ask == observer::Ask::Host("address 192.0.2.1".to_owned()));
+            assert!(is_known || !seen.gaps.is_empty(), "{number}, {is_accepted}: {asked:?}");
+        }
+        worker.end();
+    }
 }
 
 /// A client asks this to know whether a program can have taken the result of other work from its memory. A look that it is not

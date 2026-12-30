@@ -200,9 +200,9 @@ class Builds:
         cache = self.cache(who)
         env = self.env | self.extra | {"XDG_CACHE_HOME": str(cache), "LAKE_CACHE_DIR": str(cache / "lake")}
         with log.open("w") as out:
-            done = subprocess.run(command, cwd=tree, env=env, stdout=out, stderr=subprocess.STDOUT, check=False)
+            done = run_edits.within(command, cwd=tree, env=env, stdout=out, stderr=subprocess.STDOUT)
         took = time.monotonic() - began
-        if check and done.returncode != 0:
+        if done.returncode < 0 or check and done.returncode != 0:
             sys.exit(f"{command[0]} ended with {done.returncode}: see {log}")
         return log.read_text(), took
 

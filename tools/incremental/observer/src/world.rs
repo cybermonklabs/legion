@@ -26,7 +26,7 @@ use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr, SocketAddrV6};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::*};
@@ -34,6 +34,12 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 const EMPTY: u64 = AT_EMPTY_PATH as u64;
 const RESOLVE_IN_ROOT: u64 = 0x10;
+/// The first port that everybody may take.
+const FIRST_FREE_PORT: &[u8] = b"/proc/sys/net/ipv4/ip_unprivileged_port_start";
+/// Why a socket gets no port where the kernel is to pick one.
+const NO_PORT: &str = "the kernel had no port left for it, or somebody else listens at the one that it had";
+/// Why a call to the work's own server can fail all the same.
+const FEW_PORTS: &str = "this network has so many sockets that the kernel can have no port left for the work's own end";
 /// A call that stopped.
 #[derive(Clone, Copy)]
 pub struct Call {
@@ -90,6 +96,28 @@ enum Peer {
     Inet(SocketAddr),
 }
 
+/// A port that the work has or had, at this address, and the span that has it.
+struct OwnPort {
+    ip: IpAddr,
+    /// A socket for every address of IPv6 need not be one for those of IPv4.
+    only_six: bool,
+    by: usize,
+}
+
+/// A call that asks for an address, with what has to be known before it: its thread can be gone when the kernel has made it.
+#[derive(Clone)]
+struct Asks {
+    call: Call,
+    /// `None` for a socket that has none yet and listens. The kernel picks one for it.
+    peer: Option<Peer>,
+    /// Whose call it is.
+    by: usize,
+    /// Whether the thread has the network that the recorder has.
+    is_ours: Result<bool, i32>,
+    /// Whether the machine's setting keeps this port from the thread. Then the setting is in the record.
+    is_low: bool,
+}
+
 struct State {
     spans: Spans,
     answers: Vec<Answers>,
@@ -105,12 +133,14 @@ struct State {
     moved: HashMap<Vec<u8>, (usize, usize)>,
     /// The work's own addresses, ports and sockets, each with the span that made it.
     bound: BTreeMap<Peer, usize>,
-    own_ports: HashMap<u16, usize>,
+    own_ports: HashMap<(i32, u16), Vec<OwnPort>>,
     own_sockets: HashMap<u64, usize>,
     /// The addresses that the work gave its sockets.
     addresses: HashMap<u64, Peer>,
-    /// The calls that ask for an address right now, by their threads, each with the address ([`World::awaits`]).
-    asks: HashMap<i32, (Call, Peer)>,
+    /// The work's sockets of IPv6, each with whether it takes nothing of IPv4.
+    only_six: HashMap<u64, bool>,
+    /// The calls that ask for an address right now, by their threads ([`World::awaits`]).
+    asks: HashMap<i32, Asks>,
     /// Whether the one look came that only the recorder knows of.
     canary: bool,
     /// Whether the work ever made a netlink socket.
@@ -160,6 +190,7 @@ impl World {
             own_ports: HashMap::new(),
             own_sockets: HashMap::new(),
             addresses: HashMap::new(),
+            only_six: HashMap::new(),
             asks: HashMap::new(),
             canary: false,
             has_netlink: false,
@@ -221,7 +252,7 @@ impl World {
         }
         // A process is born with these, and the calls that ask for them bring nothing in, so they never stop.
         for what in ["identity", "limits", "terminal"] {
-            spans.note(SHARED, Item::Host(what), UNKNOWN);
+            spans.note(SHARED, Item::Host(what.into()), UNKNOWN);
         }
     }
 
@@ -241,10 +272,22 @@ impl World {
         state.spans.gap(target, kind, path, what.into());
     }
 
-    fn host(&self, tid: i32, what: &'static str) {
+    /// Notes a fact of the machine, with what it is now: it can be another one before the work is done.
+    fn host(&self, tid: i32, what: impl Into<Cow<'static, str>>) {
+        let target = self.state().spans.target(tid);
+        self.host_of(target, what.into());
+    }
+
+    fn host_of(&self, target: usize, what: Cow<'static, str>) {
         let mut state = self.state();
-        let target = state.spans.target(tid);
-        state.spans.note(target, Item::Host(what), UNKNOWN);
+        // Which processors there are stays the same, and that question takes long where they are many.
+        let is_steady = what == "processors" || self.accepts("host", &what);
+        let is_known = state.spans.targets[target].hosts.contains_key(&what);
+        state.spans.note(target, Item::Host(what.clone()), UNKNOWN);
+        if !is_steady && !is_known {
+            let now = answer::host(&what);
+            state.spans.targets[target].hosts.insert(what, Some(now));
+        }
     }
 
     /// The work named this path by a whole path. Where it leads below the root, the work can know where the root is: a
@@ -263,6 +306,13 @@ impl World {
 }
 
 impl State {
+    /// The work has this port, under this protocol.
+    fn has_port(&mut self, port: (i32, u16), own: OwnPort) {
+        let had = self.own_ports.entry(port).or_default();
+        had.retain(|one| one.ip != own.ip);
+        had.push(own);
+    }
+
     /// Whose the answer to a question of this kind about a place is.
     fn owner(&self, at: &Place, kind: u8, target: usize) -> Owner {
         self.owned.owner(at, kind, target, &|by| self.spans.is_own(by, target))
@@ -724,13 +774,15 @@ impl World {
         let content = |sum: &str| if answer::runs(mode) { format!("{sum} x") } else { sum.to_owned() };
         let known = self.digests().get(&was).map(|sum| content(sum));
         // A stamp never goes back, so one that is still the stamp of the question says that nothing wrote to the file until
-        // now.
+        // now. That is not so of a file that is young when somebody begins to read it: it can change within the same tick of the
+        // clock, behind the reader, and no digest of it may stand for the stamp.
+        let is_steady = mem::age_ms(was.ctime) >= 20;
         had.file = Some(match known {
             Some(known) if is_known_same() => Got::Found(known),
             Some(_) => Got::Unknown,
             None => match answer::hash(&had.path) {
                 Ok(sum) if is_same() => {
-                    if mem::age_ms(was.ctime) >= 20 {
+                    if is_steady {
                         self.digests().note(was, &sum);
                         let digest = Digest { path: answer::path(&had.path), stamp: was, mode, content: content(&sum) };
                         self.read.lock().unwrap_or_else(|held| held.into_inner()).push(digest);
@@ -1138,18 +1190,22 @@ impl World {
                 }
                 Err(error) => Err(net::why(error)),
             },
-            Peer::Inet(address) if !net::is_here(address.ip()) => {
-                Err("what it answers is not in the record".to_owned())
-            }
+            Peer::Inet(address) if !net::is_here(*address) => Err("what it answers is not in the record".to_owned()),
+            // Where IPv6 is off nobody can be at its loopback address, and what goes there never leaves the machine.
+            Peer::Inet(address) if address.is_ipv6() && self.is_off(call.tid, *address) => Ok(Vec::new()),
             Peer::Inet(address) => {
                 let there = self.sockets(call, *address, net::listeners);
+                let (ip, port) = (net::end(address.ip()), (self.protocol(call), address.port()));
                 let mut state = self.state();
                 match there {
                     // It was the work's own and is closed. That nobody has it now is no answer from outside.
-                    Ok(who) if who.is_empty() => match state.own_ports.get(&address.port()) {
-                        Some(by) => Ok(vec![*by]),
-                        None => Err("nobody listens there, and that is in no record".to_owned()),
-                    },
+                    Ok(who) if who.is_empty() => {
+                        let had = state.own_ports.get(&port).map_or(&[][..], Vec::as_slice);
+                        let own =
+                            had.iter().rev().find(|own| net::covers(own.ip, ip) && !(own.only_six && ip.is_ipv4()));
+                        own.map(|own| vec![own.by])
+                            .ok_or_else(|| "nobody listens there, and that is in no record".to_owned())
+                    }
                     Ok(who) => {
                         let own: Option<Vec<usize>> =
                             who.iter().map(|one| state.own_sockets.get(one).copied()).collect();
@@ -1157,7 +1213,7 @@ impl World {
                         let own = own.ok_or_else(|| "what it answers is not in the record".to_owned());
                         // The kernel may have picked the port, so that bind did not name it.
                         if let Ok(by) = &own {
-                            state.own_ports.insert(address.port(), by[0]);
+                            state.has_port(port, OwnPort { ip, only_six: false, by: by[0] });
                         }
                         own
                     }
@@ -1168,7 +1224,20 @@ impl World {
         let mut state = self.state();
         let target = state.spans.target(call.tid);
         let why = match found.map(|by| by.into_iter().find(|by| !state.spans.is_own(*by, target))) {
-            Ok(None) => return,
+            Ok(None) => {
+                drop(state);
+                let Peer::Inet(address) = peer else { return };
+                let end = net::end(address.ip());
+                if !net::is_everywhere(end) {
+                    self.rests_on(target, has_ours(call.tid), SocketAddr::new(end, 0));
+                }
+                let why = match net::has_ports(&self.tables(call)) {
+                    Ok(true) => return,
+                    Ok(false) => FEW_PORTS.to_owned(),
+                    Err(error) => net::why(error),
+                };
+                return self.gap(call.tid, "network", format!("{address}: {why}"));
+            }
             // As a pipe from there. There are such families only where the client answers for what they hand over.
             Ok(Some(by)) if state.spans.is_family(by) => {
                 let what = format!("it talks to a program that the plug-in started, at {}", self.named_peer(&peer));
@@ -1339,12 +1408,18 @@ impl World {
         [SYS_bind, SYS_listen].contains(&nr.into()) && self.state().asks.contains_key(&tid)
     }
 
-    /// What the kernel gave for the call that [`World::awaits`] names, or nothing where nobody could see that.
+    /// What the kernel gave for the call that [`World::awaits`] names, or nothing where it made the call and nobody could see
+    /// that. The thread is stopped behind its call, or it is gone.
     pub fn ended(&self, tid: i32, gave: Option<i64>) {
-        let asked = self.state().asks.remove(&tid);
-        if let Some((call, peer)) = asked {
-            self.surely(&call, || self.asked(&call, peer, gave));
+        let asks = self.state().asks.remove(&tid);
+        if let Some(asks) = asks {
+            self.surely(&asks.call, || self.asked(&asks, gave));
         }
+    }
+
+    /// The kernel did not make this call: its thread ended before that, or a signal came first and the call comes again.
+    pub fn never_made(&self, tid: i32) {
+        self.state().asks.remove(&tid);
     }
 
     /// A signal can end a call of this process before the recorder has taken it, and nothing makes it again. Such a call says
@@ -1366,7 +1441,12 @@ impl World {
             Ok((path, ends, base)) => {
                 ends_in_slash.set(ends);
                 if self.mark.as_ref().is_some_and(|mark| mark.has(&path)) {
-                    self.state().spans.look(tid, &path);
+                    let look = self.state().spans.look(tid, &path);
+                    if let Some(look) = look {
+                        // Without the state, since a call that it waits for can need that to end.
+                        let held = mem::held(&look.of);
+                        self.state().spans.held(&look, held);
+                    }
                     return None;
                 }
                 if path == crate::child::CANARY.to_bytes() {
@@ -1647,14 +1727,25 @@ impl World {
                 Err(error) => self.unread(call, error),
             },
             SYS_listen => {
-                self.bound(call, None); // a socket that no bind named: the kernel picks its address
+                let by = self.state().spans.target(tid);
+                self.bound(call, by, None); // a socket that no bind named: the kernel picks its address
                 // Several can have an address until one of them listens, and then the others are refused.
                 let inode = mem::socket_inode(tid, args[0] as i32);
                 let mut state = self.state();
                 let peer = inode.and_then(|inode| state.addresses.get(&inode).cloned());
-                state.asks.remove(&tid);
-                state.asks.extend(peer.map(|peer| (tid, (*call, peer))));
+                state.asks.insert(tid, Asks { call: *call, peer, by, is_ours: Ok(false), is_low: false });
             }
+            // It says it before the socket has an address. Later the kernel takes it no more.
+            SYS_setsockopt => match (mem::socket_inode(tid, args[0] as i32), mem::sockaddr(tid, args[3], 4)) {
+                (Some(inode), Ok(says)) => {
+                    let mut state = self.state();
+                    if !state.addresses.contains_key(&inode) {
+                        state.only_six.insert(inode, says.iter().any(|byte| *byte != 0));
+                    }
+                }
+                (None, _) => {}
+                (_, Err(error)) => self.unread(call, error),
+            },
             // Nearly every program that makes one asks for the interfaces, and it can do so with a call that never stops.
             // What else it asks is seen when it is sent.
             SYS_socket if args[0] == AF_NETLINK as u64 && args[2] == NETLINK_ROUTE as u64 => {
@@ -1742,42 +1833,101 @@ impl World {
 
     /// The work gives a socket an address.
     fn bind(&self, call: &Call, peer: Option<Peer>) {
-        self.state().asks.remove(&call.tid); // of a thread with this number that died in its call
+        let by = self.state().spans.target(call.tid);
         match &peer {
             Some(Peer::Unix(path)) => {
                 // The call makes the path, and it is refused where anything is there.
                 let is_free = answer::stat(path, false).is_err_and(|error| error == ENOENT);
                 self.make(call.tid, path, false);
                 if is_free {
-                    self.bound(call, peer);
+                    self.bound(call, by, peer);
                 }
             }
-            Some(Peer::Inet(address)) if address.port() == 0 => self.bound(call, peer), // the kernel picks a free one
-            None => self.bound(call, None),
-            Some(_) => {
-                self.bound(call, None); // the socket is the work's own, whatever it gets
-                self.state().asks.extend(peer.map(|peer| (call.tid, (*call, peer))));
+            None => self.bound(call, by, None),
+            Some(named) => {
+                self.bound(call, by, None); // the socket is the work's own, whatever it gets
+                let (mut is_ours, mut is_low) = (Ok(false), false);
+                if let Peer::Inet(address) = named {
+                    let port = address.port();
+                    (is_ours, is_low) = (has_ours(call.tid), port != 0 && !may_have_port(call.tid, port));
+                    if is_low || (1..1024).contains(&port) {
+                        self.content(call.tid, FIRST_FREE_PORT);
+                    }
+                }
+                self.state().asks.insert(call.tid, Asks { call: *call, peer, by, is_ours, is_low });
             }
         }
     }
 
+    /// The work got this address of the machine, or was refused it, by whether the machine has it. In a network that the work
+    /// made itself nothing is the machine's.
+    fn rests_on(&self, target: usize, is_ours: Result<bool, i32>, address: SocketAddr) {
+        match is_ours {
+            Ok(true) => self.host_of(target, answer::address(address).into()),
+            Ok(false) => {}
+            Err(error) => {
+                let what = format!("error {error} at the question which network it has");
+                self.state().spans.gap(target, "network", b"", what);
+            }
+        }
+    }
+
+    /// Whether nobody can be at this loopback address, since the machine does not have it.
+    fn is_off(&self, tid: i32, address: SocketAddr) -> bool {
+        let at = SocketAddr::new(net::end(address.ip()), 0);
+        at.ip().is_loopback() && mem::has_our_network(tid) && net::has_address(at) == Ok(false)
+    }
+
+    /// The protocol of the call's own socket, and 0 where nobody can tell (gVisor).
+    fn protocol(&self, call: &Call) -> i32 {
+        mem::socket_protocol(call.tid, call.args[0] as i32).unwrap_or(0)
+    }
+
     /// The work asked for this address, and `gave` is what it got. No look at who has it can stand in for that: the kernel
     /// lists no TCP socket that does not listen, and whoever is there at a look can come or go before the call.
-    fn asked(&self, call: &Call, peer: Peer, gave: Option<i64>) {
-        let why = match gave {
-            Some(0) => return self.bound(call, Some(peer)),
-            Some(gave) if gave == -i64::from(EADDRINUSE) => match self.holders(call, &peer) {
-                // It can be one that the kernel does not list, or one that has gone since.
-                Ok(who) if !who.is_empty() && self.are_own(&who) => return,
-                Ok(_) => "somebody else has the address that the work asks for".to_owned(),
-                Err(EAGAIN) => net::why(EAGAIN),
-                Err(error) => return self.unread(call, error),
+    fn asked(&self, asks: &Asks, gave: Option<i64>) {
+        let Asks { call, peer, by, is_ours, is_low } = asks;
+        let error = gave.map(|gave| i32::try_from(-gave).unwrap_or(EIO));
+        let address = match peer {
+            Some(Peer::Inet(address)) if c_long::from(call.nr) == SYS_bind => Some(*address),
+            _ => None,
+        };
+        if let Some(address) = address
+            && (error == Some(EADDRNOTAVAIL) || !net::is_everywhere(address.ip()))
+        {
+            self.rests_on(*by, *is_ours, address);
+        }
+        let why = match error {
+            Some(0) => return self.bound(call, *by, peer.clone()),
+            // The kernel says this of the call itself, and it would say the same on any machine.
+            Some(EBADF | ENOTSOCK | EFAULT | EAFNOSUPPORT | EOPNOTSUPP | EDESTADDRREQ) => return,
+            Some(EINVAL) if !self.is_mapped(call) => return,
+            Some(EADDRNOTAVAIL) if address.is_some_and(|address| lacks(*is_ours, address)) => return,
+            Some(EACCES) if *is_low => return,
+            Some(EADDRINUSE) => match peer.as_ref().filter(|peer| !matches!(peer, Peer::Inet(at) if at.port() == 0)) {
+                None => NO_PORT.to_owned(),
+                Some(named) => match self.holders(call, named) {
+                    // It can be one that the kernel does not list, or one that has gone since.
+                    Ok(who) if !who.is_empty() && self.are_own(&who) => return,
+                    Ok(_) => "somebody else has the address that the work asks for".to_owned(),
+                    Err(EAGAIN) => net::why(EAGAIN),
+                    Err(error) => return self.unread(call, error),
+                },
             },
-            Some(_) => return,
-            None if mem::is_dead(call.tid) => return,
+            Some(error) => format!("error {error} at the question for the address, and nothing says why"),
             None => "nobody could see whether the work got the address that it asks for".to_owned(),
         };
-        self.gap(call.tid, "network", format!("{}: {why}", self.named_peer(&peer)));
+        let what = peer.as_ref().map_or("a socket without an address".to_owned(), |peer| self.named_peer(peer));
+        self.state().spans.gap(*by, "network", b"", format!("{what}: {why}"));
+    }
+
+    /// Whether the call gives an IPv6 socket an address of IPv4. By a setting of the machine (`bindv6only`) it takes none.
+    fn is_mapped(&self, call: &Call) -> bool {
+        let is_six = |address: &Vec<u8>| address.starts_with(&(AF_INET6 as u16).to_ne_bytes());
+        c_long::from(call.nr) == SYS_bind
+            && mem::sockaddr(call.tid, call.args[1], call.args[2] as usize).is_ok_and(|address| {
+                is_six(&address) && matches!(parse_peer(&address, call.tid), Some(Peer::Inet(at)) if at.is_ipv4())
+            })
     }
 
     fn are_own(&self, sockets: &[u64]) -> bool {
@@ -1810,30 +1960,41 @@ impl World {
         of: fn(&Path, i32, SocketAddr) -> Result<Vec<u64>, i32>,
     ) -> Result<Vec<u64>, i32> {
         let tables = self.tables(call);
-        match mem::socket_protocol(call.tid, call.args[0] as i32) {
-            Ok(protocol) => of(&tables, protocol, address),
+        let mut all = match mem::socket_protocol(call.tid, call.args[0] as i32) {
+            Ok(protocol) => of(&tables, protocol, address)?,
             // gVisor does not say it. Then whoever has the port under either protocol can be the one.
             Err(EOPNOTSUPP) => {
                 let mut all = of(&tables, IPPROTO_TCP, address)?;
                 all.extend(of(&tables, IPPROTO_UDP, address)?);
-                Ok(all)
+                all
             }
-            Err(error) => Err(error),
+            Err(error) => return Err(error),
+        };
+        if address.is_ipv4() {
+            let state = self.state();
+            all.retain(|one| state.only_six.get(one) != Some(&true));
         }
+        Ok(all)
     }
 
     /// A socket of the work's own has an address now. The kernel's number for it is what tells it from a stranger's socket
     /// that has the same address later.
-    fn bound(&self, call: &Call, peer: Option<Peer>) {
+    fn bound(&self, call: &Call, target: usize, peer: Option<Peer>) {
         let inode = mem::socket_inode(call.tid, call.args[0] as i32);
+        let protocol = if let Some(Peer::Inet(_)) = &peer { self.protocol(call) } else { 0 };
         let mut state = self.state();
-        let target = state.spans.target(call.tid);
         state.own_sockets.extend(inode.map(|inode| (inode, target)));
         if let (Some(inode), Some(peer @ (Peer::Inet(_) | Peer::Abstract(_)))) = (inode, &peer) {
             state.addresses.insert(inode, peer.clone());
         }
         match peer {
-            Some(Peer::Inet(address)) => drop(state.own_ports.insert(address.port(), target)),
+            Some(Peer::Inet(address)) => {
+                // Where the work did not say it, the machine does.
+                let says = || std::fs::read("/proc/sys/net/ipv6/bindv6only").is_ok_and(|set| set.starts_with(b"1"));
+                let of_six = inode.filter(|_| address.is_ipv6());
+                let only_six = of_six.is_some_and(|inode| *state.only_six.entry(inode).or_insert_with(says));
+                state.has_port((protocol, address.port()), OwnPort { ip: address.ip(), only_six, by: target });
+            }
             Some(Peer::Unix(path)) => {
                 let name = state.owned.place(&path, false).name;
                 state.bound.insert(Peer::Unix(name), target);
@@ -1937,9 +2098,16 @@ impl World {
             return;
         }
         for which in 0..many {
-            match mem::words::<2>(call.tid, at + which * step) {
-                Ok([0, _]) => {}
-                Ok([name, len]) => self.peer(call, name, len & 0xffff_ffff),
+            match mem::words::<6>(call.tid, at + which * step) {
+                Ok([name, name_len, _, _, parts, len]) => {
+                    if name != 0 {
+                        self.peer(call, name, name_len & 0xffff_ffff);
+                    }
+                    if parts != 0 && self.mark.is_some() {
+                        let files = mem::sent(call.tid, parts, len);
+                        self.state().spans.sends(files);
+                    }
+                }
                 Err(error) => return self.unread(call, error),
             }
         }
@@ -2040,7 +2208,12 @@ impl World {
             let (place, kind) = match item {
                 Item::Host(what) => {
                     if !self.accepts("host", what) {
-                        facts.push((Ask::Host((*what).to_owned()), answer::host(what)));
+                        let (had, now) = (state.spans.targets[target].hosts.get(what), answer::host(what));
+                        if had.is_some_and(|had| had.as_ref().is_some_and(|had| *had != now)) {
+                            let what = format!("{what}: it changed while the work ran");
+                            moved.push(Gap { kind: "host", at: Vec::new(), what });
+                        }
+                        facts.push((Ask::Host(what.clone().into_owned()), now));
                     }
                     continue;
                 }
@@ -2208,7 +2381,7 @@ impl World {
     /// See [`crate::Watched::at_start`].
     pub fn at_start(&self, unit: &str, files: &[PathBuf]) -> Vec<String> {
         let state = self.state();
-        let Some((uses, open)) = state.spans.of_start(unit) else { return Vec::new() };
+        let Some((uses, held)) = state.spans.of_start(unit) else { return Vec::new() };
         let files: Vec<&[u8]> = files.iter().map(|at| at.as_os_str().as_encoded_bytes()).collect();
         let (mut early, mut late) = (BTreeSet::new(), BTreeSet::new());
         for (place, is_early) in uses {
@@ -2218,9 +2391,9 @@ impl World {
             }
             let now = || answer::stat(&had.path, true).ok().map(|there| (there.st_dev, there.st_ino));
             let file = had.stamp.map(|(stamp, _)| (stamp.dev, stamp.ino)).or_else(now);
-            // What can not be asked any more can be one of those that were open.
-            let is_open = file.map_or(!open.is_empty(), |file| open.contains(&file));
-            if is_early && !is_open {
+            // What can not be asked any more can be one of those that were held.
+            let is_held = file.map_or(!held.is_empty(), |file| held.contains(&file));
+            if is_early && !is_held {
                 early.insert(&had.path)
             } else {
                 late.insert(&had.path)
@@ -2395,7 +2568,7 @@ impl World {
         for whose in shared.iter().chain((target != SHARED).then_some(&target)) {
             let one = &state.spans.targets[*whose];
             // A fact of the machine that the client accepts is not asked again, so the record has to name it.
-            let accepted = one.hosts.iter().filter(|what| self.accepts("host", what));
+            let accepted = one.hosts.keys().filter(|what| self.accepts("host", what));
             seen.accepted.extend(accepted.map(|what| format!("host: {what}")));
             for (gap, times) in &one.gaps {
                 *gaps.entry(gap.clone()).or_default() += times;
@@ -2562,6 +2735,27 @@ const KNOWN_DEVICES: &[&[u8]] = &[
     b"/dev/random",
 ];
 
+/// Whether a thread that makes a call has the network that the recorder has. The kernel does not make the call of one that has
+/// ended since, so nothing rests on that.
+fn has_ours(tid: i32) -> Result<bool, i32> {
+    mem::shares_our_network(tid).or_else(|error| if mem::is_dead(tid) { Ok(false) } else { Err(error) })
+}
+
+/// Whether the machine does not have this address, or the thread is in a network of its own.
+fn lacks(is_ours: Result<bool, i32>, address: SocketAddr) -> bool {
+    match is_ours {
+        Ok(true) => answer::host(&answer::address(address)) == Got::Found(answer::NOT_HERE.to_owned()),
+        is_ours => is_ours == Ok(false),
+    }
+}
+
+/// Whether this thread may have this port, as far as the machine's setting goes.
+fn may_have_port(tid: i32, port: u16) -> bool {
+    let first = std::fs::read(answer::path(FIRST_FREE_PORT)).ok();
+    let first = first.and_then(|text| std::str::from_utf8(&text).ok()?.trim().parse::<u32>().ok());
+    first.is_none_or(|first| u32::from(port) >= first) || mem::may_take_any_port(tid)
+}
+
 fn parse_peer(address: &[u8], tid: i32) -> Option<Peer> {
     let family = u16::from_ne_bytes(address.get(..2)?.try_into().ok()?) as i32;
     let port = |address: &[u8]| Some(u16::from_be_bytes(address.get(2..4)?.try_into().ok()?));
@@ -2583,8 +2777,93 @@ fn parse_peer(address: &[u8], tid: i32) -> Option<Peer> {
         }
         AF_INET6 => {
             let ip = std::net::Ipv6Addr::from(<[u8; 16]>::try_from(address.get(8..24)?).ok()?);
-            Some(Peer::Inet(SocketAddr::new(ip.to_canonical(), port(address)?)))
+            // The interface counts only for an address that each interface can have.
+            let scope = address.get(24..28).and_then(|scope| scope.try_into().ok()).map_or(0, u32::from_ne_bytes);
+            Some(Peer::Inet(match ip.to_canonical() {
+                IpAddr::V6(ip) if ip.is_unicast_link_local() => SocketAddrV6::new(ip, port(address)?, 0, scope).into(),
+                ip => SocketAddr::new(ip, port(address)?),
+            }))
         }
         _ => None, // AF_UNSPEC undoes a connection
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::span::Target;
+
+    /// Where the clock of the stamps is coarse, a file can change right after it was read and keep its stamp. By the end of a long
+    /// read it is old, and it was not when that began.
+    #[test]
+    fn no_digest_is_kept_of_a_file_that_was_young_when_the_read_began() {
+        use std::os::unix::fs::FileExt;
+        let world = World::new(Settings::default(), &[], String::new());
+        let at = std::env::temp_dir().join(format!("observer-young-{}", std::process::id()));
+        std::fs::write(&at, vec![b'a'; 16 << 20]).unwrap();
+        let path = at.as_os_str().as_encoded_bytes();
+        let begins_with = |byte: u8| {
+            std::fs::File::options().write(true).open(&at).unwrap().write_all_at(&[byte], 0).unwrap();
+        };
+        let mut kept_its_stamp = 0;
+        for time in 0..40 {
+            begins_with(time * 2);
+            let there = answer::stat(path, true).unwrap();
+            let stamp = answer::stamp(&there);
+            let mut had = Answers { path: path.to_vec(), stamp: Some((stamp, there.st_mode)), ..Answers::default() };
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    std::thread::sleep(std::time::Duration::from_micros(300));
+                    begins_with(time * 2 + 1);
+                });
+                world.settle(&mut had);
+            });
+            if answer::stamp(&answer::stat(path, true).unwrap()) != stamp {
+                continue; // the stamp says that it is another one now
+            }
+            kept_its_stamp += 1;
+            let known = world.digests().get(&stamp).cloned();
+            assert!(
+                known.is_none_or(|sum| Ok(sum) == answer::hash(path)),
+                "time {time}: the digest of what it held before"
+            );
+        }
+        std::fs::remove_file(&at).unwrap();
+        println!("it changed and kept its stamp {kept_its_stamp} times of 40");
+    }
+
+    /// What a call gave counts for whoever made it, also where its thread is gone by then and nobody can ask whose it was.
+    #[test]
+    fn a_thread_that_is_gone_behind_its_call_leaves_a_gap() {
+        let world = World::new(Settings::default(), &[], String::new());
+        let one = world.state().spans.targets.len();
+        world.state().spans.targets.extend([Target::default(), Target::default()]);
+        let tid = {
+            let _held = mem::STARTS.lock();
+            let mut ended = std::process::Command::new("/bin/true").spawn().unwrap();
+            ended.wait().unwrap();
+            ended.id().cast_signed()
+        };
+        let gaps =
+            |of: usize| world.state().spans.targets[of].gaps.keys().map(|gap| gap.what.clone()).collect::<Vec<_>>();
+        let peer = Peer::Inet(SocketAddr::from(([192, 0, 2, 1], 7001)));
+        let call = Call { tid, nr: SYS_bind as i32, arch: 0, args: [0; 6] };
+        let asks = |by| Asks { call, peer: Some(peer.clone()), by, is_ours: Ok(true), is_low: false };
+        // The kernel did not make the first one.
+        world.state().asks.insert(tid, asks(one));
+        world.never_made(tid);
+        assert!(!world.awaits(tid, call.nr) && gaps(one).is_empty());
+        world.state().asks.insert(tid, asks(one + 1));
+        world.ended(tid, None);
+        assert!(gaps(one + 1).len() == 1 && gaps(one + 1)[0].contains("nobody could see"), "{:?}", gaps(one + 1));
+        world.state().asks.insert(tid, asks(one));
+        world.ended(tid, Some(-i64::from(EADDRNOTAVAIL)));
+        assert_eq!(gaps(one), Vec::<String>::new());
+        for of in [one, one + 1] {
+            assert!(world.state().spans.targets[of].hosts.contains_key("address 192.0.2.1"), "{of}");
+        }
+        assert!(
+            world.state().spans.targets[SHARED].gaps.is_empty() && world.state().spans.targets[SHARED].hosts.is_empty()
+        );
     }
 }
