@@ -172,6 +172,10 @@ FAULTS = {
             ("engine/engine.rs", '        if !World::answers(question) || crate::fault("during") {\n', '        if !World::answers(question) || crate::fault("during") || crate::fault("late") {\n'),
         ],
     ),
+    "unlooked": (
+        "nobody looks once more, at the end of a build, at what the compiles looked at",
+        [("main.rs", "    engine.look_back();\n", '    if !leanplug::fault("unlooked") {\n        engine.look_back();\n    }\n')],
+    ),
     "unread": (
         "a file of the build directory that nobody can read counts as whole",
         [("engine/world.rs", "            Err(unread) => Err(unread),\n", '            Err(_) if crate::fault("unread") => Ok(true),\n            Err(unread) => Err(unread),\n')],
@@ -236,7 +240,7 @@ ARMS        other => panic!("there is no kind {other}"),
 }
 """
 
-OF_RIGHTS = {"rights", "denied", "programs", "before", "during", "late", "unread"}
+OF_SURROUNDINGS = {"rights", "denied", "programs", "before", "during", "late", "unlooked", "unread"}
 
 
 def names():
@@ -247,8 +251,8 @@ def names():
 def controls(command):
     """The program that `main` made, once with each fault, as `run_edits.py` and `walks.py` take a control. No edit touches the
     toolchain, starts a program or changes an access right: with those two faults of the toolchain `toolchain.py` has to fail,
-    and with those in `OF_RIGHTS` the cases of `surroundings.py` that name them."""
-    return [(name, f"LEANPLUG_FAULT={name} {command}") for name in names() if "toolchain" not in name and name not in OF_RIGHTS] if command else []
+    and with those in `OF_SURROUNDINGS` the cases of `surroundings.py` that name them."""
+    return [(name, f"LEANPLUG_FAULT={name} {command}") for name in names() if "toolchain" not in name and name not in OF_SURROUNDINGS] if command else []
 
 
 def plant(root):
