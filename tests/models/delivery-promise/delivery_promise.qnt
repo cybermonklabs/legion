@@ -476,7 +476,7 @@ module promise {
           srcSeq: 0, accAt: -1, gapFlag: true, live: [], streamGaps: k.streamGaps + 1,
         }),
         fate' = markGap(fate, sessionOf(c),
-          lostFor(c, items.slice(0, mailbox.restoredThrough), everything.filter(i => src(i).lost)), "store_loss"),
+          lostFor(c, items.slice(0, mailbox.restoredThrough), everything.filter(i => src(i).lost)), "retention"),
       } else if (q == 0) all {
         clients' = clients.set(c, { ...k, rseq: items.length(), reading: false, gapFlag: false, accAt: now, live: [] }),
         fate' = f,
