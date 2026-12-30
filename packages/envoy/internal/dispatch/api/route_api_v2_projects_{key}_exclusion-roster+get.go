@@ -6,22 +6,21 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/projects/{key}/exclusion-roster", Caller: callerRule{Kind: callerExclusionRosterReader}, Versions: onlyV2,
-		Sight:       sightUntilPrivate,
-		Read:        readNoHistory,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/projects/{key}/exclusion-roster", Caller: core.CallerRule{Kind: core.CallerExclusionRosterReaderForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight:       core.SightUntilPrivateForAPI,
+		Read:        core.ReadNoHistory,
 		Description: "Read a project's key, name and explicit member emails: its owner, directly listed people, and full members of listed groups. The array is empty when none are listed; public visibility does not add members. Only the read-only broker service configured for that project can read the roster. A restricted member gets 403 RESTRICTED_MEMBER, and every other authenticated caller 403 SERVICE_CALLER_REQUIRED, before any project lookup.",
-		Handler:     s.getProjectExclusionRoster,
-		Resource:    "exclusion-roster", Kind: kindReport,
+		Handler:     (&server{Server: s}).getProjectExclusionRoster,
+		Resource:    "exclusion-roster", Kind: core.KindReportForAPI,
 		CacheControl: "no-store",
-		Shape:        routeShape{Status: http.StatusOK, Response: projectExclusionRoster{}, NoETag: "Membership addresses are not cacheable."},
-		Refusals:     []apicode.Refusal{undeclaredKeyRefusal, serviceCallerRefusal, actingSessionMismatchRefusal, projectMissingRefusal},
+		Shape:        core.RouteShape{Status: http.StatusOK, Response: projectExclusionRoster{}, NoETag: "Membership addresses are not cacheable."},
+		Refusals:     []apicode.Refusal{core.UndeclaredKeyRefusal, core.ServiceCallerRefusal, core.ActingSessionMismatchRefusal, core.ProjectMissingRefusal},
 	}
 })
 
@@ -46,39 +45,30 @@ const projectExclusionRosterSQL = `
 		) roster order by email collate "C"
 	) from projects p where p.key = $1`
 
-const exclusionRosterPath = "key"
-
-func readsExclusionRoster(caller model.Actor, reader string) bool {
-	credential := caller.Credential
-	return reader != "" && caller.Owner == nil && caller.Service != nil && *caller.Service == reader &&
-		credential != nil && !credential.ServiceAccount && credential.ReadOnly &&
-		credential.ProjectScope == ciphertoken.ProjectScopeNone && credential.Session == reader
-}
-
 func (s *server) getProjectExclusionRoster(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	caller, _, ok := s.admittedCaller(w, r)
+	caller, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
 	}
-	key := r.PathValue(exclusionRosterPath)
-	if session := requestSession(r); session != "" && session != caller.Credential.Session {
-		writeError(w, r, apicode.ActorSessionMismatch,
+	key := r.PathValue(core.ExclusionRosterPath)
+	if session := core.RequestSession(r); session != "" && session != caller.Credential.Session {
+		core.WriteError(w, r, apicode.ActorSessionMismatch,
 			"this request's credential acts for a session of its own, and its session parameter names another session; GET /api/v1/whoami names the credential's session")
 		return
 	}
-	pool, err := s.readyPool()
+	pool, err := s.ReadyPool()
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	var roster projectExclusionRoster
 	if err := pool.QueryRow(r.Context(), projectExclusionRosterSQL, key).Scan(&roster.Project, &roster.Name, &roster.Emails); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			err = errProjectNotFound()
+			err = core.ErrProjectNotFound()
 		}
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, roster)
+	core.WriteJSON(w, http.StatusOK, roster)
 }

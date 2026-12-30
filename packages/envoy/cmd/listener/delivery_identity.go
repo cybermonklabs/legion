@@ -83,6 +83,7 @@ type relayToken struct {
 	sessionID string
 	relay     *relayRecord
 	identity  *relayIdentity
+	copied    countedDelivery
 	notice    bool
 	again     bool
 	state     relayTokenState
@@ -94,6 +95,11 @@ func (t *relayToken) is(state relayTokenState) bool { return t.state&state != 0 
 type relayConsumer struct {
 	created  time.Time
 	streamID string
+}
+
+func (f *relayFrame) counted() countedDelivery {
+	return countedDelivery{streamSeq: f.streamSeq, subject: f.subject, role: f.role,
+		session: f.run.sessionID, deliveryCount: f.delivered}
 }
 
 type relayConsumerFloor struct {
@@ -122,6 +128,7 @@ type relayIdentity struct {
 	entry, entries uint32
 	forgotten      []*relayToken
 	lastCopySent   bool
+	latest         countedDelivery
 }
 
 type seqRanges []seqRange
@@ -507,6 +514,7 @@ func (m *sessionRelays) frameRecordedLocked(frame *relayFrame, msg bus.SessionMe
 	if frame.receipt != nil && identity.roleReceipt == nil {
 		identity.roleReceipt = frame.receipt
 	}
+	identity.latest = frame.whole.copied
 	switch {
 	case identity.nakPending:
 		identity.nakPending, frame.afterNak = false, true
@@ -533,11 +541,11 @@ func (m *sessionRelays) framePublished(frame *relayFrame, whole bool) {
 	published.state &^= relayTokenProven
 	m.publishedLocked(published)
 	if !proven {
-		m.sentLocked(frame.relay, frame.identity, published.again)
+		m.sentLocked(published, frame.relay, frame.identity)
 	}
 }
 
-func (m *sessionRelays) sentLocked(record *relayRecord, identity *relayIdentity, again bool) {
+func (m *sessionRelays) sentLocked(token *relayToken, record *relayRecord, identity *relayIdentity) {
 	if record == nil || record.ended {
 		return
 	}
@@ -547,7 +555,7 @@ func (m *sessionRelays) sentLocked(record *relayRecord, identity *relayIdentity,
 			identity.phase = relayPhaseSent
 		}
 	}
-	m.outcomes().sent(again)
+	m.outcomes().sent(token.copied, token.again)
 }
 
 func (m *sessionRelays) publishedLocked(token *relayToken) {
@@ -834,7 +842,7 @@ func (m *sessionRelays) finishLocked(record *relayRecord) int {
 			continue
 		}
 		if !identity.phase.settled() && (len(identity.notices) > 0 || identity.noticeEvicted) {
-			m.refusedLocked(identity, refusalTooLarge)
+			m.refusedLocked(identity, identity.latest, refusalTooLarge)
 		}
 		m.dropForgottenLocked(identity)
 	}

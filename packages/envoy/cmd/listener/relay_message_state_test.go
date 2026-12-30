@@ -634,7 +634,7 @@ var cellEvents = []cellEvent{
 func (c *cellRig) refuse(acker bus.SessionAcker) {
 	msg := bus.SessionMessage{StreamSeq: orderSeq, Delivered: 2, StoredAt: c.r.stored, SessionAcker: acker}
 	held := c.m.messageHeld(c.r.run, orderStream, orderSeq)
-	c.m.refuse(c.r.run, orderStream, msg, cellReason, c.m.acknowledgeWithheld(orderSessionID, orderStream, msg, cellReason), held)
+	c.m.refuse(c.r.run, orderStream, msg, "", cellReason, c.m.acknowledgeWithheld(orderSessionID, orderStream, msg, cellReason), held)
 }
 
 func (c *cellRig) ackAbsentCopy(acker bus.SessionAcker) {

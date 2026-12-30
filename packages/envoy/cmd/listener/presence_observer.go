@@ -213,7 +213,7 @@ func (m *sessionRelays) presenceReadStarts() uint64 {
 
 func (m *sessionRelays) presenceSweep(streamID string, firstSeq, since uint64) []uint64 {
 	var owed []uint64
-	removed := 0
+	var removed map[string]uint64
 	m.framesMu.Lock()
 	unseen := m.unseenLocked()
 	for record := range m.records {
@@ -239,7 +239,7 @@ func (m *sessionRelays) presenceSweep(streamID string, firstSeq, since uint64) [
 			switch {
 			case key.seq < firstSeq:
 				if m.removedLocked(record, identity, relayRemovalBelowFirst, owes) {
-					removed++
+					removed = removedOf(removed, record.sessionID)
 				}
 			case owes && !identity.phase.acknowledged():
 				owed = append(owed, key.seq)
@@ -261,14 +261,14 @@ func (m *sessionRelays) presenceSweep(streamID string, firstSeq, since uint64) [
 		}
 	}
 	m.framesMu.Unlock()
-	m.outcomes().expired(expiryStreamRemoved, uint64(removed))
+	m.expiredRemoved(removed)
 	slices.Sort(owed)
 	return slices.Compact(owed)
 }
 
 func (m *sessionRelays) presenceRemoved(streamID string, seq uint64) {
 	key := relayIdentityKey{streamID: streamID, seq: seq}
-	removed := 0
+	var removed map[string]uint64
 	m.framesMu.Lock()
 	var unseen map[*relayIdentity]bool
 	for record := range m.records {
@@ -280,14 +280,28 @@ func (m *sessionRelays) presenceRemoved(streamID string, seq uint64) {
 			unseen = m.unseenLocked()
 		}
 		if m.removedLocked(record, identity, relayRemovalNotFound, owedNow(record, identity, unseen)) {
-			removed++
+			removed = removedOf(removed, record.sessionID)
 		}
 		if len(record.unacked) > 0 {
 			m.floorReadDueLocked(record)
 		}
 	}
 	m.framesMu.Unlock()
-	m.outcomes().expired(expiryStreamRemoved, uint64(removed))
+	m.expiredRemoved(removed)
+}
+
+func removedOf(removed map[string]uint64, session string) map[string]uint64 {
+	if removed == nil {
+		removed = map[string]uint64{}
+	}
+	removed[session]++
+	return removed
+}
+
+func (m *sessionRelays) expiredRemoved(removed map[string]uint64) {
+	for session, n := range removed {
+		m.outcomes().expired(session, expiryStreamRemoved, n)
+	}
 }
 
 type heldStreamFront struct {

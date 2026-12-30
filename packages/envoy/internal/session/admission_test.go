@@ -4,14 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
 // If this test fails because it is brittle, delete it.
-func TestEveryRecordWriterStampsWrittenAtAndOnlyARegistrationChangesTheToken(t *testing.T) {
+func TestOnlyARegistrationChangesTheAdmissionToken(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
 	reg := givenUpRegistry(t, client)
@@ -44,12 +43,12 @@ func TestEveryRecordWriterStampsWrittenAtAndOnlyARegistrationChangesTheToken(t *
 	if err := reg.Put(key, SessionEntry{MachineID: "listener", AdmissionToken: admitted}); err != nil {
 		t.Fatal(err)
 	}
-	if entry, _ := stored(); entry.WrittenAt == 0 || entry.WrittenAt != entry.UpdatedAt || entry.AdmissionToken != admitted {
+	if entry, _ := stored(); entry.UpdatedAt == 0 || entry.AdmissionToken != admitted {
 		t.Fatalf("the registration's write stored %+v", entry)
 	}
-	olderBuild := func(t *testing.T) {
+	seed := func(t *testing.T) {
 		t.Helper()
-		if _, err := kv.Put(key, []byte(`{"session_id":"admission-preserved","machine_id":"listener","projects":[],"updated_at":9,"written_at":5,"admission_token":"`+admitted+`","newer_field":{"keep":true}}`)); err != nil {
+		if _, err := kv.Put(key, []byte(`{"session_id":"admission-preserved","machine_id":"listener","projects":[],"updated_at":9,"admission_token":"`+admitted+`","newer_field":{"keep":true}}`)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -66,7 +65,8 @@ func TestEveryRecordWriterStampsWrittenAtAndOnlyARegistrationChangesTheToken(t *
 			return reg.ClaimCredentialWithin(t.Context(), key, ClaimRegistration{UpdatedAt: 9}, []string{"PRIV"}, true)
 		}},
 		{"edge renewal", true, func() error {
-			return reg.RenewWithin(t.Context(), key, func(SessionEntry) bool { return true }, nil)
+			_, err := reg.RenewWithin(t.Context(), key, func(SessionEntry) bool { return true }, nil)
+			return err
 		}},
 		{"gap set", false, func() error { return reg.SetRepositoryGap(t.Context(), key, "owed", nil) }},
 		{"gap clear", false, func() error {
@@ -99,7 +99,7 @@ func TestEveryRecordWriterStampsWrittenAtAndOnlyARegistrationChangesTheToken(t *
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			olderBuild(t)
+			seed(t)
 			if err := row.write(); err != nil {
 				t.Fatal(err)
 			}
@@ -107,11 +107,8 @@ func TestEveryRecordWriterStampsWrittenAtAndOnlyARegistrationChangesTheToken(t *
 			if entry.AdmissionToken != admitted {
 				t.Fatal("a write that admits nothing changed the admission token")
 			}
-			switch {
-			case row.renews && (entry.UpdatedAt == 9 || entry.WrittenAt != entry.UpdatedAt):
-				t.Fatalf("a renewing write stored updated_at %d beside written_at %d", entry.UpdatedAt, entry.WrittenAt)
-			case !row.renews && (entry.UpdatedAt != 9 || entry.WrittenAt != 5):
-				t.Fatalf("a write that keeps updated_at stored updated_at %d beside written_at %d, hiding the older build's write", entry.UpdatedAt, entry.WrittenAt)
+			if renewed := entry.UpdatedAt != 9; renewed != row.renews {
+				t.Fatalf("the write stored updated_at %d over 9, want it renewed: %t", entry.UpdatedAt, row.renews)
 			}
 			var extra map[string]bool
 			if err := json.Unmarshal(fields["newer_field"], &extra); err != nil || len(extra) != 1 || !extra["keep"] {
@@ -137,89 +134,7 @@ func TestARecordFromBeforeTheTokenDecodesWithNone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if entry.AdmissionToken != "" || entry.WrittenAt != 0 {
+	if entry.AdmissionToken != "" {
 		t.Fatalf("a record from an earlier build decoded as %+v", entry)
-	}
-}
-
-func TestRegistrationRoundTripsTheLargestAdmissionFields(t *testing.T) {
-	t.Parallel()
-	const token = "ffffffffffffffffffffffffffffffff"
-	full, err := DecodeEntry("ses_census_full", []byte(`{"session_id":"ses_census_full","port":0,"machine_id":"envoy-hub",`+
-		`"dir":"/work/legion","title":"a long-running session","capabilities":["send","subscribe"],"updated_at":1797168645255,`+
-		`"self_subscribed":true,"host":"pod-1","delivery":"consumer",`+
-		`"epoch":"e2","consumer_start":7,"plugin":"@sjawhar/pi-envoy","plugin_version":"1.2.3","client_instance_id":"instance",`+
-		`"projects":["PRIV","PUB"],"repository_gap":"mark","newer_field":{"keep":true}}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for name, entry := range map[string]SessionEntry{
-		"a bare registration": {SessionID: "ses_census_bare", MachineID: "gke", UpdatedAt: 1797168645255, Projects: []string{}},
-		"a full registration": full,
-	} {
-		t.Run(name, func(t *testing.T) {
-			entry.AdmissionToken = token
-			entry.WrittenAt = math.MaxInt64
-			with, err := encodeSessionEntry(entry)
-			if err != nil {
-				t.Fatal(err)
-			}
-			decoded, err := DecodeEntry(entry.SessionID, with)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if decoded.AdmissionToken != token || decoded.WrittenAt != math.MaxInt64 || decoded.UpdatedAt != entry.UpdatedAt {
-				t.Fatalf("the registration read back as %+v", decoded)
-			}
-		})
-	}
-}
-
-func TestTheSharedRecordWriteBoundaryStampsOnlyAChangedUpdatedAt(t *testing.T) {
-	t.Parallel()
-	reg := givenUpRegistry(t, setupNATS(t))
-	kv := reg.watcher.KV()
-	const key = "ses_write_boundary"
-	for _, writer := range []string{"merge", "rewrite"} {
-		for _, renew := range []bool{false, true} {
-			t.Run(writer+map[bool]string{false: "/gap only", true: "/new time"}[renew], func(t *testing.T) {
-				prior := SessionEntry{SessionID: key, MachineID: "gke", UpdatedAt: 9, WrittenAt: 5, Projects: []string{}}
-				raw, err := encodeSessionEntry(prior)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, err := kv.PutWithin(t.Context(), key, raw); err != nil {
-					t.Fatal(err)
-				}
-				change := func(entry *SessionEntry) bool {
-					entry.RepositoryGap = "gap"
-					entry.WrittenAt = 0
-					if renew {
-						entry.UpdatedAt = 99
-					}
-					return true
-				}
-				if writer == "rewrite" {
-					err = reg.rewriteStoredEntry(t.Context(), key, "exercise the shared write boundary", nil, change, nil)
-				} else {
-					_, err = reg.write(t.Context(), key, func(entry SessionEntry, _ bool, _ int64) SessionEntry {
-						change(&entry)
-						return entry
-					}, nil)
-				}
-				if err != nil {
-					t.Fatal(err)
-				}
-				stored, _, found, err := readEntryFromLeader(t.Context(), kv, key)
-				want := int64(5)
-				if renew {
-					want = 99
-				}
-				if err != nil || !found || stored.WrittenAt != want {
-					t.Fatalf("shared %s writer renewed %v: written_at %d, want %d (found %v, error %v)",
-						writer, renew, stored.WrittenAt, want, found, err)
-				}
-			})
-		}
 	}
 }

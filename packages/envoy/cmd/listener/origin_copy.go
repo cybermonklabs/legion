@@ -86,6 +86,7 @@ func reportOriginCopyTooLarge(cfg listenerDeliveryHandlerConfig, level slog.Leve
 type endedOriginCopy struct {
 	path, origin   string
 	role, replaced string
+	subject        string
 	sequence       uint64
 	item           contracts.Envelope
 	refusal        error
@@ -96,6 +97,10 @@ func (e endedOriginCopy) sentTo() string {
 		return "role " + e.role
 	}
 	return "session " + e.replaced
+}
+
+func (e endedOriginCopy) counted() countedDelivery {
+	return countedDelivery{streamSeq: e.sequence, subject: e.subject, role: e.role, session: e.replaced}
 }
 
 func (e endedOriginCopy) told() (addressed, received string) {
@@ -128,7 +133,7 @@ func (e endedOriginCopy) end(ctx context.Context, cfg listenerDeliveryHandlerCon
 			attrs = append(attrs, slog.String("dead_letter_refused", refusal.Error()))
 		} else {
 			level = slog.LevelWarn
-			cfg.outcomes.count(outcomeDeadLetter)
+			cfg.outcomes.deadLetter(e.counted())
 			attrs = append(attrs, slog.String("dead_letter_event_id", letter.EventID))
 		}
 	}
@@ -168,7 +173,7 @@ func (e endedOriginCopy) deadLetter(at time.Time) (contracts.Envelope, string) {
 func endLaneMessage(cfg listenerDeliveryHandlerConfig, role, origin string, item contracts.Envelope, refusal error) {
 	ctx, cancel := context.WithTimeout(context.Background(), roleForwardTimeout)
 	defer cancel()
-	ended := endedOriginCopy{path: originCopyLane, role: role, origin: origin, item: item, refusal: refusal}
+	ended := endedOriginCopy{path: originCopyLane, role: role, origin: origin, subject: origin, item: item, refusal: refusal}
 	if err := ended.end(ctx, cfg); err != nil {
 		reportOriginCopyTooLarge(cfg, slog.LevelError, originCopyLane, origin, 0, item, slog.String("sent_to", ended.sentTo()), slog.String("error", errors.Join(refusal, err).Error()))
 	}
