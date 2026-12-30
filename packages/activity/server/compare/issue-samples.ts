@@ -18,11 +18,15 @@ export const sessionHourParts = [
 ] as const;
 export type SessionHourPart = (typeof sessionHourParts)[number];
 
-/** One row of the store's session split (`events.session_issue_time`) in one session hour. */
+/**
+ * One row of the store's session split (`events.session_issue_time`) in one session hour, as the
+ * selection may read it: the issue key only when it is one of the selection's issues, or no key.
+ */
 export interface StoreIssueRow {
-  issueKey: string;
+  /** "" when the row has no key; null when its key is not one of the selection's issues. */
+  issueKey: string | null;
   attribution: string;
-  issues: readonly string[];
+  issueCount: number;
   ms: number;
 }
 
@@ -46,24 +50,28 @@ type Line = { kind: "issue"; key: string; ms: number } | { kind: "other" | "unkn
 /**
  * The study's issue file lines of one session hour. A row with a key and one issue is that issue's
  * time, a row of two or more issues is shared time, and an unattributed row is time with no issue.
- * Time the split does not hold is UNKNOWN, except the 1 ms of the session's end; a split that holds
- * more than the open time leaves the whole hour UNKNOWN. A row of another shape stopped the study's
- * builder, so it gives no lines here either.
+ * The time of an issue outside the selection's issues is time with no issue too: the selection
+ * may not read that issue (API design, "Membership and role, at the API boundary"), and the study
+ * gave time that no counted issue owns no issue's weight. Time the split does not hold is UNKNOWN,
+ * except the 1 ms of the session's end; a split that holds more than the open time leaves the
+ * whole hour UNKNOWN. A row of another shape stopped the study's builder, so it gives no lines
+ * here either.
  */
 function issueLines({ rows, openMs, last }: IssueSessionHour): Line[] | { reason: string } {
   const lines: Line[] = [];
   for (const row of rows) {
-    if (row.issueKey !== "" && Object.hasOwn(keyedAttributions, row.attribution))
+    if (row.issueKey === null) lines.push({ kind: "other", ms: row.ms });
+    else if (row.issueKey !== "" && Object.hasOwn(keyedAttributions, row.attribution))
       lines.push({ kind: "issue", key: row.issueKey, ms: row.ms });
     else if (
-      (row.issueKey === "" && row.issues.length >= 2) ||
+      (row.issueKey === "" && row.issueCount >= 2) ||
       (row.issueKey !== "" && row.attribution === "shared") ||
-      (row.issueKey === "" && row.attribution === "unattributed" && row.issues.length === 0)
+      (row.issueKey === "" && row.attribution === "unattributed" && row.issueCount === 0)
     )
       lines.push({ kind: "other", ms: row.ms });
     else
       return {
-        reason: `The session split holds a row the calibration's rule does not read: attribution ${row.attribution}, ${row.issueKey === "" ? "no issue key" : `issue key ${row.issueKey}`}, ${row.issues.length === 1 ? "1 issue" : `${row.issues.length} issues`}.`,
+        reason: `The session split holds a row the calibration's rule does not read: attribution ${row.attribution}, ${row.issueKey === "" ? "no issue key" : "an issue key"}, ${row.issueCount === 1 ? "1 issue" : `${row.issueCount} issues`}.`,
       };
   }
   const split = lines.reduce((sum, { ms }) => sum + ms, 0);

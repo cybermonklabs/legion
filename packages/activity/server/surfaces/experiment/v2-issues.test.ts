@@ -141,11 +141,11 @@ const before = {
 type Form = "before_after" | "two_selections";
 
 const comparisonPath = "/api/v2/activity/experiment-comparison";
-/** The route's answer comparing [00:00, 04:00) with [04:00, 08:00) in `form`. */
-async function comparison(model: Model, form: Form = "before_after") {
+/** The route's answer for `experiment` comparing [00:00, 04:00) with [04:00, 08:00) in `form`. */
+async function comparison(model: Model, form: Form = "before_after", experiment = label) {
   const url = new URL(comparisonPath, "http://activity.test");
   for (const [key, value] of Object.entries({
-    experiment: label,
+    experiment,
     from: "2026-12-26T00:00:00Z",
     to: "2026-12-26T04:00:00Z",
     compare_from: "2026-12-26T04:00:00Z",
@@ -418,4 +418,142 @@ test("a split row of a shape the calibration's rule does not read, and a window 
   expect(none.issues?.["role_share:implementer"]).toEqual({
     reason: "Issue mapping is unavailable for this experiment.",
   });
+});
+
+/**
+ * The route test's first model, with route-1 splitting each hour in half between ACME-1 and a
+ * second row of `other`'s key and attribution: an issue of another project, an issue of ACME in
+ * `unlabelled` that lacks the label, or no issue at all.
+ */
+const halfSplit = (
+  other: readonly [string, string, readonly string[]],
+  unlabelled: readonly string[] = []
+) =>
+  issueModel(
+    routeSessions,
+    routeHours([...before.first, ...after.first], [...before.second, ...after.second]).map(
+      (entry) =>
+        entry.sessionId !== "route-1"
+          ? entry
+          : {
+              ...entry,
+              rows: [
+                ["ACME-1", "claim", ["ACME-1"], hour / 2],
+                [...other, hour / 2],
+              ],
+            }
+    ),
+    { unlabelled }
+  );
+
+/** Everything `value` holds as text, its nanosecond counts included, to search for a key. */
+const text = (value: unknown) =>
+  JSON.stringify(value, (_, v) => (typeof v === "bigint" ? v.toString() : v));
+
+test("time the split gives to another project's issue is no issue's time: the labelled issue's sample is pinned, and no answer names the other key", async () => {
+  using split = await halfSplit(["OTHER-7", "claim", ["OTHER-7"]]);
+  const item = await comparisonReader(split as never)(label, day.from, day.from + 4 * hour);
+  // ACME-1 holds half of each of route-1's hours: half its work (2.4 h) over half its open time
+  // (14.4 h); ACME-2 holds route-2's whole hours.
+  expect(item.issues?.["part_share:work"]).toEqual([
+    c(1_200_000, 7_200_000),
+    c(3_600_000, 14_400_000),
+  ]);
+  expect(text(item)).not.toContain("OTHER-7");
+  // Through the route, that time counts as the same time on no issue does.
+  using unattributed = await halfSplit(["", "unattributed", []]);
+  const [other, none] = await withQualifyingFit(async () => [
+    await comparison(split),
+    await comparison(unattributed),
+  ]);
+  const work = ({ measures }: typeof other) =>
+    measures.find((entry) => entry.measure === "part_share:work") as Record<string, unknown>;
+  // The issues' work shares: (1.2 + 3.6) / 21.6 before, (6 + 13) / 21.6 after.
+  expect(work(other).issue_difference).toBeCloseTo(14.2 / 21.6, 12);
+  expect(work(other)).toEqual(work(none));
+  expect(text(other)).not.toContain("OTHER-7");
+});
+
+test("a split row of another project's issue in a shape the calibration's rule does not read names no key", async () => {
+  using split = await halfSplit(["OTHER-7", "guessed", ["OTHER-7"]]);
+  const answer = await withQualifyingFit(() => comparison(split));
+  expect(text(answer)).not.toContain("OTHER-7");
+  using own = await halfSplit(["ACME-1", "guessed", ["ACME-1"]]);
+  const item = await comparisonReader(own as never)(label, day.from, day.from + 4 * hour);
+  expect(item.issues?.["part_share:work"]).toEqual({
+    reason:
+      "The session split holds a row the calibration's rule does not read: attribution guessed, an issue key, 1 issue.",
+  });
+});
+
+test("an issue of the label's project without the label is no issue's time, no answer names it, and ties of an older data set are not read", async () => {
+  using split = await halfSplit(["ACME-9", "claim", ["ACME-9"]], ["ACME-9"]);
+  const item = await comparisonReader(split as never)(label, day.from, day.from + 4 * hour);
+  expect(item.issues?.["part_share:work"]).toEqual([
+    c(1_200_000, 7_200_000),
+    c(3_600_000, 14_400_000),
+  ]);
+  expect(text(item)).not.toContain("ACME-9");
+  const answer = await withQualifyingFit(() => comparison(split));
+  expect(text(answer)).not.toContain("ACME-9");
+  // A held session's label row from an older data set leaves the ties unstamped.
+  split.db.run("UPDATE generation SET experiment_label_ties_generation_id = NULL");
+  const older = await comparisonReader(split as never)(label, day.from, day.from + 4 * hour);
+  expect(older.issues?.["part_share:work"]).toEqual({
+    reason: "the label's issue ties are not of this data set yet",
+  });
+});
+
+/** Runs `read` with `ACTIVITY_EXPERIMENT_PROJECT` set to `project`, or unset, then restores it. */
+async function withProject<T>(project: string | undefined, read: () => Promise<T>) {
+  const saved = process.env.ACTIVITY_EXPERIMENT_PROJECT;
+  const set = (value: string | undefined) => {
+    if (value === undefined) delete process.env.ACTIVITY_EXPERIMENT_PROJECT;
+    else process.env.ACTIVITY_EXPERIMENT_PROJECT = value;
+  };
+  set(project);
+  try {
+    return await read();
+  } finally {
+    set(saved);
+  }
+}
+
+test("the top-level ID takes the configured project's issues while the data set shows it, and otherwise names why without the project", async () => {
+  const id = "forest-exp-a";
+  const read = (model: Model) =>
+    comparisonReader(model as never)(id, day.from, day.from + 4 * hour);
+  using project = await halfSplit(["ACME-9", "claim", ["ACME-9"]], ["ACME-9"]);
+  using other = await halfSplit(["OTHER-7", "claim", ["OTHER-7"]]);
+  for (const model of [project, other])
+    model.db.run("INSERT INTO visible_projects VALUES ('ACME', 'ACME-1')");
+  // Every issue of the project counts, the label's or not; another project's is no issue's time.
+  const shown = await withProject("ACME", () => read(project));
+  expect(shown.issues?.["part_share:work"]).toEqual([
+    c(1_200_000, 7_200_000),
+    c(3_600_000, 14_400_000),
+    c(1_200_000, 7_200_000),
+  ]);
+  const elsewhere = await withProject("ACME", () => read(other));
+  expect(elsewhere.issues?.["part_share:work"]).toEqual([
+    c(1_200_000, 7_200_000),
+    c(3_600_000, 14_400_000),
+  ]);
+  expect(text(elsewhere)).not.toContain("OTHER-7");
+
+  const unset = await withProject(undefined, () => read(other));
+  expect(unset.issues?.["part_share:work"]).toEqual({
+    reason: "no project is set whose issues this experiment's samples take",
+  });
+  project.db.run("DELETE FROM visible_projects");
+  const hidden = await withProject("ACME", () =>
+    withQualifyingFit(() => comparison(project, "before_after", id))
+  );
+  const work = hidden.measures.find((entry) => entry.measure === "part_share:work");
+  expect([work?.verdict, work?.reason]).toEqual([
+    "not_verifiable",
+    "Baseline: the data set does not show the project whose issues this experiment's samples take",
+  ]);
+  expect(text(hidden)).not.toContain("ACME");
+  expect(text(unset.issues)).not.toContain("ACME");
 });

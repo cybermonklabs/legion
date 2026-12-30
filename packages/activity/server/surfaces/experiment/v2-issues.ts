@@ -1,3 +1,4 @@
+import type { Database } from "bun:sqlite";
 import { type TimeParts, timePartOf } from "../../../shared/timeline";
 import {
   type IssueSessionHour,
@@ -8,7 +9,7 @@ import {
 } from "../../compare/issue-samples";
 import type { IssueSample, IssueSamples } from "../../compare/issues";
 import { requiredParts } from "../../compare/method";
-import type { ReadModel } from "../../model";
+import { labelTiesCurrentSql } from "../../model/experiments";
 import { sessionSpans } from "../../model/session-spans";
 import { readWorkNs } from "../../model/work-sums";
 import { iso } from "../../selection";
@@ -50,11 +51,21 @@ type SplitRow = {
   host: string;
   sessionId: string;
   hour: number;
-  issueKey: string;
+  issueKey: string | null;
   attribution: string;
-  issues: string;
+  issueCount: number;
   ms: number;
 };
+
+/**
+ * Whose issues a selection's samples take. A label's are the label's own issues (API design,
+ * "Membership and role, at the API boundary": "The experiment's issues are the project's issues
+ * with its label"), each a tie the read model keeps under the label's key. The top-level ID's are
+ * those of the project the item reader takes merges and grades from, while the data set shows it.
+ */
+export type IssueScope =
+  | { kind: "label"; member: string }
+  | { kind: "project"; project: string | undefined };
 
 const hourKey = (host: string, sessionId: string, hour: number) =>
   `${host}\u0000${sessionId}\u0000${hour}`;
@@ -67,22 +78,22 @@ const population =
  * The session hours of the item's whole-hour window, each with its open time, its time split, its
  * role and its rows of the store's session split, or why they are not known. The sessions, their
  * periods and roles are those the item read just put in `temp.experiment_read_sessions`, and the
- * open time and work are those it counts, hour by hour, so the caller runs this right after that
- * read, in its transaction. Three statements, besides the generation's two lookups.
+ * open time and work are those it counts, hour by hour, so the item read runs this inside its own
+ * read of `generation`. The key of a row whose issue is not one of `scope`'s issues never leaves
+ * SQLite, so no answer can name it. Three statements, besides the spans' stamp check.
  */
 function readSessionHours(
-  model: ReadModel,
-  { from, to }: { from: number; to: number }
+  db: Database,
+  generation: string,
+  { from, to }: { from: number; to: number },
+  scope: { sql: string; key: string }
 ): { hours: IssueSessionHour[] } | { reason: string } {
-  const generation = model.current();
-  if (generation === null) return { reason: "the read model has no generation" };
-  const { db } = model;
   const bindings = { from, to };
   const periods = db
     .query<PeriodRow, typeof bindings>(
       `SELECT e.host, e.session_id AS sessionId, e.role, e.from_at AS fromAt, e.to_at AS toAt,
          s.from_at AS spanFrom, s.to_at AS spanTo, r.read_from AS readFrom, r.read_to AS readTo
-       FROM (${population}) e LEFT JOIN ${sessionSpans(db, generation.id)} s USING (host, session_id)
+       FROM (${population}) e LEFT JOIN ${sessionSpans(db, generation)} s USING (host, session_id)
        LEFT JOIN experiment_issue_time_sessions r USING (host, session_id)
        ORDER BY e.host, e.session_id, e.from_at`
     )
@@ -107,21 +118,24 @@ function readSessionHours(
     parts.set(key, split);
   }
   const rows = new Map<string, StoreIssueRow[]>();
+  const scoped = { ...bindings, scope: scope.key };
   for (const row of db
-    .query<SplitRow, typeof bindings>(
-      `SELECT host, session_id AS sessionId, hour, issue_key AS issueKey, attribution, issues, ms
-       FROM experiment_issue_time
-       WHERE (host, session_id) IN (SELECT host, session_id FROM (${population}))
-         AND hour >= $from AND hour < $to
-       ORDER BY host, session_id, hour, issue_key, attribution, issues`
+    .query<SplitRow, typeof scoped>(
+      `SELECT t.host, t.session_id AS sessionId, t.hour,
+         CASE WHEN t.issue_key = '' OR t.issue_key IN (${scope.sql}) THEN t.issue_key END AS issueKey,
+         t.attribution, json_array_length(t.issues) AS issueCount, t.ms
+       FROM experiment_issue_time t
+       WHERE (t.host, t.session_id) IN (SELECT host, session_id FROM (${population}))
+         AND t.hour >= $from AND t.hour < $to
+       ORDER BY t.host, t.session_id, t.hour, t.issue_key, t.attribution, t.issues`
     )
-    .all(bindings)) {
+    .all(scoped)) {
     const key = hourKey(row.host, row.sessionId, row.hour);
     const list = rows.get(key) ?? [];
     list.push({
       issueKey: row.issueKey,
       attribution: row.attribution,
-      issues: JSON.parse(row.issues) as string[],
+      issueCount: row.issueCount,
       ms: row.ms,
     });
     rows.set(key, list);
@@ -178,11 +192,50 @@ function readSessionHours(
 }
 
 /**
- * The whole window's issue contributions for each measure that the comparison judges, by the
- * calibration's rule (`issueSamples`). A measure whose number the item read gives with a reason
- * keeps that reason; a measure the session hours cannot split by issue names what is missing.
+ * The statement that lists `scope`'s issue keys, with its one binding, or why the selection has no
+ * issues to take. A reason names no project: the caller did not select the configured one.
  */
-export function itemIssueSamples(model: ReadModel, item: ItemFacts): IssueSamples {
+function issuesOf(
+  db: Database,
+  scope: IssueScope
+): { sql: string; key: string } | { reason: string } {
+  if (scope.kind === "label") {
+    // Ties of an older data set can miss a labelled issue, whose time would then weigh nothing.
+    const current = db
+      .query<{ current: number }, []>(`SELECT ${labelTiesCurrentSql} AS current`)
+      .get();
+    if (current?.current !== 1)
+      return { reason: "the label's issue ties are not of this data set yet" };
+    return {
+      sql: "SELECT issue_key FROM experiment_label_ties WHERE experiment_id = $scope",
+      key: scope.member,
+    };
+  }
+  if (scope.project === undefined)
+    return { reason: "no project is set whose issues this experiment's samples take" };
+  const shown = db
+    .query<{ shown: 1 }, [string]>("SELECT 1 AS shown FROM visible_projects WHERE project = ?")
+    .get(scope.project);
+  if (shown === null)
+    return {
+      reason: "the data set does not show the project whose issues this experiment's samples take",
+    };
+  return { sql: "SELECT issue_key FROM issues WHERE project = $scope", key: scope.project };
+}
+
+/**
+ * The whole window's issue contributions for each measure that the comparison judges, by the
+ * calibration's rule (`issueSamples`), from `scope`'s issues alone. A measure whose number the item
+ * read gives with a reason keeps that reason; a measure the session hours cannot split by issue
+ * names what is missing. The item read calls this inside its own read of `generation`, after it
+ * built its population.
+ */
+export function itemIssueSamples(
+  db: Database,
+  generation: string,
+  item: ItemFacts,
+  scope: IssueScope
+): IssueSamples {
   const samples: Record<string, IssueSample> = {};
   if ("reason" in item.read) {
     for (const part of requiredParts) samples[`part_share:${part}`] = { reason: item.read.reason };
@@ -202,13 +255,16 @@ export function itemIssueSamples(model: ReadModel, item: ItemFacts): IssueSample
       reason: partReasons.get(part) ?? `the session hours give no ${part} time to split by issue`,
     };
   const hourNs = BigInt(hourMs) * 1_000_000n;
+  const issues = issuesOf(db, scope);
   const read =
     item.window.fromNs % hourNs !== 0n || item.window.toNs % hourNs !== 0n
       ? {
           reason:
             "the session split is kept by UTC hour, and this window does not start and end on one",
         }
-      : readSessionHours(model, item.window);
+      : "reason" in issues
+        ? issues
+        : readSessionHours(db, generation, item.window, issues);
   const result =
     "reason" in read
       ? read

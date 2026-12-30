@@ -1135,7 +1135,7 @@ test("a period read in one pass with its window holds the numbers of that period
     window: windowOf(crossingWindow.fromNs, crossingWindow.toNs),
   };
   const onePass = readPeriodItems(model, selection, quarters);
-  expect(onePass.window).toEqual(readItemFromExperimentReader(model, selection));
+  expect(onePass.window).toEqual(readItemFromExperimentReader(model, selection, { issues: true }));
   for (const [k, quarter] of quarters.entries())
     expect([k, onePass.periods[k]]).toEqual([
       k,

@@ -2,6 +2,7 @@ import type { z } from "zod";
 import { canonicalCost } from "../../../shared/canonical-cost";
 import { experimentItemSchema } from "../../../shared/experiment-api";
 import { ExactMs, formatExperimentTime, nanosPerMs } from "../../../shared/experiment-window";
+import type { IssueSamples } from "../../compare/issues";
 import type { ComparisonDurationsNs } from "../../compare/method";
 import { type ExactWindow, hourInWindow } from "../../v2-query";
 
@@ -191,6 +192,11 @@ export interface ItemFacts {
    * The answer sends milliseconds; this stays out of it.
    */
   durationsNs?: ComparisonDurationsNs;
+  /**
+   * The window's issue contributions by measure, from the selection's own issues, for the
+   * comparison in this process. They name issues, so the answer never sends them.
+   */
+  issues?: IssueSamples;
   notices?: Notices;
 }
 

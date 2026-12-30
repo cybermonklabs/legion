@@ -250,19 +250,47 @@ export async function publishSplit(
 /**
  * The read model of `sessions` with each hour's work as its parts, covered for a comparison of
  * `forest-exp-a` (its label `ACME/experiment:forest-exp-a`) over the day, with `proofs` delivered
- * proofs in each four hours, and the store's split of `hours` read by the refresh step.
+ * proofs in each four hours, and the store's split of `hours` read by the refresh step. Each key of
+ * the split is an issue of the project its prefix names, and each ACME key but `unlabelled` carries
+ * the label, tied to each session whose split holds it; a session whose split holds none of them is
+ * tied to ACME-1, as each member of a label is tied to one of its issues.
  */
 export async function issueModel(
   sessions: readonly IssueSession[],
   hours: readonly IssueHour[],
-  proofs = 20
+  { proofs = 20, unlabelled = [] }: { proofs?: number; unlabelled?: readonly string[] } = {}
 ) {
   const model = experimentModel();
   const { db } = model;
   db.run("DELETE FROM experiment_memberships");
-  db.run(
-    "INSERT INTO issues (issue_key, project, title, status) VALUES ('ACME-1', 'ACME', 'An issue', 'todo')"
-  );
+  const keys = new Set([
+    "ACME-1",
+    ...hours.flatMap(({ rows }) => rows.flatMap(([key, , issues]) => [key, ...issues])),
+  ]);
+  keys.delete("");
+  for (const key of keys)
+    db.run(
+      "INSERT INTO issues (issue_key, project, title, status) VALUES (?, ?, 'An issue', 'todo')",
+      [key, key.slice(0, key.indexOf("-"))]
+    );
+  for (const { host, sessionId, role, memberFrom } of sessions) {
+    const labelled = hours
+      .filter((entry) => entry.host === host && entry.sessionId === sessionId)
+      .flatMap(({ rows }) => rows.map(([key]) => key))
+      .filter((key) => key.startsWith("ACME-") && !unlabelled.includes(key));
+    const tied = new Set(labelled.length > 0 ? labelled : ["ACME-1"]);
+    for (const key of tied)
+      db.run("INSERT INTO experiment_label_ties VALUES (?, ?, ?, ?, ?, ?, NULL)", [
+        "ACME/experiment:forest-exp-a",
+        key,
+        host,
+        sessionId,
+        role,
+        memberFrom,
+      ]);
+  }
+  // The writer stamps a data set whose label rows all have their ties.
+  db.run("UPDATE generation SET experiment_label_ties_generation_id = id");
   const spans = sessionSpans(db, "g");
   const work = new Map<string, { starts: number[]; ends: number[] }>();
   const add = (

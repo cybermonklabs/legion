@@ -44,6 +44,7 @@ import {
   summedMembers,
 } from "./time-split-store";
 import { itemGrades } from "./v2-grades";
+import { itemIssueSamples } from "./v2-issues";
 import type { CallFacts, ItemFacts, Notices, SessionFacts, SplitFacts, ToolFacts } from "./v2-item";
 import { exactMs, type Known, type Ms, partNames, publishedHours, windowText } from "./v2-item";
 import { type ExperimentRead, type ExperimentSelection, withExperimentSelection } from "./window";
@@ -1053,6 +1054,8 @@ function coverageNotices(
  * one place where the item routes read the read model.
  * `sessions: "prepared"` reads a population a caller built for a window holding this one
  * (`readPeriodItems`); only a caller that knows the population is this selection's may give it.
+ * `issues: true` adds the window's issue contributions, read from the same population and data set
+ * and from the selection's own issues alone.
  */
 export function readItemFromExperimentReader(
   model: ReadModel,
@@ -1062,7 +1065,7 @@ export function readItemFromExperimentReader(
     label: string | null;
     window: ExactWindow;
   },
-  options: { sessions?: "prepared" } = {}
+  options: { sessions?: "prepared"; issues?: true } = {}
 ): ItemFacts {
   const { experiment, label } = selection;
   // A project's label holds the membership rows of `<KEY>/experiment:<id>`, and the top-level ID
@@ -1156,7 +1159,7 @@ export function readItemFromExperimentReader(
         : null;
       const unpublished = sessions.find((session) => session.unpublished !== null);
       const unknownCalls = sessions.find(({ facts }) => facts.calls.reason !== null)?.facts.calls;
-      return {
+      const facts: ItemFacts = {
         experiment,
         label: selection.label,
         window,
@@ -1257,6 +1260,20 @@ export function readItemFromExperimentReader(
         },
         ...coverageNotices(item.receipt.coverage, item.notes),
       };
+      // The label's issues are the label's ties; the top-level ID's are the project's issues, as
+      // the project of its merges and grades (API design, "Membership and role, at the API
+      // boundary": "the same scope bounds the hours and totals").
+      return options.issues
+        ? {
+            ...facts,
+            issues: itemIssueSamples(
+              model.db,
+              read.receipt.generation,
+              facts,
+              scope.kind === "label" ? { kind: "label", member } : { kind: "project", project }
+            ),
+          }
+        : facts;
     },
     (coverage) => {
       if (selection.project !== null) requireProject(model.db, selection.project);
@@ -1273,7 +1290,8 @@ export function readItemFromExperimentReader(
  * inside it). Building it again for each period costs as much as the rest of a period's read.
  *
  * A period that the whole window does not hold, or a whole window that read no sessions, reads its
- * own population: the numbers are the period's either way.
+ * own population: the numbers are the period's either way. The whole window alone carries its
+ * issue contributions, read before a period reads its population.
  */
 export function readPeriodItems(
   model: ReadModel,
@@ -1285,7 +1303,7 @@ export function readPeriodItems(
   },
   periods: readonly ExactWindow[]
 ): { window: ItemFacts; periods: ItemFacts[] } {
-  const window = readItemFromExperimentReader(model, selection);
+  const window = readItemFromExperimentReader(model, selection, { issues: true });
   const read = "reason" in window.read ? null : selection.window;
   return {
     window,
