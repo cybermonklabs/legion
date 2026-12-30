@@ -436,6 +436,7 @@ So the engine adds the question `{"place": "lib"}`, or `{"place": ""}` for the r
 - one of its outputs holds the path in its bytes.
 
 Such a unit runs again when the place is another directory.
+A shell gives each program that it starts the variable `PWD`, so a unit whose program a shell starts counts as one that knows where the root is.
 If you hear yourself which unit reads such a variable, by whichever way, name the variable in your first line: `"hears": ["PWD"]`.
 Then the engine doesn't count what holds it, and you name `{"place": ""}` in `asked` for each unit that read it.
 A file that you name in `parts` does not count: you say there which questions stand for it.
