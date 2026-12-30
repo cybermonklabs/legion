@@ -955,6 +955,13 @@ func StreamCarriedSubjects() []string {
 	return slices.Clone(streamCarriedSubjects)
 }
 
+// StreamCapturableSubjects reports every subject the stream captures or can take: what
+// StreamCarriedSubjects reports and the two envoy lanes (streamFilterLanes). A caller that judges
+// what a deployed stream can hold takes it.
+func StreamCapturableSubjects() []string {
+	return slices.Concat(streamCarriedSubjects, streamFilterLanes)
+}
+
 // StreamCaptures reports whether the stream retains a publish to topic: some subject this binary
 // compiles into the stream matches it. Every such subject is a literal prefix followed by `.>`
 // (TestEveryStreamSubjectIsALiteralPrefixAndWildcard), which matches a literal topic exactly when
