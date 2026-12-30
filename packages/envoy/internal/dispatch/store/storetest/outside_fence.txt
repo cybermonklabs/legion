@@ -8,3 +8,4 @@ internal/dispatch/delivery.recordBranchComparison
 internal/dispatch/delivery.upsertPullRequestHead
 internal/dispatch/delivery.writeRepositoryBranch
 internal/dispatch/githubapp/ratelimit.(*Store).record
+internal/dispatch/texttrees.Table.StoreModeTrees
