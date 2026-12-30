@@ -33,6 +33,7 @@ go_test(
     size = "small",
     srcs = [
         "acceptance_optin_test.go",
+        "claim_test.go",
         "delivery_logging_test.go",
         "encrypt_test.go",
         "late_holder_test.go",
@@ -64,6 +65,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
     ],
