@@ -4467,6 +4467,7 @@ function InboxBody({
       chips={chips}
       clear={clearFilters}
       display={displayMenu}
+      keyScope={keymapScope === DIALOG_SCOPE ? "dialog" : "inbox"}
       main={{ icon: NEW_MESSAGE_GLYPH, label: "New message", onPress: onCompose }}
       narrowClearInMore
       narrowDisplayInMore
