@@ -1,0 +1,6 @@
+page-goes-on-behind-cut	rsPageEndsInFirstMailboxCaseTest	red
+page-goes-on-behind-cut	rsPageGoesOnFaultControl	green
+chain-one-link	rsChainReachesEndCaseTest	red
+chain-one-link	rsChainOneLinkFaultControl	green
+adopt-forgets-older	rsChainReachesEndCaseTest	red
+adopt-forgets-older	rsAdoptForgetsFaultControl	green

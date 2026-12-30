@@ -3450,9 +3450,9 @@ module wayA {
     g.givenAt == 0 or open.exists(c => open.forall(d => c.at <= d.at) and rsHoldsStretch(r, q, g.since, c))
   def rsNextSkips(r: str, q: RSRequest, s: str, before: RSRecord, after: RSRecord): bool =
     val g = before.givenAgain
-    val next = if (after.givenAgain.givenAt == 0) g.to + 1 else after.givenAgain.next
+    val movedTo = if (after.givenAgain.givenAt == 0) g.to + 1 else after.givenAgain.next
     g.givenAt > 0 and g.mailboxId == mbox.id and copiesOf(s).exists(c =>
-      g.next <= c.at and c.at < next and c.at <= g.to and rsHoldsStretch(r, q, g.since, c))
+      g.next <= c.at and c.at < movedTo and c.at <= g.to and rsHoldsStretch(r, q, g.since, c))
   def rsSentAt(c: Copy): int = env.stored.keys().filter(u => u == c.uid).fold(c.st, (x, u) => env.stored.get(u) / SUB)
 
   action rsServerSilent(n: int): bool = all {
@@ -3960,13 +3960,13 @@ module wayA {
 
 
   action rsListAnswer(p: str, list: RSListId, gaps: Set[RSGap]): bool =
-    val next = rsHostList(rs.programs.get(p), list, gaps)
+    val takenIn = rsHostList(rs.programs.get(p), list, gaps)
     all {
       not(rsDuty), rs.programs.get(p).up, gaps.size() <= 1, gaps.subseteq(rs.records.get(rsSession(p)).gaps),
-      rs' = { ...rs, programs: rs.programs.set(p, next) },
+      rs' = { ...rs, programs: rs.programs.set(p, takenIn) },
       rsg' = {
         ...rsg, heard: rsg.heard.append({ program: p, list: list, gaps: gaps.map(g => g.gapId) }),
-        told: rsg.told.union(gaps.filter(g => next.saved.contains(g.gapId)).map(g => (p, rsg.tells.get(g.gapId)))),
+        told: rsg.told.union(gaps.filter(g => takenIn.saved.contains(g.gapId)).map(g => (p, rsg.tells.get(g.gapId)))),
       },
       rsKeepCore,
     }
@@ -4089,30 +4089,30 @@ module wayA {
     val j = if (oldJob.stage == "idle") {
       ...RSLISTJOB, stage: "look", session: call.request.session, connection: call.replicaConnection,
     } else oldJob
-    val next = {
+    val ahead = {
       ...rsListNext(j, call.request, caller), copy: rs.copies.get(j.session),
       seenLog: log.id, seenRecords: rs.recordsId,
       was: { owns: j.owns, change: j.change, dropped: j.dropped },
     }
     val s = j.session
     val a = rs.records.get(s)
-    val draws = Set("presence", "put").contains(next.stage) and next.next.writing.entry.write == env.uid + 1
-    val notes = next.stage == "note"
-    val added = if (notes) next.record.gaps.exclude(a.gaps) else Set()
-    val listed = notes and next.cause._1 != "store"
-    val found = if (notes) rsTells(rsg.tells, s, a, next.record, false) else rsg.tells
+    val draws = Set("presence", "put").contains(ahead.stage) and ahead.next.writing.entry.write == env.uid + 1
+    val notes = ahead.stage == "note"
+    val added = if (notes) ahead.record.gaps.exclude(a.gaps) else Set()
+    val listed = notes and ahead.cause._1 != "store"
+    val found = if (notes) rsTells(rsg.tells, s, a, ahead.record, false) else rsg.tells
     val tells = if (not(listed)) found else added.fold(found, (m, g) => m.put(g.gapId, {
-      ...found.get(g.gapId), causes: found.get(g.gapId).causes.union(Set(rsListCause(r, k, next))),
+      ...found.get(g.gapId), causes: found.get(g.gapId).causes.union(Set(rsListCause(r, k, ahead))),
     }))
     all {
       (oldJob.stage == "look" or (caller and oldJob.stage == "idle" and call.stage == "requested")),
       rsWorks(r, j.connection),
       rs' = { ...rs, nextGapId: rsNextGapId(added != Set()),
-        lists: rs.lists.set((r, k), if (listed) { ...next, mark: rsListCause(r, k, next) } else next) },
+        lists: rs.lists.set((r, k), if (listed) { ...ahead, mark: rsListCause(r, k, ahead) } else ahead) },
       env' = if (draws) { ...env, uid: env.uid + 1 } else env,
       rsg' = {
-        ...rsg, tells: tells, wrongStart: rsg.wrongStart or (notes and not(rsStartsFitWith(s, a, next.record,
-          false, if (listed) Set(rsListStart(r, k, next)) else Set()))),
+        ...rsg, tells: tells, wrongStart: rsg.wrongStart or (notes and not(rsStartsFitWith(s, a, ahead.record,
+          false, if (listed) Set(rsListStart(r, k, ahead)) else Set()))),
         undone: rsg.undone or (caller and draws and call.request.ask.whole and rsg.wholeSent.exists(x =>
           x._1 == call.request.requestId and rs.copies.get(s).newest.entry.firstWrite > x._2)),
       },

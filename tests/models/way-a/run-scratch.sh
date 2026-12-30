@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Scratch runner: typecheck, literal cases, then short searches. Never merged.
+# Scratch runner: typecheck, literal cases, planted faults, then short searches. Never merged.
 set -uo pipefail
 work=$(mktemp -d "${RUNNER_TEMP:-/tmp}/quint.XXXXXX")
 get() { curl -fsSL --retry 3 --max-time 180 -o "$2" "$1" && echo "$3  $2" | sha256sum -c - || exit 70; }
@@ -8,18 +8,67 @@ get https://github.com/quint-co/quint/releases/download/evaluator%2Fv0.8.0/quint
 chmod +x "$work/quint"
 export QUINT_HOME="$work/home"
 mkdir -p "$QUINT_HOME/rust-evaluator-v0.8.0" && tar -xzf "$work/ev.tgz" -C "$QUINT_HOME/rust-evaluator-v0.8.0" || exit 70
-ls -R "$QUINT_HOME" | head -20
-q="$work/quint"; m=tests/models/way-a/way_a.qnt; rc=0
-step() { local name=$1; shift; local t=$SECONDS; echo "=== $name"; "$@" > "$work/$name.log" 2>&1; local e=$?; cut -c1-600 "$work/$name.log" | head -400; echo "=== $name exit=$e seconds=$((SECONDS-t)) lines=$(wc -l < "$work/$name.log")"; return $e; }
+export q="$work/quint" work d=tests/models/way-a
+m=$d/way_a.qnt; rc=0
+sha256sum "$m" "$d"/*.tsv 2>/dev/null
 "$q" --version
+
+# step NAME COMMAND...: the whole log stays in $work/NAME.log, and its head goes out.
+step() { local name=$1; shift; local t=$SECONDS; echo "=== $name"; "$@" > "$work/$name.log" 2>&1; local e=$?; cut -c1-600 "$work/$name.log" | head -${HEAD:-400}; echo "=== $name exit=$e seconds=$((SECONDS-t)) lines=$(wc -l < "$work/$name.log")"; return $e; }
+# variant NAME SED FILE: a copy in which the edit changes exactly one line.
+variant() { mkdir -p "$work/v/$1" && sed "$2" "$3" > "$work/v/$1/way_a.qnt"; [ "$(diff "$3" "$work/v/$1/way_a.qnt" | grep -c '^>')" = 1 ] || { echo "variant $1 changed another number of lines"; return 1; }; }
+export -f variant
+fault() { variant "$1" "s/^  pure val FAULT = \"none\"\$/  pure val FAULT = \"$1\"/" "$2"; }
+export -f fault
+# one FILE MODULE NAMES-REGEX: passed and failed runs by name, in one line each.
+one() { "$q" test "$1" --main "$2" --match "$3" --seed 0x91 --max-samples "${N:-1}" 2>&1; }
+export -f one
+
+# Each line of a table: fault, run, "red" or "green". The run must be red or green on the fault's copy.
+row() {
+  IFS=$'\t' read -r f run want <<< "$1"
+  fault "$f" "$M" || { echo "BAD $f no copy"; return; }
+  out=$(one "$work/v/$f/way_a.qnt" "${MOD:-wayAReadService}" "^$run\$"); e=$?
+  if grep -qE "error: (parsing|typechecking)|QNT[0-4]" <<< "$out" && ! grep -qE '1 (passing|failed)' <<< "$out"; then got=broken
+  elif grep -q '1 failed' <<< "$out" && [ $e -ne 0 ]; then got=red
+  elif grep -q '1 passing' <<< "$out" && [ $e -eq 0 ]; then got=green
+  else got=none; fi
+  why=$(grep -oE 'QNT[0-9]+[^$]{0,120}' <<< "$out" | head -1)
+  [ "$got" = "$want" ] && echo "OK $f $run $got $why" || { echo "WRONG $f $run want=$want got=$got $why"; head -c 1500 <<< "$out"; }
+}
+export -f row
+table() { export M=$1; xargs -d '\n' -P "${P:-6}" -I{} bash -c 'row "$1"' _ {} < "$2" > "$work/table.out" 2>&1; sort "$work/table.out"; echo "rows=$(wc -l < "$2") ok=$(grep -c '^OK' "$work/table.out") wrong=$(grep -cE '^(WRONG|BAD)' "$work/table.out")"; [ "$(grep -c '^OK' "$work/table.out")" = "$(wc -l < "$2")" ]; }
+
+rig() { # FILE: the other modules' literal cases
+  local bad=0 mod
+  for mod in $(awk '/^module /{m=$2} /^ +run /{print m}' "$1" | uniq | grep -vE 'wayAReadService|wayATiny'); do
+    echo "--- $mod"; one "$1" "$mod" '(CaseTest|Case(Behind|Row|Stays|Rec))$' || bad=1
+  done; return $bad; }
+tiny() { # FILE: cases that need one session
+  local bad=0 mod; variant one 's/^  pure val SESSIONS = Set("s1", "s2")$/  pure val SESSIONS = Set("s1")/' "$1" || return 1
+  for mod in wayATinyLossRuns wayATinyLostRuns; do echo "--- $mod"; one "$work/v/one/way_a.qnt" $mod 'CaseTest$' || bad=1; done; return $bad; }
+single() { # FILE: cases of the two modes of single writes
+  local bad=0 mode
+  for mode in single single-own; do variant $mode "s/^  pure val MODE = \"batch\"\$/  pure val MODE = \"$mode\"/" "$1" || return 1
+    echo "--- $mode"; one "$work/v/$mode/way_a.qnt" wayARuns 'CaseSingle$' || bad=1; done; return $bad; }
+search() { local main=$1 inv=$2; shift 2; "$q" run "$m" --main "$main" --invariant "$inv" --max-steps "${STEPS:-40}" --max-samples "${SAMPLES:-10000}" --seed "${SEED:-0x91}" "$@"; }
+
 step typecheck "$q" typecheck "$m" || exit 1
+new='^rs(SignInPresenceFirst|SignInStored|SignInChangedNoPresence|LateSignInAfterEnd|ListBetweenPresence|PresenceNotConfirmed|EndNotRenewed)CaseTest$'
+seen=(--witnesses 'rsg.signed != Set()' 'log.first.to(log.last).exists(q => rsOwnEnd(ent(q)))' 'rsg.signed.exists(x => rs.presence.keys().exists(s => rs.presence.get(s) == x._1 and rs.last.request.requestId == x._1 and Set("changed", "no_list").contains(rs.last.answer.status)))')
 for want in "$@"; do
   case $want in
-    cases) step cases "$q" test "$m" --main wayAReadService --match '^rs.*CaseTest$' || rc=1 ;;
-    all) step all "$q" test "$m" --main wayAReadService || rc=1 ;;
-    list) step list "$q" run "$m" --main wayAListSim --invariant checks --max-steps 40 --max-samples 10000 --seed 0x91 || rc=1 ;;
-    service) step service "$q" run "$m" --main wayAReadServiceSim --invariant checks --max-steps 40 --max-samples 10000 --seed 0x91 || rc=1 ;;
-    joined) step joined "$q" run "$m" --main wayASim --invariant wayAChecks --max-steps 40 --max-samples 10000 --seed 0x91 || rc=1 ;;
+    new) step new one "$m" wayAReadService "$new" || rc=1 ;;
+    cases) step cases one "$m" wayAReadService '^rs.*CaseTest$' || rc=1 ;;
+    rig) step rig rig "$m" || rc=1; step tiny tiny "$m" || rc=1; step single single "$m" || rc=1 ;;
+    rigbase) step rigbase rig $d/base.qnt; step tinybase tiny $d/base.qnt; step singlebase single $d/base.qnt ;;
+    controls) step controls one "$m" wayAReadService '^rs(ListBeforePresence|PresenceAtEachStart|PresenceWithdrawn|UnconfirmedPresence|OwnEndRenewed)FaultControl$' ;;
+    faults) step faults table "$m" $d/faults-new.tsv || rc=1 ;;
+    oldfaults) step oldfaults table "$m" $d/faults-old.tsv || rc=1 ;;
+    list) step list search wayAListSim checks "${seen[@]}" || rc=1 ;;
+    service) step service search wayAReadServiceSim checks "${seen[@]}" || rc=1 ;;
+    joined) step joined search wayASim wayAChecks || rc=1 ;;
+    *) step extra-"${want%%=*}" bash -c "${want#*=}" || rc=1 ;;
   esac
 done
 exit $rc
