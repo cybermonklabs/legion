@@ -42,6 +42,12 @@ func TestAnEditThatDropsALinkToAnUnseenIssueCountsItAndLeavesNoRow(t *testing.T)
 			mounted := testserver.NewRLSServer(t, database, true, testserver.TestServerOptions{})
 			apitest.SeedIssueWriteRow(t, database, "PUB-1", "", "triage", "M", nil)
 			apitest.SeedIssueWriteRow(t, database, "PRIV-1", "", "triage", "N", nil)
+			var functions string
+			if err := database.Pool.QueryRow(t.Context(), `select string_agg(format('%s definer=%s owner=%s acl=%s', p.oid::regprocedure, p.prosecdef, p.proowner::regrole, p.proacl), E'\n' order by p.proname)
+				from pg_proc p where p.pronamespace = 'public'::regnamespace and (p.proname like '%comment%mark%' or p.proname like '%scope_marks' or p.prosrc like '%comment_list_mark%')`).Scan(&functions); err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("PROBE\n%s", functions)
 			posted := testserver.IssueWriteRequest(t, mounted, "bob", http.MethodPost, "/api/"+version+"/issues/PUB-1/comments",
 				map[string]any{"body": "It rests on dispatch://PRIV-1 and on nothing else."})
 			apitest.RequireTaken(t, "post the comment", posted, http.StatusCreated)

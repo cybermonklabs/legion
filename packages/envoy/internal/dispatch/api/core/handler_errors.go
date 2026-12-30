@@ -496,7 +496,7 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	}
 	WriteError(w, r, apicode.InternalError, "internal server error")
 	if refused != nil {
-		s.Log().Error("dispatch: the request role lacks a privilege", "table", refusedTable(refused))
+		s.Log().Error("dispatch: the request role lacks a privilege", "table", refusedTable(refused), "refused", refused.Message, "where", refused.Where, "query", refused.InternalQuery)
 		return
 	}
 	if !unlogged {
