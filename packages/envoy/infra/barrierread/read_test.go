@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 // Each read's pass returns a result of PrerequisitesOnly authority, nothing that claims effective
@@ -451,6 +452,37 @@ func TestTheReadsRefuseAnAuthHook(t *testing.T) {
 		_, err := s.stepRead()
 		requireInvalid(t, err, RuleExpectedRenderInvalid)
 	})
+}
+
+// The reads judge no link between two hubs, so they refuse a file that holds one and say when they run.
+func TestTheReadsRefuseAFileThatHoldsTheHubLink(t *testing.T) {
+	for name, side := range map[string]struct {
+		render       string
+		link, unlink func(authConf string) (string, error)
+	}{
+		"the new hub": {newHubRender(t), func(authConf string) (string, error) { return natslayout.CloseHub(authConf, operatorKey) }, natslayout.OpenHub},
+		"the old hub": {releaseRender(t), func(authConf string) (string, error) {
+			return natslayout.LinkOldHub(authConf, "example-new-hub.example-hub.svc.cluster.local.:7422")
+		}, natslayout.UnlinkOldHub},
+	} {
+		linked, err := side.link(side.render)
+		require.NoError(t, err)
+		unlinked, err := side.unlink(linked)
+		require.NoError(t, err)
+		for command, read := range both {
+			t.Run(name+"/"+command, func(t *testing.T) {
+				s := newStack(t, side.render, mainRender(t))
+				s.setAuthConf(linked)
+				result, err := read(s)
+				requireRefused(t, result, err, Refusal{Rule: RuleAuthConfInvalid, Object: hubConfigMap})
+				require.ErrorContains(t, err, "the file holds the link to the other hub; this check runs after the link is taken out")
+
+				s.setAuthConf(unlinked)
+				result, err = read(s)
+				requirePassed(t, result, err)
+			})
+		}
+	}
 }
 
 // Every hub's render declares a user, so the barrier read refuses an auth.conf from which it reads

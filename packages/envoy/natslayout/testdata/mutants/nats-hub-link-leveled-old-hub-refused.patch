@@ -1,0 +1,15 @@
+# nats-hub-link-leveled-old-hub-refused: LinkOldHub refuses a file that reports a login level.
+# package: ./natslayout/
+# must fail: TestALinkedOldHubGoesBackToTheFileItWas/a_login_level
+--- a/packages/envoy/natslayout/hub_link.go
++++ b/packages/envoy/natslayout/hub_link.go
+@@ -235,6 +235,9 @@
+ 	if _, moved := hub.root["accounts"]; moved {
+ 		return nil, errors.New("natslayout: this auth.conf declares accounts, so it is not the old hub's")
+ 	}
++	if hub.holdsAny("server_metadata") {
++		return nil, errors.New("natslayout: this auth.conf has a login level")
++	}
+ 	return hub, nil
+ }
+ 

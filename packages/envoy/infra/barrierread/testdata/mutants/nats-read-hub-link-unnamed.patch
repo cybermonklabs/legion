@@ -1,0 +1,18 @@
+# nats-read-hub-link-unnamed: the reads refuse a file that holds the link between two hubs by the first key or variable that they do not know, and name neither the link nor when they run.
+# package: ./infra/barrierread/
+# must fail: TestTheReadsRefuseAFileThatHoldsTheHubLink/the_new_hub/barrier-read
+# must fail: TestTheReadsRefuseAFileThatHoldsTheHubLink/the_new_hub/step-read
+# must fail: TestTheReadsRefuseAFileThatHoldsTheHubLink/the_old_hub/barrier-read
+# must fail: TestTheReadsRefuseAFileThatHoldsTheHubLink/the_old_hub/step-read
+--- a/packages/envoy/infra/core/deny_render.go
++++ b/packages/envoy/infra/core/deny_render.go
+@@ -78,9 +78,6 @@
+ 
+ func readConf(authConf []byte) (renderedConf, error) {
+ 	read, err := readRenderedConf(authConf)
+-	if err != nil && holdsHubLink(string(authConf)) {
+-		return renderedConf{}, errHubLink
+-	}
+ 	return read, err
+ }
+ 

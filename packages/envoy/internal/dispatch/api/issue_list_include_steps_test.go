@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"regexp"
 	"slices"
 	"strconv"
@@ -19,7 +20,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -789,6 +792,142 @@ func TestIssueListIncludeStepsRefusesAChangedAfterPollForTheStepsRoute(t *testin
 	}
 }
 
+var continuedStepsLists = []string{
+	"/api/v2/projects/LEG/issues",
+	"/api/v2/issues?project=LEG",
+	"/api/v2/projects/LEG/issues?priority=none",
+	"/api/v2/issues?project=LEG&route_status=unknown",
+}
+
+func createRoutedIssues(t *testing.T, handler http.Handler, project string, count int) []string {
+	t.Helper()
+	keys := createListedIssues(t, handler, project, count)
+	for _, key := range keys {
+		wantStatus(t, "put "+key+" on a route", dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key,
+			map[string]any{"route": "role:reviewer"}, "alice"), http.StatusOK)
+	}
+	return keys
+}
+
+func TestEachPageOfAContinuedIssueListCarriesItsIssuesSteps(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	keys := createRoutedIssues(t, handler, "LEG", 5)
+	started := 0
+	start := func(key string) {
+		startRun(t, handler, "LEG", key, "a", "implementer", 1, 1, stepStart.Add(time.Duration(started)*time.Minute))
+		started++
+	}
+	for index, key := range keys {
+		for range index {
+			start(key)
+		}
+	}
+	ownRuns := func(key string) []string {
+		path := "/api/v2/issues/" + key + "/steps?limit=200"
+		var own struct {
+			Items []json.RawMessage `json:"items"`
+		}
+		if err := json.Unmarshal(wantStatus(t, path, dispatchRequest(t, handler, http.MethodGet, path, nil, "alice"), http.StatusOK).Body.Bytes(), &own); err != nil {
+			t.Fatalf("decode %s: %v", path, err)
+		}
+		return rawTexts(own.Items)
+	}
+	pageRows := func(resp *httptest.ResponseRecorder) []includedStepsRow {
+		var page struct {
+			Items []includedStepsRow `json:"items"`
+		}
+		if err := json.Unmarshal(resp.Body.Bytes(), &page); err != nil {
+			t.Fatalf("decode a page: %v (%s)", err, resp.Body.String())
+		}
+		return page.Items
+	}
+	for _, list := range continuedStepsLists {
+		first := withQuery(list, "limit=2&continuation=true&include=steps")
+		var wants [][]string
+		wantPage := func(resp *httptest.ResponseRecorder) {
+			for _, row := range pageRows(resp) {
+				wants = append(wants, ownRuns(row.Key))
+			}
+		}
+		send := func(t *testing.T, target string) *httptest.ResponseRecorder {
+			resp := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+			if resp.Code == http.StatusOK {
+				wantPage(resp)
+			}
+			return resp
+		}
+		walk := walkContinuedList(t, send, first, func(read []string) {
+			for _, key := range keys {
+				if !slices.Contains(read, key) {
+					start(key)
+				}
+			}
+		})
+		if len(walk.responses) != 3 || !slices.Equal(slices.Sorted(slices.Values(walk.keys())), slices.Sorted(slices.Values(keys))) {
+			t.Errorf("%s walks %d pages of the issues %v, want 3 pages of each of %v once", first, len(walk.responses), walk.keys(), keys)
+			continue
+		}
+		place := 0
+		for _, resp := range walk.responses {
+			for _, row := range pageRows(resp) {
+				want := wants[place]
+				place++
+				if row.Steps == nil || row.StepCount == nil {
+					t.Errorf("%s gives %s at %d no steps or step_count member", first, row.Key, place)
+				} else if !slices.Equal(rawTexts(*row.Steps), want) || *row.StepCount != len(want) {
+					t.Errorf("%s gives %s at %d %d runs and the step_count %d, want the %d runs its steps route answers then", first, row.Key, place, len(*row.Steps), *row.StepCount, len(want))
+				}
+			}
+		}
+
+		bare := withQuery(list, "limit=2&continuation=true")
+		for _, resp := range walkContinuedList(t, signedInAs(handler, "alice"), bare, nil).responses {
+			for _, row := range pageRows(resp) {
+				if row.Steps != nil || row.StepCount != nil {
+					t.Errorf("%s gives %s a steps or step_count member", bare, row.Key)
+				}
+			}
+		}
+		withSteps, _ := nextTargetOf(t, dispatchRequest(t, handler, http.MethodGet, first, nil, "alice"))
+		without, _ := nextTargetOf(t, dispatchRequest(t, handler, http.MethodGet, bare, nil, "alice"))
+		for _, target := range []string{strings.Replace(withSteps, "include=steps&", "", 1), without + "&include=steps"} {
+			requireListRefusal(t, target, dispatchRequest(t, handler, http.MethodGet, target, nil, "alice"), http.StatusBadRequest, apicode.PageTokenFilters)
+		}
+	}
+}
+
+func TestAContinuedPageWhoseStepsCannotBeReadLinksNoNextPage(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	createRoutedIssues(t, handler, "LEG", 5)
+	alice := signedInAs(handler, "alice")
+	for _, list := range continuedStepsLists {
+		first := withQuery(list, "limit=2&continuation=true")
+		later, _ := nextTargetOf(t, alice(t, first))
+		firstSteps := first + "&include=steps"
+		laterSteps, _ := nextTargetOf(t, alice(t, firstSteps))
+		if _, err := database.Pool.Exec(t.Context(), `alter table workflow_nodes rename to workflow_nodes_away`); err != nil {
+			t.Fatal(err)
+		}
+		for _, target := range []string{first, later} {
+			if resp := alice(t, target); resp.Code != http.StatusOK || !hasNextLink(resp) {
+				t.Errorf(`control: %s, without include=steps, answers %d %s, want 200 with a rel="next"`, target, resp.Code, resp.Body.String())
+			}
+		}
+		for _, target := range []string{firstSteps, laterSteps} {
+			resp := alice(t, target)
+			if resp.Code != http.StatusInternalServerError {
+				t.Errorf("%s answers %d %s where its steps cannot be read, want 500", target, resp.Code, resp.Body.String())
+			}
+			requireNoNextLink(t, target, resp)
+		}
+		if _, err := database.Pool.Exec(t.Context(), `alter table workflow_nodes_away rename to workflow_nodes`); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestIssueListIncludeStepsRefusesMalformedRefsBeforeReadingTheList(t *testing.T) {
 	t.Parallel()
 	roster := &fakeRoster{}
@@ -874,6 +1013,169 @@ func TestIssueListIncludeStepsKeepsThePageVisibilitySnapshot(t *testing.T) {
 			refused := wantStatus(t, private, dispatchRequest(t, handler, http.MethodGet, private, nil, "bob"), http.StatusNotFound)
 			if problem := decodeBody[apiErrorBody](t, refused); problem.Code != "PROJECT_NOT_FOUND" {
 				t.Errorf("a fresh project list gives %q, want PROJECT_NOT_FOUND", problem.Code)
+			}
+		})
+	}
+}
+
+func TestAContinuedPageTakesOnlyTheRunsItSendsAndCountsThemAll(t *testing.T) {
+	t.Parallel()
+	const runs, sent = 203, 200
+	counter := &returnedRows{}
+	handler, _, _ := newTestServer(t, testServerOptions{tracer: counter})
+	for _, key := range createRoutedIssues(t, handler, "LEG", 2) {
+		for run := range runs {
+			startRun(t, handler, "LEG", key, "a", "implementer", 1, 1, stepStart.Add(time.Duration(run)*time.Minute))
+		}
+	}
+	for _, list := range continuedStepsLists {
+		first := withQuery(list, "limit=1&continuation=true&include=steps")
+		pages := 0
+		walkContinuedList(t, func(t *testing.T, target string) *httptest.ResponseRecorder {
+			counter.take()
+			resp := countedGet(t, handler, target)
+			var took []int64
+			for _, statement := range counter.take() {
+				if readsRunNodes(statement.sql) {
+					took = append(took, statement.rows)
+				}
+			}
+			if !slices.Equal(took, []int64{sent}) {
+				t.Errorf("%s took %v runs from the database, want one read of %d", target, took, sent)
+			}
+			for _, row := range decodeBody[page[includedStepsRow]](t, resp).Items {
+				pages++
+				if row.Steps == nil || row.StepCount == nil || len(*row.Steps) != sent || *row.StepCount != runs {
+					t.Errorf("%s gives %s other than its first %d runs and the count of its %d", target, row.Key, sent, runs)
+				}
+			}
+			return resp
+		}, first, nil)
+		if pages != 2 {
+			t.Errorf("%s walks %d rows, want 2", first, pages)
+		}
+	}
+}
+
+func writeRunPastTheRoutes(t *testing.T, database *store.Store, issue string, started time.Time) {
+	t.Helper()
+	accessWrite(t, database, "write a run of "+issue, func(tx pgx.Tx) error {
+		_, _, err := workflowstore.PutStep(t.Context(), tx, workflowstore.StepWrite{
+			ID: uuid.NewString(), Issue: issue, Task: new("a"), Kind: new(workflowstore.StepKindStep),
+			Role: new("implementer"), Place: new(1), Generation: new(int64(1)), StartedAt: &started,
+		}, model.Actor{Kind: "session", ID: "legion-daemon:" + legionProjectOf(issue)}, started)
+		return err
+	})
+}
+
+type holdReadOfTheTest struct{ holdConversationStatement }
+
+func (h *holdReadOfTheTest) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if ctx.Value(readOfTheTest{}) == nil {
+		return ctx
+	}
+	return h.holdConversationStatement.TraceQueryStart(ctx, conn, data)
+}
+
+func TestAContinuedPageWithStepsReadsAccessAndRunsInItsOwnSnapshot(t *testing.T) {
+	t.Parallel()
+	const (
+		beforeTheSnapshot = "begin isolation level repeatable read"
+		beforeTheRuns     = "\n\t\tselect t.seq, t.to_id, n.id, n.attributes, n.made_at,"
+	)
+	const global, project = "/api/v2/issues", "/api/v2/projects/VAULT/issues"
+	for _, tc := range []struct {
+		name  string
+		list  string
+		later bool
+		hold  string
+		lost  bool
+	}{
+		{name: "a first page keeps its snapshot", list: global, hold: beforeTheRuns},
+		{name: "a project's first page keeps its snapshot", list: project, hold: beforeTheRuns},
+		{name: "a routed first page keeps its snapshot", list: global + "?route_status=unknown", hold: beforeTheRuns},
+		{name: "a later page keeps its snapshot", list: global, later: true, hold: beforeTheRuns},
+		{name: "a project's later page keeps its snapshot", list: project, later: true, hold: beforeTheRuns},
+		{name: "a first page reads access anew", list: global, hold: beforeTheSnapshot, lost: true},
+		{name: "a routed first page reads access anew", list: global + "?route_status=unknown", hold: beforeTheSnapshot, lost: true},
+		{name: "a project's first page reads access anew", list: project, hold: beforeTheSnapshot, lost: true},
+		{name: "a later page reads access anew", list: global, later: true, hold: beforeTheSnapshot, lost: true},
+		{name: "a project's later page reads access anew", list: project, later: true, hold: beforeTheSnapshot, lost: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			probe := &holdReadOfTheTest{holdConversationStatement{prefix: tc.hold}}
+			handler, database, deps := newTestServer(t, testServerOptions{tracer: probe})
+			vault, open := createRoutedIssues(t, handler, "VAULT", 4), createRoutedIssues(t, handler, "OPEN", 4)
+			seedMember(t, database, deps, "bob", "full", "")
+			for _, key := range vault {
+				startRun(t, handler, "VAULT", key, "a", "implementer", 1, 1, stepStart)
+			}
+			bob := func(t *testing.T, target string) *httptest.ResponseRecorder {
+				request := newDispatchRequest(t, http.MethodGet, target, nil, "bob")
+				resp := httptest.NewRecorder()
+				handler.ServeHTTP(resp, request.WithContext(context.WithValue(request.Context(), readOfTheTest{}, true)))
+				return resp
+			}
+			target := withQuery(tc.list, "limit=2&continuation=true&include=steps")
+			if tc.later {
+				target, _ = nextTargetOf(t, bob(t, target))
+			}
+			held := false
+			hold := func() {
+				held = true
+				makeMessageProjectPrivate(t, deps)
+				for _, key := range vault {
+					writeRunPastTheRoutes(t, database, key, stepStart.Add(time.Minute))
+				}
+			}
+			probe.before.Store(&hold)
+			resp := bob(t, target)
+			if !held {
+				t.Fatalf("%s sent no statement that starts %q", target, tc.hold)
+			}
+
+			switch {
+			case tc.lost && tc.list == project:
+				requireListRefusal(t, target, resp, http.StatusNotFound, apicode.ProjectNotFound)
+				return
+			case tc.lost && tc.later:
+				requireListRefusal(t, target, resp, http.StatusGone, apicode.PageTokenExpired)
+				return
+			case tc.lost:
+				walk := walkContinuedList(t, func(t *testing.T, next string) *httptest.ResponseRecorder {
+					if next == target {
+						return resp
+					}
+					return bob(t, next)
+				}, target, nil)
+				if !slices.Equal(slices.Sorted(slices.Values(walk.keys())), slices.Sorted(slices.Values(open))) {
+					t.Errorf("%s walks %v, want the issues %v of the project bob still reads", target, walk.keys(), open)
+				}
+				return
+			}
+			wantStatus(t, target, resp, http.StatusOK)
+			ran := 0
+			for _, row := range decodeBody[page[includedStepsRow]](t, resp).Items {
+				if !slices.Contains(vault, row.Key) {
+					continue
+				}
+				ran++
+				if row.Steps == nil || row.StepCount == nil || len(*row.Steps) != 1 || *row.StepCount != 1 {
+					t.Errorf("%s gives %s a run written after its snapshot: %s", target, row.Key, resp.Body.String())
+				}
+			}
+			if ran == 0 {
+				t.Errorf("%s answers no issue of VAULT, which its reader read until the page's snapshot: %s", target, resp.Body.String())
+			}
+			if tc.list == project && tc.later {
+				return
+			}
+			next, _ := nextTargetOf(t, resp)
+			if tc.list == project {
+				requireListRefusal(t, next, bob(t, next), http.StatusNotFound, apicode.ProjectNotFound)
+			} else {
+				requireListRefusal(t, next, bob(t, next), http.StatusGone, apicode.PageTokenExpired)
 			}
 		})
 	}
