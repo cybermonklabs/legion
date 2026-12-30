@@ -62,7 +62,10 @@ hash_tarball() {
   local tgz=$1 extract files_file
   extract="$work/extract-$$-$RANDOM"
   rm -rf "$extract"
-  mkdir -p "$extract"
+  mkdir -p "$extract" || {
+    printf 'release-pack-decision.sh: cannot create %s\n' "$extract" >&2
+    return 1
+  }
   if ! tar -xpzf "$tgz" -C "$extract" 2>/dev/null && ! tar -xpf "$tgz" -C "$extract"; then
     printf 'release-pack-decision.sh: cannot extract %s\n' "$tgz" >&2
     return 1
@@ -71,7 +74,10 @@ hash_tarball() {
     printf 'release-pack-decision.sh: archive %s extracted to an empty directory\n' "$tgz" >&2
     return 1
   fi
-  cd "$extract"
+  cd "$extract" || {
+    printf 'release-pack-decision.sh: cannot enter %s\n' "$extract" >&2
+    return 1
+  }
   files_file="$work/files-$$-$RANDOM"
   if ! find . -type f -print0 | sort -z > "$files_file"; then
     printf 'release-pack-decision.sh: find failed in %s\n' "$extract" >&2
@@ -96,10 +102,14 @@ hash_tarball() {
     return 1
   fi
   if [ -s "$links_file" ]; then
-    if ! xargs -0 -I{} sh -c 'printf "%s -> %s\n" "$1" "$(readlink "$1")"' _ {} < "$links_file" >> "$hash_data"; then
-      printf 'release-pack-decision.sh: readlink failed in %s\n' "$extract" >&2
-      return 1
-    fi
+    local link target
+    while IFS= read -r -d '' link; do
+      target=$(readlink "$link") || {
+        printf 'release-pack-decision.sh: readlink failed on %s in %s\n' "$link" "$extract" >&2
+        return 1
+      }
+      printf '%s -> %s\n' "$link" "$target" >> "$hash_data"
+    done < "$links_file"
   fi
   sha256sum < "$hash_data" | awk '{print $1}'
 }

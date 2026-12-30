@@ -2908,22 +2908,20 @@ esac
         (pkg / "run.sh").write_text("#!/bin/sh\nexit 0\n")
         (pkg / "run.sh").chmod(0o755)
 
-        # Build a tarball with tarfile to preserve a real symlink inside it.
         tgz = workspace / "prev-with-link.tgz"
-        staging = workspace / "staging"
-        staging.mkdir()
-        pkg_staging = staging / "package"
-        pkg_staging.mkdir()
-        (pkg_staging / "package.json").write_text(
+        tar_tree = workspace / "tar-tree"
+        tar_tree.mkdir()
+        tar_pkg = tar_tree / "package"
+        tar_pkg.mkdir()
+        (tar_pkg / "package.json").write_text(
             '{"name":"@test/hash-err","version":"1.0.0"}')
-        (pkg_staging / "index.js").write_text("module.exports = 1;\n")
-        (pkg_staging / "run.sh").write_text("#!/bin/sh\nexit 0\n")
-        (pkg_staging / "run.sh").chmod(0o755)
-        (pkg_staging / "link.js").symlink_to("index.js")
+        (tar_pkg / "index.js").write_text("module.exports = 1;\n")
+        (tar_pkg / "run.sh").write_text("#!/bin/sh\nexit 0\n")
+        (tar_pkg / "run.sh").chmod(0o755)
+        (tar_pkg / "link.js").symlink_to("index.js")
         with tarfile.open(str(tgz), "w:gz") as tf:
-            tf.add(str(pkg_staging), arcname="package")
+            tf.add(str(tar_pkg), arcname="package")
 
-        # --- Valid archive with symlink produces a decision ---
         with self.subTest("valid_archive"):
             result = subprocess.run(
                 ["bash", str(SCRIPTS / "release-pack-decision.sh"),
@@ -2935,7 +2933,7 @@ esac
             self.assertIn(decision, ("unchanged", "changed"),
                           f"expected a decision, got: {result.stdout!r}")
 
-        # --- Forced failures must propagate ---
+        hex_digest = re.compile(r'[0-9a-f]{64}')
         shims = workspace / "shims"
         shims.mkdir(exist_ok=True)
         for tool, msg in (("sha256sum", "sha256sum failed"),
@@ -2958,6 +2956,8 @@ esac
                                      f"{tool} failure not propagated: {result.stdout!r}")
                 self.assertIn(msg, result.stderr,
                               f"expected '{msg}' in stderr, got: {result.stderr!r}")
+                self.assertIsNone(hex_digest.search(result.stdout),
+                                  f"digest leaked to stdout despite {tool} failure: {result.stdout!r}")
                 shim.unlink()
 
 
