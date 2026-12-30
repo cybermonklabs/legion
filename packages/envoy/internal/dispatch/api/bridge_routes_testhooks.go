@@ -4,6 +4,7 @@ package api
 
 import (
 	"context"
+
 	"io"
 	"net/http"
 
@@ -100,6 +101,8 @@ func NewBoundaryMaskForTest(f BoundaryMaskFieldsForTest) *boundaryMask {
 
 var NewOpenAPIEmitterForTest = newOpenAPIEmitter
 
+var NewQuestionMapETagSealForTest = newQuestionMapETagSeal
+
 func NewRouteLayerForTest(f RouteLayerFieldsForTest) *routeLayer {
 	return &routeLayer{applies: f.Applies, judge: f.Judge, wrap: f.Wrap}
 }
@@ -141,6 +144,10 @@ var RequestKeyExpiredForTest = requestKeyExpired
 var RequestKeyLoginForTest = requestKeyLogin
 
 type RequestKeyReceivedForTest = requestKeyReceived
+
+var RequireAbsentReversalBodyForTest = requireAbsentReversalBody
+
+type ResidentRoomsForTest = residentRooms
 
 var RouteIndexEntriesForTest = routeIndexEntries
 
@@ -197,6 +204,10 @@ var ServerNameWriteRecipientsForTest = (*server).NameWriteRecipients
 var ServerPrepareKeyedRequestForTest = (*server).prepareKeyedRequest
 
 type ServerProcessForTest = serverProcess
+
+var ServerQuestionMapAADForTest = (*server).questionMapAAD
+
+func ServerQuestionMapSealForTest(v *server) *core.QuestionMapETagSeal { return &v.QuestionMapSeal }
 
 var ServerReadEventRowsForTest = (*server).ReadEventRows
 

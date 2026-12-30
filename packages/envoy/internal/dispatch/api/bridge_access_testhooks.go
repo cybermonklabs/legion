@@ -33,8 +33,6 @@ type MeInboxEntryForTest = meInboxEntry
 
 type MeInboxPriorityRankForTest = meInboxPriorityRank
 
-var MountedPolicyForTest = mountedPolicy
-
 var PointerEndForTest = pointerEnd
 
 type PremortemCheckForTest = premortemCheck
@@ -48,8 +46,6 @@ var RefuseRetractionOfUncoveredCheckForTest = refuseRetractionOfUncoveredCheck
 var RefuseUncoveredCheckForTest = refuseUncoveredCheck
 
 var RegisterAuthSecondsForTest = registerAuthSeconds
-
-var RouteFactsOfForTest = routeFactsOf
 
 func ServerBetweenPersonPageReadsForTest(v *server) *func() { return &v.BetweenPersonPageReads }
 

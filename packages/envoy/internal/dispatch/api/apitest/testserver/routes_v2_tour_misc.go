@@ -3,6 +3,7 @@
 package testserver
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"strings"
@@ -11,7 +12,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
 func init() { addTourSteps("misc", miscTourSteps) }
@@ -31,7 +32,7 @@ func miscTourSteps() []TourStep {
 		return func(*testing.T, *RouteTour) TourRequest { return TourRequest{Query: query, As: alice} }
 	}
 	window := func() (string, string) {
-		return time.Now().Add(-time.Hour).UTC().Format(time.RFC3339), time.Now().Add(time.Minute).UTC().Format(time.RFC3339)
+		return apitest.DriveClock(-time.Hour, time.RFC3339), apitest.DriveClock(time.Minute, time.RFC3339)
 	}
 	return []TourStep{
 		{
@@ -59,8 +60,8 @@ func miscTourSteps() []TourStep {
 		},
 		{
 			Method: http.MethodGet, Pattern: "/agents/{session_id}/stream/history", Status: http.StatusOK,
-			Setup: func(_ *testing.T, tour *RouteTour) TourRequest {
-				tour.AgentStream.SetHistory(apitest.PlannerSessionID, "probe", agentstream.Frame(apitest.AgentHistoryEmptyPage))
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				tour.Set(t, sidebyside.State{History: &sidebyside.History{Session: apitest.PlannerSessionID, Before: "probe", Frame: json.RawMessage(apitest.AgentHistoryEmptyPage)}})
 				return TourRequest{
 					Path: map[string]string{"session_id": apitest.PlannerSessionID}, Query: url.Values{"before": {"probe"}}, As: alice,
 				}
@@ -172,7 +173,7 @@ func miscTourSteps() []TourStep {
 			Method: http.MethodGet, Pattern: "/search-records", Name: "the newest page below a position", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				tour.searchRecord(t)
-				before := time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano) + "," + uuid.NewString()
+				before := apitest.DriveClock(time.Minute, time.RFC3339Nano) + "," + uuid.NewString()
 				from, to := window()
 				return TourRequest{Query: url.Values{"from": {from}, "to": {to}, "before": {before}, "source": {"/api/v2/search-results"}, "limit": {"2"}}, As: alice}
 			},
@@ -332,7 +333,7 @@ func miscTourSteps() []TourStep {
 		{
 			Method: http.MethodGet, Pattern: "/request-keys/{key}/received", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				key := ReceivingRequestKey(t, tour.Served, "tour-")
+				key := apitest.ReceivingRequestKey(t, tour.Set, "tour-")
 				return TourRequest{Path: map[string]string{"key": key}, As: alice}
 			},
 		},
@@ -409,8 +410,14 @@ func miscTourSteps() []TourStep {
 
 func (tour *RouteTour) goingRequest(t *testing.T) string {
 	t.Helper()
-	created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v2/going-requests",
-		map[string]any{"words": "Where does the tour end?"}, "alice")
+	return tour.GoingRequestOf(t, TourPerson("alice"))
+}
+
+func (tour *RouteTour) GoingRequestOf(t *testing.T, asker TourCaller) string {
+	t.Helper()
+	created := tour.Send(t, tour.RequireMounted(t, http.MethodPost, "/going-requests"), TourRequest{
+		Body: map[string]any{"words": "Where does the tour end?"}, As: asker,
+	}, "")
 	if created.Code != http.StatusCreated {
 		t.Fatalf("ask a question: %d %s", created.Code, created.Body.String())
 	}

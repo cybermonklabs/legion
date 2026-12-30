@@ -328,8 +328,6 @@ type SpecFormResultForTest = specFormResult
 
 var SpecFormResultRefusingForTest = specFormResult.refusing
 
-func SpecFormRootsForTest(v *SpecForm) []string { return v.Roots }
-
 var SubjectStateForTest = SubjectState
 
 var ValidDeliveryForTest = ValidDelivery

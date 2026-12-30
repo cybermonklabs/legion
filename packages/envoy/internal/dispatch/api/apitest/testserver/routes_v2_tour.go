@@ -44,6 +44,13 @@ type TourStep struct {
 	ReplayMoves       []string
 	RefusesUndeclared bool
 	UndeclaredCode    apicode.Code
+	// Unowned is whether the step reads or writes a session that no project holds, which a caller sees
+	// only where no project is private (package access).
+	Unowned bool
+	// File is the file that adds the step (addTourSteps).
+	File string
+	// Compared is whether the side-by-side run alone sends the step (comparedAlone).
+	Compared bool
 }
 
 type TourRequest struct {

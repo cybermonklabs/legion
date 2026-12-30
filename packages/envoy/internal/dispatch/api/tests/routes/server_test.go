@@ -1688,3 +1688,9 @@ func TestUnauthenticatedLargeIssueBodyIsRejectedBeforeDecoding(t *testing.T) {
 		t.Fatalf("unauthenticated large body status = %d body=%s, want %d", response.Code, response.Body.String(), http.StatusUnauthorized)
 	}
 }
+
+// watchQuietDocuments makes the quiet wait on database wait for documents too, a document service
+// served's routes write through beside the one it was built with.
+func watchQuietDocuments(atEnd func(func()), database *store.Store, served *api.ServerForTest, documents *docs.Service) {
+	testserver.AddQuietServer(atEnd, database, &testserver.QuietServer{Served: served, Documents: documents})
+}

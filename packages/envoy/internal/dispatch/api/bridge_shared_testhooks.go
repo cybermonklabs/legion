@@ -406,6 +406,8 @@ type MessageRelayFieldsForTest struct {
 
 var MountRowForTest = mountRow
 
+var MountedPolicyForTest = mountedPolicy
+
 var MustV2DecoderForTest = mustV2Decoder
 
 var MyAgentDismissedRowsQueryForTest = myAgentDismissedRowsQuery
@@ -495,7 +497,7 @@ func NewResolvedMentionForTest(f ResolvedMentionFieldsForTest) *ResolvedMention 
 }
 
 func NewServerForTest(f core.ServerFieldsForTest) *server {
-	return &server{Server: &core.Server{BroadcastResolveBudget: f.BroadcastResolveBudget, DeploysRefusal: f.DeploysRefusal, Deps: f.Deps, Lifetime: f.Lifetime, ServerSearchState: core.ServerSearchState{CutStatementBound: f.ServerSearchState.CutStatementBound, SearchBound: f.ServerSearchState.SearchBound, SearchCutKeywordBudget: f.ServerSearchState.SearchCutKeywordBudget, SearchFallbackBudget: f.ServerSearchState.SearchFallbackBudget}, Telemetry: f.Telemetry}}
+	return &server{Server: &core.Server{BroadcastResolveBudget: f.BroadcastResolveBudget, DeploysRefusal: f.DeploysRefusal, Deps: f.Deps, Lifetime: f.Lifetime, ServerQuestionsState: core.ServerQuestionsState{QuestionMapSeal: f.ServerQuestionsState.QuestionMapSeal}, ServerSearchState: core.ServerSearchState{CutStatementBound: f.ServerSearchState.CutStatementBound, SearchBound: f.ServerSearchState.SearchBound, SearchCutKeywordBudget: f.ServerSearchState.SearchCutKeywordBudget, SearchFallbackBudget: f.ServerSearchState.SearchFallbackBudget}, Telemetry: f.Telemetry}}
 }
 
 func NewStateTargetForTest(f core.StateTargetFieldsForTest) *stateTarget {
@@ -628,6 +630,8 @@ const RoleHolderWaitForTest = roleHolderWait
 const RoomReadIntervalForTest = roomReadInterval
 
 var RouteContextForTest = routeContext
+
+var RouteFactsOfForTest = routeFactsOf
 
 func RouteLayerAppliesForTest(v *routeLayer) func(core.ApiRoute) bool { return v.applies }
 
