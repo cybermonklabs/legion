@@ -113,8 +113,6 @@
 ["TestTheReferenceTargetsETagCoversTheAuthorThePartAndTheDocumentsName"]	300
 ["TestTheReferenceTargetsReadCostsNoStatementForAnAuthorOrADocumentsName"]	300
 ["TestTheReferenceTargetsV2ReadAnswersAnIssuesStatusUnderATagThatMovesWithIt"]	300
-["TestTheReferencesInStatementLeavesTheIssuesOwnNodesOutByAHashedRead"]	300
-["TestTheReferencesOutStatementLeavesHeldMentionsOutByAnAntiJoin"]	300
 ["TestTheReferencesReadAnswersAnIssueLinkedIntoByTenThousandBlocks"]	300
 ["TestTheReferencesReadAnswersEachNewKindAtItsAddress"]	300
 ["TestTheStateRouteRefusesABlockOfACommentInWordsThatAreTrue"]	300

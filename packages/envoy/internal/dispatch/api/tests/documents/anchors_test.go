@@ -485,8 +485,9 @@ func TestSuggestionAcceptRewritesATypedBlockInPlaceBesideOtherBlocks(t *testing.
 
 func TestSuggestionAcceptRefusals(t *testing.T) {
 	t.Parallel()
+	documentService, handler, _ := testserver.BrowserDocumentService(t)
 	codeQuestion := "Which?\n\n```\ncode\n```\n"
-	for _, test := range []struct {
+	for index, test := range []struct {
 		name, spec, browser, quote, replaceWith, code, reason string
 		sameThroughEdits                                      bool
 	}{
@@ -540,8 +541,7 @@ func TestSuggestionAcceptRefusals(t *testing.T) {
 			replaceWith: "```\ncode\n```\n", code: "INVALID_OP", reason: `field \"replace_with\"`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			documentService, handler, _ := testserver.BrowserDocumentService(t)
-			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A refused accept", test.spec)
+			issue := apitest.CreateInteractionIssue(t, handler, "TEST"+string(rune('A'+index)), "A refused accept", test.spec)
 			if test.browser != "" {
 				apitest.WriteBrowserDocument(t, documentService, issue.PrimaryArtifactID, test.browser)
 			}

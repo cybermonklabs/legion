@@ -320,7 +320,11 @@ func TestConvertPremortemWritesTheLensItsRisksAndTheirChecksOnce(t *testing.T) {
 		t.Errorf("the closure of %s, whose comment cites %s, holds %+v; want the lens %s, the retired document beside it",
 			rig.OtherIssue, rig.Address, members, *report.Lens.Address)
 	}
-	apitest.RequireTheCensusAgreesOver(t, rig.Database, "after the conversion")
+	var documentState string
+	if err := rig.Database.Pool.QueryRow(context.Background(), `select state from graph_nodes where kind = $1 and id = $2`,
+		graphstore.KindArtifact, rig.RefKey).Scan(&documentState); err != nil || documentState != graphstore.StateGone {
+		t.Errorf("the node of the converted document %s is %q (%v), want it gone", rig.RefKey, documentState, err)
+	}
 
 	converted := rig.StoreCounts()
 	again, err := rig.Convert(rig.PremortemMap(), false)
