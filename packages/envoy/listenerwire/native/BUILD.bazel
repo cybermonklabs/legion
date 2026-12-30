@@ -174,7 +174,7 @@ _CONTROLS = [(
     filter,
     message,
 ) for fault, filter, message in [
-    ("began-strict-reader", "TestFanoutFormVectors/a_place_whose_began_is_not_known", "(native: FanoutPlace began: not a JSON object), want"),
+    ("began-strict-reader", "TestFanoutFormVectors/a_place_whose_began_is_not_known", "(native: FanoutPlace began: a planted line no run prints), want"),
     ("reader-refuses-unknown", "TestFanoutFormVectors/a_gap_reason_that_fan-out_does_not_list", "(native: FanoutGap: reason \"future\" is none of"),
 ]]
 
