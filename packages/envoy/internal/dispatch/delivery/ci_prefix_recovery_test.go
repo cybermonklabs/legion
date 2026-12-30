@@ -866,6 +866,7 @@ func TestStepFRepairRateWindowRequestTrace(t *testing.T) {
 	}{
 		{"fresh count below ceiling", true, 1, false, []string{object}, 1},
 		{"fresh count at ceiling", true, 9000, false, nil, 0},
+		{"redirect below ceiling", true, 7000, true, []string{object, "GET " + redirect}, 1},
 		{"redirect reaches ceiling", true, 8999, true, []string{object}, 0},
 		{"cold credentials at ceiling", false, 9000, false, []string{"GET /repos/" + repairRepo + "/installation"}, 0},
 		{"no prior count", true, noReading, false, []string{object}, 1},
@@ -893,13 +894,13 @@ func TestStepFRepairRateWindowRequestTrace(t *testing.T) {
 			}
 			if tc.moved {
 				r.mu.Lock()
-				r.answers["GET " + redirect] = r.answers[object]
+				r.answers["GET "+redirect] = r.answers[object]
 				r.answers[object] = gitHubAnswer{status: http.StatusMovedPermanently, headers: http.Header{
-					"Location":              {redirect},
+					"Location":              {strings.TrimRight(r.gh.URL(), "/") + redirect},
 					"X-Ratelimit-Resource":  {"core"},
 					"X-Ratelimit-Limit":     {"15000"},
-					"X-Ratelimit-Used":      {"9000"},
-					"X-Ratelimit-Remaining": {"6000"},
+					"X-Ratelimit-Used":      {fmt.Sprint(tc.used + 1)},
+					"X-Ratelimit-Remaining": {fmt.Sprint(15000 - tc.used - 1)},
 					"X-Ratelimit-Reset":     {fmt.Sprint(reset.Unix())},
 				}}
 				r.mu.Unlock()
@@ -908,7 +909,7 @@ func TestStepFRepairRateWindowRequestTrace(t *testing.T) {
 			r.pass(r.stream().Now)
 			var paths []string
 			for _, request := range r.gh.Requests()[before:] {
-				paths = append(paths, request.Method + " " + request.Path)
+				paths = append(paths, request.Method+" "+request.Path)
 			}
 			debts, answered := r.debts()
 			t.Logf("wire requests %v, receipts %d, answered %d", paths, debts, answered)
