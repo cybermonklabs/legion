@@ -41,6 +41,7 @@ import {
   requestApproval,
   withOpenedAsk,
 } from "./api";
+import { setDefaultFont } from "./default-font";
 import { expectTimeout } from "./expect-timeout";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import {
@@ -1723,6 +1724,19 @@ test("a statement that cites a gone post keeps the page inside its viewport at 3
       await expectIssuePageDrawn(page);
       await assertPageFits(page);
     }
+    await setDefaultFont(page, 32);
+    const leading = await issuePage(page)
+      .locator(
+        `[data-spec-statement][data-node-id="${blockNodeId(seeded.specSlug, LONG_BLOCK_ID)}"] [data-node-words]`
+      )
+      .evaluate((words) => {
+        const { fontSize, lineHeight } = getComputedStyle(words);
+        return Number.parseFloat(lineHeight) / Number.parseFloat(fontSize);
+      });
+    expect(
+      leading,
+      "with a default font of 32 px the lines of the statement stand on each other"
+    ).toBeGreaterThan(1.5);
   });
 });
 
