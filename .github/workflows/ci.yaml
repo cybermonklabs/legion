@@ -124,7 +124,7 @@ jobs:
         working-directory: .
         env:
           # The build service's switch: true when this run holds the build service's secret.
-          LEGION_BUILD_SERVICE: ${{ secrets.BUILD_SERVICE != '' }}
+          LEGION_BUILD_SERVICE: ${{ secrets.BUILD_SERVICE_TRIAL != '' }}
         run: |
           df -h /
           df -i / || true
@@ -395,7 +395,7 @@ jobs:
         timeout-minutes: 6
         env:
           # The build service's switch: true when this run holds the build service's secret.
-          LEGION_BUILD_SERVICE: ${{ secrets.BUILD_SERVICE != '' }}
+          LEGION_BUILD_SERVICE: ${{ secrets.BUILD_SERVICE_TRIAL != '' }}
         run: |
           set -euo pipefail
           if [[ -n ${LEGION_PACKAGE_TESTS:-} ]] && ! python3 -I "$GITHUB_WORKSPACE/.github/scripts/ci-package-parts.py" inventory; then
@@ -805,7 +805,7 @@ jobs:
         # Reserve 40 minutes for setup, cancellation, cache save and Build Event Protocol upload.
         timeout-minutes: 60
         env:
-          BUILD_SERVICE: ${{ secrets.BUILD_SERVICE }}
+          BUILD_SERVICE: ${{ secrets.BUILD_SERVICE_TRIAL }}
         run: |
           set -euo pipefail
           trap 'rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve"' EXIT
