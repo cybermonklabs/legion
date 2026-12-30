@@ -325,6 +325,13 @@ type RunWritten struct {
 	Nodes, Tuples int64
 }
 
+// RunNamesProjectSQL is true of a going_requests row whose node names the project that the row names: the project
+// protects the row, or an older build wrote the row with no protection. A project that does not exist protects no row.
+// row is the row's alias with its dot, or nothing where the statement reads that table alone.
+func RunNamesProjectSQL(row string) string {
+	return row + `project_key = ` + row + `project or (` + row + `project_key is null and ` + row + `owner is null)`
+}
+
 // WriteRun is the one writer of a run's node from its row: it states in the store, in the caller's
 // transaction, the run a going_requests row holds where the store holds no interaction node of it,
 // which a pod of the release before writes during a roll, recording a run with no node and
@@ -337,8 +344,7 @@ type RunWritten struct {
 // where the row's author names somebody, and one frame value for each going_events row of the run,
 // in sequence, in one Write. A row whose author names nobody gets a node reserved for an author
 // nobody proves, which nobody reads, as the stream reads that row.
-// The node names the run's project only where that project protects the row. A project that does
-// not exist, or that the writer may not see, is left out.
+// The node names the run's project only where RunNamesProjectSQL is true of the row.
 //
 // id names the run as going_requests.id reads it; the node is keyed by the row's own id::text, the
 // lowercase form the POST writes. It answers what it wrote (RunWritten): Held is false where the
@@ -366,7 +372,7 @@ func WriteRun(ctx context.Context, tx pgx.Tx, id string) (RunWritten, error) {
 	var author []byte
 	err := tx.QueryRow(ctx, `
 		select id::text, author,
-		       case when project_key = project or (project_key is null and owner is null)
+		       case when `+RunNamesProjectSQL("")+`
 		            then project else '' end,
 		       words, created_at, ends_at
 		from going_requests
