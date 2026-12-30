@@ -161,6 +161,9 @@ class Seen:
         self.absent: set[str] = set()  # what it saw that is not there before it made the file
         self.again: set[str] = set()  # what it wrote and then read
         self.before: set[str] = set()  # what it saw in a directory that it then made
+        # For each directory that it made, how many `reads`, `links` and `lists` there were then.
+        self.then: dict[str, tuple[int, int, int]] = {}
+        self.stands: set[str] = set()  # those of `folders` that were there when it last wrote there
         self.programs: collections.Counter[str] = collections.Counter()
         self.searched: set[str] = set()
         self.missed: dict[str, None] = {}
@@ -295,14 +298,33 @@ class Seen:
         self._changes(path)
         if path not in self.removed:
             self.names.setdefault(path, {})
-        inside = path + "/"
-        seen = (*self.reads, *self.links, *self.lists)
-        self.before.update(one for one in seen if one.startswith(inside))
-        if path in self.lists:
-            self.before.add(path)
-        else:  # only whether it is there
-            self.before.discard(path)
+        self.then[path] = (len(self.reads), len(self.links), len(self.lists))
         self.folders.add(path)
+
+    def find_seen_before(self) -> None:
+        """Once for all directories: asked as each is made, it takes the longer the more the stage
+        has read."""
+        for at, seen in enumerate((self.reads, self.links, self.lists)):
+            newest = {path: count[at] for path, count in self.then.items()}
+            known = {"": 0}  # for each directory, the newest of it and those above it
+
+            def of(
+                folder: str, newest: dict[str, int] = newest, known: dict[str, int] = known
+            ) -> int:
+                if (count := known.get(folder)) is None:
+                    above = of(folder.rpartition("/")[0])
+                    count = known[folder] = max(above, newest.get(folder, 0))
+                return count
+
+            for number, path in enumerate(itertools.islice(seen, max(newest.values(), default=0))):
+                if number < of(path.rpartition("/")[0]):
+                    self.before.add(path)
+        numbers = {path: number for number, path in enumerate(self.lists)} if self.then else {}
+        for path, (*_, lists) in self.then.items():
+            if numbers.get(path, lists) < lists:
+                self.before.add(path)
+            else:  # only whether it is there
+                self.before.discard(path)
 
     def makes_place(self, path: str) -> None:
         self.places.add(path)
@@ -310,8 +332,24 @@ class Seen:
     def has_made(self, path: str) -> bool:
         return path in self.folders
 
+    def makes_inside(self, path: str) -> bool:
+        folder = path.rpartition("/")[0]
+        if folder not in self.stands:
+            is_own = folder in self.folders and folder not in self.removed and folder in self.names
+            if not is_own or there(folder) is None:
+                return False
+            self.stands.add(folder)
+        if path in self.wrote:
+            return True
+        if path in self.reads or path in self.got:
+            return False
+        self.wrote.add(path)
+        self.made.add(path)
+        return True
+
     def remove(self, path: str) -> None:
         self._changes(path)
+        self.stands.clear()  # one of them can be below it
         self.removed.add(path)
         self._can_be_listed(path)
 
@@ -464,6 +502,9 @@ class _Forked:
     def makes_place(self, path: str) -> None: ...
 
     def has_made(self, path: str) -> bool:
+        return False
+
+    def makes_inside(self, path: str) -> bool:
         return False
 
     def remove(self, path: str) -> None:
@@ -698,6 +739,7 @@ def _settle() -> Seen | None:
     pause()
     seen, _running = _running, None
     if seen is not None:
+        seen.find_seen_before()
         if _notes is not None:
             _merge(seen, _notes)
         _find_searches(seen)

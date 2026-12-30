@@ -35,6 +35,7 @@ from incremental_watch._places import PACKAGES, STANDARD_LIBRARY, normal, there,
 
 _WRITES = os.O_WRONLY | os.O_RDWR
 _ANEW = os.O_TRUNC | os.O_EXCL
+_MAKES = os.O_CREAT | os.O_TRUNC
 IMPORTS = "<frozen importlib"
 # Python's own `importlib.metadata`, and the package that came before it.
 _OF_PACKAGES = ("/importlib/metadata/__init__.py", "/importlib_metadata/__init__.py")
@@ -129,6 +130,10 @@ class Listener(Protocol):
         """Whether this is a directory that the stage made, and did not remove. What it asks of one
         need not be told. For a load the same holds for all that lies outside of the project."""
         ...
+
+    def makes_inside(self, path: str) -> bool:
+        """Of a file that is not there: whether it goes into a directory that the stage made, and
+        nothing but that it makes it is to be told. Then it is told with that."""
 
     def remove(self, path: str) -> None: ...
     def variable(self, name: str, *, by_project: bool) -> None: ...
@@ -422,6 +427,8 @@ def _hear(event: str, given: tuple[Any, ...]) -> None:
                 told.read(path)
                 return
             at = there(path, follow=False)
+            if at is None and flags & _MAKES == _MAKES and told.makes_inside(path):
+                return
             if at is not None and stat.S_ISLNK(at.st_mode):  # it says which file is written
                 told.ask(path)
                 with quiet():
@@ -675,8 +682,11 @@ def _put_before(name: str) -> None:
             return real(path, *args, **named)
         place = None
         try:
-            if told.hears_all or not _asker().startswith(own):
-                place = _whole_from(named.get("dir_fd"), path)
+            folder = named.get("dir_fd")
+            if folder is None and not told.hears_all and told.has_made(whole(path)):
+                pass  # whoever asks, and a stage that makes many files asks this for each
+            elif told.hears_all or not _asker().startswith(own):
+                place = _whole_from(folder, path)
                 if told.has_made(place):
                     place = None
                 elif _is_for_packages():
