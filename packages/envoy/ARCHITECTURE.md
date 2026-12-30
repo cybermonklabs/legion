@@ -1198,7 +1198,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So a limited person is held where no project is private, and while the row rules are on and nothing is hidden a frame loses only what its event holds for the servers alone.
   Dispatch is asked about a private record that passed the first stage too, since holding its project says nothing of a limited person or of an issue that is hidden within the project.
   An edge listener judges in the same order, by its own rule and then by the stored answer.
-  A forward to a role's holder passes both as well, in the other order.
+  A walk of a role's kept lane asks both about its holder before it forwards a copy, Dispatch first; every other forward of a role message asks Dispatch alone, and the relay of that forward then judges both.
 
 - Listener registration and claims that hold or replace a registration store the receiving credential and report its use independently, without delaying or refusing the operation for the report; a non-broker claim on an existing own registration keeps the registration's scope and credential unchanged and reports no use.
   A listener reports no use until it has read a stored privacy answer, because until then the Dispatch on its hub can be a build that answers no listener.
