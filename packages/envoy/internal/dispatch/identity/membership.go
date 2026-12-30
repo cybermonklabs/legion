@@ -62,6 +62,12 @@ func (m *Membership) confirm(ctx context.Context, email string, cancelWait bool)
 	if left := m.timeLeft(membership); left > 0 {
 		return left, nil
 	}
+	// A request that read no refresh token joins only a passkey recheck: a Google refresh of the same
+	// address read a token that a retirement may since have cleared, so its answer is not this one's.
+	flight := email
+	if membership.RefreshToken == "" {
+		flight = email + "\x00passkey"
+	}
 	refresh := func() (any, error) {
 		c := m.Clock
 		if c == nil {
@@ -74,13 +80,13 @@ func (m *Membership) confirm(ctx context.Context, email string, cancelWait bool)
 	var stands any
 	if cancelWait {
 		select {
-		case result := <-m.refreshes.DoChan(email, refresh):
+		case result := <-m.refreshes.DoChan(flight, refresh):
 			stands, err = result.Val, result.Err
 		case <-ctx.Done():
 			return 0, ctx.Err()
 		}
 	} else {
-		stands, err, _ = m.refreshes.Do(email, refresh)
+		stands, err, _ = m.refreshes.Do(flight, refresh)
 	}
 	if err != nil {
 		return 0, err
