@@ -428,7 +428,7 @@ func (r *dependencyResultsReader) personCompletedPlanless(ctx context.Context, i
 	err = r.q.QueryRow(ctx, `
 		select coalesce((
 			select (closer.payload->>'closed_at')::timestamptz = i.closed_at
-			       and closer.payload #>> '{close,disposition}' = $2
+			       and closer.payload #>> '{close,disposition}' in ($2, 'cancelled')
 			       and (closer.actor->>'kind' = 'user' or (closer.payload->>'closed_by_person')::boolean is true)
 			from events closer
 			where closer.issue_key = i.key and closer.type = 'issue.closed'
