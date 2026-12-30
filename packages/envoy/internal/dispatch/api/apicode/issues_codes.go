@@ -166,3 +166,26 @@ var (
 var (
 	MapTooLarge = both("MAP_TOO_LARGE", http.StatusUnprocessableEntity, "The issue map's walk found more issues than its limit; the answer gives the count and the limit.")
 )
+
+var (
+	// The refusals of the lists of issues' continuations (GET /api/v2/issues and GET
+	// /api/v2/projects/{key}/issues): a later page read by its
+	// page_token, and an offset beside it or beside a first page's continuation=true.
+	//
+	// PageTokenInvalid is a page_token that does not decode, names no continuation, names another
+	// route or project path, or names a place outside its list.
+	PageTokenInvalid = v2Only("PAGE_TOKEN_INVALID", http.StatusBadRequest, "The page_token does not decode, names no continuation, names another route or project path, or names a place outside its list.")
+	// PageTokenFilters is a page_token another filter set made: the request's filters or its
+	// options moved and include are not those its first page read the list with.
+	PageTokenFilters = v2Only("PAGE_TOKEN_FILTERS", http.StatusBadRequest, "The page_token was made with other filters: the request's filters or its options moved and include are not those its first page read the list with.")
+	// PageTokenCaller is a page_token another caller made: another key owner's continuation.
+	PageTokenCaller = v2Only("PAGE_TOKEN_CALLER", http.StatusBadRequest, "The page_token is another caller's: another key owner made the continuation.")
+	// PageTokenOffset is a query that holds the key offset, whatever its value, beside page_token
+	// or beside continuation=true: the token's place is the page's offset.
+	PageTokenOffset = v2Only("PAGE_TOKEN_OFFSET", http.StatusBadRequest, "The query holds offset beside page_token or beside continuation=true, and the token's place is the page's offset.")
+	// PageTokenExpired is a page_token whose list is past its expiry, 15 minutes after its first
+	// page, whether or not the server still holds it, whose first page's reader saw a project the
+	// caller does not see now, or whose list holds an issue the caller may no longer read: the list
+	// is gone for the caller, as a 410 says, and the reader starts again from the first page.
+	PageTokenExpired = v2Only("PAGE_TOKEN_EXPIRED", http.StatusGone, "The page_token's list is gone for the caller: it is past its expiry, 15 minutes after its first page, its first page's reader saw a project the caller does not see now, or it holds an issue the caller may no longer read. Start again from the first page.")
+)
