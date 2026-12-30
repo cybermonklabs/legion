@@ -6,14 +6,16 @@ import {
   follow,
   forgotten,
   hostList,
-  type KnownMail,
   knownMail,
+  type KnownMail,
   list,
+  nextList,
   remembered,
   restarted,
   saved,
   send,
   stored,
+  takeAnswer,
   unfollow,
   wholeListAfterMark,
 } from "../../test/native/follows-bench";
@@ -22,11 +24,9 @@ import {
   type Follows,
   heartbeat,
   newFollows,
-  nextList,
   reconnect,
   retryList,
 } from "../native/follows";
-import { takeAnswer } from "../native/list-answer";
 import { saveNews } from "../native/list-save";
 import type { TopicChange } from "../native/session-news";
 

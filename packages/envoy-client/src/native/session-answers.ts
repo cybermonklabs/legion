@@ -195,7 +195,7 @@ function listAnswered(
     turn.random,
     saving?.until === undefined ? saving?.id : undefined
   );
-  const isNew = follows.listAnswers !== turn.state.follows.listAnswers;
+  const isNew = follows.answeredCall !== turn.state.follows.answeredCall;
   const isLost = result.status === "no_list";
   settle(turn, "list", isNew ? Infinity : call, !(isLost && attempt.list.whole));
   if (!isNew) return;
