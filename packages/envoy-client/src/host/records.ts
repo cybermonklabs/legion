@@ -1,5 +1,7 @@
+import { randomUUID } from "node:crypto";
 import { lazyList, lazySchema } from "@legion/contracts/lazy-schema";
 import { z } from "zod";
+import type { DeliveryReplyArgs } from "../delivery";
 import type { HandledIdentity, PersonIdentity, WordsKey } from "./identity";
 import {
   attemptKey,
@@ -7,6 +9,7 @@ import {
   effectTime,
   HandledIdentitySchema,
   heldOf,
+  isSameMessage,
   namesOf,
   PersonIdentitySchema,
   repeats,
@@ -30,6 +33,9 @@ export type PersonRowAttribution = PersonIdentity & {
   readonly runId?: string | undefined;
   readonly takeId?: string | undefined;
   readonly contentDigest?: string | undefined;
+  readonly queueAt?: number | undefined;
+  readonly queueOutcome?: "queued" | "refused" | "not-known" | undefined;
+  readonly clientId?: string | undefined;
 };
 export type RowReference = {
   readonly binding: Binding;
@@ -89,6 +95,7 @@ export type NoDisplayOutcome =
       readonly shown: false;
       readonly reason: string;
       readonly knownToDispatch?: true | undefined;
+      readonly heldElsewhere?: true | undefined;
     }
   | { readonly kind: "stop-not-known"; readonly shown: false; readonly answer: DispatchAnswer };
 export type LegacyEvidence =
@@ -168,6 +175,16 @@ export type FollowPayload =
       readonly added: FollowLists;
       readonly removed: FollowLists;
     };
+export type Debt =
+  | { readonly kind: "card"; readonly subject: string; readonly raw: string }
+  | {
+      readonly kind: "answer";
+      readonly key: string;
+      readonly reply: DeliveryReplyArgs;
+      readonly mayBeStored?: true | undefined;
+    }
+  | { readonly kind: "none"; readonly movedTo?: string | undefined };
+export type OwedPayload = { readonly identity: HandledIdentity; readonly debt: Debt };
 export type HostRecordPayloads = {
   readonly initialization: InitializationPayload;
   readonly completion: CompletionPayload;
@@ -176,6 +193,7 @@ export type HostRecordPayloads = {
     readonly identity: HandledIdentity;
     readonly acceptedAt: number;
     readonly stoppedAt?: number | undefined;
+    readonly takenAt?: number | undefined;
   };
   readonly "hand-over": { readonly identity: HandledIdentity };
   readonly "command-state": CommandPayload;
@@ -183,6 +201,7 @@ export type HostRecordPayloads = {
     | { readonly attribution: PersonRowAttribution }
     | { readonly row: RowReference }
   );
+  readonly owed: OwedPayload;
   readonly gap: { readonly gapId: string; readonly effect: DurableEffect; readonly detail: string };
   readonly "follow-change": FollowPayload;
   readonly "relay-position": {
@@ -201,6 +220,17 @@ export type HostRecordPayloads = {
       | undefined;
   };
   readonly "session-thread": { readonly thread: string };
+  readonly "queued-input": {
+    readonly identity: HandledIdentity;
+    readonly thread: string;
+    readonly digest: string;
+    readonly clientId?: string | undefined;
+    readonly process: {
+      readonly pid: number;
+      readonly started?: string | undefined;
+      readonly generation?: string | undefined;
+    };
+  };
 };
 export type HostRecordKind = keyof HostRecordPayloads;
 export type HostRecord<K extends HostRecordKind = HostRecordKind> = {
@@ -242,6 +272,7 @@ export type RecordView = {
   readonly handOvers: readonly HandledIdentity[];
   readonly personRows: ReadonlyMap<WordsKey, RowReference>;
   readonly personAttributions: ReadonlyMap<WordsKey, PersonRowAttribution>;
+  readonly owed: readonly OwedPayload[];
   readonly gaps: ReadonlyMap<string, HostRecord<"gap">>;
   readonly relayPositions: ReadonlyMap<string, number>;
   readonly initialization?: InitializationPayload;
@@ -322,6 +353,9 @@ export const PersonRowAttributionSchema = /* @__PURE__ */ lazySchema(
       runId: text.optional(),
       takeId: text.optional(),
       contentDigest: digest.optional(),
+      queueAt: time.optional(),
+      queueOutcome: z.enum(["queued", "refused", "not-known"]).optional(),
+      clientId: text.optional(),
     })
 );
 export const RowReferenceSchema = /* @__PURE__ */ lazySchema("RowReferenceSchema", () =>
@@ -442,6 +476,7 @@ const answerOutcomes = /* @__PURE__ */ lazyList(
             shown: z.literal(false),
             reason: z.string(),
             knownToDispatch: z.literal(true).optional(),
+            heldElsewhere: z.literal(true).optional(),
           })
           .passthrough()
       ),
@@ -580,6 +615,26 @@ export const FollowPayloadSchema = /* @__PURE__ */ lazySchema("FollowPayloadSche
       .passthrough(),
   ])
 );
+const DebtSchema = /* @__PURE__ */ lazySchema("DebtSchema", () =>
+  z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("card"), subject: text, raw: text }).passthrough(),
+    z
+      .object({
+        kind: z.literal("answer"),
+        key: text,
+        reply: z
+          .object({
+            body: z.string().optional(),
+            error: z.string().optional(),
+            followUp: z.boolean().optional(),
+          })
+          .passthrough(),
+        mayBeStored: z.literal(true).optional(),
+      })
+      .passthrough(),
+    z.object({ kind: z.literal("none"), movedTo: text.optional() }).passthrough(),
+  ])
+);
 const envelope = {
   format: z.literal(1),
   required: z.boolean(),
@@ -626,6 +681,7 @@ const recordSchemas: Readonly<Record<HostRecordKind, z.ZodType>> = {
             identity: HandledIdentitySchema,
             acceptedAt: time,
             stoppedAt: time.optional(),
+            takenAt: time.optional(),
           })
           .passthrough(),
       })
@@ -656,6 +712,15 @@ const recordSchemas: Readonly<Record<HostRecordKind, z.ZodType>> = {
             .object({ identity: HandledIdentitySchema, attribution: PersonRowAttributionSchema })
             .passthrough(),
         ]),
+      })
+      .passthrough()
+  ),
+  owed: /* @__PURE__ */ lazySchema("OwedRecordSchema", () =>
+    z
+      .object({
+        ...envelope,
+        kind: z.literal("owed"),
+        payload: z.object({ identity: HandledIdentitySchema, debt: DebtSchema }).passthrough(),
       })
       .passthrough()
   ),
@@ -712,6 +777,29 @@ const recordSchemas: Readonly<Record<HostRecordKind, z.ZodType>> = {
       })
       .passthrough()
   ),
+  "queued-input": /* @__PURE__ */ lazySchema("QueuedInputRecordSchema", () =>
+    z
+      .object({
+        ...envelope,
+        kind: z.literal("queued-input"),
+        payload: z
+          .object({
+            identity: HandledIdentitySchema,
+            thread: text,
+            digest: text,
+            clientId: text.optional(),
+            process: z
+              .object({
+                pid: z.number().int().positive(),
+                started: text.optional(),
+                generation: z.string().optional(),
+              })
+              .passthrough(),
+          })
+          .passthrough(),
+      })
+      .passthrough()
+  ),
 };
 
 const optionalEnvelope = z
@@ -727,8 +815,42 @@ const optionalEnvelope = z
   })
   .passthrough();
 
+const kinds: Readonly<Record<HostRecordKind, "required" | "optional">> = {
+  initialization: "required",
+  completion: "required",
+  "display-confirmed": "required",
+  "acceptance-attempt": "required",
+  "hand-over": "optional",
+  "command-state": "required",
+  "person-row": "required",
+  owed: "optional",
+  gap: "required",
+  "follow-change": "required",
+  "relay-position": "required",
+  "session-thread": "optional",
+  "queued-input": "optional",
+};
+
 function isRecordKind(kind: string): kind is HostRecordKind {
   return Object.hasOwn(recordSchemas, kind);
+}
+
+export function hostRecord<Kind extends HostRecordKind>(
+  binding: Binding,
+  kind: Kind,
+  payload: HostRecordPayloads[Kind],
+  recordedAt: number,
+  id: string = randomUUID()
+): HostRecord<Kind> {
+  return {
+    format: 1,
+    required: kinds[kind] === "required",
+    ...binding,
+    id,
+    recordedAt,
+    kind,
+    payload,
+  } as HostRecord<Kind>;
 }
 
 export function sameBinding(left: Binding, right: Binding): boolean {
@@ -851,6 +973,7 @@ export function createRecordProjection(binding: Binding): RecordProjection {
   const handOvers: HandledIdentity[] = [];
   const personRows = new Map<WordsKey, RowReference>();
   const personAttributions = new Map<WordsKey, PersonRowAttribution>();
+  const owed: OwedPayload[] = [];
   const gaps = new Map<string, HostRecord<"gap">>();
   const relayPositions = new Map<string, number>();
   const ids = new Map<string, string>();
@@ -872,6 +995,23 @@ export function createRecordProjection(binding: Binding): RecordProjection {
     if (previous === "answered") return;
     if (previous !== undefined && previous !== "queued" && state === "queued") return;
     commands.set(key, command);
+  };
+  const endOwed = (ends: (held: HandledIdentity) => boolean) => {
+    const at = owed.findIndex(({ identity }) => ends(identity));
+    if (at !== -1) owed.splice(at, 1);
+  };
+  const setOwed = (next: OwedPayload) => {
+    const { identity, debt } = next;
+    const isCompleted = namesOf(identity).some(({ text }) =>
+      completionsByName
+        .get(text)
+        ?.some((completion) => repeats(heldOf(completion), identity, Infinity))
+    );
+    const isSame = (held: HandledIdentity) => isSameMessage(held, identity);
+    if (debt.kind === "none" || isCompleted) return endOwed(isSame);
+    const at = owed.findIndex((earlier) => isSame(earlier.identity));
+    if (at === -1) owed.push(next);
+    else owed[at] = next;
   };
   const indexOutcome = (completion: ProjectedCompletion) => {
     const { identity, outcome } = completion;
@@ -919,6 +1059,7 @@ export function createRecordProjection(binding: Binding): RecordProjection {
           else named.push(completion);
         }
         indexOutcome(completion);
+        endOwed((held) => repeats(heldOf(completion), held, Infinity));
         break;
       }
       case "display-confirmed": {
@@ -953,6 +1094,9 @@ export function createRecordProjection(binding: Binding): RecordProjection {
         else personAttributions.set(key, record.payload.attribution);
         break;
       }
+      case "owed":
+        setOwed(record.payload);
+        break;
       case "gap":
         if (!gaps.has(record.payload.gapId)) gaps.set(record.payload.gapId, record);
         break;
@@ -979,6 +1123,7 @@ export function createRecordProjection(binding: Binding): RecordProjection {
       handOvers,
       personRows,
       personAttributions,
+      owed,
       gaps,
       relayPositions,
       ...(initialization === undefined ? {} : { initialization }),

@@ -10,11 +10,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 type DocumentTestHooks interface {
 	ResidentRooms() []string
-	AskBlockAttributes(ctx context.Context, artifactID string) (map[string]map[string]any, error)
+	AskBlockAttributes(ctx context.Context, artifactID string) (map[string]pmdoc.BlockValues, error)
 	RoomCounters(artifactID string) (docs.RoomCounters, error)
 	HoldVerdicts(artifactID string) ([]docs.HoldVerdict, error)
 	YjsState(ctx context.Context, artifactID string) (docs.YjsState, error)
@@ -55,7 +56,7 @@ func WriteDocumentTestHookError(w http.ResponseWriter, r *http.Request, err erro
 	case errors.Is(err, docs.ErrTestHooksOff):
 		WriteError(w, r, apicode.TestHooksOff, err.Error())
 	case errors.Is(err, docs.ErrLiveWritePausePoint):
-		WriteError(w, r, apicode.PausePointInput, err.Error()+`; want "after-first-append" or "after-commit"`)
+		WriteError(w, r, apicode.PausePointInput, err.Error()+`; want "before-lock", "after-first-append" or "after-commit"`)
 	case errors.Is(err, docs.ErrSocketPausePoint):
 		WriteError(w, r, apicode.PausePointInput, err.Error()+`; want "before-token" or "after-token-read"`)
 	case errors.Is(err, docs.ErrWritePausePoint):
