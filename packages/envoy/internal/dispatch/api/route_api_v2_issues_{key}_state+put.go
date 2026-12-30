@@ -3,7 +3,6 @@ package api
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -32,11 +31,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"stale, 404 ISSUE_NOT_FOUND.",
 		Handler:  (&server{Server: s}).putIssueStateV2,
 		Resource: "state", Kind: core.KindStateForAPI,
-		Body: core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]any{
-			"triage": issues.StateInput{}, "icebox": issues.StateInput{}, "backlog": issues.StateInput{},
-			"todo": issues.StateInput{}, "in_progress": issues.StateInput{}, "testing": issues.StateInput{},
-			"needs_review": issues.StateInput{}, "retro": issues.StateInput{}, "done": issues.StateInput{},
-		}},
+		Body: core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: issueStateArms()},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: core.StatusChangeAnswer{},
 			Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: core.ParentStatusConflictBody{}}},
