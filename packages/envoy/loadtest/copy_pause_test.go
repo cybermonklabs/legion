@@ -174,6 +174,7 @@ func TestAResumeRefusesAPauseThatLeftATriggerOn(t *testing.T) {
 				{"copyBoundaryTriggers", pauseLaunchTrigger},
 				{"copyOwedTriggers", "artifact_reviews.check_states_owe_verification_approval"},
 				{"copyReviewPinTriggers", "artifact_reviews.artifact_reviews_content_sha256_insert"},
+				{"copyStepOrderTriggers", "workflow_nodes.workflow_step_node_insert"},
 				{"copyWrittenVersionTriggers, asks", "asks.asks_written_version"},
 				{"copyWrittenVersionTriggers, comments", "comments.comments_written_version"},
 			} {
