@@ -57,6 +57,7 @@ A replayed issue or status change leaves out a parent or a priority source that 
 
 The privacy acknowledgement, `PUT /api/v2/projects/{key}/privacy-state/acks/{store}`, runs unkeyed: each retry must check again whether the revision it names is still the project's open privacy preparation, and a stored answer would skip that check.
 A replay of a stored success of a command run's plan review or reversal checks ownership and visibility again and answers `GOING_PLAN_NOT_FOUND` or `GOING_RUN_NOT_FOUND` where a part has become hidden, because the stored answer could show it.
+A replay of a stored issue create asks again whether the caller may create in the issue's project, and answers 404 `NOT_FOUND` where it may not, for the same reason.
 A replay of a status change leaves out of `changed` each issue that the present caller may not see, because a token for fewer projects can repeat the write of its person.
 A replayed refusal of such a write keeps its code, and its text names only issues that the present caller may see.
 Dispatch makes these cuts when it reads the stored answer, so the person's own repeat is still the first answer.
