@@ -173,7 +173,9 @@ go_library(
         "registration_path.go",
         "registration_refusals.go",
         "relay_answered.go",
+        "relay_capture.go",
         "relay_ci_copy.go",
+        "relay_lineage.go",
         "relay_log.go",
         "relay_moves.go",
         "relay_receipt.go",
@@ -1014,6 +1016,7 @@ go_test(
         "lease_receive_test.go",
         "lease_record_test.go",
         "lease_recovery_test.go",
+        "lease_relay_inbox_test.go",
         "lease_start_rule_test.go",
         "lease_test.go",
         "left_out_cache_test.go",
@@ -1066,6 +1069,7 @@ go_test(
         "multiprocess_handback_test.go",
         "multiprocess_harness_test.go",
         "multiprocess_machine_signin_test.go",
+        "multiprocess_node_loss_scale_test.go",
         "multiprocess_replaced_connection_test.go",
         "multiprocess_state_test.go",
         "multiprocess_takeover_test.go",
@@ -1180,6 +1184,7 @@ go_test(
         "registration_refusals_live_test.go",
         "registration_refusals_test.go",
         "relay_answered_test.go",
+        "relay_capture_test.go",
         "relay_detach_wait_test.go",
         "relay_frame_header_test.go",
         "relay_log_live_test.go",
@@ -1207,6 +1212,7 @@ go_test(
         "relay_socket_scope_test.go",
         "relay_socket_test.go",
         "relay_stored_subject_test.go",
+        "relay_term_end_test.go",
         "relay_too_large_fixture_test.go",
         "relay_too_large_notice_test.go",
         "relay_too_large_outcomes_test.go",
@@ -1861,23 +1867,6 @@ go_test_part(
         ),
     ]
 ]
-
-# keep
-go_test_part(
-    name = "listener_multiprocess_node_loss_idle_test",
-    size = "medium",
-    of = "listener_multiprocess_state_test",
-    args = [
-        "-test.run",
-        anchored(["TestTwoPodsANodeLossTakesNoMessageOfAnIdleSession"]),
-    ],
-    deadline = 150,
-    shared = True,
-    tags = [
-        "exclusive-if-local",
-        "x86_64",
-    ],
-)
 
 # keep
 go_tagged_test(

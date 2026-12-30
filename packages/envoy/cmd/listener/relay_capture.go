@@ -27,7 +27,8 @@ const (
 // relayCapture holds what the server delivers on the relay inbox of the lease's lineage, the
 // inbox each holder of the lease pulls every session consumer of this machine on: the token of the
 // lease record's relay_inbox (leaseStatus.RelayInbox), as
-// <connection's inbox prefix>.<token>.<consumer>. It subscribes to the inbox of each consumer of a
+// <connection's inbox prefix>.<token>.<consumer>, below which each pull request replies on a
+// subject of its own (bus.PullInbox). It subscribes below the inbox of each consumer of a
 // session that the registry places on this machine, on the pod that holds the lease and on its
 // standby alike, and keeps for each the copies of the last relayCaptureDepth deliveries, none older
 // than the consumers' ack wait, at most relayCaptureBytes of them in all.

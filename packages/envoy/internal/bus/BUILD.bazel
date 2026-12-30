@@ -372,6 +372,7 @@ go_test(
         "send_core_reconnect_test.go",
         "sequence_presence_test.go",
         "service_token_test.go",
+        "session_adopt_test.go",
         "session_consumer_cut_test.go",
         "session_consumer_data_loss_test.go",
         "session_consumer_delete_past_end_test.go",

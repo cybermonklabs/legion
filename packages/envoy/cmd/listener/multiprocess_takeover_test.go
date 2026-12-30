@@ -115,6 +115,44 @@ func mpAwaitAfterRenewal(t *testing.T, publisher *mpPublisher, moment time.Durat
 // back after the 60 s ack wait, behind the second.
 func TestTwoPodsANodeLossTakesNoMessageOfAnIdleSession(t *testing.T) {
 	// Not parallel: every message must reach its session within mpHardBound (15 s) of the loss.
+	mpIdleSessionsTakenOver(t, mpNodeLoss)
+}
+
+// The active pod is sent SIGTERM while its sessions are idle, as a rolling deploy does: it hands
+// the lease back, and the relay requests it leaves take messages until they expire. Each message
+// must reach its session as across a node loss.
+func TestTwoPodsAHandBackTakesNoMessageOfAnIdleSession(t *testing.T) {
+	// Not parallel: every message must reach its session within mpHardBound (15 s) of the SIGTERM.
+	mpIdleSessionsTakenOver(t, mpHandBack)
+}
+
+type mpTakeOver int
+
+const (
+	mpNodeLoss mpTakeOver = iota
+	mpHandBack
+)
+
+// begin loses pod's node, or sends it SIGTERM.
+func (k mpTakeOver) begin(t *testing.T, pod *mpPod) {
+	t.Helper()
+	if k == mpHandBack {
+		pod.Terminate(t)
+		return
+	}
+	t.Cleanup(pod.relay.freeze())
+}
+
+// end waits for pod to exit where it was sent SIGTERM.
+func (k mpTakeOver) end(t *testing.T, pod *mpPod) {
+	t.Helper()
+	if k == mpHandBack {
+		pod.WaitExit(t, "SIGTERM")
+	}
+}
+
+func mpIdleSessionsTakenOver(t *testing.T, kind mpTakeOver) {
+	t.Helper()
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	a, b := mpStartPair(t, binary, uri)
@@ -132,10 +170,12 @@ func TestTwoPodsANodeLossTakesNoMessageOfAnIdleSession(t *testing.T) {
 		info, err := publisher.client.JS().ConsumerInfo(bus.Stream, consumer)
 		return err == nil && info.NumWaiting == 1 && info.NumAckPending == 0
 	})
+	pulls := mpWatchPulls(t, publisher.client.Conn)
 
-	var thaw func()
-	lost := publisher.quiesce(t, serving, func() { thaw = a.relay.freeze() })
-	t.Cleanup(thaw)
+	lost := publisher.quiesce(t, serving, func() {
+		pulls.from(time.Now())
+		kind.begin(t, a)
+	})
 	stop := publisher.every(100*time.Millisecond, sessions...)
 	mpWaitActive(t, b, mpHardBound)
 	active := time.Now()
@@ -148,11 +188,13 @@ func TestTwoPodsANodeLossTakesNoMessageOfAnIdleSession(t *testing.T) {
 	t.Logf("%s was active %s after the loss; %d messages went to %d sessions", b.instance, active.Sub(lost).Round(time.Millisecond), len(messages), len(sessions)+1)
 	testwait.Holds(mpHardBound, 100*time.Millisecond, func() bool { return serving.tookAll(messages) })
 	t.Log(serving.deliveryTable(messages, mpHardBound, lost))
+	t.Log(pulls.table(append(sessions, quiet)))
 	serving.awaitAll(t, messages, time.Second)
 	serving.requireWithin(t, messages, mpHardBound, lost)
 	serving.requireOrder(t, messages)
 	serving.requireOnceFor(t, messages, mpQuiet)
 	mpRequirePublishesWithin(t, messages, time.Second)
+	kind.end(t, a)
 }
 
 // deliveryTable is one line of what the session took of messages: how many reached it later than

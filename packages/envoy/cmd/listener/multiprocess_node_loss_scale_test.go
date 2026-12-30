@@ -14,6 +14,9 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/listenertest"
@@ -33,6 +36,18 @@ const mpNodeLossSessions = "ENVOY_TEST_NODE_LOSS_SESSIONS"
 // whichever is later, and no publish of either client may take a second: a take-over that writes
 // each session's consumer again makes the servers' disks the queue of both.
 func TestTwoPodsANodeLossAtScaleTakesNoMessageOfAnIdleSession(t *testing.T) {
+	mpIdleSessionsAtScaleTakenOver(t, mpNodeLoss)
+}
+
+// The active pod of the same pair is sent SIGTERM, as a rolling deploy does, while
+// ENVOY_TEST_NODE_LOSS_SESSIONS sessions are idle; each message must reach its session as across
+// a node loss.
+func TestTwoPodsAHandBackAtScaleTakesNoMessageOfAnIdleSession(t *testing.T) {
+	mpIdleSessionsAtScaleTakenOver(t, mpHandBack)
+}
+
+func mpIdleSessionsAtScaleTakenOver(t *testing.T, kind mpTakeOver) {
+	t.Helper()
 	count, err := strconv.Atoi(os.Getenv(mpNodeLossSessions))
 	if err != nil || count <= 0 {
 		t.Skipf("%s is not a positive count of sessions", mpNodeLossSessions)
@@ -113,9 +128,11 @@ func TestTwoPodsANodeLossAtScaleTakesNoMessageOfAnIdleSession(t *testing.T) {
 		}
 	}()
 	time.Sleep(3 * time.Second)
+	pulls := mpWatchPulls(t, publisher.client.Conn)
 
 	lost := time.Now()
-	t.Cleanup(a.relay.freeze())
+	pulls.from(lost)
+	kind.begin(t, a)
 	stop := publisher.every(10*time.Millisecond, sessions...)
 	mpWaitActive(t, b, mpHardBound)
 	active := time.Since(lost)
@@ -130,6 +147,7 @@ func TestTwoPodsANodeLossAtScaleTakesNoMessageOfAnIdleSession(t *testing.T) {
 		count, registered.Round(100*time.Millisecond), b.instance, active.Round(time.Millisecond),
 		strings.Count(b.Output.String(), "a relay restart makes the session's consumer again"))
 	t.Log(serving.deliveryTable(messages, mpHardBound, lost))
+	t.Log(pulls.table(sessions))
 	storedMu.Lock()
 	t.Logf("the other client's longest publish took %s; %d of its publishes failed", storedMax.Round(time.Millisecond), storedFailed)
 	if storedMax > time.Second || storedFailed > 0 {
@@ -140,6 +158,61 @@ func TestTwoPodsANodeLossAtScaleTakesNoMessageOfAnIdleSession(t *testing.T) {
 	serving.requireOrder(t, messages)
 	serving.requireOnceFor(t, messages, mpQuiet)
 	mpRequirePublishesWithin(t, messages, time.Second)
+	kind.end(t, a)
+}
+
+// mpPullWatch notes for each session consumer when the first pull request after a moment reached
+// the servers: a take-over is over for a session once its new holder pulls on its consumer.
+type mpPullWatch struct {
+	mu    sync.Mutex
+	since time.Time
+	first map[string]time.Time
+}
+
+func mpWatchPulls(t *testing.T, conn *natsgo.Conn) *mpPullWatch {
+	t.Helper()
+	w := &mpPullWatch{first: map[string]time.Time{}}
+	sub, err := conn.Subscribe("$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+".*", func(msg *natsgo.Msg) {
+		at := time.Now()
+		name := msg.Subject[strings.LastIndexByte(msg.Subject, '.')+1:]
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if _, seen := w.first[name]; !seen && !w.since.IsZero() && !at.Before(w.since) {
+			w.first[name] = at
+		}
+	})
+	if err != nil {
+		t.Fatalf("watch the pull requests: %v", err)
+	}
+	if err := conn.Flush(); err != nil {
+		t.Fatalf("flush the pull requests' watch: %v", err)
+	}
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	return w
+}
+
+// from begins the watch at at.
+func (w *mpPullWatch) from(at time.Time) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.since, w.first = at, map[string]time.Time{}
+}
+
+// table is one line: of how many of sessions' consumers a pull request came after the watch began,
+// and how long after it the last of those came.
+func (w *mpPullWatch) table(sessions []string) string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	pulled := 0
+	var last time.Duration
+	for _, sessionID := range sessions {
+		name, _ := bus.SessionConsumerName(sessionID)
+		if at, ok := w.first[name]; ok {
+			pulled++
+			last = max(last, at.Sub(w.since))
+		}
+	}
+	return fmt.Sprintf("take-over table: pulled=%d of %d last_pull=%s", pulled, len(sessions), last.Round(time.Millisecond))
 }
 
 func mpStartUngrantedPod(t *testing.T, binary, dial, instance string) *mpPod {
