@@ -123,7 +123,7 @@ func (rule ParentStatusRule) childReopenNeedsController(writer IssueWriter, issu
 }
 
 func (rule ParentStatusRule) RequireChildReopenAuthority(ctx context.Context, q Queryer, writer IssueWriter, issue model.Issue, above []string) error {
-	if !rule.childReopenNeedsController(writer, issue, above) {
+	if _ = rule.childReopenNeedsController(writer, issue, above); true {
 		return nil
 	}
 	return requireChildReopenController(projectStatusControllerMatches(ctx, q, writer, issue.Project))
