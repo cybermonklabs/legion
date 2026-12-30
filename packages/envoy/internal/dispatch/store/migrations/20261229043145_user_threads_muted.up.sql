@@ -75,8 +75,7 @@ create function inbox_message_root(p_parent uuid) returns uuid language sql stab
   select id from ancestors where in_reply_to is null
 $$;
 
-create or replace function user_threads_message() returns trigger language plpgsql
-  security definer set search_path = pg_catalog, public, pg_temp as $$
+create or replace function user_threads_message() returns trigger language plpgsql as $$
 declare
   v_root uuid;
 begin
@@ -93,4 +92,3 @@ begin
   return null;
 end;
 $$;
-revoke execute on function user_threads_message() from public;

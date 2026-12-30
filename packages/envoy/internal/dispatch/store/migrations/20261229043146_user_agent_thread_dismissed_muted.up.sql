@@ -10,8 +10,7 @@ begin
 end
 $$;
 
-create or replace function user_agent_thread_dismissed_clear() returns trigger language plpgsql
-  security definer set search_path = pg_catalog, public, pg_temp as $$
+create or replace function user_agent_thread_dismissed_clear() returns trigger language plpgsql as $$
 declare
   v_root uuid;
   v_target text;
@@ -33,4 +32,3 @@ begin
   return null;
 end;
 $$;
-revoke execute on function user_agent_thread_dismissed_clear() from public;
