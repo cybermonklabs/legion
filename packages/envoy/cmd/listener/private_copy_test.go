@@ -683,6 +683,44 @@ func TestAListFromACopyThatLacksAStoredProjectNeverCounts(t *testing.T) {
 	}
 }
 
+// TestAProjectStoredDuringAListingIsReadAtTheNextLook: NEXT is stored after the leader listed the keys and before
+// the listener read them all, so the list lacks it. That list stands for the state from before it, so the next
+// look, within the 3 seconds in which a full reading stands, finds that the stream moved and reads every key.
+func TestAProjectStoredDuringAListingIsReadAtTheNextLook(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	js, err := testnats.Connect(t, url).JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bucket := createSyncedBucket(t, js)
+	if _, err := bucket.Put("PRIV", []byte("private")); err != nil {
+		t.Fatal(err)
+	}
+	reads := bustest.StartUnreadableKeys(t, url, bus.PrivateProjectsBucket)
+	conn := testnats.Connect(t, reads.URL())
+	var stored sync.Once
+	reads.Before(func(bustest.StoredRead) {
+		stored.Do(func() {
+			if _, err := bucket.Put("NEXT", []byte("private")); err != nil {
+				t.Errorf("store NEXT during the listing: %v", err)
+			}
+		})
+	})
+	now := time.Now()
+	copied := newPrivateProjects(func() *natsgo.Conn { return conn }, logging.New("test"))
+	copied.now = func() time.Time { return now }
+	copied.refresh(t.Context())
+	if projects, ok := copied.current(); !ok || !slices.Equal(projects, []string{"PRIV"}) {
+		t.Fatalf("control: the first list is %v (usable %t), want PRIV, from before NEXT was stored", projects, ok)
+	}
+	now = now.Add(privateProjectsRefresh)
+	copied.refresh(t.Context())
+	if projects, ok := copied.current(); !ok || !slices.Equal(projects, []string{"NEXT", "PRIV"}) {
+		t.Errorf("at the next look the listener holds %v (usable %t), want NEXT and PRIV", projects, ok)
+	}
+}
+
 // TestAListFromBeforeTheStateExtendsNothing: the leader's state holds a write that the listener's list lacks. A
 // former leader, which does not know it yet, answers each question for the keys with the list from before that
 // write. The full readings fail, and the list ends after 30 seconds.
