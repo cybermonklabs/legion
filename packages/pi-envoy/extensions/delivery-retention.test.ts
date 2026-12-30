@@ -38,7 +38,8 @@ test.each(BOUNDARY)(
           return reply.promise;
         },
       });
-      let elapsed = 0;
+      const startedAt = Math.ceil(performance.now());
+      let elapsed = startedAt;
       const monotonic = spyOn(performance, "now").mockImplementation(() => elapsed);
       try {
         await onPassClock(async (clock) => {
@@ -52,7 +53,7 @@ test.each(BOUNDARY)(
           );
           expect(host.settled(inbox)).toEqual(["nak"]);
 
-          elapsed = BEFORE_TRANSITION;
+          elapsed = startedAt + BEFORE_TRANSITION;
           reply.resolve({ replyText: answer });
           await clock.wait(
             "Dispatch to store the answer",
