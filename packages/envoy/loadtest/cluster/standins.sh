@@ -480,7 +480,7 @@ stub_embed_describe() {
   if [ -n "$file" ]; then
     { sum=$(sha256_of "$file") && lines=$(awk 'END { print NR }' "$file"); } || die "$1: could not read --embed-query-delays '$file'"
     # shellcheck disable=SC2016 # $sum and $lines are jq's variables
-    described=$(jq -c --arg sum "$sum" --argjson lines "$lines" '.embed.query_delays = {sha256: $sum, lines: $lines}' <<<"$described") || return 1
+    :
   fi
   printf '%s\n' "$described"
 }
