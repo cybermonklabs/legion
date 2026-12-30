@@ -66,7 +66,11 @@ func TestTextAgesCarriedForwardEqualTheReadFromTheNewest(t *testing.T) {
 				if err != nil {
 					t.Fatalf("read the ages at version %d in one step: %v", version, err)
 				}
-				for name, ages := range map[string]TextAges{"carried": next, "read in one step": whole} {
+				respelled, err := ReadTextAges(ctx, tx, versions.HeadForm, artifact, before, version, TextAges{Before: before, Version: version})
+				if err != nil {
+					t.Fatalf("read the ages at version %d after those of another schema: %v", version, err)
+				}
+				for name, ages := range map[string]TextAges{"carried": next, "read in one step": whole, "read after those of another schema": respelled} {
 					since, at := ages.textSince(version, versionAt, bodies)
 					for index := range bodies {
 						if since[index] != wantSince[index] || !at[index].Equal(wantAt[index]) {
