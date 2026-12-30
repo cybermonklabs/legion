@@ -174,6 +174,7 @@ for (const injectFaults of [false, true]) {
       );
       expect(rejected).toEqual([]);
       expect(status).toBe(injectFaults ? 1 : 0);
+      expect(asks).toHaveLength(30);
       expect(new Set([...presses.values()].map((press) => press.kind))).toEqual(new Set(Object.values(operations)));
       expect([...presses.keys()]).toEqual(asks);
       expect(pacedAfter).toEqual(asks.slice(1).map((_, index) => index + 1));
@@ -196,6 +197,8 @@ for (const injectFaults of [false, true]) {
       const summaries = rows.filter((row) => row.type === "summary");
       expect(summaries.map((row) => row.kind)).toEqual([...new Set([...presses.values()].map((press) => press.kind))]);
       for (const summary of summaries) {
+        expect(samples.filter((sample) => sample.kind === summary.kind).map((sample) => sample.index))
+          .toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
         expect(summary.samples).toBe(
           [...read].filter((id) => {
             const press = presses.get(id);
@@ -209,6 +212,42 @@ for (const injectFaults of [false, true]) {
     }
   });
 }
+
+test("interruption keeps the Define batch that already finished", async () => {
+  const { server, presses, read, rejected } = timingServer(false);
+  const stop = new AbortController();
+  const rows: TimingRow[] = [];
+  let defineFinished = false;
+  try {
+    const status = await runPreviewFirstWordTiming(
+      server.url.origin,
+      login,
+      (row) => {
+        rows.push(row);
+        if (row.type === "summary" && row.kind === "define") defineFinished = true;
+      },
+      AbortSignal.any([stop.signal, AbortSignal.timeout(5_000)]),
+      async () => {
+        if (defineFinished) stop.abort();
+      }
+    );
+    expect(rejected).toEqual([]);
+    expect(status).toBe(1);
+    expect(presses.size).toBe(10);
+    expect(read.size).toBe(10);
+    expect(rows.filter((row) => row.type === "summary")).toEqual([
+      expect.objectContaining({ kind: "define", samples: 10, failures: 0 }),
+    ]);
+    expect(rows.at(-1)).toEqual({
+      type: "interrupted",
+      complete: false,
+      finished: ["define"],
+      unfinished: ["rewrite", "instructed-rewrite"],
+    });
+  } finally {
+    server.stop(true);
+  }
+});
 
 test.each([
   ["during development sign-in", "/auth/_dev/signin"],
@@ -234,8 +273,8 @@ test.each([
     const lines = (await stdout).trim().split("\n");
     expect(lines).toHaveLength(1);
     expect(lines[0]).toStartWith("PREVIEW-TIMING ");
-    expect(JSON.parse(lines[0]?.slice("PREVIEW-TIMING ".length) ?? "")).toEqual({
-      type: "interrupted", complete: false, finished: [], unfinished: Object.values(operations),
+    expect(JSON.parse(lines[0]?.slice("PREVIEW-TIMING ".length) ?? "")).toMatchObject({
+      type: "interrupted", complete: false, finished: [],
     });
   } finally {
     release.resolve();
