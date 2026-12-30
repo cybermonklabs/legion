@@ -363,8 +363,8 @@ func TestLoginLevelLoopKeepsTheDropsOfALeftQueue(t *testing.T) {
 	require.Equal(t, dropped, hub.countDropped())
 }
 
-// TestLoginLevelLoopTakesALateConnectForSilence delays the key past the sign-in timeout of a real
-// server, which then never judges it.
+// TestLoginLevelLoopTakesALateConnectForSilence keeps the key from a real server until its sign-in
+// timeout ends the connection, so the server never judges it.
 func TestLoginLevelLoopTakesALateConnectForSilence(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.StartConfig(t, "authorization { timeout: 0.2, users: [{ user: service, password: service }] }\n", nil, false)
@@ -385,17 +385,13 @@ func TestLoginLevelLoopTakesALateConnectForSilence(t *testing.T) {
 					return
 				}
 				defer func() { _ = server.Close() }()
-				go func() {
-					time.Sleep(500 * time.Millisecond)
-					_, _ = io.Copy(server, client)
-				}()
 				_, _ = io.Copy(client, server)
 				tried <- struct{}{}
 			}()
 		}
 	}()
 	hub, conn := hubOver(t, 1, func(*nats.Msg) {}, "nats://"+listener.Addr().String(), nats.UserInfo("service", "service"), nats.RetryOnFailedConnect(true),
-		nats.MaxReconnects(-1), nats.ReconnectWait(10*time.Millisecond), nats.IgnoreAuthErrorAbort())
+		nats.MaxReconnects(-1), nats.ReconnectWait(10*time.Millisecond), nats.IgnoreAuthErrorAbort(), nats.Timeout(time.Hour))
 	for range 5 {
 		testwait.Receive(t, "a try to end", tried)
 		_, connected, keyRefused := hub.Connection()
