@@ -491,13 +491,7 @@ func upsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 		}
 		return headWritten{}, nil
 	}
-	if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
-		return headWritten{}, markHeadNotStored(fmt.Errorf("lock the delivery evidence of %s#%d: %w", head.Repo, head.Number, err))
-	}
-	if err := lockHeadWrite(ctx, tx, head.Repo, head.Number); err != nil {
-		return headWritten{}, markHeadNotStored(fmt.Errorf("lock the head of %s#%d: %w", head.Repo, head.Number, err))
-	}
-	written, err := upsertPullRequestHeadLocked(ctx, tx, broker, head)
+	written, err := upsertPullRequestHeadInTx(ctx, tx, broker, head)
 	if err != nil {
 		return headWritten{}, err
 	}
@@ -521,16 +515,12 @@ type headWritten struct {
 }
 
 func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead) (headWritten, error) {
-	if err := lockHeadWrite(ctx, tx, head.Repo, head.Number); err != nil {
-		return headWritten{}, markHeadNotStored(err)
-	}
-	return upsertPullRequestHeadLocked(ctx, tx, broker, head)
-}
-
-func upsertPullRequestHeadLocked(ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead) (headWritten, error) {
 	seedsBranch := head.seedsBranch()
 	records := broker != nil && head.AttributionComplete && head.keep == nil
 	readIssue, readSource := head.IssueKey, head.AttributionSource
+	if err := lockHeadWrite(ctx, tx, head.Repo, head.Number); err != nil {
+		return headWritten{}, markHeadNotStored(err)
+	}
 	if err := endCommitPullReads(ctx, tx, head.Repo, head.HeadSHA); err != nil {
 		return headWritten{}, markHeadNotStored(err)
 	}
@@ -734,13 +724,6 @@ func (head PullRequestHead) seedsBranch() bool {
 	return head.State == "merged" && head.BaseRef != "" && head.MergeCommitSHA != ""
 }
 
-// AttributionEventType is the event a head write appends when a pull request's issue changes:
-// one on the issue the pull request left and one on the issue it reached, each carrying the
-// same payload, so either issue's timeline shows the whole move. A pull request that reaches an
-// issue from nobody appends one event, on the issue it reached, and one that is uncredited
-// appends one on the issue it left.
-const AttributionEventType = "issue.pull_request_attribution_changed"
-
 // AttributionEventActor writes every issue.pull_request_attribution_changed: a system actor,
 // since no person or session asked for the move — a link someone added, a branch GitHub
 // reported, or this build's own ranking of the sources decided it. Broker.Notify is false for a
@@ -749,29 +732,19 @@ const AttributionEventType = "issue.pull_request_attribution_changed"
 // event log carry it.
 var AttributionEventActor = model.Actor{Kind: "system", ID: "delivery-attribution"}
 
-// IssuePullRequestAttributionEventPayload is an issue.pull_request_attribution_changed event's
-// payload: the pull request (its repository, number and URL), the issue it left and the issue it
-// reached — either is null, never both — the attribution source that decided the new issue
-// (attributionSource, "none" where the pull request is now credited to nobody), and the actual
-// deciding input as non-empty reason text.
-type IssuePullRequestAttributionEventPayload struct {
-	Repo   string  `json:"repo"`
-	Number int     `json:"number"`
-	URL    string  `json:"url"`
-	From   *string `json:"from"`
-	To     *string `json:"to"`
-	Source string  `json:"source"`
-	Reason string  `json:"reason"`
-}
-
+// attributionMoveEvents are the events a head write appends when a pull request's issue changes:
+// one on the issue the pull request left and one on the issue it reached, each carrying the
+// same payload, so either issue's timeline shows the whole move. A pull request that reaches an
+// issue from nobody appends one event, on the issue it reached, and one that is uncredited
+// appends one on the issue it left.
 func attributionMoveEvents(repo string, number int, url string, from, to *string, source, reason string) []model.Event {
-	payload := IssuePullRequestAttributionEventPayload{
+	payload := model.IssuePullRequestAttributionEventPayload{
 		Repo: repo, Number: number, URL: url, From: from, To: to, Source: source, Reason: reason,
 	}
 	moves := make([]model.Event, 0, 2)
 	for _, issue := range []*string{from, to} {
 		if issue != nil {
-			moves = append(moves, model.Event{IssueKey: issue, Type: AttributionEventType, Actor: AttributionEventActor, Payload: payload})
+			moves = append(moves, model.IssuePullRequestAttributionChanged.New(model.Event{IssueKey: issue}, AttributionEventActor, payload))
 		}
 	}
 	return moves
@@ -872,7 +845,7 @@ func attributionBefore(ctx context.Context, db store.Queryer, repoFull string, n
 			order by e.seq desc limit 1)
 		from (select $1::text as repo, $2::int as number) pr
 		`+followedHeadJoin("pr")+`
-		`+recordRowJoin("pr"), repoFull, number, AttributionEventType).Scan(&headed, &headIssue, &headSource, &pullID, &recordIssue, &movedBy)
+		`+recordRowJoin("pr"), repoFull, number, model.IssuePullRequestAttributionChanged.Type()).Scan(&headed, &headIssue, &headSource, &pullID, &recordIssue, &movedBy)
 	if err != nil {
 		return creditBefore{}, fmt.Errorf("read what %s#%d is credited to: %w", repoFull, number, err)
 	}

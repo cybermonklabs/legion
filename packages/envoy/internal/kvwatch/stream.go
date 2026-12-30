@@ -120,10 +120,7 @@ func (w *Watcher) unread(generation uint64, sent time.Time) bool {
 
 func (w *Watcher) armProbe(generation uint64) {
 	w.clearProbeArm()
-	if w.probeInterval <= 0 {
-		return
-	}
-	w.probeTimer = w.after(w.probeInterval, func() { w.probe(generation) })
+	w.probeTimer = w.hooks.armProbe(w.after, w.probeInterval, func() { w.probe(generation) })
 }
 
 func (w *Watcher) probe(generation uint64) {
@@ -160,12 +157,5 @@ func (w *Watcher) confirmation(generation uint64) (wait <-chan struct{}, send bo
 	if w.confirmDone != nil {
 		return w.confirmDone, false
 	}
-	return nil, w.attemptedAt.IsZero() || now.Sub(w.attemptedAt) > w.confirmInterval()
-}
-
-func (w *Watcher) confirmInterval() time.Duration {
-	if w.probeInterval > 0 {
-		return w.probeInterval
-	}
-	return streamProbeInterval
+	return nil, w.attemptedAt.IsZero() || now.Sub(w.attemptedAt) > w.probeInterval
 }
