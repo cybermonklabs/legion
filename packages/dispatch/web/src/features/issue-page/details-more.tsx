@@ -16,6 +16,7 @@ import { primarySpec } from "../../api/issue-cache";
 import type { IssueDetails, UserState } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { useDelayedFocus } from "../../components/reader-acts";
+import { ListMoreControl } from "../../components/ShowMore";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { pageRowBorder } from "../../theme/classes";
 import { pageInkText } from "../../theme/shell-classes";
@@ -180,10 +181,11 @@ const PeopleRows = memo(function PeopleRows({
               subscribers={subscribers.rows}
               unsubscribing={writing}
             />
-            {subscriberPages.more(
-              subscribers.rows.length,
-              (index) => subscribersRow.current?.querySelectorAll("li")[index]
-            )}
+            <ListMoreControl
+              more={subscriberPages.more(subscribers.rows.length, {
+                entry: (index) => subscribersRow.current?.querySelectorAll("li")[index],
+              })}
+            />
           </>
         ) : null}
         {subscribers.error ? (
