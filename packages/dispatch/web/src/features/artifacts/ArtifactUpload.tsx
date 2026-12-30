@@ -369,7 +369,7 @@ export function DraftUploadStatus<Draft>({
         </p>
       ) : null}
       {showRefusal && upload.isError ? (
-        <div className="wrap-anywhere">
+        <div>
           <QueryError
             message={
               stoppedNote(upload, STOPPED_UPLOAD_WORDS.what, STOPPED_UPLOAD_WORDS.made) ??
