@@ -507,7 +507,6 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		}
 		return launch.Claim != ""
 	})
-	registerLaunch(t, d, launch)
 	var blockerFlow, childFlow struct {
 		Plan  *struct{} `json:"plan"`
 		Tasks []struct {
