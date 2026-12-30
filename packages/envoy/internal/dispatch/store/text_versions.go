@@ -122,7 +122,7 @@ func (v TextVersions) SQL() string {
                                             where a.artifact_id = v.spec_artifact_id and a.number = v.spec_version)`).Whole()
 	return `(select v.kind, v.id, v.issue_key, v.project_key, v.event_id, v.event_seq, v.started_at, v.body,
         v.spec_artifact_id, v.spec_version,
-        case when v.kind = 'issue'
+        case when v.kind = 'issue' and v.spec_version is not null and v.ended_at < 'infinity'
                   and (select s.spec_vector from public.search_text_versions_spec s
                         where s.id = v.id and s.event_seq = v.event_seq
                           and s.fill_token = (select f.token from public.search_text_versions_fill f where f.id = 1)) = 'version'

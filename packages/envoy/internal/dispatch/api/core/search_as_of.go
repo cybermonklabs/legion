@@ -402,13 +402,26 @@ func searchAsOfDocumentLegs(cut string) string {
 		searchRowFilters("i.status", "a.created_by", "v.created_at", searchSince))
 }
 
+func searchAsOfHeldDocuments(cut string) string {
+	held := func(words string) string {
+		return `select held.artifact_id, held.search, held.created_at from public.document_search held, q
+           where ` + searchAsOfQueryTree + words + ` and held.created_at <= ` + cut + `
+             and (case when $2 = '' then true else held.artifact_id in (select ours.id from public.artifacts ours where ours.project_key = $2) end)`
+	}
+	return `(
+          ` + held(` <> 'T' and held.search @@ `+searchAsOfQueryWords) + `
+          union all
+          ` + held(` = 'T'`) + `
+          offset 0)`
+}
+
 func searchAsOfDocumentsThen(cut, columns, issue, issueOfChanged, filters string) string {
 	return columns + `
-    from document_search v
+    from ` + searchAsOfHeldDocuments(cut) + ` v
     join artifacts a on a.id = v.artifact_id` + issue + `
     join projects p on p.key = a.project_key, q
    where a.kind = 'doc' and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
-     and v.search @@ q.tsq and ` + searchOneProject.ofReadable("p.key") + ` and v.created_at <= ` + cut + filters + `
+     and v.search @@ q.tsq and ` + searchOneProject.ofReadable("p.key") + filters + `
   union all
 ` + columns + `
     from q cross join document_search d
