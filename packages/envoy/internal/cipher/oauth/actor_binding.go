@@ -210,7 +210,6 @@ func (p *Provider) RenewActorBinding(w http.ResponseWriter, r *http.Request, tar
 		p.writeError(ctx, w, request, err)
 		return
 	}
-	p.sessionUseIssued(useNumber)
 	if err := p.tellPath(ctx, request, response, true); err != nil {
 		p.writeError(ctx, w, request, err)
 		return
@@ -258,13 +257,8 @@ func (p *Provider) renewActorBinding(ctx context.Context, id, jkt string, claims
 	if err := p.trackActorResponse(tx, b, response); err != nil {
 		return nil, nil, err
 	}
-	if err := p.guardSessionUse(tx, claims.Session, useNumber); err != nil {
-		_ = p.store.Rollback(tx)
-		p.recordFinalUseRefusal(ctx, claims.Session, useNumber, err)
+	if err := p.commitSessionUse(ctx, tx, claims.Session, useNumber); err != nil {
 		return nil, nil, err
-	}
-	if err := p.store.Commit(tx); err != nil {
-		return fail(err)
 	}
 	return request, response, nil
 }

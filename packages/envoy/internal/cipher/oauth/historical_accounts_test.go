@@ -5,7 +5,9 @@ import (
 	"net/http"
 	"slices"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -14,7 +16,9 @@ import (
 func TestHistoricalAccountSenderPagesRetriesAndResendsWithoutChangingOldRows(t *testing.T) {
 	t.Parallel()
 	h := newUsesHTTP(t)
+	clk := clocktest.New(time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC))
 	settings := h.settings(t)
+	settings.Clock = clk
 	f := newExchangeFixture(t, func(c *oauth.Config) { c.Uses = settings })
 	principals := []string{f.config.Registry.PodPrincipal(account)}
 	for i := range 500 {
@@ -65,14 +69,27 @@ func TestHistoricalAccountSenderPagesRetriesAndResendsWithoutChangingOldRows(t *
 	if !slices.Equal(got, principals) {
 		t.Fatal("mapping pass omitted retained principals")
 	}
-	if err := f.provider.SendSessionUses(t.Context()); err != nil {
-		t.Fatal(err)
+	read := len(batches)
+	sizes := func() []int {
+		all := h.messages()
+		defer func() { read = len(all) }()
+		return historicalPageSizes(all[read:])
+	}
+	f.sendsUses(t)
+	if got := sizes(); !slices.Equal(got, []int{0}) {
+		t.Fatalf("the message after the accounts carries %v of them, want none", got)
+	}
+	clk.Advance(5 * time.Minute)
+	f.sendsUses(t)
+	if got := sizes(); !slices.Equal(got, []int{500, 1}) {
+		t.Fatalf("five minutes later the accounts went as %v, want all again", got)
 	}
 	h.mu.Lock()
-	repeated := slices.Clone(h.batches[3:])
+	h.resets = 1
 	h.mu.Unlock()
-	if len(repeated) != 2 || len(repeated[0].HistoricalAccounts) != 500 || len(repeated[1].HistoricalAccounts) != 1 {
-		t.Fatalf("next pass did not restart: %v", historicalPageSizes(repeated))
+	f.sendsUses(t)
+	if got := sizes(); !slices.Equal(got, []int{0, 500, 1}) {
+		t.Fatalf("beside and after a reset the accounts went as %v, want all after it", got)
 	}
 	second := newFixtureOn(t, f.dsn, func(c *oauth.Config) {
 		c.Exchange = f.config
@@ -83,11 +100,8 @@ func TestHistoricalAccountSenderPagesRetriesAndResendsWithoutChangingOldRows(t *
 	if err := second.provider.SendSessionUses(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	h.mu.Lock()
-	restarted := slices.Clone(h.batches[5:])
-	h.mu.Unlock()
-	if len(restarted) != 2 || len(restarted[0].HistoricalAccounts) != 500 || len(restarted[1].HistoricalAccounts) != 1 {
-		t.Fatalf("new process did not resend: %v", historicalPageSizes(restarted))
+	if got := sizes(); !slices.Equal(got, []int{500, 1}) {
+		t.Fatalf("a new process sent the accounts as %v, want all", got)
 	}
 	var after string
 	if err := f.pool.QueryRow(t.Context(), `select payload::text from oauth_token_facts where kind='before_records'`).Scan(&after); err != nil || after != original {

@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -55,7 +56,7 @@ func TestBrokerStartupLastOnRequiresBothCompleteStreamsButKnownRenewalDoesNotWai
 		}
 		_ = json.NewEncoder(w).Encode(oauthwire.UseConfirmation{Confirmed: last, EffectiveOn: &on, BrokerNewest: batch.BrokerNewest,
 			OwnNewest: ownNewest, OwnUses: []oauthwire.OwnSessionUse{}, BrokerUses: []oauthwire.NumberedUse{}, SessionsToSeal: []string{},
-			BrokerComplete: true, OwnComplete: complete, SealsComplete: complete, NotHeldOwn: []int64{}, ConfirmedOwn: []int64{}, MissingOwn: []int64{}})
+			BrokerComplete: last == batch.BrokerNewest, OwnComplete: complete, SealsComplete: complete, ConfirmedOwn: []int64{}, MissingOwn: []int64{}})
 	}))
 	defer server.Close()
 	second := newFixtureOn(t, f.dsn, func(c *oauth.Config) {
@@ -147,6 +148,7 @@ func TestTwoBrokersLaterPageCannotIssueBeforeEarlierCommittedUse(t *testing.T) {
 		_, err := oauthstore.New(f.pool).RecordUse(t.Context(), oauthstore.CredentialUse("account:second", claims))
 		done <- err
 	}()
+	storetest.AwaitLockWaiters(t, f.pool, first, 1)
 	if err := first.Commit(t.Context()); err != nil {
 		t.Fatal(err)
 	}

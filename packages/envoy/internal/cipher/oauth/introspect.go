@@ -221,7 +221,7 @@ func introspectionAnswer(request oauth2.Requester, reader identity.Account) (oau
 		Registration: claims.Registration, Binding: claims.BindingID,
 	}
 	if claims.Session != "" {
-		answer.SessionUse = new(oauthstore.CredentialUse(session.GetUsername(), claims))
+		answer.SessionUse = new(oauthstore.SessionUse(session.GetUsername(), claims, session.Extra))
 	}
 	person := answer.Person
 	if person == "" {

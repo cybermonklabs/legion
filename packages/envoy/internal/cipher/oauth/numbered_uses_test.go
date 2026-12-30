@@ -3,8 +3,11 @@ package oauth_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -26,10 +30,13 @@ type usesHTTP struct {
 	blocked bool
 	on      bool
 	status  int
-	raw     string
+	answers []string
+	resets  int
+	gate    chan struct{}
 	batches []oauthwire.NumberedUses
 	arrived chan struct{}
 	server  *httptest.Server
+	account string
 }
 
 func newUsesHTTP(t *testing.T) *usesHTTP {
@@ -53,7 +60,14 @@ func newUsesHTTP(t *testing.T) *usesHTTP {
 			return
 		}
 		h.mu.Lock()
-		blocked, on, status, body := h.blocked, h.on, h.status, h.raw
+		blocked, on, status, gate, body := h.blocked, h.on, h.status, h.gate, ""
+		if len(h.answers) != 0 {
+			body = h.answers[len(h.batches)%len(h.answers)]
+		}
+		reset := h.resets > 0
+		if reset {
+			h.resets--
+		}
 		h.batches = append(h.batches, batch)
 		h.mu.Unlock()
 		select {
@@ -63,6 +77,9 @@ func newUsesHTTP(t *testing.T) *usesHTTP {
 		if blocked {
 			<-r.Context().Done()
 			return
+		}
+		if gate != nil {
+			<-gate
 		}
 		if status != 0 {
 			w.WriteHeader(status)
@@ -75,15 +92,19 @@ func newUsesHTTP(t *testing.T) *usesHTTP {
 		if n := len(batch.Uses); n > 0 {
 			last = batch.Uses[n-1].Number
 		}
+		complete := last == batch.BrokerNewest && !reset
+		if reset {
+			last = 0
+		}
 		confirmed := slices.Clone(batch.HeldOwn)
 		if confirmed == nil {
 			confirmed = []int64{}
 		}
 		_ = json.NewEncoder(w).Encode(oauthwire.UseConfirmation{
-			Confirmed: last, EffectiveOn: &on, OwnUses: []oauthwire.OwnSessionUse{}, BrokerUses: []oauthwire.NumberedUse{},
+			Confirmed: last, Reset: reset, EffectiveOn: &on, OwnUses: []oauthwire.OwnSessionUse{}, BrokerUses: []oauthwire.NumberedUse{},
 			SessionsToSeal: []string{}, OwnNewest: batch.OwnNewest, BrokerNewest: batch.BrokerNewest,
-			BrokerComplete: true, OwnComplete: true, SealsComplete: true,
-			NotHeldOwn: []int64{}, ConfirmedOwn: confirmed, MissingOwn: []int64{},
+			BrokerComplete: complete, OwnComplete: true, SealsComplete: true,
+			ConfirmedOwn: confirmed, MissingOwn: []int64{},
 		})
 	}))
 	t.Cleanup(h.server.Close)
@@ -92,11 +113,11 @@ func newUsesHTTP(t *testing.T) *usesHTTP {
 
 func (h *usesHTTP) settings(t *testing.T) *oauth.UseSettings {
 	t.Helper()
-	file := filepath.Join(t.TempDir(), "account")
-	if err := os.WriteFile(file, []byte("test-account\n"), 0o600); err != nil {
+	h.account = filepath.Join(t.TempDir(), "account")
+	if err := os.WriteFile(h.account, []byte("test-account\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return &oauth.UseSettings{URL: h.server.URL, Account: ciphertoken.NewAccountToken("BROKER_PROJECT_ACCESS_TOKEN_FILE", file), HTTP: h.server.Client(), Metrics: metrics.New()}
+	return &oauth.UseSettings{URL: h.server.URL, Account: ciphertoken.NewAccountToken("BROKER_PROJECT_ACCESS_TOKEN_FILE", h.account), HTTP: h.server.Client(), Metrics: metrics.New()}
 }
 
 func usesFixture(t *testing.T, h *usesHTTP) *exchangeFixture {
@@ -104,6 +125,38 @@ func usesFixture(t *testing.T, h *usesHTTP) *exchangeFixture {
 	f := newExchangeFixture(t, func(c *oauth.Config) { c.Uses = h.settings(t) })
 	f.store.SetSessionPairs([][2]string{{f.config.Registry.PodPrincipal(account), f.config.Registry.PodPrincipal(otherAccount)}})
 	return f
+}
+
+func (h *usesHTTP) answersWith(status int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.status = status
+}
+
+func (h *usesHTTP) messages() []oauthwire.NumberedUses {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.batches)
+}
+
+func (f *exchangeFixture) sendsUses(t *testing.T) {
+	t.Helper()
+	if err := f.provider.SendSessionUses(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f *exchangeFixture) sealsSession(t *testing.T, session string) {
+	t.Helper()
+	if _, err := f.pool.Exec(t.Context(), `insert into oauth_pending_seals(session_sha256,session) values(sha256(convert_to($1,'UTF8')),$1)`, session); err != nil {
+		t.Fatal(err)
+	}
+	f.sendsUses(t)
+}
+
+func (f *exchangeFixture) podAsks(t *testing.T, of, uid, session string) (int, map[string]any) {
+	t.Helper()
+	return f.exchange(t, exchangeForm(f.podTokenOf(t, of, uid), oauthwire.SubjectTokenTypeKubernetes, session), newKey(t))
 }
 
 func TestTheBrokerTellsAUseBeforeItIssuesTheCredential(t *testing.T) {
@@ -141,29 +194,187 @@ func TestTheBrokerTellsAUseBeforeItIssuesTheCredential(t *testing.T) {
 	}
 }
 
-func TestKnownPublicIssuanceDoesNotWaitForDispatch(t *testing.T) {
+func TestWithTheRulesOffACredentialDoesNotWaitForDispatch(t *testing.T) {
 	t.Parallel()
-	baseline := newExchangeFixture(t, func(*oauth.Config) {})
-	baseline.registers(t, account, "baseline-pod", "public-baseline")
-	started := time.Now()
-	status, _, body := baseline.post(t, "/token", exchangeForm(baseline.podToken(t, "baseline-pod", nil), oauthwire.SubjectTokenTypeKubernetes, "public-baseline"), newKey(t))
-	if status != 200 {
-		t.Fatalf("baseline=%d %v", status, body)
-	}
-	base := time.Since(started)
 	h := newUsesHTTP(t)
 	h.blocked = true
-	f := usesFixture(t, h)
+	settings := h.settings(t)
+	settings.Clock = clocktest.New(time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC))
+	f := newExchangeFixture(t, func(c *oauth.Config) { c.Uses = settings })
 	const session = "22222222-2222-7222-8222-222222222222"
 	f.registers(t, account, "public-pod", session)
-	started = time.Now()
-	status, _, body = f.post(t, "/token", exchangeForm(f.podToken(t, "public-pod", nil), oauthwire.SubjectTokenTypeKubernetes, session), newKey(t))
-	if status != 200 || time.Since(started)-base >= time.Second {
-		t.Fatalf("public issue=%d %v extra=%s", status, body, time.Since(started)-base)
+	if status, body := f.podAsks(t, account, "public-pod", session); status != http.StatusOK {
+		t.Fatalf("a credential while Dispatch hangs and no time passes = %d %v", status, body)
+	}
+	if sent := h.messages(); len(sent) != 0 {
+		t.Fatalf("the credential's request sent %d messages", len(sent))
 	}
 	var fallback, seals int
 	if err := f.pool.QueryRow(t.Context(), `select count(*) filter(where kind='issued_without_yes'),count(*) filter(where kind='sealed') from oauth_token_facts`).Scan(&fallback, &seals); err != nil || fallback != 1 || seals != 0 {
 		t.Fatalf("fallback=%d seals=%d err=%v", fallback, seals, err)
+	}
+}
+
+func TestADispatchThatRefusesTheBrokersAccountIsAMissingYes(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name   string
+		breaks func(*testing.T, *usesHTTP)
+	}{
+		{"401", func(_ *testing.T, h *usesHTTP) { h.answersWith(http.StatusUnauthorized) }},
+		{"403", func(_ *testing.T, h *usesHTTP) { h.answersWith(http.StatusForbidden) }},
+		{"no token file", func(t *testing.T, h *usesHTTP) {
+			if err := os.Remove(h.account); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			h := newUsesHTTP(t)
+			h.on = true
+			f := usesFixture(t, h)
+			f.sendsUses(t)
+			f.sealsSession(t, "sealed-session")
+			f.registers(t, account, "sealed-pod", "sealed-session")
+			f.registers(t, account, "open-pod", "open-session")
+			c.breaks(t, h)
+			if status, body := f.podAsks(t, account, "open-pod", "open-session"); status != http.StatusOK || body["access_token"] == nil {
+				t.Errorf("a session that is not sealed = %d %v, want its credential", status, body)
+			}
+			if status, body := f.podAsks(t, account, "sealed-pod", "sealed-session"); status != http.StatusServiceUnavailable || body["error"] != "temporarily_unavailable" || body["access_token"] != nil {
+				t.Errorf("a new use of a sealed session = %d %v, want 503 temporarily_unavailable", status, body)
+			}
+		})
+	}
+}
+
+func TestARefusedTradeLeavesNoUseOnTheSessionItAskedFor(t *testing.T) {
+	t.Parallel()
+	h := newUsesHTTP(t)
+	f := newExchangeFixture(t, func(c *oauth.Config) { c.Uses = h.settings(t) })
+	const session = "victim-session"
+	f.registers(t, account, "victim-pod", session)
+	if status, body := f.podAsks(t, account, "victim-pod", session); status != http.StatusOK {
+		t.Fatalf("the session's own pod = %d %v", status, body)
+	}
+	rows := func() (count int) {
+		t.Helper()
+		if err := f.pool.QueryRow(t.Context(), `select count(*) from oauth_token_facts`).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	before := rows()
+	for _, c := range []struct {
+		name string
+		asks func() (int, map[string]any)
+	}{
+		{"a pod that no registration names", func() (int, map[string]any) { return f.podAsks(t, otherAccount, "stranger-pod", session) }},
+		{"a workflow run, whose account does not hold the name", func() (int, map[string]any) {
+			return f.exchange(t, exchangeForm(f.workflowToken(t, "7", nil), oauthwire.SubjectTokenTypeGitHub, session), newKey(t))
+		}},
+	} {
+		if status, body := c.asks(); status != http.StatusBadRequest || body["error"] != "invalid_grant" {
+			t.Fatalf("%s = %d %v, want 400 invalid_grant", c.name, status, body)
+		}
+		if after := rows(); after != before {
+			t.Errorf("%s left %d rows of the record, want %d", c.name, after, before)
+		}
+	}
+	f.sendsUses(t)
+	var told []string
+	for _, message := range h.messages() {
+		for _, use := range message.Uses {
+			if use.Kind == oauthwire.UseRecord {
+				told = append(told, use.Session+" by "+*use.Principal)
+			}
+		}
+	}
+	if want := []string{session + " by " + f.config.Registry.PodPrincipal(account)}; !slices.Equal(told, want) {
+		t.Errorf("Dispatch was told of the uses %q, want %q", told, want)
+	}
+}
+
+func TestAnotherSessionGetsItsCredentialAfterAHolderOfTheRecordsLockStops(t *testing.T) {
+	t.Parallel()
+	f := newExchangeFixture(t, func(*oauth.Config) {})
+	stopped, err := f.pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stopped.Rollback(context.Background())
+	if _, err := stopped.Exec(t.Context(), `select append_oauth_use('{"kind":"sealed","session":"stopped"}')`); err != nil {
+		t.Fatal(err)
+	}
+	f.registers(t, account, "waiting-pod", "waiting-session")
+	impatient := newFixtureOn(t, withParameter(t, f.dsn, "lock_timeout", "100"), func(c *oauth.Config) { c.Exchange = f.config })
+	form := exchangeForm(f.podToken(t, "waiting-pod", nil), oauthwire.SubjectTokenTypeKubernetes, "waiting-session")
+	status, _, body := impatient.post(t, "/token", form, newKey(t))
+	if says, _ := body["error_description"].(string); status != http.StatusServiceUnavailable || !strings.Contains(says, "record of session uses did not answer in time") {
+		t.Fatalf("a request whose own limit is shorter than the stop = %d %v, want 503 that names the record", status, body)
+	}
+	if status, body := f.podAsks(t, account, "waiting-pod", "waiting-session"); status != http.StatusOK {
+		t.Fatalf("another session beside a transaction that holds the lock and stopped = %d %v", status, body)
+	}
+	if err := stopped.Commit(t.Context()); err == nil {
+		t.Fatal("the stopped transaction committed after another took its lock")
+	}
+}
+
+func withParameter(t *testing.T, dsn, name, value string) string {
+	t.Helper()
+	parsed, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := parsed.Query()
+	query.Set(name, value)
+	parsed.RawQuery = query.Encode()
+	return parsed.String()
+}
+
+func TestAWaitingUseThatAnotherMessageConfirmedSendsNone(t *testing.T) {
+	t.Parallel()
+	h := newUsesHTTP(t)
+	h.on = true
+	f := usesFixture(t, h)
+	f.sendsUses(t)
+	before := len(h.messages())
+	gate := make(chan struct{})
+	h.mu.Lock()
+	h.gate = gate
+	h.mu.Unlock()
+	const sessions = 6
+	answered := make(chan int, sessions)
+	asks := func(i int) {
+		session := fmt.Sprintf("started-together-%d", i)
+		f.registers(t, account, session+"-pod", session)
+		form, key := exchangeForm(f.podToken(t, session+"-pod", nil), oauthwire.SubjectTokenTypeKubernetes, session), newKey(t)
+		go func() { status, _, _ := f.post(t, "/token", form, key); answered <- status }()
+	}
+	for len(h.arrived) != 0 {
+		<-h.arrived
+	}
+	asks(0)
+	testwait.Receive(t, "the first use's message", h.arrived)
+	for i := 1; i < sessions; i++ {
+		asks(i)
+	}
+	testwait.Until(t, "every use recorded", func() (recorded int, all bool) {
+		if err := f.pool.QueryRow(t.Context(), `select count(*) from oauth_token_facts where kind='use' and session like 'started-together-%'`).Scan(&recorded); err != nil {
+			t.Fatal(err)
+		}
+		return recorded, recorded == sessions
+	})
+	close(gate)
+	for range sessions {
+		if status := testwait.Receive(t, "a credential", answered); status != http.StatusOK {
+			t.Errorf("one of the sessions got %d", status)
+		}
+	}
+	if sent := len(h.messages()) - before; sent != 2 {
+		t.Errorf("%d uses at once took %d messages, want 2: the first one's, and one for the rest", sessions, sent)
 	}
 }
 
@@ -282,7 +493,7 @@ func TestSessionUseStrictHttpErrorsNeverConfirmOrSeal(t *testing.T) {
 	for _, body := range []string{`{}`, `{"confirmed":100}`, `null`, `{"reset":true}`, `{"confirmed":0} trailing`} {
 		t.Run(body, func(t *testing.T) {
 			h := newUsesHTTP(t)
-			h.raw = body
+			h.answers = []string{body}
 			f := usesFixture(t, h)
 			if err := f.provider.SendSessionUses(t.Context()); err == nil {
 				t.Fatal("malformed answer accepted")
@@ -305,19 +516,66 @@ func TestSessionUseStrictHttpErrorsNeverConfirmOrSeal(t *testing.T) {
 	}
 }
 
-func TestSenderStopsRepeatedMissingProofWithoutHotLoop(t *testing.T) {
+func TestAnExchangeThatMakesNoProgressEndsAndIsLogged(t *testing.T) {
+	t.Parallel()
+	asksFor := func(number string) string {
+		return `{"confirmed":0,"reset":false,"effective_on":false,"row_rules_since":null,"own_uses":[],"own_newest":0,"broker_uses":[],"broker_newest":0,"sessions_to_seal":[],"seal_cursor":"","broker_complete":true,"own_complete":true,"seals_complete":true,"confirmed_own":[],"missing_own":[` + number + `]}`
+	}
+	for _, c := range []struct {
+		name    string
+		answers []string
+		sent    int
+	}{
+		{"the same question again", []string{asksFor("77")}, 2},
+		{"two questions in turn", []string{asksFor("77"), asksFor("78")}, 3},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newUsesHTTP(t)
+			h.answers = c.answers
+			recorder := &logtest.Recorder{}
+			settings := h.settings(t)
+			settings.Log = slog.New(recorder)
+			f := newExchangeFixture(t, func(config *oauth.Config) { config.Uses = settings })
+			if err := f.provider.SendSessionUses(t.Context()); err == nil {
+				t.Fatal("an unresolved question counted as completion")
+			}
+			sent := h.messages()
+			if len(sent) != c.sent || !slices.Equal(sent[1].NotHeldOwn, []int64{77}) {
+				t.Errorf("the exchange sent %d messages, want %d with the proof for 77 in the second", len(sent), c.sent)
+			}
+			if got, want := messagesOf(recorder), []string{"broker: sending the session uses to Dispatch makes no progress"}; !slices.Equal(got, want) {
+				t.Errorf("the exchange logged %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestANewUseAfterAFailedMessageWaitsForTheNextInterval(t *testing.T) {
 	t.Parallel()
 	h := newUsesHTTP(t)
-	h.raw = `{"confirmed":0,"reset":false,"effective_on":false,"row_rules_since":null,"own_uses":[],"own_newest":0,"own_project_newest":0,"broker_uses":[],"broker_newest":0,"sessions_to_seal":[],"seal_cursor":"","broker_complete":true,"own_complete":true,"seals_complete":true,"not_held_own":[],"confirmed_own":[],"missing_own":[77]}`
-	f := usesFixture(t, h)
-	if err := f.provider.SendSessionUses(t.Context()); err == nil {
-		t.Fatal("unresolved proof counted as completion")
+	h.status = http.StatusNotFound
+	clk := clocktest.New(time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC))
+	settings := h.settings(t)
+	settings.Clock = clk
+	f := newExchangeFixture(t, func(c *oauth.Config) { c.Uses = settings })
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan struct{})
+	go func() { defer close(done); f.provider.RunSessionUses(ctx) }()
+	clk.AwaitArmedAt(t, "the message after the first", clk.Now().Add(5*time.Second))
+	f.registers(t, account, "off-pod", "off-session")
+	if status, body := f.podAsks(t, account, "off-pod", "off-session"); status != http.StatusOK {
+		t.Fatalf("a credential with the rules off = %d %v", status, body)
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if len(h.batches) != 2 || !slices.Equal(h.batches[1].NotHeldOwn, []int64{77}) {
-		t.Fatalf("unchanged proof exchange sent %d requests", len(h.batches))
+	for range 2 {
+		clk.Advance(5 * time.Second)
+		clk.AwaitArmedAt(t, "the next message", clk.Now().Add(5*time.Second))
 	}
+	if sent := len(h.messages()); sent != 3 {
+		t.Errorf("a start and two intervals sent %d messages, want 3", sent)
+	}
+	cancel()
+	testwait.Receive(t, "the sender's end", done)
 }
 
 func TestSealedNewUseWaitIsBoundedByMovableTwoSecondClock(t *testing.T) {

@@ -133,7 +133,8 @@ func issueOverTheRecord(b *testing.B, ctx context.Context, s *oauthstore.Store, 
 	if recorded {
 		admission, err := s.ReadUseAdmission(tx, session, number)
 		must(err)
-		must(s.GuardUse(tx, session, number, true))
+		_, err = s.GuardUse(tx, session, number, true)
+		must(err)
 		if !admission.Known {
 			must(s.RecordUseCost(tx, admission, request.RequestedAt))
 			must(s.IssueUseCost(tx, number, request.RequestedAt))

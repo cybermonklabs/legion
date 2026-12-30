@@ -105,11 +105,11 @@ type Caller struct {
 	PathProblem   string
 	PathInstall   string
 	ListDiffers   string
-	// SessionUse is the broker's evidence of the use of Session that the token was issued for, as
-	// the token stores it (Introspection.SessionUse), and the caller's own copy. It says nothing of
-	// what the caller may do: Person and ProjectScope can spell the same facts otherwise. It is nil
-	// where the broker sent none, and where it sent one that is not this token's.
-	SessionUse *oauthwire.NumberedUse `json:"-"`
+	// SessionUse is what the token stores of the use of Session that it was issued for
+	// (Introspection.SessionUse), and the caller's own copy. It says nothing of what the caller may
+	// do: Person and ProjectScope can spell the same facts otherwise. It is nil where the broker sent
+	// none, and where it sent one that is not this token's.
+	SessionUse *oauthwire.SessionUse `json:"-"`
 }
 
 // Options are what New makes a Verifier with. AsksStoredPath has each of its introspections ask for

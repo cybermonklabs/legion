@@ -5,8 +5,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
@@ -26,7 +29,7 @@ func TestSecondBrokerRestoreRetainsOriginalOwnClosureAndTranscriptOrigin(t *test
 		t.Fatal(err)
 	}
 	answer := useAnswer(batch, nil)
-	answer.OwnUses, answer.OwnNewest, answer.OwnProjectNewest = own, 90, 90
+	answer.OwnUses, answer.OwnNewest = own, 90
 	if err := original.ConfirmUses(t.Context(), batch, answer); err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +45,7 @@ func TestSecondBrokerRestoreRetainsOriginalOwnClosureAndTranscriptOrigin(t *test
 		}
 		answer = useAnswer(batch, nil)
 		answer.BrokerUses, answer.BrokerNewest = exported.Request.Uses, exported.Request.BrokerNewest
-		answer.OwnNewest, answer.OwnProjectNewest = 90, 90
+		answer.OwnNewest = 90
 		answer.OwnUses = own
 		answer.MissingOwn = []int64{80, 81, 90}
 		if err := restored.ConfirmUses(t.Context(), batch, answer); err != nil {
@@ -83,38 +86,122 @@ func TestSecondBrokerRestoreRetainsOriginalOwnClosureAndTranscriptOrigin(t *test
 func TestOriginalBrokerReplayMismatchRollsBackEarlierRowsAndSwitch(t *testing.T) {
 	t.Parallel()
 	s, pool := newStore(t)
-	use := numberedUse("original-broker", factsIssued)
-	use.Number = 200
 	batch, err := s.UseBatch(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	answer := useAnswer(batch, nil)
-	answer.BrokerUses, answer.BrokerNewest = []oauthwire.NumberedUse{use}, 200
-	if err := s.ConfirmUses(t.Context(), batch, answer); err != nil {
-		t.Fatal(err)
-	}
-	batch, err = s.UseBatch(t.Context())
+	number, err := s.RecordUse(t.Context(), numberedUse("recorded-since", factsIssued))
 	if err != nil {
 		t.Fatal(err)
 	}
-	batch.Request.BrokerNewest = 100
 	earlier := numberedUse("must-roll-back", factsIssued)
-	earlier.Number = 150
-	bad := use
-	bad.Session = "rewritten-original"
+	earlier.Number = number - 1
+	bad := numberedUse("another-original", factsIssued)
+	bad.Number = number
 	on := true
-	answer = useAnswer(batch, &on)
-	answer.BrokerUses, answer.BrokerNewest = []oauthwire.NumberedUse{earlier, bad}, 200
-	if err := s.ConfirmUses(t.Context(), batch, answer); err == nil {
-		t.Fatal("changed immutable broker payload accepted")
+	answer := useAnswer(batch, &on)
+	answer.BrokerUses, answer.BrokerNewest = []oauthwire.NumberedUse{earlier, bad}, number
+	if err := s.ConfirmUses(t.Context(), batch, answer); err == nil || !strings.Contains(err.Error(), "another immutable payload") {
+		t.Fatalf("another payload under a stored broker number: %v", err)
 	}
 	var exists bool
-	if err := pool.QueryRow(t.Context(), `select exists(select 1 from oauth_token_facts where number=150)`).Scan(&exists); err != nil || exists {
+	if err := pool.QueryRow(t.Context(), `select exists(select 1 from oauth_token_facts where number=$1)`, number-1).Scan(&exists); err != nil || exists {
 		t.Fatalf("partial replay escaped rollback=%t %v", exists, err)
 	}
 	current, err := s.UseBatch(t.Context())
 	if err != nil || current.Request.KnewEffectiveOn != nil {
 		t.Fatalf("failed replay changed effective answer=%+v %v", current.Request.KnewEffectiveOn, err)
+	}
+}
+
+func lostUses(t *testing.T, uses int) (restored *oauthstore.Store, lost []oauthwire.NumberedUse) {
+	t.Helper()
+	before, _ := newStore(t)
+	for i := range uses {
+		if _, err := before.RecordUse(t.Context(), numberedUse("lost-"+strconv.Itoa(i), factsIssued)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for {
+		batch, err := before.UseBatch(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, use := range batch.Request.Uses {
+			if use.Kind == oauthwire.UseRecord {
+				lost = append(lost, use)
+			}
+		}
+		if len(lost) == uses {
+			restored, _ = newStore(t)
+			return restored, lost
+		}
+		if err := before.ConfirmUses(t.Context(), batch, useAnswer(batch, nil)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func dispatchHolding(batch oauthstore.UseBatch, held []oauthwire.NumberedUse) oauthwire.UseConfirmation {
+	answer := useAnswer(batch, nil)
+	carried := map[int64]bool{}
+	for _, use := range batch.Request.Uses {
+		carried[use.Number] = true
+	}
+	var missing []oauthwire.NumberedUse
+	for _, use := range held {
+		answer.BrokerNewest = max(answer.BrokerNewest, use.Number)
+		if use.Number > batch.Request.After && !carried[use.Number] && (use.Number < answer.Confirmed || use.Number > batch.Request.BrokerNewest) {
+			missing = append(missing, use)
+		}
+	}
+	if len(missing) > oauthwire.MaxNumberedUses {
+		missing = missing[:oauthwire.MaxNumberedUses]
+		answer.Reset, answer.Confirmed, answer.BrokerComplete = true, batch.Request.After, false
+	}
+	answer.BrokerUses = missing
+	return answer
+}
+
+func TestARestoredBrokerThatIssuedFirstGetsItsLostRowsBack(t *testing.T) {
+	t.Parallel()
+	for _, uses := range []int{1, 600} {
+		t.Run(strconv.Itoa(uses), func(t *testing.T) {
+			t.Parallel()
+			s, lost := lostUses(t, uses)
+			fresh, err := s.RecordUse(t.Context(), numberedUse("issued-first", factsIssued))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if fresh <= lost[len(lost)-1].Number {
+				t.Fatalf("the new use has the number %d below a lost one, so the test proves nothing", fresh)
+			}
+			if err := guardUse(t, s, fresh, "issued-first"); err != nil {
+				t.Fatal(err)
+			}
+			complete := false
+			for range 6 {
+				batch, err := s.UseBatch(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				answer := dispatchHolding(batch, lost)
+				if err := s.ConfirmUses(t.Context(), batch, answer); err != nil {
+					t.Fatal(err)
+				}
+				if complete = answer.BrokerComplete; complete {
+					break
+				}
+			}
+			batch, err := s.UseBatch(t.Context())
+			if err != nil || !complete || batch.ReplayPending {
+				t.Fatalf("after 6 messages complete=%t, replay pending=%t, %v", complete, batch.ReplayPending, err)
+			}
+			for _, use := range append(lost, oauthwire.NumberedUse{Number: fresh, Session: "issued-first"}) {
+				if a, err := s.ReadUseAdmission(t.Context(), use.Session, use.Number); err != nil || !a.Known || !a.Sealed {
+					t.Fatalf("the use %d of %s after the exchange: %+v, %v; want it confirmed and its session sealed", use.Number, use.Session, a, err)
+				}
+			}
+		})
 	}
 }

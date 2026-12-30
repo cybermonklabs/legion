@@ -10,7 +10,7 @@ import (
 
 func TestSessionUseRestoreRequiresExactNonnegativeBrokerBound(t *testing.T) {
 	t.Parallel()
-	const whole = `{"id":"restore-page","sessions":[],"projects":[],"rules_were_off":false,"all":false,"row_rules_since":"on","broker_newest":7200000001}`
+	const whole = `{"restore":"after-the-outage","id":"restore-page","sessions":[],"projects":[],"rules_were_off":false,"all":false,"row_rules_since":"on","broker_newest":7200000001}`
 	var restore oauthwire.SessionUseRestore
 	if err := json.Unmarshal([]byte(whole), &restore); err != nil || restore.BrokerNewest != 7200000001 {
 		t.Fatalf("valid restore bound=%d err=%v", restore.BrokerNewest, err)
@@ -21,6 +21,7 @@ func TestSessionUseRestoreRequiresExactNonnegativeBrokerBound(t *testing.T) {
 		strings.Replace(whole, `7200000001`, "-1", 1),
 		strings.Replace(whole, `7200000001`, `"7200000001"`, 1),
 		strings.Replace(whole, `7200000001`, "1.5", 1),
+		strings.Replace(whole, `"restore":"after-the-outage",`, "", 1),
 	} {
 		if err := json.Unmarshal([]byte(invalid), &restore); err == nil {
 			t.Fatalf("accepted invalid restore bound: %s", invalid)

@@ -12,6 +12,10 @@ import (
 // MaxNumberedUses bounds each page of either immutable log and each exact-identity list.
 const MaxNumberedUses = 500
 
+// MaxUseBytes bounds the text of the rows in Uses, and of those in OwnUses, of one NumberedUses message.
+// A single row that is larger goes alone.
+const MaxUseBytes = 4 << 20
+
 // NumberedUsesPath is Dispatch's route for a NumberedUses message.
 const NumberedUsesPath = "/api/v2/access/session-uses"
 
@@ -49,24 +53,16 @@ type OwnSessionUse struct {
 	TranscriptSourcesAt *int64          `json:"transcript_sources_at"`
 }
 
-// NamesProject reports whether the row can tie its session to a project: it names a project, or
-// another session that the transcript comes from.
-func (u OwnSessionUse) NamesProject() bool {
-	if u.Projects != nil && len(*u.Projects) != 0 {
-		return true
-	}
-	var source struct {
-		Sessions []string `json:"sessions"`
-	}
-	if u.Kind != OwnTranscriptSources || json.Unmarshal(u.TranscriptSources, &source) != nil {
-		return false
-	}
-	return slices.ContainsFunc(source.Sessions, func(s string) bool { return s != "" && s != u.Session })
-}
-
 // NumberedUse is a row of the broker's record. Rows become readable in the order of their numbers.
 // UseNumber is the use that an issuance answers, and CoveredBy the earlier issued rows that already
 // gave the session everything the use names.
+//
+// Projects are the projects that a use was held to. An empty list is a use held to no project, as one
+// for each project of its person is, and null is a use of which nobody knows. So a use for each project
+// adds nothing once its person has a confirmed use of the session.
+//
+// Each use that was issued before its session was sealed has a lower number than the SealedRecord and
+// reaches Dispatch before it. So Dispatch judges a session only once that row has arrived.
 type NumberedUse struct {
 	Number    int64   `json:"number"`
 	Kind      string  `json:"kind"`
@@ -90,6 +86,9 @@ type HistoricalAccount struct {
 // NumberedUses is one message of the broker to Dispatch: the rows of its record after After, and the
 // numbers of Dispatch's own rows that it holds (HeldOwn), lacks (NotHeldOwn) or sends back (OwnUses).
 // BrokerNewest and OwnNewest are the greatest numbers of both kinds that it holds.
+//
+// Uses holds every row of the broker from After to the last one it carries, so a row that Dispatch
+// has in that range and the message has not is one that the broker lost, and Dispatch sends it back.
 type NumberedUses struct {
 	After              int64               `json:"after"`
 	Uses               []NumberedUse       `json:"uses"`
@@ -98,7 +97,6 @@ type NumberedUses struct {
 	KnewRowRulesSince  *string             `json:"knew_row_rules_since"`
 	KnewEffectiveOn    *bool               `json:"knew_effective_on"`
 	SealCursor         string              `json:"seal_cursor"`
-	MissingOwn         []int64             `json:"missing_own"`
 	HeldOwn            []int64             `json:"held_own"`
 	NotHeldOwn         []int64             `json:"not_held_own"`
 	OwnUses            []OwnSessionUse     `json:"own_uses"`
@@ -106,32 +104,38 @@ type NumberedUses struct {
 }
 
 // UseConfirmation is Dispatch's answer to a NumberedUses message. Confirmed is the last row that the
-// message carried, or with Reset an earlier number to send again from. A null EffectiveOn leaves the
-// broker's last answer about the row rules in force. MissingOwn asks for rows of Dispatch's own.
+// message carried, or with Reset a number no later than After to send again from. BrokerUses holds the
+// broker's own rows that it lacks: those between After and the last carried row that the message does
+// not have, and those above the message's BrokerNewest. Where more of the first kind are missing than
+// one answer takes, Dispatch resets to After, and the next message shows the rest. BrokerComplete and
+// OwnComplete say that the broker lacks no row once it has stored this answer. Only a message that
+// reaches its BrokerNewest can have BrokerComplete, since a later one shows the rest of the range. A
+// null EffectiveOn leaves the broker's last answer about the row rules in force. MissingOwn asks for
+// rows of Dispatch's own.
 type UseConfirmation struct {
-	Confirmed        int64           `json:"confirmed"`
-	Reset            bool            `json:"reset"`
-	EffectiveOn      *bool           `json:"effective_on"`
-	RowRulesSince    *string         `json:"row_rules_since"`
-	OwnUses          []OwnSessionUse `json:"own_uses"`
-	OwnNewest        int64           `json:"own_newest"`
-	OwnProjectNewest int64           `json:"own_project_newest"`
-	BrokerUses       []NumberedUse   `json:"broker_uses"`
-	BrokerNewest     int64           `json:"broker_newest"`
-	SessionsToSeal   []string        `json:"sessions_to_seal"`
-	SealCursor       string          `json:"seal_cursor"`
-	BrokerComplete   bool            `json:"broker_complete"`
-	OwnComplete      bool            `json:"own_complete"`
-	SealsComplete    bool            `json:"seals_complete"`
-	NotHeldOwn       []int64         `json:"not_held_own"`
-	ConfirmedOwn     []int64         `json:"confirmed_own"`
-	MissingOwn       []int64         `json:"missing_own"`
+	Confirmed      int64           `json:"confirmed"`
+	Reset          bool            `json:"reset"`
+	EffectiveOn    *bool           `json:"effective_on"`
+	RowRulesSince  *string         `json:"row_rules_since"`
+	OwnUses        []OwnSessionUse `json:"own_uses"`
+	OwnNewest      int64           `json:"own_newest"`
+	BrokerUses     []NumberedUse   `json:"broker_uses"`
+	BrokerNewest   int64           `json:"broker_newest"`
+	SessionsToSeal []string        `json:"sessions_to_seal"`
+	SealCursor     string          `json:"seal_cursor"`
+	BrokerComplete bool            `json:"broker_complete"`
+	OwnComplete    bool            `json:"own_complete"`
+	SealsComplete  bool            `json:"seals_complete"`
+	ConfirmedOwn   []int64         `json:"confirmed_own"`
+	MissingOwn     []int64         `json:"missing_own"`
 }
 
-// SessionUseRestore is what an operator gives the step after a restore, while every broker process
-// is stopped: the names of sessions that may have uses which the restored database lost. A session
-// that is sealed stays as it is, but All or RulesWereOff closes it as well.
+// SessionUseRestore is one page of what an operator gives the step after a restore, while every broker
+// process is stopped: the names of sessions that may have uses which the restored database lost. Each
+// page of one restore has the same Restore, a name that no earlier restore had, and an ID of its own. A
+// session that is sealed stays as it is, but All or RulesWereOff closes it as well.
 type SessionUseRestore struct {
+	Restore       string   `json:"restore"`
 	ID            string   `json:"id"`
 	Sessions      []string `json:"sessions"`
 	Projects      []string `json:"projects"`
@@ -145,7 +149,7 @@ type SessionUseRestore struct {
 func (s *SessionUseRestore) UnmarshalJSON(raw []byte) error {
 	type restore SessionUseRestore
 	var input restore
-	if _, err := wholeObject(raw, &input, []string{"id", "sessions", "projects", "rules_were_off", "all", "row_rules_since", "broker_newest"}, nil); err != nil {
+	if _, err := wholeObject(raw, &input, []string{"restore", "id", "sessions", "projects", "rules_were_off", "all", "row_rules_since", "broker_newest"}, nil); err != nil {
 		return err
 	}
 	if input.BrokerNewest < 0 {
@@ -160,6 +164,10 @@ var brokerNullable = []string{"principal", "person", "service", "held_for", "pro
 var ownFields = []string{"number", "kind", "session", "session_sha256", "person", "projects", "unresolved", "transcript_sources", "registration", "registered_at", "transcript_sources_at"}
 
 func wholeObject(raw []byte, into any, required, nullable []string) (map[string]json.RawMessage, error) {
+	return objectWith(raw, into, required, nullable, false)
+}
+
+func objectWith(raw []byte, into any, required, nullable []string, additions bool) (map[string]json.RawMessage, error) {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	token, err := decoder.Token()
 	if err != nil || token != json.Delim('{') {
@@ -172,7 +180,8 @@ func wholeObject(raw []byte, into any, required, nullable []string) (map[string]
 			return nil, err
 		}
 		name, ok := token.(string)
-		if !ok || !slices.Contains(required, name) {
+		known := ok && slices.Contains(required, name)
+		if !known && !(ok && additions) {
 			return nil, fmt.Errorf("session uses: unknown member %q", name)
 		}
 		if _, exists := members[name]; exists {
@@ -182,7 +191,7 @@ func wholeObject(raw []byte, into any, required, nullable []string) (map[string]
 		if err := decoder.Decode(&value); err != nil {
 			return nil, err
 		}
-		if bytes.Equal(value, []byte("null")) && !slices.Contains(nullable, name) {
+		if known && bytes.Equal(value, []byte("null")) && !slices.Contains(nullable, name) {
 			return nil, fmt.Errorf("session uses: %s cannot be null", name)
 		}
 		members[name] = value
@@ -332,10 +341,12 @@ func ownPage(raw json.RawMessage) ([]OwnSessionUse, error) {
 	return uses, nil
 }
 
-// DecodeNumberedUses rejects omitted nullable fields, unknown members and incomplete pages.
+// DecodeNumberedUses takes a message with every member of NumberedUses, also the nullable ones. It
+// passes over a member of the message that it does not know, so that a newer broker can add one. A row
+// with such a member is refused, since the row would not be stored as it was written.
 func DecodeNumberedUses(raw []byte) (NumberedUses, error) {
 	var batch NumberedUses
-	members, err := wholeObject(raw, &batch, []string{"after", "uses", "broker_newest", "own_newest", "knew_row_rules_since", "knew_effective_on", "seal_cursor", "missing_own", "held_own", "not_held_own", "own_uses", "historical_accounts"}, []string{"knew_row_rules_since", "knew_effective_on"})
+	members, err := objectWith(raw, &batch, []string{"after", "uses", "broker_newest", "own_newest", "knew_row_rules_since", "knew_effective_on", "seal_cursor", "held_own", "not_held_own", "own_uses", "historical_accounts"}, []string{"knew_row_rules_since", "knew_effective_on"}, true)
 	if err != nil {
 		return batch, err
 	}
@@ -368,7 +379,7 @@ func DecodeNumberedUses(raw []byte) (NumberedUses, error) {
 	if batch.After < 0 || batch.OwnNewest < 0 || batch.BrokerNewest < batch.After {
 		return batch, errors.New("session uses: invalid request prefix")
 	}
-	for _, numbers := range [][]int64{batch.MissingOwn, batch.HeldOwn, batch.NotHeldOwn} {
+	for _, numbers := range [][]int64{batch.HeldOwn, batch.NotHeldOwn} {
 		if err := numberList(numbers); err != nil {
 			return batch, err
 		}
@@ -383,10 +394,11 @@ func DecodeNumberedUses(raw []byte) (NumberedUses, error) {
 	return batch, nil
 }
 
-// DecodeUseConfirmation accepts only one complete typed answer, including explicit unknown state.
+// DecodeUseConfirmation takes an answer with every member of UseConfirmation, also the nullable ones,
+// and passes over a member that it does not know, as DecodeNumberedUses does.
 func DecodeUseConfirmation(raw []byte) (UseConfirmation, error) {
 	var answer UseConfirmation
-	members, err := wholeObject(raw, &answer, []string{"confirmed", "reset", "effective_on", "row_rules_since", "own_uses", "own_newest", "own_project_newest", "broker_uses", "broker_newest", "sessions_to_seal", "seal_cursor", "broker_complete", "own_complete", "seals_complete", "not_held_own", "confirmed_own", "missing_own"}, []string{"effective_on", "row_rules_since"})
+	members, err := objectWith(raw, &answer, []string{"confirmed", "reset", "effective_on", "row_rules_since", "own_uses", "own_newest", "broker_uses", "broker_newest", "sessions_to_seal", "seal_cursor", "broker_complete", "own_complete", "seals_complete", "confirmed_own", "missing_own"}, []string{"effective_on", "row_rules_since"}, true)
 	if err != nil {
 		return answer, err
 	}
@@ -398,10 +410,10 @@ func DecodeUseConfirmation(raw []byte) (UseConfirmation, error) {
 	if err != nil {
 		return answer, err
 	}
-	if len(answer.SessionsToSeal) > MaxNumberedUses || answer.Confirmed < 0 || answer.OwnNewest < 0 || answer.OwnProjectNewest < 0 || answer.OwnProjectNewest > answer.OwnNewest || answer.BrokerNewest < 0 {
+	if len(answer.SessionsToSeal) > MaxNumberedUses || answer.Confirmed < 0 || answer.OwnNewest < 0 || answer.BrokerNewest < answer.Confirmed {
 		return answer, errors.New("session uses: invalid answer bounds")
 	}
-	for _, numbers := range [][]int64{answer.NotHeldOwn, answer.ConfirmedOwn, answer.MissingOwn} {
+	for _, numbers := range [][]int64{answer.ConfirmedOwn, answer.MissingOwn} {
 		if err := numberList(numbers); err != nil {
 			return answer, err
 		}
@@ -414,7 +426,8 @@ func DecodeUseConfirmation(raw []byte) (UseConfirmation, error) {
 	return answer, nil
 }
 
-// ValidateFor binds acknowledgements and both original-number replay streams to their request.
+// ValidateFor checks an answer against the message that it answers: that it confirms only what the
+// message carried, and sends back only rows that the message shows the sender to lack.
 func (a UseConfirmation) ValidateFor(request NumberedUses) error {
 	last := request.After
 	if n := len(request.Uses); n != 0 {
@@ -428,24 +441,22 @@ func (a UseConfirmation) ValidateFor(request NumberedUses) error {
 			return errors.New("session uses: own acknowledgement was not carried")
 		}
 	}
-	broker := request.BrokerNewest
+	broker, carried := request.After, 0
 	for _, use := range a.BrokerUses {
-		if use.Number <= broker || use.Number > a.BrokerNewest {
-			return errors.New("session uses: broker replay is outside the requested prefix")
+		for carried < len(request.Uses) && request.Uses[carried].Number < use.Number {
+			carried++
+		}
+		held := carried < len(request.Uses) && request.Uses[carried].Number == use.Number
+		if held || use.Number <= broker || use.Number > a.BrokerNewest || use.Number > last && use.Number <= request.BrokerNewest {
+			return errors.New("session uses: broker replay names a row that the message does not show as missing")
 		}
 		broker = use.Number
 	}
-	if a.BrokerComplete && broker < a.BrokerNewest {
+	if a.BrokerComplete && (last != request.BrokerNewest || max(broker, last) < a.BrokerNewest) {
 		return errors.New("session uses: incomplete broker replay called complete")
 	}
 	own := request.OwnNewest
 	for _, use := range a.OwnUses {
-		if use.Number <= request.OwnNewest {
-			if !slices.Contains(request.MissingOwn, use.Number) {
-				return errors.New("session uses: unrequested own hole replay")
-			}
-			continue
-		}
 		if use.Number <= own || use.Number > a.OwnNewest {
 			return errors.New("session uses: own replay is outside the requested prefix")
 		}
@@ -453,11 +464,6 @@ func (a UseConfirmation) ValidateFor(request NumberedUses) error {
 	}
 	if a.OwnComplete && own < a.OwnNewest {
 		return errors.New("session uses: incomplete own replay called complete")
-	}
-	for _, number := range a.NotHeldOwn {
-		if !a.BrokerComplete || !a.OwnComplete || !slices.Contains(request.MissingOwn, number) || slices.ContainsFunc(a.OwnUses, func(u OwnSessionUse) bool { return u.Number == number }) {
-			return errors.New("session uses: exact own absence lacks a complete snapshot")
-		}
 	}
 	return nil
 }

@@ -22,7 +22,7 @@ func TestRulesOffIssuesDuringOriginalReplayWhileRulesOnWaitsForLastOriginal(t *t
 				t.Fatal(err)
 			}
 			const bound int64 = 7200000001
-			if _, err := f.store.PrepareSessionUseRestore(t.Context(), oauthwire.SessionUseRestore{ID: "replay", Sessions: []string{}, Projects: []string{}, RowRulesSince: "on", BrokerNewest: bound}, []string{}); err != nil {
+			if _, err := f.store.PrepareSessionUseRestore(t.Context(), oauthwire.SessionUseRestore{Restore: "the-restore", ID: "replay", Sessions: []string{}, Projects: []string{}, RowRulesSince: "on", BrokerNewest: bound}, []string{}); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := f.pool.Exec(t.Context(), `update oauth_token_facts_delivery set effective_on=$1`, on); err != nil {
@@ -67,8 +67,8 @@ func TestRulesOffIssuesDuringOriginalReplayWhileRulesOnWaitsForLastOriginal(t *t
 					Confirmed: last, EffectiveOn: &on, RowRulesSince: &activation,
 					OwnUses: []oauthwire.OwnSessionUse{}, BrokerUses: originals,
 					BrokerNewest: max(bound, batch.BrokerNewest), OwnNewest: batch.OwnNewest,
-					ConfirmedOwn: confirmedOwn, NotHeldOwn: []int64{}, MissingOwn: []int64{}, SessionsToSeal: []string{},
-					BrokerComplete: true, OwnComplete: true, SealsComplete: true,
+					ConfirmedOwn: confirmedOwn, MissingOwn: []int64{}, SessionsToSeal: []string{},
+					BrokerComplete: last == batch.BrokerNewest, OwnComplete: true, SealsComplete: true,
 				})
 			}))
 			defer server.Close()

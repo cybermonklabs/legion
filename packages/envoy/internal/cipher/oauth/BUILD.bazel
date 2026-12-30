@@ -18,7 +18,6 @@ go_library(
         "provider.go",
         "result_grant.go",
         "session_path.go",
-        "use_refusal.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/cipher/oauth",
     visibility = ["//packages/envoy:__subpackages__"],

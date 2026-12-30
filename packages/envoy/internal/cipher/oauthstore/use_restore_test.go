@@ -1,10 +1,9 @@
 package oauthstore_test
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -23,7 +22,6 @@ func TestOriginalReplayRejectsPayloadMismatchAndKeepsAllStateAtomic(t *testing.T
 	answer := useAnswer(batch, nil)
 	answer.OwnUses = []oauthwire.OwnSessionUse{own}
 	answer.OwnNewest = 50
-	answer.OwnProjectNewest = 50
 	if err := s.ConfirmUses(t.Context(), batch, answer); err != nil {
 		t.Fatal(err)
 	}
@@ -33,58 +31,15 @@ func TestOriginalReplayRejectsPayloadMismatchAndKeepsAllStateAtomic(t *testing.T
 	}
 	bad := own
 	bad.Session = "another-session"
+	wrapper := oauthwire.NumberedUse{Number: 100, Kind: oauthwire.DispatchOwnRecord, Session: bad.Session, Own: &bad, Principals: []string{}, CoveredBy: []int64{}}
 	answer = useAnswer(batch, nil)
-	answer.OwnUses = []oauthwire.OwnSessionUse{bad}
-	answer.OwnNewest = 50
-	batch.Request.MissingOwn = []int64{50}
-	if err := s.ConfirmUses(t.Context(), batch, answer); err == nil {
-		t.Fatal("immutable own number was rewritten")
+	answer.BrokerUses = []oauthwire.NumberedUse{wrapper}
+	if err := s.ConfirmUses(t.Context(), batch, answer); err == nil || !strings.Contains(err.Error(), "another immutable payload") {
+		t.Fatalf("another payload under a stored own number: %v", err)
 	}
 	var session string
 	if err := pool.QueryRow(t.Context(), `select payload->>'session' from oauth_dispatch_own_uses where number=50`).Scan(&session); err != nil || session != own.Session {
 		t.Fatalf("original payload=%s %v", session, err)
-	}
-}
-
-func TestOwnClosureReplaysTwiceUnderOriginalHashAndNeverMatchesAnotherName(t *testing.T) {
-	t.Parallel()
-	s, _ := newStore(t)
-	projects := []string{"ACME", "BETA"}
-	sum := sha256.Sum256([]byte("closed"))
-	hash := hex.EncodeToString(sum[:])
-	own := oauthwire.OwnSessionUse{Number: 900, Kind: oauthwire.OwnRestoreClosed, SessionSHA256: &hash, Projects: &projects}
-	for range 2 {
-		batch, err := s.UseBatch(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		answer := useAnswer(batch, nil)
-		answer.OwnNewest = 900
-		answer.OwnProjectNewest = 900
-		if batch.Request.OwnNewest == 0 {
-			answer.OwnUses = []oauthwire.OwnSessionUse{own}
-		}
-		answer.MissingOwn = []int64{900}
-		if err := s.ConfirmUses(t.Context(), batch, answer); err != nil {
-			t.Fatal(err)
-		}
-		next, err := s.UseBatch(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if held := next.Request.OwnUses; len(held) != 1 || held[0].Number != 900 || *held[0].SessionSHA256 != hash || !slices.Equal(*held[0].Projects, projects) {
-			t.Fatalf("closure replay=%+v", held)
-		}
-	}
-	for _, name := range []string{"closed", "another"} {
-		number, err := s.RecordUse(t.Context(), numberedUse(name, factsIssued))
-		if err != nil {
-			t.Fatal(err)
-		}
-		a, err := s.ReadUseAdmission(t.Context(), name, number)
-		if err != nil || a.Sealed != (name == "closed") {
-			t.Fatalf("later name=%s sealed=%t %v", name, a.Sealed, err)
-		}
 	}
 }
 
@@ -116,7 +71,7 @@ func TestRestoredOffAndUnknownCloseEveryOperatorNameIncludingSealed(t *testing.T
 			if known {
 				confirmUsePage(t, s, false)
 			}
-			closed, err := s.PrepareSessionUseRestore(t.Context(), oauthwire.SessionUseRestore{ID: "restored", Sessions: []string{"sealed", "envoy-only"}, Projects: []string{"ACME"}, RowRulesSince: "on"}, []string{"sealed"})
+			closed, err := s.PrepareSessionUseRestore(t.Context(), oauthwire.SessionUseRestore{Restore: "the-restore", ID: "restored", Sessions: []string{"sealed", "envoy-only"}, Projects: []string{"ACME"}, RowRulesSince: "on"}, []string{"sealed"})
 			if err != nil || !slices.Equal(closed, []string{"envoy-only", "sealed"}) {
 				t.Fatalf("off/unknown closure=%v %v", closed, err)
 			}
@@ -127,11 +82,45 @@ func TestRestoredOffAndUnknownCloseEveryOperatorNameIncludingSealed(t *testing.T
 	}
 }
 
+func TestEachPageOfARestoreReadsWhatTheRestoredDatabaseItselfSaid(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name string
+		on   *bool
+		want []string
+	}{
+		{"it never said that the rules are on", nil, []string{"sealed-a", "sealed-b"}},
+		{"it said that the rules are on", new(true), []string{}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, _ := newStore(t)
+			if c.on != nil {
+				confirmUsePage(t, s, *c.on)
+			}
+			closed := []string{}
+			for i, session := range []string{"sealed-a", "sealed-b"} {
+				page, err := s.PrepareSessionUseRestore(t.Context(), oauthwire.SessionUseRestore{Restore: "two-pages", ID: "page-" + strconv.Itoa(i), Sessions: []string{session}, RowRulesSince: "on"}, []string{session})
+				if err != nil {
+					t.Fatal(err)
+				}
+				closed = append(closed, page...)
+			}
+			if !slices.Equal(closed, c.want) {
+				t.Errorf("the two pages closed %q, want %q", closed, c.want)
+			}
+			unlisted, err := s.PrepareSessionUseRestore(t.Context(), oauthwire.SessionUseRestore{Restore: "two-pages", ID: "page-without-seals", Sessions: []string{"open"}, RowRulesSince: "on"}, nil)
+			if err != nil || !slices.Equal(unlisted, []string{"open"}) {
+				t.Errorf("a page without a list of sealed sessions closed %q, %v; want its session closed", unlisted, err)
+			}
+		})
+	}
+}
+
 func TestTheRestoreCensusPagesEveryKnownSessionBesideTheLastAnswer(t *testing.T) {
 	t.Parallel()
 	s, pool := newStore(t)
 	markOld(t, pool, "marked")
-	if _, err := s.PrepareSessionUseRestore(t.Context(), oauthwire.SessionUseRestore{ID: "earlier-page", Sessions: []string{"closed"}, Projects: []string{}, RowRulesSince: "last-on"}, []string{}); err != nil {
+	if _, err := s.PrepareSessionUseRestore(t.Context(), oauthwire.SessionUseRestore{Restore: "the-restore", ID: "earlier-page", Sessions: []string{"closed"}, Projects: []string{}, RowRulesSince: "last-on"}, []string{}); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{"closed", "marked"}

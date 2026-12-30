@@ -17,7 +17,7 @@ func TestLiveMissingDispatchAddressPreservesStoredOnSeals(t *testing.T) {
 		t.Fatal(err)
 	}
 	on := true
-	answer := oauthwire.UseConfirmation{Confirmed: batch.Request.After, EffectiveOn: &on, OwnUses: []oauthwire.OwnSessionUse{}, BrokerUses: []oauthwire.NumberedUse{}, SessionsToSeal: []string{sealed}, BrokerComplete: true, OwnComplete: true, SealsComplete: true, NotHeldOwn: []int64{}, ConfirmedOwn: []int64{}, MissingOwn: []int64{}}
+	answer := oauthwire.UseConfirmation{Confirmed: batch.Request.After, EffectiveOn: &on, OwnUses: []oauthwire.OwnSessionUse{}, BrokerUses: []oauthwire.NumberedUse{}, SessionsToSeal: []string{sealed}, BrokerComplete: true, OwnComplete: true, SealsComplete: true, ConfirmedOwn: []int64{}, MissingOwn: []int64{}}
 	if err := f.store.ConfirmUses(t.Context(), batch, answer); err != nil {
 		t.Fatal(err)
 	}

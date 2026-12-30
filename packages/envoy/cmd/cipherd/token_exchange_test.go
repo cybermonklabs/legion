@@ -1725,14 +1725,10 @@ func (l *liveBroker) introspected(t *testing.T, token, bearer string) oauthwire.
 	return answer
 }
 
-func useOf(principal string, want oauthwire.Introspection) *oauthwire.NumberedUse {
-	return &oauthwire.NumberedUse{
-		Kind: oauthwire.UseRecord, Session: want.Session, Principal: &principal,
-		TokenUse: oauthwire.TokenUse{
-			Person: &want.Person, Service: &want.Service, ProjectScope: &want.ProjectScope,
-			Projects: new(append([]string{}, want.Projects...)),
-		},
-		Principals: []string{}, CoveredBy: []int64{},
+func useOf(principal string, want oauthwire.Introspection) *oauthwire.SessionUse {
+	return &oauthwire.SessionUse{
+		Session: want.Session, Principal: &principal, Person: &want.Person, Service: &want.Service,
+		ProjectScope: &want.ProjectScope, Projects: new(append([]string{}, want.Projects...)),
 	}
 }
 

@@ -20,12 +20,11 @@ func newUseRig(t *testing.T) *rig {
 	})
 }
 
-func useOf(answer ciphertoken.Introspection) oauthwire.NumberedUse {
+func useOf(answer ciphertoken.Introspection) oauthwire.SessionUse {
 	projects := append([]string{}, answer.Projects...)
-	return oauthwire.NumberedUse{
-		Kind: oauthwire.UseRecord, Session: answer.Session, Principal: new("account:" + jobService),
-		TokenUse:   oauthwire.TokenUse{Person: &answer.Person, Service: &answer.Service, ProjectScope: &answer.ProjectScope, Projects: &projects},
-		Principals: []string{}, CoveredBy: []int64{},
+	return oauthwire.SessionUse{
+		Session: answer.Session, Principal: new("account:" + jobService), Person: &answer.Person, Service: &answer.Service,
+		ProjectScope: &answer.ProjectScope, Projects: &projects,
 	}
 }
 
@@ -69,17 +68,17 @@ func TestACallerKeepsTheUseAsTheBrokerWroteIt(t *testing.T) {
 	for _, row := range []struct {
 		name   string
 		answer ciphertoken.Introspection
-		change func(*oauthwire.NumberedUse)
+		change func(*oauthwire.SessionUse)
 	}{
-		{"one project", liveToken(caller.jkt, time.Hour), func(*oauthwire.NumberedUse) {}},
-		{"narrowed project scope", narrowedToken(caller.jkt), func(*oauthwire.NumberedUse) {}},
-		{"explicit empty projects", person, func(*oauthwire.NumberedUse) {}},
-		{"absent projects", person, func(use *oauthwire.NumberedUse) { use.Projects = nil }},
-		{"held for a person", serviceToken(caller.jkt, time.Hour), func(use *oauthwire.NumberedUse) { use.HeldFor = new("Grace@Example.com") }},
-		{"explicit empty holder", serviceToken(caller.jkt, time.Hour), func(use *oauthwire.NumberedUse) { use.HeldFor = new("") }},
-		{"absent person", serviceToken(caller.jkt, time.Hour), func(use *oauthwire.NumberedUse) { use.Person = nil }},
-		{"person in capitals", spelled, func(*oauthwire.NumberedUse) {}},
-		{"consented sign-in", consented, func(*oauthwire.NumberedUse) {}},
+		{"one project", liveToken(caller.jkt, time.Hour), func(*oauthwire.SessionUse) {}},
+		{"narrowed project scope", narrowedToken(caller.jkt), func(*oauthwire.SessionUse) {}},
+		{"explicit empty projects", person, func(*oauthwire.SessionUse) {}},
+		{"absent projects", person, func(use *oauthwire.SessionUse) { use.Projects = nil }},
+		{"held for a person", serviceToken(caller.jkt, time.Hour), func(use *oauthwire.SessionUse) { use.HeldFor = new("Grace@Example.com") }},
+		{"explicit empty holder", serviceToken(caller.jkt, time.Hour), func(use *oauthwire.SessionUse) { use.HeldFor = new("") }},
+		{"absent person", serviceToken(caller.jkt, time.Hour), func(use *oauthwire.SessionUse) { use.Person = nil }},
+		{"person in capitals", spelled, func(*oauthwire.SessionUse) {}},
+		{"consented sign-in", consented, func(*oauthwire.SessionUse) {}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			token := strings.ReplaceAll(row.name, " ", "-")
@@ -105,35 +104,25 @@ func TestAUseThatIsNotTheTokensOwnIsNoEvidenceAndRefusesNothing(t *testing.T) {
 	rig := newUseRig(t)
 	caller := newSigner(t)
 	answer := narrowedToken(caller.jkt)
-	changed := func(change func(*oauthwire.NumberedUse)) string {
+	changed := func(change func(*oauthwire.SessionUse)) string {
 		use := useOf(answer)
 		change(&use)
 		return asJSON(t, use)
 	}
 	for _, row := range []struct{ name, use string }{
-		{"another session", changed(func(use *oauthwire.NumberedUse) { use.Session = "ses_another" })},
-		{"a seal", changed(func(use *oauthwire.NumberedUse) { use.Kind = oauthwire.SealedRecord })},
-		{"an issuance", changed(func(use *oauthwire.NumberedUse) { use.Kind = oauthwire.IssuedWithYes })},
-		{"a number", changed(func(use *oauthwire.NumberedUse) { use.Number = 7 })},
-		{"a first-token time", changed(func(use *oauthwire.NumberedUse) { use.FirstTokenAt = new(time.Unix(1_800_000_000, 0).UTC()) })},
-		{"an attested number", changed(func(use *oauthwire.NumberedUse) { use.UseNumber = new(int64(6)) })},
-		{"an own record", changed(func(use *oauthwire.NumberedUse) {
-			use.Own = &oauthwire.OwnSessionUse{Number: 3, Kind: oauthwire.OwnUseRecord, Session: use.Session}
-		})},
-		{"historical principals", changed(func(use *oauthwire.NumberedUse) { use.Principals = []string{"person:mallory"} })},
-		{"coverage", changed(func(use *oauthwire.NumberedUse) { use.CoveredBy = []int64{5} })},
-		{"no principal", changed(func(use *oauthwire.NumberedUse) { use.Principal = nil })},
-		{"another person", changed(func(use *oauthwire.NumberedUse) { use.Person = new("mallory") })},
-		{"no person", changed(func(use *oauthwire.NumberedUse) { use.Person = nil })},
-		{"a service", changed(func(use *oauthwire.NumberedUse) { use.Service = new("example-fleet") })},
-		{"the base project scope", changed(func(use *oauthwire.NumberedUse) { use.ProjectScope = new(ciphertoken.ProjectScopeNamed) })},
-		{"another project", changed(func(use *oauthwire.NumberedUse) { use.Projects = &[]string{"OTHER"} })},
-		{"no project", changed(func(use *oauthwire.NumberedUse) { use.Projects = &[]string{} })},
-		{"absent projects", changed(func(use *oauthwire.NumberedUse) { use.Projects = nil })},
+		{"another session", changed(func(use *oauthwire.SessionUse) { use.Session = "ses_another" })},
+		{"no principal", changed(func(use *oauthwire.SessionUse) { use.Principal = nil })},
+		{"another person", changed(func(use *oauthwire.SessionUse) { use.Person = new("mallory") })},
+		{"no person", changed(func(use *oauthwire.SessionUse) { use.Person = nil })},
+		{"a service", changed(func(use *oauthwire.SessionUse) { use.Service = new("example-fleet") })},
+		{"the base project scope", changed(func(use *oauthwire.SessionUse) { use.ProjectScope = new(ciphertoken.ProjectScopeNamed) })},
+		{"another project", changed(func(use *oauthwire.SessionUse) { use.Projects = &[]string{"OTHER"} })},
+		{"no project", changed(func(use *oauthwire.SessionUse) { use.Projects = &[]string{} })},
+		{"absent projects", changed(func(use *oauthwire.SessionUse) { use.Projects = nil })},
 		{"null", `null`},
 		{"a string", `"use"`},
 		{"a list", `[]`},
-		{"a principal of another type", `{"kind":"use","session":"` + answer.Session + `","principal":7}`},
+		{"a principal of another type", `{"session":"` + answer.Session + `","principal":7}`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			token := strings.ReplaceAll(row.name, " ", "-")

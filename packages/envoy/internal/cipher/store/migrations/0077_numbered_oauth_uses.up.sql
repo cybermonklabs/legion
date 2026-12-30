@@ -57,7 +57,8 @@ create table oauth_dispatch_own_uses (
   broker_number bigint,
   receipt_pending boolean not null default true
 );
-create index oauth_dispatch_own_uses_session on oauth_dispatch_own_uses using hash ((payload->>'session'));
+create index oauth_dispatch_own_uses_unnumbered on oauth_dispatch_own_uses (number) where broker_number is null;
+create index oauth_dispatch_own_uses_unreceipted on oauth_dispatch_own_uses (number) where receipt_pending;
 create table oauth_historical_principals (
   number bigint generated always as identity primary key,
   principal_sha256 bytea not null unique,
@@ -72,10 +73,14 @@ create table oauth_restore_closures (
   session_sha256 bytea primary key,
   session text not null,
   projects text[] not null,
-  restore_id text not null,
   broker_number bigint
 );
-create index oauth_restore_closures_session on oauth_restore_closures using hash (session);
+create index oauth_restore_closures_unnumbered on oauth_restore_closures (session_sha256) where broker_number is null;
+create table oauth_use_restores (
+  name text primary key,
+  database_said_on boolean not null
+);
+comment on table oauth_use_restores is 'What the restored database itself last said about the row rules, kept with the first page of a restore, since that page then turns them on.';
 create table oauth_use_restore_steps (
   id text primary key,
   input jsonb not null,
@@ -95,6 +100,8 @@ create table oauth_use_costs (
   counted boolean not null default false,
   measured boolean not null default false
 );
+create index oauth_use_costs_uncounted on oauth_use_costs (number) where sealed and not counted;
+create index oauth_use_costs_confirmed on oauth_use_costs (number) where confirmed_at is not null;
 
 create function oauth_use_projects(extra jsonb) returns text[]
   language sql stable set search_path = pg_catalog, pg_temp as $$
@@ -104,6 +111,20 @@ create function oauth_use_projects(extra jsonb) returns text[]
     else array(select distinct value collate "C" from unnest(string_to_array(extra ->> 'projects', ' ')) value where value <> '' order by 1)
   end
 $$;
+
+create function lock_oauth_token_facts() returns void
+  language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+begin
+  if current_setting('lock_timeout') = '0' then
+    perform set_config('lock_timeout', '15s', true);
+  end if;
+  if current_setting('idle_in_transaction_session_timeout') = '0' then
+    perform set_config('idle_in_transaction_session_timeout', '5s', true);
+  end if;
+  perform pg_advisory_xact_lock(hashtextextended('oauth token facts', 0::bigint));
+end
+$$;
+comment on function lock_oauth_token_facts() is 'Every credential of a session takes this one lock, so a holder that stops ends after 5 seconds, and a waiter gives its connection back after 15. A setting of the connection itself wins over both.';
 
 do $define$
 begin
@@ -122,7 +143,7 @@ begin
       and p #>> '{own,kind}' = 'restore_closed' and p #>> '{own,session_sha256}' ~ '^[0-9a-f]{64}$') then
     return 0;
   end if;
-  perform pg_advisory_xact_lock(hashtextextended('oauth token facts', 0::bigint));
+  perform %1$I.lock_oauth_token_facts();
   if p -> 'projects' <> 'null'::jsonb then
     named := array(select distinct value collate "C" from jsonb_array_elements_text(p -> 'projects') value where value <> '' order by 1);
   end if;
@@ -190,7 +211,7 @@ declare
   recorded_number bigint;
   evidence jsonb;
 begin
-  perform pg_advisory_xact_lock(hashtextextended('oauth token facts',0::bigint));
+  perform %1$I.lock_oauth_token_facts();
   keep_earlier := keep_earlier or not exists (
     select 1 from %1$I.oauth_token_facts u
     where u.kind='use' and u.session=p_session and u.principal is not distinct from p_principal
@@ -255,6 +276,7 @@ $body$
 $create$, current_schema());
 end
 $define$;
+revoke execute on function lock_oauth_token_facts() from public;
 revoke execute on function append_oauth_use(jsonb,boolean) from public;
 revoke execute on function record_oauth_use(text,text,text,text,text,text,text[],timestamptz,text,text[],boolean) from public;
 revoke execute on function keep_issued_oauth_use(text,text,text,text,text,text,text[],timestamptz,boolean) from public;
@@ -287,7 +309,11 @@ from sessions_before_token_facts group by session;
 do $backfill$
 declare fact record;
 begin
-  for fact in select * from oauth_use_backfill order by first_token_at,session collate "C" loop
+  for fact in select * from (
+    select distinct on (kind,session,principal,person,service,held_for,projects,principals) *
+    from oauth_use_backfill where session <> ''
+    order by kind,session,principal,person,service,held_for,projects,principals,first_token_at,project_scope
+  ) earliest order by first_token_at,session collate "C",project_scope loop
     if fact.kind = 'use' then
       perform keep_issued_oauth_use(fact.session,fact.principal,fact.person,fact.service,fact.held_for,
         fact.project_scope,fact.projects,fact.first_token_at);
