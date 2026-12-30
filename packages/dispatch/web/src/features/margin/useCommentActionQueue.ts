@@ -52,6 +52,13 @@ interface CommentActionQueueOptions<TContext> {
   onSuccess?(input: CommentActionInput): void | Promise<void>;
 }
 
+export const LOST_ACCEPT_WORDS =
+  "Accepted, but another edit removed the new text from the document.";
+
+function lostAccept(answer: unknown): boolean {
+  return typeof answer === "object" && answer !== null && "lost" in answer && answer.lost === true;
+}
+
 const ACTION_LABELS: Record<CommentAction, string> = {
   accept: "Suggestion accepted",
   reject: "Suggestion rejected",
@@ -77,6 +84,7 @@ export function useCommentActionQueue<TContext = undefined>({
   const inFlight = useRef<CommentActionInput | undefined>(undefined);
   const queued = useRef(new Map<string, CommentAction>());
   const [queuedIds, setQueuedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [lostId, setLostId] = useState<string | undefined>(undefined);
   const syncQueuedIds = () => setQueuedIds(new Set(queued.current.keys()));
   const action = useKeyedWrite<unknown, CommentActionInput, TContext>({
     inline: true,
@@ -87,7 +95,10 @@ export function useCommentActionQueue<TContext = undefined>({
     write: submitCommentAction,
     onError,
     onMutate,
-    onSettled: async (_data, error, input) => {
+    onSettled: async (answer, error, input) => {
+      setLostId(
+        error === null && input.kind === "accept" && lostAccept(answer) ? input.id : undefined
+      );
       if (error !== null) {
         actionGuard.release();
         inFlight.current = undefined;
@@ -122,9 +133,11 @@ export function useCommentActionQueue<TContext = undefined>({
   const failure = useMemo(
     () =>
       failedId === undefined || error === null
-        ? undefined
+        ? lostId === undefined || action.isPending
+          ? undefined
+          : { id: lostId, message: LOST_ACCEPT_WORDS, retryable: false }
         : actionFailure(failedId, { error, method }),
-    [error, failedId, method]
+    [action.isPending, error, failedId, lostId, method]
   );
 
   return {
