@@ -629,7 +629,9 @@ type keptProgram struct {
 }
 
 func (p keptProgram) Open(ctx context.Context, conn *acpclient.Conn, conversation string, history bool) (*acpclient.Session, error) {
-	p.keeper.prepare(ctx, conversation)
+	if err := p.keeper.prepare(ctx, conversation); err != nil {
+		return nil, err
+	}
 	return p.Program.Open(ctx, conn, conversation, history)
 }
 

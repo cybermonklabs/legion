@@ -2,8 +2,9 @@ kind: Fixed
 body: |-
   An agent run of the launcher that changes to a conversation of an earlier launcher keeps that
   conversation's list of sources whole. The saved list is on the disk before the program opens the
-  conversation, and a list whose last line was cut is completed. A list that cannot be written no
-  longer stops the change: the launcher logs why, and the saved list says that sources may be missing.
+  conversation, and a list whose last line was cut is completed. Where that is not possible, or the
+  database does not answer, the list on the disk says that sources may be missing, or is taken away,
+  and the run goes on. A run whose claim a later launcher took does not open the conversation.
 time: 2026-12-30T20:01:09Z
 custom:
   Issue: INFRA-10021

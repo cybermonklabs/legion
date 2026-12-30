@@ -167,7 +167,7 @@ func (k *claudeKeeper) bind(ctx context.Context, f *keptFile) error {
 	if f.path != "" {
 		return nil
 	}
-	path := k.find()
+	path := k.find(k.session)
 	if path == "" || k.fence == nil {
 		k.nameTranscript(path)
 		return nil
@@ -239,11 +239,11 @@ func (k *claudeKeeper) exchange(conn net.Conn) {
 	if err != nil {
 		return
 	}
-	var request keeperRequest
+	call := keeperCall{answer: make(chan keeperReply, 1)}
 	decoder := json.NewDecoder(bytes.NewReader(line))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&request); err != nil {
-		_ = json.NewEncoder(conn).Encode(keeperReply{RequestID: request.RequestID, Kind: keeperUnavailable,
+	if err := decoder.Decode(&call.request); err != nil {
+		_ = json.NewEncoder(conn).Encode(keeperReply{RequestID: call.request.RequestID, Kind: keeperUnavailable,
 			Reason: fmt.Sprintf("the keeper cannot read the request: %v", err)})
 		return
 	}
@@ -251,23 +251,15 @@ func (k *claudeKeeper) exchange(conn net.Conn) {
 	if err := decoder.Decode(&trailing); err != io.EOF {
 		return
 	}
-	if reply, err := k.ask(k.ctx, request); err == nil {
-		_ = json.NewEncoder(conn).Encode(reply)
-	}
-}
-
-func (k *claudeKeeper) ask(ctx context.Context, request keeperRequest) (keeperReply, error) {
-	call := keeperCall{request: request, answer: make(chan keeperReply, 1)}
 	select {
 	case k.requests <- call:
-	case <-ctx.Done():
-		return keeperReply{}, ctx.Err()
+	case <-k.ctx.Done():
+		return
 	}
 	select {
 	case reply := <-call.answer:
-		return reply, nil
-	case <-ctx.Done():
-		return keeperReply{}, ctx.Err()
+		_ = json.NewEncoder(conn).Encode(reply)
+	case <-k.ctx.Done():
 	}
 }
 
@@ -375,7 +367,9 @@ func (k *claudeKeeper) confirm(ctx context.Context, rows []keeperRow, records *k
 		return fmt.Errorf("%s: %w", k.hostRecords.path, errRecordChanged)
 	}
 	for {
-		k.readAgainUnless(k.conn, k.reopened)
+		if k.conn.Reopened() != k.reopened {
+			k.readAgain()
+		}
 		if err := k.confirmSaved(ctx, rows, records); err != nil || k.conn.Reopened() == k.reopened {
 			return err
 		}

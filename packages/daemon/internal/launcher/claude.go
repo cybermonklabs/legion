@@ -146,6 +146,8 @@ type claudeKeeper struct {
 	stale                 bool
 	listener              net.Listener
 	requests              chan keeperCall
+	openings              chan keeperOpening
+	unsettled             []string
 	ctx                   context.Context
 	interrupt             context.CancelFunc
 	quit                  chan struct{}
@@ -157,6 +159,11 @@ type claudeKeeper struct {
 	mu                    sync.Mutex
 	heard                 string
 	opened                []string
+}
+
+type keeperOpening struct {
+	conversation string
+	settled      chan error
 }
 
 type keptConversation struct {
@@ -282,7 +289,9 @@ func (k *claudeKeeper) take(c keptConversation) {
 	k.session, k.transcript, k.sources, k.record, k.hostRecords = c.session, c.transcript, c.sources, c.record, c.hostRecords
 	k.fence, k.unfenced, k.claimed, k.locals = c.fence, c.unfenced, c.claimed, c.locals
 	k.sourcesPending, k.rewrites, k.ordered, k.placeholder = c.sourcesPending, c.rewrites, c.ordered, c.placeholder
-	k.readAgainUnless(c.conn, c.reopened)
+	if k.reopened = c.reopened; c.conn != k.conn || k.conn.Reopened() != k.reopened {
+		k.readAgain()
+	}
 	if c.fence != nil {
 		k.appendRow, k.replaceRow = c.appendRow, c.replaceRow
 	}
@@ -361,6 +370,9 @@ func (k *claudeKeeper) turnTo(ctx context.Context, session string) error {
 		if f.list {
 			f.tail, f.mtime = row.Content, row.Written
 			f.seen, _ = ompsessions.KeeperSourceLines(row.Content)
+			if slices.Contains(k.unsettled, session) {
+				continue
+			}
 			if err := k.fillList(f, opening.Rows[k.transcript.path].Content); err != nil {
 				k.logf("could not put the missing end of %s back on the disk: %v; the conversation is kept all the same", f.path, err)
 			}
@@ -388,9 +400,21 @@ func (k *claudeKeeper) follow(conversation string) bool {
 	return true
 }
 
-func (k *claudeKeeper) prepare(ctx context.Context, conversation string) {
-	if k != nil && k.claimFence != nil && k.follow(conversation) {
-		_, _ = k.ask(ctx, keeperRequest{RequestID: conversation, SessionID: conversation, Operation: keeperCapability})
+func (k *claudeKeeper) prepare(ctx context.Context, conversation string) error {
+	if k == nil || k.claimFence == nil || !k.follow(conversation) {
+		return nil
+	}
+	opening := keeperOpening{conversation: conversation, settled: make(chan error, 1)}
+	select {
+	case k.openings <- opening:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	select {
+	case err := <-opening.settled:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 
@@ -417,7 +441,7 @@ func newClaudeKeeper(env []string, resume, clientURL string, log io.Writer) (*cl
 	k := &claudeKeeper{log: log, sessions: sessions, configDir: configDir, heard: session, resumes: resume != "",
 		tablesOff: !ompsessions.CreatesTables(shimwire.EnvValue(env, ompsessions.CreateTableVariable)),
 		appendRow: ompsessions.Append, replaceRow: ompsessions.Replace, quit: make(chan struct{}), done: make(chan struct{}),
-		requests: make(chan keeperCall, keeperRequestQueue)}
+		requests: make(chan keeperCall, keeperRequestQueue), openings: make(chan keeperOpening)}
 	k.keep(session)
 	k.transcript.marker = resume == ""
 	if resume != "" {
@@ -528,18 +552,13 @@ func (k *claudeKeeper) connect(ctx context.Context) error {
 		closeSessions(conn)
 		return err
 	}
-	last := k.conn
 	k.conn = conn
-	k.readAgainUnless(last, k.reopened)
+	k.readAgain()
 	return nil
 }
 
-func (k *claudeKeeper) readAgainUnless(conn *ompsessions.Conn, reopened int) {
-	k.reopened = k.conn.Reopened()
-	if conn == k.conn && reopened == k.reopened {
-		return
-	}
-	k.sources.recheck = true
+func (k *claudeKeeper) readAgain() {
+	k.reopened, k.sources.recheck = k.conn.Reopened(), true
 	for _, f := range k.files() {
 		f.confirmed = confirmedPrefix{}
 	}
@@ -627,7 +646,7 @@ func (k *claudeKeeper) readLocals() {
 	if k.fence == nil {
 		return
 	}
-	path := cmp.Or(k.transcript.path, k.find())
+	path := cmp.Or(k.transcript.path, k.find(k.session))
 	sources := ompsessions.KeeperSourcesPath(path)
 	k.locals = make(map[string]localFile)
 	for _, path := range []string{path, sources, k.hostRecords.path} {
@@ -708,6 +727,9 @@ func (k *claudeKeeper) run() {
 			return
 		case call := <-k.requests:
 			k.serve(call)
+			continue
+		case opening := <-k.openings:
+			opening.settled <- k.settleOpening(opening.conversation)
 			continue
 		case <-ticker.C():
 			ticker.Took()
@@ -859,14 +881,14 @@ func (k *claudeKeeper) saveFailure(f *keptFile, err error) {
 	}
 }
 
-func (k *claudeKeeper) find() string {
+func (k *claudeKeeper) find(session string) string {
 	projects := filepath.Join(k.configDir, "projects")
 	entries, err := os.ReadDir(projects)
 	if err != nil {
 		return ""
 	}
 	for _, entry := range entries {
-		file := filepath.Join(projects, entry.Name(), k.session+".jsonl")
+		file := filepath.Join(projects, entry.Name(), session+".jsonl")
 		if info, err := os.Lstat(file); err == nil && info.Mode().IsRegular() {
 			return file
 		}

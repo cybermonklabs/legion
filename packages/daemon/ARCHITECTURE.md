@@ -68,8 +68,13 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   When the keeper first changes to a conversation that an earlier launcher saved, the disk can lack the end of that conversation's list, also from the middle of an entry.
   The keeper appends that end only where the list on the disk is within its limit and is an exact beginning of the saved one, and the transcript there holds no words beyond its row.
   It never replaces the file, because the plugin can be writing to it, and it reads the list after the transcript, so an entry that the plugin writes meanwhile keeps its place.
-  Where the disk does not take the missing end, the keeper logs why and still changes to the conversation, and the saved list then says that sources may be missing.
-  The plugin's hook writes to the list as the program opens the conversation, so a run that opens another conversation first waits for the save that puts the list back (`keptProgram`), and then opens it whatever that save gave.
+  Claude Code's plugin takes the sources of a running conversation from the list on the disk alone, and its hook writes to that list as the program opens the conversation.
+  So a run that opens another conversation first waits for the keeper (`keptProgram`), and then the list on the disk holds each saved entry, or says that sources may be missing, or ends in a cut line, which the plugin reads the same way, or is absent.
+  Where the missing end does not reach a list that is there, or the database does not answer, the keeper appends the entry that says that sources may be missing, and the run opens the conversation.
+  It takes away a list that does not take that entry, and where it can do neither, the run does not open the conversation.
+  Without an answer of the database it writes that entry also where there is no list, and for the rest of the run it puts nothing back on that list: a cut line there can be the plugin's own, and can begin as a saved entry does.
+  Where a later launcher holds the claim, the run does not open the conversation, as a start under that claim is refused too.
+  The run waits for each save that the keeper takes before this one and for this one, at most 10 seconds each, so about 20 seconds where one save already runs.
   An end of a turn that was saved before a restart goes out under the run and the conversation in which the turn ran, not under the one that sends it, and the hello says which of these frames the daemon takes.
   A living process is served according to its recorded order, across a configuration change or daemon restart; the configuration chooses the next process.
   An agent run becoming idle wakes its issue's task pass, including when a restarted daemon learns that its turn ended, because command tasks carry no pending delivery to wake that pass.

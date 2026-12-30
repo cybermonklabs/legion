@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
@@ -66,6 +68,9 @@ func (k *claudeKeeper) restoreList(f *keptFile, row ompsessions.KeeperRow) error
 }
 
 func (k *claudeKeeper) fillList(f *keptFile, transcriptRow []byte) error {
+	if list, _, err := readList(f.path); len(f.seen) == 0 || err == nil && bytes.HasPrefix(list, f.seen) {
+		return nil
+	}
 	words, err := k.compareTranscript(transcriptRow)
 	if err != nil {
 		return err
@@ -78,12 +83,54 @@ func (k *claudeKeeper) fillList(f *keptFile, transcriptRow []byte) error {
 	if words != ompsessions.KeeperTranscriptCovered || len(list) > ompsessions.KeeperSourcesMaxBytes || !begins || len(missing) == 0 {
 		return nil
 	}
-	file, err := rolefile.OpenRegular(unix.AT_FDCWD, f.path, f.path, unix.O_WRONLY|unix.O_CREAT|unix.O_APPEND, 0o600)
+	if err := os.MkdirAll(filepath.Dir(f.path), 0o700); err != nil {
+		return err
+	}
+	return appendToList(f.path, missing)
+}
+
+func appendToList(path string, entries []byte) error {
+	file, err := rolefile.OpenRegular(unix.AT_FDCWD, path, path, unix.O_WRONLY|unix.O_CREAT|unix.O_APPEND, 0o600)
 	if err != nil {
 		return err
 	}
-	_, err = file.Write(missing)
+	_, err = file.Write(entries)
 	return errors.Join(err, file.Sync(), file.Close())
+}
+
+func (k *claudeKeeper) settleOpening(conversation string) error {
+	ctx, cancel := context.WithTimeout(k.ctx, saveTimeout)
+	defer cancel()
+	k.save(ctx)
+	claim := k.holdsClaim(ctx)
+	if k.stale || errors.Is(claim, ompsessions.ErrStaleKeeper) {
+		return fmt.Errorf("keep Claude Code session %s: %w", conversation, ompsessions.ErrStaleKeeper)
+	}
+	path, settled := k.sources.path, claim == nil && k.session == conversation && k.sources.path != ""
+	if !settled {
+		path = ompsessions.KeeperSourcesPath(k.find(conversation))
+		k.unsettled = append(k.unsettled, conversation)
+	}
+	if path == "" {
+		return nil
+	}
+	mark := ompsessions.KeeperIncompleteSources(conversation)
+	list, _, err := readHead(path, math.MaxInt64)
+	cut := len(list) > 0 && list[len(list)-1] != '\n'
+	switch {
+	case settled && errors.Is(err, os.ErrNotExist):
+		return nil
+	case err == nil && (cut || bytes.Contains(list, mark) || settled && bytes.HasPrefix(list, k.sources.seen)):
+		return nil
+	}
+	if err = appendToList(path, mark); err == nil {
+		return nil
+	}
+	k.logf("could not say in %s that sources may be missing: %v; the list is taken away", path, err)
+	if left := os.Remove(path); left != nil && !errors.Is(left, os.ErrNotExist) {
+		return fmt.Errorf("keep Claude Code session %s: its source list may lack an entry and does not say so: %w", conversation, errors.Join(err, left))
+	}
+	return nil
 }
 
 func (k *claudeKeeper) refreshSources(ctx context.Context, f *keptFile) error {
