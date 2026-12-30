@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -60,12 +61,12 @@ import (
 // defaultCredentialCheck is CredentialCheck when DepsInput leaves it zero: one second
 // (defaultSocketCheckBound says what that gives a sign-in and a personal token). A broker token's
 // live socket and document socket close later: the answer each check reuses holds until its
-// introspection's send plus the validity the broker stated (ciphertoken.ValidFor, at most eight
-// seconds), and that send comes no later than the revoke. The check at that answer's end asks the
+// introspection's send plus the validity the broker stated, of which at most six seconds count
+// (ciphertoken.ValidFor), and that send comes no later than the revoke. The check at that answer's end asks the
 // broker again (ciphertoken.Verifier.LiveKeptUntil) and waits for it at most one second more: a
 // not-live answer closes the socket as a revoke, and no answer by then closes it for a reopen,
-// which asks the broker afresh (brokerTokenStillLive). So it closes within about eight seconds of
-// the revoke when the broker answers at once, and at most about nine seconds after it. An upgrade
+// which asks the broker afresh (brokerTokenStillLive). So it closes within about six seconds of
+// the revoke when the broker answers at once, and at most about seven seconds after it. An upgrade
 // the live socket's sight gate holds in its viewer read is checked so too, since its checks run
 // from its resolution on, beside that read (liveSocketViewer): the gate's wait adds nothing to
 // either figure.
@@ -761,6 +762,9 @@ func (s *server) routeLayers(route core.ApiRoute) http.HandlerFunc {
 
 func (s *server) throughLayers(layers []routeLayer, route core.ApiRoute) http.HandlerFunc {
 	handler := s.routeOwnHandler(route)
+	if route.RefusalFormForAPI() == apirefusal.V2Problem {
+		handler = withinHandlerScope(handler)
+	}
 	for _, layer := range layers {
 		if layer.applies(route) {
 			handler = layer.wrap(s, route, handler)
@@ -1322,7 +1326,7 @@ func (s *server) startBoundedCheck(r *http.Request, check func(*http.Request) er
 const roomReadInterval = 15 * time.Second
 
 func refusedStatus(refused *apicode.Refused, r *http.Request) int {
-	_, status, _ := core.CodePair(core.RequestAPIVersion(r), refused.Code)
+	_, status, _ := apirefusal.VersionPair(core.RequestRefusalForm(r), refused.Code)
 	return status
 }
 

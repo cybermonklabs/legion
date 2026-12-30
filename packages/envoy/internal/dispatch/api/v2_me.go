@@ -558,8 +558,9 @@ func (s *server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.
 	updated, events, err := s.writeMarksIn(r.Context(), actor, steps, dismissals, scope)
 	var stale *markStale
 	if errors.As(err, &stale) {
-		code, status := core.RefusalPair(r, apicode.StateStale)
-		core.WriteJSON(w, status, markStaleV2{Code: code, Error: stale.Error(), State: stale.mark})
+		core.WriteBody(w, r, apicode.StateStale, 0, func(name string) any {
+			return markStaleV2{Code: name, Error: stale.Error(), State: stale.mark}
+		})
 		return 0, false
 	}
 	if err != nil {
