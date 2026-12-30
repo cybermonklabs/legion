@@ -1870,3 +1870,130 @@ test("S4 at 1440 px: a reply that arrives while the approval is open changes its
   );
   expect((await boxOf(send, "Reply")).top, "Reply stays where it is").toBe(before.send.top);
 });
+
+async function footRoom(card: Locator): Promise<{ pane: number; taken: number }> {
+  await expect(scroller(card).locator('[aria-busy="true"]')).toHaveCount(0);
+  return card.evaluate((frame) => {
+    const column = frame.querySelector("[data-held-foot-slot]")?.parentElement;
+    const scroller = column?.querySelector<HTMLElement>(":scope > [data-inbox-pane-scroller]");
+    const item = scroller?.firstElementChild;
+    const held = column?.querySelector<HTMLElement>("[data-held-foot]");
+    if (!column || !scroller || !(item instanceof HTMLElement) || !held) {
+      throw new Error("the item has no column, scroller or foot");
+    }
+    const style = getComputedStyle(scroller);
+    const padding = Number.parseFloat(style.paddingTop) + Number.parseFloat(style.paddingBottom);
+    const replies = held.querySelector<HTMLElement>("[data-foot-replies]")?.offsetHeight ?? 0;
+    return {
+      pane: column.clientHeight,
+      taken: item.offsetHeight + padding + held.offsetHeight - replies,
+    };
+  });
+}
+
+for (const config of WINDOWS.slice(0, 2)) {
+  // SLOW(>=2s): one question with three replies seeded, then opened in two window heights beside the bound.
+  test(`replies at the foot at ${config.width} px: an item opens with its replies open where it and the rest of the foot leave 36 % of the pane free, and folded where they leave 34 %`, async ({
+    page,
+  }) => {
+    const seeded = await seedQuestion(3);
+    const first = await footRoom(await openItem(page, config, seeded));
+    for (const [share, form] of [
+      [0.34, "line"],
+      [0.36, "open"],
+    ] as const) {
+      const height = Math.round(config.height + first.taken / (1 - share) - first.pane);
+      const card = await openItem(page, { height, width: config.width }, seeded);
+      const room = await footRoom(card);
+      expect(
+        Math.abs((room.pane - room.taken) / room.pane - share),
+        `the seed leaves ${share * 100} % of the pane free`
+      ).toBeLessThan(0.004);
+      await expect(conversation(card), `${share * 100} % free`).toHaveAttribute(
+        "data-foot-conversation",
+        form
+      );
+    }
+  });
+}
+
+// SLOW(>=2s): one long approval with two replies seeded, then its folded line read.
+test("replies at the foot at 1440 px: the folded line names who wrote the newest reply and when, then its first words and the number of replies", async ({
+  page,
+}) => {
+  const card = await openItem(page, WINDOWS[0] as Config, await seedApproval());
+  await expect(conversation(card)).toHaveAttribute("data-foot-conversation", "line");
+  const parts = await line(card)
+    .locator("[data-foot-line-text]")
+    .evaluate((text) => [...text.children].map((part) => part.textContent?.trim() ?? ""));
+  const [writer = "", when = "", words = ""] = parts;
+  expect(writer, "who wrote the newest reply").not.toBe("");
+  expect(writer, "the agent wrote it, not the reader").not.toBe("You");
+  expect(when, "when the newest reply was written").toMatch(/\d|now/i);
+  expect(words, "the newest reply's first words").toContain(AGENT_ANSWERS.slice(0, 24));
+  await expect(line(card).locator("[data-foot-line-count]")).toContainText("2");
+});
+
+// SLOW(>=2s): a long approval, a question and a thread seeded, then lines pressed, items switched, the page reloaded and a reply sent.
+test("replies at the foot at 1440 px: the reader's choice holds while another item opens and goes at a reload, and a reply sent while the replies are folded opens them at that reply", async ({
+  page,
+}) => {
+  const approval = await seedApproval();
+  const question = await seedQuestion(2, false);
+  const thread = await seedThread(2, false);
+  const card = await openItem(page, WINDOWS[0] as Config, approval);
+  await expect(conversation(card), "a long approval opens folded").toHaveAttribute(
+    "data-foot-conversation",
+    "line"
+  );
+  await line(card).click();
+  await expect(conversation(card)).toHaveAttribute("data-foot-conversation", "open");
+  await selectRow(page, question.row);
+  await expect(inboxPane(page).locator(question.card).first(), "another item").toBeVisible();
+  await selectRow(page, approval.row);
+  await expect(conversation(card), "the choice holds when the reader comes back").toHaveAttribute(
+    "data-foot-conversation",
+    "open"
+  );
+  await page.reload();
+  const reloaded = await openItem(page, WINDOWS[0] as Config, approval);
+  await expect(conversation(reloaded), "a reload forgets the choice").toHaveAttribute(
+    "data-foot-conversation",
+    "line"
+  );
+
+  const replies = await openItem(page, WINDOWS[0] as Config, thread);
+  if ((await conversation(replies).getAttribute("data-foot-conversation")) === "open") {
+    await line(replies).click();
+  }
+  await expect(conversation(replies), "the replies folded").toHaveAttribute(
+    "data-foot-conversation",
+    "line"
+  );
+  const box = foot(replies).getByRole("textbox").first();
+  await box.click();
+  await page.keyboard.type("Sent while the replies are folded.");
+  await page.keyboard.press("Control+Enter");
+  await expect(box, "the reply is sent").toHaveValue("");
+  await expect(conversation(replies), "the sent reply opens them").toHaveAttribute(
+    "data-foot-conversation",
+    "open"
+  );
+  await expect(
+    conversation(replies).getByText("Sent while the replies are folded.")
+  ).toBeInViewport();
+});
+
+for (const config of WINDOWS) {
+  for (const kind of ["question", "thread"] as const) {
+    // SLOW(>=2s): one item with no reply seeded, then its foot read.
+    test(`replies at the foot at ${config.width} px: a ${kind} with no reply has the box and its buttons at its foot, with no line`, async ({
+      page,
+    }) => {
+      const card = await openItem(page, config, await seedKind(kind, 0));
+      await expect(foot(card).getByRole("textbox").first(), "the box").toBeVisible();
+      await expect(foot(card).locator("[data-foot-line]"), "no line").toHaveCount(0);
+      await expect(foot(card).locator("[data-foot-conversation]"), "no replies").toHaveCount(0);
+    });
+  }
+}
