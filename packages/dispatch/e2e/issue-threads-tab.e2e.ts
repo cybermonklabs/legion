@@ -1491,12 +1491,6 @@ test("away from the top of the list, Jump to latest counts the threads since the
       await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBe(0);
       await expect(firstRow).toBeFocused();
       await expect(jumpTo).toHaveCount(0);
-      await scroller.evaluate((element) => {
-        element.scrollTop = element.scrollHeight;
-      });
-      await jumpTo.press("Home");
-      await expect(jumpTo).toHaveCount(0);
-      await expect(firstRow).toBeFocused();
       if (width === 1440) {
         await expect
           .poll(async () => (await getMyState("alice"))[issue.key]?.last_read_seq ?? 0, {
@@ -1504,6 +1498,12 @@ test("away from the top of the list, Jump to latest counts the threads since the
           })
           .toBe(head?.seq ?? -1);
       }
+      await scroller.evaluate((element) => {
+        element.scrollTop = element.scrollHeight;
+      });
+      await jumpTo.press("Home");
+      await expect(jumpTo).toHaveCount(0);
+      await expect(firstRow).toBeFocused();
     }
   } finally {
     await alice.close();
