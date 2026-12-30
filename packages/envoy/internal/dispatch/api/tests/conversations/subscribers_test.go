@@ -691,12 +691,10 @@ func TestTheListTellsNothingOfASessionThatItsReaderMayNotSee(t *testing.T) {
 	if created := apitest.DispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "HIDDEN", "name": "Hidden"}, "alice"); created.Code != http.StatusCreated {
 		t.Fatalf("create the private project: status=%d body=%s", created.Code, created.Body.String())
 	}
-	apitest.SeedExec(t, rig.database, "the sessions act", `
-		insert into session_projects (session_id, project_key)
-		values ('ses_following', 'HIDDEN'), ('ses_leaving', 'HIDDEN'), ('ses_registered', 'HIDDEN'), ('ses_stopped', 'HIDDEN'),
-			('ses_seen', 'TEST')
-	`)
-	apitest.SeedExec(t, rig.database, "mark the session pairs filled", `insert into session_projects_filled default values`)
+	for _, session := range []string{"ses_following", "ses_leaving", "ses_registered", "ses_stopped"} {
+		apitest.PlaceSession(t, rig.database, session, "HIDDEN", "")
+	}
+	apitest.PlaceSession(t, rig.database, "ses_seen", "TEST", "")
 	apitest.SeedExec(t, rig.database, "make HIDDEN private", `update projects set owner = 'alice', visibility = 'private' where key = 'HIDDEN'`)
 
 	first := time.Date(2026, time.December, 1, 12, 0, 0, 0, time.UTC)

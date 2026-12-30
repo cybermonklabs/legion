@@ -91,15 +91,16 @@ func (target ArtifactTarget) RefPrefix() string {
 	return target.Project
 }
 
-func (target ArtifactTarget) AtSlug(slug string) (where string, args []any) {
+// AtSlug is the condition that finds the target's document by its slug, on the relation that table names in the statement.
+func (target ArtifactTarget) AtSlug(slug, table string) (where string, args []any) {
 	refKey := target.RefPrefix() + "/" + slug
 	switch {
 	case target.Session != "":
-		return `ref_key = $1 and session_id = $2`, []any{refKey, target.Session}
+		return table + `.ref_key = $1 and ` + table + `.session_id = $2`, []any{refKey, target.Session}
 	case target.IssueKey != nil:
-		return `ref_key = $1 and issue_key = $2`, []any{refKey, *target.IssueKey}
+		return table + `.ref_key = $1 and ` + table + `.issue_key = $2`, []any{refKey, *target.IssueKey}
 	}
-	return `ref_key = $1 and issue_key is null and project_key = $2`, []any{refKey, target.Project}
+	return table + `.ref_key = $1 and ` + table + `.issue_key is null and ` + table + `.project_key = $2`, []any{refKey, target.Project}
 }
 
 type JsonArtifactUpload struct {
@@ -2733,12 +2734,12 @@ const artifactAtSlugSelect = `
 		from artifacts` + docs.ArtifactDeletionJoin + ` where `
 
 func (s *Server) LoadArtifactAtSlug(ctx context.Context, q Queryer, target ArtifactTarget, slug string) (model.Artifact, error) {
-	where, args := target.AtSlug(slug)
+	where, args := target.AtSlug(slug, "artifacts")
 	return s.LoadArtifactRow(ctx, q, q.QueryRow(ctx, artifactAtSlugSelect+where, args...))
 }
 
 func LoadArtifactRowAtSlug(ctx context.Context, q Queryer, target ArtifactTarget, slug string) (model.Artifact, error) {
-	where, args := target.AtSlug(slug)
+	where, args := target.AtSlug(slug, "artifacts")
 	return ScanArtifactOrNotFound(q.QueryRow(ctx, artifactAtSlugSelect+where, args...))
 }
 

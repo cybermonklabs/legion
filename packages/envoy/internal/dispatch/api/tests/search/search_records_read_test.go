@@ -491,9 +491,7 @@ func TestASearchRecordIsListedOnlyToAReaderWhoMaySeeIt(t *testing.T) {
 		}
 		return nil
 	})
-	apitest.SeedExec(t, database, "the sessions' projects filled", `insert into session_projects_filled default values`)
-	apitest.SeedExec(t, database, "a session that acted in HIDDEN",
-		`insert into session_projects (session_id, project_key) values ('session-in-hidden', 'HIDDEN')`)
+	apitest.PlaceSession(t, database, "session-in-hidden", "HIDDEN", "")
 
 	const ofHidden, ofNoProject = "the hidden ledger", "anything at all"
 	ids := apitest.SeedSearchRecords(t, database,
