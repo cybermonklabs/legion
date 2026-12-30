@@ -4,9 +4,9 @@ package api
 
 import (
 	"context"
-
 	"sync/atomic"
 
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -18,6 +18,8 @@ const AuthSecondsMetricForTest = authSecondsMetric
 func CheckStatesSettlerRunFuncForTest(v *checkStatesSettler) func(ctx context.Context, wake <-chan struct{}) {
 	return v.run
 }
+
+var DeploysOnlyRefusalForTest = deploysOnlyRefusal
 
 func DocumentSocketReaderActorForTest(v *documentSocketReader) model.Actor { return v.actor }
 
@@ -70,6 +72,8 @@ var ServerListSessionAnswersForTest = (*server).listSessionAnswers
 func ServerLiveChecksAwaitingUpgradeForTest(v *server) *atomic.Int64 {
 	return &v.LiveChecksAwaitingUpgrade
 }
+
+func ServerLoneCRCallersForTest(v *server) *auth.CallerLog { return &v.LoneCRCallers }
 
 func ServerSearchLogKeyForTest(v *server) []byte { return v.SearchLogKey }
 
