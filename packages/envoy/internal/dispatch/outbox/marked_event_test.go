@@ -2,6 +2,7 @@ package outbox
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -452,9 +453,7 @@ func TestTheLookupPathRecordsEachRecipientWithinItsBoundAndHoldsNothingBackPastI
 	if row := readEventRow(t, database, routed); row.publishedAt == nil {
 		t.Fatalf("the batch did not publish the comment %d on the issue of the role at the cap", routed)
 	}
-	if rows := rowsInBrief(t, database, routed); !slices.Equal(rows, []string{fmt.Sprintf("role route of %d bytes", len(atCap))}) {
-		t.Errorf("the comment %d on the issue of the role at the cap has the rows %v, want its route's", routed, rows)
-	}
+	requireRows(t, database, routed, "the comment on the issue of the role at the cap", routeRow(atCap))
 	if !roleForwarded(publisher, routed) {
 		t.Errorf("the comment %d was forwarded to no holder of the role of %d bytes", routed, len(atCap))
 	}
@@ -467,9 +466,7 @@ func TestTheLookupPathRecordsEachRecipientWithinItsBoundAndHoldsNothingBackPastI
 		if slices.ContainsFunc(row.destinations, func(subject string) bool { return strings.HasPrefix(subject, contracts.RoleTopicPrefix) }) {
 			t.Errorf("the comment %d records a role's subject among its destinations, want none past the cap", id)
 		}
-		if rows := rowsInBrief(t, database, id); !slices.Equal(rows, []string{fmt.Sprintf("role route of %d bytes", len(overCap))}) {
-			t.Errorf("the comment %d on the issue of the role of %d bytes has the rows %v, want its route's", id, len(overCap), rows)
-		}
+		requireRows(t, database, id, "the comment on the issue of the role past the cap", routeRow(overCap))
 		if !roleForwarded(publisher, id) {
 			t.Errorf("the comment %d was forwarded to no holder of the role of %d bytes", id, len(overCap))
 		}
@@ -482,9 +479,7 @@ func TestTheLookupPathRecordsEachRecipientWithinItsBoundAndHoldsNothingBackPastI
 	if !slices.Contains(row.destinations, contracts.RoleTopicPrefix+overCap) {
 		t.Errorf("the edit %d records no subject of the role of %d bytes among its destinations", edit, len(overCap))
 	}
-	if rows := rowsInBrief(t, database, edit); !slices.Equal(rows, []string{fmt.Sprintf("role route of %d bytes", len(overCap))}) {
-		t.Errorf("the edit %d on the issue of the role of %d bytes has the rows %v, want its route's", edit, len(overCap), rows)
-	}
+	requireRows(t, database, edit, "the edit on the issue of the role past the cap", routeRow(overCap))
 	if !roleForwarded(publisher, edit) {
 		t.Errorf("the edit %d was forwarded to no holder of the role of %d bytes", edit, len(overCap))
 	}
@@ -583,8 +578,6 @@ func TestALostHoldKeepsTheRowOfARoleItsRecordLeavesOut(t *testing.T) {
 			t.Errorf("give the hold to the next holder once the role has its copy: %v", err)
 		}
 	}
-	roleRow := fmt.Sprintf("role route of %d bytes", len(role))
-
 	if _, err := scanBatch(ctx, deps, unfenced{}, lost); err != nil {
 		t.Fatalf("scan the batch that loses the hold: %v", err)
 	}
@@ -592,9 +585,7 @@ func TestALostHoldKeepsTheRowOfARoleItsRecordLeavesOut(t *testing.T) {
 		t.Fatalf("after the lost hold the message has published_at %v, %d attempts and %d destinations, want none of them, having reached the role",
 			row.publishedAt, row.attempts, len(row.destinations))
 	}
-	if rows := rowsInBrief(t, database, event.ID); !slices.Equal(rows, []string{roleRow}) {
-		t.Errorf("after the lost hold the message has the rows %v, want the role's", rows)
-	}
+	requireRows(t, database, event.ID, "after the lost hold the message", routeRow(role))
 
 	if _, err := database.Pool.Exec(ctx, `update issues set route = $1 where key = 'T-1'`, "session:"+movedTo); err != nil {
 		t.Fatalf("move the route to %s: %v", movedTo, err)
@@ -609,11 +600,9 @@ func TestALostHoldKeepsTheRowOfARoleItsRecordLeavesOut(t *testing.T) {
 	if want := append(owners, contracts.LegacyAgentSubject(movedTo)); row.publishedAt == nil || !slices.Equal(row.destinations, want) {
 		t.Fatalf("after the next holder's batch the message has published_at %v and the destinations %v, want it published to %v", row.publishedAt, row.destinations, want)
 	}
-	rows := rowsInBrief(t, database, event.ID)
-	slices.Sort(rows)
-	if want := []string{roleRow, fmt.Sprintf("session route of %d bytes", len(movedTo))}; !slices.Equal(rows, want) {
-		t.Errorf("after the next holder's batch the message has the rows %v, want %v", rows, want)
-	}
+	moved := routeRow(role)
+	moved.Kind, moved.Addressee = "session", movedTo
+	requireRows(t, database, event.ID, "after the next holder's batch the message", routeRow(role), moved)
 }
 
 func TestABatchThatLosesItsTakeRecordsNoNewLegacySessionRecipients(t *testing.T) {
@@ -756,13 +745,30 @@ func TestABatchThatLosesItsTakeRecordsNoNewLegacySessionRecipients(t *testing.T)
 	}
 }
 
-func rowsInBrief(t *testing.T, database *store.Store, event int64) []string {
+func routeRow(role string) storetest.RecipientRow {
+	const placeAfterTheOwnersTwoTopics = 3
+	return storetest.RecipientRow{Kind: "role", Addressee: role, Reason: "route", Place: placeAfterTheOwnersTwoTopics}
+}
+
+func requireRows(t *testing.T, database *store.Store, event int64, what string, want ...storetest.RecipientRow) {
 	t.Helper()
-	var rows []string
-	for _, recipient := range storetest.ReadRecipientRows(t, database, []int64{event})[event] {
-		rows = append(rows, recipient.Kind+" "+recipient.Reason+" of "+strconv.Itoa(len(recipient.Addressee))+" bytes")
+	var got []storetest.RecipientRow
+	for _, row := range storetest.ReadRecipientRows(t, database, []int64{event})[event] {
+		got = append(got, storetest.RecipientRow{Kind: row.Kind, Addressee: row.Addressee, Reason: row.Reason, Place: row.Place})
 	}
-	return rows
+	slices.SortFunc(got, func(a, b storetest.RecipientRow) int {
+		return cmp.Or(cmp.Compare(a.Place, b.Place), strings.Compare(a.Kind, b.Kind))
+	})
+	if slices.Equal(got, want) {
+		return
+	}
+	brief := func(rows []storetest.RecipientRow) (said []string) {
+		for _, row := range rows {
+			said = append(said, fmt.Sprintf("%s %.24s of %d bytes at %d for %s", row.Kind, row.Addressee, len(row.Addressee), row.Place, row.Reason))
+		}
+		return said
+	}
+	t.Errorf("%s has the rows %q, want %q", what, brief(got), brief(want))
 }
 
 func roleForwarded(publisher *recordingPublisher, event int64) bool {
