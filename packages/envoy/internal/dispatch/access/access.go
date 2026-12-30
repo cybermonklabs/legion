@@ -672,6 +672,7 @@ func Resolve(ctx context.Context, q store.Queryer, actor model.Actor) (model.Vie
 		viewer.Lists = credential.Listed
 	}
 	viewer.Open = !viewer.Restricted
+	viewer.All = true
 	return viewer, nil
 }
 
