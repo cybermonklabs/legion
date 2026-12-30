@@ -391,6 +391,7 @@ BROWSER_REAL_GROUPS = [
     {
         "seconds": 35,
         "specs": [
+            "e2e/board-move-hint-remap.e2e.ts",
             "e2e/board.e2e.ts",
             "e2e/issue-page-switch.e2e.ts",
         ],
