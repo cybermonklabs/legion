@@ -404,8 +404,28 @@ step_admission() {
     packages/dispatch/web/src/components/Tabs.test.tsx)
       [[ "$text" != *"{ id: ${quoted_word}, label: ${dq}Decisions${dq} }"* ]] || printf 'test material: the Decisions tab' ;;
     packages/dispatch/web/src/features/issue/IssuePage.tsx)
-      [[ "$text" != *"activeTab === ${quoted_word}"* && "$text" != *"activeTab !== ${quoted_word}"* &&
-        "$text" != *"label: ${dq}Decisions tab${dq}, tab: ${quoted_word} }"* ]] || printf 'the Decisions tab' ;;
+      if [[ "$bare" == "treeViewPanel(${quoted_word})" ]]; then
+        printf 'the Decisions view of the conversation tree'
+      elif [[ "$text" == *"activeTab === ${quoted_word}"* || "$text" == *"activeTab !== ${quoted_word}"* ||
+        "$text" == *"label: ${dq}Decisions tab${dq}, tab: ${quoted_word} }"* ]]; then
+        printf 'the Decisions tab'
+      fi
+      ;;
+    packages/dispatch/web/src/features/conversation-tree/views/TreeView.tsx)
+      [[ "$bare" != "export type TreeViewName = ${dq}spec${dq} | ${dq}verification${dq} | ${quoted_word};" ]] ||
+        printf 'the Decisions view of the conversation tree (TreeViewName)' ;;
+    packages/dispatch/web/src/features/conversation-tree/TreeViewTab.test.tsx)
+      [[ "$bare" != "const VIEWS: readonly TreeViewName[] = [${dq}spec${dq}, ${dq}verification${dq}, ${quoted_word}];" ]] ||
+        printf 'test material: the Decisions view of the conversation tree' ;;
+    packages/dispatch/web/src/features/conversation-tree/tree-margin.test.tsx)
+      [[ "$bare" != "for (const tab of [${dq}spec${dq}, ${dq}verification${dq}, ${quoted_word}]) {" ]] ||
+        printf 'test material: the Decisions view of the conversation tree' ;;
+    packages/dispatch/e2e/conversation-tree-acts.e2e.ts)
+      [[ "$bare" != "for (const view of [${dq}spec${dq}, ${dq}verification${dq}, ${quoted_word}]) {" ]] ||
+        printf 'test material: the Decisions view of the conversation tree' ;;
+    packages/dispatch/web/src/features/conversation-tree/views/DecisionsView.test.tsx)
+      [[ "$bare" != "const view = drawView(${quoted_word});" && "$bare" != "const view = drawView(${quoted_word}, {" ]] ||
+        printf 'test material: the Decisions view of the conversation tree' ;;
     packages/dispatch/web/src/features/issue-page/page-words.ts)
       if [[ "$bare" == "${quoted_word}," && "$declaration" == PRESET_ORDER ]]; then
         printf 'the Decisions tab of the filter row (PRESET_ORDER)'
@@ -481,11 +501,17 @@ step_admission() {
         printf 'the dispatch://KEY/decisions route (%s)' "$declaration"
       elif [[ "$bare" == "const ISSUE_TAB_ROUTES = [...PLAIN_ISSUE_TABS, ${quoted_word}] as const;" ]]; then
         printf 'the dispatch://KEY/decisions route (ISSUE_TAB_ROUTES)'
+      elif [[ "$bare" == "${quoted_word}," && "$declaration" == TREE_MODE_KINDS ]]; then
+        printf 'the Decisions view of the conversation tree (TREE_MODE_KINDS)'
       fi
       ;;
     packages/dispatch/web/src/features/refs/routes.test.ts)
-      [[ "$text" != *"kind: ${quoted_word} as const"* && "$text" != *"issueTabForRoute(route, undefined)).toBe(${quoted_word})"* ]] ||
-        printf 'test material: the dispatch://KEY/decisions route' ;;
+      if [[ "$text" == *"kind: ${quoted_word} as const"* || "$text" == *"issueTabForRoute(route, undefined)).toBe(${quoted_word})"* ]]; then
+        printf 'test material: the dispatch://KEY/decisions route'
+      elif [[ "$bare" == "for (const view of [${dq}conversation${dq}, ${dq}spec${dq}, ${dq}verification${dq}, ${quoted_word}]) {" ]]; then
+        printf 'test material: the Decisions view of the conversation tree'
+      fi
+      ;;
     packages/dispatch/web/src/features/issue/DecisionsPanel.test.tsx)
       if [[ "$text" == *"DecisionsRead[${quoted_word}]"* ]]; then
         printf 'test material: the old decisions member of the Decisions view'"'"'s read, kept for one release (compat-objects)'
@@ -634,6 +660,7 @@ readonly -a planted_step_paths=(
   packages/dispatch/web/src/features/issue/DecisionsPanel.tsx
   packages/dispatch/web/src/features/issue/issue-tab-list.ts
   packages/dispatch/web/src/features/issue/IssuePage.tsx
+  packages/dispatch/web/src/features/conversation-tree/views/TreeView.tsx
   packages/dispatch/web/src/features/issue-page/page-words.ts
   packages/dispatch/web/src/features/refs/page-routes.ts
   packages/dispatch/web/src/features/issue/gated-steps.test.ts
@@ -715,6 +742,10 @@ readonly -a admitted_texts=(
   ": ([$planted_word, issueKey, view] as const),"
   "expect(client.getQueryState([$planted_word, ${dq}CORE-1${dq}])?.fetchStatus).toBe(${dq}paused${dq});"
   "{ field: ${dq}designGate${dq}, step: $planted_word, old: ${dq}closed${dq}, new: ${dq}open${dq} },"
+  "export type TreeViewName = ${dq}spec${dq} | ${dq}verification${dq} | $planted_word;"
+  "treeViewPanel($planted_word)"
+  "for (const view of [${dq}spec${dq}, ${dq}verification${dq}, $planted_word]) {"
+  "const view = drawView($planted_word);"
 )
 for admitted_text in "${admitted_texts[@]}"; do
   plant_step packages/dispatch/web/src/__tests__/planted-admitted-texts.test.ts "  $admitted_text"
