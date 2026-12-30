@@ -87,6 +87,7 @@ go_library(
         "nohooks_commit.go",
         "nohooks_rooms.go",
         "nohooks_task_progress.go",
+        "own_places.go",
         "page_update_check.go",
         "parked_appender.go",
         "parked_resync.go",

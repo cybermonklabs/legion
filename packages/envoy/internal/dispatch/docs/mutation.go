@@ -44,6 +44,7 @@ type versionWrite struct {
 	settled          *askBlockSources
 	closedIssue      bool
 	settlement       bool
+	places           settledPlaces
 	removals         func() error
 	deferBlockIndex  bool
 	keptEditor       *model.Actor
@@ -90,7 +91,7 @@ type liveOperation struct {
 	// kept for one release: decisions-step
 	decisionsStep  bool
 	decidedComment string
-	settles        bool
+	settled        *settledPlaces
 	logger         *slog.Logger
 }
 
@@ -176,7 +177,9 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 		return err
 	}
 	op.write.tree, op.write.markdown, op.write.offsets = rendered.tree, rendered.markdown, rendered.offsets
-	if err := s.refreshAnchorsOf(ctx, op.tx, op.write.artifactID, rendered.tree, actor, op.decidedComment, op.settles, false); err != nil {
+	if err := s.refreshAnchorsOf(ctx, op.tx, op.write.artifactID, rendered.tree, actor, anchorRefreshing{
+		decidedComment: op.decidedComment, settled: op.settled, quoteStays: op.settled != nil && !contentChanged,
+	}); err != nil {
 		return fmt.Errorf("refresh transactional document anchors: %w", err)
 	}
 	op.write.anchorsTree = rendered.tree
@@ -2716,7 +2719,11 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 		}
 	}
 	if live := joinedLiveWrite(ctx, artifactID); live == nil || live.anchorsTree != tree {
-		if err := s.refreshAnchorsOf(ctx, tx, artifactID, tree, actor, "", spec.settlement, false); err != nil {
+		refreshing := anchorRefreshing{}
+		if spec.settlement {
+			refreshing.settled = &spec.places
+		}
+		if err := s.refreshAnchorsOf(ctx, tx, artifactID, tree, actor, refreshing); err != nil {
 			return versionWriteResult{}, err
 		}
 	}

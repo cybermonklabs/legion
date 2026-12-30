@@ -373,7 +373,7 @@ func TestAPhraseThatOverlapsItselfHasOnePlaceWhereItsPartsTogetherHaveOne(t *tes
 		{"five words, the first and the last marked", five, []onePlaceEdit{leaveMarkOn(1, "ha", 1, 5)},
 			onePlaceWant{drawn: "Intro. | Say ha ha ha ha ha now. | Tail.", quote: phrase, keeps: "Say ha ha ha ha ha now."}},
 		{"five words, the second and the third marked", five, []onePlaceEdit{leaveMarkOn(1, "ha", 2, 3)},
-			onePlaceWant{drawn: "Intro. | Say ha [ha] [ha] ha ha now. | Tail.", quote: "ha ha"}},
+			onePlaceWant{drawn: "Intro. | Say ha [ha] [ha] ha ha now. | Tail.", quote: phrase}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			newOnePlaceDocumentOnOccurrence(t, service, row.markdown, phrase, 0, onePlaceComments...).run(t, []onePlaceStep{{row.edits, row.want}})
