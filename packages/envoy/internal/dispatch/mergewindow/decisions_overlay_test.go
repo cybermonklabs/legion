@@ -1,6 +1,8 @@
 package mergewindow_test
 
 import (
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -444,4 +446,193 @@ func TestAHoldWithMoreFactsThanTheReplayTriesKeepsThePossibleHolders(t *testing.
 	if v.Asked["the checks of #3 at h3"] != 3 || !strings.Contains(v.Line, "cannot tell whether #3 or #4 or #5 or #6 or #7 holds it too") {
 		t.Fatalf("#1 recorded %v, line %q; want each unread fact asked about its pull request, each named in the line", v.Asked, v.Line)
 	}
+}
+
+// TestANotJudgedCheckNamesAPossibleHolderOnlyWhereAReadCanMakeItHold: the title and the line say
+// that the window cannot tell whether a pull request holds the subject only where some outcome of
+// the unread fact makes that pull request hold the subject. In each row the subject is Not judged
+// on the fact, and the row gives the head's title, which names the pull request as a possible
+// holder only where a read can make it hold, and says whether the line names it.
+//
+//   - #2's stack is unread, and #2 is based on the branch of #3, which is at #1's head. Whatever
+//     #2's stack reads, #2 lands only through #1's head, so it lands with #1 or not at all. The
+//     control is #2 based on the branch of #4, at a head of its own, which can land first.
+//   - #2 has no Dispatch issue, and #1's own issue is unread: #1 ranks above #2 or ties with it,
+//     and a tie holds nothing. The title names #1's own fact in both rows. The control is #2 with
+//     an issue, which may rank above #1.
+//   - Under the approval check, #2's check failed at #2's head and #2's state is unread: no read
+//     of that state makes the check pass at that head. The control's check passed.
+//   - The queue cap has three places. #1 and #4 share a head, and #4 is the upper layer of a stack
+//     whose lower layer #5 has a head of its own, so that head needs two places, after #5 has one.
+//     #3, which ranks first and whose checks are unread, conflicts with that head. #2, which ranks
+//     above #1 and whose checks are unread too, conflicts with #4's landing on its stack but not
+//     with #1's, so #2's checks decide only whether #2 takes a place and leaves the head too few.
+//     The head is judged at #1's rank, so #2 holds neither #1 nor #4 there. The control is #2
+//     that conflicts with #1's landing too.
+//   - #3 conflicts with #1, the lower layer of a stack whose upper layer #2 ranks first, and the
+//     merge bot has not read the results of #2's issue. Where the bot takes #2, #2 lends #1 its
+//     rank and #1 holds #3, so #3's title and line name #1 for that fact of #2.
+//   - #1 is held by #2, which is in the merge queue, and its own issue is unread. #3 has no
+//     Dispatch issue and #4 to #7 each have one; all five conflict with #1, and their checks were
+//     read only at older heads. That is more facts than the replay tries, so the line keeps the
+//     possible holders of the window's judgement: #4 to #7, which may rank above #1, and not #3,
+//     which can at best tie with it. The control is #3 with an issue.
+func TestANotJudgedCheckNamesAPossibleHolderOnlyWhereAReadCanMakeItHold(t *testing.T) {
+	t.Parallel()
+	type named struct {
+		title string
+		line  bool
+	}
+	check := func(t *testing.T, s mergewindow.Snapshot, a mergewindow.Answers, subject int, fact string, holder int, want named) {
+		t.Helper()
+		h, v := verdictOf(t, mergewindow.Evaluate(s, a).Heads, subject)
+		if v.Kind != mergewindow.NotJudged || !slices.Contains(v.Unread, fact) {
+			t.Fatalf("#%d = kind %v on %q, title %q; want Not judged on %s", subject, v.Kind, v.Unread, h.Title, fact)
+		}
+		if line := slices.Contains(possibleHolders(v.Line), holder); h.Title != want.title || line != want.line {
+			t.Fatalf("#%d's title %q and line %q; want title %q, and the line naming #%d as a possible holder %t",
+				subject, h.Title, v.Line, want.title, holder, want.line)
+		}
+	}
+	t.Run("a stack that lands only through the subject's head", func(t *testing.T) {
+		t.Parallel()
+		peer := func(base string) mergewindow.Snapshot {
+			return window(
+				pull(1, issueAt("ACME", 30)),
+				pull(2, issueAt("ACME", 20), func(p *mergewindow.PullRequest) { p.BaseRef, p.StackKnown = base, false }),
+				pull(3, issueAt("ACME", 40), atHead(headOf(1))),
+				pull(4, issueAt("ACME", 50)),
+			)
+		}
+		s := peer("b4")
+		check(t, s, answer(s, edge{headOf(1), headOf(2)}), 1, "the stack of #2", 2, named{"Not judged: #1 waits for whether #2 holds it; the stack of #2", true})
+		s = peer("b3")
+		check(t, s, answer(s, edge{headOf(1), headOf(2)}), 1, "the stack of #2", 2, named{"Not judged: #1 waits for the stack of #2", false})
+	})
+	t.Run("no issue beside the subject's unread issue", func(t *testing.T) {
+		t.Parallel()
+		peer := func(rank mergewindow.DeliveryRank) (mergewindow.Snapshot, mergewindow.Answers) {
+			s := window(
+				pull(1, mergewindow.DeliveryRank{Unread: "the Dispatch issue of #1", LinkUnread: true}),
+				pull(2, rank, func(p *mergewindow.PullRequest) { p.ChecksHead = "older" }),
+			)
+			a := answer(s, edge{headOf(1), headOf(2)})
+			delete(a, mergewindow.ConflictKey{Base: s.BaseSHA, Head: headOf(1), Protected: headOf(2)})
+			return s, a
+		}
+		s, a := peer(issueAt("ACME", 20))
+		check(t, s, a, 1, "the checks of #2 at h2", 2, named{"Not judged: #1 waits for its Dispatch issue", true})
+		s, a = peer(noIssue)
+		check(t, s, a, 1, "the checks of #2 at h2", 2, named{"Not judged: #1 waits for its Dispatch issue", false})
+	})
+	t.Run("an approval check that failed at its head, beside its unread state", func(t *testing.T) {
+		t.Parallel()
+		peer := func(conclusion string) mergewindow.Snapshot {
+			checked := func(conclusion string) func(*mergewindow.PullRequest) {
+				return func(p *mergewindow.PullRequest) {
+					p.Approvals = nil
+					p.ApprovalCheck = &mergewindow.ApprovalCheckRun{Head: p.Head, AppID: 7, ID: 1, Conclusion: conclusion}
+				}
+			}
+			s := window(pull(1, issueAt("ACME", 30), checked("success")), pull(2, issueAt("ACME", 20), checked(conclusion),
+				func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadState} }))
+			s.RequiredChecks = append(s.RequiredChecks, "dispatch-approval")
+			s.ApprovalCheck = mergewindow.ApprovalCheck{Name: "dispatch-approval", AppID: 7}
+			return s
+		}
+		s := peer("success")
+		check(t, s, answer(s, edge{headOf(1), headOf(2)}), 1, "the state of #2 at h2", 2, named{"Not judged: #1 waits for whether #2 holds it; the state of #2 at h2", true})
+		s = peer("failure")
+		check(t, s, answer(s, edge{headOf(1), headOf(2)}), 1, "the state of #2 at h2", 2, named{"Not judged: #1 waits for the state of #2 at h2", false})
+	})
+	t.Run("a fact that decides a place under the queue cap, at a head two pull requests share", func(t *testing.T) {
+		t.Parallel()
+		older := func(p *mergewindow.PullRequest) { p.ChecksHead = "older" }
+		peer := func(withSubject bool) (mergewindow.Snapshot, mergewindow.Answers) {
+			s := capped(3, nil,
+				pull(1, issueAt("ACME", 10)),
+				pull(2, issueAt("ACME", 5), older),
+				pull(3, issueAt("ACME", 1), older),
+				pull(4, issueAt("ACME", 40), atHead(headOf(1)), layerOf(9, "b5")),
+				pull(5, issueAt("ACME", 50), layerOf(9, "main")),
+			)
+			edges := []edge{{headOf(1), headOf(3)}}
+			if withSubject {
+				edges = append(edges, edge{headOf(1), headOf(2)})
+			}
+			a := answer(s, edges...)
+			for key, got := range a {
+				if key.Below == headOf(5) && key.Head == headOf(1) && key.Protected == headOf(2) {
+					got.Verdict, got.Files = conflicts.VerdictConflict, []string{"s.txt"}
+					a[key] = got
+				}
+			}
+			return s, a
+		}
+		s, a := peer(true)
+		check(t, s, a, 4, "the checks of #2 at h2", 2, named{"Not judged: #1 waits for whether #2 holds it; the checks of #2 at h2", true})
+		s, a = peer(false)
+		check(t, s, a, 4, "the checks of #2 at h2", 2, named{"Not judged: #1 waits for the checks of #2 at h2", false})
+	})
+	t.Run("a holder only the replay finds", func(t *testing.T) {
+		t.Parallel()
+		s := window(
+			pull(1, issueAt("ACME", 30), layerOf(5, "main")),
+			pull(2, issueAt("ACME", 10), layerOf(5, "b1")),
+			pull(3, issueAt("ACME", 20)),
+		)
+		s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{
+			1: {Take: true}, 2: {Unread: "the Dispatch results of #2's issue"}, 3: {Take: true},
+		}}
+		check(t, s, answer(s, edge{headOf(3), headOf(1)}), 3, "the Dispatch results of #2's issue", 1,
+			named{"Not judged: #3 waits for whether #1 holds it; the Dispatch results of #2's issue", true})
+	})
+	t.Run("no issue beside a holder in the queue, past the facts the replay tries", func(t *testing.T) {
+		t.Parallel()
+		peer := func(rank mergewindow.DeliveryRank) mergewindow.Snapshot {
+			older := func(p *mergewindow.PullRequest) { p.ChecksHead = "older" }
+			prs := []mergewindow.PullRequest{
+				pull(1, mergewindow.DeliveryRank{Unread: "the Dispatch issue of #1", LinkUnread: true}),
+				pull(2, issueAt("ACME", 10), queued),
+				pull(3, rank, older),
+			}
+			for n := 4; n <= 7; n++ {
+				prs = append(prs, pull(n, issueAt("ACME", 10*n), older))
+			}
+			return window(prs...)
+		}
+		for _, row := range []struct {
+			rank  mergewindow.DeliveryRank
+			named bool
+		}{{issueAt("ACME", 30), true}, {noIssue, false}} {
+			s := peer(row.rank)
+			var edges []edge
+			for n := 2; n <= 7; n++ {
+				edges = append(edges, edge{headOf(1), headOf(n)})
+			}
+			check(t, s, answer(s, edges...), 1, "the checks of #3 at h3", 3, named{"Not judged: #1 waits for its Dispatch issue", row.named})
+			_, v := verdictOf(t, mergewindow.Evaluate(s, answer(s, edges...)).Heads, 1)
+			if got := possibleHolders(v.Line); len(got) < 4 || !slices.Equal(got[len(got)-4:], []int{4, 5, 6, 7}) {
+				t.Fatalf("#1's line %q names %v as possible holders; want #4 to #7 among them", v.Line, got)
+			}
+		}
+	})
+}
+
+// possibleHolders is the pull requests a line names as ones the window cannot tell from a holder
+// of its pull request, in the order it names them.
+func possibleHolders(line string) []int {
+	_, clause, found := strings.Cut(line, "annot tell whether ")
+	if !found {
+		return nil
+	}
+	clause, _, _ = strings.Cut(clause, " holds it")
+	var numbers []int
+	for _, name := range strings.Split(clause, " or ") {
+		var n int
+		if _, err := fmt.Sscanf(name, "#%d", &n); err == nil {
+			numbers = append(numbers, n)
+		}
+	}
+	return numbers
 }

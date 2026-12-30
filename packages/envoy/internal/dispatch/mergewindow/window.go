@@ -118,8 +118,9 @@ type Holder struct {
 
 // PullRequestVerdict is the window's verdict of one pull request, and its line in its head's
 // summary. Wait is what a pull request that waits for the queue cap (WaitsForCap) waits on.
-// Asked names, by a fact of Unread, the pull request whose fact it is and which the window could
-// not tell apart from a holder of this one, so the title and the line can say so.
+// Asked names, by a fact of Unread, a pull request that some outcome of that fact makes a holder
+// of this one, so the title and the line can say that the window cannot tell whether it holds
+// this one.
 // Named is each other pull request that Line may name: empty where it names none, and nil where
 // that is not known, since Line copies text that others choose or the answer of a failed read.
 type PullRequestVerdict struct {
@@ -609,7 +610,7 @@ func (w *window) ruledOut(i int) bool {
 	if p.Queued || QueuePlaceUnread(p) || w.flying[i] {
 		return false
 	}
-	if !p.stateUnread() && approvalRefused(p, w.s.ApprovalCheck, w.checkMode) {
+	if (!p.stateUnread() || w.checkMode) && approvalRefused(p, w.s.ApprovalCheck, w.checkMode) {
 		return true
 	}
 	if !slices.Contains(p.Unread, UnreadReviewRules) && unenforcedRule(p, w.checkMode).Unread != "" {
@@ -735,6 +736,23 @@ func (w *window) countsAgainstRun(q int, ranks []int) bool {
 
 func (w *window) rankCouldHold(source int, ranks []int) bool {
 	return !slices.ContainsFunc(ranks, func(r int) bool { return !counts(w.prs[source].Rank, w.prs[r].Rank) })
+}
+
+func (w *window) mayOutrank(q int, ranks []int) bool {
+	return slices.ContainsFunc(w.sources[q].judged, func(s int) bool {
+		return (s == q || w.priority[s] != rankExcluded) && !slices.ContainsFunc(ranks, func(r int) bool {
+			return !couldBeAbove(w.prs[s].Rank, w.prs[r].Rank)
+		})
+	})
+}
+
+func couldBeAbove(a, b DeliveryRank) bool {
+	return !a.Known || a.HasIssue && (!b.Known || compareEffective(a, b) == Above)
+}
+
+func (w *window) landsThroughHead(i, q int) bool {
+	chain := w.chain[q]
+	return slices.ContainsFunc(chain[:max(0, len(chain)-1)], func(layer int) bool { return w.prs[layer].Head == w.prs[i].Head })
 }
 
 func (w *window) carryFact(i int) string {
@@ -1143,7 +1161,9 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 	}
 	for _, q := range asked {
 		x, other := w.prs[q.x], w.prs[q.q]
-		mayLand := w.mayHold(q.q)
+		ranks := w.layerRanks(q.x, w.runSources[i])
+		mayLand := w.mayHold(q.q) && !w.landsThroughHead(i, q.q) &&
+			(w.queueEntry(q.q) || w.inFlight(q.q) || q.byRank && w.mayOutrank(q.q, ranks))
 		if q.noHead {
 			fact := fmt.Sprintf("the state of #%d", other.Number)
 			unread.add(fact, "", other.Number)
@@ -1171,7 +1191,6 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 				unanswered = true
 			}
 		case answer.Verdict == conflicts.VerdictConflict:
-			ranks := w.layerRanks(q.x, w.runSources[i])
 			if !q.queueHead && (w.queueHolder(q.q) || w.inFlight(q.q) || w.holder(q.q) && q.byRank && w.outranks(q.q, ranks)) {
 				if !w.s.GiveWay {
 					holders = append(holders, Holder{Number: other.Number, Layer: x.Number, Files: slices.Clone(answer.Files)})
