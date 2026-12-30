@@ -3,14 +3,32 @@ package store
 import (
 	"encoding/json"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
+
+func taskWorkflowImportsVersion(t *testing.T) int {
+	t.Helper()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	const suffix = "_task_workflow_imports.up.sql"
+	at := slices.IndexFunc(all, func(m migrations.Migration) bool { return strings.HasSuffix(m.Name, suffix) })
+	if at < 0 {
+		t.Fatalf("no embedded migration ends with %q", suffix)
+	}
+	return all[at].Version
+}
 
 func TestTaskCutoverKeepsAJoinedGroupsOrderAndSource(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)
-	migrateThrough(t, st, taskPreparationRemovedVersion-2)
+	importStage := taskWorkflowImportsVersion(t)
+	migrateThrough(t, st, importStage-1)
 	ctx := t.Context()
 	if _, err := st.Pool().Exec(ctx, `
 		insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
@@ -28,7 +46,7 @@ func TestTaskCutoverKeepsAJoinedGroupsOrderAndSource(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("seed legacy group: %v", err)
 	}
-	migrateThrough(t, st, taskPreparationRemovedVersion-1)
+	migrateThrough(t, st, importStage)
 	var raw []byte
 	var sourceCount int
 	if err := st.Pool().QueryRow(ctx, `select tasks, jsonb_array_length(legacy->'steps')
@@ -73,7 +91,7 @@ func TestTaskCutoverKeepsAJoinedGroupsOrderAndSource(t *testing.T) {
 
 func TestTaskCutoverRecoveryAfterTheLocalStageRollsBack(t *testing.T) {
 	t.Parallel()
-	const version = taskPreparationRemovedVersion - 1
+	version := taskWorkflowImportsVersion(t)
 	st := emptyStore(t)
 	ctx := t.Context()
 	migrateThrough(t, st, version-1)
