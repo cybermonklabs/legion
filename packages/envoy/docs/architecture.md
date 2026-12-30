@@ -3223,7 +3223,8 @@ seconds, every other read after one.
 
 Each forward and keep the listener stores also names, in `Envoy-Origin-Subject` (`native.HeaderOriginSubject`,
 `bus.Keep.Origin`), the subject the message was first published on: the role subject the role lane read it on, the
-topic a route's request named, and, for a copy of a stored copy (the kept walk's forward, a takeover's copy, a
+topic a route's request named, the subject Dispatch sent it to the role service on for a message of Dispatch's
+that the role service hands over (`roleSend.origin`), and, for a copy of a stored copy (the kept walk's forward, a takeover's copy, a
 successor's hand-over), the origin that copy carries, or the subject it is stored on where it carries none. A
 direct send's own store carries no such header, since it lies on that subject. Each store writes the header in a header map of its own
 (`bus.ForwardKeep`), so it carries the listener's one value and never one the message brought, and no route
