@@ -9,6 +9,9 @@ mkdir "$work/home"
 cp -RL -- "$src" "$work/src"
 export HOME="$work/home" GOROOT="$goroot" GOCACHE="$work/cache" GOMODCACHE="$work/mod" GOPATH="$work/path" \\
   GOENV=off GOFLAGS=-modcacherw GOTOOLCHAIN=local GOWORK=off GOPROXY="file://$proxy" GOSUMDB=off
+export XDG_CONFIG_HOME="$HOME/.config"
+mkdir -p "$XDG_CONFIG_HOME/go/telemetry"
+echo off > "$XDG_CONFIG_HOME/go/telemetry/mode"
 cd "$work/src/packages/envoy/alerts/check"
 "$go" test -c -p=2 -buildvcs=false -mod=readonly -trimpath -o "$out" .
 """

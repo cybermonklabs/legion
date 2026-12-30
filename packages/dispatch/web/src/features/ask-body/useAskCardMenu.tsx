@@ -11,9 +11,10 @@ import { askWaitingOnPerson } from "../inbox/list-row";
 import type { AskAnswerForm } from "../inbox/useAskAnswerForm";
 import { type AskHandOnWrite, useCardAskHandOn } from "../inbox/useAskHandOn";
 import { stepAsideFromSelection } from "../threads/SelectedWordsBar";
-import { ASK_FORM_WORDS, ASK_HAND_ON_WORDS, ASK_MENU_WORDS } from "./ask-body-words";
+import { ASK_FORM_WORDS, ASK_MENU_WORDS } from "./ask-body-words";
 import type { AskPalette, TextMarks } from "./ask-text";
 import { DeclineControl } from "./DeclineControl";
+import { handOnPeople } from "./hand-on-people";
 import type { AskRewrite } from "./useAskRewrite";
 
 const NOT_THE_ASKS = "[data-ask-anchor], [data-reply], [data-ask-unsent-reply]";
@@ -27,7 +28,11 @@ export interface AskCardMenu {
   // biome-ignore lint/plugin: a free element prop; the shared design's migration replaces it
   readonly overlays: ReactNode;
   // biome-ignore lint/plugin: a free element prop; the shared design's migration replaces it
-  readonly splitButton: (state: { onRefusedPress?: () => void; reasonId?: string }) => ReactNode;
+  readonly splitButton: (state: {
+    onRefusedPress?: () => void;
+    reasonId?: string;
+    size?: "regular" | "small";
+  }) => ReactNode;
 }
 
 export function useAskCardMenu({
@@ -253,9 +258,11 @@ export function useAskCardMenu({
   const splitButton = ({
     onRefusedPress,
     reasonId,
+    size,
   }: {
     onRefusedPress?: () => void;
     reasonId?: string;
+    size?: "regular" | "small";
   }) => (
     <div className="inline-flex" ref={actionsRef}>
       <SplitButton
@@ -269,6 +276,7 @@ export function useAskCardMenu({
         menuOpen={menuOpen}
         onActionRefusedPress={onRefusedPress}
         onMenuOpenChange={changeMenuOpen}
+        size={size}
         wordsMark={marks?.pageChrome}
       />
     </div>
@@ -288,14 +296,13 @@ export function useAskCardMenu({
       ) : null}
       {handOnOpen ? (
         <PeoplePicker
+          {...handOnPeople(displayedAsk, assignee)}
           anchorRef={actionsRef}
-          assignee={assignee}
-          label={ASK_HAND_ON_WORDS.hand_to}
-          onClose={() => setHandOnOpen(false)}
-          onPick={(login) => {
-            if (!handOnHeld) handOn.submit(login);
+          onOpenChange={setHandOnOpen}
+          onPick={(login: string) => {
+            if (!handOnHeld && login !== askWaitingOnPerson(displayedAsk)) handOn.submit(login);
           }}
-          waitingOn={askWaitingOnPerson(displayedAsk) ?? ""}
+          open
         />
       ) : null}
       {definition === null ? null : (

@@ -140,8 +140,10 @@ type countsGroup struct {
 }
 
 // countsGroups is every group the recount counts, in the order it counts them: the issue, whose
-// state rows the recount refreshes first (refreshIssueStates), the window kinds, and each
-// not-indexed kind a count keeps (notIndexedKinds' kept), one class of every row of its table.
+// state rows the recount refreshes first (refreshIssueStates), the window kinds, each
+// not-indexed kind a count keeps (notIndexedKinds' kept), one class of every row of its table, and
+// last recountedKind. The row of that kind says that a whole recount has ended: no trigger writes
+// it and no answer counts it, while the row of a counted kind can come from a fold alone.
 var countsGroups = func() []countsGroup {
 	groups := []countsGroup{
 		{kinds: []string{issueKind}, statement: recountStatement(issueClasses)},
@@ -156,8 +158,13 @@ var countsGroups = func() []countsGroup {
 			statement: recountStatement("select '" + kind.kind + "'::text, ''::text, false, false, " + kind.items),
 		})
 	}
-	return groups
+	return append(groups, countsGroup{
+		kinds:     []string{recountedKind},
+		statement: recountStatement("select '" + recountedKind + "'::text, ''::text, false, false, 0::bigint"),
+	})
 }()
+
+const recountedKind = "recounted"
 
 // staleIssueKeys answers, in key order, up to $2 keys of issues whose key sorts after $1 and whose
 // state row is missing or records other inputs than the issue's own now:
@@ -407,18 +414,6 @@ func orFloat64(random func() float64) func() float64 {
 	return random
 }
 
-// RunCounts waits for deps.Serving, after the server listens and its process registry admits
-// it. Startup does not wait for the counts. It recounts at once, folds deltas after
-// coverageFoldInterval plus up to coverageFoldJitter, and schedules each recount from the
-// preceding start (recountGap and coverageRecountTimeout). A successful recount includes writes
-// the triggers missed. Fold and recount take turns across processes on countsLock, not a duty
-// lease. Waits use deps' clock (CountsDeps.Clock); ctx ending stops the loop.
-//
-// A failed recount is logged at ERROR and run again after a capped exponential backoff with full
-// jitter (CountsDeps.backoff), which a recount that ends resets, so a recount its
-// bound outgrows runs at most every 10 minutes; the folds go on meanwhile. A failed fold is logged
-// at ERROR and runs again at the next period. Cmd/dispatch starts it at every start, with an
-// embedder or with none, since the counts follow every write whatever embeds.
 func RunCounts(ctx context.Context, deps CountsDeps) {
 	select {
 	case <-ctx.Done():

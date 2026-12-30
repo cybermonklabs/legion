@@ -1,13 +1,11 @@
 package main
 
-import (
-	"strings"
-)
+import "strings"
 
 type documentsBootConfig struct {
 	SpecRoots       string
-	CreateStaged    bool
 	TextTreeFillOff bool
+	VersionPassOff  bool
 }
 
 func collectBootDocumentsCore(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
@@ -15,11 +13,8 @@ func collectBootDocumentsCore(env settingValues, boot bootConfig, problems *sett
 	var err error
 	boot.TextTreeFillOff, err = fillOff(env, "DISPATCH_TEXT_TREE_FILL")
 	problems.invalid("DISPATCH_TEXT_TREE_FILL", err)
-	return boot
-}
-
-func collectBootDocumentsCreateStaged(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
-	problems.invalid("DISPATCH_TEST_CREATE_STAGED", testHookBool(env, "DISPATCH_TEST_CREATE_STAGED", boot.TestHooksEnabled, &boot.CreateStaged))
+	boot.VersionPassOff, err = fillOff(env, "DISPATCH_VERSION_PASS")
+	problems.invalid("DISPATCH_VERSION_PASS", err)
 	return boot
 }
 

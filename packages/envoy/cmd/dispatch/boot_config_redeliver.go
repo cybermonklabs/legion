@@ -1,15 +1,7 @@
 package main
 
-import "time"
-
 type redeliverBootConfig struct {
-	RedeliveryHook     string
-	RedeliveryInterval time.Duration
-}
-
-func collectBootRedeliverInterval(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
-	problems.invalid("DISPATCH_TEST_REDELIVERY_INTERVAL", testHookDuration(env, "DISPATCH_TEST_REDELIVERY_INTERVAL", boot.TestHooksEnabled, &boot.RedeliveryInterval))
-	return boot
+	RedeliveryHook string
 }
 
 func collectBootRedeliverFeatures(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {

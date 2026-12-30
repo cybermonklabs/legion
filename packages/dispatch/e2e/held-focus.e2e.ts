@@ -699,11 +699,11 @@ for (const label of ["Unfollow", "Unsubscribe"] as const) {
       dialog,
       submit: () => button(dialog, "Confirm").press("Enter"),
       label,
-      busy: follow ? /Unfollowing/ : /Unsubscribing/,
+      busy: follow ? /Unfollowing/ : /Requesting/,
       method: "DELETE",
       url: follow
         ? new RegExp(`/api/v1/asks/${ask.id}/followers/${recipient}$`)
-        : issueURL(issue.key, `/subscribers/${recipient}`),
+        : new RegExp(`/api/v2/issues/${issue.key}/subscribers/${recipient}$`),
     });
   });
 }
@@ -816,7 +816,7 @@ test("New token expiry choice keeps keyboard focus while minting", async ({ page
   });
 });
 
-test("New token Expiry date box keeps keyboard focus while minting", async ({ page }) => {
+test("New token Expiry date box keeps keyboard focus while minting @firefox", async ({ page }) => {
   const dialog = await openNewToken(page);
   await dialog.getByText("A date…", { exact: true }).click();
   const date = dialog.getByLabel("Expiry date", { exact: true });
@@ -833,7 +833,13 @@ test("New token Expiry date box keeps keyboard focus while minting", async ({ pa
       await page.keyboard.type("01012030");
       await afterPress(page);
       await expect(date, "Expiry date: typing while minting leaves the date").toHaveValue(picked);
-      await expect(date, "Expiry date: read-only while minting").toHaveJSProperty("readOnly", true);
+      await expect(date, "Expiry date: refused while minting").toHaveAttribute(
+        "aria-disabled",
+        "true"
+      );
+      await expect(date, "Expiry date: says why it is refused").toHaveAccessibleDescription(
+        /The date cannot change while the token is being created\.$/
+      );
     },
   });
 });

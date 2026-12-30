@@ -1,5 +1,6 @@
 /** @stack real Issues, the board and Inbox draw each list part's mark from the issues, asks and
  *  claims this file seeds through Dispatch */
+import { PRIORITY_SCHEDULING } from "@legion/contracts/dispatch-tools-constants";
 import type { Ask, Comment, Issue } from "../web/src/api/types";
 import { CONTROL } from "../web/src/components/control-names";
 import { type FakeSession, setLiveSessions } from "./agents";
@@ -265,25 +266,31 @@ function inheritedWords(seeded: Seeded): string {
   return `P0, from ${seeded.parent.key}`;
 }
 
+function priorityControlWords(seeded: Seeded, side: Side): string {
+  const levelWords = PRIORITY_SCHEDULING.trim();
+  return side === "own" ? levelWords : `${inheritedWords(seeded)}. ${levelWords}`;
+}
+
 async function expectPriorityControl(scope: Locator, seeded: Seeded, side: Side): Promise<void> {
   const key = seeded.issues[side].key;
   const control = listForm(scope, "priority", "control");
   const trigger = control.locator("[data-issue-priority]");
+  const words = priorityControlWords(seeded, side);
+  const wordsLine = `- text: ${JSON.stringify(words)}`;
   await expect(trigger).toHaveRole("button");
+  await expect(trigger).toHaveAccessibleDescription(words);
   if (side === "own") {
     await expect(trigger).toHaveAccessibleName(`Priority of ${key} P1`);
-    await expect(trigger).toHaveAccessibleDescription("");
-    await expectExposed(control, [`- button "Priority of ${key} P1": P1`]);
+    await expectExposed(control, [`- button "Priority of ${key} P1": P1`, wordsLine]);
     return;
   }
   await expect(trigger).toHaveAccessibleName(`Priority of ${key} P0`);
-  await expect(trigger).toHaveAccessibleDescription(inheritedWords(seeded));
   await expectExposed(control, [
     `- button "Priority of ${key} P0": P0`,
     "- text: · from",
     `- link "${seeded.parent.key}":`,
     `  - /url: /issues/${seeded.parent.key}`,
-    `- text: ${inheritedWords(seeded)}`,
+    wordsLine,
   ]);
 }
 
@@ -402,10 +409,9 @@ async function expectAskHeaderAge(
 async function openIssuesTab(page: Page): Promise<void> {
   await page.goto("/projects/CORE/issues");
   await page.getByRole("button", { exact: true, name: "Columns" }).click();
-  await page
-    .getByRole("dialog", { name: "Columns" })
-    .getByRole("checkbox", { exact: true, name: "Updated" })
-    .check();
+  const columns = page.getByRole("dialog", { name: "Columns" });
+  await columns.getByText("Updated", { exact: true }).click();
+  await expect(columns.getByRole("checkbox", { exact: true, name: "Updated" })).toBeChecked();
   await page.keyboard.press("Escape");
   await expect(page.getByRole("columnheader", { name: /^Updated/ })).toBeVisible();
   await expect(page.getByRole("columnheader", { name: /^Created(?! by)/ })).toBeVisible();

@@ -18,9 +18,8 @@ func HistoryBelowDecodeCap(t testing.TB, lead string, capItems uint64) []byte {
 	writer := crdt.New(crdt.WithClientID(CapHistoryClient))
 	fragment := writer.GetXmlFragment("prosemirror")
 	var tree *pmdoc.Node
-	write := func(index int) {
+	update := func(index int, markdown string) {
 		t.Helper()
-		markdown := lead + "\n\n" + strings.Repeat(string('a'+rune(index%26))+"\n\n", 4096)
 		next, err := pmdoc.ParseForWrite(markdown, tree)
 		if err != nil {
 			t.Fatalf("parse version %d: %v", index+1, err)
@@ -29,6 +28,13 @@ func HistoryBelowDecodeCap(t testing.TB, lead string, capItems uint64) []byte {
 			t.Fatalf("write version %d: %v", index+1, err)
 		}
 		tree = next
+	}
+	write := func(index int) {
+		t.Helper()
+		if index > 0 {
+			update(index, lead)
+		}
+		update(index, lead+"\n\n"+strings.Repeat(string('a'+rune(index%26))+"\n\n", 4096))
 	}
 	write(0)
 	first := updateItems(t, crdt.EncodeStateAsUpdateV1(writer, nil))

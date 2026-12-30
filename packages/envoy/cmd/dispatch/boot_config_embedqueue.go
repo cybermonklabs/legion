@@ -2,25 +2,13 @@ package main
 
 import (
 	"errors"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 )
 
 type embedqueueBootConfig struct {
-	CoverageStatementTimeout time.Duration
-	EmbedderOff              bool
-	Embedder                 embedderConfig
-}
-
-func collectBootEmbedqueueCoverageDurations(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
-	problems.invalid("DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT", testHookDuration(env, "DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT", boot.TestHooksEnabled, &boot.CoverageStatementTimeout))
-	return boot
-}
-
-func collectBootEmbedqueueEmbedderOff(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
-	problems.invalid("DISPATCH_TEST_EMBEDDER_OFF", testHookBool(env, "DISPATCH_TEST_EMBEDDER_OFF", boot.TestHooksEnabled, &boot.EmbedderOff))
-	return boot
+	EmbedderOff bool
+	Embedder    embedderConfig
 }
 
 func collectBootEmbedqueueFeatures(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {

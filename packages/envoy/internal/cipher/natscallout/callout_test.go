@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natslevel"
 )
 
 func startService(t *testing.T, url string, keys testnats.CalloutKeys, deps Deps, decide DecideFunc) *Service {
@@ -213,6 +214,12 @@ func (w *authWire) listen(t *testing.T, url string) {
 
 func (w *authWire) admitted(t *testing.T, nc *nats.Conn) *jwt.UserClaims {
 	t.Helper()
+	_, user := w.login(t, nc)
+	return user
+}
+
+func (w *authWire) login(t *testing.T, nc *nats.Conn) (*jwt.AuthorizationRequestClaims, *jwt.UserClaims) {
+	t.Helper()
 	serverID := nc.ConnectedServerId()
 	require.NotEmpty(t, serverID, "the connection names no server, so it is not connected")
 	clientID, err := nc.GetClientID()
@@ -240,7 +247,7 @@ func (w *authWire) admitted(t *testing.T, nc *nats.Conn) *jwt.UserClaims {
 	require.NoError(t, err, "the answer to client %d holds no signed user", clientID)
 	require.True(t, user.Issuer == w.issuer && user.Subject == request.UserNkey,
 		"the user admitted for client %d is not the issuer's user for the key the hub made", clientID)
-	return user
+	return request, user
 }
 
 func (w *authWire) exchange(serverID string, clientID uint64) (request *jwt.AuthorizationRequestClaims, serverXKey string, answer []byte, heard string) {
@@ -486,7 +493,7 @@ func TestOneStoppedReplicaDelaysNoConnection(t *testing.T) {
 		require.NoError(t, err)
 		defer hung.Close()
 		received := make(chan struct{})
-		_, err = hung.QueueSubscribe(authSubject, queueGroup, func(*nats.Msg) { close(received) })
+		_, err = hung.QueueSubscribe(authSubject, natslevel.Queue(0), func(*nats.Msg) { close(received) })
 		require.NoError(t, err)
 		require.NoError(t, hung.FlushWithContext(testnats.Context(t)))
 
@@ -545,10 +552,10 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 	t.Parallel()
 	const limit = 900 * time.Second
 	const longest = 3660 * time.Second
-	const late = 10 * time.Minute
+	const late = time.Minute
 	keys := testnats.NewCalloutKeys(t)
 	wire := newAuthWire(t, keys)
-	url := testnats.StartWithCallout(t, keys, wire.static)
+	url := startPatientCallout(t, keys, wire.static)
 	wire.listen(t, url)
 
 	issued := time.Now().Truncate(time.Second)
@@ -560,9 +567,11 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 	edge, err := config.ParseNATSServices("edge-listener/edge-a/PRIV="+edgeAccount, boot.Settings{})
 	require.NoError(t, err)
 
-	capped := func(decided time.Time) time.Time { return decided.Add(limit) }
-	tenMinutes := func(decided time.Time) time.Time { return decided.Add(10 * time.Minute) }
-	at := func(expiry time.Time) func(time.Time) time.Time { return func(time.Time) time.Time { return expiry } }
+	capped := func(time.Time) time.Duration { return limit }
+	tenMinutes := func(time.Time) time.Duration { return 10*time.Minute - late }
+	at := func(expiry time.Time) func(time.Time) time.Duration {
+		return func(decided time.Time) time.Duration { return expiry.Sub(decided) - late }
+	}
 	long := func(account string) platformToken {
 		return platformToken{account: account, issued: issued, expiry: issued.Add(longest)}
 	}
@@ -570,7 +579,7 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 		name  string
 		user  string
 		token platformToken
-		want  func(decided time.Time) time.Time
+		want  func(decided time.Time) time.Duration
 	}
 	kinds := []kindRow{
 		{"dispatch", natscred.ServiceUser, long("system:serviceaccount:dispatch:dispatch"), capped},
@@ -578,6 +587,7 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 		{"webhook-listener", natscred.ServiceUser, long(webhookListenerAccount), capped},
 		{"edge-listener", natscred.ServiceUser, long(edgeAccount), capped},
 		{"daemon", natscred.ServiceUser, long(daemonAccount), capped},
+		{"broker-wake", natscred.ServiceUser, long("system:serviceaccount:example-ns:broker-wake"), capped},
 		{"measure", natscred.ServiceUser, platformToken{account: measureAccount, google: true, issued: issued, expiry: issued.Add(longest)}, capped},
 		{"jsread", natscred.ServiceUser, long(jsreadAccount), capped},
 		{"stepdown", natscred.StepDownUser, long(stepdownAccount), capped},
@@ -596,6 +606,9 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 	clock := clocktest.New(issued)
 	settings := serviceSettings(t, url, keys)
 	settings.Services = append(slices.Clone(holdServices), edge...)
+	broker, err := config.ParseNATSServices("broker-wake/-/*=system:serviceaccount:example-ns:broker-wake", boot.Settings{})
+	require.NoError(t, err)
+	settings.Services = append(settings.Services, broker...)
 	introspect := introspector(hour, job, short, deadline)
 	startServiceWith(t, settings, Deps{Introspect: introspect, ServiceToken: serviceTokens(tokens), Now: clock.Now}, func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 		decision, err := Decide(ctx, deps, services, req)
@@ -606,7 +619,7 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 	type admission struct {
 		name    string
 		connect func(t *testing.T) (*nats.Conn, error)
-		want    func(decided time.Time) time.Time
+		want    func(decided time.Time) time.Duration
 	}
 	asSession := func(s *session) func(t *testing.T) (*nats.Conn, error) {
 		return func(t *testing.T) (*nats.Conn, error) { return connectSession(t, url, s, nil) }
@@ -633,10 +646,10 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 			clock.Set(decided)
 			nc, err := row.connect(t)
 			require.NoError(t, err, "the hub did not admit %s", row.name)
-			user := wire.admitted(t, nc)
-			expires, want := time.Unix(user.Expires, 0), row.want(decided)
-			require.False(t, expires.After(decided.Add(limit)), "the user of %s expires %s after its decision began, past %s", row.name, expires.Sub(decided), limit)
-			require.Equal(t, want.Unix(), user.Expires, "the user of %s expires at %s, want %s", row.name, expires.UTC(), want.UTC())
+			request, user := wire.login(t, nc)
+			lasts := time.Duration(user.Expires-request.IssuedAt) * time.Second
+			require.LessOrEqual(t, lasts, limit, "the user of %s expires %s after the hub's request, past %s", row.name, lasts, limit)
+			require.Equal(t, row.want(decided), lasts, "the user of %s expires %s after the hub's request", row.name, lasts)
 		})
 	}
 }

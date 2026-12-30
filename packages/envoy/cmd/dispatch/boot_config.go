@@ -1,4 +1,4 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7347
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7180
 package main
 
 import (
@@ -9,61 +9,91 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
-	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenfd"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 type bootConfig struct {
-	DatabaseURL              string
-	Roles                    dispatchroles.Set
-	PoolSizes                store.PoolSizes
-	ConnectionBudget         connectionBudget
-	MigrateStep              bool
-	EnvoyURL                 string
-	NATSDisabled             bool
-	NATSReplicas             int
-	TestHooksEnabled         bool
-	ExtraLeaseCaller         string
-	TestCutoverHoldDirectory string
-	StreamKeepPeriod         time.Duration
-	RouteRosterTTL           time.Duration
-	CredentialCheck          time.Duration
-	ListenerTakeoverWindow   time.Duration
-	HorizonStallAfter        time.Duration
-	HorizonWarnEvery         time.Duration
-	IntakeTakeDeadline       clock.Deadline
-	SafeDeleteHooks          *safedeletehooks.Switches
-	LeaseInterval            time.Duration
-	MaintenanceSweepInterval time.Duration
-	ProcessHeartbeat         time.Duration
-	BootRepairRetry          time.Duration
-	HTTPDrain                time.Duration
-	ShutdownProbe            time.Duration
-	ListenerRosterUncached   bool
-	PoolBudget               int
-	PoolIdle                 time.Duration
-	MigrateWaitOnce          bool
-	DeliveryCommit           string
-	ServedOrigins            []string
-	FormerOrigins            []string
-	Push                     pushSettings
-	ConversationFrameOrigins []string
-	TrustedProxyRanges       []netip.Prefix
-	FileStoreBucket          string
-	LargeFileStorage         string
-	ListenAddr               string
-	ListenSocket             *listenfd.Socket
-	PprofAddr                string
-	WebDist                  string
-	RUM                      *routes.RUMConfig
-	APIV1End                 time.Time
-	EnvoyToken               string
-	EnvoyAccountTokenFile    string
-	EnvoyGoogleAudience      string
-	EnvoyCallDeadline        clock.Deadline
-	RoleHolderWindows        roles.Windows
+	bootTestSettings
+	DatabaseURL                   string
+	Roles                         dispatchroles.Set
+	PoolSizes                     store.PoolSizes
+	ConnectionBudget              connectionBudget
+	MigrateStep                   bool
+	EnvoyURL                      string
+	NATSDisabled                  bool
+	NATSCredential                natscred.Credential
+	NATSReplicas                  int
+	MachineID                     string
+	SettleDelay                   time.Duration
+	SettlementResumePeriod        time.Duration
+	StreamKeepPeriod              time.Duration
+	MarkWait                      time.Duration
+	UnrecordedMarkTTL             time.Duration
+	RoomQueryDeadline             clock.Deadline
+	StoreDeliveryLimit            time.Duration
+	RouteRosterTTL                time.Duration
+	CredentialCheck               time.Duration
+	ListenerTakeoverWindow        time.Duration
+	DefineBound                   time.Duration
+	HorizonStallAfter             time.Duration
+	HorizonWarnEvery              time.Duration
+	EditNoticeQuiet               time.Duration
+	CIReconcileInterval           time.Duration
+	CIReconcilePassDeadline       clock.Deadline
+	DBSampleInterval              time.Duration
+	DBSizeInterval                time.Duration
+	DBSizeRetry                   time.Duration
+	IntakeTakeDeadline            clock.Deadline
+	RedeliveryInterval            time.Duration
+	DeliveryReconcileInterval     time.Duration
+	LeaseInterval                 time.Duration
+	DeliveryReconcilePassDeadline clock.Deadline
+	ParentPullRequestReadEvery    time.Duration
+	MaintenanceSweepInterval      time.Duration
+	SuggestionOutcomePeriod       time.Duration
+	HNSWFreezeThreshold           int64
+	HNSWFreezeInterval            time.Duration
+	ProcessHeartbeat              time.Duration
+	SearchFillReadTimeout         time.Duration
+	SearchFillLockTimeout         time.Duration
+	BootRepairRetry               time.Duration
+	SearchFillStandbyRetry        time.Duration
+	SearchFillShortHold           bool
+	SearchIndexBackground         bool
+	SearchIndexRetry              time.Duration
+	HTTPDrain                     time.Duration
+	ShutdownProbe                 time.Duration
+	SearchFillReleaseTimeout      time.Duration
+	RateReadingBeforeReset        time.Duration
+	GitHubRatePublishPeriod       time.Duration
+	OIDCDiscoveryRetry            time.Duration
+	ListenerRosterUncached        bool
+	PoolBudget                    int
+	PoolIdle                      time.Duration
+	MigrateWaitOnce               bool
+	DecisionsStepInterval         time.Duration
+	VersionPassInterval           time.Duration
+	ServedOrigins                 []string
+	FormerOrigins                 []string
+	Push                          pushSettings
+	ConversationFrameOrigins      []string
+	TrustedProxyRanges            []netip.Prefix
+	FileStoreBucket               string
+	LargeFileStorage              string
+	ListenAddr                    string
+	ListenSocket                  *listenfd.Socket
+	PprofAddr                     string
+	WebDist                       string
+	RUM                           *routes.RUMConfig
+	APIV1End                      time.Time
+	EnvoyToken                    string
+	EnvoyAccountTokenFile         string
+	EnvoyGoogleAudience           string
+	EnvoyCallDeadline             clock.Deadline
+	RoleHolderWindows             roles.Windows
 	identityBootConfig
 	projectsBootConfig
 	issuesBootConfig
@@ -75,7 +105,6 @@ type bootConfig struct {
 	deliveryBootConfig
 	docsBootConfig
 	apiBootConfig
-	hnswFreezeBootConfig
 	textversionsBootConfig
 	embedqueueBootConfig
 	searchBootConfig
@@ -84,7 +113,6 @@ type bootConfig struct {
 	goingBootConfig
 	telemetryBootConfig
 	agentsBootConfig
-	storeBootConfig
 }
 
 func resolveBootConfig(env settingValues) (bootConfig, error) {

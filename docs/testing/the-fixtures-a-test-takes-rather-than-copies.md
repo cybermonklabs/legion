@@ -152,7 +152,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
 - A test that starts the Envoy listener as a process takes `packages/envoy/internal/listenertest`: `Binary` builds it through `cmdtest.BuildCommand` with the tags and `-X` assignments the test gives, and `Start` starts it on a port the test holds (`cmdtest.HoldPort`, `ENVOY_LISTEN_FD`), with its log, signal and wait.
   No listener creates a bucket it copies, so `Start` first gives the server every one (`Provision`, as `envoy-infra buckets` does before a deployment's first listener), and `Options.Unprovisioned` starts the listener on the server as the test left it.
   `StartStandIn` is a session in consumer delivery that answers each relay frame by a rule the test gives (`Done`, `Received`, `Nak`, `Nothing`, or a function of the frame) and counts the frames and the replies it sent.
-  `Control` is the client of the observation build's control server (the tag `envoy_observation_test`), which holds the listener at its named barriers and reads its ordered stream of events.
+  `Control` is the client of the observation build's control server (the tag `envoy_observation_test`), which holds the listener at its named barriers, reads its ordered stream of events, holds and releases the event Log's writer and counts the entries that wait behind it (`HeldEventLog`), and closes the socket `/v1` is served on.
   `cmd/listener`'s own `sessionStandIn` stays for that package's in-process rigs, and a listener the test runs in its own process, from the package's handlers, takes none of this.
 
 - A peer that is not there is the module's `internal/testport`: `Refused(t)` is a loopback address whose port the test holds bound, never listening, until it ends, so every dial to it is refused and no other program can bind the port, with or without `SO_REUSEADDR` or `SO_REUSEPORT`.
@@ -230,6 +230,9 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   and it waits for no connection that has not been made yet, so a test that counts an operation's connections waits for that operation first.
   A reader of open connections alone keeps its own body, since a closed record's lateness does not reach it:
   `cmd/dispatch`'s `natsSubscribers`, which looks for live subscribers, and `packages/daemon/internal/testnats`'s `Connections`, which lists the open clients its drain and leak check read.
+
+- A test whose subject is a nats-server configuration (a rendered `auth.conf`, a cluster without JetStream, a websocket listener) starts its server with `packages/envoy/internal/testnats`'s `StartOptions`, which takes the `Options` as the test made them and changes none.
+  A server that the test creates and shuts down itself can still write in its store directory after `WaitForShutdown` returns, and the removal of that directory then fails with "directory not empty".
 
 - A test that a command line keeps the rules of a cobra command line takes `packages/envoy/clitest`, one body for both modules: `packages/daemon` can import it through its `replace` of `packages/envoy`.
   It uses only the Envoy module and the standard library, so importing it adds no module dependency.

@@ -6,9 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
@@ -27,12 +25,11 @@ type identityBootConfig struct {
 	SignInClientSecret    string
 	SignInGroup           string
 	SignInDomain          string
-	OIDCDiscoveryRetry    time.Duration
-	OIDCGiveUp            clock.Deadline
 	OIDCIssuers           []oidc.NamedIssuer
 	OIDCAudience          string
 	AgentSecretsURL       string
 	AgentSecretsTokenFile string
+	InvocationsDeclared   bool
 	ProofOrigins          []string
 	DevSignIn             bool
 	DevSignInSharedKey    string
@@ -63,26 +60,6 @@ func collectBootIdentitySigningKey(env settingValues, boot bootConfig, problems 
 		if boot.SigningKey, err = auth.ParseSigningKeys(setting); err != nil {
 			problems.invalid("DISPATCH_SIGNING_KEY", fmt.Errorf("DISPATCH_SIGNING_KEY %w", err))
 		}
-	}
-	return boot
-}
-
-func collectBootIdentityOIDCDiscoveryRetry(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
-	problems.invalid("DISPATCH_TEST_OIDC_DISCOVERY_RETRY", testHookDuration(env, "DISPATCH_TEST_OIDC_DISCOVERY_RETRY", boot.TestHooksEnabled, &boot.OIDCDiscoveryRetry))
-	return boot
-}
-
-func collectBootIdentityOIDCGiveUp(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
-	problems.invalid("DISPATCH_TEST_OIDC_GIVE_UP", testHookDeadline(env, "DISPATCH_TEST_OIDC_GIVE_UP", boot.TestHooksEnabled, &boot.OIDCGiveUp))
-	return boot
-}
-
-const oidcDiscoveryRetryBound = time.Second
-
-func collectBootIdentityTestSettings(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
-	if boot.OIDCDiscoveryRetry > oidcDiscoveryRetryBound {
-		problems.invalid("DISPATCH_TEST_OIDC_DISCOVERY_RETRY", fmt.Errorf("DISPATCH_TEST_OIDC_DISCOVERY_RETRY=%q (expected at most %s, the default first discovery retry wait)",
-			strings.TrimSpace(env.get("DISPATCH_TEST_OIDC_DISCOVERY_RETRY")), oidcDiscoveryRetryBound))
 	}
 	return boot
 }

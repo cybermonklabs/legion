@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
 import { EnvelopeSchema, legacyAgentSubject } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { settled } from "@legion/test-fixtures/wait";
+import { settled, until } from "@legion/test-fixtures/wait";
 import { jetstreamManager } from "@nats-io/jetstream";
 import { connect } from "@nats-io/transport-node";
 import {
@@ -11,9 +11,10 @@ import {
   startEnvoyStack,
   useEnvoyStackDirectory,
 } from "../../test/envoy-stack";
-import { createConsumerDelivery } from "../consumer-delivery";
+import { type ConsumerFrame, createConsumerDelivery } from "../consumer-delivery";
 import { createDeliveryLedger } from "../delivery-ledger";
 import { inboundUnavailable } from "../inbound-outage";
+import { decodeRelayFrame, RelayHeader } from "../relay-frame";
 import { registerWithRelay } from "../relay-registration";
 import { createEnvoyClient } from "../transport";
 
@@ -80,7 +81,9 @@ describe.skipIf(!envoyStackEnabled)("a topic only a newer build's stream subject
             }
             frame.done();
           },
-          gap: (notice) => failures.push(notice.message),
+          gap: (notice) => {
+            failures.push(notice.message);
+          },
           log: (message, error) => failures.push(`${message}: ${String(error)}`),
         },
         publish: (reply, body) => nats.publish(reply, body),
@@ -111,6 +114,7 @@ describe.skipIf(!envoyStackEnabled)("a topic only a newer build's stream subject
             driving: false,
             selfSubscribed: true,
             plugin: PLUGIN,
+            transcriptSources: { kind: "none" },
             delivery: request,
           });
         },
@@ -172,7 +176,9 @@ describe.skipIf(!envoyStackEnabled)("a topic only a newer build's stream subject
             frame.done();
             if (delivered.length === 3) arrived.resolve();
           },
-          gap: (notice) => failures.push(notice.message),
+          gap: (notice) => {
+            failures.push(notice.message);
+          },
           log: (message, error) => failures.push(`${message}: ${String(error)}`),
         },
         publish: (reply, body) => nats.publish(reply, body),
@@ -200,6 +206,7 @@ describe.skipIf(!envoyStackEnabled)("a topic only a newer build's stream subject
             driving: false,
             selfSubscribed: true,
             plugin: PLUGIN,
+            transcriptSources: { kind: "none" },
             delivery: request,
           }),
         answered: (result) => delivery.answered(result.delivery),
@@ -241,4 +248,129 @@ describe.skipIf(!envoyStackEnabled)("a topic only a newer build's stream subject
       await nats.close();
     }
   });
+
+  test.each([
+    { state: "still holds", session: "ses_repeat_held", written: false },
+    { state: "has written", session: "ses_repeat_written", written: true },
+  ])(
+    "a repeat the listener sends of a frame the client $state is answered and not handed over again",
+    async ({ session, written }) => {
+      if (stack === undefined) throw new Error("the Envoy stack did not start");
+      const own = legacyAgentSubject(session);
+      const topic = `notifications.team.${session.replaceAll("_", "-")}`;
+      const nats = await connect({ servers: [stack.natsUrl], name: session });
+      try {
+        const handed: ConsumerFrame[] = [];
+        const copies: number[] = [];
+        const answered: string[] = [];
+        const failures: string[] = [];
+        const arrived = Promise.withResolvers<ConsumerFrame>();
+        const repeated = Promise.withResolvers<void>();
+        let losingAnswers = true;
+        const ledger = createDeliveryLedger({
+          host: {
+            sessionID: () => session,
+            followedSubjects: () => [own, topic],
+            showFailureNotice: async () => undefined,
+            failureNoticeFailed: (_notice, error) => failures.push(String(error)),
+            log: (message, error) => failures.push(`${message}: ${String(error)}`),
+            write: () => undefined,
+          },
+        });
+        const delivery = createConsumerDelivery({
+          sessionID: session,
+          ledger,
+          host: {
+            deliver: async (frame) => {
+              handed.push(frame);
+              if (written) {
+                await ledger.recordDelivered(EnvelopeSchema.parse(JSON.parse(frame.data)));
+                frame.done();
+              }
+              arrived.resolve(frame);
+            },
+            gap: (notice) => {
+              failures.push(notice.message);
+            },
+            log: (message, error) => failures.push(`${message}: ${String(error)}`),
+          },
+          publish: (reply, body) => {
+            if (losingAnswers) return;
+            answered.push(body);
+            nats.publish(reply, body);
+          },
+          persist: () => true,
+        });
+        const relay = nats.subscribe(delivery.subject);
+        try {
+          void (async () => {
+            for await (const message of relay) {
+              if (message.headers?.get(RelayHeader.probe) === "1") {
+                if (message.reply) nats.publish(message.reply, "done");
+                continue;
+              }
+              const decoded = decodeRelayFrame(message);
+              if ("error" in decoded) failures.push(decoded.error);
+              else copies.push(decoded.frame.streamSeq);
+              if (copies.length === 2) losingAnswers = false;
+              delivery.receive(message);
+              if (copies.length === 2) repeated.resolve();
+            }
+          })();
+          await nats.flush();
+          const client = createEnvoyClient({ baseUrl: stack.envoyUrl, fetch });
+          await registerWithRelay({
+            counts: () => true,
+            relay: delivery,
+            ownAgentSubject: own,
+            followed: () => [topic],
+            outage: inboundUnavailable(({ why }) => failures.push(why)),
+            send: (topics, request) =>
+              client.subscribe({
+                sessionID: session,
+                directory: "/tmp",
+                topics,
+                port: 0,
+                title: "repeat reader",
+                driving: false,
+                selfSubscribed: true,
+                plugin: PLUGIN,
+                transcriptSources: { kind: "none" },
+                delivery: request,
+              }),
+            answered: (result) => delivery.answered(result.delivery),
+            drop: (topics, reason) => failures.push(`dropped ${topics.join(", ")} (${reason})`),
+            log: (line) => failures.push(line),
+          });
+          await client.publish({ sourceSessionID: SENDER, topic, message: "sent twice" });
+          const original = await settled("the original host handoff", arrived.promise);
+          await settled("the listener's repeat", repeated.promise);
+          if (!written) {
+            expect(answered).not.toContain("done");
+            await ledger.recordDelivered(EnvelopeSchema.parse(JSON.parse(original.data)));
+            original.done();
+          }
+
+          expect(answered).toContain("received");
+          expect(answered).toContain("done");
+          const jsm = await jetstreamManager(nats);
+          await until("the listener to hold no message of the session as unanswered", async () => {
+            const consumer = await jsm.consumers.info(STREAM, `s-${session}`);
+            expect(handed.map((frame) => frame.streamSeq)).toEqual([original.streamSeq]);
+            return consumer.num_ack_pending === 0 && consumer.num_pending === 0;
+          });
+          expect(handed.map((frame) => frame.streamSeq)).toEqual([original.streamSeq]);
+          expect(copies.length).toBeGreaterThanOrEqual(2);
+          expect(copies.every((seq) => seq === original.streamSeq)).toBe(true);
+          expect(failures).toEqual([]);
+        } finally {
+          relay.unsubscribe();
+          delivery.close("shutdown");
+          for (const frame of handed) frame.nak("shutdown");
+        }
+      } finally {
+        await nats.close();
+      }
+    }
+  );
 });

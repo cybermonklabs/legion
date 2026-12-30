@@ -9,8 +9,18 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+func authorizeKeyedBeforeRun(authorize func(http.ResponseWriter, *http.Request) bool, handler http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if _, present, _ := core.RequestKeyHeader(r); present && !authorize(w, r) {
+			return
+		}
+		handler(w, r)
+	}
+}
 
 func (s *server) withinGoingRun(handler http.HandlerFunc, keyed bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -19,7 +29,7 @@ func (s *server) withinGoingRun(handler http.HandlerFunc, keyed bool) http.Handl
 			handler(w, r)
 			return
 		}
-		actor, human, ok := s.admittedCaller(w, r)
+		actor, human, ok := s.AdmittedCaller(w, r)
 		if !ok {
 			return
 		}
@@ -29,13 +39,28 @@ func (s *server) withinGoingRun(handler http.HandlerFunc, keyed bool) http.Handl
 				writeGoingRequestNotFound(w, r)
 				return
 			}
-			key, present, err := requestKeyHeader(r)
+			key, present, err := core.RequestKeyHeader(r)
 			if !present || err != nil {
 				writeGoingRequestNotFound(w, r)
 				return
 			}
 			login := requestKeyLogin(actor, human)
-			answers, failed := s.lookUpRequestKeyAnswers(ctx, w, r, login, key)
+			invocation, err := parseInvocation(r)
+			if err != nil {
+				s.WriteHandlerError(w, r, err)
+				return
+			}
+			storageKey, found, err := s.resolveInvocationKey(ctx, login, invocation, key.Logical)
+			if err != nil {
+				key.Echo(w)
+				s.WriteHandlerError(w, r, err)
+				return
+			}
+			if !found {
+				writeGoingRequestNotFound(w, r)
+				return
+			}
+			answers, failed := s.lookUpRequestKeyAnswers(ctx, w, r, login, storageKey, key)
 			if failed {
 				return
 			}
@@ -43,7 +68,7 @@ func (s *server) withinGoingRun(handler http.HandlerFunc, keyed bool) http.Handl
 				writeGoingRequestNotFound(w, r)
 				return
 			}
-			handler(w, r.WithContext(context.WithValue(ctx, goingRunRefusedKey{}, goingRunRefused{login: login, key: key})))
+			handler(w, r.WithContext(context.WithValue(ctx, goingRunRefusedKey{}, goingRunRefused{login: login, key: storageKey})))
 		}
 		run, ok := goingRunNamed(named)
 		if !ok {
@@ -56,7 +81,7 @@ func (s *server) withinGoingRun(handler http.HandlerFunc, keyed bool) http.Handl
 			return
 		}
 		if err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		if !live || !goingRunIsTheCallers(author, actor) {

@@ -41,8 +41,10 @@ function harness(startAt = 1_000) {
   const publisher = new AgentStreamPublisher({
     now: () => clock,
     publish: (_subject, payload) => {
-      published.push(JSON.parse(payload) as LiveFrame);
+      const { transcriptSources: _sources, ...frame } = JSON.parse(payload);
+      published.push(frame);
     },
+    transcriptSources: () => ({ kind: "none" }),
   });
   return {
     advance: (ms: number) => {
@@ -59,8 +61,10 @@ function journalHarness() {
     journalOrder: true,
     now: () => 1_000,
     publish: (_subject, payload) => {
-      published.push(JSON.parse(payload) as LiveFrame);
+      const { transcriptSources: _sources, ...frame } = JSON.parse(payload);
+      published.push(frame);
     },
+    transcriptSources: () => ({ kind: "none" }),
   });
   return { published, publisher };
 }
@@ -221,7 +225,12 @@ describe("AgentStreamPublisher", () => {
     publisher.record(SUBJECT, { content: "hi", role: "user", timestamp: 10 }, false);
     publisher.record(SUBJECT, assistant(20, [{ text: "there", type: "text" }]), false);
     expect(published).toEqual([]);
-    expect(publisher.replay("s1")).toEqual({ frames: [], session_id: "s1", v: 1 });
+    expect(publisher.replay("s1")).toEqual({
+      frames: [],
+      session_id: "s1",
+      transcriptSources: { kind: "none" },
+      v: 1,
+    });
 
     publisher.noteViewer();
     const replay = publisher.replay("s1");
@@ -247,7 +256,12 @@ describe("AgentStreamPublisher", () => {
     publisher.record(SUBJECT, assistant(20, [{ text: "two", type: "text" }]), false);
     publisher.record(SUBJECT, assistant(25, [{ text: "also unwatched", type: "text" }]), false);
     expect(published).toHaveLength(2);
-    expect(publisher.replay("s1")).toEqual({ frames: [], session_id: "s1", v: 1 });
+    expect(publisher.replay("s1")).toEqual({
+      frames: [],
+      session_id: "s1",
+      transcriptSources: { kind: "none" },
+      v: 1,
+    });
 
     publisher.noteViewer();
     expect(publisher.replay("s1").unwatchedThrough).toBe(SEQ_START + 6);
@@ -314,6 +328,7 @@ describe("AgentStreamPublisher", () => {
     expect(call?.kind === "message" && call.message.parts).toEqual([
       {
         argsText: '{\n  "command": "ls"\n}',
+        title: "ls",
         toolCallId: "call-1",
         toolName: "bash",
         type: "tool-call",
@@ -1216,6 +1231,7 @@ describe("the session this publisher serves", () => {
         earlier: null,
         frames: [],
         session_id: next,
+        transcriptSources: { kind: "none" },
         unwatchedThrough: notice.seq,
         v: 1,
       });
@@ -1817,6 +1833,7 @@ describe("a card that delivers a Dispatch message", () => {
       at: 20,
       dispatchMessageId: DELIVERED_ID,
       id: "c20:dispatch-1",
+      imagesOmitted: 1,
       parts: [
         { text: "Envoy message from Architect · CORE-1:", type: "text" },
         { text: body, type: "text" },
@@ -2542,6 +2559,7 @@ test("journal event positions and displayed times survive an earlier history pag
     now: () => 1_000,
     journalOrder: true,
     publish: () => undefined,
+    transcriptSources: () => ({ kind: "none" }),
   });
   publisher.replaceConversation(SUBJECT);
   publisher.attachHistory("s1", {
@@ -2577,6 +2595,7 @@ test("a full journal walk after compaction places a row cut off from the rows be
     now: () => 1_000,
     journalOrder: true,
     publish: () => undefined,
+    transcriptSources: () => ({ kind: "none" }),
   });
   publisher.attachHistory("s1", { read: () => undefined }, () => true);
   publisher.restore([after], undefined, () => [before, after]);
@@ -2822,6 +2841,7 @@ describe("a row's place in the conversation", () => {
       journalOrder: true,
       now: () => clock,
       publish: () => undefined,
+      transcriptSources: () => ({ kind: "none" }),
     });
     const request = user(100, "A request.");
     publisher.attachHistory("s1", { read: () => undefined }, () => true);

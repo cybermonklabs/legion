@@ -31,7 +31,6 @@ go_test(
         exclude = ["testdata/axioms/.lake/**"],
     ),
     embed = [":leanlink"],
-    package_test_files = False,  # keep
     tools = ["lean"],  # keep
     deps = ["//packages/daemon/internal/testwait"],
 )

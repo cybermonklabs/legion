@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -235,7 +236,7 @@ func TestMergeWindowEventsJournalEachGitHubEvent(t *testing.T) {
 				route(t, fields)
 			}
 			for _, observation := range tc.runs {
-				if err := listener.Record(ctx, observation); err != nil {
+				if _, err := listener.Record(ctx, observation); err != nil {
 					t.Fatalf("record run %d: %v", observation.CheckRunID, err)
 				}
 			}
@@ -439,7 +440,7 @@ func TestMergeWindowEventsJournalTheOlderRunOfAPinnedApp(t *testing.T) {
 	listener, records := openJournalCIStore(t, ctx)
 	record := func(run contracts.CIObservation) {
 		t.Helper()
-		if err := listener.Record(ctx, run); err != nil {
+		if _, err := listener.Record(ctx, run); err != nil {
 			t.Fatalf("record run %d: %v", run.CheckRunID, err)
 		}
 	}
@@ -510,7 +511,7 @@ func TestMergeWindowEventsJournalACheckRunsTimeAfterASlowRead(t *testing.T) {
 	}
 	seedApprovedSeven(t, ctx, pool, head)
 	listener, records := openJournalCIStore(t, ctx)
-	if err := listener.Record(ctx, contracts.CIObservation{Owner: "acme", Repo: "widgets", Number: "7", SHA: head, CheckName: "lint",
+	if _, err := listener.Record(ctx, contracts.CIObservation{Owner: "acme", Repo: "widgets", Number: "7", SHA: head, CheckName: "lint",
 		CheckRunID: 300, Status: "completed", Conclusion: "success", ObservedAt: completedAt}); err != nil {
 		t.Fatal(err)
 	}
@@ -554,23 +555,15 @@ func TestMergeWindowEventsJournalACheckRunsTimeAfterASlowRead(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestMergeWindowEventsJournalHoldsNoRowOfAMalformedEvent(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	logs := captureIntakeLogs(t)
 	in := &Intake{pool: pool, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
-	if handled, err := in.route(ctx, nil, &contracts.Envelope{Payload: `{"kind":"review","action":"submitted","repo":"acme/widgets","number":"7","state":"approved","author":"alice","head_sha":"h1","submitted_at":"2026-01-01T00:00:00Z"}`}); err != nil || handled {
-		t.Fatalf("route of an approval the journal cannot record = %t, %v; want not handled and no error", handled, err)
+	if handled, err := in.route(ctx, nil, &contracts.Envelope{Payload: `{"kind":"review","action":"submitted","repo":"acme/widgets","number":"7","state":"approved","author":"alice","head_sha":"h1","submitted_at":"2026-01-01T00:00:00Z"}`}); !errors.Is(err, errWindowMalformed) || handled {
+		t.Fatalf("route of an approval the journal cannot record = %t, %v; want not handled and malformed", handled, err)
 	}
-	var logged []map[string]any
-	for _, record := range logs() {
-		if record["msg"] == "dispatch delivery: parked a merge window event; the repair pass reads what it names" {
-			logged = append(logged, record)
-		}
-	}
-	if len(logged) != 1 || logged[0]["level"] != "ERROR" || logged[0]["reason"] != windowRepairMalformed || !strings.Contains(fmt.Sprint(logged[0]["error"]), "review id") {
-		t.Fatalf("the intake logged %v of the malformed approval, want one park naming the missing review id", logged)
+	if gaps := windowGapsRecorded(t, ctx, pool); gaps != 0 {
+		t.Fatalf("%d gaps recorded before settling the malformed approval, want none", gaps)
 	}
 	if got := journalRowsSince(t, ctx, pool, 0); got != "" {
 		t.Fatalf("the journal after an approval with no review id:\n%s\nwant no row", got)

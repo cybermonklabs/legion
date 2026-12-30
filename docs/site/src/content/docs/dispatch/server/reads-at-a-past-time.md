@@ -45,12 +45,13 @@ A client must require `Dispatch-As-Of` when it asks for a cut, because a build w
 
 The meaning statement must leave time for the keyword fallback: giving meaning the whole search bound produced `503 SEARCH_TIMEOUT` on production, while the keyword statement alone took 2.9 s.
 The present-time fallback's one-second allowance cannot cover that measured keyword read.
+The reads that complete a page at a cut have at least `searchAfterPageBound` of their own, so that a fallback page found at the end of the bound is still answered.
 The keyword fill sets `idle_in_transaction_session_timeout` so PostgreSQL frees the cursor-row lock if a batch stalls inside its transaction.
 
 Dispatch disables PostgreSQL JIT compilation: compiling a meaning search at a cut took 7.5 s of an 8.3 s read.
 Production's Cloud SQL runs with JIT off too, so a time measured with JIT on includes compilation that production never pays.
 A statement bound to a cut holds the cut in its text, so Dispatch sends it in pgx's describe-cache mode: the default mode would leave a prepared statement on the connection for each cut.
-pgx has no mode for one batch, so Dispatch sends a batch's statements at a cut one at a time.
+pgx has no mode for one batch, so Dispatch sends a batch's statements at a cut one at a time, but for a one-trip batch (`SendBatchInOneTrip`), which it encodes itself and sends whole.
 Name each base table of a shadow with the schema `public`, so that no shadow reads another shadow.
 The approval-event GIN index carries `payload ? 'approval'` in its predicate so unrelated ask-event queries do not imply the partial index and scan it whole; candidate reads must state the same predicate to use it.
 Its `fastupdate` setting stays off so lookups do not scan a pending list of unrelated event writes.
@@ -77,23 +78,25 @@ The pick can hold a row too many, which the statement's own test of the row at t
 With `since` it also asks if any ask of that project or session, closed or not, opened from then to the cut, and builds such asks one by one until one existed at the cut (`asof.AskCandidatesSince`).
 A row's time can be a server's clock, and an event's is the database's, so the pick keeps an ask whose row closed up to an hour before the cut.
 `GET /api/v1/agents/{session_id}/answers` picks the comments and messages with an attempt to that session (`asof.PostsAttemptedTo`).
-The text of a document picks the asks whose block stands in it now, and every ask of its issue, since an ask block can move to another document of its issue (`asof.BlockAskCandidates`).
+The text of a document picks the asks whose block stands in it now, and every ask of its issue, since an ask block can move to another document of its issue (`asof.AsksOfDocuments`).
 A block with no ask of its own can be a copy, and the read that looks for its source picks the asks of the issue's documents, or of the project's documents where the text is on no issue.
-The state of a delivery attempt comes from its newest receipt at the cut, which the comment's id finds through `events_comment_receipts` and the message's through `events_message_copy`.
+The state of a delivery attempt is `sent` once a reply answered it at the cut, and else comes from its newest receipt at the cut, which the comment's id finds through `events_comment_receipts` and the message's through `events_message_copy`.
 So the events of other kinds on an issue, and the attempts on other posts, add no work to a read of an issue's comments or of a session's answers.
 Each pick is joined by a `lateral` lookup with `offset 0`, which PostgreSQL runs once for each row by its key: a plain join or an `in` lets it read the whole table of documents, issues or attempts, and write what does not fit in memory to disk.
+`GET /api/v1/issues` filters and orders an issue that nobody touched since the cut by its row as it stands, and builds only the others from their events (`asof.IssueRowsAtCut`).
+It then builds each issue it lists by its key, so the issues it does not list and that nobody touched add no read of events.
+An issue's row can speak for the cut because each write of a listed column raises `updated_at` to at least its event's time: a write that changes one without raising it would show in the past.
 A post kept for a role with no holder has a receipt that names no agent.
 From the reply that answers it on, a read at a cut names the agent that its row names.
 
 **What a read at a cut costs.**
-On a copy of 1,307,926 production events in a gVisor pod, the first issue listing took 2.9 s for 1,410 issues, 4.9 s for 5,465 issues and 12.7 s for 14,289 issues at the newest event.
-The time grows with the issues at the cut, because the listing names `issues` in several places and PostgreSQL rebuilds the issues from their events at each one.
-The present listing of 14,289 issues took 1.5 s on its first run and a median of 0.8 s over three runs.
+On a generated database of 1,343,176 events and 30,241 issues, a page of 50 of the 10,295 issues of one project took a median of 42 ms at a cut a day back, which 1,306 of them changed after, and 97 ms at a cut that nearly all changed after.
+The whole project, 9.7 MB of answer, took 1.8 s and 1.5 s.
+The time grows with the issues that changed since the cut and with the issues listed.
 The issue with the most events took 1.3–2.9 s to read at a cut on its first run and a median of 0.6–0.8 s where it ran three times, against 0.8 s and 0.2 s at the present.
 On a copy of 1,127,985 events, with PostgreSQL restarted before each query and the copy in the pod's page cache, the commonest-word keyword search took 6.3 s on its first run and 5.7 s warm.
 A common word took 2.9 s and 2.6 s, and no past-time first run in that cached-copy measurement exceeded 6.3 s.
 Outside the page cache, first runs took up to 15.1 s; the present commonest-word search took 16.6 s there, against 4.8 s in the page cache.
 A query of excluded words alone, matching nearly every post at the newest event, took 19 s warm.
 Those keyword measurements exclude document text, which the event-log copy does not hold.
-Synthetic random-vector timings are not a measure of production's meaning search, because random vectors give HNSW a different graph.
 

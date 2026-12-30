@@ -1,7 +1,7 @@
 package main
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 710,
+	Order: 71,
 	Settings: []setting{
 		{Name: "DISPATCH_NEW_ISSUE_LABEL", Default: "the issue carries no label", Required: "no",
 			Description: "Initial label an issue carries that the search bar files from unmatched words. A deployment setting that PUT /api/v1/settings/new-issue stores wins over this value across restarts, until DELETE /api/v1/settings/new-issue removes it."},
@@ -11,7 +11,7 @@ var _ = declareSettingGroup(settingGroup{
 })
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 730,
+	Order: 73,
 	Settings: []setting{
 		{Name: "DISPATCH_PARENT_STATUS_RULE_PROJECTS", Default: "the rule holds in no project", Required: "no",
 			Description: "Comma-separated project keys. A closed issue in a listed project must have no open descendants, even in another project. A close, create or move that would break this rule receives `409 PARENT_STATUS_CONFLICT`. Reopening a child reopens its closed listed ancestors to `in_progress`. A parent can remain in Triage, Icebox or Backlog. Dispatch also checks who can change a Legion child's status or move a Legion root to Backlog. " +

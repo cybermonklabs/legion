@@ -221,28 +221,6 @@ func (d Deps) signalEnqueued() {
 	}
 }
 
-// Run drains pending embeddings at startup, when a write enqueues work, and when a pending row's
-// retry or unrenewed claim (claimWindow) falls due. The server listens on WakeChannel:
-// embeddings_enqueue and embeddings_enqueue_window (both defined by migration 20261109120000)
-// notify only for a new row or a changed text hash. The coverage pass (Cover) wakes the queue
-// in-process when it writes pending rows. Scans start at least retryInterval apart. After a scan,
-// scanPass schedules the earliest pending row, no sooner than retryInterval from then. A
-// throttled batch waits retryInterval plus batchBackoff. An idle scan arms no timer and sends
-// no statement.
-// Cover also runs at startup, so content no trigger saw is embedded. The pass runs separately:
-// it can take a while on a large database, and the scan keeps draining what it has already added
-// meanwhile. Each loop gets a connection mark of its own (poolguard.ForConcurrentRead): the pool
-// refuses a caller a second connection while its mark says it holds one, so loops sharing one
-// mark would refuse each other whenever the other had a cursor open. It returns once ctx is
-// cancelled and both loops have stopped. Both loops share one record of whether the embedder has
-// answered yet (Deps.proven): a batch the scan loop embeds proves it for the pass. Run does
-// nothing when deps.Embedder is nil: Dispatch with no place configured, or one that could not be
-// built at boot, never starts either loop, and the next boot with an embedder covers everything
-// left behind.
-//
-// Only the active embedder identity can claim or embed (embedderActive). The scan takes no pass
-// lease: scanPending claims rows with FOR UPDATE SKIP LOCKED and sets next_attempt_at to keep
-// concurrent scans off them. Its timer and gaps run on Deps.Clock.
 func Run(ctx context.Context, deps Deps) {
 	if deps.Embedder == nil {
 		return
@@ -841,11 +819,16 @@ func commitEmbeddingChunk(ctx context.Context, deps Deps, kinds, ids, hashes, li
 		return rows.Err()
 	}
 	if err := boundOnPool(ctx, deps, commitStatementTimeout, read, `
+		with locked as materialized (
+			select e.kind, e.id, v.embedding
+			from unnest($1::text[], $2::text[], $3::text[], $4::text[]) as v(kind, id, content_hash, embedding)
+			join embeddings e on e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
+			`+lockedInKeyOrder+`
+		)
 		update embeddings e
-		set embedding = v.embedding::vector, embedded_hash = e.content_hash, model = $5,
+		set embedding = locked.embedding::vector, embedded_hash = e.content_hash, model = $5,
 		    embedded_at = now(), attempt_count = 0, confirmed_failures = 0, next_attempt_at = now()
-		from unnest($1::text[], $2::text[], $3::text[], $4::text[]) as v(kind, id, content_hash, embedding)
-		where e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
+		from locked where e.kind = locked.kind and e.id = locked.id
 		returning e.kind
 	`, kinds, ids, hashes, literals, deps.Embedder.Identity()); err != nil {
 		return 0, fmt.Errorf("commit embeddings: %w", err)
@@ -901,13 +884,18 @@ func retryRows(ctx context.Context, deps Deps, rows []pendingRow, permanent bool
 		deads[i] = dead
 	}
 	_, err := deps.Store.Pool.Exec(ctx, `
+		with locked as materialized (
+			select e.kind, e.id, v.attempts, v.confirmed_failures, v.next_attempt_at, v.dead
+			from unnest($1::text[], $2::text[], $3::text[], $4::int[], $5::int[], $6::timestamptz[], $7::bool[])
+			  as v(kind, id, content_hash, attempts, confirmed_failures, next_attempt_at, dead)
+			join embeddings e on e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
+			`+lockedInKeyOrder+`
+		)
 		update embeddings e
-		set attempt_count = v.attempts, confirmed_failures = v.confirmed_failures,
-		    next_attempt_at = v.next_attempt_at, dead = v.dead,
-		    dead_model = case when v.dead then $8::text end
-		from unnest($1::text[], $2::text[], $3::text[], $4::int[], $5::int[], $6::timestamptz[], $7::bool[])
-		  as v(kind, id, content_hash, attempts, confirmed_failures, next_attempt_at, dead)
-		where e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
+		set attempt_count = locked.attempts, confirmed_failures = locked.confirmed_failures,
+		    next_attempt_at = locked.next_attempt_at, dead = locked.dead,
+		    dead_model = case when locked.dead then $8::text end
+		from locked where e.kind = locked.kind and e.id = locked.id
 	`, kinds, ids, hashes, attempts, confirmedFailures, nextAttempts, deads, deps.Embedder.Identity())
 	if err != nil {
 		slog.Error("dispatch embedqueue: schedule retry", "rows", len(rows), "error", err)

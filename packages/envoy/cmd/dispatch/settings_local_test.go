@@ -4,21 +4,19 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"strings"
+	"slices"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
-	"github.com/sjawhar/envoy/internal/dispatch/startup"
 )
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
-	"DISPATCH_RUM_APPLICATION_ID":     rumSettingReachesShell("DISPATCH_RUM_APPLICATION_ID", "applicationId"),
-	"DISPATCH_RUM_CLIENT_TOKEN":       rumSettingReachesShell("DISPATCH_RUM_CLIENT_TOKEN", "clientToken"),
-	"DISPATCH_RUM_SITE":               rumSiteReachesIntake,
-	"DISPATCH_RUM_ENV":                rumSettingReachesShell("DISPATCH_RUM_ENV", "env"),
-	"DISPATCH_TEST_RUM_INTAKE_ORIGIN": rumTestOriginReachesOnlyTheForward,
+	"DISPATCH_RUM_APPLICATION_ID": rumSettingReachesShell("DISPATCH_RUM_APPLICATION_ID", "applicationId"),
+	"DISPATCH_RUM_CLIENT_TOKEN":   rumSettingReachesShell("DISPATCH_RUM_CLIENT_TOKEN", "clientToken"),
+	"DISPATCH_RUM_SITE":           rumSiteReachesIntake,
+	"DISPATCH_RUM_ENV":            rumSettingReachesShell("DISPATCH_RUM_ENV", "env"),
 	"DISPATCH_API_V1_END": func(t *testing.T) {
 		want := time.Date(2027, time.January, 1, 9, 0, 0, 0, time.FixedZone("", 9*60*60))
 		boot := resolveWith(t, map[string]string{"DISPATCH_API_V1_END": " 2027-01-01T09:00:00+09:00 "})
@@ -47,109 +45,66 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("the end a day back: GET /api/v1/no-such-route answered %d %s, want 410 API_V1_ENDED", response.Code, response.Body.String())
 		}
 	},
-	"DISPATCH_TEST_HOOKS": func(t *testing.T) {
-		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); !boot.TestHooksEnabled {
-			t.Error("DISPATCH_TEST_HOOKS=1: hooks off")
+	"DISPATCH_DEV_SIGNIN": func(t *testing.T) {
+		if boot, err := resolveBootConfig(devSignInEnvironment(nil)); err != nil || !boot.DevSignIn {
+			t.Errorf("DISPATCH_DEV_SIGNIN=1: DevSignIn %t, %v", boot.DevSignIn, err)
 		}
-		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "true"}); boot.TestHooksEnabled {
-			t.Error("DISPATCH_TEST_HOOKS=true: hooks on, want only 1 to mount them")
-		}
+		refusedWith(t, map[string]string{"DISPATCH_DEV_SIGNIN": "yes"}, "DISPATCH_DEV_SIGNIN")
 		t.Run("router", func(t *testing.T) {
-			for _, hook := range []string{"/api/v1/live/_test/disconnect", "/api/v1/live/_test/rotate"} {
-				for value, want := range map[string]int{"1": http.StatusOK, "": http.StatusNotFound} {
-					request := signedIn(t, httptest.NewRequest(http.MethodPost, hook, nil), "alice")
-					request.Header.Set("Sec-Fetch-Site", "same-origin")
-					response := httptest.NewRecorder()
-					routerFor(t, resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": value}), routes.AppContextOptions{}).ServeHTTP(response, request)
-					if response.Code != want {
-						t.Errorf("DISPATCH_TEST_HOOKS=%q: POST %s answered %d %s, want %d", value, hook, response.Code, response.Body.String(), want)
-					}
+			for value, want := range map[string]int{"1": http.StatusFound, "": http.StatusNotFound} {
+				boot, err := resolveBootConfig(devSignInEnvironment(map[string]string{"DISPATCH_DEV_SIGNIN": value}))
+				if err != nil {
+					t.Fatal(err)
 				}
-			}
-		})
-		t.Run("safe delete switches", func(t *testing.T) {
-			if boot := resolveWith(t, map[string]string{}); boot.SafeDeleteHooks != nil {
-				t.Error("without DISPATCH_TEST_HOOKS the boot holds switches of the safe delete, want production's nil")
-			}
-			for value, want := range map[string]int{"1": http.StatusNoContent, "": http.StatusNotFound} {
-				boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": value})
-				request := signedIn(t, httptest.NewRequest(http.MethodPut, "/api/v1/artifacts/_test/safe-delete",
-					strings.NewReader(`{"capability_check_off": true}`)), "alice")
-				request.Header.Set("Sec-Fetch-Site", "same-origin")
-				request.Header.Set("Content-Type", "application/json")
-				response := httptest.NewRecorder()
-				routerFor(t, boot, routes.AppContextOptions{}).ServeHTTP(response, request)
-				if response.Code != want {
-					t.Errorf("DISPATCH_TEST_HOOKS=%q: PUT /api/v1/artifacts/_test/safe-delete answered %d %s, want %d", value, response.Code, response.Body.String(), want)
-				}
-				if value == "" {
-					continue
-				}
-				if service := documentDeps(boot, "", docs.Deps{}).SafeDeleteHooks; service == nil || service != boot.SafeDeleteHooks || service.CapabilityCheckOn() {
-					t.Errorf("DISPATCH_TEST_HOOKS=1: the document service holds switches %p reading the capability check on %t, want the boot's %p, which the API's PUT turned off",
-						service, service.CapabilityCheckOn(), boot.SafeDeleteHooks)
+				response := devSignIn(t, boot, "alice@example.com")
+				cookieSet := sessionCookieSet(response)
+				if response.Code != want || cookieSet != (want == http.StatusFound) {
+					t.Errorf("DISPATCH_DEV_SIGNIN=%q: dev sign-in answered %d %s (session cookie set: %t), want %d", value, response.Code, response.Body.String(), cookieSet, want)
 				}
 			}
 		})
 	},
-	"DISPATCH_TEST_CUTOVER_HOLD_DIR": func(t *testing.T) {
-		const name = "DISPATCH_TEST_CUTOVER_HOLD_DIR"
-		dir := t.TempDir()
-		refusedWith(t, map[string]string{name: dir}, "DISPATCH_TEST_HOOKS=1 required")
-		if !startup.CutoverTestHooks {
-			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: dir}, "requires a build with the testhooks tag")
-			return
+	"DISPATCH_DEV_SIGNIN_SHARED_KEY": func(t *testing.T) {
+		refusedWith(t, map[string]string{"DISPATCH_DEV_SIGNIN_SHARED_KEY": "harness-secret"}, "DISPATCH_DEV_SIGNIN_SHARED_KEY")
+		devKey := func(t *testing.T, shared string) auth.SigningKeys {
+			t.Helper()
+			boot, err := resolveBootConfig(devSignInEnvironment(map[string]string{"DISPATCH_DEV_SIGNIN_SHARED_KEY": shared}))
+			if err != nil {
+				t.Fatalf("dev sign-in with DISPATCH_DEV_SIGNIN_SHARED_KEY=%q: %v", shared, err)
+			}
+			keys, err := sessionSigningKey(boot, t.TempDir())
+			if err != nil || len(keys.Fingerprints()) != 1 {
+				t.Fatalf("DISPATCH_DEV_SIGNIN_SHARED_KEY=%q: %d keys, %v; want one", shared, len(keys.Fingerprints()), err)
+			}
+			return keys
 		}
-		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "relative"}, "must name an absolute directory")
-		if got := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: dir}).TestCutoverHoldDirectory; got != dir {
-			t.Errorf("cutover hold directory = %q, want %q", got, dir)
+		cookieOf := func(t *testing.T, login string, keys auth.SigningKeys) string {
+			t.Helper()
+			cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(login, 0, keys, false))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return cookie.Value
 		}
-	},
-	"DISPATCH_TEST_EXTRA_LEASE_CALLER": func(t *testing.T) {
-		const name = "DISPATCH_TEST_EXTRA_LEASE_CALLER"
-		boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "extra test caller"})
-		if boot.ExtraLeaseCaller != "extra test caller" {
-			t.Errorf("%s did not reach the lease setup: got %q", name, boot.ExtraLeaseCaller)
+		a, b := devKey(t, "harness-secret"), devKey(t, "harness-secret")
+		if session, ok := auth.VerifySession(cookieOf(t, "alice@example.com", a), b); !ok || session.Login != "alice@example.com" {
+			t.Errorf("a cookie process A minted verified on process B as %#v, %t; want alice@example.com", session, ok)
 		}
-		refusedWith(t, map[string]string{name: "extra test caller"}, name+" requires DISPATCH_TEST_HOOKS=1")
-	},
-	"DISPATCH_TEST_STREAM_KEEP_PERIOD": func(t *testing.T) {
-		const name = "DISPATCH_TEST_STREAM_KEEP_PERIOD"
-		refusedWith(t, map[string]string{name: "2s"}, "DISPATCH_TEST_HOOKS=1 required")
-	},
-	"DISPATCH_TEST_MIGRATE_WAIT_ONCE": func(t *testing.T) {
-		const name = "DISPATCH_TEST_MIGRATE_WAIT_ONCE"
-		refusedWith(t, map[string]string{name: "1"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
-	},
-	"DISPATCH_TEST_INTAKE_TAKE_DEADLINE": func(t *testing.T) {
-		refusedWith(t, map[string]string{"DISPATCH_TEST_INTAKE_TAKE_DEADLINE": "none"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_INTAKE_TAKE_DEADLINE")
-	},
-	"DISPATCH_TEST_ENVOY_CALL_DEADLINE": func(t *testing.T) {
-		refusedWith(t, map[string]string{"DISPATCH_TEST_ENVOY_CALL_DEADLINE": "none"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_ENVOY_CALL_DEADLINE")
-	},
-	"DISPATCH_TEST_LEASE_INTERVAL": func(t *testing.T) {
-		const name = "DISPATCH_TEST_LEASE_INTERVAL"
-		if boot := resolveWith(t, nil); boot.LeaseInterval != 0 {
-			t.Errorf("%s unset: LeaseInterval = %v, want 0", name, boot.LeaseInterval)
+		production := auth.SingleSigningKey("harness-secret")
+		if slices.Equal(a.Fingerprints(), production.Fingerprints()) {
+			t.Error("dev sign-in signs with DISPATCH_DEV_SIGNIN_SHARED_KEY's own value")
 		}
-		boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "2s"})
-		if boot.LeaseInterval != 2*time.Second {
-			t.Errorf("%s: LeaseInterval = %v, want 2s", name, boot.LeaseInterval)
+		if _, ok := auth.VerifySession(cookieOf(t, "alice@example.com", a), production); ok {
+			t.Error("a production server keyed with the shared value accepted a dev sign-in cookie")
 		}
-		for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
-			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: invalid},
-				fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
+		if _, ok := auth.VerifySession(cookieOf(t, "alice@example.com", production), a); ok {
+			t.Error("a dev-sign-in process accepted a cookie signed with the shared value itself")
 		}
-		refusedWith(t, map[string]string{name: "1s"}, "DISPATCH_TEST_HOOKS=1 required")
-	},
-	"DISPATCH_TEST_BOOT_REPAIR_RETRY": func(t *testing.T) {
-		refusedWith(t, map[string]string{"DISPATCH_TEST_BOOT_REPAIR_RETRY": "100ms"}, "DISPATCH_TEST_HOOKS=1 required")
-	},
-	"DISPATCH_TEST_DELIVERY_COMMIT": func(t *testing.T) {
-		refusedWith(t, map[string]string{"DISPATCH_TEST_DELIVERY_COMMIT": "hold"},
-			"DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_DELIVERY_COMMIT")
-	},
-	"DISPATCH_TEST_CREDENTIAL_CHECK": func(t *testing.T) {
-		refusedWith(t, map[string]string{"DISPATCH_TEST_CREDENTIAL_CHECK": "15s"}, "DISPATCH_TEST_HOOKS=1 required")
+		if slices.Equal(devKey(t, "another-harness").Fingerprints(), a.Fingerprints()) {
+			t.Error("two shared values derived one key")
+		}
+		if slices.Equal(devKey(t, "").Fingerprints(), devKey(t, "").Fingerprints()) {
+			t.Error("two dev-sign-in processes with no shared value signed with one key")
+		}
 	},
 })

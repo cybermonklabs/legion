@@ -9,9 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -66,7 +63,7 @@ func TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument(t *tes
 	t.Logf("the edit's settlement queued behind the issue lock %v after the edit", time.Since(edited))
 
 	signalled := process.Terminate(t)
-	process.WaitForOutput(t, `msg="dispatch: settle documents with requests still in flight"`)
+	process.awaitLoggedLine(t, logLine("dispatch: settle documents with requests still in flight"))
 	t.Logf("the document service started with the request in flight %v after SIGTERM", time.Since(signalled))
 	notTimer := func(pid uint32) bool { return pid != timerPID }
 	waiting := testwait.Until(t, "Shutdown's named settlement to queue behind the issue lock on a backend other than the timer's (the settlement backend PIDs)", func() ([]uint32, bool) {
@@ -98,9 +95,4 @@ func TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument(t *tes
 	process.WaitExit(t, "SIGTERM")
 	t.Logf("released the issue lock with settlement backends %v waiting; exited %v after SIGTERM", waiting, time.Since(signalled))
 	process.checkSettledAtShutdown(t, database, artifactID)
-}
-
-func waitForRenameBehind(t *testing.T, database *store.Store, holder pgx.Tx) uint32 {
-	t.Helper()
-	return storetest.WaitForSessionBehind(t, database, holder, api.IssuePatchApplicationName, store.OwnerLockStatement)
 }

@@ -1,9 +1,12 @@
 package main
 
-import "github.com/sjawhar/envoy/internal/dispatch/api"
+import (
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+)
 
 type deploysBootConfig struct {
-	DeployRecorderRows api.DeployRecorderRows
+	DeployRecorderRows core.DeployRecorderRows
 }
 
 func collectBootDeploysFeatures(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {

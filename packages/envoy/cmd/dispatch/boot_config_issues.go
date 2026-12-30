@@ -11,12 +11,13 @@ import (
 )
 
 type issuesBootConfig struct {
-	ParentStatusRuleProjects []string
-	NewIssueLabel            string
-	NewIssueSession          string
-	IssueCreateScope         bool
-	OutageIssueProjects      []string
-	IssueStreamBound         time.Duration
+	ParentStatusRuleProjects  []string
+	NewIssueLabel             string
+	NewIssueSession           string
+	IssueCreateScope          bool
+	RequireOutsideTaskSession bool
+	OutageIssueProjects       []string
+	IssueStreamBound          time.Duration
 }
 
 func resolveBootIssuesCore(env settingValues, boot bootConfig) bootConfig {
@@ -38,6 +39,8 @@ func collectBootIssuesCreateScope(env settingValues, boot bootConfig, problems *
 	// leave a deployment that meant to refuse issue creation taking it.
 	boot.IssueCreateScope, err = strictOnOffSetting(env, "DISPATCH_ISSUE_CREATE_SCOPE")
 	problems.invalid("DISPATCH_ISSUE_CREATE_SCOPE", err)
+	boot.RequireOutsideTaskSession, err = strictOnOffSetting(env, "DISPATCH_REQUIRE_OUTSIDE_TASK_ARCHITECT_SESSION")
+	problems.invalid("DISPATCH_REQUIRE_OUTSIDE_TASK_ARCHITECT_SESSION", err)
 	boot.OutageIssueProjects, err = outageIssueProjects(env.get("DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS"))
 	problems.invalid("DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS", err)
 	return boot

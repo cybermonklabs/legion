@@ -31,16 +31,6 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	boot = collectBootChecksFeatures(env, boot, problems)
 	boot = collectBootRedeliverFeatures(env, boot, problems)
 	boot = collectBootDeliveryFeatures(env, boot, problems)
-	problems.invalid("DISPATCH_TEST_ROSTER_UNCACHED", testHookBool(env, "DISPATCH_TEST_ROSTER_UNCACHED", boot.TestHooksEnabled, &boot.ListenerRosterUncached))
-	boot = collectBootEmbedqueueEmbedderOff(env, boot, problems)
-	boot = collectBootDocumentsCreateStaged(env, boot, problems)
-	boot = collectBootDeliveryReconcileAtStart(env, boot, problems)
-	problems.invalid("DISPATCH_TEST_MIGRATE_WAIT_ONCE", testHookBool(env, "DISPATCH_TEST_MIGRATE_WAIT_ONCE", boot.TestHooksEnabled, &boot.MigrateWaitOnce))
-	// kept for one release: decisions-step
-	boot = collectBootDocsHoldDecisionsStep(env, boot, problems)
-	boot = collectBootArchitectureImportAtStart(env, boot, problems)
-	boot = collectBootChecksReconcileAtStart(env, boot, problems)
-	boot = collectBootDeliveryMergeBotFast(env, boot, problems)
 	if step, set := env.lookup("DISPATCH_MIGRATE_STEP"); set {
 		switch step {
 		case "off":
@@ -68,10 +58,12 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 
 	boot = collectBootIdentityAgentSecrets(env, boot, problems)
 	collectResultsGitHub(env, &boot, problems)
+	var err error
+	boot.InvocationsDeclared, err = strictOnOffSetting(env, "DISPATCH_INVOCATIONS")
+	problems.invalid("DISPATCH_INVOCATIONS", err)
 	boot = collectBootIssuesCreateScope(env, boot, problems)
 	boot = collectBootDeploysFeatures(env, boot, problems)
 	boot = collectBootIdentityProofOrigins(env, boot, problems)
-	var err error
 	// Their hosts beside the canonical origin's are checked once it is read (checkServedOrigins).
 	boot.ServedOrigins, err = parseOriginList("DISPATCH_SERVED_ORIGINS", env.get("DISPATCH_SERVED_ORIGINS"))
 	problems.invalid("DISPATCH_SERVED_ORIGINS", err)
@@ -94,7 +86,7 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		return boot
 	}
 	boot = collectBootAPIFeatures(env, boot, problems)
-	signInHasNoReader(env, boot.Embedder.Place, boot.TestHooksEnabled, problems)
+	signInHasNoReader(env, boot.Embedder.Place, problems)
 	boot = collectBootEmbedqueueDevEmbedder(boot, devSignIn, problems)
 	boot = collectBootIdentityDevSignIn(env, boot, devSignIn, problems)
 	// The test intake override is the one RUM setting refused: without a local fixture it conflicts
@@ -143,22 +135,16 @@ var rumIntakeHosts = map[string]string{
 }
 
 // resolveRUMConfig refuses unsafe test overrides even when the production settings disable RUM.
-// Neither a refusal nor a warning includes setting values.
+// Neither a refusal nor a warning includes setting values. The override, dispatchd-test's
+// DISPATCH_TEST_RUM_INTAKE_ORIGIN, is read by rumIntakeOverride; the production build's twin reads
+// none, since refuseTestSettings has refused the setting by then.
 func resolveRUMConfig(env settingValues, localFixture bool) (*routes.RUMConfig, error) {
 	var config routes.RUMConfig
-	const overrideSetting = "DISPATCH_TEST_RUM_INTAKE_ORIGIN"
-	if override := env.get(overrideSetting); override != "" {
-		if !localFixture {
-			return nil, errors.New(overrideSetting + " requires a loopback listener with trusted-header identity or fenced dev sign-in")
-		}
-		origin, err := url.Parse(strings.TrimSpace(override))
-		if err != nil || origin.Scheme != "http" || !routes.LoopbackName(origin.Hostname()) ||
-			origin.User != nil || origin.RawQuery != "" || origin.ForceQuery || strings.Contains(override, "#") ||
-			(origin.EscapedPath() != "" && origin.EscapedPath() != "/") {
-			return nil, errors.New(overrideSetting + " must be a loopback HTTP origin, with no credentials, path other than /, query or fragment")
-		}
-		config.IntakeOrigin = url.URL{Scheme: origin.Scheme, Host: origin.Host}
+	override, err := rumIntakeOverride(env, localFixture)
+	if err != nil {
+		return nil, err
 	}
+	config.IntakeOrigin = override
 	const siteSetting = "DISPATCH_RUM_SITE"
 	missing := make([]string, 0, 4)
 	for _, setting := range []struct {

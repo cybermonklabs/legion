@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -33,6 +33,7 @@ func accessAccountsHeld(t *testing.T, boot bootConfig, subject string) *httptest
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"DISPATCH_ADMINS": func(t *testing.T) {
+		t.Parallel()
 		boot, err := resolveBootConfig(envGetter(headerIdentityEnvironment(map[string]string{
 			"DISPATCH_ADMINS": " admin@example.com, ,admin@example.com,other@example.com ",
 		})))
@@ -62,7 +63,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	},
 	"DISPATCH_ACCESS_ACCOUNTS": func(t *testing.T) {
 		boot := resolveWith(t, map[string]string{"DISPATCH_ACCESS_ACCOUNTS": " system:serviceaccount:secrets:broker ,, other "})
-		if !slices.Equal(boot.AccessAccounts, []api.ServiceSubject{{Subject: "system:serviceaccount:secrets:broker"}, {Subject: "other"}}) {
+		if !slices.Equal(boot.AccessAccounts, []core.ServiceSubject{{Subject: "system:serviceaccount:secrets:broker"}, {Subject: "other"}}) {
 			t.Errorf("AccessAccounts = %v, want each comma-separated subject, of no named issuer", boot.AccessAccounts)
 		}
 		if unset := resolveWith(t, nil); unset.AccessAccounts != nil {
@@ -72,7 +73,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		withIssuers := func(accounts string) map[string]string {
 			return map[string]string{"DISPATCH_OIDC_ISSUER": named, "DISPATCH_OIDC_AUDIENCE": "dispatch", "DISPATCH_ACCESS_ACCOUNTS": accounts}
 		}
-		if boot := resolveWith(t, withIssuers(broker+"=cipher, other=dispatch")); !slices.Equal(boot.AccessAccounts, []api.ServiceSubject{{Issuer: "cipher", Subject: broker}, {Issuer: "dispatch", Subject: "other"}}) {
+		if boot := resolveWith(t, withIssuers(broker+"=cipher, other=dispatch")); !slices.Equal(boot.AccessAccounts, []core.ServiceSubject{{Issuer: "cipher", Subject: broker}, {Issuer: "dispatch", Subject: "other"}}) {
 			t.Errorf("entries naming their issuers: AccessAccounts = %v, want each subject with its issuer", boot.AccessAccounts)
 		}
 		refusedWith(t, withIssuers(broker), `DISPATCH_ACCESS_ACCOUNTS gives the entry "`+broker+`" no issuer, but DISPATCH_OIDC_ISSUER names its issuers, cipher, dispatch`)
@@ -86,6 +87,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 	"DISPATCH_PRIVACY_STORES": func(t *testing.T) {
+		t.Parallel()
 		const subject = "system:serviceaccount:stores:archive"
 		first, second := oidctest.New(t), oidctest.New(t)
 		settings := map[string]string{
@@ -144,8 +146,9 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 	"DISPATCH_PROJECT_REPOSITORY_READERS": func(t *testing.T) {
+		t.Parallel()
 		const reader, other = "system:serviceaccount:cipher:cipherd", "system:serviceaccount:legion:legion-worker"
-		if boot := resolveWith(t, map[string]string{"DISPATCH_PROJECT_REPOSITORY_READERS": " " + reader + "\n\t" + other + " "}); !slices.Equal(boot.ProjectRepositoryReaders, []api.ServiceSubject{{Subject: reader}, {Subject: other}}) {
+		if boot := resolveWith(t, map[string]string{"DISPATCH_PROJECT_REPOSITORY_READERS": " " + reader + "\n\t" + other + " "}); !slices.Equal(boot.ProjectRepositoryReaders, []core.ServiceSubject{{Subject: reader}, {Subject: other}}) {
 			t.Errorf("ProjectRepositoryReaders = %q, want each whitespace-separated subject, of no named issuer", boot.ProjectRepositoryReaders)
 		}
 		if boot := resolveWith(t, map[string]string{"DISPATCH_PROJECT_REPOSITORY_READERS": " "}); boot.ProjectRepositoryReaders != nil {
@@ -155,7 +158,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		withIssuers := func(issuers, readers string) map[string]string {
 			return map[string]string{"DISPATCH_OIDC_ISSUER": issuers, "DISPATCH_OIDC_AUDIENCE": "dispatch", "DISPATCH_PROJECT_REPOSITORY_READERS": readers}
 		}
-		if boot := resolveWith(t, withIssuers(named, reader+"=cipher "+other+"=dispatch")); !slices.Equal(boot.ProjectRepositoryReaders, []api.ServiceSubject{{Issuer: "cipher", Subject: reader}, {Issuer: "dispatch", Subject: other}}) {
+		if boot := resolveWith(t, withIssuers(named, reader+"=cipher "+other+"=dispatch")); !slices.Equal(boot.ProjectRepositoryReaders, []core.ServiceSubject{{Issuer: "cipher", Subject: reader}, {Issuer: "dispatch", Subject: other}}) {
 			t.Errorf("entries naming their issuers: ProjectRepositoryReaders = %q, want each subject with its issuer", boot.ProjectRepositoryReaders)
 		}
 		refusedWith(t, withIssuers(named, reader), `DISPATCH_PROJECT_REPOSITORY_READERS gives the entry "`+reader+`" no issuer, but DISPATCH_OIDC_ISSUER names its issuers, cipher, dispatch`)
@@ -186,7 +189,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	},
 	"DISPATCH_SESSION_MOVE_CONSUMERS": func(t *testing.T) {
 		const watch = "system:serviceaccount:agent-sessions:agent-session-watch"
-		if boot := resolveWith(t, map[string]string{"DISPATCH_SESSION_MOVE_CONSUMERS": " " + watch + " "}); !slices.Equal(boot.SessionMoveConsumers, []api.ServiceSubject{{Subject: watch}}) {
+		if boot := resolveWith(t, map[string]string{"DISPATCH_SESSION_MOVE_CONSUMERS": " " + watch + " "}); !slices.Equal(boot.SessionMoveConsumers, []core.ServiceSubject{{Subject: watch}}) {
 			t.Errorf("SessionMoveConsumers = %q, want the one subject, of no named issuer", boot.SessionMoveConsumers)
 		}
 		if boot := resolveWith(t, map[string]string{"DISPATCH_SESSION_MOVE_CONSUMERS": " "}); boot.SessionMoveConsumers != nil {

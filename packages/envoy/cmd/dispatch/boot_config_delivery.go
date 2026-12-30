@@ -4,13 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
-	"strconv"
 	"strings"
-	"time"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
@@ -18,46 +16,21 @@ import (
 )
 
 type deliveryBootConfig struct {
-	ClosePullRequests             bool
-	MergeWindowRepos              []string
-	MergeWindowWorkerURL          string
-	MergeWindowQueueCaps          mergewindow.QueueCaps
-	MergeWindowCIGate             []string
-	MergeBotModes                 mergebot.Modes
-	MergeBotGroupSizes            mergebot.GroupSizes
-	MergeBotStacks                mergebot.Stacks
-	MergeBotBroker                brokertokens.Config
-	MergeGroupCancels             []mergecancel.Entry
-	CancelApp                     *auth.AppConfig
-	MergeWindowApprovalCheck      mergewindow.ApprovalCheck
-	DeliveryShortHolds            bool
-	DeliveryStandbyReports        bool
-	DeliveryReconcileInterval     time.Duration
-	DeliveryReconcilePassDeadline clock.Deadline
-	ParentPullRequestReadEvery    time.Duration
-	ReconcileAtStart              bool
-	MergeBotFast                  bool
-}
-
-func collectBootDeliveryReconcileInterval(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
-	problems.invalid("DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL", testHookDuration(env, "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL", boot.TestHooksEnabled, &boot.DeliveryReconcileInterval))
-	return boot
-}
-
-func collectBootDeliveryParentPullRequestReadEvery(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
-	problems.invalid("DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY", testHookDuration(env, "DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY", boot.TestHooksEnabled, &boot.ParentPullRequestReadEvery))
-	return boot
-}
-
-func collectBootDeliveryTestSettings(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
-	problems.invalid("DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE", testHookDeadline(env, "DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE", boot.TestHooksEnabled, &boot.DeliveryReconcilePassDeadline))
-	return boot
-}
-
-func collectBootDeliveryIntakeHolds(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
-	problems.invalid("DISPATCH_TEST_DELIVERY_SHORT_HOLDS", testHookBool(env, "DISPATCH_TEST_DELIVERY_SHORT_HOLDS", boot.TestHooksEnabled, &boot.DeliveryShortHolds))
-	problems.invalid("DISPATCH_TEST_DELIVERY_STANDBY_REPORTS", testHookBool(env, "DISPATCH_TEST_DELIVERY_STANDBY_REPORTS", boot.TestHooksEnabled, &boot.DeliveryStandbyReports))
-	return boot
+	ClosePullRequests         bool
+	MergeWindowRepos          []string
+	MergeWindowWorkerURL      string
+	MergeWindowContentsTokens githubapp.RepositoryTokenSource
+	MergeWindowQueueCaps      mergewindow.QueueCaps
+	MergeWindowCIGate         []string
+	MergeBotModes             mergebot.Modes
+	MergeBotGroupSizes        mergebot.GroupSizes
+	MergeBotStacks            mergebot.Stacks
+	MergeBotBroker            brokertokens.Config
+	MergeGroupCancels         []mergecancel.Entry
+	CancelApp                 *auth.AppConfig
+	MergeWindowApprovalCheck  mergewindow.ApprovalCheck
+	ReconcileAtStart          bool
+	MergeBotFast              bool
 }
 
 func collectBootDeliveryFeatures(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
@@ -101,7 +74,7 @@ func collectBootDeliveryFeatures(env settingValues, boot bootConfig, problems *s
 		err = mergeWindowCIGateWithoutRepos(env)
 	}
 	problems.invalid("DISPATCH_MERGE_WINDOW_CI_GATE", err)
-	boot.MergeBotBroker = mergeBotBroker(env, boot.TestHooksEnabled, problems)
+	boot.MergeBotBroker = mergeBotBroker(env, problems)
 	boot.MergeGroupCancels, err = mergeGroupCancels(env, boot.NATSDisabled)
 	problems.invalid("DISPATCH_MERGE_GROUP_CANCELS", err)
 	boot.CancelApp = cancelApp(env, boot.MergeGroupCancels, problems)
@@ -118,16 +91,6 @@ func collectBootDeliveryFeatures(env settingValues, boot bootConfig, problems *s
 			boot.ClosePullRequests = true
 		}
 	}
-	return boot
-}
-
-func collectBootDeliveryReconcileAtStart(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
-	problems.invalid("DISPATCH_TEST_RECONCILE_AT_START", testHookBool(env, "DISPATCH_TEST_RECONCILE_AT_START", boot.TestHooksEnabled, &boot.ReconcileAtStart))
-	return boot
-}
-
-func collectBootDeliveryMergeBotFast(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
-	problems.invalid("DISPATCH_TEST_MERGE_BOT_FAST", testHookBool(env, "DISPATCH_TEST_MERGE_BOT_FAST", boot.TestHooksEnabled, &boot.MergeBotFast))
 	return boot
 }
 
@@ -231,7 +194,11 @@ func mergeBotStacksWithoutRepos(env settingValues) error {
 }
 
 func mergeWindowApprovalCheck(env settingValues, repos []string) (mergewindow.ApprovalCheck, error) {
-	check, err := mergewindow.ParseApprovalCheck(env.get("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK"), env.get("DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID"), repos)
+	appID, _, err := integerSetting(env, "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID")
+	if err != nil {
+		return mergewindow.ApprovalCheck{}, err
+	}
+	check, err := mergewindow.ParseApprovalCheck(env.get("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK"), appID, repos)
 	if err != nil {
 		return mergewindow.ApprovalCheck{}, fmt.Errorf("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID: %w", err)
 	}
@@ -239,7 +206,11 @@ func mergeWindowApprovalCheck(env settingValues, repos []string) (mergewindow.Ap
 }
 
 func mergeWindowApprovalCheckWithoutRepos(env settingValues) error {
-	if err := mergewindow.CheckApprovalCheck(env.get("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK"), env.get("DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID")); err != nil {
+	appID, _, err := integerSetting(env, "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID")
+	if err != nil {
+		return err
+	}
+	if err := mergewindow.CheckApprovalCheck(env.get("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK"), appID); err != nil {
 		return fmt.Errorf("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID: %w", err)
 	}
 	return nil
@@ -312,14 +283,8 @@ func cancelApp(env settingValues, cancels []mergecancel.Entry, problems *setting
 			problems.invalid(name, err)
 		}
 	}
-	var id int64
-	var idErr error
-	if raw := strings.TrimSpace(env.get("DISPATCH_CANCEL_APP_ID")); raw != "" {
-		if id, idErr = strconv.ParseInt(raw, 10, 64); idErr != nil || id <= 0 {
-			idErr = fmt.Errorf("DISPATCH_CANCEL_APP_ID=%q (expected the cancel App's numeric ID, a positive decimal number)", raw)
-		}
-		problems.invalid("DISPATCH_CANCEL_APP_ID", idErr)
-	}
+	id, _, idErr := integerSetting(env, "DISPATCH_CANCEL_APP_ID")
+	problems.invalid("DISPATCH_CANCEL_APP_ID", idErr)
 	var pem string
 	var pemErr error
 	if raw := env.get("DISPATCH_CANCEL_APP_PEM_B64"); strings.TrimSpace(raw) != "" {

@@ -6,16 +6,24 @@ go_library(
     name = "texttrees",
     srcs = [
         "ask_texts.go",
+        "asks.go",
+        "comments.go",
+        "reader.go",
         "texttrees.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/texttrees",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/poolguard",
+        "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgtype",
+        "@org_golang_x_sync//singleflight",
     ],
 )
 

@@ -1,0 +1,14 @@
+# nats-session-path-successor-of-a-person-alone: a service's session does not start where the one that it replaces is.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestASuccessorStartsWhereTheSessionThatItReplacesIs/same-service
+--- a/packages/envoy/internal/cipher/sessionpath/store.go
++++ b/packages/envoy/internal/cipher/sessionpath/store.go
+@@ -133,7 +133,7 @@
+ 			coalesce(p.actor, false), coalesce(p.used_at <= clock_timestamp() - interval '1 day', false),
+ 			coalesce(c.place, 0), coalesce(c.link, ''), coalesce(c.to_path, ''),
+ 			case when p.session is null then (select p.path from unnest($3::text[]) with ordinality as replaced (session, place)
+-				join ` + s.table("session_paths") + ` p on p.session = replaced.session and p.holder = $2 and ` + countsAtTheStart + `
++				join ` + s.table("session_paths") + ` p on p.session = replaced.session and p.holder = $2 and p.holder like 'person:%' and ` + countsAtTheStart + `
+ 				order by replaced.place limit 1) end
+ 		from (select $1::text as session) asked
+ 		left join ` + s.table("session_paths") + ` p on p.session = asked.session and ` + countsAtTheStart + `
