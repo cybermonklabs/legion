@@ -141,6 +141,43 @@ test("Enter approves with every value the person changed, as the arguments the r
   }
 });
 
+test("a components row picks where its components come from, and asks for the ids or the reason that needs", async () => {
+  const unattached = planRow(0, {
+    after: { components: { mode: "none", reason: "Process work" } },
+    arguments: { components: { mode: "none", reason: "Process work" }, issue: "DEMO-15" },
+    before: { components: { ids: ["web"], mode: "explicit" } },
+    fields: ["components"],
+    tool: "dispatch_issue_update",
+  });
+  const bar = openBar();
+  try {
+    await planSeen(bar, changePlan([unattached]));
+    await openEditors(bar, 0);
+    expect(row(0).getByRole("combobox", { name: "Components from" }).textContent).toContain("None");
+    expect(row(0).getByRole<HTMLInputElement>("textbox", { name: "Why no component" }).value).toBe(
+      "Process work"
+    );
+    await pick(bar, 0, "Components from", "Named components");
+    expect(row(0).queryByRole("textbox", { name: "Why no component" })).toBeNull();
+    expect(row(0).getByText("Name a component, or pick Inherited or None.")).toBeTruthy();
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    expect(reviewed(bar)).toEqual([]);
+    await retype(bar, 0, "Components", "web, api");
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    expect(reviewed(bar)).toEqual([
+      expect.objectContaining({
+        rows: [
+          { row: 0, tick: true, values: { components: { ids: ["web", "api"], mode: "explicit" } } },
+        ],
+      }),
+    ]);
+  } finally {
+    bar.restore();
+  }
+});
+
 test("a value the server would refuse says what to write and holds Approve", async () => {
   const moved = planRow(0, {
     after: { parent: "DEMO-1" },

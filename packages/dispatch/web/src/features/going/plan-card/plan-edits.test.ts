@@ -180,3 +180,61 @@ test("labels to add cannot be emptied, because a row that adds nothing changes n
   expect(editHeld(labelled, { labels_add: " , " })).toBe("Name a label to add.");
   expect(editedArguments(labelled, { labels_add: "" })).toBeUndefined();
 });
+
+function componentsRow(components: Record<string, unknown>) {
+  return planRow(11, {
+    after: { components },
+    arguments: { components, issue: "DEMO-15" },
+    before: { components: { ids: ["web"], mode: "explicit" } },
+    fields: ["components"],
+    tool: "dispatch_issue_update",
+  });
+}
+
+test("a components row edits where its components come from, and the ids or the reason that mode needs", () => {
+  const none = componentsRow({ mode: "none", reason: "Process work" });
+  expect(kinds(none)).toEqual([
+    "components_mode:choice:none",
+    "components_reason:text:Process work",
+  ]);
+  expect(rowEditors(none, {})[0]?.choices).toEqual(["inherit", "explicit", "none"]);
+  expect(kinds(componentsRow({ mode: "inherit" }))).toEqual(["components_mode:choice:inherit"]);
+  expect(kinds(componentsRow({ ids: ["web"], mode: "explicit" }))).toEqual([
+    "components_mode:choice:explicit",
+    "components:list:web",
+  ]);
+  expect(kinds(none, { components_mode: "explicit" })).toEqual([
+    "components_mode:choice:explicit",
+    "components:list:",
+  ]);
+});
+
+test("a components edit goes back as the object the server takes", () => {
+  const none = componentsRow({ mode: "none", reason: "Process work" });
+  expect(editedArguments(none, { components_reason: " Tooling only " })).toEqual({
+    components: { mode: "none", reason: "Tooling only" },
+  });
+  expect(editedArguments(none, { components_mode: "inherit" })).toEqual({
+    components: { mode: "inherit" },
+  });
+  expect(editedArguments(none, { components: "web, api", components_mode: "explicit" })).toEqual({
+    components: { ids: ["web", "api"], mode: "explicit" },
+  });
+  expect(editedArguments(none, { components_reason: "Process work" })).toBeUndefined();
+  expect(shownAfter(none, { components_mode: "inherit" }).components).toEqual({ mode: "inherit" });
+});
+
+test("a components edit the server would refuse holds the approval", () => {
+  const none = componentsRow({ mode: "none", reason: "Process work" });
+  expect(editHeld(none, { components_reason: " " })).toBe(
+    "Say why the issue belongs to no component."
+  );
+  expect(editHeld(none, { components_mode: "explicit" })).toBe(
+    "Name a component, or pick Inherited or None."
+  );
+  const many = Array.from({ length: 51 }, (_, at) => `c${at}`).join(", ");
+  expect(editHeld(none, { components: many, components_mode: "explicit" })).toBe(
+    "A row takes at most 50 components."
+  );
+  expect(editedArguments(none, { components_reason: "" })).toBeUndefined();
+});

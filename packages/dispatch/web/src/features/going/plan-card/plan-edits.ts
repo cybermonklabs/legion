@@ -11,6 +11,7 @@ export type RowEdits = Readonly<Record<number, FieldEdits>>;
 export type EditorKind =
   | "assignee"
   | "check"
+  | "choice"
   | "date"
   | "list"
   | "priority"
@@ -43,6 +44,9 @@ const SYMBOLIC = /^\$\d+$/u;
 const DATE = /^\d{4}-\d{2}-\d{2}$/u;
 const ROUTE = /^(role|session):\S+$/u;
 const ISSUE_KEY_WORDS = "Write each issue as a key, such as DEMO-12.";
+const COMPONENT_MODES: readonly string[] = ["inherit", "explicit", "none"];
+const COMPONENTS_MAX = 50;
+const COMPONENT_FIELDS = ["components", "components_mode", "components_reason"] as const;
 
 function issueKeys(words: string): string | undefined {
   return listOf(words).every((key) => KEY.test(key)) ? undefined : ISSUE_KEY_WORDS;
@@ -132,7 +136,7 @@ const SHAPES: ReadonlyArray<readonly [string, Shape]> = [
 const EMPTY_WORDS: Readonly<Record<string, string>> = {
   assignee: "Pick an assignee.",
   blocked_by: "A blocker row needs an issue.",
-  components: "Name a component, or say in words to attach none.",
+  components: "Name a component, or pick Inherited or None.",
   labels_add: "Name a label to add.",
   parent: "Write the parent as a key, such as DEMO-12.",
   priority: "Pick a priority.",
@@ -194,13 +198,7 @@ function bound(value: unknown): boolean {
   return Array.isArray(value) && value.some(bound);
 }
 
-function components(value: unknown): readonly string[] | undefined {
-  const { ids, mode } = valuesOf(value);
-  return mode === "explicit" ? strings(ids) : undefined;
-}
-
-function wordsOf(field: string, value: unknown): string | undefined {
-  if (field === "components") return components(value)?.join(", ");
+function wordsOf(value: unknown): string | undefined {
   if (value === null || value === undefined) return "";
   if (typeof value === "string") return value;
   if (typeof value === "number" || typeof value === "boolean") return String(value);
@@ -257,12 +255,8 @@ function parse(row: PlanRow, field: string, shape: Shape, words: string): Parsed
         : { refusal: EMPTY_WORDS.priority ?? "" };
     case "check":
       return { value: trimmed === "true" };
-    case "list": {
-      const items = listOf(trimmed);
-      return field === "components"
-        ? { value: { ...valuesOf(proposed(row, field)), ids: items } }
-        : { value: items };
-    }
+    case "list":
+      return { value: listOf(trimmed) };
     default:
       return { value: trimmed };
   }
@@ -282,10 +276,24 @@ function stable(value: unknown): string {
   );
 }
 
+interface Components {
+  readonly ids: readonly string[];
+  readonly mode: string;
+  readonly reason: string;
+}
+
 interface Opened {
+  readonly components?: Components;
   readonly field: string;
   readonly shape: Shape;
   readonly shown: string;
+}
+
+function componentsOf(value: unknown): Components | undefined {
+  const { ids, mode, reason } = valuesOf(value);
+  return typeof mode === "string" && COMPONENT_MODES.includes(mode)
+    ? { ids: strings(ids) ?? [], mode, reason: typeof reason === "string" ? reason : "" }
+    : undefined;
 }
 
 function opened(row: PlanRow): readonly Opened[] {
@@ -293,14 +301,102 @@ function opened(row: PlanRow): readonly Opened[] {
   return SHAPES.flatMap(([field, shape]) => {
     if (!fields.has(field)) return [];
     const value = proposed(row, field);
+    if (field === "components") {
+      const components = componentsOf(value);
+      return components === undefined ? [] : [{ components, field, shape, shown: "" }];
+    }
     if (bound(value)) return [];
-    const shown = wordsOf(field, value);
+    const shown = wordsOf(value);
     return shown === undefined ? [] : [{ field, shape, shown }];
   });
 }
 
+type ComponentsParsed =
+  | { readonly value: unknown }
+  | { readonly field: string; readonly refusal: string };
+
+function componentsEdited(edits: FieldEdits | undefined): boolean {
+  return COMPONENT_FIELDS.some((field) => edits?.[field] !== undefined);
+}
+
+function componentsMode(was: Components, edits: FieldEdits | undefined): string {
+  return (edits?.components_mode ?? was.mode).trim();
+}
+
+function componentsParsed(was: Components, edits: FieldEdits | undefined): ComponentsParsed {
+  const mode = componentsMode(was, edits);
+  if (mode === "inherit") return { value: { mode } };
+  if (mode === "none") {
+    const reason = (edits?.components_reason ?? was.reason).trim();
+    return reason === ""
+      ? { field: "components_reason", refusal: "Say why the issue belongs to no component." }
+      : { value: { mode, reason } };
+  }
+  if (mode !== "explicit") {
+    return { field: "components_mode", refusal: "Pick where the components come from." };
+  }
+  const ids = listOf(edits?.components ?? was.ids.join(", "));
+  if (ids.length === 0) return { field: "components", refusal: EMPTY_WORDS.components ?? "" };
+  return ids.length > COMPONENTS_MAX
+    ? { field: "components", refusal: `A row takes at most ${COMPONENTS_MAX} components.` }
+    : { value: { ids, mode } };
+}
+
+function componentEditors(was: Components, edits: FieldEdits | undefined): readonly Editor[] {
+  const parsed = componentsEdited(edits) ? componentsParsed(was, edits) : undefined;
+  const editor = (
+    field: string,
+    kind: EditorKind,
+    label: string,
+    value: string,
+    choices: readonly string[] = []
+  ): Editor => ({
+    choices,
+    clearable: false,
+    field,
+    kind,
+    label,
+    refusal:
+      parsed !== undefined && "refusal" in parsed && parsed.field === field
+        ? parsed.refusal
+        : undefined,
+    value,
+  });
+  const mode = componentsMode(was, edits);
+  return [
+    editor(
+      "components_mode",
+      "choice",
+      "Components from",
+      edits?.components_mode ?? was.mode,
+      COMPONENT_MODES
+    ),
+    ...(mode === "explicit"
+      ? [
+          editor(
+            "components",
+            "list",
+            PROPERTY_LABELS.components,
+            edits?.components ?? was.ids.join(", ")
+          ),
+        ]
+      : []),
+    ...(mode === "none"
+      ? [
+          editor(
+            "components_reason",
+            "text",
+            "Why no component",
+            edits?.components_reason ?? was.reason
+          ),
+        ]
+      : []),
+  ];
+}
+
 export function rowEditors(row: PlanRow, edits: FieldEdits | undefined): readonly Editor[] {
-  return opened(row).map(({ field, shape, shown }) => {
+  return opened(row).flatMap(({ components, field, shape, shown }) => {
+    if (components !== undefined) return componentEditors(components, edits);
     const value = edits?.[field] ?? shown;
     const parsed = edits?.[field] === undefined ? undefined : parse(row, field, shape, value);
     return {
@@ -321,7 +417,14 @@ export function editedArguments(
 ): Readonly<Record<string, unknown>> | undefined {
   if (edits === undefined) return undefined;
   const values: Record<string, unknown> = {};
-  for (const { field, shape } of opened(row)) {
+  for (const { components, field, shape } of opened(row)) {
+    if (components !== undefined) {
+      const parsed = componentsEdited(edits) ? componentsParsed(components, edits) : undefined;
+      if (parsed !== undefined && "value" in parsed) {
+        if (stable(parsed.value) !== stable(proposed(row, field))) values[field] = parsed.value;
+      }
+      continue;
+    }
     const words = edits[field];
     if (words === undefined) continue;
     const parsed = parse(row, field, shape, words);
