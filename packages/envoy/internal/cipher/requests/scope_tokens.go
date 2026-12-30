@@ -291,6 +291,13 @@ func withNames(held, names []string) []string {
 	return held
 }
 
+type scopeTokenHandoffKey struct{}
+
+// WithScopeTokenHandoff installs a recipient check that runs before a scope token confirmation.
+func WithScopeTokenHandoff(ctx context.Context, check func(context.Context) error) context.Context {
+	return context.WithValue(ctx, scopeTokenHandoffKey{}, check)
+}
+
 // refused handles GitHub's 401 to a call that carried token: when token is a scope's token this
 // broker holds, it asks confirm whether GitHub still honours it, once for the scope however many
 // refusals arrive together, and drops the scope's token only when GitHub confirms it ended, so the
@@ -321,6 +328,10 @@ func (c *scopeTokens) refused(ctx context.Context, token string, now time.Time, 
 		held.checking = false
 		c.mu.Unlock()
 	}()
+
+	if check, _ := ctx.Value(scopeTokenHandoffKey{}).(func(context.Context) error); check != nil && check(ctx) != nil {
+		return nil
+	}
 
 	alive, err := confirm(ctx, token, held.installation())
 

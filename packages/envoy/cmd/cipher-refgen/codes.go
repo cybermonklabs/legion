@@ -89,7 +89,7 @@ func checkExitCodes(root string, codes []docConst) error {
 	if err != nil {
 		return err
 	}
-	allowed := func(e ast.Expr) {
+	allowed := func(e ast.Expr, mayReturnChildStatus bool) {
 		switch v := e.(type) {
 		case *ast.BasicLit:
 			if v.Value == "0" || v.Value == "1" {
@@ -106,16 +106,19 @@ func checkExitCodes(root string, codes []docConst) error {
 			if callbacks[v] {
 				return
 			}
+			if mayReturnChildStatus && childExitCodeCall(src, v) {
+				return
+			}
 		}
 		problems = append(problems, fmt.Sprintf("%s: exit code %s is not 0, 1 or one of the documented exit constants", src.at(e), src.text(e)))
 	}
-	var checkBody func(body *ast.BlockStmt)
-	checkBody = func(body *ast.BlockStmt) {
+	var checkBody func(body *ast.BlockStmt, mayReturnChildStatus bool)
+	checkBody = func(body *ast.BlockStmt, mayReturnChildStatus bool) {
 		ast.Inspect(body, func(n ast.Node) bool {
 			switch x := n.(type) {
 			case *ast.FuncLit:
 				if returnsInt(x.Type) {
-					checkBody(x.Body)
+					checkBody(x.Body, false)
 				}
 				return false
 			case *ast.ReturnStmt:
@@ -123,7 +126,7 @@ func checkExitCodes(root string, codes []docConst) error {
 					problems = append(problems, src.at(x)+": an exit code is one value")
 					return true
 				}
-				allowed(x.Results[0])
+				allowed(x.Results[0], mayReturnChildStatus)
 			}
 			return true
 		})
@@ -135,7 +138,7 @@ func checkExitCodes(root string, codes []docConst) error {
 				continue
 			}
 			if fn.Recv == nil && returnsInt(fn.Type) {
-				checkBody(fn.Body)
+				checkBody(fn.Body, fn.Name.Name == "cmdExec")
 			}
 		}
 		ast.Inspect(f, func(n ast.Node) bool {
@@ -145,7 +148,7 @@ func checkExitCodes(root string, codes []docConst) error {
 			}
 			if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Exit" {
 				if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "os" {
-					allowed(call.Args[0])
+					allowed(call.Args[0], false)
 				}
 			}
 			return true
@@ -157,6 +160,19 @@ func checkExitCodes(root string, codes []docConst) error {
 	}
 	problems = append(problems, storeExits...)
 	return refusedAt(problems)
+}
+
+func childExitCodeCall(src *source, call *ast.CallExpr) bool {
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != "ExitCode" || len(call.Args) != 1 {
+		return false
+	}
+	pkg, ok := sel.X.(*ast.Ident)
+	if !ok || pkg.Obj != nil {
+		return false
+	}
+	dir, ok := importDir(src.fileOf(call), pkg.Name)
+	return ok && dir == envoyDir+"/internal/procgroup"
 }
 
 func storeExitCalls(root string) ([]string, error) {

@@ -163,6 +163,9 @@ func (m *Machine) checkProfiles(ctx context.Context, principal SessionPrincipal,
 			return false, nil
 		}
 		if refusal != nil {
+			if errors.Is(refusal, ErrGrantNotLive) {
+				return false, refusal
+			}
 			m.refusedBeforeApproval(enr.ID, d.Name, refusal)
 			return false, refusal
 		}
@@ -196,6 +199,9 @@ func (m *Machine) checkProfile(ctx context.Context, mint Minter, enrollmentID, n
 		return true, err
 	}
 	stored, err := m.Secrets.Read(ctx, source, secretstore.ReadOptions{})
+	if cutoff := m.checkLegacyOwnerDeadline(ctx); cutoff != nil {
+		return true, cutoff
+	}
 	if err != nil {
 		m.skippedNarrowingCheck(enrollmentID, name, "the stored value could not be read", err)
 		return false, nil
@@ -204,6 +210,8 @@ func (m *Machine) checkProfile(ctx context.Context, mint Minter, enrollmentID, n
 	switch err := m.checkMint(ctx, mint, name, served, value, scope); {
 	case err == nil:
 		return true, nil
+	case errors.Is(err, ErrGrantNotLive):
+		return true, err
 	case errors.Is(err, secrets.ErrMintNarrowingRefused):
 		if errors.Is(err, secrets.ErrMintEmptyCut) || errors.Is(err, secrets.ErrMintSeveralInstallations) || len(scope.Accounts) != 1 || len(scope.Repositories) == 0 ||
 			served.Type() == policy.TypeGitHubInstallations {
@@ -258,7 +266,13 @@ func (m *Machine) checkMint(ctx context.Context, mint Minter, name string, serve
 	defer cancel()
 	request := mintRequest(name, served.Type(), served, value, scope, "")
 	request.Check = true
-	_, err := mint(bounded, request)
+	if err := m.checkLegacyOwnerDeadline(ctx); err != nil {
+		return err
+	}
+	_, err := mint(m.withReleaseMintSendCheck(bounded), request)
+	if cutoff := m.checkLegacyOwnerDeadline(ctx); cutoff != nil {
+		return cutoff
+	}
 	if err != nil && bounded.Err() != nil {
 		return fmt.Errorf("%w: %w", bounded.Err(), err)
 	}
@@ -292,6 +306,8 @@ func (m *Machine) narrowingCause(ctx context.Context, mint Minter, name string, 
 		switch err := m.checkMint(ctx, mint, name, served, value, &probe); {
 		case errors.Is(err, secrets.ErrMintNarrowingRefused):
 			return narrowingRepositoryRefusal(name, repository, scope.Accounts[0])
+		case errors.Is(err, ErrGrantNotLive):
+			return err
 		case err != nil:
 			return narrowingCauseNotFound(name, scope)
 		}

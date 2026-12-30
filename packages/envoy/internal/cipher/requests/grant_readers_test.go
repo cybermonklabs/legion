@@ -34,12 +34,11 @@ const mainEnrollmentRequestsQuery = `select g.id, g.request_id, g.approver, g.ex
 		and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at)
 		order by expires_at nulls last, created_at, request_id`
 
-// mainProxyGrantsOfEnrollmentQuery is ProxyGrantsOfEnrollment's statement on main, with e.issuer
-// among its columns, and p.name and p.slot after g.id in its order by, as the statement orders
-// them: with g.id alone the rows of one grant tie, and two plans can answer them in two orders.
+// mainProxyGrantsOfEnrollmentQuery keeps the original grant selection and reads the enrollment's
+// issuer and whether it holds a managed recipient. It orders a grant's placeholders by name and slot.
 const mainProxyGrantsOfEnrollmentQuery = `select g.id, g.request_id, g.expires_at, r.reason, coalesce(r.decided_by, ''),
 		p.name, p.slot, p.placeholder,
-		e.runtime_id, coalesce(e.session_id, ''), coalesce(e.operator, ''), e.kind, e.operator, e.subject, e.issuer, e.projects, c.service
+		e.runtime_id, coalesce(e.session_id, ''), coalesce(e.operator, ''), e.kind, e.operator, e.subject, e.issuer, e.projects, c.service, e.managed_recipient is not null
 		from grants g
 		join enrollments e on e.id = g.enrollment_id
 		join requests r on r.id = g.request_id
@@ -51,13 +50,12 @@ const mainProxyGrantsOfEnrollmentQuery = `select g.id, g.request_id, g.expires_a
 
 // frozenGrantsForApproverQuery is GrantsForApprover's statement, which selects a person's grants
 // by three relationships alone: the grant's approver is $1, the person, or one of $2, the person's
-// group approvers, or its enrollment records $1 as its operator. It selects e.issuer, enr.issuer
-// and the service of each enrollment's login among its columns, which decide whom a person's pod
-// of a role namespace acts for. grantsForApproverQuery is the same text; grants_live_expiry is the
-// index that serves its expiry test.
+// group approvers, or its enrollment records $1 as its operator. It reads the issuer, login service
+// and managed recipient presence from both the grant enrollment and the enrollment that asked for
+// the credential. grants_live_expiry serves its expiry test.
 const frozenGrantsForApproverQuery = `select g.id, r.record_id, e.kind, e.runtime_id, coalesce(e.operator,''), e.slot, coalesce(g.approver,''), coalesce(r.decided_by,''), g.expires_at, g.created_at,
 		coalesce((select array_agg(rs.name order by rs.name) from request_secrets rs where rs.request_id=r.id and rs.decision<>'deny'), '{}'),
-		coalesce(e.projects, '{}'), e.subject, e.issuer, (select c.service from launcher_credentials c where c.id = e.launcher_credential_id), r.reason, coalesce(enr.kind, ''), enr.operator, enr.subject, enr.issuer, coalesce(enr.projects, '{}'), (select c.service from launcher_credentials c where c.id = enr.launcher_credential_id)
+		coalesce(e.projects, '{}'), e.subject, e.issuer, (select c.service from launcher_credentials c where c.id = e.launcher_credential_id), e.managed_recipient is not null, r.reason, coalesce(enr.kind, ''), enr.operator, enr.subject, enr.issuer, coalesce(enr.projects, '{}'), (select c.service from launcher_credentials c where c.id = enr.launcher_credential_id), enr.managed_recipient is not null
 		from grants g
 		join requests r on r.id=g.request_id
 		join enrollments e on e.id=g.enrollment_id
@@ -293,6 +291,10 @@ func TestGrantReadersAnswerAsMainDoes(t *testing.T) {
 	servicePod, _ := newServiceEnrollment(t, st, fixtureService, fixtureSubject, "service-pod-"+t.Name())
 	mappedPod, _ := insertEnrollment(t, st, "pod", "mapped-pod-"+t.Name(), new(fixtureOperator), new(fixtureService), new(grantReaderMappedAccount))
 	unmappedPod, _ := insertEnrollment(t, st, "pod", "unmapped-pod-"+t.Name(), new(otherPerson), new(fixtureService), new(grantReaderUnmappedAccount))
+	managedPod, _ := insertEnrollment(t, st, "pod", "managed-pod-"+t.Name(), new(fixtureOperator), new(fixtureService), new(grantReaderMappedAccount))
+	if _, err := pool.Exec(ctx, `update enrollments set managed_recipient = jsonb_build_object('pod_uid', 'fixture-managed-pod') where id = $1`, managedPod); err != nil {
+		t.Fatalf("seed a managed recipient: %v", err)
+	}
 	ended := session("ended", fixtureOperator)
 	lapsed := session("lapsed", fixtureOperator)
 	movedFrom := session("moved-from", fixtureOperator)
@@ -318,7 +320,7 @@ func TestGrantReadersAnswerAsMainDoes(t *testing.T) {
 		nameSets:   []string{"ALPHA", "ALPHA,BETA", "GAMMA"},
 		grantKinds: []string{"live", "live_session", "revoked", "expired"},
 	}
-	for _, enr := range []string{other, alices, servicePod, mappedPod, unmappedPod, ended, lapsed, movedFrom} {
+	for _, enr := range []string{other, alices, servicePod, mappedPod, unmappedPod, managedPod, ended, lapsed, movedFrom} {
 		seedReuseGroup(t, ctx, pool, enr, origin, small)
 	}
 	seedReuseGroup(t, ctx, pool, expiredOnly, origin, reuseSeedGroup{
@@ -341,6 +343,7 @@ func TestGrantReadersAnswerAsMainDoes(t *testing.T) {
 		servicePod:  {"", record.AnyoneApprover},
 		mappedPod:   {"", fixtureOperator},
 		unmappedPod: {"", otherPerson},
+		managedPod:  {"", fixtureOperator},
 		ended:       {"", fixtureOperator},
 		lapsed:      {"", fixtureOperator},
 		movedFrom:   {"", fixtureOperator},
@@ -355,13 +358,28 @@ func TestGrantReadersAnswerAsMainDoes(t *testing.T) {
 	}
 	recordEveryOtherRequest(t, ctx, pool, holder, other, fixtureOperator)
 	recordEveryOtherRequest(t, ctx, pool, movedFrom, movedFrom, otherPerson)
+	// A live ordinary grant must resolve to a managed request enrollment.
+	linked, err := pool.Exec(ctx, `with chosen as (
+			select request_id from grants where enrollment_id = $1 and revoked_at is null
+				and (expires_at is null or expires_at > now()) order by created_at desc limit 1
+		), added as (
+			insert into credential_requests (id, body, kind, approver, enrollment_id, expires_at)
+			select 'grant-readers-managed-' || request_id, '{}', 'agent_secret', $2, $3, now() + interval '1 day'
+			from chosen returning id
+		)
+		update requests r set record_id = added.id from chosen, added where r.id = chosen.request_id`,
+		other, fixtureOperator, managedPod)
+	if err != nil || linked.RowsAffected() != 1 {
+		t.Fatalf("link a live grant to the managed request enrollment: %d rows, error %v", linked.RowsAffected(), err)
+	}
+	recordEveryOtherRequest(t, ctx, pool, managedPod, other, fixtureOperator)
 	if _, err := pool.Exec(ctx, `update requests set decision_detail = 'fixture denial detail' where state = 'denied'`); err != nil {
 		t.Fatalf("seed denial detail: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `update requests set judge_until = now() + interval '1 hour' where enrollment_id = $1 and state = 'pending' and lifetime_seconds is null`, holder); err != nil {
 		t.Fatalf("hold the holder's pending requests for the judge: %v", err)
 	}
-	for _, enr := range []string{holder, other, alices, servicePod, mappedPod, unmappedPod, ended, lapsed, movedFrom, expiredOnly, revokedOnly} {
+	for _, enr := range []string{holder, other, alices, servicePod, mappedPod, unmappedPod, managedPod, ended, lapsed, movedFrom, expiredOnly, revokedOnly} {
 		placeEveryNamedGrant(t, ctx, pool, enr, "GAMMA")
 	}
 	moveSession(t, m, movedFrom, movedTo)
@@ -381,7 +399,7 @@ func TestGrantReadersAnswerAsMainDoes(t *testing.T) {
 
 	enrollments := []namedEnrollment{
 		{"holder", holder}, {"other", other}, {"alice's", alices}, {"service pod", servicePod},
-		{"mapped pod", mappedPod}, {"unmapped pod", unmappedPod}, {"ended", ended}, {"lapsed", lapsed},
+		{"mapped pod", mappedPod}, {"unmapped pod", unmappedPod}, {"managed pod", managedPod}, {"ended", ended}, {"lapsed", lapsed},
 		{"moved-from", movedFrom}, {"moved-to", movedTo}, {"expired-only", expiredOnly},
 		{"revoked-only", revokedOnly}, {"pending-only", pendingOnly}, {"empty", empty},
 	}
@@ -466,6 +484,25 @@ func TestGrantReadersAnswerAsMainDoes(t *testing.T) {
 			}
 		})
 	}
+	t.Run("ManagedRecipientProjection", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, reference, statement, column string
+			call                               grantReaderCall
+		}{
+			{"proxy grant enrollment", mainProxyGrantsOfEnrollmentQuery, proxyGrantsOfEnrollmentQuery, "e.managed_recipient is not null",
+				grantReaderCall{"managed pod", []any{managedPod, "", []string{"ALPHA"}}}},
+			{"approver grant enrollment", frozenGrantsForApproverQuery, grantsForApproverQuery, "e.managed_recipient is not null", approverCalls[0]},
+			{"approver request enrollment", frozenGrantsForApproverQuery, grantsForApproverQuery, "enr.managed_recipient is not null", approverCalls[0]},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				missing := replaceOnce(t, tc.name, tc.statement, tc.column, "false")
+				diffs, _, _ := grantReaderDifferences(t, ctx, pool, tc.reference, missing, false, []grantReaderCall{tc.call})
+				if len(diffs) == 0 {
+					t.Fatal("the reference did not detect that a managed recipient was reported as absent")
+				}
+			})
+		}
+	})
 	t.Run("GetRequester", func(t *testing.T) {
 		const reason = "fixture requester reason"
 		created := origin.Truncate(time.Microsecond)

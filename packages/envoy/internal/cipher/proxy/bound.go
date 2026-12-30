@@ -33,11 +33,14 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
+	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/fold"
 )
+
+var errHandoffRefused = errors.New("the proxy already refused the recipient at handoff")
 
 // mintAgainBefore is how close to its expiry a minted value may come before the proxy reads the
 // grant again, which mints it again. Five minutes, so that no call starts on a token about to
@@ -67,7 +70,7 @@ const storedRecheck = 10 * time.Minute
 // proxyOnlyHeaders are the headers that belong to this connection and not to the service: removed
 // from the forwarded request and from the leftover scan alike. A header taken off one list alone
 // would go upstream (or be scanned) while the other did not see it.
-var proxyOnlyHeaders = [...]string{"Proxy-Authorization", "Proxy-Connection"}
+var proxyOnlyHeaders = [...]string{"Proxy-Authorization", "Proxy-Connection", requests.AirlockPodTokenHeader}
 
 // boundResult records the upstream status and GitHub rate headers before conditional
 // revalidation can replace the response. The body reader finishes the cache result.
@@ -127,12 +130,18 @@ func (rate githubRate) fields() []any {
 }
 
 type boundStatusTransport struct {
-	base   http.RoundTripper
-	result *boundResult
-	github bool
+	base          http.RoundTripper
+	result        *boundResult
+	github        bool
+	verifyHandoff func() error
 }
 
 func (t *boundStatusTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if t.verifyHandoff != nil {
+		if err := t.verifyHandoff(); err != nil {
+			return nil, err
+		}
+	}
 	answer, err := t.base.RoundTrip(r)
 	if answer != nil {
 		t.result.upstreamStatus = answer.StatusCode
@@ -202,6 +211,8 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// slow exchange could otherwise leave them this bound already ended, and a false ERROR line.
 	// The call carried to the service runs on the call's own context, and its watch reads under a
 	// bound of its own from the context of its grant's entry (readCarried).
+	r.Header.Del(requests.AirlockPodTokenHeader)
+	r = r.WithContext(requests.WithAirlockPodToken(r.Context(), info.podToken))
 	reads, endReads := s.grantReads(r.Context())
 	defer endReads()
 	connection, removed, err := s.readConnection(reads, info.password)
@@ -421,6 +432,48 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, c, status, code, reason)
 	}
 	refuse := func(status int, code, reason string) { refuseAs(info.callFor(chosen), status, code, reason) }
+	password := cmp.Or(info.handledBy, info.password)
+	needsHandoffCheck := connection.RequirePodProof || !connection.LegacyOwnerUntil.IsZero()
+	legacyPodProof := !connection.LegacyOwnerUntil.IsZero() && info.podToken != ""
+	checkHandoff := func(ctx context.Context) error {
+		if until := connection.LegacyOwnerUntil; !until.IsZero() && !s.clock.Now().Before(until) {
+			return requests.ErrGrantNotLive
+		}
+		if !connection.RequirePodProof && !legacyPodProof {
+			return nil
+		}
+		current, err := s.grants.AirlockConnection(ctx, password)
+		if err != nil {
+			return err
+		}
+		if connection.RequirePodProof && !current.RequirePodProof {
+			return podperson.ErrManagedPodUnverified
+		}
+		if legacyPodProof && current.LegacyOwnerUntil.IsZero() {
+			return requests.ErrGrantNotLive
+		}
+		return nil
+	}
+	handoffRefused := false
+	verifyHandoff := func() error {
+		if !needsHandoffCheck {
+			return nil
+		}
+		reads, endRead := s.grantReads(r.Context())
+		defer endRead()
+		before := s.values.generation()
+		err := checkHandoff(reads)
+		if err == nil {
+			return nil
+		}
+		valuesRemoved(w, s.endedRead(err, before))
+		status, code, why := s.grantRefusal(reads, "recipient at handoff", err)
+		c := info.callFor(chosen)
+		c.ended = endedOf(err)
+		handoffRefused = true
+		refuseAs(c, status, code, why)
+		return errHandoffRefused
+	}
 	var account githubAccount
 	// The GraphQL call GitHub runs (readGitHubGraphQL), the zero call for a request that is none:
 	// the account binding, the route and the call log read it, and an operation row's check reads
@@ -484,11 +537,14 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		}
 		app := boundGitHubApp{name: chosen.name, slots: info.grant.Names[chosen.name].Slots, value: secret}
 		// Attribute each lookup to its installation and to the caller that caused it.
-		owners := githubOwnerLookup{s: s, call: githubCall{grant: info.grant.GrantID, profile: chosen.name}, line: func(asked ownerAsk) {
+		owners := githubOwnerLookup{s: s, verifyHandoff: verifyHandoff, call: githubCall{grant: info.grant.GrantID, profile: chosen.name}, line: func(asked ownerAsk) {
 			c := call{grant: info.grant, host: s.gitHubAPIHost, chosen: pair{name: chosen.name, slot: asked.slot, way: chosen.way}, caller: info.caller}
 			s.log.Info(callMessage, s.ownerLookupFields(answerOf(w).ID(), c, asked)...)
 		}}
 		picked, refusal := s.bindGitHubAccount(r, info.host, graphqlCall, app, owners)
+		if handoffRefused {
+			return
+		}
 		if refusal != nil {
 			refuse(refusal.status, refusal.code, refusal.why)
 			return
@@ -509,7 +565,10 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	if !held {
 		// An access token of an exchange some pod made: the broker holds no value for such a
 		// slot, and this pod either holds the token already or exchanges for itself to get it.
-		value, err = s.azureAccess(r.Context(), info, chosen, secret)
+		value, err = s.azureAccess(r.Context(), info, chosen, secret, verifyHandoff)
+		if handoffRefused {
+			return
+		}
 		if err != nil {
 			refuse(http.StatusForbidden, codeAccessToken, err.Error())
 			return
@@ -569,7 +628,10 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		// The one request the proxy answers itself: the broker makes the exchange with the
 		// real federated token and hands the command a placeholder access token, as the
 		// application and in the tenant the name's own document names and no other.
-		document, status, code, why := s.exchangeToken(info, r, chosen, secret)
+		document, status, code, why := s.exchangeToken(info, r, chosen, secret, verifyHandoff)
+		if handoffRefused {
+			return
+		}
 		if status != 0 {
 			refuse(status, code, why)
 			return
@@ -666,7 +728,10 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			// what goes upstream, byte for byte, so the call Slack reads is the one checked.
 			body, read, post, why := slackChannelsOnly(r, info.host)
 			if why == "" && post != "" && holdsPlaceholder {
-				why = s.slackChannelLookup(r.Context(), info.host, value, post)
+				why = s.slackChannelLookup(r.Context(), info.host, value, post, verifyHandoff)
+				if handoffRefused {
+					return
+				}
 			}
 			if why != "" {
 				refuse(http.StatusForbidden, codeChannelsOnly, channelsOnly+": "+why)
@@ -783,7 +848,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		installation, lined.slot = 0, ""
 	}
 	result := &boundResult{}
-	transport = &boundStatusTransport{base: transport, result: result, github: info.host == s.gitHubAPIHost}
+	transport = &boundStatusTransport{base: transport, result: result, github: info.host == s.gitHubAPIHost, verifyHandoff: verifyHandoff}
 	if info.host == s.gitHubAPIHost && s.githubCalls != nil {
 		// broker_airlock_github_calls_total counts each call GitHub answers, by the grant this
 		// request is handled for, its name and the installation of the slot whose token it
@@ -866,6 +931,9 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, sent *http.Request, err error) {
+			if handoffRefused {
+				return
+			}
 			var why *cutCall
 			if !errors.As(context.Cause(sent.Context()), &why) {
 				upstreamFailed(w, sent, err)
@@ -943,7 +1011,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	}()
 	proxy.ServeHTTP(served, out)
 	returned = true
-	if refusedByCut {
+	if refusedByCut || handoffRefused {
 		return
 	}
 	logCarried(false)
@@ -951,7 +1019,11 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		if refuser, ok := s.grants.(scopeTokenRefuser); ok {
 			// In the background: the handler's return is what ends the answer's stream, and
 			// the confirm, a call to GitHub, must not hold the command's 401 open.
-			go s.scopeTokenRefused(context.WithoutCancel(r.Context()), refuser, value)
+			check := context.WithoutCancel(r.Context())
+			if needsHandoffCheck {
+				check = requests.WithScopeTokenHandoff(check, checkHandoff)
+			}
+			go s.scopeTokenRefused(check, refuser, value)
 		}
 	}
 }

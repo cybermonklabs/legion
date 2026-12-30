@@ -102,6 +102,8 @@ type Claims struct {
 	Actor        string
 	CI           *oauthwire.CIRun
 	Lifetime     time.Duration
+
+	LegacyOwnerUntil time.Time
 }
 
 type Reservation struct {

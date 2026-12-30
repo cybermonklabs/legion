@@ -383,6 +383,7 @@ type connInfo struct {
 	// limit. A call that runs on reads no request again, so its watcher reads with it instead
 	// (watchCarried).
 	password string
+	podToken string
 	// caller is the caller the CONNECT's proxy credential named (proxyCredential), which every
 	// call on the connection logs. It decides nothing.
 	caller proxyCaller
@@ -592,6 +593,11 @@ func (s *Server) serveProxy(w http.ResponseWriter, r *http.Request) {
 		s.refuseCredential(w, r, call{host: requestHost(r)}, codeProxyCredential, why)
 		return
 	}
+	proofs := r.Header.Values(requests.AirlockPodTokenHeader)
+	r.Header.Del(requests.AirlockPodTokenHeader)
+	if len(proofs) == 1 && r.TLS != nil {
+		r = r.WithContext(requests.WithAirlockPodToken(r.Context(), proofs[0]))
+	}
 	reads, endReads := s.grantReads(r.Context())
 	defer endReads()
 	// The grant behind the password: a grant the read finds ended leaves this pod's value cache
@@ -766,6 +772,10 @@ func (s *Server) grantRefusal(ctx context.Context, read string, err error) (int,
 		return http.StatusServiceUnavailable, codePolicyStale, policyStale
 	case errors.Is(err, podperson.ErrRosterUnavailable):
 		return http.StatusServiceUnavailable, codeRosterUnavailable, "the grant's session is a person's pod whose roster group has no fresh read; try again"
+	case errors.Is(err, podperson.ErrManagedPodUnverified):
+		return http.StatusForbidden, "MANAGED_POD_UNVERIFIED", podperson.ErrManagedPodUnverified.Error()
+	case errors.Is(err, podperson.ErrManagedPodProofRequired):
+		return http.StatusForbidden, "MANAGED_POD_PROOF_REQUIRED", podperson.ErrManagedPodProofRequired.Error()
 	case errors.Is(err, requests.ErrGrantNotLive):
 		return http.StatusProxyAuthRequired, codeGrantNotLive, err.Error()
 	case errors.Is(err, requests.ErrAirlockNoNames):
