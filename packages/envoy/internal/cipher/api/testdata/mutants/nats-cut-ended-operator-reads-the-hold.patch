@@ -1,0 +1,14 @@
+# nats-cut-ended-operator-reads-the-hold: an operator whose pod has ended still reads the hold row.
+# package: ./internal/cipher/api/
+# must fail: TestNoOperatorRouteTakesTheTokenOfAnEndedPod
+--- a/packages/envoy/internal/cipher/api/nats_hold_reader.go
++++ b/packages/envoy/internal/cipher/api/nats_hold_reader.go
+@@ -15,7 +15,7 @@
+ func (s *server) holdReadCaller(w http.ResponseWriter, r *http.Request) (caller, bool) {
+ 	operator, operatorErr := s.verifyHoldOperator(r)
+ 	if operatorErr == nil {
+-		return s.admitOperator(w, r, operator)
++		return caller{operator: operator.Account.Address}, true
+ 	}
+ 	if r.Method != http.MethodGet || errors.Is(operatorErr, oidc.ErrIssuerUnavailable) {
+ 		s.refuseHoldCaller(w, "verify the operator's platform token", operatorErr)
