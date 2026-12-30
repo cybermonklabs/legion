@@ -55,7 +55,7 @@
       "path": ["first_at"],
       "go": ["FirstAt"],
       "kind": "ms",
-      "zero": true,
+      "zero": false,
       "most": "9007199254740991",
       "past": "9007199254740992"
     },
@@ -64,7 +64,7 @@
       "path": ["first_at"],
       "go": ["FirstAt"],
       "kind": "ms",
-      "zero": true,
+      "zero": false,
       "most": "9007199254740991",
       "past": "9007199254740992"
     },
@@ -82,7 +82,7 @@
       "path": ["since"],
       "go": ["Since"],
       "kind": "ms",
-      "zero": true,
+      "zero": false,
       "most": "9007199254740991",
       "past": "9007199254740992"
     },
@@ -263,6 +263,7 @@
       "go": ["Began", "LogSeq"],
       "kind": "uint",
       "zero": true,
+      "read_optional": true,
       "most": "9007199254740991",
       "past": "9007199254740992"
     },

@@ -1,0 +1,11 @@
+--- a/packages/envoy/listenerwire/native/fanout_generated.go
++++ b/packages/envoy/listenerwire/native/fanout_generated.go
+@@ -477,7 +477,7 @@
+ 		}
+ 		v.LogAt = r.timeText("log_at", 1)
+ 	}
+-	v.Began = readKnown(r, "began", readFanoutBegan)
++	v.Began = readFanoutBegan(r.object("began", r.fields["began"]))
+ 	v.MailboxID = r.matching("mailbox_id", ValidStoreIdentity, "a store identity")
+ 	v.MailboxSeq = r.uintText("mailbox_seq", 0, JSONSequenceMax)
+ 	v.NamedSeq = r.uintText("named_seq", 0, JSONSequenceMax)

@@ -6,7 +6,6 @@ package native
 import (
 	"fmt"
 	"math"
-	"regexp"
 	"slices"
 	"strconv"
 )
@@ -168,7 +167,6 @@ const (
 
 // fanoutGapWords is every word, in FanoutGap's reason's order.
 var fanoutGapWords = []string{FanoutGapStoodStill, FanoutGapListMissing, FanoutGapBeforeFirstCopy, FanoutGapListChainBroken, FanoutGapChainNotReadable, FanoutGapSubagentMailBeforeList, FanoutGapRowLost}
-var fanoutGapWordPattern = regexp.MustCompile(`^[a-z0-9_-]{1,64}$`)
 
 // CopyBody is the body of a stored copy of a message or of fan-out's too_large word: the fields of
 // a page's copy that no header carries. A project_removed word's body is a RemovalBody, and a gap
@@ -193,7 +191,7 @@ type CopyBody struct {
 func readCopyBody(r *recordReader) *CopyBody {
 	r.keys([]string{"first_at", "publication_digest", "publisher", "mention_dedupe_keys", "origin_subject", "origin_project", "body"})
 	v := new(CopyBody)
-	v.FirstAt = r.integerWithin("first_at", 0, JSONSequenceMax)
+	v.FirstAt = r.integerWithin("first_at", 1, JSONSequenceMax)
 	v.PublicationDigest = r.digest("publication_digest")
 	v.Publisher = r.word("publisher", copyPublisherWords)
 	v.MentionDedupeKeys = r.mentions("mention_dedupe_keys", 16384)
@@ -237,7 +235,7 @@ type RemovalBody struct {
 func readRemovalBody(r *recordReader) *RemovalBody {
 	r.keys([]string{"first_at", "origin_project"})
 	v := new(RemovalBody)
-	v.FirstAt = r.integerWithin("first_at", 0, JSONSequenceMax)
+	v.FirstAt = r.integerWithin("first_at", 1, JSONSequenceMax)
 	v.OriginProject = r.matching("origin_project", projectKeyPattern.MatchString, "a project key")
 	return v
 }
@@ -277,14 +275,14 @@ type FanoutGap struct {
 func readFanoutGap(r *recordReader) *FanoutGap {
 	r.keys([]string{"reason", "since"}, "last_lost_log_seq")
 	v := new(FanoutGap)
-	v.Reason = r.matching("reason", fanoutGapWordPattern.MatchString, "a word of 1 to 64 of [a-z0-9_-]")
+	v.Reason = r.sessionWord("reason")
 	if r.has("last_lost_log_seq") {
 		if r.holds("reason", "subagent_mail_before_list") {
 			r.fail("%s is not held here", "last_lost_log_seq")
 		}
 		v.LastLostLogSeq = r.uintText("last_lost_log_seq", 1, JSONSequenceMax)
 	}
-	v.Since = r.integerWithin("since", 0, JSONSequenceMax)
+	v.Since = r.integerWithin("since", 1, JSONSequenceMax)
 	return v
 }
 

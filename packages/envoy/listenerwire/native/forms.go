@@ -11,6 +11,18 @@ import (
 	"strings"
 )
 
+func readKnown[T any](r *recordReader, key string, read func(*recordReader) *T) *T {
+	if !r.has(key) {
+		return nil
+	}
+	own := r.apart()
+	v := read(own.object(key, r.fields[key]))
+	if own.failed() != nil {
+		return nil
+	}
+	return v
+}
+
 func (r *recordReader) uintText(key string, least, most uint64) uint64 {
 	var text string
 	if !r.decode(key, &text, "decimal text") {
