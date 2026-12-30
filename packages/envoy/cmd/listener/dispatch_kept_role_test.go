@@ -374,11 +374,11 @@ type keptUnderAClaimWindow struct {
 	publisher *keptUnderAClaim
 }
 
-func (w keptUnderAClaimWindow) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
+func (w keptUnderAClaimWindow) PublishStoredAsync(subject string, item contracts.Envelope, msgID string, keep bus.Keep) <-chan error {
 	if w.publisher.keeps.Add(1) == w.publisher.nth {
 		w.publisher.claim()
 	}
-	return w.Sender.PublishStoredAsync(subject, item, msgID)
+	return w.Sender.PublishStoredAsync(subject, item, msgID, keep)
 }
 
 func takenForwards(t *testing.T, harness listenerDeliveryHarness, sessionID string) <-chan contracts.Envelope {
