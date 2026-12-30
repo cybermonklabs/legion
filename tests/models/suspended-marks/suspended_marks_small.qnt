@@ -61,6 +61,12 @@ module suspended_marks_small {
       unmarked: if (Set("suspended", "starting", "started").contains(r.st)) r.unmarked else 0,
       mail: if (isKept) r.mail else frozenOn(r), roles: if (isKept) r.roles else S::NO_ANSWER }
   }
+  // The owner's reader brings each answer once. Whether it still has to bring one counts beside a record that is at rest, or about to be
+  // saved so: no look at the mark leads to an answer that comes then.
+  pure def unheard(x: S::World): Set[str] =
+    if (S::isAtRest(x.records.get("a")) or Set("P", "Q").exists(p => x.ops.get(p).verdict == "rest" and not(x.ops.get(p).isStale)))
+      x.news.get("a").filter(key => key != "mark" and S::answerOf(x, "a", key).st != "missing")
+    else Set()
   pure def plain(from: S::World): S::World = {
     val r = plainRecord(from.records.get("a"))
     val x = { ...from, records: from.records.set("a", r) }
@@ -82,7 +88,7 @@ module suspended_marks_small {
     pure def word(mark: S::Mark): int = place(words, mark.word)
     pure def answer(answers: Set[S::Answer], a: S::Answer): S::Answer = { ...plainAnswer(answers, a), id: place(ids, a.id) }
     { ...x,
-      news: S::ready.news, todo: S::ready.todo, follows: S::ready.follows, asked: S::ready.asked,
+      news: S::ready.news.set("a", unheard(x)), todo: S::ready.todo, follows: S::ready.follows, asked: S::ready.asked,
       age: 0, seen: Set(), ended: Set(), owed: x.owed, gap: S::ready.gap, told: if (r.st == "running") Set() else x.told,
       closed: if (r.st == "running") Set() else x.closed,
       replaced: x.replaced.setBy("a", old => old.map(id => place(ids, id))),
@@ -128,6 +134,8 @@ module suspended_marks_small {
       becomes(S::through(S::lookAtAnswer(S::w, p, "mail", seen), p)) },
     { nondet seen = S::w.oldRoles.get("a").union(Set(S::NO_ANSWER, S::w.roles.get("a"))).oneOf()
       becomes(S::through(S::lookAtAnswer(S::w, p, "roles", seen), p)) },
+    { nondet key = Set("mail", "roles").oneOf()
+      becomes(S::through(S::deliver(S::w, p, key), p)) },
     becomes(S::suspend(S::w, p)),
     becomes(S::giveUp(S::w, p)),
     becomes(S::startAgent(S::w, p)),

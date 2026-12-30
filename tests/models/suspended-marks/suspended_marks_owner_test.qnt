@@ -29,6 +29,15 @@ module suspended_marks_owner_test {
     .then(small::becomes(through(ownerLook(w, "P", "mail"), "P"))).then(small::becomes(through(ownerLook(w, "P", "roles"), "P")))
     .expect(w.ops.get("Q").verdict == "end" and w.ops.get("Q").at == 2 and w.records.get("a").st == "suspended" and w.marks.get("a").st == "stands")
     .expect(small::holdsAtEachStep)
+  // P has seen the owner's end, and is about to save that the agent is at rest. The servers have lost that end, and fan-out answers the
+  // mark that stands again. Q ends it once more, and that end goes by its age. Only the owner's reader leads to the answer then.
+  run answerBesideTheSaveInSmallTest = from(small::plain({ ...ready, scope: Set("a"), scene: "small" })).then(marksInSmall).then(small::becomes(giveUp(w, "P")))
+    .then(asksInSmall("mark")).then(goesOnInSmall).then(goesOnInSmall).then(asksInSmall("mark")).then(small::becomes(loseQuietly(w, "a")))
+    .then(asksInSmall("mark")).then(small::changesTurn).then(small::becomes(advance(lookAtMark(w, "P", w.oldMarks.get("a").fold(NO_MARK, (last, m) => if (m.st == "ended") m else last)), "P")))
+    .expect(w.ops.get("Q").verdict == "end" and w.ops.get("P").verdict == "rest")
+    .then(small::becomes(through(look(lookAt(w, "F", Set("a")), "F", "a"), "F"))).then(small::becomes(advance(w, "Q"))).then(small::becomes(expireEnd(w, "a")))
+    .expect(w.marks.get("a").st == "missing" and w.mail.get("a").st == "none" and w.news.get("a") == Set("mail"))
+    .then(rests).expect(w.broken == Set())
   run endJudgedBeforeTheKeyTest = from(late).then(asks("Q", "mark"))
     .then(clears("Q")).then(freezes("Q")).then(steps("P", 2)).then(claims)
     .expect(markedKeepsRole)
