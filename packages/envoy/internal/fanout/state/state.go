@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"strconv"
 	"strings"
 	"sync"
@@ -81,7 +82,9 @@ func (s *State) WriteRow(ctx context.Context, slice int, session string, row nat
 	return s.write(ctx, key, body, key, revision)
 }
 
-// WritePlace preserves the slice's first place and writes only under its answered owner claim.
+// WritePlace writes only under the slice's answered owner claim, and began stays the slice's first
+// place. A stored place without a readable began gets number 0 of the current log, never this
+// place's own number: from 0 on, every list entry still counts as passed, so a lost row is told.
 func (s *State) WritePlace(ctx context.Context, slice int, place native.FanoutPlace, owner Owner) (Answer, error) {
 	key, err := native.FanoutPlaceKey(slice)
 	if err != nil {
@@ -94,19 +97,27 @@ func (s *State) WritePlace(ctx context.Context, slice int, place native.FanoutPl
 	defer s.lock(key)()
 	defer s.lock(condition)()
 	previous, _, err := s.ReadPlace(ctx, slice)
+	notKnown := false
 	switch {
-	case err == nil:
-		place.Began = previous.Began
 	case errors.Is(err, nats.ErrKeyNotFound):
-		place.Began = native.FanoutBegan{LogID: place.LogID, LogSeq: place.LogSeq}
-	default:
+		place.Began = &native.FanoutBegan{LogID: place.LogID, LogSeq: place.LogSeq}
+	case err != nil:
 		return Answer{Outcome: Unknown}, err
+	case previous.Began == nil:
+		place.Began, notKnown = &native.FanoutBegan{LogID: place.LogID}, true
+	default:
+		place.Began = previous.Began
 	}
 	body, err := place.Encode()
 	if err != nil {
 		return Answer{Outcome: Unknown}, err
 	}
-	return s.writeLocked(ctx, key, body, condition, owner.Revision)
+	answer, err := s.writeLocked(ctx, key, body, condition, owner.Revision)
+	if notKnown && answer.Outcome == Stored {
+		slog.WarnContext(ctx, "fanout: a slice's place had no readable began, so every list entry counts as passed",
+			"slice", slice, "log_id", place.LogID, "log_seq", place.LogSeq)
+	}
+	return answer, err
 }
 
 // TakeOwner replaces a slice's owning process on the owner's own revision.

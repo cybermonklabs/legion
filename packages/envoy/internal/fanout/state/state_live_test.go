@@ -4,6 +4,7 @@ package state
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -22,7 +23,7 @@ func copyRow() native.FanoutRow {
 }
 
 func placeAt(logSeq uint64) native.FanoutPlace {
-	return native.FanoutPlace{LogID: "log", LogSeq: logSeq, LogAt: 1798000000000000000, Began: native.FanoutBegan{LogID: "log", LogSeq: logSeq}, MailboxID: "mailbox"}
+	return native.FanoutPlace{LogID: "log", LogSeq: logSeq, LogAt: 1798000000000000000, Began: &native.FanoutBegan{LogID: "log", LogSeq: logSeq}, MailboxID: "mailbox"}
 }
 
 func clusterState(t *testing.T) (*State, bus.KeyValue, nats.JetStreamContext) {
@@ -152,13 +153,51 @@ func TestLaterPlaceKeepsTheFirstBegan(t *testing.T) {
 	}
 	second := placeAt(20)
 	second.LogID = "another-log"
-	second.Began = native.FanoutBegan{LogID: second.LogID, LogSeq: second.LogSeq}
+	second.Began = &native.FanoutBegan{LogID: second.LogID, LogSeq: second.LogSeq}
 	if answer, err := s.WritePlace(ctx, 0, second, owner); err != nil || answer.Outcome != Stored {
 		t.Fatalf("second place: %+v, %v", answer, err)
 	}
 	got, _, err := s.ReadPlace(ctx, 0)
-	if err != nil || got.LogID != second.LogID || got.LogSeq != 20 || got.Began != first.Began {
-		t.Fatalf("later place changed began: place=%+v want=%+v err=%v", got, first.Began, err)
+	if err != nil || got.LogID != second.LogID || got.LogSeq != 20 || got.Began == nil || *got.Began != *first.Began {
+		t.Fatalf("later place changed began: began=%+v want=%+v place=%+v err=%v", got.Began, first.Began, got, err)
+	}
+}
+
+func TestAPlaceWithoutAReadableBeganStartsAtNumberZero(t *testing.T) {
+	s, kv, _ := clusterState(t)
+	ctx := context.Background()
+	owner, answer, err := s.TakeOwner(ctx, 0, "first", 0)
+	if err != nil || answer.Outcome != Stored {
+		t.Fatalf("owner: %+v, %v", answer, err)
+	}
+	stored, err := placeAt(10).Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(stored, &members); err != nil {
+		t.Fatal(err)
+	}
+	delete(members, "began")
+	withoutBegan, err := json.Marshal(members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := native.FanoutPlaceKey(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := kv.Put(key, withoutBegan); err != nil {
+		t.Fatal(err)
+	}
+	for _, seq := range []uint64{20, 30} {
+		if answer, err := s.WritePlace(ctx, 0, placeAt(seq), owner); err != nil || answer.Outcome != Stored {
+			t.Fatalf("place %d: %+v, %v", seq, answer, err)
+		}
+		got, _, err := s.ReadPlace(ctx, 0)
+		if err != nil || got.LogSeq != seq || got.Began == nil || *got.Began != (native.FanoutBegan{LogID: "log"}) {
+			t.Fatalf("began after an unknown one: began=%+v want number 0 of log; place=%+v err=%v", got.Began, got, err)
+		}
 	}
 }
 

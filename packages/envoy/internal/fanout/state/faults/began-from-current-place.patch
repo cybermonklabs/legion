@@ -1,16 +1,12 @@
 diff --git a/packages/envoy/internal/fanout/state/state.go b/packages/envoy/internal/fanout/state/state.go
 --- a/packages/envoy/internal/fanout/state/state.go
 +++ b/packages/envoy/internal/fanout/state/state.go
-@@ -93,10 +93,10 @@
- 	condition, _ := native.FanoutOwnerKey(slice)
- 	defer s.lock(key)()
- 	defer s.lock(condition)()
--	previous, _, err := s.ReadPlace(ctx, slice)
-+	_, _, err = s.ReadPlace(ctx, slice)
- 	switch {
- 	case err == nil:
--		place.Began = previous.Began
-+		place.Began = native.FanoutBegan{LogID: place.LogID, LogSeq: place.LogSeq}
- 	case errors.Is(err, nats.ErrKeyNotFound):
- 		place.Began = native.FanoutBegan{LogID: place.LogID, LogSeq: place.LogSeq}
+@@ -106,7 +106,7 @@
+ 	case previous.Began == nil:
+ 		place.Began, notKnown = &native.FanoutBegan{LogID: place.LogID}, true
  	default:
+-		place.Began = previous.Began
++		place.Began = &native.FanoutBegan{LogID: place.LogID, LogSeq: place.LogSeq}
+ 	}
+ 	body, err := place.Encode()
+ 	if err != nil {

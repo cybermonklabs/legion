@@ -38,27 +38,32 @@ go_test(
     ],
 )
 
+_CONTROLS = [
+    ("began-from-current-place", "TestLaterPlaceKeepsTheFirstBegan", "later place changed began:"),
+    ("began-reset-after-unknown", "TestAPlaceWithoutAReadableBeganStartsAtNumberZero", "began after an unknown one:"),
+]
+
 # keep
-go_control_run_test(
-    name = "control_began_from_current_place",
+[go_control_run_test(
+    name = "control_" + fault.replace("-", "_"),
     size = "small",
     timeout = "short",
     deadline = 60,
-    filter = "TestLaterPlaceKeepsTheFirstBegan",
+    filter = test,
     library = ":state",
-    message = "later place changed began:",
-    patch = "faults/began-from-current-place.patch",
+    message = message,
+    patch = "faults/" + fault + ".patch",
     services = [],
     target_compatible_with = ["@platforms//os:linux"],
     test = ":state_test",
-)
+) for fault, test, message in _CONTROLS]
 
 # keep
 control_inventory_test(
     name = "control_inventory_test",
     size = "small",
     timeout = "short",
-    controls = [":control_began_from_current_place"],
+    controls = [":control_" + fault.replace("-", "_") for fault, _, _ in _CONTROLS],
     patches = glob(["faults/*.patch"]),
     roots = ["packages/envoy/internal/fanout/state/faults/"],
 )
@@ -70,5 +75,5 @@ control_run_inventory_test(
     timeout = "short",
     patches = glob(["faults/*.patch"]),
     roots = ["packages/envoy/internal/fanout/state/faults/"],
-    runs = [":control_began_from_current_place"],
+    runs = [":control_" + fault.replace("-", "_") for fault, _, _ in _CONTROLS],
 )
