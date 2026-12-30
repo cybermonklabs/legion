@@ -54,13 +54,13 @@ func TestTheMigrationReadsAMemberInAPhaseAsAGateThatOpened(t *testing.T) {
 	ctx := context.Background()
 	st := preReleaseStore(t)
 	pool := st.Pool()
-	records := record.NewStore()
+	predecessor := preReleaseGateRecords{}
 	root, child := bootProject+"-3", bootProject+"-4"
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := recordtest.WriteIssue(ctx, tx, records, bootIssue(root, root, "in_progress", phase.Admitted)); err != nil {
+		if err := recordtest.WriteIssue(ctx, tx, predecessor, bootIssue(root, root, "in_progress", phase.Admitted)); err != nil {
 			return err
 		}
-		if err := seedLegacyBootIssue(ctx, tx, records, bootIssue(child, root, "in_progress", phase.Implementing)); err != nil {
+		if err := seedLegacyBootIssue(ctx, tx, predecessor, bootIssue(child, root, "in_progress", phase.Implementing)); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `insert into design_gates (issue, artifact_id, latest_version, approved_version)
