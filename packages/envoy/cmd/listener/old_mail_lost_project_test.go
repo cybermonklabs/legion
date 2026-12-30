@@ -47,10 +47,12 @@ func (r *cipherMailRig) registerAgent(t *testing.T, sessionID, token string, top
 	})), http.StatusOK, sessionID+"'s registration")
 }
 
+const refusalSettled = 2 * time.Minute
+
 func (r *cipherMailRig) loseProject(t *testing.T) {
 	t.Helper()
 	r.removeMember()
-	r.at(t, r.clock.Now().Add(projectaccess.CacheTTL))
+	r.at(t, r.clock.Now().Add(refusalSettled))
 }
 
 func (r *cipherMailRig) requireCheckedNow(t *testing.T, sessionID string) {
@@ -268,7 +270,7 @@ func loseAProjectAndRead(t *testing.T, runsOut bool) {
 
 	if runsOut {
 		_, gone := r.harness.sessions.Windows()
-		r.at(t, r.clock.Now().Add(gone+time.Second))
+		r.harness.sessionClock.StepWall(gone + time.Second)
 		for _, id := range ids {
 			if _, state := r.harness.sessions.Lookup(id); state != session.Gone {
 				t.Fatalf("%s is %s, want its entry to have run out", id, state)
@@ -399,6 +401,7 @@ func TestARoleClaimGivesAReturnedMembersAgentItsMailAgain(t *testing.T) {
 	requireStatus(t, r.claimAs(t, token, id, "mail-lost-returned"), http.StatusOK, "the role claim after the return")
 	r.requireCheckedNow(t, id)
 	private, _ := r.storeEvent(t, privEvent)
+	r.storeEvent(t, infraEvent)
 	requireFrames(t, stand.receive(t, 1), private)
 }
 
@@ -482,11 +485,13 @@ func TestAnOutsiderNeitherLearnsOfNorStopsAnAgentThatLostItsProject(t *testing.T
 		r.requireCheckedNow(t, target)
 	}
 	services := r.services(t)
-	for name, call := range map[string]func(method, path, body string) *httptest.ResponseRecorder{
-		"a caller with no token": services["open loopback"],
-		"the shared key":         services["the shared bearer"],
-		"a token for INFRA":      r.tokenReader(t, "a token for INFRA", outsider, r.mintOutsider(t, outsider, "INFRA")).call,
+	for _, caller := range []agentReader{
+		{"a caller with no token", outsider + "_open", services["open loopback"]},
+		{"the shared key", outsider + "_shared", services["the shared bearer"]},
+		r.tokenReader(t, "a token for INFRA", outsider, r.mintOutsider(t, outsider, "INFRA")),
 	} {
+		name := caller.name
+		requireStatus(t, caller.call(http.MethodPost, subscribeRoute, consumerRegistration(caller.session, "epoch-1")), http.StatusOK, name+"'s own registration")
 		tellsNothing := func(what string, answer *httptest.ResponseRecorder) {
 			t.Helper()
 			for _, text := range []string{id, agentTitle(id), agentFolder(id)} {
@@ -495,15 +500,15 @@ func TestAnOutsiderNeitherLearnsOfNorStopsAnAgentThatLostItsProject(t *testing.T
 				}
 			}
 		}
-		sent := call(http.MethodPost, publishRoute, marshalled(t, map[string]any{
-			"topic": contracts.RoleTopicPrefix + role, "source": "agent", "source_session": outsider, "message": "for a public role",
+		sent := caller.call(http.MethodPost, publishRoute, marshalled(t, map[string]any{
+			"topic": contracts.RoleTopicPrefix + role, "source": "agent", "source_session": caller.session, "message": "for a public role",
 		}))
 		requireStatus(t, sent, http.StatusOK, name+"'s message to the agent's public role")
 		tellsNothing("its message to the role", sent)
 		if got := stand.receive(t, 1)[0].item.EventID; !strings.Contains(sent.Body.String(), got) {
 			t.Errorf("the agent received %s after %s's message to its role, which answered %s", got, name, sent.Body)
 		}
-		claimed := call(http.MethodPost, "/v1/roles/set", marshalled(t, map[string]any{"session_id": outsider, "role": role, "soft": true}))
+		claimed := caller.call(http.MethodPost, "/v1/roles/set", marshalled(t, map[string]any{"session_id": caller.session, "role": role, "soft": true}))
 		requireStatus(t, claimed, http.StatusConflict, name+"'s soft claim of the agent's public role")
 		tellsNothing("its soft claim", claimed)
 	}
