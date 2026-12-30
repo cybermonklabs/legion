@@ -36,12 +36,12 @@ body: |-
   row shows that the run is not one the head waits for. It reads so too while a marker of
   `events.ci_markers`, a delivery too large to store whole, names a job on it that has no row, or a
   run on it whose first attempt has no row and that no later attempt's row leaves out. The marker
-  counts for nothing once the job's row is there or, for a run, the first attempt's row or a later
+  withholds nothing once the job's row is there or, for a run, the first attempt's row or a later
   attempt's that leaves the run out. A run with no row, job or marker of this repository leaves no
   sign in its head's `state`, and a `measured` wait can be too short there. It can be too short with
   no sign of it in `state` where a job of a run that the store holds has neither a row nor a marker,
-  and is no required check or one that the run's workflow file did not post in those days or on the
-  head: a run is not held to such a check, and is not counted where its file posted none. `checks`
+  and is no required check or one that the run's workflow file is not known to post: a run is not
+  held to such a check, and is not counted where its file is not known to post any. `checks`
   reads `not measured` for a required check so lost, unless another job of that name ran.
   `withheld_jobs` of `_completeness` can still count such a missing job, by the hour and not by the
   head. `is_open` is 1 only while a run has not completed, and a kind with no measured wait reads

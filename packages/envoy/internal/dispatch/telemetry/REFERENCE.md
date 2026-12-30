@@ -1090,7 +1090,7 @@ A job now `not read` gets its reading from the workflow file at the exact head o
 | `runner_group_name` | `String` | That runner's group. |
 | `runner_kind` | `String` | `GitHub-hosted standard` (group `GitHub Actions`), `GitHub-hosted larger` (group `proofs`), `self-hosted` (any other group), `none` (no runner took it) or `not collected` (a row of `steps_read` 0). |
 | `ran` | `UInt8` | 1 where a runner took it and it completed with an end at or after its start. |
-| `runner_wait_seconds` | `Nullable(Float64)` | Its creation to its start where it `ran`, and to its end where no runner took it. Null where a time it needs is not held or is before its creation, where its start is after its end, and where a runner had it and `ran` is 0, as where its start is not held: nothing then says when it stopped waiting. |
+| `runner_wait_seconds` | `Nullable(Float64)` | Its creation to its start where it `ran`, and to its end where no runner took it. Null where a time it needs is not held or is before its creation, where its start is after its end, and where a runner had it and `ran` is 0, as while it still runs or where its start is not held. |
 | `job_seconds` | `Nullable(Float64)` | Its start to its end where it ran (R3's time). |
 | `runner_minutes` | `Nullable(UInt64)` | The runner-minutes, each job's time rounded up to a whole minute; 0 for a job that did not run. |
 | `timed_out` | `Nullable(UInt8)` | 1 where `timeout_reading` is `timed out`, 0 where it is `not timed out`, null otherwise. |
