@@ -12,10 +12,11 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/dispatchwire/invocations"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-func (s *server) addInvocationStepsToRefusals(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
-	if route.Version != apiV2 || !keyedMethod(route) {
+func (s *server) addInvocationStepsToRefusals(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
+	if route.Version != core.ApiV2 || !core.KeyedMethod(route) {
 		return handler
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -24,7 +25,7 @@ func (s *server) addInvocationStepsToRefusals(route apiRoute, handler http.Handl
 			return
 		}
 		answer := &invocationRefusalWriter{ResponseWriter: w}
-		r = r.WithContext(context.WithValue(r.Context(), refusalCallerKey{}, new(refusalCaller)))
+		r = r.WithContext(context.WithValue(r.Context(), core.RefusalCallerKey{}, new(core.RefusalCaller)))
 		handler(answer, r)
 		if answer.holding {
 			if body, added := s.withInvocationRefusalSteps(r, answer.body, "", ""); added {
@@ -33,25 +34,6 @@ func (s *server) addInvocationStepsToRefusals(route apiRoute, handler http.Handl
 			}
 			_ = answer.release()
 		}
-	}
-}
-
-type refusalCallerKey struct{}
-
-type refusalCaller struct {
-	caller resolvedCaller
-	known  bool
-}
-
-func noteRefusalCaller(ctx context.Context, caller resolvedCaller) {
-	if noted, ok := ctx.Value(refusalCallerKey{}).(*refusalCaller); ok && !noted.known && caller.err == nil {
-		noted.caller, noted.known = caller, true
-	}
-}
-
-func noteLimitedCaller(r *http.Request) {
-	if caller, ok := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); ok {
-		noteRefusalCaller(r.Context(), caller)
 	}
 }
 
@@ -84,7 +66,7 @@ func (w *invocationRefusalWriter) Write(body []byte) (int, error) {
 	if !w.holding {
 		return w.ResponseWriter.Write(body)
 	}
-	if len(body) >= keyedAnswerKept-len(w.body) {
+	if len(body) >= core.KeyedAnswerKept-len(w.body) {
 		if err := w.release(); err != nil {
 			return 0, err
 		}
@@ -121,17 +103,17 @@ func (w *invocationRefusalWriter) Flush() { _ = w.FlushError() }
 
 func (w *invocationRefusalWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
-func (s *server) enrichInvocationRefusal(r *http.Request, answer *keyedAnswer, generation string) {
-	if answer.passed || answer.finalStatus() < http.StatusBadRequest || answer.finalStatus() >= 600 ||
+func (s *server) enrichInvocationRefusal(r *http.Request, answer *core.KeyedAnswer, generation string) {
+	if answer.Passed || answer.FinalStatus() < http.StatusBadRequest || answer.FinalStatus() >= 600 ||
 		!invocationRefusalJSON(answer.Header()) {
 		return
 	}
 	excludeKey := ""
-	if key, present, err := requestKeyHeader(r); present && err == nil {
-		excludeKey = key.logical
+	if key, present, err := core.RequestKeyHeader(r); present && err == nil {
+		excludeKey = key.Logical
 	}
-	if body, added := s.withInvocationRefusalSteps(r, answer.body.Bytes(), excludeKey, generation); added {
-		answer.body = *bytes.NewBuffer(body)
+	if body, added := s.withInvocationRefusalSteps(r, answer.Body.Bytes(), excludeKey, generation); added {
+		answer.Body = *bytes.NewBuffer(body)
 		answer.Header().Set("Content-Length", strconv.Itoa(len(body)))
 	}
 }
@@ -145,7 +127,7 @@ func invocationRefusalJSON(header http.Header) bool {
 }
 
 func (s *server) withInvocationRefusalSteps(r *http.Request, body []byte, excludeKey, generation string) ([]byte, bool) {
-	if len(body) >= keyedAnswerKept || s.deps.Store == nil || s.deps.Store.Pool == nil {
+	if len(body) >= core.KeyedAnswerKept || s.Deps.Store == nil || s.Deps.Store.Pool == nil {
 		return nil, false
 	}
 	var members map[string]json.RawMessage
@@ -159,13 +141,13 @@ func (s *server) withInvocationRefusalSteps(r *http.Request, body []byte, exclud
 	if err != nil || input == nil {
 		return nil, false
 	}
-	noted, ok := r.Context().Value(refusalCallerKey{}).(*refusalCaller)
-	if !ok || !noted.known {
+	noted, ok := r.Context().Value(core.RefusalCallerKey{}).(*core.RefusalCaller)
+	if !ok || !noted.Known {
 		return nil, false
 	}
-	ctx, cancel := s.clock().WithTimeout(context.WithoutCancel(r.Context()), keyedBookkeeping)
+	ctx, cancel := s.Clock().WithTimeout(context.WithoutCancel(r.Context()), core.KeyedBookkeeping)
 	defer cancel()
-	steps, err := s.durableInvocationSteps(ctx, requestKeyLogin(noted.caller.actor, noted.caller.human), input, generation)
+	steps, err := s.durableInvocationSteps(ctx, requestKeyLogin(noted.Caller.Actor, noted.Caller.Human), input, generation)
 	if err != nil {
 		slog.ErrorContext(ctx, "dispatch: read durable invocation steps for a refusal", "error", err)
 		return nil, false

@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -33,7 +34,7 @@ func invocationOf(r *http.Request) *invocationInput {
 }
 
 func parseInvocation(r *http.Request) (*invocationInput, error) {
-	if requestAPIVersion(r) != apiV2 {
+	if core.RequestAPIVersion(r) != core.ApiV2 {
 		return nil, nil
 	}
 	ids := r.Header.Values(contracts.DispatchInvocationIDHeader)
@@ -41,14 +42,14 @@ func parseInvocation(r *http.Request) (*invocationInput, error) {
 	if len(ids) == 0 && len(digests) == 0 {
 		return nil, nil
 	}
-	invalid := errorf(apicode.KeyInvalid,
+	invalid := core.Errorf(apicode.KeyInvalid,
 		"%s and %s must each be sent once with a valid %s; the invocation id is 1 to %d letters, digits, '.', '_', ':' or '-', and its digest is exactly 64 ASCII hexadecimal digits",
 		contracts.DispatchInvocationIDHeader, contracts.DispatchInvocationDigestHeader,
 		contracts.IdempotencyKeyHeader, contracts.IdempotencyKeyMax)
-	if len(ids) != 1 || len(digests) != 1 || !requestKeyPattern.MatchString(ids[0]) || !validInvocationDigest(digests[0]) {
+	if len(ids) != 1 || len(digests) != 1 || !core.RequestKeyPattern.MatchString(ids[0]) || !validInvocationDigest(digests[0]) {
 		return nil, invalid
 	}
-	if _, present, err := requestKeyHeader(r); !present || err != nil {
+	if _, present, err := core.RequestKeyHeader(r); !present || err != nil {
 		return nil, invalid
 	}
 	return &invocationInput{id: ids[0], digest: digests[0]}, nil
@@ -68,7 +69,7 @@ func validInvocationDigest(digest string) bool {
 }
 
 func invocationDigestReused(id string) error {
-	return errorf(apicode.KeyReused,
+	return core.Errorf(apicode.KeyReused,
 		"%s %q was already bound to a different digest; this request was not run: changed invocation inputs need a new invocation id",
 		contracts.DispatchInvocationIDHeader, id)
 }
@@ -78,7 +79,7 @@ func (s *server) resolveInvocationKey(ctx context.Context, owner string, input *
 		return logicalKey, true, nil
 	}
 	var generation, digest string
-	err = s.deps.Store.Pool.QueryRow(ctx, `
+	err = s.Deps.Store.Pool.QueryRow(ctx, `
 		select generation::text, digest from request_invocations
 		where login = $1 and invocation_id = $2
 		  and created_at >= statement_timestamp() - make_interval(secs => $3)
@@ -95,9 +96,9 @@ func (s *server) resolveInvocationKey(ctx context.Context, owner string, input *
 	return "/" + generation + "/" + logicalKey, true, nil
 }
 
-func (s *server) claimInvocationStep(ctx context.Context, owner string, input *invocationInput, logicalKey, requestDigest, method, path string) (claim requestKeyClaim, inserted bool, err error) {
+func (s *server) claimInvocationStep(ctx context.Context, owner string, input *invocationInput, logicalKey, requestDigest, method, path string) (claim core.RequestKeyClaim, inserted bool, err error) {
 	ctx = store.WithoutBeforeCommit(ctx)
-	tx, err := s.deps.Store.Pool.Begin(ctx)
+	tx, err := s.Deps.Store.Pool.Begin(ctx)
 	if err != nil {
 		return claim, false, fmt.Errorf("begin an invocation step claim: %w", err)
 	}
@@ -146,19 +147,19 @@ func (s *server) claimInvocationStep(ctx context.Context, owner string, input *i
 	} else if err != nil {
 		return claim, false, fmt.Errorf("bind an invocation: %w", err)
 	}
-	claim = requestKeyClaim{login: owner, key: "/" + generation + "/" + logicalKey, logical: logicalKey, generation: generation}
+	claim = core.RequestKeyClaim{Login: owner, Key: "/" + generation + "/" + logicalKey, Logical: logicalKey, Generation: generation}
 	err = tx.QueryRow(ctx, `
 		insert into request_keys (login, idempotency_key, request_digest, method, path, created_at, leased_at)
 		values ($1, $2, $3, $4, $5, statement_timestamp(), statement_timestamp())
 		on conflict do nothing
 		returning attempt, created_at
-	`, owner, claim.key, requestDigest, method, path).Scan(&claim.attempt, &claim.createdAt)
+	`, owner, claim.Key, requestDigest, method, path).Scan(&claim.Attempt, &claim.CreatedAt)
 	if err == nil {
 		inserted = true
 		if _, err := tx.Exec(ctx, `
 			insert into request_invocation_steps (login, generation, step_key, physical_key)
 			values ($1, $2::uuid, $3, $4)
-		`, owner, generation, logicalKey, claim.key); err != nil {
+		`, owner, generation, logicalKey, claim.Key); err != nil {
 			return claim, false, fmt.Errorf("bind an invocation step to its request key: %w", err)
 		}
 	} else if !errors.Is(err, pgx.ErrNoRows) {

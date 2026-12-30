@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -19,7 +20,7 @@ func (s *server) withinGoingRun(handler http.HandlerFunc, keyed bool) http.Handl
 			handler(w, r)
 			return
 		}
-		actor, human, ok := s.admittedCaller(w, r)
+		actor, human, ok := s.AdmittedCaller(w, r)
 		if !ok {
 			return
 		}
@@ -29,7 +30,7 @@ func (s *server) withinGoingRun(handler http.HandlerFunc, keyed bool) http.Handl
 				writeGoingRequestNotFound(w, r)
 				return
 			}
-			key, present, err := requestKeyHeader(r)
+			key, present, err := core.RequestKeyHeader(r)
 			if !present || err != nil {
 				writeGoingRequestNotFound(w, r)
 				return
@@ -37,13 +38,13 @@ func (s *server) withinGoingRun(handler http.HandlerFunc, keyed bool) http.Handl
 			login := requestKeyLogin(actor, human)
 			invocation, err := parseInvocation(r)
 			if err != nil {
-				s.writeHandlerError(w, r, err)
+				s.WriteHandlerError(w, r, err)
 				return
 			}
-			storageKey, found, err := s.resolveInvocationKey(ctx, login, invocation, key.logical)
+			storageKey, found, err := s.resolveInvocationKey(ctx, login, invocation, key.Logical)
 			if err != nil {
-				key.echo(w)
-				s.writeHandlerError(w, r, err)
+				key.Echo(w)
+				s.WriteHandlerError(w, r, err)
 				return
 			}
 			if !found {
@@ -71,7 +72,7 @@ func (s *server) withinGoingRun(handler http.HandlerFunc, keyed bool) http.Handl
 			return
 		}
 		if err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		if !live || !goingRunIsTheCallers(author, actor) {

@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/invocations"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 const (
@@ -25,34 +26,34 @@ type invocationReadV2Query struct {
 }
 
 func (s *server) getInvocationV2(w http.ResponseWriter, r *http.Request) {
-	actor, human, ok := s.admittedCaller(w, r)
+	actor, human, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
 	}
 	id := r.PathValue("id")
-	if !requestKeyPattern.MatchString(id) {
-		writeError(w, r, apicode.KeyInvalid, fmt.Sprintf("the invocation id must be 1 to %d letters, digits, '.', '_', ':' or '-'",
+	if !core.RequestKeyPattern.MatchString(id) {
+		core.WriteError(w, r, apicode.KeyInvalid, fmt.Sprintf("the invocation id must be 1 to %d letters, digits, '.', '_', ':' or '-'",
 			contracts.IdempotencyKeyMax))
 		return
 	}
-	requested := v2Query[invocationReadV2Query](r).StepKey
-	if len(requested) > maxListLimit {
-		writeError(w, r, apicode.InvalidQuery, fmt.Sprintf("step_key names at most %d values (%d named)", maxListLimit, len(requested)))
+	requested := core.V2Query[invocationReadV2Query](r).StepKey
+	if len(requested) > core.MaxListLimitForAPI {
+		core.WriteError(w, r, apicode.InvalidQuery, fmt.Sprintf("step_key names at most %d values (%d named)", core.MaxListLimitForAPI, len(requested)))
 		return
 	}
 	for _, key := range requested {
-		if !requestKeyPattern.MatchString(key) {
-			writeError(w, r, apicode.KeyInvalid, fmt.Sprintf("each step_key must be 1 to %d letters, digits, '.', '_', ':' or '-'",
+		if !core.RequestKeyPattern.MatchString(key) {
+			core.WriteError(w, r, apicode.KeyInvalid, fmt.Sprintf("each step_key must be 1 to %d letters, digits, '.', '_', ':' or '-'",
 				contracts.IdempotencyKeyMax))
 			return
 		}
 	}
 	digest, steps, err := s.readInvocationSteps(r.Context(), requestKeyLogin(actor, human), id, nil)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, invocations.Response{ID: id, Digest: digest, Steps: unionInvocationSteps(steps, requested)})
+	core.WriteJSON(w, http.StatusOK, invocations.Response{ID: id, Digest: digest, Steps: unionInvocationSteps(steps, requested)})
 }
 
 func invocationStepState(status *int, liveLease, hasRecovery, committed bool) string {
@@ -73,7 +74,7 @@ func invocationStepState(status *int, liveLease, hasRecovery, committed bool) st
 type invocationBinding struct{ digest, generation string }
 
 func (s *server) readInvocationSteps(ctx context.Context, owner, id string, refused *invocationBinding) (*string, []invocations.Step, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, `
+	rows, err := s.Deps.Store.Pool.Query(ctx, `
 		select i.digest, i.generation::text, step.step_key, step.status, coalesce(step.live_lease, false),
 		       coalesce(step.has_recovery, false), coalesce(step.committed, false)
 		from request_invocations i

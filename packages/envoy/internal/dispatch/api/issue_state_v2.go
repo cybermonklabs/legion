@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -31,30 +32,30 @@ const (
 )
 
 func (s *server) putIssueStateV2(w http.ResponseWriter, r *http.Request) {
-	input, ok := v2BodyArm(r).(issues.StateInput)
+	input, ok := core.V2BodyArm(r).(issues.StateInput)
 	if !ok {
-		s.writeHandlerError(w, r, errorf(apicode.StateInvalid, "state must be one of %s", strings.Join(model.IssueStatuses, ", ")))
+		s.WriteHandlerError(w, r, core.Errorf(apicode.StateInvalid, "state must be one of %s", strings.Join(model.IssueStatuses, ", ")))
 		return
 	}
-	writer, err := s.requestWriter(r, issueStateActor(input.Actor))
+	writer, err := s.RequestWriter(r, issueStateActor(input.Actor))
 	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+		s.WriteAuthenticationError(w, r, err)
 		return
 	}
 	change, reason, err := parseIssueState(input)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	run := &issueStateRun{
 		server: s, key: r.PathValue("key"), change: change, reason: reason, writer: writer,
-		callerName:  statusChangeCallerName(writer.actor),
-		outliving:   outlivingTheClient(r),
-		adviceRoute: routeName(r.Context()),
+		callerName:  statusChangeCallerName(writer.Actor),
+		outliving:   core.OutlivingTheClient(r),
+		adviceRoute: core.RouteName(r.Context()),
 	}
 	answer, err := run.write(r.Context())
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	s.writeStatusChangeAnswer(w, r, answer)
@@ -80,23 +81,23 @@ func issueStateActor(sent *issues.Actor) *model.Actor {
 	return &actor
 }
 
-func parseIssueState(input issues.StateInput) (statusChange, *string, error) {
-	change, err := parseStatusChange(statusChangeInput{
+func parseIssueState(input issues.StateInput) (core.StatusChange, *string, error) {
+	change, err := core.ParseStatusChange(core.StatusChangeInput{
 		Status: input.State, IncludeChildren: input.IncludeChildren, UnlinkChildren: input.UnlinkChildren,
 		IncludeParent: input.IncludeParent, DryRun: input.DryRun, ExpectedSeq: input.ExpectedSeq,
 	})
 	if err != nil {
-		return statusChange{}, nil, err
+		return core.StatusChange{}, nil, err
 	}
 	if input.Reason == nil {
 		return change, nil, nil
 	}
-	note := createMessageInput{Body: *input.Reason}
-	if _, err := validateCreateMessage(&note); err != nil {
-		return statusChange{}, nil, err
+	note := core.CreateMessageInput{Body: *input.Reason}
+	if _, err := core.ValidateCreateMessage(&note); err != nil {
+		return core.StatusChange{}, nil, err
 	}
 	if length := text.Units16(note.Body); length > contracts.DispatchEventBodyMax {
-		return statusChange{}, nil, capExceededError("reason", length, contracts.DispatchEventBodyMax)
+		return core.StatusChange{}, nil, core.CapExceededError("reason", length, contracts.DispatchEventBodyMax)
 	}
 	return change, &note.Body, nil
 }
@@ -104,17 +105,17 @@ func parseIssueState(input issues.StateInput) (statusChange, *string, error) {
 type issueStateRun struct {
 	server      *server
 	key         string
-	change      statusChange
+	change      core.StatusChange
 	reason      *string
-	writer      issueWriter
+	writer      core.IssueWriter
 	callerName  string
 	outliving   context.Context
 	adviceRoute string
 }
 
 type issueStateCheck struct {
-	read       *closeCheckRead
-	projection *issueStateVerification
+	read       *core.CloseCheckRead
+	projection *core.IssueStateVerification
 }
 
 type issueStatePreparation struct {
@@ -127,13 +128,13 @@ type issueStatePreparation struct {
 }
 
 type issueStateDiscovery struct {
-	projections map[string]*issueStateVerification
+	projections map[string]*core.IssueStateVerification
 	keys        []string
 }
 
-func (run *issueStateRun) write(ctx context.Context) (statusChangeAnswer, error) {
+func (run *issueStateRun) write(ctx context.Context) (core.StatusChangeAnswer, error) {
 	preparation := &issueStatePreparation{
-		reading:  run.change.status == "done",
+		reading:  run.change.Status == "done",
 		failures: make(map[string]int), deadline: make(map[string]time.Time), checks: make(map[string]issueStateCheck),
 	}
 	contentions, checkAttempts := 0, 0
@@ -147,38 +148,38 @@ func (run *issueStateRun) write(ctx context.Context) (statusChangeAnswer, error)
 		case errors.As(err, &failed):
 			document := failed.Snapshot.DocumentID()
 			preparation.failures[document]++
-			if preparation.failures[document] >= issueStateSettleAttempts || !run.server.clock().Now().Before(preparation.deadline[preparation.issue]) {
+			if preparation.failures[document] >= issueStateSettleAttempts || !run.server.Clock().Now().Before(preparation.deadline[preparation.issue]) {
 				preparation.deferred = append(preparation.deferred, failed.Snapshot)
-			} else if err := run.server.clock().Sleep(ctx, min(issueStateSettleRetryPause, preparation.deadline[preparation.issue].Sub(run.server.clock().Now()))); err != nil {
-				return statusChangeAnswer{}, err
+			} else if err := run.server.Clock().Sleep(ctx, min(issueStateSettleRetryPause, preparation.deadline[preparation.issue].Sub(run.server.Clock().Now()))); err != nil {
+				return core.StatusChangeAnswer{}, err
 			}
 			continue
-		case errors.Is(err, errIssueStatePlanMoved):
+		case errors.Is(err, core.ErrIssueStatePlanMoved):
 			contentions++
-			if contentions >= parentLockAttempts {
-				return statusChangeAnswer{}, errorf(apicode.ParentContended,
+			if contentions >= core.ParentLockAttempts {
+				return core.StatusChangeAnswer{}, core.Errorf(apicode.ParentContended,
 					"the issues that the state write of %s changes moved while it waited to lock them; read the issue and retry", run.key)
 			}
 			continue
-		case errors.Is(err, errStaleCloseChecks):
+		case errors.Is(err, core.ErrStaleCloseChecks):
 			preparation.checks, preparation.reading = make(map[string]issueStateCheck), true
 		case err != nil && preparation.reading:
 			preparation.reading = false
 		case err != nil:
-			return statusChangeAnswer{}, err
+			return core.StatusChangeAnswer{}, err
 		}
 		if discovery == nil {
 			continue
 		}
 		checkAttempts++
-		if checkAttempts > closeCheckAttempts {
-			return statusChangeAnswer{}, closeCheckInputsChanged(run.key)
+		if checkAttempts > core.CloseCheckAttempts {
+			return core.StatusChangeAnswer{}, core.CloseCheckInputsChanged(run.key)
 		}
 		for _, key := range discovery.keys {
 			projection := discovery.projections[key]
-			read, err := run.server.readProjectedCloseChecks(ctx, key, nil, run.change.dryRun, projection)
+			read, err := run.server.ReadProjectedCloseChecks(ctx, key, nil, run.change.DryRun, projection)
 			if err != nil {
-				return statusChangeAnswer{}, err
+				return core.StatusChangeAnswer{}, err
 			}
 			preparation.checks[key] = issueStateCheck{read: read, projection: projection}
 		}
@@ -186,50 +187,48 @@ func (run *issueStateRun) write(ctx context.Context) (statusChangeAnswer, error)
 	}
 }
 
-var errIssueStatePlanMoved = errors.New("the atomic issue-state plan needs different locks")
-
 type issueStatePlan struct {
 	plan     statusChangePlan
-	joined   *issueWriteTransaction
+	joined   *core.IssueWriteTransaction
 	noOp     bool
-	message  *storedMessagePlan
-	summary  *preparedIssueComment
-	results  []issueWriteResult
+	message  *core.StoredMessagePlan
+	summary  *core.PreparedIssueComment
+	results  []core.IssueWriteResult
 	checks   map[string]issueStateCheck
 	appended []*model.Event
 	displays map[string][]string
-	answer   statusChangeAnswer
-	sweeps   []issueStateSweep
+	answer   core.StatusChangeAnswer
+	sweeps   []core.IssueStateSweep
 }
 
 func (run *issueStateRun) attempt(
 	ctx context.Context, preparation *issueStatePreparation,
-) (statusChangeAnswer, *issueStateDiscovery, error) {
+) (core.StatusChangeAnswer, *issueStateDiscovery, error) {
 	s := run.server
-	pool, err := s.readyPool()
+	pool, err := s.ReadyPool()
 	if err != nil {
-		return statusChangeAnswer{}, nil, err
+		return core.StatusChangeAnswer{}, nil, err
 	}
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
-		return statusChangeAnswer{}, nil, err
+		return core.StatusChangeAnswer{}, nil, err
 	}
 	defer tx.Rollback(ctx)
-	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
+	documentCtx, ledger := s.Deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
 	planned, discovery, err := run.plan(ctx, documentCtx, tx, ledger, preparation)
 	if err != nil || discovery != nil {
-		return statusChangeAnswer{}, discovery, err
+		return core.StatusChangeAnswer{}, discovery, err
 	}
 	if planned.noOp {
-		return statusChangeAnswer{Issue: planned.plan.named, Changed: []statusChangeEntry{}}, nil, nil
+		return core.StatusChangeAnswer{Issue: planned.plan.named, Changed: []core.StatusChangeEntry{}}, nil, nil
 	}
-	if run.change.dryRun {
+	if run.change.DryRun {
 		return planned.plan.dryRunAnswer(), nil, nil
 	}
 	answer, err := run.apply(ctx, documentCtx, tx, ledger, planned)
 	if err != nil {
-		return statusChangeAnswer{}, nil, err
+		return core.StatusChangeAnswer{}, nil, err
 	}
 	run.publish(ctx, planned)
 	return answer, nil, nil
@@ -239,92 +238,92 @@ func (run *issueStateRun) plan(
 	ctx, documentCtx context.Context, tx pgx.Tx, ledger *docs.Ledger, preparation *issueStatePreparation,
 ) (*issueStatePlan, *issueStateDiscovery, error) {
 	s, change := run.server, run.change
-	read, err := readStatusChange(ctx, tx, run.key, change)
+	read, err := core.ReadStatusChange(ctx, tx, run.key, change)
 	if err != nil {
 		return nil, nil, issueStateReadError(run.key, err)
 	}
-	provenSessions, err := run.readProvenSessions(ctx, tx, preparation, read.steps(change))
+	provenSessions, err := run.readProvenSessions(ctx, tx, preparation, read.Steps(change))
 	if err != nil {
 		return nil, nil, err
 	}
-	dependencies, err := run.lockDependencies(ctx, tx, preparation, read.steps(change))
+	dependencies, err := run.lockDependencies(ctx, tx, preparation, read.Steps(change))
 	if err != nil {
 		return nil, nil, err
 	}
 	if len(dependencies) != 0 {
-		if read, err = readStatusChange(ctx, tx, run.key, change); err != nil {
+		if read, err = core.ReadStatusChange(ctx, tx, run.key, change); err != nil {
 			return nil, nil, issueStateReadError(run.key, err)
 		}
 	}
-	held, _, err := issueStateLockKeys(ctx, tx, read.steps(change))
+	held, _, err := issueStateLockKeys(ctx, tx, read.Steps(change))
 	if err != nil {
 		return nil, nil, err
 	}
 	if err := lockIssueWriteOwners(ctx, tx, held); err != nil {
 		return nil, nil, err
 	}
-	again, err := readStatusChange(ctx, tx, run.key, change)
+	again, err := core.ReadStatusChange(ctx, tx, run.key, change)
 	if err != nil {
 		return nil, nil, issueStateReadError(run.key, err)
 	}
-	keys, chains, err := issueStateLockKeys(ctx, tx, again.steps(change))
+	keys, chains, err := issueStateLockKeys(ctx, tx, again.Steps(change))
 	if err != nil {
 		return nil, nil, err
 	}
 	for _, key := range keys {
 		if _, found := slices.BinarySearch(held, key); !found {
-			return nil, nil, errIssueStatePlanMoved
+			return nil, nil, core.ErrIssueStatePlanMoved
 		}
 	}
-	needed, err := run.dependencyProjects(ctx, tx, preparation, again.steps(change))
+	needed, err := run.dependencyProjects(ctx, tx, preparation, again.Steps(change))
 	if err != nil {
 		return nil, nil, err
 	}
 	for _, project := range needed {
 		if _, locked := slices.BinarySearch(dependencies, project); !locked {
-			return nil, nil, errIssueStatePlanMoved
+			return nil, nil, core.ErrIssueStatePlanMoved
 		}
 	}
-	named, err := s.loadIssue(ctx, tx, run.key)
+	named, err := s.LoadIssue(ctx, tx, run.key)
 	if err != nil {
 		return nil, nil, err
 	}
-	if run.writer.callerProject != "" {
-		project, private, err := issueProject(ctx, tx, run.key)
+	if run.writer.CallerProject != "" {
+		project, private, err := core.IssueProject(ctx, tx, run.key)
 		if err != nil {
 			return nil, nil, err
 		}
-		if project == "" || !access.CredentialCovers(listedCredential(ctx, run.writer.callerProject), project, private) {
-			return nil, nil, outsideProjectScopeError(run.writer.callerProject)
+		if project == "" || !access.CredentialCovers(core.ListedCredential(ctx, run.writer.CallerProject), project, private) {
+			return nil, nil, core.OutsideProjectScopeError(run.writer.CallerProject)
 		}
 	}
-	if change.expectedSeq != nil && *change.expectedSeq != int64(named.LastSeq) {
-		return nil, nil, errIssueChanged()
+	if change.ExpectedSeq != nil && *change.ExpectedSeq != int64(named.LastSeq) {
+		return nil, nil, core.ErrIssueChanged()
 	}
-	steps, writes, err := visibleStatusChangeSteps(ctx, tx, run.writer, again, again.steps(change))
+	steps, writes, err := visibleStatusChangeSteps(ctx, tx, run.writer, again, again.Steps(change))
 	if err != nil {
 		return nil, nil, err
 	}
 	if provenSessions != nil {
 		for _, step := range steps {
-			if _, read := provenSessions[step.project]; !read {
-				return nil, nil, errIssueStatePlanMoved
+			if _, read := provenSessions[step.Project]; !read {
+				return nil, nil, core.ErrIssueStatePlanMoved
 			}
 		}
 	}
-	if named.Status == change.status && !slices.ContainsFunc(steps, func(step statusChangeStep) bool {
-		return step.key != run.key && (step.changesParent() || step.changesStatus())
+	if named.Status == change.Status && !slices.ContainsFunc(steps, func(step core.StatusChangeStep) bool {
+		return step.Key != run.key && (step.ChangesParent() || step.ChangesStatus())
 	}) {
 		setter, err := latestIssueStatusSetter(ctx, tx, run.key)
 		if err != nil {
 			return nil, nil, err
 		}
-		if setter != nil && setter.SameAs(run.writer.actor) {
+		if setter != nil && setter.SameAs(run.writer.Actor) {
 			return &issueStatePlan{plan: statusChangePlan{named: named}, noOp: true}, nil, nil
 		}
 	}
-	if named.ClosedAt != nil && change.status == "done" {
-		return nil, nil, errorf(apicode.IssueClosed, "issue is closed")
+	if named.ClosedAt != nil && change.Status == "done" {
+		return nil, nil, core.Errorf(apicode.IssueClosed, "issue is closed")
 	}
 	plan, err := s.judgeStatusChangePlan(ctx, tx, named, change, run.writer, steps, writes, nil)
 	if err != nil {
@@ -333,49 +332,49 @@ func (run *issueStateRun) plan(
 	if plan.conflict != nil {
 		return nil, nil, plan.conflict
 	}
-	joined := &issueWriteTransaction{
-		plan: writes, chains: chains, owners: held,
-		projected: make(map[string][]model.Ask), named: run.key, reason: run.reason,
-		dependencies: dependencies, provenSessions: provenSessions,
+	joined := &core.IssueWriteTransaction{
+		Plan: writes, Chains: chains, Owners: held,
+		Projected: make(map[string][]model.Ask), Named: run.key, Reason: run.reason,
+		Dependencies: dependencies, ProvenSessions: provenSessions,
 	}
 	planned := &issueStatePlan{
 		plan: plan, joined: joined, checks: preparation.checks,
-		displays: make(map[string][]string), sweeps: []issueStateSweep{},
+		displays: make(map[string][]string), sweeps: []core.IssueStateSweep{},
 	}
-	discovery := &issueStateDiscovery{projections: make(map[string]*issueStateVerification)}
+	discovery := &issueStateDiscovery{projections: make(map[string]*core.IssueStateVerification)}
 	for _, step := range steps {
-		if !step.changesStatus() || *step.statusAfter != "done" {
+		if !step.ChangesStatus() || *step.StatusAfter != "done" {
 			continue
 		}
-		var projection *issueStateVerification
-		if !change.dryRun {
-			preparation.issue = step.key
-			if _, set := preparation.deadline[step.key]; !set {
-				preparation.deadline[step.key] = s.clock().Now().Add(issueStateSettleBudget)
+		var projection *core.IssueStateVerification
+		if !change.DryRun {
+			preparation.issue = step.Key
+			if _, set := preparation.deadline[step.Key]; !set {
+				preparation.deadline[step.Key] = s.Clock().Now().Add(issueStateSettleBudget)
 			}
-			projected, err := s.deps.Docs.PrepareIssueClose(documentCtx, step.key, preparation.deferred)
+			projected, err := s.Deps.Docs.PrepareIssueClose(documentCtx, step.Key, preparation.deferred)
 			if err != nil {
 				return nil, nil, err
 			}
-			joined.projected[step.key] = projected
-			projection, err = s.preparedIssueVerification(ctx, tx, ledger, step.key)
+			joined.Projected[step.Key] = projected
+			projection, err = s.preparedIssueVerification(ctx, tx, ledger, step.Key)
 			if err != nil {
 				return nil, nil, err
 			}
 		}
-		checked, held := preparation.checks[step.key]
+		checked, held := preparation.checks[step.Key]
 		if !held || !sameIssueStateVerification(checked.projection, projection) {
-			discovery.projections[step.key] = projection
-			discovery.keys = append(discovery.keys, step.key)
+			discovery.projections[step.Key] = projection
+			discovery.keys = append(discovery.keys, step.Key)
 		}
 	}
 	if len(discovery.projections) != 0 {
 		return nil, discovery, nil
 	}
-	if change.dryRun {
+	if change.DryRun {
 		for _, step := range steps {
-			if checked, held := preparation.checks[step.key]; held {
-				if _, err := s.confirmCloseCheckRead(ctx, tx, step.key, checked.read); err != nil {
+			if checked, held := preparation.checks[step.Key]; held {
+				if _, err := s.ConfirmCloseCheckRead(ctx, tx, step.Key, checked.read); err != nil {
 					return nil, nil, err
 				}
 			}
@@ -386,34 +385,34 @@ func (run *issueStateRun) plan(
 
 func issueStateReadError(key string, err error) error {
 	if errors.Is(err, pgx.ErrNoRows) {
-		return errorf(apicode.IssueNotFound, "no issue %s", key)
+		return core.Errorf(apicode.IssueNotFound, "no issue %s", key)
 	}
 	return err
 }
 
 func (run *issueStateRun) dependencyProjects(
-	ctx context.Context, tx pgx.Tx, preparation *issueStatePreparation, steps []statusChangeStep,
+	ctx context.Context, tx pgx.Tx, preparation *issueStatePreparation, steps []core.StatusChangeStep,
 ) ([]string, error) {
-	if run.change.dryRun || preparation.reading {
+	if run.change.DryRun || preparation.reading {
 		return nil, nil
 	}
 	keys := make([]string, len(steps))
 	for i, step := range steps {
-		keys[i] = step.key
+		keys[i] = step.Key
 	}
-	rows, err := readIssueWriteRows(ctx, tx, keys)
+	rows, err := core.ReadIssueWriteRows(ctx, tx, keys)
 	if err != nil {
 		return nil, err
 	}
 	var projects []string
 	for _, step := range steps {
-		row, found := rows[step.key]
+		row, found := rows[step.Key]
 		if !found {
 			continue
 		}
-		open := row.status != "done" && !row.closed
-		if step.reparent || step.statusAfter != nil && statusWriteLocksDependencies(row.status, open, *step.statusAfter) {
-			projects = append(projects, row.project)
+		open := row.Status != "done" && !row.Closed
+		if step.Reparent || step.StatusAfter != nil && core.StatusWriteLocksDependencies(row.Status, open, *step.StatusAfter) {
+			projects = append(projects, row.Project)
 		}
 	}
 	slices.Sort(projects)
@@ -421,27 +420,27 @@ func (run *issueStateRun) dependencyProjects(
 }
 
 func (run *issueStateRun) readProvenSessions(
-	ctx context.Context, tx pgx.Tx, preparation *issueStatePreparation, steps []statusChangeStep,
+	ctx context.Context, tx pgx.Tx, preparation *issueStatePreparation, steps []core.StatusChangeStep,
 ) (map[string]bool, error) {
-	if run.change.dryRun || preparation.reading {
+	if run.change.DryRun || preparation.reading {
 		return nil, nil
 	}
 	keys := make([]string, len(steps))
 	for i, step := range steps {
-		keys[i] = step.key
+		keys[i] = step.Key
 	}
-	rows, err := readIssueWriteRows(ctx, tx, keys)
+	rows, err := core.ReadIssueWriteRows(ctx, tx, keys)
 	if err != nil {
 		return nil, err
 	}
 	projects := make([]string, 0, len(rows))
 	for _, row := range rows {
-		projects = append(projects, row.project)
+		projects = append(projects, row.Project)
 	}
 	slices.Sort(projects)
 	settings := make(map[string]bool, 1)
 	for _, project := range slices.Compact(projects) {
-		if settings[project], err = readProvenSessionsShared(ctx, tx, project); err != nil {
+		if settings[project], err = core.ReadProvenSessionsShared(ctx, tx, project); err != nil {
 			return nil, err
 		}
 	}
@@ -449,7 +448,7 @@ func (run *issueStateRun) readProvenSessions(
 }
 
 func (run *issueStateRun) lockDependencies(
-	ctx context.Context, tx pgx.Tx, preparation *issueStatePreparation, steps []statusChangeStep,
+	ctx context.Context, tx pgx.Tx, preparation *issueStatePreparation, steps []core.StatusChangeStep,
 ) ([]string, error) {
 	projects, err := run.dependencyProjects(ctx, tx, preparation, steps)
 	if err != nil || len(projects) == 0 {
@@ -460,29 +459,29 @@ func (run *issueStateRun) lockDependencies(
 		return nil, err
 	}
 	for _, project := range ordered {
-		if err := lockProjectIssueDependencies(ctx, tx, project); err != nil {
+		if err := core.LockProjectIssueDependencies(ctx, tx, project); err != nil {
 			return nil, err
 		}
 	}
-	if err := lockDeploymentIssueDependencies(ctx, tx); err != nil {
+	if err := core.LockDeploymentIssueDependencies(ctx, tx); err != nil {
 		return nil, err
 	}
 	return projects, nil
 }
 
-func issueStateLockKeys(ctx context.Context, tx pgx.Tx, steps []statusChangeStep) ([]string, map[string][]string, error) {
+func issueStateLockKeys(ctx context.Context, tx pgx.Tx, steps []core.StatusChangeStep) ([]string, map[string][]string, error) {
 	keys := issueWriteLocks(steps)
 	chains := make(map[string][]string, len(steps))
 	var blockers []string
 	for _, step := range steps {
-		chain, err := refs.IssueAncestors(ctx, tx, step.key)
+		chain, err := refs.IssueAncestors(ctx, tx, step.Key)
 		if err != nil {
 			return nil, nil, err
 		}
-		chains[step.key] = chain
+		chains[step.Key] = chain
 		keys = append(keys, chain...)
-		if step.reparent {
-			below, err := refs.IssueInheritingDescendantRows(ctx, tx, step.key)
+		if step.Reparent {
+			below, err := refs.IssueInheritingDescendantRows(ctx, tx, step.Key)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -490,24 +489,24 @@ func issueStateLockKeys(ctx context.Context, tx pgx.Tx, steps []statusChangeStep
 				keys = append(keys, descendant.Key)
 			}
 		}
-		if step.statusAfter == nil {
+		if step.StatusAfter == nil {
 			continue
 		}
-		if parkPlansStop(step.statusBefore, *step.statusAfter) {
-			stopped, err := stopFanoutRecipients(ctx, tx, step.key)
+		if core.ParkPlansStop(step.StatusBefore, *step.StatusAfter) {
+			stopped, err := core.StopFanoutRecipients(ctx, tx, step.Key)
 			if err != nil {
 				return nil, nil, err
 			}
 			keys = append(keys, stopped...)
 		}
-		if step.statusBefore == "done" {
-			blockers = append(blockers, step.key)
+		if step.StatusBefore == "done" {
+			blockers = append(blockers, step.Key)
 			blockers = append(blockers, chain...)
-		} else if *step.statusAfter == "done" {
-			blockers = append(blockers, step.key)
+		} else if *step.StatusAfter == "done" {
+			blockers = append(blockers, step.Key)
 		}
 	}
-	waiting, err := issuesWaitingOn(ctx, tx, blockers)
+	waiting, err := core.IssuesWaitingOn(ctx, tx, blockers)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -536,8 +535,8 @@ func latestIssueStatusSetter(ctx context.Context, tx pgx.Tx, key string) (*model
 	return &actor, nil
 }
 
-func (s *server) preparedIssueVerification(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, key string) (*issueStateVerification, error) {
-	artifact, held, err := s.verificationDocument(ctx, tx, key, "")
+func (s *server) preparedIssueVerification(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, key string) (*core.IssueStateVerification, error) {
+	artifact, held, err := s.VerificationDocument(ctx, tx, key, "")
 	if err != nil || !held {
 		return nil, err
 	}
@@ -545,145 +544,145 @@ func (s *server) preparedIssueVerification(ctx context.Context, tx pgx.Tx, ledge
 	if !prepared {
 		return nil, nil
 	}
-	projection := &issueStateVerification{artifact: artifact.ID, markdown: markdown, version: version}
+	projection := &core.IssueStateVerification{Artifact: artifact.ID, Markdown: markdown, Version: version}
 	if review, queued := ledger.PendingReview(artifact.ID); queued && review.State == "approved" {
-		projection.approved = review.Version
+		projection.Approved = review.Version
 	}
 	return projection, nil
 }
 
-func sameIssueStateVerification(left, right *issueStateVerification) bool {
+func sameIssueStateVerification(left, right *core.IssueStateVerification) bool {
 	return left == nil && right == nil || left != nil && right != nil && *left == *right
 }
 
 func (run *issueStateRun) apply(
 	ctx, documentCtx context.Context, tx pgx.Tx, ledger *docs.Ledger, planned *issueStatePlan,
-) (statusChangeAnswer, error) {
+) (core.StatusChangeAnswer, error) {
 	s := run.server
-	var applies []preparedIssueWrite
-	opened := openedIssueWrite{tx: tx, ledger: ledger, documentCtx: documentCtx}
+	var applies []core.PreparedIssueWrite
+	opened := core.OpenedIssueWrite{Tx: tx, Ledger: ledger, DocumentCtx: documentCtx}
 	adapter := &statusChangeRun{
 		server: s, key: run.key, writer: run.writer, change: run.change, callerName: run.callerName,
-		outliving: run.outliving, adviceRoute: run.adviceRoute, closeReads: make(map[string]*closeCheckRead),
+		outliving: run.outliving, adviceRoute: run.adviceRoute, closeReads: make(map[string]*core.CloseCheckRead),
 	}
 	for _, step := range planned.plan.steps {
-		adapter.closeReads[step.key] = planned.checks[step.key].read
+		adapter.closeReads[step.Key] = planned.checks[step.Key].read
 		call := adapter.call(step, nil, nil)
-		read, err := s.readIssueWrite(ctx, call)
+		read, err := s.ReadIssueWrite(ctx, call)
 		if err != nil {
-			return statusChangeAnswer{}, err
+			return core.StatusChangeAnswer{}, err
 		}
-		_, err = s.prepareIssueWrite(ctx, call, read, opened, planned.joined, func(apply preparedIssueWrite) (issueWriteResult, error) {
+		_, err = s.PrepareIssueWrite(ctx, call, read, opened, planned.joined, func(apply core.PreparedIssueWrite) (core.IssueWriteResult, error) {
 			applies = append(applies, apply)
-			return issueWriteResult{}, nil
+			return core.IssueWriteResult{}, nil
 		})
 		if err != nil {
-			return statusChangeAnswer{}, err
+			return core.StatusChangeAnswer{}, err
 		}
-		if step.option != "" {
-			move := statusChangeMove{Key: step.key, Option: step.option}
-			if step.statusAfter != nil {
-				move.From, move.To = step.statusBefore, *step.statusAfter
+		if step.Option != "" {
+			move := core.StatusChangeMove{Key: step.Key, Option: step.Option}
+			if step.StatusAfter != nil {
+				move.From, move.To = step.StatusBefore, *step.StatusAfter
 			}
 			adapter.moved = append(adapter.moved, move)
 		}
 	}
-	ranks, err := s.lockRankOrders(ctx, tx, planned.joined.rankSeeds, run.writer.actor)
+	ranks, err := s.LockRankOrders(ctx, tx, planned.joined.RankSeeds, run.writer.Actor)
 	if err != nil {
-		return statusChangeAnswer{}, err
+		return core.StatusChangeAnswer{}, err
 	}
 	if run.reason != nil {
 		var people []string
-		input := createMessageInput{Body: *run.reason, mentionPeople: &people}
+		input := core.CreateMessageInput{Body: *run.reason, MentionPeople: &people}
 		var err error
-		planned.message, err = s.prepareStoredMessage(documentCtx, tx, run.change.status, "", &run.key, input, "", false, run.writer.actor)
+		planned.message, err = s.PrepareStoredMessage(documentCtx, tx, run.change.Status, "", &run.key, input, "", false, run.writer.Actor)
 		if err != nil {
-			return statusChangeAnswer{}, err
+			return core.StatusChangeAnswer{}, err
 		}
 	}
 	if body := adapter.namedComment(); body != "" {
 		var err error
-		planned.summary, err = s.prepareIssueComment(documentCtx, tx, issueOwner(run.key), parentStatusRuleActor, body)
+		planned.summary, err = s.PrepareIssueComment(documentCtx, tx, core.IssueOwner(run.key), core.ParentStatusRuleActor, body)
 		if err != nil {
-			return statusChangeAnswer{}, err
+			return core.StatusChangeAnswer{}, err
 		}
 	}
 	for _, apply := range applies {
 		written, err := apply()
 		if err != nil {
-			return statusChangeAnswer{}, err
+			return core.StatusChangeAnswer{}, err
 		}
-		if !written.wrote {
+		if !written.Wrote {
 			continue
 		}
 		planned.results = append(planned.results, written)
-		planned.appended = append(planned.appended, written.appended...)
-		for key, body := range written.displays {
+		planned.appended = append(planned.appended, written.Appended...)
+		for key, body := range written.Displays {
 			planned.displays[key] = append(planned.displays[key], body)
 		}
-		if written.closed {
-			planned.sweeps = append(planned.sweeps, issueStateSweep{
-				Issue: written.issue.Key, Withdrawn: askIDs(written.withdrawn), Actor: run.writer.actor,
+		if written.Closed {
+			planned.sweeps = append(planned.sweeps, core.IssueStateSweep{
+				Issue: written.Issue.Key, Withdrawn: core.AskIDs(written.Withdrawn), Actor: run.writer.Actor,
 			})
 		}
 	}
-	eligibility, err := events.IssueEligibilityNotices(ctx, tx, planned.joined.unblocked, issueEligibilityActor)
+	eligibility, err := events.IssueEligibilityNotices(ctx, tx, planned.joined.Unblocked, core.IssueEligibilityActor)
 	if err != nil {
-		return statusChangeAnswer{}, err
+		return core.StatusChangeAnswer{}, err
 	}
 	for _, notice := range eligibility {
-		if !planned.joined.holdsOwner(*notice.IssueKey) {
-			return statusChangeAnswer{}, errIssueStatePlanMoved
+		if !planned.joined.HoldsOwner(*notice.IssueKey) {
+			return core.StatusChangeAnswer{}, core.ErrIssueStatePlanMoved
 		}
-		event, err := s.queueEvent(ledger, notice)
+		event, err := s.QueueEvent(ledger, notice)
 		if err != nil {
-			return statusChangeAnswer{}, err
+			return core.StatusChangeAnswer{}, err
 		}
 		planned.appended = append(planned.appended, event)
 	}
 	if planned.summary != nil {
-		event, body, err := s.queuePreparedIssueComment(documentCtx, tx, ledger, planned.summary)
+		event, body, err := s.QueuePreparedIssueComment(documentCtx, tx, ledger, planned.summary)
 		if err != nil {
-			return statusChangeAnswer{}, err
+			return core.StatusChangeAnswer{}, err
 		}
 		planned.appended = append(planned.appended, event)
 		planned.displays[run.key] = append(planned.displays[run.key], body)
 	}
 	if planned.message != nil {
-		if err := ledger.Queue(planned.message.queue); err != nil {
-			return statusChangeAnswer{}, err
+		if err := ledger.Queue(planned.message.Queue); err != nil {
+			return core.StatusChangeAnswer{}, err
 		}
 	}
-	if err := s.queueRankOrderChanges(ctx, tx, ledger, run.writer.actor, ranks, &planned.appended); err != nil {
-		return statusChangeAnswer{}, err
+	if err := s.QueueRankOrderChanges(ctx, tx, ledger, run.writer.Actor, ranks, &planned.appended); err != nil {
+		return core.StatusChangeAnswer{}, err
 	}
-	planned.answer = statusChangeAnswer{Issue: planned.plan.named, Changed: []statusChangeEntry{}}
+	planned.answer = core.StatusChangeAnswer{Issue: planned.plan.named, Changed: []core.StatusChangeEntry{}}
 	for _, written := range planned.results {
-		planned.answer.Changed = append(planned.answer.Changed, answeredStatusChangeEntry(written.issue, written.previousLastSeq))
-		planned.answer.Changed = written.reopenedAbove.appendEntries(ctx, planned.answer.Changed, run.writer.callerProject, nil)
-		if written.issue.Key == run.key {
-			planned.answer.Issue = written.issue
+		planned.answer.Changed = append(planned.answer.Changed, core.AnsweredStatusChangeEntry(written.Issue, written.PreviousLastSeq))
+		planned.answer.Changed = written.ReopenedAbove.AppendEntries(ctx, planned.answer.Changed, run.writer.CallerProject, nil)
+		if written.Issue.Key == run.key {
+			planned.answer.Issue = written.Issue
 		}
 	}
 	if err := ledger.AfterWrites(func(b *store.WriteBatch) error {
 		return run.queueFinalIssueState(ctx, b, &planned.answer)
 	}); err != nil {
-		return statusChangeAnswer{}, err
+		return core.StatusChangeAnswer{}, err
 	}
 	if err := ledger.AfterWrites(func(b *store.WriteBatch) error {
-		return queueRequestKeyRecovery(ctx, b, issueStateRecovery{
+		return core.QueueRequestKeyRecovery(ctx, b, core.IssueStateRecovery{
 			Finished: true, Answer: planned.answer, Sweeps: planned.sweeps,
 		})
 	}); err != nil {
-		return statusChangeAnswer{}, err
+		return core.StatusChangeAnswer{}, err
 	}
-	if err := ledger.CommitReading(ctx, s.goingIssueCommit(ctx, "field", planned.plan.named, run.key, http.StatusOK)); err != nil {
-		return statusChangeAnswer{}, err
+	if err := ledger.CommitReading(ctx, s.GoingIssueCommit(ctx, "field", planned.plan.named, run.key, http.StatusOK)); err != nil {
+		return core.StatusChangeAnswer{}, err
 	}
 	return planned.answer, nil
 }
 
-func (run *issueStateRun) queueFinalIssueState(ctx context.Context, b *store.WriteBatch, answer *statusChangeAnswer) error {
+func (run *issueStateRun) queueFinalIssueState(ctx context.Context, b *store.WriteBatch, answer *core.StatusChangeAnswer) error {
 	issues := make(map[string][]*model.Issue)
 	issues[answer.Issue.Key] = append(issues[answer.Issue.Key], &answer.Issue)
 	for index := range answer.Changed {
@@ -693,11 +692,11 @@ func (run *issueStateRun) queueFinalIssueState(ctx context.Context, b *store.Wri
 		}
 	}
 	keys := slices.Sorted(maps.Keys(issues))
-	form := issueRowFormAt(ctx, true)
+	form := core.IssueRowFormAt(ctx, true)
 	for _, key := range keys {
 		targets := issues[key]
-		b.Queue("read final atomic issue state", issueRowStatements[form], key).QueryRow(func(row pgx.Row) error {
-			final, _, err := form.scan(row)
+		b.Queue("read final atomic issue state", core.IssueRowStatements[form], key).QueryRow(func(row pgx.Row) error {
+			final, _, err := form.Scan(row)
 			if err != nil {
 				return err
 			}
@@ -713,21 +712,21 @@ func (run *issueStateRun) queueFinalIssueState(ctx context.Context, b *store.Wri
 
 func (run *issueStateRun) publish(ctx context.Context, planned *issueStatePlan) {
 	s := run.server
-	s.publish(ctx, appendedEvents(planned.appended...)...)
+	s.Publish(ctx, core.AppendedEvents(planned.appended...)...)
 	if planned.message != nil {
-		s.publish(ctx, planned.message.event)
-		if payload, ok := planned.message.event.Payload.(model.MessageEventPayload); ok && payload.BodyTruncated {
-			s.storeBodyDisplayTrees(ctx, planned.message.message.ID, planned.message.message.Body)
+		s.Publish(ctx, planned.message.Event)
+		if payload, ok := planned.message.Event.Payload.(model.MessageEventPayload); ok && payload.BodyTruncated {
+			s.StoreBodyDisplayTrees(ctx, planned.message.Message.ID, planned.message.Message.Body)
 		}
 	}
 	for key, bodies := range planned.displays {
-		s.storeBodyDisplayTrees(ctx, key, bodies...)
+		s.StoreBodyDisplayTrees(ctx, key, bodies...)
 	}
 	for _, sweep := range planned.sweeps {
 		withdrawn := make([]model.Ask, 0, len(sweep.Withdrawn))
 		for _, id := range sweep.Withdrawn {
 			withdrawn = append(withdrawn, model.Ask{ID: id})
 		}
-		s.sweepClosedIssueAsks(run.outliving, sweep.Issue, withdrawn, sweep.Actor)
+		s.SweepClosedIssueAsks(run.outliving, sweep.Issue, withdrawn, sweep.Actor)
 	}
 }

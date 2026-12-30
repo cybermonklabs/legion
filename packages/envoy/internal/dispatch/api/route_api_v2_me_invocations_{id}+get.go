@@ -5,15 +5,16 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/invocations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/me/invocations/{id}", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight:               sightOwn,
-		Read:                readNoHistory,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/me/invocations/{id}", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight:               core.SightOwnForAPI,
+		Read:                core.ReadNoHistory,
 		CallerIntrospection: true,
-		Judge:               &JudgeAdmission{},
+		Judge:               &core.JudgeAdmission{},
 		PublisherReads:      true,
 		Description: "The caller's own named invocation {id}, scoped to its key owner (requestKeyLogin): " +
 			"{id, digest, steps}, with no command member and no stored response body or header. " +
@@ -32,16 +33,16 @@ var _ = declareRow(func(s *server) routeRow {
 			"the path id's grammar. Both write headers must be present once together with a valid " +
 			"Idempotency-Key; an incomplete, duplicate or malformed combination is 400 KEY_INVALID. " +
 			"This read answers the present only and claims, resumes or replays nothing.",
-		Handler:  s.getInvocationV2,
-		Resource: "invocations", Kind: kindItem, Key: "{id}",
+		Handler:  (&server{Server: s}).getInvocationV2,
+		Resource: "invocations", Kind: core.KindItemForAPI, Key: "{id}",
 		Query: invocationReadV2Query{},
-		Shape: routeShape{Status: http.StatusOK, Response: invocations.Response{}},
-		IDs: &idRoute{
+		Shape: core.RouteShape{Status: http.StatusOK, Response: invocations.Response{}},
+		IDs: &core.IdRoute{
 			Opaque: true,
 			Reason: "an invocation id is opaque case-sensitive caller text, not a Dispatch UUID with a prefix table",
 		},
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal,
+			core.UndeclaredKeyRefusal,
 			{Condition: apicode.InvocationKeyMalformed, Code: apicode.KeyInvalid},
 			{Condition: apicode.InvocationQueryTooLarge, Code: apicode.InvalidQuery},
 		},
