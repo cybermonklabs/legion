@@ -30,6 +30,7 @@ import {
   roleOf,
   sessionOf,
   standalone,
+  tieOutside,
   toolHour,
   uncounted,
   unmeasured,
@@ -206,7 +207,7 @@ describe("whether the window's tool time and model cost are read", () => {
     const callTable = /\bexperiment_(?:cost_(?:hours|points)|tool_(?:hours|slices))\b/;
     const sessionSeek =
       /\((?:host=\? AND session_id=\? AND hour|hour=\? AND host=\? AND session_id=\?)/;
-    const outsideLookback = /\bFROM used u\b/;
+    const outsideLookback = /\btemp\.experiment_read_others\b/;
     const plans = new Map<string, string[]>();
     const query = model.db.query.bind(model.db);
     const spy = spyOn(model.db, "query").mockImplementation((sql: string) => {
@@ -244,13 +245,17 @@ describe("whether the window's tool time and model cost are read", () => {
     const outsidePlans = [...plans]
       .filter(([sql]) => outsideLookback.test(sql))
       .map(([, plan]) => plan);
-    expect(outsidePlans).toHaveLength(1);
-    expect(
-      outsidePlans
-        .flat()
-        .filter((row) => sessionSeek.test(row))
-        .map((row) => row.match(callTable)?.[0])
-    ).toEqual(["experiment_cost_hours", "experiment_cost_points"]);
+    // The other sessions' cost with its lookback, and their tool time: each a seek by session.
+    expect(outsidePlans).toHaveLength(2);
+    expect(outsidePlans.flat().filter((row) => !sessionSeek.test(row))).toEqual([]);
+    expect(new Set(outsidePlans.flat().map((row) => row.match(callTable)?.[0]))).toEqual(
+      new Set([
+        "experiment_cost_hours",
+        "experiment_cost_points",
+        "experiment_tool_hours",
+        "experiment_tool_slices",
+      ])
+    );
   });
 
   test("the exact call window joins one whole hour with both clipped edges", () => {
@@ -949,9 +954,11 @@ describe("hosts whose calls were not read", () => {
     expect(costed.others).toEqual({
       hosts: ["box-1", "box-2"],
       sessions: 0,
+      sessionsReason: null,
       usd: 0,
       usdReason: null,
       tools: [],
+      toolsReason: null,
     });
     expect(costed.perProof.usdReason).toBeNull();
 
@@ -1306,6 +1313,7 @@ describe("the count, the cost and both figures for each proof over a window's wh
       costRow(window.from, 10),
       ...hours.map((start, index) => toolRow("measured", start, 10 ** index)),
       ...hours.map((start, index) => toolRow("helper", start, 10 ** index)),
+      (model) => tieOutside(model, ["box-1", "helper"]),
     ]);
     const experiment = read(model, window);
     const bash = (tools: readonly { class: string; ms: number }[] | undefined) =>
@@ -2114,19 +2122,21 @@ describe("model cost when calls are missing or unpriced", () => {
   test("an outside session with an unpriced call, beside one that cost $5, leaves the outside cost unknown with a reason", () => {
     using model = costedModel();
     costHour(model, measured, day.from + 2 * hour, 10);
+    for (const session of ["controller", "helper"]) tieOutside(model, ["box-1", session]);
     costHour(model, ["box-1", "controller"], day.from + 2 * hour, 5);
     costHour(model, ["box-1", "helper"], day.from + 3 * hour, 0, 1);
     const unpriced = read(model);
     model.db.run("DELETE FROM experiment_cost_hours WHERE session_id = 'helper'");
     expect([outsideOf(unpriced), outsideOf(read(model))]).toEqual([
       [2, null, "string"],
-      [1, 5, null],
+      [2, 5, null],
     ]);
   });
 
   test("an outside session with tool calls and no model call in the window or the hour before leaves the outside cost unknown with a reason, and counts as an outside session", () => {
     using model = costedModel();
     costHour(model, measured, day.from + 2 * hour, 10);
+    for (const session of ["controller", "tools-only"]) tieOutside(model, ["box-1", session]);
     costHour(model, ["box-1", "controller"], day.from + 2 * hour, 5);
     toolHour(model, ["box-1", "tools-only"], day.from + 2 * hour);
     const missing = read(model);

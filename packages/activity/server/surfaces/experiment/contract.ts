@@ -405,19 +405,25 @@ export const experimentSchema = z.strictObject({
     })
     .nullable(),
   /**
-   * Sessions on the selected experiments' hosts that belong to no experiment, such as a
-   * controller and its helpers, over the same hours as `tools`, each found by a tool call or a
-   * model call there. Every experiment on those hosts shares them. `usd` is null, with
-   * `usdReason`, when one of their calls has no price, or one of them made a tool call in the
-   * window and no model call in the window or the hour before.
+   * The sessions outside the experiment: the same hosts' sessions of the project's other visible
+   * issues, counted once by host and session, without the selected members, over the same hours
+   * as `tools`. The hosts are those of the experiment's ties, with ties whose hours are not
+   * published yet. A session's time counts only where each issue it is then tied to is proved to
+   * be in the project; time shared with any other issue is unattributed, and `sessionsReason`,
+   * `usdReason` and `toolsReason` say so beside the known numbers. `sessions` is null, with
+   * `sessionsReason`, when no project is set. `usd` is null, with `usdReason`, when one of their
+   * calls has no price, one of them made a tool call and no model call there or the hour before,
+   * or a host's calls were not read; `toolsReason` then says why the list misses calls.
    */
   others: z
     .strictObject({
       hosts: z.array(z.string().min(1)),
-      sessions: count,
+      sessions: count.nullable(),
+      sessionsReason: reasonSchema,
       usd: dollars.nullable(),
       usdReason: reasonSchema,
-      tools: z.array(classTime),
+      tools: z.array(classTime.safeExtend({ calls: count })),
+      toolsReason: reasonSchema,
     })
     .nullable(),
   /**

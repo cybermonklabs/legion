@@ -196,6 +196,28 @@ export const toolHour = (model: Model, [host, session]: readonly [string, string
     session,
     start,
   ]);
+/**
+ * Ties `session` on `host`, open all day, to an issue of the configured project, so it is one of
+ * the sessions outside the experiment on a host the experiment uses.
+ */
+export function tieOutside(model: Model, [host, session]: readonly [string, string]) {
+  const issue = `${fixtureProject}-9`;
+  model.db.run("INSERT OR IGNORE INTO issues VALUES (?, ?, 'Helper work', 'todo')", [
+    issue,
+    fixtureProject,
+  ]);
+  model.db.run(
+    `INSERT INTO memberships (issue_key, host, session_id, title, role, started_at, ended_at, evidence)
+     VALUES (?, ?, ?, NULL, 'helper', ?, NULL, '["title"]')`,
+    [issue, host, session, day.from]
+  );
+  model.db.run(`INSERT INTO ${sessionSpans(model.db, "g")} VALUES (?, ?, ?, ?)`, [
+    host,
+    session,
+    day.from,
+    day.to,
+  ]);
+}
 export const workHour = (
   model: Model,
   [host, session]: readonly [string, string],

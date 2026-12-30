@@ -30,6 +30,7 @@ import {
   unmeasured,
   workHour,
 } from "./read.fixture";
+import { withSettings } from "./settings.fixture";
 import { experimentSurface } from "./storage";
 import { comparisonReader } from "./v2";
 import { type Known, perProof, publishedHours, sentUsd } from "./v2-item";
@@ -2377,6 +2378,165 @@ test("the reader seam refuses an unknown project itself, over a covered window a
     compare_experiment: "NOPE/experiment:forest-exp-a",
   });
   expect([compared.status, compared.body.code]).toEqual([404, "PROJECT_NOT_FOUND"]);
+});
+
+type OtherTie = { issue: string; claims?: readonly (readonly [number, number])[] };
+
+/**
+ * A session outside the experiment on `host`, open all day, tied to each issue of `ties` (by its
+ * claim periods alone when it has some), with a bash call and `usd` of model cost in each hour of
+ * `hours`.
+ */
+function otherSession(
+  model: Model,
+  [host, session]: readonly [string, string],
+  ties: readonly OtherTie[],
+  usd: number,
+  hours: readonly number[] = [day.from + hour]
+) {
+  model.db.run(`INSERT INTO ${sessionSpans(model.db, "g")} VALUES (?, ?, ?, ?)`, [
+    host,
+    session,
+    day.from,
+    day.to,
+  ]);
+  for (const { issue, claims } of ties) {
+    model.db.run(
+      `INSERT INTO memberships (issue_key, host, session_id, title, role, started_at, ended_at, evidence)
+       VALUES (?, ?, ?, NULL, 'helper', ?, NULL, ?)`,
+      [issue, host, session, day.from, claims === undefined ? '["title"]' : '["claim"]']
+    );
+    for (const [from, to] of claims ?? [])
+      model.db.run("INSERT INTO membership_claims VALUES (?, ?, ?, ?, ?)", [
+        issue,
+        host,
+        session,
+        from,
+        to,
+      ]);
+  }
+  for (const at of hours) {
+    costHour(model, [host, session], at, usd);
+    toolHour(model, [host, session], at);
+  }
+}
+
+const toolWork = "session hours give no tool work by class";
+
+test("others counts only the same hosts' sessions of the project's other issues, with their tool time and starts", async () => {
+  using model = measuredDay();
+  withProject(model);
+  model.db.run("INSERT INTO issues VALUES ('ACME-9', 'ACME', 'Helper work', 'todo')");
+  model.db.run("INSERT INTO issues VALUES ('OTHER-1', 'OTHER', 'Elsewhere', 'todo')");
+  otherSession(model, ["box-1", "helper"], [{ issue: "ACME-9" }], 2);
+  // Another project's session and an untied one, on the same host.
+  otherSession(model, ["box-1", "stranger"], [{ issue: "OTHER-1" }], 5);
+  otherSession(model, ["box-1", "untied"], [], 3);
+  const served = await get(model, liveItem, window);
+  expect(served.status).toBe(200);
+  expect(served.body.others).toEqual({
+    hosts: ["box-1"],
+    sessions: 1,
+    sessions_unknown: null,
+    usd: 2,
+    usd_unknown: null,
+    tools: [{ class: "bash", ms: 1000, work_ms: null, starts: 1 }],
+    tools_unknown: null,
+    tools_work_unknown: toolWork,
+  });
+});
+
+test("others takes the hosts of a label's ties whose hours are not published, and their sessions", async () => {
+  using model = measuredDay();
+  withProject(model);
+  model.db.run("INSERT INTO issues VALUES ('ACME-9', 'ACME', 'Helper work', 'todo')");
+  // The label's tie on box-4 has no span, so no published hour; box-4's calls are read.
+  labelTies(model, ["box-4", "pending"], [{ from: day.from, to: null }]);
+  model.db.run("INSERT INTO experiment_read_hosts VALUES ('box-4')");
+  otherSession(model, ["box-4", "helper"], [{ issue: "ACME-9" }], 4);
+  const served = await get(model, liveItem, window);
+  expect(served.status).toBe(200);
+  const { hosts, sessions, usd } = served.body.others;
+  expect([hosts, sessions, usd]).toEqual([["box-1", "box-4"], 1, 4]);
+});
+
+test("others counts a session tied to two of the project's issues once", async () => {
+  using model = measuredDay();
+  withProject(model);
+  model.db.run(
+    "INSERT INTO issues VALUES ('ACME-8', 'ACME', 'One', 'todo'), ('ACME-9', 'ACME', 'Two', 'todo')"
+  );
+  otherSession(model, ["box-1", "helper"], [{ issue: "ACME-8" }, { issue: "ACME-9" }], 2);
+  const served = await get(model, liveItem, window);
+  const { sessions, usd, tools } = served.body.others;
+  expect([sessions, usd, tools]).toEqual([
+    1,
+    2,
+    [{ class: "bash", ms: 1000, work_ms: null, starts: 1 }],
+  ]);
+});
+
+test("others leaves time shared with an issue not proved to be in the project unattributed, with a reason that names nothing of that issue", async () => {
+  using model = measuredDay();
+  withProject(model);
+  model.db.run("INSERT INTO issues VALUES ('ACME-9', 'ACME', 'Helper work', 'todo')");
+  model.db.run("UPDATE generation SET membership_claims_generation_id = id");
+  // The helper's ACME-9 claim runs 01:00 to 03:00; a hidden issue's claim, 02:00 to 04:00.
+  otherSession(
+    model,
+    ["box-1", "helper"],
+    [
+      { issue: "ACME-9", claims: [[day.from + hour, day.from + 3 * hour]] },
+      { issue: "HIDDEN-4", claims: [[day.from + 2 * hour, day.from + 4 * hour]] },
+    ],
+    2,
+    [day.from + hour, day.from + 2 * hour]
+  );
+  // A second session shares all its time with the hidden issue.
+  otherSession(model, ["box-1", "shared"], [{ issue: "ACME-9" }, { issue: "HIDDEN-4" }], 7);
+  const served = await get(model, liveItem, window);
+  expect(served.status).toBe(200);
+  const unattributed =
+    "time the other sessions share with an issue that is not proved to be in this project is unattributed and not counted";
+  expect(served.body.others).toEqual({
+    hosts: ["box-1"],
+    sessions: 1,
+    sessions_unknown: unattributed,
+    usd: 2,
+    usd_unknown: unattributed,
+    tools: [{ class: "bash", ms: 1000, work_ms: null, starts: 1 }],
+    tools_unknown: unattributed,
+    tools_work_unknown: toolWork,
+  });
+  expect(JSON.stringify(served.body)).not.toContain("HIDDEN");
+  expect((await itemSchema(model)).safeParse(served.body).success).toBe(true);
+});
+
+test("the top-level item's others are the configured project's, and unknown with the reason while no project is set", async () => {
+  using model = measuredDay();
+  model.db.run("INSERT INTO issues VALUES ('ACME-9', 'ACME', 'Helper work', 'todo')");
+  otherSession(model, ["box-1", "helper"], [{ issue: "ACME-9" }], 2);
+  const configured = await withSettings({ ACTIVITY_EXPERIMENT_PROJECT: "ACME" }, () =>
+    get(model, idItem, window)
+  );
+  expect([configured.body.others.sessions, configured.body.others.usd]).toEqual([1, 2]);
+  const saved = process.env.ACTIVITY_EXPERIMENT_PROJECT;
+  delete process.env.ACTIVITY_EXPERIMENT_PROJECT;
+  try {
+    const unset = await get(model, idItem, window);
+    const reason =
+      "ACTIVITY_EXPERIMENT_PROJECT names no project, so the sessions of the project's other issues are not known";
+    const { sessions, sessions_unknown, usd, usd_unknown } = unset.body.others;
+    expect([unset.status, sessions, sessions_unknown, usd, usd_unknown]).toEqual([
+      200,
+      null,
+      reason,
+      null,
+      reason,
+    ]);
+  } finally {
+    if (saved !== undefined) process.env.ACTIVITY_EXPERIMENT_PROJECT = saved;
+  }
 });
 
 const noHour = "no hour of this session in the window is published in this data set";

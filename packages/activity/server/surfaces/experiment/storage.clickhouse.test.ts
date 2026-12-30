@@ -14,6 +14,7 @@ import {
   measured,
   mergesRead,
   proofMerged,
+  tieOutside,
   workHour,
 } from "./read.fixture";
 import { refresh, toolHoursSql } from "./storage";
@@ -227,6 +228,7 @@ describe.skipIf(!clickhouse)("Experiment exact call windows on ClickHouse", () =
     proofMerged(model, 13, at(window.to) - 1);
     proofMerged(model, 14, at(window.to));
     await publish(model);
+    tieOutside(model, ["box-1", "outside"]);
 
     const result = await item(model, window);
     expect(result.receipt.window).toEqual(window);

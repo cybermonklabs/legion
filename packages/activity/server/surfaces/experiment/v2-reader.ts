@@ -29,6 +29,7 @@ import {
   type CallGap,
   labelTieInWindowSql,
   labelTieLegionSql,
+  otherSessionPeriods,
   readExperiment,
   readExperimentList,
   readMissingCallGaps,
@@ -904,6 +905,21 @@ function readUnpublishedTies(db: Database, read: ExperimentRead, member: string)
       hours: { rows: null, reason: noHourReason },
       open_ms: { value: null, reason: noHourReason },
       ...splitOf(null, noHourReason),
+/**
+ * The other sessions' tool time by class, exact to the nanosecond, with its starts, in the pieces
+ * the reader counted for the project (`otherSessionPeriods`).
+ */
+function readOtherTools(db: Database, read: ExperimentRead): ToolRow[] {
+  return db
+    .query<{ class: string; ns: string; starts: number }, Bindings>(
+      // The sum is read as text: a float could not hold a long, much overlapped class total.
+      `SELECT class, CAST(sum(ns) AS TEXT) AS ns, sum(calls) AS starts
+       FROM (${toolRowsSql({ periods: otherSessionPeriods })}) GROUP BY class`
+    )
+    .all({ from: read.from, to: read.to, ...(read.trims ?? { fromTrimNs: 0, toTrimNs: 0 }) })
+    .map((row) => ({ class: row.class, ns: BigInt(row.ns), starts: row.starts }));
+}
+
       states: {},
       ...toolList(null, noHourReason),
       calls: { reason: noHourReason },
@@ -1260,11 +1276,20 @@ export function readItemFromExperimentReader(
               }
             : {
                 hosts: others.hosts,
-                sessions: known(others.sessions, null),
-                usd: known(others.usd, others.usdReason),
-                tools: [],
-                tools_unknown: "the experiment reader gives no tool starts of the other sessions",
-                tools_work_unknown: null,
+                // The reader's reason stands beside a known count or cost: their unattributed
+                // time is not in them.
+                sessions:
+                  others.sessions === null
+                    ? known(null, others.sessionsReason ?? null)
+                    : { value: others.sessions, reason: others.sessionsReason ?? null },
+                usd:
+                  others.usd === null
+                    ? known(null, others.usdReason ?? null)
+                    : { value: others.usd, reason: others.usdReason ?? null },
+                ...toolList(
+                  others.tools.length === 0 ? [] : readOtherTools(model.db, read),
+                  others.toolsReason ?? null
+                ),
               },
         delivered: deliveredOf(item.delivered),
         grades: itemGrades(item.graded),

@@ -426,9 +426,9 @@ function OtherSessions({ others }: { others: ExperimentItem["others"] }) {
         </p>
       ))}
       <p className={`mt-1 text-xs ${textSecondaryOnSurface}`}>
-        They belong to no experiment, for example a controller and its helpers, which work outside
-        an experiment's workspace. Every experiment on these hosts shares them. Their most tool
-        time: {toolText(others.tools, others.tools_unknown, sessionClasses)}.
+        They are the sessions of the project's other issues on these hosts, each counted once and
+        only in time that no issue outside the project shares. Their most tool time:{" "}
+        {toolText(others.tools, others.tools_unknown, sessionClasses)}.
       </p>
     </div>
   );

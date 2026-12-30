@@ -69,7 +69,7 @@ const noOthers =
   "the page's read gives no other-session summary: its `others` is null until the calls read is costed";
 const noCallCounts = "the page's read gives no model call count";
 const noToolWork = "the page's read gives no share of tool work by class";
-const noToolStarts = "the page's read gives no call count for a session's or the others' classes";
+const noToolStarts = "the page's read gives no call count for a session's classes";
 const noMayInclude = "the page's read runs no may-include rule";
 const noSessionStates = "the page's session rows give no R6 state by its raw name";
 const noSessionTimes = "the page's session rows give no recorded start or end in the window";
@@ -475,11 +475,31 @@ export const itemRules: readonly Rule[] = [
   },
   {
     shape: "/others/sessions_unknown",
-    notCompared: "the page's other-session summary carries no reason of its own",
+    kind: "reason",
+    pageShape: ["/others/sessionsReason"],
+    page: (page) =>
+      page.others === null ? { none: noOthers } : reasonReading(page.others.sessionsReason),
   },
   { shape: "/others/tools/*/work_ms", notCompared: noToolWork },
-  { shape: "/others/tools/*/starts", notCompared: noToolStarts },
-  { shape: "/others/tools_unknown", notCompared: noToolStarts },
+  {
+    shape: "/others/tools/*/starts",
+    kind: "number",
+    pageShape: ["/others/tools/*/calls"],
+    page: (page, keys) => {
+      if (page.others === null) return { none: noOthers };
+      const found = page.others.tools.find((tool) => tool.class === keys.class);
+      return found === undefined
+        ? { missing: "the page's tool list has no such class" }
+        : { value: found.calls };
+    },
+  },
+  {
+    shape: "/others/tools_unknown",
+    kind: "reason",
+    pageShape: ["/others/toolsReason"],
+    page: (page) =>
+      page.others === null ? { none: noOthers } : reasonReading(page.others.toolsReason),
+  },
   { shape: "/others/tools_work_unknown", notCompared: noToolWork },
 
   // The merges of the window, and what they delivered.

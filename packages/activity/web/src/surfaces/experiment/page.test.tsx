@@ -790,7 +790,7 @@ test("a tool list that misses some calls shows its reason beside the known hours
   expect(none.text).toContain(`Unknown: ${reason}.`);
 });
 
-test("sessions outside every experiment show their hosts, count, cost and most tool time", () => {
+test("the sessions of the project's other issues show their hosts, count, cost and most tool time", () => {
   const view = show(fixture());
   const section = view.container.querySelector("[aria-labelledby='experiment-tools']");
   const text = section?.textContent ?? "";

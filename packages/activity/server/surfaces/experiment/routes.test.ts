@@ -29,6 +29,7 @@ import {
   roleOf,
   sessionOf,
   standalone,
+  tieOutside,
   toolHour,
   uncounted,
   workHour,
@@ -769,6 +770,7 @@ test("the item rounds each session and role sum and the cost of other sessions",
     "UPDATE experiment_cost_hours SET usd = CASE host WHEN 'box-1' THEN ? ELSE ? END",
     [0.0000005, 0.0000015]
   );
+  tieOutside(model, [measured[0], "other-session"]);
   costHour(model, [measured[0], "other-session"], day.from + hour, 0.0000015);
   const { status, body } = await item(model, fullWindow);
   expect(status).toBe(200);
@@ -806,6 +808,7 @@ test("the item explains a model cost beyond the precision limit", async () => {
   model.db.run("UPDATE experiment_cost_hours SET usd = CASE host WHEN 'box-1' THEN ? ELSE 0 END", [
     amount,
   ]);
+  tieOutside(model, [measured[0], "other-session"]);
   costHour(model, [measured[0], "other-session"], day.from + hour, amount);
   const { status, body } = await item(model, fullWindow);
   expect(status).toBe(200);
@@ -826,6 +829,7 @@ test("a negative source cost cannot hide in a positive sum or appear on the wire
   using model = measuredPair();
   const negative = -0.0000005;
   const outside = [measured[0], "other-session"] as const;
+  tieOutside(model, outside);
   costHour(model, measured, day.from + 2 * hour, negative);
   costHour(model, outside, day.from + hour, 3);
   costHour(model, outside, day.from + 2 * hour, negative);

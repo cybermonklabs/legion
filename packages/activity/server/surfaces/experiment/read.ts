@@ -17,7 +17,7 @@ import {
 } from "../../model";
 import { experimentRefusals } from "../../model/experiment-refusals";
 import { labelTiesCurrentSql } from "../../model/experiments";
-import { sessionSpans } from "../../model/session-spans";
+import { belongingPeriods, sessionSpans } from "../../model/session-spans";
 import {
   readWork,
   transcriptCoverage,
@@ -218,10 +218,6 @@ export function callGapKind({
   if (tools) return "uncosted";
   if (idle) return null;
   return messages ? "messagesWithoutCalls" : "unrecorded";
-}
-
-function hasModelCallSql(member: "i" | "u", lower: "$from" | "$costFrom") {
-  return `EXISTS (${costRowsSql(lower, { member })})`;
 }
 
 /**
@@ -432,6 +428,159 @@ export function labelTieInWindowSql(m: string) {
  * the amount used by the item and the exact micro-dollars available to server consumers.
  * `sessions: "prepared"` reads the population a caller built for a window holding this one,
  * instead of building it again: a comparison reads one selection over five windows.
+/** Each other session's time that counts for the project, as the read's last others read left it. */
+export const otherSessionPeriods =
+  "SELECT host, session_id, from_at, to_at FROM temp.experiment_read_others WHERE NOT shared";
+
+// TELEM's lost-time rules (C6 v3): an interval is credited to a project only when every issue
+// competing for it is proved to be in that project, and the answer names nothing of the others.
+const unattributedReason =
+  "time the other sessions share with an issue that is not proved to be in this project is unattributed and not counted";
+
+/**
+ * The sessions outside the experiment (`Experiment["others"]`): the same hosts' sessions of the
+ * project's other visible issues, counted once by host and session, without the selected members
+ * (API design, "Membership and role, at the API boundary"). The hosts are those of the selected
+ * sessions, with a label's ties whose hours are not published yet (the ties view: "It gets the
+ * hosts from authorized experiment ties, including ties whose hours are still unpublished"). A
+ * session's time counts only in pieces where each issue it is tied to is proved to be in the
+ * project: a piece it shares with any other issue, whose project this model does not prove, is
+ * unattributed, and only a generic reason says so. The pieces stay in
+ * `temp.experiment_read_others`, with `shared` set on the unattributed ones, for the v2 seam's
+ * exact tool read of the same read.
+ */
+function readOtherSessions(
+  db: Database,
+  read: ExperimentRead,
+  {
+    project,
+    label,
+    held,
+  }: { project: string | undefined; label: string | null; held: ReadonlySet<string> }
+): NonNullable<Experiment["others"]> {
+  const window: Bindings = { from: read.from, to: read.to };
+  if (label !== null) window.label = label;
+  const selected = `SELECT host, session_id FROM temp.experiment_read_sessions
+    WHERE from_at < $to AND to_at > $from${
+      label === null
+        ? ""
+        : `
+    UNION SELECT host, session_id FROM experiment_memberships m
+    WHERE m.experiment_id = $label AND m.evidence = '["issue_label"]' AND ${labelTieInWindowSql("m")}`
+    }`;
+  const hosts = db
+    .query<{ host: string }, Bindings>(`SELECT DISTINCT host FROM (${selected}) ORDER BY host`)
+    .all(window)
+    .map(({ host }) => host);
+  db.run("DROP TABLE IF EXISTS temp.experiment_read_others");
+  if (project === undefined) {
+    const reason =
+      "ACTIVITY_EXPERIMENT_PROJECT names no project, so the sessions of the project's other issues are not known";
+    return {
+      hosts,
+      sessions: null,
+      sessionsReason: reason,
+      usd: null,
+      usdReason: reason,
+      tools: [],
+      toolsReason: reason,
+    };
+  }
+  const ties = belongingPeriods(
+    db,
+    read.receipt.generation,
+    `SELECT * FROM memberships WHERE host IN (SELECT value FROM json_each($hosts))
+       AND (host, session_id) NOT IN (${selected})`,
+    "issue"
+  );
+  // Each session's window is cut at every bound of its ties, so each piece has one set of ties.
+  db.query(
+    `CREATE TEMP TABLE experiment_read_others AS WITH ties AS (
+       SELECT host, session_id, max(from_at, $from) AS from_at, min(to_at, $to) AS to_at,
+         issue_key IN (SELECT issue_key FROM issues WHERE project = $project) AS proved
+       FROM (${ties}) WHERE from_at < $to AND to_at > $from
+     ), bounds AS (
+       SELECT host, session_id, from_at AS at FROM ties
+       UNION SELECT host, session_id, to_at FROM ties
+     ), pieces AS (
+       SELECT host, session_id, at AS from_at,
+         lead(at) OVER (PARTITION BY host, session_id ORDER BY at) AS to_at
+       FROM bounds
+     )
+     SELECT p.host, p.session_id, p.from_at, p.to_at, EXISTS (
+         SELECT 1 FROM ties t WHERE (t.host, t.session_id) = (p.host, p.session_id)
+           AND NOT t.proved AND t.from_at < p.to_at AND t.to_at > p.from_at
+       ) AS shared
+     FROM pieces p
+     WHERE p.to_at > p.from_at AND EXISTS (
+       SELECT 1 FROM ties t WHERE (t.host, t.session_id) = (p.host, p.session_id)
+         AND t.proved AND t.from_at <= p.from_at AND t.to_at >= p.to_at
+     )`
+  ).run({ ...window, hosts: JSON.stringify(hosts), project });
+  const counted = db
+    .query<{ sessions: number; shared: number }, []>(
+      `SELECT count(DISTINCT host || char(0) || session_id) FILTER (WHERE NOT shared) AS sessions,
+         coalesce(max(shared), 0) AS shared
+       FROM temp.experiment_read_others`
+    )
+    .get();
+  const unattributed = counted?.shared ? unattributedReason : null;
+  const sessions = { hosts, sessions: counted?.sessions ?? 0, sessionsReason: unattributed };
+  const readHosts = new Set(
+    db
+      .query<{ host: string }, []>("SELECT host FROM experiment_read_hosts")
+      .all()
+      .map(({ host }) => host)
+  );
+  const unread = hosts.filter((host) => held.has(host) || !readHosts.has(host));
+  if (unread.length > 0) {
+    const reason = callsReadReason({ state: "notRead", hosts: unread }, read, held);
+    return { ...sessions, usd: null, usdReason: reason, tools: [], toolsReason: reason };
+  }
+  const scope: Scope = { periods: otherSessionPeriods };
+  const calls = {
+    from: read.from,
+    to: read.to,
+    costFrom: read.from - hourMs,
+    ...(read.trims ?? { fromTrimNs: 0, toTrimNs: 0 }),
+  };
+  const spent = db
+    .query<{ usd: number; unpriced: number; negative: number; uncosted: number }, Bindings>(
+      `WITH spent AS (${costRowsSql("$from", scope)})
+       SELECT coalesce(sum(max(usd, 0)), 0) AS usd, coalesce(sum(unpriced), 0) AS unpriced,
+         coalesce(sum(usd < 0), 0) AS negative,
+         (SELECT count(DISTINCT u.host || char(0) || u.session_id) FROM (${otherSessionPeriods}) u
+          WHERE EXISTS (${toolRowsSql({ member: "u", periods: true })})
+            AND NOT EXISTS (${costRowsSql("$costFrom", { member: "u", periods: true })})) AS uncosted
+       FROM spent`
+    )
+    .get(calls);
+  const cost = shownCost(
+    spent?.usd ?? 0,
+    costGap(
+      {
+        ...noGap(),
+        unpriced: spent?.unpriced ?? 0,
+        uncosted: spent?.uncosted ?? 0,
+        negative: spent?.negative ?? 0,
+      },
+      "others"
+    )
+  );
+  return {
+    ...sessions,
+    usd: cost.value,
+    usdReason: cost.reason ?? unattributed,
+    tools: db
+      .query<{ class: string; ms: number; calls: number }, Bindings>(
+        `SELECT class, sum(ms) AS ms, sum(calls) AS calls FROM (${toolRowsSql(scope)})
+         GROUP BY class ORDER BY ms DESC, class`
+      )
+      .all(calls),
+    toolsReason: unattributed,
+  };
+}
+
  */
 export function readExperimentWithCost(
   db: Database,
@@ -950,67 +1099,14 @@ export function readExperimentWithCost(
     )
   );
 
-  // Sessions on the same hosts that belong to no experiment, over the same window.
-  let others: Experiment["others"] = null;
-  if (costed.state === "costed") {
-    const hosts = db
-      .query<{ host: string }, Bindings>(`${ids} SELECT DISTINCT host FROM ids ORDER BY host`)
-      .all(bindings)
-      .map(({ host }) => host);
-    // A join against the members, which SQLite indexes on its own, not a row-value NOT IN.
-    const outside = (rows: string, select: string, rest = "") =>
-      `SELECT ${select} FROM (${rows}) t
-       LEFT JOIN members m ON m.host = t.host AND m.session_id = t.session_id
-       WHERE m.host IS NULL AND t.host IN (SELECT value FROM json_each($hosts)) ${rest}`;
-    const members =
-      "WITH members AS (SELECT DISTINCT host, session_id FROM experiment_memberships)";
-    const outsideBindings = {
-      hosts: JSON.stringify(hosts),
-      from: read.from,
-      to: read.to,
-      ...trims,
-    };
-    const spent = db
-      .query<
-        { sessions: number; usd: number; unpriced: number; uncosted: number; negative: number },
-        Bindings
-      >(
-        `${members}, spent AS (
-           ${outside(costRowsSql("$from"), "t.host, t.session_id, t.usd, t.unpriced")}
-         ), used AS (
-           ${outside(toolRowsSql(), "DISTINCT t.host, t.session_id")}
-         )
-         SELECT
-           (SELECT count(*) FROM (SELECT host, session_id FROM spent UNION SELECT host, session_id FROM used)) AS sessions,
-           (SELECT coalesce(sum(max(usd, 0)), 0) FROM spent) AS usd,
-           (SELECT coalesce(sum(unpriced), 0) FROM spent) AS unpriced,
-           (SELECT coalesce(sum(usd < 0), 0) FROM spent) AS negative,
-           (SELECT count(*) FROM used u WHERE NOT ${hasModelCallSql("u", "$costFrom")}) AS uncosted`
-      )
-      .get({ ...outsideBindings, costFrom: read.from - hourMs });
-    const outsideGap: CallGap = {
-      ...noGap(),
-      unpriced: spent?.unpriced ?? 0,
-      uncosted: spent?.uncosted ?? 0,
-      negative: spent?.negative ?? 0,
-    };
-    const outsideCost = shownCost(spent?.usd ?? 0, costGap(outsideGap, "others"));
-    others = {
-      hosts,
-      sessions: spent?.sessions ?? 0,
-      usd: outsideCost.value,
-      usdReason: outsideCost.reason,
-      tools: db
-        .query<{ class: string; ms: number }, Bindings>(
-          `${members} ${outside(
-            toolRowsSql(),
-            "t.class AS class, sum(t.ms) AS ms",
-            "GROUP BY t.class ORDER BY ms DESC, t.class LIMIT 5"
-          )}`
-        )
-        .all(outsideBindings),
-    };
-  }
+  const others =
+    costed.state === "costed"
+      ? readOtherSessions(db, read, {
+          project: facts.project,
+          label: scope.kind === "label" ? (facts.experiments[0] ?? null) : null,
+          held,
+        })
+      : null;
 
   const notes: string[] = [];
   const totalParts = workTimeParts(work);

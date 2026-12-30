@@ -181,7 +181,15 @@ export interface ItemFacts {
       | { model_calls: number; unpriced: number; uncosted: number; reason: null }
       | { reason: string };
   };
-  others: ToolFacts & { hosts: string[]; sessions: Known; usd: Known };
+  /**
+   * A reason may stand beside a known count or cost: the time that the other sessions share with
+   * an issue not proved to be in the project is not in them.
+   */
+  others: ToolFacts & {
+    hosts: string[];
+    sessions: Known | { value: number; reason: string };
+    usd: Known | { value: number; reason: string };
+  };
   delivered: Item["delivered"];
   grades: Item["grades"];
   record: Item["record"];
@@ -203,7 +211,7 @@ export interface ItemFacts {
 const topSessions = 8;
 export const noTie = "no session of the experiment is in the window";
 
-const sent = (usd: Known) => (usd.value === null ? null : sentUsd(usd.value));
+const sent = (usd: { value: number | null }) => (usd.value === null ? null : sentUsd(usd.value));
 
 const callMembers = (facts: CallFacts) =>
   facts.reason === null

@@ -156,9 +156,11 @@ export function pageAnswer(): Experiment {
     others: {
       hosts: ["rig-a"],
       sessions: 1,
+      sessionsReason: null,
       usd: 0.75,
       usdReason: null,
-      tools: [{ class: "shell", ms: 1_000 }],
+      tools: [{ class: "shell", ms: 1_000, calls: 2 }],
+      toolsReason: null,
     },
     sources: {
       sessions: { observedAt: observed, reason: null },
