@@ -190,24 +190,25 @@ func TestTheReservedRoleForwardKeyCountsItsRefusal(t *testing.T) {
 	}
 }
 
-func TestOnlyAFrameOnARoleTopicMarksItsRoleRead(t *testing.T) {
+func TestARoleMessageNamingTheOldFormIsCountedOnEverySubject(t *testing.T) {
 	t.Parallel()
 	const oldForm, currentForm = "legion-infra-infra-8633-reviewer", "INFRA.legion-infra-infra-8633-reviewer"
 	for _, row := range []struct {
-		name, subject string
-		want          float64
+		name, subject, named string
+		want                 float64
 	}{
-		{"role_topic_old_form", contracts.RoleTopicPrefix + oldForm, 1},
-		{"role_topic_current_form", contracts.RoleTopicPrefix + currentForm, 0},
-		{"publisher_copy", "notifications.github.acme.private.push", 0},
-		{"listener_forward", contracts.LegacyAgentSubject("ses_role_read"), 0},
+		{"role_topic_old_form", contracts.RoleTopicPrefix + oldForm, oldForm, 1},
+		{"role_topic_current_form", contracts.RoleTopicPrefix + currentForm, currentForm, 0},
+		{"role_topic_current_form_naming_the_old", contracts.RoleTopicPrefix + currentForm, oldForm, 1},
+		{"publisher_copy", "notifications.github.acme.private.push", oldForm, 1},
+		{"listener_forward", contracts.LegacyAgentSubject("ses_role_read"), oldForm, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			met := metrics.New()
 			reads := met.NewCounter("test_legacy_subjects", "test")
 			h := newListenerDeliveryHarnessWith(t, setupPublishTestClient(t), []store.OpenOption{store.WithLegacySubjectCounter(reads)})
-			item := listenerTestEnvelope(contracts.RoleTopicPrefix+oldForm, "role-read-"+row.name)
+			item := listenerTestEnvelope(contracts.RoleTopicPrefix+row.named, "role-read-"+row.name)
 			coreNATSDeliveryHandler(h.config)(&natsgo.Msg{Subject: row.subject, Data: marshalListenerEnvelope(t, item)})
 			h.config.roleForwards.settled(t)
 			if kept := storedEnvelopes(t, h.client, bus.KeptRoleSubject(oldForm)); copiesOf(kept, item.EventID) != 1 {
@@ -215,7 +216,7 @@ func TestOnlyAFrameOnARoleTopicMarksItsRoleRead(t *testing.T) {
 			}
 			count, _ := bodySeriesValue(string(met.Text("test_legacy_subjects")), `test_legacy_subjects{kind="role_read"}`)
 			if count != row.want {
-				t.Fatalf("a role message on %s marked its role read %g times, want %g", row.subject, count, row.want)
+				t.Fatalf("a role message on %s naming %s counted %g reads of an old form, want %g", row.subject, row.named, count, row.want)
 			}
 		})
 	}
