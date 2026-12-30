@@ -82,14 +82,3 @@ func Main16d6d3e2Statement(t testing.TB) func(statement, toKind string, excludeK
 		return strings.ReplaceAll(atMain, mainCredential, provedAuthor)
 	}
 }
-
-func BlockTuplesTwice(t testing.TB) func(statement, toKind string, excludeKinds []string, one bool) string {
-	return func(statement, toKind string, _ []string, _ bool) string {
-		twice, ok := WithBlockTupleArmTwice(statement)
-		if !ok {
-			t.Errorf("the %s count's statement holds no block-tuples arm to read twice; it is sent as it is", toKind)
-			return statement
-		}
-		return twice
-	}
-}

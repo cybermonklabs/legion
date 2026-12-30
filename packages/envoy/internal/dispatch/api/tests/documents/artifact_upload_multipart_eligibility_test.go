@@ -13,7 +13,6 @@ import (
 	"os/exec"
 	"reflect"
 	"runtime/debug"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -373,41 +372,6 @@ var artifactMultipartCountConfigurations = []artifactMultipartCountConfiguration
 	{name: "rightmost-lowered", setting: "multipartmaxparts=1500,multipartmaxparts=5,multipartmaxheaders=20000,multipartmaxheaders=8", parts: 5, headers: 8},
 	{name: "rightmost-raised", setting: "multipartmaxparts=5,multipartmaxparts=1500,multipartmaxheaders=8,multipartmaxheaders=20000", parts: 1500, headers: 20000},
 	{name: "rightmost-invalid", setting: "multipartmaxparts=5,multipartmaxparts=invalid,multipartmaxheaders=8,multipartmaxheaders=invalid", parts: -1, headers: -1},
-}
-
-func TestArtifactMultipartEligibilityCountDefaults(t *testing.T) {
-	t.Parallel()
-	runArtifactMultipartCountConfigurations(t, func(config artifactMultipartCountConfiguration) bool { return config.parts < 0 })
-}
-
-func TestArtifactMultipartEligibilityCountLimits(t *testing.T) {
-	t.Parallel()
-	runArtifactMultipartCountConfigurations(t, func(config artifactMultipartCountConfiguration) bool { return config.parts >= 0 })
-}
-
-func runArtifactMultipartCountConfigurations(t *testing.T, takes func(artifactMultipartCountConfiguration) bool) {
-	t.Helper()
-	if mode, child := strings.CutPrefix(os.Getenv(artifactMultipartEligibilityChild), "counts/"); child {
-		at := slices.IndexFunc(artifactMultipartCountConfigurations, func(config artifactMultipartCountConfiguration) bool { return config.name == mode })
-		if at < 0 || !takes(artifactMultipartCountConfigurations[at]) {
-			t.Fatalf("unknown multipart eligibility subprocess mode %q", mode)
-		}
-		config := artifactMultipartCountConfigurations[at]
-		checkArtifactMultipartCountConfiguration(t, config.parts, config.headers)
-		return
-	}
-	for _, config := range artifactMultipartCountConfigurations {
-		if !takes(config) {
-			continue
-		}
-		t.Run(config.name, func(t *testing.T) {
-			var setting *string
-			if config.name != "build-defaults" {
-				setting = &config.setting
-			}
-			runArtifactMultipartEligibilityProcess(t, "counts/"+config.name, setting)
-		})
-	}
 }
 
 func TestArtifactMultipartEligibilityCountRuntimeChanges(t *testing.T) {

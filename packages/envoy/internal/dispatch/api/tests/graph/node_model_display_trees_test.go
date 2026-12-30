@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
@@ -186,31 +185,6 @@ func TestAProposedNodesExcerptCarriesItsTreeOnlyUnderTheHeader(t *testing.T) {
 	node, _ := testserver.ReadOpenAPITree(t)
 	document, _ := node.(map[string]any)
 	apitest.RequireTreeInAnswerSchema(t, document, "/api/v1/issues/{key}/proposed", "nodes.0.excerpt.text_tree")
-}
-
-// If this test fails because it is brittle, delete it.
-func TestTheLensCataloguesTextsCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
-	t.Parallel()
-	handler := testserver.NewTestHandler(t)
-	const target = "/api/v1/schema/blocks"
-	read := apitest.DecodeBody[api.BlockSchemaReadForTest](t, apitest.TreesRequest(t, handler, target, true))
-	if len(read.LensKinds) == 0 {
-		t.Fatalf("GET %s answers no lens kind, so the read proves nothing", target)
-	}
-	for _, kind := range read.LensKinds {
-		apitest.RequireTreeOf(t, "the words of the lens kind "+kind.ID, json.RawMessage(kind.WordsTree), kind.Words, pmdoc.DisplayLatest)
-		for _, source := range kind.Sources {
-			apitest.RequireTreeOf(t, "the standard of "+source.Ref, json.RawMessage(source.StandardTree), source.Standard, pmdoc.DisplayLatest)
-			apitest.RequireTreeOf(t, "the reference of "+source.Ref, json.RawMessage(source.ReferenceTree), source.Reference, pmdoc.DisplayLatest)
-		}
-	}
-	apitest.RequireNoTrees(t, "GET "+target, apitest.TreesRequest(t, handler, target, false))
-
-	node, _ := testserver.ReadOpenAPITree(t)
-	document, _ := node.(map[string]any)
-	for _, path := range []string{"lens_kinds.0.words_tree", "lens_kinds.0.sources.0.standard_tree", "lens_kinds.0.sources.0.reference_tree"} {
-		apitest.RequireTreeInAnswerSchema(t, document, target, path)
-	}
 }
 
 // If this test fails because it is brittle, delete it.

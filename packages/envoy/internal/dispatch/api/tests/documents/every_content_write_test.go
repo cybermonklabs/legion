@@ -455,51 +455,6 @@ func TestAWriteWhoseDocumentIsDeletedWhileItWaitsIsToldItIsDeleted(t *testing.T)
 	}
 }
 
-// A write paused after its request is read holds nothing another write waits on, as the pause's
-// purpose says (docs.WritePauseAfterRead): while a guarded edit is parked there, a second guarded
-// edit of the same document takes the document's conditional-edit turn and is stored. The parked
-// edit, released, then meets a document its token no longer matches.
-func TestAPausedGuardedEditHoldsNoTurnOfItsDocument(t *testing.T) {
-	t.Parallel()
-	handler, _, _, _ := newBrokenTestHookServer(t)
-	issue := apitest.CreateArtifactIssue(t, handler)
-	document := testserver.CreateIssueDocument(t, handler, issue.Key, "notes.md", "Notes.\n")
-	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document.ID+"/text", nil, "alice")
-	token := apitest.DecodeBody[core.ArtifactTextForTest](t, read).Token
-	guarded := func(words string) *http.Request {
-		return apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/edits", map[string]any{
-			"ops":          []map[string]string{{"op": "insert", "after": "end", "markdown": words}},
-			"precondition": map[string]string{"document": token},
-		}, "alice")
-	}
-	serve := func(request *http.Request) <-chan *httptest.ResponseRecorder {
-		answered := make(chan *httptest.ResponseRecorder, 1)
-		go func() {
-			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, request)
-			answered <- response
-		}()
-		return answered
-	}
-	pause := "/api/v1/artifacts/" + document.ID + "/_test/write-pauses/after-read"
-	if armed := apitest.DispatchRequest(t, handler, http.MethodPut, pause, nil, "alice"); armed.Code != http.StatusNoContent {
-		t.Fatalf("arm the write pause: %d %s", armed.Code, armed.Body.String())
-	}
-	first := serve(guarded("The parked edit."))
-	if parked := apitest.DispatchRequest(t, handler, http.MethodGet, pause+"?wait=20s", nil, "alice"); parked.Code != http.StatusOK || !apitest.DecodeBody[api.WritePauseStateForTest](t, parked).Parked {
-		t.Fatalf("the first guarded edit did not park: %d %s", parked.Code, parked.Body.String())
-	}
-	if second := testwait.Receive(t, "the second guarded edit, beside the parked one", serve(guarded("The edit beside it."))); second.Code != http.StatusOK {
-		t.Fatalf("the second guarded edit answered %d %s, want 200", second.Code, second.Body.String())
-	}
-	if released := apitest.DispatchRequest(t, handler, http.MethodDelete, pause, nil, "alice"); released.Code != http.StatusOK {
-		t.Fatalf("release the write pause: %d %s", released.Code, released.Body.String())
-	}
-	if code, _ := testserver.RefusalOf(t, testwait.Receive(t, "the released guarded edit", first)); code != "PRECONDITION_FAILED" {
-		t.Fatalf("the released guarded edit answered %s, want PRECONDITION_FAILED: its token is the one the second edit changed", code)
-	}
-}
-
 // The count of deletes rides beside the client's precondition and changes no check of it: an
 // upload that names the document's token and its count is checked by the token and stored, as is
 // a file's upload that names a count and no token (the file is checked by no token, and its

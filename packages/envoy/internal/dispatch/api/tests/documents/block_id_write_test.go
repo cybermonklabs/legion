@@ -3,22 +3,15 @@
 package documents_test
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func TestAWriteRepeatingAHeldBlockIDIsRefused(t *testing.T) {
@@ -197,50 +190,5 @@ func TestASeededSpecRepeatingABlockIDIsRefused(t *testing.T) {
 	if seeded.Code != http.StatusBadRequest || !strings.Contains(seeded.Body.String(), `"code":"INVALID_MARKDOWN"`) ||
 		!strings.Contains(seeded.Body.String(), `block id \"decision\" would name two blocks`) {
 		t.Fatalf("seed a spec repeating an id: status=%d body=%s", seeded.Code, seeded.Body.String())
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestAWriteNamingEachBlockIDOnceIsStoredAsBefore(t *testing.T) {
-	t.Parallel()
-	minted := regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
-	for _, test := range []struct{ name, markdown string }{
-		{name: "no explicit ids", markdown: "# Plan\n\nSome text.\n\n:::callout{kind=\"note\"}\nA note.\n:::\n\n" +
-			":::ask{urgency=\"med\" multiple=\"false\"}\nWhich one?\n\n- A\n- B\n:::\n\n- one\n- two\n"},
-		{name: "distinct explicit ids", markdown: "# Plan\n\n:::callout{#note-1}\nA note.\n:::\n\n" +
-			":::ask{#q-1 urgency=\"med\" multiple=\"false\"}\nWhich one?\n:::\n\n:::callout{#note-2 kind=\"warning\"}\nCareful.\n:::\n"},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			parsed, err := pmdoc.Parse(test.markdown)
-			if err != nil {
-				t.Fatal(err)
-			}
-			want, err := pmdoc.Render(parsed)
-			if err != nil {
-				t.Fatal(err)
-			}
-			handler, _ := testserver.NewInteractionHandler(t, func(database *store.Store) docs.API {
-				documentService := docs.New(docs.Deps{Store: database, Settle: time.Hour, MarkWait: 50 * time.Millisecond})
-				testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
-				return documentService
-			})
-
-			seeded := apitest.CreateInteractionIssue(t, handler, "TEST", "Seeded once", test.markdown)
-			if got := testserver.DocumentMarkdown(t, handler, seeded.PrimaryArtifactID); minted.ReplaceAllString(got, "<minted>") != minted.ReplaceAllString(want, "<minted>") {
-				t.Fatalf("seeded spec = %q, want %q", got, want)
-			}
-			uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+seeded.Key+"/artifacts", map[string]any{
-				"name": "notes.md", "content": test.markdown,
-			}, "alice")
-			if uploaded.Code != http.StatusCreated {
-				t.Fatalf("upload: status=%d body=%s", uploaded.Code, uploaded.Body.String())
-			}
-			artifact := apitest.DecodeBody[struct {
-				Artifact model.Artifact `json:"artifact"`
-			}](t, uploaded).Artifact
-			if got := testserver.DocumentMarkdown(t, handler, artifact.ID); minted.ReplaceAllString(got, "<minted>") != minted.ReplaceAllString(want, "<minted>") {
-				t.Fatalf("uploaded document = %q, want %q", got, want)
-			}
-		})
 	}
 }

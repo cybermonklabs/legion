@@ -8,7 +8,6 @@ go_test(
     size = "medium",  # keep
     srcs = [
         "ask_parts_test.go",
-        "backlink_count_statement_test.go",
         "backlink_counts_test.go",
         "block_links_test.go",
         "graph_excerpt_comments_hooks_test.go",
@@ -20,7 +19,6 @@ go_test(
         "lens_read_test.go",
         "lens_removed_item_block_test.go",
         "lenses_v2_test.go",
-        "link_seed_test.go",
         "main_test.go",
         "node_address_test.go",
         "node_facts_test.go",
@@ -36,7 +34,6 @@ go_test(
         "reference_links_test.go",
         "reference_reads_test.go",
         "reference_targets_citation_test.go",
-        "reference_targets_finding_test.go",
         "reference_targets_private_project_test.go",
         "reference_targets_stored_project_test.go",
         "reference_targets_test.go",

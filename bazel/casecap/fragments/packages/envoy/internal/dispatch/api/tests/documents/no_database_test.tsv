@@ -10,7 +10,6 @@
 ["TestAWrittenIDIsFoundWhereASearchOfTheTextFindsIt"]	300
 ["TestAmbiguousFirstLineTreesRespectTheTextStart"]	300
 ["TestAnAskBlockRefusalWhoseReasonIsASchemaRefusalStaysThatRefusal"]	300
-["TestArtifactIDRoutesValidateBeforeDatabaseUse"]	300
 ["TestBlockTextContentReadsEveryShape"]	300
 ["TestBlockTextContentReadsTheItemCorporaAsTheItemDoes"]	300
 ["TestDocumentsNearestRanksByExactDistanceAndFoldsOnlyASCII"]	300

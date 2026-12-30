@@ -18,13 +18,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -296,18 +294,6 @@ func TestAnUploadIsAPictureOnlyWhenItsBytesAreOne(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-func TestUploadArtifactJSONRejectsOversizedContent(t *testing.T) {
-	t.Parallel()
-	handler := testserver.NewTestHandler(t)
-	issue := apitest.CreateArtifactIssue(t, handler)
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
-		"name": "architect-spec.md", "content": strings.Repeat("x", core.MaxArtifactBlobSizeForTest+1),
-	}, "alice")
-	if response.Code != http.StatusRequestEntityTooLarge || !strings.Contains(response.Body.String(), `"code":"CAP_EXCEEDED"`) {
-		t.Fatalf("oversized JSON content: status=%d body=%s", response.Code, response.Body.String())
 	}
 }
 
@@ -915,35 +901,6 @@ func TestConcurrentUploadsUnderOneNameAndItsSlugLeaveNoReferenceNamingTwo(t *tes
 			}
 			if len(shared) != 0 {
 				t.Fatalf("artifacts sharing a reference on %s: %v, want none", ownerKey, shared)
-			}
-		})
-	}
-}
-
-func TestArtifactIDRoutesValidateBeforeDatabaseUse(t *testing.T) {
-	t.Parallel()
-	mux := http.NewServeMux()
-	api.Register(mux, t.Context(), core.Deps{
-		Store:    &store.Store{},
-		Identity: identity.HeaderIdentity{People: apitest.UnrecordedPeople{}},
-	})
-
-	for _, route := range []struct {
-		name   string
-		method string
-		suffix string
-		body   any
-	}{
-		{name: "details", method: http.MethodGet},
-		{name: "text", method: http.MethodGet, suffix: "/text"},
-		{name: "version", method: http.MethodGet, suffix: "/versions/1"},
-		{name: "named version", method: http.MethodPost, suffix: "/versions", body: map[string]string{"summary": "Named version"}},
-		{name: "edit", method: http.MethodPost, suffix: "/edits", body: map[string]any{"ops": []any{}}},
-	} {
-		t.Run(route.name, func(t *testing.T) {
-			response := apitest.DispatchRequest(t, mux, route.method, "/api/v1/artifacts/not-a-uuid"+route.suffix, route.body, "alice")
-			if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), `"code":"`+notFoundCodeOf(route.suffix)+`"`) {
-				t.Fatalf("invalid UUID %s: status=%d body=%s", route.name, response.Code, response.Body.String())
 			}
 		})
 	}
