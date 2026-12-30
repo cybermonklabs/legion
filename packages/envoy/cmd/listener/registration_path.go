@@ -2,10 +2,11 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"maps"
-	"math"
 	"slices"
+	"time"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/id"
@@ -21,9 +22,8 @@ func (d *listenerDeps) initRegistrationMemory(machineID string) {
 	}
 	d.consumers.registrationWatch.Do(func() {
 		d.sessions.OnChange(func(change session.Change) {
-			entry, err := d.sessions.Get(change.SessionID)
-			if err != nil || entry.MachineID != machineID {
-				d.consumers.registrations.mark(change.SessionID)
+			if change.Entry == nil || change.Entry.MachineID != machineID {
+				d.consumers.registrations.forget(change.SessionID)
 			}
 		})
 	})
@@ -37,7 +37,46 @@ func (m *sessionDelivery) bindingHeld() bool {
 	return ok && relay.owned.Load()
 }
 
-func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, body listenerwire.SubscribeRequest, requested, projects []string, brokerToken bool, principal, keyThumbprint string, admission session.Admission, hold *edgeTopicHold, notice *registrationGap) (registeredSession, *deliveryRefusal, error) {
+const trustEndedReadWait = time.Second
+
+func (d *listenerDeps) hubAnswers(ctx context.Context, budgetEnds time.Time, sessionID string) bool {
+	m := d.consumers
+	wait := sendRequestBound(trustEndedReadWait)
+	if left := budgetEnds.Sub(d.clk().Now()); left < wait+knownRecordWriteBound() {
+		m.logger.Warn("listener keeps a registration past the end of its trust: the request has too little time left for the reads that a full registration needs; the session's next heartbeat reads again",
+			slog.String("session_id", sessionID), slog.Int64("left_ms", left.Milliseconds()))
+		return false
+	}
+	ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, wait)
+	defer cancel()
+	for _, needed := range []struct {
+		store string
+		read  func() error
+	}{
+		{"the cutover marker", func() error { return m.consumers.OpenMarker(ctx) }},
+		{"the stream", func() error {
+			_, _, _, err := m.consumers.StreamIDAndSequences(ctx)
+			return err
+		}},
+		{"the session's interest row", func() error {
+			_, _, err := d.registry.RefreshAtLeader(ctx, sessionID)
+			return err
+		}},
+		{"the session's consumer", func() error {
+			_, err := m.consumers.Info(ctx, sessionID)
+			return err
+		}},
+	} {
+		if err := needed.read(); err != nil && (ctx.Err() != nil || unanswered(err) || clusterUnavailable(err) || errors.Is(err, context.DeadlineExceeded)) {
+			m.logger.Warn("listener keeps a registration past the end of its trust: the hub did not answer a read that a full registration needs; the session's next heartbeat reads again",
+				slog.String("session_id", sessionID), slog.String("store", needed.store), slog.String("error", err.Error()))
+			return false
+		}
+	}
+	return true
+}
+
+func (d *listenerDeps) registerUnchanged(ctx context.Context, budgetEnds time.Time, machineID string, body listenerwire.SubscribeRequest, requested, projects []string, brokerToken bool, principal, keyThumbprint string, admission session.Admission, hold *edgeTopicHold, notice *registrationGap) (registeredSession, *deliveryRefusal, error) {
 	m := d.consumers
 	if m == nil {
 		return registeredSession{}, nil, nil
@@ -78,6 +117,9 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, 
 	if !maps.Equal(kept.uncaptured, m.heldUncaptured(body.SessionID, requested, plan)) {
 		return registeredSession{}, nil, nil
 	}
+	if !kept.trusted(m.clk().Now()) && d.hubAnswers(ctx, budgetEnds, body.SessionID) {
+		return registeredSession{}, nil, nil
+	}
 	registered := kept.registered
 	registered.row, registered.plan = row, plan
 	registered.dropped, registered.leftOut = dropped, leftOut
@@ -89,6 +131,9 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, 
 	retained := registered.entry
 	retained.ToldResumeGap = entry.ToldResumeGap
 	registered.delivery.toldResume = m.heldResumeGap(body, kept, entry.ToldResumeGap)
+	if held := m.heldStream.Load(); held != nil && registered.delivery.answer != nil && held.streamID == registered.delivery.answer.StreamID {
+		registered.delivery.streamFirst = held.firstSeq
+	}
 	if registered.delivery.toldResume != nil {
 		answer := *registered.delivery.answer
 		gap := true
@@ -126,12 +171,13 @@ func (k *keptRegistration) resumesAnotherStream(body listenerwire.SubscribeReque
 func (m *sessionDelivery) heldResumeGap(body listenerwire.SubscribeRequest, kept *keptRegistration, told *session.ToldResumePoint) *session.ToldResumePoint {
 	resume := subscribeDelivery(body).Resume
 	answer := kept.registered.delivery.answer
-	if resume == nil || resume.Seq == nil || answer == nil || resume.StreamID != answer.StreamID || *resume.Seq == math.MaxUint64 {
+	if resume == nil || resume.Seq == nil || answer == nil || resume.StreamID != answer.StreamID {
 		return nil
 	}
 	held := m.heldStream.Load()
 	point := session.ToldResumePoint{StreamID: resume.StreamID, Seq: *resume.Seq}
-	if held == nil || held.streamID != point.StreamID || point.Seq+1 >= held.firstSeq || (told != nil && *told == point) {
+	if held == nil || held.streamID != point.StreamID || m.expiryRelays().frontTold(body, point, told) ||
+		!m.expiryRelays().frontGap(body.SessionID, point.StreamID, point.Seq, held.firstSeq, confirmedGap(body)) {
 		return nil
 	}
 	return &point
@@ -154,13 +200,13 @@ func (m *sessionDelivery) heldUncaptured(sessionID string, requested []string, p
 }
 
 func (d *listenerDeps) keepRegistration(body listenerwire.SubscribeRequest, projects []string, brokerToken bool, principal, machineID string, generation uint64, registered registeredSession, uncaptured map[string]struct{}) {
-	if !d.consumers.bindingHeld() {
+	if !d.consumers.bindingHeld() || !d.consumers.registrations.meet(body.SessionID, generation, registered.delivery.made) {
 		return
 	}
 	body.HolderEpochs = nil
 	if body.Delivery != nil {
 		delivery := *body.Delivery
-		delivery.Resume = nil
+		delivery.Resume, delivery.ConfirmedGap = nil, nil
 		body.Delivery = &delivery
 	}
 	if registered.delivery.answer != nil {
@@ -185,7 +231,7 @@ func (d *listenerDeps) keepRegistration(body listenerwire.SubscribeRequest, proj
 	}
 	d.consumers.registrations.finish(body.SessionID, generation, &keptRegistration{
 		body: body, principal: principal, projects: projects, brokerToken: brokerToken, machineID: machineID,
-		registered: registered, uncaptured: uncaptured,
+		registered: registered, uncaptured: uncaptured, fullAt: d.consumers.clk().Now(),
 	})
 }
 

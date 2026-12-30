@@ -136,6 +136,7 @@ func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 		"Daemon()":            natsgrant.Daemon(),
 		"Measure()":           natsgrant.Measure(),
 		"IntakeReceiver()":    natsgrant.IntakeReceiver(),
+		"BrokerWake()":        natsgrant.BrokerWake(),
 		"JSRead()":            natsgrant.JSRead(),
 		"StepDown()":          natsgrant.StepDown(),
 		"OSSVFind()":          natsgrant.OSSVFind(),
@@ -180,6 +181,28 @@ func TestTheDaemonPublishesOnlyItsGithubRateSubjects(t *testing.T) {
 	for _, subject := range []string{"notifications.github.octo-org.octo-repo.pull_request", "notifications.ci.octo-org.octo-repo.workflow_job",
 		"notifications.envoy.exceptions.notifications.agent.x", "notifications.team.x"} {
 		require.False(t, publishes(daemon, subject), "Daemon() may publish %s", subject)
+	}
+}
+
+func TestDaemonMaySubscribeOnlyToTheRepositoryCacheProjection(t *testing.T) {
+	t.Parallel()
+	base := natsgrant.Daemon()
+	scoped, err := natsgrant.WithinProjects(base, []string{"ACME"}, "daemon-account")
+	require.NoError(t, err)
+	for _, grant := range []natsgrant.Permissions{base, scoped} {
+		const cache = "notifications.github.repository_cache"
+		require.True(t, slices.Contains(grant.Subscribe, cache), "daemon cannot subscribe to %s", cache)
+		require.False(t, publishes(grant, cache), "daemon can publish to %s", cache)
+		for _, subject := range []string{
+			"notifications.github.>", "notifications.github.acme.widgets.push.tag.release",
+			"notifications.github.acme.widgets.push.branch.main", "notifications.github.acme.widgets.repository",
+			"notifications.github.acme.widgets.pr.7", "notifications.github.acme.widgets.body",
+			"notifications.envoy.exceptions.notifications.role.ACME.architect", "notifications.envoy.exceptions.notifications.role.PEER.architect",
+		} {
+			require.False(t, slices.ContainsFunc(grant.Subscribe, func(pattern string) bool {
+				return bus.SubjectContains(pattern, subject)
+			}), "daemon can subscribe to %s", subject)
+		}
 	}
 }
 

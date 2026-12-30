@@ -8,6 +8,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/shimwire",
     ],
 )
@@ -19,11 +20,18 @@ go_test(
         "claudelaunch_test.go",
         "route_test.go",
     ],
+    data = [
+        "//packages/contracts:fixtures/claude-pane/argv.json",  # keep
+    ],
     embed = [":claudelaunch"],
     tags = ["x86_64"],
     tools = ["claude"],  # keep
     deps = [
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/claudebridge",
+        "//packages/daemon/internal/ompsessions",
+        "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/testwait",
     ],
 )

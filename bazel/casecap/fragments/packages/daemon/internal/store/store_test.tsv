@@ -22,7 +22,6 @@
 ["TestAClaimWriteAfterAReportLeavesTheReportStanding"]	300
 ["TestAClaimWriteAndThePublicationItQueuesCommitTogether"]	300
 ["TestAClaimWriteQueuedForAConnectionIsBoundedByItsOwnTimeNotByTheQueue"]	300
-["TestAClaimWriteThatChangesItsStateQueuesOneStateEvent"]	300
 ["TestAClaimWriteThatChangesTheRoleHolderQueuesThePublicationWithIt"]	300
 ["TestAClaimWriteWhoseCommitReplyIsLostWakesItsRoleHolders"]	300
 ["TestAClaimWriteWithAProcessRecordsItsLaunchOnce"]	300
@@ -466,7 +465,6 @@
 ["TestTheIdleViewCountsAStartThatWaitsForItsPodAsNoDelivery"]	300
 ["TestTheIdleViewReadsEachRunningStep"]	300
 ["TestTheIdleViewReadsTheStoredActivityReportAndTheQueuedRows"]	300
-["TestTheIdleViewReadsTheTurnStartAndTheRunningHoldStreak"]	300
 ["TestTheIntakeGiveUpWayBackDeletesOnlyTheRowsOfTheProjectThatRollsBack"]	300
 ["TestTheIntakeGiveUpWayBackLeavesWhatTheReleaseBeforeReads"]	300
 ["TestTheIssuePlansMigrationLeavesEveryRowItFindsWithNoStep"]	300
@@ -549,7 +547,6 @@
 ["TestThePublishedNoticePayloadMigrationWaitsOutAWriterWithinItsBudget"]	300
 ["TestThePublishedNoticePayloadWayBackRefusesAQueuedCopy"]	300
 ["TestThePublishedNoticePayloadWayBackRefusesAnUnexpiredProof"]	300
-["TestThePublishedNoticePayloadWayBackRunsOnAnEmptyStore"]	300
 ["TestThePublishedNoticePayloadWayBackRunsOnceTheProofAndTheCopyHaveSettled"]	300
 ["TestThePullRequestsByTaskWayBackKeepsTheRowOfEachIssuesMerge"]	300
 ["TestTheQueuedWaitingForSlotNoticeIsGoneAfter20261109060737"]	300

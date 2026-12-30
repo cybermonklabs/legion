@@ -7,13 +7,17 @@ import type { BroadcastCreated, Comment, Message, MessageRead } from "../web/src
 import { KEYED_SEND_ATTEMPT_MS, SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import {
   agentRow,
+  boxSession,
   type FakeSession,
   isBroadcastInput,
   openAgents,
+  pollAgentListEvery,
   setLiveSessions,
+  setSessionLastSeen,
   setSessionRecord,
   setSessionSendState,
   setSessionState,
+  toggleAgentGroup,
 } from "./agents";
 import {
   createIssue,
@@ -201,6 +205,260 @@ function attemptWords(attempt: { state: string; error: string | null } | undefin
   }
 }
 
+// SLOW(>=2s): load the Agents page and wait for a real send while the pointer is down.
+test("a Safari-style press selects Checker when a direct send lands before mouse-up", async ({
+  browser,
+}) => {
+  await setLiveSessions([builder, checker, scribe]);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto("/agents");
+    const row = agentRow(page, builder.session_id);
+    await row.getByRole("button", { exact: true, name: builder.title }).click();
+    const composer = row.getByRole("textbox", { name: "Comment" });
+    const message = "Rebuild the cache, please.";
+    const heldSend = await holdRequests(
+      page,
+      "POST",
+      new RegExp(`/api/v1/agents/${builder.session_id}/messages$`)
+    );
+    const sent = row
+      .getByRole("list", { name: `Conversation with ${builder.title}` })
+      .getByText(message, { exact: true });
+    await composer.fill(message);
+    await composer.press("Control+Enter");
+    await expect.poll(heldSend.count).toBe(1);
+    await expect(sent).toHaveCount(0);
+
+    await page.getByRole("checkbox", { name: `Select ${builder.title} for broadcast` }).check();
+    const checkbox = page.getByRole("checkbox", { name: `Select ${checker.title} for broadcast` });
+    await checkbox.check({ trial: true });
+    await composer.evaluate((field) => field.focus({ preventScroll: true }));
+    const point = await checkbox.evaluate((node) => {
+      node.addEventListener("mousedown", (event) => event.preventDefault(), { once: true });
+      const box = node.getBoundingClientRect();
+      return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    });
+    await page.mouse.move(point.x, point.y);
+    expect(
+      await checkbox.evaluate((node, { x, y }) => document.elementFromPoint(x, y) === node, point)
+    ).toBe(true);
+    await page.mouse.down();
+    try {
+      await expect(
+        composer,
+        "the Safari-style press leaves focus in Builder's composer"
+      ).toBeFocused();
+      await heldSend.release();
+      await expect(sent).toBeVisible();
+      await frameAndTask(page);
+    } finally {
+      await page.mouse.up();
+    }
+    await expect(checkbox, "Checker's Safari-style press survives the send").toBeChecked();
+  } finally {
+    await alice.close();
+  }
+});
+
+async function holdBuilderMessage(page: Page): Promise<() => Promise<void>> {
+  const row = agentRow(page, builder.session_id);
+  await row.getByRole("button", { exact: true, name: builder.title }).click();
+  const composer = row.getByRole("textbox", { name: "Comment" });
+  const message = "Rebuild the cache, please.";
+  const path = `/api/v1/agents/${builder.session_id}/messages`;
+  const heldSend = await holdRequests(page, "POST", new RegExp(`${path}$`));
+  const sent = row
+    .getByRole("list", { name: `Conversation with ${builder.title}` })
+    .getByText(message, { exact: true });
+  await composer.fill(message);
+  await composer.press("Control+Enter");
+  await expect.poll(heldSend.count).toBe(1);
+  await expect(sent).toHaveCount(0);
+
+  return async () => {
+    const response = answerTo(page, "POST", path);
+    await heldSend.release();
+    expect((await response).status()).toBe(201);
+    await expect(sent).toBeVisible();
+    await frameAndTask(page);
+  };
+}
+
+async function pressRecipient(page: Page, checkbox: Locator): Promise<{ x: number; y: number }> {
+  const point = await checkbox.evaluate((node) => {
+    const box = node.getBoundingClientRect();
+    return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  });
+  await page.mouse.move(point.x, point.y);
+  expect(
+    await checkbox.evaluate((node, { x, y }) => document.elementFromPoint(x, y) === node, point),
+    "the pointer is on the recipient before the press"
+  ).toBe(true);
+  await page.mouse.down();
+  return point;
+}
+
+// SLOW(>=2s): The selected row can move while a real direct send lands.
+test("releasing a recipient while the secondary button is held ends the broadcast press", async ({
+  browser,
+}) => {
+  await setLiveSessions([builder, checker, scribe]);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto("/agents");
+    await page.addStyleTag({ content: "html { overflow-anchor: none }" });
+    const finishSend = await holdBuilderMessage(page);
+    const checkbox = page.getByRole("checkbox", { name: `Select ${checker.title} for broadcast` });
+    await page.getByRole("checkbox", { name: `Select ${builder.title} for broadcast` }).check();
+    await checkbox.check({ trial: true });
+    await page.evaluate(() => {
+      window.addEventListener("contextmenu", (event) => event.preventDefault(), { once: true });
+      window.addEventListener(
+        "mouseup",
+        (event) => {
+          document.documentElement.dataset.releasedButtons = String(event.buttons);
+        },
+        { capture: true, once: true }
+      );
+    });
+
+    const point = await pressRecipient(page, checkbox);
+    await page.mouse.down({ button: "right" });
+    const before = await page.evaluate(() => window.scrollY);
+    const top = () =>
+      checkbox.evaluate((node) => node.getBoundingClientRect().top + window.scrollY);
+    const beforeTop = await top();
+    try {
+      await page.mouse.move(point.x + 80, point.y);
+      await page.mouse.up({ button: "left" });
+      await expect(page.locator("html")).toHaveAttribute("data-released-buttons", "2");
+      await finishSend();
+      await expect.poll(top, "the send grows the row above Checker").toBeGreaterThan(beforeTop);
+      const after = await page.evaluate(() => window.scrollY);
+      expect(after, "scroll after the primary release").toBe(before);
+    } finally {
+      await page.mouse.up({ button: "right" });
+    }
+    await expect(checkbox).not.toBeChecked();
+    await expect(page.locator("[data-agent-select]:checked")).toHaveCount(1);
+    await checkbox.click();
+    await expect(checkbox).toBeChecked();
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): The registry must report both live changes while the page stays open.
+test("a live fold drops the press on a connected broadcast recipient row", async ({ browser }) => {
+  const workers = Array.from({ length: 12 }, (_, index) =>
+    boxSession(`01a0e812-0c12-7000-8000-${String(index).padStart(12, "0")}`, `Worker ${index}`)
+  );
+  await setLiveSessions([builder, checker, scribe, ...workers]);
+  const alice = await asUser(browser, "alice");
+  try {
+    await pollAgentListEvery(alice, 500);
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 600, width: 1440 });
+    await page.goto("/agents");
+    await page.addStyleTag({ content: "html { overflow-anchor: none }" });
+    await toggleAgentGroup(page, "quiet");
+    await agentRow(page, builder.session_id)
+      .getByRole("button", { exact: true, name: builder.title })
+      .click();
+    const row = agentRow(page, checker.session_id);
+    await row.getByRole("button", { exact: true, name: checker.title }).click();
+    const checkbox = row.getByRole("checkbox", { name: `Select ${checker.title} for broadcast` });
+    await checkbox.evaluate((node) => node.scrollIntoView({ block: "center" }));
+    const heldRow = await row.elementHandle();
+    if (heldRow === null) throw new Error("Checker's row is missing");
+    const before = await page.evaluate(() => window.scrollY);
+    expect(before).toBeGreaterThan(0);
+
+    await pressRecipient(page, checkbox);
+    let afterFold: number;
+    try {
+      await setSessionLastSeen(checker.session_id, Date.now() - 60 * 60_000);
+      await expect(row).toHaveAttribute("data-agent-section", "quiet");
+      await expect(row).toBeHidden();
+      expect(
+        await heldRow.evaluate((node) => node.isConnected && node.getClientRects().length === 0)
+      ).toBe(true);
+      await frameAndTask(page);
+      const scroll = await page.evaluate(() => ({
+        max: document.documentElement.scrollHeight - document.documentElement.clientHeight,
+        y: window.scrollY,
+      }));
+      expect(
+        scroll.max,
+        "the remaining rows still leave the previous scroll offset in range"
+      ).toBeGreaterThanOrEqual(before);
+      afterFold = scroll.y;
+    } finally {
+      await page.mouse.up();
+    }
+
+    await setSessionLastSeen(checker.session_id, Date.now());
+    await expect(row).toHaveAttribute("data-agent-section", "idle");
+    await expect(checkbox).toBeVisible();
+    expect(await heldRow.evaluate((node) => node.isConnected && !node.hasAttribute("hidden"))).toBe(
+      true
+    );
+    expect(afterFold, "scroll while the pressed row is folded").toBe(before);
+    expect(await page.evaluate(() => window.scrollY), "scroll after the row returns").toBe(before);
+    await expect(page.locator("[data-agent-select]:checked")).toHaveCount(0);
+    await checkbox.click();
+    await expect(checkbox).toBeChecked();
+    await expect(page.locator("[data-agent-select]:checked")).toHaveCount(1);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): Let a real send move Checker in a viewport with no scroll range.
+test("a fresh broadcast press works when a send moves Checker beyond the pressed point without scroll room", async ({
+  browser,
+}) => {
+  await setLiveSessions([builder, checker, scribe]);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 1800, width: 1440 });
+    await page.goto("/agents");
+    const finishSend = await holdBuilderMessage(page);
+    const checkbox = page.getByRole("checkbox", { name: `Select ${checker.title} for broadcast` });
+    await page.getByRole("checkbox", { name: `Select ${builder.title} for broadcast` }).check();
+    const scroll = () =>
+      page.evaluate(() => ({
+        max: document.documentElement.scrollHeight - document.documentElement.clientHeight,
+        y: window.scrollY,
+      }));
+    expect(await scroll()).toEqual({ max: 0, y: 0 });
+    const point = await pressRecipient(page, checkbox);
+    try {
+      await finishSend();
+      await expect(checkbox).toBeVisible();
+      expect(await scroll()).toEqual({ max: 0, y: 0 });
+      expect(
+        await checkbox.evaluate((node, { x, y }) => document.elementFromPoint(x, y) === node, point)
+      ).toBe(false);
+    } finally {
+      await page.mouse.up();
+    }
+    await expect(checkbox).not.toBeChecked();
+    await expect(page.locator("[data-agent-select]:checked")).toHaveCount(1);
+    await checkbox.click();
+    await expect(checkbox).toBeChecked();
+    await expect(page.locator("[data-agent-select]:checked")).toHaveCount(2);
+  } finally {
+    await alice.close();
+  }
+});
+
 // SLOW(>=2s): the Agents page's two sends and the dialog's, three sessions' replies, and the
 test("the n key opens a message to one or more agents from the Inbox", async ({ browser }) => {
   test.setTimeout(150_000);
@@ -222,11 +480,45 @@ test("the n key opens a message to one or more agents from the Inbox", async ({ 
         request.method() === "POST" &&
         new URL(request.url()).pathname === `/api/v1/agents/${builder.session_id}/messages`
     );
+    const heldSend = await holdRequests(
+      page,
+      "POST",
+      new RegExp(`/api/v1/agents/${builder.session_id}/messages$`)
+    );
+    const sent = row
+      .getByRole("list", { name: `Conversation with ${builder.title}` })
+      .getByText(single, { exact: true });
+    const recipient = (title: string) =>
+      page.getByRole("checkbox", { name: `Select ${title} for broadcast` });
+    const checkerBox = recipient(checker.title);
     await rowBox.press("Control+Enter");
     const agentsSingleInput = keyedWrite(await agentsSingle).input;
-    for (const each of [builder, checker, scribe]) {
-      await page.getByRole("checkbox", { name: `Select ${each.title} for broadcast` }).check();
+    await expect.poll(heldSend.count).toBe(1);
+    await expect(sent).toHaveCount(0);
+    await recipient(builder.title).check();
+    await checkerBox.check({ trial: true });
+    const point = await checkerBox.evaluate((node) => {
+      const box = node.getBoundingClientRect();
+      return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    });
+    await page.mouse.move(point.x, point.y);
+    expect(
+      await checkerBox.evaluate(
+        (node, { x, y }) => document.elementFromPoint(x, y) === node,
+        point
+      ),
+      "Checker receives the pointer before the direct send lands"
+    ).toBe(true);
+    await page.mouse.down();
+    try {
+      await heldSend.release();
+      await expect(sent).toBeVisible();
+      await frameAndTask(page);
+    } finally {
+      await page.mouse.up();
     }
+    await expect(checkerBox, "Checker's press survives the direct send landing").toBeChecked();
+    await recipient(scribe.title).check();
     const composer = page.getByRole("region", { name: "Broadcast" });
     await composer.getByRole("textbox", { name: "Broadcast message" }).fill(many);
     const agentsMany = page.waitForRequest(

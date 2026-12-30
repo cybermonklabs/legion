@@ -3,6 +3,7 @@ import { lazy, type ReactNode, Suspense, useState } from "react";
 
 import type { Artifact, Version } from "../../api/types";
 import { borderDefault } from "../../theme/shell-classes";
+import { dataAddress } from "./data-address";
 import { FileLine } from "./FileLine";
 import { TEXT_FILE_BYTES } from "./file-bounds";
 import { fileKind, nameExtension, storedType } from "./file-kind";
@@ -21,18 +22,6 @@ const PICTURE_TYPE: ReadonlyMap<string, string> = new Map([
   ["svg", "image/svg+xml"],
   ["webp", "image/webp"],
 ]);
-
-function dataAddress(blob: Blob, type: string): Promise<string> {
-  const { promise, reject, resolve } = Promise.withResolvers<string>();
-  const reader = new FileReader();
-  reader.onload = () => {
-    if (typeof reader.result === "string") resolve(reader.result);
-    else reject(new Error("the picture's copy read as no address"));
-  };
-  reader.onerror = () => reject(reader.error);
-  reader.readAsDataURL(new Blob([blob], { type }));
-  return promise;
-}
 
 function TypedPicture({ artifact, version }: { artifact: Artifact; version: Version }): ReactNode {
   const tooLarge = version.size !== undefined && version.size > TEXT_FILE_BYTES;

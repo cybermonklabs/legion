@@ -1,5 +1,5 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
-import { SCHEMES, type Scheme } from "./rows";
+import { expectInsideTheWindow, SCHEMES, type Scheme } from "./rows";
 
 const WIDTHS = [1440, 1024, 390] as const;
 const COPY_TEXT = "dispatch://CORE-72";
@@ -442,6 +442,7 @@ test("the copy action copies and says Copied in place", async ({ browserName, pa
   await openRows(page, 390);
   const row = page.getByTestId("general-row");
   const copy = row.getByRole("button", { name: "Copy reference" });
+  await copy.scrollIntoViewIfNeeded();
   const before = await box(copy);
   await copy.click();
   await expect(row.getByText("Copied", { exact: true })).toBeVisible();
@@ -592,7 +593,9 @@ for (const coarse of [false, true]) {
       if (coarse) {
         await expect(part(first, "avatar")).toBeVisible();
         const mark = await box(firstMark);
-        await page.touchscreen.tap(mark.x + mark.width / 2, mark.y - 10);
+        const at = { x: mark.x + mark.width / 2, y: mark.y - 10 };
+        await expectInsideTheWindow(page, at, "the mark of the first row");
+        await page.touchscreen.tap(at.x, at.y);
       } else {
         await part(first, "age").hover();
         await expect(selection).toHaveCSS("opacity", "1");
