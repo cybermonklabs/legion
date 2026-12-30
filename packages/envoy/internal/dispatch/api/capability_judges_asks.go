@@ -194,7 +194,8 @@ func (s *server) judgeAskDecline(ctx context.Context, q core.Queryer, caller cor
 		return nil, err
 	}
 	if askroutes.DeclineChangesNothing(ask, body, person) {
-		return nil, nil
+		_, err := core.UnchangedActSessionOf(ctx, q, person, body.Actor)
+		return nil, err
 	}
 	if _, err := core.ActSessionOf(ctx, q, person, body.Actor); err != nil {
 		return nil, err
@@ -221,7 +222,12 @@ func (s *server) judgeAskAnswer(ctx context.Context, q core.Queryer, caller core
 		return nil, err
 	}
 	approveOnly := caller.Credential != nil && caller.Credential.ApproveOnly
-	if repeats, err := askroutes.RepeatsAnswer(ask, body, person, approveOnly); err != nil || repeats {
+	repeats, err := askroutes.RepeatsAnswer(ask, body, person, approveOnly)
+	if err != nil {
+		return nil, err
+	}
+	if repeats {
+		_, err := core.UnchangedActSessionOf(ctx, q, person, body.Actor)
 		return nil, err
 	}
 	if person, err = core.ActSessionOf(ctx, q, person, body.Actor); err != nil {

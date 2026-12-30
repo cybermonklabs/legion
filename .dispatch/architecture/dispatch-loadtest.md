@@ -19,6 +19,7 @@ depends_on:
   dispatch-projects: build
   dispatch-refs: build
   dispatch-text: build
+  dispatch-usecases: build
   dispatch-versions: build
   envoy: build
   envoy-listener: build
