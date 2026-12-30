@@ -165,6 +165,7 @@ import {
   registerWithRelay,
 } from "@legion/envoy-client/relay-registration";
 import {
+  handedConfigFile,
   type SessionSettings,
   sessionConfigFile,
   sessionDispatchSettings,
@@ -356,6 +357,7 @@ import {
   REPLAY_STATE_ENTRY,
   replaySnapshot,
 } from "../src/missed-messages";
+import { ompToolDescriber } from "../src/omp-tool-kinds";
 import { opensAsk } from "../src/opens-ask";
 import { registrationProofStore } from "../src/registration-proof";
 import {
@@ -818,6 +820,22 @@ function envoySkillsDirectory(): string {
 }
 
 const DISPATCH_FIRST_CONTEXT = readDispatchFirstContext(dispatchFirstSkillFile(SKILLS_DIRECTORY));
+
+const NATIVE_ASK_OFF =
+  "Dispatch is set up in this session, so Oh My Pi's ask tool is off: ask a person with `dispatch ask`. If that cannot post the question, ask the person in your reply.";
+
+async function dispatchSetUpInAgentShell(cwd: string): Promise<boolean> {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([, value]) => value));
+  const session = env.DISPATCH_SESSION_ID;
+  if (session === undefined) return false;
+  const file = handedConfigFile(env) ?? sessionConfigFile("omp", env);
+  const { dispatch } = await sessionDispatchSettings(file, env, {
+    cwd,
+    session,
+    tokenFiles: true,
+  });
+  return dispatch.enabled || dispatch.error !== null;
+}
 
 const PLUGIN_BIN = resolve(dirname(fileURLToPath(import.meta.url)), "..", "bin");
 const pluginBinOnPath = (process.env.PATH ?? "").split(delimiter).some((entry) => {
@@ -5356,14 +5374,22 @@ function installAgentStreamPublishers(
       pruneAgentStreams(vars.agentStreamControlSession);
       ring = new AgentStreamPublisher({
         now: () => Date.now(),
+        describeTools: ompToolDescriber({
+          branch: () => {
+            const manager = vars.activeSessionContext?.sessionManager;
+            return manager?.getSessionId() === session ? manager.getBranch?.() : undefined;
+          },
+        }),
         journalOrder: true,
         publish: (subject, payload) => publishOnConnection({ vars, subject, payload }),
         transcriptSources: () => transcriptSources.current(session),
-        failed: (error) =>
-          logger.warn("envoy: the agent stream could not order the whole transcript", {
-            error: messageFor(error),
-            sessionID: session,
-          }),
+        failed: (error, work) =>
+          logger.warn(
+            work === "starts"
+              ? "envoy: the agent stream could not send again the calls that started"
+              : "envoy: the agent stream could not order the whole transcript",
+            { error: messageFor(error), sessionID: session }
+          ),
       });
       agentStreamUserOrigins.set(ring, new UserTurnOrigins());
       agentStreams.set(session, ring);
@@ -5975,7 +6001,9 @@ function installAgentStream(
   };
   later.refreshAgentStreamSettings = refreshAgentStreamSettings;
 
-  const agentStreamChildren = new AgentStreamChildren();
+  const agentStreamChildren = new AgentStreamChildren({
+    describeTools: () => ompToolDescriber({ branch: () => undefined }),
+  });
   const sessionFile = () => vars.activeSessionContext?.sessionManager.getSessionFile();
   const subagentTranscripts = new SubagentTranscripts({
     sessionFile,
@@ -6646,6 +6674,10 @@ function installAgentStream(
   });
   pi.on("message_update", async (event, context) => {
     recordAgentStreamMessage(event.message, true, eventSessionID(context), context, "update");
+  });
+  pi.on("tool_execution_start", async (event, context) => {
+    const session = eventSessionID(context);
+    agentStreams.get(session)?.toolStarted(agentStreamFramesSubject(session), event.toolCallId);
   });
 
   pi.on("message_end", async (event, context) => {
@@ -9424,7 +9456,10 @@ function installRunHooks(
   }
 
   const writeToolCallTitle = dispatchTitleWriter();
-  pi.on("tool_call", async (_event, context) => {
+  pi.on("tool_call", async (event, context) => {
+    if (event.toolName === "ask" && (await dispatchSetUpInAgentShell(context.cwd))) {
+      return { block: true, reason: NATIVE_ASK_OFF };
+    }
     if (context.agent?.kind !== "main") return undefined;
     writeToolCallTitle(context);
     return undefined;
