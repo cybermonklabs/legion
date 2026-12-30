@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  While a project is private, its Legion board reads nothing from the event store, and shows no time per stage and no averages.
+  The board's `telemetry` answers `not_configured` with empty lists, and its `note` gives the private project as the reason.
+  The rest of that board and the boards of public projects stay as they were.
+time: 2026-12-30T10:15:00.000000000Z
+custom:
+    Issue: private-project-board

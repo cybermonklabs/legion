@@ -10,17 +10,23 @@ const (
 	telemetryFailed        = "failed"
 )
 
-const telemetryNotConfiguredNote = "telemetry not configured"
+const (
+	telemetryNotConfiguredNote  = "telemetry not configured"
+	telemetryPrivateProjectNote = "This board shows no time per stage and no averages, because the project is private."
+)
 
 type telemetryStatus struct {
 	State string  `json:"state" enum:"configured,not_configured,failed"`
 	Note  *string `json:"note"`
 }
 
-func telemetryStatusOf(reader *telemetry.Reader, err error) telemetryStatus {
+func telemetryStatusOf(reader *telemetry.Reader, private bool, err error) telemetryStatus {
 	switch {
 	case reader == nil:
 		note := telemetryNotConfiguredNote
+		return telemetryStatus{State: telemetryNotConfigured, Note: &note}
+	case private:
+		note := telemetryPrivateProjectNote
 		return telemetryStatus{State: telemetryNotConfigured, Note: &note}
 	case err != nil:
 		note := "telemetry read failed: " + err.Error()

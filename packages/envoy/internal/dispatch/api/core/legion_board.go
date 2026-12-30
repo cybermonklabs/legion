@@ -116,6 +116,7 @@ type legionBoardWaiting struct {
 
 type legionBoardPopulation struct {
 	project   string
+	private   bool
 	read      *legionBoardDaemonRead
 	admission *legion.Admission
 	settings  map[string]json.RawMessage
@@ -152,11 +153,12 @@ type legionBoardIssue struct {
 func (s *Server) ReadLegionBoard(ctx context.Context, project string, visible []string, now time.Time) (*legionBoardPopulation, error) {
 	pool := s.Deps.Store.Pool
 	started := time.Now()
-	if _, err := legion.GetSettings(ctx, pool, project); err != nil {
+	private, err := readLegionBoardSetting(ctx, pool, project)
+	if err != nil {
 		return nil, err
 	}
 	population := &legionBoardPopulation{
-		project: project, issues: map[string]*legionBoardIssue{}, parents: map[string]string{},
+		project: project, private: private, issues: map[string]*legionBoardIssue{}, parents: map[string]string{},
 	}
 	setting := time.Since(started)
 	acquired := pool.Stat().AcquireDuration()
@@ -196,17 +198,31 @@ func (s *Server) ReadLegionBoard(ctx context.Context, project string, visible []
 	return population, nil
 }
 
+func readLegionBoardSetting(ctx context.Context, pool *store.Pool, project string) (private bool, err error) {
+	err = pool.QueryRow(ctx, `
+		select p.visibility = 'private'
+		from legion_settings s
+		join projects p on p.key = s.project
+		where s.project = $1
+	`, project).Scan(&private)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, legion.ErrNoSettings
+	}
+	return private, err
+}
+
 func (p *legionBoardPopulation) readTelemetry(ctx context.Context, reader *telemetry.Reader, visible []string, now time.Time) {
 	since := now.AddDate(0, 0, -legionBoardTelemetryDays)
 	numbers := legionBoardTelemetry{Window: delivery.DeliveryWindowView{From: since, To: now}}
+	asked := reader != nil && !p.private
 	var err error
-	if reader != nil {
+	if asked {
 		err = numbers.read(ctx, reader, p.project, visible, p.cardsByProject(), since, now)
 	}
-	if reader == nil || err != nil {
+	if !asked || err != nil {
 		numbers.Segments, numbers.Stages, numbers.StageStats, numbers.TypeSummaries = nil, nil, nil, nil
 	}
-	status := telemetryStatusOf(reader, err)
+	status := telemetryStatusOf(reader, p.private, err)
 	numbers.State, numbers.Note = status.State, status.Note
 	numbers.Segments = nonNil(numbers.Segments)
 	numbers.Stages = nonNil(numbers.Stages)

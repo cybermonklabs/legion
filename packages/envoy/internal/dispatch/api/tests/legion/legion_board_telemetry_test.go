@@ -3,7 +3,10 @@
 package legion_test
 
 import (
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -19,6 +22,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // TestABoardWithoutTheEventStoreShowsCurrentStateAndSaysTelemetryIsNotConfigured: a deployment
@@ -81,6 +88,122 @@ func TestABoardWithoutTheEventStoreShowsCurrentStateAndSaysTelemetryIsNotConfigu
 		}
 		if !numbers.Window.To.Equal(board.ComputedAt) || !numbers.Window.From.Equal(board.ComputedAt.AddDate(0, 0, -core.LegionBoardTelemetryDaysForTest)) {
 			t.Errorf("%s board: window %+v, want the seven days up to computed_at %s", version, numbers.Window, board.ComputedAt)
+		}
+	}
+}
+
+func newBoardOnEventStore(t *testing.T, answer func(statement string) string) (http.Handler, *store.Store, core.Deps) {
+	t.Helper()
+	eventStore := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		statement, _ := io.ReadAll(r.Body)
+		_, _ = io.WriteString(w, answer(string(statement)))
+	}))
+	testcleanup.Add(t, eventStore.Close)
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{
+		Telemetry: telemetry.NewReader(telemetry.Config{URL: eventStore.URL, Read: telemetrytest.DispatchReader}),
+	})
+	apitest.SeedLegionProjects(t, handler, "INFRA", "VAULT")
+	apitest.NameLegionDaemon(t, handler, "INFRA", "http://legion-infra.invalid:13370")
+	at := time.Date(2026, 12, 21, 2, 0, 0, 0, time.UTC)
+	key := apitest.SeedLegionIssue(t, database, "INFRA", 1, "The implementer's root", "a", nil, "")
+	apitest.SeedLegionObservation(t, database, "INFRA", key, legion.FieldPhase, `"implementing"`, at)
+	apitest.SeedLegionObservation(t, database, "INFRA", key, legion.FieldSlot, `0`, at)
+	apitest.SeedLegionRead(t, database, "INFRA", at, "")
+	return handler, database, deps
+}
+
+// TestAPrivateProjectsBoardAsksTheEventStoreForNothing: while INFRA is private, its board sends the
+// event store no statement at either version of the route: the stand-in for the store fails the test
+// on one. The telemetry member says not_configured, its note gives the private project as the
+// reason, and every list of it is empty and not null, over the seven days up to the read. The header
+// and the columns, with INFRA-1's card, are those of the board read while INFRA was public.
+func TestAPrivateProjectsBoardAsksTheEventStoreForNothing(t *testing.T) {
+	t.Parallel()
+	var private atomic.Bool
+	handler, database, deps := newBoardOnEventStore(t, func(statement string) string {
+		if private.Load() {
+			t.Errorf("the board of a private project sent the event store: %s", statement)
+		}
+		return ""
+	})
+	public := testserver.LegionBoardOf(t, handler, "INFRA")
+	if public.Telemetry.State != core.TelemetryConfiguredForTest {
+		t.Fatalf("INFRA's board while INFRA is public: telemetry state %q, want configured", public.Telemetry.State)
+	}
+	testserver.LegionCard(t, public, "INFRA-1")
+	testserver.MakeProjectPrivate(t, database, deps, "INFRA")
+	private.Store(true)
+
+	const note = "This board shows no time per stage and no averages, because the project is private."
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, version+"/projects/INFRA/legion/board", nil, "alice")
+		body := response.Body.String()
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s board: status=%d body=%s", version, response.Code, body)
+		}
+		for _, empty := range []string{`"segments":[]`, `"stages":[]`, `"stage_stats":[]`, `"type_summaries":[]`} {
+			if !strings.Contains(body, empty) {
+				t.Errorf("%s board: the body holds no %s: %s", version, empty, body)
+			}
+		}
+		board := apitest.DecodeBody[core.LegionBoardResponseForTest](t, response)
+		numbers := board.Telemetry
+		if numbers.State != core.TelemetryNotConfiguredForTest || numbers.Note == nil || *numbers.Note != note {
+			t.Errorf("%s board: want telemetry not_configured with the note %q: %s", version, note, body)
+		}
+		if !numbers.Window.To.Equal(board.ComputedAt) || !numbers.Window.From.Equal(board.ComputedAt.AddDate(0, 0, -core.LegionBoardTelemetryDaysForTest)) {
+			t.Errorf("%s board: window %+v, want the seven days up to computed_at %s", version, numbers.Window, board.ComputedAt)
+		}
+		if !reflect.DeepEqual(board.Header, public.Header) || !reflect.DeepEqual(board.Columns, public.Columns) {
+			t.Errorf("%s board: header %+v and columns %+v, want those of the public board, %+v and %+v",
+				version, board.Header, board.Columns, public.Header, public.Columns)
+		}
+	}
+}
+
+// TestAPublicProjectsBoardShowsTheEventStoresNumbers: INFRA is public while VAULT, another project,
+// is private. INFRA's board shows the rows of the event store's four views as the store answers
+// them, with telemetry configured and no note, at both versions of the route.
+func TestAPublicProjectsBoardShowsTheEventStoresNumbers(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := newBoardOnEventStore(t, func(statement string) string {
+		switch {
+		case strings.Contains(statement, "FROM events.issue_segment_figures\n"):
+			return `{"project":"INFRA","issue_key":"INFRA-1","issue_type":"bug","kind":"stage","segment":"implementer","segments":1,"minutes":60,"open":0,"computed_at":"2026-12-21 05:00:00.000"}`
+		case strings.Contains(statement, "FROM events.issue_stage_figures\n"):
+			return `{"project":"INFRA","issue_key":"INFRA-1","issue_type":"bug","stage":"implementer","visits":1,"minutes":60,"open_since":null,"computed_at":"2026-12-21 05:00:00.000"}`
+		case strings.Contains(statement, "FROM events.stage_stats("):
+			return `{"project":"INFRA","issue_type":"bug","kind":"stage","segment":"implementer","ended":2,"hours":1.5}`
+		case strings.Contains(statement, "FROM events.issue_type_summaries("):
+			return `{"project":"INFRA","issue_type":"bug","finished":3,"open_visits":1,"open_visit_minutes":[90.5]}`
+		default:
+			t.Errorf("the board sent the event store a statement on none of its four views: %s", statement)
+			return ""
+		}
+	})
+	testserver.MakeProjectPrivate(t, database, deps, "VAULT")
+
+	computedAt := time.Date(2026, 12, 21, 5, 0, 0, 0, time.UTC)
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, version+"/projects/INFRA/legion/board", nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s board: status=%d body=%s", version, response.Code, response.Body.String())
+		}
+		numbers := apitest.DecodeBody[core.LegionBoardResponseForTest](t, response).Telemetry
+		want := core.LegionBoardTelemetryForTest{
+			State:  core.TelemetryConfiguredForTest,
+			Window: numbers.Window,
+			Segments: []telemetry.IssueSegment{{Project: "INFRA", IssueKey: "INFRA-1", IssueType: "bug", Kind: "stage",
+				Segment: "implementer", Segments: 1, Minutes: 60, ComputedAt: computedAt}},
+			Stages: []telemetry.IssueStage{{Project: "INFRA", IssueKey: "INFRA-1", IssueType: "bug", Stage: "implementer",
+				Visits: 1, Minutes: 60, ComputedAt: computedAt}},
+			StageStats: []telemetry.StageStat{{Project: "INFRA", IssueType: "bug", Kind: "stage", Segment: "implementer",
+				Ended: 2, Hours: new(1.5)}},
+			TypeSummaries: []telemetry.TypeSummary{{Project: "INFRA", IssueType: "bug", Finished: 3, OpenVisits: 1,
+				OpenVisitMinutes: []float64{90.5}}},
+		}
+		if !reflect.DeepEqual(numbers, want) {
+			t.Errorf("%s board: telemetry %+v, want the store's rows %+v", version, numbers, want)
 		}
 	}
 }

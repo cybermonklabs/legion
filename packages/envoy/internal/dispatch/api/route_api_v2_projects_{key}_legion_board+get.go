@@ -48,7 +48,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"read one project at a time and only for the projects the caller sees. stage_stats and type_summaries are the rows of " +
 			"events.stage_stats and events.issue_type_summaries for the project over window, the seven days up to the read. " +
 			"telemetry.state is configured when the store answered, not_configured when the deployment sets no telemetry reader, " +
-			"with the note \"telemetry not configured\", and failed when a read failed, with the error in the note; " +
+			"with the note \"telemetry not configured\", or while the project is private, when Dispatch sends the store no query and the note gives that reason, " +
+			"and failed when a read failed, with the error in the note; " +
 			"the four lists are then empty and the rest of the board is served. " +
 			"404 LEGION_NOT_CONFIGURED when the project names no daemon, 400 INVALID_PROJECT for a key that is not a project key, " +
 			"404 PROJECT_NOT_FOUND for a project that does not exist or that the caller does not see.",
