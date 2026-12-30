@@ -2,7 +2,9 @@ package mergebot
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -208,7 +210,9 @@ func TestBuildServiceGivesVerdictWithoutBaseHook(t *testing.T) {
 }
 
 // The part copies every JUnit root the checker reads (internal/junit): one with a default
-// namespace, and one whose names have another case. A report it drops leaves no result.
+// namespace, and one whose names have another case. It joins the retries of one run and shard
+// into one report, but not when a retry's suite list carries attributes: the joined root cannot
+// keep them, and the checker judges them. A report it drops leaves no result.
 func TestBuildPartExportsEveryJUnitRootTheCheckerReads(t *testing.T) {
 	t.Parallel()
 	if _, err := exec.LookPath("python3"); err != nil {
@@ -219,26 +223,52 @@ func TestBuildPartExportsEveryJUnitRootTheCheckerReads(t *testing.T) {
 	if !opened || !closed {
 		t.Fatal("part.sh holds no exporter")
 	}
-	for _, row := range []struct{ name, xml string }{
-		{"plain", `<testsuite><testcase name="good"/></testsuite>`},
-		{"default_namespace", `<testsuite xmlns="urn:report"><testcase name="good"/></testsuite>`},
-		{"other_case", `<TestSuites><TestSuite><testcase name="good"/></TestSuite></TestSuites>`},
+	const first = `<testsuite name="first"><testcase name="good"/></testsuite>`
+	for _, row := range []struct {
+		name string
+		xmls []string // one per attempt; the last is test.xml, the others test_attempts/attempt_<n>.xml
+		want []string // the exported report holds each; nil wants no report
+	}{
+		{"plain", []string{first}, []string{first}},
+		{"default_namespace", []string{`<testsuite xmlns="urn:report"><testcase name="good"/></testsuite>`}, []string{`<testsuite xmlns="urn:report"><testcase name="good"/></testsuite>`}},
+		{"other_case", []string{`<TestSuites><TestSuite><testcase name="good"/></TestSuite></TestSuites>`}, []string{`<TestSuites><TestSuite><testcase name="good"/></TestSuite></TestSuites>`}},
+		{"retries_join", []string{first, `<testsuites><testsuite name="second"><testcase name="good"/></testsuite></testsuites>`}, []string{`<testsuites>`, `name="first"`, `name="second"`}},
+		{"list_root_attributes", []string{`<testsuites status="notrun"><testsuite name="second"><testcase name="good"/></testsuite></testsuites>`, first}, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			out, testlogs := t.TempDir(), t.TempDir()
-			writePartFixture(t, testlogs, "a/a_test/test.xml", row.xml)
 			writePartFixture(t, out, "target-tags.json", `{"//a:a_test":[]}`)
-			source := filepath.Join(testlogs, "a", "a_test", "test.xml")
-			writePartFixture(t, out, "bep.json", `{"id":{"testResult":{"label":"//a:a_test","run":1,"shard":1,"attempt":1}},"testResult":{"status":"PASSED","testActionOutput":[{"name":"test.xml","uri":"file://`+source+`"}]}}`+"\n")
+			var bep strings.Builder
+			for i, xml := range row.xmls {
+				name := "a/a_test/test.xml"
+				if i < len(row.xmls)-1 {
+					name = fmt.Sprintf("a/a_test/test_attempts/attempt_%d.xml", i+1)
+				}
+				writePartFixture(t, testlogs, name, xml)
+				uri := (&url.URL{Scheme: "file", Path: filepath.Join(testlogs, filepath.FromSlash(name))}).String()
+				fmt.Fprintf(&bep, `{"id":{"testResult":{"label":"//a:a_test","run":1,"shard":1,"attempt":%d}},"testResult":{"status":"PASSED","testActionOutput":[{"name":"test.xml","uri":%q}]}}`+"\n", i+1, uri)
+			}
+			writePartFixture(t, out, "bep.json", bep.String())
 			cmd := exec.CommandContext(t.Context(), "python3", "-", out, testlogs, "1000000", "1000000")
 			cmd.Stdin = strings.NewReader(exporter)
 			if output, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("exporter: %v\n%s", err, output)
 			}
 			got, err := os.ReadFile(filepath.Join(out, "testlogs", "a", "a_test", "test.xml"))
-			if err != nil || string(got) != row.xml {
-				t.Fatalf("exported report = %q (%v), want the %s report %q", got, err, row.name, row.xml)
+			if row.want == nil {
+				if !os.IsNotExist(err) {
+					t.Fatalf("exported report = %q (%v), want none", got, err)
+				}
+				return
+			}
+			if err != nil || len(row.xmls) == 1 && string(got) != row.xmls[0] {
+				t.Fatalf("exported report = %q (%v), want the %s report %q", got, err, row.name, row.xmls[0])
+			}
+			for _, part := range row.want {
+				if !strings.Contains(string(got), part) {
+					t.Errorf("exported report = %q, want it to hold %q", got, part)
+				}
 			}
 		})
 	}
