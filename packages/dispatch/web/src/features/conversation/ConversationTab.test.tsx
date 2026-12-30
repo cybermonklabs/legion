@@ -82,6 +82,7 @@ import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { CONTROL_LABELS } from "../issue-page/page-words";
 import { overflowing } from "../issue-page/words-scroll-fixtures";
 import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
+import { LOST_ACCEPT_WORDS } from "../margin/useCommentActionQueue";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import * as postBody from "../refs/PostBody";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -1954,6 +1955,40 @@ test("under Open, a folded suggestion that another person rejected first stays i
     expect(screen.queryByRole("button", { name: "Accept suggestion" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     expect(write).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    client.clear();
+    write.mockRestore();
+    stub.restore();
+  }
+});
+
+test("under Open, a suggestion whose accepted text another edit removed stays in the list with that notice", async () => {
+  const user = userEvent.setup();
+  const root = suggested("lost-comment");
+  const accepted: Comment = {
+    ...rejectedByBob(root),
+    suggestion: { accepted: true, replace_with: "Replacement words" },
+  };
+  const stub = stubLists({ comments: [root] });
+  const write = spyOn(api, "acceptComment").mockImplementation(async () => {
+    stub.lists.comments = [accepted];
+    return { ...accepted, lost: true } as Comment & { lost: boolean };
+  });
+  const client = newQueryClient();
+  const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
+  try {
+    await screen.findByText(root.body);
+    await user.click(screen.getByRole("button", { name: "Open" }));
+    await user.click(screen.getByRole("button", { name: "Accept suggestion" }));
+    expect(await screen.findByText(LOST_ACCEPT_WORDS)).toBeVisible();
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Accept suggestion" })).toBeNull()
+    );
+    await afterFrameAndTasks();
+    expect(screen.getByText(LOST_ACCEPT_WORDS)).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Closed" }));
+    expect(screen.getByText(LOST_ACCEPT_WORDS)).toBeVisible();
   } finally {
     view.unmount();
     client.clear();

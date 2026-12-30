@@ -251,7 +251,7 @@ export const ConversationTab = memo(function ConversationTab({
         (conversation) =>
           matchesFilter(conversation, filter) ||
           (conversation.kind === "comment" &&
-            (actionFailures.get(conversation.root.id)?.decided === true ||
+            ((filter === "open" && actionFailures.has(conversation.root.id)) ||
               openThreads.has(conversation.root.id) ||
               phone.holds(conversation.root.id) ||
               heldCardReplies.some((held) => held.request.replyTo?.id === conversation.root.id)))
