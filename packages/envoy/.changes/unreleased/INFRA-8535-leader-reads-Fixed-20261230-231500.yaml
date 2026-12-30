@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A read or a delete of a role's record that the leader of its stream refuses writes an
+  `envoy.jetstream_api_error` line, as every other JetStream call does.
+time: 2026-12-30T23:15:00Z
+custom:
+  Issue: INFRA-8535
