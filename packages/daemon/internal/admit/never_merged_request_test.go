@@ -2,6 +2,7 @@ package admit
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"testing"
 
@@ -20,27 +21,26 @@ import (
 // The work merged where Dispatch recorded the issue's verified close (spec R22: "Verified close
 // needs delivery under R51"). The daemon keeps that close as ClosedOnChecksAt
 // (workflow/engine_dispatch.go), and only a root that stands at it starts a next change
-// (record.Issue.VerifiedClosedRoot, workflow.Engine.StartRequestedChange). Each row takes the
-// person's todo as Dispatch's event, decoded as intake decodes it; a root's todo carries the
-// reopen that the issue worker attaches to every reopened root (daemon/task_reconcile.go), so the
-// verified close alone tells the rows apart. The root whose work merged is the control that shows
-// the test sees a next change.
+// (record.Issue.VerifiedClosedRoot, workflow.Engine.StartRequestedChange). Today's path is the
+// re-admission of the issue at its next generation, a child under its own parent in its own tree.
 //
-// The fault it catches is a next change taken for work that never merged: drop the verified close
-// from VerifiedClosedRoot and StartRequestedChange, and the never-merged root starts one.
+// Each row takes the person's todo as the event Dispatch commits when it reopens an issue (status
+// and closed_at change), read as the issue worker reads it (intake.ReadTaskIssueLifecycle). Where
+// that read finds a reopen of a root, the row attaches the reopen the worker attaches
+// (daemon/task_reconcile.go). The two roots differ only in the verified close; the root whose work
+// merged is the control that shows the test sees a next change.
 func TestARequestOnAClosedIssueStartsANextChangeOnlyWhereItsWorkMerged(t *testing.T) {
 	t.Parallel()
-	const parent = "LEGION-RUNNING"
+	const parent = "LEGION-7301"
 	for _, tc := range []struct {
-		name       string
-		key        string
-		child      bool
-		merged     bool
-		nextChange uint64
+		name   string
+		key    string
+		child  bool
+		merged bool
 	}{
-		{name: "a closed root whose work never merged", key: "LEGION-NEVER-ROOT"},
-		{name: "a closed child of a running tree whose work never merged", key: "LEGION-NEVER-CHILD", child: true},
-		{name: "a closed root whose work merged starts one next change", key: "LEGION-MERGED-ROOT", merged: true, nextChange: 4},
+		{name: "a closed root whose work never merged", key: "LEGION-7302"},
+		{name: "a closed child of a running tree whose work never merged", key: "LEGION-7303", child: true},
+		{name: "a closed root whose work merged starts one next change", key: "LEGION-7304", merged: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -64,31 +64,38 @@ func TestARequestOnAClosedIssueStartsANextChangeOnlyWhereItsWorkMerged(t *testin
 			}
 			putIssue(t, pool, closed)
 
-			event := fmt.Sprintf(`{
+			event := json.RawMessage(fmt.Sprintf(`{
 				"id":118,"seq":18,"type":"issue.updated","issue_key":%[1]q,"notify":true,
 				"actor":{"kind":"user","id":"alice"},
 				"payload":{"key":%[1]q,"status":"todo","title":%[1]q,"rank":"B","labels":["legion"],"parent":%[2]s,
-					"resolved_repo":"acme/widgets","changed":["status"]}
-			}`, tc.key, eventParent)
-			fact, unread, err := intake.DecodeDispatchEvent(testProject, tc.key, []byte(event))
-			if err != nil || fact == nil || len(unread) != 0 {
-				t.Fatalf("decode the person's todo on %s: fact=%+v, unread=%v, err=%v", tc.key, fact, unread, err)
-			}
+					"resolved_repo":"acme/widgets","changed":["status","closed_at"]}
+			}`, tc.key, eventParent))
 			ctx := context.Background()
-			if !tc.child {
-				ctx = intake.WithTaskRootReopen(ctx, tc.key, 18)
+			hint := intake.IssueHint{Issue: tc.key, Revision: 18, Event: 118, Kind: "issue.updated", Lifecycle: true}
+			change, fact, err := intake.ReadTaskIssueLifecycle(ctx, func(context.Context, string, int64) (json.RawMessage, bool, error) {
+				return event, true, nil
+			}, hint)
+			if err != nil || !change.Reopened || fact.Key != tc.key || fact.Status != "todo" {
+				t.Fatalf("read the person's todo on %s: change=%+v, fact=%+v, err=%v; want Dispatch's reopen of %s", tc.key, change, fact, err, tc.key)
+			}
+			if fact.Parent == "" {
+				ctx = intake.WithTaskRootReopen(ctx, fact.Key, fact.Seq)
 			}
 			if _, err := applyRankedFact(t, ctx, pool, "dispatch", "dispatch-118", fact, admission.engine, admission); err != nil {
 				t.Fatalf("apply the person's todo on %s: %v", tc.key, err)
 			}
 
 			got := issue(t, pool, tc.key)
-			t.Logf("%s after the person's todo: phase %s, status %s, generation %d, re-admitted at generation %d, next change %d, next changes %d",
-				tc.key, got.Phase, got.Status, got.Generation, got.ReadmittedGeneration, got.NextChange, got.NextChanges)
+			gotParent := ""
+			if got.Parent != nil {
+				gotParent = *got.Parent
+			}
+			t.Logf("%s after the person's todo: phase %s, status %s, tree %s, parent %q, generation %d, re-admitted at generation %d, next change %d, next changes %d",
+				tc.key, got.Phase, got.Status, got.Tree, gotParent, got.Generation, got.ReadmittedGeneration, got.NextChange, got.NextChanges)
 			if tc.merged {
-				if got.NextChange != tc.nextChange || got.NextChanges != 1 || got.Generation != tc.nextChange {
-					t.Fatalf("%s, closed on its checks, after a person's todo = generation %d, next change %d, next changes %d; want one next change at generation %d",
-						tc.key, got.Generation, got.NextChange, got.NextChanges, tc.nextChange)
+				if got.NextChange != 4 || got.NextChanges != 1 || got.Generation != 4 {
+					t.Fatalf("%s, closed on its checks, after a person's todo = generation %d, next change %d, next changes %d; want one next change at generation 4",
+						tc.key, got.Generation, got.NextChange, got.NextChanges)
 				}
 				return
 			}
@@ -96,9 +103,13 @@ func TestARequestOnAClosedIssueStartsANextChangeOnlyWhereItsWorkMerged(t *testin
 				t.Fatalf("%s, whose work never merged, after a person's todo = next change %d, next changes %d; want no next change",
 					tc.key, got.NextChange, got.NextChanges)
 			}
-			if !tc.child && (got.Generation != 4 || got.ReadmittedGeneration != 4 || got.Status != "todo") {
-				t.Fatalf("%s, whose work never merged, after a person's todo = %s at generation %d, re-admitted at generation %d; want today's path, its re-admission at todo, generation 4",
-					tc.key, got.Status, got.Generation, got.ReadmittedGeneration)
+			wantTree, wantParent := tc.key, ""
+			if tc.child {
+				wantTree, wantParent = parent, parent
+			}
+			if got.Generation != 4 || got.ReadmittedGeneration != 4 || got.Status != "todo" || got.Tree != wantTree || gotParent != wantParent {
+				t.Fatalf("%s, whose work never merged, after a person's todo = %s at generation %d, re-admitted at generation %d, tree %s, parent %q; want today's path: re-admitted at todo at generation 4, tree %s, parent %q",
+					tc.key, got.Status, got.Generation, got.ReadmittedGeneration, got.Tree, gotParent, wantTree, wantParent)
 			}
 		})
 	}
