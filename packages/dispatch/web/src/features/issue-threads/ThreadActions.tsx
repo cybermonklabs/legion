@@ -139,6 +139,7 @@ export function useThreadActions(
   useLayoutEffect(() => {
     latest.current = queue;
   });
+  const pressed = useRef<HTMLElement>(null);
   const root = read.data?.comment;
   const pending = root !== undefined && queue.pendingActionIds.has(root.id);
   const failure = root === undefined ? undefined : queue.actionFailures.get(root.id);
@@ -148,7 +149,10 @@ export function useThreadActions(
       if (pinId === undefined || turn.id !== thread?.thread_id) return null;
       const pin = <CardPin onPin={togglePin} pinned={pinned} />;
       if (root === undefined || closed || turn.id !== root.id) return pin;
-      const act = (kind: CommentAction) => latest.current.mutateItem({ id: root.id, kind });
+      const act = (kind: CommentAction, control: HTMLElement) => {
+        pressed.current = control;
+        latest.current.mutateItem({ id: root.id, kind });
+      };
       const suggestion = root.suggestion;
       const decided = suggestion !== null && suggestion.accepted !== null;
       const actionable =
@@ -164,7 +168,7 @@ export function useThreadActions(
               {root.anchor === null ? null : (
                 <Button
                   aria-label="Accept suggestion"
-                  onClick={() => act("accept")}
+                  onClick={(event) => act("accept", event.currentTarget)}
                   pending={pending}
                   variant="link"
                 >
@@ -173,7 +177,7 @@ export function useThreadActions(
               )}
               <Button
                 aria-label="Reject suggestion"
-                onClick={() => act("reject")}
+                onClick={(event) => act("reject", event.currentTarget)}
                 pending={pending}
                 variant="link"
               >
@@ -182,19 +186,32 @@ export function useThreadActions(
             </span>
           ) : root.resolved ? (
             decided ? null : (
-              <Button key="reopen" onClick={() => act("reopen")} pending={pending} variant="link">
+              <Button
+                key="reopen"
+                onClick={(event) => act("reopen", event.currentTarget)}
+                pending={pending}
+                variant="link"
+              >
                 Reopen
               </Button>
             )
           ) : (
-            <Button key="resolve" onClick={() => act("resolve")} pending={pending} variant="link">
+            <Button
+              key="resolve"
+              onClick={(event) => act("resolve", event.currentTarget)}
+              pending={pending}
+              variant="link"
+            >
               Resolve
             </Button>
           )}
           {failure === undefined || failure === discarded ? null : (
             <RefusedAct
               failure={failure}
-              onDiscard={() => setDiscarded(failure)}
+              onDiscard={() => {
+                pressed.current?.focus();
+                setDiscarded(failure);
+              }}
               onRetry={() => latest.current.retryItem()}
             />
           )}

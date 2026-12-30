@@ -2019,7 +2019,7 @@ test("Pin, Resolve and New thread each stand once on the screen in the Threads t
 });
 
 // SLOW(>=2s): one comment opened at two widths, its Resolve refused twice and then sent again.
-test("a refused Resolve in the Threads tab says why under its line at 1440 and 390 px, moves nothing, leaves Resolve to the press, and goes with Discard or a Retry that lands", async ({
+test("a refused Resolve in the Threads tab says why under its line at 1440 and 390 px, moves nothing, leaves Resolve to the press, and goes with a Discard that gives the focus back to Resolve or a Retry that lands", async ({
   browser,
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -2063,8 +2063,18 @@ test("a refused Resolve in the Threads tab says why under its line at 1440 and 3
       );
       await expectOnScreenOnce(press, `Resolve under its refusal at ${width} px`);
 
-      await note.getByRole("button", { exact: true, name: "Discard" }).click();
+      const discard = note.getByRole("button", { exact: true, name: "Discard" });
+      await press.focus();
+      await page.keyboard.press("Tab");
+      await expect(
+        note.getByRole("button", { exact: true, name: "Retry" }),
+        `Tab from Resolve reaches Retry at ${width} px`
+      ).toBeFocused();
+      await page.keyboard.press("Tab");
+      await expect(discard, `the next Tab reaches Discard at ${width} px`).toBeFocused();
+      await page.keyboard.press("Enter");
       await expect(note).toHaveCount(0);
+      await expect(press, `Discard gives the focus back to Resolve at ${width} px`).toBeFocused();
       await press.click();
       await expect(note.getByRole("alert")).toHaveText(reason);
       await page.unroute(resolve);
