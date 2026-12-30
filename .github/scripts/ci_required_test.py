@@ -1,5 +1,6 @@
 import json
 import os
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -49,6 +50,11 @@ case "$*" in
         case "$*" in
             *'kind("^workspace_gazelle_test rule$", //:*)'*'attr(size, "^small$"'*)
                 if [ -f gazelle ]; then printf '\n%s\n' "$(cat gazelle)"; fi
+                ;;
+        esac
+        case "$*" in
+            *'//scripts:*'*)
+                if [ -f script_tests ]; then printf '\n%s\n' "$(cat script_tests)"; fi
                 ;;
         esac
         ;;
@@ -134,6 +140,46 @@ if [ "$1" = "${GO_FAIL:-}" ]; then exit 23; fi
 
 
 class RequiredTest(RequiredFixture):
+    def test_guide_paths_match_the_guide_test_inputs(self):
+        guide = runpy.run_path(str(SCRIPT))['is_guide']
+        for path in ('AGENTS.md', 'CONTRIBUTING.md', 'scripts/e2e/README.md', 'docs/testing.md',
+                     'docs/kubernetes.md', 'docs/rollbacks/a.md', 'docs/testing/a.md',
+                     'docs/kubernetes/a.md', 'docs/site/src/content/docs/dispatch/server/a.md',
+                     'scripts/e2e/docs/nested/a.md', 'packages/envoy/AGENTS.md',
+                     'packages/envoy/cmd/dispatch/README.md', 'ARCHITECTURE.md', 'pkg/ARCHITECTURE.md'):
+            self.assertTrue(guide(path), path)
+        for path in ('README.md', 'pkg/AGENTS.md', 'docs/testing.md.bak', 'docs/testing/sub/a.md',
+                     'docs/testing-other/a.md', 'docs/rollbacks/a.txt', 'pkg/NOT_ARCHITECTURE.md',
+                     'docs/site/src/content/docs/dispatch/client/a.md', 'scripts/e2e/docs-old/a.md'):
+            self.assertFalse(guide(path), path)
+
+    def test_a_guide_selects_only_its_check_from_scripts_in_required_ci(self):
+        target = '//scripts:bun_test_semantic_line_breaks_guides'
+        self.results(f'source file //scripts:BUILD\nbun_test rule {target}\nbun_test rule //scripts:other',
+                     path='script_tests')
+        self.write('CONTRIBUTING.md')
+        self.base = self.commit()
+        self.write('CONTRIBUTING.md', 'changed')
+        changed = self.commit()
+        self.write('CONTRIBUTING.md')
+        self.write('nested/ARCHITECTURE.md')
+        added = self.commit()
+        (self.root / 'nested/ARCHITECTURE.md').unlink()
+        (self.root / 'CONTRIBUTING.md').rename(self.root / 'README.md')
+        renamed = self.commit()
+        self.write('CONTRIBUTING.md')
+        unrelated = self.commit()
+        root = 'source file //:BUILD.bazel\nsh_test rule //:unit'
+        self.comparison(root)
+        for head in (changed, added, renamed):
+            with self.subTest(head=head):
+                self.git('checkout', '-q', '--detach', head)
+                self.assertEqual(['//:unit', target], self.select(head, root).stdout.splitlines())
+        self.git('checkout', '-q', '--detach', unrelated)
+        self.assertEqual(['//:unit'], self.select(unrelated, root).stdout.splitlines())
+        self.git('checkout', '-q', '--detach', changed)
+        self.assertEqual('', self.select(changed, 'source file //:BUILD.bazel', mode=('larger',)).stdout)
+
     def test_rename_deletion_and_root(self):
         (self.root / 'pkg/old').rename(self.root / 'scripts/new\n-file')
         (self.root / 'pkg/nested/removed').unlink()
