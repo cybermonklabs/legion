@@ -68,6 +68,7 @@ _PACKAGES = [
         "subject_order_test_files_test",
         [
             "--tests",
+            "--build-tags=basebuild,e2e,failover,farm,memory,multiprocess,natslive,testhooks,twobuild",
             "./internal/dispatch/asks/...",
         ],
         ["//packages/envoy:tree"],
