@@ -171,7 +171,6 @@ const RULE_TOKENS: readonly TokenRow[] = [
   ["mark-insert", "var(--color-green-500)"],
   ["mark-delete", "var(--color-red-500)"],
   ["mark-delete-ink", "var(--color-slate-500)"],
-  ["disclosure", "light-dark(var(--color-slate-600), var(--color-slate-400))"],
 ];
 
 const TINT_CONSUMERS: readonly (readonly [
@@ -1068,7 +1067,7 @@ describe("the colour tokens of the web app's classes", () => {
   test("every script-read, tint, prose, and CSS-rule token matches styles.css light and dark declarations", () => {
     expect(
       [SCRIPT_READ_TOKENS, TINT_TOKENS, PROSE_TOKENS, RULE_TOKENS].map(({ length }) => length)
-    ).toEqual([6, 9, 12, 19]);
+    ).toEqual([6, 9, 12, 18]);
     const problems = [
       ...SCRIPT_READ_TOKENS.flatMap(([token, light, dark]) =>
         tokenProblems(token, "@theme static", light, dark)

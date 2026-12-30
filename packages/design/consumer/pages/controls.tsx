@@ -7,7 +7,6 @@ import {
   Collapsible,
   Count,
   Description,
-  DisclosureButton,
   Field,
   ICON_NAMES,
   IconButton,
@@ -57,7 +56,6 @@ function Section({ heading, children }: { heading: string; children: ReactNode }
 export function Page() {
   const [presses, setPresses] = useState(0);
   const press = () => setPresses((count) => count + 1);
-  const [pastOpen, setPastOpen] = useState(false);
   const sharedHint = useId();
   return (
     <div className="flex flex-col gap-6">
@@ -147,22 +145,6 @@ export function Page() {
           </div>
         </div>
       </Section>
-      <Section heading="Text links">
-        <div className="flex flex-col items-start gap-4 pt-1">
-          <div className={CONTROL_ROW}>
-            <Button onClick={press} variant="link">
-              Undo
-            </Button>
-            <Button onClick={press} variant="link-danger">
-              Erase
-            </Button>
-          </div>
-          <DisclosureButton onClick={() => setPastOpen((open) => !open)} open={pastOpen}>
-            Past changes
-          </DisclosureButton>
-          {pastOpen ? <p>Two changes came before this one.</p> : null}
-        </div>
-      </Section>
       <Section heading="Icons">
         <div className="flex flex-col gap-4">
           {ICON_ROWS.map(([row, names]) => (
@@ -192,7 +174,6 @@ export function Page() {
         <div className={CONTROL_ROW} data-row="choices">
           <Checkbox label="Notify" />
           <Switch label="Live" />
-          <Checkbox label="Digest" weight="medium" />
         </div>
       </Section>
       <Section heading="Row check boxes">

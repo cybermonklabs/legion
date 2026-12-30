@@ -41,7 +41,6 @@ test.each([
   ["bg-(--color-accent)", ["accent"]],
   ["text-sm border-t border-text-x", []],
   ["content-[attr(data-text)]", []],
-  ["data-design-accent", []],
 ])("%s reads the roles %j", (classes, read) => {
   expect(rolesReadIn(classes, roles)).toEqual(read);
 });

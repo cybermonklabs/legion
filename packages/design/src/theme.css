@@ -56,7 +56,6 @@
   --color-ink-muted-strong: var(--color-slate-600);
   --color-ink-disabled: var(--color-slate-400);
   --color-split-action-refused-ink: var(--color-slate-400);
-  --color-disclosure: light-dark(var(--color-slate-600), var(--color-slate-400));
   --color-status-pill-ink: var(--color-slate-800);
   --color-line: var(--color-slate-200);
   --color-line-strong: var(--color-slate-300);
@@ -389,7 +388,6 @@
    carries the 44 px target. A checkbox with a hidden label has the press area that its place gives
    it. The rule is unlayered and more specific than a `button` floor, so it takes the floor's minimum
    back wherever the floor is; outside such a label the button keeps the floor. */
-label > button[data-design-checkbox],
 label:has(input[type="checkbox"]) button:is([role="checkbox"], [role="switch"]),
 label:has(input[type="radio"]) button[role="radio"],
 button[role="checkbox"][data-checkbox-alone] {

@@ -31,7 +31,6 @@ export function Checkbox({
       aria-label={labelHidden ? label : props["aria-label"]}
       className="relative inline-flex size-4 shrink-0 items-center justify-center rounded-xs border border-border-choice bg-bg text-on-primary aria-disabled:cursor-default aria-disabled:opacity-60 data-[checked]:border-primary data-[checked]:bg-primary"
       data-checkbox-alone={labelHidden ? "" : undefined}
-      data-design-checkbox=""
       data-design-focus=""
       id={controlId}
       nativeButton
