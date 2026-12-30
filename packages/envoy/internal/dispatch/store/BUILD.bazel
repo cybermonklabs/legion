@@ -149,6 +149,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/searchtest",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/aborttest",
+        "//packages/envoy/internal/dispatch/store/storetest/facts",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/explaintest",

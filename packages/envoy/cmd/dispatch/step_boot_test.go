@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -574,6 +575,7 @@ func requireDecisionsReceipts(t *testing.T, db *store.Store, builds ...string) {
 //nolint:paralleltest // build B's migrate wait --timeout 45s must outlast B's wait for a process slot (dispatchSlots.take), which other tests' processes would lengthen, B's boot and B's migrate step: a wall-clock bound load could make a correct product miss.
 func TestADecisionsRecordOfAnotherBuildReleasesNoWait(t *testing.T) {
 	db := storetest.Open(t)
+	facts.LetRowsDiffer(t, db.Pool)
 	env := stepEnvironment(t, db)
 	a := cmdtest.Build(t, "envoy-dispatch", serverTag)
 	b := cmdtest.BuildStamped(t, "envoy-dispatch-decisions-b", "decisions-build-b", serverTag)

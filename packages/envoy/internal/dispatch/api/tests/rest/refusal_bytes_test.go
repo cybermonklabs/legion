@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -341,7 +342,7 @@ func apiIssueRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Handler
 			 values ($1::uuid, $2, $3, $4, $5, 'doc', $6::jsonb)`,
 			documentID, parent, apitest.RuleProject, fmt.Sprintf("refusal-question-%d-md", i), fmt.Sprintf("refusal-question-%d.md", i), apitest.IdPrefixAuthor)
 		apitest.SeedAsk(t, database, parent, askID, fmt.Sprintf("Which path %d?", i))
-		apitest.SeedExec(t, database, "the ask's fixed question document",
+		facts.ExecItems(t, database.Pool,
 			`update asks set anchor = jsonb_build_object('artifact_id', $2::text) where id = $1::uuid`,
 			askID, documentID)
 	}

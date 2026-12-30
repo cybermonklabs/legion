@@ -45,6 +45,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -1625,10 +1626,8 @@ func cutReadsEventlessIssue(t *testing.T, database *store.Store, handler http.Ha
 	for _, block := range []struct{ ask, id, document string }{
 		{row.blockHere, "shoal-chart", here}, {row.blockElsewhere, "lagoon-chart", elsewhere}, {row.otherAsk, "reef-chart", here},
 	} {
-		if _, err := database.Pool.Exec(ctx, `update public.asks set block_id = $2, block_artifact_id = $3::uuid where id = $1::uuid`,
-			block.ask, block.id, block.document); err != nil {
-			t.Fatalf("put the block of the ask %s in the document %s: %v", block.ask, block.document, err)
-		}
+		facts.ExecItems(t, database.Pool, `update public.asks set block_id = $2, block_artifact_id = $3::uuid where id = $1::uuid`,
+			block.ask, block.id, block.document)
 	}
 	testserver.AwaitBackgroundWrites(t, served)
 	testserver.SafeHorizon(t, served)

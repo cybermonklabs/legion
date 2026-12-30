@@ -586,7 +586,7 @@ func TestSettlementRepairsServerOwnedAskAttributesOncePerVersion(t *testing.T) {
 		t.Fatalf("encode answer: %v", err)
 	}
 	if _, err := service.store.Pool.Exec(context.Background(), `
-		update asks set state = 'answered', answer = $2 where id = $1
+		select by_hand.settle($1, 'answered', $2)
 	`, askID, answerJSON); err != nil {
 		t.Fatalf("answer indexed ask: %v", err)
 	}
@@ -3419,7 +3419,7 @@ func answerIndexedAsk(t *testing.T, service *Service, artifactID, blockID string
 		t.Fatalf("encode answer: %v", err)
 	}
 	if _, err := service.store.Pool.Exec(context.Background(), `
-		update asks set state = 'answered', answer = $3 where block_artifact_id = $1 and block_id = $2
+		select by_hand.settle(id, 'answered', $3) from asks where block_artifact_id = $1 and block_id = $2
 	`, artifactID, blockID, answerJSON); err != nil {
 		t.Fatalf("answer indexed ask: %v", err)
 	}
@@ -3622,14 +3622,12 @@ func resolveOpenAsksUnder(t *testing.T, service *Service, artifactID string, ask
 				return
 			}
 			if _, err := service.store.Pool.Exec(context.Background(), `
-				update asks
-				set state = 'resolved', answer = null,
-				    resolution = jsonb_build_object(
+				select by_hand.settle(id, 'resolved', null, jsonb_build_object(
 				      'kind', 'resolved',
 				      'reason', 'repaired by the delete the refusal names',
 				      'actor', jsonb_build_object('kind', 'user', 'id', 'alice'),
 				      'at', now()
-				    )
+				    )) from asks
 				where block_artifact_id = $1 and block_id = $2 and state = 'open'
 			`, artifactID, decision); err != nil {
 				t.Fatalf("resolve the open ask of the decision %q the delete drops: %v", decision, err)
