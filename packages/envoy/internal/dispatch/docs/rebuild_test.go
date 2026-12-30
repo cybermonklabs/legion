@@ -626,6 +626,7 @@ func TestARebuildGoesOnWhenItsOwnProcessTakesOrGivesUpTheDocumentAfterItsJudgeme
 		}
 		t.Run(name, func(t *testing.T) {
 			service, room := newTestService(t)
+			service.roomBus = roombus.New(roombus.None(), service.processID, roombus.Options{})
 			ctx := testwait.Context(t)
 			service.settle = time.Hour
 			seedServiceText(t, service, room, "before\n")
