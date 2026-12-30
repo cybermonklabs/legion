@@ -277,6 +277,21 @@ export function passOf(check: JsonObject): string {
 
 const subjectsOf = (check: JsonObject) => objectsOf(objectOf(check.pass_stands).subjects);
 
+export function checksBasedAt(
+  answer: JsonValue,
+  head: { repo: string; number: number; head: string },
+  own: string
+): string[] {
+  return checksOfAnswer(answer)
+    .filter((check) =>
+      [
+        ...objectsOf(check.compared_with),
+        ...subjectsOf(check).map((subject) => objectOf(subject.basis)),
+      ].some((basis) => isHead(basis, head, own))
+    )
+    .map((check) => textOf(check.block_id));
+}
+
 export function defaultAnswerProblems(answer: JsonValue, manifest: Manifest): string[] {
   const problems: string[] = [];
   const checks = checksOfAnswer(answer);

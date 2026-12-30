@@ -9,6 +9,7 @@
   a failed GitHub discovery of a result's pull requests reads not known for `read_failed` at the head, never `other_commit` and never a pass of a narrowed comparison, and names no linked repository whose discoveries all answered;
   the head's packed client prints such a check's pass with the cause first and the heads Dispatch knows, where the released 21.104.0 prints its tally alone;
   one read asks GitHub each dependency key once;
+  a merged pull request whose history is longer than GitHub's 250-commit list, which the head's listener takes from GitHub's webhook, is credited to the issue its whole history names, on its head row, on its delivery row and in the results answers, after its intake, after a delivery reconcile pass and after a later event;
   and every credential class a process reaches without a broker or an OIDC issuer is answered at the head as at the baseline
 
 ```sh
@@ -20,9 +21,9 @@ DATABASE_URL=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
 
 Record the checkout's commit with the result.
 Tools: `go`, `bun`, `curl`, `psql`, `openssl`, `python3`, `git`, `tar`, `jq`, `nproc`, `sha256sum`, `base64`.
-Cases: `c1`, `c2`, `c3`, `c4`, `c5a`, `c5b`, `c5b2`, `c5c`, `c5d`, `c5e`, `c5f`, `c5g`, `c5h`, `c6`, `c7`.
+Cases: `c1`, `c2`, `c3`, `c4`, `c5a`, `c5b`, `c5b2`, `c5c`, `c5d`, `c5e`, `c5f`, `c5g`, `c5h`, `c6`, `c7`, `c9`.
 It reaches the checkout's origin for the baseline and the npm registry for the released clients.
-Run it on a Linux host, not in an issue pod: it builds two servers and makes about seventy cold reads.
+Run it on a Linux host, not in an issue pod: it builds two servers and makes about eighty cold reads.
 The proof holds the head's whole answer to the answer of one frozen baseline commit, and that baseline's timeout under the control delay is its negative control, which no later commit can keep, so the first intended change to the results answer would fail a run of `main` for a change that is no defect.
 The wall times are the runner's, and the evidence records its CPU count.
 
@@ -34,6 +35,7 @@ It also proves what the head answers where GitHub fails it:
 a failed discovery of a result's pull requests leaves the check not known, and a failure the baseline already answers as not known stays that way.
 Cell 5h proves the words the head's client prints for that answer beside a released client's.
 The once-per-key gate proves that one read asks GitHub for each dependency key once, by the fake GitHub's own counts.
+Cell 9 proves that Delivery credits a merged pull request of more commits than GitHub lists from its whole history, through the listener's webhook, the intake, a delivery reconcile pass and a later event, on both stored rows and in the results answers that rest on them.
 
 The delay of cells 3, 4 and 6 is 130 ms on each commit-pulls request, which the fake GitHub holds.
 It is a stated control, not a measured GitHub latency:
@@ -88,6 +90,7 @@ a fetch is the first page of a key at a first attempt, so a key fetched again la
 The driver sets each cell's delay (`PUT /__fixture/delays`), faults (`PUT /__fixture/faults`, a status and a count for each key) and gate (`PUT /__fixture/gate`, `POST /__fixture/gate/release`), and empties the counts before each read (`PUT /__fixture/requests`).
 None of them is set until a fixture sets it.
 It also answers a seeded pull request's commits from its `messages` list, an empty list when unset, and 404 for an unseeded pull request.
+As GitHub does, it lists the newest 250 of those commits alone, answers a read of the pull request with `commits`, the length of the whole list, and with `base.sha` where the seed names `base_sha`, serves a comparison at up to 250 commits a page, and names the next page of either list in a `Link` header while one remains.
 
 The run keeps `verification-results.sh`'s isolation.
 It drops every inherited `DISPATCH_*`, `ENVOY_*`, `NATS_*` and `FAKE_*` variable (and `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`) before it starts anything.
@@ -95,6 +98,7 @@ Each stack gets a NATS of its own, the fake Envoy, the fake GitHub, the server w
 Among those settings the delivery reconcile's interval is 720 hours (`DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL`), in place of five minutes, so its first pass, drawn uniformly within one interval of each server's start, almost never lands in a cell: the stacks run one after another for about 950 s in a run, so the chance is about 950 s in 720 hours, 0.04%.
 That pass reads GitHub on its own timer with the client the results read uses, and the client carries a caller's kind in the request's context alone, never on the wire, so the fake GitHub cannot tell its requests from the read's.
 A pass inside a read counted its fetches as the read's and failed the once-per-key gate in one cell of two runs in a row (`c5d-head`, then `c4-latest-head-delay-full`).
+Cell 9 alone runs a pass on purpose, at a second start of its server, and runs no read while that pass runs (below).
 A head cell's stack also gets the head's real Envoy listener on its NATS, started before the server through `packages/dispatch/e2e/run-github-listener.sh`, with GitHub's webhooks and the CI copies on (`ENVOY_GITHUB_CI_COPIES=on`) and a webhook secret minted for the run.
 The head build reads a check CI proves only from Dispatch's CI record, which its CI intake fills from those copies, so before the cell's reads the driver posts each CI run of the case to that listener as GitHub delivers it, signed (`feedCIRecord`): the run's `check_run`, its suite's `workflow_run` and the suite's completed `check_suite`, with the ids, times and URL the baseline reads of the same run at the fake GitHub (`ciRunsOf`, `ciDeliveriesOf`).
 The `check_run` and the `check_suite` also carry the suite's `created_at`, the workflow run's start, as GitHub's do.
@@ -104,11 +108,13 @@ Cell 7 reads no check's answer and counts the events around its first read, so i
 No credential is printed or written.
 
 Every cell starts cold: the cell's database is dropped and copied again from the seeded one (`CREATE DATABASE … TEMPLATE`), and a new NATS, fakes, server and proxy start for it, so no cell takes another's claims, branch answers or learned heads.
+A cell the driver's `cells` list marks `reconcile`, cell 9 alone, has its database prepared before its server starts (`results-many-heads.ts prepare <id>`), and its server is stopped and started again once, with the same settings and `DISPATCH_TEST_RECONCILE_AT_START=1`, between the driver's two calls (`cell <id> <stack.json>`, then `cell <id> <stack.json> reconciled`).
 
 ## The represented case
 
 The driver, `results-many-heads.ts`, seeds it once, on the baseline server, through Dispatch's routes and the normalized `pull_request` envelopes, as `verification-results.ts` seeds its cases; `results-many-heads-fixture.ts` is its one definition, and every name and commit in it is synthetic.
 The head migrates each copy forward as it boots, as a release that rolls over the baseline's database does.
+Cell 9 adds its own issues and pull request to its cell's copy alone, so the seed holds none of them.
 
 - The issue's project resolves to `acme/many-heads-own`.
 
@@ -165,7 +171,7 @@ every check in the document's order, each `before_merge` check comparing with th
 
 Each item below names a cell, then what it runs and what must hold.
 The driver's `cells` list is the order they run in.
-The `Cases:` field above names these cells, `c1` to `c7`, and the report writes a receipt for each one whose cells all ran, which a build Job holds the run to ([Script steps](daemon-go-job.md#script-steps)).
+The `Cases:` field above names these cells, `c1` to `c7` and `c9`, and the report writes a receipt for each one whose cells all ran, which a build Job holds the run to ([Script steps](daemon-go-job.md#script-steps)).
 It writes them before it runs cell 8, so a run that judged every cell and then could not read what they kept is a failed run, not a run without evidence.
 Cell 8 is no case of its own: a run that reports every cell and exits 0 reached the end of the report, which runs cell 8 on the way.
 
@@ -241,6 +247,21 @@ Cell 8 is no case of its own: a run that reports every cell and exits 0 reached 
 
   each planted input must be rejected for the fault it plants, or the run fails: the oracle with one open head removed (a missing basis or subject naming that head), the oracle with `c-left-behind`'s stale pass moved to `yes` (that pass), the `--at` answer in place of the default answer (a count of bases), a CI detail whose GitHub URL differs from the one it is held to in a query value and not only in its order (that detail, so the query rule moves order alone), a CI detail on one recorded fake GitHub origin whose path differs from the one it is held to on another (that detail, so the origin rule replaces the origin alone), a CI detail on a host no stack recorded, and one on `127.0.0.1` at a port no stack recorded (that detail, so only recorded origins are replaced, not any loopback port), `c2-json`'s answer with its first check's `repo` naming the first linked repository, held to `c1-json`'s (that check's `repo`, so the `repo` rule accepts the check's own repository alone), `c2-json`'s answer with `c-ci`'s first subject naming the second subject's CI run link, held to `c1-json`'s (that subject's `url`, so the `url` rule accepts the link of the run fed at that subject's own head alone), `c2-json`'s answer with `c-ci`'s own `ci` naming a subject's run link, not its own run's, held to `c1-json`'s (that check's `url`, the same rule on a check's own `ci`), `c2-v2`'s answer with its first item's `repo` naming the first linked repository, held to `c1-v2`'s (that item's `repo`, the same rule under the v2 route's `items`), `c2-json`'s answer with `c-ci` holding one extra subject, a copy of its first at another commit, held to `c1-json`'s (that subject, written whole as `…subjects[10]: {…}, want absent`, so a longer array lists what it adds), `c2-json`'s printed `--json` with only its indent changed to four spaces, held to `c1-json`'s printed text (its lines, so a change in the printing alone is a difference), `c2-full`'s GitHub counts with one key fetched once more inside its read (that key, by `oncePerKeyProblems`, so the gate still sees an extra fetch in a read), a credential table in which the unknown bearer, refused at the base, is answered 200 at the head (that row's difference), `c5b-head`'s answer with one linked result that reads `unknown` for `read_failed` naming its linked repository, whose discoveries all answered under (b) (that result's repository, by `failedDiscoveryProblems` under (b)'s rule), `c5b-head`'s answer with `c-after`'s own result and pass put back to the oracle's, `at_basis` and `yes`, under the own repository's failed discovery (that result, by `failedDiscoveryProblems` under (b)'s rule), and `c5h-head`'s head text with `h-selectors`' words replaced by the released tally line (`h-selectors`' pass line, by `readFailedWordsProblems` under 5h's rule)
 
+- 9, whole-history credit (`c9-whole-history`) — the head alone, the one cell whose answers change where a merged pull request's credit changes
+
+  Before its server starts, the driver writes the cell's delivery settings: `acme/many-heads-own` is their deploy repository and the pull request's author their one population author.
+  The cell makes three issues of the project, own, bystander and unrelated, each with one `before_merge` check, `w-history`, and one result at a commit of its own that no pull request holds.
+  It seeds the fake GitHub with `acme/many-heads-own#3001`, merged, labeled `non-task`, of 300 commits: commit 20 carries the trailer `Dispatch: <own>`, commit 280 `Dispatch: <bystander>`, and its title, body and branch name no issue.
+  So GitHub's 250-commit list of #3001, commits 51 to 300, names bystander alone, and its whole history names own first.
+  Then it takes three steps, and after each one reads the results of the three issues with the head's packed client (`--json`) and keeps #3001's head row and delivery row:
+  the intake, which takes GitHub's `pull_request` `closed` delivery of the merge, posted signed to the stack's listener, until the intake has claimed its `pull_request_head` and `pull_request` effects and acknowledged it;
+  a delivery reconcile pass, which the server runs as it starts again with `DISPATCH_TEST_RECONCILE_AT_START=1` on the same database, fakes and listener, until the pass has recorded its period in `duty_passes`;
+  and a later event, a `labeled` delivery, until the intake has claimed its `pull_request_head` effect and acknowledged it.
+
+  each read exits 0 inside the client's bound with a complete answer; after each step #3001's head is a basis of own's answer alone, never of bystander's or unrelated's, and the head row and the delivery row each credit own; unrelated's answer after the pass and after the `labeled` delivery equals its answer after intake; the intake's effects are claimed, the pass records no error, and no pass ran before the restart.
+  A build that takes a merged pull request's 250-commit list as its whole history credits bystander, and fails the cell with bystander named after each step.
+  The cell's notes name, after each step, the answers that hold #3001's head, the two rows, the GitHub calls of the step whose keys name #3001 or its head, with its calls of every other key counted by route, and each read's calls by key
+
 The once-per-key gate holds every head cell that runs one read at a time (cells 2 to 5): a key fetched twice in that read, a page past the route's bound, or a page past three attempts fails the cell.
 Cell 8 plants `c2-full`'s counts with one key fetched once more, which the gate must reject.
 Cell 6's GitHub counts are recorded and not gated.
@@ -250,6 +271,8 @@ Cell 6's GitHub counts are recorded and not gated.
 Each cell's directory, `cells/<id>/` under the evidence directory, holds:
 
 - `cell.json`: the server's label, commit and binary SHA-256, each read's client with its version and integrity, its command, exit status, wall time, its answers (status, bytes, whether each ended), the server's access-log lines for it (`elapsed_ms`, `db_calls`, `bytes`, read by name in either form the server writes the line, [`lib/dispatch-request-line.ts`](lib/dispatch-request-line.md)), its GitHub requests and fetches in total with the peak in flight and the keys fetched twice, the delay, faults and gate the cell set, the runner's CPU count, the credential table of cell 7, the notes and the verdict
+
+- for cell 9, `whole-history.json`: the keys of its three issues and, for each step, what the step did, its rows, its reads and its GitHub calls; `<step>.github-requests.json`, the fake GitHub's counts of each step (`intake`, `pass` and `labeled`); and its reads, named `<step>-<issue>` (`intake-own`, …)
 
 - `<read>.stdout` and `<read>.stderr`, whole
 

@@ -2,6 +2,8 @@ import { createHmac, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { withDatabase } from "@legion/dispatch-e2e/pg-url";
+import { jetstreamManager } from "@nats-io/jetstream";
+import type { NatsConnection } from "@nats-io/nats-core";
 import { connect } from "@nats-io/transport-node";
 import { dispatchRequestLine, requestNumber } from "./lib/dispatch-request-line";
 import {
@@ -23,6 +25,7 @@ import {
   type CredentialRow,
   type CredentialWant,
   checkBlockOf,
+  checksBasedAt,
   checksOfAnswer,
   credentialProblems,
   defaultAnswerProblems,
@@ -58,6 +61,16 @@ import {
   ciDeliveriesOf,
   envelopeOf,
   githubSeedOf,
+  type HistoryPull,
+  type HistoryRole,
+  historyAuthor,
+  historyCheck,
+  historyPullOf,
+  historyRepoPatchOf,
+  historyResultOf,
+  historyRoles,
+  historyVerificationOf,
+  historyWebhookOf,
   type IssueRole,
   installations,
   type Manifest,
@@ -88,8 +101,8 @@ const webhookSecret = process.env.RESULTS_MANY_HEADS_WEBHOOK_SECRET ?? "";
 
 function usage(): never {
   process.stderr.write(
-    "usage: bun results-many-heads.ts cells | released | seed <stack.json> | cell <id> <stack.json> | report\n" +
-      "  seed, cell and report read RESULTS_MANY_HEADS_AGENT_TOKEN, RESULTS_MANY_HEADS_DATABASE_URL,\n" +
+    "usage: bun results-many-heads.ts cells | released | seed <stack.json> | prepare <id> | cell <id> <stack.json> [reconciled] | report\n" +
+      "  seed, prepare, cell and report read RESULTS_MANY_HEADS_AGENT_TOKEN, RESULTS_MANY_HEADS_DATABASE_URL,\n" +
       "  RESULTS_MANY_HEADS_DATABASE,\n" +
       "  RESULTS_MANY_HEADS_WORK, RESULTS_MANY_HEADS_EVIDENCE and RESULTS_MANY_HEADS_WEBHOOK_SECRET\n"
   );
@@ -118,7 +131,7 @@ type FaultName = "5a" | "5b" | "5b2" | "5c" | "5d" | "5e" | "5f" | "5g";
 interface ReadSpec {
   readonly client: string;
   readonly form: Form;
-  readonly issue: IssueRole;
+  readonly issue: IssueRole | { readonly key: string };
 }
 
 type Judge =
@@ -130,7 +143,8 @@ type Judge =
   | { readonly kind: "fault"; readonly fault: FaultName; readonly oracle: string }
   | { readonly kind: "words"; readonly released: string }
   | { readonly kind: "concurrent"; readonly to: string }
-  | { readonly kind: "credentials"; readonly base: string };
+  | { readonly kind: "credentials"; readonly base: string }
+  | { readonly kind: "whole-history" };
 
 interface Cell {
   readonly id: string;
@@ -142,6 +156,7 @@ interface Cell {
   readonly reads: readonly ReadSpec[];
   readonly concurrent?: boolean;
   readonly credentials?: boolean;
+  readonly reconcile?: boolean;
   readonly judge: Judge;
 }
 
@@ -300,6 +315,15 @@ function cellsOf(): Cell[] {
       server,
     });
   }
+  cells.push({
+    delayMs: 0,
+    id: "c9-whole-history",
+    judge: { kind: "whole-history" },
+    plan: "9",
+    reads: [],
+    reconcile: true,
+    server: "head",
+  });
   return cells;
 }
 
@@ -376,6 +400,31 @@ async function awaitFact(what: string, ms: number, read: () => Promise<string>):
   }
 }
 
+async function postToListener(
+  stack: Stack,
+  event: string,
+  delivery: string,
+  body: unknown
+): Promise<void> {
+  const bytes = JSON.stringify(body);
+  const response = await fetch(new URL("/webhook/github", stack.listener_url), {
+    body: bytes,
+    headers: {
+      "Content-Type": "application/json",
+      "X-GitHub-Delivery": delivery,
+      "X-GitHub-Event": event,
+      "X-Hub-Signature-256": `sha256=${createHmac("sha256", webhookSecret).update(bytes).digest("hex")}`,
+    },
+    method: "POST",
+  });
+  const text = await response.text();
+  if (!response.ok) {
+    throw new Error(
+      `the listener answered the ${event} delivery ${delivery} ${response.status}: ${text.slice(0, 300)}`
+    );
+  }
+}
+
 const ciLaneActivatedAt = "2000-01-01T00:00:00Z";
 
 async function feedCIRecord(stack: Stack, manifest: Manifest): Promise<string> {
@@ -398,23 +447,7 @@ async function feedCIRecord(stack: Stack, manifest: Manifest): Promise<string> {
   for (const run of manifest.ci_runs) {
     for (const { body, event } of ciDeliveriesOf(run)) {
       const delivery = `results-many-heads-${event}-${run.id}-${randomBytes(4).toString("hex")}`;
-      const bytes = JSON.stringify(body);
-      const response = await fetch(new URL("/webhook/github", stack.listener_url), {
-        body: bytes,
-        headers: {
-          "Content-Type": "application/json",
-          "X-GitHub-Delivery": delivery,
-          "X-GitHub-Event": event,
-          "X-Hub-Signature-256": `sha256=${createHmac("sha256", webhookSecret).update(bytes).digest("hex")}`,
-        },
-        method: "POST",
-      });
-      const text = await response.text();
-      if (!response.ok) {
-        throw new Error(
-          `the listener answered the ${event} delivery ${delivery} ${response.status}: ${text.slice(0, 300)}`
-        );
-      }
+      await postToListener(stack, event, delivery, body);
       posted.push(delivery);
     }
   }
@@ -455,22 +488,27 @@ async function feedCIRecord(stack: Stack, manifest: Manifest): Promise<string> {
   return `fed Dispatch's CI record ${manifest.ci_runs.length} whole heads through the listener (${posted.length} deliveries)`;
 }
 
+function callersOf(base: string, cookie: string) {
+  const origin = new URL(base).origin;
+  return {
+    asPerson: (method: string, path: string, body?: Json) =>
+      callJson(base, method, path, { Cookie: cookie, Origin: origin }, body),
+    asSession: (method: string, path: string, body?: Json) =>
+      callJson(
+        base,
+        method,
+        path,
+        { Authorization: `Bearer ${agentToken}` },
+        body === undefined ? undefined : { ...body, actor: { id: session, kind: "session" } }
+      ),
+  };
+}
+
 async function seed(stack: Stack): Promise<void> {
   const started = Date.now();
   const base = stack.dispatch_url;
-  const origin = new URL(base).origin;
   const nats = await connect({ name: "results-many-heads-seed", servers: stack.nats_url });
-  const cookie = await devSignIn(base, person);
-  const asPerson = (method: string, path: string, body?: Json) =>
-    callJson(base, method, path, { Cookie: cookie, Origin: origin }, body);
-  const asSession = (method: string, path: string, body?: Json) =>
-    callJson(
-      base,
-      method,
-      path,
-      { Authorization: `Bearer ${agentToken}` },
-      body === undefined ? undefined : { ...body, actor: { id: session, kind: "session" } }
-    );
+  const { asPerson, asSession } = callersOf(base, await devSignIn(base, person));
 
   await fixture(
     stack,
@@ -680,7 +718,7 @@ interface AnswerRecord {
 interface ReadRecord {
   readonly client: { label: string; version: string; integrity: string; source: string };
   readonly form: Form;
-  readonly issue: IssueRole;
+  readonly issue: ReadSpec["issue"];
   readonly command: string;
   readonly code: number;
   readonly wall_ms: number;
@@ -728,8 +766,13 @@ function loadRead(cellDir: string, record: ReadRecord): LoadedRead {
   };
 }
 
+function keyOf(read: ReadSpec, manifest: Manifest): string {
+  if (typeof read.issue === "object") return read.issue.key;
+  return read.issue === "main" ? manifest.issue : manifest.merged_only_issue;
+}
+
 function argvOf(read: ReadSpec, manifest: Manifest): string[] {
-  const key = read.issue === "main" ? manifest.issue : manifest.merged_only_issue;
+  const key = keyOf(read, manifest);
   const flags: Readonly<Record<Form, readonly string[]>> = {
     "at-none": ["--at", manifest.at_none],
     "at-open": ["--at", manifest.at_open],
@@ -748,7 +791,7 @@ async function runOne(
   read: ReadSpec
 ): Promise<DispatchRun & { readonly command: string }> {
   if (read.form === "v2") {
-    const key = read.issue === "main" ? manifest.issue : manifest.merged_only_issue;
+    const key = keyOf(read, manifest);
     const path = `/api/v2/issues/${encodeURIComponent(key)}/checks`;
     const started = performance.now();
     const response = await fetch(new URL(path, stack.proxy_url), {
@@ -947,10 +990,8 @@ const credentialWants: readonly CredentialWant[] = [
 
 async function credentialRows(stack: Stack, manifest: Manifest): Promise<CredentialRow[]> {
   const base = stack.dispatch_url;
-  const origin = new URL(base).origin;
   const cookie = await devSignIn(base, person);
-  const asPerson = (method: string, path: string, body?: Json) =>
-    callJson(base, method, path, { Cookie: cookie, Origin: origin }, body);
+  const { asPerson } = callersOf(base, cookie);
   const mint = async (name: string, scopes: string[]) => {
     const minted = await asPerson("POST", "/api/v1/me/agent-tokens", { name, scopes });
     return { id: textOf(minted.id), token: textOf(minted.token) };
@@ -1567,7 +1608,401 @@ function judge(
   return { notes, problems };
 }
 
-async function runCell(id: string, stack: Stack): Promise<void> {
+interface HistoryRow {
+  readonly issue: string;
+  readonly detail: string;
+}
+
+interface HistoryStep {
+  readonly step: string;
+  readonly problems: readonly string[];
+}
+
+interface HistoryMoment {
+  readonly after: string;
+  readonly step: string;
+  readonly step_problems: readonly string[];
+  readonly calls: readonly string[];
+  readonly head_row: HistoryRow | null;
+  readonly delivery_row: HistoryRow | null;
+  readonly reads: Readonly<Record<HistoryRole, ReadRecord>>;
+}
+
+interface HistoryRecord {
+  readonly keys: Readonly<Record<HistoryRole, string>>;
+  readonly problems: readonly string[];
+  readonly moments: readonly HistoryMoment[];
+}
+
+const historyRecordFile = "whole-history.json";
+
+const reconcilePasses = "lease = 'delivery-reconcile' or starts_with(lease, 'delivery-reconcile/')";
+
+async function prepareCell(id: string): Promise<void> {
+  if (cellsOf().find((each) => each.id === id)?.reconcile !== true) {
+    throw new Error(`cell ${id} runs no reconcile pass, so its database takes no preparation`);
+  }
+  const actor = JSON.stringify({ id: session, kind: "session" });
+  await psql(
+    databaseUrl,
+    `insert into delivery_settings (singleton, deploy_repo, deploy_workflow_path, production_job_names,
+       pr_checks_workflow_path, population_authors, updated_by)
+     values (true, '${own}', '.github/workflows/deploy.yml', array['release'],
+       '.github/workflows/checks.yml', array['${historyAuthor}'], '${actor}'::jsonb);
+     delete from duty_passes where ${reconcilePasses}`
+  );
+}
+
+function callKeysOf(routes: JsonObject, mine: (key: string) => boolean): string[] {
+  const lines: string[] = [];
+  const others = new Map<string, { keys: number; requests: number }>();
+  for (const [route, keys] of Object.entries(routes)) {
+    for (const [key, value] of Object.entries(objectOf(keys))) {
+      const counts = objectOf(value);
+      const requests = numberOf(counts.requests) ?? 0;
+      if (mine(key)) {
+        const pages = Object.keys(objectOf(counts.pages)).sort((a, b) => Number(a) - Number(b));
+        lines.push(`${route} ${key} ${requests}× (page ${pages.join(", ")})`);
+      } else {
+        const other = others.get(route) ?? { keys: 0, requests: 0 };
+        others.set(route, { keys: other.keys + 1, requests: other.requests + requests });
+      }
+    }
+  }
+  for (const [route, other] of others) {
+    lines.push(
+      `${route} ${other.requests}× over ${other.keys} other ${other.keys === 1 ? "key" : "keys"}`
+    );
+  }
+  return lines.length === 0 ? ["none"] : lines;
+}
+
+async function historyRowsOf(
+  pull: HistoryPull
+): Promise<{ head: HistoryRow | null; delivery: HistoryRow | null }> {
+  const where = `lower(repo) = lower('${pull.repo}') and number = ${pull.number}`;
+  const rowOf = (line: string): HistoryRow | null => {
+    if (line === "") return null;
+    const [issue = "", detail = ""] = line.split("|");
+    return { detail, issue };
+  };
+  const head = await psql(
+    databaseUrl,
+    `select coalesce(issue_key, 'nobody') || '|source ' || attribution_source
+       || ', complete ' || attribution_complete::text || ', read ' || (checked_at is not null)::text
+       || ', commit keys at its head ' || coalesce(commit_keys_head = head_sha, false)::text
+       || ' (version ' || coalesce(commit_keys_version::text, 'none') || ')'
+     from pull_request_heads where ${where}`
+  );
+  const delivery = await psql(
+    databaseUrl,
+    `select coalesce(issue_key, 'nobody') || '|commit trailer keys '
+       || case when attribution_commit_trailer_keys is null then 'unread'
+            when cardinality(attribution_commit_trailer_keys) = 0 then 'none'
+            else array_to_string(attribution_commit_trailer_keys, ',') end
+       || ', partial ' || partial::text
+     from delivery_pull_requests where ${where}`
+  );
+  return { delivery: rowOf(delivery), head: rowOf(head) };
+}
+
+async function postHistoryEnvelope(
+  stack: Stack,
+  nats: NatsConnection,
+  pull: HistoryPull,
+  labeled: boolean
+): Promise<HistoryStep> {
+  await fixture(stack, "PUT", "/__fixture/requests", {});
+  const action = labeled ? "labeled" : "closed";
+  const delivery = `results-many-heads-${action}-${pull.number}-${randomBytes(4).toString("hex")}`;
+  await postToListener(stack, "pull_request", delivery, historyWebhookOf(pull, labeled));
+  const effects = labeled ? ["pull_request_head"] : ["pull_request", "pull_request_head"];
+  const manager = await jetstreamManager(nats);
+  const problems: string[] = [];
+  let claimed = "";
+  await awaitFact(
+    `the intake to claim ${effects.join(" and ")} for the delivery ${delivery} and acknowledge it`,
+    120_000,
+    async () => {
+      claimed = await psql(
+        databaseUrl,
+        `select coalesce(string_agg(effect, ', ' order by effect), '') from applied_deliveries where delivery_id = '${delivery}'`
+      );
+      if (!effects.every((effect) => claimed.split(", ").includes(effect))) {
+        return `it claimed ${claimed || "no effect"}`;
+      }
+      const consumer = await manager.consumers.info("ENVOY_NOTIFICATIONS", "delivery-events");
+      return consumer.num_pending === 0 && consumer.num_ack_pending === 0
+        ? ""
+        : `${consumer.num_pending} envelopes pending, ${consumer.num_ack_pending} unacknowledged`;
+    }
+  ).catch((error: unknown) => {
+    problems.push(error instanceof Error ? error.message : String(error));
+  });
+  return {
+    problems,
+    step: `the listener took the pull_request ${action} delivery ${delivery}, for which the intake claimed ${claimed || "no effect"}`,
+  };
+}
+
+async function awaitReconcilePass(): Promise<HistoryStep> {
+  const problems: string[] = [];
+  await awaitFact("a delivery reconcile pass to run after the restart", 300_000, async () =>
+    (await psql(databaseUrl, `select count(*) from duty_passes where ${reconcilePasses}`)) === "0"
+      ? "duty_passes records none"
+      : ""
+  ).catch((error: unknown) => {
+    problems.push(error instanceof Error ? error.message : String(error));
+  });
+  const failed = await psql(databaseUrl, "select coalesce(last_error, '') from delivery_settings");
+  if (failed !== "") problems.push(`the pass recorded the error: ${failed.slice(0, 300)}`);
+  return {
+    problems,
+    step: "the server, started again with DISPATCH_TEST_RECONCILE_AT_START=1, ran one delivery reconcile pass",
+  };
+}
+
+async function historyMoment(
+  stack: Stack,
+  manifest: Manifest,
+  provenance: Provenance,
+  keys: Readonly<Record<HistoryRole, string>>,
+  name: string,
+  after: string,
+  step: () => Promise<HistoryStep>
+): Promise<HistoryMoment> {
+  const pull = historyPullOf(keys);
+  const taken = await step();
+  const requests = await fixture(stack, "GET", "/__fixture/requests");
+  writeJson(join(stack.cell_dir, `${name}.github-requests.json`), requests);
+  const rows = await historyRowsOf(pull);
+  const reads: [HistoryRole, ReadRecord][] = [];
+  for (const role of historyRoles) {
+    const spec: ReadSpec = { client: "head", form: "json", issue: { key: keys[role] } };
+    for (const read of await runReads(stack, manifest, provenance, [spec], `${name}-${role}`)) {
+      reads.push([role, read]);
+    }
+  }
+  return {
+    after,
+    calls: callKeysOf(
+      objectOf(requests.routes),
+      (key) => key.endsWith(`#${pull.number}`) || key.includes(pull.head)
+    ),
+    delivery_row: rows.delivery,
+    head_row: rows.head,
+    reads: Object.fromEntries(reads) as Record<HistoryRole, ReadRecord>,
+    step: taken.step,
+    step_problems: taken.problems,
+  };
+}
+
+async function wholeHistoryIntake(
+  cell: Cell,
+  stack: Stack,
+  manifest: Manifest,
+  provenance: Provenance
+): Promise<void> {
+  const base = stack.dispatch_url;
+  const { asPerson, asSession } = callersOf(base, await devSignIn(base, person));
+  const created: [HistoryRole, string][] = [];
+  for (const role of historyRoles) {
+    const issue = await asPerson("POST", "/api/v1/issues", {
+      force: true,
+      project,
+      spec: `The ${role} issue of a long history.\n\n:::requirement{#r1}\nA merged pull request's whole history names its issue.\n:::\n`,
+      title: `Whole history: the ${role} issue`,
+    });
+    created.push([role, textOf(issue.key)]);
+  }
+  const keys = Object.fromEntries(created) as Record<HistoryRole, string>;
+  const pull = historyPullOf(keys);
+  await fixture(
+    stack,
+    "PATCH",
+    `/__fixture/repos/${pull.repo}`,
+    historyRepoPatchOf(manifest.github_seed, pull, false)
+  );
+  for (const role of historyRoles) {
+    await asSession("POST", issuePath(keys[role], "/artifacts"), {
+      content: historyVerificationOf(keys[role]),
+      name: "verification.md",
+    });
+    await publishRoleHolders(base, agentToken, keys[role], { tester: session });
+    await asSession("POST", issuePath(keys[role], "/results"), {
+      check: historyCheck,
+      commit: historyResultOf(role),
+      negative_control: "The same check failed with the change taken out.",
+      observed: `synthetic reading of the ${role} issue at ${historyResultOf(role).slice(0, 12)}`,
+      role: "tester",
+      run: "bash scripts/e2e/results-many-heads.sh",
+      surface: "cli",
+      verdict: "pass",
+    });
+  }
+  console.log(
+    `== ${cell.id}: plan cell ${cell.plan}, the head server ${provenance.servers.head.commit.slice(0, 12)}, ${pull.repo}#${pull.number} merged with ${pull.messages.length} commits through the listener; ${historyRoles.map((role) => `${role} ${keys[role]}`).join(", ")}`
+  );
+  const nats = await connect({ name: `results-many-heads-${cell.id}`, servers: stack.nats_url });
+  const intake = await historyMoment(
+    stack,
+    manifest,
+    provenance,
+    keys,
+    "intake",
+    "after intake",
+    () => postHistoryEnvelope(stack, nats, pull, false)
+  );
+  await nats.close();
+  const problems: string[] = [];
+  if (
+    (await psql(databaseUrl, `select count(*) from duty_passes where ${reconcilePasses}`)) !== "0"
+  ) {
+    problems.push("a delivery reconcile pass ran before the restart");
+  }
+  await fixture(stack, "PUT", "/__fixture/requests", {});
+  const record: HistoryRecord = { keys, moments: [intake], problems };
+  writeJson(join(stack.cell_dir, historyRecordFile), record);
+}
+
+async function wholeHistoryAfterPass(
+  cell: Cell,
+  stack: Stack,
+  manifest: Manifest,
+  provenance: Provenance
+): Promise<void> {
+  const kept = readOwn<HistoryRecord>(join(stack.cell_dir, historyRecordFile));
+  const pull = historyPullOf(kept.keys);
+  console.log(`== ${cell.id}: the head server started again, to run one delivery reconcile pass`);
+  const pass = await historyMoment(
+    stack,
+    manifest,
+    provenance,
+    kept.keys,
+    "pass",
+    "after one reconcile pass",
+    awaitReconcilePass
+  );
+  const nats = await connect({ name: `results-many-heads-${cell.id}`, servers: stack.nats_url });
+  const labeled = await historyMoment(
+    stack,
+    manifest,
+    provenance,
+    kept.keys,
+    "labeled",
+    "after a labeled envelope",
+    async () => {
+      await fixture(
+        stack,
+        "PATCH",
+        `/__fixture/repos/${pull.repo}`,
+        historyRepoPatchOf(manifest.github_seed, pull, true)
+      );
+      return postHistoryEnvelope(stack, nats, pull, true);
+    }
+  );
+  await nats.close();
+  const record: HistoryRecord = { ...kept, moments: [...kept.moments, pass, labeled] };
+  writeJson(join(stack.cell_dir, historyRecordFile), record);
+  const verdict = wholeHistoryVerdict(record, stack.cell_dir);
+  const server = provenance.servers[cell.server];
+  keepCell(stack.cell_dir, {
+    cpus: provenance.cpus,
+    credentials: [],
+    delay_ms: cell.delayMs,
+    fault: null,
+    faults_set: [],
+    gate_set: null,
+    id: cell.id,
+    judge: cell.judge,
+    notes: verdict.notes,
+    ok: verdict.problems.length === 0,
+    plan: cell.plan,
+    problems: verdict.problems,
+    reads: record.moments.flatMap((moment) => historyRoles.map((role) => moment.reads[role])),
+    server: { commit: server.commit, label: cell.server, sha256: server.sha256 },
+  });
+}
+
+function wholeHistoryVerdict(
+  record: HistoryRecord,
+  dir: string
+): { notes: string[]; problems: string[] } {
+  const pull = historyPullOf(record.keys);
+  const head = { head: pull.head, number: pull.number, repo: pull.repo };
+  const named = (role: HistoryRole) => `${role} ${record.keys[role]}`;
+  const rowText = (row: HistoryRow | null) =>
+    row === null ? "no row" : `${row.issue} (${row.detail})`;
+  const notes: string[] = [];
+  const problems = [...record.problems];
+  let unrelatedAfterIntake: JsonValue | undefined;
+  for (const [index, moment] of record.moments.entries()) {
+    const holders: HistoryRole[] = [];
+    for (const role of historyRoles) {
+      const read = loadRead(dir, moment.reads[role]);
+      const routes = routesOf(dir, read.record);
+      problems.push(
+        ...boundProblems(read, routes, false).map(
+          (problem) => `${moment.after}, the read of ${named(role)}: ${problem}`
+        )
+      );
+      notes.push(
+        `${moment.after}, ${read.record.command}: exit ${read.record.code} in ${read.record.wall_ms} ms; GitHub ${callKeysOf(routes, () => true).join("; ")}`
+      );
+      const answer = answerOf(read);
+      if (answer === undefined) continue;
+      if (checksBasedAt(answer, head, pull.repo).length > 0) holders.push(role);
+      if (role !== "unrelated") continue;
+      if (index === 0) unrelatedAfterIntake = answer;
+      else if (unrelatedAfterIntake !== undefined) {
+        const diff = answerDiff(answer, unrelatedAfterIntake, githubOrigins(), false);
+        if (diff.length > 0) {
+          problems.push(
+            `${moment.after}: the answer of ${named(role)} differs from its answer after intake: ${diffSummary(diff)}`
+          );
+        }
+      }
+    }
+    const held =
+      holders.length === 0
+        ? "no issue's answer"
+        : `the answer of ${holders.map(named).join(" and ")}`;
+    notes.push(
+      `${moment.after}: #${pull.number}'s head is a basis of ${held}; the head row credits ${rowText(moment.head_row)}; the delivery row credits ${rowText(moment.delivery_row)}`,
+      `${moment.after}: ${moment.step}; its GitHub calls: ${moment.calls.join("; ")}`
+    );
+    problems.push(...moment.step_problems.map((problem) => `${moment.after}: ${problem}`));
+    if (holders.join(",") !== "own") {
+      problems.push(
+        `${moment.after}: #${pull.number}'s head is a basis of ${held}, want the answer of ${named("own")} alone`
+      );
+    }
+    for (const [row, stored] of [
+      ["head row", moment.head_row],
+      ["delivery row", moment.delivery_row],
+    ] as const) {
+      if (stored?.issue !== record.keys.own) {
+        problems.push(
+          `${moment.after}: the ${row} credits ${stored?.issue ?? "no row"}, want ${named("own")}`
+        );
+      }
+    }
+  }
+  return { notes, problems };
+}
+
+function keepCell(dir: string, stored: StoredCell): void {
+  writeJson(join(dir, "cell.json"), stored);
+  for (const line of stored.notes) note(line);
+  for (const row of stored.credentials) note(`${row.credential}: ${row.status} ${row.code}`.trim());
+  const shown = stored.problems.slice(0, 6).join("; ");
+  const more = stored.problems.length > 6 ? ` (and ${stored.problems.length - 6} more)` : "";
+  if (stored.ok) {
+    console.log(`ok ${stored.id}${stored.judge.kind === "recorded" ? " (recorded)" : ""}`);
+  } else console.log(`FAIL ${stored.id}: ${shown}${more}`);
+}
+
+async function runCell(id: string, stack: Stack, reconciled: boolean): Promise<void> {
   const cell = cellsOf().find((each) => each.id === id);
   if (cell === undefined) throw new Error(`no cell ${id}`);
   const manifest = readOwn<Manifest>(join(workDir, "manifest.json"));
@@ -1577,6 +2012,15 @@ async function runCell(id: string, stack: Stack): Promise<void> {
   await awaitDeliveryIntake(nats, 60_000, 250);
   await nats.close();
   await Bun.sleep(1_000);
+  if (cell.judge.kind === "whole-history") {
+    await (reconciled ? wholeHistoryAfterPass : wholeHistoryIntake)(
+      cell,
+      stack,
+      manifest,
+      provenance
+    );
+    return;
+  }
   const fed =
     cell.server === "head" && cell.credentials !== true
       ? await feedCIRecord(stack, manifest)
@@ -1634,13 +2078,7 @@ async function runCell(id: string, stack: Stack): Promise<void> {
     reads,
     server: { commit: server.commit, label: cell.server, sha256: server.sha256 },
   };
-  writeJson(join(stack.cell_dir, "cell.json"), stored);
-  for (const line of stored.notes) note(line);
-  for (const row of rows) note(`${row.credential}: ${row.status} ${row.code}`.trim());
-  const shown = stored.problems.slice(0, 6).join("; ");
-  const more = stored.problems.length > 6 ? ` (and ${stored.problems.length - 6} more)` : "";
-  if (stored.ok) console.log(`ok ${id}${cell.judge.kind === "recorded" ? " (recorded)" : ""}`);
-  else console.log(`FAIL ${id}: ${shown}${more}`);
+  keepCell(stack.cell_dir, stored);
 }
 
 interface NegativeControl {
@@ -2115,22 +2553,34 @@ function report(): number {
 }
 
 if (mode === "cells") {
-  for (const cell of cellsOf()) console.log(`${cell.id} ${cell.server}`);
+  for (const cell of cellsOf()) {
+    console.log(`${cell.id} ${cell.server}${cell.reconcile === true ? " reconcile" : ""}`);
+  }
   process.exit(0);
 }
 if (mode === "released") {
   for (const label of [...releasedClients, wordsClient]) console.log(label);
   process.exit(0);
 }
-if (mode !== "seed" && mode !== "cell" && mode !== "report") usage();
+if (mode !== "seed" && mode !== "prepare" && mode !== "cell" && mode !== "report") usage();
 requireEnvironment();
 if (mode === "report") process.exit(report());
-const [first, second] = args;
-if (first === undefined || (mode === "cell" && second === undefined)) usage();
+const [first, second, third] = args;
+if (
+  first === undefined ||
+  (mode === "cell" && second === undefined) ||
+  (third !== undefined && third !== "reconciled")
+) {
+  usage();
+}
 if (mode === "seed") {
   await seed(readOwn<Stack>(first)).catch((error: unknown) => stopped("the seed", error));
+} else if (mode === "prepare") {
+  await prepareCell(first).catch((error: unknown) =>
+    stopped(`the preparation of cell ${first}`, error)
+  );
 } else {
-  await runCell(first, readOwn<Stack>(second ?? "")).catch((error: unknown) =>
-    stopped(`cell ${first}`, error)
+  await runCell(first, readOwn<Stack>(second ?? ""), third === "reconciled").catch(
+    (error: unknown) => stopped(`cell ${first}`, error)
   );
 }
