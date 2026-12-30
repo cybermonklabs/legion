@@ -508,6 +508,64 @@ func TestARouteStatusFilterNeedsTheListenerForASessionsClaimAlone(t *testing.T) 
 	}
 }
 
+// The filter's lists hold no closed issue, so a closed issue's route needs no listener.
+func TestARouteStatusFilterNeedsNoListenerForAClosedIssuesRoute(t *testing.T) {
+	t.Parallel()
+	roster := &apitest.FakeRoster{}
+	roster.Set("ses-sre", "sre")
+	handler, database := testserver.RouteStatusServer(t, roster)
+	open, closed := apitest.RoutedIssueKey(t, handler, ""), apitest.RoutedIssueKey(t, handler, "role:sre")
+	if _, err := database.Pool.Exec(t.Context(), `update issues set claimed_by = '{"kind":"user","id":"alice"}', claimed_at = now() where key = $1`, open); err != nil {
+		t.Fatalf("claim %s as a person: %v", open, err)
+	}
+	if response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+closed, map[string]string{"status": "done"}, "alice"); response.Code != http.StatusOK {
+		t.Fatalf("close %s: status=%d body=%s", closed, response.Code, response.Body.String())
+	}
+	for _, listener := range []struct {
+		state           string
+		refilling, down bool
+	}{{state: "answers"}, {state: "refills", refilling: true}, {state: "is down", down: true}} {
+		roster.Refilling.Store(listener.refilling)
+		roster.Down.Store(listener.down)
+		for _, filter := range []string{"live", "holder_unresponsive", "no_holder", "unknown"} {
+			for _, page := range []string{"", "&limit=5"} {
+				response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=TEST&route_status="+filter+page, nil, "alice")
+				if response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != "[]" {
+					t.Errorf("route_status=%s%s while the listener %s: status=%d body=%s, want 200 []", filter, page, listener.state, response.Code, response.Body.String())
+				}
+			}
+		}
+	}
+}
+
+// A claim that does not decode fails the list that holds its issue, and no list that the filter
+// leaves the issue out of.
+func TestARouteStatusFilterFailsOnlyWhereItKeepsAClaimThatDoesNotDecode(t *testing.T) {
+	t.Parallel()
+	roster := &apitest.FakeRoster{}
+	roster.Set("ses-sre", "sre")
+	handler, database := testserver.RouteStatusServer(t, roster)
+	broken, unheld := apitest.RoutedIssueKey(t, handler, "role:sre"), apitest.RoutedIssueKey(t, handler, "role:platform-po")
+	if _, err := database.Pool.Exec(t.Context(), `update issues set claimed_by = '[]', claimed_at = now() where key = $1`, broken); err != nil {
+		t.Fatalf("store a claim of %s that does not decode: %v", broken, err)
+	}
+	for _, page := range []string{"", "&limit=50"} {
+		list := func(filter string) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=TEST&route_status="+filter+page, nil, "alice")
+		}
+		if kept := list("live"); kept.Code != http.StatusInternalServerError {
+			t.Errorf("route_status=live%s, which keeps %s: status=%d body=%s, want 500", page, broken, kept.Code, kept.Body.String())
+		}
+		leftOut := list("no_holder")
+		if leftOut.Code != http.StatusOK {
+			t.Fatalf("route_status=no_holder%s, which leaves %s out: status=%d body=%s, want 200", page, broken, leftOut.Code, leftOut.Body.String())
+		}
+		if rows := apitest.DecodeBody[[]apitest.RoutedIssue](t, leftOut); len(rows) != 1 || rows[0].Key != unheld {
+			t.Errorf("route_status=no_holder%s lists %s, want %s alone", page, leftOut.Body.String(), unheld)
+		}
+	}
+}
+
 // A route is judged against the stored listener answer, the route_roster row. When the database
 // cannot read that row, the failure is the database's: a filter for a judged state answers it as
 // one, never as the listener's silence (503 ENVOY_UNAVAILABLE, whose remedy - route_status=unknown
