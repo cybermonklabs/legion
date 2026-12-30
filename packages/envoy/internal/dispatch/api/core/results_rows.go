@@ -30,7 +30,7 @@ const CheckResultSelect = `select id::text, issue_key, check_issue_key, check_ar
 	coalesce(check_result_supersessions.created_at, check_results.created_at)
 	from check_results left join check_result_supersessions on later_result_id = id`
 
-func LoadCheckResults(ctx context.Context, q Queryer, artifactID string) (map[string][]displaymodel.CheckResult, error) {
+func LoadCheckResults(ctx context.Context, q store.Queryer, artifactID string) (map[string][]displaymodel.CheckResult, error) {
 	rows, err := q.Query(ctx, CheckResultSelect+`
 		where check_artifact_id = $1::uuid
 		order by check_block_id, coalesce(check_results.recorded_at, check_results.created_at) desc, id desc
@@ -113,7 +113,7 @@ const fallbackCommitScope = `check_artifact_id = $1::uuid and check_block_id = $
 const fallbackSupersessionScope = fallbackCommitScope +
 	` and (check_version = $5 or check_sha256 = $6 or check_version = any($7::integer[]))`
 
-func equivalentFallbackVersions(ctx context.Context, q Queryer, check *displaymodel.CheckBlock, repo, sha string) ([]int32, error) {
+func equivalentFallbackVersions(ctx context.Context, q store.Queryer, check *displaymodel.CheckBlock, repo, sha string) ([]int32, error) {
 	rows, err := q.Query(ctx, `select distinct check_version, check_sha256 from check_results where `+fallbackCommitScope+`
 		and check_version <> $5 and check_sha256 <> $6`, check.ArtifactID, check.BlockID, repo, sha, check.Version, check.SHA256)
 	if err != nil {
@@ -142,18 +142,22 @@ func equivalentFallbackVersions(ctx context.Context, q Queryer, check *displaymo
 }
 
 func ReadCISupersession(ctx context.Context, q Queryer, check *displaymodel.CheckBlock, repo, sha string) (ciSupersession, error) {
-	versions, err := equivalentFallbackVersions(ctx, q, check, repo, sha)
-	if err != nil {
-		return CiNeverSuperseded, err
-	}
 	var state int16
-	err = q.QueryRow(ctx, `select coalesce((
-		select ci_superseded from check_results where `+fallbackSupersessionScope+`
-		order by ci_superseding_run_id desc, (ci_superseded = 2) desc, ci_superseded desc
-		limit 1), 0)`,
-		check.ArtifactID, check.BlockID, repo, sha, check.Version, check.SHA256, versions).Scan(&state)
-	if err != nil {
-		return CiNeverSuperseded, fmt.Errorf("read the CI authority of check %s at %s in %s: %w", check.BlockID, sha, repo, err)
+	if err := store.AsOwnerIn(ctx, q, store.OwnerJudgesChecks, func(q store.Queryer) error {
+		versions, err := equivalentFallbackVersions(ctx, q, check, repo, sha)
+		if err != nil {
+			return err
+		}
+		if err := q.QueryRow(ctx, `select coalesce((
+			select ci_superseded from check_results where `+fallbackSupersessionScope+`
+			order by ci_superseding_run_id desc, (ci_superseded = 2) desc, ci_superseded desc
+			limit 1), 0)`,
+			check.ArtifactID, check.BlockID, repo, sha, check.Version, check.SHA256, versions).Scan(&state); err != nil {
+			return fmt.Errorf("read the CI authority of check %s at %s in %s: %w", check.BlockID, sha, repo, err)
+		}
+		return nil
+	}); err != nil {
+		return CiNeverSuperseded, err
 	}
 	return ciSupersession(state), nil
 }
@@ -238,7 +242,7 @@ var fallbackMarkedVersionsSQL = `
 		on current_version.id is not null and current_text.artifact_id = marked.artifact
 			and current_text.block_id = marked.block and current_text.version = marked.version`
 
-func (r *ciSupersessionReads) load(ctx context.Context, q Queryer) error {
+func (r *ciSupersessionReads) load(ctx context.Context, q store.Queryer) error {
 	asks := r.asked()
 	if len(asks) == 0 {
 		return nil

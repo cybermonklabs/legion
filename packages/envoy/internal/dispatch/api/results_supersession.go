@@ -200,6 +200,15 @@ func readSupersessionPair(ctx context.Context, q core.Queryer, id string, annota
 	if retracted {
 		return displaymodel.CheckResult{}, core.Errorf(apicode.ResultRetracted, "a retracted measurement cannot take part in a new supersession")
 	}
+	var explained bool
+	if err := store.AsOwnerIn(ctx, q, store.OwnerJudgesChecks, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `select exists (select 1 from check_result_supersessions where later_result_id = $1)`, id).Scan(&explained)
+	}); err != nil {
+		return displaymodel.CheckResult{}, fmt.Errorf("read whether the result has a supersession explanation: %w", err)
+	}
+	if explained {
+		return displaymodel.CheckResult{}, core.Errorf(apicode.ResultSupersessionConflict, "this result already has a supersession explanation")
+	}
 	return later, nil
 }
 

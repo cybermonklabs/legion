@@ -7,10 +7,11 @@ import (
 	"fmt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func LoadCheckResultRetractions(
-	ctx context.Context, q Queryer, artifactID string,
+	ctx context.Context, q store.Queryer, artifactID string,
 ) (map[string]model.CheckResultRetracted, error) {
 	rows, err := q.Query(ctx, `
 		select retraction.result_id, retraction.reason, retraction.actor, retraction.created_at

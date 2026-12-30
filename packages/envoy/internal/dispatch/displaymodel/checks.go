@@ -34,6 +34,10 @@ import (
 // A code check with `after_merge` or `default_branch` counts both verdicts at its deciding commit
 // until an explicit supersession replaces one result for that branch. Both results remain readable.
 // Equally recent candidates with no conflicting verdict give unknown for same_recorded_time.
+//
+// Answer and Reason count every result, those of issues the reader may not see included. Such a
+// result is in no other field: Results, Roles and NoRole leave it out, and so does Commit where the
+// check is no `before_merge` check, so an answer can be yes with no role and no result named.
 type CheckPassStands struct {
 	Answer   string                    `json:"answer" enum:"yes,no,unknown"`
 	Roles    []string                  `json:"roles,omitempty"`

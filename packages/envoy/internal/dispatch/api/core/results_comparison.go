@@ -45,6 +45,7 @@ type ComparisonReader struct {
 	repos             map[string]RepositoryAnswer
 	defaults          map[string]defaultBranchAnswer
 	bases             map[comparisonKey]comparison
+	compared          map[string]comparison
 	issueHeads        map[string][]delivery.AttributedHead
 	docs              map[string]checkapply.Doc
 	applying          map[applyKey][]string
@@ -150,6 +151,7 @@ func NewComparisonReader(s *Server, at string, readOnly bool, repos map[string]R
 		at: at, repos: repos,
 		defaults:       map[string]defaultBranchAnswer{},
 		bases:          map[comparisonKey]comparison{},
+		compared:       map[string]comparison{},
 		issueHeads:     map[string][]delivery.AttributedHead{},
 		docs:           map[string]checkapply.Doc{},
 		applying:       map[applyKey][]string{},
@@ -185,6 +187,7 @@ func (c *ComparisonReader) answer(ctx context.Context, check *displaymodel.Check
 	check.ComparedWith = compared.served()
 	check.ComparedNothing = compared.reason
 	compared.exactRefs = c.supersessionBranchCommits(ctx, *check, compared.live)
+	c.compared[check.BlockID] = compared
 	c.prefetchDefaultBranch(ctx, *check, compared)
 	if err := c.words.Annotate(ctx, c.server.Deps.Store.Pool, check); err != nil {
 		return err

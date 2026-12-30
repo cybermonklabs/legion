@@ -4,7 +4,10 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -12,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const resultCarryDescription = "Record a pass carried from an earlier commit. Send check, commit, carried_from, reason (one nonblank line of at most 300 characters), and optionally actor and screenshots. Other members and malformed carries are 400 RESULT_INPUT. " +
@@ -85,32 +89,43 @@ func (s *server) prepareResultCarry(ctx context.Context, q core.Queryer, check r
 		ArtifactID: check.ArtifactID, BlockID: check.BlockID, Version: check.Version, SHA256: check.SHA256,
 		When: docs.CheckWhenBeforeMerge,
 	}
-	rows, err := q.Query(ctx, core.CheckResultSelect+`
-		where check_artifact_id = $1 and check_block_id = $2 and commit_sha = $3
-		  and not exists (select from check_result_retractions where result_id = check_results.id)
-		order by coalesce(check_results.recorded_at, check_results.created_at) desc, id desc`, check.ArtifactID, check.BlockID, from)
-	if err != nil {
-		return nil, err
-	}
 	basis := model.ResultCommitStands{Answer: model.CommitAtBasis}
-	for rows.Next() {
-		result, err := core.ScanCheckResult(rows)
+	if err := store.AsOwnerIn(ctx, q, store.OwnerJudgesChecks, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, core.CheckResultSelect+`
+			where check_artifact_id = $1 and check_block_id = $2 and commit_sha = $3
+			  and not exists (select from check_result_retractions where result_id = check_results.id)
+			order by coalesce(check_results.recorded_at, check_results.created_at) desc, id desc`, check.ArtifactID, check.BlockID, from)
 		if err != nil {
-			rows.Close()
-			return nil, err
+			return err
 		}
-		result.CommitStands = &basis
-		atSource.Results = append(atSource.Results, result)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+		atSource.Results, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (displaymodel.CheckResult, error) {
+			result, err := core.ScanCheckResult(row)
+			result.CommitStands = &basis
+			return result, err
+		})
+		return err
+	}); err != nil {
 		return nil, err
 	}
 	var words core.CheckWordsMemo
 	if err := words.Annotate(ctx, q, &atSource); err != nil {
 		return nil, err
 	}
-	state := core.SubjectState(atSource, model.CheckBasis{Commit: from}, repo, false, core.PassAndFailCommits(atSource), nil)
+	judge := func() model.PassStandsSubject {
+		return core.SubjectState(atSource, model.CheckBasis{Commit: from}, repo, false, core.PassAndFailCommits(atSource), nil)
+	}
+	state := judge()
+	if state.Answer == model.PassStandsYes {
+		seen, err := core.CheckResultsSeen(ctx, q, core.ResultIDsOf(atSource.Results))
+		if err != nil {
+			return nil, err
+		}
+		atSource.Results = slices.DeleteFunc(atSource.Results, func(result displaymodel.CheckResult) bool {
+			_, held := seen[result.ID]
+			return !held
+		})
+		state = judge()
+	}
 	if state.Answer != model.PassStandsYes {
 		return nil, core.Errorf(apicode.CarrySourceHasNoPass,
 			"check %s has no standing pass at %s for its current revision (state %s: %s)", check.BlockID, from, state.Answer, state.Reason)

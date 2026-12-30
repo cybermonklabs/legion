@@ -6,11 +6,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPut, Pattern: "/results/{id}/supersession", Caller: core.CallerRule{Kind: core.CallerResultSupersession}, Versions: core.OnlyV2ForAPI,
+		OwnerRules: []store.OwnerRule{store.OwnerJudgesChecks},
+		Method:     http.MethodPut, Pattern: "/results/{id}/supersession", Caller: core.CallerRule{Kind: core.CallerResultSupersession}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
 		Description: "Explain why the result {id} replaces the earlier result named in supersedes. Use at least three words and " +
 			"twelve letters or digits in reason. Give both measurement contexts with the branch recorded with each result " +

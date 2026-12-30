@@ -317,6 +317,7 @@ go_library(
         "results_retract.go",
         "results_rows.go",
         "results_settled_check.go",
+        "results_sight.go",
         "results_supersession.go",
         "reviews.go",
         "reviews_mine.go",
