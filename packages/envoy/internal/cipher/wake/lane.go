@@ -34,7 +34,7 @@ func OpenLane(urls []string, tokenFile, setting string) (*Lane, error) {
 		return nil, fmt.Errorf("the broker's wake lane: %w", err)
 	}
 	conn, err := bus.Dial("envoy-broker-wake", urls, func(string) (string, bool) { return "", false },
-		bus.WithCredential(natscred.Service(token)), bus.WithInboxPrefix(LaneInbox),
+		bus.WithCredential(natscred.Service(token), nil), bus.WithInboxPrefix(LaneInbox),
 		bus.WithRemoteNATSAuthorization(true), bus.WithConnectInBackground(), bus.WithSilentCutDetection())
 	if err != nil {
 		return nil, fmt.Errorf("the broker's wake lane: %w", err)
