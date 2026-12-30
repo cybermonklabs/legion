@@ -1,0 +1,15 @@
+# service-end-reconcile-names-no-first-step: on a backup from before the ends the command names a missing table and not the step that makes it, so the operator is stuck in the middle of a restore.
+# package: ./cmd/cipherd/
+# must fail: TestADatabaseFromBeforeTheEndsNeedsOneStartOfACopyFirst/login
+# must fail: TestADatabaseFromBeforeTheEndsNeedsOneStartOfACopyFirst/broker
+--- a/packages/envoy/cmd/cipherd/reconcile_service_ends.go
++++ b/packages/envoy/cmd/cipherd/reconcile_service_ends.go
+@@ -119,7 +119,7 @@
+ // endsUnread names the step that comes first where database came back from a backup of an older release: no
+ // command applies a migration.
+ func endsUnread(database string, err error) error {
+-	if store.IsUndefinedTable(err) {
++	if store.IsUniqueViolation(err) {
+ 		return fmt.Errorf("%s has no table of the ends yet: start one copy of this release that gets no calls, which makes the table, and run this again: %w", database, err)
+ 	}
+ 	return fmt.Errorf("%s: %w", database, err)

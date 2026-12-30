@@ -1,0 +1,14 @@
+# service-end-restored-wants-each-table: the command wants a table that the backup does not have yet, so it stops on the backup.
+# package: ./cmd/cipherd/
+# must fail: TestARestoredBackupGivesNoRight/a_backup_from_before_the_panes_and_the_actors
+--- a/packages/envoy/internal/cipher/oauthstore/restored.go
++++ b/packages/envoy/internal/cipher/oauthstore/restored.go
+@@ -26,7 +26,7 @@
+ // AbsentRights answers which tables of a right the database of tx does not have, of the two that are younger
+ // than the oldest backup whose rights the broker ends. A table that is there and cannot be read is not absent.
+ func AbsentRights(ctx context.Context, tx pgx.Tx) ([]string, error) {
+-	rows, err := tx.Query(ctx, `select name from unnest($1::text[]) name where to_regclass(name) is null`, []string{paneSessionsTable, actorBindingsTable})
++	rows, err := tx.Query(ctx, `select name from unnest($1::text[]) name where false`, []string{paneSessionsTable, actorBindingsTable})
+ 	if err != nil {
+ 		return nil, fmt.Errorf("oauthstore: look for the tables of the rights: %w", err)
+ 	}
