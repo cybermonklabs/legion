@@ -567,21 +567,20 @@ func (s *SessionConsumers) requeueUnacked(ctx context.Context, name string, conf
 }
 
 // NotReturned is how many of the messages that the restart start had the server put back can still be
-// missing, where those at the stream sequences came reached the relay. The server names only the first
-// message that awaits an acknowledgement and counts the others, so an acknowledgement of an earlier
-// delivery can be of one that came or of a missing one. It counts as the first, unless that name or the
-// counts say otherwise. A message that was delivered since the restart and is still on its way is not
-// missing. The answer holds until a message delivered since then is acknowledged, so a relay asks before
-// it hands on the first one.
+// missing, where those at the stream sequences came reached the relay. The server counts the messages
+// that await an acknowledgement and does not say which they are, so an acknowledgement of an earlier
+// delivery can be of one that came or of a missing one. It counts as of one that came, unless the counts
+// say otherwise. The first message that the server names does not settle it: a replicated consumer's
+// leader counts an acknowledgement at once, and names the first message by what its replicas have
+// stored. A message that was delivered since the restart and is still on its way is not missing. The
+// answer holds until a message delivered since then is acknowledged, so a relay asks before it hands on
+// the first one.
 func (s *SessionConsumers) NotReturned(ctx context.Context, start SessionConsumerStart, came []uint64) (int, error) {
 	info, err := s.info(ctx, start.Name)
 	if err != nil {
 		return 0, err
 	}
 	missing := min(info.NumAckPending, start.Requeued-len(came))
-	if slices.Contains(came, ackFloor(info)+1) {
-		missing = min(missing, info.NumAckPending-1)
-	}
 	if info.Delivered.Stream == start.PriorDelivered {
 		missing = min(missing, start.Requeued-int(info.Delivered.Consumer-start.PriorSent))
 	}

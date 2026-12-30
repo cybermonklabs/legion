@@ -72,7 +72,6 @@ func TestASearchThatWaitsForItsConnectionKeepsNoOtherWaiting(t *testing.T) {
 		t.Fatalf("connect through the proxy: %v", err)
 	}
 	t.Cleanup(conn.Close)
-	// No background task of this client waits for its connection, so reconnectWaits counts the first search alone.
 	client := &Client{Conn: conn, keptSearch: make(chan struct{}, 1)}
 	proxy.Cut()
 	testwait.Until(t, "the connection to read reconnecting once the proxy was cut", func() (bool, bool) {
@@ -83,7 +82,7 @@ func TestASearchThatWaitsForItsConnectionKeepsNoOtherWaiting(t *testing.T) {
 	defer cancel()
 	waiting := make(chan error, 1)
 	go func() {
-		_, err := client.NextStoredMessage(ctx, KeptTopicPrefix+">", 1)
+		_, err := client.NextKeptOfAnyRole(ctx, 1)
 		waiting <- err
 	}()
 	testwait.Until(t, "the first search to wait for the connection", func() (uint64, bool) {
@@ -96,7 +95,7 @@ func TestASearchThatWaitsForItsConnectionKeepsNoOtherWaiting(t *testing.T) {
 		return count, count > 0
 	})
 
-	_, err = client.NextStoredMessage(WithLockHeld(ctx), KeptTopicPrefix+">", 1)
+	_, err = client.NextKeptOfAnyRole(WithLockHeld(ctx), 1)
 
 	if !errors.Is(err, ErrRequestLostWithConnection) {
 		t.Errorf("a search that may not wait for the connection ended with %v beside one that waits for it, want ErrRequestLostWithConnection", err)

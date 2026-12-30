@@ -831,15 +831,16 @@ func TestAPullWaitsForNoReturnedMessageBehindANewerOne(t *testing.T) {
 
 func TestAnAcknowledgementOfAnEarlierDeliveryHidesNoMissingMessage(t *testing.T) {
 	t.Parallel()
-	const missing, returned, neither = 0, 1, -1
+	const returned, missing = 0, 1
 	for _, row := range []struct {
 		name  string
-		acked int
+		acked []int
 		want  int
 	}{
-		{name: "no acknowledgement", acked: neither, want: 1},
-		{name: "of the one that came", acked: returned, want: 1},
-		{name: "of the missing one", acked: missing, want: 0},
+		{name: "no acknowledgement", want: 1},
+		{name: "of the one that came", acked: []int{returned}, want: 1},
+		{name: "of the missing one, which a leader answers too whose replicas have yet to store that of the other", acked: []int{missing}, want: 1},
+		{name: "of both", acked: []int{returned, missing}, want: 0},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -850,7 +851,7 @@ func TestAnAcknowledgementOfAnEarlierDeliveryHidesNoMissingMessage(t *testing.T)
 			if _, err := consumers.Ensure(ctx, session, filters, 0); err != nil {
 				t.Fatalf("ensure: %v", err)
 			}
-			stored := []uint64{missing: publishStored(t, owner, filters[0], "missing"), returned: publishStored(t, owner, filters[0], "returned")}
+			stored := []uint64{returned: publishStored(t, owner, filters[0], "returned"), missing: publishStored(t, owner, filters[0], "missing")}
 			pull := pullSession(t, consumers, session)
 			var held []SessionMessage
 			for _, want := range stored {
@@ -867,16 +868,15 @@ func TestAnAcknowledgementOfAnEarlierDeliveryHidesNoMissingMessage(t *testing.T)
 				t.Fatalf("RestartAtFloor = %+v, %v; want %d messages to put back", start, err, len(stored))
 			}
 			came, err := pullSession(t, consumers, session).AwaitRequeued(ctx, start)
-			if err != nil || !slices.Equal(came, stored[returned:]) {
+			if err != nil || !slices.Equal(came, stored[:missing]) {
 				t.Fatalf("AwaitRequeued = %d, %v; want only the one at %d", came, err, stored[returned])
 			}
-			if row.acked != neither {
-				// nats.go answers a delivery once, and one of the two was returned above.
-				if err := owner.Conn.Publish(held[row.acked].SessionAcker.(sessionAck).msg.Reply, nil); err != nil {
-					t.Fatalf("acknowledge the first delivery of the message at %d: %v", stored[row.acked], err)
+			for _, acked := range row.acked {
+				if err := owner.Conn.Publish(held[acked].SessionAcker.(sessionAck).msg.Reply, nil); err != nil {
+					t.Fatalf("acknowledge the first delivery of the message at %d: %v", stored[acked], err)
 				}
-				waitForAckPending(t, consumers, session, 1)
 			}
+			waitForAckPending(t, consumers, session, len(stored)-len(row.acked))
 
 			if got, err := consumers.NotReturned(ctx, start, came); err != nil || got != row.want {
 				t.Errorf("NotReturned = %d, %v; want %d", got, err, row.want)

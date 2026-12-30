@@ -334,11 +334,11 @@ func TestAWalkedCopyStartsAReadOnlyWhileTheStreamHoldsItWithItsStoredTime(t *tes
 		{"another message stands at its sequence", bus.KeptPosition{Sequence: second, Stored: stands.Time.Add(-time.Hour)}, first},
 		{"no message stands at its sequence", bus.KeptPosition{Sequence: second + 1, Stored: stands.Time}, first},
 	} {
-		harness.config.roleKeepDrains.walks.finish(&keptCopyWalk{
+		harness.config.roleKeepDrains.walks.walks = []*keptCopyWalk{{
 			lanes:  map[string]map[time.Duration][]walkedKeptCopy{lane.role: {0: {{KeptPosition: row.walked}}}},
 			end:    bus.KeptPosition{Sequence: second, Stored: stands.Time},
 			leader: leader,
-		})
+		}}
 		got, _, err := nextKeptCopyOn(ctx, harness.config, lane, 0, bus.KeptSearch{})
 		if err != nil || got.Sequence != row.want {
 			t.Errorf("%s: the read of the lane from its start answered the copy at %d (%v), want the one at %d", row.name, got.Sequence, err, row.want)

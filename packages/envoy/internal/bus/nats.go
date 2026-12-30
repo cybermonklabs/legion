@@ -239,10 +239,10 @@ func WithKeptBuckets(buckets ...string) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.keptBuckets = buckets })
 }
 
-// WithKeptSearchesInTurn makes the client send one search of the pattern KeptTopicPrefix+">" at a
-// time, which is how NextKeptMessage and a walk of the kept messages read: nats-server holds every
-// publish back while it searches. A search by any other subject takes no turn. A caller waits for its
-// turn as long as its context lasts, so it does not fit reads that share a short deadline.
+// WithKeptSearchesInTurn makes the client send one NextKeptOfAnyRole at a time, which is how
+// NextKeptMessage and a walk of the kept messages read: nats-server holds every publish back while it
+// searches. NextStoredMessage takes no turn. A caller waits for its turn as long as its context lasts,
+// so it does not fit reads that share a short deadline.
 func WithKeptSearchesInTurn() ConnectOption {
 	return clientOption(func(o *connectOpts) { o.keptSearchesInTurn = true })
 }

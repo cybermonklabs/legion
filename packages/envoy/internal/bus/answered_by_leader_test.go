@@ -52,6 +52,11 @@ func TestTwoReadsNameOneLeaderOnlyWhereTheySayItIsOneTerm(t *testing.T) {
 	led := func(name string, since *time.Time, peers []*jetstream.PeerInfo) StreamLeader {
 		return leaderStreamInfo{Cluster: &jetstream.ClusterInfo{Leader: name, LeaderSince: since, Replicas: peers}}.leader()
 	}
+	of := func(identity string) StreamLeader {
+		info := leaderStreamInfo{Cluster: &jetstream.ClusterInfo{Leader: "n1"}}
+		info.Config.Metadata = map[string]string{StreamIDMetadataKey: identity}
+		return info.leader()
+	}
 	for _, tc := range []struct {
 		name        string
 		first, next StreamLeader
@@ -62,6 +67,7 @@ func TestTwoReadsNameOneLeaderOnlyWhereTheySayItIsOneTerm(t *testing.T) {
 		{name: "two servers", first: led("n1", &elected, peers), next: led("n2", &elected, peers)},
 		{name: "a replicated stream whose leader gives no time", first: led("n1", nil, peers), next: led("n1", nil, peers)},
 		{name: "the stream's only copy", first: led("n1", nil, nil), next: led("n1", nil, nil), one: true},
+		{name: "the only copy of a stream, before and after its recovery", first: of("before"), next: of("after")},
 		{name: "no leader read", first: StreamLeader{}, next: StreamLeader{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

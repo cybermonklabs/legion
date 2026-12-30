@@ -1564,25 +1564,18 @@ func main() {
 }
 
 func startSweep(ctx context.Context, clk clock.Clock, interval, phase time.Duration, pass func(context.Context)) <-chan struct{} {
-	return startWokenSweep(ctx, clk, interval, phase, nil, func(ctx context.Context, _ bool) { pass(ctx) })
-}
-
-func startWokenSweep(ctx context.Context, clk clock.Clock, interval, phase time.Duration, wakes <-chan struct{}, pass func(ctx context.Context, woken bool)) <-chan struct{} {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		for {
-			wait, woken := clk.NewTimer(untilPhase(clk.Now(), interval, phase)), false
+			wait := clk.NewTimer(untilPhase(clk.Now(), interval, phase))
 			select {
 			case <-ctx.Done():
 				wait.Stop()
 				return
 			case <-wait.C():
-			case <-wakes:
-				wait.Stop()
-				woken = true
 			}
-			pass(ctx, woken)
+			pass(ctx)
 		}
 	}()
 	return done

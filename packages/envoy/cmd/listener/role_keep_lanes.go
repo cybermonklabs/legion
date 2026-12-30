@@ -97,7 +97,6 @@ rounds:
 		var earliest time.Time
 		var ready bool
 		var news <-chan struct{}
-		// A role has one channel at a time, so of two lanes that hold different ones the older is closed.
 		awaits := func(walk *keptLaneHandover) {
 			ready = ready || news != nil && news != walk.awaited.news
 			news = walk.awaited.news
@@ -427,7 +426,7 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 		if cfg.sweeping {
 			return true
 		}
-		cfg.roleKeepDrains.walks.ask(result.awaited.news)
+		cfg.roleKeepDrains.walks.ask(result.awaited)
 		s.awaited, s.pause = result.awaited, 0
 		return false
 	case roleKeepDrainFailed:

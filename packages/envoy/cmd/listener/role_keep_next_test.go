@@ -114,15 +114,11 @@ func TestADrainGoesOnFromTheSweepsLastWalk(t *testing.T) {
 			cursor := keepEnded(t, client, role, 0)
 			keepEndedOnOtherRoles(t, client, role+"-swept", 5)
 			sweepAgain(t, *lane.deps.delivery, newKeptRoleSweep())
-			guards := lane.deps.delivery.roleKeepDrains
-			walked := guards.walks.finished
-			if walked == nil || walked.end.Sequence <= cursor {
+			if walked := endedKeptWalk(t, *lane.deps.delivery); walked.end.Sequence <= cursor {
 				t.Fatalf("the sweep left the drains the walk %+v, want one past the cursor at %d", walked, cursor)
 			}
 			if row.restored {
-				altered := *walked
-				altered.end.Stored = altered.end.Stored.Add(-time.Hour)
-				guards.walks.finished = &altered
+				alterKeptWalks(*lane.deps.delivery, func(walk *keptCopyWalk) { walk.end.Stored = walk.end.Stored.Add(-time.Hour) })
 			}
 			keepEndedOnOtherRoles(t, client, role+"-later", 2)
 			keys := lane.keep(t, role, role, 2)
@@ -160,7 +156,7 @@ func TestAClaimReadsTheCopiesTheSweepSawWaitWithNoWalk(t *testing.T) {
 	keepEndedOnOtherRoles(t, client, role+"-after", 5)
 	keys = append(keys, lane.keep(t, role, role+"-second", 1)...)
 	sweepAgain(t, *lane.deps.delivery, newKeptRoleSweep())
-	seen := []uint64{lane.deps.delivery.roleKeepDrains.walks.finished.end.Sequence}
+	seen := []uint64{endedKeptWalk(t, *lane.deps.delivery).end.Sequence}
 	copies, err := readStoredFrom(testwait.Context(t), client, bus.KeptRoleSubject(role), cursor)
 	if err != nil || len(copies) != len(keys) {
 		t.Fatalf("role %s's lane holds %d copies past its cursor (%v), want %d", role, len(copies), err, len(keys))
@@ -263,8 +259,8 @@ func TestACopyTheSweepsLeaderCouldNotReadIsHandedOverUnderTheNext(t *testing.T) 
 	for range 2 {
 		sweepAgain(t, *lane.deps.delivery, sweep)
 	}
-	walk := lane.deps.delivery.roleKeepDrains.walks.finished
-	if walk == nil || len(walk.lanes[during][0]) != 2 || len(walk.lanes[beforePass][0]) != 1 || len(walk.lanes[afterPass][0]) != 1 || sweep.from != copies[during][0].Sequence {
+	walk := endedKeptWalk(t, *lane.deps.delivery)
+	if len(walk.lanes[during][0]) != 2 || len(walk.lanes[beforePass][0]) != 1 || len(walk.lanes[afterPass][0]) != 1 || sweep.from != copies[during][0].Sequence {
 		t.Fatalf("under the leader with the damaged copies two passes left the walk %+v and the start at %d, want one copy fewer on each lane and the start past two of them, at %d", walk, sweep.from, copies[during][0].Sequence)
 	}
 
@@ -594,13 +590,61 @@ func TestAClaimWhoseCursorTheStreamLostTakesEachCopyTheLaneHolds(t *testing.T) {
 	sweep := newKeptRoleSweep()
 	sweepAgain(t, *lane.deps.delivery, sweep)
 	sweepAgain(t, *lane.deps.delivery, sweep)
-	if walked := lane.deps.delivery.roleKeepDrains.walks.finished.lanes[role][0]; len(walked) != 1 {
+	if walked := endedKeptWalk(t, *lane.deps.delivery).lanes[role][0]; len(walked) != 1 {
 		t.Fatalf("the second sweep read %d copies of role %s, want the one its cursor has not ended", len(walked), role)
 	}
 
 	restoreNotificationStream(t, client, snap)
 
 	requireBothKeptCopiesForwarded(t, lane, client, role, holder, ended)
+}
+
+func TestARecoveredStreamHidesNoCopyBehindAWalkOfTheOneBefore(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		end  func(walks *keptWalks, walk *keptCopyWalk)
+	}{
+		{name: "a walk that ended", end: func(walks *keptWalks, walk *keptCopyWalk) { walks.finish(walk) }},
+		{name: "a walk that failed", end: func(walks *keptWalks, _ *keptCopyWalk) { walks.fail(false) }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
+			client, cfg, ctx := harness.client, harness.config, testwait.Context(t)
+			lane := keptLane{role: "kept-recovered"}
+			back := keepUnendedOn(t, client, lane)
+			keepEndedOnOtherRoles(t, client, lane.role+"-after", 2)
+			snap, err := testnats.SnapshotStream(ctx, client.Conn, bus.Stream)
+			if err != nil {
+				t.Fatalf("take a snapshot of the stream: %v", err)
+			}
+			if err := client.JS().DeleteMsg(bus.Stream, back); err != nil {
+				t.Fatalf("delete the copy at %d: %v", back, err)
+			}
+			walk := beginKeptWalk(t, cfg)
+			if err := walkKeptCopies(ctx, cfg, walk, 0); err != nil {
+				t.Fatalf("walk the kept messages up to %d: %v", walk.end.Sequence, err)
+			}
+			row.end(&cfg.roleKeepDrains.walks, walk)
+			restoreNotificationStream(t, client, snap)
+			info, err := client.JS().StreamInfo(bus.Stream)
+			if err != nil {
+				t.Fatalf("read the restored stream: %v", err)
+			}
+			info.Config.Metadata[bus.StreamIDMetadataKey] = id.New()
+			if _, err := client.JS().UpdateStream(&info.Config); err != nil {
+				t.Fatalf("give the restored stream its new identity: %v", err)
+			}
+			keepUnendedOn(t, client, lane)
+
+			stored, _, err := nextKeptCopyOn(ctx, cfg, lane, 0, bus.KeptSearch{})
+
+			if err != nil || stored.Sequence != back {
+				t.Errorf("the claim's next copy is the one at %d (%v), want the one at %d, which the recovery brought back", stored.Sequence, err, back)
+			}
+		})
+	}
 }
 
 func TestASearchOfARestoredStreamGoesOnPastItsFirstSlice(t *testing.T) {

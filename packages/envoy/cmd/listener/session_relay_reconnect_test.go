@@ -502,7 +502,7 @@ func (h *heldFirstRequest) BeforeRequest(context.Context, bus.PullRequest) {
 
 func (*heldFirstRequest) RequestSent(bus.PullRequest, error) {}
 
-func TestARelayRestartsOnceWhereAnUnconfirmedMessageIsConfirmedMeanwhile(t *testing.T) {
+func TestARelayRestartsAgainWhereAnUnconfirmedMessageIsConfirmedMeanwhile(t *testing.T) {
 	t.Parallel()
 	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
 	sessionID := "ses_relay_confirmed_meanwhile_" + id.New()
@@ -528,8 +528,8 @@ func TestARelayRestartsOnceWhereAnUnconfirmedMessageIsConfirmedMeanwhile(t *test
 	awaitAckState(t, rig.consumers, sessionID, 1, confirmedSeq)
 	resume()
 	requireFrames(t, standIn.receive(t, 1), held)
-	if times := asked.Load(); times != 1 {
-		t.Fatalf("the relay asked the server %d times to put the messages back, want once: the one that did not come was confirmed", times)
+	if times := asked.Load(); times != 2 {
+		t.Fatalf("the relay asked the server %d times to put the messages back, want twice: the server does not say which of the two was confirmed", times)
 	}
 }
 

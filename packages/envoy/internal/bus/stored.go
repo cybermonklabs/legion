@@ -97,18 +97,16 @@ func WithStoredReadOwner(ctx context.Context, kind StoredReadOwnerKind, id strin
 // end, read again, still lists one. An end it cannot read answers that error. Each request the
 // read sends is asked again while ctx lasts, and the first answer to any of them taken, so a server
 // that has lost its leader holds the read for one try. The search's own try is five seconds long, so
-// a ctx that ends sooner gets no second one. A search that takes its turn (WithKeptSearchesInTurn) is
-// sent once instead, since a second one would run beside it, and waits as long as a read with no
-// deadline does.
+// a ctx that ends sooner gets no second one.
 //
 // The server holds the stream's publishes back while it searches, the longer the further the
 // message lies from seq. A read of the kept lanes whose message can lie far goes through
-// NextKeptMessage.
+// NextKeptMessage, and a read of the kept messages of every role through NextKeptOfAnyRole.
 func (c *Client) NextStoredMessage(ctx context.Context, subject string, seq uint64) (StoredMessage, error) {
-	try := searchReadTry
-	if c.keptSearch != nil && subject == KeptTopicPrefix+">" {
-		try = readTry{turn: c.keptSearch}
-	}
+	return c.nextStoredMessage(ctx, subject, seq, searchReadTry)
+}
+
+func (c *Client) nextStoredMessage(ctx context.Context, subject string, seq uint64, try readTry) (StoredMessage, error) {
 	return c.storedPastMiss(ctx, storedRead{subject: subject, read: "next", from: seq}, func() (StoredMessage, error) {
 		return c.storedMessage(ctx, struct {
 			Seq     uint64 `json:"seq"`
@@ -255,6 +253,9 @@ type leaderStreamInfo struct {
 		Deleted    []uint64          `json:"deleted"`
 		Subjects   map[string]uint64 `json:"subjects"`
 	} `json:"state"`
+	Config struct {
+		Metadata map[string]string `json:"metadata"`
+	} `json:"config"`
 	Cluster *jetstream.ClusterInfo `json:"cluster"`
 	Error   *nats.APIError         `json:"error"`
 }
@@ -938,8 +939,6 @@ func (c *Client) request(ctx context.Context, msg *nats.Msg, gated bool, again t
 	}
 }
 
-// The server goes on with a request whose caller has left, so the turn stays with the request, not
-// with its caller.
 func (c *Client) requestInTurn(ctx context.Context, msg *nats.Msg, turn chan struct{}) (*nats.Msg, error) {
 	type answer struct {
 		reply  *nats.Msg
@@ -966,6 +965,12 @@ func (c *Client) requestInTurn(ctx context.Context, msg *nats.Msg, turn chan str
 			reply, err := c.requestConfirmedOn(asked, watch, msg, false, 0)
 			unsent := sentNothingWhileDown(asked, err)
 			answered <- answer{reply, namedHeldOn(asked, c.lockHeld(asked), watch.conn, err), unsent}
+			if errors.Is(err, ErrRequestLostWithConnection) && !RequestUnsent(err) {
+				select {
+				case <-asked.Done():
+				case <-c.stopCh:
+				}
+			}
 		}()
 		select {
 		case <-ctx.Done():

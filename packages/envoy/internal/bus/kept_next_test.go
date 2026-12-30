@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -669,6 +670,8 @@ func TestALimitedSearchFindsWhatLiesInItsReachAndNamesTheRestFar(t *testing.T) {
 	through := func(seq uint64) bus.KeptSearch {
 		return bus.KeptSearch{After: ended, Through: seq, Witness: end, Leader: leader}
 	}
+	recovered := through(waiting - 1)
+	recovered.Leader.Stream = "before its recovery"
 	for _, row := range []struct {
 		name     string
 		searched bus.KeptSearch
@@ -676,20 +679,77 @@ func TestALimitedSearchFindsWhatLiesInItsReachAndNamesTheRestFar(t *testing.T) {
 		far      bool
 	}{
 		{name: "a stretch past the limit", far: true},
+		{name: "a stretch that a search of the stream before its recovery passed most of", searched: recovered, far: true},
 		{name: "a stretch that an earlier search passed most of", searched: through(waiting - 1)},
 		{name: "the same one behind a leader that answers the third question", searched: through(waiting - 1), silent: 2},
 		{name: "an earlier search that passed the lane's newest message and did not see it", searched: through(end.Sequence)},
 	} {
 		infos.Arm(row.silent)
 		before := len(reads.Reads())
-		stored, _, err := client.NextKeptMessageWithin(ctx, lane, ended, row.searched, reach)
+		stored, kept, err := client.NextKeptMessageWithin(ctx, lane, ended, row.searched, reach, math.MaxUint64)
 		searched := len(searchesSince(reads.Reads()[before:])) != 0
-		if row.far && (!errors.Is(err, bus.ErrKeptSearchFar) || searched) {
-			t.Errorf("%s: the search answered the message at %d (%v) and searched the kept messages: %t; want bus.ErrKeptSearchFar and no search", row.name, stored.Sequence, err, searched)
+		if row.far && (!errors.Is(err, bus.ErrKeptSearchFar) || searched || kept != bus.KeptSearch{}) {
+			t.Errorf("%s: the search answered the message at %d (%v), kept the progress %+v and searched the kept messages: %t; want bus.ErrKeptSearchFar, no progress and no search", row.name, stored.Sequence, err, kept, searched)
 		}
 		if !row.far && (err != nil || stored.Sequence != waiting) {
 			t.Errorf("%s: the search answered the message at %d (%v), want the one at %d", row.name, stored.Sequence, err, waiting)
 		}
+	}
+}
+
+func TestALimitedSearchYieldsAfterItsKeptMessageBudgetWithoutLosingItsPlace(t *testing.T) {
+	t.Parallel()
+	s := newUnreadableStream(t)
+	lane := bus.KeptRoleSubject(nextKeptRole)
+	ended := s.storeOne(t, lane)
+	for range 5 {
+		s.storeOne(t, bus.KeptRoleSubject("between"))
+	}
+	waiting := s.storeOne(t, lane)
+	s.storeOne(t, lane)
+	before := len(s.reads.Reads())
+
+	stored, searched, err := s.client.NextKeptMessageWithin(testwait.Context(t), lane, ended, bus.KeptSearch{}, 100, 3)
+
+	if !errors.Is(err, bus.ErrKeptSearchYield) || stored.Sequence != 0 || searched.Through != ended+3 {
+		t.Fatalf("the private search answered the message at %d, %+v, %v; want a yield after the three kept messages from %d to %d", stored.Sequence, searched, err, ended+1, ended+3)
+	}
+	if got := len(searchesSince(s.reads.Reads()[before:])); got != 3 {
+		t.Fatalf("the bounded private search sent %d searches, want three", got)
+	}
+	before = len(s.reads.Reads())
+	stored, _, err = s.client.NextKeptMessageWithin(testwait.Context(t), lane, ended, searched, 100, 3)
+	if err != nil || stored.Sequence != waiting {
+		t.Fatalf("the next bounded search answered the message at %d, %v; want the one at %d", stored.Sequence, err, waiting)
+	}
+	if got := searchesSince(s.reads.Reads()[before:]); len(got) != 3 || got[0].Seq != ended+4 {
+		t.Errorf("the resumed search sent %+v; want three reads from %d, past the stretch that the first one crossed", got, ended+4)
+	}
+}
+
+func TestALimitedSearchOfAStretchThatAnotherPassedGoesOnFromItsOwnPlace(t *testing.T) {
+	t.Parallel()
+	s := newUnreadableStream(t)
+	lane, ctx := bus.KeptRoleSubject(nextKeptRole), testwait.Context(t)
+	ended := s.storeOne(t, lane)
+	for range 5 {
+		s.storeOne(t, bus.KeptRoleSubject("between"))
+	}
+	waiting := s.storeOne(t, lane)
+	s.storeOne(t, lane)
+	end, leader, err := s.client.NewestKeptPosition(ctx)
+	if err != nil {
+		t.Fatalf("read the newest kept message: %v", err)
+	}
+
+	stored, searched, err := s.client.NextKeptMessageWithin(ctx, lane, ended, bus.KeptSearch{After: ended, Through: end.Sequence, Witness: end, Leader: leader}, 1, 3)
+	if !errors.Is(err, bus.ErrKeptSearchYield) || searched.Through != ended+3 || !searched.Alone {
+		t.Fatalf("a search behind one that passed the lane's newest message answered the message at %d, %+v, %v; want a yield after the three from %d, on its own", stored.Sequence, searched, err, ended+1)
+	}
+	stored, _, err = s.client.NextKeptMessageWithin(ctx, lane, ended, searched, 1, 3)
+
+	if err != nil || stored.Sequence != waiting {
+		t.Errorf("the next search answered the message at %d (%v), want the one at %d, however far it lies: no other search of the stretch sees it", stored.Sequence, err, waiting)
 	}
 }
 
@@ -712,7 +772,7 @@ func startKeptSearches(t *testing.T, options ...bus.ConnectOption) *keptSearchHe
 }
 
 func (h *keptSearchHeld) search(ctx context.Context) error {
-	stored, err := h.client.NextStoredMessage(ctx, bus.KeptTopicPrefix+">", 1)
+	stored, err := h.client.NextKeptOfAnyRole(ctx, 1)
 	if err == nil && stored.Sequence != h.kept {
 		return fmt.Errorf("the search found the message at %d, want the one at %d", stored.Sequence, h.kept)
 	}
@@ -794,6 +854,24 @@ func TestASearchKeepsItsTurnUntilItsAnswerThoughItsCallerHasLeft(t *testing.T) {
 	answer()
 	if err := searches.search(ctx); err != nil {
 		t.Errorf("the search after the server's answer to the first: %v", err)
+	}
+}
+
+func TestASearchLostWithItsConnectionKeepsItsTurnForTheTimeOfARequest(t *testing.T) {
+	t.Parallel()
+	searches := startKeptSearches(t, bus.WithKeptSearchesInTurn())
+	ctx := testwait.Context(t)
+	_, first := searches.hold(t, ctx)
+	searches.relay.Drop()
+	if err := testwait.Receive(t, "the first search to end with its connection", first); !errors.Is(err, bus.ErrRequestLostWithConnection) {
+		t.Fatalf("the search whose connection was lost ended with %v, want bus.ErrRequestLostWithConnection", err)
+	}
+	testwait.Eventually(t, "the client to be connected again", searches.client.Connected)
+
+	searches.requireAnotherToWait(t, ctx)
+
+	if err := searches.search(ctx); err != nil {
+		t.Errorf("the search after the time that the lost one may take: %v", err)
 	}
 }
 
