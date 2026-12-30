@@ -1,9 +1,13 @@
 import { expect, test } from "bun:test"
 import { addCardMarks, readCardMarks } from "@legion/envoy-client/host/card-correlation"
 import { until } from "@legion/test-fixtures/wait"
-import { MOD_MIN_CLAUDE_VERSION, MOD_TURN_PROMPT_CLAUDE_VERSION } from "../hooks/mod-protocol"
+import {
+  MOD_MIN_CLAUDE_VERSION,
+  MOD_TURN_PROMPT_CLAUDE_VERSION,
+  type ModCallArguments,
+} from "../hooks/mod-protocol"
 import { createMessageWriter, type WriterHost } from "../hooks/mod-writer"
-import { attributeModRow } from "../src/envoy-channel-server"
+import { modSession } from "../src/mod-session"
 
 const cardOf = (mark: string): string => `envoy:\n  mark: ${mark}\n  id: event`
 
@@ -254,54 +258,44 @@ test("an event is written again once its conversation was left, since only the s
   expect(await write("leaving")).toEqual({ as: "row", uuid: "row-4", waits: true })
 })
 
-const before = {
-  token: "owned",
-  uuid: "row-1",
-  door: "prompt",
-  submitted: false,
-  phase: "before-next",
-} as const
+const noteOf = (token: string) =>
+  ({
+    "before-write": { token, door: "note", phase: "before-write" },
+    "after-write": { token, door: "note", phase: "after-write", uuid: "row-1" },
+  }) as const
 
-function attributing(
-  attribute: () => Promise<string | undefined>,
-  options: { readonly warned?: string[] } = {},
-) {
-  return {
-    attribute,
-    warn: (text: string) => {
-      options.warned?.push(text)
-    },
-  }
-}
-
-test("a row is answered saved only when its message was found and its save finished", async () => {
+test.each([
+  ["before-write", "ends", { saved: true }],
+  ["before-write", "fails", { saved: false, ended: true }],
+  ["after-write", "ends", { saved: true }],
+  ["after-write", "fails", { saved: false }],
+] as const)("a row whose save %s %s is answered with %p", async (phase, save, answer) => {
   const warned: string[] = []
-  expect(
-    await attributeModRow(
-      before,
-      attributing(async () => "message-1"),
-    ),
-  ).toEqual({
-    saved: true,
+  const sent = Promise.withResolvers<string | undefined>()
+  const session = modSession({
+    link: {
+      connected: () => true,
+      async request(_call, args) {
+        sent.resolve((args as ModCallArguments["session.message"]).attributionToken)
+        return { as: "row", uuid: "row-1", waits: true } as never
+      },
+    },
+    warn: (text) => warned.push(text),
   })
-  expect(
-    await attributeModRow(
-      before,
-      attributing(async () => undefined, { warned }),
-    ),
-  ).toEqual({
-    saved: false,
-  })
-  expect(warned).toEqual([])
-  const failing = async (): Promise<never> => {
-    throw new Error("no space left")
+  const saves = async (): Promise<void> => {
+    if (save === "fails") throw new Error("no space left")
   }
-  expect(await attributeModRow(before, attributing(failing, { warned }))).toEqual({ saved: false })
-  expect(
-    await attributeModRow(
-      { token: "owned", door: "note", phase: "before-write" },
-      attributing(failing),
-    ),
-  ).toEqual({ saved: false, ended: true })
-  expect(warned).toEqual([expect.stringContaining("no space left")])
+  await session.deliver({
+    attribute: saves,
+    content: [],
+    messageId: "message-1",
+    saveAttempt: saves,
+    text: "Ship it.",
+  })
+  const token = await sent.promise
+  if (token === undefined) throw new Error("the message went out without its token")
+  expect(await session.attributeRow(noteOf("another")[phase])).toEqual({ saved: false })
+  expect(warned).toEqual([])
+  expect(await session.attributeRow(noteOf(token)[phase])).toEqual(answer)
+  expect(warned).toEqual(save === "fails" ? [expect.stringContaining("no space left")] : [])
 })

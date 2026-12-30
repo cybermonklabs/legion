@@ -141,6 +141,10 @@ interface ClaudeRecordSnapshot {
   readonly wasAnswered: (row: ClaudeRecordRow) => boolean
   readonly unread: readonly number[]
 }
+export function requestedRows({ holds, rows, wasAnswered }: ClaudeRecordSnapshot) {
+  return rows.filter((row) => holds(row) || wasAnswered(row))
+}
+
 export interface ClaudeRecordRows {
   read(): Promise<HostRead<ClaudeRecordSnapshot>>
   confirm(rows: readonly RowReference[]): Promise<HostRead<ClaudeRecordSnapshot>>

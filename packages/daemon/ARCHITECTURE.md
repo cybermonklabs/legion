@@ -435,6 +435,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
   After a shorter rewrite of the file that takes one empty line for each byte that is missing, about 60,000 after a rewrite that cut out 60 kB: fewer and longer lines would do only if every reader of the row, Claude Code's own included, skipped them too.
   A launcher of a release without this ownership that starts late, and reads the rows only after a later opening took them, can still save over them.
   A same-length rewrite by an old unfenced launcher is not detected by the length-only ownership record.
+  A launcher whose plugin keeps no host records leaves no `keepsRecords` in that record, and the next opening reports it as an unfenced write of no bytes, so the plugin takes the session's follows from the listener again.
+  Such a write leaves the source list complete.
   In the same transaction the opening reconciles source evidence against the original saved transcript and list before adding whole local transcript lines.
   Missing, shortened or divergent source evidence beside retained unsaved transcript bytes becomes durably incomplete before those bytes enter the table.
   An unreadable local transcript, unlike an absent one, makes the source list durably incomplete before restore; so does an unreadable local list whose row holds entries.

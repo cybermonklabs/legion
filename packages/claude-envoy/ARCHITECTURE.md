@@ -34,7 +34,8 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A session has no host records where its Envoy id is not its transcript's id, or where it runs beside a Legion bridge older than the plugin: the plugin asks the bridge once, at its start, and such a session works as before.
   Where the launcher saves the session, the records are required, and no answer of the bridge turns them off.
   With records the mod remembers them only in memory, since the records find each message again: a card by its mark, a person's message by its saved UUID (`writeOnce` in `hooks/mod-writer.ts`).
-  The server names the record of a card or a notice to the mod (`recordName` in `hooks/mod-protocol.ts`), and a call without that name is one of a session without records.
+  In such a session the server names the record of a card or a notice to the mod (`recordName` in `hooks/mod-protocol.ts`), and a card without that name is one of a session without records.
+  A person's message has its attribution token instead, and a status line has neither.
 
 - The shared host-record coordinator decides whether relay mail is handled; storage adapters only read, append and confirm.
   A Claude conversation receipt identifies a complete eligible transcript row, not a queued input or a mod response.
@@ -43,7 +44,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   After a restart, a row counts only where the resumed conversation still has it (`claudeConversation` in `src/claude-conversation.ts`): on the chain of parents from the newest row, or, for a note, beside that chain and below a model answer in it, since Claude Code sends such a note too.
   A takeover also counts a row that has a model answer below it on its own branch, since a request carried that row.
   Every reader asks `writtenRow` in `src/claude-rows.ts` who wrote a row and what its words are, and it goes by the writer that Claude Code names.
-  A row that begins like the output of a command is a person's message only where a saved UUID and the message's words name it.
+  A row that names no plugin as its writer and begins like the output of a command is a person's message only where a saved UUID and the message's words name it.
   Claude Code 2.1.358 stores a plugin's note once when it takes it, with its words as `heldContent`, and once more with the request that carries it: only the second line counts, since the agent has not seen the first.
   After a restart, a message whose first line the conversation has is not written again: Claude Code sends that line with its next request.
   That second line can follow the prompt that quotes the note, so `quotedNotes` in `src/claude-host-records.ts` looks both ways.
@@ -57,7 +58,6 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A command runs on when its session is left, so all deliveries of one process share the commands that it runs: one that comes again waits for its own result, and only a command that no process runs any more is answered as not known.
   A message that a dead process or silent records kept from Claude Code for a minute after its take is late, by the host's saved time of the take.
   Late words show as a card; a late command does not run.
-  Where the save before a write comes late, the server ends the delivery and says so to the mod (`ended`), which forgets the message, so that its card can be written.
   If its record is still `queued`, its person is told that it did not run and can be sent as a new message.
   If `started` may have been saved, the person is told that its result is not known.
   Time spent only behind a running turn does not count.
@@ -69,6 +69,10 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A `/clear` takes them into the new session: its record holds them before the old one lets them go, so a kill between the two can show a card twice and loses none.
   At a `/resume` they stay with their session, and each try to show one compares its session with the one that runs, so a try that a switch overtakes shows nothing.
   A card whose Stop told its person that the outcome is not known ends there, so no later start and no other session shows it.
+  Before the mod writes a person's message, in their own words or as a card, it asks the server (`attributeRow` in `src/mod-session.ts`).
+  The server answers `ended` where the save before the write comes late, or where a Stop has ended the card, and the mod then forgets the message.
+  A late message comes again as a card; one that a Stop ended does not.
+  Another agent's card asks nothing, so it is written again after a Stop.
 
 - An abort during the start, or the launcher's answer that another process has the session, closes the session's records at once; otherwise only `shutdown` closes them after the start, once it has given the last saves their time.
   The last saves and that close share one limit, `SHUTDOWN_SETTLE_MS`: a store step that still runs has that long to finish, whoever called the store, and no step starts after it.
@@ -223,7 +227,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 
 - An earlier release's delivery list names each card by its event ID, and the takeover gives the card of that ID in the transcript the dedupe key from the list.
   So an event that comes again under another envelope counts as handled.
-  Each later start also takes in the cards of the conversation that the record lacks, since an earlier release can have run in between, and it writes nothing where there are none.
+  On Claude Code, each later start also takes in the cards of the conversation that the record lacks, since an earlier release can have run in between, and it writes nothing where there are none.
   A card whose record says that a Stop took it back, or that its outcome is not known, keeps that record, though its row stands in the conversation.
   Where a key hides a message only for 72 hours, they count from the time of the card's line, as for every other card.
   In a Codex fork, the takeover also reads the `codex queue` runs of each thread that the fork comes from, since their queued posts stand in the fork's history too.
