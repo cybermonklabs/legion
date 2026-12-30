@@ -51,7 +51,7 @@
 #                     it in summary.json; its elapsed time in the PostgreSQL log,
 #                     log_autovacuum_min_duration being 0 on issues meanwhile); its filtered groups
 #                     and the dirty groups of the time windows that keep at least half of the
-#                     largest list (README.md, "The continuation cost run in a Job"). Only then its
+#                     largest list. Only then its
 #                     measurements of the server's own executions, each window of which vacuums the
 #                     two continuation tables first, so no manual VACUUM of any table comes before a
 #                     timed phase or a dirty group; and its judge over Dispatch's access log. All of
