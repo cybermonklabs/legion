@@ -1012,7 +1012,9 @@
 #       built at the multiple (fills-after-multiply), and its parts, each from the copy's Dispatch's
 #       start to seed-finish's settled read: graph-build-sized (meaning_vectors) and word-counts
 #       (the term statistics totals). In image mode search-items-rebuild times copy-fills between
-#       multiply and server boot; the seed keeps its search_items_fill wait. Once both are done, loadgen hnsw-count at
+#       multiply and server boot; the seed keeps its search_items_fill wait. On both, the copy's Dispatch
+#       has also read each meaning graph since PostgreSQL's start before its ranking begins, as a
+#       recall check of the copy asks. Once both are done, loadgen hnsw-count at
 #       copy.json's multiple on dispatch
 #       with -compare hnsw-m1.json (hnsw-m10), which refuses each index whose bytes or distinct
 #       indexed values are below 0.9 times the multiples' ratio times its count at multiple 1,
@@ -5545,8 +5547,8 @@ copy_run() {
   COPY_SEED_FINISH_STARTED=$(utc_ms)
   copy_detached copy-seed-finish "$SEED_FINISH_JOB_SECONDS" "loadgen seed-finish" "$(seed_finish_script copy-seed-finish)"
   COPY_SEED_FINISH_ENDED=$(utc_ms)
-  if copy_image_migrated dispatch; then
-    sql_pod_up "copy: the image-migrated copy's readiness"
+  if copy_image_migrated dispatch || [ -n "$SEED_MANIFEST" ]; then
+    sql_pod_up "copy: the copy's readiness"
     copy_ready_all "$(duration_seconds "$SEED_FINISH_TIMEOUT")" copy
     restore_delete
   fi
