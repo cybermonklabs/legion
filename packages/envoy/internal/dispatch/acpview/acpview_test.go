@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -670,6 +671,40 @@ func TestAllPagesOfOneAgentShareOneConnection(t *testing.T) {
 	l.say(programSession, person("d2", "Still here?"))
 	page := newScreen(t)
 	second.waitFor("the second page goes on when the first leaves", page, func() bool { return strings.Contains(page.text(), "Still here?") })
+}
+
+func TestOnlyTheAgentsOwnLinesAreShown(t *testing.T) {
+	l := startLauncher(t)
+	l.leaks = true
+	foreign := func(words string) []string {
+		return []string{
+			person("d9", words), said("x1", words), `{"sessionUpdate":"usage_update","used":9,"size":10}`,
+			`{"sessionUpdate":"plan","entries":[{"content":"` + words + `","priority":"high","status":"pending"}]}`,
+			`{"sessionUpdate":"session_message","messageId":"x2","senderSessionId":"stranger","recipientSessionId":"root","content":[{"type":"text","text":"` + words + `"}]}`,
+		}
+	}
+	l.say("stranger", foreign("Not yours.")...)
+	l.say(programSession, said("m1", "Yours."))
+	l.state = []json.RawMessage{json.RawMessage(`{"sessionId":"stranger","update":` + foreign("Not yours.")[3] + `,"_meta":{"dev.theorem.legion/line":4,"dev.theorem.legion/at":5}}`)}
+	source := newSource(t, l, agentstream.NewMemory())
+	v := watch(t, source)
+	shown := newScreen(t).apply(v.replay().Frames)
+	l.say("stranger", foreign("Not yours either.")...)
+	l.say(programSession, person("d1", "Go on."))
+	v.waitFor("the agent's next line", shown, func() bool { return strings.Contains(shown.text(), "Go on.") })
+	older, _ := page(t, source, place{log: "log-1", line: 13, picture: noPicture}.cursor())
+	for _, frame := range slices.Concat(v.live(), older) {
+		if strings.Contains(string(frame), "Not yours") {
+			t.Errorf("a line of another session is in %s", frame)
+		}
+	}
+	if shown.state["plan"] != nil || shown.state["context"] != nil || strings.Contains(shown.text(), "Not yours") {
+		t.Errorf("the page has what another session said: %v\n%s", shown.state, shown.text())
+	}
+	ofAnother := place{log: "log-of-another-agent", line: 3, picture: noPicture}.cursor()
+	if answer, err := source.History(t.Context(), dispatchSession, ofAnother); !errors.Is(err, agentstream.ErrNoResponder) {
+		t.Errorf("a place that another agent's page gave answered %s, %v", answer, err)
+	}
 }
 
 func TestASessionNobodyServesKeepsTodaysStream(t *testing.T) {

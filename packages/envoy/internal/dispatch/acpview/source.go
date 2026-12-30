@@ -108,12 +108,17 @@ func (s *Source) view(sessionID string) *view {
 	return s.views[sessionID]
 }
 
-// Replay answers the newest rows and all that is shown beside them.
+// Replay answers the newest rows and all that is shown beside them. The page takes the to-do list and the
+// subagents from live frames alone, so those two follow the answer as such, as the plugins send them.
 func (s *Source) Replay(ctx context.Context, sessionID string) (agentstream.Frame, error) {
 	if v := s.view(sessionID); v != nil {
 		err := v.join(ctx)
 		if err == nil {
-			return v.replay()
+			answer, lists := v.replay()
+			for _, frame := range lists {
+				v.deliver(agentstream.Frame(frame))
+			}
+			return answer, nil
 		}
 		if !errors.Is(err, agentstream.ErrNoResponder) {
 			return nil, err
@@ -574,11 +579,16 @@ type conversationFrame struct {
 	ID string `json:"id"`
 }
 
-func (v *view) replay() (agentstream.Frame, error) {
+func (v *view) replay() (answer agentstream.Frame, lists []json.RawMessage) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	f := v.fold
 	state := f.stateSince(-1)
+	for _, kind := range []string{"plan", "subagents"} {
+		if list, ok := f.state[kind]; ok {
+			lists = append(lists, encode(list.frame))
+		}
+	}
 	size := contracts.AgentStreamHistoryBytes - 2
 	for _, frame := range state {
 		size -= len(frame) + 1
@@ -587,7 +597,7 @@ func (v *view) replay() (agentstream.Frame, error) {
 	if !ok {
 		shown, ok = f.page(v.source.rows, size, false)
 	}
-	answer := replay{
+	whole := replay{
 		V: contracts.AgentStreamProtocol, SessionID: v.sessionID, Frames: slices.Concat(shown.frames, state),
 		Conversation: conversationFrame{f.head("conversation", 0), f.log.name},
 	}
@@ -596,7 +606,7 @@ func (v *view) replay() (agentstream.Frame, error) {
 	}
 	if !shown.start {
 		earlier := place{log: f.log.name, line: shown.place, at: shown.at, picture: noPicture}.cursor()
-		answer.Earlier = &earlier
+		whole.Earlier = &earlier
 	}
-	return agentstream.Frame(encode(answer)), nil
+	return agentstream.Frame(encode(whole)), lists
 }

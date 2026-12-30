@@ -171,6 +171,9 @@ func (f *fold) add(l line) {
 }
 
 func (f *fold) setState(l line) {
+	if l.session != f.session {
+		return
+	}
 	u := l.update
 	switch u.Kind {
 	case "plan":

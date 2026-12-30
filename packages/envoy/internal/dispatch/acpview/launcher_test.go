@@ -38,6 +38,7 @@ type launcher struct {
 	turn      string
 	state     []json.RawMessage
 	partBytes int
+	leaks     bool
 	clients   map[net.Conn]bool
 	gone      bool
 	dials     int
@@ -131,7 +132,7 @@ func (l *launcher) part(asked legionacp.SessionHistoryParams) legionacp.SessionH
 			SessionID string `json:"sessionId"`
 		}
 		_ = json.Unmarshal(line, &owner)
-		if owner.SessionID == asked.SessionID {
+		if owner.SessionID == asked.SessionID || l.leaks {
 			answer.Updates = append(answer.Updates, line)
 		}
 	}
@@ -245,6 +246,12 @@ func (v *viewer) replay() replayFrame {
 	if replay.SessionID != dispatchSession {
 		v.t.Fatalf("the replay names session %q", replay.SessionID)
 	}
+	replay.Frames = slices.DeleteFunc(replay.Frames, func(raw json.RawMessage) bool {
+		var frame shownFrame
+		_ = json.Unmarshal(raw, &frame)
+		return frame.Kind == "plan" || frame.Kind == "subagents"
+	})
+	replay.Frames = append(replay.Frames, v.live()...)
 	return replay
 }
 
