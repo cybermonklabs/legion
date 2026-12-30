@@ -451,7 +451,7 @@ func flattened(rows []map[string]any, columns ...string) []map[string]any {
 	for _, row := range rows {
 		copied := maps.Clone(row)
 		for _, column := range read {
-			if value, held := chainValue(row, column); held {
+			if value, held := shownValue(row, column); held {
 				copied[column] = value
 			}
 		}
