@@ -90,6 +90,8 @@ type MarkStaleV2ForTest = markStaleV2
 
 var MaskedBoundaryForTest = maskedBoundary
 
+var MeOfForTest = meOf
+
 func NewBoundaryMaskForTest(f BoundaryMaskFieldsForTest) *boundaryMask {
 	return &boundaryMask{boundary: f.Boundary, w: f.W}
 }
@@ -243,3 +245,5 @@ var UndecidedIDRoutesForTest = undecidedIDRoutes
 var V2DecoderDecodeBodyForTest = (*v2Decoder).decodeBody
 
 type WorkflowWaitAcknowledgementForTest = workflowWaitAcknowledgement
+
+var ServerFenceDaemonWritesForTest = (*server).fenceDaemonWrites

@@ -123,8 +123,8 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 	if replacingUnreported {
 		fix = previous.FixCheck
 	}
-	dependencies, matched := w.MatchDependencyInputs(*task, take.DependencyInputs)
-	if !matched {
+	dependencies, ready := w.DependencyInputs(*task)
+	if !ready || !slices.Equal(dependencies, take.DependencyInputs) {
 		return report.TaskGrant{}, false, ErrTaskStale
 	}
 	if err := authorizeGrant(); err != nil {
@@ -197,7 +197,9 @@ func (w *TaskWorkflow) insertTaskAttempt(ctx context.Context, tx pgx.Tx, slot *T
 	var id string
 	if err := tx.QueryRow(ctx, `insert into workflow_task_attempts
 		(issue_key, task_key, task_id, team_run, team_project, plan_id, plan_version, task, previous_attempt, fix_check, failure_round)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, nullif($9::text, '')::uuid, nullif($10, ''),
+		values ($1, $2, $3, $4, $5, $6, $7,
+			$8::jsonb || jsonb_build_object('team_seq', (select last_seq from issues where key = coalesce(nullif($8::jsonb->>'team_issue', ''), $1) and closed_at is null)),
+			nullif($9::text, '')::uuid, nullif($10, ''),
 			case when $11 then (
 				select id from workflow_task_failure_rounds
 				where issue_key = $1 and nullif($9::text, '')::uuid = any(failed) and finished_at is not null and merged_into is null
@@ -329,7 +331,8 @@ func (w *TaskWorkflow) launchAllowed(a *TaskAttempt, retainedOutside bool) bool 
 	if task == nil || task.TaskKey() != a.TaskKey || w.nextChangeHeld && w.FixesDefect(slot) != "" {
 		return false
 	}
-	if _, matched := w.MatchDependencyInputs(*task, a.Definition.DependencyInputs); !matched {
+	dependencies, ready := w.DependencyInputs(*task)
+	if !ready || !slices.Equal(dependencies, a.Definition.DependencyInputs) {
 		return false
 	}
 	if slices.ContainsFunc(w.FailureRounds, func(r TaskFailureRound) bool {

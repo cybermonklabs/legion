@@ -260,15 +260,6 @@ func (w *TaskWorkflow) DependencyInputs(task PlanTask) ([]TaskDependencyResult, 
 	return nil, len(task.QualifiedNeeds) == 0
 }
 
-// MatchDependencyInputs returns the evidence that a grant of task can bind now (DependencyInputs)
-// and whether inputs are exactly that evidence: the task is ready and inputs hold the same results
-// in the same order. An empty list, nil or explicit, matches only a ready task that binds no
-// evidence.
-func (w *TaskWorkflow) MatchDependencyInputs(task PlanTask, inputs []TaskDependencyResult) ([]TaskDependencyResult, bool) {
-	dependencies, ready := w.DependencyInputs(task)
-	return dependencies, ready && slices.Equal(dependencies, inputs)
-}
-
 // DependencyBasisCurrent checks the evidence underlying a previously accepted result.
 func (w *TaskWorkflow) DependencyBasisCurrent(attempt *TaskAttempt) bool {
 	if w.dependencies == nil {

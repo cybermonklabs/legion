@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -21,6 +20,7 @@ type issueFold struct {
 	target      string
 	reason      string
 	expectedSeq int64
+	unseen      bool
 }
 
 func parseIssueFold(input UpdateIssueInput, issue, status string) (*issueFold, error) {
@@ -56,14 +56,17 @@ func parseIssueFold(input UpdateIssueInput, issue, status string) (*issueFold, e
 	return &issueFold{target: target, reason: reason, expectedSeq: *input.ExpectedSeq}, nil
 }
 
+func (fold issueFold) seesTarget(ctx context.Context, q Queryer, writer IssueWriter) (bool, error) {
+	visible, err := IssuesVisibleTo(ctx, q, writer.CallerProject, []string{fold.target})
+	return visible[fold.target], err
+}
+
 func (fold issueFold) verifyTarget(ctx context.Context, q Queryer, writer IssueWriter) error {
-	found, err := readDependencyKeys(ctx, q, []string{fold.target})
+	sees, err := fold.seesTarget(ctx, q, writer)
 	if err != nil {
 		return err
 	}
-	target := found[0]
-	if target.project == "" || !ReferenceSeen(ctx)(target.project) ||
-		(writer.CallerProject != "" && !access.CredentialCovers(ListedCredential(ctx, writer.CallerProject), target.project, target.private)) {
+	if fold.unseen || !sees {
 		return Errorf(apicode.InvalidIssue, "fold target %s not found", fold.target)
 	}
 	return nil
@@ -115,22 +118,16 @@ func ReadCommittedCloseMark(ctx context.Context, q Queryer, key string) (model.I
 	return mark, seq, nil
 }
 
-func (fold issueFold) committedAs(mark model.IssueCloseMark, writer IssueWriter) bool {
-	return provenFoldActor(writer) && mark.Disposition == model.IssueCloseCancelled &&
-		mark.Actor.Kind == writer.Actor.Kind && mark.Actor.ID == writer.Actor.ID && mark.FoldedInto == fold.target && mark.Reason == fold.reason
-}
-
-func (fold issueFold) committed(ctx context.Context, q Queryer, issue string, writer IssueWriter) (bool, error) {
-	mark, _, err := ReadCommittedCloseMark(ctx, q, issue)
-	return fold.committedAs(mark, writer), err
-}
-
 func (fold issueFold) verifyRetry(ctx context.Context, q Queryer, issue string, writer IssueWriter) error {
 	mark, _, err := ReadCommittedCloseMark(ctx, q, issue)
 	if err != nil {
 		return err
 	}
-	if !fold.committedAs(mark, writer) {
+	if !provenFoldActor(writer) || mark.Disposition != model.IssueCloseCancelled ||
+		mark.Actor.Kind != writer.Actor.Kind || mark.Actor.ID != writer.Actor.ID || mark.FoldedInto != fold.target || mark.Reason != fold.reason {
+		if err := fold.verifyTarget(ctx, q, writer); err != nil {
+			return err
+		}
 		return Errorf(apicode.IssueClosed, "issue is closed")
 	}
 	if mark.ExpectedSeq != fold.expectedSeq {
