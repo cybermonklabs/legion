@@ -123,11 +123,12 @@ func TestAJobThatRanIsNotForgottenWhenATurnEndsBeforeTheAgentReadsOfIt(t *testin
 		r.launch()
 		r.starts("One")
 		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
-			turn.Show()
+			if turn.Text() == "Do it." {
+				turn.Show()
+			}
 			return turn.Hold()
 		}
 		turn := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn
-		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome { return turn.Hold() }
 		r.agent.Send(map[string]any{"sessionUpdate": "session_info_update", "_meta": map[string]any{"died": true}})
 		pass(time.Minute)
 		wantStop(t, r.stopTurn(turn).next(), launcherwire.StopOutcomeStopped)
@@ -207,6 +208,9 @@ func TestAResultThatOnlyTheProgramHadIsToldAsLostAfterADeath(t *testing.T) {
 					if !idle {
 						want[1] = "Do it."
 						r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+							if turn.Text() != "Do it." {
+								return turn.Reply("OK")
+							}
 							turn.Show()
 							return turn.Hold()
 						}
@@ -217,7 +221,6 @@ func TestAResultThatOnlyTheProgramHadIsToldAsLostAfterADeath(t *testing.T) {
 					wantTexts(t, r, want...)
 					wantHeld(t, r, "job:One")
 					dies(r)
-					r.agent.Play = nil
 					pass(time.Minute)
 					if turn := r.daemon.last().Turn; turn != "" {
 						wantStop(t, r.stopTurn(turn).next(), launcherwire.StopOutcomeStopped)
