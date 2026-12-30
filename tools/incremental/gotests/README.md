@@ -116,6 +116,33 @@ An edit of a comment counts too, because the go command writes a hash of each fi
 It runs in a checkout in another directory too, because the paths of the sources are in the binary.
 Where only another program gets to know the path, such as a script that the test starts, the plug-in does not see it, and the test runs each time.
 
+## How a test is started
+
+A test process gets the arguments, the variables, the directory, the open files, the signals and the limits that `go test` gives it, but for these:
+
+| What | Under this plug-in | Why |
+| --- | --- | --- |
+| `os.Args[0]` | The binary lies in the plug-in's own directory. | Its path is the same in each run, since a record can hold it. |
+| `-test.run` | It names one test. | Each test runs in a process of its own. |
+| `-test.v` | It is `test2json`, as under `go test -json`. | So the plug-in reads how each test ended. |
+| `-test.testlogfile` | It is not there. | By that file `go test` learns what a test used, and here the engine sees it. |
+| `TMPDIR` | Each process has its own directory there. | What a test leaves would be there for the next one, and what others leave would be in its record. |
+| `TEST_TELEMETRY_DIR` | It is set if you don't set it. | The go command counts each start in a file, which each test that starts it would read. |
+| `MALLOC_ARENA_MAX` | It is 128 if you don't set it. | Else the C library asks how many processors the machine has. |
+| `GOTESTS_RECORD_RAW` | It names a directory. | There the process writes what it ran. |
+| `GOTESTS_RECORD_WHOLE` | It is 1. | The process then writes what it ran before its first test, too. |
+| `LEGION_RECORD_READY` | It names a path. | A look at it tells the engine that Go has started and the tests begin. |
+| `Seccomp` in `/proc/self/status` | It is 2. | The engine's recorder watches by it. |
+
+Three things follow for a test that shares something with others:
+
+- `TestMain` and each `init` run for each test.
+- What processes share below `TMPDIR` under `go test`, such as a lock, a gate or a cache, they don't share here.
+- Tests that call `t.Parallel` run beside each other in processes of their own, up to `-parallel` of them, which is `GOMAXPROCS` if you don't give it.
+  Within each process the limit of the testing package counts for its subtests alone.
+  `go test` counts all of them together.
+
+
 ## Where the plug-in puts its files
 
 All that the plug-in makes outside the project is in one directory, `gotests-0` in the directory for temporary files. If that is another user's, the next number is taken.

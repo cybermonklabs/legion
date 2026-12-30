@@ -114,14 +114,21 @@ func stagesOf(b *analysis.Binary, names []string, together bool) []stage {
 	return slices.DeleteFunc(out, func(s stage) bool { return len(s.batches) == 0 })
 }
 
-// limits are what a test can ask for of how go test runs it: how long one process may take, and how many tests that call
-// t.Parallel run beside each other, in one process or in several.
+// limits are how long one process may take, and how many tests that call t.Parallel run beside each other in several processes. A
+// test can ask for the first, and for the second where the user gave it: go test tells it to a test only then.
 type limits struct {
 	time     time.Duration
 	parallel int
+	given    bool
 }
 
-func (l limits) String() string { return fmt.Sprintf("%s, %d at once", l.time, l.parallel) }
+// String is what a test can know of them.
+func (l limits) String() string {
+	if !l.given {
+		return l.time.String()
+	}
+	return fmt.Sprintf("%s, %d at once", l.time, l.parallel)
+}
 
 // turn keeps the tests of one package in this order also where the engine asks for them in several requests at once.
 type turn struct {

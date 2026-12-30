@@ -68,8 +68,8 @@ type process struct {
 	home    home
 	// root is where the project is, by its real path.
 	root string
-	// binary is the recorded test binary, and dir names the directory that it ran in.
-	binary, dir string
+	// binary is the recorded test binary, dir names the directory that it ran in, and programs came first in its PATH.
+	binary, dir, programs string
 	// made is the directory that this plug-in built the binary in. It is empty where somebody else gave the binary.
 	made string
 	// caches are the directories that the go command remembers in (cache.go).
@@ -90,16 +90,18 @@ const counters = "TEST_TELEMETRY_DIR"
 type runner struct {
 	binary, dir string
 	// named is dir as the plug-in's answers name it.
-	named  string
-	limits limits
-	holdsC bool
-	to     io.Writer
-	unitOf func(test string) string
+	named string
+	// programs comes first in the PATH of a test.
+	programs string
+	limits   limits
+	holdsC   bool
+	to       io.Writer
+	unitOf   func(test string) string
 }
 
 // start runs these tests in one process.
 func (r *runner) start(ctx context.Context, names []string) (process, error) {
-	p := process{asked: names, binary: r.binary, dir: r.named, limits: r.limits, holdsC: r.holdsC}
+	p := process{asked: names, binary: r.binary, dir: r.named, programs: r.programs, limits: r.limits, holdsC: r.holdsC}
 	units := make([]string, len(names))
 	for i, name := range names {
 		units[i] = r.unitOf(name)
@@ -115,7 +117,10 @@ func (r *runner) start(ctx context.Context, names []string) (process, error) {
 		quoted[i] = regexp.QuoteMeta(name)
 	}
 	// go test gives -test.paniconexit0 as well, so that a test that ends the process with 0 fails.
-	command := []string{r.binary, "-test.v=test2json", "-test.count=1", "-test.paniconexit0", "-test.timeout=" + r.limits.time.String(), "-test.parallel=" + strconv.Itoa(r.limits.parallel), "-test.run=^(" + strings.Join(quoted, "|") + ")$"}
+	command := []string{r.binary, "-test.paniconexit0", "-test.v=test2json", "-test.run=^(" + strings.Join(quoted, "|") + ")$", "-test.timeout=" + r.limits.time.String()}
+	if r.limits.given {
+		command = append(command, "-test.parallel="+strconv.Itoa(r.limits.parallel))
+	}
 	self, err := os.Executable()
 	if err != nil {
 		return p, err
@@ -124,6 +129,9 @@ func (r *runner) start(ctx context.Context, names []string) (process, error) {
 	cmd := exec.CommandContext(ctx, command[0], command[1:]...)
 	cmd.Dir, cmd.SysProcAttr = r.dir, endWithUs()
 	cmd.Env = append(os.Environ(), hookVariables+"RAW="+p.home.marks(), hookVariables+"WHOLE=1", "TMPDIR="+p.home.temp(), "PWD="+r.dir)
+	if r.programs != "" {
+		cmd.Env = append(cmd.Env, "PATH="+strings.TrimSuffix(r.programs+string(filepath.ListSeparator)+os.Getenv("PATH"), string(filepath.ListSeparator)))
+	}
 	if _, given := os.LookupEnv(counters); !given {
 		cmd.Env = append(cmd.Env, counters+"="+p.home.counters())
 	}
@@ -310,7 +318,7 @@ func (p *process) say(to *speaker, f *facts, b *analysis.Binary, name string, un
 		shared.Asked = append(shared.Asked, decl(i))
 	}
 	shared.Asked = append(shared.Asked, f.number(own(kindProcessors, ""), processors()),
-		f.number(own(kindDir, b.Name), p.dir), f.number(own(kindLimit, ""), p.limits.String()))
+		f.number(own(kindDir, b.Name), p.dir), f.number(own(kindPrograms, b.Name), p.programs), f.number(own(kindLimit, ""), p.limits.String()))
 	if p.holdsC {
 		shared.Asked = append(shared.Asked, f.number(own(kindTotal, ""), total()))
 	}

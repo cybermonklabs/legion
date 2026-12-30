@@ -116,6 +116,7 @@ func run() error {
 	file := flag.String("analysis", "", "the analysis that gotests prepare wrote with that binary")
 	dir := flag.String("dir", ".", "the directory in which the tests of that binary run")
 	flag.Parse()
+	flag.Visit(func(f *flag.Flag) { p.limits.given = p.limits.given || f.Name == "parallel" })
 	if p.limits.parallel < 1 {
 		return errors.New("-parallel takes a number from 1 on")
 	}
@@ -298,7 +299,7 @@ func (p *plugin) each(ctx context.Context, b *analysed, binary, dir, run, blind 
 	if err != nil {
 		return err
 	}
-	r := &runner{binary: binary, dir: dir, named: b.dir, limits: p.limits, holdsC: holdsC(b.Binary, p.flags.race), to: os.Stderr, unitOf: func(test string) string { return unitName(b.Name, test) }}
+	r := &runner{binary: binary, dir: dir, named: b.dir, programs: b.programs(), limits: p.limits, holdsC: holdsC(b.Binary, p.flags.race), to: os.Stderr, unitOf: func(test string) string { return unitName(b.Name, test) }}
 	return r.inTurn(ctx, stagesOf(b.Binary, names, p.together), p.turnOf(b.Name), func(i int, one process) error {
 		one.root, one.blind, one.foreign = root, cmp.Or(one.blind, blind), early != ""
 		if one.started() {

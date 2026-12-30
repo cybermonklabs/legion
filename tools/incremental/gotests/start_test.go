@@ -1,9 +1,13 @@
 package main
 
 import (
+	"encoding/json"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -380,6 +384,128 @@ func TestAFlagOfTheTestsInGOFLAGSIsRefused(t *testing.T) {
 		if (err == nil) != (refused == "") || !strings.Contains(said, refused) {
 			t.Errorf("with GOFLAGS=%s the engine says %q and ends with %v:\n%s", flags, lines, err, said)
 		}
+	}
+}
+
+// A test can find out how it was started. The README names each thing that is otherwise than under go test, and no other one.
+func TestATestIsStartedAsGoTestStartsItButForWhatTheReadmeNames(t *testing.T) {
+	to := filepath.Join(t.TempDir(), "said")
+	h := only(t, map[string]string{"p.go": helped, "p_test.go": `package project
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+)
+
+func TestSays(t *testing.T) {
+	said := map[string]string{"os.Args[0]": os.Args[0], "the name of the binary": filepath.Base(os.Args[0])}
+	for _, one := range append(os.Args[1:], os.Environ()...) {
+		name, value, _ := strings.Cut(one, "=")
+		said[name] = value
+	}
+	said["the directory"], _ = os.Getwd()
+	said["the standard input"], _ = os.Readlink("/proc/self/fd/0")
+	for fd := range 64 {
+		if flags, _, gone := syscall.RawSyscall(syscall.SYS_FCNTL, uintptr(fd), syscall.F_GETFD, 0); gone == 0 && flags&syscall.FD_CLOEXEC == 0 {
+			said["the open files"] += fmt.Sprint(fd, " ")
+		}
+	}
+	mask := syscall.Umask(0)
+	syscall.Umask(mask)
+	said["the mask of permissions"] = fmt.Sprintf("%o", mask)
+	for _, line := range strings.Split(read(t, "/proc/self/status"), "\n") {
+		if name, value, _ := strings.Cut(line, ":"); strings.HasPrefix(name, "Sig") && name != "SigQ" || strings.HasPrefix(name, "Cap") || name == "NoNewPrivs" || name == "Seccomp" {
+			said[name] = value
+		}
+	}
+	for name, kind := range map[string]int{"files": syscall.RLIMIT_NOFILE, "stack": syscall.RLIMIT_STACK, "core": syscall.RLIMIT_CORE} {
+		var limit syscall.Rlimit
+		if err := syscall.Getrlimit(kind, &limit); err != nil {
+			t.Fatal(err)
+		}
+		said["the limit of "+name] = fmt.Sprint(limit)
+	}
+	data, err := json.Marshal(said)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(` + strconv.Quote(to) + `, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func read(t *testing.T, name string) string {
+	data, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+`})
+	said := func(what string, args ...string) (all map[string]string) {
+		t.Helper()
+		cmd := exec.Command(args[0], args[1:]...)
+		cmd.Dir, cmd.Env = h.root, append(h.environ(), "GOTESTS_PLUGIN=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%s: %v\n%s", what, err, out)
+		}
+		data, err := os.ReadFile(to)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(data, &all); err != nil {
+			t.Fatal(err)
+		}
+		return all
+	}
+	// The engine hands over what it is told to, and here that is all.
+	engine := []string{program(t), "run", "--watch", "--store", t.TempDir(), "--root", h.root, "--accept", "plug-in"}
+	for _, one := range append(h.environ(), "GOTESTS_PLUGIN=1") {
+		name, _, _ := strings.Cut(one, "=")
+		engine = append(engine, "--give", name)
+	}
+	plain := said("go test", "go", "test", ".")
+	ours := said("the engine", slices.Concat(engine, []string{"--", os.Args[0]}, h.args, []string{"."})...)
+	if len(plain) < 25 {
+		t.Fatalf("UNKNOWN: under go test the test says only %v", plain)
+	}
+	readme, err := os.ReadFile("README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, section, ok := strings.Cut(string(readme), "\n## How a test is started\n")
+	section, _, _ = strings.Cut(section, "\n## ")
+	if !ok {
+		t.Fatal("the README has no such section")
+	}
+	named := map[string]bool{}
+	for _, line := range strings.Split(section, "\n") {
+		if first, found := strings.CutPrefix(line, "| `"); found {
+			name, _, _ := strings.Cut(first, "`")
+			named[name] = true
+		}
+	}
+	all := maps.Clone(plain)
+	maps.Copy(all, ours)
+	for name := range all {
+		was, before := plain[name]
+		is, now := ours[name]
+		if before == now && was == is {
+			if named[name] {
+				t.Errorf("%s is the same as under go test, and the README names it", name)
+			}
+		} else if !named[name] {
+			t.Errorf("%s is %q (%t), and under go test it is %q (%t)", name, is, now, was, before)
+		}
+		delete(named, name)
+	}
+	for name := range named {
+		t.Errorf("the README names %s, and neither of the two has it", name)
 	}
 }
 

@@ -127,6 +127,15 @@ func analyse(ctx context.Context, root, name, keep string, f flags) (*analysed, 
 	return a, nil
 }
 
+// programs is the directory of the go command that builds this binary, or empty where nobody knows it. go test puts it first in the
+// PATH of a test, so that a test which starts the go command gets this one.
+func (a *analysed) programs() string {
+	if goroot := a.settings["GOROOT"]; goroot != "" {
+		return filepath.Join(goroot, "bin")
+	}
+	return ""
+}
+
 // settingsOf gives the settings of the Go that builds in root, by name. Each of them may be empty.
 func settingsOf(ctx context.Context, root string) (settings map[string]string, err error) {
 	out, err := command(ctx, root, "go", "env", "-json")

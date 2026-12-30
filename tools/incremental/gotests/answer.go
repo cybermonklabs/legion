@@ -32,7 +32,8 @@ import (
 //	bytes    all that the bytes of its file depend on but paths, such as a comment, whose hash stands in them
 //	place    where a declaration of the binary stands in the source, which code can ask for; it names the declaration
 //	paths    the directories with which the paths in the binary begin
-//	limit    how long one process may take, and how many tests may run at once, which a test can ask for
+//	programs the directory of the go command, which comes first in the PATH of a test
+//	limit    how long one process may take, and -parallel where the user gave it, which a test can ask for
 const (
 	kindBinary     = "binary"
 	kindBuild      = "build"
@@ -47,6 +48,7 @@ const (
 	kindBytes      = "bytes"
 	kindPlace      = "place"
 	kindPaths      = "paths"
+	kindPrograms   = "programs"
 	kindLimit      = "limit"
 )
 
@@ -72,6 +74,8 @@ type summary struct {
 	Dir     string   `json:"dir"`
 	Whole   string   `json:"whole"`
 	Paths   string   `json:"paths"`
+	// Programs is the directory of the go command that built it, or empty.
+	Programs string `json:"programs"`
 }
 
 // answering is one request for answers. Got holds the analyses that it used, so that all its answers about
@@ -174,12 +178,12 @@ func (a *answering) one(q question) (any, error) {
 			return nil, err
 		}
 		return full{Answer: b.Bytes(), RestsOn: b.rests, Complete: b.complete}, nil
-	case kindBuild, kindOrder, kindDir, kindWhole, kindPaths:
+	case kindBuild, kindOrder, kindDir, kindWhole, kindPaths, kindPrograms:
 		s, need := a.summary(q.name)
 		if need != nil {
 			return need, nil
 		}
-		answer := map[string]string{kindBuild: s.Build, kindOrder: s.Order, kindDir: s.Dir, kindWhole: s.Whole, kindPaths: s.Paths}[q.of]
+		answer := map[string]string{kindBuild: s.Build, kindOrder: s.Order, kindDir: s.Dir, kindWhole: s.Whole, kindPaths: s.Paths, kindPrograms: s.Programs}[q.of]
 		return full{Answer: answer, RestsOn: []question{own(kindBinary, q.name)}, Complete: true}, nil
 	case kindCode, kindPlace:
 		if a.asker == "" {
@@ -232,7 +236,7 @@ func (a *answering) get(name string) (*analysed, error) {
 }
 
 func summaryOf(b *analysed) *summary {
-	return &summary{Unknown: b.Unknown, Tests: b.Tests, Build: b.Build, Order: b.Order, Dir: b.dir, Whole: b.Digest(), Paths: b.Paths}
+	return &summary{Unknown: b.Unknown, Tests: b.Tests, Build: b.Build, Order: b.Order, Dir: b.dir, Whole: b.Digest(), Paths: b.Paths, Programs: b.programs()}
 }
 
 // summary gives what is known of a binary, or what the plug-in has to be handed first. The engine hands over

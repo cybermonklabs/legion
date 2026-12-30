@@ -81,8 +81,12 @@ func build(ctx context.Context, b *analysed, rewriter, root, work string, f flag
 	if err := os.WriteFile(overlay, data, 0o644); err != nil {
 		return "", err
 	}
-	binary := filepath.Join(work, "recorded.test")
-	args := append([]string{"test", "-c", "-vet=off", "-o", binary, "-overlay", overlay}, f.args()...)
+	// In a directory the go command gives the binary the name that it has under go test.
+	in := filepath.Join(work, "binary")
+	if err := os.Mkdir(in, 0o755); err != nil {
+		return "", err
+	}
+	args := append([]string{"test", "-c", "-vet=off", "-o", in, "-overlay", overlay}, f.args()...)
 	env, err := b.compiler.apart(b.settings)
 	if err != nil {
 		return "", err
@@ -90,7 +94,14 @@ func build(ctx context.Context, b *analysed, rewriter, root, work string, f flag
 	if _, err := commandWith(ctx, env, root, "go", append(args, b.Path)...); err != nil {
 		return "", fmt.Errorf("the recorded test binary of %s does not build: %w", b.Path, err)
 	}
-	return binary, nil
+	made, err := os.ReadDir(in)
+	if err != nil {
+		return "", err
+	}
+	if len(made) != 1 {
+		return "", fmt.Errorf("the go command made %d files for %s", len(made), b.Path)
+	}
+	return filepath.Join(in, made[0].Name()), nil
 }
 
 // endWithUs makes the kernel end a program with this one, also where this one is killed: the engine then starts
