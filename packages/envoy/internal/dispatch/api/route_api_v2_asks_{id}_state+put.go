@@ -73,6 +73,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.ReasonMissingRefusal,
 			core.SpecFormBrokenRefusal,
 		),
-		DecisionBlockExempt: "an answer's text and a resolution's reason are left alone, as POST /api/v1/asks/{id}/answer and /resolve leave them",
 	}
 })

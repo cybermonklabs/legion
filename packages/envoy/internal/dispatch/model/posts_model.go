@@ -472,9 +472,7 @@ const readByABatchSQL = `n.published_at is distinct from n.created_at and (n.pay
 // pulling it up into the filter on the earlier events, where it ran once for each of them and read
 // the newest event's payload each time. The exhaustive model of this order
 // (TestTheMentionCopyOrderModel in internal/dispatch/outbox) holds this rule, and
-// TestTheModelsCopyRuleIsTheSQLRule runs both on the same rows, through copyrule.Holder. It is a
-// constant so that a rule reading a statement's SQL can read it (the code-rule analyzer keyedwrite,
-// internal/lint/keyedwrite).
+// TestTheModelsCopyRuleIsTheSQLRule runs both on the same rows, through copyrule.Holder.
 const MentionCopyHolderSQL = `select k.id, k.publish_error
 		from events c
 		cross join lateral (
@@ -525,8 +523,7 @@ const MentionCopyRolesSQL = `select distinct on (owed.owed_key) owed.owed_key, k
 // session's own key - a route moved to the session, which a batch then records - and the second
 // statement would find no role owed while the first found no key: the copy would pass an event
 // that each read alone holds it behind (TestTheCopyRuleReadsAnEarlierEventsRecordInOneSnapshot in
-// internal/dispatch/outbox). Its one reader is copyrule.Holder (the code-rule analyzer copyrule,
-// internal/lint/copyrule).
+// internal/dispatch/outbox). Its one reader is copyrule.Holder.
 const MentionCopyRuleSQL = `with holder as materialized (` + MentionCopyHolderSQL + `)
 	select ''::text as role_topic, id, publish_error from holder
 	union all

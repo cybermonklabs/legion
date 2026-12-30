@@ -63,5 +63,4 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		Status: http.StatusOK, Response: core.AskMentionResponse{}, Request: answerAskInput{},
 		Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: core.SpecFormError{}}},
 	},
-	DecisionBlockExempt: "refusing a person's answer text would stop the person answering the ask, which the rule exists to keep possible; the text is held to contracts.DispatchEventBodyMax (ask_transitions.go)",
 })
