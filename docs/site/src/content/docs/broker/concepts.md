@@ -105,8 +105,10 @@ A passed not-held deadline remains a separate unavailable outcome, and a live he
 The absolute `exp` and `not_held_until` fields describe the answer but set no local admission timer.
 NATS still uses those fields to bound its user's protocol expiry.
 The NATS auth service also ends every user it admits, a session's or a service's, at most 900 seconds after the hub's own time of its request.
+It ends the role service's user at most 600 seconds after that time (`natsgrant.MailLoginLife`).
 It works out the time that is left by its own clock and adds it to the hub's time, since the hub ends the user by the hub's clock.
 An earlier token expiry, `not_held_until` or operator limit still ends the user sooner, and no token-lifetime setting widens the 900 seconds.
+Both users of the read service end at most 600 seconds after the decision began (`natsgrant.MailLoginLife`).
 
 The same listed resource servers can read many access tokens through `POST /v1/oauth/introspect/batch`.
 The body contains a `tokens` array of at most 50,000 strings, within a 32 MiB JSON body.
@@ -2695,7 +2697,7 @@ allowed request on the pod, and again on that pod after the broker's policy vers
 the token it holds into every later allowed request while the grant lives; it never releases the
 token. The broker logs each such token's SHA-256 and the thumbprint of the key it is bound to
 (`broker: minted a grant's token`), one line per token it mints, never the token.
-Dispatch admits that token on the approve routes in both API versions and on caller-introspection routes, currently `GET /api/v2/openapi`.
+Dispatch admits that token on the approve routes in both API versions and on caller-introspection routes, currently `POST /api/v2/me/capability-checks` and `GET /api/v2/openapi`.
 Among asks it may answer only approval requests.
 Every other route refuses it with `403 APPROVE_ONLY_TOKEN` before it runs, including the mint and change of a personal token.
 The block's `allow` list narrows what reaches Dispatch by method and path prefix alone (`POST

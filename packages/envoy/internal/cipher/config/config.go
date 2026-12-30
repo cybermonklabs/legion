@@ -1151,9 +1151,24 @@ type Config struct {
 	// takes no machine id and refuses -;
 	// consumer-drill, the one job that manages the drill durable and reads the notification
 	// stream (natsgrant.ConsumerDrill); its entry takes no machine id and requires *;
+	// catchup-store and catchup-answer, the two logins of the read service, whose one account has an
+	// entry of each: the first writes the presences (natsgrant.CatchupStore) and the second answers the
+	// sessions' heartbeats (natsgrant.CatchupAnswer), each asked for by the CONNECT user of its kind's
+	// name (natscred.CatchupStoreUser, natscred.CatchupAnswerUser). They take no machine id and require
+	// * and a Kubernetes ServiceAccount, and a release from before them refuses to start on either;
 	// capture-read, which reads stored messages and the state of ENVOY_NOTIFICATIONS and
 	// its clickhouse-notifications consumer (natsgrant.CaptureRead): it takes no machine id,
 	// requires * and a Kubernetes ServiceAccount, and uses the CONNECT user capture-read;
+	// role-service, the role service, which takes each role send and hands it to a listener or
+	// webhook-listener entry of scope * (natsgrant.RoleService, natsgrant.RolePassListener): it
+	// takes no machine id, requires * and uses the CONNECT user role-service
+	// (natscred.RoleServiceUser). A release from before this kind refuses to start on it, so take
+	// the entry out before the auth service goes back to one. A dispatch entry sends to a role
+	// under its machine id (natsgrant.RoleDispatch), which two accounts of one Dispatch may both
+	// name;
+	// role-storage, the role service's storage identity (natsgrant.RoleStorage): it takes no
+	// machine id, requires * and uses the CONNECT user role-storage (natscred.RoleStorageUser), so
+	// its account may also hold the entry of the role service's other sign-in;
 	// audit-read, the reader of the hub's JetStream audit events, whose grant subscribes to those
 	// alone (natsgrant.AuditRead), and audit-drill and audit-drill-control, whose grants delete one
 	// stream that cannot exist (natsgrant.AuditDrill, natsgrant.AuditDrillControl): each takes no
@@ -1242,11 +1257,11 @@ type Config struct {
 	// (its step 4). BROKER_NATS_HOLD_POOL_SIZE is the connections of the hold read's own Postgres
 	// pool, which it uses rather than the broker's, so a slow hold read takes no connection a secret
 	// request waits on. BROKER_NATS_PATH_POOL_SIZE is the same for the reads of the sessions' mail
-	// paths.
+	// paths and for their lists of projects.
 	//
 	// BROKER_NATS_LOGIN_DATABASE_URL is the Postgres database of the login's own tables
-	// (internal/cipher/logindb): the writer hold, the sessions' mail paths and the key of the
-	// connections' labels. It signs in as BROKER_DATABASE_URL does, and its tables stand in the one
+	// (internal/cipher/logindb): the writer hold, the sessions' mail paths, their lists of projects and
+	// the key of the connections' labels. It signs in as BROKER_DATABASE_URL does, and its tables stand in the one
 	// schema that its search_path names, or in public. Unset, they stand in the broker's own database.
 	// The broker starts also while this database is away. Until the broker has read it once, the hub
 	// admits the operator alone. The rows of one database do not follow to the other when the setting
