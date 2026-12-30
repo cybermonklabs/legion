@@ -377,17 +377,39 @@ CONTAINER_PARTS = {
     "telemetry_containers_repository_ci_checkless_runs_test": [
         "TestRepositoryCIRunWithoutItsCheckEndsNoWait",
     ],
+    "telemetry_containers_repository_ci_check_ends_test": [
+        "TestRepositoryCIWaitEndsWithAJobOfItsCheckAndNotItsRun",
+    ],
+    "telemetry_containers_repository_ci_unmeasured_heads_test": [
+        "TestRepositoryCIHeadWithNoMeasuredWaitIsInNoFigure",
+    ],
     "telemetry_containers_repository_ci_bounded_runs_test": [
         "TestRepositoryCIMissingCheckIsBoundedByItsRunsEnd",
     ],
     "telemetry_containers_repository_ci_draft_runs_test": [
         "TestRepositoryCIDraftMarkedReadyWaitsFromItsFirstRun",
     ],
+    "telemetry_containers_repository_ci_parentless_jobs_test": [
+        "TestRepositoryCIUnheldFirstAttemptWithholdsItsHeadsWait",
+        "TestRepositoryCIUnheldFirstAttemptKeepsItsHeadOutOfTheRankSample",
+    ],
+    "telemetry_containers_repository_ci_left_out_runs_test": [
+        "TestRepositoryCILaterAttemptsRowLeavesItsRunOut",
+        "TestRepositoryCIRunIsLeftOutByWhatItsFilePostedBefore",
+    ],
+    "telemetry_containers_repository_ci_hidden_runs_test": [
+        "TestRepositoryCIHiddenRepositorysRunsChangeNoHeadsWait",
+    ],
+    "telemetry_containers_repository_ci_reversed_jobs_test": [
+        "TestRepositoryCIRunThatCompletesLongAfterItsLastJobIsMeasured",
+        "TestRepositoryCIJobThatStartsAfterItsEndWithholdsItsHeadsWait",
+    ],
     "telemetry_containers_repository_ci_two_checks_test": [
         "TestRepositoryCICheckStandsForNoOtherCheck",
     ],
     "telemetry_containers_repository_ci_job_ends_test": [
         "TestRepositoryCISaysHowAJobEnded",
+        "TestRepositoryCIRunnerWaitIsNullWhereNothingSaysWhenItEnded",
     ],
     "telemetry_containers_repository_ci_missing_run_test": [
         "TestRepositoryCIJobIsOneRowBeforeAndAfterItsRun",
@@ -525,6 +547,8 @@ _PART_BUDGETS = {
     "telemetry_containers_prompt_deliveries_test": ("small", 60),
     "telemetry_containers_repository_ci_bounded_runs_test": ("small", 60),
     "telemetry_containers_repository_ci_checkless_runs_test": ("small", 60),
+    "telemetry_containers_repository_ci_check_ends_test": ("small", 60),
+    "telemetry_containers_repository_ci_unmeasured_heads_test": ("small", 60),
     "telemetry_containers_repository_ci_critical_paths_test": ("small", 60),
     "telemetry_containers_repository_ci_draft_runs_test": ("small", 60),
     "telemetry_containers_repository_ci_job_ends_test": ("medium", 120),
@@ -532,6 +556,10 @@ _PART_BUDGETS = {
     "telemetry_containers_repository_ci_missing_run_access_test": ("medium", 120),
     "telemetry_containers_repository_ci_missing_run_test": ("medium", 120),
     "telemetry_containers_repository_ci_no_repository_test": ("medium", 120),
+    "telemetry_containers_repository_ci_parentless_jobs_test": ("medium", 120),
+    "telemetry_containers_repository_ci_left_out_runs_test": ("medium", 120),
+    "telemetry_containers_repository_ci_hidden_runs_test": ("medium", 120),
+    "telemetry_containers_repository_ci_reversed_jobs_test": ("medium", 120),
     "telemetry_containers_repository_ci_prices_test": ("small", 60),
     "telemetry_containers_repository_ci_other_runs_test": ("medium", 120),
     "telemetry_containers_repository_ci_public_test": ("small", 60),
@@ -673,6 +701,8 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_prompt_deliveries_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_repository_ci_bounded_runs_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_repository_ci_checkless_runs_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_repository_ci_check_ends_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_repository_ci_unmeasured_heads_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_repository_ci_critical_paths_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_repository_ci_draft_runs_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_repository_ci_job_ends_test": _MIGRATED_CLICKHOUSE,
@@ -680,6 +710,10 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_repository_ci_missing_run_access_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_repository_ci_missing_run_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_repository_ci_no_repository_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_repository_ci_parentless_jobs_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_repository_ci_left_out_runs_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_repository_ci_hidden_runs_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_repository_ci_reversed_jobs_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_repository_ci_prices_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_repository_ci_other_runs_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_repository_ci_public_test": _MIGRATED_CLICKHOUSE,

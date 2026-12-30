@@ -1090,7 +1090,7 @@ A job now `not read` gets its reading from the workflow file at the exact head o
 | `runner_group_name` | `String` | That runner's group. |
 | `runner_kind` | `String` | `GitHub-hosted standard` (group `GitHub Actions`), `GitHub-hosted larger` (group `proofs`), `self-hosted` (any other group), `none` (no runner took it) or `not collected` (a row of `steps_read` 0). |
 | `ran` | `UInt8` | 1 where a runner took it and it completed with an end at or after its start. |
-| `runner_wait_seconds` | `Nullable(Float64)` | Its creation to its start, or to its end where it did not run. |
+| `runner_wait_seconds` | `Nullable(Float64)` | Its creation to its start where it `ran`, and to its end where no runner took it. Null where a time it needs is not held or is before its creation, where its start is after its end, and where a runner had it and `ran` is 0, as where its start is not held: nothing then says when it stopped waiting. |
 | `job_seconds` | `Nullable(Float64)` | Its start to its end where it ran (R3's time). |
 | `runner_minutes` | `Nullable(UInt64)` | The runner-minutes, each job's time rounded up to a whole minute; 0 for a job that did not run. |
 | `timed_out` | `Nullable(UInt8)` | 1 where `timeout_reading` is `timed out`, 0 where it is `not timed out`, null otherwise. |
@@ -1192,7 +1192,7 @@ A run has a check of its own where the job so named `ran`. That says when the ch
 `state` says what the wait is, and the wait is null unless it is `measured`:
 
 - `open`: one of those runs has not completed;
-- `not measured`: they have, and the store does not hold the wait's end. No job of the runs with a check of their own `ran`; or a run that completed lacks a check that it is held to, and no other run on the head accounts for it, as below; or a run that completed lacks none, and the end or the queued time of another job of it is not held, or a runner had that job and its start is not held or is after its end, so its times do not say when it ran; or a job on the head named one of `required` has no row of its run (`run_held` 0), so nothing says whether that run is one of the head's;
+- `not measured`: they have, and the store does not hold the wait's end. No job of the runs with a check of their own `ran`; or a run that completed lacks a check that it is held to, and no other run on the head accounts for it, as below; or a run that completed lacks none, and the end or the queued time of another job of it is not held, or a runner had that job and its start is not held or is after its end, so its times do not say when it ran; or a job on the head, whatever its name and attempt, or a later attempt of a run on it, is of a run whose first attempt has no row, and no row leaves the run out, as below;
 - `measured`: otherwise.
 
 `checks` gives a reading for each name in `required`: `measured` where a job of that name in `jobs` `ran`, `open` where none did and the head is open, and `not measured` otherwise, as for a required check that GitHub skipped or that no Actions job posts. A measured wait can stand beside a check that is not measured: the wait is of the runs that the store holds.
@@ -1210,9 +1210,11 @@ The store does not hold which checks a run's workflow file posts at the run's ow
 
 **A `measured` wait can be too short, with nothing to show it, where every row of a job is missing from a run that the store holds.** Where the job is a required check, its run lacks the check and the head reads as above. A job with another name leaves no sign, even where its run completed well after the last job that the store holds.
 
-**A `measured` wait can be too short where the store does not hold the first attempt of a run.** A job named one of `required` whose run has no row withholds its head's wait. A job with another name does not, and neither does the job or the row of a later attempt whose first attempt has no row, though each says that there was a first attempt. A run with neither a row nor a job leaves no sign. The wait is right once the first attempt's row arrives. `orphan_jobs` of `events.repository_ci_completeness` counts, by hour, the jobs whose run attempt has no row.
+A job names its run and not the run's workflow file, event or times, and a later attempt's job or row says only that there was a first. A run's row that has no attempt number is read as a later attempt's. So the first attempt of such a run can be one that the head waits for, made before the others, and a wait without it could be too short. The run is left out only where the row of a later attempt of it, which has the run's file and event, shows that it is not one of the head's: its event is neither a pull request's nor a merge group's, or no run of its file posted a required check before it in those days or on the head. A shared name or commit leaves nothing out, a first attempt's job named one of `required` is never left out, and a row that names another repository, or none, changes nothing. Once the first attempt's row arrives, the head is read from it. No time of a later attempt is part of a wait, and a later attempt of a run whose first attempt has a row changes none.
 
-The jobs with no row of their run are read from `events.ci_jobs_by_head`. No migration fills that table from rows already stored, so for a head whose jobs were stored before the table was made, a missing run leaves the wait `measured` until the one-time fill of `events.ci_jobs_by_head` has run ("CI on an issue's pull requests").
+**A run with neither a row nor a job in the store leaves no sign.** Its head can read `measured` with a wait that is too short, and no view says so.
+
+The jobs with no row of their run are read from `events.ci_jobs_by_head`. No migration fills that table from rows already stored, so for a head whose jobs were stored before the table was made, a missing run that only a job names leaves the wait `measured` until the one-time fill of `events.ci_jobs_by_head` has run ("CI on an issue's pull requests"). A later attempt's row is read from `events.ci_runs`, and withholds the wait without that fill.
 
 | Column | Type | Meaning |
 | --- | --- | --- |

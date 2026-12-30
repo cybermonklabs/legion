@@ -9,10 +9,12 @@ body: |-
   cancelled one; its minutes leave the `cancelled run` of its attempt. A job that got a runner and
   ended cancelled is no longer judged by a fixed 360 minutes: `timeout_reading` says `not read`,
   `timed_out` is null, and `timeout_not_read` counts it apart, until the store holds the workflow
-  file at its run's head. A job whose own delivery names the repository is kept with its run's
-  columns null (`run_held` 0) while its run has no row, and `_runner_minutes` holds its minutes; a
-  job whose delivery names no repository is in none of these views, and `withheld_jobs` of
-  `_completeness` counts it, the same whether or not a private repository holds its run.
+  file at its run's head. `runner_wait_seconds` is null, and no longer runs to the job's end, where
+  a job's start is after its end, or a runner had it and `ran` is 0, as where its start is missing.
+  A job whose own delivery names the repository is kept with its run's columns null (`run_held` 0)
+  while its run has no row, and `_runner_minutes` holds its minutes; a job whose delivery names no
+  repository is in none of these views, and `withheld_jobs` of `_completeness` counts it, the same
+  whether or not a private repository holds its run.
   `events.ci_jobs_public` and `events.ci_job_steps_public` hold no such job either, so
   `events.bus_freshness` no longer counts it. A run counts in its head's `runs` from the start where
   its workflow file posted a required check before it, that day or in the 7 days before, or posts
@@ -29,12 +31,13 @@ body: |-
   where the same check of the same file ran on the head in a run made later, and ended no earlier
   than the run that lacks it completed, as where a draft is marked ready at the same commit. A check
   of another workflow file or name does not stand for it. `checks` gives a reading for each required
-  check's name. A `measured` wait can still be too short where a run's first attempt has no row in
-  the store: only a first attempt's job named as a required check withholds the wait, and a job with
-  another name, or a later attempt, does not until that row arrives. It can be too short with no
-  sign of it where a job that is no required check has no row in a run that the store holds, and
-  where a run's workflow file posted no required check in those days or on its head, since that run
-  is then not counted. `is_open` is 1 only while a run has not completed, and a kind with no
+  check's name. It reads `not measured` too while a job on the head, whatever its name or attempt,
+  or a later attempt of a run on it, is of a run whose first attempt has no row, unless a later
+  attempt's row shows that the run is not one the head waits for. A run with neither a row nor a job
+  in the store leaves no sign, and a `measured` wait can be too short there. It can be too short
+  with no sign of it where a job that is no required check has no row in a run that the store holds,
+  and where a run's workflow file posted no required check in those days or on its head, since that
+  run is then not counted. `is_open` is 1 only while a run has not completed, and a kind with no
   measured wait reads `not measured` in `_wait_summary` where it read `measured`.
 
   Column types that change, in each view and its `_public` form: in `events.repository_ci_jobs`,

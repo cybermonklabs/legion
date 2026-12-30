@@ -40,6 +40,10 @@
 -- timed_out is 1, 0 or, for the last three, null. counted, R3's rule, is 1 for a job that ran and did not
 -- end cancelled or that ran and timed out, 0 for a job that did not run, one that GitHub ended timed_out
 -- before a runner took it included, and null for a job that ran and ended cancelled, not read or missing.
+--
+-- runner_wait_seconds ends at the start of a job that ran, and at the end of one that no runner took, whose
+-- start GitHub gives as its creation. A start after the end, or a runner that had a job which did not run
+-- (ran 0), as one whose start is not held, does not show that the job never started, so it is null there.
 CREATE OR REPLACE VIEW events.repository_ci_jobs
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT j.repository AS repository, j.run_id AS run_id, j.run_attempt AS run_attempt, j.job_id AS job_id,
@@ -54,7 +58,8 @@ SELECT j.repository AS repository, j.run_id AS run_id, j.run_attempt AS run_atte
     multiIf(j.runner_name = '', 'none', j.steps_read = 0, 'not collected', j.runner_group_name = 'GitHub Actions', 'GitHub-hosted standard',
         j.runner_group_name = 'proofs', 'GitHub-hosted larger', 'self-hosted') AS runner_kind,
     toUInt8(ifNull(j.runner_name != '' AND j.status = 'completed' AND j.completed_at >= j.started_at, false)) AS ran,
-    if(j.created_at IS NULL OR (if(ran, j.started_at, j.completed_at)) IS NULL OR if(ran, j.started_at, j.completed_at) < j.created_at, NULL,
+    if(j.created_at IS NULL OR (if(ran, j.started_at, j.completed_at)) IS NULL OR if(ran, j.started_at, j.completed_at) < j.created_at
+            OR ifNull(j.started_at > j.completed_at, false) OR (j.runner_name != '' AND ran = 0), NULL,
         dateDiff('millisecond', j.created_at, if(ran, j.started_at, j.completed_at)) / 1000) AS runner_wait_seconds,
     if(ran, dateDiff('millisecond', j.started_at, j.completed_at) / 1000, NULL) AS job_seconds,
     toUInt64(if(ran, ceil(dateDiff('millisecond', j.started_at, j.completed_at) / 60000), 0)) AS runner_minutes,
@@ -142,12 +147,17 @@ FROM (
 --   to another file reads as one that was lost;
 --   a run that completed lacks no check, and the end or the queued time of another job of it is not held, or
 --   a runner had that job and its start is not held or is after its end, so its times do not say when it ran;
---   a job on the head named one of the required checks has no row of its run. That job is read from
---   events.ci_jobs_by_head, which holds no job stored before that table was made until its one-time fill.
---   A job of another name with no row of its run, and a later attempt whose first has no row, do not
---   withhold the wait, so until that first attempt's row arrives a measured wait can be too short. A job
---   of a held run that has no row of its own leaves no sign, unless it is a required check, and the wait can
---   then be too short with nothing to say so.
+--   a job on the head, whatever its name and attempt, or a later attempt of a run on it, is of a run whose
+--   first attempt has no row. A job names its run and not the run's workflow file, event or times, and a
+--   later attempt, which a row with no attempt number is read as, says only that there was a first, so that
+--   attempt can be one of the head's, made before the others. The run is left out where the row of a later
+--   attempt of it, which has its file and event, shows that it is not: by its event, or since no run of the
+--   file posted a required check before it in those days or on the head. A first attempt's job named as a
+--   required check is never left out, and no time of a later attempt is part of a wait. The jobs are read
+--   from events.ci_jobs_by_head, which holds no job stored before that table was made until its one-time
+--   fill. A run with no row and no job in the store leaves no sign, and neither does a job of a held run that
+--   has no row of its own, unless it is a required check: the head can then read measured with a wait that is
+--   too short.
 -- It is measured otherwise. The wait is null unless it is measured. checks gives the same reading for each
 -- required check: measured where a job of that name ran in those runs, open where none has and the head is
 -- open, and not measured otherwise, as for a check that GitHub skipped or that no Actions job posts.
@@ -168,7 +178,7 @@ WITH
         WHERE {repository:String} != '' AND run_attempt = 1 AND kind IN ('pull_request', 'merge_group') AND edit_triggered = 0
     ),
     (SELECT (min(created_at), max(created_at)) FROM events.ci_runs
-        WHERE repository = lower({repository:String}) AND run_attempt = 1 AND head_sha IN (
+        WHERE repository = lower({repository:String}) AND head_sha IN (
             SELECT head_sha FROM events.ci_runs
             WHERE repository = lower({repository:String}) AND run_attempt = 1 AND event IN ('pull_request', 'pull_request_target', 'merge_group')
                 AND created_at >= {since:DateTime64(3, 'UTC')} AND created_at < {until:DateTime64(3, 'UTC')}
@@ -194,9 +204,36 @@ WITH
         )
         GROUP BY path
     ),
+    head_files AS (
+        SELECT head_sha, path FROM events.ci_runs
+        WHERE repository = lower({repository:String}) AND created_at >= from_at AND created_at < to_at AND run_id IN (
+            SELECT run_id FROM events.ci_jobs
+            WHERE repository = lower({repository:String}) AND has({required:Array(String)}, name) AND run_id IN (
+                SELECT run_id FROM events.ci_runs
+                WHERE repository = lower({repository:String}) AND created_at >= from_at AND created_at < to_at
+            )
+        )
+    ),
+    outside_runs AS (
+        SELECT r.run_id AS run_id
+        FROM (
+            SELECT run_id, path, event, head_sha, assumeNotNull(created_at) AS made FROM events.ci_runs
+            WHERE repository = lower({repository:String}) AND run_attempt != 1 AND path != '' AND event != '' AND created_at >= from_at AND created_at < to_at
+        ) AS r
+        LEFT JOIN required_paths AS p ON p.path = r.path
+        WHERE r.event NOT IN ('pull_request', 'pull_request_target', 'merge_group')
+            OR (NOT arrayExists(x -> x.1 >= toDate(r.made) - 7 AND x.3 <= r.made, p.posted) AND (r.head_sha, r.path) NOT IN (SELECT head_sha, path FROM head_files))
+    ),
     unheld_heads AS (
-        SELECT head_sha FROM events.ci_jobs_by_head
-        WHERE repository = lower({repository:String}) AND run_attempt = 1 AND has({required:Array(String)}, name) AND head_sha IN (SELECT head_sha FROM head_commits)
+        SELECT head_sha
+        FROM (
+            SELECT head_sha, run_id, toUInt8(run_attempt = 1 AND has({required:Array(String)}, name)) AS of_check FROM events.ci_jobs_by_head
+            WHERE repository = lower({repository:String}) AND head_sha IN (SELECT head_sha FROM head_commits)
+            UNION ALL
+            SELECT head_sha, run_id, toUInt8(0) AS of_check FROM events.ci_runs
+            WHERE repository = lower({repository:String}) AND run_attempt != 1 AND head_sha IN (SELECT head_sha FROM head_commits)
+        )
+        WHERE (of_check = 1 OR run_id NOT IN (SELECT run_id FROM outside_runs))
             AND run_id NOT IN (
                 SELECT run_id FROM events.ci_runs
                 WHERE repository = lower({repository:String}) AND run_attempt = 1 AND created_at >= from_at AND created_at < to_at
