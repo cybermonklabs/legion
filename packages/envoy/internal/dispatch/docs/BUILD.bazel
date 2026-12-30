@@ -507,6 +507,7 @@ go_test(
         "interleaved_peers_test.go",
         "issue_closed_rooms_hooks_test.go",
         "issue_closed_rooms_test.go",
+        "issue_document_passes_test.go",
         "issue_open_test.go",
         "kept_editor_credit_test.go",
         "keystroke_fixture_bench_test.go",

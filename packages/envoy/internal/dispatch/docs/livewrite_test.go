@@ -10,7 +10,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1021,88 +1020,4 @@ func TestJoinedClosePreparationPreservesRendererEquivalentApproval(t *testing.T)
 		t.Fatalf("preparation rewrote equivalent stored bytes %q", stored)
 	}
 	requireApprovedAt(t, service, artifactID, approved)
-}
-
-func TestJoinedClosePreparationTakesOnlyTheDocumentsThatOweWork(t *testing.T) {
-	t.Parallel()
-	counts := map[int]int64{}
-	for _, count := range []int{3, 30} {
-		counter := &storetest.StatementCounter{}
-		service := newIssuePassService(t, counter)
-		documents := createIssueDocuments(t, service, count)
-		seedSettled(t, service, "Context.\n", documents[1])
-		if err := service.warmLiveDocument(context.Background(), documents[1]); err != nil {
-			t.Fatal(err)
-		}
-		_, ledger := joinProbe(t, service)
-		start := counter.Count()
-		if err := service.PrepareIssueClose(ledger.ReadContext(context.Background()), "DOC-1", nil); err != nil {
-			t.Fatalf("prepare an issue of %d settled documents: %v", count, err)
-		}
-		counts[count] = counter.Count() - start
-		if joined := slices.Collect(maps.Keys(ledger.live)); len(joined) != 0 {
-			t.Errorf("the close of %d settled documents joined %d of them, want none", count, len(joined))
-		}
-	}
-	if counts[3] != counts[30] {
-		t.Errorf("statements with 3 settled documents: %d, with 30: %d; want the same", counts[3], counts[30])
-	}
-
-	service := newIssuePassService(t, nil)
-	documents := createIssueDocuments(t, service, 5)
-	stored, held, changed, retired, settled := documents[0], documents[1], documents[2], documents[3], documents[4]
-	seedSettled(t, service, "Context.\n", held, changed, settled)
-	seedServiceText(t, service, stored, "Context.\n")
-	seedServiceText(t, service, retired, "Context.\n")
-	retireAsItStands(t, service.store, retired, "the fourth document")
-	holdEdit(t, service, held, freshBlock)
-	_, ledger := joinProbe(t, service)
-	ctx := ledger.ReadContext(context.Background())
-	if _, err := service.ApplyOps(ctx, changed, []model.EditOp{{Op: "insert", After: "end", Markdown: "Changed by the close.\n"}}, model.Actor{Kind: "user", ID: "closer"}, nil); err != nil {
-		t.Fatalf("change a document in the transaction of the close: %v", err)
-	}
-	if err := service.PrepareIssueClose(ctx, "DOC-1", nil); err != nil {
-		t.Fatalf("prepare the documents that owe work: %v", err)
-	}
-	var prepared []string
-	for _, document := range documents {
-		if _, _, ready := ledger.PreparedDocumentMarkdown(document); ready {
-			prepared = append(prepared, document)
-		}
-	}
-	if want := []string{stored, held, changed}; !slices.Equal(prepared, want) {
-		t.Fatalf("the close prepared %q, want %q: the stored edit, the held one and its own change", prepared, want)
-	}
-}
-
-func TestJoinedClosePreparationKeepsAnEditStoredWhileItAsks(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name    string
-		matches func(string) bool
-	}{
-		{"while it lists the documents", listsOwedWork},
-		{"while it reads whether the document owes a settlement", func(sql string) bool { return readsOwedWork(sql) && !listsOwedWork(sql) }},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			var store func()
-			var once sync.Once
-			service := newIssuePassService(t, &queryHook{matches: row.matches, end: func() {
-				if store != nil {
-					once.Do(store)
-				}
-			}})
-			document := createIssueDocuments(t, service, 1)[0]
-			seedSettled(t, service, "Context.\n", document)
-			store = holdEdit(t, service, document, freshBlock)
-			_, ledger := joinProbe(t, service)
-			if err := service.PrepareIssueClose(ledger.ReadContext(context.Background()), "DOC-1", nil); err != nil {
-				t.Fatal(err)
-			}
-			if markdown, _, prepared := ledger.PreparedDocumentMarkdown(document); !prepared || !strings.Contains(markdown, "Should the copy ask this?") {
-				t.Fatalf("the close prepared the document: %t, with the text %q; want the edit that was stored meanwhile", prepared, markdown)
-			}
-		})
-	}
 }
