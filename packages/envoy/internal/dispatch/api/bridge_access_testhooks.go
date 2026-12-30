@@ -20,6 +20,8 @@ func CheckStatesSettlerRunFuncForTest(v *checkStatesSettler) func(ctx context.Co
 
 type DefineInputForTest = defineInput
 
+var DeploysOnlyRefusalForTest = deploysOnlyRefusal
+
 func DocumentSocketReaderActorForTest(v *documentSocketReader) model.Actor { return v.actor }
 
 type DocumentSocketReaderForTest = documentSocketReader
