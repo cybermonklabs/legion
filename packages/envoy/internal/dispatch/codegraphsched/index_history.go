@@ -218,6 +218,11 @@ func (s *Scheduler) checkSequenceHistory(ctx context.Context, address Chain, obs
 						return fmt.Errorf("verify %s index history for chain %s: %w", region, chain.ID, err)
 					}
 					if result.mismatch {
+						if err := pgx.BeginTxFunc(ctx, s.db, pgx.TxOptions{}, func(premature pgx.Tx) error {
+							return saveIndexWatermark(ctx, premature, chain.Chain, region, index, result.sequence)
+						}); err != nil {
+							return err
+						}
 						if _, err := tx.Exec(ctx, `update codegraph_chains set state = 'failing', last_error = $3 where test = $1 and chain_id = $2`,
 							address.Source.Test, address.ID, sequenceHistoryLost); err != nil {
 							return err
