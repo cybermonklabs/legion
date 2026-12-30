@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -155,13 +156,16 @@ func TestAPagedSessionListAnswersEachSessionOnceWhileSessionsRegisterAndLeave(t 
 }
 
 func probeLaggingSessionReplica(t *testing.T) {
-	d, now := stalledSessionsRig(t)
-	replica := stalledSessionsReplica(t, d.client, now)
+	d, _ := stalledSessionsRig(t)
+	proxy := testnats.StartProxy(t, d.client.Conn.ConnectedUrl())
+	replica, _ := stalledSessionsRigOn(t, proxy.URL())
 	for _, id := range []string{"a", "c", "d"} {
 		register(t, d, id, session.SessionEntry{MachineID: "test-machine", Title: "worker " + id})
 	}
 	awaitSessionCopy(t, replica, "a", "c", "d")
 	warm, lagging := sessionListServer(t, d), sessionListServer(t, replica)
+	proxy.FreezeServerReplies()
+	defer proxy.Restore()
 	replica.sessions.Disconnected()
 	register(t, d, "b", session.SessionEntry{MachineID: "test-machine", Title: "worker b"})
 
