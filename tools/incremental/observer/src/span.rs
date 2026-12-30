@@ -28,6 +28,9 @@ use std::path::Path;
 
 /// What belongs to no unit, and counts for each.
 pub const SHARED: usize = 0;
+/// Where a call goes that the kernel never made: its thread ended while it waited for the recorder. It is in no record. That
+/// is right only for what is noted before the answer, since after it the call was made.
+pub const GONE: usize = 1;
 
 /// The path at which a process says where a unit begins and ends.
 #[derive(Clone, Debug)]
@@ -367,7 +370,7 @@ pub type New = (usize, String, Vec<Item>);
 /// Every span of one watched process.
 pub struct Spans {
     mark: Option<Mark>,
-    /// [`SHARED`], and then the units and the families as they came.
+    /// [`SHARED`], [`GONE`], and then the units and the families as they came.
     pub targets: Vec<Target>,
     /// The spans that are open, by the process that marked them.
     open: HashMap<i32, Vec<usize>>,
@@ -419,7 +422,7 @@ impl Spans {
     pub fn new(mark: Option<&Path>, by_family: bool, name: String) -> Self {
         Self {
             mark: mark.map(Mark::new),
-            targets: vec![Target::default()],
+            targets: vec![Target::default(), Target::default()],
             open: HashMap::new(),
             lines: HashMap::new(),
             ends: Ends::new(),
@@ -965,6 +968,13 @@ impl Spans {
         }
         let line = line.clone();
         let target = self.find_target(&line, tid);
+        // Nobody can say whose this is, since the thread is not there any more. So its call was never made: the kernel makes
+        // it once the recorder has taken it. The next thread can get the same number.
+        if target == SHARED && mem::is_gone(tid) {
+            self.lines.remove(&tid);
+            self.targets[GONE] = Target::default();
+            return GONE;
+        }
         if let Some(line) = self.lines.get_mut(&tid) {
             line.target = Some(target);
         }
@@ -1040,7 +1050,7 @@ impl Spans {
     /// reach it. Then whether there is more that was used outside the units, for which the client answers.
     pub fn shared_with(&self, target: usize) -> (Vec<usize>, bool) {
         let families =
-            (1..self.targets.len()).filter(|one| !self.targets[*one].is_unit && !self.targets[*one].is_empty());
+            (GONE + 1..self.targets.len()).filter(|one| !self.targets[*one].is_unit && !self.targets[*one].is_empty());
         let (mut counts, more): (Vec<usize>, Vec<usize>) = families.partition(|one| self.reaches(*one, target));
         counts.insert(0, SHARED);
         (counts, more.into_iter().any(|one| self.is_family(one)))
@@ -1053,7 +1063,7 @@ impl Spans {
 
     /// Whether this is what a family of processes did outside the units.
     pub fn is_family(&self, target: usize) -> bool {
-        target != SHARED && !self.targets[target].is_unit && self.targets[target].units.is_empty()
+        target > GONE && !self.targets[target].is_unit && self.targets[target].units.is_empty()
     }
 
     /// Whether some process marked the begin of this unit.
@@ -1063,7 +1073,7 @@ impl Spans {
 
     /// What families of processes used outside the units.
     pub fn beside(&self) -> Vec<Item> {
-        let families = (1..self.targets.len()).filter(|one| self.is_family(*one));
+        let families = (GONE + 1..self.targets.len()).filter(|one| self.is_family(*one));
         let mut seen = HashSet::new();
         families.flat_map(|one| &self.targets[one].items).filter(|item| seen.insert(*item)).cloned().collect()
     }
@@ -1121,6 +1131,7 @@ impl Spans {
 mod tests {
     use super::*;
     use crate::ends::Three;
+    use std::os::unix::fs::MetadataExt;
 
     #[test]
     fn a_use_by_nobody_knows_which_program_is_never_one_of_these() {
@@ -1136,6 +1147,31 @@ mod tests {
         assert!(spans.are_among(by(&spans), &these));
         assert!(spans.has_with(SHARED, &one, gone));
         assert!(!spans.are_among(by(&spans), &these));
+    }
+
+    /// The next thread with its number is another one, and what that does counts.
+    #[test]
+    fn a_thread_that_has_ended_is_nobody_and_not_for_good() {
+        let _held = mem::STARTS.lock();
+        for by_family in [false, true] {
+            let mut spans = Spans::new(None, by_family, "process".to_owned());
+            spans.open.insert(i32::MAX, vec![SHARED]);
+            let mut child = std::process::Command::new("/bin/true").spawn().unwrap();
+            let tid = child.id().cast_signed();
+            child.wait().unwrap();
+            assert_eq!(spans.target(tid), GONE);
+            assert!(!spans.lines.contains_key(&tid), "{:?}", spans.lines.keys());
+            spans.note(GONE, Item::Path(0, FILE), UNKNOWN);
+            assert_eq!((spans.shared_with(SHARED).0, spans.beside()), (vec![SHARED], Vec::new()));
+            assert_eq!(spans.target(std::process::id().cast_signed()), SHARED, "this one is there, whoever it is");
+        }
+        // The kernel says something else of a process of another user, and that one is there.
+        let mine = std::fs::metadata("/proc/self").unwrap().uid();
+        let all = std::fs::read_dir("/proc").unwrap().filter_map(|entry| entry.ok());
+        let others = all.filter(|entry| entry.metadata().is_ok_and(|about| about.uid() != mine));
+        let other = others.filter_map(|entry| entry.file_name().to_str()?.parse().ok()).next();
+        assert!(other.is_none_or(|pid: i32| !mem::is_gone(pid)), "{other:?}");
+        println!("a process of another user: {other:?}");
     }
 
     #[test]
