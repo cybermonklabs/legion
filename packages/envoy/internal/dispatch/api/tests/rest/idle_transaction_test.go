@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/going/agentwire"
@@ -604,6 +605,21 @@ func TestAPlanReviewPastItsLimitIsServiceUnavailable(t *testing.T) {
 	}
 	if again := w.ReadPlan(t, path); again.State != "waiting" || again.Version != plan.Version {
 		t.Fatalf("the review that ran past its limit left the plan %s at %s, want it waiting at %s", again.State, again.Version, plan.Version)
+	}
+}
+
+func TestAPlanReviewWhoseCommitPostgresRefusedPastItsLimitWroteNothing(t *testing.T) {
+	t.Parallel()
+	server := &api.ServerForTest{Server: &core.Server{}}
+	refused := &pgconn.PgError{Severity: "ERROR", SeverityUnlocalized: "ERROR", Code: "57014"}
+	past := api.ServerWithinReviewLimitForTest(server, context.Background(), time.Millisecond, func(ctx context.Context) error {
+		<-ctx.Done()
+		return core.CommitMarkingUnknown(ctx, committerFunc(func(context.Context) error { return refused }))
+	})
+	answer := httptest.NewRecorder()
+	api.ServerWriteHandlerErrorForTest(server, answer, httptest.NewRequest(http.MethodPut, "/plan-review", nil), past)
+	if code, _ := testserver.RefusalOf(t, answer); answer.Code != http.StatusServiceUnavailable || code != apicode.TransactionTimeout.Name() {
+		t.Fatalf("a review whose COMMIT PostgreSQL refused past the limit: status=%d body=%s, want 503 %s", answer.Code, answer.Body.String(), apicode.TransactionTimeout.Name())
 	}
 }
 
