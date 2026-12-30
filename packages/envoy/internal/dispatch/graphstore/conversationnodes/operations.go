@@ -23,9 +23,11 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -46,15 +48,17 @@ const (
 )
 
 // NodeOperation is one op of a write. create takes kind, text, under (a check may leave it out and
-// stand under the first requirement it serves), after, serves and fields; text takes node and text;
-// set takes node and fields, serves or both, serves replacing the whole list and an empty field
-// value clearing the field; move takes node, under and after; settle, unsettle, delete and restore
-// take node. after is the address of the node that stands right above the node's place under its
-// parent, or the parent's own address for the first place, a rejected or withdrawn node included,
-// since it stays on the page; a create without it stands after every node under the parent made
-// before it, and after each node an earlier op of the same write placed under that parent, and a
-// move without it after every node under the parent, but a move to the parent the node already
-// has, without it, changes nothing.
+// stand under the first requirement it serves), after, serves, informed_by and fields; text takes
+// node and text; set takes node and any of fields, serves and informed_by, serves and informed_by
+// each replacing the whole list and an empty field value clearing the field; move takes node, under
+// and after; settle, unsettle, delete and restore take node. Only a check takes serves, and only a
+// requirement takes informed_by: the asks, comments, messages and constraints of its issue that
+// informed it beside its source, each one the writer reads. after is the address of the node that
+// stands right above the node's place under its parent, or the parent's own address for the first
+// place, a rejected or withdrawn node included, since it stays on the page; a create without it
+// stands after every node under the parent made before it, and after each node an earlier op of the
+// same write placed under that parent, and a move without it after every node under the parent, but
+// a move to the parent the node already has, without it, changes nothing.
 // Every op but create may take the node's revision, and a revision that is not the node's current
 // one refuses the write. A text or set by a writer without approve that names none, where no
 // earlier op of the write named the node's revision, is refused the same way when it would replace
@@ -64,15 +68,16 @@ const (
 // issue sees (dispatch://ISSUE/ask/<uuid>, dispatch://ISSUE/comment/<uuid>), and gives it a new
 // place in the tree (movePost): no other op takes one.
 type NodeOperation struct {
-	Op       string            `json:"op" required:"true" enum:"create,text,set,move,settle,unsettle,delete,restore"`
-	Kind     string            `json:"kind,omitempty" enum:"requirement,check"`
-	Node     string            `json:"node,omitempty"`
-	Text     string            `json:"text,omitempty"`
-	Under    string            `json:"under,omitempty"`
-	After    string            `json:"after,omitempty"`
-	Serves   []string          `json:"serves,omitempty"`
-	Fields   map[string]string `json:"fields,omitempty"`
-	Revision string            `json:"revision,omitempty"`
+	Op         string            `json:"op" required:"true" enum:"create,text,set,move,settle,unsettle,delete,restore"`
+	Kind       string            `json:"kind,omitempty" enum:"requirement,check"`
+	Node       string            `json:"node,omitempty"`
+	Text       string            `json:"text,omitempty"`
+	Under      string            `json:"under,omitempty"`
+	After      string            `json:"after,omitempty"`
+	Serves     []string          `json:"serves,omitempty"`
+	InformedBy []string          `json:"informed_by,omitempty"`
+	Fields     map[string]string `json:"fields,omitempty"`
+	Revision   string            `json:"revision,omitempty"`
 }
 
 // Written is one node a write leaves, as the store holds it once the whole write is applied: a
@@ -124,6 +129,7 @@ type batch struct {
 	at      time.Time
 	checked map[nodeKey]bool
 	placed  map[nodeKey]bool
+	before  map[nodeKey]string
 }
 
 // Apply applies ops for writer to the issue in tx, in order, and answers the node each op leaves,
@@ -133,7 +139,7 @@ func Apply(ctx context.Context, tx pgx.Tx, writer model.Actor, issue string, ops
 	if len(ops) == 0 || len(ops) > MaxOperations {
 		return nil, refuse(apicode.NodeOperationInput, "a write takes 1 to %d ops, and this one holds %d", MaxOperations, len(ops))
 	}
-	b := &batch{tx: tx, writer: writer, issue: issue, checked: map[nodeKey]bool{}, placed: map[nodeKey]bool{}}
+	b := &batch{tx: tx, writer: writer, issue: issue, checked: map[nodeKey]bool{}, placed: map[nodeKey]bool{}, before: map[nodeKey]string{}}
 	var open bool
 	err := store.LockOwnerAndRead(ctx, tx, store.IssueOwner(issue),
 		`select project_key, closed_at is null from issues where key = $1`, []any{issue}, &b.project, &open)
@@ -270,11 +276,11 @@ func (b *batch) apply(ctx context.Context, op NodeOperation) (nodeKey, error) {
 	}
 	switch op.Op {
 	case OpSettle, OpUnsettle, OpDelete, OpRestore:
-		// These four write the node's state alone and read no words, place, serves or fields: a
-		// write that names one believes something was written that was not.
-		if op.Text != "" || op.Under != "" || op.Serves != nil || op.Fields != nil {
+		// These four write the node's state alone and read no words, place, serves, informed_by or
+		// fields: a write that names one believes something was written that was not.
+		if op.Text != "" || op.Under != "" || op.After != "" || op.Serves != nil || op.InformedBy != nil || op.Fields != nil {
 			return key, refuse(apicode.NodeOperationInput,
-				"%s takes node and revision alone: it writes the state of the node, and reads no text, under, serves or fields", op.Op)
+				"%s takes node and revision alone: it writes the state of the node, and reads no text, under, after, serves, informed_by or fields", op.Op)
 		}
 	}
 
@@ -321,11 +327,8 @@ func refuseHeldState(op NodeOperation, key nodeKey, held graphstore.Conversation
 }
 
 func (b *batch) refuseOldRevision(ctx context.Context, op NodeOperation, key nodeKey) error {
-	if op.Revision == "" {
-		return nil
-	}
-	current, err := graphstore.NodeRevision(ctx, b.tx, key.kind, key.id)
-	if err != nil {
+	current, err := b.revisionBeforeTheWrite(ctx, key)
+	if err != nil || op.Revision == "" {
 		return err
 	}
 	if current != op.Revision {
@@ -336,6 +339,18 @@ func (b *batch) refuseOldRevision(ctx context.Context, op NodeOperation, key nod
 	}
 	b.checked[key] = true
 	return nil
+}
+
+func (b *batch) revisionBeforeTheWrite(ctx context.Context, key nodeKey) (string, error) {
+	if revision, read := b.before[key]; read {
+		return revision, nil
+	}
+	revision, err := graphstore.NodeRevision(ctx, b.tx, key.kind, key.id)
+	if err != nil {
+		return "", err
+	}
+	b.before[key] = revision
+	return revision, nil
 }
 
 func (b *batch) lock(ctx context.Context, key nodeKey) (graphstore.ConversationHeld, error) {
@@ -393,6 +408,10 @@ func (b *batch) create(ctx context.Context, op NodeOperation) (nodeKey, error) {
 	if err != nil {
 		return key, err
 	}
+	informed, err := b.informedBy(ctx, key, op.InformedBy)
+	if err != nil {
+		return key, err
+	}
 	state := graphstore.StateProposed
 	if graphstore.MaySettleConversationNode(b.writer) {
 		state = graphstore.StateSettled
@@ -425,6 +444,9 @@ func (b *batch) create(ctx context.Context, op NodeOperation) (nodeKey, error) {
 	for _, requirement := range serves {
 		tuples = append(tuples, b.tuple(key, graphstore.TupleServes, graphstore.KindRequirement, requirement, true))
 	}
+	for _, source := range informed {
+		tuples = append(tuples, b.tuple(key, graphstore.TupleInformedBy, source.kind, source.id, true))
+	}
 	if named {
 		tuples = append(tuples, facts...)
 	}
@@ -436,10 +458,10 @@ func (b *batch) change(ctx context.Context, op NodeOperation, key nodeKey, held 
 	if err != nil {
 		return err
 	}
-	var changes []graphstore.Tuple
+	var changes, notes []graphstore.Tuple
 	switch op.Op {
 	case OpText:
-		if op.Under != "" || op.After != "" || op.Serves != nil || op.Fields != nil {
+		if op.Under != "" || op.After != "" || op.Serves != nil || op.InformedBy != nil || op.Fields != nil {
 			return refuse(apicode.NodeOperationInput, "text takes node, text and revision alone")
 		}
 		words, err := nodeText(op.Text)
@@ -450,8 +472,8 @@ func (b *batch) change(ctx context.Context, op NodeOperation, key nodeKey, held 
 			changes = append(changes, b.tuple(key, graphstore.AttributeText, graphstore.KindValue, words, true))
 		}
 	case OpSet:
-		if op.Under != "" || op.After != "" || op.Text != "" || op.Serves == nil && op.Fields == nil {
-			return refuse(apicode.NodeOperationInput, "set takes node, fields or serves, and revision alone")
+		if op.Under != "" || op.After != "" || op.Text != "" || op.Serves == nil && op.InformedBy == nil && op.Fields == nil {
+			return refuse(apicode.NodeOperationInput, "set takes node, any of fields, serves and informed_by, and revision alone")
 		}
 		fields, err := checkFields(key.kind, op.Fields, values, false)
 		if err != nil {
@@ -472,8 +494,13 @@ func (b *batch) change(ctx context.Context, op NodeOperation, key nodeKey, held 
 			}
 			changes = append(changes, served...)
 		}
+		if op.InformedBy != nil {
+			if notes, err = b.informedByChanges(ctx, key, op.InformedBy); err != nil {
+				return err
+			}
+		}
 	case OpMove:
-		if op.Text != "" || op.Serves != nil || op.Fields != nil {
+		if op.Text != "" || op.Serves != nil || op.InformedBy != nil || op.Fields != nil {
 			return refuse(apicode.NodeOperationInput, "move takes node, under, after and revision alone")
 		}
 		parent, err := b.parseSource(key, op.Under)
@@ -514,24 +541,24 @@ func (b *batch) change(ctx context.Context, op NodeOperation, key nodeKey, held 
 		changes = append(changes, b.tuple(key, graphstore.AttributePlace, graphstore.KindValue, position, true))
 		b.placed[parent] = true
 	}
-	if len(changes) == 0 {
+	if len(changes) == 0 && len(notes) == 0 {
 		return nil
 	}
 	approve := graphstore.MaySettleConversationNode(b.writer)
 	if !approve && !b.checked[key] && op.Op != OpMove {
-		if err := b.refuseUnseen(ctx, key, changes); err != nil {
+		if err := b.refuseUnseen(ctx, key, slices.Concat(changes, notes)); err != nil {
 			return err
 		}
 	}
 	var nodes []graphstore.Node
 	switch {
-	case held.State == graphstore.StateSettled && !approve:
+	case len(changes) > 0 && held.State == graphstore.StateSettled && !approve:
 		node, err := b.stateNode(ctx, key, graphstore.StateProposed)
 		if err != nil {
 			return err
 		}
 		nodes = []graphstore.Node{node}
-	case held.State == graphstore.StateSettled && op.Op != OpMove:
+	case len(changes) > 0 && held.State == graphstore.StateSettled && op.Op != OpMove:
 		node, err := b.stateNode(ctx, key, graphstore.StateSettled)
 		if err != nil {
 			return err
@@ -539,7 +566,7 @@ func (b *batch) change(ctx context.Context, op NodeOperation, key nodeKey, held 
 		nodes = []graphstore.Node{node}
 		changes = append(changes, b.tuple(key, graphstore.AttributeState, graphstore.KindValue, graphstore.StateSettled, true))
 	}
-	return b.write(nodes, changes)
+	return b.write(nodes, append(changes, notes...))
 }
 
 func (b *batch) refuseUnseen(ctx context.Context, key nodeKey, changes []graphstore.Tuple) error {
@@ -570,7 +597,7 @@ func (b *batch) refuseUnseen(ctx context.Context, key nodeKey, changes []graphst
 	if approved == "" {
 		return nil
 	}
-	current, err := graphstore.NodeRevision(ctx, b.tx, key.kind, key.id)
+	current, err := b.revisionBeforeTheWrite(ctx, key)
 	if err != nil {
 		return err
 	}
@@ -736,6 +763,108 @@ func (b *batch) servesChanges(ctx context.Context, key nodeKey, addresses []stri
 	for _, requirement := range wanted {
 		if !slices.Contains(kept, requirement) {
 			changes = append(changes, b.tuple(key, graphstore.TupleServes, graphstore.KindRequirement, requirement, true))
+		}
+	}
+	return changes, nil
+}
+
+var informedByKinds = []string{graphstore.KindAsk, graphstore.KindComment, graphstore.KindMessage, graphstore.KindConstraint}
+
+var informedBySQL = `
+	select key.kind, key.id
+	from unnest($1::text[], $2::text[]) with ordinality as key(kind, id, position)
+	where not exists (
+		select 1 from graph_nodes n
+		where n.kind = key.kind and n.id = key.id and n.state <> '` + graphstore.StateGone + `'
+		  and ` + refs.VisibleRow("n", "$4") + `
+		  and case key.kind
+			when '` + graphstore.KindAsk + `' then exists (
+				select 1 from ` + askrows.Judged(askrows.ID, askrows.IssueKey) + ` a where a.id = key.id::uuid and a.issue_key = $3)
+			when '` + graphstore.KindComment + `' then exists (
+				select 1 from comments c where c.id = key.id::uuid and c.issue_key = $3 and c.deleted_at is null)
+			when '` + graphstore.KindMessage + `' then exists (
+				select 1 from messages m where m.id = key.id::uuid and m.issue_key = $3 and m.deleted_at is null)
+			else coalesce((
+				select p.asserted from graph_tuples p
+				where p.from_kind = n.kind and p.from_id = n.id and p.kind = '` + graphstore.TuplePartOf + `'
+				  and p.to_kind = '` + graphstore.KindIssue + `' and p.to_id = $3
+				order by p.seq desc limit 1), false)
+		  end)
+	order by key.position
+	limit 1`
+
+func (b *batch) informedByAddress(source nodeKey) string {
+	if source.kind == graphstore.KindConstraint {
+		return Address(source.kind, source.id)
+	}
+	return "dispatch://" + b.issue + "/" + source.kind + "/" + source.id
+}
+
+func (b *batch) unreadable(address string) error {
+	return refuse(apicode.InformedByUnreadable,
+		"informed_by names %s, which is no ask, comment, message or constraint of issue %s that this writer reads", address, b.issue)
+}
+
+func (b *batch) informedBy(ctx context.Context, key nodeKey, addresses []string) ([]nodeKey, error) {
+	if key.kind != graphstore.KindRequirement {
+		if addresses != nil {
+			return nil, refuse(apicode.NodeOperationInput, "only a requirement takes informed_by")
+		}
+		return nil, nil
+	}
+	var sources []nodeKey
+	for _, address := range addresses {
+		ref, ok := text.ParseRef(address, text.Origins{})
+		id, err := uuid.Parse(ref.ID)
+		if !ok || err != nil || ref.Block != "" || ref.Document != "" || !slices.Contains(informedByKinds, ref.Kind) {
+			return nil, refuse(apicode.NodeOperationInput,
+				"informed_by names %q, which is no address of an ask, a comment, a message or a constraint", address)
+		}
+		if ref.Kind != graphstore.KindConstraint && ref.IssueKey != b.issue {
+			return nil, b.unreadable(address)
+		}
+		if source := (nodeKey{kind: ref.Kind, id: id.String()}); !slices.Contains(sources, source) {
+			sources = append(sources, source)
+		}
+	}
+	if len(sources) == 0 {
+		return nil, nil
+	}
+	kinds, ids := make([]string, len(sources)), make([]string, len(sources))
+	for index, source := range sources {
+		kinds[index], ids[index] = source.kind, source.id
+	}
+	var unseen nodeKey
+	switch err := b.tx.QueryRow(ctx, informedBySQL, kinds, ids, b.issue, refs.VisibilityArg(b.writer)).Scan(&unseen.kind, &unseen.id); {
+	case errors.Is(err, pgx.ErrNoRows):
+		return sources, nil
+	case err != nil:
+		return nil, fmt.Errorf("read the nodes informed_by names: %w", err)
+	}
+	return nil, b.unreadable(b.informedByAddress(unseen))
+}
+
+func (b *batch) informedByChanges(ctx context.Context, key nodeKey, addresses []string) ([]graphstore.Tuple, error) {
+	wanted, err := b.informedBy(ctx, key, addresses)
+	if err != nil {
+		return nil, err
+	}
+	held, err := graphstore.CurrentOut(ctx, b.tx, key.kind, key.id, []string{graphstore.TupleInformedBy})
+	if err != nil {
+		return nil, err
+	}
+	var changes []graphstore.Tuple
+	var kept []nodeKey
+	for _, was := range held {
+		if source := (nodeKey{kind: was.ToKind, id: was.ToID}); slices.Contains(wanted, source) {
+			kept = append(kept, source)
+			continue
+		}
+		changes = append(changes, b.tuple(key, graphstore.TupleInformedBy, was.ToKind, was.ToID, false))
+	}
+	for _, source := range wanted {
+		if !slices.Contains(kept, source) {
+			changes = append(changes, b.tuple(key, graphstore.TupleInformedBy, source.kind, source.id, true))
 		}
 	}
 	return changes, nil
