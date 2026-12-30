@@ -944,23 +944,30 @@ func (q *taskIssueQueue) recoverVerifiedCloseBeforeTaskStop(ctx context.Context,
 	if err != nil || issue == nil || issue.VerifiedClosedRoot() || !issue.TaskRootNeedsHistory(through) {
 		return nil, err
 	}
-	closed, err := intake.ReadUnobservedTaskClose(ctx, q.work.dispatch.EventsPage, issue.Key, issue.LastDispatchSeq, through)
-	if err != nil {
-		return nil, err
+	var unread error
+	events := func(ctx context.Context, key string, after int64) (dispatch.EventPage, error) {
+		page, err := q.work.dispatch.EventsPage(ctx, key, after)
+		unread = err
+		return page, err
+	}
+	closed, unsettled := intake.ReadUnobservedTaskClose(ctx, events, issue.Key, issue.LastDispatchSeq, through)
+	var recovered intake.TaskReopenRecovery
+	if unsettled == nil && closed.Event != 0 {
+		fact := closed.Fact.(intake.DispatchIssue)
+		recovered, unsettled = intake.ReadTaskReopenProgress(ctx, events, issue.Key, fact.Seq, through, *fact.VerifiedCloseAt)
+	}
+	if unread != nil {
+		return nil, unread
 	}
 	if _, err := q.work.taskRootIssueAt(ctx, snapshot.Issue, snapshot.Project, snapshot.Status, snapshot.Revision); err != nil {
 		return nil, err
 	}
-	if closed.Event == 0 {
+	if unsettled != nil {
+		q.work.log.Warn("workflow: a root's stop is taken and the history before it is not, since that history does not settle",
+			"issue", issue.Key, "recorded", issue.LastDispatchSeq, "stop", through, "error", unsettled)
+	}
+	if unsettled != nil || closed.Event == 0 {
 		return &intake.TaskRootHistoryRead{After: issue.LastDispatchSeq, Through: through}, nil
-	}
-	fact := closed.Fact.(intake.DispatchIssue)
-	recovered, err := intake.ReadTaskReopenProgress(ctx, q.work.dispatch.EventsPage, issue.Key, fact.Seq, through, *fact.VerifiedCloseAt)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := q.work.taskRootIssueAt(ctx, snapshot.Issue, snapshot.Project, snapshot.Status, snapshot.Revision); err != nil {
-		return nil, err
 	}
 	return nil, q.applyRecoveredTaskClosedPeriod(ctx, closed, recovered)
 }
