@@ -67,9 +67,10 @@ class Kept:
         self._for_imports.clear()
         self._thread = threading.get_ident()
 
-    def hears(self) -> None:
-        """The stage's own code runs from now on."""
-        self._reach.begin()
+    def hears(self, *, is_between: bool = False) -> None:
+        """The stage's own code runs from now on. Between two stages it can be that of a module
+        which is imported for the next one, or none at all."""
+        self._reach.begin(is_between=is_between)
 
     def is_in_a_fork(self) -> None:
         """What is changed here is not what the stage's own process has."""
@@ -137,15 +138,16 @@ class Kept:
     def _is_importing(self) -> bool:
         return any(map(_is_being_imported, self._spaces().values()))
 
-    def imported(self, name: str) -> None:
-        """The import system is done with this module."""
+    def imported(self, name: str, *, is_between: bool = False) -> None:
+        """The import system is done with this module. What is held between two stages is none's."""
         module: Any = sys.modules.get(name)
         if not issubclass(type(module), types.ModuleType):
             return
         space = names_in(module)
         if isinstance(file := space.get("__file__"), str) and self._is_of_project(file):
-            self._for_imports.add(whole(file))
-            self._has_imported = True
+            if not is_between:
+                self._for_imports.add(whole(file))
+                self._has_imported = True
             self._reach.imported(space)
 
     def is_new(self) -> bool:

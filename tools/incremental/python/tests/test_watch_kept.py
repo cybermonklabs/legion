@@ -1028,6 +1028,50 @@ def test_a_copy_leads_to_modules_and_classes_that_stay(
     assert stage(copies[4]["asks_nothing"])["files"] == []
 
 
+# What a copy of a module holds that is no copy: pickle has only a name for it. And how code uses it.
+SHARED = {
+    "a cached function": ("table", "table()"),
+    "a cached function in a list": ("[table]", "it[0]()"),
+    "an object": ("kept", "kept.reads()"),
+    "an object in an object": ("Holder(kept)", "it.a.reads()"),
+    "the one object of a class": ("Kept.one", "it.reads()"),
+}
+
+
+@pytest.mark.parametrize("case", SHARED)
+def test_a_copy_leads_to_a_thing_that_stays(
+    case: str, root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    tables = load("""
+        import functools
+        @functools.cache
+        def table(): return open("table.txt").read()
+        class Kept:
+            one = text = None
+            def reads(self):
+                if self.text is None: self.text = open("table.txt").read()
+                return self.text
+        class Holder:
+            def __init__(self, a): self.a = a
+        kept = Kept()
+        Kept.one = Kept()
+    """)
+    value, use = SHARED[case]
+    it = eval(value, vars(tables))
+    source = f"def uses(): return {use}\ndef other(): return 1\n"
+
+    def copy() -> dict[str, Any]:
+        space = {"__name__": "main", "__file__": str(root / "main.py"), "it": it}
+        space |= {"table": tables.table, "kept": tables.kept}
+        exec(compile(source, str(root / "main.py"), "exec"), space)
+        return space
+
+    copies = [copy() for _ in range(3)]
+    assert stage(copies[0]["uses"])["files"] == ["table.txt"]
+    assert stage(copies[1]["other"])["files"] == []
+    assert stage(copies[2]["uses"])["files"] == ["table.txt"]
+
+
 def test_a_generator_of_an_earlier_stage_goes_on(
     stage: Finish, load: Callable[..., types.ModuleType]
 ) -> None:
@@ -1144,6 +1188,24 @@ def test_where_nobody_can_say_what_code_runs_a_stage_gets_all(
 
 
 @pytest.mark.filterwarnings("ignore:.*multi-threaded.*:DeprecationWarning")
+def test_what_is_left_by_a_name_is_so_after_the_time_between_two_stages(
+    root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    """The host's own code runs there, or a module is imported for the next stage."""
+    tables = load("text = None\ndef use():\n    global text\n    text = open('table.txt').read()\n")
+    other = load("def nothing(): return 1\ndef asks(): return text", "other")
+    (root / "settings.py").write_text("from tables import text\n")
+    (root / "more.py").write_text("import tables\nlevel = 5\n")
+    stage(tables.use)
+    for name in ("json", "more", "more"):
+        watch.before_stages(str(root), str(root / ".scratch"))
+        importlib.import_module(name)
+        assert "table.txt" not in stage(other.nothing)["files"]
+    watch.before_stages(str(root), str(root / ".scratch"))
+    setattr(other, "text", importlib.import_module("settings").text)
+    assert stage(other.asks)["files"] == ["table.txt"]
+
+
 def test_a_stage_that_forks_gets_all(stage: Finish, load: Callable[..., types.ModuleType]) -> None:
     more = """
         import os

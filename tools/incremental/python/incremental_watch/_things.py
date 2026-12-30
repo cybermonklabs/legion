@@ -32,7 +32,7 @@ module_of: Callable[[type], object] = type.__dict__["__module__"].__get__
 names_of: Callable[[type], Mapping[str, Any]] = type.__dict__["__dict__"].__get__
 _all_of: Callable[[type], tuple[type, ...]] = type.__dict__["__mro__"].__get__
 names_in: Callable[[types.ModuleType], Space] = vars(types.ModuleType)["__dict__"].__get__
-_CACHED = type(functools.lru_cache(lambda: None))
+CACHED = type(functools.lru_cache(lambda: None))
 _LEAVES = {
     *(str, bytes, int, float, bool, type(None), re.Pattern, types.CodeType),
     *(types.BuiltinFunctionType, types.GetSetDescriptorType, types.MemberDescriptorType),
@@ -56,6 +56,7 @@ class Things:
         self.holds: dict[int, object] = {}  # what is in each thing that can change in its place
         self.modules: list[types.ModuleType] = []  # those in things; nobody follows them here
         self.cached: dict[int, int] = {}  # of each function that keeps its answers: its code
+        self.others: list[Any] | None = None  # if somebody asks: each that is no list or the like
         self._pinned: list[object] = []  # while it is here, nothing else gets its address
         self._count = self._size = 0
 
@@ -92,6 +93,8 @@ class Things:
                     if kind in _MANY:
                         found = self._in_many(value, kind)
                     else:
+                        if self.others is not None:
+                            self.others.append(value)
                         content, found = self._content(value, kind), self._held_by(value, kind)
                     self.holds[at] = (content, *map(address, found))
                     more += found
@@ -131,7 +134,7 @@ class Things:
             bases = [one for one in _all_of(value) if one is not value]
             named = list(names_of(value).items())
             return [*bases, *(one for name, one in named if not str(name).startswith("__"))]
-        if kind is _CACHED:
+        if kind is CACHED:
             code = getattr(vars(value).get("__wrapped__"), "__code__", None)
             self.cached[address(value)] = address(code)
             return list(vars(value).values())
@@ -145,8 +148,8 @@ class Things:
         return [base.__get__(value)] if type(base) is types.GetSetDescriptorType else []
 
     def _content(self, value: Any, kind: type) -> object:
-        if kind is _CACHED:
-            return _CACHED.cache_info(value).misses
+        if kind is CACHED:
+            return CACHED.cache_info(value).misses
         if type(_of_kind(kind, "__buffer__")) is not types.WrapperDescriptorType:
             if not kind.__flags__ & _LEADS_ON:
                 self._pinned.append(value)

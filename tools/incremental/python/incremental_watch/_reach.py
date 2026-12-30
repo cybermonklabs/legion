@@ -6,7 +6,7 @@ stage, what its names lead to is noted, and it is compared when the stage is ove
 that code assigns counts whatever came out.
 
 A host can send each stage a copy of a module. Nobody else gets what the stage leaves there. But
-such a copy leads to modules and classes that stay.
+such a copy leads to things that stay: modules, classes, functions that keep their answers.
 """
 
 from __future__ import annotations
@@ -26,6 +26,7 @@ from typing import Any, NamedTuple
 from incremental_watch._assigns import Target, targets
 from incremental_watch._hooks import caller
 from incremental_watch._things import (
+    CACHED,
     Name,
     Space,
     Things,
@@ -102,6 +103,7 @@ class Reach:
         self._is_of_project, self._modules = is_of_project, modules
         self._files: dict[str, bool] = {}
         self._found: object = None  # what `modules` gave
+        self._at_begin: object = None
         self._known: dict[int, Space] = {}  # the same, by the addresses of the names
         self._came: set[int] = set()  # those from before the stage, or that it imported
         self._by_name: dict[object, Space] = {}
@@ -126,7 +128,9 @@ class Reach:
         self._ran: dict[int, tuple[types.CodeType, _Code]] = {}
         self._inner: set[int] = set()  # and the code that lies in it
         self._asked: dict[int, _Asked] = {}  # by the address of the module's names
+        self._asked_in_copies: dict[int, _Asked] = {}
         self._in_things: dict[int, Space] = {}  # the modules to which things lead
+        self._stay: dict[int, tuple[Space, str]] = {}  # each value of a name there, by its address
         self._values: list[Any] = []
         self._assigning: list[types.CodeType] = []  # code in which a line can assign something
         self._times = collections.Counter[tuple[int, int]]()
@@ -138,18 +142,20 @@ class Reach:
     def _things(self) -> Things:
         return Things(self._of_project.__contains__)
 
-    def begin(self) -> None:
-        """A stage begins, and its code is heard from now on."""
+    def begin(self, *, is_between: bool = False) -> None:
+        """A stage begins, and its code is heard from now on. Where it `is_between` two stages, it
+        is no wonder that none of the project's code runs."""
         self.forget()
         if len(self._codes) > _MOST_CODE:
             self._codes.clear()
         self._find_modules(is_sure=True)
-        self._came = {*self._known}
+        self._at_begin, self._came = self._found, {*self._known}
         tools = sys.monitoring
         self._tool = next((one for one in _TOOLS if tools.get_tool(one) is None), None)
         if self._tool is None:
             return
         tools.use_tool_id(self._tool, __name__)
+        self._is_known = is_between
         for event in _EVENTS:
             tools.register_callback(self._tool, event, self._starts)
         tools.register_callback(self._tool, _LINE, self._comes_to)
@@ -212,7 +218,8 @@ class Reach:
             self._known_at_import[address(space)] = len(self._before.holds)
         if read.is_method:  # it can be that of another class
             one = frame.f_locals.get(code.co_varnames[0])
-            self._ask_for_class(one if issubclass(type(one), type) else type(one))
+            kind = one if issubclass(type(one), type) else type(one)
+            self._ask_at_home(module_of(kind), _qualified(kind))
         if is_strange and address(space) in self._known:
             values = [frame.f_locals.get(name) for name in code.co_freevars]
             self._values += values
@@ -262,6 +269,7 @@ class Reach:
         if (found := self._modules(is_sure=is_sure)) is self._found:
             return
         self._found, self._not_heard = found, list[Space]()
+        self._stay.clear()
         self._known = {address(space): space for space in found.values()}
         self._by_name = {space.get("__name__"): space for space in found.values()}
         self._by_tail = collections.defaultdict(list)
@@ -314,18 +322,45 @@ class Reach:
         return [asked.modules[name] for name in given]
 
     def _ask_in_copy(self, space: Space, names: Set[str] | None) -> list[Space]:
-        modules = list[Space]()
-        for value in map(space.get, all_in(space) if names is None else names):
-            if issubclass(type(value), types.ModuleType):
-                modules.append(names_in(value))
-            elif issubclass(type(value), type):
-                self._ask_for_class(value)
-        return [one for one in modules if address(one) in self._known]
+        """What is no copy there is one of those things for which pickle has only a name: each has
+        one in a module that stays."""
+        asked = self._asked_in_copies.setdefault(address(space), _Asked(space))
+        assert asked.names is not None
+        names = {*all_in(space)} if names is None else names
+        copy = self._things()
+        copy.others = []
+        for name, module in copy.look_at(space, names - asked.names):
+            if address(names_in(module)) in self._known:
+                asked.modules[name] = names_in(module)
+        asked.names |= names
+        for module in copy.modules:
+            if (where := address(names_in(module))) in self._known:
+                self._in_things[where] = names_in(module)
+        for value in copy.others:
+            if issubclass(type(value), type):
+                self._ask_at_home(module_of(value), _qualified(value))
+            elif type(value) is CACHED:
+                own = vars(value)
+                self._ask_at_home(own.get("__module__"), own.get("__qualname__"))
+            elif type(value) is not types.FunctionType:  # and of that the code is heard
+                if (found := self._values_that_stay().get(address(value))) is not None:
+                    self._ask(found[0], {found[1]})
+        return [asked.modules[name] for name in asked.modules.keys() & names]
 
-    def _ask_for_class(self, kind: type) -> None:
-        """Where it is from, if that module stays."""
-        if (home := self._by_name.get(module_of(kind))) is not None:
-            self._ask(home, {_qualified(kind).partition(".")[0]})
+    def _ask_at_home(self, module: object, name: object) -> None:
+        """In the module where it is from, if that stays."""
+        if (home := self._by_name.get(module)) is not None:
+            self._ask(home, {str(name).partition(".")[0]})
+
+    def _values_that_stay(self) -> dict[int, tuple[Space, str]]:
+        if not self._stay:
+            self._stay = {
+                address(space[name]): (space, name)
+                for space in self._known.values()
+                for name in all_in(space)
+                if name in space
+            }
+        return self._stay
 
     def imported(self, space: Space) -> None:
         """The stage imported this module of the project. What the import put there is no change."""
@@ -356,8 +391,10 @@ class Reach:
         if not self._is_known or self._is_too_much:
             return True
         if self._after is None:
-            now = self._modules(is_sure=True).values()
-            if any(address(space) not in self._came for space in now):
+            now = self._modules(is_sure=True)
+            if now is not self._at_begin and any(
+                address(space) not in self._came for space in now.values()
+            ):
                 return True  # somebody put it there without an import
             after = self._after = self._things()
             try:

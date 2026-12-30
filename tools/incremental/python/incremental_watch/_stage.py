@@ -515,8 +515,7 @@ class Seen:
         self.set_by_project.add(name)
 
     def imported(self, module: str) -> None:
-        if not self.is_between:  # what is held then is no stage's
-            _kept.imported(module)
+        _kept.imported(module, is_between=self.is_between)
 
     def _is_compared(self, name: str) -> None:
         if name in _OF_A_SESSION:
@@ -759,6 +758,8 @@ def before_stages(root: str, scratch: str) -> None:
     _start(root, scratch, ())
     if _running is not None:
         _running.is_between = True
+        if _kept.has_left():
+            _kept.hears(is_between=True)
 
 
 def begin(
@@ -949,7 +950,7 @@ def _settle() -> Seen | None:
     seen, _running = _running, None
     if seen is not None:
         if _kept.has_left():
-            seen.takes_all = seen.is_between or seen.has_forked or _kept.takes()
+            seen.takes_all = seen.has_forked or _kept.takes()
         seen.find_seen_before()
         _hear_notes(seen, [*_left, *([] if _notes is None else [_notes])])
         _find_searches(seen)
