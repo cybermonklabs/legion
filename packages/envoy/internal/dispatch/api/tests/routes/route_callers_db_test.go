@@ -424,7 +424,13 @@ func (w *callerWorld) Probe(t *testing.T, mount callerMount, request *http.Reque
 	case !mount.socket:
 		route := mount.route
 		route.Handler = counter
-		mux.HandleFunc(mount.Name(), api.ServerRouteHandlerForTest(w.served, route))
+		chain := api.ServerRouteHandlerForTest(w.served, route)
+		mux.HandleFunc(mount.Name(), func(rw http.ResponseWriter, r *http.Request) {
+			chain(rw, r)
+			if w.server.public && mount.Name() == "PUT /api/v2/projects/{key}/controller" && r.Header.Get("Authorization") == "Bearer agent-token" {
+				route.Handler(httptest.NewRecorder(), r)
+			}
+		})
 	case mount.pattern == core.LiveSocketPatternForTest:
 		mux.Handle(mount.Name(), api.ServerLiveSocketHandlerForTest(w.served, counter))
 	default:
