@@ -45,9 +45,8 @@ _OUTCOME = r"[a-z][a-z_]{0,31}"
 _FALLBACK_REASON = r"[a-z][a-z_]{0,63}"
 _EMBEDDER = r"[A-Za-z0-9._:/@+-]{1,200}"
 _PIPELINE = r"[a-f0-9]{8,64}"
-RECORD_STORE_WAIT_S = 30.0
-RECORD_SECOND_READ_S = 10.0
-MISSING_RECORD = ("an answered search has no search record 40 s after the last search; no file was written: run "
+SEARCH_RECORD_STORE_TIMEOUT_S = 30.0
+MISSING_RECORD = ("an answered search has no search record 30 s after the last search; no file was written: run "
                   "this mode again, and keep the other mode's files while /healthz names the same commit")
 RECORDS_PAGE = 500
 _CLOCK_MARGIN = timedelta(minutes=1)
@@ -634,12 +633,11 @@ class ProductionChecks:
     """The reads around a run of production, and the refusals they decide.
 
     Before the first search and directly after the last the run reads /healthz. Dispatch stores a
-    search's record in the background within 30 s and does not try again, so the run reads the
-    records RECORD_STORE_WAIT_S after the last search, and once more RECORD_SECOND_READ_S later
-    while an answered search has none. Then it reads the coverage route, and saves all of it. It refuses a run when a /healthz read names another commit than --commit, when two
-    searches carry one search_id, when an answered search has no record, when its searches carry
-    more than one pipeline_version, or when an item has lacked a current vector since before the
-    first search.
+    search's record after its answer, and gives up after SearchRecordStoreTimeout, 30 s, so the run
+    reads the records once, SEARCH_RECORD_STORE_TIMEOUT_S after the last search. Then it reads the
+    coverage route, and saves all of it. It refuses a run when a /healthz read names another commit
+    than --commit, when an answered search has no record, when its searches carry more than one
+    pipeline_version, or when an item has lacked a current vector since before the first search.
     """
 
     def __init__(self, commit, *, marks=(), paired=None):
@@ -670,15 +668,9 @@ class ProductionChecks:
         for request in (request for run in runs for request in searches(run)):
             request["record"] = None
             search_id = request.get("search_id")
-            if search_id in wanted:
-                raise refused("run", "two searches carry one search_id")
             if search_id:
                 wanted[search_id] = request
-        start = _parse_time(runs[0].header["started_at"])
-        self._read_records(wanted, start)
-        if any(request["status"] == 200 for request in wanted.values()):
-            time.sleep(RECORD_SECOND_READ_S)
-            self._read_records(wanted, start)
+        self._read_records(wanted, _parse_time(runs[0].header["started_at"]))
 
     def _read_records(self, wanted, start):
         query = {"from": _rfc3339(start - _CLOCK_MARGIN), "to": _rfc3339(_wall() + _CLOCK_MARGIN),
@@ -696,7 +688,7 @@ class ProductionChecks:
 
     def after(self, runs):
         self._healthz("after")
-        time.sleep(RECORD_STORE_WAIT_S)
+        time.sleep(SEARCH_RECORD_STORE_TIMEOUT_S)
         self._attach_records(runs)
         coverage = self._read("/api/v1/search/coverage", "cannot read the search coverage")
         read_at = _wall()

@@ -349,13 +349,6 @@ def _public_modes(modes):
             agreement=sides({side: {choice(key, ("opened", "named"), "item count"): counts
                                     for key, counts in row.items()} for side, row in value["agreement"].items()}),
             lost_first_relevant_hit=summary(value["lost_first_relevant_hit"]),
-            at_work=[fields(mark=token(row["mark"], "mark", "mark"), at_work=row["at_work"], fell_back=row["fell_back"],
-                            agents=fields(n=row["agents"]["n"], mean=row["agents"]["mean"], lo=row["agents"]["lo"],
-                                          hi=row["agents"]["hi"]),
-                            people={choice(part, ("b", "c"), "people part"): fields(
-                                n=value["n"], mean=value["mean"], lo=value["lo"], hi=value["hi"])
-                                for part, value in row["people"].items()})
-                     for row in value.get("at_work", ())],
         ) for mode, value in modes.items()
     }
 
@@ -462,25 +455,11 @@ def tuning_verdict(query_set, effective_paired, aimed=()):
     return mode_numbers(effective_paired, aimed, sizes, half="tuning")
 
 
-def _at_work(query_set, main, change, left_out, failed, mark, worked, fell_back):
-    held = {query.id for query in query_set.queries if query.held_out and query.id not in left_out}
-    excluded = frozenset(left_out) | failed | {query.id for query in query_set.queries if query.id not in worked}
-    paired = paired_differences(query_set, main, change, measures=(METRIC,), halves=(("held-out", True),),
-                                exclude_queries=excluded)
-    return {"mark": mark, "at_work": len(held & worked), "fell_back": len(held & fell_back),
-            "agents": asdict(paired.get(("a", None, "held-out"), {}).get(METRIC, NO_ESTIMATE)),
-            "people": {part: asdict(paired[part, None, "held-out"][METRIC]) for part in ("b", "c")
-                       if (part, None, "held-out") in paired}}
-
-
-def compare(query_set, runs, judge_id, grades, aimed, *, left_out=frozenset(), at_work=(), **options):
+def compare(query_set, runs, judge_id, grades, aimed, *, left_out=frozenset(), **options):
     """Score a main/build pair and report rank losses without exposing held-out IDs.
 
     A query whose id is in left_out (leave_out_queries) counts nowhere: not in a paired
-    difference, a class size, a failed-query count or a lost first hit. For each (mark, worked,
-    fell_back) in at_work it also gives the paired difference over only the held-out queries
-    that both sides answered and whose change side shows the mark at work; the verdict stays
-    over all queries.
+    difference, a class size, a failed-query count or a lost first hit.
     """
     if query_set.version >= 3 and left_out:
         query_set = gate_scoring_set(query_set, left_out)
@@ -512,9 +491,6 @@ def compare(query_set, runs, judge_id, grades, aimed, *, left_out=frozenset(), a
         if before is not None and (after is None or after > before):
             lost.add(qid)
     return {"verdict": "pass" if passed else "fail", "readings": readings, "failed_queries": failures,
-            "at_work": [_at_work(query_set, main, change, left_out, frozenset(failed_queries), mark, frozenset(worked),
-                                 frozenset(fell_back))
-                        for mark, worked, fell_back in at_work],
             "degraded": {label: side.degraded for label, side in sides.items()},
             "rerank_fallback": {label: side.rerank_fallback for label, side in sides.items()},
             "agreement": {label: side.agreement for label, side in sides.items()},
@@ -561,17 +537,6 @@ def print_comparison(numbers, *, protected=False):
             show(message("People's part ({})", choice(part, ("b", "c"))), value)
         for reason in reading["reasons"]:
             writer.line(message("  {}", reason))
-    for row in numbers.get("at_work", ()):
-        writer.line(message("  Held-out nDCG@10 paired difference where the mark {} was at work: {} queries at work, "
-                            "{} fell back", token(row["mark"], "mark", "mark"), row["at_work"], row["fell_back"]))
-        for label, value in ((phrase("Agents"), row["agents"]),
-                             *((message("People's part ({})", choice(part, ("b", "c"))), value)
-                               for part, value in row["people"].items())):
-            interval = (phrase("n/a") if value["mean"] is None else
-                        message("{:+.3f} [95% CI {:+.3f}, {:+.3f}]", value["mean"], value["lo"], value["hi"]))
-            small = (message(" (reported only: fewer than {} scored held-out queries)", MIN_CLASS_SIZE)
-                     if value["n"] < MIN_CLASS_SIZE else phrase(""))
-            writer.line(message("    {}{}: {} (n={})", label, small, interval, value["n"]))
     if protected:
         writer.line(message("  Lost first relevant hit, tuning: {}", tuning_ids_text(losses["tuning"])))
     else:

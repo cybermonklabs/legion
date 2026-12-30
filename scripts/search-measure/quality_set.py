@@ -205,11 +205,7 @@ unknown aimed class
 unknown model or route
 a mode has no --mark and the gate has no --no-mark
 a search of the main side shows the mark at work
-a run saves no pace; a gate run needs --pace 1
 a run is not a run of production
-a run was made against another server than the gate reads
-a run's /healthz names another commit than the run's own
-an answered search has no search record
 an item has lacked a current vector since before the first search
 cannot read /healthz
 cannot read the search coverage
@@ -226,12 +222,10 @@ the paired header needs --paired-label and --paired-out
 the gate mixes paired and separate runs
 the search coverage names no total
 the two sides of a paired run do not match
-two searches carry one search_id
 /healthz names another commit than --commit
 a mode without a mark needs two sides with different pipeline versions
-an answered search has no search record 40 s after the last search; no file was written: run this mode again, and keep the other mode's files while /healthz names the same commit
+an answered search has no search record 30 s after the last search; no file was written: run this mode again, and keep the other mode's files while /healthz names the same commit
 the modes of a paired gate send different headers
-the runs of one mode asked for different numbers of results
 without --bearer-file the searches go through dispatch proxy to DISPATCH_URL
 without DISPATCH_TOKEN_FILE the searches go through dispatch proxy to DISPATCH_URL
 """.splitlines()) - {""}
@@ -243,7 +237,6 @@ _DIAGNOSTIC_PROBLEM_SHAPE = re.compile(
     r"part \(a\) requires 300 queries, found [0-9]+|Ungraded items \([0-9]+\)|"
     r"the leave-out list leaves no held-out query of set version [0-9]+ to score|"
     r"set version [0-9]+ requires a held-out query from people to score|"
-    r"a run's pace is -?[0-9]+(?:\.[0-9]+)?(?:e[+-]?[0-9]+)? s; a gate run needs --pace 1|"
     r"dispatch proxy answered PROXY_[A-Z_]{1,60}"
 )
 

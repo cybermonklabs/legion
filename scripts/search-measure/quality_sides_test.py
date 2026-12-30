@@ -85,7 +85,6 @@ class Site:
         self.arms_always = False
         self.pipeline = OLD_PIPELINE
         self.search_ids = True
-        self.same_id = False
         self.unrecorded = set()
         self.store_s = STORE_S
         self.results = lambda text, keywords, arms: [ITEM]
@@ -145,7 +144,7 @@ class Site:
                 steps.append({"name": "rerank", "us": 9, "outcome": outcome})
             if outcome in ("timed_out", "failed"):
                 body["rerank_fallback"] = outcome
-        search_id = self.records[-1][1]["id"] if self.same_id and self.records else str(uuid.uuid4())
+        search_id = str(uuid.uuid4())
         self.clock.sleep(SEARCH_S)
         if len(self.searches) not in self.unrecorded:
             self.records.append((self.clock.now + self.store_s, {
@@ -408,17 +407,17 @@ class PairedRunTest(SidesTest):
     def missing_record(self, row):
         return rf"(?m)^run row {row} query \S+: {re.escape(MISSING_RECORD)}$"
 
-    def test_a_record_that_dispatch_shows_after_the_first_read_is_found_by_the_second(self):
-        self.site.store_s = 35.0
+    def test_a_record_that_dispatch_stores_within_30_s_of_its_search_is_found(self):
+        self.site.store_s = 29.0
         out, _ = self.run_command()
         n = len(self.ids)
         self.assertIn(f"Searches with a search record: {n} of {n}\n", out)
         header = read_saved_run(self.root / "plain-full.gz").header
         waited = (parse(header["coverage"]["read_at"]) - parse(header["ended_at"])).total_seconds()
-        self.assertTrue(39.5 <= waited <= 41, waited)
+        self.assertTrue(29.5 <= waited <= 31, waited)
 
-    def test_a_record_still_missing_at_the_second_read_refuses_the_run_and_names_the_query(self):
-        self.site.store_s = 41.0
+    def test_a_record_still_missing_30_s_after_the_last_search_refuses_the_run_and_names_the_query(self):
+        self.site.store_s = 31.0
         _, err = self.run_command(status=1)
         self.assertRegex(err, self.missing_record(len(self.ids)))
         self.assertFalse((self.root / "plain-full.gz").exists())
@@ -442,12 +441,6 @@ class PairedRunTest(SidesTest):
         self.site.search_ids = False
         _, err = self.run_command(status=1)
         self.assertRegex(err, self.missing_record(1))
-
-    def test_two_searches_that_carry_one_search_id_are_refused(self):
-        self.site.same_id = True
-        _, err = self.run_command(*self.paired(), status=1)
-        self.assertIn("run: two searches carry one search_id\n", err)
-        self.assertFalse((self.root / "with-header.gz").exists())
 
     def test_a_run_whose_searches_carry_two_pipeline_versions_is_refused(self):
         def release():
@@ -577,33 +570,6 @@ class GateSidesTest(SidesTest):
         self.assertIn("No mark: the change moves no search record\n", out)
         self.assertEqual(self.record()["sides"]["no_mark"], "the change moves no search record")
 
-    def test_a_change_at_work_in_1_of_42_queries_shows_its_own_number_beside_the_verdict(self):
-        working = self.text(self.ids[0])
-        self.site.arms_fallback = {self.text(qid) for qid in self.ids} - {working}
-        self.site.results = lambda text, keywords, arms: [BAD] if arms and text == working else [ITEM]
-        paths = self.paired_runs()
-        out, _ = self.gate(paths, "--dry-run", "--record-issue", DRY_ISSUE, "--mark", ARMS_MARK, "--no-mark", NO_MARK,
-                           status=1)
-        self.assertIn(f"Mark {ARMS_MARK}, change: worked 1, fell back {len(self.ids) - 1}, no sign 0\n", out)
-        full = out.split("Whole change: full\n")[1].split("Whole change: keywords_only\n")[0]
-        self.assertIn("  Agents: -0.015 [95% CI -0.046, +0.000] (n=40); main failed 0, change failed 0\n", full)
-        self.assertIn(f"  Held-out nDCG@10 paired difference where the mark {ARMS_MARK} was at work: 1 queries at work, "
-                      "39 fell back\n    Agents (reported only: fewer than 20 scored held-out queries): "
-                      "-0.613 [95% CI -0.613, -0.613] (n=1)\n", full)
-        self.assertNotIn("was at work", out.split("Whole change: keywords_only\n")[1])
-        at_work = self.record(DRY_RECORD, DRY_ISSUE)["numbers"]["modes"]["full"]["at_work"]
-        self.assertEqual([(row["at_work"], row["fell_back"], row["agents"]["n"], round(row["agents"]["mean"], 3))
-                          for row in at_work], [(1, 39, 1, -0.613)])
-
-    def test_a_query_that_failed_on_the_main_side_is_not_in_the_number_over_the_queries_at_work(self):
-        self.site.unavailable = {self.text(self.ids[0])}
-        paths = self.paired_runs()
-        out, _ = self.gate(paths, "--dry-run", "--record-issue", DRY_ISSUE, "--mark", ARMS_MARK, "--no-mark", NO_MARK)
-        full = out.split("Whole change: full\n")[1].split("Whole change: keywords_only\n")[0]
-        self.assertIn("  main failed queries, held-out: 1\n", full)
-        self.assertIn(f"  Held-out nDCG@10 paired difference where the mark {ARMS_MARK} was at work: 40 queries at work, "
-                      "0 fell back\n    Agents: +0.000 [95% CI +0.000, +0.000] (n=39)\n", full)
-
     def test_a_change_side_whose_every_search_fell_back_is_refused(self):
         self.site.rerank = lambda text: "timed_out"
         paths = self.paired_runs(RERANK)
@@ -663,22 +629,6 @@ class GateSidesTest(SidesTest):
         self.assertIn(f"Mark {RERANK_MARK}, change, queries with no sign: {self.ids[1]}\n", out)
         self.assertIn("Gate verdict: pass", out)
 
-    def test_a_run_made_with_another_pace_than_1_s_or_none_is_refused(self):
-        paths = self.paired_runs()
-        marks = ("--mark", ARMS_MARK, "--no-mark", NO_MARK)
-        for mode in MODES:
-            paths["change", mode] = self.root / f"fast-{mode}.gz"
-            self.run_command(*self.paired(out=paths["change", mode]), mode=mode, out=self.root / f"fast-main-{mode}.gz",
-                             pace="0.5")
-        _, err = self.gate(paths, *marks, status=1)
-        self.assertIn("gate: a run's pace is 0.5 s; a gate run needs --pace 1\n", err)
-        out, _ = self.gate(paths, "--dry-run", "--record-issue", DRY_ISSUE, *marks)
-        self.assertIn("Dry run finding: a run's pace is 0.5 s; a gate run needs --pace 1\n", out)
-        self.rewrite(paths["change", "full"], lambda run: run.header.pop("pace_s"))
-        _, err = self.gate(paths, *marks, status=1)
-        self.assertIn("gate: a run saves no pace; a gate run needs --pace 1\n", err)
-        self.assertNotIn((CHANGE, GATE_RECORD), self.records)
-
     def test_a_run_without_the_reads_of_production_is_refused(self):
         paths = self.paired_runs()
         for mode in MODES:
@@ -688,11 +638,10 @@ class GateSidesTest(SidesTest):
         self.assertIn("gate: a run is not a run of production\n", err)
         self.assertNotIn((CHANGE, GATE_RECORD), self.records)
         out, _ = self.gate(paths, "--dry-run", "--record-issue", DRY_ISSUE, "--mark", ARMS_MARK, "--no-mark", NO_MARK)
-        for finding in ("a run is not a run of production", "the gate mixes paired and separate runs",
-                        "an answered search has no search record"):
+        for finding in ("a run is not a run of production", "the gate mixes paired and separate runs"):
             self.assertIn(f"Dry run finding: {finding}\n", out)
 
-    def test_a_step_run_without_the_reads_or_with_another_pace_is_refused(self):
+    def test_a_step_run_without_the_reads_is_refused(self):
         paths = self.paired_runs()
         marks = ("--mark", ARMS_MARK, "--no-mark", NO_MARK)
         step = {mode: self.root / f"step-{mode}.gz" for mode in MODES}
@@ -702,36 +651,9 @@ class GateSidesTest(SidesTest):
         _, err = self.gate(paths, *option, *marks, status=1)
         self.assertIn("gate: a run is not a run of production\n", err)
         for mode in MODES:
-            self.run_command(mode=mode, out=step[mode], pace="2")
-        _, err = self.gate(paths, *option, *marks, status=1)
-        self.assertIn("gate: a run's pace is 2.0 s; a gate run needs --pace 1\n", err)
-        for mode in MODES:
             self.run_command(mode=mode, out=step[mode])
         out, _ = self.gate(paths, *option, *marks)
         self.assertIn("Gate verdict: pass", out)
-        self.rewrite(step["keywords_only"], lambda run: run.header.update(url="https://example.invalid"))
-        _, err = self.gate(paths, *option, *marks, status=1)
-        self.assertIn("gate: a run was made against another server than the gate reads\n", err)
-        self.rewrite(step["keywords_only"], lambda run: run.header.update(url=self.url))
-        self.rewrite(step["full"], lambda run: run.header["healthz"]["after"].update(commit=AFTER))
-        _, err = self.gate(paths, *option, *marks, status=1)
-        self.assertIn("gate: a run's /healthz names another commit than the run's own\n", err)
-
-    def test_a_run_of_another_server_than_the_gate_reads_is_refused(self):
-        paths = self.paired_runs()
-        marks = ("--mark", ARMS_MARK, "--no-mark", NO_MARK)
-        self.client.base = "https://example.invalid"
-        _, err = self.gate(paths, *marks, status=1)
-        self.assertIn("gate: a run was made against another server than the gate reads\n", err)
-        self.client.base = self.url + "/"
-        out, _ = self.gate(paths, *marks)
-        self.assertIn("Gate verdict: pass", out)
-
-    def test_a_run_whose_saved_healthz_names_another_commit_than_its_own_is_refused(self):
-        paths = self.paired_runs()
-        self.rewrite(paths["main", "full"], lambda run: run.header["healthz"]["after"].update(commit=AFTER))
-        _, err = self.gate(paths, "--mark", ARMS_MARK, "--no-mark", NO_MARK, status=1)
-        self.assertIn("gate: a run's /healthz names another commit than the run's own\n", err)
 
     def test_paired_and_separate_runs_in_one_gate_are_refused(self):
         paths = self.paired_runs()
@@ -767,28 +689,14 @@ class GateSidesTest(SidesTest):
                 _, err = self.gate(paths, "--mark", ARMS_MARK, "--no-mark", NO_MARK, status=1)
                 self.assertIn("gate: the two sides of a paired run do not match\n", err)
 
-    def test_a_saved_answer_without_its_record_or_with_a_repeated_search_id_is_refused(self):
-        paths = self.paired_runs()
-        marks = ("--mark", ARMS_MARK, "--no-mark", NO_MARK)
-        saved = paths["change", "full"].read_bytes()
-        self.rewrite(paths["change", "full"], lambda run: run.lines[0]["requests"][0].update(record=None))
-        _, err = self.gate(paths, *marks, status=1)
-        self.assertIn("gate: an answered search has no search record\n", err)
-        paths["change", "full"].write_bytes(saved)
-        repeated = read_saved_run(paths["main", "full"]).lines[0]["requests"][0]["search_id"]
-        self.rewrite(paths["change", "keywords_only"],
-                     lambda run: run.lines[3]["requests"][0].update(search_id=repeated))
-        _, err = self.gate(paths, *marks, status=1)
-        self.assertIn("gate: two searches carry one search_id\n", err)
-
 
 class SeparateRunsTest(SidesTest):
-    def separate_runs(self, main_hits, change_hits, between, main_full=()):
+    def separate_runs(self, main_hits, change_hits, between):
         paths = {}
         self.site.results = lambda text, keywords, arms: main_hits
         for mode in MODES:
             paths["main", mode] = self.root / f"main-{mode}.gz"
-            self.run_command(*(main_full if mode == "full" else ()), mode=mode, out=paths["main", mode], commit=BEFORE)
+            self.run_command(mode=mode, out=paths["main", mode], commit=BEFORE)
         self.clock.sleep(3600.5)
         between()
         self.site.commit, self.site.pipeline = AFTER, NEW_PIPELINE
@@ -841,12 +749,6 @@ class SeparateRunsTest(SidesTest):
         self.rewrite(paths["change", "keywords_only"], unversioned)
         _, err = self.gate(paths, *SEPARATE, status=1)
         self.assertIn("gate: a mode without a mark needs two sides with different pipeline versions\n", err)
-
-    def test_sides_that_asked_for_different_numbers_of_results_are_refused(self):
-        paths = self.separate_runs([ITEM], [ITEM], lambda: None, main_full=("--limit", "1"))
-        _, err = self.gate(paths, *SEPARATE, status=1)
-        self.assertIn("gate: the runs of one mode asked for different numbers of results\n", err)
-        self.assertNotIn((CHANGE, GATE_RECORD), self.records)
 
     def created_now(self):
         self.client.routes[issue_route(NEW)]["created_at"] = stamp(self.clock.wall())

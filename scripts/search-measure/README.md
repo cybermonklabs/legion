@@ -22,9 +22,9 @@ python3 scripts/search-measure/score_set.py gate --issue ACME-2 --commit "$BUILD
 A gate run scores runs of production.
 `run --commit` takes the commit that production's `/healthz` names.
 It saves the server's address and reads `/healthz` directly before its first search and directly after its last.
-Dispatch stores each search's record in the background within 30 s and does not try again, so the run reads the records 30 s after its last search, and once more 10 s later if an answered search has none.
+Dispatch stores each search's record after its answer and gives up after 30 s, so the run reads the records once, 30 s after its last search.
 Then it reads the search coverage, and saves those reads with each answer's `search_id`.
-It refuses a run when either `/healthz` read names another commit, when two searches carry one `search_id`, when an answered search has no search record at the second read (it names the query's row), when its searches carry more than one `pipeline_version`, when the coverage names no `total`, or when an item has lacked a current vector since before its first search.
+It refuses a run when either `/healthz` read names another commit, when an answered search has no search record (it names the query's row), when its searches carry more than one `pipeline_version`, when the coverage names no `total`, or when an item has lacked a current vector since before its first search.
 
 `--mark MODE:KIND=VALUE` names what a search record of one mode shows when the change is at work: a shape that ends in a value (`full:shape-ends=+vectors`) or a step of that name (`full:step=rerank`).
 `--mark` is repeatable.
@@ -103,7 +103,7 @@ CHANGE_ISSUE=ACME-2 RECORD_ISSUE=ACME-3 AIMS=(--aim short --aim question)
    ```
 
 4. Make the paired run of each mode, one directly after the other.
-   A mode asks each of the 472 queries twice at one search a second, about 25 minutes, then reads the search records 30 s and 40 s after its last search.
+   A mode asks each of the 472 queries twice at one search a second, about 25 minutes, then reads the search records 30 s after its last search.
 
    ```bash
    for mode in full keywords_only; do

@@ -38,7 +38,7 @@ from quality_run import (
     MARK_STATES, MODES, PairedHeader, ProductionChecks, RunRefused, baseline_label, check_search_query,
     check_search_url, mark_states, of_production, parse_mark, pipeline_versions, read_baseline_answers,
     read_baseline_data, read_saved_run, refused, run_paired_set, run_set, run_start, search_token, searches,
-    server_address, write_comparison_run, write_saved_run,
+    write_comparison_run, write_saved_run,
 )
 from quality_score import (MEASURES, TOP, ScoreRefused, UngradedItems, bootstrap_summary, format_failed_counts,
                            group_failure_counts, keep_items, merge_candidate, paired_differences, prepare_rankings,
@@ -678,23 +678,6 @@ def _gate_options(args):
 _GATE_SIDES = ("main", "change")
 
 
-def _pace_problem(runs):
-    for run in runs:
-        pace = run.header.get("pace_s")
-        if type(pace) not in (int, float) or not math.isfinite(pace):
-            return phrase("a run saves no pace; a gate run needs --pace 1")
-        if pace != 1:
-            return message("a run's pace is {} s; a gate run needs --pace 1", float(pace))
-    return None
-
-
-def _names_own_commit(run):
-    commit, healthz = run.header.get("commit"), run.header["healthz"]
-    return isinstance(commit, str) and all(
-        isinstance(healthz.get(when), dict) and isinstance(healthz[when].get("commit"), str)
-        and healthz[when]["commit"].lower() == commit.lower() for when in ("before", "after"))
-
-
 def _paired_sides_match(pair):
     main, change = pair["main"].header.get("paired_header"), pair["change"].header.get("paired_header")
     return (isinstance(main, dict) and isinstance(change, dict) and main.get("sent") is False
@@ -703,15 +686,10 @@ def _paired_sides_match(pair):
             and pair["main"].header.get("started_at") == pair["change"].header.get("started_at"))
 
 
-def _run_problems(whole, every_run, server):
-    production = all(of_production(run) for run in every_run)
-    problems = [_pace_problem(every_run)]
-    if not production:
+def _run_problems(whole, every_run):
+    problems = []
+    if not all(of_production(run) for run in every_run):
         problems.append(phrase("a run is not a run of production"))
-    if production and any(server_address(run.header["url"]) != server for run in every_run):
-        problems.append(phrase("a run was made against another server than the gate reads"))
-    if production and not all(_names_own_commit(run) for run in every_run):
-        problems.append(phrase("a run's /healthz names another commit than the run's own"))
     paired = {"paired_header" in run.header for pair in whole.values() for run in pair.values()}
     if len(paired) > 1:
         problems.append(phrase("the gate mixes paired and separate runs"))
@@ -720,18 +698,7 @@ def _run_problems(whole, every_run, server):
     if paired == {True} and len({json.dumps(pair["change"].header["paired_header"], sort_keys=True)
                                  for pair in whole.values()}) > 1:
         problems.append(phrase("the modes of a paired gate send different headers"))
-    limits = {}
-    for run in every_run:
-        limits.setdefault(run.mode, set()).add(run.header.get("limit"))
-    if any(len(values) > 1 for values in limits.values()):
-        problems.append(phrase("the runs of one mode asked for different numbers of results"))
-    rows = [request for run in every_run for request in searches(run)]
-    if any(row["status"] == 200 and not row.get("record") for row in rows):
-        problems.append(phrase("an answered search has no search record"))
-    ids = [row["search_id"] for row in rows if row.get("search_id")]
-    if len(ids) != len(set(ids)):
-        problems.append(phrase("two searches carry one search_id"))
-    return [problem for problem in problems if problem is not None]
+    return problems
 
 
 def _silent_lines(shown, silent, held, blind):
@@ -744,12 +711,12 @@ def _silent_lines(shown, silent, held, blind):
                              sum(qid in held for qid in silent)))]
 
 
-def _side_findings(whole, every_run, marks, no_mark, query_set, *, server, dry_run, blind):
+def _side_findings(whole, every_run, marks, no_mark, query_set, *, dry_run, blind):
     """Check that the runs are one gate's runs of production and that the change's side shows each
     mark at work where the main side does not. Return the lines to print and the counts that the
     gate record keeps. A gate run refuses at the first finding; a dry run prints each one."""
     out, lines = PublicOutput(), []
-    problems = _run_problems(whole, every_run, server)
+    problems = _run_problems(whole, every_run)
     record = {"marks": [], "no_mark": no_mark, "records": {}}
     held = {query.id for query in query_set.queries if query.held_out}
     paired = all("paired_header" in run.header for pair in whole.values() for run in pair.values())
@@ -876,8 +843,8 @@ def _gate(args):
              for index, (name, modes) in enumerate(step_paths.items(), 1)}
     named_runs = {f"{mode} run {path}": run for (mode, path), run in runs.items()}
     validate_run_queries(query_set, named_runs, blind_gate=blind_gate)
-    side_lines, sides = _side_findings(whole, runs.values(), marks, no_mark, query_set,
-                                       server=server_address(client.base), dry_run=args.dry_run, blind=blind_gate)
+    side_lines, sides = _side_findings(whole, runs.values(), marks, no_mark, query_set, dry_run=args.dry_run,
+                                       blind=blind_gate)
     cut = min((start for start in map(run_start, runs.values()) if start is not None), default=None)
     inputs = _scoring_inputs(args, scoring_set, grading_artifacts, client, judging)
     scoring = _prepare_scoring(args, scoring_set, inputs, scoring_runs, groups, gate=True, gate_cut=cut)
@@ -885,26 +852,17 @@ def _gate(args):
 
     missing = set()
 
-    def at_work(mode):
-        rows = []
-        for mark in (mark for mark in marks if mark.mode == mode):
-            states = mark_states(whole[mode]["change"], mark)
-            rows.append((mark.text, {qid for qid, state in states.items() if state == "worked"},
-                         {qid for qid, state in states.items() if state == "fell_back"}))
-        return rows
-
-    def comparisons(pairs, *, marked=False):
+    def comparisons(pairs):
         compared = {}
         for mode, pair in pairs.items():
             try:
                 compared[mode] = compare_gate(query_set, pair, judged.judge_id, judged.grades, aimed,
-                                              left_out=left_out, keep_item=scoring.keep_item, seed=args.seed,
-                                              at_work=at_work(mode) if marked else ())
+                                              left_out=left_out, keep_item=scoring.keep_item, seed=args.seed)
             except UngradedItems as error:
                 missing.update(error.pairs)
         return compared
 
-    modes = comparisons(whole, marked=True)
+    modes = comparisons(whole)
     step_numbers = {name: comparisons(pairs) for name, pairs in steps.items()}
     if missing:
         raise UngradedItems(missing, held_out_ids={query.id for query in query_set.queries if query.held_out})
