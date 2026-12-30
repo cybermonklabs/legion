@@ -111,7 +111,7 @@ Yjs updates commute, so admitted appends from different processes converge once 
 Every process, whatever its roles, keeps a NATS connection of its own for rooms, and seals what it sends there under a key derived from `DISPATCH_SIGNING_KEY`.
 A process drops a room message that none of its keys opens, or that was sealed more than a minute ahead of its own clock or behind it.
 No save waits for the bus: a process publishes once the commit has returned, through a bounded queue that drops what does not fit.
-A browser's edit from a room behind a compaction is usually still accepted, because the fold keeps every item the edit builds on.
+A browser's edit from a room behind a compaction is usually still accepted, because the fold keeps the id of every item and all live content, so what the edit builds on is still there.
 
 - **Edits.**
   A browser's append offers its stored rows to the other processes on the bus; an API write, a settlement, a prune, a rebuild and a history delete announce the new head and generation there.

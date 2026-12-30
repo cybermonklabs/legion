@@ -285,9 +285,11 @@ The three share one module, which pins their dependency versions, and one image;
   A process takes a document from another owner only when that owner has no responder on the bus; a timeout, or a lost connection of its own, does not show that the owner is gone.
   Shutdown reserves time within its caller's deadline for ownership release and the final bus flush, and stops new ownership takes before releasing held claims.
 
-- A rebuild without a bus connection refuses a document whose owner is this process, because a remote browser may have been missed.
+- A process that cannot reach the room bus refuses to rebuild a document that it owns, because it can have missed a browser on another process.
+  A server that runs without NATS has no other process, so it rebuilds a document that it owns.
   A document without an owner may be rebuilt.
-  A question about what other processes hold of a document waits for the document's owner alone, and a process that is the owner asks nobody.
+
+- A question about what other processes hold of a document waits for the document's owner alone, and a process that is the owner asks nobody.
   The owner also reports a browser that it hears, through awareness, on another process, and a rebuild is refused while one is there.
   A rebuild also refuses a browser heard by the process making the request, even when that process does not own the document.
   A holds question carries the ownership fence its asker read, so a late question releases no later claim.
