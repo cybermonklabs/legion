@@ -24,6 +24,7 @@ import {
 import {
   change,
   endSent,
+  type Follows,
   heartbeat,
   isHostAsked,
   newFollows,
@@ -1323,14 +1324,29 @@ test("RI1: new-rights sign-in repeats on changed without a host change until sto
   expect(nextList(state, 0)).toBeUndefined();
 });
 
+test("rule 13: an answer of another log ends the question for a number of the old one, so a number of the new log asks anew", () => {
+  const start = send(remembered(hostList()));
+  const named = heartbeat(
+    start.state,
+    start.state,
+    knownMail({ log_id: "l1", list_seq: (start.call.base?.list_seq ?? 0n) + 1n })
+  );
+  const moved = saved(takeAnswer(named, start.call, changed(list(8, [], "l2")), 0, () => 0));
+  const again = send(moved);
+  const newer = heartbeat(again.state, again.state, knownMail({ log_id: "l2", list_seq: 10n }));
+  const done = saved(takeAnswer(newer, again.call, stored(list(9, [], "l2")), 0, () => 0));
+  expect(nextList(done, 0)).toMatchObject({ base: { log_id: "l2", list_seq: 9n }, start: false });
+});
+
 test("rule 13: a second number that comes while the question for the first is out asks nothing more", () => {
   const beat = (state: Follows, list_seq: bigint | null) =>
     heartbeat(state, state, knownMail({ log_id: "l1", list_seq }));
-  for (const second of [4n, null]) {
-    const asked = send(beat(signed(), 3n));
+  for (const second of [20n, null]) {
+    const asked = send(beat(signed(), 12n));
     const next = beat(asked.state, second);
-    const answered = takeAnswer(next, asked.call, changed(list(6)), 0, () => 0);
-    expect(nextList(saved(answered), 0)).toBeUndefined();
+    const answered = saved(takeAnswer(next, asked.call, changed(list(16)), 0, () => 0));
+    expect(answered.base?.list_seq).toBe(16n);
+    expect(nextList(answered, 0)).toBeUndefined();
   }
 });
 
