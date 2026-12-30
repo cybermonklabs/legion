@@ -19,7 +19,6 @@
 ["TestAnOrphanedDocumentNodeIsStatedGoneUnderItsRemoval"]	300
 ["TestAnOrphanedNodesLineNamesItsAddressWhole"]	300
 ["TestCensusCountsEveryNodeThatIsNotGone"]	300
-["TestConcurrentReparentAndAncestorAssertLeavePriorityMembersEqualToTheWalk"]	300
 ["TestConcurrentWritesLeaveIssueResolvedEqualToTheWalk"]	300
 ["TestDelegatedCommentOwnerCensusAndSizing"]	300
 ["TestEachIncompleteLineNamesItsCureAndTheBackfillCuresAnUnscopedNode"]	300
