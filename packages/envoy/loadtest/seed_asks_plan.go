@@ -7,7 +7,7 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
 const (
@@ -63,7 +63,7 @@ func (a *plannedAsk) writeRequests() int {
 	return n
 }
 
-func (a *plannedAsk) overCap() bool { return a.question > asks.InputUnits }
+func (a *plannedAsk) overCap() bool { return a.question > asking.MaxQuestionUnits }
 
 type plannedCommentThread struct {
 	count        rankedCount

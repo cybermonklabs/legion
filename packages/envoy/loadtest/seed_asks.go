@@ -18,8 +18,8 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
 func runSeedAsks(args []string) error {
@@ -111,7 +111,7 @@ func runSeedAsks(args []string) error {
 	}
 	if overCap > 0 {
 		if _, err := exec.LookPath(*dispatchSeed); err != nil {
-			return fmt.Errorf("the plan holds %d questions over the create's cap of %d UTF-16 units, which --dispatch-seed stores; nothing was written: %w", overCap, asks.InputUnits, err)
+			return fmt.Errorf("the plan holds %d questions over the create's cap of %d UTF-16 units, which --dispatch-seed stores; nothing was written: %w", overCap, asking.MaxQuestionUnits, err)
 		}
 	}
 	if *preview {
@@ -383,7 +383,7 @@ type seedAskWrite struct {
 func (s askSeedWriter) writeAsk(ctx context.Context, owner string, p *plannedAsk) (seedWrittenAsk, error) {
 	var opened seedAskWrite
 	question := seedText(p.question, 0)
-	created, overCap := dispatchtext.HeadUnits16(question, asks.InputUnits)
+	created, overCap := dispatchtext.HeadUnits16(question, asking.MaxQuestionUnits)
 	if err := s.request(ctx, "POST", owner+"/asks", who{}, map[string]any{"question": created, "options": []map[string]string{{"label": seedAnswerOption}}}, &opened); err != nil {
 		return seedWrittenAsk{}, err
 	}

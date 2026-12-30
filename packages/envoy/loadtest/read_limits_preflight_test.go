@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -23,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -135,7 +135,7 @@ func TestTheReadLimitsPreflightPassesOnARealDispatch(t *testing.T) {
 	var stored int
 	if err := database.Pool.QueryRow(t.Context(), `
 		select count(*) from asks a join events e on e.type = 'ask.opened' and e.payload->>'id' = a.id::text
-		where length(e.payload->>'question') > $1`, asks.InputUnits).Scan(&stored); err != nil || stored == 0 {
+		where length(e.payload->>'question') > $1`, asking.MaxQuestionUnits).Scan(&stored); err != nil || stored == 0 {
 		t.Fatalf("seed stored %d asks whose opened question is over the create cap, want some; %v", stored, err)
 	}
 	overCap, err := database.Pool.Query(t.Context(), `
@@ -147,7 +147,7 @@ func TestTheReadLimitsPreflightPassesOnARealDispatch(t *testing.T) {
 		from asks a join events e on e.type = 'ask.opened' and e.payload->>'id' = a.id::text
 		left join artifacts ar on ar.id = a.artifact_id
 		left join ask_block_state s on s.ask_id = a.id
-		where length(e.payload->>'question') > $1`, asks.InputUnits)
+		where length(e.payload->>'question') > $1`, asking.MaxQuestionUnits)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -282,7 +282,7 @@ func preflightFixtureCensus() asksCensus {
 			"reader_threads_inbox": distribution(1, 1), "reader_threads_unread": distribution(0, 1),
 			"reader_threads_dismissed": distribution(1, seedDismissBatch+1),
 			"comment_body_bytes":       distribution(240), "ask_reply_body_bytes": distribution(100), "thread_body_bytes": distribution(240),
-			"ask_question_bytes": distribution(100, asks.InputUnits+500), "answer_text_bytes": distribution(90), "answer_bytes": distribution(220),
+			"ask_question_bytes": distribution(100, asking.MaxQuestionUnits+500), "answer_text_bytes": distribution(90), "answer_bytes": distribution(220),
 		},
 		Open:       censusOpenAsks{Total: 2, Human: 1, Agent: 1, People: 2, Projects: 1},
 		Largest:    censusLargestBytes{Ask: 500, Comment: 480, Issue: 600, Inbox: 650, Reader: 450},
