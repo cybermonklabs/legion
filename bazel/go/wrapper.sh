@@ -218,6 +218,7 @@ status_file=${TEST_TMPDIR:-$outputs}/.go-case-status-$$
 log=$outputs/inner.log
 tee_status=0
 (
+  trap : TERM
   status=0
   run_inner "$@" || status=$?
   printf '%s\n' "$status" > "$status_file"
