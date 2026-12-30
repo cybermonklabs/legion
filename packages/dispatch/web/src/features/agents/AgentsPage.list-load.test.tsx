@@ -17,13 +17,13 @@ function agent(name: string): Agent {
   return {
     capabilities: ["aside", "btw", "steer"],
     dir: `/work/${name.toLowerCase()}`,
+    host: "build-host",
     last_activity: new Date().toISOString(),
     last_seen: Date.now(),
-    machine: "build-host",
+    machine_id: "build-host",
     open_asks: 0,
     roles: [],
     session_id: `${name.toLowerCase()}-session`,
-    started_at: Date.now(),
     state: "live",
     title: name,
   };
@@ -46,7 +46,7 @@ afterEach(() => {
   for (const spy of spies) spy.mockRestore();
 });
 
-test("an open row whose conversation code does not load says so in its own place, and its message, the rows and a selection stay", async () => {
+test("the page asks for the conversation code before a row opens, and an open row whose code does not load says so in its own place, and its message, the rows and a selection stay", async () => {
   const user = userEvent.setup();
   render(
     <MemoryRouter initialEntries={["/agents"]}>
@@ -62,6 +62,7 @@ test("an open row whose conversation code does not load says so in its own place
     .getByRole("heading", { name: "Planner" })
     .closest<HTMLElement>("article");
   if (row === null) throw new Error("no row for Planner");
+  expect(resilience.importWhenOnline).toHaveBeenCalledTimes(1);
   const reviewer = within(list).getByRole("checkbox", { name: "Select Reviewer for broadcast" });
   await user.click(reviewer);
   await user.click(within(row).getByRole("button", { name: "Planner" }));
