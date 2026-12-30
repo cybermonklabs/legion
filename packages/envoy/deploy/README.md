@@ -457,7 +457,7 @@ If the auth service does not yet grant a listener's read, the listener fails clo
 Once the bucket exists, a rolling update of a listener reads it at once, and listener releases keep the order "Contract discipline" in `docs/kubernetes/contract-discipline.md` sets for envelope changes.
 A listener that connects as a static NATS user (`NATS_NKEY_SEED` or `NATS_NKEY_SEED_FILE`) reads no bucket, treats no project as private, and needs none of the steps.
 A Dispatch that connects as one writes no bucket and logs `dispatch: the private-projects bucket is not written` once at start.
-A listener with `ENVOY_NO_SESSION_CONSUMER_GRANT=true`, the one beside Dispatch, reads no bucket either: it takes no broker token, which the setting refuses beside `ENVOY_AGENT_SECRETS_URL`, and relays no session.
+A listener with `ENVOY_NO_SESSION_CONSUMER_GRANT=true`, the one beside Dispatch, reads no bucket either: it takes no broker token, which the setting refuses beside `ENVOY_AGENT_SECRETS_URL`, relays no session, and takes no role send from the role service.
 
 ### Stored privacy answer
 
