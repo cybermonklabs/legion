@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"time"
 
@@ -55,7 +56,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		kv := s.kv()
 		read := kv.Get
 		if fromLeader {
-			read = func(key string) (nats.KeyValueEntry, error) { return kv.GetFromLeader(ctx, key) }
+			read = func(key string) (nats.KeyValueEntry, error) { return kv.GetListedFromLeader(ctx, key) }
 		}
 		entry, err := kvCall(ctx, s.logger, s.nextRewatch(), func() (nats.KeyValueEntry, error) { return read(key) })
 		if !fromLeader {
@@ -210,6 +211,30 @@ func (s *Store) digestOf(runs []projectedRun) string {
 		}
 	}
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+func (s *Store) reportHash(st State) string {
+	merges := map[checkRunID]bool{}
+	for run := range st.eachRun() {
+		if run.CheckRunID > 0 && s.mergeRun(run) {
+			merges[run.CheckRunID] = true
+		}
+	}
+	st.Checks, st.ChecksByApp, st.Runs = maps.Clone(st.Checks), maps.Clone(st.ChecksByApp), maps.Clone(st.Runs)
+	maps.DeleteFunc(st.Checks, func(_ string, run Check) bool { return merges[run.CheckRunID] })
+	for name, runs := range st.ChecksByApp {
+		st.ChecksByApp[name] = maps.Clone(runs)
+		maps.DeleteFunc(st.ChecksByApp[name], func(app string, run AppRun) bool {
+			return merges[run.CheckRunID] || s.mergeRun(Check{Name: name, AppID: app})
+		})
+	}
+	for name, runs := range st.Runs {
+		st.Runs[name] = slices.DeleteFunc(slices.Clone(runs), func(run Check) bool { return merges[run.CheckRunID] })
+	}
+	st.RepositoryID, st.RepositoryNodeID = "", ""
+	data, _ := json.Marshal(settledSummary(st))
+	digest := sha256.Sum256(data)
+	return hex.EncodeToString(digest[:])
 }
 
 func (s *Store) unmerged(st State, ids []checkRunID) []checkRunID {
@@ -510,5 +535,5 @@ var lastingKVErrors = []error{
 	nats.ErrAuthorization, nats.ErrAuthExpired, nats.ErrPermissionViolation,
 	nats.ErrBucketNotFound,
 	nats.ErrJetStreamNotEnabled, nats.ErrJetStreamNotEnabledForAccount,
-	nats.ErrMaxPayload, bus.ErrRefused,
+	nats.ErrMaxPayload, bus.ErrRefused, bus.ErrUnreadableSubject,
 }

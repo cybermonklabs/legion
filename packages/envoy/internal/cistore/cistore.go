@@ -864,7 +864,7 @@ func (w *Writer) recordOtherSpellings(ctx context.Context, head contracts.CIHead
 		if key == own {
 			continue
 		}
-		entry, err := kvwatch.ReadListed(ctx, s.kv(), key)
+		entry, err := s.kv().GetListedFromLeader(ctx, key)
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			continue
 		}
@@ -1022,7 +1022,7 @@ type Carriage struct {
 //
 // The listener keys a record by the repository as each webhook spells it, so one head can have a
 // record under each spelling of its repository's name that differs in case alone. CarriesHead
-// reads every one of them (headKeys, then a read of each from the stream's leader, kvwatch.ReadListed),
+// reads every one of them (headKeys, then a read of each from the stream's leader, bus.KeyValue.GetListedFromLeader),
 // never only the key of the spelling it was asked, and answers the latest put among those that
 // carry the head, so an older record under the asked spelling does not hide a newer one under
 // another. It reads the bucket and never a cache, so it answers from what the bucket holds rather
@@ -1117,7 +1117,7 @@ func (w *Writer) CarriesHead(owner, repo, number, sha string) (Carriage, error) 
 }
 
 func leaderRecord(ctx context.Context, kv bus.KeyValue, key string) (State, time.Time, uint64, bool, error) {
-	entry, err := kvwatch.ReadListed(ctx, kv, key)
+	entry, err := kv.GetListedFromLeader(ctx, key)
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return State{}, time.Time{}, 0, false, nil
 	}
@@ -1209,8 +1209,9 @@ func (r HeadRecord) ShortReruns(verdictApp string) map[string]string {
 }
 
 // ReadHead reads the bucket's record of one head under the key of the spelling it is asked alone
-// (Key(owner, repo, number, sha)), with one KV Get, and for a stopped record the stream identity
-// and then the record again from the leader (CarriesHead), and answers what CarriesHead leaves out
+// (Key(owner, repo, number, sha)), with one KV Get, from the leader where that finds none
+// (ReadHeadFromLeader), and for a stopped record the stream identity and then the record again from
+// the leader (CarriesHead), and answers what CarriesHead leaves out
 // (HeadRecord): whether the bucket holds a record under the key at all (Found), which tells a
 // missing record from one that carries nothing, the record's snapshot (HeadRecord.Snapshot) and
 // whether it waits on an end (HeadRecord.WaitsOnAnEnd). Its Carriage is what that one record says
@@ -1225,6 +1226,9 @@ func (w *Writer) ReadHead(owner, repo, number, sha string) (HeadRecord, error) {
 	kv := w.store.kv()
 	entry, err := kv.Get(key)
 	eventline.APIError("Writer.ReadHead", "DIRECT.GET", err)
+	if errors.Is(err, nats.ErrKeyNotFound) {
+		return w.ReadHeadFromLeader(owner, repo, number, sha)
+	}
 	return w.readHead(key, entry, err)
 }
 
@@ -1233,7 +1237,7 @@ func (w *Writer) ReadHeadFromLeader(owner, repo, number, sha string) (HeadRecord
 	key := Key(owner, repo, number, sha)
 	read, cancel := w.store.clock.WithTimeout(context.Background(), RecordWait)
 	defer cancel()
-	entry, err := w.store.kv().GetFromLeader(read, key)
+	entry, err := w.store.kv().GetListedFromLeader(read, key)
 	return w.readHead(key, entry, err)
 }
 
@@ -1258,7 +1262,7 @@ func (w *Writer) readHead(key string, entry nats.KeyValueEntry, err error) (Head
 	if err != nil {
 		return HeadRecord{}, err
 	}
-	entry, err = kv.GetFromLeader(read, key)
+	entry, err = kv.GetListedFromLeader(read, key)
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return HeadRecord{}, nil
 	}
@@ -1306,7 +1310,7 @@ func (w *Writer) HasRecord(ctx context.Context, owner, repo, number, sha string)
 		return false, time.Time{}, err
 	}
 	for _, key := range keys {
-		entry, err := kvwatch.ReadListed(ctx, kv, key)
+		entry, err := kv.GetListedFromLeader(ctx, key)
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			continue
 		}
@@ -3075,10 +3079,10 @@ func (s *Store) ClaimStillHeld(key string, generation uint64, hash, claimID stri
 // staleBefore, which the caller reads from the claim's window (claimWindow). It is a
 // compare-and-swap on the durable record, not the cache snapshot, and takes the claim only where
 // the record is still at that generation and hashes to that snapshot, unsettled and due at now
-// (due). It preserves the claim's ID, generation, hash and Verify, so a request with that same
-// nonempty ID and generation still stands for it (ask). It rejects a legacy claim or one whose ID
-// an older writer dropped. ReclaimSettlement must first move that record's generation so an
-// earlier holder that checks only generation and hash can no longer publish or change its claim.
+// (due). It preserves the claim's ID, generation, hash and Verify, so the successor can recover
+// the same prepared publication or use the same verify request (ask). It rejects a legacy claim
+// or one whose ID an older writer dropped. ReclaimSettlement first moves the generation to fence
+// a holder that checks only generation and hash.
 // For an identified claim, takeover writes a ClaimedAt later than the one it replaces.
 // The earlier holder's later reads refuse it (ClaimStillHeld, refreshClaim, stopVerify).
 // A publication already authorized can still finish after the takeover; ReleaseClaim and
@@ -3155,9 +3159,17 @@ func (s *Store) ReleaseClaim(key string, generation uint64, claimID string, clai
 // read moved no generation, so the mark re-arms the record to include that run in another
 // settlement. Only an already-verified snapshot can settle again without a verify request.
 func (s *Store) MarkSettled(key string, published State) (bool, error) {
+	return s.markSettled(key, published, settlementPublication{})
+}
+
+func (s *Store) markSettled(key string, published State, publication settlementPublication) (bool, error) {
 	generation := published.Generation
 	if published.Claim == nil || published.Claim.Generation != generation {
 		return false, nil
+	}
+	window := publication.MergeWindowHash
+	if publication.revision == 0 {
+		window = s.mergeWindowHash(published)
 	}
 	_, marked, err := s.casState(key, func(state *State) (bool, error) {
 		if !state.Claim.sameHolder(published.Claim.ID, generation, published.Claim.ClaimedAt) {
@@ -3171,7 +3183,7 @@ func (s *Store) MarkSettled(key string, published State) (bool, error) {
 			} else {
 				state.unverify()
 			}
-			if s.mergeWindowResult(currentRuns(*state)) != s.mergeWindowResult(currentRuns(published)) {
+			if s.mergeWindowHash(*state) != window {
 				rearm(state)
 			}
 		}
@@ -3195,14 +3207,26 @@ func (s *Store) mergeWindowResult(current []projectedRun) windowResult {
 	return newest
 }
 
+func (s *Store) mergeWindowHash(st State) string {
+	result := s.mergeWindowResult(currentRuns(st))
+	if result == (windowResult{}) {
+		return ""
+	}
+	digest := sha256.Sum256(fmt.Appendf(nil, "%d %q %q", result.id, result.status, result.conclusion))
+	return hex.EncodeToString(digest[:])
+}
+
 type windowResult struct {
 	id                 checkRunID
 	status, conclusion string
 }
 
-func (s *Store) markOverflowed(key string, generation uint64) error {
+func (s *Store) markOverflowed(key string, claim *SettlementClaim) error {
 	_, _, err := s.casState(key, func(state *State) (bool, error) {
-		if state.Overflowed || state.Generation != generation {
+		if state.Overflowed {
+			return false, nil
+		}
+		if claim != nil && (state.Generation != claim.Generation || !state.Claim.sameHolder(claim.ID, claim.Generation, claim.ClaimedAt)) {
 			return false, nil
 		}
 		state.Overflowed = true

@@ -39,23 +39,14 @@ func settlerReader(t *testing.T, conn *natsgo.Conn) *Reader {
 func headKeysCallers(t *testing.T, conn *natsgo.Conn, h head) []headKeysCaller {
 	t.Helper()
 	reader, writer, ctx := settlerReader(t, conn), dispatchWriter(t, conn), testwait.Context(t)
-	return []headKeysCaller{
-		{"Reader.Head", func() error {
-			_, _, err := reader.Head(ctx, h.owner, h.repo, h.number, h.sha)
+	callers := make([]headKeysCaller, 0, len(listedRecordReads))
+	for _, read := range listedRecordReads {
+		callers = append(callers, headKeysCaller{read.name, func() error {
+			_, err := read.read(ctx, reader, writer, h)
 			return err
-		}},
-		{"Writer.CarriesHead", func() error {
-			_, err := writer.CarriesHead(h.owner, h.repo, h.number, h.sha)
-			return err
-		}},
-		{"Writer.HasRecord", func() error {
-			_, _, err := writer.HasRecord(ctx, h.owner, h.repo, h.number, h.sha)
-			return err
-		}},
-		{"Writer.recordOtherSpellings", func() error {
-			return writer.recordOtherSpellings(ctx, State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}.head(), HeadListing{})
-		}},
+		}})
 	}
+	return callers
 }
 
 func TestNoReadOfAHeadsRecordsMakesAConsumer(t *testing.T) {

@@ -290,7 +290,8 @@ func TestAHeldHeadNoRunLogsOneLineNamingWhatHoldsIt(t *testing.T) {
 		h := head{"example-org", "example-repo", "48", "5e1d000000000000000000000000000000000008"}
 		r.record(finishedChecks(h)...)
 		r.record(actionsSuites(h)...)
-		if err := r.store.markOverflowed(h.key(), cachedAsStored(t, r.store, h).Generation); err != nil {
+		cachedAsStored(t, r.store, h)
+		if err := r.store.markOverflowed(h.key(), nil); err != nil {
 			t.Fatalf("mark the record overflowed: %v", err)
 		}
 		st := cachedAsStored(t, r.store, h)
