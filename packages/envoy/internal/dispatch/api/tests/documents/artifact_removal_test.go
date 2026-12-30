@@ -187,9 +187,6 @@ func documentMarkEvents(t *testing.T, database *store.Store, eventType, artifact
 	return events
 }
 
-// requireDeleteCheckAsCall asks the capability check whether token may delete the document id
-// names, then sends that DELETE /api/v2/artifacts/{id}, and requires the step to answer as the
-// call answered.
 func requireDeleteCheckAsCall(t *testing.T, rig *testserver.BrokerTokenRig, caller *testserver.BrokerCaller, token, what, id string) (apitest.CapabilityStepForTest, *httptest.ResponseRecorder) {
 	t.Helper()
 	return requireNamedDeleteCheckAsCall(t, rig, caller, token, what, map[string]string{"artifact": id}, id)

@@ -99,8 +99,6 @@ func (s *server) judgePlanReview(ctx context.Context, q core.Queryer, caller cor
 	return nil, planReviewVersionRefusal(ctx, q, artifact.ID, input.Version)
 }
 
-// judgeDocumentRestore answers as restoreArtifact: the actor first, then the flag for the
-// document's project, then what the row of a write of a mark answers.
 func (s *server) judgeDocumentRestore(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
 	if _, err := correctionActorOf(ctx, q, caller.Actor, caller.Human, step.Decoded.Body.(core.ActorInput).Actor, ""); err != nil {
 		return nil, err
@@ -120,9 +118,6 @@ func (s *server) judgeDocumentRestore(ctx context.Context, q core.Queryer, calle
 	return nil, restoreRefusal(restored, true)
 }
 
-// judgeDocumentRemoval answers as deleteArtifactRequest: the flag judgeCallerScopes read picks a
-// marked delete or a permanent removal by the document's project, and the actor of that path is
-// judged before the document's own refusals.
 func (s *server) judgeDocumentRemoval(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
 	flag, _ := ctx.Value(documentDeleteRequestFlagKey{}).(deleteflag.Flag)
 	artifact, loadErr := core.LoadArtifactRowByID(ctx, q, step.Path.PathValue("id"))
@@ -161,8 +156,6 @@ func (s *server) judgeDocumentRemoval(ctx context.Context, q core.Queryer, calle
 	return nil, artifactIsUntouched(ctx, q, removed)
 }
 
-// judgedMarkWrite reads what lockArtifactWrite reads for a write of a mark: the row, and whether
-// the issue of an issue's document is open.
 func judgedMarkWrite(ctx context.Context, q core.Queryer, artifact model.Artifact) (model.Artifact, bool, error) {
 	open := true
 	if artifact.IssueKey != nil {

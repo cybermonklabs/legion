@@ -43,10 +43,6 @@ func (s *server) markedDeleteAllowsCaller(r *http.Request, flag deleteflag.Flag,
 	return r, true
 }
 
-// markedDeleteAdmits says whether flag admits a caller that lacks the person scope to mark the
-// document id names deleted, and answers its whole id. The flag on admits every document, and off
-// or invalid none. A flag for one project admits a document of that project the caller reads.
-// gateCallerScopes and judgeCallerScopes both ask it, so the capability check answers as the gate.
 func (s *server) markedDeleteAdmits(ctx context.Context, q core.Queryer, flag deleteflag.Flag, id string, actor model.Actor, viewer refs.Viewer) (string, bool, error) {
 	if flag.Mode() != "project" {
 		return id, flag.Mode() == "on", nil

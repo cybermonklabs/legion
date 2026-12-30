@@ -67,8 +67,6 @@ func (s *server) judgeCallerScopes(ctx context.Context, q core.Queryer, caller c
 	if facts.Alternative != core.DocumentDeleteRuleForAPI {
 		return layerJudgement{refusal: refusal}, nil
 	}
-	// As gateCallerScopes: the route's judge reads the flag read here, and a caller that lacks the
-	// person scope is admitted where the flag admits the document the path names.
 	flag := s.DocumentDeleteFlag()
 	if refusal != nil {
 		if err := s.findNamedTargets(ctx, q, caller.Viewer, step); err != nil {
