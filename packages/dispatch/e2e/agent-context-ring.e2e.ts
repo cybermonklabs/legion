@@ -4,6 +4,7 @@ import { type FakeSession, setLiveSessions } from "./agents";
 import { dropAgentStreamViewers, publishAgentStreamFrame } from "./api";
 import { modKey } from "./keyboard-palette";
 import { frontLiveView } from "./live-views";
+import { besideTouchTest, onHover, pressedOf44 } from "./mouse-beside-touch";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -152,49 +153,41 @@ test("the context ring draws the session's share, and its panel the tokens and t
 });
 
 // SLOW(>=2s): a live view opened on the session's replay
-test("beside a touch screen the ring at the foot of the pane takes a press over 44 px of height", async ({
-  browser,
-}) => {
-  await setLiveSessions([session(TOUCH_ID, "Touch")]);
-  await publishAgentStreamFrame(
-    TOUCH_ID,
-    replayOf(TOUCH_ID, [
-      settingsFrame(1),
-      commandsFrame(2),
-      turnFrame(3),
-      contextFrame(4, 68_000, 200_000),
-    ]),
-    "replay"
-  );
-  const context = await asUser(browser, "alice", {
-    hasTouch: true,
-    viewport: { height: 900, width: 1920 },
-  });
-  const page = await context.newPage();
-  try {
-    await page.goto(livePath(TOUCH_ID));
-    await expect(contextRing(page)).toContainText("34%");
-    await expect(frontLiveView(page).getByTestId("agent-thinking-picker")).toBeVisible();
-    await expect(frontLiveView(page).getByTestId("agent-settings-notice")).toHaveCount(0);
-    const pressed = await contextRing(page).evaluate((ring) => {
-      const { height, left, top, width } = ring.getBoundingClientRect();
-      const middle = top + height / 2;
-      const takes = (y: number) =>
-        ring.contains(document.elementFromPoint(left + width / 2, y)) ? 1 : 0;
-      let above = 0;
-      let below = 0;
-      for (let by = 0.5; by < 30; by += 1) {
-        above += takes(middle - by);
-        below += takes(middle + by);
-      }
-      return { above, below };
+besideTouchTest(
+  "beside a touch screen the ring at the foot of the pane takes a press over 44 px of height, and a mouse on it gets its fill and its tokens",
+  async ({ baseURL, besideTouch }) => {
+    await setLiveSessions([session(TOUCH_ID, "Touch")]);
+    await publishAgentStreamFrame(
+      TOUCH_ID,
+      replayOf(TOUCH_ID, [
+        settingsFrame(1),
+        commandsFrame(2),
+        turnFrame(3),
+        contextFrame(4, 68_000, 200_000),
+      ]),
+      "replay"
+    );
+    const context = await asUser(besideTouch, "alice", {
+      baseURL,
+      viewport: { height: 900, width: 1920 },
     });
-    expect(pressed.above, "px of the press area over the ring's middle").toBeGreaterThanOrEqual(22);
-    expect(pressed.below, "px of the press area under it").toBeGreaterThanOrEqual(22);
-  } finally {
-    await context.close();
+    const page = await context.newPage();
+    try {
+      await page.goto(livePath(TOUCH_ID));
+      await expect(contextRing(page)).toContainText("34%");
+      await expect(frontLiveView(page).getByTestId("agent-thinking-picker")).toBeVisible();
+      await expect(frontLiveView(page).getByTestId("agent-settings-notice")).toHaveCount(0);
+      const ring = contextRing(page);
+      expect({ ...(await onHover(ring)), pressed: await pressedOf44(ring) }).toEqual({
+        fills: true,
+        pressed: 44,
+        title: "68,000 of 200,000 tokens",
+      });
+    } finally {
+      await context.close();
+    }
   }
-});
+);
 
 // SLOW(>=2s): two live views, each opened on its own session's replay and then waited on for a
 test("a window of zero and a session that published no context frame draw no ring", async ({
