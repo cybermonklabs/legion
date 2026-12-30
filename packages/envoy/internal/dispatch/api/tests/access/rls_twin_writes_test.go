@@ -150,11 +150,11 @@ func twinCases() []twinCase {
 			if status == "done" {
 				reach = `"unmet_blockers": \["PUB-2"\]`
 			}
-			cases = append(cases, twinCase{"B1 " + version, version + " PATCH of an issue with a hidden blocker " + status, waits(status), patch(map[string]any{"title": "Retitled"}), []int{200}, "events", reach})
+			cases = append(cases, twinCase{"B1 PATCH " + version, version + " PATCH of an issue with a hidden blocker " + status, waits(status), patch(map[string]any{"title": "Retitled"}), []int{200}, "events", reach})
 		}
 		cases = append(cases,
 			twinCase{"B1 " + version, version + " POST records the new issue's open blocker", waits("in_progress"), []twinCall{{http.MethodPost, list, map[string]any{"project": "PUB", "title": "Waiting work", "force": true, "blocked_by": []string{"PUB-1"}}}}, []int{201}, "events", `"issue.created".*"unmet_blockers": \["PUB-1"\]`},
-			twinCase{"B1 " + version, version + " PATCH that drops the visible blocker beside a hidden one", waits("in_progress"), patch(map[string]any{"needs_remove": []string{"PUB-2"}}), []int{200}, "events", `"unmet_blockers": \["PRIV-1"\]`},
+			twinCase{"B1 PATCH " + version, version + " PATCH that drops the visible blocker beside a hidden one", waits("in_progress"), patch(map[string]any{"needs_remove": []string{"PUB-2"}}), []int{200}, "events", `"unmet_blockers": \["PRIV-1"\]`},
 			twinCase{"B1 " + version, version + " POST returns the visible holder's hidden blocker decision", func(t *testing.T, d *store.Store) {
 				waits("in_progress")(t, d)
 				apitest.SeedExec(t, d, "only the hidden blocker holds the visible issue", `delete from issue_links where issue_key = 'PUB-1' and kind = 'blocked_by' and target_key = 'PUB-2'`)
@@ -168,7 +168,7 @@ func twinCases() []twinCase {
 			twinCase{"B4 " + version, version + " PATCH that closes and opens it again", held, append(patch(map[string]any{"status": "done"}), patch(map[string]any{"status": "in_progress"})...), []int{200, 200}, "events", `PRIV-1.*issue.eligibility_changed|issue.eligibility_changed.*PRIV-1`},
 		)
 		for _, ref := range []string{"acme/widgets#7", "ACME/Widgets#7", "https://github.com/acme/widgets/pull/7"} {
-			cases = append(cases, twinCase{"B10", version + " POST that imports what a hidden issue holds, as " + ref, func(t *testing.T, d *store.Store) {
+			cases = append(cases, twinCase{"B10 " + version, version + " POST that imports what a hidden issue holds, as " + ref, func(t *testing.T, d *store.Store) {
 				apitest.SeedIssueWriteRow(t, d, "PRIV-1", "", "todo", "B", nil)
 				apitest.SeedExec(t, d, "the hidden issue's link", `insert into issue_external_links (issue_key, url, kind) values ('PRIV-1', 'https://github.com/acme/widgets/pull/7', 'url')`)
 			}, []twinCall{{http.MethodPost, list, map[string]any{"project": "PUB", "external": ref}}}, []int{400}, "", ""})
@@ -197,6 +197,14 @@ func TestAnOutsidersIssueWriteRecordsEveryBlocker(t *testing.T) { storesAsForAFu
 
 func TestAnOutsidersV2IssueWriteRecordsEveryBlocker(t *testing.T) { storesAsForAFullViewer(t, "B1 v2") }
 
+func TestAnOutsidersIssueEditRecordsEveryBlocker(t *testing.T) {
+	storesAsForAFullViewer(t, "B1 PATCH v1")
+}
+
+func TestAnOutsidersV2IssueEditRecordsEveryBlocker(t *testing.T) {
+	storesAsForAFullViewer(t, "B1 PATCH v2")
+}
+
 func TestAnOutsidersIssueWriteMovesEveryRankOrder(t *testing.T) { storesAsForAFullViewer(t, "B2") }
 
 func TestAnOutsidersStopReachesEveryIssueBelow(t *testing.T) { storesAsForAFullViewer(t, "B3 v1") }
@@ -207,7 +215,9 @@ func TestAnOutsidersCloseWakesEveryWaitingIssue(t *testing.T) { storesAsForAFull
 
 func TestAnOutsidersV2CloseWakesEveryWaitingIssue(t *testing.T) { storesAsForAFullViewer(t, "B4 v2") }
 
-func TestAnOutsidersImportFindsEveryHolder(t *testing.T) { storesAsForAFullViewer(t, "B10") }
+func TestAnOutsidersImportFindsEveryHolder(t *testing.T) { storesAsForAFullViewer(t, "B10 v1") }
+
+func TestAnOutsidersV2ImportFindsEveryHolder(t *testing.T) { storesAsForAFullViewer(t, "B10 v2") }
 
 func storesAsForAFullViewer(t *testing.T, row string) {
 	t.Parallel()
@@ -227,7 +237,7 @@ func storesAsForAFullViewer(t *testing.T, row string) {
 				apitest.SeedExec(t, database, "count the seeded issues", `update projects p set next_number = 1 + coalesce((select max(i.number) from issues i where i.project_key = p.key), 0)`)
 				apitest.TakeProjectFromTheReader(t, database, api.ServerDepsForTest(mounted.Served).Events, "PRIV")
 				var before map[string][]string
-				if first || c.row == "B10" {
+				if first || strings.HasPrefix(c.row, "B10 ") {
 					before = twinStored(t, database)
 				}
 				for index, call := range c.calls {
@@ -270,7 +280,7 @@ func storesAsForAFullViewer(t *testing.T, row string) {
 				mounted.AwaitWork(t)
 				apitest.AwaitNoSettlementOwed(t, database)
 				stored, fresh = twinStored(t, database), map[string][]string{}
-				if c.row == "B10" {
+				if strings.HasPrefix(c.row, "B10 ") {
 					for _, table := range []string{"issues", "issue_external_links"} {
 						if !slices.Equal(stored[table], before[table]) {
 							t.Errorf("the refused import by %s changed %s\nbefore: %v\nafter: %v", person, table, before[table], stored[table])
@@ -340,7 +350,7 @@ func storesAsForAFullViewer(t *testing.T, row string) {
 						}
 					}
 				}
-				if c.row == "B10" && (twinCode(answer) != apicode.ExternalProjectMismatch.Name() || twinCode(seen[index]) != apicode.ExternalProjectMismatch.Name()) {
+				if strings.HasPrefix(c.row, "B10 ") && (twinCode(answer) != apicode.ExternalProjectMismatch.Name() || twinCode(seen[index]) != apicode.ExternalProjectMismatch.Name()) {
 					t.Errorf("the outsider reads %s, the full viewer %s; want %s from both", answer, seen[index], apicode.ExternalProjectMismatch.Name())
 				}
 			}
