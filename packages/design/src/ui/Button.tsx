@@ -9,7 +9,7 @@ import { useTooltipsOn } from "./TooltipsOff";
 
 type LinkVariant = "link" | "link-danger";
 type OwnLookVariant = "secondary-compact" | "secondary-small" | LinkVariant;
-export type ButtonVariant = StandardButtonVariant | "plain" | OwnLookVariant;
+export type ButtonVariant = StandardButtonVariant | "plain" | OwnLookVariant | "inline";
 export type TextVariant = "text" | "text-muted" | "text-inherit";
 export type TextCorner = "lg" | "full";
 export type IconButtonVariant = StandardButtonVariant | "secondary-small";
@@ -51,12 +51,14 @@ const CORNER: Readonly<Record<TextCorner, string>> = {
   full: "rounded-full any-pointer-coarse:before:rounded-full",
 };
 
-function isLink(variant: ButtonVariant | TextVariant): variant is LinkVariant {
+function isLink(
+  variant: StandardButtonVariant | "plain" | OwnLookVariant | TextVariant
+): variant is LinkVariant {
   return variant === "link" || variant === "link-danger";
 }
 
 function pressLook(
-  variant: ButtonVariant | TextVariant,
+  variant: StandardButtonVariant | "plain" | OwnLookVariant | TextVariant,
   square: boolean,
   fill: boolean,
   wrap: boolean | "over-a-note"
@@ -86,50 +88,97 @@ export type PressProps = Omit<
   readonly type?: "button" | "submit";
 };
 
-export function PressButton({
-  variant = "secondary",
-  refused,
-  pending = false,
-  square,
-  fill = false,
-  wrap = false,
-  corner,
-  type = "button",
-  onClick,
-  onKeyDown,
-  "aria-describedby": describedBy,
-  title,
-  children,
-  ...props
-}: PressProps &
-  (
+type InlinePresentation =
+  | { readonly presentation: "show-more"; readonly surface?: never }
+  | { readonly presentation: "retry"; readonly surface: "app" | "page" };
+
+type PressButtonProps = Omit<PressProps, "type"> & { readonly children: ReactNode } & (
     | {
         readonly square: true;
         readonly variant?: IconButtonVariant;
         readonly fill?: boolean;
+        readonly presentation?: never;
+        readonly surface?: never;
         readonly wrap?: never;
         readonly corner?: never;
+        readonly type?: "button" | "submit";
       }
     | {
         readonly square: false;
-        readonly variant?: ButtonVariant;
+        readonly variant?: StandardButtonVariant | "plain" | OwnLookVariant;
         readonly fill?: never;
+        readonly presentation?: never;
+        readonly surface?: never;
         readonly wrap?: boolean | "over-a-note";
         readonly corner?: never;
+        readonly type?: "button" | "submit";
       }
     | {
         readonly square: false;
         readonly variant: TextVariant;
         readonly fill?: never;
+        readonly presentation?: never;
+        readonly surface?: never;
         readonly wrap?: never;
         readonly corner?: TextCorner;
+        readonly type?: "button" | "submit";
       }
-  ) & { readonly children: ReactNode }) {
+    | ({
+        readonly square: false;
+        readonly type?: "button";
+        readonly variant: "inline";
+        readonly fill?: never;
+        readonly wrap?: never;
+        readonly corner?: never;
+      } & InlinePresentation)
+  );
+
+const INLINE_RETRY = {
+  app: "font-medium underline aria-disabled:opacity-50 text-link hover:text-link-hover",
+  page: "font-medium underline aria-disabled:opacity-50 text-page-ink hover:text-page-ink hover:underline",
+} as const;
+
+function pressButtonLook(all: PressButtonProps): string {
+  if (all.variant === "inline") {
+    return all.presentation === "show-more"
+      ? "text-xs font-medium underline text-page-muted aria-disabled:opacity-50"
+      : INLINE_RETRY[all.surface];
+  }
+  const look = pressLook(
+    all.variant ?? "secondary",
+    all.square,
+    all.fill ?? false,
+    all.wrap ?? false
+  );
+  return all.corner === undefined ? look : `${look} ${CORNER[all.corner]}`;
+}
+
+export function PressButton(all: PressButtonProps) {
+  const look = pressButtonLook(all);
+  const {
+    variant,
+    presentation,
+    surface,
+    fill,
+    wrap,
+    corner,
+    refused,
+    pending = false,
+    square,
+    type = "button",
+    onClick,
+    onKeyDown,
+    "aria-describedby": describedBy,
+    title,
+    children,
+    ...props
+  } = all;
+  const nativeFocus =
+    variant === "secondary-compact" || variant === "secondary-small" || variant === "inline";
   const ownReasonId = useId();
   const reason = typeof refused === "string" ? { id: ownReasonId, words: refused } : refused;
   const tooltips = useTooltipsOn();
   const held = pending || reason !== undefined;
-  const nativeFocus = variant === "secondary-compact" || variant === "secondary-small";
   const description = [describedBy, reason?.id].filter((id) => id !== undefined).join(" ");
   return (
     <>
@@ -139,8 +188,9 @@ export function PressButton({
         aria-busy={pending || undefined}
         aria-describedby={description === "" ? undefined : description}
         aria-disabled={held || undefined}
-        className={`${pressLook(variant, square, fill, wrap)}${corner === undefined ? "" : ` ${CORNER[corner]}`}`}
+        className={look}
         data-design-focus={nativeFocus ? undefined : ""}
+        data-design-inline={variant === "inline" ? presentation : undefined}
         onClick={(event) => {
           if (held) {
             event.preventDefault();
@@ -201,9 +251,19 @@ export type ButtonProps = PressProps & {
     | { readonly variant: LinkVariant; readonly icon?: never; readonly wrap?: boolean }
   );
 
-export function Button({ children, count, icon, ...props }: ButtonProps) {
+export type InlineButtonProps = Omit<PressProps, "type"> &
+  InlinePresentation & {
+    readonly children: ReactNode;
+    readonly icon?: never;
+    readonly type?: "button";
+    readonly variant: "inline";
+  };
+
+export function Button(props: ButtonProps | InlineButtonProps) {
+  if (props.variant === "inline") return <PressButton {...props} square={false} />;
+  const { children, count, icon, ...press } = props;
   return (
-    <PressButton {...props} square={false}>
+    <PressButton {...press} square={false}>
       {icon === undefined ? null : <Icon name={icon} />}
       {count === undefined ? children : <CountWords count={count} label={children} />}
     </PressButton>

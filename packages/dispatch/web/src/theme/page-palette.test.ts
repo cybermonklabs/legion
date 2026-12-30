@@ -9,10 +9,12 @@ const DESIGN_SRC = join(import.meta.dir, "../../../../design/src");
 const THEME_CSS = readFileSync(join(DESIGN_SRC, "theme.css"), "utf8");
 
 const STAYS_THE_APPS = ["callout-danger-line", "callout-success-line", "focus"];
+const BY_SURFACE = ["link", "link-hover", "page-ink", "page-muted"];
+const STAYS = [...STAYS_THE_APPS, ...BY_SURFACE].sort();
 const PALETTES = [
-  { palette: "page", stays: STAYS_THE_APPS },
-  { palette: "rail", stays: [...STAYS_THE_APPS, "success"] },
-  { palette: "icon-rail", stays: [...STAYS_THE_APPS, "success"] },
+  { palette: "page", stays: STAYS },
+  { palette: "rail", stays: [...STAYS, "success"] },
+  { palette: "icon-rail", stays: [...STAYS, "success"] },
 ];
 
 function packageSources(): Map<string, string> {
@@ -40,7 +42,7 @@ function filesOfMarkedParts(sources: ReadonlyMap<string, string>): Set<string> {
 }
 
 test.each(PALETTES)(
-  "every colour role that a part with the palette's mark reads has a colour of the $palette palette, or is named here as the app's",
+  "every colour role that a part with the palette's mark reads has a colour of the $palette palette, or is named here as the app's or as one the part picks by its surface",
   ({ palette, stays }) => {
     const sources = packageSources();
     const files = filesOfMarkedParts(sources);
