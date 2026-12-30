@@ -1355,6 +1355,47 @@ test("words that cite a requirement this tree does not hold are plain words, wit
   });
 });
 
+test("words already drawn become a link when the row they cite arrives, and plain words again when it goes", async () => {
+  const given = server();
+  const without = given.page.nodes.map((node) =>
+    node.id === IDS.r3
+      ? {
+          ...node,
+          text: `It follows [a rule elsewhere](dispatch://requirement/${ELSEWHERE}) and [the first rule](${R1_ADDRESS}).`,
+          text_tree: undefined,
+        }
+      : node
+  );
+  const arriving = without.flatMap((node) =>
+    node.id === IDS.r3 ? [{ ...node, id: ELSEWHERE, text: "The rule that arrived." }] : []
+  );
+  given.page = { ...given.page, nodes: without };
+  await withTree(given, async ({ client, row, user }) => {
+    const target = `requirement/${ELSEWHERE}`;
+    const reads = async (nodes: typeof without) => {
+      given.page = { ...given.page, nodes };
+      await act(async () => {
+        await client.invalidateQueries({ queryKey: ["conversation-tree", KEY] });
+      });
+    };
+    const links = () =>
+      [...row(R3).querySelectorAll<HTMLElement>('[role="link"], a[href], [tabindex="0"] a')].map(
+        (link) => link.textContent
+      );
+    await pick(user, row(R3));
+    await waitFor(() => expect(links()).toEqual(["the first rule"]));
+    await reads([...without, ...arriving]);
+    await waitFor(() => expect(drawnRows()).toContain(target));
+    await waitFor(() => expect(links()).toEqual(["a rule elsewhere", "the first rule"]));
+    await user.click(within(row(R3)).getByText("a rule elsewhere"));
+    await waitFor(() => expect(row(target).getAttribute("aria-selected")).toBe("true"));
+    await reads(without);
+    await waitFor(() => expect(drawnRows()).not.toContain(target));
+    await waitFor(() => expect(links()).toEqual(["the first rule"]));
+    expect(row(R3).textContent).toContain("a rule elsewhere");
+  });
+});
+
 test("a link to a row inside the zoom keeps the zoom; Enter on a row itself still opens a line under it", async () => {
   const given = server();
   given.page = citingTheFirstRule();
