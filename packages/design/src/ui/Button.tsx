@@ -1,5 +1,5 @@
 import { type ComponentPropsWithRef, type ReactNode, useId } from "react";
-import { buttonLook, isStandard, PLAIN_LOOK, type StandardButtonVariant } from "./button-look";
+import { buttonLook, isStandard, type StandardButtonVariant } from "./button-look";
 import { CONTROL_TARGET } from "./control-size";
 import { Icon } from "./Icon";
 import type { IconName } from "./icons";
@@ -9,7 +9,7 @@ import { useTooltipsOn } from "./TooltipsOff";
 
 type LinkVariant = "link" | "link-danger";
 type OwnLookVariant = "secondary-compact" | "secondary-small" | LinkVariant;
-export type ButtonVariant = StandardButtonVariant | "plain" | OwnLookVariant | "inline";
+export type ButtonVariant = StandardButtonVariant | OwnLookVariant | "inline";
 export type TextVariant = "text" | "text-muted" | "text-inherit";
 export type TextCorner = "lg" | "full";
 export type IconButtonVariant = StandardButtonVariant | "secondary-small";
@@ -52,21 +52,19 @@ const CORNER: Readonly<Record<TextCorner, string>> = {
 };
 
 function isLink(
-  variant: StandardButtonVariant | "plain" | OwnLookVariant | TextVariant
+  variant: StandardButtonVariant | OwnLookVariant | TextVariant
 ): variant is LinkVariant {
   return variant === "link" || variant === "link-danger";
 }
 
 function pressLook(
-  variant: StandardButtonVariant | "plain" | OwnLookVariant | TextVariant,
+  variant: StandardButtonVariant | OwnLookVariant | TextVariant,
   square: boolean,
-  fill: boolean,
   wrap: boolean | "over-a-note"
 ): string {
-  if (variant === "plain" || isStandard(variant)) {
-    const look = variant === "plain" ? PLAIN_LOOK : buttonLook(variant, square, fill);
+  if (isStandard(variant)) {
     const wraps = wrap === "over-a-note" ? WRAPS_OVER_A_NOTE : WRAPS;
-    return `${look}${wrap ? ` ${wraps}` : ""}`;
+    return `${buttonLook(variant, square)}${wrap ? ` ${wraps}` : ""}`;
   }
   if (isLink(variant)) return `${TEXT_LINK} ${wrap ? LINK_WRAPS : LINK_FITS} ${LINK_TONE[variant]}`;
   return OWN_LOOK[variant];
@@ -96,7 +94,6 @@ type PressButtonProps = Omit<PressProps, "type"> & { readonly children: ReactNod
     | {
         readonly square: true;
         readonly variant?: IconButtonVariant;
-        readonly fill?: boolean;
         readonly presentation?: never;
         readonly surface?: never;
         readonly wrap?: never;
@@ -105,8 +102,7 @@ type PressButtonProps = Omit<PressProps, "type"> & { readonly children: ReactNod
       }
     | {
         readonly square: false;
-        readonly variant?: StandardButtonVariant | "plain" | OwnLookVariant;
-        readonly fill?: never;
+        readonly variant?: StandardButtonVariant | OwnLookVariant;
         readonly presentation?: never;
         readonly surface?: never;
         readonly wrap?: boolean | "over-a-note";
@@ -116,7 +112,6 @@ type PressButtonProps = Omit<PressProps, "type"> & { readonly children: ReactNod
     | {
         readonly square: false;
         readonly variant: TextVariant;
-        readonly fill?: never;
         readonly presentation?: never;
         readonly surface?: never;
         readonly wrap?: never;
@@ -127,7 +122,6 @@ type PressButtonProps = Omit<PressProps, "type"> & { readonly children: ReactNod
         readonly square: false;
         readonly type?: "button";
         readonly variant: "inline";
-        readonly fill?: never;
         readonly wrap?: never;
         readonly corner?: never;
       } & InlinePresentation)
@@ -144,12 +138,7 @@ function pressButtonLook(all: PressButtonProps): string {
       ? "text-xs font-medium underline text-page-muted aria-disabled:opacity-50"
       : INLINE_RETRY[all.surface];
   }
-  const look = pressLook(
-    all.variant ?? "secondary",
-    all.square,
-    all.fill ?? false,
-    all.wrap ?? false
-  );
+  const look = pressLook(all.variant ?? "secondary", all.square, all.wrap ?? false);
   return all.corner === undefined ? look : `${look} ${CORNER[all.corner]}`;
 }
 
@@ -159,7 +148,6 @@ export function PressButton(all: PressButtonProps) {
     variant,
     presentation,
     surface,
-    fill,
     wrap,
     corner,
     refused,
@@ -243,7 +231,7 @@ export type ButtonProps = PressProps & {
   readonly count?: ButtonCount;
 } & (
     | {
-        readonly variant?: StandardButtonVariant | "plain";
+        readonly variant?: StandardButtonVariant;
         readonly icon?: IconName;
         readonly wrap?: boolean;
       }
