@@ -214,6 +214,7 @@ func runtimeInactiveFault(action string, journalled bool) runtimeControl {
 	}
 	code += `token, _ := gitHub.RepositoryToken(context.Background(), ` + strconv.Quote(runtimeOwner) + `, ` + strconv.Quote(runtimeName) + `)` + "\n"
 	code += `request, _ := http.NewRequest(` + strconv.Quote(method) + `, ` + base + "+" + strconv.Quote(path) + `, strings.NewReader(` + strconv.Quote(body) + `))` + "\n"
+	code += `request.Header.Set("Authorization", "Bearer "+token)` + "\n"
 	code += `response, _ := http.DefaultClient.Do(request); if response != nil { response.Body.Close() }` + "\n"
 	return runtimeControl{"inactive", "", "server", []runtimeMutation{
 		{"packages/envoy/cmd/dispatch/merge_bot.go", `"log/slog"`, "\"log/slog\"\n\"net/http\"\n\"strings\""},
@@ -779,8 +780,8 @@ func runtimeInactive(t *testing.T) {
 			}
 			h.assert("recorder-sees-test-write", "c-staging-runtime", nil, visible, visible)
 			testwait.Until(t, "the configured window to evaluate", func() (withOutput[string], bool) {
-				out := h.process.Output.String()
-				return readWith(out, h.process.Output), strings.Contains(out, "merge window pass") && strings.Contains(out, "heads=3")
+				pass := logLine("dispatch: merge window pass", "heads", "3")
+				return readWith("no line of "+pass.String()+" yet", h.process.Output), h.process.loggedLine(pass)
 			})
 			if mode == "print" {
 				var recorded string

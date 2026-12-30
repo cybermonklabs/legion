@@ -131,8 +131,10 @@ AGENT_SECRETS_MACHINE_* / AGENT_SECRETS_POOL_* settings reads them from
                              CA directory, a Go program by those, its own roots and its CA
                              directories; any other value refuses such a release
   OMP_SESSION_ID             the agent session the broker names and notifies if a pending request
-                             expires; falls back to ENVOY_SESSION_ID, then CLAUDE_CODE_SESSION_ID,
-                             so a harness that sets one of those instead still names its session
+                             expires, where the broker identity records no session of its own, as
+                             a sign-in on this machine does not; falls back to ENVOY_SESSION_ID,
+                             then CLAUDE_CODE_SESSION_ID, so a harness that sets one of those
+                             instead still names its session
   AGENT_SECRETS_PERSON       which person a session acts for, where more than one has signed in
                              on this machine with agent-secrets login; with one sign-in it is
                              that person, and with more and this unset every form that needs a
@@ -660,7 +662,10 @@ func cmdKeygen(args []string, stdout, stderr io.Writer) int {
 
 const renewTestSecondVar = "AGENT_SECRETS_RENEW_TEST_SECOND"
 
-var renewTestSecondAllowed = false
+// Only the test binary sets this linker input. Host Go builds use renew_test_unit.go.
+var renewTestSecondFlag string
+
+var renewTestSecondAllowed = renewTestSecondFlag == "enabled"
 
 func renewModel(signIn bool) (leasetime.Model, error) {
 	raw := os.Getenv(renewTestSecondVar)
@@ -1165,6 +1170,7 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 
 	var files airlockFiles
 	if values.Airlock != nil {
+		released.proxyUser = airlockCommandUser()
 		if files, err = prepareProxyTrustForCommand(environ, released, values.Airlock, *grantID, values.ExpiresAt, stderr); err != nil {
 			fmt.Fprintf(stderr, "agent-secrets: %v; nothing was run\n", err)
 			var refused *releaseRefusal

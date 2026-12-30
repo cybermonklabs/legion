@@ -90,7 +90,8 @@ func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bo
 	}
 	return specs{
 		stateDir: cfg.StateDir, project: p.project, instructions: p.instructions, copies: p.instructionsCopies, planGuidance: p.planGuidance, secrets: p.secrets, prompts: p.prompts,
-		models: cfg.ListedModels(), planRole: planRole,
+		modelKeyCommand: cfg.ModelKeyCommand,
+		models:          cfg.ListedModels(), planRole: planRole,
 		identity: p.identityAs, knownIdentity: p.knownIdentity, repository: p.launchRepository, owner: p.owner, log: log,
 		appOwners:   p.appOwners,
 		designSteps: cfg.Gates.Steps(), productionCheck: cfg.Projects[cfg.Project].ProductionCheck,

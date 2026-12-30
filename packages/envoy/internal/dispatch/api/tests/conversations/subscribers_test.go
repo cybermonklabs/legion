@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -1943,7 +1944,7 @@ func TestARemovalNeedsAProvenSessionOrAPerson(t *testing.T) {
 			if read.Code != http.StatusOK {
 				t.Fatalf("read the followers: status=%d body=%s", read.Code, read.Body.String())
 			}
-			return slices.Contains(apitest.FollowerSessions(apitest.DecodeBody[api.AskFollowersReadForTest](t, read).Followers), session)
+			return slices.Contains(apitest.FollowerSessions(apitest.DecodeBody[askroutes.AskFollowersRead](t, read).Followers), session)
 		}
 		follow := func(t *testing.T) {
 			t.Helper()
@@ -2138,6 +2139,44 @@ func TestUnsubscribeIssueSessionTakesAsSessionsOwnRemovalAndRefusesAnothers(t *t
 	}
 	if calls := hiddenRemovals() - before; calls != 0 {
 		t.Fatalf("the refused removals of a token listing no project at %s reached the listener %d times, want none", hiddenKey, calls)
+	}
+}
+
+type askedDirectory struct {
+	envoy.Directory
+	askers []envoy.Asker
+}
+
+func (d *askedDirectory) Unsubscribe(ctx context.Context, sessionID string, topics []string, asker envoy.Asker) ([]string, error) {
+	d.askers = append(d.askers, asker)
+	return d.Directory.Unsubscribe(ctx, sessionID, topics, asker)
+}
+
+func TestARemovalTellsTheDirectoryWhoAsks(t *testing.T) {
+	t.Parallel()
+	envoyURL, listener := testserver.NewFakeListener(t, nil, nil)
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: envoyURL})
+	directory := &askedDirectory{Directory: rig.Served.Deps.Envoy}
+	rig.Served.Deps.Envoy = directory
+	key := testserver.CreateTestIssue(t, rig.Handler, "TEST", "Issue")
+	topics := []string{api.IssueSubscriberBaseForTest(key) + ".>"}
+	listener.Mu.Lock()
+	listener.Interests = map[string][]string{"planner": topics, "watcher": topics}
+	listener.Mu.Unlock()
+	caller := testserver.NewBrokerCaller(t)
+	planner := apitest.LiveNamedToken(caller.Jkt)
+	planner.Session, planner.Projects = "planner", []string{"TEST"}
+	rig.Broker.Says("a-token-of-planner", planner)
+
+	subscribers := "/api/v2/issues/" + key + "/subscribers/"
+	own := rig.Serve(caller.Presenting(t, http.MethodDelete, subscribers+"planner", "a-token-of-planner", nil))
+	person := apitest.DispatchRequest(t, rig.Handler, http.MethodDelete, subscribers+"watcher", nil, "alice")
+	if own.Code != http.StatusAccepted || person.Code != http.StatusAccepted {
+		t.Fatalf("planner's own removal: status=%d body=%s; a person's: status=%d body=%s; want 202 each",
+			own.Code, own.Body.String(), person.Code, person.Body.String())
+	}
+	if want := []envoy.Asker{{SessionID: "planner"}, {}}; !slices.Equal(directory.askers, want) {
+		t.Fatalf("the directory was told the askers %+v, want planner and then a person: %+v", directory.askers, want)
 	}
 }
 

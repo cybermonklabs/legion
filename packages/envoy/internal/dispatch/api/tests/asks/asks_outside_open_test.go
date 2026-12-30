@@ -183,18 +183,49 @@ func TestEachListKeepsItsOwnTestOfOpenWhereAnAsksRowAndNodeDisagree(t *testing.T
 	}
 }
 
+func TestTheAsksAboutOneDocumentAreListedByTheStateTheirNodesHold(t *testing.T) {
+	t.Parallel()
+	rig := newOutsideRig(t)
+	issue := apitest.CreateOutsideIssue(t, rig.handler, "ABOUT", "Questions about the spec", "The quick brown fox.\n")
+	names := map[string]string{}
+	ask := func(name, quote string) string {
+		id := apitest.DecodeBody[apitest.OutsideAsk](t, apitest.OutsideSession(apitest.OutsideOddsSession).Must(t, rig.handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/asks",
+			map[string]any{"question": "Why " + quote + "?", "anchor": map[string]any{"artifact": "spec", "quote": quote}}, http.StatusCreated)).ID
+		names[id] = name
+		return id
+	}
+	openRow, openNode := ask("open row", "quick"), ask("open node", "brown")
+	apitest.OutsidePerson("alice").Must(t, rig.handler, http.MethodPut, "/api/v2/asks/"+openNode+"/state",
+		map[string]any{"state": "answered", "text": "Answered.", "expected_edited_at": nil}, http.StatusOK)
+	apitest.PutAsksAtOdds(t, rig.database, openNode, openRow)
+
+	for state, want := range map[string][]string{"open": {"open node"}, "answered": {"open row"}, "all": {"open row", "open node"}} {
+		var listed []string
+		for _, held := range apitest.OutsideRead[[]apitest.OutsideAsk](t, rig.handler, "/api/v1/issues/"+issue.Key+"/asks?state="+state+"&document="+issue.Spec) {
+			listed = append(listed, names[held.ID])
+		}
+		if !slices.Equal(listed, want) {
+			t.Errorf("the %s asks about the spec are %q, want %q", state, listed, want)
+		}
+	}
+}
+
 func TestAPriorityCountsTheAsksOpenInTheirRows(t *testing.T) {
 	t.Parallel()
 	rig := newOutsideRig(t)
 	seeded := apitest.SeedAsksAtOdds(t, rig.handler, rig.database, "ODDS")
-	issues := map[string]string{"open-in-row": seeded.OpenRow.Issue.Key, "open-in-node": seeded.OpenNode.Issue.Key}
+	closing := apitest.CreateOutsideIssue(t, rig.handler, "ODDS", "An open ask on an issue that closes", "A spec.\n")
+	apitest.OutsideSession(apitest.OutsideOddsSession).Must(t, rig.handler, http.MethodPost, "/api/v2/issues/"+closing.Key+"/asks", map[string]any{"question": "Which way?"}, http.StatusCreated)
+	issues := map[string]string{"open-in-row": seeded.OpenRow.Issue.Key, "open-in-node": seeded.OpenNode.Issue.Key, "closed": closing.Key}
 	for priority, key := range issues {
 		apitest.CreateTestPriority(t, rig.handler, map[string]any{"id": priority, "title": priority, "owner": "alice"}, "alice")
 		apitest.OutsidePerson("alice").Must(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+key,
 			map[string]any{"advances": []string{priority}, "advances_revision": apitest.ReadTestIssue(t, rig.handler, key).AdvancesRevision}, http.StatusOK)
 	}
+	apitest.CloseOverItsOpenAsk(t, rig.database, closing.Key)
 	want := map[string]int{
-		"the issue under open-in-row": 1, "the issue under open-in-node": 0, "the priority open-in-row": 1, "the priority open-in-node": 0,
+		"the issue under open-in-row": 1, "the issue under open-in-node": 0, "the issue under closed": 0,
+		"the priority open-in-row": 1, "the priority open-in-node": 0, "the priority closed": 0,
 	}
 	counts := map[string]int{}
 	for priority, key := range issues {
@@ -306,6 +337,74 @@ func TestEachWriteKeepsItsOwnTestOfOpenWhereAnAsksRowAndNodeDisagree(t *testing.
 		}
 		if told := events[len(events)-1].Payload.ThreadLogins; apitest.AsJSON(t, told) != apitest.AsJSON(t, move.told) {
 			t.Errorf("the issue's own event of the move to %s names %q, want %q", move.status, told, move.told)
+		}
+	}
+}
+
+// Of asks whose issues have one priority, those that wait on a person come first, and then the one
+// that was asked or replied to last.
+func TestTheAsksOfV2ComeByTurnThenByTheirLastReply(t *testing.T) {
+	t.Parallel()
+	rig := newOutsideRig(t, withOutsideListener(t))
+	alice, session := apitest.OutsidePerson("alice"), apitest.OutsideSession(apitest.OutsideOddsSession)
+	issue := apitest.CreateOutsideIssue(t, rig.handler, "TURN", "Four questions", "A spec.\n").Key
+	ids := map[string]string{}
+	for _, name := range []string{"first", "second", "third", "fourth"} {
+		ids[name] = apitest.DecodeBody[apitest.OutsideAsk](t, session.Must(t, rig.handler, http.MethodPost, "/api/v2/issues/"+issue+"/asks",
+			map[string]any{"question": "The " + name + " question?"}, http.StatusCreated)).ID
+	}
+	for _, name := range []string{"second", "first"} {
+		alice.Must(t, rig.handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
+			map[string]any{"ask_id": ids[name], "body": "What does it cost?"}, http.StatusCreated)
+	}
+
+	want := []string{ids["fourth"], ids["third"], ids["first"], ids["second"]}
+	for _, sorted := range []struct {
+		query      string
+		descending bool
+		from, to   int
+	}{
+		{"", false, 0, 4}, {"&sort=-priority", true, 0, 4},
+		{"&limit=2", false, 0, 2}, {"&limit=2&offset=2", false, 2, 4}, {"&sort=-priority&limit=2", true, 0, 2},
+		{"&waiting_on=none&limit=2", false, 0, 0},
+	} {
+		var got []string
+		for _, ask := range apitest.OutsideRead[apitest.OutsideAskPage](t, rig.handler, "/api/v2/asks?project=TURN"+sorted.query).Items {
+			got = append(got, ask.ID)
+		}
+		order := slices.Clone(want)
+		if sorted.descending {
+			slices.Reverse(order)
+		}
+		if order = order[sorted.from:sorted.to]; !slices.Equal(got, order) {
+			t.Errorf("GET /api/v2/asks?project=TURN%s lists %v, want %v", sorted.query, got, order)
+		}
+	}
+}
+
+func TestTheOpenQuestionsOfASpecLeaveOutTheAnsweredOnes(t *testing.T) {
+	t.Parallel()
+	rig := newOutsideRig(t)
+	issue := apitest.CreateOutsideIssue(t, rig.handler, "SPEC", "A spec with questions",
+		"A spec.\n\n"+apitest.OutsideAskBlock("asked", "Which way?")+"\n"+apitest.OutsideAskBlock("answered", "How far?")+"\n"+apitest.OutsideAskBlock("resolved", "How soon?"))
+	rig.Settle(t, issue.Spec)
+	asks := apitest.OutsideAsksOf(t, rig.handler, issue.Key, "open")
+	for block, ended := range map[string]map[string]any{
+		"answered": {"state": "answered", "text": "Two miles.", "expected_edited_at": nil},
+		"resolved": {"state": "resolved", "reason": "Found out."},
+	} {
+		apitest.OutsidePerson("alice").Must(t, rig.handler, http.MethodPut, "/api/v2/asks/"+apitest.OutsideAskOfBlock(t, asks, block).ID+"/state", ended, http.StatusOK)
+	}
+	rig.Settle(t, issue.Spec)
+	for _, target := range []string{"/api/v1/issues/" + issue.Key + "/decisions", "/api/v2/issues/" + issue.Key + "/decisions?include=open_questions"} {
+		var listed []string
+		for _, ask := range apitest.OutsideRead[struct {
+			OpenQuestions []apitest.OutsideAsk `json:"open_questions"`
+		}](t, rig.handler, target).OpenQuestions {
+			listed = append(listed, ask.Question)
+		}
+		if want := []string{"Which way?"}; !slices.Equal(listed, want) {
+			t.Errorf("GET %s lists the open questions %q, want %q", target, listed, want)
 		}
 	}
 }

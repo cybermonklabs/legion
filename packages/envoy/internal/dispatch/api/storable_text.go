@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/nuljson"
@@ -24,7 +25,7 @@ func (s *server) refuseUnstorableParameters(pattern string, handler http.Handler
 	}
 }
 
-func unstorableParameter(r *http.Request, wildcards []string) *core.ApiError {
+func unstorableParameter(r *http.Request, wildcards []string) *apicode.Refused {
 	for _, wildcard := range wildcards {
 		if refusal := core.UnstorableText("path parameter "+wildcard, r.PathValue(wildcard)); refusal != nil {
 			return refusal
@@ -33,7 +34,7 @@ func unstorableParameter(r *http.Request, wildcards []string) *core.ApiError {
 	return unstorableQuery(r.URL.RawQuery)
 }
 
-func unstorableQuery(raw string) *core.ApiError {
+func unstorableQuery(raw string) *apicode.Refused {
 	if strings.IndexByte(raw, '%') < 0 && text.Storable(raw) {
 		return nil
 	}

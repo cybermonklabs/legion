@@ -12,6 +12,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
 type ProjectControllerInput struct {
@@ -37,16 +39,20 @@ func projectStatusControllerMatches(ctx context.Context, q Queryer, writer Issue
 	return projectControllerMatches(ctx, q, writer, project, controllerStatusSessionSelect)
 }
 
-func lockProjectStatusControllerMatch(ctx context.Context, tx pgx.Tx, writer IssueWriter, project string) (bool, error) {
-	return projectControllerMatches(ctx, tx, writer, project, controllerStatusSessionSelect+` for share`)
+func lockProjectStatusControllerMatch(ctx context.Context, q Queryer, writer IssueWriter, project string) (bool, error) {
+	return projectControllerMatches(ctx, q, writer, project, controllerStatusSessionSelect+` for share`)
 }
 
 func projectP0ControllerMatches(ctx context.Context, q Queryer, writer IssueWriter, project string) (bool, error) {
 	return projectControllerMatches(ctx, q, writer, project, controllerP0SessionSelect)
 }
 
-func LockProjectP0ControllerMatch(ctx context.Context, tx pgx.Tx, project, session string) (bool, error) {
-	return queryProjectControllerMatch(ctx, tx, controllerP0SessionSelect+` for share`, project, session)
+func LockProjectP0ControllerMatch(ctx context.Context, q Queryer, project, session string) (bool, error) {
+	return queryProjectControllerMatch(ctx, q, controllerP0SessionSelect+` for share`, project, session)
+}
+
+func readProjectP0ControllerMatch(ctx context.Context, q Queryer, project, session string) (bool, error) {
+	return queryProjectControllerMatch(ctx, q, controllerP0SessionSelect, project, session)
 }
 
 func projectControllerMatches(ctx context.Context, q Queryer, writer IssueWriter, project, statement string) (bool, error) {
@@ -110,7 +116,7 @@ func controllerSessionInput(r *http.Request, field string, raw json.RawMessage) 
 		return nil, false
 	}
 	if session != nil {
-		WarnOfALoneCR(r, field, *session)
+		apiform.WarnLoneCR(r.Context(), field, *session)
 		trimmed := strings.TrimSpace(*session)
 		if trimmed == "" || trimmed != *session {
 			return nil, false

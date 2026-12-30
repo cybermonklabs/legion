@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -133,17 +134,17 @@ func TestFindNodeUnderIssueDecodesTheStoreAddress(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			node, err := api.FindNodeUnderIssue(ctx, pool, test.who, test.key, test.id)
-			var refused *core.ApiErrorForTest
+			var refused *apicode.Refused
 			if !errors.As(err, &refused) {
 				t.Fatalf("FindNodeUnderIssue(%q, %q) = %s %s, %v; want a 404", test.key, test.id, node.Kind, node.ID, err)
 			}
-			var want *core.ApiErrorForTest
+			var want *apicode.Refused
 			if !errors.As(core.NodeNotFoundForTest(test.key, test.id), &want) {
-				t.Fatalf("nodeNotFound(%q, %q) is no apiError", test.key, test.id)
+				t.Fatalf("nodeNotFound(%q, %q) is no apicode.Refused", test.key, test.id)
 			}
-			if core.ApiErrorCodeForTest(refused).V1Status() != http.StatusNotFound || core.ApiErrorCodeForTest(refused).V1Name() != "NOT_FOUND" || core.ApiErrorMessageForTest(refused) != core.ApiErrorMessageForTest(want) {
+			if refused.Code.V1Status() != http.StatusNotFound || refused.Code.V1Name() != "NOT_FOUND" || refused.Message != want.Message {
 				t.Fatalf("FindNodeUnderIssue(%q, %q) refused %d %s %q, want nodeNotFound's 404 NOT_FOUND %q",
-					test.key, test.id, core.ApiErrorCodeForTest(refused).V1Status(), core.ApiErrorCodeForTest(refused).V1Name(), core.ApiErrorMessageForTest(refused), core.ApiErrorMessageForTest(want))
+					test.key, test.id, refused.Code.V1Status(), refused.Code.V1Name(), refused.Message, want.Message)
 			}
 		})
 	}

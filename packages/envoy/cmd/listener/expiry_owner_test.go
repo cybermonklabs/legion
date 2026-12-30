@@ -51,10 +51,10 @@ func TestAFrameThatIsHeldBackUntilItExpiresIsALoss(t *testing.T) {
 	rig.requireOwed(t, "before it is held back", held)
 	clock.advance(privateProjectsStale + time.Second)
 	standIn := rig.attach(t, answerDone)
-	testwait.Eventually(t, "the relay to take the message whose project it cannot judge", func() bool {
-		info, err := rig.consumers.Info(testwait.Context(t), rig.sessionID)
-		return err == nil && info.Delivered.Stream >= held
-	})
+	behind := rig.store(t, rig.inbox())
+	if frame := standIn.receive(t, 1)[0]; frame.seq != behind {
+		t.Fatalf("UNKNOWN: the host was sent the message at %d while the private projects are unread, want only the one at %d", frame.seq, behind)
+	}
 	rig.ageOut(t, held)
 	access.read(t)
 	next := rig.storeProjectMail(t, "INFRA")

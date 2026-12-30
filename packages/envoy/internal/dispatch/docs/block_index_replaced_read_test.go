@@ -71,7 +71,7 @@ func TestAPassThatReadAnUnreadableDocumentLeavesItsReplacementOwed(t *testing.T)
 			if err := row.corrupt(ctx, database, document); err != nil {
 				t.Fatal(err)
 			}
-			if _, _, _, err := service.textWithBlocksAndState(ctx, document); !errors.Is(err, row.reads) {
+			if _, _, _, err := service.indexedRead(ctx, document); !errors.Is(err, row.reads) {
 				t.Fatalf("setup: the document reads %v before its replacement, want %v", err, row.reads)
 			}
 			owe := func() { oweWindows(t, database, document, "the document") }

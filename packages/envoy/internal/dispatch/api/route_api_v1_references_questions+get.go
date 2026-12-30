@@ -1,9 +1,10 @@
 package api
 
 import (
-	"net/http"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"net/http"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
@@ -17,8 +18,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"Sending If-None-Match answers 304 Not Modified with the tag and no body, from one statement over the revision tables, only when it holds the tag of the caller's last answer, alone or in a comma-separated list of at most " +
 		core.RouteDescriptionNumbers.Sprintf("%d", questionMapETagMaxList) +
 		" entity tags compared weakly (RFC 9110 §13.1.2, with `*` read as no field), while no write of the map's document, of a document its copies are read from, of the owner's reply chains, primary spec, copies, removals or node visibility, or of the project's access has been made. A longer list reads the map, which answers 200 with a fresh tag. " +
-		"A tag opens only for the reader, the source, the build and the " + core.DisplayTreesHeader + " variant it was sealed for. Two reads of one state give two tags. " +
-		"The map of an ask, a comment or a message carries Cache-Control: private, max-age=60 and Vary: Cookie on both 200 and 304, so a browser answers a repeat within the minute from its own cache, and only under the sign-in that read it; the map of a document (kind=artifact), which an event refreshes, and every refusal carry no cache header. " +
+		"A tag opens only for the reader, the source, the build and the " + texttrees.Header + " variant it was sealed for. Two reads of one state give two tags. " +
+		"All maps, including kind=artifact, carry Cache-Control: private, no-cache on 200 and 304 so each use revalidates the request's caller. All answers vary on Authorization, Cookie, X-Dispatch-User and X-Goog-IAP-JWT-Assertion, beside their other Vary fields. Caller-bearing refusals carry private, no-store unless they already prohibit storage. " +
 		"GET /api/v2/asks?source=<kind>:<id>, its /api/v2 successor, reads the same map and answers no ETag and no 304. " +
 		"A source whose text belongs to no document - a direct message, an id nothing holds (an ask, comment or message id, or a kind=artifact id prefix; a whole kind=artifact id nothing holds answers [], as above) - and an ask, comment or message source whose document the reader may not see are 404 NOT_FOUND; a kind that is none of the four is 400 INVALID_KIND; a missing id is 400 INVALID_QUERY; an id prefix two sources carry is 409 ID_AMBIGUOUS.",
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
@@ -26,6 +27,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	},
 	Successor:             core.DeletedFor(http.MethodGet, "/asks?source={kind}:{id}"),
 	Read:                  core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
-	Shape:                 core.RouteShape{Status: http.StatusOK, Response: core.ReferenceQuestions{}, Params: referenceQuestionsQuery{}},
+	Shape:                 core.RouteShape{Status: http.StatusOK, Response: displaymodel.ReferenceQuestions{}, Params: referenceQuestionsQuery{}},
 	ResolvesQueryIDPrefix: true,
 })

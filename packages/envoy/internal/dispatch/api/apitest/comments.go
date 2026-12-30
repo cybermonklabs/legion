@@ -25,6 +25,25 @@ func CreateThreadComment(t testing.TB, handler http.Handler, issueKey string, in
 	return DecodeBody[model.Comment](t, response)
 }
 
+func CommentEventTypes(t *testing.T, handler http.Handler, issueKey string) []string {
+	t.Helper()
+	response := DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issueKey+"/events", nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("list events: status=%d body=%s", response.Code, response.Body.String())
+	}
+	var events []struct {
+		Type string `json:"type"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&events); err != nil {
+		t.Fatalf("decode events: %v", err)
+	}
+	types := make([]string, 0, len(events))
+	for _, event := range events {
+		types = append(types, event.Type)
+	}
+	return types
+}
+
 func CountCommentRows(t *testing.T, handler http.Handler, issueKey string) int {
 	t.Helper()
 	response := DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issueKey+"/comments", nil, "alice")
