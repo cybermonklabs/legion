@@ -185,7 +185,8 @@ An earlier listener reads no answer and asks nobody, so it can give a session th
    Dispatch keeps `restricted` while one of the three stands.
    Never write the answer by hand: Dispatch's items would then reach every session that follows their topic.
 
-3. Wait until no role's kept lane [lists a message that it passed over](../ARCHITECTURE.md#invariants).
+3. Start 30 seconds after the answer reads `open`: until then a listener can still go by the `restricted` that it read last and add to a list, while it reports `envoy_privacy_answer_unknown 0`.
+   Wait until no role's kept lane [lists a message that it passed over](../ARCHITECTURE.md#invariants).
    This prints the subject and the list of each lane that has one, `notifications.envoy.kept.cursor.<role>` or, for messages with a keep time of their own, `notifications.envoy.kept.for.<minutes>.cursor.<role>`:
 
    ```sh
@@ -195,7 +196,7 @@ An earlier listener reads no answer and asks nobody, so it can give a session th
    An earlier listener drops that list, and its messages then leave the stream with no delivery and no notice.
    While the answer is `open`, a listener of this release delivers or ends each of them within an hour, or within the keep time that its sender asked for.
 
-4. Roll back the listeners, in any order: both releases can serve one hub while the answer is `open`.
+4. Look at the lists once more, and when no lane has one, roll back the listeners, in any order: both releases can serve one hub while the answer is `open`.
    Leave the bucket and the grants of the [session-access service](../ARCHITECTURE.md#session-access) in place, since a listener of this release holds Dispatch's items without them.
 
 Roll no listener back until every listener reports `envoy_privacy_answer_unknown 0`: one that reports 1 cannot read the answer, and where it last read `restricted` it goes on adding to those lists.

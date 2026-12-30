@@ -261,7 +261,7 @@ Publishing a Dispatch item to an agent subject does not authorize its final deli
 While the stored privacy answer is `restricted`, the listener asks Dispatch at the final relay, and before it forwards a kept role copy, whether the receiving registration's credential may read the item.
 It rejects a verdict if that registration changed during the check.
 An absent or unreadable authorization verdict leaves the durable delivery pending.
-A registration without a recorded credential gets no question, so its items wait until the session registers again.
+A registration without a recorded credential gets no question, so its items wait until the session registers again or claims a role with a broker token.
 The role lane keeps an item under `recipient_withheld` when its current recipient does not qualify, or under `recipient_unread` when the check fails.
 A walk of the lane goes on past a copy that its holder may not have and lists it in the lane's cursor (`passed`, at most 100), and each later walk looks at the listed copies first.
 It lists a copy that nobody can decide about only while the stored answer is `restricted`, or cannot be read and was `restricted` when this listener last read it.
@@ -3788,7 +3788,7 @@ letter's claim does: `expired` or `delivery_mode`, and `_unconfirmed` after it f
 may have reached the holder, so the walk that takes the claim over stores the same notice, with
 the same `forward_unconfirmed`, and a delivery mode refusal is never reported as an expired copy.
 The claim of a copy that the cursor lists as passed over names that end in the copy's own entry
-(`bus.PassedKeptCopy.DeadLetter`), which stays there until the copy leaves the list.
+(`bus.PassedKeptCopy.DeadLetter`), which stays there until the copy leaves the list, or until the walk that wrote it takes it back because the notice was certainly not sent.
 A walk whose forward of a copy fails gives its claim up so the next walk reads the copy at once,
 and where it had taken over another walk's forward claim or its own forward may have been
 stored, the cursor it writes names the copy as one whose forward may have reached the holder
