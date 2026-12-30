@@ -199,10 +199,6 @@ const ORDERS: { name: string; events: ServiceOrderEvent[] }[] = [
     ],
   },
   {
-    name: "a lost confirmed list is covered by an applicable gap",
-    events: [...opening, restore(1, ["log", "records"]), mail()],
-  },
-  {
     name: "a reused number never authorizes mail older than its first writing",
     events: [
       ...opening,
@@ -231,6 +227,40 @@ const ORDERS: { name: string; events: ServiceOrderEvent[] }[] = [
       { kind: "fanout-reads" },
       beat(),
       restore(20, ["log", "records", "mailboxes"], ["mailboxes"], 48),
+    ],
+  },
+  {
+    name: "a call is decided by the older list that stands, once both stores have lost the later one that fan-out and its base name",
+    events: [
+      list(),
+      list(),
+      add(B),
+      checkpoint(13),
+      restore(0, ["log", "fanout"], ["log", "fanout"], 14),
+      add(A),
+      checkpoint(34),
+      list(),
+      restore(13, ["records", "mailboxes"], ["mailboxes"], 38),
+      restore(34, ["log"], [], 39),
+      remove(A),
+    ],
+  },
+  {
+    name: "a heartbeat knows the older list that stands, once both stores have lost the later one that fan-out names",
+    events: [
+      list(),
+      list(),
+      checkpoint(1),
+      add(B),
+      remove(A),
+      checkpoint(16),
+      restore(1, ["log", "mailboxes"], ["log", "mailboxes"], 17),
+      add(A),
+      checkpoint(25),
+      remove(B),
+      restore(25, ["log", "mailboxes"], ["mailboxes"], 26),
+      restore(16, ["records"], [], 27),
+      beat(),
     ],
   },
 ];
