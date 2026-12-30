@@ -95,7 +95,7 @@ func (s *Server) finishRouteRoster(ctx context.Context, roster RouteRoster, fres
 		cache.fetch = fetch
 		if !s.GoReadWorker(func() { s.fetchRouteRoster(s.Lifetime, fetch, now) }) {
 			cache.fetch = nil
-			fetch.roster = RouteRoster{reason: model.RouteReasonUnreachable, err: ErrShuttingDown}
+			fetch.roster = RouteRoster{Reason: model.RouteReasonUnreachable, Err: ErrShuttingDown}
 			close(fetch.done)
 		}
 	}

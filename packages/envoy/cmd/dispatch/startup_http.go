@@ -63,9 +63,7 @@ func (state *startupState) listenWhileStarting() {
 
 func (state *startupState) httpServer(handler http.Handler, observer *accesslog.Observer) *http.Server {
 	server := newHTTPServer(handler, observer, httpanswer.Options{Bounds: httpanswer.Bounds{Whole: state.boot.HTTPWholeAnswerBound}, Metrics: state.met})
-	if state.boot.TestHooksEnabled {
-		server.Handler = accesslog.RecordRequestStart(server.Handler)
-	}
+	server.Handler = recordRequestStarts(server.Handler)
 	return server
 }
 
@@ -187,9 +185,7 @@ func (state *startupState) prepareServer() {
 		}
 	}
 	waitFill := func() { waitForJob(fillStopped) }
-	if boot.CoverageStatementTimeout > 0 {
-		embedqueue.ShortenCoverageBoundForTest(boot.CoverageStatementTimeout)
-	}
+	applyCoverageSettings(boot)
 	countsStopped := runner.startTrackedJob(jobSearchCoverageCounts, func() {
 		embedqueue.RunCounts(ctx, embedqueue.CountsDeps{Store: database, Serving: serving})
 	})
@@ -414,8 +410,6 @@ const announcerStartLine = "dispatch: starting the build announcer"
 
 const deferredIndexBuildLine = "dispatch: applying the deferred index migrations"
 
-const deferredIndexBuildDoneLine = "dispatch: deferred index migration pass ended"
-
 func (state *startupState) startAnnouncer() {
 	slog.Info(announcerStartLine)
 	state.runner.startJob(jobStartupAnnouncer, func() { state.announcer.Run(state.ctx) })
@@ -430,8 +424,6 @@ func (state *startupState) startDeferredIndexMigrations() <-chan struct{} {
 		if err := state.database.MigrateDeferredIndexes(state.ctx); err != nil && state.ctx.Err() == nil {
 			slog.Error("dispatch: apply deferred index migrations", "error", err)
 		}
-		if state.boot.TestHooksEnabled {
-			slog.Info(deferredIndexBuildDoneLine)
-		}
+		logDeferredIndexBuildDone()
 	})
 }
