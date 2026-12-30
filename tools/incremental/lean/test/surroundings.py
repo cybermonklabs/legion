@@ -468,7 +468,7 @@ def peeks(what, steps, acts, **settings):
     """A case in which each module of `acts` reads an output of a later module, and then does this."""
     looks_for = lambda older: {f"Garden/{name}.lean": PEEKS(older) + act for name, act in acts.items()}
     both = also(fill, write("Garden/Late.lean", late("late_two", *acts)), *(write(name, text) for name, text in looks_for("late_one").items()))
-    return Case(what, files(**{"Garden/Late.lean": late("late_one", *acts)}, **looks_for("late_none")), steps(both), first=[fill], lake=False, found_by=("files",), **settings)
+    return Case(what, files(**{"Garden/Late.lean": late("late_one", *acts)}, **looks_for("late_none")), steps(both), first=[fill], lake=False, **{"found_by": ("files",)} | settings)
 
 
 def changes_meanwhile(what, look, was, change, place, because, fault="during", **more):
@@ -842,7 +842,7 @@ CASES = {
         kept=dict.fromkeys(("they do it again", "they do it once more"), ("Garden.A", "Garden.B", "Garden.List")),
         # as in `written-beside`
         lake=False,
-        found_by=("unlooked",),
+        found_by=("unlooked", "all-again"),
     ),
     "lists-and-acts-once": Case(
         "compile-time code lists a directory and then writes or moves a file once, and after it a file comes there that nobody says",
@@ -880,6 +880,7 @@ CASES = {
         kept=dict.fromkeys(("nor now", "the file is gone"), ("Garden.A", "Garden.B", "Garden.List", "Garden.More")),
         # as in `written-beside`
         lake=False,
+        found_by=("all-again",),
         limit=120,
     ),
     "reads-a-later-output": peeks(
@@ -896,6 +897,7 @@ CASES = {
         because=dict.fromkeys(("nothing changes", "nothing changes after it"), {"Garden.Marks": RAN_TWICE, "Garden.Moves": "no question stands for `rename`"}),
         kept=dict.fromkeys(("nothing changes", "nothing changes after it"), ("Garden.A", "Garden.B", "Garden.Peek", "Garden.Late"))
         | dict.fromkeys(("nor now", "nor then"), ("Garden.A", "Garden.B", "Garden.Peek", "Garden.Late", "Garden.Marks")),
+        found_by=("files", "leftover"),
     ),
     # Here the second compile fails, where a build from nothing has only one. That is known, and `leanplug` has to say it.
     "reads-a-later-output-and-fails": peeks(
@@ -1534,6 +1536,8 @@ def main():
     options.of_faults = {fault for name in options.cases or CASES for fault in CASES[name].found_by} if options.faults else set()
     if unknown := options.of_faults - faults.names().keys():
         sys.exit(f"there is no fault {sorted(unknown)}")
+    if unnamed := faults.OF_SURROUNDINGS - {fault for case in CASES.values() for fault in case.found_by}:
+        sys.exit(f"no case names the fault {sorted(unnamed)}, so nothing shows that a case finds it")
     controls = dict(options.control) | {name: f"LEANPLUG_FAULT={name} {options.faults}" for name in sorted(options.of_faults)}
     options.programs = {name: [*LAKE[name], "lake", "build", "-v"] for name in options.lake if name != "none"} | dict(options.program) | controls
     work = pathlib.Path(options.work).resolve()
