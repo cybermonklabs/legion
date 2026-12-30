@@ -396,8 +396,11 @@ func TestCommandBarWritesApprovedChangesOnceTheDatabaseTakesThem(t *testing.T) {
 				end $$`, tc.refused))
 			seedExec(t, w.db, "refuse the first writes", `create trigger refuse_write before insert on going_plan_landings
 				for each row execute function refuse_write()`)
+			logs := &logtest.Buffer{}
 			startChangePlanner(t, w.server, &scriptedDecisions{yes: []string{"op:status"}, picks: map[string]string{"status:" + issue: "done"}}, "",
-				func(agent *goingagent.Agent, _ *AgentListener) { agent.RowTime = tc.rowTime })
+				func(agent *goingagent.Agent, _ *AgentListener) {
+					agent.RowTime, agent.Log = tc.rowTime, slog.New(slog.NewTextHandler(logs, nil))
+				})
 			path := w.ask(t, goingRunInput{Words: "close " + issue, Line: "do"})
 			w.approve(t, path)
 			w.requireRowsDone(t, w.reaches(t, path, "done"), 1)
@@ -408,6 +411,9 @@ func TestCommandBarWritesApprovedChangesOnceTheDatabaseTakesThem(t *testing.T) {
 			}
 			if tries != tc.writes || kills != tc.kills {
 				t.Fatalf("the change took %d writes and %d returns to the queue, want %d and %d", tries, kills, tc.writes, tc.kills)
+			}
+			if refused := logs.Lines("dispatch: end a command-bar run"); refused != "" {
+				t.Fatalf("the server refused an end of the agent's turn: %s", refused)
 			}
 		})
 	}

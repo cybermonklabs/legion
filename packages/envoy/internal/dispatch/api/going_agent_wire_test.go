@@ -58,8 +58,6 @@ func (s *server) agentOf(ctx context.Context) (*goingagent.Agent, *AgentListener
 	return &goingagent.Agent{Wire: listenerWire{a: listener}, Log: s.log(), Instance: "planner"}, listener
 }
 
-// readyToWork says hello for the agent and makes the hold of its leases, as the start of
-// Agent.Run does, so that a test can hand the agent one claimed run without running the loop.
 func readyToWork(t *testing.T, agent *goingagent.Agent) {
 	t.Helper()
 	stopped, stop := context.WithCancel(t.Context())
