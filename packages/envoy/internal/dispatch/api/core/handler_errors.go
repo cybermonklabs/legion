@@ -140,7 +140,7 @@ func refuseFullQueue(w http.ResponseWriter, r *http.Request, refusal error) {
 }
 
 func (s *Server) visibleTurnRefusal(r *http.Request, refused *store.TurnRefusedError) *store.TurnRefusedError {
-	if refused.Owner == (store.Owner{}) {
+	if r != nil || refused.Owner == (store.Owner{}) {
 		return refused
 	}
 	if r != nil {

@@ -2,7 +2,6 @@ cmd/dispatch-seed.(*seedRun).inTransaction
 cmd/dispatch-seed.storeQuestion
 cmd/dispatch.giveProject
 going/eval.WriteSeed
-internal/dispatch/api.(*server).mutateTeamTask
 internal/dispatch/docs.(*DecisionStep).catchUpAsk
 internal/dispatch/docs.(*DecisionStep).restoreIssue
 internal/dispatch/docs.(*Service).SeedStoredVersionForTest
