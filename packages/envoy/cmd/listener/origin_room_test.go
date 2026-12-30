@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"math"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -19,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/session"
-	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -233,79 +231,71 @@ func TestAKeyedSendWithAProjectLeavesItsRoomForTheOriginHeader(t *testing.T) {
 	}
 }
 
-func TestARoleHoldersCopyLeavesRoomAfterItsEpochAndForwardKey(t *testing.T) {
+func TestARoleHoldersCopyLeavesRoomAfterWhatTheRouteAdds(t *testing.T) {
 	t.Parallel()
-	for _, route := range []string{"send", "publish"} {
-		t.Run(route, func(t *testing.T) {
+	for _, row := range []struct {
+		name, route string
+		fields      map[string]any
+		added       func(contracts.Envelope, natsgo.Header) bool
+	}{
+		{"a send, its holder's epoch", "send", nil, func(contracts.Envelope, natsgo.Header) bool { return true }},
+		{"a send, its sender's stamp", "send", map[string]any{"source_session": "ses_room_sender"}, func(item contracts.Envelope, _ natsgo.Header) bool { return item.Sender != nil }},
+		{"a send, its keep's headers", "send", map[string]any{"keep_for": "1h"}, func(_ contracts.Envelope, header natsgo.Header) bool { return header.Get(bus.KeptKeepForHeader) != "" }},
+		{"a publish, its forward's key and headers", "publish", map[string]any{"keep_for": "1h"}, func(_ contracts.Envelope, header natsgo.Header) bool { return header.Get(bus.KeptKeepForHeader) != "" }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			const role, target, limit = "holder-room", "ses_holder_room", sizedCap + native.OriginHeaderRoomBytes
 			rig := newSenderLimitRig(t, bus.WithMaxPayloadCap(limit))
 			useDispatchPrincipal(rig.deps, sizedPrincipal)
 			rig.deps.confirmed = newConfirmedRecord(t)
 			claimRoleFor(t, rig.deps.registry, rig.deps.sessions, target, role, nil)
-			roles, err := rig.harness.client.JS().KeyValue(bus.RoleClaimBucket)
-			if err != nil {
-				t.Fatal(err)
+			held, epoch, err := readRoleClaimHolder(t.Context(), *rig.deps.delivery, role)
+			if err != nil || held != target || epoch == 0 {
+				t.Fatalf("the role's claim names %q at epoch %d (%v), want %s at an epoch", held, epoch, err, target)
 			}
-			entry, err := roles.Get(role)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var claim store.RoleClaim
-			if err := json.Unmarshal(entry.Value(), &claim); err != nil {
-				t.Fatal(err)
-			}
-			claim.GrantID = "9223372036854775807-" + strings.Repeat("a", 32)
-			claim.BoundEpoch, claim.BoundGrantID = math.MaxInt64, claim.GrantID
-			body, err := json.Marshal(claim)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := roles.Update(role, body, entry.Revision()); err != nil {
-				t.Fatal(err)
-			}
-			testwait.Eventually(t, "the holder's widest epoch", func() bool {
-				held, epoch, err := readRoleClaimHolder(t.Context(), *rig.deps.delivery, role)
-				return err == nil && held == target && epoch == math.MaxInt64
-			})
-			fields := map[string]any{"source": "dispatch", "message": "calibration", "idempotency_key": "calibration"}
-			if route == "send" {
+			fields := map[string]any{"source": "dispatch"}
+			if row.route == "send" {
 				fields["target_session"], fields["role"] = target, role
 			} else {
-				fields["topic"], fields["keep_for"] = contracts.RoleTopicPrefix+role, "1h"
+				fields["topic"] = contracts.RoleTopicPrefix + role
 			}
+			maps.Copy(fields, row.fields)
 			send := func(length int, key string) *httptest.ResponseRecorder {
 				request := maps.Clone(fields)
 				request["message"], request["idempotency_key"] = sizedPayload(length), key
-				return inventoryMessageCall(t, rig.mux, route, request, true, sizedPrincipal)
+				return inventoryMessageCall(t, rig.mux, row.route, request, true, sizedPrincipal)
+			}
+			measuredCopy := func() int {
+				t.Helper()
+				stored := inventoryLastStored(t, rig.harness.client, contracts.LegacyAgentSubject(target))
+				var item contracts.Envelope
+				if err := json.Unmarshal(stored.Data, &item); err != nil || item.HolderEpoch == nil || uint64(*item.HolderEpoch) != epoch || !row.added(item, stored.Header) {
+					t.Fatalf("the stored copy %s with headers %v (%v) lacks its holder's epoch %d or what this row adds", stored.Data, stored.Header, err, epoch)
+				}
+				header := maps.Clone(stored.Header)
+				delete(header, originWire)
+				delete(header, natsgo.ExpectedStreamHdr)
+				return inventoryMessageBytes(&natsgo.Msg{Data: stored.Data, Header: header})
 			}
 			const calibration = 300
 			if answer := send(calibration, "calibration"); answer.Code != http.StatusOK {
 				t.Fatalf("calibration: %d %s", answer.Code, answer.Body.String())
 			}
-			subject := contracts.LegacyAgentSubject(target)
-			stored := inventoryLastStored(t, rig.harness.client, subject)
-			var forwarded contracts.Envelope
-			if err := json.Unmarshal(stored.Data, &forwarded); err != nil || forwarded.HolderEpoch == nil || *forwarded.HolderEpoch != math.MaxInt64 {
-				t.Fatalf("calibration did not store the widest epoch: %s (%v)", stored.Data, err)
-			}
-			measured := inventoryMessageBytes(&natsgo.Msg{Data: stored.Data, Header: natsgo.Header{natsgo.MsgIdHdr: stored.Header.Values(natsgo.MsgIdHdr)}})
-			atRoom := calibration + limit - native.OriginHeaderRoomBytes - measured
+			atRoom := calibration + limit - native.OriginHeaderRoomBytes - measuredCopy()
 			before := inventoryStoredCount(t, rig.harness.client, ">")
 			answer := send(atRoom+1, "one-too-big")
 			if answer.Code != http.StatusRequestEntityTooLarge || !strings.Contains(answer.Body.String(), fmt.Sprintf("a message of %d bytes", limit-native.OriginHeaderRoomBytes+1)) {
 				t.Fatalf("one byte past the room: %d %s", answer.Code, answer.Body.String())
 			}
 			if after := inventoryStoredCount(t, rig.harness.client, ">"); after != before {
-				t.Fatalf("oversized %s stored %d messages", route, after-before)
+				t.Fatalf("the refused %s stored %d messages", row.route, after-before)
 			}
 			if answer := send(atRoom, "fits-at-end"); answer.Code != http.StatusOK {
 				t.Fatalf("exact room: %d %s", answer.Code, answer.Body.String())
 			}
-			stored = inventoryLastStored(t, rig.harness.client, subject)
-			measured = inventoryMessageBytes(&natsgo.Msg{Data: stored.Data, Header: natsgo.Header{natsgo.MsgIdHdr: stored.Header.Values(natsgo.MsgIdHdr)}})
-			if measured != limit-native.OriginHeaderRoomBytes {
-				t.Fatalf("stored %s takes %d bytes, want %d and exactly 8 KiB free", route, measured, limit-native.OriginHeaderRoomBytes)
+			if measured := measuredCopy(); measured != limit-native.OriginHeaderRoomBytes {
+				t.Fatalf("the stored copy takes %d bytes, want %d and exactly 8 KiB free", measured, limit-native.OriginHeaderRoomBytes)
 			}
 		})
 	}

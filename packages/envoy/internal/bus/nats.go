@@ -2244,9 +2244,10 @@ func (c *Client) PublishStoredAck(ctx context.Context, subject string, item cont
 }
 
 // PublishSessionCopy stores item on subject, a subject of one session's own, under msgID, and reports
-// whether the stream already held it. It refuses a copy that SessionCopyTooLarge would.
+// whether the stream already held it. It refuses a copy that leaves less than native.OriginHeaderRoomBytes
+// free under the server's max payload.
 func (c *Client) PublishSessionCopy(ctx context.Context, subject string, item contracts.Envelope, msgID string) (duplicate bool, err error) {
-	if err := c.SessionCopyTooLarge(item, msgID); err != nil {
+	if err := c.sessionCopyTooLarge(item, msgIDHeader(msgID)); err != nil {
 		return false, err
 	}
 	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), subject) {

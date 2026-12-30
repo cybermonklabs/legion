@@ -592,15 +592,18 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 			subject := contracts.LegacyAgentSubject(send.holder)
 			attempt, msgID := past.forward(forwarded, send.holder, subject, resolvedAt)
 			attempt.HolderEpoch = envelopeHolderEpoch(send.holderEpoch)
-			if past.msgID == "" && attempt.Source == "dispatch" && refuseTooLargeToPublish(w, d, record, attempt, msgID) {
-				return
-			}
 			keep := past.keep
 			if past.msgID == "" && send.keep {
 				key := sendersKey(item.DedupeKey)
 				keep.Receipt = owedReceipt(role, msgID, key, send.item, retention)
 				if receiptProject != "" {
 					keep.Receipt = bus.KeptReceipt{ID: receiptKeyPrefix + role + "." + msgID, Key: key, Role: role, Project: receiptProject}
+				}
+			}
+			if past.msgID == "" && attempt.Source == "dispatch" {
+				if err := d.client.FirstCopyTooLarge(attempt, msgID, keep); err != nil {
+					send.refused(err)
+					return
 				}
 			}
 			if err := d.client.RelayFrameTooLarge(subject, attempt, msgID, keep); err != nil {

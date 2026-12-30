@@ -491,7 +491,7 @@ func TestStoredKeepHeadersCountTowardThePhysicalPayloadLimit(t *testing.T) {
 	const keepFor = 3 * time.Hour
 	long := func(topic, payload string) contracts.Envelope {
 		item := sizeEnvelope(topic, payload)
-		item.DedupeKey = "dispatch-keep-" + strings.Repeat("k", 300)
+		item.Source, item.DedupeKey = "agent", "agent-keep-"+strings.Repeat("k", 300)
 		return item
 	}
 	ownTopic := "notifications.team.keep-headers"
@@ -830,7 +830,15 @@ func TestAPublishersCopyForASessionLeavesRoomForLaterHeaders(t *testing.T) {
 			_, err := rig.client.PublishEnrolledDirectSend(testnats.Context(t), form, item, id, enrolled, epoch)
 			return err
 		}},
-		{"the check of a session's copy", agent, native.OriginHeaderRoomBytes, msgIDHeader, rig.client.SessionCopyTooLarge},
+		{"a route's publish with its keep's headers", agent, native.OriginHeaderRoomBytes, func(id string) nats.Header {
+			return nats.Header{nats.MsgIdHdr: {id}, KeptKeepForHeader: {time.Hour.String()}, KeptKeepKeyHeader: {msgID}}
+		}, func(item contracts.Envelope, id string) error {
+			_, err := rig.client.PublishAckAsKeptFor(testnats.Context(t), form, item, id, KeepFor(time.Hour, msgID))
+			return err
+		}},
+		{"the check of a copy whose first subject goes in the room", agent, native.OriginHeaderRoomBytes, msgIDHeader, func(item contracts.Envelope, id string) error {
+			return rig.client.FirstCopyTooLarge(item, id, ForwardKeep(agent, Keep{}))
+		}},
 	} {
 		t.Run(path.name, func(t *testing.T) {
 			t.Parallel()

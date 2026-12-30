@@ -519,11 +519,7 @@ const sendSessionReadTimeout = 1 * time.Second
 const senderStampReadTimeout = 1 * time.Second
 
 func refuseTooLargeToPublish(w http.ResponseWriter, d *listenerDeps, record *requestRecord, item contracts.Envelope, msgID string) bool {
-	tooLarge := d.client.TooLargeToPublishAs
-	if item.Source == "dispatch" || item.Role != "" {
-		tooLarge = d.client.SessionCopyTooLarge
-	}
-	err := tooLarge(item, msgID)
+	err := d.client.FirstCopyTooLarge(item, msgID, bus.Keep{})
 	if err == nil {
 		return false
 	}
@@ -691,9 +687,6 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				return
 			}
 			item.HolderEpoch = envelopeHolderEpoch(holderEpoch)
-			if refuseTooLargeToPublish(w, d, record, item, placed.msgID) {
-				return
-			}
 		}
 		found, foundState, err := d.shownSessionEntry(ctx, r, recipientSession, sendRequestBound(sendSessionReadTimeout), notGone)
 		if hidden, confErr := edgeScopeOf(r, nil).hidesConfirmed(ctx, d.sessions, recipientSession, found, err); confErr != nil {
@@ -736,9 +729,6 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				return
 			}
 			target, recipientState, err = result.Entry, result.HolderState, nil
-			if refuseTooLargeToPublish(w, d, record, item, placed.msgID) {
-				return
-			}
 		}
 		hasEntry := err == nil
 		wakeOwed := false

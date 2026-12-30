@@ -159,8 +159,14 @@ func (c *Client) PublishAckOn(ctx context.Context, item contracts.Envelope, msgI
 // PublishAckAsKeptFor publishes item on subject under msgID, whatever subject item's topic names:
 // through the stream where the stream stores subject, with keep's headers, and on core NATS
 // elsewhere. A publisher that moves to another subject keeps msgID, so the stream stores one copy of
-// a message sent on both.
+// a message sent on both. It refuses a copy of Dispatch's, or one marked with a role, that
+// FirstCopyTooLarge would.
 func (c *Client) PublishAckAsKeptFor(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep Keep) (StoredAck, error) {
+	if needsOriginRoom(item) {
+		if err := c.FirstCopyTooLarge(item, msgID, keep); err != nil {
+			return StoredAck{}, err
+		}
+	}
 	return c.publishAckOnAs(ctx, subject, item, c.PublishTakesJetStream(ctx, subject), keep.header(), msgID)
 }
 
