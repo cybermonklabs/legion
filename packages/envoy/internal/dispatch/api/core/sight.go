@@ -430,7 +430,7 @@ var (
 	sightCommentStatement  = `select ` + access.StoredProjectClause("c.project_key", "$2") + ` from comments c where c.id = $1`
 	sightMessageStatement  = `select ` + access.MessageClause("m", "$2") + ` from messages m where m.id = $1`
 	sightSessionStatement  = `select ` + access.SessionClause("$1", "$2") + ` and (not ` + access.ViewerFlag("$2", "private") + `
-		or $1 = $2::jsonb->>'session' or exists (select from public.agent_sessions stored where stored.id = $1))`
+		or coalesce($1 = $2::jsonb->>'session', false) or exists (select from public.agent_sessions stored where stored.id = $1))`
 	sightResultStatement = `select ` + access.ResultClause("c", "$2") + ` from check_results c where c.id = $1`
 )
 
