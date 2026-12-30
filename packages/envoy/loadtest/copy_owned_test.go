@@ -247,11 +247,28 @@ func holdsNoProjectText(rule copyTableRule) map[string]bool {
 	return out
 }
 
+var copyTargetServerColumns = map[string][]string{
+	"check_results":         {"run_branch"},
+	"check_state_sets":      {"pull_checks"},
+	"check_states":          {"ci_result_id", "ci_log_url", "ci_job_name"},
+	"pull_request_heads":    {"base_sha", "base_sha_head", "base_sha_ref", "verified_repository_head_sha", "pull_request_author", "verified_head_repository"},
+	"workflow_nodes":        {"plan_cancellation_answers"},
+	"workflow_run_launches": {"agent_key", "placement", "review_base", "scope_end", "review_comparison", "end_result"},
+	"workflow_run_reports":  {"result_pull_request", "protected_test_evidence", "historical_body", "task_decision"},
+}
+
 func censusOfPrivateText(t *testing.T, s *ownedSchema) {
 	t.Helper()
 	for _, table := range s.keptOwnedTables() {
 		rule := copyRules[table]
 		plain := holdsNoProjectText(rule)
+		for _, list := range [][]string{rule.TextCols, rule.MetaTextCols, slices.Sorted(maps.Keys(rule.KeptCols)), rule.KeyCols, rule.IDCols, rule.ActorCols, rule.TopicCols, rule.TargetCols, rule.UUIDCols, rule.RepoCols, rule.PKCols, {rule.ProjectKeyCol, rule.IssueKeyCol}} {
+			for _, c := range list {
+				if c != "" && s.column(table, c) == nil && !slices.Contains(copyTargetServerColumns[table], c) {
+					t.Errorf("the copy rule of %s names %q, which is no column of it", table, c)
+				}
+			}
+		}
 		for _, c := range s.cols[table] {
 			if _, kept := rule.KeptCols[c.Name]; kept || !isTextBearingType(c.DataType, c.UDTName) || plain[c.Name] || slices.Contains(rule.TextCols, c.Name) {
 				continue
