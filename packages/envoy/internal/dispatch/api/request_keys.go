@@ -96,11 +96,7 @@ func (s *server) keyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 	method, pattern := mounted.Method, mounted.Pattern
 	wildcards := core.PatternWildcards(pattern)
 	keepsAnswer := !mounted.AnswerHoldsSecret
-
-	run := handler
-	if s.Deps.TestHooksEnabled {
-		run = s.slowedByTestHook(handler)
-	}
+	run := s.slowed(handler)
 	base := mounted.Keyed()
 	if missing := mounted.HidesRow; missing != nil {
 		base.ReadsRow = func(w http.ResponseWriter, r *http.Request) bool {

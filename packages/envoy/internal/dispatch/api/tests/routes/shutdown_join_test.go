@@ -66,7 +66,7 @@ func joinEveryKind(t testing.TB, outlivesExit bool, last string) {
 	lifetime, endLifetime := context.WithCancel(t.Context())
 	defer endLifetime()
 	served := api.RegisterForTest(http.NewServeMux(), lifetime, core.Deps{CredentialCheck: time.Hour, LiveSocketClock: clocktest.Held(), Logger: logger})
-	served.TestHooks = &core.TestHookFanout{Server: served.Server, Lifetime: lifetime}
+	served.Hooks.Fanout = &core.TestHookFanout{Server: served.Server, Lifetime: lifetime}
 	core.GitHubSnippetFilesInitForTest(api.ServerGithubSnippetsForTest(served))
 
 	var mu sync.Mutex
@@ -98,7 +98,7 @@ func joinEveryKind(t testing.TB, outlivesExit bool, last string) {
 		{"hub", &served.DeliveryHub.Running},
 		{"relay", &served.EventRelay.Running},
 		{"horizon", &served.HorizonObserver},
-		{"test_hooks", &served.TestHooks.Running},
+		{"test_hooks", &served.Hooks.Fanout.Running},
 	} {
 		release := hold(member.kind)
 		if !member.work.Go(func() {
