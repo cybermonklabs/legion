@@ -479,6 +479,28 @@ test.each(LOOKALIKES)(
   }
 );
 
+test.each([
+  { attributes: "", name: "nobody commented", shown: ["text:Go now after"] },
+  {
+    attributes: ' data-proof="comment" data-id="c1" data-by="user:alice"',
+    name: "a comment holds",
+    shown: ["text:Go now [proofComment]", "text: after"],
+  },
+])(
+  "an HTML paste keeps words outside the drawing's own that $name",
+  async ({ attributes, shown }) => {
+    await withMarksEditor("", ({ view }) => {
+      withHTMLElementGlobal(() =>
+        pasteHtml(
+          view,
+          `<p>Before <img src="i.png" title="Go now"><span id="alttext-container"${attributes}>Go <span id="alttext">now</span></span> after</p>`
+        )
+      );
+      expect(inlineReading(view.state.doc)).toEqual(["text:Before ", "image:i.png", ...shown]);
+    });
+  }
+);
+
 test("setDocumentJSON of a tree holding a linked image keeps both attributes", async () => {
   const { parseMarkdown } = await createHeadlessProof();
   const tree = parseMarkdown(LINKED_WITH_TITLES).toJSON() as DocumentJSON;
