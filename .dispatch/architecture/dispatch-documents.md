@@ -2,12 +2,21 @@
 title: Dispatch documents
 parent: dispatch-server
 depends_on:
+  clock: build
+  dispatch-docs: build
+  dispatch-duty: build
   dispatch-graph: build
   dispatch-issues: build
   dispatch-lib: build
+  dispatch-model: build
   dispatch-platform: build
+  dispatch-pmdoc: build
   dispatch-projects: build
+  dispatch-refs: build
+  dispatch-store: build
+  dispatch-text: build
   dispatch-versions: build
+  envoy-listener: build
 paths:
   - packages/envoy/internal/dispatch/texttrees
   - packages/envoy/internal/dispatch/texttreefill
