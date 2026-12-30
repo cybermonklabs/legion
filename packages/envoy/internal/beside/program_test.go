@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -33,6 +34,7 @@ const (
 	listenerVar = "BESIDE_TEST_LISTENER"
 	natsVar     = "BESIDE_TEST_NATS"
 	dispatchVar = "BESIDE_TEST_DISPATCH"
+	stateVar    = "BESIDE_TEST_STATE"
 )
 
 // TestMain runs the program instead of the tests in a process that a test started for it.
@@ -40,7 +42,7 @@ func TestMain(m *testing.M) {
 	if os.Getenv(socketVar) != "" {
 		err := Run(context.Background(), Settings{
 			Socket: os.Getenv(socketVar), ListenerURL: os.Getenv(listenerVar), NATSURLs: []string{os.Getenv(natsVar)},
-			DispatchURL: os.Getenv(dispatchVar), Title: "INFRA-12 implementer", Dir: "/work", Version: "test",
+			DispatchURL: os.Getenv(dispatchVar), StateDir: os.Getenv(stateVar), Title: "INFRA-12 implementer", Dir: "/work", Version: "test",
 			Login: func(string) (http.RoundTripper, []bus.DialOption, error) { return bearer{}, nil, nil },
 			Log:   slog.New(slog.NewTextHandler(os.Stderr, nil)),
 		})
@@ -66,6 +68,7 @@ type pod struct {
 	wire     *testnats.Proxy
 	dispatch *httptest.Server
 	socket   string
+	state    string
 	program  *cmdtest.Process
 	sent     []string
 }
@@ -75,7 +78,7 @@ func startPod(t *testing.T, dispatch http.Handler) *pod {
 	p := &pod{hub: startHub(t), server: listenerservertest.Start(t), dispatch: httptest.NewServer(dispatch)}
 	t.Cleanup(p.dispatch.Close)
 	p.wire = testnats.StartProxy(t, p.server.NATSURL())
-	p.socket = p.listen()
+	p.socket, p.state = p.listen(), t.TempDir()
 	p.startProgram(t)
 	testwait.Eventually(t, "the agent to be registered", func() bool { return p.registered(t).SessionID == hubSession })
 	return p
@@ -86,7 +89,7 @@ func (p *pod) startProgram(t *testing.T) {
 	self, err := os.Executable()
 	require.NoError(t, err)
 	cmd := exec.Command(self)
-	cmd.Env = append(os.Environ(), socketVar+"="+p.socket, listenerVar+"="+p.server.URL, natsVar+"="+p.wire.URL(), dispatchVar+"="+p.dispatch.URL)
+	cmd.Env = append(os.Environ(), socketVar+"="+p.socket, listenerVar+"="+p.server.URL, natsVar+"="+p.wire.URL(), dispatchVar+"="+p.dispatch.URL, stateVar+"="+p.state)
 	p.program = cmdtest.Start(t, "the program", cmd)
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -258,6 +261,36 @@ func TestAMessageThatWaitsForTheAgentStartsOneTurn(t *testing.T) {
 	defer p.mu.Unlock()
 	require.Greater(t, p.asked, before, "the message never came again, so this shows nothing about a repeat")
 	require.Equal(t, 1, p.turns)
+}
+
+// A person stopped the agent. A restart of its pod must not start it again.
+func TestADroppedMessageWaitsForTheNextTurnAlsoAfterARestartOfThePod(t *testing.T) {
+	p := startPod(t, http.NotFoundHandler())
+	p.begin()
+	p.send(t, 1)
+	p.awaitWaiting(t, 1)
+	p.end(acp.StopReasonCancelled)
+	testwait.Eventually(t, "the program to keep that the message was dropped", func() bool {
+		kept, _ := os.ReadFile(filepath.Join(p.state, "envoy-names-"+hubSession+".jsonl"))
+		return strings.Contains(string(kept), `"dropped":true`)
+	})
+	p.killProgram(t)
+	p.stop()
+	p.start()
+	before := p.registered(t).ClientInstanceID
+	p.startProgram(t)
+	testwait.Eventually(t, "the new program to be registered", func() bool { return p.registered(t).ClientInstanceID != before })
+	testwait.Span(t, 2*time.Second, "the message comes again within a second of the registration, and nothing says that it starts no turn")
+	p.mu.Lock()
+	turns := p.turns
+	p.mu.Unlock()
+	require.Equal(t, 1, turns, "the message started a turn")
+	p.begin()
+	p.awaitWaiting(t, 1)
+	p.save()
+	p.awaitConfirmed(t)
+	saved, _ := p.texts()
+	require.Equal(t, p.sent, saved)
 }
 
 // With the epoch of before, the listener sends the open messages only seconds later.

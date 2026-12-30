@@ -42,6 +42,10 @@ type Message struct {
 	// vouches for one.
 	Writer string
 	Blocks []acp.ContentBlock
+	// Waits: it starts no turn. It goes into the turn that runs, or else into the next one.
+	Waits bool
+	// Dropped runs when a stop ended the turn before the conversation had the message. It waits then.
+	Dropped func()
 }
 
 // Conversation puts messages into the agent's conversation, in the order of the calls of Put.
@@ -71,9 +75,11 @@ type entryState uint8
 const (
 	// toSend: the launcher is not known to have it.
 	toSend entryState = iota
+	// sending: it is on its way. A line of the launcher can say more of it before the answer comes.
+	sending
 	// sent: the launcher took it and has not said yet what became of it.
 	sent
-	// dropped: a stop ended the turn first, and it waits for the next turn.
+	// dropped: the launcher does not have it, and it waits for the next turn.
 	dropped
 )
 
@@ -242,7 +248,7 @@ func (c *Conversation) joined(session string, turn bool) bool {
 		return false
 	}
 	for _, e := range c.open {
-		if e.state == sent || turn {
+		if e.state != dropped || turn {
 			e.state = toSend
 		}
 	}
@@ -281,10 +287,14 @@ func (c *Conversation) send(ctx context.Context, conn *acpclient.Conn, session *
 	}
 	c.mu.Lock()
 	ends := c.turnEnds
+	e.state = sending
 	c.mu.Unlock()
 	err := session.Steer(ctx, blocks, meta)
+	c.mu.Lock()
+	starts := e.state == sending && !e.Waits
+	c.mu.Unlock()
 	switch {
-	case errors.Is(err, acpclient.ErrIdle):
+	case errors.Is(err, acpclient.ErrIdle) && starts:
 		err = c.prompt(ctx, session, e, blocks, meta)
 	case errors.Is(err, acpclient.ErrNoSteering):
 		err = c.prompt(ctx, session, e, blocks, meta)
@@ -305,11 +315,18 @@ func (c *Conversation) answered(ctx context.Context, e *entry, err error) {
 	defer c.mu.Unlock()
 	switch {
 	case err == nil:
-		if e.state == toSend {
+		if e.state == sending {
 			e.state = sent
 		}
-	case ctx.Err() != nil, errors.Is(err, acpclient.ErrLost), errors.Is(err, acpclient.ErrBusy):
-	case c.entry(e.ID) == e:
+	case ctx.Err() != nil, errors.Is(err, acpclient.ErrLost):
+		// The next join sends it again.
+	case c.entry(e.ID) != e || e.state == dropped || e.state == toSend:
+	case errors.Is(err, acpclient.ErrIdle):
+		e.state = dropped
+	case errors.Is(err, acpclient.ErrBusy):
+		e.state = toSend
+		c.change()
+	default:
 		e.state, e.after = toSend, time.Now().Add(e.wait())
 		c.log.Warn("the launcher refused a message; it is sent again", "message", e.ID, "error", err)
 		c.change()
@@ -334,7 +351,7 @@ func (c *Conversation) prompt(ctx context.Context, session *acpclient.Session, e
 	}()
 	for {
 		c.mu.Lock()
-		taken, wake := e.state != toSend || c.entry(e.ID) != e, c.changed
+		taken, wake := e.state != sending || c.entry(e.ID) != e, c.changed
 		c.mu.Unlock()
 		if taken {
 			go func() {
@@ -414,14 +431,17 @@ func (h handler) Update(u acpclient.Update) {
 	switch u.Kind {
 	case updateMessageState:
 		if e := h.c.entry(line.Update.Message); e != nil && line.Update.State == messageDropped {
-			e.state = dropped
+			e.state, e.Waits = dropped, true
+			if e.Dropped != nil {
+				e.Dropped()
+			}
 		}
 	case legionacp.UpdateTurnStarted:
 		for _, e := range h.c.open {
 			switch {
 			case e.ID == line.Update.Message:
 				e.state = sent
-			case e.state == dropped:
+			case e.state == dropped, e.state == sending && e.Waits:
 				e.state = toSend
 			}
 		}

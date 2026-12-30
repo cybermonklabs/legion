@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -23,22 +24,27 @@ const namesKept = 7 * 24 * time.Hour
 // knows a message by one ID, but Envoy can store one event two times: for two topics, or again for the
 // next holder of a role. The copies share the event's ID or its key, and not always both.
 type names struct {
-	file  string
-	log   *slog.Logger
-	known map[string]string
+	file string
+	log  *slog.Logger
+
+	mu      sync.Mutex
+	known   map[string]string
+	dropped map[string]bool
 }
 
-// named is a line of the file: the names of one message, and its ID at the launcher.
+// named is a line of the file: the names of one message and its ID at the launcher, or that a stop
+// dropped it.
 type named struct {
-	At    time.Time `json:"at"`
-	ID    string    `json:"id"`
-	Names []string  `json:"names"`
+	At      time.Time `json:"at"`
+	ID      string    `json:"id"`
+	Names   []string  `json:"names,omitempty"`
+	Dropped bool      `json:"dropped,omitempty"`
 }
 
 // openNames reads the names of an earlier process, and drops the old ones from the file. Without a
 // file, or with one that cannot be read, a repeat is found only by its own ID.
 func openNames(file string, log *slog.Logger) *names {
-	n := &names{file: file, log: log, known: map[string]string{}}
+	n := &names{file: file, log: log, known: map[string]string{}, dropped: map[string]bool{}}
 	if file == "" {
 		return n
 	}
@@ -61,6 +67,9 @@ func openNames(file string, log *slog.Logger) *names {
 		for _, name := range one.Names {
 			n.known[name] = one.ID
 		}
+		if one.Dropped {
+			n.dropped[one.ID] = true
+		}
 	}
 	if kept.Len() == len(data) {
 		return n
@@ -78,6 +87,8 @@ func openNames(file string, log *slog.Logger) *names {
 // id is the message's ID at the launcher: that of the message that has one of its names already, or
 // its own. New names are on the disk when id returns.
 func (n *names) id(e listenerwire.Envelope, own string) string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
 	mine, id := namesOf(e), own
 	for _, name := range mine {
 		if known := n.known[name]; known != "" {
@@ -99,6 +110,27 @@ func (n *names) id(e listenerwire.Envelope, own string) string {
 		n.log.Error("the names of a message are not on the disk; after a restart a second copy of it can show", "message", id, "error", err)
 	}
 	return id
+}
+
+func (n *names) wasDropped(id string) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.dropped[id]
+}
+
+func (n *names) drop(id string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.dropped[id] {
+		return
+	}
+	n.dropped[id] = true
+	if n.file == "" {
+		return
+	}
+	if err := n.write(named{At: time.Now().UTC(), ID: id, Dropped: true}); err != nil {
+		n.log.Error("a dropped message is not on the disk; after a restart it can start a turn", "message", id, "error", err)
+	}
 }
 
 func (n *names) write(one named) error {

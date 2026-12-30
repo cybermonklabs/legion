@@ -473,6 +473,68 @@ func TestAGapIsToldOnceAndConfirmedWhenItIsSaved(t *testing.T) {
 	i.read(func() { require.Contains(t, text(i.put[2]), "This session follows: notifications.team.infra.all.") })
 }
 
+// An agent must not work only to read that messages may be missing.
+func TestAGapWaitsForTheNextMessage(t *testing.T) {
+	h := startHub(t)
+	key := listenerwire.GapKey{StreamID: "gap-stream", Sequence: 4}
+	const notice = "envoy-gap:gap-stream:4"
+	start := func() (*Mail, *running) {
+		r := join(t, h)
+		return NewMail(MailConfig{Session: ownSession, Put: r.Put, Reply: func(string, string) {}}), r
+	}
+	registered := func(m *Mail) {
+		m.Registered(&listenerwire.DeliveryAnswer{Mode: "consumer", StreamID: stream, GapKey: &key}, nil)
+	}
+	confirmed := func(m *Mail) {
+		testwait.Eventually(t, "the gap to be confirmed", func() bool {
+			told := m.Registration().ConfirmedGap
+			return told != nil && *told == key
+		})
+	}
+	h.never[notice] = "plan_mode"
+	mail, r := start()
+	registered(mail)
+	h.awaitAsked(1)
+	h.mu.Lock()
+	delete(h.never, notice)
+	h.mu.Unlock()
+	testwait.Eventually(t, "the refused notice to be sent again after a later registration", func() bool {
+		registered(mail)
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return h.asked == 2
+	})
+	require.Nil(t, mail.Registration().ConfirmedGap, "a notice that was refused, and then waits, is not told")
+
+	r.stop()
+	require.ErrorIs(t, testwait.Receive(t, "the end of the run", r.ended), context.Canceled)
+	mail, r = start()
+	registered(mail)
+	h.awaitAsked(3)
+	mail.Receive(frame(t, 1, agentSent("m1", "x")))
+	h.waitFor("m1", notice)
+	require.Nil(t, mail.Registration().ConfirmedGap)
+	h.save()
+	confirmed(mail)
+
+	r.stop()
+	require.ErrorIs(t, testwait.Receive(t, "the end of the run", r.ended), context.Canceled)
+	mail, _ = start()
+	registered(mail)
+	confirmed(mail)
+	require.Equal(t, []string{"m1", notice}, h.said())
+	require.Equal(t, 1, h.turns)
+}
+
+func TestAGapGoesIntoTheTurnThatRuns(t *testing.T) {
+	h := startHub(t)
+	h.begin()
+	r := join(t, h)
+	mail := NewMail(MailConfig{Session: ownSession, Put: r.Put, Reply: func(string, string) {}})
+	mail.Registered(&listenerwire.DeliveryAnswer{Mode: "consumer", StreamID: stream, GapKey: &listenerwire.GapKey{StreamID: "gap-stream", Sequence: 4}}, nil)
+	h.waitFor("envoy-gap:gap-stream:4")
+}
+
 func TestANewStreamStartsThePositionAgain(t *testing.T) {
 	i := startMail(t)
 	old := frame(t, 900, agentSent("m900", "x"))

@@ -20,12 +20,13 @@ type running struct {
 	t       testing.TB
 	settled testwait.Stream[string]
 	ended   chan error
+	stop    context.CancelFunc
 }
 
 func join(t *testing.T, h *hub) *running {
 	t.Helper()
-	r := &running{Conversation: NewConversation(h.dial, nil), t: t, ended: make(chan error, 1)}
 	ctx, stop := context.WithCancel(context.Background())
+	r := &running{Conversation: NewConversation(h.dial, nil), t: t, ended: make(chan error, 1), stop: stop}
 	go func() { r.ended <- r.Run(ctx) }()
 	t.Cleanup(stop)
 	return r
@@ -147,6 +148,79 @@ func TestTheLauncherRestarts(t *testing.T) {
 			require.Equal(t, []string{"m1", "m2"}, h.said())
 		})
 	}
+}
+
+func TestTheConnectionEndsWhileAMessageIsSent(t *testing.T) {
+	for _, fate := range []string{"lost", "taken"} {
+		t.Run(fate, func(t *testing.T) {
+			h := startHub(t)
+			h.begin()
+			h.fates["m1"] = fate
+			r := join(t, h)
+			r.put("m1", "m2")
+			h.waitFor("m1", "m2")
+			h.save()
+			r.wantSettled("m1", "m2")
+			require.Equal(t, []string{"m1", "m2"}, h.said(), "each message once")
+			require.Len(t, h.joins, 2, "the program joined again")
+		})
+	}
+}
+
+// The launcher's lines can be read before its answer to the message.
+func TestALateAnswerDoesNotHideThatAMessageWasDropped(t *testing.T) {
+	h := startHub(t)
+	h.begin()
+	h.fates["m1"] = "silent"
+	r := join(t, h)
+	r.put("m1")
+	h.awaitAsked(1)
+	reads := func(what string, want entryState) {
+		testwait.Eventually(t, what, func() bool {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			return r.entry("m1").state == want
+		})
+	}
+	h.mu.Lock()
+	h.sayLocked(map[string]any{"sessionUpdate": updateMessageState, "messageId": "m1", "state": messageDropped})
+	h.mu.Unlock()
+	reads("the program to read that the message was dropped", dropped)
+	h.end(acp.StopReasonCancelled)
+	h.begin()
+	reads("the program to read that the next turn began", toSend)
+	h.mu.Lock()
+	h.late()
+	h.mu.Unlock()
+	h.waitFor("m1")
+	h.save()
+	r.wantSettled("m1")
+}
+
+func TestTheRunEndsWhileAMessageHasNoAnswer(t *testing.T) {
+	h := startHub(t)
+	h.begin()
+	h.fates["m1"] = "silent"
+	r := join(t, h)
+	r.put("m1")
+	h.awaitAsked(1)
+	r.stop()
+	require.ErrorIs(t, testwait.Receive(t, "the end of the run", r.ended), context.Canceled)
+}
+
+func TestAStopWhileTheProgramIsAway(t *testing.T) {
+	h := startHub(t)
+	h.begin()
+	r := join(t, h)
+	r.put("m1")
+	h.waitFor("m1")
+	h.endUnseen()
+	h.awaitAsked(2)
+	r.put("m2")
+	h.waitFor("m2", "m1")
+	h.save()
+	r.wantSettled("m2", "m1")
+	require.Equal(t, 2, h.turns)
 }
 
 func TestADroppedMessageAfterARestartDuringATurn(t *testing.T) {
