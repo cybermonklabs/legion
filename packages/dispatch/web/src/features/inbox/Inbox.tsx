@@ -3375,7 +3375,6 @@ function InboxBody({
     {
       action: "inbox.back",
       effect: "moves the reader",
-      inEditable: true,
       run: () => {
         if (mode === "columns" && focusInPane()) {
           paneWayBack()?.();
@@ -3415,7 +3414,6 @@ function InboxBody({
       // `clear-selection`, so the marks the bulk bar holds outlast it.
       // Not a palette row, for the reason `clear-selection` gives.
       effect: "moves the reader",
-      inEditable: true,
       palette: false,
       run: () => {
         if (outsideAskCard()) {
@@ -3620,7 +3618,6 @@ function InboxBody({
     {
       action: "inbox.back-from-bulk",
       effect: "moves the reader",
-      inEditable: true,
       run: () => {
         // In the reading view the view's scroller, where the bar's actions came from. Else the
         // row `h` was pressed on, else the first row, passing over every row the bar's own
@@ -3684,7 +3681,6 @@ function InboxBody({
       // at all - and the drawer's own Close waits its turn, the scope's `fallback`
       // (`useDialog`).
       effect: "moves the reader",
-      inEditable: true,
       run: () => (paneSelection.selectedRow() ?? rows()[0])?.focus(),
       when: () => searchRef.current !== null && document.activeElement === searchRef.current,
     },

@@ -777,6 +777,7 @@ export function useKeymap(scope: KeymapScope, bindings: readonly KeymapBinding[]
       },
       catalogueAction: action,
       id: binding.id ?? entry.id,
+      inEditable: entry.inEditable === true || binding.inEditable === true,
       keys: keysOfAction(action, personKeys),
       label: binding.label ?? entry.label,
       palette: binding.palette ?? entry.palette,

@@ -309,7 +309,6 @@ function ArchitectureTreeView({
     {
       action: "architecture.back",
       effect: "moves the reader",
-      inEditable: true,
       run: () => {
         const active = document.activeElement;
         const row = rowAround(active);

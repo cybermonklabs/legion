@@ -153,7 +153,6 @@ export function useAskCardKeys(
     {
       action: "inbox.send",
       effect: "moves nothing",
-      inEditable: true,
       palette: false,
       run: () => actions()?.send(),
       when: () => actions() !== undefined && card()?.contains(document.activeElement) === true,

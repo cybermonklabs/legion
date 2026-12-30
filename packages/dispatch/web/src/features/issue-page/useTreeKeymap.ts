@@ -494,7 +494,6 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       action: "issue.tree-leave-caret",
       effect: "moves the reader",
       id: "tree-leave-caret",
-      inEditable: true,
       palette: false,
       run: () => {
         (document.activeElement as HTMLElement | null)?.blur();

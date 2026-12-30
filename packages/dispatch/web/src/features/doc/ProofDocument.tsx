@@ -714,14 +714,12 @@ export function ProofDocument({
           {
             action: "document.comment-on-selection" as const,
             effect: "moves the reader" as const,
-            inEditable: true,
             run: () => editorRef.current?.commentOnSelection(),
             when: editingSelection,
           },
           {
             action: "document.open-link" as const,
             effect: "moves the reader" as const,
-            inEditable: true,
             run: (event: KeyboardEvent) => {
               if (!event.repeat) editorRef.current?.openLinkAtCaret();
             },
@@ -740,7 +738,6 @@ export function ProofDocument({
             action: "document.define-in-editor" as const,
             effect: "moves nothing" as const,
             id: "define-selection-in-editor",
-            inEditable: true,
             run: () => editorRef.current?.defineSelection(),
             when: editingSelection,
           },

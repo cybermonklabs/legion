@@ -178,7 +178,6 @@ export function useAgentsKeymap(
     {
       action: "agents.back",
       effect: "moves the reader",
-      inEditable: true,
       run: leaveAgentComposer,
       when: () => inAgentComposer() || openPickerOfFocusedRow() !== null,
     },

@@ -827,7 +827,6 @@ export function IssueBoard({
     {
       action: "board.back",
       effect: "moves the reader",
-      inEditable: true,
       run: () => {
         const active = document.activeElement;
         const card = cardAround(active);

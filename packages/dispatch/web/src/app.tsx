@@ -779,7 +779,6 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     {
       action: "global.search",
       effect: "moves the reader",
-      inEditable: true,
       run: () => setBarOpen(true),
     },
     {
