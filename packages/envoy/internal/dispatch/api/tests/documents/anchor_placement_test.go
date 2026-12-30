@@ -1010,6 +1010,10 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAResolveABatchOrAnUploa
 	t.Run("the block-id backfill's repair of a repeat", func(t *testing.T) {
 		rig := testserver.NewPeerAnchorRig(t, seedShort)
 		comment := rig.Comment(t, "On beta.", "beta", nil)
+		open := rig.Ask(t, "Is beta right?", "beta")
+		closed := rig.Ask(t, "Was beta right?", "beta")
+		rig.Post(t, "resolve the ask", "/api/v1/asks/"+closed.ID+"/resolve",
+			map[string]any{"kind": "resolved", "reason": "Decided elsewhere."})
 		held := *comment.Anchor.BlockID
 		peer := rig.Peer(t)
 
@@ -1029,8 +1033,14 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAResolveABatchOrAnUploa
 		if repaired == held {
 			t.Fatalf("the backfill left the repeated id %q on the later half", held)
 		}
-		rig.RequireComment(t, "at once after the block id backfill repaired the repeat", comment.ID,
-			apitest.Placement{Quote: "beta", Block: new(repaired), AnchorBlock: repaired})
+		moved := apitest.Placement{Quote: "beta", Block: new(repaired), AnchorBlock: repaired}
+		rig.RequireComment(t, "at once after the block id backfill repaired the repeat", comment.ID, moved)
+		for state, ask := range map[string]model.Ask{"open": open, "closed": closed} {
+			rig.RequireAsk(t, "at once after the block id backfill repaired the repeat ("+state+" ask)", ask.ID, moved)
+			if block, _ := rig.EventAnchorBlock(t, "ask.anchor_refreshed", ask.ID); block != repaired {
+				t.Errorf("the refresh event of the %s ask names the block %q, want %q", state, block, repaired)
+			}
+		}
 	})
 
 	t.Run("a rebuild that writes no version", func(t *testing.T) {
@@ -1038,6 +1048,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAResolveABatchOrAnUploa
 		issue := apitest.CreateInteractionIssue(t, handler, "ANCH", "Anchor placement", seedShort)
 		rig := &testserver.AnchorRig{Handler: handler, Database: database, Key: issue.Key, Spec: issue.PrimaryArtifactID}
 		comment := rig.Comment(t, "On beta.", "beta", nil)
+		ask := rig.Ask(t, "Is beta right?", "beta")
 		held := *comment.Anchor.BlockID
 		versions := rig.Versions(t)
 
@@ -1054,6 +1065,8 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAResolveABatchOrAnUploa
 		stood := apitest.Placement{Quote: "beta", Orphaned: true}
 		rig.RequireComment(t, "after a rebuild that wrote no version", comment.ID, stood)
 		rig.RequireCleared(t, "after a rebuild that wrote no version", "comments", comment.ID, held)
+		rig.RequireAsk(t, "after a rebuild that wrote no version", ask.ID, stood)
+		rig.RequireCleared(t, "after a rebuild that wrote no version", "asks", ask.ID, held)
 
 		rig.Edit(t, "write a callout under the rebuilt block's old id",
 			map[string]any{"op": "insert", "markdown": apitest.CalloutHolding(held, "beta"), "after": "end"})

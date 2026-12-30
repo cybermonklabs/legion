@@ -21,49 +21,41 @@ func TestBackfillAnchorBlocksPinsResolvableLegacyRowsOnce(t *testing.T) {
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "Introduction.\n\nTarget passage.\n")
-	askID := insertAnchoredAsk(t, service, artifactID, "Target passage")
 	commentID := insertAnchoredComment(t, service, artifactID, "Target passage")
-	for _, row := range []struct{ table, id string }{{"asks", askID}, {"comments", commentID}} {
-		if _, err := service.store.Pool.Exec(context.Background(),
-			`update `+row.table+` set anchor = anchor - 'block_id' where id = $1`, row.id); err != nil {
-			t.Fatalf("leave the %s row with no block id: %v", row.table, err)
-		}
+	if _, err := service.store.Pool.Exec(context.Background(),
+		`update comments set anchor = anchor - 'block_id' where id = $1`, commentID); err != nil {
+		t.Fatalf("leave the comment with no block id: %v", err)
 	}
 
 	first, err := service.BackfillAnchorBlocks(context.Background())
 	if err != nil {
 		t.Fatalf("backfill anchor blocks: %v", err)
 	}
-	if first.Asks != 1 || first.Comments != 1 || first.Skipped != 0 {
-		t.Fatalf("first backfill = %#v, want both rows updated", first)
+	if first.Comments != 1 || first.Skipped != 0 {
+		t.Fatalf("first backfill = %#v, want the comment updated", first)
 	}
 
 	wantBlockID, err := quoteBlock(context.Background(), service, artifactID, "Target passage")
 	if err != nil {
 		t.Fatalf("resolve target block: %v", err)
 	}
-	for _, row := range []struct {
-		id    string
-		table string
-	}{{askID, "asks"}, {commentID, "comments"}} {
-		var encoded []byte
-		if err := service.store.Pool.QueryRow(context.Background(), "select anchor from "+row.table+" where id = $1", row.id).Scan(&encoded); err != nil {
-			t.Fatalf("load %s anchor: %v", row.table, err)
-		}
-		var anchor model.Anchor
-		if err := json.Unmarshal(encoded, &anchor); err != nil {
-			t.Fatalf("decode %s anchor: %v", row.table, err)
-		}
-		if anchor.BlockID == nil || *anchor.BlockID != wantBlockID {
-			t.Fatalf("%s block_id = %v, want %q", row.table, anchor.BlockID, wantBlockID)
-		}
+	var encoded []byte
+	if err := service.store.Pool.QueryRow(context.Background(), "select anchor from comments where id = $1", commentID).Scan(&encoded); err != nil {
+		t.Fatalf("load the comment's anchor: %v", err)
+	}
+	var anchor model.Anchor
+	if err := json.Unmarshal(encoded, &anchor); err != nil {
+		t.Fatalf("decode the comment's anchor: %v", err)
+	}
+	if anchor.BlockID == nil || *anchor.BlockID != wantBlockID {
+		t.Fatalf("the comment's block_id = %v, want %q", anchor.BlockID, wantBlockID)
 	}
 
 	second, err := service.BackfillAnchorBlocks(context.Background())
 	if err != nil {
 		t.Fatalf("repeat backfill anchor blocks: %v", err)
 	}
-	if second.Asks != 0 || second.Comments != 0 || second.Skipped != 0 {
+	if second.Comments != 0 || second.Skipped != 0 {
 		t.Fatalf("second backfill = %#v, want idempotent no-op", second)
 	}
 }
@@ -175,7 +167,7 @@ func TestAnchorRefreshAndBackfillSerialiseOnTheRowsOwner(t *testing.T) {
 		t.Fatalf("backfill anchor blocks after the settlement: %v", result.err)
 	}
 	backfill := result.report
-	if backfill.Asks != 0 || backfill.Comments != 0 || backfill.Skipped != 1 {
+	if backfill.Comments != 0 || backfill.Skipped != 1 {
 		t.Fatalf("backfill after the settlement = %#v, want no row pinned and the legacy comment skipped", backfill)
 	}
 
@@ -265,38 +257,30 @@ func TestTheAnchorBlockBackfillLeavesAnOrphanWithoutABlock(t *testing.T) {
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "Introduction.\n\nTarget passage.\n\nOther passage.\n")
 	commentID := insertAnchoredComment(t, service, artifactID, "Target passage")
-	askID := insertAnchoredAsk(t, service, artifactID, "Other passage")
-	rows := []struct{ table, id string }{{"comments", commentID}, {"asks", askID}}
-	for _, row := range rows {
-		if _, err := service.store.Pool.Exec(context.Background(),
-			`update `+row.table+` set anchor = anchor - 'block_id' where id = $1`, row.id); err != nil {
-			t.Fatalf("leave the %s row with no block id: %v", row.table, err)
-		}
+	if _, err := service.store.Pool.Exec(context.Background(),
+		`update comments set anchor = anchor - 'block_id' where id = $1`, commentID); err != nil {
+		t.Fatalf("leave the comment with no block id: %v", err)
 	}
 
 	browserReplaceText(t, service, artifactID, "Introduction, revised.\n\nTarget passage.\n\nOther passage.\n",
 		model.Actor{Kind: "user", ID: "alice"})
 	settleCurrentGeneration(t, service, artifactID)
-	for _, row := range rows {
-		if stored := loadAnchor(t, service, row.table, row.id); !stored.Orphaned {
-			t.Fatalf("the %s row is not orphaned before the backfill, so this is no orphan's row", row.table)
-		}
-		if block := anchorBlockID(t, service, row.table, row.id); block != "" {
-			t.Fatalf("the %s row names the block %q before the backfill, so the backfill would pass it by", row.table, block)
-		}
+	if stored := loadAnchor(t, service, "comments", commentID); !stored.Orphaned {
+		t.Fatal("the comment is not orphaned before the backfill, so this is no orphan's row")
+	}
+	if block := anchorBlockID(t, service, "comments", commentID); block != "" {
+		t.Fatalf("the comment names the block %q before the backfill, so the backfill would pass it by", block)
 	}
 
 	report, err := service.BackfillAnchorBlocks(context.Background())
 	if err != nil {
 		t.Fatalf("backfill anchor blocks: %v", err)
 	}
-	if report.Comments != 0 || report.Asks != 0 || report.Skipped != len(rows) {
-		t.Errorf("the backfill reports %#v, want no row pinned and the two orphans skipped", report)
+	if report.Comments != 0 || report.Skipped != 1 {
+		t.Errorf("the backfill reports %#v, want no row pinned and the orphan skipped", report)
 	}
-	for _, row := range rows {
-		if block := anchorBlockID(t, service, row.table, row.id); block != "" {
-			t.Errorf("the backfill pinned the orphaned %s row to %q, want it left with no block", row.table, block)
-		}
+	if block := anchorBlockID(t, service, "comments", commentID); block != "" {
+		t.Errorf("the backfill pinned the orphaned comment to %q, want it left with no block", block)
 	}
 }
 
@@ -318,7 +302,7 @@ func TestTheAnchorBackfillLeavesARepeatUnpinned(t *testing.T) {
 	if err != nil {
 		t.Fatalf("backfill anchor blocks over the repeat: %v", err)
 	}
-	if report.Comments != 0 || report.Asks != 0 || report.Skipped != 1 {
+	if report.Comments != 0 || report.Skipped != 1 {
 		t.Errorf("the backfill over the repeat reports %#v, want the one row skipped and none pinned", report)
 	}
 	if block := anchorBlockID(t, service, "comments", commentID); block != "" {
@@ -338,7 +322,7 @@ func TestTheAnchorBackfillLeavesARepeatUnpinned(t *testing.T) {
 	if err != nil {
 		t.Fatalf("backfill anchor blocks after the repair: %v", err)
 	}
-	if second.Comments != 0 || second.Asks != 0 || second.Skipped != 0 {
+	if second.Comments != 0 || second.Skipped != 0 {
 		t.Errorf("the backfill after the repair reports %#v, want it to pass the pinned row by", second)
 	}
 }

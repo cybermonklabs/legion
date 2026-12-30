@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -304,7 +303,7 @@ func TestARespellWhoseFillRecordIsGoneCommitsNothing(t *testing.T) {
 	if _, err := service.store.Pool.Exec(ctx, `delete from anchor_artifact_spelling_fill`); err != nil {
 		t.Fatalf("delete the fill's record: %v", err)
 	}
-	if _, err := service.respellAnchorArtifact(ctx, "comments", refs.ItemComment, commentID); !errors.Is(err, ErrAnchorArtifactSpellingFillGone) {
+	if _, err := service.respellAnchorArtifact(ctx, commentAnchorSpelling, commentID); !errors.Is(err, ErrAnchorArtifactSpellingFillGone) {
 		t.Fatalf("the respell with no fill record = %v, want ErrAnchorArtifactSpellingFillGone", err)
 	}
 	if held := anchorArtifactID(t, service, "comments", commentID); held != legacy {

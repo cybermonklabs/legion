@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/poolguard"
@@ -191,7 +190,7 @@ func commitTheStampAlone(t *testing.T, service *Service, artifactID string, move
 	step, outcome := settle.take(parent, false)
 	requireStageGoesOn(t, "take", step, outcome)
 	ctx := openStageTransaction(t, settle, parent)
-	settle.ledger.openQueue(settle.tx, writequeue.Hooks{})
+	settle.ledger.openQueue(settle.tx)
 	step, outcome = settle.readLocked(ctx, parent)
 	requireStageGoesOn(t, "readLocked", step, outcome)
 	if repairs := pmdoc.BlockIDRepairCount(settle.read); repairs != 1 {

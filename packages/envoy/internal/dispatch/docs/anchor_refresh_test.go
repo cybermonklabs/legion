@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -574,8 +575,8 @@ func TestPendingAnchorEventsAreBuiltAtTheirQueuedWriteStep(t *testing.T) {
 	ledger.RegisterPendingAnchor(PendingAnchor{
 		ID: id, Kind: MarkComment, Open: true,
 		Anchor: model.Anchor{ArtifactID: artifactID, MarkID: "missing-mark", Quote: "brown", Version: 1},
-		Event: func(context.Context, pgx.Tx) (func(AnchorRefresh) (model.Event, error), error) {
-			return func(refresh AnchorRefresh) (model.Event, error) {
+		Event: func(context.Context, pgx.Tx) (func(model.AnchorRefresh) (model.Event, error), error) {
+			return func(refresh model.AnchorRefresh) (model.Event, error) {
 				anchor := refresh.Anchor
 				return model.Event{
 					IssueKey: new("DOC-1"), Type: "comment.anchor_refreshed", Actor: model.Actor{Kind: "user", ID: "alice"},
@@ -644,8 +645,8 @@ func TestPendingAnchorBuilderFailureKeepsTheExecutedEventPrefix(t *testing.T) {
 	ledger.RegisterPendingAnchor(PendingAnchor{
 		ID: second, Kind: MarkComment, Open: true,
 		Anchor: model.Anchor{ArtifactID: artifactID, MarkID: "second-missing-mark", Quote: "brown", Version: 1},
-		Event: func(context.Context, pgx.Tx) (func(AnchorRefresh) (model.Event, error), error) {
-			return func(AnchorRefresh) (model.Event, error) {
+		Event: func(context.Context, pgx.Tx) (func(model.AnchorRefresh) (model.Event, error), error) {
+			return func(model.AnchorRefresh) (model.Event, error) {
 				return model.Event{}, refused
 			}, nil
 		},
@@ -874,6 +875,96 @@ func TestASettlementPlacesAClosedAnchorAgainOnceItRepairsTheRepeatedIDThatCleare
 			if block, cleared := anchorBlockAndClear(t, service, closed.table, id); block != later || cleared != held {
 				t.Errorf("after the settlement repaired the repeat %s names the block %q and records cleared_block_id %q, want %q, the half its mark lies in, and the earlier clear of %q",
 					closed.name, block, cleared, later, held)
+			}
+		})
+	}
+}
+
+func TestAnAskThatMovesTwoTimesInOneTransactionRecordsEachMove(t *testing.T) {
+	t.Parallel()
+	const id, markID = "00000000-0000-4000-8000-0000000000f6", "moving"
+	marked := &pmdoc.Node{Type: "text", Text: "beta", Marks: []pmdoc.Mark{{Type: string(MarkAsk), Attrs: testRecordMarkAttrs(markID, "user:alice")}}}
+	paragraph := func(id string, run *pmdoc.Node) *pmdoc.Node {
+		return &pmdoc.Node{Type: "paragraph", Attrs: pmdoc.Attrs{BlockID: pmdoc.Some(id)}, Children: []*pmdoc.Node{run}}
+	}
+	alpha := paragraph("held", &pmdoc.Node{Type: "text", Text: "Alpha"})
+	moved := &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{alpha, paragraph("next", marked)}}
+	gone := &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{alpha}}
+	for _, row := range []struct {
+		name           string
+		closed, opened bool
+		moves          []*pmdoc.Node
+		block, cleared string
+		want           []string
+	}{
+		{
+			name: "an open ask", opened: true, moves: []*pmdoc.Node{gone, moved},
+			block: "next", cleared: "held",
+			want: []string{"block , cleared held, orphaned true, before false", "block next, cleared , orphaned false, before true"},
+		},
+		{
+			name: "a closed ask", closed: true, opened: true, moves: []*pmdoc.Node{moved, gone},
+			cleared: "next",
+			want:    []string{"block next, cleared , orphaned false, before false", "block , cleared next, orphaned false, before false"},
+		},
+		{
+			name: "a closed ask that no event opened", closed: true, moves: []*pmdoc.Node{moved, gone},
+			cleared: "next",
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			insertAnchorRow(t, service, artifactID, "ask", id, markID, "beta")
+			ctx := context.Background()
+			if _, err := service.store.Pool.Exec(ctx, `update asks set anchor = jsonb_set(anchor, '{block_id}', '"held"') where id = $1`, id); err != nil {
+				t.Fatalf("name the block of the ask's anchor: %v", err)
+			}
+			if row.closed {
+				if _, err := service.store.Pool.Exec(ctx, `
+					update asks set state = 'answered', answer = '{"selected":[],"text":"Yes.","user":"alice","at":"2026-01-01T00:00:00Z"}' where id = $1
+				`, id); err != nil {
+					t.Fatalf("answer the ask: %v", err)
+				}
+			}
+			if !row.opened {
+				if _, err := service.store.Pool.Exec(ctx, `delete from events where type = 'ask.opened' and payload->>'id' = $1`, id); err != nil {
+					t.Fatalf("take away the event that opened the ask: %v", err)
+				}
+			}
+			joined(t, service, func(ctx context.Context, tx pgx.Tx) error {
+				for _, tree := range row.moves {
+					if err := service.refreshAnchors(ctx, tx, artifactID, tree, model.Actor{Kind: "user", ID: "alice"}, ""); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+
+			var orphaned bool
+			if err := service.store.Pool.QueryRow(ctx, `select (anchor->>'orphaned')::boolean from asks where id = $1`, id).Scan(&orphaned); err != nil {
+				t.Fatalf("read the ask's anchor: %v", err)
+			}
+			if block, cleared := anchorBlockAndClear(t, service, "asks", id); block != row.block || cleared != row.cleared || orphaned {
+				t.Errorf("the ask's row names the block %q, records cleared_block_id %q and reads orphaned %t, want %q, %q and no orphan",
+					block, cleared, orphaned, row.block, row.cleared)
+			}
+			rows, err := service.store.Pool.Query(ctx, `
+				select format('block %s, cleared %s, orphaned %s, before %s',
+					payload->'anchor'->>'block_id', payload->>'cleared_block_id',
+					(payload->'anchor'->>'orphaned')::boolean::text, (payload->>'orphaned_before')::boolean::text)
+				from events where type = 'ask.anchor_refreshed' and payload->>'id' = $1 order by id
+			`, id)
+			if err != nil {
+				t.Fatalf("read the ask's refreshes: %v", err)
+			}
+			got, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			if err != nil {
+				t.Fatalf("read the ask's refreshes: %v", err)
+			}
+			if !slices.Equal(got, row.want) {
+				t.Errorf("the events of the ask's refreshes read %q, want %q: each the anchor that its own move left", got, row.want)
 			}
 		})
 	}

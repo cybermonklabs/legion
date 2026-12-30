@@ -308,6 +308,7 @@ type artifactOwner struct {
 	Retired  bool
 	Primary  bool
 	Removed  bool
+	lock     store.OwnerLock
 }
 
 func lockArtifactOwner(ctx context.Context, tx pgx.Tx, artifactID string) (artifactOwner, bool, error) {
@@ -325,15 +326,16 @@ func lockArtifactOwner(ctx context.Context, tx pgx.Tx, artifactID string) (artif
 		}
 	}
 	open := true
+	var err error
 	if owner.IssueKey == nil {
-		if err := store.LockOwnerAndRead(ctx, tx, store.ArtifactOwner(artifactID), `
+		if owner.lock, err = store.HoldOwnerAndRead(ctx, tx, store.ArtifactOwner(artifactID), `
 			select exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null),
 				exists (select 1 from artifact_retirements r where r.artifact_id = a.id)
 			from artifacts a where a.id = $1 and a.issue_key is null
 		`, []any{artifactID}, &owner.Removed, &owner.Retired); err != nil {
 			return artifactOwner{}, false, fmt.Errorf("lock and read document artifact: %w", err)
 		}
-	} else if err := store.LockOwnerAndRead(ctx, tx, store.IssueOwner(*owner.IssueKey), `
+	} else if owner.lock, err = store.HoldOwnerAndRead(ctx, tx, store.IssueOwner(*owner.IssueKey), `
 		select closed_at is null,
 			not exists (select 1 from artifacts a where a.id = $2
 				and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null)),
@@ -1649,22 +1651,6 @@ func (s *Service) lockSettlementCursor(ctx context.Context, tx pgx.Tx, room stri
 		return fmt.Errorf("restore lock_timeout after the document cursor lock: %w", err)
 	}
 	return nil
-}
-
-func referenceSource(event model.Event, artifactID string) (string, string, bool) {
-	switch event.Type {
-	case "artifact.version":
-		return "artifact", artifactID, true
-	case "ask.opened":
-		if opened, ok := event.Payload.(model.AskEventPayload); ok {
-			return "ask", opened.Ask.ID, true
-		}
-	case "ask.edited":
-		if edit, ok := event.Payload.(model.AskEditEventPayload); ok {
-			return "ask", edit.Ask.ID, true
-		}
-	}
-	return "", "", false
 }
 
 func (s *Service) ScheduleSettlement(artifactID string) {
