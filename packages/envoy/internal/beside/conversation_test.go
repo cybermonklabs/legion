@@ -357,8 +357,9 @@ func TestAnAnswerOfBeforeAStopStartsNoTurn(t *testing.T) {
 	h.mu.Unlock()
 	h.awaitAsked(2)
 	h.mu.Lock()
-	require.Equal(t, 1, h.turns, "the message started a turn after the stop")
+	turns := h.turns
 	h.mu.Unlock()
+	require.Equal(t, 1, turns, "the message started a turn after the stop")
 	h.begin()
 	h.waitFor("m1")
 	h.save()
