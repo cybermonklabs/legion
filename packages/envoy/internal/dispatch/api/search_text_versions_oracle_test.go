@@ -180,7 +180,7 @@ func (h *keywordHistory) verify() {
 	fillTextVersionsPast(h.t, h.database, asof.CutAt(h.kept[len(h.kept)-1].at))
 	h.versions = make([]map[keywordItem][]keywordVersion, len(h.kept))
 	for index, kept := range h.kept {
-		relation, err := h.database.TextVersionsAt(ctx, kept.at)
+		relation, err := h.database.TextVersionsAt(ctx, kept.at, store.RoleStatementTimeout)
 		if err != nil {
 			h.t.Fatalf("TextVersionsAt %s (kept after %s): %v", kept.at.Format(time.RFC3339Nano), kept.step, err)
 		}
