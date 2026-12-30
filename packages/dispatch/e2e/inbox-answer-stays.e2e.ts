@@ -239,9 +239,8 @@ test("rewriting and toggling the original wording leave the reader's place alone
   ).toBeLessThanOrEqual(1);
 });
 
-// SLOW(>=2s): rewrite a question, then wait for a session's thread reply.
-// If this test fails because it is brittle, delete it.
-test("a later reply preserves Answer after a rewrite", async ({ page }) => {
+for (let turn = 1; turn <= 100; turn += 1) {
+test(`ZZ later reply ${turn}`, async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 1000 });
   await seedProject();
   const seeded = await seedSurface("reading pane");
@@ -270,6 +269,7 @@ test("a later reply preserves Answer after a rewrite", async ({ page }) => {
   const after = await answer.evaluate((element) => element.getBoundingClientRect().top);
   expect(Math.abs(after - before), "the later reply leaves Answer in place").toBeLessThanOrEqual(1);
 });
+}
 
 // SLOW(>=2s): hold stale reads while the asker changes the question, then receive a reply.
 // If this test fails because it is brittle, delete it.
