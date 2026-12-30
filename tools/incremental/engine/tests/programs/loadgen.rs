@@ -225,7 +225,8 @@ fn grounds(word: &str, unit: &str) -> Option<Vec<Value>> {
         "out" => vec![file(format!("out/{of}.txt"))],
         "opt" => vec![file(format!("opt/{of}.txt"))],
         "dir" => vec![json!({"dir": format!("dirs/{of}")})],
-        "gen" => vec![json!({"dir": "gen"})],
+        // The control with the listing as a question of the engine: the param reads no `gen`, the run lists it.
+        "gen" => vec![],
         "var" => vec![json!({"variable": "V"})],
         "varfile" => vec![json!({"variable": "V"}), file(format!("vars/v-{variable}.txt"))],
         "hid" => vec![file("state/hidden.txt".to_owned())],
@@ -306,6 +307,7 @@ impl Loaded {
         let mut all = vec![format!("{}[{}]", unit.param, unit.words.join(";"))];
         for (number, word) in unit.words.iter().enumerate() {
             match (word.strip_prefix("e:"), word.strip_prefix("q:")) {
+                (Some("gen"), _) | (_, Some("gen")) => all.push("gen by its run".to_owned()),
                 (Some(_), _) if !now => {
                     all.push(self.early.get(&(name.to_owned(), number)).cloned().unwrap_or_default())
                 }
@@ -319,6 +321,12 @@ impl Loaded {
     /// The param of a unit as the plug-in answers it and runs it: a free unit reads each source now.
     fn param(&self, name: &str) -> Option<String> {
         self.param_read(name, self.is_free(name), true)
+    }
+
+    /// The names in `gen` that its run lists and writes into its output, where it lists `gen`.
+    fn listed(&self, name: &str) -> String {
+        let lists = self.unit(name).is_some_and(|unit| unit.has("e:gen") || unit.has("q:gen"));
+        if lists { format!("\ngen: {}", source(&self.units, "gen", name, false)) } else { String::new() }
     }
 
     /// What the param of a free unit rests on, or `None` where that cannot be named.
@@ -494,7 +502,7 @@ fn expect() {
     let made = maker.iter().flat_map(|maker| loaded.items.iter().map(move |(item, _)| format!("{maker}.{item}")));
     for name in loaded.units.iter().map(|unit| unit.name.clone()).chain(made) {
         let param = loaded.param_read(&name, true, false).unwrap_or_default();
-        let out = format!("{param}\n{}", text(&format!("in/{name}.txt")));
+        let out = format!("{param}\n{}{}", text(&format!("in/{name}.txt")), loaded.listed(&name));
         let writes = loaded.unit(&name).is_some_and(|unit| unit.has("writes"));
         all.insert(name, json!([out, writes.then_some(param)]));
     }
@@ -517,6 +525,10 @@ fn run(loaded: &Loaded, name: &str) -> Value {
     let param = loaded.param(name).unwrap_or_default();
     let input = format!("in/{name}.txt");
     let mut asked = vec![json!([{"own": ["param", name]}, param]), json!({"file": input})];
+    let listed = loaded.listed(name);
+    if !listed.is_empty() {
+        asked.push(json!({"dir": "gen"}));
+    }
     let fails = loaded.fails(name);
     let failed = fails.as_ref().is_some_and(|path| Path::new(path).exists());
     asked.extend(fails.map(|path| json!({"file": path})));
@@ -524,7 +536,7 @@ fn run(loaded: &Loaded, name: &str) -> Value {
     let mut wrote = "-".to_owned();
     if !failed {
         let out = format!("out/{name}.txt");
-        let content = format!("{param}\n{}", text(&input));
+        let content = format!("{param}\n{}{listed}", text(&input));
         fs::create_dir_all("out").expect("out");
         fs::write(&out, &content).expect("out");
         wrote = hex(content.as_bytes());
