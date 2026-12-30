@@ -20,14 +20,18 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -192,10 +196,10 @@ func (s *Server) patchStatusRights(
 }
 
 type IssueWriteResult struct {
-	Issue           model.Issue  `json:"-" dispatch:"private"`
-	Advice          *WriteAdvice `json:"-" dispatch:"private"`
-	PreviousLastSeq int          `json:"-" dispatch:"private"`
-	Wrote           bool         `json:"-" dispatch:"private"`
+	Issue           model.Issue               `json:"-" dispatch:"private"`
+	Advice          *displaymodel.WriteAdvice `json:"-" dispatch:"private"`
+	PreviousLastSeq int                       `json:"-" dispatch:"private"`
+	Wrote           bool                      `json:"-" dispatch:"private"`
 	appended        []*model.Event
 	NamedEvents     []int64           `json:"-" dispatch:"private"`
 	Closed          bool              `json:"-" dispatch:"private"`
@@ -277,7 +281,7 @@ func readIssueWrite(ctx context.Context, q Queryer, call IssueWriteCall) (issueW
 			return issueWriteRead{}, Errorf(apicode.InvalidIssue, "title must not be blank")
 		}
 		if length := text.Units16(*input.Title); length > contracts.IssueTitleMax {
-			return issueWriteRead{}, CapExceededError("title", length, contracts.IssueTitleMax)
+			return issueWriteRead{}, apiform.CapExceeded("title", length, contracts.IssueTitleMax)
 		}
 	}
 	if input.Status != nil {
@@ -922,20 +926,18 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 	}
 	linksMoved := needsChange != nil && needsChange.moved()
 	changed := len(sets) > 0 || componentsProvided || waitsProvided || linksMoved || input.Advances != nil
-	var closingAsks withdrawal
-	var restore restoration
-	var restoredEvents []*model.Event
+	var closingAsks *asking.Withdrawal
+	var restored asking.Restoration
 	switch {
 	case closing:
-		closingAsks, err = s.prepareWithdrawal(documentCtx, tx, key, actor)
+		closingAsks, err = s.prepareWithdrawal(documentCtx, tx, ledger, key, actor)
 	case reopening:
-		if restore, err = s.PrepareRestoration(documentCtx, tx, key, actor); err == nil {
-			restoredEvents, err = s.RecordRestoredAsksTx(documentCtx, tx, ledger, key, restore, actor)
-		}
+		restored, err = s.restoreAsks(documentCtx, tx, ledger, key, actor)
 	}
 	if err != nil {
 		return IssueWriteResult{}, err
 	}
+	restoredEvents := restored.Events
 	var above reopenAbove
 	if reopening && s.Deps.ParentStatusRule.On() {
 		if above, err = s.planReopenAbove(documentCtx, tx, ledger, s.Deps.ParentStatusRule, key, chain); err != nil {
@@ -952,8 +954,8 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 		afterRow.labels = *labelsAfter
 	}
 	advice := s.writeAdviceBefore(ctx, tx, call.AdviceRoute, key, actor, afterStatus, afterRow, adviceAsks{
-		excluded: ScopedAskIDs(closingAsks.asks),
-		opened:   ScopedAskIDs(restore.Restored),
+		excluded: closingAsks.AskIDs(),
+		opened:   restored.Restored,
 	})
 	if input.ExternalLinks != nil {
 		if err := refuseTakenExternalLinks(ctx, tx, key, before.ExternalLinks, *input.ExternalLinks); err != nil {
@@ -1117,7 +1119,7 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 	var withdrawn []model.Ask
 	appended := append([]*model.Event{}, restoredEvents...)
 	if closing {
-		if withdrawn, appended, err = s.RecordWithdrawnAsksTx(ledger, key, closingAsks, actor); err != nil {
+		if withdrawn, appended, err = closingAsks.Write(documentCtx, ledger); err != nil {
 			return IssueWriteResult{}, err
 		}
 	}
@@ -1171,9 +1173,9 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 	var logins *events.Logins
 	if statusChanged || movedAssignees != nil {
 		if statusChanged && slices.Contains(changedFields, "closed_at") {
-			logins = events.IssueLoginsOf(key, MovedLogins(nil, movedAssignees...)...)
+			logins = events.IssueLoginsOf(askrows.RowOpenAsksUnchecked, key, events.MovedLogins(nil, movedAssignees...)...)
 		} else {
-			payload.ThreadLogins = MovedLogins(nil, movedAssignees...)
+			payload.ThreadLogins = events.MovedLogins(nil, movedAssignees...)
 		}
 	}
 	// An issue's own field write made for a run (store.WithRun, which withinGoingRun puts on a
@@ -1410,7 +1412,7 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 			issue := after
 			issue.LastSeq = appendedIssueLastSeq(key, appended)
 			ProjectWrittenIssue(ctx, tx, &issue)
-			reply, err := json.Marshal(WithAdvice(IssuePatchAnswer{Issue: issue, NeedsChange: needsChange, AdmissionChecked: true}, advice))
+			reply, err := json.Marshal(displaymodel.WithAdvice(IssuePatchAnswer{Issue: issue, NeedsChange: needsChange, AdmissionChecked: true}, advice))
 			if err != nil {
 				return fmt.Errorf("encode the checked admission reply: %w", err)
 			}
@@ -1540,7 +1542,7 @@ func mergeIssueLabels(existing, added []string, own string) ([]string, error) {
 		counted--
 	}
 	if counted > contracts.MaxIssueLabels {
-		return nil, CountExceededError(apicode.LabelsInput, "labels", counted, contracts.MaxIssueLabels)
+		return nil, apiform.CountExceeded(apicode.LabelsInput, "labels", counted, contracts.MaxIssueLabels)
 	}
 	labels := append(make([]string, 0, len(existing)+len(added)), existing...)
 	seen := make(map[string]struct{}, len(existing)+len(added))
