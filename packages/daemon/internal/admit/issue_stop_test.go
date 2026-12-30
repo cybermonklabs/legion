@@ -67,10 +67,22 @@ func seedStopTree(t *testing.T, shape func(map[string]*record.Issue)) *ownerRig 
 func (r *ownerRig) personMove(key, status string, labelled bool) {
 	r.t.Helper()
 	recorded := issue(r.t, r.pool, key)
-	seq := recorded.LastDispatchSeq + 1
+	seq := r.nextSeq(key)
 	r.applyEvent(fmt.Sprintf("%s-%d-%s-labelled-%t", key, seq, status, labelled), intake.DispatchIssue{Key: key, ResolvedRepo: recorded.Repo,
 		Seq: seq, Type: "issue.updated", Status: status, Title: recorded.Title, Rank: recorded.Rank, Parent: deref(recorded.Parent),
 		HandedOver: labelled, PersonActor: "smoke", StatusChanged: status != recorded.DispatchStatus})
+}
+
+func stopDescendants() []string {
+	return []string{ownerChild, ownerGrandchild, ownerSibling, ownerNephew, stopOutside}
+}
+
+func (r *ownerRig) noticesOfStop(by string, keys ...string) {
+	r.t.Helper()
+	bySeq := issue(r.t, r.pool, by).LastDispatchSeq
+	for _, key := range keys {
+		r.stopNotice(key, by, bySeq)
+	}
 }
 
 type stopEnd struct {
@@ -157,6 +169,7 @@ func TestAStopHoldsAQueuedRootBeneathItUntilItsOwnMove(t *testing.T) {
 		return slices.ContainsFunc(slots(t, rig.pool), func(slot record.Slot) bool { return slot.Issue == queued })
 	}
 	rig.personMove(ownerRoot, "backlog", true)
+	rig.stopNotice(queued, ownerRoot, issue(t, rig.pool, ownerRoot).LastDispatchSeq)
 	stopped := issue(t, rig.pool, queued)
 	if stopped.StoppedBy != ownerRoot || slotted() {
 		t.Fatalf("premise: %s, a root waiting for its first slot beneath %s, has stopped_by %q and a slot %t after the backlog of %s; "+
@@ -171,7 +184,7 @@ func TestAStopHoldsAQueuedRootBeneathItUntilItsOwnMove(t *testing.T) {
 			"with no slot and no status write, until a move of its own status", queued, got.StoppedBy, got.Status, slotted(), ownerRoot)
 	}
 	current := issue(t, rig.pool, queued)
-	rig.applyEvent("retitled-while-stopped", intake.DispatchIssue{Key: queued, ResolvedRepo: current.Repo, Seq: current.LastDispatchSeq + 1,
+	rig.applyEvent("retitled-while-stopped", intake.DispatchIssue{Key: queued, ResolvedRepo: current.Repo, Seq: rig.nextSeq(queued),
 		Type: "issue.updated", Status: "todo", Title: "Retitled without moving status", Rank: current.Rank, Parent: ownerChild,
 		HandedOver: true, PersonActor: "smoke"})
 	if got := issue(t, rig.pool, queued); got.StoppedBy != ownerRoot || slotted() {
@@ -325,10 +338,7 @@ func TestAStopFromAnotherProjectHoldsAMemberItsArchitectParkedWithoutASecondLeav
 		return count
 	}
 	left := notices()
-	if result, err := applyRankedFact(t, t.Context(), rig.pool, "dispatch", "stop-of-another-project",
-		intake.StopReached{Issue: ownerGrandchild, By: "OTHER-1", Cause: record.StopBacklog, BySeq: 3}, rig.engine, rig.admission); err != nil || result.Refusal != nil {
-		t.Fatalf("deliver the stop of OTHER-1 to %s: refusal %+v, error %v", ownerGrandchild, result.Refusal, err)
-	}
+	rig.stopNotice(ownerGrandchild, "OTHER-1", 3)
 	if got := issue(t, rig.pool, ownerGrandchild); got.StoppedBy != "OTHER-1" || got.Phase != phase.Done || got.Status != "backlog" || notices() != left {
 		t.Fatalf("%s after the stop of OTHER-1 stands at %s/%s stopped by %q with %d notices of its leave; want it held by OTHER-1 where its architect "+
 			"parked it, with the %d notices of that one leave", ownerGrandchild, got.Phase, got.Status, got.StoppedBy, notices(), left)
@@ -415,8 +425,9 @@ func TestAControllersOwnTodoAtAListedTodosSequenceResumesAStoppedChildOnceAndNoR
 			rig := seedStopTree(t, nil)
 			rig.mirrored = true
 			rig.personMove(ownerRoot, "backlog", true)
+			rig.noticesOfStop(ownerRoot, stopDescendants()...)
 			stopped := issue(t, rig.pool, key)
-			seq := stopped.LastDispatchSeq + 1
+			seq := rig.nextSeq(key)
 			reconcileListed(t, rig.pool, rig.admission, []intake.DispatchIssue{intake.ListedIssue(dispatch.IssueSummary{Key: key, Title: stopped.Title,
 				Status: "todo", Rank: stopped.Rank, Parent: stopped.Parent, HandedOver: stopped.HandedOver, LastSeq: seq, ResolvedRepo: stopped.Repo})}, 1, 1, true)
 			if listed := issue(t, rig.pool, key); listed.StoppedBy != ownerRoot || listed.DispatchStatus != "todo" || listed.LastDispatchSeq != seq {
@@ -479,7 +490,7 @@ func TestAnAlreadyAppliedTodoCannotClearALaterAncestorsStop(t *testing.T) {
 func (r *ownerRig) moveBy(key, status string, labelled bool, by string) {
 	r.t.Helper()
 	recorded := issue(r.t, r.pool, key)
-	seq := recorded.LastDispatchSeq + 1
+	seq := r.nextSeq(key)
 	fact := intake.DispatchIssue{Key: key, ResolvedRepo: recorded.Repo, Seq: seq, Type: "issue.updated", Status: status, Title: recorded.Title,
 		Rank: recorded.Rank, Parent: deref(recorded.Parent), HandedOver: labelled}
 	if status == record.DoneStatus {
@@ -502,6 +513,7 @@ func TestARootsResumeStartsNoDescendantAndAChildsOwnTodoResumesIt(t *testing.T) 
 	t.Parallel()
 	rig := seedStopTree(t, nil)
 	rig.personMove(ownerRoot, "backlog", true)
+	rig.noticesOfStop(ownerRoot, stopDescendants()...)
 	rig.personMove(ownerRoot, "todo", true)
 	settleOwedPasses(t, rig.pool, rig.admission)
 	if root := issue(t, rig.pool, ownerRoot); root.Lingers() || root.Generation != 2 {
@@ -638,6 +650,7 @@ func TestARootsResumeAndAStaleWakeReenterNoStoppedMember(t *testing.T) {
 			})
 			before := issue(t, rig.pool, ownerChild)
 			rig.personMove(ownerRoot, "backlog", true)
+			rig.noticesOfStop(ownerRoot, stopDescendants()...)
 			stopped := issue(t, rig.pool, ownerChild)
 			if stopped.Phase != phase.Done || stopped.StoppedBy != ownerRoot {
 				t.Fatalf("premise: %s after its root's backlog stands at %s, stopped by %q; want done, stopped by %s",
@@ -695,6 +708,7 @@ func TestAChildsOwnTodoDuringItsRootsStopReentersItAtTheRootsResume(t *testing.T
 			t.Parallel()
 			rig := seedStopTree(t, nil)
 			rig.personMove(ownerRoot, "backlog", true)
+			rig.noticesOfStop(ownerRoot, stopDescendants()...)
 			before := issue(t, rig.pool, ownerChild)
 			rig.moveBy(ownerChild, "todo", false, by)
 			rig.personMove(ownerRoot, "todo", true)

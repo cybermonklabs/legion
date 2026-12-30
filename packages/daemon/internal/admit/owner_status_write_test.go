@@ -105,6 +105,25 @@ type ownerRig struct {
 	admission *Admission
 	engine    *workflow.Engine
 	mirrored  bool
+	logged    map[string]int64
+}
+
+func (r *ownerRig) nextSeq(key string) int64 {
+	r.t.Helper()
+	return max(issue(r.t, r.pool, key).LastDispatchSeq, r.logged[key]) + 1
+}
+
+func (r *ownerRig) stopNotice(key, by string, bySeq int64) {
+	r.t.Helper()
+	seq := r.nextSeq(key)
+	if r.logged == nil {
+		r.logged = map[string]int64{}
+	}
+	r.logged[key] = seq
+	if result, err := applyRankedFact(r.t, r.t.Context(), r.pool, "dispatch", fmt.Sprintf("%s-%d-stopped-by-%s", key, seq, by),
+		intake.StopReached{Issue: key, By: by, Cause: record.StopBacklog, BySeq: bySeq, Seq: seq}, r.engine, r.admission); err != nil || result.Refusal != nil {
+		r.t.Fatalf("deliver Dispatch's notice on %s at %d of the stop of %s at %d: refusal %+v, error %v", key, seq, by, bySeq, result.Refusal, err)
+	}
 }
 
 func seedOwnerTree(t *testing.T, shape func(map[string]*record.Issue)) *ownerRig {
@@ -152,7 +171,7 @@ func seedOwnerTree(t *testing.T, shape func(map[string]*record.Issue)) *ownerRig
 
 func (r *ownerRig) write(key, status, session string) intake.DispatchIssue {
 	r.t.Helper()
-	return r.writeAt(key, status, session, issue(r.t, r.pool, key).LastDispatchSeq+1)
+	return r.writeAt(key, status, session, r.nextSeq(key))
 }
 
 func (r *ownerRig) writeAt(key, status, session string, seq int64) intake.DispatchIssue {
