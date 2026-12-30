@@ -1,0 +1,690 @@
+package acpview
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func quote(words string) string {
+	quoted, _ := json.Marshal(words)
+	return string(quoted)
+}
+
+func text(kind, message, words string) string {
+	return fmt.Sprintf(`{"sessionUpdate":%q,"messageId":%q,"content":{"type":"text","text":%s}}`, kind, message, quote(words))
+}
+
+func said(message, words string) string    { return text("agent_message_chunk", message, words) }
+func thought(message, words string) string { return text("agent_thought_chunk", message, words) }
+
+func person(delivery, words string) string {
+	return fmt.Sprintf(`{"sessionUpdate":"user_message_chunk","messageId":%q,"content":{"type":"text","text":%s},"_meta":{"dev.theorem.legion/actingFor":"person:ana@example.com"}}`, delivery, quote(words))
+}
+
+func turnStarted(turn string) string {
+	return fmt.Sprintf(`{"sessionUpdate":"_turn_started","turn":%q}`, turn)
+}
+
+func turnEnded(turn, reason string) string {
+	return fmt.Sprintf(`{"sessionUpdate":"turn_complete","stopReason":%q,"_meta":{"dev.theorem.legion/turn":%q}}`, reason, turn)
+}
+
+var claudeTurn = []string{
+	turnStarted("t1"),
+	person("d1", "List the files."),
+	thought("msg_1", "I should "),
+	thought("msg_1", "look."),
+	said("msg_1", "Looking"),
+	said("msg_1", " now."),
+	`{"_meta":{"claudeCode":{"toolName":"Bash"}},"toolCallId":"toolu_1","sessionUpdate":"tool_call","name":"Bash","rawInput":{},"status":"pending","title":"Terminal","kind":"execute","content":[]}`,
+	`{"_meta":{"claudeCode":{"toolName":"Bash"}},"toolCallId":"toolu_1","sessionUpdate":"tool_call_update","rawInput":{"command":"ls","description":"List"},"title":"ls","kind":"execute","content":[{"type":"content","content":{"type":"text","text":"List"}}]}`,
+	`{"_meta":{"claudeCode":{"toolResponse":{"stdout":"a\nb"},"toolName":"Bash"}},"toolCallId":"toolu_1","sessionUpdate":"tool_call_update"}`,
+	"{\"_meta\":{\"claudeCode\":{\"toolName\":\"Bash\"}},\"toolCallId\":\"toolu_1\",\"sessionUpdate\":\"tool_call_update\",\"status\":\"completed\",\"rawOutput\":\"a\\nb\",\"content\":[{\"type\":\"content\",\"content\":{\"type\":\"text\",\"text\":\"```console\\na\\nb\\n```\"}}]}",
+	`{"sessionUpdate":"usage_update","used":19820,"size":1000000,"_meta":{"_claude/model":"claude-x"}}`,
+	said("msg_2", "Two files."),
+	turnEnded("t1", "end_turn"),
+}
+
+const claudeShown = `
+user (message d1)
+  text: List the files.
+assistant
+  reasoning: I should look.
+  text: Looking now.
+  Bash { "command": "ls", "description": "List" } "ls"
+assistant
+  text: Two files.
+result toolu_1 ok: a⏎b
+`
+
+var codexTurn = []string{
+	turnStarted("t1"),
+	person("d1", "Run it."),
+	thought("rs_1", "Plan."),
+	said("item_1", "Running."),
+	`{"sessionUpdate":"tool_call","toolCallId":"call_1","name":"exec_command","kind":"execute","title":"echo one two","status":"in_progress","content":[{"type":"terminal","terminalId":"call_1"}],"rawInput":{"command":"/bin/bash -lc 'echo one two'","cwd":"/w"},"_meta":{"terminal_info":{"cwd":"/w","terminal_id":"call_1"}}}`,
+	`{"sessionUpdate":"tool_call_update","toolCallId":"call_1","_meta":{"terminal_output_delta":{"data":"one ","terminal_id":"call_1"}}}`,
+	`{"sessionUpdate":"tool_call_update","toolCallId":"call_1","_meta":{"terminal_output_delta":{"data":"two\n","terminal_id":"call_1"}}}`,
+	`{"sessionUpdate":"tool_call_update","toolCallId":"call_1","status":"completed","_meta":{"terminal_exit":{"exit_code":0,"signal":null,"terminal_id":"call_1"}}}`,
+	said("item_2", "Done."),
+	turnEnded("t1", "end_turn"),
+}
+
+const codexShown = `
+user (message d1)
+  text: Run it.
+assistant
+  reasoning: Plan.
+  text: Running.
+  exec_command { "command": "/bin/bash -lc 'echo one two'", "cwd": "/w" } "echo one two"
+assistant
+  text: Done.
+result call_1 ok: one two⏎
+`
+
+var ompTurn = []string{
+	turnStarted("t1"),
+	person("d1", "Read both."),
+	thought("m1", "Two reads."),
+	`{"sessionUpdate":"tool_call","toolCallId":"c1","name":"read","title":"Read a","kind":"read","status":"pending","rawInput":{"path":"a"}}`,
+	`{"sessionUpdate":"tool_call","toolCallId":"c2","name":"read","title":"Read b","kind":"read","status":"pending","rawInput":{"path":"b"}}`,
+	`{"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"in_progress","rawOutput":{"content":[{"type":"text","text":""}],"details":{}}}`,
+	`{"sessionUpdate":"tool_call_update","toolCallId":"c2","status":"failed","rawOutput":{"content":[{"type":"text","text":"no such file"}],"isError":true},"content":[{"type":"content","content":{"type":"text","text":"no such file"}}]}`,
+	`{"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"completed","rawOutput":{"content":[{"type":"text","text":"1:alpha"}],"details":{}},"content":[{"type":"content","content":{"type":"text","text":"1:alpha"}}]}`,
+	said("m2", "Only "), said("m2", "a."),
+	turnEnded("t1", "end_turn"),
+}
+
+const ompShown = `
+user (message d1)
+  text: Read both.
+assistant
+  reasoning: Two reads.
+  read { "path": "a" } "Read a"
+  read { "path": "b" } "Read b"
+assistant
+  text: Only a.
+result c1 ok: 1:alpha
+result c2 failed: no such file
+`
+
+func TestAPageShowsATurnOfEachProgram(t *testing.T) {
+	for _, program := range []struct {
+		name  string
+		lines []string
+		want  string
+	}{
+		{"Claude Code", claudeTurn, claudeShown},
+		{"Codex", codexTurn, codexShown},
+		{"Oh My Pi", ompTurn, ompShown},
+	} {
+		t.Run(program.name+" before the page opens", func(t *testing.T) {
+			l := startLauncher(t)
+			l.say(programSession, program.lines...)
+			replay := watch(t, newSource(t, l, agentstream.NewMemory())).replay()
+			newScreen(t).apply(replay.Frames).want(program.want)
+			if replay.Earlier != nil {
+				t.Errorf("earlier = %q, and the page has the whole conversation", *replay.Earlier)
+			}
+			if replay.Conversation.ID == "" {
+				t.Error("the replay names no conversation, so a page cannot see that the program started again")
+			}
+		})
+		t.Run(program.name+" while the page is open", func(t *testing.T) {
+			l := startLauncher(t)
+			l.say(programSession, program.lines[0])
+			v := watch(t, newSource(t, l, agentstream.NewMemory()))
+			page := newScreen(t).apply(v.replay().Frames)
+			before := page.seqs["turn"]
+			l.say(programSession, program.lines[1:]...)
+			v.waitFor("the page shows the end of the turn", page, func() bool {
+				return page.seqs["turn"] > before && page.state["turn"]["running"] == false
+			})
+			page.want(program.want)
+		})
+	}
+}
+
+func TestARowGrowsWhileTheModelWrites(t *testing.T) {
+	l := startLauncher(t)
+	v := watch(t, newSource(t, l, agentstream.NewMemory()))
+	l.say(programSession, turnStarted("t1"), said("m1", "Hel"))
+	page := newScreen(t).apply(v.replay().Frames)
+	page.want("assistant (streaming)\n  text: Hel")
+	if page.state["turn"]["running"] != true || page.state["turn"]["turnId"] != "t1" || page.state["turn"]["stoppable"] != false {
+		t.Errorf("turn = %v", page.state["turn"])
+	}
+	l.say(programSession, said("m1", "lo."))
+	v.waitFor("the row has the new words", page, func() bool { return strings.Contains(page.text(), "Hello.") })
+	l.say(programSession, turnEnded("t1", "end_turn"))
+	v.waitFor("the row ends with the turn", page, func() bool { return !strings.Contains(page.text(), "streaming") })
+}
+
+func TestAMessageDuringAReplyLeavesTheReplyWhole(t *testing.T) {
+	l := startLauncher(t)
+	l.say(programSession, turnStarted("t1"), said("m1", "One "), person("d2", "Be short."), said("m1", "two."), said("m2", "Yes."))
+	newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames).want(`
+assistant
+  text: One two.
+user (message d2)
+  text: Be short.
+assistant (streaming)
+  text: Yes.`)
+}
+
+func TestWhoWroteAMessage(t *testing.T) {
+	l := startLauncher(t)
+	l.load(`{"sessionUpdate":"user_message_chunk","messageId":"own-1","content":{"type":"text","text":"Loaded."},"_meta":{"dev.theorem.legion/actingFor":"person:ana@example.com","dev.theorem.legion/deliveryId":"d0"}}`)
+	l.say(programSession,
+		`{"sessionUpdate":"user_message_chunk","messageId":"x1","content":{"type":"text","text":"Do the task."},"_meta":{"dev.theorem.legion/actingFor":"legion"}}`,
+		`{"sessionUpdate":"user_message_chunk","messageId":"x2","content":{"type":"text","text":"Are you done?"},"_meta":{"dev.theorem.legion/actingFor":"agent:7d1c"}}`,
+		`{"sessionUpdate":"user_message_chunk","messageId":"x3","content":{"type":"text","text":"Typed."}}`,
+	)
+	newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames).want(`
+user (message d0)
+  text: Loaded.
+user (event)
+  text: Legion:
+  text: Do the task.
+user (from 7d1c)
+  text: Envoy message from 7d1c:
+  text: Are you done?
+user
+  text: Typed.`)
+}
+
+func TestAStoppedCallIsNotShownAsRunning(t *testing.T) {
+	l := startLauncher(t)
+	l.say(programSession, turnStarted("t1"),
+		`{"sessionUpdate":"tool_call","toolCallId":"c1","name":"bash","title":"sleep 60","status":"pending","rawInput":{"command":"sleep 60"}}`,
+		turnEnded("t1", "cancelled"),
+	)
+	newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames).want(`
+assistant
+  bash { "command": "sleep 60" } "sleep 60"
+result c1 failed: Stopped before it ended.`)
+}
+
+func TestCodexSendsTheOutputAfterTheEndWhenItLoads(t *testing.T) {
+	l := startLauncher(t)
+	l.load(
+		`{"sessionUpdate":"tool_call","toolCallId":"c1","name":"exec_command","title":"echo hi","status":"completed","content":[{"type":"terminal","terminalId":"c1"}],"rawInput":{"command":"echo hi"}}`,
+		`{"sessionUpdate":"tool_call_update","toolCallId":"c1","_meta":{"terminal_output_delta":{"data":"hi\n","terminal_id":"c1"},"terminal_exit":{"exit_code":0,"signal":null,"terminal_id":"c1"}}}`,
+	)
+	newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames).want(`
+assistant (streaming)
+  exec_command { "command": "echo hi" } "echo hi"
+result c1 ok: hi⏎`)
+}
+
+func TestEventsBesideTheTurns(t *testing.T) {
+	l := startLauncher(t)
+	l.say(programSession,
+		`{"sessionUpdate":"compaction_update","compactionId":"k1","status":"in_progress"}`,
+		`{"sessionUpdate":"compaction_update","compactionId":"k1","status":"completed","summary":[{"type":"text","text":"We fixed the test."}]}`,
+		`{"sessionUpdate":"compaction_update","compactionId":"k1","status":"completed"}`,
+		`{"sessionUpdate":"notice","severity":"warning","title":"Low disk.","description":"2 GiB left."}`,
+		`{"sessionUpdate":"compaction_update","compactionId":"k2","status":"completed"}`,
+	)
+	newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames).want(`
+user (event)
+  text: Compaction:
+  text: We fixed the test.
+user (event)
+  text: Warning:
+  text: Low disk.⏎2 GiB left.
+user (event)
+  text: Compaction:
+  text: The earlier conversation was shortened.`)
+}
+
+func TestTheStateBesideTheConversation(t *testing.T) {
+	l := startLauncher(t)
+	l.say(programSession,
+		`{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"compact","description":"Shorten it","input":null},{"name":"two words","description":"no"}]}`,
+		`{"sessionUpdate":"config_option_update","configOptions":[{"id":"mode","category":"mode","type":"select","currentValue":"plan","options":[]},{"id":"model","category":"model","type":"select","currentValue":"gpt-x","options":[{"value":"gpt-x","name":"X"},{"group":"g","name":"More","options":[{"value":"gpt-y","name":"Y"}]}]},{"id":"effort","category":"thought_level","type":"select","currentValue":"low","options":[{"value":"low","name":"Low"},{"value":"high","name":"High"}]}]}`,
+		`{"sessionUpdate":"plan","entries":[{"content":"Read","priority":"high","status":"completed"},{"content":"Write","priority":"high","status":"in_progress"}]}`,
+		`{"sessionUpdate":"plan_update","plan":{"type":"markdown","planId":"p","content":"# Plan"}}`,
+		`{"sessionUpdate":"usage_update","used":500,"size":1000}`,
+		said("m1", "Hi."),
+	)
+	page := newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames)
+	for kind, want := range map[string]string{
+		"commands": `{"commands":[{"description":"Shorten it","name":"compact","source":"prompt"}]}`,
+		"settings": `{"model":"gpt-x","models":["gpt-x","gpt-y"],"reported":true,"thinking":{"level":"low","levels":["low","high"]}}`,
+		"plan":     `{"entries":[{"content":"Read","status":"completed"},{"content":"Write","status":"in_progress"}]}`,
+		"context":  `{"contextWindow":1000,"tokens":500}`,
+	} {
+		if got, _ := json.Marshal(page.state[kind]); string(got) != want {
+			t.Errorf("%s = %s, want %s", kind, got, want)
+		}
+	}
+	for _, row := range page.rows {
+		if row.Message.Model != "gpt-x" {
+			t.Errorf("the reply names model %q", row.Message.Model)
+		}
+	}
+}
+
+func TestAViewThatDoesNotReadAllLinesStillHasTheState(t *testing.T) {
+	l := startLauncher(t)
+	l.say(programSession, `{"sessionUpdate":"usage_update","used":1,"size":1000}`)
+	for i := range 40 {
+		l.say(programSession, person(fmt.Sprint("d", i), strings.Repeat("x", 4000)))
+	}
+	l.partBytes = 20_000
+	l.turn = "t9"
+	l.state = []json.RawMessage{json.RawMessage(`{"sessionId":"root","update":{"sessionUpdate":"usage_update","used":7,"size":1000},"_meta":{"dev.theorem.legion/line":1,"dev.theorem.legion/at":5}}`)}
+	source := newSource(t, l, agentstream.NewMemory())
+	source.rows = 3
+	page := newScreen(t).apply(watch(t, source).replay().Frames)
+	if page.state["context"]["tokens"] != 7.0 {
+		t.Errorf("context = %v", page.state["context"])
+	}
+	if page.state["turn"]["turnId"] != "t9" {
+		t.Errorf("turn = %v", page.state["turn"])
+	}
+	if len(page.rows) != 3 {
+		t.Errorf("%d rows in a replay of 3", len(page.rows))
+	}
+}
+
+func TestSubagents(t *testing.T) {
+	l := startLauncher(t)
+	l.say(programSession, turnStarted("t1"),
+		`{"sessionUpdate":"subagent_update","sessionId":"kid","title":"Count","description":"general-purpose","capabilities":{"cancel":{}}}`,
+		`{"sessionUpdate":"subagent_update","sessionId":"kid","state":{"state":"running"}}`,
+		`{"sessionUpdate":"session_message","messageId":"s1","senderSessionId":"root","recipientSessionId":"kid","content":[{"type":"text","text":"Count to two."}]}`,
+	)
+	l.say("kid",
+		`{"sessionUpdate":"session_message","messageId":"s1","senderSessionId":"root","recipientSessionId":"kid","content":[{"type":"text","text":"Count to two."}]}`,
+		`{"sessionUpdate":"tool_call","toolCallId":"k1","name":"Bash","title":"seq 2","status":"pending","rawInput":{"command":"seq 2"}}`,
+	)
+	source := newSource(t, l, agentstream.NewMemory())
+	v := watch(t, source)
+	main := newScreen(t).apply(v.replay().Frames)
+	main.want("user (event)\n  text: Message to Count:\n  text: Count to two.")
+	kids := func() map[string]any { return main.state["subagents"]["subagents"].([]any)[0].(map[string]any) }
+	if kid := kids(); kid["title"] != "Count" || kid["agent"] != "general-purpose" || kid["state"] != "running" {
+		t.Errorf("subagent = %v", kid)
+	}
+	cursor, _ := kids()["transcriptCursor"].(string)
+	frames, earlier := page(t, source, cursor)
+	newScreen(t).apply(frames).want(`
+user (event)
+  text: Message from the main agent:
+  text: Count to two.
+assistant
+  Bash { "command": "seq 2" } "seq 2"`)
+	if earlier != "" {
+		t.Errorf("earlier = %q for a whole transcript", earlier)
+	}
+
+	l.say("kid", `{"sessionUpdate":"tool_call","toolCallId":"k2","name":"Bash","title":"seq 3","status":"pending","rawInput":{"command":"seq 3"}}`)
+	v.waitFor("the list names what the subagent does", main, func() bool { return kids()["activity"] == "seq 3" })
+	l.say(programSession, `{"sessionUpdate":"subagent_update","sessionId":"kid","state":{"state":"idle","stopReason":"end_turn"}}`)
+	v.waitFor("the subagent has ended", main, func() bool { return kids()["state"] == "completed" && kids()["endedAt"] != nil })
+	if kids()["title"] != "Count" {
+		t.Errorf("an update with the state alone took the title away: %v", kids())
+	}
+}
+
+func TestSubagentsOfOhMyPiComeFromTheToolsResult(t *testing.T) {
+	l := startLauncher(t)
+	task := func(status string) string {
+		return fmt.Sprintf(`{"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"in_progress","rawOutput":{"content":[{"type":"text","text":"Spawned"}],"details":{"progress":[{"id":"Echo","agent":"task","status":%q,"task":"Echo it"}]}}}`, status)
+	}
+	l.say(programSession,
+		`{"sessionUpdate":"tool_call","toolCallId":"c1","name":"task","title":"One subagent","status":"pending","rawInput":{}}`, task("pending"), task("running"))
+	v := watch(t, newSource(t, l, agentstream.NewMemory()))
+	page := newScreen(t).apply(v.replay().Frames)
+	kid := func() map[string]any { return page.state["subagents"]["subagents"].([]any)[0].(map[string]any) }
+	if got := kid(); got["title"] != "Echo" || got["agent"] != "task" || got["state"] != "running" || got["transcriptCursor"] != nil {
+		t.Errorf("subagent = %v", got)
+	}
+	l.say(programSession,
+		`{"sessionUpdate":"tool_call","toolCallId":"c2","name":"wait","title":"Wait","status":"pending","rawInput":{}}`,
+		`{"sessionUpdate":"tool_call_update","toolCallId":"c2","status":"completed","rawOutput":{"content":[{"type":"text","text":"done"}],"details":{"jobs":[{"id":"Echo","type":"task","status":"completed"},{"id":"bg_1","type":"bash","status":"running"}]}}}`)
+	v.waitFor("the wait's result ends the subagent", page, func() bool { return kid()["state"] == "completed" })
+	if all := page.state["subagents"]["subagents"].([]any); len(all) != 1 {
+		t.Errorf("a background command is listed as a subagent: %v", all)
+	}
+}
+
+func TestPictures(t *testing.T) {
+	picture := strings.Repeat("picture!", 70_000)
+	data := base64.StdEncoding.EncodeToString([]byte(picture))
+	l := startLauncher(t)
+	l.say(programSession,
+		person("d1", "Look:"),
+		fmt.Sprintf(`{"sessionUpdate":"user_message_chunk","messageId":"d1","content":{"type":"image","mimeType":"image/png","data":%q},"_meta":{"dev.theorem.legion/actingFor":"person:ana@example.com"}}`, data),
+		said("m1", "I see it."),
+	)
+	source := newSource(t, l, agentstream.NewMemory())
+	shown := newScreen(t).apply(watch(t, source).replay().Frames)
+	shown.want("user (message d1)\n  text: Look:\n  picture image/png 560000\nassistant (streaming)\n  text: I see it.")
+	var cursor string
+	for _, row := range shown.rows {
+		for _, image := range row.Message.Images {
+			cursor = image.Cursor
+		}
+	}
+	var got strings.Builder
+	for pieces := 0; cursor != ""; pieces++ {
+		if pieces > 5 {
+			t.Fatal("the picture does not end")
+		}
+		frame, err := source.History(t.Context(), dispatchSession, cursor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !agentstream.ValidHistoryPage(frame, dispatchSession) || len(frame) > contracts.AgentStreamHistoryBytes {
+			t.Fatalf("a piece of %d bytes that Dispatch or the page refuses", len(frame))
+		}
+		var piece struct {
+			Image struct {
+				Data string `json:"data"`
+				Next string `json:"next"`
+			} `json:"image"`
+		}
+		if err := json.Unmarshal(frame, &piece); err != nil {
+			t.Fatal(err)
+		}
+		got.WriteString(piece.Image.Data)
+		cursor = piece.Image.Next
+	}
+	if got.String() != data {
+		t.Errorf("the pieces give %d characters of a picture of %d", got.Len(), len(data))
+	}
+}
+
+func printed(call, text string) string {
+	return fmt.Sprintf(`{"sessionUpdate":"tool_call_update","toolCallId":%q,"_meta":{"terminal_output_delta":{"data":%q,"terminal_id":%q}}}`, call, text, call)
+}
+
+func longConversation() []string {
+	var lines []string
+	for i := range 30 {
+		turn := fmt.Sprint("t", i)
+		lines = append(lines, turnStarted(turn), person(fmt.Sprint("d", i), fmt.Sprintf("Question %d", i)))
+		for step := range 1 + i%4 {
+			message, call := fmt.Sprintf("m%d-%d", i, step), fmt.Sprintf("c%d-%d", i, step)
+			lines = append(lines, thought(message, "Think "), thought(message, fmt.Sprint(i)), said(message, "Step "))
+			if i%3 == 0 {
+				lines = append(lines, person(fmt.Sprintf("s%d-%d", i, step), "Also this."))
+			}
+			lines = append(lines, said(message, fmt.Sprint(step)),
+				fmt.Sprintf(`{"sessionUpdate":"tool_call","toolCallId":%q,"name":"Bash","rawInput":{},"status":"pending","title":"Terminal"}`, call),
+				fmt.Sprintf(`{"sessionUpdate":"tool_call_update","toolCallId":%q,"rawInput":{"command":"run %d"},"title":"run"}`, call, step))
+			switch i % 5 {
+			case 1:
+				lines = append(lines, printed(call, "first, "), person(fmt.Sprintf("p%d-%d", i, step), "Is it done?"), printed(call, "second, "),
+					printed(call, "third"),
+					fmt.Sprintf(`{"sessionUpdate":"tool_call_update","toolCallId":%q,"status":"completed","_meta":{"terminal_exit":{"exit_code":0}}}`, call))
+			case 2:
+				lines = append(lines, fmt.Sprintf(`{"sessionUpdate":"tool_call_update","toolCallId":%q,"status":"completed","rawInput":{"command":"run %d","found":%d},"rawOutput":"ok"}`, call, step, i))
+			default:
+				lines = append(lines, fmt.Sprintf(`{"sessionUpdate":"tool_call_update","toolCallId":%q,"status":"completed","rawOutput":"out %d"}`, call, step))
+			}
+		}
+		if i%7 == 0 {
+			lines = append(lines, fmt.Sprintf(`{"sessionUpdate":"compaction_update","compactionId":"k%d","status":"in_progress"}`, i),
+				fmt.Sprintf(`{"sessionUpdate":"compaction_update","compactionId":"k%d","status":"completed"}`, i))
+		}
+		lines = append(lines, said(fmt.Sprint("z", i), "Answer "), said(fmt.Sprint("z", i), fmt.Sprint(i)), turnEnded(turn, "end_turn"))
+	}
+	return lines
+}
+
+func TestPartsOfAConversationGiveTheWholeOne(t *testing.T) {
+	t.Run("as it happened", func(t *testing.T) {
+		l := startLauncher(t)
+		l.say(programSession, longConversation()...)
+		partsGiveTheWhole(t, l)
+	})
+	t.Run("loaded, when the launcher knows the time of some messages", func(t *testing.T) {
+		l := startLauncher(t)
+		for i, update := range longConversation() {
+			at := int64(0)
+			if strings.Contains(update, "person:") {
+				at = logStart - 1_000_000 + int64(i)
+			}
+			l.loadAt(at, update)
+		}
+		partsGiveTheWhole(t, l)
+	})
+}
+
+func partsGiveTheWhole(t *testing.T, l *launcher) {
+	t.Helper()
+	all := newSource(t, l, agentstream.NewMemory())
+	all.rows = 10_000
+	whole := watch(t, all).replay()
+	if whole.Earlier != nil {
+		t.Fatalf("the conversation does not fit one replay: earlier = %q", *whole.Earlier)
+	}
+	want := newScreen(t).apply(whole.Frames).text()
+	for _, size := range []struct{ rows, partBytes int }{{1, 1}, {2, 700}, {7, 900}, {40, 3000}} {
+		t.Run(fmt.Sprintf("%d rows from parts of %d bytes", size.rows, size.partBytes), func(t *testing.T) {
+			l.mu.Lock()
+			l.partBytes = size.partBytes
+			l.mu.Unlock()
+			source := newSource(t, l, agentstream.NewMemory())
+			source.rows = size.rows
+			replay := watch(t, source).replay()
+			got := newScreen(t).apply(replay.Frames)
+			seen := map[string]int64{}
+			once := func(frames []json.RawMessage) {
+				for _, raw := range frames {
+					var frame shownFrame
+					if err := json.Unmarshal(raw, &frame); err != nil {
+						t.Fatal(err)
+					}
+					id := frame.Message.ID + frame.Result.ID
+					if id == "" {
+						continue
+					}
+					if newer, twice := seen[id]; twice && (frame.Kind == "message" || newer <= frame.Seq) {
+						t.Errorf("%s comes twice", id)
+					}
+					seen[id] = frame.Seq
+				}
+			}
+			once(replay.Frames)
+			pages := 1
+			for cursor := replay.Earlier; cursor != nil && *cursor != ""; pages++ {
+				frames, earlier := page(t, source, *cursor)
+				if len(frames) == 0 {
+					t.Fatalf("page %d is empty", pages)
+				}
+				once(frames)
+				got.apply(frames)
+				cursor = &earlier
+			}
+			got.want(want)
+			if len(got.rows)+len(got.results) > size.rows && pages < 2 {
+				t.Errorf("only %d page, so this run cut nothing", pages)
+			}
+		})
+	}
+}
+
+func TestACommandThatNeverStopsPrinting(t *testing.T) {
+	l := startLauncher(t)
+	l.say(programSession, turnStarted("t1"), person("d1", "Start the server."),
+		`{"sessionUpdate":"tool_call","toolCallId":"c1","name":"Bash","rawInput":{},"status":"pending","title":"Terminal"}`)
+	for range 200 {
+		l.say(programSession, printed("c1", strings.Repeat("x", 64<<10)))
+	}
+	l.say(programSession, turnEnded("t1", "end_turn"), turnStarted("t2"), person("d2", "Next"), said("m2", "Answer"), turnEnded("t2", "end_turn"),
+		printed("c1", "still here"))
+	source := newSource(t, l, agentstream.NewMemory())
+	replay := watch(t, source).replay()
+	newScreen(t).apply(replay.Frames).want(`
+user (message d2)
+  text: Next
+assistant
+  text: Answer`)
+	if l.reads > 6 {
+		t.Errorf("one page took %d parts of a log of 13", l.reads)
+	}
+}
+
+func TestAMessageThatTheAgentRefused(t *testing.T) {
+	l := startLauncher(t)
+	refused := `{"sessionUpdate":"_message_state","messageId":"d1","state":"refused","reason":"%s","prompt":[{"type":"text","text":"/plan do this"}],"_meta":{"dev.theorem.legion/actingFor":"person:ana@example.com"}}`
+	l.say(programSession,
+		`{"sessionUpdate":"_message_state","messageId":"d0","state":"saved"}`,
+		fmt.Sprintf(refused, "plan_mode"),
+		fmt.Sprintf(refused, "plan_mode"),
+		strings.Replace(fmt.Sprintf(refused, "odd"), `"d1"`, `"d2"`, 1),
+	)
+	newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames).want(`
+user (message d1) (event)
+  text: Not sent, this agent has no plan mode:
+  text: /plan do this
+user (message d2) (event)
+  text: Not sent, odd:
+  text: /plan do this`)
+}
+
+func TestAToolResultInTheFormForAClientThatCanRewind(t *testing.T) {
+	l := startLauncher(t)
+	l.say(programSession,
+		`{"sessionUpdate":"tool_call","toolCallId":"c1","name":"Bash","title":"ls","status":"pending","rawInput":{"command":"ls"},"content":[{"type":"content","content":{"type":"text","text":"List the files"}}]}`,
+		"{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"c1\",\"status\":\"completed\",\"content\":[{\"type\":\"content\",\"content\":{\"type\":\"text\",\"text\":\"```console\\na\\nb\\n```\"}}]}",
+		`{"sessionUpdate":"tool_call","toolCallId":"c2","name":"Bash","title":"true","status":"pending","rawInput":{"command":"true"},"content":[{"type":"content","content":{"type":"text","text":"Do nothing"}}]}`,
+		`{"sessionUpdate":"tool_call_update","toolCallId":"c2","status":"completed"}`,
+		turnEnded("t1", "end_turn"),
+	)
+	newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames).want(`
+assistant
+  Bash { "command": "ls" } "ls"
+assistant
+  Bash { "command": "true" } "true"
+result c1 ok: a⏎b
+result c2 ok:`)
+}
+
+func TestAPageStaysWithinDispatchsLimits(t *testing.T) {
+	l := startLauncher(t)
+	for i := range 90 {
+		l.say(programSession, person(fmt.Sprint("d", i), strings.Repeat("\u0001<é", 5000)), said(fmt.Sprint("m", i), strings.Repeat("y", 40_000)))
+	}
+	source := newSource(t, l, agentstream.NewMemory())
+	replay := watch(t, source).replay()
+	size := 0
+	for _, frame := range replay.Frames {
+		size += len(frame) + 1
+	}
+	if size > contracts.AgentStreamHistoryBytes {
+		t.Errorf("a replay with %d bytes of rows", size)
+	}
+	if replay.Earlier == nil {
+		t.Fatal("the replay does not say that there is more")
+	}
+	if frames, _ := page(t, source, *replay.Earlier); len(frames) == 0 {
+		t.Error("the earlier page is empty")
+	}
+}
+
+func TestANewStartOfTheProgramIsANewConversation(t *testing.T) {
+	l := startLauncher(t)
+	l.say(programSession, claudeTurn...)
+	source := newSource(t, l, agentstream.NewMemory())
+	v := watch(t, source)
+	before := v.replay()
+	_, err := source.History(t.Context(), dispatchSession, "probe")
+	if err != nil {
+		t.Fatalf("probe: %v", err)
+	}
+	oldCursor := place{log: "log-1", line: 5, picture: noPicture}.cursor()
+
+	l.dropClients()
+	testwait.Eventually(t, "the view ends when the connection does", func() bool {
+		v.mu.Lock()
+		defer v.mu.Unlock()
+		return v.ended == 1
+	})
+	l.mu.Lock()
+	l.log, l.start, l.lines = "log-2", logStart+60_000, nil
+	l.mu.Unlock()
+	l.load(said("m1", "Loaded."))
+	v.stop()
+	after := watch(t, source).replay()
+	if before.Conversation.ID == after.Conversation.ID {
+		t.Error("the page is not told that these are the lines of a new start")
+	}
+	if after.Conversation.Seq <= before.Conversation.Seq {
+		t.Errorf("the new conversation has sequence %d after %d", after.Conversation.Seq, before.Conversation.Seq)
+	}
+	newScreen(t).apply(before.Frames).apply(after.Frames)
+	if _, err := source.History(t.Context(), dispatchSession, oldCursor); !errors.Is(err, agentstream.ErrNoResponder) {
+		t.Errorf("a place in the old lines answered %v, want %v", err, agentstream.ErrNoResponder)
+	}
+}
+
+func TestAConnectionThatIsLostMissesNothing(t *testing.T) {
+	l := startLauncher(t)
+	l.say(programSession, claudeTurn[:6]...)
+	source := newSource(t, l, agentstream.NewMemory())
+	v := watch(t, source)
+	page := newScreen(t).apply(v.replay().Frames)
+	l.dropClients()
+	testwait.Eventually(t, "the view ends when the connection does", func() bool {
+		v.mu.Lock()
+		defer v.mu.Unlock()
+		return v.ended == 1
+	})
+	v.stop()
+	l.say(programSession, claudeTurn[6:]...)
+	page.apply(watch(t, source).replay().Frames).want(claudeShown)
+}
+
+func TestAllPagesOfOneAgentShareOneConnection(t *testing.T) {
+	l := startLauncher(t)
+	l.say(programSession, claudeTurn...)
+	source := newSource(t, l, agentstream.NewMemory())
+	first, second := watch(t, source), watch(t, source)
+	first.replay()
+	newScreen(t).apply(second.replay().Frames).want(claudeShown)
+	if _, earlier := page(t, source, place{log: "log-1", line: int64(len(claudeTurn)), picture: noPicture}.cursor()); earlier != "" {
+		t.Errorf("earlier = %q", earlier)
+	}
+	l.mu.Lock()
+	dials, clients := l.dials, len(l.clients)
+	l.mu.Unlock()
+	if dials != 1 || clients != 1 {
+		t.Errorf("%d connections were made and %d stand, want one", dials, clients)
+	}
+	first.stop()
+	l.say(programSession, person("d2", "Still here?"))
+	page := newScreen(t)
+	second.waitFor("the second page goes on when the first leaves", page, func() bool { return strings.Contains(page.text(), "Still here?") })
+}
+
+func TestASessionNobodyServesKeepsTodaysStream(t *testing.T) {
+	l := startLauncher(t)
+	l.gone = true
+	memory := agentstream.NewMemory()
+	memory.SetReplay(dispatchSession, agentstream.Frame(`{"v":1,"session_id":"`+dispatchSession+`","frames":[]}`))
+	source := newSource(t, l, memory)
+	v := watch(t, source)
+	if replay := v.replay(); replay.Conversation.ID != "" {
+		t.Errorf("the replay is not the plugin's: %+v", replay)
+	}
+	memory.Publish(dispatchSession, agentstream.Frame(`{"v":1,"kind":"turn"}`))
+	testwait.Eventually(t, "the plugin's frame reaches the page", func() bool { return len(v.live()) == 1 })
+	if _, err := source.History(context.Background(), dispatchSession, "probe"); !errors.Is(err, agentstream.ErrNoResponder) {
+		t.Errorf("the probe answered %v, and the plugin here serves no history", err)
+	}
+}

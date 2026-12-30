@@ -1,0 +1,664 @@
+package acpview
+
+import (
+	"cmp"
+	"encoding/json"
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/legionacp"
+)
+
+const (
+	rowBytes       = 64 << 10
+	stoppedOutput  = "Stopped before it ended."
+	compacting     = "The earlier conversation is being shortened."
+	eventPrefix    = "e:"
+	personPrefix   = "person:"
+	agentPrefix    = "agent:"
+	legionWriter   = "legion"
+	reasoningPart  = "reasoning"
+	textPart       = "text"
+	cannotStopText = "Dispatch cannot stop this agent yet."
+)
+
+type fold struct {
+	log     logID
+	session string
+	from    int64
+	whole   bool
+
+	last      int64
+	at        int64
+	rows      []*row
+	open      *row
+	writing   *row
+	replies   map[string]*row
+	events    map[string]*row
+	calls     map[string]*call
+	callEnded bool
+	bounded   bool
+	moved     bool
+	message   string
+	turnLine  int64
+	turnID    string
+	started   bool
+	model     string
+
+	state map[string]stateFrame
+	kids  []*subagent
+}
+
+type logID struct {
+	name  string
+	root  string
+	start int64
+}
+
+type row struct {
+	id         string
+	first      int64
+	last       int64
+	shown      int64
+	at         int64
+	parts      []*part
+	pictures   []picture
+	streaming  bool
+	proven     bool
+	size       int
+	user       bool
+	message    string
+	deliveryID string
+	sender     string
+	model      string
+}
+
+type part struct {
+	kind    string
+	message string
+	text    capped
+	call    *call
+}
+
+type picture struct {
+	mimeType string
+	bytes    int
+	line     int64
+	index    int
+}
+
+type call struct {
+	id       string
+	name     string
+	title    string
+	args     string
+	row      *row
+	first    int64
+	streamed capped
+	output   string
+	pictures []picture
+	ended    int64
+	shown    int64
+	at       int64
+	failed   bool
+}
+
+type stateFrame struct {
+	shown int64
+	frame any
+}
+
+type subagent struct {
+	id        string
+	title     string
+	agent     string
+	state     string
+	activity  string
+	startedAt int64
+	endedAt   int64
+	own       bool
+}
+
+func newFold(log logID, session string, from int64, whole bool) *fold {
+	return &fold{
+		log: log, session: session, from: from, whole: whole,
+		replies: map[string]*row{}, events: map[string]*row{}, calls: map[string]*call{}, state: map[string]stateFrame{},
+	}
+}
+
+func (f *fold) add(l line) {
+	defer func() { f.started = true }()
+	f.last = max(f.last, l.number)
+	l.at = cmp.Or(l.at, f.at, f.log.start)
+	f.at = l.at
+	if l.session != f.session {
+		f.childLine(l)
+		return
+	}
+	u := l.update
+	switch u.Kind {
+	case "user_message_chunk":
+		f.userMessage(l)
+	case "agent_message_chunk":
+		f.replyChunk(l, textPart)
+	case "agent_thought_chunk":
+		f.replyChunk(l, reasoningPart)
+	case "tool_call", "tool_call_update":
+		f.toolCall(l, u.Kind == "tool_call")
+	case "session_message":
+		f.sessionMessage(l)
+	case "compaction_update":
+		f.compaction(l)
+	case "notice":
+		heading := map[string]string{"warning": "Warning:", "error": "Error:"}[u.Severity]
+		f.event(l, "", true, cmp.Or(heading, "Notice:"), strings.TrimSpace(u.Title+"\n"+u.Description))
+	case "_message_state":
+		f.messageState(l)
+	case legionacp.UpdateTurnStarted:
+		f.closeReply(l)
+		f.turnLine = l.number
+		f.turn(l.number, u.Turn)
+	case legionacp.UpdateTurnComplete:
+		f.endTurn(l, u.StopReason != "end_turn")
+	case legionacp.UpdateSessionEnded:
+		f.endTurn(l, true)
+	default:
+		f.setState(l)
+	}
+}
+
+func (f *fold) setState(l line) {
+	u := l.update
+	switch u.Kind {
+	case "plan":
+		f.plan(l, u.Entries)
+	case "plan_update":
+		if u.Plan.Type == "items" {
+			f.plan(l, u.Plan.Entries)
+		}
+	case "usage_update":
+		f.learnModel(u.Meta.Model)
+		if u.Size > 0 {
+			f.state["context"] = stateFrame{l.number, contextFrame{f.head("context", l.number), u.Used, u.Size}}
+		}
+	case "config_option_update":
+		f.settings(l)
+	case "available_commands_update":
+		f.commands(l)
+	case "subagent_update":
+		f.subagentUpdate(l)
+	}
+}
+
+func (f *fold) newRow(l line, prefix string, proven bool) *row {
+	r := &row{
+		id: prefix + strconv.FormatInt(l.number, 10), first: l.number, last: l.number, shown: l.number,
+		at: l.at, proven: f.whole || proven,
+	}
+	f.rows = append(f.rows, r)
+	return r
+}
+
+func (r *row) touch(l line) { r.last, r.shown = l.number, l.number }
+
+func (r *row) add(kind, message, text string) {
+	r.size += len(text)
+	if last := len(r.parts) - 1; last >= 0 && !r.user && r.parts[last].kind == kind && r.parts[last].message == message {
+		r.parts[last].text.add(text, contracts.AgentStreamPartChars)
+		return
+	}
+	p := &part{kind: kind, message: message}
+	p.text.add(text, contracts.AgentStreamPartChars)
+	r.parts = append(r.parts, p)
+}
+
+func (r *row) addContent(l line, kind string) {
+	for index, b := range readBlocks(l.update.Content) {
+		if shown, ok := pictureOf(b, l.number, index); ok {
+			r.pictures = append(r.pictures, shown)
+		} else if words := b.words(); words != "" {
+			r.add(kind, l.update.MessageID, words)
+		}
+	}
+}
+
+func pictureOf(b block, number int64, index int) (picture, bool) {
+	data, mimeType, ok := b.picture()
+	if !ok {
+		return picture{}, false
+	}
+	size := len(data)/4*3 - (len(data) - len(strings.TrimRight(data, "=")))
+	return picture{mimeType: mimeType, bytes: size, line: number, index: index}, true
+}
+
+func (f *fold) closeReply(l line) {
+	if f.open != nil {
+		f.open.streaming = false
+		f.open.shown = l.number
+	}
+	f.open, f.writing = nil, nil
+	f.bounded = true
+}
+
+func (f *fold) userMessage(l line) {
+	u := l.update
+	r := f.writing
+	if r == nil || u.MessageID == "" || r.message != u.MessageID {
+		f.closeReply(l)
+		writer := u.Meta.ActingFor
+		prefix := "u:"
+		if writer == legionWriter {
+			prefix = eventPrefix
+		}
+		r = f.newRow(l, prefix, f.started)
+		r.user, r.message = true, u.MessageID
+		switch {
+		case writer == legionWriter:
+			r.add(textPart, "", "Legion:")
+		case strings.HasPrefix(writer, agentPrefix):
+			r.sender = strings.TrimPrefix(writer, agentPrefix)
+			r.add(textPart, "", "Envoy message from "+r.sender+":")
+		case strings.HasPrefix(writer, personPrefix):
+			r.deliveryID = cmp.Or(u.Meta.DeliveryID, u.MessageID)
+		}
+		f.writing = r
+	}
+	r.touch(l)
+	r.addContent(l, textPart)
+}
+
+func (f *fold) messageState(l line) {
+	u := l.update
+	if string(u.State) != `"refused"` {
+		return
+	}
+	why := map[string]string{"plan_mode": "this agent has no plan mode"}[u.Reason]
+	r := f.event(l, "refused:"+u.MessageID, true, "Not sent, "+cmp.Or(why, u.Reason)+":", cmp.Or(wordsOf(u.Prompt), "(no text)"))
+	r.id = eventPrefix + u.MessageID
+	if strings.HasPrefix(u.Meta.ActingFor, personPrefix) {
+		r.deliveryID = u.MessageID
+	}
+}
+
+func (f *fold) event(l line, key string, proven bool, heading, body string) *row {
+	if body == "" {
+		return nil
+	}
+	r := f.events[key]
+	if r == nil {
+		f.closeReply(l)
+		r = f.newRow(l, eventPrefix, proven)
+		r.user = true
+		if key != "" {
+			f.events[key] = r
+		}
+	}
+	r.touch(l)
+	r.parts, r.size = nil, 0
+	r.add(textPart, "", heading)
+	r.add(textPart, "", body)
+	return r
+}
+
+func (f *fold) compaction(l line) {
+	u := l.update
+	key := "compaction:" + u.CompactionID
+	known := f.events[key]
+	body := wordsOf(u.Summary)
+	switch {
+	case u.Status == "failed":
+		body = "The earlier conversation could not be shortened."
+	case body != "":
+	case u.Status == "in_progress":
+		body = compacting
+	case known == nil || known.parts[1].text.String() == compacting:
+		body = "The earlier conversation was shortened."
+	}
+	f.event(l, key, u.Status == "in_progress", "Compaction:", body)
+}
+
+func (f *fold) sessionMessage(l line) {
+	u := l.update
+	heading, other := "Message from ", u.Sender
+	if u.Sender == f.session {
+		heading, other = "Message to ", u.Recipient
+	}
+	name := "a subagent"
+	if other == f.log.root {
+		name = "the main agent"
+	} else if kid := f.kid(other); kid != nil && kid.title != "" {
+		name = kid.title
+	}
+	f.event(l, "message:"+u.MessageID, true, heading+name+":", wordsOf(readBlocks(u.Content)))
+}
+
+func (f *fold) replyChunk(l line, kind string) {
+	message := l.update.MessageID
+	if f.message != "" && message != f.message {
+		f.moved = true
+	}
+	f.message = cmp.Or(f.message, message)
+	r := f.open
+	if known := f.replies[message]; known != nil && known.size < rowBytes {
+		r = known
+	} else if r == nil || r.hasCalls() || r.size >= rowBytes {
+		r = f.startReply(l, r != nil && (r.hasCalls() || r.proven))
+	}
+	if message != "" {
+		f.replies[message] = r
+	}
+	r.touch(l)
+	r.addContent(l, kind)
+}
+
+func (r *row) hasCalls() bool {
+	return slices.ContainsFunc(r.parts, func(p *part) bool { return p.call != nil })
+}
+
+func (f *fold) startReply(l line, certain bool) *row {
+	proven := certain || f.bounded && f.moved
+	f.closeReply(l)
+	r := f.newRow(l, "a:", proven)
+	r.streaming, r.model = true, f.model
+	f.open, f.callEnded = r, false
+	return r
+}
+
+func (f *fold) learnModel(model string) {
+	if model == "" {
+		return
+	}
+	f.model = capText(model, contracts.AgentStreamModelChars)
+	if f.open != nil && f.open.model == "" {
+		f.open.model = f.model
+	}
+}
+
+func (f *fold) toolCall(l line, begins bool) {
+	u := l.update
+	c := f.calls[u.ToolCallID]
+	if c == nil {
+		c = &call{id: u.ToolCallID, first: l.number}
+		f.calls[u.ToolCallID] = c
+	}
+	c.shown = l.number
+	if begins && c.row == nil {
+		r := f.open
+		if r == nil || f.callEnded || r.size >= rowBytes {
+			r = f.startReply(l, r == nil && f.bounded || r != nil && (f.callEnded || r.proven))
+		}
+		c.row = r
+		r.parts = append(r.parts, &part{kind: "tool-call", call: c})
+		r.touch(l)
+		f.moved = true
+	}
+	ends := u.Status == "completed" || u.Status == "failed" || u.Meta.Exit != nil
+	if c.describe(u) && c.row != nil {
+		c.row.touch(l)
+	}
+	output := c.take(l, ends || c.ended != 0)
+	f.taskProgress(l, output)
+	if ends {
+		c.failed = c.failed || u.Status == "failed" || u.Status == "" && u.Meta.Exit.Code != nil && *u.Meta.Exit.Code != 0
+		c.end(l)
+		f.callEnded = true
+	}
+}
+
+func (c *call) end(l line) {
+	if c.ended == 0 {
+		c.ended, c.at = l.number, l.at
+	}
+	c.shown = l.number
+}
+
+func (c *call) describe(u update) bool {
+	before := *c
+	name := cmp.Or(u.Name, u.Meta.Claude.ToolName)
+	if name == "" && c.name == "" {
+		name = u.ToolKind
+		if name == "" || name == "other" {
+			name = u.Title
+		}
+	}
+	c.name = cmp.Or(name, c.name)
+	c.title = cmp.Or(capText(strings.TrimSpace(u.Title), contracts.AgentStreamToolTitleChars), c.title)
+	if len(u.RawInput) > 0 && string(u.RawInput) != "null" {
+		c.args = capText(indented(u.RawInput), contracts.AgentStreamToolChars)
+		if c.row != nil {
+			c.row.size += len(c.args) - len(before.args)
+		}
+	}
+	return c.name != before.name || c.title != before.title || c.args != before.args
+}
+
+func (c *call) take(l line, ended bool) toolOutput {
+	u := l.update
+	if u.Meta.Output != nil {
+		c.streamed.add(u.Meta.Output.Data, contracts.AgentStreamToolChars)
+	}
+	output, words := readToolOutput(u, ended)
+	if words != "" {
+		c.output = capText(words, contracts.AgentStreamToolChars)
+	}
+	var pictures []picture
+	for index, b := range readBlocks(u.Content) {
+		if shown, ok := pictureOf(b, l.number, index); ok {
+			pictures = append(pictures, shown)
+		}
+	}
+	if pictures != nil {
+		c.pictures = pictures
+	}
+	return output
+}
+
+func (c *call) result() string {
+	if c.streamed.units == 0 || c.row == nil && c.output != "" {
+		return c.output
+	}
+	if c.row == nil {
+		return "… (the start of this output is not shown)\n" + c.streamed.String()
+	}
+	return c.streamed.String()
+}
+
+func (f *fold) turn(number int64, turn string) {
+	f.turnID = turn
+	f.state["turn"] = stateFrame{number, turnFrame{f.head("turn", number), turn != "", turn, false, cannotStopText}}
+}
+
+func (f *fold) endTurn(l line, stopped bool) {
+	f.closeReply(l)
+	f.moved = true
+	f.turn(l.number, "")
+	if !stopped {
+		return
+	}
+	for _, c := range f.calls {
+		if c.ended == 0 && c.row != nil && c.first >= f.turnLine {
+			c.failed = true
+			if c.streamed.units == 0 {
+				c.output = stoppedOutput
+			}
+			c.end(l)
+			c.row.last = l.number
+		}
+	}
+}
+
+func (f *fold) plan(l line, entries []planEntry) {
+	frame := planFrame{head: f.head("plan", l.number), Entries: []planEntry{}}
+	for _, entry := range entries {
+		if len(frame.Entries) == contracts.AgentStreamPlanEntries {
+			frame.Omitted++
+			continue
+		}
+		entry.Content = capText(entry.Content, contracts.AgentStreamWorkTextChars)
+		frame.Entries = append(frame.Entries, entry)
+	}
+	f.state["plan"] = stateFrame{l.number, frame}
+}
+
+func (f *fold) settings(l line) {
+	frame := settingsFrame{head: f.head("settings", l.number), Reported: true, Models: []string{}}
+	for _, option := range l.update.ConfigOptions {
+		current, _ := option.CurrentValue.(string)
+		switch option.Category {
+		case "model":
+			frame.Model, frame.Models = current, values(option.Options)
+			f.learnModel(current)
+		case "thought_level":
+			frame.Thinking = &thinking{Level: current, Levels: values(option.Options)}
+		}
+	}
+	f.state["settings"] = stateFrame{l.number, frame}
+}
+
+func values(choices []configChoice) []string {
+	found := []string{}
+	for _, choice := range choices {
+		if choice.Options != nil {
+			found = append(found, values(choice.Options)...)
+		} else {
+			found = append(found, choice.Value)
+		}
+	}
+	return found
+}
+
+func (f *fold) commands(l line) {
+	frame := commandsFrame{head: f.head("commands", l.number), Commands: []command{}}
+	for _, c := range l.update.AvailableCommands {
+		if c.Name == "" || len(c.Name) > contracts.AgentStreamCommandNameChars || strings.ContainsAny(c.Name, " \t\r\n") ||
+			len(frame.Commands) == contracts.AgentStreamCommands {
+			continue
+		}
+		c.Source = "prompt"
+		c.Description = capText(c.Description, contracts.AgentStreamCommandDescriptionChars)
+		frame.Commands = append(frame.Commands, c)
+	}
+	f.state["commands"] = stateFrame{l.number, frame}
+}
+
+func (f *fold) kid(id string) *subagent {
+	for _, kid := range f.kids {
+		if kid.id == id {
+			return kid
+		}
+	}
+	return nil
+}
+
+func (f *fold) addKid(id string, at int64) *subagent {
+	kid := f.kid(id)
+	if kid == nil {
+		kid = &subagent{id: id, state: "pending", startedAt: at}
+		f.kids = append(f.kids, kid)
+	}
+	return kid
+}
+
+func (f *fold) subagentUpdate(l line) {
+	u := l.update
+	kid := f.addKid(u.SessionID, l.at)
+	kid.own = true
+	kid.title, kid.agent = cmp.Or(u.Title, kid.title), cmp.Or(u.Description, kid.agent)
+	var state struct {
+		State      string `json:"state"`
+		StopReason string `json:"stopReason"`
+	}
+	_ = json.Unmarshal(u.State, &state)
+	switch state.State {
+	case "":
+	case "running":
+		kid.set("running", l.at)
+	case "idle":
+		kid.set(map[string]string{"end_turn": "completed", "cancelled": "incomplete"}[state.StopReason], l.at)
+	default:
+		kid.set("pending", l.at)
+	}
+	f.subagents(l.number)
+}
+
+func (s *subagent) set(state string, at int64) {
+	s.state = cmp.Or(state, "failed")
+	s.endedAt = 0
+	if s.ended() {
+		s.endedAt = at
+	}
+}
+
+func (s *subagent) ended() bool { return s.state != "pending" && s.state != "running" }
+
+func (f *fold) childLine(l line) {
+	if kid := f.kid(l.session); kid != nil && l.update.Kind == "tool_call" {
+		kid.activity = capText(l.update.Title, contracts.AgentStreamWorkTextChars)
+		f.subagents(l.number)
+	}
+}
+
+func (f *fold) taskProgress(l line, output toolOutput) {
+	changed := false
+	for _, task := range slices.Concat(output.Details.Progress, output.Details.Jobs) {
+		kid := f.kid(task.ID)
+		if task.ID == "" || kid == nil && task.Agent == "" || kid != nil && kid.own {
+			continue
+		}
+		kid = f.addKid(task.ID, l.at)
+		kid.title, kid.agent = cmp.Or(task.Description, kid.title), cmp.Or(task.Agent, kid.agent)
+		state := map[string]string{"pending": "pending", "queued": "pending", "running": "running", "completed": "completed", "failed": "failed"}[task.Status]
+		if state = cmp.Or(state, "incomplete"); state != kid.state {
+			kid.set(state, l.at)
+		}
+		changed = true
+	}
+	if changed {
+		f.subagents(l.number)
+	}
+}
+
+func (f *fold) subagents(number int64) {
+	kept := slices.Clone(f.kids)
+	for len(kept) > contracts.AgentStreamSubagents {
+		oldest := max(slices.IndexFunc(kept, (*subagent).ended), 0)
+		kept = slices.Delete(kept, oldest, oldest+1)
+	}
+	frame := subagentsFrame{head: f.head("subagents", number), Subagents: []subagentRow{}, Omitted: len(f.kids) - len(kept)}
+	for _, kid := range kept {
+		shown := subagentRow{
+			ID: kid.id, Title: capText(cmp.Or(kid.title, kid.id), contracts.AgentStreamWorkTextChars), State: kid.state,
+			Agent: capText(kid.agent, contracts.AgentStreamWorkTextChars), Activity: kid.activity,
+			StartedAt: kid.startedAt, EndedAt: kid.endedAt,
+		}
+		if kid.own {
+			shown.TranscriptCursor = place{log: f.log.name, picture: noPicture, session: kid.id}.cursor()
+		}
+		frame.Subagents = append(frame.Subagents, shown)
+	}
+	f.state["subagents"] = stateFrame{number, frame}
+}
+
+func (f *fold) forget(rows int) {
+	if len(f.rows) <= rows {
+		return
+	}
+	records := f.records()
+	clean := f.cleanCuts(records, false)
+	first := len(records) - rows/2
+	for first > 0 && !clean[first] {
+		first--
+	}
+	if first == 0 {
+		return
+	}
+	place := records[first].place
+	f.whole = false
+	f.rows = slices.DeleteFunc(f.rows, func(r *row) bool { return r.first < place })
+	maps.DeleteFunc(f.replies, func(_ string, r *row) bool { return r.first < place })
+	maps.DeleteFunc(f.events, func(_ string, r *row) bool { return r.first < place })
+	maps.DeleteFunc(f.calls, func(_ string, c *call) bool { return c.ended != 0 && c.ended < place })
+}

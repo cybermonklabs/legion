@@ -1,0 +1,41 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "acpview",
+    srcs = [
+        "cut.go",
+        "fold.go",
+        "line.go",
+        "page.go",
+        "source.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/acpview",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/acpclient",
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/agentstream",
+        "//packages/envoy/legionacp",
+        "@com_github_coder_acp_go_sdk//:acp-go-sdk",
+    ],
+)
+
+go_test(
+    name = "acpview_test",
+    size = "small",
+    srcs = [
+        "acpview_test.go",
+        "launcher_test.go",
+    ],
+    embed = [":acpview"],
+    race = "on",
+    deps = [
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/agentstream",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/legionacp",
+        "@com_github_coder_acp_go_sdk//:acp-go-sdk",
+    ],
+)

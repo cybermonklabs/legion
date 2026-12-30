@@ -1,0 +1,118 @@
+package acpview
+
+import (
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+)
+
+const cursorPrefix = "acp|"
+
+type cut struct {
+	frames []json.RawMessage
+	place  int64
+	at     int64
+	start  bool
+	full   bool
+}
+
+func (f *fold) page(rows, size int, wholeCalls bool) (cut, bool) {
+	records := f.records()
+	if len(records) == 0 {
+		return cut{start: f.whole}, f.whole
+	}
+	clean := f.cleanCuts(records, wholeCalls)
+	var frames []json.RawMessage
+	best, i := -1, len(records)-1
+	for ; i >= 0 && (len(frames) < rows || best < 0); i-- {
+		frame := f.frame(records[i])
+		size -= len(frame) + 1
+		if size < 0 && len(frames) > 0 {
+			break
+		}
+		frames = append(frames, frame)
+		if clean[i] {
+			best = i
+		}
+	}
+	full := i >= 0
+	if best < 0 {
+		if !full {
+			return cut{}, false
+		}
+		best = i + 1
+	}
+	frames = frames[:len(records)-best]
+	slices.Reverse(frames)
+	first := records[best]
+	return cut{frames: frames, place: first.place, at: first.at(), start: f.whole && best == 0, full: full}, true
+}
+
+func (f *fold) cleanCuts(records []record, wholeCalls bool) []bool {
+	clean := make([]bool, len(records))
+	var reached int64
+	for _, c := range f.calls {
+		if wholeCalls && !f.whole && c.row == nil {
+			reached = max(reached, c.shown)
+		}
+	}
+	for i, r := range records {
+		clean[i] = r.place > reached && (i > 0 || f.whole || r.row != nil)
+		if r.row == nil {
+			continue
+		}
+		reached = max(reached, r.row.last)
+		for _, p := range r.row.parts {
+			if wholeCalls && p.call != nil {
+				reached = max(reached, p.call.shown)
+			}
+		}
+		if !r.row.proven {
+			clear(clean[:i+1])
+		}
+	}
+	return clean
+}
+
+type place struct {
+	log     string
+	line    int64
+	at      int64
+	picture int
+	offset  int
+	session string
+}
+
+const noPicture = -1
+
+func (p place) cursor() string {
+	made := fmt.Sprintf("%s%s|%d|%d|%d|%d|%s", cursorPrefix, p.log, p.line, p.at, p.picture, p.offset, p.session)
+	if len(made) > contracts.AgentStreamHistoryCursorBytes {
+		return ""
+	}
+	return made
+}
+
+func readCursor(text string) (place, bool) {
+	rest, ours := strings.CutPrefix(text, cursorPrefix)
+	fields := strings.SplitN(rest, "|", 6)
+	if !ours || len(fields) != 6 {
+		return place{}, false
+	}
+	var numbers [4]int64
+	for i := range numbers {
+		number, err := strconv.ParseInt(fields[i+1], 10, 64)
+		if err != nil {
+			return place{}, false
+		}
+		numbers[i] = number
+	}
+	return place{
+		log: fields[0], line: numbers[0], at: numbers[1],
+		picture: int(numbers[2]), offset: int(numbers[3]), session: fields[5],
+	}, true
+}
