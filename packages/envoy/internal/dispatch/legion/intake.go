@@ -78,13 +78,12 @@ const (
 // stateMaxHolds bounds the hold.
 func consumerConfig() natsgo.ConsumerConfig {
 	return natsgo.ConsumerConfig{
-		Durable:        bus.DispatchLegionStateDurable,
-		DeliverSubject: natsgo.NewInbox(),
-		FilterSubject:  stateSubject,
-		DeliverPolicy:  natsgo.DeliverNewPolicy,
-		AckPolicy:      natsgo.AckExplicitPolicy,
-		AckWait:        stateAckWait,
-		MaxAckPending:  stateMaxAckPending,
+		Durable:       bus.DispatchLegionStateDurable,
+		FilterSubject: stateSubject,
+		DeliverPolicy: natsgo.DeliverNewPolicy,
+		AckPolicy:     natsgo.AckExplicitPolicy,
+		AckWait:       stateAckWait,
+		MaxAckPending: stateMaxAckPending,
 	}
 }
 

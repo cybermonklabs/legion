@@ -604,7 +604,7 @@ func TestAnIntakeSubscribesAtTheDeliverSubjectItIsGiven(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	natsClient := intakeTestClient(t)
-	wanted := deliveryConsumerConfig(tuningFor(t))
+	wanted := atFreshInbox(deliveryConsumerConfig(tuningFor(t)))
 	wanted.DeliverPolicy = natsgo.DeliverNewPolicy
 	if err := natsClient.JS().DeleteConsumer(testnatsstream.NotificationsStream, wanted.Durable); err != nil && !errors.Is(err, natsgo.ErrConsumerNotFound) {
 		t.Fatalf("delete the delivery durable: %v", err)
@@ -646,7 +646,7 @@ func TestAStoppedIntakeStaysStoppedAcrossAReconnectAndSubscribesAgain(t *testing
 	})
 	recreate := func() natsgo.ConsumerConfig {
 		t.Helper()
-		wanted := deliveryConsumerConfig(tuningFor(t))
+		wanted := atFreshInbox(deliveryConsumerConfig(tuningFor(t)))
 		wanted.DeliverPolicy = natsgo.DeliverNewPolicy
 		if err := natsClient.JS().DeleteConsumer(testnatsstream.NotificationsStream, wanted.Durable); err != nil && !errors.Is(err, natsgo.ErrConsumerNotFound) {
 			t.Fatalf("delete the delivery durable: %v", err)
