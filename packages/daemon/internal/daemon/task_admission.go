@@ -392,7 +392,7 @@ func (w *workflowRuntime) recoverListedTaskChildTodo(ctx context.Context, fact i
 }
 
 func (w *workflowRuntime) listingHoldsStoppedTodo(ctx context.Context, recorded record.Issue, upTo int64) ([]intake.IssueHint, error) {
-	if recorded.StoppedBy == "" || claim.IsTreeRoot(recorded.Key, recorded.Tree) {
+	if recorded.StoppedBy == "" {
 		return nil, nil
 	}
 	log, err := w.dispatch.EventsAfter(ctx, recorded.Key, recorded.LastDispatchSeq)
