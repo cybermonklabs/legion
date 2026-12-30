@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math/rand/v2"
 	"net/http"
 	"reflect"
 	"runtime"
@@ -126,6 +127,15 @@ func (s *Server) visibleLostEdit(r *http.Request, original *docs.ErrEditLost) *d
 		}
 	}
 	return &filtered
+}
+
+func refuseFullQueue(w http.ResponseWriter, r *http.Request, refusal error) {
+	code, _, _, _ := apirefusal.RenderCode(RequestRefusalForm(r), apicode.EditQueueFull, 0)
+	if r != nil {
+		accesslog.NoteOverloadRefusal(r.Context(), code)
+	}
+	w.Header().Set("Retry-After", strconv.Itoa(1+rand.IntN(3)))
+	WriteError(w, r, apicode.EditQueueFull, refusal.Error())
 }
 
 func DeletedPostError(kind refs.ItemKind) *apicode.Refused {
@@ -362,7 +372,12 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		return
 	}
 	if errors.Is(err, docs.ErrPreconditionBusy) {
-		WriteError(w, r, apicode.EditQueueFull, docs.ErrPreconditionBusy.Error())
+		refuseFullQueue(w, r, docs.ErrPreconditionBusy)
+		return
+	}
+	var turn *store.TurnRefusedError
+	if errors.As(err, &turn) {
+		refuseFullQueue(w, r, turn)
 		return
 	}
 	var answeredAskKept *docs.ErrAnsweredAskKept
@@ -539,6 +554,7 @@ func init() {
 		(*Server).WriteRoundTrip,
 		(*Server).RefuseKeyed,
 		AskKit.Refuse,
+		refuseFullQueue,
 		WriteError,
 		writeErrorAt,
 		WriteBody,

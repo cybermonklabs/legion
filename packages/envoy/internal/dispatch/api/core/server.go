@@ -81,10 +81,12 @@ type ServiceTokenVerifier interface {
 // (*bus.Client) where the deployment has NATS, and in dispatchd-test, the testhooks build, an
 // AgentPublishRecorder in a process that has none.
 type AgentPublisher interface {
-	// PublishReportingDuplicateWithin publishes the envelope and returns once the stream has
-	// acknowledged it, reporting whether the stream already held it. ctx bounds the whole publish,
-	// and a publish whose ctx has ended sends nothing.
-	PublishReportingDuplicateWithin(context.Context, contracts.Envelope) (bool, error)
+	// PublishSessionCopy publishes the envelope on subject, one of its session's own, under the
+	// message id msgID, and returns once the stream has acknowledged it, reporting whether the
+	// stream already held it. A copy that leaves less than native.OriginHeaderRoomBytes free under the
+	// server's max payload is bus.ErrTooLarge. ctx bounds the whole publish, and a publish whose
+	// ctx has ended sends nothing.
+	PublishSessionCopy(ctx context.Context, subject string, envelope contracts.Envelope, msgID string) (duplicate bool, err error)
 }
 
 // WriteDestinationResolver reads destinations for stored events without publishing them. It asks
@@ -1694,6 +1696,15 @@ func (s *Server) Begin(ctx context.Context) (pgx.Tx, error) {
 		return nil, fmt.Errorf("set the transaction's bound: %w", err)
 	}
 	return tx, nil
+}
+
+// BeginInTurn opens a write's transaction once the write has its turn (store.Pool.BeginInTurn).
+func (s *Server) BeginInTurn(ctx context.Context, opening func(ctx context.Context, tx pgx.Tx) error) (pgx.Tx, error) {
+	pool, err := s.ReadyPool()
+	if err != nil {
+		return nil, err
+	}
+	return pool.BeginInTurn(ctx, opening)
 }
 
 // Database is what a rule reads through: the pool, or, where this server has none, a Queryer whose

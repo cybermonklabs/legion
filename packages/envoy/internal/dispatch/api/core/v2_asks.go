@@ -24,7 +24,7 @@ var (
 
 func AskOpenRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append(anchorRefusals([]apicode.Refusal{
-		UndeclaredKeyRefusal, ValuePastBoundRefusal, anchorInvalidRefusal, ArtifactNotDocumentRefusal,
+		UndeclaredKeyRefusal, OwnerBusyRefusal, ValuePastBoundRefusal, anchorInvalidRefusal, ArtifactNotDocumentRefusal,
 		AskInvalidRefusal, AssigneeNotSignedInRefusal, retiredDocumentWrittenRefusal,
 		{Condition: apicode.AskKindRefused, Code: apicode.AskKindInput},
 	}...), more...)

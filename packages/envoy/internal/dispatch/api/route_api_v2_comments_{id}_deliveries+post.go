@@ -24,7 +24,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: model.CommentDelivery{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathCommentForAPI,
 		IDs:         v2CommentIDs(),
-		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, commentMissingRefusal, core.MentionInvalidRefusal, core.PostDeletedRefusal},
+		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, commentMissingRefusal, core.MentionInvalidRefusal, core.PostDeletedRefusal},
 		RefusalForm: core.RefusalProblem,
 	}
 })
