@@ -186,8 +186,10 @@ func newParkWriterRig(t *testing.T, names ...string) *parkWriterRig {
 				writers = append(writers, tree.root, tree.child)
 			}
 			p.writeWrapper(t, wrapper, standIn, writers)
-			p.board = startScratchDispatchOn(t, scratchDispatchOptions{natsURL: r.natsURL, env: []string{"ENVOY_URL=" + r.listener.url}})
-			p.link = newDispatchLink(t, p.board.base)
+			p.link = newDispatchLink(t)
+			p.board = startScratchDispatchOn(t, scratchDispatchOptions{natsURL: r.natsURL,
+				env: []string{"ENVOY_URL=" + r.listener.url, "DISPATCH_PROOF_ORIGINS=" + p.link.url()}})
+			p.link.aim(t, p.board.base)
 			r.cfg.DispatchURL = p.link.url()
 			if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(p.board.token+"\n"), 0o600); err != nil {
 				t.Fatalf("write the scratch Dispatch bearer: %v", err)
@@ -685,26 +687,22 @@ func (p *parkWriterRig) firstCheck(t *testing.T, tree admittedParkTree, event pa
 
 type dispatchLink struct {
 	listener net.Listener
-	target   string
 
 	mu      sync.Mutex
+	target  string
 	cut     bool
 	open    map[net.Conn]struct{}
 	carried int
 	refused int
 }
 
-func newDispatchLink(t *testing.T, base string) *dispatchLink {
+func newDispatchLink(t *testing.T) *dispatchLink {
 	t.Helper()
-	target, err := url.Parse(base)
-	if err != nil {
-		t.Fatalf("parse the scratch Dispatch address %s: %v", base, err)
-	}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen for the daemon's link to Dispatch: %v", err)
 	}
-	l := &dispatchLink{listener: listener, target: target.Host, open: map[net.Conn]struct{}{}}
+	l := &dispatchLink{listener: listener, open: map[net.Conn]struct{}{}}
 	accepted := make(chan struct{})
 	go func() {
 		defer close(accepted)
@@ -724,21 +722,32 @@ func newDispatchLink(t *testing.T, base string) *dispatchLink {
 	return l
 }
 
+func (l *dispatchLink) aim(t *testing.T, base string) {
+	t.Helper()
+	target, err := url.Parse(base)
+	if err != nil {
+		t.Fatalf("parse the scratch Dispatch address %s: %v", base, err)
+	}
+	l.mu.Lock()
+	l.target = target.Host
+	l.mu.Unlock()
+}
+
 func (l *dispatchLink) url() string { return "http://" + l.listener.Addr().String() }
 
 func (l *dispatchLink) carry(conn net.Conn) {
 	l.mu.Lock()
-	cut := l.cut
+	cut, target := l.cut, l.target
 	if cut {
 		l.refused++
 	}
 	l.mu.Unlock()
-	if cut {
+	if cut || target == "" {
 		_ = conn.Close()
 		return
 	}
 	var dialer net.Dialer
-	up, err := dialer.Dial("tcp", l.target)
+	up, err := dialer.Dial("tcp", target)
 	if err != nil {
 		_ = conn.Close()
 		return
