@@ -205,8 +205,8 @@ func copyRuleInventoryFailures(tables []string, colsByTable map[string][]schemaC
 	}
 
 	var extra []string
-	for table := range copyRules {
-		if newest && !tableSet[table] {
+	for table, rule := range copyRules {
+		if newest && !tableSet[table] && rule.DroppedBy == "" {
 			extra = append(extra, table)
 		}
 	}
