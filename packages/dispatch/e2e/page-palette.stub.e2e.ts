@@ -146,6 +146,7 @@ async function readPalettes(page: Page): Promise<Palettes> {
           "border-strong": field.borderTopColor,
           danger: failedInk,
           "empty-state": quietInk,
+          link: inkOf(issuePage),
           "on-primary": send.color,
           primary: send.backgroundColor,
           surface: details.backgroundColor,
