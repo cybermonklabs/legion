@@ -106,7 +106,7 @@ func TestAListenerWhoseSeedIsRefusedTwiceStillTakesBrokerTokens(t *testing.T) {
 	server, uri := testnats.StartNkeyAuthorizedServer(t, public)
 	start := newNATSStart(listenerCredentialWait)
 	start.extra = plainWaitOfAnHour(testnats.SeedOnly(seed))
-	client, err := connectListenerBus(config.Service{NATSURLs: []string{uri}, NATSReplicas: 1}, nil, listenerTryInstance, start)
+	client, err := connectListenerBus(config.Service{MachineID: "refused-seed", NATSURLs: []string{uri}, NATSReplicas: 1}, nil, listenerTryInstance, start)
 	if err != nil {
 		t.Fatalf("start the listener's client with a seed: %v", err)
 	}

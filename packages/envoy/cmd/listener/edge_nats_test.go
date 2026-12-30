@@ -310,7 +310,7 @@ func TestAnEdgeListenersClientRunsTheConsumerNamingMode(t *testing.T) {
 func TestTheOwningAndTheEdgeListenersClientsExportTheHandoverRecordsUnreadableSeriesAtZero(t *testing.T) {
 	t.Parallel()
 	const series = `envoy_unreadable_subject_total{stream="` + bus.Stream + `",writer="handover_record"} 0`
-	cfg := config.Service{NATSURLs: []string{testnats.URL(t)}}
+	cfg := config.Service{MachineID: "unreadable-subjects", NATSURLs: []string{testnats.URL(t)}}
 	for _, listener := range []struct {
 		name string
 		edge *edgeGrant
