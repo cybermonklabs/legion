@@ -174,7 +174,8 @@ type liveEnv struct {
 	agentSecretsURL, agentSecretsAutoSHA, agentSecretsBin, agentSecretsTokenFile string
 	agentSecretsAudience                                                         string
 	sessionDSNFile, sessionDBAddress, sessionDSNLocalFile                        string
-	piLegionTarball, piEnvoyTarball, piDispatchTarball, piLegionVersion, piEnvoyVersion string
+	piLegionTarball, piEnvoyTarball, piDispatchTarball                           string
+	piLegionVersion, piEnvoyVersion                                              string
 	previousHarness, previousImage                                               string
 }
 
