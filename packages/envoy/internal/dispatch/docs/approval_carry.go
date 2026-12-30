@@ -76,21 +76,22 @@ func CarryUploadedApproval(ctx context.Context, tx pgx.Tx, broker *events.Broker
 	if err != nil || newest == nil || newest.State != "approved" {
 		return err
 	}
-	logger := ledgerFrom(ctx).logger()
-	if tree == nil {
-		if tree, err = pmdoc.ParseRendering(markdown); err != nil {
-			return skipUnreadableVersion(logger, artifactID, number, err)
-		}
-	}
-	return carryNewestApproval(ctx, logger, tx, broker, gate, artifactID, number, renderedTree{markdown: markdown, tree: tree}, *newest, decisionStepCases{}, eventSink(ctx))
+	return carryNewestApproval(ctx, ledgerFrom(ctx).logger(), tx, broker, gate, artifactID, number, renderedTree{markdown: markdown, tree: tree}, *newest, decisionStepCases{}, eventSink(ctx))
 }
 
 func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, broker *events.Broker, gate FormGate, artifactID string, number int, rendered renderedTree, newest model.ArtifactReview, steps decisionStepCases, sink func(model.Event)) error {
 	again := rendered.overtaken
 	decision, err := underDocumentSchema(ctx, artifactID, func() (carryDecision, error) {
-		saysTree := !again || textSaysTree(rendered.markdown, rendered.tree)
+		judged, overtaken := rendered, again
 		again = true
-		return decideCarry(ctx, logger, tx, artifactID, rendered, saysTree, newest, steps)
+		if judged.tree == nil {
+			parsed, err := pmdoc.ParseRendering(rendered.markdown)
+			if err != nil {
+				return carryDecision{unreadable: err}, nil
+			}
+			judged.tree, overtaken = parsed, false
+		}
+		return decideCarry(ctx, logger, tx, artifactID, judged, overtaken, newest, steps)
 	})
 	switch {
 	case err != nil:
@@ -113,7 +114,7 @@ type carryDecision struct {
 	unreadable error
 }
 
-func decideCarry(ctx context.Context, logger *slog.Logger, tx pgx.Tx, artifactID string, rendered renderedTree, saysTree bool, newest model.ArtifactReview, steps decisionStepCases) (carryDecision, error) {
+func decideCarry(ctx context.Context, logger *slog.Logger, tx pgx.Tx, artifactID string, rendered renderedTree, overtaken bool, newest model.ArtifactReview, steps decisionStepCases) (carryDecision, error) {
 	// The parent's decision names the child's exact versions, even after an equivalent edit.
 	if newest.Kind == ReviewKindParentOwner {
 		return carryDecision{}, nil
@@ -131,7 +132,8 @@ func decideCarry(ctx context.Context, logger *slog.Logger, tx pgx.Tx, artifactID
 		reason, origin := restoredReason(newest)
 		return carryDecision{reason: reason, origin: origin}, nil
 	}
-	if !saysTree || len(shown.nodes) == 0 && !holdsDecision(tree) && !holdsCheckMark(tree) {
+	served := pmdoc.ServedSchema()
+	if overtaken && !textSaysTree(rendered.markdown, tree) || len(shown.nodes) == 0 && !holdsDecision(tree) && !holdsCheckMark(tree) {
 		return carryDecision{}, nil
 	}
 	approved, approvedText, otherRenderer, readable, err := approvedVersion(ctx, logger, tx, artifactID, newest.Version)
@@ -157,6 +159,9 @@ func decideCarry(ctx context.Context, logger *slog.Logger, tx pgx.Tx, artifactID
 		input.carriedTo = newest.Version
 	}
 	change, carried, err := carryVerdict(input)
+	if overtaken && pmdoc.ServedSchema() != served {
+		return carryDecision{}, nil
+	}
 	if err != nil {
 		return carryDecision{unreadable: err}, nil
 	}

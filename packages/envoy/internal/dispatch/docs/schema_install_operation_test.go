@@ -487,10 +487,16 @@ func TestASettlementAcrossAnInstallStoresTheServedSchemasWholeRender(t *testing.
 
 func joinedCommit(t *testing.T, service *Service, operate func(ctx context.Context, tx pgx.Tx) error) error {
 	t.Helper()
-	tx, err := service.store.Pool.Begin(context.Background())
+	return joinedCommitThrough(t, service, func(tx pgx.Tx) pgx.Tx { return tx }, operate)
+}
+
+func joinedCommitThrough(t *testing.T, service *Service, through func(tx pgx.Tx) pgx.Tx, operate func(ctx context.Context, tx pgx.Tx) error) error {
+	t.Helper()
+	begun, err := service.store.Pool.Begin(context.Background())
 	if err != nil {
 		t.Fatalf("begin: %v", err)
 	}
+	tx := through(begun)
 	defer tx.Rollback(context.Background())
 	ctx, ledger := service.Join(context.Background(), tx)
 	defer ledger.Discard()

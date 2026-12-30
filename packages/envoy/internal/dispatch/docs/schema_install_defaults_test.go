@@ -7,6 +7,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -259,7 +261,7 @@ func TestACloseThatWritesNothingReadsItsDocumentAgainAfterAnInstallMovesADefault
 }
 
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
-func TestAVersionRenderedAgainIsJudgedForItsApprovalByTheTextItStores(t *testing.T) {
+func TestAVersionStoredAcrossAnInstallKeepsAnApprovalOnlyWhereItsTextSaysItsTree(t *testing.T) {
 	installNote := func(t *testing.T) { installCalloutDefaults(t, "note", nil) }
 	installWarning := func(t *testing.T) { installCalloutDefaults(t, "warning", nil) }
 	withoutKind := func(tree *pmdoc.Node) { delete(tree.Children[0].Attrs.Block, "kind") }
@@ -288,10 +290,12 @@ func TestAVersionRenderedAgainIsJudgedForItsApprovalByTheTextItStores(t *testing
 		edit              func(tree *pmdoc.Node)
 		flag              func(ask pmdoc.AskView)
 		stage, then, step func(t *testing.T)
+		between           func(t *testing.T)
 		says              string
 		holds             bool
 	}{
 		{name: "its text says another kind than its tree", opens: `kind="warning"`, edit: withoutKind, stage: installNote, then: installWarning, says: ` kind="note"`},
+		{name: "an install after its text is compared with its tree", opens: `kind="warning"`, edit: withoutKind, stage: installNote, between: installWarning, says: ` kind="note"`},
 		{name: "its text says the approved kind", opens: `kind="warning"`, stage: installNote, says: ` kind="warning"`, holds: true},
 		{name: "its text says a language that a parse cuts", opens: `kind="warning"`, edit: func(tree *pmdoc.Node) {
 			tree.Children[1].Attrs.Core = pmdoc.CodeBlockAttrs{Language: pmdoc.Some("go extra")}
@@ -324,7 +328,11 @@ func TestAVersionRenderedAgainIsJudgedForItsApprovalByTheTextItStores(t *testing
 				if row.stage != nil {
 					installAtSchemaCheck(t, service, 1, func() { row.stage(t) })
 				}
-				if err := joinedCommit(t, service, func(ctx context.Context, tx pgx.Tx) error {
+				through := func(tx pgx.Tx) pgx.Tx { return tx }
+				if row.between != nil {
+					through = installAtRead(t, asked, func() { row.between(t) })
+				}
+				if err := joinedCommitThrough(t, service, through, func(ctx context.Context, tx pgx.Tx) error {
 					tree := liveTree(t, service, id)
 					if row.flag != nil {
 						row.flag(pmdoc.AskOf(tree.Children[2]))
@@ -361,6 +369,79 @@ func TestAVersionRenderedAgainIsJudgedForItsApprovalByTheTextItStores(t *testing
 				}
 			})
 		}
+	}
+}
+
+type installingTx struct {
+	pgx.Tx
+	version int
+	install *sync.Once
+	run     func()
+}
+
+func (tx installingTx) QueryRow(ctx context.Context, statement string, args ...any) pgx.Row {
+	if strings.Contains(statement, "v.artifact_id = $1::uuid and v.number = $2") && args[1] == tx.version {
+		tx.install.Do(tx.run)
+	}
+	return tx.Tx.QueryRow(ctx, statement, args...)
+}
+
+func installAtRead(t *testing.T, version int, install func()) func(tx pgx.Tx) pgx.Tx {
+	t.Helper()
+	installed := false
+	testcleanup.Add(t, func() {
+		if !installed {
+			t.Errorf("the write read no whole text of version %d, want the install at that read", version)
+		}
+	})
+	return func(tx pgx.Tx) pgx.Tx {
+		return installingTx{Tx: tx, version: version, install: new(sync.Once), run: func() { installed = true; install() }}
+	}
+}
+
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestAVersionWithNoTreeIsJudgedForItsApprovalByItsTextUnderTheServedSchema(t *testing.T) {
+	for _, row := range []struct {
+		name  string
+		carry func(ctx context.Context, tx pgx.Tx, service *Service, id string, number int, markdown string) error
+	}{
+		{"an upload", func(ctx context.Context, tx pgx.Tx, service *Service, id string, number int, markdown string) error {
+			return CarryUploadedApproval(ctx, tx, service.events, formKept, id, number, markdown, nil)
+		}},
+		{"the newest version of a reopened issue's document", func(ctx context.Context, tx pgx.Tx, service *Service, id string, number int, markdown string) error {
+			return service.followVersion(ctx, tx, ClosedIssueVersion{
+				artifactID: id, version: model.Version{Number: number}, stored: versions.Stored{Number: number, Text: markdown}, mover: reuseBob,
+			})
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			pmdoctest.UseBlockSchema(t, calloutDefaults(t, nil, nil))
+			service, id := newResidentReadService(t, ":::callout{#c1}\nInside the callout.\n:::\n\n"+
+				":::ask{#ttl urgency=\"med\" multiple=\"false\"}\nWhich cache TTL?\n\n- Short: 60 seconds\n- Long: one hour\n:::\n")
+			service.SetFormGate(formKept)
+			settleNow(service, id)
+			storeEarlierReleasesVersion(t, service, id)
+			if _, err := service.store.Pool.Exec(t.Context(), `update artifact_versions set renderer_version = null, document_token = null where artifact_id = $1`, id); err != nil {
+				t.Fatalf("store the version as a release without render stamps did: %v", err)
+			}
+			asked, approved := newestVersion(t, service, id)
+			markdown := strings.Replace(approved, ` state="open"`, "", 1)
+			if markdown == approved || !strings.Contains(approved, ":::callout{#c1}\n") {
+				t.Fatalf("version %d holds %q, want the question's state and a callout without a kind", asked, approved)
+			}
+			approveStoredVersion(t, service.store, id, asked, "alice")
+			installCalloutDefaults(t, "note", nil)
+			installAtSchemaCheck(t, service, 1, func() { installCalloutDefaults(t, "warning", nil) })
+			if err := joinedCommit(t, service, func(ctx context.Context, tx pgx.Tx) error {
+				insertStoredVersion(ctx, t, tx, id, asked+1, markdown)
+				return row.carry(ctx, tx, service, id, asked+1, markdown)
+			}); err != nil {
+				t.Fatalf("carry the approval: %v", err)
+			}
+			if reviewsOfVersion(t, service, id, asked+1) != 1 {
+				t.Errorf("version %d has no approval, want the approval of version %d, whose text it holds but for the question's state", asked+1, asked)
+			}
+		})
 	}
 }
 

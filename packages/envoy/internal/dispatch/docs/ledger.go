@@ -564,7 +564,8 @@ var errUnjoined = errors.New("docs: the operation needs a transaction joined wit
 // written under, the whole step runs once more under the served schema and its second result
 // replaces the first, so no step stores what it read or decided under two schemas. A second
 // install during that run answers ErrSchemaChangedDuringWrite, and so does one install that moved a
-// default under a version (pmdoc.KeptDefaultsSince). Across steps, each row the write
+// default under a version (pmdoc.KeptDefaultsSince), except in an issue close, which reads its
+// document again. Across steps, each row the write
 // stores is spelled whole under the one schema its step ran under, and the commit refuses no
 // install on its own: a row made before an install keeps its spelling, and the next writer that
 // meets it runs whole once. A read inside the write runs under its own schema (underOneSchema).
