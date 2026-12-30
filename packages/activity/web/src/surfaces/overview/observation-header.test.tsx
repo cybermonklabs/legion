@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
   buildObservationHeader,
   type Checkin,
@@ -9,6 +9,7 @@ import { fixtureQuery, overviewFixture } from "../../../../server/surfaces/overv
 import type { Selection } from "../../../../shared/contract";
 import { apiRoutes } from "../../../../shared/page-markers";
 import { registerDom } from "../../../test/dom";
+import { activityQueryClient } from "../../query-client";
 
 const f = await overviewFixture();
 afterAll(() => f.close());
@@ -64,7 +65,7 @@ const observations = (path: string, section: string | null = null) =>
 
 test("the Overview's check-in read, sent again while the service warms, and its Done continuation send the build observation header", async () => {
   const view = render(
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={activityQueryClient()}>
       <surface.Component
         selection={selection}
         queryParameters={new URLSearchParams()}

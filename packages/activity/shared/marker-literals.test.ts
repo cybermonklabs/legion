@@ -178,19 +178,21 @@ function reachable(starts: string[]): Reach {
     const { follows, unread } = importsOf(path, source);
     pending.push(...follows);
     reach.unread.push(...unread);
-    for (const { loads, text } of loadersOf(path, source))
-      for (const load of loads ?? []) pending.push([load, text === true]);
+    for (const { kind, loads, text } of loadersOf(path, source))
+      for (const load of loads ?? seededLoaders[`${path} ${kind}`] ?? [])
+        pending.push([load, text === true]);
   }
   return reach;
 }
 
 const entryFiles = (paths: string[]) => paths.map((path) => relative(root, path));
-const appReach = reachable([
-  appEntries.server,
-  ...entryFiles([...appEntries.surfaces, ...appEntries.pages, ...appEntries.firstReads]),
-  appEntries.page,
-  ...moduleScripts,
-]);
+// The files each reviewed module load that names no file loads: the reach goes on from them.
+const seededLoaders: Record<string, string[]> = {
+  "server/surface-modules.ts import()": entryFiles(appEntries.surfaces),
+  "server/first-reads.ts import()": entryFiles(appEntries.firstReads),
+  "server/surface-child.ts new Worker": [appEntries.server],
+};
+const appReach = reachable([appEntries.server, appEntries.page, ...moduleScripts]);
 const appCode = new Set([...appReach.code, ...appReach.text]);
 // The app ships these as they are: a `?raw` import's module, and each style sheet or other file
 // that the rows do not read as code, but a reviewed one.
@@ -203,11 +205,6 @@ const appText = [...appCode]
   .sort();
 const textFindings = (path: string, source: string) =>
   pathsOf(source).map((found) => `${path} ships ${JSON.stringify(found)} as text, a served path`);
-const seededLoaders: Record<string, string[]> = {
-  "server/surface-modules.ts import()": entryFiles(appEntries.surfaces),
-  "server/first-reads.ts import()": entryFiles(appEntries.firstReads),
-  "server/surface-child.ts new Worker": [appEntries.server],
-};
 const isAppCode = (path: string) => appCode.has(path);
 
 function renderedElements(): string[] {
@@ -879,7 +876,7 @@ test("app code is what the server build, the pages and the page's module script 
   expect(copiesIn("web/src/unimported.ts", 'const probe = "/api/secret";')).toEqual([]);
 });
 
-test("each module load in app code that names no file is reviewed, each import names a file, and the reach starts from what it loads", () => {
+test("each module load in app code that names no file is reviewed, and each import names a file", () => {
   const unfollowed = [...appReach.code].filter(isScript).flatMap((path) =>
     loadersOf(path, readFileSync(join(root, path), "utf8"))
       .filter(({ loads }) => loads === undefined)
@@ -887,11 +884,6 @@ test("each module load in app code that names no file is reviewed, each import n
   );
   expect([...new Set(unfollowed)].sort()).toEqual(Object.keys(seededLoaders).sort());
   expect(appReach.unread).toEqual([]);
-  expect(
-    Object.values(seededLoaders)
-      .flat()
-      .filter((path) => !appCode.has(path))
-  ).toEqual([]);
   const routes = "web/src/routes.tsx";
   expect(loadersOf(routes, readFileSync(join(root, routes), "utf8"))).toEqual([
     { line: expect.any(Number), kind: "import.meta.glob", loads: entryFiles(appEntries.pages) },
