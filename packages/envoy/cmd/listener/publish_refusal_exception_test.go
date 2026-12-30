@@ -13,6 +13,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -81,6 +82,11 @@ func TestARefusalExceptionCarriesThePayloadOnlyWhileItFitsItsBound(t *testing.T)
 	}
 }
 
+func refusingConfig(t testing.TB, client *bus.Client, logs io.Writer) listenerDeliveryHandlerConfig {
+	t.Helper()
+	return listenerDeliveryHandlerConfig{client: client, logger: logging.NewWithWriter("test", logs), reports: newTestReportKeeper(t, clock.Real())}
+}
+
 func TestARefusalExceptionDoesNotWaitForTheBus(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
@@ -96,10 +102,11 @@ func TestARefusalExceptionDoesNotWaitForTheBus(t *testing.T) {
 			t.Fatalf("the client must be reconnecting, got %s", conn.Status())
 		}
 
-		client := &bus.Client{Conn: conn}
+		cfg := refusingConfig(t, &bus.Client{Conn: conn}, logs)
+		defer cfg.reports.end()
 		returned := make(chan struct{})
 		go func() {
-			publishRefusalException(client, logging.NewWithWriter("test", logs), nil, refusedPublish(""), roles.Resolution{State: roles.Unclaimed})
+			publishRefusalException(cfg, refusedPublish(""), roles.Resolution{State: roles.Unclaimed})
 			close(returned)
 		}()
 		synctest.Wait()
@@ -108,9 +115,9 @@ func TestARefusalExceptionDoesNotWaitForTheBus(t *testing.T) {
 		default:
 			t.Error("publishRefusalException is still waiting for the bus while reconnect is held: the 404 waits for it")
 		}
-		testwait.Until(t, "the detached exception to log the failed reconnect", func() (string, bool) {
+		testwait.Until(t, "the detached exception to be kept for the failed reconnect", func() (string, bool) {
 			lines := logs.String()
-			return lines, strings.Contains(lines, exceptionPublishFailedLine) && strings.Contains(lines, "reconnecting")
+			return lines, strings.Contains(lines, reportKeptLine) && strings.Contains(lines, "reconnecting")
 		})
 	})
 }
@@ -156,18 +163,19 @@ func TestARefusalExceptionIsRaisedOnlyForASharedNoHolderReason(t *testing.T) {
 	})
 	testwait.Bubble(t, func(t testing.TB) {
 		logs := &cmdtest.LockedBuffer{}
-		logger := logging.NewWithWriter("test", logs)
+		cfg := refusingConfig(t, client, logs)
+		defer cfg.reports.end()
 		item := refusedPublish("{}")
 		item.Topic = contracts.RoleTopicPrefix + "unknown-refusal"
 
-		publishRefusalException(client, logger, nil, item, roles.Resolution{State: roles.State("not_live")})
+		publishRefusalException(cfg, item, roles.Resolution{State: roles.State("not_live")})
 		synctest.Wait()
 		if lines := logs.String(); lines != "" {
 			t.Fatalf("an unlisted refusal state attempted to publish an exception: %s", lines)
 		}
-		publishRefusalException(client, logger, nil, item, roles.Resolution{State: roles.Unclaimed})
+		publishRefusalException(cfg, item, roles.Resolution{State: roles.Unclaimed})
 		synctest.Wait()
-		if lines := logs.String(); !strings.Contains(lines, exceptionPublishFailedLine) {
+		if lines := logs.String(); !strings.Contains(lines, reportKeptLine) {
 			t.Fatalf("the shared refusal reason did not attempt a publish: %q", lines)
 		}
 	})
@@ -180,7 +188,7 @@ func TestARefusalExceptionLeavesAnOversizedPayloadOutOnTheBus(t *testing.T) {
 	item.Topic = contracts.RoleTopicPrefix + "oversized-refusal"
 	_, frames := subscribeRefusalFrames(t, client.Conn, bus.ExceptionTopicPrefix+item.Topic)
 
-	publishRefusalException(client, logging.NewWithWriter("test", io.Discard), nil, item, roles.Resolution{State: roles.Unclaimed})
+	publishRefusalException(refusingConfig(t, client, io.Discard), item, roles.Resolution{State: roles.Unclaimed})
 
 	message := testwait.Receive(t, "the oversized refusal's exception", frames)
 	var exception contracts.Envelope

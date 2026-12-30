@@ -93,6 +93,18 @@ func TestARetroQueuedWhenItsIssueClosesStarts(t *testing.T) {
 		p.nextPacedRead(1)
 		p.started(pacedLaunchHead)
 	})
+	t.Run("in a role that takes its task by command", func(t *testing.T) {
+		t.Parallel()
+		p := newRetroRig(t)
+		board := &textSavingDispatch{pacedLaunchDispatch: p.dispatch}
+		p.w.dispatch, p.w.agentProgramRole = board, func(role claim.Role) bool { return role == claim.RoleRetro }
+		p.refusedThenClosed()
+		p.nextPacedRead(1)
+		p.started(pacedLaunchHead)
+		if texts := board.texts(); len(texts) != 1 {
+			t.Fatalf("the started retro saved %d task texts in Dispatch, want one", len(texts))
+		}
+	})
 	t.Run("a month after a child closed under a root that still runs", func(t *testing.T) {
 		t.Parallel()
 		p := newRetroRig(t)

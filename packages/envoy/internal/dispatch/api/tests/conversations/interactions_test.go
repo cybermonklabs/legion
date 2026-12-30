@@ -24,24 +24,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func waitForSecondReplacementOrCommentLock(t *testing.T, database *store.Store, secondReplacement <-chan struct{}) {
+func waitForSecondAccept(t *testing.T, database *store.Store, secondReplacement <-chan struct{}) {
 	t.Helper()
-	testwait.Until(t, "the second accept to reach the document service or wait for the comment lock (where it stands)", func() (string, bool) {
+	testwait.Until(t, "the second accept to reach the document service or wait for the first (where it stands)", func() (string, bool) {
 		select {
 		case <-secondReplacement:
 			return "reached the document service", true
 		default:
 		}
-		waiting, err := storetest.CountLockWaits(context.Background(), database, "%")
-		if err != nil {
-			t.Fatal(err)
-		}
-		return fmt.Sprintf("%d sessions of the test's database waiting on a lock", waiting), waiting > 0
+		waiting := database.Pool.WritersInMemoryForTest()
+		return fmt.Sprintf("%d writes waiting in memory", waiting), waiting > 0
 	})
 }
 
@@ -1086,7 +1082,7 @@ func TestSuggestionAcceptEmitsAnchorRefreshEventsForChangedOpenRows(t *testing.T
 
 // TestSuggestionAcceptRefreshesLegacyAskAnchorWithoutOpenedEvent: a legacy open anchored ask whose
 // ask.opened event has been pruned is still readable through GET /api/v1/asks/{id}
-// (loadAsk's events.AskOpenedEventIDSQL falls back across ask.opened/answered/resolved/edited), and
+// (events.AskOpenedEventIDSQL falls back across ask.opened/answered/resolved/edited), and
 // the anchor-refresh cascade must find it the same way: a stricter ask.opened-only lookup there would
 // abort the whole document mutation with a load error when that row's anchor needs refreshing.
 // The cascade resolves it with events.OpenedEventIDs, which takes the lowest id among the same
@@ -1537,7 +1533,7 @@ func TestConcurrentSuggestionAcceptAppliesReplacementExactlyOnce(t *testing.T) {
 	go func() {
 		responses <- apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+commentID+"/accept", map[string]any{}, "alice")
 	}()
-	waitForSecondReplacementOrCommentLock(t, database, gate.SecondEntered)
+	waitForSecondAccept(t, database, gate.SecondEntered)
 	releaseFirst()
 
 	var success, conflict int

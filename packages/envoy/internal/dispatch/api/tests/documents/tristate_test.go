@@ -150,7 +150,7 @@ func TestDecodeTriStateReadsAbsentNullAndAValue(t *testing.T) {
 				return &value, nil
 			})
 			if !reflect.DeepEqual(got, row.want) || provided != row.wantProvided || err != row.wantErr {
-				t.Errorf("decodeTriState(%q) = (%v, %t, %v), want (%v, %t, %v)", row.raw, got, provided, err, row.want, row.wantProvided, row.wantErr)
+				t.Errorf("apiform.TriState(%q) = (%v, %t, %v), want (%v, %t, %v)", row.raw, got, provided, err, row.want, row.wantProvided, row.wantErr)
 			}
 			if parses != row.parses || nulls != row.nulls {
 				t.Errorf("called parser %d times and null factory %d times, want %d and %d", parses, nulls, row.parses, row.nulls)

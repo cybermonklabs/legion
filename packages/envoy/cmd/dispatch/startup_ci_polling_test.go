@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -10,10 +11,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -54,6 +56,7 @@ func TestLegacyCIPollingRetriesModeReadWithoutWake(t *testing.T) {
 			runner:              jobRunner{roles: roles.All},
 			leases:              leases,
 			boot:                boot,
+			log:                 &switchedLines{direct: os.Stderr},
 		}
 		startLegacyPollingForTest(t, s)
 		deadline := time.After(30 * time.Second)
@@ -71,15 +74,15 @@ func TestLegacyCIPollingRetriesModeReadWithoutWake(t *testing.T) {
 			}
 		}
 
-		key := cistore.Key(ciReconcileOwner, ciReconcileName, "7", ciReconcileHeadSHA)
+		key := cirecord.Key(ciReconcileOwner, ciReconcileName, "7", ciReconcileHeadSHA)
 		awaitCIReconcileHeadRecord(t, ciStateBucket(t, natsURL), key)
 		testwait.Until(t, "the legacy verify loop to start its request watch", func() (string, bool) {
-			consumers, err := bus.ListConsumers(t.Context(), client.Connection(), "KV_"+bus.CIStateBucket)
+			consumers, err := envoybustest.ListConsumers(t.Context(), client.Connection(), "KV_"+cievidence.BucketName)
 			if err != nil {
 				return err.Error(), false
 			}
 			for _, consumer := range consumers {
-				if strings.HasSuffix(consumer.Config.FilterSubject, "."+bus.CIStateBucket+".verify.*.*.*.*") {
+				if strings.HasSuffix(consumer.Config.FilterSubject, "."+cievidence.BucketName+".verify.*.*.*.*") {
 					return consumer.Name, true
 				}
 			}

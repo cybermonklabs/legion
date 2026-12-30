@@ -527,7 +527,9 @@ For a phase-based review held by GitHub, a CI settlement of the head supplies th
 If no settlement reached the daemon, the read that supplies the merge state can also supply it.
 That read must find no check run or commit status still running on the same head.
 An applicable CI failure reaches the producer immediately, and an already-running check continues and sends its findings to the active fix.
-An ordinary new commit needs new test and review evidence. A forward merge of `main` preserves valid passes, including when that merge required conflict resolution.
+An ordinary new commit needs new test and review evidence. A forward merge of `main` keeps the task passes, including when that merge required conflict resolution.
+It keeps no pass of a Verification check that CI does not run: at the merge commit, that check needs a new result or a [recorded carry](/legion/dispatch/server/results-carry/).
+The merger records that decision when it made the merge, else the tester, else the reviewer. The merger gets its task for it, and the merge waits until the check passes.
 The repository still decides whether it requires a new GitHub approval after a push.
 
 In a retained phase run, the task's own pull request takes a review after it has merged too, posted at the merged head; one closed without merging takes none.

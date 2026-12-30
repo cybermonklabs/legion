@@ -68,15 +68,12 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 		st.credit.consumeAskAuthorsLocked(st.reconciliation.indexedAskBlocks)
 		if state.roomGeneration == st.generation {
 			state.settleFailures = 0
-			state.unsettled = len(state.inflight) > 0
-			if !state.unsettled {
-				state.lastActor = nil
-			}
 		}
 	}); err != nil {
 		return settleDone, st.commitFailed(advanced, fmt.Errorf("commit document settlement: %w", err))
 	}
 	st.finishSlots()
+	st.letClose()
 	for _, event := range st.published {
 		s.events.Publish(event)
 	}
@@ -150,10 +147,8 @@ func (st *settlement) queueVersion(ctx context.Context) (bool, error) {
 		if err := deleteCapturedPendingAuthors(ctx, tx, room, st.credit.capture); err != nil {
 			return false, err
 		}
-		if s.afterSettleVersionWrite != nil {
-			if err := s.afterSettleVersionWrite(room); err != nil {
-				return false, err
-			}
+		if err := s.settleSeams.afterVersionWrite(room); err != nil {
+			return false, err
 		}
 		if err := s.settledEditNotice(ctx, tx, room, st.issueClosed, result.version.Number, st.credit.authors, st.credit.capture.latest); err != nil {
 			return false, err

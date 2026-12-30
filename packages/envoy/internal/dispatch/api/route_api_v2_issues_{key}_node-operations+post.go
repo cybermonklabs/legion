@@ -1,0 +1,130 @@
+package api
+
+import (
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/conversationnodes"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPost, Pattern: "/issues/{key}/node-operations", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI,
+		Description: "Write the issue's requirement and check nodes, the spec its conversation produces: {actor?, ops}, " +
+			"1 to 100 ops applied in order in one transaction, so a refused op writes nothing. An op is " +
+			"create {kind: requirement|check, text, under, serves, fields}, text {node, text}, set {node, fields and/or serves}, " +
+			"move {node, under}, settle, unsettle, delete or restore {node}. under is the node's source on this issue: an ask a " +
+			"person answered, a person's comment or message, on a document's text or not, an agent's comment or message a person " +
+			"replied to, a constraint every reader of the issue sees, or for a check a requirement it serves; a check with no " +
+			"under stands under the first requirement it serves. Any other source is 400 NODE_NEEDS_SOURCE. fields are a " +
+			"check's, every attribute of the check block but serves, each a string; an empty value clears one in set, and a " +
+			"before_merge check, the default when, needs negative_control (400 NEGATIVE_CONTROL_REQUIRED). A credential that " +
+			"holds approve, which a signed-in browser's does, writes a node settled and settles, unsettles, deletes and " +
+			"restores any node; another writes proposed, its edit of a settled node makes it proposed again, it deletes " +
+			"only a node it wrote itself that was never settled, and it restores only such a node whose delete it wrote: " +
+			"itself is the same author, kind and id acting through one session its credential proved both times, or, " +
+			"with no proved session, through one token, or, with neither, one person at the browser both times, so two " +
+			"sessions of one person are two writers, an act at the browser is no token's, and the shared bearer is nobody; " +
+			"else 403 SETTLE_NOT_PERMITTED or DELETE_NOT_PERMITTED. An edit of a settled node by a credential that holds " +
+			"approve keeps it settled and names that writer as the one who settled it. delete and " +
+			"restore act on the node alone, and restore brings back the state the node held before its delete. A restore " +
+			"brings a node back only under a source a create could name, or for a check under a requirement it serves, " +
+			"else 400 NODE_NEEDS_SOURCE: one whose source went while it was gone stays gone. Every op but " +
+			"create takes an optional revision of the node, and a revision that is not current is 409 NODE_CHANGED with the " +
+			"node and its current_revision. One exception: a text or set by a credential without approve that names no " +
+			"revision, where no earlier op of the write named that node's, is 409 NODE_CHANGED the same way when it would " +
+			"replace the text, a field or the serves a person last wrote with approve: read the node and send its revision. " +
+			"A write that leaves a check of the issue serving no requirement that is not gone is 409 " +
+			"REQUIREMENT_HAS_CHECKS naming the checks, so a requirement and the checks that serve it alone are deleted, and " +
+			"restored, in one write. A closed issue is 409 ISSUE_CLOSED. Answers 200 one {address, state, revision} per op, " +
+			"in order, as the store holds the node after the last op. No event is appended and no delivery is sent.",
+		Handler:  (&server{Server: s}).writeNodeOperations,
+		Resource: "node-operations", Kind: core.KindCollectionForAPI,
+		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: nodeOperationsInput{}},
+		Shape: core.RouteShape{
+			Status: http.StatusOK, Response: nodeOperationsWritten{},
+			Refusals: []core.RouteAnswer{
+				{Status: http.StatusConflict, Body: core.NodeChangedBody{}},
+				{Status: http.StatusConflict, Body: core.RequirementHasChecksBody{}},
+			},
+		},
+		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
+		Refusals: []apicode.Refusal{
+			core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.IssueClosedRefusal,
+			{Condition: apicode.NodeOperationInvalid, Code: apicode.NodeOperationInput},
+			{Condition: apicode.NodeSourceIneligible, Code: apicode.NodeNeedsSource},
+			{Condition: apicode.NodeRevisionMoved, Code: apicode.NodeChanged},
+			{Condition: apicode.NodeMissing, Code: apicode.NotFound},
+			{Condition: apicode.NodeHeldGone, Code: apicode.NodeGone},
+			{Condition: apicode.NodeHeldNotProposed, Code: apicode.NodeNotProposed},
+			{Condition: apicode.NodeHeldNotSettled, Code: apicode.NodeNotSettled},
+			{Condition: apicode.NodeHeldNotGone, Code: apicode.NodeNotGone},
+			{Condition: apicode.NodeSettleWithoutApprove, Code: apicode.SettleNotPermitted},
+			{Condition: apicode.NodeDeleteNotOwn, Code: apicode.DeleteNotPermitted},
+			{Condition: apicode.NodeCheckFieldInvalid, Code: apicode.InvalidAttributeValue},
+			{Condition: apicode.NodeCheckControlMissing, Code: apicode.NegativeControlRequired},
+			{Condition: apicode.RequirementChecksStranded, Code: apicode.RequirementHasChecks},
+		},
+	}
+})
+
+type nodeOperationsInput struct {
+	Actor *model.Actor                      `json:"actor"`
+	Ops   []conversationnodes.NodeOperation `json:"ops" required:"true"`
+}
+
+type nodeOperationWritten struct {
+	Address  string `json:"address"`
+	State    string `json:"state" enum:"proposed,settled,gone"`
+	Revision string `json:"revision"`
+}
+
+type nodeOperationsWritten struct {
+	Nodes []nodeOperationWritten `json:"nodes" nullable:"false"`
+}
+
+func (s *server) writeNodeOperations(w http.ResponseWriter, r *http.Request) {
+	key := r.PathValue("key")
+	if !s.RequireIssueV2(w, r, key) {
+		return
+	}
+	input := core.V2Body[nodeOperationsInput](r)
+	proving, _, ok := s.AdmittedCaller(w, r)
+	if !ok {
+		return
+	}
+	var writer model.Actor
+	if proving.Credential.Holds(model.ScopePerson) {
+		writer, ok = s.ActingPerson(w, r)
+	} else {
+		writer, ok = s.RequireActor(w, r, input.Actor)
+	}
+	if !ok {
+		return
+	}
+	writer.Credential = proving.Credential
+	ctx := r.Context()
+	tx, err := s.Begin(ctx)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	defer tx.Rollback(ctx)
+	written, err := conversationnodes.Apply(ctx, tx, writer, key, input.Ops)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	answer := nodeOperationsWritten{Nodes: make([]nodeOperationWritten, len(written))}
+	for index, node := range written {
+		answer.Nodes[index] = nodeOperationWritten{Address: node.Address(), State: node.State, Revision: node.Revision}
+	}
+	core.WriteJSON(w, http.StatusOK, answer)
+}
