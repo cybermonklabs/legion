@@ -13,6 +13,7 @@ import {
   marks,
   pageEnded,
   remembered,
+  restarted,
   saved,
   send,
   signed,
@@ -673,9 +674,7 @@ test("rule 13: a start after the session's own end names the list saved before i
   );
   expect(ended.news).toEqual([]);
   expect(ended.savedList).toMatchObject({ at: { logId: "l1", listSeq: 12n }, topics: ["T"] });
-  const { savedList } = ended;
-  if (savedList === undefined) throw new Error("the end forgot the saved list");
-  const resumed = newFollows({ changes: [], isNew: false, savedList });
+  const resumed = restarted(ended);
   const base = { log_id: "l1", list_seq: 12n };
   expect(nextList(resumed, 0)).toMatchObject({ start: true, whole: false, base });
   expect(nextList(forgotten(resumed), 0)).toMatchObject({ whole: true, add: ["T"], base });
@@ -1462,6 +1461,35 @@ test("FO4: a crash before the host has saved followsGone leaves no empty list be
     expect(nextList(saved(told), 0)).toMatchObject({ whole: true, add: [] });
   }
 });
+
+test("FO4: with the word that its follows are gone the host's saved list is empty, so a start follows none of them again", () => {
+  const savedList = hostList(["T"]);
+  let state = answer(newFollows({ changes: [], isNew: false, savedList }), stored(list(11, ["T"])));
+  state = heartbeat(saved(state), state, knownMail({ log_id: "l2", list_seq: null }));
+  state = saved(wholeListAfterMark(answer(state, { status: "no_list" }), "not-known"));
+  const { savedList: left } = state;
+  expect(left).toMatchObject({ at: { logId: "l1", listSeq: 11n }, topics: [] });
+  const again = saved(answer(restarted(state), { status: "no_list" }));
+  expect(nextList(again, 0)).toMatchObject({ whole: true, add: [] });
+  const back = answer(restarted(state), changed(list(20, ["T"])));
+  expect(back.news[0]?.news.takenOn).toEqual([{ topic: "T", reason: "changed_elsewhere" }]);
+});
+
+for (const savedList of [hostList(["T"]), undefined])
+  test(`FO4: a topic that the service has after all is told once the follows are gone, ${savedList === undefined ? "without" : "with"} a saved list`, () => {
+    const start = newFollows({ changes: [], isNew: false, ...(savedList && { savedList }) });
+    const early = send(savedList === undefined ? start : signIn(start, "log"));
+    const lost = takeAnswer(early.state, early.call, { status: "no_list" }, 0, () => 0);
+    const state = wholeListAfterMark(lost, "not-known");
+    expect(state.news.at(-1)?.news.followsGone).toBe(true);
+    const late = changed(list(3, ["T"], "l2"));
+    expect(takeAnswer(state, early.call, late, 0, () => 0)).toBe(state);
+    const empty = send(saved(state));
+    expect(empty.call).toMatchObject({ whole: true, add: [] });
+    const back = takeAnswer(empty.state, empty.call, late, 0, () => 0);
+    expect(back.news.at(-1)?.news.takenOn).toEqual([{ topic: "T", reason: "changed_elsewhere" }]);
+    expect(saved(back).savedList).toMatchObject({ at: { logId: "l2" }, topics: ["T"] });
+  });
 
 test("FO7: a follow that is too long alone is told and stays away at the next start", () => {
   const state = answer(signed([follow("a", "A")]), "list_too_large");

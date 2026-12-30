@@ -56,8 +56,11 @@ export interface SavedList {
   readonly leavesOut?: readonly SessionTopicGap[];
 }
 
+/** What the host knows of its topics: the list that it has written, or that none is left where it had written no list. */
+export type KnownList = SavedList | { readonly at?: undefined; readonly topics: readonly never[] };
+
 export interface NewsQueue {
-  readonly savedList?: SavedList;
+  readonly savedList?: KnownList;
   readonly news: readonly NewsEntry[];
   readonly newsCount: number;
   readonly saved: ReadonlySet<string>;
@@ -116,12 +119,14 @@ export const removedBy = ({ takenOff }: SessionNews): ReadonlySet<string> =>
     takenOff.filter(({ reason }) => reason !== "changed_elsewhere").map(({ topic }) => topic)
   );
 
-/** The host's saved list after it has written this. */
-export function afterSave(before: SavedList | undefined, news: SessionNews): SavedList | undefined {
+/** What the host knows of its topics after it has written this. */
+export function afterSave(before: KnownList | undefined, news: SessionNews): KnownList | undefined {
   const saved = news.list ?? before;
+  if (news.followsGone)
+    return saved?.at === undefined ? { topics: [] } : withTopics(saved, () => false);
   const removed = removedBy(news);
-  if (saved === undefined || (removed.size === 0 && !news.followsGone)) return saved;
-  return withTopics(saved, (topic) => !news.followsGone && !removed.has(topic));
+  if (saved?.at === undefined || removed.size === 0) return saved;
+  return withTopics(saved, (topic) => !removed.has(topic));
 }
 
 /** The same list with these of its topics alone. */
@@ -136,6 +141,6 @@ export const withTopics = <L extends SavedList>(
     : { leavesOut: list.leavesOut.filter(({ topic }) => isKept(topic)) }),
 });
 
-/** The host's saved list once it has written all that waits. */
-export const listOnceSaved = ({ savedList, news }: NewsQueue): SavedList | undefined =>
-  news.reduce((saved, entry) => afterSave(saved, entry.news), savedList);
+/** What the host knows of its topics once it has written all that waits. */
+export const listOnceSaved = ({ savedList, news }: NewsQueue): KnownList | undefined =>
+  news.reduce<KnownList | undefined>((saved, entry) => afterSave(saved, entry.news), savedList);

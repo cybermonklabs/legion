@@ -65,6 +65,13 @@ export const hostList = (topics: readonly string[] = ["T"], listSeq = 10n): Save
   at: { logId: "l1", listSeq },
   topics,
 });
+/** A program that starts from what the host has saved of the list. */
+export const restarted = ({ savedList }: Follows, changes: readonly TopicChange[] = []): Follows =>
+  newFollows({
+    changes,
+    isNew: false,
+    ...(savedList?.at === undefined ? {} : { savedList }),
+  });
 export const HIGH = 9_000_000n;
 export function remembered(
   savedList = hostList(),

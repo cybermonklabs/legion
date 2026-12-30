@@ -21,6 +21,7 @@ import { newRemovals, stillTold, type ToldRemovals } from "./removals";
 import {
   isAnswerBeingSaved,
   isRemovalBeingSaved,
+  type KnownList,
   listAt,
   listBase,
   listOnceSaved,
@@ -391,10 +392,11 @@ function asksTo(state: Follows, kind: TopicChange["kind"], topic: string): boole
   );
 }
 
-function isSameList(a: SavedList | undefined, b: SavedList): boolean {
+function isSameList(a: KnownList | undefined, b: SavedList): boolean {
   const { leavesOut = [] } = b;
   return (
-    a?.leavesOut !== undefined &&
+    a?.at !== undefined &&
+    a.leavesOut !== undefined &&
     a.at.logId === b.at.logId &&
     a.at.listSeq === b.at.listSeq &&
     a.topics.length === b.topics.length &&

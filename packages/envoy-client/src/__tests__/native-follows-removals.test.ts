@@ -10,6 +10,7 @@ import {
   knownMail,
   list,
   remembered,
+  restarted,
   saved,
   send,
   stored,
@@ -65,8 +66,6 @@ const goes = (state: Follows): readonly string[] => {
 };
 const lost = (): Follows =>
   saved(answer(newFollows({ changes: [], isNew: false }), { status: "no_list" }));
-const started = ({ savedList }: Follows): Follows =>
-  newFollows({ changes: [], isNew: false, ...(savedList && { savedList }) });
 const OFF = `T off: ${reason}`;
 const GONE = `T off: ${elsewhere}`;
 const BACK = `T on: ${elsewhere}`;
@@ -299,7 +298,7 @@ describe("rule 10: a removal is told once", () => {
   test("the saved list loses it with the notice, so a program that starts from it hears that it is back", () => {
     const state = saved(tell(following(["T", "U"])));
     expect(state.savedList).toMatchObject({ at: { logId: "l1", listSeq: 10n }, topics: ["U"] });
-    expect(words(answer(started(state), changed(list(13, ["T", "U"]))))).toEqual([BACK]);
+    expect(words(answer(restarted(state), changed(list(13, ["T", "U"]))))).toEqual([BACK]);
     expect(words(answer(state, changed(list(13, ["T", "U"]))))).toEqual([BACK]);
   });
 
@@ -327,7 +326,7 @@ describe("rule 10: a removal is told once", () => {
         leavesOut: [{ topic: "X", what: ["reviews"] }],
       });
       next = saved(next);
-      expect(words(answer(started(next), changed(list(13, ["T", "X"]))))).toEqual([BACK]);
+      expect(words(answer(restarted(next), changed(list(13, ["T", "X"]))))).toEqual([BACK]);
       next = answer(beat(next, 13), changed(list(13, ["T", "X"])));
       expect(words(next)).toEqual([BACK]);
       expect(saved(next).savedList?.topics).toEqual(["T", "X"]);
