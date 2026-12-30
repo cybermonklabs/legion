@@ -22,7 +22,7 @@ import (
 )
 
 const buildShadowDescription = `Checks the bot's stage-mode groups on the build service from --since to --until, and the merge-bot session's record on them.
-A stage-mode group is a staging that the build service tested (tester "build"), that started at or after --since and before --until, and whose group the bot admitted in stage mode, as Dispatch's groups give the group's mode; it counts even when its work started while the bot drained. A staging of a group in another mode is left out, and a staging whose group's mode is unread makes the result UNKNOWN. A stage-mode group's outcome is the result Dispatch accepted for its last push that has one: passed or failed.
+A stage-mode group is a staging that the build service tested (tester "build"), that started at or after --since and before --until, and whose group the bot admitted in stage mode, as Dispatch's groups give the group's mode; it counts even when its work started while the bot drained. A staging of a group in land mode is left out. A staging whose group's mode is unread, is drain (whose work a stage-mode group may owe) or is no mode of the bot's makes the result UNKNOWN. A stage-mode group's outcome is the result Dispatch accepted for its last push that has one: passed or failed.
 PASS needs all of these. The session's record names at least one group that passed, judges the cause of each failed group as the journal gives it, and links a stack that the bot merged in a test repository with one merge call of its own in that repository's merge journal; the link names a pull request on the GitHub host that build-shadow reads (github.com for --github-api https://api.github.com, else that API's own host). The journal holds each group the session's record names, with that outcome. The bot made no merge call and no merge-bot post for a stage-mode group: no merge journal entry names one, and each merge-bot check run at a member's head that started from the group's start to --until is a sweep of that member or the post of another group's merge journal entry, as its external ID names. An audit row shows that Dispatch's identity (--principal) created each Job of each push. The parts of each accepted run tested the staging commit on its base with the base's files, built or tested each target of an independent list of //... (a target that Bazel tried and failed counts as tried) with no size filter, and named one shared remote cache. Each test target has a report for each member at its tested head, and the reports agree with the Bazel events and test.xml files; in a run that passed, each of those reports holds a result. No GitHub Actions run ran on a push's test branch, and no Actions run created in the window ran on any branch under the test-branch prefix, whether or not the journal holds that branch.
 Evidence: Dispatch's stagings (the bot's journal of its groups) for each day of the window, its groups (with each group's mode) from the day before --since through the day of --until, and its merge journal from the day before --since through the day after --until; the cluster's audit log of the Job creates of each push; the group.exit, part.json, bep.json and test.xml objects of each accepted run under --objects; the base commit's files in the checkout; the bazel query of //... at each staging commit in --query-dir; Dispatch's target reports at each staging commit; GitHub's Actions runs on each push's branch, every Actions run created in the window, and merge-bot check runs at each member's head; and, in the test repository that the session's record links, the stack's pull requests on GitHub and Dispatch's merge journal of the day of their merge and the day before.
 Session's record: ` + sessionRecordHelp + ` The JSON has these keys. Each key is optional, and another key makes the record unreadable:
@@ -245,9 +245,11 @@ func groupModeDays(since, until time.Time) (from, through time.Time) {
 // stageGroups returns the stagings the build service tested that started in the window and whose
 // group the bot admitted in stage mode, as the bot's groups give each group's mode. Such a staging
 // counts whatever mode the bot was in when it started, as a stage group's work can start while the
-// bot drains; a staging whose group the bot admitted in land or drain mode does not count, even at
-// the same head. stageGroups also counts the stagings left out by their group's mode, and names
-// each staging whose group's mode the record does not give, or gives as no mode the bot has.
+// bot drains; a staging whose group the bot admitted in land mode does not count, even at the same
+// head. A drain-mode group may hold the work a stage-mode group owes, and the record does not say
+// whose, so it is unread. stageGroups also counts the stagings left out by their group's mode, and
+// names each staging whose group's mode the record does not give, gives as drain, or gives as no
+// mode the bot has.
 func stageGroups(r *buildShadowRecord) (groups []shadowStaging, left map[string]int, unread []string) {
 	modes := map[string]shadowGroupMode{}
 	for _, g := range r.GroupModes {
@@ -270,11 +272,14 @@ func stageGroups(r *buildShadowRecord) (groups []shadowStaging, left map[string]
 			unread = append(unread, fmt.Sprintf("group %s of staging %s records no mode, so whether it is a stage-mode group is unread", g.ID, s.ID))
 		case g.Mode == mergebot.ModeStage:
 			groups = append(groups, s)
-		case g.Mode == mergebot.ModeLand || g.Mode == mergebot.ModeDrain:
+		case g.Mode == mergebot.ModeLand:
 			left[g.Mode]++
+		case g.Mode == mergebot.ModeDrain:
+			unread = append(unread, fmt.Sprintf("group %s of staging %s records mode %s, and the record does not give the group whose work it holds, so whether it is a stage-mode group is unread",
+				g.ID, s.ID, g.Mode))
 		default:
-			unread = append(unread, fmt.Sprintf("group %s of staging %s records mode %q, which is not %s, %s or %s, so whether it is a stage-mode group is unread",
-				g.ID, s.ID, g.Mode, mergebot.ModeStage, mergebot.ModeLand, mergebot.ModeDrain))
+			unread = append(unread, fmt.Sprintf("group %s of staging %s records mode %q, which is not %s or %s, so whether it is a stage-mode group is unread",
+				g.ID, s.ID, g.Mode, mergebot.ModeStage, mergebot.ModeLand))
 		}
 	}
 	return groups, left, unread
