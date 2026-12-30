@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
@@ -52,9 +53,7 @@ func (state *startupState) listenWhileStarting() {
 	state.gate = newReadinessGate(state.met.Handler())
 	state.observer = accesslog.NewObserver(state.met, nil)
 	state.server = newHTTPServer(state.gate, time.Now, state.observer)
-	if state.boot.TestHooksEnabled {
-		state.server.Handler = accesslog.RecordRequestStart(state.server.Handler)
-	}
+	state.server.Handler = recordRequestStarts(state.server.Handler)
 	state.serveErr = startServing(state.ctx, state.cancel, state.server, listener)
 }
 
@@ -133,7 +132,7 @@ func (state *startupState) prepareServer() {
 		Pool: database.Pool, Publisher: announcements, Commit: buildCommit, TupleKinds: refs.TupleKinds,
 		MembershipWake: state.wakes.announcerMembership, AnnouncedWake: state.wakes.announcerAnnounced,
 		Lists:  startup.BuildLists{Emits: model.RecordEventTypes, EmitsFields: model.RecordEventFields},
-		Agreed: api.DeliveryRankCutover(api.Deps{Store: database, Events: state.broker}, buildCommit),
+		Agreed: api.DeliveryRankCutover(core.Deps{Store: database, Events: state.broker}, buildCommit),
 	})
 
 	routesHandler, background := routes.New(appCtx, app.MountAPI, boot.Roles)
@@ -176,9 +175,7 @@ func (state *startupState) prepareServer() {
 		}
 	}
 	waitFill := func() { waitForJob(fillStopped) }
-	if boot.CoverageStatementTimeout > 0 {
-		embedqueue.ShortenCoverageBoundForTest(boot.CoverageStatementTimeout)
-	}
+	applyCoverageSettings(boot)
 	countsStopped := runner.startTrackedJob(jobSearchCoverageCounts, func() {
 		embedqueue.RunCounts(ctx, embedqueue.CountsDeps{Store: database, Serving: serving})
 	})
@@ -244,15 +241,17 @@ func (state *startupState) serve() {
 	if !boot.MigrateStep {
 		release = &state.release
 	}
-	handler := dispatchHandler(routesHandler, met, database, release, clock.Deadline{}, natsHealth{client: natsClient, presence: state.presence}, outboxPublisher, fileStore, buildCommit, announcer,
+	var outbox outboxStatus
+	if state.replyPath != nil {
+		outbox = state.replyPath
+	}
+	handler := dispatchHandler(routesHandler, met, database, release, clock.Deadline{}, natsHealth{client: natsClient, outbox: outbox, presence: state.presence}, outboxPublisher, fileStore, buildCommit, announcer,
 		// kept for one release: decisions-step
 		decisionStep,
 		issuerHealth, reads)
 	if !boot.MigrateStep {
 		state.server = newHTTPServer(handler, time.Now, accesslog.NewObserver(met, mountedMethods()))
-		if boot.TestHooksEnabled {
-			state.server.Handler = accesslog.RecordRequestStart(state.server.Handler)
-		}
+		state.server.Handler = recordRequestStarts(state.server.Handler)
 		var err error
 		if state.listener, err = state.listen(); err != nil {
 			slog.Error("dispatch: listen", "addr", boot.ListenAddr, "error", err)
@@ -392,8 +391,6 @@ const announcerStartLine = "dispatch: starting the build announcer"
 
 const deferredIndexBuildLine = "dispatch: applying the deferred index migrations"
 
-const deferredIndexBuildDoneLine = "dispatch: deferred index migration pass ended"
-
 func (state *startupState) startAnnouncer() {
 	slog.Info(announcerStartLine)
 	state.runner.startJob(jobStartupAnnouncer, func() { state.announcer.Run(state.ctx) })
@@ -408,8 +405,6 @@ func (state *startupState) startDeferredIndexMigrations() <-chan struct{} {
 		if err := state.database.MigrateDeferredIndexes(state.ctx); err != nil && state.ctx.Err() == nil {
 			slog.Error("dispatch: apply deferred index migrations", "error", err)
 		}
-		if state.boot.TestHooksEnabled {
-			slog.Info(deferredIndexBuildDoneLine)
-		}
+		logDeferredIndexBuildDone()
 	})
 }
