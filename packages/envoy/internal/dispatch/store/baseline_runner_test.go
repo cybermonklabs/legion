@@ -612,16 +612,16 @@ func stampedTable(table string) string {
 		"insert into " + table + " (id, at) select g, '2000-01-01 00:00:00+00' from generate_series(1, 20000) g;\n"
 }
 
-// stampedTables are the tables stampedBaseline's migration creates.
-var stampedTables = []string{"restamped_t", "stamped_t"}
+// stampedBaselineTables are the tables stampedBaseline's migration creates.
+var stampedBaselineTables = []string{"restamped_t", "stamped_t"}
 
-// stampedBaseline answers a migration that creates each of stampedTables (stampedTable) and a
+// stampedBaseline answers a migration that creates each of stampedBaselineTables (stampedTable) and a
 // baseline that covers it and sets the first 100 rows' at of each again, as files and as the loaded
 // set.
 func stampedBaseline(t *testing.T) (fstest.MapFS, []pgmigrate.Migration) {
 	t.Helper()
 	var stamped, restamp strings.Builder
-	for _, table := range stampedTables {
+	for _, table := range stampedBaselineTables {
 		stamped.WriteString(stampedTable(table))
 		restamp.WriteString("update " + table + " set at = now() where id <= 100;\n")
 	}
@@ -708,13 +708,13 @@ func TestTheRunnerVacuumsTheTablesItsBaselineRewrote(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			want := slices.Repeat([]int{tc.dead}, len(stampedTables))
+			want := slices.Repeat([]int{tc.dead}, len(stampedBaselineTables))
 			var found [][]int
 			for range tc.tries {
 				store := openEmptyTestStore(t)
 				tc.run(t, store)
-				dead := make([]int, 0, len(stampedTables))
-				for _, table := range stampedTables {
+				dead := make([]int, 0, len(stampedBaselineTables))
+				for _, table := range stampedBaselineTables {
 					var vacuumed, analyzed bool
 					if err := store.Pool.QueryRow(ctx, "select last_vacuum is not null, last_analyze is not null from pg_stat_user_tables where relid = $1::regclass", table).Scan(&vacuumed, &analyzed); err != nil {
 						t.Fatal(err)
@@ -729,7 +729,7 @@ func TestTheRunnerVacuumsTheTablesItsBaselineRewrote(t *testing.T) {
 				}
 				found = append(found, dead)
 			}
-			t.Errorf("after %s, a vacuum of each of %v finds %v dead rows in %d tries, want %v in one of them", name, stampedTables, found, tc.tries, want)
+			t.Errorf("after %s, a vacuum of each of %v finds %v dead rows in %d tries, want %v in one of them", name, stampedBaselineTables, found, tc.tries, want)
 		})
 	}
 }
