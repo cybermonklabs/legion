@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -24,7 +25,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/closer"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/login/people"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testpool"
 )
@@ -151,6 +155,18 @@ func TestTheBinaryFollowsDispatchWithTheCutOffAndOnlyWithKeys(t *testing.T) {
 		current := read(11)
 		return current.ContactAt, current.ContactAt.After(state.ContactAt)
 	})
+	follows, not := s.brokers[0].MetricsAddr(t), s.brokers[1].MetricsAddr(t)
+	if contact := scrapeMetric(t, follows, "broker_nats_access_list_contact_timestamp_seconds")[""]; contact < float64(state.ContactAt.Unix()) {
+		t.Fatalf("exported-contact: the contact gauge is %v, want %d or later", contact, state.ContactAt.Unix())
+	}
+	if lists := scrapeMetric(t, follows, "broker_nats_access_list_answers_total")[`outcome="new_list"`]; lists != 2 {
+		t.Fatalf("exported-answers: %v new lists are counted, want 2", lists)
+	}
+	for _, metric := range []string{"answers_total", "failures_total", "contact_timestamp_seconds"} {
+		if series := scrapeMetric(t, not, "broker_nats_access_list_"+metric); len(series) != 0 {
+			t.Fatalf("exported-without-keys: a broker without Dispatch's keys exports %s as %v, want no series", metric, series)
+		}
+	}
 	if asked := without.asked.Load(); asked != 0 {
 		t.Fatalf("no-keys: the other process asked Dispatch %d times", asked)
 	}
@@ -161,6 +177,43 @@ func TestTheBinaryFollowsDispatchWithTheCutOffAndOnlyWithKeys(t *testing.T) {
 	stopBroker(t, s.brokers[0])
 	if asked := without.asked.Load(); asked != 0 {
 		t.Fatalf("no-keys: the remaining process asked Dispatch %d times", asked)
+	}
+}
+
+func TestTheFollowersQuestionSaysWhyDispatchDidNotAnswer(t *testing.T) {
+	t.Parallel()
+	source := newFollowerSource(t)
+	answers := func(status int, body string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(body))
+		}
+	}
+	for name, row := range map[string]struct {
+		dispatch http.HandlerFunc
+		want     people.Cause
+	}{
+		"an-open-change":    {answers(http.StatusServiceUnavailable, `{"code":"ACCESS_LIST_LOCKED"}`), people.Locked},
+		"no-service":        {answers(http.StatusServiceUnavailable, `{"code":"INTERNAL"}`), people.Unavailable},
+		"no-such-route":     {answers(http.StatusNotFound, `{}`), people.Unavailable},
+		"a-malformed-body":  {answers(http.StatusOK, `{`), people.BadAnswer},
+		"a-refused-account": {answers(http.StatusForbidden, `{}`), people.IdentityRefused},
+		"no-whole-answer":   {func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewServer(row.dispatch)
+			t.Cleanup(server.Close)
+			client := projectaccess.New(server.URL, projectaccesstest.StaticAccount("follower-fixture"), server.Client())
+			follower := newDispatchFollower(config.NATSCallout{AccessKeys: &source.keys}, &loginDatabase{Database: &logindb.Database{}}, client, nil, metrics.New())
+			_, err := follower.Ask(testwait.Context(t), accesswire.NewQuestion(accesswire.Record{}))
+			if err == nil {
+				t.Fatal("cause: the question was answered")
+			}
+			if got, _ := errors.AsType[people.Cause](err); got != row.want {
+				t.Fatalf("cause: %q for %v, want %q", got, err, row.want)
+			}
+		})
 	}
 }
 
@@ -178,7 +231,7 @@ func newFollowedLooks(t *testing.T) *followedLooks {
 	f := &followedLooks{looksRig: r, source: newDispatchSource(t, r.ends.Pool, r.ends.Schema),
 		clock: clocktest.New(time.Unix(1_800_000_000, 0)), seen: make(chan []closer.Row, 8)}
 	login := &loginDatabase{Database: &logindb.Database{Pool: r.ends.Pool, Schema: r.ends.Schema}}
-	f.follower = newDispatchFollower(config.NATSCallout{AccessKeys: &f.source.keys}, login, nil, &connectionCut{looks: r.cutLooks})
+	f.follower = newDispatchFollower(config.NATSCallout{AccessKeys: &f.source.keys}, login, nil, &connectionCut{looks: r.cutLooks}, r.registry)
 	if f.follower == nil {
 		t.Fatal("configured-follower: no loop was made")
 	}

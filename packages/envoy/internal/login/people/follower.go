@@ -18,11 +18,12 @@ const (
 // Follower asks Dispatch for its access list by Ask, one question at a time, and has Store apply each
 // answer that Keys verify. Every process of the login runs one over the same database.
 type Follower struct {
-	Store Store
-	Keys  accesswire.Keys
-	Ask   func(ctx context.Context, question accesswire.Question) (accesswire.Answer, error)
-	Clock clock.Clock
-	Log   *slog.Logger
+	Store   Store
+	Keys    accesswire.Keys
+	Ask     func(ctx context.Context, question accesswire.Question) (accesswire.Answer, error)
+	Clock   clock.Clock
+	Log     *slog.Logger
+	Metrics *Metrics
 
 	failing, contradicted bool
 }

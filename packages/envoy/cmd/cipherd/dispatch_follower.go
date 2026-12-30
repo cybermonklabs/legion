@@ -10,9 +10,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/ends"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/login/people"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-func newDispatchFollower(cfg config.NATSCallout, login *loginDatabase, client *projectaccess.Client, cut *connectionCut) *people.Follower {
+func newDispatchFollower(cfg config.NATSCallout, login *loginDatabase, client *projectaccess.Client, cut *connectionCut, registry *metrics.Registry) *people.Follower {
 	if cfg.AccessKeys == nil {
 		return nil
 	}
@@ -22,7 +23,8 @@ func newDispatchFollower(cfg config.NATSCallout, login *loginDatabase, client *p
 		cut.looks.begins = make(chan chan struct{})
 		cut.looks.resolveBy(newDispatchLosses(store, *cfg.AccessKeys))
 	}
-	return &people.Follower{Store: store, Keys: *cfg.AccessKeys, Ask: client.AccessList, Clock: clock.Real(), Log: slog.Default()}
+	return &people.Follower{Store: store, Keys: *cfg.AccessKeys, Ask: client.AccessList, Clock: clock.Real(), Log: slog.Default(),
+		Metrics: people.NewMetrics(registry)}
 }
 
 func startDispatchFollower(ctx context.Context, follower *people.Follower, login *loginDatabase) {
