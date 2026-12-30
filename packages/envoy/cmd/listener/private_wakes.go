@@ -56,7 +56,7 @@ func countPrivateWakes(cfg listenerDeliveryHandlerConfig, message deliveryMessag
 	}
 	interval := cfg.now().Truncate(followedWakeInterval)
 	for sessionID, reason := range unsent {
-		if !cfg.followedWakes.first(interval, followedWakeKey{session: sessionID, subject: subject}) {
+		if err := decodeStoredEnvelope(message.data, &item); err == nil && item.SourceSession == sessionID || !cfg.followedWakes.first(interval, followedWakeKey{session: sessionID, subject: subject}) {
 			continue
 		}
 		cfg.privateWakesUnsent.Inc(reason)
