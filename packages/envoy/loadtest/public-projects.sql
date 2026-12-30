@@ -6,7 +6,5 @@ begin transaction read only;
 select json_build_object(
   'read_at', to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
   'public_projects', coalesce(json_agg(key order by key), '[]'))
-from projects p where p.visibility = 'public'
-  and not coalesce((select latest.state <> 'cancelled' from project_privacy_preparations latest
-    where latest.project_key = p.key order by latest.revision desc limit 1), false);
+from projects p where p.visibility = 'public';
 commit;

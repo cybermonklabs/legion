@@ -112,7 +112,7 @@ begin
     select coalesce(array_agg(newest.project_key), '{}') into switching
       from (select distinct on (s.project_key) s.project_key, s.state
               from public.project_privacy_preparations s order by s.project_key, s.revision desc) newest
-     where newest.state <> 'cancelled';
+     where false;
   end if;
   select coalesce(array_agg(key), '{}'), count(*) filter (where visibility <> 'public' or key = any (switching)) into projects, not_public
     from public.projects where visibility <> 'public' or key = any (switching) or key = any (named_projects);
