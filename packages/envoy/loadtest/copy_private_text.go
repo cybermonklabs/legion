@@ -77,6 +77,7 @@ var copyStoreAttributes = map[string]map[string]copyAttribute{
 		"plan_group":        {Why: "a plan's experiment group, owner, default or owner-alone, any other of which workflowstore.PutPlan refuses"},
 
 		"production_check_role": {Why: "the role that checks a plan's work in production, tester or empty, any other of which workflowstore.PutPlan refuses"},
+		"text_edit_receipt":     {Why: "JSON of two whole numbers, the versions of the plan document before and after an edit of its text"},
 	},
 	"priority_nodes": {
 		"title":       copyProse,
@@ -152,6 +153,10 @@ func privateValue(value string, kept copyKept, classes map[string]copyAttribute,
 	case pmdoc.BlockAttributeBool:
 		if value == "true" || value == "false" {
 			return value
+		}
+	case pmdoc.BlockAttributeStringList:
+		if out, err := replacePrivateJSON([]byte(value), seed, nil, copyKept{}); err == nil {
+			return string(out)
 		}
 	default:
 		if class, ok := copyAttributeKinds[kind]; ok && !class.Prose {
@@ -325,6 +330,15 @@ func scrubPrivateValueTuples(ctx context.Context, pool *store.Pool, types map[st
 				}
 				frame["data"] = data
 				out, err := json.Marshal(frame)
+				if err != nil {
+					return err
+				}
+				changes = append(changes, change{seq, string(out)})
+				return nil
+			}
+			if nodes == "graph_nodes" && name == graphstore.TupleResolution {
+				out, err := replacePrivateJSON([]byte(value), hashScrubSeed(seedBase, table, "to_id", uint64(seq)), nil,
+					copyKept{fields: copyRules["asks"].KeptJSONFields, seed: seedBase})
 				if err != nil {
 					return err
 				}
