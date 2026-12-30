@@ -86,6 +86,10 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 		fmt.Fprintln(out, "redeliver-webhooks: --since is required, for example --since 72h")
 		return 2
 	}
+	if err := refuseBlankFileSettings(env); err != nil {
+		fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
+		return 2
+	}
 	hook, err := redeliveryHook(env)
 	if err != nil {
 		fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
@@ -114,12 +118,17 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 		fmt.Fprintf(out, "redeliver-webhooks: load envoy config: %v\n", err)
 		return 1
 	}
-	replicas, err := bus.ParseNATSReplicas(env.get(bus.ReplicasEnvVar))
+	replicas, err := natsReplicas(env)
 	if err != nil {
 		fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
 		return 1
 	}
-	natsClient, err := bus.Connect(envoyConfig.Envoy.NatsURLs, bus.WithEnvironment(env.lookup))
+	credential, err := subcommandBusCredential(env)
+	if err != nil {
+		fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
+		return 1
+	}
+	natsClient, err := bus.Connect(envoyConfig.Envoy.NatsURLs, bus.WithEnvironment(env.lookup), credential)
 	if err != nil {
 		fmt.Fprintf(out, "redeliver-webhooks: connect NATS: %v\n", err)
 		return 1
@@ -131,17 +140,21 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 		return 1
 	}
 	app, _, err := loadAppCredentials(env, dataDir)
-	if err != nil {
+	switch {
+	case err != nil:
 		fmt.Fprintf(out, "redeliver-webhooks: load app credentials: %v\n", err)
 		return 1
-	}
-	sweeper, err := webhookSweeper(natsClient, database, app, gitHubAPIBase, replicas, hook, app.ID, nil, nil)
-	if err != nil {
-		fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
+	case app == nil || app.PEM == "":
+		fmt.Fprintln(out, "redeliver-webhooks: no GitHub App private key to sign with: set DISPATCH_APP_CLIENT_ID and DISPATCH_APP_PEM_B64")
 		return 1
 	}
-	if sweeper == nil {
-		fmt.Fprintln(out, "redeliver-webhooks: no GitHub App private key (DISPATCH_APP_PEM_B64) to sign with")
+	var appID int64
+	if app != nil {
+		appID = app.ID
+	}
+	sweeper, err := webhookSweeper(natsClient, database, app, gitHubAPIBase, replicas, hook, appID, nil, nil)
+	if err != nil {
+		fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
 		return 1
 	}
 	sweeper.Logger = slog.New(slog.NewTextHandler(out, nil))
