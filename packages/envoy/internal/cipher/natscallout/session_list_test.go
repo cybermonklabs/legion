@@ -40,6 +40,7 @@ func TestALoginOnNativeHoldsWhatItsTokenSeesUntilItsEnd(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			now := time.Now().Add(5 * time.Minute).Truncate(time.Second)
 			request := row.by.requestAt(t, "nonce", now)
+			request.Received = now
 			row.by.answer.ExpiresAt = now.Add(row.life).Unix()
 			label := newLabel(t, labelKey(0))
 			decision, err := Decide(t.Context(), Deps{Introspect: introspector(row.by), Now: func() time.Time { return now },

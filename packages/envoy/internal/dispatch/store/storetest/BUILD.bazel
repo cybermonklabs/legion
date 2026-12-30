@@ -48,6 +48,7 @@ go_library(
         "turns.go",
         "turns_nohooks.go",
         "turns_testhooks.go",
+        "upkeep_clock.go",
         "version_form.go",
     ],
     embedsrcs = [
