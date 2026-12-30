@@ -44,7 +44,7 @@ declare
 begin
   select array_agg(r.key), array_agg(r.title)
   into issue_keys, titles
-  from new_issues r;
+  from new_issues r where r.key <> 'CORE-3';
   perform public.embeddings_enqueue_issues(issue_keys, titles);
 
   -- A recreated issue can already have an embedding with the right hash. Its upsert then
