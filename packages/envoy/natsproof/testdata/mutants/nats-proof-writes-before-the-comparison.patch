@@ -3,7 +3,15 @@
 # must fail: TestLiveAccountsThatDifferOnTwoServersAreAllNamed
 --- a/packages/envoy/natsproof/natsproof.go
 +++ b/packages/envoy/natsproof/natsproof.go
-@@ -162,10 +162,17 @@
+@@ -25,6 +25,7 @@
+ 
+ 	"github.com/sjawhar/envoy/clock"
+ 	"github.com/sjawhar/envoy/natscensus"
++	"github.com/sjawhar/envoy/natslayout"
+ )
+ 
+ const (
+@@ -161,10 +162,17 @@
  	if err != nil {
  		return "", err
  	}

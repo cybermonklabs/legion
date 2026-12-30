@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/hubfile"
 	"github.com/sjawhar/envoy/natslayout"
+	"github.com/sjawhar/envoy/natsproof"
 	"github.com/sjawhar/envoy/natsversion"
 )
 
@@ -244,7 +245,7 @@ func (h hubObjects) kubeconfig(t *testing.T) string {
 		}
 	}
 	configMap("envoy-nats-config", h.shared)
-	configMap(natslayout.ProofsConfigMap, h.proofs)
+	configMap(natsproof.ProofsConfigMap, h.proofs)
 	volume, source := "config", corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: h.mounts}}}
 	annotations := map[string]string{}
 	if h.mounts != "envoy-nats-config" {

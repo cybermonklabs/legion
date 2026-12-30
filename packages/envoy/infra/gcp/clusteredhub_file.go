@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/infra/hubfile"
 	"github.com/sjawhar/envoy/infra/internal/kubeclient"
 	"github.com/sjawhar/envoy/natslayout"
+	"github.com/sjawhar/envoy/natsproof"
 	"github.com/sjawhar/envoy/natsversion"
 )
 
@@ -153,13 +154,13 @@ func refuseEarlyDrop(ctx context.Context, kubeconfig string, s clusteredHubSetti
 	if err != nil {
 		return refusal("the file in the ConfigMap %s: %w", now.ConfigMap, err)
 	}
-	proofs, err := configMaps.Get(ctx, natslayout.ProofsConfigMap, metav1.GetOptions{})
+	proofs, err := configMaps.Get(ctx, natsproof.ProofsConfigMap, metav1.GetOptions{})
 	if err != nil && !apierrors.IsNotFound(err) {
-		return refusal("the ConfigMap %s could not be read: %w", natslayout.ProofsConfigMap, kubeclient.WithoutAddress(err))
+		return refusal("the ConfigMap %s could not be read: %w", natsproof.ProofsConfigMap, kubeclient.WithoutAddress(err))
 	}
 	proof := ""
 	if err == nil {
-		proof = proofs.Data[natslayout.LayoutProofKey]
+		proof = proofs.Data[natsproof.LayoutKey]
 	}
 	switch proof {
 	case digest:
@@ -168,9 +169,9 @@ func refuseEarlyDrop(ctx context.Context, kubeconfig string, s clusteredHubSetti
 		}
 		return nil
 	case "":
-		return refusal("the comparison of every server's accounts with the hub's file has not passed since the last roll began: the ConfigMap %s has no key %s", natslayout.ProofsConfigMap, natslayout.LayoutProofKey)
+		return refusal("the comparison of every server's accounts with the hub's file has not passed since the last roll began: the ConfigMap %s has no key %s", natsproof.ProofsConfigMap, natsproof.LayoutKey)
 	default:
-		return refusal("the last comparison of every server's accounts that passed was with another file than the one in the ConfigMap %s: the key %s of the ConfigMap %s is not its digest", now.ConfigMap, natslayout.LayoutProofKey, natslayout.ProofsConfigMap)
+		return refusal("the last comparison of every server's accounts that passed was with another file than the one in the ConfigMap %s: the key %s of the ConfigMap %s is not its digest", now.ConfigMap, natsproof.LayoutKey, natsproof.ProofsConfigMap)
 	}
 }
 

@@ -13,4 +13,4 @@
 -		}
  		return nil
  	case "":
- 		return refusal("the comparison of every server's accounts with the hub's file has not passed since the last roll began: the ConfigMap %s has no key %s", natslayout.ProofsConfigMap, natslayout.LayoutProofKey)
+ 		return refusal("the comparison of every server's accounts with the hub's file has not passed since the last roll began: the ConfigMap %s has no key %s", natsproof.ProofsConfigMap, natsproof.LayoutKey)

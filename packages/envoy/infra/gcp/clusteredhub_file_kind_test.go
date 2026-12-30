@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/natschart"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natslayout"
+	"github.com/sjawhar/envoy/natsproof"
 )
 
 const (
@@ -265,7 +266,7 @@ func (h *kindHub) compared(t *testing.T, name string) {
 	digest, err := natslayout.DeclaredGraphDigestOf([]byte(h.files[name].AuthConf))
 	require.NoError(t, err)
 	_, err = h.client.CoreV1().ConfigMaps(kindNamespace).Create(t.Context(), &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: natslayout.ProofsConfigMap}, Data: map[string]string{natslayout.LayoutProofKey: digest},
+		ObjectMeta: metav1.ObjectMeta{Name: natsproof.ProofsConfigMap}, Data: map[string]string{natsproof.LayoutKey: digest},
 	}, metav1.CreateOptions{})
 	require.NoError(t, err)
 }
@@ -369,7 +370,7 @@ func TestHubFileOnKubernetes(t *testing.T) {
 		require.NoError(t, err)
 		h.compared(t, "a")
 		h.refused(h.args(dropped(fileA())), "dropSharedAuthConf", "2 of 3 servers do not have the StatefulSet's pod template of now")
-		require.NoError(t, h.client.CoreV1().ConfigMaps(kindNamespace).Delete(t.Context(), natslayout.ProofsConfigMap, metav1.DeleteOptions{}))
+		require.NoError(t, h.client.CoreV1().ConfigMaps(kindNamespace).Delete(t.Context(), natsproof.ProofsConfigMap, metav1.DeleteOptions{}))
 		h.refused(h.args(dropped(fileA())), "dropSharedAuthConf", "has no key layout")
 		again, err := h.client.AppsV1().StatefulSets(kindNamespace).Get(t.Context(), kindHubName, metav1.GetOptions{})
 		require.NoError(t, err)

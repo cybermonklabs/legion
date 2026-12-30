@@ -5,10 +5,10 @@
 +++ b/packages/envoy/infra/gcp/clusteredhub_file.go
 @@ -155,7 +155,7 @@
  	}
- 	proofs, err := configMaps.Get(ctx, natslayout.ProofsConfigMap, metav1.GetOptions{})
+ 	proofs, err := configMaps.Get(ctx, natsproof.ProofsConfigMap, metav1.GetOptions{})
  	if err != nil && !apierrors.IsNotFound(err) {
--		return refusal("the ConfigMap %s could not be read: %w", natslayout.ProofsConfigMap, kubeclient.WithoutAddress(err))
-+		return refusal("the ConfigMap %s could not be read: %w", natslayout.ProofsConfigMap, err)
+-		return refusal("the ConfigMap %s could not be read: %w", natsproof.ProofsConfigMap, kubeclient.WithoutAddress(err))
++		return refusal("the ConfigMap %s could not be read: %w", natsproof.ProofsConfigMap, err)
  	}
  	proof := ""
  	if err == nil {

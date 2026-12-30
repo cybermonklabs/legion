@@ -16,15 +16,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-const (
-	// ProofsConfigMap is the name of the ConfigMap that holds the proof that every server of a hub runs
-	// the accounts of its file. natsproof writes it.
-	ProofsConfigMap = "envoy-deny-proofs"
-	// LayoutProofKey is the key of that proof: the DeclaredGraphDigestOf of the file whose accounts every
-	// server was last shown to run. A ConfigMap without it holds no proof.
-	LayoutProofKey = "layout"
-)
-
 var errGraphConfiguration = errors.New("natslayout: auth.conf has an invalid declared graph")
 
 // DeclaredGraph is an auth.conf as its text declares it, each key in lower case. Accounts hold every

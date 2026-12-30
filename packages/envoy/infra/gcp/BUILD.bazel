@@ -69,6 +69,7 @@ go_library(
         "//packages/envoy/internal/weborigin",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",
+        "//packages/envoy/natsproof",
         "//packages/envoy/natsurl",
         "//packages/envoy/natsversion",
         "@com_github_pulumi_pulumi_gcp_sdk_v10//go/gcp/compute",
@@ -257,6 +258,7 @@ go_test(
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",
         "//packages/envoy/natslevel",
+        "//packages/envoy/natsproof",
         "//packages/envoy/natsversion",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
@@ -482,6 +484,7 @@ go_tagged_test(
     tags = ["manual"],
     deps = _GCPAUTOMATION_DEPS + [
         "//packages/envoy/infra/internal/kubeclient",
+        "//packages/envoy/natsproof",
         "@io_k8s_api//core/v1:core",
         "@io_k8s_apimachinery//pkg/apis/meta/v1:meta",
         "@io_k8s_client_go//kubernetes",
