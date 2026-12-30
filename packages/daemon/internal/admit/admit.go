@@ -2932,9 +2932,6 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 						return admitted, released, err
 					}
 				}
-				if !takes {
-					a.readTaskAfterCommit(ctx, issue.Key)
-				}
 			}
 			admitted++
 		}
