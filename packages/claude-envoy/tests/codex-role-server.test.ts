@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { generateKeyPairSync } from "node:crypto"
+import { once } from "node:events"
 import { chmod, mkdir, readFile, rename, stat, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { ROLE_KEY_FILE } from "@legion/cipher-client/environment"
@@ -742,6 +743,7 @@ test("the Codex server's stop cancels an outstanding Envoy role request", async 
 
 test("a Codex thread whose session cannot register until after the attachment deadline registers first, then claims its role once", async () => {
   const marker = await publishedRole()
+  const deadlineMs = 500
   const steps: string[] = []
   const lines: string[] = []
   await attachCodexEnvoyRole({
@@ -761,7 +763,9 @@ test("a Codex thread whose session cannot register until after the attachment de
     session: {
       async ensureRegistered() {
         steps.push("register")
-        if (steps.length === 1) throw new NoRelaySubjectError("this session has no relay subject")
+        if (steps.length > 1) return
+        await once(AbortSignal.timeout(deadlineMs), "abort")
+        throw new NoRelaySubjectError("this session has no relay subject")
       },
       async rememberRole() {
         steps.push("remember")
@@ -769,11 +773,43 @@ test("a Codex thread whose session cannot register until after the attachment de
       stopping: () => false,
     },
     signal: new AbortController().signal,
-    timeoutMs: 500,
+    timeoutMs: deadlineMs,
     log: (line) => lines.push(line),
   })
   expect(steps).toEqual(["register", "register", "claim", "remember"])
   expect(lines).toEqual([expect.stringContaining("this session has no relay subject")])
+})
+
+test("a Codex thread that is left while its claim waits registers no more and claims nothing", async () => {
+  const marker = await publishedRole()
+  const steps: string[] = []
+  let sessionID: string = threadId
+  await attachCodexEnvoyRole({
+    marker,
+    sessionID: () => sessionID,
+    client: {
+      async setRole() {
+        throw new Error("a thread that was left asked for its role")
+      },
+    },
+    clientInstanceID: "active-envoy-instance",
+    session: {
+      async ensureRegistered() {
+        steps.push(`register ${sessionID}`)
+        if (steps.length > 1) return
+        throw new NoRelaySubjectError("this session has no relay subject")
+      },
+      async rememberRole() {
+        steps.push("remember")
+      },
+      stopping: () => false,
+    },
+    signal: new AbortController().signal,
+    log: () => {
+      sessionID = childId
+    },
+  })
+  expect(steps).toEqual([`register ${threadId}`])
 })
 
 async function checkPhaseNotice(activity: "probe" | "tool-call"): Promise<void> {

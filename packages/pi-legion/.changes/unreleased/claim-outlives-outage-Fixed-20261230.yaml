@@ -5,7 +5,8 @@ body: |-
   listener refuses the connection, does not answer in time or answers 503, and
   when the session has no relay subject yet. A repeated claim, the controller's
   among them, leaves the role with a session that took it meanwhile. A claim
-  that a person typed still stops after five tries.
+  that a person typed still stops after five tries, and so does the claim of a
+  controller that a person started, after `/new` or `/resume`.
 time: 2026-12-30T20:30:00Z
 custom:
     Issue: INFRA-8612

@@ -221,6 +221,7 @@ export async function claimRoleAgainOnBusy(
     readonly firstDelayMs?: number | undefined;
     readonly signal?: AbortSignal | undefined;
     readonly maxAttempts?: number | undefined;
+    readonly claimAgain?: (error: unknown) => boolean;
   }
 ): Promise<void> {
   const retryState: RoleClaimRetryState = { conditioned: false, legacy: false };
@@ -230,10 +231,11 @@ export async function claimRoleAgainOnBusy(
       await claim(retryState);
       return;
     } catch (error) {
-      const reason = claimAgainReason(error);
+      const reason =
+        options.claimAgain?.(error) === true ? "did not land" : claimAgainReason(error);
       if (reason === undefined || options.signal?.aborted) throw error;
       if (options.maxAttempts !== undefined && attempt >= options.maxAttempts) throw error;
-      retryState.conditioned = !retryState.legacy;
+      retryState.repeated = true;
       options.log(
         `${words.what} ${reason} at attempt ${attempt}; ${words.again} in ${wait} ms: ${messageFor(error)}`,
         error
@@ -267,7 +269,9 @@ export function claimAgainReason(error: unknown): "was answered 503" | "did not 
     if (failure.name === "EnvoyApiError") {
       return answered503(failure) ? "was answered 503" : undefined;
     }
-    if (CLAIMED_AGAIN[failure.name] === true) return "did not land";
+    if (CLAIMED_AGAIN[failure.name] === true && !(failure.cause instanceof Error)) {
+      return "did not land";
+    }
   }
   return undefined;
 }

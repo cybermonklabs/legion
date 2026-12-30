@@ -134,6 +134,7 @@ export async function attachCodexEnvoyRole(deps: {
   try {
     await claimRoleAgainOnBusy(
       async (retryState) => {
+        if (!watchingThread()) return
         await deps.session.ensureRegistered()
         const deadline = Date.now() + waitMs
         while (watchingThread()) {

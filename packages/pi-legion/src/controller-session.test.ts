@@ -196,8 +196,20 @@ const unregistered: EnvoyStep = async () => {
   });
 };
 
+class HeldByAnotherSession extends Error {
+  override readonly name = "RoleHeldError";
+
+  constructor(
+    role: string,
+    readonly holder: string
+  ) {
+    super(`role ${role} is held by session ${holder}`);
+  }
+}
+
 function listenerHoldingTheRole() {
   const asked: string[] = [];
+  const named: unknown[] = [];
   let holder: string | undefined;
   const client = createEnvoyClient({
     baseUrl: "http://listener.test",
@@ -205,6 +217,7 @@ function listenerHoldingTheRole() {
       const { pathname } = new URL(input.toString());
       const claim = JSON.parse(String(init?.body));
       asked.push(pathname);
+      named.push(claim.previous_session_id);
       if (
         pathname === "/v1/roles/set-if-holder" &&
         holder !== undefined &&
@@ -227,8 +240,9 @@ function listenerHoldingTheRole() {
   });
   return {
     asked,
+    named,
     holder: () => holder,
-    takeRole: (sessionID: string) => {
+    takeRole: (sessionID: string | undefined) => {
       holder = sessionID;
     },
     claim: async (
@@ -243,9 +257,7 @@ function listenerHoldingTheRole() {
         ...(replaces === undefined ? {} : { previousSessionID: replaces }),
         ...(retryState === undefined ? {} : { retryUnansweredConditionally: true, retryState }),
       });
-      if (!result.claimed) {
-        throw new Error(`Envoy role ${role} is held by live session ${result.holder}`);
-      }
+      if (!result.claimed) throw new HeldByAnotherSession(role, result.holder);
     },
   };
 }
@@ -636,53 +648,83 @@ for (const { name, run, failed } of [
   });
 }
 
-for (const { outcome, takenBy, holder } of [
-  {
-    outcome: "takes its role over from the session it held it for",
-    takenBy: undefined,
-    holder: "ses_controller_after_change",
-  },
-  {
-    outcome: "leaves its role with another session that took it meanwhile",
-    takenBy: "ses_other",
-    holder: "ses_other",
-  },
-]) {
-  test(`an operator-launched controller whose re-claim after a session change first cannot register ${outcome}`, async () => {
-    process.env.LEGION_ROLE_CLAIM_RETRY_FIRST_DELAY_MS = "1";
-    const changedTo = "ses_controller_after_change";
-    const listener = listenerHoldingTheRole();
-    let failing = false;
-    legionRoleClaimBridge().instances.push({
-      claim: async (sessionID, _role, _context, replaces, retryState) => {
-        if (failing) {
-          failing = false;
-          if (takenBy !== undefined) listener.takeRole(takenBy);
-          await unregistered();
-        }
-        await listener.claim(sessionID, replaces, retryState);
-      },
-      subscribe: async () => undefined,
-      sessionID: () => CONTROLLER_SESSION,
-    });
-    const operator = operatorLaunchedController({
-      register: () => Response.json(JSON.parse(daemonFixture("register-controller.json"))),
-    });
-    try {
-      await operator.controller.startCommand(operator.context);
-      expect(listener.holder()).toBe(CONTROLLER_SESSION);
+const CHANGED_TO = "ses_controller_after_change";
 
-      failing = true;
-      await operator.controller.reclaimAfterSessionChange({
-        ...operator.context,
-        sessionManager: { ...operator.context.sessionManager, getSessionId: () => changedTo },
-      });
-
-      expect(listener.asked).toEqual(["/v1/roles/set", "/v1/roles/set-if-holder"]);
-      expect(listener.holder()).toBe(holder);
-      expect(operator.exits).toEqual([]);
-    } finally {
-      operator.stopSink();
-    }
+async function reclaimAfterChange(
+  beforeTry: (
+    attempt: number,
+    takeRole: ReturnType<typeof listenerHoldingTheRole>["takeRole"]
+  ) => Promise<void>
+) {
+  process.env.LEGION_ROLE_CLAIM_RETRY_FIRST_DELAY_MS = "1";
+  const listener = listenerHoldingTheRole();
+  let tries = 0;
+  legionRoleClaimBridge().instances.push({
+    claim: async (sessionID, _role, _context, replaces, retryState) => {
+      if (sessionID === CHANGED_TO) await beforeTry(++tries, listener.takeRole);
+      await listener.claim(sessionID, replaces, retryState);
+    },
+    subscribe: async () => undefined,
+    sessionID: () => CONTROLLER_SESSION,
   });
+  const operator = operatorLaunchedController({
+    register: () => Response.json(JSON.parse(daemonFixture("register-controller.json"))),
+  });
+  try {
+    await operator.controller.startCommand(operator.context);
+    expect(listener.holder()).toBe(CONTROLLER_SESSION);
+    await operator.controller.reclaimAfterSessionChange({
+      ...operator.context,
+      sessionManager: { ...operator.context.sessionManager, getSessionId: () => CHANGED_TO },
+    });
+  } finally {
+    operator.stopSink();
+  }
+  return { listener, tries, exits: operator.exits };
 }
+
+test("an operator-launched controller whose claim after a session change works at once names no session it replaces", async () => {
+  const { listener } = await reclaimAfterChange(async () => undefined);
+
+  expect(listener.asked).toEqual(["/v1/roles/set", "/v1/roles/set"]);
+  expect(listener.named).toEqual([undefined, undefined]);
+  expect(listener.holder()).toBe(CHANGED_TO);
+});
+
+test("an operator-launched controller whose claim after a session change first fails holds its role once its own earlier session's is given back", async () => {
+  const { listener, exits } = await reclaimAfterChange(async (attempt, takeRole) => {
+    if (attempt === 1) await unregistered();
+    if (attempt === 3) takeRole(undefined);
+  });
+
+  expect(listener.asked).toEqual([
+    "/v1/roles/set",
+    "/v1/roles/set-if-holder",
+    "/v1/roles/set-if-holder",
+  ]);
+  expect(listener.named).toEqual([undefined, undefined, undefined]);
+  expect(listener.holder()).toBe(CHANGED_TO);
+  expect(exits).toEqual([]);
+});
+
+test("an operator-launched controller whose own earlier session keeps the role stops asking for it after the counted tries", async () => {
+  const { listener, tries, exits } = await reclaimAfterChange(async (attempt) => {
+    if (attempt === 1) await unregistered();
+  });
+
+  expect(tries).toBe(CONTROLLER_CLAIM_BUSY_ATTEMPTS);
+  expect(listener.holder()).toBe(CONTROLLER_SESSION);
+  expect(exits).toEqual([]);
+});
+
+test("an operator-launched controller whose claim after a session change first fails leaves its role with another session that took it meanwhile", async () => {
+  const { listener, tries, exits } = await reclaimAfterChange(async (attempt, takeRole) => {
+    if (attempt > 1) return;
+    takeRole("ses_other");
+    await unregistered();
+  });
+
+  expect(tries).toBe(2);
+  expect(listener.holder()).toBe("ses_other");
+  expect(exits).toEqual([]);
+});

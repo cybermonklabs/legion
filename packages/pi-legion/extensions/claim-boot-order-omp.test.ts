@@ -56,7 +56,7 @@ const TASK = "Legion task: implement INFRA-1573 and report.";
 
 const COLD_PANE_GUARD_MS = 300_000;
 
-const OUTAGE_PHASE_ATTEMPTS = 3 * LISTENER_CALL_ATTEMPTS;
+const OUTAGE_PHASE_ATTEMPTS = 2 * LISTENER_CALL_ATTEMPTS;
 const UNANSWERED_MS = 500;
 
 const cleanup: Cleanup = [];
