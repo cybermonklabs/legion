@@ -176,7 +176,7 @@ func TestAStartWhoseRecordGotNoAnswerOutlivesALateDeleteOfTheDurable(t *testing.
 			const earlier, after, later = 6300, 6301, 6302
 			want := publish(earlier) + 1
 			if row.found {
-				config := startingAt(deliveryConsumerConfig(tuningFor(t)), want)
+				config := startingAt(atFreshInbox(deliveryConsumerConfig(tuningFor(t))), want)
 				if _, err := natsClient.JS().AddConsumer(testnatsstream.NotificationsStream, &config); err != nil {
 					t.Fatalf("create the durable the intake finds: %v", err)
 				}
