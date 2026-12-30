@@ -3254,7 +3254,6 @@ var copyRules = map[string]copyTableRule{
 		Why:   "each agent session's project and who used it, which no server writes yet: the copy stops at a row (copyEmptyColumns)",
 	},
 	"artifact_version_pass_owed": {
-		OwnTimes: true,
 		Table:    copyRuleReplicate,
 		UUIDCols: []string{"artifact_id"},
 		PKCols:   []string{"artifact_id"},
@@ -3263,8 +3262,7 @@ var copyRules = map[string]copyTableRule{
 			"the server that migrates the copy can stamp a mark after the recovery point, which keeps its time",
 	},
 	"artifact_version_pass_sweep": {
-		OwnTimes: true,
-		Table:    copyRuleGlobal,
+		Table: copyRuleGlobal,
 		Why: "the version pass's one sweep row, which only its migration inserts and which the pass reads its progress from; an unfinished sweep's cursor goes back to its " +
 			"start (settleNewerTables), since a replica's id can sort before it; a time that the server wrote on the copy after the recovery point stays",
 	},
