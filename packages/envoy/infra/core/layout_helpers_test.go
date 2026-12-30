@@ -173,7 +173,7 @@ func compareSnapshotStack(index int, stack snapshotStack) (refusals, reports []s
 		return []snapshotFinding{{Stack: index, Fault: snapshotUnparsed, Reason: err.Error()}}, nil
 	}
 	for k, u := range users {
-		if u.NKey != "" && !known[u.NKey] {
+		if !known[u.NKey] {
 			refusals = append(refusals, snapshotFinding{Stack: index, Fault: snapshotUnknownNKey, Entry: k})
 		}
 		publish := u.Publish

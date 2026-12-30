@@ -1,0 +1,19 @@
+# nats-kvpublish-other-stream-for-a-bucket: a write to a bucket takes the confirmation of another stream.
+# package: ./internal/kvpublish/
+# must fail: TestAWriteToABucketTakesOnlyItsStream/update
+# must fail: TestAWriteToABucketTakesOnlyItsStream/update_with_headers
+# must fail: TestAWriteToABucketTakesOnlyItsStream/update_that_expires
+# must fail: TestAWriteToABucketTakesOnlyItsStream/delete
+# must fail: TestAWriteToABucketTakesOnlyItsStream/put
+# must fail: TestAWriteToABucketTakesOnlyItsStream/remove
+--- a/packages/envoy/internal/kvpublish/kvpublish.go
++++ b/packages/envoy/internal/kvpublish/kvpublish.go
+@@ -117,7 +117,7 @@
+ 		return 0, &outage{err: fmt.Errorf("publish to %s: %w", subject, ack.Error)}
+ 	case ack.Error != nil:
+ 		return 0, fmt.Errorf("publish to %s: %w", subject, ack.Error)
+-	case ack.Stream == "", ack.Sequence <= revision, stream != "" && ack.Stream != stream:
++	case ack.Stream == "", ack.Sequence <= revision, !strings.HasPrefix(subject, "$KV.") && stream != "" && ack.Stream != stream:
+ 		return 0, &outage{err: fmt.Errorf("publish to %s: %w: %q", subject, jetstream.ErrInvalidJSAck, data)}
+ 	}
+ 	return ack.Sequence, nil

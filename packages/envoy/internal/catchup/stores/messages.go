@@ -133,7 +133,7 @@ func (s *Store) WriteList(ctx context.Context, publishTimeout time.Duration, ses
 		if current.State.LastSeq < info.State.LastSeq {
 			return 0, bus.ErrStreamWentBack
 		}
-		return kvpublish.UpdateHeaders(publishing, s.conn, subject, body, header, after)
+		return kvpublish.UpdateHeaders(publishing, s.conn, bus.Stream, subject, body, header, after)
 	})
 	cancel()
 	if errors.Is(writeErr, ErrRecoveryNotSettled) {

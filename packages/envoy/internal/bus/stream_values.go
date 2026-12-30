@@ -214,6 +214,9 @@ func leaderInfo(ctx context.Context, api JetStreamAPI, stream string, request an
 	if err != nil {
 		return leaderAnswer{}, err
 	}
+	if page.Config.Name != stream {
+		return leaderAnswer{}, fmt.Errorf("the answer is about stream %q", page.Config.Name)
+	}
 	if answeredByLeader(page.Cluster, page.Config.Replicas) != nil {
 		return leaderAnswer{}, errNotLeader
 	}

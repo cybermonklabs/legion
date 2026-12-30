@@ -210,7 +210,7 @@ func TestPrivateProjectsRequireStoredConditionalWriteHeaders(t *testing.T) {
 	project, err = kvpublish.Put(testnats.Context(t), admin, prefix+"PRJ", []byte("125 preparing []"))
 	require.NoError(t, err)
 	require.NoError(t, kvpublish.Delete(testnats.Context(t), admin, prefix+"PRJ", project))
-	_, err = kvpublish.UpdateHeaders(testnats.Context(t), admin, prefix+bus.PrivateProjectsSyncedKey, nil, map[string][]string{"Other": {"1"}}, synced)
+	_, err = kvpublish.UpdateHeaders(testnats.Context(t), admin, stream, prefix+bus.PrivateProjectsSyncedKey, nil, map[string][]string{"Other": {"1"}}, synced)
 	require.NoError(t, err)
 	got, err = store.ReadPrivateProjects(testnats.Context(t))
 	require.ErrorIs(t, err, ErrPrivateProjectsProvenance)
@@ -335,7 +335,7 @@ func TestMarkReadRejectsEitherRevisionAboveTheSettledEnd(t *testing.T) {
 		{"mark_above_end", 8, 12, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			info := string(snapshotInfo("marks-a", 9))
+			info := string(snapshotInfo("KV_"+native.MarksBucket, "marks-a", 9))
 			s := recordStore(t, info,
 				message("complete.runtime-a", row.complete, complete),
 				message("mark.runtime-a.ses_a", row.mark, mark), info)
@@ -367,7 +367,7 @@ func TestAMissingMarkNeedsAnIndexOfTheSettledStore(t *testing.T) {
 		"subject": "$KV." + native.MarksBucket + ".complete.runtime-a", "seq": 8, "data": complete,
 	}})
 	require.NoError(t, err)
-	info := string(snapshotInfo("marks-a", 9))
+	info := string(snapshotInfo("KV_"+native.MarksBucket, "marks-a", 9))
 	for _, row := range []struct {
 		name     string
 		complete []string
@@ -377,9 +377,9 @@ func TestAMissingMarkNeedsAnIndexOfTheSettledStore(t *testing.T) {
 	}{
 		{"settled", []string{string(stored)}, info, nil, marks.Absent},
 		{"complete_settled", []string{missing, info}, info, nil, marks.Unknown},
-		{"complete_of_an_older_leader", []string{missing, string(snapshotInfo("marks-a", 3))}, info, bus.ErrStreamWentBack, 0},
-		{"mark_of_an_older_leader", []string{string(stored)}, string(snapshotInfo("marks-a", 3)), bus.ErrStreamWentBack, 0},
-		{"mark_of_another_store", []string{string(stored)}, string(snapshotInfo("marks-b", 9)), bus.ErrStreamIdentityChanged, 0},
+		{"complete_of_an_older_leader", []string{missing, string(snapshotInfo("KV_"+native.MarksBucket, "marks-a", 3))}, info, bus.ErrStreamWentBack, 0},
+		{"mark_of_an_older_leader", []string{string(stored)}, string(snapshotInfo("KV_"+native.MarksBucket, "marks-a", 3)), bus.ErrStreamWentBack, 0},
+		{"mark_of_another_store", []string{string(stored)}, string(snapshotInfo("KV_"+native.MarksBucket, "marks-b", 9)), bus.ErrStreamIdentityChanged, 0},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			answers := append([]string{info}, row.complete...)

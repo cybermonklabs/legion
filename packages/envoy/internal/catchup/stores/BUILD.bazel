@@ -49,6 +49,7 @@ go_test(
         "fanout_test.go",
         "list_copy_test.go",
         "messages_live_test.go",
+        "messages_test.go",
         "outcome_test.go",
         "places_test.go",
         "reads_test.go",
