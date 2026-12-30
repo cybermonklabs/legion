@@ -904,7 +904,7 @@
     },
     {
       "name": "another change beside replaced sessions, which count for nothing",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"changed\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}},\"replaced\":{\"a.b\":1}}}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"changed\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}},\"context_id\":\"5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e\",\"replaced\":{\"a.b\":1}}}",
       "decoded": {
         "request_id": "0123456789abcdef0123456789abcdef",
         "result": {
@@ -919,14 +919,15 @@
             ],
             "leaves_out": [],
             "taken_off": {}
-          }
+          },
+          "context_id": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
         }
       },
-      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"changed\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}}}}"
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"changed\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}},\"context_id\":\"5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e\"}}"
     },
     {
       "name": "another change came first",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"changed\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}}}}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"changed\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}},\"context_id\":\"5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e\"}}",
       "decoded": {
         "request_id": "0123456789abcdef0123456789abcdef",
         "result": {
@@ -941,7 +942,8 @@
             ],
             "leaves_out": [],
             "taken_off": {}
-          }
+          },
+          "context_id": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
         }
       }
     },
@@ -964,6 +966,156 @@
           "status": "ended"
         }
       }
+    },
+    {
+      "name": "another change under rights that left mail out",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"changed\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}},\"context_id\":\"5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e\",\"lacks\":{\"projects\":[\"ALPHA\",\"BETA\"],\"others\":true}}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "changed",
+          "list": {
+            "log_id": "lNOTIFICATIONS.0a1b",
+            "list_seq": 90211,
+            "list_id": "s1.0a",
+            "topics": [
+              "notifications.github.acme.api.pr.>",
+              "notifications.dispatch.acme.issue.ACME-1"
+            ],
+            "leaves_out": [],
+            "taken_off": {}
+          },
+          "context_id": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+          "lacks": {
+            "projects": ["ALPHA", "BETA"],
+            "others": true
+          }
+        }
+      }
+    },
+    {
+      "name": "another change that left out what no project names",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"changed\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}},\"context_id\":\"5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e\",\"lacks\":{\"projects\":[],\"others\":true}}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "changed",
+          "list": {
+            "log_id": "lNOTIFICATIONS.0a1b",
+            "list_seq": 90211,
+            "list_id": "s1.0a",
+            "topics": [
+              "notifications.github.acme.api.pr.>",
+              "notifications.dispatch.acme.issue.ACME-1"
+            ],
+            "leaves_out": [],
+            "taken_off": {}
+          },
+          "context_id": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+          "lacks": {
+            "projects": [],
+            "others": true
+          }
+        }
+      }
+    },
+    {
+      "name": "another change that left nothing out",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"changed\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}},\"context_id\":\"5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e\",\"lacks\":{\"projects\":[],\"others\":false}}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "changed",
+          "list": {
+            "log_id": "lNOTIFICATIONS.0a1b",
+            "list_seq": 90211,
+            "list_id": "s1.0a",
+            "topics": [
+              "notifications.github.acme.api.pr.>",
+              "notifications.dispatch.acme.issue.ACME-1"
+            ],
+            "leaves_out": [],
+            "taken_off": {}
+          },
+          "context_id": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
+        }
+      },
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"changed\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}},\"context_id\":\"5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e\"}}"
+    },
+    {
+      "name": "no list, with mail that was left out",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"no_list\",\"lacks\":{\"projects\":[\"ALPHA\"],\"others\":false}}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "no_list",
+          "lacks": {
+            "projects": ["ALPHA"],
+            "others": false
+          }
+        }
+      }
+    },
+    {
+      "name": "no list that left nothing out",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"no_list\",\"lacks\":{\"projects\":[],\"others\":false}}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "no_list"
+        }
+      },
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"no_list\"}}"
+    },
+    {
+      "name": "a change that stands beside rights and mail that was left out, which count for nothing",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}},\"added\":[],\"refused\":[],\"context_id\":1,\"lacks\":1}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "stored",
+          "list": {
+            "log_id": "lNOTIFICATIONS.0a1b",
+            "list_seq": 90211,
+            "list_id": "s1.0a",
+            "topics": [
+              "notifications.github.acme.api.pr.>",
+              "notifications.dispatch.acme.issue.ACME-1"
+            ],
+            "leaves_out": [],
+            "taken_off": {}
+          },
+          "added": [],
+          "refused": []
+        }
+      },
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}},\"added\":[],\"refused\":[]}}"
+    },
+    {
+      "name": "an ended list beside mail that was left out, which counts for nothing",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"ended\",\"lacks\":1}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "ended"
+        }
+      },
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"ended\"}}"
+    },
+    {
+      "name": "mail that was left out beside a field that a later release adds",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"no_list\",\"lacks\":{\"since\":1,\"projects\":[\"ALPHA\"],\"others\":false}}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "no_list",
+          "lacks": {
+            "projects": ["ALPHA"],
+            "others": false
+          }
+        }
+      },
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"no_list\",\"lacks\":{\"projects\":[\"ALPHA\"],\"others\":false}}}"
     },
     {
       "name": "fields that a later release adds",
@@ -1034,7 +1186,7 @@
     },
     {
       "name": "another change beside a move, which counts for nothing",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"changed\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}},\"path_change_saved\":\"7.m0f3\"}}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"changed\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}},\"context_id\":\"5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e\",\"path_change_saved\":\"7.m0f3\"}}",
       "decoded": {
         "request_id": "0123456789abcdef0123456789abcdef",
         "result": {
@@ -1049,10 +1201,11 @@
             ],
             "leaves_out": [],
             "taken_off": {}
-          }
+          },
+          "context_id": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
         }
       },
-      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"changed\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}}}}"
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"changed\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}},\"context_id\":\"5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e\"}}"
     },
     {
       "name": "a stored change with a move that is no word",
@@ -1228,6 +1381,42 @@
       "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}},\"added\":[],\"refused\":[],\"replaced\":[\"ses_b\"]}}",
       "refused": true,
       "reason": "not a JSON object"
+    },
+    {
+      "name": "another change without the rights of its list",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"changed\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}}}}",
+      "refused": true,
+      "reason": "context_id is not a context id"
+    },
+    {
+      "name": "another change under rights that are no hash",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"changed\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}},\"context_id\":\"5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E\"}}",
+      "refused": true,
+      "reason": "context_id is not a context id"
+    },
+    {
+      "name": "mail that was left out as a list",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"no_list\",\"lacks\":[\"ALPHA\"]}}",
+      "refused": true,
+      "reason": "not a JSON object"
+    },
+    {
+      "name": "mail that was left out without its projects",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"changed\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}},\"context_id\":\"5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e\",\"lacks\":{\"others\":true}}}",
+      "refused": true,
+      "reason": "projects is not a list"
+    },
+    {
+      "name": "mail that was left out of a project that is no text",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"no_list\",\"lacks\":{\"projects\":[1],\"others\":false}}}",
+      "refused": true,
+      "reason": "projects 0 is not a string"
+    },
+    {
+      "name": "mail that was left out without a word on the rest",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"changed\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}},\"context_id\":\"5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e\",\"lacks\":{\"projects\":[\"ALPHA\"]}}}",
+      "refused": true,
+      "reason": "others is not true or false"
     }
   ]
 }

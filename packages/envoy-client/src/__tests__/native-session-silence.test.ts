@@ -1,0 +1,87 @@
+import { expect, test } from "bun:test";
+import {
+  copy,
+  idle,
+  list,
+  page,
+  Rig,
+  STORED,
+  saveAll,
+  session,
+} from "../../test/native/session-bench";
+import type { SessionEvent } from "../native/session";
+import { named, idle as rest, sent } from "../native/session-waits";
+
+const silences = (rig: Rig) =>
+  rig.acts.filter((act) => act.kind === "tell" && act.notice.kind === "mail-silent");
+
+function answerFirst(rig: Rig, verb: "list" | "mail" | "receipt", result: unknown): void {
+  const { call } = rig.last(verb);
+  rig.advance(rig.now + 5_000);
+  expect(rig.last(verb).call).toBeGreaterThan(call);
+  rig
+    .event({ kind: "answer", call, answer: { request_id: `${call}`, result } } as SessionEvent)
+    .run();
+}
+
+const acknowledged = (seq: bigint) => ({
+  mailbox_id: "m1",
+  log_id: "l1",
+  places: new Map([[session, { seq, log_seq: seq * 10n, log_id: "l1" }]]),
+});
+
+test("rule 12: a repeat whose answer is lost is no standstill while nothing is left to read", () => {
+  const rig = new Rig().start();
+  answerFirst(rig, "mail", page([copy(1)]));
+  rig.word("m1", "handled").answer("receipt", acknowledged(1n));
+  rig.advance(rig.now + 600_000);
+  expect(silences(rig)).toEqual([]);
+});
+
+test("rule 12: a repeat whose answer is lost is no standstill while nothing is left to confirm", () => {
+  const rig = new Rig().start().answer("mail", page([copy(1)]));
+  rig.word("m1", "handled");
+  answerFirst(rig, "receipt", acknowledged(1n));
+  rig.advance(rig.now + 600_000);
+  expect(silences(rig)).toEqual([]);
+});
+
+test("rule 12: the silence of a new sign-in does not begin with an old repeat of the list", () => {
+  const rig = idle();
+  rig.event({ kind: "changes", changes: [{ id: "f", topic: "T", kind: "follow" }] }).run();
+  answerFirst(rig, "list", { ...STORED, list: { ...list, list_seq: 2n, topics: ["T"] } });
+  saveAll(rig);
+  rig.advance(rig.now + 600_000);
+  rig.event({ kind: "rights" }).run();
+  expect(silences(rig)).toEqual([]);
+  rig.advance(rig.now + 119_000);
+  expect(silences(rig)).toEqual([]);
+  rig.advance(rig.now + 1_000);
+  expect(silences(rig)).toHaveLength(1);
+});
+
+test("rule 12: after an answer to the first try the silence of a read that is still wanted begins anew", () => {
+  const rig = new Rig().start();
+  const { call } = rig.last("mail");
+  rig.advance(119_000);
+  expect(rig.last("mail").call).toBeGreaterThan(call);
+  const first = page([copy(1)], 1n, { more: true });
+  rig
+    .event({ kind: "answer", call, answer: { request_id: "r", result: first } } as SessionEvent)
+    .run();
+  rig.word("m1", "handled").answer("receipt", acknowledged(1n));
+  const answeredAt = rig.now;
+  rig.advance(answeredAt + 119_000);
+  expect(silences(rig)).toEqual([]);
+  rig.advance(answeredAt + 120_000);
+  expect(silences(rig)).toHaveLength(1);
+});
+
+test("rule 11: a call that nothing asks for any more shortens no running wait, and its silence begins there", () => {
+  const running = named({}, 30_000, 0, () => 0);
+  const resting = rest(running, 1_000);
+  expect(resting.wait).toMatchObject({ until: 30_000, since: 30_000, missingSince: 30_000 });
+  expect(rest(resting, 2_000)).toBe(resting);
+  expect(rest(resting, 30_000)).toEqual({});
+  expect(sent(rest(resting, 30_000), 2, 90_000, () => 0).wait).toMatchObject({ since: 90_000 });
+});

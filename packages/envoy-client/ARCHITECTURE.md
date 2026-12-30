@@ -292,6 +292,33 @@ The hand-over follows the epoch of the lease: a new one means that the mailbox i
   The wire supplies those capabilities through the required `RoleMailOptions.capabilities` callback.
   A missing capability or an unreadable delivery request ends that copy as `host_refused` and holds up no later copy.
 
+## Session-mail checks
+
+The session-mail judge in `test/native/session-judge/` is shared test support, independent of the library and its search.
+It reads contract-shaped calls and answers, host words and saves, mailbox observations, and the clock.
+Its immutable facts include each open call's identity, connection, deadline, and the observations that its answer may change.
+An answer ends its own call even when its mailbox was left. For lists only, the first definite answer to any try ends all outstanding tries; a refusal that permits retry ends its own try and preserves a newer named wait.
+A page from before a whole-list recovery can permit a reading number without requiring the library to use it; an ordinary changed list alone does not invalidate that page.
+The state key includes those facts and the call associated with each queued service request.
+The key retains mailbox identities, each heartbeat query's target list number, and equality between a call's owed obligations and the current obligations.
+Heartbeat-confirmed list losses remain recorded across program restarts.
+The search keeps fan-out's row and unread log entries separate; a renewed list's own log position differs from its unchanged list number.
+The host's `wasFollowed` proof stays with each pending topic change and in the state key; a successful taken-on notice save consumes it.
+Restoration gates use the host evidence captured when the answer arrives, and end only at that notice's successful save.
+An unanswered host whole-list question delays the sign-in demand, including while a failed callback waits for retry.
+The judge keeps each known id's highest observed mailbox number even when its live copy cannot be handed on.
+Reset reads must cover received unsettled copies; conflicting initial page and live mailbox identities require a fresh unnumbered read.
+The read-service stand-in answers requests and keeps no separate verdict about the library.
+The search also lets another program store the existing or saved list without changing this host's wishes.
+Named judge regressions, independently broken library builds, and comparisons of equal-key states check these boundaries.
+`LEGION_TEST_SESSION_DEPTH=2 bun test --timeout 600000 src/__tests__/native-session-orders.test.ts` runs the local search.
+The three-event search runs on the build cluster.
+The way out checks obligations without a new outside word before heartbeat recovery, and checks a new connection after recovery.
+`bun test/native/session-orders/walk.ts <first seed> <milliseconds> <steps> <finds per kind>` plays and reduces longer seeded walks; wide walks run on the build cluster.
+`LEGION_TEST_SESSION_RANDOM=high` uses a fixed jitter value near one instead of zero for either search.
+Parser/address tables and the one-day wait boundary remain finite probes, not extra event starts.
+Cases outside the search's event vocabulary have step regressions in `src/__tests__/native-session-search-limits.test.ts`.
+
 ## Decisions
 
 - The `dispatch` command derives its commands and flags from the Dispatch tool specs in `@legion/contracts`.

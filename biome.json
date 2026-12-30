@@ -143,6 +143,31 @@
   },
   "overrides": [
     {
+      "includes": ["packages/envoy-client/test/native/session-judge/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": [
+                      "**",
+                      "!@legion/contracts",
+                      "!@legion/contracts/envoy-native",
+                      "!./*"
+                    ],
+                    "message": "The session judge reads contracts and its own facts, never the library or either bench."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
       "includes": [
         "packages/envoy-client/src/native/actor.ts",
         "packages/envoy-client/src/native/follows.ts",

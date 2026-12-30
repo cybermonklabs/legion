@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import {
   encodeHeartbeatAnswer,
   sessionServiceReplyPrefix,
@@ -443,7 +444,7 @@ test("P14: a logger that throws and a sign-in that throws at once stop no later 
     },
   });
   await bench.run(120);
-  await Bun.sleep(0);
+  await nextTurn();
   process.off("unhandledRejection", hear);
   expect(dials).toBe(5);
   expect(bench.said).toEqual(["reviewer held"]);

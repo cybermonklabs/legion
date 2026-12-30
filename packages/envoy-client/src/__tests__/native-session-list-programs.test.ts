@@ -1,0 +1,178 @@
+import { expect, test } from "bun:test";
+import {
+  ack,
+  gap,
+  giveGap,
+  known,
+  list,
+  page,
+  STORED,
+  saveAll,
+  serve,
+  withOptions,
+} from "../../test/native/session-bench";
+import { SessionRecord } from "../../test/native/session-record";
+import { heartbeatFence } from "../native/session";
+
+const aList = { ...list, list_seq: 90211n, topics: ["T"] };
+const old = { ...list, list_seq: 90180n, topics: [] };
+
+test("LO12.1: the unchanged older program sends nothing before the newer program recovers its lost list", () => {
+  const a = withOptions({
+    changes: [],
+    isNew: false,
+    savedList: { at: { logId: "l1", listSeq: 90211n }, topics: ["T"] },
+  })
+    .event({ kind: "up" })
+    .run()
+    .answer("list", { ...STORED, list: aList })
+    .answer("mail", page());
+  const b = withOptions({
+    changes: [],
+    isNew: false,
+    savedList: { at: { logId: "l1", listSeq: 90180n }, topics: [] },
+  })
+    .event({ kind: "up" })
+    .run()
+    .answer("list", { ...STORED, list: old })
+    .answer("mail", page());
+  saveAll(a);
+  saveAll(b);
+  b.event({
+    kind: "heartbeat",
+    fence: heartbeatFence(b.state),
+    mail: { ...known(), list_seq: 90180n },
+  }).run();
+  expect(b.calls("list")).toHaveLength(1);
+  a.event({
+    kind: "heartbeat",
+    fence: heartbeatFence(a.state),
+    mail: { ...known(), list_seq: 90180n },
+  }).run();
+  expect(a.last("list").request).toMatchObject({
+    request: { start: false, base: { log_id: "l1", list_seq: 90211n }, add: [] },
+  });
+  a.answer("list", { status: "no_list" });
+  saveAll(a);
+  expect(a.last("list").request).toMatchObject({
+    request: { start: true, whole: true, base: { log_id: "l1", list_seq: 90211n }, add: ["T"] },
+  });
+  const count = a.calls("list").length;
+  for (const list_seq of [90180n, null, 90212n])
+    a.event({
+      kind: "heartbeat",
+      fence: heartbeatFence(a.state),
+      mail: { ...known(), list_seq },
+    }).run();
+  expect(a.calls("list")).toHaveLength(count);
+  a.answer("list", { ...STORED, list: { ...aList, list_seq: 90212n } });
+  saveAll(a);
+  a.event({
+    kind: "heartbeat",
+    fence: heartbeatFence(a.state),
+    mail: { ...known(), list_seq: 90212n, gaps: true },
+  }).run();
+  a.answer("mail", page([], 0n, { gaps: [gap()] }));
+  expect(a.given()[0]?.item).toMatchObject({ kind: "gap", followsSlept: true });
+  giveGap(a, "handled");
+  expect(b.calls("list")).toHaveLength(1);
+});
+
+test("LO13.3: a saved-only request retries the acknowledgement on changed's returned base", () => {
+  const rig = withOptions({ changes: [], isNew: false }).start().answer("mail", page());
+  ack(rig);
+  saveAll(rig);
+  rig
+    .event({
+      kind: "heartbeat",
+      fence: heartbeatFence(rig.state),
+      mail: { ...known(), taken_off: new Map([["closed", ["T"]]]) },
+    })
+    .run();
+  saveAll(rig);
+  expect(rig.last("list").request).toMatchObject({
+    request: { start: false, add: [], saved: ["T"] },
+  });
+  rig.answer("list", { status: "changed", context_id: "c", list: { ...list, list_seq: 20n } });
+  saveAll(rig);
+  expect(rig.last("list").request).toMatchObject({
+    request: {
+      start: false,
+      whole: false,
+      base: { log_id: "l1", list_seq: 20n },
+      add: [],
+      saved: ["T"],
+    },
+  });
+  rig.answer("list", { ...STORED, list: { ...list, list_seq: 21n } });
+  saveAll(rig);
+  const count = rig.calls("list").length;
+  rig.advance(120000);
+  expect(rig.calls("list")).toHaveLength(count);
+});
+
+test("LO15.1: a null-base start receiving no_list uses one durable host whole callback", () => {
+  const rig = withOptions({ changes: [], isNew: false }).event({ kind: "up" }).run();
+  expect(rig.last("list").request).toMatchObject({
+    request: { start: true, base: null, whole: false },
+  });
+  rig.answer("list", { status: "no_list" });
+  expect(rig.acts.filter(({ kind }) => kind === "whole")).toHaveLength(0);
+  saveAll(rig);
+  expect(rig.acts.filter(({ kind }) => kind === "whole")).toHaveLength(1);
+  rig.event({ kind: "whole", words: [{ id: "t", topic: "T", kind: "follow" }] }).run();
+  expect(rig.last("list").request).toMatchObject({
+    request: { start: true, base: null, whole: true, add: ["T"] },
+  });
+  for (const list_seq of [90180n, 90211n, null])
+    rig
+      .event({
+        kind: "heartbeat",
+        fence: heartbeatFence(rig.state),
+        mail: { ...known(), log_id: "l2", list_seq },
+      })
+      .run();
+  expect(rig.acts.filter(({ kind }) => kind === "whole")).toHaveLength(1);
+  rig.answer("list", { ...STORED, list: { ...list, log_id: "l2", list_seq: 3n, topics: ["T"] } });
+  saveAll(rig);
+  expect(rig.state.follows.savedList).toEqual({ at: { logId: "l2", listSeq: 3n }, topics: ["T"] });
+  expect(rig.state.follows.changes.size).toBe(0);
+});
+
+test("FO3.1: simultaneous follows reconcile to both stored topics in both host records", () => {
+  const hostA = new SessionRecord({ changes: [], isNew: false });
+  const hostB = new SessionRecord({ changes: [], isNew: false });
+  const a = hostA.start().answer("list", STORED).answer("mail", page());
+  const b = hostB.start().answer("list", STORED).answer("mail", page());
+  hostA.saveAll(a);
+  hostB.saveAll(b);
+  hostA.change(a, [{ id: "t", topic: "T", kind: "follow" }]);
+  hostB.change(b, [{ id: "u", topic: "U", kind: "follow" }]);
+  expect(a.last("list").request).toMatchObject({ request: { base: { list_seq: 1n }, add: ["T"] } });
+  expect(b.last("list").request).toMatchObject({ request: { base: { list_seq: 1n }, add: ["U"] } });
+  const first = serve(a, list);
+  hostA.saveAll(a);
+  serve(b, first);
+  hostB.saveAll(b);
+  expect(b.last("list").request).toMatchObject({
+    request: { start: false, whole: false, base: { list_seq: 2n }, add: ["U"], remove: [] },
+  });
+  const both = serve(b, first);
+  hostB.saveAll(b);
+  expect(both.topics).toEqual(["T", "U"]);
+  a.event({
+    kind: "heartbeat",
+    fence: heartbeatFence(a.state),
+    mail: { ...known(), list_seq: 3n },
+  }).run();
+  serve(a, both);
+  hostA.saveAll(a);
+  for (const [host, rig] of [
+    [hostA, a],
+    [hostB, b],
+  ] as const) {
+    expect(rig.state.follows.list?.topics).toEqual(["T", "U"]);
+    expect(host.options.savedList?.topics).toEqual(["T", "U"]);
+    expect(host.options.changes).toEqual([]);
+  }
+});

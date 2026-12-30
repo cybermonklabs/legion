@@ -1,0 +1,173 @@
+import { expect, test } from "bun:test";
+import { copy, known, list, messages, page, STORED } from "../../test/native/session-bench";
+import { SessionRecord } from "../../test/native/session-record";
+import { heartbeatFence } from "../native/session";
+
+const base = { at: { logId: "l1", listSeq: 90211n }, topics: ["T", "U"] };
+const lower = { ...list, list_seq: 90180n, topics: ["U"] };
+const words = [
+  { id: "t", topic: "T", kind: "follow" },
+  { id: "u", topic: "U", kind: "follow" },
+] as const;
+
+for (const newest of [90180n, 90300n]) {
+  for (const answer of ["changed", "no_list"] as const) {
+    test(`LO11 ${newest} ${answer}: repeated heartbeat differences start one base-bound query`, () => {
+      const host = new SessionRecord({ changes: [], isNew: false, savedList: base });
+      const rig = host
+        .start()
+        .answer("list", { ...STORED, list: { ...list, list_seq: 90211n, topics: ["T", "U"] } })
+        .answer("mail", page());
+      host.saveAll(rig);
+      const fence = heartbeatFence(rig.state);
+      for (let n = 0; n < 3; n++)
+        rig.event({ kind: "heartbeat", fence, mail: { ...known(), list_seq: newest } }).run();
+      expect(rig.calls("list")).toHaveLength(2);
+      expect(rig.last("list").request).toMatchObject({
+        request: {
+          start: false,
+          whole: false,
+          base: { log_id: "l1", list_seq: 90211n },
+          add: [],
+          remove: [],
+        },
+      });
+      expect(rig.state.follows.firstList?.list_seq).toBe(90211n);
+      if (answer === "changed") {
+        rig.answer("list", {
+          status: "changed",
+          context_id: "c",
+          list: { ...list, list_seq: 90301n, topics: ["U"] },
+        });
+        host.saveAll(rig);
+        expect(host.told()).toEqual({ on: [], off: ["T"] });
+        expect(rig.calls("list")).toHaveLength(2);
+      } else {
+        rig.answer("list", { status: "no_list" });
+        host.saveAll(rig);
+        expect(rig.last("list").request).toMatchObject({
+          request: {
+            start: true,
+            whole: true,
+            base: { log_id: "l1", list_seq: 90211n },
+            add: ["T", "U"],
+          },
+        });
+        const count = rig.calls("list").length;
+        for (let n = 0; n < 3; n++)
+          rig
+            .event({
+              kind: "heartbeat",
+              fence: heartbeatFence(rig.state),
+              mail: { ...known(), list_seq: null },
+            })
+            .run();
+        expect(rig.calls("list")).toHaveLength(count);
+        rig.answer("list", { ...STORED, list: { ...list, list_seq: 90301n, topics: ["T", "U"] } });
+        host.saveAll(rig);
+      }
+      expect(rig.state.follows.base?.list_seq).toBe(90301n);
+    });
+  }
+}
+
+for (const number of [90211n, 5000000n]) {
+  test(`LO11 lower ordinary base ${number}: changes follow their saved recovery without a sign-in`, () => {
+    const savedList = { ...base, at: { ...base.at, listSeq: number } };
+    const host = new SessionRecord({ changes: [], isNew: false, savedList });
+    const rig = host
+      .start()
+      .answer("list", { ...STORED, list: { ...list, list_seq: number, topics: ["T", "U"] } })
+      .answer("mail", page());
+    host.saveAll(rig);
+    host.change(rig, [{ id: "end-u", topic: "U", kind: "unfollow" }]);
+    expect(rig.last("list").request).toMatchObject({ request: { start: false } });
+    rig.answer("list", { status: "changed", context_id: "c", list: lower });
+    expect(rig.acts.filter(({ kind }) => kind === "whole")).toHaveLength(1);
+    host.whole(rig, words);
+    const calls = rig.calls("list").length;
+    const id = rig.state.saving?.id;
+    if (id === undefined) throw new Error("no recovery save");
+    rig.event({ kind: "save-failed", id }).run().advance(4999);
+    expect(rig.calls("list")).toHaveLength(calls);
+    host.saveAll(rig);
+    expect(rig.last("list").request).toMatchObject({
+      request: {
+        start: false,
+        whole: false,
+        base: { log_id: "l1", list_seq: 90180n },
+        add: ["T"],
+        remove: ["U"],
+      },
+    });
+    expect(host.told()).toEqual({ on: ["T"], off: [] });
+    rig.answer("list", { ...STORED, list: { ...lower, list_seq: 90212n, topics: ["T"] } });
+    host.saveAll(rig);
+    expect(host.options.changes).toEqual([]);
+  });
+}
+
+for (const cut of ["before-topics", "between-saves", "after-list"] as const) {
+  test(`LO11 ${cut}: lower ordinary recovery keeps its durable topics notice and new base`, () => {
+    const host = new SessionRecord({ changes: [], isNew: false, savedList: base });
+    let rig = host
+      .start()
+      .answer("list", { ...STORED, list: { ...list, list_seq: 90211n, topics: ["T", "U"] } })
+      .answer("mail", page());
+    host.saveAll(rig);
+    host.change(rig, [{ id: "end-u", topic: "U", kind: "unfollow" }]);
+    rig.answer("list", { status: "changed", context_id: "c", list: lower });
+    if (cut !== "before-topics") host.whole(rig, words);
+    if (cut === "after-list") host.saveAll(rig);
+    expect(host.options.savedList?.at.listSeq).toBe(cut === "after-list" ? 90180n : 90211n);
+    if (cut === "after-list")
+      expect(rig.last("list").request).toMatchObject({
+        request: { start: false, add: ["T"], remove: ["U"] },
+      });
+    rig = host.start();
+    expect(rig.last("list").request).toMatchObject({
+      request: { start: true, base: { list_seq: cut === "after-list" ? 90180n : 90211n }, add: [] },
+    });
+    if (cut !== "after-list") {
+      rig.answer("list", { status: "changed", context_id: "c", list: lower });
+      host.whole(rig, words);
+      host.saveAll(rig);
+    }
+    rig.answer("list", { ...STORED, list: { ...lower, list_seq: 90212n } });
+    host.saveAll(rig);
+    expect(rig.last("list").request).toMatchObject({
+      request: { start: false, add: ["T"], remove: ["U"] },
+    });
+    rig.answer("list", { ...STORED, list: { ...lower, list_seq: 90213n, topics: ["T"] } });
+    host.saveAll(rig);
+    expect(host.told()).toEqual({ on: ["T"], off: [] });
+    expect(host.options.changes).toEqual([]);
+    expect(host.options.savedList?.at.listSeq).toBe(90213n);
+  });
+}
+
+test("LO3 and rule 13: a live copy of another log restarts no whole list that is out, and one read follows its answer", () => {
+  const host = new SessionRecord({ changes: [], isNew: false, savedList: base });
+  const rig = host
+    .start()
+    .answer("list", { ...STORED, list: { ...list, list_seq: 90211n, topics: ["T", "U"] } })
+    .answer("mail", page());
+  host.saveAll(rig);
+  const mail = { ...known(), list_seq: null };
+  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
+  rig.answer("list", { status: "no_list" });
+  host.saveAll(rig);
+  expect(rig.last("list").request).toMatchObject({ request: { whole: true, add: ["T", "U"] } });
+  const lists = rig.calls("list").length;
+  const live = { mailbox_id: "m1", copy: { ...copy(1), log_id: "l2", list_seq: 3n } };
+  rig.event({ kind: "live", own: true, live }).run();
+  expect(rig.calls("list")).toHaveLength(lists);
+  const winner = { ...list, log_id: "l2", list_seq: 4n, topics: ["T", "U"] };
+  rig.answer("list", { ...STORED, list: winner });
+  host.saveAll(rig);
+  expect(rig.calls("list")).toHaveLength(lists);
+  expect(rig.acts.filter(({ kind }) => kind === "whole")).toEqual([]);
+  expect(host.options.savedList?.at).toEqual({ logId: "l2", listSeq: 4n });
+  rig.answer("mail", page([copy(1)]));
+  expect(messages(rig)).toEqual(["m1"]);
+});

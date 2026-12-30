@@ -1,263 +1,278 @@
 import type {
-  CanonicalScope,
   SessionList,
-  SessionMailCopy,
   SessionMailGap,
+  SessionMailPageGap,
   SessionPlace,
 } from "@legion/contracts/envoy-native";
+import { asOne, type Loss, noteGap, noteLostList } from "./gaps";
+import { growLog } from "./log";
+import { expired, freshRecord, gone, newestSeen, RETAIN_MS, unknownLoss } from "./recovery-view";
 import type { Clock, Entry, Presence, ServiceState, SessionRecord, StoredList } from "./types";
-
-export const RETAIN_MS = 72 * 60 * 60 * 1_000;
-
-export function sameGap(a: SessionMailGap, b: SessionMailGap): boolean {
-  return (
-    a.kind === b.kind &&
-    a.session === b.session &&
-    a.mailbox_id === b.mailbox_id &&
-    a.last_lost === b.last_lost &&
-    a.since === b.since &&
-    a.to === b.to
-  );
-}
-
-export function maySee(copy: SessionMailCopy, scope: CanonicalScope): boolean {
-  return (
-    copy.kind === "project_removed" ||
-    scope.scope === "all" ||
-    !("origin_project" in copy) ||
-    copy.origin_project === "" ||
-    scope.projects.includes(copy.origin_project)
-  );
-}
+import { isSameEntry, type Look, listInForce, type ServiceView, serviceView } from "./view";
 
 export class Ledger {
   constructor(
     readonly state: ServiceState,
-    readonly clock: Clock
+    readonly clock: Clock,
+    /** @internal Fan-out reads on once something was written. */
+    readonly onWrite: () => void
   ) {}
 
-  record(session: string): SessionRecord {
-    this.state.records.sessions[session] ??= {
-      mailbox_id: this.state.mailboxes.id,
-      log_id: this.state.log.id,
-      records_id: this.state.records.id,
-      stated_records_id: this.state.records.id,
-      writtenAt: this.clock.now(),
-      place: { seq: 0n, log_id: this.state.log.id, log_seq: 0n },
-      refused: [],
-      gaps: [],
-      told: [],
-      lostListNoted: false,
-    };
-    return this.state.records.sessions[session];
+  view(session: string, look?: Look): ServiceView {
+    return serviceView(this.state, session, this.clock.now(), look);
   }
 
-  presences(session: string): Record<string, Presence> {
-    this.state.presences[session] ??= {};
-    return this.state.presences[session];
+  /** @internal Fan-out has its place in the present log. No `list` is answered before that. */
+  isPlaced(): boolean {
+    return this.state.fanout.place.log_id === this.state.log.id;
+  }
+
+  fresh(session: string): SessionRecord {
+    return freshRecord(this.state, session, this.clock.now(), this.current(session));
+  }
+
+  record(session: string): SessionRecord {
+    let record = this.state.records.sessions.get(session);
+    if (record === undefined) {
+      record = this.fresh(session);
+      this.state.records.sessions.set(session, record);
+    }
+    return record;
+  }
+
+  presences(session: string): Map<string, Presence> {
+    let own = this.state.presences.get(session);
+    if (own === undefined) {
+      own = new Map();
+      this.state.presences.set(session, own);
+    }
+    return own;
   }
 
   entries(session: string): Entry[] {
-    this.state.mailboxes.entries[session] ??= [];
-    return this.state.mailboxes.entries[session];
+    let own = this.state.mailboxes.entries.get(session);
+    if (own === undefined) {
+      own = [];
+      this.state.mailboxes.entries.set(session, own);
+    }
+    return own;
   }
 
   newest(session: string): Entry | undefined {
-    const ceiling = this.state.settings.seesUpTo;
-    const entries = this.state.mailboxes.entries[session] ?? [];
-    for (let i = entries.length - 1; i >= 0; i -= 1) {
-      const entry = entries[i];
-      if (entry !== undefined && (ceiling === undefined || entry.seq <= ceiling)) return entry;
-    }
-    return undefined;
+    const { mailboxes, settings } = this.state;
+    return newestSeen(mailboxes.entries.get(session) ?? [], settings.seesUpTo);
   }
 
   expired(entry: Entry): boolean {
-    const first = entry.type === "copy" ? entry.message.first_at : entry.first_at;
-    return this.clock.now() - first >= RETAIN_MS;
+    return expired(entry, this.clock.now());
+  }
+
+  gone(entry: Entry): boolean {
+    return gone(entry, this.clock.now());
+  }
+
+  refused(session: string, seq: bigint): boolean {
+    return (
+      this.state.records.sessions.get(session)?.refused.some((copy) => copy.seq === seq) ?? false
+    );
   }
 
   current(session: string): StoredList | undefined {
-    const entry = this.state.records.lists[session] ?? this.state.log.lists[session];
-    return entry === undefined || this.clock.now() - entry.writtenAt >= RETAIN_MS
-      ? undefined
-      : entry;
+    return listInForce(this.state, session, this.clock.now()).current;
+  }
+
+  base(session: string, base: { readonly log_id: string; readonly list_seq: bigint } | null) {
+    const { log } = this.state;
+    if (base === null || base.log_id !== log.id) return null;
+    const { floor } = this.view(session);
+    return base.list_seq > (floor > log.last ? floor : log.last) + 1_000_000n ? null : base;
   }
 
   note(
     session: string,
-    options: { readonly last_lost?: bigint; readonly since?: number; readonly kind?: string } = {}
-  ): SessionMailGap {
-    const record = this.record(session);
-    let gap: SessionMailGap = {
-      kind: options.kind ?? "lost",
-      session,
-      mailbox_id: this.state.mailboxes.id,
-      since: options.since ?? this.clock.now(),
-      ...(options.last_lost === undefined ? {} : { last_lost: options.last_lost }),
-    };
-    while (record.gaps.some((other) => sameGap(other, gap))) gap = { ...gap, since: gap.since + 1 };
-    record.gaps.push(gap);
-    if (record.gaps.length > 32) {
-      let older = -1;
-      let newer = -1;
-      for (let i = record.gaps.length - 1; i >= 0 && older === -1; i -= 1) {
-        const first = record.gaps[i];
-        if (first?.kind !== "lost") continue;
-        for (let j = i - 1; j >= 0; j -= 1) {
-          const second = record.gaps[j];
-          if (second?.kind === "lost" && second.mailbox_id === first.mailbox_id) {
-            older = j;
-            newer = i;
-            break;
-          }
-        }
-      }
-      const first = record.gaps[older];
-      const second = record.gaps[newer];
-      if (first === undefined || second === undefined)
-        throw new Error("32 gaps without two lost names to join");
-      const last =
-        first.last_lost === undefined || second.last_lost === undefined
-          ? undefined
-          : first.last_lost > second.last_lost
-            ? first.last_lost
-            : second.last_lost;
-      gap = {
-        kind: "lost",
-        session,
-        mailbox_id: first.mailbox_id,
-        since: Math.min(first.since, second.since) - 1,
-        ...(last === undefined ? {} : { last_lost: last }),
-      };
-      record.gaps.splice(newer, 1);
-      record.gaps.splice(older, 1);
-      record.gaps.push(gap);
-    }
-    return gap;
+    { kind = "lost", ...loss }: Partial<Loss> & { readonly kind?: string } = {}
+  ): SessionMailPageGap {
+    return noteGap(this.record(session), this.#named(session, loss, kind));
   }
 
+  /** @internal What one call finds at once for one mailbox is one gap. */
+  noteFound(
+    session: string,
+    [first, ...others]: readonly Loss[],
+    ended?: readonly SessionMailGap[]
+  ): void {
+    if (first !== undefined)
+      noteGap(this.record(session), this.#named(session, asOne(first, ...others)), ended);
+  }
+
+  noteLostList(
+    session: string,
+    found: readonly Loss[] = [],
+    ended?: readonly SessionMailGap[]
+  ): void {
+    noteLostList(
+      this.record(session),
+      this.#named(session, asOne(unknownLoss(this.clock.now()), ...found)),
+      ended
+    );
+  }
+
+  #named(session: string, loss: Partial<Loss>, kind = "lost"): SessionMailPageGap {
+    const known =
+      loss.open_start === true ? unknownLoss(this.clock.now()) : { since: this.clock.now() };
+    return { kind, session, mailbox_id: this.state.mailboxes.id, ...known, ...loss };
+  }
+
+  /** @internal The log takes a write only once it has reached every number known for the session, and only while it holds
+   * the list in force. A refused write shows that it lacks that list: it goes back in with its gap, and the writer has to try
+   * again. */
   write(
     session: string,
     list: SessionList,
     prior: Pick<StoredList, "context" | "scope" | "waiting">,
     ended = false
-  ): StoredList {
-    const { log, records } = this.state;
-    const count =
-      [log.lists[session]?.count ?? 0n, records.lists[session]?.count ?? 0n].reduce((a, b) =>
-        a > b ? a : b
-      ) + 1n;
+  ): StoredList | undefined {
+    const { log } = this.state;
+    const { current, isOutOfPlace, isLogClosed, canNote } = this.view(session);
+    if (isLogClosed) return undefined;
+    if (current !== undefined && isOutOfPlace) {
+      if (!canNote) return undefined;
+      this.noteLostList(session);
+      this.#putBack(session, current);
+      return undefined;
+    }
+    const log_seq = growLog(this.state, this.clock.now());
     const entry: StoredList = {
       ...prior,
-      list: { ...list, log_id: log.id, list_seq: ++log.last },
-      count,
+      log_seq,
+      list: {
+        ...list,
+        log_id: log.id,
+        list_seq: log_seq,
+        leaves_out: list.topics.flatMap((topic) => {
+          const rule = this.state.topicRules.get(topic);
+          return rule !== undefined && "leaves_out" in rule
+            ? [{ topic, what: rule.leaves_out }]
+            : [];
+        }),
+      },
+      ...this.#newEntry(current),
+      ...this.#writtenNow(),
       ended,
-      writtenAt: this.clock.now(),
     };
-    log.lists[session] = structuredClone(entry);
-    records.lists[session] = structuredClone(entry);
+    this.#append(session, entry);
     return entry;
   }
 
-  settle(session: string): boolean {
-    const { log, records, mailboxes, settings } = this.state;
-    let existing: SessionRecord | undefined = records.sessions[session];
-    if (existing !== undefined && this.clock.now() - existing.writtenAt >= RETAIN_MS) {
-      delete records.sessions[session];
-      existing = undefined;
+  #append(session: string, entry: StoredList): void {
+    const { log, records } = this.state;
+    log.lists.set(session, structuredClone(entry));
+    records.lists.set(session, structuredClone(entry));
+    log.entries.push({ kind: "list", session, entry: structuredClone(entry) });
+    this.onWrite();
+  }
+
+  #expire(session: string): void {
+    const { log, records } = this.state;
+    for (const store of [log.lists, records.lists, records.sessions]) {
+      const value = store.get(session);
+      if (value !== undefined && this.clock.now() - value.writtenAt >= RETAIN_MS)
+        store.delete(session);
     }
-    for (const store of [log, records]) {
-      const entry = store.lists[session];
-      if (entry !== undefined && this.clock.now() - entry.writtenAt >= RETAIN_MS)
-        delete store.lists[session];
-    }
-    const saved = records.lists[session];
-    const logged = log.lists[session];
-    const evidence = saved ?? logged;
-    const missingRecord =
-      existing === undefined &&
-      (evidence !== undefined || (mailboxes.entries[session]?.length ?? 0) > 0);
-    const record = this.record(session);
-    const newLog = record.log_id !== log.id;
-    const newRecords = record.records_id !== records.id || missingRecord;
-    const newMailbox = record.mailbox_id !== mailboxes.id;
-    const chosen =
-      saved === undefined
-        ? logged
-        : logged === undefined
-          ? saved
-          : logged.count >= saved.count
-            ? logged
-            : saved;
-    const rewrite = chosen !== undefined && (logged === undefined || logged.count < chosen.count);
-    const silentLogLoss = rewrite && !newLog;
-    if ((newLog || newRecords || newMailbox || silentLogLoss) && !settings.canNoteGaps)
-      return false;
-    if (rewrite && chosen.list.log_id === log.id && log.last < chosen.list.list_seq) return false;
-    if (newMailbox) {
-      const recovery = mailboxes.recovery;
-      const through = recovery?.before === record.mailbox_id ? recovery.through : 0n;
-      if (record.place.seq > through) {
-        let entry: Entry | undefined;
-        for (const candidate of mailboxes.entries[session] ?? []) {
-          if (candidate.seq > through) break;
-          entry = candidate;
-        }
-        record.place =
-          entry === undefined
-            ? { seq: 0n, log_seq: 0n, log_id: log.id }
-            : { seq: entry.seq, log_seq: entry.log_seq, log_id: entry.log_id };
-      }
-      record.refused = record.refused.filter(({ seq }) => seq <= through);
-      record.told = record.told.filter((seq) => seq <= through);
-    }
-    if (newLog || newRecords || newMailbox || silentLogLoss) {
-      this.note(session);
-      record.lostListNoted = true;
-      if (newLog && newRecords) record.whole_wanted = { since: this.clock.now() };
-      else if (newLog && record.whole_wanted !== undefined)
-        record.whole_wanted = { since: record.whole_wanted.since };
-      if (missingRecord) record.stated_records_id = "";
-    }
+  }
+
+  /** @internal Writes what the view found, in the session's record at once and in the log where it can take it, and renews what
+   * stands. False where a gap cannot be noted. */
+  settle(session: string, look?: Look): boolean {
+    if (!this.discover(session, look)) return false;
+    this.refresh(session);
+    return true;
+  }
+
+  /** @internal `settle` for a call that may still be refused: it renews nothing unless a loss was noted, and writes nothing at all
+   * where the call is not admitted. */
+  discover(session: string, look: Look = {}, admits = (_view: ServiceView) => true): boolean {
+    this.#expire(session);
+    const { log, records, mailboxes, fanout } = this.state;
+    const view = this.view(session, look);
+    if (!view.canSettle || !admits(view)) return false;
+    const { record, current, losses, untold } = view;
+    records.sessions.set(session, record);
+    if (view.isListLost) this.noteLostList(session, losses, look.ended);
+    else this.noteFound(session, losses, look.ended);
+    record.whole_wanted = view.wanted;
+    record.told_list = view.toldList;
     record.mailbox_id = mailboxes.id;
     record.log_id = log.id;
     record.records_id = records.id;
-    record.writtenAt = this.clock.now();
-    if (chosen !== undefined) {
-      if (rewrite) {
-        const repaired = this.write(session, chosen.list, chosen, chosen.ended);
-        repaired.count = chosen.count;
-        log.lists[session] = structuredClone(repaired);
-        records.lists[session] = structuredClone(repaired);
-      } else {
-        const checked = { ...chosen, writtenAt: this.clock.now() };
-        records.lists[session] = structuredClone(checked);
-        log.lists[session] = structuredClone(checked);
-      }
-      record.context = chosen.context;
-    }
-    const untold = (mailboxes.entries[session] ?? []).filter(
-      (entry) =>
-        entry.seq > record.place.seq &&
-        !record.told.includes(entry.seq) &&
-        !record.refused.some(({ seq }) => seq === entry.seq) &&
-        (entry.type === "gap" || entry.lost || this.expired(entry))
-    );
-    if (untold.length > 0 && !settings.canNoteGaps) return false;
-    const lostCopies = untold.filter((entry) => entry.type === "copy");
-    if (lostCopies.length > 0 && !record.lostListNoted)
-      this.note(session, { last_lost: lostCopies.at(-1)?.seq });
-    for (const entry of untold) {
-      if (entry.type === "gap") this.note(session);
-      record.told.push(entry.seq);
-    }
+    record.fanout_id = fanout.id;
+    record.told.push(...untold.map(({ seq }) => seq));
+    if (view.isListLost || losses.length > 0) this.refresh(session);
+    if (current === undefined) return true;
+    record.context = current.context;
+    if (view.isLacking && !view.isLogClosed) this.#putBack(session, current);
+    else if (view.isRenewalDue) this.#renew(session, current);
     return true;
+  }
+
+  /** @internal The renewal for its age, which leaves every number as it is: the session's record, and the list where it stands. */
+  refresh(session: string): void {
+    const now = this.clock.now();
+    const { log, records } = this.state;
+    this.record(session).writtenAt = now;
+    const { current, isOutOfPlace, isLacking, isLogClosed } = this.view(session);
+    if (current === undefined || isOutOfPlace || isLacking) return;
+    for (const read of log.entries)
+      if (read.kind === "list" && read.session === session && isSameEntry(read.entry, current))
+        read.entry.writtenAt = now;
+    const entry = { ...current, ...this.#writtenNow() };
+    log.lists.set(session, structuredClone(entry));
+    const saved = records.lists.get(session);
+    if (saved === undefined || saved.log_seq <= entry.log_seq || !isLogClosed)
+      records.lists.set(session, structuredClone(entry));
+    else saved.writtenAt = now;
+    this.onWrite();
+  }
+
+  #newEntry(on?: StoredList): Pick<StoredList, "count" | "write_id" | "write_before"> {
+    return {
+      write_before: on?.write_id,
+      count: (on?.count ?? 0n) + 1n,
+      write_id: (++this.state.writeSerial).toString(16).padStart(32, "0"),
+    };
+  }
+
+  /** @internal The same entry once more: it keeps its write id and its count, and its number is new. */
+  #putBack(session: string, current: StoredList): void {
+    delete this.record(session).told_list;
+    const log_seq = growLog(this.state, this.clock.now());
+    this.#append(session, {
+      ...current,
+      ...this.#writtenNow(),
+      write_before: this.state.log.lists.get(session)?.write_id,
+      log_seq,
+      list: { ...current.list, log_id: this.state.log.id, list_seq: log_seq },
+    });
+  }
+
+  /** @internal A new entry with the list as it stands, `list_seq` included. */
+  #renew(session: string, current: StoredList): void {
+    this.#append(session, {
+      ...current,
+      ...this.#newEntry(current),
+      ...this.#writtenNow(),
+      log_seq: growLog(this.state, this.clock.now()),
+    });
+  }
+
+  #writtenNow(): Pick<StoredList, "writtenLog" | "writtenRecords" | "writtenAt"> {
+    const { log, records } = this.state;
+    return { writtenLog: log.id, writtenRecords: records.id, writtenAt: this.clock.now() };
   }
 
   place(session: string): SessionPlace {
     return (
-      this.state.records.sessions[session]?.place ?? {
+      this.state.records.sessions.get(session)?.place ?? {
         seq: 0n,
         log_seq: 0n,
         log_id: this.state.log.id,

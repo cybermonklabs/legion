@@ -6,7 +6,7 @@ import type {
   SessionHandled,
   SessionList,
   SessionMailCopy,
-  SessionMailGap,
+  SessionMailPageGap,
   SessionPlace,
   SessionRefuseReason,
 } from "@legion/contracts/envoy-native";
@@ -56,18 +56,12 @@ export interface Call {
   readonly arrivals: number[];
   readonly answers: Delivery[];
 }
-export interface Broken {
-  readonly at: number;
-  readonly rule: string;
-  readonly connection: string;
-  readonly verb: Verb;
-  readonly seq?: bigint;
-}
 export interface Settings {
   isAway: boolean;
   unavailable?: number;
   canWritePresence: boolean;
   canNoteGaps: boolean;
+  isFanoutHeld: boolean;
   pageSize: number;
   seesUpTo?: bigint;
 }
@@ -77,13 +71,22 @@ export type TopicRule =
   | { readonly leaves_out: readonly string[] };
 
 export interface StoredList {
+  /** @internal `list_seq` is the number of the first writing, which a renewal keeps. */
   list: SessionList;
+  /** @internal The entry's own number in the log. */
+  log_seq: bigint;
+  readonly write_id: string;
+  /** @internal The write id of the entry on which this one was written, absent if there was none. */
+  readonly write_before?: string;
+  readonly writtenLog: string;
+  /** @internal The records whose copy this is. Under another identity the same running number can be another list. */
+  readonly writtenRecords: string;
   count: bigint;
   ended: boolean;
   writtenAt: number;
   context: string;
   scope: CanonicalScope;
-  waiting: Record<string, number>;
+  waiting: Map<string, number>;
 }
 export interface Message {
   readonly id: string;
@@ -94,12 +97,15 @@ export interface Message {
   readonly log_id: string;
   readonly log_seq: bigint;
   readonly isDamaged: boolean;
+  readonly origin_subject: string;
+  readonly publisher: string;
 }
 export interface CopyEntry extends SessionPlace {
   readonly type: "copy";
   readonly copy: SessionMailCopy;
   readonly message: Message;
   readonly context: string;
+  readonly storedAt: number;
   lost: boolean;
 }
 export interface GapEntry extends SessionPlace {
@@ -110,16 +116,23 @@ export interface GapEntry extends SessionPlace {
   readonly first_at: number;
 }
 export type Entry = CopyEntry | GapEntry;
+export type LogEntry =
+  | { readonly kind: "list"; readonly session: string; readonly entry: StoredList }
+  | { readonly kind: "message"; readonly session: string; readonly message: Message };
 export interface LogStore {
   id: string;
   last: bigint;
-  lists: Record<string, StoredList>;
-  messages: Record<string, Message>;
+  lastAt?: number;
+  /** @internal `through` is the log's last number when it came back under this identity. */
+  recovery?: { readonly before: string; readonly at: number; readonly through: bigint };
+  lists: Map<string, StoredList>;
+  entries: LogEntry[];
 }
 export interface SessionRecord {
   mailbox_id: string;
   log_id: string;
   records_id: string;
+  fanout_id: string;
   stated_records_id: string;
   writtenAt: number;
   place: SessionPlace;
@@ -128,40 +141,51 @@ export interface SessionRecord {
     readonly reason: SessionRefuseReason;
     readonly notice: string;
   }[];
-  gaps: SessionMailGap[];
+  gaps: SessionMailPageGap[];
   told: bigint[];
   handled?: SessionHandled;
   context?: string;
-  whole_wanted?: { readonly above?: bigint; readonly since: number };
-  lostListNoted: boolean;
+  /** @internal The write id of the list that has to go into the log again, once its loss has a gap. */
+  told_list?: string;
+  whole_wanted?: {
+    readonly log_id: string;
+    readonly above?: bigint;
+    readonly every?: true;
+    readonly since: number;
+  };
 }
 export interface RecordStore {
   id: string;
-  sessions: Record<string, SessionRecord>;
-  lists: Record<string, StoredList>;
+  sessions: Map<string, SessionRecord>;
+  lists: Map<string, StoredList>;
 }
 export interface MailboxStore {
   id: string;
   last: bigint;
-  entries: Record<string, Entry[]>;
-  recovery?: { readonly before: string; readonly through: bigint };
+  entries: Map<string, Entry[]>;
+  recovery?: { readonly before: string; readonly through: bigint; readonly at: number };
+}
+export interface FanoutRow extends StoredList {
+  /** @internal The log had lost the list on which this one was written. The gap goes in before the first copy. */
+  isGapDue: boolean;
+}
+
+/** @internal What fan-out has read of the log: how far, and for each session the list by which it copies. */
+export interface FanoutStore {
+  id: string;
+  place: { readonly log_id: string; readonly log_seq: bigint };
+  rows: Map<string, FanoutRow>;
 }
 export interface Moment {
   readonly log: LogStore;
   readonly records: RecordStore;
   readonly mailboxes: MailboxStore;
+  readonly fanout: FanoutStore;
 }
 export interface Presence {
   readonly presence: EnvoyPresence;
   readonly mail?: HeartbeatMailRequest;
   readonly at: number;
-}
-export interface ProgramState {
-  started: boolean;
-  contexts: string[];
-  whole: boolean;
-  waits: Partial<Record<Verb, number>>;
-  bad: Verb[];
 }
 export interface Connection {
   readonly session: string;
@@ -169,17 +193,7 @@ export interface Connection {
   readonly rights: CanonicalScope;
   readonly context: string;
   up: boolean;
-  mailbox?: string;
-  firstPage: boolean;
-  reading: bigint;
-  refused: bigint[];
-  outstanding: Partial<Record<Verb, number>>;
   liveAt: number;
-}
-export interface HostState {
-  open: string[];
-  handled: string[];
-  gaps: SessionMailGap[];
 }
 export type Pending =
   | {
@@ -202,13 +216,11 @@ export interface ServiceState extends Moment {
   log: LogStore;
   records: RecordStore;
   mailboxes: MailboxStore;
+  fanout: FanoutStore;
   settings: Settings;
   connections: Record<string, Connection>;
-  programs: Record<string, ProgramState>;
-  presences: Record<string, Record<string, Presence>>;
-  hosts: Record<string, HostState>;
+  presences: Map<string, Map<string, Presence>>;
   asked: Call[];
-  broken: Broken[];
   output: Delivery[];
   pending: Pending[];
   faults: Partial<Record<Verb, Fault[]>>;
@@ -219,10 +231,11 @@ export interface ServiceState extends Moment {
     readonly reason: SessionRefuseReason;
     readonly notice: string;
   }[];
-  topicRules: Record<string, TopicRule>;
+  topicRules: Map<string, TopicRule>;
   holds: Record<string, number>;
   serial: number;
   connectionSerial: number;
   noticeSerial: number;
   order: number;
+  writeSerial: number;
 }

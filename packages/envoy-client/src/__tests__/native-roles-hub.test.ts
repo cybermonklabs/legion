@@ -1,10 +1,9 @@
-import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
   type CanonicalScope,
   type EnvoyPresence,
   tokenAnswerContextId,
 } from "@legion/contracts/envoy-native";
-import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import { until } from "@legion/test-fixtures/wait";
 import type { NatsConnection } from "@nats-io/nats-core";
 import { NatsConnectionImpl } from "@nats-io/nats-core/internal";
@@ -15,11 +14,10 @@ import { rightsTo } from "../../test/native/hub-bench";
 import { StandInRoleService } from "../../test/native/hub-service";
 import services from "../../test/native/service-grants.json";
 import { useNatsServerDirectory } from "../../test/nats-server";
-import type { RoleHost } from "../native/host";
+import type { RoleGiven, RoleHost } from "../native/host";
 import { openRoleMail, RoleLinks } from "../native/role-links";
 import { RoleMail } from "../native/role-mail";
-
-setDefaultTimeout(HANG_GUARD_MS);
+import { HOST_CALLS_MAX } from "../native/row";
 
 const SESSION = "01a2a80a-e8ad-7241-9081-1218b905fe00";
 const REVIEWER = { role: "reviewer", project: "ACME" };
@@ -188,35 +186,34 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("role mail over three NATS serve
     expect(given).toEqual(stored);
     expect(told).toEqual(["reviewer held"]);
     expect(service.faults).toEqual([]);
+    expect(new Set(service.presences.map((one) => one.session_id))).toEqual(new Set([SESSION]));
     expect(sessions).toHaveLength(2);
     expect(cluster.refusals()).toEqual([]);
     expect(logged).toEqual([]);
   });
 
-  test("rule 9: a real receipt disconnect is reported outside send and stops the old page", async () => {
+  test("rule 9: from the report of a real break on, nothing of the lost page is given", async () => {
     const service = new StandInRoleService({
       calls: await dial(1, "service"),
       pushes: await dial(2, "storage"),
       heartbeats: await dial(2, "read-service"),
     });
-    service.store("first", { push: false });
-    service.store("second", { push: false });
+    const stored = Array.from({ length: HOST_CALLS_MAX + 4 }, (_, i) => `m${i + 1}`);
+    for (const name of stored) service.store(name, { push: false });
     const connection = await dial(0, contextOf(FIRST));
     if (!(connection instanceof NatsConnectionImpl)) throw new Error("no real NATS connection");
     const publish = connection.publish.bind(connection);
-    let broke = false;
-    let insideSend = false;
-    let downInsideSend = false;
-    let afterDown = false;
-    const givenWhileDown: string[] = [];
+    let isCut = false;
+    let isInsideSend = false;
+    let isReported = false;
+    let isReadAgain = false;
     connection.publish = (subject, body, options) => {
       publish(subject, body, options);
-      if (!broke && subject.startsWith("envoy.roles.v1.receipt.")) {
-        broke = true;
+      if (!isCut && subject.startsWith("envoy.roles.v1.receipt.")) {
+        isCut = true;
         connection.protocol.disconnect();
       }
     };
-    const given: string[] = [];
     const links = new RoleLinks({
       session: SESSION,
       process: PRESENCE.client_instance_id,
@@ -229,11 +226,17 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("role mail over three NATS serve
         follow: () => () => {},
       }),
     });
+    const given: string[] = [];
+    const fromLostPage: string[] = [];
+    const open: RoleGiven[] = [];
+    const reportedInsideSend: boolean[] = [];
     const host: RoleHost = {
       give: (item) => {
-        if (afterDown) givenWhileDown.push(item.kind);
-        given.push(item.kind === "copy" ? item.envelope.payload_summary : "gap");
-        item.answer("handled");
+        const name = item.kind === "copy" ? item.envelope.payload_summary : "gap";
+        given.push(name);
+        if (isReported && !isReadAgain) fromLostPage.push(name);
+        if (given.length === 1 || isReadAgain) item.answer("handled");
+        else open.push(item);
       },
       tell: () => {},
       tellSession: () => {},
@@ -243,11 +246,14 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("role mail over three NATS serve
       process: PRESENCE.client_instance_id,
       wire: {
         send: (request, answer) => {
-          insideSend = true;
+          isInsideSend = true;
           try {
-            return links.send(request, answer);
+            return links.send(request, (one) => {
+              isReadAgain ||= isReported && request.verb === "catchup" && one.result === "page";
+              answer(one);
+            });
           } finally {
-            insideSend = false;
+            isInsideSend = false;
           }
         },
         beat: links.beat,
@@ -258,20 +264,14 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("role mail over three NATS serve
       log: () => {},
     });
     const running = mail;
-    let downsAfterBreak = 0;
     links.start({
-      up: () => {
-        afterDown = false;
-        running.up();
-      },
+      up: () => running.up(),
       heartbeatUp: () => running.heartbeatUp(),
       down: () => {
-        if (broke) {
-          downsAfterBreak += 1;
-          afterDown = true;
-        }
-        downInsideSend ||= insideSend;
+        reportedInsideSend.push(isInsideSend);
+        isReported ||= isCut;
         running.down();
+        if (isReported) open.shift()?.answer("handled");
       },
       rightsEnd: () => running.rightsEnd(),
       rights: () => running.rights(),
@@ -279,13 +279,14 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("role mail over three NATS serve
       push: (role, epoch) => running.push(role, epoch),
     });
     running.want(REVIEWER);
-    await until("the real connection to report its break", () => downsAfterBreak > 0);
-    await until("both copies to have receipts after reconnect", () => service.waiting() === 0);
-    expect(broke).toBe(true);
-    expect(downInsideSend).toBe(false);
-    expect(given).toEqual(["first", "second"]);
-    expect(givenWhileDown).toEqual([]);
-    expect(service.receipts).toEqual(["0".repeat(63) + "1", "0".repeat(63) + "2"]);
+    await until("the page after the break", () => isReadAgain);
+    for (const item of open.splice(0)) item.answer("handled");
+    await until("each copy to have its receipt", () => service.waiting() === 0);
+    expect(reportedInsideSend).not.toContain(true);
+    expect(fromLostPage).toEqual([]);
+    expect(given).toEqual(stored);
+    expect(new Set(service.receipts).size).toBe(stored.length);
+    expect(service.receipts).toHaveLength(stored.length);
     running.crash();
   });
 });

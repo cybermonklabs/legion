@@ -1,46 +1,98 @@
 import type { Envelope } from "@legion/contracts";
-import type { HeartbeatMail, SessionCallAnswer, SessionHandled, SessionListChange, SessionListEnd, SessionListResult, SessionLiveCopy, SessionMailCopy, SessionMailGap, SessionMailPage, SessionMailRequest, SessionPlaces, SessionReceiptRequest, SessionRefuseRequest } from "@legion/contracts/envoy-native";
-import type { Follows, ListCall, SessionNews, TopicChange } from "./follows";
-import type { RoleWord, SessionNotice } from "./host";
+import type {
+  HeartbeatMail,
+  SessionCallAnswer,
+  SessionHandled,
+  SessionListChange,
+  SessionListEnd,
+  SessionListResult,
+  SessionLiveCopy,
+  SessionMailCopy,
+  SessionMailPage,
+  SessionMailPageGap,
+  SessionMailRequest,
+  SessionPlaces,
+  SessionReceiptRequest,
+  SessionRefuseRequest,
+} from "@legion/contracts/envoy-native";
+import type { Follows, ListCall } from "./follows";
+import type { HostWord, SessionNotice } from "./host";
 import type { Mailbox, ReadCall } from "./mailbox";
 import type { Row } from "./row";
+import type { SessionNews, TopicChange } from "./session-news";
 import type { Refusals } from "./session-refusals";
 import { type Pace, sent } from "./session-waits";
 import type { SessionWatch, WatchNotice } from "./session-watch";
 
 export type SessionItem =
   | { readonly kind: "message"; readonly mail: SessionMailCopy; readonly envelope: Envelope }
-  | { readonly kind: "unreadable"; readonly messageId: string; readonly reason: { readonly kind: "newer_format"; readonly format?: number } | { readonly kind: "unreadable" } }
-  | { readonly kind: "gap"; readonly gap: SessionMailGap; readonly followsSlept?: true };
+  | {
+      readonly kind: "unreadable";
+      readonly messageId: string;
+      readonly reason:
+        | { readonly kind: "newer_format"; readonly format?: number }
+        | { readonly kind: "unreadable" };
+    }
+  | { readonly kind: "gap"; readonly gap: SessionMailPageGap; readonly followsSlept?: true };
 
-export type SessionMailNotice = SessionNotice | WatchNotice
+export type SessionMailNotice =
+  | SessionNotice
+  | WatchNotice
   | { readonly kind: "last-handled"; readonly messageId: string }
   | { readonly kind: "call-unfit"; readonly call: "list" | "mail" | "receipt" | "refuse" }
   | { readonly kind: "sign-in-refused"; readonly differs?: "projects" | "access" | "identity" }
   | { readonly kind: "project-gone"; readonly project: string };
 
 export type SessionRequest =
-  | { readonly verb: "list"; readonly request: Omit<SessionListChange, "request_id" | "presence"> | Omit<SessionListEnd, "request_id"> }
+  | {
+      readonly verb: "list";
+      readonly request:
+        | Omit<SessionListChange, "request_id" | "presence">
+        | Omit<SessionListEnd, "request_id">;
+    }
   | { readonly verb: "mail"; readonly request: Omit<SessionMailRequest, "request_id"> }
   | { readonly verb: "receipt"; readonly request: Omit<SessionReceiptRequest, "request_id"> }
   | { readonly verb: "refuse"; readonly request: Omit<SessionRefuseRequest, "request_id"> };
 
-export type SessionAnswer = SessionCallAnswer<SessionListResult | SessionMailPage | SessionPlaces | { readonly status: string }>;
-export interface HeartbeatFence { readonly connection: number; readonly lists: number; readonly receipts: number }
+export type SessionAnswer = SessionCallAnswer<
+  SessionListResult | SessionMailPage | SessionPlaces | { readonly status: string }
+>;
+
+export interface HeartbeatFence {
+  readonly connection: number;
+  readonly lists: number;
+  readonly receipts: number;
+}
+
 export type SessionEvent =
   | { readonly kind: "time"; readonly isStarting?: boolean }
   | { readonly kind: "up" | "down" | "rights" | "no-rights" | "beat" | "presence-ended" }
-  | { readonly kind: "live"; readonly own: boolean; readonly live: SessionLiveCopy; readonly connection?: number }
-  | { readonly kind: "live-unreadable"; readonly mailbox?: { readonly id: string; readonly seq: bigint }; readonly own: boolean }
+  | {
+      readonly kind: "live";
+      readonly own: boolean;
+      readonly live: SessionLiveCopy;
+      readonly connection?: number;
+    }
+  | {
+      readonly kind: "live-unreadable";
+      readonly mailbox?: { readonly id: string; readonly seq: bigint };
+      readonly own: boolean;
+    }
   | { readonly kind: "answer"; readonly call: number; readonly answer: SessionAnswer }
   | { readonly kind: "malformed"; readonly call: number }
-  | { readonly kind: "word"; readonly call: number; readonly word: RoleWord }
+  | { readonly kind: "capabilities"; readonly capabilities: readonly string[] }
+  | { readonly kind: "word"; readonly call: number; readonly word: HostWord }
   | { readonly kind: "failure"; readonly call: number; readonly error: unknown }
   | { readonly kind: "changes"; readonly changes: readonly TopicChange[] }
   | { readonly kind: "whole"; readonly words: readonly TopicChange[] | "not-known" }
   | { readonly kind: "whole-failed" }
   | { readonly kind: "saved" | "save-failed"; readonly id: number }
-  | { readonly kind: "heartbeat"; readonly fence: HeartbeatFence; readonly mail?: HeartbeatMail; readonly regular?: boolean }
+  | {
+      readonly kind: "heartbeat";
+      readonly fence: HeartbeatFence;
+      readonly mail?: HeartbeatMail;
+      readonly regular?: boolean;
+    }
   | { readonly kind: "close" | "end"; readonly withinMs: number };
 
 export type SessionAct =
@@ -52,11 +104,21 @@ export type SessionAct =
   | { readonly kind: "beat-by"; readonly at: number }
   | { readonly kind: "project-removed"; readonly messageId: string; readonly project: string }
   | { readonly kind: "failed"; readonly error: unknown }
-  | { readonly kind: "line"; readonly what: string; readonly since: number; readonly messageId?: string; readonly moves?: boolean };
+  | {
+      readonly kind: "line";
+      readonly what: string;
+      readonly since: number;
+      readonly messageId?: string;
+      readonly moves?: boolean;
+    };
 
 export type Queued =
-  | { readonly store: string; readonly mail: SessionMailCopy; readonly item: Exclude<SessionItem, { kind: "gap" }> }
-  | { readonly store: string; readonly gap: SessionMailGap; readonly followsSlept?: true };
+  | {
+      readonly store: string;
+      readonly mail: SessionMailCopy;
+      readonly item: Exclude<SessionItem, { kind: "gap" }>;
+    }
+  | { readonly store: string; readonly gap: SessionMailPageGap; readonly followsSlept?: true };
 
 export type Attempt = { readonly call: number } & (
   | { readonly kind: "list"; readonly list: ListCall }
@@ -65,6 +127,7 @@ export type Attempt = { readonly call: number } & (
   | { readonly kind: "refuse"; readonly messageId: string; readonly store: string }
   | { readonly kind: "end"; readonly listId: string }
 );
+
 export type Lane = "list" | "mail" | "receipt" | "end";
 
 export interface Session {
@@ -72,6 +135,7 @@ export interface Session {
   readonly capabilities: readonly string[];
   readonly limits: { readonly hostCalls: number };
   readonly up: boolean;
+  readonly barred: boolean;
   readonly version: number;
   readonly follows: Follows;
   readonly mailbox: Mailbox;
@@ -84,10 +148,15 @@ export interface Session {
   readonly receipts: number;
   readonly lastHandledTold: boolean;
   readonly atHost: bigint;
-  readonly counters: { readonly live: number; readonly page: number; readonly dropped: number; readonly reads: Readonly<Record<string, number>> };
+  readonly counters: {
+    readonly live: number;
+    readonly page: number;
+    readonly dropped: number;
+    readonly reads: Readonly<Record<string, number>>;
+  };
   readonly movedAt?: number;
   readonly hostPause?: number;
-  readonly gapDemand: boolean;
+  readonly gapDemand?: number;
   readonly unknownSince?: number;
   readonly offSince?: number;
   readonly whole?: { readonly until?: number };
@@ -95,7 +164,15 @@ export interface Session {
   readonly changeSince: ReadonlyMap<string, number>;
   readonly watched: SessionWatch;
   readonly unfit: ReadonlySet<SessionRequest["verb"]>;
-  readonly end?: { readonly forever: boolean; readonly last: number; readonly sendAt: number; readonly sent: boolean; readonly answered: boolean; readonly presence: boolean; readonly listId?: string };
+  readonly end?: {
+    readonly forever: boolean;
+    readonly last: number;
+    readonly sendAt: number;
+    readonly sent: boolean;
+    readonly answered: boolean;
+    readonly presence: boolean;
+    readonly listId?: string;
+  };
   readonly ready: boolean;
 }
 
@@ -107,21 +184,56 @@ export interface Turn {
   readonly due: number[];
 }
 
-export function update(turn: Turn, change: Partial<Session>): void { turn.state = { ...turn.state, ...change }; }
-export function lane(turn: Turn, name: Lane, pace: Pace): void { update(turn, { lanes: { ...turn.state.lanes, [name]: pace } }); }
-export function later(turn: Turn, at: number | undefined): void { if (at !== undefined && Number.isFinite(at) && at > turn.now) turn.due.push(at); }
-export function send(turn: Turn, request: SessionRequest, attempt: Omit<Extract<Attempt, {kind: "list"}>, "call"> | Omit<Extract<Attempt, {kind: "mail"}>, "call"> | Omit<Extract<Attempt, {kind: "receipt"}>, "call"> | Omit<Extract<Attempt, {kind: "refuse"}>, "call"> | Omit<Extract<Attempt, {kind: "end"}>, "call">): number {
+export function update(turn: Turn, change: Partial<Session>): void {
+  turn.state = { ...turn.state, ...change };
+}
+
+export function lane(turn: Turn, name: Lane, pace: Pace): void {
+  update(turn, { lanes: { ...turn.state.lanes, [name]: pace } });
+}
+
+export function later(turn: Turn, at: number | undefined): void {
+  if (at !== undefined && Number.isFinite(at) && at > turn.now) turn.due.push(at);
+}
+
+export function send(
+  turn: Turn,
+  request: SessionRequest,
+  attempt:
+    | Omit<Extract<Attempt, { kind: "list" }>, "call">
+    | Omit<Extract<Attempt, { kind: "mail" }>, "call">
+    | Omit<Extract<Attempt, { kind: "receipt" }>, "call">
+    | Omit<Extract<Attempt, { kind: "refuse" }>, "call">
+    | Omit<Extract<Attempt, { kind: "end" }>, "call">
+): number {
   const call = turn.state.calls + 1;
   update(turn, { calls: call, attempts: [...turn.state.attempts, { ...attempt, call }] });
   turn.acts.push({ kind: "call", call, request });
   return call;
 }
+
 export function waiting(turn: Turn, name: Lane, call: number, most = 30_000): void {
   const pace = sent(turn.state.lanes[name], call, turn.now, turn.random, most);
   lane(turn, name, pace);
   later(turn, pace.wait?.until);
 }
-export function newestHandled(old: SessionHandled | null, next: SessionHandled | null, log: string): SessionHandled | null {
-  return next !== null && (old === null || (old.log_id === next.log_id ? next.log_seq > old.log_seq : next.log_id === log)) ? next : old;
+
+export function newestHandled(
+  old: SessionHandled | null,
+  next: SessionHandled | null,
+  log: string
+): SessionHandled | null {
+  return next !== null &&
+    (old === null ||
+      (old.log_id === next.log_id ? next.log_seq > old.log_seq : next.log_id === log))
+    ? next
+    : old;
 }
-export function remove(turn: Turn, kind: Attempt["kind"], through = Infinity): void { update(turn, { attempts: turn.state.attempts.filter((attempt) => attempt.kind !== kind || attempt.call > through) }); }
+
+export function remove(turn: Turn, kind: Attempt["kind"], through = Infinity): void {
+  update(turn, {
+    attempts: turn.state.attempts.filter(
+      (attempt) => attempt.kind !== kind || attempt.call > through
+    ),
+  });
+}

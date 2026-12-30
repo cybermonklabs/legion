@@ -1,0 +1,82 @@
+import type { SessionList } from "@legion/contracts/envoy-native";
+import type { Facts } from "./facts";
+import type { Host } from "./host";
+import type { SessionNews, SessionRequest } from "./types";
+
+export interface ListObservation {
+  readonly call: number;
+  readonly request: Extract<SessionRequest, { verb: "list" }>["request"];
+  readonly list: SessionList;
+  readonly host: Pick<Host, "changes" | "topics" | "isAsked">;
+  readonly needsStart: boolean;
+  readonly wasSaved: boolean;
+}
+
+export function startOwed(facts: Facts): boolean {
+  const stored = facts.storedList;
+  return (
+    stored === undefined ||
+    stored.rights !== facts.rights ||
+    (facts.noList !== undefined && facts.noList > stored.call) ||
+    (facts.startNeededAfter !== undefined && facts.startNeededAfter >= stored.call) ||
+    (facts.logHeard !== undefined && facts.logHeard !== stored.list.log_id)
+  );
+}
+
+export function restoredTopics({
+  request,
+  list,
+  host,
+  wasSaved,
+}: ListObservation): readonly string[] {
+  if (wasSaved || "end" in request) return [];
+  const lower =
+    request.base !== null &&
+    request.base.log_id === list.log_id &&
+    request.base.list_seq > list.list_seq;
+  const recovery =
+    lower ||
+    ((request.whole || (request.start && host.isAsked)) &&
+      (request.base === null || request.base.log_id !== list.log_id));
+  if (!recovery) return [];
+  const newest = new Map(host.changes.map((word) => [word.topic, word]));
+  return [...newest.values()]
+    .filter(
+      (word) =>
+        word.kind === "follow" &&
+        !list.topics.includes(word.topic) &&
+        (word.wasFollowed || host.topics.includes(word.topic))
+    )
+    .map(({ topic }) => topic);
+}
+
+export function matches(news: SessionNews, observation: ListObservation): boolean {
+  return (
+    news.list?.at.logId === observation.list.log_id &&
+    news.list.at.listSeq === observation.list.list_seq
+  );
+}
+
+export function restorationFaults(
+  observations: readonly ListObservation[],
+  news: SessionNews,
+  before: Host
+): readonly string[] {
+  const faults: string[] = [];
+  const needed = new Set(observations.filter((one) => matches(news, one)).flatMap(restoredTopics));
+  if ([...needed].some((topic) => !news.takenOn.some((word) => word.topic === topic)))
+    faults.push("follows: a restored topic is saved without its notice");
+  if (
+    news.takenOn.some(
+      ({ topic, reason }) =>
+        reason === "changed_elsewhere" &&
+        !news.list?.topics.includes(topic) &&
+        !before.changes.some(
+          (word) => word.topic === topic && word.kind === "follow" && word.wasFollowed
+        ) &&
+        !before.topics.includes(topic)
+    )
+  )
+    faults.push("follows: a restored topic is told again without new restoration evidence");
+  return faults;
+}

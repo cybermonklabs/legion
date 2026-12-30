@@ -3,6 +3,7 @@ import {
   decodeEnvelope,
   type Envelope,
   legacyAgentSubject,
+  NO_PROJECT,
   perSessionForm,
   UnsupportedEnvelopeFormatError,
 } from "@legion/contracts";
@@ -11,6 +12,7 @@ import {
   type SessionMailCopy,
   type SessionRefuseReason,
 } from "@legion/contracts/envoy-native";
+import { taskSubagentOwner } from "../task-subagent-address";
 import { showsDelivery } from "./read-copy";
 
 export type SessionCopyReading =
@@ -23,6 +25,17 @@ export type SessionCopyReading =
         | { readonly kind: "unreadable" };
     }
   | { readonly kind: "refused"; readonly reason: SessionRefuseReason };
+
+function isDirect(subject: string, project: string, session: string): boolean {
+  const address = subject.slice(subject.lastIndexOf(".") + 1);
+  const perSession = perSessionForm(subject);
+  return (
+    (perSession?.kind === "dispatch" && perSession.session === session) ||
+    ((address === session || taskSubagentOwner(address) === session) &&
+      (subject === legacyAgentSubject(address) ||
+        subject === agentSubject(project === "" ? NO_PROJECT : project, address)))
+  );
+}
 
 export function readSessionCopy(
   session: string,
@@ -54,13 +67,10 @@ export function readSessionCopy(
           : { kind: "unreadable" },
     };
   }
-  const subject = mail.origin_subject;
-  const perSession = perSessionForm(subject);
-  const direct =
-    subject === legacyAgentSubject(session) ||
-    subject === agentSubject(mail.origin_project, session) ||
-    (perSession?.kind === "dispatch" && perSession.session === session);
-  if (direct && !showsDelivery(envelope, capabilities))
+  if (
+    isDirect(mail.origin_subject, mail.origin_project, session) &&
+    !showsDelivery(envelope, capabilities)
+  )
     return { kind: "refused", reason: { kind: "host_refused" } };
   return { kind: "message", mail, envelope };
 }

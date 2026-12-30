@@ -1,0 +1,109 @@
+import { expect, test } from "bun:test";
+import { copy, idle, known, list, messages, page, saveAll } from "../../test/native/session-bench";
+import { heartbeatFence, openCalls, type SessionEvent, textOf } from "../native/session";
+
+for (const first of ["page", "unavailable"] as const) {
+  test(`RD10.${first === "page" ? "2" : "3"}: the first ${first} answer alone controls its request`, () => {
+    const rig = idle();
+    rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(1n) }).run();
+    const request = rig.last("mail");
+    const success = { request_id: "same", result: page([copy(1)]) };
+    const refusal = {
+      request_id: "same",
+      refusal: { code: "unavailable", retry_after_ms: 3000 },
+    } as const;
+    rig
+      .event({ kind: "answer", call: request.call, answer: first === "page" ? success : refusal })
+      .run();
+    const state = textOf(rig.state);
+    const count = rig.acts.length;
+    rig
+      .event({ kind: "answer", call: request.call, answer: first === "page" ? refusal : success })
+      .run();
+    expect(textOf(rig.state)).toBe(state);
+    expect(rig.acts).toHaveLength(count);
+    expect(messages(rig)).toEqual(first === "page" ? ["m1"] : []);
+    if (first === "unavailable") {
+      rig.advance(2999);
+      expect(rig.calls("mail")).toHaveLength(2);
+      rig.advance(3000);
+      expect(rig.last("mail").call).toBeGreaterThan(request.call);
+      rig.answer("mail", page([copy(1)]));
+      expect(messages(rig)).toEqual(["m1"]);
+    }
+  });
+}
+
+for (const refusal of ["unavailable", "bad_request", "malformed"] as const) {
+  test(`a list try ending with ${refusal} leaves an older definite try eligible`, () => {
+    const rig = idle();
+    saveAll(rig);
+    rig.event({ kind: "changes", changes: [{ id: "a", topic: "A", kind: "follow" }] }).run();
+    const older = rig.last("list");
+    rig.advance(5000);
+    const newer = rig.last("list");
+    const event: SessionEvent =
+      refusal === "malformed"
+        ? { kind: "malformed", call: newer.call }
+        : {
+            kind: "answer",
+            call: newer.call,
+            answer: {
+              request_id: "newer",
+              refusal:
+                refusal === "unavailable"
+                  ? { code: refusal, retry_after_ms: 30000 }
+                  : { code: refusal },
+            },
+          };
+    rig.event(event).run();
+    expect(openCalls(rig.state).has(newer.call)).toBe(false);
+    expect(openCalls(rig.state).has(older.call)).toBe(true);
+    rig
+      .event({
+        kind: "answer",
+        call: older.call,
+        answer: {
+          request_id: "older",
+          result: {
+            status: "stored",
+            list: { ...list, list_seq: 2n, topics: ["A"] },
+            added: [],
+            refused: [],
+          },
+        },
+      })
+      .run();
+    expect(openCalls(rig.state).has(older.call)).toBe(false);
+    expect(rig.state.follows.base?.list_seq).toBe(2n);
+    expect(rig.state.follows.news.flatMap(({ news }) => news.answered)).toEqual(["a"]);
+    if (refusal === "unavailable") {
+      rig.event({ kind: "changes", changes: [{ id: "b", topic: "B", kind: "follow" }] }).run();
+      const count = rig.calls("list").length;
+      rig.advance(34999);
+      expect(rig.calls("list")).toHaveLength(count);
+      rig.advance(35000);
+      expect(rig.calls("list")).toHaveLength(count + 1);
+    }
+  });
+}
+
+test("a definite size refusal retires all tries without settling a later wish", () => {
+  const rig = idle();
+  saveAll(rig);
+  rig.event({ kind: "changes", changes: [{ id: "a", topic: "A", kind: "follow" }] }).run();
+  const older = rig.last("list");
+  rig.event({ kind: "changes", changes: [{ id: "b", topic: "B", kind: "follow" }] });
+  rig.advance(5000);
+  const newer = rig.last("list");
+  rig
+    .event({
+      kind: "answer",
+      call: older.call,
+      answer: { request_id: "older", refusal: { code: "list_too_large" } },
+    })
+    .run();
+  expect(openCalls(rig.state).has(newer.call)).toBe(false);
+  expect(rig.state.follows.news.flatMap(({ news }) => news.answered)).toEqual(["a"]);
+  expect(rig.last("list").request).toMatchObject({ request: { add: ["B"] } });
+});

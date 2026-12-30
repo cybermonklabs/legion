@@ -1,4 +1,4 @@
-import type { RoleWord } from "./host";
+import type { HostWord } from "./host";
 
 export const HOST_CALLS_MAX = 16;
 export const PUT_OFF_MS = 5_000;
@@ -110,7 +110,7 @@ export function giveNext<T>(
 export function takeWord<T>(
   row: Row<T>,
   call: number,
-  word: RoleWord,
+  word: HostWord,
   now: number,
   isMail: (item: T) => boolean
 ): {
@@ -125,7 +125,8 @@ export function takeWord<T>(
   const entry = row.entries[index];
   if (entry?.place.kind !== "open") return { row };
   const { item } = entry;
-  const refused = (word === "never" || typeof word === "object") && !isMail(item);
+  const refused =
+    !isMail(item) && word !== "handled" && word !== "handled-before" && word !== "not-now";
   if (word !== "not-now" && !refused) {
     const entries = row.entries.filter((other) => other !== entry);
     return { row: { ...row, entries, answeredAt: now }, taken: { item, index, goes: "ended" } };

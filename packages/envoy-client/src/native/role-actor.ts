@@ -1,6 +1,6 @@
 import { Actor, type Step } from "./actor";
 import type { NativeClock } from "./clock";
-import type { RoleHost, RoleWord } from "./host";
+import type { HostWord, RoleHost } from "./host";
 import {
   newRole,
   openCalls,
@@ -64,7 +64,7 @@ export class RoleActor extends Actor<Role, RoleEvent, RoleAct> {
       }
       case "give": {
         const { call, item } = act;
-        const answer = (word: RoleWord) => this.on({ kind: "word", call, word });
+        const answer = (word: HostWord) => this.on({ kind: "word", call, word });
         const failed = (error: unknown) => this.on({ kind: "failure", call, error });
         try {
           const going = host.give({ role: name, ...item, answer });

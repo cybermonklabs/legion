@@ -16,7 +16,7 @@ import {
   textsText,
   word,
 } from "./envoy-native-session-call";
-import { isNativeSessionId } from "./envoy-native-subjects";
+import { isContextId, isNativeSessionId } from "./envoy-native-subjects";
 import { checked, number, objectText, quoted } from "./envoy-native-text";
 
 /**
@@ -133,6 +133,15 @@ export interface SessionList extends SessionListBase {
   readonly left_out_since?: number;
 }
 
+/**
+ * The projects whose mail was not copied for a time and that the caller may see, as far as they have names.
+ * `others` is true where more is missing than those. It is absent where nothing was left out.
+ */
+export interface SessionListLacks {
+  readonly projects: readonly string[];
+  readonly others: boolean;
+}
+
 /** A topic of the request that is not followed, and the one to follow in its place, where there is one. */
 export interface SessionTopicRefusal {
   readonly topic: string;
@@ -162,7 +171,8 @@ export interface SessionReplaced {
  * service has no list on which the request could rest. `added` are topics that the path before had and
  * the request did not name. `replaced` has a word on each session of the request's `replaces`, and is absent
  * where the request had none. `path_change_saved` says to the service alone which move the answer covers: the
- * host saves it with the answer, and nobody else reads it.
+ * host saves it with the answer, and nobody else reads it. `context_id` of `changed` is the hash of the rights
+ * under which its list was stored, which can be other ones than the caller's.
  */
 export type SessionListResult =
   | {
@@ -174,8 +184,13 @@ export type SessionListResult =
       readonly replaced?: ReadonlyMap<string, SessionReplaced>;
       readonly path_change_saved?: string;
     }
-  | { readonly status: "changed"; readonly list: SessionList }
-  | { readonly status: "no_list" }
+  | {
+      readonly status: "changed";
+      readonly list: SessionList;
+      readonly context_id: string;
+      readonly lacks?: SessionListLacks;
+    }
+  | { readonly status: "no_list"; readonly lacks?: SessionListLacks }
   | { readonly status: "ended" };
 
 function readBase(reader: RecordReader): SessionListBase {
@@ -288,6 +303,14 @@ function readList(reader: RecordReader): SessionList {
   };
 }
 
+function readLacks(reader: RecordReader): { readonly lacks?: SessionListLacks } {
+  if (!reader.has("lacks")) return {};
+  const left = reader.object("lacks");
+  const projects = texts(left, "projects");
+  const others = left.boolean("others");
+  return projects.length === 0 && !others ? {} : { lacks: { projects, others } };
+}
+
 function listText(value: SessionList): string {
   const { left_out = 0n, left_out_since } = value;
   if (left_out === 0n && left_out_since !== undefined) {
@@ -316,9 +339,13 @@ function listText(value: SessionList): string {
 
 function readResult(reader: RecordReader): SessionListResult {
   const status = reader.oneOf("status", SESSION_LIST_STATUSES);
-  if (status === "no_list" || status === "ended") return { status };
+  if (status === "ended") return { status };
+  if (status === "no_list") return { status, ...readLacks(reader) };
   const current = readList(reader.object("list"));
-  if (status === "changed") return { status, list: current };
+  if (status === "changed") {
+    const context_id = reader.matching("context_id", isContextId, "a context id");
+    return { status, list: current, context_id, ...readLacks(reader) };
+  }
   const later = () => {
     const wait = reader.object("later");
     return { topics: texts(wait, "topics"), retry_after_ms: milliseconds(wait, "retry_after_ms") };
@@ -372,10 +399,19 @@ function replacedText({ status, by, retry_after_ms: retry }: SessionReplaced): s
   ]);
 }
 
+function lacksText({ projects, others }: SessionListLacks): string {
+  return objectText([
+    ["projects", textsText(projects)],
+    ["others", String(others)],
+  ]);
+}
+
 function resultText(result: SessionListResult): string {
   return objectText([
     ["status", quoted(result.status)],
     ...("list" in result ? ([["list", listText(result.list)]] as const) : []),
+    ...(result.status === "changed" ? ([["context_id", quoted(result.context_id)]] as const) : []),
+    ...("lacks" in result ? present("lacks", result.lacks, lacksText) : []),
     ...(result.status === "stored"
       ? ([
           ["added", textsText(result.added)],

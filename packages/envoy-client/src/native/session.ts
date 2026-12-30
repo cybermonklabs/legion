@@ -1,35 +1,148 @@
 import type { HeartbeatMail } from "@legion/contracts/envoy-native";
-import { change, heartbeat as followsBeat, newFollows, reconnect as reconnectFollows, saveNews, type SessionMailOptions, signIn, wholeList } from "./follows";
+import {
+  askEndFailed,
+  change,
+  endAsk,
+  heartbeat as followsBeat,
+  isHostAsked,
+  isSignInOwed,
+  newFollows,
+  reconnect as reconnectFollows,
+  type SessionMailOptions,
+  saveNews,
+  signIn,
+} from "./follows";
+import { wholeList } from "./list-answer";
 import { cut, isNext, newMailbox } from "./mailbox";
-import { EMPTY_ROW, forget, hostSince, markFailed } from "./row";
+import { EMPTY_ROW, forget, HOST_CALLS_MAX, hostSince, markFailed, PUT_OFF_MS } from "./row";
 import { answer, malformed } from "./session-answers";
-import { callEnds, callList, callRead, callReceipt, callRefusals } from "./session-calls";
-import { give, live, movedStore, restore, word } from "./session-delivery";
-import { reconnect as reconnectRefusals } from "./session-refusals";
-import { type HeartbeatFence, later, type Session, type SessionAct, type SessionEvent, type Turn, update } from "./session-state";
+import {
+  callEnds,
+  callList,
+  callRead,
+  callReceipt,
+  callRefusals,
+  restLanes,
+} from "./session-calls";
+import { give, live, movedStore, restore, takeCapabilities, word } from "./session-delivery";
+import { paced, reconnect as reconnectRefusals } from "./session-refusals";
+import {
+  type HeartbeatFence,
+  later,
+  type Session,
+  type SessionAct,
+  type SessionEvent,
+  type Turn,
+  update,
+} from "./session-state";
 import { reconnect, regular } from "./session-waits";
 import { observe } from "./session-watch";
 import { pause } from "./wait";
 
-export type { HeartbeatFence, Session, SessionAct, SessionAnswer, SessionEvent, SessionItem, SessionMailNotice, SessionRequest } from "./session-state";
+export type {
+  HeartbeatFence,
+  Session,
+  SessionAct,
+  SessionAnswer,
+  SessionEvent,
+  SessionItem,
+  SessionMailNotice,
+  SessionRequest,
+} from "./session-state";
 
-export function newSession(inputs: { readonly session: string; readonly options: SessionMailOptions; readonly capabilities: readonly string[]; readonly limits?: { readonly hostCalls: number } }): Session {
-  return { name: inputs.session, capabilities: inputs.capabilities, limits: { hostCalls: inputs.limits?.hostCalls ?? 16 }, up: false, version: 0, follows: newFollows(inputs.options), mailbox: newMailbox(inputs.session), row: EMPTY_ROW, refusals: { pending: new Map(), reasons: new Map() }, calls: 0, attempts: [], lanes: { list: {}, mail: {}, receipt: {}, end: {} }, handledAnswered: null, receipts: 0, lastHandledTold: false, atHost: 0n, counters: { live: 0, page: 0, dropped: 0, reads: {} }, gapDemand: false, changeSince: new Map(), watched: { mail: undefined, changes: new Map() }, unfit: new Set(), ready: false };
+const TIME_FOR_ENDS_MS = 2_000;
+
+export function newSession(inputs: {
+  readonly session: string;
+  readonly options: SessionMailOptions;
+  readonly limits?: { readonly hostCalls: number };
+}): Session {
+  return {
+    name: inputs.session,
+    capabilities: [],
+    limits: { hostCalls: inputs.limits?.hostCalls ?? HOST_CALLS_MAX },
+    up: false,
+    barred: false,
+    version: 0,
+    follows: newFollows(inputs.options),
+    mailbox: newMailbox(inputs.session),
+    row: EMPTY_ROW,
+    refusals: { pending: new Map(), reasons: new Map() },
+    calls: 0,
+    attempts: [],
+    lanes: { list: {}, mail: {}, receipt: {}, end: {} },
+    handledAnswered: null,
+    receipts: 0,
+    lastHandledTold: false,
+    atHost: 0n,
+    counters: { live: 0, page: 0, dropped: 0, reads: {} },
+    changeSince: new Map(),
+    watched: { mail: undefined, changes: new Map() },
+    unfit: new Set(),
+    ready: false,
+  };
 }
-export function heartbeatFence(state: Session): HeartbeatFence { return { connection: state.version, lists: state.follows.listAnswers, receipts: state.receipts }; }
-export function heartbeatMail(state: Session): { readonly mailbox_id?: string; readonly at_host?: ReadonlyMap<string, bigint> } {
-  return state.mailbox.store === undefined || state.atHost === 0n ? {} : { mailbox_id: state.mailbox.store, at_host: new Map([[state.name, state.atHost]]) };
+
+export function heartbeatFence(state: Session): HeartbeatFence {
+  return { connection: state.version, lists: state.follows.listAnswers, receipts: state.receipts };
 }
-export function openCalls(state: Session): ReadonlySet<number> { return new Set(state.attempts.map(({ call }) => call)); }
-export function hasEnded(state: Session, now: number): boolean { return state.end !== undefined && (now >= state.end.last || (state.end.sent && state.end.presence && state.end.answered)); }
+
+export function heartbeatMail(state: Session): {
+  readonly mailbox_id?: string;
+  readonly at_host?: ReadonlyMap<string, bigint>;
+} {
+  return state.mailbox.store === undefined || state.atHost === 0n
+    ? {}
+    : { mailbox_id: state.mailbox.store, at_host: new Map([[state.name, state.atHost]]) };
+}
+
+export function openCalls(state: Session): ReadonlySet<number> {
+  return new Set(state.attempts.map(({ call }) => call));
+}
+
+export function hasEnded(state: Session, now: number): boolean {
+  return (
+    state.end !== undefined &&
+    (now >= state.end.last || (state.end.sent && state.end.presence && state.end.answered))
+  );
+}
+
 export function status(state: Session) {
-  return { number: state.mailbox.number, reach: state.mailbox.reach, answered: state.mailbox.answered, movedAt: state.movedAt, oldestOpen: hostSince(state.row), handledAbove: [...state.mailbox.done.values()].filter(({ highest }) => highest > (state.mailbox.answered?.seq ?? 0n)).length, ...state.counters };
+  return {
+    number: state.mailbox.number,
+    reach: state.mailbox.reach,
+    answered: state.mailbox.answered,
+    movedAt: state.movedAt,
+    oldestOpen: hostSince(state.row),
+    handledAbove: [...state.mailbox.identities.values()].filter(
+      ({ completed, highest }) =>
+        completed !== undefined && highest > (state.mailbox.answered?.seq ?? 0n)
+    ).length,
+    ...state.counters,
+  };
 }
-export function handledBefore(state: Session): readonly string[] { return [...state.mailbox.done].filter(([, value]) => value.byHost).map(([id]) => id); }
+
 export function textOf(state: Session): string {
-  return JSON.stringify(state, (_key, value: unknown) => typeof value === "bigint" ? { bigint: `${value}` } : value instanceof Map ? { map: [...value] } : value instanceof Set ? { set: [...value] } : typeof value === "number" && !Number.isFinite(value) ? `${value}` : value);
+  return JSON.stringify(state, (_key, value: unknown) =>
+    typeof value === "bigint"
+      ? { bigint: `${value}` }
+      : value instanceof Map
+        ? { map: [...value] }
+        : value instanceof Set
+          ? { set: [...value].sort() }
+          : typeof value === "number" && !Number.isFinite(value)
+            ? `${value}`
+            : value
+  );
 }
-export function step(state: Session, event: SessionEvent, now: number, random: () => number): { readonly state: Session; readonly acts: readonly SessionAct[]; readonly at?: number } {
+
+/** @internal The connection has sent presence and subscribed before `up`; calls and gives wait for `time` so synchronous host words take effect first. */
+export function step(
+  state: Session,
+  event: SessionEvent,
+  now: number,
+  random: () => number
+): { readonly state: Session; readonly acts: readonly SessionAct[]; readonly at?: number } {
   const turn: Turn = { state, now, random, acts: [], due: [] };
   take(turn, event);
   stampChanges(turn);
@@ -42,96 +155,279 @@ export function step(state: Session, event: SessionEvent, now: number, random: (
       callReceipt(turn);
       callRefusals(turn);
     }
+    restLanes(turn);
     watch(turn);
     if (turn.acts.length === 0 && !event.isStarting) give(turn);
   }
   if (event.kind !== "time" || turn.acts.length > 0) turn.due.push(now);
-  if (turn.state.end !== undefined && !hasEnded(turn.state, now)) { later(turn, turn.state.end.sendAt); later(turn, turn.state.end.last); }
-  return { state: turn.state, acts: turn.acts, ...(turn.due.length === 0 ? {} : { at: Math.min(...turn.due) }) };
+  if (turn.state.end !== undefined && !hasEnded(turn.state, now)) {
+    later(turn, turn.state.end.sendAt);
+    later(turn, turn.state.end.last);
+  }
+  return {
+    state: turn.state,
+    acts: turn.acts,
+    ...(turn.due.length === 0 ? {} : { at: Math.min(...turn.due) }),
+  };
 }
+
 function reset(turn: Turn, rights: boolean): void {
   const state = turn.state;
-  update(turn, { version: state.version + 1, mailbox: cut(state.mailbox), follows: rights ? signIn(state.follows, "rights") : reconnectFollows(state.follows), row: forget(state.row, (item) => "mail" in item), attempts: [], lanes: { list: reconnect(state.lanes.list, turn.now), mail: reconnect(state.lanes.mail, turn.now), receipt: reconnect(state.lanes.receipt, turn.now), end: reconnect(state.lanes.end, turn.now) }, refusals: reconnectRefusals(state.refusals, turn.now) });
+  update(turn, {
+    version: state.version + 1,
+    mailbox: cut(state.mailbox),
+    follows: rights ? signIn(state.follows, "rights") : reconnectFollows(state.follows),
+    row: forget(state.row, (item) => "mail" in item),
+    attempts: [],
+    lanes: {
+      list: reconnect(state.lanes.list, turn.now),
+      mail: reconnect(state.lanes.mail, turn.now),
+      receipt: reconnect(state.lanes.receipt, turn.now),
+      end: reconnect(state.lanes.end, turn.now),
+    },
+    refusals: reconnectRefusals(state.refusals, turn.now),
+  });
 }
+
 function regularBeat(turn: Turn): void {
   const state = turn.state;
-  update(turn, { lanes: { list: regular(state.lanes.list, turn.now), mail: regular(state.lanes.mail, turn.now), receipt: regular(state.lanes.receipt, turn.now), end: regular(state.lanes.end, turn.now) }, refusals: { ...state.refusals, pending: new Map([...state.refusals.pending].map(([id, value]) => [id, { store: value.store, spot: value.spot, reason: value.reason, ...regular(value, turn.now) }])) } });
+  update(turn, {
+    lanes: {
+      list: regular(state.lanes.list, turn.now),
+      mail: regular(state.lanes.mail, turn.now),
+      receipt: regular(state.lanes.receipt, turn.now),
+      end: regular(state.lanes.end, turn.now),
+    },
+    refusals: paced(state.refusals, (pace) => regular(pace, turn.now)),
+  });
 }
-function heartbeat(turn: Turn, event: Extract<SessionEvent, {kind: "heartbeat"}>): void {
+
+function heartbeat(turn: Turn, event: Extract<SessionEvent, { kind: "heartbeat" }>): void {
   if (event.fence.connection !== turn.state.version || turn.state.end?.sent) return;
   if (event.regular) regularBeat(turn);
   if (event.mail === undefined || event.mail.state === "unknown") {
     update(turn, { unknownSince: turn.state.unknownSince ?? turn.now });
-    if (event.mail !== undefined) turn.acts.push({ kind: "beat-by", at: pause(event.mail.retry_after_ms, turn.now, turn.random).until });
+    if (event.mail !== undefined)
+      turn.acts.push({
+        kind: "beat-by",
+        at: pause(event.mail.retry_after_ms, turn.now, turn.random).until,
+      });
     return;
   }
-  const mail: Extract<HeartbeatMail, {state: "known"}> = event.mail;
-  update(turn, { unknownSince: undefined, follows: followsBeat(turn.state.follows, event.fence.lists, mail) });
-  restore(turn, mail.mailbox_id);
+  const mail: Extract<HeartbeatMail, { state: "known" }> = event.mail;
+  update(turn, {
+    unknownSince: undefined,
+    follows: followsBeat(turn.state.follows, event.fence.lists, mail),
+  });
+  if (turn.state.mailbox.store === undefined)
+    update(turn, { mailbox: { ...turn.state.mailbox, store: mail.mailbox_id } });
+  else restore(turn, mail.mailbox_id);
   const reach = mail.newest.get(turn.state.name) ?? 0n;
-  if (turn.state.mailbox.store === mail.mailbox_id && reach > turn.state.mailbox.reach && reach > turn.state.mailbox.number.seq) update(turn, { mailbox: { ...turn.state.mailbox, reach } });
-  if (mail.gaps && event.fence.receipts === turn.state.receipts && !turn.state.row.entries.some(({ item }) => "gap" in item) && turn.state.mailbox.savedGaps.length === 0) update(turn, { gapDemand: true });
+  if (
+    turn.state.mailbox.store === mail.mailbox_id &&
+    reach > turn.state.mailbox.reach &&
+    reach > turn.state.mailbox.number.seq
+  )
+    update(turn, { mailbox: { ...turn.state.mailbox, reach } });
+  if (
+    mail.gaps &&
+    event.fence.receipts === turn.state.receipts &&
+    !turn.state.row.entries.some(({ item }) => "gap" in item) &&
+    turn.state.mailbox.savedGaps.length === 0
+  )
+    update(turn, { gapDemand: turn.state.gapDemand ?? turn.state.calls });
 }
+
 function take(turn: Turn, event: SessionEvent): void {
   switch (event.kind) {
-    case "up": reset(turn, false); update(turn, { up: true, offSince: undefined }); return;
-    case "down": case "no-rights": reset(turn, false); update(turn, { up: false, offSince: turn.state.offSince ?? turn.now }); return;
-    case "rights": reset(turn, true); update(turn, { up: false, offSince: turn.state.offSince ?? turn.now }); return;
-    case "presence-ended": if (turn.state.end?.sent) update(turn, { end: { ...turn.state.end, presence: true } }); return;
-    case "beat": regularBeat(turn); return;
-    case "live": live(turn, event.live, event.own, event.connection); return;
+    case "up":
+      reset(turn, false);
+      update(turn, { up: true, barred: false, offSince: undefined });
+      return;
+    case "down":
+      reset(turn, false);
+      update(turn, { up: false, offSince: turn.state.offSince ?? turn.now });
+      return;
+    case "no-rights":
+      reset(turn, false);
+      update(turn, { up: false, barred: true, offSince: undefined, unknownSince: undefined });
+      return;
+    case "rights":
+      reset(turn, true);
+      update(turn, { up: false, barred: false, offSince: turn.state.offSince ?? turn.now });
+      return;
+    case "presence-ended":
+      if (turn.state.end?.sent) update(turn, { end: { ...turn.state.end, presence: true } });
+      return;
+    case "beat":
+      regularBeat(turn);
+      return;
+    case "live":
+      live(turn, event.live, event.own, event.connection);
+      return;
     case "live-unreadable": {
       if (!turn.state.up || turn.state.end !== undefined) return;
-      update(turn, { counters: { ...turn.state.counters, dropped: turn.state.counters.dropped + 1 } });
+      update(turn, {
+        counters: { ...turn.state.counters, dropped: turn.state.counters.dropped + 1 },
+      });
       if (!event.own || event.mailbox === undefined) return;
       const before = turn.state.mailbox.store;
-      const next = isNext(turn.state.mailbox, { mailbox_id: event.mailbox.id, copy: { seq: event.mailbox.seq }, headers: "unreadable" }, { firstList: turn.state.follows.firstList, isOwn: true, isFree: false, isKnown: false, hasWaiting: true });
+      const next = isNext(
+        turn.state.mailbox,
+        { mailbox_id: event.mailbox.id, copy: { seq: event.mailbox.seq }, headers: "unreadable" },
+        {
+          firstList: turn.state.follows.firstList,
+          isOwn: true,
+          isFree: false,
+          isKnown: false,
+          hasWaiting: true,
+        }
+      );
       update(turn, { mailbox: next.state });
       if (before !== next.state.store) movedStore(turn);
       return;
     }
-    case "answer": answer(turn, event.call, event.answer); return;
-    case "malformed": malformed(turn, event.call); return;
-    case "word": word(turn, event.call, event.word); return;
-    case "failure": { const failed = markFailed(turn.state.row, event.call); update(turn, { row: failed.row }); if (failed.isNews) turn.acts.push({ kind: "failed", error: event.error }); word(turn, event.call, "not-now"); return; }
-    case "changes": update(turn, { follows: change(turn.state.follows, event.changes) }); return;
-    case "whole": update(turn, { follows: wholeList(turn.state.follows, event.words), whole: undefined }); return;
-    case "whole-failed": update(turn, { whole: { until: turn.now + 5000 } }); return;
-    case "saved": if (turn.state.saving?.id === event.id) update(turn, { follows: saveNews(turn.state.follows, event.id), saving: undefined }); return;
-    case "save-failed": if (turn.state.saving?.id === event.id) update(turn, { saving: { id: event.id, until: turn.now + 5000 } }); return;
-    case "heartbeat": heartbeat(turn, event); return;
-    case "close": case "end": {
-      const last = Math.min(turn.state.end?.last ?? Infinity, turn.now + event.withinMs);
-      const sendAt = Math.max(turn.now, last - 2000);
-      const end = turn.state.end;
-      update(turn, { end: end === undefined ? { forever: event.kind === "end", last, sendAt, sent: false, answered: false, presence: false } : { ...end, forever: end.forever || event.kind === "end", last, sendAt: Math.min(end.sendAt, sendAt) } });
+    case "answer":
+      answer(turn, event.call, event.answer);
+      return;
+    case "malformed":
+      malformed(turn, event.call);
+      return;
+    case "word":
+      word(turn, event.call, event.word);
+      return;
+    case "failure": {
+      const failed = markFailed(turn.state.row, event.call);
+      update(turn, { row: failed.row });
+      if (failed.isNews) turn.acts.push({ kind: "failed", error: event.error });
+      word(turn, event.call, "not-now");
       return;
     }
-    case "time": return;
+    case "capabilities":
+      takeCapabilities(turn, event.capabilities);
+      return;
+    case "changes":
+      update(turn, { follows: change(turn.state.follows, event.changes) });
+      return;
+    case "whole":
+      update(turn, { follows: wholeList(turn.state.follows, event.words), whole: undefined });
+      return;
+    case "whole-failed":
+      update(turn, { whole: { until: turn.now + PUT_OFF_MS } });
+      return;
+    case "saved":
+      if (turn.state.saving?.id === event.id)
+        update(turn, { follows: saveNews(turn.state.follows, event.id), saving: undefined });
+      return;
+    case "save-failed":
+      if (turn.state.saving?.id === event.id) {
+        const follows = askEndFailed(turn.state.follows, event.id);
+        const isOver = follows !== turn.state.follows;
+        const again = { id: event.id, until: turn.now + PUT_OFF_MS };
+        update(turn, { follows, saving: isOver ? undefined : again });
+      }
+      return;
+    case "heartbeat":
+      heartbeat(turn, event);
+      return;
+    case "close":
+    case "end": {
+      const last = Math.min(turn.state.end?.last ?? Infinity, turn.now + event.withinMs);
+      const sendAt = Math.max(turn.now, last - TIME_FOR_ENDS_MS);
+      const end = turn.state.end;
+      update(turn, {
+        end:
+          end === undefined
+            ? {
+                forever: event.kind === "end",
+                last,
+                sendAt,
+                sent: false,
+                answered: false,
+                presence: false,
+              }
+            : {
+                ...end,
+                forever: end.forever || event.kind === "end",
+                answered:
+                  event.kind === "end" && !end.forever ? end.listId === undefined : end.answered,
+                last,
+                sendAt: Math.min(end.sendAt, sendAt),
+              },
+      });
+      return;
+    }
+    case "time":
+      return;
   }
 }
+
 function stampChanges(turn: Turn): void {
   const times = new Map<string, number>();
-  for (const word of turn.state.follows.changes.values()) if (!turn.state.follows.news.some(({ news }) => news.answered.includes(word.id))) times.set(word.id, turn.state.changeSince.get(word.id) ?? turn.now);
+  for (const word of turn.state.follows.changes.values()) {
+    const pending = [word.id, ...word.before.map(({ id }) => id)].filter(
+      (id) => !turn.state.follows.news.some(({ news }) => news.answered.includes(id))
+    );
+    const since = Math.min(
+      turn.now,
+      ...pending.flatMap((id) => {
+        const at = turn.state.changeSince.get(id);
+        return at === undefined ? [] : [at];
+      })
+    );
+    for (const id of pending) times.set(id, since);
+  }
   update(turn, { changeSince: times });
 }
+
 function save(turn: Turn): void {
+  if (!turn.state.row.entries.some(({ item }) => "gap" in item))
+    update(turn, { follows: endAsk(turn.state.follows) });
   const first = turn.state.follows.news[0];
   const saving = turn.state.saving;
-  if (first !== undefined && (saving === undefined || (saving.until !== undefined && turn.now >= saving.until))) { update(turn, { saving: { id: first.id } }); turn.acts.push({ kind: "save", id: first.id, news: first.news }); }
-  else later(turn, saving?.until);
-  if (turn.state.follows.whole !== "wanted" || turn.state.end !== undefined) return;
-  if (turn.state.whole === undefined || (turn.state.whole.until !== undefined && turn.now >= turn.state.whole.until)) { update(turn, { whole: {} }); turn.acts.push({ kind: "whole" }); }
-  else later(turn, turn.state.whole.until);
+  if (
+    first !== undefined &&
+    (saving === undefined || (saving.until !== undefined && turn.now >= saving.until))
+  ) {
+    update(turn, { saving: { id: first.id } });
+    turn.acts.push({ kind: "save", id: first.id, news: first.news });
+  } else later(turn, saving?.until);
+  if (!isHostAsked(turn.state.follows) || turn.state.end !== undefined) return;
+  if (
+    turn.state.whole === undefined ||
+    (turn.state.whole.until !== undefined && turn.now >= turn.state.whole.until)
+  ) {
+    update(turn, { whole: {} });
+    turn.acts.push({ kind: "whole" });
+  } else later(turn, turn.state.whole.until);
 }
+
 function watch(turn: Turn): void {
-  if (turn.state.end !== undefined) return;
-  const waits = [...Object.entries(turn.state.lanes).filter(([kind]) => kind !== "list" || turn.state.follows.due !== undefined).map(([, pace]) => pace), ...turn.state.refusals.pending.values()];
-  const missing = Math.min(...waits.flatMap(({ wait, blockedAt }) => wait === undefined ? blockedAt === undefined ? [] : [blockedAt] : [wait.missingSince]));
-  const paused = Math.min(...waits.flatMap(({ wait, blockedAt }) => wait === undefined ? blockedAt === undefined ? [] : [blockedAt] : [wait.since]));
+  if (turn.state.end !== undefined || turn.state.barred) return;
+  const waits = [
+    ...Object.entries(turn.state.lanes)
+      .filter(([kind]) => kind !== "list" || isSignInOwed(turn.state.follows))
+      .map(([, pace]) => pace),
+    ...turn.state.refusals.pending.values(),
+  ];
+  let missing = Infinity;
+  let paused = Infinity;
+  for (const { wait, blockedAt } of waits) {
+    missing = Math.min(missing, wait?.missingSince ?? blockedAt ?? Infinity);
+    paused = Math.min(paused, wait?.since ?? blockedAt ?? Infinity);
+  }
   const host = hostSince(turn.state.row);
-  const candidates = [{ what: "answer", since: missing }, { what: turn.state.watched.mail?.what ?? "pause", since: paused }, { what: "unknown", since: turn.state.unknownSince ?? Infinity }, { what: "connection", since: turn.state.offSince ?? Infinity }, { what: "host", since: host ?? Infinity }].filter(({ since }) => Number.isFinite(since));
-  const topics = [...turn.state.follows.changes.values()].filter(({ id }) => turn.state.changeSince.has(id)).map(({ topic, id }) => ({ topic, since: turn.state.changeSince.get(id)! }));
+  const candidates = [
+    { what: "answer", since: missing },
+    { what: turn.state.watched.mail?.what === "answer" ? "answer" : "pause", since: paused },
+    { what: "unknown", since: turn.state.unknownSince ?? Infinity },
+    { what: "connection", since: turn.state.offSince ?? Infinity },
+    { what: "host", since: host ?? Infinity },
+  ].filter(({ since }) => Number.isFinite(since));
+  const topics = [...turn.state.follows.changes.values()].flatMap(({ topic, id }) => {
+    const since = turn.state.changeSince.get(id);
+    return since === undefined ? [] : [{ topic, since }];
+  });
   const result = observe(turn.state.watched, candidates, topics, turn.now);
   update(turn, { watched: result.state });
   for (const notice of result.notices) turn.acts.push({ kind: "tell", notice });

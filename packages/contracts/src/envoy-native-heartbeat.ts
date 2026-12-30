@@ -38,7 +38,8 @@ export type HeartbeatMailRequest =
  * Mail is read apart from presence. Unreadable mail, including a later release's state, gives
  * `mail_fault` instead; the library treats it as unknown and waits for its next regular heartbeat.
  * A mailbox absent from `known.newest` is no longer read; the library forgets its number and drops
- * its copies that the host does not have yet.
+ * its copies that the host does not have yet. `list_read` is true where fan-out copies by the list in
+ * `list_seq`: only then is the list sure to have stood when the library sent this heartbeat.
  */
 export type HeartbeatMail =
   | {
@@ -46,6 +47,7 @@ export type HeartbeatMail =
       readonly mailbox_id: string;
       readonly log_id: string;
       readonly list_seq: bigint | null;
+      readonly list_read: boolean;
       readonly newest: ReadonlyMap<string, bigint>;
       readonly taken_off: ReadonlyMap<string, readonly string[]>;
       readonly gaps: boolean;
@@ -124,6 +126,7 @@ function readMail(reader: RecordReader): HeartbeatMail {
     mailbox_id,
     log_id,
     list_seq,
+    list_read: reader.boolean("list_read"),
     newest,
     taken_off: new Map(takenOff.names().map((reason) => [reason, texts(takenOff, reason)])),
     gaps: reader.boolean("gaps"),
@@ -175,6 +178,7 @@ function mailText(mail: HeartbeatMail): string {
           "mailbox_id",
           "log_id",
           "list_seq",
+          "list_read",
           "newest",
           "taken_off",
           "gaps",
@@ -198,6 +202,7 @@ function mailText(mail: HeartbeatMail): string {
         ["mailbox_id", quoted(mail.mailbox_id)],
         ["log_id", quoted(mail.log_id)],
         ["list_seq", mail.list_seq === null ? "null" : number(mail.list_seq)],
+        ["list_read", String(mail.list_read)],
         ["newest", mapText(mail.newest, number)],
         ["taken_off", mapText(mail.taken_off, textsText)],
         ["gaps", String(mail.gaps)],
