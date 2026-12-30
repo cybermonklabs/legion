@@ -186,10 +186,11 @@ itself reads GitHub with the implement App too, for a launch's role file and ski
 rate reading below. It reads no merge state, no merge queue, no conflict of a pull request and no
 blocker's pull request.
 Each launch uses its repository role file, `.legion/roles/<role>.md`, at the default-branch commit the daemon knows.
-The daemon rechecks that head on demand after a branch push or after 30 minutes without a check.
+A push to that branch of that repository clears the head the daemon holds, so the next launch reads it again; without such a push, the daemon reads the head again once its last read is 30 minutes old.
 It rechecks a repository's default branch on demand after a rename, transfer or default branch edit notification, or after 24 hours without a check.
 The daemon logs a warning if its broker grant cannot subscribe to the cache notifications and continues to recheck on demand.
-A 404 for a role file whose message is GitHub's `Not Found` means the repository holds none for that role; a 404 saying GitHub knows no such commit, as it can answer just after a push, is read once more a few seconds later, and a second such answer fails the launch, which the daemon retries.
+A 404 for a role file whose message is GitHub's `Not Found` means the repository holds none for that role; a 404 saying GitHub knows no such commit, as it can answer just after a push, is read once more a few seconds later.
+If that read fails too, the launch carries the role file the daemon last read for that repository, branch and role, and the daemon logs a warning; where it has read none, the launch fails, which the daemon retries.
 A 404 with any other message gives the launch no file and logs a warning, and the daemon keeps no copy of it, so the next launch reads the file again.
 The controller's launch also reads the `.omp/skills` and `.claude/skills` directories of the project's default repository at that commit, when it reads its role file at a commit it holds no skills of.
 The GitHub API use messages below run each minute and make no GitHub requests.
