@@ -458,12 +458,15 @@ func (st *settlement) applyStamp(ctx context.Context) (settleStep, settleOutcome
 	s, room, state := st.service, st.room, st.state
 	st.reconciled, st.reconciledAt = st.read, settlementRead{point: st.first.point, through: st.first.through}
 	if pmdoc.BlockIDRepairCount(st.read) > 0 {
+		if err := st.changes(); err != nil {
+			return settleDone, st.abandon(err)
+		}
 		rendering := s.renderingOf(st.doc)
 		read := settlementRead{point: roomPoint{cursor: st.cursor}, through: state.creditSeq.Load()}
 		positioned := false
 		slot, update, err := st.writeRoom(ctx, func(doc *crdt.Doc, origin any) error {
 			var stampErr error
-			st.reconciled, _, st.renamed, stampErr = s.stampBlockIDs(ctx, doc, origin, st.changes, func() {
+			st.reconciled, _, st.renamed, stampErr = s.stampBlockIDs(ctx, doc, origin, func() {
 				if rendering != nil {
 					read.point.seq, positioned = rendering.seq, true
 				}
@@ -606,8 +609,11 @@ func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutc
 		}
 	}
 	if len(st.reconciliation.repairs) > 0 {
+		if err := st.changes(); err != nil {
+			return settleDone, st.abandon(err)
+		}
 		slot, update, err := st.writeRoom(ctx, func(doc *crdt.Doc, origin any) error {
-			return s.rewriteLiveWithinItemLimit(ctx, doc, origin, st.changes, st.reconciliation.repairLive)
+			return s.rewriteLiveWithinItemLimit(ctx, doc, origin, st.reconciliation.repairLive)
 		})
 		st.keep(slot, update)
 		if err != nil {

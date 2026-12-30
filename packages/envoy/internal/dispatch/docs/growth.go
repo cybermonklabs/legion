@@ -234,7 +234,7 @@ const itemCountAttempts = 3
 
 var errEditsOutranItemCount = errors.New("an edit landed after each count of the document's items, before the server's own write")
 
-func (s *Service) transactWithinItemLimit(ctx context.Context, doc *crdt.Doc, write func(*crdt.Transaction) error, origin any, changes func() error) error {
+func (s *Service) transactWithinItemLimit(ctx context.Context, doc *crdt.Doc, write func(*crdt.Transaction) error, origin any) error {
 	log := doc.OpenUpdateLogWithoutBase()
 	defer log.Close()
 	for range itemCountAttempts {
@@ -257,11 +257,6 @@ func (s *Service) transactWithinItemLimit(ctx context.Context, doc *crdt.Doc, wr
 			}
 			if edited = log.Pending() > 0; edited {
 				return nil
-			}
-			if changes != nil {
-				if err := changes(); err != nil {
-					return err
-				}
 			}
 			return write(transaction)
 		}, origin); err != nil || !edited {

@@ -328,6 +328,7 @@ go_test(
     timeout = "moderate",  # keep
     srcs = [
         "adapter_verdict_test.go",
+        "anchor_blocks_hooks_test.go",
         "anchor_blocks_test.go",
         "anchor_mark_flush_test.go",
         "anchor_reads_test.go",
@@ -695,7 +696,6 @@ go_test(
         "service_test.go",
         "settle_depth_test.go",
         "settle_search_vector_test.go",
-        "settlement_answers_test.go",
         "settlement_credit_test.go",
         "settlement_item_limit_plain_test.go",
         "settlement_item_limit_test.go",
@@ -730,6 +730,7 @@ go_test(
         "stale_write_page_test.go",
         "statement_bounds_test.go",
         "status_frame_page_test.go",
+        "step_connections_test.go",
         "store_before_delivery_hooks_test.go",
         "store_before_delivery_test.go",
         "store_hold_rig_test.go",

@@ -194,11 +194,7 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 		if err := pullReads.lock(ctx, tx); err != nil {
 			return err
 		}
-		owners, err := pullReads.toldOwners(ctx, tx)
-		if err != nil {
-			return err
-		}
-		owners = append(owners, store.IssueOwner(key))
+		owners := []store.Owner{store.IssueOwner(key)}
 		if holder.TeamIssue != "" && holder.TeamIssue != key {
 			owners = append(owners, store.IssueOwner(holder.TeamIssue))
 		}

@@ -18,9 +18,12 @@ import (
 // BackgroundStepNames are the steps that run with Pool.InBackground, as the counts name them.
 // InBackground refuses each other name, since the counts could not tell which step it is.
 var BackgroundStepNames = []string{
-	"check-states", "delivery-sweep", "deploy-fan-out", "deployed-event", "edit-notices",
-	"issue-ask-repair", "meaning-vector-attach", "merge-bot-tell", "pull-request-close",
-	"pull-request-heads", "role-copies", "settlement", "stored-attribution",
+	"anchor-block-backfill", "architecture-sync", "build-announcements", "check-states", "ci-head-records",
+	"delivery-sweep", "deploy-fan-out", "deployed-event", "edit-notices", "graph-backfill",
+	"issue-ask-repair", "link-read-parking", "meaning-vector-attach", "merge-bot-tell", "merge-groups",
+	"parent-pull-requests", "private-projects", "production-deploys", "project-owners",
+	"pull-request-close", "pull-request-heads", "references-rebuild", "repository-branches", "role-copies",
+	"settlement", "stack-lending", "staging-half-retirement", "stored-attribution",
 }
 
 // BackgroundStep is one transaction of the server's own work that locks owners (Pool.InBackground).
@@ -90,6 +93,9 @@ const stepWithoutNumber = math.MaxUint64
 // holds up, goes before the step takes one of those locks again. So the step delays such a write by
 // one try at most, in this process and in Postgres's line. A write that needs the lock that the step
 // waits for keeps its place in the order.
+//
+// A step under the context of a write that keeps its place between two tries (WithTurnCall) goes with
+// that place, and not behind it.
 //
 // A step that keeps its locks for Hold ends with a HoldEndedError, unless its work lifted the limit
 // (LiftHold) or has begun to commit. A step that keeps them for longer than TurnLimits.Hold is
@@ -216,12 +222,14 @@ func (w *turnWriter) giveWay() time.Duration {
 	return max(0, w.step.step.GiveWay)
 }
 
-func (w *turnWriter) joinStep() *turn {
+func (w *turnWriter) joinStep(call *turnCall) *turn {
 	w.step.began = time.Now()
 	w.step.tries = w.step.began
 	t := w.queue.join(nil)
 	t.step, t.outside = true, w.step.step.OutsidePlaces
-	if w.giveWay() > 0 || w.step.step.Admit != nil {
+	if call.keepsPlace() {
+		w.queue.joinCall(t, call)
+	} else if w.giveWay() > 0 || w.step.step.Admit != nil {
 		w.queue.withoutNumber(t)
 	}
 	return t
@@ -287,7 +295,7 @@ func (w *turnWriter) awaitStep(ctx context.Context, elsewhere turnLock) (inLine 
 	if elsewhere == (turnLock{}) {
 		return false, nil
 	}
-	if !elsewhere.rows && w.queue.claimKnown(w.turn, true) {
+	if w.queue.mayStand(w.turn, elsewhere) {
 		return true, nil
 	}
 	return false, w.pauseStep(ctx, elsewhere, time.Hour)
@@ -324,7 +332,7 @@ func (w *turnWriter) nextRound() {
 		w.queue.noteLongWait(w.step.step, w.step.rounds, w.step.busy, time.Since(w.started))
 	}
 	w.queue.end(w.turn)
-	w.turn = w.joinStep()
+	w.turn = w.joinStep(w.turn.call)
 }
 
 func (w *turnWriter) partialLeft(locks int) (time.Duration, bool) {

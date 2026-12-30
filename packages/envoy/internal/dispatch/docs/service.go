@@ -1327,9 +1327,9 @@ func ArtifactVersionEventPayload(
 	return payload
 }
 
-func (s *Service) stampBlockIDs(ctx context.Context, doc *crdt.Doc, origin any, changes func() error, at func()) (*pmdoc.Node, int, []stampedAsk, error) {
+func (s *Service) stampBlockIDs(ctx context.Context, doc *crdt.Doc, origin any, at func()) (*pmdoc.Node, int, []stampedAsk, error) {
 	return stampBlockIDsWith(doc, at, nil, func(rewrite func(*crdt.Transaction) error) error {
-		return s.transactWithinItemLimit(ctx, doc, rewrite, origin, changes)
+		return s.transactWithinItemLimit(ctx, doc, rewrite, origin)
 	})
 }
 
@@ -1801,7 +1801,7 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 		if s.afterBackfillRead != nil {
 			s.afterBackfillRead(artifactID)
 		}
-		_, minted, stampRenamed, err := s.stampBlockIDs(backfillCtx, doc, origin, nil, nil)
+		_, minted, stampRenamed, err := s.stampBlockIDs(backfillCtx, doc, origin, nil)
 		if err != nil {
 			return err
 		}

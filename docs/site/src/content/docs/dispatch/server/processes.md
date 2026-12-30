@@ -190,6 +190,10 @@ A lease that a loop holds for a pass (`duty.Exclusive`) is a session-level advis
 A document's prune (`PruneAfter`) holds one connection outside every pool (`application_name=dispatch-prune <process id>`), because its two transactions share one session-level advisory lock.
 The maximum connections of a process leave it out: no production path prunes, and a process runs one prune at a time.
 
+Each process keeps its own queue of the writes that wait for an issue, a document or a project, and one turn for each in Postgres's line.
+So the limit of 32 waiting requests for one of them, and the limit of eight waiting connections, are those of one process, and writes of several processes on one issue do not run in the order in which they all came.
+A write that waited for 10 s keeps its place only at what is busy, in its process and in Postgres, because a place that it kept elsewhere would hold up the writes of every process.
+
 `maxConnAge` retires reused HTTP connections so new processes receive traffic.
 `maxConnAge` redistributes load rather than draining shutdown: Go's HTTP server disables keepalive reuse when `Shutdown` begins.
 It does not retire a hijacked WebSocket or close an idle connection.

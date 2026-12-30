@@ -88,10 +88,6 @@ func BeginFenced(ctx context.Context, db Writer, options pgx.TxOptions) (pgx.Tx,
 	return tx, nil
 }
 
-type rowLocker interface {
-	LockRow(ctx context.Context, sql string, args []any, dest ...any) error
-}
-
 // CheckFence is BeginFenced's check for a transaction that is open already: it holds the generation
 // of ctx's fence to the end of tx, or answers ErrFenced and ends ctx. A caller whose check fails
 // rolls tx back.
@@ -101,16 +97,10 @@ func CheckFence(ctx context.Context, tx pgx.Tx) error {
 		return nil
 	}
 	var generation int64
-	const read = `
+	err := tx.QueryRow(ctx, `
 		select generation, set_config('idle_in_transaction_session_timeout', $2, true)
-		from duty_lease_generations where name = $1 for share`
-	args := []any{held.name, strconv.FormatInt(held.idle.Milliseconds(), 10)}
-	var err error
-	if turn, ok := tx.(rowLocker); ok {
-		err = turn.LockRow(ctx, read, args, &generation, nil)
-	} else {
-		err = tx.QueryRow(ctx, read, args...).Scan(&generation, nil)
-	}
+		from duty_lease_generations where name = $1 for share`,
+		held.name, strconv.FormatInt(held.idle.Milliseconds(), 10)).Scan(&generation, nil)
 	if err == nil && generation == held.generation {
 		return nil
 	}

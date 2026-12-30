@@ -130,35 +130,6 @@ func (reads taskPullReads) lock(ctx context.Context, tx pgx.Tx) error {
 	return store.LockAdvisories(ctx, tx, refs.PullRequestHeadAdvisoryKey, args)
 }
 
-func (reads taskPullReads) toldOwners(ctx context.Context, tx pgx.Tx) (owners []store.Owner, err error) {
-	if len(reads.observed) == 0 {
-		return nil, nil
-	}
-	pulls := make([]delivery.PullRequestHead, 0, len(reads.observed))
-	for ref, observed := range reads.observed {
-		pull := delivery.PullRequestHead{Repo: ref.Repository, Number: ref.Number}
-		if observed != nil {
-			pull.State, pull.BaseRef, pull.HeadSHA = observed.State, observed.BaseRef, observed.HeadSHA
-		}
-		pulls = append(pulls, pull)
-	}
-	err = store.AsOwner(ctx, tx, store.OwnerAttributesTaskPulls, func(tx pgx.Tx) error {
-		landed, err := delivery.IssuesLandedThrough(ctx, tx, pulls)
-		if err != nil {
-			return err
-		}
-		notices, err := events.IssueEligibilityNotices(ctx, tx, landed, delivery.FinalizedEventActor)
-		if err != nil {
-			return err
-		}
-		for _, notice := range notices {
-			owners = append(owners, store.IssueOwner(*notice.IssueKey))
-		}
-		return nil
-	})
-	return owners, err
-}
-
 func bindTaskPullRequests(ctx context.Context, tx pgx.Tx, broker *events.Broker, plan *workflowstore.Plan, reads taskPullReads) error {
 	if reads.inherited != "" {
 		repository, err := refs.IssueRepository(ctx, tx, plan.Issue)

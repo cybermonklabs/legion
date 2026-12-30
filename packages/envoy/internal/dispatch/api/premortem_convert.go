@@ -495,17 +495,10 @@ func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded, reader 
 	return convertLockedPremortem(ctx, tx, proving, recorded, reader, key, slug, entries, unlocked, dryRun)
 }
 
-func missingPremortem(key, slug string) error {
-	return &PremortemDocumentError{Missing: true, Problem: fmt.Sprintf("no issue %s holds a document %q", key, slug)}
-}
-
 func convertLockedPremortem(ctx context.Context, tx pgx.Tx, proving, recorded, reader model.Actor, key, slug string, entries []PremortemEntry, unlocked core.UnlockedDocuments, dryRun bool) (PremortemReport, []model.Event, error) {
-	if unlocked == nil {
-		return PremortemReport{}, nil, missingPremortem(key, slug)
-	}
 	_, _, err := core.IssueStatus(ctx, key, core.LockedOwnerRead(tx))
 	if errors.Is(err, pgx.ErrNoRows) {
-		return PremortemReport{}, nil, missingPremortem(key, slug)
+		return PremortemReport{}, nil, &PremortemDocumentError{Missing: true, Problem: fmt.Sprintf("no issue %s holds a document %q", key, slug)}
 	}
 	if err != nil {
 		return PremortemReport{}, nil, fmt.Errorf("lock and read the issue %s: %w", key, err)
