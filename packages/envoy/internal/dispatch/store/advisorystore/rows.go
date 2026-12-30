@@ -678,12 +678,13 @@ var (
 	}
 	// No take of this registry takes MeaningVectorsOwner's key: the functions that take it run in the
 	// triggers of embeddings and in the fill's batch, meaning_vectors_fill_batch, which
-	// FillMeaningVectorsBatch calls, and a move of a project's vectors tries it in a statement of its own.
+	// FillMeaningVectorsBatch calls, and a move of a project's vectors and the owner repair each try it
+	// in a statement of their own.
 	MeaningVectorsOwner = Row{
 		Name: "meaning-vectors-owner", Key: single(extendedHash("meaning_vectors:")), Modes: Shared | Tried, Scopes: Transaction, Extent: PerEntity,
-		Guards:        "The copies in meaning_vectors of one owner's embeddings, an issue or the document, comment, message or ask whose windows they are: each writer of embeddings takes it shared before it syncs the owner's copies, and the fill and a move between two partitions try it exclusive while they copy or move the owner's vectors.",
+		Guards:        "The copies in meaning_vectors of one owner's embeddings, an issue or the document, comment, message or ask whose windows they are: each writer of embeddings takes it shared before it syncs the owner's copies, and the fill, a move between two partitions and a batch of the owner repair try it exclusive while they copy or move the owner's vectors.",
 		ChanceMeeting: chance64,
-		ReachedBy:     "A write of embeddings fires meaning_vectors_sync, which takes it shared for the row's owner, and its delete and clear statement triggers (meaning_vectors_embedding_delete_stmt, meaning_vectors_embedding_clear_stmt), which take it shared once for each owner; meaning_vectors_fill_batch, which the fill calls (FillMeaningVectorsBatch), tries it for each owner of its batch, as store's moves of a project's vectors do for theirs.",
+		ReachedBy:     "A write of embeddings fires meaning_vectors_sync, which takes it shared for the row's owner, and its delete and clear statement triggers (meaning_vectors_embedding_delete_stmt, meaning_vectors_embedding_clear_stmt), which take it shared once for each owner; meaning_vectors_fill_batch, which the fill calls (FillMeaningVectorsBatch), tries it for each owner of its batch, as store's moves of a project's vectors do for theirs and its owner repair does for its owner.",
 		KeyCapturedAt: "297b4489",
 	}
 	GitHubSnippetCache = Row{
