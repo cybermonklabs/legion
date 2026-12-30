@@ -247,11 +247,11 @@ fn catch(run: impl FnOnce() -> bool) -> bool {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_or(false)
 }
 
-/// The signals that a thread blocks, as bits.
-fn blocked(task: &Path) -> u64 {
-    let status = fs::read_to_string(task.join("status")).unwrap();
+/// The signals that a thread blocks, as bits. None where it has ended.
+fn blocked(task: &Path) -> Option<u64> {
+    let status = fs::read_to_string(task.join("status")).ok()?;
     let line = status.lines().find_map(|line| line.strip_prefix("SigBlk:")).unwrap();
-    u64::from_str_radix(line.trim(), 16).unwrap()
+    Some(u64::from_str_radix(line.trim(), 16).unwrap())
 }
 
 /// The handler of a host writes to a handle that the thread does not have.
@@ -261,17 +261,19 @@ fn no_signal_for_the_host_goes_to_the_thread_that_reads() {
     let scratch = Scratch::new();
     scratch.write("a", "a");
     let own = Path::new("/proc/thread-self");
-    let before = blocked(own);
+    let before = blocked(own).unwrap();
     assert!(World::new(scratch.path("")).answer(&file("a")).is_some());
-    assert_eq!(blocked(own), before);
+    assert_eq!(blocked(own), Some(before));
     let readers = fs::read_dir("/proc/self/task").unwrap().map(|task| task.unwrap().path());
     let readers: Vec<_> = readers
         .filter(|task| fs::read_to_string(task.join("comm")).is_ok_and(|name| name.trim() == "reads-files"))
+        // That of a test before this one ends with its thread, which can be now.
+        .filter_map(|task| blocked(&task))
         .collect();
     assert!(!readers.is_empty());
     for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGCHLD, libc::SIGWINCH, libc::SIGUSR1, libc::SIGALRM] {
         assert_eq!(before >> (signal - 1) & 1, 0, "{signal}");
-        assert!(readers.iter().all(|task| blocked(task) >> (signal - 1) & 1 == 1), "{signal}");
+        assert!(readers.iter().all(|blocks| blocks >> (signal - 1) & 1 == 1), "{signal}");
     }
 }
 
