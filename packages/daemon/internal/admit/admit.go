@@ -2230,7 +2230,6 @@ func (a *Admission) putAdmissionSlot(ctx context.Context, tx pgx.Tx, issue recor
 			return record.Slot{}, fmt.Errorf("clear the slot release of %s for what it waits on: %w", issue.Key, err)
 		}
 	}
-	a.readTaskAfterCommit(ctx, issue.Key)
 	return slot, nil
 }
 
