@@ -23,7 +23,8 @@ import (
 // there is none, once search_items_queue holds no row of the item, with the last whose committed_at
 // is. That line's committed_at less the write's is how long the keyword index took to answer it, or
 // longer: never less. An edit that commits after a batch read its item is not in that batch's row,
-// though the batch commits after it, so it pairs with a later batch.
+// though the batch commits after it, so it pairs with a later batch. A connection opened with
+// searchWriteStampsSetting off writes neither line.
 const (
 	SearchWriteCommittedLine = "dispatch: committed a searchable write"
 	SearchWriteTakenLine     = "dispatch: the keyword index took a write"

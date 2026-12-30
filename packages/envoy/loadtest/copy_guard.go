@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -123,6 +124,29 @@ func requireEveryRow(ctx context.Context, pool *store.Pool) error {
 // copySessionSetting has PostgreSQL fail a statement whose rows a policy would filter, so a session
 // that opens after requireEveryRow cannot read a part of a table either.
 const copySessionSetting = "row_security=off"
+
+func openCopyStore(ctx context.Context, dsn string) (*store.Store, error) {
+	opened, err := store.Open(ctx, dsnWithSetting(dsn, copySessionSetting))
+	if err != nil {
+		return nil, err
+	}
+	defer opened.Pool.Close()
+	return quietSearchWrites(ctx, opened)
+}
+
+// quietSearchWrites opens a second pool on database whose sessions write none of the lines that
+// store.Open has a session write for each searchable item it commits. A line names the item, by a key
+// that can be a private project's, and a copy would write one for each item of each replica.
+// store.Open sets this over the DSN's own settings, so the DSN cannot turn it off.
+func quietSearchWrites(ctx context.Context, database *store.Store) (*store.Store, error) {
+	config := database.Pool.Config()
+	config.ConnConfig.RuntimeParams["dispatch.search_write_stamps"] = "off"
+	pool, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		return nil, fmt.Errorf("open the copy's sessions: %w", err)
+	}
+	return &store.Store{Pool: store.NewPool(pool)}, nil
+}
 
 func dsnWithSetting(dsn, setting string) string {
 	switch {
