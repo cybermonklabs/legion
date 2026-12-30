@@ -29,9 +29,11 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/jws"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/openanswer"
 	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/ratelimit"
@@ -708,6 +710,12 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 		}
 		if err == nil {
 			session.Origin, err = p.platformOrigin(subjectTokenType, subjectToken)
+			openanswer.State(ctx, session.Origin.Platform())
+		}
+		// The machine is named here and not by its own decision, which comes after the trade has waited
+		// for Dispatch. An actor whose origin cannot be read is refused by admitTrade.
+		if acting, err := p.platformOrigin(tt.Actor, actor); err == nil {
+			openanswer.State(ctx, acting.Platform())
 		}
 		if p.exchange.ActorPilot != nil && tt.Actor != "" && actor["email"] == p.exchange.ActorPilot.Account {
 			return "", oauth2.ErrInvalidGrant.WithHint("The actor pilot account cannot sign a person in.")
@@ -722,6 +730,9 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 				Context: ctx, Token: form.Get("subject_token"),
 			})
 		}
+	}
+	if errors.Is(err, serviceends.ErrEnded) || errors.Is(err, serviceends.ErrUnjudged) {
+		return "", refusedEndedTrade(err)
 	}
 	if errors.Is(err, podperson.ErrClusterUnavailable) {
 		return "", oauth2.ErrTemporarilyUnavailable.WithHint("The person pods' cluster could not be asked whom this pod acts for; try again.").WithWrap(err).WithDebugError(err)

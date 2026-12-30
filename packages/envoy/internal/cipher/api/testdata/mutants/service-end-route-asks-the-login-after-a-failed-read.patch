@@ -1,0 +1,18 @@
+# service-end-route-asks-the-login-after-a-failed-read: the end route asks the login's database about its caller only where the broker's cannot be read.
+# package: ./cmd/cipherd/
+# must fail: TestTheEndRouteAcrossTwoDatabases/one-database/a-caller-that-ended-on-one-side
+# must fail: TestTheEndRouteAcrossTwoDatabases/two-databases/a-caller-that-ended-on-one-side
+--- a/packages/envoy/internal/cipher/api/handlers_nats_ends.go
++++ b/packages/envoy/internal/cipher/api/handlers_nats_ends.go
+@@ -152,8 +152,10 @@
+ 	var atBroker, atLogin error
+ 	var asking sync.WaitGroup
+ 	asking.Go(func() { atBroker = s.deps.OpenAnswers.Check(ctx, callerOrigin(verified)) })
+-	asking.Go(func() { atLogin = s.endedAtTheLogin(ctx, verified) })
+ 	asking.Wait()
++	if atBroker != nil {
++		atLogin = s.endedAtTheLogin(ctx, verified)
++	}
+ 	unread := errors.Join(atBroker, atLogin)
+ 	switch {
+ 	case errors.Is(unread, serviceends.ErrEnded):
