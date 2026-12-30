@@ -390,8 +390,11 @@ export default function ConversationTreeTab({
     focusRow(id, false);
   }, [answering, changesAnswer, focusRow, tree.rows]);
 
-  const anchor = useRef<{ id: string; top: number } | undefined>(undefined);
+  const anchor = useRef<
+    { id: string; top: number; box: HTMLElement | null; scroll: number } | undefined
+  >(undefined);
   const ownScroll = useRef<{ box: HTMLElement; top: number } | undefined>(undefined);
+  const listSeen = useRef<number | undefined>(undefined);
   const room = useRef<HTMLDivElement>(null);
   const anchorState = useRef({ itemOf, lineOf, list, selected, visible });
   anchorState.current = { itemOf, lineOf, list, selected, visible };
@@ -452,12 +455,29 @@ export default function ConversationTreeTab({
             : [...drawn.children]
                 .find((child) => child.getBoundingClientRect().bottom > 0)
                 ?.getAttribute(ROW_ATTRIBUTE);
-      const top = id == null ? undefined : placeOf(document.getElementById(rowDomId(id)));
-      anchor.current = id == null || top === undefined ? undefined : { id, top };
+      const element = id == null ? null : document.getElementById(rowDomId(id));
+      const top = placeOf(element);
+      const box = element === null ? null : scrollerOf(element);
+      anchor.current =
+        id == null || top === undefined ? undefined : { box, id, scroll: box?.scrollTop ?? 0, top };
+    },
+    waits: (): boolean => {
+      const before = anchor.current;
+      const drawn = anchorState.current.list;
+      const seen = listSeen.current;
+      if (before === undefined || drawn === null || seen === undefined) return false;
+      const element = document.getElementById(rowDomId(before.id));
+      if (element === null) return false;
+      const box = scrollerOf(element);
+      return (
+        box === before.box &&
+        (box?.scrollTop ?? 0) === before.scroll &&
+        Math.abs(drawn.getBoundingClientRect().height - seen) >= 0.5
+      );
     },
   });
   afterOwnScroll.current = keeper.current.record;
-  if (list !== null) keeper.current.record();
+  if (list !== null && !keeper.current.waits()) keeper.current.record();
   // biome-ignore lint/correctness/useExhaustiveDependencies: `list` and `shown` are the triggers: each commit that draws other rows puts the held row back at its place, which the keeper reads from refs
   useLayoutEffect(() => {
     keeper.current.hold();
@@ -467,13 +487,15 @@ export default function ConversationTreeTab({
     if (list === null) return;
     const { hold, record } = keeper.current;
     const watch = new ResizeObserver(() => {
+      listSeen.current = list.getBoundingClientRect().height;
       hold();
       record();
     });
     const scrolled = (event: Event) => {
+      const target = event.target === document ? document.scrollingElement : event.target;
+      if (!(target instanceof Node) || !target.contains(list)) return;
       const own = ownScroll.current;
       ownScroll.current = undefined;
-      const target = event.target === document ? document.scrollingElement : event.target;
       if (own !== undefined && target === own.box && own.box.scrollTop === own.top) return;
       record();
     };
@@ -481,6 +503,7 @@ export default function ConversationTreeTab({
     window.addEventListener("scroll", scrolled, { capture: true, passive: true });
     return () => {
       watch.disconnect();
+      listSeen.current = undefined;
       window.removeEventListener("scroll", scrolled, { capture: true });
     };
   }, [list]);
