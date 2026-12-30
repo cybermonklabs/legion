@@ -3,12 +3,13 @@
 # must fail: TestLiveAccountsThatDifferStayNamedWhereTheFileCannotBeRead
 --- a/packages/envoy/natsproof/natsproof.go
 +++ b/packages/envoy/natsproof/natsproof.go
-@@ -136,7 +136,7 @@
- 			now, err := hub.File(ctx)
- 			if err != nil {
- 				next.cause = beside(next.cause, fmt.Errorf("read the hub's file again: %w", err))
--				return "", standingAfter(append(readings, next)).err
-+				return "", standingAfter([]reading{next}).err
- 			}
- 			if !bytes.Equal(now, file) {
- 				return "", errors.New("natsproof: could not compare: the hub's file changed while the servers were read")
+@@ -141,6 +141,9 @@
+ 		if err != nil && !cutOff {
+ 			next.cause = beside(next.cause, fmt.Errorf("read the hub's file again: %w", err))
+ 		}
++		if err != nil {
++			readings = nil
++		}
+ 		readings = append(readings, next)
+ 		stands := standingAfter(readings)
+ 		if stands.settled && stands.err == nil {

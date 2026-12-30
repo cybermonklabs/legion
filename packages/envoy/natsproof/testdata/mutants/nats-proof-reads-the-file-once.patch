@@ -3,12 +3,12 @@
 # must fail: TestLiveAccountsAreNotComparedWithAFileThatChanges
 --- a/packages/envoy/natsproof/natsproof.go
 +++ b/packages/envoy/natsproof/natsproof.go
-@@ -138,7 +138,7 @@
- 				next.cause = beside(next.cause, fmt.Errorf("read the hub's file again: %w", err))
- 				return "", standingAfter(append(readings, next)).err
- 			}
--			if !bytes.Equal(now, file) {
-+			if len(now) == 0 {
- 				return "", errors.New("natsproof: could not compare: the hub's file changed while the servers were read")
- 			}
+@@ -135,7 +135,7 @@
+ 			next.cause = cmp.Or(readings[len(readings)-1].cause, next.cause)
  		}
+ 		now, err := hub.File(ctx)
+-		if err == nil && !bytes.Equal(now, file) {
++		if err == nil && len(now) == 0 {
+ 			return "", errors.New("natsproof: could not compare: the hub's file changed while the servers were read")
+ 		}
+ 		if err != nil && !cutOff {

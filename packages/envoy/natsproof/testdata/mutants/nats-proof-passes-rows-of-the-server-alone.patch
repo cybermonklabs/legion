@@ -3,7 +3,7 @@
 # must fail: TestLiveAccountsThatOneServerRunsOtherwiseAreFound
 --- a/packages/envoy/natsproof/readings.go
 +++ b/packages/envoy/natsproof/readings.go
-@@ -197,7 +197,6 @@
+@@ -205,7 +205,6 @@
  			r.unread[at] = true
  			causes = append(causes, fmt.Sprintf("%s account %q: %v", versioned(server), name, err))
  		case !inFile:
@@ -13,7 +13,7 @@
  			for _, kind := range slices.Sorted(maps.Keys(kinds)) {
 --- a/packages/envoy/natsproof/accounts.go
 +++ b/packages/envoy/natsproof/accounts.go
-@@ -86,7 +86,7 @@
+@@ -85,7 +85,7 @@
  	for r := range rows {
  		c := counts[r.kind]
  		c.lacking += max(want[r]-got[r], 0)

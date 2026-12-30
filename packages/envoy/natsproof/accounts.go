@@ -56,7 +56,6 @@ func accountOf(name string, raw json.RawMessage) (account, error) {
 		}
 	}
 	for source, destinations := range info.Mappings {
-		slices.SortStableFunc(destinations, func(a, b *natsserver.MapDest) int { return strings.Compare(a.Cluster, b.Cluster) })
 		if err := add("mapping", source+" ", destinations); err != nil {
 			return nil, err
 		}

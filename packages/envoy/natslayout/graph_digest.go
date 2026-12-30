@@ -27,8 +27,8 @@ type DeclaredGraph struct {
 	Options  map[string]any
 }
 
-// DeclaredGraphOf reads the graph that authConf declares, for a caller that has to know every setting
-// that a server reads from it. It refuses a file with an include or a variable.
+// DeclaredGraphOf reads the graph that authConf declares, for a caller that has to judge each row of it
+// and not the digest alone. It refuses a file with an include or a variable.
 func DeclaredGraphOf(authConf []byte) (DeclaredGraph, error) {
 	graph, _, err := parsedGraph(authConf)
 	return graph, err

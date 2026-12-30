@@ -46,8 +46,9 @@ var ErrDiffers = errors.New("natsproof: a server does not run the accounts of th
 // Hub is what a comparison reads of a hub. Servers are the names of its servers. File is the auth.conf
 // that its ConfigMap holds now. Read is the accounts of each server, as natscensus.ReadAccounts or
 // another reader of the servers gives them: every account that a server lists with every field of its
-// answer, and what the server said of itself before the first answer and after the last. Proofs is
-// the access to ProofsConfigMap, which Compare does not use.
+// answer, and what the server said of itself before the first answer and after the last. Beside an
+// error it gives what each server said of itself as far as the read got, also where ctx ended.
+// Proofs is the access to ProofsConfigMap, which Compare does not use.
 type Hub struct {
 	Servers []string
 	File    func(ctx context.Context) ([]byte, error)
@@ -92,10 +93,11 @@ var digestForm = regexp.MustCompile(`^[0-9a-f]{64}$`)
 // server that reloads has none of an account's entries for a moment. A look is a complete reading in
 // which that account of that server can be read, and nothing else changes what the looks before it
 // showed. Compare ends at the first complete reading after which no difference waits for a second look.
-// A server that names another file runs it until it names the hub's again. The refusal says all that
-// stands at the end, whatever ends it, beside why the last reading could not be compared. It is an
-// ErrDiffers where a difference counts or a server runs another file, and names apart what one look
-// alone showed.
+// A server that names another file runs it until it names the hub's again, and is refused for it also
+// while another server does not answer or hub.Read fails. The refusal says all that stands at the end,
+// whatever ends it, beside why the last reading could not be compared. Where the end of ctx cut that
+// reading off, it says so of the one before. It is an ErrDiffers where a difference counts or a server
+// runs another file, and names apart what one look alone showed.
 //
 // nats-server can read some files in more than one way, and does not show all of what it read. So
 // Compare takes only a file in the forms that the hub component renders, and a mapping to one subject or
@@ -126,29 +128,26 @@ func Compare(ctx context.Context, hub Hub) (digest string, err error) {
 	}
 	var readings []reading
 	for {
-		read, err := hub.Read(ctx)
-		if err != nil && ctx.Err() != nil && len(readings) > 0 {
-			return "", standingAfter(readings).err
+		read, failure := hub.Read(ctx)
+		next := declared.judge(hub.Servers, read, failure)
+		cutOff := failure != nil && ctx.Err() != nil
+		if cutOff && len(readings) > 0 {
+			next.cause = cmp.Or(readings[len(readings)-1].cause, next.cause)
 		}
-		next := reading{cause: fmt.Errorf("read the servers' accounts: %w", err)}
-		if err == nil {
-			next = declared.judge(hub.Servers, read)
-			now, err := hub.File(ctx)
-			if err != nil {
-				next.cause = beside(next.cause, fmt.Errorf("read the hub's file again: %w", err))
-				return "", standingAfter(append(readings, next)).err
-			}
-			if !bytes.Equal(now, file) {
-				return "", errors.New("natsproof: could not compare: the hub's file changed while the servers were read")
-			}
+		now, err := hub.File(ctx)
+		if err == nil && !bytes.Equal(now, file) {
+			return "", errors.New("natsproof: could not compare: the hub's file changed while the servers were read")
+		}
+		if err != nil && !cutOff {
+			next.cause = beside(next.cause, fmt.Errorf("read the hub's file again: %w", err))
 		}
 		readings = append(readings, next)
-		now := standingAfter(readings)
-		if now.settled && now.err == nil {
+		stands := standingAfter(readings)
+		if stands.settled && stands.err == nil {
 			return declared.digest, nil
 		}
-		if now.settled || clock.Real().Sleep(ctx, cmp.Or(hub.pause, defaultPause)) != nil || ctx.Err() != nil {
-			return "", now.err
+		if stands.settled || err != nil || clock.Real().Sleep(ctx, cmp.Or(hub.pause, defaultPause)) != nil || ctx.Err() != nil {
+			return "", stands.err
 		}
 	}
 }

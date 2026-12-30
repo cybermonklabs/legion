@@ -5,7 +5,7 @@
 --- a/packages/envoy/natsproof/forms.go
 +++ b/packages/envoy/natsproof/forms.go
 @@ -125,11 +125,9 @@
- 			o.text(where, "the name of an account", importer, nameForm)
+ 			}
  		}
  		if answer, set := row["response_type"]; set && answer != "singleton" && answer != "stream" {
 -			o.add(where + ": response_type")

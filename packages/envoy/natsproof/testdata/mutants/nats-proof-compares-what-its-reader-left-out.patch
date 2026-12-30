@@ -3,12 +3,11 @@
 # must fail: TestLiveAccountsOfAReaderWithOtherServersAreNotCompared/one_that_said_another_thing_of_itself
 --- a/packages/envoy/natsproof/readings.go
 +++ b/packages/envoy/natsproof/readings.go
-@@ -157,8 +157,6 @@
- 		case after != d.entry:
- 		case before != d.entry:
+@@ -163,7 +163,6 @@
+ 		} else if after == d.entry && before != d.entry {
  			missing(name, "took the hub's file while it was read: before its first answer it named "+fileNamed(before))
--		case !server.Before.Equal(server.After):
+ 		} else if after == d.entry && !server.Before.Equal(server.After) {
 -			missing(name, "said another thing of itself after its answers than before them")
  		}
  	}
- 	if r.complete {
+ 	if failure != nil {

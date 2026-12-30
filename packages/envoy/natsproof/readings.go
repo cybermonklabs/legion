@@ -122,16 +122,17 @@ func refusal(differing string, uncompared error) error {
 	return fmt.Errorf("%w; and could not compare: %w", differs, uncompared)
 }
 
-func (d declaration) judge(servers []string, read []natscensus.ServerAccounts) reading {
+func (d declaration) judge(servers []string, read []natscensus.ServerAccounts, failure error) reading {
 	r := reading{complete: true, files: map[string]string{}, unread: map[accountOn]bool{}}
 	var causes []string
 	missing := func(server, why string) {
 		r.complete = false
 		causes = append(causes, strconv.Quote(server)+" "+why)
 	}
-	answered := map[string]natscensus.ServerAccounts{}
+	answered, twice := map[string]natscensus.ServerAccounts{}, map[string]bool{}
 	for _, server := range read {
-		if _, twice := answered[server.Name]; twice {
+		if _, again := answered[server.Name]; again {
+			twice[server.Name] = true
 			missing(server.Name, "answered twice")
 		}
 		if !slices.Contains(servers, server.Name) {
@@ -141,25 +142,32 @@ func (d declaration) judge(servers []string, read []natscensus.ServerAccounts) r
 	}
 	for _, name := range servers {
 		server, ok := answered[name]
-		before, after := server.Before.Metadata[natslayout.FileEntryKey], server.After.Metadata[natslayout.FileEntryKey]
-		if !ok || server.Before.ID == "" || server.After.ID == "" {
-			missing(name, map[bool]string{true: "gave no id", false: "did not answer"}[ok])
+		switch {
+		case !ok:
+			missing(name, "did not answer")
+			continue
+		case server.Before.ID == "" || server.After.ID == "":
+			missing(name, "gave no id")
+			continue
+		case twice[name]:
 			continue
 		}
+		before, after := server.Before.Metadata[natslayout.FileEntryKey], server.After.Metadata[natslayout.FileEntryKey]
 		r.files[name] = ""
 		if after != d.entry {
 			r.complete = false
 			r.files[name] = fmt.Sprintf("%s runs another file: it named %s, then %s, and the hub's file is %s", versioned(server), fileNamed(before), fileNamed(after), fileNamed(d.entry))
 		}
-		switch {
-		case server.Before.ID != server.After.ID:
+		if server.Before.ID != server.After.ID {
 			missing(name, "started anew between two of its answers")
-		case after != d.entry:
-		case before != d.entry:
+		} else if after == d.entry && before != d.entry {
 			missing(name, "took the hub's file while it was read: before its first answer it named "+fileNamed(before))
-		case !server.Before.Equal(server.After):
+		} else if after == d.entry && !server.Before.Equal(server.After) {
 			missing(name, "said another thing of itself after its answers than before them")
 		}
+	}
+	if failure != nil {
+		return reading{files: r.files, cause: fmt.Errorf("read the servers' accounts: %w", failure)}
 	}
 	if r.complete {
 		for _, name := range servers {

@@ -4,7 +4,7 @@
 # must fail: TestLiveAccountsOfAFileOfAnotherFormAreNotCompared/a_jetstream_that_is_true
 --- a/packages/envoy/natsproof/forms.go
 +++ b/packages/envoy/natsproof/forms.go
-@@ -54,7 +54,6 @@
+@@ -51,7 +51,6 @@
  		}
  		others.keys(at, account, "exports", "imports", "jetstream", "mappings", "users")
  		if stream, set := account["jetstream"]; set && stream != "enabled" {

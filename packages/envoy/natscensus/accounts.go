@@ -42,6 +42,10 @@ type ServerAccounts struct {
 // declared server that does not answer or answers twice, an answer from a server that is not declared,
 // and one about another account than the one asked for.
 //
+// Beside a refusal, and beside the end of ctx, it gives what each declared server said of itself as
+// far as the read got, without its accounts: Before is its first answer and After the last that is
+// known. It gives nothing of a server that did not answer at all, or that answered twice.
+//
 // It asks three times, each time waiting out o.Wait: every server's account list, then every listed
 // account of every server at the same time, then the lists again.
 func ReadAccounts(ctx context.Context, nc *nats.Conn, o Options) ([]ServerAccounts, error) {
@@ -51,30 +55,48 @@ func ReadAccounts(ctx context.Context, nc *nats.Conn, o Options) ([]ServerAccoun
 	}
 	r := reader{nc: nc, o: o, anyAccount: true}
 	first, err := r.accountLists(ctx)
+	read, errs := make([]ServerAccounts, len(o.Servers)), make([]error, len(o.Servers))
+	for i, server := range o.Servers {
+		if p, ok := first[server]; ok && !p.twice {
+			read[i] = ServerAccounts{Name: server, Before: p.identity, After: p.identity}
+		}
+	}
 	if err != nil {
-		return nil, err
+		return withoutAccounts(read), err
 	}
 	r.o.seam.beforeEveryAccount()
-	read, errs := make([]ServerAccounts, len(o.Servers)), make([]error, len(o.Servers))
 	var asks sync.WaitGroup
 	for i, server := range o.Servers {
 		asks.Go(func() { read[i], errs[i] = r.details(ctx, server, first[server]) })
 	}
 	asks.Wait()
 	if err := refusalOf(errs); err != nil {
-		return nil, err
+		return withoutAccounts(read), err
 	}
 	r.o.seam.beforeLastList()
 	last, err := r.accountLists(ctx)
-	if err != nil {
-		return nil, err
-	}
 	for i := range read {
-		if server := &read[i]; server.After.Equal(server.Before) {
-			server.After = last[server.Name].identity
+		switch p, ok := last[read[i].Name]; {
+		case p.twice:
+			read[i] = ServerAccounts{}
+		case ok && read[i].After.Equal(read[i].Before):
+			read[i].After = p.identity
 		}
 	}
+	if err != nil {
+		return withoutAccounts(read), err
+	}
 	return read, nil
+}
+
+func withoutAccounts(read []ServerAccounts) []ServerAccounts {
+	var heard []ServerAccounts
+	for _, server := range read {
+		if server.Accounts = nil; server.Name != "" {
+			heard = append(heard, server)
+		}
+	}
+	return heard
 }
 
 func refusalOf(errs []error) error {
@@ -104,10 +126,10 @@ func (r reader) details(ctx context.Context, server string, p pass) (ServerAccou
 		read.Accounts[account] = detail
 		return nil
 	})
-	if err != nil {
+	if _, twice := errors.AsType[repeated](err); twice {
 		return ServerAccounts{}, err
 	}
-	return read, nil
+	return read, err
 }
 
 func (a answer) identity() ServerIdentity {

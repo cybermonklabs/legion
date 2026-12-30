@@ -3,7 +3,6 @@ package natsproof
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"maps"
 	"slices"
 	"strconv"
@@ -29,6 +28,10 @@ const (
 	failed        = "!"
 )
 
+func failedReading(states string) (said string, failure bool) {
+	return strings.CutPrefix(states, failed)
+}
+
 type moments struct {
 	declared declaration
 	raw      map[string]json.RawMessage
@@ -39,12 +42,13 @@ func (m *moments) reading(t *testing.T, states string) reading {
 	if one, ok := m.byState[states]; ok {
 		return one
 	}
-	if states == failed {
-		m.byState[states] = reading{cause: fmt.Errorf("read the servers' accounts: %w", natscensus.ErrServerSilent)}
-		return m.byState[states]
+	said, failing := failedReading(states)
+	var failure error
+	if failing {
+		failure = natscensus.ErrServerSilent
 	}
 	var servers []natscensus.ServerAccounts
-	for i, state := range states {
+	for i, state := range said {
 		if state == silent {
 			continue
 		}
@@ -72,14 +76,14 @@ func (m *moments) reading(t *testing.T, states string) reading {
 		}
 		servers = append(servers, server)
 	}
-	m.byState[states] = m.declared.judge(serverNames, servers)
+	m.byState[states] = m.declared.judge(serverNames, servers, failure)
 	return m.byState[states]
 }
 
 var serverNames = []string{"n1", "n2"}
 
 func complete(states string) bool {
-	return states != failed && !strings.ContainsAny(states, string([]rune{otherFile, silent, newStart, tookTheFile}))
+	return !strings.ContainsAny(states, failed+string([]rune{otherFile, silent, newStart, tookTheFile}))
 }
 
 func (m *moments) requireStanding(t *testing.T, sequence []string) {
@@ -118,15 +122,16 @@ func (m *moments) requireStanding(t *testing.T, sequence []string) {
 			named, waits = named || before && shown, waits || shown && !before
 		}
 		for _, states := range slices.Backward(sequence) {
-			if states == failed || states[i] == silent {
+			said, _ := failedReading(states)
+			if said[i] == silent {
 				continue
 			}
-			other := states[i] == otherFile
+			other := said[i] == otherFile
 			same(other, saidOf(differs, label, "runs another file"), "it names another file where the server named one last", server)
 			named = named || other
 			break
 		}
-		if last == failed {
+		if _, failing := failedReading(last); failing {
 			same(true, strings.Contains(uncompared, "read the servers' accounts"), "it names the error of the last reading", "")
 			continue
 		}
@@ -151,10 +156,10 @@ func saidOf(text, label, what string) bool {
 	return false
 }
 
-// What stands is held against the whole sequence of readings: every one of up to two readings of two
-// servers in any state, and the longer ones over the states that can change what stands. A look at an
-// account of a server is a complete reading in which that account of that server can be read. The two
-// servers are alike, so the first reading has each pair of states in one order.
+// What stands is held against the whole sequence of readings: every one of up to three readings of two
+// servers in any state, also where the reader failed, and those of four over the states that can change
+// what stands. A look at an account of a server is a complete reading in which that account of that
+// server can be read. The two servers are alike, so the first reading has each pair of states in one order.
 func TestLiveAccountsStandAfterEverySequenceOfReadings(t *testing.T) {
 	t.Parallel()
 	file, err := natslayout.WithFileEntry("example-config", []byte("accounts {\n  A {}\n  B {}\n  C {}\n}\n"))
@@ -164,21 +169,23 @@ func TestLiveAccountsStandAfterEverySequenceOfReadings(t *testing.T) {
 	declared, err := declarationOf(file)
 	require.NoError(t, err)
 	m := &moments{declared: declared, raw: raw, byState: map[string]reading{}}
-	for longest, states := range map[int][]byte{
-		2: {right, lacksA, lacksB, unreadA, lacksAUnreadC, otherFile, silent, newStart, tookTheFile},
-		3: {right, lacksA, lacksB, unreadA, lacksAUnreadC, otherFile, silent, tookTheFile},
-		4: {right, lacksA, unreadA, silent},
-	} {
-		one := []string{failed}
+	pairs := func(before string, states []byte) (pairs []string) {
 		for _, first := range states {
 			for _, second := range states {
-				one = append(one, string([]byte{first, second}))
+				pairs = append(pairs, before+string([]byte{first, second}))
 			}
 		}
+		return pairs
+	}
+	for longest, one := range map[int][]string{
+		3: append(pairs("", []byte{right, lacksA, lacksB, unreadA, lacksAUnreadC, otherFile, silent, newStart, tookTheFile}),
+			pairs(failed, []byte{right, otherFile, silent})...),
+		4: append(pairs("", []byte{right, lacksA, unreadA, silent}), failed+string([]byte{silent, silent})),
+	} {
 		var after func(sequence []string)
 		after = func(sequence []string) {
 			for _, states := range one {
-				if len(sequence) == 0 && states != failed && states[0] > states[1] {
+				if said, _ := failedReading(states); len(sequence) == 0 && said[0] > said[1] {
 					continue
 				}
 				next := append(slices.Clone(sequence), states)

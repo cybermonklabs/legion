@@ -128,6 +128,10 @@ type silent struct{ error }
 
 func (s silent) Unwrap() []error { return []error{s.error, ErrServerSilent} }
 
+type repeated struct{ error }
+
+func (r repeated) Unwrap() error { return r.error }
+
 var errRestarted = errors.New("the pass starts again")
 
 // Read is the census of the servers o declares, read on nc, a connection in the system account
@@ -200,20 +204,19 @@ type reader struct {
 type pass struct {
 	identity ServerIdentity
 	accounts []string
+	twice    bool
 }
 
 func (r reader) accountLists(ctx context.Context) (map[string]pass, error) {
 	raws, err := r.ask(ctx, "", natsgrant.HoldCensusAccountz, struct{}{})
-	if err != nil {
-		return nil, err
-	}
 	passes := make(map[string]pass, len(raws))
 	answered := make([]string, 0, len(raws))
 	var problems []string
 	for _, raw := range raws {
-		a, err := decodeAnswer(raw)
-		if err != nil {
-			return nil, err
+		a, malformed := decodeAnswer(raw)
+		if malformed != nil {
+			err = cmp.Or(err, malformed)
+			continue
 		}
 		name := a.Server.Name
 		answered = append(answered, name)
@@ -221,15 +224,17 @@ func (r reader) accountLists(ctx context.Context) (map[string]pass, error) {
 			problems = append(problems, strconv.Quote(name)+" is no declared server")
 			continue
 		}
-		if _, twice := passes[name]; twice {
+		if _, again := passes[name]; again {
 			problems = append(problems, strconv.Quote(name)+" answered twice")
+			passes[name] = pass{twice: true}
 			continue
 		}
-		accounts, err := decodeAccountList(a)
-		if err != nil {
-			return nil, err
-		}
+		accounts, malformed := decodeAccountList(a)
+		err = cmp.Or(err, malformed)
 		passes[name] = pass{identity: a.identity(), accounts: accounts}
+	}
+	if err != nil {
+		return passes, err
 	}
 	loud := len(problems) > 0
 	for _, server := range r.o.Servers {
@@ -239,7 +244,7 @@ func (r reader) accountLists(ctx context.Context) (map[string]pass, error) {
 			problems = append(problems, strconv.Quote(server)+" did not answer")
 		case !loud:
 			if err := r.undeclared(server, p.accounts); err != nil {
-				return nil, err
+				return passes, err
 			}
 		}
 	}
@@ -248,9 +253,9 @@ func (r reader) accountLists(ctx context.Context) (map[string]pass, error) {
 		err := fmt.Errorf("%w: the account list was answered by %s of the declared %s: %s",
 			ErrPartial, quoted(answered), quoted(r.o.Servers), strings.Join(problems, "; "))
 		if loud {
-			return nil, err
+			return passes, err
 		}
-		return nil, silent{err}
+		return passes, silent{err}
 	}
 	return passes, nil
 }
@@ -377,20 +382,25 @@ func (r reader) eachAccount(ctx context.Context, server string, accounts []strin
 		})
 	}
 	asks.Wait()
-	var quiet error
+	var quiet, loud error
+	twice := false
 	for i, account := range accounts {
-		if errors.Is(errs[i], ErrServerSilent) {
-			quiet = cmp.Or(quiet, errs[i])
-			continue
+		if _, again := errors.AsType[repeated](errs[i]); again {
+			twice = true
 		}
-		if errs[i] != nil {
-			return errs[i]
-		}
-		if err := take(account, answers[i]); err != nil {
-			return err
+		switch err := errs[i]; {
+		case errors.Is(err, ErrServerSilent):
+			quiet = cmp.Or(quiet, err)
+		case err != nil:
+			loud = cmp.Or(loud, err)
+		default:
+			loud = cmp.Or(loud, take(account, answers[i]))
 		}
 	}
-	return quiet
+	if twice {
+		return repeated{loud}
+	}
+	return cmp.Or(loud, quiet)
 }
 
 func restartedAs(server, id, began string) error {
@@ -419,7 +429,7 @@ func (r reader) one(ctx context.Context, server, subject string, body any) (answ
 	case 0:
 		return answer{}, silent{fmt.Errorf("%w: %q did not answer %s", ErrPartial, server, subject)}
 	}
-	return answer{}, fmt.Errorf("%w: %q answered %s %d times", ErrPartial, server, subject, len(answers))
+	return answer{}, repeated{fmt.Errorf("%w: %q answered %s %d times", ErrPartial, server, subject, len(answers))}
 }
 
 func (r reader) ask(ctx context.Context, server, subject string, body any) ([][]byte, error) {
@@ -436,30 +446,27 @@ func (r reader) ask(ctx context.Context, server, subject string, body any) ([][]
 	if err := r.nc.PublishRequest(subject, inbox, data); err != nil {
 		return nil, fmt.Errorf("natscensus: send %s: %w", subject, err)
 	}
-	answers, err := r.listen(ctx, sub, subject)
+	answers, err := r.listen(ctx, sub, subject, nil)
 	for err == nil && r.o.seam.owed(server, subject, len(answers)) {
-		var more [][]byte
-		more, err = r.listen(ctx, sub, subject)
-		answers = append(answers, more...)
+		answers, err = r.listen(ctx, sub, subject, answers)
 	}
 	return answers, err
 }
 
-func (r reader) listen(ctx context.Context, sub *nats.Subscription, subject string) ([][]byte, error) {
+func (r reader) listen(ctx context.Context, sub *nats.Subscription, subject string, answers [][]byte) ([][]byte, error) {
 	wait, cancel := context.WithTimeout(ctx, r.o.Wait)
 	defer cancel()
-	var answers [][]byte
 	for {
 		msg, err := sub.NextMsgWithContext(wait)
 		switch {
 		case err == nil:
 			answers = append(answers, msg.Data)
 		case ctx.Err() != nil:
-			return nil, fmt.Errorf("natscensus: %s: %w", subject, ctx.Err())
+			return answers, fmt.Errorf("natscensus: %s: %w", subject, ctx.Err())
 		case wait.Err() != nil:
 			return answers, nil
 		default:
-			return nil, fmt.Errorf("natscensus: the answers to %s: %w", subject, err)
+			return answers, fmt.Errorf("natscensus: the answers to %s: %w", subject, err)
 		}
 	}
 }

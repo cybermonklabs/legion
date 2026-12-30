@@ -4,12 +4,12 @@
 # must fail: TestLiveAccountsThatDifferAreReadOnceMore
 --- a/packages/envoy/natsproof/natsproof.go
 +++ b/packages/envoy/natsproof/natsproof.go
-@@ -147,7 +147,7 @@
- 		if now.settled && now.err == nil {
+@@ -146,7 +146,7 @@
+ 		if stands.settled && stands.err == nil {
  			return declared.digest, nil
  		}
--		if now.settled || clock.Real().Sleep(ctx, cmp.Or(hub.pause, defaultPause)) != nil || ctx.Err() != nil {
-+		if len(readings) > 0 || clock.Real().Sleep(ctx, cmp.Or(hub.pause, defaultPause)) != nil || ctx.Err() != nil {
- 			return "", now.err
+-		if stands.settled || err != nil || clock.Real().Sleep(ctx, cmp.Or(hub.pause, defaultPause)) != nil || ctx.Err() != nil {
++		if len(readings) > 0 || err != nil || clock.Real().Sleep(ctx, cmp.Or(hub.pause, defaultPause)) != nil || ctx.Err() != nil {
+ 			return "", stands.err
  		}
  	}

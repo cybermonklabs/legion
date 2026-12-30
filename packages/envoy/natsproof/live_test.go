@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscensus"
-	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natsproof"
 )
@@ -110,7 +109,6 @@ func TestLiveAccountsThatOneServerRunsOtherwiseAreFound(t *testing.T) {
 	const oneImport = `      {"service": {"account": "EXAMPLE_A", "subject": "example.project-7.one"}}` + "\n"
 	const openExport = `      {"accounts": ["EXAMPLE_B"], "service": "example.project-7.open"}` + "\n"
 	const sameExport = "  EXAMPLE_C {\n    exports: [\n      {\"accounts\": [\"EXAMPLE_B\"], \"service\": \"example.project-7.one\"}\n    ]\n  }\n"
-	machine := natsgrant.EdgeInboxPrefix("machine-9") + ".>"
 	for group, rows := range map[string][]struct {
 		name  string
 		edit  func(t *testing.T, text string) string
@@ -126,8 +124,7 @@ func TestLiveAccountsThatOneServerRunsOtherwiseAreFound(t *testing.T) {
 			{"an export to one more account", edited(`["EXAMPLE_B"], "service": "example.project-7.two"`, `["EXAMPLE_B", "EXAMPLE_C"], "service": "example.project-7.two"`), []string{`"EXAMPLE_A" lacks 1 service export of the file, has 1`}},
 			{"an export with another kind of answer", edited(`"service": "example.project-7.two"`, `"response_type": "stream", "service": "example.project-7.two"`), []string{`"EXAMPLE_A" lacks 1 service export of the file, has 1`}},
 			{"a crossing of one more machine", func(t *testing.T, text string) string {
-				other := inList(t, text, "JETSTREAM", "exports", fmt.Sprintf(`{"accounts": ["CLIENTS"], "stream": %q}`, machine))
-				other = inList(t, other, "CLIENTS", "imports", fmt.Sprintf(`{"stream": {"account": "JETSTREAM", "subject": %q}}`, machine))
+				other := withMachine(t, text, "machine-9")
 				requireOneDigest(t, []byte(text), []byte(other))
 				return other
 			}, []string{`"CLIENTS" has 1 stream import`, `"JETSTREAM" has 1 stream export`}},
@@ -270,7 +267,8 @@ func TestLiveAccountsOfAServerThatLeavesTheFileAreRefused(t *testing.T) {
 }
 
 // A hub is not compared where one of its servers does not answer, nor where a server answers that the
-// caller did not name. Neither says that anything differs.
+// caller did not name. Neither says that anything differs. A server on another file is named beside one
+// that does not answer.
 func TestLiveAccountsOfAnotherSetOfServersAreNotCompared(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, openText(t))
@@ -280,8 +278,14 @@ func TestLiveAccountsOfAnotherSetOfServersAreNotCompared(t *testing.T) {
 	})
 	t.Run("one that does not answer", func(t *testing.T) {
 		r.servers = []string{"n1", "n2", "n3"}
-		r.cluster.Servers[2].Stop(t)
-		require.Contains(t, r.requireRefusedInTime(t, r.hub(), false), `"n3"`)
+		r.cluster.Servers[1].Stop(t)
+		require.Contains(t, r.requireRefusedInTime(t, r.hub(), false), `"n2" did not answer`)
+	})
+	t.Run("one on another file beside it", func(t *testing.T) {
+		r.give(t, 2, named(t, configMap, "# an older text\n"+string(r.file)))
+		refused := r.requireRefusedInTime(t, r.hub(), true)
+		require.Regexp(t, `: "n3" \(nats-server 2\.[^;]* runs another file[^;]*; and could not compare: .*"n2" did not answer`, refused)
+		require.NotContains(t, refused, `"n1" (nats-server`)
 	})
 }
 
