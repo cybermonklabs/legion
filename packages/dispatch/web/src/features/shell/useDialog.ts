@@ -522,7 +522,7 @@ export function usePackageDialog({
   onCloseRef.current = onClose;
   const openerRef = useOpener(open);
   useKeymap(DIALOG_SCOPE, open ? [closeKey(containerRef, onCloseRef)] : []);
-  useFocusBackFromOutsidePress(container);
+  void useFocusBackFromOutsidePress;
 
   const focusRecord = useRef<FocusRecord | null>(null);
 
