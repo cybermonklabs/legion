@@ -48,8 +48,20 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: machineIDSetting, Required: "no",
 			Description: "The machine id that keys Dispatch's NATS grant: the id of the secrets broker's `BROKER_NATS_SERVICES` entry `dispatch/<machine id>` or of the hub's static Dispatch user. The outbox's own NATS connection takes its inbox under `_INBOX_envoy.dispatch.<machine id>.outbox`, which that grant alone admits, so the id must be the grant's: under another, the server refuses the outbox's subscriptions and Dispatch reports itself not ready and sends no event." +
 				" Unset, the outbox's connection takes its answers under `_INBOX.`, which Dispatch's grant admits too and where a session can publish, so the outbox sends one publish at a time and no fast batch, whatever `" + outboxLaneWindowSetting + "` says; Dispatch logs one Warn line at startup, and `/healthz` reports `outbox_one_at_a_time` true." +
-				" A value that holds a wildcard, a space, a percent sign, a double quote, a character that does not print, such as a control character or U+200B, or a byte that is not UTF-8, or that makes a durable name `listener-<machine id>` over NATS's 255-byte limit, refuses startup."},
+				" A value that holds a wildcard, a space, a percent sign, a double quote, a character that does not print, such as a control character or U+200B, or a byte that is not UTF-8, or that makes a durable name `listener-<machine id>` over NATS's 255-byte limit, refuses startup." +
+				" At `" + roleDeliverySetting + "=" + roleDeliveryService + "` the id is required and is that of the broker's entry: Dispatch asks the role service on `envoy.roles.v1.send.dispatch.<machine id>` and takes the answers under `_INBOX_envoy.dispatch.<machine id>.roles`." +
+				" The role service takes no dot in it, so an unset id or one with a dot then refuses startup, `config check` and `migrate`."},
+		{Name: roleDeliverySetting, Default: "`" + roleDeliveryListener + "`", Required: "no",
+			Description: "How Dispatch sends a comment, a message or an event to a role: `listener` through the Envoy listener and the notification stream, or `service` through Envoy's role service, on a NATS connection of its own. `service` needs `ENVOY_MACHINE_ID`, and it refuses startup beside `DISPATCH_NATS_DISABLED=1`." +
+				" At `service` a message that the role service does not take waits and is tried again; it never goes to the listener instead. " +
+				"Dispatch then logs `dispatch outbox: role sends wait`, and at ERROR `dispatch outbox: role sends are not taken`, with its reason: for a right that the deployment lacks at once, and for a service that does not answer after five minutes. " +
+				"Any other value refuses startup, `config check` and `migrate`."},
 	},
 })
 
-const machineIDSetting = "ENVOY_MACHINE_ID"
+const (
+	machineIDSetting     = "ENVOY_MACHINE_ID"
+	roleDeliverySetting  = "DISPATCH_ROLE_DELIVERY"
+	roleDeliveryListener = "listener"
+	roleDeliveryService  = "service"
+)
