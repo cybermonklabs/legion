@@ -1,3 +1,11 @@
+import {
+  ISSUE_LABEL_MAX,
+  ISSUE_TITLE_MAX,
+  MAX_ISSUE_ADVANCES,
+  MAX_ISSUE_BLOCKERS,
+  MAX_ISSUE_COMPONENTS,
+  MAX_ISSUE_LABELS,
+} from "@legion/contracts/dispatch-api-constants";
 import { parseGitHubRepository } from "@legion/contracts/github-repository-names";
 import { PROPERTY_LABELS } from "../../issue-page/property-labels";
 import { issueStatuses } from "../../project/board-model";
@@ -45,30 +53,47 @@ const DATE = /^\d{4}-\d{2}-\d{2}$/u;
 const ROUTE = /^(role|session):\S+$/u;
 const ISSUE_KEY_WORDS = "Write each issue as a key, such as DEMO-12.";
 const COMPONENT_MODES: readonly string[] = ["inherit", "explicit", "none"];
-const COMPONENTS_MAX = 50;
 const COMPONENT_FIELDS = ["components", "components_mode", "components_reason"] as const;
 
-function issueKeys(words: string): string | undefined {
-  return listOf(words).every((key) => KEY.test(key)) ? undefined : ISSUE_KEY_WORDS;
+function blockerKeys(words: string, row: PlanRow): string | undefined {
+  const keys = listOf(words);
+  if (!keys.every((key) => KEY.test(key))) return ISSUE_KEY_WORDS;
+  const held =
+    row.tool === "dispatch_issue_blocker_add"
+      ? union(strings(valuesOf(row.before).blocked_by) ?? [], keys)
+      : keys;
+  return held.length > MAX_ISSUE_BLOCKERS
+    ? `An issue has at most ${MAX_ISSUE_BLOCKERS} blockers.`
+    : undefined;
 }
 
 function labelWords(words: string): string | undefined {
   const labels = listOf(words);
-  if (labels.length > 20) return "A row takes at most 20 labels.";
-  return labels.some((label) => label.length > 40)
-    ? "A label has at most 40 characters."
+  if (labels.length > MAX_ISSUE_LABELS) return `A row takes at most ${MAX_ISSUE_LABELS} labels.`;
+  return labels.some((label) => label.length > ISSUE_LABEL_MAX)
+    ? `A label has at most ${ISSUE_LABEL_MAX} characters.`
     : undefined;
 }
 
 const SHAPES: ReadonlyArray<readonly [string, Shape]> = [
-  ["title", { kind: "text", label: PROPERTY_LABELS.title }],
+  [
+    "title",
+    {
+      check: (words) =>
+        words.length > ISSUE_TITLE_MAX
+          ? `A title has at most ${ISSUE_TITLE_MAX.toLocaleString("en-US")} characters.`
+          : undefined,
+      kind: "text",
+      label: PROPERTY_LABELS.title,
+    },
+  ],
   ["status", { kind: "status", label: PROPERTY_LABELS.status }],
   ["reason", { kind: "text", label: "Reason" }],
   ["priority", { kind: "priority", label: PROPERTY_LABELS.priority }],
   ["assignee", { kind: "assignee", label: PROPERTY_LABELS.assignee }],
   ["labels", { check: labelWords, kind: "list", label: PROPERTY_LABELS.labels }],
   ["labels_add", { check: labelWords, kind: "list", label: "Labels to add" }],
-  ["blocked_by", { check: issueKeys, kind: "list", label: PROPERTY_LABELS.blocked_by }],
+  ["blocked_by", { check: blockerKeys, kind: "list", label: PROPERTY_LABELS.blocked_by }],
   [
     "parent",
     {
@@ -107,7 +132,17 @@ const SHAPES: ReadonlyArray<readonly [string, Shape]> = [
     },
   ],
   ["components", { kind: "list", label: PROPERTY_LABELS.components }],
-  ["advances", { kind: "list", label: PROPERTY_LABELS.advances }],
+  [
+    "advances",
+    {
+      check: (words) =>
+        listOf(words).length > MAX_ISSUE_ADVANCES
+          ? `An issue advances at most ${MAX_ISSUE_ADVANCES} priorities.`
+          : undefined,
+      kind: "list",
+      label: PROPERTY_LABELS.advances,
+    },
+  ],
   ["external_links", { kind: "list", label: PROPERTY_LABELS.external_links }],
   ["remove_external_link", { kind: "text", label: "Link to remove" }],
   [
@@ -337,8 +372,8 @@ function componentsParsed(was: Components, edits: FieldEdits | undefined): Compo
   }
   const ids = listOf(edits?.components ?? was.ids.join(", "));
   if (ids.length === 0) return { field: "components", refusal: EMPTY_WORDS.components ?? "" };
-  return ids.length > COMPONENTS_MAX
-    ? { field: "components", refusal: `A row takes at most ${COMPONENTS_MAX} components.` }
+  return ids.length > MAX_ISSUE_COMPONENTS
+    ? { field: "components", refusal: `A row takes at most ${MAX_ISSUE_COMPONENTS} components.` }
     : { value: { ids, mode } };
 }
 

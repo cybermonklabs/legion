@@ -238,3 +238,53 @@ test("a components edit the server would refuse holds the approval", () => {
   );
   expect(editedArguments(none, { components_reason: "" })).toBeUndefined();
 });
+
+function keys(count: number, from = 1): string {
+  return Array.from({ length: count }, (_, at) => `DEMO-${at + from}`).join(", ");
+}
+
+test("a title holds at most 1,000 characters, counted as the server counts them", () => {
+  const titled = planRow(12, {
+    arguments: { issue: "DEMO-15", title: "Parse footnotes" },
+    tool: "dispatch_issue_update",
+  });
+  expect(editHeld(titled, { title: "a".repeat(1000) })).toBeUndefined();
+  expect(editHeld(titled, { title: "a".repeat(1001) })).toBe(
+    "A title has at most 1,000 characters."
+  );
+  expect(editHeld(titled, { title: "\u{1F600}".repeat(501) })).toBe(
+    "A title has at most 1,000 characters."
+  );
+  expect(editedArguments(titled, { title: "a".repeat(1001) })).toBeUndefined();
+});
+
+test("an issue holds at most 20 blockers, counting the ones it already has", () => {
+  const blocked = planRow(13, {
+    arguments: { blocked_by: ["DEMO-3"], issue: "DEMO-15" },
+    tool: "dispatch_issue_update",
+  });
+  expect(editHeld(blocked, { blocked_by: keys(20) })).toBeUndefined();
+  expect(editHeld(blocked, { blocked_by: keys(21) })).toBe("An issue has at most 20 blockers.");
+  const added = planRow(14, {
+    arguments: { blocked_by: ["DEMO-30"], issue: "DEMO-15" },
+    before: { blocked_by: keys(19, 100).split(", ") },
+    tool: "dispatch_issue_blocker_add",
+  });
+  expect(editHeld(added, { blocked_by: "DEMO-30, DEMO-100" })).toBeUndefined();
+  expect(editHeld(added, { blocked_by: "DEMO-30, DEMO-31" })).toBe(
+    "An issue has at most 20 blockers."
+  );
+});
+
+test("an issue advances at most 20 priorities", () => {
+  const advancing = planRow(15, {
+    arguments: { advances: ["ship-1"], issue: "DEMO-15" },
+    tool: "dispatch_issue_update",
+  });
+  const priorities = (count: number) =>
+    Array.from({ length: count }, (_, at) => `ship-${at + 1}`).join(", ");
+  expect(editHeld(advancing, { advances: priorities(20) })).toBeUndefined();
+  expect(editHeld(advancing, { advances: priorities(21) })).toBe(
+    "An issue advances at most 20 priorities."
+  );
+});
