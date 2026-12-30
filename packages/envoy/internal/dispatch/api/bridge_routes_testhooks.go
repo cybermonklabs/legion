@@ -10,6 +10,8 @@ import (
 	"github.com/swaggest/openapi-go/openapi31"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/github"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // What the tests of routes alone borrow of this package's private parts. Each goes when the code it
@@ -142,6 +144,8 @@ type ReadWritesForTest = readWrites
 
 type ReferenceRowV2ForTest = referenceRowV2
 
+var RegisterGitHubSnippetWaitSecondsForTest = registerGitHubSnippetWaitSeconds
+
 var RenderV2OpenAPIDocumentForTest = renderV2OpenAPIDocument
 
 var ReportMisnamedAbsentForTest = reportMisnamedAbsent
@@ -194,6 +198,10 @@ func ServerGetMeV2FuncForTest(v *server) func(w http.ResponseWriter, r *http.Req
 	return v.getMeV2
 }
 
+func ServerGitHubSnippetWaitSecondsForTest(v *server) **metrics.FixedHistogram {
+	return &v.GitHubSnippetWaitSeconds
+}
+
 var ServerGoingPlanBackendForTest = (*server).GoingPlanBackend
 
 var ServerJudgeCallerRuleForTest = (*server).judgeCallerRule
@@ -223,6 +231,10 @@ var ServerServedOpenAPIRoutesForTest = (*server).servedOpenAPIRoutes
 var ServerSettleRequestKeyForTest = (*server).settleRequestKey
 
 var ServerThroughLayersForTest = (*server).throughLayers
+
+var ServerTimeGitHubSnippetWaitForTest = func(apiMoveServer *server, arg0 string) func() {
+	return (&github.Server{Server: apiMoveServer.Server}).TimeGitHubSnippetWait(arg0)
+}
 
 func ServerUndecidableWritesFuncForTest(v *server) func(routes []core.ApiRoute) []string {
 	return v.undecidableWrites

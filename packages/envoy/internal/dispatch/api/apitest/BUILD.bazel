@@ -325,6 +325,7 @@ go_library(
         "message_publish_cutoff.go",
         "message_replay_release1.go",
         "messages.go",
+        "metrics_github.go",
         "move_resolvers.go",
         "multipart.go",
         "named_person_restricted.go",

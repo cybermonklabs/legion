@@ -11,6 +11,7 @@ go_library(
         "github_snippet_authority.go",
         "github_snippet_eviction.go",
         "github_test_hooks.go",
+        "metrics_github.go",
         "route_api_v1_github_app-installation_{owner}_{repo}+get.go",
         "route_api_v1_github_~test_age+post.go",
         "route_api_v1_github_~test_authority+get.go",

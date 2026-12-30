@@ -19,13 +19,9 @@ const AskReadersForTest = askReaders
 
 const AuthHeaderForTest = authHeader
 
-func AuthTimeCredentialForTest(v *AuthTime) authCredential { return v.credential }
-
 type AuthTimeFieldsForTest struct {
 	Seconds *metrics.Histogram
 }
-
-type AuthTimeKeyForTest = AuthTimeKey
 
 var AuthTimeNameForTest = (*AuthTime).Name
 

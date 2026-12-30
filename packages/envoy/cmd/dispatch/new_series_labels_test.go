@@ -53,7 +53,7 @@ var newSeries = map[string]bool{
 	"envoy_dispatch_db_sizes_read_at_seconds":      false,
 }
 
-var newSeriesLabels = []string{"type", "destination", "kind", "channel", "event", "projection", "outcome", "result", "table", "index"}
+var newSeriesLabels = []string{"type", "destination", "kind", "channel", "event", "projection", "outcome", "result", "table", "index", "operation"}
 
 type labelScale struct{ projects, issues, sessions, roles, people int }
 
