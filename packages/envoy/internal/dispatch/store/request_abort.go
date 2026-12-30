@@ -145,9 +145,6 @@ type requestAbort struct {
 	counts *cancelCounts
 	mu     sync.Mutex
 	cancel *sentCancel
-
-	statements int
-	cached     int
 }
 
 type sentCancel struct {
@@ -205,7 +202,7 @@ func (a *requestAbort) HandleUnwatchAfterCancel() {
 	outcome := a.outcomeOf(cancel)
 	a.counts.dropped[outcome].Add(1)
 	switch {
-	case outcome == DroppedKept:
+	case outcome == droppedKept:
 		a.keep()
 	case a.pgConn.IsClosed(), a.socket.metDeadline.Load():
 	default:
@@ -217,15 +214,15 @@ func (a *requestAbort) HandleUnwatchAfterCancel() {
 func (a *requestAbort) outcomeOf(cancel *sentCancel) DroppedStatementOutcome {
 	switch {
 	case cancel.refused:
-		return DroppedCancelRefused
+		return droppedCancelRefused
 	case a.socket.metDeadline.Load():
-		return DroppedPastBound
+		return droppedPastBound
 	case a.pgConn.IsClosed():
-		return DroppedConnectionLost
+		return droppedConnectionLost
 	case !cancel.sent, !cancel.delivered:
-		return DroppedCancelUndelivered
+		return droppedCancelUndelivered
 	default:
-		return DroppedKept
+		return droppedKept
 	}
 }
 

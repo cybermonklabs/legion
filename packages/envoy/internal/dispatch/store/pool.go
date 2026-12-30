@@ -70,9 +70,7 @@ type Pool struct {
 	// so that each separate pool reports under its own name (ConfigNamed).
 	onPgError        pgconn.PgErrorHandler
 	idleSessionEnded func(EndedSession)
-	// cancels counts, by the name each pool's configuration has (ConfigNamed), what a client's end and a foreign cancel did
-	// to the pool's statements. A pool that keeps pgx's close (closeWhenContextEnds) has no count.
-	cancels *poolCancels
+	cancels          *poolCancels
 	// mu guards the separate pools (rooms, roomAppends, health, listen, leases, outbox,
 	// compaction, textTrees, horizon and the GitHub GraphQL lanes) and leaseCallers, so that each
 	// one's creation and this pool's close take one lock and a caller that loses the race is told
@@ -2421,11 +2419,6 @@ func WithoutBeforeCommit(ctx context.Context) context.Context {
 	return context.WithValue(WithoutRequestWriteCommit(ctx), beforeCommitKey{}, BeforeCommit(nil))
 }
 
-// trackedTx clears the caller's mark however the transaction ends, and takes the caller's
-// BeforeCommit step before it commits. Callers commit and then run a deferred rollback; the
-// release absorbs that second call. Either part may be absent: a context the pool does not track
-// has no mark, and one with no step commits as it is. An ended one no longer reads its connection,
-// which another caller may hold by then.
 type trackedTx struct {
 	pgx.Tx
 	release      func()
@@ -2457,7 +2450,6 @@ func (t *trackedTx) Rollback(ctx context.Context) error {
 	return Rollback(ctx, t.Tx)
 }
 
-// end clears the caller's mark, when the pool tracks one.
 func (t *trackedTx) end() {
 	t.ended = true
 	if t.release != nil {
