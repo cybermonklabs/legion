@@ -27,7 +27,8 @@ type Holder struct {
 }
 
 // Observation is the person-visible result of inspecting a proposed change.
-// Before may include inherited priority for display; it is not a value to write back.
+// Before may include inherited priority for display; it is not a value to write back. Tag is the
+// ETag of the read Before came from, where the call's route takes If-Match; it is never stored.
 type Observation struct {
 	Item     string                `json:"item"`
 	Issue    string                `json:"issue,omitempty"`
@@ -42,6 +43,7 @@ type Observation struct {
 	Source   *Source               `json:"source,omitempty"`
 	Deleted  bool                  `json:"-"`
 	Keeps    goingtools.WriteClass `json:"-"`
+	Tag      string                `json:"-"`
 }
 
 // Row is a proposed change. Needs names zero-based earlier rows, not issue IDs. Created is the
