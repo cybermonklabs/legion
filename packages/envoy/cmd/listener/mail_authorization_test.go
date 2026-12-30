@@ -233,8 +233,11 @@ func TestARefusedPrivateRegistrationChecksContinuityBeforeCleanup(t *testing.T) 
 func TestAnUnreadKnownRecordCannotAuthorizePrivateCleanup(t *testing.T) {
 	t.Parallel()
 	for _, unopened := range []bool{false, true} {
-		for _, explicit := range []bool{false, true} {
-			t.Run(fmt.Sprintf("unopened=%t/explicit=%t", unopened, explicit), func(t *testing.T) {
+		for _, asked := range []struct {
+			name            string
+			explicit, blind bool
+		}{{name: "explicit=false"}, {name: "explicit=true", explicit: true}, {name: "explicit=true/unread-list", explicit: true, blind: true}} {
+			t.Run(fmt.Sprintf("unopened=%t/%s", unopened, asked.name), func(t *testing.T) {
 				t.Parallel()
 				rig := newPrivateRig(t)
 				mailAuthorizationClaimant(t, rig, "PRIV")
@@ -247,11 +250,20 @@ func TestAnUnreadKnownRecordCannotAuthorizePrivateCleanup(t *testing.T) {
 				before := mailAuthorizationState(t, rig, privOwner)
 				filters := mailAuthorizationFilters(t, rig, privOwner)
 				topics := []string{"notifications.team.authorization"}
-				if explicit {
+				if asked.explicit {
 					topics = []string{privTopic}
+				}
+				if asked.blind {
+					rig.private.view.Store(nil)
 				}
 				answer := rig.callShared(t, http.MethodPost, subscribeRoute, consumerRegistration(privOwner, "epoch-1", topics...))
 				requireStatus(t, answer, http.StatusServiceUnavailable, "cleanup with unread registration authority")
+				if asked.blind {
+					requirePrivateListOutage(t, answer, "a registration while neither the list nor the known record can be read")
+					if failure, failed := rig.deps.registry.RenewalFailedWithin(privRole, privOwner, time.Hour); !failed || !errors.Is(failure.Err, errPrivateProjectsUnknown) {
+						t.Errorf("%s has the renewal failure %v (recorded %t), want the outage", privRole, failure.Err, failed)
+					}
+				}
 				if answer.Header().Get("Retry-After") != "1" {
 					t.Errorf("the unread authority answer has Retry-After %q", answer.Header().Get("Retry-After"))
 				}

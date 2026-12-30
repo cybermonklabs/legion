@@ -33,7 +33,7 @@ func TestOnlyATokenCheckMovesTheMailProjectTime(t *testing.T) {
 		t.Fatalf("claim refresh: own %t, %v", own, err)
 	}
 	read(checked)
-	if err := r.RenewWithin(ctx, sessionID, func(SessionEntry) bool { return true }, nil); err != nil {
+	if _, err := r.RenewWithin(ctx, sessionID, func(SessionEntry) bool { return true }, nil); err != nil {
 		t.Fatal(err)
 	}
 	read(checked)

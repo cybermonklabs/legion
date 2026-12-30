@@ -97,6 +97,7 @@ func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut ti
 		StoredPath:   answer.StoredPath,
 		PathProblem:  answer.PathProblem,
 		PathInstall:  answer.PathInstall,
+		ListDiffers:  answer.ListDiffers,
 	}
 	caller.IssuedProjects, caller.ProjectsCheckedAt = slices.Clone(answer.IssuedProjects), answer.ProjectsCheckedAt
 	if answer.PersonPod {
