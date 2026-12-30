@@ -1755,6 +1755,7 @@ run_requests() {
   n=$(dispatch_count)
   for m in "${standing[@]}" "${REQUESTS_PASSING[@]}"; do
     values=("NATS_CLAIM=${HUB_CLAIM_GI}Gi" "RUNNER_CPU=${OPT[runner-cpu]:-$RUNNER_CPU_DEFAULT}" "RUNNER_MEMORY=${OPT[runner-memory]:-$RUNNER_MEMORY_DEFAULT}"
+      "LISTENER_CPU=${OPT[listener-cpu]:-$LISTENER_CPU_DEFAULT}" "LISTENER_MEMORY=${OPT[listener-memory]:-$LISTENER_MEMORY_DEFAULT}"
       "RESTORE_EPHEMERAL=$RESTORE_EPHEMERAL" DISPATCH_LISTENER_REPLICAS=0)
     case $m in
       dispatch)

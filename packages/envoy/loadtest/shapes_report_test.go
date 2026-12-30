@@ -3212,6 +3212,68 @@ func TestShapesReportPostsEachRunsFlagsBesideProductions(t *testing.T) {
 	}
 }
 
+// TestShapesReportPostsEachRunsListenerAndTheWorkItsLoopsOwed: SHAPES.md and shapes.json give the size of each
+// run's listener, what each loop owed before and after the hour, a loop that ends far behind among
+// them, and how late the CI record watch was, and none of it changes the run's verdict. A run that
+// recorded none of them says so.
+func TestShapesReportPostsEachRunsListenerAndTheWorkItsLoopsOwed(t *testing.T) {
+	t.Parallel()
+	counts := func(phase string, reconcile, publisher int64, intake backgroundLoop) *backgroundFile {
+		intake.Loop, intake.Unit = "CI intake", "messages"
+		return &backgroundFile{Phase: phase, Multiple: 10, Loops: []backgroundLoop{
+			{Loop: "CI reconcile", Owed: reconcile, Unit: "heads"}, {Loop: "outbox publisher", Owed: publisher, Unit: "events"}, intake}}
+	}
+	told := func(r testRun, listener layoutListener, bg reportBackground) testRun {
+		r.files = map[string]any{reportFile: report{Schema: reportSchema, Measures: withJudgeTimes(t, r), Background: bg,
+			Layout: &stepLayout{Layout: layoutAll, Deployments: []layoutDeployment{}, Listener: &listener, Pods: []layoutPod{}}}}
+		return r
+	}
+	inactive := backgroundLoop{Inactive: "the CI lane serves no event evidence"}
+	hour := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	watch := &ciRecordsRecord{Start: &ciRecordsEdge{At: hour, Watch: &ciRecordWatchWork{Statements: 1}},
+		End: &ciRecordsEdge{At: hour.Add(time.Hour), Versions: 90, Behind: 20, Late: []ciRecordLate{{LateS: 1800}}, Watch: &ciRecordWatchWork{Statements: 1, Calls: 60, ExecMS: 3420000}}}
+	behind := told(shared("behind", 3000, passingLines()), layoutListener{CPU: "4", Memory: "12Gi"},
+		reportBackground{Start: counts(backgroundPhaseStart, 7, 40, inactive), End: counts(backgroundPhaseEnd, 9100, 38, backgroundLoop{Unmeasured: "its stream was gone"}), CIRecords: watch})
+	control := told(on(shared("base", 3000, passingLines()), testDump1, testCopy, "control", 1), layoutListener{CPU: "1", Memory: "3Gi"},
+		reportBackground{Start: counts(backgroundPhaseStart, 5, 6, inactive)})
+	root := t.TempDir()
+	sum, _ := runShapesReportIn(t, root, nil, behind, shared("silent", 3001, passingLines()), control)
+	run := shapeNamed(t, sum, "behind").Runs[0]
+	if run.Void || !run.Passes {
+		t.Errorf("the run whose CI reconcile ends 9100 heads behind is void %t (%q) and passes %t, want its owed work printed and no verdict changed", run.Void, run.VoidReasons, run.Passes)
+	}
+	if run.Listener == nil || *run.Listener != (layoutListener{CPU: "4", Memory: "12Gi"}) {
+		t.Errorf("shapes.json gives the run the listener %+v, want its 4 CPU and 12Gi", run.Listener)
+	}
+	if i := slices.IndexFunc(run.Background, func(l owedLoop) bool { return l.Loop == "CI intake" }); i < 0 || !strings.Contains(run.Background[i].How, "its stream was gone") {
+		t.Errorf("shapes.json gives the run's loops as %+v, want the CI intake's with why its last count is missing", run.Background)
+	}
+	b, err := os.ReadFile(filepath.Join(root, "out", shapesReportMarkdownFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for first, want := range map[string][]string{
+		"CPU": {"behind behind-0 4 12Gi", "silent silent-1 not recorded not recorded", "base base-2 1 3Gi"},
+		"Loop": {"behind behind-0 CI reconcile heads 7 9100", "behind behind-0 outbox publisher events 40 38", "behind behind-0 CI intake messages inactive unmeasured",
+			"silent silent-1 not counted - - -", "base base-2 CI reconcile heads 5 —", "base base-2 outbox publisher events 6 —", "base base-2 CI intake messages inactive —"},
+		"Heads behind before": {"behind behind-0 0 none 20 1800 s 95.0 % 10", "silent silent-1" + strings.Repeat(" not read", 6), "base base-2" + strings.Repeat(" not read", 6)},
+	} {
+		columns := map[string][]string{"CPU": {"CPU", "Memory"}, "Loop": {"Loop", "Unit", "Owed before", "Owed after"},
+			"Heads behind before": {"Heads behind before", "Oldest late before", "Heads behind after", "Oldest late after", "Busy", "Versions replaced, about"}}[first]
+		var got []string
+		for _, row := range markdownRows(t, string(b), "Shape", "Run", first) {
+			cells := []string{row["Shape"], filepath.Base(row["Run"])}
+			for _, c := range columns {
+				cells = append(cells, row[c])
+			}
+			got = append(got, strings.Join(cells, " "))
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s's table by %s posts\n%s\nwant\n%s", shapesReportMarkdownFile, first, strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+	}
+}
+
 func TestShapesReportNamesTopUpRatesOfferedAndSent(t *testing.T) {
 	t.Parallel()
 	top := &mixTopUpRecord{Name: "top-up.json", SHA256: "hash", Source: mixTopUpSource{Day: "2026-12-26", Hour: time.Date(2026, 12, 26, 20, 0, 0, 0, time.UTC), Multiple: 10, CountSource: "request-counter"},

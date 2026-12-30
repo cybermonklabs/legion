@@ -50,7 +50,7 @@ spec:
           image: __LISTENER_IMAGE__
           env:
             - name: GOMEMLIMIT
-              value: 2560MiB
+              value: __LISTENER_GOMEMLIMIT__
             - name: PORT
               value: "9020"
             - name: ENVOY_LISTEN_HOST
@@ -124,10 +124,10 @@ spec:
             failureThreshold: 60
           resources:
             requests:
-              cpu: "1"
-              memory: 3Gi
+              cpu: "__LISTENER_CPU__"
+              memory: __LISTENER_MEMORY__
               ephemeral-storage: 1Gi
             limits:
-              cpu: "1"
-              memory: 3Gi
+              cpu: "__LISTENER_CPU__"
+              memory: __LISTENER_MEMORY__
               ephemeral-storage: 1Gi

@@ -2277,6 +2277,7 @@ func renderReportMarkdown(r report) string {
 	renderArtifactsMarkdown(&b, r.Measures)
 	renderLayoutMarkdown(&b, r.Layout)
 	renderBackgroundMarkdown(&b, r.Background)
+	renderCIRecordsMarkdown(&b, r.Background)
 	renderMinutesMarkdown(&b, r.Minutes)
 	renderScheduleMarkdown(&b, r.Run.Schedule)
 	renderTopUpMarkdown(&b, r.Run.TopUp)
