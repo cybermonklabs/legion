@@ -220,7 +220,7 @@ func (s wakeStore) privateList(kind string) privateAnswer {
 	if s.private == nil || kind == wakeKindReady {
 		return privateAnswer{readable: true}
 	}
-	projects, readable := s.private.currentWithin(wakeListAge)
+	projects, readable := s.private.current()
 	return privateAnswer{projects: projects, readable: readable}
 }
 
