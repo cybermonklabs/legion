@@ -35,19 +35,23 @@ func MountAPI(mux api.RouteMux, lifetime context.Context, deps core.Deps) api.Ba
 // MountModules is MountAPI over modules in place of the module list.
 func MountModules(modules []Module) func(api.RouteMux, context.Context, core.Deps) api.Background {
 	return func(mux api.RouteMux, lifetime context.Context, deps core.Deps) api.Background {
-		deps.BoundHandlers = boundHandlers
-		composed, faults := Compose(modules, deps)
-		if len(faults) > 0 {
-			panic("app.MountAPI: the composed routes cannot be served: " + strings.Join(faults, "; "))
-		}
-		deps.Routes = routesOf(composed)
-		reads := make(map[string]core.Read, len(composed))
-		for _, route := range composed {
-			reads[route.Key()] = route.Policy().Read
-		}
-		deps.Reads = func(name string) core.Read { return reads[name] }
-		return api.Register(mux, lifetime, deps)
+		return api.Register(mux, lifetime, composedDeps(modules, deps))
 	}
+}
+
+func composedDeps(modules []Module, deps core.Deps) core.Deps {
+	deps.BoundHandlers = boundHandlers
+	composed, faults := Compose(modules, deps)
+	if len(faults) > 0 {
+		panic("app.MountAPI: the composed routes cannot be served: " + strings.Join(faults, "; "))
+	}
+	deps.Routes = routesOf(composed)
+	reads := make(map[string]core.Read, len(composed))
+	for _, route := range composed {
+		reads[route.Key()] = route.Policy().Read
+	}
+	deps.Reads = func(name string) core.Read { return reads[name] }
+	return deps
 }
 
 // Compose is the routes each module of modules serves on a server built with deps and the
