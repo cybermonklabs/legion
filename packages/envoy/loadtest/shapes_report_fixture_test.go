@@ -163,6 +163,8 @@ func writeTestRun(t *testing.T, root string, i int, r testRun) string {
 	} else {
 		write(shapeGraphsWarmFile, map[string]any{"walkable_at": "2026-12-22T10:00:00Z", "graphs": []any{}})
 		write(reportFile, report{Schema: reportSchema, Measures: withJudgeTimes(t, r)})
+		in, _ := testCampaignSchedule(t)
+		write(summaryFileName, map[string]any{"mix": map[string]any{"schedule": testReplay(in, 0, time.Hour)}})
 	}
 	var disk any = "6426"
 	if i%2 == 1 {
@@ -193,6 +195,12 @@ func writeTestRun(t *testing.T, root string, i int, r testRun) string {
 	}
 	write(shapeRecordFile, settings)
 	for name, v := range r.files {
+		if v == nil {
+			if err := os.Remove(filepath.Join(dir, name)); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
 		write(name, v)
 	}
 	record := r.record
@@ -291,7 +299,7 @@ func writeRecall(t *testing.T, root, instance, commit string, passed bool) strin
 
 func runArgs(t *testing.T, root string, runs []testRun) []string {
 	t.Helper()
-	args := []string{"-sql-proxy-version", testSQLProxyVersion}
+	args := testReportFlags(t, root)
 	hosted := map[string]bool{}
 	for i, r := range runs {
 		arg := writeTestRun(t, root, i, r)
@@ -371,18 +379,69 @@ func shipping(r testRun, files ...string) testRun {
 	return r
 }
 
-func scheduleMinute(n int, offered, sent int64) mixScheduleMinute {
-	return mixScheduleMinute{Minute: n, At: time.Date(2026, 12, 1, 16, n, 0, 0, time.UTC), Factor: 1.25, Seconds: 60,
-		Offered: offered, Dropped: offered - sent, Sent: sent}
+const testScheduleName = "schedule-2026-11-30T22.json"
+
+func testSchedule(busiest int) mixScheduleDocument {
+	d := mixScheduleDocument{Schema: mixScheduleSchema, Hour: time.Date(2026, 11, 30, 22, 0, 0, 0, time.UTC),
+		Source: mixScheduleSource{View: "example-view", PagesRead: 1, Lines: 6100, Complete: true}, Counts: make([]int64, 60)}
+	for i := range d.Counts {
+		d.Counts[i] = 100
+	}
+	d.Counts[busiest] = 200
+	d.derive()
+	return d
 }
 
-func withSchedule(r testRun, mixSHA string, minutes ...mixScheduleMinute) testRun {
-	mix := &mixRecord{MixSHA256: mixSHA, CopySHA256: "copysha", CorpusMultiple: 10, RateMultiple: 10, SessionMultiple: 10}
-	if len(minutes) > 0 {
-		mix.Schedule = &mixScheduleRecord{Name: "peak-hour.json", SHA256: "5c4ed01e", Hour: time.Date(2026, 11, 30, 16, 0, 0, 0, time.UTC),
-			StartMinute: minutes[0].Minute, BusiestMinute: minutes[0].Minute, BusiestCount: minutes[0].Offered, BusiestFactor: minutes[0].Factor, Minutes: minutes}
+func testCampaignSchedule(t *testing.T) (in *mixScheduleInput, file []byte) {
+	t.Helper()
+	d := testSchedule(46)
+	b, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
 	}
-	files := map[string]any{summaryFileName: summary{Mix: mix}}
+	return &mixScheduleInput{name: testScheduleName, sha256: sha256Hex(b), doc: d}, b
+}
+
+func testReportFlags(t *testing.T, root string) []string {
+	t.Helper()
+	_, b := testCampaignSchedule(t)
+	path := filepath.Join(root, testScheduleName)
+	if err := os.WriteFile(path, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return []string{"-sql-proxy-version", testSQLProxyVersion, "-schedule", path, "-schedule-start-minute", "0"}
+}
+
+// testReplay is the record of a replay that planned and sent, in each minute of its window, 200 times
+// what in counts there: enough that 5% of a minute is more than its random arrivals vary by.
+func testReplay(in *mixScheduleInput, start int, window time.Duration) *mixScheduleRecord {
+	r := (&mixSetup{opt: mixReplayOptions{schedule: in, scheduleStart: start}}).scheduleRecord(window)
+	for i := range r.Minutes {
+		m := &r.Minutes[i]
+		m.Offered = int64(float64(200*in.doc.Counts[m.Minute]) * m.Seconds / 60)
+		m.Sent = m.Offered
+	}
+	return r
+}
+
+func flatten(r *mixScheduleRecord) {
+	var planned int64
+	for _, m := range r.Minutes {
+		planned += m.Offered
+	}
+	for i := range r.Minutes {
+		each := planned / int64(len(r.Minutes))
+		r.Minutes[i].Offered, r.Minutes[i].Sent = each, each
+	}
+}
+
+func withReplay(t *testing.T, r testRun, change func(*mixScheduleRecord)) testRun {
+	t.Helper()
+	in, _ := testCampaignSchedule(t)
+	replay := testReplay(in, 0, time.Hour)
+	change(replay)
+	files := map[string]any{summaryFileName: summary{Mix: &mixRecord{MixSHA256: "5ca1ab1e", CopySHA256: "copysha", CorpusMultiple: 10, RateMultiple: 10,
+		SessionMultiple: 10, Schedule: replay}}}
 	maps.Copy(files, r.files)
 	r.files = files
 	return r
