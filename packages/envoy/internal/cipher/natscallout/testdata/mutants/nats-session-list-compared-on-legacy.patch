@@ -3,12 +3,12 @@
 # must fail: TestOnlyALoginWithTheRightsOfNativeHasAList/a_session_on_legacy
 --- a/packages/envoy/internal/cipher/natscallout/stored_path.go
 +++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
-@@ -34,7 +34,7 @@
+@@ -56,7 +56,7 @@
  	if err != nil {
  		return Decision{}, err
  	}
 -	if admission.Path == sessionpath.Native && !admission.TwoSubscribes {
 +	if deps.Paths != nil && !admission.TwoSubscribes {
- 		held, ends, err := holdList(ctx, deps, valid, admission.Access, decision.Expires)
+ 		held, state, ends, err := holdList(ctx, deps, valid, admission.Access, decision.Expires)
  		if err != nil {
  			return Decision{}, err
