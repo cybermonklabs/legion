@@ -31,9 +31,9 @@ from incremental_watch._places import (
     PACKAGES,
     Places,
     answer_of_names,
-    is_told,
+    is_dir,
+    is_link,
     kind_of,
-    lstat_of,
     may,
     names_of_modules,
     normal,
@@ -899,11 +899,10 @@ def _names(folder: str, kind: Callable[[os.DirEntry[str]], str] | None = None) -
 _KINDS = {"d": "dir", "l": "link", "f": "file"}
 
 
-@is_told
 def _kind(entry: os.DirEntry[str]) -> str:
-    if entry.is_symlink():
+    if is_link(entry):
         return "link"
-    return "dir" if entry.is_dir(follow_symlinks=False) else "file"
+    return "dir" if is_dir(entry, follow_symlinks=False) else "file"
 
 
 def missed_in(pickle: bytes) -> list[str]:
@@ -1758,7 +1757,7 @@ def _got(seen: Seen, files: list[str], links: list[str]) -> Iterator[tuple[str, 
             continue
         what = found.pop()
         try:
-            now = lstat_of(path)
+            now = posix.lstat(path)
         except FileNotFoundError:
             now = None
         except OSError:  # such as a path through a file, where nothing is there for another reason

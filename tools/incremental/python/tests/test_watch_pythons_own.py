@@ -84,6 +84,21 @@ CASES = {
         "",
         C,
     ),
+    "a look past `os` after one that failed": Case(
+        "posix",
+        "os.path.exists('none'), posix.access('words.txt', 0)",
+        ["none", "words.txt"],
+        "",
+        "import posix",
+    ),
+    "a path with dots": Case("posix", "os.path.exists('notes/../words.txt')", ["words.txt"]),
+    "a look by the host": Case(
+        "posix",
+        "looks.looks()",
+        [],
+        "",
+        "import looks",
+    ),
     "C after a look": Case(
         "_ctypes", "os.lstat('led'), c.access(b'words.txt', 0)", ["led", "words.txt"], "", C
     ),
@@ -262,6 +277,134 @@ CASES = {
     ),
     "uuid": Case("_uuid", "uuid.uuid1()", [], "", "import uuid"),
 }
+# What a call of Python announced, or while one is made: other code asks then, and raises no event.
+MARK = """
+import ctypes, posix, signal, sys
+c, found = ctypes.CDLL(None), {}
+def finds():
+    for name in ("open", "access", "opendir", "unlink", "rename"): found[name] = getattr(c, name)
+def by_c(name, *given): return found[name](*given)
+def looks(): posix.access("words.txt", 0)
+def opens(): return by_c("open", b"words.txt", 0)
+class At:
+    def __init__(self, then): self.then = then
+    def __fspath__(self): self.then(); return "notes/one.txt"
+class Yes:
+    def __init__(self, then): self.then = then
+    def __bool__(self): self.then(); return True
+def hears(event, then):
+    done = []
+    def hook(name, given):
+        if name == event and found and not done: done.append(1); then()
+    sys.addaudithook(hook)
+def refuses(): raise PermissionError
+def signals(): signal.raise_signal(signal.SIGUSR1)
+"""
+ONE = ["notes/one.txt", "words.txt"]
+AFTER = {
+    "no mark": Case("_ctypes", "opens()", ["words.txt"]),
+    "an open of a number": Case("_ctypes", "open(os.pipe()[0]), opens()", ["words.txt"]),
+    "ssl, after an open of a number": Case(
+        "_ssl",
+        "open(os.pipe()[0]), ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).load_verify_locations('cert.pem')",
+        ["cert.pem"],
+        CERTIFICATE,
+        "import ssl",
+    ),
+    "a list of a number": Case(
+        "_ctypes", "os.listdir(os.open('.', 0)), by_c('opendir', b'notes')", [".", "notes"]
+    ),
+    "a chmod of a number": Case(
+        "_ctypes", "os.chmod(os.open('.', 0), 0o755), looks()", ["words.txt"]
+    ),
+    "an opener": Case(
+        "_ctypes", "open('none', opener=lambda path, flags: opens()).read()", ["none", "words.txt"]
+    ),
+    "an opener that writes what is read": Case(
+        "_ctypes",
+        "open('words.txt', opener=lambda p, f: (by_c('open', b'words.txt', 0o1001), os.open(p, f))[1])",
+        ["words.txt", "words.txt is written"],
+    ),
+    "a refused open": Case(
+        "_ctypes",
+        "tried(lambda: open('none')), opens()",
+        ["none", "words.txt"],
+        "",
+        "hears('open', refuses)",
+    ),
+    "a refused removal": Case(
+        "_ctypes",
+        "tried(lambda: os.unlink('none')), by_c('unlink', b'words.txt')",
+        ["none", "words.txt is written"],
+        "",
+        "hears('os.remove', refuses)",
+    ),
+    "a refused removal elsewhere": Case(
+        "_ctypes",
+        "tried(lambda: os.unlink('words.txt', dir_fd=os.open('notes', 0))), by_c('unlink', b'words.txt')",
+        ["notes", "notes/words.txt", "words.txt is written"],
+        "",
+        "hears('os.remove', refuses)",
+    ),
+    "a refused rename": Case(
+        "_ctypes",
+        "tried(lambda: os.rename('none', 'a')), by_c('rename', b'words.txt', b'a')",
+        ["none", "words.txt", "words.txt is written"],
+        "",
+        "hears('os.rename', refuses)",
+    ),
+    "a refused open, and paths that nobody can read": Case(
+        "_ctypes",
+        "tried(lambda: open('none', 'w')), "
+        "[by_c('open', ctypes.c_void_p(8), how) for how in (0, 0o101)]",
+        [],
+        "",
+        "hears('open', refuses)",
+    ),
+    "a refused rename, and paths that nobody can read": Case(
+        "_ctypes",
+        "tried(lambda: os.rename('none', 'a')), by_c('rename', *[ctypes.c_void_p(8)] * 2), "
+        "by_c('unlink', ctypes.c_void_p(8))",
+        ["none"],
+        "",
+        "hears('os.rename', refuses)",
+    ),
+    "a refused list": Case(
+        "_ctypes",
+        "tried(lambda: os.listdir('.')), by_c('opendir', b'notes')",
+        [".", "notes"],
+        "",
+        "hears('os.listdir', refuses)",
+    ),
+    "a refused chmod": Case(
+        "_ctypes",
+        "tried(lambda: os.chmod('notes', 0o755)), looks()",
+        ["notes", "words.txt"],
+        "",
+        "hears('os.chmod', refuses)",
+    ),
+    "the path of a stat": Case("_ctypes", "os.stat(At(looks))", ONE),
+    "the path of a question": Case("_ctypes", "os.path.exists(At(looks))", ONE),
+    "the path of a readlink": Case("_ctypes", "tried(lambda: os.readlink(At(looks)))", ONE),
+    "the path of an open": Case("_ctypes", "open(At(opens))", ONE),
+    "a value of a stat that is no path": Case(
+        "_ctypes", "os.stat('notes', follow_symlinks=Yes(looks))", ["notes", "words.txt"]
+    ),
+    "a signal in an open": Case(
+        "_ctypes",
+        "open('notes/one.txt')",
+        ONE,
+        "",
+        "signal.signal(signal.SIGUSR1, lambda *_: opens()); hears('open', signals)",
+    ),
+    "a signal in a chmod": Case(
+        "_ctypes",
+        "os.chmod('notes', 0o755)",
+        ["notes", "words.txt"],
+        "",
+        "signal.signal(signal.SIGUSR1, lambda *_: looks()); hears('os.chmod', signals)",
+    ),
+}
 # In these the C library looks for the files itself, and each says so.
 SAID = {
     "a language": Case(
@@ -320,6 +463,15 @@ WITHOUT_A_FILE = {
     **{"chroot": "only for root", "sethostname": "only for root"},
     **{"gethostname": "the kernel's name", "getlogin_r": "/run/utmp and /etc"},
 }
+HOST = """
+import os
+
+def looks():
+    for entry in os.scandir("."):
+        entry.is_dir(), entry.is_file(), entry.is_symlink()
+        entry.stat(follow_symlinks=False)
+    os.chmod("notes", 0o755)
+"""
 STAGE = """
 import json, os, pathlib, sys
 import incremental_watch as watch
@@ -332,7 +484,7 @@ def tried(work):
 
 root = pathlib.Path.cwd()
 watch.install([sys.argv[1], str(root.parent / "host")], library=sys.argv[2])
-sys.path.insert(0, str(root))
+sys.path[:0] = [str(root), str(root.parent / "host")]
 import lib
 watch.begin(str(root), str(root.parent / "scratch"))
 lib.stage(tried)
@@ -360,6 +512,8 @@ def record_of(case: Case, root: pathlib.Path, library: str) -> watch.Record:
     given = {key: os.environ[key] for key in ("PATH", "HOME") if key in os.environ}
     given |= {"TMPDIR": str(root.parent), "TERM": "dumb", "LANG": "C.UTF-8"}
     given |= {"PYTHONPATH": str(CRATE), "PYTHONDONTWRITEBYTECODE": "1"}
+    (root.parent / "host").mkdir()
+    (root.parent / "host/looks.py").write_text(HOST)
     if case.before:
         script = f"import os, shutil\n{case.before}"
         subprocess.run([sys.executable, "-c", script], cwd=root, env=given, check=True)
@@ -376,6 +530,7 @@ def record_of(case: Case, root: pathlib.Path, library: str) -> watch.Record:
 
 def names_in(record: watch.Record) -> set[str]:
     found = {*record["files"], *record["links"], *record["dirs"], *record["left"]}
+    found |= {f"{name} is written" for name in record["own_changed"] if name == "words.txt"}
     return {name for name in found if not name.startswith("/")}
 
 
@@ -388,6 +543,18 @@ def test_what_python_s_own_c_code_asks_is_in_the_record(
     assert names_in(record) - {*case.also} == {*case.asks}
     assert record["missed"] == []
     assert record["unheard"] == []
+
+
+@pytest.mark.parametrize("name", AFTER)
+def test_what_other_code_asks_after_a_call_that_python_announced_is_in_the_record(
+    name: str, root: pathlib.Path, library: str
+) -> None:
+    """Though it lies in the interpreter, and the call that was announced was never made, or not yet."""
+    case = AFTER[name]
+    case = case._replace(imports=f"{MARK}{case.imports}", line=f"finds(), {case.line}")
+    record = record_of(case, root, library)
+    assert names_in(record) == {*case.asks}
+    assert (record["missed"], record["unheard"]) == ([], [])
 
 
 @pytest.mark.parametrize("name", SAID)

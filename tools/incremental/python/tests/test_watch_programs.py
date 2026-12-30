@@ -443,14 +443,39 @@ def test_what_c_code_reads_between_two_stages_counts_for_the_later_ones(
     assert "words.txt" in of_project(one) and "words.txt" in of_project(two)
 
 
+LISTER = """
+import functools, os
+@functools.cache
+def answers(): return 1
+answers()
+def lists(): return os.listdir("notes")
+"""
+
+
 @pytest.mark.parametrize(
-    "lists", ["os.listdir('notes')", "glob.glob('notes/*/')", "[*pathlib.Path('notes').glob('*/')]"]
+    "lists",
+    [
+        "os.listdir('notes')",
+        "glob.glob('notes/*/')",
+        "[*pathlib.Path('notes').glob('*/')]",
+        "import lister; lister.lists()",
+    ],
 )
 def test_what_python_opens_itself_is_not_noted_twice(
     lists: str, root: pathlib.Path, library: str
 ) -> None:
+    """The watch asks what a function of a library holds as that lists a directory."""
+    (root.parent / "outside").mkdir()
+    (root.parent / "outside/lister.py").write_text(LISTER)
     ((one,), (*_, raw)) = do(
-        root, library, f"import glob, os, pathlib, wave; open('words.txt').read(); {lists}"
+        root,
+        library,
+        f"import glob, os, pathlib, wave; open('words.txt').read(); {lists}",
+        before=f"""
+            sys.path.append({str(root.parent / "outside")!r})
+            watch._hooks._libraries += (sys.path[-1],)
+            import lister
+        """,
     )
     assert (of_project(one), one["dirs"]) == (["words.txt"], ["notes"])
     assert [line for line in raw if str(root) in line] == []
@@ -1311,7 +1336,8 @@ def test_a_program_that_nobody_hears_is_said_for_each_stage_beside_it(
     """
     alone = compiled(root.parent, text, "-static", "-nostdlib", "-ffreestanding")
     starts = f"import tool; tool.start('exec 3<&0; {alone} <&3 &'); assert tool.ask('a') == 'a'"
-    first, second, third = tool(library, starts, "import tool; tool.ask('b'); tool.end()", "1")
+    ends = "import time, tool; tool.ask('b'); tool.end(); time.sleep(0.3)"  # the kernel lets go of it soon
+    first, second, third = tool(library, starts, ends, "1")
     said = _stage._GOES_ON.format(alone)
     assert [said in one["unheard"] for one in (first, second, third)] == [False, True, False]
     assert not any(said in one["missed"] for one in (first, second, third))
