@@ -20,6 +20,7 @@ func TestAKeptRoleCursorEncodesUnderTheTagsBothItsReadersExpect(t *testing.T) {
 		{bus.KeptRoleCursor{Kept: 11, Claiming: 12, DeadLetter: "delivery_mode"}, `{"kept":11,"claiming":12,"dead_letter":"delivery_mode"}`},
 		{bus.KeptRoleCursor{Kept: 11, Claiming: 12, DeadLetter: "expired_unconfirmed"}, `{"kept":11,"claiming":12,"dead_letter":"expired_unconfirmed"}`},
 		{bus.KeptRoleCursor{Kept: 11, Claiming: 12, DeadLetter: "delivery_mode_unconfirmed"}, `{"kept":11,"claiming":12,"dead_letter":"delivery_mode_unconfirmed"}`},
+		{bus.KeptRoleCursor{Kept: 11, Passed: []bus.PassedKeptCopy{{Sequence: 9}, {Sequence: 10, ForwardUnconfirmed: true}}}, `{"kept":11,"claiming":0,"passed":[{"seq":9},{"seq":10,"forward_unconfirmed":true}]}`},
 	} {
 		body, err := json.Marshal(tc.written)
 		if err != nil {
@@ -32,7 +33,7 @@ func TestAKeptRoleCursorEncodesUnderTheTagsBothItsReadersExpect(t *testing.T) {
 		if err := json.Unmarshal(body, &back); err != nil {
 			t.Fatalf("decode the cursor a walk writes, %s: %v", body, err)
 		}
-		if back != tc.written {
+		if !back.Equal(tc.written) {
 			t.Fatalf("the cursor decoded back as %+v, want the %+v it was written as", back, tc.written)
 		}
 	}
@@ -42,7 +43,7 @@ func TestAKeptRoleCursorEncodesUnderTheTagsBothItsReadersExpect(t *testing.T) {
 		if err := json.Unmarshal([]byte(stored), &cursor); err != nil {
 			t.Fatalf("decode %s: %v", stored, err)
 		}
-		if want := (bus.KeptRoleCursor{Kept: 7}); cursor != want {
+		if want := (bus.KeptRoleCursor{Kept: 7}); !cursor.Equal(want) {
 			t.Fatalf("%s decoded as %+v, want %+v", stored, cursor, want)
 		}
 	}
@@ -50,7 +51,7 @@ func TestAKeptRoleCursorEncodesUnderTheTagsBothItsReadersExpect(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"kept":7,"claiming":8}`), &forward); err != nil {
 		t.Fatalf("decode a forward's claim: %v", err)
 	}
-	if want := (bus.KeptRoleCursor{Kept: 7, Claiming: 8}); forward != want {
+	if want := (bus.KeptRoleCursor{Kept: 7, Claiming: 8}); !forward.Equal(want) {
 		t.Fatalf("a claim written with no dead_letter decoded as %+v, want %+v with no DeadLetter reason", forward, want)
 	}
 }
@@ -113,7 +114,7 @@ func TestReadKeptRoleCursorAnswersTheCursorTheStreamHolds(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the cursor the walk wrote: %v", err)
 	}
-	if want := (bus.KeptRoleCursor{Kept: 17, Claiming: 18}); read.Cursor != want {
+	if want := (bus.KeptRoleCursor{Kept: 17, Claiming: 18}); !read.Cursor.Equal(want) {
 		t.Fatalf("the cursor read back as %+v, want the %+v the walk wrote", read.Cursor, want)
 	}
 	if read.Sequence != seq {
