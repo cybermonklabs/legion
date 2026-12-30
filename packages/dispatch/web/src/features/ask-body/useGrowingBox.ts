@@ -68,7 +68,9 @@ export function useGrowingBox(
       if (height === 0) {
         box.style.removeProperty("height");
       } else {
-        floor.current = Math.max(floor.current, height);
+        // PLANT A (control only, never committed): the options box ends drafting 80 px taller.
+        const planted = box.firstElementChild?.tagName === "FIELDSET" ? 80 : 0;
+        floor.current = Math.max(floor.current, height + planted);
         easeTo(box, floor.current);
       }
     };
@@ -125,6 +127,10 @@ export function useGrowingBox(
       box.style.height = `${from}px`;
       box.getBoundingClientRect();
       easeTo(box, to);
+      // PLANT A (control only, never committed): the options box eases over 4 s.
+      if (box.firstElementChild?.tagName === "FIELDSET") {
+        box.style.transition = "height 4000ms ease-out";
+      }
       if (stillness()) fits();
     };
     box.addEventListener("transitionend", fits);
