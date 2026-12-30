@@ -544,9 +544,9 @@ func (s *SessionConsumers) filterTarget(ctx context.Context, sessionID string, s
 // consumer.initialInfo): another creation time, and the settings from before the update. So an answer
 // that lacks a setting that the update sent, or its mark in Description, names no other consumer, and
 // the answer to the update that shortens AckWait tells only whether a pull request waits and whether the
-// consumer is gone. A replacement
-// starts after the floor first read, whatever floor an answer shows: an older filter from a third
-// process can have let a waiting pull request pass a message before one that it confirmed.
+// consumer is gone. A replacement starts after the floor first read, whatever floor an answer shows: an
+// older filter from a third process can have let a waiting pull request pass a message before one that
+// it confirmed.
 //
 // With fixed names, a restart that finds the consumer gone saves the start after its floor before
 // it does anything that can fail: the next restart finds no consumer to read a floor from, and

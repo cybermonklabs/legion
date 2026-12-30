@@ -894,7 +894,10 @@ func TestTheStepsOfAFilterWriteEndWithTheConsumerItFound(t *testing.T) {
 				if row == missing {
 					want = SessionConsumerStep{Kind: ConsumerMissing}
 				}
-				if len(steps) == 0 || differ(steps[len(steps)-1], want) {
+				if len(steps) == 0 {
+					t.Fatalf("the write has no step, want the last to be %+v", want)
+				}
+				if last := steps[len(steps)-1]; last.Kind != want.Kind || last.Name != want.Name || !last.CreatedAt.Equal(want.CreatedAt) {
 					t.Errorf("the steps of the write are %+v, want the last to be %+v", steps, want)
 				}
 			})

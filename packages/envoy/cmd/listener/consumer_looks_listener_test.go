@@ -612,6 +612,21 @@ func TestAStartOnTheGainsListKeepsTheConsumerThatACallFound(t *testing.T) {
 			r.lists(r.info(t))
 			r.subscribe(t, consumerRegistration(landedCreateSession, "epoch-1"))
 		}},
+		{name: "a registration's first read is answered 10008, and its retry finds the consumer", play: func(t *testing.T, r *restartRig) {
+			r.lists(r.info(t))
+			consumers, reads := r.deps.consumers.consumers, 0
+			consumers.SetInfoFault(func(name string) error {
+				if reads++; reads == 1 {
+					return leaderlessRead(name)
+				}
+				return nil
+			})
+			defer consumers.SetInfoFault(nil)
+			r.subscribe(t, consumerRegistration(landedCreateSession, "epoch-1"))
+			if reads < 2 {
+				t.Fatalf("the plant did not take: the registration read its consumer %d times", reads)
+			}
+		}},
 		{name: "a registration's filter update is refused", play: func(t *testing.T, r *restartRig) {
 			r.lists(r.info(t))
 			consumers := r.deps.consumers.consumers

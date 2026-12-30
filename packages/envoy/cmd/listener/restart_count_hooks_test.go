@@ -150,7 +150,8 @@ func restartUpdateRows() []restartRow {
 				restarted <- landedRestart{start: start, pull: pull, outcome: outcome}
 			}()
 			testwait.Next(t, "the second update of the consumer that is gone to get no answer", &r.stall.dropped, func(request droppedRequest) bool { return strings.HasPrefix(request.subject, second) })
-			r.fake.Set(r.fake.Now().Add(bus.SessionConsumerCallTimeout))
+			r.fake.Set(r.fake.Now().Add(relayRestartCallBudget()))
+			r.calls.Advance(bus.SessionConsumerCallTimeout)
 			if failed := testwait.Receive(t, "the restart to end", restarted); failed.pull != nil {
 				t.Fatalf("the plant did not take: the restart whose second update got no answer = %+v", failed)
 			}

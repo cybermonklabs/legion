@@ -32,6 +32,7 @@ type landedCreateRig struct {
 	*outcomeRig
 	stall *subjectStallRelay
 	hold  *testnats.ReplyHold
+	calls *heldBounds
 	admin *natsgo.Conn
 	run   *relayRun
 	agent string
@@ -50,14 +51,14 @@ func newLandedCreateRig(t *testing.T, mode consumernames.Mode) (*landedCreateRig
 	t.Helper()
 	url := testnats.URL(t)
 	hold := testnats.StartReplyHold(t, url)
-	r := &landedCreateRig{admin: testnats.Connect(t, url), hold: hold, stall: startSubjectStallRelay(t, hold.URL()), agent: contracts.LegacyAgentSubject(landedCreateSession)}
+	r := &landedCreateRig{admin: testnats.Connect(t, url), hold: hold, calls: heldBoundsToTheGiveUp(t), stall: startSubjectStallRelay(t, hold.URL()), agent: contracts.LegacyAgentSubject(landedCreateSession)}
 	if mode == consumernames.ModeFresh {
 		if _, err := consumernames.CreateSessionBucket(testwait.Context(t), r.admin, bus.ConnRequester{Conn: r.admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 			t.Fatalf("create the selection bucket: %v", err)
 		}
 	}
 	named := bus.WithConsumerNames(mode)
-	consumers := newSessionConsumerRigWithConnections(t, relayRigClient(t, url, named), url, r.stall.relayed, []bus.ConnectOption{named}, nil)
+	consumers := newSessionConsumerRigWithConnections(t, relayRigClient(t, url, named), url, r.stall.relayed, []bus.ConnectOption{named}, []bus.ConnectOption{bus.WithClock(r.calls)})
 	r.outcomeRig = outcomeRigOver(relayRigOver(t, consumers, url, relayPauseFirst, relayPauseMax, nil))
 	r.deps.consumers.consumerCounts = newSessionConsumerCounts(r.met)
 	r.relays.looksAsHolder()
@@ -513,6 +514,7 @@ func TestAFailedReadOfTheStreamAfterACreateStartsTheRelay(t *testing.T) {
 						return waiting, waiting == 0
 					})
 					r.fake.Set(r.fake.Now().Add(row.passes))
+					r.calls.Advance(row.passes)
 				})
 				if held == 0 || r.info(t).Created.Equal(replaced.Created) {
 					t.Fatalf("the plant did not take: the restart kept the consumer created at %s, and the other listener took message %d", replaced.Created, held)

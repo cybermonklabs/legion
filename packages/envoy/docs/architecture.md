@@ -1209,9 +1209,10 @@ Both classify copies and never receipts: a first send of the relay at or below t
 No boundary from another stream classifies a new stream's messages, and no other prior-delivered position does.
 A consumer is created by the stream's name, so a restart that creates one reads the stream's identity again after the create.
 Where that read finds another stream than the start names, or one with no identity, the restart starts no pull and is retried (`bus.UnconfirmedCreateError`), as it is where a consumer it adopted could not be given its filter, so messages of a stream made again between the restart's plan and its create are not counted under the old stream's identity, where a done sequence would fold them and hold back their role receipts.
+The restart is then needed, because that consumer starts at a sequence of the old stream, and each message that another listener's session has taken from it and not yet confirmed is sent once more.
 The read is a check and no binding: it says nothing of a stream made again after it was answered.
 It takes at most a second, and where it is refused or gets no answer, a start that names a stream goes on as it is.
-Another listener's session can be working on a message that it took from the new consumer meanwhile, and one more restart would have that message sent again.
+Another listener's session can have taken messages from the new consumer meanwhile, and one more restart would have each of them that it has not yet confirmed sent again.
 The start of a consumer that the restart adopted names no stream, so that restart is retried whatever the read answers.
 The consumer exists whether or not the restart can use it, so a create that gives the relay no start still counts its restart, invalidates the registration and checks the filter against the stored row, and the relay's next start takes its boundary and its gap from that create (`relayLooks`).
 That check writes nothing where the row has not changed since the restart read it, so a filter an adopted consumer was not given is written by the next start that keeps it, before its pull.
@@ -1909,7 +1910,9 @@ A delete always makes the start read again, and a call whose read of the consume
 
 - each start of its relay, at the consumer that the start read and at the one it ends on;
   the first start after the binding's gain takes the consumer from the gain's list, or reads it again (`consumerLooks.listStands`);
-  where a registration that this listener serves makes the listed consumer again before that start, the start reads it again, and a message that another listener's session is already working on is sent once more: nothing is lost, and nothing comes again after it was confirmed;
+  the start reads the consumer again where a registration that this listener serves makes the session's consumer around the gain, before the list with the answer to its create still open, or after the list;
+  the answer to a create stays open longer for a session with a long filter list;
+  each message that another listener's session has taken and not yet confirmed is then sent once more, at most as many as a session can hold (`SessionConsumerMaxAckPending`): nothing is lost, and nothing comes again after it was confirmed;
 
 - a start of its relay that finds no consumer;
 
