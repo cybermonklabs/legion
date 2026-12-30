@@ -805,6 +805,7 @@ func TestARelaunchSentenceDeliveryGivesWayToANewerTask(t *testing.T) {
 			t.Fatalf("the relaunched claim holds %+v with %v outstanding, want the relaunch's delivery and no prompt of it waiting", relaunch, h.outstanding())
 		}
 
+		sentBefore := len(h.prompts())
 		h.must(RequestDeliver{Claim: testToken, Task: "review it", ID: "outbox:7", Row: 7, Generation: 5})
 
 		if p := h.pending(); p.ID != "outbox:7" || p.Task != "review it" {
@@ -813,8 +814,15 @@ func TestARelaunchSentenceDeliveryGivesWayToANewerTask(t *testing.T) {
 		if _, held := h.store.delivery(testToken); !held {
 			t.Fatal("the store holds no delivery, want the newer task")
 		}
+		if sent := h.prompts(); len(sent) != sentBefore {
+			t.Fatalf("the claim was sent %+v while the turn the busy answer named ran, want nothing more", sent[sentBefore:])
+		}
 		h.mustQuiet(StreamTurnEnd{Claim: testToken})
-		sent := h.prompts()[len(h.prompts())-1]
+		prompts := h.prompts()
+		if len(prompts) != sentBefore+1 {
+			t.Fatalf("the claim was sent %+v once the turn ended, want the newer task alone", prompts[sentBefore:])
+		}
+		sent := prompts[sentBefore]
 		if want := relaunchSentence(h.claim().EndedWork, true) + "\n\n" + "review it"; sent.DeliveryID != "outbox:7" || sent.Message != want {
 			t.Fatalf("the newer task was sent as %+v, want %q under outbox:7", sent, want)
 		}
@@ -889,6 +897,27 @@ func TestAnOperatorTaskTakesThePlaceOfARelaunchSentenceDeliveryATurnTookWhoseRes
 		t.Fatalf("the claim was sent %+v after the operator's task, want %q alone under %s", prompts[before:], want, p.ID)
 	}
 
+	h.must(StreamPromptResult{Claim: testToken, DeliveryID: relaunch.ID, AgentInvoked: true, Status: "completed"})
+	if c := h.claim(); c.Pending == nil || c.Pending.ID != p.ID || !c.Pending.ConfirmedAt.IsZero() {
+		t.Fatalf("after the late result of the relaunch's delivery the claim holds %+v, want the operator's task still waiting for its turn", c.Pending)
+	}
+	h.wantEndedTold(false, "", "after the late result of the relaunch's delivery")
+
 	h.must(StreamTurnStart{Claim: testToken})
 	h.wantEndedTold(true, p.ID, "once a turn took the operator's task")
+	h.mustQuiet(StreamTurnEnd{Claim: testToken})
+	h.must(StreamPromptResult{Claim: testToken, DeliveryID: p.ID, AgentInvoked: true, Status: "completed"})
+	if c := h.claim(); c.Pending != nil {
+		t.Fatalf("after the operator task's turn and result the claim holds %+v, want nothing pending", c.Pending)
+	}
+	h.wantEndedTold(true, p.ID, "once the operator task's turn settled")
+	told, after := 0, h.prompts()
+	for _, prompt := range after {
+		if prompt.DeliveryID == relaunch.ID {
+			told++
+		}
+	}
+	if told != 1 || len(after) != before+1 {
+		t.Fatalf("the claim was sent the relaunch's own delivery %d times and %+v after it, want it once and then the operator's task alone", told, after[before:])
+	}
 }
