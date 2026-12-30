@@ -28,6 +28,17 @@ test.beforeEach(async () => {
 async function holdPanels(page: Page): Promise<{ asked: Promise<void>; release: () => void }> {
   const asked = Promise.withResolvers<void>();
   const released = Promise.withResolvers<void>();
+  await page.route("**/slow-load.png", async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 3_000));
+    await route.abort();
+  });
+  await page.addInitScript(() => {
+    addEventListener("DOMContentLoaded", () => {
+      const late = new Image();
+      late.src = "/slow-load.png";
+      document.head.append(late);
+    });
+  });
   await page.route(PANELS, async (route) => {
     asked.resolve();
     await released.promise;
