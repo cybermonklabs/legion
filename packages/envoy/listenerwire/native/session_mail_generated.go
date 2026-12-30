@@ -37,10 +37,12 @@ const (
 	RefuseKindHostRefused = "host_refused"
 )
 
-// Why mail may be missing. Generated from SESSION_MAIL_GAP_KINDS.
+// What a gap tells: that mail may be lost, that a replaced session went back to its old path and gets its mail itself,
+// or that mail went to another session. Generated from SESSION_MAIL_GAP_KINDS.
 const (
 	SessionMailGapKindLost     = "lost"
 	SessionMailGapKindWentBack = "went_back"
+	SessionMailGapKindWentTo   = "went_to"
 )
 
 // The most copies, gaps, copies given again and mailboxes of one page, and the most bytes of a mailbox_id or
@@ -51,7 +53,7 @@ const (
 	SessionMailPageMaxCopies     = 100
 	SessionMailPageMaxGaps       = 32
 	SessionMailPageMaxGivenAgain = 16
-	SessionMailPageMaxMailboxes  = 64
+	SessionMailPageMaxMailboxes  = 65
 	SessionStoreIDMaxBytes       = 97
 	SessionWordMaxBytes          = 64
 )
