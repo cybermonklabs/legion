@@ -112,7 +112,7 @@ func shutdownStateOf(router interruptRouter) *startupState {
 	return &startupState{
 		server: &http.Server{Handler: router.handler}, documentService: router.documents, database: router.database,
 		background: router.background, appCtx: router.appCtx, runner: jobRunner{roles: roles.All},
-		waitFill: none, waitCounts: none, waitShares: none, waitCancel: none, waitMergeReads: none, waitMergeBot: none, waitPush: none,
+		waitFill: none, waitCounts: none, waitShares: none, waitKeepWarm: none, waitCancel: none, waitMergeReads: none, waitMergeBot: none, waitPush: none,
 	}
 }
 
