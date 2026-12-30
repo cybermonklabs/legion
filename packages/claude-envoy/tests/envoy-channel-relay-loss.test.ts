@@ -551,7 +551,6 @@ const FOLLOWED_LATER = "notifications.dispatch.issue.DSP-2"
 class SavingStore {
   readonly saved: HostRecord[] = []
   refusals = 0
-  isOpened = false
 
   constructor(
     readonly sessionId: string,
@@ -567,7 +566,6 @@ class SavingStore {
   }
 
   readonly open: OpenHostRecords = async ({ binding }) => {
-    this.isOpened = true
     const view = projectRecords(binding, this.saved)
     if (view.kind !== "found") return view
     const absent = async () => ({ kind: "absent" }) as const
@@ -609,11 +607,12 @@ interface RefusingStoreRig {
   readonly next: SavingStore
   readonly told: (heading: "unavailable" | "restored") => readonly string[]
   readonly hasRelay: (sessionId: string) => boolean
+  readonly relayOpens: (sessionId: string, each?: () => void) => Promise<boolean>
   readonly passes: (seconds: number) => Promise<void>
   readonly until: (what: string, done: () => boolean) => Promise<void>
   readonly betweenHeartbeats: () => Promise<void>
   readonly goTo: (sessionId: string, isFork?: boolean) => Promise<void>
-  readonly openRelayOf: (sessionId: string, each?: () => void) => Promise<void>
+  readonly openRelayOf: (sessionId: string) => Promise<void>
   readonly messageWaits: (sessionId: string) => Promise<void>
   readonly repliesTo: (sessionId: string) => readonly string[]
 }
@@ -633,9 +632,8 @@ async function inSessionOfRefusingStore(
   const nats = new FakeNats()
   const notifier = new FakeNotifier()
   const startedAt = Date.now()
-  const identity = new SessionIdentity(LEFT, "/tmp")
   const session = await startChannelSession(
-    optionsWithRecords(identity, directory, {
+    optionsWithRecords(new SessionIdentity(LEFT, "/tmp"), directory, {
       connection: nats,
       notifier,
       heartbeatMs: HEARTBEAT_MS,
@@ -656,23 +654,23 @@ async function inSessionOfRefusingStore(
       await fileTurn()
     }
   }
-  const state = (): string =>
-    `in ${identity.id}; refused saves: ${left.refusals} in ${LEFT}, ${next.refusals} in ${NEXT}; ` +
-    `the store of ${NEXT} was ${next.isOpened ? "opened" : "not opened"}`
   const until = (what: string, done: () => boolean): Promise<void> =>
-    turnsUntil(what, done, { state, each: pass, turn: fileTurn })
+    turnsUntil(what, done, { each: pass, turn: fileTurn })
   const betweenHeartbeats = (): Promise<void> =>
     until(
       "the middle between two heartbeats",
       () => (Date.now() - startedAt) % HEARTBEAT_MS === HEARTBEAT_MS / 2,
     )
   const hasRelay = (sessionId: string): boolean => nats.subscriptions.has(deliverSubject(sessionId))
-  const openRelayOf = (sessionId: string, each = pass): Promise<void> =>
-    turnsUntil(`the relay of ${sessionId}`, () => hasRelay(sessionId), {
-      state,
-      each,
-      turn: fileTurn,
-    })
+  const relayOpens = async (sessionId: string, each = pass): Promise<boolean> => {
+    for (let turns = 0; turns < 500 && !hasRelay(sessionId); turns += 1) {
+      each()
+      await fileTurn()
+    }
+    return hasRelay(sessionId)
+  }
+  const openRelayOf = (sessionId: string): Promise<void> =>
+    until(`the relay of ${sessionId}`, () => hasRelay(sessionId))
   const repliesTo = (sessionId: string) => nats.repliesOn(`_INBOX.${sessionId}`)
   const messageWaits = async (sessionId: string): Promise<void> => {
     await openRelayOf(sessionId)
@@ -703,6 +701,7 @@ async function inSessionOfRefusingStore(
       next,
       told: (heading) => notices(notifier, `Envoy inbound ${heading}`),
       hasRelay,
+      relayOpens,
       passes,
       until,
       betweenHeartbeats,
@@ -810,9 +809,9 @@ test("a fork saves its follows and opens its relay while the store of the sessio
   useRowGuard(30_000)
   await inSessionOfRefusingStore(
     { nextAnswers: true },
-    async ({ left, next, goTo, openRelayOf, until }) => {
+    async ({ left, next, goTo, relayOpens, until }) => {
       await goTo(NEXT, true)
-      await openRelayOf(NEXT)
+      expect(await relayOpens(NEXT)).toBe(true)
       expect(next.follows()).toEqual([FOLLOWED])
       expect(left.saved).toEqual([])
 
@@ -827,7 +826,7 @@ test("a fork whose own store refuses its first save is told so after a minute, a
   useRowGuard(30_000)
   await inSessionOfRefusingStore(
     { nextAnswers: false },
-    async ({ next, goTo, hasRelay, openRelayOf, told, until, betweenHeartbeats, passes }) => {
+    async ({ next, goTo, hasRelay, relayOpens, told, until, betweenHeartbeats, passes }) => {
       await goTo(NEXT, true)
       await until("a refused save of the fork", () => next.refusals > 0)
       await passes(62)
@@ -838,7 +837,7 @@ test("a fork whose own store refuses its first save is told so after a minute, a
       await betweenHeartbeats()
       next.answers = true
       jest.advanceTimersByTime(250)
-      await openRelayOf(NEXT, () => undefined)
+      expect(await relayOpens(NEXT, () => undefined)).toBe(true)
       expect(next.follows()).toEqual([FOLLOWED])
       expect(told("restored")).toHaveLength(1)
       expect(told("unavailable")).toHaveLength(1)
@@ -855,7 +854,7 @@ test.each([
     useRowGuard(30_000)
     await inSessionOfRefusingStore(
       { nextAnswers: false },
-      async ({ session, next, goTo, openRelayOf, until }) => {
+      async ({ session, next, goTo, relayOpens, until }) => {
         if (sessionId === NEXT) {
           await goTo(NEXT, true)
           await until("a refused save of the fork", () => next.refusals > 0)
@@ -863,7 +862,7 @@ test.each([
           void session.unfollow([FOLLOWED])
         }
         await goTo(LATER)
-        await openRelayOf(LATER)
+        expect(await relayOpens(LATER)).toBe(true)
       },
     )
   },
