@@ -99,6 +99,119 @@ fn a_link_on_the_way_to_a_file_that_was_turned_while_the_unit_ran() {
     assert_eq!(scratch.read("out"), "2", "{ends:?}");
 }
 
+/// A link on the way to a file: the one before it, one in the middle of the path, the first or the second of two that lead to each
+/// other. With where it leads, and where it leads for a while.
+const ON_THE_WAY: [(&str, &str, [&str; 2]); 4] = [
+    ("l/in", "l", ["v1", "v2"]),
+    ("d/l/s/in", "d/l", ["../v1", "../v2"]),
+    ("ll/in", "ll", ["l", "v2"]),
+    ("ll/in", "l", ["v1", "v2"]),
+];
+
+fn with_links(scratch: &Scratch) {
+    for (dir, text) in [("v1", "1"), ("v2", "2")] {
+        scratch.write(&format!("{dir}/in"), text);
+        scratch.write(&format!("{dir}/s/in"), text);
+    }
+    fs::create_dir(scratch.path("d")).unwrap();
+    for (to, at) in [("v1", "l"), ("l", "ll"), ("../v1", "d/l")] {
+        symlink(to, scratch.path(at)).unwrap();
+    }
+    later();
+}
+
+/// Puts another link into the place of this one, in one step.
+fn turn(scratch: &Scratch, link: &str, to: &str) {
+    symlink(to, scratch.path("next")).unwrap();
+    fs::rename(scratch.path("next"), scratch.path(link)).unwrap();
+}
+
+/// At the end of the unit the path leads where it led at the start, to the same file. In between it led elsewhere, and the unit read
+/// that. Only the link says so: it is a newer one.
+#[test]
+fn a_link_on_the_way_to_a_file_that_was_turned_and_turned_back_while_the_unit_ran() {
+    for (path, link, [there, elsewhere]) in ON_THE_WAY {
+        let scratch = Scratch::new();
+        with_links(&scratch);
+        let is_turned = Cell::new(true);
+        let run = |name: &str| {
+            if is_turned.get() {
+                turn(&scratch, link, elsewhere);
+            }
+            scratch.write("out", &sees(&scratch, path));
+            if is_turned.get() {
+                turn(&scratch, link, there);
+            }
+            with_path(done(name, vec![Asked::Alone(file(path))]), "text", "out")
+        };
+        let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+        scratch.drive(&mut plugin);
+        assert_eq!(scratch.read("out"), "2", "{path} by {link}: it was not turned, so this shows nothing");
+        is_turned.set(false);
+        let ends = scratch.drive(&mut plugin);
+        assert_eq!(scratch.read("out"), "1", "{path} by {link}: {ends:?}");
+        let ends = scratch.drive(&mut plugin);
+        assert!(!matches!(ends["u"], End::Ran(..)), "{path} by {link}: nothing changed: {ends:?}");
+    }
+}
+
+/// Turned between two runs, it makes the unit run. Turned and turned back, it does not: the unit would read what it read.
+#[test]
+fn a_link_on_the_way_to_a_file_that_was_turned_or_turned_back_between_two_runs() {
+    for (path, link, [there, elsewhere]) in ON_THE_WAY {
+        let scratch = Scratch::new();
+        with_links(&scratch);
+        let run = |name: &str| {
+            scratch.write("out", &sees(&scratch, path));
+            with_path(done(name, vec![Asked::Alone(file(path))]), "text", "out")
+        };
+        let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+        let mut ran = || matches!(scratch.drive(&mut plugin)["u"], End::Ran(..));
+        assert!(ran());
+        turn(&scratch, link, elsewhere);
+        turn(&scratch, link, there);
+        assert!(!ran(), "{path} by {link}: turned back");
+        turn(&scratch, link, elsewhere);
+        assert!(ran(), "{path} by {link}: turned");
+        assert_eq!(scratch.read("out"), "2", "{path} by {link}");
+    }
+}
+
+/// The two files hold the same, so only the answer about the link says that it is another one. It is kept for the stamp of the link, and
+/// each run looks at that. What the links say has the same length.
+#[test]
+fn a_unit_that_asks_where_a_link_leads_runs_only_where_it_leads_elsewhere() {
+    for (at, link, there, elsewhere) in [("a/now/in", "a/now", "v1", "v2"), ("one/in", "one", "two1", "two2")] {
+        let scratch = Scratch::new();
+        scratch.write("a/v1/in", "the same");
+        scratch.write("a/v2/in", "the same");
+        for (to, link) in [("v1", "a/now"), ("two1", "one"), ("a/v1", "two1"), ("a/v2", "two2")] {
+            symlink(to, scratch.path(link)).unwrap();
+        }
+        later();
+        let runs = Cell::new(0);
+        let run = |name: &str| {
+            runs.set(runs.get() + 1);
+            scratch.write("out", fs::canonicalize(scratch.path(at)).unwrap().to_str().unwrap());
+            let asked = [Question::Link(link.to_owned()), file(at)].map(Asked::Alone);
+            with_path(done(name, asked.into()), "text", "out")
+        };
+        let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+        let mut leads = |to: &str, has_run: usize| {
+            let ends = scratch.drive(&mut plugin);
+            assert!(scratch.read("out").ends_with(to), "{at}: {} {ends:?}", scratch.read("out"));
+            assert_eq!(runs.get(), has_run, "{at}: {ends:?}");
+        };
+        leads("a/v1/in", 1);
+        leads("a/v1/in", 1);
+        turn(&scratch, link, elsewhere);
+        turn(&scratch, link, there);
+        leads("a/v1/in", 1);
+        turn(&scratch, link, elsewhere);
+        leads("a/v2/in", 2);
+    }
+}
+
 #[test]
 fn a_directory_above_a_file_that_was_renamed_while_the_unit_ran() {
     let scratch = Scratch::new();
@@ -2681,7 +2794,7 @@ fn a_run_that_wrote_where_it_looked() {
 }
 
 /// Both units are in one request. The first has read the file when the second writes it, and both end after that. So nobody
-/// knows which of the two files the first has read. It starts once in that run, which says so, and the next run starts it.
+/// knows which of the two files the first has read. It is an output of the second, so the first starts once more in that run.
 #[test]
 fn a_unit_that_read_what_another_one_wrote_after_it() {
     let scratch = Scratch::new();
@@ -2697,10 +2810,129 @@ fn a_unit_that_read_what_another_one_wrote_after_it() {
     let mut plugin = Closures::new(vec![asker("reads", "P"), asker("makes", "P")], |_, asked| yes(asked), run);
     let (ends, later) = drive_and_later(&scratch, &mut plugin);
     assert_eq!(plugin.started.borrow()[0].len(), 2, "they are in one request");
-    assert_eq!(plugin.started.borrow().len(), 1, "none starts twice: {ends:?}");
-    assert_eq!(later.keys().collect::<Vec<_>>(), ["reads"], "{ends:?}");
-    the_next_run_starts(&scratch, &mut plugin, "reads", &later["reads"]);
+    assert_eq!(plugin.started.borrow().len(), 2, "{ends:?}");
+    assert_eq!(plugin.started.borrow()[1].iter().map(|unit| &unit.unit).collect::<Vec<_>>(), ["reads"], "{ends:?}");
+    assert_eq!(later, BTreeMap::new(), "{ends:?}");
     assert_eq!(scratch.read("copy"), "2");
+    runs_nothing(&scratch, &mut plugin);
+}
+
+/// `reads` takes what is in `made`, and then `makes` writes there in the same run. Whichever of the two ends first, `reads`
+/// starts a second time in that run, which so ends with parts that fit each other. It asks for the file, or for an answer of the
+/// plug-in that rests on it. Where `makes` writes the same as was there after `reads` has ended, nothing starts twice. While
+/// `reads` runs nobody can tell what it found there, so that counts as another content.
+#[test]
+fn a_unit_that_read_before_another_one_wrote_starts_again_in_that_run_whichever_ends_first() {
+    for (ends_first, text, asks, starts) in [
+        ("reads", "2", file("made"), 2),
+        ("reads", "2", own("of", "made"), 2),
+        ("reads", "1", file("made"), 1),
+        ("makes", "2", file("made"), 2),
+        ("makes", "2", own("of", "made"), 2),
+        ("makes", "1", file("made"), 2),
+    ] {
+        let scratch = Scratch::new();
+        scratch.write("made", "1");
+        later();
+        let run = |name: &str| match name {
+            "reads" => {
+                scratch.write("copy", &scratch.read("made"));
+                with_path(done(name, Vec::new()), "text", "copy")
+            }
+            "makes" => {
+                scratch.write("made", text);
+                with_path(done(name, Vec::new()), "text", "made")
+            }
+            _ => done(name, Vec::new()),
+        };
+        let answer = |_: Option<&str>, asked: &Question| match asked {
+            Question::Asks(unit) if unit == "reads" => value(json!({"asks": [asks]})),
+            Question::Own(..) => layer(&scratch.read("made"), &[file("made")]),
+            _ => yes(asked),
+        };
+        // Where `makes` comes after another unit, it starts once `reads` has ended. Else both start together.
+        let makes = if ends_first == "reads" { needs("makes", &["first"]) } else { unit("makes") };
+        let mut plugin = Closures::new(vec![unit("first"), unit("reads"), makes], answer, run);
+        (plugin.takes, plugin.slowest) = (3, (ends_first == "makes").then(|| "reads".to_owned()));
+        let (ends, later) = drive_and_later(&scratch, &mut plugin);
+        let what = format!("{ends_first} ends first, {text}, {asks:?}: {ends:?}, {later:?}");
+        let started = plugin.started.borrow().iter().flatten().filter(|unit| unit.unit == "reads").count();
+        assert_eq!((started, scratch.read("copy")), (starts, text.to_owned()), "{what}");
+        assert_eq!(later, BTreeMap::new(), "{what}");
+        runs_nothing(&scratch, &mut plugin);
+    }
+}
+
+/// `reads` fails on what it finds in `made`, and while it runs `makes` writes there what it needs. So it starts once more in
+/// that run and is done. Where it fails again, it stays failed, and nothing starts a third time.
+#[test]
+fn a_unit_that_failed_on_what_another_one_wrote_anew_meanwhile_starts_again_in_that_run() {
+    for (text, fails) in [("2", false), ("1", true)] {
+        let scratch = Scratch::new();
+        scratch.write("made", "1");
+        later();
+        let run = |name: &str| {
+            let made = scratch.read("made");
+            if name == "makes" {
+                scratch.write("made", text);
+                return with_path(done(name, Vec::new()), "text", "made");
+            }
+            let mut ran = done(name, vec![Asked::Alone(file("made"))]);
+            if made == "1" {
+                ran.ended = Ended::Failed;
+            }
+            ran
+        };
+        let answer = |_: Option<&str>, asked: &Question| match asked {
+            Question::Asks(unit) if unit == "reads" => value(json!({"asks": [file("made")]})),
+            _ => yes(asked),
+        };
+        let mut plugin = Closures::new(vec![unit("reads"), unit("makes")], answer, run);
+        (plugin.takes, plugin.slowest) = (2, Some("reads".to_owned()));
+        let (ends, later) = drive_and_later(&scratch, &mut plugin);
+        let started = plugin.started.borrow().iter().flatten().filter(|unit| unit.unit == "reads").count();
+        let has_failed = matches!(ends["reads"], End::Failed(..));
+        assert_eq!((started, has_failed), (2, fails), "{text}: {ends:?}, {later:?}");
+    }
+}
+
+/// Somebody edits a file while a unit that read it runs. The next run starts it again, and not this one, also where this one
+/// decides about the unit once more, since it read what another one made after it: a person who saves a file each second would
+/// keep the run at that unit.
+#[test]
+fn a_unit_that_read_what_nobody_of_the_run_wrote_meanwhile_starts_again_in_the_next_run() {
+    let scratch = Scratch::new();
+    scratch.write("edited", "1");
+    scratch.write("made", "1");
+    later();
+    let starts = Cell::new(0);
+    let run = |name: &str| match name {
+        "reads" => {
+            starts.set(starts.get() + 1);
+            scratch.write("copy", &(scratch.read("edited") + &scratch.read("made")));
+            if starts.get() == 1 {
+                scratch.write("edited", "2");
+            }
+            with_path(done(name, Vec::new()), "text", "copy")
+        }
+        "makes" => {
+            scratch.write("made", "1");
+            with_path(done(name, Vec::new()), "text", "made")
+        }
+        _ => done(name, Vec::new()),
+    };
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Asks(unit) if unit == "reads" => value(json!({"asks": [file("edited"), file("made")]})),
+        _ => yes(asked),
+    };
+    let mut plugin = Closures::new(vec![unit("first"), unit("reads"), needs("makes", &["first"])], answer, run);
+    plugin.takes = 3;
+    scratch.drive(&mut plugin);
+    assert_eq!((starts.get(), scratch.read("copy")), (1, "11".to_owned()));
+    let ends = scratch.drive(&mut plugin);
+    assert!(ran_without(&ends["reads"], "incomplete/changed", "changed while it ran"), "{ends:?}");
+    assert_eq!((starts.get(), scratch.read("copy")), (2, "21".to_owned()));
+    runs_nothing(&scratch, &mut plugin);
 }
 
 /// While the unit runs, `d` trades names with `e` and back, so that the run reads `e/in`, and then `d` gets an entry. `d/in`
@@ -3011,7 +3243,7 @@ fn the_others_are_decided_while_a_unit_runs() {
 }
 
 /// A unit reads the output of another one for the first time, and that one writes it while the first runs and ends after it.
-/// Nothing is at a new path, and the one that read is decided again all the same: the run says that the next one starts it.
+/// Nothing is at a new path, and the one that read is decided again all the same: it starts once more in that run.
 #[test]
 fn a_unit_that_read_from_one_that_ended_later_is_decided_again() {
     let scratch = Scratch::new();
@@ -3033,9 +3265,8 @@ fn a_unit_that_read_from_one_that_ended_later_is_decided_again() {
     scratch.write("in", "2");
     (plugin.takes, plugin.slowest) = (4, Some("makes".to_owned()));
     let (ends, later) = drive_and_later(&scratch, &mut plugin);
-    assert_eq!(later.keys().collect::<Vec<_>>(), ["reader"], "{ends:?}");
-    the_next_run_starts(&scratch, &mut plugin, "reader", &later["reader"]);
-    assert_eq!(scratch.read("read"), "2");
+    assert_eq!((later, scratch.read("read")), (BTreeMap::new(), "2".to_owned()), "{ends:?}");
+    runs_nothing(&scratch, &mut plugin);
 }
 
 /// What the compile of a changed unit waits for is decided before it starts, and the hundreds that no compile waits for

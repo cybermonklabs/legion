@@ -2,10 +2,34 @@
 
 use crate::message::Unit;
 use crate::{Error, Result};
+use std::borrow::Borrow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ops::Deref;
+use std::rc::Rc;
 
 /// The number of a unit in a [`Plan`].
 type No = usize;
+
+/// A unit as it was listed. It shares that list: a unit names all that it sees, and a copy of each costs more than the plan.
+#[derive(Clone)]
+pub struct Listed {
+    all: Rc<[Unit]>,
+    place: usize,
+}
+
+impl Deref for Listed {
+    type Target = Unit;
+
+    fn deref(&self) -> &Unit {
+        &self.all[self.place]
+    }
+}
+
+impl Borrow<Unit> for Listed {
+    fn borrow(&self) -> &Unit {
+        self
+    }
+}
 
 /// The units that are wanted, with all that they need and all that those make.
 #[derive(Default)]
@@ -47,10 +71,15 @@ enum Wait {
 }
 
 struct Planned {
-    unit: Unit,
+    unit: Listed,
+    /// What it needs, in the order in which it names them. Known once it is needed itself.
+    needs: Vec<No>,
     /// The units from which it reads and does not need them: where the plug-in says that they write, or where it only
     /// turned out so.
     reads: Vec<No>,
+    /// Those from which it reads that were not added when it was: its maker lists such a unit later in the run, or none
+    /// does any more. What is at their outputs can change after it was decided ([`Plan::reads`]).
+    reads_elsewhere: Vec<String>,
     is_needed: bool,
     is_decided: bool,
     /// Whether it has its end, and all that it made is added.
@@ -92,19 +121,21 @@ impl Plan {
     pub fn add(
         &mut self,
         maker: Option<&str>,
-        units: &[Unit],
+        units: &Rc<[Unit]>,
         reads: &BTreeMap<String, BTreeMap<String, bool>>,
         wanted: impl Fn(&str) -> bool,
     ) -> Result<()> {
         let maker = maker.map(|maker| self.number(maker)).transpose()?;
         let first = self.all.len();
-        for unit in units {
+        for (place, unit) in units.iter().enumerate() {
             if self.by_name.insert(unit.unit.clone(), self.all.len()).is_some() {
                 return Err(Error::new(format!("the unit {} is listed twice", unit.unit)));
             }
             self.all.push(Planned {
-                unit: unit.clone(),
+                unit: Listed { all: units.clone(), place },
+                needs: Vec::new(),
                 reads: Vec::new(),
+                reads_elsewhere: Vec::new(),
                 is_needed: false,
                 is_decided: false,
                 has_end: false,
@@ -134,20 +165,23 @@ impl Plan {
         while let Some(no) = next.pop() {
             if !std::mem::replace(&mut self.all[no].is_needed, true) {
                 added.push(no);
-                for need in self.all[no].unit.needs.clone() {
-                    next.push(self.number(&need)?);
-                }
+                let needs = self.all[no].unit.needs.iter().map(|need| self.number(need));
+                let needs = needs.collect::<Result<Vec<No>>>()?;
+                next.extend(&needs);
+                self.all[no].needs = needs;
             }
         }
         added.sort_unstable();
         for no in added {
-            let needs =
-                self.all[no].unit.needs.iter().map(|need| self.number(need)).collect::<Result<BTreeSet<No>>>()?;
+            let needs: BTreeSet<No> = self.all[no].needs.iter().copied().collect();
             let after = self.all[no].unit.after.iter().filter(|_| !self.skips_after);
             let after: BTreeSet<No> = after.filter_map(|other| self.by_name.get(other).copied()).collect();
             let after: BTreeSet<No> = after.difference(&needs).copied().collect();
-            let reads = reads.get(&self.all[no].unit.unit).into_iter().flatten();
-            let reads = reads.filter_map(|(unit, said)| Some((*self.by_name.get(unit)?, *said)));
+            let reads: Vec<(&String, &bool)> = reads.get(&self.all[no].unit.unit).into_iter().flatten().collect();
+            let elsewhere = reads.iter().filter(|(unit, _)| !self.by_name.contains_key(*unit));
+            let elsewhere: Vec<String> = elsewhere.map(|(unit, _)| (*unit).clone()).collect();
+            self.all[no].reads_elsewhere = elsewhere;
+            let reads = reads.into_iter().filter_map(|(unit, said)| Some((*self.by_name.get(unit)?, *said)));
             let reads: BTreeMap<No, bool> = reads.filter(|(other, _)| !needs.contains(other)).collect();
             let reads = reads.into_iter().map(|(other, said)| (other, if said { Wait::Said } else { Wait::Reads }));
             let waits =
@@ -163,11 +197,11 @@ impl Plan {
                 }
                 // The plug-in says that the other one may write where this one reads, and it needs this one: it can never
                 // come first, and the two would wait for each other.
-                if wait == Wait::Said && self.needs_through(other, no)? {
+                if wait == Wait::Said && self.needs_through(other, no) {
                     continue;
                 }
                 // An order that closes a circle is dropped: the one that closes it is decided without waiting.
-                if wait == Wait::After && (other == no || self.needs_through(other, no)?) {
+                if wait == Wait::After && (other == no || self.needs_through(other, no)) {
                     self.dropped.push((self.all[no].unit.unit.clone(), self.all[other].unit.unit.clone()));
                     continue;
                 }
@@ -194,21 +228,19 @@ impl Plan {
     }
 
     /// Whether `unit` needs `other`, or comes after it, itself or through what it needs or comes after.
-    fn needs_through(&self, unit: No, other: No) -> Result<bool> {
+    fn needs_through(&self, unit: No, other: No) -> bool {
         let (mut next, mut seen) = (vec![unit], BTreeSet::new());
         while let Some(no) = next.pop() {
-            let after = self.all[no].after.iter().map(|one| Ok(*one));
-            for need in self.all[no].unit.needs.iter().map(|need| self.number(need)).chain(after) {
-                let need = need?;
-                if need == other {
-                    return Ok(true);
+            for need in self.all[no].needs.iter().chain(&self.all[no].after) {
+                if *need == other {
+                    return true;
                 }
-                if seen.insert(need) {
-                    next.push(need);
+                if seen.insert(*need) {
+                    next.push(*need);
                 }
             }
         }
-        Ok(false)
+        false
     }
 
     /// Whether nothing waits for this one any more: it has its end, and so has each that it made, where that counts.
@@ -238,7 +270,7 @@ impl Plan {
     /// others stay ready. Where none is ready and nothing runs, units wait for each other, and one of them reads from another
     /// without needing it: these are the units that wait only for what they turned out to read, or, where there is none,
     /// those that wait also where the plug-in says that another one writes. None of them waits for one that it comes after.
-    pub fn take(&mut self, is_idle: bool, most: usize) -> Vec<Unit> {
+    pub fn take(&mut self, is_idle: bool, most: usize) -> Vec<Listed> {
         if self.ready.is_empty() && self.held_back.is_empty() && is_idle {
             let open = |one: &Planned| one.is_needed && !one.is_decided && one.waits + one.waits_after == 0;
             let waits = |one: &Planned| open(one) && one.waits_said == 0;
@@ -295,7 +327,7 @@ impl Plan {
             if !seen.insert(no) {
                 continue;
             }
-            open.extend(self.all[no].unit.needs.iter().filter_map(|need| self.by_name.get(need).copied()));
+            open.extend(&self.all[no].needs);
         }
         seen.len()
     }
@@ -316,7 +348,7 @@ impl Plan {
                 continue;
             }
             self.all[no].rank = rank;
-            units.extend(self.all[no].unit.needs.iter().filter_map(|need| self.by_name.get(need).copied()));
+            units.extend(&self.all[no].needs);
             units.extend(&self.all[no].reads);
             units.extend(&self.all[no].after);
         }
@@ -369,16 +401,18 @@ impl Plan {
     }
 
     /// The first unit without a result, of those that this one needs and those that they made, where those count.
-    pub fn bad(&self, unit: &Unit) -> Option<&str> {
-        let needs = unit.needs.iter().filter_map(|need| self.by_name.get(need).copied());
+    pub fn bad(&self, unit: &str) -> Option<&str> {
+        let needs = self.by_name.get(unit).into_iter().flat_map(|no| &self.all[*no].needs).copied();
         let bad = |need: No| self.all[need].bad.filter(|bad| *bad == need || !self.all[need].unit.needed_alone);
         needs.filter_map(bad).map(|bad| self.all[bad].unit.unit.as_str()).next()
     }
 
-    /// The units from which this one reads and that it does not need.
+    /// The units from which this one reads and that it does not need: also those that were not added when it was, of which
+    /// some may be no unit of this run.
     pub fn reads(&self, unit: &str) -> impl Iterator<Item = &str> {
-        let reads = self.by_name.get(unit).into_iter().flat_map(|no| &self.all[*no].reads);
-        reads.map(|other| self.all[*other].unit.unit.as_str())
+        let one = self.by_name.get(unit).map(|no| &self.all[*no]);
+        let reads = one.into_iter().flat_map(|one| &one.reads).map(|other| self.all[*other].unit.unit.as_str());
+        reads.chain(one.into_iter().flat_map(|one| &one.reads_elsewhere).map(String::as_str))
     }
 
     /// The unit that made this one, the one that made that, and so on.
@@ -389,7 +423,7 @@ impl Plan {
 
     /// The unit of this name, where it was added.
     pub fn unit(&self, name: &str) -> Option<&Unit> {
-        self.by_name.get(name).map(|no| &self.all[*no].unit)
+        self.by_name.get(name).map(|no| &*self.all[*no].unit)
     }
 
     /// All units that were added.
@@ -406,8 +440,7 @@ impl Plan {
     pub fn waiting(&self) -> impl Iterator<Item = (&str, &str)> {
         let left = self.all.iter().enumerate().filter(|(_, one)| one.is_needed && !one.is_decided);
         left.map(|(no, one)| {
-            let needs =
-                one.unit.needs.iter().filter_map(|need| self.by_name.get(need)).chain(&one.reads).chain(&one.after);
+            let needs = one.needs.iter().chain(&one.reads).chain(&one.after);
             let open = needs.copied().find(|other| !self.is_settled(*other) && !self.made(no, *other));
             (one.unit.unit.as_str(), open.map_or("", |open| self.all[open].unit.unit.as_str()))
         })
@@ -438,8 +471,7 @@ impl Plan {
         }
         let left = self.all.iter().enumerate().filter(|(no, one)| one.is_needed && waits[*no] > 0);
         left.map(|(no, one)| {
-            let needs = one.unit.needs.iter().filter_map(|need| self.by_name.get(need));
-            let open = needs.copied().find(|other| waits[*other] > 0 && !self.made(no, *other));
+            let open = one.needs.iter().copied().find(|other| waits[*other] > 0 && !self.made(no, *other));
             (one.unit.unit.as_str(), open.map_or("", |open| self.all[open].unit.unit.as_str()))
         })
         .next()
@@ -448,7 +480,7 @@ impl Plan {
 
 #[cfg(test)]
 mod tests {
-    use super::Plan;
+    use super::{Listed, Plan};
     use crate::message::Unit;
     use std::collections::BTreeMap;
 
@@ -459,7 +491,7 @@ mod tests {
     fn plan() -> Plan {
         let mut plan = Plan::default();
         let units = vec![unit(r#"{"unit":"a"}"#), unit(r#"{"unit":"b","needs":["a"]}"#)];
-        plan.add(None, &units, &BTreeMap::new(), |_| true).expect("the plan takes the two units");
+        plan.add(None, &units.into(), &BTreeMap::new(), |_| true).expect("the plan takes the two units");
         plan
     }
 
@@ -487,13 +519,14 @@ mod tests {
         }
         assert!(plan.take(true, 1).is_empty() && plan.is_in_order());
         let mut plan = Plan::default();
-        plan.add(None, &[unit(r#"{"unit":"a","makes":true}"#)], &BTreeMap::new(), |_| true).expect("it takes the unit");
+        let maker = [unit(r#"{"unit":"a","makes":true}"#)];
+        plan.add(None, &maker.into(), &BTreeMap::new(), |_| true).expect("it takes the unit");
         assert!(!plan.is_in_order());
         // Each of two units turned out to read from the other, so one is taken before the other has its end.
         let mut plan = Plan::default();
         let reads = [("a", "b"), ("b", "a")].map(|(one, other)| (one.to_owned(), [(other.to_owned(), false)].into()));
         let units = [unit(r#"{"unit":"a"}"#), unit(r#"{"unit":"b"}"#)];
-        plan.add(None, &units, &BTreeMap::from(reads), |_| true).expect("it takes the units");
+        plan.add(None, &units.into(), &BTreeMap::from(reads), |_| true).expect("it takes the units");
         assert!(plan.take(false, 1).is_empty() && plan.is_in_order());
         assert!(plan.take(true, 1).len() == 1 && !plan.is_in_order());
     }
@@ -508,7 +541,7 @@ mod tests {
             let units = vec![unit(r#"{"unit":"a"}"#), unit(r#"{"unit":"b"}"#), unit(r#"{"unit":"c","needs":["a"]}"#)];
             let reads =
                 [("a", "b"), ("b", "a")].map(|(one, other)| (one.to_owned(), [(other.to_owned(), false)].into()));
-            plan.add(None, &units, &BTreeMap::from(reads), |_| true).expect("the plan takes the three units");
+            plan.add(None, &units.into(), &BTreeMap::from(reads), |_| true).expect("the plan takes the three units");
             assert_eq!(names(plan.take(true, 1)), ["a"]);
             plan.settle("a", true).expect("a");
             assert_eq!(plan.ready.len(), 3, "`b` does not stand twice beside `c`, so this shows nothing");
@@ -524,8 +557,8 @@ mod tests {
         }
     }
 
-    fn names(units: Vec<Unit>) -> Vec<String> {
-        units.into_iter().map(|one| one.unit).collect()
+    fn names(units: Vec<Listed>) -> Vec<String> {
+        units.iter().map(|one| one.unit.clone()).collect()
     }
 
     /// The units in the order in which they are taken one at a time, where each has its end at once.
@@ -533,7 +566,7 @@ mod tests {
         let mut taken = Vec::new();
         while let Some(one) = plan.take(false, 1).pop() {
             plan.settle(&one.unit, true).expect("it is in the plan");
-            taken.push(one.unit);
+            taken.push(one.unit.clone());
         }
         taken
     }
@@ -545,7 +578,7 @@ mod tests {
             let mut plan = Plan::default();
             let units = ["other", "low", "changed"].map(|name| unit(&format!(r#"{{"unit":"{name}"}}"#)));
             let reads = BTreeMap::from([("changed".to_owned(), [("low".to_owned(), false)].into())]);
-            plan.add(None, &units, &reads, |_| true).expect("the plan takes the three units");
+            plan.add(None, &units.into(), &reads, |_| true).expect("the plan takes the three units");
             plan
         };
         assert_eq!(order(&mut plan()), ["other", "low", "changed"], "the order of the list");
@@ -560,10 +593,11 @@ mod tests {
         let mut plan = Plan::default();
         let units =
             [r#"{"unit":"other"}"#, r#"{"unit":"maker","makes":true}"#, r#"{"unit":"changed","needs":["maker"]}"#];
-        plan.add(None, &units.map(unit), &BTreeMap::new(), |_| true).expect("the plan takes the three units");
+        plan.add(None, &units.map(unit).into(), &BTreeMap::new(), |_| true).expect("the plan takes the three units");
         plan.expect(&["changed".to_owned()]);
         assert_eq!(names(plan.take(false, 1)), ["maker"]);
-        plan.add(Some("maker"), &[unit(r#"{"unit":"made"}"#)], &BTreeMap::new(), |_| false).expect("what it made");
+        let made = [unit(r#"{"unit":"made"}"#)];
+        plan.add(Some("maker"), &made.into(), &BTreeMap::new(), |_| false).expect("what it made");
         plan.settle("maker", true).expect("maker");
         assert_eq!(order(&mut plan), ["made", "changed", "other"]);
     }
