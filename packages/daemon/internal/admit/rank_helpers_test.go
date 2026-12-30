@@ -51,7 +51,7 @@ func asTheDaemon(t testing.TB, ctx context.Context, pool store.TxPool, id string
 	t.Helper()
 	completion, ok := fact.(intake.HandoffComplete)
 	if !ok {
-		return fact, handlers
+		return fact, withCustody(fact, handlers)
 	}
 	for _, h := range handlers {
 		if engine, ok := h.(*workflow.Engine); ok {
@@ -64,6 +64,65 @@ func asTheDaemon(t testing.TB, ctx context.Context, pool store.TxPool, id string
 		}
 	}
 	return fact, handlers
+}
+
+func withCustody(fact intake.Fact, handlers []intake.Handler) []intake.Handler {
+	if !slices.ContainsFunc(handlers, func(h intake.Handler) bool { _, ok := h.(*workflow.Engine); return ok }) {
+		return handlers
+	}
+	switch fact.(type) {
+	case intake.DispatchIssue:
+		return append([]intake.Handler{custodyResume{record.NewStore()}}, handlers...)
+	case intake.StopReached:
+		return append(slices.Clone(handlers), custodyStopNotice{record.NewStore()})
+	}
+	return handlers
+}
+
+type custodyResume struct{ records record.Store }
+
+func (custody custodyResume) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
+	move, ok := fact.(intake.DispatchIssue)
+	if !ok {
+		return intake.Result{}, nil
+	}
+	current, err := custody.records.Issue(ctx, tx, move.Key)
+	if err != nil || current == nil || current.StoppedBy == "" || !workflow.TodoMoveClearsStop(*current, move) {
+		return intake.Result{}, err
+	}
+	if current.StopSeq == 0 && current.StoppedBy == current.Key && current.LastDispatchSeq > 0 && current.LastDispatchSeq < move.Seq {
+		if _, err := custody.records.HoldStopSeq(ctx, tx, current.Key, current.Key, current.LastDispatchSeq); err != nil {
+			return intake.Result{}, err
+		}
+		current.StopSeq = current.LastDispatchSeq
+	}
+	if !current.TodoClearsHold(move.Seq) {
+		return intake.Result{}, nil
+	}
+	_, err = custody.records.ResumeStopped(ctx, tx, move.Key)
+	return intake.Result{}, err
+}
+
+type custodyStopNotice struct{ records record.Store }
+
+func (custody custodyStopNotice) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
+	stop, ok := fact.(intake.StopReached)
+	if !ok || stop.Seq <= 0 {
+		return intake.Result{}, nil
+	}
+	held, err := custody.records.Issue(ctx, tx, stop.Issue)
+	if err != nil || held == nil {
+		return intake.Result{}, err
+	}
+	by := stop.By
+	if held.StoppedBy != stop.By {
+		if held.StoppedBy == "" || held.StopSeq == 0 {
+			return intake.Result{}, nil
+		}
+		by = held.StoppedBy
+	}
+	_, err = custody.records.HoldStopSeq(ctx, tx, stop.Issue, by, stop.Seq)
+	return intake.Result{}, err
 }
 
 func routeFact(ctx context.Context, pool store.TxPool, fact intake.HandoffComplete) (intake.HandoffComplete, error) {

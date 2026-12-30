@@ -171,6 +171,9 @@ func (r *ownerRig) writeAt(key, status, session string, seq int64) intake.Dispat
 
 func (r *ownerRig) applyEvent(eventID string, fact intake.DispatchIssue) {
 	r.t.Helper()
+	if recorded := maybeIssue(r.t, r.pool, fact.Key); recorded != nil && fact.TaskRootHistory == nil && fact.Parent == "" && recorded.TaskRootNeedsHistory(fact.Seq) {
+		fact.TaskRootHistory = &intake.TaskRootHistoryRead{After: recorded.LastDispatchSeq, Through: fact.Seq}
+	}
 	if r.mirrored {
 		applyMirrored(r.t, r.pool, r.admission, eventID, fact, r.engine)
 		return
