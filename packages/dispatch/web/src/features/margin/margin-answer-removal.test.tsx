@@ -35,7 +35,12 @@ const answeredAsk: Ask = {
 
 const staleRow: IssueAskRow = { ...unanchoredAsk, last_reply: null };
 const otherRow: IssueAskRow = { ...anchoredAsk, last_reply: null };
-const scopedCall = [issue.key, "all", issue.primary_artifact_id, true];
+const scopedCall: Parameters<typeof api.listIssueAsks> = [
+  issue.key,
+  "all",
+  issue.primary_artifact_id,
+  true,
+];
 
 function renderAnswerRemoval() {
   const user = userEvent.setup();

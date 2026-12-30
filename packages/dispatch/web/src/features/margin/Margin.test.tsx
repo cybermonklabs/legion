@@ -102,6 +102,8 @@ function askRow(ask: Ask): IssueAskRow {
   };
 }
 
+type IssueAskCall = Parameters<typeof api.listIssueAsks>;
+
 function seedMarginAsks(client: QueryClient, asks: Ask[]) {
   client.setQueryData(issueDocumentAsksQuery(issue.key, specArtifact.id).queryKey, asks);
 }
@@ -781,7 +783,7 @@ test("a change of an issue's tab keeps the shown document's ask read and its Nee
   const getAsk = answerAskThreads(unanchoredAsk);
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([askRow(unanchoredAsk)]);
-  const specRead = [issue.key, "all", specArtifact.id, true];
+  const specRead: IssueAskCall = [issue.key, "all", specArtifact.id, true];
   const view = render(
     <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
       <QueryClientProvider client={queryClient}>
@@ -1143,8 +1145,8 @@ test("Pinned counts a newly open ask through an overlapping read and drops it af
       </QueryClientProvider>
     </MemoryRouter>
   );
-  const fullCall = [issue.key, "all"];
-  const scopedCall = [issue.key, "all", specArtifact.id, true];
+  const fullCall: IssueAskCall = [issue.key, "all"];
+  const scopedCall: IssueAskCall = [issue.key, "all", specArtifact.id, true];
   try {
     await user.click(await screen.findByRole("button", { name: "Open review panel (1 open ask)" }));
     expect(await marginAskCard(unanchoredAsk.id, "needs-you")).toBeVisible();
@@ -1247,7 +1249,7 @@ test("Pinned keeps an externally answered ask out of the count when an overlappi
     const pendingCard = await marginAskCard(pending.id, "needs-you");
     await user.click(await within(pendingCard).findByRole("radio", { name: "Ship" }));
     act(() => void client.refetchQueries({ exact: true, queryKey: specAsks }));
-    const scopedCall = [issue.key, "all", specArtifact.id, true];
+    const scopedCall: IssueAskCall = [issue.key, "all", specArtifact.id, true];
     await waitFor(() => expect(lists.mock.calls).toEqual([scopedCall]));
     await user.click(screen.getByRole("tab", { name: "Pinned" }));
     await waitFor(() => expect(lists.mock.calls).toEqual([scopedCall, [issue.key, "all"]]));
@@ -1323,19 +1325,19 @@ test("returning to Pinned before its old read lands keeps the answer made in Com
     );
     const pinned = screen.getByRole("tab", { name: "Pinned" });
     const comments = screen.getByRole("tab", { name: "Comments" });
-    const fullCall = [issue.key, "all"];
+    const fullCall: IssueAskCall = [issue.key, "all"];
     await user.click(pinned);
     await waitFor(() => expect(lists.mock.calls).toEqual([fullCall]));
     await user.click(comments);
     const card = await marginAskCard(unanchoredAsk.id, "needs-you");
     await user.click(within(card).getByRole("radio", { name: "Ship" }));
     await user.click(within(card).getByRole("button", { name: "Answer" }));
-    await waitFor(() => expect(client.getQueryData(scopedKey)).toEqual(freshRows));
+    await waitFor(() => expect(client.getQueryData<IssueAskRow[]>(scopedKey)).toEqual(freshRows));
     expect(answer).toHaveBeenCalledTimes(1);
     expect(client.getQueryState(pinnedKey)?.fetchStatus).toBe("fetching");
     await user.click(pinned);
     await act(async () => stale.resolve(staleRows));
-    await waitFor(() => expect(client.getQueryData(pinnedKey)).toEqual(staleRows));
+    await waitFor(() => expect(client.getQueryData<IssueAskRow[]>(pinnedKey)).toEqual(staleRows));
     await act(nextFrame);
     expect(pinned).toHaveAttribute("aria-selected", "true");
     expect(screen.getByRole("button", { name: "Close review panel (1 open ask)" })).toBeVisible();
@@ -4103,7 +4105,7 @@ test("Answer and Comments stay scoped through the answer's refresh, and Pinned r
     expect(listIssueAsks).not.toHaveBeenCalled();
 
     await act(async () => write.resolve(answered));
-    const scopedCall = [issue.key, "all", specArtifact.id, true];
+    const scopedCall: IssueAskCall = [issue.key, "all", specArtifact.id, true];
     await waitFor(() => expect(listIssueAsks.mock.calls).toEqual([scopedCall]));
     await act(async () => refresh.resolve(openRows));
     await waitFor(() => {
@@ -4122,7 +4124,7 @@ test("Answer and Comments stay scoped through the answer's refresh, and Pinned r
     const pinned = margin.getByRole("tab", { name: "Pinned" });
     await user.click(pinned);
     expect(pinned).toHaveAttribute("aria-selected", "true");
-    const wholeCall = [issue.key, "all"];
+    const wholeCall: IssueAskCall = [issue.key, "all"];
     await waitFor(() => expect(listIssueAsks.mock.calls).toEqual([scopedCall, wholeCall]));
     const emptyWhileLoading = margin.queryByText("No pinned items.");
     await act(async () => refusedPinned.reject(new Error("offline")));
