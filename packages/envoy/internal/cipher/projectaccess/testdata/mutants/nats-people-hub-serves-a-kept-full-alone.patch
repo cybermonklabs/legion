@@ -3,8 +3,8 @@
 # must fail: TestTheHubJudgesByDispatchsLastAnswerWhileDispatchIsAway
 --- a/packages/envoy/cmd/cipherd/session_paths_boot.go
 +++ b/packages/envoy/cmd/cipherd/session_paths_boot.go
-@@ -95,7 +95,7 @@
- 	p.store.Access, p.lists.Access = access, access
+@@ -94,7 +94,7 @@
+ 	}
  	domains := cfg.WorkspaceDomains()
  	p.member = func(ctx context.Context, person string) (rights.Member, error) {
 -		kind, err := client.MemberKindOrKept(ctx, person)

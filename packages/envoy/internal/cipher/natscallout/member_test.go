@@ -29,7 +29,7 @@ func TestEveryPersonConnectionCarriesItsOwnMemberKind(t *testing.T) {
 			for _, member := range []rights.Member{rights.MemberFull, rights.MemberLimited} {
 				deps := Deps{Introspect: introspector(s), Paths: pathAnswer(admission, nil, nil), NativeGrant: fixtureNativeGrant,
 					Label: readLabel(label), Lists: listAnswer("held", nil, nil),
-					Member: func(context.Context, string) (rights.Member, error) { return member, nil }}
+					EachMember: true, Member: func(context.Context, string) (rights.Member, error) { return member, nil }}
 				decision, err := Decide(t.Context(), deps, nil, s.request(t, "nonce"))
 				require.NoError(t, err)
 				require.Contains(t, decision.Labels, label("member", string(member)))
@@ -48,7 +48,7 @@ func TestAnUnknownPersonKindStoresNothing(t *testing.T) {
 	s := newSession(t, "ses_a", 15*time.Minute)
 	unanswered := errors.New("Dispatch did not answer")
 	_, err := Decide(t.Context(), Deps{Introspect: introspector(s),
-		Member: func(context.Context, string) (rights.Member, error) { return rights.MemberUnknown, unanswered },
+		EachMember: true, Member: func(context.Context, string) (rights.Member, error) { return rights.MemberUnknown, unanswered },
 		Paths: func(context.Context, sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error) {
 			t.Error("unknown membership reached the path store")
 			return sessionpath.Admission{Path: sessionpath.Native}, nil, nil
@@ -68,7 +68,7 @@ func TestAPersonlessSessionHasNoMemberLabel(t *testing.T) {
 	s := newJobSession(t, "ses_a", 15*time.Minute, "named", "ACME")
 	label := newLabel(t, labelKey(0))
 	decision, err := Decide(t.Context(), Deps{Introspect: introspector(s), Paths: onPath(sessionpath.Legacy), Label: readLabel(label),
-		Member: func(context.Context, string) (rights.Member, error) {
+		EachMember: true, Member: func(context.Context, string) (rights.Member, error) {
 			t.Error("the login asked what kind of member a personless session is")
 			return rights.MemberUnknown, errors.New("no person")
 		}}, nil, s.request(t, "nonce"))
@@ -81,7 +81,7 @@ func TestAMemberKindWithoutALabelKeyMakesNoConnectionLabels(t *testing.T) {
 	t.Parallel()
 	s := newSession(t, "ses_a", 15*time.Minute)
 	decision, err := Decide(t.Context(), Deps{Introspect: introspector(s),
-		Member: func(context.Context, string) (rights.Member, error) { return rights.MemberFull, nil },
+		EachMember: true, Member: func(context.Context, string) (rights.Member, error) { return rights.MemberFull, nil },
 	}, nil, s.request(t, "nonce"))
 	require.NoError(t, err)
 	require.Empty(t, decision.Labels)
