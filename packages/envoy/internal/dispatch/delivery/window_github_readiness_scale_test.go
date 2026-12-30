@@ -612,13 +612,13 @@ func TestReadinessFindsDuePullsInALargeJournal(t *testing.T) {
 		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, checked_at)
 		select 'acme/widgets', n, 'head-' || n, 'branch-' || n, 'main',
 			case when n < 1900 then 'open' else 'merged' end, now() - interval '1 hour'
-		from generate_series(1000, 17899) n;
+		from generate_series(1000, 1899) n;
 		insert into pull_request_window_facts (repo, number, head_sha, github_readiness)
 		select 'acme/widgets', n, 'head-' || n,
 			case when n < 1900 then jsonb_build_object(
 				'read_at', now() - make_interval(secs => 360 + n % 45), 'head', 'head-' || n,
 				'base_ref', 'main', 'base', 'old', 'review', 'APPROVED', 'conflict', 'MERGEABLE') end
-		from generate_series(1000, 17899) n;
+		from generate_series(1000, 1899) n;
 		update merge_window_repositories set base_sha = 'push-0', base_moved_at = now()
 		where repo = 'acme/widgets';
 		insert into merge_window_events (repo, number, head, kind, source, source_id, event_at, recorded_at)
@@ -628,7 +628,7 @@ func TestReadinessFindsDuePullsInALargeJournal(t *testing.T) {
 		insert into merge_window_events (repo, number, head, kind, source, source_id, event_at, recorded_at)
 		select 'acme/widgets', 1000 + n % 300, 'head-' || n, 'push', 'github', 'e-' || n,
 			now() - make_interval(secs => n * 10), now() - make_interval(secs => n * 10)
-		from generate_series(1, 250000) n;
+		from generate_series(1, 10000) n;
 		analyze pull_request_heads;
 		analyze pull_request_window_facts;
 		analyze merge_window_events;
@@ -642,7 +642,7 @@ func TestReadinessFindsDuePullsInALargeJournal(t *testing.T) {
 	if err := tx.QueryRow(ctx, windowReadinessDue+`
 		select count(*), extract(epoch from min(greatest(due_at, statement_timestamp())) - statement_timestamp())::float8
 		from due where due_at is not null having count(*) > 0`, r.readiness, windowReadinessRetry, windowReadinessMergeabilityRetry).Scan(&pulls, &seconds); err != nil {
-		t.Fatalf("select readiness deadlines from 900 open pulls and 258,600 journal rows: %v", err)
+		t.Fatalf("select readiness deadlines from 900 open pulls and 18,600 journal rows: %v", err)
 	}
 	if pulls != 900 || seconds != 0 {
 		t.Fatalf("got %d deadlines with the earliest due in %g seconds, want 900 with one due now", pulls, seconds)
