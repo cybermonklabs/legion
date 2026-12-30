@@ -377,6 +377,28 @@ func requireAuthorBitmapUnlikeControl(t *testing.T, name string, database *store
 		plan, func(tb testing.TB) { requireAuthorBitmap(tb, "the control", plan) })
 }
 
+func TestAnAuthorsCountInEveryFormAsksForTheAuthorAlone(t *testing.T) {
+	t.Parallel()
+	const asked = "s.author->>'id' = $"
+	cut := time.Now()
+	for set := range core.SearchKindsForTest(len((*core.SearchStatementsByKindsForTest))) {
+		for _, projects := range [][]string{nil, {"HARBOUR", "PILOT"}} {
+			for _, until := range []*time.Time{nil, &cut} {
+				parameters := authorSearch("lantern keeper", "bob")
+				(*core.SearchParametersKindsForTest(&parameters)) = set
+				(*core.SearchParametersProjectsForTest(&parameters)) = projects
+				(*core.SearchParametersUntilForTest(&parameters)) = until
+				count := core.SearchParametersBm25CountForTest(parameters)
+				filters, alone := strings.Count(count, asked), strings.Count(count, core.SearchNobodysItemForTest)
+				if filters == 0 || alone != filters {
+					t.Errorf("set %d of kinds, projects %v, until a time %t: %d of the count's %d author filters ask for the author alone, want all of at least one; the others also pass a search with no author, so no index by author serves them",
+						set, projects, until != nil, alone, filters)
+				}
+			}
+		}
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestNoSearchOfACommonWordScansAllOfAnAuthorsItems(t *testing.T) {
 	t.Parallel()
