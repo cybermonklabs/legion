@@ -50,7 +50,7 @@ var IssueStatusOutsidePlace = len(model.IssueStatuses) + 1
 var IssueStatusCase = IssueStatusOrderSQL("i.status", false)
 
 type ListingValues struct {
-	Parent, PriorityColumns, RepoColumns, Joins string `json:"-" dispatch:"private"`
+	Parent, PriorityColumns, RepoColumns, RankRevision, Joins string `json:"-" dispatch:"private"`
 }
 
 func IssuePinnedJoin(login string) string {
@@ -247,7 +247,7 @@ func IssueSummaryColumns(advances string, values ListingValues) string {
 	       ` + advances + `,
 	       ` + IssueMovedColumns + `,
 	       ` + values.PriorityColumns + `,
-	       i.assignee, i.route, i.updated_at, i.last_seq, ` + store.IssueRankRevisionOf("i.key") + `, i.created_by, i.created_at,
+	       i.assignee, i.route, i.updated_at, i.last_seq, ` + values.RankRevision + `, i.created_by, i.created_at,
 	       coalesce(spec.id, ''),
 	       ` + IssueClaimColumns + `,
 	       case when i.closed_at is null then coalesce(open_asks.total, 0) else 0 end,
