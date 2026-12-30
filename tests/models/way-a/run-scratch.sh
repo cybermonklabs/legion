@@ -125,6 +125,12 @@ near() { export file=$d/way_a_near.qnt; "$q" typecheck "$file" || return 1; rm -
   cat "$work"/near.0x91 "$work"/near.0x5e1707; [ -s "$work/broken" ] || return 0
   sort -u "$work/broken" | xargs -P "${P:-6}" -L 1 bash -c 'short "$@"' _; cat "$work"/brief.* | head -"${TRACE:-4000}"; return 1; }
 
+# The read service's own profiles once more, with every rule, and `AtLeastOnce` only for the numbers below a loss.
+below() { export file=$d/way_a_service.qnt; "$q" typecheck "$file" || return 1; rm -f "$work/broken"; local s p=()
+  for s in 0x91 0x5e1707 0xc0ffee; do SEED=$s seen="$seen aboveLossSeen" peel wayAServiceBelowLoss ${core/AtLeastOnce/AtLeastOnceBelowLoss} $reader > "$work/below.$s" 2>&1 & p+=($!); done; wait "${p[@]}"
+  cat "$work"/below.0x91 "$work"/below.0x5e1707 "$work"/below.0xc0ffee; [ -s "$work/broken" ] || return 0
+  sort -u "$work/broken" | xargs -P "${P:-6}" -L 1 bash -c 'short "$@"' _; cat "$work"/brief.* | head -"${TRACE:-4000}"; return 1; }
+
 # The planted faults of the shared part. A fault is caught where its run fails on the form and passes on the copy, in one
 # of the modes of its row.
 copy_of() { local f=$1 mode=$2 sess=$3 n="$1.$2.$3" x="$m"
@@ -288,6 +294,7 @@ for want in "$@"; do
     oldfaults) step oldfaults table "$m" $d/faults-old.tsv || rc=1 ;;
     peel:*) step peel peels ${want#peel:} || rc=1 ;;
     near) step near near || rc=1 ;;
+    below) step below below || rc=1 ;;
     second:*) SEED=0x5e1707 step second peels ${want#second:} || rc=1 ;;
     split) step split splitform || rc=1 ;;
     three) step three three || rc=1 ;;
