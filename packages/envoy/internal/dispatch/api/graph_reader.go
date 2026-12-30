@@ -434,7 +434,7 @@ func (s *server) transactionViewer(ctx context.Context, tx pgx.Tx, options pgx.T
 		}
 		if read.SessionTuplesMarked {
 			deadline := time.Now().Add(serverTransactionBound)
-			if !s.knownPublic(asof.WithoutCut(work), tx) {
+			if !s.servesUnrecorded(asof.WithoutCut(work), tx) {
 				return ctx, nil, &store.TransactionViewerRestartError{
 					Deadline: deadline, Expired: sessionTuplesTimeout(),
 					AfterRollback: func(ctx context.Context) error {

@@ -299,7 +299,7 @@ func listenerSessionAccess(ctx context.Context, system *store.Store, authorize L
 		if uses != nil {
 			public.deps.PrivacyAnswer, public.deps.PrivacyHubAbsent = uses.PrivacyAnswer, uses.PrivacyHubAbsent
 		}
-		if !public.knownPublic(ctx, system.Pool) {
+		if !public.servesUnrecorded(ctx, system.Pool) {
 			return envoybus.SessionAccessAnswer{}, errorf(apicode.DatabaseUnavailable, "the listener credential has no exact session-use record; retry when its use can be recorded")
 		}
 	}

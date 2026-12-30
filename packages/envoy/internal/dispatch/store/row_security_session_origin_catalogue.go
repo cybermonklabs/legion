@@ -1,5 +1,7 @@
 package store
 
+import "slices"
+
 func sessionOriginCatalogue() map[string][]RowSecuritySessionOrigin {
 	actorSession := func(actor string) string {
 		return "case when (" + actor + ") ->> 'kind' = 'session' then (" + actor + ") ->> 'id' else (" + actor + ") -> 'act' ->> 'session' end"
@@ -43,7 +45,8 @@ func sessionOriginCatalogue() map[string][]RowSecuritySessionOrigin {
 	definitionSubject := `not exists (select from public.artifacts subject where subject.id = t.artifact_id and subject.session_id is null and subject.project_key is not null)
 		and not exists (select from public.asks subject left join public.artifacts document on document.id = subject.artifact_id
 			where subject.id = t.ask_id and (subject.issue_key is not null or document.session_id is null and document.project_key is not null))`
-	eventSource := `t.issue_key is null and t.project_key is null and (` + noneOf(RowSecurityClasses["events"].Parents) + `)`
+	eventParents := append(slices.Clone(RowSecurityClasses["events"].Parents), priorityOfEvent)
+	eventSource := `t.issue_key is null and t.project_key is null and (` + noneOf(eventParents) + `)`
 	runWriterSession := `case when t.caller_kind = 'session' and octet_length(t.caller_id) < 253 then t.caller_id end`
 	lastWritten := "coalesce(t.edited_at, t.created_at)"
 	return map[string][]RowSecuritySessionOrigin{

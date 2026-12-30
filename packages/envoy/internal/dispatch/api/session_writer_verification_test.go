@@ -123,6 +123,7 @@ func TestALimitedMemberReadsTheReplyToTheirMessage(t *testing.T) {
 	seedMember(t, rig.database, rig.deps, "bob", "restricted", "")
 	const session = "projectless-reply-session"
 	const words = "The reply remains readable by the person who began this thread."
+	useSession(t, rig.database, session, "")
 	root := createdID(t, dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/agents/"+session+"/messages", map[string]any{
 		"body": "Please reply to my message.", "delivery": "btw",
 	}, "carol"))

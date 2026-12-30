@@ -167,6 +167,7 @@ The three share one module, which pins their dependency versions, and one image;
   No project's key can be a marker, and no viewer's own list may name one.
   `*` stands on a link whose source is not found (`refs`, `priority_tuples`, `graph_tuples`), and on an event that has no issue, document or project although its type is about one.
   Such a row can name a hidden item, so once anything is private only a reader who sees every project reads it (`store.Viewer.EveryProject`).
+  A priority belongs to the deployment, so every full member reads it and gets its event whoever wrote it, and only the writer's name follows the session's rule.
   `!` stands on a copy of an item's words whose item is not found (`embeddings`, `embedding_window_states`, `search_text_versions`).
   Once anything is private nobody reads that copy, not even a reader who sees every project, because the words can be from a direct message between other people.
   A stored marker counts as not filled, so the row's next stamp and the key fill give it its real keys once the item exists.

@@ -17,6 +17,8 @@ func init() {
 	configureSessionUse(RowSecurityClasses)
 }
 
+var priorityOfEvent = copiedRowOf(rowOf("priority_nodes", "t.type = 'priority.updated' and p.kind = 'priority' and p.id = t.payload ->> 'id'"))
+
 const issueVerificationDocument = "the document is the Verification document of the row's issue, and a file of a session never has that role"
 
 func configureSessionUse(classes RowSecurityList) {
@@ -37,6 +39,9 @@ func configureSessionUse(classes RowSecurityList) {
 		}
 	}
 	classes["going_request_posts"] = posts
+	events := classes["events"]
+	events.Parents = append(slices.Clone(events.Parents), priorityOfEvent)
+	classes["events"] = events
 	classes.followSessionUse()
 }
 

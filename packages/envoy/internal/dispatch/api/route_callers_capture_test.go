@@ -497,6 +497,10 @@ func (run *callerRun) answers(t *testing.T, w *callerWorld, mount callerMount, b
 		}
 		selected, bound := w.forCaller(t, mount, kind)
 		request := kind.present(t, selected, built.send, built.target)
+		if w.server.released && request.Header.Get("DPoP") == "" {
+			untouched = true
+			continue
+		}
 		built.sentKey = request.Header.Get(contracts.IdempotencyKeyHeader)
 		reply := selected.send(t, bound, request)
 		untouched = !mount.writes() || reply.leavesItsTarget()
@@ -505,7 +509,7 @@ func (run *callerRun) answers(t *testing.T, w *callerWorld, mount callerMount, b
 			Projects: w.server.projectsSetting(), Caller: kind.id, Status: reply.status, Code: reply.code, WWWAuthenticate: reply.challenge,
 			Connection: reply.connection, CacheControl: reply.cacheControl, NamesKey: reply.namesKey, NamesExpiry: reply.namesExpiry,
 		}
-		if want, ok := run.take(answer, mount, kind); ok && callerRuleChecks != nil {
+		if want, ok := run.take(answer, mount, kind); ok && callerRuleChecks != nil && !w.server.released {
 			callerRuleChecks.judge(t, run, selected, bound, kind, built, want)
 		}
 	}

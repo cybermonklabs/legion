@@ -90,14 +90,14 @@ func (s *server) recordSessionUse(ctx context.Context, use store.SessionUse, nam
 		return err
 	}
 	ctx = store.WithSystemWork(store.WithoutBeforeCommit(ctx))
-	if !named && proven == nil && !s.knownPublic(ctx, s.deps.Store.Pool) {
+	if !named && proven == nil && !s.servesUnrecorded(ctx, s.deps.Store.Pool) {
 		return errorf(apicode.DatabaseUnavailable, "the broker credential has no exact session-use record; retry when its use can be recorded")
 	}
 	state, unrecorded := s.writeSessionUseBriefly(ctx, use, named, proven)
 	if unrecorded == nil {
 		return s.finishSessionUse(ctx, use, state)
 	}
-	if s.knownPublic(ctx, s.deps.Store.Pool) {
+	if s.servesUnrecorded(ctx, s.deps.Store.Pool) {
 		s.log().Warn("dispatch: a session's use was not recorded, so the request goes on without the record",
 			"session", use.Session, "error", unrecorded)
 		if s.deps.SessionUses != nil {
@@ -163,7 +163,7 @@ func sessionTuplesMarked(ctx context.Context, q store.Queryer, session string) (
 func (s *server) followSessionTuples(ctx context.Context, session string) error {
 	ctx, cancel := boundedTransaction(ctx)
 	defer cancel()
-	if s.knownPublic(ctx, s.deps.System.Pool) {
+	if s.servesUnrecorded(ctx, s.deps.System.Pool) {
 		return nil
 	}
 	return s.drainSessionTuples(ctx, session)
@@ -205,7 +205,7 @@ func settleSessionTuples(ctx context.Context, system *store.Store, c clock.Clock
 	}
 }
 
-func (s *server) knownPublic(ctx context.Context, q store.Queryer) bool {
+func (s *server) servesUnrecorded(ctx context.Context, q store.Queryer) bool {
 	ctx, cancel := s.clock().WithTimeout(ctx, sessionUseTimeout)
 	defer cancel()
 	var required bool
@@ -215,11 +215,8 @@ func (s *server) knownPublic(ctx context.Context, q store.Queryer) bool {
 	if err != nil || required {
 		return false
 	}
-	if s.deps.PrivacyHubAbsent {
-		return true
-	}
-	on := storedSessionUseOn(ctx, s.deps.PrivacyAnswer, s.deps.PrivacyHubAbsent)
-	return on != nil && !*on
+	restricted := storedSessionUseOn(ctx, s.deps.PrivacyAnswer, s.deps.PrivacyHubAbsent)
+	return restricted == nil || !*restricted
 }
 
 func (s *server) writeSessionUseBriefly(ctx context.Context, use store.SessionUse, named bool, proven *oauthwire.SessionUse) (sessionUseState, error) {
@@ -271,7 +268,7 @@ func (s *server) tieSession(ctx context.Context, pool *store.Pool, session, pers
 	if !store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 		return err == nil, err
 	}
-	if s.knownPublic(ctx, pool) {
+	if s.servesUnrecorded(ctx, pool) {
 		s.log().Warn("dispatch: a session was not tied to its person, so the request goes on without the tie",
 			"session", session, "error", err)
 		return false, nil

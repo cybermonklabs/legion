@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
+	"github.com/sjawhar/envoy/internal/dispatch/privacyanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -56,7 +57,9 @@ const (
 
 const callerArchRepo = "callers/arch"
 
-type callerServer struct{ hooks, issueCreateScope, public bool }
+// A callerServer that is released serves what a release leaves in production: row rules off, a hub without the bucket of
+// the privacy answer, and a secrets broker that sends no session use.
+type callerServer struct{ hooks, issueCreateScope, public, released bool }
 
 var callerServers = []callerServer{{}, {hooks: true}, {issueCreateScope: true}, {public: true}}
 
@@ -94,7 +97,18 @@ func (s callerServer) String() string {
 	if s.public {
 		text += ", projects public"
 	}
+	if s.released {
+		text += ", as released"
+	}
 	return text
+}
+
+func (s callerServer) hub(t *testing.T) *privacyanswer.Guard {
+	t.Helper()
+	if !s.released {
+		return nil
+	}
+	return atHub(t, hubWithoutBucket).privacyAnswer
 }
 
 type callerIdentity struct {
@@ -220,6 +234,8 @@ func newCallerReads(t *testing.T, server callerServer, service *serviceTokenIssu
 		store:                    raw,
 		testHooks:                server.hooks,
 		issueCreateScope:         server.issueCreateScope,
+		privacyAnswer:            server.hub(t),
+		privacyHubConfigured:     server.released,
 		searchItemsWorkerRuns:    true,
 		app:                      &auth.AppConfig{ClientID: driveAppClientID, PEM: callerAppKey(t)},
 		githubAPIBase:            callerReadsGitHub(t, githubBase),
@@ -320,6 +336,8 @@ func newCallerWrites(t *testing.T, server callerServer, service *serviceTokenIss
 		store:                    database,
 		testHooks:                server.hooks,
 		issueCreateScope:         server.issueCreateScope,
+		privacyAnswer:            server.hub(t),
+		privacyHubConfigured:     server.released,
 		envoyURL:                 listenerURL,
 		app:                      &auth.AppConfig{ClientID: "Iv1.tour", PEM: callerAppKey(t)},
 		githubAPIBase:            githubURL,
@@ -520,6 +538,9 @@ func (w *callerWorld) equip(t *testing.T, service *serviceTokenIssuer, iap *call
 	w.serviceListed = service.Mint(t, service.signing, service.Claims(projectRepositoryReader, serviceTokenAudience))
 	w.serviceUnlisted = service.mint(t, serviceTokenAudience)
 	w.privatize(t)
+	if w.server.released {
+		storetest.AsReleased(t, w.database)
+	}
 	w.cut = databaseCut(t, w.database).String()
 }
 
@@ -608,7 +629,11 @@ func (w *callerWorld) says(answer ciphertoken.Introspection) string {
 	sum := sha256.Sum256(encoded)
 	token := "caller-token-" + hex.EncodeToString(sum[:12])
 	if !w.said[token] {
-		w.broker.Says(token, answer)
+		if w.server.released {
+			w.broker.SaysWithoutSessionUse(token, answer)
+		} else {
+			w.broker.Says(token, answer)
+		}
 		w.said[token] = true
 	}
 	return token

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -488,7 +489,11 @@ func TestAFailedWritePhaseLeavesNothing(t *testing.T) {
 				and to_jsonb(s) - 'first_at' = jsonb_build_object(
 					'id', $1::text, 'project_key', null, 'placed_by_broker', null, 'person', null,
 					'target_project_keys', '[]'::jsonb, 'used_without_list_by', null, 'seen_before', false, 'placed_by_edge', false,
-					'owner', 'session:' || $1::text, 'parties', '[]'::jsonb)
+					'owner', 'session:' || $1::text, 'parties', '[]'::jsonb,
+					'session_use_times', '{}'::jsonb, 'session_person_times', '{"": null}'::jsonb, 'session_use_activation', '',
+					'session_projects_unknown', false, 'broker_history', null, 'broker_principals', '[]'::jsonb,
+					'broker_use_placement', false, 'broker_sealed', false, 'ever_registered', false, 'transcript_sources', null,
+					'transcript_sources_at', null, 'transcript_registration', '', 'transcript_registered_at', null, 'restore_closed', false)
 			), false), coalesce(jsonb_agg(to_jsonb(s))::text, '')
 			from agent_sessions s
 		`, session, from).Scan(&exact, &stored); err != nil || !exact {
@@ -498,12 +503,8 @@ func TestAFailedWritePhaseLeavesNothing(t *testing.T) {
 		if before["agent_sessions"] == after["agent_sessions"] {
 			t.Fatal("the first failed write recorded no session use")
 		}
-		other := make(map[string]string, len(after)-1)
-		for table, fingerprint := range after {
-			if table != "agent_sessions" {
-				other[table] = fingerprint
-			}
-		}
+		other := maps.Clone(after)
+		maps.DeleteFunc(other, func(table, _ string) bool { return slices.Contains(asOfFirstUseTables, table) })
 		assertUnchanged(t, "the first failed write, apart from its session use", before, other)
 		return after
 	}

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -255,4 +256,60 @@ func TestEvidenceIsReadyWithoutABrokerUnlessTheDatabaseLostSome(t *testing.T) {
 	activateWorkRules(t, database)
 	endWorkTakeover(t, database, "20 minutes")
 	requireReady("after the broker's takeover", true, true)
+}
+
+// TestEachCopyOfTheRowRuleAsksForTheViewersMarks holds each policy, function and view that decides which rows a request
+// sees to the marks of a waiting row. One without them answers a session's own waiting rows as missing, or another's as
+// present.
+func TestEachCopyOfTheRowRuleAsksForTheViewersMarks(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	withoutMarks := map[string]string{
+		"function session_content_visible": "judges a row of agent_sessions, which holds no mark",
+	}
+	for name, table := range RowSecurityClasses {
+		if table.Undecided {
+			withoutMarks["policy dispatch_shared_catalogue_target on "+name] = "admits a row only where the viewer sees every project of it, which no mark is"
+		}
+	}
+	rows, err := database.Pool.Query(t.Context(), `
+		select 'policy ' || policyname || ' on ' || tablename as copy, tablename as source, concat_ws(' ', qual, with_check) as rule, false as invoker
+		from pg_policies where schemaname = 'public' and permissive = 'PERMISSIVE' and $1::name = any(roles)
+		union all
+		select 'function ' || proname, '', prosrc, false from pg_proc
+		where pronamespace = 'public'::regnamespace and prokind = 'f' and prosrc like '%target_project_keys%'
+			and (prosrc like '%dispatch_viewer_projects%' or prosrc like '%''sees''%')
+		union all
+		select 'view ' || view.relname || ' over ' || source.relname, source.relname, '', coalesce('security_invoker=true' = any(view.reloptions), false)
+		from pg_class view join pg_rewrite rule on rule.ev_class = view.oid
+		join pg_depend uses on uses.classid = 'pg_rewrite'::regclass and uses.objid = rule.oid and uses.refclassid = 'pg_class'::regclass
+		join pg_class source on source.oid = uses.refobjid and source.relkind in ('r', 'p')
+		where view.relkind = 'v' and view.relnamespace = 'public'::regnamespace
+		group by view.relname, view.reloptions, source.relname order by 1`, RequestRole)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copies, err := pgx.CollectRows(rows, pgx.RowToStructByPos[struct {
+		Name, Source, Rule string
+		Invoker            bool
+	}])
+	if err != nil {
+		t.Fatal(err)
+	}
+	kinds := map[string]int{}
+	for _, held := range copies {
+		if held.Source != "" && !RowSecurityClasses[held.Source].Undecided {
+			continue
+		}
+		kind, _, _ := strings.Cut(held.Name, " ")
+		kinds[kind]++
+		if _, excused := withoutMarks[held.Name]; !excused && !held.Invoker && !strings.Contains(held.Rule, "dispatch_viewer_marks") {
+			t.Errorf("the %s decides what a request sees without the viewer's marks: %s", held.Name, held.Rule)
+		}
+	}
+	for _, kind := range []string{"policy", "function", "view"} {
+		if kinds[kind] == 0 {
+			t.Errorf("no %s over a table with marks was read", kind)
+		}
+	}
 }

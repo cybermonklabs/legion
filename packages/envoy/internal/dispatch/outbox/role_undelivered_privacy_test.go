@@ -13,6 +13,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestUndeliveredNotesKeepCopiedSourcePrivateAcrossRetries(t *testing.T) {
@@ -120,6 +122,48 @@ func noticesOf(t *testing.T, posted []systemMessage, first, second model.Event) 
 		t.Fatalf("the notices are %+v, want one that names event %d and one that names event %d", posted, first.ID, second.ID)
 	}
 	return firstNotice, secondNotice
+}
+
+func TestTheNoticeOfAnEventThatWaitsForItsSessionStandsAlone(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	const role = "undelivered-beside-a-waiting-event"
+	rig := newRoleRig(t)
+	rig.silent(t, contracts.RoleTopicPrefix+role)
+	storetest.TurnRowSecurityOn(t, rig.database)
+	if _, err := rig.database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee, visibility, owner)
+		values ('ELSEWHERE', 'A private project', 'carol', 'private', 'carol')`); err != nil {
+		t.Fatal(err)
+	}
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	decided := rig.routedEvent(t, "T-1", role, alice)
+	var words string
+	if err := rig.database.Pool.QueryRow(ctx, `insert into messages (author, target, body)
+		values ('{"kind":"session","id":"session-of-unknown-uses"}', 'session:recipient', 'Work of a session of unknown uses')
+		returning id::text`).Scan(&words); err != nil {
+		t.Fatal(err)
+	}
+	waiting := appendEvent(t, rig.database, rig.broker, model.Event{
+		IssueKey: new("T-1"), Type: "message.created", Actor: alice,
+		Payload: model.Message{ID: words, Body: "Work of a session of unknown uses"},
+	})
+	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
+	outbox.scan(ctx, unfenced{})
+	expireToTheBound(t, rig, outbox, role, decided.ID)
+	expireToTheBound(t, rig, outbox, role, waiting.ID)
+	endWindows(t, rig.database, role)
+	outbox.passKeptExpiries(ctx, unfenced{})
+
+	shown, hidden := noticesOf(t, systemMessages(t, rig.database, "T-1"), decided, waiting)
+	reader := store.WithViewer(ctx, store.Viewer{Person: "bob", Open: true, Sees: []string{"TT"}})
+	var read []string
+	if err := storetest.Request(t, rig.database).Pool.QueryRow(reader, `
+		select coalesce(array_agg(id::text), '{}') from messages where author ->> 'kind' = 'system'`).Scan(&read); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(read, []string{shown.id}) {
+		t.Errorf("a reader of the issue reads the notices %v, want %s and not %s", read, shown.id, hidden.id)
+	}
 }
 
 func TestAnUndeliveredNoticeSaysNothingOfAnEventThatFewerReadersSee(t *testing.T) {

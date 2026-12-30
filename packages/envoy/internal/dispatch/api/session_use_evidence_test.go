@@ -12,9 +12,11 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 func ownUsesOf(t *testing.T, database *store.Store, session string) []oauthwire.OwnSessionUse {
@@ -36,6 +38,25 @@ func ownUsesOf(t *testing.T, database *store.Store, session string) []oauthwire.
 		t.Fatal(err)
 	}
 	return uses
+}
+
+const hubWithoutBucket = "without a bucket"
+
+func atHub(t *testing.T, hub string) testServerOptions {
+	t.Helper()
+	if hub == "" {
+		return testServerOptions{}
+	}
+	fake := clocktest.New(time.Now())
+	if hub == hubWithoutBucket {
+		server, _ := testnats.Start(t)
+		return testServerOptions{privacyAnswer: privacyAnswerOn(t, server, fake), privacyHubConfigured: true}
+	}
+	answer := newPrivacyAnswer(t, fake)
+	if _, err := answer.Client.Write(t.Context(), hub, nil); err != nil {
+		t.Fatal(err)
+	}
+	return testServerOptions{privacyAnswer: answer, privacyHubConfigured: true}
 }
 
 func TestNamedSessionRequestsKeepImmutableOwnEvidence(t *testing.T) {
@@ -229,7 +250,7 @@ func TestProvenSessionUseCacheMissesChangedExactTuple(t *testing.T) {
 
 func TestNamedReadsRecordAfterRouteValidationBeforeHandler(t *testing.T) {
 	t.Parallel()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{})
 	seedSessionProjects(t, database, "READ")
 	issue := createProjectIssue(t, handler, "READ", "A read with its own use", "")
 	token := mintPersonalToken(t, handler, "alice", "read use", nil).Token
@@ -258,21 +279,33 @@ func TestNamedReadsRecordAfterRouteValidationBeforeHandler(t *testing.T) {
 			t.Fatalf("%s recorded %d uses, want %d", row.session, len(uses), want)
 		}
 	}
-	for _, mode := range []string{"unknown", "on"} {
-		t.Run(mode, func(t *testing.T) {
-			served.deps.PrivacyHubAbsent = mode != "unknown"
-			if mode == "on" {
+	for _, row := range []struct {
+		name, hub string
+		rulesOn   bool
+		want      int
+	}{
+		{"the hub has no answer", hubWithoutBucket, false, http.StatusOK},
+		{"the hub says restricted", envoybus.PrivacyAnswerRestricted, false, http.StatusServiceUnavailable},
+		{"row rules are on", "", true, http.StatusServiceUnavailable},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			hub := atHub(t, row.hub)
+			served.deps.PrivacyAnswer, served.deps.PrivacyHubAbsent = hub.privacyAnswer, !hub.privacyHubConfigured
+			defer func() {
+				served.deps.PrivacyAnswer, served.deps.PrivacyHubAbsent = deps.PrivacyAnswer, deps.PrivacyHubAbsent
+			}()
+			if row.rulesOn {
 				seedExec(t, database, "switch on before refusing an unrecorded read", `update row_security_switch set turned_on_at=clock_timestamp()`)
 			}
 			served.sessionRecords = sessionRecords{}
 			mend := breakSessionUse(t, database, useWriteRefused, "")
 			defer mend()
-			response := agentRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue+"?session=ses_read_write_refused_"+mode, nil, token)
-			if response.Code != http.StatusServiceUnavailable {
-				t.Fatalf("unrecorded read: %d %s", response.Code, response.Body.String())
+			response := agentRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue+"?session=ses_read_write_refused", nil, token)
+			if response.Code != row.want {
+				t.Fatalf("unrecorded read: %d %s; want %d", response.Code, response.Body.String(), row.want)
 			}
-			if strings.Contains(response.Body.String(), "A read with its own use") {
-				t.Fatal("the refused read sent its successful body")
+			if sent := strings.Contains(response.Body.String(), "A read with its own use"); sent != (row.want == http.StatusOK) {
+				t.Fatalf("the answer %d holds the body of the read: %t", response.Code, sent)
 			}
 		})
 	}
@@ -280,19 +313,29 @@ func TestNamedReadsRecordAfterRouteValidationBeforeHandler(t *testing.T) {
 
 func TestMissingExactBrokerEvidenceCannotAuthorizeAnEffectiveOnUse(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []string{"public", "public-mismatched", "on", "unknown", "mismatched"} {
-		t.Run(mode, func(t *testing.T) {
-			rig := newBrokerTokenRig(t)
+	for _, row := range []struct {
+		name, hub           string
+		rulesOn, mismatched bool
+		want                int
+	}{
+		{name: "public", want: http.StatusOK},
+		{name: "public-mismatched", mismatched: true, want: http.StatusOK},
+		{name: "public, and the hub has no answer", hub: hubWithoutBucket, want: http.StatusOK},
+		{name: "public, and the hub says open", hub: envoybus.PrivacyAnswerOpen, want: http.StatusOK},
+		{name: "public, and the hub says restricted", hub: envoybus.PrivacyAnswerRestricted, want: http.StatusServiceUnavailable},
+		{name: "on", rulesOn: true, want: http.StatusServiceUnavailable},
+		{name: "on, and the hub has no answer", hub: hubWithoutBucket, rulesOn: true, want: http.StatusServiceUnavailable},
+		{name: "mismatched", rulesOn: true, mismatched: true, want: http.StatusServiceUnavailable},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := newBrokerTokenRigOn(t, atHub(t, row.hub))
 			seedSessionProjects(t, rig.database, brokerTestProject)
-			if mode == "on" || mode == "mismatched" {
+			if row.rulesOn {
 				seedExec(t, rig.database, "turn row rules on", `update row_security_switch set turned_on_at=clock_timestamp()`)
-			}
-			if mode == "unknown" {
-				rig.served.deps.PrivacyHubAbsent = false
 			}
 			caller := newBrokerCaller(t)
 			answer := liveNamedToken(caller.jkt)
-			if mode == "mismatched" || mode == "public-mismatched" {
+			if row.mismatched {
 				answer = canonicalUseAnswer(answer)
 				answer.SessionUse.Session = "some-other-session"
 				rig.broker.Says("missing-exact-use", answer)
@@ -300,17 +343,13 @@ func TestMissingExactBrokerEvidenceCannotAuthorizeAnEffectiveOnUse(t *testing.T)
 				rig.broker.SaysWithoutSessionUse("missing-exact-use", answer)
 			}
 			response := rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/whoami", "missing-exact-use", nil))
-			want := http.StatusServiceUnavailable
-			if mode == "public" || mode == "public-mismatched" {
-				want = http.StatusOK
-			}
-			if response.Code != want {
-				t.Fatalf("%s: %d %s; want %d", mode, response.Code, response.Body.String(), want)
+			if response.Code != row.want {
+				t.Fatalf("%d %s; want %d", response.Code, response.Body.String(), row.want)
 			}
 			if uses := ownUsesOf(t, rig.database, answer.Session); len(uses) != 0 {
 				t.Fatalf("missing or mismatched tuple invented evidence: %+v", uses)
 			}
-			if want == http.StatusOK {
+			if row.want == http.StatusOK {
 				wantSessionUse(t, rig.database, answer.Session, brokerTestProject, "broker", brokerTestPerson, brokerTestProject)
 				if len(rig.served.deps.SessionUses.pending) != 0 {
 					t.Fatal("unavailable optional evidence queued an impossible retry")
@@ -327,9 +366,17 @@ func TestMissingExactBrokerEvidenceCannotAuthorizeAnEffectiveOnUse(t *testing.T)
 
 func TestPublicSessionUseRetriesAndAlertsUntilItsRecordCommits(t *testing.T) {
 	t.Parallel()
+	for name, hub := range map[string]string{"no hub": "", "the hub has no answer": hubWithoutBucket} {
+		t.Run(name, func(t *testing.T) { testAPublicSessionUseIsRetriedUntilItCommits(t, atHub(t, hub)) })
+	}
+}
+
+func testAPublicSessionUseIsRetriedUntilItCommits(t *testing.T, serving testServerOptions) {
+	t.Helper()
 	fake := clocktest.New(time.Now())
 	logs, logger := serverLog()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{clock: fake, logger: logger})
+	serving.clock, serving.logger = fake, logger
+	handler, database, _, served := newRegisteredTestServer(t, serving)
 	seedSessionProjects(t, database, "RETRY")
 	issue := createProjectIssue(t, handler, "RETRY", "A public request whose evidence must catch up", "")
 	token := mintPersonalToken(t, handler, "alice", "retry a use", nil).Token
@@ -372,33 +419,62 @@ func TestPublicSessionUseRetriesAndAlertsUntilItsRecordCommits(t *testing.T) {
 
 func TestListenerMissingEvidenceKeepsOnlyPublicPlacement(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []string{"public", "on", "unknown"} {
-		t.Run(mode, func(t *testing.T) {
-			_, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	for _, row := range []struct {
+		name, hub string
+		rulesOn   bool
+		recorded  bool
+	}{
+		{name: "public", recorded: true},
+		{name: "public, and the hub has no answer", hub: hubWithoutBucket, recorded: true},
+		{name: "public, and the hub says restricted", hub: envoybus.PrivacyAnswerRestricted},
+		{name: "on", rulesOn: true},
+		{name: "on, and the hub has no answer", hub: hubWithoutBucket, rulesOn: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			_, database, _, served := newRegisteredTestServer(t, atHub(t, row.hub))
 			seedSessionProjects(t, database, "OLD")
-			if mode == "on" {
+			if row.rulesOn {
 				seedExec(t, database, "switch on before a missing-evidence report", `update row_security_switch set turned_on_at=clock_timestamp()`)
 			}
-			if mode == "unknown" {
-				served.deps.SessionUses.PrivacyHubAbsent = false
+			report := func(session string, proven *oauthwire.SessionUse) (envoybus.SessionAccessAnswer, error) {
+				return listenerSessionAccess(t.Context(), database, nil, envoybus.SessionAccessRequest{Session: session, Credential: &envoybus.SessionCredential{
+					Person: "alice", Projects: []string{"OLD"}, Broker: true, HeldTo: "OLD", SessionUse: proven,
+				}}, served.deps.SessionUses)
 			}
-			const session = "ses_old_listener_optional_record"
-			credential := envoybus.SessionCredential{Person: "alice", Projects: []string{"OLD"}, Broker: true, HeldTo: "OLD"}
-			answer, err := listenerSessionAccess(t.Context(), database, nil,
-				envoybus.SessionAccessRequest{Session: session, Credential: &credential}, served.deps.SessionUses)
-			if mode == "public" {
-				if err != nil || !answer.Allowed || !answer.Settled {
-					t.Fatalf("public placement report: %+v, %v", answer, err)
-				}
-				wantSessionUse(t, database, session, "OLD", "broker", "alice", "OLD")
-				if len(served.deps.SessionUses.pending) != 0 {
-					t.Fatal("permanently optional listener evidence entered retry queue")
-				}
-			} else if err == nil || answer.Allowed {
-				t.Fatalf("%s missing-evidence report: %+v, %v", mode, answer, err)
-			}
+			const session, proven = "ses_old_listener_optional_record", "ses_new_listener_proven_record"
+			answer, err := report(session, nil)
 			if uses := ownUsesOf(t, database, session); len(uses) != 0 {
 				t.Fatalf("optional evidence was fabricated: %+v", uses)
+			}
+			if !row.recorded {
+				if err == nil || answer.Allowed {
+					t.Fatalf("missing-evidence report: %+v, %v", answer, err)
+				}
+				if rows := countRows(t, database, `select count(*) from agent_sessions where id = $1`, session); rows != 0 {
+					t.Fatal("the refused report recorded its session")
+				}
+				return
+			}
+			if err != nil || !answer.Allowed || !answer.Settled {
+				t.Fatalf("public placement report: %+v, %v", answer, err)
+			}
+			wantSessionUse(t, database, session, "OLD", "broker", "alice", "OLD")
+			if len(served.deps.SessionUses.pending) != 0 {
+				t.Fatal("permanently optional listener evidence entered retry queue")
+			}
+
+			use := canonicalUseAnswer(ciphertoken.Introspection{Active: true, Session: proven, Person: "alice",
+				ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{"OLD"}}).SessionUse
+			if answer, err := report(proven, use); err != nil || !answer.Allowed {
+				t.Fatalf("the report with exact evidence: %+v, %v", answer, err)
+			}
+			seedExec(t, database, "switch on after the reports", `update row_security_switch set turned_on_at=clock_timestamp()`)
+			endSessionUseTakeover(t, database)
+			for reported, unknown := range map[string]bool{session: true, proven: false} {
+				sealSessionUses(t, database, reported, false)
+				if cause := sessionWaitsFor(t, database, reported); (cause != "") != unknown {
+					t.Errorf("after the switch %s waits for %q, want it to wait: %t", reported, cause, unknown)
+				}
 			}
 		})
 	}

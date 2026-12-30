@@ -103,7 +103,7 @@ type undeliveredNote struct {
 
 // undeliveredWindowsQuery reads each window that is due a message. A window holds the notes of one issue and role that
 // the same readers may read: a message has the protection of every event it names, so an event of a private project,
-// or of one being made private, goes into a message of its own.
+// of one being made private, or of a session whose uses are not all known, goes into a message of its own.
 const undeliveredWindowsQuery = `
 	with hold as (
 		select exists (select 1 from duty_holds where name = $3 and holder = $4 and expires_at > now()) as mine
@@ -124,6 +124,8 @@ const undeliveredWindowsQuery = `
 		           union all
 		           select '` + store.EveryProjectTarget + `'
 		           where '` + store.EveryProjectTarget + `' = any(target_project_keys) and exists (select from restricted)
+		           union all
+		           select held.target from unnest(target_project_keys) held(target) where public.session_use_undecided(held.target)
 		           order by 1
 		       ) as restricted_keys,
 		       coalesce(target_owner_required, false) as owner_required

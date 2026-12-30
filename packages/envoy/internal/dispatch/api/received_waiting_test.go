@@ -102,14 +102,19 @@ func closeSessionUses(t *testing.T, database *store.Store, session string) {
 		on conflict (session_sha256) do update set closed_at = clock_timestamp()`, session)
 }
 
+func endSessionUseTakeover(t *testing.T, database *store.Store) {
+	t.Helper()
+	seedExec(t, database, "end the broker's takeover", `update session_use_state set broker_configured = true, takeover_end = now(),
+		takeover_activation = (select turned_on_at::text from row_security_switch)`)
+	seedExec(t, database, "finish the census", `update session_use_census set completed_at = now(),
+		completed_activation = (select turned_on_at::text from row_security_switch)`)
+}
+
 func newHandedRig(t *testing.T) *privateProjectRig {
 	t.Helper()
 	rig := newReceiverRig(t)
 	rig.makePrivate(t)
-	seedExec(t, rig.database, "end the broker's takeover", `update session_use_state set broker_configured = true, takeover_end = now(),
-		takeover_activation = (select turned_on_at::text from row_security_switch)`)
-	seedExec(t, rig.database, "finish the census", `update session_use_census set completed_at = now(),
-		completed_activation = (select turned_on_at::text from row_security_switch)`)
+	endSessionUseTakeover(t, rig.database)
 	return rig
 }
 

@@ -29,9 +29,10 @@ type ownerlessEventRule struct {
 
 var ownerlessEventInventory = []ownerlessEventRule{
 	{
-		payloadType:      "model.PriorityEventPayload",
-		eventTypes:       []string{"priority.updated"},
-		fullMemberReason: "priorities belong to no project and the payload carries only priority id and change verb; every full member may read it",
+		payloadType:        "model.PriorityEventPayload",
+		eventTypes:         []string{"priority.updated"},
+		placement:          "priority_nodes",
+		conditionSubstring: "t.type = 'priority.updated'",
 	},
 	{
 		payloadType:      "model.AccessGroupEventPayload",

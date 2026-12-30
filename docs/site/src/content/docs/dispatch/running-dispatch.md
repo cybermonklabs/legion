@@ -1525,6 +1525,7 @@ A database running an older release must first upgrade to `legion-envoy-v51.1.1`
 A failed query, including one whose fill tables do not exist yet, does not confirm completion.
 If this version already runs on a database that an earlier release created, and the query answers above `0`, run a release that still runs the fills until it answers `0`, then return to this version.
 Restoring a backup taken before the fills finished leaves the same gap under this release, and the auto-deployer starts the newest image without asking.
+After you restore any backup, let Dispatch serve requests only once it can read the answer that NATS stores about private projects, because without that answer a restored server serves as if nothing were private.
 
 ```sql
 select (select count(*) from session_titles_backfill)
