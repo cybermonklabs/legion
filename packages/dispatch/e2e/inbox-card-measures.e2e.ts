@@ -4,19 +4,18 @@
  *  it, and each of its lines is no lower than the smallest control, every control of a line one height; at 1024x768
  *  and 1180x820 the opened card starts within 128 px of the window's top and the list's first row within 176 px,
  *  under the first band's heading; on a phone an item of an issue's Threads tab has the Inbox's one head line, and an
- *  ask's body starts as high there; in the split pane a finger presses each control of the head over at least 44 by
- *  44 px, and on a phone, where the head's line and the asker's link share 81 px, each control over 41 px of height
- *  and the link under them over 40 px; a title of 160 characters keeps at least half the head, over one line of
- *  controls, in the reading pane from 1024 to 2560 px and in the drawer, where the kind keeps its word only beside a
- *  title that leaves it the room, with no owner and with no priority too; the question keeps at least half the card's
- *  width at each width the two layouts draw; and at 1440, 1024 and 390 px nothing the card draws moves between its
- *  first drawing and the settled one, after a load and a reload, also when the decision block's own wording answers
- *  after the document's own text has landed.
- *  `main`'s column header (`ReadingPaneHead` in the pane's `header`) at 1440x900, read once at origin/main
- *  807a53ea179 on 2026-12-29 over the same four items: 98 px over a question, 94 px over a decision, 104 px over an
- *  approval request and 62 px over a thread, whose subject line under it ended at 94 px (origin/main 54b4fb9494d,
- *  2026-12-30). On `main` from 768 to 1279 px no column header is drawn: the item opens over the list under a 44 px
- *  strip. */
+ *  ask's body starts as high there; a finger presses each control of the head, the asker's link and the rewrite badge
+ *  under them over at least 44 by 44 px, in the split pane and on a phone, where a link at the question's start keeps
+ *  its whole face; a title of 160 characters keeps at least half the head, over one line of controls, in the reading
+ *  pane from 1024 to 2560 px and in the drawer, where the kind keeps its word only beside a title that leaves it the
+ *  room, with no owner and with no priority too; the question keeps at least half the card's width at each width the
+ *  two layouts draw; and at 1440, 1024 and 390 px nothing the card draws moves between its first drawing and the
+ *  settled one, after a load and a reload, also when the decision block's own wording answers after the document's own
+ *  text has landed.
+ *  `main`'s column header (`ReadingPaneHead` in the pane's `header`) at 1440x900, read once at origin/main 807a53ea179
+ *  on 2026-12-29 over the same four items: 98 px over a question, 94 px over a decision, 104 px over an approval
+ *  request and 62 px over a thread, whose subject line under it ended at 94 px (origin/main 54b4fb9494d, 2026-12-30).
+ *  On `main` from 768 to 1279 px no column header is drawn: the item opens over the list under a 44 px strip. */
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import {
   createAsk,
@@ -25,11 +24,21 @@ import {
   createProject,
   patchIssue,
   requestApproval,
+  rewriteAsk,
   withOpenedAsk,
 } from "./api";
-import { asTester, PROJECT, seedProject, seedSurface } from "./ask-card";
+import {
+  asTester,
+  badgeOf,
+  PROJECT,
+  rewriteRule,
+  rewriteText,
+  seedProject,
+  seedSurface,
+} from "./ask-card";
 import { CARD_PARTS, expectOnePlaceEach, settledParts, watchParts } from "./card-parts";
 import { indexedBlockAsk } from "./editor";
+import { setModelRules } from "./fake-model-helpers";
 import { drawer } from "./inbox-drawer";
 import { recordNumbers } from "./inbox-layout-widths";
 import { inboxPane, readingView } from "./inbox-pane";
@@ -485,17 +494,12 @@ async function countTaps(page: Page): Promise<void> {
   });
 }
 
-for (const { link, reach, where, windows } of [
-  { link: 44, reach: 44, where: "in the split pane", windows: STILL_WIDTHS.slice(0, 2) },
-  {
-    link: 40,
-    reach: 41,
-    where: "on a phone",
-    windows: [390, 360].map((width) => ({ height: 844, width })),
-  },
+for (const { where, windows } of [
+  { where: "in the split pane", windows: STILL_WIDTHS.slice(0, 2) },
+  { where: "on a phone", windows: [390, 360].map((width) => ({ height: 844, width })) },
 ]) {
   // SLOW(>=2s): four items seeded, each opened at two widths with a finger, two of them in the Threads tab too.
-  test(`${where} a finger presses every control of a card's head over 44 px of width and ${reach} px of height, and below 1280 px the asker's link under them over ${link} px`, async ({
+  test(`${where} a finger presses every control of a card's head over 44 by 44 px, and below 1280 px the asker's link under them over 44 px of height`, async ({
     browser,
   }, testInfo) => {
     const items = await seedItems();
@@ -526,9 +530,7 @@ for (const { link, reach, where, windows } of [
           for (const { bottom, left, name, right, top } of controls) {
             numbers[`${name} width ${kind} ${host} ${size.width}`] = right - left;
             numbers[`${name} height ${kind} ${host} ${size.width}`] = bottom - top;
-            expect
-              .soft(bottom - top, `${at}: the height ${name} takes`)
-              .toBeGreaterThanOrEqual(reach);
+            expect.soft(bottom - top, `${at}: the height ${name} takes`).toBeGreaterThanOrEqual(44);
             expect.soft(right - left, `${at}: the width ${name} takes`).toBeGreaterThanOrEqual(44);
           }
           const pressed = [...controls];
@@ -541,7 +543,7 @@ for (const { link, reach, where, windows } of [
             numbers[`asker height ${kind} ${host} ${size.width}`] = height;
             expect
               .soft(height, `${at}: the height the asker's link takes`)
-              .toBeGreaterThanOrEqual(link);
+              .toBeGreaterThanOrEqual(44);
             pressed.push(asker);
           }
           await countTaps(page);
@@ -565,6 +567,62 @@ for (const { link, reach, where, windows } of [
     }
   });
 }
+
+// SLOW(>=2s): one question seeded and rewritten, then its card read at 390 px with a finger.
+test("on a phone a finger presses the rewrite badge over 44 px of height under the head's controls, and a link that opens the question keeps its whole face", async ({
+  browser,
+}) => {
+  await seedProject();
+  const issue = await createIssue({
+    assignee: "alice",
+    force: true,
+    project: PROJECT,
+    title: "Lease retries",
+  });
+  const question = "https://ci.example.test/runbook says to retry. Keep retrying a refused lease?";
+  const { id } = await createAsk(issue.key, { options: OPTIONS, question }, asTester);
+  await setModelRules([rewriteRule(rewriteText(question, OPTIONS.slice(0, 1)))]);
+  const context = await asUser(browser, "alice", { hasTouch: true });
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize({ height: 844, width: 390 });
+    await page.goto(`/?item=${id}`);
+    const card = readingView(page).locator(`[data-ask-card="${id}"]`).first();
+    await expect(card).toBeVisible();
+    await rewriteAsk(id);
+    await expect(badgeOf(card)).toHaveText("Rewrite failed", { timeout: 20_000 });
+    await frames(page, 4);
+    const controls = await pressAreas(card, HEAD_CONTROLS);
+    const [badge] = await pressAreas(card, "[data-byline-badge] > button");
+    if (badge === undefined) throw new Error("the byline draws no rewrite badge");
+    for (const { bottom, name, top } of [...controls, badge]) {
+      expect.soft(bottom - top, `the height ${name} takes`).toBeGreaterThanOrEqual(44);
+    }
+    const link = card.locator("[data-ask-question] a").first();
+    const { bottom, left, right, top } = await link.evaluate((node) =>
+      node.getBoundingClientRect().toJSON()
+    );
+    const asker = await card.locator("[data-byline-name] a").boundingBox();
+    if (asker === null) throw new Error("the byline draws no link to its asker");
+    expect(left, "the question's link starts under the asker's").toBeLessThan(asker.x + 8);
+    expect(right, "the question's link reaches under the asker's").toBeGreaterThan(asker.x + 8);
+    const elsewhere = await link.evaluate(
+      (node, box) => {
+        const lost: string[] = [];
+        for (let x = Math.ceil(box.left) + 1; x < box.right - 1; x += 4) {
+          for (let y = Math.ceil(box.top) + 1; y < box.bottom - 1; y += 2) {
+            if (!node.contains(document.elementFromPoint(x, y))) lost.push(`${x},${y}`);
+          }
+        }
+        return lost;
+      },
+      { bottom, left, right, top }
+    );
+    expect(elsewhere, "the points of the question's link that another control takes").toEqual([]);
+  } finally {
+    await context.close();
+  }
+});
 
 const LONG_TITLE =
   "Move the ledger cluster to the mirror before the export window closes on Sunday, keep the old replicas readable for one week and hand every refused lease back at once";
