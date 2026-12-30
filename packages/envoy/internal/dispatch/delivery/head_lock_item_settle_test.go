@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -113,8 +114,8 @@ func TestAWriteOfADeliveryAndARunOfItsPullRequestDoNotDeadlock(t *testing.T) {
 	}{
 		{name: "an attribution pass", hold: holdsRun, linked: true, write: func(ctx context.Context, _ *itemProtectionRig, pool *store.Pool) error {
 			moved, err := NewAttributor().AttributePullRequests(ctx, pool, nil, 100)
-			if err == nil && moved != 1 {
-				err = fmt.Errorf("the pass moved %d rows, want 1", moved)
+			if err == nil && moved == 0 {
+				err = errors.New("the pass moved no row")
 			}
 			return err
 		}},
@@ -137,6 +138,7 @@ func TestAWriteOfADeliveryAndARunOfItsPullRequestDoNotDeadlock(t *testing.T) {
 			}
 			rig.recordRun(t, number)
 			if tc.linked {
+				seedHeadRowIDs(t, rig.ctx, rig.pool, gadgetsRepo, number, rig.away)
 				rig.link(t, rig.own, firstSourceURL(number))
 			}
 

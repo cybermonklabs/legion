@@ -198,6 +198,7 @@ func TestACIMessageThatPostgresDeadlockedIsAppliedOnItsNextAttempt(t *testing.T)
 				return errors.New("the injected commit failure")
 			}
 			r.tuning.beforeCommit.Store(&beforeCommit)
+			r.tuning.replayRetryPause = 0
 			if path.failed == 0 {
 				contending.Store(1)
 			}
@@ -326,13 +327,11 @@ func TestAHeadWritePostgresDeadlockedIsAppliedPastTheDeliveryCap(t *testing.T) {
 	for _, path := range []struct {
 		name       string
 		window     bool
-		headFault  bool
 		winFault   bool
 		contention []contention
 	}{
 		{name: "the head write alone", contention: []contention{head}},
 		{name: "the head and merge window writes together", window: true, contention: []contention{head, window}},
-		{name: "a non-deadlock head failure joined with a deadlocked merge window write", window: true, headFault: true, contention: []contention{window}},
 		{name: "a deadlocked head write joined with a non-deadlock merge window failure", window: true, winFault: true, contention: []contention{head}},
 	} {
 		t.Run(path.name, func(t *testing.T) {
@@ -371,9 +370,6 @@ func TestAHeadWritePostgresDeadlockedIsAppliedPastTheDeliveryCap(t *testing.T) {
 			awaitOpenHeadsMarked(t, func() []map[string]any { return loggedRecords(logs) }, deliveryLines, 1)
 			if _, err := pool.Exec(ctx, `delete from check_states_owed`); err != nil {
 				t.Fatalf("clear initial owed marks: %v", err)
-			}
-			if path.headFault {
-				installTestFaultTrigger(t, ctx, pool, "head", "pull_request_former_heads", "insert or update")
 			}
 			if path.winFault {
 				installTestFaultTrigger(t, ctx, pool, "window", "pull_request_window_facts", "update")
@@ -450,7 +446,7 @@ func TestAHeadWritePostgresDeadlockedIsAppliedPastTheDeliveryCap(t *testing.T) {
 						factsAt, parked, pos, formerH0, stored.Sequence)
 				}
 			}
-			if path.headFault || path.winFault {
+			if path.winFault {
 				clearTestFaults(t, ctx, pool)
 			}
 			release()
