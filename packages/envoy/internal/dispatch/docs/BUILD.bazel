@@ -583,6 +583,7 @@ go_test(
         "stale_write_page_test.go",
         "statement_bounds_test.go",
         "status_frame_page_test.go",
+        "step_connections_test.go",
         "store_before_delivery_hooks_test.go",
         "store_before_delivery_test.go",
         "store_hold_rig_test.go",
