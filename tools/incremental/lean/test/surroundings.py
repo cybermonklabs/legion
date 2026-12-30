@@ -333,6 +333,20 @@ TOOLED = TOML + '\n[[require]]\nname = "tools"\npath = "tools"\n'
 MORE = '\n[[lean_lib]]\nname = "Tools"\nroots = ["Tools.More"]\n'
 SHARES = "import Tools.Hammer\n\ndef Garden.a : Nat := hammer\n"
 HAMMER = "import Tools\n\ndef Garden.a : Nat := hammer\n#eval Garden.a\n"
+# A package whose build directory is a link to that of the project, so that one directory is a place of each package, and the module
+# `Spade` that goes from the project to the package. Its `.ilean` is the same in both, and its other files are not.
+LINKED = 'name = "tools"\nbuildDir = "blink"\n\n[[lean_lib]]\nname = "Tools"\n'
+SPADE = "def spade : Nat := 3\n"
+OF_SPADE = '\n[[lean_lib]]\nname = "Spade"\n'
+SPADED = files() | {"lakefile.toml": TOOLED + LIB + OF_SPADE, "Garden.lean": "import Garden.B\nimport Spade\n", "Spade.lean": SPADE, "tools/lakefile.toml": LINKED, "tools/Tools.lean": TOOLS["Tools.lean"]}
+
+
+def spade_moves(to_tools):
+    """`Spade` goes to the package, or back to the project."""
+    there, here = ("tools/Spade.lean", "Spade.lean") if to_tools else ("Spade.lean", "tools/Spade.lean")
+    return also(write("lakefile.toml", TOOLED + LIB + ("" if to_tools else OF_SPADE)), write("tools/lakefile.toml", LINKED + (OF_SPADE if to_tools else "")), remove(here), write(there, SPADE))
+
+
 # Compile-time code that looks for a module in one directory after another. An earlier one counts, also when it has only a directory of
 # the first part of the name.
 SEARCH = 'let path : Lean.SearchPath := ["first", "second"]\n  ' + SAY('(← path.findModuleWithExt "olean" `Seed).getD "nowhere"')
@@ -1389,6 +1403,21 @@ CASES = {
             ("its module changes", write("shed/Garden/A.lean", "def Garden.a : Nat := 6\n")),
             ("it goes", write("lakefile.toml", TOML + LIB)),
         ],
+    ),
+    "package-by-a-link": Case(
+        "a module goes to a package whose build directory is a link to that of the project, and its .olean is taken away",
+        SPADED,
+        [("it goes to the package", spade_moves(True)), (".olean of Spade", in_build("gone", ".olean", module="Spade")), ("nothing changes", nothing)],
+        first=[link("tools/blink", "../.lake/build")],
+        packages=("tools",),
+        lake=False,
+    ),
+    "package-by-a-link-and-back": Case(
+        "a module goes to a package whose build directory is a link to that of the project, and back",
+        SPADED,
+        [("it goes to the package", spade_moves(True)), ("and back", spade_moves(False)), ("nothing changes", nothing), ("it goes again", spade_moves(True)), ("nor now", nothing)],
+        first=[link("tools/blink", "../.lake/build")],
+        packages=("tools",),
     ),
     "two-libraries": Case(
         "two libraries that have a module, with other settings",
