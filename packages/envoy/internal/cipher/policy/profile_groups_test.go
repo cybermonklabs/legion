@@ -149,13 +149,21 @@ func TestRoleReadersRequireBothTheirGroupAndTheirPlacement(t *testing.T) {
 	engineering := policytest.TypeSecret("ENGINEERING_READER", approversOwner, policy.TierAgent, policy.TypeGoogleServiceAccount, value)
 	research := policytest.TypeSecret("RESEARCH_READER", reviewersOwner, policy.TierAgent, policy.TypeGoogleServiceAccount, value)
 	engineering.Tags["requester-role"], research.Tags["requester-role"] = "engineering", "research"
-	set := profiledWithGroups(t, []memory.Secret{engineering, research}, fake,
+	sources := []memory.Secret{engineering, research}
+	direct := profiledWithGroups(t, sources, fake).Get()
+	set := profiledWithGroups(t, sources, fake,
 		`{"name":"ENGINEERING_ALIAS","source":"ENGINEERING_READER"}`).Get()
 
-	for _, name := range []string{"ENGINEERING_READER", "ENGINEERING_ALIAS"} {
-		evaluated(t, set, name, "engineering placement", policy.Requester{Operator: groupMember, PlacementRole: "engineering"}, policy.Automatic, "")
-		evaluated(t, set, name, "research placement", policy.Requester{Operator: groupMember, PlacementRole: "research"}, policy.Deny, policy.ReasonRequesterNotListed)
-		evaluated(t, set, name, "no placement", policy.Requester{Operator: groupMember}, policy.Deny, policy.ReasonRequesterNotListed)
+	for _, reader := range []struct {
+		name string
+		set  *policy.Set
+	}{
+		{"ENGINEERING_READER", direct},
+		{"ENGINEERING_ALIAS", set},
+	} {
+		evaluated(t, reader.set, reader.name, "engineering placement", policy.Requester{Operator: groupMember, PlacementRole: "engineering"}, policy.Automatic, "")
+		evaluated(t, reader.set, reader.name, "research placement", policy.Requester{Operator: groupMember, PlacementRole: "research"}, policy.Deny, policy.ReasonRequesterNotListed)
+		evaluated(t, reader.set, reader.name, "no placement", policy.Requester{Operator: groupMember}, policy.Deny, policy.ReasonRequesterNotListed)
 	}
 	evaluated(t, set, "RESEARCH_READER", "research placement", policy.Requester{Operator: groupMember, PlacementRole: "research"}, policy.Automatic, "")
 	evaluated(t, set, "RESEARCH_READER", "engineering placement", policy.Requester{Operator: groupMember, PlacementRole: "engineering"}, policy.Deny, policy.ReasonRequesterNotListed)
@@ -218,8 +226,10 @@ func TestRequesterRoleChangesOnlyItsNamesFingerprints(t *testing.T) {
 			t.Errorf("requester-role %q reused an earlier policy version", role)
 		}
 		versions[set.Version] = true
+		direct := profiledWithGroups(t, []memory.Secret{reader}, groupstest.New()).Get()
+		serving := map[string]*policy.Set{reader.Name: direct, "TEAM_ALIAS": set}
 		for name, seen := range fingerprints {
-			digest := servedProfileOrSource(t, set, name).ProfileDigest
+			digest := servedProfileOrSource(t, serving[name], name).ProfileDigest
 			if seen[digest] {
 				t.Errorf("requester-role %q reused an earlier %s fingerprint", role, name)
 			}

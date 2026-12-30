@@ -128,8 +128,8 @@ func TestRoleReaderBoxRequestUsesItsLinkedSignIn(t *testing.T) {
 	const thumbprint = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 	ctx := t.Context()
 	credential := google.PersonSubject(groupMember, placementBox, thumbprint)
-	if _, err := f.m.Store.Pool.Exec(ctx, `update launcher_credentials set subject=$2, key_thumbprint=$3
-		where id=(select launcher_credential_id from enrollments where id=$1)`, f.member, credential, thumbprint); err != nil {
+	if _, err := f.m.Store.Pool.Exec(ctx, `update launcher_credentials set subject=$2, key_thumbprint=$3, service=$4
+		where id=(select launcher_credential_id from enrollments where id=$1)`, f.member, credential, thumbprint, "devbox"); err != nil {
 		t.Fatal(err)
 	}
 	checkPlacementRequest(t, askPlacementReader(t, f.m, f.member, f.memberKey), false)
