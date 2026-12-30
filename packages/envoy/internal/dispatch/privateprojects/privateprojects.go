@@ -102,7 +102,7 @@ const (
 
 // Run runs passes until ctx ends: one at once, one at each wake, and one each Interval with no
 // wake, never two within MinGap of each other (duty.RunWoken). The Interval counts from the start
-// of the pass before, and after a pass that failed from its end, so a slow NATS that refuses a key
+// of the pass before, and after a pass that failed from its end, so a slow NATS that refuses each key
 // is never asked without a wait. A pass waits for the connection, so one that finds NATS away runs
 // as soon as it is back.
 func (w *Writer) Run(ctx context.Context) {
