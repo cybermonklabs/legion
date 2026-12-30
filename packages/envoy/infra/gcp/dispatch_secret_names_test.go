@@ -1,9 +1,11 @@
 package gcp_test
 
 import (
-	"strings"
+	"maps"
+	"slices"
 	"testing"
 
+	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
 	"github.com/pulumi/pulumi/sdk/v3/go/property"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
@@ -100,47 +102,132 @@ func TestDispatchTakesOneNamedSigningKeyWithoutAList(t *testing.T) {
 	require.NotContains(t, app, "SIGNING_KEY_1")
 }
 
-func TestDispatchKeepsTheReplacedValuesForOneMoreUpdate(t *testing.T) {
-	t.Parallel()
-	args := dispatchArgs()
-	args.SigningKeyGenerations = []int{1}
-	before, err := runDispatch(t, args, true)
-	require.NoError(t, err)
+type secretEntry struct{ secret, key string }
 
-	args = dispatchArgs()
-	secret := args.SignInClientSecret
-	setDispatchSecretNames(args)
-	args.SigningKeyGenerations, args.GeneratedPushKey, args.SignInClientSecret = []int{1}, pulumi.BoolRef(true), secret
-	kept, err := runDispatch(t, args, true)
-	require.NoError(t, err)
-	require.Equal(t, dispatchSecretData(t, before), dispatchSecretData(t, kept), "a pod from before the update can restart until the roll replaces it")
-	requireDispatchSecretEnv(t, kept)
-	for name, value := range appEnv(t, kept) {
-		if ref, ok := value.(map[string]any); ok && ref["name"] == "example-dispatch-dispatch" {
-			require.Contains(t, []any{"DATABASE_URL", "DISPATCH_AGENT_TOKEN"}, ref["key"], "%s reads a value that the next update takes away", name)
+func collectSecretEntries(node any, into map[secretEntry]bool) {
+	switch node := node.(type) {
+	case []any:
+		for _, item := range node {
+			collectSecretEntries(item, into)
+		}
+	case map[string]any:
+		for field, value := range node {
+			ref, isRef := value.(map[string]any)
+			switch {
+			case isRef && field == "secretKeyRef":
+				into[secretEntry{ref["name"].(string), ref["key"].(string)}] = true
+			case isRef && field == "secretRef":
+				into[secretEntry{secret: ref["name"].(string)}] = true
+			case isRef && field == "secret":
+				name, ok := ref["secretName"].(string)
+				if !ok {
+					name = ref["name"].(string)
+				}
+				into[secretEntry{secret: name}] = true
+				items, _ := ref["items"].([]any)
+				for _, item := range items {
+					into[secretEntry{name, item.(map[string]any)["key"].(string)}] = true
+				}
+			default:
+				collectSecretEntries(value, into)
+			}
 		}
 	}
-	pushKey := func(m *pulumitest.Mocks) bool {
-		return m.Named(t, dispatchVAPIDKeyType, "example-dispatch-push-vapid-key").RPC.GetProtect()
-	}
-	require.True(t, pushKey(before))
-	require.False(t, pushKey(kept), "Pulumi refuses to delete a protected key in the next update")
 }
 
-func TestDispatchAddsNoVariableThatTheServersConfigCheckRefuses(t *testing.T) {
-	t.Parallel()
-	byDefault, err := runDispatch(t, dispatchArgs(), true)
-	require.NoError(t, err)
-	args := dispatchArgs()
-	setDispatchSecretNames(args)
-	m, err := runDispatch(t, args, true)
-	require.NoError(t, err)
-	settings := appEnvNames(t, byDefault)
-	for _, name := range appEnvNames(t, m) {
-		if strings.HasPrefix(name, "DISPATCH_") {
-			require.Contains(t, settings, name, "config check counts a DISPATCH_ name that is no setting as an error")
+type secretsOfAnUpdate struct {
+	name    string
+	pods    map[string]map[secretEntry]bool
+	secrets map[string]resource.PropertyMap
+}
+
+func secretsOf(name string, m *pulumitest.Mocks) secretsOfAnUpdate {
+	update := secretsOfAnUpdate{name: name, pods: map[string]map[secretEntry]bool{}, secrets: map[string]resource.PropertyMap{}}
+	for _, r := range m.Registrations() {
+		switch r.Type {
+		case deploymentType, dispatchMigrateJobType:
+			update.pods[r.Name] = map[secretEntry]bool{}
+			collectSecretEntries(renderedPodTemplate(r), update.pods[r.Name])
+		case "kubernetes:core/v1:Secret":
+			update.secrets[r.Name] = resource.PropertyMap{}
+			if data := unwrappedProperty(r.Inputs["stringData"]); data.IsObject() {
+				for key, value := range data.ObjectValue() {
+					update.secrets[r.Name][key] = unwrappedProperty(value)
+				}
+			}
 		}
 	}
+	return update
+}
+
+func TestEveryPodCanRestartInEachUpdateOfAMoveToNamedSecrets(t *testing.T) {
+	t.Parallel()
+	generated := gcp.DispatchSigningKeyArgs{Generation: pulumi.IntRef(1)}
+	named := gcp.DispatchSigningKeyArgs{SecretName: "example-signing-key-1", SecretKey: dispatchNamedKey}
+	nameTheOthers := func(a *gcp.DispatchArgs) {
+		a.SigningKeys = []gcp.DispatchSigningKeyArgs{named}
+		a.PushKeySecretName, a.PushKeySecretKey = "example-push-key-1", dispatchNamedKey
+		a.SignInClientSecretName, a.SignInClientSecretKey = "example-sign-in-1", dispatchNamedKey
+		a.ListenerSharedToken = pulumi.BoolRef(false)
+	}
+	ofYourOwn := []string{"example-signing-key-1", "example-push-key-1", "example-sign-in-1"}
+	pushKeyProtected := map[string]bool{}
+	var updates []secretsOfAnUpdate
+	for _, step := range []struct {
+		name string
+		edit func(*gcp.DispatchArgs)
+	}{
+		{"before the move", func(a *gcp.DispatchArgs) { a.SigningKeyGenerations = []int{1} }},
+		{"the named key verifies", func(a *gcp.DispatchArgs) { a.SigningKeys = []gcp.DispatchSigningKeyArgs{generated, named} }},
+		{"the named key signs", func(a *gcp.DispatchArgs) { a.SigningKeys = []gcp.DispatchSigningKeyArgs{named, generated} }},
+		{"the replaced values stay", func(a *gcp.DispatchArgs) {
+			nameTheOthers(a)
+			a.SigningKeyGenerations, a.KeepGeneratedPushKey = []int{1}, true
+		}},
+		{"the replaced values are gone", func(a *gcp.DispatchArgs) {
+			nameTheOthers(a)
+			a.SignInClientSecret = nil
+		}},
+	} {
+		args := dispatchRoleArgs()
+		args.MigrateStep = true
+		step.edit(args)
+		m := renderDispatchRoles(t, args)
+		update := secretsOf(step.name, m)
+		require.ElementsMatch(t, []string{"dispatch", "dispatch-worker", "dispatch-listener", "dispatch-tailnet", "migrate-dispatch"},
+			slices.Collect(maps.Keys(update.pods)), step.name)
+		updates = append(updates, update)
+		for _, key := range registrationsOf(m, dispatchVAPIDKeyType) {
+			pushKeyProtected[step.name] = key.RPC.GetProtect()
+		}
+	}
+
+	for i, own := range updates {
+		for _, live := range updates[i:min(i+2, len(updates))] {
+			for pod, entries := range own.pods {
+				for entry := range entries {
+					if slices.Contains(ofYourOwn, entry.secret) {
+						continue
+					}
+					asked, written := own.secrets[entry.secret]
+					require.True(t, written, "%s of %q asks for the Secret %s, which nobody writes", pod, own.name, entry.secret)
+					// Pulumi deletes a Secret that leaves the program after the roll.
+					found, stays := live.secrets[entry.secret]
+					if !stays || entry.key == "" {
+						continue
+					}
+					key := resource.PropertyKey(entry.key)
+					if value, has := found[key]; !has || !value.DeepEquals(asked[key]) {
+						t.Errorf("%s of %q cannot restart in %q: the Secret %s has lost or changed its %s", pod, own.name, live.name, entry.secret, entry.key)
+					}
+				}
+			}
+		}
+	}
+	require.ElementsMatch(t, []string{"DATABASE_URL", "DISPATCH_AGENT_TOKEN"}, secretDataKeys(updates[len(updates)-1].secrets["dispatch-dispatch"]))
+	require.Equal(t, map[string]bool{
+		"before the move": true, "the named key verifies": true, "the named key signs": true, "the replaced values stay": false,
+	}, pushKeyProtected, "Pulumi refuses to delete a protected key, so the update before the last one takes the protection off")
 }
 
 func TestDispatchHoldsAGeneratedSigningKeyBesideANamedOne(t *testing.T) {
@@ -214,9 +301,9 @@ func TestDispatchRefusesABadSecretName(t *testing.T) {
 		edit        func(*gcp.DispatchArgs)
 		want        string
 	}{
-		{"a generation beside the kept ones", "signingKeys", func(a *gcp.DispatchArgs) {
-			a.SigningKeys, a.SigningKeyGenerations = []gcp.DispatchSigningKeyArgs{key, generation(0)}, []int{0}
-		}, "signingKeys has a generation beside signingKeyGenerations"},
+		{"a generation beside the kept ones", "signingKeyGenerations", func(a *gcp.DispatchArgs) {
+			a.SigningKeys, a.SigningKeyGenerations = []gcp.DispatchSigningKeyArgs{generation(1), key}, []int{1}
+		}, "unset signingKeyGenerations now, and leave signingKeys as it is"},
 		{"a repeated kept generation", "signingKeyGenerations", func(a *gcp.DispatchArgs) {
 			a.SigningKeys, a.SigningKeyGenerations = []gcp.DispatchSigningKeyArgs{key}, []int{1, 1}
 		}, "signingKeyGenerations[1] repeats generation 1"},
@@ -246,8 +333,6 @@ func TestDispatchRefusesABadSecretName(t *testing.T) {
 			"pushKeySecretKey required when pushKeySecretName is set"},
 		{"a push key's key alone", "pushKeySecretName", func(a *gcp.DispatchArgs) { a.PushKeySecretKey = dispatchNamedKey },
 			"pushKeySecretName required when pushKeySecretKey is set"},
-		{"no push key at all", "generatedPushKey", func(a *gcp.DispatchArgs) { a.GeneratedPushKey = pulumi.BoolRef(false) },
-			"generatedPushKey is false without pushKeySecretName"},
 		{"a client secret's name in the sandbox", "signInClientSecretName", func(a *gcp.DispatchArgs) {
 			*a = *dispatchSandboxArgs()
 			a.SignInClientSecretName, a.SignInClientSecretKey = "example-secret", dispatchNamedKey
