@@ -7,6 +7,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import type { Commits } from "../../__tests__/commits";
 import { api } from "../../api/client";
+import { inboxKey, inboxQuery } from "../../api/queries";
 import type { InboxRow, Issue, IssueDetails, MyRepliesResponse, MyReplyRow } from "../../api/types";
 import { useHistoryEntry, usePageAddress } from "../../lib/page-address";
 import { DocumentRuntime, type DocumentRuntimeValue } from "../doc/runtime";
@@ -23,6 +24,14 @@ import {
 import { Inbox } from "./Inbox";
 import { issueAsk, mockCommentThreadReads } from "./inbox-fixture";
 import { type InboxRoute, parseInboxSearch } from "./inbox-route";
+import { INBOX_WAITING_ON_ANYONE, INBOX_WAITING_ON_ME } from "./one-read";
+
+export function seedAsksReadBefore(client: QueryClient, asks: readonly InboxRow[]): void {
+  client.setQueryDefaults(inboxKey, { staleTime: Number.POSITIVE_INFINITY });
+  for (const waitingOn of [INBOX_WAITING_ON_ME, INBOX_WAITING_ON_ANYONE]) {
+    client.setQueryData(inboxQuery(waitingOn).queryKey, [...asks]);
+  }
+}
 
 export async function openSelectionActions(user: UserEvent) {
   await user.click(screen.getByRole("button", { name: "More selection actions" }));
@@ -127,6 +136,7 @@ function DrawerHostedInbox(): ReactNode {
 export function renderInbox(
   route: InitialEntry | readonly InitialEntry[] = "/",
   {
+    asksReadBefore,
     beside,
     client,
     commits,
@@ -136,6 +146,7 @@ export function renderInbox(
     routed = false,
     runtime,
   }: {
+    asksReadBefore?: readonly InboxRow[];
     beside?: ReactNode;
     client?: QueryClient;
     commits?: Commits<null>;
@@ -152,6 +163,7 @@ export function renderInbox(
     new QueryClient({
       defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
     });
+  if (asksReadBefore !== undefined) seedAsksReadBefore(queryClient, asksReadBefore);
   const drawn = pane ? <Inbox /> : <DrawerHostedInbox />;
   const page = routed ? <OnlyOnInboxPath>{drawn}</OnlyOnInboxPath> : drawn;
   const list = main ? (

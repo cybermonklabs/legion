@@ -21,6 +21,7 @@ import { setModelRules } from "./fake-model-helpers";
 import { frameAndTask } from "./focus";
 import { inboxPane, paneScroller } from "./inbox-pane";
 import { asSession } from "./inbox-threads";
+import { inboxRead } from "./pick-writes";
 import { expect, test } from "./test";
 
 for (const width of [390]) {
@@ -289,12 +290,12 @@ test("a reply preserves Answer after the question-changed warning appears", asyn
   await card.getByRole("radio", { name: "Ship" }).check();
   let holding = true;
   const held: (() => void)[] = [];
-  await page.route("**/api/v1/**", async (route) => {
+  await page.route("**/api/**", async (route) => {
     const url = new URL(route.request().url());
     if (
       holding &&
       route.request().method() === "GET" &&
-      (url.pathname.startsWith("/api/v1/inbox") || url.pathname.includes(ask.id))
+      (inboxRead(url) || url.pathname.includes(ask.id))
     ) {
       const release = Promise.withResolvers<void>();
       held.push(release.resolve);

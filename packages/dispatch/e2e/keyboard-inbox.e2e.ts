@@ -37,6 +37,7 @@ import {
   runClockUntil,
   watchStoredPuts,
 } from "./keyed-writes";
+import { inboxRead } from "./pick-writes";
 import { hasReadingPane } from "./reading-pane";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -273,7 +274,7 @@ test.describe("inbox selection", () => {
       const page = await context.newPage();
       const inboxReads: string[] = [];
       page.on("request", (request) => {
-        if (request.method() === "GET" && new URL(request.url()).pathname === "/api/v1/inbox") {
+        if (request.method() === "GET" && inboxRead(new URL(request.url()))) {
           inboxReads.push(request.url());
         }
       });

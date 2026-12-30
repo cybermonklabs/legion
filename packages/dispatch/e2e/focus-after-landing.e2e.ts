@@ -52,6 +52,7 @@ import {
   THREAD_SESSION,
 } from "./inbox-threads";
 import { answerTo, pendingWrites, runClockUntil } from "./keyed-writes";
+import { inboxRead } from "./pick-writes";
 import { sql } from "./psql";
 import { isPhone, PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
 import { sqlLiteral } from "./seed";
@@ -59,6 +60,11 @@ import { settledState } from "./settled";
 import { expect, type Locator, type Page, type Route, test } from "./test";
 
 test.use({ viewport: { height: 900, width: 1280 } });
+
+const holdInboxRead = (page: Page) =>
+  holdRequests(page, "GET", /\/api\/v2\/me\/inbox(?:\?|$)/, (request) =>
+    inboxRead(new URL(request.url()))
+  );
 
 async function seedProject() {
   await setLiveSessions([THREAD_SESSION]);
@@ -409,10 +415,7 @@ for (const width of [SPLIT_WIDTH, PHONE_LAYOUT_WIDTH]) {
       await expect(reason).toBeVisible();
       await reason.fill("Name the rollback step.");
       const submit = head.getByRole("button", { exact: true, name: "Send request for changes" });
-      const read =
-        width === PHONE_LAYOUT_WIDTH && !another
-          ? await holdRequests(page, "GET", /\/api\/v1\/inbox(?:\?|$)/)
-          : undefined;
+      const read = width === PHONE_LAYOUT_WIDTH && !another ? await holdInboxRead(page) : undefined;
       try {
         await pressAndRelease(submit, "POST", new RegExp(`/api/v1/asks/${ask.id}/answer$`));
         if (read === undefined) {
@@ -676,7 +679,7 @@ async function keepAskChange(
   const form = inboxPane(page).locator(`form[data-ask-answer-form="${ask.id}"]`);
   const box = form.getByLabel("Your answer");
   const save = form.getByRole("button", { exact: true, name: "Save answer" });
-  const read = await holdRequests(page, "GET", /\/api\/v1\/inbox(?:\?|$)/);
+  const read = await holdInboxRead(page);
   try {
     await answerAsk(ask.id, { expected_edited_at: null, selected: [], text: "Ship it." });
     await inboxPane(page)
