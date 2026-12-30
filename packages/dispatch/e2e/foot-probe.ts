@@ -510,7 +510,7 @@ export async function readFootElements(): Promise<FootElements> {
     };
     for (const [name, root] of [...floats, ...feet]) {
       for (const control of root.querySelectorAll(
-        "button, select, textarea, input:not([type=hidden]), a[href]"
+        "button, select, textarea, input:not([type=hidden], [aria-hidden=true]), a[href]"
       )) {
         const rect = control.getBoundingClientRect();
         if (rect.width === 0 || rect.height === 0) continue;

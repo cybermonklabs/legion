@@ -294,7 +294,9 @@ test("inbox access: a refused read of the Inbox takes every row and the number a
     ending = "unanswered";
     const beforeOutage = reads;
     await retry.click();
-    await expect.poll(() => reads).toBeGreaterThan(beforeOutage);
+    await expect
+      .poll(() => reads, { message: "the outage's read and its two retries" })
+      .toBe(beforeOutage + 3);
     await nothing();
     await expect(page.getByText(STALE_TEXT, { exact: true })).toHaveCount(0);
     ending = "recovering";

@@ -1276,7 +1276,7 @@
         "a session that goes away before the send is excluded by the server and named on the broadcast, and a failed recipient can be retried there": 4.38,
         "a session that leaves between a refused send and its restore is still in the restored request, and the server names it excluded": 2.85,
         "opening a broadcast leaves unread the answers it does not show, older and newer": 3.1,
-        "opening a broadcast reads the answers it shows, on the badge, every agent's row and the viewer's other tabs": 3,
+        "opening a broadcast reads the answers it shows, on every agent's row and in the viewer's other tabs": 3,
         "the broadcast box writes a line on Enter and sends on Ctrl/Cmd+Enter": 2.33
       },
       "broker-approval.e2e.ts": {

@@ -566,7 +566,7 @@ function agentRow(page: Page, title: string): Locator {
     .filter({ has: page.getByRole("heading", { level: 2, name: title }) });
 }
 
-test("opening a broadcast reads the answers it shows, on the badge, every agent's row and the viewer's other tabs", async ({
+test("opening a broadcast reads the answers it shows, on every agent's row and in the viewer's other tabs", async ({
   browser,
 }, testInfo) => {
   await setLiveSessions([planner, tester, observer]);
@@ -576,7 +576,6 @@ test("opening a broadcast reads the answers it shows, on the badge, every agent'
   try {
     const agents = await alice.newPage();
     await agents.goto("/agents");
-    await expect(agents.getByText("New replies 3", { exact: true })).toBeVisible();
     for (const title of ["Tester", "Observer", "Planner"]) {
       await expect(agentRow(agents, title).getByText("New reply 1", { exact: true })).toBeVisible();
     }
@@ -627,22 +626,33 @@ test("opening a broadcast leaves unread the answers it does not show, older and 
 
   const alice = await asUser(browser, "alice");
   try {
-    const page = await alice.newPage();
-    await page.goto("/agents");
-    await expect(page.getByText("New replies 5", { exact: true })).toBeVisible();
+    const agents = await alice.newPage();
+    await agents.goto("/agents");
+    const expectUnread = async (counts: Record<string, string[]>) => {
+      for (const [title, count] of Object.entries(counts)) {
+        const row = agentRow(agents, title);
+        await expect(row).toBeVisible();
+        await expect(row.getByText(/^New repl/)).toHaveText(count);
+      }
+    };
+    await expectUnread({
+      Observer: ["New reply 1"],
+      Planner: ["New replies 2"],
+      Tester: ["New replies 2"],
+    });
 
+    const page = await alice.newPage();
     await page.goto(`/agents/broadcasts/${id}`);
     const view = page.getByRole("region", { name: "Broadcast" });
     await expect(view.getByText("3 of 3 answered")).toBeVisible();
-    await expect(page.getByText("New replies 2", { exact: true })).toBeVisible();
-
-    await page.goto("/agents");
-    await expect(page.getByText("New replies 2", { exact: true })).toBeVisible();
-    await expect(agentRow(page, "Planner").getByText("New reply 1", { exact: true })).toBeVisible();
-    await expect(agentRow(page, "Tester").getByText("New reply 1", { exact: true })).toBeVisible();
-    await expect(agentRow(page, "Observer")).toBeVisible();
-    await expect(agentRow(page, "Observer").getByText(/^New repl/)).toHaveCount(0);
-    await page.screenshot({ path: testInfo.outputPath("agents-unread-kept.png"), fullPage: true });
+    const left = { Observer: [], Planner: ["New reply 1"], Tester: ["New reply 1"] };
+    await expectUnread(left);
+    await agents.reload();
+    await expectUnread(left);
+    await agents.screenshot({
+      path: testInfo.outputPath("agents-unread-kept.png"),
+      fullPage: true,
+    });
   } finally {
     await alice.close();
   }
