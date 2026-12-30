@@ -319,13 +319,20 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 
 
 - **Operator commands.**
-  Run subcommands from an image at or above the rollback floor: they do not register, so fleet admission cannot exclude an unsafe operator binary.
+  Run subcommands from an image at or above the rollback floor because they do not register and fleet admission cannot exclude an unsafe operator binary.
   The one exception is `legion-envoy-v51.1.1`, whose own `migrate` runs while that release finishes the one-time fills of an older database ([Migrations](/legion/dispatch/running-dispatch/#migrations)).
-  A deployment step also needs an image that implements the subcommand; an older image exits 2 rather than serving.
-  Run `census` with `--store` for the [graph-store census](/legion/dispatch/server/store-census/); its no-flag form exits 2 and is not a migration check.
-  Run a file move only after the server rollout completes; `replaceUnderHold` lets an apply finish before that, so it cannot establish this ordering.
-  A restore that turns the bucket off instead runs with every server stopped ([Moving uploaded files to the bucket](/legion/dispatch/server/moving-uploaded-files/)).
-  Do not infer a file-backfill Job's completion from an apply returning when that Job carries `pulumi.com/skipAwait=true`.
+  A deployment step also needs an image that implements the subcommand.
+  An older image exits 2.
+  Run `census` with `--store` for the [graph-store census](/legion/dispatch/server/store-census/).
+  Its no-flag form exits 2 and does not check migrations.
+  Use the deployment's `backfill-files` Job only for a file move or restore.
+  Run that Job separately from schema migration.
+  Do not start the deployment's file-backfill Job while the rollout is on hold.
+  The apply can finish under a hold before the rollout is complete.
+  For a move, wait for the rollout to finish and confirm every serving process has the bucket configured.
+  To turn the bucket off, stop every server and run the restore with the bucket still configured for the command ([Moving uploaded files to the bucket](/legion/dispatch/server/moving-uploaded-files/)).
+  Confirm the restore Job succeeded before starting servers without the bucket setting.
+  Track Job completion separately because the deployment apply can finish before the Job does.
 
 In a same-source comparison, keep the control server unstamped: if both servers register the same commit, neither exercises paths that distinguish builds.
 For native two-build evidence, join each ordinary current consumption record to its build receipt by run, component, path and SHA-256, compare the receipt's commit with the commit checked out for the run, and reject a receipt with nonempty tree status.
