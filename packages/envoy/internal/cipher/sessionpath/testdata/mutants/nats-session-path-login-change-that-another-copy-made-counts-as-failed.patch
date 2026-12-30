@@ -1,14 +1,14 @@
 # nats-session-path-login-change-that-another-copy-made-counts-as-failed: a copy whose change another copy made first ends with the error of the second attempt.
 # package: ./internal/cipher/logindb/
 # must fail: TestACopyWhoseChangeAnotherOneMadeFirstGoesOn
---- a/packages/envoy/internal/cipher/store/store.go
-+++ b/packages/envoy/internal/cipher/store/store.go
-@@ -352,7 +352,7 @@
- 		}
- 		migration := migrations[pos]
- 		if migration.OneQuery {
--			if err := run.ExecOneQuery(ctx, conn.Conn(), migrationsLockKey, set.Table, migration); err != nil && !isRecorded(ctx, conn, set.Table, migration) {
-+			if err := run.ExecOneQuery(ctx, conn.Conn(), migrationsLockKey, set.Table, migration); err != nil {
- 				return err
- 			}
- 			continue
+--- a/packages/envoy/internal/pgmigrate/onequery.go
++++ b/packages/envoy/internal/pgmigrate/onequery.go
+@@ -58,7 +58,7 @@
+ 	err := l.retryLockTimeouts(ctx, "a migration", "migration", migration.Name, func(err error) bool {
+ 		return lockTimedOut(err) || ranPastStatementTimeout(err)
+ 	}, func(ctx context.Context) error { return l.oneQuery(ctx, conn, lock, table, migration) })
+-	if err != nil && isRecorded(ctx, conn, table, migration) {
++	if false && isRecorded(ctx, conn, table, migration) {
+ 		return nil
+ 	}
+ 	return err
