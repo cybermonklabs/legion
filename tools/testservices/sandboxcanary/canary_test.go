@@ -64,10 +64,11 @@ func TestSandboxHostsMatchMountDigest(t *testing.T) {
 
 // The mounted hosts file names no runner, so the sandbox's hostname must be one it maps to a
 // loopback address in a row musl's resolver reads: musl takes the address from the row's first
-// byte and needs whitespace after the name, so a row that starts with a space, or ends without a
-// newline, maps nothing. Else, where git has no identity configured, its lookup of the hostname
-// goes to a nameserver that no action in a network namespace reaches, and Bazel's musl git waits
-// out a 5 s resolver timeout.
+// byte and needs whitespace after the name, so a row that starts with a space maps nothing, and
+// a row that ends without a newline does not map its last name. This test asks every row that
+// names the hostname to end with a newline. Else, where git has no identity configured, its
+// lookup of the hostname goes to a nameserver that no action in a network namespace reaches, and
+// Bazel's musl git waits out a 5 s resolver timeout.
 func TestSandboxHostnameIsMappedByTheMountedHosts(t *testing.T) {
 	want, configured := os.LookupEnv("LEGION_SANDBOX_HOSTNAME")
 	if !configured {
