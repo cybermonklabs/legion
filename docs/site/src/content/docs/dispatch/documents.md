@@ -23,6 +23,9 @@ it: the page renews its presence every 15 to 18 seconds and Dispatch answers eac
 that can only read gets an empty answer, since it cannot change who is shown present), so neither
 the page nor a proxy in front of Dispatch takes the quiet connection for a dead one.
 
+If a document stops taking text while you type, as when its connection closes or Dispatch is updated, the keys you press do nothing, and a line at the cursor says why.
+When the document takes text again, the cursor and the selection are back where they were, unless you have clicked or moved elsewhere; if their place is gone, the line asks you to click into the text.
+
 A list item in a priority description can start with a heading, also a heading that holds a line
 break. When Dispatch saves the description, the heading stays in its item.
 
@@ -328,7 +331,7 @@ Choose the chip to see the review history. Beside it:
   names the latest one, for example **Approve v13**.
 - **Request changes** asks you for a reason, which goes back to the agent.
 
-The request also reaches your Inbox as an **Approval requested** card. Answering either one is the
+The request also reaches your Inbox as an **Approval request** card. Answering either one is the
 same review. When you approved an earlier version of the document, the card puts
 `Approved at version N on <date> by <who>.` under the question, with a **Show diff** control that
 shows what changed between that version and the one you are asked to approve, with every ask
