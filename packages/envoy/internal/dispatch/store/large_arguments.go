@@ -28,10 +28,11 @@ const leftBehindKey = "dispatch.store.leftBehind"
 // pgx closes such a prepared statement only at the connection's next use, in a round trip on that
 // caller's context, and closes the connection where BEGIN or COMMIT then meets a context that ended
 // meanwhile. On a pool that serves requests (cancelOnRequestAbort) the release and Commit take that
-// round trip themselves, within AbortedStatementBound, so no request loses the connection by leaving
-// during it. pgx tells no tracer that it evicted a statement, so each of the two clears once the
-// connection has sent more statements than its cache holds. The other pools close a connection on an
-// ended context anyway, and a health probe must not wait past its own bound.
+// round trip themselves, so no request loses the connection by leaving during it: the release within
+// AbortedStatementBound, and Commit on its caller's context, whose deadline it must not outlast and
+// whose client's end the abort handler meets. pgx tells no tracer that it evicted a statement, so each
+// of the two clears once the connection has sent more statements than its cache holds. The other pools
+// close a connection on an ended context anyway, and a health probe must not wait past its own bound.
 const ClearArguments = "clear the connection's kept arguments"
 
 var errUnsent = errors.New("store: the argument that keeps ClearArguments from being sent")
@@ -76,28 +77,34 @@ func (argumentReleaser) TraceBatchEnd(_ context.Context, conn *pgx.Conn, data pg
 }
 
 func (argumentReleaser) TraceRelease(_ *pgxpool.Pool, data pgxpool.TraceReleaseData) {
-	clearConnection(data.Conn, 'I')
+	if _, marked := data.Conn.PgConn().CustomData()[leftBehindKey]; !marked {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), AbortedStatementBound)
+	defer cancel()
+	if err := clearConnection(ctx, data.Conn, 'I'); err != nil {
+		slog.Warn("dispatch: a released connection could not give back what its statements left, so it is closed",
+			"error", err)
+		closeTransportFirst(data.Conn)
+	}
 }
 
-func clearConnection(conn *pgx.Conn, status byte) {
+func clearConnection(ctx context.Context, conn *pgx.Conn, status byte) error {
 	custom := conn.PgConn().CustomData()
 	large, marked := custom[leftBehindKey].(bool)
 	if !marked || conn.IsClosed() || conn.PgConn().IsBusy() || conn.PgConn().TxStatus() != status {
-		return
+		return nil
 	}
-	defer delete(custom, leftBehindKey)
-	ctx, cancel := context.WithTimeout(context.Background(), AbortedStatementBound)
-	defer cancel()
 	args := []any{pgx.QueryExecModeExec}
 	if large {
 		args = append(args, make([]any, keptArgumentSlots)...)
 	}
 	args = append(args, unsentArgument{})
 	if _, err := conn.Exec(ctx, ClearArguments, args...); !errors.Is(err, errUnsent) {
-		slog.Warn("dispatch: a connection could not give back what its statements left, so it is closed",
-			"error", err)
-		_ = conn.Close(ctx)
+		return err
 	}
+	delete(custom, leftBehindKey)
+	return nil
 }
 
 func largeArguments(args []any) bool {

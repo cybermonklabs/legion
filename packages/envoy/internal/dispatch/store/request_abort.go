@@ -40,12 +40,13 @@ import (
 // TLS connection, where crypto/tls stops its read at the server's close_notify and sends its own,
 // the socket is read to its end within the bound as pgx closes it, and a reset there counts too, as
 // what follows when that close_notify reaches a server socket that is closing. An EOF counts there
-// also with no close_notify of the server before it, and nothing is promised after such an end.
-// A reset before the server's close shows nothing. The close shows the server's own only through a
-// proxy that relays it, as the deployment's database proxy does, holding a cancel's connection open
-// up to the 2.8 s a cancel took at its slowest. A proxy that closes its side before it forwards the
-// cancel would read as delivered, and that cancel could end the connection's next statement
-// (https://github.com/authzed/spicedb/issues/2434).
+// also with no close_notify of the server before it, and since this side cannot always tell the far
+// end's close_notify from another TLS record, a reset after such a record can count as a close too.
+// Nothing is promised after either. Any other reset before the server's close shows nothing. The
+// close shows the server's own only through a proxy that relays it, as the deployment's database
+// proxy does, holding a cancel's connection open up to the 2.8 s a cancel took at its slowest. A
+// proxy that closes its side before it forwards the cancel would read as delivered, and that cancel
+// could end the connection's next statement (https://github.com/authzed/spicedb/issues/2434).
 //
 // The Cloud SQL Auth Proxy closes this side in the same way where its own link to the server fails
 // after it has passed the cancel on and before the server has signaled the backend. The connection is
@@ -340,12 +341,15 @@ func countForeignCancels(next pgconn.PgErrorHandler) pgconn.PgErrorHandler {
 // whether COMMIT reached the server.
 //
 // It first clears what the transaction's statements left on the connection (ClearArguments), since
-// pgx would do that on ctx just before the COMMIT.
+// pgx would do that just before the COMMIT, and where that fails it sends no COMMIT.
 func Commit(ctx context.Context, tx pgx.Tx) error {
-	clearConnection(tx.Conn(), 'T')
+	err := clearConnection(ctx, tx.Conn(), 'T')
 	if ctx.Err() == context.Canceled {
+		err = ctx.Err()
+	}
+	if err != nil {
 		_ = Rollback(ctx, tx)
-		return &CommitNotSentError{Err: ctx.Err()}
+		return &CommitNotSentError{Err: err}
 	}
 	return tx.Commit(ctx)
 }

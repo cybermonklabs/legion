@@ -23,7 +23,9 @@ It closes the cancel's connection as after any other cancel, so Dispatch keeps t
 The cancel can then end one later statement or batch on that connection, of any request or background pass of the same process.
 That statement fails with SQLSTATE `57014`, its transaction rolls back, and [`dispatch_db_foreign_cancels_total`](/legion/dispatch/server/metrics/#dropped-statements-and-foreign-cancels) counts it.
 Behind any other proxy, nothing is promised.
-Over TLS, Dispatch also keeps the database connection where the cancel's connection ends without a `close_notify` from Postgres, and nothing is promised there either.
+Over TLS, Dispatch also keeps the database connection where the cancel's connection ends without a `close_notify` from Postgres.
+It cannot always tell a `close_notify` from another TLS record, so a reset after such a record can count as a close too, although a cancel's connection that is reset otherwise costs the database connection.
+Nothing is promised in either case.
 
 ### Connections that Dispatch never keeps
 
@@ -41,7 +43,8 @@ The health, room-appends, listener and lease pools give it only the time that th
 
 Postgres keeps the prepared copy of a statement that failed or was cancelled, or that a full statement cache evicted.
 Dispatch removes it when the connection goes back to its pool, and before a `COMMIT`, so that no later request does so on its own time.
-It waits up to 3 seconds for Postgres, and otherwise closes the connection and logs a warning.
+When the connection goes back, Dispatch waits up to 3 seconds for Postgres, and otherwise closes the connection and logs a warning.
+Before a `COMMIT` it waits as long as the transaction may still run, and otherwise sends no `COMMIT` and the write rolls back.
 
 A client that leaves in the instant before Dispatch sends a `BEGIN` or a `COMMIT` still costs its connection.
 Nothing was sent then, so a write whose `COMMIT` this meets is rolled back, and neither metric counts the connection.

@@ -77,7 +77,7 @@ func (s *ReadSnapshot) Commit(ctx context.Context, last *pgx.Batch) error {
 		return ctx.Err()
 	}
 	if last.Len() == 0 {
-		return s.tx.Commit(ctx)
+		return Commit(ctx, s.tx)
 	}
 	closing := &pgx.Batch{QueuedQueries: slices.Clone(last.QueuedQueries)}
 	closing.Queue("commit")

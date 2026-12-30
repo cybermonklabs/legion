@@ -19,9 +19,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgconn/ctxwatch"
+	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -1663,7 +1665,7 @@ func TestABeginAfterAPreparationLeftBehindKeepsItsConnection(t *testing.T) {
 //
 //nolint:paralleltest // it captures the default logger used by argumentReleaser.
 func TestAReleaseWhoseCloseIsNotAnsweredGivesItsConnectionUp(t *testing.T) {
-	pool, losing := closeLosingPool(t, openTestStore(t))
+	pool, losing := closeLosingPool(t, openTestStore(t), 512)
 	backend := backendRunning(t, pool.pool)
 	logs := captureLogs(t)
 	losing.Store(true)
@@ -1687,7 +1689,7 @@ func TestAReleaseWhoseCloseIsNotAnsweredGivesItsConnectionUp(t *testing.T) {
 // answer to a close would come on top of it.
 func TestAHealthProbeThatFailedDoesNotWaitAtItsRelease(t *testing.T) {
 	t.Parallel()
-	pool, losing := closeLosingPool(t, openTestStore(t))
+	pool, losing := closeLosingPool(t, openTestStore(t), 512)
 	health, err := pool.healthPool()
 	if err != nil {
 		t.Fatalf("open the health probe's pool: %v", err)
@@ -1702,20 +1704,28 @@ func TestAHealthProbeThatFailedDoesNotWaitAtItsRelease(t *testing.T) {
 	}
 }
 
-func closeLosingPool(t *testing.T, database *Store) (*Pool, *atomic.Bool) {
+func closeLosingPool(t *testing.T, database *Store, cached int) (*Pool, *atomic.Bool) {
 	t.Helper()
 	losing := new(atomic.Bool)
+	return oneObservedConnection(t, database, cached, func(conn net.Conn) net.Conn {
+		return &statementCloseLoss{Conn: conn, losing: losing}
+	}), losing
+}
+
+func oneObservedConnection(t *testing.T, database *Store, cached int, observe func(net.Conn) net.Conn) *Pool {
+	t.Helper()
 	return abortPool(t, database, func(config *pgxpool.Config) {
 		config.MaxConns = 1
-		dial := config.ConnConfig.DialFunc
+		config.ConnConfig.StatementCacheCapacity = cached
+		dial := testdb.PlaintextObserverDial(&config.ConnConfig.Config)
 		config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
 			conn, err := dial(ctx, network, address)
 			if socket, ok := conn.(*pooledSocket); ok {
-				socket.Conn = &statementCloseLoss{Conn: socket.Conn, losing: losing}
+				socket.Conn = observe(socket.Conn)
 			}
 			return conn, err
 		}
-	}), losing
+	})
 }
 
 type statementCloseLoss struct {
@@ -1732,35 +1742,88 @@ func (l *statementCloseLoss) Write(b []byte) (int, error) {
 
 // TestACommitAfterAnEvictionKeepsItsConnection: a statement of the transaction evicts another from the
 // cache, and the client leaves while its preparation is closed just before the COMMIT. The transaction
-// rolls back, and its connection stays.
+// rolls back, and its connection stays, also where the cancel ends the close.
 //
 //nolint:paralleltest // the rollback must reach the database inside AbortedStatementBound, which the parallel tests' load could pass.
 func TestACommitAfterAnEvictionKeepsItsConnection(t *testing.T) {
-	pool, hold := closeHoldingPool(t, openTestStore(t), 1)
-	backend := backendRunning(t, pool.pool)
-	before := pool.pool.Stat().NewConnsCount()
-	hold.holding.Store(true)
-	request := aborttest.Serve(t, func(ctx context.Context) error {
+	database := openTestStore(t)
+	const evicting = "select $1::int /* it evicts the first inside a transaction */"
+	transaction := func(ctx context.Context, pool *Pool) error {
 		tx, err := pool.Begin(ctx)
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, "select $1::int /* it evicts the first inside a transaction */", 1); err != nil {
+		if _, err := tx.Exec(ctx, evicting, 1); err != nil {
 			return errors.Join(err, tx.Rollback(ctx))
 		}
 		return tx.Commit(ctx)
-	})
-	testwait.Receive(t, "the close of the evicted preparation before the commit", hold.reached)
-	request.End()
-	hold.letClose()
-	if err := request.Answer(t, "the commit whose client left"); !CommitWasNotSent(err) {
-		t.Errorf("the commit whose client left before it was sent answered %v, want an error that says so", err)
 	}
-	if next := backendRunning(t, pool.pool); next != backend {
-		t.Errorf("the statement after it ran on backend %d, want %d, the pool's one connection", next, backend)
+	for _, row := range []struct {
+		name     string
+		refusing bool
+		commit   func(ctx context.Context, pool *Pool) error
+	}{
+		{"the server closes the preparation", false, transaction},
+		{"the cancel ends the close", true, transaction},
+		{"a snapshot's bare commit", false, func(ctx context.Context, pool *Pool) error {
+			first := &pgx.Batch{}
+			first.Queue(evicting, 1)
+			snapshot, err := pool.ReadSnapshot(ctx, first)
+			if err != nil {
+				return err
+			}
+			defer snapshot.Rollback(ctx)
+			return snapshot.Commit(ctx, &pgx.Batch{})
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			pool, hold := closeHoldingPool(t, database, 1)
+			backend := backendRunning(t, pool.pool)
+			before := pool.pool.Stat().NewConnsCount()
+			hold.refusing.Store(row.refusing)
+			hold.holding.Store(true)
+			request := aborttest.Serve(t, func(ctx context.Context) error { return row.commit(ctx, pool) })
+			testwait.Receive(t, "the close of the evicted preparation before the commit", hold.reached)
+			request.End()
+			hold.letClose()
+			if err := request.Answer(t, "the commit whose client left"); !CommitWasNotSent(err) || !errors.Is(err, context.Canceled) {
+				t.Errorf("the commit whose client left before it was sent answered %v, want the context's error, as one of a commit not sent", err)
+			}
+			if next := backendRunning(t, pool.pool); next != backend {
+				t.Errorf("the statement after it ran on backend %d, want %d, the pool's one connection", next, backend)
+			}
+			if after := pool.pool.Stat().NewConnsCount(); after != before {
+				t.Errorf("the pool dialed %d connections after the commit, want none", after-before)
+			}
+		})
 	}
-	if after := pool.pool.Stat().NewConnsCount(); after != before {
-		t.Errorf("the pool dialed %d connections after the commit, want none", after-before)
+}
+
+// TestACommitWhoseCloseIsNotAnsweredEndsAtItsDeadline: the clear before a COMMIT runs no longer than
+// its caller may, and answers the caller's own end, by which a route tells a write stopped at its bound.
+func TestACommitWhoseCloseIsNotAnsweredEndsAtItsDeadline(t *testing.T) {
+	t.Parallel()
+	pool, losing := closeLosingPool(t, openTestStore(t), 1)
+	if _, err := pool.Exec(context.Background(), "select $1::int /* the first in the cache */", 1); err != nil {
+		t.Fatalf("send the first statement: %v", err)
+	}
+	const allowed = 500 * time.Millisecond
+	ctx, cancel := context.WithTimeout(context.Background(), allowed)
+	defer cancel()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction: %v", err)
+	}
+	if _, err := tx.Exec(ctx, "select $1::int /* it evicts the first before a deadline */", 1); err != nil {
+		t.Fatalf("send the evicting statement: %v", err)
+	}
+	losing.Store(true)
+	started := time.Now()
+	if err := Commit(ctx, tx); !CommitWasNotSent(err) || !errors.Is(err, context.DeadlineExceeded) || ctx.Err() == nil {
+		t.Errorf("the commit answered %v with its context at %v, want the context's deadline, as one of a commit not sent", err, ctx.Err())
+	}
+	if took := time.Since(started); took >= AbortedStatementBound {
+		t.Errorf("the commit took %s, want it to end with its context, which allowed %s in all", took, allowed)
 	}
 }
 
@@ -1795,6 +1858,7 @@ func TestASecondCommitLeavesTheConnectionToItsNextCaller(t *testing.T) {
 
 type closeHold struct {
 	holding  atomic.Bool
+	refusing atomic.Bool
 	reached  chan struct{}
 	letClose func()
 }
@@ -1804,17 +1868,8 @@ func closeHoldingPool(t *testing.T, database *Store, cached int) (*Pool, *closeH
 	let := make(chan struct{})
 	hold := &closeHold{reached: make(chan struct{}, 2), letClose: sync.OnceFunc(func() { close(let) })}
 	t.Cleanup(hold.letClose)
-	pool := abortPool(t, database, func(config *pgxpool.Config) {
-		config.MaxConns = 1
-		config.ConnConfig.StatementCacheCapacity = cached
-		dial := config.ConnConfig.DialFunc
-		config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
-			conn, err := dial(ctx, network, address)
-			if socket, ok := conn.(*pooledSocket); ok {
-				socket.Conn = &statementCloseHold{Conn: socket.Conn, holding: &hold.holding, closing: hold.reached, let: let}
-			}
-			return conn, err
-		}
+	pool := oneObservedConnection(t, database, cached, func(conn net.Conn) net.Conn {
+		return &statementCloseHold{Conn: conn, hold: hold, let: let}
 	})
 	if _, err := pool.Exec(context.Background(), "select $1::int /* the first in the cache */", 1); err != nil {
 		t.Fatalf("send the first statement: %v", err)
@@ -1824,20 +1879,35 @@ func closeHoldingPool(t *testing.T, database *Store, cached int) (*Pool, *closeH
 
 type statementCloseHold struct {
 	net.Conn
-	holding *atomic.Bool
-	closing chan<- struct{}
+	hold    *closeHold
 	let     <-chan struct{}
+	refused atomic.Bool
 }
 
 func (h *statementCloseHold) Write(b []byte) (int, error) {
-	if len(b) > 0 && b[0] == 'C' && h.holding.Load() {
-		select {
-		case h.closing <- struct{}{}:
-		default:
-		}
-		<-h.let
+	if len(b) == 0 || b[0] != 'C' || !h.hold.holding.CompareAndSwap(true, false) {
+		return h.Conn.Write(b)
 	}
+	h.refused.Store(h.hold.refusing.Load())
+	h.hold.reached <- struct{}{}
+	if h.refused.Load() {
+		return len(b), nil
+	}
+	<-h.let
 	return h.Conn.Write(b)
+}
+
+func (h *statementCloseHold) Read(b []byte) (int, error) {
+	if !h.refused.CompareAndSwap(true, false) {
+		return h.Conn.Read(b)
+	}
+	<-h.let
+	refusal := &pgproto3.ErrorResponse{Severity: "ERROR", Code: pgerrcode.QueryCanceled, Message: "canceling statement due to user request"}
+	answer, err := refusal.Encode(nil)
+	if err == nil {
+		answer, err = (&pgproto3.ReadyForQuery{TxStatus: 'E'}).Encode(answer)
+	}
+	return copy(b, answer), err
 }
 
 type abortClass string
