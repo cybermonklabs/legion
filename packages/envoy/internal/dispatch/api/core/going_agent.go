@@ -31,6 +31,7 @@ const (
 	goingRenewWait      = 10 * time.Second
 	goingAgentFrameTime = 10 * time.Second
 	GoingCallTime       = 60 * time.Second
+	GoingCallSlots      = 16
 )
 
 type AgentListener struct {
@@ -47,6 +48,8 @@ type AgentListener struct {
 	instance     string
 	Slots        chan struct{} `json:"-" dispatch:"private"`
 	leaseSlots   atomic.Int64
+	decisionTime time.Duration
+	rowTime      time.Duration
 	renewed      atomic.Int64
 	health       atomic.Pointer[agentwire.Health]
 }

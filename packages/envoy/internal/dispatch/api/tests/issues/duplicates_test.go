@@ -222,7 +222,7 @@ func TestCreateIssueDuplicateCreatesACopyOfADoneIssue(t *testing.T) {
 		"project": "TEST", "title": "Astrolabe calibration drifts after a reseat",
 		"spec": apitest.DuplicateSpecAstrolabe,
 	}))
-	apitest.SettleDocumentNow(t, deps.Docs.(*docs.Service), database, first.PrimaryArtifactID)
+	apitest.SettleNow(t, deps.Docs.(*docs.Service), database, first.PrimaryArtifactID)
 	closed := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+first.Key, map[string]string{
 		"status": "done",
 	}, "alice")
