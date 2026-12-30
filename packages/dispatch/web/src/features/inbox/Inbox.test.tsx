@@ -8202,6 +8202,59 @@ test.each([
   }
 });
 
+const PRESSES_AFTER_J = {
+  p: { key: "p" },
+  "Shift+O": { key: "O", shiftKey: true },
+  "Shift+U, the key a person gave Decline": { key: "U", shiftKey: true },
+} as const;
+
+test.each(Object.keys(PRESSES_AFTER_J) as (keyof typeof PRESSES_AFTER_J)[])(
+  "%s pressed after j, before the column catches up, acts on the row j selected",
+  async (name) => {
+    const width = widenToReadingPane();
+    const rows = ["a", "b"].map((row, index) =>
+      inboxIssue(`ask-${row}`, `ACME-${index + 1}`, `Question ${row}?`, {
+        options: [{ label: `${row} one` }, { label: `${row} two` }],
+      })
+    );
+    const opened = spyOn(window, "open").mockImplementation(() => null);
+    const mocks = [
+      spyOn(api, "getInbox").mockResolvedValue(rows),
+      mockAskReads(rows),
+      mockIssueReads(),
+      opened,
+    ];
+    const { unmount } = renderInbox("/?item=ask-a", {
+      personKeys: { "inbox.decline": ["Shift+U"] },
+    });
+    try {
+      await screen.findByRole("radio", { name: "a one" });
+      act(() => {
+        flushSync(() => fireEvent.keyDown(document.body, { key: "j" }));
+        expect(selectedIds()).toEqual(["ask-b"]);
+        expect(address()).toBe("/?item=ask-a");
+        fireEvent.keyDown(document.body, PRESSES_AFTER_J[name]);
+      });
+      const pane = within(await screen.findByTestId("ask-ask-b"));
+      if (name === "p") {
+        expect(
+          screen.getByTestId("inbox-pane").querySelector("[data-issue-priority]")
+        ).toHaveAttribute("aria-expanded", "true");
+      } else if (name === "Shift+O") {
+        expect(opened).toHaveBeenCalledTimes(1);
+        expect(String(opened.mock.calls[0]?.[0])).toContain("ACME-2");
+      } else {
+        expect(screen.getByRole("dialog", { name: "Decline to answer" })).toBeTruthy();
+      }
+      expect(pane.getByRole("radio", { name: "b one" })).toBeTruthy();
+    } finally {
+      unmount();
+      width();
+      for (const mock of mocks) mock.mockRestore();
+    }
+  }
+);
+
 test.each(["Enter", "o", "e", "x"] as const)(
   "a separate %s key acts on the row selected by j",
   async (key) => {
