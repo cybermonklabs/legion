@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
@@ -10,9 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
@@ -65,31 +62,10 @@ func serviceTokenVerifier(boot bootConfig, options ...oidc.LazyOption) *oidc.Ver
 }
 
 func oidcOptions(boot bootConfig) []oidc.LazyOption {
-	return []oidc.LazyOption{
+	return append([]oidc.LazyOption{
 		oidc.WithDiscoveryRetrySpacing(boot.OIDCDiscoveryRetry),
 		oidc.WithDiscoveryRetryFirst(boot.OIDCDiscoveryRetry),
-		oidcGiveUp(boot.OIDCGiveUp),
-	}
-}
-
-func oidcGiveUp(giveUp clock.Deadline) oidc.LazyOption {
-	if giveUp.IsZero() {
-		return oidc.WithWaitArm(nil)
-	}
-	return oidc.WithWaitArm(giveUpTimeouts{at: giveUp}.WithTimeout)
-}
-
-func oidcGiveUpClock(boot bootConfig) clock.Timeouts {
-	if boot.OIDCGiveUp.IsZero() {
-		return nil
-	}
-	return giveUpTimeouts{at: boot.OIDCGiveUp}
-}
-
-type giveUpTimeouts struct{ at clock.Deadline }
-
-func (g giveUpTimeouts) WithTimeout(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
-	return g.at.WithTimeout(clock.Real(), ctx, bound)
+	}, oidcGiveUp(boot)...)
 }
 
 func brokerTokenVerifier(boot bootConfig, database *store.Store, serverURL string) (*ciphertoken.Verifier, error) {
