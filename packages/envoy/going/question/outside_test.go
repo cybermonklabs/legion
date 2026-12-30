@@ -268,3 +268,30 @@ func TestTheWordsOfASearchAreThePersonsOwn(t *testing.T) {
 		t.Fatalf("the outside reads were %+v, want one search for the quoted phrase", run.went)
 	}
 }
+
+// TestAGitHubIssueNumberIsAGitHubThing: an issue the words name as GitHub's, by "#" and its
+// number, as a GitHub issue, or beside a repository, is offered as that GitHub issue, in the
+// repository named or else in the repository of the project. A Dispatch key and a bare "issue 12"
+// offer none.
+func TestAGitHubIssueNumberIsAGitHubThing(t *testing.T) {
+	ferry := "acme/ferry"
+	for words, want := range map[string][]string{
+		"who opened GitHub issue 12?":              {"GitHub issue 12 of acme/ferry"},
+		"what does issue #12 ask for":              {"GitHub issue 12 of acme/ferry"},
+		"is acme/harbor issue 88 still open":       {"GitHub issue 88 of acme/harbor"},
+		"what do they say on issue 5 of acme/dock": {"GitHub issue 5 of acme/dock"},
+		"who opened acme/harbor#12":                {"GitHub issue 12 of acme/harbor"},
+		"what does FERRY-12 say":                   nil,
+		"what does issue 12 say":                   nil,
+	} {
+		a := newAnswer(&fakeRun{}, Request{Words: words, Project: "FERRY"})
+		a.projects = []projectRead{{Key: "FERRY", Name: "Ferry", Repository: &ferry}}
+		var got []string
+		for _, thing := range a.githubThings() {
+			got = append(got, thing.words(""))
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%q offers %q, want %q", words, got, want)
+		}
+	}
+}

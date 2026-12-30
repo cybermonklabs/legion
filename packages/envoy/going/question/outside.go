@@ -79,6 +79,9 @@ const outsideRules = `
 var (
 	webAddressIn   = regexp.MustCompile("https?://[^\\s<>()\\[\\]{}\"'`]+")
 	pullNamed      = regexp.MustCompile(`(?i)\b(?:pull request|pr)\s*#?(\d{1,7})\b`)
+	issueNamed     = regexp.MustCompile(`(?i)\b(?:github issue\s*#?|issue\s*#)(\d{1,7})\b`)
+	repoThingNamed = regexp.MustCompile(`(?i)\b([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)\s+(issue|pull request|pr)\s*#?(\d{1,7})\b`)
+	thingOfRepo    = regexp.MustCompile(`(?i)\b(issue|pull request|pr)\s*#?(\d{1,7})\s+(?:of|in|on|at)\s+([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)\b`)
 	repoNumbered   = regexp.MustCompile(`\b([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)#(\d{1,7})\b`)
 	commitNamed    = regexp.MustCompile(`(?i)\bcommit\s+([0-9a-f]{7,40})\b`)
 	repoNamed      = regexp.MustCompile(`\b([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)\b`)
@@ -362,17 +365,40 @@ func (a *answer) githubThings() []githubThing {
 	repositories := a.repositories()
 	for _, text := range own {
 		bare := webAddressIn.ReplaceAllString(text, " ")
-		for _, named := range repoNumbered.FindAllStringSubmatch(bare, -1) {
-			if repositoryPart(named[1]) && repositoryPart(named[2]) {
-				add(githubThing{owner: named[1], repo: named[2], kind: thingIssue, ref: named[3]})
+		placed := map[string]bool{}
+		named := func(owner, repo, word, number string) {
+			if !repositoryPart(owner) || !repositoryPart(repo) {
+				return
+			}
+			kind := thingPull
+			if strings.EqualFold(word, "issue") {
+				kind = thingIssue
+			}
+			add(githubThing{owner: owner, repo: repo, kind: kind, ref: number})
+			placed[number] = true
+		}
+		for _, found := range repoNumbered.FindAllStringSubmatch(bare, -1) {
+			named(found[1], found[2], "issue", found[3])
+		}
+		for _, found := range repoThingNamed.FindAllStringSubmatch(bare, -1) {
+			named(found[1], found[2], found[3], found[4])
+		}
+		for _, found := range thingOfRepo.FindAllStringSubmatch(bare, -1) {
+			named(found[3], found[4], found[1], found[2])
+		}
+		inProject := func(pattern *regexp.Regexp, kind string) {
+			for _, found := range pattern.FindAllStringSubmatch(bare, -1) {
+				if placed[found[1]] {
+					continue
+				}
+				for _, repository := range repositories {
+					owner, repo, _ := strings.Cut(repository, "/")
+					add(githubThing{owner: owner, repo: repo, kind: kind, ref: found[1]})
+				}
 			}
 		}
-		for _, named := range pullNamed.FindAllStringSubmatch(bare, -1) {
-			for _, repository := range repositories {
-				owner, repo, _ := strings.Cut(repository, "/")
-				add(githubThing{owner: owner, repo: repo, kind: thingPull, ref: named[1]})
-			}
-		}
+		inProject(pullNamed, thingPull)
+		inProject(issueNamed, thingIssue)
 		for _, named := range commitNamed.FindAllStringSubmatch(bare, -1) {
 			for _, repository := range repositories {
 				owner, repo, _ := strings.Cut(repository, "/")
@@ -483,7 +509,7 @@ func (a *answer) outsideQuestions(things []githubThing, pages []string, words []
 		questions[pickSearch] = choice(options, "Which words, searched on the web, best find what `request` needs from the web? Choose the shortest that still say what to find.")
 	}
 	if len(things) > 0 {
-		questions[askGitHub] = noul("Does `request` ask what GitHub shows of a pull request, an issue, a commit, a file, a review, a check or a repository in `github`, such as what a pull request changes, its state, its reviews or its checks? Answer no when it asks only about the Dispatch issue that tracks the work.")
+		questions[askGitHub] = noul("Does `request` ask what GitHub shows of a pull request, an issue, a commit, a file, a review, a check or a repository in `github`, such as what a pull request changes, its state, its reviews or its checks, or the releases or open pull requests of a repository? Answer no when it asks only about the Dispatch issue that tracks the work.")
 		if len(things) > 1 {
 			described := make([]string, len(things))
 			for at, thing := range things {
