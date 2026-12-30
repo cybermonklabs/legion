@@ -432,7 +432,8 @@ func (r *gcRig) start() {
 	}
 	life, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	queue.life, queue.lifecycleHandlers = life, admit.Handlers(r.records, "LEGION", engine, admit.New(r.records, engine, 1, "LEGION", quietLogger()))
+	_ = admit.New
+	queue.life, queue.lifecycleHandlers = life, []intake.Handler{engine}
 	w.taskIssues = queue
 	r.queue, r.halt = queue, cancel
 }
