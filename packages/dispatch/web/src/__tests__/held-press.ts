@@ -43,7 +43,8 @@ export async function pressHeld(
 export async function pressWithoutConnection(
   user: UserEvent,
   pressed: HTMLElement,
-  name: string
+  name: string,
+  presses = 1
 ): Promise<void> {
   const online = onlineManager.isOnline();
   try {
@@ -51,9 +52,11 @@ export async function pressWithoutConnection(
       pressed.focus();
       onlineManager.setOnline(false);
     });
-    await user.keyboard("{Enter}");
-    await afterFrameAndTasks();
-    expect(focusedName(pressed, name) ?? "nothing").toBe(name);
+    for (let press = 1; press <= presses; press += 1) {
+      await user.keyboard("{Enter}");
+      await afterFrameAndTasks();
+      expect(focusedName(pressed, name) ?? "nothing").toBe(name);
+    }
   } finally {
     await act(async () => onlineManager.setOnline(online));
   }

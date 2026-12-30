@@ -1,14 +1,16 @@
-import { onlineManager } from "@tanstack/react-query";
+import { type Query, QueryClientContext } from "@tanstack/react-query";
 import {
   type ChangeEvent,
   type KeyboardEvent,
   type MouseEvent,
+  use,
   useEffect,
   useLayoutEffect,
   useRef,
   useState,
 } from "react";
 
+import { pressUntilReadsEnd } from "../api/reads-out";
 import { takesText } from "../features/shell/keymap";
 import { inputMethodKey } from "../hooks/inputMethodKey";
 import {
@@ -47,19 +49,21 @@ export function heldPress(
 }
 
 export function useReadPress(reading: boolean, read: () => void): ReturnType<typeof heldPress> {
-  const endPress = useRef<() => void>(undefined);
-  useEffect(() => {
-    if (!reading) return;
-    return () => {
-      if (onlineManager.isOnline()) endPress.current?.();
-    };
-  }, [reading]);
-  useEffect(() => () => endPress.current?.(), []);
+  const client = use(QueryClientContext);
+  const press = useRef<WritePress>(null);
+  const [out] = useState(() => new Set<Query>());
+  const letGo = useRef<() => void>(undefined);
+  useEffect(() => (reading ? pressWriteOut(press.current) : undefined), [reading]);
+  useEffect(() => () => letGo.current?.(), []);
   return heldPress(reading, () => {
-    const before = endPress.current;
-    endPress.current = pressWriteOut(pressOfWrite());
+    press.current = pressOfWrite();
+    if (client === undefined) {
+      read();
+      return;
+    }
+    const before = letGo.current;
+    letGo.current = pressUntilReadsEnd(client, press.current, out, read);
     before?.();
-    read();
   });
 }
 

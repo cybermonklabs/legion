@@ -8,14 +8,21 @@ import { disarm } from "../__tests__/armed-press";
 import { afterFrameAndTasks } from "../__tests__/frames";
 import { pressHeld, pressWithoutConnection } from "../__tests__/held-press";
 import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
+import { pressArmed } from "./focus-place";
 import { QueryError } from "./QueryError";
 
-function Read({ read }: { read: () => Promise<string> }): ReactNode {
+function Read({
+  read,
+  retry,
+}: {
+  read: () => Promise<string>;
+  retry?: (() => void) | undefined;
+}): ReactNode {
   const query = useQuery({ queryFn: read, queryKey: ["read"] });
   return query.isError ? (
     <QueryError
       message="References unavailable"
-      onRetry={() => void query.refetch()}
+      onRetry={retry ?? (() => void query.refetch())}
       retrying={query.isFetching}
     />
   ) : (
@@ -52,14 +59,49 @@ test("Retry keeps the focus while the read it sent is out, and a press then send
   }
 });
 
-test("Retry pressed without a connection hands the focus on once the read has run", async () => {
-  let reads = 0;
+test.each([1, 2])(
+  "Retry pressed without a connection hands the focus on once the read has run, after %i presses",
+  async (presses) => {
+    let reads = 0;
+    const read = async (): Promise<string> => {
+      reads += 1;
+      if (reads === 2) throw new Error("The read failed.");
+      return reads === 1 ? "One reference" : "Two references";
+    };
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const view = render(
+      <main>
+        <button type="button">Back</button>
+        <QueryClientProvider client={client}>
+          <Read read={read} />
+        </QueryClientProvider>
+      </main>
+    );
+    try {
+      await screen.findByText("One reference");
+      await act(() => client.refetchQueries());
+      const retry = await screen.findByRole("button", { name: "Retry" });
+      await pressWithoutConnection(userEvent.setup(), retry, "Retry", presses);
+      expect(await screen.findByText("Two references")).toBeTruthy();
+      expect(reads).toBe(3);
+      await afterFrameAndTasks();
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Back" }));
+    } finally {
+      disarm();
+      view.unmount();
+      stopFocusFixup();
+      client.clear();
+    }
+  }
+);
+
+test("Retry of a first read that failed hands the focus on at the press, without a connection", async () => {
   const read = async (): Promise<string> => {
-    reads += 1;
-    if (reads === 2) throw new Error("The read failed.");
-    return reads === 1 ? "One reference" : "Two references";
+    throw new Error("The read failed.");
   };
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const online = onlineManager.isOnline();
   const stopFocusFixup = emulateChromiumFocusFixup();
   const view = render(
     <main>
@@ -70,19 +112,23 @@ test("Retry pressed without a connection hands the focus on once the read has ru
     </main>
   );
   try {
-    await screen.findByText("One reference");
-    await act(() => client.refetchQueries());
     const retry = await screen.findByRole("button", { name: "Retry" });
-    await pressWithoutConnection(userEvent.setup(), retry, "Retry");
-    expect(await screen.findByText("Two references")).toBeTruthy();
-    expect(reads).toBe(3);
+    act(() => {
+      retry.focus();
+      onlineManager.setOnline(false);
+    });
+    await userEvent.setup().keyboard("{Enter}");
     await afterFrameAndTasks();
+    expect(client.getQueryState(["read"])?.fetchStatus).toBe("paused");
+    expect(retry).not.toBeInTheDocument();
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Back" }));
+    expect(pressArmed()).toBe(false);
   } finally {
     disarm();
     view.unmount();
-    stopFocusFixup();
     client.clear();
+    onlineManager.setOnline(online);
+    stopFocusFixup();
   }
 });
 
@@ -134,6 +180,59 @@ test("Retry hands the focus on once its read has run, when the connection goes d
     disarm();
     view.unmount();
     stopFocusFixup();
+    client.clear();
+  }
+});
+
+test.each([
+  "its read ends without an answer while the connection is gone",
+  "its read is cancelled while it waits for the connection",
+  "it sends no read",
+] as const)("Retry lets go of its press when %s", async (ends) => {
+  const out = Promise.withResolvers<string>();
+  let reads = 0;
+  const read = async (): Promise<string> => {
+    reads += 1;
+    if (reads === 2) throw new Error("The read failed.");
+    return reads === 1 ? "One reference" : out.promise;
+  };
+  const client = new QueryClient({
+    defaultOptions: { queries: { refetchOnReconnect: false, retry: false } },
+  });
+  const online = onlineManager.isOnline();
+  const view = render(
+    <QueryClientProvider client={client}>
+      <Read read={read} retry={ends === "it sends no read" ? () => undefined : undefined} />
+    </QueryClientProvider>
+  );
+  try {
+    await screen.findByText("One reference");
+    await act(() => client.refetchQueries());
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+    if (ends === "its read is cancelled while it waits for the connection") {
+      act(() => onlineManager.setOnline(false));
+    }
+    await userEvent.setup().keyboard("{Enter}");
+    if (ends !== "it sends no read") {
+      await afterFrameAndTasks();
+      expect(pressArmed()).toBe(true);
+      act(() => onlineManager.setOnline(false));
+      await act(async () => {
+        if (reads === 3) out.reject(new Error("The connection is gone."));
+        else await client.cancelQueries();
+      });
+    }
+    await afterFrameAndTasks();
+    await act(async () => onlineManager.setOnline(true));
+    await afterFrameAndTasks();
+    expect(retry).toBeInTheDocument();
+    expect(retry).not.toHaveAttribute("aria-disabled");
+    expect(pressArmed()).toBe(false);
+  } finally {
+    onlineManager.setOnline(online);
+    disarm();
+    view.unmount();
     client.clear();
   }
 });
