@@ -178,13 +178,40 @@ func (s *Postgres) OldestRoleMessage(ctx context.Context, tx pgx.Tx, issue, role
 	return row, true, nil
 }
 
+// WaitingClose is a close request the outbox still holds.
+type WaitingClose struct {
+	ID             int64
+	CreatedAt      time.Time
+	ObservedStatus string
+	Reason         string
+}
+
+// LockWaitingClose is the issue's close request of the given generation as CloseRequestQueued reads
+// it, or nil. The row stays locked until the transaction ends, so no run ends it meanwhile.
+func (s *Postgres) LockWaitingClose(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (*WaitingClose, error) {
+	var waiting WaitingClose
+	err := tx.QueryRow(ctx, `select id, created_at, coalesce(payload->>'observedStatus', ''), coalesce(payload->>'reason', '')
+		from outbox where `+closeRequestOfGeneration+` order by id desc limit 1 for update`,
+		issue, string(OutboxKindDispatchStatus), string(CloseStatusRow), int64(generation)).
+		Scan(&waiting.ID, &waiting.CreatedAt, &waiting.ObservedStatus, &waiting.Reason)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("lock the queued close request of %s: %w", issue, err)
+	}
+	return &waiting, nil
+}
+
+const closeRequestOfGeneration = `issue = $1 and kind = $2
+		and payload->>'kind' = $3 and coalesce((payload->>'closeGeneration')::bigint, 0) in (0, $4)`
+
 // CloseRequestQueued states whether the issue's close request of the given generation still waits
 // in the outbox: the daemon asked Dispatch's verified close and has not yet taken Dispatch's close.
 // A close queued before generations fenced it carries none and counts for every generation.
 func (s *Postgres) CloseRequestQueued(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (bool, error) {
 	var queued bool
-	if err := tx.QueryRow(ctx, `select exists(select 1 from outbox where issue = $1 and kind = $2
-		and payload->>'kind' = $3 and coalesce((payload->>'closeGeneration')::bigint, 0) in (0, $4))`,
+	if err := tx.QueryRow(ctx, `select exists(select 1 from outbox where `+closeRequestOfGeneration+`)`,
 		issue, string(OutboxKindDispatchStatus), string(CloseStatusRow), int64(generation)).Scan(&queued); err != nil {
 		return false, fmt.Errorf("read the queued close request of %s: %w", issue, err)
 	}

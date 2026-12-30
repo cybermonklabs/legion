@@ -105,9 +105,9 @@ func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int
 	return id, nil
 }
 
-// EnqueueUnder queues the reason of a status or a close under the id of the status row that held it, and drops that
-// row even while another run holds it: that run can end without posting the reason, and a post it did make is found
-// under the same id.
+// EnqueueUnder queues a row under the id of the status row it takes the place of: the reason that row held, or a newer
+// close request. It drops that row even while another run holds it: that run can end without posting the reason, and a
+// post or a close it did make is found under the same id.
 func (s *Postgres) EnqueueUnder(ctx context.Context, tx pgx.Tx, id int64, row OutboxRow) (bool, error) {
 	if !json.Valid(row.Payload) {
 		return false, fmt.Errorf("enqueue %s for %s: payload is not JSON", row.Kind, row.Issue)

@@ -336,9 +336,7 @@ func checkTask(issue record.Issue, check record.ProductionCheck, lookID, cause, 
 		"Then report with the legion tool's handoff_complete, check_opened_at and look_id from this task and a verdict, committing nothing. " +
 		"Report pass once each check you run has a result that passes at its commit. " +
 		"Report fail for a requirement observed as not met, and record that check's result as a fail with dispatch result. " +
-		"A production or graph check's fail goes at the merge commit where dispatch results names no deploy of its program. " +
-		"It goes there too where that deploy does not hold the merge. " +
-		"Dispatch then reads that check as not known, and your report carries the fail. ")
+		"Where dispatch results names no deploy of its program, record an observed fail at the merge commit. ")
 	if len(reassessment) > 0 {
 		text.WriteString("A fail leaves this next change open for its corrective work. Send it to no controller. ")
 	} else {
