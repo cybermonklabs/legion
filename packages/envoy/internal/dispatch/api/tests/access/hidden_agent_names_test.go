@@ -227,6 +227,31 @@ func TestAHoldersOwnProjectAndOwnerCountBesideItsStoredRow(t *testing.T) {
 	}
 }
 
+func TestAKeyedAnswerInPiecesIsJudgedWhole(t *testing.T) {
+	t.Parallel()
+	w := newAgentWorld(t, func(*agentWorld) {})
+	head := fmt.Sprintf(`{"code":"ISSUE_CLAIMED","error":"session %s (%s) claimed this issue at noon; ask it","note":%q`,
+		secretAgent, secretTitle, strings.Repeat("x", core.KeyedAnswerKeptForTest))
+	tail := fmt.Sprintf(`,"claim":{"actor":{"kind":"session","id":%q,"origin":{"session_title":%q}},"at":"2026-12-30T12:00:00Z"}}`, secretAgent, secretTitle)
+	response := httptest.NewRecorder()
+	testserver.DirectServer(w.Rig.Deps).ShowAgentsByCaller(func(writer http.ResponseWriter, r *http.Request) {
+		answer := core.NewKeyedAnswerForTest(core.KeyedAnswerFieldsForTest{W: writer, Request: r})
+		answer.Header().Set("Content-Type", "application/json")
+		answer.WriteHeader(http.StatusConflict)
+		for _, piece := range []string{head, tail} {
+			if _, err := answer.Write([]byte(piece)); err != nil {
+				t.Errorf("write a piece of the answer: %v", err)
+			}
+		}
+		core.KeyedAnswerDeliverForTest(answer)
+	})(response, httptest.NewRequest(http.MethodPost, "/", nil))
+	refusal := claimRefusalOf(t, "a refusal in two pieces", response, "ISSUE_CLAIMED")
+	if refusal.Claim.Actor != (model.Actor{Kind: "system", ID: "dispatch"}) || response.Body.Len() <= core.KeyedAnswerKeptForTest {
+		t.Errorf("a refusal in two pieces: %d bytes with the holder %+v, want all of it and no holder named", response.Body.Len(), refusal.Claim.Actor)
+	}
+	requireNamesNoSecret(t, "a refusal in two pieces", response.Body.String())
+}
+
 type attemptRead struct {
 	Target     string  `json:"target"`
 	SessionID  *string `json:"session_id"`
