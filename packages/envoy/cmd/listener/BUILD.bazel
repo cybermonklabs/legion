@@ -2308,6 +2308,7 @@ control_run_inventory_test(
     name = "control_run_inventory_test",
     size = "small",
     timeout = "short",
+    # .github/scripts/ci-package-parts.py reads this directory too: a patch there plans the part `controls`.
     patches = glob(["faults/*.patch"]),
     roots = ["packages/envoy/cmd/listener/faults/"],
     runs = [":control_" + fault for fault, _, _ in _FANOUT_CONTROLS] + [":control_no_durable_comparison_hold"],
