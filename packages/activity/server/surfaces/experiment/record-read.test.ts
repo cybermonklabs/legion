@@ -325,19 +325,22 @@ test("past the read, each run's lines give the time of its own last read", async
       expect([times(reasonOf("wren-one"), oakAt), times(reasonOf("wren-one"), wrenAt)]).toEqual([
         0, 1,
       ]);
-      // The record's reason holds the line of `wren-one` whole, as its run's reason gives it, and
-      // the rest gives the time of `oak-trial` and not the other's. The reader's own words may hold
-      // "; ", so only the note is split: each of its parts, the record's own sentences, gives the
-      // time of the run it names and not the other's, and a part that names no run gives neither.
-      const wrenLine = `wren-one: ${reasonOf("wren-one")}`;
-      expect(times(record.reason, wrenLine)).toBe(1);
-      const rest = (record.reason ?? "").replace(wrenLine, "");
+      // The record's reason holds the reason of `wren-one` whole, and the rest gives the time of
+      // `oak-trial` and not the other's. Read alone, each run's note gives its own time and not the
+      // other's, and the note of both holds each run's own note whole.
+      const wrenReason = reasonOf("wren-one") ?? "\u0000";
+      expect(times(record.reason, wrenReason)).toBe(1);
+      const rest = (record.reason ?? "").replace(wrenReason, "");
       expect([times(rest, oakAt), times(rest, wrenAt)]).toEqual([1, 0]);
-      const own = (part: string) =>
-        part.includes(oak) ? [1, 0] : part.includes("wren-one") ? [0, 1] : [0, 0];
       expect([times(source.reason, oakAt), times(source.reason, wrenAt)]).toEqual([1, 1]);
-      for (const part of (source.reason ?? "").split("; "))
-        expect([times(part, oakAt), times(part, wrenAt)]).toEqual(own(part));
+      for (const [id, at, other] of [
+        [oak, oakAt, wrenAt],
+        [wren, wrenAt, oakAt],
+      ] as const) {
+        const alone = readExperimentRecord(opened.db, [id], from, secondRead).source.reason ?? "";
+        expect([times(alone, at), times(alone, other)]).toEqual([1, 0]);
+        expect(times(source.reason, alone)).toBe(1);
+      }
     }
   }
 });
