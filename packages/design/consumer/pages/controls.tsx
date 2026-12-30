@@ -130,7 +130,10 @@ export function Page() {
             </Button>
           </div>
           <div className={`flex w-64 flex-col ${CONTROL_CLEARANCE}`} data-case="scroller">
-            <div className="h-16 overflow-y-auto p-1 text-sm" data-scroller="">
+            <div
+              className={`flex h-16 flex-col items-start overflow-y-auto p-1 text-sm ${CONTROL_CLEARANCE}`}
+              data-scroller=""
+            >
               <Button onClick={press} variant="link">
                 Open the importer
               </Button>
