@@ -1,4 +1,4 @@
-import { endSent, isSignInOwed, nextList, retryList, startList } from "./follows";
+import { endSent, type Follows, isSignInOwed, nextList, retryList, startList } from "./follows";
 import { handled, isSafe, place, readWanted, reread, standingPlace } from "./mailbox";
 import { forget, hostIsDone } from "./row";
 import { free, hasWaiting } from "./session-delivery";
@@ -27,7 +27,11 @@ export function callList(turn: Turn): void {
   const end = turn.state.end;
   if (
     end !== undefined &&
-    (end.sent || turn.now >= end.sendAt || !isSignInOwed(turn.state.follows) || !owed(turn.state))
+    (end.forever ||
+      end.sent ||
+      turn.now >= end.sendAt ||
+      !isSignInOwed(turn.state.follows) ||
+      !owed(turn.state))
   )
     return;
   if (!can(turn, turn.state.lanes.list)) return;
@@ -209,6 +213,10 @@ export function callRefusals(turn: Turn): void {
   update(turn, { refusals });
 }
 
+/** The list that an answer of this program named last, also one that still waits for the host. */
+const newestList = ({ hostQuestion, base }: Follows): string | undefined =>
+  hostQuestion?.taken?.list.list_id ?? base?.list_id;
+
 export function callEnds(turn: Turn): void {
   let end = turn.state.end;
   if (end === undefined || turn.now >= end.last) return;
@@ -217,16 +225,15 @@ export function callEnds(turn: Turn): void {
       callReceipt(turn);
       callRefusals(turn);
     }
-    if (turn.now < end.sendAt && (!hostIsDone(turn.state.row) || owed(turn.state))) {
+    const isSigningIn =
+      end.forever &&
+      turn.state.attempts.some((attempt) => attempt.kind === "list" && attempt.list.start);
+    if (turn.now < end.sendAt && (isSigningIn || !hostIsDone(turn.state.row) || owed(turn.state))) {
       later(turn, end.sendAt);
       return;
     }
-    end = {
-      ...end,
-      sent: true,
-      listId: turn.state.follows.base?.list_id,
-      answered: !end.forever || turn.state.follows.base?.list_id === undefined,
-    };
+    const listId = newestList(turn.state.follows);
+    end = { ...end, sent: true, listId, answered: !end.forever || listId === undefined };
     update(turn, {
       end,
       follows: endSent(turn.state.follows),

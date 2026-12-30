@@ -1,0 +1,173 @@
+import { describe, expect, test } from "bun:test";
+import {
+  idle,
+  known,
+  list,
+  page,
+  Rig,
+  reconnect,
+  STORED,
+  saveAll,
+  withOptions,
+} from "../../test/native/session-bench";
+import { heartbeatFence } from "../native/session";
+
+const BOUND = 10_000;
+const SHARE = 2_000;
+const ends = (rig: Rig) =>
+  rig
+    .calls("list")
+    .flatMap(({ request }) =>
+      request.verb === "list" && "end" in request.request ? [request.request.list_id] : []
+    );
+const lists = (rig: Rig) => rig.calls("list").length - ends(rig).length;
+const presences = (rig: Rig) => rig.acts.filter(({ kind }) => kind === "end-presence").length;
+const signingIn = (): Rig => {
+  const rig = idle();
+  const mail = { ...known(), replaces_wanted: true };
+  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
+  expect(rig.last("list").request).toMatchObject({ request: { start: true, whole: false } });
+  return rig;
+};
+const end = (rig: Rig): Rig => rig.event({ kind: "end", withinMs: BOUND }).run();
+const named = (list_id: string) => ({ ...STORED, list: { ...list, list_id, list_seq: 2n } });
+const later = (rig: Rig, call: number): Rig =>
+  rig
+    .event({
+      kind: "answer",
+      call,
+      answer: { request_id: "x", refusal: { code: "unavailable", retry_after_ms: 1_000 } },
+    })
+    .run();
+const nothingMore = (rig: Rig): void => {
+  const count = lists(rig);
+  rig.advance(rig.now + BOUND);
+  expect(lists(rig)).toBe(count);
+};
+
+describe("FO18: the end of a session waits for a sign-in that is out, and names the list of its answer", () => {
+  test("the first list of a program", () => {
+    const rig = end(new Rig().event({ kind: "up" }).run());
+    expect([presences(rig), ends(rig)]).toEqual([0, []]);
+    rig.answer("list", named("new"));
+    expect([presences(rig), ends(rig)]).toEqual([1, ["new"]]);
+    nothingMore(rig);
+  });
+
+  test("a new sign-in, whose answer has another id", () => {
+    const rig = end(signingIn());
+    expect(ends(rig)).toEqual([]);
+    rig.answer("list", named("new"));
+    expect(ends(rig)).toEqual(["new"]);
+  });
+
+  test("a whole list that is answered no_list leaves the newest name, and no other list goes", () => {
+    const rig = idle();
+    rig.event({ kind: "changes", changes: [{ id: "x", topic: "X", kind: "follow" }] }).run();
+    rig.answer("list", { status: "no_list" });
+    saveAll(rig);
+    expect(rig.last("list").request).toMatchObject({ request: { start: true, whole: true } });
+    end(rig);
+    expect(ends(rig)).toEqual([]);
+    rig.answer("list", { status: "no_list" });
+    expect([presences(rig), ends(rig)]).toEqual([1, ["list1"]]);
+    nothingMore(rig);
+  });
+
+  test("a changed that waits for the host names it, and the question holds nothing", () => {
+    const rig = withOptions({
+      changes: [],
+      isNew: false,
+      listWasAsked: true,
+      savedList: { at: { logId: "l1", listSeq: 9n }, topics: ["T"] },
+    });
+    rig.event({ kind: "up" }).run();
+    end(rig);
+    rig.answer("list", {
+      status: "changed",
+      context_id: "c",
+      list: { ...list, log_id: "l2", list_id: "other" },
+    });
+    expect(rig.state.follows.hostQuestion).toBeDefined();
+    expect([presences(rig), ends(rig)]).toEqual([1, ["other"]]);
+    expect(rig.acts.filter(({ kind }) => kind === "whole")).toEqual([]);
+  });
+
+  test("so it is where the question was open before the host's word", () => {
+    const rig = idle();
+    rig.event({ kind: "changes", changes: [{ id: "x", topic: "X", kind: "follow" }] }).run();
+    rig.answer("list", {
+      status: "changed",
+      context_id: "c",
+      list: { ...list, list_seq: 0n, list_id: "lower" },
+    });
+    expect(rig.state.follows.hostQuestion).toBeDefined();
+    expect(ends(end(rig))).toEqual(["lower"]);
+  });
+
+  for (const savedList of [undefined, { at: { logId: "l1", listSeq: 9n }, topics: ["T"] }])
+    test(`without an answer until the bound only the presence ends, with a saved list: ${savedList !== undefined}`, () => {
+      const options = { changes: [], isNew: false, ...(savedList ? { savedList } : {}) };
+      const rig = end(withOptions(options).event({ kind: "up" }).run());
+      const first = rig.last("list");
+      const count = lists(rig);
+      rig.advance(BOUND - SHARE - 1);
+      expect([presences(rig), ends(rig), lists(rig)]).toEqual([0, [], count]);
+      rig.advance(BOUND - SHARE);
+      expect([presences(rig), ends(rig)]).toEqual([1, []]);
+      rig
+        .event({
+          kind: "answer",
+          call: first.call,
+          answer: { request_id: "x", result: named("n") },
+        })
+        .run();
+      expect(ends(rig)).toEqual([]);
+      nothingMore(rig);
+    });
+
+  test("an answer that asks for another try ends the wait once no other try is out", () => {
+    const only = end(signingIn());
+    later(only, only.last("list").call);
+    expect([presences(only), ends(only)]).toEqual([1, ["list1"]]);
+    nothingMore(only);
+
+    const rig = signingIn();
+    const older = rig.last("list").call;
+    rig.advance(30_000);
+    const newer = rig.last("list").call;
+    expect(newer).toBeGreaterThan(older);
+    end(rig);
+    later(rig, newer);
+    expect([presences(rig), ends(rig)]).toEqual([0, []]);
+    rig
+      .event({ kind: "answer", call: older, answer: { request_id: "x", result: named("new") } })
+      .run();
+    expect([presences(rig), ends(rig)]).toEqual([1, ["new"]]);
+  });
+
+  test("the loss of the connection ends the wait too, and the next one brings the end alone", () => {
+    const rig = end(signingIn());
+    rig.event({ kind: "down" }).run();
+    expect(presences(rig)).toBe(1);
+    const count = lists(rig);
+    rig.event({ kind: "up" }).run();
+    expect([lists(rig), ends(rig)]).toEqual([count, ["list1"]]);
+  });
+});
+
+test("rule 14: from the host's word on no change, repeat or sign-in goes out, and an ordinary list is not waited for", () => {
+  const rig = idle();
+  rig.event({ kind: "changes", changes: [{ id: "x", topic: "X", kind: "follow" }] }).run();
+  end(rig);
+  expect([presences(rig), ends(rig)]).toEqual([1, ["list1"]]);
+  nothingMore(rig);
+
+  const open = new Rig().start().answer("mail", page([]));
+  reconnect(open);
+  const count = lists(open);
+  end(open);
+  open.event({ kind: "changes", changes: [{ id: "y", topic: "Y", kind: "follow" }] }).run();
+  open.advance(BOUND);
+  expect(lists(open)).toBe(count);
+});
