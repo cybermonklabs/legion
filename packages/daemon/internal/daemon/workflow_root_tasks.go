@@ -52,18 +52,12 @@ func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d sup
 			stays.KeptApproval = record.KeptApproval{}
 		}
 		if stays.Approved > 0 {
-			tree, err := w.records.Issue(ctx, tx, c.Tree)
+			held, err := w.records.HoldsApproval(ctx, tx, c.Token, d.ID, c.Tree, stays.KeptApproval)
 			if err != nil {
 				return err
 			}
-			if tree != nil {
-				spent, err := record.ApprovalDecidedSince(ctx, tx, w.records, *tree, stays.Step.OrSpec(), d.Generation)
-				if err != nil {
-					return err
-				}
-				if spent {
-					stays.KeptApproval = record.KeptApproval{}
-				}
+			if !held {
+				stays.KeptApproval = record.KeptApproval{}
 			}
 		}
 		for _, mark := range named.Decisions {
