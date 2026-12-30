@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -251,6 +253,64 @@ func TestALostRoleIsToldOnceAlsoAfterARestart(t *testing.T) {
 	again.put = func(_ Message, settled func(string)) { settled("") }
 	again.say(again.wants().News[0])
 	require.Empty(t, again.wants().News)
+}
+
+// The listener gave the role, and the program did not hear it: the earlier role stays.
+func TestARoleWhoseAnswerIsLost(t *testing.T) {
+	for _, row := range []struct {
+		name, next string
+		want       []string
+	}{
+		{"alone", "", []string{"first"}},
+		{"then a third role", "third", []string{"third"}},
+		{"then the same role again", "second", []string{"second"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var mu sync.Mutex
+			held, lose := []string{"first"}, true
+			l, _ := startLink(t, t.TempDir(), func(path string, body map[string]any) (int, any) {
+				mu.Lock()
+				defer mu.Unlock()
+				switch path {
+				case "/v1/registry/" + ownSession:
+					return http.StatusOK, listenerwire.SessionInfo{SessionID: ownSession, Roles: held}
+				case "/v1/roles/set":
+					role := body["role"].(string)
+					held = append(without(held, []string{role}), role)
+					if lose {
+						lose = false
+						panic(http.ErrAbortHandler)
+					}
+				case "/v1/interests/unsubscribe":
+					for _, topic := range body["topics"].([]any) {
+						held = without(held, []string{strings.TrimPrefix(topic.(string), contracts.RoleTopicPrefix)})
+					}
+					return http.StatusOK, listenerwire.UnsubscribeResponse{}
+				default:
+					if role, ok := strings.CutPrefix(path, "/v1/roles/"); ok {
+						return http.StatusOK, listenerwire.RoleHolder{Role: role, Holder: ownSession, ClientInstanceID: "instance-1"}
+					}
+				}
+				return http.StatusOK, registeredAnswer()
+			})
+			require.NoError(t, l.change(func(a *asked) { a.Role, a.Session = "first", ownSession }))
+			_, err := l.takeRole(t.Context(), "second")
+			var failed *fault
+			require.ErrorAs(t, err, &failed)
+			require.Equal(t, "not_connected", failed.Code)
+			require.Equal(t, "first", l.describe(t.Context()).Role)
+			if row.next != "" {
+				_, err = l.takeRole(t.Context(), row.next)
+				require.NoError(t, err)
+			}
+			require.NoError(t, l.register(t.Context()))
+			mu.Lock()
+			defer mu.Unlock()
+			require.Equal(t, row.want, held)
+			require.Equal(t, row.want[0], l.wants().Role)
+			require.Empty(t, l.wants().Leaving)
+		})
+	}
 }
 
 func TestANewConversationTakesTheRoleOver(t *testing.T) {

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -74,6 +75,13 @@ func (s Settings) askedFile() string {
 		return ""
 	}
 	return filepath.Join(s.StateDir, "envoy-asked.json")
+}
+
+// given is which of the roles that the listener lists came from Legion, and not from the agent.
+func (a asked) given(listed []string) []string {
+	return slices.DeleteFunc(slices.Clone(listed), func(role string) bool {
+		return role == a.Role || slices.Contains(a.Leaving, contracts.RoleTopicPrefix+role)
+	})
 }
 
 func (l *link) wants() asked {

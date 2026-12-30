@@ -154,8 +154,8 @@ func (l *link) describe(ctx context.Context) sessionAnswer {
 		Session: l.session, Title: l.Title, MachineID: listed.MachineID, Dir: l.Dir, Role: l.asked.Role,
 		Connected: trouble == "" && l.hub.IsConnected(), Topics: []followed{}, Refused: append([]TopicRefusal{}, l.asked.Refused...), RegistrationError: trouble,
 	}
-	if answer.Role == "" && len(listed.Roles) > 0 {
-		answer.Role = listed.Roles[0]
+	if given := l.asked.given(listed.Roles); answer.Role == "" && len(given) > 0 {
+		answer.Role = given[0]
 	}
 	following := forms(l.asked.Topics)
 	for _, topic := range listed.Topics {
@@ -261,15 +261,22 @@ func (l *link) takeRole(ctx context.Context, role string) (any, error) {
 		return nil, &fault{http.StatusServiceUnavailable, "not_connected", "Envoy does not answer: " + err.Error()}
 	}
 	earlier := l.wants().Role
-	if given := without(listed.Roles, []string{earlier, role}); len(given) > 0 {
+	if given := without(l.wants().given(listed.Roles), []string{role}); len(given) > 0 {
 		return nil, &fault{http.StatusConflict, "role_fixed", "Legion gave this agent the role " + given[0] + ", and it stays"}
 	}
+	topic := []string{contracts.RoleTopicPrefix + role}
 	answer, err := l.claim(ctx, role, false)
+	var failed *fault
+	if role != earlier && errors.As(err, &failed) && failed.Code == "not_connected" {
+		// The listener may have given the role, and only its answer was lost.
+		err = errors.Join(err, l.change(func(a *asked) { a.Leaving = append(without(a.Leaving, topic), topic...) }))
+		l.again()
+	}
 	if err != nil {
 		return nil, err
 	}
 	err = l.change(func(a *asked) {
-		a.Role, a.Session = role, l.session
+		a.Role, a.Session, a.Leaving = role, l.session, without(a.Leaving, topic)
 		if earlier != "" && earlier != role {
 			a.Leaving = append(a.Leaving, contracts.RoleTopicPrefix+earlier)
 		}
