@@ -1,0 +1,15 @@
+package core
+
+import (
+	"sync"
+
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+)
+
+type ServerEventState struct {
+	HorizonOnce     sync.Once       `json:"-" dispatch:"private"`
+	EventHorizon    *events.Horizon `json:"-" dispatch:"private"`
+	HorizonObserver sync.WaitGroup  `json:"-" dispatch:"private"`
+	BootMark        chan struct{}   `json:"-" dispatch:"private"`
+	EventMarks      eventMarks      `json:"-" dispatch:"private"`
+}

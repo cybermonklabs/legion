@@ -161,7 +161,7 @@ func New(c Config) (*Provider, error) {
 			return nil, fmt.Errorf("exchange: %s: an entry names the person and the project together or neither (project %q, person %q)", where, entry.Project, entry.Person)
 		}
 		if entry.Job.Listed() || entry.Person != "" {
-			if err := exchange.CheckGrant(where, entry.Person, entry.Project, entry.Job, entry.Session, false); err != nil {
+			if err := exchange.CheckGrant(where, entry.Person, entry.Project, entry.Job, exchange.FixedSessions(entry.Session), false); err != nil {
 				return nil, err
 			}
 		} else if entry.Session != "" && !exchange.ValidSession(entry.Session) {
@@ -173,7 +173,7 @@ func New(c Config) (*Provider, error) {
 		p.machines[entry.Account] = entry
 		p.listings = append(p.listings, exchange.Listing{
 			Where: where, Principal: Principal(entry.Account), Person: entry.Person, Project: entry.Project,
-			Session: entry.Session, Service: entry.Service, Job: entry.Job,
+			Session: exchange.FixedSessions(entry.Session), Service: entry.Service, Job: entry.Job,
 		})
 	}
 	return p, nil
