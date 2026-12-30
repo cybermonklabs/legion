@@ -327,7 +327,7 @@ func TestAnIssuesLegionRead(t *testing.T) {
 	handler, database := newTestHandlerWithStore(t)
 	seedLegionProjects(t, handler, "FULL", "FAILED", "NOLINE", "UNREAD", "NEVERREAD", "NODAEMON")
 	for _, project := range []string{"FULL", "FAILED", "NOLINE", "UNREAD", "NEVERREAD", "NODAEMON"} {
-		nameLegionDaemon(t, handler, project, "http://legion-"+strings.ToLower(project)+".internal:13370")
+		nameLegionDaemon(t, handler, project, "http://legion-"+strings.ToLower(project)+".invalid:13370")
 	}
 	at := time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)
 	hour := func(n int) time.Time { return at.Add(time.Duration(n) * time.Hour) }
@@ -684,7 +684,7 @@ func TestAnIssuesLegionReadLogsAWaitItCannotRead(t *testing.T) {
 	logtest.SetDefault(t, records)
 	handler, database := newTestHandlerWithStore(t)
 	seedLegionProjects(t, handler, "WAIT")
-	nameLegionDaemon(t, handler, "WAIT", "http://legion-wait.internal:13370")
+	nameLegionDaemon(t, handler, "WAIT", "http://legion-wait.invalid:13370")
 	at := time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)
 	seedLegionRead(t, database, "WAIT", at, "")
 	waits := []string{waitWithAStringGateVersion, waitThatNamesNoKind}
@@ -734,7 +734,7 @@ func TestAnIssuesLegionReadCountsTheRunsRevision(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	seedLegionProjects(t, handler, "RUNS")
-	nameLegionDaemon(t, handler, "RUNS", "http://legion-runs.internal:13370")
+	nameLegionDaemon(t, handler, "RUNS", "http://legion-runs.invalid:13370")
 	key := seedLegionIssue(t, database, "RUNS", 1, "An issue the daemon runs", "a", nil, "")
 	seedLegionRead(t, database, "RUNS", time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC), "")
 

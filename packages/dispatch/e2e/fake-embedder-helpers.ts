@@ -39,10 +39,18 @@ export async function embedCalls(): Promise<readonly FakeEmbedCall[]> {
   return ((await response.json()) as FakeEmbedCalls).calls;
 }
 
-export async function embeddedQueries(): Promise<readonly string[]> {
-  return (await embedCalls())
+const callsPerQueryEmbedding = 2;
+
+export async function queryEmbeddings(): Promise<Readonly<Record<string, number>>> {
+  const texts = (await embedCalls())
     .filter((call) => call.input_type === "search_query")
     .flatMap((call) => [...call.texts]);
+  const embeddings: Record<string, number> = {};
+  for (const text of new Set(texts)) {
+    const calls = texts.filter((each) => each === text).length;
+    embeddings[text] = Math.ceil(calls / callsPerQueryEmbedding);
+  }
+  return embeddings;
 }
 
 export async function resetFakeEmbedder(): Promise<void> {

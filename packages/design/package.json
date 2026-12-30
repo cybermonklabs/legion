@@ -4,9 +4,11 @@
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
+  "sideEffects": ["**/*.css"],
   "exports": {
     "./checks": "./checks/index.ts",
     "./compositions": "./src/compositions/index.ts",
+    "./dom": "./src/dom/index.ts",
     "./forms": "./src/forms/index.ts",
     "./theme.css": "./src/theme.css",
     "./ui": "./src/ui/index.ts",

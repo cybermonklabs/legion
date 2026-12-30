@@ -8,19 +8,22 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/shim"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 type reapHelperPlan struct {
-	Address string
-	Env     []string
-	Reap    bool
+	Address   string
+	Env       []string
+	Reap      bool
+	TaskScope bool
 }
 
 func TestReapingShimHelper(t *testing.T) {
@@ -35,7 +38,7 @@ func TestReapingShimHelper(t *testing.T) {
 	}
 	code, err := shim.Run(context.Background(), shim.Config{
 		Network: "unix", Address: plan.Address, BootToken: bootToken, Argv: []string{fakeOMPCopy(t)},
-		Env: plan.Env, Grace: grace, ReapOrphans: plan.Reap, Log: os.Stdout,
+		Env: plan.Env, Grace: grace, ReapOrphans: plan.Reap, TaskScope: plan.TaskScope, Log: os.Stdout,
 	})
 	fmt.Printf("reap-helper code=%d error=%v\n", code, err)
 	os.Exit(0)
@@ -85,6 +88,117 @@ func TestAReapingShimTakesInItsAgentsOrphansAndKeepsTheAgentsStatus(t *testing.T
 				}
 			})
 		}
+	}
+}
+
+func TestTaskScopeEndSurvivesDaemonRestartWithDetachedWriter(t *testing.T) {
+	t.Parallel()
+	path := socketPath(t)
+	first := listen(t, path)
+	child := newOMP(t)
+	shimProcess := startReapHelper(t, reapHelperPlan{Address: path, Env: child.env, TaskScope: true})
+	begin := first.accept(t)
+	const capableHello = `{"type":"hello_ack","recordTaskScopeEnd":true}`
+	begin.expectHello(t)
+	begin.sendLine(t, capableHello)
+	workerPID := readyPID(t, begin.expectRaw(t, "fake_ready"))
+
+	unrelated := exec.Command("/bin/sleep", "600")
+	if err := unrelated.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = unrelated.Process.Kill()
+		_ = unrelated.Wait()
+	})
+
+	marker := filepath.Join(t.TempDir(), "detached-writer")
+	begin.sendLine(t, fmt.Sprintf(`{"type":"fake_detached_writer","message":%q}`, marker))
+	writerPID := readyPID(t, begin.expectRaw(t, "fake_detached_writer"))
+	writer, err := os.FindProcess(writerPID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = writer.Kill()
+		_ = writer.Release()
+	})
+	testwait.Until(t, "the detached writer's first write", func() (string, bool) {
+		raw, err := os.ReadFile(marker)
+		return fmt.Sprintf("%q, %v", raw, err), bytes.HasPrefix(raw, []byte("writing\n"))
+	})
+	if parent, err := parentOf(writerPID); err != nil || parent != workerPID {
+		t.Fatalf("detached writer %d parent = %d, %v, want worker %d", writerPID, parent, err, workerPID)
+	}
+	if err := first.ln.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := begin.conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Kill(workerPID, syscall.SIGKILL); err != nil {
+		t.Fatalf("end the worker while its daemon is down: %v", err)
+	}
+	awaitOrphanReaped(t, writerPID)
+	assertRunningHelper(t, unrelated.Process.Pid)
+
+	for range 2 {
+		restarted := listen(t, path)
+		next := restarted.accept(t)
+		next.expectHello(t)
+		next.sendLine(t, capableHello)
+		for {
+			frame := next.next(t)
+			if frame.FrameType() == shimwire.TaskScopeEndedFrame {
+				break
+			}
+		}
+		if err := restarted.ln.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := next.conn.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	last := listen(t, path).accept(t)
+	last.expectHello(t)
+	last.sendLine(t, capableHello)
+	last.expectRaw(t, shimwire.TaskScopeEndedFrame)
+	last.sendLine(t, `{"type":"task_process_scope_recorded"}`)
+	if code := shimProcess.wait(t); code != 128+int(syscall.SIGKILL) {
+		t.Fatalf("shim exited with %d after release, want the wrapped worker's signal status", code)
+	}
+	assertRunningHelper(t, unrelated.Process.Pid)
+}
+
+func assertRunningHelper(t *testing.T, pid int) {
+	t.Helper()
+	stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	if err != nil {
+		t.Fatalf("read the unrelated helper: %v", err)
+	}
+	fields := strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:]))
+	if len(fields) == 0 || fields[0] == "Z" || fields[0] == "X" {
+		t.Fatalf("the unrelated helper %d is no longer running: %q", pid, stat)
+	}
+}
+
+func TestTaskScopeWithLegacyHelloExitsWithoutReceipt(t *testing.T) {
+	t.Parallel()
+	path := socketPath(t)
+	daemon := listen(t, path)
+	child := newOMP(t)
+	helper := startReapHelper(t, reapHelperPlan{Address: path, Env: child.env, TaskScope: true})
+	peer := daemon.accept(t)
+	peer.open(t)
+	peer.sendLine(t, `{"type":"fake_exit","message":"0"}`)
+	for {
+		if frame := peer.next(t); frame.FrameType() == shimwire.TaskScopeEndedFrame {
+			break
+		}
+	}
+	if code := helper.wait(t); code != 0 {
+		t.Fatalf("shim exited with %d under an older daemon, want 0", code)
 	}
 }
 

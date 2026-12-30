@@ -9,7 +9,7 @@
 // latest mode keeps for a document. The column is a smallint with no check on its value, so the
 // third mode needed no migration: a body's row is simply a row of mode 2.
 //
-// It is a package of its own, depending on store, pmdoc and model and on nothing else of the
+// It is a package of its own, depending on store and pmdoc and on nothing else of the
 // server, because api is not the only package that writes the table: the architecture importer,
 // which api imports, and the background fill (texttreefill) write it too. Everything each of them
 // needs is here, so each reaches the table the same way, and the one walk of an ask's stored texts
@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -264,8 +265,41 @@ func (t Table) ReadKeys(ctx context.Context, keys []Key) (map[Key]json.RawMessag
 	if len(keys) == 0 {
 		return nil, nil
 	}
-	sums := make([][]byte, 0, len(keys))
-	modes := make([]int16, 0, len(keys))
+	sums, modes := readKeyArguments(keys)
+	var batch pgx.Batch
+	var stored map[Key]json.RawMessage
+	batch.Queue(ReadStatement, pmdoc.DisplayTreeVersionNow(), sums, modes).Query(func(rows pgx.Rows) error {
+		var err error
+		stored, err = scanReadKeys(rows, len(sums))
+		return err
+	})
+	if err := t.pool.SendBatchInOneTrip(ctx, &batch).Close(); err != nil {
+		return nil, fmt.Errorf("read %d display trees: %w", len(keys), err)
+	}
+	return stored, nil
+}
+
+// ReadKeysOn is ReadKeys read on q, such as a search's reads under its deadline.
+func ReadKeysOn(ctx context.Context, q store.Queryer, keys []Key) (map[Key]json.RawMessage, error) {
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	sums, modes := readKeyArguments(keys)
+	rows, err := q.Query(ctx, ReadStatement, pmdoc.DisplayTreeVersionNow(), sums, modes)
+	if err != nil {
+		return nil, fmt.Errorf("read %d display trees: %w", len(keys), err)
+	}
+	defer rows.Close()
+	stored, err := scanReadKeys(rows, len(sums))
+	if err != nil {
+		return nil, fmt.Errorf("read %d display trees: %w", len(keys), err)
+	}
+	return stored, nil
+}
+
+func readKeyArguments(keys []Key) (sums [][]byte, modes []int16) {
+	sums = make([][]byte, 0, len(keys))
+	modes = make([]int16, 0, len(keys))
 	seen := make(map[Key]struct{}, len(keys))
 	for index := range keys {
 		key := &keys[index]
@@ -281,12 +315,11 @@ func (t Table) ReadKeys(ctx context.Context, keys []Key) (map[Key]json.RawMessag
 		sums = append(sums, key.Sum[:])
 		modes = append(modes, mode)
 	}
-	rows, err := t.pool.Query(ctx, ReadStatement, pmdoc.DisplayTreeVersionNow(), sums, modes)
-	if err != nil {
-		return nil, fmt.Errorf("read %d display trees: %w", len(keys), err)
-	}
-	defer rows.Close()
-	stored := make(map[Key]json.RawMessage, len(seen))
+	return sums, modes
+}
+
+func scanReadKeys(rows pgx.Rows, keys int) (map[Key]json.RawMessage, error) {
+	stored := make(map[Key]json.RawMessage, keys)
 	for rows.Next() {
 		var sum pgtype.DriverBytes
 		var mode int16
@@ -303,8 +336,5 @@ func (t Table) ReadKeys(ctx context.Context, keys []Key) (map[Key]json.RawMessag
 		key := Key{Sum: [32]byte(sum), Mode: pmdoc.DisplayMode(mode)}
 		stored[key] = append(json.RawMessage(nil), tree...)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read %d display trees: %w", len(keys), err)
-	}
-	return stored, nil
+	return stored, rows.Err()
 }

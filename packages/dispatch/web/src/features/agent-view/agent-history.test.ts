@@ -57,6 +57,19 @@ test.each([
   expect<readonly string[]>(next.conversation.messages.map(({ id }) => id)).toEqual(ids);
 });
 
+test("a replay that meets the kept turns through a turn with a part of an unknown type leaves no false gap", () => {
+  const initial = acceptHistoryReplay(empty, [turn(1)], null, 1, true, undefined);
+  const paused = { ...initial, history: pauseHistory(initial) };
+  const held = turn(1);
+  const mixed = {
+    ...held,
+    message: { ...held.message, parts: [...held.message.parts, { type: "image" }] },
+  };
+  const next = acceptHistoryReplay(paused, [mixed, turn(2)], undefined, 2, true, undefined);
+  expect(next.history.gaps).toEqual([]);
+  expect(next.conversation.messages).toEqual([held.message, turn(2).message]);
+});
+
 test("a changed ordering tie does not hide a retained turn's overlap by ID", () => {
   const held = turn(1);
   const initial = acceptHistoryReplay(

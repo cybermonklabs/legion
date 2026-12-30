@@ -28,8 +28,8 @@ import (
 
 func TestOperatorCensusVerifiesTheRowTheRouteAnswersIt(t *testing.T) {
 	t.Parallel()
-	operatorCensus := integrationBinary(t, cmdtest.Command{Name: "operatorcensus", Dir: "./operatorcensus", Flags: []string{"-tags", "hubruletest"}})
-	readerCLI := integrationCLI(t, "-tags", "hubruletest")
+	operatorCensus := integrationBinary(t, cmdtest.Command{Name: "operatorcensus", Dir: "./operatorcensus"})
+	readerCLI := integrationCLI(t)
 	r := newRig(t)
 	gate := gateServer(t)
 	_, stranger, err := ed25519.GenerateKey(rand.Reader)
@@ -97,13 +97,13 @@ func TestOperatorCensusVerifiesTheRowTheRouteAnswersIt(t *testing.T) {
 	}
 }
 
-func readOperatorCensus(t *testing.T, binary string, fixture *censusfixturetest.Fixture, brokerURL, account, verifyKeys string) []byte {
+func readOperatorCensus(t *testing.T, binary string, fixture *censusfixturetest.Fixture, brokerURL, account, verifyKeys string, extra ...string) []byte {
 	t.Helper()
-	command := exec.CommandContext(testwait.Context(t), binary,
+	command := exec.CommandContext(testwait.Context(t), binary, append([]string{
 		"--kubeconfig", fixture.KubeconfigFile, "--hub-namespace", "hub", "--census-namespace", "census", "--statefulset", "hub",
 		"--broker-url", brokerURL, "--credentials-file", fixture.CredentialsFile, "--reader-service-account", fixture.ReaderServiceAccount,
 		"--broker-audience", natsAudience, "--run-id", runID, "--attempt", attempt, "--commit", commit,
-		"--operator-namespace", operatorNamespace, "--operator-service-account", account, "--hold-verify-keys", verifyKeys)
+		"--operator-namespace", operatorNamespace, "--operator-service-account", account, "--hold-verify-keys", verifyKeys}, extra...)...)
 	command.Env = childEnvironment(fixture.Env())
 	var stdout, stderr bytes.Buffer
 	command.Stdout, command.Stderr = &stdout, &stderr
@@ -116,8 +116,8 @@ func readOperatorCensus(t *testing.T, binary string, fixture *censusfixturetest.
 
 func TestEveryAdmittedRoleUsesVerifiedSnapshotsThroughProductionMiddleware(t *testing.T) {
 	t.Parallel()
-	binary := integrationCLI(t, "-tags", "hubruletest")
-	operatorBinary := integrationBinary(t, cmdtest.Command{Name: "operatorcensus", Dir: "./operatorcensus", Flags: []string{"-tags", "hubruletest"}})
+	binary := integrationCLI(t)
+	operatorBinary := integrationBinary(t, cmdtest.Command{Name: "operatorcensus", Dir: "./operatorcensus"})
 	for _, role := range []string{"Google listed reader", "Google operator", "Kubernetes operator", "overlapping Google operator and reader"} {
 		t.Run(role, func(t *testing.T) {
 			r := newRig(t)
@@ -189,9 +189,38 @@ func TestEveryAdmittedRoleUsesVerifiedSnapshotsThroughProductionMiddleware(t *te
 	}
 }
 
+func TestTheReleasedListingRefusesAStockHubInAHold(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	row := r.storeRow(t, "held", 2*time.Hour, r.holdKey)
+	for _, listing := range []struct {
+		name            string
+		flags           []string
+		reason, message string
+	}{
+		{name: "the compiled listing", reason: "server_build", message: "server hub-2 build 2.15.4 at commit abc1234 does not carry fix-closed-client-teardown"},
+		{name: "a listing that marks the build", flags: []string{"-tags", "hubruletest"}},
+	} {
+		t.Run(listing.name, func(t *testing.T) {
+			binary := integrationBinary(t, cmdtest.Command{Name: "operatorcensus", Dir: "./operatorcensus", Flags: listing.flags})
+			fixture := r.fixture(t, nil)
+			handler, brokerURL := r.broker(t, true, nil)
+			before := databaseNow(t, r.pool)
+			stdout := readOperatorCensus(t, binary, fixture, brokerURL, operatorName, base64.RawURLEncoding.EncodeToString(r.holdPublic), "--hold-id", "previous-hold")
+			after := databaseNow(t, r.pool)
+			requireCensusReason(t, stdout, listing.reason, listing.message)
+			requireRouteAnswer(t, handler.responses(), 2, http.StatusOK, "")
+			for _, answer := range handler.responses() {
+				requireStoredWire(t, answer.body, row, before, after)
+			}
+			require.Equal(t, censusfixturetest.Effects{Jobs: 1, Mints: 2, Deletes: 1}, fixture.Effects())
+		})
+	}
+}
+
 func TestOperatorLocalKeysStillRefuseABrokerTrustedRow(t *testing.T) {
 	t.Parallel()
-	binary := integrationBinary(t, cmdtest.Command{Name: "operatorcensus", Dir: "./operatorcensus", Flags: []string{"-tags", "hubruletest"}})
+	binary := integrationBinary(t, cmdtest.Command{Name: "operatorcensus", Dir: "./operatorcensus"})
 	for _, localMatches := range []bool{true, false} {
 		t.Run(fmt.Sprintf("local-key-matches=%v", localMatches), func(t *testing.T) {
 			r := newRig(t)

@@ -1,0 +1,12 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "scope_end": {
+      "$ref": "#/components/schemas/TaskScopeEnd"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "type": "object"
+}

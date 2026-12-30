@@ -6,9 +6,9 @@ import {
   badgeBlocking,
   calloutDangerBg,
   focusVisibleRing,
-  pageInkText,
   primaryButtonBg,
   primaryButtonEnabledHoverBg,
+  secondaryButtonText,
 } from "./shell-classes";
 
 export type ColorPair = Readonly<Record<"light" | "dark", Swatch>>;
@@ -203,8 +203,9 @@ export const SUCCESS_HOVER_TEXT = THEME_COLORS["success-hover"];
 export const dangerHoverText = "hover:text-danger-hover";
 export const dangerHoverBorder = "hover:border-danger-hover-line";
 export const successText = "text-success";
-export const successHoverText = "hover:text-success-hover";
 export const hoverToDangerText = "hover:text-danger";
+
+export const chipRemoveButton = `font-medium ${secondaryButtonText} ${hoverToDangerText} refused:cursor-not-allowed refused:opacity-50`;
 
 registerText("link on surface", LINK, SURFACE);
 registerText("link hover on surface", LINK_HOVER, SURFACE);
@@ -781,8 +782,9 @@ export const pageRowAct = "hover:text-page-ink hover:underline";
 export const pageRowOption =
   "-ml-1.5 flex w-[calc(100%+6px)] items-baseline gap-2 rounded-[5px] px-1.5 text-left hover:bg-page-waiting-tint aria-pressed:bg-page-waiting-tint aria-pressed:font-semibold aria-pressed:text-page-ink";
 
-export const pageMenu = `absolute top-full z-30 mt-1 flex min-w-[260px] flex-col rounded-[10px] border p-1.5 shadow-[0_12px_30px_var(--color-menu-shadow)] ${pageHairBorder} ${pagePaperBg}`;
-export const pageMenuItem = `min-h-11 rounded-[7px] px-2 py-[7px] text-left text-sm font-medium md:min-h-0 ${pageInkText} ${pageRowHoverBg}`;
+export const pageMenu =
+  "min-w-[260px]! rounded-[10px]! border-page-hair! p-1.5! shadow-[0_12px_30px_var(--color-menu-shadow)]!";
+export const pageMenuItem = "cursor-default! rounded-[7px]! py-[7px]! font-medium max-md:min-h-11";
 
 /** The Plan view's Gantt chart (`features/issue-page/plan-filter/GanttChart.tsx`): a row's
  *  planned bar, the step's tint inside a solid rule of the step's colour; its actual bar, solid in

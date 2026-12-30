@@ -340,7 +340,7 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 			{Key: "mountPoints", Value: mounts},
 			{Key: "secrets", Value: secrets},
 			{Key: "healthCheck", Value: core.Object{
-				{Key: "command", Value: []string{"CMD-SHELL", "curl -sf http://$(hostname -i | cut -d' ' -f1):" + strconv.Itoa(dispatchPort) + "/healthz || exit 1"}},
+				{Key: "command", Value: []string{"CMD-SHELL", "curl -sf http://$(hostname -i | cut -d' ' -f1):" + strconv.Itoa(dispatchPort) + "/livez || exit 1"}},
 				{Key: "interval", Value: 30}, {Key: "timeout", Value: 5}, {Key: "retries", Value: 3}, {Key: "startPeriod", Value: 30},
 			}},
 			{Key: "logConfiguration", Value: awslogs(group, region, s.name)},
@@ -468,10 +468,13 @@ func (b *dispatchBuild) newAlarms(logs *cloudwatch.LogGroup) error {
 		})
 	}
 	filters := rendering.DispatchMetricFilters(s.name, s.metricNamespace, b.args.Broker != nil)
-	for i, a := range alarms {
-		f := filters[i]
-		if err := newMetricFilter(b.ctx, f, logs.Name, b.child); err != nil {
-			return err
+	for _, a := range alarms {
+		f := filters[0]
+		for len(filters) > 0 && filters[0].MetricName == f.MetricName {
+			if err := newMetricFilter(b.ctx, filters[0], logs.Name, b.child); err != nil {
+				return err
+			}
+			filters = filters[1:]
 		}
 		args := &cloudwatch.MetricAlarmArgs{
 			Name: pulumi.String(s.physical(a.alarm)), AlarmDescription: pulumi.String(a.description),
