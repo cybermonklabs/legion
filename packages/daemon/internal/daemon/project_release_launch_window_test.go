@@ -100,7 +100,6 @@ func TestProjectReleaseStopsTheArchitectLaunchedBeforeBacklogDelivery(t *testing
 	if got := readIssue(t, rig.pool, issue.key); got.Status != "in_progress" || got.StoppedBy != "" {
 		t.Fatalf("the stop was applied before the delayed notification: status %s, stopped by %q", got.Status, got.StoppedBy)
 	}
-	rig.board.refuseWorkflowReads(issue.key, false)
 	interval := launched.Sub(stop.committed)
 	if interval < 0 {
 		t.Fatalf("the launcher returned before the Backlog commit: %v", interval)
@@ -113,6 +112,7 @@ func TestProjectReleaseStopsTheArchitectLaunchedBeforeBacklogDelivery(t *testing
 		t.Fatalf("Dispatch history at revision %d: %+v, %v, want the committed Backlog event", stop.seq, page, err)
 	}
 	rig.publish("notifications.dispatch.issue."+issue.key+".issue.updated", "dispatch", stop.id, string(stop.raw))
+	rig.board.refuseWorkflowReads(issue.key, false)
 	testwait.WithinPolling(t, time.Minute, idleRigPoll, "the delivered Backlog event to stop the architect's actual process", func() bool {
 		stored := readIssue(t, rig.pool, issue.key)
 		if stored.Status != "backlog" || stored.LastDispatchSeq != stop.seq || stored.StoppedBy != issue.key || rig.api.claim(window.token).Locator != nil {
