@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
@@ -238,4 +240,78 @@ func TestAConsumerGoneAtTheFirstUpdateLeavesItsDeliveredPosition(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A session whose consumer is gone and whose creates the server refuses has none until a create is
+// taken, however the consumer went, and it enters the gauge once. Control: a relay that counts only
+// a restart which answers that it found none leaves the gauge at 0.
+func TestASessionWhoseConsumerCannotBeMadeAgainCountsAsWithoutOne(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		deletes bool
+	}{
+		{"the consumer is gone at the restart's update", false},
+		{"the restart deletes the consumer itself", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRestartRig(t, consumernames.ModeFixed)
+			r.leavesMessage(t)
+			name, consumers := r.info(t).Name, r.deps.consumers.consumers
+			missing := seriesValue(t, r.met, consumerMissingMetric)
+			if row.deletes {
+				leavePullRequest(t, r.relayRig, landedCreateSession)
+			} else {
+				consumers.SetRequeueFault(func() bool { r.vanishes(t); return false })
+			}
+			consumers.SetCreateFault(func(string) error { return errCreateRefused })
+			for try := range 3 {
+				failed := r.restart(t)
+				consumers.SetRequeueFault(nil)
+				if _, err := r.harness.client.JS().ConsumerInfo(bus.Stream, name); failed.pull != nil || failed.outcome != relayRetry || !errors.Is(err, natsgo.ErrConsumerNotFound) {
+					t.Fatalf("the plant did not take: restart %d = %+v, and the read of the consumer says %v, want a retry and no consumer", try+1, failed, err)
+				}
+			}
+			requireCounts(t, r.met, outcomeCounts{sessionsWithoutConsumerMetric: 1, consumerMissingMetric: missing + 1})
+			consumers.SetCreateFault(nil)
+			if made := r.restart(t); made.pull == nil {
+				t.Fatalf("the restart whose create is taken = %+v, want a pull", made)
+			}
+			requireCounts(t, r.met, outcomeCounts{sessionsWithoutConsumerMetric: 0, consumerMissingMetric: missing + 1})
+		})
+	}
+}
+
+// The last look of a restart decides: one that found the consumer gone, then found another process's,
+// and then failed for another reason leaves a session that has a consumer. Control: a relay that
+// counts any restart which once found none counts this one.
+func TestARestartThatFindsTheConsumerAgainCountsNoSessionWithoutOne(t *testing.T) {
+	t.Parallel()
+	r := newRestartRig(t, consumernames.ModeFixed)
+	r.leavesMessage(t)
+	gone, consumers := r.info(t), r.deps.consumers.consumers
+	missing := seriesValue(t, r.met, consumerMissingMetric)
+	var made time.Time
+	passes, vanishes := 0, sync.OnceFunc(func() { r.vanishes(t) })
+	consumers.SetRequeueFault(func() bool { vanishes(); return false })
+	consumers.SetRequeueHold(func(context.Context) error {
+		if passes++; passes > 1 {
+			return errors.New("the other process's consumer was not updated")
+		}
+		made = r.makesElsewhere(t, gone, 0)
+		r.leavesMessage(t)
+		return nil
+	})
+	failed := r.restart(t)
+	consumers.SetRequeueFault(nil)
+	consumers.SetRequeueHold(nil)
+	if failed.pull != nil || failed.outcome != relayRetry || passes != 2 || !r.info(t).Created.Equal(made) {
+		t.Fatalf("the plant did not take: the restart = %+v after %d passes, want a retry after 2, with the other process's consumer of %s in place", failed, passes, made)
+	}
+	requireCounts(t, r.met, outcomeCounts{sessionsWithoutConsumerMetric: 0, consumerMissingMetric: missing})
+	if next := r.restart(t); next.pull == nil {
+		t.Fatalf("the next restart = %+v, want a pull", next)
+	}
+	requireCounts(t, r.met, outcomeCounts{sessionsWithoutConsumerMetric: 0, consumerMissingMetric: missing})
 }

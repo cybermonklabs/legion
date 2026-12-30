@@ -1985,7 +1985,7 @@ func (m *sessionRelays) looked(ctx context.Context, run *relayRun, start bus.Ses
 	switch {
 	case look.findsNothing:
 		return false
-	case look.pauses:
+	case look.pauses || look.endsWithNone():
 		return m.consumerCounts().foundNone(ctx, run.sessionID)
 	case !look.start.CreatedAt.IsZero():
 		m.consumerCounts().clear(run.sessionID)

@@ -110,6 +110,8 @@ body: |-
   record's ids follow the restart that began the replacement, whoever then made the consumer, but a
   consumer that this listener's repair made counts `repair`. A session's first consumer no longer counts
   where a restart creates it. `docs/architecture.md` lists the cases in which the count is wrong.
+  `envoy_sessions_without_consumer` also counts a session whose consumer is gone and whose creates
+  the server refuses, so the alert `envoy_session_without_consumer` fires for it.
   With fresh consumer names, a relay whose consumer another process replaces between two of its
   reads takes the new consumer, and no longer pauses as if the session had none. With fixed names, a
   restart that keeps a session's consumer begins again where another process made that consumer

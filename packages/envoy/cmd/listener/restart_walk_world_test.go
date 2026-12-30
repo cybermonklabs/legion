@@ -211,6 +211,7 @@ const (
 	endUnread          walkEnd = "never sent, since the read before it failed"
 	endReserved        walkEnd = "stays reserved"
 	endGone            walkEnd = "goes before its next read"
+	endFails           walkEnd = "fails once it found that one"
 	endReplaced        walkEnd = "another process replaces before its next read"
 	endMadeAgain       walkEnd = "goes before its next read, as another process makes one before the read after it"
 )
@@ -460,6 +461,10 @@ func (w *walkWorld) restarts(pass *walkPass, how walkRestart) (a walkAnswer) {
 		}
 		w.publish(w.consumer(w.current.name, nil))
 		a.found(w.current)
+		if end == endFails {
+			w.pending = w.pending || how.updates == updateGoneMadeAgain
+			return a
+		}
 	}
 	if !replaces {
 		w.pending = false
