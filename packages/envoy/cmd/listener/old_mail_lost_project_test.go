@@ -399,6 +399,7 @@ func TestARoleClaimGivesAReturnedMembersAgentItsMailAgain(t *testing.T) {
 	requireStatus(t, r.claimAs(t, token, id, "mail-lost-returned"), http.StatusOK, "the role claim after the return")
 	r.requireCheckedNow(t, id)
 	private, _ := r.storeEvent(t, privEvent)
+	r.storeEvent(t, infraEvent)
 	requireFrames(t, stand.receive(t, 1), private)
 }
 
