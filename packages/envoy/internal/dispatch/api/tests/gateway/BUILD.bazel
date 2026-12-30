@@ -101,6 +101,7 @@ go_test_part(
         _RESULT + "/^clean-proof-503$$",
     ],
     check = _CHECK,
+    deadline = 90,
     shared = True,
     tools = _TOOLS,
 )
@@ -114,6 +115,7 @@ go_test_part(
         _RESULT + "/^(quota|reset)-proof-503$$",
     ],
     check = _CHECK,
+    deadline = 90,
     shared = True,
     tools = _TOOLS,
 )

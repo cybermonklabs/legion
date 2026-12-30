@@ -13,6 +13,7 @@ import type {
   ArtifactBlock,
   ArtifactReferences,
   ArtifactReview,
+  ArtifactReviewRead,
   ArtifactText,
   ArtifactUploadResponse,
   ArtifactVersionText,
@@ -2988,6 +2989,10 @@ export class DispatchClient {
     read: AsOfRead = {}
   ): Promise<DispatchEvent[]> {
     return this.#read(["api", "v1", "artifacts", id, "events"], { after, limit }, read);
+  }
+
+  async getArtifactReviews(id: string): Promise<ArtifactReviewRead[]> {
+    return this.#json("GET", ["api", "v1", "artifacts", id, "reviews"]);
   }
 
   async getArtifactReferences(id: string): Promise<ArtifactReferences> {
