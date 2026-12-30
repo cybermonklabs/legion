@@ -687,9 +687,12 @@ export async function readSessionAnswers(
           if (asOf !== undefined && sessionAnswersWereLeftOut(response, cut)) {
             current.noRouteReported = false;
             current.omittedAtCut = true;
-            if (current.cache !== undefined && directory !== undefined) {
+            if (directory !== undefined) {
               try {
-                rmSync(join(directory, CACHE_FILE), { force: true });
+                const parsed = JSON.parse(readFileSync(join(directory, CACHE_FILE), "utf-8"));
+                if (parsed?.dispatch_url === url) {
+                  rmSync(join(directory, CACHE_FILE), { force: true });
+                }
               } catch {}
             }
             current.cache = undefined;

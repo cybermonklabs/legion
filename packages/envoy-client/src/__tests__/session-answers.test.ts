@@ -1691,6 +1691,65 @@ describe("readSessionAnswers under a token that carries a cut", () => {
     expect(cached.text).toContain("newest words");
   });
 
+  test("an omission for one Dispatch URL preserves another URL's cache on disk and in a fresh process", async () => {
+    const root = stateDir();
+    const session = newSession();
+    const dispatchA = dispatchAt();
+    const dispatchB = dispatchAt();
+    const later = "2026-10-27T11:30:00.000000Z";
+    const missing = { session_id: session, since: "2026-10-24T11:30:00Z" };
+    let mode: "list" | "omission" | "failure" = "list";
+    const { fetchImpl } = fakeDispatchFetch({
+      handler: () => {
+        if (mode === "failure")
+          return json({ code: "INTERNAL", error: "database is down" }, 500);
+        if (mode === "omission")
+          return Response.json(missing, {
+            headers: {
+              [DISPATCH_AS_OF_HEADER]: later,
+              [DISPATCH_AS_OF_ABSENT_HEADER]: "/items,/total",
+            },
+          });
+        return listed(recent);
+      },
+    });
+    const env = envAt(root);
+    const now = () => NOW;
+
+    // Process 1: list from A, then list from B. File ends up owned by B.
+    await readSessionAnswers({ session, dispatch: dispatchA, env, fetchImpl, now });
+    await readSessionAnswers({ session, dispatch: dispatchB, env, fetchImpl, now });
+    const file = cacheFile(root, session);
+    expect(JSON.parse(readFileSync(file, "utf8")).dispatch_url).toBe(dispatchB.url);
+
+    // Process 1: omission from A. File must still belong to B.
+    mode = "omission";
+    const omitted = await readSessionAnswers({ session, dispatch: dispatchA, env, fetchImpl, now });
+    expect(omitted.source).toBe("omitted");
+    expect(existsSync(file)).toBe(true);
+    expect(JSON.parse(readFileSync(file, "utf8")).dispatch_url).toBe(dispatchB.url);
+
+    // A's in-memory cache is cleared: a failure from A returns no stale data.
+    mode = "failure";
+    const aFailed = await readSessionAnswers({ session, dispatch: dispatchA, env, fetchImpl, now });
+    expect(aFailed.source).toBe("failure");
+    expect(aFailed.text).not.toContain("newest words");
+
+    // Fresh process: failure from B reads B's cache from the preserved file.
+    const freshSession = newSession();
+    mkdirSync(join(root, "sessions", freshSession), { recursive: true });
+    writeFileSync(cacheFile(root, freshSession), readFileSync(file, "utf8"));
+    const bResult = await readSessionAnswers({
+      session: freshSession,
+      dispatch: dispatchB,
+      env,
+      fetchImpl,
+      now,
+    });
+    expect(bResult.source).toBe("cache");
+    expect(bResult.text).toContain("newest words");
+  });
+
   test("omission without a prior list has no stale data on a subsequent failure", async () => {
     const root = stateDir();
     const session = newSession();
