@@ -409,7 +409,13 @@ const (
 	catalogueRoster = `update public.route_roster set sessions = '[{"session_id":"cat-session"}]'`
 	catalogueGoing  = `insert into public.going_requests (id, author, project, words, ends_at)
 		values ('` + catalogueGoingRequestID + `', '{"kind":"user","id":"a"}', 'CAT', 'catalogue', now()) on conflict do nothing`
-	catalogueTree   = `insert into public.text_trees (sum, mode, version, tree) values ('\xca7a', 1, -1, '\x00') on conflict do nothing`
+	catalogueTree     = `insert into public.text_trees (sum, mode, version, tree) values ('\xca7a', 1, -1, '\x00') on conflict do nothing`
+	cataloguePriority = `with node as (
+			insert into public.priority_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+			values ('priority', 'cat-priority', 'priority', 'project', 'live', timestamptz '2001-01-01 00:00:00+00', '{"kind":"user","id":"a"}', 1) on conflict do nothing)
+		insert into public.priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+		select fact.from_kind, fact.from_id, fact.kind, fact.to_kind, fact.to_id, timestamptz '2001-01-01 00:00:00+00', '{"kind":"user","id":"a"}', 1
+		from (values ('priority', 'cat-priority', 'state', 'value', 'live'), ('issue', 'CAT-1', 'advances', 'priority', 'cat-priority')) fact(from_kind, from_id, kind, to_kind, to_id)`
 	catalogueEvents = `insert into public.events (issue_key, seq, type, actor, payload, published_destinations, notify, created_at)
 		select event.issue_key, event.seq, event.type, jsonb_build_object('kind', event.actor_kind, 'id', event.actor), event.payload::jsonb, event.sent::text[],
 			false, timestamptz '2001-01-01 00:00:00+00'
@@ -572,7 +578,7 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Calls: ownerCalls(`select * from public.dispatch_issue_blocker_event_keys('CAT-1', '2002-01-01 00:00:00+00')`),
 	},
 	"dispatch_issue_inherited_values": {
-		Rows: []string{catalogueProject, catalogueIssues, catalogueEvents},
+		Rows: []string{catalogueProject, catalogueIssues, catalogueEvents, cataloguePriority},
 		Calls: ownerCalls(
 			`select * from public.dispatch_issue_inherited_values(array['CAT-2'], null)`,
 			`select * from public.dispatch_issue_inherited_values(array['CAT-2'], '2002-01-01 00:00:00+00')`,

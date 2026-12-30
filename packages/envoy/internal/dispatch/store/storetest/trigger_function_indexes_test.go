@@ -15,6 +15,10 @@ var triggerWholeReads = []triggerWholeRead{
 	{table: "projects", reason: "deciding what an open viewer or a machine may see reads every project", bound: "one row per project, created by a person"},
 	{table: "project_privacy_preparations", reason: "the newest preparation of each project decides whether something is private", bound: "one row per change of a project to private, asked by a person"},
 	{table: "session_history_complete", reason: "it says from when the history of sessions is whole", bound: "one row"},
+	{
+		table: "agent_sessions", function: "session_history_complete_check",
+		reason: "it looks for a session whose first use has no record", bound: "read once, when an operator says from when the history of sessions is whole",
+	},
 	{table: "legion_fences", function: "legion_fence_activation", reason: "the refusal of a process names the first fence and counts all", bound: "one row per project"},
 	{table: "qualified_need_activation", function: "qualified_need_track_legacy_instance", reason: "it asks whether the rollout is fenced", bound: "one row"},
 	{table: "merge_window_repositories", reason: "it asks whether the table holds any row, and stops at the first", bound: "one row per repository with a merge window"},

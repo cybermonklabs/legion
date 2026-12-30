@@ -125,6 +125,7 @@ func joinedObjects(classes RowSecurityList) ([]string, map[string]string, error)
 	sql.WriteString(keys + statements.Stamps)
 	for _, render := range []func(RowSecurityList) (string, error){
 		rowSecurityGoingLocksSQL,
+		func(RowSecurityList) (string, error) { return RowSecurityErrorAuthorMarkSQL() },
 	} {
 		rendered, err := render(classes)
 		if err != nil {
