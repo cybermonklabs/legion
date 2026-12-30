@@ -31,7 +31,7 @@ func (n *ReplacedName) UnmarshalJSON(body []byte) (err error) {
 // MarshalJSON writes the unknown fields back beside the known ones.
 func (n ReplacedName) MarshalJSON() ([]byte, error) {
 	type plain ReplacedName
-	return encodeNested(n.fields, plain(n))
+	return jsonobject.EncodeFrom(n.fields, plain(n))
 }
 
 // Replaced is the closed-or-open set of names; truncation is a policy decision, never a codec action.

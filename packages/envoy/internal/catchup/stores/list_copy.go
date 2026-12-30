@@ -32,7 +32,7 @@ func (l *FinishedList) UnmarshalJSON(body []byte) (err error) {
 // MarshalJSON writes the unknown fields back beside the known ones.
 func (l FinishedList) MarshalJSON() ([]byte, error) {
 	type plain FinishedList
-	return encodeNested(l.fields, plain(l))
+	return jsonobject.EncodeFrom(l.fields, plain(l))
 }
 
 // WritingList records an unfinished writing without making it authoritative.
@@ -63,7 +63,7 @@ func (l *WritingList) UnmarshalJSON(body []byte) (err error) {
 // MarshalJSON writes the unknown fields back beside the known ones.
 func (l WritingList) MarshalJSON() ([]byte, error) {
 	type plain WritingList
-	return encodeNested(l.fields, plain(l))
+	return jsonobject.EncodeFrom(l.fields, plain(l))
 }
 
 // WholeWanted keeps a request for the whole list until recovery finishes.
@@ -85,7 +85,7 @@ func (w *WholeWanted) UnmarshalJSON(body []byte) (err error) {
 // MarshalJSON writes the unknown fields back beside the known ones.
 func (w WholeWanted) MarshalJSON() ([]byte, error) {
 	type plain WholeWanted
-	return encodeNested(w.fields, plain(w))
+	return jsonobject.EncodeFrom(w.fields, plain(w))
 }
 
 // ListCopy retains the last count when no list counts after a recovery.

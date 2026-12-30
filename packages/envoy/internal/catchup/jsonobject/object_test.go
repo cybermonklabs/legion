@@ -64,15 +64,3 @@ func TestEncodeSortsTheFieldsAndChangesNoText(t *testing.T) {
 		require.Error(t, err, value)
 	}
 }
-
-func TestMergeKeepsUnknownFieldsWithoutReplacingKnownValues(t *testing.T) {
-	known := map[string]json.RawMessage{"seq": json.RawMessage(`8`)}
-	jsonobject.Merge(known, map[string]json.RawMessage{
-		"seq":    json.RawMessage(`7`),
-		"future": json.RawMessage(`{ "x": 1 }`),
-	})
-	require.Equal(t, map[string]json.RawMessage{
-		"seq":    json.RawMessage(`8`),
-		"future": json.RawMessage(`{ "x": 1 }`),
-	}, known)
-}

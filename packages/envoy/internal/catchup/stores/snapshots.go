@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// A caller can give its whole read five seconds, so one lost answer has to leave time to ask again.
-// The later wait is longer for a leader that needs more than the first.
 const (
 	infoWait      = 2 * time.Second
 	infoAgainWait = 4 * time.Second

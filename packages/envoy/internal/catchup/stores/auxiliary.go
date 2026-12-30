@@ -158,9 +158,7 @@ func (s *Store) ReadPrivateProjects(ctx context.Context) (PrivateProjects, error
 
 // RecordKeys lists one named kind from the leader's index, never from a watcher cache.
 func (s *Store) RecordKeys(ctx context.Context, kind string) ([]string, error) {
-	switch kind {
-	case "session", "list", "replaced", "look", "duty", "compare":
-	default:
+	if _, known := recordKinds[kind]; !known {
 		return nil, errors.New("stores: unknown session record kind")
 	}
 	subjects, _, err := settledRead(ctx, s, recordsStream, func(api bus.JetStreamAPI, _ bus.StreamInfo) (readFacts[[]string], error) {
