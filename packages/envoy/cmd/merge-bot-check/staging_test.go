@@ -105,7 +105,7 @@ func TestStagingPackageJobsInRunAndWindow(t *testing.T) {
 			record := stagingRecord{
 				Run: entry.Run, ExpectedSHA: windowSHA, LatestAttempt: 1, Bot: &stagingBot,
 				Caches: map[string]stagingCache{"bazel-bep": cache, "bazel-bep-test-1": cache},
-				Jobs:   entry.Jobs,
+				Jobs:   entry.Jobs, JobsTotal: entry.JobsTotal,
 			}
 			o := options{actions: fixtureActions(t)}
 			for path, out := range map[string]result{"run": checkStaging(&record, o), "window": checkStagingWindow(&window, o)} {
@@ -414,10 +414,6 @@ func TestStagingReplayRejectsIncompleteSplitJobEvidence(t *testing.T) {
 		edit func(map[string]any, []any, map[string]any)
 		want string
 	}{
-		{"missing work step and artifact", func(_ map[string]any, _ []any, leg map[string]any) {
-			steps := leg["steps"].([]any)
-			leg["steps"] = []any{steps[0], steps[2]}
-		}, `run 101's job "test-x86_64 (1)" (8) is missing step number 2 before recorded step 3`},
 		{"missing job and artifact", func(record map[string]any, jobs []any, _ map[string]any) {
 			record["jobs"] = jobs[:6]
 		}, "run 101's attempt-1 jobs list 6 of their total_count 7"},
@@ -432,20 +428,6 @@ func TestStagingReplayRejectsIncompleteSplitJobEvidence(t *testing.T) {
 				map[string]any{"name": "Complete job", "number": 3, "status": "completed", "conclusion": "success"},
 			}
 		}, "run 101's attempt-1 jobs record no total_count, so the list may be partial"},
-		{"steps cut short before the work step", func(_ map[string]any, _ []any, leg map[string]any) {
-			leg["steps"] = leg["steps"].([]any)[:1]
-		}, `run 101's job "test-x86_64 (1)" (8) records no "Build and test", and its steps end at step 1 "Set up job" rather than GitHub's closing "Complete job" step, so they may be cut short`},
-		{"missing step number", func(_ map[string]any, _ []any, leg map[string]any) {
-			step := leg["steps"].([]any)[0].(map[string]any)
-			delete(step, "number")
-			leg["steps"] = []any{step}
-		}, `run 101's job "test-x86_64 (1)" (8) records no positive number for step "Set up job"`},
-		{"duplicate step number", func(_ map[string]any, _ []any, leg map[string]any) {
-			steps := leg["steps"].([]any)
-			step := steps[2].(map[string]any)
-			step["number"] = 1
-			leg["steps"] = []any{steps[0], step}
-		}, `run 101's job "test-x86_64 (1)" (8) repeats step number 1`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			record := recordedJSON(t, "testdata/staging/synthetic-pass.json")
@@ -477,6 +459,35 @@ func TestStagingReplayRejectsIncompleteSplitJobEvidence(t *testing.T) {
 	}
 }
 
+// GitHub's runner numbers a job's post steps from a range it reserves, so a real job's step numbers
+// jump: recorded leg 158542361591 of run 51317443624 holds steps 1 to 51, then 97 to 103. Replay
+// takes a job's steps as GitHub returned them and does not require consecutive numbers.
+func TestStagingReplayAcceptsGitHubPostStepNumbers(t *testing.T) {
+	record := recordedJSON(t, "testdata/staging/synthetic-pass.json")
+	jobs := record["jobs"].([]any)
+	leg := jobs[len(jobs)-1].(map[string]any)
+	if leg["name"] != "test-x86_64 (1)" || record["caches"].(map[string]any)["bazel-bep-test-x86_64-1"] == nil {
+		t.Fatal("the control requires the last leg and its artifact")
+	}
+	step := func(name string, number int) map[string]any {
+		return map[string]any{"name": name, "number": number, "status": "completed", "conclusion": "success"}
+	}
+	leg["steps"] = []any{step("Set up job", 1), step("Build and test", 2), step("Post Run actions/checkout", 97), step("Complete job", 98)}
+	b, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "staging.json")
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	code := run(t.Context(), []string{"staging", "--from-file", path}, &stdout, &stderr)
+	if code != 0 || stdout.String() != "PASS: staging\n" || stderr.Len() != 0 {
+		t.Fatalf("exit %d, stdout %q, stderr %q, want exit 0 and PASS: staging", code, &stdout, &stderr)
+	}
+}
+
 // A native run's rule depends on which jobs ran beside the configured job: with skipped helpers it
 // must show its build and its test. A record with no job count cannot show that none was dropped.
 func TestStagingNativeReplayNeedsTheJobCount(t *testing.T) {
@@ -497,11 +508,18 @@ func TestStagingNativeReplayNeedsTheJobCount(t *testing.T) {
 		{"skipped helpers and their count", stagingPackageJobs(ci, fixture.Run.HeadSHA), new(3), "artifact holds no build invocation in build.json"},
 		{"one job and its count", []job{ci}, new(1), ""},
 		{"one job and no count", []job{ci}, nil, "run 101's attempt-1 jobs record no total_count, so the list may be partial"},
+		{"skipped helpers, build and test, and no count", stagingPackageJobs(ci, fixture.Run.HeadSHA), nil, "run 101's attempt-1 jobs record no total_count, so the list may be partial"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			evidence := cache
+			if len(tc.jobs) > 1 && tc.total == nil {
+				// The build and the test both complete, so only the missing count can stop a pass.
+				build := cacheInvocation{ID: "build-invocation", Command: "build", Options: cache.Invocations[0].Options, BEPComplete: true}
+				evidence.Invocations = []cacheInvocation{build, cache.Invocations[0]}
+			}
 			record := stagingRecord{
 				Run: fixture.Run, ExpectedSHA: fixture.ExpectedSHA, LatestAttempt: 1, Bot: fixture.Bot,
-				Caches: map[string]stagingCache{"bazel-bep": cache}, Jobs: tc.jobs, JobsTotal: tc.total,
+				Caches: map[string]stagingCache{"bazel-bep": evidence}, Jobs: tc.jobs, JobsTotal: tc.total,
 			}
 			out := checkStaging(&record, options{actions: fixtureActions(t)})
 			found := slices.ContainsFunc(out.unknown, func(line string) bool { return tc.want != "" && strings.Contains(line, tc.want) })
@@ -574,7 +592,9 @@ func TestStagingStepLessSplitReplayIsUnknown(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	args := []string{"staging", "--actions-config", "testdata/staging/actions.json", "--from-file", "testdata/staging/bot-actor.json"}
 	code := run(t.Context(), args, &stdout, &stderr)
-	want := "UNKNOWN: run 101's record holds no job step evidence, so its split Bazel legs cannot be enumerated\n"
+	// bot-actor.json was recorded before steps and the job count were kept, so both are missing.
+	want := "UNKNOWN: run 101's record holds no job step evidence, so its split Bazel legs cannot be enumerated\n" +
+		"UNKNOWN: run 101's attempt-1 jobs record no total_count, so the list may be partial\n"
 	if code != 3 || stdout.Len() != 0 || stderr.String() != want {
 		t.Fatalf("exit=%d stdout=%q stderr=%q, want exit 3 and exactly %q", code, &stdout, &stderr, want)
 	}

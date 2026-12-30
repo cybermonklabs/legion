@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -223,10 +222,6 @@ func checkBotActor(out *result, subject string, actor *runActor, want runActor) 
 }
 
 const cacheArtifact = "bazel-bep-"
-
-// githubClosingStep is the step GitHub's runner records last for every job it ran. A job whose
-// recorded steps end elsewhere may have had its later steps cut from the record.
-const githubClosingStep = "Complete job"
 
 var splitBazelLeg = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_-]*) \(([1-9][0-9]*)\)$`)
 
@@ -486,6 +481,11 @@ func checkStaging(r *stagingRecord, o options) result {
 		out.fail("job %s cannot appear with %s", nativeJob, verdict)
 	}
 	checkStagingCache(&out, r, verdict, nativeCI, cievidence.Conclusion(j.Conclusion) == cievidence.ConclusionSuccess, actions.BuildStep)
+	// A record written before the job count was kept cannot show that no job is missing, and
+	// every layout's rule depends on which jobs ran. Such a record can still fail; it cannot pass.
+	if r.JobsTotal == nil && len(out.failures) == 0 {
+		out.unread("%v", countErr)
+	}
 	return out
 }
 
@@ -496,11 +496,6 @@ func checkStagingCache(out *result, r *stagingRecord, verdict string, nativeCI, 
 	if nativeCI {
 		artifactKind = runner.BazelBEPArtifact
 		expected[artifactKind] = verdict
-		// The configured job alone needs one complete invocation; beside skipped helpers it must
-		// show its build and its test. With no job count, a dropped helper cannot be ruled out.
-		if len(r.Jobs) == 1 && r.JobsTotal == nil {
-			out.unread("%v", stagingJobCountError(r))
-		}
 	} else {
 		expected, coverageKnown = splitStagingCacheJobs(out, r, buildStep)
 	}
@@ -563,11 +558,7 @@ func splitStagingCacheJobs(out *result, r *stagingRecord, buildStep string) (map
 		return nil, false
 	}
 	expected := map[string]string{}
-	countErr := stagingJobCountError(r)
-	if r.JobsTotal == nil {
-		out.unread("%v", countErr)
-	}
-	complete := countErr == nil
+	complete := stagingJobCountError(r) == nil
 	for _, j := range r.Jobs {
 		name, err := splitStagingCacheArtifact(j, buildStep)
 		if err != nil {
@@ -583,23 +574,18 @@ func splitStagingCacheJobs(out *result, r *stagingRecord, buildStep string) (map
 	return expected, complete
 }
 
+// splitStagingCacheArtifact names the artifact a job's leg uploads, or "" for a job that ran no
+// work step. It takes the job's steps as GitHub returned them: GitHub lists every step of a
+// completed job, skipped ones included, numbers its post steps from a range it reserves, and lets
+// a workflow give any step any name, so neither the numbers nor a closing step's name can show
+// that a recorded list was not cut. The job count guards the list of jobs.
 func splitStagingCacheArtifact(j job, buildStep string) (string, error) {
 	if len(j.Steps) == 0 {
 		return "", errors.New("records no steps")
 	}
 	var work *runStep
-	steps := slices.Clone(j.Steps)
-	slices.SortFunc(steps, func(a, b runStep) int { return cmp.Compare(a.Number, b.Number) })
-	for i := range steps {
-		step := &steps[i]
-		switch {
-		case step.Number <= 0:
-			return "", fmt.Errorf("records no positive number for step %q", step.Name)
-		case i > 0 && step.Number == steps[i-1].Number:
-			return "", fmt.Errorf("repeats step number %d", step.Number)
-		case step.Number != i+1:
-			return "", fmt.Errorf("is missing step number %d before recorded step %d", i+1, step.Number)
-		}
+	for i := range j.Steps {
+		step := &j.Steps[i]
 		switch step.Name {
 		case "":
 			return "", errors.New("records a step with no name")
@@ -611,9 +597,6 @@ func splitStagingCacheArtifact(j job, buildStep string) (string, error) {
 		}
 	}
 	if work == nil {
-		if last := steps[len(steps)-1]; last.Name != githubClosingStep {
-			return "", fmt.Errorf("records no %q, and its steps end at step %d %q rather than GitHub's closing %q step, so they may be cut short", buildStep, last.Number, last.Name, githubClosingStep)
-		}
 		return "", nil
 	}
 	if work.Status != "completed" || work.Conclusion == nil || *work.Conclusion == "" {

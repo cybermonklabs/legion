@@ -687,6 +687,8 @@ func runtimeStaging(t *testing.T) {
 	})
 }
 
+var runtimeSplitLeg = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_-]*) \(([1-9][0-9]*)\)$`)
+
 func (h *mergeBotRuntime) checkStaging(s mergebot.Staging) {
 	h.t.Helper()
 	b, err := os.ReadFile(runtimeFixture(h.t, "packages/envoy/cmd/merge-bot-check/testdata/staging/synthetic-pass.json"))
@@ -707,7 +709,35 @@ func (h *mergeBotRuntime) checkStaging(s mergebot.Staging) {
 		h.t.Fatalf("no scripted run %d for the checker", s.Pushes[0].Run)
 	}
 	record["latest_attempt"] = run.Attempt
-	for _, raw := range record["caches"].(map[string]any) {
+	// The checker expects one bazel-bep-<job>-<leg> artifact from each job that ran the configured
+	// work step, and GitHub's own count of the jobs. Each scripted leg runs that step before it
+	// judges itself, as a real split leg does, and uploads the fixture's leg evidence as its own.
+	actions := record["actions"].(map[string]any)
+	template := runtimeJSON(h.t, record["caches"].(map[string]any)["bazel-bep-test-x86_64-1"])
+	caches := map[string]any{}
+	jobs := record["jobs"].([]any)
+	for _, raw := range jobs {
+		job := raw.(map[string]any)
+		steps := job["steps"].([]any)
+		if len(steps) != 1 || steps[0].(map[string]any)["name"] != actions["failedTargetsStep"] {
+			continue
+		}
+		leg := runtimeSplitLeg.FindStringSubmatch(job["name"].(string))
+		if leg == nil {
+			h.t.Fatalf("scripted leg %q has no matrix suffix", job["name"])
+		}
+		job["steps"] = append([]any{map[string]any{"name": actions["buildStep"], "status": "completed", "conclusion": job["conclusion"]}}, steps...)
+		var evidence map[string]any
+		if err := json.Unmarshal(template, &evidence); err != nil {
+			h.t.Fatal(err)
+		}
+		caches["bazel-bep-"+leg[1]+"-"+leg[2]] = evidence
+	}
+	if len(caches) == 0 {
+		h.t.Fatal("the scripted run has no leg for the checker to count")
+	}
+	record["jobs_total_count"], record["caches"] = len(jobs), caches
+	for _, raw := range caches {
 		identity := raw.(map[string]any)["identity"].(map[string]any)
 		identity["run_id"], identity["head_sha"] = run.ID, run.SHA
 	}
