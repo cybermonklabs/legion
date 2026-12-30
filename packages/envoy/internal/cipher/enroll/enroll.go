@@ -1125,31 +1125,76 @@ func (s *Service) verifyPodToken(ctx context.Context, raw string) (identity.PodC
 	return claims, nil
 }
 
+// renewAttempts bounds the transactions one Renew takes to extend a lease.
+const renewAttempts = 5
+
+var errEnrollmentRowBusy = errors.New("another transaction holds a lock on the enrollment's row")
+
+// renewCheck is a check of the Pod that renews an enrollment, made holding no lock on the
+// enrollment's row: whether the renewal carries the Pod's token, the token's claims, the managed
+// binding the enrollment held, and the answer about the Pod.
+type renewCheck struct {
+	withToken  bool
+	claims     identity.PodClaims
+	managed    managedBinding
+	podOwner   string
+	podChecked bool
+	podErr     error
+}
+
+// Renew extends the live lease of the enrollment id. Each attempt checks the Pod whose token the
+// renewal carries, holding no lock on the enrollment's row, and then takes the row without waiting
+// for it. While another transaction holds a lock on the row, Renew waits for that lock to end,
+// holding no lock once the wait ends, and attempts again, at most renewAttempts times in all, so a
+// lease it extends rests on a check made after its last wait.
 func (s *Service) Renew(ctx context.Context, id, podToken string) (Renewal, error) {
-	withToken := podToken != ""
-	var claims identity.PodClaims
-	var podOwner string
-	var podChecked bool
-	var podErr error
-	var managed managedBinding
-	if withToken {
-		var err error
-		if claims, err = s.verifyPodToken(ctx, podToken); err != nil {
-			return Renewal{}, err
-		}
-		managed, err = s.readManagedBinding(ctx, id)
+	for attempt := 1; ; attempt++ {
+		check, err := s.checkRenewingPod(ctx, id, podToken)
 		if err != nil {
 			return Renewal{}, err
 		}
-		if managed.recipient != nil {
-			_, podErr = s.checkManagedRecipient(ctx, podToken, claims, managed.issuer, managed.subject, managed.operator, managed.uid, managed.recipient)
-		} else if s.Persons.Rostered(claims.Issuer, claims.Subject) {
-			podOwner, podErr = s.Persons.PersonOfOrdinaryPod(ctx, podToken, claims)
-			podChecked = true
-		} else {
-			podErr = s.Persons.RequireOrdinaryPod(ctx, podToken, claims)
+		renewal, err := s.renewChecked(ctx, id, check)
+		if !errors.Is(err, errEnrollmentRowBusy) || attempt == renewAttempts {
+			return renewal, err
+		}
+		if err := s.awaitEnrollmentRow(ctx, id); err != nil {
+			return Renewal{}, err
 		}
 	}
+}
+
+// checkRenewingPod checks the Pod whose token, podToken, renews the enrollment id, holding no lock
+// on the enrollment's row: it verifies the token, reads the enrollment's managed binding, and
+// checks the Pod against it, through the guard for a managed Pod and as an ordinary Pod otherwise.
+// A renewal with no token gets a check that carries none.
+func (s *Service) checkRenewingPod(ctx context.Context, id, podToken string) (renewCheck, error) {
+	if podToken == "" {
+		return renewCheck{}, nil
+	}
+	check := renewCheck{withToken: true}
+	var err error
+	if check.claims, err = s.verifyPodToken(ctx, podToken); err != nil {
+		return renewCheck{}, err
+	}
+	if check.managed, err = s.readManagedBinding(ctx, id); err != nil {
+		return renewCheck{}, err
+	}
+	if check.managed.recipient != nil {
+		_, check.podErr = s.checkManagedRecipient(ctx, podToken, check.claims, check.managed.issuer, check.managed.subject, check.managed.operator, check.managed.uid, check.managed.recipient)
+	} else if s.Persons.Rostered(check.claims.Issuer, check.claims.Subject) {
+		check.podOwner, check.podErr = s.Persons.PersonOfOrdinaryPod(ctx, podToken, check.claims)
+		check.podChecked = true
+	} else {
+		check.podErr = s.Persons.RequireOrdinaryPod(ctx, podToken, check.claims)
+	}
+	return check, nil
+}
+
+// renewChecked extends the lease of the enrollment id in one transaction, deciding the renewal on
+// check, which was made before the transaction began. It takes the enrollment's row with NOWAIT,
+// and answers errEnrollmentRowBusy, changing nothing, while another transaction holds a lock on the
+// row.
+func (s *Service) renewChecked(ctx context.Context, id string, check renewCheck) (Renewal, error) {
 	tx, err := s.Store.Pool.Begin(ctx)
 	if err != nil {
 		return Renewal{}, err
@@ -1167,10 +1212,13 @@ func (s *Service) Renew(ctx context.Context, id, podToken string) (Renewal, erro
 			c.operator, c.service, c.subject, c.revoked_at is null and c.expires_at > now(), e.issuer, e.managed_recipient,
 			coalesce(e.legacy_pod_created_at, e.created_at)
 		from enrollments e join launcher_credentials c on c.id = e.launcher_credential_id
-		where e.id=$1 and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at) for update of e`, id).
+		where e.id=$1 and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at) for update of e nowait`, id).
 		Scan(&kind, &renewal.RuntimeID, &renewal.Slot, &subject, &operator, &cred.Operator, &cred.Service, &cred.Subject, &credLive, &issuer, &recipient, &existed)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Renewal{}, ErrNotLive
+	}
+	if store.IsLockNotAvailable(err) {
+		return Renewal{}, errEnrollmentRowBusy
 	}
 	if err != nil {
 		return Renewal{}, err
@@ -1184,10 +1232,10 @@ func (s *Service) Renew(ctx context.Context, id, podToken string) (Renewal, erro
 		return Renewal{}, err
 	}
 	switch {
-	case kind != "pod" && withToken:
+	case kind != "pod" && check.withToken:
 		return Renewal{}, ErrPodIdentity
-	case kind == "pod" && withToken:
-		if claims.PodUID != renewal.RuntimeID || subject == nil || claims.Subject != *subject {
+	case kind == "pod" && check.withToken:
+		if check.claims.PodUID != renewal.RuntimeID || subject == nil || check.claims.Subject != *subject {
 			return Renewal{}, ErrPodIdentity
 		}
 	case kind == "pod" && recipient.IsEngineering():
@@ -1204,38 +1252,51 @@ func (s *Service) Renew(ctx context.Context, id, podToken string) (Renewal, erro
 		}
 		renewal.WithoutPodToken = true
 	}
-	if !sameRecipient(managed.recipient, recipient) {
+	if !sameRecipient(check.managed.recipient, recipient) {
 		return Renewal{}, podperson.ErrManagedPodUnverified
 	}
 	if recipient != nil {
-		if !s.matchesManagedRecipient(claims, issuer, subject, operator, renewal.RuntimeID, recipient) {
+		if !s.matchesManagedRecipient(check.claims, issuer, subject, operator, renewal.RuntimeID, recipient) {
 			return Renewal{}, podperson.ErrManagedPodUnverified
 		}
-		if podErr != nil {
-			return Renewal{}, podErr
+		if check.podErr != nil {
+			return Renewal{}, check.podErr
 		}
 	} else if kind == "pod" && s.podPersonLogin(cred) {
 		switch {
-		case !podChecked || (issuer != nil && claims.Issuer != s.issuerName(issuer)):
-			return Renewal{}, fmt.Errorf("%w: the enrollment is a person's pod's, and its account %s is no person's pod's now", ErrOperatorMismatch, claims.Subject)
-		case podErr != nil:
-			return Renewal{}, podErr
-		case operator == nil || podOwner != *operator:
-			return Renewal{}, fmt.Errorf("%w: the owner label of the pod %s names %s now, and its enrollment acts for %s; the pod logs in again", ErrOperatorMismatch, claims.PodUID, podOwner, loginOperator(operator))
+		case !check.podChecked || (issuer != nil && check.claims.Issuer != s.issuerName(issuer)):
+			return Renewal{}, fmt.Errorf("%w: the enrollment is a person's pod's, and its account %s is no person's pod's now", ErrOperatorMismatch, check.claims.Subject)
+		case check.podErr != nil:
+			return Renewal{}, check.podErr
+		case operator == nil || check.podOwner != *operator:
+			return Renewal{}, fmt.Errorf("%w: the owner label of the pod %s names %s now, and its enrollment acts for %s; the pod logs in again", ErrOperatorMismatch, check.claims.PodUID, check.podOwner, loginOperator(operator))
 		}
-	} else if kind == "pod" && podErr != nil && (!podChecked || errors.Is(podErr, podperson.ErrManagedPodUnverified)) {
-		return Renewal{}, podErr
+	} else if kind == "pod" && check.podErr != nil && (!check.podChecked || errors.Is(check.podErr, podperson.ErrManagedPodUnverified)) {
+		return Renewal{}, check.podErr
 	}
 	renewal.LeaseExpires = time.Now().Add(s.Lease).Truncate(time.Microsecond)
 	if _, err := tx.Exec(ctx, `update enrollments set lease_expires_at=$2,
 		pod_token_renewed_at = case when $3 then coalesce(pod_token_renewed_at, now()) else pod_token_renewed_at end
-		where id=$1`, id, renewal.LeaseExpires, kind == "pod" && withToken); err != nil {
+		where id=$1`, id, renewal.LeaseExpires, kind == "pod" && check.withToken); err != nil {
 		return Renewal{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return Renewal{}, err
 	}
 	return renewal, nil
+}
+
+// awaitEnrollmentRow waits until no other transaction holds a lock on the row of the enrollment id
+// that renewChecked's lock would wait for. It takes that lock in a transaction of its own and rolls
+// the transaction back before it returns, so it holds no lock once it returns.
+func (s *Service) awaitEnrollmentRow(ctx context.Context, id string) error {
+	tx, err := s.Store.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	_, err = tx.Exec(ctx, `select 1 from enrollments where id=$1 for update`, id)
+	return err
 }
 
 func sameRecipient(first, second *podperson.Recipient) bool {
