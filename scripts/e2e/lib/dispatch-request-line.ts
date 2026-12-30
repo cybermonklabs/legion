@@ -1,25 +1,32 @@
 const REQUEST_MESSAGE = "dispatch: request";
 
 const TEXT_FIELD = /(?:^| )([^ =]+)=("(?:[^"\\]|\\.)*"|[^ ]*)/g;
+const JSON_MEMBER = /(?<!\\)"([^"\\]+)":("(?:[^"\\]|\\.)*"|[^",{}[\]]+)/g;
 
 export function dispatchRequestLine(line: string): Record<string, unknown> | undefined {
-  if (line.startsWith("{")) {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(line);
-    } catch {
-      return undefined;
-    }
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
-    const json = parsed as Record<string, unknown>;
-    return json.message === REQUEST_MESSAGE ? json : undefined;
+  const json = jsonValue(line);
+  if (typeof json === "object" && json !== null) {
+    const members = json as Record<string, unknown>;
+    return members.message === REQUEST_MESSAGE ? members : undefined;
   }
+  const left = line.endsWith("}") ? membersOf(line, JSON_MEMBER, jsonValue) : {};
+  if (left.message === REQUEST_MESSAGE) return left;
+  const text = membersOf(line, TEXT_FIELD, (value) =>
+    value.startsWith('"') ? jsonValue(value) : value
+  );
+  return text.msg === REQUEST_MESSAGE ? text : undefined;
+}
+
+function membersOf(
+  line: string,
+  member: RegExp,
+  read: (value: string) => unknown
+): Record<string, unknown> {
   const members: Record<string, unknown> = {};
-  for (const [, key, value] of line.matchAll(TEXT_FIELD)) {
-    if (key === undefined || value === undefined) continue;
-    members[key] = value.startsWith('"') ? unquoted(value) : value;
+  for (const [, key, value] of line.matchAll(member)) {
+    if (key !== undefined && value !== undefined) members[key] = read(value);
   }
-  return members.msg === REQUEST_MESSAGE ? members : undefined;
+  return members;
 }
 
 export function requestNumber(value: unknown): number | undefined {
@@ -27,9 +34,9 @@ export function requestNumber(value: unknown): number | undefined {
   return typeof value === "string" && /^\d+$/.test(value) ? Number(value) : undefined;
 }
 
-function unquoted(value: string): string {
+function jsonValue(value: string): unknown {
   try {
-    return JSON.parse(value) as string;
+    return JSON.parse(value);
   } catch {
     return value;
   }

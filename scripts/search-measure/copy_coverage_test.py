@@ -61,9 +61,13 @@ class CoverageTest(unittest.TestCase):
                 ("dispatch embedqueue: coverage counts filled", True),
                 ("dispatch embedqueue: coverage counts recounted", True),
             ):
-                with self.subTest(line=line):
-                    log.write_text(f'time=2026-01-01T00:00:00Z level=INFO msg="{line}" elapsed_ms=9\n', encoding="ascii")
-                    self.assertIs(counts_ended(log), ended)
+                for written in (
+                    f'{{"time":"2026-01-01T00:00:00Z","severity":"INFO","message":"{line}","elapsed_ms":9}}\n',
+                    f'time=2026-01-01T00:00:00Z level=INFO msg="{line}" elapsed_ms=9\n',
+                ):
+                    with self.subTest(written=written):
+                        log.write_text(written, encoding="ascii")
+                        self.assertIs(counts_ended(log), ended)
 
     def test_the_wait_reads_again_after_each_of_four_not_current_answers_and_answers_after_the_fifth(self):
         answers = iter([

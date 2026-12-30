@@ -52,37 +52,10 @@ func TestTheScratchDispatchLinesAreReadInBothForms(t *testing.T) {
 					}
 				})
 			}
-			line, found := accessLogLine(output, http.MethodGet, "/api/v1/whoami")
-			if !found {
-				t.Fatalf("no exact request selected:\n%s", output)
-			}
-			if err := checkScratchDispatchUserAgent(line); err != nil {
-				t.Fatal(err)
-			}
-			for _, refused := range []struct {
-				name, output, method, path string
-			}{
-				{"request suffix", strings.ReplaceAll(request, "dispatch: request", "dispatch: request closed by its client"), http.MethodGet, "/api/v1/whoami"},
-				{"request prefix", strings.ReplaceAll(request, "dispatch: request", "not dispatch: request"), http.MethodGet, "/api/v1/whoami"},
-				{"other method", output, http.MethodPost, "/api/v1/whoami"},
-				{"method prefix", output, "GE", "/api/v1/whoami"},
-				{"other path", output, http.MethodGet, "/api/v1/projects"},
-				{"path prefix", output, http.MethodGet, "/api/v1/who"},
-				{"partial request", strings.TrimSuffix(request, "\n"), http.MethodGet, "/api/v1/whoami"},
-			} {
-				t.Run(refused.name, func(t *testing.T) {
-					if got, found := accessLogLine(refused.output, refused.method, refused.path); found {
-						t.Fatalf("selected an unrelated or incomplete access line:\n%s", got.Raw)
-					}
-				})
-			}
-			wrongAgent := strings.ReplaceAll(request, "legion-daemon/(devel)", "another-client/(devel)")
-			line, found = accessLogLine(wrongAgent, http.MethodGet, "/api/v1/whoami")
-			if !found {
-				t.Fatalf("the request must select before its user agent is checked:\n%s", wrongAgent)
-			}
-			if err := checkScratchDispatchUserAgent(line); err == nil {
-				t.Fatalf("accepted the wrong user agent:\n%s", line.Raw)
+			if form.name == "cloud-json" {
+				checkScratchDispatchAccessLine(t, output, request)
+			} else if got, found := accessLogLine(output, http.MethodGet, "/api/v1/whoami"); found {
+				t.Fatalf("selected an access line in a form this checkout's server does not write:\n%s", got.Raw)
 			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path != "/api/v1" {
@@ -107,5 +80,41 @@ func TestTheScratchDispatchLinesAreReadInBothForms(t *testing.T) {
 				t.Fatal("matching listening line and ready HTTP endpoint did not make startup ready")
 			}
 		})
+	}
+}
+
+func checkScratchDispatchAccessLine(t *testing.T, output, request string) {
+	t.Helper()
+	line, found := accessLogLine(output, http.MethodGet, "/api/v1/whoami")
+	if !found {
+		t.Fatalf("no exact request selected:\n%s", output)
+	}
+	if err := checkScratchDispatchUserAgent(line); err != nil {
+		t.Fatal(err)
+	}
+	for _, refused := range []struct {
+		name, output, method, path string
+	}{
+		{"request suffix", strings.ReplaceAll(request, "dispatch: request", "dispatch: request closed by its client"), http.MethodGet, "/api/v1/whoami"},
+		{"request prefix", strings.ReplaceAll(request, "dispatch: request", "not dispatch: request"), http.MethodGet, "/api/v1/whoami"},
+		{"other method", output, http.MethodPost, "/api/v1/whoami"},
+		{"method prefix", output, "GE", "/api/v1/whoami"},
+		{"other path", output, http.MethodGet, "/api/v1/projects"},
+		{"path prefix", output, http.MethodGet, "/api/v1/who"},
+		{"partial request", strings.TrimSuffix(request, "\n"), http.MethodGet, "/api/v1/whoami"},
+	} {
+		t.Run(refused.name, func(t *testing.T) {
+			if got, found := accessLogLine(refused.output, refused.method, refused.path); found {
+				t.Fatalf("selected an unrelated or incomplete access line:\n%s", got.Raw)
+			}
+		})
+	}
+	wrongAgent := strings.ReplaceAll(request, "legion-daemon/(devel)", "another-client/(devel)")
+	line, found = accessLogLine(wrongAgent, http.MethodGet, "/api/v1/whoami")
+	if !found {
+		t.Fatalf("the request must select before its user agent is checked:\n%s", wrongAgent)
+	}
+	if err := checkScratchDispatchUserAgent(line); err == nil {
+		t.Fatalf("accepted the wrong user agent:\n%s", line.Raw)
 	}
 }
