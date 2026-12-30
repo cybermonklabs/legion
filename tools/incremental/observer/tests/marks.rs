@@ -1221,3 +1221,29 @@ fn an_orphan_of_another_recorder_in_this_program_was_not_left_by_a_unit_here() {
         other.end();
     }
 }
+
+/// A unit looks at a file while somebody has it open for writing, and has no answer for it. That says nothing for the next unit:
+/// it has none either while the file is still open, and the content once it is closed. The close leaves the time as it was.
+#[test]
+fn a_file_without_an_answer_for_one_unit_is_looked_at_anew_for_the_next_one() {
+    let (scratch, settings) = ready("no-answer");
+    let mut worker = start(&settings, &scratch.at);
+    let path = scratch.at.join("a.txt");
+    let mut answer_of = |unit: &str| {
+        for order in [format!("begin {unit}"), "read a.txt".to_owned(), format!("end {unit}")] {
+            assert_eq!(worker.ask(&order), "ok", "{order}");
+        }
+        asked(&worker.watched.seen(unit, &[], &[]).asked, &Ask::File("a.txt".to_owned()))
+    };
+    let mut writer = std::fs::File::options().write(true).open(&path).unwrap();
+    std::io::Write::write_all(&mut writer, b"x").unwrap();
+    let time = || std::os::unix::fs::MetadataExt::ctime_nsec(&std::fs::metadata(&path).unwrap());
+    let before = time();
+    assert_eq!(answer_of("one"), Some(Got::Unknown));
+    assert_eq!(answer_of("two"), Some(Got::Unknown), "it is still open");
+    drop(writer);
+    let three = answer_of("three");
+    assert_eq!(time(), before, "the time moved, so this shows nothing");
+    assert!(matches!(three, Some(Got::Found(_))), "nobody has it open: {three:?}");
+    worker.end();
+}

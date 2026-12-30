@@ -409,7 +409,12 @@ impl World {
             && state.answers[place].by != target
             && !state.answers[place].closed
         {
-            self.is_another_now(&mut state, place);
+            // That one had no answer, as somebody was just writing there. The same stamp does not make it one for this span.
+            if state.answers[place].file == Some(Got::Unknown) {
+                self.close_one(&mut state, place);
+            } else {
+                self.is_another_now(&mut state, place);
+            }
         }
         self.first.fetch_add(1, Relaxed);
         let place = state.place(path, kind);
