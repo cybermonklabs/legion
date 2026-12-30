@@ -662,6 +662,9 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 	origin, published := logged.Origin.(*liveWriteOrigin)
 	_, remote := logged.Origin.(*remoteUpdateOrigin)
 	held := len(logged.Parked) > 0 || len(logged.Guarded) > 0
+	if published && held {
+		s.countTakenBytes(instance.resident, int64(len(logged.Parked)+len(logged.Guarded)))
+	}
 	if !published && !remote && held {
 		var entries []parkedBytes
 		if len(logged.Parked) > 0 {

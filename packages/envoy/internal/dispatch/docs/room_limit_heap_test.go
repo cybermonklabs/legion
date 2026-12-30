@@ -5,6 +5,7 @@ package docs
 import (
 	"context"
 	"encoding/binary"
+	"maps"
 	"math"
 	"runtime"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
+	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -34,17 +36,20 @@ func heldHeap() int64 {
 	return held
 }
 
+func pasteParagraph(txn *crdt.Transaction, text string) *crdt.YXmlText {
+	run := crdt.NewYXmlText()
+	paragraph := crdt.NewYXmlElement("paragraph")
+	txn.GetXmlFragment(fragmentName).InsertElement(txn, 0, paragraph)
+	paragraph.InsertText(txn, 0, run)
+	run.Insert(txn, 0, text, nil)
+	return run
+}
+
 func alternateRows(writers, n int) [][]byte {
 	rows := make([][]byte, 0, 2*writers)
 	for range writers {
 		doc := crdt.New()
-		run := crdt.NewYXmlText()
-		insert := docspeer.Transact(doc, func(txn *crdt.Transaction) {
-			paragraph := crdt.NewYXmlElement("paragraph")
-			txn.GetXmlFragment(fragmentName).InsertElement(txn, 0, paragraph)
-			paragraph.InsertText(txn, 0, run)
-			run.Insert(txn, 0, strings.Repeat("ab", n/2), nil)
-		})
+		insert := docspeer.Transact(doc, func(txn *crdt.Transaction) { pasteParagraph(txn, strings.Repeat("ab", n/2)) })
 		deletes := binary.AppendUvarint([]byte{0, 1}, uint64(doc.ClientID()))
 		deletes = binary.AppendUvarint(deletes, uint64(n/2))
 		for at := 1; at < n; at += 2 {
@@ -118,19 +123,24 @@ func TestDocumentsThatOpenTogetherStayWithinTheLimit(t *testing.T) {
 	}
 }
 
+func chargeCoversHeap(t *testing.T, service *Service, id, when string, before int64) (charge int64) {
+	t.Helper()
+	waitForLandedAppends(t, service, id)
+	const pagesTakeTheirFrames = 5 * time.Second
+	var held int64
+	testwait.Holds(pagesTakeTheirFrames, testwait.Poll, func() bool {
+		held, charge = heldHeap()-before, chargeOf(service, id)
+		return held <= charge
+	})
+	t.Logf("CHARGE|%s|%s|stored %d|heap %d|charged %d", t.Name(), when, storedBytes(t, service, id), held, charge)
+	if held > charge {
+		t.Errorf("%s, the document holds %d bytes of heap and is charged %d, want at least what it holds", when, held, charge)
+	}
+	return charge
+}
+
 //nolint:paralleltest // it reads the heap of the whole process.
 func TestTheChargeOfAnOpenDocumentCoversItsHeap(t *testing.T) {
-	covers := func(t *testing.T, service *Service, id, when string, before int64) (charge int64) {
-		t.Helper()
-		waitForLandedAppends(t, service, id)
-		held := heldHeap() - before
-		charge = chargeOf(service, id)
-		t.Logf("CHARGE|%s|%s|stored %d|heap %d|charged %d", t.Name(), when, storedBytes(t, service, id), held, charge)
-		if held > charge {
-			t.Errorf("%s, the document holds %d bytes of heap and is charged %d, want at least what it holds", when, held, charge)
-		}
-		return charge
-	}
 	for _, shape := range []struct {
 		name string
 		rows func() [][]byte
@@ -155,15 +165,15 @@ func TestTheChargeOfAnOpenDocumentCoversItsHeap(t *testing.T) {
 			service.roomSlots.limit = 2 * reserved
 			before := heldHeap()
 			openQuietPage(t, server.URL, id)
-			if charge := covers(t, service, id, "after its load", before); charge > reserved {
+			if charge := chargeCoversHeap(t, service, id, "after its load", before); charge > reserved {
 				t.Errorf("the load raised the charge from %d to %d", reserved, charge)
 			}
 			editOnServer(t, service, id)
-			covers(t, service, id, "after an edit", before)
+			chargeCoversHeap(t, service, id, "after an edit", before)
 		})
 	}
 
-	const typed = 6_000
+	const typed, foldFreesNothing = 6_000, 0
 	for _, written := range []struct {
 		name  string
 		write func(t *testing.T, page *docstest.Peer)
@@ -172,7 +182,10 @@ func TestTheChargeOfAnOpenDocumentCoversItsHeap(t *testing.T) {
 		{"6,000 characters typed one at a time and folded", func(t *testing.T, page *docstest.Peer) { typeCharacters(t, page, typed) }, 2 * typed},
 		{"one paste of 1 MB, 60 characters kept", func(t *testing.T, page *docstest.Peer) { pasteAndTrim(t, page, 1, 1_000_000) }, 1_000},
 		{"20 pastes of 400 KB, 60 characters kept of each", func(t *testing.T, page *docstest.Peer) { pasteAndTrim(t, page, 20, 400_000) }, 10_000},
+		{"20 pastes of 400 KB, each in one update with the delete that keeps 60 characters", func(t *testing.T, page *docstest.Peer) { pasteTrimmed(t, page, 20, 400_000) }, 10_000},
 		{"200 pastes just past a size class, 60 characters kept of each", func(t *testing.T, page *docstest.Peer) { pasteAndTrim(t, page, 200, 32<<10+1) }, 50_000},
+		{"20,000 emoji, half of each of 2,000 deleted", splitEmoji, foldFreesNothing},
+		{"an array of 20,000 values, 500 deleted one by one", thinArray, foldFreesNothing},
 	} {
 		t.Run(written.name, func(t *testing.T) {
 			database := storetest.Open(t)
@@ -183,20 +196,54 @@ func TestTheChargeOfAnOpenDocumentCoversItsHeap(t *testing.T) {
 			before := heldHeap()
 			openQuietPage(t, server.URL, id)
 			writeAsPage(t, service, server.URL, id, written.write)
-			unfolded := covers(t, service, id, "written", before)
+			unfolded := chargeCoversHeap(t, service, id, "written", before)
 
 			foldAgedRows(t, service, id)
 			rereadRooms(t, service)
-			if stored := storedBytes(t, service, id); stored > written.left {
+			if stored := storedBytes(t, service, id); written.left != foldFreesNothing && stored > written.left {
 				t.Fatalf("the fold left %d bytes of rows, want at most %d, so its charge tests nothing", stored, written.left)
 			}
-			if folded := covers(t, service, id, "folded", before); folded >= unfolded {
+			if folded := chargeCoversHeap(t, service, id, "folded", before); written.left != foldFreesNothing && folded >= unfolded {
 				t.Errorf("the fold left the charge at %d of %d, want it lower", folded, unfolded)
 			}
 			if service.srv.GetDoc(id) == nil {
 				t.Error("the document closed, want it open throughout")
 			}
 		})
+	}
+}
+
+//nolint:paralleltest // it reads the heap of the whole process.
+func TestTheChargeCoversPastesThatArriveInOneRelay(t *testing.T) {
+	database := storetest.Open(t)
+	here, hereServer := newTestServiceInstance(t, database)
+	there, thereServer := newTestServiceInstance(t, database)
+	here.srv.RoomIdleTimeout, there.srv.RoomIdleTimeout = time.Hour, time.Hour
+	id := createDocuments(t, database, 1)[0]
+	storeRows(t, database, id, markdownRows(t, ""))
+	before := heldHeap()
+	openQuietPage(t, hereServer.URL, id)
+	live := here.srv.GetDoc(id)
+	cursor := here.cursorOf(live)
+	reader := openQuietPage(t, thereServer.URL, id)
+	writeAsPage(t, there, thereServer.URL, id, func(t *testing.T, page *docstest.Peer) { pasteAndTrim(t, page, 20, 400_000) })
+	waitForLandedAppends(t, there, id)
+	written := there.srv.GetDoc(id).StateVector()
+	here.Relayed(context.Background(), storedRelay(t, database, id, cursor.historyGeneration(), cursor.heldThrough()))
+	if held := live.StateVector(); !maps.Equal(held, written) {
+		t.Fatalf("the relay left the document at %v, want %v", held, written)
+	}
+	foldAgedRows(t, there, id)
+	leaveDocument(reader)
+	testwait.Until(t, "the second process to close the document", func() (bool, bool) {
+		there.closeUnusedRoom()
+		open := there.srv.GetDoc(id) != nil
+		return open, !open
+	})
+	rereadRooms(t, here)
+	chargeCoversHeap(t, here, id, "folded", before)
+	if here.srv.GetDoc(id) != live {
+		t.Error("the document closed, want it open throughout")
 	}
 }
 
@@ -226,21 +273,59 @@ func typeCharacters(t *testing.T, page *docstest.Peer, n int) {
 	}
 }
 
+const keptOfAPaste = 60
+
 func pasteAndTrim(t *testing.T, page *docstest.Peer, pastes, size int) {
 	t.Helper()
-	const kept = 60
 	for index := range pastes {
-		run := crdt.NewYXmlText()
-		if _, err := page.Send(func(txn *crdt.Transaction) {
-			paragraph := crdt.NewYXmlElement("paragraph")
-			txn.GetXmlFragment(fragmentName).InsertElement(txn, 0, paragraph)
-			paragraph.InsertText(txn, 0, run)
-			run.Insert(txn, 0, strings.Repeat("a", size), nil)
-		}); err != nil {
+		var run *crdt.YXmlText
+		if _, err := page.Send(func(txn *crdt.Transaction) { run = pasteParagraph(txn, strings.Repeat("a", size)) }); err != nil {
 			t.Fatalf("paste %d: %v", index, err)
 		}
-		if _, err := page.Send(func(txn *crdt.Transaction) { run.Delete(txn, kept, size-kept) }); err != nil {
+		if _, err := page.Send(func(txn *crdt.Transaction) { run.Delete(txn, keptOfAPaste, size-keptOfAPaste) }); err != nil {
 			t.Fatalf("trim paste %d: %v", index, err)
+		}
+	}
+}
+
+func pasteTrimmed(t *testing.T, page *docstest.Peer, pastes, size int) {
+	t.Helper()
+	for index := range pastes {
+		var run *crdt.YXmlText
+		paste := docspeer.Transact(page.Doc, func(txn *crdt.Transaction) { run = pasteParagraph(txn, strings.Repeat("a", size)) })
+		trim := docspeer.Transact(page.Doc, func(txn *crdt.Transaction) { run.Delete(txn, keptOfAPaste, size-keptOfAPaste) })
+		update, err := mergeUpdates([][]byte{paste, trim})
+		if err != nil {
+			t.Fatalf("merge paste %d with its delete: %v", index, err)
+		}
+		if err := page.Write(ygsync.EncodeUpdate(update)); err != nil {
+			t.Fatalf("send paste %d with its delete: %v", index, err)
+		}
+	}
+}
+
+func splitEmoji(t *testing.T, page *docstest.Peer) {
+	t.Helper()
+	var run *crdt.YXmlText
+	if _, err := page.Send(func(txn *crdt.Transaction) { run = pasteParagraph(txn, strings.Repeat("a\U0001F600", 20_000)) }); err != nil {
+		t.Fatalf("paste the emoji: %v", err)
+	}
+	for index := range 2_000 {
+		if _, err := page.Send(func(txn *crdt.Transaction) { run.Delete(txn, 2*index+1, 1) }); err != nil {
+			t.Fatalf("delete half of emoji %d: %v", index, err)
+		}
+	}
+}
+
+func thinArray(t *testing.T, page *docstest.Peer) {
+	t.Helper()
+	array := page.Doc.GetArray("other")
+	if _, err := page.Send(func(txn *crdt.Transaction) { array.Insert(txn, 0, make([]any, 20_000)) }); err != nil {
+		t.Fatalf("insert the values: %v", err)
+	}
+	for index := range 500 {
+		if _, err := page.Send(func(txn *crdt.Transaction) { array.Delete(txn, index+1, 1) }); err != nil {
+			t.Fatalf("delete value %d: %v", index, err)
 		}
 	}
 }
