@@ -720,6 +720,8 @@ These rows were written after the list above, for faults that the review found b
 | `upgrade/queue-history-unreadable-once` | Red, [52707421382](https://github.com/cybermonklabs/legion/actions/runs/52707421382) | At its first start the new build could not read the queue history of a message that today's release had shown. The history was readable again before the message came again, and the message showed twice |
 | `follows/resume-hook-cut` | Red, [52709613702](https://github.com/cybermonklabs/legion/actions/runs/52709613702) | After `/resume`, the first prompt's hook wrote its record and could not write the handoff. A minute after the next prompt the earlier session was still not registered. The run before it, in 52707421382, refused, because the row looked for words of the hook that Codex does not keep |
 
+**Part D's early code `06306b86b95dfe2ac976804723ea478bcc22a9bd`, not its head:** all rows of this table pass, the six red ones too, and so do `handled/new-thread-role-person` and `handled/new-thread-role-moved-kill`. Run [52735923432](https://github.com/cybermonklabs/legion/actions/runs/52735923432), driver `51836a2ae562cbbdf052f118da17536b6445b964`. The whole Codex list still has to run at part D's pushed head.
+
 **The cause of the red `expiry/unread-losses` is the listener, not part D.** `frontTold` in `packages/envoy/cmd/listener/expiry_notice.go` takes the second loss as told, though the session only got the first notice. With that function alone changed, the row passes on Codex, all five losses included: [52701750855](https://github.com/cybermonklabs/legion/actions/runs/52701750855), against three red runs with today's listener in [52697978114](https://github.com/cybermonklabs/legion/actions/runs/52697978114). The repair comes with the next listener change, and [it does not hold part D](dispatch://INFRA-8612/comment/8230fafa-6736-4f7a-bf6d-f34758d54f0d). On Oh My Pi the sharper row passes with today's listener, in both stores ([52704323153](https://github.com/cybermonklabs/legion/actions/runs/52704323153)), so only Codex can show the repair.
 
 ## The Oh My Pi change #16987 at `3600514b`: its four new rows
@@ -746,10 +748,26 @@ These rows were written after the list above, for faults that the review found b
 
 **What these rows don't show:** the first attempt's late copy after its Retry shows the same words a second time, both times with the line that they may be a repeat. The rows accept that, because no written rule covers this order.
 
+### The same change at `e0690c4c`
+
+- **Product:** `e0690c4c11a499aa2317c83c2452e3b62df249ef`.
+- **The four new rows** pass on file and on database: [52731293427](https://github.com/cybermonklabs/legion/actions/runs/52731293427). `lost-record/pi-child-save` and `lost-record/pi-ended-child` pass on both too: [52732440434](https://github.com/cybermonklabs/legion/actions/runs/52732440434).
+- **The older Oh My Pi rows that the change can reach, 106 jobs:** 86 pass in [52732638218](https://github.com/cybermonklabs/legion/actions/runs/52732638218). 19 need a build with the test's hold in it, and 17 of them pass there: [52735524745](https://github.com/cybermonklabs/legion/actions/runs/52735524745). `deadline-edge` passes on both stores in [52739147314](https://github.com/cybermonklabs/legion/actions/runs/52739147314), on a build that keeps the observed step too.
+- **`roles-sql` was red once, through the fixture.** It killed the program 17 ms after the agent had asked for the role, before the plugin had saved it. With a fixture that waits for the agent's answer it passes: [52736042811](https://github.com/cybermonklabs/legion/actions/runs/52736042811), driver `3e6f285b57a4da7069f658f4c1b42daa2a790ae2`.
+- **Subagents on worker threads,** nine at once, sessions in files. Each cell has its run. The first two rows use driver `99640c98edaad4f02c7807f5ac42222ce99473ac`, the third `25dc5417ef58a454a56b2c8d0b0de0e2356c212c`.
+
+| Row (`lost-record/…`) | Before, `3600514b` | `e0690c4c` |
+| --- | --- | --- |
+| `pi-thread-answers-late` | green, [52739863547](https://github.com/cybermonklabs/legion/actions/runs/52739863547) | green, [52739738958](https://github.com/cybermonklabs/legion/actions/runs/52739738958) |
+| `pi-thread-ended-in-the-save` | red, [52739863547](https://github.com/cybermonklabs/legion/actions/runs/52739863547) | green, [52739738958](https://github.com/cybermonklabs/legion/actions/runs/52739738958) |
+| `pi-thread-parks-in-the-save` | green, [52741862381](https://github.com/cybermonklabs/legion/actions/runs/52741862381) | red, [52741758095](https://github.com/cybermonklabs/legion/actions/runs/52741758095) |
+
+- **The red row at `e0690c4c`:** the main agent was told of a message that its subagent had answered. It is the known fault of the parked subagent, and its repair comes with the next head. The same row in [52739863547](https://github.com/cybermonklabs/legion/actions/runs/52739863547) counts for nothing, since it stopped on a wrong assertion of the fixture.
+
 ## The fault in production: sessions told again and again that messages may be missing
 
 - **Row:** `expiry/listener-change`, on a real Oh My Pi. Three sessions answer all of their mail under listener 59.3.0 (`aa4eb952`). Then another listener takes its place while they run. Mail lives 6 minutes in place of 72 hours, and the new listener's cycle is 20 seconds in place of 60.
-- **Bar:** at most one notice for each session where nothing was lost. One message that really expires unread is told once.
+- **Bar:** the table under "The repair" below has them, counted from the last listener's start (dispatch://INFRA-8612/comment/77a7f581-fd36-4afe-89e5-58ade07f25d9).
 - **Production's listener `0250dabb`:** red in [52719040955](https://github.com/cybermonklabs/legion/actions/runs/52719040955), driver `06daae2ce177c16da5b9c3756a0ba6bdb37f9af7`, with "Sessions that had answered all of their mail were told again and again that messages may be missing".
 
 | Session | Plugin 16.12.1 (`d2167016`) | main's plugin (`e3cdd5b3`) |
@@ -761,7 +779,33 @@ These rows were written after the list above, for faults that the review found b
 - **Cause, shown by the listener's records:** its first pass over the old mail comes while the sessions' relays are starting. Each session then counts as having read nothing, so its answered mail is recorded as owed.
 - **A green that proves nothing:** [52713198447](https://github.com/cybermonklabs/legion/actions/runs/52713198447) had a listener with a cycle of 2 seconds, and its first pass came too late to meet starting relays. The row now refuses in that case.
 - **A second fault, seen in 52713198447:** one message that really expired brought a second false notice after the session's next answer. By the architect's decision, #16404 ends it.
-- **The repaired listener:** not run yet.
+- **The repaired listener:** `d75e229e98b9d56e1505f9558b7535b191385b01` (#17169). Its bars and its runs follow under "The repair".
+
+### The repair
+
+| Form | Came back | Busy | Quiet |
+| --- | --- | --- | --- |
+| Directly from 59.3.0, without old records | 0 | 0 | 0 |
+| Roll-out from `0250dabb` with its wrong records, one copy of the stream | at most 1 | at most 1 | 3 or 4 don't hold the merge |
+| Roll-out from `0250dabb`, three copies, as in production | at most 1 | at most 1 | 0 |
+
+- After that, three new connections bring no notice, and one message that really expires unread is told once. In the roll-out form it goes to the session that already had its false notice.
+- With one copy, a third or fourth notice for the quiet session doesn't hold the merge (dispatch://INFRA-8612/comment/27906fc6-f605-4b07-bd8c-9f09320aa0ef). The next small listener change ends it.
+- **Control of the roll-out form:** `0250dabb` in both places is red on both plugins in [52723484590](https://github.com/cybermonklabs/legion/actions/runs/52723484590). The session that came back was told 5 more times.
+- **The first form of the repair,** `0bf17ef869aea3d7877ed97c9aa93314345762c3`: the direct form is green on both plugins in [52723956471](https://github.com/cybermonklabs/legion/actions/runs/52723956471). In the roll-out form the counts were 1, 0 and 2, over the bar of that time and within the bar above.
+- **The final repair `d75e229e98b9d56e1505f9558b7535b191385b01` with three copies, as in production:** [52732168167](https://github.com/cybermonklabs/legion/actions/runs/52732168167), driver `e152aa65f31294997bf98094986f572bc9923ff5`. Each cell is came back / busy / quiet, counted from the last listener's start.
+
+| Form | Plugin | With the repair | Control, `0250dabb` at the end |
+| --- | --- | --- | --- |
+| Directly from 59.3.0 | 16.12.1 | 0 / 0 / 0, green | 5 / 0 / 0, red |
+| Directly from 59.3.0 | main's | 0 / 0 / 0, green | 5 / 0 / 0, red |
+| Roll-out from `0250dabb` | 16.12.1 | 1 / 0 / 0, green | 5 / 0 / 0, red |
+| Roll-out from `0250dabb` | main's | 1 / 0 / 0, green in the third run | 5 / 0 / 0, red |
+
+- **The last part that didn't run:** the driver sent the message 2 ms after it had asked for the pause of the session's mail, and with three servers the pause wasn't in force yet. So the message wasn't lost, and the session showed it. The driver now waits for the pause (`59bee14fc3ea5015018f6f5244297ed87c548574`), and with a pause that holds long enough the job is green in [52743775108](https://github.com/cybermonklabs/legion/actions/runs/52743775108), driver `b25c93b094d873ec591ba8cc4bfb02bfb3603662`: 1 / 0 / 0, nothing after three new connections, and the lost message told once. In [52738217182](https://github.com/cybermonklabs/legion/actions/runs/52738217182) between the two, the counts were the same and the last part didn't run either: the mail was let go 44 ms after the message's life had ended, one server still had it, and the session showed it. 17 seconds later the listener told that session once that messages may be missing. That is by design: for a message with less than 5 seconds to live it doesn't trust the session's position (`ExpiryFrontMargin`).
+- **The final repair with one copy:** the direct form is green on both plugins in [52729107243](https://github.com/cybermonklabs/legion/actions/runs/52729107243). The roll-out form with main's plugin is green in [52733186403](https://github.com/cybermonklabs/legion/actions/runs/52733186403): 1 / 0 / 3, and the lost message told once. With 16.12.1 it is 1 / 0 / 3 too, and the quiet session got a fourth notice after the new connections (second attempt of the same run). That job is red on this count alone, which doesn't hold the merge, and it stopped before the lost message.
+- **Really lost mail on the final repair `d75e229e98b9d56e1505f9558b7535b191385b01`:** `expiry/two-losses-quiet-control`, `expiry/reconnect-losses` and `expiry/unread-losses` are green on file and on database in [52729257363](https://github.com/cybermonklabs/legion/actions/runs/52729257363).
+- **Runs that count for nothing:** 52728762693, and the four `-3copies` jobs of 52729107243. The rig started one NATS server in place of three, so they stopped before their first step.
 
 
-Document token: sha256:8a83004ec0fd492ad851b5e7a2e0569dc9805b47747ef40ebea6c9bf8a9e5d2a
+Document token: sha256:c69d1e5845336a8b9b720e2b4e11b183764a223ecf591a43d9ec280fa8782c3a
