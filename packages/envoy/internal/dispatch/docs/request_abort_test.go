@@ -3,6 +3,7 @@ package docs
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -16,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -348,29 +350,68 @@ func TestAnAbortedRoomsReadKeepsItsPooledConnection(t *testing.T) {
 func TestAClientsCloseDuringARoomsLoadFailsNoRoom(t *testing.T) {
 	t.Parallel()
 	alice := model.Actor{Kind: "user", ID: "alice"}
+	inWrite := func(ctx context.Context, service *Service, load func(joined context.Context) error) error {
+		tx, err := service.store.Pool.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		joined, ledger := service.Join(ctx, tx)
+		defer ledger.Discard()
+		return load(joined)
+	}
+	edit := func(ctx context.Context, service *Service, artifactID string) error {
+		return inWrite(ctx, service, func(joined context.Context) error {
+			_, err := service.ApplyOps(joined, artifactID, []model.EditOp{{Op: "replace", Find: "Alpha", With: "Bravo"}}, alice, nil)
+			return err
+		})
+	}
 	for _, row := range []struct {
-		name string
-		load func(ctx context.Context, service *Service, artifactID string) error
+		name      string
+		preloaded bool
+		load      func(ctx context.Context, service *Service, artifactID string) error
 	}{
-		{"a write's fork", func(ctx context.Context, service *Service, artifactID string) error {
-			tx, err := service.store.Pool.Begin(ctx)
-			if err != nil {
-				return err
+		{"an edit's checks", false, edit},
+		{"an edit's load before its lock", false, func(ctx context.Context, service *Service, artifactID string) error {
+			_, release, err := service.LoadBeforeLock(ctx, artifactID, false)
+			if err == nil {
+				release()
 			}
-			defer func() { _ = tx.Rollback(ctx) }()
-			joined, ledger := service.Join(ctx, tx)
-			defer ledger.Discard()
-			_, err = service.ApplyOps(joined, artifactID, []model.EditOp{{Op: "replace", Find: "Alpha", With: "Bravo"}}, alice, nil)
 			return err
 		}},
-		{"a socket's admission", func(ctx context.Context, service *Service, artifactID string) error {
+		{"the fork of an edit loaded before its lock", true, edit},
+		{"the checks of a table row's deletion loaded before its lock", true, func(ctx context.Context, service *Service, artifactID string) error {
+			return inWrite(ctx, service, func(joined context.Context) error {
+				_, err := service.ApplyOps(joined, artifactID, []model.EditOp{{Op: "delete_row", Block: "table", Index: json.RawMessage("1")}}, alice, &model.EditPrecondition{Document: "token"})
+				return err
+			})
+		}},
+		{"a write's fork", false, func(ctx context.Context, service *Service, artifactID string) error {
+			return inWrite(ctx, service, func(joined context.Context) error {
+				_, err := service.coldDocument(joined, &liveWrite{artifactID: artifactID, clientID: crdt.NewClientID()})
+				return err
+			})
+		}},
+		{"a write's repeat of an operation from the stored history", false, func(ctx context.Context, service *Service, artifactID string) error {
+			return inWrite(ctx, service, func(joined context.Context) error {
+				_, err := service.rebuildFork(joined, &liveWrite{artifactID: artifactID, clientID: crdt.NewClientID(), cold: true}, nil)
+				return err
+			})
+		}},
+		{"a write's repeat of an operation after its room went", false, func(ctx context.Context, service *Service, artifactID string) error {
+			return inWrite(ctx, service, func(joined context.Context) error {
+				_, err := service.forkFromTransaction(joined, &liveWrite{artifactID: artifactID, clientID: crdt.NewClientID()})
+				return err
+			})
+		}},
+		{"a socket's admission", false, func(ctx context.Context, service *Service, artifactID string) error {
 			withdraw, _, err := service.admitDocument(ctx, artifactID)
 			if err == nil {
 				withdraw()
 			}
 			return err
 		}},
-		{"a read of the stored document", func(ctx context.Context, service *Service, artifactID string) error {
+		{"a read of the stored document", false, func(ctx context.Context, service *Service, artifactID string) error {
 			_, err := service.storedTree(ctx, artifactID)
 			return err
 		}},
@@ -385,6 +426,15 @@ func TestAClientsCloseDuringARoomsLoadFailsNoRoom(t *testing.T) {
 			service.beforeFailedEviction = func(string) { failed.Store(true) }
 			seedServiceText(t, service, artifactID, "Alpha paragraph.\n")
 			closeDocumentRoom(t, service, artifactID)
+			var preloaded any
+			release := func() {}
+			if row.preloaded {
+				loaded, held, err := service.LoadBeforeLock(testwait.Context(t), artifactID, false)
+				if err != nil {
+					t.Fatalf("load the document before the edit's lock: %v", err)
+				}
+				preloaded, release = loaded.Value(preloadedEditKey{}), held
+			}
 
 			holder, err := service.store.Pool.Begin(ctx)
 			if err != nil {
@@ -394,12 +444,15 @@ func TestAClientsCloseDuringARoomsLoadFailsNoRoom(t *testing.T) {
 			if _, err := holder.Exec(ctx, `lock table doc_guarded_ranges in access exclusive mode`); err != nil {
 				t.Fatalf("hold doc_guarded_ranges: %v", err)
 			}
-			request := aborttest.Serve(t, func(ctx context.Context) error { return row.load(ctx, service, artifactID) })
+			request := aborttest.Serve(t, func(ctx context.Context) error {
+				return row.load(context.WithValue(ctx, preloadedEditKey{}, preloaded), service, artifactID)
+			})
 			if waiting := storetest.WaitForLockWaiters(t, holder, 1); waiting != 1 {
 				t.Fatalf("%d backends wait behind the transaction that holds doc_guarded_ranges, want the load's", waiting)
 			}
 			request.End()
 			answered := request.Answer(t, "the load its client closed")
+			release()
 			if answered == nil {
 				t.Fatal("the load its client closed answered no error")
 			}
@@ -426,9 +479,17 @@ func TestAClientsCloseDuringARoomsLoadFailsNoRoom(t *testing.T) {
 			if lines := logs.Lines("dispatch: a document room failed"); lines != "" {
 				t.Errorf("a load its client closed logged a room failure:\n%s", lines)
 			}
+			if lines := logs.Lines("dispatch: the load before a document edit's lock failed"); lines != "" {
+				t.Errorf("a load its client closed logged a failed load:\n%s", lines)
+			}
 			if lines := logs.Lines("dispatch: a document room's load failed"); !strings.Contains(lines, "error=canceled") || strings.Contains(lines, "error=postgres") {
 				t.Errorf("the load its client closed did not log canceled:\n%s", lines)
 			}
+			_, next, err := service.LoadBeforeLock(testwait.Context(t), artifactID, false)
+			if err != nil {
+				t.Fatalf("the next edit's turn after the closed load: %v", err)
+			}
+			next()
 			if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "Alpha", With: "Charlie"}}, alice, nil); err != nil {
 				t.Fatalf("the write after the closed load: %v", err)
 			}

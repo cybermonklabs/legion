@@ -20,7 +20,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -89,6 +88,19 @@ func (target ArtifactTarget) RefPrefix() string {
 		return *target.IssueKey
 	}
 	return target.Project
+}
+
+// Owned is the condition, with owner as its $1, that an artifact is the target's. A project's also
+// says that the other two columns are null, because the planner reads artifacts_project_documents
+// only for a condition that states its predicate.
+func (target ArtifactTarget) Owned() (where, owner string) {
+	switch {
+	case target.Session != "":
+		return `session_id = $1`, target.Session
+	case target.IssueKey != nil:
+		return `issue_key = $1`, *target.IssueKey
+	}
+	return `project_key = $1 and issue_key is null and session_id is null`, target.Project
 }
 
 func (target ArtifactTarget) AtSlug(slug string) (where string, args []any) {
@@ -580,6 +592,12 @@ func (s *Server) storeArtifact(
 	target ArtifactTarget,
 	answer uploadAnswer,
 ) {
+	if target.IssueKey != nil {
+		if err := s.RefuseMissingIssueOnPool(r.Context(), *target.IssueKey); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+	}
 	checksum := sha256.Sum256(input.content)
 	sha := hex.EncodeToString(checksum[:])
 	if !s.putUploadedFile(w, r, kind, sha, input, target) {
@@ -594,12 +612,6 @@ func (s *Server) storeArtifact(
 	personScoped := kind == "doc" && s.personScoped(r, actor)
 	if kind == "doc" {
 		s.pauseUploadWrite(r.Context(), target, input.name)
-	}
-	if target.IssueKey != nil {
-		if err := s.RefuseMissingIssueOnPool(r.Context(), *target.IssueKey); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
 	}
 	tx, err := s.Begin(r.Context())
 	if err != nil {
@@ -1999,14 +2011,15 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 	}
 	s.PauseContentWrite(r.Context(), artifact.ID)
 	release := func() {}
-	if input.Precondition != nil {
-		acquired, err := s.Deps.Docs.AcquireConditionalEdit(r.Context(), artifact.ID)
+	if len(input.Ops) != 0 || input.Precondition != nil {
+		loaded, acquired, err := s.Deps.Docs.LoadBeforeLock(r.Context(), artifact.ID, input.Precondition != nil)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		release = sync.OnceFunc(acquired)
+		release = acquired
 		defer release()
+		r = r.WithContext(loaded)
 	}
 	tx, err := s.Begin(r.Context())
 	if err != nil {
@@ -2802,15 +2815,6 @@ func LoadLiveArtifactRowByID(ctx context.Context, q Queryer, id string) (model.A
 	return LiveArtifact(LoadArtifactRowByID(ctx, q, id))
 }
 
-const ArtifactOwnerKey = `coalesce(issue_key, project_key, 'agent/' || session_id)`
-
-const (
-	issueArtifactByNameOrSlugSQL = `select ` + docs.ArtifactColumns + ` from artifacts` + docs.ArtifactDeletionJoin + ` where issue_key = $1 and $2 in (name, slug)
-		order by slug = $2 desc, created_at, id limit 1`
-	projectArtifactByNameOrSlugSQL = `select ` + docs.ArtifactColumns + ` from artifacts` + docs.ArtifactDeletionJoin + ` where project_key = $1 and issue_key is null and session_id is null and $2 in (name, slug)
-		order by slug = $2 desc, created_at, id limit 1`
-)
-
 func (s *Server) FindArtifactByNameOrSlug(ctx context.Context, q Queryer, target ArtifactTarget, name string) (model.Artifact, error) {
 	artifact, err := LookupArtifactByNameOrSlug(ctx, q, target, name)
 	if err != nil {
@@ -2826,13 +2830,9 @@ func (s *Server) FindArtifactByNameOrSlug(ctx context.Context, q Queryer, target
 }
 
 func LookupArtifactByNameOrSlug(ctx context.Context, q Queryer, target ArtifactTarget, name string) (model.Artifact, error) {
-	switch {
-	case target.Session != "":
-		return docs.ScanArtifact(q.QueryRow(ctx, agentArtifactByNameOrSlugSQL, target.Session, name))
-	case target.IssueKey != nil:
-		return docs.ScanArtifact(q.QueryRow(ctx, issueArtifactByNameOrSlugSQL, *target.IssueKey, name))
-	}
-	return docs.ScanArtifact(q.QueryRow(ctx, projectArtifactByNameOrSlugSQL, target.Project, name))
+	where, owner := target.Owned()
+	return docs.ScanArtifact(q.QueryRow(ctx, `select `+docs.ArtifactColumns+` from artifacts`+docs.ArtifactDeletionJoin+` where `+where+` and $2 in (name, slug)
+		order by slug = $2 desc, created_at, id limit 1`, owner, name))
 }
 
 var VersionColumns = `v.number, v.named, v.summary, v.authors, v.created_at, ` + versions.SizeOf("v") + `, v.mime, v.sha256`
@@ -3118,17 +3118,11 @@ func (s *Server) nextArtifactSlug(ctx context.Context, q Queryer, target Artifac
 		if suffix > 1 {
 			candidate = fmt.Sprintf("%s-%d", base, suffix)
 		}
-		var taken pgx.Row
-		if target.Session != "" {
-			taken = q.QueryRow(ctx, agentArtifactSlugTakenSQL, target.Session, candidate)
-		} else {
-			taken = q.QueryRow(ctx, `select exists(select 1 from artifacts where ref_key = $1)`, target.RefPrefix()+"/"+candidate)
-		}
-		var inUse bool
-		if err := taken.Scan(&inUse); err != nil {
+		var taken bool
+		if err := q.QueryRow(ctx, `select exists(select 1 from artifacts where ref_key = $1)`, target.RefPrefix()+"/"+candidate).Scan(&taken); err != nil {
 			return "", err
 		}
-		if !inUse {
+		if !taken {
 			return candidate, nil
 		}
 	}
