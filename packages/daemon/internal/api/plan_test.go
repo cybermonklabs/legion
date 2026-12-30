@@ -360,7 +360,8 @@ func TestRegisterPlanNamesTheIssueBindingOfAPositionalTask(t *testing.T) {
 		return block
 	}
 	named := func(id, reference string) PlanReason {
-		return PlanReason{Task: id, Reason: "task " + id + " binds workflow " + reference + ". This release of Legion does not carry it out yet."}
+		return PlanReason{Task: id, Reason: "task " + id + " binds workflow " + reference + ", and a task that binds a workflow names one role, not steps: " +
+			"give task " + id + " one role in place of its steps, and name its prerequisites in needs."}
 	}
 	client.approvals[planDoc] = dispatch.Approval{State: "none", LatestVersion: 4, Slug: "plan-md"}
 	client.givePlan(planDoc, 1, taskBlock("change", "implementer reviewer"), bound("child", "dispatch://LEGION-209"))

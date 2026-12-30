@@ -50,3 +50,24 @@ func TestQualifiedWorkflowBindingsAreReadButNeverExecuted(t *testing.T) {
 		}
 	}
 }
+
+func TestSupportedRefusesAWorkflowBindingOnlyOnATaskOfSteps(t *testing.T) {
+	t.Parallel()
+	const document = "dispatch://ACME-1/artifact/plan-md"
+	read := func(attributes map[string]string) Plan {
+		t.Helper()
+		p, err := FromBlocks("plan-1", document, 1, []Block{{ID: "child", BlockID: "ACME-1/plan-md#child@1", Type: TaskBlockType, Text: "Build the parser.", Attributes: attributes}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	want := []Refusal{{Task: "child", Reason: "task child binds workflow dispatch://ACME-2, and a task that binds a workflow names one role, not steps: " +
+		"give task child one role in place of its steps, and name its prerequisites in needs."}}
+	if got := Supported(read(map[string]string{"steps": "implementer", "issue": "dispatch://ACME-2"}), Deployment{}); !slices.Equal(got, want) {
+		t.Fatalf("Supported of a task of steps that binds a workflow = %+v, want %+v", got, want)
+	}
+	if got := Supported(read(map[string]string{"role": "implementer", "issue": "dispatch://ACME-2"}), Deployment{}); len(got) != 0 {
+		t.Fatalf("Supported of a task of one role that binds a workflow = %+v, want none", got)
+	}
+}
