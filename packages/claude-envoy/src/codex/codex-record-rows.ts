@@ -292,7 +292,10 @@ export function createCodexRecordRows(options: {
   async function placeOwn(): Promise<void> {
     for (const rollout of held.values()) rollout.placed = false
     for (const thread of options.threads()) {
-      for (const path of await threadRollouts(options.codexHome, thread, true)) {
+      for (const path of await threadRollouts(options.codexHome, thread, true).catch((error) => {
+        if (thread === options.thread) throw error
+        return []
+      })) {
         const rollout = await place(await realpath(path))
         rollout.owner = thread
       }
