@@ -54,6 +54,27 @@ var firstCommitDifferences = map[string]firstCommitDifference{
 	},
 }
 
+const (
+	brokerWrites = "The secrets broker keeps the record, and Dispatch relays its answer."
+	storesNoText = "It answers what a text converts to and stores nothing."
+	onlyDryRun   = "A dry run stores nothing."
+)
+
+var routesWithNoCommitToRefuse = map[string]string{
+	"DELETE /api/v2/credential-grants/{id}":            brokerWrites,
+	"DELETE /api/v2/machine-logins/{id}":               brokerWrites,
+	"DELETE /api/v2/me/signins/{id}":                   brokerWrites,
+	"POST /api/v2/agents/{session_id}/interrupts":      "It writes only for messages that a stopped turn hands back, and the tour names a turn that has ended.",
+	"POST /api/v2/artifacts/{id}/restores":             "Dispatch refuses every restore.",
+	"POST /api/v2/issues/{key}/result-carries/dry-run": onlyDryRun,
+	"POST /api/v2/issues/{key}/results/dry-run":        onlyDryRun,
+	"POST /api/v2/machine-login-lookups":               brokerWrites,
+	"POST /api/v2/markdown-file-round-trips":           storesNoText,
+	"POST /api/v2/markdown-round-trips":                storesNoText,
+	"POST /api/v2/projects/{key}/related-searches":     relatedSearchRefresh,
+	"PUT /api/v2/credential-requests/{id}/state":       brokerWrites,
+}
+
 func refuseFirstCommits(t *testing.T, tour *routeTour, target string) func() []writeAttemptTrace {
 	t.Helper()
 	served := tour.served
@@ -160,18 +181,21 @@ func requireFirstCommitRefused(t *testing.T, name string, tour *routeTour, route
 
 func testFirstCommitRefused(t *testing.T) {
 	tour := newRouteTour(t)
-	steps, held := tourSteps(), 0
 	named := map[string]bool{}
-	for _, step := range steps {
+	steps, refused, unrefused := map[string]int{}, map[string]int{}, map[string]int{}
+	for _, step := range tourSteps() {
 		named[step.name()] = true
 		route := tour.stepRoute(t, step)
 		if !keyedMethod(route) {
 			continue
 		}
+		steps[step.route()]++
 		t.Run(step.name(), func(t *testing.T) {
 			tour, request := step.setup(t, tour)
 			if requireFirstCommitRefused(t, step.name(), tour, route, request, step.Status) {
-				held++
+				refused[step.route()]++
+			} else {
+				unrefused[step.route()]++
 			}
 		})
 	}
@@ -180,8 +204,17 @@ func testFirstCommitRefused(t *testing.T) {
 			t.Errorf("firstCommitDifferences names %s, which is no step of the tour", name)
 		}
 	}
-	if held == 0 {
-		t.Fatal("UNKNOWN: no step's first commit was refused, so the subtest proves nothing")
+	for route, count := range steps {
+		if _, listed := routesWithNoCommitToRefuse[route]; unrefused[route] == count && !listed {
+			t.Errorf("no step of %s had a commit to refuse, so the subtest proves nothing of it: add a step that writes, or give the reason in routesWithNoCommitToRefuse", route)
+		} else if listed && refused[route] > 0 {
+			t.Errorf("routesWithNoCommitToRefuse names %s, and a step of it had its commit refused", route)
+		}
+	}
+	for route := range routesWithNoCommitToRefuse {
+		if steps[route] == 0 {
+			t.Errorf("routesWithNoCommitToRefuse names %s, which no keyed step of the tour sends", route)
+		}
 	}
 }
 
