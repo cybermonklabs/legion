@@ -230,6 +230,8 @@ pub struct Store {
     files: HashSet<String>,
     /// For each file, the records in it that count by what a later file says of them, by [`Record::first`].
     stated_again: HashMap<String, HashSet<String>>,
+    /// How often records were taken away while this store was open ([`Store::times_forgotten`]).
+    forgotten: u64,
     /// Those that the version before wrote, here or in another store.
     of_before: HashSet<String>,
     checked: RefCell<HashSet<String>>,
@@ -296,6 +298,7 @@ impl Store {
             withdrawn: RefCell::default(),
             files: HashSet::new(),
             stated_again: HashMap::new(),
+            forgotten: 0,
             of_before: HashSet::new(),
             checked: RefCell::default(),
             written_to: RefCell::default(),
@@ -461,6 +464,7 @@ impl Store {
     /// be in a file beside them that was passed over, because it was known. The directory that is read now, of another store or
     /// not, is left to who reads it.
     fn forget(&mut self, gone: &HashSet<String>, dir: &Path, is_other: bool) -> Result<()> {
+        self.forgotten += 1;
         self.records.values_mut().for_each(|all| all.retain(|record| !gone.contains(file_of(record))));
         self.records.retain(|_, all| !all.is_empty());
         self.waiting.clear();
@@ -570,6 +574,12 @@ impl Store {
         let of = answers(record);
         let is_same = |one: &&Rc<Record>| one.outputs == record.outputs && answers(one) == of;
         self.all(&record.unit).iter().filter(is_same).cloned().collect()
+    }
+
+    /// How often records were taken away while this store was open. As long as that stays the same, a unit with as many
+    /// records as before has the same ones.
+    pub(crate) fn times_forgotten(&self) -> u64 {
+        self.forgotten
     }
 
     /// The records of a unit that are older than those.
@@ -1379,6 +1389,7 @@ impl Store {
     /// never has an earlier record of a unit without a later one that was there. A record that two files have counts once
     /// ([`Store::add`]), and goes from both. A file that another engine wrote since this store was read stays.
     fn take_out(&mut self, goes: &HashSet<String>) -> Result<usize> {
+        self.forgotten += 1;
         let mut files: HashMap<String, Vec<Rc<Record>>> =
             self.files.iter().map(|name| (name.clone(), Vec::new())).collect();
         for record in self.records.values().flatten() {
