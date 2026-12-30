@@ -9,51 +9,37 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-type myReviewRead struct {
-	artifactReviewRead
-	Document model.MyReviewDocument `json:"document"`
-	Ref      string                 `json:"ref"`
-	Project  string                 `json:"project,omitempty"`
-	Root     string                 `json:"root,omitempty"`
-}
-
-type myReviewsRead struct {
-	Rows   []myReviewRead `json:"rows"`
-	Total  int            `json:"total"`
-	Limit  int            `json:"limit"`
-	Offset int            `json:"offset"`
-}
-
 func (s *server) listMyReviews(w http.ResponseWriter, r *http.Request) {
-	caller, ok := s.actingPerson(w, r)
+	caller, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
 	}
-	limit, offset, err := parseMyAnswersPage(r)
+	limit, offset, err := core.ParseMyAnswersPage(r)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	response, err := s.readMyReviews(r, caller, limit, offset)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	reader := s.ReadDisplayTrees(r.Context(), core.WantsDisplayTrees(r))
 	for index := range response.Rows {
-		response.Rows[index].shape(reader)
+		response.Rows[index].Shape(reader)
 	}
-	reader.resolve()
-	WriteJSON(w, http.StatusOK, response)
+	reader.Resolve()
+	core.WriteJSON(w, http.StatusOK, response)
 }
 
-func (s *server) readMyReviews(r *http.Request, caller model.Actor, limit, offset int) (myReviewsRead, error) {
+func (s *server) readMyReviews(r *http.Request, caller model.Actor, limit, offset int) (core.MyReviewsRead, error) {
 	filters, err := parseHistoryFilters(r)
 	if err != nil {
-		return myReviewsRead{}, err
+		return core.MyReviewsRead{}, err
 	}
 	args := []any{model.CanonicalLogin(caller.ID), limit, offset}
 	where := filters.where(&args, historyColumns{
@@ -65,7 +51,7 @@ func (s *server) readMyReviews(r *http.Request, caller model.Actor, limit, offse
 	if len(filters.projects) != 0 || filters.root != "" {
 		ownDocument = "join artifacts ar on ar.id = review.artifact_id"
 	}
-	rows, err := s.deps.Store.Pool.Query(r.Context(), `
+	rows, err := s.Deps.Store.Pool.Query(r.Context(), `
  with mine as materialized (
    select review.id, review.created_at
    from artifact_reviews review `+ownDocument+`
@@ -101,16 +87,16 @@ func (s *server) readMyReviews(r *http.Request, caller model.Actor, limit, offse
  order by review.created_at desc, e.id desc nulls last, review.id desc
  limit $2 offset $3 - (select count(*) from mine where created_at > (select newest from page))`, args...)
 	if err != nil {
-		return myReviewsRead{}, err
+		return core.MyReviewsRead{}, err
 	}
 	return collectMyReviews(rows, limit, offset)
 }
 
-func collectMyReviews(rows pgx.Rows, limit, offset int) (myReviewsRead, error) {
+func collectMyReviews(rows pgx.Rows, limit, offset int) (core.MyReviewsRead, error) {
 	defer rows.Close()
-	response := myReviewsRead{Rows: []myReviewRead{}, Limit: limit, Offset: offset}
+	response := core.MyReviewsRead{Rows: []core.MyReviewRead{}, Limit: limit, Offset: offset}
 	for rows.Next() {
-		var row myReviewRead
+		var row core.MyReviewRead
 		var actor []byte
 		var issue, root *string
 		if err := rows.Scan(&row.ID, &row.ArtifactID, &row.Version, &row.State, &row.Kind, &row.CarriesVersion,

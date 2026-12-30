@@ -1,6 +1,6 @@
 -- Live sessions, in each 5-minute window.
 --
--- Parameters: window_start and window_end, the window; entries, the copy (schemas.md).
+-- Parameters: window_start and window_end, the window; entries, the copy.
 -- Answers one row for each 5-minute window from window_start to window_end: the distinct sessions
 -- of the accepted registration records (status 200, committed) whose own timestamps lie in it, 0
 -- where none. Each session registers again about every 103 seconds, so a live session shows in
