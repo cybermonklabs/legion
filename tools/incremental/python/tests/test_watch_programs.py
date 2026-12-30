@@ -1387,3 +1387,122 @@ def test_rights_that_somebody_else_took_after_a_program_asked(line: str, rights:
     (one,) = stages(f"import subprocess; subprocess.run({line!r}, shell=True)")
     other.join()
     assert one["may"]["open.txt"]["write"] is True
+
+
+# What keeps a program from starting, each with what is there, the name that the stage starts it by and what the record has to
+# ask: of a path, whether it may be run, or what is there. Where PATH leads elsewhere, `searched` asks that too.
+REFUSED: dict[str, tuple[dict[str, tuple[str, int]], str, dict[str, str]]] = {
+    "no right to run": ({"a": (SCRIPT := "#!/bin/sh\necho hi\n", 0o644)}, "./a", {"a": "run"}),
+    "no way through the directory": ({"shut/b": (SCRIPT, 0o755)}, "shut/b", {"shut": "run"}),
+    "nothing there": ({}, "./c", {"c": "there"}),
+    "a link to nothing": ({"d": ("-> nowhere", 0)}, "./d", {"d": "there"}),
+    "a directory": ({"e/one": ("", 0o644)}, "./e", {"e": "there"}),
+    "no interpreter": ({"f": ("#!./f-runs\n", 0o755)}, "./f", {"f": "there", "f-runs": "there"}),
+    "an interpreter without the right": (
+        {"g": ("#!./g-runs\n", 0o755), "g-runs": (SCRIPT, 0o644)},
+        "./g",
+        {"g": "there", "g-runs": "run"},
+    ),
+    "an interpreter of an interpreter": (
+        {"h": ("#!./h-runs\n", 0o755), "h-runs": ("#!./h-last\n", 0o755)},
+        "./h",
+        {"h": "there", "h-runs": "there", "h-last": "there"},
+    ),
+    "an interpreter with a carriage return": ({"i": ("#!/bin/sh\r\n", 0o755)}, "./i", {"i": "there"}),
+    "another format": ({"j": ("\1\2\0", 0o755)}, "./j", {"j": "there"}),
+    "a place without the right": ({"one/k-k": (SCRIPT, 0o644), "two/k-k": (SCRIPT, 0o755)}, "k-k", {"one/k-k": "run"}),
+    "a place without it": ({"two/l-l": (SCRIPT, 0o755)}, "l-l", {"one/l-l": "there"}),
+    "a place without its interpreter": (
+        {"one/m-m": ("#!./m-runs\n", 0o755), "two/m-m": (SCRIPT, 0o755)},
+        "m-m",
+        {"one/m-m": "there", "m-runs": "there"},
+    ),
+    "no place with it": ({}, "n-n", {"one/n-n": "there", "two/n-n": "there"}),
+}
+STARTS = {
+    "subprocess": "subprocess.run([NAME])",
+    "posix_spawn": "os.waitpid(os.posix_spawnp(NAME, [NAME], os.environ), 0)",
+    "a fork": """
+        if not os.fork():
+            try:
+                os.execvp(NAME, [NAME])
+            finally:
+                os._exit(1)
+        os.wait()
+    """,
+    "a forked worker": """
+        import multiprocessing
+        child = multiprocessing.get_context("fork").Process(target=lambda: os.execvp(NAME, [NAME]))
+        child.start()
+        child.join()
+    """,
+    "os.system": "os.system(NAME)",
+    "bash": "subprocess.run(['bash', '-c', NAME])",
+    "a program": "subprocess.run(['env', NAME])",
+    "a started Python": "subprocess.run([sys.executable, '-c', f'import os; os.execvp({NAME!r}, [{NAME!r}])'])",
+}
+
+
+@pytest.mark.parametrize("way", STARTS)
+def test_what_a_start_that_was_refused_depended_on(way: str, root: pathlib.Path, stages: Stages) -> None:
+    for name in ("one", "two"):
+        (root / name).mkdir()
+    for there, _, _ in REFUSED.values():
+        for path, (text, mode) in there.items():
+            (root / path).parent.mkdir(exist_ok=True)
+            if text.startswith("-> "):
+                (root / path).symlink_to(text[3:])
+            else:
+                (root / path).write_bytes(text.encode())
+                (root / path).chmod(mode)
+    (root / "shut").chmod(0o644)
+    work = "import contextlib, os, subprocess, sys\nwith contextlib.suppress(OSError):\n"
+    texts = [
+        work + textwrap.indent(textwrap.dedent(STARTS[way]).replace("NAME", repr(name)), "    ")
+        for _, name, _ in REFUSED.values()
+    ]
+    try:
+        records = stages(*texts, PATH=f"{root}/one:{root}/two:{os.environ['PATH']}")
+    finally:
+        (root / "shut").chmod(0o755)
+    unasked = dict[str, list[str]]()
+    for (case, (_, name, asks)), one in zip(REFUSED.items(), records, strict=True):
+        if name in one["searched"]:  # where PATH leads is asked as a whole
+            asks = {}
+        there = {*one["files"], *one["links"]}
+        missing = [
+            path
+            for path, what in asks.items()
+            if (one["may"].get(path, {}).get("run") is not False if what == "run" else path not in there)
+        ]
+        if missing or any(watch.NOT_STARTED in gap for gap in one["unheard"]):
+            unasked[case] = missing
+    assert unasked == {}
+
+
+@pytest.mark.parametrize("way", ["subprocess.run([{!r}])", "os.system({!r})", "subprocess.run(['env', {!r}])"])
+def test_a_program_that_ran_may_be_run(way: str, root: pathlib.Path, stages: Stages) -> None:
+    """Without that right the stage would do something else, or start another program of that name."""
+    for name, text in {"tool": "#!./runs\n", "runs": SCRIPT, "of-path": SCRIPT}.items():
+        (root / name).write_text(text)
+        (root / name).chmod(0o755)
+    line = "import os, subprocess\n" + way
+    records = stages(line.format("./tool"), line.format("of-path"), PATH=f"{root}:{os.environ['PATH']}")
+    assert [
+        {path: may["run"] for path, may in one["may"].items() if not path.startswith("/") and "run" in may}
+        for one in records
+    ] == [{"tool": True, "runs": True}, {"of-path": True}]
+
+
+@pytest.mark.parametrize("way", ["subprocess.run(['./tool'])", "os.system('./tool')"])
+def test_a_program_that_did_not_start_and_nobody_knows_why(way: str, root: pathlib.Path, stages: Stages) -> None:
+    (root / "tool").write_text(SCRIPT)
+    (root / "tool").chmod(0o755)
+    text = f"import contextlib, os, subprocess\nwith contextlib.suppress(OSError):\n    {way}"
+    with (root / "tool").open("r+"):  # the kernel starts no file that somebody can write
+        (one,) = stages(text)
+    (two,) = stages(text)
+    assert [[gap for gap in record["unheard"] if watch.NOT_STARTED in gap] for record in (one, two)] == [
+        [_library.UNWATCHED.format(f"{root}/./tool", watch.NOT_STARTED)],
+        [],
+    ]

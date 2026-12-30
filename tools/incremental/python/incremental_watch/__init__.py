@@ -57,7 +57,8 @@ Nothing names these:
 - the size of a file that a started program asks for and does not read:
   `subprocess.run(["test", "-s", "words.txt"])`;
 - a look past `os`, or by a name that was taken from it before `install`: `posix.stat("maybe.txt")`;
-- the rights of a file or directory: `os.access("tool", os.X_OK)`, when a `chmod` follows;
+- that a directory on the way can be searched, where it was: `open("data/words.txt")`, when a
+  `chmod a-x data` follows. The stage would fail, or do without the file;
 - the extended attributes of a file: `os.getxattr("words.txt", "user.note")`;
 - the file system that a path is on: `shutil.disk_usage("data").free`;
 - a file that Python's own `ssl` reads: `context.load_verify_locations("ca.pem")`;
@@ -85,7 +86,7 @@ from __future__ import annotations
 
 from incremental_watch._explain import explain
 from incremental_watch._hooks import quiet
-from incremental_watch._library import NO_LIBRARY
+from incremental_watch._library import NO_LIBRARY, NOT_STARTED
 from incremental_watch._library import write as write_library
 from incremental_watch._load import (
     asked_by_libraries,
@@ -110,6 +111,7 @@ from incremental_watch._stage import (
 
 __all__ = [
     "NO_LIBRARY",
+    "NOT_STARTED",
     "Record",
     "asked_by_libraries",
     "before_stages",

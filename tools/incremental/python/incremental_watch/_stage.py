@@ -419,10 +419,18 @@ class Seen:
         for right in rights:
             is_found = (path, right) in self.rights
             self.may(path, right)
-            if is_found or (path, right) not in self.rights:  # found before that, or of its own making
+            if (
+                is_found or (path, right) not in self.rights
+            ):  # found before that, or of its own making
                 continue
             if is_known and not stat.S_ISDIR(at.st_mode) and path not in self.sets:
                 self.rights[path, right] = is_given
+
+    def was_run(self, path: str) -> None:
+        if (path, "run") not in self.rights and path not in self.sets:
+            self.may(path, "run")
+            if (path, "run") in self.rights:
+                self.rights[path, "run"] = True
 
     def may_write(self, path: str) -> None:
         if path not in self.opens and path not in self.wrote:
@@ -1100,6 +1108,9 @@ class _Programs:
         return normal(os.path.join(_places.root, path))
 
     def end(self) -> None:
+        for path, count in self._seen.programs.items():
+            if count > 0 and not _places.is_installed(path + "/"):
+                self._seen.was_run(path)
         for process, path in self._due.items():
             if state := _state(process):
                 _unheard[process] = path, state[2]
@@ -1357,14 +1368,16 @@ def _rights(seen: Seen, counts: _Counts, temporary: str) -> _Rights:
     asked = {one: then for one, then in seen.rights.items() if is_asked(one[0])}
     if asked:
         used = {_folder(path) for path in seen.changed() if counts.outside_of_folders(path)}
-        used |= seen.links.keys()
+        used |= seen.links.keys() | seen.programs.keys()
         for (path, right), then in sorted(asked.items()):
             if path in used:
                 may[_places.short(path)][right] = now(path, right, then)
     opens = {path: then for path, then in seen.opens.items() if is_asked(path)}
     return {
         "may": dict(may),
-        "may_write": {_places.short(path): now(path, "write", opens[path]) for path in sorted(opens)},
+        "may_write": {
+            _places.short(path): now(path, "write", opens[path]) for path in sorted(opens)
+        },
     }
 
 
