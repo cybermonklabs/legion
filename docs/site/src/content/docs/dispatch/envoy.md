@@ -446,11 +446,16 @@ notifications.dispatch.document.<PROJECT>.<slug>.<type>  a project document
 notifications.dispatch.project.<PROJECT>.<type>          project settings
 ```
 
-Dispatch publishes issue events, including events for documents owned by an issue, on both issue subjects.
+For a public project, Dispatch publishes issue events, including events for documents owned by an issue, on both issue subjects.
 Both copies carry the same event ID and dedupe key, so a host that follows both shows the event once.
-If the stored event has no project, Dispatch publishes it only on the key-only issue subject.
+For a private project, it publishes each of these events once, on `private.<PROJECT>.notifications.dispatch.issue.<PROJECT>.<KEY>.<type>`, with no public copy.
+Unlinked project documents and project settings have one subject each, and in a private project `private.<PROJECT>.` stands before it, again with no public copy.
+The outbox reads the project's visibility just before it publishes an event, and one reading serves for 5 seconds.
+So an event can still go out on its public subject up to 5 seconds after its project turned private.
+It retries an event whose project it does not know or whose visibility it cannot read.
+An event already sent stays where it is.
 
-Unlinked project documents and project settings keep their own subjects.
+The payload of each of these messages carries `sent_visibility`, `public` or `private`, and `sent_revision`, the revision of the project's newest change of visibility, or 0 where it never had one.
 
 To print the next document event published within 30 seconds, run `go run ./cmd/natstail -subject 'notifications.dispatch.document.>' -count 1` from `packages/envoy`.
 Set `ENVOY_ALLOW_REMOTE_NATS=1` where `envoy.json` names a server on another machine.
@@ -461,6 +466,13 @@ A Legion run's records go out on a family of their own:
 ```text
 notifications.dispatch.record.<PROJECT>.<KEY>.<type>     a Legion run's step.recorded and plan.recorded
 ```
+
+A public project's records use that subject.
+A private project's use `private.<PROJECT>.notifications.dispatch.record.<PROJECT>.<KEY>.<type>` instead, with no copy on the public subject.
+The same reading and the same 5 seconds apply to a record.
+
+A task dependency wake uses only `notifications.dispatch.issue.<PROJECT>.<KEY>.workflow.task.dependency_changed`, with `private.<PROJECT>.` at the start when the project of the woken issue is private.
+A change in a private project wakes only issues of that project: an issue of another project that waits for it gets no wake.
 
 Each write of a step record or of a run's plan that sets a field appends one `step.recorded` or `plan.recorded`; a write that sets none appends none.
 The event is a row of Dispatch's event log that no issue owns, so it never moves the issue's `last_seq`: no `expected_sequence` fence, no unread mark and no list of the issue's events sees it, and no Legion daemon receives it.

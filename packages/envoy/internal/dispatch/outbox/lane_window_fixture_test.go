@@ -104,6 +104,9 @@ func (s laneRecordingSender) Stop() {
 
 func (s laneRecordingSender) BatchRefusals(items []contracts.Envelope) ([]error, error) {
 	refusals, window := s.Sender.BatchRefusals(items)
+	if len(items) == 0 {
+		return refusals, window
+	}
 	for index, item := range items {
 		if window == nil && s.publisher.refusesToWrite(item) {
 			refusals[index] = errNeverWritten
@@ -223,15 +226,25 @@ type laneScene struct {
 
 func newLaneScene(t *testing.T, options ...bus.ConnectOption) *laneScene {
 	t.Helper()
+	return newLaneSceneForIssue(t, "T-1", options...)
+}
+
+func newLaneSceneForIssue(t *testing.T, issueKey string, options ...bus.ConnectOption) *laneScene {
+	t.Helper()
 	_, url := testnats.Start(t)
 	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
 	bustest.SetStreamAllowsBatches(t, conn, true)
-	return laneSceneOn(t, url, conn, testnats.StartProxy(t, url), options...)
+	return laneSceneOnForIssue(t, issueKey, url, conn, testnats.StartProxy(t, url), options...)
 }
 
 func laneSceneOn(t *testing.T, url string, conn *natsgo.Conn, proxy *testnats.Proxy, options ...bus.ConnectOption) *laneScene {
+	t.Helper()
+	return laneSceneOnForIssue(t, "T-1", url, conn, proxy, options...)
+}
+
+func laneSceneOnForIssue(t *testing.T, issueKey, url string, conn *natsgo.Conn, proxy *testnats.Proxy, options ...bus.ConnectOption) *laneScene {
 	t.Helper()
 	client, err := bus.Connect([]string{proxy.URL()}, options...)
 	if err != nil {
@@ -239,7 +252,7 @@ func laneSceneOn(t *testing.T, url string, conn *natsgo.Conn, proxy *testnats.Pr
 	}
 	t.Cleanup(func() { bustest.Close(t, client) })
 	database, broker := storetest.Open(t), events.NewBroker()
-	seedIssue(t, database, "T-1", nil)
+	seedIssue(t, database, issueKey, nil)
 	publisher := &laneRecordingPublisher{Publisher: client}
 	box := wiredOutbox(t, database, client, publisher, broker)
 	box.deps.LaneWindow = 200

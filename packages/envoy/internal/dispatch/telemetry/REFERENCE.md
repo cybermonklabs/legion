@@ -144,6 +144,7 @@ The table the reader inserts into: a Null table that keeps no row, whose view wr
 Dispatch's event log rows: every event of an issue, a document or a project, from its outbox, one row for each Dispatch event id.
 The rows hold what the outbox publishes: an unsubscribe request stored as `subscription.remove_requested` without `pending: true` is a `subscription.removed` here; one with `pending: true` has no row.
 A `subscription.removed` with `reported: true`, a session's report that it ended the subscription, never reaches the bus, so no row holds one.
+While a project is private, its events go out on `private.<PROJECT>.` alone, which the store's reader does not read, so none of them has a row here.
 `legion_reader` reads them through `events.dispatch_events_public`.
 The table has no version column. Until a merge folds them, it can hold two rows of one event, and the merge keeps the later insert: INFRA-979 row 63's repair of 2026-12-26 wrote a later row for 271 hand-offs (see `events.issue_facts`' `waits_for`). So a statement that copies a row's columns out of this table reads it with `FINAL`; without `FINAL` it can copy the earlier row last.
 
@@ -167,6 +168,7 @@ The table has no version column. Until a merge folds them, it can hold two rows 
 ### events.dispatch_records
 
 The Legion records of a run of an issue (`step.recorded`, `plan.recorded`), rows of Dispatch's event log that no issue owns, one row for each Dispatch event id.
+While the issue's project is private, its records go out on `private.<PROJECT>.` alone, which the store's reader does not read, so none of them has a row here.
 `legion_reader` reads them through `events.dispatch_records_public`.
 
 | Column | Type | Meaning |
@@ -574,6 +576,7 @@ Its rows come on `notifications.envoy.refused_message_end.<session>`, which the 
 ### events.project_visibility
 
 Each project's visibility: a stream row (`is_snapshot` 0) for each of Dispatch's events that state it, `project.created`'s row and every `project.access_changed`, which carry the visibility after the write, from the live table (`events.project_visibility_mv`) and from the history load's `events.dispatch_events_history` (`events.project_visibility_history_mv`, the timeline migration's), so a change only the history holds counts as a live one; and a snapshot row (`is_snapshot` 1) for each project at each Dispatch boot, and for each project whose visibility, Hp or repositories changed while Dispatch runs, at the project's Hp (see "Who reads what"), with the project's repositories.
+The `project.access_changed` that makes a project private goes out on that project's private channel, which the store's reader does not read, so that change has only its snapshot row.
 A project's repositories are those of its newest snapshot row, by (`event_id`, `written_at`): a later visibility event, which names no repository, leaves them as the last snapshot row read them.
 A project's visibility is what `events.public_projects` says: read it there. Over `events.project_visibility` alone, `argMax(visibility, (event_id, is_snapshot, written_at))` is not the rule once the history load writes rows: a history row there can outrank the live row of its event, which `events.public_projects` leaves out (it reads `events.project_visibility_ranked`).
 It is a ReplacingMergeTree ordered by (`project_key`, `event_id`, `is_snapshot`) with no version, so a snapshot row and a stream row of one id are two rows no merge folds; of two rows of one key, a merge keeps the later insert, and `written_at` tells the later before a merge.

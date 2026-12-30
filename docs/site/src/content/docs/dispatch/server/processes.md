@@ -341,6 +341,11 @@ Generation 9's retention durable covers every notification subject, including th
 Generation 10 keeps the stream's `allow_batched` as the stream holds it, which a writer of generation 9 drops, and its retention durable `keep-to-max-age-g10` replaces `keep-to-max-age-g9`.
 An owning build leaves a stream stamped with a higher generation than its own as it is (`keepStream`).
 
+Dispatch publishes a private project's events only under `private.<PROJECT>.notifications.dispatch.` ([How Dispatch's events arrive](/legion/dispatch/envoy/#how-dispatchs-events-arrive)).
+So before you roll this release, the notification stream must capture those subjects, and the NATS server's grant must let Dispatch's own login, and no other, publish on them.
+While either is missing, such a send fails and the event stays owed: the outbox tries it again with its usual backoff, and later events of the same issue, document or project wait behind it.
+The events of every other issue, document and project go on, and no private event goes out on a public subject instead.
+
 ## Native GitHub cost receipts
 
 Keep opening-through-closing coverage of Dispatch's `github-native-cost-receipt/v1` receipts for the approved interval, including boundary-spanning attempts and their later prices.

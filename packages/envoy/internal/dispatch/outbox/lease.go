@@ -838,6 +838,7 @@ func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
 	deps.afterIntentSettle = o.afterIntentSettle
 	deps.wakeIntents = o.signalIntents
 	deps.take = hold.TakeID()
+	deps.laneClock = o.holdTime().Now
 	// The batches' own context: a hard stop ends the ones still running at once, while ctx, which
 	// is the process's, still tells a stop from an end of this scan's own making.
 	batches, endBatches := context.WithCancel(ctx)

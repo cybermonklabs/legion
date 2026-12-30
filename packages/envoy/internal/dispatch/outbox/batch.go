@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
@@ -48,6 +49,7 @@ type destination struct {
 	// followsThread is whether this copy of a comment event goes to a session because it follows
 	// the comment's thread, which the copy says (followerFrame).
 	followsThread bool
+	lane          *ownerLane
 }
 
 const ownerTopicKey = "owner"
@@ -59,8 +61,9 @@ const ownerTopicKey = "owner"
 // included, is that session's family too, read before the owner's topic family, so it joins its
 // session's chain and holds back no owner's chain. Every other subject under
 // notifications.dispatch. belongs to that owner's topic family, including both forms of an
-// issue's subject, except a task dependency wake, which goes to an issue that does not own the
-// event and so is a family of its own. A role route's key is its holder's (destination.key). The
+// issue's subject and the subjects of a private project's channel, except a task dependency wake,
+// which goes to an issue that does not own the event and so is a family of its own. A role route's
+// key is its holder's (destination.key). The
 // topic family is the one key that reaches sessions the outbox does not name, every session that
 // follows the owner, so a send to it that has not gone holds back the owner's later events on
 // every key, where a send to any other key holds back that key alone (planChains,
@@ -71,6 +74,9 @@ func destinationKey(subject string) string {
 
 func recordedKeyLane(key string) string {
 	if strings.HasPrefix(key, dispatchTopicPrefix) && !strings.HasSuffix(key, "."+report.TaskDependencyChangedEvent) {
+		return ownerTopicKey
+	}
+	if _, _, _, record := contracts.DispatchRecordSubjectParts(key); record {
 		return ownerTopicKey
 	}
 	return key
@@ -119,6 +125,13 @@ type batchEvent struct {
 	// send of this batch: one that is not due, or one whose list is incomplete (planChains).
 	held    []blocker
 	outcome outcome
+}
+
+func (e *batchEvent) project() string {
+	if e.record != nil {
+		return e.record.project
+	}
+	return e.event.Project
 }
 
 // skippedSubject reports whether the batch made no send at all to subject for this event
@@ -186,7 +199,8 @@ const (
 	// published_destinations nor refused_destinations and owes it nothing (settleEvent,
 	// owedKeys): that record is what says a session was sent the event (sessionanswers,
 	// deliveryaudit, deliveredGraph), and this copy was sent to nobody. The chain goes on past
-	// it (chainSend.passed).
+	// it (chainSend.passed). So is the old form of a private project's issue event whose copy under
+	// the project already went, which has one subject and no second copy (ownerLanes.place).
 	skipped
 	waiting
 )
@@ -234,6 +248,9 @@ type chainSend struct {
 	batched       bool
 	handedOff     bool
 	published     string
+	reading       *visibilityReading
+	stamp         *access.ProjectPrivacy
+	expiries      int
 }
 
 func busHandedOff(err error) bool {
@@ -320,22 +337,23 @@ type chain struct {
 	afterLost bool
 }
 
-// sendChains runs chains through sender, one window: the first send of every chain at once, in the
-// order the chains were planned, and each chain's next send as soon as the answer to the one before
-// it came back as reached or refused, so the chains proceed side by side and each one in order. A
-// role route is forwarded to its holder with a Request (roleForward.send), or answered at once with
-// why it stays pending. A failed send holds back the rest of its chain. A send that waits for an
-// earlier event's topic send of its owner (chainSend.after) is made only once that send reached the
-// topic family or was refused for good (a refused topic send is never made again, so nothing is
-// left for the session to see first), its chain parked until then, and when the topic send failed
-// or was held back itself, the waiting send and the rest of its chain are held back by the same
-// event, as a failed send holds back the rest of its own chain. A topic send waits for no other
-// chain, so every such wait ends at an answer on the owner's topic chain, or when the batch stops.
-// A send that meets a lost connection, a reply path the fence found shut or a passed deadline
-// (bus.ErrUnavailable, which bus.ErrReplyPathShut wraps; bus.ErrWindowDeadline, the window
-// refusing a send past the publisher hold's deadline) stops the batch: no further send of any
-// chain is made, and every send already in flight, one launched ahead before the stop (below)
-// among them, is still read and settled in its chain's order.
+// sendChains runs chains through sender, the batch's window, and the windows of its visibility
+// readings (below): the first send of every chain at once, in the order the chains were planned,
+// and each chain's next send as soon as the answer to the one before it came back as reached or
+// refused, so the chains proceed side by side and each one in order. A role route is forwarded to
+// its holder with a Request (roleForward.send), or answered at once with why it stays pending. A
+// failed send holds back the rest of its chain. A send that waits for an earlier event's topic send
+// of its owner (chainSend.after) is made only once that send reached the topic family or was
+// refused for good (a refused topic send is never made again, so nothing is left for the session to
+// see first), its chain parked until then, and when the topic send failed or was held back itself,
+// the waiting send and the rest of its chain are held back by the same event, as a failed send
+// holds back the rest of its own chain. A topic send waits for no other chain, so every such wait
+// ends at an answer on the owner's topic chain, or when the batch stops. A send that meets a lost
+// connection, a reply path the fence found shut or a passed deadline (bus.ErrUnavailable, which
+// bus.ErrReplyPathShut wraps; bus.ErrWindowDeadline, the window refusing a send past the publisher
+// hold's deadline) stops the batch: no further send of any chain is made, and every send already in
+// flight, one launched ahead before the stop (below) among them, is still read and settled in its
+// chain's order.
 //
 // Each send that did not reach its destination is counted once as it settles, under the reason it
 // came to (deps.countPublishFailure), and a role forward its holder's resolution held pending under
@@ -378,6 +396,15 @@ type chain struct {
 // A chain held back may leave relays it launched ahead still running, their answers unread: the
 // batch then settles that owner at its end instead, after the read above (settleOwner).
 //
+// An owner subject's send, and a dependency wake's, takes the lane that its project's visibility
+// gives it at its turn: public, or the project's private channel alone, which a project whose state
+// and newest switch disagree takes too (ownerLanes.place). One reading of the visibility serves a
+// batch's sends for visibilityReadingLife, and it is made after the batch was read. Each reading has
+// a window of its own that writes nothing past that life, so a send held behind a slow connection or
+// fast batch is decided anew and not written late. A send whose readings expire visibilityReadings
+// times, or whose project's visibility could not be read, waits as a copy behind a mention does,
+// with no attempt counted.
+//
 // The keeps this batch makes share one record of what their own handovers delivered to a role's
 // holder (keptHandovers, handOverKept), made here because it is this batch's: a handover writes
 // no cursor, and keptHandovers' doc holds what the record is for.
@@ -386,6 +413,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		deps.holdDeadline = hold.Deadline
 	}
 	handed := newKeptHandovers()
+	placed := newOwnerLanes(deps, sender, chains)
 	stopped := false
 	var inflight []*chain
 	// parked are the chains whose next send waits for a topic send that has no answer yet
@@ -478,6 +506,17 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			launchAhead(c)
 			return
 		}
+		sender := sender
+		if send.dest.lane != nil {
+			err := placed.place(ctx, c, window)
+			send = c.sends[c.next]
+			if err != nil || send.state == skipped {
+				send.answer = failedAnswer(err)
+				inflight = append(inflight, c)
+				return
+			}
+			sender = send.reading.window
+		}
 		if issued, outcome := issueRun(ctx, deps, sender, c, window); issued {
 			if outcome != nil {
 				outcomes = append(outcomes, outcome)
@@ -520,8 +559,8 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		inflight = append(inflight, c)
 	}
 	// unpark takes on each parked chain whose topic send has its answer: on to its send when the
-	// topic send reached the topic family or was refused for good, and to its end when it failed or
-	// was held back, its sends held back by the event whose failed send stopped it, the topic send's
+	// topic send reached the topic family or was refused for good, and to its end when it failed,
+	// waits or was held back, its sends held back by the event whose send stopped it, the topic send's
 	// own or the one that held it back. A batch that stopped makes no further send, so a parked
 	// chain then ends with its sends unsent: its next send waits for a topic send, so it was never
 	// launched ahead (launchAhead). The answer that ran it may also be the topic send an intent
@@ -537,7 +576,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 				finish(c)
 			case after.passed():
 				issue(c)
-			case after.state == failed:
+			case after.state == failed, after.state == waiting:
 				holdRest(c, after.event)
 			case after.state == held:
 				holdRest(c, after.heldBy)
@@ -572,7 +611,8 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		inflight = append(inflight[:index], inflight[index+1:]...)
 		send := c.sends[c.next]
 		send.err = err
-		send.fenced = errors.Is(err, bus.ErrWindowDeadline) || errors.Is(err, errIntentFenced)
+		expired := placed.expired(send, err)
+		send.fenced = !expired && errors.Is(err, bus.ErrWindowDeadline) || errors.Is(err, errIntentFenced)
 		if send.batched {
 			send.handedOff = busHandedOff(err)
 		}
@@ -582,8 +622,15 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		if errors.Is(err, errIntentSettledUnsent) {
 			err = nil
 		}
-		if send.batched && errors.Is(err, bus.ErrBatchStopped) {
+		again := send.batched && errors.Is(err, bus.ErrBatchStopped)
+		if expired {
+			send.expiries++
+			again = send.expiries < visibilityReadings
+		}
+		if send.batched && (again || expired) {
 			c.stopRun()
+		}
+		if again {
 			issue(c)
 			return
 		}
@@ -595,6 +642,8 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		windowCause := errors.Is(err, bus.ErrWindowStopped) || errors.Is(err, bus.ErrWindowDeadline) ||
 			errors.Is(err, bus.ErrUnavailable)
 		switch {
+		case expired, errors.Is(err, errWakeSourceHidden):
+			send.state = waiting
 		case !busHandedOff(err) && windowCause:
 			if unreachable {
 				deps.countPublishFailure("failed")
@@ -604,11 +653,17 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			stopped = stopped || send.fenced || send.connection
 		case errors.Is(err, bus.ErrWindowStopped), lostToContextEnd(ctx, err):
 			send.state = lost
+		case errors.Is(err, errVisibilityUnread):
+			deps.countPublishFailure("failed")
+			deps.log().Error("dispatch outbox: the visibility of an event's project is not known, so the event waits",
+				"event_id", send.event.event.ID, "topic", send.dest.subject, "error", err)
+			send.state = waiting
 		case send.state == skipped, send.state == waiting:
-			// D4 decided this copy before any send was made: skipped, the mention having
-			// delivered the comment to that session, or waiting for a mention still being sent
-			// (issue, decidePostIntentCopy). There is no answer to read, the state is settled
-			// already, and the chain is taken on from there.
+			// Decided before any send was made: by D4 skipped, the mention having delivered the
+			// comment to that session, or waiting for a mention still being sent (issue,
+			// decidePostIntentCopy); or skipped, a private project's one copy of the issue event
+			// having gone out already (ownerLanes.place). There is no answer to read, the state is
+			// settled already, and the chain is taken on from there.
 		case errors.Is(err, errIntentLeftToLaterRelease):
 			send.state = waiting
 		case err == nil:
@@ -718,7 +773,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			continue
 		}
 		if ctx.Err() != nil {
-			stopPass(chains, inflight, sender)
+			stopPass(chains, inflight, placed.stop)
 			for len(inflight) > 0 {
 				received(0, answerAtStop(inflight[0]))
 			}
@@ -754,7 +809,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			}
 		}
 	}
-	sender.Stop()
+	placed.stop()
 	for _, outcome := range outcomes {
 		answered := <-outcome
 		deps.countWindow(answered)

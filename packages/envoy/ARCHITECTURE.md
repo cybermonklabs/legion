@@ -521,6 +521,30 @@ The three share one module, which pins their dependency versions, and one image;
   Capability advice keeps each planned write's limited-token refusal before target resolution, so a denied limited credential learns no hidden target.
   Deploy recorder grants still bind its verified service and session to a repository/program pair, with a refusal distinct from route admission.
 
+- The outbox decides the lane of each owner subject and dependency wake when the send leaves, by one reading of the projects' visibility and newest switch (`access.ReadPrivacy`, `ownerLanes`).
+  That reading is made after the batch was read and serves sends for 5 seconds.
+  Each reading has a bus window of its own, which writes nothing past those 5 seconds; the outbox then reads again, and an event whose readings expire three times waits with no attempt counted.
+  So a send can still go out in public up to 5 seconds after its project turned private.
+  The bound does not hold for bytes that a stopped process or a blocked connection keeps between the bus's last check and the wire.
+  A project whose visibility disagrees with its newest switch takes the private subject.
+  An event with no stored project, or whose project's visibility cannot be read, waits and is tried again, never sent in public.
+
+- The outbox sends a Legion plan or step record on exactly one record subject: the public record subject for a public project, its private form for a private one.
+  NATS cannot require a private wrapper's project token to equal the event subject's project token, so the outbox and readers enforce that equality.
+  An issue event of a public project goes out on two subjects, `notifications.dispatch.issue.<KEY>.<type>` and `notifications.dispatch.issue.<PROJECT>.<KEY>.<type>`.
+  A project event and a document event of a public project go out on one, `notifications.dispatch.project.<PROJECT>.<type>` and `notifications.dispatch.document.<PROJECT>.<slug>.<type>`.
+  Each of these events of a private project goes out once, on the project-keyed subject after `private.<PROJECT>.`, with no public copy.
+  Its message id is the one that public subject has, so a retry after a visibility change is dropped as a repeat where that copy is stored.
+  A private record keeps a message id of its own.
+  A subject already recorded for an event counts for the other form too, so a change of visibility makes the outbox send no recorded copy again.
+  The owner copies of issue, project and document events carry the reading that chose their subject: `sent_visibility`, and `sent_revision`, the revision of the project's newest switch or 0.
+  Copies to agents and roles, Legion records and dependency wakes carry neither.
+
+- A dependency wake's subject depends on the target's project alone.
+  A wake whose source event is of a project that takes the private lane goes to no issue of another project.
+  The plan of a batch and the send use one decision (`visibilityReading.decide`): the plan leaves such a wake out, and one planned before its source turned private waits at the send and is left out of the next plan.
+  A wake that was left out is owed to nobody, so it does not go out when the source project turns public again.
+
 - Dispatch sends each `controller.feed` copy only to the project's controller role.
   It publishes no copy on an owner topic, issue route or follower's subject.
   A feed waits in Dispatch's outbox for a live holder, without taking a copy on the role's expiring kept lane.
@@ -886,7 +910,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Go code tells a per-session form and its session only through `contracts.PerSessionFormOf`; a statement or configuration that reads one builds its pattern from the form's native prefix, or a test holds its literal to that prefix.
   Dispatch reads a name it recorded, on whichever form, through `subjectnames`, the one place that joins these two rules.
   It reads a role's topic by its claim key (`contracts.RoleClaimOf`), as the listener's role lanes read it, so the old-form twin of a free-form role under a project is another role.
-  It keeps an issue's old and project names as two names, because Dispatch publishes an issue's event under both and the stream stores both copies.
+  It keeps an issue's old and project names as two names, because Dispatch publishes a public project's issue event under both and the stream stores both copies.
+  It reads a private project's issue, project or document event, which has one subject, by that subject's public form.
   A session's answers bind an exact list: the session's old form, and its agent subject and Dispatch's own form, each under `_` and under each project Dispatch holds, because an index on the recorded names matches no wildcard.
 
 - A read of a session's own mail from the middle of the log names one subject in full, never a wildcard: the reader first lists the subjects that hold a message (`bus.Client.StoredSubjects`).

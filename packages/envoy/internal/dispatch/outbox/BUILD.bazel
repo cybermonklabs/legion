@@ -28,6 +28,33 @@ ALONE = [
 # with those files, so an edit there runs this test again, not outbox_test.
 EXPECTS_REPLY = ["TestNoDispatchServerPathWritesExpectsReplyFalse"]
 
+# The choice between a project's public subjects and its private channel, made as each send leaves.
+# keep
+PRIVATE_LANE = [
+    "TestABatchUnderAFreshReadingMayFinishInPublicAndTheNextEventIsPrivateFromTheFirstOn",
+    "TestACopyBehindAnEventOfAnUnknownProjectIsHeldWithIt",
+    "TestAHeldBatchTakesTheLaneOfItsProjectWhenEachSendLeaves",
+    "TestAQueuedEventTakesTheLaneAndTheStampOfItsProjectAtTheSend",
+    "TestASendWhoseReadingEndsBeforeTheBussLastCheckIsDecidedAgain",
+    "TestASendWhoseReadingsKeepExpiringWaitsWithNoAttemptCounted",
+    "TestAStampedCopyKeepsItsFrame",
+    "TestEachReadingGivesAnIssueEventTheSubjectsOfItsLane",
+]
+
+# What reaches the readers of a private project and nobody else, wakes and retries included.
+# keep
+PRIVATE_CHANNEL = [
+    "TestAPrivateProjectsEventsReachItsOwnReadersAlone",
+    "TestARetryAfterItsProjectTurnsPrivateStoresNoFurtherCopy",
+    "TestAWakeTakesTheLaneOfItsTargetsProject",
+    "TestAWakeWhoseSourceTurnsPrivateBeforeItLeavesReachesNobodyOutsideItsProject",
+    "TestAnIssueEventRetriedAfterItsProjectsVisibilityChangesIsStoredOnceMoreOnlyForAFollowerItMissed",
+    "TestPrivateIssueEventsReachOnlyTheirAuthorizedReaderAfterPublishDenial",
+    "TestPrivateIssueFastBatchAndSingleRetryKeepOneStoredIdentity",
+    "TestPrivateRecordSubjectsJoinTheOwnersTopicFamily",
+    "TestPrivateRecordSubjectsRespectProjectGrants",
+]
+
 go_library(
     name = "outbox",
     srcs = [
@@ -59,6 +86,7 @@ go_library(
         "role_undelivered_comment.go",
         "role_undelivered_notes.go",
         "send_answer.go",
+        "send_lane.go",
         "send_time.go",
         "stand_in.go",
         "stop_pass.go",
@@ -73,6 +101,7 @@ go_library(
         "//packages/envoy/eventline",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/events",
@@ -163,6 +192,8 @@ go_test(
         "owner_lane_test.go",
         "payload_decode_test.go",
         "prior_sends_test.go",
+        "private_issue_test.go",
+        "private_record_test.go",
         "publisher_claimant_credits_test.go",
         "publisher_claimant_test.go",
         "publisher_comment_recipients_test.go",
@@ -200,6 +231,7 @@ go_test(
         "role_window_unchanged_test.go",
         "route_change_test.go",
         "scan_nats_lost_record_error_test.go",
+        "send_lane_test.go",
         "send_time_test.go",
         "session_answers_test.go",
         "silent_probe_test.go",
@@ -216,11 +248,13 @@ go_test(
         "window_test.go",
         "write_recipients_test.go",
     ],
-    # Every test but the rows that run alone (ALONE), which outbox_alone_test runs, and the reader
-    # of the contracts (EXPECTS_REPLY), which outbox_expects_reply_test runs.
+    # Every test but the rows that run alone (ALONE), which outbox_alone_test runs, the reader of
+    # the contracts (EXPECTS_REPLY), which outbox_expects_reply_test runs, and the tests of private
+    # projects (PRIVATE_LANE, PRIVATE_CHANNEL), which outbox_private_lane_test and
+    # outbox_private_channel_test run.
     args = [
         "-test.skip",
-        anchored(ALONE + EXPECTS_REPLY),
+        anchored(ALONE + EXPECTS_REPLY + PRIVATE_CHANNEL + PRIVATE_LANE),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/outbox/outbox_test.tsv",
     data = [
@@ -272,6 +306,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/subjectnames",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/explaintest",
@@ -288,6 +323,7 @@ go_test(
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/lockwaittest",
+        "//packages/envoy/natsgrant",
         "//packages/envoy/poolguard",
         "//packages/envoy/relaywire",  # keep
         "//packages/envoy/roleresolution",  # keep
@@ -339,6 +375,32 @@ go_test_part(
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/outbox/outbox_expects_reply_test.tsv",
     data = ["//packages/contracts:files_src_dispatch_apiany_ts"],
     services = [],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "outbox_private_lane_test",
+    size = "small",
+    of = "outbox_test",
+    args = [
+        "-test.run",
+        anchored(PRIVATE_LANE),
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "outbox_private_channel_test",
+    size = "small",
+    of = "outbox_test",
+    args = [
+        "-test.run",
+        anchored(PRIVATE_CHANNEL),
+    ],
+    deadline = 60,
     shared = True,
 )
 

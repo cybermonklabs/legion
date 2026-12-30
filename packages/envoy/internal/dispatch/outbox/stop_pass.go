@@ -4,14 +4,14 @@ import "github.com/sjawhar/envoy/internal/bus"
 
 // stopPass stops a pass of sendChains once its ctx ended. It reads, without waiting, the answer of
 // each relay launched ahead and of each chain in inflight whose current send is a relay, then stops
-// the window (bus.Sender.Stop), then waits for the answer of each send of a chain in inflight that
-// is no relay - its current send and each later send of its run. The stopped window has given the
-// answer of a window send by then; its stop does not reach a send through the role service, which
-// answers because ctx ended (rolesend.Sender). It then waits for each relay launched ahead whose
-// answer was not in to end, dropping that answer. Once it returns, the current send of every chain
-// in inflight and each send of that chain issued behind it hold their answers, so sendChains
-// settles them without waiting.
-func stopPass(chains, inflight []*chain, sender bus.Sender) {
+// the pass's windows (stopWindows, bus.Sender.Stop), then waits for the answer of each send of a
+// chain in inflight that is no relay - its current send and each later send of its run. Each
+// stopped window has given the answer of a window send by then; its stop does not reach a send
+// through the role service, which answers because ctx ended (rolesend.Sender). It then waits for
+// each relay launched ahead whose answer was not in to end, dropping that answer. Once it returns,
+// the current send of every chain in inflight and each send of that chain issued behind it hold
+// their answers, so sendChains settles them without waiting.
+func stopPass(chains, inflight []*chain, stopWindows func()) {
 	var running []<-chan error
 	for _, c := range chains {
 		for _, send := range c.sends {
@@ -28,7 +28,7 @@ func stopPass(chains, inflight []*chain, sender bus.Sender) {
 			takeAnswer(send)
 		}
 	}
-	sender.Stop()
+	stopWindows()
 	for _, c := range inflight {
 		for k := c.next; k < len(c.sends) && (k == c.next || c.sends[k].batched); k++ {
 			if send := c.sends[k]; send.dest.intent == nil {

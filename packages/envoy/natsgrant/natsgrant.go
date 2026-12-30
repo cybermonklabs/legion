@@ -566,7 +566,11 @@ func DispatchOutboxInbox(machineID string) string {
 // Its publish deny is the listener grant's with Dispatch's lane (dispatchLane), the CI lane
 // (ciLane), GitHub's lane (githubLane) and both stream barriers taken off, then the listener's
 // resume lane (resumeLane), which is all it denies. It allows Dispatch's lane, since
-// envoy-dispatch's outbox publishes every event there as this user.
+// envoy-dispatch's outbox publishes every event of a public project there as this user. It is also
+// the one grant that allows the four lanes on which the outbox publishes a private project's
+// events: its issue, project and document events and its records, each on the public subject with
+// the project's private prefix before it. A hub that does not hold these four allows refuses each
+// such publish, and the outbox keeps the event and tries it again.
 //
 // The auth service issues this grant, and a hub renders it, with the protected families' denies
 // (FamilyDeny), which refuse both barriers. A deployment's pin rule compares this function's output
@@ -599,7 +603,9 @@ func Dispatch(machineID string) Permissions {
 	listener := publishing(listenerGrant(machineID), dispatchLane, ciLane, bus.NotificationsHoldBarrier, bus.MailboxHoldBarrier)
 	listener = publishing(listener, githubLane)
 	publish := listener.Publish
+	publish = append(publish, contracts.PrivateDispatchIssueSubjects, contracts.PrivateDispatchProjectSubjects, contracts.PrivateDispatchDocumentSubjects)
 	publish = append(publish, bus.DirectSendOriginSubject)
+	publish = append(publish, contracts.PrivateSubject("*", contracts.DispatchRecordTopicPrefix+">"))
 	for _, durable := range DispatchDurables() {
 		publish = append(publish,
 			jsAPI+"CONSUMER.INFO."+bus.Stream+"."+durable,

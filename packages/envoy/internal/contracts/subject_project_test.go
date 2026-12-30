@@ -9,6 +9,21 @@ import (
 )
 
 type subjectProjectFixture struct {
+	PrivateSubjects []struct {
+		Subject string `json:"subject"`
+		Project string `json:"project"`
+		Public  string `json:"public"`
+	} `json:"privateSubjects"`
+	RecordSubjects []struct {
+		Subject string `json:"subject"`
+		Project string `json:"project"`
+		Issue   string `json:"issue"`
+		Type    string `json:"type"`
+	} `json:"recordSubjects"`
+	PrivateRecordFilters []struct {
+		Topic  string `json:"topic"`
+		Filter string `json:"filter"`
+	} `json:"privateRecordFilters"`
 	Families []string `json:"families"`
 	Builders []struct {
 		Fn   string   `json:"fn"`
@@ -298,6 +313,45 @@ func TestATopicsFormsAreItselfAndItsOtherForm(t *testing.T) {
 	}
 }
 
+func TestAppendTopicTwinAppendsTheOtherFormOrNothing(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ topic, appended string }{
+		{"notifications.dispatch.issue.INFRA-12.>", "notifications.dispatch.issue.INFRA.INFRA-12.>"},
+		{"notifications.dispatch.issue.INFRA.INFRA-12.>", "notifications.dispatch.issue.INFRA-12.>"},
+		{"notifications.agent.ses_a", "notifications.agent.*.ses_a"},
+		{"notifications.agent.INFRA.ses_a", "notifications.agent.ses_a"},
+		{"notifications.role.legion-infra-architect", "notifications.role.INFRA.legion-infra-architect"},
+		{"notifications.envoy.exceptions.notifications.dispatch.issue.INFRA-12.>", "notifications.envoy.exceptions.notifications.dispatch.issue.INFRA.INFRA-12.>"},
+		{"notifications.envoy.exceptions.notifications.dispatch.issue.INFRA.INFRA-12.>", "notifications.envoy.exceptions.notifications.dispatch.issue.INFRA-12.>"},
+		{"notifications.envoy.exceptions.notifications.github.o.r.push", ""},
+		{"notifications.envoy.kept.role.legion-infra-architect", "notifications.envoy.kept.role.INFRA.legion-infra-architect"},
+		{"notifications.envoy.kept.role.INFRA.legion-infra-architect", "notifications.envoy.kept.role.legion-infra-architect"},
+		{"notifications.envoy.kept.cursor.reviewer", "notifications.envoy.kept.cursor._.reviewer"},
+		{"notifications.envoy.kept.daemon.INFRA.reviewer", ""},
+		{"notifications.dispatch.issue.*.INFRA-12.>", ""},
+	} {
+		requireAppends(t, "AppendTopicTwin", AppendTopicTwin, row.topic, row.appended)
+	}
+}
+
+func TestAppendTopicTwinAppendsTheSecondOfTheTopicsForms(t *testing.T) {
+	t.Parallel()
+	fixture := readSubjectProjectFixture(t)
+	var topics []string
+	for _, row := range fixture.CanonicalTopic {
+		topics = append(topics, row.Topic, row.Canonical)
+	}
+	for _, row := range fixture.LegacyTwin {
+		topics = append(topics, row.Canonical)
+	}
+	for _, row := range fixture.TopicForms {
+		topics = append(topics, row.Topic)
+	}
+	for _, topic := range topics {
+		requireAppends(t, "AppendTopicTwin", AppendTopicTwin, topic, strings.Join(TopicForms(topic)[1:], " and "))
+	}
+}
+
 func TestARoleClaimIsKeyedByItsBareNameUnlessItsProjectDiffers(t *testing.T) {
 	t.Parallel()
 	for _, row := range readSubjectProjectFixture(t).RoleClaimKey {
@@ -351,6 +405,44 @@ func TestEverySubjectProjectFamilyIsAPrefixAndWildcardOrALiteralSubject(t *testi
 			t.Errorf("family %q is not a literal prefix followed by .>", family)
 		case strings.ContainsAny(prefix, "*>") || strings.Contains(family, ".."):
 			t.Errorf("family %q holds a wildcard or an empty token before its end", family)
+		}
+	}
+}
+
+func TestPrivateRecordSubjectContracts(t *testing.T) {
+	t.Parallel()
+	fixture := readSubjectProjectFixture(t)
+	for _, row := range fixture.PrivateSubjects {
+		project, subject, ok := SplitPrivate(row.Subject)
+		if project != row.Project || subject != row.Public || ok != (row.Project != "") {
+			t.Errorf("SplitPrivate(%q) = %q, %q, %v; want %q, %q", row.Subject, project, subject, ok, row.Project, row.Public)
+		}
+		want := row.Public
+		if want == "" {
+			want = row.Subject
+		}
+		if got := PublicForm(row.Subject); got != want {
+			t.Errorf("PublicForm(%q) = %q, want %q", row.Subject, got, want)
+		}
+		if got := TopicForms(row.Subject); !slices.Equal(got, []string{row.Subject}) {
+			t.Errorf("private routing became a topic synonym: %q", got)
+		}
+		if row.Project != "" && PrivateSubject(row.Project, row.Public) != row.Subject {
+			t.Errorf("PrivateSubject(%q, %q) did not rebuild %q", row.Project, row.Public, row.Subject)
+		}
+	}
+	for _, row := range fixture.RecordSubjects {
+		project, issue, typ, ok := DispatchRecordSubjectParts(row.Subject)
+		if project != row.Project || issue != row.Issue || typ != row.Type || ok != (row.Project != "") {
+			t.Errorf("DispatchRecordSubjectParts(%q) = %q, %q, %q, %v; want %q, %q, %q", row.Subject, project, issue, typ, ok, row.Project, row.Issue, row.Type)
+		}
+	}
+	for _, row := range fixture.PrivateRecordFilters {
+		records := slices.DeleteFunc(PrivateDispatchFilters(row.Topic), func(filter string) bool {
+			return !strings.Contains(filter, "."+DispatchRecordTopicPrefix)
+		})
+		if got := strings.Join(records, " and "); got != row.Filter {
+			t.Errorf("the record filters of %q are %q, want %q", row.Topic, got, row.Filter)
 		}
 	}
 }

@@ -79,6 +79,13 @@ func AssertTaskDependencyReceipts(t *testing.T, tour *RouteTour, js natsgo.JetSt
 	wants := make(map[string]string, len(recipients))
 	for key, project := range recipients {
 		topic := contracts.DispatchIssueSubject(project, key, kind)
+		var targetVisibility string
+		if err := tour.Database.Pool.QueryRow(t.Context(), `select visibility from projects where key = $1`, project).Scan(&targetVisibility); err != nil {
+			t.Fatal(err)
+		}
+		if targetVisibility == model.ProjectPrivate {
+			topic = contracts.PrivateSubject(project, topic)
+		}
 		wants[topic] = key
 	}
 	stream, err := js.StreamInfo(bus.Stream)
