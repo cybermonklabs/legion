@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
@@ -24,7 +25,7 @@ const deliverySweepBatch = 100
 
 const deliverySweepWorkers = 4
 
-func (s *server) sweepBatchSize() int { return cmp.Or(s.sweepBatch, deliverySweepBatch) }
+func (s *server) sweepBatchSize() int { return cmp.Or(s.SweepBatch, deliverySweepBatch) }
 
 const (
 	undeliverableDocumentGone = "not sent: the document is gone"
@@ -32,9 +33,10 @@ const (
 )
 
 var (
-	owedCommentAttempt       = `d.state = 'pending' and ` + model.OwedMentionAttemptSQL("d")
+	owedCommentAttempt = `d.state = 'pending' and ` + model.OwedMentionAttemptSQL("d") +
+		` and not ` + model.LaterReleaseCommentAttemptSQL("d")
 	supersededCommentAttempt = `d.state = 'pending' and ` + model.DeliveryClaimFreeSQL +
-		` and ` + model.MentionAttemptDeliveredLaterSQL("d")
+		` and ` + model.MentionAttemptDeliveredLaterSQL("d") + ` and not ` + model.LaterReleaseCommentAttemptSQL("d")
 	commentAttemptMentionGone = `not exists (
 		select 1 from comment_mentions cm where cm.comment_id = d.comment_id and cm.target = d.target
 	)`
@@ -51,12 +53,12 @@ func (s *server) settleOwedDeliveries(ctx context.Context) error {
 	if sweepStopped(ctx) {
 		return nil
 	}
-	if s.deps.Envoy == nil {
+	if s.Deps.Envoy == nil {
 		s.resumeStoppedDefinitions(ctx)
 		return nil
 	}
-	s.detached.Begin(1)
-	defer s.detached.Done()
+	s.Detached.Begin(1)
+	defer s.Detached.Done()
 	if err := s.settleLapsedSideQuestions(ctx); err != nil {
 		return sweepPassError(ctx, err)
 	}
@@ -132,13 +134,13 @@ func (s *server) owedSideQuestions(ctx context.Context) ([]string, error) {
 	if sweepStopped(ctx) {
 		return nil, nil
 	}
-	rows, err := s.deps.Store.Pool.Query(ctx, `
+	rows, err := s.Deps.Store.Pool.Query(ctx, `
 		select id::text from definitions
 		where agent_answer is null and `+sideQuestionClaimable+`
 		  and created_at < now() - $1::interval and created_at + $2::interval > now()
 		order by created_at
 		limit $4
-	`, intervalOf(dispatchenvoy.CallWindow), intervalOf(sideQuestionWait), intervalOf(sideQuestionClaimBound), s.sweepBatchSize())
+	`, core.IntervalOf(dispatchenvoy.CallWindow), core.IntervalOf(core.SideQuestionWait), core.IntervalOf(sideQuestionClaimBound), s.sweepBatchSize())
 	if err != nil {
 		return nil, fmt.Errorf("read the owed side questions: %w", err)
 	}
@@ -203,7 +205,7 @@ func (s *server) settleSupersededMentions(ctx context.Context) error {
 		}
 	}()
 	for !sweepStopped(ctx) {
-		rows, err := s.deps.Store.Pool.Query(ctx, `
+		rows, err := s.Deps.Store.Pool.Query(ctx, `
 			select `+inboxsql.CommentDeliveryColumns+`
 			from comment_deliveries d
 			where `+supersededCommentAttempt+`
@@ -214,7 +216,7 @@ func (s *server) settleSupersededMentions(ctx context.Context) error {
 			return fmt.Errorf("read the superseded comment mention attempts: %w", err)
 		}
 		overtaken, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.CommentDelivery, error) {
-			return scanCommentDelivery(row)
+			return core.ScanCommentDelivery(row)
 		})
 		if err != nil {
 			return fmt.Errorf("read the superseded comment mention attempts: %w", err)
@@ -250,7 +252,7 @@ func (s *server) settleSupersededMention(ctx context.Context, attempt model.Comm
 	if sweepStopped(ctx) {
 		return false, errSweepCutoff
 	}
-	comment, err := s.loadComment(ctx, s.deps.Store.Pool, attempt.CommentID)
+	comment, err := s.LoadComment(ctx, s.Deps.Store.Pool, attempt.CommentID)
 	if err != nil {
 		return false, err
 	}
@@ -272,14 +274,14 @@ func (s *server) settleLapsedSideQuestions(ctx context.Context) error {
 		}
 	}()
 	for !sweepStopped(ctx) {
-		settled, err := s.deps.Store.Pool.Exec(ctx, `
+		settled, err := s.Deps.Store.Pool.Exec(ctx, `
 			update definitions set `+settleUnsentSideQuestionSet+`
 			where `+lapsedSideQuestion+` and id in (
 				select id from definitions
 				where `+lapsedSideQuestion+`
 				order by created_at
 				limit $2
-			)`, intervalOf(sideQuestionWait), s.sweepBatchSize(), intervalOf(sideQuestionClaimBound))
+			)`, core.IntervalOf(core.SideQuestionWait), s.sweepBatchSize(), core.IntervalOf(sideQuestionClaimBound))
 		if err != nil {
 			return fmt.Errorf("settle the side questions nothing sends any more: %w", err)
 		}
@@ -295,7 +297,7 @@ func (s *server) undeliverableDeliveries(ctx context.Context) ([]undeliverableAt
 	if sweepStopped(ctx) {
 		return nil, false, nil
 	}
-	rows, err := s.deps.Store.Pool.Query(ctx, `
+	rows, err := s.Deps.Store.Pool.Query(ctx, `
 		select d.comment_id::text, d.target, d.attempt, `+commentAttemptMentionGone+`
 		from comment_deliveries d
 		where `+owedCommentAttempt+`
@@ -328,7 +330,7 @@ func (s *server) settleUndeliverableMention(ctx context.Context, undeliverable u
 	if sweepStopped(ctx) {
 		return false, errSweepCutoff
 	}
-	comment, err := s.loadComment(ctx, s.deps.Store.Pool, undeliverable.commentID)
+	comment, err := s.LoadComment(ctx, s.Deps.Store.Pool, undeliverable.commentID)
 	if err != nil {
 		return false, err
 	}
@@ -337,13 +339,14 @@ func (s *server) settleUndeliverableMention(ctx context.Context, undeliverable u
 		return false, err
 	}
 	defer tx.Rollback(ctx)
-	if err := s.deps.Events.LockOwners(ctx, tx, commentDeliveryReceipt(comment, comment.Author,
+	if err := s.Deps.Events.LockOwners(ctx, tx, commentDeliveryReceipt(comment, comment.Author,
 		model.CommentDelivery{Target: undeliverable.target, Attempt: undeliverable.attempt})); err != nil {
 		return false, err
 	}
-	failed, err := scanCommentDelivery(tx.QueryRow(ctx, `
+	failed, err := core.ScanCommentDelivery(tx.QueryRow(ctx, `
 		update comment_deliveries d set state = 'failed', error = $4, claimed_at = now()
 		where d.comment_id = $1 and d.target = $2 and d.attempt = $3 and d.state = 'pending' and `+model.DeliveryClaimFreeSQL+`
+		  and not `+model.LaterReleaseCommentAttemptSQL("d")+`
 		  and (`+commentAttemptMentionGone+` or `+commentAttemptDocumentGone+`)
 		returning `+inboxsql.CommentDeliveryColumns,
 		comment.ID, undeliverable.target, undeliverable.attempt, undeliverable.cause))
@@ -353,26 +356,26 @@ func (s *server) settleUndeliverableMention(ctx context.Context, undeliverable u
 	if err != nil {
 		return false, err
 	}
-	receipt, err := s.appendEvent(ctx, tx, commentDeliveryReceipt(comment, comment.Author, failed))
+	receipt, err := s.AppendEvent(ctx, tx, commentDeliveryReceipt(comment, comment.Author, failed))
 	if err != nil {
 		return false, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, err
 	}
-	s.publish(ctx, receipt)
+	s.Publish(ctx, receipt)
 	return true, nil
 }
 
 func (s *server) beginDeliverySettlement(ctx context.Context) (pgx.Tx, error) {
 	cutoff := sweepCutoffFrom(ctx)
 	if cutoff.clock == nil {
-		return s.begin(ctx)
+		return s.Begin(ctx)
 	}
 	if sweepStopped(ctx) {
 		return nil, errSweepCutoff
 	}
-	tx, err := s.begin(ctx)
+	tx, err := s.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -426,7 +429,7 @@ func (t *settlementTx) Query(ctx context.Context, sql string, args ...any) (pgx.
 
 func (t *settlementTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	if err := t.before(ctx); err != nil {
-		return refusedRow{err: err}
+		return core.RefusedRow{Err: err}
 	}
 	return t.Tx.QueryRow(ctx, sql, args...)
 }
@@ -499,7 +502,7 @@ func (b *settlementBatch) Query() (pgx.Rows, error) {
 func (b *settlementBatch) QueryRow() pgx.Row {
 	part, err := b.next()
 	if err != nil {
-		return refusedRow{err: err}
+		return core.RefusedRow{Err: err}
 	}
 	return part.QueryRow()
 }
