@@ -317,10 +317,13 @@ A fenced CronJob in the deployment repository dumps production's `dispatch` data
 `cluster.sh --help`), scrubs private text, renames private project keys (recorded renamed in *copy.json*), and ranks source and copy;
 each replica holds its own workflow plans and runs. *copy.json* records the dump, restore start, multiple and its rule, and ready time.
 On an unrestored database outside the pod, `--recovery-point` and `--build-start` supply the snapshot and build start;
-`start --reuse-copy` restarts a finished copy.
+`start --reuse-copy` restarts a finished copy, given the `--private-projects` that it was scrubbed with.
 Before its scrub's first write, a copy records digests of the scrub's code and rules, its seed and its `--private-projects`.
 A resumed or reused copy whose scrub left no such record, or was made with others, is refused: restore the dump afresh and copy it under a new copy id.
-Any change to the scrub's code or kept words, other than to a comment, makes earlier copies refuse; `start --reuse-copy` names no private projects, so it compares the rules and the seed alone.
+Any change to the scrub's code, paused triggers or kept words, other than to a comment, makes earlier copies refuse.
+The digests cover neither what the scrub calls in Dispatch's own packages, above all the document reader, nor the migrations, whose check and enum words the scrub keeps.
+Before another image reuses a copy, compare both between the two commits; where they differ in what the scrub uses, restore the dump afresh and scrub it again.
+The copy records no private project's key, so each command that starts one again (`start`, `tenfold`, `shape` and `failover` with `--reuse-copy`) takes the list from its caller and refuses a copy that another list scrubbed.
 A database that holds one copy's census refuses every other copy id before it applies a migration or changes a row, since a second would move the times again and lose what the first recorded of the indexes and constraints it dropped.
 Go on with the copy id that the refusal names, or restore the dump afresh and copy it under a new one; a restore that no copy has counted takes any id.
 After migrations, before its census or any scrub or multiply step, every copy checks the live table and column catalog against its rules.
@@ -402,7 +405,8 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
    `run-job` prints `tenfold`'s manifest.
    Its ConfigMap holds local inputs and stand-in sample fields that `loadgen sample-filter` keeps and the stand-in reads.
    Submit it with `kubectl create -f`: `kubectl apply` also copies the object into an annotation, which a day's mix takes past 256 KiB.
-   `tenfold` runs `up`, `restore`, `copy`, `replay-mix` and `down`, on Cloud SQL too ([shapes](cloudsql-shapes.md)), where `--recovery-point` and `--build-start`, or `--reuse-copy`, may replace the restore; `--seed` swaps in synthetic data.
+   `tenfold` runs `up`, `restore`, `copy`, `replay-mix` and `down`, on Cloud SQL too ([shapes](cloudsql-shapes.md)), where `--recovery-point` and `--build-start`, or `--reuse-copy`, may replace the restore (each beside `--private-projects`); `--seed` swaps in synthetic data.
+   `--private-projects none` says that no project is private beyond those that the restored database marks private, which the copy finds by itself, and that you checked that none was switched to private since the recovery point; for one that was, restore from a newer recovery point, since `run-job` refuses a key.
    `<up's flags>` here stand for up's flags and the stub embedder's:
    `--embed-sample FILE` or `--embed-no-record WHY --stub-embed-latency D`, and `--stub-embed-documents-latency D`.
    Set the rate from `loadgen replay-plan -source mix`: `tenfold.rate_multiple` reaches 3,340 offered requests/s in `tenfold.hour`, rounded up to one decimal.
@@ -416,7 +420,7 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
      --active-deadline-seconds "$deadline_seconds" -- \
      tenfold --namespace dispatch-scratch <up's flags> --github-fake "$fake" --webhook-rates "$rates" \
      --file-store-no-record "$file_store_why" --legion-sample "$legion_sample" \
-     --dump-bucket "$dump_bucket" --dump-prefix "$dump_prefix" --private-projects "$private_keys" \
+     --dump-bucket "$dump_bucket" --dump-prefix "$dump_prefix" --private-projects none \
      --mix "$mix_file" --rate-multiple "$rate_multiple" --session-multiple "$rate_multiple" --mix-hour peak --duration 1h \
      --ci-backfill-commit "$backfill_commit" --ci-backfill-image "$backfill_image" \
      > "$job_manifest"
@@ -583,7 +587,7 @@ You give these inputs:
 
 | Input | Flag |
 | --- | --- |
-| A scratch instance that holds a finished copy, such as one that a [shape](cloudsql-shapes.md) run left with `--keep-instance`, and the *copy.json* of that copy | `--instance`, `--reuse-copy` |
+| A scratch instance that holds a finished copy, such as one that a [shape](cloudsql-shapes.md) run left with `--keep-instance`, the *copy.json* of that copy, and `none`, or the keys that the copy's own `--private-projects` named | `--instance`, `--reuse-copy`, `--private-projects` |
 | The prefix of scratch instances' names, and production's database address, which is refused | `--instance-prefix`, `--prod-address` |
 | The deployment's scratch-instance tool | `--tool-configmap`, `--tool-key`, `--scratch-sql-image` |
 | The name part of the clone made before the load, and when the sweeper deletes it | `--earlier-part`, `--delete-after` |
@@ -605,7 +609,7 @@ So the copy must hold no private project, as for every replay without `--probe`;
 
    ```bash
    packages/envoy/loadtest/cluster/cluster.sh failover --namespace "$test_namespace" \
-     --instance "$instance" --instance-prefix "$scratch_prefix" --prod-address "$production_address" --reuse-copy "$copy_json" \
+     --instance "$instance" --instance-prefix "$scratch_prefix" --prod-address "$production_address" --reuse-copy "$copy_json" --private-projects none \
      --tool-configmap "$tool_configmap" --tool-key "$tool_key" --earlier-part "$part" --delete-after "$delete_after" --keep-earlier \
      --sql-proxy-image "$proxy_image" --sql-proxy-service-account "$proxy_account" --sql-proxy-admin-address "$admin_address" \
      --dispatch-commit "$dispatch_commit" --layout split --api-replicas 3 --worker-replicas 2 \
