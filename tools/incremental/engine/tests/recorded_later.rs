@@ -160,3 +160,25 @@ fn another_process_with_the_number_of_the_recording_is_left_alone() {
     assert!(goes_on, "the other process was ended");
     assert_eq!(end_of(&lines, "one"), "kept");
 }
+
+/// Who asks for a run although a result holds, and sees it fail, is told what becomes of that result.
+#[test]
+fn a_result_that_a_run_without_the_recorder_contradicts() {
+    let scratch = Scratch::new();
+    let units = ["unsteady=fails:test -n \"$INCREMENTAL_MARK\"", "steady=read:a"];
+    // With the recorder the plug-in gets no other variable than these, so the runs beside it get no other either.
+    let same = ["--accept", "plug-in", "--give", "HOME", "--give", "LANG"];
+    let again = |option: &[&str]| run(&scratch, &[&same, option].concat(), &units);
+    let ends = |lines: &[String]| ["unsteady", "steady"].map(|unit| end_of(lines, unit));
+    let (lines, said) = again(&["--watch"]);
+    assert_eq!(ends(&lines), ["ran", "ran"], "{lines:?}\n{said}");
+    let (lines, said) = again(&[]);
+    assert_eq!(ends(&lines), ["kept", "kept"], "{lines:?}\n{said}");
+    let (lines, said) = again(&["--force"]);
+    assert_eq!(ends(&lines), ["failed", "ran"], "{lines:?}\n{said}");
+    let what = "unsteady: it failed with nothing changed since a run that gave a result. That result is not used again";
+    assert_eq!(said.matches("is not used again").count(), 1, "{said}");
+    assert!(said.contains(what), "{said}");
+    let (lines, said) = again(&[]);
+    assert_eq!(ends(&lines), ["failed", "kept"], "{lines:?}\n{said}");
+}

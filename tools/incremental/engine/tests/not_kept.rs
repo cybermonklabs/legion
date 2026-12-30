@@ -545,6 +545,33 @@ fn a_result_after_a_run_that_nobody_recorded_with_the_same_content_that_failed()
     runs_nothing(&scratch, &mut plugin);
 }
 
+/// A result that was withdrawn does not come back by a run that passes and that nobody recorded: only by one that is recorded.
+#[test]
+fn a_withdrawn_result_waits_for_a_run_that_is_recorded() {
+    let scratch = Scratch::new();
+    scratch.write("in", "1");
+    let (fails, is_recorded) = (Cell::new(false), Cell::new(true));
+    let run = |name: &str| {
+        let ended = if fails.get() { Ended::Failed } else { Ended::Done };
+        let complete = if is_recorded.get() { Complete::Yes } else { Complete::No("nobody recorded it".into()) };
+        Ran { ended, complete, ..done(name, vec![Asked::Alone(file("in"))]) }
+    };
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+    runs_then_keeps(&scratch, &mut plugin);
+    fails.set(true);
+    is_recorded.set(false);
+    drive_forced(&scratch, &mut plugin, &["u"]);
+    fails.set(false);
+    for _ in 0..3 {
+        let ends = scratch.drive(&mut plugin);
+        assert!(matches!(ends["u"], End::Ran(..)), "it was kept: {ends:?}");
+    }
+    is_recorded.set(true);
+    let ends = scratch.drive(&mut plugin);
+    assert!(matches!(ends["u"], End::Ran(..)), "it was kept: {ends:?}");
+    runs_nothing(&scratch, &mut plugin);
+}
+
 /// Two runs with the same answers gave different outputs. Where a third one fails, neither of the two is used again.
 #[test]
 fn each_result_with_the_same_answers_as_a_run_that_failed() {
