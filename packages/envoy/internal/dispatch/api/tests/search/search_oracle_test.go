@@ -1405,16 +1405,19 @@ var searchResultsProjects = [2]string{"ANSA", "BETA"}
 
 func newSearchResultsFixture(t *testing.T) searchResultsFixture {
 	t.Helper()
+	started := time.Now()
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{}}
 	for dimension, kind := range searchResultsKinds {
 		vector := make([]float32, embed.Dimension)
 		vector[dimension] = 1
 		embedder.Vectors[kind.word] = vector
 	}
+	embedderReady := time.Since(started)
 	database := storetest.OpenFilled(t, storetest.Filled{Key: searchResultsTemplate, Fill: func(_ context.Context, database *store.Store) error {
 		writeSearchResultsCorpus(t, database, embedder)
 		return nil
 	}})
+	databaseOpened := time.Since(started)
 	fixture := searchResultsFixture{
 		database: database, embedder: embedder, projects: searchResultsProjects,
 		since: searchResultsBase.Add(searchResultsItems/2*time.Minute + 30*time.Second),
@@ -1429,14 +1432,19 @@ func newSearchResultsFixture(t *testing.T) searchResultsFixture {
 		t.Fatalf("read each kind's oldest item: %v", err)
 	}
 	fixture.oldest = map[string]string{"issue": issue, "document": document, "comment": comment, "ask": ask, "message": message}
+	wall := time.Since(started)
+	t.Logf("SEARCH PROFILE joined-fixture wall=%s embedder_setup=%s open_filled=%s read=%s",
+		wall, embedderReady, databaseOpened-embedderReady, wall-databaseOpened)
 	return fixture
 }
 
 func writeSearchResultsCorpus(t *testing.T, database *store.Store, embedder *apitest.FakeEmbedder) {
 	t.Helper()
+	started := time.Now()
 	handler, _, _, stop := testserver.NewStoppableTestServer(t, testserver.TestServerOptions{Store: database, Embedder: embedder})
 	defer stop()
 	apitest.CreateTestProject(t, handler, searchResultsProjects[:]...)
+	projectsReady := time.Since(started)
 	ctx := context.Background()
 	items := []any{searchResultsProjects[0], searchResultsProjects[1], searchResultsBase, searchResultsItems}
 	type corpusStep struct {
@@ -1502,6 +1510,7 @@ func writeSearchResultsCorpus(t *testing.T, database *store.Store, embedder *api
 		})
 		return written.RowsAffected(), err
 	})
+	sourcesWritten := time.Since(started)
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the windows' write: %v", err)
@@ -1542,7 +1551,9 @@ func writeSearchResultsCorpus(t *testing.T, database *store.Store, embedder *api
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the windows' write: %v", err)
 	}
+	embeddingsWritten := time.Since(started)
 	stop()
+	serverStopped := time.Since(started)
 	fillMeaningVectors(t, ctx, database)
 	var copies int64
 	if err := database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors`).Scan(&copies); err != nil {
@@ -1551,7 +1562,11 @@ func writeSearchResultsCorpus(t *testing.T, database *store.Store, embedder *api
 	if copies != 5*searchResultsItems {
 		t.Fatalf("the fill copied %d windows into meaning_vectors, want %d", copies, 5*searchResultsItems)
 	}
+	windowsRebuilt := time.Since(started)
 	apitest.DrainThenAnalyze(t, ctx, database, "analyze")
+	wall := time.Since(started)
+	t.Logf("SEARCH PROFILE joined-fill wall=%s project_setup=%s source_writes=%s embeddings=%s server_stop=%s window_rebuild=%s drain_analyze=%s",
+		wall, projectsReady, sourcesWritten-projectsReady, embeddingsWritten-sourcesWritten, serverStopped-embeddingsWritten, windowsRebuilt-serverStopped, wall-windowsRebuilt)
 }
 
 type searchFilterTotal int
