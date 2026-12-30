@@ -83,7 +83,7 @@ func TestManagingArchitectCannotUndoAStopThatReachedItsChild(t *testing.T) {
 				parked := rig.Issue(t, nil, parent, "in_progress")
 				architect := rig.ProvenSession(t, apitest.ChildStatusArchitect)
 				park := patch.Write(t, rig, architect, parked, "backlog", false)
-				unstarted := rig.Issue(t, nil, parent, "backlog")
+				unstarted := rig.Issue(t, nil, root, "backlog")
 				return stopTree{root: root, parent: parent, parked: parked, unstarted: unstarted, park: park}
 			})
 			for writer, stopperName := range []string{"person", "controller"} {
