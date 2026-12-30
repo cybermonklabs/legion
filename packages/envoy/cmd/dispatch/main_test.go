@@ -3139,6 +3139,11 @@ func TestASlowKeywordFillTableReadEndsAtTheServerAndTheBootGoesOn(t *testing.T) 
 	}
 }
 
+func TestAKeywordFillTableReadEndsAtTheServerUnderADeploymentsBounds(t *testing.T) {
+	t.Parallel()
+	keywordFillTableReadsAtADeploymentsBounds(t, benchtime.EveryRun)
+}
+
 //nolint:paralleltest // it holds each read's time on the machine's clock to the client's deadline, which the load of the package's parallel tests could push past.
 func TestAKeywordFillTableReadEndsBeforeTheClientsDeadlineOnTheClock(t *testing.T) {
 	benchtime.TimedRow(t, os.Getenv(benchtime.TimingEnv), keywordFillTableReadsAtADeploymentsBounds)
