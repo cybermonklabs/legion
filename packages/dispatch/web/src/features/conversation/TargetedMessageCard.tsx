@@ -214,10 +214,7 @@ function DeliveryModeRetry({
         </Button>
       </div>
       {refusal === undefined ? null : (
-        <p
-          className={`mt-1 text-xs xl:any-pointer-coarse:mt-2 ${textMutedOnSurface}`}
-          id={reasonId}
-        >
+        <p className={`mt-1 text-xs any-pointer-coarse:mt-2 ${textMutedOnSurface}`} id={reasonId}>
           <AgentParts parts={[targetName, ` ${refusal}`]} />
         </p>
       )}

@@ -76,7 +76,7 @@ function ComposerRefusalRow({
     <div className="flex flex-wrap items-center gap-3">
       {sendRefusal}
       {discardLabel === undefined ? null : outline === undefined ? (
-        <div className="flex items-center xl:any-pointer-coarse:min-h-11">
+        <div className="flex items-center any-pointer-coarse:min-h-11">
           <Button onClick={onDiscard} variant="link-danger" wrap>
             {discardLabel}
           </Button>

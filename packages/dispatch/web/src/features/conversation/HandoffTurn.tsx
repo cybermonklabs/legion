@@ -127,12 +127,13 @@ export function HandoffTurn({
       <p className={`font-medium ${textPrimaryOnSurface}`}>
         {phase} handoff, version {version}
       </p>
-      <div className="flex min-h-8 xl:any-pointer-coarse:min-h-11">
+      <div className="flex min-h-8 any-pointer-coarse:min-h-11">
         <Button
           aria-controls={expanded ? fieldsId : undefined}
           aria-expanded={expanded}
           onClick={() => setExpanded((open) => !open)}
           variant="link"
+          wrap
         >
           {expanded ? "Hide fields" : "Show fields"}
         </Button>

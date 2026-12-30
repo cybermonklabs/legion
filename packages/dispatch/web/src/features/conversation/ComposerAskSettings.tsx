@@ -59,7 +59,7 @@ export function ComposerAskSettings({
         <div className="flex flex-wrap items-center justify-between gap-x-3">
           <p className={`text-sm font-medium ${textSecondaryOnSurface}`}>Options</p>
           <div className="flex items-center any-pointer-coarse:min-h-11">
-            <Button onClick={onAddOption} variant="link">
+            <Button onClick={onAddOption} variant="link" wrap>
               Add option
             </Button>
           </div>

@@ -69,15 +69,19 @@ export function DraftOffer({
         )}
         {note === undefined ? null : <p className={dangerText}>{note}</p>}
       </div>
-      <div className="flex flex-wrap gap-3 xl:any-pointer-coarse:gap-y-6 xl:any-pointer-coarse:pb-3">
+      <div className="flex flex-wrap gap-3">
         {take === undefined ? null : (
-          <Button onClick={take.press} variant="link" wrap>
-            {take.label}
-          </Button>
+          <div className="flex items-center any-pointer-coarse:min-h-11">
+            <Button onClick={take.press} variant="link" wrap>
+              {take.label}
+            </Button>
+          </div>
         )}
-        <Button onClick={drop.press} variant="link-danger" wrap>
-          {drop.label}
-        </Button>
+        <div className="flex items-center any-pointer-coarse:min-h-11">
+          <Button onClick={drop.press} variant="link-danger" wrap>
+            {drop.label}
+          </Button>
+        </div>
       </div>
     </div>
   );
