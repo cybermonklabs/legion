@@ -126,16 +126,22 @@ func (r Request) whole() (words, said string, done []string) {
 	return b.String(), strings.Join(own, "\n"), done
 }
 
+// Outcome is what planning gave: a proposal, or a question for the person. NoChange says the words
+// ask for no change at all, and Question is then the planner's offer of what it can change.
 type Outcome struct {
 	Proposal *agentwire.PlanProposal
 	Question string
+	NoChange bool
 }
 
-type askError struct{ question string }
+type askError struct {
+	question string
+	none     bool
+}
 
 func (e askError) Error() string { return e.question }
 
-func ask(format string, args ...any) error { return askError{fmt.Sprintf(format, args...)} }
+func ask(format string, args ...any) error { return askError{question: fmt.Sprintf(format, args...)} }
 
 // Unfound is the question about a typed key of which the person can read no issue. It says the same of
 // an issue that is hidden from them as of one that does not exist.
@@ -152,7 +158,7 @@ func Plan(ctx context.Context, source Source, request Request) (Outcome, error) 
 	proposal, err := p.plan()
 	var asked askError
 	if errors.As(err, &asked) {
-		return Outcome{Question: asked.question}, nil
+		return Outcome{Question: asked.question, NoChange: asked.none}, nil
 	}
 	if err != nil {
 		return Outcome{}, err
@@ -194,7 +200,7 @@ func (p *planner) plan() (*agentwire.PlanProposal, error) {
 		return nil, err
 	}
 	if !asked.changes() {
-		return nil, ask("I can create or split issues, and change their status, priority, assignee, labels, parent, blockers, title, due date or claim. What should change, and on which issue?")
+		return nil, askError{question: "I can create or split issues, and change their status, priority, assignee, labels, parent, blockers, title, due date or claim. What should change, and on which issue?", none: true}
 	}
 	if asked.beyond {
 		if err := p.source.Note(p.ctx, "Left out: I cannot write comments, messages or specs, or delete anything, yet"); err != nil {

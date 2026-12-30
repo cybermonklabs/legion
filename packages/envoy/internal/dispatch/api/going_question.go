@@ -30,27 +30,29 @@ func (w *changeWork) answerQuestion(ctx context.Context, login string) (string, 
 	return w.answerAs(ctx, login, false)
 }
 
-func (w *changeWork) answerFirst(ctx context.Context, login string) error {
+func (w *changeWork) answerFirst(ctx context.Context, login string) (bool, error) {
 	answered, err := w.repliedWith(ctx, true)
 	if err != nil || answered {
-		return err
+		return answered, err
 	}
 	shown, err := w.shownUnreplied(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !shown {
 		state, _ := json.Marshal(map[string]string{"request": w.run.Words})
 		found, err := questionWork{w}.Decide(ctx, state, question.AsksQuestions())
 		if err != nil {
-			return err
+			return false, err
 		}
 		if !question.Asks(found) {
-			return nil
+			return false, nil
 		}
 	}
-	_, err = w.answerAs(ctx, login, true)
-	return err
+	if _, err = w.answerAs(ctx, login, true); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (w *changeWork) repliedWith(ctx context.Context, thenPlan bool) (bool, error) {

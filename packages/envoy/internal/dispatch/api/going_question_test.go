@@ -278,6 +278,56 @@ func TestWordsThatAskAndChangeAreAnsweredBeforeThePlan(t *testing.T) {
 	}
 }
 
+func TestAQuestionThatAsksForNoChangeEndsOnItsAnswer(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	issue := createTestIssue(t, w.alice, commandWitnessProject, "Ferry ramp sticks in frost")
+	writer := &recordedWriter{answer: "[" + issue + "](1) waits for a spare part."}
+	script := startChangePlanner(t, w.server, &scriptedDecisions{yes: []string{"asks"}}, "",
+		func(a *AgentListener) { a.s.deps.ChangeWriter = writer })
+	answered := w.ask(t, goingRunInput{Words: "why is " + issue + " still open", Line: "do"})
+	if run := w.reaches(t, answered, "done"); run.Plan != nil {
+		t.Fatalf("a question that asks for no change made a plan: %+v", run.Plan)
+	}
+	if got, want := w.replies(t, answered), "["+issue+"](dispatch://"+issue+") waits for a spare part."; got != want {
+		t.Fatalf("a question that asks for no change replied %q, want its answer alone, %q", got, want)
+	}
+	script.Store(&scriptedDecisions{})
+	unasked := w.ask(t, goingRunInput{Words: "the ferry ramp", Line: "do"})
+	w.reaches(t, unasked, "done")
+	if got := w.replies(t, unasked); !strings.HasPrefix(got, "I can create or split issues") {
+		t.Fatalf("words that ask nothing and change nothing replied %q, want the planner's offer of what it can change", got)
+	}
+}
+
+func TestAQuestionAndAnUnclearChangeKeepTheAnswerAndThenThePlannersQuestion(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	unknown := commandWitnessProject + "-999"
+	answer := "Dispatch holds no answer to this."
+	writer := &recordedWriter{answer: answer}
+	startChangePlanner(t, w.server, &scriptedDecisions{yes: []string{"asks", "op:status", "key:" + unknown}}, "",
+		func(a *AgentListener) { a.s.deps.ChangeWriter = writer })
+	path := w.ask(t, goingRunInput{Words: "is " + unknown + " still open, and close it", Line: "do"})
+	run := w.reaches(t, path, "done")
+	rows, err := w.db.Pool.Query(t.Context(), `select coalesce(data->>'then', '') || ': ' || (data->>'text') from going_run_events
+		where run_id = $1::uuid and name = 'reply' order by sequence`, strings.TrimPrefix(path, commandBarRuns+"/"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	asked := changeplan.Unfound(unknown)
+	if got, want := strings.Join(parts, "\n"), question.ThenPlan+": "+answer+"\n: "+asked; got != want {
+		t.Fatalf("the run's replies are\n%s\nwant the answer, then the planner's question:\n%s", got, want)
+	}
+	if want := answer + "\n\n" + asked; run.Reply != want {
+		t.Fatalf("the run's read gives %q, want both parts in order, %q", run.Reply, want)
+	}
+}
+
 func TestAnAnswerBeforeAPlanIsNotWrittenAgainAfterARestart(t *testing.T) {
 	t.Parallel()
 	ctx, w := t.Context(), newCommandWitness(t)

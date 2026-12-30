@@ -267,12 +267,13 @@ func (w *changeWork) do(ctx context.Context) (state string, err error) {
 	if w.run.Line == agentwire.LineFile {
 		return agentwire.StateDone, w.reply(ctx, changeOnlyReply)
 	}
+	answered := false
 	if w.run.Line == agentwire.LineDo {
-		if err := w.answerFirst(ctx, lease.Login); err != nil {
+		if answered, err = w.answerFirst(ctx, lease.Login); err != nil {
 			return "", err
 		}
 	}
-	return w.propose(ctx, lease.Login)
+	return w.propose(ctx, lease.Login, answered)
 }
 
 func (w *changeWork) carryOut(ctx context.Context) (string, error) {
@@ -325,7 +326,7 @@ func passingRefusal(refusal *agentwire.Error) bool {
 	return refusal.Code == agentwire.CodeCallFailed || refusal.Code == agentwire.CodeSignInUnavailable
 }
 
-func (w *changeWork) propose(ctx context.Context, login string) (string, error) {
+func (w *changeWork) propose(ctx context.Context, login string, answered bool) (string, error) {
 	page, err := goingrun.ReadContext(ctx, w.a.s.deps.Store.Pool, w.run.ID, login)
 	if err != nil {
 		return "", err
@@ -345,7 +346,10 @@ func (w *changeWork) propose(ctx context.Context, login string) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	if outcome.Proposal == nil {
+	switch {
+	case outcome.Proposal == nil && outcome.NoChange && answered:
+		return agentwire.StateDone, nil
+	case outcome.Proposal == nil:
 		return agentwire.StateDone, w.reply(ctx, outcome.Question)
 	}
 	if err := w.saveSources(ctx); err != nil {
