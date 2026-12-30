@@ -2509,7 +2509,7 @@ answered ask.
 
 A second `POST` to the same daemon process, a dry run's included, answers the release that process ran and starts no other, so the command run again reads the release.
 
-Where a line of a left pod's claim does not end `queued (the next boot does not start it)`, stop and ask the Legion owner before you run the release again.
+Where the result shows a left issue pod with no claim line, or a claim line that does not end `queued (the next boot does not start it)`, stop and ask the Legion owner before you run the release again.
 
 Move nothing while such a pod stands, and recover it in this order:
 
