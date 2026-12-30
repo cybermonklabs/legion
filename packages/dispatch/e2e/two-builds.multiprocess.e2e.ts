@@ -918,7 +918,9 @@ async function walk(
   part: WalkPart
 ): Promise<void> {
   const dist = given.dists[pageProcess];
-  const planned = walkOf(await seedEveryRoute(dist), dist).filter((visit) => partOf(visit) === part);
+  const planned = walkOf(await seedEveryRoute(dist), dist).filter(
+    (visit) => partOf(visit) === part
+  );
 
   const assetsFrom = `Dispatch ${assetProcess.toUpperCase()}`;
   const context = await browser.newContext();

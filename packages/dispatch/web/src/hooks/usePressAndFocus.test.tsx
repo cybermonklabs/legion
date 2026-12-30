@@ -28,9 +28,9 @@ function List({
   const { busy, press } = usePressAndFocus();
   const contents = (
     <>
-      {Array.from({ length: rows }, (_, index) => (
-        <button key={`row-${index}`} type="button">
-          Row {index}
+      {Array.from({ length: rows }, (_, index) => `Row ${index}`).map((name) => (
+        <button key={name} type="button">
+          {name}
         </button>
       ))}
       <a href="#elsewhere">Elsewhere</a>
