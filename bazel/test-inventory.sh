@@ -40,6 +40,7 @@ packages/envoy/internal/dispatch/legion/legionbench/*_farm_test.go no job runs i
 packages/envoy/internal/dispatch/legionfacts/*_farm_test.go no job runs it today: measurements behind //go:build farm, which a developer runs from packages/envoy with go test -tags farm,testhooks -run <test> ./internal/dispatch/legionfacts; the touched_scope files fill a database of their own on the server that DISPATCH_TEST_DATABASE_URL names, and the others read the seeded one that DISPATCH_BENCH_DATABASE_URL names
 packages/envoy/cmd/cipher/secret_moto_test.go no job runs it today: packages/envoy/scripts/aws-moto-check.sh runs it by hand against a moto server
 packages/envoy/agentloop/gateway_live_test.go no job runs it today: packages/envoy/agentloop/prove-live-gateway.sh runs its live calls to the model gateway by hand
+packages/claude-envoy/tests/codex-shared-real.test.ts no job runs it today: packages/claude-envoy/scripts/check-codex-shared.sh runs it by hand against pinned Codex binaries and the Envoy and Dispatch stacks that it builds
 packages/envoy/cmd/dispatch/attribute_removal_test.go no job runs it today: it starts a build of an earlier release, so a developer runs it from packages/envoy with DISPATCH_TEST_DATABASE_URL=<server> go test -tags basebuild,testhooks ./cmd/dispatch -run ^TestAnApprovalCarriesAcross and the server of that release at $TMPDIR/base-dispatch
 packages/envoy/cmd/dispatch/ci_reads_at_boot_e2e_test.go no job runs it today: it waits more than ten minutes on the real clock, so a developer runs it from packages/envoy with DISPATCH_TEST_DATABASE_URL=<server> go test -timeout 30m -tags e2e,testhooks ./cmd/dispatch -run ^TestTheServerAtBootReadsNoCI
 packages/envoy/cmd/dispatch/one_answer_test.go no job runs it today: it starts a build of an earlier release, so a developer runs it from packages/envoy with DISPATCH_TEST_DATABASE_URL=<server> go test -tags basebuild,testhooks ./cmd/dispatch -run ^TestAnAnswerIsHeldOnce and the server of that release at $TMPDIR/base-dispatch
@@ -170,10 +171,11 @@ BUN_BINARY = "$(rlocationpath @bun//:bun)"
 
 def bun_runs(name):
     """The tracked files a Bun target runs where its own args say which, or None where they are
-    the test files of its data. A bun_script_test (no tag bun-case-cap) is no test run: it runs
-    only the files its command names, as `bash stage-preview.test.sh`. A bun_test whose command
-    is `bun test` followed by files alone runs only those. A target whose args are on its service
-    wrapper holds no command, and none of these rules applies to it."""
+    the test files of its data. A bun_script_test (no tag bun-case-cap) that runs Bun is no test
+    run, as a type check: it runs only the files its command names. One that runs a shell script
+    may run the test files of its data, as codegraph-text-test.sh does, so its data counts. A
+    bun_test whose command is `bun test` followed by files alone runs only those. A target whose
+    args are on its service wrapper holds no command, and none of these rules applies to it."""
     if not graph.listed(name, "tags", rf"\b{BUN_TAG}\b"):
         return None
     args = list(graph.values(name, "args"))
@@ -186,6 +188,8 @@ def bun_runs(name):
     command = args[args.index("--", start) + 1:]
     named = [os.path.normpath(os.path.join(directory, word)) for word in command]
     if not graph.listed(name, "tags", r"\bbun-case-cap\b"):
+        if command[:1] != ["bun"]:
+            return None
         return {path for path in named if path in tracked}
     if command[:2] == ["bun", "test"] and named[2:] and all(path in tracked for path in named[2:]):
         return set(named[2:])
