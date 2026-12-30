@@ -24,9 +24,10 @@ import (
 // read a pull request still owes makes only that pull request unread (PullRequest.ReadOwedSince).
 // Published is, of the heads of the pull requests whose queue move waits for a read, those at
 // which a merge-window run is published (merge_window_verdicts), which a keep needs
-// (keptAsRecorded); the evaluator fills it. Rules is what the last complete read of the default
-// branch's rules found beside the names they require. Private is whether that read found the
-// repository private: false where it found it public or no read recorded it, so the check run
+// (keptAsRecorded); the evaluator fills it. Rules is what the decision's read of the default
+// branch's rules found beside the names they require (Evaluator.ReadBranchRules), or the recorded
+// rules where the evaluator has no reader. Private is whether the last read of the repository found
+// it private: false where it found it public or no read recorded it, so the check run
 // writes rank text for every reader of a public repository (rankText). EventCIEvidence is whether
 // the read took the repository's CI evidence in the event serving mode (ci_lane_serving): that mode
 // is one for the whole read, so a repository with no pull request, or none whose facts were read,
@@ -52,19 +53,29 @@ type Snapshot struct {
 	GitHubReadinessCompleteAt    *time.Time `json:",omitempty"`
 	readAt                       *time.Time
 	owedReadDue                  time.Time
-	Published                    []string
-	Bot                          *BotFacts `json:",omitempty"`
+	// rulesRead is whether the decision read the rules of the default branch (WithBranchRules), and
+	// rulesRetryAt when a read that failed is tried again.
+	rulesRead    bool
+	rulesRetryAt time.Time
+	Published    []string
+	Bot          *BotFacts `json:",omitempty"`
 }
 
-// BranchRules is what a complete read of a branch's rules found beside the names they require: by
-// required status check, the integration_id of each App a rule takes it from alone (CheckApps, a
-// check no rule pins to an App absent), and whether a merge_queue rule applies (MergeQueue). Read
-// is false where no read recorded them, as a read of a release before them records neither; a
-// reader then knows neither which App a check needs nor whether a merge queue applies.
+// BranchRules is what a read of a branch's rules found beside the names they require: by required
+// status check, the integration_id of each App a rule takes it from alone (CheckApps, a check no
+// rule pins to an App absent), whether a merge_queue rule applies (MergeQueue), and the merge
+// methods every pull_request rule that names any allows (MergeMethods, nil where none names any,
+// and empty where the rules allow no method in common; its JSON keeps the two apart). Version names
+// what the read found (githubapp.BranchRulesOf): the same rules give the same Version whichever
+// token read them, so two reads with one Version found the same rules. Read is false where no read
+// of them answered; a reader then knows neither which App a check needs nor whether a merge queue
+// applies.
 type BranchRules struct {
-	Read       bool
-	CheckApps  map[string][]int64 `json:",omitempty"`
-	MergeQueue bool
+	Read         bool
+	CheckApps    map[string][]int64 `json:",omitempty"`
+	MergeQueue   bool
+	MergeMethods []string `json:",omitzero"`
+	Version      string   `json:",omitempty"`
 }
 
 // ConflictKey names one conflict question at one base: does landing Head, on top of Below landed

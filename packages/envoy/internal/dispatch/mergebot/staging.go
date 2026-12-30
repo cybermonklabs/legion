@@ -81,6 +81,7 @@ func (b *Bot) stageStep(ctx context.Context, repo string) {
 	if b.Store == nil || b.Stagings == nil || b.Builder == nil || b.Tokens == nil || b.StagingGitHub == nil {
 		return
 	}
+	b.forgetRules(repo)
 	if records, ok := b.Stagings.(LandStore); ok {
 		defer func() {
 			if err := b.advanceMainBuild(ctx, records, repo); err != nil {
@@ -91,7 +92,7 @@ func (b *Bot) stageStep(ctx context.Context, repo string) {
 	if err := b.finishStagings(ctx, repo); err != nil {
 		b.log().Warn("dispatch: merge bot: finish staging", "repo", repo, "error", err)
 	}
-	if mode := b.Modes.Of(repo); mode == ModeDrain || mode == ModeLand && b.landingAllowed(repo) {
+	if mode := b.Modes.Of(repo); mode == ModeDrain || mode == ModeLand && b.judgedLandingAllowed(repo) {
 		b.sweepUnmergedChecks(ctx, repo)
 	}
 	cache := causeCache{}
@@ -138,14 +139,15 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 	if err != nil {
 		return false, err
 	}
-	if seen, judged := b.latest[repo]; !judged || !seen.readinessCurrent() {
+	seen, judged := b.latest[repo]
+	if !judged || !seen.readinessCurrent() {
 		return false, nil
 	}
 	if mode == ModeLand {
 		if err := b.Stagings.SettleStageEraHalves(ctx, repo); err != nil {
 			return false, err
 		}
-		if b.landingAllowed(repo) {
+		if b.judgedLandingAllowed(repo) {
 			if held, err := b.stackMergeInDoubt(ctx, repo); err != nil || held {
 				return false, err
 			}
@@ -247,6 +249,18 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 		if _, ok := b.membersAccess(ctx, repo, members); !ok {
 			return false, nil
 		}
+		// The bot compares the live rules with the rules of the judgment it holds, so it starts no
+		// group of a later judgment: a group another replica recorded from a later one, which may
+		// have read other rules, waits until this replica holds that judgment. A group of an earlier
+		// judgment stands for the held one too, since the store records a new group only where the
+		// group changed. The bot reads the rules of the default branch again only here, just before
+		// it starts the staging: a step that starts none makes no call.
+		if group.Judgement > seen.evaluation.Judgement {
+			return false, nil
+		}
+		if _, current := b.currentRules(ctx, repo, seen); !current {
+			return false, nil
+		}
 		id, err := uuid.NewV7()
 		if err != nil {
 			return false, err
@@ -312,7 +326,7 @@ func (b *Bot) stagingRequest(ctx context.Context, s Staging) (conflicts.StageReq
 func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, cache *causeCache) (bool, error) {
 	mode := b.Modes.Of(s.Repo)
 	if (finishesLanding(mode) || mode == ModeStage) && (s.Verdict == StagingPassed || s.Verdict == StagingLands) {
-		if mode == ModeLand && !b.landingAllowed(s.Repo) {
+		if mode == ModeLand && !b.judgedLandingAllowed(s.Repo) {
 			return false, nil
 		}
 		return b.landStaging(ctx, s)
