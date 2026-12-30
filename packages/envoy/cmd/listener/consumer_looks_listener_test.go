@@ -534,8 +534,10 @@ func (r *landedCreateRig) lists(listed *jetstream.ConsumerInfo) {
 // listener's session works on a message. The relay's first start keeps the consumer all the same, so that
 // message comes once, and it has the facts of the consumer that is there now, where the call or another
 // process made it again. A read of it that fails leaves the start the list's facts, and counts no
-// restart. Controls: a start that reads the consumer in a restart of its own finds the message
-// unconfirmed and has it sent again, and one that trusts the list names the consumer that is gone.
+// restart. The check after a pause compares with the listed consumer, so it finds another one there.
+// Controls: a check that takes the new consumer's creation time finds the same one, a start that reads the
+// consumer in a restart of its own finds the message unconfirmed and has it sent again, and one that trusts
+// the list names the consumer that is gone.
 func TestAStartOnTheGainsListStandsAfterACall(t *testing.T) {
 	t.Parallel()
 	const (
@@ -621,12 +623,17 @@ func TestAStartOnTheGainsListStandsAfterACall(t *testing.T) {
 				t.Errorf("the start left the hold on this listener's calls: %v", held)
 			}
 			_, later := storeAs(t, r.relayRig, landedCreateSession, "later-")
-			if msg, err := start.pull.Next(testwait.Context(t)); err != nil || msg.StreamSeq != later {
+			msg, err := start.pull.Next(testwait.Context(t))
+			if err != nil || msg.StreamSeq != later {
 				t.Errorf("the relay is sent message %d, %v; want %d, since the other listener's session works on %d", msg.StreamSeq, err, later, held)
 			}
-			want := map[string]float64{}
+			want, check := map[string]float64{}, probeMatches
 			if row.counts != "" {
-				want[row.counts] = 1
+				want[row.counts], check = 1, probeMismatch
+			}
+			frame := &relayFrame{streamID: r.streamID(t), streamSeq: msg.StreamSeq, subject: msg.Subject, storedAt: msg.StoredAt}
+			if _, _, got := r.relays.probeIncarnationMatches(testwait.Context(t), r.run, frame); got != check {
+				t.Errorf("the check after a pause answers %d, want %d: the consumer was made again since the list: %t", got, check, row.counts != "")
 			}
 			if got := r.since(t); !maps.Equal(got, want) {
 				t.Errorf("%s counted %v, want %v", consumerRestartsMetric, got, want)
