@@ -106,7 +106,7 @@ func (h *DeliveryHub) Subscribe(conn deliveryLiveConn, frame DeliverySubscriptio
 
 func (h *DeliveryHub) answerJoinedLocked(g *hubGeneration, sub *deliverySub, now time.Time) {
 	switch view := sub.view; {
-	case view.computing || view.immediate:
+	case view.computing || view.dirty:
 	case view.body != nil && !view.dirty:
 		h.answerLocked(g, sub)
 	default:
