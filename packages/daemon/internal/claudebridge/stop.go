@@ -195,8 +195,9 @@ func (b *bridge) settleStop(dropped, aborted, stepped bool) (outcome string, wit
 	if len(captured) == 0 {
 		return "stopped", withdrawn
 	}
-	n := len(slices.DeleteFunc(captured, withdraw))
-	b.queue = slices.Delete(b.queue, n, len(captured))
+	for _, d := range captured {
+		withdraw(d)
+	}
 	return "stopped", withdrawn
 }
 
