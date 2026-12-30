@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -43,16 +46,7 @@ func TestOnlyTheOutboxsConnectionTakesDispatchsInbox(t *testing.T) {
 	if err := admin.Flush(); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(t.Context())
-	state := &startupState{ctx: ctx, cancel: cancel, runner: jobRunner{roles: workerRole}, env: envGetter(nil), boot: bootConfig{MachineID: "host.example"}, met: metrics.New(),
-		envoyConfig: &config.EnvoyConfig{Envoy: config.EnvoySection{NatsURLs: []string{url}}}}
-	closeStream, closeNATS := state.connectMessageBus()
-	exit := sync.OnceFunc(func() {
-		cancel()
-		closeStream()
-		closeNATS()
-	})
-	t.Cleanup(exit)
+	state, exit := startWithOutbox(t, url)
 	for _, row := range []struct {
 		name   string
 		sender windowSender
@@ -79,5 +73,143 @@ func TestOnlyTheOutboxsConnectionTakesDispatchsInbox(t *testing.T) {
 	if !state.natsClient.Connection().IsClosed() || state.replyPath.Status().Up {
 		t.Fatalf("after the exit's close the publishing connection is closed %t and the reply path's is up %t, want both closed",
 			state.natsClient.Connection().IsClosed(), state.replyPath.Status().Up)
+	}
+}
+
+type laterConnection struct {
+	name    string
+	connect func() (closeConnection func(), err error)
+}
+
+func laterConnections(state *startupState) []laterConnection {
+	client := func(connect func(name string) (*bus.Client, error)) func(name string) laterConnection {
+		return func(name string) laterConnection {
+			return laterConnection{name, func() (func(), error) {
+				connected, err := connect(name)
+				if err != nil {
+					return nil, err
+				}
+				return connected.Close, nil
+			}}
+		}
+	}
+	intake, ciIntake := client(state.connectIntake), client(state.connectCIIntake)
+	return []laterConnection{
+		{"dispatch-agent-stream", func() (func(), error) {
+			conn, err := state.dialAgentStream(state.natsClient)
+			if err != nil {
+				return nil, err
+			}
+			return conn.Close, nil
+		}},
+		{"dispatch-private-projects", func() (func(), error) {
+			bucket, err := state.connectPrivateProjects()
+			if err != nil {
+				return nil, err
+			}
+			return bucket.Close, nil
+		}},
+		intake("dispatch-intake"), intake("dispatch-job-intake"), intake("dispatch-legion-intake"), ciIntake("dispatch-ci-intake"),
+	}
+}
+
+func (c laterConnection) open(t *testing.T) {
+	t.Helper()
+	closeConnection, err := c.connect()
+	if err != nil {
+		t.Fatalf("%s: connect: %v", c.name, err)
+	}
+	t.Cleanup(closeConnection)
+}
+
+func openAt(t *testing.T, srv *testnats.Server) map[string]bool {
+	t.Helper()
+	open := map[string]bool{}
+	for _, connection := range srv.Connections(t) {
+		if connection.Stop == nil {
+			open[connection.Name] = true
+		}
+	}
+	return open
+}
+
+func startWithOutbox(t *testing.T, url string) (state *startupState, exit func()) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	state = &startupState{ctx: ctx, cancel: cancel, runner: jobRunner{roles: workerRole}, env: envGetter(nil), boot: bootConfig{MachineID: "host.example"}, met: metrics.New(),
+		envoyConfig: &config.EnvoyConfig{Envoy: config.EnvoySection{NatsURLs: []string{url}}}}
+	closeStream, closeNATS := state.connectMessageBus()
+	exit = sync.OnceFunc(func() {
+		cancel()
+		closeStream()
+		closeNATS()
+	})
+	t.Cleanup(exit)
+	return state, exit
+}
+
+func TestEachConnectionOfTheStartIsUpWhenItReturnsWhileNATSAnswers(t *testing.T) {
+	t.Parallel()
+	srv, url := testnats.Start(t)
+	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	state, _ := startWithOutbox(t, url)
+	if open := openAt(t, srv); !open["dispatch"] || !open["dispatch-outbox"] {
+		t.Errorf("once the message bus is connected, the server holds %v open, want dispatch and dispatch-outbox among them", slices.Sorted(maps.Keys(open)))
+	}
+	for _, connection := range laterConnections(state) {
+		connection.open(t)
+		if open := openAt(t, srv); !open[connection.name] {
+			t.Errorf("once the connect of %s returned, the server holds %v open, want it among them", connection.name, slices.Sorted(maps.Keys(open)))
+		}
+	}
+}
+
+func TestASilentNATSHoldsNoLaterConnectionOfTheStart(t *testing.T) {
+	t.Parallel()
+	const try = 5 * time.Second
+	for _, row := range []struct {
+		name        string
+		beforeStart bool
+		within      time.Duration
+	}{
+		{"silent from the start", true, try},
+		{"silent after the first connection", false, 2 * try},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			srv, url := testnats.Start(t)
+			bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+			var thaw func()
+			freeze := func() {
+				thaw = srv.Freeze(t)
+				t.Cleanup(thaw)
+			}
+			if row.beforeStart {
+				freeze()
+			}
+			state, _ := startWithOutbox(t, url)
+			if !row.beforeStart {
+				freeze()
+			}
+			later := laterConnections(state)
+			began := time.Now()
+			for _, connection := range later {
+				connection.open(t)
+			}
+			if took := time.Since(began); took >= row.within {
+				t.Errorf("the start's %d later connections returned %s after the first of them began, want less than %s: a first try against a silent server lasts %s", len(later), took.Round(time.Millisecond), row.within, try)
+			}
+			thaw()
+			testwait.Until(t, "the first connection and the outbox's to be up once the server answers", func() (string, bool) {
+				publisher, outbox := state.natsClient.Connection().IsConnected(), state.replyPath.Status().Up
+				return fmt.Sprintf("dispatch %t, dispatch-outbox %t", publisher, outbox), publisher && outbox
+			})
+			for _, connection := range later {
+				testwait.Until(t, connection.name+" to be open at the server once it answers", func() ([]string, bool) {
+					open := openAt(t, srv)
+					return slices.Sorted(maps.Keys(open)), open[connection.name]
+				})
+			}
+		})
 	}
 }
