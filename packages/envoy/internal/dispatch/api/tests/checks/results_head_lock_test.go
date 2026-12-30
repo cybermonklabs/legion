@@ -22,7 +22,7 @@ func TestEachRouteThatStoresHeadsHasItsLockBudget(t *testing.T) {
 	t.Parallel()
 	budgets := map[time.Duration]int{}
 	unbudgetedPlans := 0
-	for _, route := range api.ServerRoutesForTest(api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooksEnabled: true}})) {
+	for _, route := range api.ServerRoutesForTest(api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}})) {
 		budget, stores := api.HeadLockBudgetForTest(route)
 		plan := route.Method == http.MethodPut && (route.Pattern == "/api/v1/issues/{key}/plans/{id}" ||
 			route.Pattern == "/api/v2/issues/{key}/plans/{id}")
