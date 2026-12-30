@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  When the GCP Dispatch component creates its own namespace, every other Kubernetes resource of
-  the component now waits for it. They started beside it and retried until it existed. With
-  `existingNamespace` set, nothing changes.
-time: 2026-12-26T22:30:00Z
-custom:
-  Issue: INFRA-7369

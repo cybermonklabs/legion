@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  `dispatch-modules prove` leaves out a package that Go's `internal` rule closes to its planted files, and lists it with the reason. It failed since `cmd/merge-bot-check` has such a package.
-time: 2026-12-28T00:18:00Z
-custom:
-  Issue: INFRA-7301
