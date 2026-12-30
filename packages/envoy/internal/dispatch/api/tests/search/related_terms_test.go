@@ -945,11 +945,14 @@ func TestTheTermsStepWeighsAsTheOwnerForEveryRouteThatPicks(t *testing.T) {
 // TestTheNearCopyCheckGetsPastItsTermsStepAsDispatchApp: the near-copy check of a create, on a server
 // whose store is the request role's with the word counts and the items closed, weighs its words and
 // goes on to its next step. Its later steps belong to duplicates.go; this test holds only that the
-// terms step is not where the check stops. The server's queue worker runs, as in production, so the
-// check reads no queue before its terms step.
+// terms step is not where the check stops, and that the check then sends its score statement. The
+// server's queue worker runs, as in production, so the check reads no queue before its terms step.
+// The test's request statements go to a recorder of its own, which the index check at the end of the
+// binary does not judge: the score statement loses its indexes as dispatch_app, and an owner function
+// for near copies is to replace it.
 func TestTheNearCopyCheckGetsPastItsTermsStepAsDispatchApp(t *testing.T) {
 	t.Parallel()
-	ctx := t.Context()
+	ctx, sent := storetest.WithOwnRequestStatements(t.Context())
 	rig := termsOwnerRig(t)
 	home := apitest.BrokerTestProject
 	for _, title := range []string{"Lantern wick rota", "Beacon keeper logbook"} {
@@ -971,6 +974,9 @@ func TestTheNearCopyCheckGetsPastItsTermsStepAsDispatchApp(t *testing.T) {
 	if gate.ReadStage != core.NearCopyStageKeys && gate.ReadStage != core.NearCopyStageScore {
 		t.Errorf("the near-copy check stopped at its %q step (not made %q), want a step past its terms step: it cannot weigh its words as dispatch_app",
 			gate.ReadStage, gate.NotMade)
+	}
+	if !slices.Contains(sent.Texts(), core.DuplicateScoreQueryForTest) {
+		t.Errorf("the near-copy check sent no score statement as %s (%d statements): its score step did not run", store.RequestRole, len(sent.Texts()))
 	}
 }
 
