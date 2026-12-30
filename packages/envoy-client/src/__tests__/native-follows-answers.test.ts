@@ -7,6 +7,7 @@ import {
   hostList,
   knownMail,
   list,
+  newFollows,
   remembered,
   saved,
   send,
@@ -14,14 +15,7 @@ import {
   unfollow,
   wholeListAfterMark,
 } from "../../test/native/follows-bench";
-import {
-  change,
-  type Follows,
-  heartbeat,
-  isHostAsked,
-  newFollows,
-  nextList,
-} from "../native/follows";
+import { change, type Follows, heartbeat, isHostAsked, nextList } from "../native/follows";
 import { takeAnswer } from "../native/list-answer";
 
 const elsewhere = (topic: string) => ({ topic, reason: "changed_elsewhere" as const });

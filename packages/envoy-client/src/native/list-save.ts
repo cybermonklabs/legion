@@ -1,5 +1,6 @@
-import { chain, type Follows, isRecoveryOpen, type PendingChange } from "./follows";
+import { type Follows, isRecoveryOpen } from "./follows";
 import { afterList } from "./list-answer";
+import { chain, type PendingChange } from "./session-changes";
 import { afterSave, queueNews, removedBy, wordsAfter } from "./session-news";
 
 /** The host has written this entry: what it says is settled now, on both sides. */

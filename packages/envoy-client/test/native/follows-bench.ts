@@ -3,13 +3,17 @@ import {
   type Follows,
   isHostAsked,
   type ListCall,
-  newFollows,
+  newFollows as makeFollows,
   type SessionMailOptions,
   startList,
 } from "../../src/native/follows";
 import { wholeList as hostNamed, takeAnswer } from "../../src/native/list-answer";
 import { endAsk, pastGaps, saveNews } from "../../src/native/list-save";
 import type { TopicChange } from "../../src/native/session-news";
+
+export function newFollows(options: Omit<SessionMailOptions, "listConfirmedAt">): Follows {
+  return makeFollows({ listConfirmedAt: 0, ...options });
+}
 
 export const follow = (id: string, topic = id): TopicChange => ({ id, topic, kind: "follow" });
 export const unfollow = (id: string, topic = id): TopicChange => ({ id, topic, kind: "unfollow" });
