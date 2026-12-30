@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -463,7 +464,7 @@ func threeBadRequests(t *testing.T, table []core.ApiRouteForTest) {
 			}
 		}
 		if core.ApiRouteDecodedForTest(route) || name == apitest.OutsideTaskGrantsReadRow {
-			code, _, _ := core.CodePairForTest(route.Version, apicode.QueryKeyUnknown)
+			code, _, _ := apirefusal.VersionPair(core.ApiRouteRefusalFormForTest(route), apicode.QueryKeyUnknown)
 			sent, _ := url.ParseQuery(walk)
 			var refusal core.QueryKeyUnknownBody
 			_ = json.Unmarshal(walked.Body.Bytes(), &refusal)
