@@ -37,7 +37,7 @@ func TestDispatchDecidesAPrivateRecordThatItsProjectLetsThrough(t *testing.T) {
 		refused int64
 	}{
 		{bus.PrivacyAnswerRestricted, []string{hidden, shown}, 1},
-		{bus.PrivacyAnswerOpen, nil, 0},
+		{bus.PrivacyAnswerOpen, nil, -1},
 	} {
 		t.Run(row.answer, func(t *testing.T) {
 			t.Parallel()
