@@ -12,7 +12,3 @@ var (
 var (
 	InvalidRepository = both("INVALID_REPOSITORY", http.StatusBadRequest)
 )
-
-var (
-	NothingToAge = both("NOTHING_TO_AGE", http.StatusNotFound)
-)

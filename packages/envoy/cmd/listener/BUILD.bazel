@@ -830,6 +830,7 @@ go_test(
         "consumer_naming_test.go",
         "consumer_repair_rewrite_test.go",
         "copy_on_dispatch_form_test.go",
+        "copy_outgrows_limit_test.go",
         "copy_scope_test.go",
         "current_registration_test.go",
         "cut_rewatch_test.go",
@@ -975,6 +976,7 @@ go_test(
         "heartbeat_writes_test.go",
         "held_answer_test.go",
         "held_exits_test.go",
+        "hidden_target_hooks_test.go",
         "hidden_target_test.go",
         "host_stream_test.go",
         "hub_entrance_test.go",
@@ -1128,6 +1130,7 @@ go_test(
         "receive_rotate_test.go",
         "receive_settle_test.go",
         "receive_signal_test.go",
+        "receive_stop_hooks_test.go",
         "receive_stop_test.go",
         "receive_subscription_refused_test.go",
         "receive_test.go",
@@ -1240,6 +1243,7 @@ go_test(
         "role_handover_pending_counter_test.go",
         "role_handover_pending_test.go",
         "role_holder_stale_episode_test.go",
+        "role_holder_unread_test.go",
         "role_keep_claim_test.go",
         "role_keep_end_confirm_test.go",
         "role_keep_for_test.go",
@@ -1347,6 +1351,7 @@ go_test(
         "session_relay_backoff_test.go",
         "session_relay_lapsed_record_test.go",
         "session_relay_own_request_test.go",
+        "session_relay_reconnect_hooks_test.go",
         "session_relay_reconnect_test.go",
         "session_relay_refusal_measure_test.go",
         "session_relay_refusal_states_test.go",
@@ -1644,6 +1649,17 @@ go_tagged_test(
     tags = [],
 )
 
+# A time limit of a few seconds, or a slow link beside one, decides these groups' cases, so each runs alone.
+_MULTIPROCESS_ALONE = [
+    "connections",
+    "kill_delivery",
+    "roll_topic_delivery",
+    "roll_topic_writes",
+    "short_drop",
+    "stop_order",
+    "stop_with_frames",
+]
+
 # keep
 go_test_part(
     name = "listener_multiprocess_state_test",
@@ -1689,6 +1705,7 @@ go_test_part(
         ],
         deadline = 60,
         shared = True,
+        tags = ["x86_64"] + (["exclusive-if-local"] if group in _MULTIPROCESS_ALONE else ["cpu:2"]),
     )
     for group, cases in [
         (

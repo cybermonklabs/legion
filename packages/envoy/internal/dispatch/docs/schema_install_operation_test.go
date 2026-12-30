@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -15,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -56,17 +57,6 @@ func residentEntrySchema(t *testing.T, service *Service, room *crdt.Doc) (pmdoc.
 		return pmdoc.Schema{}, false
 	}
 	return rendering.resident.entry.schema, true
-}
-
-func documentRowCounts(t *testing.T, service *Service, id string) (versions, updates int) {
-	t.Helper()
-	if err := service.store.Pool.QueryRow(context.Background(), `
-		select (select count(*) from artifact_versions where artifact_id = $1),
-		       (select count(*) from doc_updates where artifact_id = $1)
-	`, id).Scan(&versions, &updates); err != nil {
-		t.Fatalf("count the document's versions and updates: %v", err)
-	}
-	return versions, updates
 }
 
 // An install that lands while a resident read renders makes the read answer the installed
@@ -463,7 +453,7 @@ func TestAnApprovalMoveAcrossAnInstallMovesOnce(t *testing.T) {
 		`, id, moved); err != nil {
 			t.Fatalf("write version 2: %v", err)
 		}
-		return MoveApprovalAsk(ctx, tx, service.events, id, model.Version{Number: 2}, moved, model.Actor{Kind: "user", ID: "alice"}, false, text.Origins{})
+		return MoveApprovalAsk(ctx, tx, service.events, id, model.Version{Number: 2}, moved, model.Actor{Kind: "user", ID: "alice"}, false)
 	}); err != nil {
 		t.Fatalf("an approval move an install overtook answered %v, want it taken", err)
 	}
@@ -498,7 +488,7 @@ func TestAnApprovalCarryAcrossAnInstallCarriesOnce(t *testing.T) {
 		`, id, approved); err != nil {
 			t.Fatalf("write version 2: %v", err)
 		}
-		return CarryUploadedApproval(ctx, tx, service.events, formKept, id, 2, approved, nil, service.origins)
+		return CarryUploadedApproval(ctx, tx, service.events, formKept, id, 2, approved, nil)
 	}); err != nil {
 		t.Fatalf("an approval carry an install overtook answered %v, want it taken", err)
 	}
