@@ -240,7 +240,7 @@ export function IssuePriorityLine({
     );
   return (
     <div
-      className={`flex min-w-0 flex-wrap items-center gap-2 text-sm ${inDetails ? pageInkText : pageMutedText}`}
+      className={`flex min-w-0 flex-wrap items-center gap-2 text-sm any-pointer-coarse:gap-x-3 ${inDetails ? pageInkText : pageMutedText}`}
       data-testid={inDetails ? undefined : "issue-advances"}
     >
       {advances.length === 0 || inDetails ? null : (

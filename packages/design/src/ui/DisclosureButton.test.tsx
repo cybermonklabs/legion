@@ -1,5 +1,6 @@
 import { expect, mock, test } from "bun:test";
 import { fireEvent, render, screen } from "@testing-library/react";
+import { CONTROL_TARGET } from "./control-size";
 import { DisclosureButton } from "./DisclosureButton";
 
 test("a disclosure button is a native button of type button that runs its press and says whether its content is open", () => {
@@ -43,7 +44,7 @@ test("a dense disclosure button keeps a 44 px press square by touch without a 44
   const button = screen.getByRole("button", { name: "Today" });
   expect(button.classList.contains("min-h-11")).toBe(false);
   expect(button.classList.contains("min-h-7")).toBe(true);
-  expect(button.className).toContain("any-pointer-coarse:before:min-h-11");
+  expect(button.className).toContain(CONTROL_TARGET);
 });
 
 test("a disclosure button of the inherited tone takes the type and colour of the line it sits in, its triangle too", () => {
