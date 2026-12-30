@@ -291,7 +291,7 @@ func (q *meaningQueue) queueFilteredWalk(arm *meaningVectorArmKind, project stri
 	}
 }
 
-const meaningScanTuplesRestored = "20000"
+const meaningScanTuples = 20000
 
 type meaningFilters uint8
 

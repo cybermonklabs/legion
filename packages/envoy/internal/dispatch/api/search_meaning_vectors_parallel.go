@@ -529,7 +529,7 @@ func (q *meaningQueue) lockRelations() []string {
 		relations = append(relations, searchAsOfItemRelations...)
 	}
 	if q.filteredSearch() || slices.ContainsFunc(q.arms, q.readsKept) {
-		relations = append(relations, "search_items")
+		relations = append(relations, "search_items", "issue_list_times")
 	}
 	slices.Sort(relations)
 	return slices.Compact(relations)
@@ -901,7 +901,7 @@ func (q *meaningQueue) itemArguments(statement meaningItemStatement, item *meani
 		arguments = append(arguments, item.project, meaningWalkVector(item.arm.graph, vector),
 			slices.Sorted(maps.Keys(item.filtered.counted)), q.walkDepth(item.arm))
 	case meaningKeptItem:
-		arguments = append(arguments, item.project, meaningWalkBreakEvenRows(q.walkDepth(item.arm), item.copies))
+		arguments = append(arguments, item.project, meaningWalkBreakEvenVectors(q.walkDepth(item.arm), item.copies))
 	}
 	for _, unread := range statement.unread {
 		if unread <= len(arguments) {
@@ -980,7 +980,7 @@ func (q *meaningQueue) runItem(ctx context.Context, conn meaningConn, state *mea
 	restores := 0
 	if walk {
 		if item.filtered != nil {
-			queueLocalSetting(batch, "hnsw.max_scan_tuples", meaningScanTuplesRestored)
+			queueLocalSetting(batch, "hnsw.max_scan_tuples", strconv.Itoa(meaningScanTuples))
 			restores++
 		}
 		for at := len(q.s.meaningWalkSettings) - 1; at >= 0; at-- {
