@@ -95,7 +95,7 @@ selects "$(doc_of Service stub-broker)" "$(printf '  template:\n    metadata:\n 
   fail "the Service stub-broker does not select the runner pod: $(doc_of Service stub-broker)"
 ! grep -qF -- "$broker_token" "$fake/kubectl-calls.log" "$tmp/out" 2>/dev/null || fail "the stub-broker token is on a recorded command line or in the output"
 
-FAKE_SERVED_ABANDONED=2 FAKE_SERVED_FAILED_PUBLISHES=3 \
+FAKE_SERVED_ABANDONED=2 FAKE_SERVED_FAILED_PUBLISHES=3 FAKE_SERVED_PUBLISHED=40 \
   run_cluster replay-mix --namespace "$ns" si --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}"
 ((RC == 0)) || fail "replay-mix exited $RC: $(cat "$tmp/out")"
 jq -e --slurpfile st "$run_dir/state.json" 'map_values(del(.served)) == {chat: $st[0].stub_chat, model_gateway: $st[0].stub_model_gateway, identity: $st[0].stub_identity,
@@ -105,7 +105,7 @@ jq -e --slurpfile st "$run_dir/state.json" 'map_values(del(.served)) == {chat: $
     legion: $st[0].stub_legion, file_store: $st[0].stub_file_store}
   and .model_gateway.answer_time == "sample" and .secrets_broker.answer_time == "sample" and .identity.answer_time == "fallback"
   and .chat.served == {alive: true, answered: 10, refused: 0, abandoned: 2, failed_publishes: 0}
-  and .legion.served == {alive: true, answered: 10, refused: 0, abandoned: 0, failed_publishes: 3}
+  and .legion.served == {alive: true, answered: 10, refused: 0, abandoned: 0, failed_publishes: 3, published: 40}
   and ([del(.chat, .legion)[].served] | all(. == {alive: true, answered: 10, refused: 0, abandoned: 0, failed_publishes: 0}))' \
   "$run_dir/steps/si/stand-ins.json" >/dev/null ||
   fail "the step's stand-ins.json does not name each stand-in's answer time and what it served: $(cat "$run_dir/steps/si/stand-ins.json" 2>/dev/null)"
@@ -320,7 +320,7 @@ for want in "- name: LOADTEST_SIGN_IN_ISSUER|  value: https://127.0.0.1:8445" '-
     fail "the runner does not sign its people in with ${want%%|*} ${want#*|}: $(grep -A1 LOADTEST_SIGN_IN <<<"$runner_doc")"
 done
 stub_at=$(awk '{ for (i = 1; i <= NF; i++) if ($i == "Service/stub-identity") { print NR; exit } }' "$fake/applies-ok.log")
-dispatch_at=$(awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^(Service|Deployment)\/dispatch(-[^ ]+)?$/) { print NR; exit } }' "$fake/applies-ok.log")
+dispatch_at=$(awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^(Service|Deployment)\/dispatch(-[^ ]+)?$/ && $i !~ /\/dispatch-listener$/) { print NR; exit } }' "$fake/applies-ok.log")
 { [ -n "$stub_at" ] && [ -n "$dispatch_at" ] && ((stub_at < dispatch_at)); } ||
   fail "up applied a Dispatch object before a separate apply of Service stub-identity: $(cat "$fake/applies-ok.log")"
 stub_at=$(grep -n -m1 'cat /work/stub-identity/cert.pem' "$fake/kubectl.log" | cut -d: -f1)
@@ -357,7 +357,7 @@ export LOADTEST_CLUSTER_ROOT=$tmp/root-sign-in-no-ip
 FAKE_STUB_IDENTITY_IP=None run_cluster up "${up_args[@]}" "${identity_no_record[@]}" --dispatch-commit "$commit_ok"
 { ((RC != 0)) && grep -qF "Service stub-identity has no cluster IP the Dispatch pods can resolve accounts.google.com to: 'None'" "$tmp/out"; } ||
   fail "up went on, or stopped otherwise, with Service stub-identity holding no cluster IP: exit $RC: $(tail -n 3 "$tmp/out")"
-! grep -qE '(^| )(Service|Deployment)/dispatch(-[^ ]+)?( |$)' "$fake/applies-ok.log" 2>/dev/null || fail "up rendered the copy's Dispatch with no cluster IP for Google's host"
+! grep -oE '(Service|Deployment)/dispatch[^ ]*' "$fake/applies-ok.log" 2>/dev/null | grep -qv '/dispatch-listener$' || fail "up rendered the copy's Dispatch with no cluster IP for Google's host"
 pass "up places Service stub-identity before any Dispatch render and keeps its cluster IP, which each Dispatch Deployment's pods alone resolve accounts.google.com to; it starts loadgen stub-identity in the runner for the copy's client and domain with the run's client secret by file, before the copy's Dispatch, its certificate in ConfigMap stub-identity-cert beside stub-chat's in SSL_CERT_DIR; the copy's Dispatch takes production's DISPATCH_SIGNIN_* settings and no header identity, the runner signs its people in through the stand-in, the stand-in answers on --identity-sample or, with --identity-no-record, after loadgen's fallback for its words; neither or both, a sample over 1 MiB or refused by loadgen, and a Service with no cluster IP, are refused"
 }
 
@@ -487,8 +487,8 @@ replay_mix_setup "$tmp/root-session-list"
 run_cluster replay-mix --namespace "$ns" plain --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 10 --mix-hour day --duration 1m "${embed_args[@]}"
 ((RC == 0)) || fail "plain replay failed: $(cat "$tmp/out")"
 dispatch=$(doc_of Deployment dispatch)
-grep -A1 -- '- name: ENVOY_URL' <<<"$dispatch" | grep -qF "http://listener.$ns.svc:9020" ||
-  fail "a replay that registers all sessions changed Dispatch's listener"
+grep -A1 -- '- name: ENVOY_URL' <<<"$dispatch" | grep -qF "http://dispatch-listener.$ns.svc:9020" ||
+  fail "a replay that registers all sessions does not call Dispatch's own listener"
 ! grep -q '^session-list-' "$fake/runner-starts" || fail "a replay that registers all sessions started the front"
 run_cluster replay-mix --namespace "$ns" padded --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 10 --registered-session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}"
 ((RC == 0)) || fail "padded replay failed: $(cat "$tmp/out")"
@@ -496,14 +496,14 @@ dispatch=$(doc_of Deployment dispatch)
 grep -A1 -- '- name: ENVOY_URL' <<<"$dispatch" | grep -qF "http://session-list.$ns.svc:9020" ||
   fail "Dispatch does not call session-list"
 start=$(grep '^session-list-padded ' "$fake/runner-starts") || fail "the front was not started"
-[[ $start == *" -upstream http://listener.$ns.svc:9020 -sessions /work/steps/padded/roster-sessions.json"* ]] ||
-  fail "the front has no upstream setting and shared ids: $start"
+[[ $start == *" -upstream http://dispatch-listener.$ns.svc:9020 -sessions /work/steps/padded/roster-sessions.json"* && $start != *" -upstream http://listener.$ns.svc:9020 "* ]] ||
+  fail "the front does not call Dispatch's own listener with the shared ids: $start"
 start=$(grep '^replay-mix-padded ' "$fake/runner-starts") || fail "the driver was not started"
 [[ $start == *" -roster-sessions /work/steps/padded/roster-sessions.json "* && $start == *" -listener http://listener.$ns.svc:9020 "* ]] ||
   fail "the driver does not keep the real listener and the front's id file: $start"
-jq -e '.session_list.sessions | .registered == 2289 and .added == 20601 and .added_without_events == 20165' "$run_dir/steps/padded/stand-ins.json" >/dev/null ||
-  fail "stand-ins.json does not state the population and shortfall"
+jq -e '.session_list.sessions | .registered == 2289 and .added == 20601 and .added_without_events == 20165 and .added_registry_live == true and .traffic.writes.registered_sender == 17 and .traffic.writes.daemon_writes == 3 and (has("ids") | not) and (has("registered_ids") | not)' "$run_dir/steps/padded/stand-ins.json" >/dev/null ||
+  fail "stand-ins.json does not state the population, shortfall, registry lookup and write classes"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down failed: $(cat "$tmp/out")"
-pass "a smaller registered population puts Dispatch behind session-list and keeps the driver on the real listener with the same added ids; registering all changes neither"
+pass "a smaller registered population puts Dispatch behind session-list, whose upstream is dispatch-listener, and keeps the driver on the sessions' listener with the same added ids; registering all calls dispatch-listener directly"
 }

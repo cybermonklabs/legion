@@ -1,0 +1,40 @@
+[
+  {
+    "id": "FILL-1",
+    "dead": false,
+    "kind": "issue",
+    "model": null,
+    "covers": null,
+    "embedding": null,
+    "created_at": "2026-12-01T01:02:03+00:00",
+    "dead_model": null,
+    "embedded_at": null,
+    "project_key": "FILL",
+    "content_hash": "fixture-hash",
+    "attempt_count": 0,
+    "embedded_hash": null,
+    "pending_since": "2026-12-01T01:02:03+00:00",
+    "text_snapshot": "Harbour calibration.",
+    "next_attempt_at": "2026-12-01T01:02:03+00:00",
+    "confirmed_failures": 0
+  },
+  {
+    "id": "FILL-2",
+    "dead": false,
+    "kind": "issue",
+    "model": null,
+    "covers": null,
+    "embedding": null,
+    "created_at": "2026-12-01T01:02:03+00:00",
+    "dead_model": null,
+    "embedded_at": null,
+    "project_key": "FILL",
+    "content_hash": "fixture-hash",
+    "attempt_count": 0,
+    "embedded_hash": null,
+    "pending_since": "2026-12-01T01:02:03+00:00",
+    "text_snapshot": "Harbour calibration.",
+    "next_attempt_at": "2026-12-01T01:02:03+00:00",
+    "confirmed_failures": 0
+  }
+]
