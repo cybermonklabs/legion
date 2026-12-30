@@ -130,7 +130,7 @@ func TestAQueuedRosterReadAnswersTheRosterItsQueryNamed(t *testing.T) {
 	var batch pgx.Batch
 	read := served.QueueRouteRoster(&batch)
 	core.RosterCacheKeepForTest(&served.Rosters, core.RouteRosterSentAtForTest(core.BuildRouteRosterForTest(nil), core.RouteRosterSentForTest(stored).Add(time.Second)))
-	if err := served.Deps.Store.Pool.SendBatchInOneTrip(t.Context(), &batch).Close(); err != nil {
+	if err := served.Deps.Store.Pool.SendBatchInOneTrip(core.AsServer(t.Context()), &batch).Close(); err != nil {
 		t.Fatalf("read the stored answer: %v", err)
 	}
 	got, err := core.QueuedRouteRosterFinishForTest(read, t.Context(), served.Server, true)

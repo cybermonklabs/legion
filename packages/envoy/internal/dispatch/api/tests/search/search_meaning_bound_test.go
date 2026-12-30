@@ -495,7 +495,9 @@ func TestASearchWhoseSmallReadTheServerEndedAnswers503(t *testing.T) {
 				perform ended_words.end_statement();
 			end if;
 			return pg_catalog.numnode(query);
-		end $$`)
+		end $$;
+		grant usage on schema ended_words to dispatch_app;
+		grant execute on all functions in schema ended_words to dispatch_app`)
 	ended := storetest.Reopened(t, base, func(config *pgxpool.Config) {
 		config.ConnConfig.RuntimeParams["search_path"] = "ended_words, pg_catalog, public"
 	})
@@ -529,6 +531,7 @@ func TestASearchWhoseSmallReadTheServerEndedAnswers503(t *testing.T) {
 			perform ended_words.end_statement();
 			return event_id;
 		end $$;
+		grant execute on function ended_words.ended_reach(bigint) to dispatch_app;
 		alter table public.search_text_versions_fill rename to search_text_versions_fill_held;
 		create view public.search_text_versions_fill as
 			select f.id, f.rules, f.reach, ended_words.ended_reach(f.event_id) as event_id from public.search_text_versions_fill_held f`)

@@ -557,7 +557,7 @@ func requireStoredSession(t *testing.T, served *api.ServerForTest, want string, 
 	var answered bool
 	var sent time.Time
 	var sessions []envoy.Session
-	if err := served.Deps.Store.Pool.QueryRow(context.Background(), `select answered, sent_at, sessions from route_roster`).Scan(&answered, &sent, &sessions); err != nil {
+	if err := served.Deps.System.Pool.QueryRow(context.Background(), `select answered, sent_at, sessions from route_roster`).Scan(&answered, &sent, &sessions); err != nil {
 		t.Fatalf("read the stored listener answer: %v", err)
 	}
 	if !answered || !sent.After(after) || len(sessions) != 1 || sessions[0].SessionID != want {
@@ -567,7 +567,7 @@ func requireStoredSession(t *testing.T, served *api.ServerForTest, want string, 
 
 func storedRosterExpiresIn(t *testing.T, served *api.ServerForTest, left time.Duration) {
 	t.Helper()
-	tag, err := served.Deps.Store.Pool.Exec(context.Background(), `update route_roster set expires_at = now() + make_interval(secs => $1::float8)`, left.Seconds())
+	tag, err := served.Deps.System.Pool.Exec(context.Background(), `update route_roster set expires_at = now() + make_interval(secs => $1::float8)`, left.Seconds())
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("move the stored listener answer's expiry %s past the database's clock: %d rows (%v), want the one stored row", left, tag.RowsAffected(), err)
 	}
@@ -575,7 +575,7 @@ func storedRosterExpiresIn(t *testing.T, served *api.ServerForTest, left time.Du
 
 func storedRosterAnswer(t *testing.T, served *api.ServerForTest) (answered bool, sent time.Time) {
 	t.Helper()
-	if err := served.Deps.Store.Pool.QueryRow(context.Background(), `select answered, sent_at from route_roster`).Scan(&answered, &sent); err != nil {
+	if err := served.Deps.System.Pool.QueryRow(context.Background(), `select answered, sent_at from route_roster`).Scan(&answered, &sent); err != nil {
 		t.Fatalf("read the stored listener answer: %v", err)
 	}
 	return answered, sent
@@ -838,7 +838,7 @@ func TestAnEarlyFetchThatFailsAfterTheAnswerExpiredStoresNoSilence(t *testing.T)
 			var answered bool
 			var reason, retryAfter string
 			var sent time.Time
-			if err := served.Deps.Store.Pool.QueryRow(context.Background(), `select answered, coalesce(reason, ''), coalesce(retry_after, ''), sent_at from route_roster`).
+			if err := served.Deps.System.Pool.QueryRow(context.Background(), `select answered, coalesce(reason, ''), coalesce(retry_after, ''), sent_at from route_roster`).
 				Scan(&answered, &reason, &retryAfter, &sent); err != nil {
 				t.Fatalf("read the stored listener answer: %v", err)
 			}

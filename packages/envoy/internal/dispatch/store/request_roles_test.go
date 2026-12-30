@@ -41,6 +41,7 @@ func TestNoOwnerRunFunctionIsOpenToTheReadLogin(t *testing.T) {
 	}{
 		{"public.priority_members_recompute(text[],text,boolean)", true},
 		{"public.issue_resolved_recompute(text[],boolean)", true},
+		{"public.search_upkeep_emit_issue_text(text[])", true},
 		{"public.dispatch_issue_inheritance(text[],timestamptz)", false},
 		{"public.dispatch_issue_inherited_values(text[],timestamptz)", true},
 		{"public.dispatch_issue_has_unmet_blocker(text)", true},

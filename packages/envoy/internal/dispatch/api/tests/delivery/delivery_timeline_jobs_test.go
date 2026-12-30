@@ -96,7 +96,7 @@ func TestTheTimelineAnswersWhatEveryJobOfItsRunsAnswers(t *testing.T) {
 	}
 	for _, days := range []int{84, 28, 7} {
 		from, to := fixture.To.AddDate(0, 0, -days), fixture.To
-		pop, err := api.ServerReadDeliveryPopulationForTest(s, ctx, fixture.Settings, from, to, url.Values{}, true)
+		pop, err := api.ServerReadDeliveryPopulationForTest(s, core.AsServer(ctx), fixture.Settings, from, to, url.Values{}, true)
 		if err != nil {
 			t.Fatalf("%d days: read the timeline's population: %v", days, err)
 		}

@@ -5,6 +5,7 @@ package issues_test
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -68,11 +69,33 @@ func TestTheEventsOfAPlanLeaveOutAHiddenIssueThatItNeeds(t *testing.T) {
 			response := testserver.IssueWriteRequest(t, mounted, person, http.MethodGet, path, nil)
 			apitest.RequireTaken(t, "read "+path+" as "+person, response, http.StatusOK)
 			body := response.Body.String()
+			if path == "/api/v2/events" {
+				body = eventsOfIssue(t, response, "PUB-1")
+			}
 			if !strings.Contains(body, "artifact.created") || strings.Contains(body, "PRIV-1") != sees {
 				t.Errorf("%s reads at %s an event of the plan that names the hidden issue: %t, want %t: %s", person, path, !sees, sees, body)
 			}
 		}
 	}
+}
+
+func eventsOfIssue(t *testing.T, page *httptest.ResponseRecorder, key string) string {
+	t.Helper()
+	var events strings.Builder
+	for _, item := range apitest.DecodeBody[struct {
+		Items []json.RawMessage `json:"items"`
+	}](t, page).Items {
+		var event struct {
+			IssueKey string `json:"issue_key"`
+		}
+		if err := json.Unmarshal(item, &event); err != nil {
+			t.Fatalf("decode an event: %v", err)
+		}
+		if event.IssueKey == key {
+			events.Write(item)
+		}
+	}
+	return events.String()
 }
 
 func TestTheCountOfReferencesLeavesOutAHiddenIssueThatWaits(t *testing.T) {
