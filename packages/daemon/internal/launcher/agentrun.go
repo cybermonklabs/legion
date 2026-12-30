@@ -389,6 +389,13 @@ func (d *agentDaemon) DeclareWait(context.Context, launcherwire.SavedWait) (int,
 	return 0, "", errors.New("this launcher has no line for a declared wait yet")
 }
 
+// Opened takes the orders that the agent follows from now on.
+func (d *agentDaemon) Opened(orders agentrun.Orders) {
+	d.m.mu.Lock()
+	defer d.m.mu.Unlock()
+	d.active.orders = orders
+}
+
 // Changed takes the conversation and the turn of the run. It waits for nothing: the state goes to
 // the daemon in a goroutine of its own.
 func (d *agentDaemon) Changed(state agentrun.State) {
