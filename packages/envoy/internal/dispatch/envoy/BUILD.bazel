@@ -68,6 +68,7 @@ go_test(
         "//packages/envoy/internal/dispatch/cipher",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/subjectnames",
+        "//packages/envoy/internal/dispatch/subjectnames/subjectnamestest",
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testport",
