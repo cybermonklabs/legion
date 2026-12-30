@@ -346,6 +346,15 @@ func (dial dialContextFunc) DialContext(ctx context.Context, network, address st
 	return dial(ctx, network, address)
 }
 
+type pipeWhoseEmptyWritesReturn struct{ net.Conn }
+
+func (c pipeWhoseEmptyWritesReturn) Write(b []byte) (int, error) {
+	if len(b) == 0 {
+		return 0, nil
+	}
+	return c.Conn.Write(b)
+}
+
 func TestATryOfTheFirstRoundLastsTheConnectTimeoutAndASlowServerConnectsInTheBackground(t *testing.T) {
 	t.Parallel()
 	const slow = 4 * time.Second
@@ -364,7 +373,7 @@ func TestATryOfTheFirstRoundLastsTheConnectTimeoutAndASlowServerConnectsInTheBac
 					}
 				}
 			}()
-			return client, nil
+			return pipeWhoseEmptyWritesReturn{client}, nil
 		})
 		began := time.Now()
 		conn, err := connectTrying(t.Context(), 1, 0, clock.Real(), newCallbackLines(slog.New(slog.DiscardHandler), "slow"), "slow",
