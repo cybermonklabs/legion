@@ -25,6 +25,7 @@ import { costRowsSql, toolRowsSql } from "./call-window";
 import { type Experiment, type ExperimentList, toolDaySource } from "./contract";
 import { readExperiment, readExperimentList, readMissingCallGaps, readWorkGaps } from "./read";
 import { hourMs } from "./storage";
+import { itemGrades } from "./v2-grades";
 import type { CallFacts, ItemFacts, Notices, SessionFacts, SplitFacts, ToolFacts } from "./v2-item";
 import { exactMs, type Known, partNames, windowText } from "./v2-item";
 import { type ExperimentRead, withExperimentSelection } from "./window";
@@ -173,8 +174,6 @@ export function readCollectionFromExperimentReader(
 const netModelReason = "session hours give no model time net of failed requests";
 const toolWorkReason = "session hours give no tool work by class";
 const causeReason = "the time split's causes are not read by this server yet";
-const gradesReason =
-  "the experiment's grades are not served by this route yet: the scoped grade read has no granted, covered source for it";
 const recordReason = "this server reads no MLflow record of the experiment yet";
 const noSpanReason = "no hour of this session is published in this data set";
 
@@ -738,13 +737,13 @@ function uncoveredItem(
       pulls: [],
       commits: [],
     },
-    grades: { measures: [], reason: gradesReason },
+    grades: { measures: [], reason: coverage },
     record: null,
     sources: {
       sessions: timedSource(null, null, coverage),
       calls: timedSource(null, null, coverage),
       merges: timedSource(null, null, coverage),
-      grades: timedSource(null, null, gradesReason),
+      grades: timedSource(null, null, coverage),
       record: timedSource(null, null, recordReason),
     },
     notes: [],
@@ -953,7 +952,7 @@ export function readItemFromExperimentReader(
                 tools_work_unknown: null,
               },
         delivered: deliveredOf(item.delivered),
-        grades: { measures: [], reason: gradesReason },
+        grades: itemGrades(item.graded, sources.grades),
         record: null,
         sources: {
           sessions: timedSource(
@@ -975,7 +974,11 @@ export function readItemFromExperimentReader(
                 ? (sources.merges.reason ?? "the merge facts name no publication")
                 : sources.merges.reason,
           },
-          grades: timedSource(sources.grades.observedAt, null, gradesReason),
+          grades: timedSource(
+            sources.grades.observedAt,
+            sources.grades.publishedAt ?? null,
+            sources.grades.reason
+          ),
           record: timedSource(null, null, recordReason),
         },
         ...coverageNotices(item.receipt.coverage, item.notes),
