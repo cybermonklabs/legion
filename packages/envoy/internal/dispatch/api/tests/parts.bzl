@@ -266,6 +266,19 @@ _PARTS = {
         ["round_trips_threads"],
         check = _SKIPS_CHECK,
     ),
+    # Package routes' route tour, its other route inventory tests and its read routes' caller tests:
+    # about a third of the package's test time, which its go_test's two shards cannot also run inside
+    # their deadline. The tests need the go_test's tools and memory.
+    "route_tour_test": _part(
+        ["route_tour"],
+        check = _SKIPS_CHECK,
+        tags = ["resources:memory:9600"],
+        tools = [
+            "git",
+            "postgresql",
+            "source_tree",
+        ],
+    ),
     "unreadable_rows_test": _part(
         ["unreadable_rows"],
         check = _SKIPS_CHECK,
@@ -321,6 +334,11 @@ _PARTS = {
         check = _SKIPS_CHECK,
         services = ["postgres17"],
         tags = _MEMORY + ["cpu:4"],
+    ),
+    "edit_time_rig_test": _part(
+        ["edit_time_rig"],
+        check = _CASES_CHECK,
+        plain = True,
     ),
     "issue_list_test": _part(
         ["issue_list_gathering"],
@@ -464,6 +482,7 @@ _KEPT_BY_THE_GO_TEST = [
     "alone",
     "bm25_ranker",
     "continued_walk",
+    "edit_time_rig",
     "either_ranker",
     "norace",
     "pg_stat",

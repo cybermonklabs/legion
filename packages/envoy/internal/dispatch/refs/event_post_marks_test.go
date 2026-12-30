@@ -39,6 +39,12 @@ func TestADeletedPostsStoredTextIsWithheldFromItsEvents(t *testing.T) {
 			`{"deleted_at":"2026-05-01T12:00:00Z","deleted_by":{"kind":"user","id":"alice"},"edited_at":"2026-05-01T12:00:00Z","id":"m-1","target":7}`,
 			EventPost{Kind: ItemMessage, ID: "m-1"},
 		},
+		{
+			"a message that does not decode, with the name of its id in capitals", "message.created",
+			`{"ID":"m-1","body":"gone","target":7}`,
+			`{"ID":"m-1","deleted_at":"2026-05-01T12:00:00Z","deleted_by":{"kind":"user","id":"alice"},"edited_at":"2026-05-01T12:00:00Z","target":7}`,
+			EventPost{Kind: ItemMessage, ID: "m-1"},
+		},
 	} {
 		post, named := EventPostOf(tc.kind, []byte(tc.payload))
 		if !named || post != tc.post {

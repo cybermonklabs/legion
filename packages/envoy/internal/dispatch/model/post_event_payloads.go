@@ -1,34 +1,63 @@
 package model
 
+import "encoding/json"
+
 // These declarations bind the comment.* and suggestion.* writers and readers to their payload types.
 var (
-	CommentAnchorRefreshed = declareEventPayload[CommentEventPayload]("comment.anchor_refreshed")
-	CommentAnswered        = declareEventPayload[CommentEventPayload]("comment.answered")
-	CommentCreated         = declareEventPayload[CommentEventPayload]("comment.created")
-	CommentDeleted         = declareEventPayload[CommentEventPayload]("comment.deleted")
+	CommentAnchorRefreshed = declareEventPayloadRead("comment.anchor_refreshed", readCommentEventPayload)
+	CommentAnswered        = declareEventPayloadRead("comment.answered", readCommentEventPayload)
+	CommentCreated         = declareEventPayloadRead("comment.created", readCommentEventPayload)
+	CommentDeleted         = declareEventPayloadRead("comment.deleted", readCommentEventPayload)
 	CommentDeliveryEvent   = declareEventPayload[CommentDeliveryEventPayload]("comment.delivery")
-	CommentEdited          = declareEventPayload[CommentEventPayload]("comment.edited")
-	CommentReopened        = declareEventPayload[CommentEventPayload]("comment.reopened")
-	CommentResolved        = declareEventPayload[CommentEventPayload]("comment.resolved")
-	SuggestionAccepted     = declareEventPayload[CommentEventPayload]("suggestion.accepted")
-	SuggestionRejected     = declareEventPayload[CommentEventPayload]("suggestion.rejected")
+	CommentEdited          = declareEventPayloadRead("comment.edited", readCommentEventPayload)
+	CommentReopened        = declareEventPayloadRead("comment.reopened", readCommentEventPayload)
+	CommentResolved        = declareEventPayloadRead("comment.resolved", readCommentEventPayload)
+	SuggestionAccepted     = declareEventPayloadRead("suggestion.accepted", readCommentEventPayload)
+	SuggestionRejected     = declareEventPayloadRead("suggestion.rejected", readCommentEventPayload)
 )
 
 // These declarations bind the message.* writers and readers to their payload types.
 var (
 	MessageAccepted      = declareEventPayload[MessageAcceptedEventPayload]("message.accepted")
-	MessageAnswered      = declareEventPayload[MessageEventPayload]("message.answered")
-	MessageCreated       = declareEventPayload[MessageEventPayload]("message.created")
-	MessageDeleted       = declareEventPayload[MessageEventPayload]("message.deleted")
+	MessageAnswered      = declareEventPayloadRead("message.answered", readMessageEventPayload)
+	MessageCreated       = declareEventPayloadRead("message.created", readMessageEventPayload)
+	MessageDeleted       = declareEventPayloadRead("message.deleted", readMessageEventPayload)
 	MessageDeliveryEvent = declareEventPayload[MessageDeliveryEventPayload]("message.delivery")
-	MessageEdited        = declareEventPayload[MessageEventPayload]("message.edited")
+	MessageEdited        = declareEventPayloadRead("message.edited", readMessageEventPayload)
 	MessageWithdrawn     = declareEventPayload[MessageWithdrawnEventPayload]("message.withdrawn")
 )
 
-// These declarations bind the readers of a comment thread's followers, and of an undelivered role
-// copy that an older build recorded, to their payload types.
+// These declarations bind the writers and readers of a comment thread's followers, and the readers of an
+// undelivered role copy that an older build recorded, to their payload types.
 var (
 	ThreadFollowerAdded   = declareEventPayload[ThreadFollowerEventPayload]("thread.follower_added")
 	ThreadFollowerRemoved = declareEventPayload[ThreadFollowerEventPayload]("thread.follower_removed")
 	RoleUndelivered       = declareEventPayload[RoleUndeliveredEventPayload](RoleUndeliveredEventType)
 )
+
+func readCommentEventPayload(raw []byte) (payload CommentEventPayload, err error) {
+	stored := struct {
+		*CommentEventPayload
+		Body *string `json:"body"`
+	}{CommentEventPayload: &payload}
+	err = json.Unmarshal(raw, &stored)
+	payload.Body, payload.NoBody = storedText(stored.Body)
+	return payload, err
+}
+
+func readMessageEventPayload(raw []byte) (payload MessageEventPayload, err error) {
+	stored := struct {
+		*MessageEventPayload
+		Body *string `json:"body"`
+	}{MessageEventPayload: &payload}
+	err = json.Unmarshal(raw, &stored)
+	payload.Body, payload.NoBody = storedText(stored.Body)
+	return payload, err
+}
+
+func storedText(member *string) (text string, absent bool) {
+	if member == nil {
+		return "", true
+	}
+	return *member, false
+}
