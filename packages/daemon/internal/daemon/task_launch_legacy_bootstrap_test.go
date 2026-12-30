@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -187,6 +188,7 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 				t.Fatal(err)
 			}
 			owner.TreeEpoch = lifetime.Epoch
+			const repository = "acme/widgets"
 			current := owner
 			if tc.live == "advanced" || tc.live == "replaced" || tc.release != "" {
 				current.State, current.ProjectReleaseStopped = supervise.StateIdle, false
@@ -195,6 +197,9 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 			}
 			if tc.live != "" {
 				current.Generation++
+				// The live process works in the task's repository, so the roster can give it the task.
+				working := ghrepo.MustParse(repository)
+				current.WorkingRepository = &working
 				if tc.live == "replaced" {
 					current.Session = "ses-replacement"
 				}
@@ -229,7 +234,6 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 			}
 			const id = "2a706e82-b0d4-49e3-b7f6-a98c5a5d499d"
 			const binding = "651c1741-84e5-4161-bdd2-e1b40c4835ef"
-			const repository = "acme/widgets"
 			team, err := store.ReserveImportedTaskTeam(ctx, st.Pool(), owner.Issue)
 			if err != nil {
 				t.Fatal(err)
@@ -350,23 +354,41 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 			w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: r.project,
 				log: quietLogger(), outbox: &outbox{supervisor: r.sup}}
 			w.overSupervisor.Store(r.sup)
+			starts := func() int { return len(r.rt.CallsOf("Spawn")) + len(r.rt.CallsOf("Resume")) }
 			if tc.live != "" {
 				for range 2 {
 					if err := w.prepareTaskWorkflow(ctx, owner.Issue); err != nil {
 						t.Fatalf("import the captured launch while its claim serves another process: %v", err)
 					}
 				}
-				old, found, err := st.LatestTaskLaunch(ctx, owner.Issue, "build", custodyTestAttempt)
-				if err != nil || !found || imports.Load() != 1 || old.Claim != owner.Token || old.Session != owner.Session ||
-					old.ProcessGeneration != owner.Generation || old.BindingID != binding || old.ProcessLocator != nil || old.EndedAt != nil {
-					t.Fatalf("keep the captured launch with no locator from the live replacement: %+v, found %t, imports %d, %v",
-						old, found, imports.Load(), err)
-				}
 				if got := machine.Claim(); got.Session != current.Session || got.Generation != current.Generation ||
 					got.State != current.State || got.ProjectReleaseStopped != current.ProjectReleaseStopped ||
 					(got.Locator == nil) != (current.Locator == nil) ||
 					got.Locator != nil && got.Locator.Incarnation != current.Locator.Incarnation {
 					t.Fatalf("the import changed the live replacement: %+v", got)
+				}
+				snapshot := dispatch.WorkflowSnapshot{Issue: owner.Issue, Project: "LEGION", Repository: new(repository), Open: true,
+					Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: "build", TeamRun: team, Current: true,
+						Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer", Agent: "owner", Repository: repository}}}}
+				slot := dispatch.WorkflowTaskSlot{Key: "build", TeamRun: team, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
+				for pass := range 2 {
+					if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+						t.Fatalf("roster pass %d after the import: %v", pass, err)
+					}
+				}
+				old, oldErr := st.ReadTaskLaunch(ctx, claim.TaskLaunch{Issue: owner.Issue, Task: "build", Attempt: custodyTestAttempt,
+					Launch: owner.Generation}, team)
+				next, found, err := st.LatestTaskLaunch(ctx, owner.Issue, "build", custodyTestAttempt)
+				got := machine.Claim()
+				if oldErr != nil || old.Claim != owner.Token || old.Session != owner.Session || old.ProcessGeneration != owner.Generation ||
+					old.BindingID != binding || old.ProcessLocator != nil || old.EndedAt == nil || imports.Load() != 1 ||
+					err != nil || !found || next.Launch != old.Launch+1 || next.Claim != owner.Token || next.Session != current.Session ||
+					next.ProcessGeneration != current.Generation || next.EndedAt != nil || starts() != 0 ||
+					!client.retired || client.confirmations != 1 || got.Session != current.Session || got.Generation != current.Generation ||
+					got.Pending == nil || got.Pending.TaskLaunch == nil || *got.Pending.TaskLaunch != next.TaskLaunch {
+					t.Fatalf("the live claim must take the imported task once the import ends the captured launch it left: "+
+						"captured %+v (%v), next %+v (found %t, %v), claim pending %+v, starts %d, retired %t, confirmations %d, imports %d",
+						old, oldErr, next, found, err, got.Pending, starts(), client.retired, client.confirmations, imports.Load())
 				}
 				return
 			}
@@ -383,7 +405,6 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 			} else if !errors.Is(startErr, supervise.ErrLaunchWaits) {
 				t.Errorf("the pending import must leave the bare restart owed: %v", startErr)
 			}
-			starts := func() int { return len(r.rt.CallsOf("Spawn")) + len(r.rt.CallsOf("Resume")) }
 			if tc.retired || tc.unrelated {
 				if got := machine.Claim(); starts() != 1 || got.Generation != owner.Generation+1 || got.Session != owner.Session {
 					t.Fatalf("the release must resume the retained non-native architect once: starts %d, claim %+v", starts(), got)
