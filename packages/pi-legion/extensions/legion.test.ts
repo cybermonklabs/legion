@@ -35,6 +35,7 @@ import {
   type LegionStepRole,
   LISTENER_CALL_ATTEMPTS,
   LISTENER_CALL_RETRY_DELAY_MS,
+  ROLE_TOPIC_PREFIX,
   roleToken,
 } from "@legion/contracts";
 import { daemonContract } from "@legion/contracts/daemon-contract";
@@ -5420,6 +5421,7 @@ interface LaunchedControllerOptions {
     body: Record<string, unknown> | undefined
   ) => Response | undefined;
   readonly roleClaim?: () => Response | undefined | Promise<Response | undefined>;
+  readonly freesRole?: true;
   readonly sendUserMessage?: () => Promise<void>;
   readonly daemonContract?: number;
 }
@@ -5542,6 +5544,13 @@ async function launchedController(options: LaunchedControllerOptions): Promise<L
     }
     if (url.pathname === "/v1/interests/unsubscribe") {
       for (const topic of body.topics ?? []) interests.get(body.session_id)?.delete(topic);
+      if (
+        options.freesRole &&
+        body.session_id === holder &&
+        body.topics?.includes(`${ROLE_TOPIC_PREFIX}${token}`)
+      ) {
+        listener.lost = true;
+      }
     }
     const read = /^\/v1\/interests\/(?!subscribe$|unsubscribe$)([^/]+)$/.exec(url.pathname);
     const session = read?.[1] ?? body?.session_id ?? options.sessionId;
@@ -7277,6 +7286,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     let claims = 0;
     const controller = await launchedController({
       sessionId: "ses_controller_reclaim_lands",
+      freesRole: true,
       roleClaim: () => {
         if (!busy || ++claims > LISTENER_CALL_ATTEMPTS) return undefined;
         return Response.json(

@@ -2272,7 +2272,7 @@ describe("a role claim made while the session cannot register", () => {
               (error: unknown) => error
             )
           );
-          expect(refused).toBeInstanceOf(Error);
+          expect(refused).toMatchObject({ name: "RoleHeldError", holder: "ses_other" });
           expect(worker.holder()).toBe("ses_other");
           expect(worker.rolePaths).toEqual(["/v1/roles/set-if-holder"]);
         }

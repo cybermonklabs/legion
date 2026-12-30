@@ -99,6 +99,7 @@ async function boundClaim(unreachable: () => boolean = () => false) {
       calls.push(`subscribe ${sessionID}`)
       return noInterest(sessionID)
     },
+    getRole: async (role) => ({ role, holder: session, last_seen: 1, state: "live" }),
     unregisterSession: async ({ sessionID }) => {
       calls.push(`unregister ${sessionID}`)
       await deleting.promise
