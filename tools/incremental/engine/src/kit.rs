@@ -259,7 +259,7 @@ pub fn unwaited(engine: &mut Engine, wanted: &[String]) -> Result<(usize, Vec<(S
     let newest: Vec<_> =
         units.filter_map(|unit| Some((engine.store().records(&unit).first()?.complete.clone(), unit))).collect();
     let unwaited = newest.iter().filter_map(|(complete, unit)| match complete {
-        Complete::No(why) if why.contains(UNWAITED) => Some((unit.clone(), why.clone())),
+        Complete::No(missing) if missing.why.contains(UNWAITED) => Some((unit.clone(), missing.why.clone())),
         _ => None,
     });
     Ok((newest.len(), unwaited.collect()))

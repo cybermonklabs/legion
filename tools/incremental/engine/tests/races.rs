@@ -5,9 +5,10 @@
 mod common;
 
 use common::*;
-use incremental::drive::End;
-use incremental::message::{Complete, Ended, Own, Ran, Why};
+use incremental::drive::{End, drive};
+use incremental::message::{Complete, Ended, Own, Ran, Unit, Why};
 use incremental::races::nanos;
+use incremental::reason::{Excluded, Gap, NotUsed};
 use serde_json::json;
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -51,7 +52,8 @@ fn run(scratch: &Scratch, name: &str, says: Says, since: u64) -> Ran {
 fn why(other: &str, path: &str) -> Why {
     let what =
         format!("{other} changed {path} while it ran, where it looked once more after it had changed that itself");
-    Why::Excluded(format!("its record may miss something: {what}"))
+    let gap = Gap::Raced { path: path.to_owned(), unit: other.to_owned(), others: Vec::new() };
+    Why::Excluded(Excluded::new(NotUsed::Incomplete(gap), format!("its record may miss something: {what}")))
 }
 
 /// Runs `a` and `b`, which nothing orders, from nothing, and gives of which of them the run says that the next one starts it, and
@@ -210,14 +212,15 @@ fn the_word_of_the_plug_in_comes_first_and_the_field_can_be_left_out() {
     let scratch = Scratch::new();
     let says = Says { changed: &["r/x"], seen: &["r/x"], ..Says::default() };
     let does = |name: &str| {
-        let complete = if name == "a" { Complete::No("it left a process".to_owned()) } else { Complete::Yes };
+        let complete = if name == "a" { Complete::No("it left a process".into()) } else { Complete::Yes };
         Ran { complete, ..run(&scratch, name, says, 0) }
     };
     let mut plugin = Closures::new(vec![unit("a"), unit("b")], |_, asked| yes(asked), does);
     plugin.takes = 2;
     let (_, later) = drive_and_later(&scratch, &mut plugin);
-    assert_eq!(later["a"], Why::Excluded("its record may miss something: it left a process".to_owned()));
-    assert_eq!(later["b"], why("a", "r/x"));
+    let why = "its record may miss something: it left a process";
+    assert_eq!(later["a"], Why::Excluded(Excluded::new(NotUsed::Incomplete(Gap::Said), why)));
+    assert_eq!(later["b"], self::why("a", "r/x"));
 
     let line = |more: serde_json::Value| {
         let mut line = json!({"unit": "a", "ended": "done"});
@@ -229,4 +232,190 @@ fn the_word_of_the_plug_in_comes_first_and_the_field_can_be_left_out() {
     let ran = line(json!({"own": full})).unwrap();
     assert_eq!(serde_json::to_value(&ran).unwrap()["own"], full);
     assert!(line(json!({"own": {"looked": []}})).is_err());
+}
+
+/// Two units that run at once and look at a place that both change.
+const BOTH: Says = Says { changed: &["r/x"], seen: &["r/x"], listed: &[], outputs: &[], time: None };
+
+/// Lets the engine run these units again and again with nothing changed in between, until a run starts nothing, and gives the
+/// units that each run started, request by request. A build that does not come to rest is a fault, and one that hangs too.
+fn until_rest(plugin: &mut Closures, scratch: &Scratch, jobs: usize) -> Vec<Vec<Vec<String>>> {
+    let mut runs = Vec::new();
+    loop {
+        plugin.started.borrow_mut().clear();
+        drive(&mut scratch.engine(plugin), &[], jobs).unwrap();
+        let names = |units: &Vec<incremental::message::Do>| units.iter().map(|one| one.unit.clone()).collect();
+        let started: Vec<Vec<String>> = plugin.started.borrow().iter().map(names).collect();
+        if started.is_empty() {
+            return runs;
+        }
+        runs.push(started);
+        assert!(runs.len() < 12, "it does not come to rest: {runs:?}");
+    }
+}
+
+fn sorted(run: &[Vec<String>]) -> Vec<&str> {
+    let mut names: Vec<&str> = run.iter().flatten().map(String::as_str).collect();
+    names.sort_unstable();
+    names
+}
+
+/// Ends the test program where this is not over in time. A build that hangs would else be a test that never ends.
+struct Limit(std::sync::mpsc::Sender<()>);
+
+impl Limit {
+    fn new(seconds: u64) -> Self {
+        let (over, wait) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            if wait.recv_timeout(std::time::Duration::from_secs(seconds))
+                == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            {
+                eprintln!("a build did not end within {seconds} s");
+                std::process::exit(101);
+            }
+        });
+        Self(over)
+    }
+}
+
+impl Drop for Limit {
+    fn drop(&mut self) {
+        let _ = self.0.send(());
+    }
+}
+
+/// Without the second half of the rule the two would run at once in each run, and no run would be the last one.
+#[test]
+fn two_units_that_raced_run_one_after_the_other_in_the_next_run_and_then_rest() {
+    let _limit = Limit::new(60);
+    let scratch = Scratch::new();
+    // `c` disturbs nobody. It has no record that can be used, so it runs each time, and nothing holds it back.
+    let skips = Cell::new(true);
+    let does = |name: &str| {
+        let ran = run(&scratch, name, if name == "c" { Says::default() } else { BOTH }, 0);
+        let is_open = name == "c" && skips.get();
+        if is_open { Ran { complete: Complete::No("it skipped a part".into()), ..ran } } else { ran }
+    };
+    let mut plugin = Closures::new(["a", "b", "c"].map(unit).into(), |_, asked| yes(asked), does);
+    plugin.takes = 3;
+    let names = |plugin: &Closures| -> Vec<String> {
+        plugin.started.borrow_mut().drain(..).flatten().map(|one| one.unit).collect()
+    };
+    let (_, later) = drive_and_later(&scratch, &mut plugin);
+    assert_eq!(later.keys().collect::<Vec<_>>(), ["a", "b"]);
+    assert_eq!(names(&plugin), ["a", "b", "c"]);
+    let (_, later) = drive_and_later(&scratch, &mut plugin);
+    assert_eq!(later, BTreeMap::new());
+    assert_eq!(names(&plugin), ["a", "c", "b"], "`b` waits for `a`, and `c` for nobody");
+    skips.set(false);
+    scratch.drive(&mut plugin);
+    assert_eq!(names(&plugin), ["c"]);
+    let ends = scratch.drive(&mut plugin);
+    assert!(ends.values().all(|end| *end == KEPT), "{ends:?}");
+}
+
+/// Only `a` looked, so only its record names the two. `b` waits for it all the same, and it for `b`. Where the other one is
+/// kept, or is no unit of the project any more, there is nobody to wait for.
+#[test]
+fn one_record_that_names_the_other_unit_is_enough_and_a_unit_that_does_not_run_holds_nobody_back() {
+    let _limit = Limit::new(60);
+    for order in [["a", "b"], ["b", "a"]] {
+        for then in ["both", "kept", "gone"] {
+            let scratch = Scratch::new();
+            scratch.write("b.in", "one");
+            let does = |name: &str| {
+                let input = file("b.in");
+                let digest = incremental::world::digest(scratch.read("b.in").as_bytes());
+                let says = if name == "a" { BOTH } else { Says { changed: &["r/x"], ..Says::default() } };
+                let asked = if name == "b" { vec![got(input, &digest)] } else { Vec::new() };
+                Ran { own: own(says, 0), ..done(name, asked) }
+            };
+            let mut plugin = Closures::new(order.map(unit).into(), |_, asked| yes(asked), does);
+            plugin.takes = 2;
+            let (_, later) = drive_and_later(&scratch, &mut plugin);
+            assert_eq!(later.keys().collect::<Vec<_>>(), ["a"]);
+            std::thread::sleep(std::time::Duration::from_millis(70));
+            match then {
+                "both" => scratch.write("b.in", "two"),
+                "gone" => plugin.units = vec![unit("a")],
+                _ => {}
+            }
+            let runs = until_rest(&mut plugin, &scratch, 4);
+            let wanted = if then == "both" { vec!["a", "b"] } else { vec!["a"] };
+            assert_eq!(runs.iter().map(|run| sorted(run)).collect::<Vec<_>>(), [wanted], "{order:?}, {then}: {runs:?}");
+        }
+    }
+}
+
+/// Units of one asker go in one request, and the plug-in can run them side by side. So two of them that raced go in two.
+#[test]
+fn two_units_of_one_request_that_raced_go_in_two() {
+    let _limit = Limit::new(60);
+    let scratch = Scratch::new();
+    let does = |name: &str| run(&scratch, name, if name == "c" { Says::default() } else { BOTH }, 0);
+    let of_one = |name: &str| Unit { asker: Some("module".to_owned()), ..unit(name) };
+    let mut plugin = Closures::new(["a", "b"].map(of_one).into(), |_, asked| yes(asked), does);
+    plugin.takes = 4;
+    let runs = until_rest(&mut plugin, &scratch, 4);
+    assert_eq!(runs, [vec![vec!["a".to_owned(), "b".to_owned()]], vec![vec!["a".to_owned()], vec!["b".to_owned()]]]);
+}
+
+/// The record of a unit keeps the names of all with which it raced, also from the runs before. Else four units, of which two
+/// run at once, could meet another one each time and never come to rest.
+#[test]
+fn units_of_which_only_some_run_at_once_rest_too() {
+    let _limit = Limit::new(120);
+    for count in 2..=6 {
+        for jobs in 2..=4 {
+            let scratch = Scratch::new();
+            let names: Vec<String> = (0..count).map(|number| format!("u{number}")).collect();
+            let does = |name: &str| run(&scratch, name, BOTH, 0);
+            let units = names.iter().map(|name| unit(name)).collect();
+            let mut plugin = Closures::new(units, |_, asked| yes(asked), does);
+            plugin.takes = jobs;
+            let runs = until_rest(&mut plugin, &scratch, jobs);
+            assert!(runs.len() <= count, "{count} units, {jobs} at once: {} runs: {runs:?}", runs.len());
+            if jobs >= count {
+                assert_eq!(runs.len(), 2, "{count} units, all at once: {runs:?}");
+            }
+        }
+    }
+}
+
+/// Made-up projects: which places each unit changes and looks at, who asks for it, whom it needs, how many may run beside it.
+/// Each comes to rest, and none hangs.
+#[test]
+fn no_project_hangs_because_a_unit_waits_for_the_one_with_which_it_raced() {
+    let _limit = Limit::new(240);
+    const PLACES: [&[&str]; 5] = [&[], &["r/x"], &["r/y"], &["r/x", "r/y"], &["r/z"]];
+    for seed in 0..300_u64 {
+        let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+        let mut next = |below: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            usize::try_from(state >> 33).unwrap() % below
+        };
+        let count = 2 + next(5);
+        let jobs = 1 + next(4);
+        let mut says = BTreeMap::new();
+        let mut units = Vec::new();
+        for number in 0..count {
+            let name = format!("u{number}");
+            let changed = PLACES[next(5)];
+            let seen = if next(3) == 0 { &[] } else { changed };
+            says.insert(name.clone(), Says { changed, seen, ..Says::default() });
+            let need = (number > 0 && next(4) == 0).then(|| format!("u{}", next(number)));
+            let needs = needs(&name, &need.iter().map(String::as_str).collect::<Vec<_>>());
+            let asker = (next(3) == 0).then(|| format!("m{}", next(2)));
+            let beside = (next(4) == 0).then(|| 1 + next(3));
+            units.push(Unit { asker, beside, ..needs });
+        }
+        let scratch = Scratch::new();
+        let does = |name: &str| run(&scratch, name, says[name], 0);
+        let mut plugin = Closures::new(units, |_, asked| yes(asked), does);
+        plugin.takes = jobs;
+        plugin.slowest = (next(2) == 0).then(|| format!("u{}", next(count)));
+        until_rest(&mut plugin, &scratch, jobs);
+    }
 }

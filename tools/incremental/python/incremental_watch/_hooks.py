@@ -105,7 +105,7 @@ class Listener(Protocol):
     def list(self, path: str, like: str | None = None) -> None:
         """`like` is a regular expression, where only the names that it matches are taken."""
 
-    def gave(self, path: str, names: Sequence[Name]) -> None:
+    def gave(self, path: str, names: Sequence[Name] | None) -> None:
         """What the list gave of which `list` told last, where all of it counts. Nobody says it where
         a program or C code lists, or where somebody took the function before it was heard."""
 
@@ -794,7 +794,7 @@ def _put_before_entries() -> None:
         try:
             entries = real(path)
         except FileNotFoundError:
-            _tell_names(_here.lists, ())
+            _tell_names(_here.lists, None)
             raise
         told = listening()
         if told is None or (not told.hears_all and _asker().startswith(own)) or _is_removal():
@@ -815,7 +815,7 @@ def _put_before_names() -> None:
         try:
             names = real(path)
         except FileNotFoundError:
-            _tell_names(_here.lists, ())
+            _tell_names(_here.lists, None)
             raise
         _tell_names(_here.lists, tuple(names))
         return names
@@ -823,8 +823,8 @@ def _put_before_names() -> None:
     _stand_in("listdir", real, look)
 
 
-def _tell_names(place: str | None, names: Sequence[Name]) -> None:
-    """Where there is no directory, somebody can make it and put something there."""
+def _tell_names(place: str | None, names: Sequence[Name] | None) -> None:
+    """None where there is no directory: somebody can make it and put something there."""
     if place is None or (told := listening()) is None:
         return
     try:
