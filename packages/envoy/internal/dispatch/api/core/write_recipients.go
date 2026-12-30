@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -390,6 +391,10 @@ var inboxRecipientVisibleQuery = `select exists (select 1 from ` +
 	where a.id = $2 and a.open and a.issue_open and ($1 = '' or a.project_key = $1) and a.person = $4)`
 
 func (s *Server) AddRecordedWriteRecipients(ctx context.Context, event model.Event, add func(model.WriteRecipient)) error {
+	askID, err := recordedAskID(event)
+	if err != nil {
+		return err
+	}
 	payload, _ := event.Payload.(map[string]any)
 	id, _ := payload["id"].(string)
 	if (event.Type == "comment.created" && id != "") || event.Type == "comment.delivery" {
@@ -468,18 +473,12 @@ func (s *Server) AddRecordedWriteRecipients(ctx context.Context, event model.Eve
 	if err := s.addHumanWriteRecipients(ctx, event, payload, add); err != nil {
 		return err
 	}
-	askID := ""
-	if strings.HasPrefix(event.Type, "ask.") {
-		askID = id
-	} else {
-		askID, _ = payload["ask_id"].(string)
-	}
 	if askID == "" {
 		return nil
 	}
 	pool := s.Deps.Store.Pool
 	var person *string
-	err := pool.QueryRow(ctx, inboxRecipientPersonQuery, askID).Scan(&person)
+	err = pool.QueryRow(ctx, inboxRecipientPersonQuery, askID).Scan(&person)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -502,6 +501,29 @@ func (s *Server) AddRecordedWriteRecipients(ctx context.Context, event model.Eve
 		add(model.WriteRecipient{Kind: "person", ID: *person, State: "inbox"})
 	}
 	return nil
+}
+
+func recordedAskID(event model.Event) (string, error) {
+	switch payload := event.Payload.(type) {
+	case map[string]any:
+		member := "ask_id"
+		if strings.HasPrefix(event.Type, "ask.") {
+			member = "id"
+		}
+		askID, _ := payload[member].(string)
+		return askID, nil
+	default:
+		if event.Type == model.WorkflowWaitDeclared.Type() {
+			declared, err := model.WorkflowWaitDeclared.Payload(event)
+			return declared.AskID, err
+		}
+		family, _, _ := strings.Cut(event.Type, ".")
+		_, namesAsk := model.StoredPayloadMembers(payload)["ask_id"]
+		if namesAsk || family == "ask" || family == "comment" || family == "message" {
+			return "", fmt.Errorf("the recipients of event %d (%s) cannot be read from a payload of type %T", event.ID, event.Type, payload)
+		}
+		return "", nil
+	}
 }
 
 func mergeWriteVary(header http.Header, lines []string) {

@@ -384,6 +384,7 @@ func TestControllerSourceWithholdingReadsExactStoredMember(t *testing.T) {
 func TestUndecodedPayloadSummaryNamesNoMember(t *testing.T) {
 	t.Parallel()
 	for kind, want := range map[string]string{
+		"controller.feed":  "TEST controller feed",
 		"handoff.recorded": "TEST-1 handoff recorded",
 		"plan.recorded":    "TEST-1 plan recorded",
 		"step.recorded":    "TEST-1 step recorded",

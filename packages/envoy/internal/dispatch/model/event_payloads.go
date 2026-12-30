@@ -36,6 +36,9 @@ func declareEventPayload[T any](kind string) EventPayload[T] {
 	return EventPayload[T]{kind: kind}
 }
 
+// Type is the event type that the declaration names.
+func (declaration EventPayload[T]) Type() string { return declaration.kind }
+
 // New constructs an event of the declared type with its owner's addressing fields.
 func (declaration EventPayload[T]) New(owner Event, actor Actor, payload T) Event {
 	return Event{IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID, ProjectKey: owner.ProjectKey,

@@ -2564,7 +2564,10 @@ const deliveryRankCutoverSummary = "delivery rank: one board order across projec
 
 func payloadSummary(event model.Event, slug string) string {
 	if event.Type == model.ControllerFeedEventType {
-		feed, _ := model.ControllerFeed.Payload(event)
+		feed, err := model.ControllerFeed.Payload(event)
+		if err != nil {
+			return contracts.DispatchPayloadSummary(event.Project, event.Type, "")
+		}
 		first, _, _ := strings.Cut(feed.Text, "\n")
 		if first == "" {
 			return contracts.DispatchPayloadSummary(event.Project, event.Type+":", "")
