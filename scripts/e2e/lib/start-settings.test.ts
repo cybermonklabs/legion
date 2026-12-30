@@ -2493,6 +2493,12 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
+        why: "hub-file-restart-kind.sh's fetch_pinned names the checkout's .github/scripts/ci-tools.sh under $root as argument 0, which the scan reads. Its other arguments are the name of a row of .github/ci-tools.yaml and the file that the download goes to.",
+        refused: [
+          'scripts/e2e/hub-file-restart-kind.sh:34: . "$0": a source in text another shell runs, whose file this reader cannot name',
+        ],
+      },
+      {
         why: "process-tree.sh's procs_naming assigns local batch fixed single-quoted shell text. Its xargs bash -pc command takes procs_naming as argv[0], then -e patterns and environment-file paths as positional inputs, not shell source. NAMING_MOVED holds the fixed local moved awk program or nothing. No caller text is interpolated into shell or awk source. These settings hold programs, not credentials.",
         refused: [
           'scripts/e2e/lib/process-tree.sh:908: bash "$batch": a command string that is not literal text, which this reader does not read',
@@ -2939,7 +2945,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
           'scripts/e2e/daemon-go-job.sh:30: "$@" 2>&1 1>&3 3>&-: its name may be `source`: the arguments here are not known',
           "scripts/e2e/lib/pinned-toolchain.sh:20: . .github/scripts/ci-tools.sh: a relative path reads the working directory",
           'scripts/e2e/lib/rig.sh:265: "$@" </dev/null >>"$evidence/logs/$name.log" 2>&1 &: its name may be `source`: a command substitution this scan does not run',
-          'scripts/e2e/lib/rig.sh:83: . "$root/packages/envoy/scripts/lib/exec-env.sh": $root is not known here: kill_frozen calls itself, which this scan does not follow',
           'scripts/e2e/lib/host-tools.sh:40: "$program" which "${candidate##*/}" 2>/dev/null: its name may be `source`: a command substitution this scan does not run',
           'scripts/e2e/lib/tmux-proof.sh:501: "$@": its name may be `source`: the arguments here are not known',
           'scripts/e2e/plan-pointer-drive.sh:288: eval "args=( $(cat "$dir/arg.txt") )": eval runs text this scan does not parse, which may source a library',
@@ -2947,6 +2952,31 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
       );
     }
   );
+
+  test("an exiting branch cannot change the library the continuing branch sources", () => {
+    inTree(
+      [
+        {
+          path: "scripts/e2e/relay-branch.sh",
+          text: `${bindRoot}
+if check_scenario; then
+  root="$root/absent-checkout"
+  exit 0
+fi
+. "$root/packages/fixture/relay-settings.sh"`,
+        },
+        { path: "packages/fixture/relay-settings.sh", text: "relay_setting() { :; }" },
+      ],
+      (tree) => {
+        const result = scanSources(tree, [join(tree, "scripts/e2e/relay-branch.sh")]);
+        expect(result.refused).toEqual([]);
+        expect(result.read.map((file) => relative(tree, file))).toEqual([
+          "scripts/e2e/relay-branch.sh",
+          "packages/fixture/relay-settings.sh",
+        ]);
+      }
+    );
+  });
 
   // The first direction: a library sourced by a path the scan resolves is read, so a start that
   // leaks inside it is named.

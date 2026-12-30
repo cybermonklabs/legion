@@ -13,9 +13,11 @@ import (
 
 	"github.com/sjawhar/envoy/infra/accountgate"
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/infra/hubfile"
 	"github.com/sjawhar/envoy/infra/nats"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/natslayout"
+	"github.com/sjawhar/envoy/natsversion"
 )
 
 const clusteredHubType = "envoy-infra:gcp:ClusteredNatsHub"
@@ -81,9 +83,10 @@ func clusteredHubSelector(release string) map[string]string {
 // AccountLayout is the account layout step the hub's auth.conf declares, as natslayout.ParseStep
 // reads it: unset or "", the single-account text with no step tag; first-hold or containment,
 // that step's accounts block, its callout account and its server tag, which need AuthCallout. Any
-// other value is refused. A change of step rolls the pods, since the step's tag sits in the
-// callout lines the pod template's annotation hashes. An auth.conf with a step or a LoginLevel
-// also names itself to the servers, by natslayout.FileEntryKey, which rolls no pod.
+// other value is refused. With a step, auth.conf stands in an immutable ConfigMap of its own whose
+// name holds its hash, and nats.conf in the pod template, so each change of either rolls the pods
+// and no server reloads it. An auth.conf with a step or a LoginLevel also names itself to the
+// servers, by natslayout.FileEntryKey; without a step that entry rolls no pod.
 // AccountLayoutEdgeMachines are the machine ids of the edge listeners whose inbox prefixes the
 // step's delivery exports name; refused without AccountLayout.
 //
@@ -93,11 +96,22 @@ func clusteredHubSelector(release string) map[string]string {
 // false, it is the release render, which gives each such grant back. Either change rolls the pods,
 // since only the held render's pod template carries core.HeldRenderAnnotation.
 //
+// PrivateProjectsDaemon names the one user, beside AuthCallout's, that PrivateProjects takes
+// (core.Authorization.PrivateProjectsDaemon): the login that daemons share until its key is gone. It
+// is refused without PrivateProjects, and with a user that has more rights than a daemon.
+//
 // LoginLevel is the login level of the hub (core.Authorization.LoginLevel): only an auth service that
 // offers this level answers a sign-in. It needs AuthCallout, and a level that this release has no
 // record of is refused. Unset, auth.conf names no level, and every auth service answers. A change
 // rolls the pods, since a server takes a level only when it starts. Lower a hub that has had a level
 // to 0, never to unset.
+//
+// DropSharedAuthConf takes auth.conf out of the chart's own ConfigMap on a hub with an AccountLayout.
+// The servers read it there before the roll that brings the first step, so the component leaves it there
+// until this is set. It is refused, in a preview too, while a server can still need it: until the key
+// natsproof.LayoutKey of the ConfigMap natsproof.ProofsConfigMap is the digest of the file that
+// the StatefulSet names, and the StatefulSet's status shows that every server has its pod template. Once
+// the text is gone, nothing asks again.
 type ClusteredNatsHubArgs struct {
 	Kubeconfig                pulumi.StringInput                  `pulumi:"kubeconfig" provider:"secret"`
 	Namespace                 string                              `pulumi:"namespace"`
@@ -126,6 +140,7 @@ type ClusteredNatsHubArgs struct {
 	AuthCallout               *nats.AuthCalloutArgs               `pulumi:"authCallout,optional"`
 	Websocket                 *ClusteredHubWebsocketArgs          `pulumi:"websocket,optional"`
 	PrivateProjects           bool                                `pulumi:"privateProjects,optional"`
+	PrivateProjectsDaemon     string                              `pulumi:"privateProjectsDaemon,optional"`
 	AccountLayout             string                              `pulumi:"accountLayout,optional"`
 	AccountLayoutEdgeMachines []string                            `pulumi:"accountLayoutEdgeMachines,optional"`
 	HeldRender                bool                                `pulumi:"heldRender,optional"`
@@ -138,6 +153,8 @@ type ClusteredNatsHubArgs struct {
 
 	StaticPublishDeny []string `pulumi:"staticPublishDeny,optional"`
 	LoginLevel        *int     `pulumi:"loginLevel,optional"`
+
+	DropSharedAuthConf bool `pulumi:"dropSharedAuthConf,optional"`
 }
 
 type ClusteredHubWebsocketArgs struct {
@@ -221,6 +238,8 @@ type clusteredHubSettings struct {
 	monitorNamespaces            []string
 	metricsNamespaces            []string
 	authConf                     string
+	fileConfigMap                string
+	dropSharedAuthConf           bool
 	podAnnotations               map[string]string
 	privateProjects              bool
 	websocket                    *ClusteredHubWebsocketArgs
@@ -273,7 +292,7 @@ func clusteredHubSeededInput(args *ClusteredNatsHubArgs) (string, bool) {
 	list("clientNamespaces", args.ClientNamespaces)
 	list("monitorNamespaces", args.MonitorNamespaces)
 	list("metricsNamespaces", args.MetricsNamespaces)
-	fields = append(fields, field{"accountLayout", args.AccountLayout})
+	fields = append(fields, field{"privateProjectsDaemon", args.PrivateProjectsDaemon}, field{"accountLayout", args.AccountLayout})
 	list("accountLayoutEdgeMachines", args.AccountLayoutEdgeMachines)
 	list("staticPublishDeny", args.StaticPublishDeny)
 	for i, u := range args.Users {
@@ -462,16 +481,28 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 	auth.EdgeMachines = args.AccountLayoutEdgeMachines
 	auth.Held = args.HeldRender
 	auth.LoginLevel = args.LoginLevel
+	auth.PrivateProjectsDaemon = args.PrivateProjectsDaemon
 	auth.StaticUsersTCPOnly = s.websocket != nil
 	if s.authConf, err = auth.Render([]string{confHeader}); err != nil {
 		return clusteredHubSettings{}, authorizationRefusal(err, listenerPath, false)
 	}
+	holder := hubfile.SharedConfigMapName(s.name)
+	if auth.Layout != natslayout.StepNone {
+		if s.fileConfigMap, err = hubfile.ConfigMapName(s.name, []byte(s.authConf)); err != nil {
+			return clusteredHubSettings{}, err
+		}
+		holder = s.fileConfigMap
+	}
 	if auth.LoginLevel != nil || auth.Layout != natslayout.StepNone {
-		named, err := natslayout.WithFileEntry(clusteredHubConfigMap(s.name), []byte(s.authConf))
+		named, err := natslayout.WithFileEntry(holder, []byte(s.authConf))
 		if err != nil {
 			return clusteredHubSettings{}, err
 		}
 		s.authConf = string(named)
+	}
+	s.dropSharedAuthConf = args.DropSharedAuthConf
+	if err := refuseClusteredHubFile(s, natsversion.CurrentHubRule()); err != nil {
+		return clusteredHubSettings{}, err
 	}
 	if s.podAnnotations, err = core.PodTemplateAnnotations(auth); err != nil {
 		return clusteredHubSettings{}, authorizationRefusal(err, listenerPath, false)

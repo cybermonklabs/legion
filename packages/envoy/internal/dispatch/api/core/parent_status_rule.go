@@ -63,7 +63,7 @@ type IssueWriter struct {
 func (s *Server) RequestWriter(r *http.Request, supplied *model.Actor) (IssueWriter, error) {
 	writer, noted, err := s.ResolveRequestWriter(r, supplied)
 	if err == nil {
-		NoteActorSession(r, noted, supplied)
+		noteActorSession(r, noted, supplied)
 	}
 	return writer, err
 }
@@ -73,7 +73,7 @@ func (s *Server) ResolveRequestWriter(r *http.Request, supplied *model.Actor) (I
 	if !ok {
 		return IssueWriter{}, "", ErrNoAdmittedCaller
 	}
-	actor, noted, err := s.ResolveRecordedActor(r, caller, human, supplied)
+	actor, noted, err := s.resolveRecordedActor(r, caller, human, supplied)
 	if err != nil {
 		return IssueWriter{}, "", err
 	}
@@ -436,7 +436,7 @@ type ParentStatusConflict struct {
 type parentStatusConflictIssue struct {
 	Key      string `json:"key"`
 	Title    string `json:"title"`
-	Status   string `json:"status"`
+	Status   string `json:"status" closedset:"issue_status"`
 	Relation string `json:"relation"`
 	of       string
 	reason   string

@@ -1,0 +1,14 @@
+# nats-hub-file-own-tag-without-its-version: the number in our tag is compared without the version before it.
+# package: ./natsversion/
+# must fail: TestAnImageCarriesWhatTheBuildInItCarries
+--- a/packages/envoy/natsversion/hubbuild.go
++++ b/packages/envoy/natsversion/hubbuild.go
+@@ -203,7 +203,7 @@
+ func tagFrom(name, first string) bool {
+ 	tag, ok := legionTagOf(name)
+ 	since, sinceOK := legionTagOf(first)
+-	return ok && sinceOK && slices.Compare(tag[:], since[:]) >= 0
++	return ok && sinceOK && slices.Compare(tag[3:], since[3:]) >= 0
+ }
+ 
+ func legionTagOf(name string) (tag [4]int, ok bool) {

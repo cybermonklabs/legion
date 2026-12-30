@@ -252,7 +252,8 @@ func revisionOf(text string) string {
 // Write gives the StatefulSet the pod template that mounts text. No pod has it yet.
 func (h *Hub) Write(text string) {
 	h.t.Helper()
-	file := hubfile.ConfigMapName(StatefulSet, []byte(text))
+	file, err := hubfile.ConfigMapName(StatefulSet, []byte(text))
+	require.NoError(h.t, err)
 	h.Put(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: file, Namespace: Namespace}, Immutable: new(true), Data: map[string]string{"auth.conf": text}})
 	set, before := h.set(), revisionOf(text)
 	if set != nil {
@@ -261,7 +262,7 @@ func (h *Hub) Write(text string) {
 		set = &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: StatefulSet, Namespace: Namespace}, Spec: appsv1.StatefulSetSpec{Replicas: new(int32(len(Members)))}}
 	}
 	set.Generation++
-	set.Spec.Template = corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{natsConfAnnotation: "include ./auth.conf\n"}}, Spec: corev1.PodSpec{Volumes: []corev1.Volume{{Name: "config", VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{Sources: []corev1.VolumeProjection{
+	set.Spec.Template = corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{natsConfAnnotation: "include ./auth.conf\n"}}, Spec: corev1.PodSpec{Volumes: []corev1.Volume{{Name: hubfile.OwnVolume, VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{Sources: []corev1.VolumeProjection{
 		{ConfigMap: &corev1.ConfigMapProjection{LocalObjectReference: corev1.LocalObjectReference{Name: file}, Items: []corev1.KeyToPath{{Key: "auth.conf", Path: "auth.conf"}}}},
 		{DownwardAPI: &corev1.DownwardAPIProjection{Items: []corev1.DownwardAPIVolumeFile{{Path: "nats.conf", FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.annotations['" + natsConfAnnotation + "']"}}}}},
 	}}}}}}}
