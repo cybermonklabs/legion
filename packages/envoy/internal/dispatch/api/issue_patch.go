@@ -12,7 +12,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
+
+const searchRoutePatchText = " `search_route` assigns the configured Search session. " +
+	"Send it without `route`. A changed destination, a controller claim, or a claim change in progress returns " +
+	"409 PRECONDITION_FAILED. An unavailable controller claim authority returns 503 ENVOY_UNAVAILABLE."
 
 func (s *server) patchIssue(w http.ResponseWriter, r *http.Request) {
 	var input core.UpdateIssueInput
@@ -28,6 +33,18 @@ func (s *server) answerIssueWrite(w http.ResponseWriter, r *http.Request, call c
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
+	}
+	if session := call.Fields.SearchRoute; session != nil {
+		if call.Fields.Route != nil {
+			core.WriteError(w, r, apicode.RouteInvalid, "route and search_route cannot both be set")
+			return
+		}
+		route := "session:" + *session
+		if _, err := model.ParseRoute(route); err != nil {
+			core.WriteError(w, r, apicode.RouteInvalid, "search_route needs a session id")
+			return
+		}
+		call.Fields.Route = &route
 	}
 	if call.Fields.Labels != nil {
 		core.WarnOfALoneCR(r, "labels", (*call.Fields.Labels)...)

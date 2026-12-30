@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 
 import { keptTab, keyMinted } from "../../__tests__/kept-sends-harness";
@@ -47,6 +47,51 @@ const kept = (key: string, fields: Partial<KeptWrite> = {}): KeptWrite => ({
   sent: true,
   target: null,
   ...fields,
+});
+
+test("a refused row still warns on leaving if storage cannot keep it", () => {
+  const tab = keptTab();
+  const page = tab.page();
+  const write = kept(KEY, {
+    state: { status: "refused", refusal: { kind: "stopped" } },
+  });
+  const lackOfSpace = spyOn(tab.storage, "setItem").mockImplementation(() => {
+    throw new DOMException("Storage is full", "QuotaExceededError");
+  });
+  try {
+    expect(page.keep(write)).toBe(false);
+    expect(page.load("alice")).toEqual([]);
+    expect(page.holdsUnconfirmed()).toBe(true);
+    lackOfSpace.mockRestore();
+    expect(page.keep(write)).toBe(true);
+    expect(page.holdsUnconfirmed()).toBe(false);
+  } finally {
+    lackOfSpace.mockRestore();
+    tab.close();
+  }
+});
+
+test("Discard removes the refused request even when storage cannot remove its canceled replacement", () => {
+  const tab = keptTab();
+  const page = tab.page();
+  const canceled = `dispatch.write-retry:${KEY}`;
+  const remove = tab.storage.removeItem;
+  const deletes = spyOn(tab.storage, "removeItem").mockImplementation((name) => {
+    if (name === canceled)
+      throw new DOMException("Cannot delete the canceled retry", "UnknownError");
+    remove(name);
+  });
+  try {
+    expect(
+      page.keep(kept(KEY, { state: { status: "refused", refusal: { kind: "stopped" } } }))
+    ).toBe(true);
+    tab.storage.setItem(canceled, "null");
+    page.forget(KEY);
+    expect(tab.page().load("alice")).toEqual([]);
+  } finally {
+    deletes.mockRestore();
+    tab.close();
+  }
 });
 
 test("one versioned format, every write method kept, and an entry that does not parse dropped", () => {
@@ -494,8 +539,9 @@ test("the storage says it holds an unconfirmed write exactly while leaving would
   }
 });
 
-test("a write the storage refuses removes what was kept under that key", () => {
+test("a failed Stop update keeps the body in a state that needs an explicit retry", () => {
   const tab = keptTab();
+  let rejectNext = false;
   const refusing: Storage = {
     clear: () => tab.storage.clear(),
     getItem: (name) => tab.storage.getItem(name),
@@ -505,7 +551,10 @@ test("a write the storage refuses removes what was kept under that key", () => {
     },
     removeItem: (name) => tab.storage.removeItem(name),
     setItem: (name, value) => {
-      if (value.includes('"stopping":true')) throw new Error("QuotaExceededError");
+      if (rejectNext) {
+        rejectNext = false;
+        throw new DOMException("Storage is full", "QuotaExceededError");
+      }
       tab.storage.setItem(name, value);
     },
   };
@@ -513,9 +562,39 @@ test("a write the storage refuses removes what was kept under that key", () => {
   try {
     page.keep(kept("out", { state: { status: "late", stopping: false } }));
     expect(tab.kept("out")).toMatchObject({ state: { status: "late" } });
-    page.keep(kept("out", { state: { status: "late", stopping: true } }));
-    expect(tab.kept("out")).toBeUndefined();
+    rejectNext = true;
+    expect(page.keep(kept("out", { state: { status: "late", stopping: true } }))).toBe(true);
+    expect(tab.page().load("alice")).toMatchObject([
+      {
+        key: "out",
+        state: { status: "refused", refusal: { kind: "stopped" } },
+        request: kept("out").request,
+      },
+    ]);
   } finally {
+    tab.close();
+  }
+});
+
+test("a failed pending update keeps the prior request and its text", () => {
+  const tab = keptTab();
+  const page = tab.page();
+  const request = {
+    method: "POST" as const,
+    path: "/api/v1/issues/CORE-1/messages",
+    body: { body: "Keep these words" },
+  };
+  page.keep(kept("out", { request }));
+  const refuse = spyOn(tab.storage, "setItem").mockImplementation(() => {
+    throw new DOMException("Storage is full", "QuotaExceededError");
+  });
+  try {
+    expect(page.keep(kept("out", { request, state: { status: "late", stopping: false } }))).toBe(
+      false
+    );
+    expect(tab.page().load("alice")).toMatchObject([{ key: "out", request }]);
+  } finally {
+    refuse.mockRestore();
     tab.close();
   }
 });

@@ -49,6 +49,7 @@ import {
   textMutedOnSurfaceMuted,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
+import { searchDraftTime, useUnsentDrafts } from "../conversation/unsent-drafts";
 import { placeInView } from "../doc/readers-place";
 import { NO_MODEL_WORDS } from "../going/answer-status";
 import { issueStatuses, statusText } from "../project/board-model";
@@ -65,7 +66,7 @@ import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { appKeymap, DIALOG_SCOPE, type KeymapAction, useKeymap } from "../shell/keymap";
 import { KeyHints } from "../shell/ShortcutHelp";
 import { useCloseOnNavigation, useDialog } from "../shell/useDialog";
-import { signedInLogin } from "../writes/write-store";
+import { plainWrite, signedInLogin, useWriteSelection } from "../writes/write-store";
 import { useAnswerCardPreview } from "./AnswerCardPreference";
 import { AskHitStatus } from "./AskHitStatus";
 import { NEW_ISSUE_GROUP_ID, useNewIssueOffer } from "./NewIssueOffer";
@@ -90,6 +91,7 @@ import {
   snippetCut,
   stepActive,
 } from "./search-model";
+import { sendToAgent } from "./send-to-agent";
 import { useBarScope } from "./useBarScope";
 import { useTieredSearch } from "./useTieredSearch";
 
@@ -463,7 +465,7 @@ function PaletteDialog({
   onAction: (run: () => void) => void;
   onClose: () => void;
 }): ReactNode {
-  const [query, setQuery] = useState("");
+  const [typed, setQuery] = useState<{ readonly text: string; readonly draftKey?: string }>();
   const [active, setActive] = useState<{ readonly hits: string; readonly id: string | null }>({
     hits: "",
     id: null,
@@ -473,7 +475,40 @@ function PaletteDialog({
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [filters, setFilters] = useState<SearchBarFilters>({});
-  const scope = useBarScope(query);
+  const scope = useBarScope();
+  const drafts = useUnsentDrafts();
+  const keptSend = drafts.useSearchSend(scope.targets.issue);
+  const issue = scope.targets.issue;
+  const savedRow = useWriteSelection(
+    `search-draft:${issue ?? ""}`,
+    issue === undefined ? [] : [{ kind: plainWrite.name }],
+    (rows) =>
+      rows
+        .filter(
+          (row) =>
+            row.status === "refused" &&
+            row.draftOnly !== undefined &&
+            row.issue === issue &&
+            row.login === signedInLogin(queryClient)
+        )
+        .sort((a, b) => searchDraftTime(a, a.pressedAt) - searchDraftTime(b, b.pressedAt))
+        .at(-1)
+  );
+  const savedDraft =
+    savedRow?.status === "refused" && savedRow.draftOnly !== undefined
+      ? {
+          draftPressedAt: searchDraftTime(savedRow, savedRow.pressedAt),
+          key: savedRow.key,
+          text: savedRow.draftOnly,
+        }
+      : undefined;
+  const restored =
+    savedDraft !== undefined &&
+    (keptSend === undefined || searchDraftTime(savedDraft) >= searchDraftTime(keptSend))
+      ? savedDraft
+      : keptSend;
+  const query = typed?.text ?? restored?.text ?? "";
+  const draftKey = typed === undefined ? restored?.key : typed.draftKey;
   const whoAmI = useQuery(whoAmIQuery());
   const [recents] = useState(() => readRecents(whoAmI.data?.login));
   const [actions] = useState(() => appKeymap.actions());
@@ -584,10 +619,39 @@ function PaletteDialog({
     project: scope.targets.project,
     words: searchText,
   });
-  const sendToAgent = useSendToAgentOffer({
+  const agentOffer = useSendToAgentOffer({
     block: scope.targets.block,
     issue: scope.targets.issue,
     offered: !answerCard,
+    send: (writes, write) => {
+      const pressed = { text: query, draftKey };
+      setQuery(pressed);
+      return sendToAgent(writes, write, {
+        text: pressed.text,
+        onDraftReplaced:
+          draftKey === undefined
+            ? undefined
+            : () => {
+                drafts.forgetSearchSend(write.issue, draftKey);
+                const prior = writes
+                  .picked({ key: draftKey })
+                  .find(
+                    (row) =>
+                      row.status === "refused" &&
+                      row.draftOnly !== undefined &&
+                      row.issue === write.issue
+                  );
+                if (prior !== undefined) writes.discard(prior.id);
+              },
+        keepDraft: (key, draftPressedAt) => {
+          if (!drafts.keepSearchSend(write.issue, { draftPressedAt, key, text: pressed.text })) {
+            return false;
+          }
+          setQuery((input) => (input === pressed ? { text: pressed.text, draftKey: key } : input));
+          return true;
+        },
+      });
+    },
     words: searchText,
   });
   const commandSections: readonly CommandSection[] = [
@@ -620,11 +684,7 @@ function PaletteDialog({
     },
   ];
   const newIssueSection = offerSection(NEW_ISSUE_GROUP_ID, "New issue", newIssue);
-  const sendToAgentSection = offerSection(
-    SEND_TO_AGENT_GROUP_ID,
-    "This issue's agent",
-    sendToAgent
-  );
+  const sendToAgentSection = offerSection(SEND_TO_AGENT_GROUP_ID, "This issue's agent", agentOffer);
   const moreActions: CommandSection = {
     id: MORE_ACTIONS_GROUP_ID,
     label: "More actions",
@@ -758,7 +818,7 @@ function PaletteDialog({
                 label: "Search",
                 maxLength: null,
                 onChange: (value) => {
-                  setQuery(value);
+                  setQuery({ text: value, draftKey });
                   setActive({ hits: "", id: null });
                 },
                 onKeyDown: handleKeyDown,
@@ -881,7 +941,7 @@ function PaletteDialog({
             </div>
           )}
           {}
-          {sendToAgent?.said}
+          {agentOffer?.said}
           {newIssue?.said}
           {tooShort ? (
             <p className={`shrink-0 px-3 py-3 text-sm ${textMutedOnSurface}`}>

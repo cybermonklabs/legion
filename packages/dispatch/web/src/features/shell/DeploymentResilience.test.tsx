@@ -471,6 +471,35 @@ test("shows a reloadable update notice when one build other than the tab's is li
   }
 });
 
+test("focusing a retired tab offers Reload after Dispatch refuses the build check", async () => {
+  const entry = "/assets/index-current.js";
+  const currentScript = runningPage(entry);
+  const live = serverAnswering({ status: 200, body: { serving: entry, live: [entry] } }, entry);
+  const retired = serverAnswering({
+    status: 410,
+    body: { code: "BUILD_RETIRED", error: "Reload this page" },
+  });
+  function respond(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+    return new Headers(init?.headers).get("Dispatch-Web-Build") === entry
+      ? retired(input)
+      : live(input);
+  }
+  respond.preconnect = live.preconnect;
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(respond);
+  const view = render(<DeploymentResilience />);
+  try {
+    await act(async () => {
+      fireEvent.focus(window);
+    });
+    expect(screen.getByRole("button", { name: "Reload" })).toBeVisible();
+    expect(fetch).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    fetch.mockRestore();
+    currentScript.remove();
+  }
+});
+
 test("an unknown event offers Reload without a build check or automatic reload", async () => {
   const user = userEvent.setup();
   const fetch = spyOn(globalThis, "fetch");
@@ -1274,7 +1303,7 @@ for (const [when, builds] of noNotice) {
   });
 }
 
-test("shows no update notice on a page that names no entry chunk, as Vite's dev server's does", async () => {
+test("a Vite page checks for updates without sending its fallback build", async () => {
   jest.useFakeTimers();
   const globals = globalThis as { __DISPATCH_BUILD__?: string };
   globals.__DISPATCH_BUILD__ = "dev-build";
@@ -1298,7 +1327,6 @@ test("shows no update notice on a page that names no entry chunk, as Vite's dev 
     ).not.toBeInTheDocument();
     expect(fetch).toHaveBeenCalledWith("/api/v1/dashboard/builds", {
       cache: "no-store",
-      headers: { "Dispatch-Web-Build": "dev-build" },
       signal: expect.any(AbortSignal),
     });
   } finally {

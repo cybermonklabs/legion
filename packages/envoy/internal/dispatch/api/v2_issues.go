@@ -218,7 +218,7 @@ func (s *server) patchIssueKeyedFor() func(*http.Request) (core.KeyedRoute, bool
 func (body patchIssueV2Input) statusChangeInput() (core.StatusChangeInput, error) {
 	fields := body.UpdateIssueInput
 	if body.DesignGates != nil || fields.Title != nil || fields.Rank != nil || fields.Labels != nil ||
-		fields.LabelsAdd != nil || fields.Priority != nil || fields.Route != nil ||
+		fields.LabelsAdd != nil || fields.Priority != nil || fields.Route != nil || fields.SearchRoute != nil ||
 		fields.Assignee != nil ||
 		fields.Waits.Provided || fields.NeedsAdd != nil || fields.NeedsRemove != nil ||
 		fields.Advances != nil || fields.AdvancesRevision != nil ||

@@ -47,6 +47,7 @@ type UpdateIssueInput struct {
 	CheckAdmission bool                  `json:"check_admission"`
 	Priority       json.RawMessage       `json:"priority"`
 	Route          *string               `json:"route"`
+	SearchRoute    *string               `json:"search_route,omitempty"`
 	ExternalLinks  *[]model.ExternalLink `json:"external_links"`
 	Assignee       json.RawMessage       `json:"assignee"`
 	Parent         json.RawMessage       `json:"parent"`
@@ -64,6 +65,31 @@ type UpdateIssueInput struct {
 	Actor            *model.Actor    `json:"actor"`
 	// while a child of another project is open (refuseOpenForeignChildren). The Legion daemon's
 	RefuseOpenForeignChildren bool `json:"refuse_open_foreign_children"`
+}
+
+func (s *Server) checkSearchRoute(ctx context.Context, tx pgx.Tx, session string) error {
+	if err := LockNewIssueSettings(ctx, tx); err != nil {
+		return err
+	}
+	set, err := s.ConfiguredNewIssue(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if set.Session != session {
+		return Errorf(apicode.PreconditionFailed, "the configured search route changed")
+	}
+	const unavailable = "The controller claim authority is unavailable for this Search route"
+	if !s.Deps.ControllerDeliveryGate {
+		return Errorf(apicode.EnvoyUnavailable, unavailable)
+	}
+	state, err := store.LockControllerDeliveryState(ctx, tx, session)
+	if err != nil {
+		return Errorf(apicode.EnvoyUnavailable, unavailable)
+	}
+	if state.Controller || state.Pending {
+		return Errorf(apicode.PreconditionFailed, "Dispatch does not automatically route a search issue to a controller or a session changing claims")
+	}
+	return nil
 }
 
 type IssuePatchAnswer struct {
@@ -1114,6 +1140,11 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 		}
 	}
 	if !changed {
+		if input.SearchRoute != nil {
+			if err := s.checkSearchRoute(ctx, tx, *input.SearchRoute); err != nil {
+				return IssueWriteResult{}, err
+			}
+		}
 		if call.outageEnd != nil {
 			if err := ledger.AfterWrites(func(b *store.WriteBatch) error {
 				return call.outageEnd.queue(ctx, b)
@@ -1501,6 +1532,11 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 	}
 	if err := s.queueControllerFeedAfter(ledger, event, after.Project, &feed); err != nil {
 		return IssueWriteResult{}, err
+	}
+	if input.SearchRoute != nil {
+		if err := s.checkSearchRoute(ctx, tx, *input.SearchRoute); err != nil {
+			return IssueWriteResult{}, err
+		}
 	}
 	if err := ledger.CommitReading(ctx, goingCommit); err != nil {
 		return IssueWriteResult{}, writeIDTaken(err, call.WriteID)
