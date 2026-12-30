@@ -5,7 +5,9 @@ export const CONTROL_SQUARE = "size-9 md:size-7";
 export const CONTROL_TARGET =
   "relative any-pointer-coarse:before:absolute any-pointer-coarse:before:top-1/2 any-pointer-coarse:before:left-1/2 any-pointer-coarse:before:size-full any-pointer-coarse:before:min-h-11 any-pointer-coarse:before:min-w-11 any-pointer-coarse:before:-translate-1/2";
 
-export const CONTROL_ROW = "flex flex-nowrap items-center gap-2 md:any-pointer-coarse:gap-4";
+export const CONTROL_GAP = "gap-2 md:any-pointer-coarse:gap-4";
+
+export const CONTROL_ROW = `flex flex-nowrap items-center ${CONTROL_GAP}`;
 
 export const CONTROL_FOCUS_RING =
   "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus";
