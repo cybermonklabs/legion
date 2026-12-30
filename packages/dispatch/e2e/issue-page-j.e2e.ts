@@ -1182,16 +1182,21 @@ test("a group of statements stands under its heading, at the same left edge, bes
   browser,
 }) => {
   await phase(browser, seedNoChildren, async (page, seeded) => {
-    const from = await createComment(seeded.key, {
-      body: "Where two of the statements come from.",
-    });
+    const question = `:::ask{#${OPEN_QUESTION_BLOCK_ID} urgency="med"}\nWhere do two of the statements come from?\n:::`;
+    await editArtifact(
+      seeded.specArtifactId,
+      { ops: [{ after: "end", markdown: question, op: "insert" }] },
+      asPlanner
+    );
+    const { slug } = await getArtifact(seeded.specArtifactId);
+    const from = blockNodeId(slug, OPEN_QUESTION_BLOCK_ID);
     const grouped = seeded.requirements.slice(0, 2);
     await page.route(`**/api/v1/artifacts/${seeded.specArtifactId}/blocks`, async (route) => {
       const answer = await route.fetch();
       const blocks: { attributes?: object[]; id: string }[] = await answer.json();
       for (const block of blocks) {
         if (!grouped.includes(block.id)) continue;
-        const value = `dispatch://${seeded.key}/comment/${from.id}`;
+        const value = specBlockRef(seeded.key, OPEN_QUESTION_BLOCK_ID);
         block.attributes = [{ kind: "block[]", name: "from", value }];
       }
       await route.fulfill({ json: blocks, response: answer });
@@ -1199,29 +1204,48 @@ test("a group of statements stands under its heading, at the same left edge, bes
     for (const width of [1280, 901, 900]) {
       await page.setViewportSize(viewportAt(width));
       await openPreset(page, seeded.key, "spec");
-      const group = issuePage(page).locator(`[data-spec-group][data-parent-id="${from.id}"]`);
+      const group = issuePage(page).locator(`[data-spec-group][data-parent-id="${from}"]`);
       await expect(
         group.locator("[data-spec-statement]"),
-        `the comment's two statements do not stand in a group of their own at ${width} px`
+        `the question's two statements do not stand in a group of their own at ${width} px`
       ).toHaveCount(grouped.length);
       const edges = await group.evaluate((section) => {
         const left = (part: Element | null | undefined) =>
           Math.round(part?.getBoundingClientRect().left ?? Number.NaN);
+        const words = (part: Element | null | undefined) => {
+          if (part === null || part === undefined) return Number.NaN;
+          const range = document.createRange();
+          range.selectNodeContents(part);
+          return Math.round(range.getClientRects()[0]?.left ?? Number.NaN);
+        };
         const heading = section.querySelector("[data-spec-group-heading]");
-        const legend = document.querySelector("[data-spec-legend]");
+        const statements = [...section.querySelectorAll("[data-spec-statement]")];
         return {
-          heading: left(heading),
-          legend: left(legend),
-          statements: [...section.querySelectorAll("[data-spec-statement]")].map(left),
+          boxes: {
+            heading: left(heading),
+            legend: left(document.querySelector("[data-spec-legend]")),
+            statements: statements.map(left),
+          },
+          words: {
+            heading: words(heading?.lastElementChild),
+            statements: statements.map((one) => words(one.querySelector("[data-node-words]"))),
+          },
         };
       });
-      expect(
-        edges.statements,
-        `the heading stands at ${edges.heading} px and the statements under it do not, at ${width} px`
-      ).toEqual(grouped.map(() => edges.heading));
-      expect(edges.legend, `the legend does not stand over the statements at ${width} px`).toBe(
-        edges.heading
-      );
+      expect
+        .soft(edges.boxes, `the heading, the statements and the legend stand apart at ${width} px`)
+        .toEqual({
+          heading: edges.boxes.heading,
+          legend: edges.boxes.heading,
+          statements: grouped.map(() => edges.boxes.heading),
+        });
+      if (width === 900) continue;
+      expect
+        .soft(
+          edges.words.statements,
+          `the words of the statements stand off the heading's at ${width} px`
+        )
+        .toEqual(grouped.map(() => edges.words.heading));
     }
   });
 });

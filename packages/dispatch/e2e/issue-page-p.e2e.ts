@@ -3323,6 +3323,7 @@ test("a pointer press of Copy issue key, as Safari makes it, whose clipboard ref
 
 interface HeaderWrite {
   readonly address: string;
+  readonly field: string;
   readonly line: string;
   readonly method: string;
   readonly write: () => Promise<void>;
@@ -3333,6 +3334,7 @@ function headerWrites(page: Page, key: string): readonly HeaderWrite[] {
   return [
     {
       address: `**/api/v1/me/issues/${key}/state`,
+      field: "pinned",
       line: "the pin's",
       method: "PUT",
       write: async () => {
@@ -3348,6 +3350,7 @@ function headerWrites(page: Page, key: string): readonly HeaderWrite[] {
     },
     {
       address: `**/api/v1/issues/${key}`,
+      field: "title",
       line: "the issue's",
       method: "PATCH",
       write: async () => {
@@ -3438,15 +3441,22 @@ test("by touch at 1280 px a tap on the lowest pixels of the header's Retry sends
   try {
     await withIssuePage(context, "alice");
     const page = await context.newPage();
-    for (const { address, line, method, write } of headerWrites(page, key)) {
+    for (const { address, field, line, method, write } of headerWrites(page, key)) {
+      let refusing = true;
+      let sentAgain = 0;
+      await page.route(address, async (route) => {
+        const request = route.request();
+        const ours = request.method() === method && field in (request.postDataJSON() ?? {});
+        if (ours && refusing) {
+          await refuseWrite(route);
+          return;
+        }
+        if (ours) sentAgain += 1;
+        await route.continue();
+      });
       await gotoIssue(page, `/issues/${key}/conversation`);
       await expectOpeningLanded(page);
       await expectHeaderDrawn(page);
-      let refusing = true;
-      await page.route(address, async (route) => {
-        if (refusing && route.request().method() === method) await refuseWrite(route);
-        else await route.continue();
-      });
       await write();
       const retry = issueHeader(page).getByRole("button", { name: "Retry" });
       await expect(retry, `${line} refused write drew no Retry`).toBeVisible();
@@ -3469,8 +3479,11 @@ test("by touch at 1280 px a tap on the lowest pixels of the header's Retry sends
       refusing = false;
       await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height - 1);
       await expect
-        .soft(retry, `a tap at the foot of ${line} Retry did not send the write again`)
+        .soft(retry, `${line} line stayed after a tap at the foot of its Retry`)
         .toHaveCount(0);
+      expect
+        .soft(sentAgain, `a tap at the foot of ${line} Retry did not send the write again, once`)
+        .toBe(1);
       await expect
         .soft(page, `a tap at the foot of ${line} Retry opened another view`)
         .toHaveURL(new RegExp(`/issues/${key}/conversation$`));
