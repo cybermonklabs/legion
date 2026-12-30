@@ -240,8 +240,8 @@ func TestASessionsAnswersHoldACopyThatDispatchRecordedOnItsForm(t *testing.T) {
 	`, author, askID).Scan(&replyID); err != nil {
 		t.Fatalf("create the reply: %v", err)
 	}
-	event := appendEvent(t, rig.database, rig.broker, model.Event{IssueKey: new("T-1"), Type: "comment.created", Actor: alice, Payload: map[string]any{
-		"id": replyID, "ask_id": askID, "body": "Postgres.",
+	event := appendEvent(t, rig.database, rig.broker, model.Event{IssueKey: new("T-1"), Type: "comment.created", Actor: alice, Payload: model.CommentEventPayload{
+		Comment: model.Comment{ID: replyID, AskID: &askID, Body: "Postgres."},
 	}})
 	deps := rig.deps()
 	deps.SessionCopyForm = true
