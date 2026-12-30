@@ -29,7 +29,7 @@ func open(t *testing.T, databaseURL string) *logindb.Database {
 
 func requireDue(t *testing.T, login *logindb.Database, want bool, when string) {
 	t.Helper()
-	due, err := login.MigrationDue(testwait.Context(t))
+	due, _, err := login.MigrationDue(testwait.Context(t))
 	require.NoError(t, err, when)
 	require.Equal(t, want, due, when)
 }
@@ -127,7 +127,7 @@ func TestAReadThatASilentConnectionHoldsEndsWithItsTime(t *testing.T) {
 		read      func(context.Context, *logindb.Database) error
 	}{
 		"which-tables-are-made": {"information_schema.columns", func(ctx context.Context, login *logindb.Database) error {
-			_, err := login.MigrationDue(ctx)
+			_, _, err := login.MigrationDue(ctx)
 			return err
 		}},
 		"the-key-of-the-labels": {"connection_label_key", func(ctx context.Context, login *logindb.Database) error {
