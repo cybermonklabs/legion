@@ -5,6 +5,7 @@ import {
   CONTROL_ROW,
   Collapsible,
   Count,
+  Description,
   Field,
   ICON_NAMES,
   IconButton,
@@ -24,7 +25,8 @@ export const title = "Controls";
 
 const ICON_ROWS = [
   ["icons", ICON_NAMES.slice(0, 4)],
-  ["icons-more", ICON_NAMES.slice(4)],
+  ["icons-more", ICON_NAMES.slice(4, 9)],
+  ["icons-solid", ICON_NAMES.slice(9)],
 ] as const;
 
 const LONG_CHOICE =
@@ -45,6 +47,7 @@ function Section({ heading, children }: { heading: string; children: ReactNode }
 export function Page() {
   const [presses, setPresses] = useState(0);
   const press = () => setPresses((count) => count + 1);
+  const sharedHint = useId();
   return (
     <div className="flex flex-col gap-6">
       <h1 className="text-xl font-semibold">Controls</h1>
@@ -60,6 +63,16 @@ export function Page() {
           <IconButton icon="more" label="More" onClick={press} />
         </div>
         <p role="status">Presses: {presses}</p>
+      </Section>
+      <Section heading="Decision">
+        <div className={CONTROL_ROW} data-row="decision">
+          <Button onClick={press} variant="success-outline">
+            Approve
+          </Button>
+          <Button onClick={press} variant="danger-outline">
+            Decline
+          </Button>
+        </div>
       </Section>
       <Section heading="Held">
         <div className={CONTROL_ROW} data-row="held">
@@ -83,6 +96,12 @@ export function Page() {
             <TextButton onClick={press}>Laptop</TextButton>
             <Button onClick={press}>Rename</Button>
           </div>
+          <div className={CONTROL_ROW}>
+            <TextButton onClick={press} wrap>
+              observatory/telescope-dome-controller
+            </TextButton>
+            <Button onClick={press}>Change</Button>
+          </div>
         </div>
       </Section>
       <Section heading="Icons">
@@ -98,12 +117,13 @@ export function Page() {
       </Section>
       <Section heading="Fields">
         <div className="flex max-w-sm flex-col gap-4">
-          <Field label="Title">
+          <Field describedBy={sharedHint} label="Title">
             <Input defaultValue="One design language" />
           </Field>
-          <Field error="A key is three to six capital letters" label="Key">
-            <Input defaultValue="infra" />
+          <Field describedBy={sharedHint} error="A key is three to six capital letters" label="Key">
+            <Input defaultValue="infra" mono />
           </Field>
+          <Description id={sharedHint}>Shown in every list</Description>
           <Field description="Shown under the title" label="Summary">
             <Textarea defaultValue="Every page draws its controls from the package." />
           </Field>
@@ -115,11 +135,37 @@ export function Page() {
           <Switch label="Live" />
         </div>
       </Section>
+      <Section heading="Row check boxes">
+        <table className="text-sm">
+          <tbody>
+            {["INFRA-1", "INFRA-2"].map((name) => (
+              <tr data-table-row={name} key={name}>
+                <td className="px-2 py-2">
+                  <Checkbox label={`Select ${name}`} labelHidden />
+                </td>
+                <td className="px-2 py-2">
+                  {name}
+                  <br />
+                  Open
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </Section>
       <Section heading="Radios">
         <RadioGroup data-row="radios" defaultValue="low" label="Urgency">
           <Radio label="Low" value="low" />
           <Radio label="High" value="high" />
         </RadioGroup>
+      </Section>
+      <Section heading="Radio list">
+        <div className="w-64" data-testid="radio-list">
+          <RadioGroup defaultValue="urgency" label="Sort by" layout="list">
+            <Radio label="Newest first" value="newest" />
+            <Radio detail="3 open" label="Urgency first" value="urgency" />
+          </RadioGroup>
+        </div>
       </Section>
       <Section heading="Long choices">
         <div className="flex flex-col items-start gap-2">

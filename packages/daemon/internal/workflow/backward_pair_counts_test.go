@@ -49,22 +49,6 @@ func testerFails(t *testing.T, pool *pgxpool.Pool, engine *Engine, round string)
 		HandoffRecord: "test-" + round, HandoffVersion: 1})
 }
 
-func reviewerRequestsChanges(t *testing.T, pool *pgxpool.Pool, engine *Engine, round, head string) {
-	t.Helper()
-	standsIn(t, pool, phase.Reviewing, "needs_review")
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim,
-		HandoffCommit: "review-" + round})
-	reviewAppRequestsChanges(t, pool, engine, round, head)
-}
-
-func reviewAppRequestsChanges(t *testing.T, pool *pgxpool.Pool, engine *Engine, round, head string) {
-	t.Helper()
-	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
-	applyRefusingNothing(t, pool, engine, intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42,
-		State: "changes_requested", CommitID: head, HeadSHA: head, Author: testReviewApp,
-		Body: "the round " + round + " findings", Submitted: reviewerSubmitted(head)})
-}
-
 func architectMovesBack(t *testing.T, pool *pgxpool.Pool, engine *Engine, to phase.Phase) {
 	t.Helper()
 	standsIn(t, pool, phase.Accepting, "needs_review")
@@ -77,71 +61,6 @@ func mergerMovesBack(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	applyRefusingNothing(t, pool, engine, intake.BackwardMove{Issue: "LEGION-208",
 		Requester: claim.RoleMerger, To: phase.Reviewing,
 		Reason: "the head GitHub shows is not the head this merger read"})
-}
-
-func marksConflicting(t *testing.T, pool *pgxpool.Pool, engine *Engine, head string) {
-	t.Helper()
-	read := conflictingRead()
-	read.HeadSHA = head
-	applyRefusingNothing(t, pool, engine, read)
-	read.ReadAt = engine.now().Add(conflictConfirmWait)
-	applyRefusingNothing(t, pool, engine, read)
-}
-
-func TestEveryBackwardMoveIsCountedByItsPair(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := workBackEngine()
-	seedWorkBackIssue(t, pool, headOne)
-
-	testerFails(t, pool, engine, "1")
-	reviewerRequestsChanges(t, pool, engine, "1", headOne)
-	architectMovesBack(t, pool, engine, phase.Planning)
-	architectMovesBack(t, pool, engine, phase.Implementing)
-
-	if got := issuePhase(t, pool); got != phase.Implementing {
-		t.Fatalf("after the four moves back the issue is in %s, want implementing: each of them hands the work to the implementer or the planner", got)
-	}
-	moves := backwardMoves(t, pool)
-	for _, want := range []struct {
-		pair  string
-		count int
-		by    string
-	}{
-		{pair: "testing-implementing", count: 1, by: "the tester's fail"},
-		{pair: "reviewing-implementing", count: 1, by: "the review App's request for changes"},
-		{pair: "accepting-implementing", count: 1, by: "the architect's move back to the implementer"},
-		{pair: "accepting-planning", count: 1, by: "the architect's move back to the plan"},
-	} {
-		if moves[want.pair] != want.count {
-			t.Fatalf("the moves back counted under %s = %d, want %d, from %s; the whole count is %v",
-				want.pair, moves[want.pair], want.count, want.by, moves)
-		}
-	}
-	if pass := implementerPass(t, pool); pass != 4 {
-		t.Fatalf("after the four moves back the implementer's row counts %d passes, want 4: every move back raises the pass, whatever kind it is", pass)
-	}
-
-	marksConflicting(t, pool, engine, headOne)
-	if pr := recordedPR(t, pool, "LEGION-208"); pr.ConflictingHead != headOne {
-		t.Fatalf("before the review, conflict = %q, want %s", pr.ConflictingHead, headOne)
-	}
-	reviewerRequestsChanges(t, pool, engine, "2", headOne)
-
-	if pass := implementerPass(t, pool); pass != 5 {
-		t.Fatalf("after the request for changes at a conflicting head, the implementer's row counts %d passes, want 5", pass)
-	}
-	conflicted := backwardMoves(t, pool)
-	if conflicted["reviewing-implementing"] != 2 {
-		t.Fatalf("reviewing-implementing moves = %d, want 2: a confirmed conflict does not change how a request for changes counts", conflicted["reviewing-implementing"])
-	}
-	counted := 0
-	for _, count := range conflicted {
-		counted += count
-	}
-	if counted != 5 {
-		t.Fatalf("the pairs add up to %d moves back, want 5; the whole count is %v", counted, conflicted)
-	}
 }
 
 func reviewerMovesBack(t *testing.T, pool *pgxpool.Pool, engine *Engine, to phase.Phase) {

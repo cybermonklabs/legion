@@ -23,12 +23,12 @@ import (
 const sessionMoveWatch = "system:serviceaccount:workspaces:move-watch"
 
 // Only the watch's own projected token, for Dispatch's audience, from the issuer its entry pins,
-// under the exact subject listed, consumes a session move, and on the consume route alone (IAM's
-// conditions on the watch's own-token path, 2026-12-21 22:40Z). A token for another audience, the
-// same subject from another trusted cluster's issuer, the same account name in another namespace,
-// and a token from an issuer Dispatch does not trust are each 401 and leave the reservation
-// unconsumed; the listed token is 401 on the reservation route and on whoami. The listed token
-// then consumes it, which shows the refusals were the token's and not the reservation's.
+// under the exact subject listed, consumes a session move, and on the consume route alone. A token
+// for another audience, the same subject from another trusted cluster's issuer, the same account
+// name in another namespace, and a token from an issuer Dispatch does not trust are each 401 and
+// leave the reservation unconsumed; the listed token is 401 on the reservation route and on whoami.
+// The listed token then consumes it, which shows the refusals were the token's and not the
+// reservation's.
 func TestOnlyTheListedWatchOfItsOwnClusterConsumesASessionMove(t *testing.T) {
 	t.Parallel()
 	central, other, untrusted := newServiceTokenIssuer(t), newServiceTokenIssuer(t), newServiceTokenIssuer(t)
@@ -152,6 +152,10 @@ func TestSessionMoveReservationRequiresCurrentRegistrationProof(t *testing.T) {
 				if r.Method != http.MethodGet || r.URL.Path != "/v1/registry/"+brokerTestSession ||
 					r.URL.Query().Get("view") != "live-move-registration" {
 					http.NotFound(w, r)
+					return
+				}
+				if r.Header.Get("Authorization") != "Bearer "+testEnvoyAccountToken {
+					http.Error(w, "only Dispatch's account reads a move's evidence", http.StatusUnauthorized)
 					return
 				}
 				if row.registryStatus != 0 {

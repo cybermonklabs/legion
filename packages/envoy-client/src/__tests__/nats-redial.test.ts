@@ -1,7 +1,9 @@
 import { afterAll, beforeAll, describe, expect, jest, test } from "bun:test";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
+import { refusingOrigin } from "@legion/test-fixtures/refused-port";
 import { recordTimers } from "@legion/test-fixtures/timer-record";
+import { until } from "@legion/test-fixtures/wait";
 import type { ConnectionOptions, NatsConnection } from "@nats-io/nats-core";
 import { NatsConnectionImpl } from "@nats-io/nats-core/internal";
 import { connect } from "@nats-io/transport-node";
@@ -22,6 +24,7 @@ import {
   type BrokerNatsCredential,
   brokerNatsCredential,
   followNatsCredential,
+  keepNatsCredential,
   type NatsAdmissions,
 } from "../nats-credential";
 import { natsBrokerStandIns } from "./broker-stand-ins";
@@ -340,7 +343,7 @@ interface OutageClock {
   dropping(): void;
   following(
     connection: NatsConnection
-  ): Pick<NatsConnection, "reconnect" | "status" | "closed" | "flush" | "stats">;
+  ): Pick<NatsConnection, "reconnect" | "isClosed" | "closed" | "status" | "flush" | "stats">;
   trading(credential: BrokerNatsCredential): BrokerNatsCredential;
   stop(): void;
 }
@@ -425,6 +428,7 @@ function outageClock(): OutageClock {
           return connection.reconnect();
         },
         status: () => connection.status(),
+        isClosed: () => connection.isClosed(),
         closed: () => connection.closed(),
         flush: () => connection.flush(),
         stats: () => connection.stats(),
@@ -796,4 +800,108 @@ describe("a broker-token session's first dials refused by its hub", () => {
       hub.stop();
     }
   }, 30_000);
+
+  async function roundsRefused(servers: readonly string[], rounds: number) {
+    const broker = stubBroker(600);
+    const credential = brokerNatsCredential(podEnvironment(broker.url), "ses_two_servers");
+    await credential.ready();
+    const presenting = { kind: "broker", broker: credential } as const;
+    const waits: number[] = [];
+    const dropped: unknown[] = [];
+    let began = 0;
+    await connectNats(
+      (options) => {
+        began += 1;
+        return connect(options);
+      },
+      {
+        ...natsConnectionOptions({ servers, name: "two-servers", credential: presenting }),
+        noRandomize: true,
+      },
+      { ...NATS_DIAL_PLAN, budgetMs: Number.POSITIVE_INFINITY },
+      {
+        credential: presenting,
+        random: () => 0,
+        delay: (ms) => {
+          waits.push(ms);
+          return credential.ready();
+        },
+        stopped: () => began >= rounds,
+        onTokenDropped: (error, round) => dropped.push([round, error]),
+      }
+    ).catch(() => undefined);
+    return { waits, dropped };
+  }
+
+  const tokensAt = (hub: AuthHub) => hub.answered.map((one) => one.token);
+
+  test.each([
+    ["before", (hub: string, down: string) => [hub, down]],
+    ["after", (hub: string, down: string) => [down, hub]],
+  ] as const)("count a hub's refusal, listed %s a server that is down", async (_where, listed) => {
+    const hub = startAuthHub();
+    hub.refuseAndDrop();
+    const down = `nats://${new URL(refusingOrigin()).host}`;
+    try {
+      const run = await roundsRefused(listed(hub.url, down), 3);
+      expect(tokensAt(hub)).toEqual([1, 1, 2]);
+      expect(run.waits).toEqual([2_000, 4_000]);
+      expect(run.dropped).toEqual([
+        [2, expect.objectContaining({ message: "Authorization Violation" })],
+      ]);
+    } finally {
+      hub.stop();
+    }
+  });
+
+  test("count each of two hubs that refuse in one round, and wait once for the round", async () => {
+    const hubs = [startAuthHub(), startAuthHub()] as const;
+    for (const hub of hubs) hub.refuseAndDrop();
+    try {
+      const run = await roundsRefused(
+        hubs.map((hub) => hub.url),
+        3
+      );
+      expect(hubs.map(tokensAt)).toEqual([
+        [1, 2, 2],
+        [1, 2, 2],
+      ]);
+      expect(run.waits).toEqual([2_000, 4_000]);
+      expect(run.dropped).toEqual([
+        [1, expect.objectContaining({ message: "Authorization Violation" })],
+      ]);
+    } finally {
+      for (const hub of hubs) hub.stop();
+    }
+  });
+
+  test("a refusal after the admission counts once, for the keeper, and the token stays", async () => {
+    const hub = startAuthHub();
+    const broker = stubBroker(600);
+    const credential = brokerNatsCredential(podEnvironment(broker.url), "ses_kept");
+    await credential.ready();
+    const presenting = { kind: "broker", broker: credential } as const;
+    const connection = await connectNats(
+      connect,
+      {
+        ...natsConnectionOptions({ servers: [hub.url], name: "kept", credential: presenting }),
+        reconnectDelayHandler: () => 200,
+      },
+      NATS_DIAL_PLAN,
+      { credential: presenting }
+    );
+    const stop = keepNatsCredential(connection, credential, () => {});
+    try {
+      hub.refuseAndDrop();
+      await until("the hub's refusal", () => hub.answered.length === 2);
+      hub.admit();
+      await until("the next admission", () => credential.admissions().count === 2);
+      expect(tokensAt(hub)).toEqual([1, 1, 1]);
+      expect(broker.state.minted).toHaveLength(1);
+    } finally {
+      stop();
+      await connection.close();
+      hub.stop();
+    }
+  });
 });

@@ -255,26 +255,13 @@ func startHoldAdmission(t *testing.T, read func(context.Context) (natshold.Readi
 		opts.Routes = append(opts.Routes, routes...)
 		opts.NoSigs = true
 		opts.DisableShortFirstPing = true
-		member, err := natsserver.NewServer(&opts)
-		require.NoError(t, err, "create member %s", name)
-		t.Cleanup(func() {
-			member.Shutdown()
-			member.WaitForShutdown()
-		})
-		testwait.Returns(t, "NATS member "+name+" to start", member.Start)
-		route := testwait.Until(t, "NATS member "+name+" to listen for clients and routes", func() (string, bool) {
-			addr := member.ClusterAddr()
-			if addr == nil || member.Addr() == nil {
-				return "", false
-			}
-			return addr.String(), true
-		})
+		member, _ := testnats.StartOptions(t, &opts)
 		nc, err := testnats.ConnectSeed(t, member.ClientURL(), keys.ServiceSeed)
 		require.NoError(t, err, "member %s did not admit the auth service's user", name)
 		nc.Close()
 		members[i] = member
 		urls = append(urls, member.ClientURL())
-		routes = append(routes, &url.URL{Scheme: "nats-route", Host: route})
+		routes = append(routes, &url.URL{Scheme: "nats-route", Host: member.ClusterAddr().String()})
 	}
 	return startOperatorAdmission(t, urls, func(subject string) []string {
 		var without []string
