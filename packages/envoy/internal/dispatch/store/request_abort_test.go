@@ -19,8 +19,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgconn/ctxwatch"
+	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/commitfaulttest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -941,6 +943,92 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 			}
 			if !closed {
 				t.Errorf("the aborted sleep kept its connection on the %s pool, want it closed as at a statement's own deadline", name)
+			}
+		})
+	}
+}
+
+// PostgreSQL answers COMMIT once the transaction is stored, and an error can still follow that answer:
+// a cancel that it raises as it logs the statement's duration (log_min_duration_statement), a failure
+// of its own, the end of the session or of the connection. The request's client leaves at that moment.
+// Commit answers nil, and the pool keeps the connection wherever it stands. After the tag ROLLBACK the
+// same error stays, since nothing is stored.
+//
+// Control: noteCommitStored that notes nothing, and each stored row answers its error.
+func TestAnErrorAfterTheTagCommitLeavesTheTransactionStored(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	if _, err := database.Pool.Exec(context.Background(), `create table answered_commit_probe (name text)`); err != nil {
+		t.Fatalf("create the probe table: %v", err)
+	}
+	after := func(severity, code string) *pgproto3.ErrorResponse {
+		return &pgproto3.ErrorResponse{Severity: severity, SeverityUnlocalized: severity, Code: code, Message: "an error after the tag"}
+	}
+	for _, row := range []struct {
+		name    string
+		then    *pgproto3.ErrorResponse
+		aborted bool
+		keeps   bool
+	}{
+		{name: "a cancel", then: after("ERROR", pgerrcode.QueryCanceled), keeps: true},
+		{name: "want of memory", then: after("ERROR", pgerrcode.OutOfMemory), keeps: true},
+		{name: "the end of the session", then: after("FATAL", pgerrcode.AdminShutdown)},
+		{name: "the end of the connection"},
+		{name: "a cancel after the tag ROLLBACK", then: after("ERROR", pgerrcode.QueryCanceled), aborted: true, keeps: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			fault := commitfaulttest.New()
+			answered, left := make(chan struct{}), make(chan struct{})
+			fault.AfterCommit = func() {
+				close(answered)
+				<-left
+			}
+			fault.Then = row.then
+			pool := abortPool(t, database, func(config *pgxpool.Config) {
+				config.MaxConns = 1
+				config.ConnConfig.DialFunc = fault.Wrap(config.ConnConfig.DialFunc)
+			})
+			var backend uint32
+			request := aborttest.Serve(t, func(ctx context.Context) error {
+				tx, err := pool.Begin(ctx)
+				if err != nil {
+					return err
+				}
+				defer func() { _ = tx.Rollback(context.Background()) }()
+				if err := tx.QueryRow(ctx, `insert into answered_commit_probe values ($1) returning pg_backend_pid()`, row.name).Scan(&backend); err != nil {
+					return err
+				}
+				if row.aborted {
+					if _, err := tx.Exec(ctx, `select 1 / 0`); err == nil {
+						return errors.New("a division by zero left the transaction usable")
+					}
+				}
+				fault.Arm(commitfaulttest.ErrorAfter, "")
+				return tx.Commit(ctx)
+			})
+			testwait.Receive(t, "PostgreSQL to answer the COMMIT", answered)
+			request.End()
+			close(left)
+			err := request.Answer(t, "the write whose COMMIT was answered as its client left")
+			wantRows := 1
+			if row.aborted {
+				wantRows = 0
+			}
+			if row.aborted != ReadSQLState(err).Is(pgerrcode.QueryCanceled) || !row.aborted && err != nil {
+				t.Errorf("Commit = %v, want the error only after the tag ROLLBACK", err)
+			}
+			var rows int
+			var next uint32
+			if err := pool.QueryRow(context.Background(),
+				`select count(*), pg_backend_pid() from answered_commit_probe where name = $1`, row.name).Scan(&rows, &next); err != nil {
+				t.Fatalf("read the probe's rows on the pool: %v", err)
+			}
+			if rows != wantRows {
+				t.Errorf("the table holds %d rows of this write, want %d", rows, wantRows)
+			}
+			if kept := next == backend; kept != row.keeps {
+				t.Errorf("the pool kept the connection: %t, want %t", kept, row.keeps)
 			}
 		})
 	}

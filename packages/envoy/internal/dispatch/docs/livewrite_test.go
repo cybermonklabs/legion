@@ -16,11 +16,13 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgproto3"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/commitfaulttest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -253,6 +255,101 @@ func TestACommitCanceledAsItsClientLeavesKeepsTheRoomAndTheWriteBehindIt(t *test
 	if stored := storedMarkdown(t, service.store, artifactID); stored != want {
 		t.Errorf("the store holds %q, want %q", stored, want)
 	}
+}
+
+// A client leaves as PostgreSQL answers COMMIT to its edit, and an error follows that answer: the
+// cancel that PostgreSQL raises as it logs the statement's duration, or a failure of its own. The edit
+// is stored, so the room stands for the editor who stays, and the next version holds the words once
+// with their author.
+//
+// Control: store.Commit that answers the error, and the room fails.
+func TestAnErrorAfterAnEditsStoredCommitKeepsTheRoom(t *testing.T) {
+	t.Parallel()
+	for name, code := range map[string]string{"a cancel": pgerrcode.QueryCanceled, "want of memory": pgerrcode.OutOfMemory} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			fault, answered, left := faultAfterCommit(code)
+			database := storetest.Reopened(t, storetest.Open(t), fault.Configure)
+			service, server := newTestServiceInstance(t, database)
+			service.settle = time.Hour
+			artifactID := createDocument(t, database, "First.")
+			seedServiceText(t, service, artifactID, "First.\n")
+			settleCurrentGeneration(t, service, artifactID)
+			browser := connectWriter(t, server.URL, artifactID, "bob")
+			if err := browser.AwaitText(t, peerMarkdown, "First.\n"); err != nil {
+				t.Fatal(err)
+			}
+			roomFailed := watchRoomFailed(t, service, artifactID)
+			alice := model.Actor{Kind: "user", ID: "alice"}
+
+			fault.Arm(commitfaulttest.ErrorAfter, "insert into doc_updates")
+			request := aborttest.Serve(t, func(ctx context.Context) error {
+				tx, err := database.Pool.Begin(ctx)
+				if err != nil {
+					return err
+				}
+				defer tx.Rollback(context.Background())
+				joined, ledger := service.Join(ctx, tx)
+				defer ledger.Discard()
+				if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{{Op: "replace", Find: "First.", With: "Stored words."}}, alice, nil); err != nil {
+					return err
+				}
+				return ledger.Commit(ctx)
+			})
+			testwait.Receive(t, "PostgreSQL to answer the edit's COMMIT", answered)
+			request.End()
+			close(left)
+			if err := request.Answer(t, "the edit whose client left at its commit's answer"); err != nil {
+				t.Errorf("commit = %v, want nil: PostgreSQL answered COMMIT", err)
+			}
+			if roomFailed() {
+				t.Error("an error after a stored COMMIT failed the shared room")
+			}
+			const want = "Stored words.\n"
+			if err := browser.AwaitText(t, peerMarkdown, want); err != nil {
+				t.Fatal(err)
+			}
+			settleCurrentGeneration(t, service, artifactID)
+			if _, text, authors := latestDocumentVersion(t, database, artifactID); text != want || !reflect.DeepEqual(authors, []model.Actor{alice}) {
+				t.Errorf("settled document = %q by %+v, want %q by the client who left", text, authors, want)
+			}
+			requireRoomAnswers(t, browser, "the stored edit of the client who left")
+		})
+	}
+}
+
+// A room writer's own transaction (roomTx) reads the tag of its COMMIT itself.
+//
+// Control: roomTx.Commit that answers the error before it reads the tag.
+func TestARoomWritersStoredCommitAnswersNoError(t *testing.T) {
+	t.Parallel()
+	fault, _, left := faultAfterCommit(pgerrcode.QueryCanceled)
+	close(left)
+	database := storetest.Reopened(t, storetest.Open(t), fault.Configure)
+	artifactID := createDocument(t, database, "First.")
+	if err := NewPgVersioned(database).withRoomTx(context.Background(), artifactID, true, database.Pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `update artifacts set name = 'Stored.md' where id = $1`, artifactID); err != nil {
+			return err
+		}
+		fault.Arm(commitfaulttest.ErrorAfter, "")
+		return tx.Commit(ctx)
+	}); err != nil {
+		t.Errorf("the room writer's commit = %v, want nil: PostgreSQL answered COMMIT", err)
+	}
+	var name string
+	if err := database.Pool.QueryRow(context.Background(), `select name from artifacts where id = $1`, artifactID).Scan(&name); err != nil || name != "Stored.md" {
+		t.Errorf("the document is named %q (%v), want the stored write", name, err)
+	}
+}
+
+func faultAfterCommit(code string) (fault *commitfaulttest.Fault, answered, left chan struct{}) {
+	fault, answered, left = commitfaulttest.New(), make(chan struct{}), make(chan struct{})
+	fault.AfterCommit = func() {
+		close(answered)
+		<-left
+	}
+	fault.Then = &pgproto3.ErrorResponse{Severity: "ERROR", SeverityUnlocalized: "ERROR", Code: code, Message: "an error after the tag COMMIT"}
+	return fault, answered, left
 }
 
 func TestAnUnsentLiveCommitKeepsOtherEditorsPendingUpdates(t *testing.T) {

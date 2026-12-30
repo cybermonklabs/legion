@@ -75,7 +75,8 @@ func (argumentReleaser) TraceQueryStart(ctx context.Context, conn *pgx.Conn, dat
 	return ctx
 }
 
-func (argumentReleaser) TraceQueryEnd(_ context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+func (argumentReleaser) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+	noteCommitStored(ctx, data)
 	markFailedStatement(conn, data.Err)
 }
 
