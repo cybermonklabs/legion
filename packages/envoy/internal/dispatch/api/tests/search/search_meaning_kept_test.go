@@ -204,7 +204,6 @@ func writeKeptBase(t testing.TB, handler http.Handler, database *store.Store, de
 		}
 	}
 	writers.Wait()
-	testserver.MakeProjectPrivate(t, database, deps, keptHidden)
 	testserver.AwaitBackgroundWrites(t, served)
 	testserver.WindowOwedOwners(t, deps)
 	apitest.ProcessAllPending(t, database, filteredEmbedder{})
@@ -225,6 +224,7 @@ func writeKeptBase(t testing.TB, handler http.Handler, database *store.Store, de
 	apitest.ProcessAllPending(t, database, filteredEmbedder{})
 	apitest.DrainSearchItems(t, context.Background(), database)
 	buildWalkTwinGraphs(t, database, projects...)
+	testserver.MakeProjectPrivate(t, database, deps, keptHidden)
 }
 
 type keptRow struct {
