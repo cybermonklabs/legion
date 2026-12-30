@@ -1555,6 +1555,37 @@ test("while a refresh of the cached list fails, All marks nothing read, and mark
   }
 });
 
+test("a refresh of the cached list that fails keeps every row, says so with Retry, and Retry reads the list again and clears the line", async () => {
+  const comments = [commentThread("c-5", 5), commentThread("c-4", 4)];
+  const refresh = spyOn(api, "listCommentThreads").mockRejectedValue(absent());
+  try {
+    const client = seededClient({ comments });
+    readSeeds(client);
+    drawThreads(client);
+    const newest = await rowDrawn("reply:c-5");
+    expect(screen.queryByRole("alert")).toBeNull();
+    const key = issueCommentThreadsQuery(ISSUE.key).queryKey;
+    await act(() => client.invalidateQueries({ queryKey: key }));
+    await waitFor(() => expect(client.getQueryState(key)?.status).toBe("error"));
+    const line = await screen.findByRole("alert");
+    expect(line.textContent).toContain("Couldn't refresh this issue's threads.");
+    expect(await rowDrawn("reply:c-5")).toBe(newest);
+    await rowDrawn("reply:c-4");
+
+    refresh.mockResolvedValue({
+      before: null,
+      remaining: 0,
+      threads: [commentThread("c-6", 6), ...comments],
+    });
+    act(() => inside(line).getByRole("button", { name: "Retry" }).click());
+    await rowDrawn("reply:c-6");
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(await rowDrawn("reply:c-5")).toBe(newest);
+  } finally {
+    refresh.mockRestore();
+  }
+});
+
 test("away from the top of the list, Jump to latest counts the rows since the issue was read and takes the reader back to the newest", async () => {
   const client = seededClient({
     comments: [commentThread("c-5", 5), commentThread("c-4", 4), commentThread("c-3", 3)],
