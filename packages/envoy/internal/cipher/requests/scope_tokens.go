@@ -1,10 +1,10 @@
 // packages/envoy/internal/cipher/requests/scope_tokens.go
-// The scope tokens: the one GitHub installation token this broker process holds for each scope a
-// release of an airlock name of a value-token profile mints for, which it serves to every such
-// release of the scope while the token lives. Every release still runs its grant's own checks
-// (checkRelease), reads the stored value and writes its own grant.used row; only the mint is
-// served from here, so many grants of one scope, and many releases of one grant, cost GitHub one
-// token request rather than one each, and the proxy's calls of those grants carry one token.
+// The scope tokens: the one GitHub installation token this broker process holds for each scope the
+// proxy's read (AirlockValues) of an airlock name of a value-token profile mints for, which it
+// serves to every such read of the scope while the token lives. Every read still runs its grant's
+// own checks (checkRelease), reads the stored value and writes its own grant.used row; only the
+// mint is served from here, so many grants of one scope, and many reads of one grant, cost GitHub
+// one token request rather than one each, and the proxy's calls of those grants carry one token.
 package requests
 
 import (

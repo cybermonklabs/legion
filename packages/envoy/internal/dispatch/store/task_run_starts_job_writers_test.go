@@ -281,6 +281,37 @@ func TestAValueAnotherWriterStoresBeforeTheFillCommitsStaysAndTheVersionAfterItC
 	}
 }
 
+func TestTheFillsWriteGivesAFormRowTheProjectOfItsVersion(t *testing.T) {
+	t.Parallel()
+	db := store.OpenLatestMigratedTestStore(t)
+	document := runStartsDoc(1)
+	seedRunStartsHistory(t, db, document, repeatRunStarts(2, runStartsTask("review")))
+	projects := func() string {
+		return runStartsRead[string](t, db, `
+			select string_agg(coalesce(f.project_key, 'none'), ' ' order by v.number)
+			from artifact_versions v join artifact_version_forms f on f.version_id = v.id where v.artifact_id = $1`, document)
+	}
+	if err := pgx.BeginFunc(testwait.Context(t), db.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(t.Context(), `set local session_replication_role = replica`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(t.Context(), `insert into artifact_version_forms (version_id)
+			select id from artifact_versions where artifact_id = $1 and number = 1`, document)
+		return err
+	}); err != nil {
+		t.Fatalf("store a form row as a build before the keys stored it: %v", err)
+	}
+	if got := projects(); got != "none" {
+		t.Fatalf("before the fill the form rows hold the projects %q, want one row with none", got)
+	}
+	if fill, err := fillRunStarts(t, testwait.Context(t), &store.TaskRunStartsFiller{}, db); err != nil || !fill.Ended || fill.Filled != 2 {
+		t.Fatalf("the fill returned %+v, %v; want its end with both versions filled", fill, err)
+	}
+	if got := projects(); got != "RUN RUN" {
+		t.Errorf("after the fill the form rows hold the projects %q, want RUN in the row it updated and in the row it inserted", got)
+	}
+}
+
 func TestTheFillAndTheReleaseFillOfTheBuildBeforeItThatWriteOneDocumentBothCommit(t *testing.T) {
 	t.Parallel()
 	db := store.OpenLatestMigratedTestStore(t)

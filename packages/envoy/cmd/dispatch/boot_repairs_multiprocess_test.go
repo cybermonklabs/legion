@@ -95,7 +95,10 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 			const leaseNamespace = int32(0x4C4F4F50)
 			holderNow := func() string {
 				t.Helper()
-				return migrateRead[string](t, db, `
+				read, cancel := context.WithTimeout(ctx, holderReadBound)
+				defer cancel()
+				var holder string
+				if err := db.Pool.QueryRow(read, `
 					select coalesce((select split_part(owner.application_name, '/', 1)
 						from pg_locks l join pg_stat_activity owner using (pid)
 						where l.locktype = 'advisory' and l.granted and l.objsubid = 2
@@ -107,7 +110,10 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 						      and writer.application_name = coalesce(nullif($4, ''), split_part(owner.application_name, '/', 1))
 						      and `+lockwaittest.WaitingOn("transactionid")+`
 						      and $3 = any(pg_blocking_pids(writer.pid)))), '')`,
-					leaseNamespace, job.name, blocker, job.writer)
+					leaseNamespace, job.name, blocker, job.writer).Scan(&holder); err != nil {
+					t.Fatalf("read the holder of %s: %v", job.name, err)
+				}
+				return holder
 			}
 			leaseHeld := func() bool {
 				t.Helper()
@@ -185,6 +191,8 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 		})
 	}
 }
+
+const holderReadBound = 30 * time.Second
 
 func parentStatusRepairFinishedWithoutChanges(output string) bool {
 	return slices.ContainsFunc(dispatchlog.ServerLinesEitherForm(output),
