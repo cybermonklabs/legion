@@ -9,12 +9,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
 
@@ -1775,11 +1778,18 @@ func TestARoomBehindTheHeadKeepsWritingAndCatchesUp(t *testing.T) {
 // path again - the whole stored document decoded under the document's lock for each - until a
 // notification or a settlement found the history replaced and closed it, which can take tens of
 // seconds while the listener redials. So the room is closed once that append is stored, with no
-// room sync running here, and the browser's next keystroke reaches a room loaded at the head.
+// room sync running here, and the browser's next keystroke reaches a room loaded at the head. That
+// decoding takes longer here than a transaction may sit idle, and the keystroke is stored all the same.
 func TestARoomIsReloadedOnceAKeystrokeLandsOnAHistoryACompactionFolded(t *testing.T) {
 	t.Parallel()
+	const idleBound = 2 * time.Second
 	ctx := context.Background()
-	database := storetest.Open(t)
+	plain := storetest.Open(t)
+	gate := storetest.NewStatementGate()
+	database := storetest.Reopened(t, plain, func(config *pgxpool.Config) {
+		config.ConnConfig.Tracer = gate
+		config.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"] = strconv.FormatInt(idleBound.Milliseconds(), 10)
+	})
 	artifactID := createDocument(t, database, "before")
 	service, server := newTestServiceInstance(t, database)
 	seedServiceText(t, service, artifactID, "before")
@@ -1798,7 +1808,7 @@ func TestARoomIsReloadedOnceAKeystrokeLandsOnAHistoryACompactionFolded(t *testin
 	head := storedHead(t, database, artifactID)
 	room := service.srv.GetDoc(artifactID)
 
-	holder, err := database.Pool.Begin(ctx)
+	holder, err := plain.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the transaction that holds the document's lock: %v", err)
 	}
@@ -1809,9 +1819,21 @@ func TestARoomIsReloadedOnceAKeystrokeLandsOnAHistoryACompactionFolded(t *testin
 	typeOver(t, alice, "before", "first keystroke")
 	storetest.WaitForLockWaiters(t, holder, 1)
 	foldHistoryPastRoom(t, holder, artifactID, head)
+	reading, decoded := make(chan struct{}), make(chan struct{})
+	decode := sync.OnceFunc(func() { close(decoded) })
+	testcleanup.Add(t, decode)
+	gate.Arm(func(data pgx.TraceQueryStartData) bool {
+		return strings.Contains(data.SQL, readsStoredUpdates)
+	}, func(context.Context, *pgx.Conn) {
+		close(reading)
+		<-decoded
+	})
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatalf("release the document's lock: %v", err)
 	}
+	testwait.Receive(t, "the append to read the stored document", reading)
+	testwait.Span(t, 2*idleBound, "the wait is the decoding that the append's transaction sits idle for")
+	decode()
 	waitFor(t, roomWait(t), "alice's first keystroke to be stored", func() bool {
 		return strings.Contains(storedMarkdown(t, database, artifactID), "first keystroke")
 	})

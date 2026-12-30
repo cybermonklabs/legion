@@ -163,6 +163,7 @@ type recorder struct {
 	searchKey              string
 	searchShape            string
 	searchFallback         string
+	overloadRefusal        string
 	searchDegraded         string
 	searchDegradedCause    string
 	nearCopy, relatedCheck notedStep
@@ -276,6 +277,7 @@ type Timing struct {
 	rosterWait  atomic.Int64
 	horizonWait atomic.Int64
 	githubCalls atomic.Int64
+	accessCheck atomic.Int64
 }
 
 // TimingOf is the Timing of the request whose line ctx carries, or nil for a context that carries
@@ -317,6 +319,14 @@ func (t *Timing) AddRosterWait(waited time.Duration) {
 func (t *Timing) AddHorizonWait(waited time.Duration) {
 	if t != nil {
 		t.horizonWait.Add(int64(waited))
+	}
+}
+
+// AddAccessCheck adds one authoritative grant read, or the setting of the rights it found on the
+// transaction, to the request's access-check time.
+func (t *Timing) AddAccessCheck(spent time.Duration) {
+	if t != nil {
+		t.accessCheck.Add(int64(spent))
 	}
 }
 
@@ -1110,6 +1120,19 @@ func NoteReadShape(ctx context.Context, shape string) {
 	rec.mu.Unlock()
 }
 
+// NoteOverloadRefusal records that the request's answer refuses work to stay within a limit, under
+// the refusal's error code, which OverloadRefusalsMetric counts once for the answer. A later call
+// replaces the earlier.
+func NoteOverloadRefusal(ctx context.Context, code string) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return
+	}
+	rec.mu.Lock()
+	rec.overloadRefusal = code
+	rec.mu.Unlock()
+}
+
 // CutSource is where the cut of a past-time request came from. Zero means no cut.
 type CutSource uint8
 
@@ -1657,6 +1680,10 @@ const (
 
 	fieldGitHubCalls = "github_calls"
 
+	fieldAccessCheckMS = "access_check_ms"
+
+	fieldAccessCheckNS = "access_check_ns"
+
 	fieldCommit = "commit"
 
 	fieldReadShape = "read_shape"
@@ -1760,6 +1787,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	inboxGated, inboxGatedSet := rec.inboxGated, rec.inboxGatedSet
 	inboxQuoted, inboxQuotedSet := rec.inboxQuoted, rec.inboxQuotedSet
 	ciHeads, ciHeadsSet := rec.ciHeads, rec.ciHeadsSet
+	overloadRefusal := rec.overloadRefusal
 	rec.mu.Unlock()
 	status, closed := rec.status, rec.closedByClient.Load()
 	switch {
@@ -1778,6 +1806,9 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		}
 		rec.observer.observe(rec.method, rec.route, observed, observedEnd.Sub(rec.start))
 	}
+	if rec.observer != nil && overloadRefusal != "" {
+		rec.observer.refused(rec.method, rec.route, status, overloadRefusal)
+	}
 	if rec.observer != nil && rec.priorities.api != 0 {
 		observed := status
 		if aborted {
@@ -1787,7 +1818,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	}
 	database := time.Duration(rec.timing.database.Load())
 	lineKind, lineID, lineCredential := caller.lineFields()
-	attrs := make([]slog.Attr, 0, 26)
+	attrs := make([]slog.Attr, 0, 28)
 	attrs = append(attrs,
 		slog.String(fieldMethod, Clip(r.Method)),
 		slog.String(fieldRoute, rec.route),
@@ -1809,6 +1840,9 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		slog.Int64(fieldGitHubCalls, rec.timing.githubCalls.Load()),
 		slog.String(fieldCommit, rec.commit),
 	)
+	if spent := rec.timing.accessCheck.Load(); spent > 0 {
+		attrs = append(attrs, slog.Int64(fieldAccessCheckMS, time.Duration(spent).Milliseconds()), slog.Int64(fieldAccessCheckNS, spent))
+	}
 	if readShape != "" {
 		attrs = append(attrs, slog.String(fieldReadShape, readShape))
 	}

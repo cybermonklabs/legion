@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  The secrets broker refuses a session name that Envoy's listener refuses as the target of the
+  broker's receipt: a name holding a `.`, the name `takeover`, or a name opening `subagent~`. An
+  enrollment that states such a name gets `400 SESSION_INVALID`, and a person's pod whose UID makes
+  one does not enroll. A request that names one gets `400 SESSION_ID_INPUT` where its enrollment
+  records no session, and is stored with no session of its own where its enrollment records one.
+  Before, the broker stored such a name, and the receipt was lost wherever that name was the
+  session the receipt went to: an enrollment's session, or the session a request named under an
+  enrollment that records none. Names already stored are not rewritten, and a claim's handover no
+  longer copies one into a pending request.
+time: 2026-12-30T04:19:48Z
