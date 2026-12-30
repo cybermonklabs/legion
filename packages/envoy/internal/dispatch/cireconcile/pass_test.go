@@ -1024,10 +1024,18 @@ func TestDeliveryAndLegacyCIShareOneAppCoverageCheckPerHour(t *testing.T) {
 			h := newHarness(t, verdictAppID)
 			h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
 			h.github.inventoryAccounts = map[int64]string{2: "Other"}
-			var otherLists atomic.Int32
+			var acmeLists, otherLists atomic.Int32
 			h.github.beforeAnswer = func(req *http.Request) {
-				if req.URL.Path == "/installation/repositories" && strings.HasPrefix(req.Header.Get("Authorization"), "Bearer ghs_fake_2_") {
+				if req.URL.Path != "/installation/repositories" {
+					return
+				}
+				switch auth := req.Header.Get("Authorization"); {
+				case strings.HasPrefix(auth, "Bearer ghs_fake_1_"):
+					acmeLists.Add(1)
+				case strings.HasPrefix(auth, "Bearer ghs_fake_2_"):
 					otherLists.Add(1)
+				default:
+					t.Error("a repository list used a token for an unexpected installation")
 				}
 			}
 			h.projectDefault("acme/widgets")
@@ -1059,21 +1067,30 @@ func TestDeliveryAndLegacyCIShareOneAppCoverageCheckPerHour(t *testing.T) {
 					return served
 				})
 			}
-			if first == "delivery" {
-				runDelivery()
-				h.pass()
-			} else {
-				h.pass()
-				runDelivery()
+			type counts struct{ apps, acmeMints, otherMints, acmeLists, otherLists int }
+			read := func() counts {
+				return counts{
+					h.github.countPath("/app/installations"),
+					h.github.countPath("/app/installations/1/access_tokens"),
+					h.github.countPath("/app/installations/2/access_tokens"),
+					int(acmeLists.Load()), int(otherLists.Load()),
+				}
 			}
-			apps := h.github.countPath("/app/installations")
-			acmeMints := h.github.countPath("/app/installations/1/access_tokens")
-			otherMints := h.github.countPath("/app/installations/2/access_tokens")
-			acmeLists := h.github.countPath("/installation/repositories") - int(otherLists.Load())
-			t.Logf("App listings=%d Acme mints=%d Other mints=%d Acme repository lists=%d Other repository lists=%d",
-				apps, acmeMints, otherMints, acmeLists, otherLists.Load())
-			if apps != 1 || acmeMints != 1 || otherMints != 0 || acmeLists != 1 || otherLists.Load() != 0 {
-				t.Fatal("both passes should share one App list, one Acme mint and repository list, and send no request for Other")
+			firstPass, secondPass := runDelivery, h.pass
+			if first == "legacy CI" {
+				firstPass, secondPass = h.pass, runDelivery
+			}
+			firstPass()
+			start := read()
+			t.Logf("after the first pass: %+v", start)
+			if start != (counts{apps: 1, acmeMints: 1, acmeLists: 1}) {
+				t.Errorf("the first caller should send one App list, one Acme mint and repository list, and no request for Other")
+			}
+			secondPass()
+			end := read()
+			t.Logf("after both passes: %+v", end)
+			if end != start {
+				t.Error("the second caller should send no further inventory request")
 			}
 		})
 	}
