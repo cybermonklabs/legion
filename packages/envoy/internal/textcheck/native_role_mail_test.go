@@ -1,8 +1,5 @@
 package textcheck
 
-//ci:reads packages/envoy/nativeclient/BUILD.bazel TestAProgramTakesRoleMailOnlyWhereTheImportListSaysSo the test reads the list of the library's programs
-//ci:reads packages/envoy/cmd/envoy-probe/probe/*.go !**/*_test.go TestAProgramTakesRoleMailOnlyWhereTheImportListSaysSo roleMailUses walks each program of that list
-
 import (
 	"go/ast"
 	"go/token"
@@ -14,7 +11,10 @@ import (
 	"testing"
 )
 
-var nativeClientProgram = regexp.MustCompile(`^"//packages/envoy/([^:"]+):__pkg__",(?:  # (.+))?$`)
+var (
+	nativeClientProgram = regexp.MustCompile(`^"//packages/envoy/([^:"]+):__pkg__",`)
+	roleMailPrograms    []string
+)
 
 func roleMailUses(directory string) (uses []string, err error) {
 	_, err = goFiles([]string{directory}, true, func(_ string, file *ast.File, fileSet *token.FileSet) {
@@ -35,7 +35,7 @@ func roleMailUses(directory string) (uses []string, err error) {
 	return uses, err
 }
 
-func TestAProgramTakesRoleMailOnlyWhereTheImportListSaysSo(t *testing.T) {
+func TestOnlyAListedProgramTakesRoleMail(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile("../../nativeclient/BUILD.bazel")
 	if err != nil {
@@ -53,21 +53,11 @@ func TestAProgramTakesRoleMailOnlyWhereTheImportListSaysSo(t *testing.T) {
 			t.Errorf("%s is not the entry of one package of packages/envoy", line)
 			continue
 		}
-		if entry[1] == "nativeclient" {
+		if entry[1] == "nativeclient" || slices.Contains(roleMailPrograms, entry[1]) {
 			continue
 		}
-		uses, err := roleMailUses(filepath.Join("../..", entry[1]))
-		if err != nil {
-			t.Error(err)
-		}
-		switch entry[2] {
-		case "takes role mail":
-		case "takes no role mail":
-			if len(uses) > 0 {
-				t.Errorf("%s says that it takes no role mail, and uses what brings it: %q. nativeclient/doc.go says when a program may take it", entry[1], uses)
-			}
-		default:
-			t.Errorf("the entry of %s does not say whether it takes role mail: %q", entry[1], entry[2])
+		if uses, err := roleMailUses(filepath.Join("../..", entry[1])); err != nil || len(uses) > 0 {
+			t.Errorf("%s is not in roleMailPrograms: it uses what brings role mail, %q, or cannot be read: %v. nativeclient/doc.go says when a program may take it", entry[1], uses, err)
 		}
 	}
 }

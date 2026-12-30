@@ -58,6 +58,6 @@
 //
 // A program that can take role mail, because it names a role in its Config or calls Claim, enters only once
 // main refuses every source but "agent" or none from a session, a daemon and an operator. The library hands
-// the source of a role's message on as it came, and does not check who may state it. The list says of each
-// program whether it takes role mail, and a test in internal/textcheck holds the program to that word.
+// the source of a role's message on as it came, and does not check who may state it. roleMailPrograms in
+// internal/textcheck names each program that takes role mail, and a test there refuses any other that does.
 package nativeclient

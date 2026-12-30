@@ -79,8 +79,6 @@ Look first at whether the probe's pod runs; the last line of an ended probe on s
 If the pod runs, each `send` line on its standard output has the send's `result`, with the listener's answer or the failure in `detail`.
 If those sends are `accepted`, look at the scrape.
 
-## The probe's rules
-
 ### envoy_probe_native_heartbeat_unanswered
 
 Since the time that the gauge holds, no answer has said that the presence of the probe's session on the native path stands.
