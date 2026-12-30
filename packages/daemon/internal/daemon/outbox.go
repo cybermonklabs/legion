@@ -2157,7 +2157,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		if catchUpSuperseded(*payload.CatchUp, held, &issue) {
 			if payload.CatchUp.Kept != nil {
 				_, told := payload.Published(row.ID)
-				if err := r.supersededKept(ctx, tree.root.Key, row.ID, told); err != nil {
+				if err := r.handOverUntold(ctx, tree.root.Key, row.ID, told); err != nil {
 					return err
 				}
 			}
