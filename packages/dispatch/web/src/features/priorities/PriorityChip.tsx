@@ -24,7 +24,7 @@ export function PriorityChip({
   const label = place === undefined ? id : orderLabel(place - 1);
   const named = priorityName(id, place, title);
   const whole = title ?? id;
-  const chip = `inline-flex min-h-6 items-center rounded-md border px-1 text-xs font-semibold tabular-nums whitespace-nowrap group-hover:underline ${
+  const chip = `inline-flex min-h-5 items-center rounded-md border px-1 text-xs font-semibold tabular-nums whitespace-nowrap group-hover:underline ${
     inherited
       ? `border-dashed ${borderStrong} ${textMutedOnCanvas}`
       : `${borderTransparent} ${badgePrimary.bg} ${badgePrimary.text}`
