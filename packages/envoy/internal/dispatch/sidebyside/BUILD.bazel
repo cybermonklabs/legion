@@ -1,0 +1,55 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "sidebyside",
+    srcs = [
+        "comparison.go",
+        "comparison_ages.go",
+        "comparison_core.go",
+        "comparison_lists.go",
+        "comparison_places.go",
+        "comparison_rewritten.go",
+        "comparison_rows.go",
+        "comparison_sealed.go",
+        "generate.go",
+        "guards.go",
+        "lineids.go",
+        "names.go",
+        "plan.go",
+        "seal.go",
+        "search.go",
+        "sidebyside.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/sidebyside",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/api/continuation",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
+
+go_test(
+    name = "sidebyside_test",
+    srcs = [
+        "comparison_ages_test.go",
+        "comparison_answers_test.go",
+        "comparison_clock_test.go",
+        "comparison_fixture_test.go",
+        "comparison_places_test.go",
+        "comparison_public_test.go",
+        "comparison_rows_test.go",
+        "generate_test.go",
+        "guards_test.go",
+        "lineids_test.go",
+        "names_test.go",
+        "plan_test.go",
+        "sidebyside_test.go",
+    ],
+    embed = [":sidebyside"],
+    deps = [
+        "//packages/envoy/internal/dispatch/api/continuation",
+        "//packages/envoy/internal/dispatch/auth",
+        "@com_github_google_uuid//:uuid",
+    ],
+)
