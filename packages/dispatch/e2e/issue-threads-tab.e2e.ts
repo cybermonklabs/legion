@@ -34,6 +34,7 @@ import {
   control,
   controlRow,
   displayChoice,
+  listTrigger,
   openDisplayMenu,
   openFilterPanel,
   rowControls,
@@ -52,7 +53,13 @@ import { sql } from "./psql";
 import { refPicker } from "./ref-picker";
 import { sqlLiteral } from "./seed";
 import { expect, test } from "./test";
-import { expectNothingLater, expectQueriesSettled, watchLoad } from "./traffic";
+import {
+  expectLoadSettled,
+  expectNothingLater,
+  expectQueriesSettled,
+  watchLoad,
+  watchTraffic,
+} from "./traffic";
 import { asUser } from "./users";
 
 const ISSUE_TITLE = "Mirror catch-up after a restart";
@@ -700,8 +707,7 @@ const AFTER_LOAD_MS = 15_000;
 
 const SHELL_POLL = "/api/v1/credential-requests";
 
-// SLOW(>=2s): it seeds 101 threads and an ask, and runs the page's clock until it starts no request,
-// then 15 s more.
+// SLOW(>=2s): it seeds 101 threads and an ask, and runs the page's clock until it starts no request, then 15 s more.
 test("a first load of the Threads tab reads one page of each kind of thread, no older page and no list of every ask, in at most 40 requests and 2 MB of JSON, and starts nothing later", async ({
   browser,
 }, testInfo) => {
@@ -2414,6 +2420,151 @@ test("Pin, Resolve and New thread each stand once on the screen in the Threads t
         panel.getByRole("button", { exact: true, name: "New thread" }),
         `New thread over the list at ${width} px`
       );
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+const SNOOZED_QUESTION = "Ship the atomic checkpoint writer today, after the nightly build?";
+
+function snoozeIn(head: Locator): Locator {
+  return head
+    .getByRole("button", { name: /Snooze/ })
+    .or(head.getByRole("combobox", { name: /Snooze/ }))
+    .or(head.locator("[data-head-snooze-room], [data-inbox-snooze]"));
+}
+
+async function threadParts(page: Page): Promise<Record<string, readonly number[]>> {
+  return pane(page).evaluate((shown) => {
+    const head = shown.querySelector("[data-ask-card-head]");
+    const card = head?.closest("article");
+    if (head === null || card === null || card === undefined) {
+      throw new Error("the thread drew no head in a card");
+    }
+    const drawn: Record<string, number[]> = {};
+    const place = (key: string, part: Element) => {
+      const box = part.getBoundingClientRect();
+      let name = key;
+      for (let seen = 2; name in drawn; seen++) name = `${key} ${seen}`;
+      drawn[name] = [box.left, box.top, box.width, box.height].map(
+        (side) => Math.round(side * 10) / 10
+      );
+    };
+    place("the head", head);
+    for (const part of card.querySelectorAll<HTMLElement>(
+      'button, a[href], [role="combobox"], [role="textbox"], textarea, p, [data-card-issue-title], [data-ask-kind-word]'
+    )) {
+      const words = (part.getAttribute("aria-label") ?? part.textContent ?? "").trim();
+      if (
+        part.getClientRects().length === 0 ||
+        /Snooze/.test(words) ||
+        part.closest("[data-head-snooze-room], [data-inbox-snooze]") !== null
+      ) {
+        continue;
+      }
+      place(`${part.tagName.toLowerCase()} ${words.slice(0, 40)}`, part);
+    }
+    return drawn;
+  });
+}
+
+function moved(
+  from: Record<string, readonly number[]>,
+  to: Record<string, readonly number[]>
+): string[] {
+  return Object.keys(from).filter(
+    (part) =>
+      to[part] === undefined ||
+      from[part]?.some((at, side) => Math.abs(at - (to[part]?.[side] ?? at)) > 1)
+  );
+}
+
+// SLOW(>=2s): one ask that waits on the reader, its thread opened at two widths, the reader's Inbox read held once and refused once.
+test("an ask's thread in the Threads tab draws no Snooze and keeps no room for it while the reader's Inbox list is unread or its read failed, and the Snooze its read brings moves nothing else in the head or the thread, at 1440 and 390 px", async ({
+  browser,
+}, testInfo) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  await sql(`UPDATE issues SET assignee = 'alice' WHERE key = ${sqlLiteral(issue.key)}`);
+  const ask = await createAsk(issue.key, { question: SNOOZED_QUESTION }, asSession());
+  const alice = await asUser(browser, "alice");
+  try {
+    for (const [width, height] of [
+      [1440, 900],
+      [390, 844],
+    ] as const) {
+      const drawn: Record<string, Record<string, readonly number[]>> = {};
+      for (const read of ["held", "failed"] as const) {
+        const at = `${width} px, the Inbox read ${read}`;
+        const page = await alice.newPage();
+        try {
+          await page.setViewportSize({ height, width });
+          const list = Promise.withResolvers<void>();
+          const listReads: string[] = [];
+          await page.route(
+            (url) => url.pathname === "/api/v2/me/inbox" && !url.searchParams.has("shape"),
+            async (route) => {
+              listReads.push(route.request().url());
+              if (read === "failed") {
+                await route.fulfill({
+                  json: { code: "OVERLOADED", error: "unavailable" },
+                  status: 503,
+                });
+                return;
+              }
+              await list.promise;
+              await route.fallback();
+            }
+          );
+          const traffic = watchTraffic(page);
+          await page.goto(threadsAt(issue.key, ask.id));
+          const head = pane(page).locator("[data-ask-card-head]");
+          await expect(pane(page).getByText(SNOOZED_QUESTION, { exact: true })).toBeVisible();
+          await expect(head.locator("[data-ask-more]"), `${at}: the head's More`).toBeVisible();
+          if (read === "held") {
+            await expect
+              .poll(() => listReads.length, { message: `${at}: the card's read of the list` })
+              .toBe(1);
+          } else {
+            await expect
+              .poll(() => listReads.length, {
+                message: `${at}: the card's read of the list and its two retries`,
+              })
+              .toBe(3);
+            await expectLoadSettled(traffic);
+          }
+          await expect(snoozeIn(head), `${at}: Snooze or room for it`).toHaveCount(0);
+          drawn[read] = await threadParts(page);
+          await picture(page, testInfo, `threads-snooze-${width}-${read}.png`);
+          if (read === "held") {
+            list.resolve();
+            await expect(
+              listTrigger(head, new RegExp(`^Snooze ${issue.key}\\b`)),
+              `${at}: the Snooze the read brings`
+            ).toBeVisible();
+            await nextFrames(page);
+            drawn.listed = await threadParts(page);
+            await picture(page, testInfo, `threads-snooze-${width}-listed.png`);
+          }
+        } finally {
+          await page.close();
+        }
+      }
+      console.log(`the thread's parts at ${width} px`, JSON.stringify(drawn));
+      const unread = drawn.held ?? {};
+      expect(Object.keys(drawn.failed ?? {}), `${width} px: the parts, unread and failed`).toEqual(
+        Object.keys(unread)
+      );
+      expect(
+        moved(unread, drawn.failed ?? {}),
+        `${width} px: what the unread list draws apart from the failed one: ${JSON.stringify(drawn)}`
+      ).toEqual([]);
+      expect(
+        moved(unread, drawn.listed ?? {}),
+        `${width} px: what moves more than 1 px when Snooze comes: ${JSON.stringify(drawn)}`
+      ).toEqual([]);
     }
   } finally {
     await alice.close();

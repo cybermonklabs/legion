@@ -867,6 +867,39 @@ test("AskRecipients says when the subscribers fetch failed and retries it, inste
   }
 });
 
+test("the card's closed Reaches keeps no count of an earlier read of the subscribers once the next read is refused with a 403, as for a reader who lost access", async () => {
+  const page = await renderRecipients({
+    props: { disclosure: true },
+    subscribers: [subscriber("b0b0b0b0b0b0b0b0", "Platform PO")],
+  });
+  try {
+    const section = screen.getByRole("region", { name: "Recipients" });
+    const control = section.querySelector<HTMLElement>("[data-ask-reaches]");
+    if (control === null) throw new Error("the card drew no closed Reaches control");
+    expect(within(section).getByRole("button", { expanded: false, name: "Reaches 3" })).toBe(
+      control
+    );
+
+    page.getIssueSubscribers.mockRejectedValue(
+      new ApiError(403, { code: "FORBIDDEN", error: "You cannot see project CORE." })
+    );
+    await act(async () => {
+      await page.queryClient.refetchQueries({ queryKey: ["subscribers", "CORE-1"] });
+    });
+    expect(page.getIssueSubscribers).toHaveBeenCalledTimes(2);
+    expect(
+      within(section).getByRole("button", { expanded: false, name: "Recipients" }),
+      "the closed control, named with no number"
+    ).toBe(control);
+    expect(control.textContent, "the closed control's text").toBe("Recipients");
+    const alert = within(section).getByRole("alert");
+    expect(alert).toHaveTextContent("Subscribers unavailable — Envoy listener unreachable.");
+    expect(within(alert).getByRole("button", { name: "Retry" })).toBeTruthy();
+  } finally {
+    page.unmount();
+  }
+});
+
 test.each([
   {
     claimant: null,

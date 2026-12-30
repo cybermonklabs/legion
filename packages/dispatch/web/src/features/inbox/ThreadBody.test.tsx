@@ -9,7 +9,7 @@ import { installIntersectionObserver } from "../../__tests__/intersection-observ
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { statesOf } from "../../__tests__/registry-states";
 import { test } from "../../__tests__/unmounting-test";
-import { ApiError, api } from "../../api/client";
+import { ApiError, api, type MyInboxRead } from "../../api/client";
 import { agentMessagesQuery, inboxQuery, inboxThreadsQuery, issueQuery } from "../../api/queries";
 import type {
   Agent,
@@ -1357,6 +1357,51 @@ for (const { assigns, listed, person, snoozes, state } of [
     expect(head.queryAllByRole("button", { name: "Assign CORE-1 to me" })).toHaveLength(
       assigns ? 1 : 0
     );
+  });
+}
+
+for (const outcome of ["holds the ask", "fails"] as const) {
+  test(`the thread card of an open ask that waits on the reader offers no Snooze, held or ready, while its read of the Inbox list is pending, and ${outcome === "fails" ? "none once that read fails" : "Snooze once that read holds the ask"}`, async () => {
+    const ask = openAsk({ issue_key: "CORE-1", waiting_on: "human", waiting_on_person: "alice" });
+    spy("getAsk", { ...askRead(ask), replies: [] });
+    spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+    spy("getIssueSubscribers", []);
+    const list = Promise.withResolvers<MyInboxRead>();
+    const getMyInbox = spyOn(api, "getMyInbox").mockReturnValue(list.promise);
+    restores.push(getMyInbox);
+    const client = renderCard(
+      commentRow({ kind: "ask", ref: `/issues/CORE-1?ask=${ask.id}`, thread_id: ask.id })
+    );
+
+    const head = within(await waitFor(() => threadCardHead(ask.id)));
+    await head.findByRole("button", { name: /^More for CORE-1/u });
+    expect(getMyInbox).toHaveBeenCalledTimes(1);
+    expect(head.queryAllByRole("button", { name: /Snooze/u })).toEqual([]);
+    await act(async () => {
+      if (outcome === "fails") {
+        list.reject(new ApiError(503, { code: "OVERLOADED", error: "unavailable" }));
+      } else {
+        list.resolve({
+          answer: {
+            counts: { asks_waiting: 1, by_type: {}, needs_you: 1, threads_unread: 0 },
+            items: [{ ask, at: ask.created_at, kind: "ask", type: "question" }],
+            total: 1,
+          },
+          asOf: ask.created_at,
+        } as unknown as MyInboxRead);
+      }
+      await list.promise.catch(() => undefined);
+    });
+    await waitFor(() =>
+      expect(client.getQueryState(inboxQuery().queryKey)?.status).toBe(
+        outcome === "fails" ? "error" : "success"
+      )
+    );
+    if (outcome === "fails") {
+      expect(head.queryAllByRole("button", { name: /Snooze/u })).toEqual([]);
+    } else {
+      expect(await head.findAllByLabelText(/^Snooze CORE-1: /u)).toHaveLength(1);
+    }
   });
 }
 
