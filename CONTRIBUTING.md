@@ -38,16 +38,20 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - The separate `Full CI` workflow runs the changed packages' larger tests without the omissions of the required `ci` job.
   It does not block merging.
+  It leaves out the shards of the daemon test (`RUNNER_BOUND` in `.github/scripts/ci-larger-parts.py`): one GitHub runner cannot finish them, so the job warns that they are not judged and need the build service.
   After merging, `Main cache` checks the test inventory, builds the affected targets and runs their small tests without these omissions.
+  It also runs the affected shards of the daemon test, at most 14 shards to a job.
   Explicit timeouts already in the budget ledger still apply.
   GitHub checks the merge of the pull request and its base, and Bazel compares it with that merge commit's first parent.
   The job takes its helper scripts from that parent too, once it has found the parent in the target branch's history.
   The base that GitHub stores for the pull request can be days older, so the job does not take its helpers from there.
   The job fails if that first parent lacks a helper that the job lists, so merge a new helper before the pull request that lists it.
+  One helper comes from the merge instead: the selection step runs `.github/scripts/ci-larger-parts.py` from `.worktrees/source`, as the build step runs `ci-package-results.py`, so a pull request tests its own copy.
   The job checks out the merge in `.worktrees/source` so the base's Bazel query ignores the second checkout.
   It refuses the run if the base or the merge tracks `.worktrees`.
   GitHub reports merge conflicts and does not start this job until they are resolved.
-  Bazel-diff selects the affected targets for `Main cache` and the merge bot.
+
+- Bazel-diff selects the affected targets for `Main cache` and the merge bot.
   It can miss package defaults such as `package(features = ...)` and source-file visibility changes, such as a narrower `exports_files` entry.
   The full suite checks these cases after each merge.
   A change to shared Bazel configuration, or configuration whose inputs cannot be determined, selects all targets.
@@ -62,6 +66,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The selector expands `//packages/dispatch:e2e_all` before dividing its tests so the web job does not repeat the layout tests.
   The Dispatch layout suite and its shards run with `design`, `envoy-client` and `proof-editor`, apart from the other Dispatch web tests.
   The agent-session tests and `//scripts:e2e_control_runs` run together so Bazel can reuse their validation results.
+  The shards of the daemon test run in the jobs `runner-bound-1` to `runner-bound-K`, which test every size of test; the other jobs run only small tests.
   One `main-cache` job builds and tests each nonempty part.
   The run succeeds, and so becomes the next comparison base, only when every part does.
   The GitHub `ci` job builds and tests locally on its runner without restoring a Bazel repository cache.

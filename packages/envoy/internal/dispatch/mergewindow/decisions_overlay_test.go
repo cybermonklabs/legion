@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -534,6 +535,10 @@ func TestAHoldWithMoreFactsThanTheReplayTriesKeepsThePossibleHolders(t *testing.
 //     read only at older heads. That is more facts than the replay tries, so the line keeps the
 //     possible holders of the window's judgement: #4 to #7, which may rank above #1, and not #3,
 //     which can at best tie with it. The control is #3 with an issue.
+//   - #2 conflicts with #1, its own issue is unread, and its required check runs at its head
+//     under a running-holder limit, so it holds lower work while the check runs. Where its issue
+//     ranks above #1's, it holds #1, so #1 is not judged and its line names #2 for that fact.
+//     The control is #2 whose check failed, which holds nothing, so #1 is free.
 func TestANotJudgedCheckNamesAPossibleHolderOnlyWhereAReadCanMakeItHold(t *testing.T) {
 	t.Parallel()
 	type named struct {
@@ -737,6 +742,37 @@ func TestANotJudgedCheckNamesAPossibleHolderOnlyWhereAReadCanMakeItHold(t *testi
 			_, v := verdictOf(t, mergewindow.Evaluate(s, answer(s, edges...)).Heads, 1)
 			if got := possibleHolders(v.Line); len(got) < 4 || !slices.Equal(got[len(got)-4:], []int{4, 5, 6, 7}) {
 				t.Fatalf("#1's line %q names %v as possible holders; want #4 to #7 among them", v.Line, got)
+			}
+		}
+	})
+	t.Run("a pull request that holds lower work while its check runs, its issue unread", func(t *testing.T) {
+		t.Parallel()
+		for _, row := range []struct {
+			name    string
+			run     mergewindow.CheckRun
+			running []string
+			failed  []string
+			want    mergewindow.VerdictKind
+		}{
+			{"its check runs", mergewindow.CheckRun{Name: "ci-ok", Running: true}, []string{"ci-ok"}, nil, mergewindow.NotJudged},
+			{"its check failed", mergewindow.CheckRun{Name: "ci-ok", Conclusion: "failure", Failed: true}, nil, []string{"ci-ok"}, mergewindow.Free},
+		} {
+			s := window(pull(1, issueAt("ACME", 30)), pull(2, mergewindow.DeliveryRank{Unread: "the Dispatch issue of #2", LinkUnread: true}, func(p *mergewindow.PullRequest) {
+				p.PassedChecks, p.RunningChecks, p.FailedChecks = nil, row.running, row.failed
+				p.CheckRuns = []mergewindow.CheckRun{row.run}
+				p.RequiredCheckStart = time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+				p.Mergeable, p.ReviewDecision = mergewindow.MergeableYes, mergewindow.ReviewDecisionApproved
+			}))
+			s.RunningHolderLimit = 90 * time.Minute
+			h, v := verdictOf(t, mergewindow.Evaluate(s, answer(s, edge{headOf(1), headOf(2)})).Heads, 1)
+			asked := false
+			for _, n := range v.Asked {
+				asked = asked || n == 2
+			}
+			named := slices.Contains(possibleHolders(v.Line), 2)
+			if v.Kind != row.want || asked != (row.want == mergewindow.NotJudged) || named != asked {
+				t.Fatalf("%s: #1 = kind %v, title %q, line %q, names %v; want kind %v, and #2 named %t",
+					row.name, v.Kind, h.Title, v.Line, v.Asked, row.want, row.want == mergewindow.NotJudged)
 			}
 		}
 	})
