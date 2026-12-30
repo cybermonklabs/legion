@@ -286,7 +286,10 @@ export function useBlockQuestionPlacement({
   }>();
   const [prepared, setPrepared] = useState<{ question: SavedQuestion; instant: boolean }>();
   const [scroll] = useState(() => new QuestionScroll());
-  useLayoutEffect(() => () => scroll.release(), [scroll, slot]);
+  useLayoutEffect(() => {
+    if (slot === null) return;
+    return () => scroll.release();
+  }, [scroll, slot]);
   const lastRead = useRef<
     | {
         askId: string;

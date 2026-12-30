@@ -1320,6 +1320,21 @@ for (const scenario of [
         ).toBe(true);
       }
       for (const sample of samples.slice(replaced, last + 1)) expect(sample.rich).toBe(true);
+      if (switchMotion) {
+        const heldRange = await page.evaluate(
+          () => document.documentElement.scrollHeight - document.documentElement.clientHeight
+        );
+        await page.mouse.move(16, 600);
+        await page.mouse.wheel(0, -heldRange - 100);
+        await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
+        await expect
+          .poll(() =>
+            page.evaluate(
+              () => document.documentElement.scrollHeight - document.documentElement.clientHeight
+            )
+          )
+          .toBeLessThan(heldRange - STILL_PX);
+      }
       if (!switchMotion && !optionsOnly && !noDraft) {
         await page.reload();
         const reopened = await openPlace(page, "document page", seeded);
