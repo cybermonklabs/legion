@@ -113,27 +113,11 @@ func TestDeliveryInputsWakeTheProjectWhoseBlockerInheritsRank(t *testing.T) {
 
 func TestJoinedTerminalFinalizationWakesTheOriginalIssue(t *testing.T) {
 	t.Parallel()
-	t.Run("while the containing issue's project is public", func(t *testing.T) {
-		t.Parallel()
-		finalizeJoinedPull(t, false)
-	})
-	t.Run("and nobody while the containing issue's project is private", func(t *testing.T) {
-		t.Parallel()
-		finalizeJoinedPull(t, true)
-	})
-}
-
-func finalizeJoinedPull(t *testing.T, private bool) {
-	t.Helper()
 	tour := testserver.NewRouteTour(t)
 	original, containing, other := tour.Issue(t).Key, tour.Issue(t).Key, tour.Issue(t).Key
-	recipients := map[string]string{original: core.LegionProjectOfForTest(original)}
-	if private {
-		testserver.MakeDependencyNoticeProjectPrivate(t, tour, core.LegionProjectOfForTest(containing))
-		apitest.WantStatus(t, "the original project does not read the containing issue",
-			apitest.DispatchRequest(t, tour.Handler, http.MethodGet, "/api/v2/issues/"+containing, nil, "bob"), http.StatusNotFound)
-		recipients = nil
-	}
+	testserver.MakeDependencyNoticeProjectPrivate(t, tour, core.LegionProjectOfForTest(containing))
+	apitest.WantStatus(t, "the original project does not read the containing issue",
+		apitest.DispatchRequest(t, tour.Handler, http.MethodGet, "/api/v2/issues/"+containing, nil, "bob"), http.StatusNotFound)
 	apitest.SeedExec(t, tour.Database, "the protected default branch", `
 		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 		values ($1, 'main', $2, '{}', now())`, apitest.CloseRepo, apitest.HeadCommit)
@@ -168,7 +152,7 @@ func finalizeJoinedPull(t *testing.T, private bool) {
 		t.Fatal(err)
 	}
 	id := testserver.DependencyEventAfter(t, tour, containing, delivery.FinalizedEventType, after)
-	testserver.AssertTaskDependencyReceipts(t, tour, client.JS(), id, recipients)
+	testserver.AssertTaskDependencyReceipts(t, tour, client.JS(), id, map[string]string{original: core.LegionProjectOfForTest(original)})
 }
 
 func TestTaskMutationWakesDependentIssues(t *testing.T) {
@@ -387,7 +371,7 @@ func TestSelectedTaskDependenciesWakeCurrentConsumer(t *testing.T) {
 		t.Fatalf("make the source project private after selection: %v", err)
 	}
 	finalization := finalizeTaskDependencySource(t, tour, source.Issue.Key)
-	testserver.AssertTaskDependencyReceipts(t, tour, client.JS(), finalization.ID, map[string]string{parent: project})
+	testserver.AssertTaskDependencyReceipts(t, tour, client.JS(), finalization.ID, recipients)
 }
 
 //nolint:paralleltest // The staged writer setting is process-wide.

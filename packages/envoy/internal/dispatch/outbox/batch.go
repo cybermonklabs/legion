@@ -115,7 +115,6 @@ type batchEvent struct {
 	resolveErr     error
 	resolveLost    bool
 	directRefusals map[string]struct{}
-	privacyUnread  error
 	// incomplete is that the list ends at a recipient read that failed (unansweredRecipients): the
 	// sessions that read would add are unknown, so the event holds its owner's later events back
 	// from every session key its list neither names nor it already reached or had refused
@@ -406,9 +405,8 @@ type chain struct {
 // times, or whose project's visibility could not be read, waits as a copy behind a mention does,
 // with no attempt counted. The query has as long as a renewal of the hold on the same pool has
 // (publisherHoldOptions.Renew), and one that fails or runs past that is the batch's answer
-// (ownerLanes.unread), the wake planning's own reading among them (resolveDestinations): each send
-// of the batch that still needs a reading waits with no query of its own, and the next batch asks
-// again.
+// (ownerLanes.unread): each send of the batch that still needs a reading waits with no query of its
+// own, and the next batch asks again.
 //
 // The keeps this batch makes share one record of what their own handovers delivered to a role's
 // holder (keptHandovers, handOverKept), made here because it is this batch's: a handover writes
@@ -647,7 +645,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		windowCause := errors.Is(err, bus.ErrWindowStopped) || errors.Is(err, bus.ErrWindowDeadline) ||
 			errors.Is(err, bus.ErrUnavailable)
 		switch {
-		case expired, errors.Is(err, errWakeSourceHidden):
+		case expired:
 			send.state = waiting
 		case !busHandedOff(err) && windowCause:
 			if unreachable {

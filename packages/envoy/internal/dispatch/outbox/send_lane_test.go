@@ -188,9 +188,14 @@ func (s *sendLaneScene) switchTo(t *testing.T, visibility string) {
 	}
 }
 
+func setVisibilityAlone(ctx context.Context, database *store.Store, visibility string) error {
+	_, err := database.Pool.Exec(ctx, `update projects set visibility = $1 where key = 'TT'`, visibility)
+	return err
+}
+
 func (s *sendLaneScene) setAlone(t *testing.T, visibility string) {
 	t.Helper()
-	if _, err := s.database.Pool.Exec(t.Context(), `update projects set visibility = $1 where key = 'TT'`, visibility); err != nil {
+	if err := setVisibilityAlone(t.Context(), s.database, visibility); err != nil {
 		t.Fatalf("make the project %s by an SQL statement alone: %v", visibility, err)
 	}
 }
@@ -485,144 +490,186 @@ func TestABatchUnderAFreshReadingMayFinishInPublicAndTheNextEventIsPrivateFromTh
 	requireSentCopies(t, sentCopies(t, scene.conn), want)
 }
 
-// TestARetryAfterItsProjectTurnsPrivateStoresNoFurtherCopy loses the answers of the stored public
-// copies of three issue, project and document events each, and of two Legion records.
-func TestARetryAfterItsProjectTurnsPrivateStoresNoFurtherCopy(t *testing.T) {
+// TestARetryOnTheOtherLaneStoresNoCopyUnderAKnownMessageID loses the answers of the stored copies of
+// three issue, project and document events each and of two Legion records, changes the project's
+// visibility and sends them all again. A private event has the message id of its public project-keyed
+// copy, so the stream drops the repeat; only the key-only issue subject, which a private event does
+// not have, gets a first copy once the project is public. A Legion record has an id of its own on each
+// lane, so it is stored once more.
+func TestARetryOnTheOtherLaneStoresNoCopyUnderAKnownMessageID(t *testing.T) {
 	t.Parallel()
-	scene := newSendLaneScene(t)
-	var written []model.Event
-	for number := range 3 {
-		written = append(written, scene.appendOwnerEvents(t, fmt.Sprintf("answer %d lost", number))...)
-	}
-	writeRecordPair(t, scene.database, scene.broker, "TT", "TT-1")
-	records := recordRowsOf(t, scene.database, "TT-1")
-	scene.steered.loseAnswers = true
-	scene.scan(t).await(t)
-	want := map[int64][]string{}
-	for _, event := range written {
-		want[event.ID] = copiesOf(event, false, scene.stamp(t))
-	}
-	for _, record := range records {
-		want[record.id] = recordCopies(record, false)
-	}
-	requireSentCopies(t, sentCopies(t, scene.conn), want)
-	for id := range want {
-		if owed := readEventRow(t, scene.database, id); owed.publishedAt != nil || len(owed.destinations) != 0 {
-			t.Fatalf("control: event %d, whose answers were lost, is recorded as %+v", id, owed)
-		}
-	}
-	scene.steered.loseAnswers = false
-	scene.switchTo(t, model.ProjectPrivate)
-	scene.makeDue(t)
-	scene.scan(t).await(t)
-	for _, record := range records {
-		want[record.id] = append(want[record.id], recordCopies(record, true)[0])
-	}
-	for _, event := range scene.accessChanges(t) {
-		want[event.ID] = copiesOf(event, true, scene.stamp(t))
-	}
-	requireSentCopies(t, sentCopies(t, scene.conn), want)
-	for id := range want {
-		if done := readEventRow(t, scene.database, id); done.publishedAt == nil {
-			t.Fatalf("the retry left event %d owed: %+v", id, done)
-		}
+	for _, row := range []struct {
+		name, from, to string
+	}{
+		{"the project turns private", model.ProjectPublic, model.ProjectPrivate},
+		{"the project turns public", model.ProjectPrivate, model.ProjectPublic},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			scene := newSendLaneScene(t)
+			wasPrivate := row.from == model.ProjectPrivate
+			if wasPrivate {
+				scene.switchTo(t, model.ProjectPrivate)
+				scene.scan(t).await(t)
+			}
+			want := sentCopies(t, scene.conn)
+			var written []model.Event
+			for number := range 3 {
+				written = append(written, scene.appendOwnerEvents(t, fmt.Sprintf("answer %d lost", number))...)
+			}
+			writeRecordPair(t, scene.database, scene.broker, "TT", "TT-1")
+			records := recordRowsOf(t, scene.database, "TT-1")
+			scene.steered.loseAnswers = true
+			scene.scan(t).await(t)
+			unanswered := map[int64][]string{}
+			for _, event := range written {
+				unanswered[event.ID] = copiesOf(event, wasPrivate, scene.stamp(t))
+			}
+			for _, record := range records {
+				unanswered[record.id] = recordCopies(record, wasPrivate)
+			}
+			maps.Copy(want, unanswered)
+			requireSentCopies(t, sentCopies(t, scene.conn), want)
+			for id := range unanswered {
+				if owed := readEventRow(t, scene.database, id); owed.publishedAt != nil || len(owed.destinations) != 0 {
+					t.Fatalf("control: event %d, whose answers were lost, is recorded as %+v", id, owed)
+				}
+			}
+			scene.steered.loseAnswers = false
+			scene.switchTo(t, row.to)
+			scene.makeDue(t)
+			scene.scan(t).await(t)
+			for _, record := range records {
+				want[record.id] = append(want[record.id], recordCopies(record, !wasPrivate)[0])
+			}
+			for _, event := range written {
+				if wasPrivate && event.IssueKey != nil {
+					want[event.ID] = append(want[event.ID], copiesOf(event, false, scene.stamp(t))[0])
+				}
+			}
+			for _, event := range scene.accessChanges(t) {
+				if want[event.ID] == nil {
+					want[event.ID] = copiesOf(event, !wasPrivate, scene.stamp(t))
+				}
+			}
+			requireSentCopies(t, sentCopies(t, scene.conn), want)
+			for id := range want {
+				if done := readEventRow(t, scene.database, id); done.publishedAt == nil {
+					t.Fatalf("the retry left event %d owed: %+v", id, done)
+				}
+			}
+		})
 	}
 }
 
-const waitingIssueWake = "notifications.dispatch.issue.BB.BB-1." + report.TaskDependencyChangedEvent + " unstamped"
+const wokenIssueWake = "notifications.dispatch.issue.BB.BB-1." + report.TaskDependencyChangedEvent + " unstamped"
 
-// appendWakeSource makes BB-1, an issue of a public project, wait for TT-1, and writes the event of
-// TT-1 that wakes it.
-func (s *sendLaneScene) appendWakeSource(t *testing.T) model.Event {
+var wakeSourceMarks = []string{"TT-1", "TT", "Name of the source project", "Title of the source issue", "dependency-source", "source-task"}
+
+// appendWakeSource writes the event of TT-1 that wakes BB-1, an issue of a public project, which
+// target ties to TT-1. Each of wakeSourceMarks names that source.
+func (s *sendLaneScene) appendWakeSource(t *testing.T, target func(*sendLaneScene, *testing.T)) model.Event {
 	t.Helper()
 	if _, err := s.database.Pool.Exec(t.Context(), `
-		insert into projects (key, name, default_assignee) values ('BB', 'Waiting project', 'alice');
+		update projects set name = 'Name of the source project' where key = 'TT';
+		update issues set title = 'Title of the source issue' where key = 'TT-1';
+		insert into projects (key, name, default_assignee) values ('BB', 'Woken project', 'alice');
 		insert into issues (key, project_key, number, title, created_by, rank)
-		values ('BB-1', 'BB', 1, 'Waiting issue', '{"kind":"user","id":"alice"}', 'U')`); err != nil {
+		values ('BB-1', 'BB', 1, 'Woken issue', '{"kind":"user","id":"alice"}', 'U')`); err != nil {
 		t.Fatal(err)
 	}
+	target(s, t)
+	return appendEvent(t, s.database, s.broker, model.Event{IssueKey: new("TT-1"), Project: "TT", Type: report.TaskChangedEvent,
+		Actor: model.Actor{Kind: "session", ID: "dependency-source"}, Payload: report.TaskChanged{Task: "source-task"}})
+}
+
+func (s *sendLaneScene) planWaitsForTheSource(*testing.T) {
 	s.outbox.deps.TaskPlanDependents = func(_ context.Context, _ store.Queryer, source string) ([]string, error) {
 		if source == "TT-1" {
 			return []string{"BB-1"}, nil
 		}
 		return nil, nil
 	}
-	return appendEvent(t, s.database, s.broker, model.Event{IssueKey: new("TT-1"), Project: "TT", Type: report.TaskChangedEvent,
-		Actor: model.Actor{Kind: "session", ID: "dependency-source"}, Payload: report.TaskChanged{Task: "work"}})
 }
 
-// TestAWakeTakesTheLaneOfItsTargetsProject wakes an issue of another project, with each of the two
-// projects public, private, or in a state that its newest switch contradicts.
-func TestAWakeTakesTheLaneOfItsTargetsProject(t *testing.T) {
+func (s *sendLaneScene) teamHoldsTheSourcesTask(t *testing.T) {
+	t.Helper()
+	if _, err := s.database.Pool.Exec(t.Context(), `
+		with slot as (
+			insert into workflow_task_slots (issue_key, task_key, task_id, attempt)
+			values ('TT-1', 'default/source-task', 'source-task', gen_random_uuid())
+			returning issue_key, task_key, task_id, attempt
+		)
+		insert into workflow_task_attempts (issue_key, id, task_key, task_id, team_run, team_project, plan_id, plan_version, task)
+		select issue_key, attempt, task_key, task_id, gen_random_uuid(), 'BB', 'plan', 1,
+			'{"id":"source-task","role":"implementer","team_issue":"BB-1"}' from slot`); err != nil {
+		t.Fatalf("give the source's task to the team of BB-1: %v", err)
+	}
+}
+
+func (s *sendLaneScene) requireOneWakeWithNoMarkOfItsSource(t *testing.T) {
+	t.Helper()
+	var wakes []string
+	for _, message := range streamMessages(t, s.conn) {
+		if strings.HasSuffix(message.Subject, "."+report.TaskDependencyChangedEvent) {
+			wakes = append(wakes, fmt.Sprintf("%s %v %s", message.Subject, message.Header, message.Data))
+		}
+	}
+	if len(wakes) != 1 {
+		t.Fatalf("the stream holds the wakes %q, want one", wakes)
+	}
+	for _, mark := range wakeSourceMarks {
+		if strings.Contains(wakes[0], mark) {
+			t.Errorf("the wake names %q of its source: %s", mark, wakes[0])
+		}
+	}
+}
+
+// TestAWakeTakesItsTargetsLaneAndNamesNothingOfItsSource wakes an issue of another project, whose
+// plan waits for the source or whose team holds a task of it, with one of the two projects private.
+// For the plan, the projects' visibility is unreadable at the first try.
+func TestAWakeTakesItsTargetsLaneAndNamesNothingOfItsSource(t *testing.T) {
 	t.Parallel()
+	const publicWake, privateWake = wokenIssueWake, "private.BB." + wokenIssueWake
 	for _, row := range []struct {
-		name          string
-		stand         func(*testing.T, *sendLaneScene)
-		sourcePrivate bool
-		wake          string
+		name        string
+		target      func(*sendLaneScene, *testing.T)
+		private     string
+		unreadFirst bool
+		wake        string
 	}{
-		{"both projects public", func(*testing.T, *sendLaneScene) {}, false, waitingIssueWake},
-		{"the woken issue's project private", func(t *testing.T, s *sendLaneScene) {
-			if err := switchVisibility(t.Context(), s.database, s.broker, "BB", model.ProjectPrivate); err != nil {
-				t.Fatal(err)
-			}
-		}, false, "private.BB." + waitingIssueWake},
-		{"the source's project private", func(t *testing.T, s *sendLaneScene) { s.switchTo(t, model.ProjectPrivate) }, true, ""},
-		{"the source's project public in its row beside a private newest switch", func(t *testing.T, s *sendLaneScene) {
-			s.switchTo(t, model.ProjectPrivate)
-			s.setAlone(t, model.ProjectPublic)
-		}, true, ""},
-		{"the source's project private in its row beside a public newest switch", func(t *testing.T, s *sendLaneScene) {
-			s.switchTo(t, model.ProjectPrivate)
-			s.switchTo(t, model.ProjectPublic)
-			s.setAlone(t, model.ProjectPrivate)
-		}, true, ""},
+		{"a plan waits for a private source, unread at first", (*sendLaneScene).planWaitsForTheSource, "TT", true, publicWake},
+		{"a plan of a private project waits for the source, unread at first", (*sendLaneScene).planWaitsForTheSource, "BB", true, privateWake},
+		{"a team holds a task of a private source", (*sendLaneScene).teamHoldsTheSourcesTask, "TT", false, publicWake},
+		{"a team of a private project holds a task of the source", (*sendLaneScene).teamHoldsTheSourcesTask, "BB", false, privateWake},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			scene := newSendLaneScene(t)
-			source := scene.appendWakeSource(t)
-			row.stand(t, scene)
-			scene.scan(t).await(t)
-			want := copiesOf(source, row.sourcePrivate, scene.stamp(t))
-			if row.wake != "" {
-				want = append(want, row.wake)
+			source := scene.appendWakeSource(t, row.target)
+			if err := switchVisibility(t.Context(), scene.database, scene.broker, row.private, model.ProjectPrivate); err != nil {
+				t.Fatalf("make the project %s private: %v", row.private, err)
 			}
+			if row.unreadFirst {
+				answerAgain := failVisibilityReadings(t, scene.database)
+				scene.scan(t).await(t)
+				if copies := sentCopies(t, scene.conn); len(copies) != 0 {
+					t.Fatalf("a send left with its project's visibility unread: %v", copies)
+				}
+				if held := readEventRow(t, scene.database, source.ID); held.publishedAt != nil || held.attempts != 0 || held.nextAttempt == nil {
+					t.Fatalf("the source is left as %+v, want it waiting with no attempt counted", held)
+				}
+				answerAgain()
+				scene.makeDue(t)
+			}
+			scene.scan(t).await(t)
+			want := append(copiesOf(source, row.private == "TT", scene.stamp(t)), row.wake)
 			requireSentCopies(t, map[int64][]string{source.ID: sentCopies(t, scene.conn)[source.ID]}, map[int64][]string{source.ID: want})
+			scene.requireOneWakeWithNoMarkOfItsSource(t)
 			if done := readEventRow(t, scene.database, source.ID); done.publishedAt == nil || done.attempts != 0 || len(done.destinations) != len(want) {
 				t.Fatalf("the source is left as %+v, want it published on the subjects of %v", done, want)
 			}
 		})
-	}
-}
-
-// TestAWakeWhoseSourceTurnsPrivateBeforeItLeavesReachesNobodyOutsideItsProject holds the wake of
-// another project's issue until its source's project is private.
-func TestAWakeWhoseSourceTurnsPrivateBeforeItLeavesReachesNobodyOutsideItsProject(t *testing.T) {
-	t.Parallel()
-	scene := newSendLaneScene(t)
-	source := scene.appendWakeSource(t)
-	turnPrivate := sync.OnceFunc(func() {
-		if err := switchVisibility(t.Context(), scene.database, scene.broker, "TT", model.ProjectPrivate); err != nil {
-			t.Errorf("make the source's project private: %v", err)
-		}
-		scene.time.Advance(pastTheBound)
-	})
-	scene.steered.atReading = func(int) { turnPrivate() }
-	scene.scan(t).await(t)
-	want := map[int64][]string{source.ID: copiesOf(source, true, scene.stamp(t))}
-	for _, change := range scene.accessChanges(t) {
-		want[change.ID] = copiesOf(change, true, scene.stamp(t))
-	}
-	requireSentCopies(t, sentCopies(t, scene.conn), want)
-	if held := readEventRow(t, scene.database, source.ID); held.publishedAt != nil || held.attempts != 0 || held.nextAttempt == nil {
-		t.Fatalf("the source with an unsent wake is left as %+v, want it waiting with no attempt counted", held)
-	}
-	scene.makeDue(t)
-	scene.scan(t).await(t)
-	requireSentCopies(t, sentCopies(t, scene.conn), want)
-	if done := readEventRow(t, scene.database, source.ID); done.publishedAt == nil || done.attempts != 0 {
-		t.Fatalf("the source is left as %+v, want it published with no attempt counted", done)
 	}
 }
 
@@ -675,6 +722,39 @@ func TestASendWhoseReadingsKeepExpiringWaitsWithNoAttemptCounted(t *testing.T) {
 	requireSentCopies(t, sentCopies(t, scene.conn), map[int64][]string{written.ID: copiesOf(written, false, "public@0")})
 }
 
+// TestASendWhoseLaneAlternatesWaitsAfterAsManyExpiredReadings changes the project's visibility, and
+// passes the life of the reading, before each send that a reading decides can leave.
+func TestASendWhoseLaneAlternatesWaitsAfterAsManyExpiredReadings(t *testing.T) {
+	t.Parallel()
+	scene := newSendLaneScene(t)
+	written := appendEvent(t, scene.database, scene.broker, titleEvent("TT-1", "never sent in time"))
+	scene.steered.atReading = func(reading int) {
+		next := model.ProjectPrivate
+		if reading%2 == 0 {
+			next = model.ProjectPublic
+		}
+		if err := setVisibilityAlone(t.Context(), scene.database, next); err != nil {
+			t.Errorf("make the project %s: %v", next, err)
+		}
+		scene.time.Advance(visibilityReadingLife)
+	}
+	scene.scan(t).await(t)
+	if copies := sentCopies(t, scene.conn); len(copies) != 0 {
+		t.Fatalf("a send left after the life of its reading: %v", copies)
+	}
+	if scene.steered.readings != visibilityReadings {
+		t.Fatalf("the batch made %d readings, want %d", scene.steered.readings, visibilityReadings)
+	}
+	if held := readEventRow(t, scene.database, written.ID); held.publishedAt != nil || held.attempts != 0 || held.nextAttempt == nil {
+		t.Fatalf("the event is left as %+v, want it waiting with no attempt counted", held)
+	}
+	scene.steered.atReading = nil
+	scene.setAlone(t, model.ProjectPublic)
+	scene.makeDue(t)
+	scene.scan(t).await(t)
+	requireSentCopies(t, sentCopies(t, scene.conn), map[int64][]string{written.ID: copiesOf(written, false, scene.stamp(t))})
+}
+
 func failVisibilityReadings(t *testing.T, database *store.Store) (answerAgain func()) {
 	t.Helper()
 	if _, err := database.Pool.Exec(t.Context(), `alter table project_privacy_preparations rename to project_privacy_preparations_unreadable`); err != nil {
@@ -707,20 +787,16 @@ func hangVisibilityReadings(t *testing.T, database *store.Store) (answerAgain fu
 }
 
 // TestAVisibilityReadingThatFailsOrHangsIsMadeOnceForItsWholeBatch takes the answer about the
-// projects' visibility away while a batch holds an agent's message and the events of 21 owners, with
-// and without a dependency wake to plan, and gives it back for the next batch.
+// projects' visibility away while a batch holds an agent's message, the events of 21 owners and a
+// dependency wake, and gives it back for the next batch.
 func TestAVisibilityReadingThatFailsOrHangsIsMadeOnceForItsWholeBatch(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name             string
-		stopAnswers      func(*testing.T, *store.Store) (answerAgain func())
-		wakes            bool
-		answeredReadings int
+		name        string
+		stopAnswers func(*testing.T, *store.Store) (answerAgain func())
 	}{
-		{"it fails", failVisibilityReadings, false, 1},
-		{"it hangs", hangVisibilityReadings, false, 1},
-		{"it fails as a wake is planned", failVisibilityReadings, true, 2},
-		{"it hangs as a wake is planned", hangVisibilityReadings, true, 2},
+		{"it fails", failVisibilityReadings},
+		{"it hangs", hangVisibilityReadings},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -743,26 +819,24 @@ func TestAVisibilityReadingThatFailsOrHangsIsMadeOnceForItsWholeBatch(t *testing
 			for number, version := range appendEvents(t, scene.database, scene.broker, versions...) {
 				want[version.ID] = []string{fmt.Sprintf("notifications.dispatch.document.TT.notes-%d.artifact.version public@0", number)}
 			}
-			if row.wakes {
-				source := scene.appendWakeSource(t)
-				want[source.ID] = append(copiesOf(source, false, "public@0"), waitingIssueWake)
-			}
+			source := scene.appendWakeSource(t, (*sendLaneScene).planWaitsForTheSource)
+			want[source.ID] = append(copiesOf(source, false, "public@0"), wokenIssueWake)
 			queries := &statementTracer{}
 			deps := scene.outbox.deps
 			deps.Store, deps.laneClock = tracedStore(t, scene.database, queries), scene.time.Now
-			runBatch := func(readings int) {
+			runBatch := func() {
 				t.Helper()
 				before := len(queries.matching("project_privacy_preparations"))
 				if _, err := scanBatch(ctx, deps, unfenced{}, scene.outbox.instance); err != nil {
 					t.Fatalf("run the batch: %v", err)
 				}
-				if made := len(queries.matching("project_privacy_preparations")) - before; made != readings {
-					t.Fatalf("the batch asked for its projects' visibility %d times, want %d", made, readings)
+				if made := len(queries.matching("project_privacy_preparations")) - before; made != 1 {
+					t.Fatalf("the batch asked for its projects' visibility %d times, want once", made)
 				}
 			}
 
 			answerAgain := row.stopAnswers(t, scene.database)
-			runBatch(1)
+			runBatch()
 			requireSentCopies(t, sentCopies(t, scene.conn), map[int64][]string{message.ID: {agentCopy}})
 			for id := range want {
 				if held := readEventRow(t, scene.database, id); held.publishedAt != nil || held.attempts != 0 || held.nextAttempt == nil {
@@ -772,7 +846,7 @@ func TestAVisibilityReadingThatFailsOrHangsIsMadeOnceForItsWholeBatch(t *testing
 
 			answerAgain()
 			scene.makeDue(t)
-			runBatch(row.answeredReadings)
+			runBatch()
 			requireSentCopies(t, sentCopies(t, scene.conn), want)
 			for id := range want {
 				if done := readEventRow(t, scene.database, id); done.publishedAt == nil || done.attempts != 0 {

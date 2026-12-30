@@ -1003,10 +1003,10 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) (result
 			// event is published all the same, this copy being nothing it still owes (owedKeys).
 		case waiting:
 			// Sent to nobody yet: a mention of this comment is still being sent to that session,
-			// or the project's visibility is not known, or it hides the source of a dependency wake,
-			// so the copy is decided again on the next try (decidePostIntentCopy, ownerLanes). It
-			// is no failure of the bus and no destination reached, so the event is blocked on it
-			// and the subject stays owed (owedKeys).
+			// or the project's visibility is not known, so the copy is decided again on the next
+			// try (decidePostIntentCopy, ownerLanes). It is no failure of the bus and no
+			// destination reached, so the event is blocked on it and the subject stays owed
+			// (owedKeys).
 			waits = true
 			switch {
 			case errors.Is(send.err, errNoRunningController):
@@ -1383,8 +1383,6 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 // because ctx ended - a recipient read the process's stop cancelled (loadLookups) - marks its event
 // resolveLost, which releases it as a send the stop cut off does (settleEvent). An event whose list
 // ends at a recipient read that failed is incomplete (unansweredRecipients, batchEvent.incomplete).
-// Where the visibility of the wakes' source projects cannot be read, every wake is planned, for its
-// send to decide, and each event says so to the sends (batchEvent.privacyUnread).
 func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) error {
 	var resolvable []*batchEvent
 	dependencySources := make(map[string]struct{})
@@ -1427,8 +1425,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 	var dependentIssues map[string][]taskDependentIssue
 	var grantTargets map[int64]taskDependentIssue
 	var joinedTargets map[int64][]taskDependentIssue
-	var dependencyErr, privacyUnread error
-	wakesFrom := &visibilityReading{}
+	var dependencyErr error
 	if err := deps.lanes.statement(func() error {
 		var err error
 		found, err = loadLookups(ctx, deps.Store.Pool, want)
@@ -1445,24 +1442,9 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 		if dependencyErr == nil && len(finalized) != 0 {
 			joinedTargets, dependencyErr = readTaskJoinedWakeTargets(ctx, deps.Store.Pool, finalized)
 		}
-		if projects := wakeProjects(resolvable); dependencyErr == nil && len(projects) != 0 {
-			wakesFrom.projects, privacyUnread = deps.readVisibility(ctx, projects)
-		}
 		return nil
 	}); err != nil {
 		return err
-	}
-	addWake := func(to *destinations, event *batchEvent, target taskDependentIssue) error {
-		dest, err := taskDependentDestination(event.item, event.event.ID, target)
-		if err != nil {
-			return err
-		}
-		dest.lane = wakeLane(event.project(), target.project)
-		if _, err := wakesFrom.decide(*dest.lane); errors.Is(err, errWakeSourceHidden) {
-			return nil
-		}
-		to.addDestination(dest)
-		return nil
 	}
 	for _, event := range resolvable {
 		to, err := eventDestinations(event, found)
@@ -1476,42 +1458,38 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 					if target.issue == source && !own {
 						continue
 					}
-					if buildErr := addWake(to, event, target); buildErr != nil {
+					dest, buildErr := taskDependentDestination(event.item, event.event.ID, target)
+					if buildErr != nil {
 						err = errors.Join(err, buildErr)
 						break
 					}
+					to.addDestination(dest)
 				}
 				if target, held := grantTargets[event.event.ID]; held {
-					if buildErr := addWake(to, event, target); buildErr != nil {
+					dest, buildErr := taskDependentDestination(event.item, event.event.ID, target)
+					if buildErr != nil {
 						err = errors.Join(err, buildErr)
+					} else {
+						to.addDestination(dest)
 					}
 				}
 				for _, target := range joinedTargets[event.event.ID] {
-					if buildErr := addWake(to, event, target); buildErr != nil {
+					dest, buildErr := taskDependentDestination(event.item, event.event.ID, target)
+					if buildErr != nil {
 						err = errors.Join(err, buildErr)
 						break
 					}
+					to.addDestination(dest)
 				}
 			}
 		}
 		event.destinationsOf, event.resolveErr = to.list, err
 		event.directRefusals = to.directRefusals
 		event.resolveLost = lostToContextEnd(ctx, event.resolveErr)
-		event.privacyUnread = privacyUnread
 		var unanswered *unansweredRecipients
 		event.incomplete = errors.As(event.resolveErr, &unanswered)
 	}
 	return nil
-}
-
-func wakeProjects(events []*batchEvent) map[string]int64 {
-	projects := map[string]int64{}
-	for _, event := range events {
-		if _, wakes, _ := taskDependencySource(event.event, event.record); wakes {
-			projects[event.project()] = 0
-		}
-	}
-	return projects
 }
 
 // taskDependencySource answers the issue whose dependents event wakes (readTaskDependentIssues,
@@ -1705,7 +1683,10 @@ func taskDependentDestination(source contracts.Envelope, sourceID int64, target 
 		PayloadSummary: target.issue + " task dependency changed",
 		TraceID:        source.TraceID,
 	}
-	return destination{subject: item.Topic, label: "publish task dependency wake", id: target.issue, envelope: &item}, nil
+	return destination{
+		subject: item.Topic, label: "publish task dependency wake", id: target.issue, envelope: &item,
+		lane: &ownerLane{project: target.project},
+	}, nil
 }
 
 // destinations is what one event is sent to, each subject once.

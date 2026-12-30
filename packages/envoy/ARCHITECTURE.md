@@ -621,7 +621,7 @@ The three share one module, which pins their dependency versions, and one image;
   A project whose visibility disagrees with its newest switch takes the private subject.
   An event with no stored project, or whose project's visibility cannot be read, waits and is tried again, never sent in public.
   The query may take 1 second, the bound of the publisher hold's renewal on the same pool (`publisherHoldOptions.Renew`).
-  A batch asks no second time after a query that failed or took longer, whether the planning of its wakes or a send made it: every send of the batch that still needs a reading waits with no attempt counted, and copies to agents and roles go on.
+  A batch asks no second time after a query that failed or took longer: every send of the batch that still needs a reading waits with no attempt counted, and copies to agents and roles go on.
 
 - The outbox sends a Legion plan or step record on exactly one record subject: the public record subject for a public project, its private form for a private one.
   NATS cannot require a private wrapper's project token to equal the event subject's project token, so the outbox and readers enforce that equality.
@@ -634,10 +634,9 @@ The three share one module, which pins their dependency versions, and one image;
   The owner copies of issue, project and document events carry the reading that chose their subject: `sent_visibility`, and `sent_revision`, the revision of the project's newest switch or 0.
   Copies to agents and roles, Legion records and dependency wakes carry neither.
 
-- A dependency wake's subject depends on the target's project alone.
-  A wake whose source event is of a project that takes the private lane goes to no issue of another project.
-  The plan of a batch and the send use one decision (`visibilityReading.decide`): the plan leaves such a wake out, and one planned before its source turned private waits at the send and is left out of the next plan.
-  A wake that was left out is owed to nobody, so it does not go out when the source project turns public again.
+- A dependency wake goes on the lane of the woken issue's project, chosen by that project's visibility alone.
+  The project of the source event plays no part, so an issue of a public project that waits for one of a private project gets its wake in public.
+  So a wake names the woken issue and its project, and of its source only the event's number and time (`taskDependentDestination`): any other field of the source in it would show a private project's work to other readers.
 
 - Dispatch sends each `controller.feed` copy only to the project's controller role.
   It publishes no copy on an owner topic, issue route or follower's subject.

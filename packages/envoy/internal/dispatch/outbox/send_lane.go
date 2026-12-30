@@ -19,21 +19,10 @@ const (
 	visibilityReadings    = 3
 )
 
-var (
-	errWakeSourceHidden = fmt.Errorf("%w: the event behind this wake belongs to a project that is private now", bus.ErrUnsent)
-	errVisibilityUnread = fmt.Errorf("%w: the visibility of the event's project is not known", bus.ErrUnsent)
-)
+var errVisibilityUnread = fmt.Errorf("%w: the visibility of the event's project is not known", bus.ErrUnsent)
 
 type ownerLane struct {
 	project string
-	source  string
-}
-
-func wakeLane(source, target string) *ownerLane {
-	if source == target {
-		return &ownerLane{project: target}
-	}
-	return &ownerLane{project: target, source: source}
 }
 
 type visibilityReading struct {
@@ -58,19 +47,6 @@ func (r *visibilityReading) private(project string) (bool, error) {
 	return private, nil
 }
 
-func (r *visibilityReading) decide(lane ownerLane) (bool, error) {
-	if lane.source != "" {
-		hidden, err := r.private(lane.source)
-		if err != nil {
-			return false, err
-		}
-		if hidden {
-			return false, errWakeSourceHidden
-		}
-	}
-	return r.private(lane.project)
-}
-
 type ownerLanes struct {
 	deps     Deps
 	batch    bus.Sender
@@ -86,12 +62,6 @@ func newOwnerLanes(deps Deps, batch bus.Sender, chains []*chain) *ownerLanes {
 		for _, send := range c.sends {
 			if lane := send.dest.lane; lane != nil {
 				lanes.projects[lane.project] = 0
-				if lane.source != "" {
-					lanes.projects[lane.source] = 0
-				}
-				if send.event.privacyUnread != nil {
-					lanes.unread = send.event.privacyUnread
-				}
 			}
 		}
 	}
@@ -166,7 +136,7 @@ func (l *ownerLanes) place(ctx context.Context, c *chain, window int) error {
 		if send.dest.lane == nil || send.reading == reading {
 			continue
 		}
-		private, err := reading.decide(*send.dest.lane)
+		private, err := reading.private(send.dest.lane.project)
 		taken := private && send.privateCopyTaken()
 		if err != nil || taken {
 			send.reading = nil
@@ -215,6 +185,7 @@ func (c *chain) makePrivate(i int) (dropped int) {
 	subject := contracts.PublicForm(send.dest.subject)
 	if legacy, canonical, ok := send.publicIssueSubjects(); ok && subject == legacy {
 		if i+1 < len(c.sends) && c.sends[i+1].event == send.event {
+			c.sends[i+1].expiries = max(c.sends[i+1].expiries, send.expiries)
 			send.event.dropSend(send)
 			c.sends = slices.Delete(c.sends, i, i+1)
 			if i < c.alone {
@@ -240,7 +211,8 @@ func (c *chain) makePublic(i int) (added int) {
 		slices.ContainsFunc(send.event.sends, func(other *chainSend) bool { return other.dest.subject == legacy }) {
 		return 0
 	}
-	twin := &chainSend{event: send.event, dest: send.dest.movedTo(legacy), after: send.after, reading: send.reading, stamp: send.stamp}
+	twin := &chainSend{event: send.event, dest: send.dest.movedTo(legacy), after: send.after,
+		reading: send.reading, stamp: send.stamp, expiries: send.expiries}
 	send.event.addSendBefore(send, twin)
 	c.sends = slices.Insert(c.sends, i, twin)
 	if i < c.alone {

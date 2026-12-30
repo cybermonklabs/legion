@@ -35,6 +35,7 @@ PRIVATE_LANE = [
     "TestACopyBehindAnEventOfAnUnknownProjectIsHeldWithIt",
     "TestAHeldBatchTakesTheLaneOfItsProjectWhenEachSendLeaves",
     "TestAQueuedEventTakesTheLaneAndTheStampOfItsProjectAtTheSend",
+    "TestASendWhoseLaneAlternatesWaitsAfterAsManyExpiredReadings",
     "TestASendWhoseReadingEndsBeforeTheBussLastCheckIsDecidedAgain",
     "TestASendWhoseReadingsKeepExpiringWaitsWithNoAttemptCounted",
     "TestAStampedCopyKeepsItsFrame",
@@ -46,9 +47,8 @@ PRIVATE_LANE = [
 # keep
 PRIVATE_CHANNEL = [
     "TestAPrivateProjectsEventsReachItsOwnReadersAlone",
-    "TestARetryAfterItsProjectTurnsPrivateStoresNoFurtherCopy",
-    "TestAWakeTakesTheLaneOfItsTargetsProject",
-    "TestAWakeWhoseSourceTurnsPrivateBeforeItLeavesReachesNobodyOutsideItsProject",
+    "TestARetryOnTheOtherLaneStoresNoCopyUnderAKnownMessageID",
+    "TestAWakeTakesItsTargetsLaneAndNamesNothingOfItsSource",
     "TestAnIssueEventRetriedAfterItsProjectsVisibilityChangesIsStoredOnceMoreOnlyForAFollowerItMissed",
     "TestPrivateIssueEventsReachOnlyTheirAuthorizedReaderAfterPublishDenial",
     "TestPrivateIssueFastBatchAndSingleRetryKeepOneStoredIdentity",

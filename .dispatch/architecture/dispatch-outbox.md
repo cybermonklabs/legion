@@ -31,8 +31,8 @@ Legion plan and step record payloads go to one record subject selected by the is
 Missing visibility leaves the event owed for retry and produces no public copy.
 A reading that fails, or takes longer than one second, is asked once for its batch: the sends that need it wait with no attempt counted, and copies to agents and roles go on.
 
-A dependency wake uses the target project's private lane when that project is private.
-A source in another project that must take the private lane, by its visibility or by a newest switch that disagrees with it, wakes no target.
+A dependency wake takes the lane of the woken issue's project, whatever the project of the event behind it.
+It names of that event only its number and time.
 
 A private subject that the NATS server refuses, or that the stream does not capture, leaves its event owed with an attempt counted.
 Its owner's later events wait behind it, and other owners' events go on.

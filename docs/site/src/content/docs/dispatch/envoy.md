@@ -472,7 +472,7 @@ A private project's use `private.<PROJECT>.notifications.dispatch.record.<PROJEC
 The same reading and the same 5 seconds apply to a record.
 
 A task dependency wake uses only `notifications.dispatch.issue.<PROJECT>.<KEY>.workflow.task.dependency_changed`, with `private.<PROJECT>.` at the start when the project of the woken issue is private.
-A change in a private project wakes only issues of that project: an issue of another project that waits for it gets no wake.
+The project of the change behind the wake plays no part: an issue of another project that waits for a private project's issue gets its wake, which names of that change only the event's number and time.
 
 Each write of a step record or of a run's plan that sets a field appends one `step.recorded` or `plan.recorded`; a write that sets none appends none.
 The event is a row of Dispatch's event log that no issue owns, so it never moves the issue's `last_seq`: no `expected_sequence` fence, no unread mark and no list of the issue's events sees it, and no Legion daemon receives it.

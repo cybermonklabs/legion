@@ -6,16 +6,21 @@ body: |-
   go out in public for at most 5 seconds after its project turned private, and an event still
   waiting when its project changes visibility goes out as the project then is. That bound does not
   hold for bytes that a stopped process or a blocked connection keeps between the last check and the
-  wire. A project whose visibility disagrees with its newest switch counts as private. A dependency
-  wake for an issue of a private project goes to that project's channel alone, and a change in a
-  private project wakes no issue of another project. The payload of each issue, project and document
-  event carries `sent_visibility` and `sent_revision`, the state that chose its subject. Before
-  Dispatch runs this version with a private project, the notification stream must capture
-  `private.*.notifications.dispatch.` subjects and the NATS server's grant must let Dispatch's login
-  publish on them. Until then those events wait in Dispatch, and every other event goes on. Every
-  Dispatch process that may publish must run this version before the first project turns private,
-  and no older one may start while a project is private, because an older one sends that project's
-  events in public.
+  wire. A project whose visibility disagrees with its newest switch counts as private. A Legion
+  record whose public copy is stored, but whose answer was lost before its project turned private, is
+  stored once more on the private lane. After the reverse change, a retry stores such a record once
+  more on the public lane, and an issue event once more on `notifications.dispatch.issue.<KEY>.<type>`,
+  the subject that names only the issue's key. A dependency wake for an issue of a private project
+  goes to that project's channel alone. The project of the change behind a wake plays no part: a team
+  of another project that holds a task of a private project now gets the wake of a change to that task,
+  which it did not get before. A wake names of that change only the event's number and time. The
+  payload of each issue, project and document event carries `sent_visibility` and `sent_revision`, the
+  state that chose its subject. Before Dispatch runs this version with a private project, the
+  notification stream must capture `private.*.notifications.dispatch.` subjects and the NATS server's
+  grant must let Dispatch's login publish on them. Until then those events wait in Dispatch, and every
+  other event goes on. Every Dispatch process that may publish must run this version before the first
+  project turns private, and no older one may start while a project is private, because an older one
+  sends that project's events in public.
 time: 2026-12-30T13:00:00Z
 custom:
   Issue: private-event-sends
