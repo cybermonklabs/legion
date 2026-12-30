@@ -49,6 +49,7 @@ interface MovePlaces {
   readonly back: NodePlace;
 }
 
+import { TreeCrumbs } from "./TreeCrumbs";
 import { type LineHands, TreeLineItem } from "./TreeLine";
 import { TreeMap } from "./TreeMap";
 import {
@@ -1260,38 +1261,17 @@ export default function ConversationTreeTab({
                     </div>
                   )}
                   {crumbs.length === 0 ? null : (
-                    <nav
-                      aria-label={TREE_WORDS.crumbs}
-                      className="mb-1 flex min-w-0 flex-wrap items-baseline gap-x-1 text-xs text-page-quiet"
-                      data-tree-crumbs=""
-                    >
-                      {crumbs.map((crumb) => (
-                        <span className="flex min-w-0 items-baseline gap-1" key={crumb.id ?? ""}>
-                          {/* biome-ignore lint/plugin/native-control: a breadcrumb step drawn as an inline link that takes no focus; the design Button draws a control box */}
-                          <button
-                            className="dispatch-inline-link max-w-[14rem] min-h-0! min-w-0! truncate py-1 text-left underline"
-                            data-tree-crumb={crumb.id ?? ""}
-                            onClick={() => zoomTo(crumb.id)}
-                            onMouseDown={(event) => event.preventDefault()}
-                            tabIndex={-1}
-                            type="button"
-                          >
-                            {crumb.words}
-                          </button>
-                          <span aria-hidden>›</span>
-                        </span>
-                      ))}
-                      <span
-                        aria-current="page"
-                        className="max-w-[14rem] truncate font-semibold text-page-ink"
-                        data-tree-crumb-here=""
-                      >
-                        {zoom === null
+                    <TreeCrumbs
+                      here={
+                        zoom === null
                           ? ""
                           : firstLineIn(tree, tree.rows.get(zoom)?.text ?? "", 40) ||
-                            TREE_WORDS.kinds[tree.rows.get(zoom)?.kind ?? "post"]}
-                      </span>
-                    </nav>
+                            TREE_WORDS.kinds[tree.rows.get(zoom)?.kind ?? "post"]
+                      }
+                      key={zoom}
+                      onZoom={zoomTo}
+                      trail={crumbs}
+                    />
                   )}
                   {/* biome-ignore lint/a11y/useKeyWithClickEvents: the tree's keys are the keymap's tree scope (useTreeKeys) */}
                   <div
