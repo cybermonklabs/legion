@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -164,11 +165,7 @@ func (r *Reconcile) oweAgain(ctx context.Context, failures ...owedFailure) error
 }
 
 func (r *Reconcile) owedBackoff(attempts int64) time.Duration {
-	wait := 2 * r.tickInterval()
-	for i := int64(1); i < attempts && wait < maxOwedBackoff; i++ {
-		wait *= 2
-	}
-	return min(wait, maxOwedBackoff)
+	return retry.Backoff{Base: min(2*r.tickInterval(), maxOwedBackoff), Cap: maxOwedBackoff}.Ceiling(int(attempts))
 }
 
 // replayOwedDelivery does the work of one kept event. final says that no later try can do what failed.
