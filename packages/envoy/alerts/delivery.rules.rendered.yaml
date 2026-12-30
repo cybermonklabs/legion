@@ -35,7 +35,7 @@ groups:
         expr: max(envoy_waiting_items_oldest_age_seconds) > 3600
         for: 0s
         annotations:
-          summary: The oldest item has waited for a session-access answer for more than an hour.
+          summary: The oldest item has been in the waiting-items store for more than an hour.
       - alert: envoy_waiting_items_unreadable
         expr: max(envoy_waiting_items_metadata_present) < 1 or absent(envoy_waiting_items_metadata_present)
         for: 5m

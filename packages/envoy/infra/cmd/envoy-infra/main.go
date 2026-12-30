@@ -11,13 +11,13 @@ import (
 	"github.com/sjawhar/envoy/infra/barrierread"
 	"github.com/sjawhar/envoy/infra/buckets"
 	"github.com/sjawhar/envoy/infra/census"
-	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/fanoutcmd"
 	"github.com/sjawhar/envoy/infra/render"
 	"github.com/sjawhar/envoy/infra/roles"
 	"github.com/sjawhar/envoy/infra/routes"
 	"github.com/sjawhar/envoy/infra/seed"
 	"github.com/sjawhar/envoy/infra/topology"
+	"github.com/sjawhar/envoy/infra/waitingmetrics"
 )
 
 var version = "0.0.0-dev"
@@ -36,7 +36,7 @@ func main() {
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores seed.Stores, open routes.Opener, openStack barrierread.Opener) int {
 	if len(args) > 0 && args[0] == "waiting-items-metrics" {
-		return core.WaitingItemsMetricsCommand(ctx, args[1:], stderr)
+		return waitingmetrics.Command(ctx, args[1:], stderr)
 	}
 	if len(args) > 0 && args[0] == "census" {
 		return census.Command(ctx, args[1:], stdout, stderr)
@@ -85,7 +85,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 	roles.Command(ctx, []string{"--help"}, stdout, stderr)
 	census.Usage(stderr)
 	fanoutcmd.Command(ctx, []string{"--help"}, stdout, stderr)
-	core.WaitingItemsMetricsCommand(ctx, []string{"--help"}, stderr)
+	waitingmetrics.Command(ctx, []string{"--help"}, stderr)
 	barrierread.Command(ctx, "barrier-read", []string{"--help"}, stdout, stderr, openStack)
 	if help {
 		return 0

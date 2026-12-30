@@ -30,7 +30,7 @@ var (
 	ruleTestsFile  = filepath.Join("..", "delivery.rules.test.yaml")
 	listenerSeries = filepath.Join("..", "..", "cmd", "listener", "testdata", "served-series.txt")
 	probeSeries    = filepath.Join("..", "..", "cmd", "envoy-probe", "testdata", "served-series.txt")
-	waitingSeries  = filepath.Join("..", "..", "infra", "core", "testdata", "waiting-items-served-series.txt")
+	waitingSeries  = filepath.Join("..", "..", "infra", "waitingmetrics", "testdata", "served-series.txt")
 	ciTools        = filepath.Join("..", "..", "..", "..", ".github", "ci-tools.yaml")
 )
 
@@ -118,7 +118,7 @@ func metricName(vs *parser.VectorSelector) string {
 	return ""
 }
 
-// Each series a rule's expression names is one the listener or the probe serves, and each rule's
+// Each series a rule's expression names is one that a served-series list names, and each rule's
 // thresholds are its parameters, each compared at its production value.
 func TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter(t *testing.T) {
 	t.Parallel()
@@ -165,11 +165,11 @@ func TestEveryRuleAggregatesAwayTargetLabels(t *testing.T) {
 }
 
 // The rule tests name the committed render and evaluate every 30 s, each group gives the listener's
-// series every 60 s or the probe's every 10 s, and each rule has a group whose input passes its
-// production threshold, where its alert fires after an empty alert list at every evaluation
-// before, and a group whose input stands at that threshold, where its alert list is empty. A
-// group shows where its input stands by a promql_expr_test of the expression the rule compares
-// with its threshold, at the evaluation its alert_rule_test names.
+// series every 60 s, the probe's every 10 s or the waiting-items collector's every 30 s, and each
+// rule has a group whose input passes its production threshold, where its alert fires after an
+// empty alert list at every evaluation before, and a group whose input stands at that threshold,
+// where its alert list is empty. A group shows where its input stands by a promql_expr_test of the
+// expression the rule compares with its threshold, at the evaluation its alert_rule_test names.
 func TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot(t *testing.T) {
 	t.Parallel()
 	file, rules := freshRender(t)
@@ -524,7 +524,7 @@ func readGroup(g ruleTestGroup, served map[string]servedBy, ruleNames map[string
 		name := series.Get(labels.MetricName)
 		by, ok := served[name]
 		if !ok {
-			problems = append(problems, fmt.Sprintf("group %q: its input series %s is served by neither the listener nor the probe", g.Name, name))
+			problems = append(problems, fmt.Sprintf("group %q: no served-series list names its input series %s", g.Name, name))
 			continue
 		}
 		programs[by.program] = true

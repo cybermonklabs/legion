@@ -59,7 +59,7 @@ rules:
         reason: Thirty percent remains for waiting items while operators restore session-access answers; full stores refuse new items.
 
   - name: envoy_waiting_items_old
-    summary: The oldest item has waited for a session-access answer for more than an hour.
+    summary: The oldest item has been in the waiting-items store for more than an hour.
     expr: max(envoy_waiting_items_oldest_age_seconds) > ${seconds}
     for: 0s
     params:

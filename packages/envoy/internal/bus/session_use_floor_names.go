@@ -1,7 +1,6 @@
 package bus
 
-// SessionUseFloorKey holds the broker's newest row number and up to 10,000 exact outstanding own-use
-// row-number/session-hash identities in PrivacyAnswerBucket.
+// SessionUseFloorKey is the key of PrivacyAnswerBucket that holds the session-use floor, which Dispatch owns.
 const SessionUseFloorKey = "session_use_floor"
 
 // SessionUseFloorReplyPrefix starts each server reply about the session-use floor. Only Dispatch subscribes there,

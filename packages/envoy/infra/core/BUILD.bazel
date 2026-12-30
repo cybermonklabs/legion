@@ -17,6 +17,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test
 # gazelle:exclude layout_reader_live_test.go
 # gazelle:exclude layout_todays_operations_live_test.go
 # gazelle:exclude layout_waiting_edge_live_test.go
+# gazelle:exclude layout_waiting_items_live_test.go
 # gazelle:exclude live_containment_test.go
 # gazelle:exclude live_control_test.go
 # gazelle:exclude live_evidence_test.go
@@ -35,11 +36,6 @@ exports_files(
         "//packages/envoy/natslayout:__pkg__",
         "//packages/envoy/scripts:__pkg__",
     ],
-)
-
-exports_files(
-    ["testdata/waiting-items-served-series.txt"],
-    visibility = ["//packages/envoy/alerts:__pkg__"],
 )
 
 # keep
@@ -69,7 +65,6 @@ go_library(
         "permissions.go",
         "protected.go",
         "pyfmt.go",
-        "waiting_items_metrics.go",
     ],
     importpath = "github.com/sjawhar/envoy/infra/core",
     visibility = ["//visibility:public"],
@@ -143,11 +138,9 @@ go_test(
         "seedinputs_test.go",
         "snapshot_comparison_test.go",
         "task_bucket_grants_test.go",
-        "waiting_items_metrics_test.go",
     ],
     data = glob(["testdata/**"]) + [
         ":core",  # keep
-        "//packages/envoy/alerts:waiting-items-collector.test.yaml",  # keep
     ],
     deadline = 60,  # keep
     embed = [":core"],
@@ -281,6 +274,7 @@ go_test(
         "layout_reader_live_test.go",
         "layout_todays_operations_live_test.go",
         "layout_waiting_edge_live_test.go",
+        "layout_waiting_items_live_test.go",
         "live_containment_test.go",
         "live_control_test.go",
         "live_evidence_test.go",

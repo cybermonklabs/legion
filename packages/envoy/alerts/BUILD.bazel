@@ -17,7 +17,7 @@ exports_files(
 
 exports_files(
     ["waiting-items-collector.test.yaml"],
-    visibility = ["//packages/envoy/infra/core:__pkg__"],
+    visibility = ["//packages/envoy/infra/waitingmetrics:__pkg__"],
 )
 
 deadline_test(
@@ -36,7 +36,7 @@ deadline_test(
         "//packages/envoy/alerts/check:check_binary",
         "//packages/envoy/cmd/envoy-probe:testdata/served-series.txt",
         "//packages/envoy/cmd/listener:testdata/served-series.txt",
-        "//packages/envoy/infra/core:testdata/waiting-items-served-series.txt",
+        "//packages/envoy/infra/waitingmetrics:testdata/served-series.txt",
         "@promtool_linux_amd64//:promtool",
     ],
     env = {

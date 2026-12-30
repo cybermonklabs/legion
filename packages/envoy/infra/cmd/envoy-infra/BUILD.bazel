@@ -9,13 +9,13 @@ go_library(
         "//packages/envoy/infra/barrierread",
         "//packages/envoy/infra/buckets",
         "//packages/envoy/infra/census",
-        "//packages/envoy/infra/core",
         "//packages/envoy/infra/fanoutcmd",
         "//packages/envoy/infra/render",
         "//packages/envoy/infra/roles",
         "//packages/envoy/infra/routes",
         "//packages/envoy/infra/seed",
         "//packages/envoy/infra/topology",
+        "//packages/envoy/infra/waitingmetrics",
     ],
 )
 

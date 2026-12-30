@@ -145,6 +145,48 @@ func TestDispatchWritesAndReadsTheSessionUseFloorOnItsOwnReplyPrefix(t *testing.
 	require.Equal(t, nextText, string(stored.Data))
 }
 
+func TestAnotherUserWritesTheSessionUseFloorOnlyWithTheFloorsGrants(t *testing.T) {
+	t.Parallel()
+	const machine = "floor-machine"
+	const floor = "$KV." + bus.PrivacyAnswerBucket + "." + bus.SessionUseFloorKey
+	const answers = bus.SessionUseFloorReplyPrefix + "answer"
+	session, err := natsgrant.Session("floor-session")
+	require.NoError(t, err)
+	outsiders := map[string]natsgrant.Permissions{
+		"listener": natsgrant.Listener(machine), "host": natsgrant.Host(machine), "edge": edge(t, "floor-edge", "PRIV"), "session": session,
+	}
+	grants := map[string]natsgrant.Permissions{}
+	for name, own := range outsiders {
+		grants[name] = own
+		grants[name+" with the floor's grants"] = natsgrant.Permissions{
+			Publish: slices.Concat(own.Publish, []string{floor}), Subscribe: slices.Concat(own.Subscribe, []string{bus.SessionUseFloorReplyPrefix + ">"}),
+			PublishDeny: own.PublishDeny, SubscribeDeny: own.SubscribeDeny,
+		}
+	}
+	hub := newWaitingHub(t, grants)
+	_, err = hub.admin.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.PrivacyAnswerBucket, Storage: natsgo.MemoryStorage})
+	require.NoError(t, err)
+	for name := range outsiders {
+		t.Run(name, func(t *testing.T) {
+			conn := hub.connect(t, name)
+			requireAdmitted(t, conn, false, fmt.Sprintf("Subscription to %q", answers), func() error { _, err := conn.SubscribeSync(answers); return err })
+			requireAdmitted(t, conn, false, fmt.Sprintf("Publish to %q", floor), func() error { return conn.PublishRequest(floor, answers, []byte(name)) })
+		})
+		t.Run("control: "+name+" with the floor's grants", func(t *testing.T) {
+			conn := hub.connect(t, name+" with the floor's grants")
+			replies, err := conn.SubscribeSync(answers)
+			require.NoError(t, err)
+			require.NoError(t, conn.PublishRequest(floor, answers, []byte(name)))
+			answer, err := replies.NextMsgWithContext(testnats.Context(t))
+			require.NoError(t, err)
+			require.Contains(t, string(answer.Data), `"stream":"KV_`+bus.PrivacyAnswerBucket+`"`)
+			held, err := hub.admin.GetLastMsg("KV_"+bus.PrivacyAnswerBucket, floor)
+			require.NoError(t, err)
+			require.Equal(t, name, string(held.Data))
+		})
+	}
+}
+
 func TestAnEdgeMachineIDNeverWidensItsWaitingHandoffSubjects(t *testing.T) {
 	t.Parallel()
 	dotted := edge(t, "a.b", "PRIV")
