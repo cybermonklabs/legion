@@ -9,8 +9,8 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/specresults",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/cipheroauth",
         "//packages/envoy/dispatchbody/lineending",
-        "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/bytelru",
