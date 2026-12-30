@@ -18,9 +18,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The migration that keeps a closed-child check notice with its published key (INFRA-3570): a
-// nullable payload on the key's own processed_events row. Its way back refuses while the release
-// before would lose owed work, and its lock on processed_events is bounded as the tree fence's is.
+// The migration that keeps a closed-child check notice with its published key: a nullable payload on
+// the key's own processed_events row. Its way back refuses while the release before would lose owed
+// work, and its lock on processed_events is bounded as the tree fence's is.
 const (
 	publishedNoticePayloadVersion    = 20261228153522
 	publishedNoticePayloadRelease    = "the release that keeps a closed-child check notice with its published key"
@@ -29,7 +29,7 @@ const (
 )
 
 // publishedNoticeProof is the key of a closed-child check notice published 71 hours ago, kept with
-// the notice and its proof: an exception may still name it.
+// the notice and its proof: a stored notice may still name it.
 const publishedNoticeProof = `insert into processed_events (source, event_id, processed_at, payload) values
 	('outbox-notice-published', 'legion-outbox:7:1798416000000000', now() - interval '71 hours',
 	 '{"issue": "LEGION-2", "notice": {"kind": "closed-check-failed", "role": "architect", "reason": "Dispatch recorded failure.",
@@ -49,8 +49,8 @@ func publishedNoticeRow(resendOf string) string {
 		  "close_seq": 2, "result_event": 22, "result_seq": 3, "result_id": "3b241101-e2bb-4255-8caf-4136c566a962"}}', 0, now(), '')`
 }
 
-// publishedNoticeCopyMark is the mark the exception path writes in the transaction that queues the
-// first copy of row 7 (daemon's reholdMark, source envoy-exception): the copy's 72 hours run from it.
+// publishedNoticeCopyMark is the mark of the first copy of row 7 (daemon's reholdMark, source
+// envoy-exception), written in the transaction that queued the copy: the copy's 72 hours run from it.
 const publishedNoticeCopyMark = `insert into processed_events (source, event_id) values ('envoy-exception', 'legion-outbox:7#0')`
 
 // The SQLSTATEs the way back refuses with: a proof kept within 72 hours, and a copy queued within
