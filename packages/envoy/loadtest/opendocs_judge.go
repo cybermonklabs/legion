@@ -93,7 +93,7 @@ type openDocsJudgeSeries struct {
 const openDocsJudgeHelp = `open-docs-judge.json holds verdict (pass or fail) and clauses, each with id, value, unit (count or
 ratio), limit, comparison and state (pass, fail or not_judged). By id, the value and what passes:
   open_docs.cadence              the cadences that are not 15 s: 0 in a run; a day's always passes
-  open_docs.processes.ended      the processes whose ended is not running, nor rollout in a day: 0
+  open_docs.processes.ended      the processes whose ended is not running or rollout: 0
   open_docs.limits.missing       the readings with a working set and no limit: 0
   open_docs.readings.missing     the memory readings missing: 0
   open_docs.memory.<process>     its highest working set over its limit: below 0.8
