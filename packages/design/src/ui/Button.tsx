@@ -139,29 +139,14 @@ interface CountFace {
   readonly marks?: Readonly<Record<`data-${string}`, string>>;
 }
 
-export type ButtonCount =
+type ButtonCount =
   | (CountFace & { readonly place?: "after"; readonly unit: string })
   | (CountFace & { readonly place: "before" });
 
-function countParts(count: ButtonCount, label: string): readonly [string, string, string] {
+function CountWords({ count, label }: { readonly count: ButtonCount; readonly label: string }) {
   const number = `${count.value.toLocaleString()}${count.atLeast === true ? "+" : ""}`;
-  return count.place === "before"
-    ? ["", number, ` ${label}`]
-    : [`${label} · `, number, ` ${count.unit}`];
-}
-
-export function countWords(count: ButtonCount, label: string): string {
-  return countParts(count, label).join("");
-}
-
-export function CountWords({
-  count,
-  label,
-}: {
-  readonly count: ButtonCount;
-  readonly label: string;
-}) {
-  const [before, number, after] = countParts(count, label);
+  const [before, after] =
+    count.place === "before" ? ["", ` ${label}`] : [`${label} · `, ` ${count.unit}`];
   return (
     <span>
       {before}
