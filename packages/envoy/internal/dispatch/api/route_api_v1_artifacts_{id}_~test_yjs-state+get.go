@@ -1,20 +1,25 @@
+//go:build testhooks
+
 package api
 
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
-var _ = declareRoute(routeDecl{
+var _ = core.DeclareRoute(core.RouteDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/artifacts/{id}/_test/yjs-state",
-	Caller:      callerRule{Kind: callerSignedIn},
-	Sight:       sightPath,
+	Caller:      core.CallerRule{Kind: core.CallerSignedInForAPI},
+	Sight:       core.SightPathForAPI,
 	Description: "Test hook: read this process's live room of a document as an encoded Yjs state, and the state a fresh load of its stored history decodes to.",
-	Handler:     (*server).getYjsState,
-	TestHook:    true,
-	ID:          &idRoute{Reason: "a test hook's document id, naming a live room rather than a stored document"},
-	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
-	Shape:       routeShape{Status: http.StatusOK, Response: docs.YjsState{}},
+	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&server{Server: apiMoveServer}).getYjsState(arg0, arg1)
+	},
+	TestHook: true,
+	ID:       &core.IdRoute{Reason: "a test hook's document id, naming a live room rather than a stored document"},
+	Read:     core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
+	Shape:    core.RouteShape{Status: http.StatusOK, Response: docs.YjsState{}},
 })
