@@ -1,0 +1,19 @@
+# nats-moment-not-in-the-name: a copy shows its kinds without their moments, so two copies with different moments show the same.
+# package: ./natslayout/
+# must fail: TestAConnectionsNameShowsTheSettingOfTheKinds/moments
+# must fail: TestAConnectionsNameShowsTheSettingOfTheKinds/every_kind
+# package: ./internal/cipher/natscallout/
+# must fail: TestTheServerListsAnAuthProcessWithItsSettings/each_kind_at_a_moment
+# must fail: TestTheServerListsAnAuthProcessWithItsSettings/each_kind_until_a_moment
+--- a/packages/envoy/natslayout/login_name.go
++++ b/packages/envoy/natslayout/login_name.go
+@@ -24,6 +24,9 @@
+ 		return kindsPrefix + kindsNone
+ 	}
+ 	words := strings.Fields(k.String())
++	for i, word := range words {
++		words[i], _, _ = strings.Cut(word, momentMark)
++	}
+ 	slices.Sort(words)
+ 	return kindsPrefix + strings.Join(words, kindsSeparator)
+ }

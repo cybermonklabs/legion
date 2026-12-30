@@ -1,0 +1,14 @@
+# nats-moment-native-check-without-the-kinds: the program's start judges the offer of native without the setting of the kinds.
+# package: ./cmd/cipherd/
+# must fail: TestABrokerThatOffersNativeDoesNotStartWhileDispatchGoesBack
+--- a/packages/envoy/cmd/cipherd/main.go
++++ b/packages/envoy/cmd/cipherd/main.go
+@@ -208,7 +208,7 @@
+ 	fatal(refuseAirlockTestSettingsInProduction(cfg, storeBackend))
+ 	fatal(refuseTestTimeUnitInOrdinaryBuild(cfg, testTimeUnitAllowed))
+ 	fatal(refuseHoldReadWithoutOperator(cfg))
+-	fatal(refuseSessionPathSettings(cfg.NATS.SessionPaths, cfg.NATS.OwnAccountKinds, nativeGrant() != nil))
++	fatal(refuseSessionPathSettings(cfg.NATS.SessionPaths, config.NATSCallout{}.OwnAccountKinds, nativeGrant() != nil))
+ 	giveUp, apiClock := testGiveUp(cfg.TestGiveUp)
+ 	profiles, err := readProfiles(cfg.ProfilesFile, serviceNames(cfg))
+ 	fatal(err)
