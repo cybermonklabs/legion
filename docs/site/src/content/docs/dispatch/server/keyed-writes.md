@@ -12,6 +12,7 @@ What a repeat answers on most routes, and when a kept answer is not replayed, is
 The privacy acknowledgement, `PUT /api/v2/projects/{key}/privacy-state/acks/{store}`, runs unkeyed: each retry must check again whether the revision it names is still the project's open privacy preparation, and a stored answer would skip that check.
 A replay of a stored success of a command run's plan review or reversal checks ownership and visibility again and answers `GOING_PLAN_NOT_FOUND` or `GOING_RUN_NOT_FOUND` where a part has become hidden, because the stored answer could show it.
 A replay of a saved issue create answers `404 NOT_FOUND` where the caller can no longer read the issue it made.
+A replay leaves out each related item and near copy that the caller may no longer read before it asks whether a delete ended the answer, so the delete of such an item ends nothing.
 Once any project is private or is being made private, a saved refusal is replayed unchanged only where every issue key in it is an issue that the caller can read now.
 Otherwise the repeat keeps the status, the headers and the `code`, and its `error` says that the saved refusal cannot be shown: a hidden issue, a missing one and other text shaped like an issue key, such as `SHA-256`, all answer this way, so a repeat does not tell them apart.
 It carries no other member, except that a status change still lists in `changed` each issue it had changed that the caller can read, so an empty `changed` there does not say that nothing changed.

@@ -32,10 +32,20 @@ const unsentTryCleanup = 5 * time.Second
 
 func (s *server) relayIntent(
 	ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, fence model.Fence,
-) (model.IntentOutcome, error) {
+) (relayed model.IntentOutcome, err error) {
+	sendMade := false
+	defer func() {
+		switch {
+		case sendMade:
+		case err != nil:
+			err = model.RelayUnsent(err)
+		default:
+			relayed.Unsent = true
+		}
+	}()
 	ctx = store.OnRelayPool(store.WithSystemWork(ctx))
 	earlier := deref(intent.LastError)
-	outcome, err := s.tryIntent(ctx, intent, turn, fence, false)
+	outcome, err := s.tryIntent(ctx, intent, turn, fence, false, &sendMade)
 	if isUndecodable(err) && !intent.GivesUp() {
 		now, clockErr := s.relayNow(ctx)
 		if clockErr != nil || now.Before(intent.DayEnd()) {
@@ -45,7 +55,7 @@ func (s *server) relayIntent(
 		if earlier == "" {
 			intent.LastError = new(err.Error())
 		}
-		outcome, err = s.tryIntent(ctx, intent, turn, fence, true)
+		outcome, err = s.tryIntent(ctx, intent, turn, fence, true, &sendMade)
 	}
 	if !isUndecodable(err) {
 		return outcome, err
@@ -76,6 +86,7 @@ func isUndecodable(err error) bool {
 
 func (s *server) tryIntent(
 	ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, fence model.Fence, endUnreadable bool,
+	sendMade *bool,
 ) (model.IntentOutcome, error) {
 	attempt := s.relayedAttemptOf(intent)
 	settle := func(in relaySettle) (model.IntentOutcome, error) {
@@ -196,7 +207,9 @@ func (s *server) tryIntent(
 			}
 			return sendBy
 		}
-		if outcome = s.sendResolvedDelivery(ctx, prepared); outcome.leftUnsent() {
+		outcome = s.sendResolvedDelivery(ctx, prepared)
+		*sendMade = *sendMade || outcome.sendMade
+		if outcome.leftUnsent() {
 			return s.endUnsentTry(ctx, intent, attempt, state, firstTryWritten, limit, sendBy, fence)
 		}
 		outcome.observeDelivered(fence)
@@ -218,6 +231,7 @@ func (s *server) tryIntent(
 	if err != nil {
 		return model.IntentOutcome{}, err
 	}
+	*sendMade = *sendMade || answer.outcome.sendMade
 	if answer.secondarySend {
 		answer.outcome.observeDelivered(fence)
 	}
