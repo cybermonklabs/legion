@@ -201,7 +201,9 @@ func TestTheRestartCountInEachOrderOfTheLooks(t *testing.T) {
 
 // A consumer that is gone at the first update of the relay's restart leaves its delivered position to
 // the relay, so a message sent again counts as redelivered. Control: a restart that keeps only the
-// start of the lost consumer fails the row whose second update loses its connection.
+// start of the lost consumer fails the row whose second update loses its connection. The recreation
+// writes its line once in both rows. Control: a restart that logs none where its second update got no
+// answer.
 func TestAConsumerGoneAtTheFirstUpdateLeavesItsDeliveredPosition(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -214,6 +216,8 @@ func TestAConsumerGoneAtTheFirstUpdateLeavesItsDeliveredPosition(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			r := newRestartRig(t, consumernames.ModeFixed)
+			const line = "a relay restart makes the session's consumer again"
+			logged := strings.Count(r.harness.logs.String(), line)
 			var delivered uint64
 			if row.cut {
 				gone, _ := r.goneThenCut(t)
@@ -237,6 +241,9 @@ func TestAConsumerGoneAtTheFirstUpdateLeavesItsDeliveredPosition(t *testing.T) {
 			}
 			if view, _ := r.relayOf(landedCreateSession); view.priorDelivered < delivered {
 				t.Errorf("the relay takes messages up to %d for ones sent before, want up to %d, what the lost consumer had delivered", view.priorDelivered, delivered)
+			}
+			if wrote := strings.Count(r.harness.logs.String(), line) - logged; wrote != 1 {
+				t.Errorf("the recreation wrote %d lines %q, want 1", wrote, line)
 			}
 		})
 	}

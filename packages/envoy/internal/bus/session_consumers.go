@@ -580,7 +580,7 @@ func keepFailed(err error) (SessionConsumerStart, recreateCause, *judgedEnd, err
 	return SessionConsumerStart{}, "", nil, err
 }
 
-func (s *SessionConsumers) requeueUnacked(ctx context.Context, name string, read *jetstream.ConsumerInfo, config jetstream.ConsumerConfig) (*jetstream.ConsumerInfo, error) {
+func (s *SessionConsumers) requeueUnacked(ctx context.Context, sessionID, name string, read *jetstream.ConsumerInfo, config jetstream.ConsumerConfig) (*jetstream.ConsumerInfo, error) {
 	short, hooks := config, s.requeueHooksNow()
 	if !hooks.faulted() {
 		short.AckWait = requeueAckWait
@@ -603,8 +603,9 @@ func (s *SessionConsumers) requeueUnacked(ctx context.Context, name string, read
 			s.setPendingStart(name, ackFloor(read)+1)
 			if restoreErr == nil {
 				stepFound(ctx, restored)
+			} else {
+				s.logRecreate(sessionID, read, recreateConsumerGone)
 			}
-
 		}
 		return nil, cmp.Or(restoreErr, errConsumerMadeAgain)
 	}
@@ -780,7 +781,7 @@ func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name stri
 	redeliver, position := info.NumAckPending > 0, sessionPositionOf(state.id, info)
 	if redeliver {
 		config, _ := s.updated(info.Config, filters)
-		requeued, err := s.requeueUnacked(ctx, name, info, config)
+		requeued, err := s.requeueUnacked(ctx, sessionID, name, info, config)
 		if err != nil {
 			return keepFailed(err)
 		}
