@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 )
@@ -13,64 +14,64 @@ type specFormQuery struct {
 }
 
 func (s *server) getArtifactSpecForm(w http.ResponseWriter, r *http.Request) {
-	pool := s.deps.Store.Pool
-	artifact, err := s.loadArtifactForRequest(r.Context(), pool, r)
+	pool := s.Deps.Store.Pool
+	artifact, err := s.LoadArtifactForRequest(r.Context(), pool, r)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if artifact.Kind != "doc" {
-		writeError(w, r, apicode.NotDocument, "only a document holds texts of The Spec")
+		core.WriteError(w, r, apicode.NotDocument, "only a document holds texts of The Spec")
 		return
 	}
-	version, present, valid := parseQueryInt(r.URL.Query(), "version", 1, maxApprovalVersion)
+	version, present, valid := core.ParseQueryInt(r.URL.Query(), "version", 1, maxApprovalVersion)
 	if present && !valid {
-		writeError(w, r, apicode.InvalidQuery, "version must be a whole number of 1 or more")
+		core.WriteError(w, r, apicode.InvalidQuery, "version must be a whole number of 1 or more")
 		return
 	}
 	if !present {
-		if version, err = settledVersionNumber(r.Context(), pool, artifact.ID); err != nil {
-			s.writeHandlerError(w, r, err)
+		if version, err = core.SettledVersionNumber(r.Context(), pool, artifact.ID); err != nil {
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		if version == 0 {
-			writeError(w, r, apicode.NoVersion, "the document has no settled version to read yet")
+			core.WriteError(w, r, apicode.NoVersion, "the document has no settled version to read yet")
 			return
 		}
 	}
-	result, err := s.deps.SpecForm.specFormOf(r.Context(), pool, []model.AskApprovalDocument{{ArtifactID: artifact.ID, Name: artifact.Name, Version: version}}, actRead)
+	result, err := s.Deps.SpecForm.SpecFormOf(r.Context(), pool, []model.AskApprovalDocument{{ArtifactID: artifact.ID, Name: artifact.Name, Version: version}}, core.ActRead)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	document := result.documents[0]
+	document := result.Documents[0]
 	plays := ""
 	switch {
-	case isSpecDocument(artifact):
+	case core.IsSpecDocument(artifact):
 		plays = "spec"
-	case documentPlays(artifact, model.ArtifactRoleVerification):
+	case core.DocumentPlays(artifact, model.ArtifactRoleVerification):
 		plays = model.ArtifactRoleVerification
 	}
-	root, held, list, err := specFormAnswerFor(r.Context(), pool, artifact.ID, document.root, document.findings, document.list)
+	root, held, list, err := core.SpecFormAnswerFor(r.Context(), pool, artifact.ID, document.Root, document.Findings, document.List)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	findings := held[:min(len(held), specFormFindingsHeld)]
-	refuses := document.inScope() && len(held) > 0
-	WriteJSON(w, http.StatusOK, specFormRead{
+	findings := held[:min(len(held), core.SpecFormFindingsHeld)]
+	refuses := document.InScope() && len(held) > 0
+	core.WriteJSON(w, http.StatusOK, specFormRead{
 		ArtifactID:      artifact.ID,
 		Name:            artifact.Name,
 		Version:         version,
-		InScope:         document.inScope(),
-		Scope:           document.scope,
+		InScope:         document.InScope(),
+		Scope:           document.Scope,
 		Plays:           plays,
 		Root:            root,
-		Texts:           document.texts,
+		Texts:           document.Texts,
 		Findings:        findings,
 		FindingsTotal:   len(held),
-		FindingLines:    specform.Listing(artifact.Name, version, refuses, plainFindings(findings), len(held)),
-		specFormList:    list,
+		FindingLines:    specform.Listing(artifact.Name, version, refuses, core.PlainFindings(findings), len(held)),
+		SpecFormList:    list,
 		RefusesApproval: refuses,
 	})
 }

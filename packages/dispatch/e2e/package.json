@@ -25,6 +25,11 @@
       "bun": "./fake-broker-helpers.ts",
       "default": "./fake-broker-helpers.ts"
     },
+    "./fake-github-ids": {
+      "types": "./fake-github-ids.ts",
+      "bun": "./fake-github-ids.ts",
+      "default": "./fake-github-ids.ts"
+    },
     "./filters": {
       "types": "./filters.ts",
       "bun": "./filters.ts",
