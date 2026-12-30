@@ -1,6 +1,8 @@
 kind: Added
 body: |-
   Dispatch can run the CodeGraph base scheduler as a standalone role. Operators can register sources and engines, withdraw generations, and request fetch probes on test sources from the Dispatch CLI.
+  With a GitHub read profile, the scheduler reads its listed private repositories only through the secrets broker's airlock proxy, under its own pod identity, and holds no GitHub App key or token.
+  Engines accept `CODEGRAPH_AMBIGUOUS_NAME_CEILING` beside `CODEGRAPH_PARSE_TIMEOUT_MS` and `CODEGRAPH_VALUE_REFS`, in the CLI, the API and the builder alike.
 time: 2026-12-29T04:18:12Z
 custom:
   Issue: INFRA-6812
