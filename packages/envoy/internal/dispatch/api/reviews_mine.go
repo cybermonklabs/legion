@@ -7,56 +7,46 @@ import (
 	"net/url"
 	"strconv"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-type myReviewRead struct {
-	artifactReviewRead
-	Document model.MyReviewDocument `json:"document"`
-	Ref      string                 `json:"ref"`
-	Project  string                 `json:"project,omitempty"`
-	Root     string                 `json:"root,omitempty"`
-}
-
-type myReviewsRead struct {
-	Rows   []myReviewRead `json:"rows"`
-	Total  int            `json:"total"`
-	Limit  int            `json:"limit"`
-	Offset int            `json:"offset"`
-}
-
 func (s *server) listMyReviews(w http.ResponseWriter, r *http.Request) {
-	caller, ok := s.actingPerson(w, r)
+	caller, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
 	}
-	limit, offset, err := parseMyAnswersPage(r)
+	limit, offset, err := core.ParseMyAnswersPage(r)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	response, err := s.readMyReviews(r, caller, limit, offset)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	reader := s.ReadDisplayTrees(r.Context(), core.WantsDisplayTrees(r))
 	for index := range response.Rows {
-		response.Rows[index].shape(reader)
+		response.Rows[index].Shape(reader)
 	}
-	reader.resolve()
-	WriteJSON(w, http.StatusOK, response)
+	reader.Resolve()
+	core.WriteJSON(w, http.StatusOK, response)
 }
 
-func (s *server) readMyReviews(r *http.Request, caller model.Actor, limit, offset int) (myReviewsRead, error) {
-	response := myReviewsRead{Rows: []myReviewRead{}, Limit: limit, Offset: offset}
+func (s *server) readMyReviews(r *http.Request, caller model.Actor, limit, offset int) (core.MyReviewsRead, error) {
+	response := core.MyReviewsRead{Rows: []core.MyReviewRead{}, Limit: limit, Offset: offset}
 	filters, err := parseHistoryFilters(r)
 	if err != nil {
 		return response, err
 	}
 	args := []any{model.CanonicalLogin(caller.ID), limit, offset}
-	where := filters.where(&args, "ar.project_key", "ar.issue_key", "review.actor->'act'", "coalesce(e.created_at, review.created_at)")
-	rows, err := s.deps.Store.Pool.Query(r.Context(), `
+	where := filters.where(&args, historyColumns{
+		project: "ar.project_key", issue: "ar.issue_key",
+		actRecorded: "coalesce(review.actor->'act', 'null'::jsonb) <> 'null'::jsonb", tokenName: "review.actor->'act'->>'token_name'",
+		at: "coalesce(e.created_at, review.created_at)",
+	})
+	rows, err := s.Deps.Store.Pool.Query(r.Context(), `
  select review.id::text, review.artifact_id::text, review.version, review.state,
         review.kind, review.carries_version, review.actor, review.reason, review.ask_id::text, coalesce(e.created_at, review.created_at),
         review.content_sha256, review.content_sha256_source, review.parent_issue_key,
@@ -84,7 +74,7 @@ func (s *server) readMyReviews(r *http.Request, caller model.Actor, limit, offse
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var row myReviewRead
+		var row core.MyReviewRead
 		var actor []byte
 		var issue, root *string
 		if err := rows.Scan(&row.ID, &row.ArtifactID, &row.Version, &row.State, &row.Kind, &row.CarriesVersion,

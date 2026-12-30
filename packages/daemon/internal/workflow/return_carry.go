@@ -68,7 +68,7 @@ func (e *Engine) carriedByChange(ctx context.Context, tx pgx.Tx, trigger Trigger
 	}
 	var carried []record.Defect
 	for _, reason := range open {
-		if reason.CarriedBy == issue.Generation {
+		if reason.CarriedBy == issue.Generation && reason.Kind != record.DefectKindUnmergedHead {
 			carried = append(carried, reason)
 		}
 	}
