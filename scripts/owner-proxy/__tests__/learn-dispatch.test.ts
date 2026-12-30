@@ -144,6 +144,15 @@ console.log(JSON.stringify(output));
       const ledger = openLedger(ledgerPath);
       await ledger.append(
         newEntry({
+          type: "start",
+          kind: "proxy",
+          state: "running",
+          actor: "fixture",
+          session: "fixture",
+        })
+      );
+      await ledger.append(
+        newEntry({
           type: "cursor",
           kind: "proxy",
           cursor: 10,

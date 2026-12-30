@@ -1,4 +1,8 @@
 import { expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
 
 const modulePath = new URL(
   "../../../skills/owner-proxy/scripts/lib/learning-direct.ts",
@@ -133,23 +137,36 @@ for (const [scope, key, reviewPath, reviewRef] of [
       console.log(JSON.stringify({ first, repeated, versions, asks, requests, markdown,
         retired: rows.find((row) => row.type === 'principle_retired') }));
     `;
-      const result = Bun.spawnSync([process.execPath, "-e", program]);
-      if (result.exitCode !== 0)
-        throw new Error(result.stderr.toString() || result.stdout.toString());
-      const resultBody = JSON.parse(result.stdout.toString());
-      const { first, repeated, versions, asks, requests } = resultBody;
+      const directory = mkdtempSync(join(tmpdir(), "owner-proxy-document-learning-"));
+      const state = (() => {
+        try {
+          const result = Bun.spawnSync([process.execPath, "-e", program], {
+            env: {
+              ...process.env,
+              ...attestDispatchFixture(directory, "http://127.0.0.1:32587"),
+              XDG_STATE_HOME: directory,
+            },
+          });
+          if (result.exitCode !== 0)
+            throw new Error(result.stderr.toString() || result.stdout.toString());
+          return JSON.parse(result.stdout.toString());
+        } finally {
+          rmSync(directory, { recursive: true, force: true });
+        }
+      })();
+      const { first, repeated, versions, asks, requests } = state;
       if (scenario === "revert before ask") {
         expect(first).toMatchObject({ link: `${ref}@v2`, ownerReverted: true });
         expect(repeated).toEqual(first);
         expect(versions).toHaveLength(3);
         expect(asks).toHaveLength(0);
         expect(requests).not.toContain(reviewPath);
-        expect(resultBody.markdown).toBe(baseline);
+        expect(state.markdown).toBe(baseline);
         return;
       }
       expect(first).toMatchObject({ link: `${ref}@v2`, reviewAsk: `${reviewRef}/ask/${ask}` });
       if (scenario === "revert") {
-        expect(resultBody).toMatchObject({
+        expect(state).toMatchObject({
           retired: { reason: "owner_reverted_document" },
           repeated: { ...first, ownerReverted: true },
           markdown: baseline,

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { attestDispatchFixture } from "./dispatch-attestation.ts";
 
 const [judgeSource, coverSource, actSource] = Bun.argv.slice(2);
 const judgeOnly = coverSource === "--judge-only";
@@ -12,7 +13,9 @@ assert(
 const judgeSkill = resolve(judgeSource);
 const routes = judgeOnly ? (["judge"] as const) : (["judge", "recovery", "cover"] as const);
 const flock = Bun.which("flock");
-assert(flock);
+const shell = Bun.which("sh");
+const cat = Bun.which("cat");
+assert(flock && shell && cat);
 const history = await Bun.file(new URL("./cold-process-ledger.md", import.meta.url)).text();
 const originalRows = history.split("\n").filter((line) => line.startsWith("{"));
 assert.equal(originalRows.length, 13);
@@ -69,6 +72,8 @@ for (const route of routes) {
     await mkdir(bin, { recursive: true });
     await symlink(process.execPath, join(bin, "bun"));
     await symlink(flock, join(bin, "flock"));
+    await symlink(shell, join(bin, "sh"));
+    await symlink(cat, join(bin, "cat"));
     await writeFile(
       join(bin, "dispatch"),
       `#!/bin/sh\n[ "$1" = comment ] && [ "$3" = dispatch://EXAMPLE-2 ] || exit 77\nprintf '%s\\n' "$@" >> "$RECOVERY_REPORT_LOG"\n`,
@@ -82,6 +87,8 @@ for (const route of routes) {
     const env = {
       PATH: bin,
       XDG_STATE_HOME: state,
+      XDG_CONFIG_HOME: join(dir, "config"),
+      ...attestDispatchFixture(dir, "http://127.0.0.1:32683"),
       OMP_SESSION_ID: "fixture-recovery",
       OWNER_PROXY_CONFIG: config,
       OWNER_PROXY_SKILL_DIR: judgeSkill,
@@ -96,6 +103,7 @@ for (const route of routes) {
       await writeFile(
         join(job, "job.json"),
         JSON.stringify({
+          configPath: config,
           ledger,
           session: judgeSession,
           started: new Date().toISOString(),

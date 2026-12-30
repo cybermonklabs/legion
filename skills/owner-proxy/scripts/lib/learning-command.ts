@@ -5,7 +5,7 @@ import { registerCommand } from "./cli.ts";
 import { captureCommand } from "./commands.ts";
 import { effectiveMode, KINDS, loadConfig, type ProxyConfig } from "./config.ts";
 import type { ProxyEntry } from "./entry.ts";
-import { type ProxyFailure, reportParent, reportUsingLedger } from "./failure-report.ts";
+import { type ProxyFailure, reportUsingLedger } from "./failure-report.ts";
 import { asObject } from "./json.ts";
 import { stopIsCurrent } from "./judge-work.ts";
 import { learnEntry } from "./learning.ts";
@@ -89,10 +89,8 @@ export async function pendingLearningWork(
       readFailure({ id: "observation", kind: "proxy" }, error);
     }
   }
-  if (failed.size) {
-    const parent = await reportParent(config, ledger);
-    for (const failure of failed.values()) await reportUsingLedger(config, failure, parent, ledger);
-  }
+  for (const failure of failed.values())
+    await reportUsingLedger(config, failure, undefined, ledger);
   if (reviewOnly) return [];
   const ownerReviews = new Set(records.map(learningReviewAskId).filter(Boolean));
   const retired = new Set(

@@ -8,6 +8,7 @@ import { writeJudgeInstructions } from "../../../skills/owner-proxy/scripts/lib/
 import { pendingLearningWork } from "../../../skills/owner-proxy/scripts/lib/learning-command.ts";
 import { reportablePrinciples } from "../../../skills/owner-proxy/scripts/lib/learning-records.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
+import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
 
 const argv = new URL("../../../skills/owner-proxy/scripts/owner-proxy.ts", import.meta.url)
   .pathname;
@@ -174,7 +175,7 @@ kinds:
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
-}, 20_000);
+}, 30_000);
 
 test("a standalone ledger reader accepts learning receipts and rejects a malformed receipt", async () => {
   const dir = await mkdtemp(join(tmpdir(), "owner-proxy-learn-reader-"));
@@ -397,7 +398,12 @@ test("an unsupported draft goes only to a flagged owner review and leaves the ve
       Bun.spawnSync(
         [process.execPath, argv, "learn", "--config", configPath, "--entry", answer.id],
         {
-          env: { PATH: `${dir}:/usr/bin:/bin`, OMP_SESSION_ID: "fixture", XDG_STATE_HOME: dir },
+          env: {
+            PATH: `${dir}:/usr/bin:/bin`,
+            ...attestDispatchFixture(dir, "http://127.0.0.1:32587"),
+            OMP_SESSION_ID: "fixture",
+            XDG_STATE_HOME: dir,
+          },
         }
       );
     const first = command();

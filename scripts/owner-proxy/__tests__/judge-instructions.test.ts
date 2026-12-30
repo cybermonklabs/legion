@@ -6,6 +6,7 @@ import { loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { prepareJudgeInputs } from "../../../skills/owner-proxy/scripts/lib/judge-files.ts";
 import { writeJudgeInstructions } from "../../../skills/owner-proxy/scripts/lib/judge-instructions.ts";
+import { DISPATCH_QUESTION_SUBJECT } from "../../../skills/owner-proxy/scripts/lib/judge-packet.ts";
 
 const now = Date.now();
 const judgedAt = new Date(now).toISOString();
@@ -128,7 +129,8 @@ test("judges in the same project receive only lessons for their own repository",
         JSON.stringify({
           item: { ...work, ...(kind === "questions" ? { issue } : { repository }) },
           facts: {
-            subject: "Should this release proceed?",
+            subject:
+              kind === "questions" ? DISPATCH_QUESTION_SUBJECT : "Should this release proceed?",
             evidence: [
               { link: `dispatch://${issue}`, text: JSON.stringify({ resolved_repo: repository }) },
             ],

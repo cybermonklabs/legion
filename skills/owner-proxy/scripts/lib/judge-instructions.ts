@@ -3,7 +3,7 @@ import { writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { activePrincipleLines, principleRepositories } from "./active-principles.ts";
 import { captureCommand, dispatchApiAnswer, getOk } from "./commands.ts";
-import { effectiveMode, loadConfig, type Principles, type ProxyConfig } from "./config.ts";
+import { effectiveMode, type Principles, type ProxyConfig } from "./config.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { field, stringField } from "./json.ts";
 import type { JudgeJob } from "./judge-work.ts";
@@ -134,18 +134,18 @@ export async function readJudgeInstructions(
 }
 
 export async function finalJudgeMode(
-  job: JudgeJob,
+  config: ProxyConfig,
+  work: JudgeJob["work"],
   records: readonly ProxyEntry[],
   cut: string | undefined,
-  judged: string,
-  materialized: string,
+  judged: string | undefined,
+  materialized: string | undefined,
   repository?: string
 ) {
-  const { kind, project, mode: workMode } = job.work;
-  const config = loadConfig(job.configPath);
+  const { kind, project, mode: workMode } = work;
   const mode = effectiveMode(config, records, kind, project);
   if (mode !== "decide") return mode;
-  if (workMode === "shadow" || judged !== materialized) return "shadow";
+  if (workMode === "shadow" || !judged || judged !== materialized) return "shadow";
   if (cut === undefined) return "decide";
   try {
     return (await readJudgeInstructions(config, project, records, undefined, repository))

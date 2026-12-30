@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
 
 const lib = (name: string) =>
   new URL(`../../../skills/owner-proxy/scripts/lib/${name}.ts`, import.meta.url).pathname;
@@ -166,7 +167,12 @@ test.each([
         }
       `;
       const result = Bun.spawnSync([process.execPath, "-e", program], {
-        env: { ...process.env, OMP_SESSION_ID: "fixture-file-review" },
+        env: {
+          ...process.env,
+          ...attestDispatchFixture(dir, "http://127.0.0.1:32587"),
+          OMP_SESSION_ID: "fixture-file-review",
+          XDG_STATE_HOME: dir,
+        },
       });
       expect(result.exitCode, result.stderr.toString()).toBe(0);
       const read = JSON.parse(result.stdout.toString());

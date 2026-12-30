@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import { DISPATCH_QUESTION_SUBJECT } from "../../../skills/owner-proxy/scripts/lib/judge-packet.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 
 const runner = fileURLToPath(
@@ -15,7 +16,7 @@ const lesson = "Choose Wait when a replica has not been verified.";
 const source = `dispatch://${issue}/ask/67bc55f3-41fd-4e84-8670-dbcddb2f4abb`;
 const pull = "https://github.com/sjawhar/legion-smoke/pull/23";
 const facts = {
-  subject: "Should this release proceed?",
+  subject: DISPATCH_QUESTION_SUBJECT,
   evidence: [
     { link: `dispatch://${issue}`, text: '{"resolved_repo":"sjawhar/legion-smoke"}' },
     { link: source, text: "A replica has not been verified." },

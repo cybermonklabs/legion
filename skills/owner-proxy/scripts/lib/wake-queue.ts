@@ -1,8 +1,10 @@
+import type { WakeEntry } from "./wake-state.ts";
+
 export const JUDGE_TIMEOUT_MS = 20 * 60_000;
 export const VERDICT_AFTER_FREE_MS = 30 * 60_000;
 export const VERDICT_AFTER_ARRIVAL_MS = 60 * 60_000;
 
-const DEFAULT_LIMIT = 4;
+export const DEFAULT_LIMIT = 4;
 const RAISED_LIMIT = 12;
 
 export interface QueueItem {
@@ -19,6 +21,85 @@ export interface JudgeActivity {
   started: number;
   ended?: number;
   slot?: number;
+}
+
+export interface CapacityChange {
+  at: number;
+  limit?: number;
+  kind?: string;
+  occupied?: number;
+}
+
+type JudgeLimit = { at: number; limit: number };
+
+export function recordedJudgeLimits(records: readonly WakeEntry[]): JudgeLimit[] {
+  let active = false;
+  return records.flatMap(({ type, at, limit }) => {
+    if (type === "start" || type === "stop") {
+      active = type === "start";
+      return [{ at: Date.parse(at), limit: active ? DEFAULT_LIMIT : 0 }];
+    }
+    return active && type === "wake" && typeof limit === "number"
+      ? [{ at: Date.parse(at), limit }]
+      : [];
+  });
+}
+
+export function capacityHistory(
+  limits: readonly JudgeLimit[],
+  activity: Iterable<JudgeActivity>
+): CapacityChange[] {
+  const changes: CapacityChange[] = [...limits];
+  for (const { kind, started, ended } of activity) {
+    changes.push({ at: started, kind, occupied: 1 });
+    if (ended !== undefined && Number.isFinite(ended)) {
+      changes.push({ at: ended, kind, occupied: -1 });
+    }
+  }
+  return changes.sort((a, b) => a.at - b.at);
+}
+
+export function firstFreeAt(
+  changes: readonly CapacityChange[],
+  scope: { kind: string; cap?: number },
+  arrived: number,
+  discovered: number
+): number {
+  let time = arrived;
+  let limit = 0;
+  let running = 0;
+  let kindRunning = 0;
+  const cap = scope.cap ?? Infinity;
+  for (const change of changes) {
+    if (change.at > discovered) break;
+    if (change.at > time) {
+      if (running < limit && kindRunning < cap) return time;
+      time = change.at;
+    }
+    limit = change.limit ?? limit;
+    running += change.occupied ?? 0;
+    if (change.kind === scope.kind) kindRunning += change.occupied ?? 0;
+  }
+  return running < limit && kindRunning < cap ? time : Infinity;
+}
+
+function firstEnabledSlotAt(
+  limits: readonly JudgeLimit[],
+  slot: number,
+  from: number,
+  now: number
+): number {
+  let time = from;
+  let enabled = false;
+  for (const { at, limit } of limits) {
+    if (at > now) break;
+    if (at > time) {
+      if (enabled) return time;
+      time = at;
+    }
+    enabled = slot < limit;
+  }
+  return enabled ? time : Math.max(from, now);
 }
 
 interface Slot {
@@ -88,7 +169,8 @@ export function planQueue(
   items: readonly QueueItem[],
   activity: readonly JudgeActivity[],
   now: number,
-  previousLimit = DEFAULT_LIMIT
+  previousLimit = DEFAULT_LIMIT,
+  recordedLimits: readonly JudgeLimit[] = []
 ) {
   const work = [...items].sort(
     (a, b) =>
@@ -114,10 +196,13 @@ export function planQueue(
     if (item.cap !== undefined && occupied >= item.cap) continue;
     const slot = available.shift();
     if (!slot) break;
+    const from = Math.max(item.arrived, slot.available);
     ready.push({
       id: item.id,
       slot: slot.slot,
-      freeAt: item.freeAt ?? Math.max(item.arrived, slot.available),
+      freeAt:
+        item.freeAt ??
+        (recordedLimits.length ? firstEnabledSlotAt(recordedLimits, slot.slot, from, now) : from),
     });
     perKind.set(item.kind, occupied + 1);
   }

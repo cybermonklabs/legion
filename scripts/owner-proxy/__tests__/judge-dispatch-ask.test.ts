@@ -1,6 +1,11 @@
 import { expect, test } from "bun:test";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { readJudgeFacts } from "../../../skills/owner-proxy/scripts/lib/judge-files.ts";
 import {
   describeDispatchItem,
+  dispatchArgument,
   dispatchAskTarget,
   dispatchFacts,
 } from "../../../skills/owner-proxy/scripts/lib/judge-packet.ts";
@@ -70,7 +75,7 @@ test("binds a project-document ask to the artifact ID or slug within its project
   const described = await describeDispatchItem(ref, get);
   expect(described).toMatchObject({ project, id: askId, item: ref });
   expect(await dispatchFacts(described, "owner", get)).toEqual({
-    subject: "Publish these notes?",
+    subject: "Answer the Dispatch question.",
     evidence: [
       {
         link: `dispatch://${project}/artifact/${artifact}`,
@@ -99,4 +104,83 @@ test("binds a project-document ask to the artifact ID or slug within its project
     ).rejects.toThrow("Dispatch returned an ask other than the requested item");
   }
   expect(() => dispatchAskTarget(`dispatch://${project}/ask/${askId}`)).toThrow();
+});
+
+test.each([
+  "Which build should run? Recommendation: choose B because it is faster.",
+  "Which build should run? I would choose B because it is faster.",
+])("withholds the entire free-text question before judgement: %s", async (question) => {
+  const ref = `dispatch://${issue}/ask/${askId}`;
+  const get = async (path: string) => {
+    if (path === askPath)
+      return {
+        ask: {
+          ...ask,
+          issue_key: issue,
+          question,
+          options: [{ label: "A", description: "The asker recommends A instead." }, { label: "B" }],
+        },
+      };
+    if (path === `/api/v1/issues/${issue}`) return { title: "Build selection", status: "active" };
+    if (path === `/api/v1/issues/${issue}/comments`) return [];
+    throw new Error(`Unexpected read ${path}`);
+  };
+  const work = await describeDispatchItem(ref, get);
+  const facts = await dispatchFacts(work, "owner", get);
+  expect(facts.subject).toBe("Answer the Dispatch question.");
+  expect(facts.options).toEqual(["A", "B"]);
+  expect(facts.evidence[0]?.text).toContain("Build selection");
+  expect(JSON.stringify(facts)).not.toContain("faster");
+  expect(JSON.stringify(facts)).not.toContain("recommends");
+  expect(await dispatchArgument(work, get)).toBe(
+    `${question}\n\nA: The asker recommends A instead.`
+  );
+});
+
+test("a saved question packet cannot expose the asker's prose to the early reader", async () => {
+  const packetDir = await mkdtemp(join(tmpdir(), "owner-proxy-old-question-"));
+  try {
+    const item = {
+      item: `dispatch://${issue}/ask/${askId}`,
+      kind: "questions" as const,
+      project,
+      revision: null,
+    };
+    const job = {
+      checkout: packetDir,
+      configPath: join(packetDir, "config.yaml"),
+      ledger: join(packetDir, "ledger.md"),
+      session: askId,
+      standalone: false,
+      started: at,
+      work: {
+        ...item,
+        packetDir,
+        entry_id: null,
+        arrived: at,
+        free_at: null,
+        mode: "shadow" as const,
+      },
+    };
+    const path = join(packetDir, "facts.json");
+    const packet = {
+      item,
+      facts: { subject: "I would choose B because it is faster.", evidence: [] },
+      withheld: [],
+    };
+    await writeFile(path, JSON.stringify(packet));
+    await expect(readJudgeFacts(job)).rejects.toThrow(
+      "The question facts packet contains an unsealed subject"
+    );
+    await writeFile(
+      path,
+      JSON.stringify({
+        ...packet,
+        facts: { ...packet.facts, subject: "Answer the Dispatch question." },
+      })
+    );
+    expect((await readJudgeFacts(job)).facts.subject).toBe("Answer the Dispatch question.");
+  } finally {
+    await rm(packetDir, { recursive: true });
+  }
 });

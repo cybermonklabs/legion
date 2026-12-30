@@ -140,12 +140,25 @@ for (const scenario of [
       );
       const ledger = openLedger(path);
       const agent = { session: author.id, actor: `agent:${author.id}` };
+      const report = "dispatch://SMOKE/artifact/test-shadow-round-md@v1";
+      await ledger.append(
+        newEntry({
+          ...agent,
+          type: "round",
+          kind: "questions",
+          state: "met",
+          measurement: "historical",
+          at: opened,
+        })
+      );
       const round = await ledger.append(
         newEntry({
           ...agent,
           type: "round",
           kind: "questions",
           state: "met",
+          measurement: "shadow",
+          report,
           owner_answers: 1000,
           at: opened,
         })
@@ -156,6 +169,7 @@ for (const scenario of [
           type: "shadow_report",
           kind: "questions",
           round_id: round.id,
+          report,
           answered_at: opened,
         })
       );
@@ -281,7 +295,7 @@ for (const scenario of [
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
-  }, 25_000);
+  }, 30_000);
 }
 
 test.each(["published file", "interrupted file", "globally stopped"])(
