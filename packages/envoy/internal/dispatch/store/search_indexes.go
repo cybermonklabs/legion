@@ -670,8 +670,12 @@ func (s *Store) searchIndexesMissingFor(ctx context.Context, q Queryer) (missing
 		return nil, 0, nil
 	}
 	now := s.clk().Now()
-	s.searchIndexesMissingSince.CompareAndSwap(nil, &now)
-	return missing, now.Sub(*s.searchIndexesMissingSince.Load()), nil
+	since := s.searchIndexesMissingSince.Load()
+	if since == nil {
+		since = &now
+		s.searchIndexesMissingSince.Store(since)
+	}
+	return missing, now.Sub(*since), nil
 }
 
 // SearchIndexesReady is whether BuildSearchIndexes has nothing to do: each of searchIndexes is on

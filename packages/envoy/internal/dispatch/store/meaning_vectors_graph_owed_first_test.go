@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"slices"
 	"strings"
@@ -22,7 +23,21 @@ type indexGoesFirst struct {
 	name, index string
 	owe         func(t *testing.T, ctx context.Context, s *Store)
 	age         func(t *testing.T, ctx context.Context, s *Store, fake *clocktest.Fake, to time.Duration)
+	since       func(t *testing.T, ctx context.Context, s *Store, ago time.Duration)
 	build       func(t *testing.T, ctx context.Context, s *Store)
+}
+
+func oweIndexFor(t *testing.T, ctx context.Context, s *Store, ago time.Duration) {
+	t.Helper()
+	if _, err := s.Pool.Exec(ctx, `update schema_migrations set applied_at = now() - $1::interval where version = 29991231000011`, ago); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func missSearchIndexFor(t *testing.T, _ context.Context, s *Store, ago time.Duration) {
+	t.Helper()
+	since := s.clk().Now().Add(-ago)
+	s.searchIndexesMissingSince.Store(&since)
 }
 
 func indexesThatGoFirst() []indexGoesFirst {
@@ -34,10 +49,8 @@ func indexesThatGoFirst() []indexGoesFirst {
 			}
 		}, func(t *testing.T, ctx context.Context, s *Store, _ *clocktest.Fake, to time.Duration) {
 			t.Helper()
-			if _, err := s.Pool.Exec(ctx, `update schema_migrations set applied_at = now() - $1::interval where version = 29991231000011`, to); err != nil {
-				t.Fatal(err)
-			}
-		}, func(t *testing.T, ctx context.Context, s *Store) {
+			oweIndexFor(t, ctx, s, to)
+		}, oweIndexFor, func(t *testing.T, ctx context.Context, s *Store) {
 			t.Helper()
 			if built, err := s.BuildOwedIndexes(ctx, nil, nil); err != nil || !slices.Equal(built, publicIndexes("ib_t_k")) {
 				t.Fatalf("the owed index build after the pass built %v and answered %v, want ib_t_k", built, err)
@@ -51,7 +64,7 @@ func indexesThatGoFirst() []indexGoesFirst {
 		}, func(t *testing.T, _ context.Context, _ *Store, fake *clocktest.Fake, to time.Duration) {
 			t.Helper()
 			fake.Set(time.Unix(0, 0).UTC().Add(to))
-		}, func(t *testing.T, ctx context.Context, s *Store) {
+		}, missSearchIndexFor, func(t *testing.T, ctx context.Context, s *Store) {
 			t.Helper()
 			requireTheSearchBuildBuilds(t, ctx, s)
 		}},
@@ -86,9 +99,10 @@ func requireThePassDefersTo(t *testing.T, index string, built []string, err erro
 
 // TestAGraphPassStopsForAnIndexThatComesToBeOwedWhileItRuns: a pass has two graphs to build, one at
 // a time. While the first builds, held by a writer of its table, a migration records an index owed,
-// or a search index goes missing. The pass lets the first graph end, starts no second and answers
-// ErrIndexBuildDeferred naming the index. That index's own build then finds every key free and
-// builds it, and the next pass builds the second graph.
+// or a search index goes missing, and by the graph's end that has been so for seven hours, past the
+// limit. The pass lets the first graph end, starts no second and answers ErrIndexBuildDeferred
+// naming the index. That index's own build then finds every key free and builds it, and the next
+// pass builds the second graph.
 func TestAGraphPassStopsForAnIndexThatComesToBeOwedWhileItRuns(t *testing.T) {
 	t.Parallel()
 	for _, row := range indexesThatGoFirst() {
@@ -120,6 +134,7 @@ func TestAGraphPassStopsForAnIndexThatComesToBeOwedWhileItRuns(t *testing.T) {
 				return struct{}{}, err == nil && waiting
 			})
 			row.owe(t, ctx, s)
+			row.since(t, ctx, s, 7*time.Hour)
 			if _, err := writer.Exec(ctx, `rollback`); err != nil {
 				t.Fatal(err)
 			}
@@ -132,6 +147,99 @@ func TestAGraphPassStopsForAnIndexThatComesToBeOwedWhileItRuns(t *testing.T) {
 			if built, err := s.runMeaningGraphBuilds(ctx, budget, awaiting(first, second)); err != nil || !slices.Equal(built, []string{second.Index.Index}) {
 				t.Fatalf("the pass once %s was built built %q and answered %v, want %s", row.index, built, err, second.Index.Index)
 			}
+		})
+	}
+}
+
+// TestAnIndexThatNeverBuildsLetsEachPassBuildOneGraph: an index has been owed or missing for seven
+// hours and is never built, and three graphs wait. Each pass builds one of them and then stops for
+// the index, so three passes build the three. The same holds with a graph that always fails, which
+// each pass starts first: a failed graph does not count as built, and the pass answers its failure.
+func TestAnIndexThatNeverBuildsLetsEachPassBuildOneGraph(t *testing.T) {
+	t.Parallel()
+	for _, row := range indexesThatGoFirst() {
+		for _, fails := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, a graph that always fails %t", row.name, fails), func(t *testing.T) {
+				t.Parallel()
+				ctx := testwait.Context(t)
+				s := openOwedFirstStore(t, ctx)
+				var graphs []MeaningGraphBuild
+				if fails {
+					broken := graphTestBuild(t, ctx, s, "gb_broken", 10, 250, "")
+					broken.Index.Definition = "using hnsw (v no_such_ops)"
+					graphs = append(graphs, broken)
+				}
+				waiting := []MeaningGraphBuild{
+					graphTestBuild(t, ctx, s, "gb_one", 200, 200, ""),
+					graphTestBuild(t, ctx, s, "gb_two", 200, 130, ""),
+					graphTestBuild(t, ctx, s, "gb_three", 200, 65, ""),
+				}
+				graphs = append(graphs, waiting...)
+				row.owe(t, ctx, s)
+				row.since(t, ctx, s, 7*time.Hour)
+				for i, next := range waiting {
+					built, err := s.runMeaningGraphBuilds(ctx, GraphBuildBudget{OwedFirst: 6 * time.Hour}, awaiting(graphs...))
+					switch {
+					case !slices.Equal(built, []string{next.Index.Index}):
+						t.Fatalf("pass %d built %q and answered %v, want %s alone", i+1, built, err, next.Index.Index)
+					case fails:
+						if err == nil || errors.Is(err, ErrIndexBuildDeferred) || !strings.Contains(err.Error(), "gb_broken_graph") {
+							t.Errorf("pass %d answered %v, want the failure of gb_broken_graph alone", i+1, err)
+						}
+					case i < len(waiting)-1:
+						requireThePassDefersTo(t, row.index, built, err, next.Index.Index)
+					case err != nil:
+						t.Errorf("the last pass answered %v, want no error with no graph left", err)
+					}
+				}
+			})
+		}
+	}
+}
+
+// TestAGraphPassStopsForAnIndexThatComesToBeOwedBeforeItsFirstGraph: an index comes to be owed or
+// missing after the pass has read that none is, while it lists its graphs. The pass builds no graph
+// and answers ErrIndexBuildDeferred naming the index.
+func TestAGraphPassStopsForAnIndexThatComesToBeOwedBeforeItsFirstGraph(t *testing.T) {
+	t.Parallel()
+	for _, row := range indexesThatGoFirst() {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			s := openOwedFirstStore(t, ctx)
+			graph := graphTestBuild(t, ctx, s, "gb_next", 200, 65, "")
+			built, err := s.runMeaningGraphBuilds(ctx, GraphBuildBudget{OwedFirst: 6 * time.Hour}, func(context.Context, *pgx.Conn) ([]MeaningGraphBuild, error) {
+				row.owe(t, ctx, s)
+				return []MeaningGraphBuild{graph}, nil
+			})
+			requireThePassDefersTo(t, row.index, built, err)
+		})
+	}
+}
+
+// TestAGraphPassReadsWhatIsOwedBeforeItTakesItsKey: while another session holds the graph pass's
+// key, a pass that finds an index owed or missing names that index, so it has not tried the key. Had
+// it taken the key first, that index's own build could find it held and wait for its next round. The
+// control has nothing owed: the pass answers that the key is held.
+func TestAGraphPassReadsWhatIsOwedBeforeItTakesItsKey(t *testing.T) {
+	t.Parallel()
+	for _, row := range indexesThatGoFirst() {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			s := openOwedFirstStore(t, ctx)
+			graph := graphTestBuild(t, ctx, s, "gb_key", 200, 65, "")
+			holder := connectForTest(t, ctx, s)
+			if _, err := holder.Exec(ctx, `select pg_advisory_lock($1)`, meaningVectorsIndexLockKey); err != nil {
+				t.Fatal(err)
+			}
+			budget := GraphBuildBudget{OwedFirst: 6 * time.Hour}
+			if built, err := s.runMeaningGraphBuilds(ctx, budget, awaiting(graph)); !errors.Is(err, ErrMeaningVectorIndexBuildHeld) || len(built) != 0 {
+				t.Fatalf("control: with nothing owed the pass built %q and answered %v, want nothing and ErrMeaningVectorIndexBuildHeld", built, err)
+			}
+			row.owe(t, ctx, s)
+			built, err := s.runMeaningGraphBuilds(ctx, budget, awaiting(graph))
+			requireThePassDefersTo(t, row.index, built, err)
 		})
 	}
 }

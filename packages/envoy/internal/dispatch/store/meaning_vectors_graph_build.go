@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -25,9 +27,11 @@ const meaningVectorsIndexLockKey int64 = 0x4d56454349445842
 // holds it in shared mode, session-level, from before its statement is sent until the connection
 // closes, also past the stop of the process that sent it (buildOutlivingContext), so a session
 // that finds it held knows some process's graph builds still run. A graph pass finds it held at its
-// start and builds nothing; BuildSearchIndexes starts nothing while it is held, since a concurrent
-// build waits for a running partial graph build before it turns valid. The coordinator key cannot
-// serve for this: its holder's exclusive hold would keep the builds' own sessions from taking it.
+// start and builds nothing; BuildSearchIndexes, BuildOwedIndexes and RetireIndexes start nothing
+// while it is held, since a concurrent build waits for a running partial graph build before it turns
+// valid, and a graph build before it turns valid waits for the snapshot of a queued build or drop.
+// The coordinator key cannot serve for this: its holder's exclusive hold would keep the builds' own
+// sessions from taking it.
 //
 // The reads that wait for the open transactions of all clients, or count them, pass over a session
 // that has the key and MaintenanceIndexBuildApplication (WritingClientBackend), so nothing that
@@ -47,7 +51,10 @@ var ErrMeaningVectorIndexBuildHeld = errors.New("another session holds the meani
 // GraphBuildBudget is what the meaning graph builds of one pass use together. Its zero value is
 // the defaults, which build one graph at a time, serially, at no more than 1 GB. An index that the
 // owed index build owes, or a search index that is missing, goes before the graphs until it has been
-// so for OwedFirst; at zero no index does.
+// so for OwedFirst, and at any age once the pass has built a graph, since it can have waited behind
+// that graph for longer than OwedFirst. A graph that failed does not count as built, so a graph that
+// always fails and an index that never builds do not stop the graphs together. At zero no index goes
+// first.
 type GraphBuildBudget struct {
 	MemoryBytes int64
 	CPUs        int
@@ -298,6 +305,9 @@ func noGraphBuildWatch(context.Context) (*pgx.Conn, func(), error) {
 
 func (s *Store) runMeaningGraphBuilds(ctx context.Context, budget GraphBuildBudget, prepare func(context.Context, *pgx.Conn) ([]MeaningGraphBuild, error)) (built []string, err error) {
 	budget = budget.resolved()
+	if err := s.deferGraphsToOwedIndexes(ctx, s.Pool, budget.OwedFirst); err != nil {
+		return nil, err
+	}
 	conns, err := s.backgroundBuildConns()
 	if err != nil {
 		return nil, err
@@ -316,9 +326,6 @@ func (s *Store) runMeaningGraphBuilds(ctx context.Context, budget GraphBuildBudg
 	}
 	if held {
 		return nil, fmt.Errorf("another process's meaning graph builds still run (store.MeaningGraphBuildsKey): %w", ErrMeaningVectorIndexBuildHeld)
-	}
-	if err := s.deferGraphsToOwedIndexes(ctx, conn, budget.OwedFirst); err != nil {
-		return nil, err
 	}
 	builds, err := prepare(ctx, conn)
 	if err != nil {
@@ -345,6 +352,7 @@ type graphPass struct {
 	locking     pgmigrate.Locking
 	workers     int
 	owedFirst   time.Duration
+	built       atomic.Bool
 }
 
 func (p *graphPass) launch(ctx context.Context, graph plannedGraph, done chan<- graphReturn) (graphLaunch, error) {
@@ -368,7 +376,11 @@ func (p *graphPass) launch(ctx context.Context, graph plannedGraph, done chan<- 
 	if state == searchIndexValid {
 		return graphLaunch{}, nil
 	}
-	if err := p.s.deferGraphsToOwedIndexes(ctx, p.coordinator, p.owedFirst); err != nil {
+	owedFirst := p.owedFirst
+	if owedFirst != 0 && p.built.Load() {
+		owedFirst = math.MaxInt64
+	}
+	if err := p.s.deferGraphsToOwedIndexes(ctx, p.coordinator, owedFirst); err != nil {
 		return graphLaunch{}, err
 	}
 	worker := poolguard.ForConcurrentWorker(ctx)
@@ -410,6 +422,7 @@ func (p *graphPass) launch(ctx context.Context, graph plannedGraph, done chan<- 
 		if err != nil {
 			err = fmt.Errorf("build meaning graph %s: %w", build.Index, err)
 		} else {
+			p.built.Store(true)
 			slog.Info(meaningGraphBuiltLine, "index", build.Index, "took", time.Since(started).String())
 		}
 		done <- graphReturn{backend: backend, err: err}

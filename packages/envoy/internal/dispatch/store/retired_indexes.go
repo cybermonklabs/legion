@@ -167,6 +167,11 @@ var ErrIndexRetirementHeld = errors.New("another session holds the index retirem
 
 var ErrIndexRetirementDeferred = errors.New("the retirement of an index is deferred to a later try")
 
+// ErrIndexRetirementBehindBuild is the ErrIndexRetirementDeferred of a retirement that waits for a
+// session holding another index build's key. That wait ends with the build, which can take hours, so
+// it needs no one's attention; the other deferrals can.
+var ErrIndexRetirementBehindBuild = fmt.Errorf("%w, after another index build", ErrIndexRetirementDeferred)
+
 // RetireIndexesOn retires indexes on a copy with the supplied clock and timeout bounds.
 func (s *Store) RetireIndexesOn(ctx context.Context, c clock.Clock, lockTimeout, statementTimeout time.Duration) ([]string, error) {
 	return s.onBounds(c, lockTimeout, statementTimeout).RetireIndexes(ctx)
@@ -275,7 +280,7 @@ func retireIndex(ctx context.Context, conn *pgx.Conn, locking pgmigrate.Locking,
 		}
 		if len(building) != 0 {
 			return dropped, fmt.Errorf("%w: %s wait while a session holds %s, since that build's last wait would wait for the snapshot of a drop",
-				ErrIndexRetirementDeferred, strings.Join(qualifiedNames(index, owed), ", "), building[0].name)
+				ErrIndexRetirementBehindBuild, strings.Join(qualifiedNames(index, owed), ", "), building[0].name)
 		}
 		next := owed[0]
 		if done[next.name] {

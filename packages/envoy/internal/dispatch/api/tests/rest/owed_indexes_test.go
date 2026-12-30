@@ -764,8 +764,8 @@ func TestTheOverdueCheckKeepsSchemaAndIndexIdentitySeparate(t *testing.T) {
 
 // TestAMeaningGraphPassLetsTheOwedIndexBuildGoFirst: with OWGR's partition awaiting its graphs and
 // t_k owed for an hour, a pass of the meaning graph builds builds nothing and says at INFO that it
-// waits for t_k. Once t_k is owed for 7 hours, longer than the overdue alert allows, the pass
-// builds the graphs, so an index that never builds does not stop them.
+// waits for t_k. Once t_k is owed for 7 hours, longer than the overdue alert allows, each pass
+// builds one graph and then says the same, so an index that never builds does not stop them.
 //
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the pass's lines.
 func TestAMeaningGraphPassLetsTheOwedIndexBuildGoFirst(t *testing.T) {
@@ -783,10 +783,7 @@ func TestAMeaningGraphPassLetsTheOwedIndexBuildGoFirst(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `update meaning_vectors_fill set done=true, paused=false, backup_ref='test backup'`); err != nil {
 		t.Fatal(err)
 	}
-	for _, row := range []struct {
-		hours, lines int
-		built        bool
-	}{{1, 1, false}, {7, 0, true}} {
+	for _, row := range []struct{ hours, graphs int }{{1, 0}, {7, 1}, {7, 2}} {
 		owedHoursAgo(t, database, 29991231000002, row.hours)
 		records := &logtest.Recorder{}
 		logtest.SetDefault(t, records)
@@ -797,13 +794,13 @@ func TestAMeaningGraphPassLetsTheOwedIndexBuildGoFirst(t *testing.T) {
 				waits++
 			}
 		}
-		if waits != row.lines {
-			t.Errorf("with t_k owed for %d hours the pass wrote %d lines that it waits for it, want %d", row.hours, waits, row.lines)
+		if waits != 1 {
+			t.Errorf("with t_k owed for %d hours the pass wrote %d lines that it waits for it, want 1", row.hours, waits)
 		}
-		var valid bool
-		if err := database.Pool.QueryRow(ctx, `select coalesce((select indisvalid from pg_index
-			where indexrelid = to_regclass('public.meaning_vectors_p_owgr_issue_hnsw')), false)`).Scan(&valid); err != nil || valid != row.built {
-			t.Errorf("with t_k owed for %d hours OWGR's issue graph is valid %t (%v) after the pass, want %t", row.hours, valid, err, row.built)
+		var graphs int
+		if err := database.Pool.QueryRow(ctx, `select count(*) from pg_index i join pg_class c on c.oid = i.indexrelid
+			where i.indrelid = 'public.meaning_vectors_p_owgr'::regclass and i.indisvalid and c.relname like '%hnsw'`).Scan(&graphs); err != nil || graphs != row.graphs {
+			t.Errorf("with t_k owed for %d hours OWGR has %d valid graphs (%v) after the pass, want %d", row.hours, graphs, err, row.graphs)
 		}
 	}
 }

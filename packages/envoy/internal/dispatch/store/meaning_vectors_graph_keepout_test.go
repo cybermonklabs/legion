@@ -519,8 +519,8 @@ func TestNoOtherIndexBuildStartsBesideAGraphBuildWhoseProcessStopped(t *testing.
 				t.Fatalf("the owed index build beside the graph build built %v and answered %v, want nothing and ErrIndexBuildDeferred naming MeaningGraphBuildsKey", owed, err)
 			}
 			dropped, err := s.RetireIndexes(ctx)
-			if !errors.Is(err, ErrIndexRetirementDeferred) || !strings.Contains(err.Error(), "MeaningGraphBuildsKey") || len(dropped) != 0 {
-				t.Fatalf("the retirement beside the graph build dropped %q and answered %v, want nothing and ErrIndexRetirementDeferred naming MeaningGraphBuildsKey", dropped, err)
+			if !errors.Is(err, ErrIndexRetirementBehindBuild) || !strings.Contains(err.Error(), "MeaningGraphBuildsKey") || len(dropped) != 0 {
+				t.Fatalf("the retirement beside the graph build dropped %q and answered %v, want nothing and ErrIndexRetirementBehindBuild naming MeaningGraphBuildsKey", dropped, err)
 			}
 			if still := requireRetiredGraphStands(t, s, "after the deferred retirement"); still != retired {
 				t.Fatalf("after the deferred retirement the index is %+v, want it as it was, %+v", still, retired)
@@ -626,8 +626,8 @@ func TestTheRetirementAndAGraphBuildNeverMeetOnOnePartition(t *testing.T) {
 			return struct{}{}, queued(t, ctx, db, "create index concurrently%"+partition+"%")
 		})
 		dropped, err := db.onBounds(clock.Real(), 2*time.Second, time.Minute).RetireIndexes(ctx)
-		if !errors.Is(err, ErrIndexRetirementDeferred) || !strings.Contains(err.Error(), "MeaningGraphBuildsKey") || len(dropped) != 0 {
-			t.Fatalf("the retirement beside the queued build dropped %q and answered %v, want nothing and ErrIndexRetirementDeferred naming MeaningGraphBuildsKey", dropped, err)
+		if !errors.Is(err, ErrIndexRetirementBehindBuild) || !strings.Contains(err.Error(), "MeaningGraphBuildsKey") || len(dropped) != 0 {
+			t.Fatalf("the retirement beside the queued build dropped %q and answered %v, want nothing and ErrIndexRetirementBehindBuild naming MeaningGraphBuildsKey", dropped, err)
 		}
 		if err := commit(); err != nil {
 			t.Fatalf("commit H: %v", err)
@@ -646,8 +646,8 @@ func TestTheRetirementAndAGraphBuildNeverMeetOnOnePartition(t *testing.T) {
 		db := open(t, ctx)
 		release := holdSessionLock(t, ctx, db, fmt.Sprintf(`select pg_advisory_lock(%d)`, meaningVectorsIndexLockKey), false)
 		dropped, err := db.RetireIndexes(ctx)
-		if want := withNarrowInboxIndexes(retiredGraph); !errors.Is(err, ErrIndexRetirementDeferred) || !strings.Contains(err.Error(), "MVECIDXB") || !slices.Equal(dropped, want) {
-			t.Fatalf("the retirement beside the pass's key dropped %q and answered %v, want %q and ErrIndexRetirementDeferred naming MVECIDXB", dropped, err, want)
+		if want := withNarrowInboxIndexes(retiredGraph); !errors.Is(err, ErrIndexRetirementBehindBuild) || !strings.Contains(err.Error(), "MVECIDXB") || !slices.Equal(dropped, want) {
+			t.Fatalf("the retirement beside the pass's key dropped %q and answered %v, want %q and ErrIndexRetirementBehindBuild naming MVECIDXB", dropped, err, want)
 		}
 		if _, _, stands := indexValidity(t, db, retired); !stands {
 			t.Fatalf("%s is gone after the deferred retirement", retired)
