@@ -231,7 +231,7 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 		root, withRecords, whole.Issues[withRecords].RootRank, control.Issues[withRecords].RootRank)
 }
 
-var recordRouteKinds = []string{"token", "issue", "issue-probe", "issues", "issue-architects", "session", "tree", "tree-live", "live"}
+var recordRouteKinds = []string{"token", "issue", "issue-probe", "issues", "session", "tree", "tree-live", "live"}
 
 var recordPullRequestRead = regexp.MustCompile(`(?i)\b(?:from|join)\s+(?:only\s+)?(?:(?:"[^"]+"|[a-z_][\w$]*)\s*\.\s*)?(?:"pull_requests"|pull_requests)(?:[^\w$]|$)`)
 
