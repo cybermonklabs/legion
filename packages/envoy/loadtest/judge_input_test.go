@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -66,6 +68,38 @@ func TestJudgeInputAssemblesEveryField(t *testing.T) {
 	}
 	if !j.Run.Window.From.Equal(winStart) || !j.Run.Window.To.Equal(winStart.Add(30*time.Minute)) {
 		t.Errorf("run window = %+v, want the step's window", j.Run.Window)
+	}
+}
+
+// judge-input's entries carry each entry's method and route, which the judge maps to the route's
+// family, and count the answers 503 RUM_DISABLED of the RUM route alone, by summary.json's codes.
+func TestJudgeInputCarriesEachReplayEntrysRouteAndItsRUMDisabledAnswers(t *testing.T) {
+	t.Parallel()
+	s := mixTestSetup(t, mixReplayOptions{only: "GET /api/v1/issues/{key}/events", hour: "22"})
+	entry := s.entries[0]
+	rum, rumByGet := *entry, *entry
+	rum.Name, rum.Method, rum.Route = "POST /api/v2/rum/forward?ddforward={target}", http.MethodPost, "/api/v2/rum/forward"
+	rumByGet.Name, rumByGet.Route = "GET /api/v2/rum/forward", rum.Route
+	s.entries = append(s.entries, &rum, &rumByGet)
+	var recs []reqRec
+	for _, e := range s.entries {
+		for _, answer := range []struct {
+			status int
+			code   string
+		}{{http.StatusOK, ""}, {http.StatusServiceUnavailable, "RUM_DISABLED"}, {http.StatusServiceUnavailable, "OVERLOADED"},
+			{http.StatusBadGateway, "RUM_DISABLED"}, {http.StatusNotFound, ""}, {0, ""}} {
+			recs = append(recs, reqRec{route: e.Name, status: answer.status, code: answer.code, transport: answer.status == 0})
+		}
+	}
+	got := replayEntries(summary{Mix: newMixRun(s, newLogger("test", io.Discard)).record(recs, nil, nil, mixSocketCounts{}),
+		Requests: summarizeRequests(recs, 0, nil, 0, 0)})
+	want := []replayEntryCounts{
+		{Entry: entry.Name, Method: entry.Method, Route: entry.Route, Answered: 5},
+		{Entry: rum.Name, Method: rum.Method, Route: rum.Route, Answered: 5, RUMDisabled: 1},
+		{Entry: rumByGet.Name, Method: rumByGet.Method, Route: rumByGet.Route, Answered: 5},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("judge-input's entries = %+v, want %+v", got, want)
 	}
 }
 
@@ -476,6 +510,7 @@ func TestJudgeInputCarriesTheCopysSectionsIntoTheReport(t *testing.T) {
 	}
 	write(layoutFileName, stepLayout{Layout: layoutAll,
 		Deployments: []layoutDeployment{{Name: "dispatch", Roles: []string{"all"}, Replicas: 2, CPU: "16", Memory: "32Gi"}},
+		Listener:    &layoutListener{CPU: "4", Memory: "12Gi"},
 		Pods:        []layoutPod{{Pod: "dispatch-7f9c-abcde", Deployment: "dispatch", Roles: []string{"all"}}}})
 	start := winStart
 	write(backgroundStartFile, backgroundFile{Phase: backgroundPhaseStart, Multiple: 10, At: start, Loops: []backgroundLoop{
@@ -486,6 +521,7 @@ func TestJudgeInputCarriesTheCopysSectionsIntoTheReport(t *testing.T) {
 		{Loop: "CI intake", Unit: "messages", Inactive: "the CI lane serves no event evidence", How: "inactive: the CI lane serves no event evidence"},
 		{Loop: "CI verify", Owed: 1, Unit: "requests", How: "the keys verify.*.*.*.* and read.*.*.*.* of bucket ENVOY_CI_STATE"},
 	}, Out: []backgroundOut{{Loop: "registry prune", Reason: "it deletes rows of processes that ended, which the copy's load does not make"}}})
+	write(ciRecordsFile, ciRecordsRecord{Start: &ciRecordsEdge{At: start}, End: &ciRecordsEdge{At: start.Add(30 * time.Minute), Heads: 5, Behind: 1, Late: []ciRecordLate{{LateS: 700}}}})
 	write(backgroundEndFile, backgroundFile{Phase: backgroundPhaseEnd, Multiple: 10, At: start.Add(30 * time.Minute), Loops: []backgroundLoop{
 		{Loop: "embedding queue", Owed: 12, Unit: "embeddings", How: "counted at the window's end"},
 		{Loop: "outbox publisher", Owed: 0, Unit: "events", How: "counted at the window's end"},
@@ -543,7 +579,8 @@ func TestJudgeInputCarriesTheCopysSectionsIntoTheReport(t *testing.T) {
 		return rest
 	}
 	for heading, rows := range map[string][]string{
-		"Layout": {"Layout `all`.", "| dispatch | all | 2 | 16 | 32Gi | the defaults |", "| dispatch-7f9c-abcde | dispatch | all |"},
+		"Layout": {"Layout `all`.", "| dispatch | all | 2 | 16 | 32Gi | the defaults |",
+			"The sessions and the webhooks go to one listener pod of 4 CPU and 12Gi.", "| dispatch-7f9c-abcde | dispatch | all |"},
 		"Background work": {"Multiple 10;", "| embedding queue | embeddings | 1370 | 12 | cleared the embedded hash of 1233 embedded rows |", "| outbox publisher | events | 4 | 0 |",
 			"| delivery intakes | messages | unmeasured | unmeasured | unmeasured: no -nats was given |",
 			"| check states settler | issues | 3 | unmeasured | raised to 3 issues; at the window's end, unmeasured: its table was locked |",
@@ -551,6 +588,7 @@ func TestJudgeInputCarriesTheCopysSectionsIntoTheReport(t *testing.T) {
 			"| CI verify | requests | 1 | inactive | the keys verify.*.*.*.* and read.*.*.*.* of bucket ENVOY_CI_STATE; at the window's end, inactive: the CI lane serves event evidence |",
 			"Not counted, as out of R20:", "| registry prune | it deletes rows of processes that ended, which the copy's load does not make |",
 			"One-source seed: stopped inside comment at the copy's snapshot; the copy read 1234 sources of its tail at multiple 10, reading work the run's seed did not do."},
+		"CI record watch":          {"| end | 2026-12-01T12:30:00Z | 0 | 5 | 1 | 700 s | 0 |"},
 		"5xx and resets by minute": {"| 2026-12-01T12:00:00Z | 41 | 0 | 0 | 0 |", "| 2026-12-01T12:01:00Z | 40 | 3 | 2 | 1 |"},
 		"Rollout":                  {"Migrate Job migrate-dispatch-loadtest completed at 2026-12-01T12:15:00Z.", "| dispatch-8a1b-fghij | dispatch | tobuild | 2026-12-01T12:15:10Z | 2026-12-01T12:15:40Z | — |"},
 		"Stand-ins": {"| merge_window | drawn from a sample: p50 0.84 s, p95 2.1 s | 1204 answers of 2026-11-30, from the merge-window worker's request lines | pass: ",
@@ -586,6 +624,20 @@ func TestJudgeInputCarriesTheCopysSectionsIntoTheReport(t *testing.T) {
 		if got := section(md, heading); !strings.HasPrefix(got, "\nSkipped: ") || !strings.Contains(got, file) {
 			t.Errorf("the %s section of a step without %s gives no reason naming it:\n%s", heading, file, got)
 		}
+	}
+	judged := runJudgeMeasures(in)
+	if err := os.WriteFile(filepath.Join(bare, ciRecordsFile), []byte(`{"start": [`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	readAssembledInput(t, bare)
+	if in, run, err = readJudgeInput(bare); err != nil {
+		t.Fatal(err)
+	}
+	if got := runJudgeMeasures(in); !reflect.DeepEqual(got, judged) {
+		t.Errorf("a %s that cannot be read changes the step's measures from\n%+v\nto\n%+v", ciRecordsFile, judged, got)
+	}
+	if got := section(renderReportMarkdown(reportOf(in, run, judged)), "CI record watch"); !strings.Contains(got, "\nNot read: ") || !strings.Contains(got, ciRecordsFile) {
+		t.Errorf("the CI record watch section of a step whose %s cannot be read does not say so:\n%s", ciRecordsFile, got)
 	}
 	if got := section(md, "Background work"); !strings.Contains(got, "One-source seed at the copy's snapshot: unknown, since the step's "+copyRecordFile+" records no reading of it.") {
 		t.Errorf("the Background work section of a step whose %s records no one-source seed does not call it unknown:\n%s", copyRecordFile, got)

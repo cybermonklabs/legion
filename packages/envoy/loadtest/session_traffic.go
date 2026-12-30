@@ -108,8 +108,14 @@ func bodySession(body any) string {
 	switch b := body.(type) {
 	case map[string]any:
 		actor, _ = b["actor"].(map[string]any)
+	case mixUntitledChange:
+		actor, _ = b["actor"].(map[string]any)
 	case mixUpload:
 		actor = b.Actor
+	case *mixNewVersion:
+		actor = b.upload.Actor
+	case *mixAnchoredComment:
+		actor, _ = b.body["actor"].(map[string]any)
 	case mixEditRequest:
 		actor = b.Actor
 	case *mixEdit:

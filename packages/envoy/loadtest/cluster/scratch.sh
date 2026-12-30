@@ -1051,7 +1051,8 @@ prepare_seed_vectors() {
   note "prepare: waiting until every search window of the seed has its vector (loadgen seed-finish -only vectors)"
   # shellcheck disable=SC2016
   copy_detached prepare-seed-vectors $((PREPARE_FILL_SECONDS + 600)) "loadgen seed-finish -only vectors" \
-    "$(printf '# prepare-seed-vectors\n%s\n/work/loadgen seed-finish -pg-file "$f" -only vectors -unindexed-documents %s -timeout %ss\n' "$COPY_DSN_ENV_PREFIX" "$SEED_UNINDEXED_DOCUMENTS" "$PREPARE_FILL_SECONDS")"
+    "$(printf '# prepare-seed-vectors\n%s\n/work/loadgen seed-finish -pg-file "$f" -only vectors -unindexed-documents %s -timeout %ss\n' "$COPY_DSN_ENV_PREFIX" "$SEED_UNINDEXED_DOCUMENTS" "$PREPARE_FILL_SECONDS")" \
+    "$(seed_finish_bound)"
   scratch_step seed-vectors "$started"
 }
 
@@ -1746,6 +1747,7 @@ run_requests() {
   n=$(dispatch_count)
   for m in "${standing[@]}" "${REQUESTS_PASSING[@]}"; do
     values=("NATS_CLAIM=${HUB_CLAIM_GI}Gi" "RUNNER_CPU=${OPT[runner-cpu]:-$RUNNER_CPU_DEFAULT}" "RUNNER_MEMORY=${OPT[runner-memory]:-$RUNNER_MEMORY_DEFAULT}"
+      "LISTENER_CPU=${OPT[listener-cpu]:-$LISTENER_CPU_DEFAULT}" "LISTENER_MEMORY=${OPT[listener-memory]:-$LISTENER_MEMORY_DEFAULT}"
       "RESTORE_EPHEMERAL=$RESTORE_EPHEMERAL" DISPATCH_LISTENER_REPLICAS=0)
     case $m in
       dispatch)

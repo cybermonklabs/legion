@@ -1843,7 +1843,8 @@ func newTestCampaign(t *testing.T, outcomes map[string][]string) *testCampaign {
 		"-cluster-sh", filepath.Join(root, "cluster.sh"), "-image", "example.invalid/loadtest" + testDigest,
 		"-dispatch-image", "example.invalid/envoy-head" + testDigest, "-base-commit", testBaseCommit,
 		"-up-args", file("up-args.json", []string{"--listener-image", "example.invalid/listener" + testDigest, "--runner-compute-class", "example-class"}),
-		"-replay-args", file("replay-args.json", []string{"--mix", file("mix.json", map[string]any{"schema": 1}), "--rate-multiple", "10", "--session-multiple", "10", "--mix-hour", "peak"}),
+		"-replay-args", file("replay-args.json", []string{"--mix", file("mix.json", testAgentsLoad(10)), "--rate-multiple", "10", "--session-multiple", "10", "--mix-hour", "peak",
+			"--headroom-mix", "1.2=" + file("mix-1.2.json", testAgentsLoad(12)), "--headroom-mix", "1.5=" + file("mix-1.5.json", testAgentsLoad(15))}),
 		"-prepare-args", file("prepare-args.json", []string{"--private-projects", "none"}),
 		"-public-projects", file("public-projects.json", publicProjects{ReadAt: at, Keys: tc.public()}),
 		"-aprime-sql", file("aprime.sql", []byte("select 1;\n")), "-neighbour-profile", writeTestNeighbourProfile(t, filepath.Join(root, "profile.json"), testNeighbourProfile(older, newer)),
@@ -2325,7 +2326,39 @@ func (n neighbourPostTools) Loadgen(ctx context.Context, args []string) (int, er
 	return code, err
 }
 
+// testAgentsLoad is a load by agents of one hour of a day on which 2,289 agents were connected.
+func testAgentsLoad(multiple int) mixDocument {
+	const perHour = 3600
+	day := time.Date(2026, 11, 30, 4, 0, 0, 0, time.UTC)
+	class := classifyRoute(http.MethodGet, "/api/v1/issues")
+	issues := mixRoute{Method: http.MethodGet, Route: "/api/v1/issues", Family: class.Family, Kind: class.Kind, RequestsPerDay: 24 * perHour, Basis: "counter",
+		InHour: &mixClientCounts{Agents: perHour}, CallerKinds: map[string]float64{"session": perHour}, UserAgents: []mixAgent{{Product: "pi-envoy", Requests: perHour}}}
+	issues.RequestsPerHour[22] = perHour
+	return mixDocument{Schema: mixAgentsSchema, FamiliesVersion: familiesVersion, Source: mixSource{From: day, To: day.Add(24 * time.Hour), Complete: true}, Routes: []mixRoute{issues},
+		Agents: &mixAgents{Target: tenfoldRegisteredSessions * multiple, Connected: tenfoldRegisteredSessions, Multiple: float64(multiple), Registered: tenfoldRegisteredSessions, Hour: day.Add(18 * time.Hour),
+			Page: mixAgentsPage{Rules: "4", Rates: "7"}, WeekSHA256: "week", HourSHA256: "hour", CaptureSHA256: []string{"capture"}, Closes: &mixCloses{Share: 0.08, Source: mixClosesGiven}}}
+}
+
 func withCampaignArgs(t *testing.T, start []string, flag string, extra ...string) []string {
+	t.Helper()
+	return withCampaignArgsOf(t, start, flag, func(args []string) []string { return append(args, extra...) })
+}
+
+// withHeadroom gives the start these headroom factors alone, with the load of each.
+func withHeadroom(t *testing.T, start []string, factors string) []string {
+	t.Helper()
+	return append(withCampaignArgsOf(t, start, "-replay-args", func(args []string) []string {
+		kept, mixes := splitHeadroomMixes(args)
+		for i := 1; i < len(mixes); i += 2 {
+			if factor, _, _ := strings.Cut(mixes[i], "="); slices.Contains(strings.Split(factors, ","), factor) {
+				kept = append(kept, headroomMixFlag, mixes[i])
+			}
+		}
+		return kept
+	}), "-headroom", factors)
+}
+
+func withCampaignArgsOf(t *testing.T, start []string, flag string, of func([]string) []string) []string {
 	t.Helper()
 	b, err := os.ReadFile(argAfter(start, flag))
 	if err != nil {
@@ -2335,7 +2368,7 @@ func withCampaignArgs(t *testing.T, start []string, flag string, extra ...string
 	if err := json.Unmarshal(b, &args); err != nil {
 		t.Fatal(err)
 	}
-	if b, err = json.Marshal(append(args, extra...)); err != nil {
+	if b, err = json.Marshal(of(args)); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(t.TempDir(), strings.TrimPrefix(flag, "-")+".json")
