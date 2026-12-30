@@ -1,59 +1,6 @@
 package store
 
-import (
-	"context"
-	"testing"
-)
-
-func openEveryPool(t *testing.T, p *Pool) {
-	t.Helper()
-	if _, err := p.TextTrees(); err != nil {
-		t.Fatalf("open text-trees pool: %v", err)
-	}
-	if _, err := p.Horizon(); err != nil {
-		t.Fatalf("open horizon pool: %v", err)
-	}
-	if _, err := p.Compaction(); err != nil {
-		t.Fatalf("open compaction pool: %v", err)
-	}
-	if _, err := p.Outbox(); err != nil {
-		t.Fatalf("open outbox pool: %v", err)
-	}
-	if err := p.OpenRelay(); err != nil {
-		t.Fatalf("open relay pool: %v", err)
-	}
-	leases, err := p.Leases()
-	if err != nil {
-		t.Fatalf("get lease callers: %v", err)
-	}
-	lease, err := leases.For("pool stats test")
-	if err != nil {
-		t.Fatalf("reserve a lease connection: %v", err)
-	}
-	if _, err := lease.Pool(); err != nil {
-		t.Fatalf("open leases pool: %v", err)
-	}
-	listener, err := p.Listener(context.Background())
-	if err != nil {
-		t.Fatalf("open listener pool: %v", err)
-	}
-	t.Cleanup(func() { _ = listener.Close(context.Background()) })
-	if _, err := p.healthPool(); err != nil {
-		t.Fatalf("open health pool: %v", err)
-	}
-	if _, err := p.RoomAppends(); err != nil {
-		t.Fatalf("open room-appends pool: %v", err)
-	}
-	if _, err := p.Rooms(); err != nil {
-		t.Fatalf("open rooms pool: %v", err)
-	}
-	if _, err := p.githubGraphQLPool(false); err != nil {
-		t.Fatalf("open the targeted GitHub GraphQL pool: %v", err)
-	}
-	if _, err := p.githubGraphQLPool(true); err != nil {
-		t.Fatalf("open the bulk GitHub GraphQL pool: %v", err)
-	}
-}
+import "testing"
 
 func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 	t.Parallel()
@@ -63,6 +10,9 @@ func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 	if len(initial) != 1 || initial[0].Name != "requests" || initial[0].Stat == nil || initial[0].Stat.MaxConns() != sharedPoolSize {
 		t.Fatalf("initial Stats = %+v, want only requests (MaxConns=%d)", initial, sharedPoolSize)
 	}
+	if _, err := OpenRequestPool(t.Context(), database.Pool); err != nil {
+		t.Fatal(err)
+	}
 
 	openEveryPool(t, database.Pool)
 
@@ -70,7 +20,8 @@ func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 		name     string
 		maxConns int32
 	}{
-		{"requests", sharedPoolSize},
+		{"requests", sharedPoolSize - defaultSystemPoolSize},
+		{"system", sharedPoolSize},
 		{"rooms", RoomsPoolSize},
 		{"room-appends", roomAppendsPoolSize},
 		{"health", healthPoolSize},

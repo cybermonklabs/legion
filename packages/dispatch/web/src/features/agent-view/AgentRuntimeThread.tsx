@@ -39,6 +39,7 @@ import type { SessionSends } from "../conversation/useSessionSends";
 import { isViewer } from "../refs/actor";
 import { postDeletion } from "../refs/post-marks";
 import { AgentThread, type SendAgainControl, type StopPresentation } from "./AgentThread";
+import type { PictureReadReports } from "./agent-images-part";
 import {
   type AgentConversation,
   type DispatchTurn,
@@ -57,6 +58,7 @@ import {
 } from "./dispatch-marks";
 import { useFirstScreen } from "./first-screen";
 import { type LivePlace, useLiveViews } from "./live-views";
+import { queuedLineEnd, sendStatusMarks } from "./send-status";
 import { type SendTake, sendTakes } from "./send-takes";
 import { acceptWindowEnd } from "./send-window";
 import { storedMessages } from "./stored-messages";
@@ -262,7 +264,9 @@ function mergeTranscript(
   rows: ReconciledRows,
   sessionId: string,
   viewer: string | undefined,
-  windowClock: number | undefined
+  windowClock: number | undefined,
+  sessionListed: boolean | undefined,
+  rowsSince: number | undefined
 ) {
   const { byMessage, deferred, posted, slots, storedById } = rows;
   const timeline: TranscriptMessage[] = [];
@@ -272,7 +276,9 @@ function mergeTranscript(
   const priorRows = indexDrawnRows(previous);
   const holders = new Map<string, string>();
   const observedTakes = new Map<string, StreamPosition>();
+  const carried = new Set<string>();
   let staleAt: number | undefined;
+  const now = dispatchNow() ?? Date.now();
 
   let streamIds: Set<string> | undefined;
   function hasStreamRow(id: string): boolean {
@@ -290,8 +296,24 @@ function mergeTranscript(
 
   function addUser(message: TranscriptMessage, marks: DispatchMarks, source: Message): void {
     const withdrawn = withdrawnFromSession(source.deliveries, sessionId);
-    const sourceMarks = withdrawn ? { ...marks, withdrawnBody: source.body } : marks;
     const slot = byMessage.get(source.id);
+    const shown = !withdrawn && message.stream === undefined && !carried.has(source.id);
+    const status = shown
+      ? sendStatusMarks(source, {
+          listed: sessionListed,
+          now,
+          rowsSince,
+          sessionId,
+          storedById,
+          watched: slot !== undefined,
+        })
+      : {};
+    const queuedEnd = shown ? queuedLineEnd(source, sessionId) : undefined;
+    if (queuedEnd !== undefined && queuedEnd > now)
+      staleAt = Math.min(staleAt ?? queuedEnd, queuedEnd);
+    const sourceMarks = withdrawn
+      ? { ...marks, withdrawnBody: source.body }
+      : { ...marks, ...status };
     if (slot === undefined) {
       timeline.push({ ...message, metadata: dispatchMetadata(sourceMarks) });
       return;
@@ -400,6 +422,7 @@ function mergeTranscript(
       timeline.push(message);
       continue;
     }
+    carried.add(turn.dispatchMessageId);
     const slot = byMessage.get(turn.dispatchMessageId);
     const source =
       storedById.get(turn.dispatchMessageId) ??
@@ -518,6 +541,7 @@ export function AgentRuntimeThread({
   front,
   history,
   lineHold,
+  pictureReports,
   modes,
   notice,
   onPickMode,
@@ -528,9 +552,11 @@ export function AgentRuntimeThread({
   replayCount,
   replayedIds,
   resetKey,
+  rowsSince,
   sendAgain,
   sendDisabled,
   sessionId,
+  sessionListed,
   stop,
   stored,
   storedPending,
@@ -545,6 +571,7 @@ export function AgentRuntimeThread({
   front: boolean;
   history: AgentHistoryView;
   lineHold: Ref<LineHold>;
+  pictureReports: PictureReadReports;
   modes: readonly MessageDeliveryMode[];
   notice: string | undefined;
   onPickMode: (mode: MessageDeliveryMode) => void;
@@ -555,9 +582,11 @@ export function AgentRuntimeThread({
   replayCount: number;
   replayedIds: ReadonlySet<string>;
   resetKey: string;
+  rowsSince: number | undefined;
   sendAgain: SendAgainControl;
   sendDisabled: boolean;
   sessionId: string;
+  sessionListed: boolean | undefined;
   stop: StopPresentation;
   stored: readonly AgentConversationRead[] | undefined;
   storedPending: boolean;
@@ -591,9 +620,23 @@ export function AgentRuntimeThread({
         rows,
         sessionId,
         viewer,
-        windowClock
+        windowClock,
+        sessionListed,
+        rowsSince
       ),
-    [rows, sessionId, shellReports, storedRows, stream, takes, turns, viewer, windowClock]
+    [
+      rows,
+      rowsSince,
+      sessionId,
+      sessionListed,
+      shellReports,
+      storedRows,
+      stream,
+      takes,
+      turns,
+      viewer,
+      windowClock,
+    ]
   );
   const { staleAt } = merged;
   useLayoutEffect(() => {
@@ -747,6 +790,7 @@ export function AgentRuntimeThread({
         resetKey={resetKey}
         sendAgain={sendAgain}
         sends={sends}
+        pictureReports={pictureReports}
         sessionId={sessionId}
         showRest={showRest}
         stop={stop}

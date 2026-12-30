@@ -119,14 +119,34 @@ func TestAWaitForAPooledConnectionIsObservedAtItsLength(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // captureLogs replaces the default logger.
+func TestASearchableWriteOnEachPoolLogsItsCommit(t *testing.T) {
+	logged := captureLogs(t)
+	p, _ := openMeasuredStore(t)
+	openEveryPool(t, p)
+	for i, pool := range everyPool(p) {
+		if _, err := pool.Exec(context.Background(), fmt.Sprintf(`do $$ begin raise notice using message = '%s', detail = 'comment on-pool-%d'; end $$`,
+			queuedSearchItemNotice, i)); err != nil {
+			t.Fatalf("queue an item on the pool %s: %v", p.Stats()[i].Name, err)
+		}
+		if written := logged.String(); strings.Count(written, SearchWriteCommittedLine) != i+1 || !strings.Contains(written, fmt.Sprintf("on-pool-%d", i)) {
+			t.Errorf("after a searchable write on each pool up to %s the log holds %q", p.Stats()[i].Name, written)
+		}
+	}
+}
+
+func everyPool(p *Pool) []*pgxpool.Pool {
+	return []*pgxpool.Pool{
+		p.pool, p.rooms, p.roomAppends, p.health, p.listen, p.leases, p.outbox, p.relay.Load(), p.compaction,
+		p.horizon, p.textTrees, p.githubGraphQLBulk, p.githubGraphQLTargeted,
+	}
+}
+
 func TestEachPoolsWaitsCarryTheNameOfItsGauges(t *testing.T) {
 	t.Parallel()
 	p, registry := openMeasuredStore(t)
 	openEveryPool(t, p)
-	pools := []*pgxpool.Pool{
-		p.pool, p.rooms, p.roomAppends, p.health, p.listen, p.leases, p.outbox, p.relay.Load(), p.compaction,
-		p.horizon, p.textTrees, p.githubGraphQLBulk, p.githubGraphQLTargeted,
-	}
+	pools := everyPool(p)
 	stats := p.Stats()
 	if len(pools) != len(stats) {
 		t.Fatalf("this test acquires from %d pools and Stats names %d", len(pools), len(stats))

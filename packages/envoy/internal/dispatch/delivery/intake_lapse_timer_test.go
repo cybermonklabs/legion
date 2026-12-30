@@ -622,6 +622,7 @@ func readHoldOwner(t *testing.T, ctx context.Context, pool *store.Pool) holdOwne
 	if err := pool.QueryRow(ctx, `select holder::text, token from duty_holds where name = $1`, intakeHold).Scan(&owner.holder, &owner.token); err != nil {
 		t.Fatalf("read who the hold's row names: %v", err)
 	}
+	owner.token = parseIntakeHoldToken(owner.token).subject
 	return owner
 }
 

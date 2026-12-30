@@ -2,6 +2,7 @@ package store
 
 import (
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -45,5 +46,5 @@ func (t poolTracing) named(pool string) pgx.QueryTracer {
 		}
 		timer.waits = t.waits.Series([2]string{"pool", label})
 	}
-	return withArgumentRelease(withRequestTime(t.base, timer))
+	return multitracer.New(withFailedPreparationCleanup(withArgumentRelease(withRequestTime(t.base, timer))), searchWriteStamps{})
 }
