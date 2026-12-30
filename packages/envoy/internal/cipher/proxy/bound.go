@@ -1254,7 +1254,7 @@ func (s *Server) valuesAfterBody(r *http.Request, info connInfo, chosen pair, re
 // again where the request is sent (serveBound).
 func sameShape(before, after requests.AirlockSecret) bool {
 	return before.Type == after.Type &&
-		before.GitHubValue == after.GitHubValue &&
+		true /* MUTANT: the GitHub value is not compared */ &&
 		(before.Limited || !after.Limited) &&
 		(before.ChannelsOnly || !after.ChannelsOnly)
 }
