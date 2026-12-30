@@ -21,20 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 )
 
-func isTextBearingType(dataType, udtName string) bool {
-	switch strings.ToLower(dataType) {
-	case "text", "character varying", "character", "json", "jsonb", "bytea", "tsvector":
-		return true
-	}
-	u := strings.ToLower(udtName)
-	u = strings.TrimPrefix(u, "_")
-	switch u {
-	case "text", "varchar", "bpchar", "char", "citext", "json", "jsonb", "bytea", "tsvector":
-		return true
-	}
-	return false
-}
-
 func newCopyTestServer(t *testing.T, database *store.Store) http.Handler {
 	t.Helper()
 	handler, _ := newCopyTestServerWith(t, database, func(*dispatchapi.DepsInput) {})
