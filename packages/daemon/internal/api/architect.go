@@ -175,11 +175,16 @@ func (s *server) applyFact(w http.ResponseWriter, r *http.Request, eventID strin
 }
 
 func (s *server) factTaken(w http.ResponseWriter, r *http.Request, eventID string, fact intake.Fact) bool {
+	s.waitForRequester(r.Context(), fact)
+	return s.factTakenAfterItsStream(w, r, eventID, fact)
+}
+
+func (s *server) factTakenAfterItsStream(w http.ResponseWriter, r *http.Request, eventID string, fact intake.Fact) bool {
 	if s.pool == nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACTS_UNAVAILABLE", "fact intake is unavailable")
 		return false
 	}
-	result, err := s.apply(r.Context(), "api", eventID, fact)
+	result, err := s.applyThrough(r.Context(), "api", eventID, fact)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: apply the fact of a fact route", "event", eventID)
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not apply fact")
@@ -594,6 +599,8 @@ func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusBadRequest, "ISSUE_NOT_GRANTS", fmt.Sprintf("a phase worker moves only its own issue %s, not %s", grant.Issue, req.Issue))
 		return
 	}
+	move := intake.BackwardMove{Issue: grant.Issue, To: req.To, Reason: req.Reason, ReturnTo: returnTo, By: grant.Claim}
+	s.waitForRequester(r.Context(), move)
 	task, role, planned, err := s.taskOfAgent(r.Context(), grant.Issue, grant.Claim)
 	if err != nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the issue record")
@@ -617,15 +624,14 @@ func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 	if s.backwardReasonRefused(w, r, longestPhase(), req.To, role, req.Reason) {
 		return
 	}
-	var entry int64
-	var generation uint64
+	move.Requester, move.Task = role, task
 	if machine, running := s.supervisor.Machine(grant.Claim); running {
 		served := machine.Claim()
-		entry, generation = served.ServingEntry(role), served.ServingRun()
+		move.PhaseEntry, move.Generation = served.ServingEntry(role), served.ServingRun()
 	}
-	s.applyFact(w, r, requestFactID("phase/backward"),
-		intake.BackwardMove{Issue: grant.Issue, Requester: role, To: req.To, Reason: req.Reason, ReturnTo: returnTo, By: grant.Claim,
-			Generation: generation, PhaseEntry: entry, Task: task}, PhaseBackwardResponse{})
+	if s.factTakenAfterItsStream(w, r, requestFactID("phase/backward"), move) {
+		s.writeAnswer(w, r, AnswerEmptyObject, http.StatusOK, PhaseBackwardResponse{})
+	}
 }
 
 func (s *server) backwardReasonRefused(w http.ResponseWriter, r *http.Request, from, to phase.Phase, by claim.Role, reason string) bool {
