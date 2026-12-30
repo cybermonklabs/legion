@@ -209,7 +209,7 @@ func (s *server) registerPodSession(w http.ResponseWriter, r *http.Request, regi
 		verified.Issuer = issuer
 	}
 	stored, err := s.deps.OAuth.RegisterPodSession(r.Context(), registrar.Subject, serviceends.Origin{Pod: registrar.PodUID}, verified, claims.PodUID, body.Session, body.Thumbprint, body.Generation)
-	if writeEndedOrigin(w, err) {
+	if refuseJudged(w, err) {
 		return
 	}
 	var held *oauthstore.PodSessionHeldError
