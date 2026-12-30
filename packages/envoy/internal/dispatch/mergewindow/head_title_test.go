@@ -227,19 +227,24 @@ func TestATitleNamesThePullRequestWhoseHoldItsFactDecides(t *testing.T) {
 	}
 }
 
-// A fact keeps the number of the pull request that its first writer gave, also through a merge of
-// facts (combineHead), and a fact of the repository keeps none.
+// A fact keeps the number and the cause that its first writer to give each gave, also through a
+// merge of facts (combineHead), and a fact of the repository keeps no number.
 func TestAFactKeepsTheNumberItsFirstWriterGave(t *testing.T) {
 	t.Parallel()
+	const reviews, queue = "the reviews of #3", "the merge queue of acme/widgets"
 	var f facts
-	f.add("the reviews of #3", "", 3)
-	f.add("the reviews of #3", "", 4)
-	f.add("the merge queue of acme/widgets", "", 0)
+	f.add(reviews, "", 3)
+	f.add(reviews, "GitHub answered 502", 4)
+	f.add(reviews, "GitHub answered 404", 5)
+	f.add(queue, "", 0)
 	var merged facts
 	merged.merge(f)
 	for _, g := range []facts{f, merged} {
-		if len(g.pulls) != 1 || g.pulls["the reviews of #3"] != 3 {
-			t.Fatalf("the numbers = %v, want 3 for the reviews of #3 alone", g.pulls)
+		if pulls := g.pulls(); len(pulls) != 1 || pulls[reviews] != 3 {
+			t.Fatalf("the numbers = %v, want 3 for %s alone", pulls, reviews)
+		}
+		if causes := g.causes(); len(causes) != 1 || causes[reviews] != "GitHub answered 502" {
+			t.Fatalf("the causes = %v, want GitHub answered 502 for %s alone", causes, reviews)
 		}
 	}
 }

@@ -2275,7 +2275,7 @@ func TestWindowNamesTheUnreadFactAndItsCause(t *testing.T) {
 		shown  string // the answer both lines show after it, "" for none
 		hidden string // text of an answer no line shows
 		judged []int  // the pull requests with a verdict
-		bare   bool   // #1's title names no possible holder: #2's trunk is read, and is not the default branch
+		bare   bool
 	}{
 		{"its reviews", []string{mergewindow.UnreadReviews}, map[string]string{mergewindow.UnreadReviews: reviews}, nil,
 			"the reviews of #2", reviews, "", []int{1, 2}, false},
@@ -2487,8 +2487,7 @@ func TestAHolderSettledNotReadyByAReadFactHoldsNothing(t *testing.T) {
 			own:    "Not judged: #2 waits for the rule require_last_push_approval of its base", free: true},
 		{name: "control: its base turns on require_last_push_approval, ci-ok passed at its head",
 			holder: []func(*mergewindow.PullRequest){func(p *mergewindow.PullRequest) { p.ReviewRules.LastPushApproval = true }},
-			// No read makes #2 a holder, so #1's title names #2's fact and no possible holder.
-			own: "Not judged: #2 waits for the rule require_last_push_approval of its base", first: "Not judged: #1 waits for the rule require_last_push_approval of #2's base"},
+			own:    "Not judged: #2 waits for the rule require_last_push_approval of its base", first: "Not judged: #1 waits for the rule require_last_push_approval of #2's base"},
 		{name: "with strict head checks, its code owners unread, ci-ok passed but not successful at its head", snapshot: strict,
 			lower:  []func(*mergewindow.PullRequest){func(p *mergewindow.PullRequest) { p.SuccessfulChecks = []string{"ci-ok"} }},
 			holder: []func(*mergewindow.PullRequest){unread(mergewindow.UnreadCodeOwners)},

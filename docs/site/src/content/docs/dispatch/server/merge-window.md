@@ -164,7 +164,7 @@ So a pull request that nothing holds, with a confirmed base conflict, every conf
 Only the published verdict changes: the queue cap and the replay of unread facts still count the pull request as not judged.
 On a public repository, issue-link advice must read the same for a pull request of a private project's issue whose rank is read as for one with no issue, because the check is public.
 
-Where a pull request is not judged because the window could not tell whether another pull request holds it, the line says so, and so does the title unless it names a confirmed holder: the title reads `Not judged: #<it> waits for whether #<other> holds it; <the fact not read>`, and the line reads `is not judged: the window cannot tell whether #<other> holds it`.
+Where a pull request is not judged because the window could not tell whether another pull request holds it, the line says so, and so does the title where the fact it shows is the one that decides it and no confirmed holder holds the pull request: the title reads `Not judged: #<it> waits for whether #<other> holds it; <the fact not read>`, and the line reads `is not judged: the window cannot tell whether #<other> holds it`.
 Where a confirmed holder holds it too, the title is `Held by #<holder>`, and only the line names the possible holder: `The window cannot tell whether #<other> holds it too.`
 The window names another pull request so only where some outcome of the unread fact makes that pull request hold this one.
 Where the replay of the unread facts runs, the name comes from the replay: for each fact, a pull request that holds this one in one outcome and not in the outcome that differs only in that fact.
@@ -175,7 +175,7 @@ It is named only where it could land on the default branch and hold something: a
 Under the approval check a run that failed at the head refuses it whatever its state reads, but a request for changes does not while its state is unread, since that request may be of an older head.
 The title names the possible holder of the one fact it shows, and the line names each pull request the verdict names as a possible holder, once for each such pull request, whatever the number of its facts the line lists.
 Where one unread fact decides two holders, both the title and the line name one of them, which is true of that one and is not a complete list.
-A verdict whose unread facts decide something else, a place under the queue cap for instance, names no pull request, and nor do the subject's own facts, those of its stack or those of another pull request at its head.
+A verdict whose unread facts decide something else, a place under the queue cap for instance, names no possible holder, and nor do the subject's own facts, those of its stack or those of another pull request at its head.
 A fact another pull request at the same head brought carries the relation that pull request's verdict names for it in the title the head shows, which then names that pull request too: `Not judged: #<it> waits for whether #<other> holds #<that pull request>; <the fact not read>`; each member's own line says only what its own verdict names.
 
 A fact of the bot's that the pass cannot read, an issue's results or design gate whose read failed among them, makes each verdict it could change not judged.

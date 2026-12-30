@@ -101,8 +101,6 @@ func headTitle(verdicts []PullRequestVerdict, defaultBranch string, tops []int) 
 	return ""
 }
 
-// waitFact is the unread fact of v that its title names: its first fact of its own, by the number
-// its writer kept with it (PullRequestVerdict.pulls), else its first fact.
 func waitFact(v PullRequestVerdict) string {
 	if k := slices.IndexFunc(v.Unread, func(f string) bool { return v.pulls[f] == v.Number }); k >= 0 {
 		return v.Unread[k]
@@ -110,10 +108,6 @@ func waitFact(v PullRequestVerdict) string {
 	return v.Unread[0]
 }
 
-// holderWords names the pull request whose hold fact decides, where a judgement recorded one
-// (PullRequestVerdict.Asked): "whether #N holds it; " where v's own judgement did, and "whether #N
-// holds #K; " where the judgement of #K, another pull request at the head, did, since the fact came
-// to v from #K's run. It is "" where no judgement recorded one.
 func holderWords(verdicts []PullRequestVerdict, v PullRequestVerdict, fact string) string {
 	if n, asked := v.Asked[fact]; asked {
 		return fmt.Sprintf("whether #%d holds it; ", n)

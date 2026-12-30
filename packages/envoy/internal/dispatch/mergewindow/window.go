@@ -138,9 +138,7 @@ type PullRequestVerdict struct {
 	Line                string
 	Named               []int
 	confirmed           []Holder
-	// pulls is, by unread fact, the number of the pull request the fact is about, as its writer
-	// kept it (facts.pulls): the title names a fact of this pull request's own first (waitFact).
-	pulls map[string]int
+	pulls               map[string]int
 	// judgedNotJudged is whether the window judged this pull request Not judged and publishes it
 	// as a conflict with the default branch (render), so the decision journal can record the
 	// judgement rather than the published verdict (decisionsOf).
@@ -939,14 +937,15 @@ func (j judgement) onlySameReads(f facts) bool {
 	return true
 }
 
-// facts are the unread facts of a judgement, in the order its rules found them, with the answer
-// each names (causes) and the number of the pull request each is about (pulls), which the writer
-// knows and a title compares (waitFact). A fact of the repository or of the merge bot has none.
 type facts struct {
-	names  []string
-	causes map[string]string
-	pulls  map[string]int
-	kinds  unreadFactKinds
+	names []string
+	notes map[string]factNote
+	kinds unreadFactKinds
+}
+
+type factNote struct {
+	cause string
+	pull  int
 }
 
 func factOf(fact, cause string, pull int) facts {
@@ -973,24 +972,51 @@ func (f *facts) addKind(fact, cause string, pull int, kind unreadFactKinds) {
 	if !slices.Contains(f.names, fact) {
 		f.names = append(f.names, fact)
 	}
-	if _, kept := f.causes[fact]; cause != "" && !kept {
-		if f.causes == nil {
-			f.causes = map[string]string{}
-		}
-		f.causes[fact] = cause
+	note := f.notes[fact]
+	if note.cause == "" {
+		note.cause = cause
 	}
-	if _, kept := f.pulls[fact]; pull != 0 && !kept {
-		if f.pulls == nil {
-			f.pulls = map[string]int{}
-		}
-		f.pulls[fact] = pull
+	if note.pull == 0 {
+		note.pull = pull
 	}
+	if note != (factNote{}) {
+		if f.notes == nil {
+			f.notes = map[string]factNote{}
+		}
+		f.notes[fact] = note
+	}
+}
+
+func (f facts) causes() map[string]string {
+	var causes map[string]string
+	for fact, note := range f.notes {
+		if note.cause != "" {
+			if causes == nil {
+				causes = map[string]string{}
+			}
+			causes[fact] = note.cause
+		}
+	}
+	return causes
+}
+
+func (f facts) pulls() map[string]int {
+	var pulls map[string]int
+	for fact, note := range f.notes {
+		if note.pull != 0 {
+			if pulls == nil {
+				pulls = map[string]int{}
+			}
+			pulls[fact] = note.pull
+		}
+	}
+	return pulls
 }
 
 func (f *facts) merge(g facts) {
 	f.kinds |= g.kinds
 	for _, fact := range g.names {
-		f.addKind(fact, g.causes[fact], g.pulls[fact], 0)
+		f.addKind(fact, g.notes[fact].cause, g.notes[fact].pull, 0)
 	}
 }
 
@@ -1505,7 +1531,7 @@ func (w *window) render(h headJudgement) HeadVerdict {
 		if published {
 			j = judgement{kind: ConflictsWithBase}
 		}
-		verdict.PullRequests[k] = PullRequestVerdict{Number: w.prs[i].Number, Kind: j.kind, Holders: j.holders, confirmed: j.confirmed, Unread: j.unread.names, Causes: j.unread.causes, pulls: j.unread.pulls, Asked: j.asked, Wait: j.wait, LowerLayer: j.lowerLayer}
+		verdict.PullRequests[k] = PullRequestVerdict{Number: w.prs[i].Number, Kind: j.kind, Holders: j.holders, confirmed: j.confirmed, Unread: j.unread.names, Causes: j.unread.causes(), pulls: j.unread.pulls(), Asked: j.asked, Wait: j.wait, LowerLayer: j.lowerLayer}
 		verdict.PullRequests[k].judgedNotJudged = published
 		verdict.PullRequests[k].peerReadOnly = j.peerReadOnly
 		verdict.PullRequests[k].ConflictReadPending = j.conflictReadOnly
