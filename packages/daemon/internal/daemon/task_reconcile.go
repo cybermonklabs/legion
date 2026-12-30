@@ -1715,6 +1715,9 @@ func (q *taskIssueQueue) wakeUnheldBeneath(ctx context.Context, key, source stri
 		return err
 	}
 	for _, member := range beneath {
+		if member == key {
+			continue
+		}
 		issue, err := q.readTaskIssue(ctx, "read whether a stop holds an issue beneath a stop notice's recipient", member)
 		if err != nil {
 			return err

@@ -1392,7 +1392,8 @@ func (e *Engine) stopReached(ctx context.Context, tx pgx.Tx, fact intake.StopRea
 		return intake.Result{}, err
 	}
 	if reach := reaches[issue.Key]; reach != stopReachesIssue {
-		closedBeforeNotice := reach == stopShownDone && !held && ClosedHere(*issue) && issue.Behind(fact.Seq)
+		closedBeforeNotice := reach == stopShownDone && !held && ClosedHere(*issue) &&
+			!claim.IsTreeRoot(issue.Key, issue.Tree) && issue.Behind(fact.Seq)
 		return intake.Result{Unspent: closedBeforeNotice}, nil
 	}
 	if fact.BySeq <= 0 {

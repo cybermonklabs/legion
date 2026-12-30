@@ -309,3 +309,79 @@ func TestASecondListingOfAHeldChildOffersTheIssueWorkerNoNoticeItTook(t *testing
 			writeChild, got.StoppedBy, got.LastDispatchSeq, got.Generation, listedProofSource)
 	}
 }
+
+func TestAStopNoticeLeavesAnIndependentRootAbleToReopenFromItsListing(t *testing.T) {
+	t.Parallel()
+	log := []json.RawMessage{
+		listedProofMove(3, listedProofPerson, record.DoneStatus, false),
+		issueEvent(writeChild, 4, "message.created", listedProofPerson, map[string]any{"body": "a note"}),
+		listedProofMove(5, listedProofPerson, "todo", false),
+		listedProofNotice(6, 9),
+		listedProofMove(7, listedProofPerson, "todo", false, "title"),
+	}
+	child := closedWriteChild()
+	child.Tree, child.DispatchStatus, child.LastDispatchSeq = writeChild, record.DoneStatus, 3
+	child.ReadmittedSeq, child.ReadmittedGeneration = 2, child.Generation
+	r := newListedProofRig(t, log, child)
+	r.serveNumberedHistory()
+
+	r.listing(7, false)
+	id := intake.DispatchEventID(1006)
+	taken, err := intake.Applied(t.Context(), r.w.pool, "dispatch", []string{id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.listing(7, false)
+	afterSecond := r.child()
+	for range 3 {
+		r.listing(7, false)
+	}
+	reads, _ := r.snaps.counts(writeChild)
+	if !taken[id] || afterSecond.Phase == phase.Done || reads < 1 || reads > 3 {
+		t.Fatalf("%s took the stop on the first listing: %t, phase after the second listing: %s, snapshot reads after five listings: %d; want the notice taken, the issue reopened, and one to three reads",
+			writeChild, taken[id], afterSecond.Phase, reads)
+	}
+}
+
+func TestAStopNoticeInACycleOfStoredParentsDoesNotRereadItsRecipient(t *testing.T) {
+	t.Parallel()
+	log := []json.RawMessage{
+		listedProofMove(3, listedProofPerson, record.DoneStatus, false),
+		issueEvent(writeChild, 4, "message.created", listedProofPerson, map[string]any{"body": "a note"}),
+		listedProofMove(5, listedProofPerson, "in_progress", false),
+		listedProofNotice(6, 9),
+	}
+	child := closedWriteChild()
+	child.DispatchStatus, child.LastDispatchSeq = record.DoneStatus, 3
+	r := newListedProofRig(t, log, child)
+	r.serveNumberedHistory()
+	tag, err := r.w.pool.Exec(t.Context(), `update issues set parent = $2 where key = $1`, writeRoot, writeChild)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("store the parent cycle: updated %d rows, error %v", tag.RowsAffected(), err)
+	}
+	r.snaps.snapshot.Revision, r.snaps.snapshot.Status = 6, "in_progress"
+	r.snaps.descendant = dispatch.WorkflowSnapshot{
+		Issue: writeRoot, Project: "CAPTURE", Open: true, Status: "in_progress", Labeled: true, Revision: 1,
+	}
+
+	done := make(chan error, 1)
+	hint := intake.IssueHint{Issue: writeChild, Kind: intake.StopReachedEventType, Event: 1006, Revision: 6}
+	if !r.queue.offer(t.Context(), hint, func(err error) { done <- err }) {
+		t.Fatal("the issue worker refused the notice at 6")
+	}
+	if err := testwait.Receive(t, "the issue worker to handle the notice at 6", done); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the worker to finish the wake or read the recipient again", func() bool {
+		reads, _ := r.snaps.counts(writeChild)
+		r.queue.mu.Lock()
+		defer r.queue.mu.Unlock()
+		return reads > 1 || len(r.queue.issues) == 0
+	})
+	reads, _ := r.snaps.counts(writeChild)
+	otherReads, _ := r.snaps.counts(writeRoot)
+	if reads != 1 || otherReads != 1 {
+		t.Fatalf("one notice read its recipient %s %d times and the other issue %s %d times; want one read each",
+			writeChild, reads, writeRoot, otherReads)
+	}
+}
