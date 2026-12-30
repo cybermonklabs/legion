@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -453,7 +454,7 @@ func (r *projectReleaser) writeClaims(ctx context.Context, run *releaseRun, pend
 		}
 	}
 	var claims []supervise.Claim
-	var leaves map[claim.Token]bool
+	var forecast bootForecast
 	var claimsErr error
 	err := r.tryBounded(ctx, r.retry, "project release: read the claims, or which of them the next boot starts, at its end; reading them again", func() error {
 		claims, claimsErr = r.store.IssuesClaims(ctx, r.project, issues)
@@ -461,14 +462,14 @@ func (r *projectReleaser) writeClaims(ctx context.Context, run *releaseRun, pend
 			return claimsErr
 		}
 		var forecastErr error
-		leaves, forecastErr = r.bootLeaves(ctx, run.stop)
+		forecast, forecastErr = r.bootLeaves(ctx, run.stop)
 		return forecastErr
 	}, "release", run.id)
 	var unread string
 	if err != nil {
 		r.log.Error("project release: read the claims, or which of them the next boot starts, at its end", "release", run.id, "error", err)
-		unread = storetext.FarSideError("how it stands is not known: the release could not read the claims, or which of them the next boot starts, at its end: " +
-			err.Error())
+		unread = "how it stands is not known: the release could not read the claims, or which of them the next boot starts, at its end: " +
+			err.Error()
 	}
 	stored := map[claim.Token]supervise.Claim{}
 	for _, c := range claims {
@@ -479,7 +480,7 @@ func (r *projectReleaser) writeClaims(ctx context.Context, run *releaseRun, pend
 	for i := range run.result.Claims {
 		line := &run.result.Claims[i]
 		if claimsErr != nil {
-			line.Detail, line.Ended, line.BootStarts = unread, "", false
+			line.Detail, line.Ended, line.BootStarts = storetext.FarSideError(unread), "", false
 			continue
 		}
 		detail, explained := run.detail[line.Token]
@@ -495,23 +496,47 @@ func (r *projectReleaser) writeClaims(ctx context.Context, run *releaseRun, pend
 			continue
 		}
 		line.Ended = api.ReleasedClaimEndOf(c)
-		line.BootStarts = err == nil && c.ProjectReleased() && !leaves[line.Token]
+		starts, unknown := forecast.starts(line.Token)
 		if err != nil {
-			line.Detail = unread
+			starts, unknown = false, unread
+		}
+		line.BootStarts = c.ProjectReleased() && starts
+		if unknown != "" {
+			// The line keeps what explains how the claim ended, and adds what the forecast could not tell.
+			line.Detail = storetext.FarSideError(strings.Join(slices.DeleteFunc([]string{detail, unknown}, func(s string) bool { return s == "" }), "; "))
 		}
 	}
 }
 
-func (r *outbox) bootLeaves(ctx context.Context, stop []store.ProjectReleaseClaim) (map[claim.Token]bool, error) {
-	leaves := map[claim.Token]bool{}
+// bootForecast is the release's forecast of the next boot: the claims it stopped that the boot leaves stopped, and
+// the claims whose start the boot cannot tell before Dispatch decides it, with the reason.
+type bootForecast struct {
+	leaves  map[claim.Token]bool
+	unknown map[claim.Token]string
+}
+
+// starts says whether the forecast has the next boot start the claim, or why it cannot tell.
+func (f bootForecast) starts(token claim.Token) (bool, string) {
+	if why, ok := f.unknown[token]; ok {
+		return false, why
+	}
+	return !f.leaves[token], ""
+}
+
+func (r *outbox) bootLeaves(ctx context.Context, stop []store.ProjectReleaseClaim) (bootForecast, error) {
+	forecast := bootForecast{leaves: map[claim.Token]bool{}, unknown: map[claim.Token]string{}}
 	keys := make([]string, 0, len(stop))
+	var architects []claim.Token
 	for _, c := range stop {
 		if c.Issue != "" {
 			keys = append(keys, c.Issue)
 		}
+		if claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
+			architects = append(architects, c.Token)
+		}
 	}
 	if len(keys) == 0 {
-		return leaves, nil
+		return forecast, nil
 	}
 	slices.Sort(keys)
 	rootArchitects := map[claim.Token]record.Issue{}
@@ -525,95 +550,130 @@ func (r *outbox) bootLeaves(ctx context.Context, stop []store.ProjectReleaseClai
 		if err != nil {
 			return err
 		}
+		held, err := r.records.RoleClaims(ctx, tx, architects)
+		if err != nil {
+			return err
+		}
 		for _, c := range stop {
 			if c.Issue == "" {
 				continue
 			}
 			issue, ok := issues[c.Issue]
+			_, runs := running[issue.Tree]
 			switch {
 			case !ok:
-				leaves[c.Token] = true
+				forecast.leaves[c.Token] = true
+			case record.InWorkflow(issue) && claim.IsTreeArchitect(c.Role, issue.Key, issue.Tree):
+				// The boot restarts a released root architect by workflow.BootRestartsReleasedArchitect, unless native
+				// task custody holds it; then the task roster starts it, as nativeArchitectBootStarts reads.
+				released := releasedAsTheReleaseLeavesIt(held[c.Token])
+				if !workflow.ReleasedArchitectMayStart(issue, runs, released) {
+					forecast.leaves[c.Token] = true
+					continue
+				}
+				native, err := store.TaskClaimHeldTx(ctx, tx, c.Token)
+				if err != nil {
+					return err
+				}
+				if !native && !workflow.BootRestartsReleasedArchitect(issue, runs, released) {
+					forecast.leaves[c.Token] = true
+					continue
+				}
+				nativeArchitects[c.Token] = native
+				rootArchitects[c.Token] = issue
 			case record.InWorkflow(issue):
-				if _, runs := running[issue.Tree]; !runs {
-					leaves[c.Token] = true
+				if !runs {
+					forecast.leaves[c.Token] = true
 					continue
 				}
 				left, err := workflow.LeftToTaskRestart(ctx, r.records, tx, issue, c.Role)
 				if err != nil {
 					return err
 				}
-				leaves[c.Token] = left
-				if !left && claim.IsTreeArchitect(c.Role, issue.Key, issue.Tree) {
-					held, err := store.TaskClaimHeldTx(ctx, tx, c.Token)
-					if err != nil {
-						return err
-					}
-					nativeArchitects[c.Token] = held
-					rootArchitects[c.Token] = issue
-				}
+				forecast.leaves[c.Token] = left
 			default:
 				start, err := workflow.OutOfWorkflowStartOf(ctx, r.records, tx, issue, c.Token, c.Role, r.now())
 				if err != nil {
 					return err
 				}
-				leaves[c.Token] = !start.Starts()
+				forecast.leaves[c.Token] = !start.Starts()
 			}
 		}
 		return nil
 	}); err != nil {
-		return nil, fmt.Errorf("read which claims the project release stopped the next boot leaves stopped: %w", err)
+		return bootForecast{}, fmt.Errorf("read which claims the project release stopped the next boot leaves stopped: %w", err)
 	}
 	for token, issue := range rootArchitects {
 		active, err := releasedArchitectInWorkflow(ctx, r.dispatch, issue)
 		if err != nil {
-			return nil, err
+			return bootForecast{}, err
 		}
 		if active && nativeArchitects[token] {
-			active, err = r.nativeArchitectBootStarts(ctx, issue, token)
+			var unknown string
+			active, unknown, err = r.nativeArchitectBootStarts(ctx, issue, token)
 			if err != nil {
-				return nil, err
+				return bootForecast{}, err
+			}
+			if unknown != "" {
+				forecast.unknown[token] = unknown
 			}
 		}
-		leaves[token] = !active
+		forecast.leaves[token] = !active
 	}
-	return leaves, nil
+	return forecast, nil
 }
 
-func (r *outbox) nativeArchitectBootStarts(ctx context.Context, issue record.Issue, token claim.Token) (bool, error) {
+// releasedAsTheReleaseLeavesIt is the claim as the release's stop leaves it for the next boot: queued, marked stopped
+// by the release, with its session kept. A forecast made before the stop decides on it as the boot will.
+func releasedAsTheReleaseLeavesIt(c *record.RoleClaim) *record.RoleClaim {
+	if c == nil {
+		return nil
+	}
+	left := *c
+	left.State, left.ProjectReleaseStopped = supervise.StateQueued, true
+	return &left
+}
+
+// nativeArchitectBootStarts forecasts whether the task roster starts the root architect native custody holds: a task
+// the roster launches runs on its claim, as selectedTaskWorkerOf resolves it. When only Dispatch can tell the worker
+// of a ready task, it reports why instead of a start.
+func (r *outbox) nativeArchitectBootStarts(ctx context.Context, issue record.Issue, token claim.Token) (bool, string, error) {
 	client, ok := r.dispatch.(dispatch.TaskWorkflowClient)
 	if !ok || r.taskStore == nil {
-		return false, fmt.Errorf("read native task custody of %s for release prediction: task workflow is unavailable", issue.Key)
+		return false, "", fmt.Errorf("read native task custody of %s for release prediction: task workflow is unavailable", issue.Key)
 	}
 	snapshot, err := client.WorkflowSnapshot(ctx, issue.Key)
 	if err != nil {
-		return false, fmt.Errorf("read native task custody of %s for release prediction: %w", issue.Key, err)
+		return false, "", fmt.Errorf("read native task custody of %s for release prediction: %w", issue.Key, err)
 	}
 	if snapshot.Issue != issue.Key || snapshot.Project != issue.Project || snapshot.Revision < issue.LastDispatchSeq {
-		return false, fmt.Errorf("Dispatch returned stale or mismatched task custody while predicting the release of %s", issue.Key)
+		return false, "", fmt.Errorf("Dispatch returned stale or mismatched task custody while predicting the release of %s", issue.Key)
 	}
 	if !snapshot.Open || !snapshot.Labeled || record.OutOfWorkflow(snapshot.Status) {
-		return false, nil
+		return false, "", nil
 	}
 	st := r.taskStore
 	team, err := st.TaskTeamRun(ctx, issue.Key)
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	local, err := readLocalTaskIssueFacts(ctx, r.pool, issue.Key)
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	facts, slots, _ := taskGraphInputs(snapshot, local, team, r.now())
+	var unknown string
 	for _, action := range taskgraph.Decide(facts) {
 		if action.Kind != taskgraph.Launch {
 			continue
 		}
 		slot := slots[action.Task]
 		if slot.Ready {
-			owner, err := readyTaskStartsArchitect(snapshot, slot)
-			if err != nil || owner {
-				return owner, err
+			starts, why := readyTaskWorkerIsArchitect(snapshot, slot)
+			if starts {
+				return true, "", nil
 			}
+			unknown = cmp.Or(unknown, why)
 			continue
 		}
 		if !taskSlotLaunchReady(slot) {
@@ -623,91 +683,66 @@ func (r *outbox) nativeArchitectBootStarts(ctx context.Context, issue record.Iss
 		if !selected || !attempt.Current || attempt.TeamIssue != "" && attempt.TeamIssue != issue.Key {
 			continue
 		}
-		launch, found, err := st.LatestTaskLaunch(ctx, issue.Key, slot.Key, attempt.ID)
-		if err != nil {
-			return false, err
-		}
-		if found {
-			if launch.Claim == token && launch.TeamRun == team {
-				return true, nil
-			}
-			continue
-		}
-		queued, err := importedQueuedTaskDelivery(ctx, st.Pool(), issue.Key, attempt.ID)
-		if err != nil {
-			return false, err
-		}
-		if queued.ID != "" {
-			if claim.Token(queued.Claim) == token {
-				return true, nil
-			}
-			continue
-		}
+		var named claim.Token
 		if taskAgentKey(snapshot, attempt) == string(claim.RoleArchitect) {
-			return true, nil
+			named = token
+		}
+		chosen, err := selectedTaskWorkerOf(ctx, st, issue.Key, slot, attempt, named, true)
+		if err != nil {
+			return false, "", err
+		}
+		if chosen.claim == token {
+			return true, "", nil
 		}
 	}
-	return false, nil
+	return false, unknown, nil
 }
 
-func readyTaskStartsArchitect(snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot) (bool, error) {
+// readyTaskWorkerIsArchitect says whether a ready task's worker is the root architect. Dispatch opens the task's
+// attempt linked to an earlier attempt of its slot and with the results it attests, and taskAgentKey resolves the
+// worker from those. The forecast does not guess Dispatch's choice: where some attempt it could choose would give the
+// task another worker, only Dispatch can tell, so it reports why instead.
+func readyTaskWorkerIsArchitect(snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot) (bool, string) {
 	if snapshot.Plan == nil {
-		return false, nil
+		return false, ""
 	}
 	at := slices.IndexFunc(snapshot.Plan.Tasks, func(task dispatch.WorkflowTask) bool { return task.ID == slot.ID })
 	if at == -1 {
-		return false, nil
+		return false, ""
 	}
 	task := snapshot.Plan.Tasks[at]
-	attempt := dispatch.WorkflowAttempt{TaskKey: slot.Key, PlanID: snapshot.Plan.ID, Definition: task, Previous: slot.Attempt}
-	if attempt.Previous == "" {
-		// Dispatch orders attempts by start time and ID and links a reopened slot to the latest one.
-		for i := len(snapshot.Attempts) - 1; i >= 0; i-- {
-			if snapshot.Attempts[i].TaskKey == slot.Key {
-				attempt.Previous = snapshot.Attempts[i].ID
-				break
-			}
-		}
-	}
 	architect := string(claim.RoleArchitect)
-	if taskAgentKey(snapshot, attempt) != architect {
-		return false, nil
-	}
 	if task.Role == architect {
-		return true, nil
+		return true, ""
 	}
-	for _, attests := range task.Attests {
-		at := slices.IndexFunc(snapshot.Plan.Tasks, func(task dispatch.WorkflowTask) bool { return task.ID == attests })
-		if at != -1 && snapshot.Plan.Tasks[at].ChildIssue != "" {
-			continue
-		}
-		at = slices.IndexFunc(snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool { return slot.ID == attests })
-		if at == -1 {
-			return false, fmt.Errorf("read attested task %s while predicting the release of %s", attests, snapshot.Issue)
-		}
-		input := snapshot.Tasks[at]
-		var architectStarts, otherWorkerStarts bool
-		for _, result := range snapshot.Attempts {
-			if result.TaskKey != input.Key || input.Attempt != "" && result.ID != input.Attempt || !result.PassStands && !result.Delivered {
-				continue
-			}
-			attempt.Inputs = []dispatch.WorkflowInput{{Attempt: result.ID, Attests: true}}
-			if taskAgentKey(snapshot, attempt) == architect {
-				architectStarts = true
-			} else {
-				otherWorkerStarts = true
-			}
-		}
-		// A released input slot may omit the result pointer. Forecast only a worker
-		// that all eligible results agree on.
-		if architectStarts == otherWorkerStarts {
-			return false, fmt.Errorf("read the selected result of attested task %s while predicting the release of %s", attests, snapshot.Issue)
-		}
-		if otherWorkerStarts {
-			return false, nil
+	if taskAgentIdentity(task.Agent) != architect {
+		return false, ""
+	}
+	// An earlier attempt of the slot whose last launch ran on another worker hands the task to that worker.
+	if slices.ContainsFunc(snapshot.Attempts, func(a dispatch.WorkflowAttempt) bool {
+		return a.TaskKey == slot.Key && a.PlanID == snapshot.Plan.ID && a.Definition.Agent == task.Agent && len(a.Launches) != 0 &&
+			a.Launches[len(a.Launches)-1].Agent != "" && taskAgentIdentity(a.Launches[len(a.Launches)-1].Agent) != architect
+	}) {
+		return false, fmt.Sprintf("the next boot's start of this claim is not known: an earlier attempt of ready task %s ran on another worker, and the attempt Dispatch links when it opens the task decides its worker",
+			slot.Key)
+	}
+	// An attested result the architect reported hands the task to a fresh worker.
+	attested := make([]string, 0, len(task.Attests))
+	for _, s := range snapshot.Tasks {
+		if slices.Contains(task.Attests, s.ID) {
+			attested = append(attested, s.Key)
 		}
 	}
-	return true, nil
+	if slices.ContainsFunc(snapshot.Attempts, func(a dispatch.WorkflowAttempt) bool {
+		return (slices.Contains(attested, a.TaskKey) || slices.Contains(task.Attests, a.Definition.ID)) && a.Report != nil &&
+			slices.ContainsFunc(a.Launches, func(l dispatch.WorkflowLaunch) bool {
+				return taskAgentIdentity(l.Agent) == architect && a.Report.Launch == l.Number
+			})
+	}) {
+		return false, fmt.Sprintf("the next boot's start of this claim is not known: ready task %s attests a result the architect reported, and the results Dispatch picks when it opens the task decide its worker",
+			slot.Key)
+	}
+	return true, ""
 }
 
 func podlessStops(stop []store.ProjectReleaseClaim, pods []*releasePod) map[string][]claim.Token {
