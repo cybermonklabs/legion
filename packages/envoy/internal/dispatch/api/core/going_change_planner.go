@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"runtime/debug"
 	"sync"
 	"time"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
@@ -53,7 +55,7 @@ func (s *Server) RunChangePlanner(ctx context.Context) {
 
 func (s *Server) changePlanner(ctx context.Context) *AgentListener {
 	a := &AgentListener{S: s, Ctx: ctx, Cancel: func() {}, Slots: make(chan struct{}, GoingCallSlots),
-		decisionTime: changeDecisionTime, rowTime: changeRowTime, triesRowOnce: true}
+		decisionTime: changeDecisionTime, rowTime: changeRowTime, runTime: changeRunTime, triesRowOnce: true}
 	a.leaseSlots.Store(changeRunSlots)
 	return a
 }
@@ -113,6 +115,7 @@ type changeWork struct {
 	run         agentwire.ClaimedRun
 	step        int
 	tokens      int
+	lastClaim   bool
 	lastTry     bool
 	reading     sync.Mutex
 	unkept      []string
@@ -121,7 +124,7 @@ type changeWork struct {
 
 func (a *AgentListener) workChange(process context.Context, instance string, run agentwire.ClaimedRun) {
 	started := time.Now()
-	ctx, cancel := context.WithTimeout(process, changeRunTime)
+	ctx, cancel := context.WithTimeout(process, a.runTime)
 	var holding sync.WaitGroup
 	defer holding.Wait()
 	defer cancel()
@@ -230,11 +233,16 @@ func (w *changeWork) do(ctx context.Context) (state string, err error) {
 }
 
 func (w *changeWork) carryOut(ctx context.Context) (string, error) {
+	last, err := goingrun.ReleaseUnfinishedEnds(ctx, w.a.S.Deps.Store.Pool, w.run.ID)
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", errRowsUnwritten, err)
+	}
+	w.lastClaim = last
 	first := w.step + 1
-	for _, row := range w.run.Rows {
+	for i, row := range w.run.Rows {
 		request := w.request(agentwire.KindRoute)
 		request.Step, request.Row, request.Tool, request.Arguments = first+row.Row, &row.PlanRow, row.Tool, row.Arguments
-		refusal := w.write(ctx, request)
+		refusal := w.write(ctx, request, len(w.run.Rows)-i)
 		switch {
 		case refusal == nil || refusal.Code == agentwire.CodeRowSkipped:
 		case refusal.Code == agentwire.CodeRowWaits:
@@ -248,12 +256,28 @@ func (w *changeWork) carryOut(ctx context.Context) (string, error) {
 	return agentwire.StateDone, nil
 }
 
-func (w *changeWork) write(ctx context.Context, request agentwire.CallRequest) *agentwire.Error {
+func (w *changeWork) write(ctx context.Context, request agentwire.CallRequest, left int) *agentwire.Error {
 	started, try := time.Now(), goingTry{}
+	tries, final := ctx, ctx
+	if end, bounded := ctx.Deadline(); w.lastClaim && bounded {
+		share := time.Until(end) / time.Duration(left)
+		var stopTries, stopFinal context.CancelFunc
+		tries, stopTries = context.WithTimeout(ctx, share/2)
+		defer stopTries()
+		final, stopFinal = context.WithTimeout(ctx, share)
+		defer stopFinal()
+	}
 	for pause := changeRetryPause; ; pause = min(2*pause, changeLongestPause) {
-		_, refusal := w.a.callWith(ctx, request, try)
-		if refusal == nil || !passingRefusal(refusal) || try.final {
+		call := tries
+		if try.final {
+			call = final
+		}
+		_, refusal := w.a.callWith(call, request, try)
+		if refusal == nil || !passingRefusal(refusal) {
 			return refusal
+		}
+		if try.final {
+			return w.keepFailed(ctx, final, request, try, refusal)
 		}
 		if refusal.Reason != "" {
 			try.named = refusal
@@ -261,18 +285,35 @@ func (w *changeWork) write(ctx context.Context, request agentwire.CallRequest) *
 		switch {
 		case w.lastTry:
 			try.final = true
-		case time.Since(started) < w.a.rowTime:
-			if pauseFor(ctx, pause) != nil {
-				return refusal
-			}
+		case time.Since(started) < w.a.rowTime && pauseFor(tries, pause) == nil:
+		case !w.lastClaim || errors.Is(ctx.Err(), context.Canceled):
+			return refusal
 		default:
-			ends, err := goingrun.ReleaseUnfinishedEnds(ctx, w.a.S.Deps.Store.Pool, w.run.ID)
-			if err != nil || !ends {
-				return refusal
-			}
 			w.lastTry, try.final = true, true
 		}
 	}
+}
+
+func (w *changeWork) keepFailed(run, call context.Context, request agentwire.CallRequest, try goingTry, refusal *agentwire.Error) *agentwire.Error {
+	if refusal.Code != agentwire.CodeCallFailed || !errors.Is(call.Err(), context.DeadlineExceeded) || errors.Is(run.Err(), context.Canceled) {
+		return refusal
+	}
+	code, told := apicode.InternalError.Name(), goingRowUnwrittenWords
+	if try.named != nil {
+		code, told = try.named.Reason, try.named.Message
+	}
+	storing, done := context.WithTimeout(context.WithoutCancel(run), goingStoreTime)
+	defer done()
+	landing := goingplan.Landing{Plan: request.Row.Plan, Row: request.Row.Row, Step: request.Step, Call: request.Call,
+		Answer: agentwire.CallAnswer{Status: http.StatusInternalServerError, Body: goingRowRefusal(code, told), ContentType: "application/json"}}
+	if _, err := w.a.finishGoingCall(storing, request, landing, "failed"); err != nil {
+		var stopped *agentwire.Error
+		if errors.As(err, &stopped) {
+			return stopped
+		}
+		return refusal
+	}
+	return nil
 }
 
 func passingRefusal(refusal *agentwire.Error) bool {
