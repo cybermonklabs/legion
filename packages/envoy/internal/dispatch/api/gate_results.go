@@ -471,7 +471,7 @@ func newestResultFailed(check displaymodel.CheckBlock, pullHeads map[string]bool
 	var newest *displaymodel.CheckResult
 	for i := range check.Results {
 		result := &check.Results[i]
-		if result.Retracted != nil || result.NotCounted != "" || !pullHeads[strings.ToLower(result.CommitSHA)] {
+		if result.Retracted != nil || result.NotCounted != "" {
 			continue
 		}
 		if newest == nil || result.OrderTime().After(newest.OrderTime()) ||
