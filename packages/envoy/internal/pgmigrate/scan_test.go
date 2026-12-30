@@ -23,6 +23,8 @@ func TestWithoutCommentsReadsACommentWherePostgresReadsOne(t *testing.T) {
 		{"update projects set name = $1 -- the new name", []string{"-- the new name"}},
 		{"do $$ begin -- delete from graph_nodes\n execute '-- kept'; end $$", []string{"-- delete from graph_nodes"}},
 		{"select $x$ -- $x$; update projects", []string{"-- "}},
+		{"select $é$ -- $é$; delete from graph_tuples", []string{"-- "}},
+		{"select $T$x$t$ -- $T$; update projects", []string{"-- "}},
 		{"do $$ begin -- why\n execute $b$ -- inner $b$; end $$", []string{"-- why"}},
 		{"do $$ begin execute $b$select 1 -- note$b$; end $$", nil},
 	} {
