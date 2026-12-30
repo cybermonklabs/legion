@@ -155,7 +155,7 @@ func TestMergeGroupCancelIntake(t *testing.T) {
 		}
 	})
 
-	t.Run("a repeated delivery adds no event, and only a later issuance opens a failed one again", func(t *testing.T) {
+	t.Run("a repeated delivery reopens a failed event of the same issuance", func(t *testing.T) {
 		t.Parallel()
 		pool, ctx := deliveryTestPool(t)
 		in := &Intake{pool: pool, attributor: NewAttributor(), cancels: cancelTestEntries, heldDurable: heldDurable{tuning: tuningFor(t)}}
@@ -189,18 +189,27 @@ func TestMergeGroupCancelIntake(t *testing.T) {
 			t.Fatalf("an open event delivered again = %+v, want it left as it was: %+v", again, first)
 		}
 		decide(cancel.OutcomeFailed)
-		if replayed := deliver("the same envelope after a failed call, as a replay of the stream brings it", original); replayed.outcome == nil || *replayed.outcome != string(cancel.OutcomeFailed) || !replayed.received.Equal(first.received) {
-			t.Fatalf("a failed event whose own envelope came again = %+v, want it left failed: a replay is no retry", replayed)
+		replayed := deliver("the same envelope after a failed call, as a replay of the stream brings it", original)
+		if replayed.decided != nil || replayed.outcome != nil || !replayed.received.After(first.received) ||
+			!replayed.due.Equal(replayed.received) || !replayed.issued.Equal(first.issued) {
+			t.Fatalf("a failed event whose own envelope came again = %+v, want it open and due at the new receipt with its original issuance", replayed)
 		}
+		decide(cancel.OutcomeFailed)
 		reissued := *original
 		reissued.IssuedAt += time.Second.Milliseconds()
-		if reopened := deliver("the delivery issued again after a failed call", &reissued); reopened.decided != nil || reopened.outcome != nil || !reopened.received.After(first.received) || !reopened.issued.Equal(time.UnixMilli(reissued.IssuedAt)) {
+		reopened := deliver("the delivery issued again after a failed call", &reissued)
+		if reopened.decided != nil || reopened.outcome != nil || !reopened.received.After(replayed.received) || !reopened.issued.Equal(time.UnixMilli(reissued.IssuedAt)) {
 			t.Fatalf("a failed event issued again = %+v, want it open again, received anew, at the later issuance", reopened)
 		}
 		decide(cancel.OutcomeCancelled)
-		reissued.IssuedAt += time.Second.Milliseconds()
-		if kept := deliver("a later issuance after the calls succeeded", &reissued); kept.outcome == nil || *kept.outcome != string(cancel.OutcomeCancelled) {
-			t.Fatalf("an event whose calls succeeded, issued again = %+v, want it left decided cancelled", kept)
+		later := reissued
+		later.IssuedAt += time.Second.Milliseconds()
+		for _, envelope := range []*contracts.Envelope{&reissued, &later} {
+			kept := deliver("a repeat after the calls succeeded", envelope)
+			if kept.outcome == nil || *kept.outcome != string(cancel.OutcomeCancelled) || kept.decided == nil ||
+				!kept.received.Equal(reopened.received) || !kept.issued.Equal(reopened.issued) {
+				t.Fatalf("an event whose calls succeeded, repeated with issuance %d = %+v, want it left decided cancelled", envelope.IssuedAt, kept)
+			}
 		}
 	})
 

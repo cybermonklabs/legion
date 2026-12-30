@@ -14,11 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The tests of this file replay deliveries of a run whose stored jobs are final for the attempt the
-// store holds, after GitHub re-ran the run and Dispatch heard nothing of the new attempt, and hold
-// the replay to what main does. No stored proof can show that GitHub holds no later attempt, so a
-// replay reads wherever main's replay can write. The file uses only what main holds (and
-// replay_cost_job_events_test.go), so each test passes at main.
+// These tests use re-run workflows to check which deliveries read and write jobs on replay.
 
 const (
 	rerunJobEvent       = 990
@@ -329,22 +325,9 @@ func TestAReplayedChecksDeliveryThatWroteNoRowStoresTheAttemptGitHubRerun(t *tes
 	}
 }
 
-// Attempt 1 of a deploy run: its in-progress delivery stores the run's row and holds its run
-// receipt only (GitHub answered the run running), and its completed delivery stores the run
-// completed with its production job failed, a whole listing made after the attempt ended. GitHub
-// then re-runs the run, and attempt 2 completes with its production job passed before a take-over,
-// while Dispatch still stores attempt 1. The replay of the in-progress delivery reads the run, as
-// main's does: GitHub answers attempt 2 completed, UpsertRun writes no row for a delivery that
-// holds its run receipt, and UpsertRunJobs refuses attempt 2's listing under the stored attempt 1
-// (ErrRunAttemptMoved), an error the intake retries (timelineRetry), so the delivery stays owed.
-// Attempt 2's completed delivery then stores attempt 2's row, and its jobs listing answers a
-// temporary 404 (ErrRunNotFound), which the intake acknowledges. Once GitHub lists the jobs again,
-// the retry of the in-progress delivery writes attempt 2's passing production job under the stored
-// attempt 2. The deploy recording and the shipping query read that row.
-//
-// A release that acknowledges the in-progress delivery on attempt 1's final jobs fails it: the
-// intake owes no retry, and the production job stays failed.
-func TestARetriedDeployDeliveryWritesTheJobsOfAnAttemptGitHubRerunAndCompleted(t *testing.T) {
+// An attempt-1 envelope with matching terminal rows cannot tell whether GitHub already finished a
+// rerun. That replay spends no request. The attempt-2 delivery reads and records the new outcome.
+func TestASameAttemptDeployReplaySkipsReadsUntilTheRerunDeliveryArrives(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	settings := seedDeliverySettings(t, ctx, pool)
@@ -365,30 +348,28 @@ func TestARetriedDeployDeliveryWritesTheJobsOfAnAttemptGitHubRerunAndCompleted(t
 
 	fake.attempt.Store(2)
 	fake.list(rerunPassedProduction())
-	beforeReplay := fake.runReads.Load()
-	replayErr := fake.deliver(ctx, pool, settings, "attempt-1-in-progress", "in_progress", 1)
-	owed := timelineRetry(replayErr) != nil
-	if reads := fake.runReads.Load() - beforeReplay; reads != 1 || !errors.Is(replayErr, ErrRunAttemptMoved) || !owed {
-		t.Fatalf("the older in-progress delivery read the run %d times and returned %v (retry owed: %t); want one run read and a retry for the unstored attempt",
-			reads, replayErr, owed)
+	reads, listings := fake.runReads.Load(), fake.listings.Load()
+	if err := fake.deliver(ctx, pool, settings, "attempt-1-in-progress", "in_progress", 1); err != nil {
+		t.Errorf("replay attempt 1 while GitHub has already completed attempt 2: %v", err)
+	}
+	if runReads, jobsReads := fake.runReads.Load()-reads, fake.listings.Load()-listings; runReads != 0 || jobsReads != 0 {
+		t.Errorf("replay of matching terminal attempt 1 made %d run reads and %d jobs listings, want zero of each", runReads, jobsReads)
+	}
+	if got := jobReplayRow(t, ctx, pool, id, jobReplayProduction); got != describeRerunFailed() {
+		t.Errorf("replay of attempt 1 left the production job [%s], want [%s] until attempt 2's own delivery", got, describeRerunFailed())
 	}
 
-	fake.listing.Store(nil)
-	if err := fake.deliver(ctx, pool, settings, "attempt-2-completed", "completed", 2); !errors.Is(err, ErrRunNotFound) {
-		t.Fatalf("control: attempt 2's completed delivery, whose jobs listing GitHub answered 404, returned %v; want %v, which the intake acknowledges", err, ErrRunNotFound)
+	reads, listings = fake.runReads.Load(), fake.listings.Load()
+	if err := fake.deliver(ctx, pool, settings, "attempt-2-completed", "completed", 2); err != nil {
+		t.Fatalf("handle attempt 2's completed delivery: %v", err)
 	}
-	if got, want := rerunStored(t, ctx, pool, id), "attempt 2, completed true, final jobs false"; got != want {
-		t.Fatalf("control: attempt 2's completed delivery left run %d with %s; want %s", id, got, want)
+	if runReads, jobsReads := fake.runReads.Load()-reads, fake.listings.Load()-listings; runReads != 1 || jobsReads != 1 {
+		t.Errorf("attempt 2's own delivery made %d run reads and %d jobs listings, want one of each", runReads, jobsReads)
 	}
-
-	fake.list(rerunPassedProduction())
-	if owed {
-		if err := fake.deliver(ctx, pool, settings, "attempt-1-in-progress", "in_progress", 1); err != nil {
-			t.Fatalf("retry the in-progress delivery the intake owed: %v", err)
-		}
+	if got, want := rerunStored(t, ctx, pool, id), "attempt 2, completed true, final jobs true"; got != want {
+		t.Errorf("attempt 2's own delivery left run %d with %s, want %s", id, got, want)
 	}
 	if got, want := jobReplayRow(t, ctx, pool, id, jobReplayProduction), describeRerunPassed(); got != want {
-		t.Fatalf("after a re-run only GitHub knew completed, the replay of attempt 1's in-progress delivery answered %v (owed a retry: %t), and attempt 2's own jobs listing answered 404, the production job is [%s]; want attempt 2's passing job [%s], which main's retry writes",
-			replayErr, owed, got, want)
+		t.Errorf("attempt 2's own delivery left the production job [%s], want [%s]", got, want)
 	}
 }

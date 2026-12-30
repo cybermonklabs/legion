@@ -24,12 +24,11 @@ const (
 	effectGitHubAuthority = "github_authority"
 	effectMergeWindow     = "merge_window"
 	effectPushHandOff     = "push_hand_off"
-	// effectResultsReadOwed is a completed CI-results delivery whose read GitHub answered pending
-	// or failed: the delivery is handled, and the CI-results repair pass (CIResultsRepair) owes
-	// the run's read, as it owes every completed run with no recorded read. Its name keeps clear of
-	// the CI receipts' "ci_<kind>" effects.
-	effectResultsReadOwed = "results_read_owed"
 )
+
+func workflowEffect(effect string, kind DeliveryRunKind) string {
+	return effect + " " + string(kind)
+}
 
 const AppliedDeliveriesKept = 7 * 24 * time.Hour
 
@@ -109,16 +108,22 @@ func beginWindowWrite(ctx context.Context, db windowDB) (pgx.Tx, error) {
 }
 
 func appliedInTx(ctx context.Context, db windowDB, effect string, write func(q dbWriter) error) error {
+	return writeWithReceipt(ctx, db, effect, false, func(q dbWriter, _ bool) error {
+		return write(q)
+	})
+}
+
+func writeWithReceipt(ctx context.Context, db windowDB, effect string, repeat bool, write func(q dbWriter, claimed bool) error) error {
 	tx, err := beginWindowWrite(ctx, db)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	claimed, err := claimEffect(ctx, tx, effect)
-	if err != nil || !claimed {
+	if err != nil || (!claimed && !repeat) {
 		return err
 	}
-	if err := write(tx); err != nil {
+	if err := write(tx, claimed); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

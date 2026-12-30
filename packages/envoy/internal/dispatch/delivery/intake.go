@@ -50,6 +50,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/distinct"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
@@ -100,9 +101,19 @@ func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, l
 	in.mergedHeadRecords = newMergedHeadRecords(natsClient, tuning.mergedHeadClock)
 	in.heldDurable.fallback = deliveryFallbackConfig
 	in.openHeads = openHeadMarks{pool: pool, log: tuning.log.With("name", bus.DispatchDeliveryDurable), intake: "dispatch delivery"}
-	in.heldDurable.createdAtTip = in.recordTipCreateGap
+	in.heldDurable.createdPast = in.recordCreatedPast
 	in.heldDurable.missed = in.recordMissedGap
 	return in
+}
+
+func (in *Intake) recordCreatedPast(ctx context.Context, recorded uint64) error {
+	if recorded == 0 {
+		return in.recordTipCreateGap(ctx)
+	}
+	if len(in.windowRepos) == 0 {
+		return nil
+	}
+	return recordWindowGap(ctx, in.pool, "", fmt.Sprintf("the delivery durable's saved start at stream sequence %d precedes the stream's retained messages", recorded))
 }
 
 func (in *Intake) recordTipCreateGap(ctx context.Context) error {
@@ -251,7 +262,7 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 		return false, in.applyWindow(ctx, envelope, payload, fields)
 	}
 	if handle != nil {
-		if !in.leftToReconcile(ctx, kind) {
+		if kind == "workflow" || !in.leftToReconcile(ctx, kind, nil) {
 			var wrote bool
 			wrote, err = handle(ctx, settings, payload)
 			if wrote {
@@ -274,21 +285,23 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 	return handled, errors.Join(err, windowErr)
 }
 
-// leftToReconcile is whether the intake left the delivery in ctx to the reconcile before: a row
-// of delivery_owed_envelopes holds its GUID (handBackOrOweDelivery saved it, and acknowledged
-// the envelope). The reconcile applies that envelope (Reconcile.replayOwedDeliveries) and deletes
-// the row, so a later delivery of it (a take-over's replay of the stream, or GitHub's redelivery)
-// reads nothing from GitHub: its pull request or workflow handling is skipped, and the window
-// and merge-group parts, which read their own receipts, still run. A read of the row that fails
-// or does not answer within owedReadWithin answers false, and the delivery is handled as new.
-func (in *Intake) leftToReconcile(ctx context.Context, kind string) bool {
+// leftToReconcile reports whether this handler's delivery is already owed. Workflow debt is for
+// the deploy route of the stored payload. If the lookup fails, intake runs the current handler.
+func (in *Intake) leftToReconcile(ctx context.Context, kind string, payload map[string]string) bool {
 	guid := deliveryIDOf(ctx)
 	if guid == "" {
 		return false
 	}
 	read, cancel := context.WithTimeout(ctx, owedReadWithin(in.tuning.messageTimeout))
-	_, owed, err := owedSince(read, in.pool, guid)
-	cancel()
+	defer cancel()
+	var owed bool
+	var err error
+	if kind == "workflow" {
+		raw, awaitingRedelivery, readErr := matchingOwedWorkflow(read, in.pool, guid, payload)
+		owed, err = raw != "" && !awaitingRedelivery, readErr
+	} else {
+		_, owed, err = owedSince(read, in.pool, guid)
+	}
 	if err != nil {
 		in.tuning.log.Warn("dispatch delivery: could not read whether the delivery was left to the reconcile; it is handled as new",
 			"delivery_guid", guid, "kind", kind, "error", err)
@@ -368,17 +381,38 @@ func (in *Intake) routeWorkflowEnvelope(ctx context.Context, settings *DeliveryS
 	if taken, err := in.readCIResultsRun(ctx, payload); taken {
 		return false, err
 	}
-	if settings == nil || !strings.EqualFold(payload["repo"], settings.DeployRepo) {
-		return false, nil
-	}
-	switch path := payload["path"]; {
-	case workflowPathIs(path, settings.DeployWorkflowPath):
-		return storeDeployDelivery(ctx, in.clock, in.pool, in.github, *settings, payload)
-	case workflowPathIs(path, settings.PRChecksWorkflowPath):
-		_, err := storeWorkflowDelivery(ctx, in.clock, in.pool, in.github, *settings, DeliveryRunKindPRChecks, payload)
+	switch workflowRunKind(settings, payload) {
+	case DeliveryRunKindDeploy:
+		if in.leftToReconcile(ctx, "workflow", payload) {
+			return false, nil
+		}
+		wrote, err := storeDeployDelivery(ctx, in.clock, in.pool, in.github, *settings, payload)
+		if wrote && err == nil {
+			err = clearHandledWorkflowDebt(ctx, in.pool, *settings, DeliveryRunKindDeploy, payload)
+		}
+		return wrote, err
+	case DeliveryRunKindPRChecks:
+		wrote, err := storeWorkflowDelivery(ctx, in.clock, in.pool, in.github, *settings, DeliveryRunKindPRChecks, payload)
+		if wrote && err == nil {
+			err = clearHandledWorkflowDebt(ctx, in.pool, *settings, DeliveryRunKindPRChecks, payload)
+		}
 		return false, err
 	default:
 		return false, nil
+	}
+}
+
+func workflowRunKind(settings *DeliverySettings, payload map[string]string) DeliveryRunKind {
+	if settings == nil || !strings.EqualFold(payload["repo"], settings.DeployRepo) {
+		return ""
+	}
+	switch path := payload["path"]; {
+	case workflowPathIs(path, settings.DeployWorkflowPath):
+		return DeliveryRunKindDeploy
+	case workflowPathIs(path, settings.PRChecksWorkflowPath):
+		return DeliveryRunKindPRChecks
+	default:
+		return ""
 	}
 }
 
@@ -420,12 +454,6 @@ func deployTimelineRetry(err error, repoFull string, settings DeliverySettings) 
 	return timelineRetry(err)
 }
 
-// readCIResultsRun reads the run of a completed CI-results delivery once per delivery. A read
-// GitHub answers pending, or that fails, leaves the run to the CI-results repair pass, which reads
-// every completed run with no recorded read (CIResultsRepair), and the delivery writes that it
-// owes the read (effectResultsReadOwed) before it is acknowledged. A delivery that owes it already
-// (a take-over's replay of the stream, or a NATS redelivery) reads nothing from GitHub again: its
-// read is the repair's. A run whose read is recorded costs no request (CIResults.Read).
 func (in *Intake) readCIResultsRun(ctx context.Context, payload map[string]string) (bool, error) {
 	if payload["action"] != "completed" || !contracts.IsCIResultsPath(payload["path"]) {
 		return false, nil
@@ -446,35 +474,17 @@ func (in *Intake) readCIResultsRun(ctx context.Context, payload map[string]strin
 	if err != nil {
 		return true, fmt.Errorf("CI-results workflow envelope of %s run %d: malformed run_attempt %q: %w", repository, runID, payload["run_attempt"], err)
 	}
-	if owed, err := effectClaimed(ctx, in.pool, effectResultsReadOwed); err != nil {
-		return true, fmt.Errorf("CI-results run %d attempt %d of %s: read whether its delivery left the read to the repair before: %w", runID, attempt, repository, err)
-	} else if owed {
-		in.tuning.log.Info("dispatch delivery: a CI-results run's delivery left its read to the CI-results repair before; it reads nothing again",
-			"delivery_guid", deliveryIDOf(ctx), "repo", repository, "run_id", runID, "attempt", attempt)
-		return true, nil
-	}
 	read, err := in.ciResults.Read(ctx, projects[0], specresults.RunKey{Repository: repository, RunID: runID, Attempt: attempt})
 	switch {
 	case err != nil:
-		in.oweResultsRead(ctx, repository, runID, attempt)
 		return true, err
 	case read.Outcome == CIRunPending:
-		in.oweResultsRead(ctx, repository, runID, attempt)
-		return true, fmt.Errorf("CI-results run %d attempt %d of %s is not completed at GitHub, so its read is pending; the CI reconcile pass reads it once it is", runID, attempt, repository)
+		return true, fmt.Errorf("CI-results run %d attempt %d of %s is not completed at GitHub, so its read is pending", runID, attempt, repository)
 	case read.Outcome == specresults.ReadRecorded, read.Outcome == specresults.ReadRefused:
 		in.tuning.log.Info("dispatch delivery: read a CI-results run", "repo", repository, "run_id", runID, "attempt", attempt,
 			"project", projects[0], "outcome", read.Outcome, "results", read.Results, "code", read.Code)
 	}
 	return true, nil
-}
-
-// oweResultsRead writes that the delivery in ctx left its run's read to the CI-results repair. A
-// write that fails is logged, and a later delivery of it reads the run again.
-func (in *Intake) oweResultsRead(ctx context.Context, repository string, runID, attempt int64) {
-	if err := appliedOnce(ctx, in.pool, effectResultsReadOwed, func(dbWriter) error { return nil }); err != nil {
-		in.tuning.log.Warn("dispatch delivery: a CI-results run's read is left to the CI-results repair, but its delivery could not record that; a later delivery of it reads the run again",
-			"delivery_guid", deliveryIDOf(ctx), "repo", repository, "run_id", runID, "attempt", attempt, "error", err)
-	}
 }
 
 var errMalformedPayload = errors.New("malformed envelope payload")
@@ -490,9 +500,9 @@ func flatPayload(fields map[string]json.RawMessage) map[string]string {
 	return payload
 }
 
-var githubIntakeSubjects = append(contracts.GithubFiltersWithoutNamedOnly(contracts.GithubTopicPrefix+"*.*"),
-	contracts.GithubTopicPrefix+"*.*.stream.*.merge_conflict",
-	contracts.GithubTopicPrefix+"*.*."+contracts.GithubReadinessKind)
+var githubIntakeSubjects = append(contracts.GithubFiltersWithoutNamedOnly(contracts.GithubFilter("*.*")),
+	contracts.GithubFilter("*.*.stream.*.merge_conflict"),
+	contracts.GithubFilter("*.*."+contracts.GithubReadinessKind))
 
 const intakeMessageTimeout = time.Minute
 
@@ -520,7 +530,7 @@ func deliveryConsumerConfig(tuning *intakeTuning) natsgo.ConsumerConfig {
 const deliveryFallbackGeneration = 2
 
 func deliveryFallbackConfig(config natsgo.ConsumerConfig) natsgo.ConsumerConfig {
-	config.FilterSubject = contracts.GithubTopicPrefix + ">"
+	config.FilterSubject = contracts.GithubFilter(">")
 	config.FilterSubjects = nil
 	config.Metadata = map[string]string{consumerGenerationKey: strconv.Itoa(deliveryFallbackGeneration)}
 	return config
@@ -561,7 +571,10 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		decoded, err := decodeEnvelope(msg.Data)
 		if err != nil {
 			in.tuning.log.Error("dispatch delivery: decode envelope", "subject", msg.Subject, "error", err)
-			end = in.windowUndecodable(ctx, msg.Subject, nil, err)
+			end = deliverGiveUp
+			if in.windowUndecodable(ctx, msg.Subject, nil, err) == deliverHandBack {
+				end = deliverHandBack
+			}
 			return
 		}
 		envelope = &decoded
@@ -570,22 +583,66 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 	if fencedOut(handling) {
 		return
 	}
-	if errors.Is(err, errWindowNotRecorded) {
-		end = in.windowNotRecorded(withDeliveryID(ctx, envelope.SourceEventID), msg, err)
-		if end == deliverHandBack {
-			return
+	routeErr := err
+	var window *windowDeliveryError
+	if errors.As(err, &window) {
+		parts := []error{err}
+		if joined, ok := err.(interface{ Unwrap() []error }); ok {
+			parts = joined.Unwrap()
+		}
+		err = nil
+		for _, part := range parts {
+			if part != window {
+				err = errors.Join(err, part)
+			}
 		}
 	}
+	if window != nil && errors.Is(window, errWindowNotRecorded) && in.windowNotRecorded(msg, routeErr) == deliverHandBack {
+		end = deliverHandBack
+		return
+	}
+	recordFreshness := false
+	defer func() {
+		if !recordFreshness || handling.Err() != nil || end == deliverHandBack {
+			return
+		}
+		if err := RecordEventAt(ctx, in.pool); err != nil {
+			in.tuning.log.Error("dispatch delivery: record event freshness", "error", err)
+		}
+	}()
+	defer func() {
+		if handling.Err() != nil || end == deliverHandBack || window == nil {
+			return
+		}
+		applied, parkErr := in.parkPastCap(withDeliveryID(ctx, envelope.SourceEventID), msg.Subject, window)
+		if parkErr != nil {
+			recordFreshness = false
+			if errors.Is(parkErr, duty.ErrFenced) {
+				end = deliverHandBack
+				return
+			}
+			if in.windowNotRecorded(msg, parkErr) == deliverHandBack {
+				end = deliverHandBack
+				return
+			}
+			in.windowLog().Error("dispatch delivery: a merge window event past its deliveries could not be parked; acknowledged, the slow reconcile reads it",
+				"subject", msg.Subject, "error", parkErr)
+		}
+		if errors.Is(window, errWindowMalformed) || !applied {
+			end = deliverGiveUp
+		}
+	}()
 	switch {
 	case errors.Is(err, errMalformedPayload):
 		in.tuning.log.Error("dispatch delivery: decode envelope payload", "subject", msg.Subject, "error", err)
-		end = in.windowUndecodable(ctx, msg.Subject, envelope, err)
+		end = deliverGiveUp
+		if in.windowUndecodable(ctx, msg.Subject, envelope, err) == deliverHandBack {
+			end = deliverHandBack
+		}
 		return
 	case errors.Is(err, errTimelineNotStored) ||
 		((errors.Is(err, ErrHeadNotStored) || errors.Is(err, errMergedHeadCINotKept)) && needsPullRequestReplay(envelope.Payload)):
-		if owed := in.handBackOrOweDelivery(handling, msg, envelope, err); owed != deliverAcknowledge {
-			end = owed
-		}
+		end = in.handBackOrOweDelivery(handling, msg, envelope, err)
 		return
 	case errors.Is(err, ErrHeadNotStored):
 		end = in.notStoredHandBack(msg, err,
@@ -618,7 +675,7 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 			"dispatch delivery: the CI runs of a merged pull request's final head could not be kept in the deliveries allowed; acknowledging the envelope",
 			mergedHeadHandBackLine)
 		return
-	case errors.Is(err, errWindowNotRecorded):
+	case err == nil && window != nil && errors.Is(window, errWindowNotRecorded):
 		return
 	case err != nil:
 		in.tuning.log.Warn("dispatch delivery: process event", "subject", msg.Subject, "error", err)
@@ -626,9 +683,7 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 	case !handled:
 		return
 	}
-	if err := RecordEventAt(ctx, in.pool); err != nil {
-		in.tuning.log.Error("dispatch delivery: record event freshness", "error", err)
-	}
+	recordFreshness = true
 }
 
 type deliverEnd int
@@ -902,12 +957,8 @@ func (w pullRequestWriter) apply(ctx context.Context, settings *DeliverySettings
 	return wrote, errors.Join(owed, timelineErr)
 }
 
-// storeMergedDelivery completes the row of a merged pull request in the population from GitHub:
-// the pull request, its first commit and its commit messages. Every outcome of those reads that
-// handles the delivery claims effectPullRequest for it: the row's write, the delete of a pull
-// request outside the population, and a merge its head's later reopen supersedes. So a delivery
-// handled before (a take-over's replay of the stream, or a NATS redelivery) reads nothing from
-// GitHub again; one whose reads or write failed claimed nothing, and its redelivery reads them.
+// storeMergedDelivery reads current labels before deciding whether to store the merged pull
+// request or delete an older row. Labels can change after a merge.
 func (a *Attributor) storeMergedDelivery(ctx context.Context, clock pageClock, pool *store.Pool, github *githubapp.Client, settings DeliverySettings, payload map[string]string, number int, messages []string) (bool, error) {
 	repoFull, author := payload["repo"], payload["author"]
 
@@ -921,11 +972,6 @@ func (a *Attributor) storeMergedDelivery(ctx context.Context, clock pageClock, p
 	owner, repo, err := refs.SplitGitHubRepo(repoFull)
 	if err != nil {
 		return false, err
-	}
-	if handled, err := effectClaimed(ctx, pool, effectPullRequest); err != nil {
-		return false, fmt.Errorf("read whether the merged delivery of %s#%d was handled before: %w", repoFull, number, err)
-	} else if handled {
-		return false, nil
 	}
 
 	var readFrom time.Time
@@ -990,16 +1036,6 @@ func (a *Attributor) completePullRequest(ctx context.Context, waits pageClock, p
 	}, mergeEventAt)
 }
 
-// storeWorkflowDelivery verifies a deploy or pull-request-checks workflow delivery's run against
-// GitHub and stores it, with its jobs once GitHub answers it completed. A delivery handled before
-// (a take-over's replay of the stream, or a redelivery) reads nothing from GitHub when main's read
-// of it could write nothing, whatever GitHub answers (workflowDeliveryHandled), and answers wrote,
-// as its first handling did, so a deploy's completion is still recorded from the store. A delivery
-// that wrote the run's row and no jobs, of a run whose stored jobs are final, reads the run once:
-// it is handled unless GitHub answers a later attempt than the stored one, which it then handles
-// as main does (UpsertRunJobs refuses that attempt's listing under the stored attempt with the
-// retryable ErrRunAttemptMoved, so the delivery stays owed until the store holds that attempt).
-// Any other delivery reads the run, and its jobs once GitHub answers it completed, as main's does.
 func storeWorkflowDelivery(ctx context.Context, clock pageClock, pool *store.Pool, github *githubapp.Client, settings DeliverySettings, kind DeliveryRunKind, payload map[string]string) (bool, error) {
 	if payload["kind"] != "workflow" {
 		return false, nil
@@ -1014,7 +1050,7 @@ func storeWorkflowDelivery(ctx context.Context, clock pageClock, pool *store.Poo
 		return false, fmt.Errorf("%w %q: %w", errWorkflowRunID, payload["run_id"], err)
 	}
 	eventAttempt, _ := strconv.Atoi(payload["run_attempt"])
-	handled, finalAttempt, err := workflowDeliveryHandled(ctx, pool, repoFull, runID, eventAttempt)
+	runEffect, handled, err := workflowDeliveryReceipt(ctx, pool, repoFull, runID, kind, payload["run_attempt"])
 	if err != nil {
 		return false, fmt.Errorf("read whether the delivery of run %d was handled before: %w", runID, err)
 	}
@@ -1026,10 +1062,6 @@ func storeWorkflowDelivery(ctx context.Context, clock pageClock, pool *store.Poo
 	if err != nil {
 		return false, fmt.Errorf("verify run %d against GitHub: %w", runID, err)
 	}
-	if finalAttempt > 0 && (fetched.RunAttempt == nil || *fetched.RunAttempt <= finalAttempt) {
-		return true, nil
-	}
-
 	if kind == DeliveryRunKindDeploy && payload["action"] == "completed" {
 		readAttempt := 0
 		if fetched.RunAttempt != nil {
@@ -1040,7 +1072,7 @@ func storeWorkflowDelivery(ctx context.Context, clock pageClock, pool *store.Poo
 		}
 	}
 
-	if err := UpsertRun(ctx, pool, StoredRun(repoFull, kind, fetched)); err != nil {
+	if err := upsertRun(ctx, pool, StoredRun(repoFull, kind, fetched), runEffect, true); err != nil {
 		return false, fmt.Errorf("upsert run %d: %w", runID, err)
 	}
 
@@ -1054,62 +1086,45 @@ func storeWorkflowDelivery(ctx context.Context, clock pageClock, pool *store.Poo
 	if err != nil {
 		return true, fmt.Errorf("fetch jobs of run %d: %w", runID, err)
 	}
+	listing := listedAfterEnd(fetched.RunAttempt, whole)
+	listing.attemptMismatch = slices.ContainsFunc(fetchedJobs, func(job FetchedJob) bool {
+		return job.RunAttempt > 0 && (fetched.RunAttempt == nil || job.RunAttempt != *fetched.RunAttempt)
+	})
 	jobs := RunJobs(repoFull, runID, fetchedJobs, settings.Production())
-	return true, UpsertRunJobs(ctx, pool, repoFull, runID, fetched.RunAttempt, jobs, listedAfterEnd(fetched.RunAttempt, whole))
+	return true, upsertRunJobs(ctx, pool, repoFull, runID, fetched.RunAttempt, jobs,
+		listing, workflowEffect(effectRunJobs, kind), true)
 }
 
-// workflowDeliveryHandled is whether a read of run runID of repo for the workflow delivery in ctx,
-// of eventAttempt, can write nothing, whatever GitHub answers, and, when the answer decides it,
-// the stored attempt whose final jobs a read of GitHub's same or older attempt cannot change
-// (finalAttempt > 0). Only a delivery that wrote the run's row before can be handled: it claimed
-// effectRun (every release claims it with the row), so UpsertRun writes no row for it, and main's
-// read of it can write only the run's jobs. A delivery that wrote no row (its read failed, or
-// GitHub answered the run unfinished) reads the run, as main's does: GitHub may answer a later
-// attempt that Dispatch never heard of, and UpsertRun writes it.
-//
-// A delivery that wrote the row is handled when it can write no jobs: it wrote them
-// (effectRunJobs), or the store holds no row of the run to write them against. When the store
-// holds final jobs for its attempt or a later one (trackedRun.finalFor), the delivery reads the
-// run: main writes a listing only under the attempt the store holds (UpsertRunJobs), so a listing
-// of that attempt, completed, holds the jobs its final proof holds, and the delivery is handled.
-// A later attempt GitHub re-ran is refused (ErrRunAttemptMoved), an error the intake retries, and
-// main's retry writes that attempt's jobs once its own delivery stored its row, even when that
-// delivery's jobs listing failed; so that delivery is handled as main's.
-//
-// A delivery that wrote the row and no jobs is not handled otherwise. A deploy run's jobs record
-// its production deploy whatever its row holds (productionDeployCandidatesQuery). A
-// pull-request-checks run's jobs are read once its row is completed (measures.PRChecksDay,
-// measures.FailingJobs, pipelineNextExpiry), and the checks reconcile that completes the row marks
-// its jobs unfetchable on a 404 only while none are stored (MarkRunJobsUnfetchable). So when GitHub
-// lost the run's completed delivery, the repeat of a delivery that wrote no jobs is what writes
-// them, at one read of the run and, once GitHub answers it completed, of its jobs, as main's repeat
-// does. A delivery with no delivery id was never recorded as handled.
-func workflowDeliveryHandled(ctx context.Context, pool *store.Pool, repo string, runID int64, eventAttempt int) (handled bool, finalAttempt int, err error) {
-	delivery := deliveryIDOf(ctx)
-	if delivery == "" {
-		return false, 0, nil
+func workflowDeliveryReceipt(ctx context.Context, pool *store.Pool, repo string, runID int64, kind DeliveryRunKind, attempt string) (effect string, handled bool, err error) {
+	effect = workflowEffect(effectRun, kind)
+	if deliveryIDOf(ctx) == "" {
+		return effect, false, nil
 	}
-	var wrote, jobs bool
+	var scopedRun, legacyRun, jobs bool
 	if err := pool.QueryRow(ctx, `select
 			exists (select 1 from applied_deliveries where delivery_id = $1 and effect = $2),
-			exists (select 1 from applied_deliveries where delivery_id = $1 and effect = $3)`,
-		delivery, effectRun, effectRunJobs).Scan(&wrote, &jobs); err != nil {
-		return false, 0, err
+			exists (select 1 from applied_deliveries where delivery_id = $1 and effect = $3),
+			exists (select 1 from applied_deliveries where delivery_id = $1 and effect in ($4, $5))`,
+		deliveryIDOf(ctx), effect, effectRun, workflowEffect(effectRunJobs, kind), effectRunJobs).Scan(&scopedRun, &legacyRun, &jobs); err != nil {
+		return effect, false, err
 	}
-	if !wrote || jobs {
-		return wrote, 0, nil
+	if !scopedRun && !legacyRun {
+		return effect, false, nil
 	}
 	stored, err := storedRunJobs(ctx, pool, repo, runID)
 	if err != nil {
-		return false, 0, fmt.Errorf("read what the store holds of run %d: %w", runID, err)
+		return effect, false, fmt.Errorf("read what the store holds of run %d: %w", runID, err)
 	}
-	if !stored.tracked {
-		return true, 0, nil
+	if stored.kind != kind {
+		return effect, false, nil
 	}
-	if stored.finalFor(eventAttempt) {
-		return false, stored.attempt, nil
+	if !scopedRun {
+		effect = effectRun
 	}
-	return false, 0, nil
+	eventAttempt, parseErr := strconv.Atoi(attempt)
+	sameNamedAttempt := parseErr == nil && eventAttempt > 0 && stored.attempt == eventAttempt
+	legacyUnknownAttempt := (attempt == "" || parseErr == nil && eventAttempt == 0) && stored.attempt == 0 && jobs
+	return effect, stored.final && (sameNamedAttempt || legacyUnknownAttempt), nil
 }
 
 const maxCommitPages = 5

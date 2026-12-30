@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,6 +23,8 @@ const (
 	owedDeliveryBatch = 100
 	maxOwedBackoff    = time.Hour
 )
+
+var errWorkflowRedeliveryOwed = errors.New("workflow delivery awaits stream redelivery after its route changed")
 
 type owedPayload struct {
 	Kind   string `json:"kind"`
@@ -64,6 +67,63 @@ func owedSince(ctx context.Context, pool *store.Pool, guid string) (time.Time, b
 	return parked, err == nil, err
 }
 
+func matchingOwedWorkflow(ctx context.Context, pool *store.Pool, guid string, payload map[string]string) (string, bool, error) {
+	if guid == "" {
+		return "", false, nil
+	}
+	var raw string
+	var awaitingRedelivery bool
+	err := pool.QueryRow(ctx, `select payload, coalesce(last_error = $2, false)
+		from delivery_owed_envelopes where delivery_guid = $1 and kind = 'workflow'`,
+		guid, errWorkflowRedeliveryOwed.Error()).Scan(&raw, &awaitingRedelivery)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal([]byte(raw), &fields) != nil {
+		return "", false, nil
+	}
+	parked := flatPayload(fields)
+	if parked["kind"] == "workflow" && strings.EqualFold(parked["repo"], payload["repo"]) &&
+		sameWorkflow(parked["path"], payload["path"]) && parked["run_id"] == payload["run_id"] &&
+		parked["run_attempt"] == payload["run_attempt"] && parked["action"] == payload["action"] {
+		return raw, awaitingRedelivery, nil
+	}
+	return "", false, nil
+}
+
+func clearHandledWorkflowDebt(ctx context.Context, pool *store.Pool, settings DeliverySettings, kind DeliveryRunKind, payload map[string]string) error {
+	guid := deliveryIDOf(ctx)
+	raw, _, err := matchingOwedWorkflow(ctx, pool, guid, payload)
+	if err != nil {
+		return fmt.Errorf("read owed workflow %s: %w", guid, err)
+	}
+	if raw == "" {
+		return nil
+	}
+	runID, err := strconv.ParseInt(payload["run_id"], 10, 64)
+	if err != nil {
+		return err
+	}
+	tx, err := beginWindowWrite(ctx, pool)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `delete from delivery_owed_envelopes
+		where delivery_guid = $1 and kind = 'workflow' and payload = $2
+			and exists (select 1 from delivery_runs where repo = $3 and run_id = $4 and kind = $5)
+			and exists (select 1 from delivery_settings where singleton and deploy_repo = $3
+				and deploy_workflow_path = $6 and pr_checks_workflow_path = $7)`,
+		guid, raw, settings.DeployRepo, runID, string(kind), settings.DeployWorkflowPath, settings.PRChecksWorkflowPath); err != nil {
+		return fmt.Errorf("clear handled workflow debt %s: %w", guid, err)
+	}
+	return tx.Commit(ctx)
+}
+
 func envelopeReceivedAt(envelope *contracts.Envelope) time.Time {
 	if envelope.IssuedAt <= 0 {
 		return time.Time{}
@@ -102,7 +162,7 @@ func (in *Intake) handBackOrOweDelivery(ctx context.Context, msg *nats.Msg, enve
 		delivered, _ := headWriteDeliveriesSpent(in.tuning.log, msg, in.tuning.headWriteMaxDeliveries)
 		state := store.ReadSQLState(err)
 		if state.DataException() || state.IntegrityConstraintViolation() || delivered >= 2*in.tuning.headWriteMaxDeliveries {
-			in.tuning.log.Error("dispatch delivery: could not retain the owed envelope; acknowledging it, and the facts it carries are lost",
+			in.tuning.log.Error("dispatch delivery: could not retain the owed envelope for reconcile",
 				"delivery_guid", envelope.SourceEventID, "subject", msg.Subject, "deliveries", delivered, "error", err, "cause", shown)
 			return deliverGiveUp
 		}
@@ -127,8 +187,10 @@ func expireOwedDeliveries(ctx context.Context, pool *store.Pool, cutoff time.Tim
 	rows, err := pool.Query(ctx, `
 		delete from delivery_owed_envelopes where delivery_guid in (
 			select delivery_guid from delivery_owed_envelopes where owed_since < $1 and not (kind = any($3))
+				and (kind <> 'workflow' or last_error is distinct from $4)
 			order by owed_since, delivery_guid limit $2
-		) returning delivery_guid, subject, owed_since, coalesce(last_error, '')`, cutoff, owedDeliveryBatch, owedAuthorityKinds)
+		) returning delivery_guid, subject, owed_since, coalesce(last_error, '')`,
+		cutoff, owedDeliveryBatch, owedAuthorityKinds, errWorkflowRedeliveryOwed.Error())
 	if err != nil {
 		return err
 	}
@@ -146,11 +208,12 @@ func expireOwedDeliveries(ctx context.Context, pool *store.Pool, cutoff time.Tim
 }
 
 type owedDelivery struct {
-	GUID       string
-	Payload    []byte
-	Attempts   int64
-	ReceivedAt time.Time
-	OwedSince  time.Time
+	GUID               string
+	Payload            []byte
+	Attempts           int64
+	ReceivedAt         time.Time
+	OwedSince          time.Time
+	AwaitingRedelivery bool
 }
 
 type connectionsWrittenByKey struct{}
@@ -190,10 +253,14 @@ func (r *Reconcile) replayOwedDeliveries(ctx context.Context, settings *Delivery
 		keptGUIDs = append(keptGUIDs, failure.delivery.GUID)
 	}
 	rows, err := r.pool.Query(ctx, `
-		select delivery_guid, payload, attempts, received_at, owed_since from delivery_owed_envelopes
-		where ((owed_since >= $1 or kind = any($6)) and next_attempt_at <= $2 and ($4 or kind = 'pr' or kind = any($6))) or delivery_guid = any($5)
+		select delivery_guid, payload, attempts, received_at, owed_since,
+			coalesce(kind = 'workflow' and last_error = $7, false)
+		from delivery_owed_envelopes
+		where ((owed_since >= $1 or kind = any($6) or (kind = 'workflow' and last_error = $7))
+			and next_attempt_at <= $2 and ($4 or kind = 'pr' or kind = any($6))) or delivery_guid = any($5)
 		order by next_attempt_at, owed_since, delivery_guid limit $3`,
-		now.Add(-BackfillWindow), now, owedDeliveryBatch+len(keptGUIDs), timeline && settings != nil, keptGUIDs, owedAuthorityKinds)
+		now.Add(-BackfillWindow), now, owedDeliveryBatch+len(keptGUIDs), timeline && settings != nil,
+		keptGUIDs, owedAuthorityKinds, errWorkflowRedeliveryOwed.Error())
 	if err != nil {
 		return nil, err
 	}
@@ -210,7 +277,7 @@ func (r *Reconcile) replayOwedDeliveries(ctx context.Context, settings *Delivery
 		}
 		readCtx, cancel := context.WithTimeout(ctx, intakeMessageTimeout)
 		replay := withConnectionsWrittenBy(withReceivedAt(withDeliveryID(readCtx, delivery.GUID), delivery.ReceivedAt), delivery.OwedSince)
-		err := r.replayOwedDelivery(replay, settings, delivery.Payload, timeline)
+		err := r.replayOwedDelivery(replay, settings, delivery, timeline)
 		cancel()
 		retry := errors.Is(err, errTimelineNotStored) || errors.Is(err, ErrHeadNotStored) || errors.Is(err, errMergedHeadCINotKept)
 		// A pull request applied without the timeline stays owed for the timeline pass, which
@@ -271,7 +338,8 @@ func (r *Reconcile) owedBackoff(attempts int64) time.Duration {
 	return min(wait, maxOwedBackoff)
 }
 
-func (r *Reconcile) replayOwedDelivery(ctx context.Context, settings *DeliverySettings, raw []byte, timeline bool) error {
+func (r *Reconcile) replayOwedDelivery(ctx context.Context, settings *DeliverySettings, delivery owedDelivery, timeline bool) error {
+	raw := delivery.Payload
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		return err
@@ -295,11 +363,21 @@ func (r *Reconcile) replayOwedDelivery(ctx context.Context, settings *DeliverySe
 		}
 		return nil
 	case "workflow":
-		if !strings.EqualFold(payload["repo"], settings.DeployRepo) || !workflowPathIs(payload["path"], settings.DeployWorkflowPath) {
-			return nil
+		kind := workflowRunKind(settings, payload)
+		if kind != DeliveryRunKindDeploy || delivery.AwaitingRedelivery {
+			runID, idErr := strconv.ParseInt(payload["run_id"], 10, 64)
+			if kind != "" && idErr == nil {
+				_, handled, err := workflowDeliveryReceipt(ctx, r.pool, settings.DeployRepo, runID, kind, payload["run_attempt"])
+				if err != nil {
+					slog.Warn("dispatch delivery: could not verify local proof for an owed workflow", "delivery_guid", delivery.GUID, "error", err)
+				} else if handled {
+					return nil
+				}
+			}
+			return errWorkflowRedeliveryOwed
 		}
-		_, err := storeDeployDelivery(ctx, r.clock, r.pool, r.github, *settings, payload)
-		return err
+		_, err := storeWorkflowDelivery(ctx, r.clock, r.pool, r.github, *settings, kind, payload)
+		return deployTimelineRetry(err, payload["repo"], *settings)
 	case contracts.GitHubAuthorityKindRepository, contracts.GitHubAuthorityKindInstallation,
 		contracts.GitHubAuthorityKindInstallationRepositories, contracts.GitHubAuthorityKindAuthorization:
 		envelope := &contracts.Envelope{Source: "github", SourceEventID: deliveryIDOf(ctx), Payload: string(raw)}

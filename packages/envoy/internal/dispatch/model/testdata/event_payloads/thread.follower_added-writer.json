@@ -1,0 +1,11 @@
+{
+  "type": "thread.follower_added",
+  "payload": {
+    "comment_id": "66666666-6666-4666-8666-666666666666",
+    "session_id": "session-review",
+    "by": {
+      "kind": "user",
+      "id": "alice@example.com"
+    }
+  }
+}

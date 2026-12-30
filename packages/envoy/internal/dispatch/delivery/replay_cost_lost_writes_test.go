@@ -234,8 +234,8 @@ func completedWithConclusion(t *testing.T, ctx context.Context, pool *store.Pool
 // jobs: it claims the run's receipt (effectRun) alone. A re-run then stores attempt 2 running, and
 // GitHub loses attempt 2's completed delivery and job events. A repeat of the attempt-1 delivery
 // reads the run, which GitHub now answers as attempt 2 completed, and its jobs, once each, and
-// stores attempt 2's jobs, as main's repeat does. Once attempt 2's final jobs are stored, a further
-// repeat asks GitHub nothing.
+// stores attempt 2's jobs. A further replay of the attempt-1 delivery still reads: the event
+// names attempt 1 and the terminal rows belong to attempt 2.
 //
 // A release whose final-jobs check claimed the delivery's run and jobs receipts (effectRun,
 // effectRunJobs) fails it: its repeat reads nothing, and the run keeps attempt 1's jobs.
@@ -265,8 +265,9 @@ func TestARepeatedDeployDeliveryWritesTheJobsOfALaterAttemptAfterItsFinalProofWa
 		t.Fatalf("the repeat of attempt 1's in-progress delivery, once GitHub answers attempt 2 completed, made %v and left run %d with the jobs [%s]; want one read of the run and one of its jobs, and attempt 2's jobs [%s]",
 			asked, id, got, want)
 	}
-	if asked := fake.deliver(t, ctx, pool, settings, "attempt-1-in-progress", "in_progress", 1); asked.all != 0 {
-		t.Fatalf("a further repeat, once attempt 2's final jobs are stored, made %v; want none", asked)
+	storeFinalAttempt(t, ctx, pool, id, DeliveryRunKindDeploy, 2)
+	if asked := fake.deliver(t, ctx, pool, settings, "attempt-1-in-progress", "in_progress", 1); asked.run != 1 || asked.jobs != 1 {
+		t.Fatalf("a further attempt-1 replay, with final jobs for attempt 2, made %v, want one run read and one jobs listing", asked)
 	}
 }
 
@@ -422,7 +423,7 @@ func TestADeliveryThatFoundAStaleUnfinishedAnswerStillReadsTheJobsOfACompletedRu
 	if asked := fake.deliver(t, ctx, pool, settings, "stale-in-progress", "in_progress", 1); asked.run != 1 || asked.jobs != 0 {
 		t.Fatalf("control: the delivery GitHub answered with a stale unfinished run made %v; want one read of the run and none of its jobs", asked)
 	}
-	if effects, completed := appliedEffects(t, ctx, pool, "stale-in-progress"), completedWithConclusion(t, ctx, pool, id); effects[effectRun] != 1 || !completed {
+	if effects, completed := appliedEffects(t, ctx, pool, "stale-in-progress"), completedWithConclusion(t, ctx, pool, id); effects[effectRun]+effects["run pr_checks"] != 1 || !completed {
 		t.Fatalf("control: after the stale answer the delivery holds %v and run %d is completed with a conclusion %t; want the run receipt and the completed row kept",
 			effects, id, completed)
 	}
