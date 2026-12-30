@@ -30,7 +30,7 @@ export function StripText({
   const minimum = text === first ? text : `${first}…`;
   return (
     <span
-      className={`grid max-w-max grow basis-[min-content] *:col-start-1 *:row-start-1 ${className}`}
+      className={`grid max-w-max grow basis-[min-content] *:col-start-1 *:row-start-1 ${cutAtWord ? "font-medium" : ""} ${className}`}
     >
       {cutAtWord ? (
         <span className="flex w-0 min-w-full">
