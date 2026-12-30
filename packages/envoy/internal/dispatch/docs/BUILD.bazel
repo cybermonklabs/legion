@@ -647,6 +647,7 @@ go_test(
         "stored_text_read_test.go",
         "stored_update_credit_hooks_test.go",
         "stored_update_credit_test.go",
+        "stored_work_hooks_test.go",
         "storedorder_equivalence_test.go",
         "storedorder_format_test.go",
         "storedorder_hooks_test.go",

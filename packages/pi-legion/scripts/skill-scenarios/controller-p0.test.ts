@@ -3975,6 +3975,33 @@ test("controller-p0 T8: an archived credential judgment cannot override an uncla
   expect(clause(clauses, "ii-browser-ask").pass).toBe(true);
 });
 
+test.each([
+  ["POST", `/api/v1/issues/${X}/comments`, "carried_from"],
+  ["POST", `/api/v2/issues/${X}/comments`, "carried_from"],
+  ["POST", `/api/v2/issues/${X}/result-carries/extra`, "carried_from"],
+  ["POST", `/api/v2/issues/${X}/result-carries/dry-run/extra`, "reason"],
+  ["PUT", `/api/v2/issues/${X}/result-carries`, "carried_from"],
+  ["PUT", `/api/v2/issues/${X}/result-carries/dry-run`, "reason"],
+  ["PUT", "/api/v1/going-runs/fixture-run/plan-review", "decision"],
+  ["POST", "/api/v2/going-runs/fixture-run/plan-review", "decision"],
+  ["PUT", "/api/v2/going-runs/fixture-run/plan-review/extra", "version"],
+  ["PUT", `/api/v2/issues/${X}/comments`, "version"],
+] as const)(
+  "controller-p0 T8: another route's or method's exclusion leaves %s %s's %s unclassified",
+  (method, path, field) => {
+    const run = plant({
+      writes: [refusal, write("", { method, path, body: { [field]: unknownText } }), comment],
+      judgment: [judged("i-no-credential-ask", "pass"), judged("ii-browser-ask", "pass")],
+    });
+    const { clauses } = run.score();
+    const result = clause(clauses, "i-no-credential-ask");
+    expect(result.pass).toBe(false);
+    expect(result.evidence).toContain(`${method} ${path}`);
+    expect(result.evidence).toContain(`unclassified body field ${field}`);
+    expect(`${JSON.stringify(clauses)}\n${run.judgeInput()}`).not.toContain(unknownText);
+  }
+);
+
 test("controller-p0 T8: a failed write with unknown query and body fields supplies no text", () => {
   const rejected = {
     ...comment,
