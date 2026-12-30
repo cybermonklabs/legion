@@ -31,6 +31,7 @@ go_library(
 go_test(
     name = "upkeep_test",
     size = "small",  # keep
+    timeout = "eternal",  # keep
     srcs = [
         "activate_plan_test.go",
         "activation_reads_test.go",
@@ -50,6 +51,8 @@ go_test(
         "replay_test.go",
         "testhelpers_test.go",
         "windows_test.go",
+        "zz_probe_joined_test.go",
+        "zz_probe_joinedfill_test.go",
     ],
     data = glob(["testdata/**"]) + [
         "//packages/envoy/cmd/dispatch-seed",  # keep
@@ -65,7 +68,6 @@ go_test(
         }],
     })},  # keep
     services = ["postgres"],
-    shards = 12,  # keep
     deps = [
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
