@@ -815,10 +815,13 @@ under the change that it made before.
 
 **The connections' labels.** Each connection of a session, a service or the ClickHouse reader carries
 labels in its user's tags, `envoy-<kind>:<32 hex digits>`, one for each record behind its right:
-`token`, `credential`, `signin`, `registration`, `binding`, `person`, `service`, `pod`, `path` and
-`list`, the list of projects that the session's connections on the new path hold. A
+`token`, `credential`, `signin`, `registration`, `binding`, `person`, `hold`, `service`, `pod`, `path`,
+`member` and `list`. A `hold` is the person by whose Dispatch hold a token that names no person is
+judged, such as the one under whose session name a machine works. A `member` is a person's kind, full or
+limited. A `list` is the list of projects that the session's connections on the new path hold, or the
+word that a connection holds none, where its program is too old for the new path. A
 `registration` is one session's own, also where several sessions share a pod or a machine. The digits
-are a keyed hash of the record's id, for a `person` the address in lower case. The key belongs to
+are a keyed hash of the record's id, for a `person` and a `hold` the address in lower case. The key belongs to
 the login's database (`connection_label_key`), so a label tells an outsider nothing and differs from
 stack to stack. An operator that signs in before the broker has read that key carries no label.
 

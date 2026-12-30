@@ -11,4 +11,4 @@
 +		{"path", strings.Repeat("a", min(len(link), 1))},
  		{"member", string(member)},
  	}
- }
+ 	if answer.Person == "" {
