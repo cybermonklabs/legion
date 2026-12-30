@@ -271,15 +271,19 @@ func newDispatchDatabase(ctx *pulumi.Context, comp *Dispatch, name string, args 
 	dispatch := dispatchType + " " + name
 	child := pulumi.Parent(comp)
 	network, connection, project := vpc.network, vpc.connection, vpc.project
-	password, err := random.NewRandomPassword(ctx, s.hostname+"-password", &random.RandomPasswordArgs{Length: pulumi.Int(32), Special: pulumi.Bool(false)}, child)
-	if err != nil {
-		return nil, err
-	}
 	var (
+		password       *random.RandomPassword
+		err            error
 		connectionName pulumi.StringOutput
 		waitFor        []pulumi.Resource
 		migrateWaitFor []pulumi.Resource
 	)
+	if s.passwordLogin {
+		password, err = random.NewRandomPassword(ctx, s.hostname+"-password", &random.RandomPasswordArgs{Length: pulumi.Int(32), Special: pulumi.Bool(false)}, child)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if s.existingDatabaseInstance {
 		connectionName = dispatchDatabaseConnectionName(dispatch, args.ExistingDatabaseInstance)
 	} else {
@@ -418,7 +422,14 @@ func newDispatchOwnInstance(ctx *pulumi.Context, dispatch string, args *Dispatch
 	if err != nil {
 		return nil, nil, err
 	}
-	user, err := sql.NewUser(ctx, s.hostname, &sql.UserArgs{Instance: instance.Name, Name: pulumi.String(defaultDispatchDatabase), Password: password.Result}, child)
+	if !s.passwordLogin {
+		return instance, []pulumi.Resource{database}, nil
+	}
+	userArgs := &sql.UserArgs{Instance: instance.Name, Name: pulumi.String(defaultDispatchDatabase), Password: password.Result}
+	if s.databaseIamUser != "" {
+		userArgs.DeletionPolicy = pulumi.String("ABANDON")
+	}
+	user, err := sql.NewUser(ctx, s.hostname, userArgs, child)
 	if err != nil {
 		return nil, nil, err
 	}

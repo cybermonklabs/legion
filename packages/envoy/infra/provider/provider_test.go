@@ -466,7 +466,10 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 		require.Equal(t, "#/types/envoy-infra:gcp:"+item, dispatch.InputProperties[input].Items.Ref, input)
 		require.NotContains(t, dispatch.RequiredInputs, input)
 	}
-	for _, input := range []string{"pushKeySecretName", "pushKeySecretKey", "signInClientSecretName", "signInClientSecretKey", "listenerSharedToken"} {
+	for _, input := range []string{
+		"pushKeySecretName", "pushKeySecretKey", "signInClientSecretName", "signInClientSecretKey", "listenerSharedToken",
+		"databaseIamUser", "passwordLogin",
+	} {
 		require.True(t, dispatch.InputProperties[input].Plain, input)
 		require.False(t, dispatch.InputProperties[input].Secret, input)
 		require.NotContains(t, dispatch.RequiredInputs, input)

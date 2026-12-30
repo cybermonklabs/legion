@@ -567,6 +567,46 @@ with, gives it back as it was given. Once it resolves, the component refuses a b
 that holds an nkey seed,
 naming the input and never echoing the value. `clusterOnly` refuses all three inputs by name.
 
+### Signing in to the database without a password
+
+`databaseIamUser` (plain, optional) is the email of the Google service account that Dispatch signs in to its database as.
+The Cloud SQL Auth Proxy beside the app and in the migrate Job then runs with `--auto-iam-authn` and `--impersonate-service-account=<databaseIamUser>`.
+`DATABASE_URL` becomes a plain variable that names the account's database login and holds no password.
+Each session starts as the role `databaseUser`, `dispatch` by default, which owns the tables, so what Dispatch and its migrations make keeps that owner.
+It also starts with the `statement_timeout` of 30 seconds that Dispatch's migrations give the owner, since PostgreSQL applies a role's settings only to a session that signs in as that role ([ALTER ROLE](https://www.postgresql.org/docs/18/sql-alterrole.html)).
+
+The component makes neither the account nor its login.
+Before the update that sets the input, see that each of these is in place:
+
+- The instance has the flag `cloudsql.iam_authentication` on.
+  The component takes no input for it, so turn it on with a transform where the component makes the instance.
+
+- The login exists on the instance: a user of the type `CLOUD_IAM_SERVICE_ACCOUNT`, whose name is the email without `.gserviceaccount.com`.
+
+- The login is a member of `databaseUser` with `INHERIT TRUE` and `SET TRUE`.
+  Without `SET TRUE` PostgreSQL refuses every connection.
+  `SELECT inherit_option, set_option FROM pg_auth_members WHERE roleid = 'dispatch'::regrole AND member = (SELECT oid FROM pg_roles WHERE rolname = '<login>')` reads both.
+
+- The account holds `roles/cloudsql.client` and `roles/cloudsql.instanceUser` on the instance's project.
+
+- The app's principal may mint the account's token: it holds `iam.serviceAccounts.getAccessToken` on the account, as `roles/iam.serviceAccountTokenCreator` gives it ([service account impersonation](https://github.com/GoogleCloudPlatform/cloud-sql-proxy#configuring-service-account-impersonation)).
+
+The Secret `<hostname>-dispatch` keeps the `DATABASE_URL` with the password, and the login `dispatch` keeps that password.
+So old and new pods run side by side during the roll, and to unset `databaseIamUser` is the way back.
+
+`passwordLogin`, `true` by default, set to `false` in a later update leaves out the generated password, the login `dispatch` that the component made, and the Secret's `DATABASE_URL`.
+Give each program of yours that reads that `DATABASE_URL` another way in first.
+
+- **Never set both inputs in one update of a running deployment.**
+  The update that sets `databaseIamUser` records the deletion policy `ABANDON` on the login, and Pulumi takes the policy from the update before.
+  Without it, the update would ask Cloud SQL to delete the login that owns the tables.
+
+- **The login stays in Cloud SQL with its password.**
+  To end the password too, run `ALTER ROLE dispatch PASSWORD NULL` once no session signs in with it.
+
+The component refuses a `databaseIamUser` that is no service account's email, `passwordLogin: false` without `databaseIamUser`, and `databasePassword` beside `passwordLogin: false`.
+`clusterOnly` refuses both inputs by name.
+
 ### Database roles on an instance of your own
 
 A Dispatch release that holds the migration `20261225163000_request_roles` needs the roles `dispatch_app` and `dispatch_row_limited`.

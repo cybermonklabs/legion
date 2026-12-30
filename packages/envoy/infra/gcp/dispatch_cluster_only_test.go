@@ -176,6 +176,8 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"databaseName", func(a *gcp.DispatchArgs) { a.DatabaseName = pulumi.StringRef(exampleDatabaseName) }},
 		{"databaseUser", func(a *gcp.DispatchArgs) { a.DatabaseUser = pulumi.StringRef(exampleDatabaseUser) }},
 		{"databasePassword", func(a *gcp.DispatchArgs) { a.DatabasePassword = pulumi.String(exampleDatabasePassword) }},
+		{"databaseIamUser", func(a *gcp.DispatchArgs) { a.DatabaseIamUser = exampleDatabaseIamUser }},
+		{"passwordLogin", func(a *gcp.DispatchArgs) { a.PasswordLogin = pulumi.BoolRef(false) }},
 		{"namespace", func(a *gcp.DispatchArgs) { a.Namespace = pulumi.StringRef("example-namespace") }},
 		{"existingNamespace", func(a *gcp.DispatchArgs) { a.ExistingNamespace = pulumi.BoolRef(true) }},
 		{"existingCluster", func(a *gcp.DispatchArgs) { a.ExistingCluster = exampleExistingCluster() }},

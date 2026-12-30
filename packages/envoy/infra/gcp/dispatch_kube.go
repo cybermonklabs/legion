@@ -410,14 +410,16 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		return dispatchAccountUIDs{}, err
 	}
 	dispatchSecretName := s.dispatchSecretName()
-	password := database.password.Result
-	if args.DatabasePassword != nil {
-		password = refuseDispatchSeedInSecret(args.DatabasePassword, dispatch, "databasePassword")
+	dispatchData := pulumi.StringMap{}
+	if s.passwordLogin {
+		password := database.password.Result
+		if args.DatabasePassword != nil {
+			password = refuseDispatchSeedInSecret(args.DatabasePassword, dispatch, "databasePassword")
+		}
+		dispatchData["DATABASE_URL"] = password.ApplyT(func(password string) string {
+			return dispatchDatabaseURL(s, url.UserPassword(s.databaseUser, password))
+		}).(pulumi.StringOutput)
 	}
-	databaseURL := password.ApplyT(func(password string) string {
-		return "postgres://" + url.UserPassword(s.databaseUser, password).String() + "@127.0.0.1:5432/" + s.databaseName + "?sslmode=disable"
-	}).(pulumi.StringOutput)
-	dispatchData := pulumi.StringMap{"DATABASE_URL": databaseURL}
 	if len(database.signing) > 0 {
 		results := make(pulumi.StringArray, 0, len(database.signing))
 		for _, key := range database.signing {
@@ -714,7 +716,11 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		}
 	}
 
-	appEnv := corev1.EnvVarArray{valueEnv("HOME", "/home/envoy"), secretEnv("DATABASE_URL", dispatchSecretName, "DATABASE_URL")}
+	databaseEnv := secretEnv("DATABASE_URL", dispatchSecretName, "DATABASE_URL")
+	if s.databaseIamUser != "" {
+		databaseEnv = valueEnv("DATABASE_URL", dispatchIAMDatabaseURL(s))
+	}
+	appEnv := corev1.EnvVarArray{valueEnv("HOME", "/home/envoy"), databaseEnv}
 	if len(s.agentTokens) > 0 {
 		appEnv = append(appEnv, secretListEnv("DISPATCH_AGENT_TOKEN", s.agentTokens)...)
 	}
@@ -1113,7 +1119,23 @@ func dispatchMigrateJobWait(seconds int) string {
 	return strconv.Itoa(seconds) + "s"
 }
 
+func dispatchDatabaseURL(s dispatchSettings, login *url.Userinfo) string {
+	return "postgres://" + login.String() + "@127.0.0.1:5432/" + s.databaseName + "?sslmode=disable"
+}
+
+const dispatchStatementTimeout = "30s"
+
+func dispatchIAMDatabaseURL(s dispatchSettings) string {
+	login := url.User(strings.TrimSuffix(s.databaseIamUser, ".gserviceaccount.com"))
+	options := url.QueryEscape("-c role=" + s.databaseUser + " -c statement_timeout=" + dispatchStatementTimeout)
+	return dispatchDatabaseURL(s, login) + "&options=" + strings.ReplaceAll(options, "+", "%20")
+}
+
 func dispatchAppPod(s dispatchSettings, container *corev1.ContainerArgs, initContainers corev1.ContainerArray, volumes corev1.VolumeArray, connectionName pulumi.StringInput, priorityClassName pulumi.StringPtrInput) corev1.PodSpecArgs {
+	proxyArgs := pulumi.StringArray{pulumi.String("--private-ip"), pulumi.String("--structured-logs"), pulumi.String("--address=127.0.0.1"), pulumi.String("--port=5432"), pulumi.String("--health-check"), pulumi.String("--http-address=0.0.0.0"), pulumi.String("--http-port=9801")}
+	if s.databaseIamUser != "" {
+		proxyArgs = append(proxyArgs, pulumi.String("--auto-iam-authn"), pulumi.String("--impersonate-service-account="+s.databaseIamUser))
+	}
 	return corev1.PodSpecArgs{
 		ServiceAccountName: pulumi.String(s.hostname), TerminationGracePeriodSeconds: pulumi.Int(s.graceSeconds), EnableServiceLinks: pulumi.Bool(false),
 		PriorityClassName: priorityClassName,
@@ -1121,7 +1143,7 @@ func dispatchAppPod(s dispatchSettings, container *corev1.ContainerArgs, initCon
 		InitContainers: append(initContainers,
 			corev1.ContainerArgs{
 				Name: pulumi.String("cloud-sql-proxy"), Image: pulumi.String(s.images.proxy), RestartPolicy: pulumi.String("Always"),
-				Args:      pulumi.StringArray{pulumi.String("--private-ip"), pulumi.String("--structured-logs"), pulumi.String("--address=127.0.0.1"), pulumi.String("--port=5432"), pulumi.String("--health-check"), pulumi.String("--http-address=0.0.0.0"), pulumi.String("--http-port=9801"), connectionName},
+				Args:      append(proxyArgs, connectionName),
 				Resources: sizedResources(s.appResources.proxyCPU, s.appResources.proxyMemory, s.appResources.proxyEphemeralStorage), SecurityContext: &corev1.SecurityContextArgs{RunAsNonRoot: pulumi.Bool(true)},
 				StartupProbe: &corev1.ProbeArgs{
 					HttpGet:       &corev1.HTTPGetActionArgs{Path: pulumi.String("/startup"), Port: pulumi.Int(9801)},

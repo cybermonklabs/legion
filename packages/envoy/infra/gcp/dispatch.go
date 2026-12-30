@@ -194,6 +194,8 @@ type DispatchArgs struct {
 	DatabaseName                         *string              `pulumi:"databaseName,optional"`
 	DatabaseUser                         *string              `pulumi:"databaseUser,optional"`
 	DatabasePassword                     pulumi.StringInput   `pulumi:"databasePassword,optional" provider:"secret"`
+	DatabaseIamUser                      string               `pulumi:"databaseIamUser,optional"`
+	PasswordLogin                        *bool                `pulumi:"passwordLogin,optional"`
 	Namespace                            *string              `pulumi:"namespace,optional"`
 	ExistingNamespace                    *bool                `pulumi:"existingNamespace,optional"`
 	ExistingCluster                      *DispatchClusterArgs `pulumi:"existingCluster,optional"`
@@ -300,6 +302,14 @@ func (a *DispatchArgs) Annotate(an infer.Annotator) {
 			"before the Dispatch release that makes the setting optional) refuses to start with "+
 			"false. "+
 			"clusterOnly refuses this input.")
+	an.Describe(&a.DatabaseIamUser,
+		"The Google service account that Dispatch signs in to its database as, by its email. "+
+			"Set, the Cloud SQL Auth Proxy signs in with that account's own token, DATABASE_URL holds no password, "+
+			"and each session acts as the login that owns the tables. "+
+			"The account's database login must exist and be a member of that owner with INHERIT TRUE and SET TRUE.")
+	an.Describe(&a.PasswordLogin,
+		"Whether the component keeps the password that Dispatch signed in with before databaseIamUser. True when unset. "+
+			"Set it to false in an update after the one that sets databaseIamUser.")
 	an.Describe(&a.SigningKeys,
 		"The ordered key set of DISPATCH_SIGNING_KEY, in place of signingKeyGenerations. "+
 			"The first entry signs and seals, and every entry verifies and opens. "+
@@ -469,6 +479,7 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"appPrivateKeySecretKey", args.AppPrivateKeySecretKey},
 		{"githubLinkClientSecretName", args.GitHubLinkClientSecretName},
 		{"githubLinkClientSecretKey", args.GitHubLinkClientSecretKey},
+		{"databaseIamUser", args.DatabaseIamUser},
 		{"pushKeySecretName", args.PushKeySecretName},
 		{"pushKeySecretKey", args.PushKeySecretKey},
 		{"cancelAppClientId", args.CancelAppClientId},
@@ -779,7 +790,8 @@ type dispatchSettings struct {
 	answerer                                    dispatchAnswerer
 	existingCluster                             *DispatchClusterArgs
 	existingDatabaseInstance                    bool
-	databaseName, databaseUser                  string
+	databaseName, databaseUser, databaseIamUser string
+	passwordLogin                               bool
 	existingNetwork                             string
 	regionalNetwork                             bool
 	rbacSecurityGroup                           string
@@ -1107,6 +1119,8 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"databaseName", args.DatabaseName != nil},
 		{"databaseUser", args.DatabaseUser != nil},
 		{"databasePassword", args.DatabasePassword != nil},
+		{"databaseIamUser", args.DatabaseIamUser != ""},
+		{"passwordLogin", args.PasswordLogin != nil},
 		{"namespace", args.Namespace != nil},
 		{"existingNamespace", args.ExistingNamespace != nil},
 		{"existingCluster", args.ExistingCluster != nil},
@@ -1660,6 +1674,22 @@ func dispatchDatabaseIdentifier(input string, value *string) (string, error) {
 	return *value, nil
 }
 
+func newDispatchPasswordLogin(args *DispatchArgs) (bool, error) {
+	if args.DatabaseIamUser != "" && !googleServiceAccountRule.MatchString(args.DatabaseIamUser) {
+		return false, core.InputErrorf("databaseIamUser", "databaseIamUser must be <account>@<project>.iam.gserviceaccount.com with valid Google IAM account and project ids")
+	}
+	if args.PasswordLogin == nil || *args.PasswordLogin {
+		return true, nil
+	}
+	if args.DatabaseIamUser == "" {
+		return false, core.InputErrorf("passwordLogin", "passwordLogin false leaves Dispatch no way to sign in to its database: set databaseIamUser, or unset passwordLogin")
+	}
+	if args.DatabasePassword != nil {
+		return false, core.InputErrorf("databasePassword", "databasePassword is the password that passwordLogin false leaves out: unset it, or unset passwordLogin")
+	}
+	return false, nil
+}
+
 func resolveDispatchExistingNetwork(args *DispatchArgs) (string, error) {
 	if args.ExistingNetwork == nil {
 		return "", nil
@@ -1900,6 +1930,10 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if err := core.RefuseDispatchRoleAsLogin("databaseUser", databaseUser); err != nil {
 		return dispatchSettings{}, err
 	}
+	passwordLogin, err := newDispatchPasswordLogin(args)
+	if err != nil {
+		return dispatchSettings{}, err
+	}
 	if args.NatsUrl == nil {
 		return dispatchSettings{}, core.InputErrorf("natsUrl", "natsUrl is required")
 	}
@@ -2014,7 +2048,8 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		existingCluster: existingCluster,
 	}
 	s.existingDatabaseInstance = existingDatabaseInstance
-	s.databaseName, s.databaseUser = databaseName, databaseUser
+	s.databaseName, s.databaseUser, s.databaseIamUser = databaseName, databaseUser, args.DatabaseIamUser
+	s.passwordLogin = passwordLogin
 	s.existingNetwork = existingNetwork
 	s.regionalNetwork = regionalNetwork
 	s.rbacSecurityGroup = rbacSecurityGroup
