@@ -98,16 +98,15 @@ func TestTheDurableAcknowledgesARecordOnEveryLaneOfTheListenersOwnUndecoded(t *t
 	}
 
 	for _, lane := range lanes {
-		subject := lane + sessionID
-		if verdict, skipped := durableNeedsDelivery(harness.config, subject, 1, false); verdict != durableAcknowledge || skipped != 0 {
-			t.Errorf("durableNeedsDelivery(%s) = %v, %d; want it acknowledged (%v), counting no skipped delivery", subject, verdict, skipped, durableAcknowledge)
-		}
-		harness.handler(&natsgo.Msg{Subject: subject, Data: undecodable})
+		harness.handler(&natsgo.Msg{Subject: lane + sessionID, Data: undecodable})
 	}
 	rate := contracts.GithubRateSubject(contracts.GithubRateScopeNone, "legion-daemon", "")
 	harness.handler(&natsgo.Msg{Subject: rate, Data: undecodable})
 	if got := decoded(); got != 0 {
 		t.Fatalf("%d records on non-session lanes were decoded:\n%s", got, harness.logs.String())
+	}
+	if got := counterValue(t, metricsBody(t, harness), deliveredSeries("skipped")); got != 0 {
+		t.Fatalf("%d records on non-session lanes were counted as skipped deliveries, want none", got)
 	}
 	harness.handler(&natsgo.Msg{Subject: "notifications.envoy.another", Data: undecodable})
 	if got := decoded(); got != 1 {
