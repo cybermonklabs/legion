@@ -27,7 +27,7 @@ use crate::{Early, Error, On, Result, foreseen};
 use serde::de::DeserializeOwned;
 use std::borrow::Borrow;
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::ffi::OsStr;
 use std::fs;
 use std::ops::Bound;
@@ -249,6 +249,20 @@ pub struct Engine<'a> {
     /// The digests that recorders read in this run, shared with a plug-in that asks ([`Plugin::read_in_run`]). `None` for
     /// one that does not: then the engine keeps no such list.
     read_in_run: Option<ReadInRun>,
+    /// What the plug-in said already and the engine has not heard yet, in its order ([`Engine::event`]).
+    said: VecDeque<Event>,
+}
+
+/// An output file of this size or more is read ahead of its keep, where another one of a unit that ended by then is too
+/// ([`Engine::take_in_ahead`]). A smaller one is read at its keep.
+const AHEAD: u64 = 1 << 20;
+
+/// The end of a unit that made its outputs, which an event says.
+fn ended(event: &Event) -> Option<&Ran> {
+    match event {
+        Event::Ran(ran) | Event::Watched(ran, ..) if ran.ended == Ended::Done => Some(ran),
+        _ => None,
+    }
 }
 
 /// What the next run does with a unit that ran in this one and stays as it ended, though something is wrong with its record.
@@ -658,6 +672,7 @@ impl<'a> Engine<'a> {
             struck: BTreeSet::new(),
             raced: HashMap::new(),
             read_in_run,
+            said: VecDeque::new(),
         })
     }
 
@@ -3983,12 +3998,45 @@ impl<'a> Engine<'a> {
         outputs.collect()
     }
 
-    /// Waits for the next thing that the plug-in says of the units that run. `None` where it says nothing until then.
+    /// Waits for the next thing that the plug-in says of the units that run. `None` where it says nothing until then. Where a
+    /// unit ended, it takes all else that the plug-in said by then, which it hears after it in its order, and reads the output
+    /// files of these ends at the same time ([`Engine::take_in_ahead`]).
     pub fn event(&mut self, until: Option<Instant>) -> Result<Option<Heard>> {
+        if let Some(event) = self.said.pop_front() {
+            return self.hear(event).map(Some);
+        }
         let plugin = self.plugin.as_deref_mut().ok_or_else(|| Error::new("there is no plug-in to wait for"))?;
-        match plugin.event(until)? {
-            Some(event) => self.hear(event).map(Some),
-            None => Ok(None),
+        let Some(event) = plugin.event(until)? else { return Ok(None) };
+        if ended(&event).is_some() {
+            while let Some(more) = plugin.event(Some(Instant::now()))? {
+                self.said.push_back(more);
+            }
+            self.take_in_ahead(std::iter::once(&event).chain(&self.said));
+        }
+        self.hear(event).map(Some)
+    }
+
+    /// Reads into the store at the same time the output files of [`AHEAD`] or more of the units that ended in these events,
+    /// where there are two or more: the keep of each takes what its read found, at its own point and in its own order
+    /// ([`Store::take_in_ahead`]). A file that two outputs name, a smaller one and one in a directory are read at their keep.
+    fn take_in_ahead<'e>(&self, events: impl Iterator<Item = &'e Event>) {
+        let places = self.world.places();
+        let mut named: HashMap<PathBuf, usize> = HashMap::new();
+        for ran in events.filter_map(ended) {
+            for output in ran.outputs.values() {
+                if let Output::Path(path) = output
+                    && places.is_below(path)
+                    && let Some(at) = places.at(path)
+                {
+                    *named.entry(at).or_default() += 1;
+                }
+            }
+        }
+        let is_large = |at: &Path| fs::symlink_metadata(at).is_ok_and(|there| there.is_file() && there.len() >= AHEAD);
+        let files: Vec<PathBuf> =
+            named.into_iter().filter(|(at, count)| *count == 1 && is_large(at)).map(|(at, _)| at).collect();
+        if files.len() > 1 {
+            self.store.take_in_ahead(files, &places.search());
         }
     }
 

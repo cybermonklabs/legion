@@ -2516,6 +2516,40 @@ pub fn take_in(path: &Path, to: &Path, see: &mut (dyn FnMut(&[u8]) + Send)) -> i
     })
 }
 
+/// What [`take_in_all`] gives for one file: its digest, whether somebody had it open for writing, and the places that its bytes
+/// name.
+pub type TakenIn = io::Result<(String, bool, BTreeSet<String>)>;
+
+/// [`take_in`] for each of these files, each to its own `to`, at the same time: on as many threads as this process has cores,
+/// and eight at most. Each thread reads in the way of the thread that asks ([`crate::apart::opens`]), with a companion of its
+/// own, and looks for the places with a copy of `search`. Gives what each one found, in their order; an error of one is its
+/// own.
+pub fn take_in_all(files: &[(PathBuf, PathBuf)], search: &crate::place::Search) -> Vec<TakenIn> {
+    let opens = crate::apart::opens();
+    let threads = std::thread::available_parallelism().map_or(1, usize::from).min(8).min(files.len());
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let found: Vec<Mutex<Option<TakenIn>>> = files.iter().map(|_| Mutex::new(None)).collect();
+    let read = || {
+        crate::apart::set(opens);
+        loop {
+            let number = next.fetch_add(1, Ordering::Relaxed);
+            let Some((path, to)) = files.get(number) else { break };
+            let mut search = search.clone();
+            search.begin();
+            let taken = take_in(path, to, &mut |part| search.part(part));
+            let taken = taken.map(|(digest, is_written_to)| (digest, is_written_to, search.found()));
+            *found[number].lock().unwrap_or_else(PoisonError::into_inner) = Some(taken);
+        }
+    };
+    std::thread::scope(|scope| {
+        let running: Vec<_> = (0..threads).map(|_| scope.spawn(read)).collect();
+        // A thread that panicked leaves its file without an answer, which says so below.
+        running.into_iter().for_each(|one| drop(one.join()));
+    });
+    let lost = || Err(io::Error::other("the thread that read it ended"));
+    found.into_iter().map(|one| one.into_inner().unwrap_or_else(PoisonError::into_inner).unwrap_or_else(lost)).collect()
+}
+
 fn copy_from(mut from: File, to: Option<&Path>, see: &mut (dyn FnMut(&[u8]) + Send)) -> io::Result<String> {
     thread_local! {
         /// Most files are small, and to have so much memory anew for each costs more than to read it.

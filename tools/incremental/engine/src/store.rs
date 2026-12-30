@@ -251,6 +251,9 @@ pub struct Store {
     checked: RefCell<HashSet<String>>,
     used: RefCell<BTreeSet<String>>,
     written_to: RefCell<Vec<PathBuf>>,
+    /// The output files read ahead of their keep ([`Store::take_in_ahead`]), by their paths: the copy in `scratch/`, and what the
+    /// read found.
+    ahead: RefCell<HashMap<PathBuf, (PathBuf, world::TakenIn)>>,
     /// What [`Store::most_runs`] found.
     runs: Cell<Option<usize>>,
     /// The questions and notes of all that was read.
@@ -282,6 +285,13 @@ pub struct Packed {
     pub withdrawn: Option<String>,
     /// Why no record of this store may be used, where that is so.
     pub off: Option<String>,
+}
+
+/// What was read ahead and that nobody took ([`Store::take_in_ahead`]) leaves nothing in `scratch/`.
+impl Drop for Store {
+    fn drop(&mut self) {
+        self.forget_ahead();
+    }
 }
 
 impl Store {
@@ -324,6 +334,7 @@ impl Store {
             of_before: HashSet::new(),
             checked: RefCell::default(),
             written_to: RefCell::default(),
+            ahead: RefCell::default(),
             used: RefCell::default(),
             runs: Cell::default(),
             facts: Facts::default(),
@@ -357,6 +368,7 @@ impl Store {
         }
         self.used.get_mut().clear();
         self.written_to.get_mut().clear();
+        self.forget_ahead();
         self.checked.get_mut().clear();
         *self.withdrawn.get_mut() = Rc::default();
         self.runs.set(None);
@@ -1106,11 +1118,21 @@ impl Store {
     }
 
     fn put_object(&self, object: Object, search: &mut Search) -> io::Result<String> {
-        let scratch = self.scratch();
+        let mut scratch = self.scratch();
         let digest = match object {
             Object::File(path) => {
                 search.begin();
-                let (digest, is_written_to) = world::take_in(path, &scratch, &mut |part| search.part(part))?;
+                // What was read ahead counts here, where it would be read, and in its place: it is read once.
+                let ahead = self.ahead.borrow_mut().remove(path);
+                let (digest, is_written_to) = match ahead {
+                    Some((copy, taken)) => {
+                        scratch = copy;
+                        let (digest, is_written_to, found) = taken.inspect_err(|_| drop(fs::remove_file(&scratch)))?;
+                        search.also(found);
+                        (digest, is_written_to)
+                    }
+                    None => world::take_in(path, &scratch, &mut |part| search.part(part))?,
+                };
                 if is_written_to {
                     self.written_to.borrow_mut().push(path.to_owned());
                 }
@@ -1124,6 +1146,24 @@ impl Store {
         };
         fs::rename(&scratch, self.object(&digest))?;
         Ok(digest)
+    }
+
+    /// Reads these output files into `scratch/` at the same time ([`world::take_in_all`]), ahead of their keeps: [`Store::put`]
+    /// of each takes what its read found, in place of a read, at its own point and in its own order. What no keep took from an
+    /// earlier time goes first.
+    pub fn take_in_ahead(&self, paths: Vec<PathBuf>, search: &Search) {
+        self.forget_ahead();
+        let files: Vec<(PathBuf, PathBuf)> = paths.into_iter().map(|path| (path, self.scratch())).collect();
+        let taken = world::take_in_all(&files, search);
+        let mut ahead = self.ahead.borrow_mut();
+        ahead.extend(files.into_iter().zip(taken).map(|((path, copy), taken)| (path, (copy, taken))));
+    }
+
+    /// Takes away what was read ahead and that no keep took, with its copy.
+    fn forget_ahead(&self) {
+        for (_, (copy, _)) in self.ahead.borrow_mut().drain() {
+            drop(fs::remove_file(copy));
+        }
     }
 
     /// Puts this content at a path, in place of what is there. False where the store does not have all of it as it was;

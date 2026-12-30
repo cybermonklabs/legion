@@ -168,6 +168,7 @@ impl Places {
 }
 
 /// Finds which places some bytes name. They can come in parts.
+#[derive(Clone)]
 pub struct Search {
     texts: Vec<(String, Vec<u8>)>,
     found: BTreeSet<String>,
@@ -214,6 +215,11 @@ impl Search {
     /// The places that were named.
     pub fn found(self) -> BTreeSet<String> {
         self.found
+    }
+
+    /// Takes these places as named, as a search of other bytes found them ([`crate::world::take_in_all`]).
+    pub fn also(&mut self, found: BTreeSet<String>) {
+        self.found.extend(found);
     }
 }
 

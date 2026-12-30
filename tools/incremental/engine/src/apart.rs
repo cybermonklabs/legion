@@ -84,6 +84,11 @@ pub fn set(opens: Opens) {
     OPENS.set(opens);
 }
 
+/// How this thread reads files ([`set`]): a thread that reads for it reads so too.
+pub fn opens() -> Opens {
+    OPENS.get()
+}
+
 /// Runs `read`, which opens the file at `path`, reads it and closes it, so that no lock of the host is lost by it. Nothing
 /// that it opened may outlive it. Fails with [`ErrorKind::ResourceBusy`], and says why, where only a loss would be left.
 pub fn apart<T: Send>(path: &Path, read: impl FnOnce() -> io::Result<T> + Send) -> io::Result<T> {
