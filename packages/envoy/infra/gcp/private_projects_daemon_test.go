@@ -1,6 +1,7 @@
 package gcp_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -27,10 +28,16 @@ func deployedDaemonUser(t *testing.T) gcp.NATSUserArgs {
 	}
 	protected, err := natsgrant.NewProtectedConsumers([]string{"EXAMPLE", "OTHER2"}, []string{"envoy-hub"})
 	require.NoError(t, err)
+	deny := protected.Deny(natsgrant.Permissions{Publish: publish}, natsgrant.DaemonOwner()).PublishDeny
+	whole := len(deny)
+	deny = slices.DeleteFunc(deny, func(entry string) bool {
+		return strings.Contains(entry, ".listener-ci-repairs") || strings.Contains(entry, ".catchup-retirements")
+	})
+	require.Less(t, len(deny), whole, "the deployed user's list leaves two readers' denies out")
 	return gcp.NATSUserArgs{Name: "example-daemons", NKey: keyA, Permissions: &gcp.PermissionsArgs{
 		Publish: nats.RulesArgs{
 			Allow: publish,
-			Deny:  protected.Deny(natsgrant.Permissions{Publish: publish}, natsgrant.DaemonOwner()).PublishDeny,
+			Deny:  deny,
 		},
 		Subscribe: nats.RulesArgs{Allow: []string{
 			"notifications.envoy.exceptions.notifications.role.>",
@@ -57,6 +64,7 @@ func TestPrivateProjectsDaemonStandsInTheClusteredHubsFile(t *testing.T) {
 	require.Equal(t, "example-auth", users[0].Name)
 	require.Equal(t, "example-daemons", users[1].Name)
 	require.Equal(t, deployedDaemonUser(t).Permissions.Publish.Allow, users[1].Publish.Allow)
+	require.Equal(t, deployedDaemonUser(t).Permissions.Publish.Deny, users[1].Publish.Deny)
 	require.Equal(t, deployedDaemonUser(t).Permissions.Subscribe.Allow, users[1].Subscribe.Allow)
 
 	args := privateHubWithDaemons(t)
