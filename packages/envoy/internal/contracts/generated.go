@@ -92,12 +92,12 @@ func ControllerRoleToken(project string) string {
 }
 
 // MessageNotSentPrefix opens the error of the 503 POST /v1/messages/send and POST
-// /v1/messages/publish answer for a message the bus refused before it sent anything, because the
-// deployed stream does not capture a topic this build stores (bus.ErrSubjectNotDeployed): nothing
-// was stored, and the same message may be sent again once the stream captures the topic. Generated
-// from MESSAGE_NOT_SENT_PREFIX in packages/contracts, which envoy-client's transport reads to tell
-// this answer from a 5xx after which the message may have been stored, so the listener and the
-// client cannot word it apart.
+// /v1/messages/publish answer for a message that was refused before anything was sent: the deployed
+// stream does not capture a topic this build stores (bus.ErrSubjectNotDeployed), or the listener is
+// at the end of its stop. Nothing was stored, and the same message may be sent again once the stream
+// captures the topic or a listener runs. Generated from MESSAGE_NOT_SENT_PREFIX in
+// packages/contracts, which envoy-client's transport reads to tell this answer from a 5xx after which
+// the message may have been stored, so the listener and the client cannot word it apart.
 const MessageNotSentPrefix = "envoy: the message was not sent, and may be sent again later"
 
 // DeliveryDuplicateWindow is how long a repeated delivery is recognised as a duplicate, by the
@@ -259,9 +259,8 @@ const SearchDegradedMeaningTimeout = "meaning_timeout"
 
 // SearchDegradedIndexesBuilding marks the answer of a search of the present that ran while a
 // search index it reads was missing or still being built: it answered from the indexes that were
-// built, or, in a process that moves its database to BM25, from the built-in read (the api package's
-// searchRead); runSearch marks the answer. An answer already marked for its meaning half keeps
-// that mark. Generated from SEARCH_DEGRADED_INDEXES_BUILDING.
+// built; runSearch marks the answer. An answer already marked for its meaning half keeps that
+// mark. Generated from SEARCH_DEGRADED_INDEXES_BUILDING.
 const SearchDegradedIndexesBuilding = "indexes_building"
 
 // SearchOperatorPhrase, SearchOperatorOr and SearchOperatorExclude are the operator forms
@@ -469,8 +468,8 @@ const DispatchEventBodyMax = 32000
 
 // DispatchEventTypes is every event type Dispatch writes to its log, sorted: the members of the
 // DispatchEvent union. Generated from DISPATCH_EVENT_TYPES in packages/contracts, which the
-// TypeScript compiler holds to that union, so a Go reader that sorts every type, as the keyword
-// fill's inventory test (internal/dispatch/textversions) does, learns of a new type from it.
+// TypeScript compiler holds to that union, so a Go reader of every type learns of a new type from
+// it.
 var DispatchEventTypes = []string{
 	"access_group.changed",
 	"architecture.sync_failed",
@@ -765,6 +764,22 @@ const StepTaskRule = "lowercase letters, digits and hyphens, starting with a let
 // Dispatch route, reader and writer of a commit to them, so client and server cannot drift.
 const CommitIDPattern = "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
 const CommitIDRule = "40 lowercase hex characters, or 64 for a SHA-256 repository"
+
+// CommitIDSHA1 and CommitIDSHA256 are git's names of the object formats that name a commit in SHA-1
+// and in SHA-256. Generated from COMMIT_ID_SHA1 and COMMIT_ID_SHA256 in packages/contracts.
+const CommitIDSHA1 = "sha1"
+const CommitIDSHA256 = "sha256"
+
+// CommitIDFormats holds each object format that CommitIDPattern takes, by git's name of it and the
+// count of hexadecimal digits in its ids. Generated from COMMIT_ID_FORMATS in packages/contracts,
+// from which CommitIDPattern and CommitIDRule are made too.
+var CommitIDFormats = []struct {
+	Name      string
+	HexLength int
+}{
+	{"sha1", 40},
+	{"sha256", 64},
+}
 
 // ProjectNameMax is the longest project name, in UTF-16 units, that POST /api/v1/projects
 // accepts. Generated from PROJECT_NAME_MAX in packages/contracts so the server's refusal, the
@@ -1106,6 +1121,23 @@ const BusUnansweredPrefix = "envoy: the message bus did not answer"
 // packages/contracts so the server's check and the page's header cannot drift apart.
 const DispatchLoginHeader = "Dispatch-Login"
 const DispatchLoginChanged = "LOGIN_CHANGED"
+
+// LegionEpochHeader is the request header that names a Legion daemon write's project and epoch
+// (<project>/<epoch>), which Dispatch compares with the project's fence; a daemon write without it
+// is at epoch 0. The codes beside it are the fence's refusals a client can act on: StaleEpochCode,
+// a write below the fence or with no header above 0; EpochNotRaisedCode, a write above the fence;
+// FenceBusyCode and FenceNotCheckedCode, a raise of the fence, answered with a Retry-After. Beside
+// them, RoleHoldersChangedCode refuses a write of an issue's role-holder set whose
+// expected_revision is not the stored set's, once its epoch passed the fence's first check. Generated from LEGION_EPOCH_HEADER and the *_CODE constants beside it in
+// packages/contracts, so the server's answers and every client's reading of them cannot drift apart.
+const (
+	LegionEpochHeader      = "Legion-Epoch"
+	StaleEpochCode         = "STALE_EPOCH"
+	EpochNotRaisedCode     = "EPOCH_NOT_RAISED"
+	FenceBusyCode          = "FENCE_BUSY"
+	FenceNotCheckedCode    = "FENCE_NOT_CHECKED"
+	RoleHoldersChangedCode = "ROLE_HOLDERS_CHANGED"
+)
 
 // DispatchAsksHeader is the request header a reader of the text routes (and /api/v2 artifact reads
 // with include=text) sends, as Dispatch-Asks: 1, to say that it reads their asks member and should

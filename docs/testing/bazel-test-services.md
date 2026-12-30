@@ -44,6 +44,8 @@ bash .github/actions/setup-bazel/sandbox-rc.sh > "$sandbox_rc" &&
 
 One canary asks for a separate network namespace; the other checks that the default gives it one.
 Both also check that the runner's sockets are unreachable.
+The committed hosts file names no runner, so the options also give each sandboxed action the hostname `localhost`, which that file maps to loopback addresses, and both canaries check that the hostname is mapped so.
+Without that name, a lookup of the runner's hostname goes to a nameserver that no action in a network namespace of its own reaches, and the musl resolver of Bazel's Alpine git waits out a 5-second timeout each time git, with no identity configured, looks the hostname up for a default identity, as it does to write a reflog entry.
 CI adds its sandbox policy digest to the test environment, and both canaries declare `.bazelrc` because it sets the default network policy.
 A sandboxed service owner carries `block-network`, or `requires-network` where it is `requires-docker`, and reuses results like any other test unless its target is tagged `external`, `local`, or `requires-network` without `requires-docker`: a sandbox exit keeps it `external`, which `cacheable` lifts only for `local`.
 Outside the `requires-docker` exception, targets using `no-sandbox`, `requires-network` or `local` are also external by default.

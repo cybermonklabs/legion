@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7180
 package main
 
 import (
@@ -20,6 +19,7 @@ import (
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/roles"
@@ -51,6 +51,7 @@ type bootConfig struct {
 	VerdictAppID                  string
 	RedeliveryHook                string
 	ClosePullRequests             bool
+	SessionCopyForm               subjectnames.SessionCopyForm
 	MergeWindowRepos              []string
 	MergeWindowWorkerURL          string
 	MergeWindowContentsTokens     githubapp.RepositoryTokenSource
@@ -75,7 +76,6 @@ type bootConfig struct {
 	NATSCredential                natscred.Credential
 	NATSReplicas                  int
 	MachineID                     string
-	BlockIndexTestWake            bool
 	SettleDelay                   time.Duration
 	SettlementResumePeriod        time.Duration
 	StreamKeepPeriod              time.Duration
@@ -87,7 +87,6 @@ type bootConfig struct {
 	CredentialCheck               time.Duration
 	ListenerTakeoverWindow        time.Duration
 	DefineBound                   time.Duration
-	GoingFrozenSearch             *core.GoingFrozenSearch
 	HorizonStallAfter             time.Duration
 	HorizonWarnEvery              time.Duration
 	EditNoticeQuiet               time.Duration
@@ -115,6 +114,14 @@ type bootConfig struct {
 	SearchFillShortHold           bool
 	SearchIndexBackground         bool
 	SearchIndexRetry              time.Duration
+	LargeTableBytes               int64
+	SmallIndexBuildBudget         time.Duration
+	ExtraMigrations               string
+	IndexBuildJobOff              bool
+	RetiredIndexes                []string
+	IndexBuildRetry               time.Duration
+	IndexBuildOverdue             time.Duration
+	IndexBuildOverdueEvery        time.Duration
 	HTTPDrain                     time.Duration
 	ShutdownProbe                 time.Duration
 	SearchFillReleaseTimeout      time.Duration
@@ -127,6 +134,8 @@ type bootConfig struct {
 	PoolBudget                    int
 	PoolIdle                      time.Duration
 	MigrateWaitOnce               bool
+
+	MergeWindowRunningHolderLimits mergewindow.RunningHolderLimits
 	// kept for one release: decisions-step
 	HoldDecisionsStep bool
 	// kept for one release: decisions-step
@@ -175,6 +184,7 @@ type bootConfig struct {
 	EnvoyCallDeadline         clock.Deadline
 	RoleHolderWindows         roles.Windows
 	SearchFillOff             bool
+	TextFillPauseBackends     int
 	TextTreeFillOff           bool
 	VersionPassOff            bool
 	SearchHedgeAfter          time.Duration

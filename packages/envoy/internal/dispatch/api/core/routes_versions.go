@@ -7,7 +7,9 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type Versions int
@@ -54,12 +56,6 @@ func DeletedFor(method, target string, bindings ...string) Successor {
 func (next Successor) WhenNone(pattern string) Successor {
 	next.None = pattern
 	return next
-}
-
-func TestHookV2Pattern(pattern string) string {
-	rest := strings.TrimPrefix(pattern, "/api/v1")
-	rest = strings.Replace(rest, "/_test", "", 1)
-	return "/api/v2/_test" + rest
 }
 
 type ResourceKind string
@@ -205,6 +201,7 @@ type RouteRow struct {
 	Pattern      string
 	Caller       CallerRule
 	Sight        SightClassForAPI
+	OwnerRules   []store.OwnerRule
 	Description  string
 	Handler      http.HandlerFunc
 	VariesOnAsks bool
@@ -218,11 +215,12 @@ type RouteRow struct {
 	Position     PositionFieldForAPI
 	CrossProject bool
 
-	Query    any
-	Body     RequestBodyForAPI
-	Shape    RouteShape
-	Refusals []apicode.Refusal
-	List     ListBoundsForAPI
+	Query       any
+	Body        RequestBodyForAPI
+	Shape       RouteShape
+	Refusals    []apicode.Refusal
+	RefusalForm RefusalForm
+	List        ListBoundsForAPI
 
 	Authorities             []AuthorityRuleForAPI
 	CreatesCredential       bool
@@ -276,7 +274,6 @@ type RouteRow struct {
 	AbsentFields           []asof.AbsentField
 	Freshness              Freshness
 	Deadline               Deadline
-	DecisionBlockExempt    string
 	GoingExempt            string
 }
 
@@ -320,6 +317,9 @@ func (route ApiRoute) ShapeForAPI() RouteShape {
 	}
 	if !route.Columns {
 		return shape
+	}
+	if route.RefusalFormForAPI() == apirefusal.V2Problem && slices.ContainsFunc(route.Refusals, func(refusal apicode.Refusal) bool { return refusal.Code == apicode.ArtifactDeleted }) {
+		shape.Refusals = append(slices.Clone(shape.Refusals), RouteAnswer{Status: apicode.ArtifactDeleted.Status(), Body: ArtifactDeletedBody{}})
 	}
 	shape.Params = route.Query
 	switch route.Body.Kind {
