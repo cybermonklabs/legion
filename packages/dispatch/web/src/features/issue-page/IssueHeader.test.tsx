@@ -2929,34 +2929,32 @@ test("a key held down on the pin pins the issue once and leaves the focus on Iss
   }
 });
 
-test("an action of Issue actions takes the keys of a button: Space as it is released, and Enter without Ctrl, Alt or Cmd", async () => {
-  const user = userEvent.setup();
-  const restore = stubHeader(issue);
-  const saved = { dismissed: [], last_read_seq: 0, pinned: true, seq: 1 };
-  const putIssueState = spyOn(api, "putIssueState").mockResolvedValue(saved);
-  const view = renderHeader();
+test.each([CONTROL_LABELS.pin_issue, CONTROL_LABELS.close_issue, CONTROL_LABELS.set_parent])(
+  "typing %s in Issue actions goes to that action and presses nothing",
+  async (name) => {
+    const user = userEvent.setup();
+    const restore = stubHeader(issue);
+    const putIssueState = spyOn(api, "putIssueState");
+    const patchIssue = answerIssuePatches();
+    const view = renderHeader();
 
-  try {
-    const { control, first } = await openIssueActionsByKey(user);
-    for (const modifier of ["Control", "Alt", "Meta"]) {
-      await user.keyboard(`{${modifier}>}{Enter}{/${modifier}}`);
-      expect(putIssueState, `${modifier}+Enter`).not.toHaveBeenCalled();
-      expect(first, `${modifier}+Enter`).toHaveFocus();
+    try {
+      const { control, menu } = await openIssueActionsByKey(user);
+      await user.keyboard(name);
+      await afterFrameAndTasks();
+      expect(within(menu).getByRole("menuitem", { name })).toHaveFocus();
+      expect(control).toHaveAttribute("aria-expanded", "true");
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(putIssueState).not.toHaveBeenCalled();
+      expect(patchIssue).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+      putIssueState.mockRestore();
+      patchIssue.mockRestore();
+      restore();
     }
-    await user.keyboard("[Space>4]");
-    expect(putIssueState, "Space is still down").not.toHaveBeenCalled();
-    expect(control).toHaveAttribute("aria-expanded", "true");
-    await user.keyboard("[/Space]");
-    await waitFor(() => expect(control).toHaveFocus());
-    await afterFrameAndTasks();
-    expect(putIssueState).toHaveBeenCalledTimes(1);
-    expect(control, "Space opened the menu again").toHaveAttribute("aria-expanded", "false");
-  } finally {
-    view.unmount();
-    putIssueState.mockRestore();
-    restore();
   }
-});
+);
 
 test("on a closed issue the parent's action is refused and says why", async () => {
   const user = userEvent.setup();

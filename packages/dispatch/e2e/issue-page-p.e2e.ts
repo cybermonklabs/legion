@@ -2124,7 +2124,10 @@ for (const words of [CONTROL_LABELS.edit_parent, CONTROL_LABELS.set_parent]) {
           await expectHeaderDrawn(page);
           await expectOpeningLanded(page);
           if (stood === "open") await openDetails(page);
-          else if (await details(page).isVisible()) await closeDetails(page);
+          else await closeDetails(page);
+          await expect(details(page), `Details is not ${stood} ${at}`).toBeVisible({
+            visible: stood === "open",
+          });
           const action = actionsMenu(page).getByRole("menuitem", { exact: true, name: words });
           if (hand === "keys") {
             await actionsControl(page).focus();
@@ -2142,7 +2145,9 @@ for (const words of [CONTROL_LABELS.edit_parent, CONTROL_LABELS.set_parent]) {
           await expect
             .soft(field, `the caret is not in the parent's field ${at}`)
             .toBeFocused({ timeout: 5_000 });
-          if (await field.isVisible()) await expect(field).toHaveValue(parent);
+          await expect.soft(field, `the field has another value ${at}`).toHaveValue(parent, {
+            timeout: 5_000,
+          });
         }
       }
     });
