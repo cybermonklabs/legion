@@ -41,6 +41,7 @@ type copyTableRule struct {
 	MetaTextCols      []string
 	KeptCols          map[string]copyKeptField
 	RepoCols          []string
+	BranchCols        map[string]string
 	ValueTuplesOf     string
 	VectorCols        []string
 	ReplicaWhere      string
@@ -889,6 +890,7 @@ var copyRules = map[string]copyTableRule{
 	"merge_window_repositories": {
 		Table:        copyRuleGlobal,
 		RepoCols:     []string{"repo"},
+		BranchCols:   map[string]string{"default_branch": "repo"},
 		IDCols:       []string{"default_branch", "base_sha", "mergeable_unknown_base"},
 		MetaTextCols: []string{"required_checks", "required_check_apps"},
 		Why:          "merge-window repository state, read by the merge window",
@@ -3123,11 +3125,12 @@ var copyRules = map[string]copyTableRule{
 		Why:      "the next read time of each repository's default branch, shared with its pull requests",
 	},
 	"repository_default_branches": {
-		Table:    copyRuleGlobal,
-		RepoCols: []string{"repo"},
-		IDCols:   []string{"default_branch"},
-		PKCols:   []string{"repo"},
-		Why:      "the observed default branch of each repository, shared with its pull requests",
+		Table:      copyRuleGlobal,
+		RepoCols:   []string{"repo"},
+		BranchCols: map[string]string{"default_branch": "repo"},
+		IDCols:     []string{"default_branch"},
+		PKCols:     []string{"repo"},
+		Why:        "the observed default branch of each repository, shared with its pull requests",
 	},
 	"workflow_merge_inclusions": {
 		Table:    copyRuleReplicate,
@@ -3209,14 +3212,16 @@ var copyRules = map[string]copyTableRule{
 			"(record_launch_team_lifecycle), and child_issue stay issue keys in a private attempt, and each replica's name its own issues",
 	},
 	"workflow_task_carried_heads": {
-		Table:       copyRuleReplicate,
-		IssueKeyCol: "issue_key",
-		KeyCols:     []string{"issue_key"},
-		UUIDCols:    []string{"receipt_id"},
-		RepoCols:    []string{"repository"},
-		IDCols:      []string{"base_ref", "base_sha", "head_sha", "joined_scopes", "landed_sha", "joined_approvals"},
-		PKCols:      []string{"issue_key", "repository", "pull_request", "base_ref", "head_sha", "receipt_id", "base_sha"},
-		Why:         "each issue's carried delivery proof, naming its replica's receipt and shared repository heads",
+		Table:        copyRuleReplicate,
+		IssueKeyCol:  "issue_key",
+		KeyCols:      []string{"issue_key"},
+		UUIDCols:     []string{"receipt_id"},
+		RepoCols:     []string{"repository"},
+		BranchCols:   map[string]string{"base_ref": "repository"},
+		MetaTextCols: []string{"base_ref"},
+		IDCols:       []string{"base_sha", "head_sha", "joined_scopes", "landed_sha", "joined_approvals"},
+		PKCols:       []string{"issue_key", "repository", "pull_request", "base_ref", "head_sha", "receipt_id", "base_sha"},
+		Why:          "each issue's carried delivery proof, naming its replica's receipt and shared repository heads; every replica keeps base_ref, the shared repository's branch, as the pull request it carries does",
 	},
 	"workflow_task_ci_failures": {
 		Table:       copyRuleReplicate,
@@ -3224,7 +3229,8 @@ var copyRules = map[string]copyTableRule{
 		KeyCols:     []string{"issue_key"},
 		UUIDCols:    []string{"source", "fix", "round"},
 		RepoCols:    []string{"repo"},
-		IDCols:      []string{"head", "check_id", "ci_result_id", "log_url", "job_name"},
+		IDCols:      []string{"head", "check_id", "ci_result_id", "log_url"},
+		TextCols:    []string{"job_name"},
 		PKCols:      []string{"issue_key", "source", "repo", "head", "check_id"},
 		Why:         "each recorded CI failure binds its replica's source and fix attempts to their failure round",
 	},
@@ -3276,17 +3282,19 @@ var copyRules = map[string]copyTableRule{
 		IssueKeyCol: "issue_key",
 		KeyCols:     []string{"issue_key"},
 		RepoCols:    []string{"repo"},
+		BranchCols:  map[string]string{"original_branch": "repo"},
 		IDCols:      []string{"task_key", "original_author"},
 		TextCols:    []string{"original_branch"},
 		PKCols:      []string{"repo", "number"},
-		Why:         "the single original task associated with each shared pull request, kept beside its source issue",
+		Why:         "the single original task associated with each shared pull request, kept beside its source issue; the key allows one task for a pull request, so a replica's task cannot bind it",
 	},
 	"workflow_task_readiness_base_tips": {
-		Table:    copyRuleGlobal,
-		RepoCols: []string{"repo"},
-		IDCols:   []string{"base_ref", "sha"},
-		PKCols:   []string{"repo", "base_ref"},
-		Why:      "the latest observed base tip of each shared repository branch",
+		Table:      copyRuleGlobal,
+		RepoCols:   []string{"repo"},
+		BranchCols: map[string]string{"base_ref": "repo"},
+		IDCols:     []string{"base_ref", "sha"},
+		PKCols:     []string{"repo", "base_ref"},
+		Why:        "the latest observed base tip of each shared repository branch",
 	},
 	"workflow_task_readiness_repositories": {
 		Table:    copyRuleGlobal,
