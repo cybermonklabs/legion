@@ -49,8 +49,7 @@ func readMergeProofSources(path string) ([]mergeProofSource, error) {
 	for i, source := range sources {
 		_, name, _ := strings.Cut(source.Repository, "/")
 		if !mergeProofRepositoryName.MatchString(source.Repository) || name == "." || name == ".." || source.RepositoryID == 0 ||
-			!strings.HasPrefix(source.DefaultRef, "refs/heads/") || !proofObjectID(source.WalkFromExclusive) ||
-			strings.ToLower(source.WalkFromExclusive) != source.WalkFromExclusive {
+			!strings.HasPrefix(source.DefaultRef, "refs/heads/") || !proofObjectID(source.WalkFromExclusive) {
 			return nil, fmt.Errorf("invalid staged source binding at position %d", i+1)
 		}
 		key := strings.ToLower(source.Repository)
