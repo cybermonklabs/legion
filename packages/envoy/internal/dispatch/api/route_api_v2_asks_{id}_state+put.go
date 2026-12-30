@@ -63,7 +63,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope:       core.ScopeProjectForAPI, ProjectOf: core.ProjectPathAskForAPI, HidesRow: missingAskV2,
 		IDs: v2AskIDs(),
 		Refusals: core.DocumentRefusals(
-			core.UndeclaredKeyRefusal, core.AskMissingRefusal, core.NotAuthorRefusal, core.IssueClosedRefusal, core.DocumentDeletedRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.AskMissingRefusal, core.NotAuthorRefusal, core.IssueClosedRefusal, core.DocumentDeletedRefusal,
 			core.ValuePastBoundRefusal, askBlockMissingRefusal,
 			apicode.Refusal{Condition: apicode.AskAnsweredBefore, Code: apicode.AskAnswered},
 			apicode.Refusal{Condition: apicode.AnsweredFirstByAnother, Code: apicode.AskClosed},

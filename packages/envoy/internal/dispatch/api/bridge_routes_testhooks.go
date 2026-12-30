@@ -94,6 +94,8 @@ type MarkStaleV2ForTest = markStaleV2
 
 var MaskedBoundaryForTest = maskedBoundary
 
+var MeOfForTest = meOf
+
 func NewBoundaryMaskForTest(f BoundaryMaskFieldsForTest) *boundaryMask {
 	return &boundaryMask{boundary: f.Boundary, w: f.W}
 }
@@ -204,8 +206,6 @@ var ServerPrepareKeyedRequestForTest = (*server).prepareKeyedRequest
 
 type ServerProcessForTest = serverProcess
 
-var ServerReadEventRowsForTest = (*server).ReadEventRows
-
 var ServerReadEventsForTest = (*server).ReadEvents
 
 var ServerReadV2BodyForTest = (*server).readV2Body
@@ -253,3 +253,5 @@ const WorkflowRecordTypesSQLForTest = workflowRecordTypesSQL
 var WorkflowRecordVisibleSQLForTest = workflowRecordVisibleSQL
 
 type WorkflowWaitAcknowledgementForTest = workflowWaitAcknowledgement
+
+var ServerFenceDaemonWritesForTest = (*server).fenceDaemonWrites

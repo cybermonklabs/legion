@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math/rand/v2"
 	"net/http"
 	"reflect"
 	"runtime"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/conversationnodes"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -121,6 +123,15 @@ func (s *Server) visibleLostEdit(r *http.Request, original *docs.ErrEditLost) *d
 	return &filtered
 }
 
+func refuseFullQueue(w http.ResponseWriter, r *http.Request, refusal error) {
+	code, _ := RefusalPair(r, apicode.EditQueueFull)
+	if r != nil {
+		accesslog.NoteOverloadRefusal(r.Context(), code)
+	}
+	w.Header().Set("Retry-After", strconv.Itoa(1+rand.IntN(3)))
+	WriteError(w, r, apicode.EditQueueFull, refusal.Error())
+}
+
 func DeletedPostError(kind refs.ItemKind) *apicode.Refused {
 	return Errorf(apicode.PostDeleted, "this %s is deleted", kind)
 }
@@ -218,6 +229,16 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	if errors.As(err, &formRefusal) {
 		code, status := RefusalPair(r, apicode.SpecForm)
 		WriteJSON(w, status, formRefusal.body(code))
+		return
+	}
+	roomFailed := errors.Is(err, docs.ErrServiceUnavailable)
+	var staleEpoch *legion.StaleEpochError
+	if errors.As(err, &staleEpoch) && (!roomFailed || staleAtOwnEpoch(r, staleEpoch)) {
+		WriteError(w, r, apicode.StaleEpoch, staleEpoch.Error()+"; this write's transaction rolled back")
+		return
+	}
+	if !roomFailed && errors.Is(err, legion.ErrFenceIsolation) {
+		WriteError(w, r, apicode.InternalError, "internal server error")
 		return
 	}
 	var apiErr *apicode.Refused
@@ -341,7 +362,12 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		return
 	}
 	if errors.Is(err, docs.ErrPreconditionBusy) {
-		WriteError(w, r, apicode.EditQueueFull, docs.ErrPreconditionBusy.Error())
+		refuseFullQueue(w, r, docs.ErrPreconditionBusy)
+		return
+	}
+	var turn *store.TurnRefusedError
+	if errors.As(err, &turn) {
+		refuseFullQueue(w, r, turn)
 		return
 	}
 	var answeredAskKept *docs.ErrAnsweredAskKept
@@ -438,6 +464,10 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	}
 	if errors.Is(err, docs.ErrInvalidMarkdown) || errors.Is(err, pmdoc.ErrBlockPointer) {
 		WriteError(w, r, apicode.InvalidMarkdown, err.Error())
+		return
+	}
+	if errors.Is(err, docs.ErrDocumentLive) {
+		WriteError(w, r, apicode.DocumentLive, err.Error())
 		return
 	}
 	if docs.IsTooLarge(err) {

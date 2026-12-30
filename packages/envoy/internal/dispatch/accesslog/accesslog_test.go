@@ -25,6 +25,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -165,10 +167,13 @@ func TestTheLineSumsWhatItsTimingWasGivenFromEveryGoroutine(t *testing.T) {
 				timing.AddPoolWait(1250 * time.Microsecond)
 				timing.AddRosterWait(750 * time.Microsecond)
 				timing.AddHorizonWait(250 * time.Microsecond)
+				timing.AddAccessCheck(500 * time.Microsecond)
 			})
 		}
 		adds.Wait()
 		TimingOf(Detached(r.Context())).AddDatabase(time.Second, 1)
+		TimingOf(Detached(r.Context())).AddAccessCheck(time.Second)
+		TimingOf(context.Background()).AddAccessCheck(time.Second)
 		TimingOf(context.Background()).AddRosterWait(time.Second)
 		TimingOf(context.Background()).AddHorizonWait(time.Second)
 	}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
@@ -176,7 +181,7 @@ func TestTheLineSumsWhatItsTimingWasGivenFromEveryGoroutine(t *testing.T) {
 	if read, want := accesslogtest.Timings(t, got), [4]int64{12, 16, 10, 6}; read != want {
 		t.Fatalf("db_ms, db_calls, db_wait_ms and roster_wait_ms = %v, want %v", read, want)
 	}
-	carries(t, got, "horizon_wait_ms=2")
+	carries(t, got, "horizon_wait_ms=2", "access_check_ms=4", "access_check_ns=4000000")
 }
 
 type unwrapping struct{ http.ResponseWriter }
@@ -233,30 +238,52 @@ func TestARequestItsClientClosedIsLoggedAs499(t *testing.T) {
 	}
 }
 
-func TestClosedByClientIsOnlyTheClientsOwnCancel(t *testing.T) {
+// A 57014 reads as the client's close on a request its client ended, as context.Canceled does,
+// whether it is the answer to the server's cancel of the statement (store's request-abort
+// handler), the statement's own statement_timeout ending it while that cancel is on its way, or
+// a server's wording in another language; on a live request no 57014 does. So does a statement
+// on a connection that handler closed (pgconn.ErrConnClosed), and only on a request its client
+// ended.
+func TestClosedByClientReadsA57014AsTheClientsCloseOnlyOnARequestItsClientEnded(t *testing.T) {
 	if MarkedClosedByClient(context.Background()) {
 		t.Error("MarkedClosedByClient of a context no request made = true, want false")
 	}
+	cancelAnswered := fmt.Errorf("read the store: %w", &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "canceling statement due to user request"})
+	timedOut := fmt.Errorf("read the store: %w", &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "canceling statement due to statement timeout"})
+	worded := fmt.Errorf("read the store: %w", &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "Anweisung wird storniert auf Anfrage des Benutzers"})
+	retired := fmt.Errorf("roll the transaction back: %w", pgconn.ErrConnClosed)
 	for _, test := range []struct {
 		name   string
+		live   bool
 		err    error
 		closed bool
 	}{
-		{"the request's own cancel", fmt.Errorf("read the store: %w", context.Canceled), true},
-		{"a dependency's failure", errors.New("the store answered 500"), false},
+		{"the request's own cancel", false, fmt.Errorf("read the store: %w", context.Canceled), true},
+		{"a dependency's failure", false, errors.New("the store answered 500"), false},
+		{"the database's answer to the server's cancel of a request its client ended", false, cancelAnswered, true},
+		{"the same answer on a live request", true, cancelAnswered, false},
+		{"a statement's own timeout on a live request", true, timedOut, false},
+		{"a statement's own timeout on a request its client ended", false, timedOut, true},
+		{"a cancel's answer worded in another language on a request its client ended", false, worded, true},
+		{"a cancel's answer worded in another language on a live request", true, worded, false},
+		{"a statement on the connection the abort closed, on a request its client ended", false, retired, true},
+		{"a closed connection on a live request", true, retired, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			logged, access := &lockedBuffer{}, capture(t)
 			logtest.SetDefault(t, slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
-			ended, closeClient := context.WithCancel(context.Background())
-			closeClient()
+			request, closeClient := context.WithCancel(context.Background())
+			defer closeClient()
+			if !test.live {
+				closeClient()
+			}
 			closed, before, after, detached := false, false, false, false
 			Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				before = MarkedClosedByClient(r.Context())
 				closed = ClosedByClient(w, test.err)
 				w.WriteHeader(http.StatusBadGateway)
 				after, detached = MarkedClosedByClient(r.Context()), MarkedClosedByClient(Detached(r.Context()))
-			}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(ended))
+			}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(request))
 			want, debug := "status=502", 0
 			if test.closed {
 				want, debug = "status=499", 1
@@ -272,6 +299,60 @@ func TestClosedByClientIsOnlyTheClientsOwnCancel(t *testing.T) {
 			if got := strings.Count(logged.Lines(closedByClientMessage), "\n"); got != debug {
 				t.Errorf("%d debug lines %q, want %d", got, closedByClientMessage, debug)
 			}
+		})
+	}
+}
+
+// The store's request-abort handler marks a request's line closed by its client from pgx's
+// context-watcher goroutine once the client has ended the request mid-statement, so the line
+// reads 499 even when the statement then ends with its result and the handler writes 200. A
+// cancel the handler makes on a live request, a context Detached masks and one that never ends
+// mark nothing.
+func TestMarkClientEndedMarksOnlyARequestItsClientEnded(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		live   bool
+		of     func(r *http.Request) context.Context
+		closed bool
+	}{
+		{"a statement's context of a request its client ended", false, func(r *http.Request) context.Context { return r.Context() }, true},
+		{"a handler's own cancel on a live request", true, func(r *http.Request) context.Context {
+			ctx, cancel := context.WithCancel(r.Context())
+			cancel()
+			return ctx
+		}, false},
+		{"a context Detached masks on a request its client ended", false, func(r *http.Request) context.Context { return Detached(r.Context()) }, false},
+		{"a context that never ends, of a request its client ended", false, func(r *http.Request) context.Context { return context.WithoutCancel(r.Context()) }, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			logged := capture(t)
+			request, closeClient := context.WithCancel(context.Background())
+			defer closeClient()
+			if !test.live {
+				closeClient()
+			}
+			marked := false
+			Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if test.closed {
+					go MarkClientEnded(test.of(r))
+					testwait.Until(t, "the request's line to be marked by its context watcher", func() (bool, bool) {
+						closed := MarkedClosedByClient(r.Context())
+						return closed, closed
+					})
+				} else {
+					MarkClientEnded(test.of(r))
+				}
+				w.WriteHeader(http.StatusOK)
+				marked = MarkedClosedByClient(r.Context())
+			}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(request))
+			want := "status=200"
+			if test.closed {
+				want = "status=499"
+			}
+			if marked != test.closed {
+				t.Errorf("MarkedClosedByClient after the mark = %v, want %v", marked, test.closed)
+			}
+			carries(t, line(t, logged), want)
 		})
 	}
 }
@@ -596,6 +677,14 @@ func TestTheInboxFieldsAreWrittenOnlyOnAPersonsSuccessfulRequestThatSetThem(t *t
 				"dispatch_message_id=message-2", "message_source=" + contracts.DispatchLiveViewMessageSource},
 			requestID: true,
 			want:      "inbox_dismissed=3"},
+		{name: "a person's committed write after its client closed", kind: KindUser, status: http.StatusCreated,
+			note: func(ctx context.Context) {
+				NoteFilePickerUpload(ctx, "artifact-closed", 3)
+				NoteDirectMessage(ctx, "message-closed", true)
+			},
+			closed: true,
+			before: []string{"upload_source=" + contracts.DispatchFilePickerUploadSource, "artifact_id=artifact-closed", "artifact_version=3",
+				"dispatch_message_id=message-closed", "message_source=" + contracts.DispatchLiveViewMessageSource}},
 		{name: "a person's 204, the state and the page alone", kind: KindUser, status: http.StatusNoContent,
 			note: func(ctx context.Context) {
 				NoteInboxState(ctx, InboxStateInbox)
@@ -1336,7 +1425,8 @@ func TestAStreamedAnswersLineHoldsItsFirstByteAndItsHold(t *testing.T) {
 				return abortingStream(fake, func(w http.ResponseWriter, r *http.Request, stream Stream) {
 					stream.Deadline(time.Now().Add(-time.Second))
 					cancel()
-					if MarkClosedByClient(w) || ClosedByClient(w, fmt.Errorf("fetch the next block: %w", context.Canceled)) || MarkedClosedByClient(r.Context()) {
+					if MarkClosedByClient(w) || ClosedByClient(w, fmt.Errorf("fetch the next block: %w", context.Canceled)) ||
+						ClosedByClient(w, fmt.Errorf("fetch the next block: %w", pgconn.ErrConnClosed)) || MarkedClosedByClient(r.Context()) {
 						t.Error("a cancel after the stream's deadline was taken for its client's close")
 					}
 					stream.End(StreamEndDatabase)
@@ -1792,6 +1882,7 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 		{"commit", text},
 	}
 	aborted := append(slices.Clip(every),
+		member{"access_check_ms", number}, member{"access_check_ns", number},
 		member{"read_shape", text}, member{"credential", text}, member{"message_id", text}, member{"envoy_envelope_id", text},
 		member{"envoy_stored_at", text}, member{"plugin_receipt_to_accept_ms", number},
 		member{"search_key", text}, member{"search_shape", text}, member{"search_fallback", text},
@@ -1884,6 +1975,7 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 				NoteCut(r.Context(), CutFromAsOf)
 				TimingOf(r.Context()).AddDatabase(3*time.Millisecond, 2)
 				NoteRefusal(w, "NOT_FOUND")
+				TimingOf(r.Context()).AddAccessCheck(4 * time.Millisecond)
 				_, _ = w.Write([]byte("partial"))
 				panic(http.ErrAbortHandler)
 			}), nil).ServeHTTP(httptest.NewRecorder(), request)

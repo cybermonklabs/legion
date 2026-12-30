@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -134,6 +135,7 @@ func tell(t *testing.T, s Store, rules Rules, r TokenRequest) Told {
 	if err != nil {
 		t.Fatalf("Tell(%+v): %v", r, err)
 	}
+	told.Place = nil
 	return told
 }
 
@@ -325,7 +327,8 @@ func TestWhatIsToldOfALoginIsWhatTheLoginGets(t *testing.T) {
 				connect(t, s, row.login.Session, row.stored)
 			}
 			told, err := s.Stored(t.Context(), row.rules, row.login)
-			if err != nil || told != (Standing{word(row.stored), row.problem, row.refused != ""}) {
+			told.Place = nil
+			if err != nil || told != (Standing{Path: word(row.stored), Problem: row.problem, Refused: row.refused != ""}) {
 				t.Errorf("Stored = %+v, %v; want %s with the problem %q, refused %t", told, err, word(row.stored), row.problem, row.refused != "")
 			}
 			if row.refused != "" {
@@ -393,8 +396,12 @@ func TestAPathThatCannotBeToldRefusesUntilItCanBeRead(t *testing.T) {
 			} else if err == nil {
 				t.Fatalf("Read = %+v, want an error", state)
 			}
-			if changed, refused, err := s.Change(t.Context(), offered, change("example-program", 1, Legacy, Native)); err == nil {
-				t.Fatalf("Change = %+v, refused %+v; want an error", changed, refused)
+			there := change("example-program", 1, Legacy, Native)
+			there.After = newLink()
+			for _, r := range []ChangeRequest{there, forANewLink("example-program", Legacy, there.After)} {
+				if changed, refused, err := s.Change(t.Context(), offered, r); err == nil {
+					t.Fatalf("Change(%+v) = %+v, refused %+v; want an error", r, changed, refused)
+				}
 			}
 			exec(t, s, row.mend)
 			told := tell(t, s, rules, request)
@@ -597,6 +604,63 @@ func TestALegacyPathLapsesAfter31DaysAndANativeOneNever(t *testing.T) {
 	})
 }
 
+func TestWhoeverIsToldThePathIsToldThePlaceOfTheNewestChange(t *testing.T) {
+	const session = "example-session"
+	there, back := change(session, 1, Legacy, Native), change(session, 1, Native, Legacy)
+	asks, actor := TokenRequest{Session: session, Holder: owner, Programs: both}, TokenRequest{Session: session, Holder: owner, Actor: true}
+	kept := func(*testing.T, Store) {}
+	gone := func(t *testing.T, s Store) { exec(t, s, `delete from session_paths`) }
+	lapsed := func(t *testing.T, s Store) { away(t, s, session, "32 days") }
+	restored := func(t *testing.T, s Store) { move(t, s, restoring, restore(session, 5, 5, Native)) }
+	for _, row := range []struct {
+		name    string
+		changes []ChangeRequest
+		then    func(*testing.T, Store)
+		rules   Rules
+		request TokenRequest
+		told    Told
+		stands  string
+		place   *int64
+	}{
+		{"never-moved", nil, kept, offered, asks, Told{Path: Legacy, Place: new(int64(0))}, "legacy", new(int64(0))},
+		{"no-path-yet", nil, gone, offered, asks, Told{Path: Legacy, Place: new(int64(0))}, StoredNone, new(int64(0))},
+		{"moved-there", []ChangeRequest{there}, kept, offered, asks, Told{Path: Native, Place: new(int64(1))}, "native", new(int64(1))},
+		{"moved-there-and-back", []ChangeRequest{there, back}, kept, offered, asks, Told{Path: Legacy, Place: new(int64(2))}, "legacy", new(int64(2))},
+		{"moved-there-and-its-row-is-gone", []ChangeRequest{there}, gone, offered, asks, Told{Path: Native, Place: new(int64(1))}, "native", new(int64(1))},
+		{"moved-there-and-back-and-its-row-lapsed", []ChangeRequest{there, back}, lapsed, offered, asks, Told{Path: Legacy, Place: new(int64(2))}, StoredNone, new(int64(2))},
+		{"restored-with-its-fifth-change-alone", nil, restored, offered, asks, Told{Path: Native, Place: new(int64(5))}, "native", new(int64(5))},
+		{"an-actor-that-is-not-moved", nil, kept, offered, actor, Told{Path: Native, Problem: NotMoved}, "legacy", new(int64(0))},
+		{"an-actor-that-moved-there-and-back", []ChangeRequest{there, back}, kept, offered, actor, Told{Path: Native, Problem: NotMoved}, "legacy", new(int64(2))},
+		{"an-actor-that-moved-there-and-back-where-native-is-not-offered", []ChangeRequest{there, back}, kept, Rules{}, actor, Told{Path: Legacy, Place: new(int64(2))}, "legacy", new(int64(2))},
+		{"a-request-that-says-nothing-of-its-program", []ChangeRequest{there}, kept, offered, TokenRequest{Session: session, Holder: owner}, Told{}, "native", new(int64(1))},
+		{"a-restore", []ChangeRequest{there}, kept, restoring, asks, Told{Problem: TryAgain}, StoredUnknown, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			s := fixture(t)
+			connect(t, s, session, Legacy)
+			for _, r := range row.changes {
+				move(t, s, offered, r)
+			}
+			row.then(t, s)
+			told, err := s.Tell(t.Context(), row.rules, row.request)
+			if err != nil || !reflect.DeepEqual(told, row.told) {
+				t.Errorf("Tell = %+v with the place %s, %v; want %+v with %s", told, shownPlace(told.Place), err, row.told, shownPlace(row.told.Place))
+			}
+			stands, err := s.Stored(t.Context(), row.rules, Login{Session: session})
+			if err != nil || stands.Path != row.stands || !reflect.DeepEqual(stands.Place, row.place) {
+				t.Errorf("Stored = %q with the place %s, %v; want %q with %s", stands.Path, shownPlace(stands.Place), err, row.stands, shownPlace(row.place))
+			}
+		})
+	}
+}
+
+func shownPlace(place *int64) string {
+	if place == nil {
+		return "not known"
+	}
+	return strconv.FormatInt(*place, 10)
+}
+
 func TestTheSweepLeavesEveryPathThatCounts(t *testing.T) {
 	s := fixture(t)
 	for session, path := range map[string]Path{"example-lapsed": Legacy, "example-live": Legacy, "example-native": Native} {
@@ -759,8 +823,11 @@ func TestASuccessorReadsNoPathOfAnotherPersonsSession(t *testing.T) {
 		t.Fatalf("Tell = %+v, want the answer for an unknown name, legacy", told)
 	}
 	request.Holder = owner
-	if told, err := s.Tell(t.Context(), offered, request); err == nil {
-		t.Fatalf("for its own person Tell = %+v, want an error", told)
+	for _, word := range []string{"", "example-later"} {
+		exec(t, s, `update session_paths set path = $1`, word)
+		if told, err := s.Tell(t.Context(), offered, request); err == nil {
+			t.Fatalf("for its own person and the stored word %q Tell = %+v, want an error", word, told)
+		}
 	}
 	alone := request
 	alone.Programs = []Path{Legacy}
@@ -818,7 +885,7 @@ func TestARestoreAdmitsNobodyAndStillLearnsOfEachSession(t *testing.T) {
 		for _, told := range []Told{{}, {Path: Legacy}, {Path: Native}, {Problem: TryAgain}} {
 			refuseLogin(t, s, restoring, Login{Session: row.request.Session, Holder: owner, Told: told, Programs: row.request.Programs, Actor: row.request.Actor}, RefusedTryAgain)
 		}
-		if got, err := s.Stored(t.Context(), restoring, Login{Session: row.request.Session, Told: row.want}); err != nil || got != (Standing{StoredUnknown, TryAgain, false}) {
+		if got, err := s.Stored(t.Context(), restoring, Login{Session: row.request.Session, Told: row.want}); err != nil || got != (Standing{Path: StoredUnknown, Problem: TryAgain}) {
 			t.Fatalf("Stored(%s) = %+v, %v; want %q with try_again", row.request.Session, got, err, StoredUnknown)
 		}
 	}

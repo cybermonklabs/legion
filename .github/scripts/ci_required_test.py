@@ -1,8 +1,10 @@
+import contextlib
 import importlib.util
 import json
 import math
 import os
 import re
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -168,6 +170,11 @@ case "$*" in
                 if [ -f gazelle ]; then printf '\n%s\n' "$(cat gazelle)"; fi
                 ;;
         esac
+        case "$*" in
+            *'//scripts:*'*)
+                if [ -f script_tests ]; then printf '\n%s\n' "$(cat script_tests)"; fi
+                ;;
+        esac
         ;;
     *'kind(".* rule$", $pool)'*) cat present ;;
     *) exit 2 ;;
@@ -253,6 +260,223 @@ if [ "$1" = "${GO_FAIL:-}" ]; then exit 23; fi
 
 
 class RequiredTest(RequiredFixture):
+    def test_guide_paths_match_the_guide_test_inputs(self):
+        guide = runpy.run_path(str(SCRIPT))['is_guide']
+        for path in ('AGENTS.md', 'CONTRIBUTING.md', 'scripts/e2e/README.md', 'docs/testing.md',
+                     'docs/kubernetes.md', 'docs/rollbacks/a.md', 'docs/testing/a.md',
+                     'docs/kubernetes/a.md', 'docs/site/src/content/docs/dispatch/server/a.md',
+                     'scripts/e2e/docs/nested/a.md', 'packages/envoy/AGENTS.md',
+                     'packages/envoy/cmd/dispatch/README.md', 'ARCHITECTURE.md', 'pkg/ARCHITECTURE.md'):
+            self.assertTrue(guide(path, 'scripts'), path)
+        for path in ('README.md', 'pkg/AGENTS.md', 'docs/testing.md.bak', 'docs/testing/sub/a.md',
+                     'docs/testing-other/a.md', 'docs/rollbacks/a.txt', 'pkg/NOT_ARCHITECTURE.md',
+                     'docs/site/src/content/docs/dispatch/client/a.md', 'scripts/e2e/docs-old/a.md'):
+            self.assertFalse(guide(path, 'scripts'), path)
+
+    def test_e2e_docs_glob_stops_at_child_packages_on_both_sides(self):
+        inputs = runpy.run_path(str(SCRIPT))['changed_inputs']
+        directory = 'scripts/e2e/docs/nested'
+        guide = {'bun_test_semantic_line_breaks_guides'}
+        self.write(directory + '/sample.md')
+        parent = self.commit()
+        self.write(directory + '/BUILD.bazel')
+        self.write(directory + '/sample.md', 'moved into child')
+        child = self.commit()
+        self.write(directory + '/sample.md', 'changed in child')
+        changed = self.commit()
+        (self.root / directory / 'BUILD.bazel').unlink()
+        self.write(directory + '/sample.md', 'back in parent')
+        restored = self.commit()
+        with contextlib.chdir(self.root):
+            for base, head, expected in ((parent, child, guide), (child, changed, set()), (changed, restored, guide)):
+                with self.subTest(base=base, head=head):
+                    self.git('checkout', '-q', '--detach', head)
+                    self.assertEqual(expected, inputs(base, head)[-1])
+
+    def test_a_guide_selects_only_its_check_from_scripts_in_required_ci(self):
+        target = '//scripts:bun_test_semantic_line_breaks_guides'
+        self.results(f'source file //scripts:BUILD\nbun_test rule {target}\nbun_test rule //scripts:other',
+                     path='script_tests')
+        self.write('CONTRIBUTING.md')
+        self.base = self.commit()
+        self.write('CONTRIBUTING.md', 'changed')
+        changed = self.commit()
+        self.write('CONTRIBUTING.md')
+        self.write('nested/ARCHITECTURE.md')
+        added = self.commit()
+        (self.root / 'nested/ARCHITECTURE.md').unlink()
+        (self.root / 'CONTRIBUTING.md').rename(self.root / 'README.md')
+        renamed = self.commit()
+        self.write('CONTRIBUTING.md')
+        unrelated = self.commit()
+        root = 'source file //:BUILD.bazel\nsh_test rule //:unit'
+        self.comparison(root)
+        for head in (changed, added, renamed):
+            with self.subTest(head=head):
+                self.git('checkout', '-q', '--detach', head)
+                self.assertEqual(['//:unit', target], self.select(head, root).stdout.splitlines())
+        self.git('checkout', '-q', '--detach', unrelated)
+        self.assertEqual(['//:unit'], self.select(unrelated, root).stdout.splitlines())
+        self.git('checkout', '-q', '--detach', changed)
+        self.assertEqual('', self.select(changed, 'source file //:BUILD.bazel', mode=('larger',)).stdout)
+
+    def test_design_rules_and_the_biome_pin_select_the_real_config_test(self):
+        inputs = runpy.run_path(str(SCRIPT))['changed_inputs']
+        with contextlib.chdir(self.root):
+            for path in ('bun.lock', 'scripts/package.json',
+                         'scripts/biome-design/native-control.grit', 'scripts/biome-design/extra/rule.grit',
+                         'scripts/check-biome-design.sh'):
+                with self.subTest(path=path):
+                    self.write(path)
+                    head = self.commit()
+                    self.assertEqual({'check_biome_design_test'}, inputs(self.base, head)[-1])
+                    self.base = head
+
+    def test_design_lint_runs_for_ignore_and_config_changes(self):
+        inputs = runpy.run_path(str(SCRIPT))['changed_inputs']
+        with contextlib.chdir(self.root):
+            for path in ('biome.design.jsonc', '.gitignore', 'packages/dispatch/web/src/.gitignore',
+                         'packages/proof-editor/src/ui/biome.jsonc', 'packages/dispatch/web/src/biome.json',
+                         'packages/proof-editor/src/ui/.ignore'):
+                with self.subTest(path=path):
+                    self.write(path)
+                    head = self.commit()
+                    self.assertEqual({'check_biome_design', 'check_biome_design_test'}, inputs(self.base, head)[-1])
+                self.base = head
+
+    def test_design_lint_leaves_symlinks_and_pattern_classes_to_biome(self):
+        inputs = runpy.run_path(str(SCRIPT))['changed_inputs']
+        self.write('packages/proof-editor/BUILD')
+        root = 'packages/proof-editor/src'
+        self.write(f'{root}/panel.tsx', 'export const panel = <span />;')
+        (self.root / root / '.gitignore').symlink_to('panel.tsx')
+        self.write(f'{root}/generated/.gitignore', '/panel[[:digit:]].tsx\n')
+        base = self.commit()
+        with contextlib.chdir(self.root):
+            for path in (f'{root}/panel.tsx', f'{root}/generated/panel1.tsx'):
+                with self.subTest(path=path):
+                    self.write(path, 'export const panel = <button />;')
+                    self.git('add', '-f', '--', path)
+                    head = self.commit()
+                    self.assertEqual({'check_biome_design'}, inputs(base, head)[-1])
+                base = head
+
+    def test_design_lint_runs_even_when_git_ignores_sources(self):
+        inputs = runpy.run_path(str(SCRIPT))['changed_inputs']
+        self.write('.gitignore', '*.BACKUP.*\ndist/\n')
+        for package, sources in [('dispatch', 'web/src'), ('proof-editor', 'src')]:
+            root = f'packages/{package}'
+            self.write(f'{root}/BUILD')
+            self.write(f'{root}/.gitignore', f'/{sources}/parent-ignored.tsx\n!/{sources}/panel.BACKUP.tsx\n')
+            self.write(f'{root}/{sources}/.gitignore', '/source-ignored.tsx\n')
+            base = self.commit()
+            for name in ('parent-ignored.tsx', 'panel.BACKUP.tsx', 'source-ignored.tsx', 'dist/panel.css'):
+                with self.subTest(root=root, name=name), contextlib.chdir(self.root):
+                    path = f'{root}/{sources}/{name}'
+                    self.write(path, 'export const button = <button />;')
+                    self.git('add', '-f', '--', path)
+                    head = self.commit()
+                    self.assertEqual({'check_biome_design'}, inputs(base, head)[-1])
+                base = head
+
+    def test_design_plugins_cannot_hide_behind_a_package_boundary(self):
+        inputs = runpy.run_path(str(SCRIPT))['changed_inputs']
+        for boundary in ('BUILD', 'experimental/BUILD.bazel'):
+            with self.subTest(boundary=boundary), contextlib.chdir(self.root):
+                self.git('checkout', '-q', '--detach', self.base)
+                self.write('scripts/biome-design/experimental/uncovered.grit')
+                self.write('scripts/biome-design/' + boundary)
+                head = self.commit()
+                with self.assertRaisesRegex(SystemExit, 'scripts/biome-design'):
+                    inputs(self.base, head)
+
+    def test_design_lint_leaves_deletions_and_exclusions_to_the_wrapper(self):
+        inputs = runpy.run_path(str(SCRIPT))['changed_inputs']
+        web = 'packages/dispatch/web/src'
+        self.write('packages/dispatch/BUILD')
+        self.write('packages/proof-editor/BUILD')
+        self.write(web + '/panel.tsx')
+        self.write(web + '/panel.test.tsx')
+        base = self.commit()
+        self.write(web + '/panel.test.tsx', 'edited')
+        edited = self.commit()
+        (self.root / web / 'panel.tsx').unlink()
+        deleted = self.commit()
+        for path in ('__tests__/widget.ts', '__fixtures__/component.tsx', 'fixtures/site.css', 'tests/other.js',
+                     'panel.e2e.ts', 'panel.spec.mjs'):
+            self.write('packages/proof-editor/src/' + path)
+        excluded = self.commit()
+        with contextlib.chdir(self.root):
+            for start, end in ((base, edited), (edited, deleted), (deleted, excluded)):
+                with self.subTest(start=start):
+                    self.git('checkout', '-q', '--detach', end)
+                    self.assertEqual({'check_biome_design'}, inputs(start, end)[-1])
+
+    def test_design_sources_select_only_the_design_check_in_required_ci(self):
+        design = '//scripts:check_biome_design'
+        guides = '//scripts:bun_test_semantic_line_breaks_guides'
+        self.results(f'source file //scripts:BUILD\nbun_test rule {design}\nbun_test rule {guides}\n'
+                     'bun_test rule //scripts:other', path='script_tests')
+        web = 'packages/dispatch/web/src'
+        editor = 'packages/proof-editor/src'
+        for directory in ('packages/dispatch', 'packages/proof-editor', web + '/child'):
+            self.write(directory + '/BUILD')
+        self.write(web + '/panel.tsx')
+        self.base = self.commit()
+        self.write(web + '/panel.tsx', 'changed')
+        changed = self.commit()
+        self.write(web + '/panel.tsx')
+        self.write(editor + '/style.css')
+        added = self.commit()
+        self.write(web + '/panel.tsx', 'changed')
+        self.write('CONTRIBUTING.md')
+        both = self.commit()
+        self.git('checkout', '-q', '--detach', self.base)
+        self.write(web + '/child/unit.ts')
+        nested = self.commit()
+        self.git('checkout', '-q', '--detach', self.base)
+        self.write(web + '/readme.txt')
+        self.write(editor + '/panel.tsx.bak')
+        non_sources = self.commit()
+        self.git('checkout', '-q', '--detach', self.base)
+        for path in (web + '-old/panel.tsx', editor + '2/style.css', 'packages/design/theme.ts'):
+            self.write(path)
+        unrelated = self.commit()
+        dispatch = 'source file //packages/dispatch:BUILD\n'
+        proof = 'source file //packages/proof-editor:BUILD\n'
+        combined = dispatch + proof + 'source file //:BUILD.bazel\n'
+        workspace = self.comparison('')
+        for head, rows, tests in (
+            (changed, dispatch, [design]),
+            (added, proof, [design]),
+            (both, combined, [guides, design]),
+            (nested, f'source file //{web}/child:BUILD\n', [design]),
+            (non_sources, dispatch + proof, [design]),
+            (unrelated, combined, []),
+        ):
+            with self.subTest(head=head):
+                self.git('checkout', '-q', '--detach', head)
+                self.results(rows, path=workspace / 'results')
+                self.assertEqual(tests, self.select(head, rows).stdout.splitlines())
+        self.git('checkout', '-q', '--detach', both)
+        self.assertEqual('', self.select(both, combined, mode=('larger',)).stdout)
+
+    def test_design_lint_selects_every_path_under_either_source_tree(self):
+        inputs = runpy.run_path(str(SCRIPT))['changed_inputs']
+        roots = {'packages/dispatch': 'web/src', 'packages/proof-editor': 'src'}
+        for package in roots:
+            self.write(f'{package}/BUILD')
+        base = self.commit()
+        with contextlib.chdir(self.root):
+            for package, source in roots.items():
+                for name in ('readme.txt', 'panel.tsx.bak', 'README', 'child/BUILD.bazel'):
+                    path = f'{package}/{source}/{name}'
+                    with self.subTest(path=path):
+                        self.write(path)
+                        head = self.commit()
+                        self.assertEqual({'check_biome_design'}, inputs(base, head)[-1])
+                    base = head
+
     def test_rename_deletion_and_root(self):
         (self.root / 'pkg/old').rename(self.root / 'scripts/new\n-file')
         (self.root / 'pkg/nested/removed').unlink()
@@ -346,7 +570,7 @@ sh_test rule //pkg/nested:unit
         root = 'packages/envoy/internal/dispatch'
         model = root + '/legion/fencemodel'
         target = f'//{model}:formal_model_dispatch_fence'
-        for package in [root + '/' + name for name in ('legion', 'api', 'api/apicode', 'store', 'processes')]:
+        for package in [root + '/' + name for name in ('legion', 'api', 'api/apicode', 'api/core', 'store', 'processes')]:
             self.write(package + '/BUILD.bazel')
             self.write(package + '/changed.go')
         self.write(model + '/BUILD.bazel')
@@ -364,6 +588,22 @@ go_test rule //{root}/store:store_test
                           '//packages/envoy:go_vet_linux'], self.select(head, rows).stdout.splitlines())
         self.assertNotIn(f'Changed package: //{model}', self.select(head, rows).stderr)
         self.assertEqual('', self.select(head, f'source file //{root}/store:BUILD.bazel\n', mode=('larger',)).stdout)
+
+    def test_a_change_of_the_api_core_alone_selects_the_fence_model(self):
+        root = 'packages/envoy/internal/dispatch'
+        model = root + '/legion/fencemodel'
+        target = f'//{model}:formal_model_dispatch_fence'
+        for package in (root + '/api/core', model):
+            self.write(package + '/BUILD.bazel')
+        self.base = self.commit()
+        self.write(root + '/api/core/legion_fence.go')
+        head = self.commit()
+        rows = f'''source file //{root}/api/core:BUILD.bazel
+source file //{model}:BUILD.bazel
+service_test rule {target}
+'''
+        self.comparison(rows)
+        self.assertIn(target, self.select(head, rows).stdout.splitlines())
 
     def test_missing_fence_package_does_not_hide_ordinary_tests(self):
         package = 'packages/envoy/internal/dispatch/legion'
@@ -398,6 +638,38 @@ go_test rule //{root}/store:store_test
         self.results(f'source file //{fence}:BUILD.bazel\nsh_test rule {target}\n', path='present')
         result = self.select(head, rows, tags={target: ['manual']}, fails=True)
         self.assertIn('no longer small and nonmanual: ' + target, result.stderr)
+
+    def test_grant_changes_select_the_core_and_gcp_render_tests(self):
+        grant = 'packages/envoy/natsgrant'
+        core = 'packages/envoy/infra/core'
+        gcp = 'packages/envoy/infra/gcp'
+        for package in (grant, core, gcp):
+            self.write(package + '/BUILD.bazel')
+        self.base = self.commit()
+        self.write(grant + '/daemon.go')
+        head = self.commit()
+        builds = ''.join(f'source file //{package}:BUILD.bazel\n' for package in (grant, core, gcp))
+        tests = [f'//{grant}:natsgrant_test', f'//{core}:core_test', f'//{gcp}:gcp_test',
+                 *(f'//{gcp}:gcp_test_shard_{part}' for part in (2, 3, 4))]
+        rows = builds + ''.join(f'sh_test rule {label}\n' for label in tests + [
+            f'//{core}:core_natslive_test', f'//{gcp}:gcp_test_shards_test', f'//{gcp}:gcp_natslive_test'])
+        self.comparison(rows)
+        result = self.select(head, rows)
+        self.assertEqual(sorted(tests + ['//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux']),
+                         result.stdout.splitlines())
+        self.assertNotIn('Changed package: //packages/envoy/infra/', result.stderr)
+        self.assertEqual('', self.select(head, f'source file //{grant}:BUILD.bazel\n', mode=('larger',)).stdout)
+        target = f'//{gcp}:gcp_test_shard_3'
+        self.results(f'source file //{gcp}:BUILD.bazel\nsh_test rule {target}\n', path='present')
+        rejected = self.select(head, rows, tags={target: ['manual']}, fails=True)
+        self.assertIn('no longer small and nonmanual: ' + target, rejected.stderr)
+
+    def test_a_change_of_a_pin_or_the_tools_selects_the_worker_pin_test(self):
+        related = runpy.run_path(str(SCRIPT))['related_targets']
+        for changed, expected in (('', {'//packages/daemon:worker_omp_pin_test'}),
+                                  ('bazel/tools', {'//packages/daemon:worker_omp_pin_test'}), ('pkg', set())):
+            with self.subTest(changed=changed):
+                self.assertEqual(expected, related({changed}, {'packages/daemon': '100644'}, set()))
 
     def test_module_uses_its_own_vets_once_even_without_tests(self):
         self.write('packages/envoy/infra/sub/new')
@@ -978,6 +1250,8 @@ sh_test rule //pkg/new:moved
         self.assertEqual('source', tested['with']['path'])
         self.assertEqual(2, tested['with']['fetch-depth'])
         self.assertEqual('merge', merge['id'])
+        self.assertEqual('python3 -I .github/scripts/ci-merge.py choose', merge['run'])
+        self.assertEqual('source', merge['working-directory'])
         self.assertEqual("steps.merge.outputs.helper_ref != ''", helpers['if'])
         self.assertEqual('${{ steps.merge.outputs.helper_ref }}', helpers['with']['ref'])
         self.assertEqual('helpers', helpers['with']['path'])
@@ -987,9 +1261,19 @@ sh_test rule //pkg/new:moved
         self.assertEqual('source', plan['working-directory'])
         self.assertEqual(helpers['with']['ref'], plan['env']['HELPER_REF'])
         self.assertEqual('1', plan['env']['GIT_NO_LAZY_FETCH'])
-        self.assertIn('cat-file blob "$base:.github/$helper"', plan['run'])
-        self.assertIn('python3 -I "$trusted/scripts/ci-package-parts.py" plan', plan['run'])
-        self.assertEqual({'parts': '${{ steps.plan.outputs.parts }}'}, prepare['outputs'])
+        self.assertIn('cat-file blob "$BASE:.github/$helper"', plan['run'])
+        self.assertIn('python3 -I "$trusted/scripts/ci-package-parts.py" plan "$BASE" "$MERGE"', plan['run'])
+        chosen = {name: f'${{{{ steps.merge.outputs.{name} }}}}' for name in ('merge', 'base')}
+        self.assertEqual({'BASE': chosen['base'], 'MERGE': chosen['merge']},
+                         {name: plan['env'][name] for name in ('BASE', 'MERGE')})
+        self.assertEqual({'parts': '${{ steps.plan.outputs.parts }}', 'attempt': '${{ steps.plan.outputs.attempt }}'}
+                         | chosen, prepare['outputs'])
+        self.assertEqual('${{ needs.prepare-packages.outputs.attempt }}', worker['env']['LEGION_PLAN_ATTEMPT'])
+        base_step, = [step for step in ci['steps'] if step.get('name') == 'Find the comparison base']
+        self.assertEqual({'CI_MERGE': '${{ needs.prepare-packages.outputs.merge }}',
+                          'CI_MERGE_BASE': '${{ needs.prepare-packages.outputs.base }}'},
+                         {name: base_step['env'][name] for name in ('CI_MERGE', 'CI_MERGE_BASE')})
+        self.assertIn('pair=$(python3 -I .github/scripts/ci-merge.py checkout)', base_step['run'])
         self.assertEqual('prepare-packages', worker['needs'])
         self.assertEqual("github.event_name == 'pull_request' && needs.prepare-packages.outputs.parts != ''", worker['if'])
         self.assertEqual({'fail-fast': False, 'matrix': {'part': '${{ fromJSON(needs.prepare-packages.outputs.parts) }}'}},
@@ -1018,6 +1302,7 @@ sh_test rule //pkg/new:moved
         _, verify, _, plan = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())['jobs']['prepare-packages']['steps']
         router = '.github/scripts/ci-package-parts.py'
         self.write(router, SCRIPT.with_name('ci-package-parts.py').read_text())
+        self.write('.github/scripts/ci-merge.py', SCRIPT.with_name('ci-merge.py').read_text())
         self.write('.github/changelog-packages', 'packages/envoy\n')
         self.write('packages/dispatch/BUILD.bazel')
         base = self.commit()
@@ -1029,7 +1314,7 @@ sh_test rule //pkg/new:moved
         self.git('checkout', '-q', '--detach', merge)
         output = self.root / 'output'
         env = dict(self.env, RUNNER_TEMP=str(self.root), GITHUB_OUTPUT=str(output), GITHUB_SHA=merge,
-                   GITHUB_REF='refs/pull/9/merge', PR_HEAD=proposed, PR_NUMBER='9')
+                   GITHUB_REF='refs/pull/9/merge', PR_HEAD=proposed, PR_NUMBER='9', GITHUB_RUN_ATTEMPT='1')
         for change in ({'PR_HEAD': base}, {'GITHUB_SHA': proposed}, {'PR_NUMBER': '10'}, {}):
             result = subprocess.run(['bash', '-c', verify['run']], cwd=self.root, env=env | change,
                                     capture_output=True, text=True)
@@ -1038,17 +1323,19 @@ sh_test rule //pkg/new:moved
                 self.assertFalse(output.exists())
             else:
                 self.assertEqual(0, result.returncode, result.stderr)
-                self.assertEqual(f'helper_ref={base}\n', output.read_text())
+                self.assertEqual(f'merge={merge}\nbase={base}\nhelper_ref={base}\n', output.read_text())
         self.git('worktree', 'add', '-q', '--detach', 'helpers', base)
         output.unlink()
         result = subprocess.run(['bash', '-c', plan['run']], cwd=self.root, capture_output=True, text=True,
-                                env=env | {'GITHUB_WORKSPACE': str(self.root), 'HELPER_REF': base, 'GIT_NO_LAZY_FETCH': '1'})
+                                env=env | {'GITHUB_WORKSPACE': str(self.root), 'HELPER_REF': base, 'BASE': base,
+                                           'MERGE': merge, 'GIT_NO_LAZY_FETCH': '1', 'GITHUB_RUN_ATTEMPT': '2'})
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual('parts=["layout","web","other"]\n', output.read_text())
+        self.assertEqual('parts=["layout","web","other"]\nattempt=2\n', output.read_text())
 
     def test_planner_fetches_the_original_package_list_when_only_that_input_changes(self):
         _, verify, _, plan = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())['jobs']['prepare-packages']['steps']
         self.write('.github/scripts/ci-package-parts.py', SCRIPT.with_name('ci-package-parts.py').read_text())
+        self.write('.github/scripts/ci-merge.py', SCRIPT.with_name('ci-merge.py').read_text())
         self.write('.github/changelog-packages', 'packages/envoy\n')
         base = self.commit()
         self.write('.github/changelog-packages', 'packages/dispatch\n')
@@ -1056,13 +1343,13 @@ sh_test rule //pkg/new:moved
         merge = self.git('commit-tree', 'HEAD^{tree}', '-p', base, '-p', proposed, '-m', 'merge')
         self.git('checkout', '-q', '--detach', merge)
         output = self.root / 'output'
-        env = dict(self.env, RUNNER_TEMP=str(self.root), GITHUB_OUTPUT=str(output), GITHUB_SHA=merge,
+        env = dict(self.env, RUNNER_TEMP=str(self.root), GITHUB_OUTPUT=str(output), GITHUB_SHA=merge, GITHUB_RUN_ATTEMPT='1',
                    GITHUB_REF='refs/pull/9/merge', PR_HEAD=proposed, PR_NUMBER='9', GITHUB_WORKSPACE=str(self.root))
         subprocess.run(['bash', '-c', verify['run']], cwd=self.root, env=env, check=True)
-        self.assertEqual(f'helper_ref={base}\n', output.read_text())
+        self.assertEqual(f'merge={merge}\nbase={base}\nhelper_ref={base}\n', output.read_text())
         self.git('worktree', 'add', '-q', '--detach', 'helpers', base)
         subprocess.run(['bash', '-c', plan['run']], cwd=self.root, check=True,
-                       env=env | {'HELPER_REF': base, 'GIT_NO_LAZY_FETCH': '1'})
+                       env=env | {'HELPER_REF': base, 'BASE': base, 'MERGE': merge, 'GIT_NO_LAZY_FETCH': '1'})
         trusted, = self.root.glob('prepare-packages.*')
         self.assertEqual('packages/envoy\n', (trusted / 'changelog-packages').read_text())
 

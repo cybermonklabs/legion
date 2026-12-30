@@ -1,5 +1,7 @@
 # Dispatch HTTP server
 
+When a request ends while one of its statements runs, the server cancels the statement and keeps the connection if the database takes that cancel and the statement ends, on the cancel or with its own result, both within 3 s (the abort bound).
+
 See the [HTTP API](https://cybermonklabs.github.io/legion/dispatch/reference/api/), [HTTP API v1](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/), [configuration](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/) and [operating limits](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) references.
 
 ## Build and run

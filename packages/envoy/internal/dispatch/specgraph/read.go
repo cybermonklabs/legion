@@ -20,7 +20,6 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"github.com/santhosh-tekuri/jsonschema/v6/kind"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
-	"github.com/sjawhar/envoy/internal/roleframe"
 	"golang.org/x/text/language"
 	"golang.org/x/text/message"
 	"gopkg.in/yaml.v3"
@@ -434,10 +433,13 @@ func readNode(name string, d document) (Node, []Problem) {
 	if err != nil {
 		return nil, []Problem{readerProblem(pos, "", noJSONForm)}
 	}
-	var members map[string]json.RawMessage
-	_ = json.Unmarshal(d.data, &members)
-	id := roleframe.JSONText(members["id"])
-	node, keptKind, droppedLimit := nodeOf(d.data, roleframe.JSONText(members["type"]), pos)
+	var head struct {
+		ID   string `json:"id,case:strict"`
+		Type string `json:"type,case:strict"`
+	}
+	_ = json.Unmarshal(d.data, &head)
+	id := head.ID
+	node, keptKind, droppedLimit := nodeOf(d.data, head.Type, pos)
 	var problems []Problem
 	for _, r := range schemaRefusals(inst) {
 		problems = append(problems, readerProblem(pos, id, r.problemKind(node != nil, keptKind), r.detail))
