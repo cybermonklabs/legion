@@ -67,6 +67,11 @@ func TestDeclaredGraphDigestTracksOnlyTheDeclaredGraph(t *testing.T) {
 	t.Run("layout tag alone is not graph", func(t *testing.T) {
 		require.Equal(t, baseline, graphDigest(t, digestGraph+"\nserver_tags: [\"envoy-layout-containment\"]\n"))
 	})
+	t.Run("a login level is not graph", func(t *testing.T) {
+		for _, level := range []string{"0", "1"} {
+			require.Equal(t, baseline, graphDigest(t, digestGraph+"\nserver_metadata: {\"envoy-login-level\": \""+level+"\"}\n"))
+		}
+	})
 	t.Run("users credentials and permissions are not graph", func(t *testing.T) {
 		changed := strings.NewReplacer("user-one", "another-user", "pw-1", "pw-2", `["foo"]`, `["different"]`, `["bar"]`, `["other"]`).Replace(digestGraph)
 		require.Equal(t, baseline, graphDigest(t, changed))

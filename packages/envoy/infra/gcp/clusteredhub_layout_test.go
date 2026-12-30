@@ -22,8 +22,6 @@ func accountLayoutArgs() *gcp.ClusteredNatsHubArgs {
 	return args
 }
 
-// containmentArgs are accountLayoutArgs at the containment cut without the hand-written user that
-// publishes `>`, whose stream creates the cut's verifier refuses.
 func containmentArgs() *gcp.ClusteredNatsHubArgs {
 	args := accountLayoutArgs()
 	args.AccountLayout = string(natslayout.StepContainment)
