@@ -443,7 +443,7 @@ func TestSearchReranksEveryCallerAndPage(t *testing.T) {
 	for n := range 4 {
 		apitest.CreateSearchIssue(t, world.handler, "WING", fmt.Sprintf("Reference %d to %s", n, world.issue), "Bird census.")
 	}
-	named, _ := read(path + "?q=" + world.issue)
+	named, _ := read(path + "?" + url.Values{"q": {world.issue + " reference"}}.Encode())
 	if len(named) < 4 || calls != 8 || named[0] != world.issue {
 		t.Errorf("the issue %s, which the query names, does not stand first: %v", world.issue, named)
 	}

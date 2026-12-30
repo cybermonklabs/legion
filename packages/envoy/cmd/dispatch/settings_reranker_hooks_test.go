@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"testing"
 	"time"
@@ -32,16 +33,19 @@ var _ = declareSettingReaderCases(map[string]func(*testing.T){
 			if _, err := database.DrainSearchItemsQueue(t.Context(), dispatchversions.HeadForm); err != nil {
 				t.Fatal(err)
 			}
-			hits := func(rows map[string]string, asks string) []string {
+			hits := func(rows map[string]string, q, asks string) []string {
 				t.Helper()
-				request := httptest.NewRequest(http.MethodGet, "/api/v1/search/results?q=SAIL-1", nil)
+				request := httptest.NewRequest(http.MethodGet, "/api/v1/search/results?"+url.Values{"q": {q}}.Encode(), nil)
 				if asks != "" {
 					request.Header.Set("Dispatch-Reranker", asks)
 				}
 				response := httptest.NewRecorder()
 				routerFor(t, resolveWith(t, rows), routes.AppContextOptions{Store: database}).ServeHTTP(response, signedIn(t, request, "alice"))
-				var answer struct{ Results []struct{ ID string } }
-				if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil || response.Code != http.StatusOK {
+				var answer struct {
+					RerankFallback string `json:"rerank_fallback"`
+					Results        []struct{ ID string }
+				}
+				if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil || response.Code != http.StatusOK || answer.RerankFallback != "" {
 					t.Fatalf("the search answered %d %s: %v", response.Code, response.Body.String(), err)
 				}
 				ids := make([]string, len(answer.Results))
@@ -50,24 +54,28 @@ var _ = declareSettingReaderCases(map[string]func(*testing.T){
 				}
 				return ids
 			}
-			fused := hits(nil, "on")
-			if len(fused) != 4 || fused[0] != "SAIL-1" {
-				t.Fatalf("with no reranker the search answered %v, want SAIL-1, which the query names, above its three comments", fused)
-			}
 			reverse := map[string]string{"DISPATCH_RERANKER": "reverse", "DISPATCH_RERANK_TIMEOUT": "10s"}
 			every := map[string]string{"DISPATCH_RERANKER": "reverse", "DISPATCH_RERANK_TIMEOUT": "10s", "DISPATCH_RERANK_EVERY_SEARCH": "on"}
-			if got := hits(reverse, ""); !slices.Equal(got, fused) {
-				t.Errorf("DISPATCH_RERANKER=reverse and no ask answered %v, want the fused %v", got, fused)
-			}
-			want := slices.Clone(fused)
-			slices.Reverse(want[1:])
-			for _, row := range []struct {
-				name string
-				rows map[string]string
-				asks string
-			}{{"the request's ask", reverse, "on"}, {"DISPATCH_RERANK_EVERY_SEARCH=on", every, ""}} {
-				if got := hits(row.rows, row.asks); !slices.Equal(got, want) {
-					t.Errorf("DISPATCH_RERANKER=reverse and %s answered %v, want SAIL-1 first and the rest reversed, %v", row.name, got, want)
+			for _, q := range []string{"SAIL-1 watch", "SAIL-1"} {
+				fused := hits(nil, q, "on")
+				if len(fused) != 4 || fused[0] != "SAIL-1" {
+					t.Fatalf("%q with no reranker answered %v, want SAIL-1, which the query names, above its three comments", q, fused)
+				}
+				if got := hits(reverse, q, ""); !slices.Equal(got, fused) {
+					t.Errorf("%q with DISPATCH_RERANKER=reverse and no ask answered %v, want the fused %v", q, got, fused)
+				}
+				want := slices.Clone(fused)
+				if q != "SAIL-1" {
+					slices.Reverse(want[1:])
+				}
+				for _, row := range []struct {
+					name string
+					rows map[string]string
+					asks string
+				}{{"the request's ask", reverse, "on"}, {"DISPATCH_RERANK_EVERY_SEARCH=on", every, ""}} {
+					if got := hits(row.rows, q, row.asks); !slices.Equal(got, want) {
+						t.Errorf("%q with DISPATCH_RERANKER=reverse and %s answered %v, want %v: SAIL-1 first, and the rest reversed unless the query is the key alone", q, row.name, got, want)
+					}
 				}
 			}
 		})

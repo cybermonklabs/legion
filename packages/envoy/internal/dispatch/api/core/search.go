@@ -1418,7 +1418,8 @@ func (s *Server) runSearchStages(ctx context.Context, trace *SearchTrace, parame
 		}
 	}
 	reranking := s.Deps.SearchReranking
-	parameters.rerank = reranking.Client != nil && (parameters.RerankAsked || reranking.EverySearch) && !parameters.KeywordsOnly && parameters.Versions == nil && parameters.Offset < SearchRerankDepth
+	parameters.rerank = reranking.Client != nil && (parameters.RerankAsked || reranking.EverySearch) && !parameters.KeywordsOnly && parameters.Versions == nil && parameters.Offset < SearchRerankDepth &&
+		!searchHoldsOnlyKeys(parameters.Text)
 	step := trace.start(searchStepKeys)
 	keys, _ := searchKeyForms(parameters.Text)
 	step.end(SearchOutcomeOK)
