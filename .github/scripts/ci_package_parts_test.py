@@ -67,6 +67,18 @@ class RoutingTest(unittest.TestCase):
         self.assert_parts(programs=['//packages/envoy/cmd/dispatch-seed:test', listener],
                           api=[API], tools=['//:check'], scripts=['//packages/envoy/scripts:smoke_test'], other=[])
 
+    def test_listener_with_cipherd_dispatch_and_api(self):
+        cipherd = '//packages/envoy/cmd/cipherd:login_test'
+        listener = '//packages/envoy/cmd/listener:listener_multiprocess_kill_delivery_test'
+        delivery = '//packages/envoy/cmd/dispatch:event_store_delivery_test'
+        self.assert_parts(programs=[cipherd, delivery], api=[listener, API],
+                          vets=['//packages/envoy:go_vet_linux'], other=['//packages/envoy/internal/session:test'])
+        for sibling in (cipherd, delivery, listener):
+            labels = [label.replace(':', '-tools:') if label == sibling else label
+                      for label in (cipherd, delivery, listener, API)]
+            parts = ROUTER['plan']({label[2:].partition(':')[0] for label in labels})
+            self.assertNotIn('api', parts)
+
     def test_listener_with_infrastructure_and_client(self):
         listener = 'packages/envoy/cmd/listener'
         client = 'packages/envoy-client'
@@ -105,6 +117,15 @@ class RoutingTest(unittest.TestCase):
         for package in packages:
             with self.subTest(without=package):
                 self.assertEqual(ROUTER['plan'](packages - {package}), [])
+
+    def test_both_commands_and_delivery_get_separate_workers(self):
+        listener = '//packages/envoy/cmd/listener:listener_test'
+        delivery = '//packages/envoy/internal/dispatch/delivery:delivery_alone_test'
+        self.assert_parts(programs=[DISPATCH], api=[listener], other=[delivery])
+        packages = {label[2:].partition(':')[0] for label in (DISPATCH, listener, delivery)}
+        for package in packages:
+            with self.subTest(sibling=package + '-old'):
+                self.assertEqual(ROUTER['plan'](packages - {package} | {package + '-old'}), [])
 
     def test_listener_with_client_and_bus(self):
         listener = 'packages/envoy/cmd/listener'
@@ -168,6 +189,16 @@ class RoutingTest(unittest.TestCase):
                           other=sorted(['//packages/envoy:go_vet_linux',
                                         '//packages/envoy/internal/dispatch/store:store_bm25_ranker_test']))
         self.assertEqual(ROUTER['plan']({'', 'packages/envoy/cmd/dispatch-seed'}), [])
+
+    def test_envoy_scripts_bus_and_dispatch_command(self):
+        scripts = '//packages/envoy/scripts:smoke_test'
+        bus = '//packages/envoy/internal/bus:bus_test'
+        self.assert_parts(scripts=[scripts], programs=[DISPATCH],
+                          other=[bus, '//packages/envoy/internal/dispatch/delivery:delivery_test_shard_14'])
+        for sibling in (scripts, bus, DISPATCH):
+            packages = {label[2:].partition(':')[0] + ('-old' if label == sibling else '')
+                        for label in (scripts, bus, DISPATCH)}
+            self.assertNotIn('programs', ROUTER['plan'](packages))
 
     def test_scripts_and_dispatch_command(self):
         self.assert_parts(tools=['//docs/site:check', '//scripts:control'], programs=[DISPATCH],

@@ -2,24 +2,16 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-func (s *Service) flushOtherRooms(ctx context.Context, ledger *Ledger, artifactID string) error {
-	// kept for one release: stored-ask-state
-	if read, ahead := ledger.takeMembersAhead(artifactID); ahead {
-		_, _, _, err := s.roomQueries.askRead(ctx, read, artifactID, roomQueryFlush)
-		return err
-	}
-	_, _, err := s.roomQueries.ask(ctx, ledger.tx, artifactID, roomQueryFlush)
-	return err
-}
 
 func (s *Service) readStoredHeadAndDeletes(ctx context.Context, artifactID string) (head, deletes int64, err error) {
 	var q store.Queryer
@@ -58,20 +50,14 @@ func (s *Service) recordPublishedLoss(write *liveWrite) {
 		write.lost, write.lostVerdict = nil, true
 		return
 	}
-	ctx, cancel := s.clock.WithTimeout(context.Background(), max(publishedLossTimeout, s.roomQueries.answerWait()))
+	ctx, cancel := s.clock.WithTimeout(context.Background(), publishedLossTimeout)
 	defer cancel()
 	rooms, err := s.store.Pool.Rooms()
 	if err != nil {
 		s.log().Warn("dispatch: reach the document store to judge a published write's text", "room", write.artifactID, "error", err)
 		return
 	}
-	_, others, err := s.roomQueries.ask(ctx, rooms, write.artifactID, roomQueryFlush)
-	if err != nil {
-		s.log().Warn("dispatch: ask the other processes to store their rooms' updates before judging a published write's text",
-			"room", write.artifactID, "error", err)
-		others = true
-	}
-	lost, err := s.lostAtStoredHead(ctx, rooms, write, others)
+	lost, err := s.lostAtStoredHead(ctx, rooms, write)
 	if err != nil {
 		s.log().Warn("dispatch: read a published write's text back from the document", "room", write.artifactID, "error", LoggedError(err))
 		return
@@ -79,17 +65,14 @@ func (s *Service) recordPublishedLoss(write *liveWrite) {
 	write.lost, write.lostVerdict = lost, true
 }
 
-func (s *Service) lostAtStoredHead(ctx context.Context, rooms store.Queryer, write *liveWrite, others bool) ([]int, error) {
+func (s *Service) lostAtStoredHead(ctx context.Context, rooms *pgxpool.Pool, write *liveWrite) ([]int, error) {
 	room := write.artifactID
 	if live := s.residentRoomForWrite(write); live != nil {
-		current := true
-		if others {
-			outcome, err := s.catchUpRoom(ctx, rooms, room, live)
-			if outcome == catchUpReplaced {
-				s.catchUps.request(room, catchUpAsked)
-			}
-			current = err == nil && (outcome == catchUpCurrent || outcome == catchUpApplied)
+		outcome, err := s.catchUpRoomFromPool(ctx, rooms, room, live)
+		if outcome == catchUpReplaced {
+			s.catchUps.request(room, catchUpAsked)
 		}
+		current := err == nil && (outcome == catchUpCurrent || outcome == catchUpApplied)
 		if current {
 			var lost []int
 			var lossErr error
@@ -101,13 +84,23 @@ func (s *Service) lostAtStoredHead(ctx context.Context, rooms store.Queryer, wri
 			return lost, lossErr
 		}
 	}
+	if written, err := s.speculationDocument(write); err == nil && write.cold && len(write.versions) > 0 {
+		stored, deletes, err := currentHistoryHead(ctx, rooms, room)
+		if err != nil {
+			return nil, err
+		}
+		if stored.head == int64(write.versions[len(write.versions)-1]) && stored.generation == write.generation && deletes == write.deletes {
+			lost, applyErr, readErr := lostInState(write.loss, written, write.priors())
+			return lost, errors.Join(applyErr, readErr)
+		}
+	}
 	loaded, err := s.persistence.Load(ctx, room)
 	if err != nil {
 		return nil, fmt.Errorf("load the stored document: %w", err)
 	}
 	doc := newDocumentCopy()
 	if len(loaded.Update) > 0 {
-		if err := crdt.ApplyUpdateV1(doc, loaded.Update, nil); err != nil {
+		if err := decodeStoredState(doc, loaded.Update); err != nil {
 			return nil, fmt.Errorf("decode the stored document: %w", err)
 		}
 	}

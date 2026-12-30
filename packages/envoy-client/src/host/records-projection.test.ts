@@ -294,6 +294,27 @@ describe("append only record projection", () => {
     expect(view.gaps.size).toBe(1);
   });
 
+  test("a Stop saved on an attempt is read with it, and a field of a later build stays in the attempt", () => {
+    const attempt = (id: string, added: object) => ({
+      format: 1,
+      required: true,
+      ...BINDING,
+      id,
+      recordedAt: T0,
+      kind: "acceptance-attempt",
+      payload: { identity: PERSON, acceptedAt: T0, ...added },
+    });
+    const saved = [
+      attempt("asked", {}),
+      attempt("stopped", { stoppedAt: T0 + 1 }),
+      attempt("asked-again", { future: "kept" }),
+    ].map((record) => `${JSON.stringify(record)}\n`);
+    const view = found(projectRecords(BINDING, saved));
+    const payload = view.attempts.get(attemptKey(PERSON) ?? "")?.payload;
+    expect(payload).toEqual({ identity: PERSON, acceptedAt: T0, stoppedAt: T0 + 1 });
+    expect(encodeRecords(view)).toBe(saved.join(""));
+  });
+
   test("tells what became of a text by the copy that showed after one that was passed over", () => {
     const late = { kind: "passed-over", shown: false, reason: "a late side question" } as const;
     const sent: HandledIdentity = { ...PERSON, person: { ...PERSON.person, mode: "steer" } };
@@ -448,11 +469,8 @@ test("a damaged list of owed frames refuses the append instead of forgetting wha
     { owed: [{ ...owed, seq: "5" }] },
     { owed: [{ ...owed, subject: "" }] },
     { owed: [{ seq: 5, subject: owed.subject }] },
-    { passed: -1, owed: [owed] },
-    { passed: T0 },
+    {},
   ])
     expect(createRecordProjection(BINDING).prepare([position(damaged)]).kind).toBe("unavailable");
-  expect(
-    createRecordProjection(BINDING).prepare([position({ passed: T0, owed: [owed] })]).kind
-  ).toBe("found");
+  expect(createRecordProjection(BINDING).prepare([position({ owed: [owed] })]).kind).toBe("found");
 });

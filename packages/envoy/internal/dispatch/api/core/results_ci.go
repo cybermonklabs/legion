@@ -396,14 +396,19 @@ type ciEvidenceObservation struct {
 	err  error
 }
 
-func (c *ComparisonReader) readCIEvidence(ctx context.Context, repo, sha string) (cievents.Head, error) {
-	key := ciHeadKeyOf(repo, sha)
-	if read, ok := c.ciEvidence[key]; ok {
-		return read.head, read.err
+func (c *ComparisonReader) readCIEvidence(ctx context.Context, asked []cievents.HeadRef) {
+	missing := slices.DeleteFunc(slices.Clone(asked), func(head cievents.HeadRef) bool {
+		_, held := c.ciEvidence[ciHeadKeyOf(head.Repo, head.SHA)]
+		return held
+	})
+	heads, err := c.server.Deps.CiEvidence().ReadHeads(ctx, missing)
+	for index, head := range missing {
+		read := ciEvidenceObservation{err: err}
+		if err == nil {
+			read.head = heads[index]
+		}
+		c.ciEvidence[ciHeadKeyOf(head.Repo, head.SHA)] = read
 	}
-	head, err := c.server.Deps.CiEvidence().Read(ctx, repo, sha)
-	c.ciEvidence[key] = ciEvidenceObservation{head: head, err: err}
-	return head, err
 }
 
 func (c *ComparisonReader) readCIRecords(ctx context.Context, owner, repo string, numbers []int, sha string) ([]ciRecordRead, error) {
@@ -535,22 +540,30 @@ func (s *Server) readCIRecordAt(ctx context.Context, reader *ComparisonReader, i
 	if err != nil {
 		return nil, err
 	}
+	asks := make([]cievents.HeadRef, 0, read)
+	for index, head := range heads {
+		if !atHeads[index].skipped {
+			asks = append(asks, cievents.HeadRef{Repo: head.Repo, SHA: head.HeadSHA})
+		}
+	}
+	reader.readCIEvidence(ctx, asks)
 	for index, head := range heads {
 		at := &atHeads[index]
 		if at.skipped {
 			continue
 		}
-		recorded, err := reader.readCIEvidence(ctx, head.Repo, head.HeadSHA)
 		key := ciHeadKeyOf(head.Repo, head.HeadSHA)
+		recorded, err := reader.ciEvidence[key].head, reader.ciEvidence[key].err
 		first := !reader.ciCounted[key]
 		reader.ciCounted[key] = true
-		switch {
-		case err != nil:
+		if err != nil {
 			at.recordErr = err
 			if first {
 				counts.Failed++
 			}
 			continue
+		}
+		switch {
 		case !recorded.Known:
 			if first {
 				counts.Unknown++

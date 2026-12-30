@@ -143,6 +143,11 @@ func cloneLayout(layout *Layout) *Layout {
 		census := slices.Clone(*layout.census)
 		clone.census = &census
 	}
+	clone.charges = slices.Clone(layout.charges)
+	clone.labels = slices.Clone(layout.labels)
+	for index := range clone.labels {
+		clone.labels[index].labels = slices.Clone(clone.labels[index].labels)
+	}
 	return &clone
 }
 

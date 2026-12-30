@@ -214,7 +214,6 @@ func describeMarkdown(markdown *string) string {
 	return fmt.Sprintf("a %d-byte rendering: %q", len(*markdown), *markdown)
 }
 
-// If this test fails because it is brittle, delete it.
 func TestTheClonedForkMatchesTheReadPointsForkAcrossTheCorpus(t *testing.T) {
 	t.Parallel()
 	writes := 0

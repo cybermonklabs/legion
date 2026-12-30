@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -62,6 +63,11 @@ type SyncedPeer struct {
 	Mu       sync.Mutex
 	Conn     *docstest.Peer
 	SocketID string
+	scope    string
+}
+
+func BrowserPageQuery() string {
+	return "schema_version=" + strconv.Itoa(pmdoc.SchemaVersion()) + "&schema_creatable=" + strconv.Itoa(pmdoctest.MarkdownAnswersSchemaCreatable)
 }
 
 func ConnectBrowserPeer(t *testing.T, documentService *docs.Service, artifactID string) *SyncedPeer {
@@ -83,13 +89,15 @@ func (p *SyncedPeer) Connect(t *testing.T) {
 	headers := p.Headers.Clone()
 	headers.Set(SocketHeader, socketID)
 	version := strconv.Itoa(pmdoc.SchemaVersion())
-	conn := docstest.Dial(t, p.WsURL+"?schema_version="+version, headers, p.ArtifactID, p.Doc)
-	if _, err := conn.AwaitAuthentication(t, version); err != nil {
+	conn := docstest.Dial(t, p.WsURL+"?"+BrowserPageQuery(), headers, p.ArtifactID, p.Doc)
+	scope, err := conn.AwaitAuthentication(t, version)
+	if err != nil {
 		t.Fatalf("authenticate browser peer: %v", err)
 	}
 	p.Mu.Lock()
 	p.Conn = conn
 	p.SocketID = socketID
+	p.scope = scope
 	p.Mu.Unlock()
 	p.Barrier(t)
 }
@@ -170,7 +178,11 @@ func (p *SyncedPeer) Close() {
 
 func (p *SyncedPeer) Edit(t *testing.T, change func(*pmdoc.Node) error) {
 	t.Helper()
-	p.Transact(t, func(txn *crdt.Transaction, fragment *crdt.YXmlFragment) error {
+	p.Transact(t, TreeChange(change))
+}
+
+func TreeChange(change func(*pmdoc.Node) error) func(*crdt.Transaction, *crdt.YXmlFragment) error {
+	return func(txn *crdt.Transaction, fragment *crdt.YXmlFragment) error {
 		tree, err := pmdoc.ReadInTransaction(txn, fragment)
 		if err != nil {
 			return err
@@ -179,10 +191,21 @@ func (p *SyncedPeer) Edit(t *testing.T, change func(*pmdoc.Node) error) {
 			return err
 		}
 		return pmdoc.Update(txn, fragment, tree)
-	})
+	}
 }
 
 func (p *SyncedPeer) Transact(t *testing.T, change func(*crdt.Transaction, *crdt.YXmlFragment) error) {
+	t.Helper()
+	p.Mu.Lock()
+	scope := p.scope
+	p.Mu.Unlock()
+	if scope != "read-write" {
+		t.Fatalf("browser peer edit: the room admitted the peer's page (%s) with scope %q, so it takes no edit", BrowserPageQuery(), scope)
+	}
+	p.Send(t, change)
+}
+
+func (p *SyncedPeer) Send(t *testing.T, change func(*crdt.Transaction, *crdt.YXmlFragment) error) {
 	t.Helper()
 	fragment := p.Doc.GetXmlFragment("prosemirror")
 	var changeErr error
@@ -199,14 +222,19 @@ func (p *SyncedPeer) Transact(t *testing.T, change func(*crdt.Transaction, *crdt
 
 func (p *SyncedPeer) AppendParagraph(t *testing.T, text string) {
 	t.Helper()
+	p.Edit(t, ParagraphAppended(t, text))
+}
+
+func ParagraphAppended(t *testing.T, text string) func(*pmdoc.Node) error {
+	t.Helper()
 	typed, err := pmdoc.Parse(text)
 	if err != nil {
 		t.Fatalf("parse browser paragraph: %v", err)
 	}
-	p.Edit(t, func(tree *pmdoc.Node) error {
+	return func(tree *pmdoc.Node) error {
 		tree.Children = append(tree.Children, typed.Children...)
 		return nil
-	})
+	}
 }
 
 func (p *SyncedPeer) AppendToFirstParagraph(t *testing.T, text string) {

@@ -22,7 +22,8 @@ body: |-
   next read. Overtaken index and excerpt work stays owed
   without failure backoff; excerpt work requests another pass at the worker's minimum gap,
   without needing another wake. A settlement that has stamped ids but written no repairs stores the
-  stamp alone and schedules its next pass without closing the room or counting a failure.
+  stamp and the author it chose for each question, and schedules its next pass without closing the
+  room or counting a failure.
   After repairs, it retries the version stage once more and keeps the ordinary abandon path if
   that stage is overtaken again. A history
   or plan preview renders both of its versions under one schema, and an unchanged install renders
