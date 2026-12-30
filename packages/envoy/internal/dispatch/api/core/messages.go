@@ -331,9 +331,8 @@ func (s *Server) PrepareStoredMessage(
 			threads.Record(b, mention, mentionTargets, nil, mentionedPeople(input.MentionPeople))
 		}
 		if input.SendRequestKey != nil {
-			b.Queue("", `
-				insert into message_send_request_keys (message_id, send_request_key) values ($1, $2)
-			`, messageID, *input.SendRequestKey)
+			b.Queue("", `insert into message_send_request_keys (message_id, send_request_key) values ($1, $2)`,
+				messageID, *input.SendRequestKey)
 		}
 		if marksAgentRead {
 			b.Queue("mark the writer's Agent thread read", ownAgentReplyMarksRead, login, actor.ID, nil, root)

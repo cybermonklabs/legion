@@ -527,7 +527,7 @@ func TestTheKeysLeaseIsRenewedWhileAnAttemptWaits(t *testing.T) {
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- rig.Send(t, "a", nil, "alice", "renewed") }()
 	testwait.Receive(t, "the second attempt to wait for its room", waiting)
-	lapseRequestKeyLease(t, rig, "renewed")
+	testserver.LapseRequestKeyLease(t, rig, "renewed")
 	fake.AwaitArmedAt(t, "the key's renewal", apitest.FakeClockEpoch.Add(time.Second))
 	fake.Set(apitest.FakeClockEpoch.Add(2 * time.Second))
 	testwait.Eventually(t, "the waiting write to renew its key", func() bool {
