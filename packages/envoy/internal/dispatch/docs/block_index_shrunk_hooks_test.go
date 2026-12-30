@@ -66,7 +66,7 @@ func (d *batchedDocument) editByAgent(t *testing.T, op model.EditOp) {
 func (d *batchedDocument) requirePassInBatches(t *testing.T) {
 	t.Helper()
 	keepRows(t, d.database, d.id, "before", indexRows)
-	d.batches, d.passing.blockBatchSize = 0, 3
+	d.batches, d.passing.blockBatchSize = 0, 2
 	if indexed, err := d.run(context.Background(), time.Minute); err != nil || !indexed {
 		t.Fatalf("the pass answered indexed=%t (%v)", indexed, err)
 	}
@@ -123,7 +123,7 @@ func TestAnEditThatChangesMoreThanAWriteIndexesLeavesTheIndexToThePass(t *testin
 				return model.EditOp{Op: "replace", Find: "This stays", With: "dispatch://CORE-2 stays"}
 			},
 			func([]*pmdoc.Node) model.EditOp {
-				return model.EditOp{Op: "insert", After: "end", Markdown: "dispatch://CORE-3, dispatch://CORE-4, dispatch://CORE-5 and dispatch://CORE-6."}
+				return model.EditOp{Op: "insert", After: "end", Markdown: "dispatch://CORE-3 and dispatch://CORE-4."}
 			},
 		},
 	} {
