@@ -63,9 +63,9 @@ func (c nativeRecoverySnapshots) WorkflowSnapshot(context.Context, string) (disp
 // not against the later snapshot. A session's park is no control: Dispatch decides who may park an
 // issue, so each park it accepted stops work, a session's too (R36). The control: the root
 // architect's move of the root to needs_review at 2, a status in the Legion lifecycle that is no
-// park, is no stop, and the root and its open child keep running. Dispatch lets only the root
-// architect's proven session make that move on a labelled root (authorizeRootDisplayStatus), and
-// the event names that session.
+// park, is no stop, and the root and its open child keep running. On a labelled root that runs
+// Dispatch tasks, as this native root does, Dispatch lets only the root architect's proven session
+// make that move (authorizeRootDisplayStatus), and the event names that session.
 func TestANativeStopTheWorkerMissedIsTakenAtTheSourcesOwnEvent(t *testing.T) {
 	t.Parallel()
 	const root, resumed, open = "LEGION-330", "LEGION-331", "LEGION-332"
