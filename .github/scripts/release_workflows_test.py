@@ -1747,11 +1747,17 @@ def check_listener_smoke_source(workflows, work):
     go = commands / "go"
     go.write_text('#!/bin/sh\nprintf "%s\\n" "$GITHUB_SHA" "$*"\n')
     go.chmod(0o755)
+    source = work / "listener-source" / test["working-directory"]
+    (source / "scripts").mkdir(parents=True)
+    stamp = source / "scripts/nats-server-stamp.sh"
+    stamp.write_text("#!/bin/sh\necho -stamp-of-the-selected-tree\n")
+    stamp.chmod(0o755)
     selected, event = "7" * 40, "8" * 40
-    result = subprocess.run(["bash", "-e", "-c", test["run"]], capture_output=True, text=True, check=True,
+    result = subprocess.run(["bash", "-e", "-c", test["run"]], cwd=source, capture_output=True, text=True, check=True,
                             env=dict(os.environ, RELEASE_SHA=selected, GITHUB_SHA=event,
                                      PATH=f"{commands}:{os.environ['PATH']}"))
-    assert result.stdout.splitlines() == [selected, "test -tags smoke,testhooks -v -timeout 5m ./internal/smoke/"], result
+    assert result.stdout.splitlines() == [
+        selected, "test -stamp-of-the-selected-tree -tags smoke,testhooks -v -timeout 5m ./internal/smoke/"], result
 
 
 class ReleaseWorkflowTestCase(unittest.TestCase):
