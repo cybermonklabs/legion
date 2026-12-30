@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -25,6 +26,67 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func TestLiveRemovalNamesOnlyVisibleAncestorsOfTheFormerParent(t *testing.T) {
+	t.Parallel()
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+			root := rig.Issue(t, apitest.BrokerTestProject, "Root", nil)
+			middle := rig.Issue(t, apitest.PrivateTestProject, "Hidden middle", map[string]any{"parent": root})
+			parent := rig.Issue(t, apitest.BrokerTestProject, "Former parent", map[string]any{"parent": middle})
+			leaf := rig.Issue(t, apitest.BrokerTestProject, "Moving leaf", map[string]any{"parent": parent})
+			target := rig.Issue(t, apitest.BrokerTestProject, "Destination", nil)
+			apitest.RequireTaken(t, "close and move", rig.AsPerson(t, http.MethodPatch, "/api/"+version+"/issues/"+leaf,
+				map[string]any{"parent": target, "status": "done"}), http.StatusOK)
+			rig.MakePrivate(t)
+			ctx := core.WithHeldViewer(t.Context(), *model.ServerViewer)
+			rows, err := core.ServerReadEventsAfterIDOnLogForTest(rig.Served.Server, ctx, model.Actor{}, 0, time.Time{}, 1<<62, core.MaxEventReplay)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var removed, closed int
+			for _, event := range rows {
+				if event.Type == "issue.closed" && event.IssueKey != nil && *event.IssueKey == leaf {
+					closed++
+				}
+				if event.Type != contracts.DispatchChildRemoved || event.IssueKey == nil || *event.IssueKey != parent {
+					continue
+				}
+				removed++
+				check := func(e model.Event, want ...string) {
+					t.Helper()
+					var payload struct {
+						Child     string   `json:"child_key"`
+						Ancestors []string `json:"ancestors"`
+					}
+					if err := json.Unmarshal(e.Payload.(json.RawMessage), &payload); err != nil {
+						t.Fatal(err)
+					}
+					if payload.Child != leaf || !slices.Equal(payload.Ancestors, want) {
+						t.Errorf("removal = %+v, want child %s and ancestors %v", payload, leaf, want)
+					}
+				}
+				check(event, middle, root)
+				limited := event
+				if _, err := rig.Served.ProjectEventRelationships(ctx, &limited, model.Viewer{Sees: []string{apitest.BrokerTestProject}}, nil); err != nil {
+					t.Fatal(err)
+				}
+				check(limited, root)
+				if _, err := rig.Served.ProjectEventRelationships(ctx, &event, model.Viewer{Sees: []string{apitest.PrivateTestProject}}, nil); err != nil {
+					t.Fatal(err)
+				}
+				if event.IssueKey != nil || event.Project != "" {
+					t.Fatalf("hidden former parent still named: %+v", event)
+				}
+				check(event)
+			}
+			if removed != 1 || closed != 1 {
+				t.Fatalf("saw %d removals and %d closures, want one each", removed, closed)
+			}
+		})
+	}
+}
 
 func TestIssueActivityRespectsTheChildsProject(t *testing.T) {
 	t.Parallel()

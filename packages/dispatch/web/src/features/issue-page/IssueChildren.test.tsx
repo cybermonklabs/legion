@@ -101,7 +101,8 @@ test("a child held by a session nothing names reads as the page's word for an un
 });
 
 test("a child waiting on two issues reads them as two keys", () => {
-  drawChild({ ...child, needs: ["CORE-7", "CORE-8"] });
+  const { blockers: _unused, ...olderChild } = child;
+  drawChild({ ...olderChild, needs: ["CORE-7", "CORE-8"] } as IssueChild);
   const line = screen.getByTestId("issue-child-blocked-by");
   expect(line.textContent).toBe(" · Blocked by CORE-7, CORE-8");
   expect(
@@ -109,6 +110,21 @@ test("a child waiting on two issues reads them as two keys", () => {
       .getAllByRole("link")
       .map((link) => link.textContent)
   ).toEqual(["CORE-7", "CORE-8"]);
+});
+
+test("open blockers show their titles and status; completed blockers are absent", () => {
+  drawChild({
+    ...child,
+    blockers: [
+      { key: "CORE-7", status: "done", title: "Finished migration" },
+      { key: "CORE-8", status: "todo", title: "Waiting migration" },
+    ],
+    needs: ["CORE-7", "CORE-8"],
+  });
+  const line = screen.getByTestId("issue-child-blocked-by");
+  expect(within(line).getByRole("link", { name: "CORE-8 · Waiting migration" })).toBeTruthy();
+  expect(within(line).getByText("Todo")).toBeTruthy();
+  expect(within(line).queryByText(/Finished migration|CORE-7/)).toBeNull();
 });
 
 test("a child's key is its row's tag and opens its own page", () => {
