@@ -254,6 +254,26 @@ func TestTheQuestionAsksForTheConversationsOfTheDirectory(t *testing.T) {
 	}
 }
 
+func TestTheQuestionSaysWhenCodexIsNotStartedAgain(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		refusal *acp.RequestError
+		gone    bool
+	}{
+		"the adapter starts it no more": {&acp.RequestError{Code: 1001, Message: "The Codex app-server crashed 3 times in the last 5m, so the agent stopped restarting it.", Data: json.RawMessage(`{"exitCode":1,"signal":null,"restartable":false,"retryAfterMs":60000}`)}, true},
+		"the adapter starts it again":   {&acp.RequestError{Code: 1001, Message: "The Codex app-server was killed by SIGKILL.", Data: json.RawMessage(`{"exitCode":null,"signal":"SIGKILL","restartable":true}`)}, false},
+		"an error of Codex itself":      {&acp.RequestError{Code: -32603, Message: "Internal error", Data: json.RawMessage(`{"message":"state db is locked"}`)}, false},
+		"the list of the conversations": {nil, false},
+	} {
+		program, _ := prepare(t)
+		conn := agentruntest.Connect(t, &agentruntest.Agent{ConfigDir: t.TempDir(), Answer: func() *acp.RequestError { return tc.refusal }})
+		err := program.Ask(t.Context(), conn, nil)
+		if gone := errors.Is(err, agentrun.ErrNoFurtherTurn); gone != tc.gone || (err == nil) != (tc.refusal == nil) {
+			t.Errorf("%s: the question gave %v, want that the program can run no further turn: %t", name, err, tc.gone)
+		}
+	}
+}
+
 func TestPlaceCountsTheMessagesAfterIt(t *testing.T) {
 	t.Parallel()
 	sought := agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("What is the role word?")}}

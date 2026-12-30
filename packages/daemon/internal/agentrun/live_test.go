@@ -241,6 +241,7 @@ func notifications(t *testing.T, r *rig, command, _ string) int {
 	for line := range strings.Lines(string(raw)) {
 		var row struct {
 			Type    string `json:"type"`
+			ID      string `json:"uuid"`
 			Message struct {
 				Content json.RawMessage `json:"content"`
 			} `json:"message"`
@@ -259,9 +260,9 @@ func notifications(t *testing.T, r *rig, command, _ string) int {
 				calls[block.ID] = true
 			}
 		}
-		// A row queue-operation only says that Claude Code keeps the message for the model.
+		// A row without an ID is no part of the conversation: the queue, and the record of each request.
 		for call := range calls {
-			if row.Type != "queue-operation" && strings.Contains(line, "<tool-use-id>"+call+"</tool-use-id>") {
+			if row.ID != "" && strings.Contains(line, "<tool-use-id>"+call+"</tool-use-id>") {
 				t.Logf("the model was told in a row %s", row.Type)
 				told++
 			}
@@ -452,6 +453,9 @@ func (r *rig) live(t *testing.T, program agentrun.Program) *recorder {
 			t.Error("the runner did not end in a minute")
 		}
 		host.end()
+		if err := clearRun(r.dir); err != nil {
+			t.Errorf("the run's directory %s is not cleared: %v", r.dir, err)
+		}
 	})
 	for deadline := time.Now().Add(2 * time.Minute); r.daemon.last().Conversation == ""; time.Sleep(100 * time.Millisecond) {
 		if time.Now().After(deadline) {
@@ -460,6 +464,22 @@ func (r *rig) live(t *testing.T, program agentrun.Program) *recorder {
 	}
 	r.opened = r.daemon.last().Conversation
 	return seen
+}
+
+// clearRun leaves what a reader needs of a run: the updates, the conversations, the journal and the role's
+// text. Codex adds 140 MB to them in each run.
+func clearRun(dir string) error {
+	stays := []string{"claude", "claude/projects", "codex", "codex/sessions", "journal", "role.md", "updates.jsonl"}
+	var failed []error
+	for _, pattern := range []string{"*", "claude/*", "codex/*"} {
+		found, _ := filepath.Glob(filepath.Join(dir, pattern))
+		for _, path := range found {
+			if name, err := filepath.Rel(dir, path); err != nil || !slices.Contains(stays, name) {
+				failed = append(failed, err, os.RemoveAll(path))
+			}
+		}
+	}
+	return errors.Join(failed...)
 }
 
 // liveTurn starts a turn and returns its ID.

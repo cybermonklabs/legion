@@ -258,6 +258,31 @@ func asJSON(t *testing.T, value any) string {
 	return string(data)
 }
 
+func TestTheQuestionSaysWhenClaudeCodeHasEnded(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		answer *acp.RequestError
+		gone   bool
+	}{
+		"it has ended":      {agentruntest.Gone(), true},
+		"another refusal":   {acp.NewInvalidParams(map[string]string{"error": "Invalid Mode"}), false},
+		"it takes the mode": {nil, false},
+	} {
+		claude, settings := prepare(t)
+		agent := &agentruntest.Agent{ConfigDir: settings.ConfigDir}
+		conn := agentruntest.Connect(t, agent)
+		session, err := claude.Open(t.Context(), conn, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		agent.Answer = func() *acp.RequestError { return tc.answer }
+		err = claude.Ask(t.Context(), conn, session)
+		if gone := errors.Is(err, agentrun.ErrNoFurtherTurn); gone != tc.gone || (err == nil) != (tc.answer == nil) {
+			t.Errorf("%s: the question gave %v, want that the program can run no further turn: %t", name, err, tc.gone)
+		}
+	}
+}
+
 func TestCostAndModelAreThoseOfTheTurn(t *testing.T) {
 	t.Parallel()
 	claude, settings := prepare(t)

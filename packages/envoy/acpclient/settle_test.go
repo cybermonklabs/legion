@@ -107,7 +107,7 @@ func TestAnAnswerWaitsForTheNotificationsBeforeIt(t *testing.T) {
 // first is then seen to end it, on every run.
 func TestTheReadersCauseIsKeptBeforeThePipeEnds(t *testing.T) {
 	t.Parallel()
-	c := &Conn{queue: make(chan notification, 1), broken: make(chan struct{})}
+	c := &Conn{queue: make(chan notification, 1)}
 	c.cond = sync.NewCond(&c.mu)
 	toSDK, fromSplit := io.Pipe()
 
@@ -136,6 +136,19 @@ func TestTheReadersCauseIsKeptBeforeThePipeEnds(t *testing.T) {
 	}
 	if err := c.Err(); !errors.Is(err, bufio.ErrTooLong) {
 		t.Errorf("Err = %v, want the reader's own cause", err)
+	}
+}
+
+func TestTheAgentsUpdatesComeAlsoAfterTheSDKHasEnded(t *testing.T) {
+	t.Parallel()
+	c := &Conn{queue: make(chan notification, 1)}
+	c.cond = sync.NewCond(&c.mu)
+	toSDK, fromSplit := io.Pipe()
+	_ = toSDK.Close()
+	c.split(strings.NewReader(`{"jsonrpc":"2.0","id":1,"result":{}}`+"\n"+
+		`{"jsonrpc":"2.0","method":"session/update","params":`+fmt.Sprintf(chunk, "last")+"}\n"), fromSplit)
+	if n := len(c.queue); n != 1 {
+		t.Fatalf("the queue has %d updates, want the one after the line for the SDK", n)
 	}
 }
 
