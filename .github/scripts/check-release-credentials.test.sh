@@ -16,7 +16,7 @@ source "$script_dir/../../bazel/sh/test-lib.sh"
 # follow those runs. Each check is made in exactly one of the K parts; with no
 # argument, one part makes them all. Each check run starts Python, loads PyYAML
 # and parses every workflow (about 0.1 s), and the cases make hundreds of them
-# one after another, so one part that runs them all reads 35-110 s.
+# one after another, so one part that runs them all reads 35-136 s.
 part=${1:-1/1}
 if ! [[ $part =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] || ((BASH_REMATCH[1] > BASH_REMATCH[2])); then
   echo "usage: $0 [n/K], with 1 <= n <= K" >&2

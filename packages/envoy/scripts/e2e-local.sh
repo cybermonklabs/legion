@@ -96,6 +96,7 @@ nocursor_session_id="ses_e2e_local_nocursor"
 readonly nocursor_session_id
 
 readonly envelopes_file="${out_dir}/envelopes.jsonl"
+readonly first_session_envelopes_file="${out_dir}/first-session-envelopes.jsonl"
 readonly resume_records_file="${out_dir}/resume-records.txt"
 readonly session_frames_file="${out_dir}/session-frames.jsonl"
 readonly session_offers_file="${out_dir}/session-offers.jsonl"
@@ -1327,19 +1328,9 @@ fi
 # From here the relaunched no-cursor session is watched for 5 s for a frame it must not take. The
 # GitHub deliveries and the checks of the first session's frames run inside that window, since no
 # message of theirs is the no-cursor session's; the window's own sleep runs beside them and is
-# waited for before its frames are read. The first session's render and its checks leave out the
-# one message the window sent, so they read the envelopes the run gave them before this overlap.
-# Milliseconds since boot, from /proc/uptime in 10 ms steps: a step of the wall clock does not move
-# it, so the length printed for the window is the one its sleep waited.
-uptime_ms() {
-  local up
-  read -r up _ </proc/uptime
-  printf '%s\n' "$((${up%.*} * 1000 + 10#${up#*.} * 10))"
-}
-nocursor_window_start_ms=$(uptime_ms)
+# waited for before its frames are read.
 sleep 5 &
 nocursor_window_sleep_pid=$!
-readonly nocursor_topic="notifications.agent.${nocursor_session_id}"
 
 post_github issue_comment "${fixture_dir}/issue-comment-created.json"
 post_github issue_comment "${fixture_dir}/issue-comment-edited.json"
@@ -1434,43 +1425,46 @@ fi
 printf 'consumer offers: the transport offered %s frames to %s, %s of them a second time, and the session wrote %s\n' \
   "$session_offer_lines" "$session_id" "$session_offer_repeats" "$session_frame_lines"
 
+# The first session's render and its checks read the run's envelopes without the one message that
+# the no-cursor window sent.
+readonly nocursor_topic="notifications.agent.${nocursor_session_id}"
+jq -Rr --arg topic "$nocursor_topic" 'select((fromjson | .topic) != $topic)' "$envelopes_file" >"$first_session_envelopes_file"
+nocursor_envelopes="$(jq -s --arg topic "$nocursor_topic" '[.[] | select(.topic == $topic)] | length' "$envelopes_file")"
+if [[ "$nocursor_envelopes" != "1" ]]; then
+  printf 'ERR: the run holds %s envelopes on %s, want the one message that the no-cursor window sent.\n' "$nocursor_envelopes" "$nocursor_topic" >&2
+  exit 1
+fi
+
 (
   cd "$repo_root/packages/envoy-client"
-  E2E_ENVELOPES_FILE="$envelopes_file" E2E_RENDERED_TS_FILE="$rendered_ts_file" \
-    E2E_SESSION_ID="$session_id" E2E_LEAVE_OUT_TOPIC="$nocursor_topic" bun -e '
+  E2E_ENVELOPES_FILE="$first_session_envelopes_file" E2E_RENDERED_TS_FILE="$rendered_ts_file" \
+    E2E_SESSION_ID="$session_id" bun -e '
       import { readFileSync, writeFileSync } from "node:fs";
       import { renderInbound } from "@legion/envoy-client/delivery";
 
       const envelopesFile = process.env.E2E_ENVELOPES_FILE;
       const renderedTSFile = process.env.E2E_RENDERED_TS_FILE;
       const sessionID = process.env.E2E_SESSION_ID;
-      const leaveOut = process.env.E2E_LEAVE_OUT_TOPIC;
-      if ([envelopesFile, renderedTSFile, sessionID, leaveOut].some((value) => value === undefined)) {
+      if ([envelopesFile, renderedTSFile, sessionID].some((value) => value === undefined)) {
         throw new Error("renderer configuration is invalid");
       }
-      const envelopes = readFileSync(envelopesFile, "utf8").trim().split("\n").filter(Boolean)
-        .filter((raw) => JSON.parse(raw).topic !== leaveOut);
+      const envelopes = readFileSync(envelopesFile, "utf8").trim().split("\n").filter(Boolean);
       const rendered = envelopes.map((raw) => renderInbound(raw, sessionID).content);
       writeFileSync(renderedTSFile, `${rendered.join("\n\n")}\n`);
     '
 )
 
-E2E_ENVELOPES_FILE="$envelopes_file" E2E_RENDERED_TS_FILE="$rendered_ts_file" \
-  E2E_SESSION_ID="$session_id" E2E_LEAVE_OUT_TOPIC="$nocursor_topic" bun -e '
+E2E_ENVELOPES_FILE="$first_session_envelopes_file" E2E_RENDERED_TS_FILE="$rendered_ts_file" \
+  E2E_SESSION_ID="$session_id" bun -e '
     import { readFileSync } from "node:fs";
 
     const envelopesFile = process.env.E2E_ENVELOPES_FILE;
     const renderedTSFile = process.env.E2E_RENDERED_TS_FILE;
     const sessionID = process.env.E2E_SESSION_ID;
-    const leaveOut = process.env.E2E_LEAVE_OUT_TOPIC;
-    if ([envelopesFile, renderedTSFile, sessionID, leaveOut].some((value) => value === undefined)) {
+    if ([envelopesFile, renderedTSFile, sessionID].some((value) => value === undefined)) {
       throw new Error("assertion configuration is invalid");
     }
-    const allEnvelopes = readFileSync(envelopesFile, "utf8").trim().split("\n").filter(Boolean).map((raw) => JSON.parse(raw));
-    const envelopes = allEnvelopes.filter((item) => item.topic !== leaveOut);
-    if (allEnvelopes.length - envelopes.length !== 1) {
-      throw new Error(`left out ${allEnvelopes.length - envelopes.length} envelopes on ${leaveOut}, want the one message the no-cursor window sent`);
-    }
+    const envelopes = readFileSync(envelopesFile, "utf8").trim().split("\n").filter(Boolean).map((raw) => JSON.parse(raw));
     const topic = (suffix) => `notifications.github.example-org.example-repo.${suffix}`;
     const require = (condition, message) => {
       if (!condition) throw new Error(message);
@@ -1627,8 +1621,6 @@ E2E_ENVELOPES_FILE="$envelopes_file" E2E_RENDERED_TS_FILE="$rendered_ts_file" \
   '
 
 wait "$nocursor_window_sleep_pid"
-nocursor_window_ms=$(($(uptime_ms) - nocursor_window_start_ms))
-printf 'no-cursor window: %s was watched for %s ms after its relaunch\n' "$nocursor_session_id" "$nocursor_window_ms"
 if [[ "$(wc -l <"$nocursor_frames_file")" != "1" ]]; then
   printf 'ERR: %s wrote %s frames after a registration carrying no resume, not the one this window pins: it took a message twice. A session writes a frame once, whatever the transport offers it.\n' \
     "$nocursor_session_id" "$(wc -l <"$nocursor_frames_file")" >&2
