@@ -34,7 +34,10 @@ type copies struct {
 	report   *report
 }
 
-const reference = "reference"
+const (
+	reference   = "reference"
+	definitions = "definitions"
+)
 
 var freshDatabases = []string{"postgres", "template0", "template1"}
 
@@ -280,7 +283,15 @@ func (c *copies) restore(ctx context.Context, role string, dump *passedDump) err
 	if err := c.create(ctx, role, ""); err != nil {
 		return unknown("the scratch server makes no database: %s", c.report.names.cause(err))
 	}
-	command := exec.CommandContext(ctx, "pg_restore", "--no-owner", "--no-privileges", "--exit-on-error", "--dbname="+c.database(role), dump.path)
+	if err := c.load(ctx, role, dump); err != nil {
+		return err
+	}
+	return c.analyze(ctx, role)
+}
+
+func (c *copies) load(ctx context.Context, role string, dump *passedDump, chosen ...string) error {
+	arguments := append([]string{"--no-owner", "--no-privileges", "--exit-on-error", "--dbname=" + c.database(role)}, chosen...)
+	command := exec.CommandContext(ctx, "pg_restore", append(arguments, dump.path)...)
 	command.Env = c.environment()
 	var says bytes.Buffer
 	command.Stderr = &says
@@ -296,7 +307,7 @@ func (c *copies) restore(ctx context.Context, role string, dump *passedDump) err
 		}
 		return unknown("pg_restore does not restore the dump (exit status %d)", exit.ExitCode())
 	}
-	return c.analyze(ctx, role)
+	return nil
 }
 
 func (c *copies) analyze(ctx context.Context, role string) error {

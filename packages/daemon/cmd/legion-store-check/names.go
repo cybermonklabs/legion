@@ -98,18 +98,10 @@ func (m *manifest) named() []string {
 
 type place struct{ at, unit, query word }
 
-var identifierPlaces = map[string]place{
-	"schema":     {"the name of a schema", "name(s)", "select nspname from pg_namespace"},
-	"relation":   {"the name of a table, view, index or sequence", "name(s)", "select oid::regclass, relkind from pg_class where oid >= 16384"},
-	"column":     {"the name of a column", "name(s)", "select attrelid::regclass, attname from pg_attribute where attrelid >= 16384 and attnum > 0"},
-	"constraint": {"the name of a constraint", "name(s)", "select conrelid::regclass, conname from pg_constraint where oid >= 16384"},
-	"trigger":    {"the name of a trigger, rule or policy", "name(s)", "select tgrelid::regclass, tgname from pg_trigger where not tgisinternal union select tablename::regclass, rulename from pg_rules union select polrelid::regclass, polname from pg_policy"},
-	"function":   {"the name of a function", "name(s)", "select oid::regprocedure from pg_proc where oid >= 16384"},
-	"type":       {"the name of a type", "name(s)", "select oid::regtype from pg_type where oid >= 16384"},
-	"other":      {"the name of an extension, language, event trigger or other object", "name(s)", "select pg_describe_object(classid, objid, 0) from pg_depend where objid >= 16384"},
-	"record":     {"a name in SNAPSHOT_RECORD", "name(s)", "read its rows"},
-	"error":      {"a constraint in an error of the server", "name(s)", "select conrelid::regclass, conname from pg_constraint"},
-}
+var (
+	storesName  = place{"a name in the store's definitions", "name(s)", "select conrelid::regclass, conname from pg_constraint"}
+	recordsName = place{"a name in SNAPSHOT_RECORD", "name(s)", "read its rows"}
+)
 
 func valuesOf(table, column, value word) place {
 	return place{table + "." + column, "row(s)", say("select %s, count(*) from %s group by 1", value, table)}
@@ -154,29 +146,29 @@ func (n *names) knows(name string) bool {
 	return listed().identifiers[name] || n.built[name]
 }
 
-func (n *names) identifier(kind, name string) word {
+func (n *names) identifier(name string) word {
 	if n.knows(name) {
 		return word(name)
 	}
-	return n.number(identifierPlaces[kind], "", name, 1)
+	return n.number(storesName, "", name, 1)
 }
 
 func (n *names) relation(schema, name string) word {
 	if schema == "public" {
-		return n.identifier("relation", name)
+		return n.identifier(name)
 	}
-	return n.identifier("schema", schema) + "." + n.identifier("relation", name)
+	return n.identifier(schema) + "." + n.identifier(name)
 }
 
 func (n *names) column(name string) word {
 	column, field, nested := strings.Cut(name, ".")
 	if !nested {
-		return n.identifier("column", column)
+		return n.identifier(column)
 	}
 	if !listed().values[field] {
-		return n.identifier("column", column) + ".(no field name)"
+		return n.identifier(column) + ".(no field name)"
 	}
-	return n.identifier("column", column) + "." + word(field)
+	return n.identifier(column) + "." + word(field)
 }
 
 func (n *names) columns(names []string) []word {
@@ -217,6 +209,24 @@ func (n *names) explained() []word {
 			"To read it, run on a copy of the store: %s", u.number, u.at.at, slices.Max(slices.Collect(maps.Values(n.rows[u]))), u.at.unit, u.at.query))
 	}
 	return lines
+}
+
+const (
+	onlyInStore word = "only in the store"
+	onlyInBuild word = "only in the build"
+)
+
+var definitionName = regexp.MustCompile(`^[A-Za-z0-9_.]+(\([A-Za-z0-9_., \[\]]*\))?$`)
+
+func definition(kind string, state word, name ...string) word {
+	if kind != "schema" && len(name) > 0 && name[0] == "public" {
+		name = name[1:]
+	}
+	printed := strings.Join(slices.DeleteFunc(slices.Clone(name), func(part string) bool { return part == "" }), ".")
+	if len(printed) > 200 || !definitionName.MatchString(printed) {
+		printed = "(no plain name)"
+	}
+	return say("definition %s %s: %s", word(kind), word(printed), state)
 }
 
 func projectKey(text string) (word, bool) { return word(text), claim.IsProjectKey(text) }
@@ -269,6 +279,9 @@ var serverStates = strings.Fields(`08000 08001 08003 08004 08006 0A000 21000 220
 	53000 53100 53200 53300 53400 54000 54001 54011 55000 55006 55P03 57000 57014 57P01 57P02 57P03 57P04 58000 58030 58P01
 	P0000 P0001 P0002 P0003 P0004 XX000 XX001 XX002`)
 
+var refusals = []string{"has no kept owed-task detail", "but its open obligation is", "invalid identity", "legacy_inputs_missing", "legacy_inputs_contradictory", "stale_inputs",
+	"invalid_saved_pull", "ambiguous_saved_pull", "wrong_number", "wrong_head"}
+
 var unknownField = regexp.MustCompile(`unknown field "([^"]*)"`)
 
 func (n *names) cause(err error) word {
@@ -279,7 +292,7 @@ func (n *names) cause(err error) word {
 			text = "SQLSTATE " + word(refused.Code)
 		}
 		if refused.ConstraintName != "" {
-			text += ", constraint " + n.identifier("error", refused.ConstraintName)
+			text += ", constraint " + n.identifier(refused.ConstraintName)
 		}
 		return text
 	}
@@ -304,6 +317,9 @@ func (n *names) cause(err error) word {
 	if strings.Contains(err.Error(), "unknown kind") || strings.Contains(err.Error(), "notice kind") {
 		return "a kind that the build does not know"
 	}
+	if at := slices.IndexFunc(refusals, func(refusal string) bool { return strings.Contains(err.Error(), refusal) }); at >= 0 {
+		return "a value that the build refuses (" + word(refusals[at]) + ")"
+	}
 	return "a value that the build refuses"
 }
 
@@ -313,7 +329,7 @@ func (n *names) recorded(name string) word {
 	if schema, table, whole := strings.Cut(name, "."); whole && (schema == "public" || n.knows(schema)) && n.knows(table) {
 		return word(name)
 	}
-	return n.number(identifierPlaces["record"], "", name, 1)
+	return n.number(recordsName, "", name, 1)
 }
 
 func (n *names) condition(text string) word {

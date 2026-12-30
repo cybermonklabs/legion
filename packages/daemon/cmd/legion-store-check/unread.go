@@ -25,8 +25,8 @@ type pullKey struct {
 }
 
 type pullState struct {
-	issue, state, base, head string
-	fence, readAt            time.Time
+	issue, state, base string
+	fence, readAt      time.Time
 }
 
 type receiptKey struct {
@@ -58,7 +58,7 @@ type baseReads struct {
 	queued map[string]int64
 	issues map[string]issues
 
-	stillOnBase, leftBase, overtaken int64
+	stillOnBase, leftBase int64
 }
 
 func (b *baseReads) empty() bool { return !b.stands && total(b.queued) == 0 }
@@ -91,9 +91,6 @@ type basePayload struct {
 		Number int    `json:"number"`
 		Issue  string `json:"issue"`
 	} `json:"moved"`
-	Number     int    `json:"number"`
-	BaseBranch string `json:"baseBranch"`
-	Head       string `json:"head"`
 }
 
 func readBaseReads(ctx context.Context, conn *pgx.Conn) (*baseReads, error) {
@@ -143,13 +140,6 @@ func readBaseReads(ctx context.Context, conn *pgx.Conn) (*baseReads, error) {
 					b.leftBase++
 				}
 			}
-		case forwardMergeRead:
-			pull, stands := pulls[pullOf(work.Repo, work.Number)]
-			if !stands || pull.state == "open" && pull.base == work.BaseBranch && pull.head == work.Head {
-				b.queue(row.kind, row.issue)
-			} else {
-				b.overtaken++
-			}
 		default:
 			b.queue(row.kind, row.issue)
 		}
@@ -160,7 +150,7 @@ func readBaseReads(ctx context.Context, conn *pgx.Conn) (*baseReads, error) {
 func pullOf(repo string, number int) pullKey { return pullKey{strings.ToLower(repo), number} }
 
 func readPulls(ctx context.Context, conn *pgx.Conn) (map[pullKey]pullState, error) {
-	rows, err := conn.Query(ctx, "select repo, number, issue, state, base, head_sha, merge_read_fence, state_read_at from pull_requests")
+	rows, err := conn.Query(ctx, "select repo, number, issue, state, base, merge_read_fence, state_read_at from pull_requests")
 	if err != nil {
 		return nil, err
 	}
@@ -168,7 +158,7 @@ func readPulls(ctx context.Context, conn *pgx.Conn) (map[pullKey]pullState, erro
 	var repo string
 	var number int
 	var pull pullState
-	_, err = pgx.ForEachRow(rows, []any{&repo, &number, &pull.issue, &pull.state, &pull.base, &pull.head, &pull.fence, &pull.readAt}, func() error {
+	_, err = pgx.ForEachRow(rows, []any{&repo, &number, &pull.issue, &pull.state, &pull.base, &pull.fence, &pull.readAt}, func() error {
 		pulls[pullOf(repo, number)] = pull
 		return nil
 	})
@@ -248,10 +238,6 @@ func (b *baseReads) text() word {
 		len(b.owed), b.stale, b.queued[baseMergeRead], b.queued[baseRecheck], b.queued[baseSettlement], b.queued[forwardMergeRead])
 }
 
-func (b *baseReads) overtakenText() word {
-	return say("%d queued forward_merge_read row(s) belong to a pull request that moved on or closed, so nothing waits for them", b.overtaken)
-}
-
 func outcomeCounts(counts map[string]int64) word {
 	return say("answered=%d no_answer=%d superseded=%d", counts["answered"], counts["no_answer"], counts["superseded"])
 }
@@ -283,13 +269,7 @@ func (c *check) judgeBaseReads(ctx context.Context) (word, error) {
 		return "not read", nil
 	}
 	if before.empty() {
-		if before.overtaken > 0 {
-			return before.overtakenText() + "; the store holds no other base read", nil
-		}
 		return "the store holds no base read", nil
-	}
-	if before.overtaken > 0 {
-		c.report.note("%s", before.overtakenText())
 	}
 	c.report.note("before: %s", before.text())
 	if c.copies.made[booted] {
@@ -321,7 +301,7 @@ func (c *check) judgeBaseReads(ctx context.Context) (word, error) {
 		c.report.note("%d outcome(s) inside a queued row are copies of a row of the table, and count once", before.copied)
 	}
 	if total(before.queued) == 0 {
-		c.report.note("no base work is queued that something waits for, which does not prove that each issue was settled after the last push to its base")
+		c.report.note("no base work is queued, which does not prove that each issue was settled after the last push to its base")
 	}
 	for _, held := range []struct {
 		name   string

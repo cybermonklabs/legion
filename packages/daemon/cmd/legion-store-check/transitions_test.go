@@ -45,7 +45,7 @@ func TestAnOpenRetroOfATaskWhoseRunNeverOpenedOneIsRefused(t *testing.T) {
 				requireOK(t, o)
 				return
 			}
-			requireRefused(t, o, "diff", "kind=retro_bound", "1 row(s) (FIX-1), hold (outbox.retro_bound-open)")
+			requireRefused(t, o, "diff", "kind=retro_bound", "1 row(s) (FIX-1), hold (outbox.retro_bound)")
 		})
 	}
 }
@@ -73,26 +73,33 @@ func TestATaskThatWaitsForItsSavedInputsIsRefusedWhereTheyAreLost(t *testing.T) 
 	update claims set serving_generation = 1, served_entry = 1, given_entry = 1 where issue = 'FIX-6';
 	insert into step_starts (issue, task, kind, place, starts, claim, started_at, run, generation, entry, branch, role, entry_task)
 		values ('FIX-6', 'prior', 'step', 1, 1, 'legion-fix-fix-6-implementer', now(), 'open', 1, 1, 'legion/FIX-6-prior', 'implementer', 'build it');`
+	const passed = `insert into step_starts (issue, task, kind, place, starts, claim, started_at, run, generation, entry, branch, role, entry_task, end_commit, record)
+		values ('FIX-6', 'prior', 'step', 1, 1, 'legion-fix-fix-6-tester', now(), 'ended', 1, 1, 'legion/FIX-6-prior', 'tester', 'test it', repeat('3', 40),
+			'{"id":"` + uuidA + `","session":"session-9","result":"passed"}');`
 	waits := strings.Replace(fill("running", "implementer", "implementation", "1", "'{}'"), "insert into plan_steps", runs+" insert into plan_steps", 1)
+	const done = `update issues set phase = 'done', status = 'done', issue_state = 'done' where key = 'FIX-6';`
 	for name, c := range map[string]struct {
-		sql string
-		ok  bool
+		sql           string
+		held, refused bool
 	}{
-		"a producer's inputs, which one migration archives where the next does not look": {fill("passed", "implementer", "implementation", "1", heads), false},
-		"a verifier's inputs, which stay with its task":                                  {fill("passed", "tester", "testing", "1", heads), true},
-		"inputs that are not there yet":                                                  {waits + started, true},
+		"a producer's inputs, which one migration archives where the next does not look": {fill("passed", "implementer", "implementation", "1", heads), true, true},
+		"a verifier's inputs, which stay with its task":                                  {fill("passed", "tester", "testing", "1", heads) + passed, false, false},
+		"inputs that are not there yet":                                                  {waits + started, false, false},
+		"inputs in an issue that is done, which no import takes over":                    {fill("passed", "tester", "testing", "1", heads) + passed + done, true, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			store := seededStore(t)
 			alter(t, store, c.sql)
 			o := rehearse(t, store, options{}, "read")
-			if c.ok {
+			if !c.held {
 				requireOK(t, o)
 				return
 			}
 			requireRefused(t, o, "diff", "kind=task_branch", "FIX-6", "hold (outbox.task_branch)")
-			requireRefused(t, o, "read", "the import refuses a task that waits for its joined inputs", "FIX-6")
+			if c.refused {
+				requireRefused(t, o, "read", "the new build refuses the imported task workflow: a value that the build refuses (legacy_inputs_", "FIX-6")
+			}
 		})
 	}
 }

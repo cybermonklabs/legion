@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"errors"
 	"maps"
+	"os"
 	"os/exec"
 	"regexp"
 	"slices"
@@ -27,23 +29,13 @@ var refusedKinds = []string{"EXTENSION", "PROCEDURAL LANGUAGE", "FOREIGN DATA WR
 
 var dumpedEntry = regexp.MustCompile(`^[0-9]+; [0-9]+ [0-9]+ (.*)$`)
 
-var dumpedCode = map[string]struct {
-	made    string
-	pattern *regexp.Regexp
-}{
-	"FUNCTION": {"function", regexp.MustCompile(`^public ()([A-Za-z0-9_]+)\(.*\) \S+$`)},
-	"TRIGGER":  {"trigger", regexp.MustCompile(`^public ([A-Za-z0-9_]+) ([A-Za-z0-9_]+) \S+$`)},
-	"VIEW":     {"view", regexp.MustCompile(`^public ([A-Za-z0-9_]+)() \S+$`)},
-	"TYPE":     {"type", regexp.MustCompile(`^public ()([A-Za-z0-9_]+) \S+$`)},
-}
-
-func kindOfEntry(entry string) (kind, rest string) {
+func kindOfEntry(entry string) (kind string) {
 	for _, known := range slices.Concat(dumpedKinds, refusedKinds) {
-		if after, is := strings.CutPrefix(entry, known+" "); is && len(known) > len(kind) {
-			kind, rest = known, after
+		if strings.HasPrefix(entry, known+" ") && len(known) > len(kind) {
+			kind = known
 		}
 	}
-	return kind, rest
+	return kind
 }
 
 func (c *check) readDump(ctx context.Context, dump *privateDump, arguments ...string) (string, error) {
@@ -66,44 +58,57 @@ func (c *check) passDump(ctx context.Context, dump *privateDump) (*passedDump, w
 		return nil, "", err
 	}
 	var entries []string
+	var functions, others strings.Builder
+	foreign := map[word]int64{}
+	var named []word
 	for line := range strings.Lines(list) {
-		if match := dumpedEntry.FindStringSubmatch(strings.TrimRight(line, "\n")); match != nil {
-			entries = append(entries, match[1])
+		match := dumpedEntry.FindStringSubmatch(strings.TrimRight(line, "\n"))
+		if match == nil {
+			continue
+		}
+		entries = append(entries, match[1])
+		switch kind := kindOfEntry(match[1]); {
+		case !slices.Contains(dumpedKinds, kind):
+			foreign[cmp.Or(word(kind), "of a kind that this check does not know")]++
+			named = append(named, dumpedDefinition(kind, match[1]))
+		case slices.Contains([]string{"SCHEMA", "TYPE", "FUNCTION"}, kind):
+			functions.WriteString(line)
+		default:
+			others.WriteString(line)
 		}
 	}
-	foreign := map[word]int64{}
-	for _, entry := range entries {
-		if kind, _ := kindOfEntry(entry); !slices.Contains(dumpedKinds, kind) {
-			foreign[cmp.Or(word(kind), "of a kind that this check does not know")]++
-		}
+	if err := refuseForeign(foreign); err != nil {
+		c.report.findDefinitions(named)
+		return nil, "", err
+	}
+	if err := errors.Join(os.WriteFile(dump.functions(), []byte(functions.String()), 0o600), os.WriteFile(dump.others(), []byte(others.String()), 0o600)); err != nil {
+		return nil, "", unknown("the check cannot write beside its copy of the dump")
 	}
 	dumped, err := c.readDumpedVersions(ctx, dump)
 	if err != nil {
-		return nil, "", cmp.Or(refuseForeign(foreign), err)
+		return nil, "", err
 	}
 	baseReads := slices.ContainsFunc(entries, func(entry string) bool { return strings.HasPrefix(entry, "TABLE public "+outcomesTable+" ") })
 	should, err := c.referenceObjects(ctx, dumped, baseReads)
 	if err != nil {
-		return nil, "", cmp.Or(refuseForeign(foreign), err)
-	}
-	made := map[[3]string]bool{}
-	for _, o := range should {
-		c.report.names.builds(o.schema, o.relation, o.name)
-		made[[3]string{o.kind, o.relation, o.name}] = true
-	}
-	for _, entry := range entries {
-		kind, rest := kindOfEntry(entry)
-		if code, is := dumpedCode[kind]; is {
-			if name := code.pattern.FindStringSubmatch(rest); name == nil || !made[[3]string{code.made, name[1], name[2]}] && !made[[3]string{code.made, name[2], ""}] {
-				foreign[word(kind)]++
-			}
-		}
-	}
-	if err := refuseForeign(foreign); err != nil {
 		return nil, "", err
 	}
-	return &passedDump{path: dump.path, versions: dumped, objects: should},
-		say("%d entries, each of a kind and with code that the build makes for its %d versions", len(entries), len(dumped)), nil
+	for o := range should {
+		c.report.names.builds(o.schema, o.relation, o.name)
+	}
+	return &passedDump{privateDump: dump, versions: dumped, objects: should},
+		say("%d entries, each of a kind that the build makes, and %d versions", len(entries), len(dumped)), nil
+}
+
+func dumpedDefinition(kind, entry string) word {
+	fields, whole := strings.Split(strings.TrimPrefix(entry, kind+" "), " "), 3
+	if slices.Contains([]string{"RULE", "POLICY", "PUBLICATION TABLE"}, kind) {
+		whole = 4
+	}
+	if kind == "" || len(fields) != whole {
+		return definition(cmp.Or(strings.ToLower(kind), "object"), onlyInStore)
+	}
+	return definition(strings.ToLower(kind), onlyInStore, append([]string{strings.TrimPrefix(fields[0], "-")}, fields[1:whole-1]...)...)
 }
 
 func refuseForeign(foreign map[word]int64) error {
@@ -150,40 +155,18 @@ func (c *check) readDumpedVersions(ctx context.Context, dump *privateDump) (vers
 	return versions, nil
 }
 
-type object struct {
-	kind, schema, relation, name, shape, code string
-}
-
-func (o object) identity() [4]string { return [4]string{o.kind, o.schema, o.relation, o.name} }
-
-func (o object) runs() bool {
-	if o.kind != "column" {
-		return o.code != ""
-	}
-	quoted := false
-	for _, char := range o.code {
-		switch {
-		case char == '\'':
-			quoted = !quoted
-		case char == '(' && !quoted:
-			return true
-		}
-	}
-	return false
-}
+type defined struct{ kind, schema, relation, name string }
 
 const readObjects = `with own as (select oid, nspname::text as schema from pg_namespace where nspname <> 'information_schema' and nspname not like 'pg\_%'),
 rel as (select c.oid, own.schema, c.relname::text as name, c.relkind, c.relpersistence, c.relrowsecurity, c.relforcerowsecurity, c.relispartition, c.reloptions
   from pg_class c join own on own.oid = c.relnamespace)
-select kind, schema, relation, name, shape, code from (
+select kind, schema, relation, name, concat_ws(' ', shape, code) from (
   select 'schema' as kind, schema, '' as relation, '' as name, '' as shape, '' as code from own
   union all select case relkind when 'r' then 'table' when 'S' then 'sequence' when 'v' then 'view' when 'c' then 'type' else 'other relation' end, schema, name, '',
-      concat_ws(' ', relpersistence::text, relrowsecurity::text, relforcerowsecurity::text, relispartition::text, reloptions::text),
+      concat_ws(' ', relpersistence::text, relrowsecurity::text, relforcerowsecurity::text, relispartition::text, reloptions::text,
+        (select concat_ws(' ', s.seqtypid::regtype::text, s.seqstart, s.seqincrement, s.seqmax, s.seqmin, s.seqcache, s.seqcycle) from pg_sequence s where s.seqrelid = rel.oid)),
       case when relkind in ('r', 'S', 'c') then '' when relkind in ('v', 'm') then pg_get_viewdef(oid) else 'relkind ' || relkind::text end
     from rel where relkind not in ('i', 'I', 't')
-  union all select 'sequence', rel.schema, rel.name, 'its numbers',
-      concat_ws(' ', s.seqtypid::regtype::text, s.seqstart, s.seqincrement, s.seqmax, s.seqmin, s.seqcache, s.seqcycle), ''
-    from pg_sequence s join rel on rel.oid = s.seqrelid
   union all select 'column', rel.schema, rel.name, a.attname::text,
       concat_ws(' ', format_type(a.atttypid, a.atttypmod), a.attnotnull::text, 'identity', a.attidentity::text, 'generated', a.attgenerated::text, a.attcollation::regcollation::text),
       coalesce(pg_get_expr(d.adbin, d.adrelid), '')
@@ -205,7 +188,7 @@ select kind, schema, relation, name, shape, code from (
   union all select 'policy', rel.schema, rel.name, p.polname::text, p.polcmd::text,
       concat_ws(' ', 'policy', pg_get_expr(p.polqual, p.polrelid), pg_get_expr(p.polwithcheck, p.polrelid))
     from pg_policy p join rel on rel.oid = p.polrelid
-  union all select 'function', own.schema, '', p.proname::text, pg_get_function_identity_arguments(p.oid),
+  union all select 'function', own.schema, '', p.proname || '(' || oidvectortypes(p.proargtypes) || ')', pg_get_function_identity_arguments(p.oid),
       case when p.prokind = 'a' then 'aggregate' else pg_get_functiondef(p.oid) end
     from pg_proc p join own on own.oid = p.pronamespace
   union all select 'type', own.schema, '', t.typname::text,
@@ -232,14 +215,22 @@ select kind, schema, relation, name, shape, code from (
     union all select dictname::text, 'text search dictionary', oid from pg_ts_dict) other where other.oid >= 16384
 ) objects`
 
-func objectsOf(ctx context.Context, conn *pgx.Conn) ([]object, error) {
+func definitionsOf(ctx context.Context, conn *pgx.Conn) (map[defined][]string, error) {
 	rows, err := conn.Query(ctx, readObjects)
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (o object, err error) {
-		return o, row.Scan(&o.kind, &o.schema, &o.relation, &o.name, &o.shape, &o.code)
+	found := map[defined][]string{}
+	var o defined
+	var text string
+	_, err = pgx.ForEachRow(rows, []any{&o.kind, &o.schema, &o.relation, &o.name, &text}, func() error {
+		found[o] = append(found[o], text)
+		return nil
 	})
+	for _, texts := range found {
+		slices.Sort(texts)
+	}
+	return found, err
 }
 
 const baseReadsSchema = `create table base_merge_read_outcomes (
@@ -251,22 +242,38 @@ const baseReadsSchema = `create table base_merge_read_outcomes (
 )`
 
 func (c *check) schema(ctx context.Context, passed *passedDump) (none, word, error) {
-	stored, err := c.copies.connect(ctx, untouched)
+	if err := c.copies.create(ctx, definitions, ""); err != nil {
+		return none{}, "", err
+	}
+	conn, err := c.copies.connect(ctx, definitions)
 	if err != nil {
 		return none{}, "", err
 	}
-	defer hangUp(ctx, stored)
-	is, err := objectsOf(ctx, stored)
-	if err != nil {
-		return none{}, "", err
+	defer hangUp(ctx, conn)
+	for _, part := range []struct {
+		whole  bool
+		chosen []string
+	}{
+		{false, []string{"--use-list=" + passed.functions()}},
+		{false, []string{"--use-list=" + passed.others(), "--section=pre-data"}},
+		{true, []string{"--section=post-data"}},
+	} {
+		if err := c.copies.load(ctx, definitions, passed, part.chosen...); err != nil {
+			return none{}, "", err
+		}
+		is, err := definitionsOf(ctx, conn)
+		if err != nil {
+			return none{}, "", err
+		}
+		if differ := differences(passed.objects, is, part.whole); len(differ) > 0 {
+			c.report.findDefinitions(differ)
+			return none{}, "", unknown("the dump does not define what the build makes for its schema versions, so no row of it was restored and nothing of the build was run on it")
+		}
 	}
-	if code := c.compareObjects(passed.objects, is); code > 0 {
-		return none{}, "", unknown("the restored store holds objects that the build does not make, and %d of them hold code. Nothing of the build was run on it", code)
-	}
-	return none{}, say("%d objects compared with those that %d of the build's migrations make", len(is), len(c.build)-len(c.pending)), nil
+	return none{}, say("%d objects are those that the build makes for these versions", len(passed.objects)), c.copies.drop(ctx, definitions)
 }
 
-func (c *check) referenceObjects(ctx context.Context, dumped []int64, baseReads bool) ([]object, error) {
+func (c *check) referenceObjects(ctx context.Context, dumped []int64, baseReads bool) (map[defined][]string, error) {
 	if err := c.copies.create(ctx, reference, ""); err != nil {
 		return nil, err
 	}
@@ -293,74 +300,38 @@ func (c *check) referenceObjects(ctx context.Context, dumped []int64, baseReads 
 			return nil, err
 		}
 	}
-	return objectsOf(ctx, conn)
+	return definitionsOf(ctx, conn)
 }
 
-func (c *check) compareObjects(should, is []object) (code int) {
-	wanted, held := map[[4]string][]object{}, map[[4]string][]object{}
-	for _, o := range should {
-		wanted[o.identity()] = append(wanted[o.identity()], o)
-	}
-	for _, o := range is {
-		held[o.identity()] = append(held[o.identity()], o)
-	}
-	differ := map[[2]string][]word{}
-	add := func(state string, o object) {
-		differ[[2]string{o.kind, state}] = append(differ[[2]string{o.kind, state}], c.objectName(o))
-	}
-	for _, o := range is {
-		if slices.Contains(wanted[o.identity()], o) {
-			continue
-		}
-		if o.runs() {
-			code++
-		}
-		if len(wanted[o.identity()]) == 0 {
-			add("beside", o)
-		} else {
-			add("otherwise", o)
+func differences(build, store map[defined][]string, whole bool) []word {
+	differ := only(store, build, onlyInStore)
+	for o, texts := range store {
+		if made, stands := build[o]; stands && !slices.Equal(made, texts) {
+			differ = append(differ, o.line("differs"))
 		}
 	}
-	for _, o := range should {
-		if len(held[o.identity()]) == 0 {
-			add("missing", o)
-		}
+	if whole {
+		differ = append(differ, only(build, store, onlyInBuild)...)
 	}
-	for _, at := range slices.SortedFunc(maps.Keys(differ), func(a, b [2]string) int { return cmp.Or(cmp.Compare(a[0], b[0]), cmp.Compare(a[1], b[1])) }) {
-		kind, named := word(at[0]), shown(slices.Sorted(slices.Values(differ[at])))
-		switch at[1] {
-		case "beside":
-			c.report.find(nil, "the store holds %d %s(s) that its schema versions do not make: %s", len(differ[at]), kind, named)
-		case "otherwise":
-			c.report.find(nil, "the store defines %d %s(s) otherwise than its schema versions: %s", len(differ[at]), kind, named)
-		default:
-			c.report.find(nil, "the store lacks %d %s(s) that its schema versions make: %s", len(differ[at]), kind, named)
-		}
-	}
-	return code
+	return differ
 }
 
-var namedAs = map[string]string{"column": "column", "constraint": "constraint", "index": "relation", "trigger": "trigger", "rule": "trigger", "policy": "trigger",
-	"function": "function", "type": "type"}
+func only(in, other map[defined][]string, state word) (lines []word) {
+	lone, relations := maps.Clone(in), map[[2]string]bool{}
+	maps.DeleteFunc(lone, func(o defined, _ []string) bool { return other[o] != nil })
+	for o := range lone {
+		if o.relation != "" && o.name == "" {
+			relations[[2]string{o.schema, o.relation}] = true
+		}
+	}
+	for o := range lone {
+		if o.name == "" || !relations[[2]string{o.schema, o.relation}] {
+			lines = append(lines, o.line(state))
+		}
+	}
+	return lines
+}
 
-func (c *check) objectName(o object) word {
-	n := &c.report.names
-	at := word("")
-	switch {
-	case o.kind == "schema":
-		return n.identifier("schema", o.schema)
-	case o.relation != "":
-		at = n.relation(o.schema, o.relation)
-	}
-	switch {
-	case o.name == "":
-		return cmp.Or(at, "(no name)")
-	case o.kind == "sequence":
-		return at
-	}
-	name := n.identifier(cmp.Or(namedAs[o.kind], "other"), o.name)
-	if at == "" {
-		return name
-	}
-	return at + "." + name
+func (o defined) line(state word) word {
+	return definition(o.kind, state, o.schema, o.relation, o.name)
 }

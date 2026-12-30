@@ -13,9 +13,9 @@ type privateDump struct {
 }
 
 type passedDump struct {
-	path     string
+	*privateDump
 	versions []int64
-	objects  []object
+	objects  map[defined][]string
 }
 
 func copyDump(source string) (*privateDump, error) {
@@ -29,11 +29,7 @@ func copyDump(source string) (*privateDump, error) {
 		return nil, unknown("the check cannot make a directory of its own for its copy of the dump")
 	}
 	dump := &privateDump{dir: dir, path: filepath.Join(dir, "store.dump")}
-	if err := dump.fill(from); err != nil {
-		dump.remove()
-		return nil, err
-	}
-	return dump, nil
+	return dump, dump.fill(from)
 }
 
 func (d *privateDump) fill(from io.Reader) error {
@@ -57,4 +53,8 @@ func (d *privateDump) fill(from io.Reader) error {
 	return nil
 }
 
-func (d *privateDump) remove() { _ = os.RemoveAll(d.dir) }
+func (d *privateDump) functions() string { return d.path + ".functions" }
+
+func (d *privateDump) others() string { return d.path + ".others" }
+
+func (d *privateDump) remove() error { return os.RemoveAll(d.dir) }

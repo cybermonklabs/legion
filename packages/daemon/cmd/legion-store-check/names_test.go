@@ -192,7 +192,7 @@ func TestTwoUnknownKindsAreTwoFindingsAndTheReportSaysHowToReadThem(t *testing.T
 		('`+firstName+`', 'FIX-1', '{}', 0, now(), ''), ('`+firstName+`', 'FIX-2', '{}', 0, now(), ''),
 		('`+secondName+`', 'FIX-3', '{}', 0, now(), ''),
 		('notice', 'FIX-1', '{"kind":"`+firstName+`","role":"architect","reason":"r"}', 0, now(), '')`)
-	o := checkStore(t, seeded, options{})
+	o := rehearse(t, seeded, options{}, "read")
 	requireNoName(t, o.everything())
 	requireRefused(t, o, "read", "a queued row of the kind (unlisted word 1): a kind that the build does not know", "FIX-1 FIX-2")
 	requireRefused(t, o, "read", "a queued row of the kind (unlisted word 2): a kind that the build does not know", "FIX-3")
@@ -210,15 +210,13 @@ func TestTwoUnknownKindsAreTwoFindingsAndTheReportSaysHowToReadThem(t *testing.T
 	}
 }
 
-func TestAStoredNameAsAStateIsInNoError(t *testing.T) {
+func TestAStoredNameThatTheServerPutsInItsErrorIsNotPrinted(t *testing.T) {
 	t.Parallel()
 	seeded := seededStore(t)
-	alter(t, seeded, `alter table claims drop constraint claims_state_check;
-update claims set state = '`+firstName+`' where token = 'legion-fix-fix-1-implementer'`)
-	o := checkStore(t, seeded, options{})
+	alter(t, seeded, `update issues set title = '`+firstName+`'`)
+	o := checkStore(t, seeded, losing("alter table issues add constraint issues_title_key unique (title);"))
 	requireNoName(t, o.everything())
-	requireRefused(t, o, "migrate", "the new daemon does not migrate this store")
-	requireRefused(t, o, "schema", "the store lacks 1 constraint(s)")
+	requireRefused(t, o, "migrate", "the new daemon does not migrate this store", "SQLSTATE 23505")
 }
 
 func TestTheListNamesEveryQueuedKindOfTheBuild(t *testing.T) {
@@ -245,15 +243,6 @@ func TestTheListNamesEveryQueuedKindOfTheBuild(t *testing.T) {
 
 func marker(kind string) string { return "zz" + kind + "marker" }
 
-func rehearsedWithMarker(t *testing.T, kind, sql string) outcome {
-	t.Helper()
-	store := seededStore(t)
-	alter(t, store, strings.ReplaceAll(sql, "%M%", marker(kind)))
-	o := checkStore(t, store, losing("alter table issues drop column if exists "+marker("column")+";"))
-	requireNoMarker(t, o)
-	return o
-}
-
 func requireNoMarker(t *testing.T, o outcome) {
 	t.Helper()
 	if strings.Contains(o.everything(), "marker") {
@@ -261,54 +250,11 @@ func requireNoMarker(t *testing.T, o outcome) {
 	}
 }
 
-func TestCodeThatTheBuildDoesNotKnowIsRefusedWithoutItsName(t *testing.T) {
-	t.Parallel()
-	for kind, sql := range map[string]string{
-		"function": `create function %M%() returns int language sql as 'select 1'`,
-		"trigger":  `create trigger %M% after insert on outbox for each statement execute function legion_tree_fence()`,
-		"view":     `create view %M% as select 1 as one`,
-		"type":     `create type %M% as (one int)`,
-		"value":    `create type mood as enum ('%M%')`,
-		"rule":     `create rule %M% as on insert to outbox do also nothing`,
-		"language": `create function h() returns language_handler language c as '$libdir/plpgsql', 'plpgsql_call_handler'; create language %M% handler h`,
-	} {
-		t.Run(kind, func(t *testing.T) {
-			t.Parallel()
-			requireUnknown(t, rehearsedWithMarker(t, kind, sql))
-		})
-	}
-}
-
-func TestNoIdentifierOfTheStoreIsPrintedThatTheBuildDoesNotKnow(t *testing.T) {
-	t.Parallel()
-	for kind, sql := range map[string]string{
-		"schema":     `create schema %M%`,
-		"table":      `create table %M% (id int)`,
-		"column":     `alter table issues add column %M% text; update issues set %M% = 'x'`,
-		"constraint": `alter table issues add constraint %M% unique (key, rank)`,
-		"index":      `create index %M% on issues (rank)`,
-		"sequence":   `create sequence %M%`,
-	} {
-		t.Run(kind, func(t *testing.T) {
-			t.Parallel()
-			o := rehearsedWithMarker(t, kind, sql)
-			if o.code == 0 || !strings.Contains(o.stdout, "(unlisted word 1)") || !strings.Contains(o.stdout, "unlisted word 1: the name of ") {
-				t.Errorf("exit %d; want a number in place of the name, and how to read it", o.code)
-			}
-		})
-	}
-}
-
-func TestACommentOfTheStoreIsNotPrinted(t *testing.T) {
-	t.Parallel()
-	requireOK(t, rehearsedWithMarker(t, "comment", `comment on table issues is '%M%'`))
-}
-
-func TestAUserOfTheLiveServerIsNotPrinted(t *testing.T) {
+func TestACommentAndAUserOfTheLiveServerAreNotPrinted(t *testing.T) {
 	t.Parallel()
 	role := databaseName(t, marker("role"))
 	store := seededStore(t)
-	alter(t, store, "create role "+role+"; grant select on issues to "+role)
+	alter(t, store, "create role "+role+"; grant select on issues to "+role+"; comment on table issues is '"+marker("comment")+"'")
 	t.Cleanup(func() { alter(t, store, "drop owned by "+role+"; drop role "+role) })
 	o := checkStore(t, store, options{})
 	requireOK(t, o)
@@ -344,7 +290,7 @@ func TestNoErrorTextReachesTheLogOfTheScratchServer(t *testing.T) {
 		o          options
 		step, says string
 	}{
-		"a value in a condition": {options{}, "diff", "hold (outbox.check_look-open)"},
+		"a value in a condition": {options{}, "diff", "hold (outbox.check_look)"},
 		"a value in a migration": {losing(`select (payload->>'body')::integer from outbox where id = 1001;`), "migrate", "SQLSTATE 22P02"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -365,11 +311,9 @@ func TestNoErrorTextReachesTheLogOfTheScratchServer(t *testing.T) {
 
 func TestAStoreWithoutItsProjectsEndsWithAReport(t *testing.T) {
 	t.Parallel()
-	store := seededStore(t)
-	alter(t, store, "alter table issues rename column project to no_project")
-	o := checkStore(t, store, options{})
+	o := checkStore(t, emptyStore(t), options{noRecord: true})
 	requireUnknown(t, o)
-	if o.stderr != "" || !strings.Contains(o.markdown, "UNKNOWN: the store does not say which project it is") {
+	if o.stderr != "" || !strings.Contains(o.markdown, "the store names no project, so no daemon can boot on it") {
 		t.Errorf("stderr %q; want a report that says why the check could not run", o.stderr)
 	}
 }

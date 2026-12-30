@@ -33,14 +33,10 @@ func rehearse(t *testing.T, store string, o options, last word) outcome {
 		made: map[string]bool{untouched: true}, report: r}}
 	defer c.copies.dropAll(context.WithoutCancel(ctx))
 	dir := t.TempDir()
-	r.step = "versions"
-	if err := c.takeStore(ctx); err != nil {
-		t.Fatal(err)
-	}
 	steps := []struct {
 		name word
 		run  func(context.Context) (word, error)
-	}{{"stops", c.stops}, {"migrate", c.migrate}, {"diff", c.migrationDiff}, {"boot", c.boot}, {"base reads", c.judgeBaseReads}, {"read", c.read}}
+	}{{"versions", c.takeStore}, {"stops", c.stops}, {"migrate", c.migrate}, {"diff", c.migrationDiff}, {"boot", c.boot}, {"base reads", c.judgeBaseReads}, {"read", c.read}}
 	for _, step := range steps {
 		if err = r.run(step.name, func() (word, error) { return step.run(ctx) }); err != nil || step.name == last {
 			break
@@ -55,30 +51,19 @@ func rehearse(t *testing.T, store string, o options, last word) outcome {
 	return result
 }
 
-func (c *check) takeStore(ctx context.Context) error {
+func (c *check) takeStore(ctx context.Context) (word, error) {
 	conn, err := c.copies.connect(ctx, untouched)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer hangUp(ctx, conn)
-	if c.prints, err = fingerprints(ctx, conn); err != nil {
-		return err
-	}
 	rows, err := conn.Query(ctx, "select version::bigint from schema_version")
 	if err != nil {
-		return err
+		return "", err
 	}
 	stored, err := pgx.CollectRows(rows, pgx.RowTo[int64])
 	if err != nil {
-		return err
+		return "", err
 	}
-	for _, migration := range c.build {
-		if !slices.Contains(stored, int64(migration.Version)) {
-			c.pending = append(c.pending, migration)
-		}
-	}
-	if err := c.readProjects(ctx, conn); err != nil {
-		return err
-	}
-	return c.readUntouchedBaseReads(ctx, conn)
+	return c.readStore(ctx, stored)
 }

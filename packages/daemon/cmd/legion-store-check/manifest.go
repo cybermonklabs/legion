@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -82,7 +83,7 @@ type change struct {
 	Match      map[word]words `json:"match,omitempty"`
 	Before     string         `json:"before,omitempty"`
 	After      string         `json:"after,omitempty"`
-	Cause      string         `json:"migration"`
+	Cause      words          `json:"migration"`
 	Reason     word           `json:"reason"`
 	Verdict    verdict        `json:"verdict"`
 	Basis      basis          `json:"basis,omitempty"`
@@ -94,7 +95,7 @@ func (e *change) unproven() *change {
 	held := *e
 	held.Verdict, held.Basis, held.Cites = verdictHold, "", ""
 	held.Reason = "The rows do not prove what this entry says of them, so it does not let them go. It says: " + e.Reason
-	held.Evidence = "the coordinator's decision on each of these rows."
+	held.Evidence = cmp.Or(e.Evidence, "the coordinator's decision on each of these rows.")
 	return &held
 }
 
@@ -174,8 +175,8 @@ func judged(name word, v verdict, reason, evidence word) error {
 	switch {
 	case !slices.Contains([]verdict{verdictKept, verdictUnneeded, verdictHold}, v) || strings.TrimSpace(string(reason)) == "":
 		return fmt.Errorf("entry %s has no reason or an unknown verdict", name)
-	case (v == verdictHold) != (evidence != ""):
-		return fmt.Errorf("entry %s must name the evidence that it needs, and only a hold needs any", name)
+	case v == verdictHold && evidence == "":
+		return fmt.Errorf("entry %s must name the evidence that it needs", name)
 	}
 	return nil
 }
@@ -208,22 +209,24 @@ func (m *manifest) validate() error {
 			}
 		}
 	}
-	caused, listed := map[string]bool{}, map[string]bool{}
+	caused, listed := map[[2]string]bool{}, map[string]bool{}
 	for _, migration := range m.Migrations {
 		listed[migration.Name] = true
 		if len(migration.SHA256) != sha256.Size*2 {
 			fault("migration %s has no sha256", migration.Name)
 		}
 		for _, id := range migration.Effect.changes {
-			if entry, ok := byID[id]; !ok || entry.Cause != migration.Name {
+			if !slices.Contains(byID[id].Cause, migration.Name) {
 				fault("migration %s names the change %s, which is not one that it causes", migration.Name, id)
 			}
-			caused[id] = true
+			caused[[2]string{migration.Name, id}] = true
 		}
 	}
 	for _, entry := range m.Changes {
-		if !caused[string(entry.ID)] && listed[entry.Cause] {
-			fault("the migration %s does not name its change %s", entry.Cause, entry.ID)
+		for _, cause := range entry.Cause {
+			if listed[cause] && !caused[[2]string{cause, string(entry.ID)}] {
+				fault("the migration %s does not name its change %s", cause, entry.ID)
+			}
 		}
 	}
 	for _, rule := range m.Unread {

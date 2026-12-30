@@ -14,8 +14,7 @@ on:
     paths:
       - packages/daemon/cmd/legion-store-check/**
       - packages/daemon/docker/store-check.Dockerfile
-      - packages/daemon/internal/record/**
-      - packages/daemon/internal/store/**
+      - packages/daemon/internal/**
       - .github/scripts/repo-paths.sh
       - .github/workflows/store-check-image.yaml
   workflow_dispatch:

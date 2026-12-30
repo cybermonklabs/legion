@@ -27,7 +27,8 @@ func (c *check) boot(ctx context.Context) (word, error) {
 	}
 	c.report.note("boot calls run: HasLegacySandboxClaims before the migration, then Migrate, TakeEpoch, RetireObsoleteWorkAtBoot, EndProjectReleasesAtBoot, " +
 		"RecordWorkflowBoot with ResetGatesAfterEarlierRelease for every design step, and InitFlowBoot")
-	c.report.note("boot calls not run, because they need Dispatch, GitHub, a runtime or the deployment's settings: the state_boot row, backfillRepositories and the publications of openWorkflow, " +
+	c.report.note("boot calls not run, because they need Dispatch, GitHub, a runtime or the deployment's settings: the state_boot row and the claims' states that are published with it " +
+		"(a waiting state row then gets the run of that boot), backfillRepositories and the publications of openWorkflow, " +
 		"reconcileTaskAdmissionAtBoot, the import of each task workflow, the catch-ups, recoverReports, replayLaunches, replayTerminal, recoverLateCounts, " +
 		"reconcileDesignNewsAtBoot, the restore of agents and the fact DaemonBooted")
 	return c.bootOn(ctx, "boot", migrated, booted)

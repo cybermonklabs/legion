@@ -4,14 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 const rowsForEveryReason = `
@@ -35,7 +36,7 @@ insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
 	('supervise', 'FIX-8', '{"op":"start","tree":"FIX-8","role":"tester","generation":1,"entry":3,"phase":"testing","planTask":"default","task":"Test it.","resumeTask":true}', 0, now(), ''),
 	('supervise', 'FIX-1', '{"op":"start","tree":"FIX-1","role":"reviewer","generation":1,"releaseResume":true}', 0, now(), ''),
 	('supervise', 'FIX-1', '{"op":"start","tree":"FIX-1","role":"planner","generation":1,"exitWake":true}', 0, now(), ''),
-	('issue_bundle', 'FIX-2', '{"tree":"FIX-2","generation":1,"treeGeneration":1,"role":"implementer","close":true,"allHeads":true}', 0, now(), ''),
+	('issue_bundle', 'FIX-2', '{"tree":"FIX-2","generation":1,"treeGeneration":1,"launcher":true,"close":true,"allHeads":true}', 0, now(), ''),
 	('controller_notice', 'FIX-1', '{"kind":"tick","reason":"a tick","silent":["x"],"stalledMerges":["y"]}', 0, now(), ''),
 	('phase_ended', 'FIX-1', '{"role":"implementer","from":"implementing","to":"awaiting_children","reason":"r","mergeForward":{"head":"h","base":"main","role":"implementer"}}', 0, now(), '');
 insert into run_retros (issue, generation, tree, started_at, retro_started_at, opened_at, bound_at, agent, entry, ended_at, outcome, ended_by)
@@ -60,25 +61,47 @@ var reasonsThatAnOldStoreCannotMeet = map[string]string{
 	"dispatch_issue_refills.marked": "the move marks a project only in a store that already has the column which it adds",
 }
 
-func altered(t *testing.T, row, column string) string {
+func another(value any) any {
+	switch v := value.(type) {
+	case bool:
+		return !v
+	case float64:
+		return -1
+	case string:
+		if at, err := time.Parse(time.RFC3339Nano, v); err == nil {
+			return at.AddDate(50, 0, 0)
+		}
+		return "zz"
+	case []any:
+		return []any{"zz"}
+	case map[string]any:
+		return map[string]any{"zz": 1}
+	}
+	return "zz"
+}
+
+func altered(t *testing.T, was, is, column string) string {
 	t.Helper()
-	var fields map[string]any
-	if err := json.Unmarshal([]byte(row), &fields); err != nil {
+	var before, after map[string]any
+	if err := errors.Join(json.Unmarshal([]byte(was), &before), json.Unmarshal([]byte(is), &after)); err != nil {
 		t.Fatal(err)
 	}
 	name, field, nested := strings.Cut(column, ".")
-	if !nested {
-		fields[name] = "zz"
-	} else {
-		inside, _ := fields[name].(map[string]any)
-		inside = maps.Clone(inside)
-		if inside == nil {
-			inside = map[string]any{}
+	in, from, now := name, before, after
+	if nested {
+		in = field
+		from, _ = before[name].(map[string]any)
+		if now, _ = after[name].(map[string]any); now == nil {
+			now = map[string]any{}
+			after[name] = now
 		}
-		inside[field] = "zz"
-		fields[name] = inside
 	}
-	encoded, err := json.Marshal(fields)
+	value := now[in]
+	if value == nil {
+		value = from[in]
+	}
+	now[in] = another(value)
+	encoded, err := json.Marshal(after)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +122,11 @@ func TestEachReasonForAChangeLetsGoOfAnotherValue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer dump.remove()
+	defer func() {
+		if err := dump.remove(); err != nil {
+			t.Error(err)
+		}
+	}()
 	if c.build, err = buildMigrations(); err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +159,7 @@ func TestEachReasonForAChangeLetsGoOfAnotherValue(t *testing.T) {
 				}
 				for i := range m.Changes {
 					entry := &m.Changes[i]
-					if entry.Verdict == verdictHold || entry.Table != table.label || !causes(entry.Cause) || !entry.matches(table.names, &each) {
+					if entry.Verdict == verdictHold || entry.Table != table.label || !slices.ContainsFunc(entry.Cause, causes) || !entry.matches(table.names, &each) {
 						continue
 					}
 					held, err := one.hold(ctx, entry, []loss{each}, []int{0})
@@ -148,11 +175,10 @@ func TestEachReasonForAChangeLetsGoOfAnotherValue(t *testing.T) {
 							continue
 						}
 						other := each
-						other.now = altered(t, each.now, column)
+						other.now = altered(t, each.old, each.now, column)
 						held, err := one.hold(ctx, entry, []loss{other}, []int{0})
-						var refused *pgconn.PgError
-						if err != nil && !errors.As(err, &refused) {
-							return err
+						if err != nil {
+							return fmt.Errorf("%s, with another value of %s: %w", entry.ID, column, err)
 						}
 						if len(held) != 0 {
 							t.Errorf("%s still explains the row after its %s became another value", entry.ID, column)

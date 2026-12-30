@@ -55,7 +55,7 @@ func TestAnOwedBaseReadTargetIsAFindingOfItsOwn(t *testing.T) {
 	alter(t, store, baseReadRow, 2002, "["+pull("205", currentFence, "")+"]")
 	alter(t, store, `insert into base_merge_read_outcomes (outbox_id, repo, number, outcome) values
 		(2001, 'acme/widgets', 201, 'answered'), (2001, 'acme/widgets', 202, 'no_answer'), (2001, 'acme/widgets', 203, 'superseded')`)
-	o := checkStore(t, store, options{})
+	o := rehearse(t, store, options{}, "read")
 	requireRefused(t, o, "base reads", owedLine, "FIX-1")
 	requireRefused(t, o, "versions", "the new daemon does not know version 20261225192954, which this store holds")
 	requireRefused(t, o, "versions", "base_merge_read_outcomes", "3 row(s) of 1 open request(s)")
@@ -142,7 +142,7 @@ func TestAReceiptThatIsLostIsFoundThoughItsPullRequestStays(t *testing.T) {
 	store := storeWithBaseReads(t)
 	alter(t, store, baseReadRow, 2001, "["+pull("201", currentFence, "")+"]")
 	alter(t, store, `insert into base_merge_read_outcomes (outbox_id, repo, number, outcome) values (2001, 'acme/widgets', 201, 'no_answer')`)
-	o := checkStore(t, store, losing("delete from base_merge_read_outcomes;"))
+	o := rehearse(t, store, losing("delete from base_merge_read_outcomes;"), "base reads")
 	requireRefused(t, o, "base reads", "1 receipt(s) of finished base reads do not stand as they stood, so their reads would be repeated", "FIX-1")
 	requireRefused(t, o, "diff", "base_merge_read_outcomes deleted: 1 row(s)", "no reviewed change explains it")
 }
@@ -165,7 +165,7 @@ func TestAnEmptyTableOfOutcomesAndAnUnknownVersionAreTwoFindings(t *testing.T) {
 			if c.sql != "" {
 				alter(t, store, c.sql)
 			}
-			o := checkStore(t, store, options{})
+			o := rehearse(t, store, options{}, "read")
 			if want := fmt.Sprintf("legion-store-check: REFUSED: %d finding(s)", len(c.says)); o.last() != want {
 				t.Errorf("last line %q, want %q", o.last(), want)
 			}
@@ -180,26 +180,22 @@ func TestABaseReadThatCannotBeReadIsNoPass(t *testing.T) {
 	t.Parallel()
 	store := storeWithBaseReads(t)
 	alter(t, store, baseReadRow, 2001, `[{"repo": "acme/widgets", "number": 201, "fence": "`+planted+`"}]`)
-	o := checkStore(t, store, options{})
+	o := rehearse(t, store, options{}, "base reads")
 	requireRefused(t, o, "base reads", "1 queued base read(s) cannot be read")
 	requireNothingPlanted(t, o)
 }
 
-func TestAComparisonOfAPullRequestThatMovedOnIsCountedAndHoldsNothing(t *testing.T) {
+func TestAComparisonOfAPullRequestThatMovedOnIsHeldAsWell(t *testing.T) {
 	t.Parallel()
 	const read = `insert into outbox (kind, issue, payload, attempts, next_at, last_error) values ('forward_merge_read', 'FIX-1', jsonb_build_object('id', 'read-1', 'generation', 1,
 		'task', 'default', 'repo', 'acme/widgets', 'number', 101, 'baseBranch', $1::text, 'from', repeat('1', 40), 'head', repeat($2::text, 40)), 0, now(), '')`
-	const counted = "2 queued forward_merge_read row(s) belong to a pull request that moved on or closed, so nothing waits for them"
+	const counted = "forward_merge_read: 2 stored (FIX-1), hold"
 	t.Run("in a store without other base work", func(t *testing.T) {
 		t.Parallel()
 		store := seededStore(t)
 		alter(t, store, read, "main", "9")
 		alter(t, store, read, "release", "2")
-		o := rehearse(t, store, options{}, "read")
-		requireOK(t, o)
-		if want := "step base reads: ok " + counted + "; the store holds no other base read"; !strings.HasPrefix(o.step("base reads"), want) {
-			t.Errorf("step line %q, want %q", o.step("base reads"), want)
-		}
+		requireRefused(t, rehearse(t, store, options{}, "base reads"), "base reads", counted)
 	})
 	t.Run("beside other base work", func(t *testing.T) {
 		t.Parallel()
@@ -207,9 +203,7 @@ func TestAComparisonOfAPullRequestThatMovedOnIsCountedAndHoldsNothing(t *testing
 		alter(t, store, read, "main", "9")
 		alter(t, store, read, "release", "2")
 		o := rehearse(t, store, options{}, "base reads")
-		if !strings.Contains(o.stdout, counted) {
-			t.Errorf("the output does not say %q", counted)
-		}
+		requireRefused(t, o, "base reads", counted)
 		if strings.Contains(o.stdout, "no base work is queued,") {
 			t.Error("the check says that no base work is queued beside two queued comparisons")
 		}

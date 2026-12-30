@@ -90,9 +90,6 @@ func (c *check) stops(ctx context.Context) (word, error) {
 		}
 		c.stopCount(class.name, class.means, keys, parked)
 	}
-	if err := c.rememberStopped(ctx, conn); err != nil {
-		return "", err
-	}
 	if !c.pendingNamed(obsoleteHolds) {
 		skipped++
 		c.report.note("obsolete_holds_precheck: skipped, the store already has the migration %s", word(obsoleteHolds))
@@ -111,30 +108,6 @@ func (c *check) stops(ctx context.Context) (word, error) {
 		return nil
 	})
 	return say("%d classes judged, %d skipped", judged, skipped), err
-}
-
-func (c *check) rememberStopped(ctx context.Context, conn *pgx.Conn) error {
-	c.stopped = map[string]string{}
-	for _, stop := range []struct{ migration, claims string }{
-		{"claim_suspension_removed", "select token, issue from claims where state = 'suspended' and suspended_by in ('operator', 'controller')"},
-		{"stop_rule_marks_removed", "select token, issue from claims where state = 'retired' and retired_at_write_mark > 0"},
-	} {
-		if !c.pendingNamed(stop.migration) {
-			continue
-		}
-		rows, err := conn.Query(ctx, stop.claims)
-		if err != nil {
-			return err
-		}
-		var token, issue string
-		if _, err := pgx.ForEachRow(rows, []any{&token, &issue}, func() error {
-			c.stopped[token] = issue
-			return nil
-		}); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func (c *check) stopCount(name, means word, keys []string, parked map[string]bool) {

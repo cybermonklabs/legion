@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -55,6 +56,40 @@ func TestAStepThatCannotFinishIsUnknownAlsoAfterALoss(t *testing.T) {
 	}
 }
 
+func TestTwentyDefinitionsArePrintedAndTheOthersAreCounted(t *testing.T) {
+	t.Parallel()
+	var out strings.Builder
+	r := &report{out: &out}
+	var lines, want []word
+	for i := range 23 {
+		lines = append(lines, definition("table", onlyInStore, "public", fmt.Sprintf("t%02d", 22-i)))
+		if i < 20 {
+			want = append(want, say("definition table t%02d: only in the store", i))
+		}
+	}
+	r.findDefinitions(lines)
+	if want := string(joined(want, "\n")) + "\ndefinition more: 3\n"; out.String() != want || len(r.Findings) != 23 {
+		t.Errorf("%d findings, and the output is\n%s\nwant 23 and\n%s", len(r.Findings), out.String(), want)
+	}
+}
+
+func TestARefusedEntryOfTheListIsNamedWithoutItsOwner(t *testing.T) {
+	t.Parallel()
+	for entry, want := range map[string]string{
+		"EXTENSION - dblink ":                             "definition extension dblink: only in the store",
+		"MATERIALIZED VIEW DATA public totals someone":    "definition materialized view data totals: only in the store",
+		"POLICY other issues readers someone":             "definition policy other.issues.readers: only in the store",
+		"PROCEDURE public tidy(integer) someone":          "definition procedure tidy(integer): only in the store",
+		"PUBLICATION - feed some one":                     "definition publication (no plain name): only in the store",
+		"OPERATOR public = someone":                       "definition operator (no plain name): only in the store",
+		"A KIND THAT NOBODY KNOWS public secrets someone": "definition object (no plain name): only in the store",
+	} {
+		if is := dumpedDefinition(kindOfEntry(entry), entry); string(is) != want {
+			t.Errorf("%q is printed as %q, want %q", entry, is, want)
+		}
+	}
+}
+
 func TestTheReportPrintsNoTextThatWasNotCleared(t *testing.T) {
 	t.Parallel()
 	var out bytes.Buffer
@@ -95,5 +130,5 @@ func TestOnlyTheFileOfNamesTurnsStoredTextIntoAWord(t *testing.T) {
 	}
 }
 
-var ownWords = []string{`""`, `"an unknown one"`, "name", "digest", "class.migration", "obsoleteHolds", "migrationName(c.pending[applied])", "condition", "kind", "at[0]", "outcomesTable",
-	"held.name", "role", "c.database(role)", "c.worker.User", "dump.sha256", "setting.name", "err.Error()", "d.Column", "cmp.Or(d.Expr, d.Column)", "entry.Cause"}
+var ownWords = []string{`""`, `"an unknown one"`, "name", "digest", "class.migration", "obsoleteHolds", "migrationName(c.pending[applied])", "condition", "kind", "outcomesTable",
+	"held.name", "role", "c.database(role)", "c.worker.User", "dump.sha256", "setting.name", "err.Error()", "d.Column", "cmp.Or(d.Expr, d.Column)", "strings.Join(entry.Cause, \", \")", "refusals[at]"}

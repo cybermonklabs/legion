@@ -49,17 +49,22 @@ type check struct {
 	prints   map[string]fingerprint
 
 	migrated bool
-	stopped  map[string]string
 
 	baseReads *baseReads
 }
 
 func (c *check) run(ctx context.Context) error {
 	dump, err := copyDump(c.in.dump)
+	if dump != nil {
+		defer func() {
+			if dump.remove() != nil {
+				c.report.note("the check's own copy of the dump could not be removed")
+			}
+		}()
+	}
 	if err != nil {
 		return err
 	}
-	defer dump.remove()
 	c.report.Dump = word(dump.sha256)
 	if err := c.readRecord(dump); err != nil {
 		return err
@@ -75,10 +80,10 @@ func (c *check) run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if _, err := must(ctx, c, "versions", func() (none, word, error) { return c.versions(ctx, passed) }); err != nil {
+	if _, err := must(ctx, c, "schema", func() (none, word, error) { return c.schema(ctx, passed) }); err != nil {
 		return err
 	}
-	if _, err := must(ctx, c, "schema", func() (none, word, error) { return c.schema(ctx, passed) }); err != nil {
+	if _, err := must(ctx, c, "versions", func() (none, word, error) { return c.versions(ctx, passed) }); err != nil {
 		return err
 	}
 	steps := []struct {

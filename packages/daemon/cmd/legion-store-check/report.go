@@ -128,6 +128,19 @@ func (r *report) findNamed(keys []word, text word) {
 	r.print("  finding: " + text)
 }
 
+func (r *report) findDefinitions(lines []word) {
+	slices.Sort(lines)
+	for i, line := range lines {
+		r.Findings = append(r.Findings, finding{Step: r.step, Text: line})
+		if i < shownNames {
+			r.print(line)
+		}
+	}
+	if more := len(lines) - shownNames; more > 0 {
+		r.print(say("definition more: %d", more))
+	}
+}
+
 func (r *report) findUnmeasured(keys []word, format string, args ...any) {
 	r.unmeasured++
 	r.find(keys, format, args...)
@@ -138,20 +151,24 @@ func (r *report) run(name word, step func() (word, error)) error {
 	before, started := len(r.Findings), time.Now()
 	summary, err := step()
 	var stop unknownError
-	if errors.As(err, &stop) {
-		return err
-	}
-	if err != nil {
+	ended := errors.As(err, &stop)
+	switch {
+	case ended:
+		summary = "the check ends here"
+	case err != nil:
 		r.broken = true
 		r.findUnmeasured(nil, "the step could not finish: %s", r.names.cause(err))
 	}
-	result := stepResult{Name: name, OK: len(r.Findings) == before, Summary: summary, Seconds: time.Since(started).Seconds()}
+	result := stepResult{Name: name, OK: !ended && len(r.Findings) == before, Summary: summary, Seconds: time.Since(started).Seconds()}
 	r.Steps = append(r.Steps, result)
 	state := word("ok")
 	if !result.OK {
 		state = say("FAIL %d finding(s);", len(r.Findings)-before)
 	}
 	r.print(say("step %s: %s %s (%.1f s)", name, state, summary, result.Seconds))
+	if ended {
+		return err
+	}
 	return nil
 }
 
@@ -166,7 +183,10 @@ func (r *report) end(artifacts string, err error) int {
 		}
 		code, r.Verdict, r.Line = exitUnknown, "UNKNOWN", text
 	case r.broken || len(r.Findings) == r.unmeasured && r.unmeasured > 0:
-		code, r.Verdict, r.Line = exitUnknown, "UNKNOWN", "a step could not finish"
+		code, r.Verdict, r.Line = exitUnknown, "UNKNOWN", "a part of the store was not judged"
+		if r.broken {
+			r.Line = "a step could not finish"
+		}
 		if found := len(r.Findings) - r.unmeasured; found > 0 {
 			r.Line += say("; %d finding(s) stand in the report, which is incomplete", found)
 		}

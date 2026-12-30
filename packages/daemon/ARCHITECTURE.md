@@ -605,25 +605,35 @@ The same worker stages supply the distribution image's binaries, plugins, and ru
 
 `cmd/legion-store-check` rehearses a project's move to this build on a dump of its store.
 It restores the dump on the scratch PostgreSQL server that `SCRATCH_DSN` names, runs the build's migration and the store-only part of its boot on copies, and compares every row before and after.
-Each lost or changed row needs an entry in `reviewed.json`, and an entry lets a row go only on what it names: the rows themselves (`rows`, a condition that proves it), a recorded decision (`decision`) or a fact in the source (`source`).
+Each lost or changed row needs an entry in `reviewed.json`.
+An entry lets a row go where the same work, known by its identity (project, issue, generation, kind, subject, episode, text), stands somewhere after the move (`rows`, a condition that finds it).
+It can also let a row go that is only a cache, a flag or a reminder (`source`, with the fact in the source), or that the coordinator of the move retired (`decision`).
 Everything else holds: an entry that has none of the three, and each row that does not meet the condition of its entry.
 A hold refuses the store with the entry, the number of rows and the evidence that the move needs, and the coordinator of the move decides on it.
-So an entry for a new migration starts as a hold, and a condition is written only where it is short and proves the case.
-Exit 0 means that no loss was found, 3 that there are findings, and 2 that the check could not run or could not finish.
+So an entry for a new migration starts as a hold.
+The daemon's own code then reads the moved copy, and changes nothing in it: the loader of the workflow core reads each issue with its obligations, and the converter of the task import (`daemon.ReadStagedTaskImport`) reads each issue that the import takes over.
+A refusal of that code is a finding that names the issue.
+The converter asks Dispatch nothing here, so what only an answer of Dispatch shows stays open.
+Exit 0 means that no loss was found, 3 that there are findings, and 2 that the check could not run, could not finish or did not judge a part of the store.
+It does not judge a task import that the new daemon has already finished, so a store that holds one never gets exit 0.
 It refuses a store that lacks a migration which `reviewed.json` does not hold, so a build with a new migration needs that review before a rehearsal can pass.
 
 A dump is code: its triggers and functions run during a migration.
 So the check first copies the dump into a directory that only it can write to, hashes that copy, and uses nothing else.
 It reads the list of the copy, and refuses an object that no migration of the build makes.
-Only a list that passed gives the value that a restore takes (`passedDump`), and nothing of the build runs before the restored schema was compared: where one of these first steps does not finish, the run ends.
-A user without special rights then restores the dump and runs everything on it, and the superuser of `SCRATCH_DSN` makes only that user and the empty databases.
-After the restore, the schema must be the one that the build's migrations make for the versions that the store holds.
+A user without special rights then restores the definitions alone, without a row, into a database of their own.
+They must be exactly those that the build's migrations make for the versions that the dump holds.
+The functions come first and are compared before a table is made, because PostgreSQL works out the constant part of a generated column while it makes the table.
+Only then does the check restore a row or run the build on one: where one of these first steps does not finish, or one definition differs, the run ends with exit 2.
+It then prints one line for each definition that differs, `definition KIND NAME: only in the store`, `only in the build` or `differs`: the name alone, never the text, and at most twenty of them.
+The run stops at the first group that differs (functions and types, then tables, then the rest), so the next run can name more.
+The superuser of `SCRATCH_DSN` makes only that user and the empty databases.
 The check does not start on a server that holds a database beside those of a fresh one.
 It ends with exit 2 when the server restarts or another one takes its place.
 It cannot close the network around that server: whoever starts the check must do that.
 
 Of the stored values it prints only project keys, issue keys, and the words that the migrations or `reviewed.json` name.
-Any other word or name of the store appears as a number, with the query that finds it.
+Any other word appears as a number, with the query that finds it.
 
 These losses it cannot see: a row that a migration adds wrongly, a new column with a wrong value, an entry whose condition, decision or cited fact is wrong, and work that stands only in Dispatch, in GitHub or in a runtime.
 The [store check image workflow](../../.github/workflows/store-check-image.yaml) builds its image, and publishes it from `main` alone.

@@ -14,9 +14,15 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
+	"github.com/sjawhar/legion/daemon/internal/corerun"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
+	"github.com/sjawhar/legion/daemon/internal/daemon"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 type reader struct {
@@ -25,7 +31,6 @@ type reader struct {
 	records *record.Postgres
 	found   *readFindings
 	names   *names
-	stopped map[string]string
 }
 
 type refusedRead struct {
@@ -35,13 +40,19 @@ type refusedRead struct {
 
 type readFindings struct {
 	sync.Mutex
-	refused     map[word]*refusedRead
-	unattempted issues
-	unjoined    issues
-	restarted   issues
-	stranded    issues
-	calls       int
-	broken      error
+	refused map[word]*refusedRead
+	left    map[word]issues
+	calls   int
+	broken  error
+}
+
+func (f *readFindings) leave(what word, issue string) {
+	f.Lock()
+	defer f.Unlock()
+	if f.left[what] == nil {
+		f.left[what] = issues{}
+	}
+	f.left[what].add(issue)
 }
 
 func (f *readFindings) stopped() error {
@@ -170,8 +181,8 @@ func (c *check) read(ctx context.Context) (word, error) {
 		return "", err
 	}
 	defer st.Close()
-	r := &reader{ctx: reading, st: st, records: record.NewStore(), found: &readFindings{refused: map[word]*refusedRead{}, unattempted: issues{}, unjoined: issues{}, restarted: issues{}, stranded: issues{}},
-		names: &c.report.names, stopped: c.stopped}
+	r := &reader{ctx: reading, st: st, records: record.NewStore(), names: &c.report.names,
+		found: &readFindings{refused: map[word]*refusedRead{}, left: map[word]issues{}}}
 	tables, rows, err := r.tables(ctx, c.copies)
 	if err != nil {
 		return "", err
@@ -197,20 +208,20 @@ func (c *check) read(ctx context.Context) (word, error) {
 		refused := r.found.refused[text]
 		c.report.find(refused.issues.sorted(), "the new build refuses %s, %d time(s)", text, refused.times)
 	}
-	if len(r.found.unattempted) > 0 {
-		c.report.find(r.found.unattempted.sorted(), "the import gives a running step no attempt, so the new daemon does not carry it on")
+	for _, what := range slices.Sorted(maps.Keys(r.found.left)) {
+		c.report.find(r.found.left[what].sorted(), "%s", what)
 	}
-	if len(r.found.stranded) > 0 {
-		c.report.find(r.found.stranded.sorted(), "a run that an agent works on, or that waits for one, has no task that the new daemon works on, so nobody takes its report")
+	if len(read.imported) > 0 {
+		c.report.findUnmeasured(issuesOf(read.imported).sorted(),
+			"the new daemon has already run on this store and has taken over the tasks of %d issue(s), which the check does not judge", len(read.imported))
 	}
-	if len(r.found.restarted) > 0 {
-		c.report.find(r.found.restarted.sorted(), "an agent that a person or the controller had stopped is live for the new daemon, which can start it")
-	}
-	if len(r.found.unjoined) > 0 {
-		c.report.find(r.found.unjoined.sorted(), "the import refuses a task that waits for its joined inputs, because the store no longer holds them as the task needs them")
-	}
-	if err := c.ambiguousRetros(ctx); err != nil {
-		return "", err
+	for _, each := range []struct{ issues, format string }{
+		{retrosOfNoOneTask, "%d open retro(s) may belong to more than one task, so the store does not say which one the new daemon carries on"},
+		{obligationsInOnePlace, "%d open obligation(s) stand in the table of their project and not beside it, or the other way round, or name no issue of the project, so the new daemon does not carry them on"},
+	} {
+		if err := c.findIssues(ctx, each.issues, each.format); err != nil {
+			return "", err
+		}
 	}
 	return say("%d tables with %d rows, %d queued rows decoded, %d reads over %d issues, %d pull requests and %d imports",
 		tables, rows, queued, r.found.calls, len(read.issues), len(read.pulls), len(read.imports)), nil
@@ -298,7 +309,7 @@ type storedKeys struct {
 	tasks                      []taskRow
 	keys, trees, repos, claims []string
 	claimIssues                []string
-	imports                    []string
+	imports, imported          []string
 	questions                  []string
 }
 
@@ -313,6 +324,7 @@ func (r *reader) keys(ctx context.Context, copies *copies) (*storedKeys, error) 
 	var pull pullRow
 	var task taskRow
 	var token, of, text string
+	var done bool
 	for _, list := range []struct {
 		sql  string
 		into []any
@@ -336,7 +348,12 @@ func (r *reader) keys(ctx context.Context, copies *copies) (*storedKeys, error) 
 		{"select token, issue from claims order by token", []any{&token, &of}, func() {
 			read.claims, read.claimIssues = append(read.claims, token), append(read.claimIssues, of)
 		}},
-		{"select issue from task_workflow_imports order by issue", []any{&text}, func() { read.imports = append(read.imports, text) }},
+		{"select issue, imported_at is not null from task_workflow_imports order by issue", []any{&text, &done}, func() {
+			read.imports = append(read.imports, text)
+			if done {
+				read.imported = append(read.imported, text)
+			}
+		}},
 		{"select id from answer_questions order by id", []any{&text}, func() { read.questions = append(read.questions, text) }},
 	} {
 		rows, err := conn.Query(ctx, list.sql)
@@ -359,17 +376,7 @@ func (r *reader) project(project string, read *storedKeys) {
 	s, st, now, keys := r.records, r.st, time.Now().UTC(), read.keys
 	for _, spelled := range []string{project, token} {
 		p := spelled
-		r.call("LiveClaims", "", func() error {
-			live, err := st.LiveClaims(r.ctx, p)
-			for _, c := range live {
-				if issue, was := r.stopped[string(c.Token)]; was {
-					r.found.Lock()
-					r.found.restarted.add(issue)
-					r.found.Unlock()
-				}
-			}
-			return err
-		})
+		r.call("LiveClaims", "", func() error { return got(st.LiveClaims(r.ctx, p)) })
 		r.call("EveryClaimOfProject", "", func() error { return got(st.EveryClaimOfProject(r.ctx, p)) })
 		r.call("AgentConversations", "", func() error { return got(st.AgentConversations(r.ctx, p)) })
 		r.call("OpenQuestions", "", func() error { return got(st.OpenQuestions(r.ctx, p)) })
@@ -476,12 +483,17 @@ func (r *reader) issues(read *storedKeys) {
 	r.each(len(read.claims), func(r *reader, i int) {
 		r.call("ReadClaim", read.claimIssues[i], func() error { return got2(r.st.ReadClaim(r.ctx, claim.Token(read.claims[i]))) })
 	})
+	loaders := map[string]workflowLoader{}
+	for _, issue := range read.issues {
+		if project := claim.ProjectOfKey(issue.key); loaders[project] == nil {
+			loaders[project] = loaderOf(project)
+		}
+	}
 	r.each(len(read.issues), func(r *reader, i int) {
 		issue := read.issues[i]
 		key, gen := issue.key, uint64(issue.generation)
 		project, _ := claim.ProjectToken(claim.ProjectOfKey(key))
 		r.all(key, []txRead{
-			{"Issue", func(ctx context.Context, tx pgx.Tx) error { return got(s.Issue(ctx, tx, key)) }},
 			{"IssueStop", func(ctx context.Context, tx pgx.Tx) error { return got2(s.IssueStop(ctx, tx, key)) }},
 			{"StopsSeen", func(ctx context.Context, tx pgx.Tx) error { return got(s.StopsSeen(ctx, tx, key)) }},
 			{"IssueClaims", func(ctx context.Context, tx pgx.Tx) error { return got(s.IssueClaims(ctx, tx, project, key)) }},
@@ -516,14 +528,8 @@ func (r *reader) issues(read *storedKeys) {
 			{"DispatchClaim", func(ctx context.Context, tx pgx.Tx) error { return got(s.DispatchClaim(ctx, tx, key)) }},
 			{"DispatchIssueApplied", func(ctx context.Context, tx pgx.Tx) error { return got(s.DispatchIssueApplied(ctx, tx, key)) }},
 			{"GoalCheckOf", func(ctx context.Context, tx pgx.Tx) error { return got(s.GoalCheckOf(ctx, tx, key)) }},
-			{"Plan", func(ctx context.Context, tx pgx.Tx) error {
-				plan, err := s.Plan(ctx, tx, key, gen)
-				if err == nil && plan != nil && lacksInputs(plan) {
-					r.found.Lock()
-					r.found.unjoined.add(key)
-					r.found.Unlock()
-				}
-				return err
+			{"the workflow of the issue", func(ctx context.Context, tx pgx.Tx) error {
+				return got(loaders[claim.ProjectOfKey(key)].StateIn(ctx, tx, key, composed.WorkflowEvent{Part: composed.PartTable}))
 			}},
 			{"PlanRoleDefinitions", func(ctx context.Context, tx pgx.Tx) error { return got(s.PlanRoleDefinitions(ctx, tx, key, gen)) }},
 			{"EarlierPlanTasks", func(ctx context.Context, tx pgx.Tx) error { return got(s.EarlierPlanTasks(ctx, tx, key, gen)) }},
@@ -556,48 +562,36 @@ func (r *reader) issues(read *storedKeys) {
 	})
 }
 
-func unstarted(source store.LegacyTaskSource, generation int64) bool {
-	for _, task := range source.Tasks {
-		if task.Generation != generation || task.State != "running" || task.RunningKind != "step" || task.StepWait == string(record.StepWaitJoin) {
-			continue
-		}
-		if !slices.ContainsFunc(source.Runs, func(run store.LegacyTaskRun) bool {
-			return run.Kind == "step" && run.Generation == generation && run.Task == task.Task && run.Place == task.Position && run.State == "open" && run.Counted()
-		}) {
-			return true
-		}
-	}
-	return false
+type workflowLoader = *corerun.Runner[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect]
+
+func loaderOf(project string) (loader workflowLoader) {
+	workflow.New(record.NewStore(), workflow.Config{Project: project}, nil, func(records record.Store, engine *workflow.Engine) workflow.CoreEvents {
+		core := workflowcore.New(records, engine)
+		loader = workflowcore.Runner(nil, core).WithClock(engine)
+		return workflowcore.NewEvents(loader, core)
+	})
+	return loader
 }
 
-func lacksInputs(plan *record.StoredPlan) bool {
-	return slices.ContainsFunc(plan.Tasks, func(task record.PlanTask) bool {
-		if task.State != record.TaskRunning || task.Place.Kind != record.PlaceStep || task.StepWait != record.StepWaitJoin {
-			return false
-		}
-		resolved, ready := plan.JoinInputs(task.Task)
-		stillOwed := slices.ContainsFunc(slices.Concat(task.Needs, plan.ImplementationInputs(task.Task)), func(key string) bool {
-			input, found := plan.TaskOf(key)
-			return found && !input.State.StepsPassed()
-		})
-		if !ready && len(task.JoinedInputs) == 0 && stillOwed {
-			return false
-		}
-		return task.LegacyJoinEvidence != "" && task.LegacyJoinEvidence != "archived" || len(task.JoinedInputs) == 0 || !ready || !maps.Equal(resolved, task.JoinedInputs)
-	})
-}
+const obligationsInOnePlace = `with listed as (
+		select t.core, t.project, e.value#>>'{ID,Kind}' as kind, e.value#>>'{ID,Subject}' as subject, e.value#>>'{ID,Episode}' as episode, true as listed
+		from core_obligation_tables t,
+			jsonb_array_elements(case jsonb_typeof(t.state#>'{Table,Entries}') when 'array' then t.state#>'{Table,Entries}' else '[]' end) e),
+	live as (select core, project, kind, subject, episode::text as episode, issue from core_live_obligations)
+	select coalesce(live.issue, split_part(subject, '/', 1)) from listed full join live using (core, project, kind, subject, episode)
+	where listed is null or live.issue is null or not exists (select from issues i where i.key = live.issue and i.project = live.project)`
 
 const retrosOfNoOneTask = `select r.issue from retro_lifecycles r where r.legacy and r.ended_at is null and (r.task = '' or 1 < (
 	select count(distinct s.task) from step_starts s where s.issue = r.issue and s.generation = r.generation and s.kind = 'retro'
 		and s.started_at <= r.opened_at and (s.claim = r.agent or s.claim = '') and (r.entry = 0 or s.entry = r.entry)))`
 
-func (c *check) ambiguousRetros(ctx context.Context) error {
+func (c *check) findIssues(ctx context.Context, query, format string) error {
 	conn, err := c.copies.connect(ctx, booted)
 	if err != nil {
 		return err
 	}
 	defer hangUp(ctx, conn)
-	rows, err := conn.Query(ctx, retrosOfNoOneTask)
+	rows, err := conn.Query(ctx, query)
 	if err != nil {
 		return err
 	}
@@ -606,7 +600,7 @@ func (c *check) ambiguousRetros(ctx context.Context) error {
 		return err
 	}
 	if len(keys) > 0 {
-		c.report.find(issuesOf(keys).sorted(), "%d open retro(s) may belong to more than one task, so the store does not say which one the new daemon carries on", len(keys))
+		c.report.find(issuesOf(keys).sorted(), format, len(keys))
 	}
 	return nil
 }
@@ -656,66 +650,52 @@ func (r *reader) pulls(read *storedKeys) {
 	})
 }
 
+const (
+	unstartedStep = "the import gives a running step no attempt, so the new daemon does not carry it on"
+	strandedRun   = "a run that an agent works on, or that waits for one, has no task that the new daemon works on, so nobody takes its report"
+)
+
 func (r *reader) imports(read *storedKeys) {
 	r.each(len(read.imports), func(r *reader, i int) {
 		issue := read.imports[i]
 		r.call("the imported task workflow", issue, func() error {
-			stage, err := store.ReadTaskWorkflowImport(r.ctx, r.st.Pool(), issue)
+			staged, err := daemon.ReadStagedTaskImport(r.ctx, r.st.Pool(), issue)
 			if err != nil {
 				return err
 			}
-			var source store.LegacyTaskSource
-			if err := json.Unmarshal(stage.Legacy, &source); err != nil {
-				return err
-			}
-			opened, err := source.WithUncountedRuns(issue, stage.Generation, stage.Tasks)
-			if err != nil {
-				return err
-			}
-			missed, err := source.UncountedRunGaps(issue, stage.Generation, stage.Tasks)
-			if err != nil {
-				return err
-			}
-			if len(missed) > 0 || unstarted(opened, stage.Generation) {
-				r.found.Lock()
-				r.found.unattempted.add(issue)
-				r.found.Unlock()
+			if len(staged.Gaps) > 0 || unstarted(issue, staged) {
+				r.found.leave(unstartedStep, issue)
 			}
 			bindings, err := store.ReadLegacyTaskBindings(r.ctx, r.st.Pool(), issue)
 			if err != nil {
 				return err
 			}
-			queued, err := opened.QueuedTaskRuns(issue)
+			live, err := staged.Source.LiveTaskLaunches(issue, staged.Generation, bindings)
 			if err != nil {
 				return err
 			}
-			live, err := opened.LiveTaskLaunches(issue, stage.Generation, bindings)
+			queued, err := staged.Source.QueuedTaskRuns(issue)
 			if err != nil {
 				return err
 			}
-			for _, run := range opened.Runs {
-				id := run.ID(issue)
-				_, serves := live[id]
-				if _, waits := queued[id]; !serves && !waits {
-					continue
-				}
-				taken := run.Generation == stage.Generation && slices.Contains([]string{"step", "retro", "merge"}, run.Kind)
-				if taken && run.Kind == "step" {
-					_, stopped, err := opened.SelectedTaskForRun(issue, stage.Tasks, stage.Generation, run)
-					if err != nil {
-						return err
-					}
-					taken = !stopped
-				}
-				if !taken {
-					r.found.Lock()
-					r.found.stranded.add(issue)
-					r.found.Unlock()
+			for _, run := range slices.AppendSeq(slices.Collect(maps.Keys(live)), maps.Keys(queued)) {
+				if !slices.ContainsFunc(staged.Import.Attempts, func(attempt dispatch.TaskImportAttempt) bool { return attempt.ID == run }) {
+					r.found.leave(strandedRun, issue)
 				}
 			}
-			return got(opened.WithEndedReports(issue))
+			return nil
 		})
 		r.call("ReadTaskWorkflowReports", issue, func() error { return got(store.ReadTaskWorkflowReports(r.ctx, r.st.Pool(), issue)) })
 		r.call("ActiveTaskLaunches", issue, func() error { return got(r.st.ActiveTaskLaunches(r.ctx, issue)) })
+	})
+}
+
+func unstarted(issue string, staged daemon.StagedTaskImport) bool {
+	return slices.ContainsFunc(staged.Source.Tasks, func(task store.LegacyTaskState) bool {
+		return task.Generation == staged.Generation && task.State == "running" && task.RunningKind == "step" && task.StepWait != string(record.StepWaitJoin) &&
+			!slices.ContainsFunc(staged.Source.Runs, func(run store.LegacyTaskRun) bool {
+				return run.Kind == "step" && run.Generation == staged.Generation && run.Task == task.Task && run.Place == task.Position && run.State == "open" &&
+					slices.ContainsFunc(staged.Import.Attempts, func(attempt dispatch.TaskImportAttempt) bool { return attempt.Current && attempt.ID == run.ID(issue) })
+			})
 	})
 }

@@ -168,12 +168,17 @@ func TestTheChecksCopyOfTheDumpIsItsOwnAndGoes(t *testing.T) {
 			t.Errorf("%s: mode %v, error %v; want %v", path, info, err, want)
 		}
 	}
-	dump.remove()
-	if _, err := os.Stat(dump.dir); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the copy stays: %v", err)
-	}
-	if _, err := copyDump(filepath.Dir(source)); err == nil {
+	directory, err := copyDump(filepath.Dir(source))
+	if err == nil {
 		t.Error("a directory passes for a dump")
+	}
+	for _, copied := range []*privateDump{dump, directory} {
+		if err := copied.remove(); err != nil {
+			t.Error(err)
+		}
+		if _, err := os.Stat(copied.dir); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the copy stays: %v", err)
+		}
 	}
 	for name, sql := range map[string]string{"a run that ends": "select 1", "a dump that is refused": "create view planted_view as select 1 as one"} {
 		t.Run(name, func(t *testing.T) {
@@ -318,13 +323,13 @@ func heldOpen(t *testing.T, fifo string) *os.File {
 
 func TestAClaimLostDuringTheMigrationIsRefused(t *testing.T) {
 	t.Parallel()
-	o := checkStore(t, seededStore(t), losing("delete from claims where token = 'legion-fix-fix-1-implementer';"))
+	o := rehearse(t, seededStore(t), losing("delete from claims where token = 'legion-fix-fix-1-implementer';"), "diff")
 	requireRefused(t, o, "diff", "claims", "deleted", "state=idle", "FIX-1", "no reviewed change")
 }
 
 func TestAQueuedMessageLostDuringTheMigrationIsRefused(t *testing.T) {
 	t.Parallel()
-	o := checkStore(t, seededStore(t), losing("delete from outbox where kind = 'dispatch_message';"))
+	o := rehearse(t, seededStore(t), losing("delete from outbox where kind = 'dispatch_message';"), "diff")
 	requireRefused(t, o, "diff", "outbox", "deleted", "kind=dispatch_message", "FIX-1", "no reviewed change")
 }
 
@@ -338,7 +343,7 @@ func TestAnOperatorsStopOfAnIssueInTheWorkflowIsRefused(t *testing.T) {
 	t.Parallel()
 	seeded := seededStore(t)
 	alter(t, seeded, `update claims set state = 'suspended', suspended_by = 'operator', locator = null where token = 'legion-fix-fix-1-implementer'`)
-	o := checkStore(t, seeded, options{})
+	o := rehearse(t, seeded, options{}, "stops")
 	requireRefused(t, o, "stops", "claim.suspended.operator", "1 in the workflow", "FIX-1")
 	if !strings.Contains(o.stdout, "claim.suspended.operator: 1 in the workflow (FIX-1), 1 out of it (FIX-3)") {
 		t.Error("the output does not tell the issues in the workflow from those out of it")
@@ -350,7 +355,7 @@ func TestAnOutboxRowTheBuildCannotDecodeIsRefused(t *testing.T) {
 	seeded := seededStore(t)
 	alter(t, seeded, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 		values ('unheard_of', 'FIX-1', jsonb_build_object('body', '`+planted+`'), 0, now(), '')`)
-	o := checkStore(t, seeded, options{})
+	o := rehearse(t, seeded, options{}, "read")
 	requireRefused(t, o, "read", "a queued row of the kind (unlisted word 1): a kind that the build does not know", "FIX-1")
 	if strings.Contains(o.everything(), "unheard_of") {
 		t.Error("the check printed a kind that neither the migrations nor the review list name")
@@ -362,7 +367,7 @@ func TestAColumnDroppedWithValuesIsRefused(t *testing.T) {
 	t.Parallel()
 	seeded := seededStore(t)
 	alter(t, seeded, `update pull_requests set review_seen_at = '2026-12-20 00:00:00+00' where number = 101`)
-	o := checkStore(t, seeded, losing("alter table pull_requests drop column review_seen_at;"))
+	o := rehearse(t, seeded, losing("alter table pull_requests drop column review_seen_at;"), "diff")
 	requireRefused(t, o, "diff", "pull_requests", "column dropped", "review_seen_at", "FIX-1", "no reviewed change")
 }
 
@@ -403,12 +408,12 @@ func TestAStoreThatADaemonOnKubernetesRefusesIsRefused(t *testing.T) {
 	seeded := seededStore(t)
 	alter(t, seeded, `update claims set locator = '{"runtime":"sandbox","claim":"legion-fix-fix-1-implementer","incarnation":"i-1","sandbox":{"namespace":"n","name":"s"}}'
 		where token = 'legion-fix-fix-1-implementer'`)
-	o := checkStore(t, seeded, options{})
+	o := rehearse(t, seeded, options{}, "migrate")
 	requireRefused(t, o, "migrate", "a daemon on Kubernetes does not start on this store", "FIX")
 }
 
-func TestAStoreThatHasTheMigrationsSkipsTheirStopClasses(t *testing.T) {
-	t.Parallel()
+func migratedStore(t *testing.T) string {
+	t.Helper()
 	name := seededStore(t)
 	ctx := pg.Track(t.Context(), pg.ClassBoot)
 	st, err := store.Open(ctx, storesServer(t).address(name))
@@ -420,7 +425,27 @@ func TestAStoreThatHasTheMigrationsSkipsTheirStopClasses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return name
+}
+
+func TestAnImportThatTheNewDaemonHasFinishedIsNotCalledOK(t *testing.T) {
+	t.Parallel()
+	name := migratedStore(t)
+	alter(t, name, "update task_workflow_imports set imported_at = now() where issue = 'FIX-1'")
 	o := checkStore(t, name, options{})
+	requireUnknown(t, o)
+	if !strings.HasSuffix(o.last(), "a part of the store was not judged") {
+		t.Errorf("last line %q; want it to say that a part was not judged", o.last())
+	}
+	const says = "finding: the new daemon has already run on this store and has taken over the tasks of 1 issue(s), which the check does not judge: FIX-1\n"
+	if !strings.Contains(o.stdout, says) {
+		t.Errorf("no line says %q", says)
+	}
+}
+
+func TestAStoreThatHasTheMigrationsSkipsTheirStopClasses(t *testing.T) {
+	t.Parallel()
+	o := checkStore(t, migratedStore(t), options{})
 	requireOK(t, o)
 	all, err := migrations.All()
 	if err != nil {

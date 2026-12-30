@@ -62,6 +62,10 @@ insert into daemon_boot (project, started_at) values ('FIX', '2026-12-20 00:00:0
 insert into leader (project, epoch, boot) values ('FIX', 4, 1);
 insert into core_obligation_tables (core, project, now, state) values ('workflow', 'FIX', 1,
   '{"Table":{"Entries":[{"ID":{"Kind":"step","Subject":"FIX-1/default/2/implementer/1","Episode":1},"Owner":"","Created":1,"WorkPoint":2,"AlertPoint":3,"OutagePoint":4,"Deadline":5,"WorkDue":false,"OwnerTold":false,"Alerted":false,"Outage":0}],"Highest":[{"Kind":"step","Subject":"FIX-1/default/2/implementer/1","Episode":1}],"LastEffect":3,"LastOutage":0},"Issues":null}');
+insert into core_live_obligations (core, project, issue, generation, kind, subject, episode) values ('workflow', 'FIX', 'FIX-1', 1, 'step', 'FIX-1/default/2/implementer/1', 1);
+insert into core_subjects (core, subject, now, minted) values ('workflow', 'FIX-1', 1, 1);
+insert into core_effects (core, subject, id, kind, effect) values ('workflow', 'FIX-1', 1, 'owe_entry',
+  '{"Part":"workflow","Issue":"FIX-1","Workflow":{"ID":1,"Kind":"owe_entry","Owe":{"Claim":"legion-fix-fix-1-implementer","Task":"default","Place":2,"Role":"implementer","Entry":1}}}');
 
 insert into outbox (id, kind, issue, payload, attempts, next_at, last_error) values
   (1001, 'dispatch_message', 'FIX-1', '{"body":"a queued message"}', 0, '2026-12-23 00:00:00+00', ''),
@@ -69,7 +73,7 @@ insert into outbox (id, kind, issue, payload, attempts, next_at, last_error) val
   (1003, 'agent_message', 'FIX-1', '{"role":"implementer","session":"session-1","text":"a queued agent message"}', 0, '2026-12-23 00:00:00+00', ''),
   (1004, 'supervise', 'FIX-1', '{"op":"start","tree":"FIX-1","role":"implementer","generation":1}', 0, '2026-12-23 00:00:00+00', ''),
   (1005, 'supervise', 'FIX-1', '{"op":"suspend","tree":"FIX-1","role":"tester","generation":1}', 0, '2026-12-23 00:00:00+00', ''),
-  (1007, 'controller_notice', 'FIX-1', '{"kind":"provider-errors","reason":"a run of errors"}', 0, '2026-12-23 00:00:00+00', ''),
+  (1007, 'controller_notice', 'FIX-1', '{"kind":"provider-errors","role":"implementer","reason":"a run of errors"}', 0, '2026-12-23 00:00:00+00', ''),
   (1008, 'core_point', 'FIX-1', '{"core":"workflow","project":"FIX","id":1,"due":2,"obligation":{"kind":"step","subject":"FIX-1/default/2/implementer/1","episode":1},"point":"work"}', 0, '2026-12-23 00:00:00+00', ''),
   (1009, 'claim_release', 'FIX-1', '{"session":"session-1"}', 0, '2026-12-23 00:00:00+00', '');
 select setval('outbox_id_seq', 5000);

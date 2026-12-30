@@ -31,7 +31,7 @@ insert into dispatch_issues (key, project, status, blockers, dispatch_seq, paren
 	}
 	t.Run("the notice", func(t *testing.T) {
 		t.Parallel()
-		requireRetired(t, checkStore(t, seed(t), options{}), "outbox.resting-root", "1")
+		requireRetired(t, rehearse(t, seed(t), options{}, "read"), "outbox.resting-root", "1")
 	})
 	for name, c := range map[string]struct {
 		sql  string
@@ -79,7 +79,7 @@ func TestTheRetiredWordsOfTheWorkspaceTakeNoOtherMessageWithThem(t *testing.T) {
 				alter(t, store, queueRow, row.kind, row.payload)
 			}
 		}
-		o := checkStore(t, store, options{})
+		o := rehearse(t, store, options{}, "read")
 		requireOK(t, o)
 		if !strings.Contains(o.markdown, "outbox deleted kind=role_message kept_pod=true | 2 | FIX-1 | no longer needed |") {
 			t.Error("report.md does not count the two kept-pod messages alone")
@@ -139,7 +139,7 @@ func TestALookIsKnownByItsOpeningTimeAndItsNumber(t *testing.T) {
 				requireOK(t, o)
 				return
 			}
-			requireRefused(t, o, "diff", "kind=check_look", "1 row(s) (FIX-1), hold (outbox.check_look-open)")
+			requireRefused(t, o, "diff", "kind=check_look", "1 row(s) (FIX-1), hold (outbox.check_look)")
 		})
 	}
 }
@@ -159,7 +159,7 @@ func TestATimerThatCannotBeReadHoldsItsRow(t *testing.T) {
 			alter(t, store, openCheck)
 			alter(t, store, queueRow, "check_look", payload)
 			o := rehearse(t, store, options{}, "diff")
-			requireRefused(t, o, "diff", "kind=check_look", "1 row(s) (FIX-1), hold (outbox.check_look-open)")
+			requireRefused(t, o, "diff", "kind=check_look", "1 row(s) (FIX-1), hold (outbox.check_look)")
 			requireNothingPlanted(t, o)
 		})
 	}
@@ -198,137 +198,6 @@ func TestARetroThatMayBelongToMoreThanOneTaskIsRefused(t *testing.T) {
 	}
 }
 
-func TestAnApprovalThatWaitsForItsComparisonIsHeld(t *testing.T) {
-	t.Parallel()
-	const read = `insert into outbox (kind, issue, payload, attempts, next_at, last_error) values ('forward_merge_read', 'FIX-1', jsonb_build_object('id', 'read-1', 'generation', 1,
-		'task', 'default', 'repo', 'acme/widgets', 'number', 101, 'baseBranch', 'main', 'from', repeat('1', 40), 'head', %HEAD%), 0, now(), '')`
-	const answered = `update pull_requests set forward_read = jsonb_build_object('id', 'read-1', 'head', %HEAD%, 'answer', jsonb_build_object('from', 'x')) where number = 101`
-	for name, c := range map[string]struct {
-		sql, says string
-	}{
-		"asked at the current head":     {strings.ReplaceAll(read, "%HEAD%", "repeat('2', 40)"), "hold (outbox.forward_merge_read-outstanding)"},
-		"asked at an earlier head":      {strings.ReplaceAll(read, "%HEAD%", "repeat('9', 40)"), ""},
-		"answered for the current head": {strings.ReplaceAll(answered, "%HEAD%", "repeat('2', 40)"), "hold (pull_requests.forward_read-current)"},
-		"answered for an earlier head":  {strings.ReplaceAll(answered, "%HEAD%", "repeat('9', 40)"), ""},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			store := seededStore(t)
-			alter(t, store, c.sql)
-			o := rehearse(t, store, options{}, "diff")
-			if c.says == "" {
-				requireOK(t, o)
-				return
-			}
-			requireRefused(t, o, "diff", c.says, "FIX-1", "proof that the original approval still applies to the current head")
-		})
-	}
-}
-
-func TestAMergeOfTheBaseIsHeldInEachPlaceThatHoldsIt(t *testing.T) {
-	t.Parallel()
-	const message = `insert into outbox (kind, issue, payload, attempts, next_at, last_error) values ('merge_forward', 'FIX-1',
-		jsonb_build_object('role', 'implementer', 'step', 'ask', 'head', repeat('2', 40), 'base', '%BASE%', 'phase', 'implementing', 'pullRequest', 101), 0, now(), '');`
-	const state = `update pull_requests set merge_forward = jsonb_build_object('head', repeat('%HEAD%', 40), 'base', 'main', 'role', 'implementer', 'phase', 'implementing', 'why', 'merge-next', 'askedAt', '2026-12-20T00:00:00Z') where number = 101;`
-	const notice = `insert into outbox (kind, issue, payload, attempts, next_at, last_error) values ('phase_ended', 'FIX-1',
-		'{"role":"implementer","from":"implementing","to":"awaiting_children","reason":"r","mergeForward":{"head":"h","base":"main","role":"implementer"}}', 0, now(), '');`
-	current := strings.ReplaceAll(state, "%HEAD%", "2")
-	for name, c := range map[string]struct {
-		sql  string
-		says []string
-	}{
-		"a message and the same request on its pull request": {strings.ReplaceAll(message, "%BASE%", "main") + current, []string{"hold (boot.outbox.merge_forward):", "hold (boot.pull_requests.merge_forward-current):"}},
-		"a message for another base":                         {strings.ReplaceAll(message, "%BASE%", "release") + current, []string{"hold (boot.outbox.merge_forward-astray):"}},
-		"a request with no message left":                     {current, []string{"hold (boot.pull_requests.merge_forward-current):"}},
-		"the notice of the ended phase":                      {notice, []string{"hold (boot.outbox.phase_ended):"}},
-		"a request at an earlier head":                       {strings.ReplaceAll(state, "%HEAD%", "9"), nil},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			store := seededStore(t)
-			alter(t, store, c.sql)
-			o := rehearse(t, store, options{}, "boot")
-			if c.says == nil {
-				requireOK(t, o)
-			}
-			for _, says := range c.says {
-				requireRefused(t, o, "boot", says, "FIX-1")
-			}
-		})
-	}
-}
-
-func TestAnOutageItemThatDispatchMayHoldKeepsItsEnd(t *testing.T) {
-	t.Parallel()
-	const join = `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token, lease_until) values ('core_outage', 'FIX-1',
-		'{"project":"FIX","action":"join","item":8,"effect":4,"obligation":{"kind":"step","subject":"FIX-1/default/2/implementer/1","episode":13}}', %TRIED%);`
-	const end = `insert into outbox (kind, issue, payload, attempts, next_at, last_error) values ('core_outage', 'FIX-1', '{"project":"FIX","action":"end","item":8,"effect":5}', 0, now(), '');`
-	const standing = `update core_obligation_tables set state = jsonb_set(state, '{Table,Outage}', '8');
-		insert into core_outage_origins (core, project, item, issue) values ('workflow', 'FIX', 8, 'FIX-1');`
-	never, failed, leased := strings.ReplaceAll(join, "%TRIED%", "0, now(), '', '', null"), strings.ReplaceAll(join, "%TRIED%", "1, now(), 'no answer', '', null"),
-		strings.ReplaceAll(join, "%TRIED%", "0, now(), '', 'lease-1', now() + interval '1 minute'")
-	for name, c := range map[string]struct {
-		sql  string
-		held bool
-	}{
-		"no try to open it was made":            {never + end, false},
-		"no try, and the table names the item":  {never + standing, false},
-		"a try to open it failed":               {failed + end, true},
-		"a try to open it is under way":         {leased + end, true},
-		"a failed try, and the table names it":  {failed + standing, true},
-		"it was opened, and the table names it": {standing, false},
-		"it was opened and ended, and no more":  {`insert into core_outage_origins (core, project, item, issue) values ('workflow', 'FIX', 6, 'FIX-1');`, false},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			store := seededStore(t)
-			alter(t, store, c.sql)
-			o := rehearse(t, store, options{}, "diff")
-			if !c.held {
-				requireOK(t, o)
-				return
-			}
-			requireRefused(t, o, "diff", "hold (outbox.core_outage-tried)", "FIX-1", "the outage item read in Dispatch")
-		})
-	}
-}
-
-const alertText = "Obligation step FIX-1/default/2/implementer/1 episode 1 remains open at its alert point; no agent carries it, and it joins the project's outage item if it is still open at its outage point."
-
-func TestTheOldDaemonsOwnMessageOnAnObligationIsKnownWhole(t *testing.T) {
-	t.Parallel()
-	for name, c := range map[string]struct {
-		payload string
-		ok      bool
-		kept    string
-	}{
-		"its own sentence":                             {`{"body":"` + alertText + `"}`, true, ""},
-		"with an error that the store still holds":     {`{"body":"` + alertText + ` Its start failed: the pod did not answer."}`, true, "1, 'the pod did not answer.'"},
-		"with an error that the store no longer holds": {`{"body":"` + alertText + ` Its start failed: the pod did not answer."}`, false, ""},
-		"with an error that the store holds otherwise": {`{"body":"` + alertText + ` Its start failed: the pod did not answer."}`, false, "1, 'the image is missing.'"},
-		"with an error of another start":               {`{"body":"` + alertText + ` Its start failed: the pod did not answer."}`, false, "2, 'the pod did not answer.'"},
-		"with a document beside it":                    {`{"body":"` + alertText + `","artifact":{"name":"notes","content":"work"}}`, false, ""},
-		"with more text behind it":                     {`{"body":"` + alertText + ` Please look at the review."}`, false, ""},
-		"a text that begins and goes on":               {`{"body":"Obligation step FIX-1 episode 1 remains open at its alert point; no agent carries it. Who takes it?"}`, false, ""},
-		"a text that quotes it further on":             {`{"body":"Seen: ` + alertText + `"}`, true, ""},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			store := seededStore(t)
-			alter(t, store, queueRow, "dispatch_message", c.payload)
-			if c.kept != "" {
-				alter(t, store, "insert into core_start_errors (project, issue, generation, owed_effect, last_error) values ('FIX', 'FIX-1', 1, "+c.kept+")")
-			}
-			o := rehearse(t, store, options{}, "diff")
-			if c.ok {
-				requireOK(t, o)
-				return
-			}
-			requireRefused(t, o, "diff", "outbox deleted kind=dispatch_message", "FIX-1", "hold (outbox.obligation-message)")
-		})
-	}
-}
-
 func TestAMessageOnAKeptPodWithMoreThanItsTextStays(t *testing.T) {
 	t.Parallel()
 	store := seededStore(t)
@@ -356,13 +225,12 @@ func TestAPersonsStopIsExcusedOnlyWhereTheNewDaemonLeavesTheAgentAlone(t *testin
 			t.Parallel()
 			store := seededStore(t)
 			alter(t, store, c.sql)
-			o := rehearse(t, store, options{}, "read")
+			o := rehearse(t, store, options{}, "diff")
 			if c.issue == "" {
 				requireOK(t, o)
 				return
 			}
 			requireRefused(t, o, "diff", "claims column dropped", c.issue, "hold (claims.")
-			requireRefused(t, o, "read", "an agent that a person or the controller had stopped is live for the new daemon, which can start it", c.issue)
 		})
 	}
 }
@@ -374,9 +242,9 @@ func TestAPodsCheckIsExcusedOnlyWhereTheCloseOfThatPodIsQueued(t *testing.T) {
 		insert into claims (token, project, tree, issue, role, generation, session, session_file, state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 			values ('legion-fix-fix-21-implementer', 'fix', 'FIX-1', 'FIX-21', 'implementer', 1, 'session-21', 'file-21', 'retired', 0, 0, 0, 0);
 		insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
-			('issue_bundle', 'FIX-21', '{"tree":"FIX-1","generation":1,"treeGeneration":1,"role":"implementer","close":true}', 0, now(), '');`
+			('issue_bundle', 'FIX-21', '{"tree":"FIX-1","generation":1,"treeGeneration":1,"launcher":true,"close":true}', 0, now(), '');`
 	const check = `insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
-		('issue_bundle', 'FIX-2', '{"tree":"FIX-2","generation":1,"treeGeneration":1,"role":"implementer","close":true,"podUid":"pod-b","turnStart":"2026-12-20T00:00:00Z"}', 0, now(), '');`
+		('issue_bundle', 'FIX-2', '{"tree":"FIX-2","generation":1,"treeGeneration":1,"launcher":true,"close":true,"podUid":"pod-b","turnStart":"2026-12-20T00:00:00Z"}', 0, now(), '');`
 	const resumed = `update project_pauses set ended_at = now(), ended_by_kind = 'operator', ended_by_session = '';`
 	closing := func(pod, treeGeneration, turn string) string {
 		return `insert into outbox (kind, issue, payload, attempts, next_at, last_error) values ('issue_suspend', 'FIX-2', '{"tree":"FIX-2","generation":1,"treeGeneration":` +
@@ -426,31 +294,26 @@ func TestANoticeOfAWaitingRoleIsHeldWhateverItSays(t *testing.T) {
 func TestAProvenRowDoesNotHideAnUnprovenOneOfItsKind(t *testing.T) {
 	t.Parallel()
 	store := seededStore(t)
-	alter(t, store, queueRow, "dispatch_message", `{"body":"`+alertText+`"}`)
-	alter(t, store, queueRow, "dispatch_message", `{"body":"`+alertText+` Please look at the review."}`)
-	requireRefused(t, rehearse(t, store, options{}, "diff"), "diff", "outbox deleted kind=dispatch_message", "1 row(s) (FIX-1)", "hold (outbox.obligation-message)")
+	alter(t, store, queueRow, "core_point", `{"core":"workflow","project":"FIX","id":2,"due":2,"obligation":{"kind":"step","subject":"FIX-1/default/2/implementer/1","episode":2},"point":"work"}`)
+	requireRefused(t, rehearse(t, store, options{}, "diff"), "diff", "outbox deleted kind=core_point", "1 row(s) (FIX-1), hold (outbox.core_point)")
 }
 
-func TestTheEndOfAnOpenedOutageItemMustStay(t *testing.T) {
+func TestAnOpenedOutageItemKeepsItsEnd(t *testing.T) {
 	t.Parallel()
 	seed := func(t *testing.T) string {
 		store := seededStore(t)
-		for _, payload := range []string{
-			`{"project":"FIX","action":"end","item":7,"effect":3}`,
-			`{"project":"FIX","action":"join","item":8,"effect":4,"obligation":{"kind":"step","subject":"FIX-1/default/2/implementer/1","episode":13}}`,
-			`{"project":"FIX","action":"end","item":8,"effect":5}`,
-		} {
-			alter(t, store, queueRow, "core_outage", payload)
-		}
+		alter(t, store, `update core_obligation_tables set state = jsonb_set(state, '{Table,Outage}', '8');
+			insert into core_outage_origins (core, project, item, issue) values ('workflow', 'FIX', 8, 'FIX-1')`)
 		return store
 	}
-	t.Run("an item whose opening is still queued needs no end", func(t *testing.T) {
+	t.Run("the migration queues it", func(t *testing.T) {
 		t.Parallel()
-		requireRetired(t, rehearse(t, seed(t), options{}, "read"), "outbox.core_outage", "1")
+		requireOK(t, rehearse(t, seed(t), options{}, "read"))
 	})
-	t.Run("an opened item keeps its end", func(t *testing.T) {
+	t.Run("it is lost", func(t *testing.T) {
 		t.Parallel()
 		o := rehearse(t, seed(t), losing(`delete from outbox where kind = 'core_outage';`), "diff")
-		requireRefused(t, o, "diff", "outbox deleted", "action=end", "FIX-1", "hold (outbox.core_outage)")
+		requireRefused(t, o, "diff", "FIX-1", "hold (core_outage_origins)")
+		requireRefused(t, o, "diff", "hold (core_obligation_tables.owed)")
 	})
 }

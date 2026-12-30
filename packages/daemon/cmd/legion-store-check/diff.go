@@ -434,7 +434,7 @@ func (c *comparison) judge(ctx context.Context, t *judgedTable, losses []loss) e
 	explained, unproven := make([][]*change, len(losses)), make([][]*change, len(losses))
 	for i := range c.manifest.Changes {
 		entry := &c.manifest.Changes[i]
-		if entry.Table != t.label || !c.causes(entry.Cause) {
+		if entry.Table != t.label || !slices.ContainsFunc(entry.Cause, c.causes) {
 			continue
 		}
 		var at []int
@@ -532,7 +532,7 @@ func (c *comparison) add(t *judgedTable, one loss, entries []*change, unreviewed
 		}
 	}
 	for _, entry := range entries {
-		g.Reviews = append(g.Reviews, groupReview{entry.ID, word(entry.Cause), entry.Verdict, entry.Reason, entry.Basis, entry.Cites, entry.Evidence})
+		g.Reviews = append(g.Reviews, groupReview{entry.ID, word(strings.Join(entry.Cause, ", ")), entry.Verdict, entry.Reason, entry.Basis, entry.Cites, entry.Evidence})
 	}
 	for _, column := range unreviewed {
 		if column == "" {
