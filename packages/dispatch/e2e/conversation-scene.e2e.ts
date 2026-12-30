@@ -337,6 +337,8 @@ test("tree-scene: a person and a session write a spec in the Conversation outlin
     await postRow.getByText(WORDS.thoughts).click();
     await page.keyboard.press("Enter");
     await expect(liveField(page)).toBeFocused();
+    // Enter opens the new row beside the post; Tab takes it one level down, under the post.
+    await page.keyboard.press("Tab");
     await page.keyboard.type(WORDS.branch);
     await page.keyboard.press("Escape");
     const branch = await storedNode(

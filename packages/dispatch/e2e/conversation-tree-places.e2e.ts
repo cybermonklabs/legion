@@ -82,12 +82,12 @@ test("a row written between two others is still between them after a reload and 
 
   await page.goto(`/issues/${key}/conversation?conversation=tree`);
   await expect(treeOf(page)).toBeVisible();
+  // Enter on a reply opens the new row beside it, at its level: between the two replies.
   await rowOf(page, `comment/${first}`).getByText("The first reply.").click();
   await page.keyboard.press("Enter");
   const field = treeOf(page).getByRole("textbox", { name: "Row words" });
   await expect(field).toBeFocused();
   await page.keyboard.type(BETWEEN);
-  await page.keyboard.press("Shift+Tab");
   await page.keyboard.press("Escape");
 
   let written = "";

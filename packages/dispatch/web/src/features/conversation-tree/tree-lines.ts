@@ -33,6 +33,9 @@ export interface Line {
   /** True once the writer tried to save the line, or left it. A check says it needs its Fails when
    *  only from then on, not while the writer is still writing it. */
   readonly tried?: boolean;
+  /** The post a line opened beside with Enter responds to. The line keeps it when Tab or Shift+Tab
+   *  moves it before it is saved. */
+  readonly respondsTo?: string;
 }
 
 const LINE_PREFIX = "line:";
@@ -190,6 +193,14 @@ export function placedFirst(
   return [...rest.slice(0, at), moved, ...rest.slice(at)];
 }
 
+/** The lines with a new one added. A node written after another stands right after it, above any
+ *  written there before, so the new line goes before the lines that already stood after the same
+ *  row: it is drawn where the store will keep it. */
+export function withOpened(lines: readonly Line[], line: Line): readonly Line[] {
+  const at = line.after === null ? -1 : lines.findIndex((each) => each.after === line.after);
+  return at === -1 ? [...lines, line] : [...lines.slice(0, at), line, ...lines.slice(at)];
+}
+
 export function underAddress(
   issueKey: string,
   parent: string | null,
@@ -241,25 +252,45 @@ export function afterAddress(
   return underAddress(issueKey, after, tree);
 }
 
+/** The post a new row responds to, as the store takes it: a saved comment beside the row, with the
+ *  same parent. After Tab the row stands under that post, after Shift+Tab a level above it, and
+ *  its place alone says what it answers there. */
+export function respondsToAddress(
+  issueKey: string,
+  line: Line,
+  parent: string | null,
+  tree: AssembledTree
+): string | undefined {
+  const named = line.respondsTo === undefined ? undefined : tree.rows.get(line.respondsTo);
+  if (named === undefined || named.node.kind !== "comment" || isRemoved(named.state)) {
+    return undefined;
+  }
+  const level = (id: string | null) => (id === null ? null : nodeRowOf(id));
+  if (level(named.parent) !== level(parent)) return undefined;
+  return underAddress(issueKey, named.id, tree);
+}
+
 export function createRequest(
   issueKey: string,
   line: Line,
   under: string,
-  after?: string
+  after?: string,
+  respondsTo?: string
 ): WriteRequest | undefined {
   const text = line.text.trim();
   const issue = encodeURIComponent(issueKey);
   const place = after === undefined ? { under } : { after, under };
+  const responds = respondsTo === undefined ? {} : { responds_to: respondsTo };
   switch (line.kind) {
     case "post":
       return {
-        body: { body: text, ...place },
+        body: { body: text, ...place, ...responds },
         method: "POST",
         path: `/api/v2/issues/${issue}/comments`,
       };
     case "question":
       return {
-        body: { question: text, ...place },
+        body: { question: text, ...place, ...responds },
         method: "POST",
         path: `/api/v2/issues/${issue}/asks`,
       };

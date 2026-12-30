@@ -38,6 +38,7 @@ export const TREE_WORDS = {
   noFailsWhen: "not written yet: e adds it",
   wholeTree: "Whole tree",
   menu: {
+    beside: "Write beside it",
     delete: "Delete",
     edit: "Edit",
     fold: "Fold",
