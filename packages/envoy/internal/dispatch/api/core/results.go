@@ -81,7 +81,7 @@ type ResultsView struct {
 	NoComparisons bool   `json:"-" dispatch:"private"`
 	closeChecks   bool
 	selected      *closeCheckInputs
-	QueueWriters  bool   `json:"-" dispatch:"private"`
+	QueueWriters  bool `json:"-" dispatch:"private"`
 }
 
 func (s *Server) ReadIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees *texttrees.Reader, view ResultsView) (IssueCheckResults, *ComparisonReader, error) {
