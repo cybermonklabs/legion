@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { setImmediate as flush } from "node:timers/promises";
-import { e2eAgentToken, sessionCookieName } from "./api";
+import { sessionCookieName } from "./api";
 import { runPreviewFirstWordTiming, stats, type TimingRow } from "./preview-first-word-timing";
 
 test("computes the median and nearest-rank 90th percentile", () => {
@@ -13,6 +13,7 @@ test("computes the median and nearest-rank 90th percentile", () => {
 const issue = "PREVIEW-32";
 const login = "preview-reader";
 const cookie = `${sessionCookieName}=test-session`;
+const timingScript = join(import.meta.dir, "preview-first-word-timing.ts");
 const operations = {
   "/api/v1/definitions": "define",
   rewrites: "rewrite",
@@ -23,7 +24,7 @@ type Fault = "closed" | "blank" | "refused" | "unfinished";
 type Press = { kind: Operation; id: string; definition?: string; fault?: Fault };
 const definitionFaults: readonly Fault[] = ["closed", "blank", "unfinished"];
 
-function stream(press: Press, ended: Set<string>) {
+function stream(press: Press, ended: Set<string>, endOnly: boolean) {
   const encoder = new TextEncoder();
   const blank = press.definition ? { definitions: [{ meaning: "  " }] } : { body: "  " };
   const visible = press.definition ? { definitions: [{ meaning: "Visible — definition" }] } : { body: "Visible — rewrite" };
@@ -31,11 +32,13 @@ function stream(press: Press, ended: Set<string>) {
   const split = draft.indexOf(0xe2) + 1;
   return new Response(new ReadableStream<Uint8Array>({
     async start(controller) {
-      controller.enqueue(encoder.encode(`: keepalive\n\nevent: draft\ndata: null\n\nevent: draft\ndata: ${JSON.stringify(blank)}\n\n`));
-      if (press.fault !== "blank") {
-        controller.enqueue(draft.slice(0, split));
-        await flush();
-        controller.enqueue(draft.slice(split));
+      if (!endOnly) {
+        controller.enqueue(encoder.encode(`: keepalive\n\nevent: draft\ndata: null\n\nevent: draft\ndata: ${JSON.stringify(blank)}\n\n`));
+        if (press.fault !== "blank") {
+          controller.enqueue(draft.slice(0, split));
+          await flush();
+          controller.enqueue(draft.slice(split));
+        }
       }
       if (press.fault !== "closed") {
         ended.add(press.id);
@@ -46,10 +49,15 @@ function stream(press: Press, ended: Set<string>) {
   }), { headers: { "content-type": "text/event-stream" } });
 }
 
-function timingServer(
-  injectFaults: boolean,
-  hold?: { path: string; arrived: () => void; release: Promise<void> }
-) {
+function timingServer({
+  injectFaults = false,
+  endOnly = false,
+  hold,
+}: {
+  injectFaults?: boolean;
+  endOnly?: boolean;
+  hold?: { path: string; arrived: (request: Request) => void; release: Promise<void> };
+} = {}) {
   const asks: string[] = [];
   const presses = new Map<string, Press>();
   const definitions = new Map<string, Press>();
@@ -65,7 +73,7 @@ function timingServer(
         const url = new URL(request.url);
         const path = url.pathname;
         if (hold?.path === path) {
-          hold.arrived();
+          hold.arrived(request);
           await hold.release;
           return new Response(null, { status: 503 });
         }
@@ -74,7 +82,7 @@ function timingServer(
           return new Response(null, { status: 302, headers: { "set-cookie": `${cookie}; Path=/`, location: "/" } });
         }
         if (path === `/api/v1/issues/${issue}/asks` && request.method === "POST") {
-          expect(request.headers.get("authorization")).toBe(`Bearer ${e2eAgentToken}`);
+          expect(request.headers.get("authorization")).toBe("Bearer e2e-token");
           expect(request.headers.has("cookie")).toBe(false);
           const body = await request.json();
           expect(body.actor.kind).toBe("session");
@@ -138,15 +146,22 @@ function timingServer(
             expect(tail).toBe("stream");
           }
           expect(request.headers.get("accept")).toBe("text/event-stream");
-          return stream(press, ended);
+          return stream(press, ended, endOnly);
         }
-        expect(press.fault === undefined || press.fault === "unfinished").toBe(true);
+        expect(press.fault === undefined || press.fault === "unfinished" || press.fault === "blank")
+          .toBe(true);
         expect(ended.has(press.id)).toBe(true);
         expect(read.has(press.id)).toBe(false);
         read.add(press.id);
+        const wording = press.fault === "blank" ? "  " : "Visible — final answer";
         return Response.json(press.definition
-          ? { id, ask_id: press.id, state: press.fault === "unfinished" ? "failed" : "defined" }
-          : { ask: { id, rewrite: { state: "rewritten" } } });
+          ? {
+              id,
+              ask_id: press.id,
+              state: press.fault === "unfinished" ? "failed" : "defined",
+              definitions: [{ words: "revision log", meaning: wording }],
+            }
+          : { ask: { id, question: wording, rewrite: { state: "rewritten" } } });
       } catch (error) {
         rejected.push(error);
         return new Response("fixture rejected request", { status: 500 });
@@ -158,7 +173,7 @@ function timingServer(
 
 for (const injectFaults of [false, true]) {
   test(`joins each ${injectFaults ? "failed or completed" : "completed"} press to the request that produced it`, async () => {
-    const { server, asks, presses, read, rejected } = timingServer(injectFaults);
+    const { server, asks, presses, read, rejected } = timingServer({ injectFaults });
     const rows: TimingRow[] = [];
     const pacedAfter: number[] = [];
     try {
@@ -213,8 +228,127 @@ for (const injectFaults of [false, true]) {
   });
 }
 
+test("counts final text when the model stream sends only its end event", async () => {
+  const { server, presses, read, rejected } = timingServer({ endOnly: true });
+  const rows: TimingRow[] = [];
+  try {
+    const status = await runPreviewFirstWordTiming(
+      server.url.origin,
+      login,
+      (row) => rows.push(row),
+      AbortSignal.timeout(5_000),
+      async () => {}
+    );
+    expect(rejected).toEqual([]);
+    expect(status).toBe(0);
+    expect([...read]).toEqual([...presses.keys()]);
+    const samples = rows.filter((row) => row.type === "press");
+    expect(samples).toHaveLength(30);
+    for (const row of samples) {
+      expect(row.first_text_ms).toBeGreaterThanOrEqual(0);
+      expect(row.end_ms).toBe(row.first_text_ms);
+    }
+    expect(rows.filter((row) => row.type === "summary").map(({ kind, samples, failures }) => ({
+      kind, samples, failures,
+    }))).toEqual([
+      { kind: "define", samples: 10, failures: 0 },
+      { kind: "rewrite", samples: 10, failures: 0 },
+      { kind: "instructed-rewrite", samples: 10, failures: 0 },
+    ]);
+  } finally {
+    server.stop(true);
+  }
+});
+
+test("refuses an origin off 127.0.0.1 before it signs in", async () => {
+  const rows: TimingRow[] = [];
+  const status = await runPreviewFirstWordTiming(
+    "http://preview.invalid",
+    login,
+    (row) => rows.push(row),
+    AbortSignal.timeout(5_000)
+  );
+  expect(status).toBe(1);
+  expect(rows).toEqual([{ type: "setup", error: expect.stringContaining("127.0.0.1") }]);
+});
+
+test("follows no redirect with the session", async () => {
+  const elsewhere: string[] = [];
+  const other = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      elsewhere.push(new URL(request.url).pathname);
+      return Response.json({}, { status: 201 });
+    },
+  });
+  const preview = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      return new URL(request.url).pathname === "/auth/_dev/signin"
+        ? new Response(null, {
+            status: 302,
+            headers: { "set-cookie": `${cookie}; Path=/`, location: "/" },
+          })
+        : Response.redirect(new URL("/taken", other.url).href, 307);
+    },
+  });
+  try {
+    const rows: TimingRow[] = [];
+    const status = await runPreviewFirstWordTiming(
+      preview.url.origin,
+      login,
+      (row) => rows.push(row),
+      AbortSignal.timeout(5_000)
+    );
+    expect(status).toBe(1);
+    expect(rows.map((row) => row.type)).toEqual(["setup"]);
+    expect(elsewhere).toEqual([]);
+  } finally {
+    preview.stop(true);
+    other.stop(true);
+  }
+});
+
+test("uses the preview agent token when a deployment token is set", async () => {
+  const arrived = Promise.withResolvers<string | null>();
+  const release = Promise.withResolvers<void>();
+  const { server } = timingServer({
+    hold: {
+      path: `/api/v1/issues/${issue}/asks`,
+      arrived: (request) => arrived.resolve(request.headers.get("authorization")),
+      release: release.promise,
+    },
+  });
+  const child = Bun.spawn([process.execPath, timingScript, server.url.origin, login], {
+    env: {
+      ...process.env,
+      PLAYWRIGHT_BASE_URL: server.url.origin,
+      E2E_AGENT_TOKEN: "deployment-token-fixture",
+    },
+    stdout: "ignore",
+    stderr: "inherit",
+    timeout: 5_000,
+  });
+  try {
+    const authorization = await Promise.race([
+      arrived.promise,
+      child.exited.then((exit) => {
+        throw new Error(`Process exited before opening the preview ask: ${exit}`);
+      }),
+    ]);
+    expect(authorization).toBe("Bearer e2e-token");
+  } finally {
+    child.kill("SIGTERM");
+    release.resolve();
+    await child.exited;
+    server.stop(true);
+  }
+});
+
 test("interruption keeps the Define batch that already finished", async () => {
-  const { server, presses, read, rejected } = timingServer(false);
+  const { server, presses, read, rejected } = timingServer();
   const stop = new AbortController();
   const rows: TimingRow[] = [];
   let defineFinished = false;
@@ -255,9 +389,11 @@ test.each([
 ] as const)("the command reports SIGTERM %s", async (_stage, path) => {
   const arrived = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
-  const { server } = timingServer(false, { path, arrived: arrived.resolve, release: release.promise });
+  const { server } = timingServer({
+    hold: { path, arrived: () => arrived.resolve(), release: release.promise },
+  });
   const child = Bun.spawn(
-    [process.execPath, join(import.meta.dir, "preview-first-word-timing.ts"), server.url.origin, login],
+    [process.execPath, timingScript, server.url.origin, login],
     { stdout: "pipe", stderr: "inherit", timeout: 5_000 }
   );
   try {

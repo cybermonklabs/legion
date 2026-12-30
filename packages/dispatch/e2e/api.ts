@@ -57,7 +57,7 @@ interface ApiOptions {
   process?: DispatchProcess;
   session?: SessionHeaders;
   signal?: AbortSignal;
-  redirect?: RequestRedirect;
+  redirect?: RequestInit["redirect"];
   expectedStatus?: number;
   headers?: Readonly<Record<string, string>>;
 }

@@ -21,6 +21,7 @@ const kinds = ["define", "rewrite", "instructed-rewrite"] as const;
 type Kind = (typeof kinds)[number];
 
 type Sample = { first_text_ms: number; end_ms: number };
+type DraftTimes = { firstText: number | undefined; end: number };
 type PressRow = {
   type: "press";
   kind: Kind;
@@ -98,7 +99,7 @@ function nonblank(value: unknown): boolean {
   return typeof value === "string" && value.trim() !== "";
 }
 
-function visibleDraft(draft: unknown, kind: Kind): boolean {
+function hasVisibleText(draft: unknown, kind: Kind): boolean {
   if (draft === null || typeof draft !== "object") return false;
   if (kind !== "define") return "body" in draft && nonblank(draft.body);
   return "definitions" in draft && Array.isArray(draft.definitions) && draft.definitions.some(
@@ -106,7 +107,7 @@ function visibleDraft(draft: unknown, kind: Kind): boolean {
   );
 }
 
-async function readTimes(response: Response, kind: Kind, started: number): Promise<Sample> {
+async function readDraftTimes(response: Response, kind: Kind, started: number): Promise<DraftTimes> {
   const media = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase();
   if (media !== "text/event-stream" || !response.body) {
     await response.body?.cancel();
@@ -118,7 +119,7 @@ async function readTimes(response: Response, kind: Kind, started: number): Promi
     if (end !== undefined) return;
     const elapsed = Math.round(performance.now() - started);
     if (event.name === "end") end = elapsed;
-    else if (event.name === "draft" && firstText === undefined && visibleDraft(JSON.parse(event.data), kind)) {
+    else if (event.name === "draft" && firstText === undefined && hasVisibleText(JSON.parse(event.data), kind)) {
       firstText = elapsed;
     }
   });
@@ -127,8 +128,15 @@ async function readTimes(response: Response, kind: Kind, started: number): Promi
     if (end !== undefined) break;
   }
   if (end === undefined) feed("", true);
-  if (end === undefined || firstText === undefined) throw new Error("The model stream lacked visible draft text or its end event");
-  return { first_text_ms: firstText, end_ms: end };
+  if (end === undefined) throw new Error("The model stream lacked its end event");
+  return { firstText, end };
+}
+
+function finishSample(draft: DraftTimes, started: number, visibleFinalText: boolean): Sample {
+  if (draft.firstText !== undefined) return { first_text_ms: draft.firstText, end_ms: draft.end };
+  if (!visibleFinalText) throw new Error("The finished answer lacked visible text");
+  const observed = Math.round(performance.now() - started);
+  return { first_text_ms: observed, end_ms: observed };
 }
 
 async function pace(ms: number, signal: AbortSignal): Promise<void> {
@@ -171,7 +179,7 @@ export async function runPreviewFirstWordTiming(
         const pressSignal = AbortSignal.any([signal, AbortSignal.timeout(pressBoundMs)]);
         try {
           const ask = await createAsk(issue.key, { actor, question, options, multiple: false, urgency: "high" }, {
-            ...request, as: "agent", actor, signal: pressSignal, expectedStatus: 201,
+            ...request, as: "agent", actor, token: "e2e-token", signal: pressSignal, expectedStatus: 201,
           });
           if (!nonblank(ask.id)) throw new Error("Opening the preview ask returned no ID");
           row.ask_id = ask.id;
@@ -186,11 +194,12 @@ export async function runPreviewFirstWordTiming(
             }
             row.definition_id = created.id;
             row.post_status = 201;
-            timing = await readTimes(await openModelDraft("definition", created.id, person), kind, started);
+            const draft = await readDraftTimes(await openModelDraft("definition", created.id, person), kind, started);
             const read = await getDefinition(created.id, { ...person, expectedStatus: 200 });
             if (read.id !== created.id || read.ask_id !== ask.id || read.state !== "defined") {
               throw new Error(`Definition ${created.id} did not finish for ask ${ask.id}`);
             }
+            timing = finishSample(draft, started, hasVisibleText(read, kind));
           } else {
             const post = { ...person, expectedStatus: 202 };
             const created =
@@ -201,11 +210,12 @@ export async function runPreviewFirstWordTiming(
               throw new Error(`Rewrite did not start for ask ${ask.id}`);
             }
             row.post_status = 202;
-            timing = await readTimes(await openModelDraft("rewrite", ask.id, person), kind, started);
+            const draft = await readDraftTimes(await openModelDraft("rewrite", ask.id, person), kind, started);
             const read = await getAsk(ask.id, { ...person, expectedStatus: 200 });
             if (read.ask?.id !== ask.id || read.ask.rewrite?.state !== "rewritten") {
               throw new Error(`Rewrite did not finish for ask ${ask.id}`);
             }
+            timing = finishSample(draft, started, nonblank(read.ask.question));
           }
           pressSignal.throwIfAborted();
           measured.push(timing);
