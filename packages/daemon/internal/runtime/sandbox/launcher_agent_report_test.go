@@ -110,5 +110,15 @@ func TestAReceiptThatFitsNoLineComesWithoutTheReport(t *testing.T) {
 		if got.ID != want.ID || got.Launch != want.Launch || got.Status != want.Status || got.Reason != want.Reason || got.Body != "" {
 			t.Fatalf("the receipt is %+v, want %+v", got, want)
 		}
+		var fields map[string]any
+		if err := json.Unmarshal([]byte(answer.Body), &fields); err != nil {
+			t.Fatal(err)
+		}
+		if _, summary := fields["summary"]; summary {
+			t.Errorf("the answer %s has an empty summary, and the agent reads that Dispatch took a report without one", answer.Body)
+		}
+		if where, _ := fields["facts_left_out"].(string); !strings.Contains(where, "/api/v2/issues/LEGION-209/runs/a1/reports/r1") {
+			t.Errorf("the answer %s does not say where the facts of the report are", answer.Body)
+		}
 	}
 }
