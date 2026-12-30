@@ -3,12 +3,18 @@
 # must fail: TestAPoolKeepsAConnectionFromBeforeTheTablesAreMade
 --- a/packages/envoy/internal/cipher/logindb/logindb.go
 +++ b/packages/envoy/internal/cipher/logindb/logindb.go
-@@ -162,7 +162,7 @@
+@@ -179,7 +179,13 @@
+ 		taken := make([]*pgxpool.Conn, pool.Config().MaxConns)
  		left := make([]error, len(taken))
  		for i := range taken {
- 			preparing.Go(func() {
--				if taken[i], left[i] = pool.Acquire(ctx); left[i] == nil {
-+				if taken[i], left[i] = pool.Acquire(ctx); left[i] == nil && i == 0 {
- 					left[i] = pool.ready(ctx, taken[i].Conn())
- 				}
- 			})
+-			preparing.Go(func() { taken[i], left[i] = pool.takePrepared(ctx) })
++			preparing.Go(func() {
++				if i > 0 {
++					taken[i], left[i] = pool.Acquire(ctx)
++					return
++				}
++				taken[i], left[i] = pool.takePrepared(ctx)
++			})
+ 		}
+ 		defer func() {
+ 			for _, conn := range taken {

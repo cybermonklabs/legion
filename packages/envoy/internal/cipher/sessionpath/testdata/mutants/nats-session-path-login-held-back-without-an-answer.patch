@@ -1,14 +1,15 @@
-# nats-session-path-login-held-back-without-an-answer: a copy whose database gives no answer stays out of the hub's queue, so the operator gets in nowhere where it is the only one.
+# nats-session-path-login-held-back-without-an-answer: a copy whose database gives no answer never goes on, so the operator gets in nowhere where it is the only one.
 # package: ./cmd/cipherd/
 # must fail: TestAChangeOfTheTablesKeepsNoSessionOutOfALoneOrAnOlderCopy/5-the-database-gives-no-answer-and-nobody-else-serves
 --- a/packages/envoy/cmd/cipherd/login_database.go
 +++ b/packages/envoy/cmd/cipherd/login_database.go
-@@ -129,7 +129,7 @@
- 			slog.Error("the NATS login's database is not ready: this copy lets the operator alone in at the hub, or stays out of the hub while another copy serves, until it is", "error", err)
- 			failing, refusing = true, refusal
- 		}
--		if unanswered++; unanswered >= loginDatabaseAway && !l.due {
-+		if unanswered++; unanswered >= loginDatabaseAway && l.due {
- 			away = true
- 			l.join()
- 		}
+@@ -162,6 +162,9 @@
+ 	if logindb.AwaitTurn(waiting, anotherServes) != nil {
+ 		return
+ 	}
++	if l.Answers(waiting) != nil {
++		return
++	}
+ 	l.goOn()
+ 	asking, cancel := context.WithTimeout(ctx, loginDatabaseRead)
+ 	defer cancel()
