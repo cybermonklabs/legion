@@ -51,7 +51,11 @@ If the launcher cannot affirm the all-head read, the read fails.
 Where jj lists work, Git reads each commit's actual parents and leaves out work reached by origin branches, origin tag targets recorded by jj or merged heads (`lessGitReaches`, `internal/workspace/work.go`).
 If the jj query for origin tag targets fails, the read fails.
 Issue pods do not fetch origin tags by default, so a tag a role fetches into the clone with Git can still count as local work until the daemon's [bounded live check of origin](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod) confirms it.
-The daemon sends the read the final head of each of the issue's merged pull requests that the issue's record names (`store.Store.MergedHeads`), and the read leaves each such head and its ancestors out, because a squash merge leaves a pull request's final head on no branch of `origin` once GitHub deletes the branch.
+The daemon sends the read only confirmed final heads of merged pull requests in the issue's own repository (`store.Store.MergedHeads`), validated as whole SHA-1 or SHA-256 commit ids and never all zeros.
+The repository match ignores case and uses `github_repo`, or `repo` when `github_repo` is empty.
+A queued start, pending delivery, next-change start, linked repository or missing repository identity authorizes no exclusion.
+The read leaves each confirmed head in the workspace's object format and its ancestors out, because a squash merge leaves a pull request's final head on no branch of `origin` once GitHub deletes the branch, and ignores merged heads of another object format before excluding commits or traversing Git history.
+Current daemon code sets neither `merge_head_confirmed` nor `head_confirmed`, so historical unconfirmed squash-merge heads are not excluded.
 On an ephemeral disk nothing else is kept: `$TMPDIR`, every ignored file, every file jj does not snapshot, each role's home with its Oh My Pi state, a test Postgres and the workspace's CodeGraph index go with the pod, and a kept volume keeps those of them that are on it.
 To take a pod whose workspace holds such work, follow [Carrying unpushed work out of an issue's pod](carrying-unpushed-work-out-of-an-issues-pod.md#carrying-unpushed-work-out-of-an-issues-pod).
 
