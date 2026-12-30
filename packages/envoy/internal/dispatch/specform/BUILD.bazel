@@ -104,5 +104,6 @@ go_coverage_test_binary(
         ":counted_go_srcs",
         "//:go_work",
     ],
+    gotags = ["testhooks"],
     modules = "specform_counted_modules.txt",
 )

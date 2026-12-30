@@ -251,6 +251,11 @@ func connectError(urls []string, err error) error {
 	return fmt.Errorf("natscallout: connect to the hub's %s: %w", entries, err)
 }
 
+// receipt is when the service took a request of the hub, read on each of its clocks: at, on
+// Deps.Clock, bounds the decision and is read beside the hub's own times, and now, on Deps.Now,
+// is the clock a decision writes its expiry on, so it measures what a login has left.
+type receipt struct{ at, now time.Time }
+
 func (s *Service) deliver(msg *nats.Msg) {
 	if s.settings.holdDelivery != nil {
 		s.settings.holdDelivery()
@@ -261,9 +266,9 @@ func (s *Service) deliver(msg *nats.Msg) {
 		}
 		return
 	}
-	received := s.clock.Now()
+	received := receipt{at: s.clock.Now(), now: s.answer.deps.now()}
 	if s.waiting.Add(1) <= int64(s.settings.maxWaiting) {
-		deadline := received.Add(s.settings.budget)
+		deadline := received.at.Add(s.settings.budget)
 		ctx, cancel := s.clock.WithDeadline(context.Background(), deadline)
 		s.wait.Add(1)
 		go func() {
@@ -370,7 +375,7 @@ func (a *answerer) hubGaveUp(claims *jwt.AuthorizationRequestClaims, received ti
 	}
 }
 
-func (a *answerer) answer(msg *nats.Msg, received time.Time, settle settle) {
+func (a *answerer) answer(msg *nats.Msg, received receipt, settle settle) {
 	serverXKey := msg.Header.Get(serverXKeyHeader)
 	data := msg.Data
 	if serverXKey != "" {
@@ -396,6 +401,7 @@ func (a *answerer) answer(msg *nats.Msg, received time.Time, settle settle) {
 		User: claims.ConnectOptions.Username, Password: claims.ConnectOptions.Password, Host: claims.ClientInformation.Host,
 		ClientName: claims.ConnectOptions.Name,
 		ServerTags: claims.Server.Tags,
+		Received:   received.now,
 	}
 	if claims.IssuedAt > 0 {
 		req.IssuedAt = time.Unix(claims.IssuedAt, 0)
@@ -406,7 +412,7 @@ func (a *answerer) answer(msg *nats.Msg, received time.Time, settle settle) {
 	switch {
 	case serverXKey == "":
 		refused = refuse(labelUnsealed, "the authorization request was not sealed to the service's key")
-	case a.hubGaveUp(claims, received):
+	case a.hubGaveUp(claims, received.at):
 		if a.drops.add(dropHubGaveUp) {
 			a.drops.note(dropHubGaveUp, fmt.Sprintf("the hub %s had given up on a request from %s, expiring at %s on its clock",
 				claims.Server.ID, req.Host, time.Unix(claims.Expires, 0).UTC().Format(time.RFC3339)))
@@ -415,16 +421,15 @@ func (a *answerer) answer(msg *nats.Msg, received time.Time, settle settle) {
 	default:
 		decision, refused = settle(req)
 	}
-	now := a.deps.now()
-	user, refused := admit(a.account, a.protected, a.level, req, now, decision, refused, a.deps.loginDraw())
-	if refused == nil && decision.Drawn && decision.Expires.Sub(now) < 2*time.Minute {
+	user, refused := admit(a.account, a.protected, a.level, req, decision, refused, a.deps.now(), a.deps.loginDraw())
+	if refused == nil && decision.Drawn && decision.Expires.Sub(req.Received) < 2*time.Minute {
 		a.shortTokens.add("short_service_tokens", func() string { return decision.Name })
 	}
 	if refused != nil && a.refusalWork != nil {
 		a.refusalWork()
 	}
 	a.send(msg, req, user, refused, serverXKey)
-	a.deps.Metrics.record(kind, refused, a.clock.Now().Sub(received))
+	a.deps.Metrics.record(kind, refused, a.clock.Now().Sub(received.at))
 	if refused != nil {
 		a.refusals.add(refused.Label, func() string {
 			detail := refused.Reason + " (" + kind + " from " + req.Host + ")"
@@ -481,12 +486,19 @@ const userLife = natsgrant.CalloutUserLife
 
 const unnamedTimeReserve = 2 * time.Minute
 
-// loginEnd counts what is left by the auth service's clock and adds it to the hub's time of the request,
-// since the hub's clock ends the login. draw is nil for a login that gets all that is left.
-func loginEnd(issued, now, expires time.Time, draw func() float64) (time.Time, bool) {
-	left := min(userLife, expires.Sub(now))
+// loginEnd is when a login ends, written on the hub's clock: the hub's own time of its request,
+// plus what the decision leaves it, measured from the moment the service took the request and
+// rounded up to a whole second, and never more than userLife. A request that names no time is
+// given the service's time of the receipt, less a reserve, and is refused where the reserve
+// takes all that is left. draw takes a part of what is left then, and is nil for a login that gets
+// all of it.
+func loginEnd(issued, received, expires time.Time, draw func() float64) (time.Time, bool) {
+	left := min(userLife, expires.Sub(received))
 	if issued.IsZero() {
-		issued, left = now.Truncate(time.Second), left-unnamedTimeReserve
+		if left <= unnamedTimeReserve {
+			return time.Time{}, false
+		}
+		issued, left = received.Truncate(time.Second), left-unnamedTimeReserve
 	}
 	if shortest := natsgrant.ShortestCalloutLife(left); draw != nil && shortest < left {
 		left = shortest + time.Duration(draw()*float64(left-shortest))
@@ -498,7 +510,7 @@ func issued(protected *natsgrant.ProtectedConsumers, decision Decision) natsgran
 	return natsgrant.FamilyDeny(protected.Deny(decision.Grant, decision.Owner), decision.Families)
 }
 
-func admit(account string, protected *natsgrant.ProtectedConsumers, level int, req Request, now time.Time, decision Decision, refused *Refusal, draw func() float64) (*jwt.UserClaims, *Refusal) {
+func admit(account string, protected *natsgrant.ProtectedConsumers, level int, req Request, decision Decision, refused *Refusal, now time.Time, draw func() float64) (*jwt.UserClaims, *Refusal) {
 	if refused != nil {
 		return nil, refused
 	}
@@ -509,10 +521,13 @@ func admit(account string, protected *natsgrant.ProtectedConsumers, level int, r
 	if refused := guard(account, decision); refused != nil {
 		return nil, refused
 	}
+	if !decision.Expires.After(now.Round(0)) {
+		return nil, refuse(labelTokenNotLive, "the login has no time left")
+	}
 	if !decision.Drawn {
 		draw = nil
 	}
-	expires, live := loginEnd(req.IssuedAt, now, decision.Expires, draw)
+	expires, live := loginEnd(req.IssuedAt, req.Received, decision.Expires, draw)
 	if !live {
 		return nil, refuse(labelTokenNotLive, "the login has no time left")
 	}

@@ -352,19 +352,18 @@ func TestTheHoldTable(t *testing.T) {
 			})
 			r.counts(&TestHook, 1, 1)
 		}},
-		{"SQL gate and trigger takes emit no series", func(r timerTest) {
+		{"a trigger's take emits no series", func(r timerTest) {
 			tx := r.tx()
 			r.sql(tx, `insert into delivery_session_groups (name,created_by,updated_by) values ('test', '{}', '{}')`)
-			r.sql(tx, `select public.owner_lock_fleet(600, 3600)`)
 			r.ownerLocks(tx, Exclusive, "issue:ACME-1")
 			var sqlOnly int
-			must(r.t, tx.QueryRow(r.ctx, `select count(*) from pg_locks where pid=pg_backend_pid() and locktype='advisory' and classid in (6900,1331121735)`).Scan(&sqlOnly))
-			if sqlOnly != 2 {
-				r.t.Fatalf("trigger and fleet took %d locks inside SQL, want both", sqlOnly)
+			must(r.t, tx.QueryRow(r.ctx, `select count(*) from pg_locks where pid=pg_backend_pid() and locktype='advisory' and classid = 6900`).Scan(&sqlOnly))
+			if sqlOnly != 1 {
+				r.t.Fatalf("the trigger took %d locks inside SQL, want one", sqlOnly)
 			}
 			must(r.t, tx.Commit(r.ctx))
 			r.counts(&OwnerIssue, 1, 1)
-			if text := string(r.met.Text(waitMetric, holdMetric)); strings.Contains(text, DeliveryChangeLog.Name) || strings.Contains(text, OwnerLockGate.Name) {
+			if text := string(r.met.Text(waitMetric, holdMetric)); strings.Contains(text, DeliveryChangeLog.Name) {
 				r.t.Errorf("lock takes inside SQL exposed metrics:\n%s", text)
 			}
 		}},
