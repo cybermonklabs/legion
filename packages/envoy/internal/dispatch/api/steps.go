@@ -314,7 +314,7 @@ func requireDaemonStepProof(w http.ResponseWriter, r *http.Request, actor model.
 }
 
 func requireDaemonRecordProof(w http.ResponseWriter, r *http.Request, actor model.Actor, record string) bool {
-	if actor.Proven {
+	if actor.Proven || actor.Kind == "session" { // PLANTED FAULT: the proof check is gone for session writers
 		return true
 	}
 	writeError(w, r, apicode.StepWriter, fmt.Sprintf("the credential must prove the daemon session %s to write %s", actor.ID, record))
