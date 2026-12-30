@@ -313,7 +313,7 @@ func copyIDTables(s *copyIDSchema, byTable map[string][]copyRepoColumn) []copyID
 		rule := copyRules[table]
 		var cols []copyRepoColumn
 		for _, c := range byTable[table] {
-			if _, kept := rule.KeptCols[c.name]; !copyBranchColumn(table, c.name) && (kept || slices.Contains(rule.TextCols, c.name) || slices.Contains(rule.RepoCols, c.name) ||
+			if _, kept := rule.KeptCols[c.name]; !copyBranchColumn(table, c.name) && (kept || copyPathColumns[table] == c.name || slices.Contains(rule.TextCols, c.name) || slices.Contains(rule.RepoCols, c.name) ||
 				(c.typ == "bytea" && slices.Contains(rule.MetaTextCols, c.name))) {
 				continue
 			}
@@ -922,6 +922,10 @@ func (x *copyPrivateIDs) roleAt(part string, i int) string {
 }
 
 func (x *copyPrivateIDs) json(raw string) (string, bool, error) {
+	return x.jsonText(raw, x.text)
+}
+
+func (x *copyPrivateIDs) jsonText(raw string, rename func(string) string) (string, bool, error) {
 	decoder := json.NewDecoder(strings.NewReader(raw))
 	decoder.UseNumber()
 	var value any
@@ -930,7 +934,7 @@ func (x *copyPrivateIDs) json(raw string) (string, bool, error) {
 	}
 	changed := false
 	text := func(s string) string {
-		out := x.text(s)
+		out := rename(s)
 		changed = changed || out != s
 		return out
 	}
@@ -1184,6 +1188,10 @@ func (x *copyPrivateIDs) rewriteEventReferences(ctx context.Context, tx pgx.Tx, 
 }
 
 func (x *copyPrivateIDs) value(c copyRepoColumn, v any) (any, bool, error) {
+	text := x.text
+	if copyPathLabelColumns[c.table] == c.name {
+		text = x.labelText
+	}
 	one := func(s string) (string, bool, error) {
 		if c.table == "issue_role_session_holders" && c.name == "claim" {
 			if project, issue, role, ok := legionclaim.CutClaimToken(s); ok {
@@ -1192,9 +1200,9 @@ func (x *copyPrivateIDs) value(c copyRepoColumn, v any) (any, bool, error) {
 			}
 		}
 		if c.typ == "json" || c.typ == "jsonb" {
-			return x.json(s)
+			return x.jsonText(s, text)
 		}
-		out := x.text(s)
+		out := text(s)
 		return out, out != s, nil
 	}
 	switch v := v.(type) {
