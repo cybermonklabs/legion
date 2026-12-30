@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/md5"
 	"crypto/sha256"
@@ -11,14 +12,17 @@ import (
 	"fmt"
 	"maps"
 	"math/rand/v2"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -29,6 +33,156 @@ var copyIDNoWord = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]
 
 var copyIDHex = regexp.MustCompile(`^[0-9a-f]{7,}$`)
 
+var (
+	copyURLEscape = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
+	copyLoginWord = regexp.MustCompile(`%[0-9A-Fa-f]{2}|[\pL\p{Nd}]+`)
+)
+
+// copyURLMarks holds the marks of a login that a URL can hold escaped.
+var copyURLMarks = map[string]string{"%40": "@", "%2b": "+", "%27": "'"}
+
+const (
+	copyLoginValue   = `%[1]s`
+	copyLoginList    = `array_to_string(%[1]s, ' ')`
+	copyLoginActor   = `case when %[1]s ->> 'kind' = 'user' then %[1]s ->> 'id' end, %[1]s ->> 'owner'`
+	copyLoginActors  = `jsonb_path_query_array(%[1]s, '$[*] ? (@.kind == "user").id'), jsonb_path_query_array(%[1]s, '$[*].owner')`
+	copyLoginActorID = `case when t.actor_kind = 'user' then %[1]s end`
+	copyLoginParties = `regexp_replace(array_to_string(%[1]s, ' '), '\mperson:|\msession:\S*', '', 'g')`
+	copyLoginReviews = `jsonb_path_query_array(%[1]s, '$.**.login'), jsonb_path_query_array(%[1]s, '$.**.reviewer')`
+	copyLoginOwners  = `regexp_replace(%[1]s, '(^|\s)[^@\s]+(?=\s|$)', ' ', 'g')`
+	// A request key's owner is a person's login, or else a delegation, a CI run, a service or the agents'
+	// shared token (the server's requestKeyLogin).
+	copyLoginKeyOwner = `case when strpos(%[1]s, ':') = 0 and %[1]s <> 'agent-token' then %[1]s end`
+)
+
+// copyLogins names, by table, each column that holds a person's login, with the SQL of the logins
+// in it; a rule's ActorCols hold actors (copyLoginActor) where it names no other form, and
+// copyAnswerers holds the rest. The id rule compares these logins whole and without regard to case,
+// as the server does (model.CanonicalLogin), and any other word as it is written.
+var copyLogins = map[string]map[string]string{
+	"access_group_members":            {"person": copyLoginValue},
+	"access_groups":                   {"owner": copyLoginValue},
+	"answer_agreements":               {"login": copyLoginValue},
+	"architecture_sources":            {"created_by": copyLoginActor},
+	"artifact_versions":               {"authors": copyLoginActors},
+	"asks":                            {"asked_of": copyLoginValue, "asked_of_by": copyLoginValue},
+	"broadcasts":                      {"author": copyLoginActor},
+	"ci_check_maps":                   {"status_creator_login": copyLoginValue},
+	"core_outage_items":               {"assignee": copyLoginValue},
+	"decision_keeps":                  {"kept_by": copyLoginValue},
+	"delivery_pull_requests":          {"author": copyLoginValue},
+	"delivery_session_groups":         {"created_by": copyLoginActor, "updated_by": copyLoginActor},
+	"delivery_settings":               {"population_authors": copyLoginList, "updated_by": copyLoginActor},
+	"deploys":                         {"recorded_by": copyLoginActor},
+	"doc_pending_authors":             {"actor": copyLoginActor, "actor_id": copyLoginActorID},
+	"doc_settlements_pending":         {"last_actor": copyLoginActor, "last_person": copyLoginActor},
+	"going_requests":                  {"author": copyLoginActor, "card_person": copyLoginValue},
+	"graph_nodes":                     {"id": `case when t.kind = 'person' then %[1]s end`, "parties": copyLoginParties},
+	"graph_tuples":                    {"from_id": `case when t.from_kind = 'person' then %[1]s end`, "to_id": `case when t.to_kind = 'person' or t.kind = 'recorded_as' then %[1]s end`},
+	"issues":                          {"assignee": copyLoginValue},
+	"item_person_mentions":            {"login": copyLoginValue},
+	"legion_settings":                 {"created_by": copyLoginActor},
+	"merge_window_code_owners":        {"content": copyLoginOwners},
+	"near_copy_checks":                {"actor_id": copyLoginActorID},
+	"new_issue_settings":              {"updated_by": copyLoginActor},
+	"people":                          {"email": copyLoginValue, "name": copyLoginValue},
+	"priority_nodes":                  {"attributes": `%[1]s ->> 'owner'`, "made_by": copyLoginActor},
+	"priority_tuples":                 {"to_id": `case when t.to_kind = 'person' or t.kind = 'owner' then %[1]s end`},
+	"project_access":                  {"added_by": copyLoginActor, "principal": `case when t.principal_kind = 'person' then %[1]s end`},
+	"project_access_changes":          {"owner": copyLoginValue, "principal": copyLoginValue},
+	"project_privacy_preparations":    {"asked_by": copyLoginValue},
+	"projects":                        {"default_assignee": copyLoginValue, "owner": copyLoginValue},
+	"pull_request_heads":              {"pull_request_author": copyLoginValue},
+	"pull_request_reviews":            {"reviewer": copyLoginValue},
+	"pull_request_window_facts":       {"approval_history": copyLoginReviews},
+	"related_checks":                  {"actor_id": copyLoginActorID},
+	"repo_projects":                   {"created_by": copyLoginActor},
+	"search_records":                  {"caller_id": `case when t.caller_kind <> 'session' then %[1]s end`},
+	"session_owners":                  {"login": copyLoginValue},
+	"spec_sources":                    {"created_by": copyLoginActor},
+	"user_agent_pin":                  {"login": copyLoginValue},
+	"user_agent_read":                 {"login": copyLoginValue},
+	"user_agent_reply_read":           {"login": copyLoginValue},
+	"user_agent_state":                {"login": copyLoginValue},
+	"user_agent_thread_dismissed":     {"login": copyLoginValue},
+	"user_ask_snooze":                 {"login": copyLoginValue},
+	"user_document_reads":             {"login": copyLoginValue},
+	"user_issue_state":                {"login": copyLoginValue},
+	"user_threads":                    {"login": copyLoginValue},
+	"workflow_run_report_acceptances": {"key_owner": copyLoginKeyOwner},
+	"workflow_run_report_refusals":    {"key_owner": copyLoginKeyOwner},
+	"workflow_task_pull_requests":     {"original_author": copyLoginValue},
+	"write_suggestions":               {"actor_id": copyLoginActorID},
+}
+
+// copyOneReader names the tables whose row only the person it names may read, on public content too.
+// So such a row proves no login public, and the id rule replaces a private login in it whatever the
+// row belongs to.
+var copyOneReader = map[string]bool{
+	"answer_agreements":   true,
+	"user_ask_snooze":     true,
+	"user_document_reads": true,
+	"user_issue_state":    true,
+	"user_threads":        true,
+}
+
+// copySettingsLogins names the tables whose logins are settings of the server: such a row shows no
+// member who wrote what, so a login that stands in no row but these is private.
+var copySettingsLogins = map[string]bool{"ci_check_maps": true, "delivery_settings": true}
+
+// copyServerLogins holds the GitHub logins that are public without a row that proves it: the App that
+// the server itself writes as, and GitHub's own.
+var copyServerLogins = map[string]bool{brokertokens.WriterAppSlug: true, "github-actions": true}
+
+// copyGitHubLogins names the tables whose copyLogins columns of these forms hold GitHub logins, which can
+// be one word: copyLoginValue, copyLoginList and copyLoginReviews.
+var copyGitHubLogins = map[string]bool{
+	"ci_check_maps":               true,
+	"delivery_pull_requests":      true,
+	"delivery_settings":           true,
+	"pull_request_heads":          true,
+	"pull_request_reviews":        true,
+	"pull_request_window_facts":   true,
+	"workflow_task_pull_requests": true,
+}
+
+// copyLoginProof names, by table, the SQL of the rows that prove each login they hold public: those the
+// server shows to other members because of a visible issue, document, event, comment or graph node. A
+// row of any other table proves nothing, nor does a node of a person, session, role or page or a tuple
+// from one, which the server writes beside every author whoever may read what they wrote
+// (graphstore.AuthorFacts). The id rule rewrites a private login in those rows too.
+var copyLoginProof = map[string]string{
+	"artifact_versions": "true",
+	"artifacts":         "true",
+	"asks":              "true",
+	"comments":          "true",
+	"events":            "true",
+	"graph_nodes":       "t.kind not in ('person', 'session', 'role', 'page')",
+	"graph_tuples":      "t.from_kind not in ('person', 'session', 'role', 'page')",
+	"issues":            "true",
+	"messages":          "true",
+	"priority_nodes":    "true",
+	"priority_tuples":   "true",
+	"search_records":    "true",
+	"workflow_nodes":    "true",
+	"workflow_tuples":   "true",
+}
+
+// copyEventLogins is the SQL of the people whom an event's payload names to everybody who may read the
+// event: the server's projectNamedPeople reads these fields of these events, and no others.
+const copyEventLogins = `case when starts_with(t.type, 'issue.') then t.payload ->> 'assignee' end,
+	case when starts_with(t.type, 'ask.') then concat_ws(' ', t.payload ->> 'asked_of', t.payload ->> 'asked_of_by') end`
+
+// copyNamedLogins names, by table, the SQL of a login that a row names and never proves public: the author
+// that somebody searched for, whom nothing else on the server need name.
+var copyNamedLogins = map[string]string{
+	"search_records": "t.filters ->> 'author'",
+}
+
+// copyIDTable is a table whose words the id rule reads and rewrites. Its private rows, where it has a
+// rule for them, give the words that may be replaced. Any other row of a table that holds private rows
+// proves its words public. A search record's rule knows private projects and no item that only its author
+// sees, so search_records does not hold: a record that is not private proves its caller's login alone.
 type copyIDTable struct {
 	name            string
 	columns         []copyRepoColumn
@@ -36,10 +190,14 @@ type copyIDTable struct {
 	private, public string
 }
 
+// copyPrivateIDs holds the made-up word of each private word; the spellings of one word in several
+// letter cases share it, each in its own case. logins holds the made-up login of each private one, both
+// in lower case, and of its name alone where that has several words and is no public login's.
 type copyPrivateIDs struct {
 	seed      uint64
 	keep      map[string]bool
 	words     map[string]string
+	logins    map[string]string
 	keys      map[string]string
 	taken     map[string]bool
 	roles     map[string]string
@@ -329,7 +487,7 @@ func copyIDTables(s *copyIDSchema, byTable map[string][]copyRepoColumn) []copyID
 			continue
 		}
 		t := copyIDTable{name: table, columns: cols, holds: s.holdsPrivateRows(table, nil)}
-		if t.holds {
+		if t.holds || table == "search_records" {
 			t.private = s.private(table, "t", 0, nil)
 			t.public = "not coalesce(" + t.private + ", false)"
 		}
@@ -350,6 +508,45 @@ func (t copyIDTable) text() string {
 		parts = append(parts, answerer.login)
 	}
 	return "concat_ws(' ', " + strings.Join(parts, ", ") + ")"
+}
+
+func (t copyIDTable) loginForm(c copyRepoColumn) string {
+	form := copyLogins[t.name][c.name]
+	if form == "" && slices.Contains(copyRules[t.name].ActorCols, c.name) {
+		form = copyLoginActor
+	}
+	return form
+}
+
+func (t copyIDTable) logins() string {
+	var parts []string
+	for _, c := range t.columns {
+		if form := t.loginForm(c); form != "" {
+			parts = append(parts, fmt.Sprintf(form, "t."+quoteIdent(c.name)))
+		}
+	}
+	if t.name == "events" {
+		parts = append(parts, copyEventLogins)
+	}
+	if answerer, ok := copyAnswerers[t.name]; ok {
+		parts = append(parts, answerer.login)
+	}
+	if len(parts) == 0 {
+		return "''"
+	}
+	return "concat_ws(' ', " + strings.Join(parts, ", ") + ")"
+}
+
+// proof is the SQL of whether a row proves the logins it holds public (copyLoginProof).
+func (t copyIDTable) proof() string {
+	return cmp.Or(copyLoginProof[t.name], "false")
+}
+
+func (t copyIDTable) named() string {
+	if login := copyNamedLogins[t.name]; login != "" {
+		return "coalesce(" + login + ", '')"
+	}
+	return "''"
 }
 
 func (t copyIDTable) countWords() string {
@@ -375,12 +572,17 @@ func countedWords(ctx context.Context, tx pgx.Tx, query string, args ...any) (ma
 // publicWords answers which of the words a public row of the table holds: those the whole table
 // holds more often than its private rows do. Asking each row whether it is public would run the
 // private rule's lookups on every row, and no plan with a correlated subquery uses parallel workers.
+// A row that proves no login public (copyLoginProof) proves each of its other words.
 func (t copyIDTable) publicWords(ctx context.Context, tx pgx.Tx, words, privateProjects []string) ([]string, error) {
-	all, err := countedWords(ctx, tx, t.countWords(), words)
+	count, logins := t.countWords(), t.logins()
+	if proof := t.proof(); proof != "true" && logins != "''" {
+		count += fmt.Sprintf(" and (%s or lower(w.word) <> all(regexp_split_to_array(lower(%s), '[^[:alnum:]]+')))", proof, logins)
+	}
+	all, err := countedWords(ctx, tx, count, words)
 	if err != nil {
 		return nil, err
 	}
-	private, err := countedWords(ctx, tx, t.countWords()+" and "+strings.ReplaceAll(t.private, "$1", "$2"), words, privateProjects)
+	private, err := countedWords(ctx, tx, count+" and "+strings.ReplaceAll(t.private, "$1", "$2"), words, privateProjects)
 	if err != nil {
 		return nil, err
 	}
@@ -393,10 +595,36 @@ func (t copyIDTable) publicWords(ctx context.Context, tx pgx.Tx, words, privateP
 	return public, nil
 }
 
+// copyHoldsLogin is the SQL of whether text holds one of the logins of the parameter, whose array has them in
+// lower case. It holds for each text where loginAt finds one, and for a text that has one inside a longer
+// word, which text leaves as it is.
+func copyHoldsLogin(text, logins string) string {
+	return "exists (select 1 from (select replace(replace(replace(lower(" + text + "), '%40', '@'), '%2b', '+'), '%27', '''') offset 0) h(held), unnest(" +
+		logins + "::text[]) l(login) where strpos(h.held, l.login) > 0)"
+}
+
 func (t copyIDTable) rewritten() string {
 	where := t.private
 	if !t.holds {
-		where = "exists (select 1 from regexp_split_to_table(" + t.text() + ", '[^[:alnum:]]+') w(word) where w.word = any($1::text[]))"
+		where = "exists (select 1 from regexp_split_to_table(" + t.text() + ", '[^[:alnum:]]+') w(word) where w.word = any($1::text[])) or " + copyHoldsLogin(t.text(), "$2")
+	}
+	return fmt.Sprintf("select t.tableoid as rel, t.ctid as tid from %s t where %s", quoteIdent(t.name), where)
+}
+
+// unproven reads the rows that prove no login public (copyLoginProof) and whose logins have one of the
+// words $2 or are one of the logins $3. Where every row proves the logins it holds, it reads the rows that
+// name such a login (copyNamedLogins), and it is "" for a table that names none.
+func (t copyIDTable) unproven() string {
+	proof, logins := copyLoginProof[t.name], t.logins()
+	if proof == "true" {
+		proof, logins = "", t.named()
+	}
+	if logins == "''" {
+		return ""
+	}
+	where := "(exists (select 1 from regexp_split_to_table(" + logins + ", '[^[:alnum:]]+') w(word) where w.word = any($2::text[])) or " + copyHoldsLogin(logins, "$3") + ")"
+	if proof != "" {
+		where = "not (" + proof + ") and " + where
 	}
 	return fmt.Sprintf("select t.tableoid as rel, t.ctid as tid from %s t where %s", quoteIdent(t.name), where)
 }
@@ -445,14 +673,157 @@ func eachWord(s string, fn func(word string)) {
 	}
 }
 
+func bareWord(word string) bool {
+	return utf8.RuneCountInString(word) < 2 || !strings.ContainsFunc(word, func(r rune) bool { return !unicode.IsDigit(r) })
+}
+
 func (x *copyPrivateIDs) keptWord(word string) bool {
-	if utf8.RuneCountInString(word) < 2 || x.keep[word] {
-		return true
+	return x.keep[word] || bareWord(word)
+}
+
+// copyLoginMarks are the characters that a login has beside letters and digits.
+const copyLoginMarks = "._%+'-@"
+
+// eachLogin calls fn with each login of what logins() answers of a row. An App's login is named without the
+// [bot] that GitHub adds to it in some places.
+func eachLogin(logins string, fn func(login string)) {
+	for _, login := range strings.FieldsFunc(strings.ReplaceAll(logins, "[bot]", " "), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune(copyLoginMarks, r)
+	}) {
+		if login = strings.Trim(login, copyLoginMarks); login != "" && !copyIDNoWord.MatchString(login) {
+			fn(login)
+		}
 	}
-	return !strings.ContainsFunc(word, func(r rune) bool { return !unicode.IsDigit(r) })
+}
+
+// copyReadLogins holds, in lower case, the logins that are private and what the public ones have: each of
+// them whole, its name with an @ after it and its domain with an @ before it.
+type copyReadLogins struct {
+	private, public map[string]bool
+}
+
+// keptGitHubLogin reports whether a login stays because the copy keeps each of its words, which it asks of
+// the login of a pull request's author or reviewer alone.
+func (x *copyPrivateIDs) keptGitHubLogin(table, login string) bool {
+	return (table == "delivery_pull_requests" || table == "pull_request_reviews") && !strings.Contains(login, "@") &&
+		!slices.ContainsFunc(copyWords(login), func(word string) bool { return !x.keptWord(word) })
+}
+
+// readLogins answers which logins are private: those that a private row or any row of a copyOneReader or
+// copySettingsLogins table holds and no public row proves (copyLoginProof). A search's author
+// (copyNamedLogins) proves nothing. private counts, by table, the private rows that prove the logins they
+// hold. It judges each login whole and without regard to case, and only then its words: a word of a private
+// login joins words in each spelling that any login has of it, or leaves them where a public login has it
+// too. It groups each table once and folds the case here, so the database lowers no row.
+func (x *copyPrivateIDs) readLogins(ctx context.Context, tx pgx.Tx, tables []copyIDTable, private map[string]map[string]int64, words map[string]bool) (*copyReadLogins, error) {
+	held := map[string]map[string]int64{}
+	for _, t := range tables {
+		logins := t.logins()
+		if logins == "''" {
+			continue
+		}
+		counts, err := countedWords(ctx, tx, fmt.Sprintf("select %s, count(*) filter (where %s) from %s t", logins, t.proof(), quoteIdent(t.name)))
+		if err != nil {
+			return nil, fmt.Errorf("read the logins of %s: %w", t.name, err)
+		}
+		held[t.name] = counts
+		if named := t.named(); named != "''" {
+			if held[""], err = countedWords(ctx, tx, fmt.Sprintf("select %s, 0::bigint from %s t", named, quoteIdent(t.name))); err != nil {
+				return nil, fmt.Errorf("read the logins that %s names: %w", t.name, err)
+			}
+		}
+	}
+	read, publicWords, privateWords := &copyReadLogins{private: map[string]bool{}, public: map[string]bool{}}, map[string]bool{}, map[string]bool{}
+	for table, rows := range held {
+		for row, count := range rows {
+			eachLogin(strings.ToLower(row), func(login string) {
+				public := count > private[table][row] || copyServerLogins[login] || x.keptGitHubLogin(table, login)
+				for _, word := range copyWords(login) {
+					x.taken[word] = true
+					publicWords[word] = publicWords[word] || public
+				}
+				if name, domain, address := strings.Cut(login, "@"); public {
+					read.public[login], read.public[name+"@"], read.public["@"+domain] = true, true, address
+				}
+			})
+		}
+	}
+	candidates := func(rows map[string]int64) {
+		for row := range rows {
+			eachLogin(strings.ToLower(row), func(login string) {
+				if !read.public[login] {
+					read.private[login] = true
+				}
+				for _, word := range copyWords(login) {
+					privateWords[word] = true
+				}
+			})
+		}
+	}
+	for _, rows := range private {
+		candidates(rows)
+	}
+	for _, alone := range []map[string]bool{copyOneReader, copySettingsLogins} {
+		for table := range alone {
+			candidates(held[table])
+		}
+	}
+	for _, rows := range held {
+		for row := range rows {
+			eachLogin(row, func(login string) {
+				for _, word := range copyWords(login) {
+					if lower := strings.ToLower(word); !privateWords[lower] {
+						continue
+					} else if publicWords[lower] {
+						delete(words, word)
+					} else if !x.keptWord(word) {
+						words[word] = true
+					}
+				}
+			})
+		}
+	}
+	return read, nil
+}
+
+// nameLogins gives each private login its made-up one. It replaces each word of the name, by the word that
+// replaces it everywhere if it has one, and each word of the domain but the last where no public login has that
+// domain. x.taken holds each word of each login read, so no made-up login is one of them.
+func (x *copyPrivateIDs) nameLogins(read *copyReadLogins) error {
+	images := map[string]string{}
+	for word, image := range x.words {
+		images[strings.ToLower(word)] = strings.ToLower(image)
+	}
+	var failed error
+	made := func(word string) string {
+		if images[word] == "" {
+			image, err := x.image(word, 0)
+			if err != nil {
+				failed = err
+			}
+			images[word] = strings.ToLower(image)
+		}
+		return images[word]
+	}
+	for _, login := range slices.Sorted(maps.Keys(read.private)) {
+		name, domain, address := strings.Cut(login, "@")
+		image := copyLoginWord.ReplaceAllStringFunc(name, made)
+		if address {
+			if len(copyWords(name)) > 1 && !read.public[name] && !read.public[name+"@"] {
+				x.logins[name] = image
+			}
+			if last := max(strings.LastIndex(domain, "."), 0); !read.public["@"+domain] {
+				domain = copyLoginWord.ReplaceAllStringFunc(domain[:last], made) + domain[last:]
+			}
+			image += "@" + domain
+		}
+		x.logins[login] = image
+	}
+	return failed
 }
 
 func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects []string, repos []copyRename, seed uint64, checkpoint *copyScrubCheckpoint) (*copyPrivateIDs, error) {
+	phase := phaseTimer()
 	pool := database.Pool
 	byTable, err := keptTextColumns(ctx, pool)
 	if err != nil {
@@ -466,7 +837,7 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 		return nil, err
 	}
 	tables := copyIDTables(schema, byTable)
-	x := &copyPrivateIDs{seed: seed, keep: maps.Clone(copyServerVocabulary), words: map[string]string{}, keys: map[string]string{}, taken: map[string]bool{}}
+	x := &copyPrivateIDs{seed: seed, keep: maps.Clone(copyServerVocabulary), words: map[string]string{}, logins: map[string]string{}, keys: map[string]string{}, taken: map[string]bool{}}
 	x.keep["author"] = true
 	rows, err := pool.Query(ctx, `
 		select n.attributes->>'role' from workflow_nodes n where jsonb_typeof(n.attributes->'role') = 'string'
@@ -542,17 +913,21 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 		privateKeys[key] = true
 	}
 
-	words := map[string]bool{}
+	words, logins := map[string]bool{}, map[string]map[string]int64{"": {}}
 	for _, t := range tables {
-		if !t.holds {
+		if t.private == "" {
 			continue
 		}
-		rows, err := pool.Query(ctx, fmt.Sprintf("select distinct %s from %s t where %s", t.text(), quoteIdent(t.name), t.private), privateProjects)
+		rows, err := pool.Query(ctx, fmt.Sprintf("select %s, %s, %s, count(*) filter (where %s) from %s t where %s group by 1, 2, 3", t.text(), t.logins(), t.named(), t.proof(), quoteIdent(t.name), t.private), privateProjects)
 		if err != nil {
 			return nil, fmt.Errorf("read the private words of %s: %w", t.name, err)
 		}
-		var value string
-		if _, err := pgx.ForEachRow(rows, []any{&value}, func() error {
+		logins[t.name] = map[string]int64{}
+		var value, login, named string
+		var count int64
+		if _, err := pgx.ForEachRow(rows, []any{&value, &login, &named, &count}, func() error {
+			logins[t.name][login] += count
+			logins[""][named] = 0
 			eachWord(value, func(word string) {
 				x.taken[strings.ToLower(word)] = true
 				if !x.keptWord(word) {
@@ -564,6 +939,7 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 			return nil, fmt.Errorf("read the private words of %s: %w", t.name, err)
 		}
 	}
+	phase("private-rows")
 	documents, err := privateVersionDocuments(ctx, pool, privateProjects)
 	if err != nil {
 		return nil, err
@@ -596,6 +972,7 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 		return nil, err
 	}
 
+	phase("versions-and-json")
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return nil, err
@@ -607,11 +984,16 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 	if err := allowScanWorkers(ctx, tx); err != nil {
 		return nil, err
 	}
+	people, err := x.readLogins(ctx, tx, tables, logins, words)
+	if err != nil {
+		return nil, err
+	}
+	phase("read-logins")
 	for _, t := range tables {
 		if len(words) == 0 {
 			break
 		}
-		if !t.holds {
+		if !t.holds || copyOneReader[t.name] {
 			continue
 		}
 		public, err := t.publicWords(ctx, tx, slices.Sorted(maps.Keys(words)), privateProjects)
@@ -622,15 +1004,18 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 			delete(words, word)
 		}
 	}
+	phase("public-words")
 	maps.DeleteFunc(words, func(word string, _ bool) bool { return publicJSON[word] })
 	private := slices.Sorted(maps.Keys(words))
+	drawn := map[string][]string{}
 	for _, word := range private {
 		if !privateKeys[word] {
-			image, err := x.image(word, 0)
-			if err != nil {
-				return nil, err
-			}
-			x.words[word] = image
+			drawn[strings.ToLower(word)] = append(drawn[strings.ToLower(word)], word)
+		}
+	}
+	for _, word := range slices.Sorted(maps.Keys(drawn)) {
+		if err := x.draw(drawn[word], 0); err != nil {
+			return nil, err
 		}
 	}
 	rows, err = tx.Query(ctx, `select key from projects where key = any($1::text[]) order by key`, privateProjects)
@@ -648,14 +1033,19 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 		}
 		x.keys[key] = image
 	}
+	phase("draw")
 	if err := x.avoidHeld(ctx, tx, tables); err != nil {
 		return nil, err
 	}
+	phase("avoid-held")
 	keyRenames := make([]copyRename, len(held))
 	for i, key := range held {
 		keyRenames[i] = copyRename{old: key, new: x.keys[key]}
 	}
 	if err := keepCopyOwners(ctx, tx, copyVersionMaps{keys: keyRenames}.names); err != nil {
+		return nil, err
+	}
+	if err := x.nameLogins(people); err != nil {
 		return nil, err
 	}
 	x.keepRoles(roleIDs)
@@ -664,6 +1054,7 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 	if err != nil {
 		return nil, err
 	}
+	phase("documents")
 	restoreReadiness, err := pauseTriggers(ctx, tx, copyReadinessTriggers, nil)
 	if err != nil {
 		return nil, err
@@ -676,6 +1067,7 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 		return nil, err
 	}
 
+	phase("json")
 	restore, err := pauseKeptByTriggers(ctx, tx, len(keyRenames) > 0)
 	if err != nil {
 		return nil, err
@@ -707,9 +1099,14 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 			return nil, fmt.Errorf("drop the meaning vectors partition of %s, whose rows its new key holds: %w", r.old, err)
 		}
 	}
+	if err := x.forgetRenamedPeople(ctx, tx); err != nil {
+		return nil, err
+	}
+	phase("rename-keys")
 	if err := x.rewriteRows(ctx, tx, tables, x.renamedKeys(privateProjects), private); err != nil {
 		return nil, err
 	}
+	phase("rewrite-rows")
 	if err := x.rewriteEventReferences(ctx, tx, x.renamedKeys(privateProjects)); err != nil {
 		return nil, err
 	}
@@ -732,7 +1129,26 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
+	phase("events-answers-commit")
 	return x, finishRenamedPrivateIDs(ctx, database, renamed, reseed)
+}
+
+// forgetRenamedPeople takes the name of each person whose address the id rule replaces: beside the
+// made-up address it would still say whose it was. The server fills it at the next sign-in.
+func (x *copyPrivateIDs) forgetRenamedPeople(ctx context.Context, tx pgx.Tx) error {
+	rows, err := tx.Query(ctx, `select email from people where name is not null`)
+	if err != nil {
+		return fmt.Errorf("read the people who have a name: %w", err)
+	}
+	people, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("read the people who have a name: %w", err)
+	}
+	renamed := slices.DeleteFunc(people, func(email string) bool { return x.text(email) == email })
+	if _, err := tx.Exec(ctx, `update people set name = null where email = any($1::text[])`, renamed); err != nil {
+		return fmt.Errorf("take the names of the people whose address is replaced: %w", err)
+	}
+	return nil
 }
 
 func finishRenamedPrivateIDs(ctx context.Context, database *store.Store, renamed, reseed []string) error {
@@ -777,7 +1193,34 @@ func (x *copyPrivateIDs) imageCandidate(word string, attempt uint64) string {
 	return b.String()
 }
 
-func (x *copyPrivateIDs) image(word string, letters int) (string, error) {
+func (x *copyPrivateIDs) draw(spellings []string, letters int) error {
+	word := spellings[0]
+	if last := spellings[len(spellings)-1]; copyIDHex.MatchString(last) {
+		word = last
+	}
+	image, err := x.image(word, letters, spellings...)
+	if err != nil {
+		return err
+	}
+	for _, spelling := range spellings {
+		x.words[spelling] = inCaseOf(image, spelling)
+	}
+	return nil
+}
+
+func inCaseOf(image, spelling string) string {
+	out, like := []rune(image), []rune(spelling)
+	for i, r := range out {
+		if unicode.IsUpper(like[min(i, len(like)-1)]) {
+			out[i] = unicode.ToUpper(r)
+		} else {
+			out[i] = unicode.ToLower(r)
+		}
+	}
+	return string(out)
+}
+
+func (x *copyPrivateIDs) image(word string, letters int, spellings ...string) (string, error) {
 	last, _ := utf8.DecodeLastRuneInString(word)
 	hex := copyIDHex.MatchString(strings.ToLower(word))
 	for extra := min(max(letters-utf8.RuneCountInString(word), 0), 8); extra < 9; extra++ {
@@ -790,7 +1233,11 @@ func (x *copyPrivateIDs) image(word string, letters int) (string, error) {
 			if !hex && copyIDHex.MatchString(strings.ToLower(image)) {
 				continue
 			}
-			if !x.taken[strings.ToLower(image)] {
+			written := map[string]bool{}
+			for _, spelling := range spellings {
+				written[inCaseOf(image, spelling)] = true
+			}
+			if len(written) == len(spellings) && !x.taken[strings.ToLower(image)] {
 				x.taken[strings.ToLower(image)] = true
 				return image, nil
 			}
@@ -832,9 +1279,10 @@ const copyRedrawnLetters = 6
 
 func (x *copyPrivateIDs) avoidHeld(ctx context.Context, tx pgx.Tx, tables []copyIDTable) error {
 	for round := range 8 {
-		images := map[string]string{}
+		images, spellings := map[string]string{}, map[string][]string{}
 		for word, image := range x.words {
 			images[image] = word
+			spellings[strings.ToLower(word)] = append(spellings[strings.ToLower(word)], word)
 		}
 		for word, image := range x.keys {
 			images[image] = word
@@ -868,12 +1316,8 @@ func (x *copyPrivateIDs) avoidHeld(ctx context.Context, tx pgx.Tx, tables []copy
 					return err
 				}
 				x.keys[word] = replacement
-			} else {
-				replacement, err := x.image(word, copyRedrawnLetters+round)
-				if err != nil {
-					return err
-				}
-				x.words[word] = replacement
+			} else if err := x.draw(slices.Sorted(slices.Values(spellings[strings.ToLower(word)])), copyRedrawnLetters+round); err != nil {
+				return err
 			}
 		}
 	}
@@ -895,14 +1339,60 @@ func (x *copyPrivateIDs) key(key string) string {
 	return key
 }
 
+// loginAt reads the login that begins at part[i], as far as its domain ends, and answers where it stopped
+// reading and what the copy writes in place of a private one. A login of one word can only be told from the
+// word after an @, as GitHub mentions a person.
+func (x *copyPrivateIDs) loginAt(part string, i int) (int, string) {
+	end, last, marks := i, i, copyLoginMarks
+	for end < len(part) {
+		r, size := utf8.DecodeRuneInString(part[end:])
+		if r == '%' {
+			if escape := copyURLEscape.FindString(part[end:min(end+3, len(part))]); escape != "" {
+				r, _ = utf8.DecodeRuneInString(copyURLMarks[strings.ToLower(escape)])
+				size = len(escape)
+			}
+		}
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			last = end + size
+		} else if end == i {
+			return end + size, ""
+		} else if !strings.ContainsRune(marks, r) {
+			break
+		} else if r == '@' {
+			marks = ".-"
+		}
+		end += size
+	}
+	login := strings.ToLower(part[i:last])
+	if strings.Contains(login, "%") {
+		login = copyURLEscape.ReplaceAllStringFunc(login, func(escape string) string { return copyURLMarks[escape] })
+	}
+	image := x.logins[login]
+	if image == "" || !strings.Contains(login, "@") && len(copyWords(login)) < 2 && (i == 0 || part[i-1] != '@') {
+		return end, ""
+	}
+	words := copyWords(image)
+	return last, copyLoginWord.ReplaceAllStringFunc(part[i:last], func(word string) string {
+		if word[0] == '%' {
+			return word
+		}
+		made := words[0]
+		words = words[1:]
+		if made == strings.ToLower(word) {
+			return word
+		}
+		return inCaseOf(made, word)
+	})
+}
+
 func (x *copyPrivateIDs) text(s string) string {
-	if len(x.words) == 0 && len(x.roles) == 0 {
+	if len(x.words) == 0 && len(x.logins) == 0 && len(x.roles) == 0 {
 		return s
 	}
 	var b strings.Builder
 	last := 0
 	replace := func(part string) {
-		start := -1
+		start, read := -1, 0
 		flush := func(end int) {
 			if start < 0 {
 				return
@@ -915,6 +1405,16 @@ func (x *copyPrivateIDs) text(s string) string {
 			start = -1
 		}
 		for i := 0; i < len(part); {
+			if i >= read && len(x.logins) > 0 {
+				end, login := x.loginAt(part, i)
+				read = end
+				if login != "" && (strings.ContainsAny(login, "@%") || x.roleAt(part, i) == "") {
+					flush(i)
+					b.WriteString(login)
+					i = end
+					continue
+				}
+			}
 			r, size := utf8.DecodeRuneInString(part[i:])
 			if unicode.IsLetter(r) || unicode.IsDigit(r) {
 				if start < 0 {
@@ -942,6 +1442,11 @@ func (x *copyPrivateIDs) text(s string) string {
 	return b.String()
 }
 
+// gitHubLogin rewrites a value that is a GitHub login and nothing else.
+func (x *copyPrivateIDs) gitHubLogin(login string) string {
+	return strings.TrimPrefix(x.text("@"+login), "@")
+}
+
 func (x *copyPrivateIDs) roleAt(part string, i int) string {
 	for _, role := range x.roleOrder {
 		end := i + len(role)
@@ -965,7 +1470,9 @@ func (x *copyPrivateIDs) json(raw string) (string, bool, error) {
 	return x.jsonText(raw, x.text, x.text)
 }
 
-func (x *copyPrivateIDs) jsonText(raw string, key, text func(string) string) (string, bool, error) {
+// jsonText rewrites each member name of a JSON value by key and each text by text. The member that one of
+// logins names holds a GitHub login.
+func (x *copyPrivateIDs) jsonText(raw string, key, text func(string) string, logins ...string) (string, bool, error) {
 	decoder := json.NewDecoder(strings.NewReader(raw))
 	decoder.UseNumber()
 	var value any
@@ -994,6 +1501,10 @@ func (x *copyPrivateIDs) jsonText(raw string, key, text func(string) string) (st
 			for k, e := range v {
 				if origin, ok := e.(map[string]any); ok && actor && k == "origin" {
 					out[k] = x.origin(origin, &changed)
+					continue
+				}
+				if login, ok := e.(string); ok && slices.Contains(logins, k) {
+					out[k] = rename(login, x.gitHubLogin)
 					continue
 				}
 				out[rename(k, key)] = walk(e)
@@ -1290,10 +1801,21 @@ func (x *copyPrivateIDs) value(c copyRepoColumn, v any) (any, bool, error) {
 				return out, out != s, nil
 			}
 		}
-		if c.typ == "json" || c.typ == "jsonb" {
+		form := ""
+		if copyGitHubLogins[c.table] {
+			form = copyLogins[c.table][c.name]
+		}
+		if form == copyLoginReviews {
+			return x.jsonText(s, key, text, "login", "reviewer")
+		}
+		frame := c.table == "graph_tuples" && c.name == "to_id" && strings.HasPrefix(s, "{") && json.Valid([]byte(s))
+		if c.typ == "json" || c.typ == "jsonb" || frame {
 			return x.jsonText(s, key, text)
 		}
 		out := text(s)
+		if form == copyLoginValue || form == copyLoginList {
+			out = x.gitHubLogin(s)
+		}
 		return out, out != s, nil
 	}
 	switch v := v.(type) {
@@ -1330,20 +1852,25 @@ func (x *copyPrivateIDs) value(c copyRepoColumn, v any) (any, bool, error) {
 }
 
 func (x *copyPrivateIDs) rewriteRows(ctx context.Context, tx pgx.Tx, tables []copyIDTable, privateProjects, words []string) error {
-	origins := len(x.words) == 0 && len(x.keys) == 0 && len(x.roles) == 0
+	logins := slices.Sorted(maps.Keys(x.logins))
+	origins := len(x.words) == 0 && len(logins) == 0 && len(x.keys) == 0 && len(x.roles) == 0
 	var updates []string
 	for n, t := range tables {
 		columns := slices.DeleteFunc(slices.Clone(t.columns), func(c copyRepoColumn) bool {
 			return copyBranchColumn(t.name, c.name) || origins && c.typ != "json" && c.typ != "jsonb"
 		})
-		if len(columns) == 0 || !t.holds && len(words) == 0 {
+		if len(columns) == 0 || !t.holds && len(words) == 0 && len(logins) == 0 {
 			continue
 		}
-		found, args := fmt.Sprintf("loadtest_id_found_%d", n), []any{words}
+		found, query, args := fmt.Sprintf("loadtest_id_found_%d", n), t.rewritten(), []any{words, logins}
 		if t.holds {
 			args = []any{privateProjects}
 		}
-		if tag, err := tx.Exec(ctx, fmt.Sprintf("create temp table %s on commit drop as %s", found, t.rewritten()), args...); err != nil {
+		if unproven := t.unproven(); t.holds && unproven != "" && len(words)+len(logins) > 0 {
+			query += " union " + unproven
+			args = append(args, words, logins)
+		}
+		if tag, err := tx.Exec(ctx, fmt.Sprintf("create temp table %s on commit drop as %s", found, query), args...); err != nil {
 			return fmt.Errorf("find the rows of %s the id rule rewrites: %w", t.name, err)
 		} else if tag.RowsAffected() == 0 {
 			continue
@@ -1606,4 +2133,12 @@ func dropOldKeyRows(ctx context.Context, tx pgx.Tx, byTable map[string][]copyRep
 		}
 	}
 	return nil
+}
+
+func phaseTimer() func(string) {
+	last, whole := time.Now(), time.Now()
+	return func(name string) {
+		fmt.Fprintf(os.Stderr, "\nPHASE %s %d of %d ms\n", name, time.Since(last).Milliseconds(), time.Since(whole).Milliseconds())
+		last = time.Now()
+	}
 }
