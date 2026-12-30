@@ -485,18 +485,83 @@ func readsRunNodes(statement returnedStatement) bool {
 func TestIssueListIncludeStepsTakesFromTheDatabaseOnlyTheRunsItSends(t *testing.T) {
 	t.Parallel()
 	counter := &returnedRows{}
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: counter})
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: counter})
 	apitest.CreateTestProject(t, handler, "LEG")
 	const stepLimit = 200
+	seedStarted := time.Now()
 	ran := map[string]int{}
 	for index, runs := range []int{stepLimit + 30, stepLimit + 30, 3, 0} {
 		title := []string{"Rework the parser", "Profile the cache", "Fix the login form", "Plan the release"}[index]
 		issue := testserver.CreateProjectIssue(t, handler, "LEG", title, "")
 		ran[issue] = runs
-		for run := range runs {
-			apitest.StartRun(t, handler, "LEG", issue, "a", "implementer", 1, 1, apitest.StepStart.Add(time.Duration(run)*time.Minute))
+		if runs == 0 {
+			continue
+		}
+		first := apitest.StartRun(t, handler, "LEG", issue, "a", "implementer", 1, 1, apitest.StepStart)
+		sample := apitest.StepEventsOf(t, database, issue)
+		if len(sample) != 1 || sample[0].Record.ID != first {
+			t.Fatalf("%s: the route's first run %s has no unique recorded event", issue, first)
+		}
+		ctx := t.Context()
+		var appended []model.Event
+		apitest.AccessWrite(t, database, "seed the remaining runs of "+issue, func(tx pgx.Tx) error {
+			changed := make(map[string][]string, runs-1)
+			for run := 1; run < runs; run++ {
+				id := uuid.NewString()
+				started := apitest.StepStart.Add(time.Duration(run) * time.Minute)
+				_, set, err := workflowstore.PutStep(ctx, tx, workflowstore.StepWrite{
+					ID: id, Issue: issue, Project: new("LEG"), Task: new("a"), Kind: new(workflowstore.StepKindStep),
+					Role: new("implementer"), Place: new(1), Generation: new(int64(1)), StartedAt: &started,
+				}, sample[0].Actor, time.Now())
+				if err != nil {
+					return err
+				}
+				changed[id] = workflowstore.RecordFields(set)
+			}
+			written, err := workflowstore.IssueSteps(ctx, tx, issue)
+			if err != nil {
+				return err
+			}
+			if len(written) != runs {
+				return fmt.Errorf("the store read %d runs, want %d", len(written), runs)
+			}
+			return store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
+				for _, run := range written {
+					if run.ID == first {
+						continue
+					}
+					event := model.Event{
+						Type: model.StepRecordedEventType, Actor: sample[0].Actor,
+						Payload: model.StepRecordedEventPayload{StepRecord: run.Record(), Changed: changed[run.ID]},
+					}
+					if err := deps.Events.QueueAppend(batch, event, func(event model.Event) {
+						appended = append(appended, event)
+					}); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+		})
+		for _, event := range appended {
+			deps.Events.Publish(event)
+		}
+		recorded := apitest.StepEventsOf(t, database, issue)
+		apitest.OwnedByNoIssue(t, issue, recorded)
+		if len(recorded) != runs {
+			t.Fatalf("%s: recorded %d run events, want %d", issue, len(recorded), runs)
+		}
+		for index, event := range recorded {
+			run := event.Record.StepRecord
+			started := apitest.StepStart.Add(time.Duration(index) * time.Minute)
+			if run.Issue != issue || run.Attempt != index+1 || run.StartedAt == nil || !run.StartedAt.Equal(started) ||
+				run.Task != "a" || run.Step != 1 || run.Generation != 1 || run.Kind != "step" || run.Role != "implementer" ||
+				event.Notify != sample[0].Notify || !slices.Equal(event.Record.Changed, sample[0].Record.Changed) {
+				t.Fatalf("%s run %d: recorded %+v, want the route's start shape at %s", issue, index+1, event.Record, started)
+			}
 		}
 	}
+	t.Logf("seeded runs for the four issues in %s", time.Since(seedStarted))
 	sendable := 0
 	for _, runs := range ran {
 		sendable += min(runs, stepLimit)
