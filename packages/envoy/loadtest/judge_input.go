@@ -332,7 +332,7 @@ func assembleJudgeInput(step, mixFlag, embedDelays string, sqlProxy bool) (judge
 	if err != nil {
 		return judgeInputJSON{}, err
 	}
-	j.Void = &voidReadings{Vectors: vectors, EmbedQuery: embed, DispatchCPU: podCPU, SearchDegraded: lines.searchDegraded(), ServerMetrics: serverMetricsOf(procs, ws, we)}
+	j.Void = &voidReadings{Vectors: vectors, EmbedQuery: embed, DispatchCPU: podCPU, SearchDegraded: lines.searchDegraded()}
 	return j, nil
 }
 

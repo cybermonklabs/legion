@@ -97,6 +97,27 @@ func TestCampaignDryRunMakesBothCopiesFromTheSeed(t *testing.T) {
 	if !slices.Equal(copies, []string{tableCopyAPrime, tableCopyPrepared}) {
 		t.Errorf("the dry run on the seed made the copies %v; want the prepared copy and the A' copy", copies)
 	}
+	if decision := reportDecision(t, st.Reports[0]); !strings.Contains(decision, "restarts not run yet") {
+		t.Errorf("the first report, made when a measured step ended, decides %q, want it to say that the restarts are still to come", decision)
+	}
+	last := st.Reports[len(st.Reports)-1]
+	if decision := reportDecision(t, last); strings.Contains(decision, "not complete") {
+		t.Errorf("the dry run whose every Job ended with the record of each step decides %q", decision)
+	}
+	sum, _, err := readStepFile[shapesSummary](filepath.Join(last, shapesReportFile), "report", "a shapes report", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range sum.Shapes {
+		for _, r := range s.Runs {
+			if pass, ok := r.Record.versionPass(); !ok || pass.Value != "off" || pass.Set == nil || !*pass.Set || r.NotCounted != "" {
+				t.Errorf("the seed run %s records the version pass %+v and is not counted for %q, want its value and that its servers took it", r.Dir, pass, r.NotCounted)
+			}
+			if !strings.Contains(r.WindowFrom, shapeSeedCopyBound) {
+				t.Errorf("the seed run %s's window is judged from %q, want its copy known as the seed's", r.Dir, r.WindowFrom)
+			}
+		}
+	}
 	if d := st.Dumps[0]; slices.ContainsFunc(d.Copies, func(cp *campaignCopy) bool { return cp.Dead != "" }) {
 		t.Errorf("a copy of the seed died: %+v", d.Copies)
 	}
