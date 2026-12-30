@@ -949,7 +949,11 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		if r.refreshSelectedClaims == nil {
 			return fmt.Errorf("selected claim publication is not configured")
 		}
-		return r.refreshSelectedClaims(ctx, row.Issue, r.now().UTC())
+		now := r.now().UTC()
+		if now.Before(value.DueAt) {
+			return wait.Until(value.DueAt, "the selected claim refresh deadline has not arrived")
+		}
+		return r.refreshSelectedClaims(ctx, row.Issue, now)
 	case record.IssueSuspend:
 		return r.suspendIssue(ctx, row, value)
 	case record.WorkspaceRemove:

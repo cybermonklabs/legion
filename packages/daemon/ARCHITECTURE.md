@@ -79,7 +79,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - `internal/claim` imports no Legion package but `fault` and Envoy's `listenerwire`, whose generated `LegionProjectToken` turns a project key into a claim's project token, and `internal/paneuser` only small helpers: many packages name claims and the pane user, and declaring either in one of them would make it the root of the rest.
 
-- `internal/stateevent` holds the state event shape, since `record`'s tests import `store`, so `store` cannot import `record`.
+- `internal/stateevent` holds the state event shape, since `record` and `api` both use it and `api` imports `record`, so `record` cannot take it from `api`.
 
 - The role-keyed claim state in the state lane is the claim selected by the whole-state projection, not the claim whose process wrote last.
   The daemon injects publication at the pool's transaction-final boundary, after every source mutation and before commit.
@@ -114,6 +114,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 - The same baseline records synthetic issue presence from non-controller shown claims, including roles with no displayed worker.
   Only a key with no retained issue row in this project has that synthetic phase; initialization and removal never overwrite a recorded phase.
   A lifecycle outbox timer refreshes selection at each linger deadline without changing a claim or polling.
+  The timer's outbox row ends only when the instant that `state_publication` holds has reached that deadline.
   A claim of this project on another project's issue goes on this project's lane, selected with no phase or run, since those rows are the other project's.
   The same rule applies when another daemon maintains this lane: retained keys use this lane's own phase/run inputs, and unretained keys use none.
   The pool hook covers daemon writes made through its supported transaction boundary, not arbitrary external SQL.

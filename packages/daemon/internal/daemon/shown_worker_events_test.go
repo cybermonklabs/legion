@@ -823,6 +823,45 @@ func TestAStateReadBetweenALingersEndAndItsTimerFollowsTheStateLane(t *testing.T
 	})
 }
 
+func TestALingersTimerRunBeforeItsDeadlineWaitsForIt(t *testing.T) {
+	t.Parallel()
+	r := newLingeringWorkerRig(t)
+	r.clock.advance(2 * time.Hour)
+	r.startFromTheObservedState(t)
+	timers := func() (queued, leased, waiting int) {
+		t.Helper()
+		if err := r.pool.QueryRow(t.Context(), `select count(*), count(*) filter (where lease_token <> ''),
+				count(*) filter (where lease_token = '' and attempts = 1 and next_at = (payload->>'dueAt')::timestamptz)
+			from outbox where kind = $1 and issue = $2`,
+			string(record.OutboxKindSelectedClaimRefresh), shownWorkerIssue).Scan(&queued, &leased, &waiting); err != nil {
+			t.Fatalf("read the refresh rows of %s: %v", shownWorkerIssue, err)
+		}
+		return queued, leased, waiting
+	}
+	runner := r.workflow.newOutbox(r.publisher, nil, nil, nil, false)
+	runner.runs = func(lane record.OutboxLane) bool { return lane == record.LaneLifecycle }
+	runner.clock = r.clock
+	var stepBack sync.Once
+	runner.now = func() time.Time {
+		if _, leased, _ := timers(); leased == 1 {
+			stepBack.Do(func() { r.clock.advance(-90 * time.Minute) })
+		}
+		return r.clock.Now()
+	}
+
+	r.tellsNothing(t, "the timer on a clock that went back after its claim", runner.RunOnce)
+	if queued, _, waiting := timers(); queued != 1 || waiting != 1 {
+		t.Fatalf("after a run before the linger's end %d refresh rows are queued and %d wait for that end after one attempt, want 1 and 1", queued, waiting)
+	}
+	r.agree(t, "the timer on a clock that went back after its claim", taskImplementer)
+
+	r.clock.advance(2 * time.Hour)
+	r.tells(t, "the timer past the linger's end", runner.RunOnce)
+	if queued, _, _ := timers(); queued != 0 {
+		t.Errorf("%d refresh rows are queued after the run past the linger's end, want none", queued)
+	}
+}
+
 func TestAWriteOfOneIssueTellsTheWorkersOfEveryLingerThatEnded(t *testing.T) {
 	t.Parallel()
 	const neighbor = "LEGION-405"
