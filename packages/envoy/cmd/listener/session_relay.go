@@ -1694,8 +1694,9 @@ func (m *sessionRelays) relayReturned(ctx context.Context, run *relayRun) {
 // and the filter it writes is the row as the bucket held it when it read it under that lock. The
 // lock orders only this listener's calls, so the write is fenced on the row it was built from
 // against a registration made on another listener (storedFilter, settleFilter). The restart takes
-// its mark (sessionDelivery.mark) first, under the lock, and once it succeeds records it
-// (relayRun.restartedAt) before it releases that lock. A registration takes its own mark under the
+// its mark (sessionDelivery.mark) first, under the lock, and records it (relayRun.restartedAt) before
+// it releases that lock, once it has a consumer with a settled filter, also where the read of the
+// stream then refuses the start. A registration takes its own mark under the
 // same lock (sessionDelivery.consumerFor), so one that takes the lock after the restart has a
 // later mark, and the loop that hears it already reads this restart's mark: a new epoch it
 // registered restarts the run (relayRun.restartedBefore). Recorded after the release instead, the
@@ -1704,8 +1705,8 @@ func (m *sessionRelays) relayReturned(ctx context.Context, run *relayRun) {
 // restart's pull would drop the wake (relayRun.dropWake).
 // Each branch starts its call budget (relayRestartCallBudget) on the relay's clock after taking
 // the session's lock. The check of the filter that it wrote runs in what is left of that budget and gets
-// no more: the old filter of a consumer tells the next restart to begin at the floor, and a correction
-// would hide that a waiting pull request has passed a message.
+// no more: after a restart that failed, the old filter of a consumer tells the next one to begin at the
+// floor, and a correction would hide that a waiting pull request has passed a message.
 // The pull it starts is not one of those calls: it lasts as long as the run, so
 // it is started under the run's context, ctx, which only the run's end ends. A pull of a run that
 // has ended sends nothing (bus.SessionConsumers.Pull), and the restart returns relayEnded
