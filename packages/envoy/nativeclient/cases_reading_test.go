@@ -2925,10 +2925,13 @@ func TestCase_R21_TheHostTakesTheModeNoMore(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t, reviewer)
-		shows, presence := []string{"steer", "btw"}, r.config.Presence
+		var takesNoBTW atomic.Bool
+		presence := r.config.Presence
 		r.config.Presence = func() native.Presence {
 			p := presence()
-			p.Capabilities = shows
+			if p.Capabilities = []string{"steer", "btw"}; takesNoBTW.Load() {
+				p.Capabilities = p.Capabilities[:1]
+			}
 			return p
 		}
 		r.host.answers = func(g *given) *nativeclient.Answer {
@@ -2942,7 +2945,7 @@ func TestCase_R21_TheHostTakesTheModeNoMore(t *testing.T) {
 		r.svc.storeCopy(reviewer, bodyWithPayload("one", `{"delivery":{"mode":"btw"}}`), "envoy.roles.v1.send.session."+otherSession+".c1", false)
 		r.svc.store(reviewer, "two")
 		after(80 * time.Second)
-		shows = []string{"steer"}
+		takesNoBTW.Store(true)
 		before := len(r.host.of(reviewer))
 		if before < 5 || len(r.svc.sent(native.RoleCallVerbRefuse, reviewer)) != 0 {
 			t.Fatalf("while the session shows the mode the host gets %d calls, want each try of the first message", before)

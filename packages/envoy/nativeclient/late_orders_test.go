@@ -129,6 +129,7 @@ type lateOrder struct {
 	t        *testing.T
 	r        *rig
 	rand     *rand.Rand
+	calls    *rand.Rand
 	begun    time.Time
 	mu       sync.Mutex
 	flows    bool
@@ -173,7 +174,7 @@ func (o *lateOrder) goes(conn *connection) *latePending {
 	}
 	c := &lateCall{q: q, name: fmt.Sprintf("%s %d", q.Verb, o.count[q.Verb]), number: o.count[q.Verb], knew: o.known.top, conn: conn, comes: make(chan struct{}), rights: o.rights}
 	how := quick
-	if n := o.rand.IntN(20); !o.flows {
+	if n := o.calls.IntN(20); !o.flows {
 		switch {
 		case n < 7:
 			how = answerIsSlow
@@ -405,7 +406,7 @@ func playLateOrder(t *testing.T, seed uint64) (wrong, how string, trace []string
 	}
 	how = []string{flowsOn, flowsOn, flowsLong, programEnds}[draw.IntN(4)]
 	r := newRig(t, roles...)
-	o := &lateOrder{t: t, r: r, rand: draw, begun: time.Now(), flows: starts > 1, count: map[string]int{}, atMost: lateAtMost}
+	o := &lateOrder{t: t, r: r, rand: draw, calls: rand.New(rand.NewPCG(seed, 9025)), begun: time.Now(), flows: starts > 1, count: map[string]int{}, atMost: lateAtMost}
 	if how == programEnds {
 		o.atMost = lateBeforeTheEnd
 	}
