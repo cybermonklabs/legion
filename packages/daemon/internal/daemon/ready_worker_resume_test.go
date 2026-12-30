@@ -37,7 +37,6 @@ const (
 	readyWorkerTask           = "test"
 	readyWorkerAttempt        = "5d1f7c52-8a43-4f0e-9b61-2c7e3a9d4b10"
 	readyWorkerRevisedAttempt = "9e2b6a41-3c7d-4b58-a0f2-71d8c5e6b3a9"
-	readyWorkerWait           = testwait.Span(20 * time.Second)
 )
 
 type readyWorkerRig struct {
@@ -276,7 +275,7 @@ func (r *readyWorkerRig) given(number uint64) *supervise.Delivery {
 	testwait.Eventually(r.t, fmt.Sprintf("the task of launch %d to be acknowledged", number), func() bool {
 		held = r.claim()
 		return held.Pending != nil && !held.Pending.DeliveredAt.IsZero()
-	}, readyWorkerWait)
+	})
 	if l := r.latest(); l.Launch != number || l.EndedAt != nil || l.ProcessGeneration != held.Generation || l.Session != held.Session ||
 		held.Pending.ID != l.BindingID || held.Pending.TaskLaunch == nil || *held.Pending.TaskLaunch != l.TaskLaunch {
 		r.t.Fatalf("the tester of session %q at generation %d holds %+v, want the task of launch %d under its binding: %+v",
@@ -300,7 +299,7 @@ func (r *readyWorkerRig) workTheLaunch(status string) store.SavedTaskLaunch {
 	testwait.Eventually(r.t, fmt.Sprintf("the turn's end to leave the task of launch %d owed", l.Launch), func() bool {
 		c := r.claim()
 		return c.State != supervise.StateWorking && c.Pending != nil && c.Pending.ID == l.BindingID
-	}, readyWorkerWait)
+	})
 	r.report()
 	return l
 }
@@ -327,13 +326,13 @@ func (r *readyWorkerRig) retireNotice() {
 	}
 	testwait.Eventually(r.t, "the new process to be sent the notice of its relaunch", func() bool {
 		return slices.ContainsFunc(r.conn.Prompts(), func(p fake.Prompt) bool { return p.DeliveryID == notice.ID })
-	}, readyWorkerWait)
+	})
 	r.handle(
 		supervise.StreamTurnStart{Claim: r.token, DeliveryID: notice.ID},
 		supervise.StreamTurnEnd{Claim: r.token},
 		supervise.StreamPromptResult{Claim: r.token, DeliveryID: notice.ID, AgentInvoked: true, Status: "completed"},
 	)
-	testwait.Eventually(r.t, "the notice of the relaunch to retire", func() bool { return r.claim().Pending == nil }, readyWorkerWait)
+	testwait.Eventually(r.t, "the notice of the relaunch to retire", func() bool { return r.claim().Pending == nil })
 }
 
 func (r *readyWorkerRig) taskComeBack(displaced bool, session string) (ended, next store.SavedTaskLaunch) {
