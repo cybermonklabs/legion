@@ -5,7 +5,7 @@ import {
   type PictureType,
 } from "@legion/contracts/dispatch-text-rules";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef } from "react";
 
 import { isAgentHistoryNoAnswer } from "../../api/client";
 import { QueryError } from "../../components/QueryError";
@@ -14,17 +14,6 @@ import { formatArtifactBytes } from "../artifacts/file-words";
 import type { PictureSession } from "./agent-images-part";
 import { ImageFilename, ImageMark, ImagePreview, ImageRoot } from "./assistant-ui/image";
 import { readAgentStreamImage } from "./stream-reads";
-
-function useObjectUrl(blob: Blob | undefined): string | undefined {
-  const [made, setMade] = useState<{ blob: Blob; url: string }>();
-  useEffect(() => {
-    if (blob === undefined) return;
-    const url = URL.createObjectURL(blob);
-    setMade({ blob, url });
-    return () => URL.revokeObjectURL(url);
-  }, [blob]);
-  return made !== undefined && made.blob === blob ? made.url : undefined;
-}
 
 function ShownImage({
   image,
@@ -40,9 +29,9 @@ function ShownImage({
   const bytes = useQuery({
     queryFn: async ({ signal }) => {
       try {
-        const blob = await readAgentStreamImage(sessionId, image.cursor, type, signal);
+        const address = await readAgentStreamImage(sessionId, image.cursor, type, signal);
         reports?.shown(name);
-        return blob;
+        return address;
       } catch (error) {
         if (isAgentHistoryNoAnswer(error)) reports?.refused(name);
         throw error;
@@ -62,7 +51,7 @@ function ShownImage({
     readAt.current = replays;
     void refetch();
   }, [refetch, refused, replays]);
-  const src = useObjectUrl(bytes.data);
+  const src = bytes.data;
   const format = type.slice("image/".length).toUpperCase();
   return (
     <ImageRoot>

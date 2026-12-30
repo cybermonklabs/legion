@@ -116,27 +116,21 @@ afterEach(cleanup);
 
 test("a person's picture shows in their message from its pieces, in place of its [image] text", async () => {
   const read = servePieces();
-  const made = spyOn(URL, "createObjectURL");
   try {
     render(<Harness messages={thread([userImages([shownPng])])} />);
     const message = screen.getByTestId("agent-message-user");
     const picture = await within(message).findByRole("img", {
       name: `PNG from the conversation, ${PNG_BYTES.length} B`,
     });
-    expect(picture.getAttribute("src")).toStartWith("blob:");
+    expect(picture.getAttribute("src")).toBe(`data:image/png;base64,${PNG}`);
     expect(message).toHaveTextContent("Here is the screen.");
     expect(message).not.toHaveTextContent("[image]");
     expect(read.mock.calls.map(([session, before]) => [session, before])).toEqual([
       [SESSION, "pic-1"],
       [SESSION, "pic-2"],
     ]);
-    const blob = made.mock.calls.at(-1)?.[0];
-    if (!(blob instanceof Blob)) throw new Error("Expected the picture's bytes as a Blob");
-    expect(blob.type).toBe("image/png");
-    expect(new Uint8Array(await blob.arrayBuffer())).toEqual(PNG_BYTES);
   } finally {
     read.mockRestore();
-    made.mockRestore();
   }
 });
 
@@ -168,39 +162,11 @@ test("a picture of a row outside a message shows in that row, in place of its [i
     const picture = await within(row).findByRole("img", {
       name: `PNG from the conversation, ${PNG_BYTES.length} B`,
     });
-    expect(picture.getAttribute("src")).toStartWith("blob:");
+    expect(picture.getAttribute("src")).toBe(`data:image/png;base64,${PNG}`);
     expect(row).toHaveTextContent("Opened shot.png");
     expect(row).not.toHaveTextContent("[image]");
   } finally {
     read.mockRestore();
-  }
-});
-
-function pictureAddress(node: HTMLElement): string {
-  const src = node.getAttribute("src");
-  if (src === null) throw new Error("The picture has no address");
-  return src;
-}
-
-test("a picture's object URL is revoked when its bytes change and when it leaves the page", async () => {
-  const read = servePieces();
-  const revoked = spyOn(URL, "revokeObjectURL");
-  const name = `PNG from the conversation, ${PNG_BYTES.length} B`;
-  try {
-    const view = render(<Harness messages={thread([userImages([shownPng])])} />);
-    const first = pictureAddress(await screen.findByRole("img", { name }));
-    view.rerender(<Harness messages={thread([userImages([{ ...shownPng, cursor: "pic-3" }])])} />);
-    const second = await waitFor(() => {
-      const src = pictureAddress(screen.getByRole("img", { name }));
-      if (src === first) throw new Error("The picture still shows its first bytes");
-      return src;
-    });
-    expect(revoked.mock.calls.map(([url]) => url)).toEqual([first]);
-    view.unmount();
-    expect(revoked.mock.calls.map(([url]) => url)).toEqual([first, second]);
-  } finally {
-    read.mockRestore();
-    revoked.mockRestore();
   }
 });
 

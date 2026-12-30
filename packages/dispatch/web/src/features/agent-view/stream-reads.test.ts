@@ -33,14 +33,9 @@ function serve(pages: Record<string, unknown>) {
 
 test("joins an image's pieces in the order their cursors name them", async () => {
   serve({ "pic-1": piece("QUJD", "pic-2"), "pic-2": piece("REVG") });
-  const blob = await readAgentStreamImage(
-    SESSION,
-    "pic-1",
-    "image/png",
-    new AbortController().signal
-  );
-  expect(blob.type).toBe("image/png");
-  expect(await blob.text()).toBe("ABCDEF");
+  expect(
+    await readAgentStreamImage(SESSION, "pic-1", "image/png", new AbortController().signal)
+  ).toBe("data:image/png;base64,QUJDREVG");
 });
 
 test("refuses pieces that name a cursor twice", async () => {
