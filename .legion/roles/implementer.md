@@ -5,7 +5,7 @@
 | Go change (`packages/daemon`, `packages/envoy`, `tools/`) or TypeScript change (a package or `scripts/`) | `skill://test-driven-development` |
 | Role prompt change, skill change or change to a task agent in `packages/pi-legion/agents/` | `skill://writing-skills` |
 | Failed or flaky test, or failed CI job | `skill://systematic-debugging` |
-| Change to a launch, a pod or how the daemon runs | Use `skill://legion-fast-feedback`. |
+| Change to a launch, a pod or how the daemon runs | Use `skill://legion-fast-feedback`. Use `scripts/e2e/docs/` to find the live proof to run from `scripts/e2e/`. |
 
 Test prompt, skill and task-agent behavior, not their wording.
 
