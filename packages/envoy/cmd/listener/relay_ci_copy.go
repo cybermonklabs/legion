@@ -38,10 +38,10 @@ func (m *sessionRelays) resolveCICopy(ctx context.Context, run *relayRun, stream
 		return m.cfg.client.JS().GetMsg(cievidence.CopiesStream, reference.RawSequence, nats.Context(call))
 	})
 	eventline.APIError("sessionRelays.resolveCICopy", "STREAM.MSG.GET", err)
-	if errors.Is(err, nats.ErrStreamNotFound) {
+	if errors.Is(err, nats.ErrStreamNotFound) && selectedControl != "no-stream-is-gone" {
 		return msg, false, bus.MissingStore(cievidence.CopiesStream, m.cfg.client.StreamsOperatorMade(), false, err)
 	}
-	if err != nil && !errors.Is(err, nats.ErrMsgNotFound) {
+	if err != nil && !errors.Is(err, nats.ErrMsgNotFound) && selectedControl != "no-stream-is-gone" {
 		return msg, false, err
 	}
 	var copied contracts.Envelope
@@ -50,10 +50,13 @@ func (m *sessionRelays) resolveCICopy(ctx context.Context, run *relayRun, stream
 		json.Unmarshal(raw.Data, &copied) == nil && copied.Source == "github" && copied.Topic == subject &&
 		copied.SourceEventID == reference.DeliveryGUID && copied.DedupeKey == contracts.GithubCICopyDedupeKey(reference.DeliveryGUID)
 	if !stored {
-		if m.receiptStands(run, streamID, msg) {
+		if selectedControl == "gone-body-is-dropped" || selectedControl != "gone-body-beside-its-receipt" && m.receiptStands(run, streamID, msg) {
 			return msg, false, nil
 		}
 		copied = contracts.GitHubCICopyWithoutBody(envelope, reference)
+		if selectedControl == "another-message" {
+			copied.Source = "envoy"
+		}
 	}
 	repo, named, err := ciFrameRepository([]byte(copied.Payload))
 	if err != nil || !named || !strings.EqualFold(repo, reference.Repository.FullName) {
@@ -63,6 +66,9 @@ func (m *sessionRelays) resolveCICopy(ctx context.Context, run *relayRun, stream
 	msg.Data, err = json.Marshal(copied)
 	if err != nil {
 		return msg, false, err
+	}
+	if !stored && selectedControl == "no-project-check" {
+		return msg, true, nil
 	}
 	switch m.edgeWithholds(run.sessionID, msg).action {
 	case framePass:
@@ -83,5 +89,5 @@ func (m *sessionRelays) receiptStands(run *relayRun, streamID string, reference 
 		return false
 	}
 	record, held := m.cfg.known.Get(run.sessionID)
-	return !held || expiryReachOf(record).takes(streamID, bus.StoredMessage{Subject: receipt, Sequence: reference.StreamSeq})
+	return !held || selectedControl == "later-follow-stands-in-the-relay" || expiryReachOf(record).takes(streamID, bus.StoredMessage{Subject: receipt, Sequence: reference.StreamSeq})
 }

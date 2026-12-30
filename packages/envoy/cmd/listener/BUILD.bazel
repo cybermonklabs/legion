@@ -172,6 +172,7 @@ go_library(
         "registration_memory.go",
         "registration_path.go",
         "registration_refusals.go",
+        "control_switch.go",
         "relay_answered.go",
         "relay_ci_copy.go",
         "relay_log.go",
@@ -2012,6 +2013,125 @@ go_test_part(
         "resources:memory:5000",
     ],
 )
+
+[
+    go_test_part(
+        name = "ci_" + name,
+        of = "listener_test",
+        args = [
+            "-test.v",
+            "-test.skip=control:" + control,
+            "-test.count=%d" % count,
+            "-test.run",
+            anchored(tests),
+        ],
+        services = [],
+        shared = True,
+        tags = [
+            "cpu:4",
+            "resources:memory:5000",
+        ],
+    )
+    for name, control, count, tests in [
+        (
+            "with_the_repair",
+            "none",
+            5,
+            [
+                "TestACICopyWhoseBodyIsGoneReachesEachKindOfFollowOnce",
+                "TestAnExpiredCIDeliveryIsToldOnceToEachKindOfFollow",
+                "TestACICopyWhoseBodyEndsWhileItsAnswerIsOutIsSentAgainAsTheSameMessage",
+                "TestCICopyReferenceAliasNeedsCanonicalSubjectAndProject",
+                "TestALostCIMessageIsToldOnlyToASessionItWasFor",
+                "TestARelayThatCannotReadACICopyIsOwedWhatTheWalkWouldOwe",
+                "TestAFollowOfTheReceiptStandsForACICopyOnlyFromItsPlace",
+            ],
+        ),
+        (
+            "gone_body_is_dropped",
+            "gone-body-is-dropped",
+            1,
+            [
+                "TestACICopyWhoseBodyIsGoneReachesEachKindOfFollowOnce",
+                "TestACICopyWhoseBodyEndsWhileItsAnswerIsOutIsSentAgainAsTheSameMessage",
+            ],
+        ),
+        (
+            "gone_body_beside_its_receipt",
+            "gone-body-beside-its-receipt",
+            1,
+            [
+                "TestACICopyWhoseBodyIsGoneReachesEachKindOfFollowOnce",
+            ],
+        ),
+        (
+            "another_message",
+            "another-message",
+            1,
+            [
+                "TestACICopyWhoseBodyIsGoneReachesEachKindOfFollowOnce",
+                "TestACICopyWhoseBodyEndsWhileItsAnswerIsOutIsSentAgainAsTheSameMessage",
+            ],
+        ),
+        (
+            "no_stream_is_gone",
+            "no-stream-is-gone",
+            1,
+            [
+                "TestARelayThatCannotReadACICopyIsOwedWhatTheWalkWouldOwe",
+            ],
+        ),
+        (
+            "no_project_check",
+            "no-project-check",
+            1,
+            [
+                "TestCICopyReferenceAliasNeedsCanonicalSubjectAndProject",
+            ],
+        ),
+        (
+            "later_follow_stands_in_the_relay",
+            "later-follow-stands-in-the-relay",
+            1,
+            [
+                "TestAFollowOfTheReceiptStandsForACICopyOnlyFromItsPlace",
+            ],
+        ),
+        (
+            "later_follow_stands_in_the_walk",
+            "later-follow-stands-in-the-walk",
+            1,
+            [
+                "TestAFollowOfTheReceiptStandsForACICopyOnlyFromItsPlace",
+            ],
+        ),
+        (
+            "walk_skips_each_reference",
+            "walk-skips-each-reference",
+            1,
+            [
+                "TestAnExpiredCIDeliveryIsToldOnceToEachKindOfFollow",
+                "TestAFollowOfTheReceiptStandsForACICopyOnlyFromItsPlace",
+            ],
+        ),
+        (
+            "walk_owes_both",
+            "walk-owes-both",
+            1,
+            [
+                "TestALostCIMessageIsToldOnlyToASessionItWasFor",
+            ],
+        ),
+        (
+            "relay_owes_both",
+            "relay-owes-both",
+            1,
+            [
+                "TestARelayThatCannotReadACICopyIsOwedWhatTheWalkWouldOwe",
+            ],
+        ),
+    ]
+]
 
 _EXPIRY_JOIN_PARTS = [
     "listener_expiry_join_test_part_1",

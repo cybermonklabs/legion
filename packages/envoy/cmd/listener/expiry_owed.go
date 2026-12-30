@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -66,6 +67,9 @@ func (m *sessionRelays) oweExpiryMessage(ctx context.Context, c *expiryCycle) (b
 		return true, nil
 	}
 	receipt := m.expiryReceiptSubject(c.next)
+	if receipt != "" && selectedControl == "walk-skips-each-reference" {
+		return true, nil
+	}
 	recipients, err := m.expiryRecipients(c.walk.StreamID, c.next)
 	if err != nil {
 		return false, err
@@ -250,7 +254,7 @@ func (r expiryReach) takes(streamID string, stored bus.StoredMessage) bool {
 // owes is takes, except for the reference of a CI copy whose receipt, on the subject receipt, the session takes as well.
 func (r expiryReach) owes(streamID string, stored bus.StoredMessage, receipt string) bool {
 	return r.takes(streamID, stored) &&
-		(receipt == "" || !r.takes(streamID, bus.StoredMessage{Subject: receipt, Sequence: stored.Sequence}))
+		(receipt == "" || selectedControl == "walk-owes-both" || !r.takes(streamID, bus.StoredMessage{Subject: receipt, Sequence: receiptPlace(stored.Sequence)}))
 }
 
 func (m *sessionRelays) recordOwed(ctx context.Context, sessionID string, next session.ExpiryCandidate) error {
@@ -557,4 +561,11 @@ func (m *sessionRelays) writeAnswers(sessionID string, write *answerWrite) {
 	for _, held := range m.heldAnswers[sessionID] {
 		held.waitsUntil = time.Time{}
 	}
+}
+
+func receiptPlace(sequence uint64) uint64 {
+	if selectedControl == "later-follow-stands-in-the-walk" {
+		return math.MaxInt64
+	}
+	return sequence
 }

@@ -104,7 +104,7 @@ func (m *sessionRelays) takeExpiry(run *relayRun, streamID string, msg bus.Sessi
 		Keep: bus.KeepOf(msg.Subject, msg.Header), TTL: msg.Header.Get(nats.MsgTTLHdr)}
 	message := m.expiryCandidate(run.sessionID, streamID, stored)
 	untold := expiryNeverTold(stored, time.Duration(m.expiry.maxAge.Load())) ||
-		m.expiryReceiptSubject(stored) != "" && m.receiptStands(run, streamID, msg)
+		selectedControl != "relay-owes-both" && m.expiryReceiptSubject(stored) != "" && m.receiptStands(run, streamID, msg)
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
 	record := run.relay
