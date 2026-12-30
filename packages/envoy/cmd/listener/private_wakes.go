@@ -172,7 +172,7 @@ func privateWakeSubject(project string) string {
 }
 
 func (p wakeProject) owners(private []string) ([]string, *unsentWake) {
-	if others := privateAmong(p.event.others, private); len(others) > 0 {
+	if others := privateAmong(nil, private); len(others) > 0 {
 		return nil, &unsentWake{reason: unsentRoleProjectsDiffer, projects: others}
 	}
 	owners := p.event.projects
