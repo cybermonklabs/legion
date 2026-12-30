@@ -121,7 +121,7 @@ func TestDelegationDefaultVerifierRefusesIssuedToken(t *testing.T) {
 		BrokerURL: fixture.Broker.URL,
 		Account:   opened.config.account(),
 		Origins:   []string{listenerBrokerOrigin},
-		Replay:    spentProofs{kv: kv},
+		Replay:    newSpentProofs(kv),
 		Address:   listenerSourceAddress,
 	})
 	if err != nil {

@@ -906,7 +906,7 @@ func seedTwoProjects(t *testing.T, broker *brokerTokenRig) crossProject {
 	owned.deployRepo = "acme/widgets"
 	postDeploy(t, handler, map[string]any{"repo": owned.deployRepo, "program": "worker", "commit": headCommit}, http.StatusCreated)
 	attested := namedAttestationPath("/api/v1", issue.Key, owned.deployRepo+"/7")
-	requireAttestationResponse(t, sessionRequest(t, handler, http.MethodPut, attested, attestationBody(daemonSessionOf("TEST"), owned.step, "pass")))
+	requireAttestationResponse(t, namedAttestation(t, handler, "/api/v1", issue.Key, owned.deployRepo+"/7", attestationBody(daemonSessionOf("TEST"), owned.step, "pass")))
 	owned.attestationKey = strings.TrimPrefix(attested, "/api/v1/issues/"+issue.Key+"/pull-request-attestations/")
 	owned.attestations = asJSON(t, listedAttestations(t, handler, "/api/v1", issue.Key))
 	owned.goingRun = startCommandBarRun(t, handler, "alice")
