@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -1192,13 +1193,31 @@ func TestAStopKeepsWhatWasReadWhereAnotherWriteLandsFirst(t *testing.T) {
 func TestAStopSaysThatItCouldNotWriteItsJudgement(t *testing.T) {
 	t.Parallel()
 	const unsaved = "listener could not save a session's position before its consumer's delete"
-	r := newExpiryStopRig(t)
-	owed := r.store(t, r.inbox())
-	r.pass(t, walkedAge)
-	r.requireOwed(t, "before the stop", owed)
-	r.refusingRecordWrites(func() { r.judgeStop(t) })
-	if logs := r.harness.logs.String(); strings.Count(logs, unsaved) != 1 || !strings.Contains(logs, errWalkEnded.Error()) {
-		t.Fatalf("the log says %d times that the position could not be saved, want once, with %q:\n%s", strings.Count(logs, unsaved), errWalkEnded, logs)
+	for _, row := range []struct {
+		name  string
+		judge func(t *testing.T, r *expiryStopRig)
+		err   error
+	}{
+		{"where the bucket refuses its write", func(t *testing.T, r *expiryStopRig) {
+			r.refusingRecordWrites(func() { r.judgeStop(t) })
+		}, errWalkEnded},
+		{"where the record is damaged before its write", func(t *testing.T, r *expiryStopRig) {
+			if !r.whileTheStopWrites(t, func() { r.damageRecord(t) }) {
+				t.Fatal("UNKNOWN: the stop wrote no record")
+			}
+		}, kvchunk.ErrDamaged},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newExpiryStopRig(t)
+			owed := r.store(t, r.inbox())
+			r.pass(t, walkedAge)
+			r.requireOwed(t, "before the stop", owed)
+			row.judge(t, r)
+			if logs := r.harness.logs.String(); strings.Count(logs, unsaved) != 1 || !strings.Contains(logs, row.err.Error()) {
+				t.Fatalf("the log says %d times that the position could not be saved, want once, with %q:\n%s", strings.Count(logs, unsaved), row.err, logs)
+			}
+		})
 	}
 }
 

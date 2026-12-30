@@ -1930,15 +1930,17 @@ func TestTheRangesThatNoFrameSettlesAreHeldToTheBound(t *testing.T) {
 	const bound, rounds = 2, 4
 	for _, row := range []struct {
 		name, sessionID string
-		settle          func(relays *sessionRelays, run *relayRun, streamID string, msg bus.SessionMessage)
+		settle          func(relays *sessionRelays, run *relayRun, streamID string, msg bus.SessionMessage) error
 		leavesBetween   bool
 		ranges          func(done *settledRanges) seqRanges
 	}{
-		{"answered from memory", "ses_floor_repeated", func(relays *sessionRelays, run *relayRun, streamID string, msg bus.SessionMessage) {
+		{"answered from memory", "ses_floor_repeated", func(relays *sessionRelays, run *relayRun, streamID string, msg bus.SessionMessage) error {
 			relays.repeatAnswered(run.sessionID, session.ExpiryKey{StreamID: streamID, Sequence: msg.StreamSeq})
+			return msg.Ack()
 		}, false, func(done *settledRanges) seqRanges { return done.answered }},
-		{"withheld between messages that left the stream", "ses_floor_withheld", func(relays *sessionRelays, run *relayRun, streamID string, msg bus.SessionMessage) {
+		{"withheld between messages that left the stream", "ses_floor_withheld", func(relays *sessionRelays, run *relayRun, streamID string, msg bus.SessionMessage) error {
 			relays.refuse(run, streamID, msg, withheldProjectNotHeld, relays.acknowledgeWithheld(run.sessionID, streamID, msg, withheldProjectNotHeld))
+			return nil
 		}, true, func(done *settledRanges) seqRanges { return done.withheld }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -1967,7 +1969,9 @@ func TestTheRangesThatNoFrameSettlesAreHeldToTheBound(t *testing.T) {
 				var settled seqRange
 				for range 2 {
 					msg := take(round + 1)
-					row.settle(rig.relays, run, start.StreamID, msg)
+					if err := row.settle(rig.relays, run, start.StreamID, msg); err != nil {
+						t.Fatalf("acknowledge message %d: %v", msg.StreamSeq, err)
+					}
 					settled = seqRange{msg.StreamSeq - 1, msg.StreamSeq}
 				}
 				if round < bound {
@@ -1978,6 +1982,9 @@ func TestTheRangesThatNoFrameSettlesAreHeldToTheBound(t *testing.T) {
 					rig.relays.framesMu.Lock()
 					rig.relays.settleLocked(run.relay, run.relay.identityLocked(relayIdentityKey{streamID: start.StreamID, seq: msg.StreamSeq}))
 					rig.relays.framesMu.Unlock()
+					if err := msg.Ack(); err != nil {
+						t.Fatalf("acknowledge message %d: %v", msg.StreamSeq, err)
+					}
 				} else {
 					rig.storeEvent(t, contracts.LegacyAgentSubject("ses_floor_unfollowed"))
 				}

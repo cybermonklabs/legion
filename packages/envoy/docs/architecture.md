@@ -995,7 +995,7 @@ The record then drops the ranges of that stream at or below the ack floor, and a
 A completion above the ack floor stays, since the consumer can still deliver it again: a session that completes messages past one it leaves unanswered keeps their ranges until that message is completed and the floor passes them.
 A consumer replaced in the gap between two pull requests of a pass meets the same rule a start's prune does: the record promises no more than the floor the consumer it read reported.
 No message the record has not settled leaves it for any floor, no cap drops a message from the done ranges, and the relay's end drops the whole record.
-The answers and the withheld messages that it keeps beside those ranges have a bound of their own ("What bounds the memory of answers").
+The answers and the withheld messages that it keeps beside those ranges have a bound of their own ("What bounds the memory of answers", under "The expiry walk").
 
 ### Moves
 
@@ -1260,7 +1260,7 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   What the relay that started last waits for waits too, also after that relay has ended, unless the session answered it.
   And no proof passes a message that this relay waits for: the server moves a consumer past a message that was deleted, as if it had been acknowledged.
   So beside what the session answered and what the saved position settles (`KnownExpiry.KeepSettled`), a stop takes nothing off the record that the judgement of a running session would keep.
-  Five orders remain in which a session is told that mail may be missing which it had answered:
+  A session can still be told that mail may be missing which it had answered, among others in these orders:
   the relay ends between the question and the judgement, so the position proves nothing, and a set stays open behind the answer that stood on the record;
   it ends then, the record's own write for an answer had failed, and the relay had already let go of that answer;
   a relay made the consumer again and carried the earlier start, a later relay started on that consumer and heard the answers, and a set from before the new consumer stays open, since no one proof covers both parts;
