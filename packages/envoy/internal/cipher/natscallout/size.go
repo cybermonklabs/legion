@@ -29,7 +29,7 @@ const measuredSession = "00000000-0000-7000-8000-000000000000"
 const measuredID = "measured"
 
 var measuredLogin = oauthwire.Introspection{Service: measuredID, Records: oauthwire.TokenRecords{
-	Request: measuredID, Credential: measuredID, SignIn: measuredID, Registration: measuredID, Binding: measuredID,
+	Request: measuredID, Credential: measuredID, SignIn: measuredID, Registration: measuredID, Binding: measuredID, Account: measuredID,
 }}
 
 type answerSubject struct {

@@ -309,11 +309,12 @@ func (s *pathStand) firstSignIn(t *testing.T, login *databaseReads) (p pathSessi
 func TestASignInAtTheHubTakesOneTripForEachStatementToTheLoginsDatabase(t *testing.T) {
 	t.Parallel()
 	for name, row := range map[string]struct {
-		readsTheHold  bool
-		first, stored int64
+		readsTheHold, cuts bool
+		first, stored      int64
 	}{
-		"without-the-hold": {false, 4, 2},
-		"with-the-hold":    {true, 5, 3},
+		"without-the-hold":          {false, false, 4, 2},
+		"with-the-hold":             {true, false, 5, 3},
+		"with-the-hold-and-the-cut": {true, true, 6, 4},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -324,6 +325,10 @@ func TestASignInAtTheHubTakesOneTripForEachStatementToTheLoginsDatabase(t *testi
 				settings = append(settings, "BROKER_NATS_HOLD_READ=true", "BROKER_NATS_HOLD_SIGNING_KEYS="+holdPublic)
 			}
 			s := newPathStandOn(t, storetest.URL(t), pathBuild("7s"))
+			if row.cuts {
+				settings = append(settings, config.NATSServerNamesVariable+"=example-hub-0", storedEndsServices+" connection-cut/-/*="+cutBroker,
+					natscred.ServiceTokenFileEnvVar+"="+writeTempFile(t, "nats-token", []byte(s.platformToken(t, cutBroker)+"\n")))
+			}
 			s.start(t, settings)
 			if row.readsTheHold {
 				s.holdWriters(t, holdKey)

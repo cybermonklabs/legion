@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// The hold gate's readReserve keeps both times free after its question to Dispatch.
+// The hold gate's readReserve keeps both times and endLimit free after its question to Dispatch.
 const (
 	pathLimit = 200 * time.Millisecond
 	listLimit = 200 * time.Millisecond
