@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  Dispatch resolves project visibility for an agent roster in one batch instead of checking
-  each session separately. The Agents list, states, and pods retain the same visibility rules.
-time: 2026-12-24T03:47:28Z
-custom:
-  Issue: INFRA-9191

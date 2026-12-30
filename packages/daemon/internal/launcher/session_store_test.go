@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -14,7 +15,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
@@ -135,7 +138,7 @@ func TestStartUnderSQLStorageResumesASessionNamedByItsIDAlone(t *testing.T) {
 		}
 		defer conn.Close(context.Background())
 		for path, at := range rows {
-			if _, err := ompsessions.Import(context.Background(), conn, path, []byte("{}\n"), at); err != nil {
+			if _, err := ompsessions.Import(context.Background(), conn, path, []byte(`{"type":"session","version":3,"id":"`+session+`"}`+"\n"), at); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -168,6 +171,94 @@ func TestStartUnderSQLStorageResumesASessionNamedByItsIDAlone(t *testing.T) {
 			t.Errorf("the child was started with %q, want --resume=%s alone", resumes, newest)
 		}
 		g.stop(1)
+	})
+
+	const idTable = "CREATE TABLE public.omp_session_files_ids (path TEXT PRIMARY KEY, session_id TEXT NOT NULL)"
+	alter := func(t *testing.T, dsnFile, statement string, arguments ...any) {
+		t.Helper()
+		dsn, err := os.ReadFile(dsnFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		admin, err := pgx.Connect(context.Background(), strings.TrimSpace(string(dsn)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer admin.Close(context.Background())
+		if _, err := admin.Exec(context.Background(), statement, arguments...); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+
+	t.Run("a row that only its name leads to is resumed with a warning", func(t *testing.T) {
+		dsnFile := table(t, map[string]time.Time{older: written})
+		alter(t, dsnFile, idTable)
+		g := newRig(t)
+		told := filepath.Join(t.TempDir(), "told")
+		if got := g.startByID(1, dsnFile, session, told); !got.OK {
+			t.Fatalf("the start of session %s = %#v, want generation 1 to run", session, got)
+		}
+		if resumes := resumesTold(t, told); len(resumes) != 1 || resumes[0] != "--resume="+older {
+			t.Errorf("the child was started with %q, want --resume=%s alone", resumes, older)
+		}
+		want := "warning: resume session " + strconv.Quote(session) + ": the id table leads to no file of the session, which was found by its name: " + strconv.Quote(older)
+		if logged := g.stderr.String(); strings.Count(logged, want) != 1 {
+			t.Errorf("the launcher logged %q, want one line with %q", logged, want)
+		}
+		g.stop(1)
+	})
+
+	t.Run("a line break in the file's name starts no second line of the warning", func(t *testing.T) {
+		broken := sessions + "/--a\nlegion launcher: b--/2026-11-19T22-12-27-829Z_" + session + ".jsonl"
+		dsnFile := table(t, map[string]time.Time{broken: written})
+		alter(t, dsnFile, idTable)
+		var log strings.Builder
+		env := []string{ompsessions.StorageVariable + "=" + ompsessions.SQLStorage, ompsessions.DSNFileVariable + "=" + dsnFile}
+		if file, err := sessionByID(context.Background(), env, session, "", shortResumeLookup, &log); err != nil || file != broken {
+			t.Fatalf("sessionByID = %q, %v; want %q", file, err, broken)
+		}
+		if logged := log.String(); strings.Count(logged, "\n") != 1 || !strings.Contains(logged, strconv.Quote(broken)) {
+			t.Errorf("the lookup logged %q, want one line with the quoted file %q", logged, broken)
+		}
+	})
+
+	t.Run("the shim is told the session's id whatever its file is named", func(t *testing.T) {
+		dsnFile := table(t, map[string]time.Time{older: written})
+		current := folder + "/current.jsonl"
+		alter(t, dsnFile, "UPDATE public.omp_session_files SET path = $1", current)
+		alter(t, dsnFile, idTable)
+		alter(t, dsnFile, "INSERT INTO public.omp_session_files_ids (path, session_id) VALUES ($1, $2)", current, session)
+		legion := filepath.Join(t.TempDir(), "legion")
+		if err := testexec.WriteFile(legion, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$TOLD.tmp\" && mv \"$TOLD.tmp\" \"$TOLD\"\nexec sleep 600\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			name  string
+			start shimwire.LauncherStart
+			told  []string
+		}{
+			{"by its id", shimwire.LauncherStart{ResumeSession: session, Argv: []string{"--resume=" + session}},
+				[]string{"--resumed-session=" + session, "--resume=" + current}},
+			{"by its recorded file, with the id beside it", shimwire.LauncherStart{ResumeFile: current, ResumeSessionID: session, Argv: []string{"--resume=" + current}},
+				[]string{"--resumed-session=" + session, "--resume=" + current}},
+			{"by its recorded file alone, as an older daemon names it", shimwire.LauncherStart{ResumeFile: current, Argv: []string{"--resume=" + current}},
+				[]string{"--resume=" + current}},
+		} {
+			g := newRig(t)
+			told := filepath.Join(t.TempDir(), "told")
+			start := tc.start
+			start.ID, start.Generation = "start-1", 1
+			start.Argv = append([]string{legion, "worker-shim", "--connect", "tcp://daemon", "--", "omp", "--mode", "rpc"}, start.Argv...)
+			start.Env = []string{"TOLD=" + told, "LEGION_WORKSPACE=" + filepath.Join(t.TempDir(), "workspace"),
+				ompsessions.StorageVariable + "=" + ompsessions.SQLStorage, ompsessions.DSNFileVariable + "=" + dsnFile}
+			if got := g.start(start); !got.OK {
+				t.Fatalf("%s: the start of session %s = %#v, want generation 1 to run", tc.name, session, got)
+			}
+			if resumes := resumesTold(t, told); !slices.Equal(resumes, tc.told) {
+				t.Errorf("%s: the shim was started with %q, want %q", tc.name, resumes, tc.told)
+			}
+			g.stop(1)
+		}
 	})
 
 	t.Run("no row of the session", func(t *testing.T) {

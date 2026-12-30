@@ -6,6 +6,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pickNamed } from "../../__tests__/list-picks";
+import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import { keptBeforeReload, reloadWith } from "../../__tests__/reloaded-write";
 import {
   answerAskAnswers,
@@ -16,6 +17,8 @@ import {
   answerIssuePatches,
 } from "../../__tests__/send-answers";
 import { ApiError, answerAskRequest, api } from "../../api/client";
+import { inboxQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { Ask, AskSnooze, Comment, InboxRow, Issue } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -27,6 +30,8 @@ import {
   inboxIssue,
   mockIssueReads,
   narrowIssueOf,
+  openSelectionActions,
+  PHONE_LAYOUT_WIDTH,
   renderInbox,
   rowIds,
   selectedIds,
@@ -232,7 +237,7 @@ const MAY_TAKES: Record<MayTakeKind, () => MayTake> = {
       press: async (user, pane) => {
         await menuItemFromKeys(user, pane, "Hand this question to…");
         const picker = await screen.findByRole("dialog", { name: "Hand this question to" });
-        const bob = await within(picker).findByRole("button", { name: /^bob\b/ });
+        const bob = await within(picker).findByRole("option", { name: /^bob\b/ });
         act(() => bob.focus());
         await user.keyboard("{Enter}");
         await waitFor(() => expect(handAskTo).toHaveBeenCalledTimes(1));
@@ -580,6 +585,55 @@ test("a question back that lands keeps its press through the read it starts, so 
   }
 });
 
+test("a question back hands the focus on when an earlier read of the Inbox was paused at its landing", async () => {
+  const user = userEvent.setup();
+  const narrow = widenToReadingPane();
+  const x = inboxIssue("ask-a", "CORE-1", "Which approach?");
+  const y = inboxIssue("ask-b", "CORE-2", "Which format?");
+  const createComment = answerIssueComments().mockResolvedValue(
+    postedComment("CORE-1", "ask-a", "Can we wait for the freeze?")
+  );
+  const getAsk = mockAskReads([x, y]);
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([x, y]);
+  const getIssue = mockIssueReads();
+  const client = new DispatchQueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const stopFixup = emulateChromiumFocusFixup();
+  const { unmount } = renderInbox("/", { client, main: true });
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    await waitFor(() => expect(selectedIds()).toEqual(["ask-a"]));
+    await writeAnswer(user, pane, "Can we wait for the freeze?");
+    act(() => within(pane).getByRole("button", { name: "Answer" }).focus());
+    await pauseRead(client, inboxQuery().queryKey);
+    getInbox.mockResolvedValue([y]);
+    await user.keyboard("b");
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+    await afterFrameAndTasks();
+    await afterFrameAndTasks();
+    expect(document.activeElement).not.toBe(document.body);
+
+    resumeReads();
+    await waitFor(() => expect(rowIds()).toEqual(["ask-b"]));
+    await afterFrameAndTasks();
+    expect({ focused: focusedTarget(), selected: selectedIds() }).toEqual({
+      focused: "inbox-pane-scroller",
+      selected: ["ask-b"],
+    });
+  } finally {
+    resumeReads();
+    unmount();
+    client.clear();
+    stopFixup();
+    narrow();
+    getIssue.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    createComment.mockRestore();
+  }
+});
+
 test("a kept answer's Retry pressed from the keyboard in the drawer keeps the focus on itself, held, while the answer is out again", async () => {
   const user = userEvent.setup();
   const x = inboxIssue("ask-a", "CORE-1", "Which approach?", {
@@ -630,9 +684,9 @@ test("guard: a reader who moved on after their own question back landed is not m
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([x, y]);
   const getIssue = mockIssueReads();
   const stopFixup = emulateChromiumFocusFixup();
+  const restoreWidth = setInboxViewport({ width: PHONE_LAYOUT_WIDTH });
   const { unmount } = renderInbox("/", { main: true });
   try {
-    expect(window.innerWidth).toBeLessThan(1280);
     await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b"]));
     await user.click(shortRow("ask-a"));
     await waitFor(() => expect(address()).toBe("/?item=ask-a"));
@@ -665,6 +719,7 @@ test("guard: a reader who moved on after their own question back landed is not m
   } finally {
     await act(async () => reread.resolve([y]));
     unmount();
+    restoreWidth();
     stopFixup();
     getIssue.mockRestore();
     getAsk.mockRestore();
@@ -675,7 +730,7 @@ test("guard: a reader who moved on after their own question back landed is not m
 
 test("below the column's width, the bar's Snooze of the open row that may have been made hands the reading view on to the next row when a later read takes it", async () => {
   const user = userEvent.setup();
-  const restoreWidth = setInboxViewport({ width: 1024 });
+  const restoreWidth = setInboxViewport({ width: PHONE_LAYOUT_WIDTH });
   const x = inboxIssue("ask-a", "CORE-1", "Which approach?");
   const y = inboxIssue("ask-b", "CORE-2", "Which format?");
   const later = inboxIssue("ask-later", "CORE-3", "Already snoozed", { snoozed_until: soon() });
@@ -699,7 +754,7 @@ test("below the column's width, the bar's Snooze of the open row that may have b
     await user.click(within(view).getByTestId("inbox-pane-scroller"));
     await user.keyboard("x");
     await screen.findByText("1 selected");
-    const picker = screen.getByLabelText("Snooze selected asks");
+    const picker = (await openSelectionActions(user)).getByLabelText("Snooze selected asks");
     act(() => picker.focus());
     await user.keyboard("{Enter}");
     await user.keyboard("tom");
@@ -733,7 +788,7 @@ test("below the column's width, the bar's Snooze of the open row that may have b
 
 test("guard: below the column's width, a changed answer's Save that lands after a live read took its row brings the list back saying the row left", async () => {
   const user = userEvent.setup();
-  const restoreWidth = setInboxViewport({ width: 1024 });
+  const restoreWidth = setInboxViewport({ width: PHONE_LAYOUT_WIDTH });
   const answer = { at: "2026-09-11T03:00:00Z", selected: [], text: "Ship it.", user: "alice" };
   const x = issueAsk({
     answer,

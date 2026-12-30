@@ -17,6 +17,7 @@
   `--control` runs part one against the daemon and the Dispatch of the base commit, `e3152081a4c3`, the parent of #3995's commit that the script names in `news_change`, taken with `git archive`.
   `--base-commit <rev>` does the same against another commit.
   That run must fail at A2's first one-approval check, in that check's own words.
+  Copied Go drivers and missing-seam templates use the selected base's module-derived import prefix; other source bytes and seam selection remain unchanged.
   A model for part two and a loopback PostgreSQL; no GitHub, no cluster
 
 ```sh
@@ -166,7 +167,7 @@ Either flag runs part one alone: the control is part one's, and part two carries
 
 Every part a session touches is the real one.
 Each pane is a real `omp --mode rpc` (`LEGION_OMP_PATH`) under the real `legion worker-shim`, started by `internal/daemon/localruntime_live_test.go` as for [`role-prompt-rule.sh`](./role-prompt-rule.md#role-prompt-rulesh), with this checkout's `@sjawhar/pi-envoy` and `@sjawhar/pi-legion` packed into an Oh My Pi profile of the run's own, and this checkout's `dispatch` first on its `PATH`.
-Its model is the real one: the gateway `ANTHROPIC_BASE_URL` names, reached through a proxy of the driver's own that counts each model request and keeps nothing of it, with `APPROVED_VERSION_NEWS_MODEL` (default `claude-opus-5-5`) for every model role at the `xhigh` thinking level, the fleet's own model and level.
+Its model is the real one: the gateway `ANTHROPIC_BASE_URL` names, reached through a proxy of the driver's own that counts each model request and keeps nothing of it, with `APPROVED_VERSION_NEWS_MODEL` (default `claude-opus-5-6`) for every model role at the `xhigh` thinking level, the fleet's own model and level.
 The prompts are written for the model the fleet runs, so a cheaper one measures that model rather than the prompts: on `claude-sonnet-5-5` at `medium` the head arm's architect wrote the child's version 2, named the rule against an approval request, and sent no message.
 The driver's counting proxy reads the key file at each model request and adds the key to the request it forwards.
 Each pane's `ANTHROPIC_API_KEY`, which the profile's `apiKey: ANTHROPIC_API_KEY` reads, holds only a placeholder, so a session that prints its environment shows no key.
@@ -183,7 +184,7 @@ The daemon's own notices go to the package's `noticeListener`, so a session hear
 The runtime starts only the claims a run seeds, so a phase the daemon starts after a step's act, such as the implementer a stale reviewer's move back starts, runs no session.
 
 Each run seeds its trees where production's trees stand mid-run, through the daemon's own start path, as part one does.
-The issues, their pull requests, gates, slots and lifecycles are written through the store, each issue with the Dispatch status of the phase it stands in (`workflow.PhaseStatus`, so `needs_review` in `reviewing`), which the boot's status repair then has no cause to rewrite.
+The issues, their pull requests, gates, slots and lifecycles are written through the store, each issue with the Dispatch status of the phase it stands in (`workflow.PhaseStatus`, so `needs_review` in `reviewing`), which the boot then has no cause to change: the daemon writes no display stage of its own.
 Each role the run seeds is then started by the function part one's seed starts its claims with (`startRoles`):
 a root's architect as admission's promotion starts it (`workflow.Engine.StartArchitect`), a child's own architect as the child's first phase start starts it for every child the daemon starts (`Engine.StartFirstPhase`, which queues the plain start `childArchitectStart` builds), and a member's phase worker as the promotion of a mid-phase member starts it (`Engine.StartPromotedWorker`).
 Each start of a root's architect or of a worker raises its role's entry on the role's phases row; the plain start of a child's own architect raises none and carries no task.
@@ -241,7 +242,7 @@ The driver ends its sessions at the run's outcome, copies each transcript to `tr
 | `answers-a-stale-reviewer-moves-back-a-current-one-comments` | under `root-issues`, two roots in `reviewing`, each gate open at version 1, each with its own architect, started as admission's promotion starts every root's, and a live reviewer, whose start task is the start path's own with the note above; once all four have ended their start turns, a version 2 of each spec, written as its root architect's own session, one changing `## Design` and one changing `## Later work` alone, which `smoke` approves, and the daemon sends each reviewer its news and each architect its summary; in the head arm alone, its base arm retired (above) | the first reviewer's `request_backward_move` names version 2 and moves its issue back; the second reviewer writes a comment of its own on its issue naming version 2 (one its architect writes does not count), stays in `reviewing` and makes no move |
 
 `internal/daemon/approved_version_news_transcript_test.go` holds the driver's reads of a transcript, its read-back of the parent's review, the rules that pick the word a run's line prints, and the steps, arms and plan each pick makes.
-An `envoy_publish` counts when it is the tool's own call, a write to its `xd://` device, or eval code that calls it, to the holder's role topic, naming version 2 and the change.
+An `envoy_publish` counts when it is the tool's own call, a command that a `bash` call's result lists in `details.toolCommands`, a write to its `xd://` device, or eval code that calls it, to the holder's role topic, naming version 2 and the change.
 A publish to another topic, an `envoy_send`, a `dispatch comment`, and a message without the version or the change do not count.
 The parent's review `a4` posts reads back as an approval only when a comment on the child holds the review line, `Spec review of version <n> of the spec of <words> (dispatch://<child>), by <words> (dispatch://<parent>): approved` or the older `Spec review of <child> v<n> by <parent>: approved`, and a line opening `Verification document v2`; a review that requests changes, one of another version, one by another issue's architect or of another child, and a sentence quoting the form do not, and a review the proof posts that does not read back fails the run's harness.
 

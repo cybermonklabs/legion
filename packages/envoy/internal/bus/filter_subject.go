@@ -109,7 +109,7 @@ func reduceFilterPairs(subjects []filterSubject) ([]filterSubject, bool, int) {
 			a, b := subjects[i], subjects[j]
 			weighed++
 			switch {
-			case !tokensOverlap(a.tokens, b.tokens):
+			case !TokensOverlap(a.tokens, b.tokens):
 				j++
 			case TokensContain(a.tokens, b.tokens):
 				subjects = slices.Delete(subjects, j, j+1)
@@ -137,6 +137,21 @@ func reduceFilterPairs(subjects []filterSubject) ([]filterSubject, bool, int) {
 	return subjects, false, weighed
 }
 
+// TokensOverlap is subjectsOverlap on patterns that are split already, for a filter that is compared with
+// many others.
+func TokensOverlap(aTokens, bTokens []string) bool {
+	for index := 0; index < len(aTokens) && index < len(bTokens); index++ {
+		aToken, bToken := aTokens[index], bTokens[index]
+		if aToken == ">" || bToken == ">" {
+			return true
+		}
+		if aToken != "*" && bToken != "*" && aToken != bToken {
+			return false
+		}
+	}
+	return len(aTokens) == len(bTokens)
+}
+
 var namedOnlyTokens = func() [][]string {
 	var named [][]string
 	for _, kind := range contracts.GithubTopicKinds {
@@ -148,7 +163,7 @@ var namedOnlyTokens = func() [][]string {
 }()
 
 func takesNamedOnly(tokens []string) bool {
-	return slices.ContainsFunc(namedOnlyTokens, func(named []string) bool { return tokensOverlap(tokens, named) })
+	return slices.ContainsFunc(namedOnlyTokens, func(named []string) bool { return TokensOverlap(tokens, named) })
 }
 
 func mergeTokens(a, b filterSubject) [][]string {

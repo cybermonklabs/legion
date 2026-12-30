@@ -22,6 +22,7 @@ type roomState struct {
 	mu                sync.Mutex
 	connected         map[uint64]model.Actor
 	writers           map[uint64]struct{}
+	issueAdmissions   map[uint64]connectionIssueAdmission
 	inflight          map[uint64]*inflightCredit
 	creditSeq         atomic.Uint64
 	askBlocks         map[string]struct{}
@@ -40,7 +41,7 @@ type roomState struct {
 	appendingParked   bool
 	shadow            *roomShadow
 	settle            clock.Timer
-	settleDue         time.Time
+	settleDue         roomSettleDue
 	unrecorded        map[pmdoc.MarkRef]time.Time
 	departed          map[string]time.Time
 	durableAppends    atomic.Int64
@@ -60,6 +61,11 @@ type roomState struct {
 	reloading         bool
 	reservedFor       *crdt.Doc
 	released          bool
+}
+
+type connectionIssueAdmission struct {
+	open   bool
+	cancel context.CancelCauseFunc
 }
 
 type documentUpdateClass struct {
@@ -99,6 +105,7 @@ func newRoomState() *roomState {
 	return &roomState{
 		connected:         make(map[uint64]model.Actor),
 		writers:           make(map[uint64]struct{}),
+		issueAdmissions:   make(map[uint64]connectionIssueAdmission),
 		inflight:          make(map[uint64]*inflightCredit),
 		askBlocks:         make(map[string]struct{}),
 		askAuthors:        make(map[string]model.Actor),
@@ -193,6 +200,8 @@ func (s *Service) handOverFailedRoomLocked(room string, state *roomState) {
 	successor := newRoomState()
 	maps.Copy(successor.connected, state.connected)
 	maps.Copy(successor.writers, state.writers)
+	maps.Copy(successor.issueAdmissions, state.issueAdmissions)
+	successor.closed, successor.closedRead = state.closed, state.closedRead
 	successor.updateClasses = carried
 	successor.pendingUpdates = state.pendingUpdates
 	successor.queuedBytes = carriedBytes
@@ -227,9 +236,7 @@ func (s *Service) queueUpdateClass(room string, update []byte, class documentUpd
 	queued := &queuedClass{documentUpdateClass: class, queuedAt: time.Now()}
 	queued.stored.Store(stored)
 	state.updateClasses = append(state.updateClasses, queued)
-	if hook := s.commitHooks.afterClassQueued.Load(); hook != nil {
-		(*hook)(room, class.cursor, class.seq, class.contentChanged, stored)
-	}
+	s.commitHooks.classQueued(room, class.cursor, class.seq, class.contentChanged, stored)
 	if class.durable {
 		state.pendingUpdates++
 		state.durableAppends.Add(1)
@@ -432,22 +439,25 @@ func (state *roomState) recordIssueLocked(read issueRead) {
 	state.closed, state.closedRead = !read.open, read.at
 }
 
-func (s *Service) admittedIssueRead(room string) (issueRead, bool) {
+func (s *Service) admittedIssueRead(ctx context.Context, room string) (issueRead, bool) {
+	connection, _ := ctx.Value(connectionContextKey{}).(*connectionState)
+	if connection == nil {
+		return issueRead{}, false
+	}
 	state := s.lockExistingState(room)
 	if state == nil {
 		return issueRead{}, false
 	}
 	defer s.unlockState(room, state)
-	if state.admitting == 0 || state.closedRead.IsZero() {
+	if state != connection.held {
 		return issueRead{}, false
 	}
 	return issueRead{open: !state.closed, at: state.closedRead}, true
 }
 
-func (s *Service) holdForAdmission(room string, read issueRead) *roomState {
+func (s *Service) holdForAdmission(room string) *roomState {
 	state := s.lockState(room)
 	state.admitting++
-	state.recordIssueLocked(read)
 	s.unlockState(room, state)
 	return state
 }

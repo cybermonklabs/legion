@@ -2,6 +2,7 @@ package telemetry_test
 
 import (
 	"encoding/json"
+	"io/fs"
 	"slices"
 	"strconv"
 	"strings"
@@ -382,10 +383,9 @@ func timelineIssues(t *testing.T) *timelineFixture {
 	return f
 }
 
-// timelineRows answers query as legion_dispatch_reader, Dispatch's login, under its limits.
 func timelineRows(t *testing.T, store *telemetrytest.Store, query string) string {
 	t.Helper()
-	return store.Query(t, telemetrytest.DispatchReader, query)
+	return store.Query(t, telemetrytest.DispatchRows, query)
 }
 
 // changedView makes a timeline view again, as its newest migration writes it (timelineStatement),
@@ -531,13 +531,19 @@ func migrationStatement(t *testing.T, file, start string) string {
 	return statements[index]
 }
 
-// changedFeed makes the timeline migration's materialized view feed (one of events.timeline_changes'
-// feeds) again with each old text replaced by its new one, or drops it where no replacement is
-// given, as the schema login; each replacement must change the text. restore makes the view as the
-// migration writes it.
 func changedFeed(t *testing.T, store *telemetrytest.Store, view string, replacements ...string) (restore func()) {
 	t.Helper()
 	original := timelineStatement(t, "CREATE MATERIALIZED VIEW IF NOT EXISTS events."+view+" ")
+	modify := "ALTER TABLE events." + view + " MODIFY QUERY\n"
+	var modified string
+	if files, err := telemetry.SchemaFiles.ReadDir("schema"); err != nil {
+		t.Fatal(err)
+	} else if slices.ContainsFunc(files, func(file fs.DirEntry) bool {
+		text, err := telemetry.SchemaFiles.ReadFile("schema/" + file.Name())
+		return err == nil && strings.Contains(string(text), modify)
+	}) {
+		modified = timelineStatement(t, modify)
+	}
 	schema := store.Client(telemetrytest.Schema)
 	exec := func(statement string) {
 		t.Helper()
@@ -560,5 +566,8 @@ func changedFeed(t *testing.T, store *telemetrytest.Store, view string, replacem
 		t.Helper()
 		exec("DROP VIEW IF EXISTS events." + view + " SYNC")
 		exec(original)
+		if modified != "" {
+			exec(modified)
+		}
 	}
 }

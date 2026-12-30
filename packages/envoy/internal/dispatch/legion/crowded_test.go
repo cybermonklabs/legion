@@ -416,6 +416,60 @@ func TestABootOfADroppedStorePastTheCapFindsTheSettingsDaemonAgain(t *testing.T)
 	}
 }
 
+func TestAMessagePastTheCapWhoseStoreHoldsU0000IsFinished(t *testing.T) {
+	t.Parallel()
+	rig := newIntakeRig(t)
+	rig.start()
+	daemon := newFakeDaemon(t, daemonState("INFRA", 30, inPhase("implementing")))
+	daemon.holds(t)
+	seedLegionProject(t, rig.database, "INFRA", daemon.URL)
+	rig.publish("INFRA", change(11, "INFRA-1", moved("phase", "implementing")))
+	rig.waitFor(20*time.Second, func() bool { return daemon.served() >= 1 }, func() string {
+		return "control: INFRA's first message never made the starting read"
+	})
+	for seq := 12; seq < 12+stateMaxWaiting-1; seq++ {
+		rig.publish("INFRA", change(seq, "INFRA-1", moved("phase", "implementing")))
+	}
+	rig.publish("INFRA", change(31, "INFRA-1", moved("phase", "testing")))
+	rig.awaitLogRecords(heldLine, 1)
+
+	rig.publishIn("INFRA", rig.run, rigStateID+"\x00", time.Now().UTC().Truncate(time.Microsecond), false,
+		change(32, "INFRA-1", moved("phase", "merging")))
+	last := rig.lastStreamSeq()
+	rig.waitFor(20*time.Second, func() bool {
+		info := rig.consumerInfo()
+		return info.Delivered.Stream >= last && info.NumPending == 0 && info.NumAckPending == stateMaxWaiting+1
+	}, func() string {
+		return fmt.Sprintf("the message whose store holds U+0000 is not finished: %+v, and its database steps tried again: %v",
+			rig.consumerInfo(), rig.logRecords("legion intake: a database step failed; trying it again"))
+	})
+	rig.awaitLogRecords("legion intake: decode a state message; acknowledging it", 1)
+}
+
+func TestABurstWhoseProjectHoldsU0000IsFinished(t *testing.T) {
+	t.Parallel()
+	const burst = 2 * stateMaxWaiting
+	rig := newIntakeRig(t)
+	rig.start()
+	rig.stop()
+	for seq := 1; seq <= burst; seq++ {
+		rig.publishMessage("INFRA", map[string]any{
+			"project": "INFRA\x00", "run": rig.run, "stateId": rigStateID, "firstSeq": seq, "seq": seq,
+			"at":     time.Now().UTC().Format("2006-01-02T15:04:05.000000Z"),
+			"events": []map[string]any{change(seq, "INFRA-1", moved("phase", "implementing"))},
+		})
+	}
+	last := rig.lastStreamSeq()
+	rig.start()
+	rig.waitFor(20*time.Second, func() bool {
+		info := rig.consumerInfo()
+		return info.Delivered.Stream >= last && info.NumPending == 0 && info.NumAckPending == 0
+	}, func() string {
+		return fmt.Sprintf("a burst of %d messages whose project holds U+0000 is not finished: %+v", burst, rig.consumerInfo())
+	})
+	rig.awaitLogRecords("legion intake: decode a state message; acknowledging it", burst)
+}
+
 func readsLockWaiters(t *testing.T, rig *intakeRig) int {
 	t.Helper()
 	var waiters int
@@ -688,10 +742,10 @@ func TestAReplacedConnectionKeepsTheCountsAndTheCallOfTheSubscriptionItBindsAgai
 	replaced.Close()
 	testwait.Until(t, "the intake's client to bind its subscription again on a new connection, at the same deliver subject", func() (string, bool) {
 		info := rig.consumerInfo()
-		bound := rig.client.Connection() != replaced && rig.client.SubOK() && rig.client.SubSubject() == rig.subject &&
+		bound := rig.client.Connection() != replaced && rig.client.SubOKForTest() && rig.client.SubSubjectForTest() == rig.subject &&
 			info.PushBound && info.Config.DeliverSubject == rig.subject
 		return fmt.Sprintf("the client's subscription delivers on %q (ok %t), the durable is bound %t to %q, want %q",
-			rig.client.SubSubject(), rig.client.SubOK(), info.PushBound, info.Config.DeliverSubject, rig.subject), bound
+			rig.client.SubSubjectForTest(), rig.client.SubOKForTest(), info.PushBound, info.Config.DeliverSubject, rig.subject), bound
 	})
 	if err := rig.client.Connection().FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the intake's new connection: %v", err)

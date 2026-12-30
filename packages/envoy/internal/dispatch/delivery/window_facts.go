@@ -88,7 +88,6 @@ type WindowFacts struct {
 	PassedChecks          []string
 	RunningChecks         []string
 	SuccessfulChecks      []string
-	StatusContexts        []string
 	EventCIEvidence       bool
 	NotPassedChecks       map[string]string
 	CheckRuns             []mergewindow.CheckRun
@@ -195,16 +194,18 @@ type WindowPullRequest struct {
 // before the first read recorded one). ApprovalCheck is the deployment's approval check the read
 // took the pull requests' approval evidence by (Attributor.LoadWindowSnapshot), Name "" where it
 // took none, as ReadWindow does. CodeOwners is the reconcile's last read of the repository's code
-// owners, nil where none is recorded.
+// owners, nil where none is recorded. EventCIEvidence is whether the read took its CI evidence in
+// the event serving mode (cievents.Serving), which a read with no pull request answers too.
 type WindowRead struct {
-	Repository    *WindowRepository
-	PullRequests  []WindowPullRequest
-	MergeGroups   []string
-	Queue         []mergewindow.QueueEntry
-	QueueReadAt   *time.Time
-	ApprovalCheck mergewindow.ApprovalCheck
-	CodeOwners    *WindowCodeOwners
-	claimsOnly    bool
+	Repository      *WindowRepository
+	PullRequests    []WindowPullRequest
+	MergeGroups     []string
+	Queue           []mergewindow.QueueEntry
+	QueueReadAt     *time.Time
+	ApprovalCheck   mergewindow.ApprovalCheck
+	CodeOwners      *WindowCodeOwners
+	EventCIEvidence bool
+	claimsOnly      bool
 }
 
 func unreadSet(add, clear, causes string) string {
@@ -612,36 +613,50 @@ func windowReviewer(login string) string {
 // Before the reconcile's first complete read the default branch is unknown: every approved,
 // queued, reviews-unread or queue-unread row is then a subject, and no chain is walked. Each pull
 // request's facts are those of its current head (readWindowPullRequests). Beside them it answers
-// the open merge groups, the merge queue the last queue read recorded (merge_window_queues), and
-// the code owners the reconcile last read, with each pull request's files (readWindowCodeOwners). It
-// closes each cursor before asking for the next, so it works on a transaction too. It reads no pull
-// request's linking issue (WindowPullRequest.linkedFrom) and takes no approval check, so it answers
-// every repository as one in review mode: Attributor.LoadWindowSnapshot reads the same rows with
-// both (readWindow).
+// the open merge groups with the CI serving mode (WindowRead.EventCIEvidence), the merge queue the
+// last queue read recorded (merge_window_queues), and the code owners the reconcile last read, with
+// each pull request's files (readWindowCodeOwners). It closes each cursor before asking for the
+// next, so it works on a transaction too. It reads no pull request's linking issue
+// (WindowPullRequest.linkedFrom) and takes no approval check, so it answers every repository as one
+// in review mode: Attributor.LoadWindowSnapshot reads the same rows with both (readWindow).
+// Raw CI candidates are materialized before freshness checks so malformed historical or
+// unselected payloads cannot fail a current head's read. A second materialization keeps the
+// selected projection and its freshness checks from being produced again during outer rescans.
 func ReadWindow(ctx context.Context, q store.Queryer, repo string) (WindowRead, error) {
 	return readWindow(ctx, q, windowPullRequests, repo, mergewindow.ApprovalCheck{}, false)
 }
 
-func readWindow(ctx context.Context, q store.Queryer, pulls, repo string, check mergewindow.ApprovalCheck, every bool) (WindowRead, error) {
-	read := WindowRead{ApprovalCheck: check, claimsOnly: every}
+// ReadWindowRepository answers repo's row of merge_window_repositories, nil where no read recorded
+// one.
+func ReadWindowRepository(ctx context.Context, q store.Queryer, repo string) (*WindowRepository, error) {
 	var repository WindowRepository
 	var mergeQueue *bool
 	err := q.QueryRow(ctx, `
 		select repo, default_branch, base_sha, required_checks, read_at, required_check_apps, merge_queue,
 			required_approving_review_count, require_code_owner_review, require_last_push_approval, required_review_thread_resolution,
 			required_reviewers, reviews_read, coalesce(private, false), github_readiness_complete_at
-		from merge_window_repositories where repo = $1`, repo).
+		from merge_window_repositories where repo = $1`, strings.ToLower(repo)).
 		Scan(&repository.Repo, &repository.DefaultBranch, &repository.BaseSHA, &repository.RequiredChecks, &repository.ReadAt,
 			&repository.Rules.CheckApps, &mergeQueue,
 			&repository.Reviews.Approvals, &repository.Reviews.CodeOwners, &repository.Reviews.LastPushApproval, &repository.Reviews.ThreadResolution,
 			&repository.Reviews.RequiredReviewers, &repository.ReviewsRead, &repository.Private, &repository.GitHubReadinessCompleteAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
 	repository.Rules.Read, repository.Rules.MergeQueue = mergeQueue != nil, mergeQueue != nil && *mergeQueue
-	switch {
-	case err == nil:
-		read.Repository = &repository
-	case !errors.Is(err, pgx.ErrNoRows):
+	return &repository, nil
+}
+
+func readWindow(ctx context.Context, q store.Queryer, pulls, repo string, check mergewindow.ApprovalCheck, every bool) (WindowRead, error) {
+	read := WindowRead{ApprovalCheck: check, claimsOnly: every}
+	repository, err := ReadWindowRepository(ctx, q, repo)
+	if err != nil {
 		return read, err
 	}
+	read.Repository = repository
 	all, err := readWindowPullRequests(ctx, q, pulls, repo)
 	if err != nil {
 		return read, err
@@ -675,13 +690,9 @@ func readWindow(ctx context.Context, q store.Queryer, pulls, repo string, check 
 	if err := readWindowCodeOwners(ctx, q, &read, repo); err != nil {
 		return read, err
 	}
-	rows, err := q.Query(ctx, `
-		select head_sha from merge_window_merge_groups
-		where repo = $1 and destroyed_at is null order by head_sha`, repo)
-	if err != nil {
-		return read, err
-	}
-	if read.MergeGroups, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+	if err := q.QueryRow(ctx, `
+		select array(select head_sha from merge_window_merge_groups
+			where repo = $1 and destroyed_at is null order by head_sha), `+cievents.ServingSelect, repo).Scan(&read.MergeGroups, &read.EventCIEvidence); err != nil {
 		return read, err
 	}
 	var queueReadAt time.Time
@@ -853,7 +864,6 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 				}
 				f.FailedChecks, f.PassedChecks, f.RunningChecks, f.SuccessfulChecks = windowCheckResults(view)
 				f.CheckRuns = legacyWindowCheckRuns(view)
-				f.StatusContexts = windowStatusContexts(view)
 				for _, run := range view.CheckRuns {
 					f.checkRuns = append(f.checkRuns, cievents.RunRef{ID: int64(run.ID), Name: run.Name, Conclusion: run.Conclusion})
 				}
@@ -926,6 +936,23 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 				where k.repo = h.repo and k.number = h.number and k.body_issue_key <> '')`
 	}
 	return `
+		with window_ci_candidates as materialized (
+			select c.repo, c.number, c.head_sha, c.settlement, c.unread, mode.serving as event_source
+			from pull_request_window_checks c cross join ci_lane_serving mode
+			where not mode.serving and c.repo = $1 and exists (
+				select from pull_request_heads h where lower(h.repo) = lower($1) and h.state = 'open'
+					and h.number = c.number and h.head_sha = c.head_sha)
+			union all
+			select c.repo, c.number, c.head_sha, c.settlement, c.unread, mode.serving as event_source
+			from pull_request_event_window_checks c cross join ci_lane_serving mode
+			where mode.serving and c.repo = $1 and exists (
+				select from pull_request_heads h where lower(h.repo) = lower($1) and h.state = 'open'
+					and h.number = c.number and h.head_sha = c.head_sha)
+		), window_ci_checks as materialized (
+			select c.repo, c.number, c.head_sha, c.settlement, c.unread
+			from window_ci_candidates c
+			where case when c.event_source then ci_window_evidence_current(c.repo, c.head_sha, c.settlement) else true end
+		)
 		select h.repo, h.number, h.head_sha, h.head_ref, h.base_ref, h.state, h.issue_key, h.attribution_source, h.title, h.url,
 			h.checked_at, exists (select from pull_request_link_reads l where l.repo = lower(h.repo) and l.number = h.number),
 			f.head_sha, f.draft, coalesce(f.queued, false), coalesce(f.queue_head, ''),
@@ -958,7 +985,7 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 		left join pull_request_window_facts f on f.repo = $1 and f.number = h.number
 		left join merge_window_repositories w on w.repo = f.repo
 		cross join ci_lane_serving mode
-		left join pull_request_serving_window_checks c on c.repo = $1 and c.number = h.number and c.head_sha = h.head_sha
+		left join window_ci_checks c on c.repo = $1 and c.number = h.number and c.head_sha = h.head_sha
 		where lower(h.repo) = lower($1) and h.state = 'open' order by h.number`
 }
 

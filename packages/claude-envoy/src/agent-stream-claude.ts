@@ -22,6 +22,7 @@ import {
   type ModContentBlock,
   type ModEffort,
   type ModEvent,
+  personRowWords,
 } from "../hooks/mod-protocol"
 import {
   claudeBashCommandLine,
@@ -74,6 +75,7 @@ export interface ClaudeStreamMessage {
   readonly toolCallId?: string
   readonly toolName?: string
   readonly isError?: boolean
+  readonly details?: unknown
 }
 
 export type StreamInput = ClaudeStreamMessage | AgentStreamEvent
@@ -91,6 +93,10 @@ export function claudeRowStreamId(role: "assistant" | "user", uuid: string): str
 }
 
 type AppendEvent = Extract<ModEvent, { kind: "append" }>
+
+export type ClaudeAppendEvent = AppendEvent & { readonly result?: unknown }
+
+export type ClaudeModEvent = Exclude<ModEvent, AppendEvent> | ClaudeAppendEvent
 
 export type ClaudeRowSender =
   | { readonly role: "user" }
@@ -130,9 +136,9 @@ export interface ClaudeAgentStreamDeps {
 }
 
 export interface ClaudeAgentStream {
-  readonly record: (subject: string, event: ModEvent, paneCard?: string) => void
+  readonly record: (subject: string, event: ClaudeModEvent, paneCard?: string) => void
   readonly appendMessages: (
-    event: AppendEvent,
+    event: ClaudeAppendEvent,
     at: number | undefined,
     mode?: "metadata",
     claimedCard?: string,
@@ -155,7 +161,7 @@ export interface ClaudeAgentStream {
 export function partOf(block: ModContentBlock): ClaudeStreamPart {
   const text = block["text"]
   if (block.type === "text" && typeof text === "string") {
-    return { type: "text", text: claudeMidTurnMessage(text) ?? text }
+    return { type: "text", text: claudeMidTurnMessage(text) ?? personRowWords(text) ?? text }
   }
   const thinking = block["thinking"]
   if (block.type === "thinking" && typeof thinking === "string") {
@@ -212,13 +218,18 @@ export function isEngineAttachment(event: Extract<ModEvent, { kind: "append" }>)
 
 const PLUGIN_PROMPT_FRAME = `The ${MOD_PLUGIN_NAME} plugin sent a message:\n`
 
-const CARD_HEAD = "envoy:\n"
+export const CARD_HEAD = "envoy:\n"
+
+/** The words that this plugin wrote, without the line that Claude Code can put before them. */
+export function pluginWords(text: string): string {
+  return text.startsWith(PLUGIN_PROMPT_FRAME) ? text.slice(PLUGIN_PROMPT_FRAME.length) : text
+}
 
 export function writtenCardText(content: readonly ModContentBlock[]): string | undefined {
   const [block] = content
   const text = block?.["text"]
   if (content.length !== 1 || block?.type !== "text" || typeof text !== "string") return undefined
-  const card = text.startsWith(PLUGIN_PROMPT_FRAME) ? text.slice(PLUGIN_PROMPT_FRAME.length) : text
+  const card = pluginWords(text)
   return card.startsWith(CARD_HEAD) ? card : undefined
 }
 
@@ -266,12 +277,7 @@ function cardEvent(blocks: readonly ModContentBlock[], prompt: boolean, claimedC
     return { origin: agentStreamCardOrigin(undefined), content: claimedCard }
   }
   const text = claimedCard ?? blocks.find((block) => block.type === "text")?.["text"]
-  const raw =
-    typeof text === "string"
-      ? prompt && text.startsWith(PLUGIN_PROMPT_FRAME)
-        ? text.slice(PLUGIN_PROMPT_FRAME.length)
-        : text
-      : undefined
+  const raw = typeof text === "string" ? (prompt ? pluginWords(text) : text) : undefined
   const projected = raw === undefined ? undefined : agentStreamCard(raw)
   const shown = projected === undefined ? undefined : (projected.words ?? raw)
   return {
@@ -474,7 +480,7 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
   }
 
   function* appendMessages(
-    event: AppendEvent,
+    event: ClaudeAppendEvent,
     at: number | undefined,
     mode?: "metadata",
     claimedCard?: string,
@@ -494,7 +500,7 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
   }
 
   function* projectAppend(
-    event: AppendEvent,
+    event: ClaudeAppendEvent,
     at: number | undefined,
     mode: "metadata" | undefined,
     claimedCard: string | undefined,
@@ -567,6 +573,7 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
           timestamp: at,
           toolCallId,
           ...(origin.tool === undefined ? {} : { toolName: origin.tool }),
+          ...(event.result === undefined ? {} : { details: event.result }),
         }
       }
       return
@@ -686,7 +693,7 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
     yield row(roleOf(message), content)
   }
 
-  const recordAppend = (subject: string, event: AppendEvent, paneCard?: string): void => {
+  const recordAppend = (subject: string, event: ClaudeAppendEvent, paneCard?: string): void => {
     const { uuid } = event
     if (event.door === "response") {
       if (activeStep !== undefined && event.origin.kind === "model") {

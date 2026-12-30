@@ -169,6 +169,7 @@ func TestAFreshAgentStartsFromTheAgentBeforeItOnItsTask(t *testing.T) {
 
 			r.dispatchEvent(intake.DispatchArtifactVersion, 5)
 			r.dispatchEvent(intake.DispatchArtifactApproved, 5)
+			holdWorkerLaunches(t, r.ctx, r.pool, nil)
 			r.run(ofKind(record.OutboxKindDesignChanges))
 			var news supervise.Delivery
 			if tc.took {
@@ -286,8 +287,8 @@ func TestANewsOnlyStartOfATaskInAnotherPhaseNamesItsTasksBranch(t *testing.T) {
 			{claim.RoleReviewer, revToken},
 		} {
 			if _, err := tx.Exec(r.ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-				serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak, given_entry, suspended_by)
-				values ($1, 'legion', $2, $2, $3, 1, $4, '/sessions/agent.jsonl', 'idle', 1, 0, 0, 0, 0, 1, '')`,
+				serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak, given_entry)
+				values ($1, 'legion', $2, $2, $3, 1, $4, '/sessions/agent.jsonl', 'idle', 1, 0, 0, 0, 0, 1)`,
 				string(holder.token), reconcileRoot, string(holder.role), "ses-"+string(holder.role)); err != nil {
 				return err
 			}

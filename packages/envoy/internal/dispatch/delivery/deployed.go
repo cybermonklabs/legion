@@ -6,6 +6,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -48,6 +51,22 @@ func RecordDeployedEvents(ctx context.Context, pool *store.Pool, settings Delive
 	return written, nil
 }
 
+func (in *Intake) recordDeployed(ctx context.Context, settings DeliverySettings) {
+	written, err := RecordDeployedEvents(ctx, in.pool, settings, in.events)
+	if written > 0 {
+		in.tuning.log.Info("dispatch delivery: recorded issue.deployed", "events", written, "by", "intake")
+	}
+	if fencedOut(ctx) {
+		return
+	}
+	if err != nil {
+		in.tuning.log.Error("dispatch delivery: record issue.deployed after an envelope", "error", err)
+	}
+	if _, err := RecordProductionDeploys(ctx, in.pool, in.events, settings); err != nil && !fencedOut(ctx) {
+		in.tuning.log.Error("dispatch delivery: record production deploys after an envelope", "error", err)
+	}
+}
+
 func listUnrecordedShipped(ctx context.Context, pool *store.Pool, deployRepo string) ([]shippedPullRequest, error) {
 	rows, err := pool.Query(ctx, `
 		select pr.repo, pr.number, pr.issue_key, ship.ship_run, ship.ship_at
@@ -73,7 +92,7 @@ func listUnrecordedShipped(ctx context.Context, pool *store.Pool, deployRepo str
 }
 
 func recordDeployedEvent(ctx context.Context, pool *store.Pool, broker *events.Broker, pr shippedPullRequest) (bool, error) {
-	tx, err := pool.Begin(ctx)
+	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{})
 	if err != nil {
 		return false, err
 	}

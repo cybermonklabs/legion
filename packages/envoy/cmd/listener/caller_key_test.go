@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -614,7 +615,8 @@ func callerKeyBindDurable(t *testing.T, harness listenerDeliveryHarness, target 
 	}
 	name := "caller-key-" + strings.ReplaceAll(target, "_", "-")
 	config := natsgo.ConsumerConfig{Durable: name, DeliverSubject: inbox}
-	applyListenerConsumerPolicy(&config, []string{contracts.LegacyAgentSubject(target)})
+	applyListenerConsumerPolicy(&config)
+	config.FilterSubject = contracts.LegacyAgentSubject(target)
 	config.AckWait = time.Hour
 	if _, err := harness.client.JS().AddConsumer(bus.Stream, &config); err != nil {
 		t.Fatalf("create durable %s: %v", name, err)
@@ -669,7 +671,7 @@ func TestCallerKeyLaterCopiesKeepTheirScope(t *testing.T) {
 		cfg := callerKeyDurableConfig(t, rig.harness, target)
 		rig.deps.handoff, rig.deps.legionAgents = cfg.handoff, cfg.handoff.agents
 		acks := watchHarnessAcks(t)
-		consumer := callerKeyBindDurable(t, rig.harness, target, jetStreamDeliveryHandler(cfg))
+		consumer := callerKeyBindDurable(t, rig.harness, target, uncancelled(jetStreamDeliveryHandler(cfg)))
 		callerKeyAwaitHandoffs(t, rig.harness.client, target, 1)
 		if answer := acks.answer(t, consumer, stored.Sequence, 2); !answer.acknowledged() {
 			t.Fatalf("caller's stored delivery answered %s, want its completed acknowledgement", answer)
@@ -702,10 +704,10 @@ func TestCallerKeyLaterCopiesKeepTheirScope(t *testing.T) {
 		header.Set(natsgo.MsgIdHdr, bus.KeyedMsgID(item, item.Topic))
 		var inFlight atomic.Int64
 		handler := jetStreamDeliveryHandler(cfg)
-		run := startStoredDeliveryThrough(t, harness, func(message *natsgo.Msg) {
+		run := startStoredDeliveryThrough(t, harness, func(ctx context.Context, message *natsgo.Msg) {
 			inFlight.Add(1)
 			defer inFlight.Add(-1)
-			handler(message)
+			handler(ctx, message)
 		}, target, item.Topic, item, header)
 		callerKeyAwaitHandoffs(t, harness.client, target, 1)
 		if answer := acks.answer(t, run.consumer, run.seq, 2); !answer.acknowledged() {
@@ -717,11 +719,18 @@ func TestCallerKeyLaterCopiesKeepTheirScope(t *testing.T) {
 			return count, count == 0
 		})
 		queued, ack := callerKeyPublishQueued(t, harness.client, target, key, false)
-		callerKeyAwaitHandoffs(t, harness.client, target, 2)
-		if answer := acks.answer(t, run.consumer, ack.Sequence, 2); !answer.acknowledged() {
-			t.Fatalf("Dispatch delivery answered %s, want acknowledgement", answer)
-		}
 		awaitDurableState(t, harness.client, run.consumer, 0, ack.Sequence)
+		testwait.Until(t, "the Dispatch delivery handler to return", func() (int64, bool) {
+			count := inFlight.Load()
+			return count, count == 0
+		})
+		testwait.Until(t, "the Dispatch sequence's acknowledgement", func() ([]ackRecord, bool) {
+			answers := acks.of(run.consumer, ack.Sequence)
+			return answers, slices.ContainsFunc(answers, ackRecord.acknowledged)
+		})
+		if count, _ := handoffs(t, harness.client, target); count != 2 {
+			t.Errorf("durable stored %d hand-offs, want two", count)
+		}
 		for _, eventID := range []string{item.EventID, queued.EventID} {
 			count := 0
 			for _, record := range recordsFor(deliveryRecords(t, harness.logs.String(), "listener agent handed off to its legion daemon"), target) {

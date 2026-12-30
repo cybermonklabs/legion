@@ -6,8 +6,10 @@
 **/coverage
 packages/contracts/schemas/dispatch-openapi.json
 packages/contracts/schemas/dispatch-openapi-v2.json
+packages/contracts/schemas/dispatch-openapi-test-hooks.json
 packages/contracts/src/dispatch-api.generated.ts
 packages/contracts/src/dispatch-api-v2.generated.ts
+packages/contracts/src/dispatch-api-test-hooks.generated.ts
 *.log
 **/.env
 **/.env.*
@@ -23,6 +25,10 @@ skills/AGENTS.md
 
 **/testdata/**
 
+packages/design/src/**/*.test.ts
+packages/design/src/**/*.test.tsx
+packages/design/src/fonts/inter/subset*
+
 packages/envoy/**/*_test.go
 packages/envoy/internal/integration/
 packages/envoy/internal/smoke/
@@ -33,8 +39,6 @@ packages/envoy/infra/*.md
 packages/envoy/infra/check-plugin-schema.sh
 packages/envoy/infra/docs/
 packages/envoy/infra/scripts/
-packages/envoy/infra/host/heldportwrapper/Dockerfile
-packages/envoy/infra/host/heldportwrapper/Dockerfile.dockerignore
 packages/envoy/infra/frontdoor-tailscale/
 packages/envoy/infra/internal/natschart/LICENSE
 packages/envoy/infra/internal/natschart/nats-2.15.1.tgz
@@ -43,6 +47,7 @@ packages/envoy/infra/aws/dispatch_bootstrap.sh.tmpl
 packages/envoy/infra/aws/rds-global-bundle.pem
 packages/envoy/infra/aws/secretsbroker_bootstrap.sql
 packages/envoy/infra/aws-provider/build.sh
+packages/envoy/infra/aws-provider/build.test.sh
 packages/envoy/infra/aws-provider/cloudmap-computed.patch
 packages/envoy/infra/aws-provider/controls.json
 packages/envoy/infra/aws-provider/pins.json

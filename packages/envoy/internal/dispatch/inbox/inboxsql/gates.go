@@ -1,7 +1,7 @@
 package inboxsql
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -33,13 +33,22 @@ func DocumentRolePredicate(alias, role string) string {
 }
 
 // AliasedVerificationRole is the same predicate for the Verification document of a query whose
-// artifacts table is aliased `a`: the issue read, the coverage read and the check resolver all join
-// it that way.
+// artifacts table is aliased `a`: the gate reads and the check resolver join it that way.
 var AliasedVerificationRole = DocumentRolePredicate("a", model.ArtifactRoleVerification)
 
 // IssueGateRoot uses the project prefix of the issue row aliased i. A parent in another
 // project does not remove the issue from its own project's gate.
 const IssueGateRoot = `(i.parent_key is null or split_part(i.parent_key, '-', 1) <> i.project_key)`
+
+// VerificationApprovalApplies uses issue i and its project p.
+const VerificationApprovalApplies = "(not " + IssueGateRoot + " or cardinality(p.gated_steps) > 0)"
+
+var VerificationApprovalSQL = docs.StandingDesignVersionSQL("(case when " + VerificationApprovalApplies + " then a.id end)")
+
+// VerificationInputVersion selects the same document input as the merge
+// checks, in queries with artifact a and a lateral VerificationApprovalSQL.
+const VerificationInputVersion = `coalesce(approved.version,
+	(select max(number) from artifact_versions where artifact_id = a.id), 0)`
 
 // gateStoredSteps is the project's stored list without the retired `decisions` step, as every
 // read of a stored list reads it (gatedStepsWithout): a list of that step alone is [spec].
@@ -101,40 +110,32 @@ var GateVersions = GateArtifactsTerms + `
 	from gate_issues i left join gate_artifacts d on d.key = i.key
 `
 
-// openApprovalAsksSelect is the select list shared by the present and historical request reads,
-// in scanOpenApprovalRequests order.
 const openApprovalAsksSelect = `
-		select a.id::text, a.author, document ->> 'artifact_id', a.approval -> 'documents', ` + WaitingOnExpression
+		select a.id::text, a.author, document ->> 'artifact_id', a.approval -> 'documents', a.turn`
 
-// OpenApprovalAsksFor reads the open approval requests naming any document in ids, an SQL array of
-// document ids, with the turn WaitingOnExpression gives each; scanOpenApprovalRequests reads its
-// rows. One row per document of each open request naming one of these documents, so a request
-// that covers a spec and its Verification document is found by either and reported on both. A
-// request is open as the Inbox picks an ask (AskOpenOf): the row's state keeps the read on the
-// indexes of open asks, and the node's decides.
+// OpenApprovalAsksFor reads the open approval requests that name a document of ids, an SQL array of
+// document ids: a row for each such document of a request, so either document finds a request that
+// covers a spec and its Verification document.
 //
-// It picks the pairs first: each open approval request and each document it names in ids, read
-// from the request's row alone in a derived table that offset 0 fences, so the node's read of the
-// open state (AskOpenOf) and the newest reply (LastReplyJoin) run for the matches only, never for
-// every open request. The row's kind and state keep the pick on the indexes of open approval
-// requests; the table answers the request's whole row (a.*) and the document under the names
-// openApprovalAsksSelect, WaitingOnExpression, LastReplyJoin and AskOpenOf read. A document is
-// compared with = any(ids), not looked up with ?| in the GIN index of the documents' ids: a generic
-// plan, which cannot see the array's length, reads that index and probes it once for every id.
-// With = any, a target id named twice repeats no row, where a join on the ids' unnest would.
-// PostgreSQL hashes a constant array; against a parameter it searches the array once for each
-// document the open requests name.
+// The requests are picked by their row alone, behind offset 0, and only those are read for the
+// node's state and the newest reply. A document is compared with = any(ids), not looked up with ?|
+// in the GIN index of the documents' ids: a generic plan, which cannot see the array's length,
+// probes that index once for every id.
 func OpenApprovalAsksFor(ids string) string {
 	return openApprovalAsksSelect + `
 		from (
-			select a.*, named.document
-			from asks a
-			cross join lateral jsonb_array_elements(a.approval -> 'documents') named(document)
-			where a.kind = 'approval' and a.state = '` + asks.StateOpen + `'
+			select picked.id, named.document
+			from ` + askrows.Judged(askrows.ID, askrows.Kind, askrows.Approval, askrows.RowOpen) + ` picked
+			cross join lateral jsonb_array_elements(picked.approval -> 'documents') named(document)
+			where picked.kind = 'approval' and picked.row_open
 			  and named.document ->> 'artifact_id' = any(` + ids + `)
 			offset 0
-		) a` + LastReplyJoin + `
-		where ` + AskOpenOf("a") + `
+		) named
+		cross join lateral (
+			select * from ` + askrows.Judged(askrows.ID, askrows.Author, askrows.Approval, askrows.Turn, askrows.Open) + ` a
+			where a.id = named.id limit 1
+		) a
+		where a.open
 	`
 }
 
@@ -151,11 +152,12 @@ func OpenApprovalAsksAtCutFor(ids string) string {
 	return openApprovalAsksSelect + `
 		from (select distinct candidate_id from (` + asof.ApprovalAsksNamingDocuments(ids) + `) matching) candidate
 		cross join lateral (
-			select a.* from asks a where a.id = ` + store.CanonicalUUID("candidate.candidate_id") + ` and a.kind = 'approval' offset 0
-		) a` + LastReplyJoin + `
+			select * from ` + askrows.Judged(askrows.ID, askrows.Kind, askrows.Author, askrows.Approval, askrows.Turn, askrows.RowOpen) + ` a
+			where a.id = ` + store.CanonicalUUID("candidate.candidate_id") + ` and a.kind = 'approval' offset 0
+		) a
 		cross join lateral jsonb_array_elements(coalesce(a.approval -> 'documents',
 			jsonb_build_array(jsonb_build_object('artifact_id', a.approval -> 'artifact_id')))) document
-		where a.state = 'open'
+		where a.row_open
 		  and document ->> 'artifact_id' = any(` + ids + `)
 	`
 }

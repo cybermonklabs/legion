@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -107,6 +106,69 @@ func TestAForgedRankCueLeavesTheRealCueItsInvalidation(t *testing.T) {
 		requireRealRankCue(t, r, event.ID, read, func() uint64 { return r.publishForeign(event) },
 			"A newer Dispatch observation changed OTHER-1.")
 	})
+
+	for _, hasAccessRow := range []bool{false, true} {
+		name := "scoped visibility event invalidates rank"
+		if !hasAccessRow {
+			name = "without the access filter the visibility event leaves rank unchanged"
+		}
+		t.Run(name, func(t *testing.T) {
+			r := newBusRig(t)
+			r.cfg.ScopedNATSIntake = true
+			r.board.rankInputs = dispatch.RankReadSet{
+				Projects: map[string]int64{r.cfg.Project: 1, "OTHER": 1},
+				Issues:   map[string]int64{"OTHER-1": 1},
+			}
+			r.boot()
+			read := waitRankCueDecision(t, r, 0, time.Time{})
+			release := r.board.holdRankReads()
+			defer release()
+			ctx := t.Context()
+			const stream = "ENVOY_NOTIFICATIONS"
+			stem := "legion-go-" + r.cfg.Project
+			if !hasAccessRow {
+				consumer, err := r.js.Consumer(ctx, stream, stem+"-project-access")
+				if err != nil {
+					t.Fatal(err)
+				}
+				cfg := consumer.CachedInfo().Config
+				cfg.FilterSubject = "notifications.dispatch.project.NOTWATCHED.project.access_changed"
+				if _, err := r.js.UpdateConsumer(ctx, stream, cfg); err != nil {
+					t.Fatal(err)
+				}
+			}
+			id := r.freshID()
+			var event map[string]any
+			if err := json.Unmarshal(r.projectUpdate(id, 2), &event); err != nil {
+				t.Fatal(err)
+			}
+			event["type"] = "project.access_changed"
+			event["payload"] = map[string]any{"project": r.cfg.Project, "change": "visibility", "visibility": "public", "rank_revision": 2}
+			raw, err := json.Marshal(event)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.board.storeEvent("", id, raw)
+			r.board.setLogHorizon(id)
+			subject := "notifications.dispatch.project." + r.cfg.Project + ".project.access_changed"
+			r.publishEnvelope(subject, dispatchEnvelope(subject, id, raw))
+			if hasAccessRow {
+				r.waitProcessedAs("dispatch", rankCueMarker(r, id))
+				state := r.rankState()
+				if state.Unread == nil || !strings.Contains(state.Unread.Reason, "rank setting of "+r.cfg.Project+".") {
+					t.Fatalf("visibility event did not invalidate the accepted rank: %+v", state)
+				}
+				return
+			}
+			barrierSubject := "notifications.dispatch.project.ELSE.project.updated"
+			barrier := r.publishEnvelope(barrierSubject, dispatchEnvelope(barrierSubject, id+1, raw))
+			testwait.Eventually(t, "the public rank durable to acknowledge the unrelated project event", func() bool {
+				consumer, err := r.js.Consumer(ctx, stream, stem+"-project")
+				return err == nil && consumer.CachedInfo().AckFloor.Stream >= barrier
+			})
+			requireRankCueAbsent(t, r, id, read)
+		})
+	}
 }
 
 func rankCueMarker(r *busRig, id int64) string {
@@ -179,7 +241,7 @@ func giveUpFutureRankCue(t *testing.T, r *busRig, seq uint64, id int64, read rec
 	defer transport.CloseIdleConnections()
 	client := dispatch.New(r.board.url, api.DaemonAPIVersion(), transport)
 	consumers, err := intake.OpenConsumers(t.Context(), r.js, r.st.Pool(), intake.ConsumerSpec{
-		Project: r.cfg.Project, Repositories: []ghrepo.Repository{ghrepo.MustParse(liveRepo)},
+		Project: r.cfg.Project,
 		AckWait: time.Second, Logger: slog.New(slog.NewJSONHandler(r.logs, nil)),
 		NakDelay: 10 * time.Millisecond, NakDelayCap: 40 * time.Millisecond,
 		GiveUpDeliveries: 3, GiveUpAfter: 300 * time.Millisecond,

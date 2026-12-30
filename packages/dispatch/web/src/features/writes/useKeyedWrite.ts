@@ -2,6 +2,7 @@ import {
   type DefaultError,
   type MutateOptions,
   type MutationFunctionContext,
+  type QueryKey,
   type UseMutateAsyncFunction,
   type UseMutateFunction,
   type UseMutationOptions,
@@ -25,7 +26,12 @@ import {
   type WriteMethod,
   type WriteRequest,
 } from "../../api/client";
-import { type EndReadHold, holdBackReads, type ReadHold } from "../../api/query-client";
+import {
+  type EndReadHold,
+  holdBackReads,
+  notingReads,
+  type ReadHold,
+} from "../../api/query-client";
 import { pressOfWrite, pressWriteOut, type WritePress } from "../../components/focus-place";
 import { newSendKey } from "../../lib/send-key";
 import {
@@ -33,7 +39,10 @@ import {
   retriesUnderItsKey,
   SendStoppedError,
   stoppedWriteNote,
+  type Unseen,
+  unseenUnderANewKey,
 } from "./keyed-write";
+import { useStableMutationOptions } from "./stable-mutation-options";
 import type { WritePick } from "./write-groups";
 import {
   endingLeftOpen,
@@ -64,7 +73,9 @@ export type KeyedWriteOptions<TData, TVariables, TContext, D = null, K = D> = Om
     context: MutationFunctionContext
   ) => unknown;
   readonly reread?: (variables: TVariables) => Promise<unknown>;
+  readonly rereads?: (variables: TVariables) => QueryKey;
   readonly keyed?: false;
+  readonly stored?: false;
   readonly subject?: (variables: TVariables) => string | undefined;
 } & SubjectWriteOptions<TData> &
   KeyedWriteMade<TData, TVariables> &
@@ -177,12 +188,21 @@ function madeNow(made: object): void {
   madeUnder.set(made, { out: pressWriteOut(press), press });
 }
 
+const landingReads = new WeakMap<MutationFunctionContext, Promise<void>[]>();
+
+function noteLanding<T>(context: MutationFunctionContext, callback: () => T): T {
+  const reads = landingReads.get(context) ?? [];
+  landingReads.set(context, reads);
+  return notingReads(context.client, reads, callback);
+}
+
 export interface KeyedPress<TVariables> {
   readonly variables: TVariables;
 }
 
 interface Press<TVariables> extends KeyedPress<TVariables> {
   readonly key: string;
+  readonly unseen: Unseen | undefined;
 }
 
 export type KeyedWriteResult<TData, TVariables, TContext> = UseMutationResult<
@@ -194,6 +214,7 @@ export type KeyedWriteResult<TData, TVariables, TContext> = UseMutationResult<
   readonly unanswered: UnansweredLanding<TVariables> | undefined;
   readonly forgetUnanswered: () => void;
   readonly retry: () => void;
+  readonly anew: (variables: TVariables, ending: Error | null | undefined) => void;
   readonly stopped: (
     wanted: (variables: TVariables) => boolean
   ) => KeyedPress<TVariables> | undefined;
@@ -309,6 +330,8 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
   refreshesUnanswered,
   request,
   reread,
+  rereads,
+  stored,
   subject,
   target,
   write,
@@ -332,10 +355,15 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
       : typeof method === "function"
         ? method(variables)
         : method;
-  const mutation = useMutation<TData | null, DefaultError, Press<TVariables>, TContext>({
+  const mutationOptions = useStableMutationOptions<
+    TData | null,
+    DefaultError,
+    Press<TVariables>,
+    TContext
+  >({
     ...options,
     mutationFn: (press) => {
-      const { key, variables } = press;
+      const { key, unseen, variables } = press;
       setUnanswered(undefined);
       const spec = {
         detail: (detail === undefined ? null : detail(variables)) as D,
@@ -352,7 +380,10 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
         presentation: "indicator",
         press: madeUnder.get(press)?.press,
         refreshesUnanswered: refreshesUnanswered?.(variables),
+        rereads: rereads?.(variables),
+        stored,
         subject: subject?.(variables),
+        unseen,
       } as const;
       const replaceStoppedRow = () => {
         const stopped = writes
@@ -396,26 +427,31 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
     networkMode: "always",
     onError:
       onError &&
-      ((error, press, result, context) => onError(error, press.variables, result, context)),
+      ((error, press, result, context) =>
+        noteLanding(context, () => onError(error, press.variables, result, context))),
     onMutate: onMutate && ((press, context) => onMutate(press.variables, context)),
     onSettled: async (data, error, press, result, context) => {
+      const mayHaveLanded =
+        error === null || endingLeftOpen({ refusal: error }, kind?.mayHaveLanded);
       try {
-        if (
-          reread !== undefined &&
-          (error === null || endingLeftOpen({ refusal: error }, kind?.mayHaveLanded))
-        ) {
-          await reread(press.variables).catch(() => undefined);
+        if (reread !== undefined && mayHaveLanded) {
+          await noteLanding(context, () => reread(press.variables)).catch(() => undefined);
         }
-        return await onSettled?.(data, error, press.variables, result, context);
+        return await noteLanding(context, () =>
+          onSettled?.(data, error, press.variables, result, context)
+        );
       } finally {
         const made = madeUnder.get(press);
         madeUnder.delete(press);
-        made?.out();
+        const reads = mayHaveLanded ? (landingReads.get(context) ?? []) : [];
+        if (reads.length === 0) made?.out();
+        else void Promise.all(reads).then(made?.out);
       }
     },
     onSuccess:
       onSuccess &&
-      ((data, press, result, context) => onSuccess(data, press.variables, result, context)),
+      ((data, press, result, context) =>
+        noteLanding(context, () => onSuccess(data, press.variables, result, context))),
     ...(holds === undefined
       ? {}
       : {
@@ -430,7 +466,9 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
             context: MutationFunctionContext
           ) => {
             try {
-              return onSuccess?.(data, press.variables, result, context);
+              return noteLanding(context, () =>
+                onSuccess?.(data, press.variables, result, context)
+              );
             } finally {
               endHold(context);
             }
@@ -442,21 +480,25 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
             context: MutationFunctionContext
           ) => {
             try {
-              return onError?.(error, press.variables, result, context);
+              return noteLanding(context, () => onError?.(error, press.variables, result, context));
             } finally {
               endHold(context, refusedByDispatch(error));
             }
           },
         }),
   });
+  const mutation = useMutation(mutationOptions);
   const { mutate: makePress, mutateAsync: makePressAsync } = mutation;
-  const newPress = useCallback((variables: TVariables): Press<TVariables> => {
-    const press = { key: newSendKey(), variables };
-    ownKeys.current.add(press.key);
-    newestMade.current = press;
-    madeNow(press);
-    return press;
-  }, []);
+  const newPress = useCallback(
+    (variables: TVariables, ending?: Error | null): Press<TVariables> => {
+      const press = { key: newSendKey(), unseen: unseenUnderANewKey(ending), variables };
+      ownKeys.current.add(press.key);
+      newestMade.current = press;
+      madeNow(press);
+      return press;
+    },
+    []
+  );
   const mutate = useCallback(
     (
       ...[variables, callbacks]: Parameters<
@@ -499,9 +541,15 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
     newest !== undefined && mutation.error instanceof SendStoppedError
       ? methodOf(newest.variables)
       : undefined;
+  const newestEnding = mutation.error;
+  const anew = useCallback(
+    (variables: TVariables, ending: Error | null | undefined) =>
+      makePress(newPress(variables, ending)),
+    [makePress, newPress]
+  );
   const retry = useCallback(() => {
-    if (newest !== undefined && !again(newest)) mutate(newest.variables);
-  }, [again, mutate, newest]);
+    if (newest !== undefined && !again(newest)) anew(newest.variables, newestEnding);
+  }, [again, anew, newest, newestEnding]);
   const owns = useCallback((key: string) => ownKeys.current.has(key), []);
   const lateKey = newest?.key;
   const subjectWrites = useSubjectWrites<TData>({
@@ -531,6 +579,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
     ...mutation,
     ...subjectWrites,
     again,
+    anew,
     forgetUnanswered,
     method: newestMethod,
     mutate,

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -86,30 +88,47 @@ func TestAStoppedSessionIsJudgedByTheScopeOfItsLastBrokerClaim(t *testing.T) {
 	})
 }
 
-func TestATakeoverFaultNamesNoHolderTheCallerMayNotSee(t *testing.T) {
+func TestTheAnswerOfARoleClaimsUnwrittenRecordNamesNoSession(t *testing.T) {
 	t.Parallel()
-	refused := takeoverUnrecordedError{previous: privOwner, err: fmt.Errorf("publish %s: %w", bus.TakeoverSubject("lead-reviewer", privOwner, "attempt1"), bus.ErrStreamFull)}
-	unanswered := takeoverUnrecordedError{previous: privOwner, err: errors.New("nothing answered the record's write")}
+	const role, claimant = "lead-reviewer", "ses_fault_claimant"
+	refused := takeoverUnrecordedError{previous: privOwner, err: fmt.Errorf("publish %s: %w", bus.TakeoverSubject(role, privOwner, "attempt1"), bus.ErrStreamFull)}
+	unanswered := takeoverUnrecordedError{previous: privOwner, err: fmt.Errorf("publish %s: nothing answered", bus.TakeoverSubject(role, privOwner, "attempt2"))}
+	contended := fmt.Errorf("%w: role %s", store.ErrRoleClaimContended, role)
+	inRole := " (role " + role + ")"
 	for _, row := range []struct {
-		name   string
-		err    error
-		named  bool
-		names  bool
-		prefix bool
+		name string
+		text string
+		want string
 	}{
-		{"a refused record of a hidden holder", refused, false, false, false},
-		{"an unanswered record of a hidden holder", unanswered, false, false, true},
-		{"a refused record of a holder the caller sees (control)", refused, true, true, false},
-		{"a contended claim (control)", fmt.Errorf("claim: %w", errors.New("contended")), false, false, false},
+		{"a refused takeover record", takeoverRefusalText(refused, role), errTakeoverUnrecorded.Error() + inRole},
+		{"an unanswered takeover record", takeoverRefusalText(unanswered, role), busUnansweredPrefix + ": " + errTakeoverUnrecorded.Error() + inRole},
+		{"a contended claim (control)", takeoverRefusalText(contended, role), contended.Error()},
+		{"an unwritten handover record", handoverRefusalText(fmt.Errorf("%w: write %s", errHandoverUnrecorded, bus.HandoverSubject(role, privOwner, claimant)), role), errHandoverUnrecorded.Error() + inRole},
+		{"a handover whose principals could not be read", handoverRefusalText(fmt.Errorf("%w: read the principal %s last registered as", errHandoverUnjudged, privOwner), role), errHandoverUnjudged.Error() + inRole},
 	} {
-		text := takeoverRefusalText(row.err, row.named)
-		if got := strings.Contains(text, privOwner); got != row.names {
-			t.Errorf("%s: the answer %q names the holder: %t, want %t", row.name, text, got, row.names)
-		}
-		if got := strings.HasPrefix(text, busUnansweredPrefix); got != row.prefix {
-			t.Errorf("%s: the answer %q opens with the unanswered prefix: %t, want %t", row.name, text, got, row.prefix)
+		if row.text != row.want {
+			t.Errorf("%s: the answer reads %q, want %q", row.name, row.text, row.want)
 		}
 	}
+}
+
+func requireClaimFaultAnswered(t *testing.T, recorder *httptest.ResponseRecorder, logs, code, text, role, previous, claimant, failure string) {
+	t.Helper()
+	if answer := requireRoleNamedAlone(t, recorder, http.StatusServiceUnavailable, text, previous, claimant); answer.Code != code {
+		t.Errorf("the claim answered the code %q, want %s", answer.Code, code)
+	}
+	for line := range strings.Lines(logs) {
+		var record struct {
+			Role     string `json:"role"`
+			Previous string `json:"previous_session_id"`
+			Claimant string `json:"session_id"`
+			Error    string `json:"error"`
+		}
+		if json.Unmarshal([]byte(line), &record) == nil && record.Role == role && record.Previous == previous && record.Claimant == claimant && strings.Contains(record.Error, failure) {
+			return
+		}
+	}
+	t.Errorf("no log line names role %s, the session %s it is taken from, the claimant %s and %q, so nobody can tell what failed:\n%s", role, previous, claimant, failure, logs)
 }
 
 func TestAHandedOffRolePublishNamesNoRecipientThePrivateRuleHides(t *testing.T) {
@@ -128,6 +147,36 @@ func TestAHandedOffRolePublishNamesNoRecipientThePrivateRuleHides(t *testing.T) 
 	unheld := &roleSend{d: rig.deps, ctx: t.Context()}
 	if got := unheld.shownRecipient(hidden); got != hidden {
 		t.Errorf("control: a send the rule does not hold names recipient %q, want %s", got, hidden)
+	}
+}
+
+// TestARoleMessageTooLargeToHandOffNamesNoSessionThePrivateRuleHides holds the publish route's 413 for
+// a role message whose hand-off to a Legion daemon does not fit: it names the stopped session only to
+// a caller whose token names that session's private project.
+func TestARoleMessageTooLargeToHandOffNamesNoSessionThePrivateRuleHides(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	const agent = "ses_handed_priv"
+	entry := legionAgentEntry(agent, "INFRA-204", "implementer")
+	withLegionAgent(t, rig.deps, entry)
+	registerScoped(t, rig.deps.known, "named:PRIV:agent@example.com", []string{"PRIV"}, agent)
+	rig.deps.handoff.client, rig.deps.delivery.logger = setupPublishTestClientOn(t, rig.url, bus.WithMaxPayloadCap(2048)), rig.harness.config.logger
+	rig.rebuildRoutes()
+	rig.makePrivate(t, "PRIV")
+	for _, caller := range []struct {
+		session, project string
+		names            bool
+	}{{"ses_handed_infra_caller", "INFRA", false}, {"ses_handed_priv_caller", "PRIV", true}} {
+		token := rig.namedToken(caller.session, caller.project)
+		requireStatus(t, rig.subscribe(t, token, caller.session), http.StatusOK, "the registration of "+caller.session)
+		body := fmt.Sprintf(`{"topic":%q,"source":"agent","source_session":%q,"message":%q}`, contracts.RoleTopicPrefix+entry.RoleToken, caller.session, strings.Repeat("m", 4096))
+		answer := rig.call(t, http.MethodPost, token, "/v1/messages/publish", body)
+		if answer.Code != http.StatusRequestEntityTooLarge || strings.Contains(answer.Body.String(), agent) != caller.names {
+			t.Errorf("%s's role message answered %d %s; want 413, and the session named: %t", caller.session, answer.Code, answer.Body.String(), caller.names)
+		}
+	}
+	if lines := linesIn(rig.harness.logs.String(), "listener's legion hand-off of a role message failed; its answer names no session", map[string]any{"level": "WARN", "holder_session_id": agent}); len(lines) != 1 {
+		t.Errorf("the listener logged %v, want one WARN line naming %s, for the answer that hides it", lines, agent)
 	}
 }
 
@@ -260,6 +309,45 @@ func TestPrivateFramesOfDispatchAnnouncementsAndListenerLanes(t *testing.T) {
 		return frame
 	}
 	dispatch := func(payload string) []byte { return dispatchOn(started, payload) }
+	producerFrame, err := os.ReadFile("../../../daemon/internal/intake/testdata/dispatch/server-started.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var producer contracts.Envelope
+	if err := json.Unmarshal(producerFrame, &producer); err != nil {
+		t.Fatal(err)
+	}
+	var producerFields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(producer.Payload), &producerFields); err != nil {
+		t.Fatal(err)
+	}
+	if producer.Topic != started || producer.Source != "dispatch" || len(producerFields) != 4 {
+		t.Fatalf("the producer fixture is not a four-field Dispatch announcement: %+v", producer)
+	}
+	for _, key := range []string{"emits", "emits_fields"} {
+		var entries []string
+		if err := json.Unmarshal(producerFields[key], &entries); err != nil || len(entries) == 0 {
+			t.Fatalf("the producer fixture's %s must be a nonempty list: %s (%v)", key, producerFields[key], err)
+		}
+	}
+	announcement := func(emits, emitsFields string) string {
+		fields := map[string]json.RawMessage{"commit": producerFields["commit"], "started_at": producerFields["started_at"]}
+		if emits != "" {
+			fields["emits"] = json.RawMessage(emits)
+		}
+		if emitsFields != "" {
+			fields["emits_fields"] = json.RawMessage(emitsFields)
+		}
+		payload, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(payload)
+	}
+	current := announcement(string(producerFields["emits"]), string(producerFields["emits_fields"]))
+	withMember := func(member string) []byte {
+		return dispatch(strings.TrimSuffix(current, "}") + "," + member + "}")
+	}
 	report := func(lane string) []byte {
 		frame, err := json.Marshal(map[string]any{"topic": bus.ExceptionTopicPrefix + lane, "source": "envoy"})
 		if err != nil {
@@ -268,14 +356,29 @@ func TestPrivateFramesOfDispatchAnnouncementsAndListenerLanes(t *testing.T) {
 		return frame
 	}
 	privLane, pubLane := contracts.RoleTopicPrefix+"PRIV.lead", contracts.RoleTopicPrefix+"PUB.lead"
-	for _, row := range []struct {
+	type row struct {
 		name    string
 		subject string
 		data    []byte
 		want    frameAction
 		reason  string
-	}{
+	}
+	rows := []row{
 		{"server.started", started, dispatch(`{"commit":"abc123","started_at":"2026-12-21T00:00:00Z"}`), framePass, ""},
+		{"the legacy fields retain arbitrary string contents", started, dispatch(`{"commit":"","started_at":"noon"}`), framePass, ""},
+		{"the current producer's four-field announcement", started, producerFrame, framePass, ""},
+		{"an escaped announcement key", started, dispatch(strings.Replace(current, `"emits":`, `"\u0065mits":`, 1)), framePass, ""},
+		{"an escaped emits_fields key", started, dispatch(strings.Replace(current, `"emits_fields":`, `"emits_field\u0073":`, 1)), framePass, ""},
+		{"future event and field names", started, dispatch(announcement(`["future.event"]`, `["future.event:future_field"]`)), framePass, ""},
+		{"nonempty emits strings need no event-name grammar", started, dispatch(announcement(`[" "]`, `[]`)), framePass, ""},
+		{"a field containing a character outside the contract's whitespace class", started, dispatch(announcement(`[]`, `["future.event:\u0085field"]`)), framePass, ""},
+		{"the current announcement on another stored subject", "notifications.dispatch.server.stopped", dispatch(current), frameDrop, withheldDispatchProjectUnread},
+		{"the current announcement with another envelope topic", started, dispatchOn("notifications.dispatch.server.stopped", current), frameDrop, withheldDispatchProjectUnread},
+		{"the current announcement on another subject and topic", "notifications.dispatch.server.stopped", dispatchOn("notifications.dispatch.server.stopped", current), frameDrop, withheldDispatchProjectUnread},
+		{"a missing commit", started, dispatch(`{"started_at":"2026-12-21T00:00:00Z","emits":[],"emits_fields":[]}`), frameDrop, withheldDispatchProjectUnread},
+		{"a commit that is no string", started, dispatch(`{"commit":1,"started_at":"2026-12-21T00:00:00Z","emits":[],"emits_fields":[]}`), frameDrop, withheldDispatchProjectUnread},
+		{"a null commit", started, dispatch(`{"commit":null,"started_at":"2026-12-21T00:00:00Z","emits":[],"emits_fields":[]}`), frameDrop, withheldDispatchProjectUnread},
+		{"a null started_at", started, dispatch(`{"commit":"abc123","started_at":null,"emits":[],"emits_fields":[]}`), frameDrop, withheldDispatchProjectUnread},
 		{"a payload naming PRIV beside the announcement's keys", started, dispatch(`{"project":"PRIV","commit":"abc123","started_at":"2026-12-21T00:00:00Z"}`), frameDrop, withheldDispatchProjectUnread},
 		{"a payload naming PRIV under PROJECT", started, dispatch(`{"PROJECT":"PRIV","commit":"abc123"}`), frameDrop, withheldDispatchProjectUnread},
 		{"a payload whose project is a number", started, dispatch(`{"project":123,"commit":"abc123"}`), frameDrop, withheldDispatchProjectUnread},
@@ -287,9 +390,63 @@ func TestPrivateFramesOfDispatchAnnouncementsAndListenerLanes(t *testing.T) {
 		{"a payload that is no JSON", started, dispatch(`not json`), frameDrop, withheldDispatchProjectUnread},
 		{"a report of a PRIV role lane", bus.ExceptionTopicPrefix + privLane, report(privLane), frameDrop, withheldPrivateProject},
 		{"a report of a PUB role lane (control)", bus.ExceptionTopicPrefix + pubLane, report(pubLane), framePass, ""},
+	}
+	for _, member := range []string{
+		`"project":"PRIV"`, `"issue_key":"PRIV-1"`, `"PROJECT":"PRIV"`, `"extra":true`,
+		`"detail":{"project":"PRIV"}`, `"emits_field":[]`, `"emitsFields":[]`,
 	} {
+		rows = append(rows, row{"an unknown member beside current fields: " + member, started, withMember(member), frameDrop, withheldDispatchProjectUnread})
+	}
+	for _, member := range []string{
+		`"commit":"other"`, `"started_at":"other"`, `"emits":[]`, `"emits_fields":[]`,
+		`"\u0063ommit":"other"`, `"COMMIT":"other"`, `"STARTED_AT":"other"`,
+		`"\u0065mits":[]`, `"EMITS":[]`, `"emit\u017f":[]`,
+		`"emits_field\u0073":[]`, `"EMITS_FIELDS":[]`, `"emits_field\u017f":[]`,
+	} {
+		rows = append(rows, row{"a colliding member beside current fields: " + member, started, withMember(member), frameDrop, withheldAmbiguousKey})
+	}
+	for _, member := range []string{`"__proto__":{"project":"PRIV"}`, `"__pro\u0074o__":{"project":"PRIV"}`} {
+		rows = append(rows, row{"a prototype member beside current fields: " + member, started, withMember(member), frameDrop, withheldPrototypeKey})
+	}
+	for _, key := range []string{"commit", "started_at", "emits", "emits_fields"} {
+		misspelt := strings.Replace(current, `"`+key+`":`, `"`+strings.ToUpper(key)+`":`, 1)
+		rows = append(rows, row{"a case-variant key without the exact " + key + " key", started, dispatch(misspelt), frameDrop, withheldDispatchProjectUnread})
+	}
+	listStates := []struct{ name, emits, fields string }{
+		{"omitted", "", ""},
+		{"null", "null", "null"},
+		{"empty", "[]", "[]"},
+		{"populated", string(producerFields["emits"]), string(producerFields["emits_fields"])},
+	}
+	for _, emits := range listStates {
+		for _, emitsFields := range listStates {
+			rows = append(rows, row{"emits " + emits.name + " and emits_fields " + emitsFields.name, started,
+				dispatch(announcement(emits.emits, emitsFields.fields)), framePass, ""})
+		}
+	}
+	for _, invalid := range []string{`"text"`, `{}`, `1`, `true`, `[null]`, `[""]`, `[1]`, `[true]`, `[{}]`, `[[]]`} {
+		rows = append(rows,
+			row{"invalid emits " + invalid, started, dispatch(announcement(invalid, string(producerFields["emits_fields"]))), frameDrop, withheldDispatchProjectUnread},
+			row{"invalid emits_fields " + invalid, started, dispatch(announcement(string(producerFields["emits"]), invalid)), frameDrop, withheldDispatchProjectUnread})
+	}
+	rows = append(rows,
+		row{"a null emits element after a string", started, dispatch(announcement(`["future.event",null]`, string(producerFields["emits_fields"]))), frameDrop, withheldDispatchProjectUnread},
+		row{"a null emits_fields element after a string", started, dispatch(announcement(string(producerFields["emits"]), `["future.event:field",null]`)), frameDrop, withheldDispatchProjectUnread})
+	malformedFields := []string{"field", "future.event:", ":field", ":", "future.event:field:extra"}
+	for _, whitespace := range "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff" {
+		malformedFields = append(malformedFields, "future."+string(whitespace)+"event:field", "future.event:"+string(whitespace)+"field")
+	}
+	for _, field := range malformedFields {
+		entries, err := json.Marshal([]string{field})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows = append(rows, row{fmt.Sprintf("a malformed emitted field %q", field), started,
+			dispatch(announcement(string(producerFields["emits"]), string(entries))), frameDrop, withheldDispatchProjectUnread})
+	}
+	for _, row := range rows {
 		got := (&sessionRelays{sessions: rig.deps.sessions, private: listedCopy("PRIV")}).privateWithholds(payloadSession, bus.SessionMessage{Subject: row.subject, Data: row.data})
-		if got.action != row.want || (row.want == frameDrop && got.reason != row.reason) {
+		if got.action != row.want || got.reason != row.reason {
 			t.Errorf("%s: action %d (%q), want %d (%q)", row.name, got.action, got.reason, row.want, row.reason)
 		}
 	}

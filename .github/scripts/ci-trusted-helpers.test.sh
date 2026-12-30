@@ -1,0 +1,243 @@
+#!/usr/bin/env bash
+set -euo pipefail
+shopt -s inherit_errexit
+
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+workflow="$script_dir/../workflows/ci.yaml"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+# shellcheck source=bazel/sh/test-lib.sh
+source "$script_dir/../../bazel/sh/test-lib.sh"
+
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.com
+export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.com
+
+origin="$work/origin"
+git init -q -b main "$origin"
+git -C "$origin" config uploadpack.allowFilter true
+git -C "$origin" config uploadpack.allowAnySHA1InWant true
+
+commit() {
+  git -C "$origin" add -A
+  git -C "$origin" commit -q -m "$1"
+  git -C "$origin" rev-parse HEAD
+}
+
+merge_of() {
+  local base=$1 head=$2 number=$3 merge
+  git -C "$origin" checkout -q --detach "$base"
+  git -C "$origin" checkout -q "$head" -- proposed.txt bazel
+  merge=$(git -C "$origin" commit-tree "$(git -C "$origin" write-tree)" -p "$base" -p "$head" -m merge)
+  git -C "$origin" update-ref "refs/pull/$number/merge" "$merge"
+  git -C "$origin" reset -q --hard
+  git -C "$origin" checkout -q main
+  printf '%s\n' "$merge"
+}
+
+for helper in .github/actions/setup-bazel/action.yml .github/actions/remote-cache-drain/action.yml \
+  bazel/stage-change-base.py bazel/test-inventory.sh .github/scripts/ci-selection-inputs.py \
+  .github/scripts/ci-required.py .github/scripts/ci-package-parts.py .github/scripts/ci-oom-kills.sh bazel/tools/test-docker.sh; do
+  mkdir -p "$origin/${helper%/*}"
+  printf 'trusted helper\n' > "$origin/$helper"
+done
+chmod +x "$origin/.github/scripts/ci-oom-kills.sh"
+cp "$script_dir/ci-merge.py" "$origin/.github/scripts/ci-merge.py"
+printf '1.0.0\n' > "$origin/.bazelversion"
+printf 'package()\n' > "$origin/bazel/BUILD.bazel"
+old_base=$(commit 'before the inventory helper')
+
+git -C "$origin" checkout -q -b proposal
+printf 'proposed source\n' > "$origin/proposed.txt"
+helperless_head=$(commit 'the proposed source')
+printf 'echo "the proposed helper ran"\n' > "$origin/bazel/check-inventory.sh"
+printf 'proposed module\n' > "$origin/bazel/size_ratchet.py"
+head=$(commit 'the proposed inventory helper')
+
+git -C "$origin" checkout -q main
+printf '2.0.0\n' > "$origin/.bazelversion"
+cat > "$origin/bazel/check-inventory.sh" <<'SH'
+echo "the trusted helper ran with the $(cat bazel/size_ratchet.py) on the $(cat proposed.txt)"
+SH
+printf 'trusted module\n' > "$origin/bazel/size_ratchet.py"
+mkdir -p "$origin/.worktrees/source"
+printf 'tracked file\n' > "$origin/.worktrees/source/proposed.txt"
+source_base=$(commit 'the inventory helper and a tracked checkout path')
+rm -r "$origin/.worktrees"
+new_base=$(commit 'no tracked checkout path')
+
+git -C "$origin" checkout -q -b elsewhere "$old_base"
+printf 'echo "a helper from outside the target ran"\n' > "$origin/bazel/check-inventory.sh"
+outside=$(commit 'never on the target branch')
+git -C "$origin" checkout -q main
+
+merge=$(merge_of "$new_base" "$head" 7)
+outside_merge=$(merge_of "$outside" "$head" 8)
+base_lacks_merge=$(merge_of "$old_base" "$head" 9)
+both_lack_merge=$(merge_of "$old_base" "$helperless_head" 10)
+source_merge=$(merge_of "$source_base" "$head" 11)
+removes_source_merge=$(git -C "$origin" commit-tree "$merge^{tree}" -p "$source_base" -p "$head" -m merge)
+git -C "$origin" update-ref refs/pull/12/merge "$removes_source_merge"
+adds_source_merge=$(git -C "$origin" commit-tree "$source_merge^{tree}" -p "$new_base" -p "$head" -m merge)
+git -C "$origin" update-ref refs/pull/13/merge "$adds_source_merge"
+
+job_steps=('Find the comparison base' 'Verify CI helper paths' 'Check test inventory against the comparison base')
+python3 -B - "$workflow" "$script_dir/../../REPO.bazel" "$work" "${job_steps[@]}" <<'PY'
+import ast
+from pathlib import Path
+import sys
+
+import yaml
+
+workflow, repo, work = map(Path, sys.argv[1:4])
+job = yaml.safe_load(workflow.read_text())["jobs"]["ci"]
+steps = job["steps"]
+
+
+def named_step(name):
+    found = [step for step in steps if step.get("name") == name]
+    if len(found) != 1:
+        sys.exit(f"ci.yaml has {len(found)} steps named {name!r}, not 1")
+    return found[0]
+
+
+checkout = named_step("Check out the pull request merge commit")
+reserve = named_step("Reserve the merge checkout directory")
+if (steps.index(reserve) >= steps.index(checkout) or reserve.get("working-directory") != "." or
+        reserve.get("if") != checkout["if"] or checkout["if"] != "github.event_name == 'pull_request'"):
+    sys.exit("Reserve the PR checkout in the workspace root before checking out the merge")
+path = checkout["with"]["path"]
+if (path != ".worktrees/source" or
+        job["defaults"]["run"]["working-directory"] != "${{ github.event_name == 'pull_request' && '.worktrees/source' || '.' }}"):
+    sys.exit("Keep the proposed checkout under .worktrees so base queries do not scan it")
+ignored = [ast.literal_eval(call.args[0]) for call in ast.walk(ast.parse(repo.read_text()))
+           if isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "ignore_directories"]
+if len(ignored) != 1 or Path(path).parts[0] not in ignored[0]:
+    sys.exit("REPO.bazel must list the merge checkout's parent in ignore_directories")
+
+(work / "reserve.sh").write_text(reserve["run"])
+for index, name in enumerate(sys.argv[4:]):
+    (work / f"step-{index}.sh").write_text(named_step(name)["run"])
+PY
+
+checkout() {
+  local directory=$1 want=$2
+  rm -rf "$directory"
+  git init -q "$directory"
+  git -C "$directory" remote add origin "file://$origin"
+  git -C "$directory" fetch -q --no-tags --depth=1 --filter=blob:none origin "$want"
+  git -C "$directory" checkout -q --detach FETCH_HEAD
+}
+
+cases=()
+run_job() {
+  local case=$1 number=$2 event_base=$3 tested=$4 root="$work/$1/root" proposed i name line status=0
+  cases+=("$case")
+  proposed=$(git -C "$origin" rev-parse "$tested^2")
+  mkdir -p "$work/$case/temp"
+  checkout "$root" "$event_base"
+  (cd "$root" && bash -e "$work/reserve.sh")
+  checkout "$root/.worktrees/source" "refs/pull/$number/merge"
+  : > "$work/$case/env"
+  for i in "${!job_steps[@]}"; do
+    name=${job_steps[i]}
+    (
+      export GITHUB_EVENT_NAME=pull_request GITHUB_REF="refs/pull/$number/merge" GITHUB_SHA="$tested"
+      export GITHUB_BASE_REF=main GITHUB_WORKSPACE="$root" GITHUB_ENV="$work/$case/env"
+      export RUNNER_TEMP="$work/$case/temp" BAZEL=/bin/false LEGION_TARGET_BAZEL=/bin/false
+      export PR_HEAD="$proposed" PR_NUMBER="$number" PR_BASE_REF=main PR_BASE="$event_base" PUSH_HEAD=
+      while IFS= read -r line; do export "${line?}"; done < "$work/$case/env"
+      cd "$root/.worktrees/source"
+      exec bash -e "$work/step-$i.sh"
+    ) >> "$work/$case/output" 2>&1 || status=$?
+    [[ "$status" == 0 ]] || break
+  done
+  printf '%s\n' "$tested" > "$work/$case/tested"
+  printf '%s\n' "$status" > "$work/$case/status"
+  printf '%s\n' "$name" > "$work/$case/last-step"
+}
+
+root_commit() { git -C "$work/$1/root" rev-parse HEAD; }
+tested_tree_kept() {
+  local changes tree="$work/$1/root/.worktrees/source"
+  changes=$(git -C "$tree" status --porcelain)
+  check "the checkout still holds the merge commit" "$(is "$(git -C "$tree" rev-parse HEAD)" "$(<"$work/$1/tested")")"
+  check "the tested tree's files and index match its commit" "$(is "$changes" '')"
+  check "the tested tree keeps its own proposed.txt" "$(is "$(<"$tree/proposed.txt")" 'proposed source')"
+}
+refused() {
+  local case=$1 reason=$2 want_root=$3
+  check "the job fails" "$(is "$([[ "$(<"$work/$case/status")" != 0 ]] && echo failed)" failed)"
+  check "it stops before the inventory check" "$(is "$(<"$work/$case/last-step")" 'Verify CI helper paths')"
+  check "it says why" "$(contains "$(<"$work/$case/output")" "$reason")"
+  check "the root holds the expected commit" "$(is "$(root_commit "$case")" "$want_root")"
+  tested_tree_kept "$case"
+}
+ran='the trusted helper ran with the trusted module on the proposed source'
+
+echo "case: the event names a base from before the helper"
+run_job stale 7 "$old_base" "$merge"
+check "the job passes" "$(is "$(<"$work/stale/status")" 0)"
+check "the tested base's helpers run on the proposed source" "$(contains "$(<"$work/stale/output")" "$ran")"
+check "the root holds the tested base" "$(is "$(root_commit stale)" "$new_base")"
+check "Bazel's version is the tested base's" "$(is "$(grep '^USE_BAZEL_VERSION=' "$work/stale/env")" USE_BAZEL_VERSION=2.0.0)"
+tested_tree_kept stale
+
+echo "case: the event names the tested base"
+run_job current 7 "$new_base" "$merge"
+check "the job passes" "$(is "$(<"$work/current/status")" 0)"
+check "the tested base's helpers run on the proposed source" "$(contains "$(<"$work/current/output")" "$ran")"
+check "the root holds the tested base" "$(is "$(root_commit current)" "$new_base")"
+
+echo "case: the merge commit's first parent is outside the target branch"
+run_job outside 8 "$new_base" "$outside_merge"
+refused outside 'outside the history of the pull request target' "$new_base"
+
+echo "case: the tested base lacks a helper that the pull request adds"
+run_job base-lacks 9 "$old_base" "$base_lacks_merge"
+refused base-lacks "::error::The tested base $old_base does not have the CI helper bazel/check-inventory.sh" "$old_base"
+
+echo "case: the tested base and the pull request both lack a helper"
+run_job both-lack 10 "$old_base" "$both_lack_merge"
+refused both-lack "::error::The tested base $old_base does not have the CI helper bazel/check-inventory.sh" "$old_base"
+
+check_reservation_refused() {
+  local result=accepted
+  (cd "$work/$1" && bash -e "$work/reserve.sh") 2>/dev/null || result=refused
+  check "$2" "$(is "$result" refused)"
+}
+
+echo "case: the event's base already owns the checkout path"
+checkout "$work/occupied" "$source_base"
+check_reservation_refused occupied "the reservation refuses an existing directory"
+check "the tracked file survives" "$(is "$(<"$work/occupied/.worktrees/source/proposed.txt")" 'tracked file')"
+mkdir "$work/linked"
+ln -s "$work/occupied" "$work/linked/.worktrees"
+check_reservation_refused linked "the reservation refuses a symlink to a directory"
+
+echo "case: the tested base tracks .worktrees"
+run_job source-tested 12 "$old_base" "$removes_source_merge"
+refused source-tested "::error::Commit $source_base tracks .worktrees" "$old_base"
+
+echo "case: the pull request adds .worktrees"
+run_job source-added 13 "$new_base" "$adds_source_merge"
+refused source-added "::error::The pull request's merge tracks .worktrees" "$new_base"
+
+echo "case: the pull request adds .worktrees, and the event names a base from before the helper"
+run_job source-added-stale 13 "$old_base" "$adds_source_merge"
+refused source-added-stale "::error::The pull request's merge tracks .worktrees" "$new_base"
+
+for case in "${cases[@]}"; do
+  check "no helper from outside the target ran ($case)" \
+    "$(is "$(grep -c -E 'the proposed helper ran|a helper from outside the target ran' "$work/$case/output" || true)" 0)"
+done
+
+if (( FAIL > 0 )); then
+  for case in "${cases[@]}"; do
+    printf -- '--- output of %s\n' "$case"
+    cat "$work/$case/output"
+    git -C "$work/$case/root/.worktrees/source" status --short
+  done
+fi
+summary "the ci job's trusted helpers"

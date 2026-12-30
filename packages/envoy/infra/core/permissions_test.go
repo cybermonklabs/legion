@@ -101,6 +101,8 @@ var listenerBasePublish = []string{
 	"$JS.API.CONSUMER.CREATE.KV_envoy_dpop_proofs.>",
 	"$JS.API.CONSUMER.DELETE.KV_envoy_dpop_proofs.>",
 	"$JS.FC.KV_envoy_dpop_proofs.>",
+	"$JS.API.STREAM.INFO.KV_envoy_privacy_answer",
+	"$JS.API.STREAM.MSG.GET.KV_envoy_privacy_answer",
 	"$JS.API.STREAM.INFO.KV_envoy_listener",
 	"$JS.API.STREAM.CREATE.KV_envoy_listener",
 	"$JS.API.STREAM.UPDATE.KV_envoy_listener",
@@ -152,12 +154,12 @@ var consumerRepairsPublish = []string{
 	"$KV.envoy_consumer_repairs.>",
 }
 
-var listenerPublish = append(slices.Concat(listenerBasePublish, mergeStatePurge, []string{"$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES"}, sessionConsumerPublish, []string{namesRead}, selectionBucketPublish, consumerRepairsPublish),
+var listenerPublish = append(slices.Concat(listenerBasePublish, mergeStatePurge, []string{"$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES"}, sessionConsumerPublish, []string{namesRead}, selectionBucketPublish, []string{"dispatch.session-access.v1"}, consumerRepairsPublish),
 	"envoy.private.direct_send.origin.*.*.*", "envoy.private.direct_send.handled.*.*.*.*.*.*")
 
-var listenerSubscribe = []string{"_INBOX.>", "notifications.role.> envoy-listener-example-host-a", "notifications.role.> envoy-roles"}
+var listenerSubscribe = []string{"_INBOX.>", "notifications.role.> envoy-listener-example-host-a", "notifications.role.> envoy-roles", "_INBOX_envoy._session_access.>", "_INBOX_envoy._privacy_answer.>"}
 
-var listenerDeny = []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>"}
+var listenerDeny = []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}
 
 var listenerSubscribeDeny = []string{"notifications.ci.>"}
 
@@ -172,7 +174,7 @@ func TestWebhookListenerHostPermissions(t *testing.T) {
 			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-ci-repairs",
 			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.listener-ci-repairs",
 			"$JS.ACK.ENVOY_NOTIFICATIONS.listener-ci-repairs.>"),
-			Deny: []string{"notifications.dispatch.>"}},
+			Deny: []string{"notifications.dispatch.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}},
 		Subscribe: core.Rules{Allow: append(append([]string{}, listenerSubscribe...), "notifications.>",
 			"$JS.EVENT.ADVISORY.STREAM.CREATED.ENVOY_CI_COPIES", "$JS.EVENT.ADVISORY.STREAM.DELETED.ENVOY_CI_COPIES"), Deny: listenerSubscribeDeny},
 	}, core.WebhookListenerHostPermissions("example-host-a"))
@@ -433,7 +435,7 @@ func TestASetIsTheCallersToChange(t *testing.T) {
 	require.Equal(t, "_INBOX.>", own.Subscribe.Allow[0])
 	webhook := core.WebhookListenerHostPermissions("example-host-a")
 	webhook.Publish.Deny[0] = "edited"
-	require.Equal(t, []string{"notifications.dispatch.>"}, core.WebhookListenerHostPermissions("example-host-a").Publish.Deny)
+	require.Equal(t, []string{"notifications.dispatch.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}, core.WebhookListenerHostPermissions("example-host-a").Publish.Deny)
 	require.Equal(t, listenerDeny, core.ListenerHostPermissions("example-host-a").Publish.Deny)
 }
 
@@ -452,6 +454,7 @@ func TestDaemonPermissions(t *testing.T) {
 		}},
 		Subscribe: core.Rules{Allow: []string{
 			"notifications.envoy.exceptions.notifications.role.>",
+			"notifications.github.repository_cache",
 			"_INBOX.>",
 		}},
 	}, core.DaemonPermissions())

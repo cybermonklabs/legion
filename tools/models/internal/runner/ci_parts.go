@@ -85,6 +85,15 @@ func (s *session) ciSample(ctx context.Context, m selection.Model, bounds manife
 		}
 		return interruptErr(ctx)
 	}
+	for _, p := range holds {
+		if p.ChecksStage("simulate") {
+			v, ok := holdRows[p.Name]
+			if !ok {
+				v = noResult("no decision for " + p.Name)
+			}
+			record(p.Name, v)
+		}
+	}
 	observed := verdict.QuintWitnesses(out, witnesses)
 	for _, p := range witnesses {
 		v := observed[p.Name]

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -97,7 +98,10 @@ func TestSeedTextStoresTreeAndReturnsCanonicalMarkdown(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "")
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 	tx, err := database.Pool.Begin(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -139,7 +143,10 @@ func TestSeedTextRollsBackWithCreatingTransaction(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "")
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 
 	tx, err := database.Pool.Begin(context.Background())
 	if err != nil {
@@ -275,7 +282,7 @@ func TestTransactionalApplySchedulesSettlementAfterCommit(t *testing.T) {
 	if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{{Op: "replace", Find: "before", With: "after"}}, model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil); err != nil {
 		t.Fatalf("apply transactional edit: %v", err)
 	}
-	if err := ledger.commit(ctx); err != nil {
+	if err := ledger.writes.Commit(ctx); err != nil {
 		t.Fatalf("commit transactional edit: %v", err)
 	}
 	service.ScheduleSettlement(artifactID)
@@ -328,7 +335,7 @@ func TestTransactionalApplyRefreshesAnchoredComment(t *testing.T) {
 	}, model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil); err != nil {
 		t.Fatalf("apply transactional edit: %v", err)
 	}
-	if err := ledger.commit(context.Background()); err != nil {
+	if err := ledger.writes.Commit(context.Background()); err != nil {
 		t.Fatalf("commit transactional edit: %v", err)
 	}
 	ledger.publish()
@@ -417,7 +424,7 @@ func TestClosedIssueTakesOnlyCommentMarksUnderWithCommentMarks(t *testing.T) {
 		if anchored, err = service.MarkQuote(ctx, artifactID, comment, "before", nil); err != nil {
 			return err
 		}
-		record := MarkRecord{Kind: "comment", By: ActorRef(actor), CreatedAt: time.Now().UTC().Format(time.RFC3339), Text: "About this."}
+		record := MarkRecord{Kind: "comment", By: MarkAuthorOf(actor), CreatedAt: time.Now().UTC().Format(time.RFC3339), Text: "About this."}
 		if err := service.ProjectMark(ctx, artifactID, comment.ID, record, actor); err != nil {
 			return err
 		}
@@ -845,7 +852,10 @@ func TestColdSnapshotCapturesFirstEditAfterWarm(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 	seedServiceText(t, service, artifactID, "before")
 	if err := service.srv.Apply(context.Background(), artifactID, func(_ *crdt.Doc, _ func(func(*crdt.Transaction))) {}); err != nil && !errors.Is(err, ygws.ErrNoChanges) {
 		t.Fatalf("warm cold document: %v", err)
@@ -902,7 +912,6 @@ func TestReplaceTextAcceptsUnchangedEmptyDocument(t *testing.T) {
 func TestAJoinedWriteWhoseTransactionChangesNothingAppendsNoUpdateAndKeepsItsSettlementMark(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	serveTwoBuilds(t, service.store)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "Context\n\n"+regionBlock)
 	settleCurrentGeneration(t, service, artifactID)
@@ -922,12 +931,11 @@ func TestAJoinedWriteWhoseTransactionChangesNothingAppendsNoUpdateAndKeepsItsSet
 		answers error
 	}{
 		{name: "an ask-state write naming the state the block holds", write: func(ctx context.Context) error {
-			_, err := service.WriteIssueAskStates(ctx, "DOC-1", withdrawn, closer, true)
-			return err
+			return service.WriteIssueAskStates(ctx, "DOC-1", withdrawn, closer, true)
 		}},
 		{name: "a rewrite whose edit changes nothing", answers: ygws.ErrNoChanges, write: func(ctx context.Context) error {
 			return service.applyLive(ctx, artifactID, closer, func(doc *crdt.Doc, _ pmdoc.ValidDocument, _ func(func(*crdt.Transaction))) error {
-				_, err := rewriteLive(doc, nil, func(*pmdoc.Node) bool { return false })
+				_, err := rewriteLive(doc, func(*pmdoc.Node) bool { return false })
 				return err
 			})
 		}},
@@ -1221,4 +1229,72 @@ func TestVersionOfBuildsTheVersionTheAccessorsMetadataDescribes(t *testing.T) {
 	if !errors.As(err, &typeErr) || err.Error() != "decode version authors: "+typeErr.Error() || !reflect.DeepEqual(version, model.Version{}) {
 		t.Errorf("VersionOf of authors that are no list = %#v, %v, want no version and the decode's error after %q", version, err, "decode version authors: ")
 	}
+}
+
+func TestTwoVersionsOfOneWriteAfterAVersionWithNoTaskRunStartsStoreNone(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	const plan = ":::plan_task{#review steps=\"tester\"}\nReview the change.\n:::\n"
+	artifactID := createDocument(t, database, plan)
+	service := newTestServiceOn(t, database)
+	tree, err := pmdoc.Parse(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	if err := joinedWrite(service, func(ctx context.Context) error {
+		ledger := ledgerFrom(ctx)
+		for range 2 {
+			if _, err := ledger.QueueVersion(ctx, artifactID, plan, []model.Actor{alice}, nil, pmdoc.DocumentSince(tree)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("write versions 2 and 3 in one write: %v", err)
+	}
+	var stored string
+	if err := database.Pool.QueryRow(context.Background(), `
+		select jsonb_object_agg(v.number, f.task_run_starts is null)::text
+		from artifact_versions v join artifact_version_forms f on f.version_id = v.id
+		where v.artifact_id = $1 and v.number > 1`, artifactID).Scan(&stored); err != nil {
+		t.Fatalf("read the stored task run starts: %v", err)
+	}
+	if want := `{"2": true, "3": true}`; stored != want {
+		t.Errorf("task run starts by version = %s, want %s: a version after one with no stored starts stores none, also when the same write queued that version", stored, want)
+	}
+}
+
+func TestPlanTaskMarkdownRefusalNamesConstructAndLine(t *testing.T) {
+	t.Parallel()
+
+	const qualified = "dispatch://EXAMPLE-1/spec#b-r-read"
+	markdown := func(reference, command string) string {
+		return "# Read the result\n\n:::plan_task{#read role=\"implementer\" serves=\"" + reference + "\"}\nRead the result.\n\n" + command + "\n:::\n"
+	}
+	for _, test := range []struct {
+		name     string
+		markdown string
+		want     []string
+	}{
+		{"bare reference", markdown("r-read", "    printf 'result'"), []string{"line 3:", `attribute "serves"`, `"r-read"`}},
+		{"indented code", markdown(qualified, "    printf 'result'"), []string{"line 6:", "indented code block", `typed block "plan_task"`}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := SeedRendering(test.markdown)
+			if !errors.Is(err, ErrInvalidMarkdown) {
+				t.Fatalf("seed rendering error = %v, want invalid Markdown", err)
+			}
+			for _, want := range test.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("seed rendering error = %q, missing %q", err, want)
+				}
+			}
+		})
+	}
+	t.Run("qualified reference and inline code", func(t *testing.T) {
+		if _, err := SeedRendering(markdown(qualified, "Run `printf 'result'`.")); err != nil {
+			t.Fatalf("seed rendering of the valid task: %v", err)
+		}
+	})
 }

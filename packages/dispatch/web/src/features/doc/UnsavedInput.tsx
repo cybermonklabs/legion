@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import {
   onUnsavedInput,
   type UnsavedEntry,
@@ -6,12 +7,9 @@ import {
 import { type ReactNode, useCallback, useSyncExternalStore } from "react";
 import { exactTimeLabel } from "../../components/list/age";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
+import { occurrenceKeys } from "../../lib/occurrence-keys";
 import { textPrimaryOnSurface } from "../../theme/classes";
-import {
-  dangerText,
-  secondaryButtonCompact,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+import { dangerText, textSecondaryOnSurface } from "../../theme/shell-classes";
 
 function UnsavedInputEntry({ entry }: { readonly entry: UnsavedEntry }): ReactNode {
   const { text } = entry;
@@ -43,9 +41,9 @@ function UnsavedInputEntry({ entry }: { readonly entry: UnsavedEntry }): ReactNo
           >
             {said}
           </p>
-          <button className={secondaryButtonCompact} onClick={() => copy(text)} type="button">
+          <Button onClick={() => copy(text)} variant="secondary-compact">
             Copy text
-          </button>
+          </Button>
         </div>
       )}
     </li>
@@ -60,6 +58,7 @@ export function UnsavedInput({ artifactId }: { readonly artifactId: string }): R
   if (entries.length === 0) {
     return null;
   }
+  const keys = occurrenceKeys(entries, ({ from }) => String(from));
   return (
     <section aria-label="Edits not saved" className="space-y-2 text-sm">
       <p className={dangerText} role="alert">
@@ -68,7 +67,7 @@ export function UnsavedInput({ artifactId }: { readonly artifactId: string }): R
       </p>
       <ul className="space-y-3">
         {entries.map((entry, index) => (
-          <UnsavedInputEntry entry={entry} key={`${entry.from}-${index}`} />
+          <UnsavedInputEntry entry={entry} key={keys[index]} />
         ))}
       </ul>
     </section>

@@ -4,7 +4,7 @@ set -euo pipefail
 usage() {
   [ -z "${1:-}" ] || echo "legacy-subjects-gate.sh: $1" >&2
   echo "usage: legacy-subjects-gate.sh --context <kube-context> --record <file> [--since <earlier record>] [--listener <machine>=<url>]... [--insecure] [--bus-alias <nats-urls>]... [--token-file <path>] [--inbox-prefix <prefix>] [--deployment <owner/repo> --new-form-commit <commit> [--dotfiles <dir>]] [--hub-statefulset <name>] [--hub-server <name>]... [--publisher <identity>=<pin key>]... [--broker <namespace>/<deployment>]" >&2
-  echo "  <kube-context> is the kubectl context of the cluster that runs the listeners and the hub bridge" >&2
+  echo "  <kube-context> is the kubectl context of the cluster that runs the listeners and the hub" >&2
   echo "  <file> is where this reading is written; it must not exist" >&2
   echo "  <earlier record> is the first reading's --record, taken at least 180 s before" >&2
   echo "  <machine>=<url> names a listener outside the cluster: its ENVOY_MACHINE_ID and its https://host[:port]" >&2
@@ -16,7 +16,7 @@ usage() {
   echo "  <owner/repo> is the deployment repository daemon-release-gate.sh reads the pins of: --clients for (a1), --listeners for (a3)" >&2
   echo "  <commit> is the full commit from which every client writes only new-form names (a1, a2, a3)" >&2
   echo "  --hub-statefulset names the hub's StatefulSet in envoy, and --hub-server a hub server outside it, each of which must answer the census (a2); the StatefulSet's auth.conf names the hub's users (a3)" >&2
-  echo "  <identity>=<pin key> maps a hub user that may publish a notification subject, by its auth.conf name or, behind an auth callout, <kind>/<machine id>, to the daemon-release-gate.sh --listeners pin it runs: envoy, envoy-cluster, dispatch or dispatch-server (a3)" >&2
+  echo "  <identity>=<pin key> maps a hub user that may publish a notification subject, by its auth.conf name or, behind an auth callout, <kind>/<machine id>, to the daemon-release-gate.sh --listeners pin it runs: envoy, envoy-cluster, dispatch, dispatch-server or, for the operator's entry, envoy-infra (a3)" >&2
   echo "  <namespace>/<deployment> is the auth service's Deployment, whose BROKER_NATS_SERVICES names the services a hub behind an auth callout admits (a3)" >&2
   exit 2
 }
@@ -522,7 +522,7 @@ fi
 readonly max_builds=40
 if [ -n "$census_name" ] && [ -s "$work/census-lines.jsonl" ]; then
   jq -r -L "$here/lib" -s 'include "legacy-subjects-gate-forms";
-    [.[] | select(.leg == "census") | .out | split("\n")[] | select(length > 0) | try fromjson catch empty
+    [.[] | select(.leg == "census") | .out | split("\n")[] | select(length > 0) | try fromjson catch empty | objects
       | .data.connections[]? | .name | build_token | strings] | unique[]' "$work/census-lines.jsonl" >"$work/builds" 2>/dev/null || : >"$work/builds"
   : >"$work/build-verdicts.jsonl"
   builds=$(wc -l <"$work/builds")

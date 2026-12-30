@@ -53,12 +53,21 @@ func TestTheKnownSessionStoresMarkerPassRunsOnItsTimerClock(t *testing.T) {
 	rig.known.mu.RUnlock()
 	rig.timers.AwaitArmedAt(t, fmt.Sprintf("the background marker tick for the unpurged markers %v", markers), rig.timers.Now().Add(kvchunk.MarkerGrace))
 	rig.timers.Advance(kvchunk.MarkerGrace)
-	testwait.Until(t, "the background marker pass to purge every due marker", func() (string, bool) {
+	testwait.Until(t, "a background marker pass to purge every due marker", func() (string, bool) {
+		rig.timers.AwaitArmedAt(t, "the next marker tick, which the pass arms as it ends,", rig.timers.Now().Add(kvchunk.MarkerGrace))
 		subjects := chunkSubjects(t, rig.conn)
 		rig.known.mu.RLock()
 		unpurged := rig.known.markers.Due(rig.clock.Now())
 		rig.known.mu.RUnlock()
-		return fmt.Sprintf("%d chunk subjects, unpurged markers %v", subjects, unpurged), subjects == chunks && len(unpurged) == 0
+		read := fmt.Sprintf("%d chunk subjects, unpurged markers %v", subjects, unpurged)
+		if subjects == chunks && len(unpurged) == 0 {
+			return read, true
+		}
+		if !rig.known.markerPurgeFailed.Swap(false) {
+			t.Fatalf("a marker pass that ended without an error left %s, want %d live chunks and no due marker", read, chunks)
+		}
+		rig.timers.Advance(kvchunk.MarkerGrace)
+		return read, false
 	})
 	requireKnownTopics(t, "the store after its background marker pass", rig.known, "ses_known_marked", kvchunktest.Topics("second", 400))
 }
@@ -131,7 +140,7 @@ func (r markerRig) traceThrough(t *testing.T) []string {
 	if err := r.conn.Publish(sentinel, nil); err != nil {
 		t.Fatalf("publish the trace sentinel: %v", err)
 	}
-	if err := r.conn.Flush(); err != nil {
+	if err := r.conn.FlushTimeout(untilGiveUp(t)); err != nil {
 		t.Fatalf("flush the trace sentinel: %v", err)
 	}
 	var log string
@@ -293,16 +302,13 @@ func TestTheChunkMarkerPassLeavesARecordsOwnMarker(t *testing.T) {
 
 func openKnownOn(t *testing.T, conn *nats.Conn, now func() time.Time, extra ...KnownSessionsOption) *KnownSessions {
 	t.Helper()
-	options := append([]KnownSessionsOption{WithKnownSessionReplicas(1), WithKnownSessionClock(now),
-		WithKnownSessionOpenWait(testwait.UntilGiveUp(t)), WithKnownSessionServeWait(testwait.UntilGiveUp(t))}, extra...)
+	options := append(append(givenUpKnownOptions(t), WithKnownSessionReplicas(1), WithKnownSessionClock(now)), extra...)
 	known, err := OpenKnownSessions(testwait.Context(t), conn, options...)
 	if err != nil {
 		t.Fatalf("open the known-session store: %v", err)
 	}
 	t.Cleanup(known.StopWatch)
-	if err := known.WaitForCacheReady(testwait.Context(t)); err != nil {
-		t.Fatalf("the known-session cache did not become ready: %v", err)
-	}
+	cacheReady(t, "the known-session store's first servable read", known)
 	return known
 }
 
@@ -557,20 +563,22 @@ func TestAKnownSessionChunkCollectionBehindTheBucketSkipsAndWarns(t *testing.T) 
 	logs := &logtest.Buffer{}
 	log := slog.New(slog.NewTextHandler(logs, nil))
 	known := newKnownSessions(conn, knownSessionsOpts{now: clock.Now, log: log})
-	kv, err := openKnownBucket(ctx, conn, 1, testwait.UntilGiveUp(t), testwait.UntilGiveUp(t))
+	opening, err := knownJetStream(conn, untilGiveUp(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	kv, err := openKnownBucket(ctx, conn, 1, opening, untilGiveUp(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	cache := &holdingCache{Cache: knownCache{known}}
 	gate := cache.holdApply(t, id)
-	known.watcher = kvwatch.New("known session store", kv, cache, kvwatch.WithLogger(log))
+	known.watcher = kvwatch.New("known session store", kv, cache, kvwatch.WithLogger(log), kvwatch.WithRequestWait(kv.DefaultWait()))
 	known.chunkBarrierWait = 20 * time.Millisecond
 	t.Cleanup(known.StopWatch)
 	defer gate.open()
 	known.watcher.Start()
-	if err := known.WaitForCacheReady(ctx); err != nil {
-		t.Fatal(err)
-	}
+	cacheReady(t, "the known-session store's first servable read", known)
 
 	record, err := json.Marshal(KnownSession{
 		SessionID: id, Topics: kvchunktest.Topics("stalled", 400), LastSeen: clock.Now().UnixMilli(),

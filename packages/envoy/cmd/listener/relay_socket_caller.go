@@ -68,3 +68,9 @@ func (s *relaySockets) release(socket *relaySocket) {
 		delete(s.callers, relayCallerKey(socket.admitted))
 	}
 }
+
+func (s *relaySockets) openCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.count
+}

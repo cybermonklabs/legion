@@ -1,0 +1,14 @@
+# nats-census-drops-account: a connection placed in an account other than $G comes back with an empty account.
+# package: ./natscensus/
+# must fail: TestTheCensusKeepsAccountsApart
+--- a/packages/envoy/natscensus/census.go
++++ b/packages/envoy/natscensus/census.go
+@@ -493,6 +493,8 @@
+ 		account := c.Account
+ 		if account == "" {
+ 			account = globalAccount
++		} else {
++			account = ""
+ 		}
+ 		p.connections = append(p.connections, Connection{Server: server, CID: c.CID, Account: account, AuthorizedUser: c.AuthorizedUser, ClientName: c.Name})
+ 	}

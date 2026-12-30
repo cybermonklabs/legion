@@ -2,6 +2,7 @@ import { TradeUnansweredError } from "@legion/cipher-client/token-errors";
 import {
   BUS_UNANSWERED_PREFIX,
   DELIVERY_DUPLICATE_WINDOW_HOURS,
+  type ENVELOPE_URGENCIES,
   type Envelope,
   EnvelopeSchema,
   type ExpectsReply,
@@ -12,9 +13,11 @@ import {
   MESSAGE_NOT_SENT_PREFIX,
   MINTED_DEDUPE_KEY_PATTERN,
   normalizeSubscriptionTopic,
+  type TranscriptSources,
 } from "@legion/contracts";
 import { holdUrlUserinfo } from "@legion/contracts/held-secrets";
 import { mayHaveReachedServer } from "@legion/contracts/http-status";
+import { lazySchema } from "@legion/contracts/lazy-schema";
 import { errorClass, requestForText } from "@legion/contracts/log-text";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import { z } from "zod";
@@ -24,8 +27,13 @@ import { bodyForText, redirectOrigin, SentTokens, type Tokens } from "./excerpt"
 import { machineID, machineLabel } from "./machine";
 import { taskSubagentOwner } from "./task-subagent-address";
 import type { TmuxPlace } from "./tmux-place";
+import { tradeFailureReason } from "./trade-failure";
 
-export { isTaskSubagentAddress, taskSubagentAddress } from "./task-subagent-address";
+export {
+  isTaskSubagentAddress,
+  taskSubagentAddress,
+  taskSubagentParts,
+} from "./task-subagent-address";
 
 const ENVOY_URL_SETTING = "the configured Envoy URL";
 
@@ -50,13 +58,21 @@ const InterestWireSchema = z.object({
   warnings: z.array(z.string()).optional(),
 });
 
-const DeliveryAnswerWireSchema = z.object({
-  mode: z.literal("consumer"),
-  subject: z.string().min(1),
-  stream_id: z.string(),
-  gap: z.boolean(),
-  consumer_start: z.number().int().nonnegative().optional(),
+const GapKeyWireSchema = z.object({
+  stream_id: z.string().min(1),
+  sequence: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
 });
+
+const DeliveryAnswerWireSchema = z
+  .object({
+    mode: z.literal("consumer"),
+    subject: z.string().min(1),
+    stream_id: z.string(),
+    gap: z.boolean(),
+    consumer_start: z.number().int().nonnegative().optional(),
+    gap_key: GapKeyWireSchema.optional(),
+  })
+  .refine((answer) => answer.gap_key === undefined || answer.gap);
 
 const StringListWireSchema = z
   .array(z.string())
@@ -65,24 +81,26 @@ const StringListWireSchema = z
 
 const RoleSetWireSchema = InterestWireSchema.extend({ warnings: StringListWireSchema });
 
-const SessionWireSchema = z.object({
-  session_id: z.string(),
-  machine_id: z.string(),
-  host: z.string().optional(),
-  machine_label: z.string().optional(),
-  dir: z.string(),
-  port: z.number().int(),
-  title: z.string(),
-  topics: StringListWireSchema,
-  roles: StringListWireSchema,
-  capabilities: StringListWireSchema,
-  self_subscribed: z.boolean(),
-  last_seen: z.number().int().optional(),
-  state: WireStateSchema,
-  plugin: z.string().optional(),
-  plugin_version: z.string().optional(),
-  delivery: z.string().optional(),
-});
+const SessionWireSchema = /* @__PURE__ */ lazySchema("SessionWireSchema", () =>
+  z.object({
+    session_id: z.string(),
+    machine_id: z.string(),
+    host: z.string().optional(),
+    machine_label: z.string().optional(),
+    dir: z.string(),
+    port: z.number().int(),
+    title: z.string(),
+    topics: StringListWireSchema,
+    roles: StringListWireSchema,
+    capabilities: StringListWireSchema,
+    self_subscribed: z.boolean(),
+    last_seen: z.number().int().optional(),
+    state: WireStateSchema,
+    plugin: z.string().optional(),
+    plugin_version: z.string().optional(),
+    delivery: z.string().optional(),
+  })
+);
 
 const RoleWireSchema = z.object({
   role: z.string(),
@@ -95,55 +113,66 @@ const RoleWireSchema = z.object({
   handed_back: z.boolean().optional(),
 });
 
-const RoleHeldWireSchema = z.object({
-  error: z.string(),
-  role: z.string(),
-  holder: z.string(),
-});
+const RoleHeldWireSchema = /* @__PURE__ */ lazySchema("RoleHeldWireSchema", () =>
+  z.object({
+    error: z.string(),
+    role: z.string(),
+    holder: z.string(),
+  })
+);
 
-const ErrorWireSchema = z.object({
-  error: z.string(),
-  code: z.string().optional(),
-  reason: z.string().optional(),
-  refused: z.array(z.string()).optional(),
-  expected: z.array(z.string()).optional(),
-  state: SessionStateSchema.optional(),
-  holder: z.string().optional(),
-  holder_state: SessionStateSchema.optional(),
-  last_seen: z.number().int().optional(),
-  claim_released: z.boolean().optional(),
-  retry_after_seconds: z.number().int().positive().optional(),
-});
+const ErrorWireSchema = /* @__PURE__ */ lazySchema("ErrorWireSchema", () =>
+  z.object({
+    error: z.string(),
+    code: z.string().optional(),
+    reason: z.string().optional(),
+    refused: z.array(z.string()).optional(),
+    expected: z.array(z.string()).optional(),
+    state: SessionStateSchema.optional(),
+    holder: z.string().optional(),
+    holder_state: SessionStateSchema.optional(),
+    last_seen: z.number().int().optional(),
+    claim_released: z.boolean().optional(),
+    retry_after_seconds: z.number().int().positive().optional(),
+  })
+);
 
-const EnvelopeResponseSchema = EnvelopeSchema.extend({
-  recipient: z.string().optional(),
-  holder: z.string().optional(),
-  holder_state: SessionStateSchema.optional(),
-  recipient_state: SessionStateSchema.optional(),
-  state: z.string().optional(),
-  last_seen: z.number().int().optional(),
-  duplicate: z.boolean().optional(),
-  recipients: z.number().int().nonnegative().optional(),
-  recipients_connected: z.number().int().nonnegative().optional(),
-});
+const EnvelopeResponseSchema = /* @__PURE__ */ lazySchema("EnvelopeResponseSchema", () =>
+  EnvelopeSchema.extend({
+    recipient: z.string().optional(),
+    holder: z.string().optional(),
+    holder_state: SessionStateSchema.optional(),
+    recipient_state: SessionStateSchema.optional(),
+    state: z.string().optional(),
+    last_seen: z.number().int().optional(),
+    duplicate: z.boolean().optional(),
+    recipients: z.number().int().nonnegative().optional(),
+    recipients_connected: z.number().int().nonnegative().optional(),
+  })
+);
 
-const PublishResponseSchema = EnvelopeResponseSchema.extend({
-  kept: z.boolean().optional(),
-  kept_reason: z.enum(["unclaimed", "holder_lapsed"]).optional(),
-  kept_until: z.number().int().optional(),
-});
+const PublishResponseSchema = /* @__PURE__ */ lazySchema("PublishResponseSchema", () =>
+  EnvelopeResponseSchema.extend({
+    kept: z.boolean().optional(),
+    kept_reason: z.enum(["unclaimed", "holder_lapsed"]).optional(),
+    kept_until: z.number().int().optional(),
+  })
+);
 
 const READS_HEADER = "Envoy-Reads";
 const READS_KEY_TAKEN = "key-taken";
+const MAYBE_STORED = "maybe_stored";
 
-const KeyTakenWireSchema = z.object({
-  event_id: z.string().min(1),
-  topic: z.string(),
-  dedupe_key: z.string(),
-  issued_at: z.number().int(),
-  duplicate: z.literal(true),
-  payload_summary: z.literal("").optional(),
-});
+const KeyTakenWireSchema = /* @__PURE__ */ lazySchema("KeyTakenWireSchema", () =>
+  z.object({
+    event_id: z.string().min(1),
+    topic: z.string(),
+    dedupe_key: z.string(),
+    issued_at: z.number().int(),
+    duplicate: z.literal(true),
+    payload_summary: z.literal("").optional(),
+  })
+);
 
 export type KeyTakenResult = {
   readonly keyTaken: {
@@ -174,6 +203,7 @@ export type EnvoyClientConfig = {
   readonly fetch: EnvoyFetch;
   readonly timeoutMs?: number;
   readonly retry?: boolean;
+  readonly retryDelayMs?: number;
   readonly retryDraw?: () => number;
   readonly credential?: RequestCredential | undefined;
   readonly stopping?: () => boolean;
@@ -203,7 +233,7 @@ export function withoutCredentialOncePerSession(
 }
 
 function unmintedText(error: unknown): string {
-  return `this machine's Envoy credential could not be minted: ${messageFor(error)}`;
+  return `this machine's Envoy credential could not be minted: ${tradeFailureReason(error)}`;
 }
 
 export type Interest = z.infer<typeof InterestWireSchema>;
@@ -224,16 +254,25 @@ export interface ResumePoint {
   readonly seq: number;
 }
 
+export type EnvoyGapKey = {
+  readonly stream_id: string;
+  readonly sequence: number;
+};
+
 export interface DeliveryRequest {
   readonly consumer: true;
   readonly epoch: string;
   readonly resume?: ResumePoint;
+  readonly confirms_gap?: boolean;
+  readonly confirmed_gap?: EnvoyGapKey;
 }
 
-const DeliveryRefusalSchema = z.object({
-  mode: z.string(),
-  reason: z.string().optional(),
-});
+const DeliveryRefusalSchema = /* @__PURE__ */ lazySchema("DeliveryRefusalSchema", () =>
+  z.object({
+    mode: z.string(),
+    reason: z.string().optional(),
+  })
+);
 
 const DELIVERY_UNREADABLE = "answered a delivery field this build cannot read";
 
@@ -377,6 +416,7 @@ export type SubscribeInput = {
   readonly clientInstanceID?: string;
   readonly registrationProof?: string;
   readonly plugin: { readonly name: string; readonly version: string };
+  readonly transcriptSources: TranscriptSources;
   readonly place?: TmuxPlace;
   readonly fenced?: () => boolean;
 };
@@ -437,7 +477,7 @@ export type HumanSourceInput = {
 export type MessageMetadataInput = {
   readonly inReplyTo?: string;
   readonly supersedes?: string;
-  readonly urgency?: "low" | "med" | "high" | "blocking";
+  readonly urgency?: (typeof ENVELOPE_URGENCIES)[number];
   readonly expectsReply?: ExpectsReply;
   readonly expiresAt?: number;
 };
@@ -472,6 +512,8 @@ export type SetRoleInput = {
   readonly soft?: boolean;
   readonly previousSessionID?: string;
   readonly clientInstanceID?: string;
+  /** Cancels this role claim's request and retries without stopping the Envoy client. */
+  readonly signal?: AbortSignal | undefined;
 };
 
 export type SetRoleResult =
@@ -700,6 +742,21 @@ export function mayHaveReachedListener(error: unknown): boolean {
   return error instanceof EnvoyUnansweredError;
 }
 
+export function lastAnswerOf(error: unknown): EnvoyApiError | undefined {
+  if (error instanceof Error && error.cause instanceof EnvoyApiError) return error.cause;
+  return error instanceof EnvoyApiError ? error : undefined;
+}
+
+type RetryEnd = "failed" | "was refused";
+
+function outlasting(earlier: unknown, retry: RetryEnd, error: unknown): unknown {
+  if (earlier instanceof Error) {
+    earlier.message += `; the retry ${retry}: ${messageFor(error)}`;
+    earlier.cause = error;
+  }
+  return earlier;
+}
+
 const handBacks = new WeakMap<EnvoyClient, (input: UnsubscribeInput) => Promise<void>>();
 
 export function stopHandBack(client: EnvoyClient): (input: UnsubscribeInput) => Promise<void> {
@@ -716,10 +773,12 @@ type RequestOptions = {
   readonly onNotSent?: () => void;
   readonly onAttempt?: () => void;
   readonly busUnansweredStands?: boolean;
+  readonly unansweredStands?: boolean;
   readonly actingSession?: string;
   readonly readsKeyTaken?: boolean;
   readonly lastWord?: boolean;
   readonly fenced?: () => boolean;
+  readonly signal?: AbortSignal | undefined;
 };
 
 type AttemptOutcome =
@@ -729,7 +788,9 @@ type AttemptOutcome =
   | { readonly notSent: unknown }
   | { readonly stopping: true };
 
-export function resolveCallTiming(config: Pick<EnvoyClientConfig, "timeoutMs" | "retry">): {
+export function resolveCallTiming(
+  config: Pick<EnvoyClientConfig, "timeoutMs" | "retry" | "retryDelayMs">
+): {
   timeoutMs: number;
   attempts: number;
   retryDelayMs: number;
@@ -737,7 +798,7 @@ export function resolveCallTiming(config: Pick<EnvoyClientConfig, "timeoutMs" | 
   return {
     timeoutMs: config.timeoutMs ?? LISTENER_CALL_TIMEOUT_MS,
     attempts: config.retry === false ? 1 : LISTENER_CALL_ATTEMPTS,
-    retryDelayMs: LISTENER_CALL_RETRY_DELAY_MS,
+    retryDelayMs: config.retryDelayMs ?? LISTENER_CALL_RETRY_DELAY_MS,
   };
 }
 
@@ -747,7 +808,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
   const retryDraw = config.retryDraw ?? Math.random;
 
   const credential = config.credential;
-  const sent = new SentTokens();
+  const sent = new SentTokens(5);
   const tokens = (): readonly string[] => sent.with(credential?.secret() ?? "");
 
   const shown = (url: string): string => requestForText(baseUrl, url, ENVOY_URL_SETTING);
@@ -782,7 +843,8 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     let response: Response;
     let unminted: unknown;
     let withoutNotice: (() => void) | undefined;
-    const deadline = AbortSignal.timeout(deadlineMs);
+    const timeout = AbortSignal.timeout(deadlineMs);
+    const deadline = init.signal ? AbortSignal.any([timeout, init.signal]) : timeout;
     const waited = credentialDeadline(deadline, deadlineMs);
     try {
       const headers = new Headers(init.headers);
@@ -809,6 +871,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
         ...init,
         headers,
         signal: deadline,
+        keepalive: false,
         redirect: "manual",
       });
     } catch (error) {
@@ -818,10 +881,10 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     }
     withoutNotice?.();
     if (unminted !== undefined && response.status === 401) {
+      // Keep the mint error out of the cause: it can quote a setting's value.
       return {
         notSent: new Error(
-          `${init.method ?? "GET"} ${shown(url)} answered ${response.status}, and ${unmintedText(unminted)}`,
-          { cause: unminted }
+          `${init.method ?? "GET"} ${shown(url)} answered ${response.status}, and ${unmintedText(unminted)}`
         ),
       };
     }
@@ -845,15 +908,21 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     const tries = options.retry === false ? 1 : attempts;
     const gated = STOP_GATE[call] === "refused";
     const refusedByStop = (): boolean =>
-      (gated && config.stopping?.() === true) || options.fenced?.() === true;
+      (gated && config.stopping?.() === true) ||
+      options.fenced?.() === true ||
+      options.signal?.aborted === true;
     let busUnanswered: EnvoyApiError | undefined;
     let sent = false;
     let unanswered = options.afterUnanswered === true;
     let lastEnd: (() => unknown) | undefined;
+    let saidMaybeStored = false;
     let reachedNothingOnly = options.afterReached !== true;
     for (let attempt = 0; attempt < tries; attempt += 1) {
       options.onAttempt?.();
       const lastAttempt = attempt + 1 >= tries;
+      const standing = options.unansweredStands === true && unanswered ? lastEnd : undefined;
+      const ended = (retry: RetryEnd, end: () => unknown): (() => unknown) =>
+        standing === undefined ? end : () => outlasting(standing(), retry, end());
       const outcome = await attemptOnce(
         url,
         init,
@@ -868,6 +937,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       }
       reachedNothingOnly &&= "reachedNothing" in outcome;
       let end: () => unknown;
+      let saysMaybeStored = "unanswered" in outcome;
       if ("unanswered" in outcome) {
         unanswered = true;
         options.onUnanswered?.();
@@ -876,14 +946,12 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       } else if ("reachedNothing" in outcome) {
         end = () => {
           options.onNotSent?.();
-          return (
-            busUnanswered ??
-            noAnswer(
-              init.method,
-              url,
-              outcome.reachedNothing,
-              unanswered ? EnvoyUnansweredError : reachedNothingOnly ? EnvoyUnreachedError : Error
-            )
+          if (busUnanswered !== undefined) return busUnanswered;
+          return noAnswer(
+            init.method,
+            url,
+            outcome.reachedNothing,
+            unanswered ? EnvoyUnansweredError : reachedNothingOnly ? EnvoyUnreachedError : Error
           );
         };
       } else if ("notSent" in outcome) {
@@ -915,7 +983,10 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
             roleClaim: call === "setRole",
           }
         );
-        if (!mayHaveReachedServer(response.status)) throw error;
+        if (!mayHaveReachedServer(response.status)) {
+          throw ended("was refused", () => error)();
+        }
+        saysMaybeStored = error.code === MAYBE_STORED;
         if (!error.notSent) {
           unanswered = true;
           options.onUnanswered?.();
@@ -924,12 +995,16 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
         if (options.busUnansweredStands === true && isBusUnanswered(error)) busUnanswered = error;
         end = () => (error.reason === undefined ? (busUnanswered ?? error) : error);
       }
-      lastEnd = end;
+      lastEnd = saysMaybeStored && !saidMaybeStored ? end : ended("failed", end);
+      saidMaybeStored ||= saysMaybeStored;
       if (!lastAttempt) {
-        await waitForRetry(Math.round(retryDelayMs / 2 + (retryDraw() * retryDelayMs) / 2));
+        await waitForRetry(
+          Math.round(retryDelayMs / 2 + (retryDraw() * retryDelayMs) / 2),
+          options.signal
+        );
         continue;
       }
-      throw end();
+      throw lastEnd();
     }
     throw new Error("Envoy request exhausted retries");
   };
@@ -945,6 +1020,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
           ...(options?.readsKeyTaken === true ? { [READS_HEADER]: READS_KEY_TAKEN } : {}),
         },
         body: JSON.stringify(body),
+        ...(options?.signal === undefined ? {} : { signal: options.signal }),
       },
       options
     );
@@ -968,6 +1044,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     ...(input.place === undefined ? {} : { tmux_place: input.place }),
     plugin: input.plugin.name,
     plugin_version: input.plugin.version,
+    transcript_sources: input.transcriptSources,
   });
 
   const removeTopics = async (
@@ -1108,9 +1185,12 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
             ...messageMetadata(input),
             ...(input.keep === undefined ? {} : { keep: input.keep }),
           },
-          input.sourceSessionID === undefined || input.sourceSessionID === ""
-            ? {}
-            : { actingSession: input.sourceSessionID, readsKeyTaken: true }
+          {
+            unansweredStands: true,
+            ...(input.sourceSessionID === undefined || input.sourceSessionID === ""
+              ? {}
+              : { actingSession: input.sourceSessionID, readsKeyTaken: true }),
+          }
         ),
         "POST",
         "/v1/messages/publish"
@@ -1184,7 +1264,10 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       let raw: string;
       try {
         if (input.retryUnansweredConditionally !== true || retryState.legacy) {
-          raw = await post("setRole", "/v1/roles/set", body, { actingSession: input.sessionID });
+          raw = await post("setRole", "/v1/roles/set", body, {
+            actingSession: input.sessionID,
+            signal: input.signal,
+          });
         } else {
           const ROUND_MS = 5_000;
           const ROUND_WAIT_MAX_MS = 2_000;
@@ -1203,6 +1286,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
                 conditioned ? { ...body, if_holder_session_id: input.sessionID } : body,
                 {
                   actingSession: input.sessionID,
+                  signal: input.signal,
                   retry: false,
                   afterUnanswered,
                   afterReached,
@@ -1226,6 +1310,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
                 conditioned = false;
                 raw = await post("setRole", "/v1/roles/set", body, {
                   actingSession: input.sessionID,
+                  signal: input.signal,
                   afterReached,
                   afterUnanswered,
                 });
@@ -1244,7 +1329,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
               }
               const left = deadline - performance.now();
               if (left <= 0) throw error;
-              await waitForRetry(Math.min(wait, left));
+              await waitForRetry(Math.min(wait, left), input.signal);
               if (performance.now() >= deadline) throw error;
               wait = Math.min(wait * 2, ROUND_WAIT_MAX_MS);
             }
@@ -1301,10 +1386,18 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
   return client;
 }
 
-function waitForRetry(delayMs: number): Promise<void> {
-  const { promise, resolve } = Promise.withResolvers<void>();
-  setTimeout(resolve, delayMs);
-  return promise;
+async function waitForRetry(delayMs: number, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
+  const { promise, resolve, reject } = Promise.withResolvers<void>();
+  const timer = setTimeout(resolve, delayMs);
+  const abort = () => reject(signal?.reason);
+  signal?.addEventListener("abort", abort, { once: true });
+  try {
+    await promise;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", abort);
+  }
 }
 
 function messageMetadata(input: MessageMetadataInput) {

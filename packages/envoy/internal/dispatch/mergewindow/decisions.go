@@ -1,9 +1,11 @@
 package mergewindow
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"log/slog"
+	"maps"
 	"slices"
 	"time"
 
@@ -76,23 +78,94 @@ func boundPeerReads(ctx context.Context, lease *pgxpool.Conn, s Snapshot, e Eval
 	return wake, nil
 }
 
-func keepPeerReadPublications(s Snapshot, e Evaluation, now time.Time) {
-	if slices.Contains(s.RequiredChecks, checknames.MergeWindowCheck) ||
-		slices.Contains(s.RequiredChecks, checknames.MergeOrderCheck) {
-		return
+type missingFacts struct {
+	JudgedAt time.Time            `json:"judged_at"`
+	Since    map[string]time.Time `json:"since"`
+}
+
+func (e *Evaluator) waitForFacts(ctx context.Context, lease *pgxpool.Conn, m *member, s Snapshot, v Evaluation, now time.Time) time.Time {
+	var stored missingFacts
+	err := lease.QueryRow(ctx, `select coalesce(missing_facts, '{}') from merge_window_passes where repo = $1`, m.repo).Scan(&stored)
+	prior := stored.Since
+	if now.Sub(stored.JudgedAt) > 2*GitHubReadBound {
+		prior = nil
 	}
-	for i := range e.Heads {
-		h := &e.Heads[i]
-		keep, pending := true, false
-		for _, v := range h.PullRequests {
-			if now.Before(v.PeerReadUntil) {
-				pending = true
-			} else {
-				keep = keep && (v.Kind == Free || v.Kind == Queued)
+	missing := missingSince(s, v, prior, now)
+	if err == nil && len(stored.Since)+len(missing) > 0 {
+		_, err = lease.Exec(ctx, `update merge_window_passes set missing_facts = $2 where repo = $1`, m.repo, missingFacts{JudgedAt: now, Since: missing})
+	}
+	wake := v.waitForFacts(s, missing, now, cmp.Or(e.FactWait, GitHubReadBound))
+	if err != nil {
+		m.log.Error("dispatch: merge window: keep the times facts are missing from", "error", err)
+		wake = sooner(wake, now.Add(time.Minute))
+	}
+	return wake
+}
+
+func missingSince(s Snapshot, v Evaluation, prior map[string]time.Time, now time.Time) map[string]time.Time {
+	missing := map[string]time.Time{}
+	var lacked []string
+	if s.Unread != "" {
+		lacked = append(lacked, s.Unread)
+	}
+	if s.Bot != nil && s.Bot.Unread != "" {
+		lacked = append(lacked, s.Bot.Unread)
+	}
+	if len(lacked) > 0 {
+		maps.Copy(missing, prior)
+	}
+	if !s.GiveWay {
+		for _, h := range v.Heads {
+			for _, p := range h.PullRequests {
+				lacked = append(lacked, p.Unread...)
 			}
 		}
-		h.keepForPeerRead = keep && pending
 	}
+	for _, fact := range lacked {
+		if since, known := prior[fact]; known {
+			missing[fact] = since
+		} else {
+			missing[fact] = now
+		}
+	}
+	return missing
+}
+
+func (v Evaluation) waitForFacts(s Snapshot, missing map[string]time.Time, now time.Time, wait time.Duration) time.Time {
+	if slices.Contains(s.RequiredChecks, checknames.MergeWindowCheck) ||
+		slices.Contains(s.RequiredChecks, checknames.MergeOrderCheck) {
+		return time.Time{}
+	}
+	var wake time.Time
+	for i := range v.Heads {
+		h := &v.Heads[i]
+		facts := h.onlyLacks()
+		if slices.ContainsFunc(facts, func(fact string) bool { return now.Sub(missing[fact]) >= wait }) {
+			continue
+		}
+		h.waitsFor = facts
+		for _, fact := range facts {
+			wake = sooner(wake, missing[fact].Add(wait))
+		}
+	}
+	return wake
+}
+
+func (h HeadVerdict) onlyLacks() []string {
+	if h.Conclusion != "failure" {
+		return nil
+	}
+	var facts []string
+	for _, p := range h.PullRequests {
+		if p.Kind == Held || len(p.confirmed) > 0 {
+			return nil
+		}
+		if p.Kind == NotJudged {
+			facts = append(facts, p.Unread...)
+		}
+	}
+	slices.Sort(facts)
+	return slices.Compact(facts)
 }
 
 func decisionsOf(s Snapshot, e Evaluation) []decision {
@@ -109,7 +182,11 @@ func decisionsOf(s Snapshot, e Evaluation) []decision {
 			}
 			d := decision{number: v.Number, head: p.Head, verdict: journalFree, mergeable: p.Mergeable,
 				holders: []HeadRef{}, peerReadUntil: v.PeerReadUntil}
-			switch v.Kind {
+			kind := v.Kind
+			if v.judgedNotJudged {
+				kind = NotJudged
+			}
+			switch kind {
 			case Held:
 				d.verdict = journalHeld
 				for _, holder := range v.Holders {

@@ -22,6 +22,8 @@ import { cancelBlockScroll, scrollBlockToTop, scrollElementToTop } from "../doc/
 import { DOCUMENT_SETTLE_MS } from "./column-limit";
 import { holdSection, type SectionHold } from "./pane-placement";
 
+export const PANE_DOCUMENT_LOADING_SELECTOR = "[data-inbox-document-loading]";
+
 export const artifactQueryOptions = (artifactId: string) =>
   queryOptions({
     queryFn: () => api.getArtifact(artifactId),
@@ -143,7 +145,11 @@ export function PaneFrame({
             />
           )}
           {}
-          <div className="pl-3" data-inbox-pane-content="" ref={content}>
+          <div
+            className={sectionBar === undefined ? "xl:pl-3" : "pl-3"}
+            data-inbox-pane-content=""
+            ref={content}
+          >
             {children}
           </div>
         </div>
@@ -260,6 +266,7 @@ function useDocumentAtBlock({
     };
   }, [blockId, item, markId, showsDocument]);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `item` is what this effect is of - it holds the placement for as long as that item is the open one - and the release below reads only refs.
   useEffect(() => {
     return () => {
       placement.current?.hold.release();
@@ -377,7 +384,9 @@ export function DocumentPane({
     }
     const drawn =
       !document.ready || artifact === undefined || user === undefined ? (
-        <LoadingSkeleton label={`Opening ${loadingName}`} />
+        <div data-inbox-document-loading="">
+          <LoadingSkeleton label={`Opening ${loadingName}`} />
+        </div>
       ) : (
         <PaneDocument
           anchoredThread={anchoredThread}

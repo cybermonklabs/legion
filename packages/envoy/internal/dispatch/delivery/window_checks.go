@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
@@ -18,10 +19,24 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type CIRecords interface {
 	Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error)
+}
+
+// readWindowCIRecord reads a head's CI record while tx, which holds the head's facts, waits. Without the record the journal
+// keeps the head's runs for good without GitHub's times, so the read has no limit but the one that ctx, the intake's
+// message, already has.
+// readErr is the read's failure, and err the transaction's.
+func readWindowCIRecord(ctx context.Context, tx pgx.Tx, log *slog.Logger, reader CIRecords, owner, repo, number, sha string) (state cistore.State, readErr, err error) {
+	err = store.AllowIdleDuring(ctx, tx, intakeMessageTimeout, func() {
+		if state, _, readErr = reader.Head(ctx, owner, repo, number, sha); readErr != nil {
+			store.ReportDeadline(ctx, log, intakeMessageTimeout, "the CI record of a head")
+		}
+	})
+	return state, readErr, err
 }
 
 type windowRunClass int
@@ -136,17 +151,6 @@ func windowCheckResults(s cistore.Summary) (failed, passed, running, strict []st
 		}
 	}
 	return failed, passed, running, strict
-}
-
-func windowStatusContexts(s cistore.Summary) []string {
-	if len(s.Statuses) == 0 {
-		return nil
-	}
-	contexts := make([]string, len(s.Statuses))
-	for index, status := range s.Statuses {
-		contexts[index] = status.Context
-	}
-	return contexts
 }
 
 func legacyWindowCheckRuns(s cistore.Summary) []mergewindow.CheckRun {
@@ -356,7 +360,7 @@ func recordLegacyWindowObservation(ctx context.Context, db windowDB, repo string
 	if head == "" {
 		return false, errors.New("window checks observation names no head")
 	}
-	tx, err := db.Begin(ctx)
+	tx, err := beginWindowWrite(ctx, db)
 	if err != nil {
 		return false, err
 	}
@@ -432,11 +436,15 @@ func recordLegacyWindowChecks(ctx context.Context, db windowDB, e windowEnvelope
 
 func decodeLegacyWindowSettlement(fields map[string]json.RawMessage) (cistore.Summary, error) {
 	var settlement cistore.Summary
-	for name, into := range map[string]any{
-		"check_runs": &settlement.CheckRuns, "check_runs_by_app": &settlement.CheckRunsByApp,
-		"generation": &settlement.Generation, "snapshot": &settlement.Snapshot,
-		"failed": &settlement.Failed, "cancelled": &settlement.Cancelled, "statuses": &settlement.Statuses,
+	for _, field := range []struct {
+		name string
+		into any
+	}{
+		{"check_runs", &settlement.CheckRuns}, {"check_runs_by_app", &settlement.CheckRunsByApp},
+		{"generation", &settlement.Generation}, {"snapshot", &settlement.Snapshot},
+		{"failed", &settlement.Failed}, {"cancelled", &settlement.Cancelled}, {"statuses", &settlement.Statuses},
 	} {
+		name, into := field.name, field.into
 		if raw, ok := fields[name]; ok {
 			if err := json.Unmarshal(raw, into); err != nil {
 				return cistore.Summary{}, fmt.Errorf("window checks settlement's %s: %w", name, err)

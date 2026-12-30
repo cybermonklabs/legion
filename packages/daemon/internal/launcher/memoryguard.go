@@ -1,6 +1,7 @@
 package launcher
 
 import (
+	"cmp"
 	"context"
 	"os"
 	"os/user"
@@ -76,7 +77,7 @@ func serveMemoryGuard(ctx context.Context, cfg Config, managers []*manager, pids
 	}
 	drain := guestSessionDrain
 	if singleRole {
-		classify = newControllerClassifier(managers[0], pids).classify
+		classify = newControllerClassifier(managers[0], pids, cfg.selfPID).classify
 		sink = func(k memoryguard.Kill) { managers[0].queueMemoryKill(k.LauncherMemoryKill) }
 		drain = controllerSessionDrain(cfg.StopGrace)
 	} else {
@@ -84,7 +85,7 @@ func serveMemoryGuard(ctx context.Context, cfg Config, managers []*manager, pids
 		for _, m := range managers {
 			byRole[m.role] = m
 		}
-		classify = newPodClassifier(cfg.RolesDir, managers, pids).classify
+		classify = newPodClassifier(cfg.RolesDir, managers, pids, cfg.selfPID).classify
 		sink = func(k memoryguard.Kill) {
 			if m := byRole[k.Role]; m != nil {
 				m.queueMemoryKill(k.LauncherMemoryKill)
@@ -94,15 +95,15 @@ func serveMemoryGuard(ctx context.Context, cfg Config, managers []*manager, pids
 	var watch, census func(context.Context)
 	if cfg.runsGuest() {
 		logf("launcher: memory guard: off reason=the pod runs in a microVM, whose own kernel stops one process")
-		watch = cfg.buildGuest(memoryguard.GuestConfig{Classify: classify, Sink: sink, Logf: logf, SessionDrain: drain}).Run
+		watch = cfg.buildGuest(memoryguard.GuestConfig{Classify: classify, Sink: sink, Logf: logf, SessionDrain: drain, Self: cfg.selfPID}).Run
 	} else {
-		guard := cfg.buildMemoryGuard(memoryguard.Config{Classify: classify, Sink: sink, Logf: logf, Start: start, IssuePod: !controllerPod})
+		guard := cfg.buildMemoryGuard(memoryguard.Config{Classify: classify, Sink: sink, Logf: logf, Start: start, IssuePod: !controllerPod, Self: cfg.selfPID})
 		for _, m := range managers {
 			m.memoryGuard = guard
 		}
 		watch = guard.Run
 		if !controllerPod {
-			census = cfg.buildCensus(memoryguard.CensusConfig{Classify: classify, Logf: logf}).Run
+			census = cfg.buildCensus(memoryguard.CensusConfig{Classify: classify, Logf: logf, Self: cfg.selfPID}).Run
 		}
 	}
 	var running sync.WaitGroup
@@ -150,7 +151,7 @@ type podClassifier struct {
 	pids                *pidGuard
 }
 
-func newPodClassifier(rolesDir string, managers []*manager, pids *pidGuard) *podClassifier {
+func newPodClassifier(rolesDir string, managers []*manager, pids *pidGuard, self int) *podClassifier {
 	exe, _ := os.Readlink("/proc/self/exe")
 	data := filepath.Join(testPGDir(rolesDir), "data")
 	paths := []string{data}
@@ -159,7 +160,7 @@ func newPodClassifier(rolesDir string, managers []*manager, pids *pidGuard) *pod
 			paths = append(paths, again)
 		}
 	}
-	classifier := &podClassifier{launcher: os.Getpid(), exe: exe, testPGData: paths, managers: managers, pids: pids}
+	classifier := &podClassifier{launcher: cmp.Or(self, os.Getpid()), exe: exe, testPGData: paths, managers: managers, pids: pids}
 	if account, err := user.LookupId(strconv.Itoa(os.Geteuid())); err == nil {
 		classifier.testPGBootstrapUser = account.Username
 	}
@@ -167,9 +168,10 @@ func newPodClassifier(rolesDir string, managers []*manager, pids *pidGuard) *pod
 }
 
 type runningRole struct {
-	pid   int
-	role  string
-	agent string
+	pid     int
+	role    string
+	agent   string
+	program bool
 }
 
 func (c *podClassifier) classify(t *memoryguard.Table) map[int]memoryguard.Class {
@@ -180,7 +182,7 @@ func (c *podClassifier) classify(t *memoryguard.Table) map[int]memoryguard.Class
 	for _, m := range c.managers {
 		m.mu.Lock()
 		if m.child != nil {
-			inits = append(inits, runningRole{pid: m.child.pid, role: m.role, agent: m.child.agent})
+			inits = append(inits, runningRole{pid: m.child.pid, role: m.role, agent: m.child.agent, program: m.child.runEnded != nil})
 		}
 		m.mu.Unlock()
 	}
@@ -204,6 +206,13 @@ func (c *podClassifier) classify(t *memoryguard.Table) map[int]memoryguard.Class
 	}
 	byInit := make(map[int]string, len(inits))
 	byNamespace := make(map[string]string, len(inits))
+	for _, pid := range trees {
+		if p, ok := t.Get(pid); ok {
+			if role := commandRole(p); role != "" {
+				byInit[pid] = role
+			}
+		}
+	}
 	var warmUps []int
 	for _, ri := range inits {
 		init, ok := t.Get(ri.pid)
@@ -216,6 +225,12 @@ func (c *podClassifier) classify(t *memoryguard.Table) map[int]memoryguard.Class
 		}
 		protected[init.PID] = true
 		session[init.PID] = true
+		if ri.program {
+			if children := t.Children(init.PID); len(children) > 0 {
+				protectAdapter(t, children[0], protected, session)
+			}
+			continue
+		}
 		shim := roleShim(t, init, c.exe)
 		if shim == nil {
 			continue
@@ -313,19 +328,19 @@ type controllerClassifier struct {
 	pids     *pidGuard
 }
 
-func newControllerClassifier(m *manager, pids *pidGuard) *controllerClassifier {
+func newControllerClassifier(m *manager, pids *pidGuard, self int) *controllerClassifier {
 	exe, _ := os.Readlink("/proc/self/exe")
-	return &controllerClassifier{launcher: os.Getpid(), exe: exe, manager: m, pids: pids}
+	return &controllerClassifier{launcher: cmp.Or(self, os.Getpid()), exe: exe, manager: m, pids: pids}
 }
 
 func (c *controllerClassifier) classify(t *memoryguard.Table) map[int]memoryguard.Class {
 	c.pids.mu.Lock()
 	trees, servers := c.pids.trees(), c.pids.servers()
 	c.pids.mu.Unlock()
-	shimPID := 0
+	childPID, program := 0, false
 	c.manager.mu.Lock()
 	if c.manager.child != nil {
-		shimPID = c.manager.child.pid
+		childPID, program = c.manager.child.pid, c.manager.child.runEnded != nil
 	}
 	c.manager.mu.Unlock()
 
@@ -333,10 +348,12 @@ func (c *controllerClassifier) classify(t *memoryguard.Table) map[int]memoryguar
 	session := map[int]bool{}
 	protectTrees(t, trees, protected)
 	protectServers(t, servers, protected)
-	if shim, ok := t.Get(shimPID); ok && isShim(c.exe, shim) {
-		protected[shim.PID] = true
-		session[shim.PID] = true
-		for _, agent := range shimOwnChildren(t, shim) {
+	if child, ok := t.Get(childPID); ok && program {
+		protectAdapter(t, child, protected, session)
+	} else if ok && isShim(c.exe, child) {
+		protected[child.PID] = true
+		session[child.PID] = true
+		for _, agent := range shimOwnChildren(t, child) {
 			session[agent.PID] = true
 			protectAgent(t, agent, protected)
 		}
@@ -390,15 +407,40 @@ func flagValue(options []string, name string) string {
 	return ""
 }
 
+func commandRole(p *memoryguard.Process) string {
+	if !slices.Contains(p.Args, "--"+OwnHomeFlag) {
+		return ""
+	}
+	return flagValue(p.Args, "--role")
+}
+
+func protectAdapter(t *memoryguard.Table, adapter *memoryguard.Process, protected, session map[int]bool) {
+	protected[adapter.PID], session[adapter.PID] = true, true
+	protectClaude(t, adapter, protected)
+}
+
+func protectClaude(t *memoryguard.Table, parent *memoryguard.Process, protected map[int]bool) {
+	for _, p := range t.Children(parent.PID) {
+		protected[p.PID] = true
+		for _, server := range t.Children(p.PID) {
+			if strings.HasSuffix(argument(server, 1), claudeMCPServerSuffix) {
+				protected[server.PID] = true
+			}
+		}
+	}
+}
+
 func protectAgent(t *memoryguard.Table, agent *memoryguard.Process, protected map[int]bool) {
 	protected[agent.PID] = true
 	if argument(agent, 1) == claudeBridgeArgument {
+		protectClaude(t, agent, protected)
+		return
+	}
+	if argument(agent, 1) == "codex-bridge" && argument(agent, 2) == "--" && argument(agent, 4) == "app-server" {
+		binary := argument(agent, 3)
 		for _, p := range t.Children(agent.PID) {
-			protected[p.PID] = true
-			for _, server := range t.Children(p.PID) {
-				if strings.HasSuffix(argument(server, 1), claudeMCPServerSuffix) {
-					protected[server.PID] = true
-				}
+			if filepath.IsAbs(binary) && p.Exe == binary && argument(p, 1) == "app-server" {
+				protected[p.PID] = true
 			}
 		}
 		return

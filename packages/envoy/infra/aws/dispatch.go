@@ -6,14 +6,17 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 
+	"github.com/distribution/reference"
 	"github.com/pulumi/pulumi-go-provider/infer"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/internal/providers"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 const dispatchType = "envoy-infra:aws:Dispatch"
@@ -25,6 +28,7 @@ type DispatchArgs struct {
 	NatsUrl                pulumi.StringInput `pulumi:"natsUrl"`
 	EnvoyUrl               pulumi.StringInput `pulumi:"envoyUrl"`
 	EnvoyApiTokenSecretArn pulumi.StringInput `pulumi:"envoyApiTokenSecretArn"`
+	OwnReplyInbox          bool               `pulumi:"ownReplyInbox,optional"`
 
 	EventStore *DispatchEventStoreArgs `pulumi:"eventStore,optional"`
 
@@ -232,9 +236,44 @@ var (
 	githubAppClientIdRe = regexp.MustCompile(`^(Iv1\.[0-9a-f]{16}|Iv23li[A-Za-z0-9]{14})$`)
 	identifierRe        = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
 	peerKeyRe           = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+	leadingMajorRe      = regexp.MustCompile(`^[0-9]+`)
 )
 
+func officialPostgresBelow17(image string) bool {
+	ref, err := reference.ParseNormalizedNamed(image)
+	if err != nil {
+		return false
+	}
+	tagged, ok := ref.(reference.Tagged)
+	if !ok {
+		return false
+	}
+	host, port, explicit := strings.Cut(strings.ToLower(reference.Domain(ref)), ":")
+	if number, err := strconv.Atoi(port); explicit && (err != nil || number != 443) {
+		return false
+	}
+	path := reference.Path(ref)
+	switch host {
+	case "docker.io", "index.docker.io", "registry-1.docker.io", "registry.hub.docker.com":
+		if path != "postgres" && path != "library/postgres" {
+			return false
+		}
+	case "public.ecr.aws":
+		if path != "docker/library/postgres" {
+			return false
+		}
+	default:
+		return false
+	}
+	major, err := strconv.Atoi(leadingMajorRe.FindString(tagged.Tag()))
+	return err == nil && major < 17
+}
+
 func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) {
+	if args.OwnReplyInbox && !natsgrant.DispatchMachineID(name) {
+		return dispatchSettings{}, core.InputErrorf("name", "name %q holds a wildcard, a space, a percent sign, a double quote, a character that does not print or a byte that is not UTF-8, makes a durable name over NATS's 255-byte limit, or is empty: "+
+			"with ownReplyInbox, Dispatch runs as the machine id <name> (ENVOY_MACHINE_ID), and a Dispatch that reads the setting refuses such an id at startup", name)
+	}
 	if err := seededPlainInput(*args); err != nil {
 		return dispatchSettings{}, err
 	}
@@ -247,6 +286,9 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 	}
 	if args.ExistingDatabaseServer != nil && args.DatabaseMasterSecretProtection != "" {
 		return dispatchSettings{}, core.InputErrorf("databaseMasterSecretProtection", "databaseMasterSecretProtection applies only to a database the component makes")
+	}
+	if officialPostgresBelow17(args.DatabaseClientImage) {
+		return dispatchSettings{}, core.InputErrorf("databaseClientImage", "databaseClientImage %q is a PostgreSQL client below 17, whose pg_restore cannot read the dumps that the backup writes: name an Alpine-based image of PostgreSQL 17 or later, such as postgres:17.12-alpine, or leave databaseClientImage unset", args.DatabaseClientImage)
 	}
 	encryptAlarmTopic, err := alarmTopicEncryption(args.AlarmTopicEncryption, args.AlarmTopicArn != nil)
 	if err != nil {
@@ -424,6 +466,9 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 	}
 	if s.databaseUser == master {
 		return dispatchSettings{}, core.InputErrorf("databaseUser", "databaseUser %q is the database server's master login, whose password the bootstrap would replace: give Dispatch a login of its own", s.databaseUser)
+	}
+	if err := core.RefuseDispatchRoleAsLogin("databaseUser", s.databaseUser); err != nil {
+		return dispatchSettings{}, err
 	}
 	if len(args.SecretAdministrators) > 0 && len(args.SecretDeployers) == 0 {
 		return dispatchSettings{}, core.InputErrorf("secretDeployers", "secretAdministrators is given without secretDeployers: each secret's policy then lets no principal that runs pulumi up read the value it writes, and the apply stops there; name that principal in secretDeployers")

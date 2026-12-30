@@ -86,6 +86,11 @@ func (m *Machine) ReleaseNames(ctx context.Context) (ReleasedNames, error) {
 	if err := m.rereadWait(); err != nil {
 		return ReleasedNames{}, err
 	}
+	if m.leaving != nil {
+		if err := m.persist(ctx); err != nil {
+			return ReleasedNames{}, m.clearRefused("release-names", err)
+		}
+	}
 	reading, cancel := m.bounded(ctx)
 	holds, err := m.deps.Store.ClaimHolds(reading, m.claim.Project, m.claim.Token)
 	cancel()
@@ -145,8 +150,12 @@ func (m *Machine) ReleaseNames(ctx context.Context) (ReleasedNames, error) {
 	}
 	if err = m.withheld(); err == nil {
 		releasing, cancel := m.bounded(ctx)
-		released.Freed, err = m.deps.Store.ReleaseHolds(releasing, c, free)
+		var over bool
+		released.Freed, over, err = m.deps.Store.ReleaseHolds(releasing, c, free)
 		cancel()
+		if err == nil {
+			m.claim.Over = over
+		}
 	}
 	for _, h := range free {
 		delete(m.heldNames, h)
@@ -158,9 +167,7 @@ func (m *Machine) ReleaseNames(ctx context.Context) (ReleasedNames, error) {
 	m.confirmWork(c.WorkAdvance)
 	m.rowState = c.State
 	m.claim.Abandoned.Released = c.Abandoned.Released
-	if len(m.owedStops()) == 0 {
-		m.settleOwedWrite(ctx, "ReleaseHolds")
-	}
+	m.settleOwedWrite(ctx, "ReleaseHolds")
 	m.recorded(ctx, nil)
 	m.log.Info("supervise: released the names of a claim's other sessions",
 		"freed", len(released.Freed), "checked", released.Checked, "abandoned", released.Abandoned)
@@ -419,53 +426,55 @@ func IsSessionHeldElsewhere(err error) bool {
 	return errors.As(err, &held)
 }
 
-func (m *Machine) mayForget(ctx context.Context, request string) error {
+func (m *Machine) mayForget(ctx context.Context, request string) (epoch uint64, err error) {
 	session := m.claim.Session
 	if session == "" {
-		return nil
+		return 0, nil
 	}
-	err := m.holdRecorded(ctx, session, m.claim.SessionFile)
-	if err == nil {
-		return nil
+	unheld := m.holdRecorded(ctx, session, m.claim.SessionFile)
+	if unheld == nil {
+		return 0, nil
 	}
 	var refusal claim.Refusal
-	if !errors.As(err, &refusal) {
-		return fmt.Errorf("%s: ask whether %s holds session %s before clearing it: %w", request, m.claim.Token, session, err)
+	if !errors.As(unheld, &refusal) {
+		return 0, fmt.Errorf("%s: ask whether %s holds session %s before clearing it: %w", request, m.claim.Token, session, unheld)
 	}
 	if m.deps.RoleHolder == nil {
-		return nil
+		return 0, nil
 	}
 	asking, cancel := context.WithTimeout(ctx, m.deps.Timeouts.RPC)
-	holder, state, lookupErr := m.deps.RoleHolder(asking, string(m.claim.Token))
+	holder, lookupErr := m.deps.RoleHolder(asking, string(m.claim.Token))
 	cancel()
 	if lookupErr != nil {
 		if refusedLookup := (*notify.RoleLookupRefused)(nil); errors.As(lookupErr, &refusedLookup) {
-			return &RefusedError{State: m.claim.State, Request: request, Err: fmt.Errorf(
+			return 0, &RefusedError{State: m.claim.State, Request: request, Err: fmt.Errorf(
 				"%s records session %s, which it does not hold (%v), and the Envoy listener refuses the lookup of which session holds its role, as it will each time it is asked, so the session is not cleared until an operator fixes what the listener refuses: %w",
-				m.claim.Token, session, err, lookupErr)}
+				m.claim.Token, session, unheld, lookupErr)}
 		}
-		return &RefusedError{State: m.claim.State, Request: request, Err: forgetWait{fmt.Errorf(
-			"%s records session %s, which it does not hold (%v), and the Envoy listener did not say which session holds its role, so clearing the session could let the role's messages reach another claim's process; try again once the listener answers: %w",
-			m.claim.Token, session, err, lookupErr)}}
+		return 0, &RefusedError{State: m.claim.State, Request: request, Err: forgetWait{fmt.Errorf(
+			"%s records session %s, which it does not hold (%v), and no answer says which session holds its role, so clearing the session could let the role's messages reach another claim's process; try again once the role's holder can be read: %w",
+			m.claim.Token, session, unheld, lookupErr)}}
 	}
-	if holder != session {
-		return nil
+	if holder.Session != session || holder.Gone {
+		if err := m.currentHolder(ctx, string(m.claim.Token), holder.Epoch); err != nil {
+			return 0, &RefusedError{State: m.claim.State, Request: request, Err: err}
+		}
+		return holder.Epoch, nil
 	}
 	whose := "the process registered under it"
 	stop := "first stop it, through the daemon (a pod or pane stopped by hand is relaunched under the same id)"
 	var held *heldElsewhereError
-	if errors.As(err, &held) && held.holder != "" && held.hold == (Hold{Kind: HoldSessionID, Name: session}) {
+	if errors.As(unheld, &held) && held.holder != "" && held.hold == (Hold{Kind: HoldSessionID, Name: session}) {
 		whose = fmt.Sprintf("the claim that holds it, %s", held.holder)
-		stop = fmt.Sprintf("first stop %s's process, through the daemon, if it runs (the operator's `legion claims suspend --claim %s`, or the `suspend` of the controller's `legion` tool; a pod or pane stopped by hand is relaunched under the same id); if %s is suspended, retired or failed, no process of it runs under %s, and the process under it may be this claim's own, which the wait below ends", held.holder, held.holder, held.holder, session)
+		stop = fmt.Sprintf("first stop %s's process, through the daemon, if it runs (the operator's `legion claims stop --claim %s`, or the `stop` of the controller's `legion` tool; a pod or pane stopped by hand is relaunched under the same id); if %s is queued or failed, no process of it runs under %s, and the process under it may be this claim's own, which the wait below ends", held.holder, held.holder, held.holder, session)
 	}
-	return &RefusedError{State: m.claim.State, Request: request, Err: forgetWait{fmt.Errorf(
-		"%s records session %s, which it does not hold (%v), and the Envoy listener names %s (%s) as the holder of its role, so with the session cleared the role's messages would reach %s: %s; then ask again once GET /v1/roles/%s answers 404 with no holder (reason unclaimed) or names another session, at most %s after that process's last registration (ten minutes with the defaults, about 65 minutes where the session bucket keeps records past the gone horizon), longer across a listener restart or a reaper read that fails",
-		m.claim.Token, session, err, session, state, whose, stop, m.claim.Token, roleFreedBound)}}
+	return 0, &RefusedError{State: m.claim.State, Request: request, Err: forgetWait{fmt.Errorf(
+		"%s records session %s, which it does not hold (%v), and %s names %s (%s) as the holder of its role, so with the session cleared the role's messages would reach %s: %s; then ask again once %s",
+		m.claim.Token, session, unheld, holder.Side, session, holder.State, whose, stop, holder.Side.Freed(string(m.claim.Token)))}}
 }
 
-const roleFreedBound = "max(min(ENVOY_SESSION_MAX_AGE, ENVOY_SESSION_GONE_HORIZON), ENVOY_SESSION_LIVE_WINDOW) + ENVOY_ROLE_CLAIM_REAP_INTERVAL"
-
-var ErrForgetWaitsForRole = errors.New("the clear of the session waits for the Envoy listener to free the claim's role")
+// ErrForgetWaitsForRole is the refusal of a clear that a later answer about the role's holder can allow.
+var ErrForgetWaitsForRole = errors.New("the clear of the session waits until the claim's role is free")
 
 type forgetWait struct{ error }
 

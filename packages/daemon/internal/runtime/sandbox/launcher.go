@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 const (
@@ -68,6 +69,7 @@ type launcherSession struct {
 	conn               net.Conn
 	write              *shimwire.Writer
 	state              shimwire.LauncherState
+	reported           shimwire.LauncherState
 	ready              chan struct{}
 	waiters            map[string]chan shimwire.Frame
 	closed             bool
@@ -119,6 +121,7 @@ func (s *launcherSession) ServeLauncher(conn net.Conn, reader *bufio.Reader, wri
 		case shimwire.LauncherState:
 			s.mu.Lock()
 			s.state = value
+			s.reported = value
 			select {
 			case <-s.ready:
 			default:
@@ -194,11 +197,18 @@ func (d *launchers) remove(token claim.Token, session *launcherSession) {
 	}
 }
 
-func (d *launchers) state(token claim.Token, podUID string) (shimwire.LauncherState, bool) {
+func (d *launchers) forPod(token claim.Token, podUID string) *launcherSession {
 	d.mu.Lock()
-	session := d.sessions[token]
-	d.mu.Unlock()
-	if session == nil || session.podUID != podUID {
+	defer d.mu.Unlock()
+	if session := d.sessions[token]; session != nil && session.podUID == podUID {
+		return session
+	}
+	return nil
+}
+
+func (d *launchers) state(token claim.Token, podUID string) (shimwire.LauncherState, bool) {
+	session := d.forPod(token, podUID)
+	if session == nil {
 		return shimwire.LauncherState{}, false
 	}
 	session.mu.Lock()
@@ -212,6 +222,34 @@ func (d *launchers) state(token claim.Token, podUID string) (shimwire.LauncherSt
 		return shimwire.LauncherState{}, false
 	}
 	return session.state, true
+}
+
+func (d *launchers) nativeScopeEnded(token claim.Token, podUID string, generation uint64, restarted bool) bool {
+	session := d.forPod(token, podUID)
+	if session == nil {
+		return false
+	}
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	// A launcher can report an exit while it still owns a child awaiting
+	// namespace cleanup. Ordinary stop replies also update the process cache.
+	// Only the launcher's own drained state proves the native generation ended.
+	state := session.reported
+	if session.closed || session.state.Child != nil || state.Child != nil {
+		return false
+	}
+	if state.LastExit != nil {
+		return state.LastExit.Generation == generation
+	}
+	if !restarted || session.state.LastExit != nil {
+		return false
+	}
+	select {
+	case <-session.ready:
+		return true
+	default:
+		return false
+	}
 }
 
 func (d *launchers) resumesBySession(token claim.Token, podUID string) bool {
@@ -260,7 +298,7 @@ func (d *launchers) podLaunchers(issue, podUID string) (reader *launcherSession,
 
 var _ runtime.PodWorkspaceReader = (*Runtime)(nil)
 
-func (r *Runtime) PodWorkspaceWork(ctx context.Context, issue string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
+func (r *Runtime) PodWorkspaceWork(ctx context.Context, issue string, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	pod, read := r.IssuePod(issue)
 	switch {
 	case !read:
@@ -268,25 +306,25 @@ func (r *Runtime) PodWorkspaceWork(ctx context.Context, issue string, allHeads b
 	case pod == "":
 		return runtime.WorkspaceWork{}, fmt.Errorf("read %s's workspace: the runtime holds no pod of the issue", issue)
 	}
-	return r.launcherWorkspaceWork(ctx, issue, pod, allHeads, mergedHeads)
+	return r.launcherWorkspaceWork(ctx, issue, pod, mergedHeads)
 }
 
-func (r *Runtime) launcherWorkspaceWork(ctx context.Context, issue, pod string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
-	work, err := r.launcherWorkspaceRead(ctx, issue, pod, allHeads, mergedHeads)
+func (r *Runtime) launcherWorkspaceWork(ctx context.Context, issue, pod string, mergedHeads []string) (runtime.WorkspaceWork, error) {
+	work, err := r.launcherWorkspaceRead(ctx, issue, pod, mergedHeads)
 	if err != nil {
 		return work, err
 	}
 	return r.leaveOutOriginHeld(ctx, issue, mergedHeads, work, func(heads []string) (runtime.WorkspaceWork, error) {
-		return r.launcherWorkspaceRead(ctx, issue, pod, allHeads, heads)
+		return r.launcherWorkspaceRead(ctx, issue, pod, heads)
 	}), nil
 }
 
-func (r *Runtime) launcherWorkspaceRead(ctx context.Context, issue, pod string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
+func (r *Runtime) launcherWorkspaceRead(ctx context.Context, issue, pod string, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	session, silent := r.launchers.podLaunchers(issue, pod)
 	if session == nil {
 		return runtime.WorkspaceWork{PodUID: pod}, noLauncherRead(issue, pod, silent, nil, nil)
 	}
-	return r.launcherRead(ctx, issue, pod, session, allHeads, mergedHeads)
+	return r.launcherRead(ctx, issue, pod, session, false, mergedHeads)
 }
 
 func noLauncherRead(issue, pod string, silent []claim.Token, shims []string, unasked []claim.Token) error {
@@ -331,7 +369,7 @@ func (r *Runtime) launcherRead(ctx context.Context, issue, pod string, session *
 		return none, fmt.Errorf("read %s's workspace through launcher %s: answered by a %s frame", issue, session.token, answer.FrameType())
 	}
 	if result.OK && allHeads && !result.AllHeads {
-		return none, fmt.Errorf("read %s's workspace through launcher %s: the launcher did not make the all-head read a disk a pause holds needs: its reply did not affirm it (a launcher older than that read reads only the work under working copies and bookmarks)", issue, session.token)
+		return none, fmt.Errorf("read %s's workspace through launcher %s: the launcher answered clean without counting side heads and did not make the all-head read asked in its place: its reply did not affirm it (a launcher older than that read reads only the work under working copies and bookmarks)", issue, session.token)
 	}
 	work, refused, err := runtime.WorkspaceWorkOf(result)
 	switch {
@@ -478,9 +516,6 @@ func (e startRefusal) Unwrap() error {
 }
 
 func (d *launchers) start(ctx context.Context, token claim.Token, session *launcherSession, command shimwire.LauncherStart) error {
-	if d.beforeStart != nil {
-		d.beforeStart(ctx, token)
-	}
 	answer, _, err := d.requestSession(ctx, session, command, command.ID)
 	if err != nil {
 		return err
@@ -656,11 +691,14 @@ func (d *launchers) stop(ctx context.Context, token claim.Token, podUID string, 
 	if !result.OK {
 		return fmt.Errorf("launcher %s stop generation %d: %s", token, command.Generation, result.Error)
 	}
+	if command.ProveScope && !result.ScopeEnded {
+		return fmt.Errorf("launcher %s did not prove the process scope of generation %d ended", token, command.Generation)
+	}
 	if session != nil {
 		session.mu.Lock()
 		if child := session.state.Child; child != nil && child.Generation == command.Generation {
 			session.state.Child = nil
-			session.state.LastExit = &shimwire.LauncherExit{Generation: command.Generation}
+			session.state.LastExit = &shimwire.LauncherExit{Generation: command.Generation, ScopeEnded: result.ScopeEnded}
 		}
 		session.mu.Unlock()
 	}
@@ -753,15 +791,33 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 	}
 	_, values := r.launchEnvironment(l)
 	values = append(values, bootTokenKey+"_FILE="+dir+"/"+bootTokenKey)
-	if r.captureSessionEvidence && !l.runsClaude() {
+	if l.spec.TaskPodUID != "" && l.spec.TaskRepositoryCredential != nil {
+		values = append(values,
+			workspace.TaskRepositoryVariable+"="+l.spec.Repository.String(),
+			workspace.TaskDefaultBranchVariable+"="+l.spec.DefaultBranch)
+	}
+	if r.captureSessionEvidence && l.runsOMP() {
 		shim = append(shim, "--"+shimwire.SessionEvidenceFlag, l.omp.session)
 	}
 	files := maps.Clone(l.secrets)
 	if files == nil {
 		files = map[string]string{}
 	}
+	if l.spec.TaskPodUID != "" && l.spec.TaskRepositoryCredential != nil && len(r.gitCA) != 0 {
+		files[workspace.GitOriginCASecret] = string(r.gitCA)
+		values = append(values, workspace.GitOriginCAFileVariable+"="+dir+"/"+workspace.GitOriginCASecret)
+	}
 	files[bootTokenKey] = l.spec.BootToken
 	files[runtime.SystemPromptFile] = l.prompt
+	if l.spec.UsesOMPWorkerSettings() {
+		name := runtime.OMPWorkerSettingsFile
+		files[name] = runtime.OMPWorkerSettingsYAML
+		overlays := dir + "/" + name
+		if configured := shimwire.EnvValue(values, settingsOverlays); configured != "" {
+			overlays = configured + ":" + overlays
+		}
+		values = append(shimwire.WithoutEnv(values, settingsOverlays), settingsOverlays+"="+overlays)
+	}
 	if l.promptArms != "" {
 		name := runtime.SystemPromptFile + runtime.SystemPromptArmsSuffix
 		files[name] = l.promptArms
@@ -777,15 +833,22 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 	agentArgv := startArgv(stateHome, l.spec.Generation, l.spec.Plugins, claudeDir, r.setup,
 		agent, installLockWait(r.bootTimeout, r.registrationIntervals))
 	command := shimwire.LauncherStart{
-		ID: "start-" + fmt.Sprint(l.spec.Generation), Generation: l.spec.Generation,
-		Argv: append(shim, append([]string{"--"}, agentArgv...)...), Env: values, Files: files,
-		ResumeFile: l.spec.ResumeSessionFile, GitHubCredential: l.gitHubCredential,
+		ID: "start-" + fmt.Sprint(l.spec.Generation), Generation: l.spec.Generation, Claim: string(l.spec.Claim),
+		TaskScope: l.spec.TaskScope,
+		Argv:      append(shim, append([]string{"--"}, agentArgv...)...), Env: values, Files: files,
+		GitHubCredential: l.gitHubCredential,
 	}
-	if !l.spec.ResumeByAgent {
-		command.ResumeSession = l.spec.ResumeSession
+	if !l.runsCodex() {
+		command.ResumeFile = l.spec.ResumeSessionFile
+		if !l.spec.ResumeByAgent {
+			command.ResumeSession = l.spec.ResumeSession
+		}
 	}
-	if !l.runsClaude() {
+	if l.runsOMP() {
 		command.AgentExecutable = agent[0]
+		if command.ResumeFile != "" {
+			command.ResumeSessionID = l.spec.ResumeSessionID
+		}
 	}
 	return command
 }

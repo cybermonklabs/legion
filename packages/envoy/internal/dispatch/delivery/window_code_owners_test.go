@@ -1,9 +1,11 @@
 package delivery
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"reflect"
@@ -48,9 +50,34 @@ type codeOwnersGitHub struct {
 	changed           map[int]int
 	noCommit          bool
 	base              string
+	comparison        string
+	lostCommits       bool
+	comparisons       []string
 	slow              func()
 	slowFiles         func(number int)
 	slowQuery         func(repo, query string)
+	withoutRateLedger bool
+}
+
+func answerWindowComparison(t *testing.T, w http.ResponseWriter, status string) {
+	t.Helper()
+	switch status {
+	case "":
+		status = "behind"
+	case "gone":
+		w.WriteHeader(http.StatusNotFound)
+		mustEncode(t, w, map[string]any{"message": "Not Found"})
+		return
+	case "unrelated":
+		w.WriteHeader(http.StatusNotFound)
+		mustEncode(t, w, map[string]any{"message": "No common ancestor between base-2 and base."})
+		return
+	case "refused":
+		w.WriteHeader(http.StatusBadGateway)
+		mustEncode(t, w, map[string]any{"message": "Server Error"})
+		return
+	}
+	mustEncode(t, w, map[string]any{"status": status})
 }
 
 func codeOwnersRule(parameters map[string]any) map[string]any {
@@ -81,6 +108,11 @@ func newCodeOwnersReconcileOf(t *testing.T, g *codeOwnersGitHub, repos ...string
 		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 			t.Error(err)
 		}
+		selection := windowFixtureQuery(t, w, body.Query)
+		if selection == nil {
+			return
+		}
+		repositoryFields := selection.at("repository")
 		g.mu.Lock()
 		slowQuery := g.slowQuery
 		g.mu.Unlock()
@@ -93,19 +125,15 @@ func newCodeOwnersReconcileOf(t *testing.T, g *codeOwnersGitHub, repos ...string
 		if base == "" {
 			base = "base"
 		}
-		data := map[string]any{"rateLimit": map[string]any{"cost": 1, "remaining": 4999}}
+		data := selection.projectObject(map[string]any{"rateLimit": map[string]any{"cost": 1, "remaining": 4999}}, nil)
 		switch nameWithOwner := fmt.Sprintf("%v/%v", body.Variables["owner"], body.Variables["name"]); {
 		case strings.Contains(body.Query, "mergeQueue"):
-			data["repository"] = map[string]any{"nameWithOwner": nameWithOwner,
+			data["repository"] = repositoryFields.projectObject(map[string]any{"nameWithOwner": nameWithOwner,
 				"defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": base}},
-				"mergeQueue":       map[string]any{"entries": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}}}}
+				"mergeQueue":       map[string]any{"entries": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}}}}, nil)
 		case strings.Contains(body.Query, "pullRequests(states:OPEN"):
-			nodes := make([]any, len(g.pulls))
-			for i, p := range g.pulls {
-				nodes[i] = p
-			}
-			data["repository"] = map[string]any{"nameWithOwner": nameWithOwner,
-				"pullRequests": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": nodes}}
+			data["repository"] = repositoryFields.projectObject(map[string]any{"nameWithOwner": nameWithOwner,
+				"pullRequests": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": g.pulls}}, nil)
 		case strings.Contains(body.Query, "object(expression:"):
 			g.codeOwnersReads++
 			if g.codeOwnersRefused {
@@ -138,16 +166,29 @@ func newCodeOwnersReconcileOf(t *testing.T, g *codeOwnersGitHub, repos ...string
 					repository[name] = nil
 				}
 			}
+			for alias, fixture := range repository {
+				field := repositoryFields.field(alias)
+				if field.name == "object" {
+					repository[alias] = field.children.project(fixture, nil)
+				} else {
+					delete(repository, alias)
+				}
+			}
 			data["repository"] = repository
 		case strings.Contains(body.Query, "team(slug:"):
 			t.Errorf("the window read a team's members: %s", body.Query)
 		case strings.Contains(body.Query, "pullRequest(number:$n0)"):
-			repository := map[string]any{"nameWithOwner": nameWithOwner}
+			repository := repositoryFields.projectObject(map[string]any{"nameWithOwner": nameWithOwner}, nil)
 			for i, n := range windowAliasNumbers(body.Variables) {
-				repository[fmt.Sprintf("p%d", i)] = nil
+				alias := fmt.Sprintf("p%d", i)
+				field := repositoryFields.field(alias)
+				if field.name != "pullRequest" {
+					continue
+				}
+				repository[alias] = nil
 				for _, pull := range g.pulls {
 					if pull["number"] == n {
-						repository[fmt.Sprintf("p%d", i)] = windowWritersPull(body.Query, pull, nil)
+						repository[alias] = field.children.projectObject(pull, nil)
 					}
 				}
 			}
@@ -156,6 +197,22 @@ func newCodeOwnersReconcileOf(t *testing.T, g *codeOwnersGitHub, repos ...string
 			t.Errorf("the pass sent a query the fake does not answer: %s", body.Query)
 		}
 		mustEncode(t, w, map[string]any{"data": data})
+	})
+	fake.handle("GET /repos/{owner}/{repo}/compare/{basehead}", func(w http.ResponseWriter, req *http.Request) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		g.comparisons = append(g.comparisons, req.PathValue("basehead"))
+		answerWindowComparison(t, w, g.comparison)
+	})
+	fake.handle("GET /repos/{owner}/{repo}/commits/{sha}", func(w http.ResponseWriter, req *http.Request) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if g.lostCommits {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			mustEncode(t, w, map[string]any{"message": "No commit found for SHA: " + req.PathValue("sha")})
+			return
+		}
+		_, _ = io.WriteString(w, req.PathValue("sha"))
 	})
 	fake.handle("GET /repos/{owner}/{repo}/rules/branches/main", func(w http.ResponseWriter, req *http.Request) {
 		g.mu.Lock()
@@ -265,9 +322,11 @@ func newCodeOwnersReconcileOf(t *testing.T, g *codeOwnersGitHub, repos ...string
 		w.WriteHeader(http.StatusNotFound)
 		mustEncode(t, w, map[string]any{"message": "Not Found"})
 	})
-	client := newAppClient(t, githubtest.Spec{Handle: fake.mux.ServeHTTP},
-		githubapp.WithLimits(ratelimit.New(pool)),
-		githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
+	options := []githubapp.Option{githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t))}
+	if !g.withoutRateLedger {
+		options = append(options, githubapp.WithLimits(ratelimit.New(pool)))
+	}
+	client := newAppClient(t, githubtest.Spec{Handle: fake.mux.ServeHTTP}, options...)
 	r := NewWindowReconcile(pool, client, &windowTestCI{}, repos, nil)
 	r.clock = clocktest.New(windowTestStart)
 	return r
@@ -543,8 +602,17 @@ func TestAPassFileReadWakesTheEvaluatorThoughItsEndCutsTheReads(t *testing.T) {
 		t.Fatalf("the pass with every list refused failed: %v", err)
 	}
 	requireSlowFilesRead(t, r, "the pass with every list refused", "acme/widgets", nil, []int{7, 8})
+	fake := r.clock.(*clocktest.Fake)
+	end := fake.Now().Add(25 * time.Second)
 	g.mu.Lock()
 	g.filesRefused = nil
+	g.slowFiles = func(number int) {
+		if number == 8 {
+			if left := end.Sub(fake.Now()); left > 0 {
+				fake.Advance(min(10*time.Second, left))
+			}
+		}
+	}
 	g.mu.Unlock()
 	conn := listenConn(t, t.Context(), r.pool, mergewindow.MergeWindowChannel)
 	ctx, cancel := r.clock.WithTimeout(t.Context(), 25*time.Second)
@@ -552,6 +620,9 @@ func TestAPassFileReadWakesTheEvaluatorThoughItsEndCutsTheReads(t *testing.T) {
 	var cost windowPassCost
 	if errs := r.readPassFiles(ctx, r.clock.Now(), []string{"acme/widgets"}, &cost); len(errs) != 0 || cost.filesRead != 1 || cost.filesLeft != 1 {
 		t.Fatalf("the file reads whose time ended in #8's list answered %v and counted %d lists read and %d not read; want no failure, #7 read and #8 left", errs, cost.filesRead, cost.filesLeft)
+	}
+	if err := ctx.Err(); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the read context ended with %v, want its deadline", err)
 	}
 	requireNotifiedBeforeMarker(t, t.Context(), r.pool, conn, mergewindow.MergeWindowChannel, "the pass's file read of #7", true)
 	requireSlowFilesRead(t, r, "the file reads cut at #8", "acme/widgets", []int{7}, []int{8})
@@ -1630,5 +1701,150 @@ func TestApprovalRefreshReadsAFileListInvalidatedByAForcePush(t *testing.T) {
 	defer g.mu.Unlock()
 	if g.fileReads[7] != 2 || g.fileReads[8] != 2 {
 		t.Fatalf("file listings for #7 and #8 = %d and %d; want one original read and one reread each", g.fileReads[7], g.fileReads[8])
+	}
+}
+
+// A former holder's read of the CODEOWNERS file at the old base, answered after its successor
+// stored the new base's rules and owners, records nothing: the code owners stay those of the base
+// the repository's rules were read at.
+func TestACodeOwnersReadOfAHolderThatLostItsLeaseKeepsItsSuccessorsOwners(t *testing.T) {
+	t.Parallel()
+	const repo, oldOwners, newOwners = "acme/widgets", "skills/ @old-owner\n", "skills/ @new-owner\n"
+	ctx := t.Context()
+	g := &codeOwnersGitHub{rules: []any{windowCodeOwnersRule}, codeOwners: map[string]string{".github/CODEOWNERS": oldOwners}, base: "base-a",
+		withoutRateLedger: true}
+	r := newCodeOwnersReconcile(t, g)
+	formerLease, successorLease := windowLeases(t, r)
+	entered, release := make(chan struct{}), make(chan struct{})
+	var held atomic.Bool
+	g.mu.Lock()
+	g.slowQuery = func(_, query string) {
+		if strings.Contains(query, "object(expression:") && held.CompareAndSwap(false, true) {
+			close(entered)
+			<-release
+		}
+	}
+	g.mu.Unlock()
+	former := loseWindowLease(t, r, formerLease, entered, sync.OnceFunc(func() { close(release) }), r.Pass)
+
+	g.mu.Lock()
+	g.base, g.codeOwners = "base-b", map[string]string{".github/CODEOWNERS": newOwners}
+	g.mu.Unlock()
+	successor := NewWindowReconcile(r.pool, r.github, &windowTestCI{}, r.repos, nil)
+	successor.clock = clocktest.New(windowTestStart)
+	if err := windowSuccessor(t, successor, successorLease, successor.Pass); err != nil {
+		t.Fatalf("the successor's pass: %v", err)
+	}
+	recorded := func() string {
+		t.Helper()
+		var base, content string
+		if err := r.pool.QueryRow(ctx, `select base_sha, content from merge_window_code_owners where repo = $1`, repo).Scan(&base, &content); err != nil {
+			t.Fatalf("read the code owners: %v", err)
+		}
+		read, err := ReadWindow(ctx, r.pool, repo)
+		if err != nil || read.Repository == nil {
+			t.Fatalf("read the repository: %+v, %v", read.Repository, err)
+		}
+		return fmt.Sprintf("repository base %s, code owners base %s content %q", read.Repository.BaseSHA, base, content)
+	}
+	want := fmt.Sprintf("repository base base-b, code owners base base-b content %q", newOwners)
+	if got := recorded(); got != want {
+		t.Fatalf("control: the successor's pass recorded %s, want %s", got, want)
+	}
+
+	g.mu.Lock()
+	g.base, g.codeOwners = "base-a", map[string]string{".github/CODEOWNERS": oldOwners}
+	g.mu.Unlock()
+	former.refused(t)
+	if got := recorded(); got != want {
+		t.Fatalf("after the former holder's late CODEOWNERS read at base-a: %s, want its successor's %s", got, want)
+	}
+}
+
+// A former holder's file list of a pull request's head, answered after its successor stored the
+// list of the head the pull request moved to, records nothing, whether a pass or a refresh read it.
+func TestAFileListReadOfAHolderThatLostItsLeaseKeepsItsSuccessorsList(t *testing.T) {
+	t.Parallel()
+	for _, refresh := range []bool{false, true} {
+		name := "pass"
+		if refresh {
+			name = "refresh"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			const repo, oldPath, newPath = "acme/widgets", "skills/old/SKILL.md", "skills/new/SKILL.md"
+			ctx := t.Context()
+			g := &codeOwnersGitHub{rules: []any{windowCodeOwnersRule}, codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @sjawhar\n"},
+				files: map[int][]any{9: {file(oldPath, "")}}, withoutRateLedger: true}
+			r := newCodeOwnersReconcile(t, g)
+			codeOwnersPass(t, r)
+			seedWindowHead(t, ctx, r.pool, repo, 9, "main")
+			g.mu.Lock()
+			g.pulls = append(g.pulls, windowTestPull(9, "main"))
+			g.mu.Unlock()
+			read := func(r *WindowReconcile) func(context.Context) error {
+				if refresh {
+					return r.Refresh
+				}
+				return r.Pass
+			}
+			if refresh {
+				if _, err := RecordWindowEnvelope(ctx, r.pool, []string{repo},
+					`{"kind":"review","action":"submitted","repo":"acme/widgets","number":"9","head_sha":"head-9","author":"alice","state":"approved","review_id":"9","commit_id":"head-9","submitted_at":"2026-01-01T00:00:00Z"}`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			formerLease, successorLease := windowLeases(t, r)
+			entered, release := make(chan struct{}), make(chan struct{})
+			var held atomic.Bool
+			g.mu.Lock()
+			g.slowFiles = func(number int) {
+				if number == 9 && held.CompareAndSwap(false, true) {
+					close(entered)
+					<-release
+				}
+			}
+			g.mu.Unlock()
+			former := loseWindowLease(t, r, formerLease, entered, sync.OnceFunc(func() { close(release) }), read(r))
+
+			g.mu.Lock()
+			g.pulls[2]["headRefOid"], g.files[9] = "head-9b", []any{file(newPath, "")}
+			g.mu.Unlock()
+			if err := UpsertPullRequestHead(ctx, r.pool, nil, PullRequestHead{Repo: repo, Number: 9, HeadSHA: "head-9b", HeadRef: "branch-9", BaseRef: "main", State: "open"}); err != nil {
+				t.Fatal(err)
+			}
+			if refresh {
+				if _, err := RecordWindowEnvelope(ctx, r.pool, []string{repo},
+					`{"kind":"review","action":"submitted","repo":"acme/widgets","number":"9","head_sha":"head-9b","author":"bob","state":"approved","review_id":"91","commit_id":"head-9b","submitted_at":"2026-01-01T00:01:00Z"}`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			successor := NewWindowReconcile(r.pool, r.github, &windowTestCI{}, r.repos, nil)
+			successor.clock = clocktest.New(windowTestStart)
+			if err := windowSuccessor(t, successor, successorLease, read(successor)); err != nil {
+				t.Fatalf("the successor's %s: %v", name, err)
+			}
+			recorded := func() string {
+				t.Helper()
+				var head string
+				var files []string
+				if err := r.pool.QueryRow(ctx, `select head_sha, files from pull_request_window_files where repo = $1 and number = 9`, repo).Scan(&head, &files); err != nil {
+					t.Fatalf("read #9's file list: %v", err)
+				}
+				return fmt.Sprintf("head %s, files %v", head, files)
+			}
+			want := "head head-9b, files [" + newPath + "]"
+			if got := recorded(); got != want {
+				t.Fatalf("control: the successor's %s recorded %s, want %s", name, got, want)
+			}
+
+			g.mu.Lock()
+			g.files[9], g.moved = []any{file(oldPath, "")}, map[int]string{9: "head-9"}
+			g.mu.Unlock()
+			former.refused(t)
+			if got := recorded(); got != want {
+				t.Fatalf("after the former holder's late list of head-9: %s, want its successor's %s", got, want)
+			}
+		})
 	}
 }

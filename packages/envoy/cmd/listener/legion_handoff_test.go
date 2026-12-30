@@ -62,6 +62,11 @@ func newHandoffRig(t *testing.T, liveWindow time.Duration) *handoffRig {
 		t.Fatalf("connect the bus: %v", err)
 	}
 	t.Cleanup(client.Close)
+	return newHandoffRigWithClient(t, liveWindow, client)
+}
+
+func newHandoffRigWithClient(t *testing.T, liveWindow time.Duration, client *bus.Client) *handoffRig {
+	t.Helper()
 	bustest.Fixture(client.Conn)
 	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
 	if err != nil {
@@ -633,7 +638,7 @@ func TestAnInterestPathMissForASessionTheLegionRegistryDoesNotHoldIsGivenUpAsWit
 		t.Fatalf("%s = %d, want no series at all: a session with no record is woken, never failed, whatever its interest row names:\n%s", deliveredSeries("failed"), got, harness.logs.String())
 	}
 	awaitWake(t, wakes, wakeKindAgent, sessionID)
-	requireNoWake(t, newWakeReporter(t.Context(), harness.client), wakes, wakeKindAgent, sessionID)
+	requireNoWake(t, newTestWakeReporter(t, harness.client), wakes, wakeKindAgent, sessionID)
 	if count, data := handoffs(t, harness.client, sessionID); count != 0 {
 		t.Fatalf("the stream holds %d hand-offs for %s, want none: the registry names no such agent; the last: %s", count, sessionID, data)
 	}
@@ -644,15 +649,24 @@ func handoffRegistryOptions(t testing.TB) []legionagents.Option {
 }
 
 func untilGiveUp(t testing.TB) time.Duration {
+	t.Helper()
 	end, bounded := testwait.GiveUpAt(t)
 	if !bounded {
 		return time.Duration(1 << 60)
 	}
-	return end.Sub(testwait.Now())
+	left := end.Sub(testwait.Now())
+	if left <= 0 {
+		t.Fatalf("the test's give-up (%s) has already passed: no request wait left", end.Format(time.RFC3339Nano))
+	}
+	return left
 }
 
 func answeredRequests(t testing.TB) bus.ConnectOption {
 	return bus.WithRequestWait(untilGiveUp(t))
+}
+
+func answeredPublishes(t testing.TB) bus.ConnectOption {
+	return bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t))
 }
 
 func startGuardAtGiveUp(t testing.TB) bus.ConnectOption {

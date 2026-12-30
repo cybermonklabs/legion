@@ -1,6 +1,6 @@
 // Package metrics provides minimal Prometheus-compatible metrics without
 // third-party dependencies. It supports counters (with labels), seconds counters
-// (with series bound once and charged in milliseconds), histograms (with labels
+// (with series bound once and charged in nanoseconds), histograms (with labels
 // and configurable buckets), gauges, gauge functions evaluated at scrape time,
 // and labelled gauge sets whose series a function computes at scrape time.
 //
@@ -77,6 +77,7 @@ type Counter struct {
 }
 
 type counterEntry struct {
+	labels    [][2]string
 	formatted string
 	value     atomic.Int64
 }
@@ -107,13 +108,28 @@ func (c *Counter) Declare(labels ...[2]string) {
 	c.entry(labels)
 }
 
+// Samples returns each declared or counted series at its current count, for a gauge mirroring the
+// counter's series (Registry.NewGaugeSetFunc).
+func (c *Counter) Samples() []GaugeSample {
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	samples := make([]GaugeSample, 0, len(c.series))
+	for _, e := range c.series {
+		samples = append(samples, GaugeSample{Labels: e.labels, Value: e.value.Load()})
+	}
+	return samples
+}
+
 func (c *Counter) entry(labels [][2]string) *counterEntry {
 	key := labelKey(labels)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	e, ok := c.series[key]
 	if !ok {
-		e = &counterEntry{formatted: labelFormat(labels)}
+		e = &counterEntry{labels: slices.Clone(labels), formatted: labelFormat(labels)}
 		c.series[key] = e
 		c.names = addNames(c.names, labels)
 	}
@@ -121,11 +137,12 @@ func (c *Counter) entry(labels [][2]string) *counterEntry {
 }
 
 // SecondsCounter is a counter of seconds whose series a caller binds once (Series) and then adds
-// to in milliseconds (SecondsSeries.AddMilliseconds), the unit its time is charged in. Counter
-// builds a label key and takes its lock on every labelled add; a bound series takes neither, so an
-// add allocates nothing, for a caller that adds on every request. A scrape writes each series in
-// seconds, Prometheus's base unit, with three decimals, from the scrape after it is bound, so a
-// series bound and never added to reads 0.000.
+// time to (SecondsSeries.Add), which a series keeps to the nanosecond. Counter builds a label key
+// and takes its lock on every labelled add; a bound series takes neither, so an add allocates
+// nothing, for a caller that adds on every request. A scrape writes each series in seconds,
+// Prometheus's base unit, with three decimals, cut to the millisecond so that it never reads more
+// than the time added, from the scrape after it is bound, so a series bound and never added to
+// reads 0.000.
 type SecondsCounter struct {
 	name   string
 	help   string
@@ -136,8 +153,8 @@ type SecondsCounter struct {
 
 // SecondsSeries is one series of a SecondsCounter, bound to its labels once.
 type SecondsSeries struct {
-	formatted    string
-	milliseconds atomic.Int64
+	formatted   string
+	nanoseconds atomic.Int64
 }
 
 // NewSecondsCounter creates, registers, and returns a new seconds counter with no series.
@@ -164,14 +181,13 @@ func (c *SecondsCounter) Series(labels ...[2]string) *SecondsSeries {
 	return s
 }
 
-// AddMilliseconds advances the series by milliseconds. A counter only ever rises, so a value of
-// zero or less adds nothing, as Counter.Add drops a negative delta. A nil series counts nothing,
-// as a nil Counter does.
-func (s *SecondsSeries) AddMilliseconds(milliseconds int64) {
-	if s == nil || milliseconds <= 0 {
+// Add advances the series by d. A counter only ever rises, so a d of zero or less adds nothing,
+// as Counter.Add drops a negative delta. A nil series counts nothing, as a nil Counter does.
+func (s *SecondsSeries) Add(d time.Duration) {
+	if s == nil || d <= 0 {
 		return
 	}
-	s.milliseconds.Add(milliseconds)
+	s.nanoseconds.Add(int64(d))
 }
 
 type Histogram struct {
@@ -332,8 +348,18 @@ func (r *Registry) NewGaugeSetFunc(name, help string, fn func() []GaugeSample) {
 	r.mu.Unlock()
 }
 
+// GaugeFamily is one family of a gauge group. Counter types it a counter, for a family whose
+// samples are totals its function only ever raises.
 type GaugeFamily struct {
 	Name, Help string
+	Counter    bool
+}
+
+func (f GaugeFamily) typeName() string {
+	if f.Counter {
+		return "counter"
+	}
+	return "gauge"
 }
 
 type gaugeGroup struct {
@@ -395,7 +421,7 @@ func (r *Registry) render(keep func(name string) bool) []byte {
 		c.mu.Lock()
 		for _, key := range sortedKeys(c.series) {
 			s := c.series[key]
-			milliseconds := s.milliseconds.Load()
+			milliseconds := time.Duration(s.nanoseconds.Load()).Milliseconds()
 			fmt.Fprintf(&w, "%s%s %d.%03d\n", c.name, s.formatted, milliseconds/1000, milliseconds%1000)
 		}
 		c.mu.Unlock()
@@ -457,7 +483,7 @@ func (r *Registry) render(keep func(name string) bool) []byte {
 			if !called {
 				samples, called = gg.fn(), true
 			}
-			writeType(&w, family.Name, family.Help, "gauge")
+			writeType(&w, family.Name, family.Help, family.typeName())
 			if i < len(samples) {
 				writeSamples(&w, family.Name, samples[i])
 			}
@@ -545,7 +571,7 @@ func (r *Registry) Series() []Series {
 			if i < len(samples) {
 				labels = namedLabels(sampleNames(samples[i]))
 			}
-			list = append(list, Series{Name: family.Name, Type: "gauge", Labels: labels})
+			list = append(list, Series{Name: family.Name, Type: family.typeName(), Labels: labels})
 		}
 	}
 	for _, m := range ms {

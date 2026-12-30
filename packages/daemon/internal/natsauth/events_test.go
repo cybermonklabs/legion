@@ -65,12 +65,13 @@ func wait(t *testing.T, ch <-chan struct{}, what string, out *lockedBuffer) {
 func TestAPermissionTheServerRefusesIsLoggedAtError(t *testing.T) {
 	seed, public := testnkeys.User(t)
 	const denied, deniedPublish = "notifications.envoy.exceptions.notifications.role.>", "notifications.role.denied"
+	const optional = "notifications.github.repository_cache"
 	_, url := testnats.StartNkeyAuthorizedUsersInProcess(t, testnats.NkeyUser{
 		Public:      public,
-		Permissions: `{ subscribe: { deny: ["` + denied + `"] }, publish: { deny: ["` + deniedPublish + `"] } }`,
+		Permissions: `{ subscribe: { deny: ["` + denied + `","` + optional + `"] }, publish: { deny: ["` + deniedPublish + `"] } }`,
 	})
 	var out lockedBuffer
-	refused := make(chan struct{}, 2)
+	refused := make(chan struct{}, 3)
 	conn, err := natsauth.Connect([]string{url}, seed, t.Name(), nats.Timeout(5*time.Second),
 		natsauth.LogEvents(slog.New(slog.NewTextHandler(&out, nil))),
 		signalled(refused, make(chan struct{}, 1), make(chan struct{}, 1), make(chan struct{}, 1)))
@@ -81,19 +82,23 @@ func TestAPermissionTheServerRefusesIsLoggedAtError(t *testing.T) {
 	if _, err := conn.SubscribeSync(denied); err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}
+	if _, err := conn.SubscribeSync(optional); err != nil {
+		t.Fatalf("subscribe to the optional cache notifications: %v", err)
+	}
 	if err := conn.Publish(deniedPublish, []byte("{}")); err != nil {
 		t.Fatalf("publish: %v", err)
 	}
 	if err := conn.Flush(); err != nil {
 		t.Fatalf("flush: %v", err)
 	}
-	for range 2 {
+	for range 3 {
 		wait(t, refused, "the server's refusal", &out)
 	}
 	logged := out.String()
 	for _, want := range []string{
 		`level=ERROR msg="NATS refused the daemon a permission: its NATS user lacks that grant" operation=subscription subject=` + denied,
 		`level=ERROR msg="NATS refused the daemon a permission: its NATS user lacks that grant" operation=publish subject=` + deniedPublish,
+		`level=WARN msg="workflow: repository cache events unavailable; recheck on demand" subject=` + optional,
 	} {
 		if !strings.Contains(logged, want) {
 			t.Errorf("log = %s\nwant a line containing %s", logged, want)

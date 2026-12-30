@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func scrape(t *testing.T, r *Registry) string {
@@ -83,6 +84,44 @@ func TestADeclaredCounterReadsZeroBeforeItsFirstIncrement(t *testing.T) {
 	if body, want := scrape(t, r), help+"envoy_test_declared_total 1\n"+
 		labelledHelp+`envoy_test_labelled_total{kind="repair"} 1`+"\n"+undeclared; body != want {
 		t.Fatalf("after one increment of each declared series the scrape reads\n%s\nwant\n%s", body, want)
+	}
+}
+
+func TestACounterSuppliesItsDeclaredAndCountedSeriesToAGauge(t *testing.T) {
+	t.Parallel()
+	registry := New()
+	counter := registry.NewCounter("envoy_test_counts_total", "Events the test counts")
+	registry.NewGaugeSetFunc("envoy_test_counts", "Events the test counts", counter.Samples)
+	requireSamples := func(want ...string) {
+		t.Helper()
+		var got []string
+		for line := range strings.Lines(scrape(t, registry)) {
+			if strings.HasPrefix(line, "envoy_test_counts{") {
+				got = append(got, strings.TrimSpace(line))
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("the counter-backed gauge serves %q; want %q", got, want)
+		}
+	}
+	requireSamples()
+	labels := [][2]string{{"stream", "notifications"}, {"writer", "session"}}
+	counter.Declare(labels...)
+	labels[1][1] = "caller-reused-the-label-slice"
+	requireSamples(`envoy_test_counts{stream="notifications",writer="session"} 0`)
+	counter.Inc([2]string{"stream", "notifications"}, [2]string{"writer", "session"})
+	counter.Add(2, [2]string{"stream", "notifications"}, [2]string{"writer", "role"})
+	requireSamples(
+		`envoy_test_counts{stream="notifications",writer="role"} 2`,
+		`envoy_test_counts{stream="notifications",writer="session"} 1`)
+	counter.Declare([2]string{"stream", "notifications"}, [2]string{"writer", "session"})
+	counter.Inc([2]string{"stream", "notifications"}, [2]string{"writer", "role"})
+	requireSamples(
+		`envoy_test_counts{stream="notifications",writer="role"} 3`,
+		`envoy_test_counts{stream="notifications",writer="session"} 1`)
+	var unset *Counter
+	if samples := unset.Samples(); len(samples) != 0 {
+		t.Fatalf("an unset counter supplies %+v; want no gauge samples", samples)
 	}
 }
 
@@ -241,14 +280,14 @@ func TestASecondsCounterRendersItsSeriesInSecondsAsACounter(t *testing.T) {
 		t.Fatalf("the first scrape reads %q; want %q", body, want)
 	}
 
-	person.AddMilliseconds(1500)
-	person.AddMilliseconds(-40)
-	address.AddMilliseconds(7)
+	person.Add(1500 * time.Millisecond)
+	person.Add(-40 * time.Millisecond)
+	address.Add(7 * time.Millisecond)
 	if again := charged.Series([2]string{"caller_kind", "person"}); again != person {
 		t.Fatal("binding the person series again gave another series")
 	}
 	var unset *SecondsSeries
-	unset.AddMilliseconds(5)
+	unset.Add(5 * time.Millisecond)
 	if body, want := scrape(t, r), header+
 		`envoy_test_charged_seconds_total{caller_kind="address"} 0.007`+"\n"+
 		`envoy_test_charged_seconds_total{caller_kind="person"} 1.500`+"\n"; body != want {
@@ -258,8 +297,29 @@ func TestASecondsCounterRendersItsSeriesInSecondsAsACounter(t *testing.T) {
 		t.Errorf("Text of the counter reads %q, want its person series at 1.500", text)
 	}
 
-	if allocations := testing.AllocsPerRun(100, func() { person.AddMilliseconds(3) }); allocations != 0 {
+	if allocations := testing.AllocsPerRun(100, func() { person.Add(3 * time.Millisecond) }); allocations != 0 {
 		t.Errorf("an add to a bound series allocated %v times, want 0", allocations)
+	}
+}
+
+// A series sums the time each add carries below a millisecond, and a scrape cuts the sum to the
+// millisecond, so it never reads more than the time added.
+func TestASecondsSeriesSumsTheTimeBelowAMillisecond(t *testing.T) {
+	t.Parallel()
+	r := New()
+	person := r.NewSecondsCounter("envoy_test_charged_seconds_total", "Seconds the test charges").Series([2]string{"caller_kind", "person"})
+	const header = "# HELP envoy_test_charged_seconds_total Seconds the test charges\n" +
+		"# TYPE envoy_test_charged_seconds_total counter\n"
+	person.Add(0)
+	person.Add(-time.Second)
+	if body, want := scrape(t, r), header+`envoy_test_charged_seconds_total{caller_kind="person"} 0.000`+"\n"; body != want {
+		t.Fatalf("after adds of 0 and of -1 s, the scrape reads %q; want %q", body, want)
+	}
+	for range 3 {
+		person.Add(400 * time.Microsecond)
+	}
+	if body, want := scrape(t, r), header+`envoy_test_charged_seconds_total{caller_kind="person"} 0.001`+"\n"; body != want {
+		t.Fatalf("after three adds of 400 µs, the scrape reads %q; want %q, their 1.2 ms cut to the millisecond", body, want)
 	}
 }
 

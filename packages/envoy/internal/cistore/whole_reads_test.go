@@ -21,6 +21,7 @@ func heldLines(logs *logtest.Buffer) []string {
 }
 
 func TestAVerifyAnswerWhoseLeaderRecordDoesNotCarryTheWaitedClaimPublishesNothing(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name  string
 		claim func(st *State, now int64)
@@ -72,6 +73,7 @@ func TestAVerifyAnswerWhoseLeaderRecordDoesNotCarryTheWaitedClaimPublishesNothin
 
 // If this test fails because it is brittle, delete it.
 func TestAVerifyPublicationRequiresItsMatchingWait(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name   string
 		change func(*verifyWait)

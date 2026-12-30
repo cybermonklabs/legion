@@ -247,6 +247,44 @@ func TestParseProfilesHoldsTheResultsProfileToANameAndAProxyBlock(t *testing.T) 
 	})
 }
 
+func TestParseProfilesChecksExactAllowRows(t *testing.T) {
+	for scope, file := range map[string]func(string) string{
+		"kind": func(row string) string {
+			return `{"kinds":[{"name":"example","hosts":["api.example.com"],"ways":["swap"],"allow":[` + row + `]}],"profiles":[]}`
+		},
+		"profile": func(row string) string {
+			return `{"profiles":[{"name":"EXAMPLE_READ","allow":[` + row + `]}]}`
+		},
+		"inline": func(row string) string {
+			return `{"profiles":[{"name":"EXAMPLE_READ","proxy":{"hosts":["api.example.com"],"allow":[` + row + `]}}]}`
+		},
+	} {
+		for _, c := range []struct {
+			name, fields, wantError string
+		}{
+			{"prefix", `"pathPrefix":"/v1/item"`, ""},
+			{"exact without a query restriction", `"pathExact":"/v1/item"`, ""},
+			{"exact with an empty query", `"pathExact":"/v1/item","queryExact":""`, ""},
+			{"exact with a specific query", `"pathExact":"/v1/item","queryExact":"view=full"`, ""},
+			{"both paths", `"pathPrefix":"/v1","pathExact":"/v1/item"`, "pathExact"},
+			{"no path", `"host":""`, "pathExact"},
+			{"empty prefix", `"pathPrefix":""`, "pathPrefix"},
+			{"empty exact path", `"pathExact":""`, "pathExact"},
+			{"query on a prefix", `"pathPrefix":"/v1/item","queryExact":""`, "queryExact"},
+			{"null query", `"pathExact":"/v1/item","queryExact":null`, "queryExact"},
+			{"numeric query", `"pathExact":"/v1/item","queryExact":1`, "queryExact"},
+			{"unknown sibling", `"pathExact":"/v1/item","unknown":true`, `unknown field "unknown"`},
+		} {
+			t.Run(scope+"/"+c.name, func(t *testing.T) {
+				_, err := policy.ParseProfiles([]byte(file(`{"method":"GET",` + c.fields + `}`)))
+				if c.wantError == "" && err != nil || c.wantError != "" && (err == nil || !strings.Contains(err.Error(), c.wantError)) {
+					t.Errorf("ParseProfiles returned %v, want error containing %q", err, c.wantError)
+				}
+			})
+		}
+	}
+}
+
 // TestParseProfilesRefusesUnknownFieldsAndASecondValue: a field the broker does not know, at any
 // depth of the file, is refused rather than ignored, so a file written for a later broker is not
 // served with that field's rule missing; so is anything after the file's one object, which its

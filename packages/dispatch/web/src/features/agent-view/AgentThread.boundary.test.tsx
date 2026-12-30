@@ -21,10 +21,11 @@ import { overflowing } from "../issue-page/words-scroll-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { markdownWorkerThreshold } from "../refs/markdown-worker-threshold";
 import { installFakeParseWorker, restoreParseWorker } from "../refs/parse-worker-fixture";
-import { AgentThread, TOOL_TEXT_NAMES } from "./AgentThread";
+import { AgentThread } from "./AgentThread";
 import { applyFrames, EMPTY_CONVERSATION, toThreadMessages } from "./conversation";
 import { type KeyedMessage, turnKey } from "./dispatch-marks";
 import type { LivePlace } from "./live-views";
+import { RAW_ARGUMENTS_NAME, TOOL_RESULT_NAME } from "./tool-parts";
 import { LIVE_SCROLL_FLOOR } from "./use-live-follow";
 
 beforeAll(async () => {
@@ -141,7 +142,7 @@ const toolTurn: KeyedMessage = {
   status: { reason: "stop", type: "complete" },
 };
 
-test("a tool call's arguments and its result are each a region named for what it holds while its text runs past its box", async () => {
+test("a tool call's raw arguments and its result are each a region named for what it holds while its text runs past its box", async () => {
   const user = userEvent.setup();
   const sheet = document.createElement("style");
   sheet.textContent = ".overflow-auto{overflow-x:auto;overflow-y:auto}";
@@ -149,12 +150,14 @@ test("a tool call's arguments and its result are each a region named for what it
   const restore = overflowing('[data-testid="agent-tool-call"] pre');
   try {
     render(<Harness messages={[toolTurn]} />);
-    await user.click(within(screen.getByTestId("agent-tool-call")).getByRole("button"));
+    const row = within(screen.getByTestId("agent-tool-call"));
+    await user.click(row.getByTestId("agent-tool-header"));
+    await user.click(row.getByRole("button", { name: "raw" }));
     await act(async () => {});
-    expect(screen.getByRole("region", { name: TOOL_TEXT_NAMES.arguments })).toHaveTextContent(
+    expect(screen.getByRole("region", { name: RAW_ARGUMENTS_NAME })).toHaveTextContent(
       '{"path":"notes.md"}'
     );
-    expect(screen.getByRole("region", { name: TOOL_TEXT_NAMES.result })).toBe(
+    expect(screen.getByRole("region", { name: TOOL_RESULT_NAME })).toBe(
       screen.getByTestId("agent-tool-result")
     );
   } finally {
@@ -179,7 +182,7 @@ function withArguments(argsText: string): KeyedMessage {
   };
 }
 
-test("a tool call's arguments that grow in place past their box are named once they run past it", async () => {
+test("a tool call's raw arguments that grow in place past their box are named once they run past it", async () => {
   const user = userEvent.setup();
   const sheet = document.createElement("style");
   sheet.textContent = ".overflow-auto{overflow-x:auto;overflow-y:auto}";
@@ -187,22 +190,103 @@ test("a tool call's arguments that grow in place past their box are named once t
   let restore = (): void => {};
   try {
     const view = render(<Harness messages={[withArguments('{"path":"notes.md"}')]} />);
-    await user.click(within(screen.getByTestId("agent-tool-call")).getByRole("button"));
+    const row = within(screen.getByTestId("agent-tool-call"));
+    await user.click(row.getByTestId("agent-tool-header"));
+    await user.click(row.getByRole("button", { name: "raw" }));
     await act(async () => {});
-    expect(screen.queryByRole("region", { name: TOOL_TEXT_NAMES.arguments })).toBeNull();
+    expect(screen.queryByRole("region", { name: RAW_ARGUMENTS_NAME })).toBeNull();
 
     restore = overflowing('[data-testid="agent-tool-call"] pre');
     view.rerender(
       <Harness messages={[withArguments('{"path":"notes.md","lines":"one line past the box"}')]} />
     );
     await act(async () => {});
-    expect(screen.getByRole("region", { name: TOOL_TEXT_NAMES.arguments })).toHaveTextContent(
+    expect(screen.getByRole("region", { name: RAW_ARGUMENTS_NAME })).toHaveTextContent(
       "one line past the box"
     );
   } finally {
     restore();
     sheet.remove();
   }
+});
+
+const RUN_TESTS = "Run the unit tests";
+
+function toolCallPart(toolCallId: string, title?: string) {
+  return {
+    argsText: '{"command":"bun test"}',
+    toolCallId,
+    toolName: "bash",
+    type: "tool-call" as const,
+    ...(title === undefined ? {} : { title }),
+  };
+}
+
+function toolResult(seq: number, toolCallId: string, isError: boolean): AgentStreamFrame {
+  return {
+    kind: "tool-result",
+    result: { at: 10 + seq, isError, output: "1 pass", toolCallId, toolName: "bash" },
+    seq,
+    v: 1,
+  };
+}
+
+function toolRows(): HTMLElement[] {
+  const frames: AgentStreamFrame[] = [
+    {
+      kind: "message",
+      message: {
+        at: 10,
+        id: "a10",
+        parts: [
+          toolCallPart("done", RUN_TESTS),
+          toolCallPart("failed", RUN_TESTS),
+          toolCallPart("running", RUN_TESTS),
+          toolCallPart("untitled"),
+        ],
+        role: "assistant",
+        streaming: false,
+      },
+      seq: 1,
+      v: 1,
+    },
+    toolResult(2, "done", false),
+    toolResult(3, "failed", true),
+    toolResult(4, "untitled", false),
+  ];
+  render(<Harness messages={toThreadMessages(applyFrames(EMPTY_CONVERSATION, frames))} />);
+  return screen
+    .getAllByTestId("agent-tool-call")
+    .map((card) => within(card).getByTestId("agent-tool-header"));
+}
+
+test("a tool call's row reads the publisher's title for it, else its tool's name, then how it ended", () => {
+  expect(toolRows().map((row) => [...row.children].map((part) => part.textContent))).toEqual([
+    ["", RUN_TESTS, "done", ""],
+    ["", RUN_TESTS, "failed", ""],
+    ["", RUN_TESTS, "running", ""],
+    ["", "bash", "done", ""],
+  ]);
+});
+
+test("a tool call's title cuts with an ellipsis and keeps its whole text", () => {
+  const [row] = toolRows();
+  const title = row?.children[1];
+  expect(title).toHaveAttribute("title", RUN_TESTS);
+  expect(title).toHaveClass("truncate", "min-w-0", "font-semibold");
+  expect(title).not.toHaveClass("font-mono");
+});
+
+test("a tool call's state word never shrinks, whether it says done, failed or running", () => {
+  const states = toolRows().map((row) => row.children[row.children.length - 2]);
+  expect(states.map((state) => state?.textContent)).toEqual(["done", "failed", "running", "done"]);
+  for (const state of states) expect(state).toHaveClass("shrink-0");
+});
+
+test("a tool call with no title shows its name in the title's place and cuts it with an ellipsis", () => {
+  const name = toolRows().at(-1)?.children[1];
+  expect(name).toHaveAttribute("title", "bash");
+  expect(name).toHaveClass("truncate", "min-w-0", "font-semibold");
 });
 
 function eventTurn(id: string, body: string): KeyedMessage {

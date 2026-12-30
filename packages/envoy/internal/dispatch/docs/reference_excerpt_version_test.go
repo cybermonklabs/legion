@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -209,7 +211,7 @@ func TestAnExcerptReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOn
 		t.Fatalf("read version %d's writer: %v", listed, err)
 	}
 	reader := refs.NewReader(ctx, database.Pool, record.Writer, "artifact", document, writer.origins)
-	cuts := refs.MentionExcerpts(markdown, blocks, reader.Mentions(markdown), writer.origins)
+	cuts := refs.MentionExcerpts(markdown, blockOffsetsOf(blocks), reader.Mentions(markdown), writer.origins)
 	for target, cut := range before {
 		if cuts[target].Text == cut.text {
 			t.Fatalf("version %d cuts the mention of %v as version %d did, %q; want every cut changed", listed, target, older, cut.text)
@@ -266,6 +268,7 @@ func TestAnExcerptReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOn
 	default:
 	}
 
+	fake.AwaitArmedAt(t, "the loop's timer for the document's retry", retry)
 	fake.Advance(retry.Sub(fake.Now()) + time.Microsecond)
 	testwait.Next(t, "a pass of the loop's own retry to record the document", lines,
 		loggedLine("dispatch: reconciled reference excerpts", "documents=1"))
@@ -679,7 +682,7 @@ func TestAnEmptyReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOne(
 		t.Fatalf("read version %d's writer: %v", listed, err)
 	}
 	reader := refs.NewReader(ctx, database.Pool, record.Writer, "artifact", document, writer.origins)
-	cuts := refs.MentionExcerpts(markdown, blocks, reader.Mentions(markdown), writer.origins)
+	cuts := refs.MentionExcerpts(markdown, blockOffsetsOf(blocks), reader.Mentions(markdown), writer.origins)
 	for target := range owedRows {
 		if cuts[target].Text == "" {
 			t.Fatalf("version %d cuts no excerpt for the mention of %v; want one for every mention", listed, target)
@@ -716,6 +719,7 @@ func TestAnEmptyReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOne(
 	}
 	retry := backoffRetryAt(t, database, document)
 
+	fake.AwaitArmedAt(t, "the loop's timer for the document's retry", retry)
 	fake.Advance(retry.Sub(fake.Now()) + time.Microsecond)
 	testwait.Next(t, "a pass of the loop's own retry to record the document", lines,
 		loggedLine("dispatch: reconciled reference excerpts", "documents=1"))

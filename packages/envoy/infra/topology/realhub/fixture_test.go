@@ -225,7 +225,7 @@ cluster {
 
 func account(kind string) string { return "system:serviceaccount:realhub:" + kind }
 
-func (h *hub) startCallout(t *testing.T, omitTopology bool) {
+func (h *hub) startCallout(t *testing.T, omitTopology bool, flags ...string) {
 	t.Helper()
 	var entries []string
 	for _, kind := range serviceKinds {
@@ -244,7 +244,7 @@ func (h *hub) startCallout(t *testing.T, omitTopology bool) {
 		entries = append(entries, kind+"/"+machine+"/*="+account(kind))
 	}
 	args := []string{"-keys", h.keys, "-nats", h.urls[0], "-services", strings.Join(entries, " "), "-service-tokens", filepath.Join(h.dir, "tokens")}
-	cmd := exec.Command(h.bin.callout, args...)
+	cmd := exec.Command(h.bin.callout, append(args, flags...)...)
 	cmd.Env = cleanEnvironment()
 	t.Logf("$ %s", cmd.String())
 	h.callout = cmdtest.Start(t, "calloutd", cmd)
@@ -264,6 +264,14 @@ func (h *hub) startCallout(t *testing.T, omitTopology bool) {
 		}
 		return "", true
 	})
+}
+
+func (h *hub) stopCallout(t *testing.T) {
+	t.Helper()
+	h.callout.Terminate(t)
+	h.callout.WaitExit(t, "SIGTERM before its replacement")
+	t.Logf("stopped calloutd whole output:\n%s", h.callout.Output.String())
+	h.callout = nil
 }
 
 func (h *hub) monitor(i int, path string, into any) (err error) {
@@ -292,6 +300,33 @@ func (h *hub) metaLeader(t *testing.T, from int) string {
 	require.NoError(t, h.monitor(from, "/jsz", &info))
 	require.NotEmpty(t, info.Meta.Leader, "member n%d's /jsz names no meta leader", from+1)
 	return info.Meta.Leader
+}
+
+func (h *hub) consumersHeld(i int, stream string) ([]string, error) {
+	var info struct {
+		Accounts []struct {
+			Streams []struct {
+				Name      string
+				Consumers []struct{ Name string } `json:"consumer_detail"`
+			} `json:"stream_detail"`
+		} `json:"account_details"`
+	}
+	if err := h.monitor(i, "/jsz?consumers=true", &info); err != nil {
+		return nil, err
+	}
+	for _, account := range info.Accounts {
+		for _, held := range account.Streams {
+			if held.Name != stream {
+				continue
+			}
+			names := make([]string, len(held.Consumers))
+			for j, consumer := range held.Consumers {
+				names[j] = consumer.Name
+			}
+			return names, nil
+		}
+	}
+	return nil, fmt.Errorf("member n%d holds no stream %s", i+1, stream)
 }
 
 func (h *hub) follower(t *testing.T) int {

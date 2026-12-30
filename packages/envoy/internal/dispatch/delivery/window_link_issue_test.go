@@ -13,13 +13,14 @@ import (
 func TestWindowIssueFromExternalLink(t *testing.T) {
 	t.Parallel()
 	const (
-		q, p    = "head-20", "head-30"
-		qURL    = "https://github.com/acme/widgets/pull/20"
-		pending = "failure Not judged: the Dispatch issue of #20"
+		q, p        = "head-20", "head-30"
+		qURL        = "https://github.com/acme/widgets/pull/20"
+		pending     = "failure Not judged: the Dispatch issue of #20"
+		peerPending = "failure Not judged: whether #20 holds it; the Dispatch issue of #20"
 	)
 	qFirst := map[string]string{q: windowFree(20), p: "failure Held by #20"}
 	pFirst := map[string]string{q: "failure Held by #30", p: windowFree(30)}
-	notJudged := map[string]string{q: pending, p: pending}
+	notJudged := map[string]string{q: pending, p: peerPending}
 	type link struct{ issue, url string }
 	for _, row := range []struct {
 		name       string
@@ -243,14 +244,14 @@ func TestMergeBotSnapshotRefreshesAnEditedIssueClaimAtTheSameHead(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	next := windowGitHubPull{Number: number, Head: "head-20", HeadRef: "branch-20", BaseRef: "main", UpdatedAt: &edited, Draft: true}
+	next := windowGitHubPull{Number: number, Head: "head-20", HeadRef: "branch-20", BaseRef: "main", UpdatedAt: &edited, LastEditedAt: &edited, Draft: true}
 	if err := r.headRow(ctx, windowRepo, next, true, true, new(windowPassCost)); err != nil {
 		t.Fatal(err)
 	}
 	check(true, "")
 
 	failedEdit := edited.Add(time.Second)
-	next.UpdatedAt = &failedEdit
+	next.UpdatedAt, next.LastEditedAt = &failedEdit, &failedEdit
 	fake.mu.Lock()
 	fake.restRefused = true
 	fake.mu.Unlock()
@@ -300,7 +301,7 @@ func TestMergeBotSnapshotKeepsAClaimAnEventPublishedDuringAFailedRead(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	next := windowGitHubPull{Number: number, Head: "head-20", HeadRef: "branch-20", BaseRef: "main", UpdatedAt: &edited}
+	next := windowGitHubPull{Number: number, Head: "head-20", HeadRef: "branch-20", BaseRef: "main", UpdatedAt: &edited, LastEditedAt: &edited}
 	if err := r.headRow(ctx, windowRepo, next, true, true, new(windowPassCost)); err != nil {
 		t.Fatal(err)
 	}

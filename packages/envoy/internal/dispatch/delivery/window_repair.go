@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -19,6 +20,13 @@ import (
 const windowRepairReads = 40
 
 const windowGapAgeMargin = time.Hour
+
+const (
+	windowLeftBound      = "repairs_past_bound"
+	windowLeftFailed     = "repair_read_failed"
+	windowLeftCodeOwners = "codeowners_unread"
+	windowLeftEvents     = "events_behind"
+)
 
 const (
 	windowColdReadPeriods = int(time.Hour / WindowReconcileInterval)
@@ -156,7 +164,7 @@ func (r *WindowReconcile) sweep(ctx context.Context, complete bool) error {
 			errs = append(errs, fmt.Errorf("merge window %s: not started: %w", full, ctx.Err()))
 			continue
 		}
-		if _, err := r.pool.Exec(ctx, `
+		if _, err := duty.ExecFenced(ctx, r.pool, `
 			insert into merge_window_reconcile_attempts (repo, attempted_at, first_at)
 			values ($1, clock_timestamp(), case when $2 then clock_timestamp() end)
 			on conflict (repo) do update set attempted_at = excluded.attempted_at,
@@ -186,7 +194,7 @@ func (r *WindowReconcile) sweep(ctx context.Context, complete bool) error {
 		if caughtUp, err = r.finishWindowEvents(ctx, through, stream); err != nil {
 			errs = append(errs, fmt.Errorf("record the window's events: %w", err))
 		}
-		if _, err := r.pool.Exec(ctx, `delete from merge_window_event_gaps where recorded_at < clock_timestamp() - $1::interval`, windowGapKeep); err != nil {
+		if _, err := duty.ExecFenced(ctx, r.pool, `delete from merge_window_event_gaps where recorded_at < clock_timestamp() - $1::interval`, windowGapKeep); err != nil {
 			errs = append(errs, fmt.Errorf("forget old gaps: %w", err))
 		}
 	}
@@ -239,16 +247,24 @@ func (r *WindowReconcile) startWindowEvents(ctx context.Context) (*windowEventsT
 	case err != nil:
 		return nil, stream, err
 	}
+	tx, err := duty.BeginFenced(ctx, r.pool, pgx.TxOptions{})
+	if err != nil {
+		return nil, stream, err
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
 	if stored != nil && *stored != "" && stream.ID != "" && *stored != stream.ID {
 		gap := fmt.Sprintf("the stream %s was created again (identity %s, before %s)", consumernames.NotificationStream, stream.ID, *stored)
 		r.logger.Error("dispatch: merge window: events may have been lost before the window applied them; each repository owes a cold start", "gap", gap)
-		if err := recordWindowGap(ctx, r.pool, "", gap); err != nil {
+		if err := recordWindowGap(ctx, tx, "", gap); err != nil {
 			return nil, stream, err
 		}
 	}
-	if _, err := r.pool.Exec(ctx, `
+	if _, err := tx.Exec(ctx, `
 		insert into merge_window_event_stream (stream, stream_id) values ($1, $2)
 		on conflict (stream) do update set stream_id = excluded.stream_id`, consumernames.NotificationStream, stream.ID); err != nil {
+		return nil, stream, err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return nil, stream, err
 	}
 	return &windowEventsThrough{at: at, seq: stream.LastSeq}, stream, nil
@@ -259,7 +275,7 @@ func (r *WindowReconcile) finishWindowEvents(ctx context.Context, through *windo
 		return false, nil
 	}
 	caughtUp := r.caughtUp(ctx, through)
-	tx, err := r.pool.Begin(ctx)
+	tx, err := duty.BeginFenced(ctx, r.pool, pgx.TxOptions{})
 	if err != nil {
 		return caughtUp, err
 	}
@@ -284,27 +300,31 @@ func (r *WindowReconcile) finishWindowEvents(ctx context.Context, through *windo
 	return caughtUp, tx.Commit(ctx)
 }
 
-func (r *WindowReconcile) repairPullRequests(ctx context.Context, repo windowRepo, checkMode bool, cost *windowPassCost) (bool, error) {
+func (r *WindowReconcile) repairPullRequests(ctx context.Context, repo windowRepo, checkMode bool, cost *windowPassCost) ([]string, error) {
 	due, more, err := r.windowRepairsDue(ctx, repo, checkMode)
-	if err != nil || len(due) == 0 {
-		return !more, err
+	var left []string
+	if more {
+		left = append(left, windowLeftBound)
 	}
-	started, err := r.windowClock(ctx)
+	if err != nil || len(due) == 0 {
+		return left, err
+	}
+	owed, err := r.owedWindowRepairs(ctx, repo.full, due)
 	if err != nil {
-		return false, err
+		return left, err
 	}
 	readErr := r.readDirect(ctx, repo, due, cost)
-	if err := r.endWindowRepairs(ctx, repo.full, due, started); err != nil {
-		return false, errors.Join(readErr, err)
+	if err := r.endWindowRepairs(ctx, repo.full, owed); err != nil {
+		return left, errors.Join(readErr, err)
 	}
 	if readErr != nil {
 		if _, limited := githubapp.AsRateLimit(readErr); limited || ctx.Err() != nil {
-			return false, readErr
+			return left, readErr
 		}
 		r.logger.Warn("dispatch: merge window: a repair read failed; the pull request stays owed", "repo", repo.full, "error", readErr)
-		return false, nil
+		left = append(left, windowLeftFailed)
 	}
-	return !more, nil
+	return left, nil
 }
 
 func (r *WindowReconcile) windowRepairsDue(ctx context.Context, repo windowRepo, checkMode bool) ([]int, bool, error) {
@@ -349,18 +369,34 @@ func (r *WindowReconcile) windowRepairsDue(ctx context.Context, repo windowRepo,
 	return due, false, nil
 }
 
-func (r *WindowReconcile) endWindowRepairs(ctx context.Context, repo string, numbers []int, started time.Time) error {
-	_, err := r.pool.Exec(ctx, `
-		delete from merge_window_repairs d
-		where d.repo = $1 and d.number = any($2) and d.owed_at <= $3
-			and exists (select from pull_request_window_facts f where f.repo = d.repo and f.number = d.number and f.mergeable_read_at >= $3
-				and (d.reason <> $4 or f.mergeable_head = f.head_sha or f.conflicting_head = f.head_sha))`,
-		repo, numbers, started, windowRepairMergeable)
+type windowRepairsOwed struct {
+	at      time.Time
+	numbers []int
+	owedAt  []time.Time
+}
+
+func (r *WindowReconcile) owedWindowRepairs(ctx context.Context, repo string, numbers []int) (windowRepairsOwed, error) {
+	var owed windowRepairsOwed
+	err := r.pool.QueryRow(ctx, `
+		select clock_timestamp(), array_agg(number), array_agg(owed_at)
+		from merge_window_repairs where repo = $1 and ($2::int[] is null or number = any($2))`,
+		repo, numbers).Scan(&owed.at, &owed.numbers, &owed.owedAt)
+	return owed, err
+}
+
+func (r *WindowReconcile) endWindowRepairs(ctx context.Context, repo string, owed windowRepairsOwed) error {
+	_, err := duty.ExecFenced(ctx, r.pool, `
+		delete from merge_window_repairs d using unnest($2::int[], $3::timestamptz[]) as read(number, owed_at)
+		where d.repo = $1 and d.number = read.number and d.owed_at = read.owed_at
+			and exists (select from pull_request_window_facts f where f.repo = d.repo and f.number = d.number and f.mergeable_read_at >= $4
+				and (d.reason <> $5 or f.mergeable_head = f.head_sha
+					or f.conflicting_head = f.head_sha and f.conflicting_base_ref = f.stack_base))`,
+		repo, owed.numbers, owed.owedAt, owed.at, windowRepairMergeable)
 	return err
 }
 
 func markWindowLostBaseMove(ctx context.Context, pool *store.Pool, repo, branch, prior string) (bool, error) {
-	tx, err := pool.Begin(ctx)
+	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{})
 	if err != nil {
 		return false, err
 	}
@@ -381,7 +417,7 @@ func markWindowLostBaseMove(ctx context.Context, pool *store.Pool, repo, branch,
 }
 
 func markWindowOwedBaseMoves(ctx context.Context, pool *store.Pool, repo string) error {
-	tx, err := pool.Begin(ctx)
+	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{})
 	if err != nil {
 		return err
 	}

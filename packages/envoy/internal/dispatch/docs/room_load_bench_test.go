@@ -66,6 +66,7 @@ func newRoomLoadFixture(tb testing.TB, versions, young int) *roomLoadFixture {
 	ctx := context.Background()
 	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour})
 	testcleanup.Add(tb, func() {
+		drainToGiveUp(tb, service)
 		if err := docstest.Shutdown(tb, context.Background(), service); err != nil {
 			tb.Errorf("shutdown room load benchmark service: %v", err)
 		}
@@ -166,7 +167,7 @@ func writeRoomLoadComment(tb testing.TB, service *Service, artifactID string, in
 		}
 		return service.ProjectMark(ctx, artifactID, markID, MarkRecord{
 			Kind:      "comment",
-			By:        ActorRef(roomLoadActor),
+			By:        MarkAuthorOf(roomLoadActor),
 			CreatedAt: roomLoadCommentCreatedAt,
 			Text:      fmt.Sprintf("Comment %d on this paragraph.", index),
 			Replies:   []MarkReply{},

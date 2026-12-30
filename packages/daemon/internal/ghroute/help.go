@@ -175,24 +175,27 @@ func ghUsageNamesSubcommands(args string) bool {
 	return strings.HasPrefix(args, "<command>") || strings.HasPrefix(args, "[subcommand]") || strings.HasPrefix(args, "<subcommand>")
 }
 
-func ghHelpTarget(words []string, help func(path []string) (string, error)) error {
+func ghHelpTarget(words []string, help func(path []string) (string, error)) (path []string, err error) {
 	walk := ghWalk{help: help}
 	for i, word := range words {
 		if strings.HasPrefix(word, "-") {
-			return cannotPlace(Shown(word, "an option given to gh help"), "is refused: `gh help` takes only the names of commands", false)
+			return nil, cannotPlace(Shown(word, "an option given to gh help"), "is refused: `gh help` takes only the names of commands", false)
 		}
 		if err := walk.check(word); err != nil {
-			return err
+			return nil, err
 		}
 		if i == len(words)-1 {
-			return nil
+			break
 		}
 		read, err := walk.read(word)
-		if err != nil || !read.group || (read.runs && !read.listed[words[i+1]]) {
-			return err
+		if err != nil {
+			return nil, err
+		}
+		if !read.group || (read.runs && !read.listed[words[i+1]]) {
+			return words[:i+1], nil
 		}
 	}
-	return nil
+	return words, nil
 }
 
 type ghWalk struct {
@@ -367,7 +370,7 @@ var ghSlotKinds = map[string]ghArgKind{
 	"files":                  {many: true}, "sources": {many: true},
 	"alias": {}, "asset-name": {}, "branch": {}, "cache-id": {}, "cache-key": {}, "comment-id": {},
 	"commit-sha": {}, "commit-SHA": {}, "dest": {}, "directory": {}, "expansion": {}, "file-path": {},
-	"filename": {}, "flag": {}, "gist": {}, "id": {}, "image-uri": {}, "key": {}, "key-file": {},
+	"filename": {}, "flag": {}, "gist": {}, "id": {}, "image-uri": {}, "key": {}, "key-file": {kind: "file"},
 	"key-id": {}, "keyPrefix": {}, "license-key": {}, "local-port": {}, "name": {}, "new-filename": {},
 	"newFilename": {}, "new-name": {}, "old-filename": {}, "oldFilename": {}, "path": {}, "pattern": {},
 	"pr-branch": {}, "prompt": {}, "remote-port": {}, "ruleset-id": {}, "run-id": {}, "secret-name": {},

@@ -150,6 +150,7 @@ func TestABufferedFoldWaitsForASlotWithinItsContext(t *testing.T) {
 		}
 	}
 	ctx := context.Background()
+	loadLimit := time.Now().Add(coldReadTimeout)
 
 	first := make(chan error, 1)
 	go func() {
@@ -186,8 +187,8 @@ func TestABufferedFoldWaitsForASlotWithinItsContext(t *testing.T) {
 		testwait.Until(t, "the "+waiter.name+" load to wait for the held fold slot inside its read transaction", func() (string, bool) {
 			open := idleInTransaction(t, database)
 			trace, slot := waitingForAFoldSlot(waiter.id)
-			if bound := bounds.earlyEnd(since, time.Time{}); bound != "" {
-				t.Fatalf("a later load %s while the only slot was held: that can end its wait for the slot early; want nothing to end it but the slot or its own context's cancel", bound)
+			if bound := bounds.earlyEnd(since, loadLimit); bound != "" {
+				t.Fatalf("a later load %s while the only slot was held: that can end its wait for the slot early; want nothing to end it but the slot, the load's own limit or its own context's cancel", bound)
 			}
 			select {
 			case read := <-second:
@@ -424,9 +425,8 @@ func roomLoadService(t *testing.T) (*Service, *PgVersioned, *roomDecodes) {
 	decodes := &roomDecodes{states: make(map[string][][]byte)}
 	service.bootstrapping = decodes.decoded
 	testcleanup.Add(t, func() {
-		stop, cancel := context.WithTimeout(context.Background(), recoveryBound)
-		defer cancel()
-		_ = service.Shutdown(stop)
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(testwait.Context(t))
 	})
 	return service, versioned, decodes
 }

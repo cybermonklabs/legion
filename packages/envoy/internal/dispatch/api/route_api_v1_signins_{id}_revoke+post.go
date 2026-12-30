@@ -4,22 +4,24 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/cipher/wire"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRoute(routeDecl{
+var _ = core.DeclareRoute(core.RouteDecl{
 	Method:      http.MethodPost,
 	Pattern:     "/api/v1/signins/{id}/revoke",
-	Auth:        authAny,
-	Sight:       sightOwn,
+	Caller:      core.CallerRule{Kind: core.CallerPersonApproveForAPI},
+	Sight:       core.SightOwnForAPI,
 	Description: "End one of the caller's own sign-ins: that machine trades no token for them again and every access token already minted under it ends, while their sign-ins on other machines keep working. A sign-in of anyone else is an unknown id.",
-	Handler:     (*server).revokeSignIn,
-	Successor:   successorIs(http.MethodDelete, "/me/signins/{id}"),
-	WriteClass:  scopeDeployment,
-	ID:          &idRoute{Reason: "a sign-in id at the secrets broker"},
-	OAuthScopes: routeScopeSet{model.ScopePerson, model.ScopeApprove},
+	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&server{Server: apiMoveServer}).revokeSignIn(arg0, arg1)
+	},
+	GoingExempt: core.GoingWriteNoToolYet,
+	Successor:   core.SuccessorIs(http.MethodDelete, "/me/signins/{id}"),
+	WriteClass:  core.ScopeDeploymentForAPI,
+	ID:          &core.IdRoute{Reason: "a sign-in id at the secrets broker"},
 	ApproveOnly: true,
-	Shape: routeShape{
+	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: wire.PersonSignInRevokedResponse{},
 	},
 })

@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A Go test that serves a gRPC stand-in no longer waits up to 120 seconds at its end
+  for a connection that never sends its handshake. Another program of the machine can
+  connect to the stand-in's port and stay silent, and grpc's `Server.Stop` waits for
+  such a peer. The eight stand-ins of the secret stores, the proxy, KMS signing and the
+  seed command now start with `internal/testgrpc`, which closes every accepted
+  connection before it stops the server.
+time: 2026-12-27T20:00:00Z
+custom:
+  Issue: INFRA-8088

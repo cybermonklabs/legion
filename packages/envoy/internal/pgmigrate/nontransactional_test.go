@@ -89,6 +89,7 @@ func TestLoadRefusesUnsafeNonTransactionalMigrations(t *testing.T) {
 		"not idempotent":           "create index concurrently i on things (kind);",
 		"not concurrent":           "create index if not exists i on things (kind);",
 		"unique, not concurrent":   "create unique index if not exists i on things (kind);",
+		"unique, not idempotent":   "create unique index concurrently i on things (kind);",
 		"transaction control":      "begin;",
 		"no statement":             "-- nothing\n",
 		"invalid SQL":              "create index concurrently if not exists",
@@ -131,6 +132,7 @@ func TestExecNonTransactionalRefusesWhatLoadRefuses(t *testing.T) {
 		{"not idempotent", "create index concurrently things_kind on things (kind);", []string{"things_kind"}, nil},
 		{"not concurrent", "create index if not exists things_kind on things (kind);", []string{"things_kind"}, nil},
 		{"unique, not concurrent", "create unique index if not exists things_kind on things (kind);", []string{"things_kind"}, nil},
+		{"unique, not idempotent", "create unique index concurrently things_kind on things (kind);", []string{"things_kind"}, nil},
 		{"not an index", "create table leaked (id integer);", []string{"leaked"}, nil},
 		{"transaction control", "begin;", nil, nil},
 		{"no statement", "-- nothing\n", nil, nil},
@@ -932,19 +934,22 @@ func TestExecNonTransactionalDropsAnIndexAndRestoresTheSession(t *testing.T) {
 	}
 	other := indexState(t, ctx, conn, "things_other")
 	for _, run := range []struct {
-		name    string
-		bound   time.Duration
-		setting string
+		name     string
+		bound    time.Duration
+		override time.Duration
+		setting  string
 	}{
-		{"the drop", 0, "10min"},
-		{"the drop again, once the index is gone", 20 * time.Minute, "20min"},
+		{"the drop", 0, 0, "10min"},
+		{"the declared drop again, once the index is gone", 20 * time.Minute, 0, "20min"},
+		{"the drop with a bounded caller", 0, 12 * time.Minute, "12min"},
+		{"the declared drop overrides its caller", 20 * time.Minute, 12 * time.Minute, "20min"},
 	} {
 		if _, err := conn.Exec(ctx, `select set_config('pgmigrate_test.drop_statement_timeout', $1, false)`, run.setting); err != nil {
 			t.Fatal(err)
 		}
 		migration := dropMigration()
 		migration.StatementTimeout = run.bound
-		if err := ExecNonTransactional(ctx, conn, migration, nil); err != nil {
+		if err := (Locking{StatementTimeout: run.override}).ExecNonTransactional(ctx, conn, migration, nil); err != nil {
 			t.Fatalf("%s: ExecNonTransactional = %v, want nil", run.name, err)
 		}
 		if got := indexState(t, ctx, conn, "things_kind"); got != (relation{}) {

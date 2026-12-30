@@ -120,7 +120,7 @@ const (
 // such process leaves the registry - its deregistration, or the prune of a process that died -
 // which notifies processes.MembershipChannel.
 //
-// Every process runs this loop, under no lease: a batch takes each issue's owner lock without
+// Each process whose roles include worker runs this loop, under no lease: a batch takes each issue's owner lock without
 // waiting (store.TryLockOwners), so two processes never write one issue at once, and a lease
 // another build's process held would run none of it. An issue a pass could not lock or record
 // stays owed, and the pass asks for the next one taskProgressRetryFirst after it, doubling to a
@@ -182,6 +182,19 @@ func (s *Service) RunTaskProgressReconciliation(ctx context.Context, owed, membe
 		},
 	})
 }
+
+// TaskProgressCause is what started a round of the task progress reconciliation's loop
+// (RunTaskProgressReconciliation).
+type TaskProgressCause string
+
+const (
+	// TaskProgressBoot is the round the loop runs as it starts.
+	TaskProgressBoot TaskProgressCause = "boot"
+	// TaskProgressOwed is a round a wake or a due time started: a notification that a commit owed
+	// an issue its count, a change of the registry's membership, the listener hub's signal after a
+	// LISTEN, or the retry of an issue a round could not lock or record.
+	TaskProgressOwed TaskProgressCause = "owed"
+)
 
 const taskProgressOweBatch = 1000
 

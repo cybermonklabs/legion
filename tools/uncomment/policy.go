@@ -62,7 +62,8 @@ func goFixture(path string) bool {
 }
 
 func generatedBrokerDocs(path string) bool {
-	return begins(path, "packages/envoy/internal/cipher/", "packages/envoy/cmd/cipher/", "packages/envoy/cmd/cipherd/")
+	return path == "packages/envoy/natsholdwire/read.go" ||
+		begins(path, "packages/envoy/internal/cipher/", "packages/envoy/cmd/cipher/", "packages/envoy/cmd/cipherd/")
 }
 
 func readGoGroup(path string, group *ast.CommentGroup) bool {
@@ -106,6 +107,7 @@ func shellHelpHeader(path string) bool {
 		"scripts/e2e/relay-too-large-sessions.sh", "scripts/e2e/with-managed-settings.sh", "packages/pi-legion/scripts/skill-scenarios/rig.sh",
 		"packages/envoy/loadtest/polls-limits.sh", "packages/envoy/loadtest/restart-step.sh", "packages/envoy/loadtest/run-series.sh",
 		"packages/envoy/loadtest/run-step.sh", "packages/envoy/loadtest/stack.sh", "packages/envoy/loadtest/cluster/cluster.sh",
+		"packages/envoy/loadtest/job/continuation-run.sh",
 		"packages/envoy/loadtest/vm/vm.sh", "packages/envoy/loadtest/cluster/render-nats.sh":
 		return true
 	}

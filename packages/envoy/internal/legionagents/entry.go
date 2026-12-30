@@ -18,7 +18,7 @@ type Entry = listenerwire.LegionAgentEntry
 
 type Agent = listenerwire.LegionAgent
 
-var Harnesses = []string{"omp", "claude"}
+var Harnesses = []string{"omp", "claude", "codex"}
 
 const MaxBatch = 256
 
@@ -41,6 +41,20 @@ var ErrInvalid = errors.New("invalid legion agent")
 var ErrNotFound = errors.New("unknown legion agent")
 
 var ErrMalformedRecord = errors.New("malformed legion agent registry record")
+
+// MalformedEntriesError is what a list answers beside the entries it decoded, one MalformedEntry for
+// each that it did not. It reads as the first of them.
+type MalformedEntriesError []MalformedEntry
+
+// MalformedEntry is the ErrMalformedRecord of a listed entry, with the session its key names.
+type MalformedEntry struct {
+	SessionID string
+	Err       error
+}
+
+func (e MalformedEntriesError) Error() string { return e[0].Err.Error() }
+
+func (e MalformedEntriesError) Unwrap() error { return e[0].Err }
 
 var ErrTooMany = fmt.Errorf("a batch takes at most %d legion agents", MaxBatch)
 

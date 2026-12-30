@@ -9,29 +9,27 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/statetoken"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func (s *server) getLegionSetting(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	project, ok := s.legionProject(w, r)
 	if !ok {
 		return
 	}
-	settings, err := legion.GetSettings(r.Context(), s.deps.Store.Pool, project)
+	settings, err := legion.GetSettings(r.Context(), s.Deps.Store.Pool, project)
 	if err != nil {
 		if errors.Is(err, legion.ErrNoSettings) {
-			WriteJSON(w, http.StatusOK, nil)
+			core.WriteJSON(w, http.StatusOK, nil)
 			return
 		}
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, settings)
+	core.WriteJSON(w, http.StatusOK, settings)
 }
 
 type putLegionSettingInput struct {
@@ -41,49 +39,48 @@ type putLegionSettingInput struct {
 
 func (s *server) putLegionSetting(w http.ResponseWriter, r *http.Request) {
 	var input putLegionSettingInput
-	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, r, err)
+	if err := core.DecodeJSON(r, &input); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	actor, ok := s.requireActor(w, r, input.Actor)
+	actor, ok := s.RequireActor(w, r, input.Actor)
 	if !ok {
 		return
 	}
 	stateURL, refusal := legionStateURL(input.StateURL)
 	if refusal != "" {
-		writeError(w, r, apicode.LegionSettingInput, refusal)
+		core.WriteError(w, r, apicode.LegionSettingInput, refusal)
 		return
 	}
 	project, ok := s.legionProject(w, r)
 	if !ok {
 		return
 	}
-	settings, err := legion.PutSettings(r.Context(), s.deps.Store.Pool, project, stateURL, actor)
+	settings, err := legion.PutSettings(r.Context(), s.Deps.Store.Pool, project, stateURL, actor)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := legion.NotifyRead(r.Context(), s.deps.Store.Pool, project); err != nil {
+	if err := legion.NotifyRead(r.Context(), s.Deps.Store.Pool, project); err != nil {
 		slog.Warn("dispatch: announce a Legion setting write", "project", project, "error", err)
 	}
-	WriteJSON(w, http.StatusOK, settings)
+	core.WriteJSON(w, http.StatusOK, settings)
 }
 
 func (s *server) deleteLegionSetting(w http.ResponseWriter, r *http.Request) {
-	caller, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, human, ok := s.AdmittedCaller(w, r)
+	if !ok {
 		return
 	}
-	sessionBound := !human && credentialProvesSession(caller)
+	sessionBound := !human && core.CredentialProvesSession(caller)
 	legacyBody := legacyDaemonDeleteBody(r, caller, human)
-	var input actorInput
-	if !human && !sessionBound && !s.decodeOptionalJSON(w, r, &input) {
+	var input core.ActorInput
+	if !human && !sessionBound && !s.DecodeOptionalJSON(w, r, &input) {
 		return
 	}
-	actor, err := recordedActor(r, caller, human, input.Actor)
+	actor, err := s.RecordedActor(r, caller, human, input.Actor)
 	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+		s.WriteAuthenticationError(w, r, err)
 		return
 	}
 	if legacyBody {
@@ -93,16 +90,16 @@ func (s *server) deleteLegionSetting(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	deleted, err := legion.DeleteSettings(r.Context(), s.deps.Store.Pool, project)
+	deleted, err := legion.DeleteSettings(r.Context(), s.Deps.Store.Pool, project)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if !deleted {
-		writeError(w, r, apicode.NotFound, "this project has no Legion daemon configured")
+		core.WriteError(w, r, apicode.NotFound, "this project has no Legion daemon configured")
 		return
 	}
-	if err := legion.NotifyRead(r.Context(), s.deps.Store.Pool, project); err != nil {
+	if err := legion.NotifyRead(r.Context(), s.Deps.Store.Pool, project); err != nil {
 		slog.Warn("dispatch: announce a Legion setting removal", "project", project, "error", err)
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -120,28 +117,28 @@ func legacyDaemonDeleteBody(r *http.Request, caller model.Actor, human bool) boo
 		n, err := io.ReadFull(r.Body, first[:])
 		return n > 0 || (err != nil && !errors.Is(err, io.EOF))
 	}
-	if !credentialProvesSession(caller) {
+	if !core.CredentialProvesSession(caller) {
 		return false
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxJSONRequestBytes+1))
-	if err != nil || len(body) > int(maxJSONRequestBytes) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, core.MaxJSONRequestBytes+1))
+	if err != nil || len(body) > int(core.MaxJSONRequestBytes) {
 		return true
 	}
 	if len(body) == 0 {
 		return false
 	}
-	var supplied actorInput
+	var supplied core.ActorInput
 	return json.Unmarshal(body, &supplied) != nil || supplied.Actor == nil || !supplied.Actor.SameAs(caller)
 }
 
 func (s *server) legionProject(w http.ResponseWriter, r *http.Request) (string, bool) {
 	project := strings.TrimSpace(r.PathValue("key"))
-	if !projectKeyPattern.MatchString(project) {
-		writeError(w, r, apicode.InvalidProject, projectKeyProblem("project", project))
+	if !core.ProjectKeyPattern.MatchString(project) {
+		core.WriteError(w, r, apicode.InvalidProject, core.ProjectKeyProblem("project", project))
 		return "", false
 	}
-	if _, err := s.loadProject(r.Context(), s.deps.Store.Pool, project); err != nil {
-		s.writeHandlerError(w, r, err)
+	if _, err := s.LoadProject(r.Context(), s.Deps.Store.Pool, project); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return "", false
 	}
 	return project, true

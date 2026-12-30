@@ -180,9 +180,10 @@ type Options struct {
 	// those calls depend on, each read once per watch interval. Nil counts nothing.
 	CarriedCalls, CarriedGrants *metrics.Gauge
 	// GitHubCalls is broker_airlock_github_calls_total (NewGitHubCalls), which counts each call the
-	// proxy forwards to GitHubAPIHost and GitHub answers, by the installation whose token it
-	// carries, the configured name it is handled for and whether it is a repeat (githubCalls). Nil
-	// counts nothing and keeps no repeat identity.
+	// proxy forwards to GitHubAPIHost and each repository owner lookup it sends there to forward
+	// one, once GitHub answers it, by the installation whose token it carries, the configured name
+	// it is handled for and whether it is a repeat (githubCalls). Nil counts nothing and keeps no
+	// repeat identity.
 	GitHubCalls *metrics.Counter
 	// Dial is how every upstream connection is made; nil is a net.Dialer. It is handed the
 	// address the proxy resolved and checked, never a host name, so a replacement of it
@@ -331,6 +332,9 @@ type Server struct {
 	githubCalls *githubCalls
 	// githubOwners caches repository ID lookups only for the tokens that read them.
 	githubOwners githubOwnerCache
+	// slackChannels caches the conversations.info answers that named a post's channel a channel,
+	// only for the tokens that read them (slackChannelLookup).
+	slackChannels slackChannelCache
 	// errorLog is the log.Logger both servers' ErrorLog and both ReverseProxies' (servePlain,
 	// serveBound) are: the lines net/http's servers and httputil write of their own go through
 	// log, so each is the airlock's own line, cut and with its peer bytes hidden (slogWriter), and
@@ -683,20 +687,22 @@ const policyStale = "the broker's policy is behind the committed policy revision
 // the same refusal of a grant's release (api's grantValues), and one of this port's own for a
 // refusal the API port names no code for and for a read that did not happen.
 const (
-	codeGrantNotLive       = "GRANT_NOT_LIVE"
-	codeRosterUnavailable  = "ROSTER_UNAVAILABLE"
-	codeAirlockNoNames     = "AIRLOCK_NO_NAMES"
-	codeGrantChain         = "GRANT_CHAIN_INVALID"
-	codeSecretNotInStore   = "SECRET_NOT_IN_STORE"
-	codeMintFailed         = "MINT_FAILED"
-	codeProfileMintRefused = "PROFILE_MINT_REFUSED"
-	codeTargetRefused      = "TARGET_REFUSED"
-	codeTargetRepositories = "TARGET_REPOSITORIES_REFUSED"
-	codeValueShape         = "AIRLOCK_VALUE_SHAPE"
-	codeMintedOnly         = "MINTED_ONLY"
-	codeGrantRefused       = "GRANT_REFUSED"
-	codeGrantUnreadable    = "GRANT_UNREADABLE"
-	codePolicyStale        = "POLICY_STALE"
+	codeGrantNotLive        = "GRANT_NOT_LIVE"
+	codeRosterUnavailable   = "ROSTER_UNAVAILABLE"
+	codeAirlockNoNames      = "AIRLOCK_NO_NAMES"
+	codeGrantChain          = "GRANT_CHAIN_INVALID"
+	codeSecretNotInStore    = "SECRET_NOT_IN_STORE"
+	codeMintFailed          = "MINT_FAILED"
+	codeProfileMintRefused  = "PROFILE_MINT_REFUSED"
+	codeAccountTokenLive    = "ACCOUNT_TOKEN_LIVE"
+	codeAccountTokenPending = "ACCOUNT_TOKEN_PENDING"
+	codeTargetRefused       = "TARGET_REFUSED"
+	codeTargetRepositories  = "TARGET_REPOSITORIES_REFUSED"
+	codeValueShape          = "AIRLOCK_VALUE_SHAPE"
+	codeMintedOnly          = "MINTED_ONLY"
+	codeGrantRefused        = "GRANT_REFUSED"
+	codeGrantUnreadable     = "GRANT_UNREADABLE"
+	codePolicyStale         = "POLICY_STALE"
 )
 
 // grantRefusal is the status, the code and the words one failed grant read is answered with,
@@ -740,9 +746,10 @@ const (
 //     the human tier is a person approving each one. Nor may the answer carry the read's own
 //     words, which for a Postgres connect error are the database's user, name and address. The
 //     line is grantReadFailed at ERROR, but for a read whose context, ctx, ended with
-//     context.Canceled: that is the caller's leaving and no failure of the broker's, so it writes
-//     grantReadCallerEnded at INFO instead. A read its bound ended (grantReads,
-//     context.DeadlineExceeded) is a store that did not answer in time, and keeps the ERROR line.
+//     context.Canceled: that is the caller's leaving or the watch's end of the call and no failure
+//     of the broker's, so it writes grantReadCallerEnded at INFO instead. A read its bound ended
+//     (grantReads, context.DeadlineExceeded) is a store that did not answer in time, and keeps the
+//     ERROR line.
 func (s *Server) grantRefusal(ctx context.Context, read string, err error) (int, string, string) {
 	var uncheckable *projectaccess.MemberKindUncheckable
 	switch {
@@ -773,6 +780,10 @@ func (s *Server) grantRefusal(ctx context.Context, read string, err error) (int,
 		return http.StatusForbidden, codeMintFailed, err.Error()
 	case errors.Is(err, secrets.ErrMintNarrowingRefused):
 		return http.StatusForbidden, codeProfileMintRefused, err.Error()
+	case errors.Is(err, requests.ErrAccountTokenLive):
+		return http.StatusConflict, codeAccountTokenLive, err.Error()
+	case errors.Is(err, requests.ErrAccountTokenPending):
+		return http.StatusConflict, codeAccountTokenPending, err.Error()
 	case errors.Is(err, requests.ErrTargetRepositoriesRefused):
 		return http.StatusForbidden, codeTargetRepositories, err.Error()
 	case errors.Is(err, requests.ErrTargetRefused):
@@ -797,7 +808,7 @@ func (s *Server) grantRefusal(ctx context.Context, read string, err error) (int,
 const grantReadFailed = "airlock proxy: a grant could not be read"
 
 // grantReadCallerEnded is the message of the line that read logs at INFO in grantReadFailed's
-// place when its caller went away first (grantRefusal).
+// place when its caller went away or the watch ended the call first (grantRefusal).
 const grantReadCallerEnded = "airlock proxy: the caller ended before a grant could be read"
 
 // holdUnreadable is the message of the line a check of the hold that decided nothing logs, with

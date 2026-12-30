@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -533,7 +535,7 @@ func TestABlockPassThatLosesTheFenceLeavesTheFormsRowOwed(t *testing.T) {
 			t.Fatalf("begin the index of version %d: %v", version, err)
 		}
 		defer tx.Rollback(ctx)
-		_, _, err = service.indexRenderedVersion(ctx, tx, document, version, versionAt, live, blocks, nil, nil, nil)
+		_, _, err = service.indexRenderedVersion(ctx, tx, document, version, versionAt, live, blockOffsetsOf(blocks), nil, nil, nil)
 		if err != nil {
 			t.Fatalf("index version %d: %v", version, err)
 		}
@@ -636,7 +638,7 @@ func TestTheFormsDutyDrainsWhileTheReleaseBeforeHoldsItsLease(t *testing.T) {
 			})
 			testwait.Receive[struct{}](t, "the stand-in for the "+row.lease+" pass to take its lease", held)
 
-			runExcerpts(t, func(ctx context.Context) { service.RunRefsFormsReconciliation(ctx, mine) })
+			runExcerpts(t, func(ctx context.Context) { service.RunRefsFormsReconciliation(ctx, mine, 0) })
 
 			testwait.Eventually(t, "the duty to re-index the comment while "+row.lease+" is held", func() bool {
 				return citesIssue(t, database, "comment", comment, "CORE-2")

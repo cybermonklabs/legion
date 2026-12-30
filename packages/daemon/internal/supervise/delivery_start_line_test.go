@@ -20,8 +20,8 @@ import (
 var nextChangeAt = StartAt{Bookmark: "legion/LEGION-209", Base: "main", MergedHead: strings.Repeat("0", 39) + "3"}
 
 const startLine = "Start your working copy at this change's branch before you change a file: " +
-	"`if legion working-copy --help 2>/dev/null | grep -E '^[[:space:]]*--from[[:space:]]' >/dev/null; then " +
-	"legion working-copy --branch legion/LEGION-209 --base main --merged-head 0000000000000000000000000000000000000003; else "
+	"`if \"$(which legion)\" working-copy --help 2>/dev/null | grep -E '^[[:space:]]*--from[[:space:]]' >/dev/null; then " +
+	"\"$(which legion)\" working-copy --branch legion/LEGION-209 --base main --merged-head 0000000000000000000000000000000000000003; else "
 
 func nextChangeTask() RequestDeliver {
 	return RequestDeliver{Claim: testToken, Task: "implement the next change", Phase: phase.Implementing, Generation: 6,
@@ -50,15 +50,15 @@ func TestOnlyTheNextChangesImplementerGetsBranchPreparation(t *testing.T) {
 		t.Errorf("the tester was sent %q, want its task without a branch preparation command", sent)
 	}
 	planner := Delivery{Phase: phase.Planning, Task: "plan the next change", StartAt: nextChangeAt}
-	if sent, _ := planner.message(Claim{Role: claim.RolePlanner}); sent != planner.Task {
+	if sent, _ := planner.message(Claim{Role: claim.RolePlanner}, false); sent != planner.Task {
 		t.Errorf("the planner was sent %q, want its task without a branch preparation command", sent)
 	}
 	custom := Delivery{Phase: phase.Step, Task: "implement the next change", StartAt: nextChangeAt}
-	if sent, _ := custom.message(Claim{Role: "coder"}); sent != custom.Task {
+	if sent, _ := custom.message(Claim{Role: "coder"}, false); sent != custom.Task {
 		t.Errorf("the custom role was sent %q without a stored implementation mark", sent)
 	}
 	custom.StartAt.ImplementationRole = true
-	if sent, _ := custom.message(Claim{Role: "coder"}); !opensWith(sent, startLine) {
+	if sent, _ := custom.message(Claim{Role: "coder"}, false); !opensWith(sent, startLine) {
 		t.Errorf("the custom implementation role was sent %q, want the branch preparation command", sent)
 	}
 
@@ -66,7 +66,7 @@ func TestOnlyTheNextChangesImplementerGetsBranchPreparation(t *testing.T) {
 		"the implementer's first send":                     sends[0].Message,
 		"the implementer's send again after a busy answer": sends[1].Message,
 	} {
-		if !opensWith(sent, startLine) || strings.Count(sent, "legion working-copy --branch") != 1 {
+		if !opensWith(sent, startLine) || strings.Count(sent, "working-copy --branch") != 1 {
 			t.Fatalf("%s task of the next change was sent %q, want it to open with %q and one branch preparation command", name, sent, startLine)
 		}
 	}
@@ -116,7 +116,7 @@ func restoredStartTask(t *testing.T) *harness {
 	restored.Pending = &Delivery{ID: "outbox:47", Task: "implement the next change", Phase: phase.Implementing, Generation: 6,
 		QueuedAt: epoch, StartAt: nextChangeAt}
 	h := newBareHarness(t)
-	if err := h.store.PutClaim(h.ctx, restored); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, restored); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.store.PutDelivery(h.ctx, testToken, *restored.Pending); err != nil {
@@ -249,7 +249,7 @@ esac
 
 func startFallbackOf(t *testing.T, at StartAt) string {
 	t.Helper()
-	return "legion() { return 127; }; " + startCommandOf(t, at)
+	return "which() { return 1; }; " + startCommandOf(t, at)
 }
 
 func TestTheStartLinesPlainJJStartsTheCopyOnlyWhereItLeavesNoWork(t *testing.T) {
@@ -346,6 +346,7 @@ func TestTheStartLineGivesEachValueAsOneShellWord(t *testing.T) {
 	at.Base = "release$channel"
 	command := startCommandOf(t, at)
 	sh := exec.CommandContext(testwait.Context(t), "sh", "-c", `
+which() { echo "$1"; }
 legion() {
     if [ "$2" = --help ]; then printf '  --from string\n'; else printf '%s\n' "$@"; fi
 }

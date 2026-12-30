@@ -8,7 +8,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type fillLoop struct {
@@ -73,35 +72,4 @@ func (fill fillLoop) progressRowGone(err error) bool {
 	}
 	slog.Error(fill.goneLine, "error", err, "progress_table", fill.table)
 	return true
-}
-
-const unleasedFillRetry = 30 * time.Second
-
-func runUnleasedFill(ctx context.Context, c clock.Clock, database *store.Store, pass *store.CursorFill) {
-	fill := fillLoop{
-		fill:           func(ctx context.Context) (int64, error) { return pass.Run(ctx, database) },
-		done:           func(ctx context.Context) (bool, error) { return pass.Done(ctx, database) },
-		retry:          unleasedFillRetry,
-		gone:           pass.Gone(),
-		table:          pass.Table(),
-		failedLine:     "dispatch: the " + pass.Name() + " fill failed",
-		doneFailedLine: "dispatch: reading whether the " + pass.Name() + " fill is finished failed",
-		goneLine:       "dispatch: the " + pass.Name() + " fill has no progress row to record its place in, so this process will not try to fill again",
-	}
-	for {
-		issues, err := fill.fill(ctx)
-		if err == nil {
-			return
-		}
-		if ctx.Err() != nil {
-			return
-		}
-		if fill.progressRowGone(err) {
-			return
-		}
-		slog.Error(fill.failedLine, "error", err, "issues", issues)
-		if fill.waitThenDone(ctx, c) {
-			return
-		}
-	}
 }

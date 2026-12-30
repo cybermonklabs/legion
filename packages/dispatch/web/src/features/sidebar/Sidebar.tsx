@@ -203,7 +203,7 @@ export function Sidebar({
   );
   const currentLiveView = workspace?.activeSession;
   const newPage = useIssuePageChoice()[0] === "outline";
-  const currentIssue = unknownToShell(location.pathname, newPage)
+  const currentIssue = unknownToShell(location.pathname, location.search, newPage)
     ? undefined
     : parseIssuePath(location.pathname)?.key;
   const currentProject = parseProjectPath(location.pathname)?.project;
@@ -349,15 +349,6 @@ export function Sidebar({
                 location.pathname.startsWith(`${PRIORITIES_PATH}/`)
               }
               to={PRIORITIES_PATH}
-            />
-            <RailRow
-              badge={undefined}
-              detail="Deploys, merges, and pipeline failures"
-              detailUnder
-              label="Delivery"
-              onNavigate={onNavigate}
-              selected={location.pathname === "/delivery"}
-              to="/delivery"
             />
           </ul>
         </section>

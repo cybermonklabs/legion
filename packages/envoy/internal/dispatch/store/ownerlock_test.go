@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type testOwners struct {
@@ -179,6 +181,174 @@ func TestTryLockOwnersDoesNotSkipAnOwnerWhoseRowIsHeld(t *testing.T) {
 	for _, owner := range []Owner{owners.issueB, owners.document} {
 		if ownerRowHeld(t, s, owner) {
 			t.Errorf("the row of %s is held, want it unlocked", owner.LockKey())
+		}
+	}
+}
+
+func TestConcurrentMultiOwnerWritersLoseNoUpdatesAndNeverDeadlock(t *testing.T) {
+	t.Parallel()
+	database, owners := openOwnerLockStore(t)
+	ctx := testwait.Context(t)
+	all := owners.all()
+	const (
+		rounds  = 300
+		workers = 4
+	)
+	random := rand.New(rand.NewPCG(1, 7))
+	before := make(map[Owner]int, len(all))
+	read := func(owner Owner) int {
+		table, column := ownerRowTable(owner)
+		var sequence int
+		if err := database.Pool.QueryRow(ctx, `select last_seq from `+table+` where `+column+`::text = $1`, owner.Key).Scan(&sequence); err != nil {
+			t.Fatalf("read sequence of %s: %v", owner.LockKey(), err)
+		}
+		return sequence
+	}
+	for _, owner := range all {
+		before[owner] = read(owner)
+	}
+	expected := make(map[Owner]int, len(all))
+	commits := [workers]int{}
+	participated := [workers]map[Owner]int{}
+	sizes := [workers][3]int{}
+	type writerResult struct {
+		worker int
+		err    error
+	}
+	for worker := range workers {
+		participated[worker] = map[Owner]int{}
+	}
+	var active pgx.Tx
+	defer func() {
+		if active != nil {
+			_ = active.Rollback(context.Background())
+		}
+	}()
+	for round := range rounds {
+		holder, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		active = holder
+		if err := LockOwners(ctx, holder, all...); err != nil {
+			_ = holder.Rollback(ctx)
+			t.Fatal(err)
+		}
+		entered := make(chan int32, workers)
+		answers := make(chan writerResult, workers)
+		sets := [workers][]Owner{}
+		for worker := range workers {
+			common := all[round%len(all)]
+			others := slices.DeleteFunc(slices.Clone(all), func(owner Owner) bool { return owner == common })
+			random.Shuffle(len(others), func(i, j int) { others[i], others[j] = others[j], others[i] })
+			size := 2 + (round+worker)%3
+			set := append([]Owner{common}, others[:size-1]...)
+			sets[worker] = set
+			sizes[worker][size-2]++
+			lockOrder := slices.Clone(set)
+			writeOrder := slices.Clone(set)
+			random.Shuffle(len(lockOrder), func(i, j int) { lockOrder[i], lockOrder[j] = lockOrder[j], lockOrder[i] })
+			random.Shuffle(len(writeOrder), func(i, j int) { writeOrder[i], writeOrder[j] = writeOrder[j], writeOrder[i] })
+			go func() {
+				err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+					entered <- int32(tx.Conn().PgConn().PID())
+					seen := make([]int, len(writeOrder))
+					readFrom := 0
+					if worker < 2 {
+						if err := LockOwners(ctx, tx, lockOrder...); err != nil {
+							return err
+						}
+					} else {
+						table, column := ownerRowTable(writeOrder[0])
+						if err := LockOwnersAndRead(ctx, tx, lockOrder,
+							`select last_seq from `+table+` where `+column+`::text = $1`,
+							[]any{writeOrder[0].Key}, &seen[0]); err != nil {
+							return err
+						}
+						readFrom = 1
+					}
+					for index := readFrom; index < len(writeOrder); index++ {
+						owner := writeOrder[index]
+						table, column := ownerRowTable(owner)
+						if err := tx.QueryRow(ctx, `select last_seq from `+table+` where `+column+`::text = $1`, owner.Key).Scan(&seen[index]); err != nil {
+							return err
+						}
+					}
+					for index, owner := range writeOrder {
+						table, column := ownerRowTable(owner)
+						if _, err := tx.Exec(ctx, `update `+table+` set last_seq = $2 where `+column+`::text = $1`, owner.Key, seen[index]+1); err != nil {
+							return err
+						}
+					}
+					return nil
+				})
+				answers <- writerResult{worker, err}
+			}()
+		}
+		pids := make([]int32, workers)
+		for index := range pids {
+			pids[index] = testwait.Receive(t, "each multi-owner writer to begin", entered)
+		}
+		var early []writerResult
+		queued := testwait.Until(t, fmt.Sprintf("round %d: all four writers to queue behind the owner locks, or finish", round), func() (int, bool) {
+			for {
+				select {
+				case result := <-answers:
+					early = append(early, result)
+				default:
+					var count int
+					if err := holder.QueryRow(ctx, waitingBehind("pg_backend_pid()")+`
+						select count(distinct pid) from waiting where pid = any($1::integer[])
+					`, pids).Scan(&count); err != nil {
+						t.Fatal(err)
+					}
+					return count, count == workers || len(early) != 0
+				}
+			}
+		})
+		if err := holder.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		active = nil
+		results := early
+		for len(results) < workers {
+			results = append(results, testwait.Receive(t, "each overlapping writer to finish its round", answers))
+		}
+		for _, result := range results {
+			if result.err != nil {
+				t.Errorf("worker %d round %d: %v", result.worker, round, result.err)
+				continue
+			}
+			commits[result.worker]++
+			for _, owner := range sets[result.worker] {
+				expected[owner]++
+				participated[result.worker][owner]++
+			}
+		}
+		if queued != workers || t.Failed() {
+			for _, owner := range all {
+				if after := read(owner); after != before[owner]+expected[owner] {
+					t.Errorf("%s lost updates: got %d, want %d", owner.LockKey(), after, before[owner]+expected[owner])
+				}
+			}
+			t.Fatalf("round %d: %d of four writers queued behind the owner locks", round, queued)
+		}
+	}
+	for worker := range workers {
+		if commits[worker] != rounds || sizes[worker] != [3]int{100, 100, 100} {
+			t.Errorf("worker %d: %d commits, subset sizes %v; want 300 commits and 100 of each size", worker, commits[worker], sizes[worker])
+		}
+		for _, owner := range all {
+			if participated[worker][owner] == 0 {
+				t.Errorf("worker %d never updated %s", worker, owner.LockKey())
+			}
+		}
+	}
+	t.Logf("%d rounds of four writers, with direct/direct, direct/guarded and guarded/guarded pairings; commits %v; subset sizes %v", rounds, commits, sizes)
+	for _, owner := range all {
+		if after := read(owner); after != before[owner]+expected[owner] || expected[owner] == 0 {
+			t.Errorf("%s sequence = %d after %d committed increments from %d",
+				owner.LockKey(), after, expected[owner], before[owner])
 		}
 	}
 }

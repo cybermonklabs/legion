@@ -2,7 +2,7 @@ import { existsSync, fstatSync, statSync } from "node:fs";
 import { basename, extname, join, normalize } from "node:path";
 
 import { webDistOf } from "../harness-processes";
-import { stubPort } from "./origin";
+import { stubListening } from "./origin";
 
 const dist = webDistOf("a");
 
@@ -48,14 +48,15 @@ const recordedRoutes = /^\/(api|auth)(\/|$)/;
 
 const server = Bun.serve({
   hostname: "127.0.0.1",
-  port: stubPort(),
+  port: 0,
   fetch(request) {
     const path = new URL(request.url).pathname;
     if (recordedRoutes.test(path)) {
       return new Response(
         `${path} is the server's to answer and this one answers no API route. A row's own ` +
-          "recording answers `/api/v1/**`, the reads of `/api/v2/projects/{key}/issues`, " +
-          "`/api/github/**` and `/auth/whoami` through `routeFromHAR`, so a request for one of " +
+          "recording answers `/api/v1/**`, the reads of `/api/v2/projects/{key}/issues` and " +
+          "`/api/v2/projects/{key}/artifacts`, `/api/github/**` and `/auth/whoami` through " +
+          "`routeFromHAR`, so a request for one of " +
           "those that reaches here is one no fixture caught: the row's fixture was not " +
           "installed, or it was installed after the request was made. Every other path under " +
           "`/api` or `/auth`, a write to `/api/v2` among them, no recording answers at all, and " +
@@ -81,7 +82,9 @@ const server = Bun.serve({
   },
 });
 
-console.log(`dispatch stub static server: listening ${server.url} over ${dist}`);
+const listening = `dispatch stub static server: listening ${server.url} over ${dist}`;
+if (!stubListening.test(listening)) throw new Error(`stubListening does not match: ${listening}`);
+console.log(listening);
 
 const stdin = fstatSync(0);
 if (stdin.isFIFO() || stdin.isSocket()) {

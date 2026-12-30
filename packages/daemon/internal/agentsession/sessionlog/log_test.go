@@ -6,17 +6,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math/rand/v2"
 	"reflect"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
@@ -958,10 +961,18 @@ func TestNULAndInvalidUTF8KeepTheirBytesInChunksAndBecomeFFFDInBodies(t *testing
 	}
 }
 
+type roundTrips struct{ atomic.Int64 }
+
+func (r *roundTrips) Write(message []byte) (int, error) {
+	if bytes.Contains(message, []byte("\tReadyForQuery\t")) {
+		r.Add(1)
+	}
+	return len(message), nil
+}
+
 func TestRangeIsOneRoundTrip(t *testing.T) {
 	t.Parallel()
-	dsn := testdb.Database(t, "legion_sessionlog_range")
-	l, _ := openLogAt(t, dsn, time.Minute)
+	l := openLog(t, time.Minute)
 	ctx := testwait.Context(t)
 	sid := newSession(t, l)
 	epoch := acquire(t, l, sid, "driver")
@@ -972,12 +983,21 @@ func TestRangeIsOneRoundTrip(t *testing.T) {
 	reply.Raw = []byte{0, 0xff, 0x01}
 	mustWrite(t, l, sid, epoch, reply)
 
-	delayed, err := Open(ctx, testdb.Delayed(t, dsn, 200*time.Millisecond), Config{})
+	trips := new(roundTrips)
+	cfg := l.pool.Config()
+	cfg.ShouldPing = func(context.Context, pgxpool.ShouldPingParams) bool { return false }
+	cfg.ConnConfig.BuildFrontend = func(r io.Reader, w io.Writer) *pgproto3.Frontend {
+		frontend := pgproto3.NewFrontend(r, w)
+		frontend.Trace(trips, pgproto3.TracerOptions{})
+		return frontend
+	}
+	raw, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer delayed.Close()
-	first, err := delayed.Range(ctx, sid, 1, 5)
+	counted := &PG{pool: pg.Wrap(raw)}
+	defer counted.Close()
+	first, err := counted.Range(ctx, sid, 1, 5)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -985,16 +1005,13 @@ func TestRangeIsOneRoundTrip(t *testing.T) {
 		first[0].Actor != testOwner || !bytes.Equal(first[4].Raw, reply.Raw) {
 		t.Fatalf("first Range returned %+v; want four inputs and the reply with its raw bytes", first)
 	}
-	if _, err := delayed.Range(ctx, sid, 1, 5); err != nil {
-		t.Fatal(err)
-	}
-	start := time.Now()
-	got, err := delayed.Range(ctx, sid, 1, 5)
-	if elapsed := time.Since(start); elapsed >= 400*time.Millisecond {
-		t.Errorf("warm Range took %v; want under 400 ms with a 200 ms round trip", elapsed)
-	}
+	before := trips.Load()
+	got, err := counted.Range(ctx, sid, 1, 5)
 	if err != nil || !reflect.DeepEqual(got, first) {
 		t.Fatalf("warm Range: %+v, %v; want %+v", got, err, first)
+	}
+	if took := trips.Load() - before; took != 1 {
+		t.Fatalf("warm Range took %d round trips; want 1", took)
 	}
 }
 
@@ -1018,7 +1035,7 @@ func TestRangeOutlivesConnectionsTheServerClosed(t *testing.T) {
 	pids := func() []int32 {
 		pids := make([]int32, 0, 3)
 		for range cap(pids) {
-			conn, unmark, err := l.pool.Acquire(ctx)
+			conn, unmark, err := l.pool.AcquireUngated(ctx)
 			if err != nil {
 				t.Fatal(err)
 			}

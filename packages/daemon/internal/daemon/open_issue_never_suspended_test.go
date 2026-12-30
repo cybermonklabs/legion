@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -114,7 +113,7 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 		if !ok {
 			t.Fatalf("no machine for %s", token)
 		}
-		if err := trees.PutClaim(ctx, machine.Claim()); err != nil {
+		if _, err := trees.PutClaim(ctx, machine.Claim()); err != nil {
 			t.Fatalf("persist %s: %v", token, err)
 		}
 	}
@@ -151,33 +150,24 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 	}
 	assertOpen := func(stage string) {
 		t.Helper()
-		if got := len(rt.CallsOf("Suspend")); got != 0 {
+		if got := len(rt.CallsOf("Stop")); got != 0 {
 			t.Fatalf("%s: runtime suspend calls = %d, want 0", stage, got)
 		}
 		for token := range claims {
 			machine, _ := sup.Machine(token)
 			got := machine.Claim()
-			byRule := got.SuspensionHeldBy.ByRule() || got.SuspensionHeldBy == supervise.SuspendedByReleased
-			if got.State == supervise.StateSuspended || got.SuspensionHeld && byRule {
-				t.Fatalf("%s: %s = %+v, want live without a suspension by any daemon rule", stage, token, got)
+			if got.State == supervise.StateQueued {
+				t.Fatalf("%s: %s = %+v, want live, its session never ended by a daemon rule", stage, token, got)
 			}
 		}
 		var stopping int
 		if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = any($1)
-			and (kind in ('issue_suspend', 'issue_release') or (kind = 'supervise' and payload->>'op' in ('suspend', 'step_stop', 'release')))`,
+			and (kind = 'issue_suspend' or (kind = 'supervise' and payload->>'op' in ('end_session', 'step_stop')))`,
 			[]string{root, forward, backward, running, checking}).Scan(&stopping); err != nil {
 			t.Fatalf("%s: count stopping rows: %v", stage, err)
 		}
 		if stopping != 0 {
 			t.Fatalf("%s: stopping rows = %d, want none for open issues that are working", stage, stopping)
-		}
-		var marked int
-		if err := pool.QueryRow(ctx, `select count(*) from issue_releases where issue = any($1)`,
-			[]string{root, forward, backward, running, checking}).Scan(&marked); err != nil {
-			t.Fatalf("%s: count release marks: %v", stage, err)
-		}
-		if marked != 0 {
-			t.Fatalf("%s: release marks = %d, want none: no pod of this tree is idle", stage, marked)
 		}
 	}
 
@@ -238,23 +228,12 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 	}
 	assertOpen("boot, tick, and outbox drain")
 
-	if _, err := pool.Exec(ctx, `insert into listener_reports (project, ready_at) values ($1, $2)
-		on conflict (project) do update set ready_at = excluded.ready_at`, "legion", time.Now().UTC()); err != nil {
-		t.Fatalf("seed the listener's report: %v", err)
-	}
 	if _, err := pool.Exec(ctx, `update claims set plugin_contract = $1, activity_at = now(),
 		activity_background = false, activity_kinds = '', activity_next_reminder_at = null`, api.DaemonAPIVersion()); err != nil {
 		t.Fatalf("report what the pods are doing: %v", err)
 	}
-	idle := &workflowRuntime{pool: pool, projectID: "legion", log: quietLogger(), idleStore: trees,
-		idleRuntime: &releaseRuntime{Runtime: fake.NewRuntime(), image: runtime.PodImageConfigured}, idlePeriod: time.Minute}
-	if !idle.listenerLive(ctx) {
-		t.Fatal("the listener's report is not live, so the tick below would decide no pod at all")
-	}
-	pods, podsErr := trees.IdlePods(ctx, "legion")
-	if podsErr != nil || len(pods) == 0 {
-		t.Fatalf("the pods the tick decides = %v, %v; want this tree's live claims", pods, podsErr)
-	}
-	idle.releaseIdlePods(ctx)
-	assertOpen("a pass of the idle tick over working pods")
+	pass := &workflowRuntime{pool: pool, projectID: "legion", dispatchProject: "LEGION", log: quietLogger(), idleStore: trees,
+		idleRuntime: &releaseRuntime{Runtime: fake.NewRuntime()}}
+	pass.closeLeftPods(ctx)
+	assertOpen("a pass of the pod pass over working pods")
 }

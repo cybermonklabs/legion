@@ -34,6 +34,10 @@
     "run": {
       "type": "string"
     },
+    "run_branch": {
+      "description": "The branch of the recorded run. Supersession uses the run branch captured with the measurement.",
+      "type": "string"
+    },
     "screenshots": {
       "items": {
         "type": "string"
