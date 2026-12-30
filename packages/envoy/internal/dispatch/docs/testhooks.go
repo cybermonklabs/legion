@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -537,6 +538,15 @@ func AppendStoredChangeForTest(ctx context.Context, database *store.Store, artif
 		return fmt.Errorf("append crafted update: %w", err)
 	}
 	return nil
+}
+
+// FillItemsForTest writes items map entries into a document, one CRDT item each, so that it nears
+// the items ygo decodes in one update (MaxUpdateItems). Each call of a document takes a name of its own.
+func FillItemsForTest(transaction *crdt.Transaction, name string, items int) {
+	filler := transaction.GetMap("item-limit-filler")
+	for entry := range items {
+		filler.Set(transaction, name+strconv.Itoa(entry), true)
+	}
 }
 
 // StoredTreeForTest is artifactID's document tree as its stored history holds it now: the state a

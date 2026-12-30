@@ -3,6 +3,7 @@
 package testserver
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -85,10 +86,14 @@ func newCookieCommandWitnessOn(t *testing.T, options TestServerOptions) CommandW
 func NewHeaderCommandWitnessWithOptions(t *testing.T, options TestServerOptions) CommandWitness {
 	t.Helper()
 	mux, db, _, served := NewRegisteredTestServer(t, options)
+	return HeaderCommandWitness(mux, db, served, t.Context())
+}
+
+func HeaderCommandWitness(mux http.Handler, db *store.Store, served *api.ServerForTest, ctx context.Context) CommandWitness {
 	asPerson := func(login string) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			r.Header.Set(identity.UserHeader, login)
-			mux.ServeHTTP(w, r.WithContext(t.Context()))
+			mux.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
 	return CommandWitness{Db: db, Alice: asPerson(apitest.CommandWitnessAlice), Bob: asPerson(apitest.CommandWitnessBob), Server: served}
