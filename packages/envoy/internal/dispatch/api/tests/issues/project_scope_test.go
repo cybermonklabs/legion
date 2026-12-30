@@ -23,7 +23,7 @@ import (
 // no object.
 func TestEveryMutatingRouteIsClassed(t *testing.T) {
 	t.Parallel()
-	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooksEnabled: true}})
+	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}})
 
 	t.Run("a mutating row with no class fails this walk", func(t *testing.T) {
 		undecidable := api.ServerUndecidableWritesForTest(served, []core.ApiRouteForTest{
@@ -53,7 +53,7 @@ func TestEveryMutatingRouteIsClassed(t *testing.T) {
 // placed rows are not.
 func TestTheControllerRuleStandsInOnlyForSettingsOnAProjectsWrite(t *testing.T) {
 	t.Parallel()
-	if faults := api.ControllerRuleFaultsForTest(api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooksEnabled: true}})))); len(faults) > 0 {
+	if faults := api.ControllerRuleFaultsForTest(api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}})))); len(faults) > 0 {
 		t.Fatalf("the table names the controller rule where it may not:\n%s", strings.Join(faults, "\n"))
 	}
 	project := func(method, pattern string) core.RouteRowForTest {

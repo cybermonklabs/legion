@@ -415,16 +415,14 @@ func (run *namedBuildRun) build(t *testing.T, role buildRole) *namedBuild {
 			return build
 		}
 	}
-	t.Fatalf("the run readied no %s build: name it to prepareNamedBuilds", role.name)
+	t.Fatalf("the run readied no %s build", role.name)
 	return nil
 }
 
 func (run *namedBuildRun) start(t *testing.T, role buildRole, databaseURL string, options dispatchOptions) *dispatchProcess {
 	t.Helper()
 	build := run.build(t, role)
-	if run.testedHead != nil {
-		build.requireRecordedBinary(t)
-	}
+	build.requireRecordedBinary(t)
 	if options.Binary != "" {
 		t.Fatalf("the run starts the %s build's own binary, %s, and options name %s", role.name, build.Binary, options.Binary)
 	}
@@ -435,9 +433,7 @@ func (run *namedBuildRun) start(t *testing.T, role buildRole, databaseURL string
 	build.process = startDispatchProcessWith(t, databaseURL, options)
 	build.process.waitHealthy(t)
 	health := run.get(t, role, "/healthz")
-	if run.testedHead != nil {
-		build.HealthRead = string(rawAnswer(health))
-	}
+	build.HealthRead = string(rawAnswer(health))
 	var served struct {
 		Commit *string `json:"commit"`
 	}
@@ -502,13 +498,11 @@ func (run *namedBuildRun) keep(t *testing.T) {
 		return
 	}
 	t.Logf("the named builds' manifest:\n%s", builds)
-	if run.testedHead != nil {
-		head, err := json.MarshalIndent(run.testedHead, "", "  ")
-		if err != nil {
-			t.Errorf("encode the tested head's provenance: %v", err)
-		} else {
-			t.Logf("the tested head's provenance:\n%s", head)
-		}
+	head, err := json.MarshalIndent(run.testedHead, "", "  ")
+	if err != nil {
+		t.Errorf("encode the tested head's provenance: %v", err)
+	} else {
+		t.Logf("the tested head's provenance:\n%s", head)
 	}
 	if run.evidence == "" {
 		return
