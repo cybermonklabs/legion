@@ -27,8 +27,10 @@ func TestAnIssueMadePrivateLeavesOpenAskCountsReviewListsAndAnswerPages(t *testi
 		select key, '{"kind":"session","id":"planner"}', 'A question', 'open' from unnest($1::text[]) key`, []string{visible, open, closed})
 	apitest.SeedExec(t, rig.Database, "assign the private issue to its owner", `update issues set assignee = $2 where key = $1`, open, apitest.BrokerTestPerson)
 	apitest.SeedExec(t, rig.Database, "default the private project to the outsider", `update projects set default_assignee = $2 where key = $1`, apitest.PrivateTestProject, apitest.UnlistedPerson)
-	apitest.SeedExec(t, rig.Database, "record a parent owner's review", `insert into artifact_reviews (artifact_id, version, state, kind, actor, event_seq)
-		select id, 1, 'approved', 'parent_owner', '{"kind":"session","id":"planner"}', 1 from artifacts where issue_key = $1 and is_primary`, open)
+	apitest.SeedExec(t, rig.Database, "record a parent owner's review and the outsider's own", `insert into artifact_reviews (artifact_id, version, state, kind, actor, event_seq)
+		select id, 1, 'approved', review.kind, review.actor, 1 from artifacts, (values
+			('parent_owner', '{"kind":"session","id":"planner"}'::jsonb), ('person', jsonb_build_object('kind', 'user', 'id', $2::text))) review(kind, actor)
+		where issue_key = $1 and is_primary`, open, apitest.UnlistedPerson)
 
 	for _, key := range []string{open, visible} {
 		asked := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+key+"/asks", map[string]any{"question": "A question to answer"}, apitest.BrokerTestPerson)
@@ -73,11 +75,11 @@ func TestAnIssueMadePrivateLeavesOpenAskCountsReviewListsAndAnswerPages(t *testi
 		}
 		listed := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/me/reviews", nil, person)
 		apitest.RequireTaken(t, stage+": list reviews", listed, http.StatusOK)
-		if got := apitest.DecodeBody[core.MyReviewsReadForTest](t, listed); got.Total != reviews {
-			t.Errorf("%s: %s lists %d reviews, want %d: %s", stage, person, got.Total, reviews, listed.Body)
+		if got := apitest.DecodeBody[core.MyReviewsReadForTest](t, listed); got.Total != reviews || len(got.Rows) != reviews {
+			t.Errorf("%s: %s lists %d reviews of %d, want %d: %s", stage, person, len(got.Rows), got.Total, reviews, listed.Body)
 		}
 	}
-	requireReads("while public", apitest.UnlistedPerson, 2, 0)
+	requireReads("while public", apitest.UnlistedPerson, 2, 1)
 	requireReads("while public", apitest.BrokerTestPerson, 2, 1)
 	requireAnswers("while public", visible, open)
 	rig.MakePrivate(t)
