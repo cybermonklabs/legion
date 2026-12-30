@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"encoding/json"
 	"net/http"
 
@@ -64,14 +63,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 })
 
 type capabilityCheckRequest struct {
-	Command string            `json:"command" required:"true"`
-	Targets map[string]string `json:"targets,omitempty" nullable:"false"`
-	Policy  map[string]any    `json:"policy,omitempty" nullable:"false"`
+	Command string                     `json:"command" required:"true"`
+	Targets map[string]string          `json:"targets,omitempty" nullable:"false"`
+	Policy  map[string]json.RawMessage `json:"policy,omitempty" nullable:"false"`
 }
 
 func (request *capabilityCheckRequest) UnmarshalJSON(data []byte) error {
 	type plain capabilityCheckRequest
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.UseNumber()
-	return decoder.Decode((*plain)(request))
+	return json.Unmarshal(data, (*plain)(request))
 }

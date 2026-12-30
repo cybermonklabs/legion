@@ -77,13 +77,13 @@ type unreadableStateCall struct {
 	row, missing testserver.GoingCall
 }
 
-func unreadableStateCallAt(catalogue core.GoingCatalogue, routes map[string]core.ApiRouteForTest, tool string, arguments map[string]any,
+func unreadableStateCallAt(t *testing.T, catalogue core.GoingCatalogue, routes map[string]core.ApiRouteForTest, tool string, arguments map[string]any,
 	missing string) (unreadableStateCall, string, error) {
 	entry, held := catalogue.Lookup(tool)
 	if !held {
 		return unreadableStateCall{}, "", fmt.Errorf("the catalogue holds no action %s", tool)
 	}
-	chosen, _, filled := core.ChooseGoingRouteForTest(entry, arguments, "")
+	chosen, _, filled := core.ChooseGoingRouteForTest(entry, apitest.GoingArguments(t, arguments), "")
 	if !filled {
 		return unreadableStateCall{}, "", fmt.Errorf("no row of %s takes the call", tool)
 	}
@@ -142,7 +142,7 @@ func buildUnreadableState(t *testing.T, rig *testserver.BrokerTokenRig, routes m
 	delete(arguments, "actor")
 	maps.Copy(arguments, state.each.withheld)
 	for _, catalogue := range []core.GoingCatalogue{api.ServerGoingV2ForTest(rig.Served), api.ServerGoingForTest(rig.Served)} {
-		call, row, err := unreadableStateCallAt(catalogue, routes, state.each.tool, arguments, built.missing)
+		call, row, err := unreadableStateCallAt(t, catalogue, routes, state.each.tool, arguments, built.missing)
 		if err != nil {
 			return built, err
 		}

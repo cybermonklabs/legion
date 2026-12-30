@@ -2,8 +2,10 @@
 package goingtools
 
 import (
+	"encoding/json"
 	"net/http"
 	"slices"
+	"strconv"
 
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
@@ -19,7 +21,7 @@ type Route struct {
 	WhenArgument string
 	WhenValue    Guard
 	Relations    []string
-	Body         map[string]any
+	State        State
 	Members      map[string]Member
 	// BodyArguments maps a tool argument to a differently named JSON member.
 	BodyArguments map[string]string
@@ -28,7 +30,9 @@ type Route struct {
 
 // Guard is the value that an argument must have to pick a route: GuardTrue, GuardResolved or
 // GuardRetracted. A nil Guard takes each value.
-type Guard interface{ takes(value any) bool }
+type Guard interface {
+	takes(value json.RawMessage) bool
+}
 
 // The values of a Guard.
 const (
@@ -39,18 +43,25 @@ const (
 
 type guardFlag bool
 
-func (guard guardFlag) takes(value any) bool { return value == bool(guard) }
+func (guard guardFlag) takes(value json.RawMessage) bool {
+	return string(value) == strconv.FormatBool(bool(guard))
+}
 
 type guardText string
 
-func (guard guardText) takes(value any) bool { return value == string(guard) }
-
-// Picked reports whether arguments, decoded from a call's JSON, give argument a value that guard
-// takes. An absent or null argument picks no route.
-func Picked(arguments map[string]any, argument string, guard Guard) bool {
-	value := arguments[argument]
-	return value != nil && (guard == nil || guard.takes(value))
+func (guard guardText) takes(value json.RawMessage) bool {
+	return ArgumentText(value) == string(guard)
 }
+
+// State is the value that a route's body gives its state member in each call. The empty State gives
+// the body no such member.
+type State string
+
+// The values of a State.
+const (
+	StateResolved  State = "resolved"
+	StateRetracted State = "retracted"
+)
 
 type Member struct {
 	To     string
@@ -59,9 +70,9 @@ type Member struct {
 	Unsent string
 }
 
-func (member Member) Sent(value any) any {
+func (member Member) Sent(value json.RawMessage) json.RawMessage {
 	if member.List {
-		return []any{value}
+		return ArgumentArray(value)
 	}
 	return value
 }
@@ -173,17 +184,17 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 		{
 			Method: http.MethodPut, Pattern: "/api/v2/asks/{id}/state",
 			Path: map[string]string{"id": "ask"}, WhenArgument: "kind", WhenValue: GuardResolved,
-			Body: map[string]any{"state": "resolved"},
+			State: StateResolved,
 		},
 		{
 			Method: http.MethodPut, Pattern: "/api/v2/asks/{id}/state",
 			Path: map[string]string{"id": "ask"}, WhenArgument: "kind", WhenValue: GuardRetracted,
-			Body: map[string]any{"state": "retracted"},
+			State: StateRetracted,
 		},
 	},
 	"dispatch_resolve_comment": {{
 		Method: http.MethodPut, Pattern: "/api/v2/comments/{id}/state",
-		Path: map[string]string{"id": "comment"}, Body: map[string]any{"state": "resolved"},
+		Path: map[string]string{"id": "comment"}, State: StateResolved,
 	}},
 	"dispatch_comment": {
 		{
@@ -246,7 +257,7 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 	"dispatch_result": {
 		{
 			Method: http.MethodPut, Pattern: "/api/v2/results/{id}/state",
-			Path: map[string]string{"id": "retract"}, Body: map[string]any{"state": "retracted"},
+			Path: map[string]string{"id": "retract"}, State: StateRetracted,
 			Members: retractMembers,
 		},
 		{
