@@ -39,9 +39,9 @@ func TestUnknownLegacyPairLeavesEligibleSiblingsResolved(t *testing.T) {
 		values ($1, 'BB-1', 'notifications.dispatch.issue.BB.BB-1.workflow.task.dependency_changed')`, source.ID); err != nil {
 		t.Fatal(err)
 	}
-	scene.outbox.deps.TaskPlanDependents = func(context.Context, store.Queryer, string) ([]string, error) {
+	scene.outbox.deps.TaskPlanDependents = eachSource(func(context.Context, store.Queryer, string) ([]string, error) {
 		return []string{"BB-1", "BB-2", "AA-2"}, nil
-	}
+	})
 	scene.scan(t).await(t)
 	var targetID int64
 	if err := scene.database.Pool.QueryRow(ctx, `select target_event_id from outbox_task_reconciliations where source_event_id = $1 and target_issue = 'BB-2'`, source.ID).Scan(&targetID); err != nil {
@@ -130,7 +130,7 @@ func TestBusyWakeLocksLeaveUnrelatedOwnerPublishedBeforeRelease(t *testing.T) {
 			}
 			t.Cleanup(pool.Close)
 			box := New(Deps{Store: &store.Store{Pool: pool}, Publisher: scene.publisher, Broker: scene.broker, Clock: timers,
-				TaskPlanDependents: func(context.Context, store.Queryer, string) ([]string, error) { return []string{"BB-1"}, nil }})
+				TaskPlanDependents: eachSource(func(context.Context, store.Queryer, string) ([]string, error) { return []string{"BB-1"}, nil })})
 			box.instance = scene.outbox.instance
 			box.holdClock = timers
 			armed := make(chan time.Duration, 8)
@@ -587,9 +587,9 @@ func TestHiddenTargetsCompleteWithAlternatingBusyIssueOwners(t *testing.T) {
 				t.Fatal(err)
 			}
 			service := startTaskWakeService(t, scene, timers, func(deps *Deps) {
-				deps.TaskPlanDependents = func(context.Context, store.Queryer, string) ([]string, error) {
+				deps.TaskPlanDependents = eachSource(func(context.Context, store.Queryer, string) ([]string, error) {
 					return []string{"BB-1", "BB-2"}, nil
-				}
+				})
 			})
 			testwait.Receive(t, "first target committed while the second target is locked", service.waiting)
 			var firstID int64
@@ -715,9 +715,9 @@ func TestBusyResolvedHiddenPairDoesNotSuppressSameProjectWake(t *testing.T) {
 						t.Fatal(err)
 					}
 					service := startTaskWakeService(t, scene, timers, func(deps *Deps) {
-						deps.TaskPlanDependents = func(context.Context, store.Queryer, string) ([]string, error) {
+						deps.TaskPlanDependents = eachSource(func(context.Context, store.Queryer, string) ([]string, error) {
 							return []string{"BB-1", "AA-2"}, nil
-						}
+						})
 					})
 					testwait.Receive(t, "resolved foreign pair bypasses its busy target", service.waiting)
 					want := "private.AA.notifications.dispatch.issue.AA.AA-2.workflow.task.dependency_changed"
@@ -808,9 +808,9 @@ func TestContendedWakeKeepsScanExpiryAndRetryReadFailuresOnFailureBackoff(t *tes
 						t.Fatal(err)
 					}
 					service := startTaskWakeService(t, scene, timers, func(deps *Deps) {
-						deps.TaskPlanDependents = func(context.Context, store.Queryer, string) ([]string, error) {
+						deps.TaskPlanDependents = eachSource(func(context.Context, store.Queryer, string) ([]string, error) {
 							return []string{"BB-1"}, nil
-						}
+						})
 						if failure == "expiry read" {
 							deps.KeptLanes = failedWakeExpiryReader{KeptLaneReader: scene.client}
 						}

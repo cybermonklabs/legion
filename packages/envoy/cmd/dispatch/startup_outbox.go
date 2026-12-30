@@ -62,7 +62,7 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 	}
 	deps.RunRankOrders = startup.background.RunRankOrders
 	deps.Intents, deps.IntentStore = startup.background.RelayIntent, database
-	deps.SendTimes = outboxSendTimes
+	deps.SendTimes, deps.RoundTrips = outboxSendTimes, startup.outboxRoundTrips
 	if replyPath != nil {
 		deps.UnsentReads = database.Pool
 		holders := roles.NewBuckets(replyPath, startup.boot.RoleHolderWindows)
@@ -72,7 +72,7 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 			return roles.WatchControllerClaims(ctx, startup.natsClient, wake)
 		}
 		deps.QueueUndelivered = startup.background.QueueUndelivered
-		deps.TaskPlanDependents = workflowstore.DependentTaskPlanIssueKeys
+		deps.TaskPlanDependents = workflowstore.DependentTaskPlanIssueKeysOfSources
 		deps.PostIssueMessage = startup.background.PostSystemMessage
 		deps.PublishFailures = outboxPublishFailures
 		deps.RoleForwardsHeld = outboxRoleForwardsHeld

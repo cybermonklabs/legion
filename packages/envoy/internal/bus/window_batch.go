@@ -411,7 +411,7 @@ func (w *window) publishBatch(parent context.Context, messages []*nats.Msg, answ
 				outcome.Stored = max(outcome.Stored, int(ack.AckSequence))
 				cover()
 				if i == 0 {
-					w.client.observeAcknowledgedSend(time.Since(began))
+					w.client.observeAcknowledgedSend(AcknowledgedSend{Subject: msg.Subject, RoundTrip: time.Since(began)})
 				}
 			}
 		} else {
@@ -425,7 +425,7 @@ func (w *window) publishBatch(parent context.Context, messages []*nats.Msg, answ
 			if ack != nil {
 				outcome.Stored = max(outcome.Stored, min(len(messages), int(ack.BatchSize)))
 				cover()
-				w.client.observeAcknowledgedSend(time.Since(began))
+				w.client.observeAcknowledgedSend(AcknowledgedSend{Subject: msg.Subject, RoundTrip: time.Since(began)})
 				if ack.BatchSize != uint64(len(messages)) {
 					err = fmt.Errorf("commit covered %d of %d messages", ack.BatchSize, len(messages))
 				}

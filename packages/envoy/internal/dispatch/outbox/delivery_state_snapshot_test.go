@@ -67,9 +67,9 @@ func TestDeliveryStateTaskResolutionUsesOnlyItsReadOnlySnapshot(t *testing.T) {
 			t.Fatal(err)
 		}
 		item := &batchEvent{pendingEvent: pendingEvent{event: source, owner: "AA-1", visibility: visibility, marked: true}}
-		deps := Deps{snapshot: tx, TaskPlanDependents: func(context.Context, store.Queryer, string) ([]string, error) {
+		deps := Deps{snapshot: tx, TaskPlanDependents: eachSource(func(context.Context, store.Queryer, string) ([]string, error) {
 			return []string{"BB-2", "AA-2", "BB-2"}, nil
-		}}
+		})}
 		if err := resolveDestinations(t.Context(), deps, []*batchEvent{item}); err != nil {
 			t.Fatal(err)
 		}

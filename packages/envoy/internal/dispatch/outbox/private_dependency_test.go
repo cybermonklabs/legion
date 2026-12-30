@@ -42,12 +42,12 @@ func TestTaskDependencyWakesUsePrivateTargetsAndOneCanonicalIdentity(t *testing.
 					}
 					written := appendEvents(t, scene.database, scene.broker, model.Event{IssueKey: new("AA-1"), Type: report.TaskChangedEvent,
 						Actor: model.Actor{Kind: "session", ID: "dependency-source"}, Payload: report.TaskChanged{Task: "work"}})[0]
-					scene.outbox.deps.TaskPlanDependents = func(_ context.Context, _ store.Queryer, source string) ([]string, error) {
+					scene.outbox.deps.TaskPlanDependents = eachSource(func(_ context.Context, _ store.Queryer, source string) ([]string, error) {
 						if source != "AA-1" {
 							return nil, fmt.Errorf("unexpected source %s", source)
 						}
 						return []string{"BB-1"}, nil
-					}
+					})
 					const public = "notifications.dispatch.issue.BB.BB-1.workflow.task.dependency_changed"
 					source, err := envelope(written, "", nil)
 					if err != nil {

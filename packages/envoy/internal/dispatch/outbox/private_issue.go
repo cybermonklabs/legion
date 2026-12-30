@@ -8,10 +8,19 @@ import (
 )
 
 func scopedEnvelope(event model.Event, slug string, record *recordIssue, visibility string) (contracts.Envelope, error) {
+	return scopeEnvelope(event, slug, record, visibility, envelope)
+}
+
+func scopedCountEnvelope(event model.Event, slug string, record *recordIssue, visibility string) (contracts.Envelope, error) {
+	return scopeEnvelope(event, slug, record, visibility, countEnvelope)
+}
+
+func scopeEnvelope(event model.Event, slug string, record *recordIssue, visibility string,
+	build func(model.Event, string, *recordIssue) (contracts.Envelope, error)) (contracts.Envelope, error) {
 	if event.Type == contracts.TaskDependencyChangedEvent {
 		return taskReconciliationEnvelope(event, visibility)
 	}
-	item, err := envelope(event, slug, record)
+	item, err := build(event, slug, record)
 	if err != nil || record != nil || event.IssueKey == nil || event.ArtifactID != nil {
 		return item, err
 	}

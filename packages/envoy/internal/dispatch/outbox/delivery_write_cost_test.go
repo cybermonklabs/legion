@@ -253,6 +253,23 @@ func deliveryWritePhysical(t *testing.T, mode string, history int) ([]deliveryWr
 			}
 		})
 	}
+	owed := func(family, query string) {
+		t.Helper()
+		trace.during(family, func() {
+			rows, err := database.Pool.Query(t.Context(), query, model.RecordEventTypes)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rows.Close()
+			read := 0
+			for rows.Next() {
+				read++
+			}
+			if err := rows.Err(); err != nil || read != len(written) {
+				t.Fatalf("%s returned %d events, want all %d: %v", family, read, len(written), err)
+			}
+		})
+	}
 	claim("claim_fresh_and_owner_window", 40)
 	deliveryWriteMeasure(t, database, mode, history, "settlement_partial_ack_and_backoff", func() { record("settlement_partial", partial) })
 	deliveryWriteAssertEvents(t, database, mode, original, written)
@@ -265,6 +282,8 @@ func deliveryWritePhysical(t *testing.T, mode string, history int) ([]deliveryWr
 				t.Fatalf("read the oldest fixed pending event: %v %v", oldest, err)
 			}
 		})
+		owed("owed_oldest", owedEventsSQL)
+		owed("owed_count", owedCountSQL)
 		trace.during("mention_holder_and_role_rule", func() {
 			holder, err := copyrule.Holder(t.Context(), database.Pool, written[20].ID, "notifications.agent.second", func(context.Context, string) bool { return false })
 			if err != nil {
@@ -640,7 +659,7 @@ func deliveryWriteReplay(t *testing.T, database *store.Store, storage string, hi
 
 func deliveryWriteRequireFamilies(t *testing.T, statements []deliveryWriteStatement) {
 	t.Helper()
-	for _, family := range []string{"claim_fresh_and_owner_window", "claim_future_retry", "claim_due_retry_and_owner_window", "retry", "oldest", "mention_holder_and_role_rule", "answers_position", "catchup", "append", "settlement_partial", "settlement_complete"} {
+	for _, family := range []string{"claim_fresh_and_owner_window", "claim_future_retry", "claim_due_retry_and_owner_window", "retry", "oldest", "owed_oldest", "owed_count", "mention_holder_and_role_rule", "answers_position", "catchup", "append", "settlement_partial", "settlement_complete"} {
 		if !slices.ContainsFunc(statements, func(statement deliveryWriteStatement) bool { return statement.Family == family }) {
 			t.Errorf("query measurement missed required production entry point %s", family)
 		}

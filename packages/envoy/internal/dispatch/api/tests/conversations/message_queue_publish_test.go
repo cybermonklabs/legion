@@ -628,6 +628,7 @@ func TestRelayIntentReportsEachSuccessfulSend(t *testing.T) {
 					default:
 						t.Error("the relay sent the handoff more than once")
 					}
+					time.Sleep(answerTakes)
 					_ = json.NewEncoder(w).Encode(map[string]any{
 						"event_id": "stored-1", "recipient": "ghost", "recipient_state": "gone",
 						"state": "stopped", "duplicate": tc.listenerDuplicate,
@@ -652,6 +653,7 @@ func TestRelayIntentReportsEachSuccessfulSend(t *testing.T) {
 				default:
 					t.Error("the relay queued the message more than once")
 				}
+				time.Sleep(answerTakes)
 				return tc.duplicate, tc.err
 			})
 			window := time.Nanosecond
@@ -678,6 +680,7 @@ func TestRelayIntentReportsEachSuccessfulSend(t *testing.T) {
 			}
 
 			var observed []string
+			var acknowledged []time.Duration
 			fence := model.Fence{
 				OnDelivered: func(destination string) {
 					wantAnswered := 0
@@ -689,6 +692,7 @@ func TestRelayIntentReportsEachSuccessfulSend(t *testing.T) {
 					}
 					observed = append(observed, destination)
 				},
+				OnAcknowledged: func(roundTrip time.Duration) { acknowledged = append(acknowledged, roundTrip) },
 				OnAnswered: func() {
 					answered++
 					fake.Set(intents[0].DayEnd().Add(time.Minute))
@@ -716,6 +720,7 @@ func TestRelayIntentReportsEachSuccessfulSend(t *testing.T) {
 			if len(observed) != tc.wantCount || answered != 1 {
 				t.Fatalf("OnDelivered=%+v OnAnswered=%d, want %d and 1", observed, answered, tc.wantCount)
 			}
+			requireRoundTrips(t, acknowledged, tc.wantCount)
 			for i, observation := range observed {
 				if observation != "session" {
 					t.Errorf("delivery %d was reported as %q, want session", i+1, observation)
