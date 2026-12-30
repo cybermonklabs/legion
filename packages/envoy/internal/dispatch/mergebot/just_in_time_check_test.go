@@ -330,14 +330,8 @@ func TestMergeBotJustInTimeCheckCountsTheLowerLayerWhenAStackCallIsRefused(t *te
 			if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_staging_left where repo=$1 and staging=$2 and number=2`, stagingRepo, r.first(t).ID).Scan(&lowerDepartures); err != nil {
 				t.Fatal(err)
 			}
-			if moved {
-				if lowerDepartures != 1 || rows[1].RefusedKind == mergebot.RefusedByGitHub || !strings.Contains(landingFailure(t, r), "is not one commit on") {
-					t.Fatalf("a lower layer merged on another parent counted as the bot's: lower departures=%d row=%+v failure=%q", lowerDepartures, rows[1], landingFailure(t, r))
-				}
-				return
-			}
 			if lowerDepartures != 0 || rows[1].RefusedKind != mergebot.RefusedByGitHub ||
-				rows[1].Action != mergebot.MergeFailurePosted || rows[1].Layers[0].Commit != "squash-2-of-2" ||
+				rows[1].Action != mergebot.MergeFailurePosted || rows[1].Layers[0].Commit != g.pulls[2].mergeCommit ||
 				g.check("head-2") != "success" || g.check("head-3") != "failure" || landingFailure(t, r) == "" {
 				t.Fatalf("refused partial stack: lower departures=%d row=%+v lower=%q upper=%q failure=%q",
 					lowerDepartures, rows[1], g.check("head-2"), g.check("head-3"), landingFailure(t, r))

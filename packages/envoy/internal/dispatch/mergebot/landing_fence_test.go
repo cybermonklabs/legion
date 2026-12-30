@@ -355,8 +355,8 @@ func TestMergeBotJustInTimeCheckLeavesNoSuccessOnceAnotherProcessHoldsTheLease(t
 		r.b.Stagings = failingThen{landingStore: r.s, then: windowTakesTheLease(t, r)}
 		r.step(t)
 		next.step(t)
-		if merges, failure := g.merges(), landingFailure(t, r); !slices.Equal(merges, []string{"merge #1 head-1"}) || !strings.Contains(failure, "main moved under the merge of #1") {
-			t.Fatalf("after #1 merged on a commit no staging tested, the lease's holder merged %v with landing failure %q, want nothing more merged and the stop", merges, failure)
+		if merges, failure := g.merges(), landingFailure(t, r); !slices.Equal(merges, []string{"merge #1 head-1", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}) || failure != "" || !landed(t, r) {
+			t.Fatalf("after #1 merged on a moved main, the lease's holder merged %v with landing failure %q, want the others merged on the new main", merges, failure)
 		}
 	})
 	for _, landing := range []string{"in flight", "ended"} {

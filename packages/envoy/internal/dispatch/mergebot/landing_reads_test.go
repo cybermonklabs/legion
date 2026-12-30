@@ -221,10 +221,10 @@ func TestMergeBotLandingStopsAMemberThatChangesMidStep(t *testing.T) {
 			r, g := newLandingRig(t)
 			row.change(r, g)
 			r.landSteps(t, g, 3)
-			if !slices.Equal(g.applied, []int{1, 2}) || landed(t, r) || !strings.Contains(landingFailure(t, r), row.failure) {
-				t.Fatalf("merged %v, staging=%+v failure=%q, want #1 and #2 merged and the landing stopped naming %q; calls=%v logs=%s", g.applied, r.first(t), landingFailure(t, r), row.failure, g.calls, r.logs.String())
+			if d := departures(t, r, r.first(t).ID)[3]; !slices.Equal(g.applied, []int{1, 2, 4}) || !landed(t, r) || landingFailure(t, r) != "" || !strings.Contains(d.test, row.failure) {
+				t.Fatalf("merged %v, staging=%+v failure=%q #3 departure=%+v, want #3 gone naming %q and the others merged; calls=%v logs=%s", g.applied, r.first(t), landingFailure(t, r), d, row.failure, g.calls, r.logs.String())
 			}
-			for _, head := range []string{"head-3", "head-3-moved", "head-4"} {
+			for _, head := range []string{"head-3", "head-3-moved"} {
 				if g.check(head) == "success" {
 					t.Fatalf("unmerged head %s holds merge-bot success; calls=%v", head, g.calls)
 				}

@@ -464,8 +464,8 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 		if pull.Closed || pull.Merged || pull.Head != m.Head || (pull.Base != "" && pull.Base != base) {
 			return false, "", memberLeft(l.leaveNotReady(ctx, m, pull.Head, "member head, state or base changed"))
 		}
-		if i > 0 && (pull.BaseSHA == "" || pull.BaseSHA != unit[i-1].Head) {
-			return false, "", nil
+		if i > 0 && pull.BaseSHA != unit[i-1].Head {
+			return false, "", memberLeft(l.leaveNotReady(ctx, m, pull.Head, fmt.Sprintf("its base is %s, not the tested head %s of #%d", cmp.Or(pull.BaseSHA, "unread"), unit[i-1].Head, unit[i-1].Number)))
 		}
 	}
 	bases := mergewindow.BaseHeads(seen.snapshot)
@@ -815,7 +815,8 @@ func (l *landing) mergeFailed(ctx context.Context, unit []Member, id int64, main
 		}
 		merges[i].Layers[0].DirectPending = false
 	}
-	switch state, commit, _, landErr := l.landed(ctx, merges, unit, mainAt); {
+	state, commit, _, landErr := l.landed(ctx, merges, unit, mainAt)
+	switch {
 	case landErr != nil:
 		return false, "", landErr
 	case state == unitLanded:
@@ -834,6 +835,9 @@ func (l *landing) mergeFailed(ctx context.Context, unit []Member, id int64, main
 	}
 	if revokeErr := l.revokeAfter(ctx, id, "GitHub refused the merge: "+refusal.Reason, nil); revokeErr != nil {
 		return false, "", revokeErr
+	}
+	if state == unitPartial {
+		return false, "", l.fail(ctx, fmt.Sprintf("the stack of #%d merged only in part, up to %s; its other layers go back for another test", unit[len(unit)-1].Number, commit))
 	}
 	return false, "", memberLeft(l.leave(ctx, unit[0], unit[0].Head, LeftRefused, refusal.Reason))
 }

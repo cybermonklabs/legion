@@ -115,7 +115,6 @@ func TestMergeBotLandsOnTheNewMain(t *testing.T) {
 		withLandingGit(r, g, nil)
 		pushes := len(r.builder.sent)
 		g.pushMain()
-		r.step(t)
 		g.onMerge = func() { g.onMerge = nil; outsidePush(g) }
 		r.step(t)
 		if stagings := r.all(t); len(stagings) != 1 || len(r.builder.sent) != pushes {
@@ -162,7 +161,7 @@ func TestMergeBotLandsOnTheNewMain(t *testing.T) {
 		}
 		back := func(seconds int) {
 			t.Helper()
-			if _, err := r.p.Exec(t.Context(), `update merge_bot_merges set intended_at=intended_at-make_interval(secs=>$3) where repo=$1 and staging=$2`, stagingRepo, staging, seconds); err != nil {
+			if _, err := r.p.Exec(t.Context(), `update merge_bot_merges set intended_at=intended_at-$3::int*interval '1 second' where repo=$1 and staging=$2`, stagingRepo, staging, seconds); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -187,6 +186,10 @@ func TestMergeBotLandsOnTheNewMain(t *testing.T) {
 		readsPulls(g)
 		g.lose[2] = true
 		r.step(t)
+		if got := g.merges(); !slices.Equal(got, all[:2]) {
+			t.Fatalf("merges = %v; want no merge after #2's call while its answer is unknown", got)
+		}
+		r.step(t)
 		requireLanded(t, r, g, all...)
 		lost := callIndex(g.calls, "merge #2 head-2", 0)
 		if read, next := callIndex(g.calls, "read #2", lost), callIndex(g.calls, "merge #3 head-3", 0); read < 0 || read > next {
@@ -196,13 +199,16 @@ func TestMergeBotLandsOnTheNewMain(t *testing.T) {
 	t.Run("found_merged_at_tested_head", func(t *testing.T) {
 		r, g := newLandingRig(t)
 		withLandingGit(r, g, nil)
+		g.lose[2] = true
 		g.onMerge = func() {
-			g.onMerge = nil
-			outsidePush(g)
-			g.apply(2)
+			if g.applied[len(g.applied)-1] == 2 {
+				g.onMerge = nil
+				outsidePush(g)
+			}
 		}
 		r.step(t)
-		requireLanded(t, r, g, all[0], all[2], all[3])
+		r.step(t)
+		requireLanded(t, r, g, all...)
 		actions, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
 		if err != nil || len(actions) != 4 || actions[1].ConfirmedAt.IsZero() || actions[1].Layers[0].Commit != g.pulls[2].mergeCommit {
 			t.Fatalf("journal = %+v, %v; want #2's merge at its tested head confirmed as the bot's", actions, err)
@@ -223,6 +229,16 @@ func TestMergeBotLandsOnTheNewMain(t *testing.T) {
 		if err != nil || slices.ContainsFunc(actions, func(a mergebot.MergeAction) bool { return a.Layers[0].Number == 2 && !a.ConfirmedAt.IsZero() }) {
 			t.Fatalf("journal = %+v, %v; want no merge of #2 counted as the bot's", actions, err)
 		}
+	})
+	t.Run("stack_layer_on_an_old_base_leaves", func(t *testing.T) {
+		r, g := newLandingRig(t, 2, 3)
+		withLandingGit(r, g, nil)
+		g.stacks[2] = []int{2}
+		g.baseOf = map[int]string{3: "old-head-2"}
+		r.step(t)
+		r.step(t)
+		requireLanded(t, r, g, "merge #1 head-1", "merge-async #2 head-2", "merge #4 head-4")
+		requireDeparture(t, r, 3, mergebot.LeftNotReady, "its base is old-head-2, not the tested head head-2 of #2")
 	})
 	t.Run("tree_difference_recorded", func(t *testing.T) {
 		r, g := newLandingRig(t)

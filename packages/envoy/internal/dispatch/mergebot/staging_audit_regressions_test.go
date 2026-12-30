@@ -7,6 +7,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
+type allReachedStagingChanges struct{ *stagingReads }
+
+func (g allReachedStagingChanges) Changes(_ context.Context, _ string, n int, _ string) (mergebot.MemberChange, error) {
+	return mergebot.MemberChange{Number: n, Files: []string{"pkg/x.go"}}, nil
+}
+
 func TestStagingUnknownUnitNeverInventsBlame(t *testing.T) {
 	t.Parallel()
 	t.Run("control_independent_members_split", func(t *testing.T) {

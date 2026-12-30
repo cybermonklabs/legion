@@ -42,7 +42,7 @@ var runtimeControls = map[string]runtimeControl{
 	"always-split":              {"red", "one", "server", []runtimeMutation{{runtimeBot + "cause.go", "if len(leave) > 0 {", "if len(leave) > 0 { return CauseSplits, nil }; if len(leave) > 0 {"}}},
 	"never-split":               {"red", "two", "server", []runtimeMutation{{runtimeBot + "cause.go", "if several || !c.Complete {", "if several { return CauseLands, nil }; if several || !c.Complete {"}}},
 	"hold-unrelated":            {"red", "unrelated", "server", []runtimeMutation{{runtimeBot + "cause.go", "return CauseLands, nil", "return CauseSplits, nil"}}},
-	"hold-ignored":              {"staging", "held-unit", "server", []runtimeMutation{{runtimeBot + "staging_selection.go", "out.Members = EligibleAfterStagingHolds(kept, group.BaseSHA, holds)", "out.Members = kept"}}},
+	"prior-unknown-ignored":     {"staging", "unknown-unit", "server", []runtimeMutation{{runtimeBot + "group_outcome.go", "if r.PriorUnknown > 0 || r.Cause.Unknown == \"\" && !r.Cause.Complete {", "if r.Cause.Unknown == \"\" && !r.Cause.Complete {"}}},
 	"stale-metadata":            {"red", "stale", "server", []runtimeMutation{{runtimeBot + "cause.go", "if member.Truncated {", "if false && member.Truncated {"}}},
 	"missing-metadata":          {"red", "missing", "server", []runtimeMutation{{runtimeBot + "cause.go", "if c.Unknown != \"\" {", "if false && c.Unknown != \"\" {"}, {runtimeBot + "cause_projection.go", "if cause.Unknown != \"\" {", "if false && cause.Unknown != \"\" {"}}},
 	"incomplete-work":           {"red", "incomplete", "server", []runtimeMutation{{runtimeBot + "cause.go", "if several || !c.Complete {", "if several {"}}},
@@ -524,16 +524,29 @@ func runtimeGroup(t *testing.T) {
 }
 
 func runtimeStaging(t *testing.T) {
-	if !runtimeSelect(t, "staging", "held-unit") {
+	if !runtimeSelect(t, "staging", "unknown-unit") {
 		return
 	}
-	t.Run("held-unit", func(t *testing.T) {
+	t.Run("unknown-unit", func(t *testing.T) {
 		t.Parallel()
-		h := startMergeBotRuntime(t, "stage", runtimeScenario{Name: "held-unit", Failure: "missing", Members: 1})
+		h := startMergeBotRuntime(t, "stage", runtimeScenario{Name: "unknown-unit", Failure: "missing", Members: 1})
 		mainBefore := h.origin.Git(t, h.bare, "rev-parse", "refs/heads/main")
 		first := h.awaitStaging("one unit to end unknown", func(s mergebot.Staging) bool { return !s.EndedAt.IsZero() })
 		h.assert("one-unit-ends-unknown", "c-staging-runtime", nil,
 			first.Verdict == mergebot.StagingUnknown && len(first.Members) == 1 && first.Members[0].Number == 1, first)
+		unit := func(s mergebot.Staging) bool {
+			return s.ID != first.ID && slices.ContainsFunc(s.Members, func(m mergebot.Member) bool { return m.Number == 1 && m.Head == first.Members[0].Head })
+		}
+		var again mergebot.Staging
+		testwait.Until(t, "the unknown unit to run once more alone and end", func() (withOutput[string], bool) {
+			rows := h.stagings()
+			i := slices.IndexFunc(rows, unit)
+			if i >= 0 {
+				again = rows[i]
+			}
+			return readWith(fmt.Sprintf("%+v", rows), h.process.Output), i >= 0 && !rows[i].EndedAt.IsZero()
+		})
+		h.assert("unknown-unit-runs-once-more-alone", "c-staging-runtime", nil, len(again.Members) == 1 && again.BaseSHA == first.BaseSHA, again)
 
 		h.mu.Lock()
 		h.visible = 2
@@ -550,21 +563,21 @@ func runtimeStaging(t *testing.T) {
 		h.awaitStagingClaims(3)
 
 		rows := h.stagings()
-		heldAgain, otherProceeded, sameBase := false, false, first.BaseSHA == h.base
+		runsAgain, otherProceeded, sameBase := false, false, first.BaseSHA == h.base
 		for _, s := range rows {
 			if s.ID == first.ID {
 				continue
 			}
 			sameBase = sameBase && s.BaseSHA == first.BaseSHA
-			heldAgain = heldAgain || slices.ContainsFunc(s.Members, func(m mergebot.Member) bool { return m.Number == 1 && m.Head == first.Members[0].Head })
+			runsAgain = runsAgain || s.ID != again.ID && unit(s)
 			if len(s.Members) == 1 && s.Members[0].Number == p.Number && s.Members[0].Head == p.Head && s.SHA != "" && len(s.Pushes) > 0 && !s.Pushes[0].SentAt.IsZero() {
 				otherProceeded = true
 			}
 		}
-		h.assert("held-unit-is-omitted", "c-staging-runtime", []string{"hold-ignored"}, !heldAgain, rows)
-		h.assert("other-ready-unit-proceeds", "c-staging-runtime", []string{"hold-ignored"}, otherProceeded, rows)
+		h.assert("unknown-unit-leaves-after-its-second-run", "c-staging-runtime", []string{"prior-unknown-ignored"}, !runsAgain, rows)
+		h.assert("other-ready-unit-proceeds", "c-staging-runtime", nil, otherProceeded, rows)
 		mainAfter := h.origin.Git(t, h.bare, "rev-parse", "refs/heads/main")
-		h.assert("held-unit-main-unchanged", "c-staging-runtime", nil, sameBase && mainBefore == mainAfter, map[string]any{"before": mainBefore, "after": mainAfter, "same_base": sameBase})
+		h.assert("unknown-unit-main-unchanged", "c-staging-runtime", nil, sameBase && mainBefore == mainAfter, map[string]any{"before": mainBefore, "after": mainAfter, "same_base": sameBase})
 	})
 }
 
