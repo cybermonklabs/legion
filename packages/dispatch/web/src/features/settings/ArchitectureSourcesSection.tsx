@@ -170,14 +170,14 @@ export function ArchitectureSourcesSection(): ReactNode {
                   const busy = formHeld || refreshing(source);
                   return (
                     <TableRow key={`${source.project} ${source.repo}`}>
-                      <TableCell mono tone="primary">
-                        {source.project}
+                      <TableCell tone="primary">
+                        <code className="font-mono">{source.project}</code>
                       </TableCell>
-                      <TableCell mono tone="primary">
-                        {source.repo}
+                      <TableCell tone="primary">
+                        <code className="font-mono">{source.repo}</code>
                       </TableCell>
-                      <TableCell mono tone="secondary">
-                        {source.branch}
+                      <TableCell tone="secondary">
+                        <code className="font-mono">{source.branch}</code>
                       </TableCell>
                       <TableCell tone="secondary">
                         {source.last_error !== null ? (
@@ -186,7 +186,7 @@ export function ArchitectureSourcesSection(): ReactNode {
                             {source.last_commit !== null ? (
                               <div className={textMutedOnSurface}>
                                 Previous model stays up at{" "}
-                                <span className="font-mono">{source.last_commit.slice(0, 12)}</span>
+                                <code className="font-mono">{source.last_commit.slice(0, 12)}</code>
                                 {` · ${componentCount(source.components)}`}
                               </div>
                             ) : null}
@@ -194,7 +194,7 @@ export function ArchitectureSourcesSection(): ReactNode {
                         ) : source.last_commit !== null ? (
                           <>
                             Synced{" "}
-                            <span className="font-mono">{source.last_commit.slice(0, 12)}</span>
+                            <code className="font-mono">{source.last_commit.slice(0, 12)}</code>
                             {` · ${componentCount(source.components)}`}
                             {source.last_sync_at !== null ? (
                               <>
