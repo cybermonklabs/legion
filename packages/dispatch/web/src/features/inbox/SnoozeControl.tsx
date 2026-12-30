@@ -91,7 +91,9 @@ export function SnoozePick({
         options={PRESET_IDS}
         searchLabel="Search snooze times"
         triggerClassName={
-          look === "design" ? `${dsGhostTrigger} ask-tight:px-1.5` : badgeSelectTrigger
+          look === "design"
+            ? `${dsGhostTrigger} ask-tight:min-w-7 ask-tight:justify-center ask-tight:px-1`
+            : badgeSelectTrigger
         }
         triggerTextClassName={look === "design" ? dsGhostTriggerFace : undefined}
       >
@@ -202,7 +204,7 @@ export function SnoozeControl({
           aria-label={`${pendingLabel ?? "Un-snooze"} ${label}`}
           className={
             look === "design"
-              ? `${dsGhostControl} ask-tight:px-1.5`
+              ? `${dsGhostControl} ask-tight:min-w-7 ask-tight:justify-center ask-tight:px-1`
               : `${secondaryButtonCompact} xl:any-pointer-coarse:min-h-11`
           }
           data-inbox-unsnooze=""
