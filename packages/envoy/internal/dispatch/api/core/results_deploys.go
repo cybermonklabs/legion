@@ -42,11 +42,11 @@ func (rows DeployRecorderRows) ReceiptRefusal(actor model.Actor, repo, program s
 }
 
 type currentDeploysAnswer struct {
-	deploys []displaymodel.Deploy
+	deploys []model.Deploy
 	err     error
 }
 
-func programOf(check displaymodel.CheckBlock, deploys []displaymodel.Deploy) (string, string) {
+func programOf(check displaymodel.CheckBlock, deploys []model.Deploy) (string, string) {
 	if check.Program != "" {
 		return check.Program, ""
 	}

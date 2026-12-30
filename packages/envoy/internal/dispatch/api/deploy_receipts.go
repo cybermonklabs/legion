@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -93,54 +92,54 @@ func receiptOf(input applyReceiptInput) (delivery.ApplyReceipt, error) {
 }
 
 func (s *server) recordReceiptDeploy(ctx context.Context, actor model.Actor, input deployInput,
-	record displaymodel.Deploy,
-) (displaymodel.Deploy, bool, error) {
+	record model.Deploy,
+) (model.Deploy, bool, error) {
 	receipt, err := receiptOf(*input.ApplyReceipt)
 	if err != nil {
-		return displaymodel.Deploy{}, false, err
+		return model.Deploy{}, false, err
 	}
 	if err := s.Deps.DeployRecorderRows.ReceiptRefusal(actor, record.Repo, record.Program); err != nil {
-		return displaymodel.Deploy{}, false, err
+		return model.Deploy{}, false, err
 	}
 	if s.Deps.DeployRecorderOrigin == 0 || receipt.OriginRepositoryID != s.Deps.DeployRecorderOrigin {
-		return displaymodel.Deploy{}, false, core.Errorf(apicode.DeployReceiptInvalid,
+		return model.Deploy{}, false, core.Errorf(apicode.DeployReceiptInvalid,
 			"origin_repository_id is not the configured origin repository of deploy receipts")
 	}
 	if input.Generation != nil {
-		return displaymodel.Deploy{}, false, core.Errorf(apicode.DeployReceiptInvalid,
+		return model.Deploy{}, false, core.Errorf(apicode.DeployReceiptInvalid,
 			"a deploy with an Apply receipt carries no generation")
 	}
 	if input.DeployedAt == nil {
-		return displaymodel.Deploy{}, false, core.Errorf(apicode.DeployReceiptInvalid,
+		return model.Deploy{}, false, core.Errorf(apicode.DeployReceiptInvalid,
 			"deployed_at is required with an Apply receipt: it is the Apply's completion time")
 	}
 	pool, err := s.ReadyPool()
 	if err != nil {
-		return displaymodel.Deploy{}, false, err
+		return model.Deploy{}, false, err
 	}
 	switch switched, err := delivery.DeployPointerSwitched(ctx, pool); {
 	case err != nil:
-		return displaymodel.Deploy{}, false, err
+		return model.Deploy{}, false, err
 	case !switched:
-		return displaymodel.Deploy{}, false, core.Errorf(apicode.DeployReceiptsNotAdmitted,
+		return model.Deploy{}, false, core.Errorf(apicode.DeployReceiptsNotAdmitted,
 			"this deployment does not admit Apply receipts yet")
 	}
 	stored, found, err := delivery.StoredDeployReceipt(ctx, pool, record, receipt)
 	if answer, created, done := receiptAnswer(stored, found, err); done {
 		return answer, created, nil
 	} else if err != nil {
-		return displaymodel.Deploy{}, false, applyReceiptError(err)
+		return model.Deploy{}, false, applyReceiptError(err)
 	}
 	held, readErr := delivery.RepositoryHoldsCommit(ctx, s.Deps.GitHub, record.Repo, record.Commit)
 	if readErr == nil && !held {
-		return displaymodel.Deploy{}, false, core.Errorf(apicode.DeployCommitUnknown, "the repository holds no such commit")
+		return model.Deploy{}, false, core.Errorf(apicode.DeployCommitUnknown, "the repository holds no such commit")
 	}
 	if readErr != nil {
 		slog.Info("dispatch: GitHub could not prove a deploy's commit", "repo", record.Repo, "commit", record.Commit, "error", readErr)
 	}
 	written, err := delivery.RecordReceiptDeploy(ctx, pool, s.Deps.Events, record, receipt)
 	if err != nil {
-		return displaymodel.Deploy{}, false, applyReceiptError(err)
+		return model.Deploy{}, false, applyReceiptError(err)
 	}
 	created := written.Status == delivery.ReceiptStored
 	if created {
@@ -149,9 +148,9 @@ func (s *server) recordReceiptDeploy(ctx context.Context, actor model.Actor, inp
 	return written.Described(), created, nil
 }
 
-func receiptAnswer(stored delivery.StoredReceipt, found bool, err error) (displaymodel.Deploy, bool, bool) {
+func receiptAnswer(stored delivery.StoredReceipt, found bool, err error) (model.Deploy, bool, bool) {
 	if err != nil || !found {
-		return displaymodel.Deploy{}, false, false
+		return model.Deploy{}, false, false
 	}
 	return stored.Described(), false, true
 }
@@ -169,7 +168,7 @@ func applyReceiptError(err error) error {
 	return err
 }
 
-func (s *server) keyedDeploy(ctx context.Context, repo string, key deployKeyQuery) ([]displaymodel.Deploy, error) {
+func (s *server) keyedDeploy(ctx context.Context, repo string, key deployKeyQuery) ([]model.Deploy, error) {
 	if !key.whole() {
 		return nil, core.Errorf(apicode.DeployInput,
 			"a keyed deploy read names program, origin_repository_id, run_id, run_attempt and record_key together")
@@ -186,9 +185,9 @@ func (s *server) keyedDeploy(ctx context.Context, repo string, key deployKeyQuer
 	}
 	deploy, found, err := delivery.KeyedDeploy(ctx, s.Deps.Store.Pool, repo, key.Program, receipt)
 	if err != nil || !found {
-		return []displaymodel.Deploy{}, err
+		return []model.Deploy{}, err
 	}
-	return []displaymodel.Deploy{deploy}, nil
+	return []model.Deploy{deploy}, nil
 }
 
 func deployKeyOf(r *http.Request) deployKeyQuery {

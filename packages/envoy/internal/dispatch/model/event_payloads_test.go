@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -105,6 +106,26 @@ func TestRoutingPayloadRecordingsKeepNamedTargetsAndQuiet(t *testing.T) {
 	}
 }
 
+var retiredPayloadMembers = map[reflect.Type][]string{
+	reflect.TypeFor[CommentEventPayload]():        {"suppressed_authors"},
+	reflect.TypeFor[ProjectUpdatedEventPayload](): {ProjectRankOrderField},
+}
+
+var readOnlyPayloadMembers = map[reflect.Type][]string{
+	reflect.TypeFor[AskAnsweredEventPayload](): {
+		"anchor_block", "anchor_block_error", "quiet", "resolution", "rewrite", "under", "waiting_on",
+		"waiting_on_person",
+	},
+	reflect.TypeFor[AskEditEventPayload](): {
+		"anchor_block", "anchor_block_error", "resolution", "waiting_on", "waiting_on_person",
+	},
+	reflect.TypeFor[AskEventPayload](): {
+		"anchor_block", "anchor_block_error", "rewrite", "waiting_on", "waiting_on_person",
+	},
+	reflect.TypeFor[CommentEventPayload]():         {"anchor_block", "anchor_block_error"},
+	reflect.TypeFor[RoleUndeliveredEventPayload](): {"event_projects"},
+}
+
 func TestEveryEventTypeHasStoredPayloadRecordings(t *testing.T) {
 	t.Parallel()
 	paths, err := filepath.Glob("testdata/event_payloads/*.json")
@@ -115,7 +136,7 @@ func TestEveryEventTypeHasStoredPayloadRecordings(t *testing.T) {
 	for _, kind := range contracts.DispatchEventTypes {
 		known[kind] = false
 	}
-	declaredMembers := map[string]map[string]bool{}
+	recordedMembers := map[reflect.Type]map[string]bool{}
 	for _, path := range paths {
 		if strings.HasSuffix(path, "event_payloads_sources.json") {
 			continue
@@ -147,8 +168,9 @@ func TestEveryEventTypeHasStoredPayloadRecordings(t *testing.T) {
 			if err := json.Unmarshal(recorded.Payload, &members); err != nil {
 				t.Fatal(err)
 			}
-			if declaredMembers[recorded.Type] == nil {
-				declaredMembers[recorded.Type] = map[string]bool{}
+			shape := reflect.TypeOf(stored.value)
+			if recordedMembers[shape] == nil {
+				recordedMembers[shape] = map[string]bool{}
 			}
 			value, err := json.Marshal(stored.value)
 			if err != nil {
@@ -158,19 +180,16 @@ func TestEveryEventTypeHasStoredPayloadRecordings(t *testing.T) {
 			if err := json.Unmarshal(value, &roundTrip); err != nil {
 				t.Fatal(err)
 			}
-			for name, before := range members {
-				declaredMembers[recorded.Type][name] = true
-				if after, exists := roundTrip[name]; !exists || !reflect.DeepEqual(recordedJSON(t, before), recordedJSON(t, after)) {
-					t.Errorf("%s (%s): declared payload lost or changed stored member %s", path, recorded.Type, name)
-				}
+			if strings.Contains(path, "-writer") && !reflect.DeepEqual(recordedJSON(t, recorded.Payload), recordedJSON(t, value)) {
+				t.Errorf("%s (%s): the declared payload stores %s, not what its writer stored", path, recorded.Type, value)
 			}
-			shape := reflect.TypeOf(stored.value)
-			for index := range shape.NumField() {
-				name, _, _ := strings.Cut(shape.Field(index).Tag.Get("json"), ",")
-				if name != "" && name != "-" {
-					if _, seen := declaredMembers[recorded.Type][name]; !seen {
-						declaredMembers[recorded.Type][name] = false
-					}
+			for name, before := range members {
+				recordedMembers[shape][name] = true
+				if slices.Contains(retiredPayloadMembers[shape], name) {
+					continue
+				}
+				if after, exists := roundTrip[name]; !exists || !keepsRecorded(recordedJSON(t, before), recordedJSON(t, after)) {
+					t.Errorf("%s (%s): declared payload lost or changed stored member %s", path, recorded.Type, name)
 				}
 			}
 		}
@@ -183,16 +202,70 @@ func TestEveryEventTypeHasStoredPayloadRecordings(t *testing.T) {
 			t.Errorf("%s (%s): stored value changed on round trip", path, recorded.Type)
 		}
 	}
-	for kind, members := range declaredMembers {
-		for name, seen := range members {
-			if !seen {
-				t.Errorf("%s: no recording holds declared member %s", kind, name)
+	for shape, members := range recordedMembers {
+		for _, field := range reflect.VisibleFields(shape) {
+			name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+			if name == "" || name == "-" {
+				continue
+			}
+			if readOnly := slices.Contains(readOnlyPayloadMembers[shape], name); readOnly == members[name] {
+				t.Errorf("%s: member %s: read-only %t, in a recording %t", shape.Name(), name, readOnly, members[name])
+			}
+		}
+		for _, name := range retiredPayloadMembers[shape] {
+			if !members[name] {
+				t.Errorf("%s: no recording holds retired member %s", shape.Name(), name)
 			}
 		}
 	}
 	for kind, recorded := range known {
 		if !recorded {
 			t.Errorf("%s has no stored payload recording", kind)
+		}
+	}
+}
+
+func keepsRecorded(before, after any) bool {
+	stored, object := before.(map[string]any)
+	read, _ := after.(map[string]any)
+	if !object || read == nil {
+		return reflect.DeepEqual(before, after)
+	}
+	for name, value := range read {
+		if was, held := stored[name]; !held && value != nil || held && !keepsRecorded(was, value) {
+			return false
+		}
+	}
+	for name := range stored {
+		if _, kept := read[name]; !kept {
+			return false
+		}
+	}
+	return true
+}
+
+func TestAProjectsStoredRankOrderIsAnOrderOrTheRetiredWord(t *testing.T) {
+	t.Parallel()
+	order := &ProjectRankOrder{Revision: 7, Keys: []string{"ACME-2", "ACME-1"}}
+	for stored, want := range map[string]*ProjectRankOrder{
+		`{"key":"ACME"}`:                                                        nil,
+		`{"key":"ACME","rank_order":null}`:                                      nil,
+		`{"key":"ACME","rank_order":"board_rank_alone"}`:                        nil,
+		`{"key":"ACME","rank_order":{"revision":7,"keys":["ACME-2","ACME-1"]}}`: order,
+	} {
+		payload, err := DecodeEventPayload("project.updated", []byte(stored))
+		if err != nil {
+			t.Errorf("%s: %v", stored, err)
+			continue
+		}
+		update, err := ProjectUpdated.Payload(Event{Type: "project.updated", Payload: payload})
+		if err != nil || update.Key != "ACME" || !reflect.DeepEqual(update.RankOrder, want) {
+			t.Errorf("%s reads as %+v with the order %+v (%v), want the order %+v", stored, update, update.RankOrder, err, want)
+		}
+	}
+	for _, stored := range []string{`{"key":"ACME","rank_order":7}`, `{"key":"ACME","rank_order":["ACME-1"]}`} {
+		if payload, err := DecodeEventPayload("project.updated", []byte(stored)); err == nil {
+			t.Errorf("%s decodes as %+v, want a refusal", stored, payload)
 		}
 	}
 }

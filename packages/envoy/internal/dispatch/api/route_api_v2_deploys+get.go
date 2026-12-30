@@ -5,7 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -24,7 +24,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:  (&server{Server: s}).listDeploysV2,
 		Resource: "deploys", Kind: core.KindCollectionForAPI,
 		Query:    deploysV2Query{},
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.Deploy]{}},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[model.Deploy]{}},
 		Refusals: core.ListRefusals(apicode.Refusal{Condition: apicode.DeployInputInvalid, Code: apicode.DeployInput}),
 	}
 })

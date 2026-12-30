@@ -6,7 +6,7 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -59,8 +59,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "deploys", Kind: core.KindCollectionForAPI,
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: deployInput{}},
 		Shape: core.RouteShape{
-			Status: http.StatusCreated, Response: displaymodel.Deploy{},
-			Also: []core.RouteAnswer{{Status: http.StatusOK, Body: displaymodel.Deploy{}}},
+			Status: http.StatusCreated, Response: model.Deploy{},
+			Also: []core.RouteAnswer{{Status: http.StatusOK, Body: model.Deploy{}}},
 		},
 		Scope:        core.ScopeDeploymentForAPI,
 		DeploysScope: true,

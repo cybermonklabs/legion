@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -55,7 +54,7 @@ const (
 // StoredReceipt is the answer of a receipt write: the durable row, whether this request stored it,
 // and the order the write observed.
 type StoredReceipt struct {
-	Deploy  displaymodel.Deploy
+	Deploy  model.Deploy
 	Receipt ApplyReceipt
 	Status  ReceiptStatus
 	Outcome OrderOutcome
@@ -64,7 +63,7 @@ type StoredReceipt struct {
 // DeployReceiptConflict is the same durable key with different immutable facts: another commit,
 // completion, url or archive digest than the stored row's.
 type DeployReceiptConflict struct {
-	Stored displaymodel.Deploy
+	Stored model.Deploy
 	Field  string
 }
 
@@ -94,7 +93,7 @@ const receiptColumns = `origin_repository_id, run_id, run_attempt, record_key, a
 // A key that is stored answers its own row with no second row and no event. A completion later than
 // the incumbent's promotes the row and owes fan-out; any other outcome stores history alone.
 func RecordReceiptDeploy(ctx context.Context, pool *store.Pool, broker *events.Broker,
-	deploy displaymodel.Deploy, receipt ApplyReceipt,
+	deploy model.Deploy, receipt ApplyReceipt,
 ) (StoredReceipt, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -172,7 +171,7 @@ func RecordReceiptDeploy(ctx context.Context, pool *store.Pool, broker *events.B
 
 // StoredDeployReceipt reads the row a durable key already names and compares the facts the post
 // carries with the stored ones. It answers the stored row, or the conflict that refuses the post.
-func StoredDeployReceipt(ctx context.Context, q store.Queryer, deploy displaymodel.Deploy, receipt ApplyReceipt) (StoredReceipt, bool, error) {
+func StoredDeployReceipt(ctx context.Context, q store.Queryer, deploy model.Deploy, receipt ApplyReceipt) (StoredReceipt, bool, error) {
 	var id int64
 	var digest, outcome string
 	err := q.QueryRow(ctx, `select deploy_id, archive_digest, order_outcome from deploy_receipts
@@ -195,7 +194,7 @@ func StoredDeployReceipt(ctx context.Context, q store.Queryer, deploy displaymod
 	return StoredReceipt{Deploy: row, Receipt: receipt, Status: ReceiptAlreadyStore, Outcome: OrderOutcome(outcome)}, true, nil
 }
 
-func receiptDisagreement(row displaymodel.Deploy, digest string, deploy displaymodel.Deploy, receipt ApplyReceipt) string {
+func receiptDisagreement(row model.Deploy, digest string, deploy model.Deploy, receipt ApplyReceipt) string {
 	switch {
 	case row.Commit != deploy.Commit:
 		return "commit"
@@ -219,23 +218,23 @@ func sameInstant(stored, posted time.Time) bool {
 	return stored.Equal(posted.Truncate(time.Microsecond))
 }
 
-func receiptIncumbent(ctx context.Context, tx pgx.Tx, repo, program string) (displaymodel.Deploy, bool, error) {
+func receiptIncumbent(ctx context.Context, tx pgx.Tx, repo, program string) (model.Deploy, bool, error) {
 	id, err := pointedDeploy(ctx, tx, repo, program)
 	if err != nil || id == 0 {
-		return displaymodel.Deploy{}, false, err
+		return model.Deploy{}, false, err
 	}
 	row, err := scanDeploy(tx.QueryRow(ctx, `select `+deployColumns+` from deploys where id = $1`, id))
 	if err != nil {
-		return displaymodel.Deploy{}, false, err
+		return model.Deploy{}, false, err
 	}
 	var backed bool
 	if err := tx.QueryRow(ctx, `select exists (select from deploy_receipts where deploy_id = $1)`, id).Scan(&backed); err != nil {
-		return displaymodel.Deploy{}, false, err
+		return model.Deploy{}, false, err
 	}
 	return row, backed, nil
 }
 
-func receiptOutcome(incumbent displaymodel.Deploy, backed bool, completed time.Time) OrderOutcome {
+func receiptOutcome(incumbent model.Deploy, backed bool, completed time.Time) OrderOutcome {
 	stored := completed.Truncate(time.Microsecond)
 	switch {
 	case incumbent.ID == 0:
@@ -250,7 +249,7 @@ func receiptOutcome(incumbent displaymodel.Deploy, backed bool, completed time.T
 	return OrderSuperseded
 }
 
-func adoptionOutcome(incumbent displaymodel.Deploy, backed bool, adopted displaymodel.Deploy) OrderOutcome {
+func adoptionOutcome(incumbent model.Deploy, backed bool, adopted model.Deploy) OrderOutcome {
 	switch {
 	case incumbent.ID == adopted.ID:
 		return OrderCurrent
@@ -264,10 +263,10 @@ func adoptionOutcome(incumbent displaymodel.Deploy, backed bool, adopted display
 	return OrderUnresolved
 }
 
-func insertReceiptDeploy(ctx context.Context, tx pgx.Tx, deploy displaymodel.Deploy, owesFanOut bool) (displaymodel.Deploy, error) {
+func insertReceiptDeploy(ctx context.Context, tx pgx.Tx, deploy model.Deploy, owesFanOut bool) (model.Deploy, error) {
 	actor, err := json.Marshal(deploy.RecordedBy)
 	if err != nil {
-		return displaymodel.Deploy{}, err
+		return model.Deploy{}, err
 	}
 	return scanDeploy(tx.QueryRow(ctx, `insert into deploys (repo, program, commit_sha, deployed_at, source, url, recorded_by,
 			generation, image_digest, config_fingerprint, fanned_out_at)
@@ -276,26 +275,26 @@ func insertReceiptDeploy(ctx context.Context, tx pgx.Tx, deploy displaymodel.Dep
 		deploy.ImageDigest, deploy.ConfigFingerprint, owesFanOut))
 }
 
-func adoptLegacyDeploy(ctx context.Context, tx pgx.Tx, deploy displaymodel.Deploy, id int64) (displaymodel.Deploy, error) {
+func adoptLegacyDeploy(ctx context.Context, tx pgx.Tx, deploy model.Deploy, id int64) (model.Deploy, error) {
 	row, err := scanDeploy(tx.QueryRow(ctx, `select `+deployColumns+` from deploys where id = $1 for update`, id))
 	if errors.Is(err, pgx.ErrNoRows) {
-		return displaymodel.Deploy{}, &DeployAdoptionRefused{Deploy: id, Reason: "there is no such deploy"}
+		return model.Deploy{}, &DeployAdoptionRefused{Deploy: id, Reason: "there is no such deploy"}
 	}
 	if err != nil {
-		return displaymodel.Deploy{}, err
+		return model.Deploy{}, err
 	}
 	var claimed bool
 	if err := tx.QueryRow(ctx, `select exists (select from deploy_receipts where deploy_id = $1)`, id).Scan(&claimed); err != nil {
-		return displaymodel.Deploy{}, err
+		return model.Deploy{}, err
 	}
 	reason := adoptionRefusal(row, deploy, claimed)
 	if reason != "" {
-		return displaymodel.Deploy{}, &DeployAdoptionRefused{Deploy: id, Reason: reason}
+		return model.Deploy{}, &DeployAdoptionRefused{Deploy: id, Reason: reason}
 	}
 	return row, nil
 }
 
-func adoptionRefusal(row, deploy displaymodel.Deploy, claimed bool) string {
+func adoptionRefusal(row, deploy model.Deploy, claimed bool) string {
 	switch {
 	case claimed:
 		return "a receipt already names it"
@@ -339,7 +338,7 @@ func ReceiptOfDeploy(ctx context.Context, q store.Queryer, id int64) (ApplyRecei
 
 // Described is the answer of a receipt write: the stored row, the key as the server holds it, and
 // what the write observed about the program's current build.
-func (s StoredReceipt) Described() displaymodel.Deploy {
+func (s StoredReceipt) Described() model.Deploy {
 	deploy := s.Deploy
 	deploy.Receipt = displayReceipt(s.Receipt, s.Status)
 	deploy.OrderOutcome = string(s.Outcome)
@@ -359,7 +358,7 @@ func displayReceipt(receipt ApplyReceipt, status ReceiptStatus) *model.DeployRec
 
 // KeyedDeploy reads the one row a durable key names, with the key and the order outcome as they
 // are stored: the readback that proves the key-to-row binding.
-func KeyedDeploy(ctx context.Context, q store.Queryer, repo, program string, key ApplyReceipt) (displaymodel.Deploy, bool, error) {
+func KeyedDeploy(ctx context.Context, q store.Queryer, repo, program string, key ApplyReceipt) (model.Deploy, bool, error) {
 	var id int64
 	var stored ApplyReceipt
 	var outcome string
@@ -368,14 +367,14 @@ func KeyedDeploy(ctx context.Context, q store.Queryer, repo, program string, key
 		key.OriginRepositoryID, key.RunID, key.RunAttempt, key.RecordKey, repo, program).
 		Scan(&id, &stored.OriginRepositoryID, &stored.RunID, &stored.RunAttempt, &stored.RecordKey, &stored.ArchiveDigest, &outcome)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return displaymodel.Deploy{}, false, nil
+		return model.Deploy{}, false, nil
 	}
 	if err != nil {
-		return displaymodel.Deploy{}, false, err
+		return model.Deploy{}, false, err
 	}
 	row, err := scanDeploy(q.QueryRow(ctx, `select `+deployColumns+` from deploys where id = $1`, id))
 	if err != nil {
-		return displaymodel.Deploy{}, false, err
+		return model.Deploy{}, false, err
 	}
 	row.Receipt = displayReceipt(stored, "")
 	row.OrderOutcome = outcome

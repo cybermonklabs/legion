@@ -7,7 +7,7 @@ import (
 	"slices"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -74,7 +74,7 @@ func keepDeployPointer(ctx context.Context, tx pgx.Tx, repo, program string) (in
 	return latest, pointDeploy(ctx, tx, repo, program, latest)
 }
 
-func keepRouteDeployPointer(ctx context.Context, tx pgx.Tx, deploy displaymodel.Deploy) (bool, error) {
+func keepRouteDeployPointer(ctx context.Context, tx pgx.Tx, deploy model.Deploy) (bool, error) {
 	pointer, err := keepDeployPointer(ctx, tx, deploy.Repo, deploy.Program)
 	if err != nil {
 		return false, err
@@ -225,21 +225,21 @@ func deployPointerDisagreements(ctx context.Context, q store.Queryer) ([]DeployP
 // CurrentDeployByPointer and CurrentDeployByLatest are the two readers a cutover compares: the
 // pointer, and the greatest (deployed_at, id) the release before the switch reads. A row of a pair
 // that holds a same_clock or order_unresolved receipt row can be the second and not the first.
-func CurrentDeployByPointer(ctx context.Context, q store.Queryer, repo, program string) (displaymodel.Deploy, error) {
+func CurrentDeployByPointer(ctx context.Context, q store.Queryer, repo, program string) (model.Deploy, error) {
 	return scanCurrent(q.QueryRow(ctx, `select `+deployColumns+` from deploys
 		where id = (select deploy_id from deploy_current where repo = $1 and program = $2)`, repo, program))
 }
 
 // CurrentDeployByLatest reads the greatest (deployed_at, id) of a pair: today's selection, which no
 // build after the switch serves.
-func CurrentDeployByLatest(ctx context.Context, q store.Queryer, repo, program string) (displaymodel.Deploy, error) {
+func CurrentDeployByLatest(ctx context.Context, q store.Queryer, repo, program string) (model.Deploy, error) {
 	return scanCurrent(q.QueryRow(ctx, `select `+deployColumns+` from deploys where id = `+latestDeployOfPair, repo, program))
 }
 
-func scanCurrent(row pgx.Row) (displaymodel.Deploy, error) {
+func scanCurrent(row pgx.Row) (model.Deploy, error) {
 	deploy, err := scanDeploy(row)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return displaymodel.Deploy{}, nil
+		return model.Deploy{}, nil
 	}
 	return deploy, err
 }
