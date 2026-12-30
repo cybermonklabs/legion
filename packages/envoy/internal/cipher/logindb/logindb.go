@@ -10,11 +10,11 @@ package logindb
 import (
 	"context"
 	"embed"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -64,24 +64,22 @@ func In(st *store.Store, schema string) *Database {
 	return &Database{Pool: st.Pool, Schema: schema, store: st, migrations: Migrations()}
 }
 
-// copiesMigration makes the table that AnotherServes reads.
-const copiesMigration = "0004_login_copies.up.sql"
-
-// MigrationDue says whether Migrate has something to do or to refuse. It waits for no lock of a broker
-// that is migrating. Where askable is false, no answer of AnotherServes counts until Migrate has ended: it
-// refuses this database, or it makes the table of the copies, in which a copy of an older release never writes.
-func (d *Database) MigrationDue(ctx context.Context) (due, askable bool, err error) {
+// MigrationDue says whether Migrate has something to do, and fails as Migrate would where this release refuses
+// what the database records. It waits for no lock of a broker that is migrating.
+func (d *Database) MigrationDue(ctx context.Context) (bool, error) {
 	migrations, err := pgmigrate.LoadBuilt(d.migrations.Files, "migrations")
 	if err != nil {
-		return false, false, fmt.Errorf("the migrations of the NATS login: %w", err)
+		return false, fmt.Errorf("the migrations of the NATS login: %w", err)
 	}
 	recorded, err := pgmigrate.ReadRecorded(ctx, d.Pool, versionTable)
 	if err != nil {
-		return false, false, fmt.Errorf("read which tables of the NATS login are made: %w", err)
+		return false, fmt.Errorf("read which tables of the NATS login are made: %w", err)
 	}
 	check := pgmigrate.CheckRecorded(migrations, recorded)
-	due = len(check.Pending)+len(check.Backfills)+len(check.Refusals) > 0
-	return due, len(check.Refusals) == 0 && !slices.Contains(check.Pending, copiesMigration), nil
+	if len(check.Refusals) > 0 {
+		return false, fmt.Errorf("migrate the tables of the NATS login: %w", pgmigrate.Labelled(versionTable, errors.Join(check.Refusals...)))
+	}
+	return len(check.Pending)+len(check.Backfills) > 0, nil
 }
 
 // Migrate makes the login's tables, and takes the ones that are there as they are. Each migration is
@@ -94,34 +92,19 @@ func (d *Database) Migrate(ctx context.Context) error {
 	return nil
 }
 
-// CheckVersions reads what the login's database records against this release's list, and writes nothing.
-func (d *Database) CheckVersions(ctx context.Context) (*pgmigrate.VersionCheck, error) {
-	return d.store.CheckSetVersions(ctx, d.migrations)
-}
-
-const servesWithin = 10 * time.Second
-
-// Serve records that process, one copy of the auth service, lets sign-ins in at this moment. A copy that
-// does so calls it every few seconds.
-func (d *Database) Serve(ctx context.Context, process string) error {
-	table := pgx.Identifier{d.Schema, "login_copies"}.Sanitize()
-	if _, err := d.Pool.Exec(ctx, `with gone as (delete from `+table+` where copy <> $1 and served_at < clock_timestamp() - interval '1 day')
-		insert into `+table+` as c (copy, served_at) values ($1, clock_timestamp())
-		on conflict (copy) do update set served_at = excluded.served_at`, process); err != nil {
-		return fmt.Errorf("record that this copy lets sign-ins in: %w", err)
+// Answers fails where the database gives no answer over a new connection.
+func (d *Database) Answers(ctx context.Context) error {
+	conn, err := d.store.ConnectApart(ctx)
+	if err != nil {
+		return fmt.Errorf("ask the database of the NATS login for an answer: %w", err)
 	}
+	_ = conn.Close(ctx)
 	return nil
 }
 
-// AnotherServes says whether another copy than process has let sign-ins in within the last 10 seconds. It
-// fails where the table of the copies is not made yet: then nobody can say.
-func (d *Database) AnotherServes(ctx context.Context, process string) (bool, error) {
-	var serves bool
-	if err := d.Pool.QueryRow(ctx, `select exists (select from `+pgx.Identifier{d.Schema, "login_copies"}.Sanitize()+`
-		where copy <> $1 and served_at > clock_timestamp() - $2::interval)`, process, servesWithin).Scan(&serves); err != nil {
-		return false, fmt.Errorf("ask whether another copy lets sign-ins in: %w", err)
-	}
-	return serves, nil
+// CheckVersions reads what the login's database records against this release's list, and writes nothing.
+func (d *Database) CheckVersions(ctx context.Context) (*pgmigrate.VersionCheck, error) {
+	return d.store.CheckSetVersions(ctx, d.migrations)
 }
 
 // LabelKey reads the key of the connections' labels. Its error wraps pgx.ErrNoRows where the key's row
@@ -137,6 +120,8 @@ func (d *Database) LabelKey(ctx context.Context) ([]byte, error) {
 const (
 	readyingLimit  = 5 * time.Second
 	preparingLimit = 5 * time.Second
+	// answerLimit leaves the time within preparingLimit to open a connection in the place of one without an answer.
+	answerLimit = 2 * time.Second
 )
 
 // OpenPool opens a pool of size connections of its own to d for use, and does not wait for them. The pool
@@ -179,9 +164,10 @@ func (d *Database) OpenPool(use string, size int, ready func(context.Context, *p
 // PreparePools prepares the statements of a login on every connection of the pools of OpenPool, since the
 // database refused them on each that opened before the tables were made. Call it once the tables are made
 // and before the first login: it holds all connections of a pool at once, so that it also waits for one
-// that is just opening. It ends within preparingLimit. A connection that it could not get or prepare by
-// then keeps the statements that it has, which it logs: the first login on it takes the trips more, and can
-// run out of its time.
+// that is just opening. Where one gives no answer, since it went silent while the tables were made, it waits
+// for the one that the pool opens in its place. It ends within preparingLimit. A connection that it could not
+// get or prepare by then keeps the statements that it has, which it logs: the first login on it takes the
+// trips more, and can run out of its time.
 func (d *Database) PreparePools(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, preparingLimit)
 	defer cancel()
@@ -193,11 +179,7 @@ func (d *Database) PreparePools(ctx context.Context) {
 		taken := make([]*pgxpool.Conn, pool.Config().MaxConns)
 		left := make([]error, len(taken))
 		for i := range taken {
-			preparing.Go(func() {
-				if taken[i], left[i] = pool.Acquire(ctx); left[i] == nil {
-					left[i] = pool.ready(ctx, taken[i].Conn())
-				}
-			})
+			preparing.Go(func() { taken[i], left[i] = pool.takePrepared(ctx) })
 		}
 		defer func() {
 			for _, conn := range taken {
@@ -213,10 +195,25 @@ func (d *Database) PreparePools(ctx context.Context) {
 	preparing.Wait()
 }
 
+func (p preparedPool) takePrepared(ctx context.Context) (*pgxpool.Conn, error) {
+	for {
+		conn, err := p.Acquire(ctx)
+		if err != nil {
+			return nil, err
+		}
+		answering, cancel := context.WithTimeout(ctx, answerLimit)
+		err = p.ready(answering, conn.Conn())
+		cancel()
+		if err == nil || ctx.Err() != nil || !conn.Conn().IsClosed() {
+			return conn, err
+		}
+		conn.Release()
+	}
+}
+
 const (
-	dialLimit         = 2 * time.Second
-	unansweredLimit   = 25 * time.Second
-	idleInTransaction = time.Minute
+	dialLimit       = 2 * time.Second
+	unansweredLimit = 25 * time.Second
 )
 
 // leaveDeadConnections has a pool find out that a connection is dead, and give up its place.
@@ -229,23 +226,13 @@ const (
 // The limit of the dial also holds for pgx's request to cancel a statement. pgx sends it to the address of
 // the dead connection, where after a failover nobody may answer, and the pool waits for it.
 func leaveDeadConnections(config *pgxpool.Config) {
-	config.BeforeClose = closeUnanswered
+	config.BeforeClose = store.CloseUnanswered
 	dialer := &net.Dialer{
 		Timeout:         dialLimit,
 		Control:         endUnacknowledged,
 		KeepAliveConfig: net.KeepAliveConfig{Enable: true, Idle: 10 * time.Second, Interval: 5 * time.Second, Count: 3},
 	}
 	config.ConnConfig.DialFunc = dialer.DialContext
-}
-
-// closeUnanswered closes the socket of a connection that pgx has given up, after a read without an
-// answer. Without it pgx waits 15 seconds for the server's end of that connection, and the pool opens no
-// other in its place until then. pgx still asks the server to cancel the statement, on a connection of
-// its own, and the pool waits for that. The cost: a server that was only slow logs a reset connection.
-func closeUnanswered(conn *pgx.Conn) {
-	if conn.IsClosed() {
-		_ = conn.PgConn().Conn().Close()
-	}
 }
 
 // Apart says whether the tables stand in a database of their own, which Open opened.
@@ -258,17 +245,12 @@ func (d *Database) Close() {
 	}
 }
 
-const (
-	defaultSchema            = "public"
-	idleInTransactionSetting = "idle_in_transaction_session_timeout"
-)
+const defaultSchema = "public"
 
 // Open answers the database at databaseURL without a connection to it, so that the broker starts while it
 // is away, and names setting in each error. The schema of its tables is the one search_path of the URL, or
 // else public. No attempt to connect lasts longer than dial, unless the URL sets a connect_timeout. Its
-// TCP connection has to stand within dialLimit all the same. The server ends a connection that says
-// nothing for a minute within a transaction, unless the URL sets idle_in_transaction_session_timeout: a
-// dead one would keep its locks.
+// TCP connection has to stand within dialLimit all the same.
 func Open(ctx context.Context, setting, databaseURL string, dial time.Duration, opts ...store.Option) (*Database, error) {
 	var schema string
 	var fault error
@@ -277,10 +259,7 @@ func Open(ctx context.Context, setting, databaseURL string, dial time.Duration, 
 			pool.ConnConfig.ConnectTimeout = dial
 		}
 		leaveDeadConnections(pool)
-		params := pool.ConnConfig.RuntimeParams
-		if _, fault = pinParam(setting, params, idleInTransactionSetting, strconv.FormatInt(idleInTransaction.Milliseconds(), 10)); fault == nil {
-			schema, fault = pinSchema(setting, params)
-		}
+		schema, fault = pinSchema(setting, pool.ConnConfig.RuntimeParams)
 	})...)
 	if err != nil {
 		return nil, err
@@ -294,30 +273,22 @@ func Open(ctx context.Context, setting, databaseURL string, dial time.Duration, 
 	return database, nil
 }
 
-func pinSchema(setting string, params map[string]string) (string, error) {
-	schema, err := pinParam(setting, params, "search_path", defaultSchema)
-	if err != nil {
-		return "", err
-	}
-	if schema == "" || strings.Trim(schema, "abcdefghijklmnopqrstuvwxyz0123456789_") != "" {
-		return "", fmt.Errorf("%s: its search_path is not the name of one schema, in which the tables of the NATS login stand, of the letters a to z, digits and _ alone", setting)
-	}
-	return schema, nil
-}
-
-// pinParam answers the value that the address gives name, in any letter case, or else otherwise, and
+// pinSchema answers the schema that the address gives as its search_path, in any letter case, or else public, and
 // leaves that one value under that one name.
-func pinParam(setting string, params map[string]string, name, otherwise string) (string, error) {
-	value, named := otherwise, 0
-	for given, itsValue := range params {
-		if strings.EqualFold(given, name) {
-			value = itsValue
+func pinSchema(setting string, params map[string]string) (string, error) {
+	schema, named := defaultSchema, 0
+	for given, value := range params {
+		if strings.EqualFold(given, "search_path") {
+			schema = value
 			named++
 		}
 	}
-	if named > 1 {
-		return "", fmt.Errorf("%s: it names %s more than once, in small letters and in capitals", setting, name)
+	switch {
+	case named > 1:
+		return "", fmt.Errorf("%s: it names search_path more than once, in small letters and in capitals", setting)
+	case schema == "" || strings.Trim(schema, "abcdefghijklmnopqrstuvwxyz0123456789_") != "":
+		return "", fmt.Errorf("%s: its search_path is not the name of one schema, in which the tables of the NATS login stand, of the letters a to z, digits and _ alone", setting)
 	}
-	pgdsn.SetRuntimeParam(params, name, value)
-	return value, nil
+	pgdsn.SetRuntimeParam(params, "search_path", schema)
+	return schema, nil
 }

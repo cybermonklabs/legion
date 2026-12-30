@@ -1,0 +1,16 @@
+# nats-session-path-login-another-copy-not-asked-about: a copy without its tables does not ask whether another one serves.
+# package: ./cmd/cipherd/
+# must fail: TestACopyWithoutTheLoginsTablesStaysOutWhileAnotherOneServes/the-database-is-silent
+# must fail: TestAChangeThatHasToWaitKeepsNoSessionOutOnTheLoginsOwnDatabase/4-another-transaction-has-read-the-table
+# must fail: TestNobodyServesBeforeTheFirstPolicyHead
+--- a/packages/envoy/cmd/cipherd/activation.go
++++ b/packages/envoy/cmd/cipherd/activation.go
+@@ -250,7 +250,7 @@
+ 	if err != nil || head.Revision == 0 {
+ 		return false, err
+ 	}
+-	return r.store.ServingSuccessor(ctx, r.row.Serves, head)
++	return false, nil
+ }
+ 
+ func (r *policyReplica) run(ctx context.Context) {

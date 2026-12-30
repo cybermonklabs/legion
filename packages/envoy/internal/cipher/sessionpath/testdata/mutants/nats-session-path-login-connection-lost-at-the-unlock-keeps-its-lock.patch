@@ -1,0 +1,13 @@
+# nats-session-path-login-connection-lost-at-the-unlock-keeps-its-lock: a connection that a migration gave up at its last statement keeps the lock of the migrations on the server, and each later start waits for it.
+# package: ./internal/cipher/logindb/
+# must fail: TestAMigrationThatLosesItsConnectionAtTheUnlockKeepsNobodyWaiting
+--- a/packages/envoy/internal/cipher/store/silence.go
++++ b/packages/envoy/internal/cipher/store/silence.go
+@@ -75,7 +75,6 @@
+ 	case silent:
+ 		return true, errSilentConnection
+ 	case ctx.Err() == nil && conn.Conn().IsClosed():
+-		go s.endIdle(ctx, own, 0)
+ 		return true, err
+ 	}
+ 	return false, err
