@@ -1482,8 +1482,8 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       inOrder(async () => {
         if (wanted.length === 0) return;
         const { step, changes } = stepOfWishes(await view(), wanted, newId);
-        await keep(step);
         handOn(changes);
+        await keep(step);
       }),
     tellPath(notice) {
       switch (notice.kind) {
