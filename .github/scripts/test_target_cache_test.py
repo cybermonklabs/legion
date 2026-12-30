@@ -10,7 +10,6 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-import traceback
 import unittest
 from unittest.mock import patch
 
@@ -84,14 +83,13 @@ class TestTargetSharedCache(unittest.TestCase):
                 returncode = TEST_TARGET.main()
             except SystemExit as error:
                 returncode = error.code if isinstance(error.code, int) else 0 if error.code is None else 1
-            except Exception:
-                traceback.print_exc()
-                returncode = 1
         return self.exited(subprocess.CompletedProcess(argv, returncode, stdout.getvalue(), stderr.getvalue()), succeeds)
 
-    def command_line(self, *args, succeeds=True, bazel_step_outcome="success"):
+    def command_line(self, *args, succeeds=True, bazel_step_outcome="success", in_process=False):
         if args[0] == "collect" and bazel_step_outcome is not None:
             args = (*args, f"--bazel-step-outcome={bazel_step_outcome}")
+        if in_process:
+            return self.command(*args, succeeds=succeeds)
         result = subprocess.run(
             [sys.executable, "-S", "-B", str(HELPER), *map(str, args)], text=True, capture_output=True, timeout=10,
         )
@@ -172,7 +170,8 @@ class TestTargetSharedCache(unittest.TestCase):
                     os.environ, PATH=path, HEADS=heads, COMPARISON=comparison,
                     TESTED=self.tested_sha, GITHUB_REPOSITORY="owner/repo", GITHUB_OUTPUT=str(answer),
                 ):
-                    self.command_line("cache", "--output", self.output, succeeds=given is not None)
+                    self.command_line("cache", "--output", self.output, succeeds=given is not None,
+                                      in_process=given is None)
                 if given is None:
                     self.assertEqual(answer.read_text(), "")
                     self.assertFalse(decision.exists())
@@ -360,7 +359,8 @@ esac
                 self.prepare()
                 self.write_test_result(xml=xml, exit_code=command_status, cached=cached, include_result=has_result)
                 result = self.command_line("collect", "--tested-checkout", self.tested, "--output", self.output,
-                                           succeeds=accepted, bazel_step_outcome="failure" if command_status == 3 else "success")
+                                           succeeds=accepted, bazel_step_outcome="failure" if command_status == 3 else "success",
+                                           in_process=True)
                 proof = json.loads((self.output / "proof.json").read_text())
                 self.assertEqual(proof.get("execution_status"), execution)
                 self.assertEqual(proof.get("certification_status"), "accepted" if accepted else "refused")
@@ -472,7 +472,7 @@ esac
                     }))
                 bep.write_text("\n".join(events) + "\n")
                 command = ("collect", "--tested-checkout", self.tested, "--output", self.output)
-                result = self.command_line(*command, succeeds=accepted)
+                result = self.command_line(*command, succeeds=accepted, in_process=True)
                 proof = json.loads((self.output / "proof.json").read_text())
                 self.assertEqual(proof["base_sha"], requested)
                 self.assertEqual(proof["cases"], {LABEL: 1} if accepted else {})
@@ -481,14 +481,14 @@ esac
                     self.assertEqual(proof["certification_status"], "refused")
                     self.assertNotIn("status=PASSED", result.stdout)
                     continue
-                self.command_line(*command, "--replay", bazel_step_outcome=None)
+                self.command_line(*command, "--replay", bazel_step_outcome=None, in_process=True)
                 proof_path = self.output / "proof.json"
                 del proof["base_sha"]
                 proof_path.write_text(json.dumps(proof))
-                self.command_line(*command, "--replay", bazel_step_outcome=None)
+                self.command_line(*command, "--replay", bazel_step_outcome=None, in_process=True)
                 proof["base_sha"] = second if requested == first else first
                 proof_path.write_text(json.dumps(proof))
-                result = self.command_line(*command, "--replay", bazel_step_outcome=None, succeeds=False)
+                result = self.command_line(*command, "--replay", bazel_step_outcome=None, succeeds=False, in_process=True)
                 self.assertIn("archived proof belongs to a different request", result.stderr)
 
     def test_collect_refuses_bad_start_identity_and_incomplete_console(self):
@@ -527,7 +527,7 @@ esac
                     else:
                         error = "console log size differs"
                 result = self.command_line("collect", "--tested-checkout", self.tested, "--output", self.output,
-                                           succeeds=False)
+                                           succeeds=False, in_process=problem != "log pipe")
                 self.assertIn(error, result.stderr)
                 proof = json.loads((self.output / "proof.json").read_text())
                 self.assertEqual(proof["execution_status"], "unverified")
@@ -561,7 +561,7 @@ esac
         replay_path = self.output / "replay-proof.json"
         for outcome in ("failure", "cancelled", "skipped", "", "Success", None):
             with self.subTest(outcome=outcome):
-                result = self.command_line(*command, bazel_step_outcome=outcome, succeeds=False)
+                result = self.command_line(*command, bazel_step_outcome=outcome, succeeds=False, in_process=True)
                 original = proof_path.read_bytes()
                 proof = json.loads(original)
                 self.assertEqual(proof["exit_code"], 0)
@@ -572,7 +572,7 @@ esac
                 self.assertNotIn("status=PASSED", result.stdout)
                 row, = (row for row in proof["unverified_reports"] if row["report"].endswith("/test.xml"))
                 self.assertEqual((self.output / row["report"]).read_text(), xml)
-                result = self.command_line(*command, "--replay", bazel_step_outcome=None, succeeds=False)
+                result = self.command_line(*command, "--replay", bazel_step_outcome=None, succeeds=False, in_process=True)
                 self.assertNotIn("status=PASSED", result.stdout)
                 saved = json.loads(replay_path.read_text())
                 self.assertEqual(saved["certification_status"], "refused")
@@ -710,7 +710,7 @@ esac
                         attempt["executionInfo"]["strategy"] = "unknown-runner"
                 bep.write_text("".join(json.dumps(event) + "\n" for event in events))
                 result = self.command_line("collect", "--tested-checkout", self.tested, "--output", self.output,
-                                           succeeds=False)
+                                           succeeds=False, in_process=True)
                 proof = json.loads((self.output / "proof.json").read_text())
                 self.assertIn(error, result.stderr)
                 self.assertEqual(proof["execution_status"], "unverified")
@@ -875,6 +875,69 @@ esac
                 self.assertEqual(proof["cases"], {})
                 self.assertEqual(len(proof["errors"]), 1, proof["errors"])
                 self.assertIn(problem, proof["errors"][0])
+
+    def stopped(self, steps, succeeds=True, labels=LABEL, **environment):
+        variables = {"GITHUB_RUN_ID": "52571754081", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_JOB": "test-target"}
+        variables.update(environment)
+        if steps is not None:
+            variables["STOP_STEPS"] = steps
+        with patch.dict(os.environ, variables):
+            self.command(
+                "stopped", "--reason=cancelled", "--steps-env=STOP_STEPS",
+                "--workflow-sha", self.workflow_sha, f"--tested-sha={self.tested_sha}",
+                f"--labels={labels}", "--request-id=fixture-request", "--evidence=target-exit",
+                "--output", self.output, succeeds=succeeds,
+            )
+        return json.loads((self.output / "stop-reason.json").read_text())
+
+    def test_cancelled_job_records_what_ran_and_what_it_reached(self):
+        self.prepare()
+        (self.output / "bep.json").write_text('{"id": {"started": {}}}\n')
+        record = self.stopped(json.dumps({
+            "checkout-runner": {"outcome": "success", "conclusion": "success"},
+            "exact-bazel": {"outcome": "cancelled", "conclusion": "cancelled"},
+        }))
+        self.assertEqual(record["reason"], "cancelled")
+        self.assertEqual(record["run_id"], "52571754081")
+        self.assertEqual(record["job"], "test-target")
+        self.assertEqual(record["tested_sha"], self.tested_sha)
+        self.assertEqual(record["labels"], [LABEL])
+        self.assertEqual(record["steps"]["exact-bazel"], {"outcome": "cancelled", "conclusion": "cancelled"})
+        self.assertEqual(record["steps"]["checkout-runner"]["outcome"], "success")
+        reached = {item["name"]: item["bytes"] for item in record["evidence_files"]}
+        self.assertIn("request.json", reached)
+        self.assertEqual(reached["bep.json"], len('{"id": {"started": {}}}\n'))
+        self.assertRegex(record["recorded_at"], r"^20[0-9]{2}-[01][0-9]-[0-3][0-9]T[0-9:]{8}Z$")
+
+    def test_cancelled_job_with_no_validated_request_still_records_a_reason(self):
+        record = self.stopped(None)
+        self.assertEqual(record["reason"], "cancelled")
+        self.assertEqual(record["labels"], [LABEL])
+        self.assertEqual(record["steps"], {})
+        self.assertEqual(record["evidence_files"], [])
+        self.command("collect", "--tested-checkout", self.tested, "--output", self.output,
+                     "--bazel-step-outcome=cancelled", succeeds=False)
+        self.assertTrue((self.output / "stop-reason.json").exists())
+
+    def test_stop_record_survives_a_malformed_steps_context(self):
+        for steps in ("", "not json", "[]", '"text"', '{"free-disk": "success"}'):
+            with self.subTest(steps=steps):
+                (self.output / "stop-reason.json").unlink(missing_ok=True)
+                record = self.stopped(steps)
+                self.assertEqual(record["reason"], "cancelled")
+                self.assertIn(record["steps"], (None, {}))
+
+    def test_a_failed_record_write_leaves_no_partial_record_where_the_upload_reads(self):
+        self.output.mkdir(parents=True)
+        (self.output / "stop-reason.txt").write_text("cancellation seen\n")
+        with patch.object(TEST_TARGET.os, "replace", side_effect=OSError("No space left on device")):
+            with patch.dict(os.environ, {"STOP_STEPS": "{}"}):
+                self.command(
+                    "stopped", "--reason=cancelled", "--steps-env=STOP_STEPS",
+                    f"--labels={LABEL}", "--output", self.output, succeeds=False,
+                )
+        self.assertEqual(["stop-reason.txt"], sorted(item.name for item in self.output.iterdir()))
+        self.assertFalse((self.output.parent / "stop-reason.json.part").exists())
 
 
 if __name__ == "__main__":

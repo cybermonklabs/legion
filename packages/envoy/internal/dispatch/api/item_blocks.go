@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -20,7 +21,7 @@ import (
 )
 
 func (s *server) getCommentBlocks(w http.ResponseWriter, r *http.Request) {
-	if !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
+	if !core.RequireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return
 	}
 	s.writeItemBlocks(w, r, refs.ItemComment)
@@ -34,17 +35,17 @@ func (s *server) getMessageBlocks(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) writeItemBlocks(w http.ResponseWriter, r *http.Request, kind refs.ItemKind) {
-	who, ok := s.actingReader(w, r)
+	who, ok := s.ActingReader(w, r)
 	if !ok {
 		return
 	}
 	answer, err := s.itemBlocks(r.Context(), who, kind, r.PathValue("id"))
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	s.withItemBlockTrees(r, &answer)
-	WriteJSON(w, http.StatusOK, answer)
+	core.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *server) itemBlocks(ctx context.Context, who model.Actor, kind refs.ItemKind, id string) (displaymodel.ItemBlocks, error) {
@@ -53,7 +54,7 @@ func (s *server) itemBlocks(ctx context.Context, who model.Actor, kind refs.Item
 	if err != nil {
 		return displaymodel.ItemBlocks{}, err
 	}
-	if err := s.deps.Store.Pool.SendBatchInOneTrip(ctx, &b).Close(); err != nil {
+	if err := s.Deps.Store.Pool.SendBatchInOneTrip(ctx, &b).Close(); err != nil {
 		return displaymodel.ItemBlocks{}, err
 	}
 	return read.answer()
@@ -68,7 +69,7 @@ type queuedItemBlocks struct {
 }
 
 func (s *server) queueItemBlocks(ctx context.Context, b *pgx.Batch, who model.Actor, kind refs.ItemKind, id string) (*queuedItemBlocks, error) {
-	who, err := s.graphReader(ctx, who)
+	who, err := s.GraphReader(ctx, who)
 	if err != nil {
 		return nil, err
 	}
@@ -113,7 +114,7 @@ func (read *queuedItemBlocks) answer() (displaymodel.ItemBlocks, error) {
 			To:              block.to,
 			ChangedRevision: block.row.changedRevision,
 			ChangedAt:       block.row.changedAt,
-			Embedding:       blockEmbedding(read.embedding, block.row.blockID),
+			Embedding:       core.BlockEmbedding(read.embedding, block.row.blockID),
 		}
 	}
 	answer.Indexed, answer.Blocks = true, blocks
@@ -171,13 +172,6 @@ func indexedBlocks(kind refs.ItemKind, id string, stored storedItemBlocks) ([]pl
 		blocks[index] = placedBlock{row: row, text: block.Text, from: from, to: to}
 	}
 	return blocks, true, nil
-}
-
-func blockEmbedding(states map[string]string, blockID string) string {
-	if state, covered := states[blockID]; covered {
-		return state
-	}
-	return model.BlockNotEmbedded
 }
 
 type storedItemBlocks struct {
@@ -251,13 +245,13 @@ func scanItemBlockRows(ctx context.Context, row pgx.Row, kind refs.ItemKind, id 
 		}
 		stored.rows = append(stored.rows, row)
 	}
-	if kind == refs.ItemComment && viewerHidesRows(ctx) {
+	if kind == refs.ItemComment && core.ViewerHidesRows(ctx) {
 		var author model.Actor
 		if err := json.Unmarshal(authorJSON, &author); err != nil {
 			return storedItemBlocks{}, fmt.Errorf("read the author of comment %s: %w", id, err)
 		}
 		if contracts.IsDispatchStatusCommentActor(author.Kind, author.ID) {
-			if body, changed := contracts.RedactDispatchStatusComment(stored.body, projectSeen(ctx)); changed {
+			if body, changed := contracts.RedactDispatchStatusComment(stored.body, core.ProjectSeen(ctx)); changed {
 				stored.originalBody, stored.body = stored.body, body
 			}
 		}

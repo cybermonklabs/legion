@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, test } from "bun:test"
+import { UNKNOWN_TRANSCRIPT_SOURCES } from "@legion/contracts"
 import { natsConnectionOptions } from "@legion/envoy-client/nats-connection"
 import {
   NATS_START_HOOK_MS,
@@ -96,6 +97,7 @@ describe.skipIf(LEGION_E2E !== "1")("the replay answer under a session's own NAT
     open.push(requester)
     const mod = silentLink()
     const runner = startAgentStream({
+      transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
       connection: session,
       followsSessionId: false,
       link: mod.link,
