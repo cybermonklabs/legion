@@ -1091,7 +1091,7 @@ What each part is for:
 - **`model_key_command`** (optional) names the shell command that prints a gateway credential for Claude Code roles.
   Give it a command such as `cat /path/to/key`.
   Claude Code runs the helper when it needs to refresh the credential.
-  Use a daemon and worker image from the same release for `model_key_command`.
+  Under Kubernetes, use a daemon and worker image from the same release for `model_key_command`.
   Existing issue pods keep their original worker binary and bundled Claude plugin until the pod is replaced.
   `legion config check` names the project's Claude Code roles, and `legion state --json` shows claims and their locators.
   Check the retained pods of issues that can start or resume one of those roles, including issues that have no active Claude claim yet:

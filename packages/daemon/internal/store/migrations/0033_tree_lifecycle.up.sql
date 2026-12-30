@@ -6,10 +6,10 @@
 --
 -- A daemon of this release refuses to boot while its census (`rejectLegacyIssueSandboxes` in
 -- internal/runtime/sandbox/install.go) refuses a Sandbox. The drain below is for a refusal that
--- names a `legacy issue Sandbox`, and for one that names this header (`treeVolumeLayout`) for a
--- Sandbox owning a claim template named `tree`, one owning no template where the labels name the
--- project controller, or one whose template cannot be read. For a template of another name, or a
--- refusal that names a `cache Sandbox`, stop and ask the Legion owner. A refused Sandbox is never
+-- names a `legacy issue Sandbox` where the earlier release is `legion-v10.0.0`, and for one that
+-- names this header (`treeVolumeLayout`) for a Sandbox owning a claim template named `tree`, one
+-- owning no template where the labels name the project controller, or one whose template cannot
+-- be read. For any other refusal, stop and ask the Legion owner. A refused Sandbox is never
 -- adopted: a root's volume holds every clone and workspace of its tree, which only this drain may
 -- take apart.
 -- Nothing is written before the refusal, so a refused boot leaves the database as the earlier
