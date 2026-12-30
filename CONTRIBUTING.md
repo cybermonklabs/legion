@@ -60,9 +60,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - `Full CI` runs when a pull request is opened or marked ready for review, or when the `full-ci` label is added, and not on each later push.
   A run of it holds a GitHub-hosted runner for most of an hour, and the organisation runs at most 360 hosted jobs at once, so a run of it on every push leaves the required `ci` check waiting for a runner.
   To get it for a later head, add the `full-ci` label; the run removes the label, so the next add starts another run.
-  On a pull request from a fork, the run's token cannot remove the label, so remove it yourself before you add it again.
-  A run starts no tests when an earlier `Full CI` run on the same head is still running or has a result, and its log names that run.
-  Another label, a reopen or a draft that becomes ready again starts no new tests on a head that already has them.
+  A run starts no tests on a head whose earlier `Full CI` run is still running or has a result, and its log names that run.
 
 - Every tracked path has a `quality-class` in `.gitattributes`.
   Lint and format checks use Bazel test targets.
