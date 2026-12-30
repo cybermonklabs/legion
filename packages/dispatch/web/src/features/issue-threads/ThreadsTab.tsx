@@ -55,6 +55,7 @@ import { stateForIssue } from "../issue/pins";
 import { useIssueReadMark } from "../issue-page/use-issue-read-mark";
 import { buildIssuePath, THREADS_TAB } from "../refs/page-routes";
 import { isEditableTarget } from "../shell/keymap";
+import { focusIsLoose } from "../shell/roving";
 import { INBOX_PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import type { DwellRef } from "../shell/useDwell";
 import { HandoffPane } from "./HandoffPane";
@@ -243,7 +244,7 @@ function useSingleView(
       const scroller = box.querySelector<HTMLElement>(PANE_SCROLLER_SELECTOR);
       if (scroller === null) return false;
       landing.current = undefined;
-      if (focusFell()) scroller.focus({ preventScroll: true });
+      if (focusIsLoose(box)) scroller.focus({ preventScroll: true });
       return true;
     };
     if (land()) return;
@@ -824,7 +825,9 @@ export default function ThreadsTab({
       issueKey={issueKey}
       onClose={() => setComposing(false)}
       onSent={(threadId) => {
-        if (threadId !== undefined) open(threadId, true);
+        if (threadId === undefined) return;
+        single.land(threadId);
+        open(threadId, true);
       }}
     />
   ) : record === undefined ? null : openedHandoff !== undefined ? (
