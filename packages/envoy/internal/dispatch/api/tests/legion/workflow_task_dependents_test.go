@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -370,8 +371,22 @@ func TestSelectedTaskDependenciesWakeCurrentConsumer(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("make the source project private after selection: %v", err)
 	}
+	var beforeSequence int
+	if err := tour.Database.Pool.QueryRow(t.Context(), `select last_seq from issues where key = $1`, qualified.Issue.Key).Scan(&beforeSequence); err != nil {
+		t.Fatal(err)
+	}
 	finalization := finalizeTaskDependencySource(t, tour, source.Issue.Key)
 	testserver.AssertTaskDependencyReceipts(t, tour, client.JS(), finalization.ID, recipients)
+	var afterSequence int
+	if err := tour.Database.Pool.QueryRow(t.Context(), `select last_seq from issues where key = $1`, qualified.Issue.Key).Scan(&afterSequence); err != nil || afterSequence <= beforeSequence {
+		t.Fatalf("target reconciliation did not advance its issue history: before=%d after=%d %v", beforeSequence, afterSequence, err)
+	}
+	stale := qualified.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"), map[string]any{
+		"title": "stale target edit", "expected_sequence": beforeSequence,
+	})
+	if stale.Code != http.StatusConflict || !strings.Contains(stale.Body.String(), `"code":"ISSUE_CHANGED"`) {
+		t.Fatalf("target reconciliation left a stale conditional write valid: %d %s", stale.Code, stale.Body.String())
+	}
 }
 
 //nolint:paralleltest // The staged writer setting is process-wide.
@@ -393,6 +408,7 @@ func TestRemovedDependencyNotifiesTheRetainedPlanHolder(t *testing.T) {
 	if grant.Attempt == "" || grant.TeamRun != team {
 		t.Fatalf("the foreign plan grant does not identify the taking team: %+v", grant)
 	}
+	testserver.MakeDependencyNoticeProjectPrivate(t, tour, core.LegionProjectOfForTest(holder.Issue.Key))
 	client := testserver.RunTaskDependencyOutbox(t, tour)
 	taken := testserver.DependencyEventAfter(t, tour, waiting.Issue.Key, report.TaskChangedEvent, start)
 	testserver.AssertTaskDependencyReceipts(t, tour, client.JS(), taken, map[string]string{holder.Issue.Key: core.LegionProjectOfForTest(holder.Issue.Key)})

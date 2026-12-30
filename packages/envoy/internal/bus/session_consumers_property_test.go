@@ -53,6 +53,8 @@ var propertyFamilies = []string{
 	"notifications.agent.",
 	"notifications.dispatch.document.",
 	"notifications.dispatch.issue.",
+	"private.INFRA.notifications.dispatch.issue.",
+	"private.OTHER.notifications.dispatch.issue.",
 	"notifications.dispatch.project.",
 	"notifications.dispatch.record.",
 	"notifications.dispatch.agent.",
@@ -137,6 +139,9 @@ func followFilters(session string, follows []string) []string {
 	forms := contracts.TopicForms(contracts.LegacyAgentSubject(session))
 	for _, follow := range follows {
 		forms = append(forms, contracts.TopicForms(follow)...)
+		if private, valid := contracts.PrivateDispatchIssueFilter(follow); valid {
+			forms = append(forms, private)
+		}
 	}
 	return ReduceFilterSubjects(forms)
 }

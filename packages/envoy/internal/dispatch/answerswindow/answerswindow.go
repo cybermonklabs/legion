@@ -22,14 +22,14 @@ const Length = 72 * time.Hour
 
 var StartQuery = `
 	select max(e.created_at) - ` + fmt.Sprintf("interval '%d seconds'", int64(Length/time.Second)) + `
-	from events e
+	from event_delivery e
 	where ` + DeliveredPersonEvent
 
 var SessionsQuery = `
 	select reached.session,
 	       count(*) filter (where e.created_at >= $1),
 	       count(*) filter (where e.created_at < $1)
-	from events e
+	from event_delivery e
 	cross join lateral (
 	    select distinct ` + subjectnames.AgentSessionSQL("d.topic") + ` as session
 	    from unnest(e.published_destinations) d (topic)

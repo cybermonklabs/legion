@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -292,5 +294,31 @@ func TestTheEventFeedsETagCoversItsExcludedTypes(t *testing.T) {
 		if event.Type == "comment.created" {
 			t.Errorf("GET %s holding the whole feed's ETag answers a comment.created event: %+v", target, event)
 		}
+	}
+}
+
+func TestIssueHistoryCanReadAndExcludeAStoredTargetReconciliation(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	issue := apitest.CreateInteractionIssue(t, handler, "EXCLR", "Target reconciliation", "A spec")
+	var reconciliation model.Event
+	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		var err error
+		reconciliation, err = deps.Events.Append(t.Context(), tx, model.Event{
+			IssueKey: &issue.Key, Type: "workflow.task.dependency_changed",
+			Actor: model.Actor{Kind: "system", ID: "dispatch-outbox"}, Payload: map[string]any{"pending": true},
+		})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	feed := "/api/v1/issues/" + issue.Key + "/events"
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, feed, nil, "alice")
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"type":"workflow.task.dependency_changed"`) || !strings.Contains(response.Body.String(), `"pending":true`) {
+		t.Fatalf("history did not read stored target event %d: %d %s", reconciliation.ID, response.Code, response.Body.String())
+	}
+	response = apitest.DispatchRequest(t, handler, http.MethodGet, feed+"?exclude_types=workflow.task.dependency_changed", nil, "alice")
+	if response.Code != http.StatusOK || strings.Contains(response.Body.String(), `"type":"workflow.task.dependency_changed"`) {
+		t.Fatalf("history could not exclude its stored reconciliation: %d %s", response.Code, response.Body.String())
 	}
 }

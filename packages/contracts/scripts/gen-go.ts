@@ -242,6 +242,7 @@ import {
   AGENT_TOPIC_PREFIX,
   agentSubject,
   DISPATCH_ISSUE_TOPIC_PREFIX,
+  DISPATCH_RECORD_TOPIC_PREFIX,
   dispatchIssueSubject,
   dispatchRecordSubject,
   LEGION_STATE_SUFFIX,
@@ -255,6 +256,7 @@ import {
   MESSAGE_NOT_SENT_PREFIX,
   mergeBotRunSubject,
   NO_PROJECT,
+  PRIVATE_PREFIX,
   roleSubject,
   SUBJECT_MAX_BYTES,
   SUBJECT_SEGMENT_REPLACED,
@@ -460,6 +462,12 @@ const RoleTopicPrefix = "notifications.role."
 // DispatchIssueTopicPrefix begins every issue's event, in either form. Generated from
 // DISPATCH_ISSUE_TOPIC_PREFIX in packages/contracts.
 const DispatchIssueTopicPrefix = ${JSON.stringify(DISPATCH_ISSUE_TOPIC_PREFIX)}
+
+// DispatchRecordTopicPrefix begins each issue's plan and step records.
+const DispatchRecordTopicPrefix = ${JSON.stringify(DISPATCH_RECORD_TOPIC_PREFIX)}
+
+// PrivatePrefix begins a private project's physical subject wrapper.
+const PrivatePrefix = ${JSON.stringify(PRIVATE_PREFIX)}
 
 // NoProject is the project token of a message name that belongs to no project: an agent message
 // or a role lane outside every project. No project key (ProjectKeyPattern) can be it. Generated
@@ -1457,8 +1465,9 @@ func LegacyDispatchIssueSubject(issueKey, typ string) string {
 // DispatchRecordSubject names a Legion record of a run of an issue (step.recorded, plan.recorded)
 // under the issue's project and then its key
 // (notifications.dispatch.record.ACME.ACME-12.step.recorded): a row of Dispatch's event log that
-// no issue owns, which the outbox publishes on this family alone, and which no Legion daemon's
-// durable filter takes. It takes any type, since this package cannot import model: the outbox's
+// no issue owns. The outbox uses this public family for a public project and its private project
+// wrapper for a private project. No Legion daemon's durable filter takes records. It takes any type,
+// since this package cannot import model: the outbox's
 // envelope (internal/dispatch/outbox) refuses a record row of a type outside
 // model.RecordEventTypes. Generated from dispatchRecordSubject in packages/contracts, so the two
 // languages write one name.

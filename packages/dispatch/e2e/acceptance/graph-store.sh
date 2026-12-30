@@ -589,7 +589,7 @@ pass G10 "posted message $message (event $message_event) on $message_key, routed
 settles G10 "the outbox delivered the message to the role" "true" \
   "select coalesce((select (published_at is not null
                             and 'notifications.role.$message_role' = any(published_destinations))::text
-                     from events where id = $message_event), 'none')"
+                     from event_delivery where id = $message_event), 'none')"
 want_value G10 "the role and its page are nodes, made by the write that routed the issue" 2 \
   "select count(*) from graph_nodes
    where ((kind = 'role' and id = '$message_role') or (kind = 'page' and id = 'role/$message_role'))
@@ -740,7 +740,7 @@ readonly run_nodes="((t.from_kind = 'comment'
    or (t.from_kind = 'page' and t.from_id in ($pages_sql)))"
 
 first_naming() {
-  printf '%s' "(select min(n.id) from events n
+  printf '%s' "(select min(n.id) from event_delivery n
      where 'notifications.role.' || $1 = any(n.published_destinations)
         or (n.type in ('issue.created', 'issue.updated', 'issue.closed')
             and n.payload->>'route' = 'role:' || $1)
@@ -750,7 +750,7 @@ first_naming() {
 }
 first_routed() {
   printf '%s' "('notifications.role.' || $2 = any($1.published_destinations)
-     and not exists (select 1 from events n
+     and not exists (select 1 from event_delivery n
                      where n.id < $1.id and n.published_at = $1.published_at
                        and 'notifications.role.' || $2 = any(n.published_destinations)))"
 }
@@ -783,7 +783,7 @@ tuples_carry G14 "every delivered_to tuple of this run carries the outbox's writ
           'no earlier than ' || greatest(c.created_at, e.created_at)::text as when_want
    from graph_tuples t
    join comments c on c.id::text = t.from_id
-   left join events e on e.id = t.source_event
+   left join event_delivery e on e.id = t.source_event
    cross join lateral (select
      (e.type like 'comment.%' and e.payload->>'id' = t.from_id
       and case t.to_kind when 'session' then 'notifications.agent.' when 'role' then 'notifications.role.' end
@@ -819,7 +819,7 @@ tuples_carry G14 "every part_of tuple of this run's sessions and pages carries t
           t.at >= e.created_at as timely,
           'no earlier than ' || coalesce(e.created_at::text, 'its event') as when_want
    from graph_tuples t
-   left join events e on e.id = t.source_event
+   left join event_delivery e on e.id = t.source_event
    where t.kind = 'part_of' and $run_nodes"
 tuples_carry G14 "every held_by tuple of this run's roles, asserted or retracted, carries the outbox's writer and the event that resolved it" \
   "select format('role:%s held_by %s:%s%s', t.from_id, t.to_kind, t.to_id,
@@ -830,7 +830,7 @@ tuples_carry G14 "every held_by tuple of this run's roles, asserted or retracted
           t.at >= e.created_at as timely,
           'no earlier than ' || coalesce(e.created_at::text, 'its event') as when_want
    from graph_tuples t
-   left join events e on e.id = t.source_event
+   left join event_delivery e on e.id = t.source_event
    where t.kind = 'held_by' and $run_nodes"
 tuples_carry G14 "every alias_of tuple of this run's sessions carries the actor and the event of the write that proved it" \
   "select format('session:%s alias_of %s:%s', t.from_id, t.to_kind, t.to_id) as tuple,
@@ -871,7 +871,7 @@ for attribute in visibility state project; do
               when 'settle' then attempt.created_at::text || ', the time of the attempt'
               else 'no earlier than ' || coalesce(e.created_at::text, 'its event') end as when_want
      from graph_tuples t
-     left join events e on e.id = t.source_event
+     left join event_delivery e on e.id = t.source_event
      left join comments own on t.from_kind = 'comment' and own.id::text = t.from_id
      left join comments stored on e.type in ('comment.created', 'comment.answered')
        and stored.id::text = e.payload->>'id'

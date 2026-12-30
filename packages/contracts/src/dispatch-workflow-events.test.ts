@@ -44,3 +44,25 @@ test("a step's result is one of its words", () => {
   const end = stepEvents[1]?.payload;
   expect(StepRecordedPayloadSchema.safeParse({ ...end, result: "done" }).success).toBe(false);
 });
+
+test("stored target reconciliations are known events with a target-only pending payload", () => {
+  const stored = {
+    actor: { id: "dispatch-outbox", kind: "system" },
+    created_at: "2026-12-29T00:00:00Z",
+    id: 17,
+    issue_key: "BB-1",
+    notify: false,
+    payload: { pending: true },
+    project: "BB",
+    seq: 3,
+    type: "workflow.task.dependency_changed",
+  };
+  expect(isEventType(stored.type)).toBe(true);
+  expect(DispatchEventSchema.parse(stored)).toMatchObject({
+    actor: stored.actor,
+    issue_key: "BB-1",
+    payload: { pending: true },
+    project: "BB",
+    type: "workflow.task.dependency_changed",
+  });
+});

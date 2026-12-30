@@ -1410,6 +1410,7 @@ type planNode struct {
 	NodeType         string     `json:"Node Type"`
 	Relation         string     `json:"Relation Name"`
 	Index            string     `json:"Index Name"`
+	ActualLoops      float64    `json:"Actual Loops"`
 	RemovedByFilter  float64    `json:"Rows Removed by Filter"`
 	RemovedByRecheck float64    `json:"Rows Removed by Index Recheck"`
 	SharedHit        int64      `json:"Shared Hit Blocks"`
@@ -1418,7 +1419,9 @@ type planNode struct {
 }
 
 func (n planNode) walk(visit func(planNode)) {
-	visit(n)
+	if n.ActualLoops > 0 {
+		visit(n)
+	}
 	for _, child := range n.Plans {
 		child.walk(visit)
 	}
@@ -1427,7 +1430,7 @@ func (n planNode) walk(visit func(planNode)) {
 // eventsBlocks sums the shared blocks, hit and read, of each node under n that scans events. A
 // node's count holds its children's, so the sum takes such a node and nothing below it.
 func (n planNode) eventsBlocks() int64 {
-	if n.Relation == "events" {
+	if n.Relation == "events" || n.Relation == "event_delivery_state" || n.Relation == "event_delivery_queue" || n.Relation == "outbox_task_reconciliation_queue" || n.Relation == "outbox_task_reconciliations" {
 		return n.SharedHit + n.SharedRead
 	}
 	var blocks int64
@@ -1560,7 +1563,7 @@ func readEventsRows(t *testing.T, tx pgx.Tx) (counted eventsRows) {
 	t.Helper()
 	if err := tx.QueryRow(context.Background(), `
 		select coalesce(sum(seq_tup_read), 0), coalesce(sum(idx_tup_fetch), 0)
-		from pg_stat_xact_user_tables where relname = 'events'`,
+		from pg_stat_xact_user_tables where relname in ('events', 'event_delivery_state', 'event_delivery_queue', 'outbox_task_reconciliation_queue', 'outbox_task_reconciliations')`,
 	).Scan(&counted.seq, &counted.fetched); err != nil {
 		t.Fatalf("read what Postgres counted of events: %v", err)
 	}
@@ -1645,19 +1648,36 @@ func measureClaim(t *testing.T, backlog int) claimCost {
 		return ids
 	}
 	fresh()
-	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze events`); err != nil {
-		t.Fatalf("analyze events: %v", err)
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze events, event_delivery_state, event_delivery_queue`); err != nil {
+		t.Fatalf("analyze events and delivery state: %v", err)
 	}
 
 	tracer := &statementTracer{}
 	holding(t, Deps{Store: tracedStore(t, database, tracer), Publisher: &recordingPublisher{}}).scan(ctx, unfenced{})
-	claims := tracer.matching("published_at is null", "limit")
+	claims := tracer.matching("from event_delivery_outstanding", "limit")
 	if len(claims) == 0 {
 		t.Fatal("the scan ran no statement choosing a batch")
 	}
 	claim := claims[0]
 	// Ten more due events, so the statement measured and explained has a batch to choose.
 	unpublished := fresh()
+	flush, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the synchronous commit: %v", err)
+	}
+	defer flush.Rollback(ctx)
+	for _, statement := range []string{`set local synchronous_commit = on`, `create temporary table log_flush () on commit drop`} {
+		if _, err := flush.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	var commits, defaultCommits string
+	if err := flush.QueryRow(ctx, `select setting, reset_val from pg_settings where name = 'synchronous_commit'`).Scan(&commits, &defaultCommits); err != nil {
+		t.Fatalf("read the transaction's synchronous_commit: %v", err)
+	}
+	if err := flush.Commit(ctx); err != nil {
+		t.Fatalf("commit synchronously: %v", err)
+	}
 	// The scan's publish left the old versions of the events it published dead, with their
 	// entries in the indexes of events. The first claim to step over such an entry once no
 	// snapshot can see its row marks it dead and reads its page again to do it, and whether a
@@ -1667,9 +1687,25 @@ func measureClaim(t *testing.T, backlog int) claimCost {
 	// measured run pays for the marking instead. A vacuum removes the dead rows and their index
 	// entries outright, judging by this database's own transactions, so the runs below measure
 	// the claim and none of that cleanup.
-	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `vacuum (index_cleanup on) events`); err != nil {
-		t.Fatalf("vacuum events: %v", err)
-	}
+	reading := testwait.ReadingContext(t)
+	visible := testwait.Until(t, "every page of events, event_delivery_state and event_delivery_queue all-visible", func() (string, bool) {
+		if err := testdb.ExecSetupMaintenance(reading, database.Pool, `vacuum (index_cleanup on) events, event_delivery_state, event_delivery_queue`); err != nil {
+			t.Fatalf("vacuum events and delivery state: %v", err)
+		}
+		var pages string
+		var every bool
+		if err := database.Pool.QueryRow(reading, `
+			select string_agg(format('%s %s of %s pages', relname, relallvisible, relpages), ', ' order by relname),
+			       bool_and(relpages > 0 and relallvisible = relpages)
+			from pg_class
+			where oid in ('events'::regclass, 'event_delivery_state'::regclass, 'event_delivery_queue'::regclass)`,
+		).Scan(&pages, &every); err != nil {
+			t.Fatalf("read the visibility of events and delivery state: %v", err)
+		}
+		return pages, every
+	})
+	t.Logf("with a backlog of %d the fixture committed once with synchronous_commit %s, where the session's default is %s, and its vacuum left all-visible: %s",
+		backlog, commits, defaultCommits, visible)
 
 	// The fastest of several runs: the box is small and shared, and a run another test's work
 	// delayed says nothing about the statement.
@@ -1762,7 +1798,7 @@ func someIDs(ids []int64) string {
 // taken inside the claim's own transaction, as api/suggestion_outcomes_test.go's
 // TestOldPendingSuggestionsOnOtherIssuesCostAPassNothing counts them. It misses a scan that walks
 // a btree and fetches no heap row, which is what an index whose leading column is not the one the
-// claim's predicate names gives: rebuild events_outbox_retry as (id, next_attempt_at) and the
+// claim's predicate names gives: rebuild event_delivery_queue_retry as (id, next_attempt_at) and the
 // claim's retry node becomes an index scan of it with next_attempt_at <= now() as its index
 // condition, which walks every entry of the index, returns none of them and touches no heap row.
 // On 2026-12-19 in this pod that claim read the same 30 rows at both sizes, removed no row by
@@ -1845,12 +1881,12 @@ func TestTheClaimSkipsPendingCommandsAndBackedOffRows(t *testing.T) {
 	for _, cost := range costs {
 		for _, explained := range cost.plans {
 			explained.root.walk(func(node planNode) {
-				if node.Relation != "events" {
+				if node.Relation != "events" && node.Relation != "event_delivery_state" && node.Relation != "event_delivery_queue" {
 					return
 				}
 				if node.NodeType == "Seq Scan" || node.RemovedByFilter != 0 || node.RemovedByRecheck != 0 {
-					t.Fatalf("the claim's %s of events (%s) removed %.0f rows by filter and %.0f by recheck, want none:\n%s",
-						node.NodeType, node.Index, node.RemovedByFilter, node.RemovedByRecheck, explained.body)
+					t.Fatalf("the claim's %s of %s (%s) removed %.0f rows by filter and %.0f by recheck, want none:\n%s",
+						node.NodeType, node.Relation, node.Index, node.RemovedByFilter, node.RemovedByRecheck, explained.body)
 				}
 			})
 		}

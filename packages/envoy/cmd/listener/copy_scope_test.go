@@ -52,7 +52,7 @@ func TestEveryJudgeReadsTheScopeTheFunctionDerives(t *testing.T) {
 		"id": commentID, "author": author, "body": "Dispatch reopened this issue because PRIV-2 is open.",
 	})
 	statusEvent.Actor = author
-	status, _, err := outbox.Envelope(statusEvent, "")
+	status, _, err := outbox.Envelope(statusEvent, "", model.ProjectPublic)
 	if err != nil {
 		t.Fatal(err)
 	}

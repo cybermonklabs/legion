@@ -252,7 +252,7 @@ func (r *seedRun) distributionReadings() []reading {
 		{"root messages", `select count(*) || ' of ' || (select count(*) from messages) from messages where in_reply_to is null`},
 		{"events with a session actor", `select count(*) || ' of ' || (select count(*) from events) || ' over ' ||
 			count(distinct actor->>'id') || ' sessions' from events where actor->>'kind' = 'session'`},
-		{"person events with deliveries", `select e.type || '=' || count(*) from events e where ` + answerswindow.DeliveredPersonEvent + `
+		{"person events with deliveries", `select e.type || '=' || count(*) from event_delivery e where ` + answerswindow.DeliveredPersonEvent + `
 			group by e.type order by e.type`},
 		{"rows with an embedding", `select kind || '=' || count(*) filter (where embedding is not null) || '/' || count(*)
 			from embeddings group by kind order by kind`},

@@ -329,6 +329,79 @@ func TestWindowGitHubReadinessDownAllowsReapply(t *testing.T) {
 	}
 }
 
+func TestTaskQueueRollbackAllowsCoveringIndexesToReapply(t *testing.T) {
+	t.Parallel()
+	const version = 20261229165922
+	const table = "outbox_task_reconciliation_queue"
+	const downName = "20261229093646_outbox_task_reconciliations.down.sql"
+	ctx := t.Context()
+	store := openMigratedTestStore(t, version)
+	versions := []int64{20261229093646, 20261229165838, 20261229165922}
+	assertVersions := func(want []int64) {
+		t.Helper()
+		var recorded []int64
+		if err := store.Pool.QueryRow(ctx, `select coalesce(array_agg(version order by version), '{}'::bigint[])
+			from schema_migrations where version = any($1::bigint[])`, versions).Scan(&recorded); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(recorded, want) {
+			t.Fatalf("task queue migration records=%v, want %v", recorded, want)
+		}
+	}
+	assertIndexes := func() {
+		t.Helper()
+		for _, index := range []struct {
+			name       string
+			definition string
+		}{
+			{"outbox_task_reconciliation_queue_due", "CREATE INDEX outbox_task_reconciliation_queue_due ON public.outbox_task_reconciliation_queue USING btree (next_attempt_at, id) INCLUDE (owner)"},
+			{"outbox_task_reconciliation_queue_owner_covering", "CREATE INDEX outbox_task_reconciliation_queue_owner_covering ON public.outbox_task_reconciliation_queue USING btree (owner, id) INCLUDE (next_attempt_at)"},
+		} {
+			var definition string
+			var valid, ready, live bool
+			if err := store.Pool.QueryRow(ctx, `select pg_get_indexdef(indexrelid), indisvalid, indisready, indislive
+				from pg_index where indrelid = 'public.outbox_task_reconciliation_queue'::regclass
+				  and indexrelid = to_regclass($1)`, "public."+index.name).Scan(&definition, &valid, &ready, &live); err != nil {
+				t.Fatalf("read index %s: %v", index.name, err)
+			}
+			if definition != index.definition || !valid || !ready || !live {
+				t.Fatalf("index %s definition=%q valid=%t ready=%t live=%t, want %q and all true",
+					index.name, definition, valid, ready, live, index.definition)
+			}
+		}
+	}
+	if !tableExists(t, store, table) {
+		t.Fatalf("%s missing after initial migration", table)
+	}
+	assertVersions(versions)
+	assertIndexes()
+	down, err := migrationFiles.ReadFile("migrations/" + downName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	applied := runDownFile(ctx, conn, downName, string(down))
+	_ = conn.Close(ctx)
+	if applied != nil {
+		t.Fatalf("rollback only the task table migration: %v", applied)
+	}
+	if tableExists(t, store, table) {
+		t.Fatalf("%s survived its table rollback", table)
+	}
+	assertVersions(nil)
+	if err := store.migrate(ctx, migrationsThrough(t, version)); err != nil {
+		t.Fatalf("upgrade through task queue indexes after table rollback: %v", err)
+	}
+	if !tableExists(t, store, table) {
+		t.Fatalf("%s missing after upgrade", table)
+	}
+	assertVersions(versions)
+	assertIndexes()
+}
+
 func TestTheDownFileTestFindsAColumnItsDownFileLeaves(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

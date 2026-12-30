@@ -166,8 +166,12 @@ func endRefusedSend(ctx context.Context, deps Deps, holder uuid.UUID, event mode
 			return holderWrite{}, err
 		}
 		_, err = tx.Exec(ctx, `
-			update events set refused_destinations = coalesce(refused_destinations, '{}'::jsonb) || jsonb_build_object($2::text, $3::text)
-			where id = $1
+			with legacy as (
+				update events set refused_destinations = coalesce(refused_destinations, '{}'::jsonb) || jsonb_build_object($2::text, $3::text)
+				where id = $1 and (select legacy_writes from event_delivery_rollout where one)
+			)
+			update event_delivery_state set refused_destinations = coalesce(refused_destinations, '{}'::jsonb) || jsonb_build_object($2::text, $3::text)
+			where id = $1 and not (select legacy_writes from event_delivery_rollout where one)
 		`, event.ID, dest.subject, ended.Error())
 		return holderWrite{commitComment: commit}, err
 	})

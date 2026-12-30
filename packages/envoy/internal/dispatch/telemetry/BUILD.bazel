@@ -271,6 +271,9 @@ CONTAINER_PARTS = {
         "TestTheViewsKeepAProjectOutUntilItsVisibilityIsKnown",
         "TestAnEmptyBootStoresTheFirstSnapshotAfterAStreamRow",
     ],
+    "telemetry_containers_private_issue_migration_test": [
+        "TestPrivateIssueMigrationKeepsPublicRowsAndStoresOnlyMatchingPrivateFrames",
+    ],
     "telemetry_containers_4_test": [
         "TestALaterBootsSnapshotOutranksAnEarlierOneAtTheSameEventID",
     ],
@@ -690,6 +693,7 @@ go_test(
         "linear_views_test.go",
         "no_loss_test.go",
         "prerequisite_edges_test.go",
+        "private_issue_events_test.go",
         "project_deploys_test.go",
         "projection_by_kind_time_test.go",
         "public_view_isolation_derived_test.go",

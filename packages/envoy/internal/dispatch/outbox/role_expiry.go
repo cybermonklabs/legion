@@ -361,7 +361,7 @@ func eventKeptAgain(ctx context.Context, deps Deps, held expiredCopy, holder str
 		return nil, false, err
 	}
 	event = read[0]
-	if event.item, err = envelope(event.event, event.slug, nil); err != nil {
+	if event.item, err = scopedEnvelope(event.event, event.slug, nil, event.visibility); err != nil {
 		return nil, false, err
 	}
 	event.item.Topic = contracts.RoleTopicPrefix + held.role
