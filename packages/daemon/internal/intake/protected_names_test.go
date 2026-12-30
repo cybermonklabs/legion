@@ -23,12 +23,10 @@ var daemonDurableNames = []struct {
 	{"legion-go-CAPTURE-github", false},
 	{"legion-go-CAPTURE-kept", true},
 	{"legion-go-CAPTURE-wake", true},
-	{"legion-go-CAPTURE-wake-project", true}, // the public reader; every start with a wake trust record also opens its %2 (privateWakeReader)
+	{"legion-go-CAPTURE-wake-project", true},
 	{"legion-go-capture-answers", false},
 }
 
-// privateWakeReader reads the project's private wake subject: the fixed alternate %2 of the project
-// wake name (projectWakeName), which the listener may not delete either.
 const privateWakeReader = "legion-go-CAPTURE-wake-project%2"
 
 func TestEachDaemonDurableNameIsInItsFamilyAndProtectedFromTheListener(t *testing.T) {
@@ -64,7 +62,6 @@ func TestProtectedConsumerNamesHoldEachDaemonDurable(t *testing.T) {
 			names := consumernames.DaemonDurables(project)
 			grant := pc.Deny(natsgrant.Listener("m"), natsgrant.SessionListenerOwner("m"))
 			for _, consumer := range consumers {
-				// The private wake reader is the %2 alternate of its family name (projectWakeName).
 				name := consumer.Name
 				if name == projectWakeName(project, true) {
 					name = projectWakeName(project, false)

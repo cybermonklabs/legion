@@ -226,7 +226,6 @@ func TestDaemonGrantProtectsProjectWakesAndReplies(t *testing.T) {
 				require.NoError(t, json.Unmarshal(got.Data, &answer))
 				require.NotNil(t, answer.Error, "JetStream must reject a different filter in the body")
 			}
-			// The unsuffixed reader reads only the public subject: %2 is the private subject's reader.
 			publish(conn, create+"legion-go-ACME-wake-project."+own, "{}")
 			refused(create + "legion-go-ACME-wake-project." + own)
 			consumer, err := ownJS.CreateConsumer(ctx, bus.Stream, jetstream.ConsumerConfig{Durable: "legion-go-ACME-wake-project%2", FilterSubject: own, AckPolicy: jetstream.AckExplicitPolicy})

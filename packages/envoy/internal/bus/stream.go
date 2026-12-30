@@ -1049,8 +1049,6 @@ func readStreamSubjects(js nats.JetStreamContext) ([]string, error) {
 // streamConfigGeneration is stamped on the stream by every write of this build. From
 // generation 10 the writer keeps allow_batched as the stream holds it, which a writer of a lower
 // generation drops, so such a writer leaves the stream alone (newerBuild).
-// Generation 11 adds the private project wake family, private.*.notifications.legion.*.wake,
-// and keeps allow_batched as generation 10 does; its retention durable is keep-to-max-age-g11.
 const streamConfigGeneration = 11
 
 const streamGenerationKey = "dispatch.stream-generation"

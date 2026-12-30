@@ -64,8 +64,6 @@ func (s *silentStream) CreateConsumer(ctx context.Context, config jetstream.Cons
 	return infoConsumer{info: s.stored}, nil
 }
 
-// silentStreamRead answers its first silent reads of a stream with no answer, on the asks of the
-// silentStream it holds, and later reads with a stream info of no identity.
 type silentStreamRead struct {
 	jetstream.JetStream
 	stream        *silentStream

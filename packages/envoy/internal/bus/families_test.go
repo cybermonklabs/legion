@@ -84,26 +84,18 @@ func TestEveryStoredSubjectPatternHasAFamily(t *testing.T) {
 	}
 }
 
-// storedSubjectsUnder is the subjects TestEveryStoredSubjectPatternHasAFamily tries under pattern: the
-// pattern's prefix followed by each tail where pattern ends in >, and else the one subject pattern
-// names with INFRA for each * token. A > anywhere but at the end stops the test.
 func storedSubjectsUnder(t *testing.T, pattern string, tails []string) []string {
 	t.Helper()
-	if prefix, wildcard := strings.CutSuffix(pattern, ">"); wildcard {
-		subjects := make([]string, len(tails))
-		for i, tail := range tails {
-			subjects[i] = prefix + tail
-		}
-		return subjects
+	if pattern == bus.PrivateLegionWakeSubjects() {
+		return []string{strings.ReplaceAll(pattern, "*", "INFRA")}
 	}
-	tokens := strings.Split(pattern, ".")
-	for i, token := range tokens {
-		switch {
-		case token == "*":
-			tokens[i] = "INFRA"
-		case strings.ContainsAny(token, "*>"):
-			t.Fatalf("the stream subject %q has the token %q, neither a literal, * nor a closing >", pattern, token)
-		}
+	prefix, wildcard := strings.CutSuffix(pattern, ">")
+	if !wildcard {
+		t.Fatalf("the stream subject %q is no prefix followed by >", pattern)
 	}
-	return []string{strings.Join(tokens, ".")}
+	subjects := make([]string, len(tails))
+	for i, tail := range tails {
+		subjects[i] = prefix + tail
+	}
+	return subjects
 }

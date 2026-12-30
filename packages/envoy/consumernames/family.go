@@ -141,7 +141,7 @@ func daemonKey(project string) func(logical string) error {
 	return func(logical string) error {
 		key := logical
 		if base, private := strings.CutSuffix(logical, "-"+daemonKinds[DaemonProjectWake]+"%2"); private {
-			key = base + "-" + daemonKinds[DaemonProjectWake] // the private wake reader (DaemonProjectWakeName)
+			key = base + "-" + daemonKinds[DaemonProjectWake]
 		}
 		if name, ok := strings.CutPrefix(key, daemonDurablePrefix); ok {
 			for _, kind := range daemonKinds {

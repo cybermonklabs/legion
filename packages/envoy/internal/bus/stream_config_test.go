@@ -175,8 +175,6 @@ func TestEnsureStreamWithConfig_updatesMaxAgeWhenExistingStreamDiffers(t *testin
 	}
 }
 
-// The last generation without the private wake family. Generation 10 holds generation 9's subjects
-// and changes only how a write treats allow_batched.
 const prePrivateWakeGeneration = 10
 
 var prePrivateWakeStream = struct {

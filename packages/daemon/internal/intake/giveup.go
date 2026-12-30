@@ -140,8 +140,6 @@ type consumerRun struct {
 	wake    wakeEvidence
 }
 
-// wakeEvidence is one project wake delivery's evidence: its trusted durable, the stream identity
-// verified for it, or the error that left it unverified. Each delivery gets its own.
 type wakeEvidence struct {
 	projectWake *projectWake
 	streamID    string
