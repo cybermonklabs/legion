@@ -32,13 +32,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 func outboxInboxServer(t *testing.T, machine string, withRow bool) (*testnats.Granted, string, func(withRow bool)) {
 	t.Helper()
 	seed, public := testnats.User(t)
 	grant := func(withRow bool) testnats.GrantedUser {
-		dispatch := natsgrant.FamilyDeny(natsgrant.Dispatch(machine), natsgrant.FamilyGrantListener)
+		dispatch := natsgrant.FamilyDeny(natsgrant.Dispatch(machine, natslayout.StoreAccountWords()), natsgrant.FamilyGrantListener)
 		if !withRow {
 			dispatch.Subscribe = slices.DeleteFunc(slices.Clone(dispatch.Subscribe), func(entry string) bool {
 				return strings.HasPrefix(entry, natsgrant.ReplyRoot+".dispatch.")
@@ -158,7 +159,7 @@ func laneEvents(issue, label string, count int) []model.Event {
 	written := make([]model.Event, count)
 	for i := range written {
 		written[i] = model.Event{IssueKey: new(issue), Type: "message.created", Actor: model.Actor{Kind: "session", ID: "outbox-writer"},
-			Payload: model.Message{ID: fmt.Sprintf("%s-%s-%02d", issue, label, i), IssueKey: new(issue), Body: fmt.Sprintf("%s-%s-event-%02d", issue, label, i)}}
+			Payload: model.MessageEventPayload{Message: model.Message{ID: fmt.Sprintf("%s-%s-%02d", issue, label, i), IssueKey: new(issue), Body: fmt.Sprintf("%s-%s-event-%02d", issue, label, i)}}}
 	}
 	return written
 }
