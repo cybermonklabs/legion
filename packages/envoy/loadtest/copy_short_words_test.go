@@ -79,8 +79,16 @@ func TestAShortPrivateWordGetsALongerOneWhereRowsHoldEachWordOfItsLength(t *test
 	}
 
 	var plain, words, resumed, resumedWords map[string]string
-	t.Run("not stopped", func(t *testing.T) { plain, words = scrubbed(t, false) })
-	t.Run("stopped in the id step", func(t *testing.T) { resumed, resumedWords = scrubbed(t, true) })
+	t.Run("scrub", func(t *testing.T) {
+		t.Run("not stopped", func(t *testing.T) {
+			t.Parallel()
+			plain, words = scrubbed(t, false)
+		})
+		t.Run("stopped in the id step", func(t *testing.T) {
+			t.Parallel()
+			resumed, resumedWords = scrubbed(t, true)
+		})
+	})
 	if t.Failed() {
 		return
 	}
@@ -110,8 +118,10 @@ func TestAShortPrivateWordGetsALongerOneWhereRowsHoldEachWordOfItsLength(t *test
 		if id == short {
 			continue
 		}
-		if question := plain["question "+words[id]]; question == "" || strings.Contains(strings.ToLower(question), "sentinel") {
-			t.Errorf("the question %s asks %q after the scrub, want made-up text", id, question)
+		for _, place := range []string{"question ", "node of "} {
+			if question := plain[place+words[id]]; question == "" || strings.Contains(strings.ToLower(question), "sentinel") {
+				t.Errorf("the %s%s holds %q after the scrub, want made-up text", place, id, question)
+			}
 		}
 	}
 }
@@ -119,8 +129,8 @@ func TestAShortPrivateWordGetsALongerOneWhereRowsHoldEachWordOfItsLength(t *test
 func shortWordValues(t *testing.T, database *store.Store) map[string]string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select 'question ' || t.from_id, t.to_id from graph_tuples t join graph_nodes n on n.kind = t.from_kind and n.id = t.from_id
-		 where t.kind = 'words' and n.attributes->>'words' = t.to_id
+		select 'question ' || from_id, to_id from graph_tuples where from_kind = 'interaction' and kind = 'words'
+		union all select 'node of ' || id, attributes->>'words' from graph_nodes where kind = 'interaction'
 		union all select 'access group', name from access_groups
 		union all select 'deploy', program from deploys
 		union all select 'cause', cause from github_read_attempts where read = 'delivery_reconcile'`)

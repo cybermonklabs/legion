@@ -728,7 +728,7 @@ func (x *copyPrivateIDs) image(word string, letters int, spellings ...string) (s
 	last, _ := utf8.DecodeLastRuneInString(word)
 	for extra := min(max(letters-utf8.RuneCountInString(word), 0), 8); extra < 9; extra++ {
 		candidate := word + strings.Repeat(string(last), extra)
-		if copyIDHex.MatchString(candidate) && !copyIDHex.MatchString(word) {
+		if copyIDHex.MatchString(strings.ToLower(candidate)) && !copyIDHex.MatchString(strings.ToLower(word)) {
 			candidate = word + strings.Repeat("x", extra)
 		}
 		for attempt := uint64(0); attempt < 128; attempt++ {

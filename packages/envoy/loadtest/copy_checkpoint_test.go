@@ -341,7 +341,7 @@ func TestPrivateIdentifierAllocationReportsExhaustion(t *testing.T) {
 
 func TestTheSpellingsOfAWordShareOneMadeUpWord(t *testing.T) {
 	t.Parallel()
-	for _, spellings := range [][]string{{"VEXLEY", "Vexley", "vexley"}, {"R7", "r7"}, {"Abcdefa", "abcdefa"}, {"Be", "be"}, {"A1", "a1"}} {
+	for _, spellings := range [][]string{{"VEXLEY", "Vexley", "vexley"}, {"R7", "r7"}, {"Abcdefa", "abcdefa"}, {"Be", "be"}, {"A1", "a1"}, {"be"}, {"a1"}} {
 		lower := spellings[len(spellings)-1]
 		for draw := range uint64(128) {
 			seed, letters := draw/2, int(draw%2)*(copyRedrawnLetters+1)
