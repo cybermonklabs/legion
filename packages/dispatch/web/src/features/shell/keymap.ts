@@ -420,11 +420,13 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
       ) {
         return;
       }
+      // In one scope a fallback whose key is the first press of another binding's key yields to
+      // it (`resolve`), so only a key that is the first press of a fallback's is a conflict there.
       for (const chord of candidate.chords) {
         for (const otherChord of other.chords) {
           if (
-            isStrictPrefix(chord, otherChord, isMac) ||
-            isStrictPrefix(otherChord, chord, isMac)
+            (isStrictPrefix(chord, otherChord, isMac) && candidate.binding.fallback !== true) ||
+            (isStrictPrefix(otherChord, chord, isMac) && other.binding.fallback !== true)
           ) {
             reportConflict(
               `Keymap: "${candidate.binding.id}" (${candidate.scope}) and "${other.binding.id}" (${other.scope}) conflict — one key sequence is a prefix of the other`
@@ -487,7 +489,8 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
           }
         }
       }
-      const chosen = exact ?? fallback;
+      // A first press of a binding's key waits for the rest before the scope's fallback takes it.
+      const chosen = exact ?? (partial ? undefined : fallback);
       if (chosen !== undefined || partial) {
         return { complete, exact: chosen, partial };
       }

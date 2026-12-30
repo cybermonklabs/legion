@@ -69,7 +69,9 @@ const DRAWN_TOGETHER: readonly (readonly [KeySurface, KeySurface])[] = [
  * question of a focused row. There Approve applies only while the focus is on an approval chip of
  * the header or on one of its actions (`issue-page/useHeaderKeys.ts`'s `focusedApprovalAction`),
  * and Answer only while it is on a row of the outline (`issue-page/useTreeKeymap.ts`'s
- * `focusedRow`): the two `when`s never hold at once. Today's page draws no Answer.
+ * `focusedRow`): the two `when`s never hold at once. Today's page draws no Answer. Next open
+ * question applies in the Conversation tab's tree only while no words are selected there, and the
+ * tree's Quote only while some are (`conversation-tree/useTreeKeys.ts`), so the two share `q`.
  */
 const EXCLUSIVE_BY_FOCUS: readonly (readonly [KeymapActionId, KeymapActionId])[] = [
   ["issue.approve", "issue.tree-answer"],
@@ -83,6 +85,7 @@ const EXCLUSIVE_BY_FOCUS: readonly (readonly [KeymapActionId, KeymapActionId])[]
   ["inbox.agree", "inbox.approve"],
   ["inbox.agree", "inbox.hand-on"],
   ["issue.tree-question", "global.quote"],
+  ["tree.next-question", "global.quote"],
 ];
 
 /** Whether `one` and `two` are a pair of `EXCLUSIVE_BY_FOCUS`, in either order. */
@@ -105,6 +108,17 @@ function drawnOnPageOf(shell: KeySurface, other: KeySurface): boolean {
   const but = ON_EVERY_PAGE_BUT[shell];
   return but !== undefined && !but.includes(other);
 }
+
+/** The surfaces whose scope stands above another's while the focus is in them, each with the
+ *  surfaces it stands above: the Conversation tab's tree above the issue page that draws it
+ *  (`conversation-tree/useTreeKeys.ts`). A key both have runs the upper action while the focus is
+ *  in it and the lower one elsewhere, so it is accepted with the notice that the lower action does
+ *  not work there; but not where the key's first press is a letter, with Shift or without: the
+ *  tree's letters fallback keeps every letter there anyway, whatever key the tree's action has,
+ *  and its defaults share `e`, `a`, `r`, `j` and `k` with the issue page's on purpose. */
+const ABOVE_WHILE_FOCUSED: Partial<Record<KeySurface, readonly KeySurface[]>> = {
+  tree: ["issue", "issue-both"],
+};
 
 /** Keys that keep their own actions: a bare digit, an arrow, Enter, Escape, Tab and Space, with
  *  or without Shift (a digit encodes its Shift in the character it types). */
@@ -299,10 +313,13 @@ function refused(message: string, other?: KeymapActionId): KeyVerdict {
  * the other way round, is accepted with the notice that the global action does not work on that
  * page, as the Agents page's `/` and `i` are today. The notice says more than the registry does:
  * where the page's action does not apply (its `when` is false), `resolve` in `keymap.ts` passes
- * the key on to the global action. Two keys are one key where the platform reads them as one
- * press (`sameCombo`, `keymap.ts`): `isMac`, the browser's own unless a test names one, decides
- * whether `$mod` is Cmd or Ctrl, and how each key and modifier a refusal names is drawn
- * (`keyText`): `⌃+e` on a Mac and `Ctrl+e` elsewhere for `Control+e`.
+ * the key on to the global action. A key two actions have where one surface stands above the
+ * other while the focus is in it (`ABOVE_WHILE_FOCUSED`) is accepted with the notice that the
+ * lower action does not work there, unless its first press is a letter. Two keys are one key
+ * where the platform reads them as one press (`sameCombo`, `keymap.ts`): `isMac`, the browser's
+ * own unless a test names one, decides whether `$mod` is Cmd or Ctrl, and how each key and
+ * modifier a refusal names is drawn (`keyText`): `⌃+e` on a Mac and `Ctrl+e` elsewhere for
+ * `Control+e`.
  */
 export function refusalOf(
   action: KeymapActionId,
@@ -387,6 +404,24 @@ export function refusalOf(
           )
         ) {
           return refused(`${named(key)} is already the key of ${otherEntry.label}.`, other);
+        }
+        // One of the two stands above the other while the focus is in it.
+        const [upper, lower] = ABOVE_WHILE_FOCUSED[entry.surface]?.includes(otherEntry.surface)
+          ? [entry, otherEntry]
+          : [otherEntry, entry];
+        if (ABOVE_WHILE_FOCUSED[upper.surface]?.includes(lower.surface) === true) {
+          const first = chord[0];
+          const letter =
+            first !== undefined &&
+            /^[a-z]$/i.test(first.key) &&
+            !first.alt &&
+            !first.control &&
+            !first.meta &&
+            !first.mod;
+          if (!letter) {
+            notices.add(`${lower.label} does not work on ${PAGE_NAMES[upper.surface]}.`);
+          }
+          continue;
         }
         if (
           !drawnOnPageOf(entry.surface, otherEntry.surface) &&
