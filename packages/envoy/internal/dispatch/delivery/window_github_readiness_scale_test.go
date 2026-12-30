@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -364,6 +366,23 @@ func awaitReadinessCoverage(t *testing.T, r *WindowReconcile) time.Time {
 	return coverage
 }
 
+func seedReadinessCoverage(t *testing.T, r *WindowReconcile) time.Time {
+	t.Helper()
+	var seeded time.Time
+	if err := r.pool.QueryRow(t.Context(), `update merge_window_repositories
+		set github_readiness_complete_at = clock_timestamp() - interval '1 hour'
+		where repo = 'acme/widgets' returning github_readiness_complete_at`).Scan(&seeded); err != nil {
+		t.Fatal(err)
+	}
+	return seeded
+}
+
+func readinessCoverageRenewed(t *testing.T, r *WindowReconcile, seeded time.Time) bool {
+	t.Helper()
+	got := readinessCoverage(t, r)
+	return got != nil && got.After(seeded)
+}
+
 func TestTheFirstReadinessReadRunsAtStart(t *testing.T) {
 	t.Parallel()
 	r, fake := newReadinessTestReconcile(t)
@@ -529,4 +548,75 @@ func TestAReadinessRepairASiblingHoldsRunsOnceTheLeaseIsFree(t *testing.T) {
 	if owed() {
 		t.Fatal("the repair that took the free lease left the observation unread")
 	}
+}
+
+// TestTheFirstReadinessReadCoversARepositoryBesideAnUnansweredPullRequest: the first read of a
+// repository's GitHub readiness that lists every open pull request records the repository's
+// coverage though GitHub's answer leaves out #7, and still returns incomplete. The window is then
+// read, and #7, with no observation, is unread on its own: one pull request's missing fact does
+// not keep every pull request of the repository "GitHub not read yet".
+//
+// Fails where only a read of every pull request records the first coverage.
+func TestTheFirstReadinessReadCoversARepositoryBesideAnUnansweredPullRequest(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	if err := r.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	clearReadinessCoverage(t, r)
+	fake.mu.Lock()
+	fake.omitDirect = map[int]bool{7: true}
+	fake.mu.Unlock()
+	if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) {
+		t.Fatalf("the read without #7 ended with %v, want it incomplete", err)
+	}
+	if got := readinessCoverage(t, r); got == nil {
+		t.Fatal("the first read that listed every open pull request recorded no coverage")
+	}
+	s, err := NewAttributor().LoadEveryWindowSnapshot(ctx, r.pool, "acme/widgets", windowSnapshotNow(t, ctx, r.pool))
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(s.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == 7 })
+	if s.Unread == "GitHub not read yet" || i < 0 || s.PullRequests[i].GitHubReadiness != nil {
+		t.Fatalf("the window after the first read is unread %q with pull requests %+v; want it read, and #7 with no observation", s.Unread, s.PullRequests)
+	}
+}
+
+// TestTheReadinessReadAtStartEndsOnceEveryRepositoryIsCovered: an incomplete read at start, where
+// each readiness repository already holds coverage, hands over to the sweep's schedule and its
+// lease instead of reading every repository again: a pull request GitHub leaves out of each answer
+// would otherwise keep each replica reading them all, for as long as it stays out.
+//
+// Fails where the read at start ends only after a complete read.
+func TestTheReadinessReadAtStartEndsOnceEveryRepositoryIsCovered(t *testing.T) {
+	t.Parallel()
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.sweepGitHubReadiness(t.Context()); err != nil {
+		t.Fatalf("control: the complete read: %v", err)
+	}
+	fake.mu.Lock()
+	fake.omitDirect = map[int]bool{7: true}
+	fake.mu.Unlock()
+	ended := make(chan struct{})
+	startReadinessLoop(t, r, windowReadinessSweepLease, func(ctx context.Context, leases duty.Leases) {
+		go func() {
+			defer close(ended)
+			r.readGitHubReadinessAtStart(ctx, leases)
+		}()
+	})
+	testwait.Eventually(t, "the end of the read at start", func() bool {
+		select {
+		case <-ended:
+			return true
+		default:
+			return false
+		}
+	})
 }

@@ -113,14 +113,6 @@ func testGitHubReadinessConflictPullIdentity(t *testing.T, observedBase string, 
 	require("targeted repair", repositoryID+1, pullID+1)
 }
 
-func seedUnsweptWindowRepository(t *testing.T, ctx context.Context, pool *store.Pool) {
-	t.Helper()
-	seedWindowRepository(t, ctx, pool)
-	if _, err := pool.Exec(ctx, `update merge_window_repositories set github_readiness_complete_at = null where repo = 'acme/widgets'`); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestNativeConflictReadinessCensusRequiresCurrentPullIdentity(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -137,7 +129,8 @@ func TestNativeConflictReadinessCensusRequiresCurrentPullIdentity(t *testing.T) 
 			ctx := t.Context()
 			const repo = "acme/widgets"
 			r, fake := newReadinessTestReconcile(t)
-			seedUnsweptWindowRepository(t, ctx, r.pool)
+			seedWindowRepository(t, ctx, r.pool)
+			seeded := seedReadinessCoverage(t, r)
 			if tc.native {
 				seedNativeConflictReadinessSubject(t, r, repo)
 			}
@@ -182,10 +175,8 @@ func TestNativeConflictReadinessCensusRequiresCurrentPullIdentity(t *testing.T) 
 			if (err == nil) != tc.complete {
 				t.Errorf("census returned %v, want complete=%t", err, tc.complete)
 			}
-			var complete bool
-			if err := r.pool.QueryRow(ctx, `select github_readiness_complete_at is not null
-				from merge_window_repositories where repo=$1`, repo).Scan(&complete); err != nil || complete != tc.complete {
-				t.Errorf("the persisted completeness marker = %t, want %t: %v", complete, tc.complete, err)
+			if renewed := readinessCoverageRenewed(t, r, seeded); renewed != tc.complete {
+				t.Errorf("the persisted completeness marker renewed = %t, want %t", renewed, tc.complete)
 			}
 			if got := readGitHubReadinessTest(t, r)["conflict"]; got != "CONFLICTING" {
 				t.Errorf("the same native observation must still block a merge: %v", got)
@@ -233,7 +224,8 @@ func TestReadinessCensusRequiresTheExactNativeTerminalPull(t *testing.T) {
 			ctx := t.Context()
 			const repo = "acme/widgets"
 			r, fake := newReadinessTestReconcile(t)
-			seedUnsweptWindowRepository(t, ctx, r.pool)
+			seedWindowRepository(t, ctx, r.pool)
+			seeded := seedReadinessCoverage(t, r)
 			if tc.native {
 				seedNativeConflictReadinessSubject(t, r, repo)
 			}
@@ -278,10 +270,8 @@ func TestReadinessCensusRequiresTheExactNativeTerminalPull(t *testing.T) {
 			if (err == nil) != tc.complete {
 				t.Errorf("census returned %v, want complete=%t", err, tc.complete)
 			}
-			var complete bool
-			if err := r.pool.QueryRow(ctx, `select github_readiness_complete_at is not null
-				from merge_window_repositories where repo=$1`, repo).Scan(&complete); err != nil || complete != tc.complete {
-				t.Errorf("the persisted completeness marker = %t, want %t: %v", complete, tc.complete, err)
+			if renewed := readinessCoverageRenewed(t, r, seeded); renewed != tc.complete {
+				t.Errorf("the persisted completeness marker renewed = %t, want %t", renewed, tc.complete)
 			}
 		})
 	}
