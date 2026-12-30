@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Fence Claude Code session saves by claim, launch generation and keeper opening before restoring files. Confirm requested transcript ranges and host-record prefixes through database readback, and prevent an older keeper from overwriting a replacement's files. Keep the saved host records when the local record file is cut, damaged or gone: a start puts them back, and nothing is saved over them. The Claude bridge offers its inbox client stable input UUIDs and correlated answers, which keep an echo-only repeat from blocking later mail. To a client that asks for them, it no longer reports a sent input as withdrawn without exact cancellation evidence. A later copy of a person's message takes the place of one that still waits at the bridge or that Claude Code has not confirmed yet, and is refused once Claude Code confirmed one, so Claude Code gets the message once. A Stop also takes back such a copy, and a message that Claude Code echoed and then dropped. It names a message as withdrawn only where Claude Code cannot have run any copy of it, also not at an earlier pod's bridge, and a later copy of a withdrawn message does not run.
+time: 2026-12-27T06:50:00Z
+custom:
+  Issue: INFRA-8612

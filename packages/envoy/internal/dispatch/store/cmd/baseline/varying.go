@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -193,35 +195,48 @@ func checkKind(ctx context.Context, databaseURL, label string, c column, k varyi
 	if !ok {
 		return []finding{{"assertion", fmt.Sprintf("%s in %s: the table has no such column", c, label)}}, nil
 	}
-	where, err := table.keyClause(keys)
+	read, err := readRows(ctx, conn, table)
 	if err != nil {
 		return nil, err
 	}
-	held := map[key]bool{}
-	rows, err := conn.Query(ctx, "select "+table.keyText()+", coalesce("+k.holds("t", "t."+cell.sql, k.versions)+", false) from "+table.sql+" t where "+where)
-	if err != nil {
-		return nil, fmt.Errorf("read %s in %s: %w", c, label, err)
+	if c.tableName() == "graph_tuples" {
+		if err := placeFacts(ctx, conn, read); err != nil {
+			return nil, err
+		}
 	}
-	for rows.Next() {
-		var values []string
-		var holds bool
-		if err := rows.Scan(&values, &holds); err != nil {
-			rows.Close()
+	var named []key
+	for _, place := range keys {
+		if at, ok := read.at[place]; ok {
+			named = append(named, read.rows[at].key)
+		}
+	}
+	held := map[key]bool{}
+	if len(named) > 0 {
+		where, err := table.keyClause(named)
+		if err != nil {
+			return nil, err
+		}
+		rows, err := conn.Query(ctx, "select "+table.keyText()+", coalesce("+k.holds("t", "t."+cell.sql, k.versions)+", false) from "+table.sql+" t where "+where)
+		if err != nil {
 			return nil, fmt.Errorf("read %s in %s: %w", c, label, err)
 		}
-		held[keyOf(values...)] = holds
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read %s in %s: %w", c, label, err)
+		var values []string
+		var holds bool
+		if _, err := pgx.ForEachRow(rows, []any{&values, &holds}, func() error {
+			held[keyOf(values...)] = holds
+			return nil
+		}); err != nil {
+			return nil, fmt.Errorf("read %s in %s: %w", c, label, err)
+		}
 	}
 	var findings []finding
-	for _, at := range keys {
-		holds, ok := held[at]
+	for _, place := range keys {
+		at, ok := read.at[place]
 		switch {
 		case !ok:
-			findings = append(findings, finding{"assertion", fmt.Sprintf("%s in %s: %s holds no row %s, whose cell varies", c, label, label, at)})
-		case !holds:
-			findings = append(findings, finding{"assertion", fmt.Sprintf("%s in %s: the cell of row %s fails the assertion of the kind %s: %s", c, label, at, k.name, k.assertion)})
+			findings = append(findings, finding{"assertion", fmt.Sprintf("%s in %s: %s holds no row %s, whose cell varies", c, label, label, place)})
+		case !held[read.rows[at].key]:
+			findings = append(findings, finding{"assertion", fmt.Sprintf("%s in %s: the cell of row %s fails the assertion of the kind %s: %s", c, label, place, k.name, k.assertion)})
 		}
 	}
 	return findings, nil
