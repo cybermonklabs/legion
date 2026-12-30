@@ -35,9 +35,10 @@ body: |-
     `notifications.envoy.kept.forwarded.>` into the CLIENTS account, and without that import every
     forward notice the listener publishes is refused. Each kept copy it forwards then holds its
     role's lane until the hour ends, and its expiry notice says the forward may have reached the
-    holder, so Dispatch records each attempt the copy carried as failed and says the holder may
-    already have the message, though the bus stored the forward for the holder. A person who
-    retries such an attempt in another mode can deliver it a second time.
+    holder, so Dispatch records as failed each attempt the copy carried that is still queued for
+    the role, with no session and no reply, and says the holder may already have the message,
+    though the bus stored the forward for the holder. A person who retries such an attempt in
+    another mode can deliver it a second time.
 time: 2026-12-02T07:50:03Z
 custom:
     Issue: INFRA-6630
