@@ -1,4 +1,4 @@
-"""Step 1 at a cut 90 days before the one that each search asks for, so that many texts changed after it.
+"""Step 1 at a cut 15 days before the one that each search asks for, so that many texts changed after it.
 
 Its answer differs from the search's own on purpose. Hold it to the other file of the same number of days."""
 import re
@@ -16,7 +16,7 @@ MATCH = [
 ]
 
 
-DAYS = 90
+DAYS = 15
 CUT = re.compile(r"'(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6})Z'::timestamptz")
 
 

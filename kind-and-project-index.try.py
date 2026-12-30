@@ -1,10 +1,7 @@
-"""Step 1 at a cut 30 days before the one that each search asks for, so that many texts changed after it.
-
-Its answer differs from the search's own on purpose. Hold it to the other file of the same number of days."""
 import re
-from datetime import datetime, timedelta
 
-ROWS = [85, 31, 61, 24, 96, 104]
+ROWS = [85, 31, 61, 24, 86, 104, 96, 60, 35, 109]
+SETTINGS = ["set local enable_seqscan = off"]
 
 OF_PROJECT = """
              and (case when $2 = '' then true
@@ -14,16 +11,6 @@ MATCH = [
     "v.match_search @@ regexp_replace(querytree(q.tsq), '<[0-9]*-?>', '&', 'g')::tsquery",
     "where (select querytree(q.tsq) from q) = 'T'",
 ]
-
-
-DAYS = 30
-CUT = re.compile(r"'(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6})Z'::timestamptz")
-
-
-def earlier(sql):
-    if not CUT.search(sql):
-        raise ValueError('the statement holds no cut')
-    return CUT.sub(lambda at: "'" + (datetime.fromisoformat(at[1]) - timedelta(days=DAYS)).isoformat(timespec='microseconds') + "Z'::timestamptz", sql)
 
 
 def change(which, sql, row):
@@ -40,4 +27,4 @@ def change(which, sql, row):
             tail = tail[left.end():]
         kinds = [k for k in ('issue', 'comment', 'ask', 'message') if k not in out]
         sql = head + ' and v.kind in (' + ', '.join(f"'{k}'" for k in kinds) + ')' + OF_PROJECT + tail
-    return earlier(sql)
+    return sql
