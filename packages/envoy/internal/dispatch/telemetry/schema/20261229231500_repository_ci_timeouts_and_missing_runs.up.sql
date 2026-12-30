@@ -157,13 +157,20 @@ FROM (
 --   file posted a required check before it in those days or on the head. A first attempt's job named as a
 --   required check is never left out, and no time of a later attempt is part of a wait. The jobs are read
 --   from events.ci_jobs_by_head, which holds no job stored before that table was made until its one-time
---   fill. A run with neither a row nor a job of this repository leaves no sign in state. Neither does a job
---   of a held run that has no row of its own, unless it is a required check that the run's file is known to
---   post: a run is not held to a check that its file is not known to post, and is not counted where its file
---   is not known to post any. The head can then read measured with a wait that is too short. checks reads not
---   measured for a required check so lost, unless another job of that name ran. Such a job or run can still be
---   counted in events.repository_ci_completeness, by the hour and not by the head: in markers where a delivery
---   of it was too large to store whole, and in withheld_jobs where a job's delivery names no repository.
+--   fill;
+--   a marker on the head (events.ci_markers), a delivery too large to store whole, names a job that has no
+--   row, or a run whose first attempt has no row and that no later attempt's row leaves out. A marker is no
+--   job, start, end or attempt: its row gives a commit and the id of the job or the run, and not its name,
+--   attempt, start or end, nor a job's run. So what it names can be a first attempt that the head waits for,
+--   a job that is no required check included. Once the row is there, the head is read from it and the marker
+--   adds nothing. A marker of another commit or repository, or one with no id, changes nothing.
+-- A run with no row, job or marker of this repository leaves no sign in state. Neither does a job of a held
+-- run that has neither a row nor a marker of its own, unless it is a required check that the run's file is
+-- known to post: a run is not held to a check that its file is not known to post, and is not counted where
+-- its file is not known to post any. The head can then read measured with a wait that is too short. checks
+-- reads not measured for a required check so lost, unless another job of that name ran. Such a job can still
+-- be counted in withheld_jobs of events.repository_ci_completeness, by the hour and not by the head, where
+-- its delivery names no repository.
 -- It is measured otherwise. The wait is null unless it is measured. checks gives the same reading for each
 -- required check: measured where a job of that name ran in those runs, open where none has and the head is
 -- open, and not measured otherwise, as for a check that GitHub skipped or that no Actions job posts.
@@ -230,6 +237,10 @@ WITH
         WHERE r.event NOT IN ('pull_request', 'pull_request_target', 'merge_group')
             OR (NOT arrayExists(x -> x.1 >= toDate(r.made) - 7 AND x.3 <= r.made, p.posted) AND (r.head_sha, r.path) NOT IN (SELECT head_sha, path FROM head_files))
     ),
+    markers AS (
+        SELECT head_sha, event, object_id FROM events.ci_markers
+        WHERE repository = lower({repository:String}) AND object_id != 0
+    ),
     unheld_heads AS (
         SELECT head_sha
         FROM (
@@ -238,12 +249,20 @@ WITH
             UNION ALL
             SELECT head_sha, run_id, toUInt8(0) AS of_check FROM events.ci_runs
             WHERE repository = lower({repository:String}) AND run_attempt != 1 AND head_sha IN (SELECT head_sha FROM head_commits)
+            UNION ALL
+            SELECT head_sha, object_id AS run_id, toUInt8(0) AS of_check FROM markers WHERE event = 'workflow_run'
         )
         WHERE (of_check = 1 OR run_id NOT IN (SELECT run_id FROM outside_runs))
             AND run_id NOT IN (
                 SELECT run_id FROM events.ci_runs
                 WHERE repository = lower({repository:String}) AND run_attempt = 1 AND created_at >= from_at AND created_at < to_at
             )
+        UNION ALL
+        SELECT head_sha FROM markers
+        WHERE event = 'workflow_job' AND object_id NOT IN (
+            SELECT job_id FROM events.ci_jobs
+            WHERE repository = lower({repository:String}) AND job_id IN (SELECT object_id FROM markers WHERE event = 'workflow_job')
+        )
     )
 SELECT repository, kind, head_sha, pull_request, first_run_at, runs, length(jobs) AS job_count, toUInt8(state = 'open') AS is_open,
     if(state = 'measured', arrayMax(x -> x.7, arrayFilter(x -> x.8 = 1, jobs)), NULL) AS last_job_at,

@@ -2071,3 +2071,98 @@ func TestRepositoryCIJobThatStartsAfterItsEndWithholdsItsHeadsWait(t *testing.T)
 		ciChange{"a job whose start is after its end left out of its head's wait, parts and sample", []string{"(runner_name != '' AND ran = 0)", "(runner_name != '' AND started_at IS NULL)"}, "600\t3\t10"},
 		ciChange{"a job whose start is after its end taken for one that ran", []string{" AND completed_at >= started_at, false)", ", false)"}, "1200\t6\t2"})
 }
+
+// ciMarker is publish as the CI lane stores a delivery too large for it: its name, without its body.
+func ciMarker(publish telemetrytest.Publish) telemetrytest.Publish {
+	publish.Marker = "too large to publish whole"
+	return publish
+}
+
+// markerCounts reads what the completeness view counts of repository, whatever the hour: a marker is counted
+// by the hour in which it was received, which is the test's own.
+func markerCounts(repository string) string {
+	return "SELECT sum(markers), sum(runs), sum(orphan_jobs), sum(withheld_jobs) FROM events.repository_ci_completeness_public(repository = '" + repository +
+		"', since = '2026-12-10 00:00:00', until = '2100-01-01 00:00:00')"
+}
+
+// The parts of the rule on a marker: the repository and the object it is matched by, and the rows that
+// resolve it.
+const (
+	markersOfTheRepository = "FROM events.ci_markers\n        WHERE repository = lower({repository:String}) AND object_id != 0"
+	markedJobs             = "WHERE event = 'workflow_job' AND object_id NOT IN ("
+	resolvingJobs          = "SELECT job_id FROM events.ci_jobs\n            WHERE repository = lower({repository:String}) AND job_id IN (SELECT object_id FROM"
+)
+
+// Each head of acme/marked holds its own run and ci-ok. A delivery too large to store whole leaves a marker of
+// m0's report, a job of that run which is no required check, and one of m1's earlier run of ci.yml. m2 has no
+// marker. Then the rows of that job and that run come. m9's marker is of a job of its own run's second attempt,
+// which no head waits for. The marker does not say so and that job's row never comes, so m9 stays withheld.
+func TestRepositoryCIMarkerOfAMissingJobOrRunWithholdsItsHeadsWait(t *testing.T) {
+	store := migratedStoreNoReader(t)
+	holdTimelineRefreshes(t, store)
+	const repository = "acme/marked"
+	ciSnapshot(t, store, []string{repository}, nil)
+	heads := waitingHeads{"m0", "m1", "m2", "m9"}
+	runs, jobs := heads.held()
+	runs[0].ended = heads.at("m0", "30:05")
+	report := headJob(10*heads.earlier("m0")+16, heads.earlier("m0")+1, "report", "m0", heads.at("m0", "20:05"), heads.at("m0", "30:00"))
+	first := heads.run("m1", "ci", "05:00", "cancelled", 1)
+	insertBusIn(t, store, append(ciCompleted(t, repository, runs, jobs),
+		ciMarker(report.delivery(t, repository, "completed")), ciMarker(first.delivery(t, repository, "completed")),
+		ciMarker(heads.build("m9", heads.earlier("m9")+1, 2).delivery(t, repository, "completed")))...)
+	requireCIAnswer(t, store, "the markers and runs that the completeness view counts", markerCounts(repository), "3\t4\t0\t0")
+	requireCIAnswerAndChanges(t, store, "the waits while a job and a run have a marker alone", "repository_ci_heads", headWaits(repository, "10", "11", ""),
+		"m0\tnot measured\nm1\tnot measured\nm2\t600\nm9\tnot measured",
+		ciChange{"a run's marker that withholds nothing", []string{"FROM markers WHERE event = 'workflow_run'", "FROM markers WHERE event = ''"}, "m0\tnot measured\nm1\t600\nm2\t600\nm9\tnot measured"},
+		ciChange{"a marker resolved by any job of its head", []string{markedJobs, "WHERE event = 'workflow_job' AND head_sha NOT IN (",
+			resolvingJobs, "SELECT head_sha FROM events.ci_jobs\n            WHERE repository = lower({repository:String}) AND head_sha IN (SELECT head_sha FROM"}, "m0\t600\nm1\tnot measured\nm2\t600\nm9\t600"},
+		ciChange{"a marker matched by its repository and not its head", []string{"toUInt8(head_sha IN (SELECT head_sha FROM unheld_heads))", "toUInt8((SELECT count() FROM unheld_heads) > 0)"},
+			"m0\tnot measured\nm1\tnot measured\nm2\tnot measured\nm9\tnot measured"})
+	requireCIAnswerAndChanges(t, store, "the wait of m0, how many parts it has and the rank sample", "repository_ci_heads", waitPartsAndSample(repository, "m0"), "not measured\t0\t1",
+		ciChange{"a job's marker that withholds nothing", []string{markedJobs, "WHERE event = '' AND object_id NOT IN ("}, "600\t3\t3"})
+
+	insertBusIn(t, store, report.delivery(t, repository, "completed"), first.delivery(t, repository, "completed"))
+	requireCIAnswerAndChanges(t, store, "the waits, runs and jobs once the job and the run have rows", "repository_ci_heads",
+		"SELECT substring(head_sha, 1, 2) AS head, ifNull(toString(wait_seconds), state), runs, job_count FROM events.repository_ci_waits_public"+
+			repositoryCIHeadArguments(repository, "10", "11", "'ci-ok'")+" ORDER BY head", "m0\t1200\t1\t2\nm1\t1200\t2\t1\nm2\t600\t1\t1\nm9\tnot measured\t1\t1",
+		ciChange{"a re-run's job marker that withholds nothing", []string{markedJobs, "WHERE event = '' AND object_id NOT IN ("}, "m0\t1200\t1\t2\nm1\t1200\t2\t1\nm2\t600\t1\t1\nm9\t600\t1\t1"},
+		ciChange{"a marker that counts beside its job's row", []string{markedJobs, "WHERE event = 'workflow_job' AND 0 NOT IN ("}, "m0\tnot measured\t1\t2\nm1\t1200\t2\t1\nm2\t600\t1\t1\nm9\tnot measured\t1\t1"})
+	requireCIAnswer(t, store, "the markers and runs that the completeness view counts once the rows are there", markerCounts(repository), "3\t5\t0\t0")
+}
+
+// A marker on each head of acme/resolved names nothing that its wait lacks, but for m7's:
+//
+//	m3 a job of its run's second attempt, whose row is held
+//	m4 the second attempt of its run, whose first attempt is held
+//	m5 a job with no id
+//	m6 a hidden repository's job
+//	m7 a job of the repository whose id a hidden repository's job row has
+//	m8 the first attempt of a push's run, whose second attempt's row is held
+func TestRepositoryCIMarkerOfNothingMissingChangesNoWait(t *testing.T) {
+	store := migratedStoreNoReader(t)
+	holdTimelineRefreshes(t, store)
+	const repository, hidden = "acme/resolved", "acme/hidden"
+	ciSnapshot(t, store, []string{repository}, []string{hidden})
+	heads := waitingHeads{"m3", "m4", "m5", "m6", "m7", "m8"}
+	runs, jobs := heads.held()
+	own := func(head string, attempt int) ciJob { return heads.build(head, heads.earlier(head)+1, attempt) }
+	unnamed := own("m5", 1)
+	unnamed.id = 0
+	pushed := heads.run("m8", "ci", "05:00", "success", 1)
+	pushed.event = "push"
+	insertBusIn(t, store, append(ciCompleted(t, repository, append(runs, attemptOf(pushed, 2)), append(jobs, own("m3", 2))), own("m7", 1).delivery(t, hidden, "completed"),
+		ciMarker(own("m3", 2).delivery(t, repository, "completed")), ciMarker(attemptOf(runs[1], 2).delivery(t, repository, "completed")),
+		ciMarker(pushed.delivery(t, repository, "completed")), ciMarker(unnamed.delivery(t, repository, "completed")), ciMarker(own("m6", 1).delivery(t, hidden, "completed")), ciMarker(own("m7", 1).delivery(t, repository, "completed")))...)
+	requireCIAnswerAndChanges(t, store, "the waits beside markers", "repository_ci_heads", headWaits(repository, "10", "11", ""),
+		"m3\t600\nm4\t600\nm5\t600\nm6\t600\nm7\tnot measured\nm8\t600",
+		ciChange{"a marker that only a first attempt's row resolves", []string{resolvingJobs, strings.Replace(resolvingJobs, "job_id IN", "run_attempt = 1 AND job_id IN", 1)},
+			"m3\tnot measured\nm4\t600\nm5\t600\nm6\t600\nm7\tnot measured\nm8\t600"},
+		ciChange{"a run's marker taken for a job's", []string{markedJobs, "WHERE object_id NOT IN ("}, "m3\t600\nm4\tnot measured\nm5\t600\nm6\t600\nm7\tnot measured\nm8\tnot measured"},
+		ciChange{"a run's marker that no later attempt's row leaves out", []string{"object_id AS run_id, toUInt8(0) AS of_check", "object_id AS run_id, toUInt8(1) AS of_check"},
+			"m3\t600\nm4\t600\nm5\t600\nm6\t600\nm7\tnot measured\nm8\tnot measured"},
+		ciChange{"a marker matched by its commit alone", []string{" AND object_id != 0", ""}, "m3\t600\nm4\t600\nm5\tnot measured\nm6\t600\nm7\tnot measured\nm8\t600"},
+		ciChange{"a hidden repository's marker on a head", []string{markersOfTheRepository, "FROM events.ci_markers\n        WHERE object_id != 0"},
+			"m3\t600\nm4\t600\nm5\t600\nm6\tnot measured\nm7\tnot measured\nm8\t600"},
+		ciChange{"a marker resolved by a hidden repository's row", []string{resolvingJobs, strings.Replace(resolvingJobs, "repository = lower({repository:String}) AND ", "", 1)},
+			"m3\t600\nm4\t600\nm5\t600\nm6\t600\nm7\t600\nm8\t600"})
+}
