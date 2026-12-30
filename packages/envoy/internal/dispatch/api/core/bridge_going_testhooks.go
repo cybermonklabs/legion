@@ -73,8 +73,6 @@ const GoingGrantSessionEndedForTest = goingGrantSessionEnded
 
 const GoingGrantSignInExpiredForTest = goingGrantSignInExpired
 
-var GoingKeepLinkWordsForTest = goingKeepLinkWords
-
 var GoingOneOfArgumentsForTest = goingOneOfArguments
 
 const GoingReplyFrameForTest = goingReplyFrame
@@ -86,8 +84,6 @@ type GoingRosterForTest = goingRoster
 var GoingRowCheckRefusalForTest = goingRowCheckRefusal
 
 const GoingRowRefusedWordsForTest = goingRowRefusedWords
-
-var GoingVisibilityActorForTest = goingVisibilityActor
 
 func NewChangeWorkForTest(f ChangeWorkFieldsForTest) *changeWork {
 	return &changeWork{a: f.A, run: f.Run}
