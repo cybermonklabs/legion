@@ -1290,8 +1290,6 @@ func consumeOwn(consumer jetstream.Consumer, names consumerNaming, spec Consumer
 			var err error
 			for {
 				if !endedAndConnected(running, closed, conn, broke, changed) {
-					inHand.Lock()
-					defer inHand.Unlock()
 					return
 				}
 				if consumer, err = lookUpAgain(running, names, info.Name, spec.Logger); len(broke) == 0 {
