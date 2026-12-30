@@ -118,6 +118,7 @@ alter table issues
 Write the release on a line of its own: Squawk reads plain text after `squawk-ignore` on its line as names of rules.
 Squawk does not read a `do` block or the body of a function, so write each removal as a statement of its own.
 The reviewer checks that the named release has already shipped.
+For a same-name view replacement, the waiver names a shipped release whose reads the view preserves.
 
 **A migration that adds a table, a partition or a view states its class.**
 Dispatch will let a person make a project private, and a table without a class gets no rule that hides the project's rows.
