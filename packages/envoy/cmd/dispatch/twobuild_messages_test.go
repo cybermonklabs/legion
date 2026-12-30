@@ -749,6 +749,7 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 		t.Logf("the %s holds the intake's hold, so its standby polls no durable's settings", builds.previousName())
 	}
 
+	builds.previous().awaitLinesQueuedSoFar(t)
 	if boundLines(builds.previous(), consumernames.DispatchDeliveryDurable) != 0 {
 		t.Fatalf("the %s bound %s while the %s held it:\n%s", builds.previousName(), consumernames.DispatchDeliveryDurable,
 			builds.currentName(), builds.previous().Output.String())

@@ -35,6 +35,7 @@ API_DATA = [
     "//packages/envoy/internal/dispatch/api:testdata",
     "//packages/envoy/internal/dispatch/delivery:testdata/dev-only-run-jobs.json",
     "//packages/envoy/internal/dispatch/delivery/measures:testdata/dora-fixture.json",
+    "//packages/envoy/internal/dispatch/model:event_payload_recordings",
     "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",
     "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",
     "//packages/envoy/internal/dispatch/store:files_migrations_any",
@@ -227,6 +228,10 @@ _PARTS = {
         },
         services = [],
         tags = ["resources:memory:4000"],
+    ),
+    "personal_tokens_test": _part(
+        ["personal_tokens"],
+        check = _SKIPS_CHECK,
     ),
     "reads_rest_on_test": _part(
         ["reads_rest_on"],
