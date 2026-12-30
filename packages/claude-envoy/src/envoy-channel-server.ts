@@ -50,6 +50,7 @@ import {
   DispatchClient,
   DispatchWriteLandedError,
   DispatchWriteUnsettledError,
+  writeOutcomeUnknown,
 } from "@legion/envoy-client/dispatch-http"
 import { sessionDirectory as dispatchSessionDirectory } from "@legion/envoy-client/dispatch-session-directory"
 import { writeSessionTitle } from "@legion/envoy-client/dispatch-session-state"
@@ -1589,6 +1590,12 @@ function refuseMalformedDelivery(context: MalformedDeliveryContext): Promise<boo
       .then(
         () => false,
         (error: unknown) => {
+          if (writeOutcomeUnknown(error)) {
+            input.stderr(
+              `envoy-channel: Dispatch has not confirmed the report of rejected delivery ${rejected.id} — ${messageFor(error)}\nRead the conversation before sending another reply with ${deliveryReplyReadBack(rejected)}\n`,
+            )
+            return false
+          }
           input.stderr(
             error instanceof DispatchWriteLandedError
               ? `envoy-channel: the report of the rejected delivery landed on Dispatch, which gave no copy of its answer — ${error.message}\n`

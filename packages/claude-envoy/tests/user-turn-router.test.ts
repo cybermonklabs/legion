@@ -65,8 +65,8 @@ import {
 import { settled, waitFor } from "./channel-session-harness"
 import { personPostFrame } from "./dispatch-frames"
 import { modSocketScratch } from "./mod-socket-scratch"
-import { recordedTakes } from "./recorded-takes"
 import { NO_TRANSCRIPT } from "./no-transcript"
+import { recordedTakes } from "./recorded-takes"
 
 const SESSION = "ses_claude"
 const DIRECT = `notifications.agent.${SESSION}`
@@ -1397,14 +1397,19 @@ test("a reply still running on Dispatch is named on its line with its key", asyn
   }
 })
 
-for (const [what, refusal] of [
-  ["Dispatch refused", new DispatchServiceError("ATTEMPT_SETTLED", 409, "attempt 1 is settled")],
+for (const [what, refusal, expectedOutcome] of [
+  [
+    "Dispatch refused",
+    new DispatchServiceError("ATTEMPT_SETTLED", 409, "attempt 1 is settled"),
+    "was not posted",
+  ],
   [
     "a broker outage stopped",
     new DispatchServiceError("BROKER_UNAVAILABLE", 503, "no token was checked"),
+    "may or may not have been posted",
   ],
 ] as const) {
-  test(`a reply or a BTW answer ${what} is said not posted, with Dispatch's code`, async () => {
+  test(`a reply or a BTW answer after ${what} gives its outcome and code`, async () => {
     const mod = fakeMod({
       "config.set": (args) => ({ value: args.value }),
       "model.fork": () => ({ isAnswered: true as const, text: "It is the migration guard." }),
@@ -1417,8 +1422,9 @@ for (const [what, refusal] of [
     try {
       await session.router.route(frame(personSends("/model anthropic/claude-opus-4-1")))
       await waitFor(async () => session.warnings.length === 1, "the reply's line")
-      expect(session.warnings[0]).toStartWith(`a reply to message ${MESSAGE} was not posted`)
-      expect(session.warnings[0]).toContain(messageFor(refusal))
+      expect(session.warnings[0]).toContain(`a reply to message ${MESSAGE}`)
+      expect(session.warnings[0]).toContain(expectedOutcome)
+      expect(session.warnings[0]).toContain(refusal.code)
 
       await session.router.route(frame(personSends("what blocks it?", { mode: "btw" })))
       await waitFor(async () => session.warnings.length === 2, "the BTW answer's line")
@@ -1426,8 +1432,9 @@ for (const [what, refusal] of [
         "reply:It is the migration guard.",
         `reply:${messageFor(refusal)}`,
       ])
-      expect(session.warnings[1]).toStartWith(`a BTW answer to message ${MESSAGE} was not posted`)
-      expect(session.warnings[1]).toContain(messageFor(refusal))
+      expect(session.warnings[1]).toContain(`a BTW answer to message ${MESSAGE}`)
+      expect(session.warnings[1]).toContain(expectedOutcome)
+      expect(session.warnings[1]).toContain(refusal.code)
     } finally {
       await session.close()
     }
@@ -2854,7 +2861,11 @@ for (const { holds, writes } of [
     const first = fakeMod({
       "session.message": () => ({ as: "row", uuid: "row-1", waits: true }),
     })
-    const before = await harness({ directory, link: first.link, accept: () => accepted("continue") })
+    const before = await harness({
+      directory,
+      link: first.link,
+      accept: () => accepted("continue"),
+    })
     expect(await before.router.route(frame(personSends("continue")))).toBe("waits")
     await before.close()
 

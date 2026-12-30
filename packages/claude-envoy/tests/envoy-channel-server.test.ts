@@ -3007,17 +3007,21 @@ test("a replacement Claude session posts the reply without the old command's out
 })
 
 // If this test fails because it is brittle, delete it.
-test("a rejected frame's report that landed with no answer back is not said to be unreported", async () => {
+test("a rejected frame's unconfirmed report gives read-back for the original thread", async () => {
   let server: Server<undefined> | undefined
   const written = spyOn(process.stderr, "write").mockImplementation(() => true)
   try {
-    const replies: string[] = []
+    const replies: Array<{ method: string; path: string; key: string | null }> = []
     server = Bun.serve({
       port: 0,
       hostname: loopbackHost(),
       fetch: keyedLayer(
         (request: Request) => {
-          replies.push(new URL(request.url).pathname)
+          replies.push({
+            method: request.method,
+            path: new URL(request.url).pathname,
+            key: request.headers.get("Idempotency-Key"),
+          })
           return Response.json(
             { code: IDEMPOTENCY_KEY_COMMITTED, error: "this request already ran" },
             { status: 409 },
@@ -3048,15 +3052,18 @@ test("a rejected frame's report that landed with no answer back is not said to b
     ).toBe(false)
 
     const lines = written.mock.calls.map((call) => String(call[0]))
-    expect(replies).toEqual(["/api/v1/messages/44444444-4444-4444-8444-444444444444/reply"])
-    expect(lines.filter((line) => line.includes("could not report"))).toEqual([])
-    expect(
-      lines.filter((line) =>
-        line.startsWith(
-          "envoy-channel: the report of the rejected delivery landed on Dispatch, which gave no copy of its answer — POST ",
-        ),
-      ),
-    ).toHaveLength(1)
+    const messageId = "44444444-4444-4444-8444-444444444444"
+    expect(replies).toEqual([
+      { method: "POST", path: `/api/v1/messages/${messageId}/reply`, key: expect.any(String) },
+    ])
+    expect(replies[0]?.key).toBeTruthy()
+    const notices = lines.filter((line) => line.includes("KEY_COMMITTED"))
+    expect(notices).toHaveLength(1)
+    expect(notices[0]).toContain("has not confirmed")
+    expect(notices[0]).toContain(
+      `dispatch api --path "/api/v1/issues/CORE-1/messages/${messageId}"`,
+    )
+    expect(notices[0]).not.toContain("landed on Dispatch")
   } finally {
     written.mockRestore()
     server?.stop(true)

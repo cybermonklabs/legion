@@ -990,11 +990,18 @@ test("replay keeps each offline launch until Dispatch answers for that session a
   }
 
   const received: Array<{ path: string; body: unknown }> = [];
+  const wire: Array<{ method: string | undefined; key: string | null; body: string }> = [];
   const warnings: string[] = [];
   let firstSession = "ses_other";
   const dispatchFetch = (async (input, init) => {
     const path = new URL(input.toString()).pathname;
-    const body = JSON.parse(String(init?.body));
+    const bytes = String(init?.body);
+    wire.push({
+      method: init?.method,
+      key: new Headers(init?.headers).get("Idempotency-Key"),
+      body: bytes,
+    });
+    const body = JSON.parse(bytes);
     received.push({ path, body });
     return echoedReport(
       {
@@ -1041,15 +1048,21 @@ test("replay keeps each offline launch until Dispatch answers for that session a
       body: { ...first.body, launch: 2, binding_id: bindings[1], summary: "Tested launch 2." },
     },
   ]);
-  expect(warnings).toEqual([
-    expect.stringContaining("Dispatch did not return a receipt for this task report."),
-  ]);
+  expect(warnings).toHaveLength(1);
+  expect(warnings[0]).toContain("ANSWER_INVALID");
+  expect(warnings[0]).toContain("handoff_complete");
 
   firstSession = ops.claim.sessionID;
   await replayPendingTaskReports({ ...replay, session: ops.claim.sessionID });
   expect(received.slice(2)).toEqual([first]);
   await replayPendingTaskReports({ ...replay, session: ops.claim.sessionID });
   expect(received.slice(2)).toEqual([first]);
+  expect(wire).toHaveLength(3);
+  expect(wire.map(({ method }) => method)).toEqual(["PUT", "PUT", "PUT"]);
+  expect(wire[0]?.key).toBeTruthy();
+  expect(wire[1]?.key).toBeTruthy();
+  expect(wire[0]?.key).not.toBe(wire[1]?.key);
+  expect(wire[2]).toEqual(wire[0]);
   expect(routes).toEqual([]);
 });
 
@@ -1384,8 +1397,10 @@ test("a bound report can be repeated unchanged after a lost answer without conta
     body: IMPLEMENTED,
   };
   const sent: (string | undefined)[] = [];
+  const keys: Array<string | null> = [];
   const dispatchFetch = (async (_input, init) => {
     sent.push(typeof init?.body === "string" ? init.body : undefined);
+    keys.push(new Headers(init?.headers).get("Idempotency-Key"));
     switch (sent.length) {
       case 1:
         throw new Error("connection lost");
@@ -1456,15 +1471,17 @@ test("a bound report can be repeated unchanged after a lost answer without conta
       event_ids: [42],
     },
   });
-  await expect(executePhaseOp(bound, input)).rejects.toThrow(
-    "Dispatch did not return a receipt for this task report."
-  );
+  const invalid = await executePhaseOp(bound, input).catch((error: unknown) => error);
+  expect(writeOutcomeUnknown(invalid)).toBe(true);
+  expect(invalid).toMatchObject({ code: "ANSWER_INVALID", status: 200 });
   const stale = await executePhaseOp(bound, input).catch((error: unknown) => error);
   expect(stale).toMatchObject({ code: "REPORT_STALE", status: 409 });
   expect(writeOutcomeUnknown(stale)).toBe(true);
   expect(JSON.stringify(stale)).not.toContain(binding);
   expect(sent).toHaveLength(4);
   expect(new Set(sent).size).toBe(1);
+  expect(keys[0]).toBeTruthy();
+  expect(new Set(keys)).toEqual(new Set([keys[0]]));
   await expect(
     executePhaseOp(bound, {
       ...input,
@@ -1472,6 +1489,8 @@ test("a bound report can be repeated unchanged after a lost answer without conta
     })
   ).resolves.toMatchObject({ id: "00000000-0000-4000-8000-000000000010", status: "accepted" });
   expect(sent).toHaveLength(5);
+  expect(keys[4]).toBeTruthy();
+  expect(keys[4]).not.toBe(keys[0]);
   expect(JSON.parse(sent[4] ?? "")).toEqual({
     ...JSON.parse(sent[0] ?? ""),
     after_receipt: receipt.id,
