@@ -9,7 +9,7 @@ import (
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
-	OwnerRules: []store.OwnerRule{store.OwnerDerivesIssueEvents, store.OwnerFiltersIssueKeys, store.OwnerHoldsWorkflowNode, store.OwnerRecordsIssueWrites, store.OwnerStoresPullRequestHeads, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
+	OwnerRules: []store.OwnerRule{store.OwnerDerivesIssueEvents, store.OwnerFiltersIssueKeys, store.OwnerHoldsWorkflowNode, store.OwnerRecordsIssueWrites, store.OwnerStatesDerivedGraph, store.OwnerStoresPullRequestHeads, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
 	Method:     http.MethodPut,
 	Pattern:    "/api/v1/issues/{key}/plans/{id}",
 	Caller:     core.CallerRule{Kind: core.CallerIssuePlanForAPI, Record: "a plan"},

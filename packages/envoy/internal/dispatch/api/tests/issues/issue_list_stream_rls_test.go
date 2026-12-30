@@ -22,13 +22,13 @@ func TestAnUnpagedListingIsStreamedToAReaderWithAHiddenProject(t *testing.T) {
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
 	testserver.SeedMember(t, rig.Database, rig.Deps, "bob", "full", "")
 	const rows, writer = 4, "writer-of-the-hidden-project"
+	apitest.PlaceSession(t, rig.Database, writer, apitest.PrivateTestProject, "")
 	for row := range rows {
 		filed := map[string]any{"project": apitest.BrokerTestProject, "title": fmt.Sprintf("Row %d %s", row, strings.Repeat("of the listing ", 20)),
 			"force": true, "actor": map[string]any{"kind": "session", "id": writer}}
 		apitest.RequireTaken(t, "file a row as the agent", apitest.SessionRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues", filed), http.StatusCreated)
 	}
 	hidden := rig.Issue(t, apitest.PrivateTestProject, "A row of the hidden project", nil)
-	placeAgent(t, rig.Database, writer, apitest.PrivateTestProject)
 	rig.MakePrivate(t)
 
 	setIssueStreamBlockSize(rig.Served, rows/2)

@@ -25,8 +25,8 @@ func TestIssueListStepsHoldTheHiddenViewer(t *testing.T) {
 	whole, reduced := map[string]model.StepRecord{}, map[string]model.StepRecord{}
 	fixture := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true}), func(f *testserver.SightFixture) {
 		handler, issue, daemon := f.Rig.Handler, f.Seen.Issue, apitest.DaemonSessionOf(apitest.SightSeen)
-		placeAgent(t, f.Rig.Database, seenSession, apitest.SightSeen)
-		placeAgent(t, f.Rig.Database, hiddenSession, apitest.SightHidden)
+		apitest.PlaceSession(t, f.Rig.Database, seenSession, apitest.SightSeen, "")
+		apitest.PlaceSession(t, f.Rig.Database, hiddenSession, apitest.SightHidden, "")
 		for index, document := range []string{f.Seen.Document, f.Hidden.Document} {
 			apitest.PutPlanRecordOK(t, handler, issue, uuid.NewString(), map[string]any{
 				"actor": daemon, "generation": index + 1, "source": "owner", "artifact_id": document, "version": 1,

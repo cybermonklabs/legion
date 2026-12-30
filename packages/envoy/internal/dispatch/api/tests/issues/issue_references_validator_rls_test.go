@@ -11,13 +11,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func TestAReadersReferencesAreTaggedAsThatReaderReadsThem(t *testing.T) {
 	t.Parallel()
 	const writer = "writer-of-the-private-project"
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	apitest.PlaceSession(t, rig.Database, writer, apitest.PrivateTestProject, "")
 	cited := rig.Issue(t, apitest.BrokerTestProject, "Cited issue", nil)
 	citing := rig.Issue(t, apitest.BrokerTestProject, "Citing issue", nil)
 	actor := map[string]any{"kind": "session", "id": writer}
@@ -30,7 +30,6 @@ func TestAReadersReferencesAreTaggedAsThatReaderReadsThem(t *testing.T) {
 	approval := apitest.DecodeBody[struct {
 		Ask model.Ask `json:"ask"`
 	}](t, requested).Ask.ID
-	placeAgent(t, rig.Database, writer, apitest.PrivateTestProject)
 	rig.MakePrivate(t)
 	testserver.SeedMember(t, rig.Database, rig.Deps, "carol@example.com", "full", apitest.PrivateTestProject)
 	testserver.SeedMember(t, rig.Database, rig.Deps, "bob", "full", "")
@@ -58,13 +57,4 @@ func TestAReadersReferencesAreTaggedAsThatReaderReadsThem(t *testing.T) {
 			t.Errorf("%s asks again with the validator %q: %d %s, want 304", login, validator, again.Code, again.Body)
 		}
 	}
-}
-
-func placeAgent(t *testing.T, database *store.Store, session, project string) {
-	t.Helper()
-	apitest.SeedExec(t, database, "place the agent "+session+" in "+project, `
-		with pair as (
-			insert into session_projects (session_id, project_key) values ($1, $2) on conflict do nothing)
-		insert into agent_sessions (id, project_key, placed_by_broker) values ($1, $2, true)
-		on conflict (id) do update set project_key = excluded.project_key, placed_by_broker = true`, session, project)
 }

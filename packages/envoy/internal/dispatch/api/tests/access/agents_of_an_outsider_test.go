@@ -47,8 +47,8 @@ func TestAFullMemberOutsideAPrivateProjectFindsTheOtherAgents(t *testing.T) {
 
 	uploads := map[string]int{}
 	for _, agent := range []string{shown, hidden, "agent-that-nobody-has"} {
-		answer := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/agents/"+agent+"/artifacts",
-			map[string]any{"name": "notes.txt", "content": "For the agent."}, fullOutsider)
+		answer := apitest.MultipartRequest(t, rig.Handler, "/api/v1/agents/"+agent+"/artifacts",
+			map[string]string{"name": "notes.txt"}, "notes.txt", "text/plain", []byte("For the agent.\n"), fullOutsider)
 		uploads[agent] = answer.Code
 	}
 	if uploads[shown] != http.StatusCreated || uploads[hidden] != http.StatusNotFound || uploads["agent-that-nobody-has"] != http.StatusNotFound {
