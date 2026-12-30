@@ -9,7 +9,9 @@ import (
 
 type endKnown struct {
 	// madeOn says on which connection a sign-in made a list.
-	madeOn      map[string]int
+	madeOn map[string]int
+	// madeNothing says that the last answer to a sign-in was a refusal: what a second answer brings counts for nothing.
+	madeNothing bool
 	endWithin   time.Duration
 	endAt       time.Time
 	endSent     bool
@@ -26,6 +28,7 @@ type endKnown struct {
 }
 
 type endTries struct {
+	conn        int
 	first, last time.Time
 	latest      time.Duration
 }
@@ -37,14 +40,15 @@ const (
 	endsShare     = 5 * time.Second
 )
 
-func (e *endTries) goes(left time.Duration) (tooSoon time.Duration) {
+// goes notes a try. The time between two of them counts on one connection alone (rule 14).
+func (e *endTries) goes(left time.Duration, conn int) (tooSoon time.Duration) {
 	now := time.Now()
 	if e.first.IsZero() {
 		e.first, e.latest = now, min(endAgainMost, max(endAgainShort, left/4))
-	} else {
+	} else if conn == e.conn {
 		tooSoon = e.last.Add(endAgainLeast).Sub(now)
 	}
-	e.last = now
+	e.last, e.conn = now, conn
 	return tooSoon
 }
 
@@ -79,16 +83,21 @@ func (w *world) startHeard(c call, a answer) {
 		return
 	}
 	started := w.starts[c.requestID]
-	delete(w.starts, c.requestID)
+	if !a.unreadable() {
+		delete(w.starts, c.requestID)
+	}
 	temporary := a.refusal != nil && (a.refusal.Code == native.SessionCallRefusalUnavailable || a.refusal.Code == native.SessionCallRefusalBadRequest)
-	if started && w.ending && a.list != nil && a.list.List != nil {
+	if started && w.ending && !w.endSent && a.list != nil && a.list.List != nil {
 		w.listID = a.list.List.ListID
+	}
+	if started {
+		w.madeNothing = temporary
 	}
 	if started && !a.unreadable() && !temporary {
 		clear(w.starts)
 	}
 	if c.list.End != "" && a.list != nil {
-		if l := w.stores.list; l != nil && !w.endAnswered && w.madeOn[l.id] == w.conn && w.boundLeft() > givenUpAfter {
+		if l := w.stores.list; l != nil && !w.endAnswered && !w.madeNothing && w.madeOn[l.id] == w.conn && w.boundLeft() > givenUpAfter {
 			w.fail("end for good", "the end of %s is answered, and %s of this program stands", c.list.End, l.id)
 		}
 		w.endAnswered = true
@@ -98,7 +107,7 @@ func (w *world) startHeard(c call, a answer) {
 func (w *world) boundLeft() time.Duration { return time.Until(w.endAt.Add(w.endWithin)) }
 
 func (w *world) judgeListEnd(c call) {
-	tooSoon := w.listEnd.goes(w.boundLeft())
+	tooSoon := w.listEnd.goes(w.boundLeft(), c.conn)
 	switch {
 	case !w.ending:
 		w.fail("stop", "%s goes out, and the host has not ended the session", c)
@@ -117,7 +126,7 @@ func (w *world) judgeListEnd(c call) {
 }
 
 func (w *world) judgeGoodbye() {
-	first, tooSoon := !w.goodbye, w.presenceEnd.goes(w.boundLeft())
+	first, tooSoon := !w.goodbye, w.presenceEnd.goes(w.boundLeft(), w.conn)
 	w.goodbye = true
 	if w.ending && tooSoon > clockGrain {
 		w.fail("end for good", "the end of the presence goes out again %s before its time", tooSoon)
@@ -146,13 +155,13 @@ func (w *world) waitsAtStop() string {
 			return "the host still has " + x.name
 		}
 	}
-	if p := w.paceOf(native.SessionCallVerbReceipt); p.unfit && w.regular.After(w.endAt.Add(w.endWithin)) {
+	if p := w.paceOf(native.SessionCallVerbReceipt); p.unfit || w.otherHolds(native.SessionCallVerbReceipt) {
 		return ""
 	}
 	if w.newestUnsaid() {
 		return "no receipt has named " + w.nameOf(w.newest.MessageID) + ", which is handled"
 	}
-	for name, state := range w.gaps {
+	for name, state := range inOrder(w.gaps) {
 		if state == gapSaved {
 			return "no receipt has confirmed " + name
 		}
@@ -174,8 +183,8 @@ func (w *world) holdsTheEnd() string {
 	if !w.firstPage && len(w.starts) == 0 && (w.noList || w.mailNoList || w.owesStart || w.owesRights || w.otherLogSure) {
 		return ""
 	}
-	for _, r := range w.refusals {
-		if p := w.paceOf(r.key()); !r.over && r.seq > 0 && !(p.unfit && w.regular.After(w.endAt.Add(w.endWithin))) {
+	for _, r := range inOrder(w.refusals) {
+		if p := w.paceOf(r.key()); !r.over && r.seq > 0 && !w.otherHolds(native.SessionCallVerbRefuse) && !(p.unfit && w.regular.After(w.endAt.Add(w.endWithin))) {
 			return "the refusal of " + r.message.name + " has no answer"
 		}
 	}
@@ -193,7 +202,7 @@ func (w *world) owesEnd() []debt {
 	}
 	if !w.goodbye {
 		out = append(out, debt{key: "goodbye", statement: "stop", text: "the presence does not end within the bound", from: w.endAt.Add(w.endWithin - w.data.World.AnswerAfter.d()), within: time.Millisecond})
-		if w.stopping && quiet {
+		if w.stopping && quiet && !w.mayHoldTheEnd() {
 			out = append(out, debt{key: "goodbye now", statement: "stop", text: "the presence does not end, and nothing is left to wait for", within: atOnce})
 		}
 	}
@@ -282,6 +291,9 @@ func (w *world) notOwn(topics []string) []string {
 
 // mayHoldTheEnd says that the first place of this program still has no answer. The end may wait for it, and need not.
 func (w *world) mayHoldTheEnd() bool {
+	if w.mailNoList && !w.noList && !w.firstPage || w.otherHolds(native.SessionCallVerbReceipt) || w.otherHolds(native.SessionCallVerbRefuse) || w.paceOf(native.SessionCallVerbReceipt).unfit && !w.regular.After(w.endAt.Add(w.endWithin)) {
+		return true
+	}
 	_, known := w.place()
 	return known && w.firstPage && !w.knowsPlace && !w.paceOf(native.SessionCallVerbReceipt).unfit
 }

@@ -165,6 +165,9 @@ func (w *world) badMailPart(c call) []byte {
 }
 
 func (w *world) badPage(c call, more bool) []byte {
+	if c.mail.MailboxID != "" && c.mail.MailboxID != w.stores.box.id {
+		return w.serve(c)
+	}
 	through := "{}"
 	if more {
 		w.stores.noteLosses()

@@ -98,11 +98,14 @@ type stores struct {
 	unnoticed   bool
 	saysMore    time.Time
 	namesNone   time.Time
-	movedIn     []string
-	lacked      map[string]uint64
-	deferred    map[string]time.Time
-	kept        time.Duration
-	first       native.SessionPlace
+	// differ is until when a second server stays with boxBefore, the mailbox before the present one.
+	differ    time.Time
+	boxBefore string
+	movedIn   []string
+	lacked    map[string]uint64
+	deferred  map[string]time.Time
+	kept      time.Duration
+	first     native.SessionPlace
 }
 
 func newStores(world *Runs, session string) *stores {
@@ -272,6 +275,7 @@ func (s *stores) restore(store, moment string, fresh, unnoticed bool) {
 		if fresh || then.box.id == s.box.id {
 			then.box.id = s.newID("m")
 		}
+		s.boxBefore = s.box.id
 		s.box, s.view = then.box, 0
 	case "log":
 		if fresh {

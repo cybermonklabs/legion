@@ -20,6 +20,11 @@ type toldKnown struct {
 	unknownSince time.Time
 	blockedSince time.Time
 	offSince     map[string]time.Time
+	// mayOffSince are messages put off that the present mailbox has not shown, and signSince is since when a sign-in is owed for
+	// another log: live mail goes on, and no read does. The host may hear of a standstill for either, and need not.
+	mayOffSince  map[string]time.Time
+	signSince    time.Time
+	unfitEarlier map[string]bool
 	silent       bool
 	silentAt     time.Time
 	movedAt      time.Time
@@ -31,12 +36,18 @@ type toldKnown struct {
 }
 
 func newToldKnown() toldKnown {
-	return toldKnown{offSince: map[string]time.Time{}, wishSince: map[string]time.Time{}, wishesSilent: map[string]bool{}, unfit: map[string]bool{}, unfitTold: map[string]bool{}}
+	return toldKnown{offSince: map[string]time.Time{}, mayOffSince: map[string]time.Time{}, unfitEarlier: map[string]bool{}, wishSince: map[string]time.Time{}, wishesSilent: map[string]bool{}, unfit: map[string]bool{}, unfitTold: map[string]bool{}}
 }
 
 // takesNoPage notes since when no page can come that counts: the connection is down, or the sign-in has no answer. While the
 // connection stands the host has to hear of it like of any other standstill; while it is down it may hear of it or not.
 func (w *world) takesNoPage() {
+	switch {
+	case !w.owesStart && !w.noList:
+		w.signSince = time.Time{}
+	case w.signSince.IsZero():
+		w.signSince = time.Now()
+	}
 	if w.firstPage && w.up && w.takesPages(time.Now()) {
 		w.blockedSince = time.Time{}
 	} else if w.blockedSince.IsZero() {
@@ -55,7 +66,7 @@ func (w *world) standsSince() (time.Time, string) {
 			since, why = at, text
 		}
 	}
-	for key, p := range w.pace {
+	for key, p := range inOrder(w.pace) {
 		if verb, _, _ := strings.Cut(key, " "); verb != callHeartbeat && verb != native.SessionCallVerbList {
 			first(p.since, key+" has no answer")
 		}
@@ -65,10 +76,17 @@ func (w *world) standsSince() (time.Time, string) {
 	if !w.heardFirst {
 		first(w.startedAt, "no page has come since the start")
 	}
-	for name, at := range w.offSince {
+	for name, at := range inOrder(w.offSince) {
 		first(at, name+" is put off")
 	}
 	return since, why
+}
+
+func (w *world) mayStand(since time.Time) bool {
+	may := func(at time.Time) bool {
+		return !at.IsZero() && latest(at, w.movesFrom).Sub(since).Abs() <= sinceSlack && time.Since(latest(at, w.movesFrom)) >= silentAfter-sinceSlack
+	}
+	return may(w.signSince) || slices.ContainsFunc(slices.Collect(maps.Values(w.mayOffSince)), may)
 }
 
 func (w *world) owesWords() []debt {
@@ -83,7 +101,7 @@ func (w *world) owesWords() []debt {
 	if !w.silent && !since.IsZero() && (w.up || !since.Equal(latest(w.blockedSince, w.movesFrom))) {
 		out = append(out, debt{key: "silent " + since.String(), statement: "standstill", text: "the host does not hear that the mail stands still: " + why, from: since.Add(silentAfter), within: toldWithin})
 	}
-	if w.silent && since.IsZero() {
+	if w.silent && since.IsZero() && w.signSince.IsZero() && len(w.mayOffSince) == 0 {
 		out = append(out, debt{key: "moves", statement: "standstill", text: "the host does not hear that the mail moves again", within: atOnce})
 	}
 	for topic, at := range w.wishSince {
@@ -112,7 +130,7 @@ func (w *world) watchWishes() {
 	for topic := range w.made {
 		topics[topic] = time.Time{}
 	}
-	for topic := range topics {
+	for topic := range inOrder(topics) {
 		_, counts := w.wishSince[topic]
 		switch waits := len(w.waiting(topic)) > 0; {
 		case !waits:
@@ -137,6 +155,7 @@ func (w *world) judgeTold(t Told) {
 		switch {
 		case w.silent:
 			w.fail("standstill", "the host hears again that the mail stands still")
+		case w.mayStand(t.Since) && (since.IsZero() || t.Since.Sub(since).Abs() > sinceSlack):
 		case since.IsZero() || now.Sub(since) < silentAfter-sinceSlack:
 			w.fail("standstill", "the host hears that the mail stands still, and it has moved")
 		case t.Since.Sub(since).Abs() > sinceSlack:
@@ -171,7 +190,7 @@ func (w *world) judgeTold(t Told) {
 			delete(w.wishesSilent, topic)
 		}
 	case ToldCallUnfit:
-		if !w.ending && !w.stopping && (!w.unfit[t.Call] || w.unfitTold[t.Call]) {
+		if !w.ending && !w.stopping && (!w.unfit[t.Call] && !w.unfitEarlier[t.Call] || w.unfitTold[t.Call]) {
 			w.fail("standstill", "the host hears that %s is malformed, and the service has not said so or it was told", t.Call)
 		}
 		w.unfitTold[t.Call] = true
@@ -200,15 +219,21 @@ func (w *world) judgeAsked(s Status, says Said) {
 	}
 }
 
-func (w *world) hearsUnfit(c call) {
+// hearsUnfit owes the host a word on the answer to the newest try. That of an earlier one may be told, and need not.
+func (w *world) hearsUnfit(c call, latest bool) {
 	p := w.paceOf(w.keyOf(c))
 	p.open, p.unfit, p.mayGoAnew, p.free, p.goes = nil, true, false, false, 0
-	if slices.Contains(calls5[1:], c.verb) {
+	switch {
+	case !slices.Contains(calls5[1:], c.verb):
+	case latest:
 		w.unfit[c.verb] = true
+	default:
+		w.unfitEarlier[c.verb] = true
 	}
 }
 
 func (w *world) hearsFit(c call) {
 	delete(w.unfit, c.verb)
+	delete(w.unfitEarlier, c.verb)
 	delete(w.unfitTold, c.verb)
 }

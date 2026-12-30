@@ -226,7 +226,7 @@ var (
 	}
 	stepNames = []string{
 		"start", "store", "live", "rights", "break", "moment", "restore", "crash", "stop", "end", "follow", "unfollow",
-		"other_program", "host_has", "lose", "find", "lag", "copy_again", "later", "other_receipt", "taken_off", "wait_before", "away", "unknown", "mail_no_list", "mail_waits", "mail_says_more", "mail_names_none", "answers_late", "moved_in", "place_stays", "list_waits", "ask", "long_wait", "slow", "slow_saves", "note_gap", "host_forgets",
+		"other_program", "host_has", "lose", "find", "lag", "copy_again", "later", "other_receipt", "taken_off", "wait_before", "away", "unknown", "mail_no_list", "mail_waits", "mail_says_more", "mail_names_none", "answers_late", "servers_differ", "moved_in", "place_stays", "list_waits", "ask", "long_wait", "slow", "slow_saves", "note_gap", "host_forgets",
 	}
 )
 

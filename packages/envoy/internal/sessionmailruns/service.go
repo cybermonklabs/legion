@@ -15,8 +15,16 @@ func tryAgain(d time.Duration) *refusal {
 	return &refusal{Code: native.SessionCallRefusalUnavailable, RetryAfterMs: ms(d)}
 }
 
-func (s *stores) otherMailbox() *refusal {
-	return &refusal{Code: native.SessionCallRefusalOtherMailbox, MailboxID: s.box.id}
+// otherMailbox is the refusal of a call that names a mailbox: the present one is another, or a server that is behind stays with
+// the one before.
+func (s *stores) otherMailbox(named string) *refusal {
+	switch {
+	case named != s.box.id:
+		return &refusal{Code: native.SessionCallRefusalOtherMailbox, MailboxID: s.box.id}
+	case s.boxBefore != "" && time.Now().Before(s.differ):
+		return &refusal{Code: native.SessionCallRefusalOtherMailbox, MailboxID: s.boxBefore}
+	}
+	return nil
 }
 
 func (s *stores) heartbeat() *native.HeartbeatMail {
@@ -149,7 +157,7 @@ func (s *stores) store(rights string, r native.SessionListRequest) (*native.Sess
 			topics, size = append(topics, topic), size+how.Size
 		}
 	}
-	s.movedIn = slices.DeleteFunc(slices.Clone(s.movedIn), func(topic string) bool { return slices.Contains(r.Saved, topic) })
+	s.movedIn = slices.DeleteFunc(slices.Clone(s.movedIn), func(topic string) bool { return slices.Contains(r.Saved, topic) || slices.Contains(r.Remove, topic) })
 	for _, topic := range s.movedIn {
 		if !slices.Contains(topics, topic) {
 			topics = append(topics, topic)
@@ -186,6 +194,11 @@ func (s *stores) answered() *native.SessionList {
 
 func (s *stores) page(rights string, r native.SessionMailRequest, limit int) (*native.SessionMailPage, *refusal) {
 	s.noteLosses()
+	if s.list != nil && r.MailboxID != "" {
+		if other := s.otherMailbox(r.MailboxID); other != nil {
+			return nil, other
+		}
+	}
 	if time.Now().Before(s.namesNone) {
 		return &native.SessionMailPage{MailboxID: s.box.id, LogID: s.log.id, Through: map[string]native.SessionPlace{}, RetryAfterMs: 1000}, nil
 	}
@@ -194,9 +207,6 @@ func (s *stores) page(rights string, r native.SessionMailRequest, limit int) (*n
 	}
 	if s.list == nil {
 		return nil, &refusal{Code: native.SessionCallRefusalNoList}
-	}
-	if r.MailboxID != "" && r.MailboxID != s.box.id {
-		return nil, s.otherMailbox()
 	}
 	through, named := s.record.place, false
 	if after, ok := r.After[s.session]; ok {
@@ -264,8 +274,8 @@ func (s *stores) page(rights string, r native.SessionMailRequest, limit int) (*n
 
 func (s *stores) receipt(rights string, r native.SessionReceiptRequest) (*native.SessionPlaces, *refusal) {
 	s.noteLosses()
-	if r.MailboxID != s.box.id {
-		return nil, s.otherMailbox()
+	if other := s.otherMailbox(r.MailboxID); other != nil {
+		return nil, other
 	}
 	place, ok := r.Places[s.session]
 	if ok && place.Seq > s.box.last {
@@ -289,8 +299,8 @@ func (s *stores) receipt(rights string, r native.SessionReceiptRequest) (*native
 
 func (s *stores) refuse(rights string, r native.SessionRefuseRequest) (*native.SessionRefuseResult, *refusal) {
 	s.noteLosses()
-	if r.MailboxID != s.box.id {
-		return nil, s.otherMailbox()
+	if other := s.otherMailbox(r.MailboxID); other != nil {
+		return nil, other
 	}
 	c := s.copyOf(r.Seq)
 	if c == nil || !s.stands(c) || !s.sees(rights, c.message.project) {

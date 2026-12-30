@@ -180,6 +180,7 @@ func (h *hostRecord) save(news News) {
 				h.toldOff = map[string]string{}
 			}
 			h.toldOff[off.Topic] = off.Reason
+			delete(h.toldMoves, off.Topic)
 		}
 	}
 	for _, on := range news.TakenOn {

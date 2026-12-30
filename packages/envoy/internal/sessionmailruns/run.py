@@ -55,6 +55,7 @@ for name in a.sets.split(','):
     print('  MOST in one moment and in one minute of a run:', '; '.join(f'{k} {x} {y}' for k, (x, y) in sorted(most.items())))
     rounds = [l for f in glob.glob(os.path.join(out, name + '.*.tsv')) for l in open(f) if 'goes round' in l]; print(f'  GO ROUND: {len(rounds)} runs')
     for l in rounds[:12]: print('    ' + l.split('\t')[0][:120], re.search(r'goes round[^"]*', l)[0][:300])
+    if subprocess.run([sys.executable, os.path.join(here, 'everyseed.py'), 'pack', os.path.join(out, name)]).returncode: bad.append(f'{name}: the line of every seed')
     if subprocess.run([sys.executable, os.path.join(here, 'firstlist.py'), os.path.join(out, name)], env={**os.environ, 'SHARES': str(a.shares)}).returncode: bad.append(f'{name}: mail from before the first list')
     for tests in a.tests:
         if subprocess.run([sys.executable, os.path.join(here, 'thirtyone.py'), tests, os.path.join(out, name)], env={**os.environ, 'SHARES': str(a.shares)}).returncode: bad.append(f'{name}: the known orders of {tests}')

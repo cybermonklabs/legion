@@ -73,7 +73,7 @@ type Outside struct {
 const (
 	sessionID    = "01a2a80a-e8ad-7241-9081-1218b905fe01"
 	otherSession = "01a2a80a-e8ad-7241-9081-1218b905fdad"
-	mostCalls    = 6000
+	mostCalls    = 2500
 	mostLines    = 40_000
 )
 
@@ -101,11 +101,13 @@ type world struct {
 	busyUntil time.Time
 	requests  map[string]string
 
-	out                                                                  *Outside
-	processes                                                            int
-	stopping                                                             bool
-	ending                                                               bool
-	up                                                                   bool
+	out       *Outside
+	processes int
+	stopping  bool
+	ending    bool
+	up        bool
+	// tellsRights is set while the library is being told of new rights: a call that crosses that word states the old ones.
+	tellsRights                                                          bool
 	conn                                                                 int
 	rights                                                               string
 	connRights                                                           string
@@ -443,7 +445,7 @@ func (w *world) connect(o *Outside) {
 
 func (w *world) setRights(rights string) {
 	w.mu.Lock()
-	w.rights, w.up = rights, false
+	w.rights, w.up, w.tellsRights = rights, false, w.out != nil
 	client, o := w.client, w.out
 	w.judgeRights()
 	w.mu.Unlock()
@@ -451,6 +453,9 @@ func (w *world) setRights(rights string) {
 		return
 	}
 	client.Rights(rights)
+	w.mu.Lock()
+	w.tellsRights = false
+	w.mu.Unlock()
 	w.later(w.data.World.ReconnectAfter.d(), func() { w.connect(o) })
 }
 

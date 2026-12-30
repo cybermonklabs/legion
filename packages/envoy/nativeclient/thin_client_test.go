@@ -461,10 +461,7 @@ func (c *thinClient) Up(conn int) {
 		if thinPlant == "rights" {
 			context, projects = "always the same", thinProjects["full"]
 		}
-		c.core.connect(context, projects, now)
-		if change != c.signed && c.core.list.tokenAsked {
-			c.core.list.renewed(context, now)
-		}
+		thinConnects(c.core, context, projects, change != c.signed, now)
 		c.signed = change
 	})
 	c.pump()

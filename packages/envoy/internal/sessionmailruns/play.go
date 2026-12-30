@@ -208,6 +208,7 @@ func (w *world) step(s Step) {
 		if l := w.stores.list; l != nil {
 			w.stores.take(l.rights, slices.DeleteFunc(slices.Clone(l.topics), func(x string) bool { return x == topic }), false)
 			w.stores.list.takenOff[topic] = native.SessionTopicReasonPrivateProject
+			w.stores.movedIn = slices.DeleteFunc(slices.Clone(w.stores.movedIn), func(x string) bool { return x == topic })
 		}
 	case "unknown":
 		w.unknownUntil = time.Now().Add(s.For.d())
@@ -223,6 +224,8 @@ func (w *world) step(s Step) {
 		w.stores.saysMore = time.Now().Add(s.For.d())
 	case "mail_names_none":
 		w.stores.namesNone = time.Now().Add(s.For.d())
+	case "servers_differ":
+		w.stores.differ = time.Now().Add(s.For.d())
 	case "answers_late":
 		w.lateUntil, w.lateFor = time.Now().Add(s.For.d()), s.Within.d()
 	case "moved_in":
