@@ -6,6 +6,7 @@ import {
   type Worker,
 } from "@playwright/test";
 import { devSignInPath } from "./api";
+import { keepTodaysConversation } from "./conversation-option";
 import type { FakePush, FakePushSubscription } from "./fake-push";
 import type { PushRig } from "./push-rig";
 
@@ -20,6 +21,7 @@ async function signIn(context: BrowserContext, origin: string) {
     maxRedirects: 0,
   });
   expect(response.status(), await response.text()).toBe(302);
+  await keepTodaysConversation(context, alice);
 }
 
 async function waitForRegistration(page: Page): Promise<void> {

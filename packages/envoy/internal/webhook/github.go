@@ -1,6 +1,7 @@
 package webhook
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -165,7 +166,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				targetType, targetID,
 				delivery, event)
 		}
-		answer, cancelAnswer := context.WithDeadline(r.Context(), workBy)
+		answer, cancelAnswer := context.WithDeadline(bus.ShareLeaderAsks(r.Context()), workBy)
 		defer cancelAnswer()
 		publishedLine := func(key, fields string) func(topic string, duplicate, resent bool) {
 			return func(topic string, duplicate, resent bool) {
@@ -196,8 +197,14 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			log.Print(text)
 		}
 		notes, _ := ci.(ciSuiteNotes)
+		refusedBeside := func(action string, err error) {
+			if beside, ok := errors.AsType[*cistore.UnreadBesideRefusal](err); ok {
+				failures.logFailure(action, beside.Refused, failedOn{delivery: delivery, event: event})
+			}
+		}
 		recordFailed := func(action string, err error) bool {
 			on := failedOn{delivery: delivery, event: event}
+			refusedBeside(action, err)
 			if errors.Is(err, contracts.ErrCIRecordBound) {
 				failures.logFailure(action, err, on)
 				return false
@@ -210,11 +217,30 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		}
 		obs := contracts.GithubCIObservations(event, payload, verdictAppID)
 		recorded := 0
+		var unread error
+		unreadAction := ""
+		var oversized *refusal
+		namedRecordFailed := func(action string, err error) bool {
+			switch {
+			case errors.Is(err, bus.ErrUnreadableSubject):
+				refusedBeside(action, err)
+				if unread == nil {
+					unread, unreadAction = err, action
+				}
+				return false
+			case errors.Is(err, bus.ErrTooLarge) && !errors.Is(err, contracts.ErrCIRecordBound):
+				if oversized == nil {
+					oversized = failures.logFailure(action, err, failedOn{delivery: delivery, event: event})
+				}
+				return false
+			}
+			return recordFailed(action, err)
+		}
 		if len(obs) > 0 {
 			for _, o := range obs {
 				if o.CheckName == "" {
 					decision, err := ci.RecordSuite(answer, o)
-					if recordFailed("github ci suite record", err) {
+					if namedRecordFailed("github ci suite record", err) {
 						return
 					}
 					if err == nil {
@@ -228,15 +254,15 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 					if notes != nil {
 						decision, err := notes.NoteDroppedRun(answer, o)
 						line.recorded(decision, false)
-						if (errors.Is(err, contracts.ErrCIRecordBound) || !errors.Is(err, bus.ErrRefused)) &&
-							recordFailed("github dropped CI run note", err) {
+						if (errors.Is(err, bus.ErrTooLarge) || !errors.Is(err, bus.ErrRefused)) &&
+							namedRecordFailed("github dropped CI run note", err) {
 							return
 						}
 					}
 					continue
 				}
 				decision, err := ci.Record(answer, o)
-				if recordFailed("github ci record", err) {
+				if namedRecordFailed("github ci record", err) {
 					return
 				}
 				if err == nil {
@@ -275,20 +301,26 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 					line.recorded(decision, false)
 				}
 			}
-			if errors.Is(err, contracts.ErrCIRecordBound) {
-				recordFailed("github ci suite event record", err)
-				continue
-			}
 			if errors.Is(err, bus.ErrRefused) && !errors.Is(err, bus.ErrTooLarge) {
 				log.Print(failureLine("github ci suite event record", "refused", err, failedOn{delivery: delivery, event: event}))
 				continue
 			} else if err != nil {
-				failures.deliveryFailed(w, "github ci suite event record", err, failedOn{delivery: delivery, event: event})
-				return
+				if namedRecordFailed("github ci suite event record", err) {
+					return
+				}
+				continue
 			}
 			if o.Number != "" {
 				logSuiteEvent(o, o.Number, false)
 			}
+		}
+		if unread != nil {
+			failures.deliveryFailed(w, unreadAction, unread, failedOn{delivery: delivery, event: event})
+			return
+		}
+		if oversized != nil {
+			cmp.Or(refused, oversized).write(w)
+			return
 		}
 		if notes != nil {
 			if job, ok := contracts.GithubJobAttempt(event, payload); ok {

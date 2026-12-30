@@ -667,6 +667,7 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 type Writer struct {
 	store    *Store
 	requests *VerifyWatch
+	asks     bus.LeaderAsks
 }
 
 type writerOpts struct {
@@ -798,7 +799,7 @@ func (w *Writer) RecordHeadRuns(ctx context.Context, head contracts.CIHead, runs
 				run.Owner, run.Repo, run.Number, run.SHA, head.Owner, head.Repo, head.Number, head.SHA)
 		}
 	}
-	s := w.store
+	s, ctx := w.store, w.asks.Share(ctx)
 	changed, err := s.update(ctx, head.Owner, head.Repo, head.Number, head.SHA, "", s.marked(byRead, s.wholeListing(runs)))
 	if err != nil {
 		return changed, err
@@ -1017,7 +1018,7 @@ type Carriage struct {
 // Reader leaves out and CarriesHead folds until the server removes it. A lone record is judged by
 // itself, with no fold.
 func (w *Writer) CarriesHead(owner, repo, number, sha string) (Carriage, error) {
-	ctx, cancel := w.store.clock.WithTimeout(context.Background(), RecordWait)
+	ctx, cancel := w.store.clock.WithTimeout(w.asks.Share(context.Background()), RecordWait)
 	defer cancel()
 	kv := w.store.kv()
 	asked := Key(owner, repo, number, sha)
@@ -1179,7 +1180,7 @@ func (w *Writer) ReadHead(owner, repo, number, sha string) (HeadRecord, error) {
 // ReadHeadFromLeader reads the leader when the caller depends on a write a replica may not hold.
 func (w *Writer) ReadHeadFromLeader(owner, repo, number, sha string) (HeadRecord, error) {
 	key := Key(owner, repo, number, sha)
-	read, cancel := w.store.clock.WithTimeout(context.Background(), RecordWait)
+	read, cancel := w.store.clock.WithTimeout(w.asks.Share(context.Background()), RecordWait)
 	defer cancel()
 	entry, err := w.store.kv().GetListedFromLeader(read, key)
 	return w.readHead(key, entry, err)
@@ -1200,7 +1201,7 @@ func (w *Writer) readHead(key string, entry nats.KeyValueEntry, err error) (Head
 	if !stoppedAt(st, w.store.clock.Now().UnixMilli()) {
 		return unstoppedRecord(st, entry.Created()), nil
 	}
-	read, cancel := w.store.clock.WithTimeout(context.Background(), RecordWait)
+	read, cancel := w.store.clock.WithTimeout(w.asks.Share(context.Background()), RecordWait)
 	defer cancel()
 	stream, err := streamIdentity(read, kv)
 	if err != nil {
@@ -1246,7 +1247,7 @@ func unstoppedRecord(st State, created time.Time) HeadRecord {
 // clock (Store.clock), and asks GitHub nothing. An error is a read that failed, never an absent
 // record.
 func (w *Writer) HasRecord(ctx context.Context, owner, repo, number, sha string) (exists bool, created time.Time, err error) {
-	ctx, cancel := w.store.clock.WithTimeout(ctx, RecordWait)
+	ctx, cancel := w.store.clock.WithTimeout(w.asks.Share(ctx), RecordWait)
 	defer cancel()
 	kv := w.store.kv()
 	keys, err := headKeys(ctx, w.store.clock, kv, number, sha, Key(owner, repo, number, sha))
@@ -1553,7 +1554,16 @@ func (s *Store) sweepExpired() {
 func (s *Store) storedAt(key string, revision uint64) (State, error) {
 	ctx, cancel := s.clock.WithTimeout(context.Background(), RecordWait)
 	defer cancel()
-	entry, err := s.kv().GetRevisionFromLeader(ctx, key, revision)
+	kv := s.kv()
+	entry, err := kv.GetRevisionFromLeader(ctx, key, revision)
+	if errors.Is(err, nats.ErrKeyNotFound) {
+		newest, listed := kv.GetListedFromLeader(ctx, key)
+		if listed == nil && newest.Revision() == revision {
+			entry, err = newest, nil
+		} else if listed != nil && !errors.Is(listed, nats.ErrKeyNotFound) {
+			err = listed
+		}
+	}
 	if err != nil {
 		return State{}, err
 	}
@@ -1714,17 +1724,20 @@ const mergeBotRunMarked = "merge bot run marked"
 // read completes as well, it asks the stream's leader for them (headsOfCommit): the copy can then
 // lack a record of the commit, and a delivery answered as if there were none gets a 200, which
 // GitHub never redelivers. The request has RecordWait, for directReadsAtOnce events at a time. Its
-// failure is the answered error, which the webhook route answers 503 before it publishes anything,
-// and the redelivery sweep asks for the delivery again.
+// failure is the answered error, which the webhook route answers 503 before it tells any session,
+// and the redelivery sweep asks for the delivery again. Where the leader cannot read one record of
+// the commit, the request still gives the others, and they take the observation.
 //
 // A record past its bounds refuses the observation (contracts.ErrCIRecordBound), as it refuses
 // every observation it has not seen: that is the record's own outcome, and the write goes on to
 // the commit's other records. The refusals are answered once the write is done, beside the
 // records it read, as one error that is a contracts.ErrCIRecordBound naming each refusing record,
 // which is not answered as a record: the webhook route logs it on the line the webhook-refused
-// alarm counts and goes on with the delivery. Any other failed write is the error at once, with
-// the records read before it: the webhook route logs those it changed and answers the delivery as
-// it answers a failed attributed write, and nothing is published.
+// alarm counts and goes on with the delivery. The write also goes on past a record that the
+// stream's leader lists and cannot read, then answers bus.ErrUnreadableSubject before any bound
+// refusal. Any other failed write is the error at once, with the records read before it:
+// the webhook route logs those it changed, answers the delivery as it answers a failed attributed
+// write, and publishes nothing.
 func (s *Store) RecordHeld(ctx context.Context, observation contracts.CIObservation) ([]HeldRecord, error) {
 	apply := s.applyCheckRun
 	if observation.CheckName == "" {
@@ -1789,9 +1802,9 @@ func (s *Store) RecordStatusHeld(ctx context.Context, observation contracts.Stat
 }
 
 func (s *Store) recordHeldRecords(ctx context.Context, owner, repo, sha, status string, repository contracts.RepositoryIDs, write func(head contracts.CIHead) func(*State) (bool, Decision)) ([]HeldRecord, error) {
-	heads, err := s.headsOfCommit(ctx, owner, repo, sha)
-	if err != nil {
-		return nil, err
+	heads, unread := s.headsOfCommit(ctx, owner, repo, sha)
+	if unread != nil && !errors.Is(unread, bus.ErrUnreadableSubject) {
+		return nil, unread
 	}
 	records := make([]HeldRecord, 0, len(heads))
 	var refused error
@@ -1808,6 +1821,10 @@ func (s *Store) recordHeldRecords(ctx context.Context, owner, repo, sha, status 
 			refused = withRefusal(refused, err)
 			continue
 		}
+		if errors.Is(err, bus.ErrUnreadableSubject) {
+			unread = cmp.Or(unread, err)
+			continue
+		}
 		if err != nil {
 			return records, err
 		}
@@ -1815,7 +1832,7 @@ func (s *Store) recordHeldRecords(ctx context.Context, owner, repo, sha, status 
 			records = append(records, HeldRecord{CIHead: head, Decision: pending.decision, Changed: changed})
 		}
 	}
-	return records, refused
+	return records, heldAnswer(unread, refused)
 }
 
 // HeldRecord is what RecordHeld, RecordSuiteEventHeld or RecordStatusHeld made of one record:
@@ -1824,6 +1841,22 @@ type HeldRecord struct {
 	contracts.CIHead
 	Decision Decision
 	Changed  bool
+}
+
+// UnreadBesideRefusal is the answer of a write onto each held record of a commit where one record cannot be
+// read and another refused the write past its bound. To every caller it is the unread error, so that the
+// delivery comes again. Refused is the refusal, which nothing else says until then.
+type UnreadBesideRefusal struct{ Unread, Refused error }
+
+func (e *UnreadBesideRefusal) Error() string { return e.Unread.Error() }
+
+func (e *UnreadBesideRefusal) Unwrap() error { return e.Unread }
+
+func heldAnswer(unread, refused error) error {
+	if unread == nil || refused == nil {
+		return cmp.Or(unread, refused)
+	}
+	return &UnreadBesideRefusal{Unread: unread, Refused: refused}
 }
 
 func withRefusal(refused, err error) error {
@@ -2783,7 +2816,7 @@ func (s *Store) casRecord(ctx context.Context, kv bus.KeyValue, key string, upda
 		var entry nats.KeyValueEntry
 		var err error
 		if fromLeader {
-			entry, err = kv.GetFromLeader(ctx, key)
+			entry, err = kv.GetListedFromLeader(ctx, key)
 		} else {
 			entry, err = kv.Get(key)
 			eventline.APIError("Store.casRecord", "DIRECT.GET", err)
