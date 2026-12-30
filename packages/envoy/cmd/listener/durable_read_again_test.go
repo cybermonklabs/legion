@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -118,6 +119,33 @@ func TestADurableReadTakesItsFirstRequestsAnswerThatComesAfterTheRepeat(t *testi
 	}
 	if sent := sends.Load(); sent != 2 {
 		t.Fatalf("the read sent %d requests, want the first and the one repeat it had sent when the first was answered", sent)
+	}
+}
+
+// A read of the durable that its first request answers with an error, the server's or a lost
+// connection's, ends at once with that error and sends no repeat: the receive loop sees a missing
+// durable or a lost connection as soon as before, and a repeat is only for a request no one
+// answers. It catches a read that waits through error answers for one that succeeds.
+func TestADurableReadEndsAtItsFirstErrorAnswer(t *testing.T) {
+	t.Parallel()
+	for _, answer := range []error{natsgo.ErrConsumerNotFound, natsgo.ErrConnectionClosed} {
+		t.Run(answer.Error(), func(t *testing.T) {
+			t.Parallel()
+			var sends atomic.Int32
+			read := func(context.Context) (*natsgo.ConsumerInfo, time.Time, error) {
+				sends.Add(1)
+				return nil, time.Time{}, answer
+			}
+			began := time.Now()
+			info, _, err := readDurableAgain(t.Context(), read)
+			took := time.Since(began)
+			if !errors.Is(err, answer) || info != nil {
+				t.Fatalf("the read whose first request was answered %v returned (%+v, %v), want that error", answer, info, err)
+			}
+			if sent := sends.Load(); sent != 1 || took >= durableReadRepeatsAfter[0] {
+				t.Fatalf("the read answered %v sent %d requests and returned after %s, want 1 request and a return before the first repeat at %s", answer, sent, took, durableReadRepeatsAfter[0])
+			}
+		})
 	}
 }
 
