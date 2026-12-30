@@ -1,6 +1,6 @@
-# nats-mark-store-account-move-imported: at the containment cut CLIENTS imports the move of any account's stream from STORE, the session marks' among them.
+# nats-mark-store-account-move-imported: at the step session CLIENTS imports the move of any account's stream from STORE, the session marks' among them.
 # package: ./natslayout/
-# must fail: TestTheMarkStoreHasNoOrdinaryCLIENTSImportsAtContainment
+# must fail: TestTheMarkStoreHasNoOrdinaryCLIENTSImports
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
 @@ -252,6 +252,7 @@

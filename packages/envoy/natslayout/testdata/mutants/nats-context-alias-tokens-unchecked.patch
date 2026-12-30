@@ -1,7 +1,7 @@
 # nats-context-alias-tokens-unchecked: checkContextService holds no token of a service's alias to natsgrant.SessionToken, so Declared takes a row whose alias holds a space or an empty token past its alias token, and topologyInputs a row whose alias token is a space, empty or a wildcard.
 # package: ./natslayout/
-# must fail: TestDeclaredRefusesAMalformedAliasItIsHanded/alias-late-token-space/containment
-# must fail: TestDeclaredRefusesAMalformedAliasItIsHanded/alias-late-token-empty/containment
+# must fail: TestDeclaredRefusesAMalformedAliasItIsHanded/alias-late-token-space/session
+# must fail: TestDeclaredRefusesAMalformedAliasItIsHanded/alias-late-token-empty/session
 # must fail: TestTopologyInputsRefusesARepeatedSubjectOrAMalformedAlias/alias-token-space
 # must fail: TestTopologyInputsRefusesARepeatedSubjectOrAMalformedAlias/alias-token-empty
 # must fail: TestTopologyInputsRefusesARepeatedSubjectOrAMalformedAlias/alias-token-wildcard

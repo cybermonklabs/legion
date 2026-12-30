@@ -1,6 +1,6 @@
 # nats-render-step-without-callout: a layout step renders on a stack with no callout.
 # package: ./infra/core/
-# must fail: TestALayoutNeedsACallout/containment
+# must fail: TestALayoutNeedsACallout/session
 --- a/packages/envoy/infra/core/accounts.go
 +++ b/packages/envoy/infra/core/accounts.go
 @@ -22,9 +22,6 @@
@@ -10,6 +10,6 @@
 -	if a.Callout == nil {
 -		return "", InputErrorf(layoutInput, "accountLayout %q needs authCallout: a layout step places every client the callout admits, and the hub has no callout", a.Layout)
 -	}
- 	for i, u := range a.Users {
- 		if u.NKey != "" && u.Kind == KindClickHouse {
- 			return "", InputErrorf(layoutInput, "accountLayout %q: %s is a static clickHouse user, which no layout step places: in the callout's account its subscription of every reply inbox would receive every other client's replies, so the event store's reader connects through the auth service, which places it", a.Layout, u.label(i))
+ 	l, err := natslayout.Declared(a.Layout, in)
+ 	if err != nil {
+ 		return "", InputErrorf(layoutInput, "accountLayout %q: %w", a.Layout, err)

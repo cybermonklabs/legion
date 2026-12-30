@@ -1,0 +1,17 @@
+# nats-verify-session-call-of-any-width: catchup-session-import takes a crossing of one session's calls, or of more than the sessions' calls.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/catchup-session-of-one-session
+# must fail: TestTheVerifierRefuses/roles-session-of-one-session
+# must fail: TestTheVerifierRefuses/catchup-session-wider
+# must fail: TestTheVerifierRefuses/roles-session-wider
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -985,7 +985,7 @@
+ 		if x.Stream == nil || !reached(x.Stream.Subject, x.Subject) {
+ 			continue
+ 		}
+-		if x.From != natslayout.SessionAccount || x.Account != natslayout.ClientsAccount || x.Subject != x.Stream.Subject || !slices.Contains(natslayout.SessionCallSubjects(), x.Subject) {
++		if x.From != natslayout.SessionAccount || x.Account != natslayout.ClientsAccount || x.Subject != x.Stream.Subject {
+ 			j.refuse(RuleCatchupSessionImport, x.Account, x.Subject, "it comes from %s and carries a session's call, which crosses whole and under its own name from %s to %s alone", x.From, natslayout.SessionAccount, natslayout.ClientsAccount)
+ 		}
+ 	}

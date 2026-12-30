@@ -1274,9 +1274,13 @@ func serviceUser(keys testnats.CalloutKeys) string {
 	return fmt.Sprintf(`{ nkey: %q, permissions: { publish: { allow: ["$SYS._INBOX.>"] }, subscribe: { allow: ["$SYS.REQ.USER.AUTH"] } } }`, keys.ServicePublic)
 }
 
-func calloutBlock(keys testnats.CalloutKeys, static, account, users string) string {
+func calloutBlock(keys testnats.CalloutKeys, static string) string {
 	return fmt.Sprintf(`authorization {
-%s%s
+%s
+  users = [
+    %s
+    { nkey: %q }
+  ]
   auth_callout {
     issuer: %q
     account: %q
@@ -1284,7 +1288,7 @@ func calloutBlock(keys testnats.CalloutKeys, static, account, users string) stri
     xkey: %q
   }
 }
-`, loginLimit, users, keys.IssuerPublic, account, keys.ServicePublic, static, observerUser, keys.XKeyPublic)
+`, loginLimit, serviceUser(keys), static, keys.IssuerPublic, natslayout.GlobalAccount, keys.ServicePublic, static, observerUser, keys.XKeyPublic)
 }
 
 func observerAccount() string {
@@ -1292,18 +1296,16 @@ func observerAccount() string {
 }
 
 func defaultRender(keys testnats.CalloutKeys, static string) string {
-	return "accounts {\n" + observerAccount() + "}\n" + calloutBlock(keys, static, "$G",
-		fmt.Sprintf("\n  users = [\n    %s\n    { nkey: %q }\n  ]", serviceUser(keys), static))
+	return "accounts {\n" + observerAccount() + "}\n" + calloutBlock(keys, static)
 }
 
-func containmentRender(stores []string) func(keys testnats.CalloutKeys, static string) string {
+func sessionRender(accounts ...string) func(keys testnats.CalloutKeys, static string) string {
 	return func(keys testnats.CalloutKeys, static string) string {
-		accounts := observerAccount() + fmt.Sprintf("  CLIENTS { users = [\n    %s\n    { nkey: %q }\n  ] }\n", serviceUser(keys), static)
-		for _, store := range stores {
-			accounts += fmt.Sprintf("  %s {}\n", store)
+		declared := observerAccount()
+		for _, account := range accounts {
+			declared += fmt.Sprintf("  %s {}\n", account)
 		}
-		return fmt.Sprintf("server_tags: [%q]\naccounts {\n%s}\n", natslayout.StepTag(natslayout.StepContainment), accounts) +
-			calloutBlock(keys, static, "CLIENTS", "")
+		return fmt.Sprintf("server_tags: [%q]\naccounts {\n%s}\n", natslayout.StepTag(natslayout.StepSession), declared) + calloutBlock(keys, static)
 	}
 }
 
@@ -1312,7 +1314,7 @@ type calloutCluster struct {
 	staticSeed, staticKey string
 }
 
-func startCalloutCluster(t *testing.T, render func(keys testnats.CalloutKeys, static string) string, calloutAccount string, deps natscallout.Deps) *calloutCluster {
+func startCalloutCluster(t *testing.T, render func(keys testnats.CalloutKeys, static string) string, deps natscallout.Deps) *calloutCluster {
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
 	staticSeed, staticKey := testnats.User(t)
@@ -1331,7 +1333,7 @@ func startCalloutCluster(t *testing.T, render func(keys testnats.CalloutKeys, st
 	require.NoError(t, service.Ready(testwait.Context(t)))
 	testwait.Eventually(t, "every member to send its authorization requests to the service", func() bool {
 		for _, m := range c.members {
-			account, err := m.srv.LookupAccount(calloutAccount)
+			account, err := m.srv.LookupAccount(natslayout.GlobalAccount)
 			if err != nil || !account.SubscriptionInterest("$SYS.REQ.USER.AUTH") {
 				return false
 			}
@@ -1355,7 +1357,7 @@ type defaultHub struct {
 
 func startDefaultHub(t *testing.T) *defaultHub {
 	t.Helper()
-	h := &defaultHub{calloutCluster: startCalloutCluster(t, defaultRender, "$G",
+	h := &defaultHub{calloutCluster: startCalloutCluster(t, defaultRender,
 		natscallout.Deps{ServiceToken: serviceTokens(t), Hold: heldView(t)})}
 	h.census = h.connectCensus(t)
 	connect(t, h.member("n-2"), testnats.SeedOption(t, h.staticSeed), nats.Name(staticName))
@@ -1408,7 +1410,7 @@ func TestTheCensusKeepsAConnectionStillAuthenticating(t *testing.T) {
 		}
 	}
 	tokens := serviceTokens(t)
-	c := startCalloutCluster(t, defaultRender, "$G", natscallout.Deps{
+	c := startCalloutCluster(t, defaultRender, natscallout.Deps{
 		ServiceToken: func(ctx context.Context, raw string) (identity.Caller, error) {
 			if raw == listenerToken {
 				hold(ctx, "listener")
@@ -1496,29 +1498,19 @@ func (c *cluster) ownConnection(t *testing.T, m *member, cid uint64) server.Conn
 	return *answer.Data.Conns[0]
 }
 
-func containmentStores(t *testing.T) (stores []string, calloutAccount string) {
-	t.Helper()
-	layout, err := natslayout.Declared(natslayout.StepContainment, natslayout.Inputs{})
-	require.NoError(t, err)
-	for _, store := range layout.StoreAccounts()[:2] {
-		stores = append(stores, store.Name)
-	}
-	return stores, layout.CalloutAccount
-}
-
-// At the containment step, the operator entry connects as two store accounts' operator users with
+// At the session step, the operator entry connects as two store accounts' operator users with
 // one token: Cipher's real decision signs both with the entry's one name and places each in its own
-// store account. The census keeps the two apart by their accounts, beside the census reader, which
+// store account, one of them the global account. The census keeps the two apart by their accounts, beside the census reader, which
 // the same entry's name signs in $SYS.
 func TestTheCensusKeepsAccountsApart(t *testing.T) {
 	t.Parallel()
-	stores, calloutAccount := containmentStores(t)
-	c := startCalloutCluster(t, containmentRender(stores), calloutAccount, natscallout.Deps{ServiceToken: serviceTokens(t), Hold: heldView(t)})
+	stores := []string{natslayout.GlobalAccount, natslayout.MailboxesAccount}
+	c := startCalloutCluster(t, sessionRender(natslayout.MailboxesAccount), natscallout.Deps{ServiceToken: serviceTokens(t), Hold: heldView(t)})
 	census := c.connectCensus(t)
 	for i, store := range stores {
 		connect(t, c.member("n-2"), nats.UserInfo(natslayout.OperatorUser(store), operatorToken), nats.Name(fmt.Sprintf("operator-%d", i)))
 	}
-	got, err := natscensus.Read(testwait.Context(t), census, c.options(append([]string{calloutAccount}, stores...)...))
+	got, err := natscensus.Read(testwait.Context(t), census, c.options(stores...))
 	require.NoError(t, err)
 	signed := listedServices(t)[0].Name()
 	var placed []string
@@ -1531,16 +1523,19 @@ func TestTheCensusKeepsAccountsApart(t *testing.T) {
 		"the connections signed %s", signed)
 }
 
-// Genuinely admitted connections - a static nkey user, a listener the callout admits and a
-// session with a valid token and proof - each name another identity in their CONNECT. The census
+// Genuinely admitted connections - a static nkey user, and a listener and a session with a valid
+// token and proof that the callout admits, both kinds changed over into their own accounts - each
+// name another identity in their CONNECT. The census
 // returns each with the account the server holds it in and the authorized user the server reports:
 // the static user's nkey, the listener's entry name and the session's canonical name, which Cipher
 // signed; each CONNECT name as sent, apart.
 func TestTheCensusReturnsTheAuthenticatedAccountAndSignedUser(t *testing.T) {
 	t.Parallel()
-	stores, calloutAccount := containmentStores(t)
+	changed, err := natslayout.ParseKinds("session daemon listener")
+	require.NoError(t, err)
 	signedSession := newSession(t, "ses_signed")
-	c := startCalloutCluster(t, containmentRender(stores), calloutAccount, natscallout.Deps{
+	c := startCalloutCluster(t, sessionRender(natslayout.ClientsAccount, natslayout.SessionAccount), natscallout.Deps{
+		Changed:      changed,
 		ServiceToken: serviceTokens(t),
 		Introspect: func(_ context.Context, token string) (oauthwire.Introspection, error) {
 			return signedSession.introspect(token), nil
@@ -1551,12 +1546,12 @@ func TestTheCensusReturnsTheAuthenticatedAccountAndSignedUser(t *testing.T) {
 	static := connect(t, c.member("n-2"), testnats.SeedOption(t, c.staticSeed), nats.Name("session/ses_forged"))
 	listener := connect(t, c.member("n-10"), nats.UserInfo(natscred.ServiceUser, listenerToken), nats.Name("operator/forged"))
 	sessionConn := connect(t, c.member("n-1"), signedSession.option(), nats.Name(listenerName))
-	got, err := natscensus.Read(testwait.Context(t), census, c.options(append([]string{calloutAccount}, stores...)...))
+	got, err := natscensus.Read(testwait.Context(t), census, c.options(natslayout.GlobalAccount, natslayout.ClientsAccount, natslayout.SessionAccount))
 	require.NoError(t, err)
 	for _, want := range []natscensus.Connection{
-		{Server: "n-2", CID: cidOf(t, static), Account: "CLIENTS", AuthorizedUser: c.staticKey, ClientName: "session/ses_forged"},
+		{Server: "n-2", CID: cidOf(t, static), Account: "$G", AuthorizedUser: c.staticKey, ClientName: "session/ses_forged"},
 		{Server: "n-10", CID: cidOf(t, listener), Account: "CLIENTS", AuthorizedUser: listenerName, ClientName: "operator/forged"},
-		{Server: "n-1", CID: cidOf(t, sessionConn), Account: "CLIENTS", AuthorizedUser: "session/" + signedSession.id, ClientName: listenerName},
+		{Server: "n-1", CID: cidOf(t, sessionConn), Account: "SESSION", AuthorizedUser: "session/" + signedSession.id, ClientName: listenerName},
 	} {
 		require.Equal(t, want, one(t, got, want.Server, want.ClientName))
 	}

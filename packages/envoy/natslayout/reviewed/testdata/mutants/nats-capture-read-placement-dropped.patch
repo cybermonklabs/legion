@@ -3,11 +3,17 @@
 # must fail: TestTheReviewedKindsAreNatsgrantKinds
 --- a/packages/envoy/natslayout/reviewed/placements.json
 +++ b/packages/envoy/natslayout/reviewed/placements.json
-@@ -64,7 +64,6 @@
-   { "step": "containment", "kind": "probe", "user": "service", "account": "CLIENTS" },
-   { "step": "containment", "kind": "consumer-age", "user": "service", "account": "CLIENTS" },
-   { "step": "containment", "kind": "consumer-drill", "user": "service", "account": "CLIENTS" },
--  { "step": "containment", "kind": "capture-read", "user": "capture-read", "account": "CLIENTS" },
-   { "step": "containment", "kind": "session", "user": "", "account": "CLIENTS" },
-   { "step": "containment", "kind": "static", "user": "", "account": "CLIENTS" }
- ]
+@@ -103,13 +103,6 @@
+   },
+   {
+     "step": "session",
+-    "kind": "capture-read",
+-    "user": "capture-read",
+-    "account": "CLIENTS",
+-    "always": false
+-  },
+-  {
+-    "step": "session",
+     "kind": "operator",
+     "user": "service",
+     "account": "CLIENTS",

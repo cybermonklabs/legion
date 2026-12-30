@@ -67,8 +67,8 @@ func clusteredHubSelector(release string) map[string]string {
 // ClusteredNatsHubArgs are the inputs of gcp:ClusteredNatsHub.
 //
 // AccountLayout is the account layout step the hub's auth.conf declares, as natslayout.ParseStep
-// reads it: unset or "", the single-account text with no step tag; containment, that step's accounts
-// block, its callout account and its server tag, which need AuthCallout. Any other value is refused.
+// reads it: unset or "", the single-account text with no step tag; session, that step's accounts
+// block and its server tag, which need AuthCallout. Any other value is refused.
 // A change of step rolls the pods, since the step's tag sits in the callout lines the pod template's
 // annotation hashes. AccountLayoutEdgeMachines are the machine ids of the edge listeners whose inbox
 // prefixes the step's delivery exports name; refused without AccountLayout.
