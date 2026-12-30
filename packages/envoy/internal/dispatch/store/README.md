@@ -1474,12 +1474,13 @@ PostgreSQL prunes no partition by a value it takes from a row, nor by an `or` of
 Near-duplicate vectors can end a walk before its limit whatever its settings, so a short walk does not show that a slice holds no more rows.
 Test whether a rebuild swapped the graph both in the walk's statement and after it: a test in an earlier statement can still see the old graph once after a swap, and only the later one sees a swap that came once the walk was planned.
 Keep the `+ 0` on the distance in the exact read of `embeddings` at a past time, because the planner can answer an order by the bare distance from the kind's graph, which is an approximate walk.
-Keep the `offset 0` of the count pass's lateral reads and the `limit 1` of the arms' owner reads, because PostgreSQL can otherwise flatten such a read into a plain join, and scan or hash a whole table where each row needs one probe.
+Keep the `limit` or `offset 0` of the count pass's lateral reads and the `limit 1` of the arms' owner reads, because PostgreSQL can otherwise flatten such a read into a plain join, and scan or hash a whole table where each row needs one probe.
 A slice of comments or documents is read exactly up to 10,000 copies: to order that many comment copies by their full distance took about 43 ms, and 20,000 about 194 ms.
 PostgreSQL refuses a statement that names a higher parameter and leaves a lower one out, so a bound parameter that a statement does not use stands in `meaning_arms_unread`.
 Keep `meaningVectorArmKinds` joined in its own initializer, not filled by other initializers: Go initializes a package variable only after the variables that its initializer refers to, so a statement written at package initialization could otherwise miss an arm.
 
 A search filtered by status, author or date first counts the passing windows of its large comment and document slices, because a walk with a filter in it can end long before its limit where few windows pass, and no filter field is copied to `meaning_vectors`.
+The count lists each project's items by an index that starts with the project, and stops after `FilteredPassRows` of them; keep its test that an item is live inside that limit, because items deleted a moment ago would otherwise use it up.
 Only a complete count shows that a short walk missed nothing, and only by the windows' ids, because equal counts prove no equal rows.
 
 In a filtered search of issues, asks or messages, a vector read by its item costs as much as 2.0 to 3.8 rows that a walk hands up, measured on 30 December 2026 in projects of 10,396 and 103,960 issues, 21,454 and 214,537 asks, and 53,000 and 525,642 messages.

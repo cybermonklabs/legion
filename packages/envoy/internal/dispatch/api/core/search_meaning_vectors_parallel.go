@@ -977,7 +977,8 @@ func (q *meaningQueue) runItem(ctx context.Context, conn meaningConn, state *mea
 			settings = append(settings, "hnsw.max_scan_tuples", strconv.Itoa(item.arm.graph.FilteredScanTuples))
 		}
 	}
-	if item.kind == meaningKeptItem {
+	lists := item.kind == meaningKeptItem || item.kind == meaningPassItem
+	if lists {
 		for _, plan := range meaningListPlansWithout {
 			settings = append(settings, plan, "off")
 		}
@@ -1004,7 +1005,7 @@ func (q *meaningQueue) runItem(ctx context.Context, conn meaningConn, state *mea
 		batch.Queue(meaningGraphCheckSQL[item.arm.graph.Key], item.project)
 		restores += 2
 	}
-	if item.kind == meaningKeptItem {
+	if lists {
 		for _, plan := range meaningListPlansWithout {
 			store.QueueLocalSetting(batch, plan, "on")
 			restores++

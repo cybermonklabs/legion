@@ -120,6 +120,7 @@ go_test(
         "search_meaning_filtered_budget_test.go",
         "search_meaning_filtered_fixture_test.go",
         "search_meaning_filtered_hidden_mark_test.go",
+        "search_meaning_filtered_items_test.go",
         "search_meaning_filtered_path_test.go",
         "search_meaning_forced_walk_test.go",
         "search_meaning_hooks_test.go",
