@@ -1274,6 +1274,73 @@ fn the_plug_in_hears_of_what_changed_while_a_unit_ran() {
     assert_eq!((&unit[..], question, said_of(NAME)), (NAME, &file("data/file"), vec![]));
 }
 
+/// The reason is the same for each of three units: a file that it had read is another one now. `news` says which of them read it while
+/// somebody else changed it, which had it changed after its end, and which changed it itself, so that nobody has to be told. A host
+/// that does not look back hears of none of them: its next run finds out.
+#[test]
+fn a_plug_in_can_tell_what_changed_while_a_unit_ran_from_what_changed_after_it() {
+    const NAME: &str = "is told with its news";
+    said_of(NAME);
+    let wanted = [
+        ("meanwhile", serde_json::json!({"kind": "meanwhile", "question": {"file": "data/own"}})),
+        ("after", serde_json::json!({"kind": "after", "question": {"file": "data/own"}})),
+        ("itself", serde_json::json!({"kind": "nothing"})),
+    ];
+    for (how, news) in wanted {
+        let (scratch, heard) = (Scratch::new(), RefCell::new(Vec::new()));
+        ["data/own", "data/kept", "each.src"].iter().for_each(|name| scratch.write(name, "0"));
+        let puts = |path: &str| {
+            later();
+            scratch.write("aside", &format!("{path} for {}", scratch.read("each.src")));
+            fs::rename(scratch.path("aside"), scratch.path(path)).unwrap();
+        };
+        let runs = |name: &str| match name {
+            "kept" => asks(&scratch, name, &file("data/kept")),
+            NAME => {
+                let mut ran = asks(&scratch, name, &file("data/own"));
+                ran.asked.push(Asked::Alone(file("each.src")));
+                if how != "after" {
+                    puts("data/own");
+                }
+                if how == "itself" {
+                    ran.own = Some(Box::new(Own { changed: vec!["/".to_owned()], ..Own::default() }));
+                } else {
+                    later();
+                }
+                ran
+            }
+            _ => {
+                // Somebody read this in the run, so all is decided once more.
+                puts("data/kept");
+                if how == "after" {
+                    puts("data/own");
+                }
+                asks(&scratch, name, &file("each.src"))
+            }
+        };
+        let units = vec![unit("kept"), unit(NAME), needs("writer", &["kept", NAME])];
+        let mut plugin = Closures::new(units, |_, asked| yes(asked), runs);
+        plugin.hears_later = Some(Box::new(|units| {
+            let of = units.iter().filter(|one| one.unit == NAME);
+            heard.borrow_mut().extend(of.map(|one| serde_json::to_value(one).unwrap()));
+            Ok(true)
+        }));
+        looks_back(&scratch, &mut plugin);
+        scratch.write("each.src", "1");
+        later();
+        heard.borrow_mut().clear();
+        looks_back(&scratch, &mut plugin);
+        let units = heard.take();
+        let [one] = &units[..] else { panic!("{how}: {units:?}") };
+        assert_eq!(one["why"]["changed"]["question"], serde_json::json!({"file": "data/own"}), "{how}: {one}");
+        assert_eq!((&one["news"], said_of(NAME)), (&news, vec![]), "{how}: {one}");
+        scratch.write("each.src", "2");
+        later();
+        scratch.drive(&mut plugin);
+        assert_eq!(heard.take(), Vec::<serde_json::Value>::new(), "{how}");
+    }
+}
+
 /// A unit fails, and the run decides all once more for another one. What the failed one sees in part is what it was, so the run says
 /// nothing of it. Where another one wrote a file that it had read, after that or while it ran, the run says so and names the file.
 #[test]

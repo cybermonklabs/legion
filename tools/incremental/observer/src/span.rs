@@ -103,8 +103,10 @@ pub enum Item {
     Host(Cow<'static, str>),
     /// A variable that the work was given.
     Variable(String),
-    /// The work named a path below the root by its whole path, so it knows where the root is.
-    Whole,
+    /// The work named a path below the root by its whole path, or asked for the current directory there, so it knows where
+    /// the root is. With the real path of the program that did it (`/proc/<thread>/exe`): a client can know what some
+    /// programs do with it ([`crate::Seen::knows_root`]).
+    Whole(String),
 }
 
 /// What is at the end of a path, with its content.
@@ -452,6 +454,11 @@ impl Spans {
         }
     }
 
+    /// No process of the work is left.
+    pub fn is_over(&mut self) {
+        self.heard.is_over();
+    }
+
     /// The first process of the work is there.
     pub fn begins(&mut self, first: i32) {
         self.first = first;
@@ -630,17 +637,17 @@ impl Spans {
         let over: Vec<i32> = self.open.iter().filter(is_over).map(|(who, _)| *who).collect();
         for who in over {
             for target in self.open.remove(&who).unwrap_or_default() {
-                let is_left = !self.left_running(target, who).is_empty();
+                let is_left = self.left_running(target, who).is_none_or(|left| !left.is_empty());
                 self.leave(target, is_left);
             }
         }
     }
 
     /// The processes that a unit can have started, and those below them, which still run, with when each began. `by` is the
-    /// process that began the unit.
-    fn left_running(&self, target: usize, by: i32) -> Vec<(i32, u64)> {
+    /// process that began the unit. `None` where nobody can tell.
+    fn left_running(&self, target: usize, by: i32) -> Option<Vec<(i32, u64)>> {
         if !self.forked.contains(&target) {
-            return Vec::new();
+            return Some(Vec::new());
         }
         let Target { root, at, .. } = self.targets[target];
         let is_adopted = |parent: i32, began: u64| self.is_adopted(parent, began);
@@ -698,10 +705,15 @@ impl Spans {
         let (target, by) = (one.target, one.by);
         // The unit can still be at work in a process that it started, and then its record stops in the middle.
         let lives_on = self.left_running(target, by);
-        if let Some(one) = self.units.get_mut(&unit) {
-            one.lives_on = lives_on;
+        let is_told = lives_on.is_some();
+        if !is_told {
+            let what = "nobody could see whether it left a process running".to_owned();
+            self.gap(target, "process", b"", what);
         }
-        self.leave(target, false);
+        if let Some(one) = self.units.get_mut(&unit) {
+            one.lives_on = lives_on.unwrap_or_default();
+        }
+        self.leave(target, !is_told);
     }
 
     /// A process that did something for a unit and lives on can hand that to a later one, over a pipe or from its memory. So
@@ -764,7 +776,7 @@ impl Spans {
         let roots: BTreeSet<Option<Root>> = units.iter().map(|one| self.targets[*one].root).collect();
         let is_adopted = |parent: i32, began: u64| self.is_adopted(parent, began);
         let is_others = |orphan: i32| roots.iter().all(|root| self.is_others(*root, orphan));
-        let orphans = mem::Orphans { first: self.first, is_adopted: &is_adopted, is_others: &is_others }.all();
+        let orphans = mem::Orphans { first: self.first, is_adopted: &is_adopted, is_others: &is_others }.all()?;
         let makers =
             roots.iter().flatten().filter(|(who, began)| mem::process(*who).is_some_and(|(_, now)| now == *began));
         let around = makers.map(|(who, _)| *who).chain(orphans).collect();

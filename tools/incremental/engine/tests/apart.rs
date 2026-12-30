@@ -14,7 +14,6 @@ use incremental::world::{World, never_open};
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::mpsc::channel;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -40,11 +39,20 @@ fn lock(host: &File, kind: libc::c_int) {
     assert_eq!(unsafe { libc::fcntl(host.as_raw_fd(), libc::F_SETLK, &whole) }, 0);
 }
 
-/// Whether another process that wants to write to the file is refused.
+/// Whether another process that wants to write to the file is refused, because of a lock of this one. The kernel is asked, for
+/// a lock that would belong to the open file and not to the process: then those of this process count as another's. The list
+/// `/proc/locks` can miss a lock while other processes take and drop theirs.
 fn is_locked(host: &File) -> bool {
-    let (this, inode) = (format!(" {} ", std::process::id()), format!(":{} ", host.metadata().unwrap().ino()));
-    let locks = fs::read_to_string("/proc/locks").unwrap();
-    locks.lines().any(|line| line.contains("POSIX") && line.contains(&this) && line.contains(&inode))
+    let mut wants = libc::flock {
+        l_type: libc::F_WRLCK as libc::c_short,
+        l_whence: libc::SEEK_SET as libc::c_short,
+        l_start: 0,
+        l_len: 0,
+        l_pid: 0,
+    };
+    // SAFETY: the descriptor is open, and what it reads and writes lives until the call returns.
+    assert_eq!(unsafe { libc::fcntl(host.as_raw_fd(), libc::F_OFD_GETLK, &raw mut wants) }, 0);
+    libc::c_int::from(wants.l_type) != libc::F_UNLCK && wants.l_pid.cast_unsigned() == std::process::id()
 }
 
 /// All ways in which the engine reads a file of the project.
@@ -239,11 +247,11 @@ fn catch(run: impl FnOnce() -> bool) -> bool {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_or(false)
 }
 
-/// The signals that a thread blocks, as bits.
-fn blocked(task: &Path) -> u64 {
-    let status = fs::read_to_string(task.join("status")).unwrap();
+/// The signals that a thread blocks, as bits. None where it has ended.
+fn blocked(task: &Path) -> Option<u64> {
+    let status = fs::read_to_string(task.join("status")).ok()?;
     let line = status.lines().find_map(|line| line.strip_prefix("SigBlk:")).unwrap();
-    u64::from_str_radix(line.trim(), 16).unwrap()
+    Some(u64::from_str_radix(line.trim(), 16).unwrap())
 }
 
 /// The handler of a host writes to a handle that the thread does not have.
@@ -253,17 +261,19 @@ fn no_signal_for_the_host_goes_to_the_thread_that_reads() {
     let scratch = Scratch::new();
     scratch.write("a", "a");
     let own = Path::new("/proc/thread-self");
-    let before = blocked(own);
+    let before = blocked(own).unwrap();
     assert!(World::new(scratch.path("")).answer(&file("a")).is_some());
-    assert_eq!(blocked(own), before);
+    assert_eq!(blocked(own), Some(before));
     let readers = fs::read_dir("/proc/self/task").unwrap().map(|task| task.unwrap().path());
     let readers: Vec<_> = readers
         .filter(|task| fs::read_to_string(task.join("comm")).is_ok_and(|name| name.trim() == "reads-files"))
+        // That of a test before this one ends with its thread, which can be now.
+        .filter_map(|task| blocked(&task))
         .collect();
     assert!(!readers.is_empty());
     for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGCHLD, libc::SIGWINCH, libc::SIGUSR1, libc::SIGALRM] {
         assert_eq!(before >> (signal - 1) & 1, 0, "{signal}");
-        assert!(readers.iter().all(|task| blocked(task) >> (signal - 1) & 1 == 1), "{signal}");
+        assert!(readers.iter().all(|blocks| blocks >> (signal - 1) & 1 == 1), "{signal}");
     }
 }
 
@@ -348,10 +358,12 @@ fn threads_one_after_the_other_have_one_reader() {
         }
     });
     let until = Instant::now() + Duration::from_secs(10);
-    while readers() > before + 16 && Instant::now() < until {
+    let mut there = readers();
+    while there > before + 16 && Instant::now() < until {
         thread::sleep(Duration::from_millis(5));
+        there = readers();
     }
-    assert!(readers() <= before + 16, "{} readers, {before} before", readers());
+    assert!(there <= before + 16, "{there} readers, {before} before");
     assert!(is_locked(&host));
 }
 

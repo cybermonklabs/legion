@@ -65,6 +65,8 @@ Four questions exist for every language:
   A record that is gone takes no question away, because each later one has what it carries.
   If the file of a unit's last run is damaged, the engine can't know what that run asked, and each unit with the word runs that has no later record.
   If somebody removes that file, or lets `collect --drop-refused` remove it, nothing is left of the run, and the unit is decided as if it had not been.
+  A result can hold then that did not hold before.
+  So never remove single files of `records` by hand: remove a whole store or nothing of it, and make it smaller with `collect`.
   Say what your own questions rest on: the engine asks a carried one before and after the run, and if nobody can tell whether it changed meanwhile, the record holds for nothing.
 
 - `{"asks": "upper"}`: which questions are known to matter before this unit runs, and whether they are all: `{"value": {"asks": [{"file": "lines.txt"}], "complete": true}}`.
@@ -412,7 +414,7 @@ This is right only for what does not know where it is.
 So the engine adds the question `{"place": "lib"}`, or `{"place": ""}` for the root, to the record of each unit that shows that it knows:
 
 - one of its questions names a path in the place, or for the root an absolute path in it, also by a symbolic link that leads there;
-- a call of the unit named a file of the place by its whole path, where the engine watched (see below): a path that it read from a file, one that it put together out of pieces, one through `/proc/self/cwd`, one that is not there, and `getcwd`, by which a program asks where it is;
+- a call of the unit named a file of the place by its whole path, where the engine watched (see below): a path that it read from a file, one that it put together out of pieces, one through `/proc/self/cwd`, one that is not there, and `getcwd`, by which a program asks where it is. What the recorder does to start your program, before it runs, does not count: the path of your program is one of its arguments (below);
 - the value of a variable that it used, or an argument of your program, holds the location of the place: whoever has that can make a whole path of its own;
 - one of its outputs holds the path in its bytes.
 
@@ -501,8 +503,16 @@ incremental-engine run --watch --give HOME --store store --root project -- my-pl
   Where a unit was marked, what the engine saw counts, whatever you say.
 
 What the engine could not see is the reason in `complete`, and the record is not used.
-`--accept <kind>` or `--accept "<kind>: <start of the text>"` accepts such a gap, or a fact of the machine that is not to be compared, such as `--accept "host: cpus"`.
-Each record then has the question `{"accepted": "host: cpus"}`, and it holds only for a client that still accepts that.
+`--accept` accepts such a gap, or a fact of the machine that is not to be compared.
+A gap or a fact is written `<kind>: <text>`, and an accept takes it in one of three ways:
+
+- by its kind alone, such as `--accept moved`;
+- by its very text, such as `--accept "host: cpus"`;
+- by a beginning of its text that ends with `*`, such as `--accept "moved: /proc/meminfo: *"` or `--accept "file: /cache/*"`.
+
+No other beginning counts: `--accept "network: 127.0.0.1:5432"` takes neither `network: 127.0.0.1:5432: …` nor `network: 127.0.0.1:54321: …`.
+An accept that takes nothing in a run while a text begins with it is named at the end of the run, on standard error.
+Each record then has the question `{"accepted": "host: cpus"}` with the text that was taken, and it holds only for a client that still accepts that.
 
 Watching costs time, so it is a choice for each run.
 A run without `--watch` still uses the records of watched runs.
@@ -577,6 +587,7 @@ Another mode, owner or access list moves the time.
 One case is not seen: a link on the way that now leads to the same file by another mount, which may only be read.
 `layers` and `stamps` only save time, and can be deleted at any moment.
 `incremental-engine collect` removes the records that nobody used for 30 days, and the objects that nothing names any more.
+Other engines can use the store meanwhile, and it can be killed at any moment: on the way no result holds that did not hold before.
 It also removes `sets` and `loads`, which older engines kept and this one never reads.
 One engine at most works in a project directory at a time; another one ends with an error.
 Several can share a store.

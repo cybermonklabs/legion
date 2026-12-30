@@ -3,8 +3,13 @@
 //! The engine knows no language. A plug-in, which is a program that speaks [`message`], tells it which units of work there
 //! are, runs them, and answers the questions that only the plug-in understands.
 
+/// The commit from which this program was built, with `+dirty` where its tree differed from it, or `unknown` (`build.rs`).
+pub const COMMIT: &str = env!("INCREMENTAL_COMMIT");
+
+pub mod accept;
 pub mod apart;
 pub mod aside;
+pub mod back;
 pub mod clock;
 pub mod decide;
 pub mod drive;
@@ -15,8 +20,10 @@ pub mod foreseen;
 pub mod hidden;
 pub mod host;
 pub mod kit;
+pub mod left;
 pub mod load;
 pub mod makers;
+pub mod memory;
 pub mod message;
 pub mod place;
 pub mod plan;

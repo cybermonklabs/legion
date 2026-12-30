@@ -9,10 +9,12 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read as _, Write};
+use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{Mutex, PoisonError};
+use std::thread::JoinHandle;
 
 /// The version of the toolchain's list of modules that this reads.
 const GRAPH: u32 = 2;
@@ -75,13 +77,25 @@ pub struct Lib {
     pub identity: Value,
     pub identity_flags: Vec<String>,
     pub identity_flags_module: Vec<String>,
+    /// What stands before the name in the values of its modules.
+    #[serde(default)]
+    pub before: Before,
     /// Its native code.
     #[serde(default)]
     pub native: crate::native::Lib,
 }
 
-/// A module that a build could reach.
+/// What stands before the name in the values of a library's modules ([`Module::formed`]).
 #[derive(Clone, Debug, Default, Deserialize)]
+#[allow(missing_docs)]
+pub struct Before {
+    pub source: String,
+    pub source_name: String,
+    pub dynlib: String,
+}
+
+/// A module that a build could reach.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[allow(missing_docs)]
 pub struct Module {
     pub name: String,
@@ -100,6 +114,43 @@ pub struct Module {
     /// The name of its own shared library (`Module.dynlibName`).
     #[serde(default)]
     pub dynlib: String,
+}
+
+impl Module {
+    /// The module with this name in the library at the place `lib`, where Lake forms its values as this does. `lakeside` finds
+    /// that out for each module: it forms them as Lake and as this does (`formed`), so both have to do the same with the texts.
+    fn formed(name: &str, lib: usize, before: &Before) -> Self {
+        let path = name.replace('.', "/");
+        Self {
+            name: name.to_owned(),
+            lib,
+            components: name.split('.').collect(),
+            source: format!("{}{path}.lean", before.source).into(),
+            source_name: format!("{}{path}.lean", before.source_name),
+            clash: None,
+            several: false,
+            dynlib: before.dynlib.clone() + &name.replace('_', "__").replace('.', "_"),
+            path,
+        }
+    }
+
+    /// The modules of these lines (`linesOf` in `lakeside`). A module with an empty line is the next one of `whole`.
+    fn of_lines(lines: &str, whole: Vec<Self>, libs: &[Lib]) -> Option<Vec<Self>> {
+        let mut whole = whole.into_iter();
+        let mut of = |line: &str| {
+            if line.is_empty() {
+                return whole.next();
+            }
+            let (name, lib) = line.split_once('\t')?;
+            let lib = lib.parse().ok()?;
+            Some(Self::formed(name, lib, &libs.get(lib)?.before))
+        };
+        let mut modules = Vec::new();
+        for line in lines.split_inclusive('\n') {
+            modules.push(of(line.strip_suffix('\n')?)?);
+        }
+        whole.next().is_none().then_some(modules)
+    }
 }
 
 /// The names that a library takes for its own modules, whether or not their files are there.
@@ -162,9 +213,13 @@ struct Loaded {
     modules: Vec<Module>,
     #[serde(default)]
     native: Option<crate::native::Tools>,
+    /// The texts that stand behind the line of the reply, each by its name with its size.
+    #[serde(default)]
+    behind: Vec<(String, usize)>,
 }
 
 /// A project as Lake loads it.
+#[derive(Default)]
 #[allow(missing_docs)]
 pub struct Project {
     pub root: PathBuf,
@@ -203,6 +258,7 @@ pub struct Project {
     pub(crate) digests: Digests,
     names: HashMap<String, usize>,
     side: Mutex<Option<Side>>,
+    ending: Mutex<Option<Ending>>,
 }
 
 /// The program `lakeside`, until [`Project::wait_for_lakeside`].
@@ -210,6 +266,13 @@ struct Side {
     child: Child,
     to: Option<ChildStdin>,
     from: BufReader<ChildStdout>,
+}
+
+/// `lakeside` after [`Project::end_lakeside`]: the thread that waits for its end, and a handle of the process itself
+/// (`pidfd_open`), where the kernel gives one. Unlike its number, the handle never names another process.
+struct Ending {
+    thread: JoinHandle<()>,
+    handle: Option<OwnedFd>,
 }
 
 impl Side {
@@ -232,12 +295,19 @@ impl Side {
         serde_json::from_str(&line)
             .map_err(|error| Error::new(format!("lakeside gave no reply that can be read: {error}")))
     }
+
+    /// A text of so many bytes that stands behind the line of a reply.
+    fn text(&mut self, size: usize) -> Result<String> {
+        let mut text = vec![0; size];
+        self.from.read_exact(&mut text).map_err(|_| Error::new("lakeside ended before it answered"))?;
+        String::from_utf8(text).map_err(|_| Error::new("lakeside gave no text that can be read"))
+    }
 }
 
 impl Drop for Side {
     fn drop(&mut self) {
-        // Its input ends, and so does it.
-        self.to = None;
+        // It has answered, or nobody reads any more what it still writes, and then it would never come to its end.
+        let _ = self.child.kill();
         let _ = self.child.wait();
     }
 }
@@ -289,8 +359,24 @@ fn toolchain(file: &Path, sha: &str) -> Result<Vec<OfToolchain>> {
 }
 
 impl Project {
+    /// A project of these modules, for a test.
+    #[cfg(test)]
+    pub(crate) fn of(modules: Vec<Module>) -> Self {
+        let names = modules.iter().enumerate().map(|(at, module)| (module.name.clone(), at)).collect();
+        Self { modules, names, ..Self::default() }
+    }
+
     /// Loads the project at `root` with the program `lakeside`, which may keep files below `cache`.
     pub fn load(program: &Path, root: &Path, cache: &Path) -> Result<Self> {
+        Self::load_as(&json!("short"), program, root, cache)
+    }
+
+    /// The same, where Lake's own values of each module come whole. A check compares the two.
+    pub fn load_whole(program: &Path, root: &Path, cache: &Path) -> Result<Self> {
+        Self::load_as(&Value::Null, program, root, cache)
+    }
+
+    fn load_as(what: &Value, program: &Path, root: &Path, cache: &Path) -> Result<Self> {
         std::fs::create_dir_all(cache).on(cache.display())?;
         let cache = cache.canonicalize().on(cache.display())?;
         let mut command = Command::new(program);
@@ -298,7 +384,19 @@ impl Project {
         let mut child = command.spawn().on(program.display())?;
         let (to, from) = (child.stdin.take(), child.stdout.take().expect("it is a pipe"));
         let mut side = Side { child, to, from: BufReader::with_capacity(1 << 20, from) };
-        let of: Loaded = side.ask(&json!({"load": null}))?;
+        let mut of: Loaded = side.ask(&json!({"load": what}))?;
+        for (name, size) in std::mem::take(&mut of.behind) {
+            let text = side.text(size)?;
+            match name.as_str() {
+                "modules" => {
+                    let whole = std::mem::take(&mut of.modules);
+                    let damaged = || Error::new("lakeside gave no list of modules that can be read");
+                    of.modules = Module::of_lines(&text, whole, &of.libs).ok_or_else(damaged)?;
+                }
+                "toolchain_files" => of.toolchain_files = Some(text),
+                _ => return Err(Error::new(format!("lakeside gave a text that nobody knows: {name}"))),
+            }
+        }
         let names = of.modules.iter().enumerate().map(|(at, module)| (module.name.clone(), at)).collect();
         let toolchain_files = Files::find(&of.sysroot, of.toolchain_files.as_deref(), &cache)?;
         Ok(Self {
@@ -326,19 +424,42 @@ impl Project {
             digests: Digests::default(),
             names,
             side: Mutex::new(Some(side)),
+            ending: Mutex::default(),
         })
     }
 
-    /// Tells `lakeside` to end, which it does beside what comes next. Nothing can be asked of it after that.
+    /// Tells `lakeside` to end, which it does beside what comes next. Nothing can be asked of it after that. A thread of its
+    /// own reads what it still writes and waits for it as soon as it ends. Else this program would have a child that ended
+    /// and that nobody waited for, and the recorder, which buries the orphans of the work (`incremental_observer::mem::bury`),
+    /// would meet that child after each native step and look through each process of the machine to pass it.
     pub fn end_lakeside(&self) {
-        if let Some(side) = &mut *self.side.lock().unwrap_or_else(PoisonError::into_inner) {
-            side.to = None;
-        }
+        let Some(mut side) = self.side.lock().unwrap_or_else(PoisonError::into_inner).take() else { return };
+        side.to = None;
+        let pid = libc::pid_t::try_from(side.child.id()).unwrap_or(0);
+        // SAFETY: a system call with numbers alone.
+        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+        // SAFETY: a descriptor that the call above just gave, and that nothing else owns.
+        let handle = i32::try_from(fd).ok().filter(|fd| *fd >= 0).map(|fd| unsafe { OwnedFd::from_raw_fd(fd) });
+        let thread = std::thread::spawn(move || {
+            let _ = std::io::copy(&mut side.from, &mut std::io::sink());
+            let _ = side.child.wait();
+        });
+        *self.ending.lock().unwrap_or_else(PoisonError::into_inner) = Some(Ending { thread, handle });
     }
 
-    /// Ends `lakeside` and waits for it, so that what it cost counts as this program's.
+    /// Ends `lakeside` and waits for it, so that what it cost counts as this program's. One that still runs is ended, as
+    /// [`Side`] ends one that is dropped.
     pub fn wait_for_lakeside(&self) {
         drop(self.side.lock().unwrap_or_else(PoisonError::into_inner).take());
+        let Some(Ending { thread, handle }) = self.ending.lock().unwrap_or_else(PoisonError::into_inner).take() else {
+            return;
+        };
+        if let Some(handle) = handle.filter(|_| !thread.is_finished()) {
+            let none = std::ptr::null::<libc::siginfo_t>();
+            // SAFETY: the handle is open; after the wait the kernel refuses the signal instead of giving it to another process.
+            unsafe { libc::syscall(libc::SYS_pidfd_send_signal, handle.as_raw_fd(), libc::SIGKILL, none, 0) };
+        }
+        let _ = thread.join();
     }
 
     /// The place of the module with this name in [`Project::modules`].
@@ -395,5 +516,77 @@ impl Project {
             None => Ok(Header { sha256: one.sha256, size: one.size, is_module: one.module, imports: one.imports }),
         };
         Ok(all.headers.into_iter().map(one).collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+
+    /// `yes` says without end what no project is, and does not look at its input.
+    #[test]
+    fn a_program_that_still_writes_after_an_error_holds_nobody_up() {
+        let cache = std::env::temp_dir().join(format!("leanplug-writes-{}", std::process::id()));
+        let (says, end) = channel();
+        let of = cache.clone();
+        std::thread::spawn(move || says.send(Project::load(Path::new("yes"), &of, &of).map(drop)));
+        let end = end.recv_timeout(Duration::from_secs(20)).expect("it ends");
+        assert!(end.unwrap_err().to_string().contains("no reply that can be read"));
+        std::fs::remove_dir_all(&cache).unwrap();
+    }
+
+    #[test]
+    fn a_line_has_the_name_alone_and_an_empty_one_stands_for_a_whole_module() {
+        let before = |source: &str| Before { source: source.into(), source_name: "./".into(), dynlib: "p_".into() };
+        let lib = |source| Lib { before: before(source), ..Lib::default() };
+        let libs = [lib("/p/"), lib("/p/own/")];
+        let whole = |name: &str| Module { name: name.into(), several: true, ..Module::default() };
+        let modules = Module::of_lines("A\t0\n\nA.b_c\t1\n\n", vec![whole("x"), whole("y")], &libs).unwrap();
+        let formed = Module {
+            name: "A.b_c".into(),
+            lib: 1,
+            components: json!(["A", "b_c"]),
+            path: "A/b_c".into(),
+            source: "/p/own/A/b_c.lean".into(),
+            source_name: "./A/b_c.lean".into(),
+            clash: None,
+            several: false,
+            dynlib: "p_A_b__c".into(),
+        };
+        assert_eq!(modules[1..], [whole("x"), formed, whole("y")]);
+        assert_eq!((modules[0].source.to_str(), &*modules[0].dynlib), (Some("/p/A.lean"), "p_A"));
+        assert_eq!(Module::of_lines("", Vec::new(), &libs), Some(Vec::new()));
+        // A list that breaks off, or does not fit the rest of the reply, is none.
+        for lines in ["A\t0\nB\t0", "A\t0", "A\n", "A\t2\n", "A\tx\n", "\n\n", "A\t0\n"] {
+            assert_eq!(Module::of_lines(lines, vec![whole("x")], &libs), None, "{lines:?}");
+        }
+    }
+
+    /// Once it was told to end, `lakeside` is waited for as soon as it ends, not only at the end of the run: else the recorder
+    /// meets a child that ended and that nobody waited for after each native step. A stand-in ends when its input ends.
+    #[test]
+    fn lakeside_is_waited_for_as_soon_as_it_ends() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "cat > /dev/null; echo said"]).stdin(Stdio::piped()).stdout(Stdio::piped());
+        let mut child = command.spawn().unwrap();
+        let pid = child.id();
+        let (to, from) = (child.stdin.take(), BufReader::new(child.stdout.take().unwrap()));
+        let project = Project { side: Mutex::new(Some(Side { child, to, from })), ..Project::of(Vec::new()) };
+        project.end_lakeside();
+        // Of a child that ended and that nobody waited for, the kernel says that it is there; of one that was waited for,
+        // that this process has no such child (`ECHILD`). Of one that runs it says nothing.
+        let is_waited_for = || {
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            let how = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+            unsafe { libc::waitid(libc::P_PID, pid, &raw mut info, how) != 0 }
+        };
+        let by = std::time::Instant::now() + Duration::from_secs(20);
+        while !is_waited_for() && std::time::Instant::now() < by {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(is_waited_for(), "lakeside ended, and nobody waited for it");
+        project.wait_for_lakeside();
     }
 }

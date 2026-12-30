@@ -67,11 +67,12 @@ None of it is about a language (`Settings`):
 - `variables`: the variables that the work is given. No recorder sees which of them were read, so each counts for every
   unit of the process. A variable that the process has and that nobody named here is a gap.
 - `accepted`: the gaps that the client accepts, and the facts of the machine that it does not want compared: by kind
-  (`host`), or by kind and the start of the text (`host: cpus`, `host: /work: how much space`). They do not make a record
-  incomplete, and every record that has one names it. A path that changed during the run and is accepted by its name
-  (`moved: /var/run/state`) is no question any more. With `moved` alone it stays one, with the answer that the work got.
-  `file: <path>`, `link: <path>` and `dir: <path>` take that question out in the same way, also for all below the path. It
-  is written as in the record.
+  (`host`), by the very text (`host: cpus`), or by a beginning of the text that ends with `*` (`host: /work: how much*`).
+  No other beginning counts. They do not make a record incomplete, and every record that has one names it. A path that
+  changed during the run and is accepted by its name (`moved: /var/run/state: *`) is no question any more. With `moved`
+  alone it stays one, with the answer that the work got. `file: <path>`, `link: <path>` and `dir: <path>` take that
+  question out in the same way: that path alone, or with `file: <path>/*` all below it. A path is written as in the record.
+  An accept that took nothing while a text began with it is in `accept::tally()`, and `incremental-observe run` names it.
   Each Go program reads `/proc/self/cgroup`, `/proc/self/mountinfo` and the group's `cpu.max` as it starts. They hold the
   numbers of the container, so without that no record of a Go program holds in another container. For `uname` and
   `hostname` the same is true of another machine. `plug-in` is for a program that only hands out the work (above).
@@ -208,7 +209,40 @@ worker.
 - **macOS has nothing like it.** It has no seccomp and no `ptrace` that can stop a call; its sandbox cannot report what a
   process used, and `DYLD_INSERT_LIBRARIES` is refused for a program that is signed, which every system program is. On
   macOS a plug-in has to vouch for its own records (`observed_by: plug-in`).
+- **Locks by `fcntl` of the program that uses the recorder.** The recorder opens files in the process of that program and closes
+  them again, and with that the kernel drops each `fcntl` lock that the process has on such a file. The engine locks by `flock`,
+  which stays. A program that links the recorder itself loses its `fcntl` locks on files that the work looks at.
 - A thread that rewrites a path in the work's memory between the recorder's read of it and the kernel's would deceive the
   recorder. Nobody has tried that here.
+- **Files on another machine's clock.** The times of a file say whether it changed while the work ran, and a file that changed
+  just now is waited for until the clock of the files has moved on. ext4, XFS, Btrfs, F2FS and tmpfs take their times from the
+  kernel that the recorder runs on. Of any other file system the recorder does not know that. There a file that is younger than
+  50 ms is read at the first look and again at the end, and the record is incomplete where the two are not the same. Two changes
+  right after each other can go unnoticed there if the second one brings back what was there before, or if that clock is
+  more than 50 ms behind.
+- **What a stranger changes and changes back while a unit runs.** A link on the way that led elsewhere for a while, and a file that held
+  something else or was another one for a while, are other ones at the end, by their time, and the record is incomplete also where they
+  say what they said. So it is where a stranger only gave the file another name or other rights meanwhile, and the unit runs again
+  without need.
+  - Goes unnoticed: a directory on the way that was moved away, had another one in its place and was moved back; a name that came to a
+    listed directory and went, or went and came back; and something that was there for a while where the unit found nothing. There the
+    record compares what was found and not when it changed.
+  - Where the unit itself, or another unit of this recorder, gives the file another name or takes one away, its time changes too. If a
+    stranger changes the file and changes it back while such a call is on its way, and sets the time of the last write back as well,
+    that goes unnoticed.
+  - It is no such change where the unit itself, or another unit of this recorder, gives the file another name or takes that name away.
+    Two recorders that run side by side are strangers to each other there.
+- **A write that goes on behind the time of its file.** A file gets its time as a `write` begins. So at the first look at a
+  file of a stranger the recorder asks the kernel, by a lease, whether somebody has it open for writing or mapped so. If so, it
+  reads the file then and again at the end, and the record is incomplete where the two are not the same. For the moment of that
+  question, some microseconds, a stranger who opens the file for writing waits, and one who opens it with `O_NONBLOCK` is refused.
+  - The kernel tells only the owner of a file and who has `CAP_LEASE`, and some file systems have no leases. There a file counts
+    as written to for ten seconds after its time and one more for each 4 MB of it. A single write that takes longer, or one
+    through a map, goes unnoticed.
+  - Who maps a file for writing after the look moves its time with the first change of a page. On `tmpfs`, and on a mount that
+    `virtiofs` or the like brings in, that is not always so, and such a change goes unnoticed.
+  - A writer on another machine that shares the mount is seen only by the time of the file.
+- **A stranger who writes to what a unit wrote.** What a unit wrote itself is no question of it, so nobody waits for the clock
+  there. If a program outside the work changes that file before the unit reads it back, the record does not say so.
 - Where the work mounts something or takes another root (`mount`, `chroot`), a path does not mean to it what it means
   to the recorder, which reads paths from outside. That is a named gap, and the record is incomplete.

@@ -7,7 +7,6 @@
 mod contents;
 mod unchanged;
 
-use incremental::aside;
 use incremental::clock::Clock;
 use incremental::drive::{End, Now, drive, status_from};
 use incremental::engine::Engine;
@@ -23,6 +22,7 @@ use incremental::start::{Pipes, Plain, Start, Started, Watch, recorder};
 use incremental::store::{self, Maker, Store};
 use incremental::world::{self, World};
 use incremental::{Error, Result};
+use incremental::{accept, aside};
 use pyo3::create_exception;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -457,6 +457,56 @@ impl Plugin for Inside {
     }
 }
 
+/// The store of the last run of this process that ran without other stores, for the next run with the same store and plug-in
+/// ([`opened_to_run`]). One run at a time takes it.
+static KEPT: Mutex<Option<StillOpen>> = Mutex::new(None);
+
+/// A store that stays open after its run, with the plug-in and version that it serves.
+struct StillOpen {
+    maker: (String, String),
+    store: Store,
+}
+
+// SAFETY: a store has `Rc` and `RefCell` in it, so two threads may not use it at once, and no `Rc` that points into it may
+// be held elsewhere when another thread takes it. One is kept only after its engine and all that its run gave out were
+// dropped ([`settle`]): then all owners of what is in it are in it, and the mutex gives it to one thread at a time.
+unsafe impl Send for StillOpen {}
+
+/// The store of a run: the one that the last run of this process left ([`KEPT`]), where the path names it now
+/// ([`Store::is_at`]), it is of the same plug-in and version and takes what came since ([`Store::again`]); else one opened
+/// anew, as each run opened it before. A run that takes results from other stores too opens its own anew.
+fn opened_to_run(asked: &Asked) -> Result<Store> {
+    let kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner).take();
+    if let Some(StillOpen { maker, mut store }) = kept
+        && asked.keep_from.is_empty()
+        && store.is_at(&asked.store)
+        && maker == (asked.name.clone(), asked.version.clone())
+        && store.again().is_ok()
+    {
+        profile::note("store_kept_open", 1);
+        return Ok(store);
+    }
+    Store::open_to_run(&asked.store)
+}
+
+/// Gives the store at `dir` to `with`, to be read alone: the one that the last run of this process left ([`KEPT`]), where
+/// `dir` names it now ([`Store::is_at`]), it takes what came since ([`Store::again`]) and it has the records of each version
+/// that are in it, as one opened to be read has them; else one opened to be read ([`Store::open_there`]), as before. None
+/// where no store is there.
+fn with_store_there<T>(dir: &Path, with: impl FnOnce(&Store) -> T) -> Result<Option<T>> {
+    let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+    if kept.as_ref().is_some_and(|one| one.store.is_at(dir)) {
+        if !kept.as_mut().is_some_and(|one| one.store.again().is_ok()) {
+            *kept = None;
+        } else if let Some(one) = kept.as_ref().filter(|one| !one.store.has_waiting()) {
+            profile::note("store_kept_open", 1);
+            return Ok(Some(with(&one.store)));
+        }
+    }
+    drop(kept);
+    Ok(Store::open_there(dir)?.map(|store| with(&store)))
+}
+
 /// All that a call says, as the program gets it from its command line and from the first line of its plug-in.
 struct Asked {
     does_run: bool,
@@ -514,11 +564,14 @@ fn whole(
     host: Py<PyAny>,
     from: Receiver<Result<Said>>,
     clock: Times,
-) -> Result<Vec<Told>> {
+) -> Result<(Vec<Told>, Option<StillOpen>)> {
     let open = Span::new(Class::Open);
+    // What the store stays open for, where it does ([`opened_to_run`])
+    let stays = (asked.does_run && asked.keep_from.is_empty())
+        .then(|| (asked.name.clone(), asked.version.clone()));
     // A look that runs nothing leaves the project as it found it: no store where none is, and no key where none is.
     let (mut store, apart) = if asked.does_run {
-        (Store::open_to_run(&asked.store)?, None)
+        (opened_to_run(&asked)?, None)
     } else {
         Store::open_for_look(&asked.store)?
     };
@@ -650,12 +703,18 @@ fn whole(
     profile::note("questions_to_the_plug_in", engine.counts().asked as u64);
     profile::note("paths_followed", engine.followed() as u64);
     profile::note("paths_looked_at", engine.paths_looked_at() as u64);
-    {
+    let store = {
         let _span = profile::Span::new(profile::Class::Free);
-        drop(engine);
-    }
+        engine.into_store()
+    };
     plugin.end()?;
-    Ok(told)
+    for (one, what) in accept::unfit() {
+        aside::tell(&accept::unfit_line(&one, &what));
+    }
+    let kept = stays
+        .filter(|_| store.stays_open())
+        .map(|maker| StillOpen { maker, store });
+    Ok((told, kept))
 }
 
 /// Settles units, or says what would become of each, with the project's own process as the plug-in: `host.began(sink)` gives
@@ -809,7 +868,7 @@ fn settle(
     if profile::is_on() {
         profile::write(began);
     }
-    let told = told.map_err(|error| match error.early() {
+    let (told, kept) = told.map_err(|error| match error.early() {
         Some(early) => ReadTooEarly::new_err((
             error.to_string(),
             early.unit.clone(),
@@ -818,7 +877,13 @@ fn settle(
         )),
         None => PyRuntimeError::new_err(error.to_string()),
     })?;
-    Ok(pythonize(py, &told)?.unbind())
+    let given = pythonize(py, &told).map(Bound::unbind);
+    // Not before: what the run gave out can hold what is in the store ([`StillOpen`]).
+    drop(told);
+    if let Some(kept) = kept {
+        *KEPT.lock().unwrap_or_else(PoisonError::into_inner) = Some(kept);
+    }
+    Ok(given?)
 }
 
 /// The digests of what a pickle holds and of the places of its code in the source files ([`contents::contents`]).
@@ -936,22 +1001,22 @@ fn collect(py: Python, store: PathBuf, age_s: u64, newest: usize) -> PyResult<(u
 #[pyfunction]
 fn asked(py: Python, store: PathBuf, units: Vec<String>) -> PyResult<HashMap<String, String>> {
     let found = py.detach(|| {
-        let Some(store) = Store::open_there(&store)? else {
-            return Ok(HashMap::new());
-        };
-        let of = |unit: &String| {
-            let record = store.records(unit).first()?;
-            let notes = record.notes.iter().flat_map(|list| list.iter());
-            let questions = notes.map(|note| store.facts.question(*note));
-            let questions: Vec<&Question> = questions
-                .filter(|question| !matches!(question, Question::Own(..)))
-                .collect();
-            serde_json::to_string(&questions).ok()
-        };
-        Ok(units
-            .into_iter()
-            .filter_map(|unit| of(&unit).map(|text| (unit, text)))
-            .collect())
+        let found = with_store_there(&store, |store| {
+            let of = |unit: &String| {
+                let record = store.records(unit).first()?;
+                let notes = record.notes.iter().flat_map(|list| list.iter());
+                let questions = notes.map(|note| store.facts.question(*note));
+                let questions: Vec<&Question> = questions
+                    .filter(|question| !matches!(question, Question::Own(..)))
+                    .collect();
+                serde_json::to_string(&questions).ok()
+            };
+            units
+                .into_iter()
+                .filter_map(|unit| of(&unit).map(|text| (unit, text)))
+                .collect::<HashMap<_, _>>()
+        })?;
+        Ok(found.unwrap_or_default())
     });
     found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))
 }

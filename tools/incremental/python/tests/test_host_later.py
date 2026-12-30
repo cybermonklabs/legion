@@ -85,6 +85,7 @@ def test_a_host_hears_once_what_the_next_run_starts_and_why(tmp_path: pathlib.Pa
     assert [unit for unit, _ in sorted(host.ran, key=lambda one: one[0])] == ["u0", "u1"]
     [[later]] = host.later
     assert later["unit"] == "u0" and "u1 changed r/x while it ran" in str(later["why"])
+    assert later["news"] == {"kind": "why"}, "the reason itself says what changed, and when"
 
     again = Tells()
     again.is_alone = True
