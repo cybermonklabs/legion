@@ -1189,10 +1189,12 @@ What each part is for:
 - **`nats_nkey_seed_file`** and **`nats_daemon_nkey_seed_file`** (optional) are the NATS nkey user
   seeds for the agents and for the daemon's own connection, each in a file only its owner can read.
 - **`consumer_names`** (optional) is how the daemon names its durable consumers,
-  `legion-go-<project>-dispatch`, `-wake`, `-kept`, the five more that `scoped_nats_intake` opens
-  (`-project`, `-project-access`, `-private-dispatch`, `-private-project` and `-private-wake`)
+  `legion-go-<project>-dispatch`, `-wake`, `-kept`, the four more that `scoped_nats_intake` opens
+  (`-project`, `-project-access`, `-private-dispatch` and `-private-project`)
   and the hand-off consumer `legion-go-<token>-answers`, where `<token>` is the project's letters
   and digits in lower case.
+  The two readers of the project's own wakes, `-wake-project` and `-private-wake`, keep their names
+  whatever this key says.
   `fixed` (the default) keeps those names.
   `fresh` makes a new name at each creation, `<logical>~<id>`, which the daemon's `intake_consumers` table selects.
   An absent key or one with no value (null) uses the default. The loader refuses an empty string or any other value.
@@ -1208,7 +1210,8 @@ What each part is for:
   Mount the token for the broker's `BROKER_NATS_K8S_AUDIENCE`, for at most 3600 seconds, and list
   the daemon's account under a `daemon/-/*` entry of the broker's `BROKER_NATS_SERVICES`, or under
   `daemon/-/-` with `scoped_nats_intake: true`.
-  A scoped daemon reads public Dispatch events, the shared wake and the notices Envoy stores for it.
+  A scoped daemon reads public Dispatch events, the shared wake, its project's own public wake and
+  the notices Envoy stores for it.
   It reads private intake only for its account's exchange projects.
   The scoped grant lets the daemon delete neither reader of its own project's wakes,
   `legion-go-<project>-wake-project` for the public subject and `-private-wake` for the private one.
@@ -1963,6 +1966,8 @@ Closing the terminal leaves the project without one, and the daemon logs
   consumer legion-go-WIDGETS-dispatch: 0 waiting
   consumer legion-go-WIDGETS-wake: 0 waiting
   consumer legion-go-WIDGETS-kept: 0 waiting
+  consumer legion-go-WIDGETS-private-wake: 0 waiting
+  consumer legion-go-WIDGETS-wake-project: 0 waiting
   intake give-ups legion-go-WIDGETS-dispatch: 1 open, newest seq 48213
   intake give-up 412 legion-go-WIDGETS-dispatch notifications.dispatch.issue.WIDGETS-14.issue.updated seq 48213 gave up 2026-10-03T08:55:02Z after 1 deliveries (undecodable): Envoy envelope payload is not JSON
   ```
@@ -2227,12 +2232,15 @@ Closing the terminal leaves the project without one, and the daemon logs
 
   The `consumer` lines are the lag of the daemon's durable consumers on the
   `ENVOY_NOTIFICATIONS` stream: `legion-go-<project>-dispatch` (Dispatch's issue events),
-  `legion-go-<project>-wake` (the Envoy listener's wake reports) and `legion-go-<project>-kept`
-  (the notices Envoy stores for the project's daemon on `notifications.envoy.kept.daemon.<project>.>`).
+  `legion-go-<project>-wake` (the Envoy listener's wake reports for every project),
+  `legion-go-<project>-kept`
+  (the notices Envoy stores for the project's daemon on `notifications.envoy.kept.daemon.<project>.>`),
+  and `legion-go-<project>-private-wake` and `legion-go-<project>-wake-project` (the wake reports on
+  the project's own private and public wake subjects).
   [Envoy](/legion/dispatch/envoy/#notices-of-a-role-message-envoy-did-not-deliver) says what the
   notices carry and what the daemon does with each.
-  With `scoped_nats_intake` there is a line for each of the five more consumers the daemon opens
-  (`-project`, `-project-access`, `-private-dispatch`, `-private-project` and `-private-wake`).
+  With `scoped_nats_intake` there is a line for each of the four more consumers the daemon opens
+  (`-project`, `-project-access`, `-private-dispatch` and `-private-project`).
   Each line counts waiting messages, including messages delivered and awaiting acknowledgement,
   messages awaiting delivery and events the daemon will acknowledge without acting on.
   It also gives the age of the oldest waiting message (`oldest unknown` when that message is not known).

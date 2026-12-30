@@ -1,0 +1,20 @@
+kind: Changed
+body: |-
+  Each daemon opens two more durable consumers at every start, whatever its project's privacy, `scoped_nats_intake` and `consumer_names`: `legion-go-<project>-wake-project` on the project's public wake subject, `notifications.legion.<token>.wake`, and `legion-go-<project>-private-wake` on its private one, `private.<project>.notifications.legion.wake`. A stopped agent now also wakes when its wake is stored on its project's own subject alone. Both keep these names under `consumer_names: fresh`, and `legion state` lists both.
+
+  **Order of the update:** these two consumers put no order on the broker and the daemon. A daemon under a `daemon/-/-` entry of the broker starts only where the broker grants it `legion-go-<project>-wake-project`, and every Envoy release that takes such an entry does. The same daemon also opens `legion-go-<project>-kept`, whose entry in this changelog (INFRA-8537) says to move the broker first.
+
+  A new or lost consumer of these two starts at the beginning of its subject. Before, `-private-wake` started at the shared wake consumer's floor when it was new, and at the last wake that the daemon applied when it was lost, so a wake that waited for its retry could be lost with it. A wake that stands on two subjects still acts once.
+
+  A give-up of a wake that `legion intake discard` closed stays closed: the daemon applies no copy of that wake on any of its wake subjects. `legion intake replay` with the id of any copy's give-up still applies it. A replay of a consumer's give-ups skips a wake of which another copy was discarded: it closes that give-up as discarded and answers the new outcome `discarded` (daemon API contract entry `20261230152023_replay-follows-discard`). An earlier plugin is answered `no fact` in its place.
+
+  The second copy of a wake writes no `an intake fact was delivered again and dropped as already applied`, and asks for no second reload of its issue.
+
+  An agent wake for a session that the daemon does not know is acknowledged but no longer marked as processed, as a followed-topic wake already was, so that the daemon of another project on the same database can still apply it.
+
+  Before it takes the project's lock, the daemon reads whether a wake was applied or discarded and, for an agent or followed-topic wake, whether it knows the session. A wake that leaves it nothing to do takes no lock, so old wakes that are read again hold up no other event, and neither do the wakes of other projects' sessions on the shared subject. A new wake on the same subject still waits until its reader has passed the old ones. With PostgreSQL on a disk, that took 1 min 17 s behind 20,000 old wakes, and 1 min 39 s where the daemon knew none of their sessions. The time grows with the round trip to the database.
+
+  Under `consumer_names: fresh` an earlier release read `-private-wake` through a consumer named `legion-go-<project>-private-wake~<id>`. No daemon reads that one any more, and nothing ends it. It holds back no message. An operator deletes it with the operator's login, which may delete a consumer only while a writer hold stands.
+time: 2026-12-30T15:00:00Z
+custom:
+  Issue: INFRA-9626

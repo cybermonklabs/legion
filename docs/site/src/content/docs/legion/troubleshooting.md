@@ -2551,7 +2551,9 @@ stream sequence (`--consumer` with `--through-seq`, or `consumer` with `throughS
    The controller reads the counts in `read_state`'s summary, as
    `intake give-ups <consumer> open <n> newest seq <seq>`, and the record ids in the notice.
 2. **Find the cause in the last error.** An issue event uses `notifications.dispatch.issue.<KEY>.…`.
-   A wake report uses `notifications.legion.wake`.
+   A wake report uses `notifications.legion.wake`, which every project shares, or a subject of its
+   own project: `notifications.legion.<token>.wake`, where `<token>` is the project's letters and
+   digits in lower case, or the private `private.<PROJECT>.notifications.legion.wake`.
    A notice about a message to a role uses `notifications.envoy.kept.daemon.<PROJECT>.<role>`.
    To decode that notice, the daemon needs its `Nats-Msg-Id` header and a role-lane exception
    as a JSON object with fields of the expected types.
@@ -2574,8 +2576,12 @@ stream sequence (`--consumer` with `--through-seq`, or `consumer` with `throughS
    legion intake replay --config legion.yaml --operator-token-file operator-token --consumer legion-go-WIDGETS-dispatch --through-seq 48213
    ```
 
-   Read the outcome of each record. Outcomes of `applied`, `already applied` and `no fact` close
-   the record. A Dispatch event that Dispatch does not store is one example of `no fact`.
+   Read the outcome of each record. Outcomes of `applied`, `already applied`, `no fact` and
+   `discarded` close the record. A Dispatch event that Dispatch does not store is one example of
+   `no fact`.
+   A replay of a consumer's records skips a wake report of which somebody discarded another copy: it
+   closes the record as `discarded`, with a reason that names the discarded give-up.
+   A replay by the id of either record applies the wake.
    `failed` leaves the record open with its error. A replay from the retired GitHub consumer
    fails with an unsupported durable subject.
    One call takes at most 100 records, the lowest stream sequences first, and `remaining` counts
@@ -2586,8 +2592,9 @@ stream sequence (`--consumer` with `--through-seq`, or `consumer` with `throughS
 5. **Discard a message that can never apply**, with the reason: most often a payload that does
    not decode, which its producer should not have published. A discard applies nothing. Its record
    stays, with the time, who discarded it (`operator`, or `controller session <id>`) and the
-   reason, so a replay by its id undoes a wrong discard. A discard of a consumer's records passes
-   over a record that a running replay holds.
+   reason, so a replay by its id undoes a wrong discard. A discard of a wake report holds for its
+   copies on the other wake subjects too, until a replay by the id of one of its records. A discard of
+   a consumer's records passes over a record that a running replay holds.
 
    ```sh
    legion intake discard --config legion.yaml --operator-token-file operator-token --give-up 412 --reason 'the payload is not JSON, so no release can apply it'
@@ -2738,8 +2745,11 @@ A person can end the repeated line with an edit or move that writes the issue's 
   ([Intake events wait](#intake-events-wait)); a
   second delivery of an event that had already applied writes `an intake fact was delivered again
   and dropped as already applied` ([a handling that outlives its window](#a-handling-that-outlives-its-window)).
-  The Dispatch consumer can hold a status change, the wake consumer a wake report and the kept
-  consumer a notice of an unread role message.
+  The Dispatch consumer can hold a status change, each of the three wake consumers a wake report and
+  the kept consumer a notice of an unread role message.
+  A new or lost consumer of the project's own wakes (`legion-go-<project>-wake-project` or
+  `-private-wake`) reads its subject from the beginning, so the line that it is behind its stream is
+  no fault while it passes old wakes. In a measurement that took 4 to 5 s for each 1,000 wakes.
   `legion state` shows the count, the age of the oldest waiting message and whether the consumer
   has stalled ([Intake events wait](#intake-events-wait)).
 - **`admission: pass`** (an info line with `fact`, `owed`, `began`, `duration`, `paid`, `reads`, `paused`, `admitted` and `released`).
@@ -2919,17 +2929,18 @@ A person can end the repeated line with an edit or move that writes the issue's 
   `delivered` is the count the record kept. A `delivered` above 1 on a line with no `replay` is a
   JetStream redelivery of the same message. A `delivered` of 1 is a second reading of one fact.
   For example, the listener can publish a review or comment on each of its mention topics under
-  one dedupe key. A durable consumer created again at the last message it applied also reads that
-  message once more (see `intake: a missing durable consumer is created at the last message it
+  one dedupe key. The second copy of a wake report writes no line, since the listener stores each
+  report on more than one subject. A durable consumer created again at the last message it applied
+  also reads that message once more (see `intake: a missing durable consumer is created at the last message it
   applied` below).
   A stored role notice is a duplicate when the daemon has already applied its `Nats-Msg-Id`.
   [Notice identifiers](/legion/dispatch/envoy/#notices-of-a-role-message-envoy-did-not-deliver)
   A `delivered` of 0 is no reading of a drop at all: the daemon's read of the message's
   metadata failed, so the line carries five fields, with an empty `consumer` and no sequences.
   The line asks nothing of an operator on its own. Two numbers are read from these lines. Their
-  total is this consumer's share of what `ApplyFact`'s order costs: every copy dropped here
-  took the fact lock before the deduplication found it applied, whichever reading it is, and
-  `ApplyFact`'s other callers drop duplicates the same way and write no line, so the total is
+  total is this consumer's share of what `ApplyFact`'s order costs: every copy dropped here but a
+  wake report's took the fact lock before the deduplication found it applied, whichever reading it
+  is, and `ApplyFact`'s other callers drop duplicates the same way and write no line, so the total is
   the intake consumer's part of what decides whether `processed_events` should be read before
   the lock. The lines whose `delivered` is above 1 and that carry no `replay` are the rate at which
   JetStream delivers again a fact this consumer had already applied. The daemon writes a line only
@@ -2989,13 +3000,17 @@ A person can end the repeated line with an edit or move that writes the issue's 
   its Dispatch consumer again, which repairs the issues' state. A wake report or a stored notice
   among those messages stays lost. A
   consumer the daemon has no applied message recorded for starts at the next message instead, with
-  no line. On fresh names (`consumer_names: fresh`) a missing consumer is made again under a
+  no line. The two readers of the project's own wakes, `legion-go-<project>-wake-project` and
+  `-private-wake`, start at the beginning of their subject instead, with no line: the daemon takes
+  the wakes it applied and those somebody discarded as duplicates.
+  On fresh names (`consumer_names: fresh`) every other missing consumer is made again under a
   new name at the start its `intake_consumers` row proves, never by time, with no line.
 - **`intake: a durable consumer's physical name could not be settled`** (an error line with
   `consumer`, `physical`, `op` and `error`). The daemon runs with `consumer_names: fresh`, so
-  each of its durable consumers, including `legion-go-<project>-dispatch`, `-wake`, `-kept`, the
-  five more that `scoped_nats_intake` opens (`-project`, `-project-access`, `-private-dispatch`,
-  `-private-project` and `-private-wake`) and the hand-off consumer `legion-go-<token>-answers` (`consumer`), is a physical consumer of its own at each creation,
+  each of its durable consumers but the two readers of the project's own wakes, that is
+  `legion-go-<project>-dispatch`, `-wake`, `-kept`, the
+  four more that `scoped_nats_intake` opens (`-project`, `-project-access`, `-private-dispatch` and
+  `-private-project`) and the hand-off consumer `legion-go-<token>-answers` (`consumer`), is a physical consumer of its own at each creation,
   `<logical>~<id>` (`physical`, empty when none was read), which the logical name's row of the
   daemon's `intake_consumers` table selects. One step of settling that name failed (`op`): `select`
   refuses before anything is made, `create` and `missing_current` are a create, `recover` settles a
