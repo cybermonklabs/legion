@@ -91,7 +91,7 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	}
 	next := newLayout(blocks)
 	keptCells := l.keptSpanCells(runs)
-	next.spanCells, next.footnotes = keptCells, footnotes
+	next.footnotes = footnotes
 	keptLabels := change.labelsKept && blocksKeepTheirIndexes(runs)
 	if keptLabels {
 		next.labels = l.labels
@@ -187,7 +187,7 @@ func (l *Layout) readChange(runs []BlockRun, read func(int) (*Node, error)) (spl
 	}
 	if !change.labelsKept {
 		change.labels = l.spliceLabels(runs, change.touched)
-		if !sameLabels(l.FootnoteLabels(), change.labels) {
+		if !sameLabels(l.footnoteLabels(), change.labels) {
 			return spliceChange{}, false
 		}
 	}
