@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -282,6 +283,31 @@ func TestAMemberThatIsStillStartingDoesNotEmptyAMailbox(t *testing.T) {
 	member.Answers(nil)
 	if got, err := store.Subjects(testwait.Context(t), box); err != nil || len(got) != 1 {
 		t.Errorf("the leader's list after it: %v, %v", got, err)
+	}
+}
+
+func TestAnAnswerOfAnotherCopyDoesNotEmptyAMailbox(t *testing.T) {
+	t.Parallel()
+	const stream, box, copied = "FOLLOWED", "followed.ACME.reviewer", "test.another-copy"
+	_, url := testnats.Start(t)
+	conn := connect(t, url)
+	testnats.CreateStreamOn(t, conn, streamConfig(stream, "followed.", 1))
+	relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.INFO."+stream)
+	store := jsstore.New(connect(t, relay.URL()), stream)
+	if err := store.Put(testwait.Context(t), box+".1", nil, []byte("mail")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Subscribe(copied, func(m *nats.Msg) {
+		_ = m.Respond([]byte(`{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":"` + stream + `","num_replicas":3},"state":{},"cluster":{"leader":"other","leader_since":"2026-01-01T00:00:00Z","replicas":[{"name":"other","current":true}]}}`))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	relay.Misdirect(0, math.MaxInt, copied)
+	if got, err := store.Subjects(testwait.Context(t), box); !errors.Is(err, rolemailbox.ErrTryAgain) || !strings.Contains(err.Error(), "does not lead") {
+		t.Errorf("list the mailbox: %v, %v; want an error that says that the leader did not answer", got, err)
 	}
 }
 
