@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 )
 
-func anyConversation(seed uint64, turns, steps int) []string {
+func anyConversation(seed uint64, turns, steps, output int) []string {
 	random := rand.New(rand.NewPCG(seed, 0))
 	var lines []string
 	words := func(letters int) string {
@@ -42,7 +42,7 @@ func anyConversation(seed uint64, turns, steps int) []string {
 				add(said(message, words(1000)))
 			case 5, 6, 7:
 				call := id("c")
-				add(asked(call), printed(call, words(8000)), ends(call))
+				add(asked(call), printed(call, strings.Repeat("y", output)+words(8000-output)), ends(call))
 				ended = append(ended, call)
 			case 8:
 				open = append(open, id("o"))
@@ -82,7 +82,7 @@ func TestAnyConversationIsTheSameLiveAfterAReloadAndInParts(t *testing.T) {
 			viewer := watch(t, source)
 			live := newScreen(t).apply(viewer.replay().Frames)
 			view := source.view(dispatchSession)
-			for i, line := range append(anyConversation(seed, 3, 60), person("last", "Good.")) {
+			for i, line := range append(anyConversation(seed, 3, 60, 0), person("last", "Good.")) {
 				if seed%2 == 1 && i < 100 {
 					l.load(line)
 				} else {
@@ -109,7 +109,8 @@ func TestAReadingKeepsNoMoreThanItsPageNeeds(t *testing.T) {
 	t.Parallel()
 	l := startLauncher(t)
 	l.partBytes = 50_000
-	lines := anyConversation(1, 2, 250)
+	lines := anyConversation(1, 2, 400, 6000)
+	lines = lines[:len(lines)-1]
 	l.say(programSession, lines...)
 	source := newSource(t, l, agentstream.NewMemory())
 	source.rows = 10
@@ -118,7 +119,7 @@ func TestAReadingKeepsNoMoreThanItsPageNeeds(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = c.conn.Close() }()
-	kept := func(at place) (records, size int) {
+	kept := func(at place) (records, size, beside int) {
 		f, _, err := source.read(t.Context(), c, c.wanted(at), contracts.AgentStreamHistoryBytes)
 		if err != nil {
 			t.Fatalf("%+v: %v", at, err)
@@ -129,23 +130,37 @@ func TestAReadingKeepsNoMoreThanItsPageNeeds(t *testing.T) {
 		for _, r := range f.events {
 			size += r.size
 		}
+		onPage := map[*call]bool{}
+		for _, r := range f.records() {
+			onPage[r.call] = true
+			if r.row != nil {
+				for _, p := range r.row.parts {
+					onPage[p.call] = true
+				}
+			}
+		}
 		for _, calls := range [][]*call{f.done, slices.Collect(maps.Values(f.calls))} {
 			for _, c := range calls {
 				size += len(c.output) + c.streamed.text.Len() + len(c.args) + len(c.title)
+				if c.ended != 0 && !onPage[c] {
+					beside += len(c.output) + c.streamed.text.Len()
+				}
 			}
 		}
-		return len(f.rows) + len(f.done), size
+		return len(f.rows) + len(f.done), size, beside
 	}
 	places := []place{{line: 0, offset: 1_000_000}, {line: 1, to: c.newest()}, {line: 1, to: c.newest(), offset: 1_000_000}}
 	for line := 100; line < len(lines); line += 150 {
-		end := line + slices.IndexFunc(lines[line:], func(update string) bool { return strings.Contains(update, "turn_complete") })
-		places = append(places, place{line: int64(line), to: int64(end) + 1})
+		places = append(places, place{line: int64(line), to: c.newest()})
+		if end := slices.IndexFunc(lines[line:], func(update string) bool { return strings.Contains(update, "turn_complete") }); end >= 0 {
+			places = append(places, place{line: int64(line), to: int64(line + end)}, place{line: int64(line), to: int64(line+end) + 1})
+		}
 	}
 	for _, at := range places {
 		at.log, at.picture = l.log, noPicture
-		records, size := kept(at)
-		if records > 2*source.rows+50 || size > 512<<10+2*source.rows*contracts.AgentStreamToolChars {
-			t.Errorf("a reading for the rows before line %d of a turn that ends at %d, with %d given, keeps %d records and %d bytes", at.line, at.to, at.offset, records, size)
+		records, size, beside := kept(at)
+		if records > 2*source.rows+50 || size > 512<<10+records*8000 || beside > 512<<10 {
+			t.Errorf("a reading for the rows before line %d of a turn that ends at %d, with %d given, keeps %d records and %d bytes, %d of them of calls beside the page", at.line, at.to, at.offset, records, size, beside)
 		}
 	}
 }

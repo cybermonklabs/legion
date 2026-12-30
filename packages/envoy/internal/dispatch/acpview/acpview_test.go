@@ -422,7 +422,7 @@ func TestPictures(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !agentstream.ValidHistoryPage(frame, dispatchSession) || len(frame) > contracts.AgentStreamHistoryBytes {
+		if !agentstream.ValidHistoryPage(frame, dispatchSession) || len(frame) > 512<<10 {
 			t.Fatalf("a piece of %d bytes that Dispatch or the page refuses", len(frame))
 		}
 		var piece struct {
@@ -651,7 +651,7 @@ func TestAPageStaysWithinDispatchsLimits(t *testing.T) {
 	for _, frame := range replay.Frames {
 		size += len(frame) + 1
 	}
-	if size > contracts.AgentStreamHistoryBytes {
+	if size > 512<<10 {
 		t.Errorf("a replay with %d bytes of rows", size)
 	}
 	if replay.Earlier == nil {
