@@ -166,6 +166,7 @@ async function sessionWhoseAnswersAreHeld(
       );
       serving = url;
       asPerson = harness.signedInAt(url);
+      await phase("the older build's stop", () => older.stop());
     },
     answersGet(next: () => ProxyVerdict): void {
       verdict = next;
