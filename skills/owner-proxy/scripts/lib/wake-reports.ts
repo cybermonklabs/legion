@@ -70,6 +70,7 @@ export function* pendingReports(records: readonly WakeEntry[]) {
 
 export async function retryWakeReports(state: WakeState): Promise<void> {
   for (const { failure, previous, retryOf } of pendingReports(state.records)) {
+    if (failure.key?.startsWith("monitoring:")) continue;
     await sendWakeReport(state, failure, previous, retryOf);
   }
 }

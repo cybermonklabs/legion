@@ -7,7 +7,7 @@ Use this reference in the parent session when it receives `owner-proxy wake <RFC
 2. **Start on the owner's message.** Claim `owner-proxy-<owner.github>` with `envoy_role_set` if the session launcher did not claim it. Run `bun "$SKILL_DIR/scripts/owner-proxy.ts" start --config <path>` and reply with the status. Keep the role across ordinary wakes and status requests.
    Startup publishes the alert route before sending the first heartbeat.
    After intake accepts the heartbeat, the proxy writes the start marker and asks the alert sink to clear deliberate-stop downtime.
-   A later wake retries an unfinished start.
+   Ordinary active wakes send the current clear request again after a successful heartbeat. The sink checks the latest lifecycle marker before applying the request.
 
 3. **Read one wake.** Run `bun "$SKILL_DIR/scripts/owner-proxy.ts" wake --config <path>`.
    The standing deployment sends this wake every five minutes.

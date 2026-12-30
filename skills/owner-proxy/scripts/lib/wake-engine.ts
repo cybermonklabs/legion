@@ -49,7 +49,7 @@ export async function runWake(runtime: WakeRuntime): Promise<WakeResult> {
     delivery &&
     source?.readGitHubEvent?.(delivery).then(
       (item) => ({ item, at: (runtime.clock?.() ?? runtime.now).toISOString() }),
-      (error: unknown) => ({ error })
+      (error: unknown) => ({ error, at: (runtime.clock?.() ?? runtime.now).toISOString() })
     );
   await retryWakeReports(state);
   await runtime.reportActiveGrants?.(state);
@@ -59,18 +59,20 @@ export async function runWake(runtime: WakeRuntime): Promise<WakeResult> {
   let fullSources: string[] = [];
   if (delivery) {
     if (source && review) {
+      const observed = await review;
+      const path = `github_event:${delivery.repository.toLowerCase()}#${delivery.number}` as const;
       try {
-        const observed = await review;
         if ("error" in observed) throw observed.error;
         if (observed.item)
           await state.discover(source, observed.item, "event", undefined, observed.at);
+        state.sourceFailures.recordRead(source.kind, path, observed.at);
       } catch (error) {
-        await state.report({
-          kind: source.kind,
-          type: "source_unreadable",
-          message: `The review event for ${delivery.repository}#${delivery.number} could not be read: ${String(error)}`,
+        state.sourceFailures.recordRead(source.kind, path, observed.at, {
+          cause: String(error),
+          read: `The review event for ${delivery.repository}#${delivery.number}`,
         });
       }
+      await state.sourceFailures.flush(state);
     }
   } else if (reads) {
     reads.startDeferredReads();
@@ -83,6 +85,7 @@ export async function runWake(runtime: WakeRuntime): Promise<WakeResult> {
   await applyOwnerHolds(state, remainsWithOwner);
   const eligibleOverdue = delivery ? new Set<string>() : await runtime.overdueWork?.(state);
   const work = await listWork(state, eligibleOverdue, remainsWithOwner);
+  await state.sourceFailures.flush(state);
   await reportDeadlines(state, [...work.work, ...work.in_flight]);
   const wake = await state.append({
     kind: "proxy",
@@ -90,6 +93,7 @@ export async function runWake(runtime: WakeRuntime): Promise<WakeResult> {
     cursor,
     sources,
     ...(state.sourceFailures.eventRead && { dispatch_event_read: state.sourceFailures.eventRead }),
+    ...state.sourceFailures.wakeFields(),
     ...work,
     full: fullSources.length > 0,
     full_sources: fullSources,

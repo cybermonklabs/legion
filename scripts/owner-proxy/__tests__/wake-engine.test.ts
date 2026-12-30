@@ -187,6 +187,86 @@ describe("one owner-proxy wake", () => {
     expect(run.records.find((record) => record.type === "found")?.found_by).toBe("event");
   });
 
+  test("coalesces direct review failures per pull request and starts a new condition after recovery", async () => {
+    const delivery = { repository: "example/release", number: 7, at, action: "review_requested" };
+    let error: string | undefined = "Review read refused";
+    let completedAt = at;
+    const options: Parameters<typeof fixture>[0] = {
+      githubDelivery: delivery,
+      clock: () => new Date(completedAt),
+      source: {
+        kind: "code_owner_reviews",
+        async readGitHubEvent(event) {
+          if (
+            event.repository.toLowerCase() === delivery.repository &&
+            event.number === delivery.number &&
+            error
+          )
+            throw new Error(error);
+          return null;
+        },
+      },
+      sendReport: async (_report, previous) =>
+        previous || completedAt !== "2026-12-29T10:01:00.250Z"
+          ? { ownerDelivered: true, errors: [], pending: [] }
+          : { ownerDelivered: false, errors: ["Fixture refused delivery"], pending: ["owner"] },
+    };
+    const run = fixture(options);
+    const wake = (minute: number) => {
+      const now = Date.parse(at) + minute * 60_000;
+      completedAt = new Date(now + 250).toISOString();
+      return run.execute(new Date(now).toISOString());
+    };
+
+    const initial = await wake(1);
+    options.githubDelivery = { ...delivery, number: 8 };
+    const otherPull = await wake(2);
+    options.githubDelivery = { ...delivery, repository: "example/another" };
+    const otherRepository = await wake(3);
+    options.githubDelivery = { ...delivery, repository: "Example/Release", action: "synchronize" };
+    error = "Review timed out instead";
+    const repeated = await wake(4);
+    options.githubDelivery = undefined;
+    const unobserved = await wake(5);
+    options.githubDelivery = delivery;
+    const stillFailing = await wake(6);
+    error = undefined;
+    const recovered = await wake(7);
+    error = "Review read refused";
+    const renewed = await wake(8);
+
+    expect(
+      [
+        initial,
+        otherPull,
+        otherRepository,
+        repeated,
+        unobserved,
+        stillFailing,
+        recovered,
+        renewed,
+      ].map(({ reports }) => reports.map(({ type }) => type))
+    ).toEqual([
+      ["source_unreadable"],
+      ["source_unreadable"],
+      [],
+      ["source_unreadable_twice"],
+      [],
+      [],
+      [],
+      ["source_unreadable"],
+    ]);
+    const firstFailure = initial.reports[0];
+    const firstAttempt = run.records.find(({ type }) => type === "report");
+    expect(firstFailure).toMatchObject({ at: "2026-12-29T10:01:00.250Z", key: expect.any(String) });
+    expect(otherPull.reports[0]).toEqual(firstFailure);
+    expect(
+      run.records.find(({ report_retry_of }) => report_retry_of === firstAttempt?.id)
+    ).toMatchObject({ attempted_key: firstFailure?.key, owner_delivered: true });
+    expect(repeated.reports[0]?.message).toContain("Review timed out instead");
+    expect(renewed.reports[0]?.key).not.toBe(firstFailure?.key);
+  });
+
   test("hands off only overdue items that the follow-through preflight found pending", async () => {
     const run = fixture({
       records: [
@@ -338,6 +418,63 @@ describe("one owner-proxy wake", () => {
       expect(run.records.some(({ type }) => type === "slot_free")).toBe(allowed);
     }
   );
+
+  test("coalesces queue scope failures per kind until all attempted reads succeed", async () => {
+    let failedItem: string | undefined = second.item;
+    let enabled = true;
+    const checked: string[] = [];
+    const run = fixture({
+      records: [
+        ...fakeRecords,
+        { ...first, type: "found", id: "first", kind: "questions", at },
+        { ...second, type: "found", id: "second", kind: "questions", at },
+      ],
+      waiting: [{ ok: false, error: "Waiting read unavailable" }],
+      source: {
+        mode: () => (enabled ? "shadow" : "off"),
+        async allowsWork(item) {
+          checked.push(item);
+          if (item === failedItem) throw new Error(`Scope unavailable for ${item}`);
+          return false;
+        },
+      },
+    });
+    const wake = (minute: number) =>
+      run.execute(new Date(Date.parse(at) + minute * 60_000).toISOString());
+
+    const initial = await wake(1);
+    enabled = false;
+    const unobserved = await wake(2);
+    enabled = true;
+    failedItem = first.item;
+    const repeated = await wake(3);
+    expect(checked).toEqual([first.item, second.item, first.item]);
+    failedItem = second.item;
+    const stillFailing = await wake(4);
+    failedItem = undefined;
+    const recovered = await wake(5);
+    failedItem = first.item;
+    const renewed = await wake(6);
+
+    expect(
+      [initial, unobserved, repeated, stillFailing, recovered, renewed].map(({ reports }) =>
+        reports.map(({ type }) => type)
+      )
+    ).toEqual([
+      ["source_unreadable", "source_unreadable"],
+      [],
+      ["source_unreadable_twice"],
+      [],
+      [],
+      ["source_unreadable"],
+    ]);
+    expect(initial.reports.map(({ message }) => message)).toEqual([
+      expect.stringContaining("Waiting read unavailable"),
+      expect.stringContaining(second.item),
+    ]);
+    expect(repeated.reports[0]?.message).toContain(first.item);
+    expect(renewed.reports[0]?.key).not.toBe(initial.reports[1]?.key);
+  });
 
   test("a GitHub item discovered under a new binding gets fresh work", async () => {
     const item = {

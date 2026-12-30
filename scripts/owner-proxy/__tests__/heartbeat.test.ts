@@ -329,9 +329,50 @@ test("the CLI resumes a start after intake and publication fail across all-kinds
   const beforeReceipt = trace().length;
   expect(run("wake").exit).toBe(0);
   expect(run("wake").exit).toBe(0);
-  expect(trace().slice(beforeReceipt)).toEqual(["heartbeat:0", published, "heartbeat:0"]);
+  expect(trace().slice(beforeReceipt)).toEqual([
+    "heartbeat:0",
+    published,
+    "heartbeat:0",
+    published,
+  ]);
   expect(sourceReads()).toEqual(reads);
 }, 30_000);
+
+test("an ordinary wake republishes an accepted clear request that the sink never applied", () => {
+  using fixture = createHeartbeatFixture();
+  const { run, markers, trace } = fixture;
+  const accepted = run("start");
+  expect(accepted.exit).toBe(0);
+  const startMarkers = markers();
+  const clear = trace().at(-1) ?? "";
+  expect(clear).toMatch(/^publish:start:/);
+
+  // The first publish returns a message ID but nobody applies it. The next
+  // wake must put the same proven request back on the sink's subscription.
+  const beforeWake = trace().length;
+  expect(run("wake").exit).toBe(0);
+  expect(trace().slice(beforeWake)).toEqual(["heartbeat:0", clear]);
+  expect(markers()).toEqual(startMarkers);
+});
+
+test.each([
+  { type: "heartbeat_failed", options: { intakeStatus: 1 } },
+  { type: "downtime_failed", options: { markerReadFail: true } },
+])("ordinary wakes report one $type per failure streak", ({ type, options }) => {
+  using fixture = createHeartbeatFixture();
+  const { run, config, saveConfig, comments } = fixture;
+  config.kinds.questions = "off";
+  saveConfig();
+  expect(run("start").exit).toBe(0);
+  const reports = () => comments().split(`Owner proxy reported ${type} at `).length - 1;
+  expect(reports()).toBe(0);
+  for (let wake = 0; wake < 3; wake++) expect(run("wake", options).exit).toBe(0);
+  expect(reports()).toBe(1);
+  expect(run("wake").exit).toBe(0);
+  expect(reports()).toBe(1);
+  expect(run("wake", options).exit).toBe(0);
+  expect(reports()).toBe(2);
+});
 
 test("the CLI retries a stop whose marker input failed, then retries its rejected publication", () => {
   using fixture = createHeartbeatFixture();

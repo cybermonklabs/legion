@@ -1,10 +1,13 @@
 import type { ProxyFailure } from "./failure-report.ts";
 import { asObject } from "./json.ts";
-import type { Discovery, WakeEntry } from "./wake-state.ts";
+import type { Discovery, WakeEntry, WakeState } from "./wake-state.ts";
 
 const unreadable = "source_unreadable";
 const unreadableTwice = "source_unreadable_twice";
 type NoticeType = typeof unreadable | typeof unreadableTwice;
+type ExplicitReadPath = "queue_scope" | `github_event:${string}`;
+type ReadPath = Discovery | ExplicitReadPath;
+type ReadOutcome = { ok: boolean; at: string; error?: string };
 
 interface Condition {
   since: string;
@@ -16,15 +19,18 @@ interface ReadFailure {
   read: string;
   at: string;
   kind?: string;
-  path: Discovery;
+  path: ReadPath;
 }
 
 export function sourceSnapshot({ sources }: WakeEntry, kind: string) {
   return asObject(asObject(sources)?.[kind]) ?? undefined;
 }
 
-function pathSnapshot(entry: WakeEntry, { kind, path }: ReadFailure) {
+function pathSnapshot(entry: WakeEntry, identity: string, { kind, path }: ReadFailure) {
   if (path === "event") return asObject(entry.dispatch_event_read);
+  if (path !== "waiting_read" && path !== "gap" && path !== "reconcile") {
+    return asObject(asObject(entry.source_read_outcomes)?.[identity]);
+  }
   const source = kind && sourceSnapshot(entry, kind);
   if (!source) return;
   if (path === "waiting_read") return asObject(source.waiting_read) ?? source;
@@ -70,7 +76,7 @@ function readConditions(
       }
     } else if (entry.type === "wake") {
       for (const [identity, read] of reads) {
-        const snapshot = pathSnapshot(entry, read);
+        const snapshot = pathSnapshot(entry, identity, read);
         if (snapshot?.ok === true) conditions.delete(identity);
         if (snapshot?.ok !== false) continue;
         const at = typeof snapshot.at === "string" ? snapshot.at : entry.at;
@@ -105,13 +111,39 @@ function readConditions(
 
 export class SourceReadFailures {
   private readonly reads = new Map<string, ReadFailure>();
-  eventRead?: { ok: boolean; at: string; error?: string };
+  private readonly outcomes = new Map<string, ReadOutcome>();
+  eventRead?: ReadOutcome;
 
   add(failure: ReadFailure): void {
     this.reads.set(JSON.stringify([failure.kind ?? null, failure.path]), failure);
   }
 
-  *notices(records: readonly WakeEntry[]): Iterable<ProxyFailure> {
+  recordRead(
+    kind: string,
+    path: ExplicitReadPath,
+    at: string,
+    failure?: Pick<ReadFailure, "cause" | "read">
+  ): void {
+    const identity = JSON.stringify([kind, path]);
+    if (failure) {
+      this.outcomes.set(identity, { ok: false, at, error: failure.cause });
+      this.reads.set(identity, { kind, path, at, ...failure });
+    } else {
+      this.outcomes.set(identity, { ok: true, at });
+    }
+  }
+
+  wakeFields() {
+    return this.outcomes.size ? { source_read_outcomes: Object.fromEntries(this.outcomes) } : {};
+  }
+
+  async flush(state: WakeState): Promise<void> {
+    const notices = [...this.notices(state.records)];
+    this.reads.clear();
+    for (const failure of notices) await state.report(failure);
+  }
+
+  private *notices(records: readonly WakeEntry[]): Iterable<ProxyFailure> {
     if (this.reads.size === 0) return;
     const active = readConditions(records, this.reads);
     for (const type of [unreadable, unreadableTwice] as const) {

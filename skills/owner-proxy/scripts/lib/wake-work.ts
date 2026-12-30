@@ -133,17 +133,25 @@ export async function listWork(
       continue;
     if (scope.allowsWork) {
       if (unreadableScopes.has(entry.kind)) continue;
+      let allowed: boolean;
       try {
-        if (!(await scope.allowsWork(entry.item, entry.project))) continue;
+        allowed = await scope.allowsWork(entry.item, entry.project);
       } catch (error) {
         unreadableScopes.add(entry.kind);
-        await state.report({
-          type: "source_unreadable",
-          kind: entry.kind,
-          message: `The ${entry.kind} queued work scope could not be read: ${String(error)}`,
-        });
+        state.sourceFailures.recordRead(
+          entry.kind,
+          "queue_scope",
+          (state.runtime.clock?.() ?? state.runtime.now).toISOString(),
+          { cause: String(error), read: `The ${entry.kind} queued work scope` }
+        );
         continue;
       }
+      state.sourceFailures.recordRead(
+        entry.kind,
+        "queue_scope",
+        (state.runtime.clock?.() ?? state.runtime.now).toISOString()
+      );
+      if (!allowed) continue;
     }
     const freeAt =
       recordedSlots.get(keyForRevision(entry)) ??

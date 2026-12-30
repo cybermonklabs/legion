@@ -102,24 +102,29 @@ async function pulseRunningProxy(
   const sessions = new Set([session, start.session]);
   let nonce = typeof start.downtime_nonce === "string" ? start.downtime_nonce : undefined;
   const ready = nonce !== undefined && downtimePublished(records, nonce);
-  const marker = await runMonitoring(config, "start", () => routeHeartbeat(config, sessions)).catch(
-    (error: unknown) => {
-      if (nonce && !ready) throw error;
-      console.error(String(error));
-      return undefined;
-    }
-  );
-  await sendHeartbeat(config, session, now);
-  if (ready) return;
+  const history = { ledger, records };
+  const marker = await runMonitoring(config, history, "route", () =>
+    routeHeartbeat(config, sessions)
+  ).catch((error: unknown) => {
+    if (nonce && !ready) throw error;
+    console.error(String(error));
+    return undefined;
+  });
+  await sendHeartbeat(config, history, session, now);
   if (!nonce && marker?.action === "start") nonce = marker.nonce;
   if (!nonce && marker?.action === "stop") {
     const hex = createHash("sha256").update(start.id).digest("hex");
     nonce = hex.slice(0, 32).replace(/(.{8})(.{4})(.{4})(.{4})(.{12})/, "$1-$2-$3-$4-$5");
   }
-  if (!nonce || downtimePublished(records, nonce)) return;
-  await runMonitoring(config, "start", async () => {
-    await proveDowntime(config, "start", nonce, sessions, marker);
-    await publishAndRecord(config, ledger, nonce);
+  if (!nonce) return;
+  const request = nonce;
+  await runMonitoring(config, history, "start", async () => {
+    if (ready || downtimePublished(records, request)) {
+      await publishDowntime(config.owner.github.toLowerCase(), request);
+    } else {
+      await proveDowntime(config, "start", request, sessions, marker);
+      await publishAndRecord(config, ledger, request);
+    }
   });
 }
 
@@ -130,7 +135,7 @@ async function finishOwnerStop(
   request: { entry: ProxyEntry; nonce: string; reason: string }
 ) {
   if (downtimePublished(records, request.nonce)) return stopWork(records);
-  return runMonitoring(config, "stop", async () => {
+  return runMonitoring(config, { ledger, records }, "stop", async () => {
     const sessions = new Set([proxySession(), request.entry.session]);
     await proveDowntime(config, "stop", request.nonce, sessions);
     const pending = await stopLifecycle(stopLedger(ledger), request.reason);
@@ -163,7 +168,7 @@ export async function reconcileWakeLifecycle(
       records = await ledger.readDays();
       if (lifecycleState(records).active) {
         try {
-          await sendHeartbeat(config, session, now.getTime(), true);
+          await sendHeartbeat(config, { ledger, records }, session, now.getTime(), true);
         } catch (intakeError) {
           console.error(String(intakeError));
         }
@@ -182,7 +187,7 @@ export async function reconcileWakeLifecycle(
       typeof start?.downtime_nonce !== "string" &&
       !records.some((entry) => entry.downtime_legacy_stop_id === stop.id)
     ) {
-      await runMonitoring(config, "stop", async () => {
+      await runMonitoring(config, { ledger, records }, "stop", async () => {
         const nonce = await provenLegacyStop(config, stop, session);
         if (nonce) await publishAndRecord(config, ledger, nonce, stop.id);
       });

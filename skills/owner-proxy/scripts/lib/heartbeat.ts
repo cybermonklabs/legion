@@ -3,10 +3,17 @@ import { parseArgs } from "node:util";
 import { registerCommand } from "./cli.ts";
 import { captureCommand } from "./commands.ts";
 import { loadConfig } from "./config.ts";
+import { newEntry, type ProxyEntry } from "./entry.ts";
 import { proxySession, type ReportConfig, reportUsingLedger } from "./failure-report.ts";
-import { openLedger } from "./ledger.ts";
+import { type Ledger, openLedger } from "./ledger.ts";
+import { requireCurrentLedger, withLifecycleLock } from "./lifecycle-location.ts";
+import { pendingReports } from "./wake-reports.ts";
 
-type MonitoringAction = "heartbeat" | "start" | "stop";
+type MonitoringAction = "heartbeat" | "route" | "start" | "stop";
+type MonitoringHistory = {
+  ledger: Ledger;
+  records: readonly ProxyEntry[];
+};
 
 interface HeartbeatIdentity {
   owner: string;
@@ -34,42 +41,99 @@ export function heartbeatSeries(identity: HeartbeatIdentity, now: number) {
   };
 }
 
+async function recordMonitoringOutcome(
+  config: ReportConfig,
+  { ledger, records }: MonitoringHistory,
+  action: MonitoringAction,
+  localOnly: boolean,
+  failure?: Error
+) {
+  const owner = config.owner.github.toLowerCase();
+  const condition = `monitoring:${owner}:${action}:${localOnly ? "local" : "owner"}:`;
+  const latest = records.findLast(
+    (entry) =>
+      entry.monitoring_recovered === condition ||
+      (entry.report_retry_of === undefined &&
+        typeof entry.attempted_key === "string" &&
+        entry.attempted_key.startsWith(condition))
+  );
+  const active = latest && typeof latest.attempted_key === "string";
+  const route = localOnly ? { owner: config.owner, ledger: config.ledger } : config;
+  if (!failure && active) {
+    const session = proxySession();
+    await ledger.append(
+      newEntry({
+        kind: "proxy",
+        type: "report",
+        monitoring_recovered: condition,
+        session,
+        actor: session,
+      })
+    );
+  }
+  const errors: string[] = [];
+  for (const pending of pendingReports(records)) {
+    if (!pending.failure.key?.startsWith(condition)) continue;
+    const attempt = await reportUsingLedger(
+      route,
+      pending.failure,
+      undefined,
+      ledger,
+      pending.previous,
+      pending.retryOf
+    );
+    errors.push(...attempt.errors);
+  }
+  if (failure && !active) {
+    const at = new Date().toISOString();
+    const attempt = await reportUsingLedger(
+      route,
+      {
+        type: action === "heartbeat" ? "heartbeat_failed" : "downtime_failed",
+        message: failure.message,
+        at,
+        key: `${condition}${at}`,
+      },
+      undefined,
+      ledger
+    );
+    errors.push(...attempt.errors);
+  }
+  if (errors.length) throw new Error(errors.join("\n"));
+}
+
 export async function runMonitoring<T>(
   config: ReportConfig,
+  history: MonitoringHistory,
   action: MonitoringAction,
   operation: () => Promise<T>,
   localOnly = action === "stop"
 ): Promise<T> {
+  let result: T;
   try {
-    return await operation();
+    result = await operation();
   } catch (error) {
     const message = error instanceof Error ? error.message : "Datadog call failed";
-    const failure = `${action} for owner-proxy-${config.owner.github}: ${message}`;
-    const route = localOnly ? { owner: config.owner, ledger: config.ledger } : config;
+    const failure = new Error(`${action} for owner-proxy-${config.owner.github}: ${message}`);
     try {
-      const attempt = await reportUsingLedger(
-        route,
-        {
-          type: action === "heartbeat" ? "heartbeat_failed" : "downtime_failed",
-          message: failure,
-          at: new Date().toISOString(),
-        },
-        undefined,
-        openLedger(config.ledger)
-      );
-      if (attempt.errors.length) throw new Error(attempt.errors.join("\n"));
+      await recordMonitoringOutcome(config, history, action, localOnly, failure);
     } catch (reportError) {
       throw new AggregateError(
         [error, reportError],
-        `${failure}. Failure report did not complete: ${String(reportError)}`
+        `${failure.message}. Failure report did not complete: ${String(reportError)}`
       );
     }
-    throw new Error(failure);
+    throw failure;
   }
+  await recordMonitoringOutcome(config, history, action, localOnly).catch((error: unknown) => {
+    console.error(`Could not record monitoring recovery: ${String(error)}`);
+  });
+  return result;
 }
 
 export async function sendHeartbeat(
   config: ReportConfig,
+  history: MonitoringHistory,
   session: string,
   now: number,
   localOnly = false
@@ -82,6 +146,7 @@ export async function sendHeartbeat(
   };
   await runMonitoring(
     config,
+    history,
     "heartbeat",
     async () => {
       const result = await captureCommand(
@@ -111,8 +176,13 @@ export async function sendHeartbeat(
 }
 
 export function registerHeartbeatCommands(): void {
-  registerCommand("heartbeat", async (args, configPath) => {
-    parseArgs({ args });
-    return sendHeartbeat(loadConfig(configPath), proxySession(), Date.now());
-  });
+  registerCommand("heartbeat", (args, configPath) =>
+    withLifecycleLock(configPath, async () => {
+      parseArgs({ args });
+      const config = loadConfig(configPath);
+      const ledger = openLedger(requireCurrentLedger(config));
+      const records = await ledger.readDays();
+      return sendHeartbeat(config, { ledger, records }, proxySession(), Date.now());
+    })
+  );
 }

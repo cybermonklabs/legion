@@ -204,7 +204,7 @@ async function collectSources(state: WakeState, reads: readonly PendingSource[])
     }
     sources[scope.kind] = waiting;
   }
-  for (const failure of state.sourceFailures.notices(state.records)) await state.report(failure);
+  await state.sourceFailures.flush(state);
   for (const { scope, path, item, at } of observations) {
     const key = itemKey(scope.kind, item.item);
     const observedAt = Date.parse(at);
