@@ -9,7 +9,7 @@ import { SESSION } from "../session-judge/context";
 import { gapName } from "../session-judge/host";
 import type { World } from "./world";
 import { ranked } from "./ranked";
-import { attemptOf, sessionOf } from "./step-known";
+import { attemptOf, sessionOf, toldSince } from "./step-known";
 
 const UNANSWERED_MS = 5_000;
 const REQUEST_ID_BYTES = 50;
@@ -26,7 +26,7 @@ const text = new TextDecoder();
  *   service ask which one is higher and count with none, so each number stands by its rank.
  * - The numbers of `status`, the copy that a heartbeat names and the presence that the service stores of it. They decide
  *   nothing.
- * - What only 72 hours can show: when the service wrote a record, a list or a copy.
+ * - What only 72 hours can show: when the service wrote a record, a list or a copy, and when the log took one in.
  * - What stands there twice: the host's record in the service, the requests on their way, and a message's text, which
  *   its id gives.
  * - The time itself. Each time stands as its distance from now, and one that is over as now.
@@ -71,9 +71,11 @@ export function known(world: World, isHealing: boolean): string {
         gaps: [...host.gaps].filter(isGapOpen).sort(),
         wish: [...host.wish].sort(),
         isAsked: host.isAsked,
+        knowsNoList: host.knowsNoList,
       },
-      [world.late.next, world.late.save?.news, world.late.isAsked],
+      [world.late.next, world.late.save?.news, world.late.save?.asked, world.late.isAsked],
       [world.program, world.level, world.link !== undefined, world.beatBy, world.canJudgeTopics],
+      world.ended,
       [world.heardStore, world.leftStores],
       isHealing
         ? world.isOwedALoss()
@@ -112,16 +114,18 @@ function placeOf({ records, mailboxes }: ServiceState): bigint {
 }
 
 function waysOf(world: World, calls: ReadonlyMap<number, string>, isHealing: boolean): unknown {
-  const { state, link, own, ways } = world;
+  const { state, link, own, ways, judge } = world;
   const { pending, asked } = own.plain;
   const about = (way: World["ways"][number]): unknown => {
     if (way.kind === "live") return "live";
     if (way.verb !== "heartbeat") return calls.get(way.call) ?? requestOf(way.request);
-    const { connection, lists, receipts } = way.fence;
+    const { connection, list, receipts } = way.fence;
     return [
       connection === state.version,
-      lists === state.follows.listAnswers,
+      list.listAnswers === state.follows.listAnswers,
+      toldSince(state.follows, list.savedNews),
       receipts === state.receipts,
+      judge.beatText(way.call),
     ];
   };
   const sentOf = (way: Exclude<World["ways"][number], { readonly kind: "live" }>) =>
@@ -203,8 +207,16 @@ function serviceOf(
       list: listOf(lists.get(SESSION)),
       entries: logEntries.map((entry) =>
         entry.kind === "list"
-          ? { ...entry, entry: listOf(entry.entry) }
-          : { ...entry, message: { ...entry.message, body: undefined, first_at: undefined } }
+          ? { ...entry, entry: listOf(entry.entry), storedAt: undefined }
+          : {
+              ...entry,
+              message: {
+                ...entry.message,
+                body: undefined,
+                first_at: undefined,
+                ...writtenIn(entry.message),
+              },
+            }
       ),
     },
     { ...records, list: listOf(saved.get(SESSION)) },
@@ -217,7 +229,20 @@ function serviceOf(
 }
 
 function listOf(stored: StoredList | undefined): unknown {
-  return stored && { ...stored, count: `${stored.count}`, writtenAt: undefined, scope: undefined };
+  return (
+    stored && {
+      ...stored,
+      count: `${stored.count}`,
+      writtenAt: undefined,
+      scope: undefined,
+      ...writtenIn(stored),
+    }
+  );
+}
+
+/** @internal The place among all writes, which are only compared with each other. */
+function writtenIn({ since }: { readonly since: number }) {
+  return { since: undefined, "since@writes": BigInt(since) };
 }
 
 function connectionOf(connection: ServiceState["connections"][string] | undefined): unknown {

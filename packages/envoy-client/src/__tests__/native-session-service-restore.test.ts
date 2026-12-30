@@ -28,7 +28,7 @@ describe("a store set back to an earlier moment", () => {
     expect(service.gaps(SESSION)).toEqual([lost(0)]);
   });
 
-  test("the log under its own id: a list and mail wait for the old number, then the list goes above it", async () => {
+  test("the log under its own id: only a write finds it, once the log has the old number, and the list goes above that", async () => {
     const { service, program, store } = bench();
     const { log_id, list_seq } = await program.signIn();
     const earlier = service.moment();
@@ -37,11 +37,13 @@ describe("a store set back to an earlier moment", () => {
     service.restore({ log: earlier.log });
     const base = { log_id, list_seq: 3n };
     expect(await program.list({ start: false, base })).toEqual(TRY_AGAIN);
-    expect(await program.mail()).toEqual(TRY_AGAIN);
+    expect(numbers(await program.page())).toEqual([1]);
     expect(await program.receipt({ place: at(1, 2) })).toEqual(at(1, 2));
-    expect(await program.known()).toMatchObject({ list_seq: 3n, list_read: false, gaps: true });
+    expect(await program.known()).toMatchObject({ list_seq: 3n, list_read: true, gaps: false });
     expect(service.moment().log.last).toBe(1n);
     service.growLog(3n);
+    expect(await program.known()).toMatchObject({ list_seq: 3n, list_read: true, gaps: false });
+    expect(await program.list({ start: false, base })).toEqual(TRY_AGAIN);
     expect(await program.list({ start: false, base })).toMatchObject({
       status: "changed",
       list: { list_seq: 4n, topics: [A, B] },
@@ -98,7 +100,7 @@ describe("a store set back to an earlier moment", () => {
     const { log, records } = service.moment();
     await program.stored({ start: false, base: { log_id, list_seq }, add: [B] });
     service.restore({ log, records });
-    expect(await program.known()).toMatchObject({ list_seq: 1n, gaps: false });
+    expect(await program.known()).toMatchObject({ list_seq: 1n, list_read: false, gaps: true });
     const base = { log_id, list_seq: 2n };
     expect(await program.list({ base })).toEqual({ status: "no_list" });
     expect((await program.page()).gaps).toEqual([openLost(0)]);

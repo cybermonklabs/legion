@@ -19,27 +19,36 @@ export interface ListLoss {
   readonly savedBefore: ReadonlySet<string>;
 }
 
+const survives = ({ log, records }: ListStores, { count, write_id }: ListEvidence): boolean =>
+  [log, records].some(
+    (entry) => entry !== undefined && (entry.write_id === write_id || entry.count > count)
+  );
+
 /** @internal Store observations retain each loss of a list that a previous heartbeat confirmed. A later write cannot
  * erase a loss already seen; only a newly saved gap can account for it. */
-export function listsIn(facts: Facts, stores: ListStores, { host }: Seen): Facts {
+export function listsIn(before: Facts, stores: ListStores, { host }: Seen): Facts {
+  const { listStores } = before;
+  const isChanged =
+    listStores?.log?.write_id !== stores.log?.write_id ||
+    listStores?.records?.write_id !== stores.records?.write_id;
+  const facts: Facts = {
+    ...before,
+    listStores: stores,
+    gapsAtChange: isChanged ? host.gaps : before.gapsAtChange,
+  };
   const confirmed = facts.confirmedList;
-  if (confirmed === undefined) return { ...facts, listStores: stores };
-  const survives = [stores.log, stores.records].some(
-    (entry) =>
-      entry !== undefined &&
-      (entry.write_id === confirmed.write_id || entry.count > confirmed.count)
-  );
-  if (survives) return { ...facts, listStores: stores };
+  if (confirmed === undefined || survives(stores, confirmed)) return facts;
   return {
     ...facts,
-    listStores: stores,
     confirmedList: undefined,
     lostLists: [...facts.lostLists, { list: confirmed, savedBefore: host.gaps }],
   };
 }
 
+/** @internal A heartbeat can confirm a list that is lost by the time that its answer comes. */
 export function confirmedBy(facts: Facts, mail: HeartbeatMail | undefined): Facts {
-  const row = facts.listStores?.row;
+  const { gapsAtChange, listStores = {}, lostLists } = facts;
+  const { row } = listStores;
   if (
     mail?.state !== "known" ||
     !mail.list_read ||
@@ -48,7 +57,9 @@ export function confirmedBy(facts: Facts, mail: HeartbeatMail | undefined): Fact
     row.list.list_seq !== mail.list_seq
   )
     return facts;
-  return { ...facts, confirmedList: row };
+  return survives(listStores, row)
+    ? { ...facts, confirmedList: row }
+    : { ...facts, lostLists: [...lostLists, { list: row, savedBefore: gapsAtChange }] };
 }
 
 export function listLosses(facts: Facts, { host }: Seen): readonly string[] {

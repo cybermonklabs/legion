@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { FIRST_TOPIC, play } from "../../test/native/session-orders/events";
+import { play } from "../../test/native/session-orders/events";
+import { FIRST_TOPIC } from "../../test/native/session-orders/topic-events";
 import { startAt } from "../../test/native/session-orders/starts";
 import { SESSION } from "../../test/native/session-judge/context";
 import { faultsOfOrder } from "../../test/native/session-orders/control-orders";

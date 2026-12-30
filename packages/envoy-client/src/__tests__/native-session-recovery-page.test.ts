@@ -98,6 +98,7 @@ test("FO30.5: a first normal page may finish a mark while a deferred-list save w
 
 for (const request of ["change", "saved"] as const) {
   test(`FO30 ${request}: a stale mark does not make an ordinary different-log answer restore topics`, () => {
+    const taken_off = new Map([["closed", ["X"]]]);
     const host = new SessionRecord({
       changes: [],
       isNew: false,
@@ -115,7 +116,7 @@ for (const request of ["change", "saved"] as const) {
         .event({
           kind: "heartbeat",
           fence: heartbeatFence(rig.state),
-          mail: { ...known(1n), list_seq: 10n, taken_off: new Map([["closed", ["X"]]]) },
+          mail: { ...known(1n), list_seq: 10n, taken_off },
         })
         .run();
       host.saveAll(rig);
@@ -124,7 +125,12 @@ for (const request of ["change", "saved"] as const) {
     rig.answer("list", {
       status: "changed",
       context_id: "c",
-      list: { ...list, log_id: "l2", list_seq: 3n },
+      list: {
+        ...list,
+        log_id: "l2",
+        list_seq: 3n,
+        ...(request === "saved" ? { taken_off } : {}),
+      },
     });
     expect(rig.acts.filter(({ kind }) => kind === "whole")).toHaveLength(0);
     expect(isHostAsked(rig.state.follows)).toBe(false);
