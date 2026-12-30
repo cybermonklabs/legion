@@ -3481,6 +3481,10 @@ func TestRoomSyncAndChangesReachRoomsOfEveryRole(t *testing.T) {
 		}
 		pair.requireConnected(t, artifact, "the editor on "+tab.name, tab.peer, "after C's settlement")
 	}
+	a.awaitLinesQueuedSoFar(t)
+	b.awaitLinesQueuedSoFar(t)
+	c.Terminate(t)
+	c.WaitExit(t, "SIGTERM")
 	for _, p := range []*dispatchProcess{a, b, c} {
 		if lines := p.linesMatching(logLineStarting("dispatch: other processes did not answer a document room query").at("WARNING")); len(lines) > 0 {
 			t.Errorf("process %d logged missing room query answers:\n%s", p.Cmd.Process.Pid, rawLines(lines))

@@ -179,10 +179,14 @@ func TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor(t *testin
 		t.Fatalf("the stopped process already made %d model calls, want none while the side question's send is held", n)
 	}
 	wantKey := "definition:" + committed.id
+	killed.awaitLinesQueuedSoFar(t)
 	if err := killed.Cmd.Process.Kill(); err != nil {
 		t.Fatalf("SIGKILL Dispatch: %v", err)
 	}
 	<-killed.Exited
+	if n := len(stand.Requests()); n != 0 {
+		t.Fatalf("the killed process made %d model calls, want none", n)
+	}
 	if strings.Contains(killed.Output.String(), "dispatch: send a definition's side question") {
 		t.Fatalf("the side question's send ended before SIGKILL; this is not a process killed between the commit and the send:\n%s", killed.Output.String())
 	}

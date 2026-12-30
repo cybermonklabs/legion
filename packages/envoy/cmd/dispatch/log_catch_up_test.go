@@ -1,0 +1,41 @@
+package main
+
+import (
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+var logCatchUps atomic.Int64
+
+func (p *dispatchProcess) awaitLinesQueuedSoFar(t *testing.T) {
+	t.Helper()
+	p.awaitLinesQueuedSoFarAt(t, "")
+}
+
+func (p *dispatchProcess) awaitLinesQueuedSoFarAt(t *testing.T, host string) {
+	t.Helper()
+	page := "/log-catch-up/" + strconv.FormatInt(logCatchUps.Add(1), 10)
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, p.url("/api/csp-reports"),
+		strings.NewReader(`{"csp-report":{"document-uri":"http://dispatch.test`+page+`","effective-directive":"img-src"}}`))
+	if err != nil {
+		t.Fatalf("build the CSP report: %v", err)
+	}
+	request.Header.Set("Content-Type", "application/csp-report")
+	request.Host = host
+	response, err := dispatchTestClient.Do(request)
+	if err != nil {
+		t.Fatalf("POST /api/csp-reports: %v", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusNoContent {
+		body, _ := io.ReadAll(response.Body)
+		t.Fatalf("POST /api/csp-reports answered %s %s, want 204", response.Status, body)
+	}
+	p.awaitLoggedLine(t, logLine("dispatch: CSP report", "page", page))
+}

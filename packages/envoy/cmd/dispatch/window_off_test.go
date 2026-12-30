@@ -100,6 +100,7 @@ func TestWindowRunsOnScopedBrokerReadsWithoutAnAppKey(t *testing.T) {
 		t.Fatalf("broker-only window evaluator running = %t, reconcile running = %t", evaluator, reconcile)
 	}
 	const settingsReadLog = "dispatch delivery: deploy_repo setting"
+	process.awaitLinesQueuedSoFar(t)
 	if process.logged(settingsReadLog) {
 		t.Fatal("Dispatch logged a delivery settings refusal before the fixture wrote the invalid repository")
 	}

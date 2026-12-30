@@ -763,6 +763,7 @@ func TestServedAddressesLive(t *testing.T) {
 		const after = "served-addresses-e2e c-l-record after the sign-in"
 		server.send(t, server.caller, http.MethodGet, e2eServed+"/auth/whoami", http.Header{"User-Agent": {after}}, "")
 		server.requestLineOf(t, after)
+		server.process.awaitLinesQueuedSoFar(t)
 		output := server.process.Output.String()
 		var naming []string
 		for line := range strings.Lines(output[signIn.beforeCallback:]) {
