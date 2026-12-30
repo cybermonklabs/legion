@@ -412,7 +412,7 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 			if observation != nil && (observation.Review == "APPROVED" || observation.Review == "NONE") {
 				_ = r.finishWindowReviews(ctx, repo.windowRepo, &p, p.Head, cost)
 				if !p.ReviewsUnread {
-					observation.HeadApprovals, observation.AllApprovalsCurrent = currentHeadApprovals(p)
+					observation.HeadApprovals, observation.AllApprovalsCurrent = currentHeadApprovals(p, observation.Rules)
 					verified = r.readVerifiedReadinessReviews(ctx, repo.windowRepo, p, observation.Review, reviewFences[p.Number].reviewsToVerify(p), cost)
 				}
 			}
@@ -435,7 +435,7 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 	return incomplete, nil
 }
 
-func currentHeadApprovals(p windowGitHubPull) (count int, allCurrent bool) {
+func currentHeadApprovals(p windowGitHubPull, _ *mergewindow.GitHubReadinessRules) (count int, allCurrent bool) {
 	approvals := make(map[string]bool)
 	allCurrent = true
 	for _, review := range p.Reviews.Nodes {

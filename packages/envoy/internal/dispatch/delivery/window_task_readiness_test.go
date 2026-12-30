@@ -362,8 +362,14 @@ type taskReadinessPushPull struct {
 
 func seedTaskReadinessPushPulls(t *testing.T, pulls []taskReadinessPushPull) *WindowReconcile {
 	t.Helper()
+	r, _ := seedTaskReadinessPulls(t, pulls)
+	return r
+}
+
+func seedTaskReadinessPulls(t *testing.T, pulls []taskReadinessPushPull) (*WindowReconcile, *windowTestGitHub) {
+	t.Helper()
 	ctx := t.Context()
-	r, _ := newReadinessTestReconcile(t)
+	r, fake := newReadinessTestReconcile(t)
 	seedWindowRepository(t, ctx, r.pool)
 	if err := ConfigureTaskReadinessRepositories(ctx, r.pool, []string{taskReadinessPushRepo}); err != nil {
 		t.Fatal(err)
@@ -429,7 +435,7 @@ func seedTaskReadinessPushPulls(t *testing.T, pulls []taskReadinessPushPull) *Wi
 			t.Fatalf("pull #%d = %+v, want the verified head %s against %s", entry.number, pull, wantHead, entry.baseRef)
 		}
 	}
-	return r
+	return r, fake
 }
 
 func readTaskReadinessPushPull(t *testing.T, r *WindowReconcile, number int) *workflowstore.TaskPull {
@@ -594,26 +600,91 @@ func TestAPushOnTheBranchOfANeedMovesTheBaseOfItsDependent(t *testing.T) {
 	}
 }
 
-func TestCurrentHeadApprovalsIgnoreEarlierHeads(t *testing.T) {
+// GitHub keeps an approval at an earlier commit, a merge of main into the branch included, until it
+// dismisses it, unless the base's rules want an approval after the last push. Readiness counts as
+// GitHub does where the rules were read and do not want that; where they want it, or were not read,
+// only an approval at the head counts. A dismissed approval never counts.
+func TestCurrentHeadApprovalsCountWhatGitHubKeeps(t *testing.T) {
+	t.Parallel()
 	const earlier = `{"databaseId":51,"state":"APPROVED","submittedAt":"2026-12-10T12:00:00Z","author":{"login":"alice"},"commit":{"oid":"h1"}}`
 	const current = `{"databaseId":52,"state":"APPROVED","submittedAt":"2026-12-10T12:01:00Z","author":{"login":"bob"},"commit":{"oid":"h2"}}`
+	const dismissed = `{"databaseId":53,"state":"DISMISSED","submittedAt":"2026-12-10T12:02:00Z","author":{"login":"carol"},"commit":{"oid":"h1"}}`
+	const dismissedAtHead = `{"databaseId":54,"state":"DISMISSED","submittedAt":"2026-12-10T12:03:00Z","author":{"login":"dave"},"commit":{"oid":"h2"}}`
+	kept := &mergewindow.GitHubReadinessRules{Ref: "main", Reviews: mergewindow.ReviewRules{Approvals: 1}}
+	lastPush := &mergewindow.GitHubReadinessRules{Ref: "main", Reviews: mergewindow.ReviewRules{Approvals: 1, LastPushApproval: true}}
 	for _, tc := range []struct {
 		name, opinions string
+		rules          *mergewindow.GitHubReadinessRules
 		want           int
 		allCurrent     bool
 	}{
-		{"earlier opinion only", earlier, 0, false},
-		{"earlier and current", earlier + "," + current, 1, false},
-		{"current and earlier", current + "," + earlier, 1, false},
-		{"current opinion only", current, 1, true},
+		{"an approval before a merge of main counts where GitHub keeps it", earlier, kept, 1, true},
+		{"an approval before a merge of main and one at the head count both", earlier + "," + current, kept, 2, true},
+		{"a dismissed approval does not count", dismissed, kept, 0, false},
+		{"a dismissed approval beside a kept one counts only the kept one", dismissed + "," + earlier, kept, 1, true},
+		{"a dismissed approval at the head does not count", dismissedAtHead, kept, 0, false},
+		{"control: an approval at the head counts", current, kept, 1, true},
+		{"under the last-push rule, an earlier approval does not count", earlier, lastPush, 0, false},
+		{"under the last-push rule, an earlier and a current approval count one", earlier + "," + current, lastPush, 1, false},
+		{"under the last-push rule, current and earlier count one", current + "," + earlier, lastPush, 1, false},
+		{"under the last-push rule, an approval at the head counts", current, lastPush, 1, true},
+		{"with the rules unread, an earlier approval does not count", earlier, nil, 0, false},
+		{"with the rules unread, an approval at the head counts", current, nil, 1, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			var pull windowGitHubPull
 			if err := json.Unmarshal([]byte(`{"headRefOid":"h2","latestOpinionatedReviews":{"nodes":[`+tc.opinions+`]}}`), &pull); err != nil {
 				t.Fatal(err)
 			}
-			if got, allCurrent := currentHeadApprovals(pull); got != tc.want || allCurrent != tc.allCurrent {
-				t.Fatalf("approvals of h2 = %d, all at h2 = %t, want %d and %t", got, allCurrent, tc.want, tc.allCurrent)
+			if got, allCurrent := currentHeadApprovals(pull, tc.rules); got != tc.want || allCurrent != tc.allCurrent {
+				t.Fatalf("approvals of h2 = %d, all of them counted = %t, want %d and %t", got, allCurrent, tc.want, tc.allCurrent)
+			}
+		})
+	}
+}
+
+// A native task's pull request, approved before a merge of main into its branch, stays ready where
+// the base's rules do not want an approval after the last push, as GitHub keeps that approval. Under
+// that rule, or once the approval is dismissed, it is not ready.
+func TestAnApprovalBeforeAMergeOfMainKeepsANativeTaskReady(t *testing.T) {
+	t.Parallel()
+	head := strings.Repeat("a", 40)
+	approval := func(state, commit string) map[string]any {
+		return map[string]any{"databaseId": 701, "state": state, "submittedAt": "2026-12-30T12:00:00Z",
+			"author": map[string]any{"login": "alice"}, "commit": map[string]any{"oid": commit}}
+	}
+	for _, row := range []struct {
+		name     string
+		review   map[string]any
+		decision string
+		lastPush bool
+		want     string
+	}{
+		{name: "an approval before a merge of main", review: approval("APPROVED", "approved-7"), decision: "APPROVED", want: "YES"},
+		{name: "control: an approval at the head", review: approval("APPROVED", head), decision: "APPROVED", want: "YES"},
+		{name: "an approval before a merge of main under the last-push rule", review: approval("APPROVED", "approved-7"), decision: "APPROVED",
+			lastPush: true, want: "UNKNOWN"},
+		{name: "a dismissed approval", review: approval("DISMISSED", "approved-7"), decision: "REVIEW_REQUIRED", want: "NO"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r, fake := seedTaskReadinessPulls(t, []taskReadinessPushPull{{number: 7, task: "work", digit: "a", baseRef: "main", baseTip: "base"}})
+			p := readinessTestPull("MERGEABLE", "base")
+			p["headRefOid"], p["reviewDecision"] = head, row.decision
+			p["reviewRequests"] = map[string]any{"totalCount": 0}
+			p["potentialMergeCommit"].(map[string]any)["parents"] = map[string]any{"nodes": []any{map[string]any{"oid": "base"}, map[string]any{"oid": head}}}
+			p["latestOpinionatedReviews"].(map[string]any)["nodes"] = []any{row.review}
+			fake.mu.Lock()
+			fake.pulls = []map[string]any{p}
+			fake.readinessBranchRules = []any{map[string]any{"ruleset_id": 71, "type": "pull_request", "parameters": map[string]any{
+				"required_approving_review_count": 1, "require_last_push_approval": row.lastPush}}}
+			fake.mu.Unlock()
+			if err := r.sweepGitHubReadiness(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if got := readTaskReadinessPushPull(t, r, 7).GitHubReadiness; got.State != row.want || got.Head != head {
+				t.Fatalf("task readiness %+v, want %s at %s (stored %v)", got, row.want, head, readGitHubReadinessTest(t, r))
 			}
 		})
 	}
