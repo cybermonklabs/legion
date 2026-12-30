@@ -964,7 +964,7 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 			return err
 		}
 	}
-	if err := auditLiveUse(ctx, tx.Tx, grantID, checked, detail); err != nil {
+	if err := audit(ctx, tx.Tx, "grant.used", checked.enrollmentID, checked.requestID, &grantID, sessionActor(checked.enrollmentID), detail); err != nil {
 		return err
 	}
 	if err := tx.commit(ctx); err != nil {
