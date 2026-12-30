@@ -254,7 +254,7 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask) ([]AttemptInput, bool
 		pull != nil && (pull.State != "open" || !w.pullHoldsReport(pull, source.Report)) {
 		return nil, false
 	}
-	if duty.role == generatedMerger && pull != nil && !w.PullChecksAllowMerge(pull) && !w.forwardMergeKeepsChecks(source, pull) {
+	if duty.role == generatedMerger && pull != nil && !w.PullChecksAllowMerge(pull) && !w.forwardMergeAwaitsDecisions(source, pull) {
 		return nil, false
 	}
 	if !w.reviewReadyForSuccessor(source) || pull != nil && w.NeedsJoinedCarry(source, pull) {
@@ -320,17 +320,27 @@ func (w *TaskWorkflow) NeedsJoinedCarry(source *TaskAttempt, pull *TaskPull) boo
 	return false
 }
 
-// forwardMergeKeepsChecks applies R27 to the merger's check hold (PullChecksAllowMerge): a merge of
-// the protected base into the pull request keeps the valid passes of its checks that CI does not
-// run. The published state of such a check at the forward head has no result, because its pass is
-// at the head the source reported. The gate carries that pass (carryManualChecks) and records the
-// source's joined approval at this exact head and base only when every applicable check passed
-// there. The check settler runs the gate again on each owed mark and withdraws the approval when a
-// carried result is retracted or a check fails. So while the approval stands, a scoped check with
-// no CI case and no result at the forward head counts as passed. A recorded failure, a CI check that
-// did not pass, and a scope not yet published for this head still hold the merger.
-func (w *TaskWorkflow) forwardMergeKeepsChecks(source *TaskAttempt, pull *TaskPull) bool {
-	if source.Report == nil || pull.Head == source.Report.Commit || !w.HasJoinedApproval(pull, source.Report.ID) ||
+// AwaitsJoinedApproval reports whether the joined delivery source holds pull's head only by the
+// carry of its receipt, with no joined approval there. The gate records such a carry at a merge of
+// the base while a check waits for its decider (R41), so the gate runs again on the next owed mark
+// and records the approval once every check passes there.
+func (w *TaskWorkflow) AwaitsJoinedApproval(source *TaskAttempt, pull *TaskPull) bool {
+	return source.Report != nil && pull.Head != source.Report.Commit && len(w.MergeContributors(source)) > 1 &&
+		slices.Contains(w.pullFacts(pull).carriedReceipts, source.Report.ID) && !w.HasJoinedApproval(pull, source.Report.ID)
+}
+
+// forwardMergeAwaitsDecisions applies R41 to the merger's check hold (PullChecksAllowMerge). After a
+// merge of the base into the pull request, Dispatch counts no pass at an earlier head by itself: a
+// check that CI does not run holds no result at the new head until its decider records a new
+// result or a carry (result-carries), and the merger is that decider when it made the merge. So
+// once the gate proved that the source's receipt carries to this head (carriedReceipts), a scoped
+// check with no CI case and no result here does not hold the merger, also after a handoff or a
+// restart: the merger gets its task and can record the decision. The protected write still waits,
+// because the gate fails that check at this head and records no joined approval until every check
+// passed. A recorded failure, a CI check that did not pass, and a scope not yet published for this
+// head still hold the merger.
+func (w *TaskWorkflow) forwardMergeAwaitsDecisions(source *TaskAttempt, pull *TaskPull) bool {
+	if source.Report == nil || pull.Head == source.Report.Commit ||
 		!slices.Contains(w.pullFacts(pull).carriedReceipts, source.Report.ID) {
 		return false
 	}
