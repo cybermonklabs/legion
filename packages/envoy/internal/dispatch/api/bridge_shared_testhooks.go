@@ -876,6 +876,8 @@ var ServerReadGoingStreamForTest = (*server).readGoingStream
 
 var ServerReadIssueChecksForTest = (*server).readIssueChecks
 
+var AnswerCompatibilityCurrencyForTest = answerCompatibilityCurrency
+
 var ServerReadIssueWorkflowForTest = (*server).readIssueWorkflow
 
 var ServerReadPrioritiesForTest = (*server).readPriorities

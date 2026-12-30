@@ -133,6 +133,11 @@ func (r *WindowReconcile) WithEveryPullRequest(repos []string) *WindowReconcile 
 	return r
 }
 
+func (r *WindowReconcile) WithClock(c clock.Clock) *WindowReconcile {
+	r.clock = c
+	return r
+}
+
 // WithGitHubReadiness records GitHub readiness for these repositories without changing
 // which pull requests the evaluator admits.
 func (r *WindowReconcile) WithGitHubReadiness(repos []string) *WindowReconcile {
@@ -705,6 +710,7 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 	if err != nil {
 		return whole, err
 	}
+	ctx = withWindowCheckRules(ctx, windowCheckRules{repo: full, required: rules.required, apps: rules.checkApps})
 	stage = "linked heads"
 	if err := r.readLinkedHeads(ctx, repo, cost, true); err != nil {
 		return whole, err
@@ -776,6 +782,14 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 	}
 	if _, err := duty.ExecFenced(ctx, r.pool, `
 		delete from pull_request_event_window_checks c
+		where c.repo = $1 and c.updated_at < $2::timestamptz - $3::interval
+			and not exists (select 1 from pull_request_heads h
+				where lower(h.repo) = lower(c.repo) and h.number = c.number and h.head_sha = c.head_sha and h.state = 'open')`,
+		full, queue.started, windowReplayHorizon); err != nil {
+		return whole, err
+	}
+	if _, err := r.pool.Exec(ctx, `
+		delete from pull_request_window_check_first_reads c
 		where c.repo = $1 and c.updated_at < $2::timestamptz - $3::interval
 			and not exists (select 1 from pull_request_heads h
 				where lower(h.repo) = lower(c.repo) and h.number = c.number and h.head_sha = c.head_sha and h.state = 'open')`,
@@ -1965,7 +1979,7 @@ func (r *WindowReconcile) readChecks(ctx context.Context, repo windowRepo, numbe
 			return nil, 0, nil, err
 		})
 		if err == nil && known {
-			_, err = recordLegacyWindowObservation(ctx, r.pool, repo.full, number, head, cistore.SummaryOf(state), func(tx pgx.Tx) error {
+			_, err = recordLegacyWindowObservation(withWindowReadAt(ctx, r.clock.Now()), r.pool, repo.full, number, head, cistore.SummaryOf(state), func(tx pgx.Tx) error {
 				return clearChecksReasons(ctx, tx, repo, number, true)
 			})
 			return err
@@ -1980,7 +1994,7 @@ func (r *WindowReconcile) readChecks(ctx context.Context, repo windowRepo, numbe
 	}
 	record, view, err := readWindowRecord(ctx, r.pool, r.ci, repo.full, head, r.verdictAppID)
 	if err == nil && record.Known {
-		_, err = recordWindowObservation(ctx, r.pool, repo.full, number, head, view, func(tx pgx.Tx) error {
+		_, err = recordWindowObservation(withWindowReadAt(ctx, r.clock.Now()), r.pool, repo.full, number, head, view, func(tx pgx.Tx) error {
 			return clearChecksReasons(ctx, tx, repo, number, false)
 		})
 		return err
