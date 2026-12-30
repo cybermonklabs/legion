@@ -17,6 +17,25 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func TestAnOriginIsSlacksByItsSubjectAlone(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ origin, family string }{
+		{"notifications.slack.T1.C1.message", "slack"},
+		{"notifications.slack.dm", "slack"},
+		{"private.PRIV.notifications.slack.T1.C1.message", "slack"},
+		{"notifications.slack.", "other"},
+		{"private.PRIV.notifications.slack.", "other"},
+		{"private.PRIV", "other"},
+		{"notifications.slackish.T1", "other"},
+		{"notifications.github.acme.private.push", "other"},
+		{"", "other"},
+	} {
+		if family := privateOriginFamily(row.origin); family != row.family {
+			t.Errorf("Slack origin rule: the origin %q is of the family %q, want %q", row.origin, family, row.family)
+		}
+	}
+}
+
 func TestSlackWaitsForAReadablePrivateList(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

@@ -21,8 +21,10 @@ type StoredFrame struct {
 }
 
 // ReadStoredFrame is the admission boundary for every listener read of a stored frame.
-// Unreadable topic or role fields on compared subjects are forged_topic refusals.
-// Service forms retain their decoding result for the reader's existing error policy.
+// Unreadable topic or role fields and doubled envelope fields (roleframe.SingleEnvelopeFields) on
+// compared subjects are forged_topic refusals. Service forms retain their decoding result for the
+// reader's existing error policy. A reader that needs the envelope of an admitted frame decodes it
+// by the exact keys that this read (roleframe.DecodeEnvelope).
 func ReadStoredFrame(subject string, data []byte) (StoredFrame, string) {
 	frame, err := roleframe.Read(data)
 	compared := publishedBySender(subject) || strings.HasPrefix(subject, contracts.RoleTopicPrefix)
@@ -34,6 +36,9 @@ func ReadStoredFrame(subject string, data []byte) (StoredFrame, string) {
 			return StoredFrame{}, ForgedTopic
 		}
 		if _, topicErr := roleframe.FieldText("topic", frame.Topic); topicErr != nil {
+			return StoredFrame{}, ForgedTopic
+		}
+		if roleframe.SingleEnvelopeFields(data) != nil {
 			return StoredFrame{}, ForgedTopic
 		}
 	}

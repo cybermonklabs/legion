@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"strings"
 
@@ -9,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/frameprojects"
+	"github.com/sjawhar/envoy/internal/roleframe"
 )
 
 type copyScope struct {
@@ -42,8 +42,11 @@ func checkedCopyScope(reader, origin string, frame copyrules.StoredFrame) copySc
 }
 
 func scopeDecides(stored bus.SessionMessage, scope string) bool {
-	var item contracts.Envelope
-	return scope == stored.Subject || json.Unmarshal(stored.Data, &item) != nil || bus.OriginNamesMore(scope, item)
+	if scope == stored.Subject {
+		return true
+	}
+	item, err := roleframe.DecodeEnvelope(stored.Data)
+	return err != nil || bus.OriginNamesMore(scope, item)
 }
 
 func (s copyScope) ownDirectMessage() (bool, error) {

@@ -1,9 +1,12 @@
-// Package copyrules holds the rules by which a stored message becomes what a session gets: the cut
-// of a private project's text out of a body, the lane rule, the measure of a message as its finished
-// body in JSON, the check of a message's stated source against the subject it was first published
-// on, and the role a stored message is for, which on a subject a session or program publishes
-// itself the stored subject alone names (StoredRole). The listener judges by them, and so will every
-// other reader that copies a message to a session, so that one rule never reads two ways.
+// Package copyrules holds the rules by which a stored message becomes what a session gets. The
+// listener judges by the cut of a private project's text out of a body (Cut), the lane rule
+// (LaneMessageRefusal), the measure of a message as its finished body in JSON (FinishedBody), and
+// the door that reads a stored message and says which role it is for (ReadStoredFrame), which on a
+// subject a session or program publishes itself the stored subject alone names (StoredRole).
+//
+// The check of a message's stated source against the subject it was first published on
+// (SourceRefusal) has no caller in the listener: Envoy's fan-out service will call it, and will
+// judge by the other rules too, so that one rule never reads two ways.
 //
 // EncodedBytes, the envelope's size as the stream stores it, which the bus's payload limit reads,
 // stands beside FinishedBody because both count one encoding of the envelope: the finished body is
