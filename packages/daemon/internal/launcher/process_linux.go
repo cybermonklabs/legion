@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"slices"
 	"strconv"
 	"syscall"
@@ -246,6 +247,18 @@ func inUserNamespace(pid int, role unix.Stat_t) (bool, error) {
 	}
 	defer func() { _ = file.Close() }()
 	return walkUserNamespaces(file, "the user namespace of process "+strconv.Itoa(pid), func(each unix.Stat_t) bool { return sameStat(each, role) })
+}
+
+func waitForGroup(cmd *exec.Cmd) error {
+	group := cmd.Process.Pid
+	for {
+		var info unix.Siginfo
+		if err := unix.Waitid(unix.P_PID, group, &info, unix.WEXITED|unix.WNOWAIT, nil); !errors.Is(err, unix.EINTR) {
+			break
+		}
+	}
+	_ = syscall.Kill(-group, syscall.SIGKILL)
+	return cmd.Wait()
 }
 
 func sweepUserNamespace(user *os.File) error {
