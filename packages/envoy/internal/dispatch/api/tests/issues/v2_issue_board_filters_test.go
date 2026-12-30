@@ -12,8 +12,13 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
 )
 
@@ -68,7 +73,13 @@ func TestEachBoardFilterAnswersOnlyWhatItsReaderMayRead(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	roster := &apitest.FakeRoster{}
-	handler, database := testserver.RouteStatusServer(t, roster)
+	listenerURL := testserver.RosterListenerURL(t, roster)
+	database := storetest.Open(t)
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+		Store: database, EnvoyURL: listenerURL, Clock: clocktest.Held(),
+		Identity: identity.HeaderIdentity{People: apitest.UnrecordedPeople{}}, LeavesOwedSettlements: true,
+	})
+	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*core.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))) = 0, 0
 	corpus, err := issuelistseed.Seed(ctx, database.Pool, issuelistseed.AccessTree)
 	if err != nil {
 		t.Fatalf("seed AccessTree: %v", err)

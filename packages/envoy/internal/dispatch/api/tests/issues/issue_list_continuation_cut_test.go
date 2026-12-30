@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -43,7 +44,8 @@ func TestAContinuedListBesideAPinOrARouteReadsTheStoredMembershipByItsReadersCut
 	roster.Set("ses_continuation_live", continuationLiveRole)
 	trace := &testserver.SpeedTrace{}
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		Store: database, Tracer: trace, Identity: apitest.HeaderIdentity(database), EnvoyURL: testserver.RosterListenerURL(t, roster), Clock: clocktest.Held(),
+		Store: database, Tracer: trace, Identity: identity.HeaderIdentity{People: apitest.UnrecordedPeople{}},
+		EnvoyURL: testserver.RosterListenerURL(t, roster), Clock: clocktest.Held(),
 	})
 	names := testserver.V2TextNames()
 	issues := apitest.LoadStoredIssues(t, database)

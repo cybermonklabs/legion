@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/continuation"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -98,10 +99,16 @@ type continuationRig struct {
 
 func newContinuationRig(t *testing.T, database *store.Store, listenerURL string) *continuationRig {
 	t.Helper()
+	return newContinuationRigWithIdentity(t, database, listenerURL, nil)
+}
+
+func newContinuationRigWithIdentity(t *testing.T, database *store.Store, listenerURL string, person identity.Identity) *continuationRig {
+	t.Helper()
 	sent := &storetest.SentStatements{}
 	trace := &continuationTrace{SpeedTrace: &testserver.SpeedTrace{Settings: true}}
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Store: storetest.SentStore(t, database, sent), Tracer: trace, EnvoyURL: listenerURL, Clock: clocktest.Held(),
+		Identity: person,
 	})
 	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*core.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))) = 0, 0
 	return &continuationRig{database: database, handler: handler, served: served, sent: sent, trace: trace}
@@ -763,7 +770,7 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 	database := storetest.Open(t)
 	corpus := newContinuationCorpus(t, database)
 	roster.Set("ses_continuation_live", continuationLiveRole)
-	rig := newContinuationRig(t, database, listenerURL)
+	rig := newContinuationRigWithIdentity(t, database, listenerURL, identity.HeaderIdentity{People: apitest.UnrecordedPeople{}})
 	texts := apitest.BuiltV2IssueListTexts(rig.served)
 	byKeyText := texts["key_paged"]
 	reader, owner := corpus.Member, model.CanonicalLogin(corpus.Member)
