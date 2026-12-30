@@ -794,7 +794,7 @@ func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InvalidQuery, "at must be a commit of "+commitid.Words)
 		return
 	}
-	read, reader, err := s.ReadIssueChecksView(r.Context(), key, query.At, credential.ReadOnly, nil, texttrees.Wanted(r), core.ResultsView{})
+	read, reader, err := s.ReadIssueChecksView(r.Context(), key, query.At, credential.ReadOnly, nil, texttrees.Wanted(r), core.ResultsView{QueueWriters: true})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

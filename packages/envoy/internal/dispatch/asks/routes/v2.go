@@ -31,7 +31,7 @@ import (
 // AskListV2Query asks for asks across the projects that the caller reads.
 type AskListV2Query struct {
 	routing.PageQuery
-	State         string                      `query:"state" enum:"open,answered,resolved,all"`
+	State         string                      `query:"state" closedset:"ask_state_or_all"`
 	Project       []string                    `query:"project"`
 	WaitingOn     routing.QueryFilter[string] `query:"waiting_on"`
 	AuthorSession string                      `query:"author_session"`
@@ -60,7 +60,7 @@ type AskReadV2Query struct {
 // IssueAsksV2Query asks for the asks on an issue or a document.
 type IssueAsksV2Query struct {
 	routing.PageQuery
-	State   string   `query:"state" enum:"all,open,answered,resolved" default:"all"`
+	State   string   `query:"state" closedset:"all_or_ask_state" default:"all"`
 	Include []string `query:"include,comma" enum:"thread,mark" renders:"thread"`
 }
 

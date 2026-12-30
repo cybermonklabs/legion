@@ -79,6 +79,7 @@ type ResultsView struct {
 	Standing      bool   `json:"-" dispatch:"private"`
 	Check         string `json:"-" dispatch:"private"`
 	NoComparisons bool   `json:"-" dispatch:"private"`
+	QueueWriters  bool   `json:"-" dispatch:"private"`
 }
 
 type preparedIssueChecks struct {
@@ -197,8 +198,15 @@ func (s *Server) prepareIssueChecks(
 		checks[index].Results = results
 	}
 	if !atCut {
+		var finishLearning func()
 		if reader == nil {
 			if s.Deps.ResultsGitHubForAPI() != nil {
+				if view.QueueWriters && at == NoCommitNamed && !readOnly {
+					if finishLearning, err = s.takeResultsLearning(ctx, issueKey); err != nil {
+						return preparedIssueChecks{}, err
+					}
+					defer finishLearning()
+				}
 				if err := s.TakeResultsRead(ctx); err != nil {
 					return preparedIssueChecks{}, err
 				}
@@ -214,6 +222,9 @@ func (s *Server) prepareIssueChecks(
 			return preparedIssueChecks{}, err
 		}
 		reader.learn(ctx, checks)
+		if finishLearning != nil {
+			finishLearning()
+		}
 		headCI, err := s.DeriveCIResults(ctx, reader, issueKey, checks, gate)
 		if err != nil {
 			return preparedIssueChecks{}, err
