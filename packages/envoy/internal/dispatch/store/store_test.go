@@ -560,15 +560,13 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		where table_schema = current_schema() and column_name = 'search' and is_generated = 'ALWAYS'
 	`, []string{"issues", "artifact_versions", "comments", "asks", "messages"})
 
-	// The whole-text embedding triggers are gone: a document, a comment, a message and an ask
-	// are embedded in windows of their blocks, which each indexer writes, and only an issue is
-	// still embedded whole (the issues trigger and the issue-spec trigger on artifact_versions
-	// stay).
+	// Dispatch embeds documents, comments, messages and asks in windows. It embeds each issue
+	// whole when the issue is inserted, its title is written or its newest spec is inserted.
 	assertDatabaseObjects(t, ctx, store.Pool, `
 		select trigger_name
 		from information_schema.triggers
-		where trigger_schema = current_schema() and trigger_name like '%_embeddings_enqueue'
-	`, []string{"issues_embeddings_enqueue", "artifact_versions_issue_embeddings_enqueue"})
+		where trigger_schema = current_schema() and trigger_name like '%_embeddings_enqueue%'
+	`, []string{"issues_embeddings_enqueue", "issues_embeddings_enqueue_insert", "artifact_versions_issue_embeddings_enqueue"})
 	assertDatabaseObjectsAbsent(t, ctx, store.Pool, `
 		select trigger_name
 		from information_schema.triggers

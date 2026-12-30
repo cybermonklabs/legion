@@ -7,6 +7,7 @@
 -- embeddings.dead, which the release before alone writes, and the dead arm of the coverage
 -- pass reads embedding_queue_dead_model instead.
 drop trigger issues_embeddings_enqueue on public.issues;
+drop trigger issues_embeddings_enqueue_insert on public.issues;
 drop trigger artifact_versions_issue_embeddings_enqueue on public.artifact_versions;
 drop trigger search_coverage_issues_rows on public.issues;
 drop trigger search_coverage_issues_truncate on public.issues;
@@ -34,6 +35,9 @@ drop trigger server_processes_search_upkeep_off on public.server_processes;
 
 drop function public.embeddings_enqueue_issue();
 drop function public.embeddings_enqueue_issue_spec();
+drop function public.embeddings_enqueue_inserted_issues();
+drop function public.embeddings_enqueue_inserted_issue_specs();
+drop function public.embeddings_enqueue_issues(text[], text[]);
 drop function public.embeddings_enqueue(text, text, text);
 drop function public.embeddings_enqueue_window(text, text, text, text[]);
 drop function public.search_coverage_issues_refresh();
