@@ -1,6 +1,8 @@
 # nats-lists-never-asks-the-row: fan-out's place is left out, so its row never shows what it passed over
 # package: ./internal/catchup/lists/
 # must fail: TestAPassedOverListIsWrittenOnceAnHour
+# package: ./internal/catchup/
+# must fail: TestTheLogLacksTheNewestList/a_loss_is_told_once_fan-out_has_passed_it
 --- a/packages/envoy/internal/catchup/lists/settle.go
 +++ b/packages/envoy/internal/catchup/lists/settle.go
 @@ -93,7 +93,7 @@

@@ -448,6 +448,7 @@ func TestTheLogLacksTheNewestList(t *testing.T) {
 	t.Run("the log is new twice, both times without the list", theLogIsNewTwiceWithoutTheList)
 	t.Run("the program with the older list asks first after a recovery", theOlderListAsksFirstAfterARecovery)
 	t.Run("the log is lost twice within the hour", theLogIsLostTwiceWithinTheHour)
+	t.Run("a loss is told once fan-out has passed it", aLossIsToldOnceFanoutHasPassedIt)
 }
 
 func TestListsFromABackup(t *testing.T) {

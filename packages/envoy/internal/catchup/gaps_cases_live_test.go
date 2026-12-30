@@ -279,6 +279,43 @@ func theLogIsLostTwiceWithinTheHour(t *testing.T) {
 	}
 }
 
+func aLossIsToldOnceFanoutHasPassedIt(t *testing.T) {
+	h := startMailHub(t, lossSession)
+	r := h.run(runsAs{})
+	program := h.session(lossSession)
+	older := program.signIn(ownTopic)
+	h.fanoutReads(lossSession)
+	log := h.backup(bus.Stream)
+	lost := program.ask(native.SessionListStatusStored, follows(baseOf(older), otherTopic)).List
+	h.restores(log, "")
+	require.Less(t, h.lastNumber(), lost.ListSeq)
+
+	hearsNoLoss := func(when string) {
+		t.Helper()
+		got := program.insists(native.SessionListStatusChanged, startOn(nil), r)
+		require.Equal(t, lost.SessionListBase, got.List.SessionListBase, when)
+		require.Equal(t, []string{ownTopic, otherTopic}, got.List.Topics, when)
+		require.Nil(t, got.Gap, when)
+		require.False(t, program.comesToStand(r).Gaps, when)
+		require.Empty(t, h.gaps(lossSession), when)
+		require.Len(t, h.entries(lossSession), 1, when)
+	}
+	hearsNoLoss("the log ends below the lost number")
+	h.grows(lost.ListSeq + 1)
+	hearsNoLoss("the log has grown above the lost number, and fan-out has not passed it")
+
+	h.fanoutPassesAll()
+	require.True(t, program.comesToStand(r).Gaps, "fan-out has passed the lost number")
+	entries := h.entries(lossSession)
+	require.Len(t, entries, 2, "the list goes back once")
+	require.Greater(t, entries[1].seq, lost.ListSeq+1)
+	require.Equal(t, []string{ownTopic, otherTopic}, entries[1].List.Topics)
+	h.fanoutReads(lossSession)
+	again := program.insists(native.SessionListStatusChanged, startOn(nil), r)
+	require.Equal(t, entries[1].seq, again.List.ListSeq)
+	h.toldOnce(program, baseOf(again.List), r)
+}
+
 func theSameFollowComesFromAnotherProgram(t *testing.T) {
 	stays := func(*mailHub, *mailSession, *native.SessionList) {}
 	for _, row := range []struct {
