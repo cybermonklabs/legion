@@ -110,10 +110,10 @@ func unsupported(written, said string) []string {
 	var missing []string
 	for _, word := range lettersPattern.FindAllString(written, -1) {
 		folded := strings.ToLower(word)
-		if plainWords[folded] || utf8.RuneCountInString(folded) < 3 || slices.Contains(missing, folded) {
+		root := wordRoot(folded)
+		if plainWords[folded] || plainWords[root] || utf8.RuneCountInString(folded) < 3 || slices.Contains(missing, folded) {
 			continue
 		}
-		root := wordRoot(folded)
 		if !slices.ContainsFunc(roots, func(given string) bool { return sameRoot(root, given) }) {
 			missing = append(missing, folded)
 		}

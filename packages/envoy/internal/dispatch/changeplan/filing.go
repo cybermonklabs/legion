@@ -19,8 +19,7 @@ const (
 
 	fileTitleQuestion = "What should the title of the new issue be?"
 	fileSpecUnsaid    = "Left out: the spec, which says what neither your words nor the records I read say"
-	fileUnsaid        = "Does %s name a person, a team or an organisation that none of `request`, `this_block`, `this_issue` and `selected_issues` names? Answer yes only for a name that none of them gives."
-	fileSpecFact      = "Does the spec `new_issue_spec` state a fact that none of `request`, `this_block`, `this_issue` and `selected_issues` gives, such as a cause, an event, a state, a plan, an owner, a date, a number or the name of a person, a team or an organisation? Answer no when it only restates what they say in other words."
+	fileFact          = "Does %s state a fact that none of `request`, `this_block`, `this_issue` and `selected_issues` gives, such as a cause, an event, a state, a plan, an owner, a date, a number or the name of a person, a team or an organisation? Answer no when it only restates what they say in other words, or names the result they ask for."
 )
 
 const fileRules = `You write the title and the short spec of one new issue for an issue tracker, from what a person asked and from what is on their page.
@@ -114,7 +113,7 @@ func (p *planner) write() (filedIssue, error) {
 		return filedIssue{}, ask(fileTitleQuestion)
 	}
 	said := p.fileSaid()
-	if len(unsaid(written.Title, said)) != 0 {
+	if _, claim, _ := strings.Cut(written.Title, " "); len(unsaid(written.Title, said)) != 0 || len(unsupported(claim, said)) != 0 {
 		return filedIssue{}, ask(fileTitleQuestion)
 	}
 	if text.Units16(written.Title) > fileTitleMax {
@@ -185,11 +184,11 @@ func (p *planner) fileValues(written *filedIssue) (map[string]any, error) {
 	p.created = []draftIssue{{Title: written.Title}}
 	questions := map[string]agentloop.Question{"priority:$0": choice(with(priorityOptions(), none, "`request` states no priority for it."),
 		"Which priority does `request` state for the new issue `new_issue`? Answer none unless `request` itself states one."),
-		"unsaid:title": noul(fileUnsaid, "the title `new_issue`")}
+		"unsaid:title": noul(fileFact, "the title `new_issue`")}
 	state := map[string]any{"new_issue": written.Title}
 	if written.Spec != "" {
 		state["new_issue_spec"] = written.Spec
-		questions["unsaid:spec"] = noul(fileSpecFact)
+		questions["unsaid:spec"] = noul(fileFact, "the spec `new_issue_spec`")
 	}
 	if len(p.selected) != 0 {
 		state["selected_issues"] = p.tickedShown()
