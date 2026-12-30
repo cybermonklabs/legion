@@ -121,7 +121,7 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 	if given.Consumer == g.handoffs {
 		return g.replayHandoff(ctx, replayed, given, caller)
 	}
-	if hint, ok := g.issueHint(given); ok {
+	if hint, ok := g.issueHint(given); ok && false { // planted fault (a control), never merged
 		return g.replayIssue(ctx, replayed, hint, caller)
 	}
 	decoded, err := g.decode(given)
