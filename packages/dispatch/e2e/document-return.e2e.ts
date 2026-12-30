@@ -4,7 +4,7 @@
 
 import { createIssue, createProject, editArtifact, getArtifactText } from "./api";
 import type { DocumentFrame } from "./document-frames";
-import { connectedDot, documentEditor, documentTransport, typeAtEnd } from "./editor";
+import { documentEditor, documentTransport, openSpec, typeAtEnd } from "./editor";
 import { storedRows } from "./kept-edits";
 import { expect, test } from "./test";
 import { asUser } from "./users";
@@ -53,9 +53,7 @@ for (const { name, during } of [
       const page = await context.newPage();
       const transport = await documentTransport(page);
       const sent = () => transport.clientFrames().filter(carries);
-      await page.goto(`/issues/${issue.key}/spec`);
-      await expect(documentEditor(page)).toContainText("Last line.");
-      await expect(connectedDot(page)).toHaveText("connected");
+      await openSpec(page, issue.key, "Last line.");
       expect(sent()).toEqual([]);
 
       transport.hold();
@@ -72,10 +70,13 @@ for (const { name, during } of [
 
       const cut = transport.serverFrames().length;
       transport.holdServerFrames();
-      await expect.poll(() => transport.release()).toBeGreaterThan(0);
+      await transport.release();
       await expect(documentEditor(page)).toContainText("The agent's last line.");
       expect(sent().flatMap(({ deletes }) => deletes)).toEqual([]);
-      if (!during) {
+      if (during) {
+        const writers = sent().flatMap(({ clocks }) => clocks.map(({ client }) => client));
+        expect(new Set(writers).size).toBe(1);
+      } else {
         expect(sent()).toEqual([]);
         expect(await storedRows(page, document)).toEqual([]);
       }
