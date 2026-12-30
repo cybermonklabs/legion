@@ -1243,9 +1243,9 @@ func TestMainRefusesAProfilesFileItCannotServe(t *testing.T) {
 		path string
 		want []string
 	}{
-		"a proxy block of a kind the kinds replaced, in a file of kinds": {
+		"an unsupported proxy block kind in a file of kinds": {
 			path: profilesFile(t, `{"kinds": [{"name": "deel", "hosts": ["api.deel.com"], "ways": ["swap"]}], "profiles": [{"name": "DEEL_API_KEY", "proxy": {"hosts": ["api.deel.com"], "kind": "gcp"}}]}`),
-			want: []string{"profiles[0]", "DEEL_API_KEY", "proxy is a proxy block, and a proxy block is no longer read", "declare the kind under kinds", "tag the source, DEEL_API_KEY, proxy="},
+			want: []string{"profiles[0]", "DEEL_API_KEY", "proxy.kind is", "gcp", "a proxy block's kind is"},
 		},
 		"a proxy block of a kind no block took, in a file of no kinds": {
 			path: profilesFile(t, `{"profiles": [{"name": "DEEL_API_KEY", "proxy": {"hosts": ["api.deel.com"], "kind": "gcp"}}]}`),
