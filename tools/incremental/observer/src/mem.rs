@@ -3,6 +3,7 @@
 use crate::answer::errno;
 use crate::span::Files;
 use libc::*;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::File;
 use std::io::Read;
@@ -46,10 +47,64 @@ pub fn is_empty(tid: i32, at: u64) -> bool {
     at == 0 || (read(tid, at, &mut b) == Ok(1) && b[0] == 0)
 }
 
+/// What the read of one call has to do with the directory of its process. Another thread can change that before the kernel makes the
+/// call.
+#[derive(Default)]
+pub struct Based {
+    /// Whether the call goes from there.
+    pub is_used: bool,
+    /// The directory that counts, where it is not the one of now.
+    on: Option<Vec<u8>>,
+    /// The paths that the call gave, each with its address.
+    pub texts: Vec<(u64, Vec<u8>)>,
+}
+
+thread_local! {
+    /// There only while this thread of the recorder reads a call.
+    static BASED: RefCell<Option<Based>> = const { RefCell::new(None) };
+}
+
+/// Reads a call with `read`, and tells what of it depends on the directory of its process.
+pub fn based(read: impl FnOnce()) -> Based {
+    BASED.set(Some(Based::default()));
+    read();
+    BASED.take().unwrap_or_default()
+}
+
+/// Reads it once more, as if the process were in another directory. The call can be over by now, so the paths are given. It can come in
+/// the middle of the read of another call.
+pub fn based_on(on: &[u8], texts: &[(u64, Vec<u8>)], read: impl FnOnce()) {
+    let other = BASED.replace(Some(Based { on: Some(on.to_vec()), texts: texts.to_vec(), ..Based::default() }));
+    read();
+    BASED.set(other);
+}
+
 /// A path argument, made absolute. Empty where the call gave an empty path.
 /// With that, whether it ends in a slash or in `/.`, so that the kernel follows a link there, and whether the call itself
 /// gave a whole path, which says that the work knows where that path is ([`crate::Ask::Place`]).
 pub fn path(tid: i32, dir: i32, at: u64) -> Result<(Vec<u8>, bool, bool), i32> {
+    let of_it = |based: &Based| based.texts.iter().find(|(of, _)| *of == at).map(|(_, text)| text.clone());
+    let text = if let Some(known) = BASED.with_borrow(|based| based.as_ref().and_then(of_it)) {
+        known
+    } else {
+        let text = text_at(tid, at)?;
+        BASED.with_borrow_mut(|based| based.iter_mut().for_each(|based| based.texts.push((at, text.clone()))));
+        text
+    };
+    if text.is_empty() {
+        return Ok((Vec::new(), false, false));
+    }
+    let follows = text.ends_with(b"/") || text.ends_with(b"/.");
+    if text[0] == b'/' {
+        return Ok((clean(&text), follows, true));
+    }
+    let mut base = if dir == AT_FDCWD { cwd(tid)? } else { fd_path(tid, dir)? };
+    base.push(b'/');
+    base.extend_from_slice(&text);
+    Ok((clean(&base), follows, false))
+}
+
+fn text_at(tid: i32, at: u64) -> Result<Vec<u8>, i32> {
     let mut b = [0u8; PATH_MAX as usize];
     // Most paths are short: read one small piece first.
     let mut got = read(tid, at, &mut b[..256])?;
@@ -63,24 +118,14 @@ pub fn path(tid: i32, dir: i32, at: u64) -> Result<(Vec<u8>, bool, bool), i32> {
             },
         }
     };
-    if end == 0 {
-        return Ok((Vec::new(), false, false));
-    }
-    let follows = b[..end].ends_with(b"/") || b[..end].ends_with(b"/.");
-    if b[0] == b'/' {
-        return Ok((clean(&b[..end]), follows, true));
-    }
-    let mut base = if dir == AT_FDCWD { link(&format!("/proc/{tid}/cwd"))? } else { fd_path(tid, dir)? };
-    base.push(b'/');
-    base.extend_from_slice(&b[..end]);
-    Ok((clean(&base), follows, false))
+    Ok(b[..end].to_vec())
 }
 
 pub fn absolute(tid: i32, dir: i32, path: &[u8]) -> Vec<u8> {
     if path.starts_with(b"/") {
         return clean(path);
     }
-    let base = if dir == AT_FDCWD { link(&format!("/proc/{tid}/cwd")) } else { fd_path(tid, dir) };
+    let base = if dir == AT_FDCWD { cwd(tid) } else { fd_path(tid, dir) };
     let mut base = base.unwrap_or_default();
     base.push(b'/');
     base.extend_from_slice(path);
@@ -157,6 +202,11 @@ const OPENS: [c_long; 5] = [SYS_open, SYS_openat, SYS_openat2, SYS_creat, SYS_op
 /// Whether a thread can be in the middle of a call that opens a file. The recorder let that call go on, so the file can be
 /// open a moment from now though it is not yet.
 fn is_opening(tid: i32) -> bool {
+    is_in(tid, &OPENS)
+}
+
+/// Whether a thread can be in the middle of one of these calls. The recorder read it, and it has made no other one since.
+pub fn is_in(tid: i32, calls: &[c_long]) -> bool {
     let Ok(stat) = text_of(format!("/proc/{tid}/stat")) else { return !is_gone(tid) };
     let state = stat[stat.rfind(')').map_or(0, |at| at + 1)..].trim_start().chars().next();
     // It has ended or is ending, or it is stopped, and then it waits for the tracer with a call that nobody has read yet.
@@ -167,7 +217,7 @@ fn is_opening(tid: i32) -> bool {
         // Where it runs, no number is there, and nothing says whether it does so inside a call.
         Ok(now) => {
             let call = now.split_ascii_whitespace().next().and_then(|word| word.parse().ok());
-            call.is_none_or(|call: c_long| OPENS.contains(&call))
+            call.is_none_or(|call: c_long| calls.contains(&call))
         }
         // gVisor has no such file. There a thread that sleeps is in a call that waits for something, and to open is none.
         Err(error) if error.raw_os_error() == Some(ENOENT) => state != Some('S'),
@@ -314,7 +364,21 @@ pub fn proc_link(pid: i32, what: &[u8]) -> Result<Vec<u8>, i32> {
 }
 
 pub fn cwd(tid: i32) -> Result<Vec<u8>, i32> {
-    proc_link(tid, b"cwd")
+    let on = BASED.with_borrow_mut(|based| {
+        let based = based.as_mut()?;
+        based.is_used = true;
+        based.on.clone()
+    });
+    on.map_or_else(|| proc_link(tid, b"cwd"), Ok)
+}
+
+/// Whether two threads have one directory, so that each changes it for the other one. `can` counts where the kernel does not say.
+pub fn have_one_directory(one: i32, other: i32, can: bool) -> bool {
+    const KCMP_FS: c_int = 3;
+    match unsafe { syscall(SYS_kcmp, one, other, KCMP_FS, 0, 0) } {
+        -1 => can || group(one) == group(other),
+        differs => differs == 0,
+    }
 }
 
 pub fn realpath(p: &[u8]) -> Option<Vec<u8>> {

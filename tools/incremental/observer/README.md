@@ -216,6 +216,10 @@ worker.
   which stays. A program that links the recorder itself loses its `fcntl` locks on files that the work looks at.
 - A thread that rewrites a path in the work's memory between the recorder's read of it and the kernel's would deceive the
   recorder. Nobody has tried that here.
+- **A descriptor that another thread closes or puts something else in, while a call goes from it** (`openat`). The recorder looks where
+  it leads before the kernel makes the call, and `close` and `dup2` do not come to it. The record can then have a file of the old
+  directory, though the work read the one of the new. For the directory of the process itself that is not so: who changes it is held
+  too, and a call that is on its way then counts for both directories.
 - **Files on another machine's clock.** The times of a file say whether it changed while the work ran, and a file that changed
   just now is waited for until the clock of the files has moved on. ext4, XFS, Btrfs, F2FS and tmpfs take their times from the
   kernel that the recorder runs on. Of any other file system the recorder does not know that. There a file that is younger than
