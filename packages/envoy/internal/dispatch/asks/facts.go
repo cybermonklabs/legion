@@ -129,8 +129,12 @@ func (r *Reads) ProjectUnchecked(ctx context.Context, id string) (string, error)
 	return nonNil(facts.Project), err
 }
 
-// OwnerProject is the project of an issue or a document, or "" where there is none.
+// OwnerProject is the project of an issue or a document, or "" where there is none, or where the
+// request may not see it (access.Hide).
 func (r *Reads) OwnerProject(ctx context.Context, issueKey, artifactID *string) (string, error) {
+	if access.HidesTarget(ctx, nonNil(artifactID), nonNil(issueKey)) {
+		return "", nil
+	}
 	project, _, err := graphstore.ScopeOf(ctx, r.db, issueKey, artifactID)
 	return project, err
 }

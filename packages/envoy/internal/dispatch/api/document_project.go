@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -135,11 +134,6 @@ func (s *server) callerReadsRoom(ctx context.Context, caller model.Actor, room s
 		return err == nil, err
 	}
 	return s.callerReads(ctx, caller, project)
-}
-
-func canonicalUUID(value string) bool {
-	id, err := uuid.Parse(value)
-	return err == nil && id.String() == value
 }
 
 func (s *server) callerReads(ctx context.Context, caller model.Actor, project string) (bool, error) {
