@@ -52,6 +52,7 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 type Config struct {
@@ -1121,7 +1122,9 @@ type Config struct {
 	// is admitted;
 	// jsread is the JetStream reader, whose grant reads every stream's and consumer's names and
 	// infos and no message (natsgrant.JSRead): its entry takes no machine id and refuses -, and a
-	// deployment lists one for each account its Legion pods run under; proof-frontier reads only
+	// deployment lists one for each account its Legion pods run under. The CONNECT user service
+	// reads the global account's streams, and jsread-<account word> those of each other store account
+	// of a hub with an account layout; proof-frontier reads only
 	// the Dispatch consumers for its listed projects (natsgrant.ProofFrontier). List at most one
 	// proof-frontier/-/<KEY>[,<KEY>…] entry for a Kubernetes ServiceAccount. Its scope cannot be *,
 	// -, or empty;
@@ -1197,13 +1200,16 @@ type Config struct {
 	// BROKER_NATS_ACCOUNT is the hub account every client the service admits is placed in, the
 	// operator and the hold's probe included, the audience of each user it answers: $G, the global
 	// account, when unset, where a hub whose configuration names no account keeps every user; a hub
-	// that keeps JetStream in an account of its own names the account its clients sit in, never the
-	// account JetStream sits in (JETSTREAM, which is refused), and must declare it before the
-	// broker names it, since a hub refuses every client placed in an account it does not have. Any
-	// value but $G or one subject token of at most 64 letters, digits, '_' and '-' that holds no
-	// nkey seed in any spelling refuses the start, naming the setting and never the value
-	// (ParseNATSAccount). BROKER_NATS_CLICKHOUSE_ISSUER is the public key of the account key that
-	// signs ClickHouse's NATS user JWTs, whose seed the deployment holds: the service admits a JWT
+	// that names another must declare it before the broker does, since a hub refuses every client
+	// placed in an account it does not have. Any value but $G or one subject token of at most 64
+	// letters, digits, '_' and '-' that holds no nkey seed in any spelling refuses the start, naming
+	// the setting and never the value (ParseNATSAccount). BROKER_NATS_CHANGED_KINDS
+	// (natslayout.KindsVariable) are the kinds of client, separated by commas, that a server whose
+	// render names the layout step session places in accounts of their own; every other client of
+	// such a server stays in $G, and at a server that names no step the setting changes nothing. A
+	// word that is no such kind, and a kind before the ones that have to change over first, refuse
+	// the start, naming them (natslayout.ParseKinds).
+	// BROKER_NATS_CLICKHOUSE_ISSUER is the public key of the account key that signs ClickHouse's NATS user JWTs, whose seed the deployment holds: the service admits a JWT
 	// it signed, presented as the password of the CONNECT user clickhouse (natscred.ClickHouseUser),
 	// with ClickHouse's grant (natsgrant.ClickHouse) in the account BROKER_NATS_ACCOUNT names, until
 	// the JWT's expiry, at most 30 days after its issue, or 900 seconds after the hub's request,
@@ -1494,6 +1500,7 @@ type NATSCallout struct {
 	HoldPoolSize, PathPoolSize             int
 	Account                                string
 	ClickHouseIssuer                       string
+	ChangedKinds                           natslayout.Kinds
 	SessionPaths                           NATSSessionPaths
 	LoginDatabaseURL                       string
 	LoginDatabaseIAM                       bool

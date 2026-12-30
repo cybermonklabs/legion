@@ -13,9 +13,9 @@ import (
 	"github.com/sjawhar/envoy/natslayout"
 )
 
-// At no step and at the containment cut, the broker's user stores a wake on its own
+// At no step and at the session step, the broker's user stores a wake on its own
 // lane, hears the stream's answer under the brokers' inbox alone, and the notification stream holds the
-// message; at the cut it does so from an account of its own with no JetStream, whose one
+// message; once it has changed over it does so from an account of its own with no JetStream, whose one
 // import is the lane. The server refuses it every other publish and subscription, and refuses each
 // other kind, a session and ClickHouse's reader a publish on the lane.
 func TestTheBrokerWakeGrantStoresOnlyItsLaneAtEveryLayoutStep(t *testing.T) {
@@ -26,8 +26,8 @@ func TestTheBrokerWakeGrantStoresOnlyItsLaneAtEveryLayoutStep(t *testing.T) {
 		step          natslayout.Step
 		account, held string
 	}{
-		{"none", natslayout.StepNone, natslayout.SourceGlobal, ""},
-		{"containment", natslayout.StepContainment, "BROKER_WAKE", "JETSTREAM"},
+		{"none", natslayout.StepNone, natslayout.GlobalAccount, ""},
+		{"session", natslayout.StepSession, "BROKER_WAKE", "$G"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -61,7 +61,7 @@ func TestTheBrokerWakeGrantStoresOnlyItsLaneAtEveryLayoutStep(t *testing.T) {
 			if row.step != natslayout.StepNone {
 				account, ok := layout.Account(row.account)
 				require.True(t, ok)
-				require.Equal(t, []natslayout.ServiceImport{{Subject: "notifications.envoy.brokerwake.*", From: "JETSTREAM"}}, account.ServiceImports)
+				require.Equal(t, []natslayout.ServiceImport{{Subject: "notifications.envoy.brokerwake.*", From: "$G"}}, account.ServiceImports)
 			}
 			for _, subject := range []string{
 				"notifications.agent.s1", "notifications.envoy.notice._.s1", "notifications.dispatch.agent._.s1",

@@ -306,7 +306,7 @@ func TestTheHeldRenderRollsThePods(t *testing.T) {
 func TestStaticPublishDenyReachesEveryUserOfEachRender(t *testing.T) {
 	t.Parallel()
 	const deny = "notifications.envoy.deliver.registered.*"
-	for _, step := range []natslayout.Step{natslayout.StepNone, natslayout.StepContainment} {
+	for _, step := range []natslayout.Step{natslayout.StepNone, natslayout.StepSession} {
 		for _, held := range []bool{false, true} {
 			t.Run("step="+string(step)+"/held="+strconv.FormatBool(held), func(t *testing.T) {
 				t.Parallel()
