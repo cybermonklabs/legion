@@ -118,10 +118,6 @@ const takeFreeSlots = `with asked as materialized (
 )
 select asked.n - 1 from asked, taken where asked.slot = any(taken.slots) order by asked.n`
 
-// trySlots takes the search upkeep slot of each item of kinds and ids that no other transaction
-// holds, without waiting, and answers the indices of the items whose slot it took. A writer takes a
-// slot for each of its statements, in no order among them, and waits for each. So a worker that
-// held one slot and waited for another could deadlock with that writer and make a save fail.
 func trySlots(ctx context.Context, tx pgx.Tx, kinds, ids []string) ([]int, error) {
 	if len(kinds) == 0 {
 		return nil, nil
@@ -143,9 +139,11 @@ func trySlots(ctx context.Context, tx pgx.Tx, kinds, ids []string) ([]int, error
 }
 
 // TakeItems takes, without waiting, the owner lock (see TakeItemOwners) and then the search upkeep
-// slot (see trySlots) of each item of kinds and ids, and answers, in ascending order, the indices of
-// the items it may write. A caller leaves the others for a later pass: waiting for one item's lock
-// while it holds others would queue every write to those items behind it.
+// slot of each item of kinds and ids, and answers, in ascending order, the indices of the items it
+// may write. A caller leaves the others for a later pass: waiting for one item's lock while it holds
+// others would queue every write to those items behind it. A writer takes a slot for each of its
+// statements, in no order among them, and waits for each. So a worker that held one slot and waited
+// for another could deadlock with that writer and make a save fail.
 func TakeItems(ctx context.Context, tx pgx.Tx, kinds, ids []string) ([]int, error) {
 	kept, err := TakeItemOwners(ctx, tx, kinds, ids)
 	if err != nil {
