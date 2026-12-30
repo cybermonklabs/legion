@@ -1756,9 +1756,6 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 	if err := lockDocumentRoom(ctx, tx, artifactID); err != nil {
 		return EditOutcome{}, err
 	}
-	if err := s.recheckEditPrecondition(ctx, artifactID, ops, precondition); err != nil {
-		return EditOutcome{}, err
-	}
 	if len(ops) == 0 {
 		tree, err := s.docTree(ctx, artifactID)
 		if err != nil {

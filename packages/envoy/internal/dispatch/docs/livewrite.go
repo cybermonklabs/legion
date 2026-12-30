@@ -49,8 +49,7 @@ type liveWrite struct {
 	renamedAskBlockIDs map[string]struct{}
 	carriedAskAuthors  map[string]model.Actor
 	loss               *lossCheck
-	sharedBeforeGuard  bool
-	shared             []roomAnswer
+	serverSilent       bool
 	lost               []int
 	lostVerdict        bool
 	done               chan struct{}
@@ -86,10 +85,9 @@ func (s *Service) joinLiveWrite(ctx context.Context, ledger *Ledger, artifactID 
 	if write := ledger.liveWriteFor(artifactID); write != nil {
 		return write, nil
 	}
-	if edit, ok := ctx.Value(preloadedEditKey{}).(*preloadedEdit); !ok || edit.artifactID != artifactID {
-		if err := s.flushOtherRooms(ctx, ledger, artifactID); err != nil {
-			return nil, err
-		}
+	silent, err := s.flushOtherRooms(ctx, ledger, artifactID)
+	if err != nil {
+		return nil, err
 	}
 	owner, open, err := lockArtifactOwner(ctx, ledger.tx, artifactID)
 	if err != nil {
@@ -105,7 +103,7 @@ func (s *Service) joinLiveWrite(ctx context.Context, ledger *Ledger, artifactID 
 	if err != nil {
 		return nil, err
 	}
-	write.ownerClosed = !open
+	write.ownerClosed, write.serverSilent = !open, silent
 	return write, nil
 }
 

@@ -175,35 +175,38 @@ func TestAnEditsRebuildIsRefusedByAMemberSilentPastTheWait(t *testing.T) {
 	appendEditHistory(t, service, artifactID)
 	runRoomSync(t, newRoomSync(service))
 	history := historyCountOf(t, service, artifactID)
-	silentMember(t, service)
+	precondition := liveDocumentToken(t, service, artifactID)
 
 	var mu sync.Mutex
-	var read bool
-	var armed time.Time
-	service.afterForkRead = onFirst(artifactID, func() {
-		mu.Lock()
-		defer mu.Unlock()
-		read = true
-	})
+	var asked []time.Time
 	service.roomQueries.waitEach = func() time.Duration {
 		mu.Lock()
 		defer mu.Unlock()
-		if read && armed.IsZero() {
-			armed = time.Now()
-		}
+		asked = append(asked, time.Now())
 		return roomQueryWait
 	}
-	_, err := applyEditPastDecodeCap(service, artifactID, nil)
-	answered := time.Now()
-	rebuildRefused(t, service, artifactID, "a member silent past the wait", err, roomUnanswered, editAfterAnswer, history)
-	mu.Lock()
-	defer mu.Unlock()
-	if armed.IsZero() {
-		t.Fatal("no room query was asked after the edit read the document, want the rebuild's query of the silent member")
+	refused := func(name string) {
+		t.Helper()
+		asked = nil
+		_, err := applyEditPastDecodeCap(service, artifactID, precondition)
+		answered := time.Now()
+		rebuildRefused(t, service, artifactID, name, err, roomUnanswered, editAfterAnswer, history)
+		mu.Lock()
+		defer mu.Unlock()
+		if len(asked) != 1 {
+			t.Fatalf("%s: the edit waited for %d answers under its lock, want one", name, len(asked))
+		}
+		if waited := answered.Sub(asked[0]); waited < roomQueryWait {
+			t.Fatalf("%s: the edit answered %v after its question, want it to wait %v for the silent member's answer", name, waited, roomQueryWait)
+		}
 	}
-	if waited := answered.Sub(armed); waited < roomQueryWait {
-		t.Fatalf("the rebuild answered %v after its query of the other processes started, want it to wait %v for the silent member's answer", waited, roomQueryWait)
-	}
+
+	leave := silentMember(t, service)
+	refused("a member silent before the edit's copy")
+	leave()
+
+	service.afterForkRead = onFirst(artifactID, func() { silentMember(t, service) })
+	refused("a member silent after the edit's copy")
 }
 
 //nolint:paralleltest // its oversizedHistory fixture peaks at 543 MB of HeapInuse without the race detector (TestAnUndecodableHistoryLoadsAsDocumentUnloadable); keeping its million structs beside other tests would exceed this target's memory.

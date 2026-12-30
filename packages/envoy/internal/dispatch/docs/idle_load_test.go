@@ -360,6 +360,30 @@ func TestALoadPastItsLimitIsServiceUnavailableAndFailsNoRoom(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it writes the package variable coldReadTimeout.
+func TestAnEditThatGetsNoConnectionBeforeItsLockIsServiceUnavailable(t *testing.T) {
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "Alpha paragraph.\n")
+	versioned := NewPgVersioned(database)
+	service := newReadCacheService(t, database, versioned)
+	seedServiceText(t, service, artifactID, "Alpha paragraph.\n")
+	usual := coldReadTimeout
+	testcleanup.Add(t, func() { coldReadTimeout = usual })
+	coldReadTimeout = 300 * time.Millisecond
+	release := holdRoomsPool(t, versioned)
+	testcleanup.Add(t, release)
+	if _, _, err := service.LoadBeforeLock(testwait.Context(t), artifactID, false); !errors.Is(err, ErrServiceUnavailable) || errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("an edit's preparation with every connection held = %v, want ErrServiceUnavailable and not the deadline of its wait", err)
+	}
+	release()
+	coldReadTimeout = usual
+	_, releaseTurn, err := service.LoadBeforeLock(testwait.Context(t), artifactID, false)
+	if err != nil {
+		t.Fatalf("the preparation once a connection is free: %v", err)
+	}
+	releaseTurn()
+}
+
 func TestAWriteThatComputesPastTheIdleLimitKeepsItsSession(t *testing.T) {
 	t.Parallel()
 	const bound = 3 * time.Second

@@ -22,9 +22,11 @@ func TestConditionalDocumentEditDoesNotOverwriteWriterDuringTableAnchorCheck(t *
 	for _, test := range []struct {
 		name         string
 		precondition bool
+		prepared     bool
 		want         string
 	}{
 		{name: "conditional", precondition: true, want: "HUMAN WRITE"},
+		{name: "conditional, prepared before its lock", precondition: true, prepared: true, want: "HUMAN WRITE"},
 		{name: "unconditional", want: "HUMAN WRITE"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -90,13 +92,22 @@ func TestConditionalDocumentEditDoesNotOverwriteWriterDuringTableAnchorCheck(t *
 			if _, err := gate.Exec(context.Background(), "lock table asks in access exclusive mode"); err != nil {
 				t.Fatalf("lock asks: %v", err)
 			}
-			conditionalTx, err := database.Pool.Begin(context.Background())
+			ctx := context.Background()
+			if test.prepared {
+				prepared, release, err := service.LoadBeforeLock(ctx, artifactID, test.precondition)
+				if err != nil {
+					t.Fatalf("prepare the edit before its lock: %v", err)
+				}
+				defer release()
+				ctx = prepared
+			}
+			conditionalTx, err := database.Pool.Begin(ctx)
 			if err != nil {
 				t.Fatalf("begin edit transaction: %v", err)
 			}
 			defer conditionalTx.Rollback(context.Background())
 			editBackend := conditionalTx.Conn().PgConn().PID()
-			joined, ledger := service.Join(context.Background(), conditionalTx)
+			joined, ledger := service.Join(ctx, conditionalTx)
 			defer ledger.Discard()
 			result := make(chan error, 1)
 			var precondition *model.EditPrecondition

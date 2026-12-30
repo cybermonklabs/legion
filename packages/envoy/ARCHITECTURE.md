@@ -181,10 +181,10 @@ The three share one module, which pins their dependency versions, and one image;
   The API releases the turn immediately after `CommitReading` succeeds, before its settlement scheduling, event publication, decision-block checks or response writes; errors release it on return.
   Conditional edits count toward the shared queue of 32; unconditional edits wait without a counted place and cannot be refused as busy.
   A failed or panicking question or preload releases the turn before returning; an acquisition failure keeps the document service's unavailable classification, while cancellation keeps its cause.
-  The prepared context skips the joined write's first flush only for that document, whether its room was resident or preloaded.
   Under the document lock, a preload's generation and stored history bounds must still identify the same history before newer rows can be applied to it.
-  Before evaluating a prepared conditional mutation, the write checks its guard against its fork merged with pending local and shared peer updates, including when the mutation inserts no text.
-  The write reuses those share answers for its loss check, so a silent member adds at most one 0.5 s wait under the lock.
+  Under the owner's lock the joined write asks the other processes to store again before it takes its copy, so its guard, its quotes, its deletes and the comparison with a reviewed document all read their text; before the commit it asks for what they still hold, and refuses the edit whose text a page has deleted since.
+  Once a process has not answered within 0.5 s, the edit asks nothing more under that lock, neither for its loss check nor for a rebuild past the decode cap, and the loss is judged after the commit.
+  A process that needs longer than that to store counts as one that does not answer, so a stale guard can then still pass and an edit can still delete text that the process holds.
   Flush and share use the existing room-query contract, so both serving builds can answer during a rolling release.
   If a cold edit's stored-plus-parked struct bound crosses the decode cap, it reconstructs the folded stored baseline and replays its transaction updates before deciding whether to refuse or rebuild, since text runs decoded row by row can retain more boundaries than the folded form.
   A committed fork supplies a loss verdict only when it was never installed as a room shadow and the stored generation, head and delete count still match; otherwise the verdict reads the current room or stored document.

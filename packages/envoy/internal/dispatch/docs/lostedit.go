@@ -79,50 +79,6 @@ func recordInsertedText(
 	return nil
 }
 
-func (s *Service) recheckEditPrecondition(ctx context.Context, room string, ops []model.EditOp, precondition *model.EditPrecondition) error {
-	edit, prepared := ctx.Value(preloadedEditKey{}).(*preloadedEdit)
-	if !prepared || edit.artifactID != room {
-		return nil
-	}
-	write, err := s.joinLiveWrite(ctx, ledgerFrom(ctx), room)
-	if err != nil {
-		return err
-	}
-	fork, err := s.forkLive(ctx, write)
-	if err != nil {
-		return err
-	}
-	answers, _, err := s.roomQueries.ask(ctx, s.queryFrom(ctx), room, roomQueryShare)
-	if err != nil {
-		return err
-	}
-	write.shared, write.sharedBeforeGuard = answers, true
-	merged, err := s.mergedSinceRead(write)
-	if err != nil {
-		return err
-	}
-	base := merged
-	if base == nil {
-		base = fork
-	}
-	shared, err := withSharedUpdates(s.logger, room, base, answers)
-	if err != nil {
-		return err
-	}
-	if shared == nil {
-		shared = merged
-	}
-	if shared == nil {
-		return nil
-	}
-	tree, err := treeOf(shared)
-	if err != nil {
-		return err
-	}
-	_, err = checkEditPrecondition(tree, *precondition)
-	return adviseRemovedPreconditionBlock(newBatchTree(tree), ops, err)
-}
-
 func (s *Service) refuseLostWrite(ctx context.Context, room string, write *liveWrite, actor *model.Actor) error {
 	if write.loss == nil {
 		return nil
@@ -137,12 +93,13 @@ func (s *Service) refuseLostWrite(ctx context.Context, room string, write *liveW
 			return err
 		}
 	}
-	answers := write.shared
-	if !write.sharedBeforeGuard {
-		answers, _, err = s.roomQueries.ask(ctx, s.queryFrom(ctx), room, roomQueryShare)
-		if err != nil {
+	var answers []roomAnswer
+	if !write.serverSilent {
+		var unanswered []string
+		if answers, _, unanswered, err = s.roomQueries.askMembers(ctx, s.queryFrom(ctx), room, roomQueryShare); err != nil {
 			return err
 		}
+		write.serverSilent = len(unanswered) > 0
 	}
 	if len(lost) == 0 {
 		judged := merged
@@ -169,14 +126,6 @@ func (s *Service) refuseLostWrite(ctx context.Context, room string, write *liveW
 }
 
 func lostWithSharedUpdates(logger *slog.Logger, room string, check *lossCheck, base *crdt.Doc, answers []roomAnswer) ([]int, error) {
-	scratch, err := withSharedUpdates(logger, room, base, answers)
-	if err != nil || scratch == nil {
-		return nil, err
-	}
-	return check.lost(scratch)
-}
-
-func withSharedUpdates(logger *slog.Logger, room string, base *crdt.Doc, answers []roomAnswer) (*crdt.Doc, error) {
 	var scratch *crdt.Doc
 	for _, answer := range answers {
 		if len(answer.updates) == 0 {
@@ -193,7 +142,10 @@ func withSharedUpdates(logger *slog.Logger, room string, base *crdt.Doc, answers
 				"room", room, "process", answer.process, "error", err)
 		}
 	}
-	return scratch, nil
+	if scratch == nil {
+		return nil, nil
+	}
+	return check.lost(scratch)
 }
 
 func (s *Service) mergedSinceRead(write *liveWrite) (*crdt.Doc, error) {

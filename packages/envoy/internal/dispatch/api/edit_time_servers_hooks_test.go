@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -130,11 +131,12 @@ func TestAnEditAsksTheOtherServersBeforeItsLock(t *testing.T) {
 		edit        editRequest
 		text        string
 		conditional bool
-		questions   int
+		judged      bool
 	}{
-		{"without a precondition", editRequest{ops: replaces("The first place.", "The first place again.")}, "The first place again.", false, 3},
-		{"with a precondition", editRequest{ops: replaces("The second place.", "The second place again.")}, "The second place again.", true, 3},
-		{"guarded delete", editRequest{ops: []model.EditOp{{Op: "delete", Find: "The second place."}}}, "The first place.", true, 2},
+		{"without a precondition", editRequest{ops: replaces("The first place.", "The first place again.")}, "The first place again.", false, true},
+		{"with a precondition", editRequest{ops: replaces("The second place.", "The second place again.")}, "The second place again.", true, true},
+		{"insert", editRequest{ops: []model.EditOp{{Op: "insert", After: "The first place.", Markdown: "A place between."}}}, "A place between.", false, true},
+		{"guarded delete", editRequest{ops: []model.EditOp{{Op: "delete", Find: "The second place."}}}, "The first place.", true, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			fake := clocktest.New(time.Now())
@@ -169,8 +171,8 @@ func TestAnEditAsksTheOtherServersBeforeItsLock(t *testing.T) {
 			for _, question := range heard {
 				asked = append(asked, question.Kind+" "+string(got.edit.phaseAt(question.heard)))
 			}
-			want := []string{"flush " + string(beforeTheLock), "share " + string(underTheLock)}
-			if test.questions == 3 {
+			want := []string{"flush " + string(beforeTheLock), "flush " + string(underTheLock)}
+			if test.judged {
 				want = append(want, "flush "+string(afterTheCommit))
 			}
 			if !slices.Equal(asked, want) {
@@ -189,7 +191,9 @@ type heldPage struct {
 
 func openHeldPage(t *testing.T) *heldPage {
 	t.Helper()
-	rig := newServerEditRig(t, storetest.Open(t), func(options *testServerOptions) { options.documentTestHooks = true })
+	rig := newServerEditRig(t, storetest.Open(t), func(options *testServerOptions) {
+		options.documentTestHooks, options.roomQueryDeadline = true, clock.DeadlineAt(testwait.GiveUpAt(t))
+	})
 	document := rig.upload(t, "held.md", "# Held\n\nThe first place.\n\nThe second place.\n")
 	runDocumentRoomSync(t, rig.database, rig.documents)
 	runDocumentRoomSync(t, rig.database, rig.second.documents)
@@ -230,6 +234,16 @@ func (h *heldPage) changes(t *testing.T, change func(*pmdoc.Node) error, changed
 	}
 }
 
+func (h *heldPage) replaces(t *testing.T, find, with string) {
+	t.Helper()
+	h.changes(t, func(tree *pmdoc.Node) error {
+		if !replaceInTextRun(tree, find, with) {
+			return fmt.Errorf("the page's document has no text %q", find)
+		}
+		return nil
+	}, func(text string) bool { return strings.Contains(text, with) })
+}
+
 func (h *heldPage) requireStored(t *testing.T, want, gone string) {
 	t.Helper()
 	text := pmdoc.TextContent(treeOf(t, decodedState(t, h.rig.stored(t, h.document))))
@@ -238,44 +252,56 @@ func (h *heldPage) requireStored(t *testing.T, want, gone string) {
 	}
 }
 
+func (r *editRig) sendsBehindTheLock(t *testing.T, document editedDocument, edit editRequest, meanwhile func()) error {
+	t.Helper()
+	ctx := context.Background()
+	holder, err := r.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the issue's lock: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = holder.Rollback(ctx) })
+	if err := store.LockOwner(ctx, holder, store.IssueOwner(document.issue)); err != nil {
+		t.Fatal(err)
+	}
+	answered := r.sends(t, document, edit)
+	if early, ended, _ := storetest.AwaitOwnerLockWaiter(t, r.database, "the edit", answered); ended {
+		t.Fatalf("the edit ended (%v) while another transaction held its issue's lock", early.err)
+	}
+	meanwhile()
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatalf("release the issue's lock: %v", err)
+	}
+	return testwait.Receive(t, "the answer to the edit that waited for its issue's lock", answered).err
+}
+
 func TestAnEditStoresTheTextTheOtherServerHeld(t *testing.T) {
 	t.Parallel()
 	t.Run("held when the edit asks", func(t *testing.T) {
 		held := openHeldPage(t)
-		held.changes(t, func(tree *pmdoc.Node) error {
-			if !replaceInTextRun(tree, "The second place.", "What the page typed.") {
-				return errors.New("the page's document has no second place")
-			}
-			return nil
-		}, func(text string) bool { return strings.Contains(text, "What the page typed.") })
+		held.replaces(t, "The second place.", "What the page typed.")
 
 		held.rig.edit(t, held.document, editRequest{ops: replaces("What the page typed.", "What the page typed, and an agent changed.")})
 
 		held.requireStored(t, "What the page typed, and an agent changed.", "The second place.")
 	})
 
-	t.Run("taken after the answer and before the lock", func(t *testing.T) {
+	t.Run("deleted after the edit's copy", func(t *testing.T) {
 		held := openHeldPage(t)
 		rig, document := held.rig, held.document
-		ctx := context.Background()
-		holder, err := rig.database.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin the transaction that holds the issue's lock: %v", err)
+		if err := rig.documents.ArmLiveWritePause(document.id, docs.PauseAfterFirstAppend); err != nil {
+			t.Fatalf("pause the edit after its copy: %v", err)
 		}
-		testcleanup.Add(t, func() { _ = holder.Rollback(ctx) })
-		if err := store.LockOwner(ctx, holder, store.IssueOwner(document.issue)); err != nil {
-			t.Fatal(err)
-		}
+		testcleanup.Add(t, func() { _, _ = rig.documents.ReleaseLiveWritePause(document.id, docs.PauseAfterFirstAppend) })
 		answered := rig.sends(t, document, editRequest{ops: replaces("The first place.", "The first place, changed by an agent.")})
-		if early, ended, _ := storetest.AwaitOwnerLockWaiter(t, rig.database, "the edit", answered); ended {
-			t.Fatalf("the edit ended (%v) while another transaction held its issue's lock", early.err)
+		if err := rig.documents.AwaitLiveWriteParked(testwait.Context(t), document.id, docs.PauseAfterFirstAppend); err != nil {
+			t.Fatalf("await the edit after its copy: %v", err)
 		}
 		held.changes(t, func(tree *pmdoc.Node) error {
 			tree.Children = slices.DeleteFunc(tree.Children, func(block *pmdoc.Node) bool { return pmdoc.TextContent(block) == "The first place." })
 			return nil
 		}, func(text string) bool { return !strings.Contains(text, "The first place.") })
-		if err := holder.Commit(ctx); err != nil {
-			t.Fatalf("release the issue's lock: %v", err)
+		if _, err := rig.documents.ReleaseLiveWritePause(document.id, docs.PauseAfterFirstAppend); err != nil {
+			t.Fatalf("let the edit go on: %v", err)
 		}
 		refused := testwait.Receive(t, "the answer to the edit whose text the page deleted", answered)
 		requireEditRefused(t, "the edit of the text that the page deleted", refused.err, apicode.EditLostToConcurrentChange)
@@ -284,62 +310,102 @@ func TestAnEditStoresTheTextTheOtherServerHeld(t *testing.T) {
 
 		held.requireStored(t, "The second place, changed by an agent.", "The first place")
 	})
+
+	const typed = "The first place. Typed by the page."
+	pastOneShare := typed + strings.Repeat(" And more words of the page.", 3000)
+	deletesBlock := func(block string) []model.EditOp { return []model.EditOp{{Op: "delete", Block: block}} }
+	deletesText := func(string) []model.EditOp { return []model.EditOp{{Op: "delete", Find: "The first place."}} }
+	replacesText := func(string) []model.EditOp { return replaces("The first place.", "The agent's replacement.") }
 	for _, test := range []struct {
-		name string
-		ops  func(string) []model.EditOp
+		name     string
+		ops      func(block string) []model.EditOp
+		guarded  bool
+		resident bool
+		typed    string
 	}{
-		{"guarded delete", func(block string) []model.EditOp {
-			return []model.EditOp{{Op: "delete", Block: block}}
-		}},
-		{"guarded replacement", func(string) []model.EditOp {
-			return replaces("The first place.", "The agent's replacement.")
-		}},
+		{"guarded delete", deletesBlock, true, false, typed},
+		{"guarded delete, resident", deletesBlock, true, true, typed},
+		{"guarded delete, more text than a share carries", deletesBlock, true, false, pastOneShare},
+		{"guarded replacement", replacesText, true, false, typed},
+		{"guarded replacement, resident", replacesText, true, true, typed},
+		{"guarded replacement, more text than a share carries", replacesText, true, false, pastOneShare},
+		{"delete with no guard", deletesText, false, false, typed},
+		{"delete with no guard, resident", deletesText, false, true, typed},
 	} {
-		for _, resident := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/resident=%t", test.name, resident), func(t *testing.T) {
-				held := openHeldPage(t)
-				rig, document := held.rig, held.document
-				block := rig.blockWith(t, document, "The first place.")
-				guard := rig.guard(t, document, editPlace{block: block})
-				if resident {
-					page := connectBrowserPeer(t, rig.documents, document.id)
-					testcleanup.Add(t, func() { page.closeAndWait(t) })
-				}
-				ctx := testwait.Context(t)
-				holder, err := rig.database.Pool.Begin(ctx)
+		t.Run(test.name, func(t *testing.T) {
+			held := openHeldPage(t)
+			rig, document := held.rig, held.document
+			block := rig.blockWith(t, document, "The first place.")
+			edit := editRequest{ops: test.ops(block)}
+			if test.guarded {
+				edit.guard = rig.guard(t, document, editPlace{block: block})
+			}
+			if test.resident {
+				page := connectBrowserPeer(t, rig.documents, document.id)
+				testcleanup.Add(t, func() { page.closeAndWait(t) })
+			}
+			versions := func() int64 {
+				return countRows(t, rig.database, "select count(*) from artifact_versions where artifact_id = $1", document.id)
+			}
+			before := versions()
+
+			err := rig.sendsBehindTheLock(t, document, edit, func() { held.replaces(t, "The first place.", test.typed) })
+
+			if !test.guarded {
 				if err != nil {
-					t.Fatal(err)
+					t.Fatalf("the delete with no guard: %v", err)
 				}
-				testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
-				if err := store.LockOwner(ctx, holder, store.IssueOwner(document.issue)); err != nil {
-					t.Fatal(err)
-				}
-				answered := rig.sends(t, document, editRequest{ops: test.ops(block), guard: guard})
-				if early, ended, _ := storetest.AwaitOwnerLockWaiter(t, rig.database, "the conditional edit", answered); ended {
-					t.Fatalf("the conditional edit ended (%v) while another transaction held its issue's lock", early.err)
-				}
-				const inserted = "The first place, with the page's insertion."
-				held.changes(t, func(tree *pmdoc.Node) error {
-					if !replaceInTextRun(tree, "The first place.", inserted) {
-						return errors.New("the page's document has no first place")
-					}
-					return nil
-				}, func(text string) bool { return strings.Contains(text, inserted) })
-				before := rig.stored(t, document)
-				versions := countRows(t, rig.database, "select count(*) from artifact_versions where artifact_id = $1", document.id)
-				if err := holder.Commit(ctx); err != nil {
-					t.Fatal(err)
-				}
-				refused := testwait.Receive(t, "the conditional edit's answer after the page's insertion", answered)
-				requireEditRefused(t, "the guard read before the page's insertion", refused.err, apicode.PreconditionFailed)
-				if !bytes.Equal(rig.stored(t, document), before) ||
-					countRows(t, rig.database, "select count(*) from artifact_versions where artifact_id = $1", document.id) != versions {
-					t.Fatal("the refused conditional edit changed stored history or wrote a version")
-				}
-				rig.edit(t, document, editRequest{ops: replaces("The second place.", "The second place again.")})
-				held.requireStored(t, inserted, "The agent's replacement.")
-			})
-		}
+				held.requireStored(t, "Typed by the page.", "The first place.")
+				return
+			}
+			requireEditRefused(t, "the guard read before the page typed", err, apicode.PreconditionFailed)
+			held.requireStored(t, test.typed, "The agent's replacement.")
+			if after := versions(); after != before {
+				t.Errorf("the refused edit left %d versions, want the %d before it", after, before)
+			}
+		})
+	}
+}
+
+func TestAReviewedEditIsComparedWithTheTextTheOtherServerHeld(t *testing.T) {
+	t.Parallel()
+	for _, changed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("changed=%t", changed), func(t *testing.T) {
+			held := openHeldPage(t)
+			rig, document := held.rig, held.document
+			ctx := testwait.Context(t)
+			ops := replaces("The first place.", "The approved change.")
+			precondition := model.EditPrecondition{Blocks: rig.guard(t, document, editPlace{block: rig.blockWith(t, document, "The first place.")})}
+			_, _, reviewed, err := rig.documents.PreviewEdit(ctx, document.id, ops, precondition)
+			if err != nil {
+				t.Fatalf("preview the edit for its review: %v", err)
+			}
+			prepared, release, err := rig.documents.LoadBeforeLock(ctx, document.id, true)
+			if err != nil {
+				t.Fatalf("prepare the reviewed edit: %v", err)
+			}
+			testcleanup.Add(t, release)
+			if changed {
+				held.replaces(t, "The second place.", "The second place, changed by the page.")
+			}
+			tx, err := rig.database.Pool.Begin(prepared)
+			if err != nil {
+				t.Fatalf("begin the reviewed edit: %v", err)
+			}
+			testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
+			if err := store.LockOwner(prepared, tx, store.IssueOwner(document.issue)); err != nil {
+				t.Fatal(err)
+			}
+			joined, ledger := rig.documents.Join(prepared, tx)
+			testcleanup.Add(t, ledger.Discard)
+
+			_, err = rig.documents.ApplyOps(docs.WithReviewedDocument(joined, reviewed), document.id, ops, model.Actor{Kind: "user", ID: "alice"}, &precondition)
+
+			var stale *docs.ErrPreconditionFailed
+			if refused := errors.As(err, &stale); refused != changed || !refused && err != nil {
+				t.Errorf("the reviewed edit answered %v, want it refused as stale: %t", err, changed)
+			}
+		})
 	}
 }
 
@@ -360,59 +426,6 @@ func TestAnEditWithoutAPreconditionIsNotRefusedByAFullQueue(t *testing.T) {
 
 	rig.edit(t, document, editRequest{ops: replaces("The first place.", "The first place again.")})
 	rig.blockWith(t, document, "The first place again.")
-}
-
-func TestAnEditsRoomQuestionMarkAppliesOnlyToItsDocument(t *testing.T) {
-	t.Parallel()
-	fake := clocktest.New(time.Now())
-	rig := newServerEditRig(t, storetest.Open(t), func(options *testServerOptions) { options.documentClock, options.settle = fake, 0 })
-	first := rig.upload(t, "first.md", "# First\n\nThe first document.\n")
-	second := rig.upload(t, "second.md", "# Second\n\nThe second document.\n")
-	runDocumentRoomSync(t, rig.database, rig.documents)
-	page := connectBrowserPeer(t, rig.documents, first.id)
-	testcleanup.Add(t, page.close)
-	questions := listenInSilence(t, rig.database)
-	type loaded struct {
-		ctx     context.Context
-		release func()
-		err     error
-	}
-	ready := make(chan loaded, 1)
-	go func() {
-		ctx, release, err := rig.documents.LoadBeforeLock(testwait.Context(t), first.id, false)
-		ready <- loaded{ctx: ctx, release: release, err: err}
-	}()
-	fake.AwaitArmedAt(t, "the first document's question", fake.Now().Add(roomQuestionWait))
-	if question := testwait.Receive(t, "the first document's flush", questions); question.Kind != "flush" || question.Room != first.id {
-		t.Fatalf("the first document asked %+v, want its flush", question)
-	}
-	fake.Advance(roomQuestionWait)
-	marked := testwait.Receive(t, "the first document's prepared edit", ready)
-	if marked.err != nil {
-		t.Fatal(marked.err)
-	}
-	defer marked.release()
-	tx, err := rig.database.Pool.Begin(marked.ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(context.Background())
-	joined, ledger := rig.documents.Join(marked.ctx, tx)
-	defer ledger.Discard()
-	answered := make(chan error, 1)
-	go func() { answered <- rig.documents.JoinWrite(joined, second.id) }()
-	at := fake.Now().Add(roomQuestionWait)
-	testwait.UntilBeforeAnswer(t, "the second document's own question to wait for its answer", "joining the second document's write", answered, func() ([]time.Time, bool) {
-		armed := fake.Armed()
-		return armed, slices.ContainsFunc(armed, at.Equal)
-	})
-	if question := testwait.Receive(t, "the second document's flush", questions); question.Kind != "flush" || question.Room != second.id {
-		t.Fatalf("the second document asked %+v, want its flush", question)
-	}
-	fake.Advance(roomQuestionWait)
-	if err := testwait.Receive(t, "joining the second document's write", answered); err != nil {
-		t.Fatal(err)
-	}
 }
 
 func TestACanceledRoomQuestionReleasesTheEditsTurn(t *testing.T) {
