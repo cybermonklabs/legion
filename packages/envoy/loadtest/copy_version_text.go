@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"maps"
 	"math/rand/v2"
@@ -157,7 +158,7 @@ func (m copyVersionMaps) value(blockType string, value pmdoc.VersionValueSpan, a
 func (m copyVersionMaps) collect(markdown string) error {
 	spans, err := pmdoc.VersionSourceSpans(markdown)
 	if err != nil {
-		return fmt.Errorf("read its blocks: %w", err)
+		return errPrivateDocumentUnread
 	}
 	for _, typed := range spans.Typed {
 		attributes, _ := pmdoc.BlockTypeAttributes(typed.Block.Type)
@@ -178,9 +179,17 @@ func (m copyVersionMaps) collect(markdown string) error {
 	return nil
 }
 
+// errPrivateDocumentUnread leaves out the parser's reason: it can quote the private document, and a
+// Job's log keeps the error.
+var errPrivateDocumentUnread = errors.New("its blocks do not read; the parser's reason can quote the document, so it is left out")
+
 var (
 	copyMarkIdentities = map[string]bool{"data-id": true, "data-by": true}
-	copyMarkKinds      = map[string]bool{"data-proof": true, "data-dispatch": true, "data-kind": true}
+	copyMarkWords      = map[string][]string{
+		"data-proof":    {"comment", "suggestion"},
+		"data-dispatch": {"ask"},
+		"data-kind":     {"insert", "delete", "replace"},
+	}
 )
 
 func (m copyVersionMaps) versionWords(ctx context.Context, pool *store.Pool, documents []string) error {
@@ -406,7 +415,7 @@ func (d *copyDocumentText) version(markdown string) (string, error) {
 	}
 	spans, err := pmdoc.VersionSourceSpans(markdown)
 	if err != nil {
-		return "", fmt.Errorf("read its blocks: %w", err)
+		return "", errPrivateDocumentUnread
 	}
 	var edits []copyEdit
 	for _, span := range spans.Text {
@@ -448,22 +457,11 @@ func (d *copyDocumentText) version(markdown string) (string, error) {
 		edits = append(edits, copyEdit{from: label.From, to: label.To, text: image})
 	}
 	for _, mark := range spans.Marks {
-		for _, value := range mark.Values {
-			switch {
-			case copyMarkKinds[value.Name]:
-			case copyMarkIdentities[value.Name]:
-				if mapped := d.maps.reference(value.Value); mapped != value.Value {
-					edits = append(edits, copyEdit{from: value.From, to: value.To, text: mapped})
-				}
-			case value.From < value.To:
-				raw := markdown[value.From:value.To]
-				image, err := d.image("", "mark "+value.Name, raw, func(fill func(int, *rand.Rand) string) string { return replaceLine(raw, d.rng, fill) })
-				if err != nil {
-					return "", err
-				}
-				edits = append(edits, copyEdit{from: value.From, to: value.To, text: image})
-			}
+		tag, err := d.markTag(markdown, mark)
+		if err != nil {
+			return "", err
 		}
+		edits = append(edits, tag...)
 	}
 	slices.SortFunc(edits, func(a, b copyEdit) int { return a.from - b.from })
 	var out strings.Builder
@@ -490,6 +488,59 @@ func (d *copyDocumentText) fragment(recorded string) string {
 		return copied
 	}
 	return replacePrivateString(recorded, d.rng.Uint64())
+}
+
+// markTag keeps of a mark's tag what the server's reader makes the mark from: the ids, mapped as in
+// their rows, and the fixed words, each as its name is last written. Every other run becomes letters
+// of its length, which read as attributes with no value: spaces alone could leave a blank line, which
+// would end the tag's paragraph. Only what touches a kept attribute, on that attribute's line, becomes
+// spaces, since letters there would join its name.
+func (d *copyDocumentText) markTag(markdown string, mark pmdoc.VersionMarkSpan) ([]copyEdit, error) {
+	last := map[string]int{}
+	for index, value := range mark.Values {
+		last[value.Name] = index
+	}
+	var edits, kept []copyEdit
+	for index, value := range mark.Values {
+		mapped := value.Value
+		switch {
+		case last[value.Name] != index:
+			continue
+		case copyMarkIdentities[value.Name]:
+			mapped = d.maps.reference(value.Value)
+		case !slices.Contains(copyMarkWords[value.Name], value.Value):
+			continue
+		}
+		if mapped != value.Value {
+			edits = append(edits, copyEdit{from: value.From, to: value.To, text: mapped})
+		}
+		kept = append(kept, copyEdit{from: value.From - len(value.Name+`="`), to: value.To + len(`"`)})
+	}
+	for _, run := range mark.Runs {
+		from, whole := run.From, true
+		for _, attribute := range kept {
+			if attribute.to <= from || attribute.from >= run.To {
+				continue
+			}
+			if from < attribute.from {
+				edits = append(edits, copyEdit{from: from, to: attribute.from, text: strings.Repeat(" ", attribute.from-from)})
+			}
+			from, whole = attribute.to, false
+		}
+		if from >= run.To {
+			continue
+		}
+		image := strings.Repeat(" ", run.To-from)
+		if whole {
+			raw := markdown[run.From:run.To]
+			var err error
+			if image, err = d.image("", "mark", raw, func(func(int, *rand.Rand) string) string { return syntheticLetters(len(raw), d.rng) }); err != nil {
+				return nil, err
+			}
+		}
+		edits = append(edits, copyEdit{from: from, to: run.To, text: image})
+	}
+	return edits, nil
 }
 
 func (d *copyDocumentText) opener(markdown string, typed pmdoc.VersionTypedSpan) ([]copyEdit, string, error) {
@@ -559,11 +610,16 @@ func copyKeepsValue(attribute pmdoc.BlockAttributeSchema, value string) bool {
 func verifyCopiedVersion(original pmdoc.VersionSpans, ids []string, copied string) error {
 	read, err := pmdoc.VersionSourceSpans(copied)
 	if err != nil {
-		return fmt.Errorf("its copy does not read: %w", err)
+		return errors.New("its copy does not read")
 	}
 	blocks := read.Blocks
 	if len(blocks) != len(original.Blocks) || len(read.Marks) != len(original.Marks) {
 		return fmt.Errorf("its copy reads %d blocks and %d mark tags, where it read %d and %d", len(blocks), len(read.Marks), len(original.Blocks), len(original.Marks))
+	}
+	for index, mark := range original.Marks {
+		if read.Marks[index].Type != mark.Type {
+			return fmt.Errorf("its copy reads mark tag %d as %q, where it read %q", index, read.Marks[index].Type, mark.Type)
+		}
 	}
 	typed := 0
 	for index, block := range original.Blocks {
@@ -580,7 +636,7 @@ func verifyCopiedVersion(original pmdoc.VersionSpans, ids []string, copied strin
 		}
 		for _, attribute := range block.Typed.Attributes {
 			if attribute.Kind == string(pmdoc.BlockAttributeEnum) && !slices.Contains(got.Typed.Attributes, attribute) {
-				return fmt.Errorf("its copy reads block %s without its %s %q", block.Path, attribute.Name, attribute.Value)
+				return fmt.Errorf("its copy reads block %s with another %s", block.Path, attribute.Name)
 			}
 		}
 	}
