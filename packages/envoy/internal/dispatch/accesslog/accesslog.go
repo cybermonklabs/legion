@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -125,22 +126,42 @@ const (
 	advancesFormSeveral = "several"
 )
 
+// The pages of a continued issue list that its line names as continuation (continuationPage), so
+// a reader of the log tells a continued list's first pages and later pages apart, which query_keys
+// cannot: it names continuation=false as it names continuation=true.
+const (
+	// ContinuationFirst is a request to one of the two issue lists of /api/v2 whose query holds no
+	// page_token and continuation=true: a first page that asks to keep its list.
+	ContinuationFirst = "first"
+	// ContinuationLater is a request to one of the two issue lists of /api/v2 whose query holds
+	// page_token: a later page of a kept list.
+	ContinuationLater = "later"
+)
+
+const (
+	issueListRoute        = "/api/v2/issues"
+	projectIssueListRoute = "/api/v2/projects/{key}/issues"
+)
+
 type callerKey struct{}
 
 type recorder struct {
 	http.ResponseWriter
-	route                 string
-	mu                    sync.Mutex
-	caller                callerFacts
-	logID                 string
-	messageID             string
-	envoyEnvelopeID       string
-	envoyStoredAt         time.Time
-	pluginReceiptAcceptMS float64
-	advancesForm          string
-	searchKey             string
-	searchShape           string
-	searchFallback        string
+	route                  string
+	mu                     sync.Mutex
+	caller                 callerFacts
+	logID                  string
+	messageID              string
+	envoyEnvelopeID        string
+	envoyStoredAt          time.Time
+	pluginReceiptAcceptMS  float64
+	advancesForm           string
+	searchKey              string
+	searchShape            string
+	searchFallback         string
+	searchDegraded         string
+	searchDegradedCause    string
+	nearCopy, relatedCheck notedStep
 
 	uploadArtifactID      string
 	uploadArtifactVersion int
@@ -232,6 +253,12 @@ func (rec *recorder) log() *slog.Logger {
 // pass elapsed_ms.
 // The time is the real clock's, whatever clock elapsed_ms is read on (HandlerOn), and each sum
 // is kept in nanoseconds and cut to milliseconds once, when the line is written.
+// A query's time runs from its send until its rows are closed, so it includes reading and
+// scanning them, and a batch's until its results are closed. A transaction's begin and its
+// commit each count as a statement, as does each query of a batch and each copy. A statement
+// that pgx prepares first counts once, and the prepare's time is part of that statement's time.
+// A wait for a pooled connection includes the time to open a new connection, and a wait that
+// failed still counts.
 type Timing struct {
 	database    atomic.Int64
 	statements  atomic.Int64
@@ -638,15 +665,6 @@ func NotePrioritiesForm(ctx context.Context, api prioritiesAPI, form PrioritiesF
 	}
 }
 
-// Note records who the server took this request's sender for. The authentication layer calls it
-// wherever it resolves a caller, and the last resolution wins: a bearer is noted by what its
-// token proved and then by the session it named, which is the caller a reader wants. A session
-// named after a credential of its own keeps that credential as the line's `credential`:
-// `token:<owner>`, `service:<subject>` (`service:<issuer name>/<subject>` beside named issuers),
-// `broker-token:<writer>` or `shared-token`.
-// A broker writer is a person, `service:<service>`, or a results token's
-// `ci-results:<repository>/<workflow>` run session (api.brokerTokenActor).
-// For the first three the session is caller-written except when the broker token proves it.
 func Note(ctx context.Context, kind, id string) {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil {
@@ -801,12 +819,6 @@ func NoteSearch(ctx context.Context, key, shape string) {
 	rec.mu.Unlock()
 }
 
-// NoteFilePickerUpload records the ID and version Dispatch committed for a marked conversation
-// upload from POST /api/v1/agents/{session_id}/artifacts. Its multipart body must carry exactly
-// one upload_source equal to file-picker; no other upload route notes this source. The line
-// names upload_source, artifact_id and artifact_version only on a signed-in person's 201.
-// A keyed replay notes them only when its metadata was kept and the kept response writes without
-// error (api.replayStoredAnswer). It names the original version even if a newer one now exists.
 func NoteFilePickerUpload(ctx context.Context, artifactID string, version int) {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil {
@@ -829,11 +841,6 @@ func FilePickerUpload(ctx context.Context) (artifactID string, version int) {
 	return rec.uploadArtifactID, rec.uploadArtifactVersion
 }
 
-// NoteDirectMessage records the stored message ID a direct Send on v1 or v2 answers, as
-// dispatch_message_id; a keyed replay names that same message. liveView reports exactly one
-// Dispatch-Message-Source header equal to live-view, never raw header text. A replay notes
-// message_source only when both the original and the retry carried that marker
-// (api.replayAgentMessage). The fields appear only on a signed-in person's 201.
 func NoteDirectMessage(ctx context.Context, messageID string, liveView bool) {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil {
@@ -863,6 +870,112 @@ func NoteSearchFallback(ctx context.Context, fallback string) {
 	}
 	rec.mu.Lock()
 	rec.searchFallback = fallback
+	rec.mu.Unlock()
+}
+
+const searchCausePrefix = "search_"
+
+// NoteSearchDegraded records the mark of a search's answer on its request's line: reason, the value
+// of the answer's degraded member, which the line names as search_degraded, and cause, the
+// reason's cause, which it names under the field search_<reason> and leaves out where it is empty.
+// A later call replaces what an earlier one recorded. Both are words of fixed lists (api's
+// SearchRecordDegradedReasons and SearchRecordDegradedCauses), never text a caller wrote.
+func NoteSearchDegraded(ctx context.Context, reason, cause string) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return
+	}
+	rec.mu.Lock()
+	rec.searchDegraded, rec.searchDegradedCause = reason, cause
+	rec.mu.Unlock()
+}
+
+// The words an issue create's line names its steps by (NoteCreateSteps). The near-copy gate is
+// CreateStepRan for a read that answered, CreateStepBound for one its bound ended (or whose
+// request went away under it), CreateStepFailed for one that failed, and CreateStepExternal for an
+// import of a GitHub issue, which no gate reads. The related-item check is CreateStepRan once it
+// ran after the create's commit, and CreateStepRefused for a create answered before its commit:
+// the gate's 409, or any later refusal, so no check ran.
+const (
+	CreateStepRan      = "ran"
+	CreateStepBound    = "bound"
+	CreateStepFailed   = "failed"
+	CreateStepExternal = "external"
+	CreateStepRefused  = "refused"
+)
+
+// CreateStep is one step of an issue create as its line names it (NoteCreateSteps): Step, one of
+// the CreateStep words, and MS, how long the create waited on the step in milliseconds, nil for a
+// step that did not run (CreateStepExternal, CreateStepRefused). AnswerMS and EmbedMS are the
+// related-item check's alone. AnswerMS is how long the check took from the moment it chose its
+// answer to the moment that answer was ready, its work after the choice (fillRelatedItems), nil
+// where it chose none. EmbedMS is how long its embedding call to the model provider ran, which
+// starts with the create's request and runs beside both steps, nil where no call ran.
+type CreateStep struct {
+	Step     string
+	MS       *int
+	AnswerMS *int
+	EmbedMS  *int
+}
+
+type notedStep struct {
+	step     string
+	ms       int
+	timed    bool
+	answerMS int
+	answered bool
+	embedMS  int
+	embedded bool
+}
+
+func noted(step CreateStep) notedStep {
+	kept := notedStep{step: step.Step}
+	if step.MS != nil {
+		kept.ms, kept.timed = *step.MS, true
+	}
+	if step.AnswerMS != nil {
+		kept.answerMS, kept.answered = *step.AnswerMS, true
+	}
+	if step.EmbedMS != nil {
+		kept.embedMS, kept.embedded = *step.EmbedMS, true
+	}
+	return kept
+}
+
+func (s notedStep) attrs(attrs []slog.Attr, stepName, msName, answerName, embedName string) []slog.Attr {
+	if s.step == "" {
+		return attrs
+	}
+	attrs = append(attrs, slog.String(stepName, s.step))
+	if s.timed {
+		attrs = append(attrs, slog.Int(msName, s.ms))
+	}
+	if s.answered {
+		attrs = append(attrs, slog.Int(answerName, s.answerMS))
+	}
+	if s.embedded {
+		attrs = append(attrs, slog.Int(embedName, s.embedMS))
+	}
+	return attrs
+}
+
+// NoteCreateSteps records on an issue create's line (POST /api/v1/issues, POST /api/v2/issues)
+// the two searches the create makes of its project: nearCopy, the near-copy gate before its
+// write, as near_copy_step and near_copy_ms, and relatedCheck, the related-item check after its
+// commit, as related_check_step and related_check_ms, each _ms left off for a step that did not
+// run, with the check's time from its choice of answer to its answer as related_answer_ms where it
+// chose one and its embedding call as related_embed_ms where one ran. The create calls it once
+// its gate has answered, naming the check CreateStepRefused, so any answer it makes before its
+// commit names both, and again once the check has run, before it writes its answer; a later call
+// replaces the earlier, as NoteSearch's does. A create answered before its gate's turn (a body it
+// refuses, an import Dispatch already holds) names neither.
+func NoteCreateSteps(ctx context.Context, nearCopy, relatedCheck CreateStep) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return
+	}
+	rec.mu.Lock()
+	rec.nearCopy, rec.relatedCheck = noted(nearCopy), noted(relatedCheck)
 	rec.mu.Unlock()
 }
 
@@ -1090,12 +1203,6 @@ func (rec *recorder) timedOut() bool {
 	return !stream.cancelledAt.Before(stream.deadline)
 }
 
-// NoteInboxDismissed records how many Inbox threads its request dismissed, as inbox_dismissed; 0
-// is written, and a later call replaces the earlier. The line names it only on a signed-in
-// person's successful request.
-// Dismiss and restore requests note zero when they dismiss none. A marks request that only
-// moves read marks or snoozes notes no dismissal count (api.writeMarksIn). A keyed replay notes
-// none because it runs no handler.
 func NoteInboxDismissed(ctx context.Context, n int) {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil {
@@ -1179,10 +1286,6 @@ func NoteInboxPage(ctx context.Context, page InboxPage) {
 	rec.mu.Unlock()
 }
 
-// NoteInboxGated records how many rows an Inbox read answered with an approval gate, as
-// inbox_gated; 0 is written, and a later call replaces the earlier. The line names it only on a
-// signed-in person's successful request.
-// GET /api/v1/inbox and GET /api/v1/me/replies note it; GET /api/v2/me/threads does not.
 func NoteInboxGated(ctx context.Context, n int) {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil {
@@ -1448,6 +1551,16 @@ const (
 
 	fieldSearchFallback = "search_fallback"
 
+	fieldSearchDegraded = "search_degraded"
+
+	fieldNearCopyStep = "near_copy_step"
+	fieldNearCopyMS   = "near_copy_ms"
+
+	fieldRelatedCheckStep = "related_check_step"
+	fieldRelatedCheckMS   = "related_check_ms"
+	fieldRelatedAnswerMS  = "related_answer_ms"
+	fieldRelatedEmbedMS   = "related_embed_ms"
+
 	fieldCut = "cut"
 
 	fieldWebBuild = "web_build"
@@ -1498,6 +1611,8 @@ const (
 
 	fieldAborted = "aborted"
 
+	fieldContinuation = "continuation"
+
 	fieldRequestStartedAt = "request_started_at"
 
 	fieldMemberOf = "member_of"
@@ -1508,6 +1623,8 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	caller := rec.caller
 	logID := rec.logID
 	searchKey, searchShape, searchFallback, readShape := rec.searchKey, rec.searchShape, rec.searchFallback, rec.readShape
+	searchDegraded, searchDegradedCause := rec.searchDegraded, rec.searchDegradedCause
+	nearCopy, relatedCheck := rec.nearCopy, rec.relatedCheck
 	advancesForm := rec.advancesForm
 	messageID := rec.messageID
 	envelopeID, storedAt, elapsedMs := rec.envoyEnvelopeID, rec.envoyStoredAt, rec.pluginReceiptAcceptMS
@@ -1591,6 +1708,14 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	if searchFallback != "" {
 		attrs = append(attrs, slog.String(fieldSearchFallback, searchFallback))
 	}
+	if searchDegraded != "" {
+		attrs = append(attrs, slog.String(fieldSearchDegraded, searchDegraded))
+		if searchDegradedCause != "" {
+			attrs = append(attrs, slog.String(searchCausePrefix+searchDegraded, searchDegradedCause))
+		}
+	}
+	attrs = nearCopy.attrs(attrs, fieldNearCopyStep, fieldNearCopyMS, "", "")
+	attrs = relatedCheck.attrs(attrs, fieldRelatedCheckStep, fieldRelatedCheckMS, fieldRelatedAnswerMS, fieldRelatedEmbedMS)
 	if ciHeadsSet {
 		attrs = append(attrs, slog.Int(fieldCIHeadsWhole, ciHeads.Whole), slog.Int(fieldCIHeadsNotWhole, ciHeads.NotWhole),
 			slog.Int(fieldCIHeadsUnknown, ciHeads.Unknown), slog.Int(fieldCIHeadsFailed, ciHeads.Failed))
@@ -1601,7 +1726,11 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	if build := pageBuild(rec.route, r); build != "" {
 		attrs = append(attrs, slog.String(fieldWebBuild, Clip(build)))
 	}
-	if keys := queryKeys(rec.route, r); keys != "" {
+	var query url.Values
+	if r.Method == http.MethodGet && r.URL.RawQuery != "" && slices.Contains(issueListRoutes, rec.route) {
+		query = r.URL.Query()
+	}
+	if keys := queryKeys(query); keys != "" {
 		attrs = append(attrs, slog.String(fieldQueryKeys, keys))
 	}
 	if advancesForm != "" {
@@ -1652,6 +1781,9 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	if aborted && !rec.closedByClient {
 		attrs = append(attrs, slog.Bool(fieldAborted, true))
 	}
+	if page := continuationPage(rec.route, query); page != "" {
+		attrs = append(attrs, slog.String(fieldContinuation, page))
+	}
 	kind, key := caller.chargeKey(address)
 	shares.charge(kind, key, database)
 	if wallStart, ok := r.Context().Value(requestStartKey{}).(time.Time); ok {
@@ -1688,20 +1820,19 @@ func (rec *recorder) streamAttrs(attrs []slog.Attr, end time.Time, aborted bool)
 	return attrs
 }
 
-var issueListRoutes = []string{"/api/v1/issues", "/api/v2/issues", "/api/v2/projects/{key}/issues"}
+var issueListRoutes = []string{"/api/v1/issues", issueListRoute, projectIssueListRoute}
 
 var issueListQueryKeys = []string{
 	"advances", "after", "ancestor", "as_of", "changed_after", "claim", "closed_before", "closed_from", "closed_since",
-	"closed_to", "include", "key", "label", "limit", "moved", "offset", "open", "open_asks", "order", "own", "parent",
-	"pinned", "priority", "project", "q", "ref", "roots", "route_status", "session", "sort", "status", "unread",
-	"updated_from", "updated_since", "updated_to",
+	"closed_to", "continuation", "include", "key", "label", "limit", "moved", "offset", "open", "open_asks", "order",
+	"own", "page_token", "parent", "pinned", "priority", "project", "q", "ref", "roots", "route_status", "session",
+	"sort", "status", "unread", "updated_from", "updated_since", "updated_to",
 }
 
-func queryKeys(route string, r *http.Request) string {
-	if r.URL.RawQuery == "" || r.Method != http.MethodGet || !slices.Contains(issueListRoutes, route) {
+func queryKeys(query url.Values) string {
+	if len(query) == 0 {
 		return ""
 	}
-	query := r.URL.Query()
 	var used []string
 	for _, key := range issueListQueryKeys {
 		if query.Has(key) {
@@ -1709,6 +1840,19 @@ func queryKeys(route string, r *http.Request) string {
 		}
 	}
 	return strings.Join(used, ",")
+}
+
+func continuationPage(route string, query url.Values) string {
+	if route != issueListRoute && route != projectIssueListRoute {
+		return ""
+	}
+	switch {
+	case query.Has("page_token"):
+		return ContinuationLater
+	case slices.Contains(query["continuation"], "true"):
+		return ContinuationFirst
+	}
+	return ""
 }
 
 func wantsBrowserTiming(r *http.Request, route string) bool {

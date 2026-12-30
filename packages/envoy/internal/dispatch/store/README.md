@@ -15,15 +15,8 @@ The `ALTER TABLE` that adds them takes ACCESS EXCLUSIVE, so a session that holds
 `readSchemaVersion` casts `max(version)` to `bigint` because a connection that prepared the read before the column was widened would otherwise fail it with `cached plan must not change result type`.
 `/healthz` reports `schema_version` as the highest applied version (`max(version)`), not proof that every lower version has applied.
 
-The apply-order test's `gitfs.Read` batches missing blobs in a partial clone with `git diff-tree`, which ignores `diff.orderFile`; an unreadable order file can make the porcelain `git diff` fail.
-To run that test by hand over other commits, set `DISPATCH_MIGRATION_BASE` and `DISPATCH_MIGRATION_HEAD` under `go test`; the head must hold no `.census.sql` file.
-A pull request that leaves a table empty after the test's seed adds an entry to `applyOrderSeedValues` in `apply_order_test.go`, for the table or column that the failure names.
-
-A failure on the schemas says nothing about the rows, because that test compares rows only where the schemas agree.
-A failure that names no pair clears no pair: a third migration, or a later write to a differing table, can keep the replay of a guilty pair from reproducing the whole set's difference.
-The replay of a pair can show a clock difference in a column that a later migration drops or rewrites, because the test reads each column of a table that the finished databases hold as it reads it there.
-Keep the sequence number of a graph fact in the comparison unless its predicate's history holds only schema values with no source event: a finding's sequence number orders it within its lens.
-`baseline prove` compares graph facts by the same rule, `dbcompare.GraphFactPosition`: an insert that selects its facts with no `order by` numbers them in the order in which it reads the rows, and an upgraded database can hold the same rows in another order than a new one.
+`baseline prove` compares graph facts by `dbcompare.GraphFactPosition`: an insert that selects its facts with no `order by` numbers them in the order in which it reads the rows, and an upgraded database can hold the same rows in another order than a new one.
+It keeps the sequence number of a graph fact in the comparison unless its predicate's history holds only schema values with no source event: a finding's sequence number orders it within its lens.
 
 The digests in `testdata/older_migration_bodies.txt` are `migrationBodyChecksum` of each file that `testdata/older_migrations.txt` lists, at commit `8e961beb11c11a026ebb7451afc514909a70033c`; never refresh one to make a changed migration pass.
 
@@ -59,8 +52,10 @@ That command exits 1 for a recorded version that its image has no file of, as af
 
 ## Migration guardrails
 
-A reviewed statement-local exception to a Squawk finding uses Squawk's `-- squawk-ignore <rule>` comment on the line of the finding or the line before it.
-The exception for a removal, a rename or a change of type also names a release ([Rolling releases](#rolling-releases)).
+The required `ci` job uses Squawk to check new, non-baseline Envoy migrations in `migrations/` directories outside `testdata/`.
+A reviewed statement-local exception in a new migration uses Squawk's `-- squawk-ignore <rule>` comment on the line of the finding or the line before it.
+An exception in a new migration that removes, renames or changes a type also names a release ([Rolling releases](#rolling-releases)).
+The [Squawk driver](../../../scripts/squawk-migrations.sh) applies its historical exceptions to the linter's input by file, checksum, line and rule, leaving each migration's bytes intact.
 
 The migration-lock test's held list (`heldRelations`) names tables that long reads hold: add one that a long read comes to hold, if a migration in `testdata/older_migrations.txt` creates it.
 
@@ -68,13 +63,27 @@ The migration-lock test permits ACCESS EXCLUSIVE on the `graph_edges` view becau
 That test passes over an ordinary migration only when the older release held an identity that it accepts and the same body, because a replaces line alone also accepts rewritten SQL, whose locks the test must check.
 It digests the body itself: `pgmigrate.WithoutComments` and `pgmigrate.Statements` read a dollar-quoted string as SQL and can erase a changed literal in it.
 PostgreSQL ends a `--` comment at a carriage return too, so the digest treats what follows one as SQL.
-PostgreSQL checks a deferred constraint at commit, after the apply-order test's seed has released its savepoints, so a seed that such a constraint refuses loses the whole table and not one row.
 
 `go run` exits 1 whenever the program it runs fails, so under `go run` the pre-merge check `edited-migrations` reports its exit 2, a check it could not make, as 1.
 
-Keep a landed Dispatch migration's statements and `-- pgmigrate:` directive lines unchanged; a replaces line accepts an existing schema and cannot supply a changed statement's effects.
+A migration that has run on a deployed database is not changed; a later migration corrects it.
+Before that, or where it fails on a deployed database, an edit with its `replaces` line is allowed, and its author says what a database keeps that ran the first text.
+The author writes it in the header of the edited file, and the reviewer asks for a later migration that clears it where it matters.
+An edit that repairs a failed concurrent index build keeps the line `-- pgmigrate:non-transactional`, the index's name and its table; otherwise the failed build's invalid index stays.
+A run that was killed can leave a finished index that no version records, and an edit does not replace it: the author looks at the table's indexes first, and where it stands, a later migration corrects it.
+That migration builds the index under another name and then drops the old one, or drops the old one first, because the runner skips or refuses a build whose index name is taken; with `concurrently`, each step is a file of its own.
+The statements of a baseline, and of a file that it covers, are not edited.
+An edit leaves `earlierTexts` as it is, so the version table names the first text as applied, whichever text ran.
+Squawk reads added files only, so the reviewer looks at the locks of an edited one.
+`/healthz` names the commit that production runs, and `git cat-file -e <commit>:<path of the file>` tells whether that commit holds the file.
+If it does, the migration has run, unless it is a deferred index whose build failed.
+If it does not, the migration has not run, unless a later release was rolled back or ran only a part of its migrations; `schema_version` does not always show that, since a file that merged late runs first and leaves the number as it was.
+[`envoy-dispatch versions`](../../../../../docs/site/src/content/docs/dispatch/running-dispatch.md#migrations), run with an image that holds the file, settles both: a migration that it does not list as pending has run, and the log of a failed run names the one that failed.
+The author puts the answer in the pull request.
+The author runs `envoy-dispatch versions` before an edit is accepted, because a commit without the file does not show that the migration has not run: `envoy-dispatch migrate` applies the migrations first, and where a later step of it fails, the old build goes on serving.
+
 A concurrent index build must say `IF NOT EXISTS`, because its version is recorded after it: where that record failed, the next run of the migrations builds again and must pass over the valid index.
-For a rename, or an edit of a comment outside a `$$` body, keep existing replaces lines in order and append the previous file's identity, below every `-- pgmigrate:` line, because a database may have recorded or applied any of those texts.
+For a rename or an edit, keep existing replaces lines in order and append the previous file's identity, below every `-- pgmigrate:` line, because a database may have recorded or applied any of those texts.
 After a duplicate version, keep the version that merged first because a database may already record it; rename the other file under the set's naming rule.
 An editor swap file in `migrations` is embedded, since `all:` takes names that begin with a dot or an underscore, and stops the binary from booting: remove it and rebuild the binary.
 Keep symlinks out of `migrations`: `go build`, which makes the released image, embeds none, so that image never runs the migration, while a Bazel build follows one and embeds its target's text.
@@ -128,42 +137,58 @@ With `ON_ERROR_STOP`, psql stops at the failed statement and the file's open tra
 `//packages/envoy/internal/dispatch/store/cmd/coldmigration:coldmigration_test` counts the shared-buffer blocks that the migration of an empty database hits or reads, and fails above `coldMigrationBound`; it times nothing, and its result is cached on its inputs.
 The bound is the 20 s figure of a calibration, rounded down to a thousand.
 A calibration is `coldmigration --calibrate`, race-built and run against Bazel's PostgreSQL 18 in three CI jobs, each on an `ubuntu-24.04-arm` runner of its own, by pushing a branch whose name ends in `-cold-migration-calibration` and whose one extra commit copies `cmd/coldmigration/calibration.workflow.yaml` into `.github/workflows/`; the job with the lowest 20 s figure sets the figures.
-The bound stands on the calibration of `42638c27` ([run 52123040831](https://github.com/cybermonklabs/legion/actions/runs/52123040831), job 161172135763): T 5.758143099 s and B 506,396 blocks for the 124 migrations of the set as built, T_r 13.406912364 s and B_r 744,304 blocks for the whole set's 845 files without its baselines, T_t 5.738568395 s and B_t 285,296 blocks for their newest 300 files, and c 2.011443692 × 10⁻⁵ s a block, the dearer of T_r / B_r and T_t / B_t.
-The n s figure is the lower of B × n / T and B + (n − T) / c: 816,713 blocks for 12 s and 1,214,437 for 20 s, so the bound is 1,214,000.
-The calibration of `77796506` ([run 52350308786](https://github.com/cybermonklabs/legion/actions/runs/52350308786)) gave higher figures, at the lowest (job 161915984832) 1,107,978 blocks for 12 s and 1,627,119 for 20 s; the earlier ones stay, since they are the stricter ones and runners of this class differ by about 30 %.
-A new baseline needs a new calibration, and so do changes of the runner or of the tests' PostgreSQL since the last calibration that together make the target `coldmigration_test` run more than a quarter longer for the same migrations on the same machine; up to there the bound still stands for at most 20 s, by the calibration of `77796506`.
+The bound stands on the calibration of `44d6183d` ([run 52492620068](https://github.com/cybermonklabs/legion/actions/runs/52492620068), job 162394294075): T 2.826302242 s and B 760,299 blocks for the 74 migrations of the set as built, T_r 14.811826300 s and B_r 917,643 blocks for the whole set's 955 files without its baselines, T_t 5.937797400 s and B_t 363,259 blocks for their newest 300 files, and c 1.634590581 × 10⁻⁵ s a block, the dearer of T_r / B_r and T_t / B_t.
+The n s figure is the lower of B × n / T and B + (n − T) / c: 1,321,521 blocks for 12 s and 1,810,941 for 20 s, so the bound is 1,810,000.
+A new baseline needs a new calibration, and so does a change of the runner or of the tests' PostgreSQL that makes the target `coldmigration_test` run longer for the same migrations on the same machine, by more than two runs differ anyway.
 A change that only adds migrations needs none.
-The next cut (`baseline cut`, below) is due by 2027-01-10, the day the count reaches the 12 s figure: at `b2f840f1`, on 2026-12-28, it was 568,398 blocks for 132 migrations, and the set adds about 18,340 blocks a day.
-That rate is 19.29 files a day, from 560 ordinary files on `main` at `2a5eadb3` on 2026-12-12 and 830 at `5e9d58cd` on 2026-12-26, times 950.99 blocks a file, B_t / 300.
+The next cut (`baseline cut`, below) is due by 2027-01-17, the day the count reaches the 12 s figure: at `44d6183d`, on 2026-12-29, it was 760,299 blocks for 74 migrations, and the set adds about 28,130 blocks a day.
+At that rate the count passes the bound, and the test fails, on 2027-02-04.
+That rate is 23.24 files a day, from 560 ordinary files on `main` at `2a5eadb3` on 2026-12-12 and 955 at `34d30140` on 2026-12-29, times 1,210.86 blocks a file, B_t / 300.
+The newest baseline alone takes about 683,000 of those blocks, so a cut gains little until many files stand after the baseline.
+Its blocks take less time than those of the files that it replaces: about 195,000 of them come from its grants, one for each column, which touch blocks that memory already holds.
 
 **An empty database starts from the newest baseline.**
-A baseline is one schema file in place of the older files that it names: `20261223055711_baseline.up.sql` for 722 files through `20261222051742`; the older `20261222175100_baseline.up.sql` names 467 of them.
+A baseline is one schema file in place of the older files that it names: `20261229092756_baseline.up.sql` for 882 files through `20261228183200`; the older `20261223055711_baseline.up.sql` names 722 of them and `20261222175100_baseline.up.sql` 467.
 A database whose `schema_migrations` records no version runs the newest baseline's statements in one transaction, and then applies, in version order, each file that the baseline does not name, also one merged later with a lower version.
 Every other database never runs the baseline's statements: it applies each file it lacks, and records the baseline once it records every file the baseline names.
 
 Before cutting a baseline, run `baseline inventory` (`cmd/baseline`) on each deployed database's `schema_migrations`, and cut no higher than the highest cut eligible on all of them.
 Cut the next baseline by the due date above, well before a cold migration of the whole set passes `coldMigrationBound` (`cmd/coldmigration/cold_migration_time_test.go`), because each cold start of the store's tests pays for that work.
-The next cut ends no later than `20261224025203_issues_claimed`, until `cmd/baseline` carries what its dump leaves out.
-`20261224031500_role_statement_timeout` gives the server's role a `statement_timeout` in its database, which the dump does not hold, and neither the cut nor its proof reports the loss.
-`20261224052013_dispatch_reader_columns` grants columns to the role `dispatch_reader`, and the cut refuses each prefix that holds it.
-The runner grants that role columns of `schema_migrations` after each run, and the cut refuses those grants too, so it needs a server that has no role `dispatch_reader`.
+A file merged late with a low number can limit a cut: no deployed database holds it until its release runs, so cut from a commit before its merge, or wait for that release; a file that a cut leaves out runs after the baseline.
+A baseline carries the rights that its files give.
+`pg_dump` writes each `GRANT` and `REVOKE` that a clean server shows, and the baseline repeats from the files what no dump holds: the statements of `20261224052013_dispatch_reader_columns` that make the role `dispatch_reader` where the server has none and end what a deployment gave it before, the one of `20261224031500_role_statement_timeout` that gives the server's role its `statement_timeout` in the database, and those of `20261130131125_pull_request_texts` that refuse a database of another encoding or collation.
+The two that take the role's rights on all tables and sequences run after the baseline's tables and before its grants, because a default privilege opens each table to the role as it is made.
+A clean server shows nothing of a statement that acts on what a server or a deployment had before, or that gives a right which the default already gives, so neither the replay nor the proof notices when a baseline lacks it.
+The cut therefore takes only the kinds of statement that `carried` lists (`cmd/baseline/varying.go`) and refuses every other one, with its file, before it replays anything.
+Add a kind to `carried` where `pg_dump` writes its work, or else declare the statement in `guards`, which makes the baseline repeat it.
+The proof refuses a baseline that does not repeat a declared statement.
+A statement that the cut's parser cannot read, such as a form that PostgreSQL 18 brought, passes only where it begins with `ALTER TABLE` or `CREATE FUNCTION`.
+Inside a `DO` block the cut takes one form of `GRANT`, `GRANT SELECT (<columns>) ON <table>` to a role that a covered file makes, and refuses a block that holds any other `GRANT`, a `REVOKE`, or the words of a statement on roles or default privileges.
+So it misses a statement that a block builds from parts, a statement that stands behind a quoted text which begins like such a grant, whatever a function does that a file makes and then calls, and a `GRANT` that a block makes only under a condition that a clean server does not meet, other than that the role exists.
+After the replay the cut also refuses, by the object and the role, each right on a table, a column, a sequence, a function, a type or a schema that names a role other than `PUBLIC` and `dispatch_reader`, and each change of an owner's own rights, since a server can lack the one role and give the other another name; it refuses comments, default privileges, rights on the database and other owners too.
+It reads no right on `schema_migrations`, since the runner gives those after each run.
+The proof compares the rights and the roles' settings in the database in both of its halves.
 A cut replays on copies of `template0`, and a shipped cut's exact bytes come back only on a server whose `template0` has the encoding `UTF8` and the libc collation `en_US.utf8`.
 Preserve the replayed files' index-build order because PostgreSQL breaks equal-cost plan ties in index OID order.
 `baseline prove` does not compare the order of an upgraded database's indexes, because an upgraded database builds a late migration of a lower version after those of higher versions; so a plan test on a fresh database does not settle which of two equal-cost indexes an upgraded one picks.
+The runner adds the update of the extension `vector` to the end of a baseline that covers it, since an empty database can already hold an older `vector`, which `create extension if not exists` leaves as it is.
 Keep the baseline's recomputing `UPDATE`s after index creation and before triggers: a HOT-updated row can give a later index `indcheckxmin`, excluding it from plans while an older transaction ID exists anywhere on the server, and the triggers must not fire on the recomputation.
 If a run commits its baseline but fails or stops before finishing the subsequent vacuums, rerunning migration does not repeat them because the versions are already recorded.
-With `statement_timeout` at 0, run `VACUUM (INDEX_CLEANUP ON) <table>` for each rewritten table whose vacuum did not finish, for this baseline of `embeddings_rate_limit`, `graph_nodes` and `graph_tuples`: the run stops at its first failure and names only that table; pruning alone cannot free dead items, and a plain `VACUUM` can skip index cleanup while they sit on fewer than 2% of the table's pages.
+With `statement_timeout` at 0, run `VACUUM (INDEX_CLEANUP ON) <table>` for each rewritten table whose vacuum did not finish, for the newest baseline of `embeddings_rate_limit`, `graph_nodes`, `graph_tuples`, `meaning_vectors_fill` and `search_items_bm25_terms_fill`: the run stops at its first failure and names only that table; pruning alone cannot free dead items, and a plain `VACUUM` can skip index cleanup while they sit on fewer than 2% of the table's pages.
 PostgreSQL sets no page all-visible while it holds a dead item, so until that vacuum the table's index-only scans also read the heap.
-The newest baseline, `20261223055711`, rewrites `meaning_vectors_fill` too.
+The runner's vacuum also leaves dead rows, without an error, while a snapshot that reaches back before the baseline's commit is open in the database, such as one of an automatic `ANALYZE`: at most the 1,017 rows that the newest baseline rewrites in those five tables.
+No answer changes by it, and a later autovacuum or the `VACUUM` above removes them.
 
-The files the baseline names stay in the set, and the edit rule holds them and the baseline as any landed file.
+The files the baseline names stay in the set, and neither their statements nor the baseline's are edited (above, "Migration guardrails").
 `cmd/baseline` makes each cut and proves it: `baseline inventory` judges a deployed database's `schema_migrations` against the set and names the highest eligible cut, `baseline cut` builds a baseline from a replay of a commit's files through the cut, and `baseline prove` compares a database built from each baseline with one its source commit's whole set built.
+The proof compares each database's schema after a `pg_dump` and one load of its own, because PostgreSQL parses some dumped expressions back into another form of the same meaning.
 `baseline_prove_test` runs in the full suite.
 For the Bazel proof, repository loading fetches the pinned history and verifies each pinned commit's archive and Go dependencies.
 An offline build action compiles the historical drivers.
 The test runs these binaries against its own PostgreSQL server.
 The pins are in `cmd/baseline/history_pins.json`: `sources` holds the source commit of each baseline and `release` the release of the newest one, each with the SHA-256 that `git -c tar.umask=0002 archive --format=tar <commit> -- packages/envoy | sha256sum` prints.
 The file's `main` is a commit of `main` whose history holds every pin, and its `depth` is one more than `git rev-list --count <oldest pin>..<main>`.
+`baseline_prove_test` lists that file, `history-fixture.sh` and `history_fixture.bzl` in its `data`, so a change to one of them reaches the test.
 Each driver states its commit, and the test refuses a missing driver and one of another commit.
 The upgrade proof first migrates database C with the newest baseline's pinned pre-baseline release, then moves C forward with this build and compares it with a fresh database of this build.
 The cut builds each table's indexes in the order the files built them, since the planner reads them in that order and keeps the first of two plans of equal cost, and the history proof compares that order too.
@@ -380,6 +405,32 @@ A concurrent build's SHARE UPDATE EXCLUSIVE lock permits ordinary reads and writ
 
 A bm25 index keeps the `text_config` literal it was built with, so a change to `search_items_bm25_config()` reaches an index only when the builder builds it again.
 After changing the parser, configuration or dictionaries, stop every server, drop each BM25 index, then start the servers: the builder runs at a server's start, and a server that has once found every index built does not look again.
+
+**Joins of the bm25 indexes' segments.**
+A write that finds an index's list of new entries full writes them out as a segment (a spill), and pg_textsearch then joins several segments into one.
+By its default, which these indexes keep, the write that spills makes that join itself.
+The write holds the search items lock meanwhile, so nothing else is written to `search_items` until the join ends, and the role's default `statement_timeout` ends a long join unfinished.
+
+The job `search index compaction` (`api.RunSearchIndexCompaction`), in the processes whose roles include `worker`, makes joins in transactions of their own (`store.CompactSearchIndex`).
+A write that spills while a step of the job runs or waits on that index passes over its own join.
+So the job makes joins inside writes rarer, and does not end them: a write can still spill and join before a step is there.
+
+Each process reads every few seconds how many segments each index has.
+After pg_textsearch has said that an index has none to join, the process asks it again only once those counts have changed or ten minutes have passed, because on a large index the answer is slow.
+
+One step runs at a time over all the indexes and all the processes, under the lease `search-index-compaction`, which each step takes for its own transaction.
+PostgreSQL ends the session of a step that sits idle inside its transaction for 30 seconds (`store.SearchIndexStepIdleTimeout`), so a frozen process keeps the lease no longer than that.
+`pg_stat_activity` shows a running step by its `application_name`, `dispatch-search-index-compaction`.
+Add nothing to a step's transaction that writes a row, because the reads that wait for each open writer of events pass over a session with that name and that lease (`textVersionsOpenWritersQuery`).
+
+A step of more than five seconds logs `dispatch: joined segments of a search index`, with its time and the index's segments at each level before and after it.
+A step that is cut off logs a warning, and its join starts again from the beginning.
+After two in a row on one index, an ERROR line names the index and the time, and that process leaves the index alone for an hour.
+A step that fails otherwise logs an ERROR line, and the process goes on with the other indexes.
+
+A `VACUUM` of `search_items` waits for a running step, and a concurrent index build of any table does too, so a step ends before such a build gives up (`store.SearchIndexStepTimeout`).
+Before a `REINDEX` by hand of one of these indexes without `CONCURRENTLY`, take the lease in the same session, with `statement_timeout` at 0: `select pg_advisory_lock(1280266064, hashtext('search-index-compaction'))`.
+Without it the `REINDEX` can wait for a step for minutes, and every search and every write of `search_items` waits behind it.
 
 **BM25 word counts.**
 The counts in `search_items_bm25_terms` live in a table of their own because pg_textsearch keeps an old row version in its bm25 indexes' document count, total length and term frequencies: writing them into `search_items` would rewrite every long row, and move the scores and the ranks of the read.
