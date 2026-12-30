@@ -306,7 +306,7 @@ test("merging an epic moves open descendants through closed intermediates and pr
     const group = page
       .getByRole("row")
       .filter({ has: page.getByRole("button", { name: /Source epic/ }) });
-    await group.getByRole("button", { name: "Epic actions ▾" }).click();
+    await group.getByRole("button", { name: "Epic actions" }).click();
     await page.getByRole("button", { name: "Merge into another epic" }).click();
     await page.getByRole("option", { name: target.title, exact: true }).click();
     await page.getByRole("button", { name: "Merge…" }).click();
@@ -380,7 +380,7 @@ test("selection actions move, remove and create an epic, whose name can then cha
     const group = page
       .getByRole("row")
       .filter({ has: page.getByRole("button", { name: /Coordinate onboarding release/ }) });
-    await group.getByRole("button", { name: "Epic actions ▾" }).click();
+    await group.getByRole("button", { name: "Epic actions" }).click();
     await page.getByRole("button", { name: "Rename", exact: true }).click();
     await page
       .getByRole("dialog", { name: "Rename the epic" })
@@ -1604,7 +1604,7 @@ test("a refused merge move leaves the source open without a close reason", async
     await refuseChanges(page, bad.key);
     await page.goto("/projects/CORE/issues?group=epic");
     const heading = page.locator("tr", { has: page.getByRole("link", { name: /Merge source/ }) });
-    await heading.getByRole("button", { name: "Epic actions ▾" }).click();
+    await heading.getByRole("button", { name: "Epic actions" }).click();
     await page.getByRole("button", { name: "Merge into another epic" }).click();
     await page.getByRole("option", { name: target.title, exact: true }).click();
     await page.getByRole("button", { name: "Merge…" }).click();
@@ -1797,7 +1797,7 @@ test("reload mid merge moves current open descendants then records one reason an
     const heading = page.locator("tr", {
       has: page.getByRole("link", { name: /Source workflow/ }),
     });
-    await heading.getByRole("button", { name: "Epic actions ▾" }).click();
+    await heading.getByRole("button", { name: "Epic actions" }).click();
     await page.getByRole("button", { name: "Merge into another epic" }).click();
     await page.getByRole("option", { name: target.title, exact: true }).click();
     await page.getByRole("button", { name: "Merge…" }).click();
@@ -1892,7 +1892,7 @@ test("an arrow key on the merge list's trigger closes no epic, and the confirmed
     const moves = watchWrites(page, "PATCH", `/api/v1/issues/${child.key}`);
     await page.goto("/projects/CORE/issues?group=epic");
     const heading = page.locator("tr", { has: page.getByRole("link", { name: /Arrow source/ }) });
-    await heading.getByRole("button", { name: "Epic actions ▾" }).click();
+    await heading.getByRole("button", { name: "Epic actions" }).click();
     const trigger = page.getByRole("button", { name: "Merge into another epic" });
     await trigger.focus();
     await page.keyboard.press("ArrowDown");
@@ -1934,13 +1934,13 @@ test("Escape closes a panel after a click on its own text", async ({ browser }) 
     const page = await context.newPage();
     await page.goto("/projects/CORE/issues?group=epic");
     const heading = page.locator("tr", { has: page.getByRole("link", { name: /Hint text epic/ }) });
-    await heading.getByRole("button", { name: "Epic actions ▾" }).click();
+    await heading.getByRole("button", { name: "Epic actions" }).click();
     const hint = page.getByText("To split it, tick some of its issues");
     await expect(hint).toBeVisible();
     await hint.click();
     await page.keyboard.press("Escape");
     await expect(hint).toHaveCount(0);
-    await expect(heading.getByRole("button", { name: "Epic actions ▾" })).toBeFocused();
+    await expect(heading.getByRole("button", { name: "Epic actions" })).toBeFocused();
   } finally {
     await context.close();
   }

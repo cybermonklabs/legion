@@ -240,3 +240,11 @@ test("a button draws its icon before its label, hidden from assistive technology
   expect(icon?.getAttribute("data-icon")).toBe("order");
   expect(icon?.getAttribute("aria-hidden")).toBe("true");
 });
+
+test("a compact secondary button with a name draws its icon alone, in its own look", () => {
+  render(<Button aria-label="Open beside" icon="square-plus" variant="secondary-compact" />);
+  const button = screen.getByRole("button", { name: "Open beside" });
+  expect(button.textContent).toBe("");
+  expect(button.firstElementChild?.getAttribute("data-icon")).toBe("square-plus");
+  expect(button.className).toContain("sm:min-h-7");
+});

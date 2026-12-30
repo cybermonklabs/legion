@@ -77,7 +77,9 @@ async function expectMenu(
   for (const [id, label, key] of groups.flat()) {
     const item = menu(page).locator(`[data-ask-menu-item="${id}"]`);
     await expect(item).toContainText(label);
-    await expect(item.locator("kbd")).toHaveText(key);
+    const shifted = key.startsWith("⇧");
+    await expect(item.locator("kbd")).toHaveText(shifted ? key.slice(1) : key);
+    await expect(item.locator('kbd svg[data-icon="shift"]')).toHaveCount(shifted ? 1 : 0);
   }
   await expect(menu(page).locator('[data-ask-menu-item="define"]')).toHaveAttribute(
     "aria-disabled",

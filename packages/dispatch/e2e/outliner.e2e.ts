@@ -760,23 +760,31 @@ test("a comment on a block a fold hides stands at the fold in the margin, not be
 });
 
 // SLOW(>=2s): It opens a spec and reads the outline handle beside a paragraph and a heading, open and folded.
-test("the outline handle shows ⠿ beside a block, ▾ beside an open heading and ▸ beside a folded one", async ({
+test("the outline handle draws a grip beside a block, a down chevron beside an open heading and a right chevron beside a folded one", async ({
   page,
 }) => {
   const { editor } = await openOutliner(page, "# Section\n\nBody text\n", "Body text");
   const sign = (handle: Locator) =>
-    handle.evaluate((element) => getComputedStyle(element, "::before").content);
+    handle.evaluate((element) =>
+      [
+        getComputedStyle(element, "::before").content,
+        element.textContent,
+        ...[...element.querySelectorAll("svg")]
+          .filter((shape) => getComputedStyle(shape).display !== "none")
+          .map((shape) => shape.getAttribute("data-icon")),
+      ].join(" ")
+    );
   const moveHandle = await blockControl(page, editor.getByText("Body text", { exact: true }));
-  await expect.poll(() => sign(moveHandle)).toBe('"⠿"');
+  await expect.poll(() => sign(moveHandle)).toBe("none  grip");
   const fold = await blockControl(
     page,
     editor.getByRole("heading", { name: "Section" }),
     "Fold block"
   );
-  await expect.poll(() => sign(fold)).toBe('"▾"');
+  await expect.poll(() => sign(fold)).toBe("none  chevron-down");
   await fold.click();
   const unfold = page
     .locator(".proof-outline-controls:visible")
     .getByRole("button", { name: "Unfold block", exact: true });
-  await expect.poll(() => sign(unfold)).toBe('"▸"');
+  await expect.poll(() => sign(unfold)).toBe("none  chevron-right");
 });

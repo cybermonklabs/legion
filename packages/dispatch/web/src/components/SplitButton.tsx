@@ -1,3 +1,4 @@
+import { Icon } from "@legion/design/ui";
 import { type ReactNode, useEffect, useId, useRef } from "react";
 import {
   menuItemActiveBg,
@@ -53,10 +54,10 @@ export interface SplitButtonItem {
   run: () => void;
 }
 
-function shownKey(hotkey: string): { drawn: string; named: string } {
+function shownKey(hotkey: string): { shifted: boolean; named: string } {
   return /^[A-Z]$/.test(hotkey)
-    ? { drawn: `⇧${hotkey}`, named: `Shift+${hotkey}` }
-    : { drawn: hotkey, named: hotkey };
+    ? { shifted: true, named: `Shift+${hotkey}` }
+    : { shifted: false, named: hotkey };
 }
 
 const HALF = "min-h-[42px]";
@@ -266,7 +267,14 @@ export function SplitButton({
                       <kbd
                         className={`min-w-5 rounded px-1.5 py-0.5 text-center font-mono text-xs font-medium group-aria-disabled:opacity-50 ${tooltips ? kbdHint : ON_PAGE.key}`}
                       >
-                        {key.drawn}
+                        {key.shifted ? (
+                          <span className="flex items-center justify-center [&>svg]:size-3">
+                            <Icon name="shift" />
+                            {item.hotkey}
+                          </span>
+                        ) : (
+                          item.hotkey
+                        )}
                       </kbd>
                       {described ? (
                         <span className="sr-only" id={`${reasonId}-${item.id}`} {...wordsMark}>

@@ -1075,9 +1075,9 @@ test("an Agents row shows ten roles and a +N for the rest, and the composer ten 
     const recipients = within(screen.getByRole("region", { name: "Broadcast" })).getByRole("list", {
       name: "Selected agents",
     });
-    expect(within(recipients).getAllByRole("button", { name: /^Crowd \d+ ✕$/ })).toHaveLength(10);
+    expect(within(recipients).getAllByRole("button", { name: /^Crowd \d+$/ })).toHaveLength(10);
     await user.click(within(recipients).getByRole("button", { name: "+2, show all 12 agents" }));
-    expect(within(recipients).getAllByRole("button", { name: /^Crowd \d+ ✕$/ })).toHaveLength(12);
+    expect(within(recipients).getAllByRole("button", { name: /^Crowd \d+$/ })).toHaveLength(12);
   } finally {
     page.view.unmount();
     page.restore();
@@ -1102,7 +1102,7 @@ test("the composer's opened recipients are still open after an empty agent list 
     const region = await screen.findByRole("region", { name: "Agents" });
     await user.click(within(region).getByRole("checkbox", { name: "Select all matching agents" }));
     await user.click(within(recipients()).getByRole("button", { name: "+2, show all 12 agents" }));
-    expect(within(recipients()).getAllByRole("button", { name: /^Crowd \d+ ✕$/ })).toHaveLength(12);
+    expect(within(recipients()).getAllByRole("button", { name: /^Crowd \d+$/ })).toHaveLength(12);
 
     page.listen([]);
     await refetchAgents(page.queryClient);
@@ -1111,7 +1111,7 @@ test("the composer's opened recipients are still open after an empty agent list 
     page.listen(crowd);
     await refetchAgents(page.queryClient);
     await screen.findByRole("region", { name: "Broadcast" });
-    expect(within(recipients()).getAllByRole("button", { name: /^Crowd \d+ ✕$/ })).toHaveLength(12);
+    expect(within(recipients()).getAllByRole("button", { name: /^Crowd \d+$/ })).toHaveLength(12);
     expect(within(recipients()).getByRole("button", { name: "Show fewer agents" })).toBeTruthy();
   } finally {
     page.view.unmount();
@@ -3423,7 +3423,7 @@ test("a selected agent that went away does not change what Restore draft re-send
       "Broadcast to 2 of 2 selected"
     );
     const chip = within(composer()).getByTitle("Remove session:reviewer… from this broadcast");
-    expect(chip.textContent).toBe("session:reviewer… ✕");
+    expect(chip.textContent).toBe("session:reviewer…");
     const chipAgent = chip.closest("[data-agent-name]");
     expect(chipAgent?.getAttribute("data-agent-state")).toBe("not-running");
     const chipLive = within(chipAgent as HTMLElement).getByRole("link", {
@@ -3729,8 +3729,8 @@ test("the broadcast composer shows a selected agent missing from a refilling lis
 
     page.listen([reviewer]);
     await refetchAgents(page.queryClient);
-    await waitFor(() => expect(chips()[0]).toBe("session:planner-… ✕"));
-    expect(chips()[1]).toBe("Reviewer ✕");
+    await waitFor(() => expect(chips()[0]).toBe("session:planner-…"));
+    expect(chips()[1]).toBe("Reviewer");
     expect(within(composer()).getByRole("heading", { level: 2 }).textContent).toBe(
       "Broadcast to 2 of 2 selected"
     );
@@ -3739,10 +3739,10 @@ test("the broadcast composer shows a selected agent missing from a refilling lis
     await refetchAgents(page.queryClient);
     await screen.findByTestId("agent-list-refilling");
     expect(chips()[0]).toEndWith(
-      ` · couldn't check whether it is running. ${AGENT_LIST_REFILLING} ✕`
+      ` · couldn't check whether it is running. ${AGENT_LIST_REFILLING}`
     );
     expect(chips()[0]).not.toContain(NO_LIVE_SESSION);
-    expect(chips()[1]).toBe("Reviewer ✕");
+    expect(chips()[1]).toBe("Reviewer");
     const heading = within(composer()).getByRole("heading", { level: 2 });
     expect(heading.textContent).toBe("Broadcast to 2 of 2 selected");
     expect(heading).toHaveAttribute("title", "Broadcast to 2 of 2 selected");
@@ -4176,7 +4176,7 @@ test("the header checkbox follows the filters and its count never hides a select
       within(chips)
         .getAllByRole("button")
         .map((chip) => chip.textContent)
-    ).toEqual(["Reviewer · does not advertise BTW ✕"]);
+    ).toEqual(["Reviewer · does not advertise BTW"]);
 
     await user.clear(search);
     await waitFor(() => expect(within(region).getByText("1 of 2 matching selected")).toBeTruthy());
@@ -4267,7 +4267,7 @@ test("the header checkbox selects a row a collapsed group hides, and the group s
       within(chips)
         .getAllByRole("button")
         .map((chip) => chip.textContent)
-    ).toEqual(["Planner ✕", "Silent ✕"]);
+    ).toEqual(["Planner", "Silent"]);
   } finally {
     page.view.unmount();
     page.restore();
