@@ -20,13 +20,14 @@ import {
 import { MODE_LABELS } from "../conversation/delivery";
 import { type StateLook, SUBAGENT_LOOKS, useNow } from "./ActivityLists";
 import { spanWords } from "./activity";
-import { PlanLine } from "./activity-rows";
+import { joinedChildren, PlanLine, SubagentLines } from "./activity-rows";
 import { AgentImagesBlock } from "./agent-images-part";
 import { CodeDiff } from "./assistant-ui/code-diff";
 import { TerminalBlock } from "./assistant-ui/terminal-block";
 import { ToolFallback } from "./assistant-ui/tool-fallback";
 import type { ToolFields, ToolThreadPart } from "./conversation";
 import { readNativeQuestion } from "./native-question";
+import { LiveSubagents } from "./subagent-opener";
 import { useRowFocus, useToolRowOpen } from "./tool-run-store";
 
 export type ToolPartProps = ToolCallMessagePartProps &
@@ -350,6 +351,29 @@ function PlanPart({ part, tool }: SlotProps): ReactNode {
   );
 }
 
+function SubagentPart({ part, tool }: SlotProps): ReactNode {
+  const live = useContext(LiveSubagents);
+  const sent = tool.result?.kind === "subagent" ? tool.result : undefined;
+  const subagents = useMemo(
+    () => joinedChildren(sent?.children ?? [], live, part.toolCallId),
+    [live, part.toolCallId, sent]
+  );
+  const omitted = sent?.omitted ?? 0;
+  if (subagents.length === 0 && omitted === 0) return <PlainPart part={part} tool={tool} />;
+  const text = outputOf(part);
+  return (
+    <SubagentLines
+      omitted={omitted}
+      status={tool.status}
+      subagents={subagents}
+      toolCallId={part.toolCallId}
+      toolName={part.toolName}
+    >
+      {text === "" ? undefined : <PlainOutput text={text} />}
+    </SubagentLines>
+  );
+}
+
 const TOOL_SLOTS: Partial<Record<AgentStreamToolKind, (props: SlotProps) => ReactNode>> = {
   edit: EditPart,
   execute: ExecutePart,
@@ -359,6 +383,7 @@ const TOOL_SLOTS: Partial<Record<AgentStreamToolKind, (props: SlotProps) => Reac
   question: QuestionPart,
   read: ReadPart,
   search: SearchPart,
+  subagent: SubagentPart,
 };
 
 export const ThreadTakesReplies = createContext(true);
