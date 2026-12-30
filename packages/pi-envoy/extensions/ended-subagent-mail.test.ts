@@ -25,6 +25,7 @@ import {
   rowSessionShutdown,
   rowShutdown,
   sessionContext,
+  settle,
   topLevelSession,
   useExtensionHarness,
   useListenerRetryDelay,
@@ -504,7 +505,7 @@ async function startParent(
       const child = createPi();
       const got: string[] = [];
       const childRows = options.session ?? [];
-      await envoyExtension({
+      const loading = envoyExtension({
         ...child.pi,
         sendMessage: async (message: SentMessage) => {
           got.push(message.content);
@@ -522,6 +523,7 @@ async function startParent(
           await reported(answer.message);
         },
       } as unknown as PiApi);
+      await clock.realWork(loading);
       const childContext: SessionContext = {
         ...sessionContext("ses_child"),
         sessionManager: {
@@ -651,6 +653,22 @@ const reply = (stopReason: string) => ({
   type: "message",
   message: { role: "assistant", stopReason, content: [] },
 });
+
+test(
+  "a step of the test's clock ends only after the real work that began in it",
+  inRow(() =>
+    onPassClock(async (clock) => {
+      const began = clock.now();
+      let endedAt: number | undefined;
+      setTimeout(async () => {
+        await clock.realWork(settle().then(settle));
+        endedAt = clock.now();
+      }, 1_000);
+      await clock.steps(10_000, 500);
+      expect(endedAt).toBe(began + 1_000);
+    })
+  )
+);
 
 describe("subagent repeat notes name the message, not its stream place", () => {
   for (const saved of [false, true]) {
