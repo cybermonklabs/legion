@@ -37,13 +37,14 @@ function followPresses(letGo: () => void): Following {
   const heard = (event: Event) => {
     if (!(event instanceof MouseEvent)) return;
     const id = event instanceof PointerEvent ? event.pointerId : Number.NaN;
-    const primaryTouch =
-      event instanceof PointerEvent && event.pointerType === "touch" && event.isPrimary;
+    const touch = event instanceof PointerEvent && event.pointerType === "touch";
+    const first = event instanceof PointerEvent && (!touch || event.isPrimary);
     const hovering = event.buttons === 0 && ["mouse", "pen"].includes(down.get(id) ?? "");
     if (event.type === "click" && event.detail > 0) {
       for (const each of awaited.has(id) ? [id] : [...awaited.keys()]) stopWaiting(each);
-    } else if (event.type === "pointerdown" && primaryTouch) {
-      for (const [each, pointerType] of down) if (pointerType === "touch") end(each, false);
+    } else if (event.type === "pointerdown" && first) {
+      for (const [each, pointerType] of down)
+        if ((pointerType === "touch") === touch) end(each, false);
     } else if (event.type === "pointermove" && hovering) {
       end(id, false);
     } else if (event.type === "pointerup" && down.has(id)) {

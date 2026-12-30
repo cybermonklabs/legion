@@ -15,6 +15,7 @@ import {
   type QueryFunction,
   type QueryKey,
   type QueryObserverOptions,
+  type QueryObserverResult,
   type QueryState,
   type RefetchOptions,
   type RefetchQueryFilters,
@@ -76,6 +77,12 @@ function fetchOut(query: Query): Promise<unknown> | undefined {
 export function readOut(client: QueryClient, queryKey: QueryKey): Promise<unknown> | undefined {
   const query = client.getQueryCache().find({ exact: true, queryKey });
   return query === undefined ? undefined : fetchOut(query);
+}
+
+export function readFailed(
+  read: Pick<QueryObserverResult, "failureReason" | "fetchStatus" | "isError">
+): boolean {
+  return read.isError || (read.failureReason !== null && read.fetchStatus === "idle");
 }
 
 function answersAFetch(event: QueryCacheNotifyEvent): boolean {
