@@ -42,7 +42,6 @@ export type PressProps = Omit<
   ComponentPropsWithRef<"button">,
   "children" | "className" | "disabled" | "style" | "type"
 > & {
-  readonly variant?: StandardButtonVariant;
   readonly refused?: string | ShownReason;
   readonly pending?: boolean;
   readonly type?: "button" | "submit";
@@ -52,7 +51,7 @@ type InlinePresentation =
   | { readonly presentation: "show-more"; readonly surface?: never }
   | { readonly presentation: "retry"; readonly surface: "app" | "page" };
 
-type PressButtonProps = Omit<PressProps, "type" | "variant"> & { readonly children: ReactNode } & (
+type PressButtonProps = Omit<PressProps, "type"> & { readonly children: ReactNode } & (
     | {
         readonly square: true;
         readonly variant?: IconButtonVariant;
@@ -130,8 +129,10 @@ export function PressButton(all: PressButtonProps) {
         onClick={(event) => {
           if (held) {
             event.preventDefault();
-            const form = type === "submit" ? event.currentTarget.form : null;
-            if (form !== null && !form.noValidate) form.reportValidity();
+            const { form, formNoValidate } = event.currentTarget;
+            if (type !== "submit" || form === null || formNoValidate) return;
+            if (Element.prototype.hasAttribute.call(form, "novalidate")) return;
+            HTMLFormElement.prototype.reportValidity.call(form);
             return;
           }
           onClick?.(event);
@@ -154,12 +155,12 @@ export function PressButton(all: PressButtonProps) {
   );
 }
 
-export type ButtonProps = Omit<PressProps, "variant"> & { readonly children: string } & (
+export type ButtonProps = PressProps & { readonly children: string } & (
     | { readonly variant?: StandardButtonVariant; readonly icon?: IconName }
     | { readonly variant: OwnLookVariant; readonly icon?: never }
   );
 
-export type InlineButtonProps = Omit<PressProps, "type" | "variant"> &
+export type InlineButtonProps = Omit<PressProps, "type"> &
   InlinePresentation & {
     readonly children: ReactNode;
     readonly icon?: never;
