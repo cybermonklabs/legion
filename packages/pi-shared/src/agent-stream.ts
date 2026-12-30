@@ -2359,14 +2359,11 @@ export class AgentStreamPublisher {
       this.#put(draft, false);
       moved.push(draft);
     }
-    for (const entry of [...this.#history.values()]) {
-      if (pagesOnly === undefined || !inTranscript.has(entry.key)) continue;
-      if (compareHistory(entry, pagesOnly) > 0) continue;
-      this.#drop(entry.key);
-    }
-    if (pagesOnly !== undefined) this.#raiseFloor(pagesOnly);
+    if (pagesOnly !== undefined) this.#cutBefore(pagesOnly);
     this.#order = order;
-    for (const draft of moved) this.#show(history.framesSubject, draft);
+    for (const draft of moved) {
+      if (this.#history.get(draft.key) === draft) this.#show(history.framesSubject, draft);
+    }
     return true;
   }
 
@@ -2528,11 +2525,16 @@ export class AgentStreamPublisher {
         this.#cutProofs?.revision === this.#historyRevision ? this.#cutProofs : undefined;
       const paged = history !== undefined && (cut || this.#needsTranscript(history));
       if (paged && proofs !== undefined && proofs.pending > 0) proofs.withheld = true;
+      const floor = this.#floor;
+      const boundary =
+        floor === undefined
+          ? kept[0]?.row
+          : kept.find(({ row }) => compareHistory(row, floor) > 0)?.row;
       const earlier =
         history === undefined
           ? undefined
           : paged && proofs?.withheld !== true
-            ? historyCursor(history.secret, kept[0]?.row)
+            ? historyCursor(history.secret, boundary)
             : null;
       return {
         frames,

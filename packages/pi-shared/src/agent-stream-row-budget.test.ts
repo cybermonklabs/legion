@@ -897,6 +897,48 @@ test("T17 a proven batch cut still publishes each skipped row the source cannot 
   expect(ids((await older(stream, replay.earlier)).frames)).toEqual(["row-1"]);
 });
 
+test("T4 exception 26: the whole-branch order cuts an older report so a page reaches the row it gave up", async () => {
+  let now = 100;
+  const stream = new agentStream.AgentStreamPublisher({
+    now: () => now,
+    publish: () => undefined,
+    transcriptSources: () => ({ kind: "none" }),
+  });
+  const report = row("report", 1, "report outside the branch");
+  const pageOnly = row("page-only", 2, "branch row outside the restore window");
+  const newest = row("newest", 3, "newest");
+  stream.noteViewer();
+  stream.record(SUBJECT, report, false, undefined, { at: 1 }, false);
+  expect(ids(stream.replay(SESSION).frames)).toEqual(["report"]);
+  now += 1_000_000;
+  stream.attachHistory(
+    SESSION,
+    { read: () => materializedHistory([pageOnly, newest]) },
+    () => true,
+    SECRET
+  );
+  stream.restore([newest], undefined, () => [pageOnly, newest]);
+  stream.noteViewer();
+  const replay = stream.replay(SESSION);
+  expect(ids(replay.frames)).toEqual(["newest"]);
+  expect(ids((await older(stream, replay.earlier)).frames)).toEqual(["page-only"]);
+});
+
+test("T4 exception 26: a live row older than a proven cut does not hide the rows the cut gave up", async () => {
+  const live = row("live", 1, "live");
+  const old = row("old", 2, "old");
+  const refused = row("refused", 3, "r".repeat(6_000));
+  const newest = row("newest", 4, "newest");
+  const stream = publisher(5_000);
+  start(stream, [old, refused, newest]);
+  stream.record(SUBJECT, live, true);
+  for (const raw of [old, refused, newest])
+    stream.record(SUBJECT, raw, false, undefined, "journal");
+  const replay = stream.replay(SESSION);
+  expect(ids(replay.frames)).toEqual(["live", "newest"]);
+  expect(ids((await older(stream, replay.earlier)).frames)).toContain("refused");
+});
+
 test("T4 a refusal at a key's last position is not proved where the page index places its first", () => {
   const failures: string[] = [];
   const old = row("old", 10, "older source");
