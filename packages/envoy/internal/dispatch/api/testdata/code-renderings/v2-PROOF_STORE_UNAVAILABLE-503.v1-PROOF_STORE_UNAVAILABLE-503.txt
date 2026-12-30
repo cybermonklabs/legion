@@ -1,0 +1,3 @@
+v1 v2 PROOF_STORE_UNAVAILABLE 503, v1 PROOF_STORE_UNAVAILABLE 503	503	application/json	{}	{"code":"PROOF_STORE_UNAVAILABLE","error":"m"}
+v2 problem v2 PROOF_STORE_UNAVAILABLE 503, v1 PROOF_STORE_UNAVAILABLE 503	503	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#proof_store_unavailable","title":"Service Unavailable","status":503,"detail":"m","code":"PROOF_STORE_UNAVAILABLE","error":"m"}
+v2 v2 PROOF_STORE_UNAVAILABLE 503, v1 PROOF_STORE_UNAVAILABLE 503	503	application/json	{}	{"code":"PROOF_STORE_UNAVAILABLE","error":"m"}

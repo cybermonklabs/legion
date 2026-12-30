@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/wake"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/ratelimit"
@@ -103,22 +104,25 @@ var (
 	// and repositories.
 	ErrTargetRefused = errors.New("the request's target is refused")
 	// ErrTargetRepositoriesRefused is the refusal of a target that names repositories of a profile
-	// served from a github-installations secret (policy.TypeGitHubInstallations): that profile's
-	// tokens were minted for each installation whole, ahead of any request, and a token cannot be
-	// cut to repositories once it is minted, so a target of such a profile names its account
-	// alone (gitHubScope). It is an ErrTargetRefused, so every reader of that refusal (the approval
+	// served from a github-installations secret (policy.TypeGitHubInstallations) other than exactly
+	// the profile's repositories of its account: that profile's tokens were minted ahead of any
+	// request, and a token cannot be cut to repositories once it is minted, so a target of such a
+	// profile names its account alone, or the very repositories its token was cut to
+	// (gitHubScope). It is an ErrTargetRefused, so every reader of that refusal (the approval
 	// page, the judge, the proxy, IsRefusal) reads it as one, and the API answers it a code of its
 	// own, TARGET_REPOSITORIES_REFUSED. Its returned error names the profile and the account to
-	// name instead.
+	// name instead, and the repositories, for a profile that names some.
 	ErrTargetRepositoriesRefused = fmt.Errorf("%w: a token minted ahead of the request cannot be cut to repositories", ErrTargetRefused)
 	// ErrSessionIDInvalid: the request's own session_id override (requests.session_id — an
 	// unsigned claim any enrolled process may send, never verified against a signature) is longer
-	// than 128 characters or is a name the token exchange refuses (exchange.ValidSession: not
-	// printable, whitespace, '*' or '>', or the broker's person-pod prefix), refused before it is
-	// ever stored or forwarded to Envoy's wake. An unprintable character, such as the format
-	// character U+202E or U+200B, writes nothing visible and can change how a log viewer shows the
-	// name the refusal line records.
-	ErrSessionIDInvalid       = errors.New("session id must be at most 128 characters and usable as a session: " + exchange.SessionRule + ", and does not open " + oauthwire.PersonPodSessionPrefix)
+	// than 128 characters, is a name the token exchange refuses (exchange.ValidSession: not
+	// printable, whitespace, '*' or '>', or the broker's person-pod prefix), or is a name Envoy's
+	// listener refuses as the target of the broker's receipt (contracts.ServiceSendTarget: a '.',
+	// takeover, or a task subagent address), refused before it is ever stored or forwarded to
+	// Envoy's wake. An unprintable character, such as the format character U+202E or U+200B,
+	// writes nothing visible and can change how a log viewer shows the name the refusal line
+	// records.
+	ErrSessionIDInvalid       = errors.New("session id must be at most 128 characters and usable as a session: " + exchange.SessionRule + ", and does not open " + oauthwire.PersonPodSessionPrefix + "; and " + contracts.ServiceSendTargetRule)
 	ErrActionSessionIDInvalid = errors.New("session id must be at most 128 characters with no whitespace or control character")
 )
 
@@ -196,10 +200,11 @@ func IsRefusal(err error) bool {
 const maxSessionIDLength = 128
 
 // ValidSessionID reports whether sessionID is acceptable to store: empty (unset), or at most
-// maxSessionIDLength runes and a name the token exchange takes (exchange.ValidSession), so every
-// writer of a session name refuses the same names.
+// maxSessionIDLength runes, a name the token exchange takes (exchange.ValidSession), and a name
+// Envoy's listener takes as the target of the broker's receipt (contracts.ServiceSendTarget), the
+// rule an enrollment's session is held to too.
 func ValidSessionID(sessionID string) bool {
-	return sessionID == "" || (exchange.ValidSession(sessionID) && (len(sessionID) <= maxSessionIDLength || utf8.RuneCountInString(sessionID) <= maxSessionIDLength))
+	return sessionID == "" || (exchange.ValidSession(sessionID) && contracts.ServiceSendTarget(sessionID) && (len(sessionID) <= maxSessionIDLength || utf8.RuneCountInString(sessionID) <= maxSessionIDLength))
 }
 
 // DisplaySessionID is a stored session name as an answer or a log line shows it: as it is where
@@ -540,8 +545,8 @@ type Machine struct {
 	// no tagged secret (policy.Configuration.ProjectChecks).
 	Projects projectaccess.Access
 	// Exchange is the broker's token exchange configuration, read for the project an operator's
-	// entry maps a pod's account to (exchange.Set.Listed, oidc.NamesIssuer and MappedProjects, for
-	// the issuer the pod's enrollment recorded) or a machine's account to
+	// entry maps a pod's account to (exchange.Set.MappedProjectsFrom, for the issuer the pod's
+	// enrollment recorded) or a machine's account to
 	// (exchange.Set.MappedProjects), which is the project such a credential names. nil names none.
 	Exchange *exchange.Set
 	// Issuers is BROKER_K8S_OIDC_ISSUER, the issuers whose tokens a pod enrolls with, in the
@@ -581,7 +586,9 @@ type Machine struct {
 	// (policy.Loader.Groups): who is a member of a group approver, for a decision
 	// (ApplyDecision), a revoke (RevokeByApprover) and the lists of a member's pending records
 	// and grants (PendingForApprover, GrantsForApprover). A nil reader admits nobody to a group.
-	Groups record.Directory
+	Groups            record.Directory
+	BoxRequesterRoles map[identity.Account]string
+	PodRequesterRoles map[[2]string]string
 	// missRereads is MissRereads' per-enrollment buckets, built on first use (missRereadLimiter).
 	missRereads     *ratelimit.Keyed
 	missRereadsOnce sync.Once
@@ -1152,14 +1159,14 @@ func (m *Machine) createDeciding(ctx context.Context, principal SessionPrincipal
 		answer.FromContext(ctx).NoteSecrets(chosen)
 	}
 	if _, err := checkGoogleAccountBundle(ctx, m.Store.Pool, set, names, func() (policy.Requester, error) {
-		return m.requesterFor(ctx, m.Store.Pool, principal, enr, facts)
+		return m.requesterForNames(ctx, m.Store.Pool, principal, enr, facts, set, names)
 	}); err != nil {
 		return Request{}, err
 	}
 	judgeBounded := false
 	var judgeLifetimeErr error
 	if m.Judge != nil && m.namesAJudgeKey(set, names) {
-		requester, err := m.requesterFor(ctx, m.Store.Pool, principal, enr, facts)
+		requester, err := m.requesterForNames(ctx, m.Store.Pool, principal, enr, facts, set, names)
 		if err != nil {
 			return Request{}, err
 		}
@@ -1231,7 +1238,7 @@ func (m *Machine) createDeciding(ctx context.Context, principal SessionPrincipal
 			return Request{}, err
 		}
 	}
-	requester, err := m.requesterFor(ctx, tx, principal, enr, facts)
+	requester, err := m.requesterForNames(ctx, tx, principal, enr, facts, set, names)
 	if err != nil {
 		return Request{}, err
 	}
@@ -2254,7 +2261,7 @@ func (m *Machine) ExpirePending(ctx context.Context, now time.Time) (int, error)
 	if err != nil {
 		return 0, err
 	}
-	return m.endPending(ctx, tx, requestsPastDeadline, now, now, requestEnd{
+	return m.endPending(ctx, tx, requestsPastDeadline, now, requestEnd{
 		State: "expired", Actor: "broker", DecidedAt: &now, Detail: "no answer before the request expired",
 	})
 }
@@ -2340,7 +2347,7 @@ func (m *Machine) denyUndecidable(ctx context.Context, now time.Time) error {
 		return err
 	}
 	actor := SignInOffActor
-	_, err = m.endPending(ctx, tx.Tx, requestsByIDs, undecidable, now, requestEnd{
+	_, err = m.endPending(ctx, tx.Tx, requestsByIDs, undecidable, requestEnd{
 		State: "denied", Actor: actor, DecidedBy: &actor, DecidedAt: &now, Detail: policy.ReasonSignInOff,
 		PolicyRevision: set.Head.Revision,
 	})
@@ -2354,12 +2361,12 @@ const pendingRecordsQuery = `select r.id::text, cr.body, cr.created_at from requ
 
 // endPending ends, as end says, every request scope and arg select that is still pending, in tx, a
 // READ COMMITTED transaction its caller has just begun for this alone and hands over: it records
-// in tx the wake that each ended request's session is owed (endedRequestWakes), commits tx, or
-// rolls it back where one of these failed, and logs one grant-log line per request once tx has
-// committed, since one audit row was written per request. It answers how many requests it ended.
-// Its callers are ExpirePending, whose transaction takes no fence, and denyUndecidable, whose
-// transaction beginFenced began.
-func (m *Machine) endPending(ctx context.Context, tx pgx.Tx, scope pendingScope, arg any, now time.Time, end requestEnd) (int, error) {
+// in tx the wake that each ended request's session is owed (endedRequestWakes), as of
+// end.DecidedAt, which each caller sets, commits tx, or rolls it back where one of these failed,
+// and logs one grant-log line per request once tx has committed, since one audit row was written
+// per request. It answers how many requests it ended. Its callers are ExpirePending, whose
+// transaction takes no fence, and denyUndecidable, whose transaction beginFenced began.
+func (m *Machine) endPending(ctx context.Context, tx pgx.Tx, scope pendingScope, arg any, end requestEnd) (int, error) {
 	defer tx.Rollback(ctx)
 	ended, err := endPendingRequests(ctx, tx, scope, arg, end)
 	if err != nil {
@@ -2371,7 +2378,7 @@ func (m *Machine) endPending(ctx context.Context, tx pgx.Tx, scope pendingScope,
 			return 0, err
 		}
 		for _, w := range owed {
-			if err := m.Wakes.Record(ctx, tx, w.SessionID, w.RequestID, end.State, now); err != nil {
+			if err := m.Wakes.Record(ctx, tx, w.SessionID, w.RequestID, end.State, *end.DecidedAt); err != nil {
 				return 0, err
 			}
 		}
@@ -3176,7 +3183,11 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 		if enr.Restricted {
 			denied = &policyDenial{name: requested[0].name, reason: policy.CallerReason(policy.ReasonRestrictedMember)}
 		}
-		requester, err := m.requester(ctx, tx, enr, facts)
+		names := make([]string, len(requested))
+		for i, secret := range requested {
+			names[i] = secret.name
+		}
+		requester, err := m.requesterForNames(ctx, tx, m.principalOf(enr), enr, facts, set, names)
 		if err != nil {
 			return Decision{}, false, err
 		}
