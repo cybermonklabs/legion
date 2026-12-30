@@ -5,6 +5,8 @@ package docs
 import (
 	"errors"
 	"log/slog"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -106,14 +108,32 @@ func TestSettlingAnIssueTriesItsFullDocumentOnce(t *testing.T) {
 	}
 }
 
-func TestTheRefusedSettlementOfAFullDocumentLeavesNoAnchorOnAnotherBlock(t *testing.T) {
+func TestARefusedSettlementOfAFullDocumentKeepsItsAnchorsOnTheirBlocks(t *testing.T) {
 	t.Parallel()
+	split := splitKeepingTheBlockID(t, "beta")
+	unrepaired := func(tree *pmdoc.Node) *pmdoc.Node {
+		for _, block := range tree.Children {
+			if block.ID() == "malformed" && !clearAskInvalidAttribute(block) {
+				t.Error("the settled ask is not marked invalid, so no repair is left to refuse")
+			}
+		}
+		return split(tree)
+	}
 	for _, test := range []struct {
-		name string
-		room int
+		name       string
+		edit       func(*pmdoc.Node) *pmdoc.Node
+		room       int
+		refusedIDs int
 	}{
-		{name: "the later half's own id fits and the ask's repair does not", room: 1},
-		{name: "the later half's own id does not fit", room: 0},
+		{name: "the new ids of the later half and of an ask do not fit", refusedIDs: 2, edit: func(tree *pmdoc.Node) *pmdoc.Node {
+			return prependParagraphWithID(t, "Preface.", "malformed")(split(tree))
+		}},
+		{name: "the later half has an id of its own and the ask's repair does not fit", edit: func(tree *pmdoc.Node) *pmdoc.Node {
+			tree = unrepaired(tree)
+			pmdoc.EnsureBlockIDsWith(tree, nil)
+			return tree
+		}},
+		{name: "the later half's new id fits and the ask's repair does not", room: 1, edit: unrepaired},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -121,26 +141,76 @@ func TestTheRefusedSettlementOfAFullDocumentLeavesNoAnchorOnAnotherBlock(t *test
 			settleNow(full.service, full.id)
 			full.requireOwed(false, "with room for its repairs")
 			held := anchorCommentOn(t, full.service, full.id, "beta")
+			authors := recordedAskAuthors(t, full.database, full.id)
+			if _, recorded := authors["malformed"]; !recorded {
+				t.Fatalf("the settled document records the ask authors %+v, want malformed among them", authors)
+			}
 			if err := full.service.Evict(t.Context(), full.id); err != nil {
 				t.Fatal(err)
 			}
-			full.updateStored(func(tree *pmdoc.Node) *pmdoc.Node {
-				emptyMalformedOption(tree)
-				return splitKeepingTheBlockID(t, "beta")(tree)
-			})
+			full.updateStored(test.edit)
 			full.fillStored(test.room)
+			wasCleared := ""
+			if test.refusedIDs > 0 {
+				wasCleared = held
+			}
+			requireAnchor := func(when string, repeated bool) {
+				t.Helper()
+				stored := persistedProofTree(t, full.database, full.id)
+				at := slices.IndexFunc(stored.Children, func(block *pmdoc.Node) bool {
+					return len(block.Children) > 0 && block.Children[0].Text == "beta"
+				})
+				if at < 1 || stored.Children[at-1].ID() != held || (stored.Children[at].ID() == held) != repeated {
+					t.Fatalf("%s the document holds %+v, want the half before beta to keep %q, and the one from beta on to repeat it: %t", when, stored.Children, held, repeated)
+				}
+				block, cleared := anchorBlockAndClear(t, full.service, "comments", anchoredStageComment)
+				want := stored.Children[at].ID()
+				if repeated {
+					want = ""
+				}
+				if block != want || cleared != wasCleared {
+					t.Errorf("%s the comment names the block %q and records the cleared id %q, want %q and %q", when, block, cleared, want, wasCleared)
+				}
+				if block == "" {
+					return
+				}
+				path, err := full.service.BlockPath(t.Context(), full.id, block)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if path.Path[0].Index != at {
+					t.Errorf("%s a read shows the comment on block %d, want %d, where its mark lies", when, path.Path[0].Index, at)
+				}
+			}
+			written := func() (rows string) {
+				t.Helper()
+				if err := full.database.Pool.QueryRow(t.Context(), `
+					select format('%s updates, %s events, comment %s', (select count(*) from doc_updates where artifact_id = $1),
+						(select count(*) from events), (select xmin from comments where id = $2))
+				`, full.id, anchoredStageComment).Scan(&rows); err != nil {
+					t.Fatal(err)
+				}
+				return rows
+			}
 
 			settleNow(full.service, full.id)
-
 			full.requireOwed(true, "after the refused settlement")
-			stored := persistedProofTree(t, full.database, full.id)
-			first, later := stored.Children[0].ID(), stored.Children[1].ID()
-			if first != held || (later == held) != (test.room == 0) || later == "" {
-				t.Fatalf("the halves of the split hold %q and %q, want the first to keep %q and the later one an id of its own only where it fits", first, later, held)
+			requireAnchor("after the refused settlement", test.refusedIDs > 0)
+			if recorded := recordedAskAuthors(t, full.database, full.id); !maps.Equal(recorded, authors) {
+				t.Errorf("after the refused settlement the recorded ask authors are %+v, want %+v", recorded, authors)
 			}
-			if block, cleared := anchorBlockAndClear(t, full.service, "comments", anchoredStageComment); block != later || cleared != "" {
-				t.Errorf("the comment names the block %q and records the cleared id %q, want %q, the half its mark lies in, and none", block, cleared, later)
+			before := written()
+			settleNow(full.service, full.id)
+			full.requireOwed(true, "after a second refused settlement")
+			if after := written(); after != before {
+				t.Errorf("a second refused settlement left %s, want %s", after, before)
 			}
+			full.requireLoads(0, test.refusedIDs)
+
+			full.service.roomItemLimit += 64
+			settleNow(full.service, full.id)
+			full.requireOwed(false, "once its repairs fit")
+			requireAnchor("once its repairs fit", false)
 		})
 	}
 }

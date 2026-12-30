@@ -167,6 +167,9 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 	}
 	switch step, outcome := settle.applyStamp(ctx); step {
 	case settleWithoutRepairs:
+		if outcome.err != nil {
+			return settle.dropRefusedRepairs(ctx, outcome)
+		}
 		_, outcome := settle.commitWithoutRepairs(ctx)
 		return outcome
 	case settleDone:
@@ -264,7 +267,7 @@ func (st *settlement) refuseWrite(err error) (settleStep, settleOutcome) {
 	default:
 		return settleDone, st.abandon(err)
 	}
-	if st.stamp != nil || len(st.reconciliation.askAuthors) > 0 {
+	if st.full || st.stamp != nil || len(st.reconciliation.askAuthors) > 0 {
 		return settleWithoutRepairs, settleOutcome{err: err}
 	}
 	return settleDone, settleOutcome{err: err}
@@ -336,6 +339,7 @@ func (st *settlement) applyStamp(ctx context.Context) (settleStep, settleOutcome
 			if len(st.slots) == 0 && skipUnreadableSettlement(s.logger, room, err) {
 				return settleDone, settleOutcome{}
 			}
+			st.renamed = nil
 			return st.refuseWrite(err)
 		}
 		if slot != nil {
