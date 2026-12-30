@@ -331,7 +331,7 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	if slices.ContainsFunc(requesting.Events, func(event model.Event) bool { return event.Type != "ask.follower_added" }) {
 		status = http.StatusCreated
 	}
-	read := texttrees.NewShapedAsk(ask, trees)
+	read := texttrees.NewShapedAsk(ask.Wire(), trees)
 	answer.Ask, answer.Approval = &read, newArtifactApprovalRead(approvalAfterRequest(*artifact.Approval, ask), trees)
 	return status, answer, true
 }
@@ -437,7 +437,7 @@ func (s *server) approvalRequestDocuments(ctx context.Context, q core.Queryer, a
 	return documents, nil
 }
 
-func approvalAfterRequest(approval model.ArtifactApproval, ask model.Ask) model.ArtifactApproval {
+func approvalAfterRequest(approval model.ArtifactApproval, ask asks.Ask) model.ArtifactApproval {
 	requester := ask.Author
 	id := ask.ID
 	approval.State = "awaiting"

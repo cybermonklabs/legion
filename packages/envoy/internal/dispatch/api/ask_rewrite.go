@@ -309,7 +309,7 @@ type rewriteNotTaken string
 func (reason rewriteNotTaken) Error() string { return string(reason) }
 
 func (s *server) applyAskRewrite(ctx context.Context, run askRewriteRun, read, rewrite reviewer.Text, record model.AskRewriteEdit) (askRewriteWrite, string, error) {
-	return s.writeRunRewrite(ctx, run, rewrite, record, func(ask model.Ask, state string) error {
+	return s.writeRunRewrite(ctx, run, rewrite, record, func(ask asks.Ask, state string) error {
 		switch {
 		case state != model.RewriteRewriting:
 			return rewriteNotTaken("")
@@ -323,7 +323,7 @@ func (s *server) applyAskRewrite(ctx context.Context, run askRewriteRun, read, r
 }
 
 func (s *server) applyAskRewriteRefine(ctx context.Context, run askRewriteRun, applied askRewriteWrite, refined reviewer.Text, record model.AskRewriteEdit) (askRewriteWrite, string, error) {
-	return s.writeRunRewrite(ctx, run, refined, record, func(ask model.Ask, state string) error {
+	return s.writeRunRewrite(ctx, run, refined, record, func(ask asks.Ask, state string) error {
 		if reason := refineNotTaken(applied, ask, state); reason != "" {
 			return rewriteNotTaken(reason)
 		}
@@ -331,7 +331,7 @@ func (s *server) applyAskRewriteRefine(ctx context.Context, run askRewriteRun, a
 	}, run.Rewriting.QueueRefined)
 }
 
-func refineNotTaken(applied askRewriteWrite, ask model.Ask, state string) string {
+func refineNotTaken(applied askRewriteWrite, ask asks.Ask, state string) string {
 	switch {
 	case state != model.RewriteRewritten:
 		return "another run holds the ask's rewrite"
@@ -356,7 +356,7 @@ func (s *server) refineTakes(ctx context.Context, run askRewriteRun, applied ask
 }
 
 func (s *server) writeRunRewrite(ctx context.Context, run askRewriteRun, rewrite reviewer.Text, record model.AskRewriteEdit,
-	judge func(ask model.Ask, state string) error, keep func(*store.WriteBatch, time.Time)) (askRewriteWrite, string, error) {
+	judge func(ask asks.Ask, state string) error, keep func(*store.WriteBatch, time.Time)) (askRewriteWrite, string, error) {
 	rewritten, at, err := s.AskUses().RewordInRun(ctx, asking.RunEdit{
 		Run: run.Rewriting, Edit: rewriteEdit(rewrite, record), Judge: judge, Record: keep,
 	}, core.ReviewerActor)
@@ -383,7 +383,7 @@ func (s *server) writeRunRewrite(ctx context.Context, run askRewriteRun, rewrite
 	}, "", nil
 }
 
-func sameAskWording(ask model.Ask, read reviewer.Text) bool {
+func sameAskWording(ask asks.Ask, read reviewer.Text) bool {
 	if ask.Question != read.Body || ask.Multiple != read.Multiple || len(ask.Options) != len(read.Options) {
 		return false
 	}

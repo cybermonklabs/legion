@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
@@ -372,9 +373,9 @@ func (run *statusChangeRun) sweep() {
 	case run.named.Closed:
 		s.SweepClosedIssueAsks(run.outliving, run.key, run.named.Withdrawn, run.writer.Actor)
 	case run.resumed.Closes(run.key):
-		withdrawn := make([]model.Ask, 0, len(run.resumed.Withdrawn))
+		withdrawn := make([]asks.Ask, 0, len(run.resumed.Withdrawn))
 		for _, id := range run.resumed.Withdrawn {
-			withdrawn = append(withdrawn, model.Ask{ID: id})
+			withdrawn = append(withdrawn, asks.Ask{ID: id})
 		}
 		s.SweepClosedIssueAsks(run.outliving, run.key, withdrawn, run.writer.Actor)
 	}
