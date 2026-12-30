@@ -1490,6 +1490,7 @@ Only a complete count shows that a short walk missed nothing, and only by the wi
 In a filtered search of issues, asks or messages, a vector read by its item costs as much as 2.0 to 3.8 vectors that a walk tests, measured on 30 December 2026 in projects of 10,396 and 103,960 issues, 21,454 and 214,537 asks, and 53,000 and 525,642 messages.
 `meaningKeptVectorWalkRows` holds that cost as 3, so measure it again when the vectors' width, their storage or the statement that reads them changes.
 Issues filtered by dates alone cost more than that, because no index holds an issue's last change and the list reads every issue of the project.
+A list of asks or messages by a status that most items have is given up late, because it looks them up issue by issue: with nothing cached, 95 of 100 such lists ended within about 0.15 s for asks and 0.45 s for messages in the smaller of these projects and within 0.6 s and 2.8 s in the larger, and with cached pages within 0.05 s.
 A deleted message keeps its item, and a list counts that item for its bound before the read of the rows drops it, so among many deleted messages the search passes to the walk a little earlier.
 
 Read a project's items by author or date with a range over the index's columns (`meaningItemsOfAuthor`, `meaningItemsWritten`), not with one test for the project and one for the kind.
