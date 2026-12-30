@@ -80,14 +80,14 @@
 //packages/envoy/internal/dispatch/api/tests/roundtrips:round_trips_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_46
 //packages/envoy/internal/dispatch/api/tests/roundtrips:round_trips_threads_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_45
 //packages/envoy/internal/dispatch/api/tests/roundtrips:roundtrips_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_26
-//packages/envoy/internal/dispatch/api/tests/routes:no_database_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_42
+//packages/envoy/internal/dispatch/api/tests/routes:route_tour_test	-	-	moved from //packages/envoy/internal/dispatch/api/tests/routes:no_database_test
+//packages/envoy/internal/dispatch/api/tests/routes:route_tour_test	TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends	300	moved from //packages/envoy/internal/dispatch/api/tests/routes:routes_test TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends
+//packages/envoy/internal/dispatch/api/tests/routes:route_tour_test	TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen	300	moved from //packages/envoy/internal/dispatch/api/tests/routes:routes_test TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen
+//packages/envoy/internal/dispatch/api/tests/routes:route_tour_test	TestV2RouteTour	300	moved from //packages/envoy/internal/dispatch/api/tests/routes:routes_test TestV2RouteTour
+//packages/envoy/internal/dispatch/api/tests/routes:route_tour_test	TestV2RouteTourRefusalsAreListedOnTheirOperations	300	moved from //packages/envoy/internal/dispatch/api/tests/routes:routes_test TestV2RouteTourRefusalsAreListedOnTheirOperations
 //packages/envoy/internal/dispatch/api/tests/routes:routes_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_27
-//packages/envoy/internal/dispatch/api/tests/routes:routes_test	TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends	300	moved from //packages/envoy/internal/dispatch/api:api_test TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends
-//packages/envoy/internal/dispatch/api/tests/routes:routes_test	TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen	300	moved from //packages/envoy/internal/dispatch/api:api_test TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen
 //packages/envoy/internal/dispatch/api/tests/routes:routes_test	TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter	300	moved from //packages/envoy/internal/dispatch/api:api_test TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter
 //packages/envoy/internal/dispatch/api/tests/routes:routes_test	TestTheMountedServerAnswersEachReadOnlyTokenByItsClass	300	moved from //packages/envoy/internal/dispatch/api:api_test TestTheMountedServerAnswersEachReadOnlyTokenByItsClass
-//packages/envoy/internal/dispatch/api/tests/routes:routes_test	TestV2RouteTour	300	moved from //packages/envoy/internal/dispatch/api:api_test TestV2RouteTour
-//packages/envoy/internal/dispatch/api/tests/routes:routes_test	TestV2RouteTourRefusalsAreListedOnTheirOperations	300	moved from //packages/envoy/internal/dispatch/api:api_test TestV2RouteTourRefusalsAreListedOnTheirOperations
 //packages/envoy/internal/dispatch/api/tests/search:access_plan_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_access_plan_test
 //packages/envoy/internal/dispatch/api/tests/search:no_database_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_43
 //packages/envoy/internal/dispatch/api/tests/search:search_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_29

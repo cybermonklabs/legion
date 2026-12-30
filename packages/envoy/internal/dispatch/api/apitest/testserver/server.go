@@ -197,6 +197,7 @@ type TestServerOptions struct {
 	GraphTestOptions
 	apitest.AsksTestOptions
 	projectsTestOptions
+	LegionTestOptions
 }
 
 func NewTestHandler(t *testing.T) http.Handler {
@@ -277,7 +278,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	// service's Shutdown leaves the settlements it owes there (docs.Deps.ShutdownLeavesOwedSettlements).
 	// A server on a store the test passes shuts down as a production one does: a parent's database
 	// that a subtest's server ran on, or a template a Fill seeds, is read again after the server.
-	leaveOwed := database == nil
+	leaveOwed := database == nil || options.LeavesOwedSettlements
 	if database == nil {
 		database = storetest.Open(t)
 	}
@@ -302,6 +303,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		Origins: origins, Logger: logs, SafeDeleteHooks: safeDeleteHooks,
 		ShutdownLeavesOwedSettlements: leaveOwed, Metrics: options.Metrics,
 	}))
+	apitest.DocsTestServiceHooks(options.DocsTestOptions, documentService)
 	atEnd(func() {
 		apitest.FinishTestServerCleanup(t, "shutdown document service", documentService.Shutdown)
 	})
@@ -394,6 +396,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	searchTestServed(options.SearchTestOptions, served)
 	issuesTestClaimWalk(options.IssuesTestOptions, served)
 	checksTestServed(options.checksTestOptions, served)
+	legionTestServed(options.LegionTestOptions, served)
 	issuesTestIssueLoad(options.IssuesTestOptions, served)
 	graphTestQuestionMaps(options.GraphTestOptions, served, logs)
 	searchTestRelatedBound(options.SearchTestOptions, served)

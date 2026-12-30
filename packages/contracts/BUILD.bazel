@@ -42,6 +42,8 @@ _IMPORTED_TEST_FIXTURES = glob(["fixtures/live/*.json"]) + [
     "fixtures/envoy-native/dead-letter.json",
     "fixtures/envoy-native/delivery-mode.json",
     "fixtures/envoy-native/envelope.json",
+    "fixtures/envoy-native/fanout.json",
+    "fixtures/envoy-native/fanout-numbers.json",
     "fixtures/envoy-native/lane-message-id.json",
     "fixtures/envoy-native/marks.json",
     "fixtures/envoy-native/role-push.json",
@@ -138,6 +140,7 @@ bun_script_test(
         "schemas/daemon-state/*.schema.json",
     ]) + [
         "fixtures/dispatch-frame-verdicts.json",
+        "fixtures/envoy-native/fanout-numbers.json",
         "schemas/block-schema.schema.json",
         "schemas/dispatch-frame.schema.json",
         "schemas/envelope.schema.json",
@@ -540,6 +543,8 @@ exports_files(
         "fixtures/envoy-native/envelope.json",
         "fixtures/envoy-native/digest.json",
         "fixtures/envoy-native/frames.json",
+        "fixtures/envoy-native/fanout.json",
+        "fixtures/envoy-native/fanout-numbers.json",
         "fixtures/envoy-native/heartbeat.json",
         "fixtures/envoy-native/inherited-read.json",
         "fixtures/envoy-native/lane-message-id.json",
@@ -551,6 +556,7 @@ exports_files(
         "fixtures/envoy-native/role-lease-read.json",
         "fixtures/envoy-native/role-push.json",
         "fixtures/envoy-native/role-service.json",
+        "fixtures/envoy-native/session-list.json",
         "fixtures/envoy-native/session-mail.json",
         "fixtures/envoy-native/subjects.json",
         "fixtures/envoy-native/token-answer.json",
@@ -771,6 +777,16 @@ exports_files(
     ],
     visibility = [
         "//packages/envoy/internal/dispatch/text:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
+    [
+        "fixtures/native-session-grant.json",
+    ],
+    visibility = [
+        "//packages/envoy/nativeclient:__pkg__",
     ],
 )
 

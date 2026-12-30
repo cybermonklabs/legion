@@ -182,12 +182,16 @@ func TestDaemonGrantProtectsProjectWakesAndReplies(t *testing.T) {
 
 			foreignCreate := create + "legion-go-ACME-wake-project." + foreign
 			const peerDurable = "ENVOY_NOTIFICATIONS.legion-go-PEER-wake-project"
+			const kept, peerKept = "legion-go-ACME-kept", "legion-go-PEER-kept"
+			ownNotice, peerNotice := bus.KeptDaemonSubject("ACME", "legion-acme-controller"), bus.KeptDaemonSubject("PEER", "legion-peer-controller")
 			for _, subject := range []string{foreignCreate, create + "legion-go-PEER-wake-project." + foreign,
 				get, direct + foreign, direct + "notifications.legion.peer.wake", "$JS.API.STREAM.INFO.OTHER", foreign,
 				"$JS.API.CONSUMER.INFO." + peerDurable, "$JS.API.CONSUMER.MSG.NEXT." + peerDurable,
 				"$JS.API.CONSUMER.DELETE." + peerDurable, "$JS.ACK." + peerDurable + ".1.1.1.1.0",
 				"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.clickhouse-notifications",
 				"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.clickhouse-notifications",
+				create + kept + "." + bus.KeptDaemonPrefix + "PEER.>", create + kept + "." + bus.KeptDaemonPrefix + ">",
+				create + peerKept + "." + bus.KeptDaemonPrefix + "PEER.>", "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS." + peerKept, direct + peerNotice,
 				"envoy.roles.v1.send.daemon.peer", "envoy.roles.v1.read.daemon.peer", "envoy.roles.v1.send.daemon",
 				"envoy.roles.v1.send.session.ses_a.ctx_a", "envoy.roles.v1.send.dispatch.dispatch-a", "envoy.roles.v1.read.dispatch.dispatch-a",
 				"_INBOX_envoy.daemon.acme.roles.answer"} {
@@ -234,6 +238,15 @@ func TestDaemonGrantProtectsProjectWakesAndReplies(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, "own wake body", string(m.Data()))
 			require.NoError(t, m.DoubleAck(ctx))
+			for _, notice := range []string{peerNotice, ownNotice} {
+				_, err = js.Publish(ctx, notice, nil)
+				require.NoError(t, err)
+			}
+			notices, err := ownJS.CreateConsumer(ctx, bus.Stream, jetstream.ConsumerConfig{Durable: kept, FilterSubject: bus.KeptDaemonPrefix + "ACME.>", AckPolicy: jetstream.AckExplicitPolicy})
+			require.NoError(t, err)
+			m, err = notices.Next(jetstream.FetchMaxWait(10 * time.Second))
+			require.NoError(t, err)
+			require.Equal(t, ownNotice, m.Subject())
 			_, err = js.CreateConsumer(ctx, bus.Stream, jetstream.ConsumerConfig{Durable: "legion-go-ACME-wake-project", FilterSubject: "notifications.legion.acme.wake", AckPolicy: jetstream.AckExplicitPolicy})
 			require.NoError(t, err)
 			_, err = js.CreateConsumer(ctx, bus.Stream, jetstream.ConsumerConfig{Durable: "legion-go-ACME-wake", FilterSubject: bus.LegionWakeTopic, AckPolicy: jetstream.AckExplicitPolicy})

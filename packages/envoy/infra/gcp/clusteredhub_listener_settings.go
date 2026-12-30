@@ -49,6 +49,9 @@ func newClusteredHubListenerSettings(args *ClusteredNatsHubArgs, l *ClusteredHub
 		if args.NatsReplicas != nil {
 			return nil, nil, core.InputErrorf("natsReplicas", "natsReplicas is given without a session listener (listener or tailnet.listener), which alone takes it (ENVOY_NATS_REPLICAS)")
 		}
+		if args.StreamsOperatorMade != nil && args.AuthCallout == nil {
+			return nil, nil, core.InputErrorf("streamsOperatorMade", "streamsOperatorMade is given without a session listener (listener or tailnet.listener) or authCallout: the listener takes it (ENVOY_STREAMS_OPERATOR_MADE), and beside authCallout it narrows the hub's static users")
+		}
 		if args.NotificationsRetention != nil {
 			return nil, nil, core.InputErrorf("notificationsRetention", "notificationsRetention is given without a session listener (listener or tailnet.listener), which alone takes it (ENVOY_NOTIFICATIONS_RETENTION)")
 		}
@@ -156,6 +159,7 @@ func newClusteredHubListenerSettings(args *ClusteredNatsHubArgs, l *ClusteredHub
 		NotificationsRetention:  s.notificationsRetention,
 		SenderMessagesPerMinute: rate,
 		SenderMessageBurst:      burst,
+		StreamsOperatorMade:     args.StreamsOperatorMade != nil && *args.StreamsOperatorMade,
 		ConsumerNames:           l.ConsumerNames,
 	}).Env([]string{s.serviceURL}); err != nil {
 		return nil, nil, err

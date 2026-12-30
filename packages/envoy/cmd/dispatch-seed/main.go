@@ -23,8 +23,10 @@
 // creates each project's partition after creating its projects and before writing vectors, so the
 // server's first partition pass has no seeded vectors to move or owners to repair. The release
 // step (envoy-dispatch migrate, or a step-off boot) still runs, from their start, the release
-// passes the seed does not settle. A serving process runs the text tree fill, the refs forms index
-// and the recount of the coverage counts. None of them writes a document_search or search table row.
+// passes the seed does not settle. A serving process runs the text tree fill, the refs forms index,
+// the recount of the coverage counts and the activation of the search upkeep, whose state the seed
+// returns to inactive before its first write. None of them writes a document_search or search table
+// row.
 //
 // Beside that data set it writes the Legion history of the largest project (write_legion.go): the
 // daemon's setting and its observations, the runs and the plans the daemon recorded, a stored

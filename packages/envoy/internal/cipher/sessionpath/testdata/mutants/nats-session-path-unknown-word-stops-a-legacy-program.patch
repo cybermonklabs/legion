@@ -3,20 +3,16 @@
 # must fail: TestASuccessorReadsNoPathOfAnotherPersonsSession
 --- a/packages/envoy/internal/cipher/sessionpath/store.go
 +++ b/packages/envoy/internal/cipher/sessionpath/store.go
-@@ -227,12 +227,12 @@
- }
+@@ -285,10 +285,10 @@
  
- func (s Store) newSessionsPath(ctx context.Context, rules Rules, r TokenRequest, programs []Path) (Path, error) {
-+	replaced, err := s.replacedPath(ctx, r.Holder, r.Replaces)
-+	if err != nil {
-+		return "", err
-+	}
- 	if !slices.Contains(canRun(r.Actor, programs), Native) {
+ func newSessionsPath(rules Rules, r TokenRequest, programs []Path, replaced *Path) (Path, error) {
+ 	switch {
++	case replaced != nil && !replaced.Known():
++		return "", ErrUnknownPath
+ 	case !slices.Contains(canRun(r.Actor, programs), Native):
  		return Legacy, nil
--	}
--	replaced, err := s.replacedPath(ctx, r.Holder, r.Replaces)
--	if err != nil {
--		return "", err
- 	}
- 	if replaced == Native || rules.Offers(r.Session) && (r.Actor || rules.NewSessions == Native) {
+-	case replaced != nil && !replaced.Known():
+-		return "", ErrUnknownPath
+ 	case replaced != nil && *replaced == Native || rules.Offers(r.Session) && (r.Actor || rules.NewSessions == Native):
  		return Native, nil
+ 	}
