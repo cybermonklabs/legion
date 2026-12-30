@@ -247,6 +247,8 @@ func rolePoolNames(t *testing.T, set roles.Set, tag, id string) []string {
 			name = "dispatch-horizon"
 		case "rooms":
 			name = "dispatch-rooms"
+		case "document checks":
+			name = "dispatch-document-checks"
 		case "room appends":
 			name = "dispatch-room-appends"
 		case "compaction":
@@ -719,7 +721,7 @@ func requireWorkerPoolSizes(t *testing.T, p *dispatchProcess, shared int) {
 		switch row.Field {
 		case "pool":
 			label, size = "requests", shared
-		case "rooms", "roomAppends":
+		case "rooms", "documentChecks", "roomAppends":
 			continue
 		case "hnswFreeze", "":
 			continue
