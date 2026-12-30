@@ -45,8 +45,9 @@ export function usePanelScope(): PanelScope {
   const documentName = useProjectArtifact(documentRouteOf(address.pathname, address.search)).data
     ?.name;
   const held = useSyncExternalStore(watchHeldSelection, readHeldSelection);
-  const selected = held?.at === `${address.pathname}${address.search}` ? held.scope : undefined;
-  const carried = selectionContext(selected, address.pathname, address.search);
+  const selected = held?.scope;
+  const made = new URL(held?.at ?? `${address.pathname}${address.search}`, window.location.origin);
+  const carried = selectionContext(selected, made.pathname, made.search);
   const scope = scopeOfPage(address.pathname, address.search, documentName, newPage);
   const issue = issueOfPage(address.pathname, address.search, newPage);
   const project = unknown ? undefined : routeProjectOf(address.pathname);

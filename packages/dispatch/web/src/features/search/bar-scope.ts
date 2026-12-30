@@ -211,12 +211,12 @@ function keepsHeldSelection(focused: Element | null): boolean {
 
 export function notePageSelection(at: string): void {
   const scope = scopeAtCursor();
-  if (scope === undefined && keepsHeldSelection(document.activeElement)) return;
+  if (scope === undefined || keepsHeldSelection(document.activeElement)) return;
   holdSelection(scope === undefined ? undefined : { at, scope });
 }
 
 export function leavePageSelection(at: string): void {
-  if (heldSelection !== undefined && heldSelection.at !== at) holdSelection(undefined);
+  if (heldSelection !== undefined && heldSelection.at === `${at} never`) holdSelection(undefined);
 }
 
 export function readHeldSelection(): HeldSelection | undefined {
