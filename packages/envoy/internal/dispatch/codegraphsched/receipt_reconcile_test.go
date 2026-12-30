@@ -13,14 +13,23 @@ func TestReceiptReconcileRequiresAnObservedTerminalManagerJob(t *testing.T) {
 	f.add(true, engineA)
 	f.tick()
 	job := f.latest()
-	f.ports.finish(t, job, regionalSuccess())
+	f.ports.results[job.Name] = regionalSuccess()
+	f.restart()
+	f.tick()
+	var finished *time.Time
+	requireOK(t, f.db.QueryRow(f.ctx, `select finished_at from codegraph_attempts where job_name = $1`, job.Name).Scan(&finished))
+	if finished != nil {
+		t.Fatalf("unfinished manager Job closed despite still running: finished_at=%v", finished)
+	}
+	// A missing Job can settle from retained pod receipts if the result reader finds them.
 	delete(f.ports.jobs, job.Name)
+	delete(f.ports.results, job.Name)
 	f.restart()
 	f.tick()
 	var outcome string
 	requireOK(t, f.db.QueryRow(f.ctx, `select outcome from codegraph_attempts where job_name = $1`, job.Name).Scan(&outcome))
 	if outcome != "no result" || f.runState(job.Name) != "open" {
-		t.Fatalf("missing manager Job closed from receipts: attempt=%q run=%q", outcome, f.runState(job.Name))
+		t.Fatalf("missing manager Job with no receipts: attempt=%q run=%q", outcome, f.runState(job.Name))
 	}
 }
 

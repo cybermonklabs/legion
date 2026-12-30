@@ -363,16 +363,15 @@ func TestCodegraphReceiptHistorySurvivesFailedHaltWrite(t *testing.T) {
 	require.EqualValues(t, 8, persisted.lastIssued, "recovery tick error: %v", recoveryErr)
 	require.Equal(t, postsBeforeRecovery, managerPosts.Load(), "recovered mismatch must prevent the next manager POST")
 	require.Equal(t, []string{"sequence-history-lost"}, restartedPorts.alerts)
-	var westWatermark int64
-	var centralMarks int
+	var westWatermark, centralWatermark int64
 	require.NoError(t, db.QueryRow(ctx, `select verified_sequence from codegraph_index_watermarks
 		where test and chain_id = $1 and repo = $2 and region = 'us-west1' and bucket = $3`,
 		chain, fixedRetryRepo, fixedRetryWest).Scan(&westWatermark))
-	require.NoError(t, db.QueryRow(ctx, `select count(*) from codegraph_index_watermarks
+	require.NoError(t, db.QueryRow(ctx, `select verified_sequence from codegraph_index_watermarks
 		where test and chain_id = $1 and repo = $2 and region = 'us-central1' and bucket = $3`,
-		chain, fixedRetryRepo, fixedRetryCentral).Scan(&centralMarks))
+		chain, fixedRetryRepo, fixedRetryCentral).Scan(&centralWatermark))
 	require.EqualValues(t, 8, westWatermark)
-	require.Zero(t, centralMarks, "the failed halt write and the rejected entry must leave no verified Central sequence")
+	require.Zero(t, centralWatermark, "the failed halt write and the rejected entry must leave the empty Central watermark at zero")
 
 	markPush(10)
 	require.NoError(t, restarted.Tick(ctx))
