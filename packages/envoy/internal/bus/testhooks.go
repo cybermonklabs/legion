@@ -108,3 +108,15 @@ func (h requeueHooks) held(ctx context.Context) (held bool, err error) {
 	}
 	return true, h.hold(ctx)
 }
+
+// BeforeCoreSubscriptionForTest holds a core subscription before registration replaces its predecessor.
+func (c *Client) BeforeCoreSubscriptionForTest(before func()) (restore func()) {
+	previous := c.beforeCoreSubscription.Swap(&before)
+	return func() { c.beforeCoreSubscription.Store(previous) }
+}
+
+// AfterCoreSubscriptionForTest holds a core subscription after binding and before SubscribeCore returns.
+func (c *Client) AfterCoreSubscriptionForTest(after func(*nats.Subscription)) (restore func()) {
+	previous := c.afterCoreSubscription.Swap(&after)
+	return func() { c.afterCoreSubscription.Store(previous) }
+}

@@ -409,6 +409,8 @@ type Client struct {
 	beforeConfirmedPublish      atomic.Pointer[func(requestCtx context.Context)]
 	beforeCoreSendFlush         func()
 	afterCoreSendFlush          func()
+	beforeCoreSubscription      atomic.Pointer[func()]
+	afterCoreSubscription       atomic.Pointer[func(*nats.Subscription)]
 	signalledRecordRead         func(found error)
 	requestExpiry               func(deadline time.Time) (expired <-chan time.Time, flushSettled func())
 	afterPublishTransport       func(topic string, jetStream bool)
@@ -1336,7 +1338,16 @@ func (c *Client) subscribeCore(next recoverableSubscription) (*nats.Subscription
 	c.mu.Lock()
 	conn, js := c.Conn, c.js
 	c.mu.Unlock()
-	return c.registerSubscription(next, conn, js)
+	if before := c.beforeCoreSubscription.Load(); before != nil {
+		(*before)()
+	}
+	sub, err := c.registerSubscription(next, conn, js)
+	if err == nil {
+		if after := c.afterCoreSubscription.Load(); after != nil {
+			(*after)(sub)
+		}
+	}
+	return sub, err
 }
 
 func (c *Client) registerSubscription(next recoverableSubscription, conn *nats.Conn, js nats.JetStreamContext) (*nats.Subscription, error) {
@@ -1367,22 +1378,25 @@ func (c *Client) registerSubscription(next recoverableSubscription, conn *nats.C
 	return sub, nil
 }
 
+// DrainSubscription retires the registration for which Subscribe or SubscribeCore returned sub, so
+// that no recovery binds it again, and stops the subscription the registration holds, which a
+// recovery may have bound in place of sub. It waits for a bind of the registration in flight, and
+// leaves a later registration that replaced it as it is.
+//
+// It returns the subscription that is draining, for the caller to wait on, or nil where none is. A
+// JetStream subscription that loses its connection is unsubscribed, since JetStream delivers its
+// unread messages again. Core NATS does not, so a core subscription still hands its handler the
+// messages it holds after a reconnect.
 func (c *Client) DrainSubscription(sub *nats.Subscription) (*nats.Subscription, error) {
-	if sub == nil {
+	active, transport := c.retire(sub)
+	if active == nil {
 		return nil, nil
 	}
-	c.subscriptionsMu.Lock()
-	subscription := &c.subscriptions[jetStreamSubscription]
-	c.awaitBindLocked(subscription)
-	if subscription.subscribed != sub {
-		c.subscriptionsMu.Unlock()
-		return nil, nil
-	}
-	active := subscription.active
-	*subscription = recoverableSubscription{transport: jetStreamSubscription}
-	c.subscriptionsMu.Unlock()
-	if active == nil || !active.IsValid() {
-		return nil, nil
+	if transport == coreSubscription {
+		if err := active.Drain(); err != nil {
+			return nil, err
+		}
+		return active, nil
 	}
 	changed := c.ConnectionChanged()
 	conn := c.Connection()
@@ -1398,6 +1412,29 @@ func (c *Client) DrainSubscription(sub *nats.Subscription) (*nats.Subscription, 
 	}
 	go c.watchDrain(active, conn, reconnects, changed)
 	return active, nil
+}
+
+func (c *Client) retire(sub *nats.Subscription) (*nats.Subscription, subscriptionTransport) {
+	if sub == nil {
+		return nil, 0
+	}
+	c.subscriptionsMu.Lock()
+	defer c.subscriptionsMu.Unlock()
+	index := slices.IndexFunc(c.subscriptions[:], func(s recoverableSubscription) bool { return s.subscribed == sub })
+	if index < 0 {
+		return nil, 0
+	}
+	subscription := &c.subscriptions[index]
+	c.awaitBindLocked(subscription)
+	if subscription.subscribed != sub {
+		return nil, 0
+	}
+	active, transport := subscription.active, subscription.transport
+	*subscription = recoverableSubscription{transport: transport}
+	if !active.IsValid() {
+		return nil, 0
+	}
+	return active, transport
 }
 
 const drainWatchStep = 10 * time.Millisecond
