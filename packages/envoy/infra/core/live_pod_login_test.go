@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/topology"
@@ -203,6 +204,8 @@ func (h *podHub) mark(t *testing.T) {
 func (h *podHub) stored(t *testing.T) map[string]string {
 	t.Helper()
 	wholes := map[string]string{}
+	presence, err := native.PresenceKeySubject(podSession, "")
+	require.NoError(t, err)
 	for _, store := range podStores(t) {
 		stream, err := h.js.Stream(rigContext(t), store.Name())
 		require.NoError(t, err)
@@ -213,6 +216,13 @@ func (h *podHub) stored(t *testing.T) map[string]string {
 			require.Contains(t, info.State.Subjects, lease, "the lease that the listener renews by itself")
 			delete(info.State.Subjects, lease)
 			wholes[store.Name()] = fmt.Sprintf("%v beside the listener's own lease, ", info.State.Subjects)
+			continue
+		}
+		if store.Name() == "KV_"+native.PresenceBucket {
+			info, err := stream.Info(rigContext(t), jetstream.WithSubjectFilter(">"))
+			require.NoError(t, err)
+			delete(info.State.Subjects, presence)
+			wholes[store.Name()] = fmt.Sprintf("%v beside the listener's own record of the session, ", info.State.Subjects)
 			continue
 		}
 		state := stream.CachedInfo().State
