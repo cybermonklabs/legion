@@ -463,6 +463,8 @@ var checkKinds = map[string]checkClass{
 	"session_use_census.session_use_census_singleton_check":                               singleton,
 	"session_use_floor_losses.session_use_floor_losses_resolution_check":                  onlySQL("the evidence statements write each resolution as a literal; Go reads whether one is there and keeps no set of them"),
 	"session_use_state.session_use_state_singleton_check":                                 singleton,
+	"session_use_unseen.session_use_unseen_check":                                         onlySQL("public.session_use_judged writes each line, of a message or of a definition"),
+	"session_use_unseen.session_use_unseen_project_keys_check":                            onlySQL("public.session_use_judged writes a line only for a project that the writer did not see"),
 	"session_use_waiting.session_use_waiting_waits_check":                                 onlySQL("public.session_use_judged writes each reason; Go reads the reasons and stores none"),
 	"spec_check_run_reads.spec_check_run_reads_attempt_check":                             numericInvariant,
 	"spec_check_run_reads.spec_check_run_reads_head_sha_check":                            onlySQL("specresults.claimRead writes the head commit its caller gives, and neither a refused read nor a recorded read with no rows checks it; its caller, delivery's CI-results reader, passes the commit GitHub names for the run, and no Go code checks it against the pattern, so no Go code decides the stored commit"),

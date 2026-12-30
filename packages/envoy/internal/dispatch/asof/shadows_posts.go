@@ -354,7 +354,7 @@ func commentDeliveriesShadowOf(cut, reply string) string {
 		d.project_key,
 		d.target_project_keys, d.target_owner_required, d.target_parties,
 		d.copied_project_keys, d.copied_owner_required, d.copied_parties,
-		d.error_author
+		d.error_author, d.error_event_id
 	from public.comment_deliveries d
 	join public.comments c on c.id = d.comment_id
 	left join lateral (
@@ -412,7 +412,7 @@ func messageDeliveriesShadow(cut string) string {
 		d.project_key, d.owner, d.parties,
 		d.target_project_keys, d.target_owner_required, d.target_parties,
 		d.copied_project_keys, d.copied_owner_required, d.copied_parties,
-		d.error_author
+		d.error_author, d.error_event_id
 	from public.message_deliveries d
 	join public.messages m on m.id = d.message_id
 	left join lateral (

@@ -46,8 +46,12 @@ func sessionOriginCatalogue() map[string][]RowSecuritySessionOrigin {
 		and not exists (select from public.asks subject left join public.artifacts document on document.id = subject.artifact_id
 			where subject.id = t.ask_id and (subject.issue_key is not null or document.session_id is null and document.project_key is not null))`
 	eventParents := append(slices.Clone(RowSecurityClasses["events"].Parents), priorityOfEvent)
-	eventSource := `t.issue_key is null and t.project_key is null and (` + noneOf(eventParents) + `)`
+	reportedError := `t.type in ('message.delivery', 'comment.delivery') and t.payload ->> 'error' <> '' and (t.artifact_id is null or ` + conversationArtifact + `)`
+	eventSource := `t.issue_key is null and t.project_key is null and (` + noneOf(eventParents) + ` or ` + reportedError + `)`
+	errorOfTheRow := "t.error is not null and t.error_event_id is null"
 	runWriterSession := `case when t.caller_kind = 'session' and octet_length(t.caller_id) < 253 then t.caller_id end`
+	runIssue := slices.DeleteFunc(slices.Clone(RowSecurityClasses["going_runs"].Parents), func(parent RowSecurityParent) bool { return parent.Table != "issues" })
+	runOffIssue := "(coalesce(t.writer_decides, false) or " + noneOf(runIssue) + ")"
 	lastWritten := "coalesce(t.edited_at, t.created_at)"
 	return map[string][]RowSecuritySessionOrigin{
 		"artifact_reviews": {
@@ -74,7 +78,7 @@ func sessionOriginCatalogue() map[string][]RowSecuritySessionOrigin {
 			writer("broadcasts", "t.created_at", ""),
 		},
 		"comment_deliveries": {
-			writtenBy("t.error_author", "null::timestamptz", "t.error is not null"),
+			writtenBy("t.error_author", "null::timestamptz", errorOfTheRow),
 		},
 		"comments": {
 			writtenBy("t.author", lastWritten, "t.issue_key is null and "+conversationArtifact),
@@ -103,27 +107,27 @@ func sessionOriginCatalogue() map[string][]RowSecuritySessionOrigin {
 			conversation("t.created_at", "t.issue_key is null and t.project_key is null"),
 		},
 		"going_requests": {
-			writer("going_requests", "t.created_at", "coalesce(t.writer_decides, ("+noneOf(RowSecurityClasses["going_requests"].Parents)+"))"),
+			writer("going_requests", "t.created_at", ""),
 		},
 		"going_runs": {
 			{
 				Session:   runWriterSession,
 				WrittenAt: "t.created_at",
-				When:      runWriterSession + " is not null and coalesce(t.writer_decides, (" + noneOf(RowSecurityClasses["going_runs"].Parents) + "))",
+				When:      runWriterSession + " is not null and " + runOffIssue,
 				Kind:      RowSecuritySessionWriter,
 			},
 			{
 				Session:   "null::text",
 				WrittenAt: "null::timestamptz",
-				When:      "t.caller_kind = 'session' and octet_length(t.caller_id) >= 253 and coalesce(t.writer_decides, (" + noneOf(RowSecurityClasses["going_runs"].Parents) + "))",
+				When:      "t.caller_kind = 'session' and octet_length(t.caller_id) >= 253 and " + runOffIssue,
 				Kind:      RowSecuritySessionWriter,
 			},
 		},
 		"graph_nodes": {
-			writtenBy("t.made_by", "t.made_at", "t.kind = 'interaction' and t.attributes ->> 'source' = 'going_requests' and t.project_key is null"),
+			writtenBy("t.made_by", "t.made_at", "t.kind = 'interaction' and t.attributes ->> 'source' = 'going_requests'"),
 		},
 		"message_deliveries": {
-			writtenBy("t.error_author", "null::timestamptz", "t.error is not null"),
+			writtenBy("t.error_author", "null::timestamptz", errorOfTheRow),
 		},
 		"messages": {
 			writer("messages", lastWritten, "t.issue_key is null"),

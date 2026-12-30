@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // CommentColumns is the comments select list scanComment reads, in scan order.
@@ -60,7 +61,8 @@ func AskThreadComments(asks string) string {
 // CommentDeliveryColumns is the comment_deliveries select list scanCommentDelivery reads, in
 // scan order. Keep CommentMentionColumns and the scope arm in scopedCommentSideTablesQuery
 // aligned with it.
-const CommentDeliveryColumns = `comment_id::text, target, attempt, delivery, session_id, envelope_id, duplicate, state, error, resolve_error, reply_id::text, created_at`
+var CommentDeliveryColumns = `comment_id::text, target, attempt, delivery, session_id, envelope_id, duplicate, state, ` + model.ReportedErrorSQL + `, resolve_error, ` +
+	model.ReadableAnswerSQL("comments") + `, created_at`
 
 // CommentMentionColumns is the comment_mentions select list that CommentSideTables unions
 // with CommentDeliveryColumns. It must list the same columns in the same order and types as
@@ -75,7 +77,7 @@ const CommentMentionAtCut = `($2::timestamptz is null or added_at is null or add
 
 // CommentSideTablesAtCut reads the same columns as CommentSideTables, filtering the mentions
 // by the cut ($2) but leaving the delivery attempts unchanged.
-const CommentSideTablesAtCut = commentSideTables + ` and ` + CommentMentionAtCut + commentSideTablesOrder
+var CommentSideTablesAtCut = commentSideTables + ` and ` + CommentMentionAtCut + commentSideTablesOrder
 
 // CommentSideTables reads the mentions and the delivery attempts of the comments $1 names, in
 // one statement. Both tables can have rows without a match in the other. Keep them separate so an
@@ -83,9 +85,9 @@ const CommentSideTablesAtCut = commentSideTables + ` and ` + CommentMentionAtCut
 // CommentDeliveryColumns and a mention's CommentMentionColumns, and each ends with its kind, the
 // column named mention, false for an attempt and true for a mention, which scanCommentSideTables
 // finds by that name.
-const CommentSideTables = commentSideTables + commentSideTablesOrder
+var CommentSideTables = commentSideTables + commentSideTablesOrder
 
-const commentSideTables = `
+var commentSideTables = `
 	select ` + CommentDeliveryColumns + `, false as mention
 	from comment_deliveries
 	where comment_id = any($1::uuid[])

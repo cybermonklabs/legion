@@ -574,7 +574,11 @@ func TestADirectMessageRefusesAHiddenSessionAsAMissingOne(t *testing.T) {
 
 func TestAWithheldMessageWaitsForItsWritersRetry(t *testing.T) {
 	t.Parallel()
-	rig := newMessageRecipientRig(t, messageRecipientOptions{relay: true})
+	requireWithheldUntilTheRetry(t, newMessageRecipientRig(t, messageRecipientOptions{relay: true}))
+}
+
+func requireWithheldUntilTheRetry(t *testing.T, rig *messageRecipientRig) {
+	t.Helper()
 	writer := rig.person(recipientOutside)
 	path := "/api/v2/agents/" + recipientInVault + "/messages"
 	kept := requireCreatedMessage(t, writer.send(t, http.MethodPost, path, directMessage()))

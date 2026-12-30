@@ -136,7 +136,7 @@ session_use_written := tg_op = 'INSERT' or session_use_rewritten or copy_replaci
   or session_use_recopied and session_use_marked and not (%[2]s) and not (%[3]s);
 if session_use_marked or %[2]s or %[3]s or session_use_written and public.session_use_judging() then
 %[4]s  new.copied_project_keys := public.session_use_judged('%[5]s', %[6]s, new.copied_project_keys,
-    coalesce((select jsonb_agg(to_jsonb(origin)) from %[7]s origin), '[]'::jsonb), session_use_written, session_use_rewritten);
+    coalesce((select jsonb_agg(to_jsonb(origin)) from %[7]s origin), '[]'::jsonb), session_use_written, session_use_rewritten, tg_op = 'INSERT');
 end if;
 t := new;
 `, changedColumns(words), sessionUseWalks, sessionUseRepairs, writer, name, sessionUseRowKeySQL(name, "new"), origins), nil

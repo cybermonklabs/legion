@@ -3191,6 +3191,16 @@ const MentionSweepWindow = contracts.DeliveryDuplicateWindow
 // seconds.
 var MentionSweepWindowInterval = fmt.Sprintf("interval '%d seconds'", int64(MentionSweepWindow/time.Second))
 
+// ReportedErrorSQL is the error of a delivery attempt, as its reader may read it. An agent's own words stand in the event
+// that told of them, and the attempt holds a general text for who may not read that event.
+const ReportedErrorSQL = `case when error is not null then coalesce((select told.payload ->> 'error' from events told where told.id = error_event_id), error) end as error`
+
+// ReadableAnswerSQL is the id of the answer to a delivery attempt, or null where its reader may not read that answer, a
+// row of table.
+func ReadableAnswerSQL(table string) string {
+	return `(select answer.id::text from ` + table + ` answer where answer.id = reply_id) as reply_id`
+}
+
 // DeliveryClaimFreeSQL is true of a delivery attempt no sender holds: never claimed, or claimed
 // more than DeliveryClaimLapse ago. The API's claim transactions take a pending attempt that reads
 // so, a comment mention's and a targeted message's alike.

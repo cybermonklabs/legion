@@ -503,17 +503,19 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			if !found || !sees {
-				received, admitted, err := s.admitReceiver(r, route)
-				if err != nil {
-					s.writeHandlerError(w, r, err)
-					return
-				}
-				if !admitted {
-					writeError(w, r, notFound, noun+" not found")
-					return
-				}
-				r = received
+			seen := found && sees
+			admit := s.admitReceiver
+			if seen {
+				admit = s.admitAnswer
+			}
+			r, admitted, err := admit(r, route)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			if !seen && !admitted {
+				writeError(w, r, notFound, noun+" not found")
+				return
 			}
 			next(w, r)
 		}

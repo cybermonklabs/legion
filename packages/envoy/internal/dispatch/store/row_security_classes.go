@@ -991,6 +991,7 @@ var RowSecurityClasses = RowSecurityList{
 	"session_use_restore_jobs":             {Class: RowSecurityServer, Holds: "a restore of the session-use records and its progress"},
 	"session_use_sessions":                 {Class: RowSecurityServer, Holds: "a session, its origin and whether its uses are sealed"},
 	"session_use_state":                    {Class: RowSecurityServer, Holds: "the numbers that the session-use records have reached"},
+	"session_use_unseen":                   {Class: RowSecurityServer, Holds: "a message to a session and the private projects that its writer did not see"},
 	"session_use_waiting":                  {Class: RowSecurityServer, Holds: "a row and an undecided session that it waits for"},
 	"session_use_work":                     {Class: RowSecurityServer, Holds: "a table, a new project and the row that its rewrite reached"},
 	"task_progress_owed":                   {Class: RowSecurityServer, Holds: "an issue whose progress a worker owes a count", Requests: true},

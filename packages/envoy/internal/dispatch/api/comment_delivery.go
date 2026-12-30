@@ -1111,17 +1111,24 @@ func (s *server) recordMentionError(
 	if err != nil {
 		return mentionAnswer{}, err
 	}
-	updated, err := scanCommentDelivery(tx.QueryRow(ctx, `
+	if _, err := tx.Exec(ctx, `
 		update comment_deliveries
-		set state = 'failed', error = $4, error_author = $5
+		set state = 'failed', error = $4, error_author = $5, error_event_id = 0
 		where comment_id = $1 and target = $2 and attempt = $3
-		returning `+inboxsql.CommentDeliveryColumns,
-		comment.ID, attempt.Target, attempt.Attempt, reported, errorAuthor,
-	))
+	`, comment.ID, attempt.Target, attempt.Attempt, withheldReason, errorAuthor); err != nil {
+		return mentionAnswer{}, err
+	}
+	attempt.State, attempt.Error = model.DeliveryStateFailed, &reported
+	event, err := s.appendEvent(ctx, tx, commentDeliveryReceipt(comment, actor, attempt))
 	if err != nil {
 		return mentionAnswer{}, err
 	}
-	event, err := s.appendEvent(ctx, tx, commentDeliveryReceipt(comment, actor, updated))
+	updated, err := scanCommentDelivery(tx.QueryRow(ctx, `
+		update comment_deliveries set error_event_id = $4
+		where comment_id = $1 and target = $2 and attempt = $3
+		returning `+inboxsql.CommentDeliveryColumns,
+		comment.ID, attempt.Target, attempt.Attempt, event.ID,
+	))
 	if err != nil {
 		return mentionAnswer{}, err
 	}

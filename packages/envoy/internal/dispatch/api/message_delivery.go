@@ -807,7 +807,7 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	if stored := answered.stored; stored != nil {
-		if receivedOnly(ctx) {
+		if _, received := receivedBy(ctx); received {
 			stored.Message, err = s.loadMessage(ctx, tx, "", stored.Message.ID)
 			if unaddressed(err) {
 				writeError(w, r, apicode.MessageNotFound, "message not found")
@@ -943,15 +943,21 @@ func (s *server) answerAttempt(ctx context.Context, tx pgx.Tx, reply attemptRepl
 		if err != nil {
 			return attemptAnswer{}, err
 		}
-		updated, err := scanMessageDelivery(tx.QueryRow(ctx, `
-			update message_deliveries set state = 'failed', error = $3, error_author = $4 where message_id = $1 and attempt = $2
-			returning `+messageDeliveryColumns,
-			message.ID, input.Attempt, *input.Error, errorAuthor,
-		))
+		if _, err := tx.Exec(ctx, `
+			update message_deliveries set state = 'failed', error = $3, error_author = $4, error_event_id = 0 where message_id = $1 and attempt = $2
+		`, message.ID, input.Attempt, withheldReason, errorAuthor); err != nil {
+			return attemptAnswer{}, err
+		}
+		attempt.State, attempt.Error = model.DeliveryStateFailed, input.Error
+		receipt, err := s.appendEvent(ctx, tx, messageDeliveryReceipt(message, actor, attempt, ""))
 		if err != nil {
 			return attemptAnswer{}, err
 		}
-		receipt, err := s.appendEvent(ctx, tx, messageDeliveryReceipt(message, actor, updated, ""))
+		updated, err := scanMessageDelivery(tx.QueryRow(ctx, `
+			update message_deliveries set error_event_id = $3 where message_id = $1 and attempt = $2
+			returning `+messageDeliveryColumns,
+			message.ID, input.Attempt, receipt.ID,
+		))
 		if err != nil {
 			return attemptAnswer{}, err
 		}
@@ -1127,7 +1133,10 @@ func (s *server) insertSessionReply(
 	return reply, event, nil
 }
 
-const messageDeliveryColumns = `message_id::text, attempt, delivery, session_id, envelope_id, duplicate, state, error, reply_id::text, created_at, requested_by, accepted_at, accepted_as, withdrawn_at`
+var messageDeliveryColumns = `message_id::text, attempt, delivery, session_id, envelope_id, duplicate, state, ` + model.ReportedErrorSQL + `, ` +
+	model.ReadableAnswerSQL("messages") + `, created_at, requested_by, accepted_at, accepted_as, withdrawn_at`
+
+const withheldReason = "the reason is not shown to you"
 
 func scanMessageDelivery(row pgx.Row, extra ...any) (model.MessageDelivery, error) {
 	var delivery model.MessageDelivery

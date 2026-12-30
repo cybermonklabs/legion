@@ -186,8 +186,11 @@ func TestTheNoticeOfAnEventThatWaitsForItsSessionStandsAlone(t *testing.T) {
 		select coalesce(array_agg(id::text), '{}') from messages where author ->> 'kind' = 'system'`).Scan(&read); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(read, []string{notices[open.ID]}) {
-		t.Errorf("a reader of the issue reads the notices %v, want %s alone of %v", read, notices[open.ID], notices)
+	want := []string{notices[open.ID], notices[known.ID]}
+	slices.Sort(want)
+	slices.Sort(read)
+	if !slices.Equal(read, want) {
+		t.Errorf("a full member who sees the issue reads the notices %v, want %v and not %s", read, want, notices[waiting.ID])
 	}
 }
 

@@ -82,7 +82,7 @@ func SessionUseKnownTargetsSQL(table, alias string) (string, error) {
 		targets := "t." + class.TargetColumn()
 		return "(select case when " + targets + " is not null then public.session_use_unmarked(" + targets + ") || array(select used.key from (" + lines +
 			") line cross join lateral public.session_use_facts(line.session_id) facts cross join lateral jsonb_each(facts.counted_times) used where used.key in (" + judgedProjectsSQL +
-			") and (line.waits = 'origin' and (not line.received or public.session_use_waits(line.session_id, 'uses', line.since) is distinct from 'uses')" +
+			") and used.key <> all(line.unseen) and (line.waits = 'origin' and (not line.received or public.session_use_waits(line.session_id, 'uses', line.since) is distinct from 'uses')" +
 			" or used.key = any(facts.used_projects)) and (used.value = 'null'::jsonb or line.written_at is null" +
 			" or line.written_at >= (used.value #>> '{}')::timestamptz)) end from (select " + alias + ".*) t)", nil
 	case class.HasTargets() && len(class.CustomKeyColumns) == 0:
@@ -130,7 +130,7 @@ func SessionUseClosedSQL(table, alias string) (string, error) {
 		") line cross join lateral public.session_use_facts(line.session_id) facts where facts.closed_at >= line.since) from (select " + alias + ".*) t)", nil
 }
 
-const noSessionUseLines = "select null::text as session_id, null::timestamptz as since, null::text as waits, null::timestamptz as written_at, null::boolean as received where false"
+const noSessionUseLines = "select null::text as session_id, null::timestamptz as since, null::text as waits, null::timestamptz as written_at, null::boolean as received, null::text[] as unseen where false"
 
 func sessionUseLines(name string, path []string) (string, error) {
 	path = append(slices.Clone(path), name)
@@ -140,9 +140,10 @@ func sessionUseLines(name string, path []string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		lines = append(lines, "select held.session_id, held.since, held.waits, words.written_at, words.received from public.session_use_waiting held cross join lateral ("+
-			"select case when bool_and(origin.written_at is not null) then max(origin.written_at) end as written_at, coalesce(bool_and(origin.kind = '"+
-			string(RowSecuritySessionRecipient)+"'), false) as received from "+origins+" origin where origin.session = held.session_id) words where held.source_table = '"+
+		lines = append(lines, "select held.session_id, held.since, held.waits, words.written_at, words.received, words.unseen from public.session_use_waiting held cross join lateral ("+
+			"with reached as materialized (select origin.* from "+origins+" origin where origin.session = held.session_id) select case when bool_and(origin.written_at is not null) then max(origin.written_at) end as written_at, coalesce(bool_and(origin.kind = '"+
+			string(RowSecuritySessionRecipient)+"'), false) as received, array(select unseen.key from reached cross join lateral unnest(reached.unseen) unseen(key)"+
+			" group by unseen.key having count(*) = (select count(*) from reached)) as unseen from reached origin) words where held.source_table = '"+
 			name+"' and held.row_key = "+sessionUseRowKeySQL(name, "t"))
 	}
 	for _, edge := range sessionUseSources(RowSecurityClasses[name].Targets) {
@@ -154,7 +155,7 @@ func sessionUseLines(name string, path []string) (string, error) {
 			return "", err
 		}
 		if above != noSessionUseLines {
-			lines = append(lines, "select above.session_id, above.since, above.waits, above.written_at, above.received from (select p.* from public."+edge.Table+" p where "+edge.On+
+			lines = append(lines, "select above.session_id, above.since, above.waits, above.written_at, above.received, above.unseen from (select p.* from public."+edge.Table+" p where "+edge.On+
 				") t cross join lateral ("+above+") above")
 		}
 	}

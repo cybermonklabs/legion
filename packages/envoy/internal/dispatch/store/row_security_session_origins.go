@@ -82,6 +82,15 @@ func sessionUseEntrySQL(name, alias string) string {
 	return "'" + name + ":' || " + sessionUseRowKeySQL(name, alias) + "::text"
 }
 
+var unseenByWriterColumns = map[string]string{"messages": "message_id", "definitions": "definition_id"}
+
+func unseenByWriterSQL(name string, origin RowSecuritySessionOrigin) string {
+	if origin.Kind != RowSecuritySessionRecipient {
+		return "null::text[]"
+	}
+	return "(select held.project_keys from public.session_use_unseen held where held." + unseenByWriterColumns[name] + " = t.id and held.session_id = (" + origin.Session + ")::text)"
+}
+
 func (l RowSecurityList) sessionOriginsSQL(name string) (string, error) {
 	class, found := l[name]
 	if !found {
@@ -89,8 +98,8 @@ func (l RowSecurityList) sessionOriginsSQL(name string) (string, error) {
 	}
 	var origins, again []string
 	for _, origin := range class.SessionOrigins {
-		origins = append(origins, fmt.Sprintf("select %s as entry, (%s)::text as session, (%s)::timestamptz as written_at, '%s'::text as kind, %s as writer\n    from given_rows t where %s",
-			sessionUseEntrySQL(name, "t"), origin.Session, cmp.Or(origin.WrittenAt, "null"), origin.Kind, class.originWriter(origin), cmp.Or(origin.When, "true")))
+		origins = append(origins, fmt.Sprintf("select %s as entry, (%s)::text as session, (%s)::timestamptz as written_at, '%s'::text as kind, %s as writer, %s as unseen\n    from given_rows t where %s",
+			sessionUseEntrySQL(name, "t"), origin.Session, cmp.Or(origin.WrittenAt, "null"), origin.Kind, class.originWriter(origin), unseenByWriterSQL(name, origin), cmp.Or(origin.When, "true")))
 	}
 	for _, source := range l.undecidedSources(name) {
 		reached := "(" + source.On + ")"
@@ -109,7 +118,7 @@ func (l RowSecurityList) sessionOriginsSQL(name string) (string, error) {
 			source.Table, reached, row, sessionUseEntrySQL(name, "t")))
 	}
 	if len(origins) == 0 {
-		origins = append(origins, "select null::text, null::text, null::timestamptz, null::text, null::text where false")
+		origins = append(origins, "select null::text, null::text, null::timestamptz, null::text, null::text, null::text[] where false")
 	}
 	rows := "with given_rows as (\n    select 0 as origin_depth, t.* from jsonb_populate_record(null::public." + name + ", given_row) t where " + sessionUseEntrySQL(name, "t") + " <> all(given_path)\n"
 	if len(again) != 0 {
@@ -117,14 +126,14 @@ func (l RowSecurityList) sessionOriginsSQL(name string) (string, error) {
 			"\n    where " + sessionUseEntrySQL(name, "p") + " <> all(given_path)\n"
 	}
 	return fmt.Sprintf(`create or replace function public.%[1]s_session_origins(given_row jsonb, given_path text[])
-returns table(entry text, session text, written_at timestamptz, kind text, writer text)
+returns table(entry text, session text, written_at timestamptz, kind text, writer text, unseen text[])
 language plpgsql stable security definer set search_path = pg_catalog, public, pg_temp as $$
 #variable_conflict use_column
 begin
   return query %[2]s  )
   select origin.* from (
     %[3]s
-  ) origin(entry, session, written_at, kind, writer) where origin.session is null or origin.session <> '';
+  ) origin(entry, session, written_at, kind, writer, unseen) where origin.session is null or origin.session <> '';
 end
 $$;
 revoke all on function public.%[1]s_session_origins(jsonb, text[]) from public;

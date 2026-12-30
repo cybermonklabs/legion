@@ -34,7 +34,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape: routeShape{Status: http.StatusCreated, Response: goingRequest{}},
 		Scope: scopeProjectInBody,
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, goingAskerNamesNobodyRefusal, goingWordsBlankRefusal,
-			valuePastBoundRefusal, bodyProjectMalformedRefusal,
+			valuePastBoundRefusal, bodyProjectMalformedRefusal, senderProjectHiddenRefusal,
 			apicode.Refusal{Condition: apicode.GoingProjectOutOfReach, Code: apicode.ProjectNotFound}},
 	}
 })

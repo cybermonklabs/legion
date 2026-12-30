@@ -241,7 +241,7 @@ func requireContentCatalogConsumers(t *testing.T, database *Store, owned map[str
 		"ask_block_refs": "relationships", "block_refs": "relationships",
 		"comment_block_refs": "relationships", "message_block_refs": "relationships", "workflow_run_reports": "relationships",
 		"push_waits": "live transport", "push_deliveries": "live transport", "push_subscriptions": "live transport",
-		"session_use_work": "session use",
+		"session_use_unseen": "session use", "session_use_work": "session use",
 	}
 	for _, child := range children {
 		if _, found := RowSecurityClasses[child.Child]; !found {

@@ -75,6 +75,7 @@ func TestADocumentUpdateWaitsForItsReceivingCredentialsAccessCheck(t *testing.T)
 
 func TestADocumentsNewWriterStopsTheNextOutboundFrameWithoutAnAccessNotice(t *testing.T) {
 	t.Parallel()
+	const unforkedSession = "session-with-one-conversation"
 	database := storetest.Open(t)
 	seedPeople(t, database, "alice", "bob")
 	fake := clocktest.New(time.Now())
@@ -83,13 +84,13 @@ func TestADocumentsNewWriterStopsTheNextOutboundFrameWithoutAnAccessNotice(t *te
 	}, nil)
 	createPlainIssue(t, rig.handler, "VAULT")
 	hideSocketProject(t, rig)
-	useSession(t, database, plannerSessionID, "alice")
+	useSession(t, database, unforkedSession, "alice")
 	var room string
 	if err := database.Pool.QueryRow(t.Context(), `
 		insert into artifacts (session_id, slug, name, kind, created_by)
 		values ($1, 'notes', 'Notes', 'doc', '{"kind":"user","id":"alice"}')
 		returning id::text
-	`, plannerSessionID).Scan(&room); err != nil {
+	`, unforkedSession).Scan(&room); err != nil {
 		t.Fatal(err)
 	}
 	service := routedDocuments(t, rig.served)
@@ -120,7 +121,7 @@ func TestADocumentsNewWriterStopsTheNextOutboundFrameWithoutAnAccessNotice(t *te
 		t.Fatalf("the permitted initial document was not delivered: %s", text)
 	}
 	epoch := rig.served.socketAccess.Epoch()
-	writer := model.Actor{Kind: "session", ID: plannerSessionID, Project: new("VAULT"), Owner: new("alice")}
+	writer := model.Actor{Kind: "session", ID: unforkedSession, Project: new("VAULT"), Owner: new("alice")}
 	const private = "# Newly private latest-version text\n"
 	base, err := replacementPrecondition(t.Context(), service, room)
 	if err != nil {

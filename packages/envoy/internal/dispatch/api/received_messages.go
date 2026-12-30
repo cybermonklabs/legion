@@ -37,32 +37,58 @@ const receivedMentionStatement = `select
 	from comments c join artifacts a on a.id = c.artifact_id
 	where c.id = $1 and c.issue_key is null and a.session_id is not null and not $3`
 
+const (
+	messageOnNoIssueStatement      = `select issue_key is null from messages where id = $1`
+	commentOfConversationStatement = `select c.issue_key is null and exists (select from artifacts a where a.id = c.artifact_id and a.session_id is not null)
+	from comments c where c.id = $1`
+)
+
 type receivedKind struct {
 	path      projectPath
 	rule      store.OwnerRule
 	table     string
 	targeted  bool
 	statement string
+	seen      string
 }
 
 var receivedKinds = []receivedKind{
-	{path: projectPathMessage, rule: store.OwnerAnswersReceivedMessage, table: "messages", targeted: true, statement: receivedMessageStatement},
+	{path: projectPathMessage, rule: store.OwnerAnswersReceivedMessage, table: "messages", targeted: true, statement: receivedMessageStatement, seen: messageOnNoIssueStatement},
 	{path: projectPathMessage, rule: store.OwnerAnswersReceivedQuestion, table: "definitions", statement: receivedSideQuestionStatement},
-	{path: projectPathComment, rule: store.OwnerAnswersReceivedQuestion, table: "comments", targeted: true, statement: receivedMentionStatement},
+	{path: projectPathComment, rule: store.OwnerAnswersReceivedQuestion, table: "comments", targeted: true, statement: receivedMentionStatement, seen: commentOfConversationStatement},
 }
 
 type receivedItem struct {
 	session string
 	rule    store.OwnerRule
+	seen    bool
 }
 
 type receivedItemKey struct{}
 
-func (s *server) admitReceiver(r *http.Request, route apiRoute) (*http.Request, bool, error) {
-	serves := func(kind receivedKind) bool {
-		return kind.path == route.ProjectOf && slices.Contains(route.OwnerRules, kind.rule)
+func (k receivedKind) servedBy(route apiRoute) bool {
+	return k.path == route.ProjectOf && slices.Contains(route.OwnerRules, k.rule)
+}
+
+func (s *server) admitAnswer(r *http.Request, route apiRoute) (*http.Request, bool, error) {
+	at := slices.IndexFunc(receivedKinds, func(kind receivedKind) bool { return kind.seen != "" && kind.servedBy(route) })
+	if at < 0 {
+		return r, false, nil
 	}
-	if !slices.ContainsFunc(receivedKinds, serves) {
+	kind, ctx := receivedKinds[at], asof.WithoutCut(r.Context())
+	var offProject bool
+	err := s.deps.Store.Pool.QueryRow(ctx, kind.seen, r.PathValue("id")).Scan(&offProject)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return r, false, fmt.Errorf("read where a row of %s stands: %w", kind.table, err)
+	}
+	if !offProject {
+		return r, false, nil
+	}
+	return r.WithContext(context.WithValue(r.Context(), receivedItemKey{}, receivedItem{rule: kind.rule, seen: true})), true, nil
+}
+
+func (s *server) admitReceiver(r *http.Request, route apiRoute) (*http.Request, bool, error) {
+	if !slices.ContainsFunc(receivedKinds, func(kind receivedKind) bool { return kind.servedBy(route) }) {
 		return r, false, nil
 	}
 	caller, _, admitted := admittedCallerOf(r)
@@ -73,7 +99,7 @@ func (s *server) admitReceiver(r *http.Request, route apiRoute) (*http.Request, 
 		return r, false, nil
 	}
 	for _, kind := range receivedKinds {
-		if !serves(kind) {
+		if !kind.servedBy(route) {
 			continue
 		}
 		received, err := s.sessionReceived(r, caller, kind)
@@ -123,23 +149,23 @@ func receivedBy(ctx context.Context) (receivedItem, bool) {
 }
 
 func receivedOnly(ctx context.Context) bool {
-	_, received := receivedBy(ctx)
-	return received
+	item, received := receivedBy(ctx)
+	return received && !item.seen
 }
 
 func receivedSession(ctx context.Context) *string {
-	item, received := receivedBy(ctx)
-	if !received {
+	if !receivedOnly(ctx) {
 		return nil
 	}
+	item, _ := receivedBy(ctx)
 	return &item.session
 }
 
 func readReceived(ctx context.Context, q store.Queryer, fn func(q store.Queryer) error) error {
-	item, received := receivedBy(ctx)
-	if !received {
+	if !receivedOnly(ctx) {
 		return fn(q)
 	}
+	item, _ := receivedBy(ctx)
 	return store.AsOwnerIn(ctx, q, item.rule, fn)
 }
 

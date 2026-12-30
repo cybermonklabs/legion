@@ -42,6 +42,7 @@ var (
 	replyNotRecipientRefusal     = apicode.Refusal{Condition: apicode.ReplyNotTheRecipient, Code: apicode.ReplyForbidden}
 	correctionOfDirectRefusal    = apicode.Refusal{Condition: apicode.CorrectionOfDirectMessage, Code: apicode.NotAnIssueMessage}
 	sessionOutsideProjectRefusal = apicode.Refusal{Condition: apicode.SessionCannotSeeItem, Code: apicode.SessionOutsideProject}
+	senderProjectHiddenRefusal   = apicode.Refusal{Condition: apicode.SenderProjectHidden, Code: apicode.SessionProjectHidden}
 )
 
 var (

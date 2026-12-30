@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	sessionUseJudgement = `public.session_use_judged(text, jsonb, text[], jsonb, boolean, boolean)`
+	sessionUseJudgement = `public.session_use_judged(text, jsonb, text[], jsonb, boolean, boolean, boolean)`
 	sessionUseWaitRule  = `public.session_use_waits(text, text, timestamptz)`
 )
 

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func documentErrorCode(err error) (apicode.Code, bool) {
@@ -154,11 +155,16 @@ func deletedPostError(kind refs.ItemKind) *apiError {
 	return errorf(apicode.PostDeleted, "this %s is deleted", kind)
 }
 
+const sessionProjectHiddenText = "This session was placed in, or has used, a project that its credential does not reach. Start a new session."
+
 func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err error) {
 	if r != nil && startsAgain(r.Context()) {
 		return
 	}
 	err = s.uploadRefusal(err)
+	if store.ReadSQLState(err).Is(store.SessionProjectHiddenState) {
+		err = errorf(apicode.SessionProjectHidden, sessionProjectHiddenText)
+	}
 	closed := accesslog.ClosedByClient(w, err)
 	var formRefusal *specFormRefusal
 	if errors.As(err, &formRefusal) {
