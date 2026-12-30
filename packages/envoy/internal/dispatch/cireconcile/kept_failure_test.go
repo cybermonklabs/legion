@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
@@ -61,7 +62,7 @@ func startOfWorkflow(w listedWorkflow) contracts.SuiteEventObservation {
 	}
 }
 
-func errorOf(_ cistore.Decision, err error) error { return err }
+func errorOf(_ cirecord.Decision, err error) error { return err }
 
 func (h *harness) workflowDelivered(w listedWorkflow) {
 	h.t.Helper()

@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -26,7 +26,7 @@ type slowHeadWriter struct {
 	statuses int
 }
 
-func (w *slowHeadWriter) RecordHeadRuns(ctx context.Context, head contracts.CIHead, listing cistore.HeadListing) (bool, error) {
+func (w *slowHeadWriter) RecordHeadRuns(ctx context.Context, head contracts.CIHead, listing cirecord.HeadListing) (bool, error) {
 	w.writes++
 	if err := w.wait(ctx, w.writes); err != nil {
 		return false, err
@@ -210,7 +210,7 @@ type cutOffHeadWriter struct {
 	others  *sync.WaitGroup
 }
 
-func (w cutOffHeadWriter) RecordHeadRuns(ctx context.Context, head contracts.CIHead, listing cistore.HeadListing) (bool, error) {
+func (w cutOffHeadWriter) RecordHeadRuns(ctx context.Context, head contracts.CIHead, listing cirecord.HeadListing) (bool, error) {
 	if !w.cutting.Load() {
 		return w.Writer.RecordHeadRuns(ctx, head, listing)
 	}

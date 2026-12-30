@@ -10,7 +10,7 @@ import (
 
 	"github.com/google/go-github/v93/github"
 
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -117,7 +117,7 @@ func TestThePassLeavesOutNonHoldingSuites(t *testing.T) {
 		h.post("check_run", webhookBody("check_run", window), "d3")
 		for {
 			settled := h.settlement(settlements, "on the merge-window run")
-			if slices.ContainsFunc(settled.CheckRuns, func(ref cistore.CheckRunRef) bool { return ref.Name == "merge-window" }) {
+			if slices.ContainsFunc(settled.CheckRuns, func(ref cirecord.CheckRunRef) bool { return ref.Name == "merge-window" }) {
 				break
 			}
 		}

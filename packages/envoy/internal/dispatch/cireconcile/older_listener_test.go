@@ -15,23 +15,25 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/cirecord"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func (h *harness) putOlderListenerRecord(st cistore.State) {
+func (h *harness) putOlderListenerRecord(st cirecord.State) {
 	h.t.Helper()
 	h.putRecordAt(gitHubOwner, gitHubName, fakePull{number: 7, sha: headSHA}, st)
 }
 
 func (h *harness) rewriteAsTheOlderListener() {
 	h.t.Helper()
-	kv, err := h.bus.JS().KeyValue(bus.CIStateBucket)
+	kv, err := h.bus.JS().KeyValue(cievidence.BucketName)
 	if err != nil {
 		h.t.Fatalf("open the CI bucket: %v", err)
 	}
-	key := cistore.Key(gitHubOwner, gitHubName, pullNumber, headSHA)
+	key := cirecord.Key(gitHubOwner, gitHubName, pullNumber, headSHA)
 	testwait.Eventually(h.t, "the older listener's write of the head's record to land", func() bool {
 		entry, err := kv.Get(key)
 		if err != nil {
@@ -56,7 +58,7 @@ func (h *harness) rewriteAsTheOlderListener() {
 			h.t.Fatalf("encode the head's record: %v", err)
 		}
 		_, err = kv.Update(key, value, entry.Revision())
-		if err != nil && !bus.IsCASConflict(err) {
+		if err != nil && !envoybustest.IsCASConflict(err) {
 			h.t.Fatalf("write the head's record as the older listener writes it: %v", err)
 		}
 		return err == nil
@@ -69,11 +71,11 @@ func TestBesideAnOlderListenerAHeadHeldOnARunIsReadAtEachPass(t *testing.T) {
 	advance := h.clockAt(h.ciClock.Now())
 	h.listHead()
 	settlements := h.subscribe()
-	h.putOlderListenerRecord(cistore.State{
-		Checks: map[string]cistore.Check{
+	h.putOlderListenerRecord(cirecord.State{
+		Checks: map[string]cirecord.Check{
 			"deploy": {Name: "deploy", CheckRunID: 1, Status: "in_progress", ObservedAt: "2026-11-05T03:01:00Z"},
 		},
-		Suites:      map[string]cistore.Suite{},
+		Suites:      map[string]cirecord.Suite{},
 		LastEventAt: h.ciClock.Now().UnixMilli(),
 	})
 	h.github.setCheckRuns(gitHubRepository, headSHA, unfinished(checkRun(1, "deploy", "in_progress", "", otherApp, "2026-11-05T03:01:00Z")))
@@ -104,11 +106,11 @@ func TestBesideAnOlderListenerAForkHeadWaitingForApprovalNeitherSettlesNorWaits(
 	advance := h.clockAt(h.ciClock.Now())
 	h.listHead()
 	settlements := h.subscribe()
-	h.putOlderListenerRecord(cistore.State{
-		Checks: map[string]cistore.Check{
+	h.putOlderListenerRecord(cirecord.State{
+		Checks: map[string]cirecord.Check{
 			"lint": {Name: "lint", CheckRunID: 1, Status: "in_progress", ObservedAt: "2026-11-30T05:32:30Z"},
 		},
-		Suites: map[string]cistore.Suite{
+		Suites: map[string]cirecord.Suite{
 			"900": {ID: "900", AppID: strconv.Itoa(githubActionsApp), Status: "completed", Conclusion: "action_required", ObservedAt: "2026-11-30T05:32:05Z"},
 		},
 		LastEventAt: h.ciClock.Now().UnixMilli(),
@@ -178,11 +180,11 @@ func TestBesideAListenerThatMarksRecordsAnUnmarkedHeadWaitsAndNoOpenPullRequestI
 	advance := h.clockAt(h.ciClock.Now())
 	h.besideAListenerThatMarksRecords()
 	h.listHead()
-	h.putOlderListenerRecord(cistore.State{
-		Checks: map[string]cistore.Check{
+	h.putOlderListenerRecord(cirecord.State{
+		Checks: map[string]cirecord.Check{
 			"deploy": {Name: "deploy", CheckRunID: 1, Status: "in_progress", ObservedAt: "2026-11-05T03:01:00Z"},
 		},
-		Suites:      map[string]cistore.Suite{},
+		Suites:      map[string]cirecord.Suite{},
 		LastEventAt: h.ciClock.Now().UnixMilli(),
 	})
 	h.github.setCheckRuns(gitHubRepository, headSHA, unfinished(checkRun(1, "deploy", "in_progress", "", otherApp, "2026-11-05T03:01:00Z")))
@@ -293,11 +295,11 @@ func TestANewProcessBesideABucketWhoseNewestMarkIsOlderThanAnHourReadsEachHeldHe
 	marking := h.ciClock.Now()
 	h.listHead()
 	settlements := h.subscribe()
-	h.putOlderListenerRecord(cistore.State{
-		Checks: map[string]cistore.Check{
+	h.putOlderListenerRecord(cirecord.State{
+		Checks: map[string]cirecord.Check{
 			"deploy": {Name: "deploy", CheckRunID: 1, Status: "in_progress", ObservedAt: "2026-11-05T03:01:00Z"},
 		},
-		Suites:      map[string]cistore.Suite{},
+		Suites:      map[string]cirecord.Suite{},
 		LastEventAt: h.ciClock.Now().UnixMilli(),
 	})
 	h.github.setCheckRuns(gitHubRepository, headSHA, unfinished(checkRun(1, "deploy", "in_progress", "", otherApp, "2026-11-05T03:01:00Z")))
@@ -333,8 +335,8 @@ func TestANewProcessBesideABucketWhoseNewestMarkIsOlderThanAnHourReadsEachHeldHe
 
 type marksUnread struct{ Writer }
 
-func (marksUnread) ReadMarks(context.Context, time.Time, time.Time, cistore.MarksCursor) (cistore.Marks, error) {
-	return cistore.Marks{}, errors.New("the read of the webhook marks passed its bound")
+func (marksUnread) ReadMarks(context.Context, time.Time, time.Time, cirecord.MarksCursor) (cirecord.Marks, error) {
+	return cirecord.Marks{}, errors.New("the read of the webhook marks passed its bound")
 }
 
 func TestAProcessWhoseReadOfTheMarksFailsReadsEachHeldHeadAtEachPassAndClearsNoStamp(t *testing.T) {
@@ -353,11 +355,11 @@ func TestAProcessWhoseReadOfTheMarksFailsReadsEachHeldHeadAtEachPassAndClearsNoS
 
 	h.listHead()
 	settlements := h.subscribe()
-	h.putOlderListenerRecord(cistore.State{
-		Checks: map[string]cistore.Check{
+	h.putOlderListenerRecord(cirecord.State{
+		Checks: map[string]cirecord.Check{
 			"deploy": {Name: "deploy", CheckRunID: 1, Status: "in_progress", ObservedAt: "2026-11-05T03:01:00Z"},
 		},
-		Suites:      map[string]cistore.Suite{},
+		Suites:      map[string]cirecord.Suite{},
 		LastEventAt: h.ciClock.Now().UnixMilli(),
 	})
 	h.github.setCheckRuns(gitHubRepository, headSHA, unfinished(checkRun(1, "deploy", "in_progress", "", otherApp, "2026-11-05T03:01:00Z")))
@@ -492,11 +494,11 @@ func TestAProcessBackFromALeaseGapWhoseReadOfTheMarksFailsClearsNoStamp(t *testi
 	}
 
 	h.listHead()
-	h.putOlderListenerRecord(cistore.State{
-		Checks: map[string]cistore.Check{
+	h.putOlderListenerRecord(cirecord.State{
+		Checks: map[string]cirecord.Check{
 			"deploy": {Name: "deploy", CheckRunID: 1, Status: "in_progress", ObservedAt: "2026-11-05T03:01:00Z"},
 		},
-		Suites:      map[string]cistore.Suite{},
+		Suites:      map[string]cirecord.Suite{},
 		LastEventAt: h.ciClock.Now().UnixMilli(),
 	})
 	h.github.setCheckRuns(gitHubRepository, headSHA, unfinished(checkRun(1, "deploy", "in_progress", "", otherApp, "2026-11-05T03:01:00Z")))
@@ -702,7 +704,7 @@ func TestBesideAnOlderListenerAGivenUpHeadIsNotReadAgainInTheRound(t *testing.T)
 	}
 }
 
-func (h *harness) retainIncompleteRunCensus(runs ...object) (cistore.State, uint64) {
+func (h *harness) retainIncompleteRunCensus(runs ...object) (cirecord.State, uint64) {
 	h.t.Helper()
 	for i, run := range runs {
 		h.post("check_run", webhookBody("check_run", run), "incomplete-census-"+strconv.Itoa(i))
@@ -719,11 +721,11 @@ func (h *harness) retainIncompleteRunCensus(runs ...object) (cistore.State, uint
 	if !ok || state.RunsWhole {
 		h.t.Fatalf("the retained record has no incomplete census: %+v, found %t", state, ok)
 	}
-	requireIncompleteRunCensus(h.t, cistore.SummaryOf(state))
+	requireIncompleteRunCensus(h.t, cirecord.SummaryOf(state))
 	return state, revision
 }
 
-func requireIncompleteRunCensus(t *testing.T, summary cistore.Summary) {
+func requireIncompleteRunCensus(t *testing.T, summary cirecord.Summary) {
 	t.Helper()
 	if len(summary.CheckRunDetails) == 0 || !reflect.DeepEqual(summary.RunCounts, &cistore.RunCounts{Unresolved: len(summary.CheckRunDetails)}) ||
 		!slices.ContainsFunc(summary.CheckRunDetails, func(run cistore.CheckRunDetail) bool { return run.ID == 102 && run.Conclusion == "success" }) {
@@ -731,7 +733,7 @@ func requireIncompleteRunCensus(t *testing.T, summary cistore.Summary) {
 	}
 }
 
-func requireRecoveredRunCensus(t *testing.T, h *harness, before cistore.State, previous uint64) cistore.State {
+func requireRecoveredRunCensus(t *testing.T, h *harness, before cirecord.State, previous uint64) cirecord.State {
 	t.Helper()
 	state, revision, ok := h.record()
 	wantSettledHash := ""
@@ -746,7 +748,7 @@ func requireRecoveredRunCensus(t *testing.T, h *harness, before cistore.State, p
 	return state
 }
 
-func requireMixedRunCensus(t *testing.T, summary cistore.Summary) {
+func requireMixedRunCensus(t *testing.T, summary cirecord.Summary) {
 	t.Helper()
 	if !reflect.DeepEqual(summary.RunCounts, &cistore.RunCounts{Passed: 1, Failed: 1}) ||
 		len(summary.CheckRunDetails) != 2 {
@@ -784,7 +786,7 @@ func TestAPassRecoversAMarkedIncompleteRunCensus(t *testing.T) {
 		len(recovered.Runs["test"]) != 1 || recovered.Runs["test"][0].CheckRunID != 101 {
 		t.Fatalf("the ordinary pass did not restore the retained same-name failure: %+v", recovered)
 	}
-	requireMixedRunCensus(t, cistore.SummaryOf(recovered))
+	requireMixedRunCensus(t, cirecord.SummaryOf(recovered))
 	for _, path := range []string{checkRunsPath, checkSuitesPath} {
 		if asked := h.github.sincePath(from, path); len(asked) != 1 {
 			t.Fatalf("the ordinary recovery read %s %d times, want once", path, len(asked))
@@ -840,7 +842,7 @@ func TestAStampedHeadRecoversRunCensusLossThroughTheListenersReadRequest(t *test
 				complete.Claim != nil || complete.EmittedCount != 0 && !row.emitted {
 				t.Fatalf("the pre-rewrite head has the wrong census/publication state: %+v, found %t", complete, ok)
 			}
-			requireMixedRunCensus(t, cistore.SummaryOf(complete))
+			requireMixedRunCensus(t, cirecord.SummaryOf(complete))
 			raw, err := json.Marshal(complete)
 			if err != nil {
 				t.Fatalf("encode the record before the earlier-writer rewrite: %v", err)
@@ -863,7 +865,7 @@ func TestAStampedHeadRecoversRunCensusLossThroughTheListenersReadRequest(t *test
 			if err != nil {
 				t.Fatalf("encode the earlier writer's record: %v", err)
 			}
-			if revision, err = h.ci.Update(cistore.Key(gitHubOwner, gitHubName, pullNumber, headSHA), raw, revision); err != nil {
+			if revision, err = h.ci.Update(cirecord.Key(gitHubOwner, gitHubName, pullNumber, headSHA), raw, revision); err != nil {
 				t.Fatalf("rewrite the already-stamped head without its run census: %v", err)
 			}
 			incomplete, storedRevision := h.recordAt(gitHubRepository, 7, headSHA)
@@ -873,7 +875,7 @@ func TestAStampedHeadRecoversRunCensusLossThroughTheListenersReadRequest(t *test
 				t.Fatalf("the earlier writer did not retain the intended incomplete record: %+v at %d, want revision %d", incomplete, storedRevision, revision)
 			}
 			before := *incomplete
-			requireIncompleteRunCensus(t, cistore.SummaryOf(before))
+			requireIncompleteRunCensus(t, cirecord.SummaryOf(before))
 			emitted := before.EmittedCount
 			if !row.emitted {
 				partial := h.settlement(settlements, "after census loss on the unsettled stamped head")
@@ -882,7 +884,7 @@ func TestAStampedHeadRecoversRunCensusLossThroughTheListenersReadRequest(t *test
 					t.Fatalf("the incomplete settlement names another record version: %+v, record %+v", partial, before)
 				}
 				emitted++
-				testwait.Until(t, "the incomplete settlement marked on its record", func() (cistore.State, bool) {
+				testwait.Until(t, "the incomplete settlement marked on its record", func() (cirecord.State, bool) {
 					state, at := h.recordAt(gitHubRepository, 7, headSHA)
 					revision = at
 					return *state, state.SettledEmitted && state.Claim == nil
@@ -929,7 +931,7 @@ func TestAStampedHeadRecoversRunCensusLossThroughTheListenersReadRequest(t *test
 				t.Fatalf("the generated read's real answer did not recover and rearm the census: before %+v at %d, after %+v at %d",
 					before, revision, recovered, after)
 			}
-			requireMixedRunCensus(t, cistore.SummaryOf(*recovered))
+			requireMixedRunCensus(t, cirecord.SummaryOf(*recovered))
 			if left := h.readRequests(); len(left) != 0 {
 				t.Fatalf("the recovered head still owes a read request: %+v", left)
 			}
@@ -1111,7 +1113,7 @@ func TestRequestedReadsRecoverAnIncompleteRunCensus(t *testing.T) {
 					t.Fatalf("the requested recovery read %s %d times, want once", path, len(asked))
 				}
 			}
-			requireMixedRunCensus(t, cistore.SummaryOf(recovered))
+			requireMixedRunCensus(t, cirecord.SummaryOf(recovered))
 			settled := h.settlement(settlements, "after the requested whole-head recovery")
 			requireMixedRunCensus(t, settled)
 			if settled.Generation != recovered.Generation || settled.Snapshot != recovered.Hash() {
