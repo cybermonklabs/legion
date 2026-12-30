@@ -1509,6 +1509,10 @@ export async function codexResumeSharedTopic(
     (await asSetup(registeredProcess(rig.listener, back))) === undefined,
     "The listener still holds a registration of the earlier session"
   );
+  /** The listener stores the copy of a role's message in the inbox of the role's holder, under the role's topic. */
+  const subjectFor = (each: string, session: string): string =>
+    each.startsWith("notifications.role.") ? `notifications.agent.${session}` : each;
+  const events = new Map<string, Json>();
   /** One event, published on each topic in turn, that the later session shows once. */
   const shownByTheLater = async (label: string, topics: readonly string[]): Promise<string> => {
     const words = marker(label);
@@ -1523,10 +1527,11 @@ export async function codexResumeSharedTopic(
       trace_id: id,
       issued_at: Date.now(),
     };
+    events.set(words, same);
     const since = relay.deliveries.length;
     for (const each of topics) {
       const floor = relay.deliveries.length;
-      await relay.publish(host.id, words, same, each);
+      await relay.publish(left, words, { ...same, topic: each }, subjectFor(each, left));
       await reached(
         `the later session to settle the copy on ${each}`,
         () => relay.answered(left, words, floor),
@@ -1544,8 +1549,8 @@ export async function codexResumeSharedTopic(
   };
   const own = [{ name: "an event", words: await asSetup(shownByTheLater("shared-event", [topic])) }];
   let ofTheRole: string | undefined;
+  const roleTopic = `notifications.role.${role?.name}`;
   if (role !== undefined) {
-    const roleTopic = `notifications.role.${role.name}`;
     ofTheRole = await asSetup(shownByTheLater("role-only", [roleTopic]));
     own.push({
       name: "an event that also came to its role",
@@ -1593,7 +1598,7 @@ export async function codexResumeSharedTopic(
 
   const look = (step: string): void =>
     note(step, {
-      events: [...own.map(({ words }) => words), ...(ofTheRole === undefined ? [] : [ofTheRole])].map(
+      events: [...new Set([...own.map(({ words }) => words), ...(ofTheRole === undefined ? [] : [ofTheRole])])].map(
         (words) => ({
           words,
           inTheEarlier: shownIn(back, words),
@@ -1617,6 +1622,34 @@ export async function codexResumeSharedTopic(
     missing.length === 0,
     `The session that a person went back to did not show what came on a topic that it follows itself, and the session left had shown: ${missing.map(({ name, words }) => `${name} (${endOf(words)})`).join(", ")}`
   );
+  if (ofTheRole !== undefined) {
+    const words = ofTheRole;
+    const event = { name: "an event whose copy for the role came first", words };
+    const again = async (each: string): Promise<void> => {
+      const floor = relay.deliveries.length;
+      await asSetup(
+        relay.publish(back, words, { ...events.get(words), topic: each }, subjectFor(each, back))
+      );
+      await reached(
+        `the session to settle its copy on ${each}`,
+        () => relay.answered(back, words, floor),
+        SETTLED_MS
+      );
+      note("the-roles-event-again", {
+        on: each,
+        inTheEarlier: shownIn(back, words),
+        deliveries: sentTo(back, words, floor),
+      });
+    };
+    await again(roleTopic);
+    await again(topic);
+    await waitFor(`${event.name} to show`, () => shownIn(back, words) > 0, SHOWN_MS);
+    assert(
+      shownIn(back, words) > 0,
+      `The session that a person went back to did not show ${event.name}, and its own copy second (${endOf(words)})`
+    );
+    own.push(event);
+  }
   const next = marker("shared-event-after-the-resume");
   await asSetup(scenarios.send(host, next, "card", {}, "", topic));
   await waitFor("the next event to show", () => shownIn(back, next) > 0, SHOWN_MS);
