@@ -753,6 +753,11 @@ class GateSidesTest(SidesTest):
                     self.rewrite(paths["change", mode], change)
                     _, err = self.gate(paths, "--mark", ARMS_MARK, "--no-mark", NO_MARK, status=1)
                     self.assertIn("gate: the two sides of a paired run do not match\n", err)
+        for path, data in saved.items():
+            path.write_bytes(data)
+        paths["main", "keywords_only"] = paths["change", "keywords_only"]
+        _, err = self.gate(paths, "--mark", ARMS_MARK, "--no-mark", NO_MARK, status=1)
+        self.assertIn("gate: the two sides of a paired run do not match\n", err)
 
     def test_the_two_side_files_given_in_swapped_order_are_refused(self):
         for mode in MODES:
