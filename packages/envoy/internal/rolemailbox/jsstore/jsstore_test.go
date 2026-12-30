@@ -1,8 +1,8 @@
 package jsstore_test
 
 import (
-	"context"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
