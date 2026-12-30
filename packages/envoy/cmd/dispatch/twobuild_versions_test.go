@@ -801,6 +801,7 @@ func recordManifest(t *testing.T, reads []versionRead, read func(versionRead) ve
 func startVersionReadBackUpgrade(t *testing.T, builds *twoBuilds, env map[string]string) *dispatchProcess {
 	t.Helper()
 	builds.migrateLane(t, builds.executable)
+	env = maps.Clone(env)
 	env[blockIndexWakeSetting] = "1"
 	return builds.startCurrent(t, env)
 }
@@ -1458,6 +1459,7 @@ func versionPassEvery200ms() map[string]string {
 }
 
 func withBriefWaits(env map[string]string) map[string]string {
+	env = maps.Clone(env)
 	env["DISPATCH_TEST_SETTLE_DELAY"] = "100ms"
 	env["DISPATCH_TEST_LEASE_INTERVAL"] = "200ms"
 	return env
@@ -1707,7 +1709,7 @@ func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.Clients, w
 		t.Logf("the dump, the restore, the boot, the %d reads and the reads of the %d versions this build wrote at the head before the dump took %s", len(reads), len(written), time.Since(began).Round(time.Millisecond))
 	})
 	t.Run("save after the restore: the pass makes the version before the save a delta, and every version of the document reads back the same", func(t *testing.T) {
-		deltas = append(deltas, saveOnTheRestoredDatabase(t, process, restored, world, dumped, written))
+		deltas = append(deltas, saveOnTheRestoredDatabase(t, process, restored, world, dumped, headText))
 	})
 	t.Run("restore control: the restored database with its version forms' rows emptied reads each version the pass made a delta otherwise, naming it", func(t *testing.T) {
 		var deltaReads []versionRead
@@ -1782,13 +1784,10 @@ func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.Clients, w
 	stop(t, process)
 }
 
-func saveOnTheRestoredDatabase(t *testing.T, process *dispatchProcess, restored *store.Store, world *previousWorld, dumped versionManifest, written []headVersion) readBackDelta {
+func saveOnTheRestoredDatabase(t *testing.T, process *dispatchProcess, restored *store.Store, world *previousWorld, dumped versionManifest, headText map[int]string) readBackDelta {
 	t.Helper()
-	former := written[len(written)-1].number
-	texts := map[int]string{}
-	for _, version := range written {
-		texts[version.number] = version.text
-	}
+	former := slices.Max(slices.Collect(maps.Keys(headText)))
+	texts := maps.Clone(headText)
 	for _, number := range world.chain.numbers {
 		read := versionRead{target: "/api/v1/artifacts/" + world.chain.id + "/versions/" + strconv.Itoa(number)}
 		text, held := versionMarkdownIn(dumped.answers[read.key()])
