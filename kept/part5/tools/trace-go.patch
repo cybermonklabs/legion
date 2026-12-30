@@ -1,0 +1,12 @@
+--- a/packages/envoy/modelreplay/waya/trace.go
++++ b/packages/envoy/modelreplay/waya/trace.go
+@@ -225,6 +225,9 @@
+ 	OwedGapTo       map[string]int     `model:"gto"`
+ 	Uncompared      Set[string]        `model:"cmp"`
+ 	OwedRowGap      Set[string]        `model:"owe"`
++	TakeoverEntries map[string]int     `model:"readE"`
++	TakeoverPlace   int                `model:"readPlace"`
++	TakeoverBegan   LogPosition        `model:"readBegan"`
+ }
+ 
+ // Answer is a copy that the read service has judged for a session and not sent yet.

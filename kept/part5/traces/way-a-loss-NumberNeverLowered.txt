@@ -1,0 +1,2137 @@
+An example execution:
+
+[State 0]
+{
+  lb:
+    {
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      lloss: 0,
+      m: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pos: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1
+    },
+  le:
+    {
+      budget:
+        Map(
+          "bloss" -> 1,
+          "crash" -> 0,
+          "lloss" -> 0,
+          "mloss" -> 2,
+          "publish" -> 3
+        ),
+      now: 0,
+      profile: "lossTwice",
+      uid: 0,
+      vals: 0
+    },
+  lg:
+    {
+      due: Map(),
+      high: Map(),
+      lossAt: 0,
+      lost: Set(),
+      lowered: false,
+      passed: Set()
+    },
+  llog: { ents: Map(), epoch: 0, first: 1, last: 0 },
+  lmb: { copies: Set(), last: 0 },
+  lo:
+    {
+      checked: false,
+      cur: { seq: 0, t: 0, todo: Set(), uid: 0 },
+      epoch0: 0,
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      live: 1,
+      lloss: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1,
+      rread: Map(),
+      sign: "",
+      signSess: "",
+      since: -1
+    },
+  lsnap:
+    {
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      lloss: 0,
+      m: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pos: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1
+    }
+}
+
+[State 1]
+{
+  lb:
+    {
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      lloss: 0,
+      m: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pos: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1
+    },
+  le:
+    {
+      budget:
+        Map(
+          "bloss" -> 1,
+          "crash" -> 0,
+          "lloss" -> 0,
+          "mloss" -> 2,
+          "publish" -> 3
+        ),
+      now: 120,
+      profile: "lossTwice",
+      uid: 0,
+      vals: 0
+    },
+  lg:
+    {
+      due: Map(),
+      high: Map(),
+      lossAt: 0,
+      lost: Set(),
+      lowered: false,
+      passed: Set()
+    },
+  llog: { ents: Map(), epoch: 0, first: 1, last: 0 },
+  lmb: { copies: Set(), last: 0 },
+  lo:
+    {
+      checked: false,
+      cur: { seq: 0, t: 0, todo: Set(), uid: 0 },
+      epoch0: 0,
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      live: 1,
+      lloss: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1,
+      rread: Map(),
+      sign: "",
+      signSess: "",
+      since: -1
+    },
+  lsnap:
+    {
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      lloss: 0,
+      m: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pos: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1
+    }
+}
+
+[State 2]
+{
+  lb:
+    {
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      lloss: 0,
+      m: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pos: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1
+    },
+  le:
+    {
+      budget:
+        Map(
+          "bloss" -> 1,
+          "crash" -> 0,
+          "lloss" -> 0,
+          "mloss" -> 2,
+          "publish" -> 2
+        ),
+      now: 120,
+      profile: "lossTwice",
+      uid: 1,
+      vals: 0
+    },
+  lg:
+    {
+      due: Map(1 -> Set("s1", "s2")),
+      high: Map(),
+      lossAt: 0,
+      lost: Set(),
+      lowered: false,
+      passed: Set()
+    },
+  llog: { ents: Map(1 -> { t: 120, uid: 1 }), epoch: 0, first: 1, last: 1 },
+  lmb: { copies: Set(), last: 0 },
+  lo:
+    {
+      checked: false,
+      cur: { seq: 0, t: 0, todo: Set(), uid: 0 },
+      epoch0: 0,
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      live: 1,
+      lloss: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1,
+      rread: Map(),
+      sign: "",
+      signSess: "",
+      since: -1
+    },
+  lsnap:
+    {
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      lloss: 0,
+      m: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pos: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1
+    }
+}
+
+[State 3]
+{
+  lb:
+    {
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      lloss: 0,
+      m: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pos: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1
+    },
+  le:
+    {
+      budget:
+        Map(
+          "bloss" -> 1,
+          "crash" -> 0,
+          "lloss" -> 0,
+          "mloss" -> 2,
+          "publish" -> 1
+        ),
+      now: 120,
+      profile: "lossTwice",
+      uid: 2,
+      vals: 0
+    },
+  lg:
+    {
+      due: Map(1 -> Set("s1", "s2"), 2 -> Set("s1", "s2")),
+      high: Map(),
+      lossAt: 0,
+      lost: Set(),
+      lowered: false,
+      passed: Set()
+    },
+  llog:
+    {
+      ents: Map(1 -> { t: 120, uid: 1 }, 2 -> { t: 120, uid: 2 }),
+      epoch: 0,
+      first: 1,
+      last: 2
+    },
+  lmb: { copies: Set(), last: 0 },
+  lo:
+    {
+      checked: false,
+      cur: { seq: 0, t: 0, todo: Set(), uid: 0 },
+      epoch0: 0,
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      live: 1,
+      lloss: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1,
+      rread: Map(),
+      sign: "",
+      signSess: "",
+      since: -1
+    },
+  lsnap:
+    {
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      lloss: 0,
+      m: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pos: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1
+    }
+}
+
+[State 4]
+{
+  lb:
+    {
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      lloss: 0,
+      m: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pos: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1
+    },
+  le:
+    {
+      budget:
+        Map(
+          "bloss" -> 1,
+          "crash" -> 0,
+          "lloss" -> 0,
+          "mloss" -> 2,
+          "publish" -> 1
+        ),
+      now: 120,
+      profile: "lossTwice",
+      uid: 2,
+      vals: 0
+    },
+  lg:
+    {
+      due: Map(1 -> Set("s1", "s2"), 2 -> Set("s1", "s2")),
+      high: Map(),
+      lossAt: 0,
+      lost: Set(),
+      lowered: false,
+      passed: Set()
+    },
+  llog:
+    {
+      ents: Map(1 -> { t: 120, uid: 1 }, 2 -> { t: 120, uid: 2 }),
+      epoch: 0,
+      first: 1,
+      last: 2
+    },
+  lmb: { copies: Set(), last: 0 },
+  lo:
+    {
+      checked: false,
+      cur: { seq: 1, t: 120, todo: Set("s1", "s2"), uid: 1 },
+      epoch0: 0,
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      live: 1,
+      lloss: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1,
+      rread: Map(1 -> 1),
+      sign: "",
+      signSess: "",
+      since: -1
+    },
+  lsnap:
+    {
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      lloss: 0,
+      m: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pos: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1
+    }
+}
+
+[State 5]
+{
+  lb:
+    {
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      lloss: 0,
+      m: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pos: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1
+    },
+  le:
+    {
+      budget:
+        Map(
+          "bloss" -> 1,
+          "crash" -> 0,
+          "lloss" -> 0,
+          "mloss" -> 2,
+          "publish" -> 1
+        ),
+      now: 132,
+      profile: "lossTwice",
+      uid: 2,
+      vals: 0
+    },
+  lg:
+    {
+      due: Map(1 -> Set("s1", "s2"), 2 -> Set("s1", "s2")),
+      high: Map(),
+      lossAt: 0,
+      lost: Set(),
+      lowered: false,
+      passed: Set()
+    },
+  llog:
+    {
+      ents: Map(1 -> { t: 120, uid: 1 }, 2 -> { t: 120, uid: 2 }),
+      epoch: 0,
+      first: 1,
+      last: 2
+    },
+  lmb: { copies: Set(), last: 0 },
+  lo:
+    {
+      checked: false,
+      cur: { seq: 1, t: 120, todo: Set("s1", "s2"), uid: 1 },
+      epoch0: 0,
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      live: 1,
+      lloss: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1,
+      rread: Map(1 -> 1),
+      sign: "",
+      signSess: "",
+      since: -1
+    },
+  lsnap:
+    {
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      lloss: 0,
+      m: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pos: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1
+    }
+}
+
+[State 6]
+{
+  lb:
+    {
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      lloss: 0,
+      m: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pos: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1
+    },
+  le:
+    {
+      budget:
+        Map(
+          "bloss" -> 1,
+          "crash" -> 0,
+          "lloss" -> 0,
+          "mloss" -> 2,
+          "publish" -> 1
+        ),
+      now: 252,
+      profile: "lossTwice",
+      uid: 2,
+      vals: 0
+    },
+  lg:
+    {
+      due: Map(1 -> Set("s1", "s2"), 2 -> Set("s1", "s2")),
+      high: Map(),
+      lossAt: 0,
+      lost: Set(),
+      lowered: false,
+      passed: Set()
+    },
+  llog:
+    {
+      ents: Map(1 -> { t: 120, uid: 1 }, 2 -> { t: 120, uid: 2 }),
+      epoch: 0,
+      first: 1,
+      last: 2
+    },
+  lmb: { copies: Set(), last: 0 },
+  lo:
+    {
+      checked: false,
+      cur: { seq: 1, t: 120, todo: Set("s1", "s2"), uid: 1 },
+      epoch0: 0,
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      live: 1,
+      lloss: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1,
+      rread: Map(1 -> 1),
+      sign: "",
+      signSess: "",
+      since: -1
+    },
+  lsnap:
+    {
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      lloss: 0,
+      m: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pos: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1
+    }
+}
+
+[State 7]
+{
+  lb:
+    {
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      lloss: 0,
+      m: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pos: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1
+    },
+  le:
+    {
+      budget:
+        Map(
+          "bloss" -> 1,
+          "crash" -> 0,
+          "lloss" -> 0,
+          "mloss" -> 2,
+          "publish" -> 1
+        ),
+      now: 372,
+      profile: "lossTwice",
+      uid: 2,
+      vals: 0
+    },
+  lg:
+    {
+      due: Map(1 -> Set("s1", "s2"), 2 -> Set("s1", "s2")),
+      high: Map(),
+      lossAt: 0,
+      lost: Set(),
+      lowered: false,
+      passed: Set()
+    },
+  llog:
+    {
+      ents: Map(1 -> { t: 120, uid: 1 }, 2 -> { t: 120, uid: 2 }),
+      epoch: 0,
+      first: 1,
+      last: 2
+    },
+  lmb: { copies: Set(), last: 0 },
+  lo:
+    {
+      checked: false,
+      cur: { seq: 1, t: 120, todo: Set("s1", "s2"), uid: 1 },
+      epoch0: 0,
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      live: 1,
+      lloss: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1,
+      rread: Map(1 -> 1),
+      sign: "",
+      signSess: "",
+      since: -1
+    },
+  lsnap:
+    {
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      lloss: 0,
+      m: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pos: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1
+    }
+}
+
+[State 8]
+{
+  lb:
+    {
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      lloss: 0,
+      m: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pos: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1
+    },
+  le:
+    {
+      budget:
+        Map(
+          "bloss" -> 1,
+          "crash" -> 0,
+          "lloss" -> 0,
+          "mloss" -> 2,
+          "publish" -> 1
+        ),
+      now: 384,
+      profile: "lossTwice",
+      uid: 2,
+      vals: 0
+    },
+  lg:
+    {
+      due: Map(1 -> Set("s1", "s2"), 2 -> Set("s1", "s2")),
+      high: Map(),
+      lossAt: 0,
+      lost: Set(),
+      lowered: false,
+      passed: Set()
+    },
+  llog:
+    {
+      ents: Map(1 -> { t: 120, uid: 1 }, 2 -> { t: 120, uid: 2 }),
+      epoch: 0,
+      first: 1,
+      last: 2
+    },
+  lmb: { copies: Set(), last: 0 },
+  lo:
+    {
+      checked: false,
+      cur: { seq: 1, t: 120, todo: Set("s1", "s2"), uid: 1 },
+      epoch0: 0,
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      live: 1,
+      lloss: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1,
+      rread: Map(1 -> 1),
+      sign: "",
+      signSess: "",
+      since: -1
+    },
+  lsnap:
+    {
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      lloss: 0,
+      m: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pos: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1
+    }
+}
+
+[State 9]
+{
+  lb:
+    {
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      lloss: 0,
+      m: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pos: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1
+    },
+  le:
+    {
+      budget:
+        Map(
+          "bloss" -> 1,
+          "crash" -> 0,
+          "lloss" -> 0,
+          "mloss" -> 2,
+          "publish" -> 1
+        ),
+      now: 504,
+      profile: "lossTwice",
+      uid: 2,
+      vals: 0
+    },
+  lg:
+    {
+      due: Map(1 -> Set("s1", "s2"), 2 -> Set("s1", "s2")),
+      high: Map(),
+      lossAt: 0,
+      lost: Set(),
+      lowered: false,
+      passed: Set()
+    },
+  llog:
+    {
+      ents: Map(1 -> { t: 120, uid: 1 }, 2 -> { t: 120, uid: 2 }),
+      epoch: 0,
+      first: 1,
+      last: 2
+    },
+  lmb: { copies: Set(), last: 0 },
+  lo:
+    {
+      checked: false,
+      cur: { seq: 1, t: 120, todo: Set("s1", "s2"), uid: 1 },
+      epoch0: 0,
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      live: 1,
+      lloss: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1,
+      rread: Map(1 -> 1),
+      sign: "",
+      signSess: "",
+      since: -1
+    },
+  lsnap:
+    {
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      lloss: 0,
+      m: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pos: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1
+    }
+}
+
+[State 10]
+{
+  lb:
+    {
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      lloss: 0,
+      m: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pos: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1
+    },
+  le:
+    {
+      budget:
+        Map(
+          "bloss" -> 1,
+          "crash" -> 0,
+          "lloss" -> 0,
+          "mloss" -> 2,
+          "publish" -> 0
+        ),
+      now: 504,
+      profile: "lossTwice",
+      uid: 3,
+      vals: 0
+    },
+  lg:
+    {
+      due:
+        Map(1 -> Set("s1", "s2"), 2 -> Set("s1", "s2"), 3 -> Set("s1", "s2")),
+      high: Map(),
+      lossAt: 0,
+      lost: Set(),
+      lowered: false,
+      passed: Set()
+    },
+  llog:
+    {
+      ents:
+        Map(
+          1 -> { t: 120, uid: 1 },
+          2 -> { t: 120, uid: 2 },
+          3 -> { t: 504, uid: 3 }
+        ),
+      epoch: 0,
+      first: 1,
+      last: 3
+    },
+  lmb: { copies: Set(), last: 0 },
+  lo:
+    {
+      checked: false,
+      cur: { seq: 1, t: 120, todo: Set("s1", "s2"), uid: 1 },
+      epoch0: 0,
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      live: 1,
+      lloss: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1,
+      rread: Map(1 -> 1),
+      sign: "",
+      signSess: "",
+      since: -1
+    },
+  lsnap:
+    {
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      lloss: 0,
+      m: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pos: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1
+    }
+}
+
+[State 11]
+{
+  lb:
+    {
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      lloss: 0,
+      m: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pos: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1
+    },
+  le:
+    {
+      budget:
+        Map(
+          "bloss" -> 1,
+          "crash" -> 0,
+          "lloss" -> 0,
+          "mloss" -> 2,
+          "publish" -> 0
+        ),
+      now: 505,
+      profile: "lossTwice",
+      uid: 3,
+      vals: 0
+    },
+  lg:
+    {
+      due:
+        Map(1 -> Set("s1", "s2"), 2 -> Set("s1", "s2"), 3 -> Set("s1", "s2")),
+      high: Map(),
+      lossAt: 0,
+      lost: Set(),
+      lowered: false,
+      passed: Set()
+    },
+  llog:
+    {
+      ents:
+        Map(
+          1 -> { t: 120, uid: 1 },
+          2 -> { t: 120, uid: 2 },
+          3 -> { t: 504, uid: 3 }
+        ),
+      epoch: 0,
+      first: 1,
+      last: 3
+    },
+  lmb: { copies: Set(), last: 0 },
+  lo:
+    {
+      checked: false,
+      cur: { seq: 1, t: 120, todo: Set("s1", "s2"), uid: 1 },
+      epoch0: 0,
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      live: 1,
+      lloss: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1,
+      rread: Map(1 -> 1),
+      sign: "",
+      signSess: "",
+      since: -1
+    },
+  lsnap:
+    {
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      lloss: 0,
+      m: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pos: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1
+    }
+}
+
+[State 12]
+{
+  lb:
+    {
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      lloss: 0,
+      m: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pos: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1
+    },
+  le:
+    {
+      budget:
+        Map(
+          "bloss" -> 1,
+          "crash" -> 0,
+          "lloss" -> 0,
+          "mloss" -> 2,
+          "publish" -> 0
+        ),
+      now: 517,
+      profile: "lossTwice",
+      uid: 3,
+      vals: 0
+    },
+  lg:
+    {
+      due:
+        Map(1 -> Set("s1", "s2"), 2 -> Set("s1", "s2"), 3 -> Set("s1", "s2")),
+      high: Map(),
+      lossAt: 0,
+      lost: Set(),
+      lowered: false,
+      passed: Set()
+    },
+  llog:
+    {
+      ents:
+        Map(
+          1 -> { t: 120, uid: 1 },
+          2 -> { t: 120, uid: 2 },
+          3 -> { t: 504, uid: 3 }
+        ),
+      epoch: 0,
+      first: 1,
+      last: 3
+    },
+  lmb: { copies: Set(), last: 0 },
+  lo:
+    {
+      checked: false,
+      cur: { seq: 1, t: 120, todo: Set("s1", "s2"), uid: 1 },
+      epoch0: 0,
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      live: 1,
+      lloss: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1,
+      rread: Map(1 -> 1),
+      sign: "",
+      signSess: "",
+      since: -1
+    },
+  lsnap:
+    {
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      lloss: 0,
+      m: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pos: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1
+    }
+}
+
+[State 13]
+{
+  lb:
+    {
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      lloss: 0,
+      m: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pos: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1
+    },
+  le:
+    {
+      budget:
+        Map(
+          "bloss" -> 1,
+          "crash" -> 0,
+          "lloss" -> 0,
+          "mloss" -> 2,
+          "publish" -> 0
+        ),
+      now: 518,
+      profile: "lossTwice",
+      uid: 3,
+      vals: 0
+    },
+  lg:
+    {
+      due:
+        Map(1 -> Set("s1", "s2"), 2 -> Set("s1", "s2"), 3 -> Set("s1", "s2")),
+      high: Map(),
+      lossAt: 0,
+      lost: Set(),
+      lowered: false,
+      passed: Set()
+    },
+  llog:
+    {
+      ents:
+        Map(
+          1 -> { t: 120, uid: 1 },
+          2 -> { t: 120, uid: 2 },
+          3 -> { t: 504, uid: 3 }
+        ),
+      epoch: 0,
+      first: 1,
+      last: 3
+    },
+  lmb: { copies: Set(), last: 0 },
+  lo:
+    {
+      checked: false,
+      cur: { seq: 1, t: 120, todo: Set("s1", "s2"), uid: 1 },
+      epoch0: 0,
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      live: 1,
+      lloss: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1,
+      rread: Map(1 -> 1),
+      sign: "",
+      signSess: "",
+      since: -1
+    },
+  lsnap:
+    {
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      lloss: 0,
+      m: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pos: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1
+    }
+}
+
+[State 14]
+{
+  lb:
+    {
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      lloss: 0,
+      m: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pos: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1
+    },
+  le:
+    {
+      budget:
+        Map(
+          "bloss" -> 1,
+          "crash" -> 0,
+          "lloss" -> 0,
+          "mloss" -> 2,
+          "publish" -> 0
+        ),
+      now: 518,
+      profile: "lossTwice",
+      uid: 3,
+      vals: 0
+    },
+  lg:
+    {
+      due:
+        Map(1 -> Set("s1", "s2"), 2 -> Set("s1", "s2"), 3 -> Set("s1", "s2")),
+      high: Map(),
+      lossAt: 0,
+      lost: Set(),
+      lowered: false,
+      passed: Set()
+    },
+  llog:
+    {
+      ents:
+        Map(
+          1 -> { t: 120, uid: 1 },
+          2 -> { t: 120, uid: 2 },
+          3 -> { t: 504, uid: 3 }
+        ),
+      epoch: 0,
+      first: 1,
+      last: 3
+    },
+  lmb:
+    {
+      copies:
+        Set({ at: 1, lseq: 1, lval: 0, prev: 0, sess: "s1", st: 518, uid: 1 }),
+      last: 1
+    },
+  lo:
+    {
+      checked: false,
+      cur: { seq: 1, t: 120, todo: Set("s2"), uid: 1 },
+      epoch0: 0,
+      keys:
+        Map(
+          "s1" -> { mseq: 1, mval: 0, num: 1, t: 518 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      live: 1,
+      lloss: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1,
+      rread: Map(1 -> 1),
+      sign: "",
+      signSess: "",
+      since: -1
+    },
+  lsnap:
+    {
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      lloss: 0,
+      m: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pos: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1
+    }
+}
+
+[State 15]
+{
+  lb:
+    {
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      lloss: 0,
+      m: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pos: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1
+    },
+  le:
+    {
+      budget:
+        Map(
+          "bloss" -> 1,
+          "crash" -> 0,
+          "lloss" -> 0,
+          "mloss" -> 1,
+          "publish" -> 0
+        ),
+      now: 518,
+      profile: "lossTwice",
+      uid: 3,
+      vals: 0
+    },
+  lg:
+    {
+      due:
+        Map(1 -> Set("s1", "s2"), 2 -> Set("s1", "s2"), 3 -> Set("s1", "s2")),
+      high: Map(),
+      lossAt: 0,
+      lost: Set(("s1", 1)),
+      lowered: false,
+      passed: Set()
+    },
+  llog:
+    {
+      ents:
+        Map(
+          1 -> { t: 120, uid: 1 },
+          2 -> { t: 120, uid: 2 },
+          3 -> { t: 504, uid: 3 }
+        ),
+      epoch: 0,
+      first: 1,
+      last: 3
+    },
+  lmb: { copies: Set(), last: 0 },
+  lo:
+    {
+      checked: false,
+      cur: { seq: 1, t: 120, todo: Set("s2"), uid: 1 },
+      epoch0: 0,
+      keys:
+        Map(
+          "s1" -> { mseq: 1, mval: 0, num: 1, t: 518 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      live: 1,
+      lloss: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1,
+      rread: Map(1 -> 1),
+      sign: "",
+      signSess: "",
+      since: -1
+    },
+  lsnap:
+    {
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      lloss: 0,
+      m: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pos: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1
+    }
+}
+
+[State 16]
+{
+  lb:
+    {
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      lloss: 0,
+      m: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pos: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1
+    },
+  le:
+    {
+      budget:
+        Map(
+          "bloss" -> 1,
+          "crash" -> 0,
+          "lloss" -> 0,
+          "mloss" -> 1,
+          "publish" -> 0
+        ),
+      now: 530,
+      profile: "lossTwice",
+      uid: 3,
+      vals: 0
+    },
+  lg:
+    {
+      due:
+        Map(1 -> Set("s1", "s2"), 2 -> Set("s1", "s2"), 3 -> Set("s1", "s2")),
+      high: Map(),
+      lossAt: 0,
+      lost: Set(("s1", 1)),
+      lowered: false,
+      passed: Set()
+    },
+  llog:
+    {
+      ents:
+        Map(
+          1 -> { t: 120, uid: 1 },
+          2 -> { t: 120, uid: 2 },
+          3 -> { t: 504, uid: 3 }
+        ),
+      epoch: 0,
+      first: 1,
+      last: 3
+    },
+  lmb: { copies: Set(), last: 0 },
+  lo:
+    {
+      checked: false,
+      cur: { seq: 1, t: 120, todo: Set("s2"), uid: 1 },
+      epoch0: 0,
+      keys:
+        Map(
+          "s1" -> { mseq: 1, mval: 0, num: 1, t: 518 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      live: 1,
+      lloss: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1,
+      rread: Map(1 -> 1),
+      sign: "",
+      signSess: "",
+      since: -1
+    },
+  lsnap:
+    {
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      lloss: 0,
+      m: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pos: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1
+    }
+}
+
+[State 17]
+{
+  lb:
+    {
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      lloss: 0,
+      m: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pos: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1
+    },
+  le:
+    {
+      budget:
+        Map(
+          "bloss" -> 1,
+          "crash" -> 0,
+          "lloss" -> 0,
+          "mloss" -> 1,
+          "publish" -> 0
+        ),
+      now: 530,
+      profile: "lossTwice",
+      uid: 3,
+      vals: 0
+    },
+  lg:
+    {
+      due:
+        Map(1 -> Set("s1", "s2"), 2 -> Set("s1", "s2"), 3 -> Set("s1", "s2")),
+      high: Map(),
+      lossAt: 0,
+      lost: Set(("s1", 1)),
+      lowered: false,
+      passed: Set()
+    },
+  llog:
+    {
+      ents:
+        Map(
+          1 -> { t: 120, uid: 1 },
+          2 -> { t: 120, uid: 2 },
+          3 -> { t: 504, uid: 3 }
+        ),
+      epoch: 0,
+      first: 1,
+      last: 3
+    },
+  lmb:
+    {
+      copies:
+        Set({ at: 1, lseq: 1, lval: 0, prev: 0, sess: "s2", st: 530, uid: 1 }),
+      last: 1
+    },
+  lo:
+    {
+      checked: false,
+      cur: { seq: 0, t: 0, todo: Set(), uid: 0 },
+      epoch0: 0,
+      keys:
+        Map(
+          "s1" -> { mseq: 1, mval: 0, num: 1, t: 518 },
+          "s2" -> { mseq: 1, mval: 0, num: 1, t: 530 }
+        ),
+      live: 2,
+      lloss: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pt: 120,
+      puid: 1,
+      rev: 1,
+      rread: Map(1 -> 1),
+      sign: "",
+      signSess: "",
+      since: -1
+    },
+  lsnap:
+    {
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      lloss: 0,
+      m: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pos: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1
+    }
+}
+
+[State 18]
+{
+  lb:
+    {
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      lloss: 0,
+      m: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pos: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1
+    },
+  le:
+    {
+      budget:
+        Map(
+          "bloss" -> 1,
+          "crash" -> 0,
+          "lloss" -> 0,
+          "mloss" -> 1,
+          "publish" -> 0
+        ),
+      now: 650,
+      profile: "lossTwice",
+      uid: 3,
+      vals: 0
+    },
+  lg:
+    {
+      due:
+        Map(1 -> Set("s1", "s2"), 2 -> Set("s1", "s2"), 3 -> Set("s1", "s2")),
+      high: Map(),
+      lossAt: 0,
+      lost: Set(("s1", 1)),
+      lowered: false,
+      passed: Set()
+    },
+  llog:
+    {
+      ents:
+        Map(
+          1 -> { t: 120, uid: 1 },
+          2 -> { t: 120, uid: 2 },
+          3 -> { t: 504, uid: 3 }
+        ),
+      epoch: 0,
+      first: 1,
+      last: 3
+    },
+  lmb:
+    {
+      copies:
+        Set({ at: 1, lseq: 1, lval: 0, prev: 0, sess: "s2", st: 530, uid: 1 }),
+      last: 1
+    },
+  lo:
+    {
+      checked: false,
+      cur: { seq: 0, t: 0, todo: Set(), uid: 0 },
+      epoch0: 0,
+      keys:
+        Map(
+          "s1" -> { mseq: 1, mval: 0, num: 1, t: 518 },
+          "s2" -> { mseq: 1, mval: 0, num: 1, t: 530 }
+        ),
+      live: 2,
+      lloss: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pt: 120,
+      puid: 1,
+      rev: 1,
+      rread: Map(1 -> 1),
+      sign: "",
+      signSess: "",
+      since: -1
+    },
+  lsnap:
+    {
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      lloss: 0,
+      m: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pos: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1
+    }
+}
+
+[State 19]
+{
+  lb:
+    {
+      keys:
+        Map(
+          "s1" -> { mseq: 1, mval: 0, num: 1, t: 518 },
+          "s2" -> { mseq: 1, mval: 0, num: 1, t: 530 }
+        ),
+      lloss: 0,
+      m: 1,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pos: 1,
+      pt: 120,
+      puid: 1,
+      rev: 1
+    },
+  le:
+    {
+      budget:
+        Map(
+          "bloss" -> 1,
+          "crash" -> 0,
+          "lloss" -> 0,
+          "mloss" -> 1,
+          "publish" -> 0
+        ),
+      now: 650,
+      profile: "lossTwice",
+      uid: 3,
+      vals: 0
+    },
+  lg:
+    {
+      due:
+        Map(1 -> Set("s1", "s2"), 2 -> Set("s1", "s2"), 3 -> Set("s1", "s2")),
+      high: Map(("s1", 0) -> 1, ("s2", 0) -> 1),
+      lossAt: 0,
+      lost: Set(("s1", 1)),
+      lowered: false,
+      passed: Set(1)
+    },
+  llog:
+    {
+      ents:
+        Map(
+          1 -> { t: 120, uid: 1 },
+          2 -> { t: 120, uid: 2 },
+          3 -> { t: 504, uid: 3 }
+        ),
+      epoch: 0,
+      first: 1,
+      last: 3
+    },
+  lmb:
+    {
+      copies:
+        Set({ at: 1, lseq: 1, lval: 0, prev: 0, sess: "s2", st: 530, uid: 1 }),
+      last: 1
+    },
+  lo:
+    {
+      checked: false,
+      cur: { seq: 0, t: 0, todo: Set(), uid: 0 },
+      epoch0: 0,
+      keys:
+        Map(
+          "s1" -> { mseq: 1, mval: 0, num: 1, t: 518 },
+          "s2" -> { mseq: 1, mval: 0, num: 1, t: 530 }
+        ),
+      live: 2,
+      lloss: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pt: 120,
+      puid: 1,
+      rev: 1,
+      rread: Map(),
+      sign: "",
+      signSess: "",
+      since: -1
+    },
+  lsnap:
+    {
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      lloss: 0,
+      m: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pos: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1
+    }
+}
+
+[State 20]
+{
+  lb:
+    {
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      lloss: 0,
+      m: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pos: 0,
+      pt: 0,
+      puid: 0,
+      rev: 2
+    },
+  le:
+    {
+      budget:
+        Map(
+          "bloss" -> 0,
+          "crash" -> 0,
+          "lloss" -> 0,
+          "mloss" -> 1,
+          "publish" -> 0
+        ),
+      now: 650,
+      profile: "lossTwice",
+      uid: 3,
+      vals: 0
+    },
+  lg:
+    {
+      due:
+        Map(1 -> Set("s1", "s2"), 2 -> Set("s1", "s2"), 3 -> Set("s1", "s2")),
+      high: Map(("s1", 0) -> 1, ("s2", 0) -> 1),
+      lossAt: 0,
+      lost: Set(("s1", 1)),
+      lowered: false,
+      passed: Set(1)
+    },
+  llog:
+    {
+      ents:
+        Map(
+          1 -> { t: 120, uid: 1 },
+          2 -> { t: 120, uid: 2 },
+          3 -> { t: 504, uid: 3 }
+        ),
+      epoch: 0,
+      first: 1,
+      last: 3
+    },
+  lmb:
+    {
+      copies:
+        Set({ at: 1, lseq: 1, lval: 0, prev: 0, sess: "s2", st: 530, uid: 1 }),
+      last: 1
+    },
+  lo:
+    {
+      checked: false,
+      cur: { seq: 0, t: 0, todo: Set(), uid: 0 },
+      epoch0: 0,
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 1, mval: 0, num: 1, t: 530 }
+        ),
+      live: 1,
+      lloss: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pt: 0,
+      puid: 0,
+      rev: 2,
+      rread: Map(),
+      sign: "",
+      signSess: "",
+      since: -1
+    },
+  lsnap:
+    {
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      lloss: 0,
+      m: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pos: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1
+    }
+}
+
+[State 21]
+{
+  lb:
+    {
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 1, mval: 0, num: 1, t: 530 }
+        ),
+      lloss: 0,
+      m: 1,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pos: 0,
+      pt: 0,
+      puid: 0,
+      rev: 2
+    },
+  le:
+    {
+      budget:
+        Map(
+          "bloss" -> 0,
+          "crash" -> 0,
+          "lloss" -> 0,
+          "mloss" -> 1,
+          "publish" -> 0
+        ),
+      now: 650,
+      profile: "lossTwice",
+      uid: 3,
+      vals: 0
+    },
+  lg:
+    {
+      due:
+        Map(1 -> Set("s1", "s2"), 2 -> Set("s1", "s2"), 3 -> Set("s1", "s2")),
+      high: Map(("s1", 0) -> 1, ("s2", 0) -> 1),
+      lossAt: 0,
+      lost: Set(("s1", 1)),
+      lowered: true,
+      passed: Set(1)
+    },
+  llog:
+    {
+      ents:
+        Map(
+          1 -> { t: 120, uid: 1 },
+          2 -> { t: 120, uid: 2 },
+          3 -> { t: 504, uid: 3 }
+        ),
+      epoch: 0,
+      first: 1,
+      last: 3
+    },
+  lmb:
+    {
+      copies:
+        Set({ at: 1, lseq: 1, lval: 0, prev: 0, sess: "s2", st: 530, uid: 1 }),
+      last: 1
+    },
+  lo:
+    {
+      checked: false,
+      cur: { seq: 0, t: 0, todo: Set(), uid: 0 },
+      epoch0: 0,
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 1, mval: 0, num: 1, t: 530 }
+        ),
+      live: 1,
+      lloss: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pt: 0,
+      puid: 0,
+      rev: 2,
+      rread: Map(),
+      sign: "",
+      signSess: "",
+      since: -1
+    },
+  lsnap:
+    {
+      keys:
+        Map(
+          "s1" -> { mseq: 0, mval: 0, num: 0, t: 0 },
+          "s2" -> { mseq: 0, mval: 0, num: 0, t: 0 }
+        ),
+      lloss: 0,
+      m: 0,
+      marks:
+        Map("s1" -> { from: 0, on: false }, "s2" -> { from: 0, on: false }),
+      mloss: 0,
+      pos: 0,
+      pt: 0,
+      puid: 0,
+      rev: 1
+    }
+}
+
+[violation] Found an issue (286ms at 24 traces/second).
+  ❌ NumberNeverLowered
+Use --verbosity=3 to show executions.
+Use --seed=0xd43 --backend=rust to reproduce.
+error: Invariant violated

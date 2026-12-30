@@ -1,0 +1,2 @@
+# The model's source and its sha256, and the folder of the file that TLC searched for private-wait.json: the one place that names them.
+/legion/scratch/tmp/waya/p5s5/renamed/way_a.qnt 2a1b3f4ed1122f4c678756bdf88636bb5c0f2e292e8ae5afd72ed57aed2837d5 /legion/scratch/tmp/wa-repairs/snapshot5

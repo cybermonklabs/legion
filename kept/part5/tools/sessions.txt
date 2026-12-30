@@ -1,0 +1,5 @@
+# definition | its text for one session | its text for two sessions (\n: a line break): scripts of the source that suppose SESSIONS = {s1}
+goneWhileSent | .then(writePlace("r1")).then(rowBack("s1", ZERO)) | .then(handle("r1", "s2", false)).then(writePlace("r1"))\n    .then(rowBack("s1", ZERO))
+judgedAfterBCaseRow | and nodes.get("r2").cmp == Set() | \n      and not(nodes.get("r2").cmp.contains("s1"))
+takeoverReadCaseRow | and nodes.get("r2").owe == Set() and nodes.get("r2").cmp == Set() | \n      and not(nodes.get("r2").owe.contains("s1")) and not(nodes.get("r2").cmp.contains("s1"))
+signInAfterLossCaseTest | .then(readIds("r1")).then(handle("r1", "s1", false)) | .then(readIds("r1")).then(handle("r1", "s1", false)).then(handle("r1", "s2", false))

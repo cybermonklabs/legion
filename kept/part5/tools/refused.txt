@@ -1,0 +1,63 @@
+# run | first step that the form refuses (#n: the nth such step), or * for the whole run | what the run does on the form in place of the whole
+oldAnswerOnNewConnTest | sendAny
+waitWithoutMarginTest | barrier("r1")
+endlessConnectionTest | qConnect(true)
+noBarrierTest | barrier("r1")
+clientResendTest | pushAny
+newConnKeepsListTest | handle("r1", "s2", false)
+marginShortTest | barrier("r1")
+marginShortReadTest | barrier("r1")
+liveShortTest | barrier("r1")
+staleAtTwentyTest | * | latestCopy
+emptyAsDamageTest | again("r1", "s1")
+tailNoMarkTest | pushAny
+notThereAsDamageTest | resend("r2", "s1")
+noIndexReadableTest | check("r1", "s1")
+zeroOnNamedTest | again("r2", "s1")
+listNotKeptTest | expire
+passUnreadableTest | handle("r1", "s1", false)
+mBeforeRestoreFaultSingle | * | copiedIn("singleCases")
+noAnswerRestoreFaultSingle | writeM("r1")
+lateCopyRestoreFaultSingle | writeM("r2")
+cutNoLookTest | cutSkipped("r2")
+cutAfterMStaleFaultSingle | skips("r2", "s1")
+cutOneSessionStaleFaultTest | skips("r2", "s1")
+cutLaterCopyStaleFaultTest | handle("r2", "s1", false)
+cutReusedCopyStaleFaultTest | skips("r2", "s1")
+cutTwoCopiesKeptFaultTest | wk("r1")
+cutTwoCopiesKeptFaultSingle | r2Takes
+gapNotInRowFaultTest | written("r2", "s1")
+gapNotInRowFaultSingle | written("r2", "s1")
+gapServedAgainFaultTest | written("r2", "s1")
+gapPlaceFirstFaultTest | gapOn("r2", "s1")
+bidNotedLateFaultTest | noteBid("s1")
+answerBeforePassingTest | manswer("r1")
+startWithoutCompareTest | mbatch("r2")
+damageRuleTest | lappend("s2")
+minuteOnlyTest | lappend("s2")
+sliceBackByTimeTest | round
+checkAtStartTest | lstartRound
+noTakeoverLogCheckTest | round
+oldCountLeadTest | * | listLeaderLatest(CLOCK, 0)
+noSyncedTest | * | lostAfterShowing(NOREAD)
+listCarriedTest | judgeMsg("r1", 0)
+directGetTest | readListAs("r1", "public")
+readNamedMailFaultTest | ofetch("D", 7)
+judgeByNamesFaultTest | ofetch("C", 8)
+outWhateverTest | tOut("C", "A")
+writeOverLiveTest | tWrite("B", "A")
+lostMarkFaultBehind | writeCopy
+refusalDropsFirstOnlyFaultBehind | writeCopy
+refusedEarlyFaultBehind | writeCopy
+livePushLateFinding | barrier("r1")
+livePushLatestFinding | barrier("r1")
+zeroRowNoGapFaultRow | handle("r2", "s1", false)
+olderRowNoAgeCheckFaultRow | handle("r2", "s1", false)
+copiedJudgedBeforeBFaultRow | pushAny
+beganByRestsOnFaultRow | handle("r2", "s1", false)
+writtenBackAsNewFaultRow | writeRow("r2", "s1")
+firstListAtZeroFaultRow | sessRead("s1")
+rowLostKeepsMarkGoneFaultRow | pushAny
+rowLostKeepsMarkAgedFaultRow | pushAny
+gapHidesCopyFaultRow | pushAny
+resendOnlyTest | handle("r1", "s2", false)#4

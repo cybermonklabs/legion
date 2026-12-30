@@ -1,0 +1,3115 @@
+An example execution:
+
+[State 0]
+{
+  b: { away: 0, backup: 0, hours: 0, loss: 0, msg: 0, rss: 0, st: 0, stop: 0 },
+  v:
+    {
+      ans: { lid: 0, mv: 0, on: false, tps: Set() },
+      bk:
+        {
+          last: 0,
+          log: Map(),
+          mvAt: { lid: 1, mv: 0, num: 0 },
+          on: false,
+          rec:
+            { cw: 0, fin: 0, gap: Set(), open: false, place: 0, slid: 0, sp: 0 }
+        },
+      cons: { on: true, pos: 0 },
+      fan:
+        {
+          behind: false,
+          endAt: -1,
+          from: 0,
+          lst: { cw: 0, num: 0, tps: Set() },
+          note: 0,
+          pos: 0,
+          stay: 0
+        },
+      gearly: false,
+      gfl: false,
+      gre: false,
+      gtook: Set(),
+      gtopic: false,
+      last: 0,
+      late: [],
+      lfirst: 1,
+      lid: 1,
+      log: Map(),
+      mbox: [],
+      movedAt: 0,
+      mv: 0,
+      mvAt: { lid: 1, mv: 0, num: 0 },
+      newConn: false,
+      now: 0,
+      oldTps: Set(),
+      own: { on: true, start: 0, tk: { cw: 0, num: 0, tps: Set() }, todo: [] },
+      path: "old",
+      pc: { lid: 1, mv: 0, num: 0 },
+      present: true,
+      rec: { cw: 0, fin: 0, gap: Set(), open: false, place: 0, slid: 0, sp: 0 },
+      rend: 0,
+      req: { on: false, tps: Set() },
+      rq: { away: false, flid: 0, from: -1, on: false, tps: Set() },
+      saved: { lid: 0, mv: 0 },
+      shown: [],
+      slice: 0,
+      told: Set(),
+      tool: { f: 0, fin: 0, n: 0, rp: 0, start: 0, step: "none", todo: [] },
+      want: Set("A")
+    }
+}
+
+[State 1]
+{
+  b: { away: 1, backup: 0, hours: 0, loss: 0, msg: 0, rss: 0, st: 0, stop: 0 },
+  v:
+    {
+      ans: { lid: 0, mv: 0, on: false, tps: Set() },
+      bk:
+        {
+          last: 0,
+          log: Map(),
+          mvAt: { lid: 1, mv: 0, num: 0 },
+          on: false,
+          rec:
+            { cw: 0, fin: 0, gap: Set(), open: false, place: 0, slid: 0, sp: 0 }
+        },
+      cons: { on: true, pos: 0 },
+      fan:
+        {
+          behind: false,
+          endAt: -1,
+          from: 0,
+          lst: { cw: 0, num: 0, tps: Set() },
+          note: 0,
+          pos: 0,
+          stay: 0
+        },
+      gearly: false,
+      gfl: false,
+      gre: false,
+      gtook: Set(),
+      gtopic: false,
+      last: 0,
+      late: [],
+      lfirst: 1,
+      lid: 1,
+      log: Map(),
+      mbox: [],
+      movedAt: 0,
+      mv: 0,
+      mvAt: { lid: 1, mv: 0, num: 0 },
+      newConn: false,
+      now: 0,
+      oldTps: Set(),
+      own: { on: true, start: 0, tk: { cw: 0, num: 0, tps: Set() }, todo: [] },
+      path: "old",
+      pc: { lid: 1, mv: 0, num: 0 },
+      present: false,
+      rec: { cw: 0, fin: 0, gap: Set(), open: false, place: 0, slid: 0, sp: 0 },
+      rend: 0,
+      req: { on: false, tps: Set() },
+      rq: { away: false, flid: 0, from: -1, on: false, tps: Set() },
+      saved: { lid: 0, mv: 0 },
+      shown: [],
+      slice: 0,
+      told: Set(),
+      tool: { f: 0, fin: 0, n: 0, rp: 0, start: 0, step: "none", todo: [] },
+      want: Set("A")
+    }
+}
+
+[State 2]
+{
+  b: { away: 1, backup: 0, hours: 0, loss: 0, msg: 0, rss: 0, st: 0, stop: 0 },
+  v:
+    {
+      ans: { lid: 0, mv: 0, on: false, tps: Set() },
+      bk:
+        {
+          last: 0,
+          log: Map(),
+          mvAt: { lid: 1, mv: 0, num: 0 },
+          on: false,
+          rec:
+            { cw: 0, fin: 0, gap: Set(), open: false, place: 0, slid: 0, sp: 0 }
+        },
+      cons: { on: false, pos: 0 },
+      fan:
+        {
+          behind: false,
+          endAt: -1,
+          from: 0,
+          lst: { cw: 0, num: 0, tps: Set() },
+          note: 0,
+          pos: 0,
+          stay: 0
+        },
+      gearly: false,
+      gfl: false,
+      gre: false,
+      gtook: Set(),
+      gtopic: false,
+      last: 0,
+      late: [],
+      lfirst: 1,
+      lid: 1,
+      log: Map(),
+      mbox: [],
+      movedAt: 0,
+      mv: 1,
+      mvAt: { lid: 1, mv: 1, num: 0 },
+      newConn: true,
+      now: 0,
+      oldTps: Set("A"),
+      own: { on: true, start: 0, tk: { cw: 0, num: 0, tps: Set() }, todo: [] },
+      path: "new",
+      pc: { lid: 1, mv: 1, num: 0 },
+      present: false,
+      rec: { cw: 0, fin: 0, gap: Set(), open: false, place: 0, slid: 0, sp: 0 },
+      rend: 0,
+      req: { on: false, tps: Set("A") },
+      rq: { away: false, flid: 0, from: -1, on: false, tps: Set() },
+      saved: { lid: 0, mv: 0 },
+      shown: [],
+      slice: 0,
+      told: Set(),
+      tool: { f: 0, fin: 0, n: 0, rp: 0, start: 0, step: "none", todo: [] },
+      want: Set("A")
+    }
+}
+
+[State 3]
+{
+  b: { away: 1, backup: 0, hours: 0, loss: 0, msg: 0, rss: 0, st: 0, stop: 1 },
+  v:
+    {
+      ans: { lid: 0, mv: 0, on: false, tps: Set() },
+      bk:
+        {
+          last: 0,
+          log: Map(),
+          mvAt: { lid: 1, mv: 0, num: 0 },
+          on: false,
+          rec:
+            { cw: 0, fin: 0, gap: Set(), open: false, place: 0, slid: 0, sp: 0 }
+        },
+      cons: { on: false, pos: 0 },
+      fan:
+        {
+          behind: false,
+          endAt: -1,
+          from: 0,
+          lst: { cw: 0, num: 0, tps: Set() },
+          note: 0,
+          pos: 0,
+          stay: 0
+        },
+      gearly: false,
+      gfl: false,
+      gre: false,
+      gtook: Set(),
+      gtopic: false,
+      last: 0,
+      late: [],
+      lfirst: 1,
+      lid: 1,
+      log: Map(),
+      mbox: [],
+      movedAt: 0,
+      mv: 1,
+      mvAt: { lid: 1, mv: 1, num: 0 },
+      newConn: true,
+      now: 0,
+      oldTps: Set("A"),
+      own: { on: false, start: 0, tk: { cw: 0, num: 0, tps: Set() }, todo: [] },
+      path: "new",
+      pc: { lid: 1, mv: 1, num: 0 },
+      present: false,
+      rec: { cw: 0, fin: 0, gap: Set(), open: false, place: 0, slid: 0, sp: 0 },
+      rend: 0,
+      req: { on: false, tps: Set("A") },
+      rq: { away: false, flid: 0, from: -1, on: false, tps: Set() },
+      saved: { lid: 0, mv: 0 },
+      shown: [],
+      slice: 0,
+      told: Set(),
+      tool: { f: 0, fin: 0, n: 0, rp: 0, start: 0, step: "none", todo: [] },
+      want: Set("A")
+    }
+}
+
+[State 4]
+{
+  b: { away: 1, backup: 0, hours: 0, loss: 0, msg: 0, rss: 0, st: 0, stop: 1 },
+  v:
+    {
+      ans: { lid: 0, mv: 0, on: false, tps: Set() },
+      bk:
+        {
+          last: 0,
+          log: Map(),
+          mvAt: { lid: 1, mv: 0, num: 0 },
+          on: false,
+          rec:
+            { cw: 0, fin: 0, gap: Set(), open: false, place: 0, slid: 0, sp: 0 }
+        },
+      cons: { on: false, pos: 0 },
+      fan:
+        {
+          behind: false,
+          endAt: -1,
+          from: 0,
+          lst: { cw: 0, num: 0, tps: Set() },
+          note: 0,
+          pos: 0,
+          stay: 0
+        },
+      gearly: false,
+      gfl: false,
+      gre: false,
+      gtook: Set(),
+      gtopic: false,
+      last: 0,
+      late: [],
+      lfirst: 1,
+      lid: 1,
+      log: Map(),
+      mbox: [],
+      movedAt: 0,
+      mv: 1,
+      mvAt: { lid: 1, mv: 1, num: 0 },
+      newConn: true,
+      now: 0,
+      oldTps: Set("A"),
+      own: { on: true, start: 0, tk: { cw: 0, num: 0, tps: Set() }, todo: [] },
+      path: "new",
+      pc: { lid: 1, mv: 1, num: 0 },
+      present: false,
+      rec: { cw: 0, fin: 0, gap: Set(), open: false, place: 0, slid: 0, sp: 0 },
+      rend: 0,
+      req: { on: false, tps: Set("A") },
+      rq: { away: false, flid: 0, from: -1, on: false, tps: Set() },
+      saved: { lid: 0, mv: 0 },
+      shown: [],
+      slice: 0,
+      told: Set(),
+      tool: { f: 0, fin: 0, n: 0, rp: 0, start: 0, step: "none", todo: [] },
+      want: Set("A")
+    }
+}
+
+[State 5]
+{
+  b: { away: 1, backup: 1, hours: 0, loss: 0, msg: 0, rss: 0, st: 0, stop: 1 },
+  v:
+    {
+      ans: { lid: 0, mv: 0, on: false, tps: Set() },
+      bk:
+        {
+          last: 0,
+          log: Map(),
+          mvAt: { lid: 1, mv: 1, num: 0 },
+          on: true,
+          rec:
+            { cw: 0, fin: 0, gap: Set(), open: false, place: 0, slid: 0, sp: 0 }
+        },
+      cons: { on: false, pos: 0 },
+      fan:
+        {
+          behind: false,
+          endAt: -1,
+          from: 0,
+          lst: { cw: 0, num: 0, tps: Set() },
+          note: 0,
+          pos: 0,
+          stay: 0
+        },
+      gearly: false,
+      gfl: false,
+      gre: false,
+      gtook: Set(),
+      gtopic: false,
+      last: 0,
+      late: [],
+      lfirst: 1,
+      lid: 1,
+      log: Map(),
+      mbox: [],
+      movedAt: 0,
+      mv: 1,
+      mvAt: { lid: 1, mv: 1, num: 0 },
+      newConn: true,
+      now: 0,
+      oldTps: Set("A"),
+      own: { on: true, start: 0, tk: { cw: 0, num: 0, tps: Set() }, todo: [] },
+      path: "new",
+      pc: { lid: 1, mv: 1, num: 0 },
+      present: false,
+      rec: { cw: 0, fin: 0, gap: Set(), open: false, place: 0, slid: 0, sp: 0 },
+      rend: 0,
+      req: { on: false, tps: Set("A") },
+      rq: { away: false, flid: 0, from: -1, on: false, tps: Set() },
+      saved: { lid: 0, mv: 0 },
+      shown: [],
+      slice: 0,
+      told: Set(),
+      tool: { f: 0, fin: 0, n: 0, rp: 0, start: 0, step: "none", todo: [] },
+      want: Set("A")
+    }
+}
+
+[State 6]
+{
+  b: { away: 1, backup: 1, hours: 0, loss: 0, msg: 0, rss: 0, st: 0, stop: 1 },
+  v:
+    {
+      ans: { lid: 0, mv: 0, on: false, tps: Set() },
+      bk:
+        {
+          last: 0,
+          log: Map(),
+          mvAt: { lid: 1, mv: 1, num: 0 },
+          on: true,
+          rec:
+            { cw: 0, fin: 0, gap: Set(), open: false, place: 0, slid: 0, sp: 0 }
+        },
+      cons: { on: false, pos: 0 },
+      fan:
+        {
+          behind: false,
+          endAt: -1,
+          from: 0,
+          lst: { cw: 0, num: 0, tps: Set() },
+          note: 0,
+          pos: 0,
+          stay: 0
+        },
+      gearly: false,
+      gfl: false,
+      gre: false,
+      gtook: Set(),
+      gtopic: false,
+      last: 0,
+      late: [],
+      lfirst: 1,
+      lid: 1,
+      log: Map(),
+      mbox: [],
+      movedAt: 0,
+      mv: 1,
+      mvAt: { lid: 1, mv: 1, num: 0 },
+      newConn: true,
+      now: 0,
+      oldTps: Set("A"),
+      own: { on: true, start: 0, tk: { cw: 0, num: 0, tps: Set() }, todo: [] },
+      path: "new",
+      pc: { lid: 1, mv: 1, num: 0 },
+      present: true,
+      rec: { cw: 0, fin: 0, gap: Set(), open: false, place: 0, slid: 0, sp: 0 },
+      rend: 0,
+      req: { on: true, tps: Set("A") },
+      rq: { away: false, flid: 0, from: -1, on: false, tps: Set() },
+      saved: { lid: 0, mv: 0 },
+      shown: [],
+      slice: 0,
+      told: Set(),
+      tool: { f: 0, fin: 0, n: 0, rp: 0, start: 0, step: "none", todo: [] },
+      want: Set("A")
+    }
+}
+
+[State 7]
+{
+  b: { away: 1, backup: 1, hours: 0, loss: 1, msg: 0, rss: 0, st: 0, stop: 1 },
+  v:
+    {
+      ans: { lid: 0, mv: 0, on: false, tps: Set() },
+      bk:
+        {
+          last: 0,
+          log: Map(),
+          mvAt: { lid: 1, mv: 1, num: 0 },
+          on: true,
+          rec:
+            { cw: 0, fin: 0, gap: Set(), open: false, place: 0, slid: 0, sp: 0 }
+        },
+      cons: { on: false, pos: 0 },
+      fan:
+        {
+          behind: false,
+          endAt: -1,
+          from: 0,
+          lst: { cw: 0, num: 0, tps: Set() },
+          note: 0,
+          pos: 0,
+          stay: 0
+        },
+      gearly: false,
+      gfl: false,
+      gre: false,
+      gtook: Set(),
+      gtopic: false,
+      last: 0,
+      late: [],
+      lfirst: 1,
+      lid: 1,
+      log: Map(),
+      mbox: [],
+      movedAt: 0,
+      mv: 1,
+      mvAt: { lid: 1, mv: 1, num: 0 },
+      newConn: true,
+      now: 0,
+      oldTps: Set("A"),
+      own: { on: false, start: 0, tk: { cw: 0, num: 0, tps: Set() }, todo: [] },
+      path: "new",
+      pc: { lid: 1, mv: 1, num: 0 },
+      present: true,
+      rec: { cw: 0, fin: 0, gap: Set(), open: false, place: 0, slid: 0, sp: 0 },
+      rend: 0,
+      req: { on: true, tps: Set("A") },
+      rq: { away: false, flid: 0, from: -1, on: false, tps: Set() },
+      saved: { lid: 0, mv: 0 },
+      shown: [],
+      slice: 0,
+      told: Set(),
+      tool: { f: 0, fin: 0, n: 0, rp: 0, start: 0, step: "none", todo: [] },
+      want: Set("A")
+    }
+}
+
+[State 8]
+{
+  b: { away: 1, backup: 1, hours: 0, loss: 1, msg: 0, rss: 0, st: 0, stop: 1 },
+  v:
+    {
+      ans: { lid: 0, mv: 0, on: false, tps: Set() },
+      bk:
+        {
+          last: 0,
+          log: Map(),
+          mvAt: { lid: 1, mv: 1, num: 0 },
+          on: false,
+          rec:
+            { cw: 0, fin: 0, gap: Set(), open: false, place: 0, slid: 0, sp: 0 }
+        },
+      cons: { on: false, pos: 0 },
+      fan:
+        {
+          behind: false,
+          endAt: -1,
+          from: 0,
+          lst: { cw: 0, num: 0, tps: Set() },
+          note: 0,
+          pos: 0,
+          stay: 0
+        },
+      gearly: false,
+      gfl: false,
+      gre: false,
+      gtook: Set(),
+      gtopic: false,
+      last: 0,
+      late: [],
+      lfirst: 1,
+      lid: 2,
+      log: Map(),
+      mbox: [],
+      movedAt: 0,
+      mv: 1,
+      mvAt: { lid: 1, mv: 1, num: 0 },
+      newConn: true,
+      now: 0,
+      oldTps: Set("A"),
+      own: { on: false, start: 0, tk: { cw: 0, num: 0, tps: Set() }, todo: [] },
+      path: "new",
+      pc: { lid: 1, mv: 1, num: 0 },
+      present: true,
+      rec: { cw: 0, fin: 0, gap: Set(), open: false, place: 0, slid: 0, sp: 0 },
+      rend: 0,
+      req: { on: true, tps: Set("A") },
+      rq: { away: false, flid: 0, from: -1, on: false, tps: Set() },
+      saved: { lid: 0, mv: 0 },
+      shown: [],
+      slice: 0,
+      told: Set(),
+      tool: { f: 0, fin: 0, n: 0, rp: 0, start: 0, step: "none", todo: [] },
+      want: Set("A")
+    }
+}
+
+[State 9]
+{
+  b: { away: 1, backup: 1, hours: 0, loss: 1, msg: 0, rss: 0, st: 0, stop: 1 },
+  v:
+    {
+      ans: { lid: 0, mv: 0, on: false, tps: Set() },
+      bk:
+        {
+          last: 0,
+          log: Map(),
+          mvAt: { lid: 1, mv: 1, num: 0 },
+          on: false,
+          rec:
+            { cw: 0, fin: 0, gap: Set(), open: false, place: 0, slid: 0, sp: 0 }
+        },
+      cons: { on: false, pos: 0 },
+      fan:
+        {
+          behind: false,
+          endAt: -1,
+          from: 0,
+          lst: { cw: 0, num: 0, tps: Set() },
+          note: 0,
+          pos: 0,
+          stay: 0
+        },
+      gearly: false,
+      gfl: false,
+      gre: false,
+      gtook: Set(),
+      gtopic: false,
+      last: 0,
+      late: [],
+      lfirst: 1,
+      lid: 2,
+      log: Map(),
+      mbox: [],
+      movedAt: 0,
+      mv: 1,
+      mvAt: { lid: 1, mv: 1, num: 0 },
+      newConn: true,
+      now: 0,
+      oldTps: Set("A"),
+      own: { on: false, start: 0, tk: { cw: 0, num: 0, tps: Set() }, todo: [] },
+      path: "new",
+      pc: { lid: 1, mv: 1, num: 0 },
+      present: true,
+      rec: { cw: 1, fin: 0, gap: Set(), open: true, place: 0, slid: 1, sp: 0 },
+      rend: 0,
+      req: { on: true, tps: Set("A") },
+      rq: { away: false, flid: 1, from: 0, on: true, tps: Set("A") },
+      saved: { lid: 0, mv: 0 },
+      shown: [],
+      slice: 0,
+      told: Set(),
+      tool: { f: 0, fin: 0, n: 0, rp: 0, start: 0, step: "none", todo: [] },
+      want: Set("A")
+    }
+}
+
+[State 10]
+{
+  b: { away: 1, backup: 1, hours: 0, loss: 1, msg: 1, rss: 0, st: 0, stop: 1 },
+  v:
+    {
+      ans: { lid: 0, mv: 0, on: false, tps: Set() },
+      bk:
+        {
+          last: 0,
+          log: Map(),
+          mvAt: { lid: 1, mv: 1, num: 0 },
+          on: false,
+          rec:
+            { cw: 0, fin: 0, gap: Set(), open: false, place: 0, slid: 0, sp: 0 }
+        },
+      cons: { on: false, pos: 0 },
+      fan:
+        {
+          behind: false,
+          endAt: -1,
+          from: 0,
+          lst: { cw: 0, num: 0, tps: Set() },
+          note: 0,
+          pos: 0,
+          stay: 0
+        },
+      gearly: false,
+      gfl: false,
+      gre: false,
+      gtook: Set(),
+      gtopic: false,
+      last: 1,
+      late: [],
+      lfirst: 1,
+      lid: 2,
+      log:
+        Map(
+          1 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "B",
+              tps: Set()
+            }
+        ),
+      mbox: [],
+      movedAt: 0,
+      mv: 1,
+      mvAt: { lid: 1, mv: 1, num: 0 },
+      newConn: true,
+      now: 0,
+      oldTps: Set("A"),
+      own: { on: false, start: 0, tk: { cw: 0, num: 0, tps: Set() }, todo: [] },
+      path: "new",
+      pc: { lid: 1, mv: 1, num: 0 },
+      present: true,
+      rec: { cw: 1, fin: 0, gap: Set(), open: true, place: 0, slid: 1, sp: 0 },
+      rend: 0,
+      req: { on: true, tps: Set("A") },
+      rq: { away: false, flid: 1, from: 0, on: true, tps: Set("A") },
+      saved: { lid: 0, mv: 0 },
+      shown: [],
+      slice: 0,
+      told: Set(),
+      tool: { f: 0, fin: 0, n: 0, rp: 0, start: 0, step: "none", todo: [] },
+      want: Set("A")
+    }
+}
+
+[State 11]
+{
+  b: { away: 1, backup: 1, hours: 0, loss: 1, msg: 2, rss: 0, st: 0, stop: 1 },
+  v:
+    {
+      ans: { lid: 0, mv: 0, on: false, tps: Set() },
+      bk:
+        {
+          last: 0,
+          log: Map(),
+          mvAt: { lid: 1, mv: 1, num: 0 },
+          on: false,
+          rec:
+            { cw: 0, fin: 0, gap: Set(), open: false, place: 0, slid: 0, sp: 0 }
+        },
+      cons: { on: false, pos: 0 },
+      fan:
+        {
+          behind: false,
+          endAt: -1,
+          from: 0,
+          lst: { cw: 0, num: 0, tps: Set() },
+          note: 0,
+          pos: 0,
+          stay: 0
+        },
+      gearly: false,
+      gfl: false,
+      gre: false,
+      gtook: Set(),
+      gtopic: false,
+      last: 2,
+      late: [],
+      lfirst: 1,
+      lid: 2,
+      log:
+        Map(
+          1 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "B",
+              tps: Set()
+            },
+          2 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "A",
+              tps: Set()
+            }
+        ),
+      mbox: [],
+      movedAt: 0,
+      mv: 1,
+      mvAt: { lid: 1, mv: 1, num: 0 },
+      newConn: true,
+      now: 0,
+      oldTps: Set("A"),
+      own: { on: false, start: 0, tk: { cw: 0, num: 0, tps: Set() }, todo: [] },
+      path: "new",
+      pc: { lid: 1, mv: 1, num: 0 },
+      present: true,
+      rec: { cw: 1, fin: 0, gap: Set(), open: true, place: 0, slid: 1, sp: 0 },
+      rend: 0,
+      req: { on: true, tps: Set("A") },
+      rq: { away: false, flid: 1, from: 0, on: true, tps: Set("A") },
+      saved: { lid: 0, mv: 0 },
+      shown: [],
+      slice: 0,
+      told: Set(),
+      tool: { f: 0, fin: 0, n: 0, rp: 0, start: 0, step: "none", todo: [] },
+      want: Set("A")
+    }
+}
+
+[State 12]
+{
+  b: { away: 1, backup: 1, hours: 0, loss: 1, msg: 2, rss: 0, st: 0, stop: 1 },
+  v:
+    {
+      ans: { lid: 0, mv: 0, on: false, tps: Set() },
+      bk:
+        {
+          last: 0,
+          log: Map(),
+          mvAt: { lid: 1, mv: 1, num: 0 },
+          on: false,
+          rec:
+            { cw: 0, fin: 0, gap: Set(), open: false, place: 0, slid: 0, sp: 0 }
+        },
+      cons: { on: false, pos: 0 },
+      fan:
+        {
+          behind: false,
+          endAt: -1,
+          from: 0,
+          lst: { cw: 0, num: 0, tps: Set() },
+          note: 0,
+          pos: 0,
+          stay: 0
+        },
+      gearly: false,
+      gfl: false,
+      gre: false,
+      gtook: Set(),
+      gtopic: false,
+      last: 2,
+      late: [],
+      lfirst: 1,
+      lid: 2,
+      log:
+        Map(
+          1 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "B",
+              tps: Set()
+            },
+          2 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "A",
+              tps: Set()
+            }
+        ),
+      mbox: [],
+      movedAt: 0,
+      mv: 1,
+      mvAt: { lid: 1, mv: 1, num: 0 },
+      newConn: true,
+      now: 0,
+      oldTps: Set("A"),
+      own: { on: true, start: 0, tk: { cw: 0, num: 0, tps: Set() }, todo: [] },
+      path: "new",
+      pc: { lid: 1, mv: 1, num: 0 },
+      present: true,
+      rec: { cw: 1, fin: 0, gap: Set(), open: true, place: 0, slid: 1, sp: 0 },
+      rend: 0,
+      req: { on: true, tps: Set("A") },
+      rq: { away: false, flid: 1, from: 0, on: true, tps: Set("A") },
+      saved: { lid: 0, mv: 0 },
+      shown: [],
+      slice: 0,
+      told: Set(),
+      tool: { f: 0, fin: 0, n: 0, rp: 0, start: 0, step: "none", todo: [] },
+      want: Set("A")
+    }
+}
+
+[State 13]
+{
+  b: { away: 1, backup: 1, hours: 0, loss: 1, msg: 2, rss: 1, st: 0, stop: 1 },
+  v:
+    {
+      ans: { lid: 0, mv: 0, on: false, tps: Set() },
+      bk:
+        {
+          last: 0,
+          log: Map(),
+          mvAt: { lid: 1, mv: 1, num: 0 },
+          on: false,
+          rec:
+            { cw: 0, fin: 0, gap: Set(), open: false, place: 0, slid: 0, sp: 0 }
+        },
+      cons: { on: false, pos: 0 },
+      fan:
+        {
+          behind: false,
+          endAt: -1,
+          from: 0,
+          lst: { cw: 0, num: 0, tps: Set() },
+          note: 0,
+          pos: 0,
+          stay: 0
+        },
+      gearly: false,
+      gfl: false,
+      gre: false,
+      gtook: Set(),
+      gtopic: false,
+      last: 2,
+      late: [],
+      lfirst: 1,
+      lid: 2,
+      log:
+        Map(
+          1 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "B",
+              tps: Set()
+            },
+          2 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "A",
+              tps: Set()
+            }
+        ),
+      mbox: [],
+      movedAt: 0,
+      mv: 1,
+      mvAt: { lid: 1, mv: 1, num: 0 },
+      newConn: true,
+      now: 0,
+      oldTps: Set("A"),
+      own: { on: true, start: 0, tk: { cw: 0, num: 0, tps: Set() }, todo: [] },
+      path: "new",
+      pc: { lid: 1, mv: 1, num: 0 },
+      present: true,
+      rec: { cw: 1, fin: 0, gap: Set(), open: true, place: 0, slid: 1, sp: 0 },
+      rend: 0,
+      req: { on: true, tps: Set("A") },
+      rq: { away: false, flid: 0, from: -1, on: false, tps: Set() },
+      saved: { lid: 0, mv: 0 },
+      shown: [],
+      slice: 0,
+      told: Set(),
+      tool: { f: 0, fin: 0, n: 0, rp: 0, start: 0, step: "none", todo: [] },
+      want: Set("A")
+    }
+}
+
+[State 14]
+{
+  b: { away: 1, backup: 1, hours: 0, loss: 1, msg: 2, rss: 1, st: 0, stop: 1 },
+  v:
+    {
+      ans: { lid: 0, mv: 0, on: false, tps: Set() },
+      bk:
+        {
+          last: 0,
+          log: Map(),
+          mvAt: { lid: 1, mv: 1, num: 0 },
+          on: false,
+          rec:
+            { cw: 0, fin: 0, gap: Set(), open: false, place: 0, slid: 0, sp: 0 }
+        },
+      cons: { on: false, pos: 0 },
+      fan:
+        {
+          behind: false,
+          endAt: -1,
+          from: 0,
+          lst: { cw: 0, num: 0, tps: Set() },
+          note: 0,
+          pos: 1,
+          stay: 0
+        },
+      gearly: false,
+      gfl: false,
+      gre: false,
+      gtook: Set(),
+      gtopic: false,
+      last: 2,
+      late: [],
+      lfirst: 1,
+      lid: 2,
+      log:
+        Map(
+          1 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "B",
+              tps: Set()
+            },
+          2 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "A",
+              tps: Set()
+            }
+        ),
+      mbox: [],
+      movedAt: 0,
+      mv: 1,
+      mvAt: { lid: 1, mv: 1, num: 0 },
+      newConn: true,
+      now: 0,
+      oldTps: Set("A"),
+      own: { on: true, start: 0, tk: { cw: 0, num: 0, tps: Set() }, todo: [] },
+      path: "new",
+      pc: { lid: 1, mv: 1, num: 0 },
+      present: true,
+      rec: { cw: 1, fin: 0, gap: Set(), open: true, place: 0, slid: 1, sp: 0 },
+      rend: 0,
+      req: { on: true, tps: Set("A") },
+      rq: { away: false, flid: 0, from: -1, on: false, tps: Set() },
+      saved: { lid: 0, mv: 0 },
+      shown: [],
+      slice: 1,
+      told: Set(),
+      tool: { f: 0, fin: 0, n: 0, rp: 0, start: 0, step: "none", todo: [] },
+      want: Set("A")
+    }
+}
+
+[State 15]
+{
+  b: { away: 1, backup: 1, hours: 0, loss: 1, msg: 2, rss: 1, st: 0, stop: 1 },
+  v:
+    {
+      ans: { lid: 0, mv: 0, on: false, tps: Set() },
+      bk:
+        {
+          last: 0,
+          log: Map(),
+          mvAt: { lid: 1, mv: 1, num: 0 },
+          on: false,
+          rec:
+            { cw: 0, fin: 0, gap: Set(), open: false, place: 0, slid: 0, sp: 0 }
+        },
+      cons: { on: false, pos: 0 },
+      fan:
+        {
+          behind: false,
+          endAt: -1,
+          from: 0,
+          lst: { cw: 0, num: 0, tps: Set() },
+          note: 0,
+          pos: 1,
+          stay: 0
+        },
+      gearly: false,
+      gfl: false,
+      gre: false,
+      gtook: Set(),
+      gtopic: false,
+      last: 2,
+      late: [],
+      lfirst: 1,
+      lid: 2,
+      log:
+        Map(
+          1 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "B",
+              tps: Set()
+            },
+          2 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "A",
+              tps: Set()
+            }
+        ),
+      mbox: [],
+      movedAt: 0,
+      mv: 1,
+      mvAt: { lid: 1, mv: 1, num: 0 },
+      newConn: true,
+      now: 0,
+      oldTps: Set("A"),
+      own: { on: true, start: 0, tk: { cw: 0, num: 0, tps: Set() }, todo: [] },
+      path: "new",
+      pc: { lid: 1, mv: 1, num: 0 },
+      present: true,
+      rec: { cw: 1, fin: 0, gap: Set(), open: true, place: 0, slid: 1, sp: 0 },
+      rend: 0,
+      req: { on: true, tps: Set("A") },
+      rq: { away: false, flid: 1, from: 0, on: true, tps: Set("A") },
+      saved: { lid: 0, mv: 0 },
+      shown: [],
+      slice: 1,
+      told: Set(),
+      tool: { f: 0, fin: 0, n: 0, rp: 0, start: 0, step: "none", todo: [] },
+      want: Set("A")
+    }
+}
+
+[State 16]
+{
+  b: { away: 1, backup: 1, hours: 0, loss: 1, msg: 3, rss: 1, st: 0, stop: 1 },
+  v:
+    {
+      ans: { lid: 0, mv: 0, on: false, tps: Set() },
+      bk:
+        {
+          last: 0,
+          log: Map(),
+          mvAt: { lid: 1, mv: 1, num: 0 },
+          on: false,
+          rec:
+            { cw: 0, fin: 0, gap: Set(), open: false, place: 0, slid: 0, sp: 0 }
+        },
+      cons: { on: false, pos: 0 },
+      fan:
+        {
+          behind: false,
+          endAt: -1,
+          from: 0,
+          lst: { cw: 0, num: 0, tps: Set() },
+          note: 0,
+          pos: 1,
+          stay: 0
+        },
+      gearly: false,
+      gfl: false,
+      gre: false,
+      gtook: Set(),
+      gtopic: false,
+      last: 3,
+      late: [],
+      lfirst: 1,
+      lid: 2,
+      log:
+        Map(
+          1 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "B",
+              tps: Set()
+            },
+          2 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "A",
+              tps: Set()
+            },
+          3 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "A",
+              tps: Set()
+            }
+        ),
+      mbox: [],
+      movedAt: 0,
+      mv: 1,
+      mvAt: { lid: 1, mv: 1, num: 0 },
+      newConn: true,
+      now: 0,
+      oldTps: Set("A"),
+      own: { on: true, start: 0, tk: { cw: 0, num: 0, tps: Set() }, todo: [] },
+      path: "new",
+      pc: { lid: 1, mv: 1, num: 0 },
+      present: true,
+      rec: { cw: 1, fin: 0, gap: Set(), open: true, place: 0, slid: 1, sp: 0 },
+      rend: 0,
+      req: { on: true, tps: Set("A") },
+      rq: { away: false, flid: 1, from: 0, on: true, tps: Set("A") },
+      saved: { lid: 0, mv: 0 },
+      shown: [],
+      slice: 1,
+      told: Set(),
+      tool: { f: 0, fin: 0, n: 0, rp: 0, start: 0, step: "none", todo: [] },
+      want: Set("A")
+    }
+}
+
+[State 17]
+{
+  b: { away: 1, backup: 1, hours: 0, loss: 1, msg: 3, rss: 1, st: 0, stop: 1 },
+  v:
+    {
+      ans: { lid: 0, mv: 0, on: false, tps: Set() },
+      bk:
+        {
+          last: 0,
+          log: Map(),
+          mvAt: { lid: 1, mv: 1, num: 0 },
+          on: false,
+          rec:
+            { cw: 0, fin: 0, gap: Set(), open: false, place: 0, slid: 0, sp: 0 }
+        },
+      cons: { on: false, pos: 0 },
+      fan:
+        {
+          behind: false,
+          endAt: -1,
+          from: 0,
+          lst: { cw: 0, num: 0, tps: Set() },
+          note: 0,
+          pos: 2,
+          stay: 0
+        },
+      gearly: false,
+      gfl: false,
+      gre: false,
+      gtook: Set(),
+      gtopic: false,
+      last: 3,
+      late: [],
+      lfirst: 1,
+      lid: 2,
+      log:
+        Map(
+          1 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "B",
+              tps: Set()
+            },
+          2 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "A",
+              tps: Set()
+            },
+          3 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "A",
+              tps: Set()
+            }
+        ),
+      mbox: [],
+      movedAt: 0,
+      mv: 1,
+      mvAt: { lid: 1, mv: 1, num: 0 },
+      newConn: true,
+      now: 0,
+      oldTps: Set("A"),
+      own: { on: true, start: 0, tk: { cw: 0, num: 0, tps: Set() }, todo: [] },
+      path: "new",
+      pc: { lid: 1, mv: 1, num: 0 },
+      present: true,
+      rec: { cw: 1, fin: 0, gap: Set(), open: true, place: 0, slid: 1, sp: 0 },
+      rend: 0,
+      req: { on: true, tps: Set("A") },
+      rq: { away: false, flid: 1, from: 0, on: true, tps: Set("A") },
+      saved: { lid: 0, mv: 0 },
+      shown: [],
+      slice: 2,
+      told: Set(),
+      tool: { f: 0, fin: 0, n: 0, rp: 0, start: 0, step: "none", todo: [] },
+      want: Set("A")
+    }
+}
+
+[State 18]
+{
+  b: { away: 1, backup: 1, hours: 0, loss: 1, msg: 3, rss: 1, st: 0, stop: 1 },
+  v:
+    {
+      ans: { lid: 0, mv: 0, on: false, tps: Set() },
+      bk:
+        {
+          last: 0,
+          log: Map(),
+          mvAt: { lid: 1, mv: 1, num: 0 },
+          on: false,
+          rec:
+            { cw: 0, fin: 0, gap: Set(), open: false, place: 0, slid: 0, sp: 0 }
+        },
+      cons: { on: false, pos: 0 },
+      fan:
+        {
+          behind: false,
+          endAt: -1,
+          from: 0,
+          lst: { cw: 0, num: 0, tps: Set() },
+          note: 0,
+          pos: 3,
+          stay: 0
+        },
+      gearly: false,
+      gfl: false,
+      gre: false,
+      gtook: Set(),
+      gtopic: false,
+      last: 3,
+      late: [],
+      lfirst: 1,
+      lid: 2,
+      log:
+        Map(
+          1 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "B",
+              tps: Set()
+            },
+          2 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "A",
+              tps: Set()
+            },
+          3 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "A",
+              tps: Set()
+            }
+        ),
+      mbox: [],
+      movedAt: 0,
+      mv: 1,
+      mvAt: { lid: 1, mv: 1, num: 0 },
+      newConn: true,
+      now: 0,
+      oldTps: Set("A"),
+      own: { on: true, start: 0, tk: { cw: 0, num: 0, tps: Set() }, todo: [] },
+      path: "new",
+      pc: { lid: 1, mv: 1, num: 0 },
+      present: true,
+      rec: { cw: 1, fin: 0, gap: Set(), open: true, place: 0, slid: 1, sp: 0 },
+      rend: 0,
+      req: { on: true, tps: Set("A") },
+      rq: { away: false, flid: 1, from: 0, on: true, tps: Set("A") },
+      saved: { lid: 0, mv: 0 },
+      shown: [],
+      slice: 3,
+      told: Set(),
+      tool: { f: 0, fin: 0, n: 0, rp: 0, start: 0, step: "none", todo: [] },
+      want: Set("A")
+    }
+}
+
+[State 19]
+{
+  b: { away: 1, backup: 1, hours: 0, loss: 1, msg: 3, rss: 1, st: 0, stop: 1 },
+  v:
+    {
+      ans: { lid: 2, mv: 1, on: true, tps: Set() },
+      bk:
+        {
+          last: 0,
+          log: Map(),
+          mvAt: { lid: 1, mv: 1, num: 0 },
+          on: false,
+          rec:
+            { cw: 0, fin: 0, gap: Set(), open: false, place: 0, slid: 0, sp: 0 }
+        },
+      cons: { on: false, pos: 0 },
+      fan:
+        {
+          behind: false,
+          endAt: -1,
+          from: 0,
+          lst: { cw: 0, num: 0, tps: Set() },
+          note: 0,
+          pos: 3,
+          stay: 0
+        },
+      gearly: false,
+      gfl: true,
+      gre: false,
+      gtook: Set(),
+      gtopic: false,
+      last: 4,
+      late: [],
+      lfirst: 1,
+      lid: 2,
+      log:
+        Map(
+          1 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "B",
+              tps: Set()
+            },
+          2 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "A",
+              tps: Set()
+            },
+          3 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "A",
+              tps: Set()
+            },
+          4 ->
+            {
+              cw: 1,
+              el: 2,
+              flid: 1,
+              from: 0,
+              gb: false,
+              gone: false,
+              kind: "list",
+              lt: -1,
+              t: 0,
+              tp: "",
+              tps: Set("A")
+            }
+        ),
+      mbox: [],
+      movedAt: 0,
+      mv: 1,
+      mvAt: { lid: 1, mv: 1, num: 0 },
+      newConn: true,
+      now: 0,
+      oldTps: Set("A"),
+      own: { on: true, start: 0, tk: { cw: 0, num: 0, tps: Set() }, todo: [] },
+      path: "new",
+      pc: { lid: 1, mv: 1, num: 0 },
+      present: true,
+      rec: { cw: 1, fin: 0, gap: Set(), open: true, place: 0, slid: 1, sp: 0 },
+      rend: 0,
+      req: { on: false, tps: Set("A") },
+      rq: { away: false, flid: 0, from: -1, on: false, tps: Set() },
+      saved: { lid: 0, mv: 0 },
+      shown: [],
+      slice: 3,
+      told: Set(),
+      tool: { f: 0, fin: 0, n: 0, rp: 0, start: 0, step: "none", todo: [] },
+      want: Set("A")
+    }
+}
+
+[State 20]
+{
+  b: { away: 1, backup: 1, hours: 0, loss: 1, msg: 3, rss: 1, st: 0, stop: 1 },
+  v:
+    {
+      ans: { lid: 2, mv: 1, on: true, tps: Set() },
+      bk:
+        {
+          last: 0,
+          log: Map(),
+          mvAt: { lid: 1, mv: 1, num: 0 },
+          on: false,
+          rec:
+            { cw: 0, fin: 0, gap: Set(), open: false, place: 0, slid: 0, sp: 0 }
+        },
+      cons: { on: false, pos: 0 },
+      fan:
+        {
+          behind: false,
+          endAt: -1,
+          from: 0,
+          lst: { cw: 0, num: 0, tps: Set() },
+          note: 0,
+          pos: 3,
+          stay: 0
+        },
+      gearly: false,
+      gfl: true,
+      gre: false,
+      gtook: Set(),
+      gtopic: false,
+      last: 4,
+      late: [],
+      lfirst: 1,
+      lid: 2,
+      log:
+        Map(
+          1 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "B",
+              tps: Set()
+            },
+          2 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "A",
+              tps: Set()
+            },
+          3 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "A",
+              tps: Set()
+            },
+          4 ->
+            {
+              cw: 1,
+              el: 2,
+              flid: 1,
+              from: 0,
+              gb: false,
+              gone: false,
+              kind: "list",
+              lt: -1,
+              t: 0,
+              tp: "",
+              tps: Set("A")
+            }
+        ),
+      mbox: [],
+      movedAt: 0,
+      mv: 1,
+      mvAt: { lid: 1, mv: 1, num: 0 },
+      newConn: true,
+      now: 0,
+      oldTps: Set("A"),
+      own: { on: true, start: 0, tk: { cw: 0, num: 0, tps: Set() }, todo: [] },
+      path: "new",
+      pc: { lid: 1, mv: 1, num: 0 },
+      present: true,
+      rec: { cw: 1, fin: 0, gap: Set(), open: false, place: 0, slid: 1, sp: 0 },
+      rend: 0,
+      req: { on: false, tps: Set("A") },
+      rq: { away: false, flid: 0, from: -1, on: false, tps: Set() },
+      saved: { lid: 0, mv: 0 },
+      shown: [],
+      slice: 3,
+      told: Set(),
+      tool: { f: 0, fin: 0, n: 0, rp: 0, start: 0, step: "none", todo: [] },
+      want: Set("A")
+    }
+}
+
+[State 21]
+{
+  b: { away: 1, backup: 1, hours: 0, loss: 1, msg: 3, rss: 1, st: 0, stop: 1 },
+  v:
+    {
+      ans: { lid: 2, mv: 1, on: false, tps: Set() },
+      bk:
+        {
+          last: 0,
+          log: Map(),
+          mvAt: { lid: 1, mv: 1, num: 0 },
+          on: false,
+          rec:
+            { cw: 0, fin: 0, gap: Set(), open: false, place: 0, slid: 0, sp: 0 }
+        },
+      cons: { on: false, pos: 0 },
+      fan:
+        {
+          behind: false,
+          endAt: -1,
+          from: 0,
+          lst: { cw: 0, num: 0, tps: Set() },
+          note: 0,
+          pos: 3,
+          stay: 0
+        },
+      gearly: false,
+      gfl: true,
+      gre: false,
+      gtook: Set(),
+      gtopic: false,
+      last: 4,
+      late: [],
+      lfirst: 1,
+      lid: 2,
+      log:
+        Map(
+          1 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "B",
+              tps: Set()
+            },
+          2 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "A",
+              tps: Set()
+            },
+          3 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "A",
+              tps: Set()
+            },
+          4 ->
+            {
+              cw: 1,
+              el: 2,
+              flid: 1,
+              from: 0,
+              gb: false,
+              gone: false,
+              kind: "list",
+              lt: -1,
+              t: 0,
+              tp: "",
+              tps: Set("A")
+            }
+        ),
+      mbox: [],
+      movedAt: 0,
+      mv: 1,
+      mvAt: { lid: 1, mv: 1, num: 0 },
+      newConn: true,
+      now: 0,
+      oldTps: Set("A"),
+      own: { on: true, start: 0, tk: { cw: 0, num: 0, tps: Set() }, todo: [] },
+      path: "new",
+      pc: { lid: 1, mv: 1, num: 0 },
+      present: true,
+      rec: { cw: 1, fin: 0, gap: Set(), open: false, place: 0, slid: 1, sp: 0 },
+      rend: 0,
+      req: { on: false, tps: Set("A") },
+      rq: { away: false, flid: 0, from: -1, on: false, tps: Set() },
+      saved: { lid: 2, mv: 1 },
+      shown: [],
+      slice: 3,
+      told: Set(),
+      tool: { f: 0, fin: 0, n: 0, rp: 0, start: 0, step: "none", todo: [] },
+      want: Set("A")
+    }
+}
+
+[State 22]
+{
+  b: { away: 1, backup: 1, hours: 0, loss: 1, msg: 3, rss: 1, st: 1, stop: 1 },
+  v:
+    {
+      ans: { lid: 2, mv: 1, on: false, tps: Set() },
+      bk:
+        {
+          last: 0,
+          log: Map(),
+          mvAt: { lid: 1, mv: 1, num: 0 },
+          on: false,
+          rec:
+            { cw: 0, fin: 0, gap: Set(), open: false, place: 0, slid: 0, sp: 0 }
+        },
+      cons: { on: false, pos: 0 },
+      fan:
+        {
+          behind: false,
+          endAt: -1,
+          from: 0,
+          lst: { cw: 0, num: 0, tps: Set() },
+          note: 0,
+          pos: 3,
+          stay: 0
+        },
+      gearly: false,
+      gfl: true,
+      gre: false,
+      gtook: Set(),
+      gtopic: false,
+      last: 4,
+      late: [],
+      lfirst: 1,
+      lid: 2,
+      log:
+        Map(
+          1 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "B",
+              tps: Set()
+            },
+          2 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "A",
+              tps: Set()
+            },
+          3 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "A",
+              tps: Set()
+            },
+          4 ->
+            {
+              cw: 1,
+              el: 2,
+              flid: 1,
+              from: 0,
+              gb: false,
+              gone: false,
+              kind: "list",
+              lt: -1,
+              t: 0,
+              tp: "",
+              tps: Set("A")
+            }
+        ),
+      mbox: [],
+      movedAt: 0,
+      mv: 1,
+      mvAt: { lid: 1, mv: 1, num: 0 },
+      newConn: true,
+      now: 0,
+      oldTps: Set("A"),
+      own: { on: true, start: 0, tk: { cw: 0, num: 0, tps: Set() }, todo: [] },
+      path: "new",
+      pc: { lid: 1, mv: 1, num: 0 },
+      present: true,
+      rec: { cw: 1, fin: 0, gap: Set(), open: false, place: 0, slid: 1, sp: 0 },
+      rend: 0,
+      req: { on: true, tps: Set("A", "B") },
+      rq: { away: false, flid: 0, from: -1, on: false, tps: Set() },
+      saved: { lid: 2, mv: 1 },
+      shown: [],
+      slice: 3,
+      told: Set(),
+      tool: { f: 0, fin: 0, n: 0, rp: 0, start: 0, step: "none", todo: [] },
+      want: Set("A", "B")
+    }
+}
+
+[State 23]
+{
+  b: { away: 1, backup: 1, hours: 0, loss: 1, msg: 3, rss: 1, st: 1, stop: 1 },
+  v:
+    {
+      ans: { lid: 2, mv: 1, on: false, tps: Set() },
+      bk:
+        {
+          last: 0,
+          log: Map(),
+          mvAt: { lid: 1, mv: 1, num: 0 },
+          on: false,
+          rec:
+            { cw: 0, fin: 0, gap: Set(), open: false, place: 0, slid: 0, sp: 0 }
+        },
+      cons: { on: false, pos: 0 },
+      fan:
+        {
+          behind: false,
+          endAt: -1,
+          from: 0,
+          lst: { cw: 0, num: 0, tps: Set() },
+          note: 0,
+          pos: 3,
+          stay: 0
+        },
+      gearly: false,
+      gfl: true,
+      gre: false,
+      gtook: Set(),
+      gtopic: false,
+      last: 4,
+      late: [],
+      lfirst: 1,
+      lid: 2,
+      log:
+        Map(
+          1 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "B",
+              tps: Set()
+            },
+          2 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "A",
+              tps: Set()
+            },
+          3 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "A",
+              tps: Set()
+            },
+          4 ->
+            {
+              cw: 1,
+              el: 2,
+              flid: 1,
+              from: 0,
+              gb: false,
+              gone: false,
+              kind: "list",
+              lt: -1,
+              t: 0,
+              tp: "",
+              tps: Set("A")
+            }
+        ),
+      mbox: [],
+      movedAt: 0,
+      mv: 1,
+      mvAt: { lid: 1, mv: 1, num: 0 },
+      newConn: true,
+      now: 0,
+      oldTps: Set("A"),
+      own: { on: true, start: 0, tk: { cw: 0, num: 0, tps: Set() }, todo: [] },
+      path: "new",
+      pc: { lid: 1, mv: 1, num: 0 },
+      present: true,
+      rec: { cw: 1, fin: 0, gap: Set(), open: false, place: 0, slid: 1, sp: 0 },
+      rend: 0,
+      req: { on: true, tps: Set("A", "B") },
+      rq: { away: false, flid: 1, from: 0, on: true, tps: Set("A", "B") },
+      saved: { lid: 2, mv: 1 },
+      shown: [],
+      slice: 3,
+      told: Set(),
+      tool: { f: 0, fin: 0, n: 0, rp: 0, start: 0, step: "none", todo: [] },
+      want: Set("A", "B")
+    }
+}
+
+[State 24]
+{
+  b: { away: 1, backup: 1, hours: 0, loss: 1, msg: 3, rss: 1, st: 1, stop: 1 },
+  v:
+    {
+      ans: { lid: 2, mv: 1, on: true, tps: Set() },
+      bk:
+        {
+          last: 0,
+          log: Map(),
+          mvAt: { lid: 1, mv: 1, num: 0 },
+          on: false,
+          rec:
+            { cw: 0, fin: 0, gap: Set(), open: false, place: 0, slid: 0, sp: 0 }
+        },
+      cons: { on: false, pos: 0 },
+      fan:
+        {
+          behind: false,
+          endAt: -1,
+          from: 0,
+          lst: { cw: 0, num: 0, tps: Set() },
+          note: 0,
+          pos: 3,
+          stay: 0
+        },
+      gearly: false,
+      gfl: true,
+      gre: false,
+      gtook: Set(),
+      gtopic: false,
+      last: 5,
+      late: [],
+      lfirst: 1,
+      lid: 2,
+      log:
+        Map(
+          1 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "B",
+              tps: Set()
+            },
+          2 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "A",
+              tps: Set()
+            },
+          3 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "A",
+              tps: Set()
+            },
+          4 ->
+            {
+              cw: 1,
+              el: 2,
+              flid: 1,
+              from: 0,
+              gb: false,
+              gone: true,
+              kind: "list",
+              lt: -1,
+              t: 0,
+              tp: "",
+              tps: Set("A")
+            },
+          5 ->
+            {
+              cw: 1,
+              el: 2,
+              flid: 1,
+              from: 0,
+              gb: false,
+              gone: false,
+              kind: "list",
+              lt: -1,
+              t: 0,
+              tp: "",
+              tps: Set("A", "B")
+            }
+        ),
+      mbox: [],
+      movedAt: 0,
+      mv: 1,
+      mvAt: { lid: 1, mv: 1, num: 0 },
+      newConn: true,
+      now: 0,
+      oldTps: Set("A"),
+      own: { on: true, start: 0, tk: { cw: 0, num: 0, tps: Set() }, todo: [] },
+      path: "new",
+      pc: { lid: 1, mv: 1, num: 0 },
+      present: true,
+      rec: { cw: 1, fin: 0, gap: Set(), open: false, place: 0, slid: 1, sp: 0 },
+      rend: 0,
+      req: { on: false, tps: Set("A", "B") },
+      rq: { away: false, flid: 0, from: -1, on: false, tps: Set() },
+      saved: { lid: 2, mv: 1 },
+      shown: [],
+      slice: 3,
+      told: Set(),
+      tool: { f: 0, fin: 0, n: 0, rp: 0, start: 0, step: "none", todo: [] },
+      want: Set("A", "B")
+    }
+}
+
+[State 25]
+{
+  b: { away: 1, backup: 1, hours: 0, loss: 1, msg: 3, rss: 1, st: 2, stop: 1 },
+  v:
+    {
+      ans: { lid: 2, mv: 1, on: true, tps: Set() },
+      bk:
+        {
+          last: 0,
+          log: Map(),
+          mvAt: { lid: 1, mv: 1, num: 0 },
+          on: false,
+          rec:
+            { cw: 0, fin: 0, gap: Set(), open: false, place: 0, slid: 0, sp: 0 }
+        },
+      cons: { on: false, pos: 0 },
+      fan:
+        {
+          behind: false,
+          endAt: -1,
+          from: 0,
+          lst: { cw: 0, num: 0, tps: Set() },
+          note: 0,
+          pos: 3,
+          stay: 0
+        },
+      gearly: false,
+      gfl: true,
+      gre: false,
+      gtook: Set(),
+      gtopic: false,
+      last: 5,
+      late: [],
+      lfirst: 1,
+      lid: 2,
+      log:
+        Map(
+          1 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "B",
+              tps: Set()
+            },
+          2 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "A",
+              tps: Set()
+            },
+          3 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "A",
+              tps: Set()
+            },
+          4 ->
+            {
+              cw: 1,
+              el: 2,
+              flid: 1,
+              from: 0,
+              gb: false,
+              gone: true,
+              kind: "list",
+              lt: -1,
+              t: 0,
+              tp: "",
+              tps: Set("A")
+            },
+          5 ->
+            {
+              cw: 1,
+              el: 2,
+              flid: 1,
+              from: 0,
+              gb: false,
+              gone: false,
+              kind: "list",
+              lt: -1,
+              t: 0,
+              tp: "",
+              tps: Set("A", "B")
+            }
+        ),
+      mbox: [],
+      movedAt: 0,
+      mv: 1,
+      mvAt: { lid: 1, mv: 1, num: 0 },
+      newConn: true,
+      now: 0,
+      oldTps: Set("A"),
+      own: { on: true, start: 0, tk: { cw: 0, num: 0, tps: Set() }, todo: [] },
+      path: "new",
+      pc: { lid: 1, mv: 1, num: 0 },
+      present: true,
+      rec: { cw: 1, fin: 0, gap: Set(), open: false, place: 0, slid: 1, sp: 0 },
+      rend: 0,
+      req: { on: true, tps: Set("A") },
+      rq: { away: false, flid: 0, from: -1, on: false, tps: Set() },
+      saved: { lid: 2, mv: 1 },
+      shown: [],
+      slice: 3,
+      told: Set(),
+      tool: { f: 0, fin: 0, n: 0, rp: 0, start: 0, step: "none", todo: [] },
+      want: Set("A")
+    }
+}
+
+[State 26]
+{
+  b: { away: 1, backup: 1, hours: 0, loss: 1, msg: 3, rss: 1, st: 2, stop: 1 },
+  v:
+    {
+      ans: { lid: 2, mv: 1, on: true, tps: Set() },
+      bk:
+        {
+          last: 0,
+          log: Map(),
+          mvAt: { lid: 1, mv: 1, num: 0 },
+          on: false,
+          rec:
+            { cw: 0, fin: 0, gap: Set(), open: false, place: 0, slid: 0, sp: 0 }
+        },
+      cons: { on: false, pos: 0 },
+      fan:
+        {
+          behind: false,
+          endAt: -1,
+          from: 0,
+          lst: { cw: 0, num: 0, tps: Set() },
+          note: 0,
+          pos: 4,
+          stay: 0
+        },
+      gearly: false,
+      gfl: true,
+      gre: false,
+      gtook: Set(),
+      gtopic: false,
+      last: 5,
+      late: [],
+      lfirst: 1,
+      lid: 2,
+      log:
+        Map(
+          1 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "B",
+              tps: Set()
+            },
+          2 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "A",
+              tps: Set()
+            },
+          3 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "A",
+              tps: Set()
+            },
+          4 ->
+            {
+              cw: 1,
+              el: 2,
+              flid: 1,
+              from: 0,
+              gb: false,
+              gone: true,
+              kind: "list",
+              lt: -1,
+              t: 0,
+              tp: "",
+              tps: Set("A")
+            },
+          5 ->
+            {
+              cw: 1,
+              el: 2,
+              flid: 1,
+              from: 0,
+              gb: false,
+              gone: false,
+              kind: "list",
+              lt: -1,
+              t: 0,
+              tp: "",
+              tps: Set("A", "B")
+            }
+        ),
+      mbox: [],
+      movedAt: 0,
+      mv: 1,
+      mvAt: { lid: 1, mv: 1, num: 0 },
+      newConn: true,
+      now: 0,
+      oldTps: Set("A"),
+      own: { on: true, start: 0, tk: { cw: 0, num: 0, tps: Set() }, todo: [] },
+      path: "new",
+      pc: { lid: 1, mv: 1, num: 0 },
+      present: true,
+      rec: { cw: 1, fin: 0, gap: Set(), open: false, place: 0, slid: 1, sp: 0 },
+      rend: 0,
+      req: { on: true, tps: Set("A") },
+      rq: { away: false, flid: 0, from: -1, on: false, tps: Set() },
+      saved: { lid: 2, mv: 1 },
+      shown: [],
+      slice: 4,
+      told: Set(),
+      tool: { f: 0, fin: 0, n: 0, rp: 0, start: 0, step: "none", todo: [] },
+      want: Set("A")
+    }
+}
+
+[State 27]
+{
+  b: { away: 1, backup: 1, hours: 0, loss: 1, msg: 3, rss: 1, st: 2, stop: 1 },
+  v:
+    {
+      ans: { lid: 2, mv: 1, on: false, tps: Set() },
+      bk:
+        {
+          last: 0,
+          log: Map(),
+          mvAt: { lid: 1, mv: 1, num: 0 },
+          on: false,
+          rec:
+            { cw: 0, fin: 0, gap: Set(), open: false, place: 0, slid: 0, sp: 0 }
+        },
+      cons: { on: false, pos: 0 },
+      fan:
+        {
+          behind: false,
+          endAt: -1,
+          from: 0,
+          lst: { cw: 0, num: 0, tps: Set() },
+          note: 0,
+          pos: 4,
+          stay: 0
+        },
+      gearly: false,
+      gfl: true,
+      gre: false,
+      gtook: Set(),
+      gtopic: false,
+      last: 5,
+      late: [],
+      lfirst: 1,
+      lid: 2,
+      log:
+        Map(
+          1 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "B",
+              tps: Set()
+            },
+          2 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "A",
+              tps: Set()
+            },
+          3 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "A",
+              tps: Set()
+            },
+          4 ->
+            {
+              cw: 1,
+              el: 2,
+              flid: 1,
+              from: 0,
+              gb: false,
+              gone: true,
+              kind: "list",
+              lt: -1,
+              t: 0,
+              tp: "",
+              tps: Set("A")
+            },
+          5 ->
+            {
+              cw: 1,
+              el: 2,
+              flid: 1,
+              from: 0,
+              gb: false,
+              gone: false,
+              kind: "list",
+              lt: -1,
+              t: 0,
+              tp: "",
+              tps: Set("A", "B")
+            }
+        ),
+      mbox: [],
+      movedAt: 0,
+      mv: 1,
+      mvAt: { lid: 1, mv: 1, num: 0 },
+      newConn: true,
+      now: 0,
+      oldTps: Set("A"),
+      own: { on: true, start: 0, tk: { cw: 0, num: 0, tps: Set() }, todo: [] },
+      path: "new",
+      pc: { lid: 1, mv: 1, num: 0 },
+      present: true,
+      rec: { cw: 1, fin: 0, gap: Set(), open: false, place: 0, slid: 1, sp: 0 },
+      rend: 0,
+      req: { on: true, tps: Set("A") },
+      rq: { away: false, flid: 0, from: -1, on: false, tps: Set() },
+      saved: { lid: 2, mv: 1 },
+      shown: [],
+      slice: 4,
+      told: Set(),
+      tool: { f: 0, fin: 0, n: 0, rp: 0, start: 0, step: "none", todo: [] },
+      want: Set("A")
+    }
+}
+
+[State 28]
+{
+  b: { away: 1, backup: 1, hours: 0, loss: 1, msg: 3, rss: 1, st: 2, stop: 1 },
+  v:
+    {
+      ans: { lid: 2, mv: 1, on: false, tps: Set() },
+      bk:
+        {
+          last: 0,
+          log: Map(),
+          mvAt: { lid: 1, mv: 1, num: 0 },
+          on: false,
+          rec:
+            { cw: 0, fin: 0, gap: Set(), open: false, place: 0, slid: 0, sp: 0 }
+        },
+      cons: { on: false, pos: 0 },
+      fan:
+        {
+          behind: false,
+          endAt: -1,
+          from: 0,
+          lst: { cw: 0, num: 0, tps: Set() },
+          note: 0,
+          pos: 4,
+          stay: 0
+        },
+      gearly: false,
+      gfl: true,
+      gre: false,
+      gtook: Set(),
+      gtopic: false,
+      last: 5,
+      late: [],
+      lfirst: 1,
+      lid: 2,
+      log:
+        Map(
+          1 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "B",
+              tps: Set()
+            },
+          2 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "A",
+              tps: Set()
+            },
+          3 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "A",
+              tps: Set()
+            },
+          4 ->
+            {
+              cw: 1,
+              el: 2,
+              flid: 1,
+              from: 0,
+              gb: false,
+              gone: true,
+              kind: "list",
+              lt: -1,
+              t: 0,
+              tp: "",
+              tps: Set("A")
+            },
+          5 ->
+            {
+              cw: 1,
+              el: 2,
+              flid: 1,
+              from: 0,
+              gb: false,
+              gone: false,
+              kind: "list",
+              lt: -1,
+              t: 0,
+              tp: "",
+              tps: Set("A", "B")
+            }
+        ),
+      mbox: [],
+      movedAt: 0,
+      mv: 1,
+      mvAt: { lid: 1, mv: 1, num: 0 },
+      newConn: true,
+      now: 0,
+      oldTps: Set("A"),
+      own:
+        {
+          on: true,
+          start: 0,
+          tk: { cw: 1, num: 5, tps: Set("A", "B") },
+          todo: ["mark", "note"]
+        },
+      path: "new",
+      pc: { lid: 1, mv: 1, num: 0 },
+      present: true,
+      rec: { cw: 1, fin: 0, gap: Set(), open: false, place: 0, slid: 1, sp: 0 },
+      rend: 0,
+      req: { on: true, tps: Set("A") },
+      rq: { away: false, flid: 0, from: -1, on: false, tps: Set() },
+      saved: { lid: 2, mv: 1 },
+      shown: [],
+      slice: 5,
+      told: Set(),
+      tool: { f: 0, fin: 0, n: 0, rp: 0, start: 0, step: "none", todo: [] },
+      want: Set("A")
+    }
+}
+
+[State 29]
+{
+  b: { away: 1, backup: 1, hours: 0, loss: 1, msg: 3, rss: 1, st: 2, stop: 1 },
+  v:
+    {
+      ans: { lid: 2, mv: 1, on: false, tps: Set() },
+      bk:
+        {
+          last: 0,
+          log: Map(),
+          mvAt: { lid: 1, mv: 1, num: 0 },
+          on: false,
+          rec:
+            { cw: 0, fin: 0, gap: Set(), open: false, place: 0, slid: 0, sp: 0 }
+        },
+      cons: { on: false, pos: 0 },
+      fan:
+        {
+          behind: true,
+          endAt: -1,
+          from: 0,
+          lst: { cw: 1, num: 5, tps: Set("A", "B") },
+          note: 0,
+          pos: 0,
+          stay: 1
+        },
+      gearly: false,
+      gfl: true,
+      gre: false,
+      gtook: Set(1),
+      gtopic: false,
+      last: 5,
+      late: [],
+      lfirst: 1,
+      lid: 2,
+      log:
+        Map(
+          1 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "B",
+              tps: Set()
+            },
+          2 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "A",
+              tps: Set()
+            },
+          3 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "A",
+              tps: Set()
+            },
+          4 ->
+            {
+              cw: 1,
+              el: 2,
+              flid: 1,
+              from: 0,
+              gb: false,
+              gone: true,
+              kind: "list",
+              lt: -1,
+              t: 0,
+              tp: "",
+              tps: Set("A")
+            },
+          5 ->
+            {
+              cw: 1,
+              el: 2,
+              flid: 1,
+              from: 0,
+              gb: false,
+              gone: false,
+              kind: "list",
+              lt: -1,
+              t: 0,
+              tp: "",
+              tps: Set("A", "B")
+            }
+        ),
+      mbox: [],
+      movedAt: 0,
+      mv: 1,
+      mvAt: { lid: 1, mv: 1, num: 0 },
+      newConn: true,
+      now: 0,
+      oldTps: Set("A"),
+      own:
+        {
+          on: true,
+          start: 0,
+          tk: { cw: 1, num: 5, tps: Set("A", "B") },
+          todo: ["note"]
+        },
+      path: "new",
+      pc: { lid: 1, mv: 1, num: 0 },
+      present: true,
+      rec: { cw: 1, fin: 0, gap: Set(), open: false, place: 0, slid: 1, sp: 0 },
+      rend: 0,
+      req: { on: true, tps: Set("A") },
+      rq: { away: false, flid: 0, from: -1, on: false, tps: Set() },
+      saved: { lid: 2, mv: 1 },
+      shown: [],
+      slice: 5,
+      told: Set(),
+      tool: { f: 0, fin: 0, n: 0, rp: 0, start: 0, step: "none", todo: [] },
+      want: Set("A")
+    }
+}
+
+[State 30]
+{
+  b: { away: 1, backup: 1, hours: 0, loss: 1, msg: 3, rss: 1, st: 2, stop: 1 },
+  v:
+    {
+      ans: { lid: 2, mv: 1, on: false, tps: Set() },
+      bk:
+        {
+          last: 0,
+          log: Map(),
+          mvAt: { lid: 1, mv: 1, num: 0 },
+          on: false,
+          rec:
+            { cw: 0, fin: 0, gap: Set(), open: false, place: 0, slid: 0, sp: 0 }
+        },
+      cons: { on: false, pos: 0 },
+      fan:
+        {
+          behind: true,
+          endAt: -1,
+          from: 0,
+          lst: { cw: 1, num: 5, tps: Set("A", "B") },
+          note: 1,
+          pos: 0,
+          stay: 1
+        },
+      gearly: false,
+      gfl: true,
+      gre: false,
+      gtook: Set(1),
+      gtopic: false,
+      last: 5,
+      late: [],
+      lfirst: 1,
+      lid: 2,
+      log:
+        Map(
+          1 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "B",
+              tps: Set()
+            },
+          2 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "A",
+              tps: Set()
+            },
+          3 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "A",
+              tps: Set()
+            },
+          4 ->
+            {
+              cw: 1,
+              el: 2,
+              flid: 1,
+              from: 0,
+              gb: false,
+              gone: true,
+              kind: "list",
+              lt: -1,
+              t: 0,
+              tp: "",
+              tps: Set("A")
+            },
+          5 ->
+            {
+              cw: 1,
+              el: 2,
+              flid: 1,
+              from: 0,
+              gb: false,
+              gone: false,
+              kind: "list",
+              lt: -1,
+              t: 0,
+              tp: "",
+              tps: Set("A", "B")
+            }
+        ),
+      mbox: [],
+      movedAt: 0,
+      mv: 1,
+      mvAt: { lid: 1, mv: 1, num: 0 },
+      newConn: true,
+      now: 0,
+      oldTps: Set("A"),
+      own:
+        {
+          on: true,
+          start: 0,
+          tk: { cw: 1, num: 5, tps: Set("A", "B") },
+          todo: []
+        },
+      path: "new",
+      pc: { lid: 1, mv: 1, num: 0 },
+      present: true,
+      rec: { cw: 1, fin: 0, gap: Set(), open: false, place: 0, slid: 1, sp: 0 },
+      rend: 0,
+      req: { on: true, tps: Set("A") },
+      rq: { away: false, flid: 0, from: -1, on: false, tps: Set() },
+      saved: { lid: 2, mv: 1 },
+      shown: [],
+      slice: 5,
+      told: Set(),
+      tool: { f: 0, fin: 0, n: 0, rp: 0, start: 0, step: "none", todo: [] },
+      want: Set("A")
+    }
+}
+
+[State 31]
+{
+  b: { away: 1, backup: 1, hours: 0, loss: 1, msg: 3, rss: 1, st: 2, stop: 1 },
+  v:
+    {
+      ans: { lid: 2, mv: 1, on: false, tps: Set() },
+      bk:
+        {
+          last: 0,
+          log: Map(),
+          mvAt: { lid: 1, mv: 1, num: 0 },
+          on: false,
+          rec:
+            { cw: 0, fin: 0, gap: Set(), open: false, place: 0, slid: 0, sp: 0 }
+        },
+      cons: { on: false, pos: 0 },
+      fan:
+        {
+          behind: true,
+          endAt: -1,
+          from: 0,
+          lst: { cw: 1, num: 5, tps: Set("A", "B") },
+          note: 1,
+          pos: 1,
+          stay: 1
+        },
+      gearly: false,
+      gfl: true,
+      gre: false,
+      gtook: Set(1),
+      gtopic: false,
+      last: 5,
+      late: [],
+      lfirst: 1,
+      lid: 2,
+      log:
+        Map(
+          1 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "B",
+              tps: Set()
+            },
+          2 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "A",
+              tps: Set()
+            },
+          3 ->
+            {
+              cw: 0,
+              el: 2,
+              flid: 0,
+              from: -1,
+              gb: true,
+              gone: false,
+              kind: "msg",
+              lt: -1,
+              t: 0,
+              tp: "A",
+              tps: Set()
+            },
+          4 ->
+            {
+              cw: 1,
+              el: 2,
+              flid: 1,
+              from: 0,
+              gb: false,
+              gone: true,
+              kind: "list",
+              lt: -1,
+              t: 0,
+              tp: "",
+              tps: Set("A")
+            },
+          5 ->
+            {
+              cw: 1,
+              el: 2,
+              flid: 1,
+              from: 0,
+              gb: false,
+              gone: false,
+              kind: "list",
+              lt: -1,
+              t: 0,
+              tp: "",
+              tps: Set("A", "B")
+            }
+        ),
+      mbox: [{ cw: 1, id: 1001, m: 1 }],
+      movedAt: 0,
+      mv: 1,
+      mvAt: { lid: 1, mv: 1, num: 0 },
+      newConn: true,
+      now: 0,
+      oldTps: Set("A"),
+      own:
+        {
+          on: true,
+          start: 0,
+          tk: { cw: 1, num: 5, tps: Set("A", "B") },
+          todo: []
+        },
+      path: "new",
+      pc: { lid: 1, mv: 1, num: 0 },
+      present: true,
+      rec: { cw: 1, fin: 0, gap: Set(), open: false, place: 0, slid: 1, sp: 0 },
+      rend: 0,
+      req: { on: true, tps: Set("A") },
+      rq: { away: false, flid: 0, from: -1, on: false, tps: Set() },
+      saved: { lid: 2, mv: 1 },
+      shown: [],
+      slice: 5,
+      told: Set(),
+      tool: { f: 0, fin: 0, n: 0, rp: 0, start: 0, step: "none", todo: [] },
+      want: Set("A")
+    }
+}
+
+[violation] Found an issue (402ms at 17 traces/second).
+  ❌ MovedNoUnaskedCopy
+Use --verbosity=3 to show executions.
+Use --seed=0x130d --backend=rust to reproduce.
+error: Invariant violated

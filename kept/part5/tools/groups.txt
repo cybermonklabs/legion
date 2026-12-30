@@ -1,0 +1,8 @@
+# test file of the core's runs, way_a_<name>_test.qnt | the runs in it, by name; the first line that matches counts
+privacy | oldAnswerOnNewConn|waitWithoutMargin|endlessConnection|noBarrier|clientResend|newConnKeepsList|marginShort|liveShort|staleAtTwenty|livePush|readPaused|latest
+sign | ^cut
+row_loss | Row$
+gap | ^(gap|lookOnlyAtStart|listBeforePlace)
+writes | Single$|^restoreKeepsMemory
+takeover | ^(copyBeforeKeys|tailNoMark|resendOnly|noTailRead|shortFollow|lateKeys|leaderLag|lagRow|notThereAsDamage|allMeet|fullWaits|followerStops|batchCondition|numberWithoutLog|quorumReturn|sameIdentity)
+refusal | .

@@ -1,0 +1,4624 @@
+An example execution:
+
+[State 0]
+{
+  o:
+    {
+      badRead: Set(),
+      badWrite: Set(),
+      base: 5,
+      conf: Set(),
+      copies: Map(),
+      cut: 0,
+      dlv: Set(),
+      done: Set(),
+      finAt:
+        Map(
+          ("A", "A") -> -1,
+          ("A", "B") -> -1,
+          ("A", "C") -> -1,
+          ("A", "D") -> -1,
+          ("B", "A") -> -1,
+          ("B", "B") -> -1,
+          ("B", "C") -> -1,
+          ("B", "D") -> -1,
+          ("C", "A") -> -1,
+          ("C", "B") -> -1,
+          ("C", "C") -> -1,
+          ("C", "D") -> -1,
+          ("D", "A") -> -1,
+          ("D", "B") -> -1,
+          ("D", "C") -> -1,
+          ("D", "D") -> -1
+        ),
+      fp: 5,
+      last: 5,
+      lateTurn: Set(),
+      lib: Set(),
+      limit: Set(),
+      live: Map("A" -> false, "B" -> false, "C" -> true, "D" -> false),
+      log:
+        Map(
+          1 -> { kind: "list", num: 1, sess: "A", to: "" },
+          2 -> { kind: "list", num: 2, sess: "B", to: "" },
+          3 -> { kind: "list", num: 3, sess: "C", to: "" },
+          4 -> { kind: "hand", num: 4, sess: "B", to: "C" },
+          5 -> { kind: "hand", num: 5, sess: "A", to: "B" }
+        ),
+      lookVer:
+        Map(
+          ("A", "A") -> 0,
+          ("A", "B") -> 0,
+          ("A", "C") -> 0,
+          ("A", "D") -> 0,
+          ("B", "A") -> 0,
+          ("B", "B") -> 0,
+          ("B", "C") -> 0,
+          ("B", "D") -> 0,
+          ("C", "A") -> 0,
+          ("C", "B") -> 0,
+          ("C", "C") -> 0,
+          ("C", "D") -> 0,
+          ("D", "A") -> 0,
+          ("D", "B") -> 0,
+          ("D", "C") -> 0,
+          ("D", "D") -> 0
+        ),
+      mv: Map(1 -> ("", "", "", 0), 2 -> ("", "", "", 0)),
+      notices: Set(),
+      open: Set(),
+      openAtChange: Set(),
+      pages: Set(),
+      pend: Set(),
+      procAt:
+        Map(
+          ("A", "A") -> 0,
+          ("A", "B") -> 0,
+          ("A", "C") -> 0,
+          ("A", "D") -> 0,
+          ("B", "A") -> 0,
+          ("B", "B") -> 0,
+          ("B", "C") -> 0,
+          ("B", "D") -> 0,
+          ("C", "A") -> 0,
+          ("C", "B") -> 0,
+          ("C", "C") -> 0,
+          ("C", "D") -> 0,
+          ("D", "A") -> 0,
+          ("D", "B") -> 0,
+          ("D", "C") -> 0,
+          ("D", "D") -> 0
+        ),
+      procPre:
+        Map(
+          ("A", "A") -> false,
+          ("A", "B") -> false,
+          ("A", "C") -> false,
+          ("A", "D") -> false,
+          ("B", "A") -> false,
+          ("B", "B") -> false,
+          ("B", "C") -> false,
+          ("B", "D") -> false,
+          ("C", "A") -> false,
+          ("C", "B") -> false,
+          ("C", "C") -> false,
+          ("C", "D") -> false,
+          ("D", "A") -> false,
+          ("D", "B") -> false,
+          ("D", "C") -> false,
+          ("D", "D") -> false
+        ),
+      procRead:
+        Map(
+          ("A", "A") -> -1,
+          ("A", "B") -> -1,
+          ("A", "C") -> -1,
+          ("A", "D") -> -1,
+          ("B", "A") -> -1,
+          ("B", "B") -> -1,
+          ("B", "C") -> -1,
+          ("B", "D") -> -1,
+          ("C", "A") -> -1,
+          ("C", "B") -> -1,
+          ("C", "C") -> -1,
+          ("C", "D") -> -1,
+          ("D", "A") -> -1,
+          ("D", "B") -> -1,
+          ("D", "C") -> -1,
+          ("D", "D") -> -1
+        ),
+      procSnap:
+        Map(
+          ("A", "A") -> (Set(), false),
+          ("A", "B") -> (Set(), false),
+          ("A", "C") -> (Set(), false),
+          ("A", "D") -> (Set(), false),
+          ("B", "A") -> (Set(), false),
+          ("B", "B") -> (Set(), false),
+          ("B", "C") -> (Set(), false),
+          ("B", "D") -> (Set(), false),
+          ("C", "A") -> (Set(), false),
+          ("C", "B") -> (Set(), false),
+          ("C", "C") -> (Set(), false),
+          ("C", "D") -> (Set(), false),
+          ("D", "A") -> (Set(), false),
+          ("D", "B") -> (Set(), false),
+          ("D", "C") -> (Set(), false),
+          ("D", "D") -> (Set(), false)
+        ),
+      procSt:
+        Map(
+          ("A", "A") -> "idle",
+          ("A", "B") -> "idle",
+          ("A", "C") -> "idle",
+          ("A", "D") -> "idle",
+          ("B", "A") -> "idle",
+          ("B", "B") -> "idle",
+          ("B", "C") -> "idle",
+          ("B", "D") -> "idle",
+          ("C", "A") -> "idle",
+          ("C", "B") -> "idle",
+          ("C", "C") -> "idle",
+          ("C", "D") -> "idle",
+          ("D", "A") -> "idle",
+          ("D", "B") -> "idle",
+          ("D", "C") -> "idle",
+          ("D", "D") -> "idle"
+        ),
+      procVer:
+        Map(
+          ("A", "A") -> 0,
+          ("A", "B") -> 0,
+          ("A", "C") -> 0,
+          ("A", "D") -> 0,
+          ("B", "A") -> 0,
+          ("B", "B") -> 0,
+          ("B", "C") -> 0,
+          ("B", "D") -> 0,
+          ("C", "A") -> 0,
+          ("C", "B") -> 0,
+          ("C", "C") -> 0,
+          ("C", "D") -> 0,
+          ("D", "A") -> 0,
+          ("D", "B") -> 0,
+          ("D", "C") -> 0,
+          ("D", "D") -> 0
+        ),
+      procVia:
+        Map(
+          ("A", "A") -> false,
+          ("A", "B") -> false,
+          ("A", "C") -> false,
+          ("A", "D") -> false,
+          ("B", "A") -> false,
+          ("B", "B") -> false,
+          ("B", "C") -> false,
+          ("B", "D") -> false,
+          ("C", "A") -> false,
+          ("C", "B") -> false,
+          ("C", "C") -> false,
+          ("C", "D") -> false,
+          ("D", "A") -> false,
+          ("D", "B") -> false,
+          ("D", "C") -> false,
+          ("D", "D") -> false
+        ),
+      prof: "older",
+      rec:
+        {
+          closed: Map("A" -> true, "B" -> true, "C" -> false, "D" -> false),
+          looks: Set(),
+          marks: Map("A" -> Set(), "B" -> Set(), "C" -> Set(), "D" -> Set()),
+          names:
+            Map(
+              "A" -> Set(),
+              "B" -> Set("A"),
+              "C" -> Set("A", "B"),
+              "D" -> Set()
+            ),
+          own: Map("A" -> Set(), "B" -> Set("A"), "C" -> Set("B"), "D" -> Set())
+        },
+      recAt:
+        Map(
+          5 ->
+            {
+              closed: Map("A" -> true, "B" -> true, "C" -> false, "D" -> false),
+              looks: Set(),
+              marks:
+                Map("A" -> Set(), "B" -> Set(), "C" -> Set(), "D" -> Set()),
+              names:
+                Map(
+                  "A" -> Set(),
+                  "B" -> Set("A"),
+                  "C" -> Set("A", "B"),
+                  "D" -> Set()
+                ),
+              own:
+                Map(
+                  "A" -> Set(),
+                  "B" -> Set("A"),
+                  "C" -> Set("B"),
+                  "D" -> Set()
+                )
+            }
+        ),
+      ren: Map("A" -> -1, "B" -> -1, "C" -> -1, "D" -> -1),
+      resigned: Set(),
+      restored: false,
+      retryHands: Set(),
+      tail: Map(),
+      told: Set(),
+      took: Set(),
+      words: Set()
+    }
+}
+
+[State 1]
+{
+  o:
+    {
+      badRead: Set(),
+      badWrite: Set(),
+      base: 5,
+      conf: Set(),
+      copies: Map(),
+      cut: 0,
+      dlv: Set(),
+      done: Set(),
+      finAt:
+        Map(
+          ("A", "A") -> -1,
+          ("A", "B") -> -1,
+          ("A", "C") -> -1,
+          ("A", "D") -> -1,
+          ("B", "A") -> -1,
+          ("B", "B") -> -1,
+          ("B", "C") -> -1,
+          ("B", "D") -> -1,
+          ("C", "A") -> -1,
+          ("C", "B") -> -1,
+          ("C", "C") -> -1,
+          ("C", "D") -> -1,
+          ("D", "A") -> -1,
+          ("D", "B") -> -1,
+          ("D", "C") -> -1,
+          ("D", "D") -> -1
+        ),
+      fp: 5,
+      last: 6,
+      lateTurn: Set(),
+      lib: Set(),
+      limit: Set(),
+      live: Map("A" -> false, "B" -> false, "C" -> true, "D" -> false),
+      log:
+        Map(
+          1 -> { kind: "list", num: 1, sess: "A", to: "" },
+          2 -> { kind: "list", num: 2, sess: "B", to: "" },
+          3 -> { kind: "list", num: 3, sess: "C", to: "" },
+          4 -> { kind: "hand", num: 4, sess: "B", to: "C" },
+          5 -> { kind: "hand", num: 5, sess: "A", to: "B" },
+          6 -> { kind: "mend", num: 6, sess: "C", to: "" }
+        ),
+      lookVer:
+        Map(
+          ("A", "A") -> 0,
+          ("A", "B") -> 0,
+          ("A", "C") -> 0,
+          ("A", "D") -> 0,
+          ("B", "A") -> 0,
+          ("B", "B") -> 0,
+          ("B", "C") -> 0,
+          ("B", "D") -> 0,
+          ("C", "A") -> 0,
+          ("C", "B") -> 0,
+          ("C", "C") -> 0,
+          ("C", "D") -> 0,
+          ("D", "A") -> 0,
+          ("D", "B") -> 0,
+          ("D", "C") -> 0,
+          ("D", "D") -> 0
+        ),
+      mv: Map(1 -> ("", "", "", 0), 2 -> ("", "", "", 0)),
+      notices: Set(),
+      open: Set(),
+      openAtChange: Set(),
+      pages: Set(),
+      pend: Set(),
+      procAt:
+        Map(
+          ("A", "A") -> 0,
+          ("A", "B") -> 0,
+          ("A", "C") -> 0,
+          ("A", "D") -> 0,
+          ("B", "A") -> 0,
+          ("B", "B") -> 0,
+          ("B", "C") -> 0,
+          ("B", "D") -> 0,
+          ("C", "A") -> 0,
+          ("C", "B") -> 0,
+          ("C", "C") -> 0,
+          ("C", "D") -> 0,
+          ("D", "A") -> 0,
+          ("D", "B") -> 0,
+          ("D", "C") -> 0,
+          ("D", "D") -> 0
+        ),
+      procPre:
+        Map(
+          ("A", "A") -> false,
+          ("A", "B") -> false,
+          ("A", "C") -> false,
+          ("A", "D") -> false,
+          ("B", "A") -> false,
+          ("B", "B") -> false,
+          ("B", "C") -> false,
+          ("B", "D") -> false,
+          ("C", "A") -> false,
+          ("C", "B") -> false,
+          ("C", "C") -> false,
+          ("C", "D") -> false,
+          ("D", "A") -> false,
+          ("D", "B") -> false,
+          ("D", "C") -> false,
+          ("D", "D") -> false
+        ),
+      procRead:
+        Map(
+          ("A", "A") -> -1,
+          ("A", "B") -> -1,
+          ("A", "C") -> -1,
+          ("A", "D") -> -1,
+          ("B", "A") -> -1,
+          ("B", "B") -> -1,
+          ("B", "C") -> -1,
+          ("B", "D") -> -1,
+          ("C", "A") -> -1,
+          ("C", "B") -> -1,
+          ("C", "C") -> -1,
+          ("C", "D") -> -1,
+          ("D", "A") -> -1,
+          ("D", "B") -> -1,
+          ("D", "C") -> -1,
+          ("D", "D") -> -1
+        ),
+      procSnap:
+        Map(
+          ("A", "A") -> (Set(), false),
+          ("A", "B") -> (Set(), false),
+          ("A", "C") -> (Set(), false),
+          ("A", "D") -> (Set(), false),
+          ("B", "A") -> (Set(), false),
+          ("B", "B") -> (Set(), false),
+          ("B", "C") -> (Set(), false),
+          ("B", "D") -> (Set(), false),
+          ("C", "A") -> (Set(), false),
+          ("C", "B") -> (Set(), false),
+          ("C", "C") -> (Set(), false),
+          ("C", "D") -> (Set(), false),
+          ("D", "A") -> (Set(), false),
+          ("D", "B") -> (Set(), false),
+          ("D", "C") -> (Set(), false),
+          ("D", "D") -> (Set(), false)
+        ),
+      procSt:
+        Map(
+          ("A", "A") -> "idle",
+          ("A", "B") -> "idle",
+          ("A", "C") -> "idle",
+          ("A", "D") -> "idle",
+          ("B", "A") -> "idle",
+          ("B", "B") -> "idle",
+          ("B", "C") -> "idle",
+          ("B", "D") -> "idle",
+          ("C", "A") -> "idle",
+          ("C", "B") -> "idle",
+          ("C", "C") -> "idle",
+          ("C", "D") -> "idle",
+          ("D", "A") -> "idle",
+          ("D", "B") -> "idle",
+          ("D", "C") -> "idle",
+          ("D", "D") -> "idle"
+        ),
+      procVer:
+        Map(
+          ("A", "A") -> 0,
+          ("A", "B") -> 0,
+          ("A", "C") -> 0,
+          ("A", "D") -> 0,
+          ("B", "A") -> 0,
+          ("B", "B") -> 0,
+          ("B", "C") -> 0,
+          ("B", "D") -> 0,
+          ("C", "A") -> 0,
+          ("C", "B") -> 0,
+          ("C", "C") -> 0,
+          ("C", "D") -> 0,
+          ("D", "A") -> 0,
+          ("D", "B") -> 0,
+          ("D", "C") -> 0,
+          ("D", "D") -> 0
+        ),
+      procVia:
+        Map(
+          ("A", "A") -> false,
+          ("A", "B") -> false,
+          ("A", "C") -> false,
+          ("A", "D") -> false,
+          ("B", "A") -> false,
+          ("B", "B") -> false,
+          ("B", "C") -> false,
+          ("B", "D") -> false,
+          ("C", "A") -> false,
+          ("C", "B") -> false,
+          ("C", "C") -> false,
+          ("C", "D") -> false,
+          ("D", "A") -> false,
+          ("D", "B") -> false,
+          ("D", "C") -> false,
+          ("D", "D") -> false
+        ),
+      prof: "older",
+      rec:
+        {
+          closed: Map("A" -> true, "B" -> true, "C" -> false, "D" -> false),
+          looks: Set(),
+          marks: Map("A" -> Set(), "B" -> Set(), "C" -> Set(), "D" -> Set()),
+          names:
+            Map(
+              "A" -> Set(),
+              "B" -> Set("A"),
+              "C" -> Set("A", "B"),
+              "D" -> Set()
+            ),
+          own: Map("A" -> Set(), "B" -> Set("A"), "C" -> Set("B"), "D" -> Set())
+        },
+      recAt:
+        Map(
+          5 ->
+            {
+              closed: Map("A" -> true, "B" -> true, "C" -> false, "D" -> false),
+              looks: Set(),
+              marks:
+                Map("A" -> Set(), "B" -> Set(), "C" -> Set(), "D" -> Set()),
+              names:
+                Map(
+                  "A" -> Set(),
+                  "B" -> Set("A"),
+                  "C" -> Set("A", "B"),
+                  "D" -> Set()
+                ),
+              own:
+                Map(
+                  "A" -> Set(),
+                  "B" -> Set("A"),
+                  "C" -> Set("B"),
+                  "D" -> Set()
+                )
+            }
+        ),
+      ren: Map("A" -> -1, "B" -> -1, "C" -> -1, "D" -> -1),
+      resigned: Set(),
+      restored: false,
+      retryHands: Set(),
+      tail: Map(),
+      told: Set(),
+      took: Set(),
+      words: Set()
+    }
+}
+
+[State 2]
+{
+  o:
+    {
+      badRead: Set(),
+      badWrite: Set(),
+      base: 5,
+      conf: Set(),
+      copies: Map(),
+      cut: 0,
+      dlv: Set(),
+      done: Set(),
+      finAt:
+        Map(
+          ("A", "A") -> -1,
+          ("A", "B") -> -1,
+          ("A", "C") -> -1,
+          ("A", "D") -> -1,
+          ("B", "A") -> -1,
+          ("B", "B") -> -1,
+          ("B", "C") -> -1,
+          ("B", "D") -> -1,
+          ("C", "A") -> -1,
+          ("C", "B") -> -1,
+          ("C", "C") -> -1,
+          ("C", "D") -> -1,
+          ("D", "A") -> -1,
+          ("D", "B") -> -1,
+          ("D", "C") -> -1,
+          ("D", "D") -> -1
+        ),
+      fp: 6,
+      last: 6,
+      lateTurn: Set(),
+      lib: Set(),
+      limit: Set(),
+      live: Map("A" -> false, "B" -> false, "C" -> true, "D" -> false),
+      log:
+        Map(
+          1 -> { kind: "list", num: 1, sess: "A", to: "" },
+          2 -> { kind: "list", num: 2, sess: "B", to: "" },
+          3 -> { kind: "list", num: 3, sess: "C", to: "" },
+          4 -> { kind: "hand", num: 4, sess: "B", to: "C" },
+          5 -> { kind: "hand", num: 5, sess: "A", to: "B" },
+          6 -> { kind: "mend", num: 6, sess: "C", to: "" }
+        ),
+      lookVer:
+        Map(
+          ("A", "A") -> 0,
+          ("A", "B") -> 0,
+          ("A", "C") -> 0,
+          ("A", "D") -> 0,
+          ("B", "A") -> 0,
+          ("B", "B") -> 0,
+          ("B", "C") -> 0,
+          ("B", "D") -> 0,
+          ("C", "A") -> 0,
+          ("C", "B") -> 0,
+          ("C", "C") -> 0,
+          ("C", "D") -> 0,
+          ("D", "A") -> 0,
+          ("D", "B") -> 0,
+          ("D", "C") -> 0,
+          ("D", "D") -> 0
+        ),
+      mv: Map(1 -> ("", "", "", 0), 2 -> ("", "", "", 0)),
+      notices: Set(),
+      open: Set(),
+      openAtChange: Set(),
+      pages: Set(),
+      pend: Set(),
+      procAt:
+        Map(
+          ("A", "A") -> 0,
+          ("A", "B") -> 0,
+          ("A", "C") -> 0,
+          ("A", "D") -> 0,
+          ("B", "A") -> 0,
+          ("B", "B") -> 0,
+          ("B", "C") -> 0,
+          ("B", "D") -> 0,
+          ("C", "A") -> 0,
+          ("C", "B") -> 0,
+          ("C", "C") -> 0,
+          ("C", "D") -> 0,
+          ("D", "A") -> 0,
+          ("D", "B") -> 0,
+          ("D", "C") -> 0,
+          ("D", "D") -> 0
+        ),
+      procPre:
+        Map(
+          ("A", "A") -> false,
+          ("A", "B") -> false,
+          ("A", "C") -> false,
+          ("A", "D") -> false,
+          ("B", "A") -> false,
+          ("B", "B") -> false,
+          ("B", "C") -> false,
+          ("B", "D") -> false,
+          ("C", "A") -> false,
+          ("C", "B") -> false,
+          ("C", "C") -> false,
+          ("C", "D") -> false,
+          ("D", "A") -> false,
+          ("D", "B") -> false,
+          ("D", "C") -> false,
+          ("D", "D") -> false
+        ),
+      procRead:
+        Map(
+          ("A", "A") -> -1,
+          ("A", "B") -> -1,
+          ("A", "C") -> -1,
+          ("A", "D") -> -1,
+          ("B", "A") -> -1,
+          ("B", "B") -> -1,
+          ("B", "C") -> -1,
+          ("B", "D") -> -1,
+          ("C", "A") -> -1,
+          ("C", "B") -> -1,
+          ("C", "C") -> -1,
+          ("C", "D") -> -1,
+          ("D", "A") -> -1,
+          ("D", "B") -> -1,
+          ("D", "C") -> -1,
+          ("D", "D") -> -1
+        ),
+      procSnap:
+        Map(
+          ("A", "A") -> (Set(), false),
+          ("A", "B") -> (Set(), false),
+          ("A", "C") -> (Set(), false),
+          ("A", "D") -> (Set(), false),
+          ("B", "A") -> (Set(), false),
+          ("B", "B") -> (Set(), false),
+          ("B", "C") -> (Set(), false),
+          ("B", "D") -> (Set(), false),
+          ("C", "A") -> (Set(), false),
+          ("C", "B") -> (Set(), false),
+          ("C", "C") -> (Set(), false),
+          ("C", "D") -> (Set(), false),
+          ("D", "A") -> (Set(), false),
+          ("D", "B") -> (Set(), false),
+          ("D", "C") -> (Set(), false),
+          ("D", "D") -> (Set(), false)
+        ),
+      procSt:
+        Map(
+          ("A", "A") -> "idle",
+          ("A", "B") -> "idle",
+          ("A", "C") -> "idle",
+          ("A", "D") -> "idle",
+          ("B", "A") -> "idle",
+          ("B", "B") -> "idle",
+          ("B", "C") -> "idle",
+          ("B", "D") -> "idle",
+          ("C", "A") -> "idle",
+          ("C", "B") -> "idle",
+          ("C", "C") -> "idle",
+          ("C", "D") -> "idle",
+          ("D", "A") -> "idle",
+          ("D", "B") -> "idle",
+          ("D", "C") -> "idle",
+          ("D", "D") -> "idle"
+        ),
+      procVer:
+        Map(
+          ("A", "A") -> 0,
+          ("A", "B") -> 0,
+          ("A", "C") -> 0,
+          ("A", "D") -> 0,
+          ("B", "A") -> 0,
+          ("B", "B") -> 0,
+          ("B", "C") -> 0,
+          ("B", "D") -> 0,
+          ("C", "A") -> 0,
+          ("C", "B") -> 0,
+          ("C", "C") -> 0,
+          ("C", "D") -> 0,
+          ("D", "A") -> 0,
+          ("D", "B") -> 0,
+          ("D", "C") -> 0,
+          ("D", "D") -> 0
+        ),
+      procVia:
+        Map(
+          ("A", "A") -> false,
+          ("A", "B") -> false,
+          ("A", "C") -> false,
+          ("A", "D") -> false,
+          ("B", "A") -> false,
+          ("B", "B") -> false,
+          ("B", "C") -> false,
+          ("B", "D") -> false,
+          ("C", "A") -> false,
+          ("C", "B") -> false,
+          ("C", "C") -> false,
+          ("C", "D") -> false,
+          ("D", "A") -> false,
+          ("D", "B") -> false,
+          ("D", "C") -> false,
+          ("D", "D") -> false
+        ),
+      prof: "older",
+      rec:
+        {
+          closed: Map("A" -> true, "B" -> true, "C" -> false, "D" -> false),
+          looks: Set(),
+          marks: Map("A" -> Set(), "B" -> Set(), "C" -> Set(), "D" -> Set()),
+          names:
+            Map(
+              "A" -> Set(),
+              "B" -> Set("A"),
+              "C" -> Set("A", "B"),
+              "D" -> Set()
+            ),
+          own: Map("A" -> Set(), "B" -> Set("A"), "C" -> Set("B"), "D" -> Set())
+        },
+      recAt:
+        Map(
+          5 ->
+            {
+              closed: Map("A" -> true, "B" -> true, "C" -> false, "D" -> false),
+              looks: Set(),
+              marks:
+                Map("A" -> Set(), "B" -> Set(), "C" -> Set(), "D" -> Set()),
+              names:
+                Map(
+                  "A" -> Set(),
+                  "B" -> Set("A"),
+                  "C" -> Set("A", "B"),
+                  "D" -> Set()
+                ),
+              own:
+                Map(
+                  "A" -> Set(),
+                  "B" -> Set("A"),
+                  "C" -> Set("B"),
+                  "D" -> Set()
+                )
+            }
+        ),
+      ren: Map("A" -> -1, "B" -> -1, "C" -> -1, "D" -> -1),
+      resigned: Set(),
+      restored: false,
+      retryHands: Set(),
+      tail: Map(),
+      told: Set(),
+      took: Set(),
+      words: Set()
+    }
+}
+
+[State 3]
+{
+  o:
+    {
+      badRead: Set(),
+      badWrite: Set(),
+      base: 5,
+      conf: Set(),
+      copies: Map(),
+      cut: 0,
+      dlv: Set(),
+      done: Set(),
+      finAt:
+        Map(
+          ("A", "A") -> -1,
+          ("A", "B") -> -1,
+          ("A", "C") -> -1,
+          ("A", "D") -> -1,
+          ("B", "A") -> -1,
+          ("B", "B") -> -1,
+          ("B", "C") -> -1,
+          ("B", "D") -> -1,
+          ("C", "A") -> -1,
+          ("C", "B") -> -1,
+          ("C", "C") -> -1,
+          ("C", "D") -> -1,
+          ("D", "A") -> -1,
+          ("D", "B") -> -1,
+          ("D", "C") -> -1,
+          ("D", "D") -> -1
+        ),
+      fp: 6,
+      last: 7,
+      lateTurn: Set(),
+      lib: Set(),
+      limit: Set(),
+      live: Map("A" -> false, "B" -> false, "C" -> true, "D" -> false),
+      log:
+        Map(
+          1 -> { kind: "list", num: 1, sess: "A", to: "" },
+          2 -> { kind: "list", num: 2, sess: "B", to: "" },
+          3 -> { kind: "list", num: 3, sess: "C", to: "" },
+          4 -> { kind: "hand", num: 4, sess: "B", to: "C" },
+          5 -> { kind: "hand", num: 5, sess: "A", to: "B" },
+          6 -> { kind: "mend", num: 6, sess: "C", to: "" },
+          7 -> { kind: "list", num: 7, sess: "C", to: "" }
+        ),
+      lookVer:
+        Map(
+          ("A", "A") -> 0,
+          ("A", "B") -> 0,
+          ("A", "C") -> 0,
+          ("A", "D") -> 0,
+          ("B", "A") -> 0,
+          ("B", "B") -> 0,
+          ("B", "C") -> 0,
+          ("B", "D") -> 0,
+          ("C", "A") -> 0,
+          ("C", "B") -> 0,
+          ("C", "C") -> 0,
+          ("C", "D") -> 0,
+          ("D", "A") -> 0,
+          ("D", "B") -> 0,
+          ("D", "C") -> 0,
+          ("D", "D") -> 0
+        ),
+      mv: Map(1 -> ("", "", "", 0), 2 -> ("", "", "", 0)),
+      notices: Set(),
+      open: Set(),
+      openAtChange: Set(),
+      pages: Set(),
+      pend: Set(),
+      procAt:
+        Map(
+          ("A", "A") -> 0,
+          ("A", "B") -> 0,
+          ("A", "C") -> 0,
+          ("A", "D") -> 0,
+          ("B", "A") -> 0,
+          ("B", "B") -> 0,
+          ("B", "C") -> 0,
+          ("B", "D") -> 0,
+          ("C", "A") -> 0,
+          ("C", "B") -> 0,
+          ("C", "C") -> 0,
+          ("C", "D") -> 0,
+          ("D", "A") -> 0,
+          ("D", "B") -> 0,
+          ("D", "C") -> 0,
+          ("D", "D") -> 0
+        ),
+      procPre:
+        Map(
+          ("A", "A") -> false,
+          ("A", "B") -> false,
+          ("A", "C") -> false,
+          ("A", "D") -> false,
+          ("B", "A") -> false,
+          ("B", "B") -> false,
+          ("B", "C") -> false,
+          ("B", "D") -> false,
+          ("C", "A") -> false,
+          ("C", "B") -> false,
+          ("C", "C") -> false,
+          ("C", "D") -> false,
+          ("D", "A") -> false,
+          ("D", "B") -> false,
+          ("D", "C") -> false,
+          ("D", "D") -> false
+        ),
+      procRead:
+        Map(
+          ("A", "A") -> -1,
+          ("A", "B") -> -1,
+          ("A", "C") -> -1,
+          ("A", "D") -> -1,
+          ("B", "A") -> -1,
+          ("B", "B") -> -1,
+          ("B", "C") -> -1,
+          ("B", "D") -> -1,
+          ("C", "A") -> -1,
+          ("C", "B") -> -1,
+          ("C", "C") -> -1,
+          ("C", "D") -> -1,
+          ("D", "A") -> -1,
+          ("D", "B") -> -1,
+          ("D", "C") -> -1,
+          ("D", "D") -> -1
+        ),
+      procSnap:
+        Map(
+          ("A", "A") -> (Set(), false),
+          ("A", "B") -> (Set(), false),
+          ("A", "C") -> (Set(), false),
+          ("A", "D") -> (Set(), false),
+          ("B", "A") -> (Set(), false),
+          ("B", "B") -> (Set(), false),
+          ("B", "C") -> (Set(), false),
+          ("B", "D") -> (Set(), false),
+          ("C", "A") -> (Set(), false),
+          ("C", "B") -> (Set(), false),
+          ("C", "C") -> (Set(), false),
+          ("C", "D") -> (Set(), false),
+          ("D", "A") -> (Set(), false),
+          ("D", "B") -> (Set(), false),
+          ("D", "C") -> (Set(), false),
+          ("D", "D") -> (Set(), false)
+        ),
+      procSt:
+        Map(
+          ("A", "A") -> "idle",
+          ("A", "B") -> "idle",
+          ("A", "C") -> "idle",
+          ("A", "D") -> "idle",
+          ("B", "A") -> "idle",
+          ("B", "B") -> "idle",
+          ("B", "C") -> "idle",
+          ("B", "D") -> "idle",
+          ("C", "A") -> "idle",
+          ("C", "B") -> "idle",
+          ("C", "C") -> "idle",
+          ("C", "D") -> "idle",
+          ("D", "A") -> "idle",
+          ("D", "B") -> "idle",
+          ("D", "C") -> "idle",
+          ("D", "D") -> "idle"
+        ),
+      procVer:
+        Map(
+          ("A", "A") -> 0,
+          ("A", "B") -> 0,
+          ("A", "C") -> 0,
+          ("A", "D") -> 0,
+          ("B", "A") -> 0,
+          ("B", "B") -> 0,
+          ("B", "C") -> 0,
+          ("B", "D") -> 0,
+          ("C", "A") -> 0,
+          ("C", "B") -> 0,
+          ("C", "C") -> 0,
+          ("C", "D") -> 0,
+          ("D", "A") -> 0,
+          ("D", "B") -> 0,
+          ("D", "C") -> 0,
+          ("D", "D") -> 0
+        ),
+      procVia:
+        Map(
+          ("A", "A") -> false,
+          ("A", "B") -> false,
+          ("A", "C") -> false,
+          ("A", "D") -> false,
+          ("B", "A") -> false,
+          ("B", "B") -> false,
+          ("B", "C") -> false,
+          ("B", "D") -> false,
+          ("C", "A") -> false,
+          ("C", "B") -> false,
+          ("C", "C") -> false,
+          ("C", "D") -> false,
+          ("D", "A") -> false,
+          ("D", "B") -> false,
+          ("D", "C") -> false,
+          ("D", "D") -> false
+        ),
+      prof: "older",
+      rec:
+        {
+          closed: Map("A" -> true, "B" -> true, "C" -> false, "D" -> false),
+          looks: Set(),
+          marks: Map("A" -> Set(), "B" -> Set(), "C" -> Set(), "D" -> Set()),
+          names:
+            Map(
+              "A" -> Set(),
+              "B" -> Set("A"),
+              "C" -> Set("A", "B"),
+              "D" -> Set()
+            ),
+          own: Map("A" -> Set(), "B" -> Set("A"), "C" -> Set("B"), "D" -> Set())
+        },
+      recAt:
+        Map(
+          5 ->
+            {
+              closed: Map("A" -> true, "B" -> true, "C" -> false, "D" -> false),
+              looks: Set(),
+              marks:
+                Map("A" -> Set(), "B" -> Set(), "C" -> Set(), "D" -> Set()),
+              names:
+                Map(
+                  "A" -> Set(),
+                  "B" -> Set("A"),
+                  "C" -> Set("A", "B"),
+                  "D" -> Set()
+                ),
+              own:
+                Map(
+                  "A" -> Set(),
+                  "B" -> Set("A"),
+                  "C" -> Set("B"),
+                  "D" -> Set()
+                )
+            }
+        ),
+      ren: Map("A" -> -1, "B" -> -1, "C" -> -1, "D" -> -1),
+      resigned: Set(),
+      restored: false,
+      retryHands: Set(),
+      tail: Map(),
+      told: Set(),
+      took: Set(),
+      words: Set()
+    }
+}
+
+[State 4]
+{
+  o:
+    {
+      badRead: Set(),
+      badWrite: Set(),
+      base: 5,
+      conf: Set(),
+      copies: Map(),
+      cut: 0,
+      dlv: Set(),
+      done: Set(),
+      finAt:
+        Map(
+          ("A", "A") -> -1,
+          ("A", "B") -> -1,
+          ("A", "C") -> -1,
+          ("A", "D") -> -1,
+          ("B", "A") -> -1,
+          ("B", "B") -> -1,
+          ("B", "C") -> -1,
+          ("B", "D") -> -1,
+          ("C", "A") -> -1,
+          ("C", "B") -> -1,
+          ("C", "C") -> -1,
+          ("C", "D") -> -1,
+          ("D", "A") -> -1,
+          ("D", "B") -> -1,
+          ("D", "C") -> -1,
+          ("D", "D") -> -1
+        ),
+      fp: 7,
+      last: 7,
+      lateTurn: Set(),
+      lib: Set(),
+      limit: Set(),
+      live: Map("A" -> false, "B" -> false, "C" -> true, "D" -> false),
+      log:
+        Map(
+          1 -> { kind: "list", num: 1, sess: "A", to: "" },
+          2 -> { kind: "list", num: 2, sess: "B", to: "" },
+          3 -> { kind: "list", num: 3, sess: "C", to: "" },
+          4 -> { kind: "hand", num: 4, sess: "B", to: "C" },
+          5 -> { kind: "hand", num: 5, sess: "A", to: "B" },
+          6 -> { kind: "mend", num: 6, sess: "C", to: "" },
+          7 -> { kind: "list", num: 7, sess: "C", to: "" }
+        ),
+      lookVer:
+        Map(
+          ("A", "A") -> 0,
+          ("A", "B") -> 0,
+          ("A", "C") -> 0,
+          ("A", "D") -> 0,
+          ("B", "A") -> 0,
+          ("B", "B") -> 0,
+          ("B", "C") -> 0,
+          ("B", "D") -> 0,
+          ("C", "A") -> 0,
+          ("C", "B") -> 0,
+          ("C", "C") -> 0,
+          ("C", "D") -> 0,
+          ("D", "A") -> 0,
+          ("D", "B") -> 0,
+          ("D", "C") -> 0,
+          ("D", "D") -> 0
+        ),
+      mv: Map(1 -> ("", "", "", 0), 2 -> ("", "", "", 0)),
+      notices: Set(),
+      open: Set(),
+      openAtChange: Set(),
+      pages: Set(),
+      pend: Set(),
+      procAt:
+        Map(
+          ("A", "A") -> 0,
+          ("A", "B") -> 0,
+          ("A", "C") -> 0,
+          ("A", "D") -> 0,
+          ("B", "A") -> 0,
+          ("B", "B") -> 0,
+          ("B", "C") -> 0,
+          ("B", "D") -> 0,
+          ("C", "A") -> 0,
+          ("C", "B") -> 0,
+          ("C", "C") -> 0,
+          ("C", "D") -> 0,
+          ("D", "A") -> 0,
+          ("D", "B") -> 0,
+          ("D", "C") -> 0,
+          ("D", "D") -> 0
+        ),
+      procPre:
+        Map(
+          ("A", "A") -> false,
+          ("A", "B") -> false,
+          ("A", "C") -> false,
+          ("A", "D") -> false,
+          ("B", "A") -> false,
+          ("B", "B") -> false,
+          ("B", "C") -> false,
+          ("B", "D") -> false,
+          ("C", "A") -> false,
+          ("C", "B") -> false,
+          ("C", "C") -> false,
+          ("C", "D") -> false,
+          ("D", "A") -> false,
+          ("D", "B") -> false,
+          ("D", "C") -> false,
+          ("D", "D") -> false
+        ),
+      procRead:
+        Map(
+          ("A", "A") -> -1,
+          ("A", "B") -> -1,
+          ("A", "C") -> -1,
+          ("A", "D") -> -1,
+          ("B", "A") -> -1,
+          ("B", "B") -> -1,
+          ("B", "C") -> -1,
+          ("B", "D") -> -1,
+          ("C", "A") -> -1,
+          ("C", "B") -> -1,
+          ("C", "C") -> -1,
+          ("C", "D") -> -1,
+          ("D", "A") -> -1,
+          ("D", "B") -> -1,
+          ("D", "C") -> -1,
+          ("D", "D") -> -1
+        ),
+      procSnap:
+        Map(
+          ("A", "A") -> (Set(), false),
+          ("A", "B") -> (Set(), false),
+          ("A", "C") -> (Set(), false),
+          ("A", "D") -> (Set(), false),
+          ("B", "A") -> (Set(), false),
+          ("B", "B") -> (Set(), false),
+          ("B", "C") -> (Set(), false),
+          ("B", "D") -> (Set(), false),
+          ("C", "A") -> (Set(), false),
+          ("C", "B") -> (Set(), false),
+          ("C", "C") -> (Set(), false),
+          ("C", "D") -> (Set(), false),
+          ("D", "A") -> (Set(), false),
+          ("D", "B") -> (Set(), false),
+          ("D", "C") -> (Set(), false),
+          ("D", "D") -> (Set(), false)
+        ),
+      procSt:
+        Map(
+          ("A", "A") -> "idle",
+          ("A", "B") -> "idle",
+          ("A", "C") -> "idle",
+          ("A", "D") -> "idle",
+          ("B", "A") -> "idle",
+          ("B", "B") -> "idle",
+          ("B", "C") -> "idle",
+          ("B", "D") -> "idle",
+          ("C", "A") -> "idle",
+          ("C", "B") -> "idle",
+          ("C", "C") -> "idle",
+          ("C", "D") -> "idle",
+          ("D", "A") -> "idle",
+          ("D", "B") -> "idle",
+          ("D", "C") -> "idle",
+          ("D", "D") -> "idle"
+        ),
+      procVer:
+        Map(
+          ("A", "A") -> 0,
+          ("A", "B") -> 0,
+          ("A", "C") -> 0,
+          ("A", "D") -> 0,
+          ("B", "A") -> 0,
+          ("B", "B") -> 0,
+          ("B", "C") -> 0,
+          ("B", "D") -> 0,
+          ("C", "A") -> 0,
+          ("C", "B") -> 0,
+          ("C", "C") -> 0,
+          ("C", "D") -> 0,
+          ("D", "A") -> 0,
+          ("D", "B") -> 0,
+          ("D", "C") -> 0,
+          ("D", "D") -> 0
+        ),
+      procVia:
+        Map(
+          ("A", "A") -> false,
+          ("A", "B") -> false,
+          ("A", "C") -> false,
+          ("A", "D") -> false,
+          ("B", "A") -> false,
+          ("B", "B") -> false,
+          ("B", "C") -> false,
+          ("B", "D") -> false,
+          ("C", "A") -> false,
+          ("C", "B") -> false,
+          ("C", "C") -> false,
+          ("C", "D") -> false,
+          ("D", "A") -> false,
+          ("D", "B") -> false,
+          ("D", "C") -> false,
+          ("D", "D") -> false
+        ),
+      prof: "older",
+      rec:
+        {
+          closed: Map("A" -> true, "B" -> true, "C" -> false, "D" -> false),
+          looks: Set(),
+          marks: Map("A" -> Set(), "B" -> Set(), "C" -> Set(), "D" -> Set()),
+          names:
+            Map(
+              "A" -> Set(),
+              "B" -> Set("A"),
+              "C" -> Set("A", "B"),
+              "D" -> Set()
+            ),
+          own: Map("A" -> Set(), "B" -> Set("A"), "C" -> Set("B"), "D" -> Set())
+        },
+      recAt:
+        Map(
+          5 ->
+            {
+              closed: Map("A" -> true, "B" -> true, "C" -> false, "D" -> false),
+              looks: Set(),
+              marks:
+                Map("A" -> Set(), "B" -> Set(), "C" -> Set(), "D" -> Set()),
+              names:
+                Map(
+                  "A" -> Set(),
+                  "B" -> Set("A"),
+                  "C" -> Set("A", "B"),
+                  "D" -> Set()
+                ),
+              own:
+                Map(
+                  "A" -> Set(),
+                  "B" -> Set("A"),
+                  "C" -> Set("B"),
+                  "D" -> Set()
+                )
+            }
+        ),
+      ren: Map("A" -> -1, "B" -> -1, "C" -> -1, "D" -> -1),
+      resigned: Set(),
+      restored: false,
+      retryHands: Set(),
+      tail: Map(),
+      told: Set(),
+      took: Set(),
+      words: Set()
+    }
+}
+
+[State 5]
+{
+  o:
+    {
+      badRead: Set(),
+      badWrite: Set(),
+      base: 5,
+      conf: Set(),
+      copies: Map(),
+      cut: 0,
+      dlv: Set(),
+      done: Set(),
+      finAt:
+        Map(
+          ("A", "A") -> -1,
+          ("A", "B") -> -1,
+          ("A", "C") -> -1,
+          ("A", "D") -> -1,
+          ("B", "A") -> -1,
+          ("B", "B") -> -1,
+          ("B", "C") -> -1,
+          ("B", "D") -> -1,
+          ("C", "A") -> -1,
+          ("C", "B") -> 7,
+          ("C", "C") -> -1,
+          ("C", "D") -> -1,
+          ("D", "A") -> -1,
+          ("D", "B") -> -1,
+          ("D", "C") -> -1,
+          ("D", "D") -> -1
+        ),
+      fp: 7,
+      last: 7,
+      lateTurn: Set(),
+      lib: Set(),
+      limit: Set(),
+      live: Map("A" -> false, "B" -> false, "C" -> true, "D" -> false),
+      log:
+        Map(
+          1 -> { kind: "list", num: 1, sess: "A", to: "" },
+          2 -> { kind: "list", num: 2, sess: "B", to: "" },
+          3 -> { kind: "list", num: 3, sess: "C", to: "" },
+          4 -> { kind: "hand", num: 4, sess: "B", to: "C" },
+          5 -> { kind: "hand", num: 5, sess: "A", to: "B" },
+          6 -> { kind: "mend", num: 6, sess: "C", to: "" },
+          7 -> { kind: "list", num: 7, sess: "C", to: "" }
+        ),
+      lookVer:
+        Map(
+          ("A", "A") -> 0,
+          ("A", "B") -> 0,
+          ("A", "C") -> 0,
+          ("A", "D") -> 0,
+          ("B", "A") -> 0,
+          ("B", "B") -> 0,
+          ("B", "C") -> 0,
+          ("B", "D") -> 0,
+          ("C", "A") -> 0,
+          ("C", "B") -> 0,
+          ("C", "C") -> 0,
+          ("C", "D") -> 0,
+          ("D", "A") -> 0,
+          ("D", "B") -> 0,
+          ("D", "C") -> 0,
+          ("D", "D") -> 0
+        ),
+      mv: Map(1 -> ("", "", "", 0), 2 -> ("", "", "", 0)),
+      notices: Set(),
+      open: Set(),
+      openAtChange: Set(),
+      pages: Set(),
+      pend: Set(),
+      procAt:
+        Map(
+          ("A", "A") -> 0,
+          ("A", "B") -> 0,
+          ("A", "C") -> 0,
+          ("A", "D") -> 0,
+          ("B", "A") -> 0,
+          ("B", "B") -> 0,
+          ("B", "C") -> 0,
+          ("B", "D") -> 0,
+          ("C", "A") -> 0,
+          ("C", "B") -> 0,
+          ("C", "C") -> 0,
+          ("C", "D") -> 0,
+          ("D", "A") -> 0,
+          ("D", "B") -> 0,
+          ("D", "C") -> 0,
+          ("D", "D") -> 0
+        ),
+      procPre:
+        Map(
+          ("A", "A") -> false,
+          ("A", "B") -> false,
+          ("A", "C") -> false,
+          ("A", "D") -> false,
+          ("B", "A") -> false,
+          ("B", "B") -> false,
+          ("B", "C") -> false,
+          ("B", "D") -> false,
+          ("C", "A") -> false,
+          ("C", "B") -> false,
+          ("C", "C") -> false,
+          ("C", "D") -> false,
+          ("D", "A") -> false,
+          ("D", "B") -> false,
+          ("D", "C") -> false,
+          ("D", "D") -> false
+        ),
+      procRead:
+        Map(
+          ("A", "A") -> -1,
+          ("A", "B") -> -1,
+          ("A", "C") -> -1,
+          ("A", "D") -> -1,
+          ("B", "A") -> -1,
+          ("B", "B") -> -1,
+          ("B", "C") -> -1,
+          ("B", "D") -> -1,
+          ("C", "A") -> -1,
+          ("C", "B") -> -1,
+          ("C", "C") -> -1,
+          ("C", "D") -> -1,
+          ("D", "A") -> -1,
+          ("D", "B") -> -1,
+          ("D", "C") -> -1,
+          ("D", "D") -> -1
+        ),
+      procSnap:
+        Map(
+          ("A", "A") -> (Set(), false),
+          ("A", "B") -> (Set(), false),
+          ("A", "C") -> (Set(), false),
+          ("A", "D") -> (Set(), false),
+          ("B", "A") -> (Set(), false),
+          ("B", "B") -> (Set(), false),
+          ("B", "C") -> (Set(), false),
+          ("B", "D") -> (Set(), false),
+          ("C", "A") -> (Set(), false),
+          ("C", "B") -> (Set(), false),
+          ("C", "C") -> (Set(), false),
+          ("C", "D") -> (Set(), false),
+          ("D", "A") -> (Set(), false),
+          ("D", "B") -> (Set(), false),
+          ("D", "C") -> (Set(), false),
+          ("D", "D") -> (Set(), false)
+        ),
+      procSt:
+        Map(
+          ("A", "A") -> "idle",
+          ("A", "B") -> "idle",
+          ("A", "C") -> "idle",
+          ("A", "D") -> "idle",
+          ("B", "A") -> "idle",
+          ("B", "B") -> "idle",
+          ("B", "C") -> "idle",
+          ("B", "D") -> "idle",
+          ("C", "A") -> "idle",
+          ("C", "B") -> "idle",
+          ("C", "C") -> "idle",
+          ("C", "D") -> "idle",
+          ("D", "A") -> "idle",
+          ("D", "B") -> "idle",
+          ("D", "C") -> "idle",
+          ("D", "D") -> "idle"
+        ),
+      procVer:
+        Map(
+          ("A", "A") -> 0,
+          ("A", "B") -> 0,
+          ("A", "C") -> 0,
+          ("A", "D") -> 0,
+          ("B", "A") -> 0,
+          ("B", "B") -> 0,
+          ("B", "C") -> 0,
+          ("B", "D") -> 0,
+          ("C", "A") -> 0,
+          ("C", "B") -> 0,
+          ("C", "C") -> 0,
+          ("C", "D") -> 0,
+          ("D", "A") -> 0,
+          ("D", "B") -> 0,
+          ("D", "C") -> 0,
+          ("D", "D") -> 0
+        ),
+      procVia:
+        Map(
+          ("A", "A") -> false,
+          ("A", "B") -> false,
+          ("A", "C") -> false,
+          ("A", "D") -> false,
+          ("B", "A") -> false,
+          ("B", "B") -> false,
+          ("B", "C") -> false,
+          ("B", "D") -> false,
+          ("C", "A") -> false,
+          ("C", "B") -> false,
+          ("C", "C") -> false,
+          ("C", "D") -> false,
+          ("D", "A") -> false,
+          ("D", "B") -> false,
+          ("D", "C") -> false,
+          ("D", "D") -> false
+        ),
+      prof: "older",
+      rec:
+        {
+          closed: Map("A" -> true, "B" -> true, "C" -> false, "D" -> false),
+          looks: Set(),
+          marks: Map("A" -> Set(), "B" -> Set(), "C" -> Set(), "D" -> Set()),
+          names:
+            Map(
+              "A" -> Set(),
+              "B" -> Set("A"),
+              "C" -> Set("A", "B"),
+              "D" -> Set()
+            ),
+          own: Map("A" -> Set(), "B" -> Set("A"), "C" -> Set("B"), "D" -> Set())
+        },
+      recAt:
+        Map(
+          5 ->
+            {
+              closed: Map("A" -> true, "B" -> true, "C" -> false, "D" -> false),
+              looks: Set(),
+              marks:
+                Map("A" -> Set(), "B" -> Set(), "C" -> Set(), "D" -> Set()),
+              names:
+                Map(
+                  "A" -> Set(),
+                  "B" -> Set("A"),
+                  "C" -> Set("A", "B"),
+                  "D" -> Set()
+                ),
+              own:
+                Map(
+                  "A" -> Set(),
+                  "B" -> Set("A"),
+                  "C" -> Set("B"),
+                  "D" -> Set()
+                )
+            }
+        ),
+      ren: Map("A" -> -1, "B" -> -1, "C" -> -1, "D" -> -1),
+      resigned: Set(),
+      restored: false,
+      retryHands: Set(),
+      tail: Map(),
+      told: Set(),
+      took: Set(),
+      words: Set()
+    }
+}
+
+[State 6]
+{
+  o:
+    {
+      badRead: Set(),
+      badWrite: Set(),
+      base: 5,
+      conf: Set(),
+      copies: Map(),
+      cut: 0,
+      dlv: Set(),
+      done: Set(),
+      finAt:
+        Map(
+          ("A", "A") -> -1,
+          ("A", "B") -> -1,
+          ("A", "C") -> -1,
+          ("A", "D") -> -1,
+          ("B", "A") -> -1,
+          ("B", "B") -> -1,
+          ("B", "C") -> -1,
+          ("B", "D") -> -1,
+          ("C", "A") -> -1,
+          ("C", "B") -> 7,
+          ("C", "C") -> -1,
+          ("C", "D") -> -1,
+          ("D", "A") -> -1,
+          ("D", "B") -> -1,
+          ("D", "C") -> -1,
+          ("D", "D") -> -1
+        ),
+      fp: 7,
+      last: 8,
+      lateTurn: Set(),
+      lib: Set(),
+      limit: Set(),
+      live: Map("A" -> false, "B" -> false, "C" -> true, "D" -> false),
+      log:
+        Map(
+          1 -> { kind: "list", num: 1, sess: "A", to: "" },
+          2 -> { kind: "list", num: 2, sess: "B", to: "" },
+          3 -> { kind: "list", num: 3, sess: "C", to: "" },
+          4 -> { kind: "hand", num: 4, sess: "B", to: "C" },
+          5 -> { kind: "hand", num: 5, sess: "A", to: "B" },
+          6 -> { kind: "mend", num: 6, sess: "C", to: "" },
+          7 -> { kind: "list", num: 7, sess: "C", to: "" },
+          8 -> { kind: "msg", num: 8, sess: "A", to: "" }
+        ),
+      lookVer:
+        Map(
+          ("A", "A") -> 0,
+          ("A", "B") -> 0,
+          ("A", "C") -> 0,
+          ("A", "D") -> 0,
+          ("B", "A") -> 0,
+          ("B", "B") -> 0,
+          ("B", "C") -> 0,
+          ("B", "D") -> 0,
+          ("C", "A") -> 0,
+          ("C", "B") -> 0,
+          ("C", "C") -> 0,
+          ("C", "D") -> 0,
+          ("D", "A") -> 0,
+          ("D", "B") -> 0,
+          ("D", "C") -> 0,
+          ("D", "D") -> 0
+        ),
+      mv: Map(1 -> ("", "", "", 0), 2 -> ("", "", "", 0)),
+      notices: Set(),
+      open: Set(),
+      openAtChange: Set(),
+      pages: Set(),
+      pend: Set(),
+      procAt:
+        Map(
+          ("A", "A") -> 0,
+          ("A", "B") -> 0,
+          ("A", "C") -> 0,
+          ("A", "D") -> 0,
+          ("B", "A") -> 0,
+          ("B", "B") -> 0,
+          ("B", "C") -> 0,
+          ("B", "D") -> 0,
+          ("C", "A") -> 0,
+          ("C", "B") -> 0,
+          ("C", "C") -> 0,
+          ("C", "D") -> 0,
+          ("D", "A") -> 0,
+          ("D", "B") -> 0,
+          ("D", "C") -> 0,
+          ("D", "D") -> 0
+        ),
+      procPre:
+        Map(
+          ("A", "A") -> false,
+          ("A", "B") -> false,
+          ("A", "C") -> false,
+          ("A", "D") -> false,
+          ("B", "A") -> false,
+          ("B", "B") -> false,
+          ("B", "C") -> false,
+          ("B", "D") -> false,
+          ("C", "A") -> false,
+          ("C", "B") -> false,
+          ("C", "C") -> false,
+          ("C", "D") -> false,
+          ("D", "A") -> false,
+          ("D", "B") -> false,
+          ("D", "C") -> false,
+          ("D", "D") -> false
+        ),
+      procRead:
+        Map(
+          ("A", "A") -> -1,
+          ("A", "B") -> -1,
+          ("A", "C") -> -1,
+          ("A", "D") -> -1,
+          ("B", "A") -> -1,
+          ("B", "B") -> -1,
+          ("B", "C") -> -1,
+          ("B", "D") -> -1,
+          ("C", "A") -> -1,
+          ("C", "B") -> -1,
+          ("C", "C") -> -1,
+          ("C", "D") -> -1,
+          ("D", "A") -> -1,
+          ("D", "B") -> -1,
+          ("D", "C") -> -1,
+          ("D", "D") -> -1
+        ),
+      procSnap:
+        Map(
+          ("A", "A") -> (Set(), false),
+          ("A", "B") -> (Set(), false),
+          ("A", "C") -> (Set(), false),
+          ("A", "D") -> (Set(), false),
+          ("B", "A") -> (Set(), false),
+          ("B", "B") -> (Set(), false),
+          ("B", "C") -> (Set(), false),
+          ("B", "D") -> (Set(), false),
+          ("C", "A") -> (Set(), false),
+          ("C", "B") -> (Set(), false),
+          ("C", "C") -> (Set(), false),
+          ("C", "D") -> (Set(), false),
+          ("D", "A") -> (Set(), false),
+          ("D", "B") -> (Set(), false),
+          ("D", "C") -> (Set(), false),
+          ("D", "D") -> (Set(), false)
+        ),
+      procSt:
+        Map(
+          ("A", "A") -> "idle",
+          ("A", "B") -> "idle",
+          ("A", "C") -> "idle",
+          ("A", "D") -> "idle",
+          ("B", "A") -> "idle",
+          ("B", "B") -> "idle",
+          ("B", "C") -> "idle",
+          ("B", "D") -> "idle",
+          ("C", "A") -> "idle",
+          ("C", "B") -> "idle",
+          ("C", "C") -> "idle",
+          ("C", "D") -> "idle",
+          ("D", "A") -> "idle",
+          ("D", "B") -> "idle",
+          ("D", "C") -> "idle",
+          ("D", "D") -> "idle"
+        ),
+      procVer:
+        Map(
+          ("A", "A") -> 0,
+          ("A", "B") -> 0,
+          ("A", "C") -> 0,
+          ("A", "D") -> 0,
+          ("B", "A") -> 0,
+          ("B", "B") -> 0,
+          ("B", "C") -> 0,
+          ("B", "D") -> 0,
+          ("C", "A") -> 0,
+          ("C", "B") -> 0,
+          ("C", "C") -> 0,
+          ("C", "D") -> 0,
+          ("D", "A") -> 0,
+          ("D", "B") -> 0,
+          ("D", "C") -> 0,
+          ("D", "D") -> 0
+        ),
+      procVia:
+        Map(
+          ("A", "A") -> false,
+          ("A", "B") -> false,
+          ("A", "C") -> false,
+          ("A", "D") -> false,
+          ("B", "A") -> false,
+          ("B", "B") -> false,
+          ("B", "C") -> false,
+          ("B", "D") -> false,
+          ("C", "A") -> false,
+          ("C", "B") -> false,
+          ("C", "C") -> false,
+          ("C", "D") -> false,
+          ("D", "A") -> false,
+          ("D", "B") -> false,
+          ("D", "C") -> false,
+          ("D", "D") -> false
+        ),
+      prof: "older",
+      rec:
+        {
+          closed: Map("A" -> true, "B" -> true, "C" -> false, "D" -> false),
+          looks: Set(),
+          marks: Map("A" -> Set(), "B" -> Set(), "C" -> Set(), "D" -> Set()),
+          names:
+            Map(
+              "A" -> Set(),
+              "B" -> Set("A"),
+              "C" -> Set("A", "B"),
+              "D" -> Set()
+            ),
+          own: Map("A" -> Set(), "B" -> Set("A"), "C" -> Set("B"), "D" -> Set())
+        },
+      recAt:
+        Map(
+          5 ->
+            {
+              closed: Map("A" -> true, "B" -> true, "C" -> false, "D" -> false),
+              looks: Set(),
+              marks:
+                Map("A" -> Set(), "B" -> Set(), "C" -> Set(), "D" -> Set()),
+              names:
+                Map(
+                  "A" -> Set(),
+                  "B" -> Set("A"),
+                  "C" -> Set("A", "B"),
+                  "D" -> Set()
+                ),
+              own:
+                Map(
+                  "A" -> Set(),
+                  "B" -> Set("A"),
+                  "C" -> Set("B"),
+                  "D" -> Set()
+                )
+            }
+        ),
+      ren: Map("A" -> -1, "B" -> -1, "C" -> -1, "D" -> -1),
+      resigned: Set(),
+      restored: false,
+      retryHands: Set(),
+      tail: Map(),
+      told: Set(),
+      took: Set(),
+      words: Set()
+    }
+}
+
+[State 7]
+{
+  o:
+    {
+      badRead: Set(),
+      badWrite: Set(),
+      base: 5,
+      conf: Set(),
+      copies: Map(),
+      cut: 0,
+      dlv: Set(),
+      done: Set(),
+      finAt:
+        Map(
+          ("A", "A") -> -1,
+          ("A", "B") -> -1,
+          ("A", "C") -> -1,
+          ("A", "D") -> -1,
+          ("B", "A") -> -1,
+          ("B", "B") -> -1,
+          ("B", "C") -> -1,
+          ("B", "D") -> -1,
+          ("C", "A") -> -1,
+          ("C", "B") -> 7,
+          ("C", "C") -> -1,
+          ("C", "D") -> -1,
+          ("D", "A") -> -1,
+          ("D", "B") -> -1,
+          ("D", "C") -> -1,
+          ("D", "D") -> -1
+        ),
+      fp: 7,
+      last: 9,
+      lateTurn: Set(),
+      lib: Set(),
+      limit: Set(),
+      live: Map("A" -> false, "B" -> true, "C" -> true, "D" -> false),
+      log:
+        Map(
+          1 -> { kind: "list", num: 1, sess: "A", to: "" },
+          2 -> { kind: "list", num: 2, sess: "B", to: "" },
+          3 -> { kind: "list", num: 3, sess: "C", to: "" },
+          4 -> { kind: "hand", num: 4, sess: "B", to: "C" },
+          5 -> { kind: "hand", num: 5, sess: "A", to: "B" },
+          6 -> { kind: "mend", num: 6, sess: "C", to: "" },
+          7 -> { kind: "list", num: 7, sess: "C", to: "" },
+          8 -> { kind: "msg", num: 8, sess: "A", to: "" },
+          9 -> { kind: "list", num: 9, sess: "B", to: "" }
+        ),
+      lookVer:
+        Map(
+          ("A", "A") -> 0,
+          ("A", "B") -> 0,
+          ("A", "C") -> 0,
+          ("A", "D") -> 0,
+          ("B", "A") -> 0,
+          ("B", "B") -> 0,
+          ("B", "C") -> 0,
+          ("B", "D") -> 0,
+          ("C", "A") -> 0,
+          ("C", "B") -> 0,
+          ("C", "C") -> 0,
+          ("C", "D") -> 0,
+          ("D", "A") -> 0,
+          ("D", "B") -> 0,
+          ("D", "C") -> 0,
+          ("D", "D") -> 0
+        ),
+      mv: Map(1 -> ("", "", "", 0), 2 -> ("", "", "", 0)),
+      notices: Set(),
+      open: Set(),
+      openAtChange: Set(),
+      pages: Set(),
+      pend: Set(),
+      procAt:
+        Map(
+          ("A", "A") -> 0,
+          ("A", "B") -> 0,
+          ("A", "C") -> 0,
+          ("A", "D") -> 0,
+          ("B", "A") -> 0,
+          ("B", "B") -> 0,
+          ("B", "C") -> 0,
+          ("B", "D") -> 0,
+          ("C", "A") -> 0,
+          ("C", "B") -> 0,
+          ("C", "C") -> 0,
+          ("C", "D") -> 0,
+          ("D", "A") -> 0,
+          ("D", "B") -> 0,
+          ("D", "C") -> 0,
+          ("D", "D") -> 0
+        ),
+      procPre:
+        Map(
+          ("A", "A") -> false,
+          ("A", "B") -> false,
+          ("A", "C") -> false,
+          ("A", "D") -> false,
+          ("B", "A") -> false,
+          ("B", "B") -> false,
+          ("B", "C") -> false,
+          ("B", "D") -> false,
+          ("C", "A") -> false,
+          ("C", "B") -> false,
+          ("C", "C") -> false,
+          ("C", "D") -> false,
+          ("D", "A") -> false,
+          ("D", "B") -> false,
+          ("D", "C") -> false,
+          ("D", "D") -> false
+        ),
+      procRead:
+        Map(
+          ("A", "A") -> -1,
+          ("A", "B") -> -1,
+          ("A", "C") -> -1,
+          ("A", "D") -> -1,
+          ("B", "A") -> -1,
+          ("B", "B") -> -1,
+          ("B", "C") -> -1,
+          ("B", "D") -> -1,
+          ("C", "A") -> -1,
+          ("C", "B") -> -1,
+          ("C", "C") -> -1,
+          ("C", "D") -> -1,
+          ("D", "A") -> -1,
+          ("D", "B") -> -1,
+          ("D", "C") -> -1,
+          ("D", "D") -> -1
+        ),
+      procSnap:
+        Map(
+          ("A", "A") -> (Set(), false),
+          ("A", "B") -> (Set(), false),
+          ("A", "C") -> (Set(), false),
+          ("A", "D") -> (Set(), false),
+          ("B", "A") -> (Set(), false),
+          ("B", "B") -> (Set(), false),
+          ("B", "C") -> (Set(), false),
+          ("B", "D") -> (Set(), false),
+          ("C", "A") -> (Set(), false),
+          ("C", "B") -> (Set(), false),
+          ("C", "C") -> (Set(), false),
+          ("C", "D") -> (Set(), false),
+          ("D", "A") -> (Set(), false),
+          ("D", "B") -> (Set(), false),
+          ("D", "C") -> (Set(), false),
+          ("D", "D") -> (Set(), false)
+        ),
+      procSt:
+        Map(
+          ("A", "A") -> "idle",
+          ("A", "B") -> "idle",
+          ("A", "C") -> "idle",
+          ("A", "D") -> "idle",
+          ("B", "A") -> "idle",
+          ("B", "B") -> "idle",
+          ("B", "C") -> "idle",
+          ("B", "D") -> "idle",
+          ("C", "A") -> "idle",
+          ("C", "B") -> "idle",
+          ("C", "C") -> "idle",
+          ("C", "D") -> "idle",
+          ("D", "A") -> "idle",
+          ("D", "B") -> "idle",
+          ("D", "C") -> "idle",
+          ("D", "D") -> "idle"
+        ),
+      procVer:
+        Map(
+          ("A", "A") -> 0,
+          ("A", "B") -> 0,
+          ("A", "C") -> 0,
+          ("A", "D") -> 0,
+          ("B", "A") -> 0,
+          ("B", "B") -> 0,
+          ("B", "C") -> 0,
+          ("B", "D") -> 0,
+          ("C", "A") -> 0,
+          ("C", "B") -> 0,
+          ("C", "C") -> 0,
+          ("C", "D") -> 0,
+          ("D", "A") -> 0,
+          ("D", "B") -> 0,
+          ("D", "C") -> 0,
+          ("D", "D") -> 0
+        ),
+      procVia:
+        Map(
+          ("A", "A") -> false,
+          ("A", "B") -> false,
+          ("A", "C") -> false,
+          ("A", "D") -> false,
+          ("B", "A") -> false,
+          ("B", "B") -> false,
+          ("B", "C") -> false,
+          ("B", "D") -> false,
+          ("C", "A") -> false,
+          ("C", "B") -> false,
+          ("C", "C") -> false,
+          ("C", "D") -> false,
+          ("D", "A") -> false,
+          ("D", "B") -> false,
+          ("D", "C") -> false,
+          ("D", "D") -> false
+        ),
+      prof: "older",
+      rec:
+        {
+          closed: Map("A" -> true, "B" -> false, "C" -> false, "D" -> false),
+          looks: Set(),
+          marks: Map("A" -> Set(), "B" -> Set(), "C" -> Set(), "D" -> Set()),
+          names:
+            Map(
+              "A" -> Set(),
+              "B" -> Set("A"),
+              "C" -> Set("A", "B"),
+              "D" -> Set()
+            ),
+          own: Map("A" -> Set(), "B" -> Set("A"), "C" -> Set("B"), "D" -> Set())
+        },
+      recAt:
+        Map(
+          5 ->
+            {
+              closed: Map("A" -> true, "B" -> true, "C" -> false, "D" -> false),
+              looks: Set(),
+              marks:
+                Map("A" -> Set(), "B" -> Set(), "C" -> Set(), "D" -> Set()),
+              names:
+                Map(
+                  "A" -> Set(),
+                  "B" -> Set("A"),
+                  "C" -> Set("A", "B"),
+                  "D" -> Set()
+                ),
+              own:
+                Map(
+                  "A" -> Set(),
+                  "B" -> Set("A"),
+                  "C" -> Set("B"),
+                  "D" -> Set()
+                )
+            }
+        ),
+      ren: Map("A" -> -1, "B" -> -1, "C" -> -1, "D" -> -1),
+      resigned: Set(),
+      restored: false,
+      retryHands: Set(),
+      tail: Map(),
+      told: Set(),
+      took: Set(),
+      words: Set(("B", 4, 9))
+    }
+}
+
+[State 8]
+{
+  o:
+    {
+      badRead: Set(),
+      badWrite: Set(),
+      base: 5,
+      conf: Set(),
+      copies: Map(8 -> { box: "A", dead: true, name: "A" }),
+      cut: 0,
+      dlv: Set(),
+      done: Set(),
+      finAt:
+        Map(
+          ("A", "A") -> -1,
+          ("A", "B") -> -1,
+          ("A", "C") -> -1,
+          ("A", "D") -> -1,
+          ("B", "A") -> -1,
+          ("B", "B") -> -1,
+          ("B", "C") -> -1,
+          ("B", "D") -> -1,
+          ("C", "A") -> -1,
+          ("C", "B") -> 7,
+          ("C", "C") -> -1,
+          ("C", "D") -> -1,
+          ("D", "A") -> -1,
+          ("D", "B") -> -1,
+          ("D", "C") -> -1,
+          ("D", "D") -> -1
+        ),
+      fp: 8,
+      last: 9,
+      lateTurn: Set(),
+      lib: Set(),
+      limit: Set(),
+      live: Map("A" -> false, "B" -> true, "C" -> true, "D" -> false),
+      log:
+        Map(
+          1 -> { kind: "list", num: 1, sess: "A", to: "" },
+          2 -> { kind: "list", num: 2, sess: "B", to: "" },
+          3 -> { kind: "list", num: 3, sess: "C", to: "" },
+          4 -> { kind: "hand", num: 4, sess: "B", to: "C" },
+          5 -> { kind: "hand", num: 5, sess: "A", to: "B" },
+          6 -> { kind: "mend", num: 6, sess: "C", to: "" },
+          7 -> { kind: "list", num: 7, sess: "C", to: "" },
+          8 -> { kind: "msg", num: 8, sess: "A", to: "" },
+          9 -> { kind: "list", num: 9, sess: "B", to: "" }
+        ),
+      lookVer:
+        Map(
+          ("A", "A") -> 0,
+          ("A", "B") -> 0,
+          ("A", "C") -> 0,
+          ("A", "D") -> 0,
+          ("B", "A") -> 0,
+          ("B", "B") -> 0,
+          ("B", "C") -> 0,
+          ("B", "D") -> 0,
+          ("C", "A") -> 0,
+          ("C", "B") -> 0,
+          ("C", "C") -> 0,
+          ("C", "D") -> 0,
+          ("D", "A") -> 0,
+          ("D", "B") -> 0,
+          ("D", "C") -> 0,
+          ("D", "D") -> 0
+        ),
+      mv: Map(1 -> ("", "", "", 0), 2 -> ("", "", "", 0)),
+      notices: Set(),
+      open: Set(),
+      openAtChange: Set(),
+      pages: Set(),
+      pend: Set(),
+      procAt:
+        Map(
+          ("A", "A") -> 0,
+          ("A", "B") -> 0,
+          ("A", "C") -> 0,
+          ("A", "D") -> 0,
+          ("B", "A") -> 0,
+          ("B", "B") -> 0,
+          ("B", "C") -> 0,
+          ("B", "D") -> 0,
+          ("C", "A") -> 0,
+          ("C", "B") -> 0,
+          ("C", "C") -> 0,
+          ("C", "D") -> 0,
+          ("D", "A") -> 0,
+          ("D", "B") -> 0,
+          ("D", "C") -> 0,
+          ("D", "D") -> 0
+        ),
+      procPre:
+        Map(
+          ("A", "A") -> false,
+          ("A", "B") -> false,
+          ("A", "C") -> false,
+          ("A", "D") -> false,
+          ("B", "A") -> false,
+          ("B", "B") -> false,
+          ("B", "C") -> false,
+          ("B", "D") -> false,
+          ("C", "A") -> false,
+          ("C", "B") -> false,
+          ("C", "C") -> false,
+          ("C", "D") -> false,
+          ("D", "A") -> false,
+          ("D", "B") -> false,
+          ("D", "C") -> false,
+          ("D", "D") -> false
+        ),
+      procRead:
+        Map(
+          ("A", "A") -> -1,
+          ("A", "B") -> -1,
+          ("A", "C") -> -1,
+          ("A", "D") -> -1,
+          ("B", "A") -> -1,
+          ("B", "B") -> -1,
+          ("B", "C") -> -1,
+          ("B", "D") -> -1,
+          ("C", "A") -> -1,
+          ("C", "B") -> -1,
+          ("C", "C") -> -1,
+          ("C", "D") -> -1,
+          ("D", "A") -> -1,
+          ("D", "B") -> -1,
+          ("D", "C") -> -1,
+          ("D", "D") -> -1
+        ),
+      procSnap:
+        Map(
+          ("A", "A") -> (Set(), false),
+          ("A", "B") -> (Set(), false),
+          ("A", "C") -> (Set(), false),
+          ("A", "D") -> (Set(), false),
+          ("B", "A") -> (Set(), false),
+          ("B", "B") -> (Set(), false),
+          ("B", "C") -> (Set(), false),
+          ("B", "D") -> (Set(), false),
+          ("C", "A") -> (Set(), false),
+          ("C", "B") -> (Set(), false),
+          ("C", "C") -> (Set(), false),
+          ("C", "D") -> (Set(), false),
+          ("D", "A") -> (Set(), false),
+          ("D", "B") -> (Set(), false),
+          ("D", "C") -> (Set(), false),
+          ("D", "D") -> (Set(), false)
+        ),
+      procSt:
+        Map(
+          ("A", "A") -> "idle",
+          ("A", "B") -> "idle",
+          ("A", "C") -> "idle",
+          ("A", "D") -> "idle",
+          ("B", "A") -> "idle",
+          ("B", "B") -> "idle",
+          ("B", "C") -> "idle",
+          ("B", "D") -> "idle",
+          ("C", "A") -> "idle",
+          ("C", "B") -> "idle",
+          ("C", "C") -> "idle",
+          ("C", "D") -> "idle",
+          ("D", "A") -> "idle",
+          ("D", "B") -> "idle",
+          ("D", "C") -> "idle",
+          ("D", "D") -> "idle"
+        ),
+      procVer:
+        Map(
+          ("A", "A") -> 0,
+          ("A", "B") -> 0,
+          ("A", "C") -> 0,
+          ("A", "D") -> 0,
+          ("B", "A") -> 0,
+          ("B", "B") -> 0,
+          ("B", "C") -> 0,
+          ("B", "D") -> 0,
+          ("C", "A") -> 0,
+          ("C", "B") -> 0,
+          ("C", "C") -> 0,
+          ("C", "D") -> 0,
+          ("D", "A") -> 0,
+          ("D", "B") -> 0,
+          ("D", "C") -> 0,
+          ("D", "D") -> 0
+        ),
+      procVia:
+        Map(
+          ("A", "A") -> false,
+          ("A", "B") -> false,
+          ("A", "C") -> false,
+          ("A", "D") -> false,
+          ("B", "A") -> false,
+          ("B", "B") -> false,
+          ("B", "C") -> false,
+          ("B", "D") -> false,
+          ("C", "A") -> false,
+          ("C", "B") -> false,
+          ("C", "C") -> false,
+          ("C", "D") -> false,
+          ("D", "A") -> false,
+          ("D", "B") -> false,
+          ("D", "C") -> false,
+          ("D", "D") -> false
+        ),
+      prof: "older",
+      rec:
+        {
+          closed: Map("A" -> true, "B" -> false, "C" -> false, "D" -> false),
+          looks: Set(),
+          marks: Map("A" -> Set(), "B" -> Set(), "C" -> Set(), "D" -> Set()),
+          names:
+            Map(
+              "A" -> Set(),
+              "B" -> Set("A"),
+              "C" -> Set("A", "B"),
+              "D" -> Set()
+            ),
+          own: Map("A" -> Set(), "B" -> Set("A"), "C" -> Set("B"), "D" -> Set())
+        },
+      recAt:
+        Map(
+          5 ->
+            {
+              closed: Map("A" -> true, "B" -> true, "C" -> false, "D" -> false),
+              looks: Set(),
+              marks:
+                Map("A" -> Set(), "B" -> Set(), "C" -> Set(), "D" -> Set()),
+              names:
+                Map(
+                  "A" -> Set(),
+                  "B" -> Set("A"),
+                  "C" -> Set("A", "B"),
+                  "D" -> Set()
+                ),
+              own:
+                Map(
+                  "A" -> Set(),
+                  "B" -> Set("A"),
+                  "C" -> Set("B"),
+                  "D" -> Set()
+                )
+            }
+        ),
+      ren: Map("A" -> -1, "B" -> -1, "C" -> -1, "D" -> -1),
+      resigned: Set(),
+      restored: false,
+      retryHands: Set(),
+      tail: Map(),
+      told: Set(),
+      took: Set(),
+      words: Set(("B", 4, 9))
+    }
+}
+
+[State 9]
+{
+  o:
+    {
+      badRead: Set(),
+      badWrite: Set(),
+      base: 5,
+      conf: Set(),
+      copies: Map(8 -> { box: "A", dead: true, name: "A" }),
+      cut: 0,
+      dlv: Set(),
+      done: Set(),
+      finAt:
+        Map(
+          ("A", "A") -> -1,
+          ("A", "B") -> -1,
+          ("A", "C") -> -1,
+          ("A", "D") -> -1,
+          ("B", "A") -> -1,
+          ("B", "B") -> -1,
+          ("B", "C") -> -1,
+          ("B", "D") -> -1,
+          ("C", "A") -> -1,
+          ("C", "B") -> 7,
+          ("C", "C") -> -1,
+          ("C", "D") -> -1,
+          ("D", "A") -> -1,
+          ("D", "B") -> -1,
+          ("D", "C") -> -1,
+          ("D", "D") -> -1
+        ),
+      fp: 8,
+      last: 9,
+      lateTurn: Set(),
+      lib: Set(),
+      limit: Set(),
+      live: Map("A" -> false, "B" -> true, "C" -> true, "D" -> false),
+      log:
+        Map(
+          1 -> { kind: "list", num: 1, sess: "A", to: "" },
+          2 -> { kind: "list", num: 2, sess: "B", to: "" },
+          3 -> { kind: "list", num: 3, sess: "C", to: "" },
+          4 -> { kind: "hand", num: 4, sess: "B", to: "C" },
+          5 -> { kind: "hand", num: 5, sess: "A", to: "B" },
+          6 -> { kind: "mend", num: 6, sess: "C", to: "" },
+          7 -> { kind: "list", num: 7, sess: "C", to: "" },
+          8 -> { kind: "msg", num: 8, sess: "A", to: "" },
+          9 -> { kind: "list", num: 9, sess: "B", to: "" }
+        ),
+      lookVer:
+        Map(
+          ("A", "A") -> 0,
+          ("A", "B") -> 0,
+          ("A", "C") -> 0,
+          ("A", "D") -> 0,
+          ("B", "A") -> 0,
+          ("B", "B") -> 0,
+          ("B", "C") -> 0,
+          ("B", "D") -> 0,
+          ("C", "A") -> 0,
+          ("C", "B") -> 0,
+          ("C", "C") -> 0,
+          ("C", "D") -> 0,
+          ("D", "A") -> 0,
+          ("D", "B") -> 0,
+          ("D", "C") -> 0,
+          ("D", "D") -> 0
+        ),
+      mv: Map(1 -> ("", "", "", 0), 2 -> ("", "", "", 0)),
+      notices: Set(),
+      open: Set(),
+      openAtChange: Set(),
+      pages: Set((8, "B")),
+      pend: Set(),
+      procAt:
+        Map(
+          ("A", "A") -> 0,
+          ("A", "B") -> 0,
+          ("A", "C") -> 0,
+          ("A", "D") -> 0,
+          ("B", "A") -> 0,
+          ("B", "B") -> 0,
+          ("B", "C") -> 0,
+          ("B", "D") -> 0,
+          ("C", "A") -> 0,
+          ("C", "B") -> 0,
+          ("C", "C") -> 0,
+          ("C", "D") -> 0,
+          ("D", "A") -> 0,
+          ("D", "B") -> 0,
+          ("D", "C") -> 0,
+          ("D", "D") -> 0
+        ),
+      procPre:
+        Map(
+          ("A", "A") -> false,
+          ("A", "B") -> false,
+          ("A", "C") -> false,
+          ("A", "D") -> false,
+          ("B", "A") -> false,
+          ("B", "B") -> false,
+          ("B", "C") -> false,
+          ("B", "D") -> false,
+          ("C", "A") -> false,
+          ("C", "B") -> false,
+          ("C", "C") -> false,
+          ("C", "D") -> false,
+          ("D", "A") -> false,
+          ("D", "B") -> false,
+          ("D", "C") -> false,
+          ("D", "D") -> false
+        ),
+      procRead:
+        Map(
+          ("A", "A") -> -1,
+          ("A", "B") -> -1,
+          ("A", "C") -> -1,
+          ("A", "D") -> -1,
+          ("B", "A") -> -1,
+          ("B", "B") -> -1,
+          ("B", "C") -> -1,
+          ("B", "D") -> -1,
+          ("C", "A") -> -1,
+          ("C", "B") -> -1,
+          ("C", "C") -> -1,
+          ("C", "D") -> -1,
+          ("D", "A") -> -1,
+          ("D", "B") -> -1,
+          ("D", "C") -> -1,
+          ("D", "D") -> -1
+        ),
+      procSnap:
+        Map(
+          ("A", "A") -> (Set(), false),
+          ("A", "B") -> (Set(), false),
+          ("A", "C") -> (Set(), false),
+          ("A", "D") -> (Set(), false),
+          ("B", "A") -> (Set(), false),
+          ("B", "B") -> (Set(), false),
+          ("B", "C") -> (Set(), false),
+          ("B", "D") -> (Set(), false),
+          ("C", "A") -> (Set(), false),
+          ("C", "B") -> (Set(), false),
+          ("C", "C") -> (Set(), false),
+          ("C", "D") -> (Set(), false),
+          ("D", "A") -> (Set(), false),
+          ("D", "B") -> (Set(), false),
+          ("D", "C") -> (Set(), false),
+          ("D", "D") -> (Set(), false)
+        ),
+      procSt:
+        Map(
+          ("A", "A") -> "idle",
+          ("A", "B") -> "idle",
+          ("A", "C") -> "idle",
+          ("A", "D") -> "idle",
+          ("B", "A") -> "idle",
+          ("B", "B") -> "idle",
+          ("B", "C") -> "idle",
+          ("B", "D") -> "idle",
+          ("C", "A") -> "idle",
+          ("C", "B") -> "idle",
+          ("C", "C") -> "idle",
+          ("C", "D") -> "idle",
+          ("D", "A") -> "idle",
+          ("D", "B") -> "idle",
+          ("D", "C") -> "idle",
+          ("D", "D") -> "idle"
+        ),
+      procVer:
+        Map(
+          ("A", "A") -> 0,
+          ("A", "B") -> 0,
+          ("A", "C") -> 0,
+          ("A", "D") -> 0,
+          ("B", "A") -> 0,
+          ("B", "B") -> 0,
+          ("B", "C") -> 0,
+          ("B", "D") -> 0,
+          ("C", "A") -> 0,
+          ("C", "B") -> 0,
+          ("C", "C") -> 0,
+          ("C", "D") -> 0,
+          ("D", "A") -> 0,
+          ("D", "B") -> 0,
+          ("D", "C") -> 0,
+          ("D", "D") -> 0
+        ),
+      procVia:
+        Map(
+          ("A", "A") -> false,
+          ("A", "B") -> false,
+          ("A", "C") -> false,
+          ("A", "D") -> false,
+          ("B", "A") -> false,
+          ("B", "B") -> false,
+          ("B", "C") -> false,
+          ("B", "D") -> false,
+          ("C", "A") -> false,
+          ("C", "B") -> false,
+          ("C", "C") -> false,
+          ("C", "D") -> false,
+          ("D", "A") -> false,
+          ("D", "B") -> false,
+          ("D", "C") -> false,
+          ("D", "D") -> false
+        ),
+      prof: "older",
+      rec:
+        {
+          closed: Map("A" -> true, "B" -> false, "C" -> false, "D" -> false),
+          looks: Set(),
+          marks: Map("A" -> Set(), "B" -> Set(), "C" -> Set(), "D" -> Set()),
+          names:
+            Map(
+              "A" -> Set(),
+              "B" -> Set("A"),
+              "C" -> Set("A", "B"),
+              "D" -> Set()
+            ),
+          own: Map("A" -> Set(), "B" -> Set("A"), "C" -> Set("B"), "D" -> Set())
+        },
+      recAt:
+        Map(
+          5 ->
+            {
+              closed: Map("A" -> true, "B" -> true, "C" -> false, "D" -> false),
+              looks: Set(),
+              marks:
+                Map("A" -> Set(), "B" -> Set(), "C" -> Set(), "D" -> Set()),
+              names:
+                Map(
+                  "A" -> Set(),
+                  "B" -> Set("A"),
+                  "C" -> Set("A", "B"),
+                  "D" -> Set()
+                ),
+              own:
+                Map(
+                  "A" -> Set(),
+                  "B" -> Set("A"),
+                  "C" -> Set("B"),
+                  "D" -> Set()
+                )
+            }
+        ),
+      ren: Map("A" -> -1, "B" -> -1, "C" -> -1, "D" -> -1),
+      resigned: Set(),
+      restored: false,
+      retryHands: Set(),
+      tail: Map(),
+      told: Set(),
+      took: Set(),
+      words: Set(("B", 4, 9))
+    }
+}
+
+[State 10]
+{
+  o:
+    {
+      badRead: Set(),
+      badWrite: Set(),
+      base: 5,
+      conf: Set(),
+      copies: Map(8 -> { box: "A", dead: true, name: "A" }),
+      cut: 0,
+      dlv: Set(),
+      done: Set(),
+      finAt:
+        Map(
+          ("A", "A") -> -1,
+          ("A", "B") -> -1,
+          ("A", "C") -> -1,
+          ("A", "D") -> -1,
+          ("B", "A") -> -1,
+          ("B", "B") -> -1,
+          ("B", "C") -> -1,
+          ("B", "D") -> -1,
+          ("C", "A") -> -1,
+          ("C", "B") -> 7,
+          ("C", "C") -> -1,
+          ("C", "D") -> -1,
+          ("D", "A") -> -1,
+          ("D", "B") -> -1,
+          ("D", "C") -> -1,
+          ("D", "D") -> -1
+        ),
+      fp: 8,
+      last: 10,
+      lateTurn: Set(),
+      lib: Set(),
+      limit: Set(),
+      live: Map("A" -> true, "B" -> true, "C" -> true, "D" -> false),
+      log:
+        Map(
+          1 -> { kind: "list", num: 1, sess: "A", to: "" },
+          2 -> { kind: "list", num: 2, sess: "B", to: "" },
+          3 -> { kind: "list", num: 3, sess: "C", to: "" },
+          4 -> { kind: "hand", num: 4, sess: "B", to: "C" },
+          5 -> { kind: "hand", num: 5, sess: "A", to: "B" },
+          6 -> { kind: "mend", num: 6, sess: "C", to: "" },
+          7 -> { kind: "list", num: 7, sess: "C", to: "" },
+          8 -> { kind: "msg", num: 8, sess: "A", to: "" },
+          9 -> { kind: "list", num: 9, sess: "B", to: "" },
+          10 -> { kind: "list", num: 10, sess: "A", to: "" }
+        ),
+      lookVer:
+        Map(
+          ("A", "A") -> 0,
+          ("A", "B") -> 0,
+          ("A", "C") -> 0,
+          ("A", "D") -> 0,
+          ("B", "A") -> 0,
+          ("B", "B") -> 0,
+          ("B", "C") -> 0,
+          ("B", "D") -> 0,
+          ("C", "A") -> 0,
+          ("C", "B") -> 0,
+          ("C", "C") -> 0,
+          ("C", "D") -> 0,
+          ("D", "A") -> 0,
+          ("D", "B") -> 0,
+          ("D", "C") -> 0,
+          ("D", "D") -> 0
+        ),
+      mv: Map(1 -> ("", "", "", 0), 2 -> ("", "", "", 0)),
+      notices: Set(),
+      open: Set(),
+      openAtChange: Set(),
+      pages: Set((8, "B")),
+      pend: Set(),
+      procAt:
+        Map(
+          ("A", "A") -> 0,
+          ("A", "B") -> 0,
+          ("A", "C") -> 0,
+          ("A", "D") -> 0,
+          ("B", "A") -> 0,
+          ("B", "B") -> 0,
+          ("B", "C") -> 0,
+          ("B", "D") -> 0,
+          ("C", "A") -> 0,
+          ("C", "B") -> 0,
+          ("C", "C") -> 0,
+          ("C", "D") -> 0,
+          ("D", "A") -> 0,
+          ("D", "B") -> 0,
+          ("D", "C") -> 0,
+          ("D", "D") -> 0
+        ),
+      procPre:
+        Map(
+          ("A", "A") -> false,
+          ("A", "B") -> false,
+          ("A", "C") -> false,
+          ("A", "D") -> false,
+          ("B", "A") -> false,
+          ("B", "B") -> false,
+          ("B", "C") -> false,
+          ("B", "D") -> false,
+          ("C", "A") -> false,
+          ("C", "B") -> false,
+          ("C", "C") -> false,
+          ("C", "D") -> false,
+          ("D", "A") -> false,
+          ("D", "B") -> false,
+          ("D", "C") -> false,
+          ("D", "D") -> false
+        ),
+      procRead:
+        Map(
+          ("A", "A") -> -1,
+          ("A", "B") -> -1,
+          ("A", "C") -> -1,
+          ("A", "D") -> -1,
+          ("B", "A") -> -1,
+          ("B", "B") -> -1,
+          ("B", "C") -> -1,
+          ("B", "D") -> -1,
+          ("C", "A") -> -1,
+          ("C", "B") -> -1,
+          ("C", "C") -> -1,
+          ("C", "D") -> -1,
+          ("D", "A") -> -1,
+          ("D", "B") -> -1,
+          ("D", "C") -> -1,
+          ("D", "D") -> -1
+        ),
+      procSnap:
+        Map(
+          ("A", "A") -> (Set(), false),
+          ("A", "B") -> (Set(), false),
+          ("A", "C") -> (Set(), false),
+          ("A", "D") -> (Set(), false),
+          ("B", "A") -> (Set(), false),
+          ("B", "B") -> (Set(), false),
+          ("B", "C") -> (Set(), false),
+          ("B", "D") -> (Set(), false),
+          ("C", "A") -> (Set(), false),
+          ("C", "B") -> (Set(), false),
+          ("C", "C") -> (Set(), false),
+          ("C", "D") -> (Set(), false),
+          ("D", "A") -> (Set(), false),
+          ("D", "B") -> (Set(), false),
+          ("D", "C") -> (Set(), false),
+          ("D", "D") -> (Set(), false)
+        ),
+      procSt:
+        Map(
+          ("A", "A") -> "idle",
+          ("A", "B") -> "idle",
+          ("A", "C") -> "idle",
+          ("A", "D") -> "idle",
+          ("B", "A") -> "idle",
+          ("B", "B") -> "idle",
+          ("B", "C") -> "idle",
+          ("B", "D") -> "idle",
+          ("C", "A") -> "idle",
+          ("C", "B") -> "idle",
+          ("C", "C") -> "idle",
+          ("C", "D") -> "idle",
+          ("D", "A") -> "idle",
+          ("D", "B") -> "idle",
+          ("D", "C") -> "idle",
+          ("D", "D") -> "idle"
+        ),
+      procVer:
+        Map(
+          ("A", "A") -> 0,
+          ("A", "B") -> 0,
+          ("A", "C") -> 0,
+          ("A", "D") -> 0,
+          ("B", "A") -> 0,
+          ("B", "B") -> 0,
+          ("B", "C") -> 0,
+          ("B", "D") -> 0,
+          ("C", "A") -> 0,
+          ("C", "B") -> 0,
+          ("C", "C") -> 0,
+          ("C", "D") -> 0,
+          ("D", "A") -> 0,
+          ("D", "B") -> 0,
+          ("D", "C") -> 0,
+          ("D", "D") -> 0
+        ),
+      procVia:
+        Map(
+          ("A", "A") -> false,
+          ("A", "B") -> false,
+          ("A", "C") -> false,
+          ("A", "D") -> false,
+          ("B", "A") -> false,
+          ("B", "B") -> false,
+          ("B", "C") -> false,
+          ("B", "D") -> false,
+          ("C", "A") -> false,
+          ("C", "B") -> false,
+          ("C", "C") -> false,
+          ("C", "D") -> false,
+          ("D", "A") -> false,
+          ("D", "B") -> false,
+          ("D", "C") -> false,
+          ("D", "D") -> false
+        ),
+      prof: "older",
+      rec:
+        {
+          closed: Map("A" -> false, "B" -> false, "C" -> false, "D" -> false),
+          looks: Set(),
+          marks: Map("A" -> Set(), "B" -> Set(), "C" -> Set(), "D" -> Set()),
+          names:
+            Map(
+              "A" -> Set(),
+              "B" -> Set("A"),
+              "C" -> Set("A", "B"),
+              "D" -> Set()
+            ),
+          own: Map("A" -> Set(), "B" -> Set("A"), "C" -> Set("B"), "D" -> Set())
+        },
+      recAt:
+        Map(
+          5 ->
+            {
+              closed: Map("A" -> true, "B" -> true, "C" -> false, "D" -> false),
+              looks: Set(),
+              marks:
+                Map("A" -> Set(), "B" -> Set(), "C" -> Set(), "D" -> Set()),
+              names:
+                Map(
+                  "A" -> Set(),
+                  "B" -> Set("A"),
+                  "C" -> Set("A", "B"),
+                  "D" -> Set()
+                ),
+              own:
+                Map(
+                  "A" -> Set(),
+                  "B" -> Set("A"),
+                  "C" -> Set("B"),
+                  "D" -> Set()
+                )
+            }
+        ),
+      ren: Map("A" -> -1, "B" -> -1, "C" -> -1, "D" -> -1),
+      resigned: Set(),
+      restored: false,
+      retryHands: Set(),
+      tail: Map(),
+      told: Set(),
+      took: Set(),
+      words: Set(("A", 5, 10), ("B", 4, 9))
+    }
+}
+
+[State 11]
+{
+  o:
+    {
+      badRead: Set(),
+      badWrite: Set(),
+      base: 5,
+      conf: Set(),
+      copies: Map(8 -> { box: "A", dead: true, name: "A" }),
+      cut: 0,
+      dlv: Set(),
+      done: Set(),
+      finAt:
+        Map(
+          ("A", "A") -> -1,
+          ("A", "B") -> -1,
+          ("A", "C") -> -1,
+          ("A", "D") -> -1,
+          ("B", "A") -> -1,
+          ("B", "B") -> -1,
+          ("B", "C") -> -1,
+          ("B", "D") -> -1,
+          ("C", "A") -> -1,
+          ("C", "B") -> 7,
+          ("C", "C") -> -1,
+          ("C", "D") -> -1,
+          ("D", "A") -> -1,
+          ("D", "B") -> -1,
+          ("D", "C") -> -1,
+          ("D", "D") -> -1
+        ),
+      fp: 9,
+      last: 10,
+      lateTurn: Set(),
+      lib: Set(),
+      limit: Set(),
+      live: Map("A" -> true, "B" -> true, "C" -> true, "D" -> false),
+      log:
+        Map(
+          1 -> { kind: "list", num: 1, sess: "A", to: "" },
+          2 -> { kind: "list", num: 2, sess: "B", to: "" },
+          3 -> { kind: "list", num: 3, sess: "C", to: "" },
+          4 -> { kind: "hand", num: 4, sess: "B", to: "C" },
+          5 -> { kind: "hand", num: 5, sess: "A", to: "B" },
+          6 -> { kind: "mend", num: 6, sess: "C", to: "" },
+          7 -> { kind: "list", num: 7, sess: "C", to: "" },
+          8 -> { kind: "msg", num: 8, sess: "A", to: "" },
+          9 -> { kind: "list", num: 9, sess: "B", to: "" },
+          10 -> { kind: "list", num: 10, sess: "A", to: "" }
+        ),
+      lookVer:
+        Map(
+          ("A", "A") -> 0,
+          ("A", "B") -> 0,
+          ("A", "C") -> 0,
+          ("A", "D") -> 0,
+          ("B", "A") -> 0,
+          ("B", "B") -> 0,
+          ("B", "C") -> 0,
+          ("B", "D") -> 0,
+          ("C", "A") -> 0,
+          ("C", "B") -> 0,
+          ("C", "C") -> 0,
+          ("C", "D") -> 0,
+          ("D", "A") -> 0,
+          ("D", "B") -> 0,
+          ("D", "C") -> 0,
+          ("D", "D") -> 0
+        ),
+      mv: Map(1 -> ("", "", "", 0), 2 -> ("", "", "", 0)),
+      notices: Set(),
+      open: Set(),
+      openAtChange: Set(),
+      pages: Set((8, "B")),
+      pend: Set(),
+      procAt:
+        Map(
+          ("A", "A") -> 0,
+          ("A", "B") -> 0,
+          ("A", "C") -> 0,
+          ("A", "D") -> 0,
+          ("B", "A") -> 0,
+          ("B", "B") -> 0,
+          ("B", "C") -> 0,
+          ("B", "D") -> 0,
+          ("C", "A") -> 0,
+          ("C", "B") -> 0,
+          ("C", "C") -> 0,
+          ("C", "D") -> 0,
+          ("D", "A") -> 0,
+          ("D", "B") -> 0,
+          ("D", "C") -> 0,
+          ("D", "D") -> 0
+        ),
+      procPre:
+        Map(
+          ("A", "A") -> false,
+          ("A", "B") -> false,
+          ("A", "C") -> false,
+          ("A", "D") -> false,
+          ("B", "A") -> false,
+          ("B", "B") -> false,
+          ("B", "C") -> false,
+          ("B", "D") -> false,
+          ("C", "A") -> false,
+          ("C", "B") -> false,
+          ("C", "C") -> false,
+          ("C", "D") -> false,
+          ("D", "A") -> false,
+          ("D", "B") -> false,
+          ("D", "C") -> false,
+          ("D", "D") -> false
+        ),
+      procRead:
+        Map(
+          ("A", "A") -> -1,
+          ("A", "B") -> -1,
+          ("A", "C") -> -1,
+          ("A", "D") -> -1,
+          ("B", "A") -> -1,
+          ("B", "B") -> -1,
+          ("B", "C") -> -1,
+          ("B", "D") -> -1,
+          ("C", "A") -> -1,
+          ("C", "B") -> -1,
+          ("C", "C") -> -1,
+          ("C", "D") -> -1,
+          ("D", "A") -> -1,
+          ("D", "B") -> -1,
+          ("D", "C") -> -1,
+          ("D", "D") -> -1
+        ),
+      procSnap:
+        Map(
+          ("A", "A") -> (Set(), false),
+          ("A", "B") -> (Set(), false),
+          ("A", "C") -> (Set(), false),
+          ("A", "D") -> (Set(), false),
+          ("B", "A") -> (Set(), false),
+          ("B", "B") -> (Set(), false),
+          ("B", "C") -> (Set(), false),
+          ("B", "D") -> (Set(), false),
+          ("C", "A") -> (Set(), false),
+          ("C", "B") -> (Set(), false),
+          ("C", "C") -> (Set(), false),
+          ("C", "D") -> (Set(), false),
+          ("D", "A") -> (Set(), false),
+          ("D", "B") -> (Set(), false),
+          ("D", "C") -> (Set(), false),
+          ("D", "D") -> (Set(), false)
+        ),
+      procSt:
+        Map(
+          ("A", "A") -> "idle",
+          ("A", "B") -> "idle",
+          ("A", "C") -> "idle",
+          ("A", "D") -> "idle",
+          ("B", "A") -> "idle",
+          ("B", "B") -> "idle",
+          ("B", "C") -> "idle",
+          ("B", "D") -> "idle",
+          ("C", "A") -> "idle",
+          ("C", "B") -> "idle",
+          ("C", "C") -> "idle",
+          ("C", "D") -> "idle",
+          ("D", "A") -> "idle",
+          ("D", "B") -> "idle",
+          ("D", "C") -> "idle",
+          ("D", "D") -> "idle"
+        ),
+      procVer:
+        Map(
+          ("A", "A") -> 0,
+          ("A", "B") -> 0,
+          ("A", "C") -> 0,
+          ("A", "D") -> 0,
+          ("B", "A") -> 0,
+          ("B", "B") -> 0,
+          ("B", "C") -> 0,
+          ("B", "D") -> 0,
+          ("C", "A") -> 0,
+          ("C", "B") -> 0,
+          ("C", "C") -> 0,
+          ("C", "D") -> 0,
+          ("D", "A") -> 0,
+          ("D", "B") -> 0,
+          ("D", "C") -> 0,
+          ("D", "D") -> 0
+        ),
+      procVia:
+        Map(
+          ("A", "A") -> false,
+          ("A", "B") -> false,
+          ("A", "C") -> false,
+          ("A", "D") -> false,
+          ("B", "A") -> false,
+          ("B", "B") -> false,
+          ("B", "C") -> false,
+          ("B", "D") -> false,
+          ("C", "A") -> false,
+          ("C", "B") -> false,
+          ("C", "C") -> false,
+          ("C", "D") -> false,
+          ("D", "A") -> false,
+          ("D", "B") -> false,
+          ("D", "C") -> false,
+          ("D", "D") -> false
+        ),
+      prof: "older",
+      rec:
+        {
+          closed: Map("A" -> false, "B" -> false, "C" -> false, "D" -> false),
+          looks: Set(),
+          marks: Map("A" -> Set(), "B" -> Set(), "C" -> Set(), "D" -> Set()),
+          names:
+            Map(
+              "A" -> Set(),
+              "B" -> Set("A"),
+              "C" -> Set("A", "B"),
+              "D" -> Set()
+            ),
+          own: Map("A" -> Set(), "B" -> Set("A"), "C" -> Set("B"), "D" -> Set())
+        },
+      recAt:
+        Map(
+          5 ->
+            {
+              closed: Map("A" -> true, "B" -> true, "C" -> false, "D" -> false),
+              looks: Set(),
+              marks:
+                Map("A" -> Set(), "B" -> Set(), "C" -> Set(), "D" -> Set()),
+              names:
+                Map(
+                  "A" -> Set(),
+                  "B" -> Set("A"),
+                  "C" -> Set("A", "B"),
+                  "D" -> Set()
+                ),
+              own:
+                Map(
+                  "A" -> Set(),
+                  "B" -> Set("A"),
+                  "C" -> Set("B"),
+                  "D" -> Set()
+                )
+            }
+        ),
+      ren: Map("A" -> -1, "B" -> -1, "C" -> -1, "D" -> -1),
+      resigned: Set(),
+      restored: false,
+      retryHands: Set(),
+      tail: Map(),
+      told: Set(),
+      took: Set(),
+      words: Set(("A", 5, 10), ("B", 4, 9))
+    }
+}
+
+[State 12]
+{
+  o:
+    {
+      badRead: Set(),
+      badWrite: Set(),
+      base: 5,
+      conf: Set(),
+      copies: Map(8 -> { box: "A", dead: true, name: "A" }),
+      cut: 0,
+      dlv: Set(),
+      done: Set(),
+      finAt:
+        Map(
+          ("A", "A") -> -1,
+          ("A", "B") -> -1,
+          ("A", "C") -> -1,
+          ("A", "D") -> -1,
+          ("B", "A") -> -1,
+          ("B", "B") -> -1,
+          ("B", "C") -> -1,
+          ("B", "D") -> -1,
+          ("C", "A") -> -1,
+          ("C", "B") -> 7,
+          ("C", "C") -> -1,
+          ("C", "D") -> -1,
+          ("D", "A") -> -1,
+          ("D", "B") -> -1,
+          ("D", "C") -> -1,
+          ("D", "D") -> -1
+        ),
+      fp: 9,
+      last: 10,
+      lateTurn: Set(),
+      lib: Set((8, "B")),
+      limit: Set(),
+      live: Map("A" -> true, "B" -> true, "C" -> true, "D" -> false),
+      log:
+        Map(
+          1 -> { kind: "list", num: 1, sess: "A", to: "" },
+          2 -> { kind: "list", num: 2, sess: "B", to: "" },
+          3 -> { kind: "list", num: 3, sess: "C", to: "" },
+          4 -> { kind: "hand", num: 4, sess: "B", to: "C" },
+          5 -> { kind: "hand", num: 5, sess: "A", to: "B" },
+          6 -> { kind: "mend", num: 6, sess: "C", to: "" },
+          7 -> { kind: "list", num: 7, sess: "C", to: "" },
+          8 -> { kind: "msg", num: 8, sess: "A", to: "" },
+          9 -> { kind: "list", num: 9, sess: "B", to: "" },
+          10 -> { kind: "list", num: 10, sess: "A", to: "" }
+        ),
+      lookVer:
+        Map(
+          ("A", "A") -> 0,
+          ("A", "B") -> 0,
+          ("A", "C") -> 0,
+          ("A", "D") -> 0,
+          ("B", "A") -> 0,
+          ("B", "B") -> 0,
+          ("B", "C") -> 0,
+          ("B", "D") -> 0,
+          ("C", "A") -> 0,
+          ("C", "B") -> 0,
+          ("C", "C") -> 0,
+          ("C", "D") -> 0,
+          ("D", "A") -> 0,
+          ("D", "B") -> 0,
+          ("D", "C") -> 0,
+          ("D", "D") -> 0
+        ),
+      mv: Map(1 -> ("", "", "", 0), 2 -> ("", "", "", 0)),
+      notices: Set(),
+      open: Set(),
+      openAtChange: Set(),
+      pages: Set(),
+      pend: Set(),
+      procAt:
+        Map(
+          ("A", "A") -> 0,
+          ("A", "B") -> 0,
+          ("A", "C") -> 0,
+          ("A", "D") -> 0,
+          ("B", "A") -> 0,
+          ("B", "B") -> 0,
+          ("B", "C") -> 0,
+          ("B", "D") -> 0,
+          ("C", "A") -> 0,
+          ("C", "B") -> 0,
+          ("C", "C") -> 0,
+          ("C", "D") -> 0,
+          ("D", "A") -> 0,
+          ("D", "B") -> 0,
+          ("D", "C") -> 0,
+          ("D", "D") -> 0
+        ),
+      procPre:
+        Map(
+          ("A", "A") -> false,
+          ("A", "B") -> false,
+          ("A", "C") -> false,
+          ("A", "D") -> false,
+          ("B", "A") -> false,
+          ("B", "B") -> false,
+          ("B", "C") -> false,
+          ("B", "D") -> false,
+          ("C", "A") -> false,
+          ("C", "B") -> false,
+          ("C", "C") -> false,
+          ("C", "D") -> false,
+          ("D", "A") -> false,
+          ("D", "B") -> false,
+          ("D", "C") -> false,
+          ("D", "D") -> false
+        ),
+      procRead:
+        Map(
+          ("A", "A") -> -1,
+          ("A", "B") -> -1,
+          ("A", "C") -> -1,
+          ("A", "D") -> -1,
+          ("B", "A") -> -1,
+          ("B", "B") -> -1,
+          ("B", "C") -> -1,
+          ("B", "D") -> -1,
+          ("C", "A") -> -1,
+          ("C", "B") -> -1,
+          ("C", "C") -> -1,
+          ("C", "D") -> -1,
+          ("D", "A") -> -1,
+          ("D", "B") -> -1,
+          ("D", "C") -> -1,
+          ("D", "D") -> -1
+        ),
+      procSnap:
+        Map(
+          ("A", "A") -> (Set(), false),
+          ("A", "B") -> (Set(), false),
+          ("A", "C") -> (Set(), false),
+          ("A", "D") -> (Set(), false),
+          ("B", "A") -> (Set(), false),
+          ("B", "B") -> (Set(), false),
+          ("B", "C") -> (Set(), false),
+          ("B", "D") -> (Set(), false),
+          ("C", "A") -> (Set(), false),
+          ("C", "B") -> (Set(), false),
+          ("C", "C") -> (Set(), false),
+          ("C", "D") -> (Set(), false),
+          ("D", "A") -> (Set(), false),
+          ("D", "B") -> (Set(), false),
+          ("D", "C") -> (Set(), false),
+          ("D", "D") -> (Set(), false)
+        ),
+      procSt:
+        Map(
+          ("A", "A") -> "idle",
+          ("A", "B") -> "idle",
+          ("A", "C") -> "idle",
+          ("A", "D") -> "idle",
+          ("B", "A") -> "idle",
+          ("B", "B") -> "idle",
+          ("B", "C") -> "idle",
+          ("B", "D") -> "idle",
+          ("C", "A") -> "idle",
+          ("C", "B") -> "idle",
+          ("C", "C") -> "idle",
+          ("C", "D") -> "idle",
+          ("D", "A") -> "idle",
+          ("D", "B") -> "idle",
+          ("D", "C") -> "idle",
+          ("D", "D") -> "idle"
+        ),
+      procVer:
+        Map(
+          ("A", "A") -> 0,
+          ("A", "B") -> 0,
+          ("A", "C") -> 0,
+          ("A", "D") -> 0,
+          ("B", "A") -> 0,
+          ("B", "B") -> 0,
+          ("B", "C") -> 0,
+          ("B", "D") -> 0,
+          ("C", "A") -> 0,
+          ("C", "B") -> 0,
+          ("C", "C") -> 0,
+          ("C", "D") -> 0,
+          ("D", "A") -> 0,
+          ("D", "B") -> 0,
+          ("D", "C") -> 0,
+          ("D", "D") -> 0
+        ),
+      procVia:
+        Map(
+          ("A", "A") -> false,
+          ("A", "B") -> false,
+          ("A", "C") -> false,
+          ("A", "D") -> false,
+          ("B", "A") -> false,
+          ("B", "B") -> false,
+          ("B", "C") -> false,
+          ("B", "D") -> false,
+          ("C", "A") -> false,
+          ("C", "B") -> false,
+          ("C", "C") -> false,
+          ("C", "D") -> false,
+          ("D", "A") -> false,
+          ("D", "B") -> false,
+          ("D", "C") -> false,
+          ("D", "D") -> false
+        ),
+      prof: "older",
+      rec:
+        {
+          closed: Map("A" -> false, "B" -> false, "C" -> false, "D" -> false),
+          looks: Set(),
+          marks: Map("A" -> Set(), "B" -> Set(), "C" -> Set(), "D" -> Set()),
+          names:
+            Map(
+              "A" -> Set(),
+              "B" -> Set("A"),
+              "C" -> Set("A", "B"),
+              "D" -> Set()
+            ),
+          own: Map("A" -> Set(), "B" -> Set("A"), "C" -> Set("B"), "D" -> Set())
+        },
+      recAt:
+        Map(
+          5 ->
+            {
+              closed: Map("A" -> true, "B" -> true, "C" -> false, "D" -> false),
+              looks: Set(),
+              marks:
+                Map("A" -> Set(), "B" -> Set(), "C" -> Set(), "D" -> Set()),
+              names:
+                Map(
+                  "A" -> Set(),
+                  "B" -> Set("A"),
+                  "C" -> Set("A", "B"),
+                  "D" -> Set()
+                ),
+              own:
+                Map(
+                  "A" -> Set(),
+                  "B" -> Set("A"),
+                  "C" -> Set("B"),
+                  "D" -> Set()
+                )
+            }
+        ),
+      ren: Map("A" -> -1, "B" -> -1, "C" -> -1, "D" -> -1),
+      resigned: Set(),
+      restored: false,
+      retryHands: Set(),
+      tail: Map(),
+      told: Set(),
+      took: Set(),
+      words: Set(("A", 5, 10), ("B", 4, 9))
+    }
+}
+
+[State 13]
+{
+  o:
+    {
+      badRead: Set(),
+      badWrite: Set(),
+      base: 5,
+      conf: Set(),
+      copies: Map(8 -> { box: "A", dead: true, name: "A" }),
+      cut: 0,
+      dlv: Set(),
+      done: Set(),
+      finAt:
+        Map(
+          ("A", "A") -> -1,
+          ("A", "B") -> -1,
+          ("A", "C") -> -1,
+          ("A", "D") -> -1,
+          ("B", "A") -> -1,
+          ("B", "B") -> -1,
+          ("B", "C") -> -1,
+          ("B", "D") -> -1,
+          ("C", "A") -> -1,
+          ("C", "B") -> 7,
+          ("C", "C") -> -1,
+          ("C", "D") -> -1,
+          ("D", "A") -> -1,
+          ("D", "B") -> -1,
+          ("D", "C") -> -1,
+          ("D", "D") -> -1
+        ),
+      fp: 9,
+      last: 10,
+      lateTurn: Set(),
+      lib: Set((8, "B")),
+      limit: Set(),
+      live: Map("A" -> true, "B" -> true, "C" -> true, "D" -> false),
+      log:
+        Map(
+          1 -> { kind: "list", num: 1, sess: "A", to: "" },
+          2 -> { kind: "list", num: 2, sess: "B", to: "" },
+          3 -> { kind: "list", num: 3, sess: "C", to: "" },
+          4 -> { kind: "hand", num: 4, sess: "B", to: "C" },
+          5 -> { kind: "hand", num: 5, sess: "A", to: "B" },
+          6 -> { kind: "mend", num: 6, sess: "C", to: "" },
+          7 -> { kind: "list", num: 7, sess: "C", to: "" },
+          8 -> { kind: "msg", num: 8, sess: "A", to: "" },
+          9 -> { kind: "list", num: 9, sess: "B", to: "" },
+          10 -> { kind: "list", num: 10, sess: "A", to: "" }
+        ),
+      lookVer:
+        Map(
+          ("A", "A") -> 0,
+          ("A", "B") -> 0,
+          ("A", "C") -> 0,
+          ("A", "D") -> 0,
+          ("B", "A") -> 0,
+          ("B", "B") -> 0,
+          ("B", "C") -> 0,
+          ("B", "D") -> 0,
+          ("C", "A") -> 0,
+          ("C", "B") -> 0,
+          ("C", "C") -> 0,
+          ("C", "D") -> 0,
+          ("D", "A") -> 0,
+          ("D", "B") -> 0,
+          ("D", "C") -> 0,
+          ("D", "D") -> 0
+        ),
+      mv: Map(1 -> ("", "", "", 0), 2 -> ("", "", "", 0)),
+      notices: Set(),
+      open: Set(),
+      openAtChange: Set(),
+      pages: Set((8, "A")),
+      pend: Set(),
+      procAt:
+        Map(
+          ("A", "A") -> 0,
+          ("A", "B") -> 0,
+          ("A", "C") -> 0,
+          ("A", "D") -> 0,
+          ("B", "A") -> 0,
+          ("B", "B") -> 0,
+          ("B", "C") -> 0,
+          ("B", "D") -> 0,
+          ("C", "A") -> 0,
+          ("C", "B") -> 0,
+          ("C", "C") -> 0,
+          ("C", "D") -> 0,
+          ("D", "A") -> 0,
+          ("D", "B") -> 0,
+          ("D", "C") -> 0,
+          ("D", "D") -> 0
+        ),
+      procPre:
+        Map(
+          ("A", "A") -> false,
+          ("A", "B") -> false,
+          ("A", "C") -> false,
+          ("A", "D") -> false,
+          ("B", "A") -> false,
+          ("B", "B") -> false,
+          ("B", "C") -> false,
+          ("B", "D") -> false,
+          ("C", "A") -> false,
+          ("C", "B") -> false,
+          ("C", "C") -> false,
+          ("C", "D") -> false,
+          ("D", "A") -> false,
+          ("D", "B") -> false,
+          ("D", "C") -> false,
+          ("D", "D") -> false
+        ),
+      procRead:
+        Map(
+          ("A", "A") -> -1,
+          ("A", "B") -> -1,
+          ("A", "C") -> -1,
+          ("A", "D") -> -1,
+          ("B", "A") -> -1,
+          ("B", "B") -> -1,
+          ("B", "C") -> -1,
+          ("B", "D") -> -1,
+          ("C", "A") -> -1,
+          ("C", "B") -> -1,
+          ("C", "C") -> -1,
+          ("C", "D") -> -1,
+          ("D", "A") -> -1,
+          ("D", "B") -> -1,
+          ("D", "C") -> -1,
+          ("D", "D") -> -1
+        ),
+      procSnap:
+        Map(
+          ("A", "A") -> (Set(), false),
+          ("A", "B") -> (Set(), false),
+          ("A", "C") -> (Set(), false),
+          ("A", "D") -> (Set(), false),
+          ("B", "A") -> (Set(), false),
+          ("B", "B") -> (Set(), false),
+          ("B", "C") -> (Set(), false),
+          ("B", "D") -> (Set(), false),
+          ("C", "A") -> (Set(), false),
+          ("C", "B") -> (Set(), false),
+          ("C", "C") -> (Set(), false),
+          ("C", "D") -> (Set(), false),
+          ("D", "A") -> (Set(), false),
+          ("D", "B") -> (Set(), false),
+          ("D", "C") -> (Set(), false),
+          ("D", "D") -> (Set(), false)
+        ),
+      procSt:
+        Map(
+          ("A", "A") -> "idle",
+          ("A", "B") -> "idle",
+          ("A", "C") -> "idle",
+          ("A", "D") -> "idle",
+          ("B", "A") -> "idle",
+          ("B", "B") -> "idle",
+          ("B", "C") -> "idle",
+          ("B", "D") -> "idle",
+          ("C", "A") -> "idle",
+          ("C", "B") -> "idle",
+          ("C", "C") -> "idle",
+          ("C", "D") -> "idle",
+          ("D", "A") -> "idle",
+          ("D", "B") -> "idle",
+          ("D", "C") -> "idle",
+          ("D", "D") -> "idle"
+        ),
+      procVer:
+        Map(
+          ("A", "A") -> 0,
+          ("A", "B") -> 0,
+          ("A", "C") -> 0,
+          ("A", "D") -> 0,
+          ("B", "A") -> 0,
+          ("B", "B") -> 0,
+          ("B", "C") -> 0,
+          ("B", "D") -> 0,
+          ("C", "A") -> 0,
+          ("C", "B") -> 0,
+          ("C", "C") -> 0,
+          ("C", "D") -> 0,
+          ("D", "A") -> 0,
+          ("D", "B") -> 0,
+          ("D", "C") -> 0,
+          ("D", "D") -> 0
+        ),
+      procVia:
+        Map(
+          ("A", "A") -> false,
+          ("A", "B") -> false,
+          ("A", "C") -> false,
+          ("A", "D") -> false,
+          ("B", "A") -> false,
+          ("B", "B") -> false,
+          ("B", "C") -> false,
+          ("B", "D") -> false,
+          ("C", "A") -> false,
+          ("C", "B") -> false,
+          ("C", "C") -> false,
+          ("C", "D") -> false,
+          ("D", "A") -> false,
+          ("D", "B") -> false,
+          ("D", "C") -> false,
+          ("D", "D") -> false
+        ),
+      prof: "older",
+      rec:
+        {
+          closed: Map("A" -> false, "B" -> false, "C" -> false, "D" -> false),
+          looks: Set(),
+          marks: Map("A" -> Set(), "B" -> Set(), "C" -> Set(), "D" -> Set()),
+          names:
+            Map(
+              "A" -> Set(),
+              "B" -> Set("A"),
+              "C" -> Set("A", "B"),
+              "D" -> Set()
+            ),
+          own: Map("A" -> Set(), "B" -> Set("A"), "C" -> Set("B"), "D" -> Set())
+        },
+      recAt:
+        Map(
+          5 ->
+            {
+              closed: Map("A" -> true, "B" -> true, "C" -> false, "D" -> false),
+              looks: Set(),
+              marks:
+                Map("A" -> Set(), "B" -> Set(), "C" -> Set(), "D" -> Set()),
+              names:
+                Map(
+                  "A" -> Set(),
+                  "B" -> Set("A"),
+                  "C" -> Set("A", "B"),
+                  "D" -> Set()
+                ),
+              own:
+                Map(
+                  "A" -> Set(),
+                  "B" -> Set("A"),
+                  "C" -> Set("B"),
+                  "D" -> Set()
+                )
+            }
+        ),
+      ren: Map("A" -> -1, "B" -> -1, "C" -> -1, "D" -> -1),
+      resigned: Set(),
+      restored: false,
+      retryHands: Set(),
+      tail: Map(),
+      told: Set(),
+      took: Set(),
+      words: Set(("A", 5, 10), ("B", 4, 9))
+    }
+}
+
+[State 14]
+{
+  o:
+    {
+      badRead: Set(),
+      badWrite: Set(),
+      base: 5,
+      conf: Set(),
+      copies: Map(8 -> { box: "A", dead: true, name: "A" }),
+      cut: 0,
+      dlv: Set((8, "B", "turn")),
+      done: Set(),
+      finAt:
+        Map(
+          ("A", "A") -> -1,
+          ("A", "B") -> -1,
+          ("A", "C") -> -1,
+          ("A", "D") -> -1,
+          ("B", "A") -> -1,
+          ("B", "B") -> -1,
+          ("B", "C") -> -1,
+          ("B", "D") -> -1,
+          ("C", "A") -> -1,
+          ("C", "B") -> 7,
+          ("C", "C") -> -1,
+          ("C", "D") -> -1,
+          ("D", "A") -> -1,
+          ("D", "B") -> -1,
+          ("D", "C") -> -1,
+          ("D", "D") -> -1
+        ),
+      fp: 9,
+      last: 10,
+      lateTurn: Set(),
+      lib: Set(),
+      limit: Set(),
+      live: Map("A" -> true, "B" -> true, "C" -> true, "D" -> false),
+      log:
+        Map(
+          1 -> { kind: "list", num: 1, sess: "A", to: "" },
+          2 -> { kind: "list", num: 2, sess: "B", to: "" },
+          3 -> { kind: "list", num: 3, sess: "C", to: "" },
+          4 -> { kind: "hand", num: 4, sess: "B", to: "C" },
+          5 -> { kind: "hand", num: 5, sess: "A", to: "B" },
+          6 -> { kind: "mend", num: 6, sess: "C", to: "" },
+          7 -> { kind: "list", num: 7, sess: "C", to: "" },
+          8 -> { kind: "msg", num: 8, sess: "A", to: "" },
+          9 -> { kind: "list", num: 9, sess: "B", to: "" },
+          10 -> { kind: "list", num: 10, sess: "A", to: "" }
+        ),
+      lookVer:
+        Map(
+          ("A", "A") -> 0,
+          ("A", "B") -> 0,
+          ("A", "C") -> 0,
+          ("A", "D") -> 0,
+          ("B", "A") -> 0,
+          ("B", "B") -> 0,
+          ("B", "C") -> 0,
+          ("B", "D") -> 0,
+          ("C", "A") -> 0,
+          ("C", "B") -> 0,
+          ("C", "C") -> 0,
+          ("C", "D") -> 0,
+          ("D", "A") -> 0,
+          ("D", "B") -> 0,
+          ("D", "C") -> 0,
+          ("D", "D") -> 0
+        ),
+      mv: Map(1 -> ("", "", "", 0), 2 -> ("", "", "", 0)),
+      notices: Set(),
+      open: Set((8, "B")),
+      openAtChange: Set(),
+      pages: Set((8, "A")),
+      pend: Set(),
+      procAt:
+        Map(
+          ("A", "A") -> 0,
+          ("A", "B") -> 0,
+          ("A", "C") -> 0,
+          ("A", "D") -> 0,
+          ("B", "A") -> 0,
+          ("B", "B") -> 0,
+          ("B", "C") -> 0,
+          ("B", "D") -> 0,
+          ("C", "A") -> 0,
+          ("C", "B") -> 0,
+          ("C", "C") -> 0,
+          ("C", "D") -> 0,
+          ("D", "A") -> 0,
+          ("D", "B") -> 0,
+          ("D", "C") -> 0,
+          ("D", "D") -> 0
+        ),
+      procPre:
+        Map(
+          ("A", "A") -> false,
+          ("A", "B") -> false,
+          ("A", "C") -> false,
+          ("A", "D") -> false,
+          ("B", "A") -> false,
+          ("B", "B") -> false,
+          ("B", "C") -> false,
+          ("B", "D") -> false,
+          ("C", "A") -> false,
+          ("C", "B") -> false,
+          ("C", "C") -> false,
+          ("C", "D") -> false,
+          ("D", "A") -> false,
+          ("D", "B") -> false,
+          ("D", "C") -> false,
+          ("D", "D") -> false
+        ),
+      procRead:
+        Map(
+          ("A", "A") -> -1,
+          ("A", "B") -> -1,
+          ("A", "C") -> -1,
+          ("A", "D") -> -1,
+          ("B", "A") -> -1,
+          ("B", "B") -> -1,
+          ("B", "C") -> -1,
+          ("B", "D") -> -1,
+          ("C", "A") -> -1,
+          ("C", "B") -> -1,
+          ("C", "C") -> -1,
+          ("C", "D") -> -1,
+          ("D", "A") -> -1,
+          ("D", "B") -> -1,
+          ("D", "C") -> -1,
+          ("D", "D") -> -1
+        ),
+      procSnap:
+        Map(
+          ("A", "A") -> (Set(), false),
+          ("A", "B") -> (Set(), false),
+          ("A", "C") -> (Set(), false),
+          ("A", "D") -> (Set(), false),
+          ("B", "A") -> (Set(), false),
+          ("B", "B") -> (Set(), false),
+          ("B", "C") -> (Set(), false),
+          ("B", "D") -> (Set(), false),
+          ("C", "A") -> (Set(), false),
+          ("C", "B") -> (Set(), false),
+          ("C", "C") -> (Set(), false),
+          ("C", "D") -> (Set(), false),
+          ("D", "A") -> (Set(), false),
+          ("D", "B") -> (Set(), false),
+          ("D", "C") -> (Set(), false),
+          ("D", "D") -> (Set(), false)
+        ),
+      procSt:
+        Map(
+          ("A", "A") -> "idle",
+          ("A", "B") -> "idle",
+          ("A", "C") -> "idle",
+          ("A", "D") -> "idle",
+          ("B", "A") -> "idle",
+          ("B", "B") -> "idle",
+          ("B", "C") -> "idle",
+          ("B", "D") -> "idle",
+          ("C", "A") -> "idle",
+          ("C", "B") -> "idle",
+          ("C", "C") -> "idle",
+          ("C", "D") -> "idle",
+          ("D", "A") -> "idle",
+          ("D", "B") -> "idle",
+          ("D", "C") -> "idle",
+          ("D", "D") -> "idle"
+        ),
+      procVer:
+        Map(
+          ("A", "A") -> 0,
+          ("A", "B") -> 0,
+          ("A", "C") -> 0,
+          ("A", "D") -> 0,
+          ("B", "A") -> 0,
+          ("B", "B") -> 0,
+          ("B", "C") -> 0,
+          ("B", "D") -> 0,
+          ("C", "A") -> 0,
+          ("C", "B") -> 0,
+          ("C", "C") -> 0,
+          ("C", "D") -> 0,
+          ("D", "A") -> 0,
+          ("D", "B") -> 0,
+          ("D", "C") -> 0,
+          ("D", "D") -> 0
+        ),
+      procVia:
+        Map(
+          ("A", "A") -> false,
+          ("A", "B") -> false,
+          ("A", "C") -> false,
+          ("A", "D") -> false,
+          ("B", "A") -> false,
+          ("B", "B") -> false,
+          ("B", "C") -> false,
+          ("B", "D") -> false,
+          ("C", "A") -> false,
+          ("C", "B") -> false,
+          ("C", "C") -> false,
+          ("C", "D") -> false,
+          ("D", "A") -> false,
+          ("D", "B") -> false,
+          ("D", "C") -> false,
+          ("D", "D") -> false
+        ),
+      prof: "older",
+      rec:
+        {
+          closed: Map("A" -> false, "B" -> false, "C" -> false, "D" -> false),
+          looks: Set(),
+          marks: Map("A" -> Set(), "B" -> Set(), "C" -> Set(), "D" -> Set()),
+          names:
+            Map(
+              "A" -> Set(),
+              "B" -> Set("A"),
+              "C" -> Set("A", "B"),
+              "D" -> Set()
+            ),
+          own: Map("A" -> Set(), "B" -> Set("A"), "C" -> Set("B"), "D" -> Set())
+        },
+      recAt:
+        Map(
+          5 ->
+            {
+              closed: Map("A" -> true, "B" -> true, "C" -> false, "D" -> false),
+              looks: Set(),
+              marks:
+                Map("A" -> Set(), "B" -> Set(), "C" -> Set(), "D" -> Set()),
+              names:
+                Map(
+                  "A" -> Set(),
+                  "B" -> Set("A"),
+                  "C" -> Set("A", "B"),
+                  "D" -> Set()
+                ),
+              own:
+                Map(
+                  "A" -> Set(),
+                  "B" -> Set("A"),
+                  "C" -> Set("B"),
+                  "D" -> Set()
+                )
+            }
+        ),
+      ren: Map("A" -> -1, "B" -> -1, "C" -> -1, "D" -> -1),
+      resigned: Set(),
+      restored: false,
+      retryHands: Set(),
+      tail: Map(),
+      told: Set(),
+      took: Set(),
+      words: Set(("A", 5, 10), ("B", 4, 9))
+    }
+}
+
+[State 15]
+{
+  o:
+    {
+      badRead: Set(),
+      badWrite: Set(),
+      base: 5,
+      conf: Set(),
+      copies: Map(8 -> { box: "A", dead: true, name: "A" }),
+      cut: 0,
+      dlv: Set((8, "B", "turn")),
+      done: Set(),
+      finAt:
+        Map(
+          ("A", "A") -> -1,
+          ("A", "B") -> -1,
+          ("A", "C") -> -1,
+          ("A", "D") -> -1,
+          ("B", "A") -> -1,
+          ("B", "B") -> -1,
+          ("B", "C") -> -1,
+          ("B", "D") -> -1,
+          ("C", "A") -> -1,
+          ("C", "B") -> 7,
+          ("C", "C") -> -1,
+          ("C", "D") -> -1,
+          ("D", "A") -> -1,
+          ("D", "B") -> -1,
+          ("D", "C") -> -1,
+          ("D", "D") -> -1
+        ),
+      fp: 9,
+      last: 10,
+      lateTurn: Set(),
+      lib: Set(),
+      limit: Set(),
+      live: Map("A" -> true, "B" -> false, "C" -> true, "D" -> false),
+      log:
+        Map(
+          1 -> { kind: "list", num: 1, sess: "A", to: "" },
+          2 -> { kind: "list", num: 2, sess: "B", to: "" },
+          3 -> { kind: "list", num: 3, sess: "C", to: "" },
+          4 -> { kind: "hand", num: 4, sess: "B", to: "C" },
+          5 -> { kind: "hand", num: 5, sess: "A", to: "B" },
+          6 -> { kind: "mend", num: 6, sess: "C", to: "" },
+          7 -> { kind: "list", num: 7, sess: "C", to: "" },
+          8 -> { kind: "msg", num: 8, sess: "A", to: "" },
+          9 -> { kind: "list", num: 9, sess: "B", to: "" },
+          10 -> { kind: "list", num: 10, sess: "A", to: "" }
+        ),
+      lookVer:
+        Map(
+          ("A", "A") -> 0,
+          ("A", "B") -> 0,
+          ("A", "C") -> 0,
+          ("A", "D") -> 0,
+          ("B", "A") -> 0,
+          ("B", "B") -> 0,
+          ("B", "C") -> 0,
+          ("B", "D") -> 0,
+          ("C", "A") -> 0,
+          ("C", "B") -> 0,
+          ("C", "C") -> 0,
+          ("C", "D") -> 0,
+          ("D", "A") -> 0,
+          ("D", "B") -> 0,
+          ("D", "C") -> 0,
+          ("D", "D") -> 0
+        ),
+      mv: Map(1 -> ("", "", "", 0), 2 -> ("", "", "", 0)),
+      notices: Set(),
+      open: Set((8, "B")),
+      openAtChange: Set(),
+      pages: Set((8, "A")),
+      pend: Set(),
+      procAt:
+        Map(
+          ("A", "A") -> 0,
+          ("A", "B") -> 0,
+          ("A", "C") -> 0,
+          ("A", "D") -> 0,
+          ("B", "A") -> 0,
+          ("B", "B") -> 0,
+          ("B", "C") -> 0,
+          ("B", "D") -> 0,
+          ("C", "A") -> 0,
+          ("C", "B") -> 0,
+          ("C", "C") -> 0,
+          ("C", "D") -> 0,
+          ("D", "A") -> 0,
+          ("D", "B") -> 0,
+          ("D", "C") -> 0,
+          ("D", "D") -> 0
+        ),
+      procPre:
+        Map(
+          ("A", "A") -> false,
+          ("A", "B") -> false,
+          ("A", "C") -> false,
+          ("A", "D") -> false,
+          ("B", "A") -> false,
+          ("B", "B") -> false,
+          ("B", "C") -> false,
+          ("B", "D") -> false,
+          ("C", "A") -> false,
+          ("C", "B") -> false,
+          ("C", "C") -> false,
+          ("C", "D") -> false,
+          ("D", "A") -> false,
+          ("D", "B") -> false,
+          ("D", "C") -> false,
+          ("D", "D") -> false
+        ),
+      procRead:
+        Map(
+          ("A", "A") -> -1,
+          ("A", "B") -> -1,
+          ("A", "C") -> -1,
+          ("A", "D") -> -1,
+          ("B", "A") -> -1,
+          ("B", "B") -> -1,
+          ("B", "C") -> -1,
+          ("B", "D") -> -1,
+          ("C", "A") -> -1,
+          ("C", "B") -> -1,
+          ("C", "C") -> -1,
+          ("C", "D") -> -1,
+          ("D", "A") -> -1,
+          ("D", "B") -> -1,
+          ("D", "C") -> -1,
+          ("D", "D") -> -1
+        ),
+      procSnap:
+        Map(
+          ("A", "A") -> (Set(), false),
+          ("A", "B") -> (Set(), false),
+          ("A", "C") -> (Set(), false),
+          ("A", "D") -> (Set(), false),
+          ("B", "A") -> (Set(), false),
+          ("B", "B") -> (Set(), false),
+          ("B", "C") -> (Set(), false),
+          ("B", "D") -> (Set(), false),
+          ("C", "A") -> (Set(), false),
+          ("C", "B") -> (Set(), false),
+          ("C", "C") -> (Set(), false),
+          ("C", "D") -> (Set(), false),
+          ("D", "A") -> (Set(), false),
+          ("D", "B") -> (Set(), false),
+          ("D", "C") -> (Set(), false),
+          ("D", "D") -> (Set(), false)
+        ),
+      procSt:
+        Map(
+          ("A", "A") -> "idle",
+          ("A", "B") -> "idle",
+          ("A", "C") -> "idle",
+          ("A", "D") -> "idle",
+          ("B", "A") -> "idle",
+          ("B", "B") -> "idle",
+          ("B", "C") -> "idle",
+          ("B", "D") -> "idle",
+          ("C", "A") -> "idle",
+          ("C", "B") -> "idle",
+          ("C", "C") -> "idle",
+          ("C", "D") -> "idle",
+          ("D", "A") -> "idle",
+          ("D", "B") -> "idle",
+          ("D", "C") -> "idle",
+          ("D", "D") -> "idle"
+        ),
+      procVer:
+        Map(
+          ("A", "A") -> 0,
+          ("A", "B") -> 0,
+          ("A", "C") -> 0,
+          ("A", "D") -> 0,
+          ("B", "A") -> 0,
+          ("B", "B") -> 0,
+          ("B", "C") -> 0,
+          ("B", "D") -> 0,
+          ("C", "A") -> 0,
+          ("C", "B") -> 0,
+          ("C", "C") -> 0,
+          ("C", "D") -> 0,
+          ("D", "A") -> 0,
+          ("D", "B") -> 0,
+          ("D", "C") -> 0,
+          ("D", "D") -> 0
+        ),
+      procVia:
+        Map(
+          ("A", "A") -> false,
+          ("A", "B") -> false,
+          ("A", "C") -> false,
+          ("A", "D") -> false,
+          ("B", "A") -> false,
+          ("B", "B") -> false,
+          ("B", "C") -> false,
+          ("B", "D") -> false,
+          ("C", "A") -> false,
+          ("C", "B") -> false,
+          ("C", "C") -> false,
+          ("C", "D") -> false,
+          ("D", "A") -> false,
+          ("D", "B") -> false,
+          ("D", "C") -> false,
+          ("D", "D") -> false
+        ),
+      prof: "older",
+      rec:
+        {
+          closed: Map("A" -> false, "B" -> false, "C" -> false, "D" -> false),
+          looks: Set(),
+          marks: Map("A" -> Set(), "B" -> Set(), "C" -> Set(), "D" -> Set()),
+          names:
+            Map(
+              "A" -> Set(),
+              "B" -> Set("A"),
+              "C" -> Set("A", "B"),
+              "D" -> Set()
+            ),
+          own: Map("A" -> Set(), "B" -> Set("A"), "C" -> Set("B"), "D" -> Set())
+        },
+      recAt:
+        Map(
+          5 ->
+            {
+              closed: Map("A" -> true, "B" -> true, "C" -> false, "D" -> false),
+              looks: Set(),
+              marks:
+                Map("A" -> Set(), "B" -> Set(), "C" -> Set(), "D" -> Set()),
+              names:
+                Map(
+                  "A" -> Set(),
+                  "B" -> Set("A"),
+                  "C" -> Set("A", "B"),
+                  "D" -> Set()
+                ),
+              own:
+                Map(
+                  "A" -> Set(),
+                  "B" -> Set("A"),
+                  "C" -> Set("B"),
+                  "D" -> Set()
+                )
+            }
+        ),
+      ren: Map("A" -> -1, "B" -> -1, "C" -> -1, "D" -> -1),
+      resigned: Set(),
+      restored: false,
+      retryHands: Set(),
+      tail: Map(),
+      told: Set(),
+      took: Set(),
+      words: Set(("A", 5, 10), ("B", 4, 9))
+    }
+}
+
+[State 16]
+{
+  o:
+    {
+      badRead: Set(),
+      badWrite: Set(),
+      base: 5,
+      conf: Set(),
+      copies: Map(8 -> { box: "A", dead: true, name: "A" }),
+      cut: 0,
+      dlv: Set((8, "B", "turn")),
+      done: Set(),
+      finAt:
+        Map(
+          ("A", "A") -> -1,
+          ("A", "B") -> -1,
+          ("A", "C") -> -1,
+          ("A", "D") -> -1,
+          ("B", "A") -> -1,
+          ("B", "B") -> -1,
+          ("B", "C") -> -1,
+          ("B", "D") -> -1,
+          ("C", "A") -> -1,
+          ("C", "B") -> 7,
+          ("C", "C") -> -1,
+          ("C", "D") -> -1,
+          ("D", "A") -> -1,
+          ("D", "B") -> -1,
+          ("D", "C") -> -1,
+          ("D", "D") -> -1
+        ),
+      fp: 9,
+      last: 10,
+      lateTurn: Set(),
+      lib: Set((8, "A")),
+      limit: Set(),
+      live: Map("A" -> true, "B" -> false, "C" -> true, "D" -> false),
+      log:
+        Map(
+          1 -> { kind: "list", num: 1, sess: "A", to: "" },
+          2 -> { kind: "list", num: 2, sess: "B", to: "" },
+          3 -> { kind: "list", num: 3, sess: "C", to: "" },
+          4 -> { kind: "hand", num: 4, sess: "B", to: "C" },
+          5 -> { kind: "hand", num: 5, sess: "A", to: "B" },
+          6 -> { kind: "mend", num: 6, sess: "C", to: "" },
+          7 -> { kind: "list", num: 7, sess: "C", to: "" },
+          8 -> { kind: "msg", num: 8, sess: "A", to: "" },
+          9 -> { kind: "list", num: 9, sess: "B", to: "" },
+          10 -> { kind: "list", num: 10, sess: "A", to: "" }
+        ),
+      lookVer:
+        Map(
+          ("A", "A") -> 0,
+          ("A", "B") -> 0,
+          ("A", "C") -> 0,
+          ("A", "D") -> 0,
+          ("B", "A") -> 0,
+          ("B", "B") -> 0,
+          ("B", "C") -> 0,
+          ("B", "D") -> 0,
+          ("C", "A") -> 0,
+          ("C", "B") -> 0,
+          ("C", "C") -> 0,
+          ("C", "D") -> 0,
+          ("D", "A") -> 0,
+          ("D", "B") -> 0,
+          ("D", "C") -> 0,
+          ("D", "D") -> 0
+        ),
+      mv: Map(1 -> ("", "", "", 0), 2 -> ("", "", "", 0)),
+      notices: Set(),
+      open: Set((8, "B")),
+      openAtChange: Set(),
+      pages: Set((8, "A")),
+      pend: Set(),
+      procAt:
+        Map(
+          ("A", "A") -> 0,
+          ("A", "B") -> 0,
+          ("A", "C") -> 0,
+          ("A", "D") -> 0,
+          ("B", "A") -> 0,
+          ("B", "B") -> 0,
+          ("B", "C") -> 0,
+          ("B", "D") -> 0,
+          ("C", "A") -> 0,
+          ("C", "B") -> 0,
+          ("C", "C") -> 0,
+          ("C", "D") -> 0,
+          ("D", "A") -> 0,
+          ("D", "B") -> 0,
+          ("D", "C") -> 0,
+          ("D", "D") -> 0
+        ),
+      procPre:
+        Map(
+          ("A", "A") -> false,
+          ("A", "B") -> false,
+          ("A", "C") -> false,
+          ("A", "D") -> false,
+          ("B", "A") -> false,
+          ("B", "B") -> false,
+          ("B", "C") -> false,
+          ("B", "D") -> false,
+          ("C", "A") -> false,
+          ("C", "B") -> false,
+          ("C", "C") -> false,
+          ("C", "D") -> false,
+          ("D", "A") -> false,
+          ("D", "B") -> false,
+          ("D", "C") -> false,
+          ("D", "D") -> false
+        ),
+      procRead:
+        Map(
+          ("A", "A") -> -1,
+          ("A", "B") -> -1,
+          ("A", "C") -> -1,
+          ("A", "D") -> -1,
+          ("B", "A") -> -1,
+          ("B", "B") -> -1,
+          ("B", "C") -> -1,
+          ("B", "D") -> -1,
+          ("C", "A") -> -1,
+          ("C", "B") -> -1,
+          ("C", "C") -> -1,
+          ("C", "D") -> -1,
+          ("D", "A") -> -1,
+          ("D", "B") -> -1,
+          ("D", "C") -> -1,
+          ("D", "D") -> -1
+        ),
+      procSnap:
+        Map(
+          ("A", "A") -> (Set(), false),
+          ("A", "B") -> (Set(), false),
+          ("A", "C") -> (Set(), false),
+          ("A", "D") -> (Set(), false),
+          ("B", "A") -> (Set(), false),
+          ("B", "B") -> (Set(), false),
+          ("B", "C") -> (Set(), false),
+          ("B", "D") -> (Set(), false),
+          ("C", "A") -> (Set(), false),
+          ("C", "B") -> (Set(), false),
+          ("C", "C") -> (Set(), false),
+          ("C", "D") -> (Set(), false),
+          ("D", "A") -> (Set(), false),
+          ("D", "B") -> (Set(), false),
+          ("D", "C") -> (Set(), false),
+          ("D", "D") -> (Set(), false)
+        ),
+      procSt:
+        Map(
+          ("A", "A") -> "idle",
+          ("A", "B") -> "idle",
+          ("A", "C") -> "idle",
+          ("A", "D") -> "idle",
+          ("B", "A") -> "idle",
+          ("B", "B") -> "idle",
+          ("B", "C") -> "idle",
+          ("B", "D") -> "idle",
+          ("C", "A") -> "idle",
+          ("C", "B") -> "idle",
+          ("C", "C") -> "idle",
+          ("C", "D") -> "idle",
+          ("D", "A") -> "idle",
+          ("D", "B") -> "idle",
+          ("D", "C") -> "idle",
+          ("D", "D") -> "idle"
+        ),
+      procVer:
+        Map(
+          ("A", "A") -> 0,
+          ("A", "B") -> 0,
+          ("A", "C") -> 0,
+          ("A", "D") -> 0,
+          ("B", "A") -> 0,
+          ("B", "B") -> 0,
+          ("B", "C") -> 0,
+          ("B", "D") -> 0,
+          ("C", "A") -> 0,
+          ("C", "B") -> 0,
+          ("C", "C") -> 0,
+          ("C", "D") -> 0,
+          ("D", "A") -> 0,
+          ("D", "B") -> 0,
+          ("D", "C") -> 0,
+          ("D", "D") -> 0
+        ),
+      procVia:
+        Map(
+          ("A", "A") -> false,
+          ("A", "B") -> false,
+          ("A", "C") -> false,
+          ("A", "D") -> false,
+          ("B", "A") -> false,
+          ("B", "B") -> false,
+          ("B", "C") -> false,
+          ("B", "D") -> false,
+          ("C", "A") -> false,
+          ("C", "B") -> false,
+          ("C", "C") -> false,
+          ("C", "D") -> false,
+          ("D", "A") -> false,
+          ("D", "B") -> false,
+          ("D", "C") -> false,
+          ("D", "D") -> false
+        ),
+      prof: "older",
+      rec:
+        {
+          closed: Map("A" -> false, "B" -> false, "C" -> false, "D" -> false),
+          looks: Set(),
+          marks: Map("A" -> Set(), "B" -> Set(), "C" -> Set(), "D" -> Set()),
+          names:
+            Map(
+              "A" -> Set(),
+              "B" -> Set("A"),
+              "C" -> Set("A", "B"),
+              "D" -> Set()
+            ),
+          own: Map("A" -> Set(), "B" -> Set("A"), "C" -> Set("B"), "D" -> Set())
+        },
+      recAt:
+        Map(
+          5 ->
+            {
+              closed: Map("A" -> true, "B" -> true, "C" -> false, "D" -> false),
+              looks: Set(),
+              marks:
+                Map("A" -> Set(), "B" -> Set(), "C" -> Set(), "D" -> Set()),
+              names:
+                Map(
+                  "A" -> Set(),
+                  "B" -> Set("A"),
+                  "C" -> Set("A", "B"),
+                  "D" -> Set()
+                ),
+              own:
+                Map(
+                  "A" -> Set(),
+                  "B" -> Set("A"),
+                  "C" -> Set("B"),
+                  "D" -> Set()
+                )
+            }
+        ),
+      ren: Map("A" -> -1, "B" -> -1, "C" -> -1, "D" -> -1),
+      resigned: Set(),
+      restored: false,
+      retryHands: Set(),
+      tail: Map(),
+      told: Set(),
+      took: Set(),
+      words: Set(("A", 5, 10), ("B", 4, 9))
+    }
+}
+
+[State 17]
+{
+  o:
+    {
+      badRead: Set(),
+      badWrite: Set(),
+      base: 5,
+      conf: Set(),
+      copies: Map(8 -> { box: "A", dead: true, name: "A" }),
+      cut: 0,
+      dlv: Set((8, "A", "turn"), (8, "B", "turn")),
+      done: Set(),
+      finAt:
+        Map(
+          ("A", "A") -> -1,
+          ("A", "B") -> -1,
+          ("A", "C") -> -1,
+          ("A", "D") -> -1,
+          ("B", "A") -> -1,
+          ("B", "B") -> -1,
+          ("B", "C") -> -1,
+          ("B", "D") -> -1,
+          ("C", "A") -> -1,
+          ("C", "B") -> 7,
+          ("C", "C") -> -1,
+          ("C", "D") -> -1,
+          ("D", "A") -> -1,
+          ("D", "B") -> -1,
+          ("D", "C") -> -1,
+          ("D", "D") -> -1
+        ),
+      fp: 9,
+      last: 10,
+      lateTurn: Set(),
+      lib: Set(),
+      limit: Set(),
+      live: Map("A" -> true, "B" -> false, "C" -> true, "D" -> false),
+      log:
+        Map(
+          1 -> { kind: "list", num: 1, sess: "A", to: "" },
+          2 -> { kind: "list", num: 2, sess: "B", to: "" },
+          3 -> { kind: "list", num: 3, sess: "C", to: "" },
+          4 -> { kind: "hand", num: 4, sess: "B", to: "C" },
+          5 -> { kind: "hand", num: 5, sess: "A", to: "B" },
+          6 -> { kind: "mend", num: 6, sess: "C", to: "" },
+          7 -> { kind: "list", num: 7, sess: "C", to: "" },
+          8 -> { kind: "msg", num: 8, sess: "A", to: "" },
+          9 -> { kind: "list", num: 9, sess: "B", to: "" },
+          10 -> { kind: "list", num: 10, sess: "A", to: "" }
+        ),
+      lookVer:
+        Map(
+          ("A", "A") -> 0,
+          ("A", "B") -> 0,
+          ("A", "C") -> 0,
+          ("A", "D") -> 0,
+          ("B", "A") -> 0,
+          ("B", "B") -> 0,
+          ("B", "C") -> 0,
+          ("B", "D") -> 0,
+          ("C", "A") -> 0,
+          ("C", "B") -> 0,
+          ("C", "C") -> 0,
+          ("C", "D") -> 0,
+          ("D", "A") -> 0,
+          ("D", "B") -> 0,
+          ("D", "C") -> 0,
+          ("D", "D") -> 0
+        ),
+      mv: Map(1 -> ("", "", "", 0), 2 -> ("", "", "", 0)),
+      notices: Set(),
+      open: Set((8, "A"), (8, "B")),
+      openAtChange: Set(),
+      pages: Set((8, "A")),
+      pend: Set(),
+      procAt:
+        Map(
+          ("A", "A") -> 0,
+          ("A", "B") -> 0,
+          ("A", "C") -> 0,
+          ("A", "D") -> 0,
+          ("B", "A") -> 0,
+          ("B", "B") -> 0,
+          ("B", "C") -> 0,
+          ("B", "D") -> 0,
+          ("C", "A") -> 0,
+          ("C", "B") -> 0,
+          ("C", "C") -> 0,
+          ("C", "D") -> 0,
+          ("D", "A") -> 0,
+          ("D", "B") -> 0,
+          ("D", "C") -> 0,
+          ("D", "D") -> 0
+        ),
+      procPre:
+        Map(
+          ("A", "A") -> false,
+          ("A", "B") -> false,
+          ("A", "C") -> false,
+          ("A", "D") -> false,
+          ("B", "A") -> false,
+          ("B", "B") -> false,
+          ("B", "C") -> false,
+          ("B", "D") -> false,
+          ("C", "A") -> false,
+          ("C", "B") -> false,
+          ("C", "C") -> false,
+          ("C", "D") -> false,
+          ("D", "A") -> false,
+          ("D", "B") -> false,
+          ("D", "C") -> false,
+          ("D", "D") -> false
+        ),
+      procRead:
+        Map(
+          ("A", "A") -> -1,
+          ("A", "B") -> -1,
+          ("A", "C") -> -1,
+          ("A", "D") -> -1,
+          ("B", "A") -> -1,
+          ("B", "B") -> -1,
+          ("B", "C") -> -1,
+          ("B", "D") -> -1,
+          ("C", "A") -> -1,
+          ("C", "B") -> -1,
+          ("C", "C") -> -1,
+          ("C", "D") -> -1,
+          ("D", "A") -> -1,
+          ("D", "B") -> -1,
+          ("D", "C") -> -1,
+          ("D", "D") -> -1
+        ),
+      procSnap:
+        Map(
+          ("A", "A") -> (Set(), false),
+          ("A", "B") -> (Set(), false),
+          ("A", "C") -> (Set(), false),
+          ("A", "D") -> (Set(), false),
+          ("B", "A") -> (Set(), false),
+          ("B", "B") -> (Set(), false),
+          ("B", "C") -> (Set(), false),
+          ("B", "D") -> (Set(), false),
+          ("C", "A") -> (Set(), false),
+          ("C", "B") -> (Set(), false),
+          ("C", "C") -> (Set(), false),
+          ("C", "D") -> (Set(), false),
+          ("D", "A") -> (Set(), false),
+          ("D", "B") -> (Set(), false),
+          ("D", "C") -> (Set(), false),
+          ("D", "D") -> (Set(), false)
+        ),
+      procSt:
+        Map(
+          ("A", "A") -> "idle",
+          ("A", "B") -> "idle",
+          ("A", "C") -> "idle",
+          ("A", "D") -> "idle",
+          ("B", "A") -> "idle",
+          ("B", "B") -> "idle",
+          ("B", "C") -> "idle",
+          ("B", "D") -> "idle",
+          ("C", "A") -> "idle",
+          ("C", "B") -> "idle",
+          ("C", "C") -> "idle",
+          ("C", "D") -> "idle",
+          ("D", "A") -> "idle",
+          ("D", "B") -> "idle",
+          ("D", "C") -> "idle",
+          ("D", "D") -> "idle"
+        ),
+      procVer:
+        Map(
+          ("A", "A") -> 0,
+          ("A", "B") -> 0,
+          ("A", "C") -> 0,
+          ("A", "D") -> 0,
+          ("B", "A") -> 0,
+          ("B", "B") -> 0,
+          ("B", "C") -> 0,
+          ("B", "D") -> 0,
+          ("C", "A") -> 0,
+          ("C", "B") -> 0,
+          ("C", "C") -> 0,
+          ("C", "D") -> 0,
+          ("D", "A") -> 0,
+          ("D", "B") -> 0,
+          ("D", "C") -> 0,
+          ("D", "D") -> 0
+        ),
+      procVia:
+        Map(
+          ("A", "A") -> false,
+          ("A", "B") -> false,
+          ("A", "C") -> false,
+          ("A", "D") -> false,
+          ("B", "A") -> false,
+          ("B", "B") -> false,
+          ("B", "C") -> false,
+          ("B", "D") -> false,
+          ("C", "A") -> false,
+          ("C", "B") -> false,
+          ("C", "C") -> false,
+          ("C", "D") -> false,
+          ("D", "A") -> false,
+          ("D", "B") -> false,
+          ("D", "C") -> false,
+          ("D", "D") -> false
+        ),
+      prof: "older",
+      rec:
+        {
+          closed: Map("A" -> false, "B" -> false, "C" -> false, "D" -> false),
+          looks: Set(),
+          marks: Map("A" -> Set(), "B" -> Set(), "C" -> Set(), "D" -> Set()),
+          names:
+            Map(
+              "A" -> Set(),
+              "B" -> Set("A"),
+              "C" -> Set("A", "B"),
+              "D" -> Set()
+            ),
+          own: Map("A" -> Set(), "B" -> Set("A"), "C" -> Set("B"), "D" -> Set())
+        },
+      recAt:
+        Map(
+          5 ->
+            {
+              closed: Map("A" -> true, "B" -> true, "C" -> false, "D" -> false),
+              looks: Set(),
+              marks:
+                Map("A" -> Set(), "B" -> Set(), "C" -> Set(), "D" -> Set()),
+              names:
+                Map(
+                  "A" -> Set(),
+                  "B" -> Set("A"),
+                  "C" -> Set("A", "B"),
+                  "D" -> Set()
+                ),
+              own:
+                Map(
+                  "A" -> Set(),
+                  "B" -> Set("A"),
+                  "C" -> Set("B"),
+                  "D" -> Set()
+                )
+            }
+        ),
+      ren: Map("A" -> -1, "B" -> -1, "C" -> -1, "D" -> -1),
+      resigned: Set(),
+      restored: false,
+      retryHands: Set(),
+      tail: Map(),
+      told: Set(),
+      took: Set(),
+      words: Set(("A", 5, 10), ("B", 4, 9))
+    }
+}
+
+[violation] Found an issue (5301ms at 138 traces/second).
+  ❌ BothOnlyOpen
+Use --verbosity=3 to show executions.
+Use --seed=0x1de49a --backend=rust to reproduce.
+error: Invariant violated

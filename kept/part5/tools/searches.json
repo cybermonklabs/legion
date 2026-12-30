@@ -1,0 +1,677 @@
+{
+ "owner": "INFRA-8633",
+ "code": [
+  "packages/envoy/listenerwire/native"
+ ],
+ "parts": {
+  "wayA": {
+   "faults": 2,
+   "runs": 8
+  },
+  "wayAOpenBoth": {
+   "faults": 3,
+   "runs": 8
+  },
+  "other": {
+   "faults": 8,
+   "runs": 20
+  }
+ },
+ "core": [
+  "AtLeastOnce",
+  "Order",
+  "NoGapForStoredMessage",
+  "NoRepeat",
+  "NumberCurrent",
+  "ChainIntact",
+  "MailGoesOn",
+  "WalkBackComplete",
+  "LostEndSigned",
+  "SignOnlyAfterLoss",
+  "GapEntryFirst",
+  "ServiceGapFirst",
+  "RecordKeepsGap",
+  "GapOnce",
+  "GapNotForLoss",
+  "LossTold"
+ ],
+ "models": [
+  {
+   "id": "way-a-takeover",
+   "of": "wayA",
+   "holds": "core",
+   "tests": [
+    "takeover"
+   ],
+   "protocol": "Two fan-out processes own each slice of the log in turn, and a takeover never loses, repeats or reorders a session's mail.",
+   "init": "nondet p = Set(\"twoOwners\", \"takeoverClose\", \"leaderLag\", \"allMeet\", \"mboxRestore\").oneOf() m::initProfile(p)",
+   "step": "m::systemStep",
+   "samples": 200,
+   "steps": 60
+  },
+  {
+   "id": "way-a-takeover-found",
+   "holds": [
+    "NoRepeat",
+    "ChainIntact",
+    "WalkBackComplete"
+   ],
+   "protocol": "Two owners, with the mailbox stream's leader behind for a while: the planted faults that the random search finds there.",
+   "init": "m::initProfile(\"leaderLag\")",
+   "samples": 300,
+   "searched": {
+    "no-condition": "NoRepeat",
+    "raw-header": "NoRepeat"
+   },
+   "of": "wayA",
+   "tests": [],
+   "step": "m::systemStep",
+   "seed": "0x51a7",
+   "steps": 60
+  },
+  {
+   "id": "way-a-refusal",
+   "of": "wayA",
+   "holds": "core",
+   "tests": [
+    "refusal"
+   ],
+   "protocol": "What fan-out does with a refused write, an entry that it cannot read, a copy that ended by its age, and a session's rights.",
+   "init": "nondet p = Set(\"unloadable\", \"agedOut\", \"behindList\", \"badEntry\", \"listEnds\", \"rights\", \"noQuorum\").oneOf() m::initProfile(p)",
+   "step": "m::systemStep",
+   "samples": 200,
+   "steps": 60
+  },
+  {
+   "id": "way-a-privacy",
+   "of": "wayA",
+   "holds": [
+    "AtLeastOnce",
+    "Order",
+    "NoGapForStoredMessage",
+    "NoRepeat",
+    "NumberCurrent",
+    "ChainIntact",
+    "MailGoesOn",
+    "WalkBackComplete",
+    "LostEndSigned",
+    "SignOnlyAfterLoss",
+    "GapEntryFirst",
+    "ServiceGapFirst",
+    "RecordKeepsGap",
+    "GapOnce",
+    "GapNotForLoss",
+    "LossTold",
+    "LiveSecrecy",
+    "LateCopySecrecy"
+   ],
+   "tests": [
+    "privacy"
+   ],
+   "protocol": "A project that becomes private: which mail still reaches a session that has lost its right to it, live or as a late copy.",
+   "init": "nondet p = Set(\"lateCopy\", \"readPause\").oneOf() m::initProfile(p)",
+   "step": "m::systemStep",
+   "samples": 200,
+   "steps": 60
+  },
+  {
+   "id": "way-a-privacy-found",
+   "holds": [
+    "LateCopySecrecy"
+   ],
+   "protocol": "A late copy of a former owner while a project becomes private: the planted fault that the random search finds there.",
+   "init": "m::initProfile(\"lateCopy\")",
+   "samples": 200,
+   "searched": {
+    "no-wait": "LateCopySecrecy"
+   },
+   "of": "wayA",
+   "tests": [],
+   "step": "m::systemStep",
+   "seed": "0x51a7",
+   "steps": 60
+  },
+  {
+   "id": "way-a-sign",
+   "of": "wayA",
+   "holds": "core",
+   "tests": [
+    "sign"
+   ],
+   "protocol": "The log loses its end: fan-out raises its sign for each lost end that a copy, a row or a place shows, and for no other cause.",
+   "init": "m::initProfile(\"logCut\")",
+   "step": "m::systemStep",
+   "samples": 200,
+   "steps": 60
+  },
+  {
+   "id": "way-a-gap",
+   "of": "wayA",
+   "holds": "core",
+   "tests": [
+    "gap"
+   ],
+   "protocol": "Mail that ended by its age before fan-out copied it: each session gets one gap entry before its later mail, once.",
+   "init": "nondet p = Set(\"agedOut\", \"listEnds\").oneOf() m::initProfile(p)",
+   "step": "m::systemStep",
+   "samples": 200,
+   "steps": 60
+  },
+  {
+   "id": "way-a-quiet-log",
+   "holds": [
+    "AtLeastOnce",
+    "GapNotForLoss"
+   ],
+   "protocol": "A log with nothing new for the 72 hours: what ended by its age is no loss, and the planted faults that the random search finds there.",
+   "init": "m::initProfile(\"tinyQuiet\")",
+   "samples": 600,
+   "searched": {
+    "start-without-time": "GapNotForLoss",
+    "time-at-first-start": "GapNotForLoss"
+   },
+   "of": "wayA",
+   "tests": [],
+   "step": "m::systemStep",
+   "seed": "0x51a7",
+   "steps": 60
+  },
+  {
+   "id": "way-a-writes",
+   "of": "wayA",
+   "holds": "core",
+   "tests": [
+    "writes"
+   ],
+   "protocol": "The order of fan-out's writes for one batch: the copies, each session's row and the slice's place, with a restore or a lost answer between them.",
+   "init": "m::initProfile(\"twoOwners\")",
+   "step": "m::systemStep",
+   "samples": 200,
+   "steps": 60
+  },
+  {
+   "id": "way-a-row-loss",
+   "of": "wayA",
+   "tests": [
+    "row_loss"
+   ],
+   "holds": [
+    "AtLeastOnce",
+    "Order",
+    "NoGapForStoredMessage",
+    "NoRepeat",
+    "MailGoesOn",
+    "WalkBackComplete",
+    "LostEndSigned",
+    "SignOnlyAfterLoss",
+    "GapEntryFirst",
+    "ServiceGapFirst",
+    "RecordKeepsGap",
+    "GapOnce",
+    "GapNotForLoss",
+    "LossTold"
+   ],
+   "protocol": "A session's row is gone or shows an earlier value: the next owner compares it with the mailbox first, and the session hears of each copy that ended unread.",
+   "init": "any { nondet p = Set(\"rowLoss\", \"rowLossZero\", \"rowAged\", \"rowAgedZero\", \"rowRenew\", \"rowAgedPub\").oneOf() m::initRowLoss(p), nondet p = Set(\"rowBegan\", \"rowBeganLost\", \"rowRestoredNew\").oneOf() m::initBegan(p) }",
+   "step": "m::systemStep",
+   "samples": 200,
+   "steps": 60
+  },
+  {
+   "id": "way-a-tiny-lost",
+   "of": "wayA",
+   "holds": "core",
+   "tests": [
+    "tiny_lost",
+    "tiny_loss"
+   ],
+   "protocol": "Fan-out's store of rows and places is lost: a session's sign-in tells its last number, and mail goes on after it.",
+   "init": "nondet p = Set(\"tinyLost\", \"tinyLoss\", \"tinyQuiet\").oneOf() m::initProfile(p)",
+   "step": "m::systemStep",
+   "samples": 200,
+   "steps": 60
+  },
+  {
+   "id": "way-a-lost-answers",
+   "holds": [
+    "AtLeastOnce"
+   ],
+   "protocol": "A mailbox is lost: the planted faults of the answer to a session's heartbeat.",
+   "init": "m::initProfile(\"tinyLoss\")",
+   "samples": 100,
+   "searched": {
+    "answer-without-gap": "AtLeastOnce",
+    "answer-from-memory": "AtLeastOnce"
+   },
+   "of": "wayA",
+   "tests": [],
+   "step": "m::systemStep",
+   "seed": "0x51a7",
+   "steps": 60
+  },
+  {
+   "id": "way-a-lost-records",
+   "holds": [
+    "AtLeastOnce",
+    "RecordKeepsGap"
+   ],
+   "protocol": "A mailbox is lost: the planted faults of the record of the gap.",
+   "init": "m::initProfile(\"tinyLoss\")",
+   "samples": 100,
+   "searched": {
+    "gap-only-in-answer": "RecordKeepsGap",
+    "sent-again-new": "AtLeastOnce"
+   },
+   "of": "wayA",
+   "tests": [],
+   "step": "m::systemStep",
+   "seed": "0x51a7",
+   "steps": 60
+  },
+  {
+   "id": "way-a-lost-places",
+   "holds": [
+    "AtLeastOnce",
+    "GapEntryFirst"
+   ],
+   "protocol": "Fan-out's store of rows and places is lost: the planted faults of the place and of the store's identity.",
+   "init": "m::initProfile(\"tinyLost\")",
+   "samples": 200,
+   "searched": {
+    "bid-without-gap": "AtLeastOnce",
+    "no-place-last": "AtLeastOnce"
+   },
+   "of": "wayA",
+   "tests": [],
+   "step": "m::systemStep",
+   "seed": "0x51a7",
+   "steps": 60
+  },
+  {
+   "id": "way-a-lost-gaps",
+   "holds": [
+    "AtLeastOnce",
+    "GapEntryFirst"
+   ],
+   "protocol": "Fan-out's store of rows and places is lost: the planted faults of the look for a session's list.",
+   "init": "m::initProfile(\"tinyLost\")",
+   "samples": 200,
+   "searched": {
+    "gap-known-only": "GapEntryFirst",
+    "rule-at-gap-only": "AtLeastOnce"
+   },
+   "of": "wayA",
+   "tests": [],
+   "step": "m::systemStep",
+   "seed": "0x51a7",
+   "steps": 60
+  },
+  {
+   "id": "way-a-lost-repeats",
+   "holds": [
+    "AtLeastOnce",
+    "GapEntryFirst"
+   ],
+   "protocol": "Fan-out's store of rows and places is lost: the planted faults of a list that is written again.",
+   "init": "m::initProfile(\"tinyLost\")",
+   "samples": 200,
+   "searched": {
+    "renewal-no-first": "GapEntryFirst",
+    "repeat-own-number": "GapEntryFirst"
+   },
+   "of": "wayA",
+   "tests": [],
+   "step": "m::systemStep",
+   "seed": "0x51a7",
+   "steps": 60
+  },
+  {
+   "id": "way-a-log-restore",
+   "of": "wayA",
+   "tests": [],
+   "holds": "core",
+   "protocol": "The log is restored from an older copy: mail goes on after it, and a message is stored again only under the log's new identity.",
+   "init": "m::initProfile(\"logRestore\")",
+   "step": "m::systemStep",
+   "samples": 1000,
+   "steps": 60
+  },
+  {
+   "id": "way-a-mailbox-restore",
+   "holds": "core",
+   "protocol": "The mailbox stream is restored from an older copy, and an owner goes on after it: each session's row and number follow what the restored stream holds.",
+   "init": "m::initProfile(\"mboxRestore\")",
+   "samples": 600,
+   "of": "wayA",
+   "tests": [],
+   "step": "m::systemStep",
+   "steps": 60
+  },
+  {
+   "id": "way-a-paths",
+   "of": "wayAPaths",
+   "search": "wayAPathsSim",
+   "holds": [
+    "AtLeastOnceP",
+    "DirectMailPrivate"
+   ],
+   "tests": [
+    "paths"
+   ],
+   "protocol": "A session's follows, its direct mail and the mail of the sessions that it replaced reach its mailbox at each change of its list.",
+   "samples": 1000,
+   "steps": 40
+  },
+  {
+   "id": "way-a-paths-faults",
+   "of": "wayAPaths",
+   "search": "wayAPathsSim",
+   "holds": [
+    "AtLeastOnceP",
+    "DirectMailPrivate"
+   ],
+   "tests": [],
+   "protocol": "The model of way-a-paths with the planted faults that its random search finds.",
+   "samples": 500,
+   "steps": 40,
+   "searched": {
+    "live-copies-behind": "AtLeastOnceP",
+    "mark-cleared-early": "AtLeastOnceP",
+    "place-before-mark": "AtLeastOnceP",
+    "read-before-name": "AtLeastOnceP",
+    "woken-name-kept": "DirectMailPrivate"
+   }
+  },
+  {
+   "id": "way-a-marks",
+   "of": "wayAMarks",
+   "search": "wayAMarksSim",
+   "holds": [
+    "MarkedNotFrozenWithMail",
+    "MarkedWokenForMail",
+    "NothingMeansHandled"
+   ],
+   "tests": [
+    "marks"
+   ],
+   "protocol": "An agent is frozen only when its mailbox holds no mail for it, and mail that comes later wakes it.",
+   "samples": 2000,
+   "steps": 40,
+   "searched": {
+    "no-wake-without-list": "MarkedWokenForMail"
+   }
+  },
+  {
+   "id": "way-a-loss",
+   "of": "wayALoss",
+   "search": "wayALossSim",
+   "holds": [
+    "AtLeastOnceL",
+    "NumberNeverLowered",
+    "ChainIntactL"
+   ],
+   "tests": [
+    "loss"
+   ],
+   "protocol": "A server that lost its files leads a stream. The deployed service rules this out; the model keeps the rules that would be needed without that.",
+   "samples": 2000,
+   "steps": 40
+  },
+  {
+   "id": "way-a-written",
+   "of": "wayAWritten",
+   "search": "wayAWrittenSim",
+   "holds": [
+    "WrittenSecrecy"
+   ],
+   "tests": [
+    "written",
+    "written_hangs"
+   ],
+   "protocol": "No message written after Dispatch shows a project as private reaches a connection without the right to it.",
+   "samples": 1000,
+   "steps": 40
+  },
+  {
+   "id": "way-a-private-wait",
+   "of": "wayAWritten",
+   "search": "wayAWrittenHangsSim",
+   "holds": [
+    "WrittenSecrecy"
+   ],
+   "tests": [],
+   "protocol": "The wait before Dispatch shows a project as private begins again at the third server that hangs, and is long enough with hangs that end at every edge.",
+   "samples": 2000,
+   "steps": 40,
+   "tlc": {
+    "init": "winitRule(\"threeHangs\", true)",
+    "step": "wstepHangsTlc",
+    "workers": 2,
+    "heap": "1G"
+   }
+  },
+  {
+   "id": "way-a-way-back",
+   "of": "wayAWayBack",
+   "search": "wayAWayBackSim",
+   "holds": [
+    "NoTwoAgents",
+    "WordCovers",
+    "AfterEndOwn",
+    "AfterEndReachable"
+   ],
+   "tests": [
+    "way_back"
+   ],
+   "protocol": "A session goes back from the new path to the old one: no mail is lost and never two agents act on one name.",
+   "samples": 700,
+   "steps": 40
+  },
+  {
+   "id": "way-a-open-both",
+   "of": "wayAOpenBoth",
+   "search": "wayAOpenBothSim",
+   "holds": [
+    "NoStranded",
+    "BothOnlyOpen",
+    "ConfirmedShown",
+    "NamedSessionRule"
+   ],
+   "tests": [
+    "open_both"
+   ],
+   "protocol": "A replaced session and its successor are open at once, and no copy is left in a mailbox that nobody reads.",
+   "samples": 400,
+   "steps": 40
+  },
+  {
+   "id": "way-a-renewals",
+   "of": "wayAOpenBoth",
+   "search": "wayAWayRenewSim",
+   "holds": [
+    "NoStranded",
+    "BothOnlyOpen",
+    "ConfirmedShown",
+    "NamedSessionRule",
+    "noOlderTarget"
+   ],
+   "tests": [
+    "open_both"
+   ],
+   "protocol": "A session's list is written again without a change of what it says, and never lets an older link decide.",
+   "samples": 1000,
+   "steps": 40
+  },
+  {
+   "id": "way-a-variant",
+   "of": "wayAOpenBoth",
+   "search": "wayAPmSim",
+   "holds": [
+    "VP1",
+    "VP2",
+    "VP3"
+   ],
+   "tests": [
+    "variant"
+   ],
+   "protocol": "The move of a replaced session's waiting copies into its successor's mailbox: each is placed before it is deleted.",
+   "samples": 500,
+   "steps": 40
+  },
+  {
+   "id": "way-a-held",
+   "of": "wayAOpenBoth",
+   "search": "wayAPmhSim",
+   "holds": [
+    "VP1R",
+    "VP2R",
+    "VP3",
+    "LateWriteRepaired",
+    "ResignedLookKept",
+    "NoTakeLive"
+   ],
+   "tests": [
+    "held"
+   ],
+   "protocol": "The same move while other processes still hold work: a late write is repaired, and no live session's mailbox is taken.",
+   "samples": 200,
+   "steps": 40
+  },
+  {
+   "id": "way-a-held-found",
+   "holds": [
+    "VP1R"
+   ],
+   "protocol": "A takeover that holds its look open until the mail is read: the planted faults that the random search finds there.",
+   "init": "m::oinitHeldD",
+   "samples": 200,
+   "searched": {
+    "word-copies-at-signin": "VP1R",
+    "word-own-only": "VP1R"
+   },
+   "of": "wayAOpenBoth",
+   "tests": [],
+   "step": "m::ostep",
+   "seed": "0x51a7",
+   "steps": 40
+  },
+  {
+   "id": "way-a-moves",
+   "of": "wayAMoves",
+   "search": "wayAMovesTlc",
+   "holds": [
+    "MovedStandingCopied",
+    "MovedNoSilentLoss",
+    "NoEarlyFollowMail",
+    "TopicStaysEnded",
+    "MovedNoUnaskedCopy"
+   ],
+   "tests": [
+    "moves"
+   ],
+   "protocol": "A session moves between slices with its follows: the new slice copies all standing mail and nothing that nobody asked for.",
+   "samples": 500,
+   "steps": 40
+  },
+  {
+   "id": "way-a-moves-shown",
+   "of": "wayAMoves",
+   "holds": [
+    "VAllShown",
+    "VOrder"
+   ],
+   "tests": [
+    "moves"
+   ],
+   "protocol": "The scripted moves of a session that comes back: at each run's end every message was shown, in order. Both properties speak of a run's end, so the search holds the start state alone.",
+   "init": "m::vinit",
+   "step": "stay",
+   "samples": 1,
+   "steps": 1
+  },
+  {
+   "id": "way-a-names",
+   "of": "wayANames",
+   "holds": [
+    "OnePath",
+    "DeliveredR1",
+    "InheritedMailRead"
+   ],
+   "tests": [
+    "names"
+   ],
+   "protocol": "Who gets mail to a name that moved to another session or went back. The model has scripted runs and no search, so the search holds the start state alone.",
+   "init": "all { m::r1init, m::r2init }",
+   "step": "stay",
+   "samples": 1,
+   "steps": 1
+  },
+  {
+   "id": "way-a-row",
+   "of": "wayARow",
+   "holds": [
+    "RowNoSilentLoss",
+    "RowNoFalseGap",
+    "RowNoFalseSign"
+   ],
+   "tests": [
+    "row"
+   ],
+   "protocol": "A session's row outlives its mail, so an agent that comes back hears of a gap only when a copy ended unread. The model has scripted runs and no search, so the search holds the start state alone.",
+   "init": "m::rinit",
+   "step": "stay",
+   "samples": 1,
+   "steps": 1
+  },
+  {
+   "id": "way-a-behind",
+   "of": "wayABehind",
+   "holds": [
+    "BehindNoLoss",
+    "BehindNoRepeat",
+    "BehindOrder",
+    "BehindNoEarlyGap",
+    "BehindNoGapForLoss"
+   ],
+   "tests": [
+    "behind"
+   ],
+   "protocol": "A reader that begins behind the slice's place hands each owed message to the session or tells of the gap.",
+   "samples": 5000,
+   "steps": 40
+  },
+  {
+   "id": "way-a-stays",
+   "of": "wayAStays",
+   "holds": [
+    "BehindNoLossInStay"
+   ],
+   "tests": [
+    "stays"
+   ],
+   "protocol": "The gap entries of one stay of a session are numbered, and a late gap entry of an earlier stay tells nothing false. TLC searches it whole.",
+   "exhaustive": {
+    "workers": 2,
+    "heap": "1G"
+   }
+  },
+  {
+   "id": "way-a-recovery",
+   "of": "wayARecovery",
+   "holds": [
+    "RecOwedCopied",
+    "RecNoUnaskedCopy",
+    "RecListApplies",
+    "RecWithheld"
+   ],
+   "tests": [
+    "recovery"
+   ],
+   "protocol": "A new owner rebuilds its table from the lists in the log and the rows that name them, and copies all that is owed. TLC searches it whole.",
+   "exhaustive": {
+    "workers": 2,
+    "heap": "1G"
+   }
+  }
+ ]
+}

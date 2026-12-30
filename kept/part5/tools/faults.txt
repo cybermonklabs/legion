@@ -1,0 +1,196 @@
+# fault | label | runs | property, where the run does not name it first | why it has no target
+after-end-nobody | Y6 | afterEndNobodyTest
+after-end-to-h | Y5 | afterEndToHTest
+age-without-time | LE3 | cutAgedSignFaultTest
+answer-before-passing | K1 | answerBeforePassingTest
+answer-from-unresolved-list | RC3 | answerFromUnresolvedListFaultRec
+answer-without-condition | K2 | answerWithoutConditionTest
+batch-condition-first-only | N8 | batchConditionFirstOnlyTest |  | It changes the condition of a batch, and the form writes each copy alone.
+bid-after-list | VB2 | bidNotedLateFaultTest
+came-with-ignored | MV3 | cameWithIgnoredTest
+chain-before-write | J2 | chainBeforeWriteTest
+client-resend | W6 | clientResendTest
+copies-past-end | MV2C | copiesPastEndTest thereBackAgainCaseTest>VAllShown
+count-before-passed | Z7 | countBeforePassedTest
+count-direct-only | Y4 | countDirectOnlyTest
+count-others-only | Z8 | countOthersOnlyTest
+count-own-mailbox | Y3 | countOwnMailboxTest
+count-own-name | Z3 | countOwnNameTest
+damage-rule | T8A | damageRuleTest
+delete-before-write | J4 | deleteBeforeWriteTest
+direct-get | WS4 | directGetTest
+direct-predecessor-only | S2 | directPredecessorOnlyTest
+done-at-write | J7 | doneAtWriteTest
+done-while-named | J11 | doneWhileNamedTest
+eager-cap-list | RC2 | eagerCapListFaultRec
+empty-as-damage | N3 | emptyAsDamageTest
+end-first | Q1 | endFirstTest
+end-mark-keeps-one | LE4 | cutTwoCopiesKeptFaultTest cutTwoCopiesKeptFaultSingle
+end-mark-stale | LE2 | cutOneSessionStaleFaultTest cutLaterCopyStaleFaultTest cutReusedCopyStaleFaultTest cutAfterMStaleFaultSingle
+ended-drops-inherited | S5 | endedListTest
+ended-drops-own | T3 | endedDropsOwnTest
+endless-ok | W3 | endlessConnectionTest
+exact-subject | 02 | exactSubjectTest
+fanout-place | MV1 | fanoutPlaceTest
+finished-kept | Z13 | finishedKeptTest
+first-number-decides | GA5 | gapLostStartFaultTest
+floor-from-earlier-stay | SF1 | floorFromEarlierStayFaultStays
+follower-stops-at-read | N9 | followerStopsAtReadTest
+from-number-raw | MF9 | fromNumberRawTest
+full-for-good | F1 | fullForGoodTest
+gap-all-again | GA3 | gapServedAgainFaultTest
+gap-names-message | GA1 | gapNamesMessageFaultTest
+gap-not-in-row | GA4 | gapNotInRowFaultTest gapNotInRowFaultSingle
+gap-place-first | GA2 | gapPlaceFirstFaultTest
+gap-without-look | MK5 | lostMarkFaultBehind
+handover-only | Z12 | handoverOnlyTest
+judge-by-names | P2B | judgeByNamesFaultTest
+keys-without-owner-key | T7 | lateKeysTest |  | It changes the condition of the write of the rows with the place, and the form writes each row on the condition of its own key.
+late-list-names | Q3 | lateListNamesTest
+late-note | HG3 | lateNoteMarginTest |  | Two seen hangs and one unseen hang of 62 s let an old judgment live for 1,786 s, which is still inside the wait of 1,800 s.
+later-link-ignored | Z14 | laterLinkIgnoredTest
+later-list-no-from | MF2 | laterListNoFromTest
+leader-since-check | V8 | lossInsideRoundRepairTest |  | It is no fault but a stricter check: a round whose log changed its leader is read again.
+library-takes-late | MV3L | libraryTakesLateTest
+link-before-dead | Z11 | linkBeforeDeadTest=NamedSessionRule
+list-carried | WS3 | listCarriedTest
+list-filtered | P1 | listFilteredTest
+list-not-kept | L1 | listNotKeptTest
+live-short | W10 | liveShortTest
+log-check-at-start | G2 | checkAtStartTest
+loss-count | T8C | lossCountTest
+m-before-row | SW4 | mBeforeRowsFaultSingle mBeforeRestoreFaultSingle mBeforeRestoreGoesOnFaultSingle
+m-past-tail-read | SW6 | lateCopyRestoreFaultSingle lateCopyNoRestoreFaultSingle
+m-past-unanswered | SW5 | noAnswerRestoreFaultSingle
+margin-short | W9 | marginShortTest marginShortReadTest
+mark-ends-at-once | MV4 | markEndsAtOnceTest |  | The old side begins at the mark, which the tool read before the end, so it delivers what the read-back no longer copies.
+mark-not-compared | MK3 | agedMarkFaultBehind
+mark-of-earlier-stay | RS2 | quickBackMarkTest ownerBackMarkTest
+mark-to-read-place | MK1 | readPlaceFaultBehind
+minute-only | T8M | minuteOnlyTest
+never-ages | WS2 | neverAgesTest |  | An old reading then counts until its connection ends, and every connection from before the closing ends inside the wait.
+new-conn-keeps-list | W7 | newConnKeepsListTest
+new-never-told | MK4 | lateNewFaultBehind
+new-no-mark | D1 | newNoMarkTest
+newest-copy-decides | MF5 | newestCopyDecidesTest
+newest-list-behind | R4 | newestListBehindTest
+no-barrier | W5 | noBarrierTest
+no-end-look | LE1 | cutNoLookTest
+no-gap | T5 | listEndedTest
+no-line-two | MF3 | noLineTwoTest
+no-log-id | 04 | numberWithoutLogTest
+no-log-loss-value | T8B | noLogLossValueTest
+no-note | Q2 | noNoteTest
+no-synced | WS7 | noSyncedTest
+no-tail-read | N1 | noTailReadTest
+no-takeover-log-check | T8E | noTakeoverLogCheckTest
+no-went-to | Z10 | noWentToTest
+no-word | Z4 | noWordTest
+no-word-uncounted | Y1 | noWordUncountedTest
+noindex-readable | G0 | noIndexReadableTest
+not-there-as-damage | G1 | notThereAsDamageTest
+note-first | MF6 | noteFirstTest
+old-answer-new-conn | W1 | oldAnswerOnNewConnTest
+old-before-end | Z2 | oldBeforeEndTest
+old-count | WS6 | oldCountLeadTest
+old-from-receipt | Z1 | oldFromReceiptTest
+old-identity-counts | LI1 | cutRestoreOldIdFaultTest
+old-other-names | Z5 | oldOtherNamesTest
+old-topics-always | MF10 | oldTopicsAlwaysTest
+older-left | J12 | olderLeftFaultTest
+ongoing-not-counted | HG2 | ongoingNotCountedTest
+out-unanswered | P1N | outUnansweredFaultTest
+out-whatever | J10 | outWhateverTest
+own-before-signin | Z9 | ownBeforeSigninTest
+own-place | MV2 | ownPlaceTest |  | The old side begins at or below the place that the tool read before the end, so it delivers whatever fan-out did not copy, and the host hides what it has shown.
+page-before-bid | SV5 | pageBeforeBidFaultTest
+pass-unreadable | E1 | passUnreadableTest
+place-before-list-row | MF12 | placeBeforeListRowTest
+place-before-row | SW1 | placeBeforeRowFaultSingle |  | The place passes a message whose row is not stored, but the mailbox place waits for that row, so the next owner's read of the mailbox finds the copy and raises the number.
+place-no-owner | SW3 | placeNoOwnerFaultSingle |  | A former owner can only move the place back, and the next owner then handles messages again whose copies it finds.
+plain-number | RC1 | plainNumberFaultRec
+read-named-mail | P2A | readNamedMailFaultTest
+record-first | MV5 | recordFirstTest
+refusal-done | 03 | refusalDoneTest
+refusal-drops-first-only | MK6 | refusalDropsFirstOnlyFaultBehind refusedEarlyFaultBehind
+renewal-by-own-number | RC4 | renewalByOwnNumberFaultRec
+renewal-new-number | Z15 | renewalNewNumberTest
+renewal-time-as-copy | RW2 | oldCopyFaultRow
+replaced-left-alone | J3 | replacedLeftAloneTest
+row-lacks-note | MF7 | rowLacksNoteTest
+row-lives-72 | RW1 | awayFaultRow stillFaultRow
+row-no-condition | SW2 | rowNoConditionFaultSingle
+row-of-earlier-stay | RS1 | rowOfEarlierStayTest
+row-present-change | RS3 | rowPresentChangeTest
+same-identity | T2 | sameIdentityTest
+servers-not-hangs | HG1 | serversNotHangsTest
+short-follow | N2 | shortFollowTest
+slice-back-by-time | T8D | sliceBackByTimeTest
+slice-place | MVT1 | slicePlaceTest
+stale-inclusive | V3 | staleAtTwentyTest
+start-at-row | MK2 | startAtRowFaultBehind
+start-from-record | MF1 | startFromRecordTest
+start-without-compare | K3 | startWithoutCompareTest
+subagent-gap-number | SF2 | subagentGapNumberFaultStays
+tail-no-mark | N6 | tailNoMarkTest
+takeover-by-newest-list | MF11 | takeoverByNewestListTest
+through-names-kept | C1 | chainSigninTest
+unchecked-direct-name | S1 | uncheckedDirectNameTest
+uncounted-leads-only | Y2 | uncountedLeadsOnlyTest
+unversioned-delete | J8 | unversionedDeleteHeldTest unversionedDeleteTest
+own-list-ends-look | J13 | ownListEndsLookTest
+upstream-zero | U1 | resendOverLostIndexTest
+wait-if-leads | Z6 | waitIfLeadsTest
+wait-short | WS1 | waitShortTest
+wait-two-short | WS5 | twoStillWaitShortTest
+wait-without-margin | W2 | waitWithoutMarginTest
+word-any-identity | MF8 | wordAnyIdentityTest
+word-next-write | MF4 | wordNextWriteTest
+write-over-live | J9 | writeOverLiveTest
+writeback-order | WB1 | writebackOrderFaultTest
+zero-on-named | N4 | zeroOnNamedTest
+answer-from-memory | SV3 | 
+answer-without-gap | SV1 | 
+batch-names-before | N5 |  |  | It changes what a batch names, and the form writes each copy alone.
+bid-without-gap | VB1 | 
+done-anybody | J1 |  |  | A look then ends too early only where the replaced session signs in again, and in that start, `pmD`, the form itself breaks `VP2`.
+gap-known-only | R2N | 
+gap-only-in-answer | SV4 | 
+list-before-place | R1G | 
+live-copies-behind | R1 | 
+log-restore-passes-writes | X1 |  |  | The write that lands after the restore is a copy of a former owner, and it meets the same condition on the session's last copy as a late copy at any takeover.
+look-only-at-start | R2L | 
+mark-cleared-early | R3 | 
+no-condition | 01 | 
+no-place-last | R1J | 
+no-wait | 10 | 
+no-wake-without-list | M1 | 
+place-before-mark | R2 | 
+raw-header | H1 | 
+read-before-name | S4 | 
+renewal-no-first | R2H | 
+repeat-own-number | R2M | 
+resend-only | N7 | resendOnlyTest
+restore-keeps-memory | 05 | 
+rule-at-gap-only | R2F | 
+sent-again-new | SV2 | 
+stale-list-ok | W4 |  |  | A new connection starts with no list, so an old list lives no longer than one login life, and the wait after a closing covers a whole login life.
+start-without-time | R1F | 
+time-at-first-start | R1H | 
+wait-1100 | W11 | livePushLateFinding livePushLatestFinding livePushBoundFinding
+woken-name-kept | S3 | 
+word-copies-at-signin | Z17 | 
+word-own-only | Z16 | 
+writeback-keeps-number | WB2 | writebackNumberFaultTest |  | The order of the entries stays, and each chain still ends at the same session.
+zero-row-no-gap | C30Z | zeroRowNoGapFaultRow
+adopt-older-row | C30A | adoptOlderRowFaultRow agedPubAdoptFaultRow
+older-row-no-age-check | C30N | olderRowNoAgeCheckFaultRow
+running-owner-tells | C30O | runningOwnerTellsFaultRow |  | The owner that ran all along writes its session a needless notice, which no property forbids, and it loses and repeats nothing.
+refusal-clears-by-number | C30D | refusalClearsFaultRow |  | The stored row then names no list entry, so the next owner takes it as lost and writes a needless notice, which no property forbids.
+row-lost-keeps-mark | C30K | rowLostKeepsMarkGoneFaultRow rowLostKeepsMarkAgedFaultRow
+gap-hides-copy | C30H | gapHidesCopyFaultRow
+renew-without-compare | C30R | renewWithoutCompareFaultRow
+copied-judged-before-b | C30J | copiedJudgedBeforeBFaultRow
+began-by-rests-on | C30G | beganByRestsOnFaultRow
+written-back-as-new | C30W | writtenBackAsNewFaultRow
+first-list-starts-at-zero | C30F | firstListAtZeroFaultRow
