@@ -845,3 +845,27 @@ func waitForSessionEviction(t *testing.T, reg *SessionRegistry, sessionID string
 }
 
 func TestMain(m *testing.M) { os.Exit(testwait.Run(m)) }
+
+func TestASessionsConsumerHoldsEachStoredMessageFromItsRecordedStartOn(t *testing.T) {
+	t.Parallel()
+	const start = 7
+	for _, row := range []struct {
+		name          string
+		seq           uint64
+		before, holds bool
+	}{
+		{"the message before the start", start - 1, true, false},
+		{"the message at the start", start, false, true},
+		{"the message after the start", start + 1, false, true},
+		{"a copy that names no stored message", 0, false, true},
+	} {
+		entry := SessionEntry{Delivery: DeliveryConsumer, ConsumerStart: start}
+		if before, holds := entry.ConsumerStartsAfter(row.seq), entry.ConsumerHoldsStored(row.seq); before != row.before || holds != row.holds {
+			t.Errorf("%s: a consumer from %d starts after %d: %t, and holds it: %t; want %t and %t", row.name, start, row.seq, before, holds, row.before, row.holds)
+		}
+		entry.Delivery = ""
+		if entry.ConsumerStartsAfter(row.seq) || entry.ConsumerHoldsStored(row.seq) {
+			t.Errorf("%s: a session on no consumer has one that starts after %d or holds it", row.name, row.seq)
+		}
+	}
+}
