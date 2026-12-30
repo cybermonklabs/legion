@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { readdirSync, readFileSync, statSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import ts from "typescript";
 import { surfaceDirectory, surfacePaths, webSurfaceDirectory } from "../server/surface-paths";
 import {
@@ -18,10 +18,12 @@ import { pathStart, routePaths } from "./route-paths.fixture";
 const definitions = ["shared/page-markers.ts", "shared/routes.ts"];
 const surfaceRoot = resolve(surfaceDirectory, "../..");
 const viteRoot = "web";
+const webSurfaces = join(root, relative(surfaceRoot, webSurfaceDirectory));
 const appEntries = {
   server: "server/index.ts",
   surfaces: surfacePaths(join(root, relative(surfaceRoot, surfaceDirectory))),
-  firstReads: surfacePaths(join(root, relative(surfaceRoot, webSurfaceDirectory)), "first-read.ts"),
+  pages: surfacePaths(webSurfaces, "index.tsx"),
+  firstReads: surfacePaths(webSurfaces, "first-read.ts"),
   page: `${viteRoot}/index.html`,
 };
 const moduleScripts = Array.from(
@@ -39,31 +41,93 @@ const compilerOptions: ts.CompilerOptions = {
   preserveSymlinks: true,
 };
 
+const isScript = (path: string) => /\.[cm]?[jt]sx?$/.test(path);
+
+function globbed(directory: string, pattern: string): string[] {
+  let cwd = pattern.startsWith("/") ? join(root, viteRoot) : directory;
+  let rest = pattern.replace(/^\.?\//, "");
+  while (rest.startsWith("../")) {
+    cwd = dirname(cwd);
+    rest = rest.slice("../".length);
+  }
+  return Array.from(new Bun.Glob(rest).scanSync({ cwd }), (match) =>
+    relative(root, join(cwd, match))
+  ).sort();
+}
+
+type Loader = { line: number; kind: string; loads?: string[] };
+
+/** The module loads in `source` that `ts.preProcessFile` does not report. A glob of literal
+ * patterns names the files it loads; any other such load names none. */
+function loadersOf(path: string, source: string): Loader[] {
+  const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
+  const directory = dirname(join(root, path));
+  const literal = (node: ts.Node | undefined) =>
+    node && ts.isStringLiteralLike(node) ? node.text : undefined;
+  const found: Loader[] = [];
+  const visit = (node: ts.Node) => {
+    const line = file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1;
+    if (ts.isCallExpression(node)) {
+      const [first] = node.arguments;
+      const callee = node.expression;
+      if (callee.kind === ts.SyntaxKind.ImportKeyword && literal(first) === undefined)
+        found.push({ line, kind: "import()" });
+      if (ts.isIdentifier(callee) && callee.text === "require" && literal(first) === undefined)
+        found.push({ line, kind: "require()" });
+      if (callee.getText(file) === "import.meta.glob") {
+        const patterns =
+          first && ts.isArrayLiteralExpression(first)
+            ? first.elements.map(literal)
+            : [literal(first)];
+        const loads = patterns.every((pattern) => pattern && !pattern.startsWith("!"))
+          ? patterns.flatMap((pattern) => globbed(directory, pattern ?? ""))
+          : [];
+        found.push({ line, kind: "import.meta.glob", loads: loads.length ? loads : undefined });
+      }
+    }
+    if (ts.isNewExpression(node) && ts.isIdentifier(node.expression)) {
+      if (node.expression.text === "Worker") found.push({ line, kind: "new Worker" });
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  return found;
+}
+
 function reachable(starts: string[]): Set<string> {
   const found = new Set<string>();
   const pending = [...starts];
   for (let path = pending.pop(); path !== undefined; path = pending.pop()) {
     if (found.has(path)) continue;
     found.add(path);
-    if (!/\.[cm]?[jt]sx?$/.test(path)) continue;
+    if (!isScript(path)) continue;
     const file = join(root, path);
-    const { importedFiles } = ts.preProcessFile(readFileSync(file, "utf8"), true, true);
+    const source = readFileSync(file, "utf8");
+    const { importedFiles } = ts.preProcessFile(source, true, true);
     for (const { fileName } of importedFiles) {
       const resolved = ts.resolveModuleName(fileName, file, compilerOptions, ts.sys).resolvedModule;
       if (!resolved || resolved.isExternalLibraryImport) continue;
       const next = relative(root, resolved.resolvedFileName);
       if (!next.startsWith("..") && !next.endsWith(".d.ts")) pending.push(next);
     }
+    for (const { loads } of loadersOf(path, source)) pending.push(...(loads ?? []));
   }
   return found;
 }
 
+const entryFiles = (paths: string[]) => paths.map((path) => relative(root, path));
 const appCode = reachable([
   appEntries.server,
-  ...[...appEntries.surfaces, ...appEntries.firstReads].map((path) => relative(root, path)),
+  ...entryFiles([...appEntries.surfaces, ...appEntries.pages, ...appEntries.firstReads]),
   appEntries.page,
   ...moduleScripts,
 ]);
+/** Each load in app code that names no file, with the entries that the reach starts from for it. */
+const seededLoaders: Record<string, string[]> = {
+  "server/surface-modules.ts import()": entryFiles(appEntries.surfaces),
+  "server/first-reads.ts import()": entryFiles(appEntries.firstReads),
+  "server/surface-child.ts new Worker": [appEntries.server],
+};
 const isAppCode = (path: string) => appCode.has(path);
 
 function renderedElements(): string[] {
@@ -645,19 +709,22 @@ test("each file of the package is a kind the scan reads or a reviewed other kind
   ).toEqual([]);
 });
 
-test("app code is what the server build and the page's module script import, and it writes out no served path", () => {
+test("app code is what the server build, the pages and the page's module script import, and it writes out no served path", () => {
   expect(appEntries.surfaces.length).toBeGreaterThan(3);
+  expect(appEntries.pages.length).toBeGreaterThan(3);
   expect(appEntries.firstReads.length).toBeGreaterThan(0);
   expect(moduleScripts.length).toBeGreaterThan(0);
-  expect(appCode.size).toBeGreaterThan(100);
   expect(
     [appEntries.server, appEntries.page, ...moduleScripts, "server/http.ts", "web/src/app.tsx"]
-      .concat(
-        [...appEntries.surfaces, ...appEntries.firstReads].map((path) => relative(root, path))
-      )
+      .concat(entryFiles([...appEntries.surfaces, ...appEntries.pages, ...appEntries.firstReads]))
+      .concat("web/src/surfaces/pulls/table.tsx", "web/src/surfaces/change-effect/api.ts")
       .filter((path) => !appCode.has(path))
   ).toEqual([]);
+  expect(appCode.size).toBeGreaterThan(150);
   expect([...appCode].filter((path) => /\.test\.tsx?$/.test(path))).toEqual([]);
+  expect(
+    names(copiesIn("web/src/surfaces/pulls/index.tsx", 'const probe = "/api/secret";'))
+  ).toEqual(["path"]);
   expect(names(copiesIn("server/http.ts", 'if (path === "/api/secret") return;'))).toEqual([
     "path",
   ]);
@@ -671,6 +738,46 @@ test("app code is what the server build and the page's module script import, and
   expect(copiesIn("server/http.test.ts", 'const probe = "/api/secret";')).toEqual([]);
   expect(copiesIn("server/model/testdata/probe.json", '{ "probe": "/api/secret" }')).toEqual([]);
   expect(copiesIn("web/src/unimported.ts", 'const probe = "/api/secret";')).toEqual([]);
+});
+
+test("each module load in app code that names no file is reviewed, and the reach starts from what it loads", () => {
+  const unfollowed = [...appCode].filter(isScript).flatMap((path) =>
+    loadersOf(path, readFileSync(join(root, path), "utf8"))
+      .filter(({ loads }) => loads === undefined)
+      .map(({ kind }) => `${path} ${kind}`)
+  );
+  expect([...new Set(unfollowed)].sort()).toEqual(Object.keys(seededLoaders).sort());
+  expect(
+    Object.values(seededLoaders)
+      .flat()
+      .filter((path) => !appCode.has(path))
+  ).toEqual([]);
+  const routes = "web/src/routes.tsx";
+  expect(loadersOf(routes, readFileSync(join(root, routes), "utf8"))).toEqual([
+    { line: expect.any(Number), kind: "import.meta.glob", loads: entryFiles(appEntries.pages) },
+  ]);
+  const loads = (source: string) =>
+    loadersOf("web/src/app.tsx", source).map(({ kind, loads }) => [kind, loads ?? "names no file"]);
+  expect(loads("const page = await import(name);")).toEqual([["import()", "names no file"]]);
+  expect(loads('const page = await import("./" + name);')).toEqual([["import()", "names no file"]]);
+  expect(loads("const page = require(name);")).toEqual([["require()", "names no file"]]);
+  expect(loads('new Worker(new URL("./worker.ts", import.meta.url));')).toEqual([
+    ["new Worker", "names no file"],
+  ]);
+  expect(loads("import.meta.glob(pattern);")).toEqual([["import.meta.glob", "names no file"]]);
+  expect(loads('import.meta.glob("./surfaces/*/missing.tsx");')).toEqual([
+    ["import.meta.glob", "names no file"],
+  ]);
+  expect(loads('import.meta.glob(["./surfaces/*/index.tsx", "!./surfaces/a/index.tsx"]);')).toEqual(
+    [["import.meta.glob", "names no file"]]
+  );
+  expect(loads('import.meta.glob("./surfaces/*/first-read.ts");')).toEqual([
+    ["import.meta.glob", entryFiles(appEntries.firstReads)],
+  ]);
+  expect(loads('import.meta.glob("/src/surfaces/*/first-read.ts");')).toEqual([
+    ["import.meta.glob", entryFiles(appEntries.firstReads)],
+  ]);
+  expect(loads('const page = await import("./pages"); require("./format-hours");')).toEqual([]);
 });
 
 test("a copied route or marker is found in each kind of code file and each kind of string", () => {
