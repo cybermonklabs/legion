@@ -5,9 +5,11 @@ import {
   type AgentStreamHistorySource,
   AgentStreamPublisher,
 } from "@legion/pi-shared/agent-stream"
+import type { AgentStreamToolDescriber } from "@legion/pi-shared/agent-stream-tools"
 import { type CodexHistoryEntry, CodexRollout } from "./codex-history"
 import { NO_DELIVERIES } from "./codex-inbox"
 import { codexRowDrawing } from "./codex-rows"
+import { CodexToolFacts, codexToolDescriber } from "./codex-tool-kinds"
 import { followTranscript, type TranscriptFollower, transcriptReader } from "./codex-transcript"
 
 const KEPT_RECORDS = 4
@@ -21,6 +23,7 @@ interface SubagentRecord {
   readonly rollout: CodexRollout
   readonly follower: TranscriptFollower
   readonly opened: Promise<void>
+  readonly tools: CodexToolFacts
   reads: number
   idle: Timer | undefined
 }
@@ -82,20 +85,26 @@ function followSubagent(path: string, warn: (text: string) => void): SubagentRec
     }
   })
   const opened = Promise.withResolvers<void>()
+  const tools = new CodexToolFacts()
   const follower = followTranscript(
     path,
     (line, at) => {
       const events = own(line) ? read(line) : []
       const where = rollout.line(at, events)
-      for (const event of events) drawing.event(event, where)
+      for (const event of events) {
+        tools.event(event)
+        drawing.event(event, where)
+      }
     },
     { caughtUp: opened.resolve, name: "Codex subagent", warn },
   )
-  return { follower, idle: undefined, opened: opened.promise, reads: 0, rollout }
+  return { follower, idle: undefined, opened: opened.promise, reads: 0, rollout, tools }
 }
 
 export class CodexSubagentRollouts {
   readonly #records = new Map<string, SubagentRecord>()
+  readonly describeTools = (path: string): AgentStreamToolDescriber =>
+    codexToolDescriber((callId) => this.#records.get(path)?.tools.get(callId))
   readonly #warn: (text: string) => void
   readonly #sources: (path: string) => TranscriptSources
 
