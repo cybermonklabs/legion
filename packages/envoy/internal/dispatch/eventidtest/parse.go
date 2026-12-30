@@ -173,6 +173,9 @@ func (w *sqlWalker) walkSQLValue(tree json.RawMessage) error {
 	var selectNode func(string) (bool, bool)
 	if w.visitor.SQLNode == nil {
 		selectNode = func(kind string) (bool, bool) {
+			if kind == "DeleteStmt" {
+				return false, true
+			}
 			return w.visitor.SQLNodes[kind] != nil || w.sqlNodeReader(kind) != nil, true
 		}
 	}
