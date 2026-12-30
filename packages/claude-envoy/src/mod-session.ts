@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto"
+import { appendFileSync } from "node:fs"
+import { join } from "node:path"
 import { messageFor } from "@legion/envoy-client/errors"
 import { readCardMarks } from "@legion/envoy-client/host/card-correlation"
 import {
@@ -354,7 +356,28 @@ export function modSession(options: ModSessionOptions): ModSession {
     close(message, end)
   }
 
+  const diagnose = (event: ModEvent): void => {
+    const directory = process.env["LEGION_HOST_RECORDS_PROOF_DIR"]
+    if (directory === undefined || directory === "") return
+    const words = event.kind === "step" ? event.parts.map((part) => ("text" in part ? part.text : part.name)) : []
+    if (event.kind === "step" && !words.some((text) => text.startsWith("DIAGNOSTIC")) && !event.done) return
+    const row = {
+      at: Date.now(),
+      operation: "mod-event",
+      kind: event.kind,
+      ...("at" in event ? { modAt: event.at } : {}),
+      ...("turnId" in event ? { turnId: event.turnId } : {}),
+      ...("uuids" in event ? { uuids: event.uuids } : {}),
+      ...("uuid" in event ? { uuid: event.uuid } : {}),
+      ...("door" in event ? { door: event.door } : {}),
+      ...("stopReason" in event ? { stopReason: event.stopReason } : {}),
+      ...(event.kind === "step" ? { done: event.done, index: event.index, words: words.map((text) => text.slice(0, 200)) } : {}),
+    }
+    appendFileSync(join(directory, "events.jsonl"), `${JSON.stringify(row)}\n`, { mode: 0o600 })
+  }
+
   const observeEnds = (event: ModEvent): void => {
+    diagnose(event)
     if (event.kind === "session-end") {
       open.clear()
       endedRows.clear()
