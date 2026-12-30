@@ -133,14 +133,6 @@ func logOutsideTurns() {
 	})
 }
 
-const deferredIndexBuildDoneLine = "dispatch: deferred index migration pass ended"
-
-func logDeferredIndexBuildDone() {
-	if !testHooksOff {
-		slog.Info(deferredIndexBuildDoneLine)
-	}
-}
-
 func applyMigrateRetryBudget(database *store.Store, boot bootConfig) {
 	if boot.MigrateTestRetryBudget != 0 {
 		database.SetLockingRetryBudgetForTest(boot.MigrateTestRetryBudget)

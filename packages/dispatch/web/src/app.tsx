@@ -48,6 +48,7 @@ import { MountedLiveViews } from "./features/agent-view/MountedLiveViews";
 import { clampColumnWidth, DEFAULT_COLUMN_WIDTH } from "./features/agent-view/workspace-width";
 import { legacyPinnedIds, useAgentPinWrite } from "./features/agents/pins";
 import { draftStoresSignedIn, draftStoresSignedOut } from "./features/conversation/unsent-drafts";
+import { useConversationHere } from "./features/conversation-tree/tree-here";
 import { TextAskBlockCard } from "./features/doc/AskBlockCard";
 import { DraftsNotKept } from "./features/inbox/DraftsNotKept";
 import { inboxSignInAddress } from "./features/inbox/entry-state";
@@ -88,7 +89,6 @@ import {
   routeIsInbox,
   routeProjectOf,
   threadsTabRoute,
-  unknownToShell,
 } from "./features/refs/page-routes";
 import { RefPreviewHost } from "./features/refs/RefPreview";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "./features/refs/ref-preview-card";
@@ -635,7 +635,12 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
   const detailsIssue = parseIssuePath(location.pathname)?.key;
   const drawerState = useMarginDrawerState(detailsIssue);
   const detailsDrawer = issueFrame ? drawerState : undefined;
-  const hasMargin = routeHasMargin(location.pathname, location.search);
+  const conversationHere = useConversationHere(location.pathname, location.search);
+  const hasMargin = routeHasMargin(
+    location.pathname,
+    location.search,
+    conversationHere.tree && !issueFrame
+  );
   const marginRailShown = hasMargin && marginHidden;
   const agentColumnShown = workspace.shown && !agentColumnHidden;
   const rightRailShown = marginRailShown || (workspace.shown && agentColumnHidden);
@@ -653,7 +658,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
             : "";
   const inboxFillsViewport = useInboxFillsViewport();
   const phoneViewport = useMediaQuery(INBOX_PHONE_VIEWPORT_QUERY);
-  const threadsTab = !issueFrame && threadsTabRoute(location.pathname, location.search);
+  const threadsTab = !issueFrame && threadsTabRoute(location.pathname, conversationHere.threads);
   const fillsViewport =
     routeFillsViewport(location.pathname) ||
     (threadsTab && !phoneViewport) ||
@@ -745,11 +750,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
   const [helpSnapshot, setHelpSnapshot] = useState<readonly KeyBindingDescription[] | null>(null);
   const openHelp = useCallback(() => setHelpSnapshot(appKeymap.describe()), []);
   const [createOpen, setCreateOpen] = useState(false);
-  const unknownRoute = unknownToShell(
-    location.pathname,
-    location.search,
-    issuePageChoice === "outline"
-  );
+  const unknownRoute = conversationHere.unknownToShell;
   const routeProject = unknownRoute ? undefined : routeProjectOf(location.pathname);
   useKeymap("global", [
     {
@@ -1163,12 +1164,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
           </ErrorBoundary>
         ) : null}
         <ShortcutHelp onClose={() => setHelpSnapshot(null)} snapshot={helpSnapshot} />
-        {createOpen ? (
-          <CreateIssueDialog
-            newPage={issuePageChoice === "outline"}
-            onClose={() => setCreateOpen(false)}
-          />
-        ) : null}
+        {createOpen ? <CreateIssueDialog onClose={() => setCreateOpen(false)} /> : null}
         <LinkClickHost />
         <RefPreviewHost surface="reference-hover-card" />
         <SelectedWordsBar />
