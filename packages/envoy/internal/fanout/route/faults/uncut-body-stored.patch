@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/route/body.go b/packages/envoy/internal/fanout/route/body.go
+--- a/packages/envoy/internal/fanout/route/body.go
++++ b/packages/envoy/internal/fanout/route/body.go
+@@ -97,7 +97,7 @@
+ 		if err != nil {
+ 			return Copy{}, false
+ 		}
+-		b = msg.build(text, item)
++		b = msg.build(withoutGithubBody(msg.Data), item)
+ 	}
+ 	if b.err != nil {
+ 		return Copy{}, false
