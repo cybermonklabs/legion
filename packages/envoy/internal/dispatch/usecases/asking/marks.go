@@ -83,14 +83,13 @@ type Agreement struct {
 // event that recorded the answer.
 func (a *Asks) Agree(ctx context.Context, askID string, answerEvent int64, agreed bool, who model.Actor) (Agreement, error) {
 	var marked asks.Marked
-	tx, err := a.Server.BeginInTurn(ctx, func(ctx context.Context, tx store.Tx) error {
-		facts, err := asks.FactsUnchecked(ctx, tx, askID)
-		if err != nil {
-			return err
+	tx, err := a.Server.Begin(ctx)
+	if err == nil {
+		var facts asks.Facts
+		if facts, err = asks.FactsUnchecked(ctx, tx, askID); err == nil {
+			marked, err = asks.HoldMarked(ctx, tx, facts.Owner(), askID, answerEvent)
 		}
-		marked, err = asks.HoldMarked(ctx, tx, facts.Owner(), askID, answerEvent)
-		return err
-	})
+	}
 	if errors.Is(err, asks.ErrNone) {
 		return Agreement{}, apicode.Refuse(apicode.NotFound, "no ask %s", askID)
 	}
