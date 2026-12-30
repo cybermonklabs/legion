@@ -23,6 +23,7 @@ const SHARES: Readonly<Record<StartName, number>> = {
   "a whole list beside all else": 5,
   "an ask for the list beside a whole one": 5,
   "a remembered list on its way": 3,
+  "a remembered list beside two unsaved ones": 3,
   "a marked wish without a saved list": 3,
   "a marked whole-list retry": 3,
   "a restored-topic save already finished": 3,
@@ -30,8 +31,17 @@ const SHARES: Readonly<Record<StartName, number>> = {
   "a handled copy beside two open ones": 3,
   "a read service behind open mail": 3,
   "a lower list with its fan-out row": 3,
+  "a late first page beside a newer try": 3,
+  "a removal on its way to the host": 3,
+  "a whole list beside an unsaved removal": 3,
+  "a long wait beside a later try": 3,
+  "reads without an answer beside a place that is answered lower": 3,
+  "a place whose tries before the last are answered lower": 3,
 };
-const RESTORED: StartName = "a remembered list on its way";
+const RESTORED: ReadonlySet<StartName> = new Set<StartName>([
+  "a remembered list on its way",
+  "a remembered list beside two unsaved ones",
+]);
 
 for (const start of STARTS) {
   for (let part = 1; part <= SHARES[start]; part += 1) {
@@ -39,7 +49,7 @@ for (const start of STARTS) {
     test(`from ${start}, share ${part} of ${of}: no order of ${DEPTH} events breaks a promise`, () => {
       const { found, reached } = searchOrders(start, DEPTH, { part, of });
       expect(Object.fromEntries(found)).toEqual({});
-      if (DEPTH < 3 || PAIR_STARTS.has(start) || start === RESTORED) return;
+      if (DEPTH < 3 || PAIR_STARTS.has(start) || RESTORED.has(start)) return;
       expect(REACHES.filter((what) => !reached.has(what))).toEqual([]);
     });
   }

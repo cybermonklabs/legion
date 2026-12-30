@@ -1,10 +1,14 @@
-import { FIRST_TOPIC, type OrderEvent, play } from "./events";
-import { changes, hostAnswers, isLateWith } from "./host-side";
-import { losesLists } from "./stored";
 import { SESSION } from "../session-judge/context";
-import { World } from "./world";
-import { REVIEW_STARTS, reviewStart } from "./review-starts";
+import { type OrderEvent, play } from "./events";
+import { changes, hostAnswers, isLateWith } from "./host-side";
 import { MAIL_STARTS, mailStart } from "./mail-starts";
+import { REVIEW_STARTS, reviewStart } from "./review-starts";
+import { SILENCE_STARTS, silenceStart } from "./silence-starts";
+import { losesLists } from "./stored";
+import { FIRST_TOPIC } from "./topic-events";
+import { TOPIC_STARTS, topicStart } from "./topic-starts";
+import { wayOf } from "./ways";
+import { World } from "./world";
 
 export const STARTS = [
   "idle",
@@ -18,8 +22,12 @@ export const STARTS = [
   "a whole list beside all else",
   "an ask for the list beside a whole one",
   "a remembered list on its way",
+  "a remembered list beside two unsaved ones",
   ...REVIEW_STARTS,
   ...MAIL_STARTS,
+  ...TOPIC_STARTS,
+  "a long wait beside a later try",
+  ...SILENCE_STARTS,
 ] as const;
 export type StartName = (typeof STARTS)[number];
 
@@ -33,6 +41,7 @@ export const PAIR_STARTS: ReadonlySet<StartName> = new Set<StartName>([
 
 const LIVE = "a copy comes live";
 const LOST = "a copy is stored, and its live copy is lost";
+const LONG_WAIT_MS = 60_000;
 
 /** @internal Stops at a fault, so a library that is wrong from the first call on is found and does not go round for good. */
 function played(world: World, ...order: readonly OrderEvent[]): World {
@@ -100,13 +109,17 @@ function asksBesideAll(): World {
 
 function made(name: StartName): World {
   switch (name) {
-    default: {
-      const world = reviewStart(name) ?? mailStart(name);
-      if (world === undefined) throw new Error(`no start is ${name}`);
-      return world;
-    }
     case "idle":
       return played(base(), LIVE, "the host handles the oldest", "receipt is answered");
+    case "a long wait beside a later try": {
+      const world = made("idle");
+      played(world, "the host changes a topic");
+      untilListGoes(world);
+      world.service.settings.unavailable = LONG_WAIT_MS;
+      world.serves(wayOf(world, "request", "list", true));
+      delete world.service.settings.unavailable;
+      return world;
+    }
     case "a full row":
       return played(base(LIVE), LIVE);
     case "a page half given":
@@ -157,6 +170,29 @@ function made(name: StartName): World {
         "the host changes a topic",
         "list is answered"
       );
+    case "a remembered list beside two unsaved ones": {
+      const world = made("idle");
+      losesLists(world);
+      played(world, "the host follows its topic once more", "list is answered");
+      isLateWith(world, "save");
+      return played(
+        world,
+        "list is answered",
+        "list is answered",
+        "the newest list in both are restored",
+        "mail is answered",
+        "list is answered"
+      );
+    }
+    default: {
+      const world =
+        reviewStart(name) ??
+        mailStart(name) ??
+        silenceStart(name) ??
+        topicStart(name, () => made("idle"));
+      if (world === undefined) throw new Error(`no start is ${name}`);
+      return world;
+    }
   }
 }
 

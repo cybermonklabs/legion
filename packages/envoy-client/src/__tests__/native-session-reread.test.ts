@@ -58,21 +58,24 @@ test("RD5: gone copies beyond one page do not block the next page of their rerea
   expect(messages(rig).slice(3)).toEqual(["m2", "m3"]);
 });
 
-test("RD5: an old host put-off before the new first page waits then returns by that page", () => {
-  const rig = new Rig().start().answer("mail", page([copy(1), copy(2), copy(3), copy(4), copy(5)]));
+test("RD5: an old host put-off drops the new first page that is out, and returns by the page of a new read", () => {
+  const five = [copy(1), copy(2), copy(3), copy(4), copy(5)];
+  const rig = new Rig().start().answer("mail", page(five));
   reconnect(rig).word("m2", "not-now");
   const count = rig.calls("mail").length;
-  rig.advance(4999);
-  expect(messages(rig)).toHaveLength(5);
+  rig.advance(4_999).answer("mail", page([...five, copy(6)], 6n));
   expect(rig.calls("mail")).toHaveLength(count);
-  rig.answer("mail", page([copy(1), copy(2), copy(3), copy(4), copy(5)]));
+  rig.advance(5_000);
+  expect(messages(rig)).toHaveLength(5);
+  expect(rig.calls("mail")).toHaveLength(count + 1);
   rig.word("m5", "not-now").word("m4", "not-now").word("m3", "not-now");
-  rig.advance(9999);
+  rig.answer("mail", page([...five, copy(6)], 6n)).advance(10_000);
+  expect(rig.calls("mail")).toHaveLength(count + 2);
   expect(rig.last("mail").request).toMatchObject({
     request: expect.objectContaining({ after: new Map() }),
   });
-  rig.answer("mail", page([copy(1), copy(2), copy(3), copy(4), copy(5)]));
-  expect(messages(rig).slice(5)).toEqual(["m2", "m3", "m4", "m5"]);
+  rig.answer("mail", page([...five, copy(6)], 6n));
+  expect(messages(rig).slice(5)).toEqual(["m2", "m3", "m4", "m5", "m6"]);
 });
 
 test("RD6: a hidden server-unreadable copy returns by its id after reconnect", () => {

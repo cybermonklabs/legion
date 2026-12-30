@@ -1,7 +1,7 @@
 {
   "heads": {
-    "step": "50e3edfef918787ad35bfb8f68b7cdcbdf8e3a46",
-    "standIn": "92bfb1cb3c38fe1d5f3ec1b0e1dff927ce8508ef"
+    "step": "db6948c47379652d0831aaeff6e1d64147d89e5c",
+    "standIn": "531f849bc9b2f6f2b369ddbc8da33e55164cc360"
   },
   "command": "bun test/native/session-orders/run-controls.ts all",
   "cases": [
@@ -15,34 +15,34 @@
     },
     {
       "id": "02",
-      "depth": 2,
-      "start": "a full row",
+      "depth": 0,
+      "start": "just connected",
       "status": "found",
-      "statement": "1: a message that the session may see never comes to its end",
-      "order": "the host puts off the oldest → the connection breaks → all is healed"
+      "statement": "1: mail that the library heard of is not read before a heartbeat helps",
+      "order": "all is healed"
     },
     {
       "id": "03",
       "depth": 2,
       "start": "just connected",
       "status": "found",
-      "statement": "service: before_page (receipt)",
+      "statement": "calls: before_page (receipt)",
       "order": "all is healed"
     },
     {
       "id": "04",
-      "depth": 2,
+      "depth": 3,
       "start": "a read for a gap",
       "status": "found",
       "statement": "calls: a read names a lower number than the last copy that the library got",
-      "order": "a copy comes live → mail is answered with a wait → all is healed"
+      "order": "a copy comes live → mail is answered from behind → a copy comes live"
     },
     {
       "id": "05",
       "depth": 2,
       "start": "a full row",
       "status": "found",
-      "statement": "service: unfinished (receipt)",
+      "statement": "calls: unfinished (receipt)",
       "order": "the host puts off the oldest"
     },
     {
@@ -58,7 +58,7 @@
       "depth": 2,
       "start": "a full row",
       "status": "found",
-      "statement": "4: the place passes a copy that is neither handled nor refused",
+      "statement": "1: mail that the library heard of is not read before a heartbeat helps",
       "order": "a copy comes live → the host puts off the oldest → all is healed"
     },
     {
@@ -74,7 +74,7 @@
       "depth": 4,
       "start": "idle",
       "status": "found",
-      "statement": "1: a gap is never confirmed",
+      "statement": "1: a message that the session may see never comes to its end",
       "order": "another program has stored a list → the rights grow → a connection stands → list is answered → all is healed"
     },
     {
@@ -83,30 +83,30 @@
       "start": "idle",
       "status": "found",
       "statement": "follows: a change has its answer, and the list of the service does not show it",
-      "order": "the host changes another topic → all is healed"
+      "order": "the host changes another topic → list is answered, and its topics have to wait"
     },
     {
       "id": "11",
-      "depth": 2,
-      "start": "idle",
+      "depth": 7,
+      "start": "a remembered list on its way",
       "status": "found",
-      "statement": "5: the list is not what the host asked for last",
-      "order": "the host changes a topic → the log and the records are restored → all is healed"
+      "statement": "follows: a topic goes out that the host does not ask for",
+      "order": "list is answered late, and its topics have to wait → list gets its late answer → mail is answered late → time passes → mail gets its late answer → a copy of another project is stored → the host puts off the oldest → all is healed"
     },
     {
       "id": "12",
-      "depth": 2,
-      "start": "a full row",
+      "depth": 1,
+      "start": "a page half given",
       "status": "found",
-      "statement": "4: the place passes a copy that is neither handled nor refused",
-      "order": "the host puts off the oldest → all is healed"
+      "statement": "calls: unfinished (receipt)",
+      "order": "the host puts off the oldest"
     },
     {
       "id": "13",
       "depth": 2,
       "start": "idle",
       "status": "found",
-      "statement": "6: the same list goes again without a pause, a step forward or a cause",
+      "statement": "calls: one_at_a_time (list)",
       "order": "at the start"
     },
     {
@@ -122,7 +122,7 @@
       "depth": 2,
       "start": "a full row",
       "status": "found",
-      "statement": "4: the place passes a copy that is neither handled nor refused",
+      "statement": "1: mail that the library heard of is not read before a heartbeat helps",
       "order": "a copy comes live → the host puts off the oldest → all is healed"
     },
     {
@@ -130,8 +130,16 @@
       "depth": 2,
       "start": "a read beside a lost list",
       "status": "found",
-      "statement": "follows: a gap says that they slept, and is not of the first page after the list",
+      "statement": "follows: a gap says that they slept, and no page of the recovery has brought it",
       "order": "the connection breaks → all is healed"
+    },
+    {
+      "id": "17",
+      "depth": 2,
+      "start": "a sign-in beside all else",
+      "status": "found",
+      "statement": "follows: the host is asked for its whole list, and no list was lost",
+      "order": "mail is answered → time passes → all is healed"
     },
     {
       "id": "18",
@@ -154,16 +162,16 @@
       "depth": 2,
       "start": "a read beside a lost list",
       "status": "found",
-      "statement": "follows: the gap of the first page after a lost list does not say that they slept",
+      "statement": "follows: a gap that a page of the recovery has brought does not say that they slept",
       "order": "all is healed"
     },
     {
       "id": "21",
-      "depth": 2,
-      "start": "a read beside a lost list",
+      "depth": 1,
+      "start": "a remembered list on its way",
       "status": "found",
       "statement": "follows: the host is asked for its whole list, and no list was lost",
-      "order": "list is answered, and its topics have to wait → time passes → all is healed"
+      "order": "time passes"
     },
     {
       "id": "22",
@@ -183,26 +191,34 @@
     },
     {
       "id": "24",
-      "depth": 2,
-      "start": "a marked wish without a saved list",
+      "depth": 3,
+      "start": "a whole list beside an unsaved removal",
       "status": "found",
       "statement": "follows: a list was lost, and a change goes out before the sign-in",
-      "order": "list is answered → all is healed"
+      "order": "list is answered, and its first topic is refused → the log are restored → a copy comes live → all is healed"
+    },
+    {
+      "id": "25",
+      "depth": 4,
+      "start": "a whole list beside all else",
+      "status": "found",
+      "statement": "follows: a restored topic's notice is not saved before the sign-in",
+      "order": "a copy is stored, and its live copy is late → the log and the records are restored → list is answered, and its topics have to wait → a late live copy comes → all is healed"
     },
     {
       "id": "26",
-      "depth": 3,
-      "start": "a sign-in beside all else",
+      "depth": 5,
+      "start": "idle",
       "status": "found",
       "statement": "follows: a topic is taken on that is not followed, and does not go out again",
-      "order": "list is answered, and its topics have to wait → the host changes a topic → list is answered late → all is healed"
+      "order": "the log and the records are restored → the host follows its topic once more → the host changes a topic → list is answered → another program has stored a list"
     },
     {
       "id": "27",
       "depth": 2,
       "start": "a whole list beside all else",
       "status": "found",
-      "statement": "follows: a topic is taken off that is followed, or that goes out again",
+      "statement": "follows: a gap that a page of the recovery has brought does not say that they slept",
       "order": "list is answered, and its topics have to wait → the program starts anew → all is healed"
     },
     {
@@ -234,48 +250,48 @@
       "depth": 3,
       "start": "a whole list beside all else",
       "status": "found",
-      "statement": "silence: the host never hears that its mail moves again",
+      "statement": "silence: the host hears of a standstill, and nothing has stood still for two minutes",
       "order": "list is answered → time passes → mail is answered late → all is healed"
     },
     {
       "id": "32",
-      "depth": 3,
-      "start": "a whole list beside all else",
+      "depth": 1,
+      "start": "a remembered list beside two unsaved ones",
       "status": "found",
-      "statement": "follows: a topic leaves the list, and the host does not hear of it",
-      "order": "the host cannot save → list is answered, and its first topic is refused → the log and the records are restored → all is healed"
+      "statement": "5: the list is not what the host asked for last",
+      "order": "list is answered, and its topics have to wait"
     },
     {
       "id": "33",
       "depth": 3,
-      "start": "an ask for the list beside a whole one",
+      "start": "idle",
       "status": "found",
       "statement": "follows: a topic is taken off that is followed, or that goes out again",
-      "order": "the log and the records are restored → the host names its whole list → heartbeat is answered → all is healed"
+      "order": "another program ends a topic → heartbeat is answered → the host follows its topic once more"
     },
     {
       "id": "34",
-      "depth": 3,
-      "start": "an ask for the list beside a whole one",
+      "depth": 1,
+      "start": "a read beside a lost list",
       "status": "found",
       "statement": "follows: the ask for the list is never over",
-      "order": "the log and the records are restored → list is answered, and its topics have to wait → mail is answered → all is healed"
+      "order": "all is healed"
     },
     {
       "id": "35",
-      "depth": 3,
+      "depth": 1,
       "start": "an ask for the list beside a whole one",
       "status": "found",
-      "statement": "5: the list is not what the host asked for last",
-      "order": "the log and the records are restored → list is answered, and its topics have to wait → the program starts anew → all is healed"
+      "statement": "follows: a list is saved before the host has named its own",
+      "order": "the log and the records are restored"
     },
     {
       "id": "36",
       "depth": 1,
-      "start": "just connected",
+      "start": "a read for a gap",
       "status": "found",
       "statement": "calls: one_at_a_time (mail)",
-      "order": "a copy comes live"
+      "order": "a gap is stored"
     },
     {
       "id": "37",
@@ -430,12 +446,28 @@
       "order": "another program has stored a list → list is answered"
     },
     {
+      "id": "56",
+      "depth": 4,
+      "start": "just connected",
+      "status": "found",
+      "statement": "calls: no read of another mailbox goes at once",
+      "order": "mail is answered → the host puts off the oldest → the mailboxes are restored → a copy comes live"
+    },
+    {
+      "id": "57",
+      "depth": 3,
+      "start": "just connected",
+      "status": "found",
+      "statement": "calls: no read of another mailbox goes at once",
+      "order": "the mailboxes are restored → a message gets a second number → the host puts off the oldest"
+    },
+    {
       "id": "58",
-      "depth": 2,
+      "depth": 3,
       "start": "a read beside a lost list",
       "status": "found",
-      "statement": "follows: the host is asked for its whole list, and no list was lost",
-      "order": "list is answered, and its topics have to wait → a copy comes live"
+      "statement": "calls: unowed_start (list)",
+      "order": "time passes → an older list is answered → a copy comes live"
     },
     {
       "id": "59",
@@ -455,11 +487,11 @@
     },
     {
       "id": "61",
-      "depth": 2,
-      "start": "a marked wish without a saved list",
+      "depth": 4,
+      "start": "a whole list beside all else",
       "status": "found",
       "statement": "follows: a restored topic's notice is not saved before the sign-in",
-      "order": "list is answered"
+      "order": "a copy is stored, and its live copy is late → the log and the records are restored → list is answered, and its topics have to wait → a late live copy comes → all is healed"
     },
     {
       "id": "62",
@@ -471,19 +503,19 @@
     },
     {
       "id": "63",
-      "depth": 3,
-      "start": "a marked whole-list retry",
+      "depth": 2,
+      "start": "an ask for the list beside a whole one",
       "status": "found",
-      "statement": "follows: a restored topic is told again without new restoration evidence",
-      "order": "an older list is answered → list is answered → the host has saved"
+      "statement": "removals: the saved list is not that of an answer less the topics taken off",
+      "order": "the log and the records are restored → list is answered → all is healed"
     },
     {
       "id": "64",
-      "depth": 2,
+      "depth": 1,
       "start": "a lower list with its fan-out row",
       "status": "found",
       "statement": "1: a message that the session may see never comes to its end",
-      "order": "the host names its whole list → all is healed"
+      "order": "a copy is stored, and its live copy is late → all is healed"
     },
     {
       "id": "65",
@@ -532,6 +564,670 @@
       "status": "found",
       "statement": "boundary: a service-named wait exceeds one day after jitter",
       "order": "one finite input table"
+    },
+    {
+      "id": "71",
+      "depth": 1,
+      "start": "a removal on its way to the host",
+      "status": "found",
+      "statement": "removals: the host hears twice that the service took a topic off",
+      "order": "heartbeat is answered"
+    },
+    {
+      "id": "72",
+      "depth": 2,
+      "start": "idle",
+      "status": "found",
+      "statement": "removals: the host never hears that the service took a topic off",
+      "order": "the service takes a topic off → heartbeat is answered"
+    },
+    {
+      "id": "73",
+      "depth": 3,
+      "start": "idle",
+      "status": "found",
+      "statement": "removals: the host hears of a removal that no answer that counts has named",
+      "order": "the host follows its topic once more → the service takes a topic off → heartbeat is answered"
+    },
+    {
+      "id": "74",
+      "depth": 2,
+      "start": "a removal on its way to the host",
+      "status": "found",
+      "statement": "removals: a follow goes out before the host has saved the removal of its topic",
+      "order": "the host follows its topic once more → list is answered"
+    },
+    {
+      "id": "75",
+      "depth": 2,
+      "start": "a whole list beside an unsaved removal",
+      "status": "found",
+      "statement": "removals: a list calls a topic saved whose removal the host has not saved",
+      "order": "the host cannot save → another program follows a topic"
+    },
+    {
+      "id": "76",
+      "depth": 2,
+      "start": "idle",
+      "status": "found",
+      "statement": "removals: the service never hears that the host has saved a removal",
+      "order": "the service takes a topic off → heartbeat is answered"
+    },
+    {
+      "id": "77",
+      "depth": 5,
+      "start": "idle",
+      "status": "found",
+      "statement": "removals: the saved list is not that of an answer less the topics taken off",
+      "order": "the host changes another topic → list is answered late → the service takes a topic off → heartbeat is answered → list gets its late answer"
+    },
+    {
+      "id": "78",
+      "depth": 1,
+      "start": "a whole list beside an unsaved removal",
+      "status": "found",
+      "statement": "removals: a list calls a topic saved whose removal the host has not saved",
+      "order": "the log and the records are restored"
+    },
+    {
+      "id": "79",
+      "depth": 5,
+      "start": "idle",
+      "status": "found",
+      "statement": "removals: a removal by the service ends a change that the host made anew",
+      "order": "the connection breaks → the service takes a topic off → the host changes a topic → the host changes a topic → a connection stands"
+    },
+    {
+      "id": "80",
+      "depth": 1,
+      "start": "a whole list beside an unsaved removal",
+      "status": "found",
+      "statement": "removals: a list calls a topic saved whose removal the host has not saved",
+      "order": "the log and the records are restored"
+    },
+    {
+      "id": "81",
+      "depth": 1,
+      "start": "an ask for the list beside all else",
+      "status": "found",
+      "statement": "follows: a topic is taken off that the saved list did not have",
+      "order": "the host no longer knows its list"
+    },
+    {
+      "id": "82",
+      "depth": 2,
+      "start": "idle",
+      "status": "found",
+      "statement": "follows: a change has its answer, and the list of the service does not show it",
+      "order": "the host changes another topic → list is answered, and its first topic is refused"
+    },
+    {
+      "id": "83",
+      "depth": 2,
+      "start": "idle",
+      "status": "found",
+      "statement": "removals: the host hears another reason than that of the service",
+      "order": "the service takes a topic off → heartbeat is answered"
+    },
+    {
+      "id": "84",
+      "depth": 3,
+      "start": "a full row",
+      "status": "found",
+      "statement": "receipts: a place that was never sent does not go at once",
+      "order": "the host handles the oldest → receipt is answered with a lower place → the host handles the oldest"
+    },
+    {
+      "id": "85",
+      "depth": 2,
+      "start": "a full row",
+      "status": "found",
+      "statement": "receipts: a place that an answer showed lower goes again before its pause",
+      "order": "the host handles the oldest → receipt is answered with a lower place"
+    },
+    {
+      "id": "86",
+      "depth": 3,
+      "start": "idle",
+      "status": "found",
+      "statement": "receipts: a place that an answer showed lower never goes again",
+      "order": "a copy comes live → the host handles the oldest → receipt is answered with a lower place"
+    },
+    {
+      "id": "87",
+      "depth": 3,
+      "start": "idle",
+      "status": "found",
+      "statement": "follows: no read follows the sign-in after a lost list",
+      "order": "the newest list in both are restored → the host changes another topic → list is answered"
+    },
+    {
+      "id": "88",
+      "depth": 3,
+      "start": "a full row",
+      "status": "found",
+      "statement": "end: a list goes out after the host has ended the session",
+      "order": "the host ends the session → the records are restored → heartbeat is answered"
+    },
+    {
+      "id": "89",
+      "depth": 3,
+      "start": "idle",
+      "status": "found",
+      "statement": "end: the end goes out before the answer to a sign-in that is out",
+      "order": "the records are restored → heartbeat is answered → the host ends the session"
+    },
+    {
+      "id": "90",
+      "depth": 3,
+      "start": "idle",
+      "status": "found",
+      "statement": "end: the end names another list than the newest that an answer has named",
+      "order": "the records are restored → heartbeat is answered → the host ends the session"
+    },
+    {
+      "id": "91",
+      "depth": 2,
+      "start": "a marked wish without a saved list",
+      "status": "found",
+      "statement": "end: the end of the list waits for something else than a sign-in that is out",
+      "order": "list is answered → the host ends the session"
+    },
+    {
+      "id": "92",
+      "depth": 2,
+      "start": "a sign-in beside all else",
+      "status": "found",
+      "statement": "end: the end of the list waits beyond the bound",
+      "order": "the host ends the session → list is answered → all is healed"
+    },
+    {
+      "id": "93",
+      "depth": 2,
+      "start": "a page half given",
+      "status": "found",
+      "statement": "end: the host gets something after it has ended the session",
+      "order": "the host ends the session → the host handles the oldest"
+    },
+    {
+      "id": "94",
+      "depth": 2,
+      "start": "a full row",
+      "status": "found",
+      "statement": "end: another call goes out after the end of the session",
+      "order": "the host ends the session → time passes"
+    },
+    {
+      "id": "95",
+      "depth": 4,
+      "start": "idle",
+      "status": "found",
+      "statement": "follows: the host never hears of a refusal",
+      "order": "the newest list in both are restored → heartbeat is answered → list is answered → list is answered, and its first topic is refused"
+    },
+    {
+      "id": "96",
+      "depth": 2,
+      "start": "idle",
+      "status": "found",
+      "statement": "follows: a topic is taken on that the saved list had already",
+      "order": "another program follows a topic → heartbeat is answered"
+    },
+    {
+      "id": "97",
+      "depth": 2,
+      "start": "idle",
+      "status": "found",
+      "statement": "follows: the host hears a refusal that the service did not say to it",
+      "order": "the host changes another topic → list is answered, and its first topic is refused"
+    },
+    {
+      "id": "98",
+      "depth": 2,
+      "start": "a removal on its way to the host",
+      "status": "found",
+      "statement": "removals: a list does not say that the host has saved a removal",
+      "order": "the host changes another topic → the host has saved"
+    },
+    {
+      "id": "99",
+      "depth": 5,
+      "start": "a removal on its way to the host",
+      "status": "found",
+      "statement": "removals: a topic is taken off by the service, and stands in the list",
+      "order": "the host changes another topic → list is answered → list is answered → the service takes a topic off → heartbeat is answered"
+    },
+    {
+      "id": "100",
+      "depth": 6,
+      "start": "a full row",
+      "status": "found",
+      "statement": "calls: no read asks at once which mailbox is the present one",
+      "order": "heartbeat is answered late → the mailboxes are restored → a copy comes live → mail is answered → the host puts off the oldest → heartbeat gets its late answer"
+    },
+    {
+      "id": "101",
+      "depth": 1,
+      "start": "a place whose tries before the last are answered lower",
+      "status": "found",
+      "statement": "silence: the host hears of a standstill, and nothing has stood still for two minutes",
+      "order": "time passes"
+    },
+    {
+      "id": "102",
+      "depth": 1,
+      "start": "a place whose tries before the last are answered lower",
+      "status": "found",
+      "statement": "silence: the host hears of a standstill, and nothing has stood still for two minutes",
+      "order": "time passes"
+    },
+    {
+      "id": "103",
+      "depth": 1,
+      "start": "reads without an answer beside a place that is answered lower",
+      "status": "found",
+      "statement": "silence: the reads stand still for two minutes, and the host does not hear of it",
+      "order": "time passes"
+    },
+    {
+      "id": "104",
+      "depth": 4,
+      "start": "a marked whole-list retry",
+      "status": "found",
+      "statement": "calls: before_wait (list)",
+      "order": "fan-out stops reading → the log and the records are restored → an older list is answered → a new connection takes the place of the old one"
+    },
+    {
+      "id": "105",
+      "depth": 2,
+      "start": "a long wait beside a later try",
+      "status": "found",
+      "statement": "calls: before_wait (list)",
+      "order": "the host changes another topic → list is answered"
+    },
+    {
+      "id": "106",
+      "depth": 4,
+      "start": "a long wait beside a later try",
+      "status": "found",
+      "statement": "calls: before_wait (list)",
+      "order": "fan-out stops reading → the log and the records are restored → list is answered → time passes"
+    },
+    {
+      "id": "107",
+      "depth": 5,
+      "start": "a marked whole-list retry",
+      "status": "found",
+      "statement": "removals: a removal by the service ends a change that the host made anew",
+      "order": "an older list is answered → the log and the records are restored → the host cannot save → list is answered late → the service takes a topic off → all is healed"
+    },
+    {
+      "id": "108",
+      "depth": 5,
+      "start": "reads without an answer beside a place that is answered lower",
+      "status": "found",
+      "statement": "silence: the reads stand still for two minutes, and the host does not hear of it",
+      "order": "the log and the records are restored → mail is answered → time passes → time passes → time passes"
+    },
+    {
+      "id": "109",
+      "depth": 3,
+      "start": "reads without an answer beside a place that is answered lower",
+      "status": "found",
+      "statement": "silence: the host hears of a standstill, and nothing has stood still for two minutes",
+      "order": "a copy is stored, and its live copy is lost → mail is answered with a wait → time passes"
+    },
+    {
+      "id": "110",
+      "depth": 4,
+      "start": "a handled copy beside two open ones",
+      "status": "found",
+      "statement": "receipts: a place that was never sent does not go at once",
+      "order": "receipt is answered → the log are restored → heartbeat is answered → the host handles the oldest"
+    },
+    {
+      "id": "111",
+      "depth": 7,
+      "start": "a remembered list beside two unsaved ones",
+      "status": "found",
+      "statement": "end: the end of the list waits for something else than a sign-in that is out",
+      "order": "the host follows its topic once more → list is answered, and its first topic is refused → a new connection takes the place of the old one → mail is answered → the host ends the session → the rights shrink → the host puts off the oldest → all is healed"
+    },
+    {
+      "id": "112",
+      "depth": 2,
+      "start": "a whole list beside all else",
+      "status": "found",
+      "statement": "calls: beyond_reading (receipt)",
+      "order": "a gap is stored → the host ends the session"
+    },
+    {
+      "id": "113",
+      "depth": 5,
+      "start": "a full row",
+      "status": "found",
+      "statement": "calls: before_wait (mail)",
+      "order": "heartbeat is answered late → the mailboxes are restored → a handled message gets a second number → mail is answered with a wait → heartbeat gets its late answer"
+    },
+    {
+      "id": "114",
+      "depth": 6,
+      "start": "the first page on its way",
+      "status": "found",
+      "statement": "calls: disagreeing first-page and live mailboxes have no fresh unnumbered read",
+      "order": "heartbeat is answered → the mailboxes are restored → a copy is stored, and its live copy is lost → time passes → mail gets its late answer → mail is answered"
+    },
+    {
+      "id": "116",
+      "depth": 6,
+      "start": "a long wait beside a later try",
+      "status": "found",
+      "statement": "end: the end goes out before a receipt or a refusal that can still go",
+      "order": "a new connection takes the place of the old one → a handled message gets a second number → the newest list in both are restored → mail is answered with a wait → the host ends the session → the connection breaks → all is healed"
+    },
+    {
+      "id": "117",
+      "depth": 6,
+      "start": "idle",
+      "status": "found",
+      "statement": "end: the end goes out before a receipt or a refusal that can still go",
+      "order": "a message gets a second number → the mailboxes are restored → heartbeat is answered → the host ends the session → mail is answered → a new connection takes the place of the old one"
+    },
+    {
+      "id": "118",
+      "depth": 1,
+      "start": "a read beside a lost list",
+      "status": "found",
+      "statement": "follows: a follow of a topic that has to wait goes out before its time",
+      "order": "the connection breaks → all is healed"
+    },
+    {
+      "id": "119",
+      "depth": 3,
+      "start": "idle",
+      "status": "found",
+      "statement": "follows: the end of a topic that has to wait does not go at once",
+      "order": "the host changes another topic → list is answered, and its topics have to wait → the host changes another topic → all is healed"
+    },
+    {
+      "id": "120",
+      "depth": 7,
+      "start": "idle",
+      "status": "found",
+      "statement": "follows: a call that was too long goes out again with all that it had",
+      "order": "the host changes another topic → list is answered → the connection breaks → the host changes a topic → the host changes another topic → a connection stands → list is answered as too long → all is healed"
+    },
+    {
+      "id": "121",
+      "depth": 6,
+      "start": "idle",
+      "status": "found",
+      "statement": "follows: a follow of a call that was too long does not go alone",
+      "order": "the connection breaks → the host changes a topic → the host changes another topic → the host follows the name of its subagent → a connection stands → list is answered as too long → all is healed"
+    },
+    {
+      "id": "122",
+      "depth": 5,
+      "start": "idle",
+      "status": "found",
+      "statement": "follows: the host hears a refusal that the service did not say to it",
+      "order": "the service takes a topic off → heartbeat is answered → the host changes another topic → list is answered → list is answered as too long → all is healed"
+    },
+    {
+      "id": "123",
+      "depth": 7,
+      "start": "idle",
+      "status": "found",
+      "statement": "removals: the saved list is not that of an answer less the topics taken off",
+      "order": "the service takes a topic off → heartbeat is answered → another program follows a topic → list is answered late → the service takes a topic off → heartbeat is answered → list gets its late answer → all is healed"
+    },
+    {
+      "id": "124",
+      "depth": 1,
+      "start": "an ask for the list beside a whole one",
+      "status": "found",
+      "statement": "follows: a topic leaves the list, and the host does not hear of it",
+      "order": "another program ends a topic → all is healed"
+    },
+    {
+      "id": "125",
+      "depth": 2,
+      "start": "a remembered list on its way",
+      "status": "found",
+      "statement": "follows: a topic is told as taken off, and the list or the host explains it",
+      "order": "another program has stored a list → list is answered → all is healed"
+    },
+    {
+      "id": "126",
+      "depth": 2,
+      "start": "idle",
+      "status": "found",
+      "statement": "follows: a topic is told as taken on, and the host explains it",
+      "order": "another program follows a topic → the host changes another topic → all is healed"
+    },
+    {
+      "id": "127",
+      "depth": 1,
+      "start": "a read beside a lost list",
+      "status": "found",
+      "statement": "follows: a topic is told as taken off, and the list or the host explains it",
+      "order": "the connection breaks → all is healed"
+    },
+    {
+      "id": "128",
+      "depth": 2,
+      "start": "a lower list with its fan-out row",
+      "status": "found",
+      "statement": "receipts: a gap that the host has saved does not go at once",
+      "order": "the log and the records are restored → a copy comes live → all is healed"
+    },
+    {
+      "id": "129",
+      "depth": 2,
+      "start": "a remembered list beside two unsaved ones",
+      "status": "found",
+      "statement": "3: a gap that the host has saved is told again",
+      "order": "the rights grow → a gap is stored"
+    },
+    {
+      "id": "130",
+      "depth": 3,
+      "start": "a handled copy beside two open ones",
+      "status": "found",
+      "statement": "follows: no read follows the sign-in after a lost list",
+      "order": "the log and the records are restored → the host puts off the newest → a copy comes live → all is healed"
+    },
+    {
+      "id": "131",
+      "depth": 5,
+      "start": "reads without an answer beside a place that is answered lower",
+      "status": "found",
+      "statement": "calls: before_wait (mail)",
+      "order": "a copy is stored, and its live copy is lost → mail is answered with more → mail is answered late → mail is answered with a wait → a new connection takes the place of the old one"
+    },
+    {
+      "id": "132",
+      "depth": 2,
+      "start": "reads without an answer beside a place that is answered lower",
+      "status": "found",
+      "statement": "silence: the reads stand still for two minutes, and the host does not hear of it",
+      "order": "time passes → mail is answered from behind → all is healed"
+    },
+    {
+      "id": "133",
+      "depth": 3,
+      "start": "just connected",
+      "status": "found",
+      "statement": "silence: the reads stand still for two minutes, and the host does not hear of it",
+      "order": "the mailboxes are restored → the rights shrink → time passes → all is healed"
+    },
+    {
+      "id": "134",
+      "depth": 1,
+      "start": "a remembered list beside two unsaved ones",
+      "status": "found",
+      "statement": "calls: a receipt names an entry that is no copy and that no page ended with",
+      "order": "list is answered, and its topics have to wait → all is healed"
+    },
+    {
+      "id": "136",
+      "depth": 1,
+      "start": "reads without an answer beside a place that is answered lower",
+      "status": "found",
+      "statement": "7: the host gets a copy that never came",
+      "order": "time passes"
+    },
+    {
+      "id": "138",
+      "depth": 2,
+      "start": "a full row",
+      "status": "found",
+      "statement": "2: what the host put off comes again before 5 seconds are over",
+      "order": "the host puts off the oldest → the connection breaks → all is healed"
+    },
+    {
+      "id": "139",
+      "depth": 5,
+      "start": "a handled copy beside two open ones",
+      "status": "found",
+      "statement": "2: what stands before a put-off copy waits with it",
+      "order": "a new connection takes the place of the old one → another program ends a topic → the newest list in both are restored → mail is answered from behind → the host puts off the newest → all is healed"
+    },
+    {
+      "id": "140",
+      "depth": 3,
+      "start": "a full row",
+      "status": "found",
+      "statement": "2: what stands before a put-off copy waits with it",
+      "order": "the mailboxes are restored → the host puts off the oldest → another program has handled a copy → all is healed"
+    },
+    {
+      "id": "141",
+      "depth": 1,
+      "start": "a long wait beside a later try",
+      "status": "found",
+      "statement": "silence: the host hears of a standstill before it has lasted two minutes",
+      "order": "time passes → all is healed"
+    },
+    {
+      "id": "142",
+      "depth": 1,
+      "start": "reads without an answer beside a place that is answered lower",
+      "status": "found",
+      "statement": "silence: the host never hears that its mail moves again",
+      "order": "time passes → all is healed"
+    },
+    {
+      "id": "143",
+      "depth": 1,
+      "start": "a full row",
+      "status": "found",
+      "statement": "silence: the host hears twice that its mail stands still, or that it moves again",
+      "order": "time passes"
+    },
+    {
+      "id": "144",
+      "depth": 3,
+      "start": "a remembered list beside two unsaved ones",
+      "status": "found",
+      "statement": "silence: the host hears that a topic waits, and no change of it is open",
+      "order": "list is answered, and its topics have to wait → the connection breaks → time passes → all is healed"
+    },
+    {
+      "id": "146",
+      "depth": 2,
+      "start": "a page half given",
+      "status": "found",
+      "statement": "3: a refused copy is given again",
+      "order": "the host refuses the oldest → the mailboxes are restored → all is healed"
+    },
+    {
+      "id": "148",
+      "depth": 2,
+      "start": "a full row",
+      "status": "found",
+      "statement": "2: what the host put off does not come again when its 5 seconds are over",
+      "order": "the host puts off the oldest → time passes → all is healed"
+    },
+    {
+      "id": "149",
+      "depth": 2,
+      "start": "reads without an answer beside a place that is answered lower",
+      "status": "found",
+      "statement": "follows: no read follows the sign-in after a lost list",
+      "order": "the newest list in both are restored → mail is answered from behind → all is healed"
+    },
+    {
+      "id": "151",
+      "depth": 6,
+      "start": "a sign-in beside all else",
+      "status": "found",
+      "statement": "calls: a receipt names an entry that is no copy and that no page ended with",
+      "order": "receipt is answered late → a copy is stored, and its live copy is lost → a copy comes live → mail is answered with more → receipt gets its late answer → a new connection takes the place of the old one → all is healed"
+    },
+    {
+      "id": "152",
+      "depth": 4,
+      "start": "a marked wish without a saved list",
+      "status": "found",
+      "statement": "removals: a list does not say that the host has saved a removal",
+      "order": "the service takes a topic off → another program follows a topic → heartbeat is answered → another program follows a topic → all is healed"
+    },
+    {
+      "id": "153",
+      "depth": 5,
+      "start": "a marked whole-list retry",
+      "status": "found",
+      "statement": "follows: a restored topic is told again without new restoration evidence",
+      "order": "an older list is answered → the host has saved → the log are restored → list is answered → list is answered → all is healed"
+    },
+    {
+      "id": "154",
+      "depth": 0,
+      "start": "a read beside a lost list",
+      "status": "found",
+      "statement": "calls: one_at_a_time (mail)",
+      "order": "all is healed"
+    },
+    {
+      "id": "155",
+      "depth": 2,
+      "start": "a full row",
+      "status": "found",
+      "statement": "calls: before_page (receipt)",
+      "order": "a new connection takes the place of the old one → the host puts off the newest → all is healed"
+    },
+    {
+      "id": "156",
+      "depth": 3,
+      "start": "a late first page beside a newer try",
+      "status": "found",
+      "statement": "receipts: a place passes a message that only a dropped copy has shown",
+      "order": "mail is answered → receipt is answered → mail gets its late answer → all is healed"
+    },
+    {
+      "id": "157",
+      "depth": 2,
+      "start": "a late first page beside a newer try",
+      "status": "found",
+      "statement": "calls: no read goes over a message that only a dropped copy has shown",
+      "order": "mail is answered → mail gets its late answer → all is healed"
+    },
+    {
+      "id": "158",
+      "depth": 4,
+      "start": "a full row",
+      "status": "found",
+      "statement": "end: the end goes out before a receipt or a refusal that can still go",
+      "order": "a new connection takes the place of the old one → the log are restored → the host ends the session → heartbeat is answered → all is healed"
+    },
+    {
+      "id": "159",
+      "depth": 2,
+      "start": "a whole list beside an unsaved removal",
+      "status": "found",
+      "statement": "removals: a list calls a topic saved whose removal the host has not saved",
+      "order": "list is answered late → the newest list in both are restored → all is healed"
     }
   ]
 }
