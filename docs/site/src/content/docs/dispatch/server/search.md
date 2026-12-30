@@ -300,7 +300,9 @@ The page's statement takes that ranking as a parameter, and builds an issue only
 The ranking reads every matching document with its project, so for a document only its issue waits for the rank.
 So the search holds its connection while it waits for the embedding, as a search of the present does.
 Its transaction is `REPEATABLE READ`: with a snapshot for each statement, a write between the two would give an answer that was right at no moment.
-A search that names a project its reader may not see searches by keywords alone, so that its time does not tell how many texts the project holds.
+A search that names a project its reader may not see searches by keywords alone, so that its time does not tell whether the project exists.
+At a past time its time does not tell how many texts the project holds either.
+At the present its time still grows with the number of the project's texts that match the words, because the search counts and ranks them before it drops them.
 A document whose text changed after the past time is matched by the text it held then before its issue is read at that time, because reading an issue at a past time costs more than matching a text.
 The past-time keyword statement for comments and documents alone inlines `q` too unless the caller asked for `keywords_only`, so Query Insights lists it under another statement hash than the other past-time statement.
 In a search of the present, a walk of a vector index that ends short of its limit while more rows match is replaced by an exact sort, so that it never gives fewer candidates than an exact read.
