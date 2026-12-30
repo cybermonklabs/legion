@@ -166,7 +166,19 @@ func TestAFreshLinkedRootRecoversItsMissedStopBeforeUnlinking(t *testing.T) {
 			r.release()
 			r.listing()
 			r.drain()
-			check("a later listing", unlink, parent)
+			check("a later listing", seen, parent)
+			if !tc.unlinked {
+				return
+			}
+			todo := unlink + 1
+			r.board.logs[writeChild] = append(r.board.logs[writeChild], parentRootOrderMove(todo, nativePerson, "todo", "", "status"))
+			r.show(todo)
+			if err := r.deliver(todo); err != nil {
+				t.Fatal(err)
+			}
+			if got := readIssue(t, r.w.pool, writeChild); got.StoppedBy != "" || got.LastDispatchSeq != todo || !r.marks(todo) {
+				t.Fatalf("a person's later todo left %+v processed=%t, want the stop cleared at %d", got, r.marks(todo), todo)
+			}
 		})
 	}
 }

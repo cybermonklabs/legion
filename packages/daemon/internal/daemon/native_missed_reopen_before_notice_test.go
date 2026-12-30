@@ -172,12 +172,12 @@ func (r missedReopenRig) custody() string {
 		lines = append(lines, fmt.Sprintf("failure %s found in %d, carried by %d, open %t", defect.Result, defect.Generation, defect.CarriedBy, defect.Open()))
 	}
 	var taken []int64
-	for seq := range int64(len(r.history)) {
-		if r.processed(seq + 1) {
-			taken = append(taken, seq+1)
+	for seq := int64(1); seq <= int64(len(r.history)); seq++ {
+		if r.event(seq).Type != "result.recorded" && r.processed(seq) {
+			taken = append(taken, seq)
 		}
 	}
-	return strings.Join(append(lines, fmt.Sprintf("events taken %v, cursor %d", taken, issue.LastDispatchSeq)), "\n")
+	return strings.Join(append(lines, fmt.Sprintf("events taken besides results %v, cursor %d", taken, issue.LastDispatchSeq)), "\n")
 }
 
 func (r missedReopenRig) defects() []record.Defect {
