@@ -118,7 +118,7 @@ func TestATaskProcessStoppedWithItsLocatorKeptEndsItsSessionOnce(t *testing.T) {
 				}
 				runOn := func(session, launch string) {
 					t.Helper()
-					if err := m.StartTaskProcess(ctx, "", nil); err != nil {
+					if err := m.StartTaskProcess(ctx, "", false, nil); err != nil {
 						t.Fatalf("start the task's process for %s: %v", session, err)
 					}
 					generation := m.Claim().Generation
