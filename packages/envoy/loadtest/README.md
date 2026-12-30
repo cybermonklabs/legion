@@ -250,8 +250,8 @@ On the local stack, an already restored `dispatch_replay_seed` can be upgraded i
 `run-step.sh --replay` always runs `replay-get` first, so it still needs the new dump and manifest described below; finishing the restored database does not change the default manifest.
 For a dump not yet restored, restore it into a separate database and finish the fills there.
 
-Before running `stack.sh replay-prepare` on a database upgraded in place, or checking or dumping a separate copy, move an old replay ID map to the names the current `loadgen` reads.
-`replay-prepare` reuses a finished template, so a move made after it does not reach that template.
+Before checking or dumping a separate copy, move an old replay ID map to the names the current `loadgen` reads.
+`stack.sh replay-prepare` makes this move itself in the template it creates.
 The following does nothing when the tables already have their public names:
 
 ```sql
