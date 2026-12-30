@@ -1825,6 +1825,47 @@ test("a notice of a member with a reason leaves the reason in the reader's words
   );
 });
 
+test.each([
+  [
+    "transcripts.sessions",
+    "sessions_unknown",
+    // The label's tie ends before the window, so the reader has no session of it there.
+    (model: Model): string => {
+      withProject(model);
+      labelTies(model, measured, [{ from: day.from - 2 * hour, to: day.from - hour }]);
+      return liveItem;
+    },
+    "no session of the experiment is in the window",
+  ],
+  [
+    "events.tool_call_days",
+    "tools_unknown",
+    // The calls were read only through 03:00, so the reader's tool list misses the rest, and says why.
+    (model: Model): string => {
+      model.db.run("DELETE FROM experiment_call_snapshot");
+      model.db.run("INSERT INTO experiment_call_snapshot VALUES ('g', ?)", [day.from + 3 * hour]);
+      return idItem;
+    },
+    "Tool time and model cost are read only in part, from 26 Dec, 00:00 UTC to 26 Dec, 03:00 UTC, so they are not shown for this window.",
+  ],
+] as const)(
+  "a notice of %p leaves the reader's own reason in %p, and stands among the notes",
+  async (source, member, setUp, reason) => {
+    using model = measuredDay();
+    const path = setUp(model);
+    model.db.run(
+      "INSERT INTO coverage VALUES (?, NULL, NULL, 'unknown', 'Replica status unavailable. Results may be incomplete.', NULL)",
+      [source]
+    );
+    const served = await get(model, path, window);
+    expect(served.status).toBe(200);
+    expect(served.body.total[member]).toBe(reason);
+    expect(served.body.notes).toContain(
+      `${source}. Replica status unavailable. Results may be incomplete.`
+    );
+  }
+);
+
 // The fixture's generation is published 5 minutes after the day it holds, and `measuredDay`
 // reads the calls at the day's end.
 const generationPublished = "2026-12-27T00:05:00.000Z";
