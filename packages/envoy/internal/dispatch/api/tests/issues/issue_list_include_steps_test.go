@@ -508,7 +508,7 @@ func TestIssueListIncludeStepsTakesFromTheDatabaseOnlyTheRunsItSends(t *testing.
 			changed := make(map[string][]string, runs-1)
 			for run := 1; run < runs; run++ {
 				id := uuid.NewString()
-				started := apitest.StepStart.Add(time.Duration(run) * time.Minute)
+				started := apitest.StepStart.Add(time.Duration(run+1) * time.Minute)
 				_, set, err := workflowstore.PutStep(ctx, tx, workflowstore.StepWrite{
 					ID: id, Issue: issue, Project: new("LEG"), Task: new("a"), Kind: new(workflowstore.StepKindStep),
 					Role: new("implementer"), Place: new(1), Generation: new(int64(1)), StartedAt: &started,
