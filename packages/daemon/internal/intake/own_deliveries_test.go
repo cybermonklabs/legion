@@ -59,7 +59,6 @@ func newOwnDeliveriesRig(t *testing.T, names consumernames.Mode) ownDeliveriesRi
 	}
 	r.spec.AckWait = time.Hour
 	r.spec.HandoffIssue = func(_ context.Context, _ IssueHint, complete func(error)) bool { complete(nil); return true }
-	r.spec.DispatchGap = func() {}
 	r.spec.ReadDispatchProjectEvent = func(_ context.Context, _ string, id int64) (json.RawMessage, bool, error) {
 		return rankEvent(id), true, nil
 	}
