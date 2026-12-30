@@ -1549,3 +1549,44 @@ func loadRoomForCatchUp(t *testing.T, service *Service, artifactID string) *room
 	}
 	return rendering
 }
+
+// A write stores a mark type once where the text carried it twice. The version and the room then
+// say what the edit stored, not the tree that it wrote.
+func TestAnEditOfATextUnderOneMarkTwiceShowsWhatItStored(t *testing.T) {
+	t.Parallel()
+	const struck = "Struck by two clients at once."
+	for _, test := range []struct {
+		name string
+		op   func(struckID string) model.EditOp
+	}{
+		{"its words change", func(string) model.EditOp { return model.EditOp{Op: "replace", Find: "at once", With: "together"} }},
+		{"its block moves", func(struckID string) model.EditOp { return model.EditOp{Op: "move", Block: struckID, After: "Last."} }},
+		{"another block changes", func(string) model.EditOp { return model.EditOp{Op: "replace", Find: "Last.", With: "The last."} }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := newTestService(t)
+			holdRoomsResident(t, service)
+			seedServiceText(t, service, artifactID, "First.\n\n~~"+struck+"~~\n\nMiddle.\n\nLast.")
+			peer := newRoomPeer(t, service, artifactID, 1, reuseAlice, nil)
+			text := peer.texts()[1]
+			again := crdt.Attributes{}
+			for name, value := range text.ToDelta()[0].Attributes {
+				again[name+"--AAAAAAAA"] = value
+			}
+			peer.send(func(txn *crdt.Transaction) { text.Format(txn, 0, len(struck), again) })
+			waitForLandedAppends(t, service, artifactID)
+			if before := liveMarkdownOf(t, service, artifactID); !strings.Contains(before, "~~~~"+struck+"~~~~") {
+				t.Fatalf("the room holds %q, want the text under its mark twice", before)
+			}
+			version := agentEditVersion(t, service, artifactID, reuseAgent, []model.EditOp{test.op(blockIDOfText(t, liveTree(t, service, artifactID), struck))})
+			stored := liveMarkdownOf(t, service, artifactID)
+			if got := storedVersionMarkdown(t, service.store, artifactID, version.Number); got != stored {
+				t.Errorf("the edit's version holds %q, want the document it stored %q", got, stored)
+			}
+			if got, _, err := service.TextWithBlocks(t.Context(), artifactID); err != nil || got != stored {
+				t.Errorf("after the edit the room reads as %q (%v), want the document it stored %q", got, err, stored)
+			}
+		})
+	}
+}

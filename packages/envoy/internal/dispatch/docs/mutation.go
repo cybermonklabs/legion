@@ -409,7 +409,7 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 		}
 		fragmentChanged = slices.Contains(txn.ChangedTypes(), crdt.SharedType(fragment))
 		switch {
-		case left.Node() != nil:
+		case left.Node() != nil && !pmdoc.CarriesAMarkTwice(left.Node()):
 		case len(txn.ChangedTypes()) == 0 && startErr == nil:
 			left = before
 		default:
