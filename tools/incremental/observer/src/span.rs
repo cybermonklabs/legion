@@ -531,28 +531,28 @@ impl Spans {
     /// and so the look says it.
     pub fn who_changed(&self, change: &Change, target: usize, at: Option<usize>) -> Beside {
         let (me, by) = (&self.targets[target], &self.targets[change.by]);
+        let is_nobodys = change.by != target && !by.is_unit && by.units.is_empty();
+        let is_beside = change.last >= me.began;
         // What belongs to no unit counts for each that it reaches, since it is there for each. That holds for what it did before
         // the unit began, and of the rest nobody can say when it comes the next time.
-        let is_nobodys = change.by != target && !by.is_unit && by.units.is_empty();
-        if self.is_own(change.by, target) && !(is_nobodys && change.last >= me.began) {
+        if self.is_own(change.by, target) && !(is_nobodys && is_beside) {
             return Beside::Mine;
         }
         if me.ended.is_some_and(|ended| change.first >= ended) {
             return Beside::Past;
         }
-        let is_late = change.last >= me.began;
-        let at = at.unwrap_or(me.began);
-        let units = match (by.is_unit, by.units.is_empty()) {
+        let units = match (by.is_unit, is_nobodys) {
             (true, _) => vec![change.by],
             (_, false) => by.units.clone(),
-            _ if is_late => return Beside::Units(vec![String::new()]),
+            _ if is_beside => return Beside::Units(vec![String::new()]),
             _ => return Beside::Past,
         };
+        // What a process does after the end of its unit is not the unit's any more.
         let ran = |unit: &usize| {
             let it = &self.targets[*unit];
-            // A process that it left can go on after its end.
-            let is_after = it.ended.is_none_or(|ended| ended > at || is_late && change.last >= ended);
-            it.name != me.name && is_after && me.ended.is_none_or(|ended| it.began < ended)
+            it.name != me.name
+                && it.ended.is_none_or(|ended| ended > at.unwrap_or(me.began))
+                && me.ended.is_none_or(|ended| it.began < ended)
         };
         Beside::Units(units.iter().filter(|unit| ran(unit)).map(|unit| self.targets[*unit].name.clone()).collect())
     }

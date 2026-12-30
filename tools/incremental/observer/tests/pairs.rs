@@ -287,6 +287,14 @@ impl Cases {
                 }
                 continue;
             }
+            // The same unit once more, in the process that has what the first time left there.
+            if let ("a" | "b", "begin") = (who, order) {
+                let at = usize::from(who == "b");
+                let order = format!("begin {}", units[at]);
+                let said = worker.ask(&format!("{who} {order}"));
+                saw[at].push((order, said));
+                continue;
+            }
             let said = worker.ask(line);
             let mut sees = |at: usize, order: &str, said: &str| {
                 if !has_ended[at] {
@@ -536,6 +544,8 @@ fn a_unit_is_not_kept_over_what_the_other_one_did_after_a_look() {
     let mut cases = Cases::new("pairs-end");
     let all = [
         "a open r/d1/y; b write r/d1/y 1; b end; a get",
+        "a open r/d1/y; b write r/d1/y 1; b end; a begin; a get",
+        "a cd r/d1/s; a write ../z mine; a stat ../z; b remove r/d1/z; b end; a stat ../z",
         "a open r/d1/y; b write r/d1/y 1; a get; b write r/d1/y 0; b end; a stat r/d1/y",
         "a stat r/d1/z; b write r/d1/z n; a list r/d1; b remove r/d1/z; b end; a stat r/d1/z",
     ];
