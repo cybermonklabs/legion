@@ -981,6 +981,17 @@ func writeDaemonStopError(w http.ResponseWriter, r *http.Request, logger *loggin
 	}
 }
 
+// answerHiddenStop answers the stop of a session hidden from its caller as the stop of a session
+// that is not registered is answered: 200, with {"deleted":true} where the stop names a condition.
+// It deletes nothing.
+func answerHiddenStop(w http.ResponseWriter, conditions session.DeleteConditions) {
+	if conditions == (session.DeleteConditions{}) {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	writeJSON(w, http.StatusOK, listenerwire.DeleteSessionResponse{Deleted: new(true)})
+}
+
 func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodDelete {
@@ -1049,11 +1060,7 @@ func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 				return
 			}
 			if hidden {
-				if conditions == (session.DeleteConditions{}) {
-					w.WriteHeader(http.StatusOK)
-				} else {
-					writeJSON(w, http.StatusOK, listenerwire.DeleteSessionResponse{Deleted: new(true)})
-				}
+				answerHiddenStop(w, conditions)
 				return
 			}
 		}
@@ -1087,7 +1094,25 @@ func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 			}
 			outcome, err = d.sessions.StopWithinAdmitted(ctx, sessionID, conditions, admits, copyScope)
 		} else {
-			outcome, err = d.sessions.StopWithin(ctx, sessionID, conditions, copyScope)
+			// The stop judges each revision it reads at the stream's leader as the hidden judgment
+			// above judged the listener's copy, deletes only one it judged visible, at that revision,
+			// and answers a revision hidden from the caller as it answers a hidden session, deleting
+			// nothing.
+			var unjudged error
+			admits := func(entry session.SessionEntry) bool {
+				hidden, err := sessionRevisionHidden(r, d.privateProjects, d.sessions, d.known, sessionID, entry)
+				unjudged = err
+				return err == nil && !hidden
+			}
+			outcome, err = d.sessions.StopWithinJudged(ctx, sessionID, conditions, admits, copyScope)
+			switch {
+			case errors.Is(err, session.ErrStopNotAdmitted) && unjudged != nil:
+				writeSessionMutationError(ctx, w, unjudged)
+				return
+			case errors.Is(err, session.ErrStopNotAdmitted):
+				answerHiddenStop(w, conditions)
+				return
+			}
 		}
 		endedAt := d.clk().Now()
 		if err != nil {

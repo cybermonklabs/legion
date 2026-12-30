@@ -1515,6 +1515,7 @@ go_test(
         "session_successors_test.go",
         "session_unsubscribe_lock_budget_test.go",
         "session_went_back_test.go",
+        "shared_stop_revision_hooks_test.go",
         "shutdown_test.go",
         "shutdown_wait_test.go",
         "silent_cut_test.go",

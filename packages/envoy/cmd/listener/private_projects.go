@@ -815,6 +815,23 @@ func (h *privateHold) hidesSession(sessions *session.SessionRegistry, known *ses
 
 func (h *privateHold) hidesNamed(sessions *session.SessionRegistry, known *session.KnownSessions, sessionID string) (bool, error) {
 	hidden, err := h.hidesSession(sessions, known, sessionID)
+	return h.judgedNamed(known, sessionID, hidden, err)
+}
+
+// hidesNamedRevision is hidesNamed judged on entry, a revision of the session's registration read at
+// the bucket stream's leader, in place of the listener's copy of the registration.
+func (h *privateHold) hidesNamedRevision(sessions *session.SessionRegistry, known *session.KnownSessions, sessionID string, entry session.SessionEntry) (bool, error) {
+	if !h.mayHide() {
+		return false, nil
+	}
+	hidden, err := h.hidesEntry(sessions, known, sessionID, entry)
+	return h.judgedNamed(known, sessionID, hidden, err)
+}
+
+// judgedNamed settles a judgment of a named session: while the known-session store is unread, a
+// session the judgment hides, or one it could not judge without the private-project list, is
+// unjudged.
+func (h *privateHold) judgedNamed(known *session.KnownSessions, sessionID string, hidden bool, err error) (bool, error) {
 	if (hidden || errors.Is(err, errPrivateProjectsUnknown)) && knownUnread(known) {
 		return false, h.unjudged(sessionID)
 	}

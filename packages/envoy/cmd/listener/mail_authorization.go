@@ -186,6 +186,17 @@ func sessionMutationHidden(ctx context.Context, r *http.Request, private *privat
 	return private.holdOf(r).hidesNamed(sessions, known, sessionID)
 }
 
+// sessionRevisionHidden is sessionMutationHidden judged on entry, a revision of the session's
+// registration that a stop read at the bucket stream's leader, so that the stop deletes only a
+// revision its caller may see. A caller acting as the session itself is judged by its own
+// authority before the stop, as sessionMutationHidden judges it, and not here.
+func sessionRevisionHidden(r *http.Request, private *privateProjects, sessions *session.SessionRegistry, known *session.KnownSessions, sessionID string, entry session.SessionEntry) (bool, error) {
+	if caller, bound := brokerCaller(r); bound && caller.Session == sessionID {
+		return false, nil
+	}
+	return private.holdOf(r).hidesNamedRevision(sessions, known, sessionID, entry)
+}
+
 func roleClaimHidden(ctx context.Context, r *http.Request, d *listenerDeps, sessionID string) (bool, bool, error) {
 	if caller, bound := brokerCaller(r); bound && caller.Session == sessionID {
 		_, unavailable, err := ownSessionAuthority(ctx, r, d.known, sessionID, func() error {

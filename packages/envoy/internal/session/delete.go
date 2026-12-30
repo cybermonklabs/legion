@@ -92,7 +92,7 @@ func (c DeleteConditions) keeps(stored SessionEntry) DeleteOutcome {
 }
 
 func (r *SessionRegistry) DeleteIf(ctx context.Context, sessionID string, conditions DeleteConditions) (DeleteOutcome, error) {
-	return r.deleteIf(ctx, sessionID, conditions, false, nil)
+	return r.deleteIf(ctx, sessionID, conditions, false, nil, nil)
 }
 
 type Stopping struct {
@@ -108,10 +108,24 @@ func (s Stopping) Stands(ctx context.Context) (bool, error) {
 var ErrStopRevisionMoved = errors.New("session: the live revision the stop read is no longer the one the bucket holds")
 
 func (r *SessionRegistry) StopWithin(ctx context.Context, sessionID string, conditions DeleteConditions, beforeDelete func(ctx context.Context, stopping Stopping) error) (DeleteOutcome, error) {
-	return r.deleteIf(ctx, sessionID, conditions, true, beforeDelete)
+	return r.deleteIf(ctx, sessionID, conditions, true, nil, beforeDelete)
 }
 
-func (r *SessionRegistry) deleteIf(ctx context.Context, sessionID string, conditions DeleteConditions, fromLeader bool, beforeDelete func(ctx context.Context, stopping Stopping) error) (DeleteOutcome, error) {
+// StopWithinJudged is StopWithin for a stopper that may remove only some registrations: it deletes
+// only a revision that admits judged, and only at that revision. It keeps StopWithin's reads, its
+// tries and its answers. Each try reads the registration's newest revision at the stream's leader
+// and judges it before the conditions: a revision admits refuses is ErrStopNotAdmitted, whatever
+// the conditions would answer, and a malformed value is judged as an empty entry. A key the leader
+// refuses to read is the bus's error, since the stop has no revision of it to judge. A write that
+// lands after the read, which beforeDelete's Stopping.Stands or the delete's compare-and-swap
+// finds, starts one more try, which reads and judges again; a second such write ends the stop as
+// EntryKeptAfterLostRace. StopWithinAdmitted is the form for a Legion daemon's clean stop, whose
+// last observation chooses its answer and whose tries only ctx bounds.
+func (r *SessionRegistry) StopWithinJudged(ctx context.Context, sessionID string, conditions DeleteConditions, admits func(SessionEntry) bool, beforeDelete func(ctx context.Context, stopping Stopping) error) (DeleteOutcome, error) {
+	return r.deleteIf(ctx, sessionID, conditions, true, admits, beforeDelete)
+}
+
+func (r *SessionRegistry) deleteIf(ctx context.Context, sessionID string, conditions DeleteConditions, fromLeader bool, admits func(SessionEntry) bool, beforeDelete func(ctx context.Context, stopping Stopping) error) (DeleteOutcome, error) {
 	r.mu.Lock()
 	kv, epoch := r.watcher.Handle()
 	fence := r.cache.FenceFor(epoch, sessionID)
@@ -127,7 +141,7 @@ func (r *SessionRegistry) deleteIf(ctx context.Context, sessionID string, condit
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			return EntryDeleted, nil
 		}
-		if beforeDelete != nil && conditions == (DeleteConditions{}) && errors.Is(err, bus.ErrRefused) {
+		if admits == nil && beforeDelete != nil && conditions == (DeleteConditions{}) && errors.Is(err, bus.ErrRefused) {
 			if _, answered, err := bus.BoundedOn(ctx, kv, func() (struct{}, error) { return struct{}{}, kv.DeleteWithin(ctx, sessionID) }); !answered || err != nil {
 				return EntryUnanswered, fmt.Errorf("delete session %s from the bucket: %w", sessionID, err)
 			}
@@ -147,6 +161,9 @@ func (r *SessionRegistry) deleteIf(ctx context.Context, sessionID string, condit
 				slog.Uint64("revision", revision),
 				slog.String("error", err.Error()),
 			)
+		}
+		if admits != nil && !admits(stored) {
+			return EntryUnanswered, ErrStopNotAdmitted
 		}
 		if kept := conditions.keeps(stored); kept != EntryDeleted {
 			if !fromLeader {
@@ -204,8 +221,8 @@ func (r *SessionRegistry) deleteIf(ctx context.Context, sessionID string, condit
 	}
 }
 
-// ErrStopNotAdmitted is StopWithinAdmitted's answer when a read of the stop found a revision its
-// stopper may not remove: the stop deleted nothing.
+// ErrStopNotAdmitted is the answer of StopWithinAdmitted and of StopWithinJudged when a read of the
+// stop found a revision its stopper may not remove: the stop deleted nothing.
 var ErrStopNotAdmitted = errors.New("session: the stopper may not remove the registration the stop read")
 
 // ErrStopContended is StopWithinAdmitted's answer when it knows a write changed the registration

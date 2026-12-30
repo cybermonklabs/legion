@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A session stop by the shared bearer, or by any other caller that is not a Legion daemon's clean
+  stop, judges each registration revision it reads at the session bucket stream's leader, and
+  deletes only a revision that it judged visible to the caller, and only at that revision. It
+  answers a revision hidden from the caller as it answers a hidden session and leaves it standing,
+  and it answers 503 private_projects_unknown when it cannot judge a revision for want of the
+  private-project list. A write after the stop's read starts one more try, as before.
+time: 2026-12-30T23:14:08Z
+custom:
+    Issue: INFRA-9380

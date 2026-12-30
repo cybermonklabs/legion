@@ -500,6 +500,7 @@ While the known-session store is unavailable, a registration that would remove s
 That refusal writes nothing to the session's entry, so it ends when the store opens or, where the store never does, two hours after the entry's `updated_at`, which a repair of the session's consumer does not move either; the session is then admitted with the warning, as a new one is.
 A registration with a broker token that is refused for a topic is answered 403 there too, and changes nothing.
 Unsubscribe and session or interest deletion treat a hidden session as unknown and leave it unchanged.
+A session deletion by any caller but a Legion daemon's clean stop judges, the same way, each revision it reads at the session bucket stream's leader, and deletes only a revision it judged visible, at that revision (`session.SessionRegistry.StopWithinJudged`): a revision hidden from the caller is answered as a hidden session is and left standing, and one it cannot judge without the private-project list is answered `503` `private_projects_unknown`.
 A broker caller's own-session mutations require registration continuity; the shared bearer keeps administration of visible sessions.
 An unavailable optional known-session bucket permits own-session claims, unsubscribe and deletion as registration does, with the existing warning and no handover.
 A claim that would remove stored private scope, or whose scope loss cannot be judged, still answers 503, claims no role and keeps the stored projects; a late refusal retains the refresh's registration time and machine.
@@ -2316,7 +2317,7 @@ The route's 405 to another method than `DELETE` writes none either.
 
 `internal/session` writes `envoy.session_start`, with `how` `registered`, where a write of `SessionRegistry` that read no earlier registration of the session lands its entry (`writeEntryAt`), once for each such entry.
 It writes `envoy.session_end` only where a delete ended a stored registration of the session, proved on the revision deleted: a writer's put, not one the server wrote, whose value `DecodeEntry` binds to the session, a registration that names no `session_id` included.
-`clean_stop` comes from the delete route, which ends a session in `StopWithin`: its fenced delete took the revision that its own leader read answered as such a put, and a compare-and-swap loss whose delete takes a newer revision the server wrote ends nothing.
+`clean_stop` comes from the delete route, which ends a session in `StopWithinJudged`, or in `StopWithinAdmitted` for a Legion daemon's clean stop: its fenced delete took the revision that its own leader read answered as such a put, and a compare-and-swap loss whose delete takes a newer revision the server wrote ends nothing.
 `reaped` comes from the reaper, in `deleteGone` where its fenced delete landed on the revision one read of the key from the bucket stream's leader, made after `beforeDelete` and before the delete, answered as such a put.
 A value a delete removes that is no registration of the session, such as another key's copied record or a record the server wrote, is removed and ends nothing.
 So a repeated delete, or one of a session that a lapse or the reaper already ended, writes none.
