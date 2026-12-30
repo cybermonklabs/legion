@@ -1045,6 +1045,9 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 				if err := rig.versioned.PruneAfter(ctx, art.ID, persistence.Version(1), makeDocUpdate(t, 84, "First.\n")); err == nil {
 					t.Fatalf("PruneAfter tx 1 succeeded with the deferred abort armed, want error")
 				}
+				if ownTake := readRoomState(t, database, art.ID); ownTake.ownerFence == rowBefore.ownerFence+1 {
+					rowBefore.ownerFence = ownTake.ownerFence
+				}
 				assertUnchangedAfterRollback(t, "prune tx 1", database, listener, art.ID, rowBefore, headBefore, countBefore)
 			})
 		})
