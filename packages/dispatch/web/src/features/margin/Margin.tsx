@@ -21,6 +21,7 @@ import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../refs/ref-preview-card";
 import { DIALOG_SCOPE, useKeymap } from "../shell/keymap";
 import { dialogOpen, PHONE_VIEWPORT_QUERY, useDialog, useMediaQuery } from "../shell/useDialog";
 import { useDetailsFocusKeeper } from "./details-focus-keeper";
+import { useCloseOnLink } from "./details-links";
 import { MarginSheet, type MarginSheetModel } from "./MarginSheet";
 import { useMargin } from "./margin-context";
 import {
@@ -215,8 +216,6 @@ export function Margin({
   );
 }
 
-export const KEEPS_DETAILS_ATTRIBUTE = "data-keeps-details";
-
 function DetailsDrawer({
   drawer,
   model,
@@ -303,24 +302,7 @@ function DetailsDrawer({
       }
     };
   }, [isPhoneViewport, open]);
-  useEffect(() => {
-    const drawerBox = box.current;
-    if (drawerBox === null || !open || !isPhoneViewport) return;
-    const closeOnLink = (event: MouseEvent) => {
-      if (!(event.target instanceof Element)) return;
-      const link = event.target.closest("a[href]");
-      if (
-        link !== null &&
-        !link.hasAttribute("download") &&
-        link.getAttribute("target") === null &&
-        link.closest(`[${KEEPS_DETAILS_ATTRIBUTE}]`) === null
-      ) {
-        setOpenNow.current(false, "reader");
-      }
-    };
-    drawerBox.addEventListener("click", closeOnLink, true);
-    return () => drawerBox.removeEventListener("click", closeOnLink, true);
-  }, [isPhoneViewport, open]);
+  useCloseOnLink(box, phoneOpen, () => setOpen(false, "reader"));
 
   return (
     <>
