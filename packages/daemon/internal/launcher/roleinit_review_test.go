@@ -121,6 +121,7 @@ func TestAnAuthenticatedReviewerStartReadsTheRecordedComparison(t *testing.T) {
 		}
 		generation := uint64(n + 1)
 		offset := len(f.stderr.String())
+		began := time.Now()
 		start := reviewer.start(shimwire.LauncherStart{ID: label, Generation: generation,
 			Argv: append([]string{plan.Self}, reentry(t, "TestReviewAgentHelper")...), Env: env})
 		if !start.OK {
@@ -128,6 +129,7 @@ func TestAnAuthenticatedReviewerStartReadsTheRecordedComparison(t *testing.T) {
 		}
 		exit := reviewer.awaitExit(generation)
 		log := f.stderr.String()[offset:]
+		t.Errorf("probe %s: exit %+v after %s:\n%s", label, exit, time.Since(began), log)
 		if n == 0 {
 			if exit.Code == 0 || !strings.Contains(log, "incomplete review ancestry") {
 				t.Fatalf("legacy control exited %+v:\n%s", exit, log)

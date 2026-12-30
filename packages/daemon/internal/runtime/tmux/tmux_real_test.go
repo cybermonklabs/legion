@@ -2360,6 +2360,7 @@ exec `+shellprefix.Literal(r.omp)+` "$@"
 		if tc.proof != "" {
 			spec.Env[workspace.ReviewComparisonEnv] = tc.proof
 		}
+		began := time.Now()
 		if _, err := r.rt.Spawn(ctx, spec); err != nil {
 			t.Fatal(err)
 		}
@@ -2373,6 +2374,7 @@ exec `+shellprefix.Literal(r.omp)+` "$@"
 			return string(body)
 		}
 		patch, diagnostic := read("patch"), read("diagnostic")
+		t.Errorf("probe %s: ready after %s, review-read diff status %q, diagnostic:\n%s", tc.issue, time.Since(began), read("status"), diagnostic)
 		if cwd, status := strings.TrimSpace(read("cwd")), strings.TrimSpace(read("status")); cwd != tc.dir || status != tc.status ||
 			read("base") != "target\n" || read("head") != "reviewed\n" {
 			t.Fatalf("%s: cwd=%q status=%q patch=%q diagnostic=%q", tc.issue, cwd, status, patch, diagnostic)
