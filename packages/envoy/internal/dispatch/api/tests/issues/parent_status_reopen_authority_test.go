@@ -183,7 +183,7 @@ func TestAnAgentsReopenOfAClosedChildIsRefused(t *testing.T) {
 							}
 							saved.child = issues.FileIn(t, tree.childProject, tree.name+" child", "done", saved.under)
 						} else if !refused {
-							apitest.SetIssueStatus(t, rig.Handler, saved.child, "done")
+							apitest.SetIssueStatus(t, rig.Handler, saved.child, "triage")
 						}
 						if saved.under != saved.parent {
 							if status, _ := issues.Issue(t, saved.under); status != "done" {
