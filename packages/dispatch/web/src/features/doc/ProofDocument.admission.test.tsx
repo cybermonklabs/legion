@@ -1364,8 +1364,13 @@ test("a page shows why the server refused its rebuild, and keeps the button", as
   const confirm = spyOn(window, "confirm").mockReturnValue(true);
   const { connections, view } = renderProofDocument();
   try {
-    await user.click(await screen.findByRole("button", { name: "Rebuild this document" }));
+    const pressed = await screen.findByRole("button", { name: "Rebuild this document" });
+    const reads = getText.mock.calls.length;
+    await user.click(pressed);
     expect(await screen.findByText(refusal, { exact: false })).toBeVisible();
+    await waitFor(() => expect(getText.mock.calls.length).toBeGreaterThan(reads));
+    await afterFrameAndTasks();
+    expect(screen.getByText(refusal, { exact: false })).toBeVisible();
     expect(screen.getByRole("button", { name: "Rebuild this document" })).toBeEnabled();
     expect(connections).toHaveLength(0);
   } finally {
@@ -1376,35 +1381,41 @@ test("a page shows why the server refused its rebuild, and keeps the button", as
   }
 });
 
-test("a rebuild refused because another person's rebuild made the document load opens the document", async () => {
-  const user = userEvent.setup();
-  const getText = spyOn(api, "getArtifactText").mockRejectedValue(
-    new ApiError(409, { code: "DOCUMENT_UNLOADABLE", error: UNLOADABLE_REFUSAL })
-  );
-  const rebuild = spyOn(api, "rebuildArtifact").mockRejectedValue(
-    new ApiError(409, { code: "DOCUMENT_LOADS", error: "the document loads" })
-  );
-  const confirm = spyOn(window, "confirm").mockReturnValue(true);
-  const { connections, view } = renderProofDocument();
-  try {
-    const pressed = await screen.findByRole("button", { name: "Rebuild this document" });
-    getText.mockResolvedValue({
-      markdown: "Rebuilt text",
-      token: "sha256:rebuilt",
-      version: 1,
-      unsettled: false,
-    });
-    await user.click(pressed);
-    await waitFor(() => expect(connections).toHaveLength(1));
-    expect(pressed).not.toBeInTheDocument();
-    expect(rebuild).toHaveBeenCalledTimes(1);
-  } finally {
-    view.unmount();
-    confirm.mockRestore();
-    rebuild.mockRestore();
-    getText.mockRestore();
+test.each([
+  ["made the document load", "DOCUMENT_LOADS"],
+  ["is still being stored or has opened the document", "DOCUMENT_LIVE"],
+])(
+  "a rebuild refused because another person's rebuild %s opens the document",
+  async (_why, code) => {
+    const user = userEvent.setup();
+    const getText = spyOn(api, "getArtifactText").mockRejectedValue(
+      new ApiError(409, { code: "DOCUMENT_UNLOADABLE", error: UNLOADABLE_REFUSAL })
+    );
+    const rebuild = spyOn(api, "rebuildArtifact").mockRejectedValue(
+      new ApiError(409, { code, error: "another person rebuilt it" })
+    );
+    const confirm = spyOn(window, "confirm").mockReturnValue(true);
+    const { connections, view } = renderProofDocument();
+    try {
+      const pressed = await screen.findByRole("button", { name: "Rebuild this document" });
+      getText.mockResolvedValue({
+        markdown: "Rebuilt text",
+        token: "sha256:rebuilt",
+        version: 1,
+        unsettled: false,
+      });
+      await user.click(pressed);
+      await waitFor(() => expect(connections).toHaveLength(1));
+      expect(pressed).not.toBeInTheDocument();
+      expect(rebuild).toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount();
+      confirm.mockRestore();
+      rebuild.mockRestore();
+      getText.mockRestore();
+    }
   }
-});
+);
 
 test("a rebuild whose answer was lost opens the document and says that it was made", async () => {
   const user = userEvent.setup();

@@ -174,6 +174,10 @@ func (c *guardedCuts) restore(ctx context.Context, doc *crdt.Doc) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	return joinGuardedPart(doc, guarded)
+}
+
+func joinGuardedPart(doc *crdt.Doc, guarded []byte) error {
 	if err := restoreGuardedScratch(doc, guarded); err != nil {
 		return fmt.Errorf("%w: restore its guarded part: %w", ErrDocumentUnloadable, err)
 	}
@@ -210,8 +214,8 @@ func stateWithGuarded(ctx context.Context, state, guarded []byte, maxPending int
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if err := restoreGuardedScratch(doc, guarded); err != nil {
-		return nil, fmt.Errorf("%w: restore its guarded part: %w", ErrDocumentUnloadable, err)
+	if err := joinGuardedPart(doc, guarded); err != nil {
+		return nil, err
 	}
 	return crdt.EncodeStateAsUpdateV1(doc, nil), nil
 }

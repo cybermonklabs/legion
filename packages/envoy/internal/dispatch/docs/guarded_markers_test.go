@@ -86,10 +86,25 @@ func TestAHistoryWhoseHeldBackPartDoesNotJoinIsUnloadable(t *testing.T) {
 	if _, err := persist.LoadDocument(context.Background(), artifactID); !errors.Is(err, ErrDocumentUnloadable) {
 		t.Errorf("the read of a document whose held-back part holds more than it may answered %v, want %v", err, ErrDocumentUnloadable)
 	}
+	service, held, _ := newUnloadableService(t, database)
+	held.VersionedStore = brokenHeldBackPart{held.VersionedStore}
+	if _, _, err := service.loadTree(context.Background(), artifactID); !errors.Is(err, ErrDocumentUnloadable) {
+		t.Errorf("the tree of a document whose held-back part does not decode answered %v, want %v", err, ErrDocumentUnloadable)
+	}
 	unmerged := &guardedCuts{parts: map[int64][]byte{1: {0xff}, 2: {0xff}}}
 	if _, err := unmerged.guarded(); !errors.Is(err, ErrDocumentUnloadable) {
 		t.Errorf("the merge of held-back parts that do not decode answered %v, want %v", err, ErrDocumentUnloadable)
 	}
+}
+
+type brokenHeldBackPart struct{ VersionedStore }
+
+func (s brokenHeldBackPart) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
+	loaded, err := s.VersionedStore.LoadRoom(ctx, room)
+	if part, asked := ctx.Value(guardedLoadKey{}).(*[]byte); asked {
+		*part = []byte{0xff}
+	}
+	return loaded, err
 }
 
 func withCollectedDeletion(t *testing.T, f guardedHistory) guardedHistory {

@@ -12,6 +12,7 @@ import { pressThroughReads } from "../../api/read-bound";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { armHeldClick, useHeldThroughAnswer } from "../../components/held-press";
 import { exactTimeLabel } from "../../components/list/age";
+import { QueryError } from "../../components/QueryError";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { useReadAgainOnFocus } from "../../hooks/useReadAgainOnFocus";
 import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
@@ -70,13 +71,9 @@ async function nameFromDispatch(artifactId: string): Promise<string | null> {
   }
 }
 
-function useKeptDocuments(): {
-  documents: readonly KeptDocument[];
-  loaded: boolean;
-  storageFailed: boolean;
-} {
+function useKeptDocuments() {
   const login = useSignedInLogin();
-  const query = useQuery({
+  return useQuery({
     enabled: login !== undefined,
     queryFn: async (): Promise<{ documents: KeptDocument[]; storageFailed: boolean }> => {
       const { listKeptForInbox } = await loadKeptStore(login);
@@ -103,16 +100,11 @@ function useKeptDocuments(): {
     queryKey: ["kept-edits", "documents", login],
     staleTime: 0,
   });
-  return {
-    documents: query.data?.documents ?? [],
-    loaded: !query.isPending,
-    storageFailed: query.isError || (query.data?.storageFailed ?? false),
-  };
 }
 
 export function KeptEditsLine(): ReactNode {
-  const { documents } = useKeptDocuments();
-  if (documents.length === 0) {
+  const { data } = useKeptDocuments();
+  if (data === undefined || data.documents.length === 0) {
     return null;
   }
   return (
@@ -569,20 +561,31 @@ export function KeptEditsNotFound({
 }
 
 function KeptDocumentsList(): ReactNode {
-  const { documents, loaded, storageFailed } = useKeptDocuments();
-  if (!loaded) {
+  const { data, isError, isFetching, isPending, refetch } = useKeptDocuments();
+  if (isPending) {
     return <p className={textMutedOnCanvas}>Loading unsent edits…</p>;
   }
+  const failed = isError ? (
+    <QueryError
+      message="Could not load the unsent edits."
+      onRetry={() => void refetch()}
+      retrying={isFetching}
+    />
+  ) : null;
+  const documents = data?.documents ?? [];
+  const storageFailed = data?.storageFailed ? <StorageFailed /> : null;
   if (documents.length === 0) {
-    return storageFailed ? (
-      <StorageFailed />
-    ) : (
-      <p className={textMutedOnCanvas}>No unsent edits are kept in this browser.</p>
+    return (
+      failed ??
+      storageFailed ?? (
+        <p className={textMutedOnCanvas}>No unsent edits are kept in this browser.</p>
+      )
     );
   }
   return (
     <>
-      {storageFailed ? <StorageFailed /> : null}
+      {failed}
+      {storageFailed}
       <ul className="space-y-2">
         {documents.map((document) => (
           <li key={document.artifactId}>

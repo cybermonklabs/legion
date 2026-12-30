@@ -222,11 +222,12 @@ test("a page that the server closed after a rebuild shows the rebuilt text with 
 });
 
 test.each([
-  ["and its text was not read again before the close", false],
-  ["and its text was read again before the close", true],
+  ["and its text was not read again before the close", undefined, NEW_TEXT],
+  ["and its text was read again before the close", NEW_TEXT, NEW_TEXT],
+  ["and the rebuild undid what was read before the close", NEW_TEXT, OLD_TEXT],
 ])(
   "a page that the server closed after a rebuild refreshes the document's blocks where no read of its text failed %s",
-  async (_when, readBefore) => {
+  async (_when, readBefore, rebuilt) => {
     const opened = openPlace(false);
     const page = opened.render();
     try {
@@ -234,19 +235,22 @@ test.each([
       await waitFor(() => expect(page.view.container).toHaveTextContent(OLD_TEXT));
       const otherView = screen.getByLabelText("Blocks in another view");
       expect(otherView).toHaveTextContent("old-block");
-      opened.seed.text = NEW_TEXT;
-      opened.server.read = async () => textRead(NEW_TEXT);
-      if (readBefore) {
+      if (readBefore !== undefined) {
+        opened.server.read = async () => textRead(readBefore);
         await opened.readTextAgain();
-        await waitFor(() => expect(opened.client.getQueryData(queryKey)?.markdown).toBe(NEW_TEXT));
+        await waitFor(() =>
+          expect(opened.client.getQueryData(queryKey)?.markdown).toBe(readBefore)
+        );
         expect(otherView).toHaveTextContent("old-block");
       }
+      opened.seed.text = rebuilt;
+      opened.server.read = async () => textRead(rebuilt);
 
       await act(async () => page.refuse());
 
       await waitFor(() => expect(page.connections).toHaveLength(2));
       act(() => opened.fake.sync());
-      await waitFor(() => expect(page.view.container).toHaveTextContent(NEW_TEXT));
+      await waitFor(() => expect(page.view.container).toHaveTextContent(rebuilt));
       await waitFor(() => expect(otherView).toHaveTextContent("rebuilt-block"));
     } finally {
       page.view.unmount();

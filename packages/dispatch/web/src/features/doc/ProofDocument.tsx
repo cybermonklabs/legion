@@ -27,6 +27,7 @@ import { Link, useLocation } from "react-router-dom";
 import {
   api,
   isArtifactDeleted,
+  isDocumentLive,
   isDocumentLoads,
   isDocumentNewerContent,
   isDocumentRemoved,
@@ -572,7 +573,7 @@ export function ProofDocument({
     write: (_variables, bounds) => api.rebuildArtifact(artifact.id, undefined, bounds),
     onMutate: tooltips ? pressOfWrite : undefined,
     onError: (error, _variables, press) =>
-      isDocumentLoads(error) ? readRebuilt(press) : undefined,
+      isDocumentLoads(error) || isDocumentLive(error) ? readRebuilt(press) : undefined,
     onSuccess: (_result, _variables, press) => readRebuilt(press),
   });
   const liveMarkdown = liveTextQuery.data?.markdown ?? "";
@@ -1003,6 +1004,7 @@ export function ProofDocument({
     const admit = (reopening = false) => {
       let deleteCount: number | undefined;
       let token: string | undefined;
+      const lastToken = queryClient.getQueryData(liveTextQueryOptions(artifact.id).queryKey)?.token;
       const textRead = (
         reopening
           ? readLiveTextAnew(queryClient, artifact.id)
@@ -1044,7 +1046,7 @@ export function ProofDocument({
           }
           newerReads = 0;
           setAdmission(undefined);
-          if (reopening && token !== openedToken) {
+          if (reopening && (token !== openedToken || token !== lastToken)) {
             refreshReadsBesideText(queryClient, artifactRef.current);
           }
           openedToken = token;

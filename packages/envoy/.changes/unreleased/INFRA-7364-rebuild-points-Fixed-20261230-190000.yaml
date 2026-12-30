@@ -2,8 +2,8 @@ kind: Fixed
 body: |-
   A document whose held-back edits cannot be joined to its text now answers `409 DOCUMENT_UNLOADABLE`, so its page offers the rebuild. Before, the read answered `503` and the page offered nothing.
   During a deploy, an upload or an edit that needs a rebuild of the history now says to try again after the deploy, also where the document is open in the same process.
-  A person who presses Rebuild after another person did sees the rebuilt document at once. Before, the prompt stayed until the window got the focus.
-  Where the browser's storage fails, the page keeps an edit that the server refused after a rebuild in the tab, and the list of unsent edits says that the storage cannot be read. Before, the page could send that edit again, and the list showed for good that it was loading.
+  A person who presses Rebuild after another person did sees the rebuilt document at once, also where that person's page has it open. Before, the prompt stayed until the window got the focus.
+  Where the browser's storage fails or cannot be opened, the page keeps an edit that the server refused after a rebuild in the tab, and the list of unsent edits says that the storage cannot be read. Before, the page could send that edit again, and the list showed for good that it was loading or said that no unsent edits are kept.
 time: 2026-12-30T19:00:00Z
 custom:
   Issue: INFRA-7364

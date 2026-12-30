@@ -8,7 +8,7 @@ import * as Y from "yjs";
 
 import {
   discardPendingEdits,
-  listKeptDocuments,
+  listKeptForInbox,
   listKeptRows,
   readKeptRows,
 } from "../src/pending-edits";
@@ -1970,7 +1970,7 @@ for (const { when, by } of [
         const read = (await readKeptRows(artifact, undefined)).filter(
           (row) => row.clientId === old.key[1]
         );
-        const listed = (await listKeptDocuments(undefined))
+        const listed = (await listKeptForInbox(undefined)).documents
           .filter((entry) => entry.artifactId === artifact)
           .flatMap((entry) => entry.rows)
           .filter((row) => row.clientId === old.key[1]);
@@ -2774,7 +2774,7 @@ test("a refused local edit whose write failed is kept in this tab's memory as a 
       [keptKey, keptWriter.login, keptWriter.document, true],
     ]);
     expect(parked.every((row) => carries(row.update, client, refusedAt))).toBe(true);
-    const listed = (await listKeptDocuments(keptWriter.login)).find(
+    const listed = (await listKeptForInbox(keptWriter.login)).documents.find(
       (entry) => entry.artifactId === artifact
     );
     expect(listed?.rows.filter((row) => row.parked).map((row) => row.key)).toEqual([keptKey]);
@@ -2908,7 +2908,7 @@ test("a refused edit typed after the store's connection closed is kept in this t
     const read = await readKeptRows(artifact, keptWriter.login);
     expect(read.map((row) => [row.key, row.parked, row.tabOnly])).toEqual([[key, true, true]]);
     expect(read.every((row) => carries(row.update, client, refusedAt))).toBe(true);
-    const listed = (await listKeptDocuments(keptWriter.login)).find(
+    const listed = (await listKeptForInbox(keptWriter.login)).documents.find(
       (entry) => entry.artifactId === artifact
     );
     expect(listed?.rows.map((row) => [row.key, row.parked])).toEqual([[key, true]]);

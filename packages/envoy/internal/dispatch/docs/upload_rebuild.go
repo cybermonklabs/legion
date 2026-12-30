@@ -88,11 +88,15 @@ func (kind capRebuildKind) words() capRebuildWords {
 }
 
 func (s *Service) refuseCapRebuild(ctx context.Context, op *liveOperation, cause string) error {
-	oneBuild, err := processes.EveryLiveServes(ctx, op.tx, s.buildCommit)
-	if err != nil {
-		return fmt.Errorf("%w: %v", ErrServiceUnavailable, err)
+	deploying := cause == roomOtherBuild
+	if cause == roomOpenHere {
+		oneBuild, err := processes.EveryLiveServes(ctx, op.tx, s.buildCommit)
+		if err != nil {
+			return fmt.Errorf("%w: %v", ErrServiceUnavailable, err)
+		}
+		deploying = !oneBuild
 	}
-	return op.rebuildRefused(cause, !oneBuild || cause == roomOtherBuild)
+	return op.rebuildRefused(cause, deploying)
 }
 
 func capRebuildRefused(kind capRebuildKind, cause string, deploying bool) error {
@@ -102,7 +106,7 @@ func capRebuildRefused(kind capRebuildKind, cause string, deploying bool) error 
 	case roomOwnerUnanswered:
 		next, refusal = words.afterAnswer, fmt.Errorf("%w: %w", ErrDocumentLive, ErrDocumentTooLarge)
 	case roomRebuilding:
-		next, deploying = words.readThen, false
+		next = words.readThen
 	}
 	if deploying {
 		next = words.afterDeploy

@@ -2424,7 +2424,7 @@ test.each(["opens and then fails", "is missing"] as const)(
         expect(copies.every((row) => carries(row.update, 100) && carries(row.update, client))).toBe(
           true
         );
-        expect(listed.storageFailed).toBe(store === "opens and then fails");
+        expect(listed.storageFailed).toBe(true);
       });
     } finally {
       failing?.mockRestore();

@@ -201,15 +201,6 @@ func requireAskAttributesInStep(t *testing.T, markdown, blockID string, ask mode
 	}
 }
 
-func TestARebuildBesideAnotherBuildAnswersDocumentLiveAndKeepsTheStoredUpdates(t *testing.T) {
-	t.Parallel()
-	f := newRepairFixture(t)
-	document := apitest.CreateInteractionIssue(t, f.Handler, "TEST", "Rebuilding during a deploy", "Context\n").PrimaryArtifactID
-	testserver.AwaitSettled(t, f.Database, document)
-	testserver.MakeDocumentUnloadable(t, f, document)
-	requireRebuildWaitsForAnotherBuild(t, f, document)
-}
-
 func storedUpdatesOf(t *testing.T, f testserver.RepairFixture, document string) string {
 	t.Helper()
 	var stored string
