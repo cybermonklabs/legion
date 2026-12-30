@@ -279,7 +279,8 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy, prepare Pr
 			delete(pass.Entries, project)
 			failed = append(failed, fmt.Errorf("write %s in KV bucket %s: %w", project, PrivateProjectsBucket, err))
 			if _, answered := errors.AsType[*nats.APIError](err); !answered {
-				pass.Again = pass.Again || outOfTime(writeCtx, err)
+				stored := len(pass.Put)+len(pass.Deleted) > 0
+				pass.Again = pass.Again || outOfTime(writeCtx, err) && (stored || len(failed) == 1)
 				break
 			}
 		}
