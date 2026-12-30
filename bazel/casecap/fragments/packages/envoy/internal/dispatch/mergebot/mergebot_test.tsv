@@ -358,9 +358,6 @@
 ["TestStagingThreeCancelsUseCooldownAtTheSameBase"]	300
 ["TestStagingTimedOutJobAloneKeepsItsNormalVerdict"]	300
 ["TestStagingTypedStaleStackLeavesOnlyTheNamedMember"]	300
-["TestStagingUnknownUnitHoldAppliesInsideLargerCandidates"]	300
-["TestStagingUnknownUnitHoldSurvivesAnotherUnit"]	300
-["TestStagingUnknownUnitHoldsTheBaseThenStopsAfterThree"]	300
 ["TestStagingUnknownUnitNeverInventsBlame"]	300
 ["TestStagingUnlistedRunGraceIsTheBotsInterval"]	300
 ["TestStagingUnreadableRunListingDoesNotInventAStartCancel"]	300

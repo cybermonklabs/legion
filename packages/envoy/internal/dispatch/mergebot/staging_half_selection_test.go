@@ -55,6 +55,20 @@ func seedSelectionEnding(t *testing.T, r *stagingRig, members []mergebot.Member,
 	return s
 }
 
+// seedFailedAlone ends a staging of m alone on base with m leaving as failed alone, which holds
+// m's head out of later groups.
+func seedFailedAlone(t *testing.T, r *stagingRig, m mergebot.Member, base string) {
+	t.Helper()
+	s := mergebot.Staging{Repo: stagingRepo, ID: uuid.Must(uuid.NewV7()), Group: r.group.ID, BaseSHA: base, Members: []mergebot.Member{m}}
+	if ok, err := r.s.StartStaging(t.Context(), s, nil); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	left := []mergebot.StagingLeft{{Repo: stagingRepo, Staging: s.ID, Number: m.Number, Head: m.Head, Reason: mergebot.LeftFailedAlone}}
+	if ok, err := r.s.EndStaging(t.Context(), stagingRepo, s.ID, 0, 0, mergebot.StagingLeaves, left, nil, mergebot.ModeLand); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+}
+
 func TestStagingStoredHoldConsumesAHalfEvenWithoutFallbackCI(t *testing.T) {
 	t.Parallel()
 	for _, emptyFallback := range []bool{false, true} {
@@ -66,10 +80,10 @@ func TestStagingStoredHoldConsumesAHalfEvenWithoutFallbackCI(t *testing.T) {
 			old := seedSelectionEnding(t, r, []mergebot.Member{{Number: 1, Head: "head-1"}, {Number: 2, Head: "head-2"}}, "old-source", mergebot.StagingSplits, [][]int{{1}, {2}})
 			seedSelectionEnding(t, r, []mergebot.Member{{Number: 10, Head: "head-10"}, {Number: 11, Head: "head-11"}}, "newer-source", mergebot.StagingSplits, [][]int{{10}, {11}})
 			seedSelectionEnding(t, r, r.group.Members[1:], r.group.BaseSHA, mergebot.StagingPassed, nil)
-			seedSelectionEnding(t, r, r.group.Members[:1], r.group.BaseSHA, mergebot.StagingUnknown, nil)
+			seedFailedAlone(t, r, r.group.Members[0], r.group.BaseSHA)
 			if emptyFallback {
 				for _, m := range r.group.Members[1:] {
-					seedSelectionEnding(t, r, []mergebot.Member{m}, r.group.BaseSHA, mergebot.StagingUnknown, nil)
+					seedFailedAlone(t, r, m, r.group.BaseSHA)
 				}
 			}
 			r.g.pull[10] = mergebot.PullRequestState{Head: "head-10"}
@@ -104,7 +118,7 @@ func TestStagingHalfRetirementsRespectTheStepBoundAndResume(t *testing.T) {
 		seedSelectionEnding(t, r, []mergebot.Member{{Number: 1, Head: "head-1"}, {Number: 2, Head: "head-2"}}, string(rune('a'+n)), mergebot.StagingSplits, [][]int{{1}, {2}})
 	}
 	newer := seedSelectionEnding(t, r, []mergebot.Member{{Number: 10, Head: "head-10"}, {Number: 11, Head: "head-11"}}, "newer", mergebot.StagingSplits, [][]int{{10}, {11}})
-	seedSelectionEnding(t, r, r.group.Members[:1], r.group.BaseSHA, mergebot.StagingUnknown, nil)
+	seedFailedAlone(t, r, r.group.Members[0], r.group.BaseSHA)
 	if _, _, _, err := r.s.NextHalf(t.Context(), stagingRepo, nil); err != mergebot.ErrStagingHalfSelectionBudget {
 		t.Fatalf("retirements exceeded their per-step bound: %v", err)
 	}

@@ -201,5 +201,7 @@ type LandStore interface {
 	NextMainBuild(context.Context, string) (BuildEvent, bool, error)
 	DiscardStaging(context.Context, string, uuid.UUID, string) (bool, error)
 	RecordLandingDeparture(context.Context, StagingLeft) error
+	// LandingDepartures answers the head at which each member left the staging.
+	LandingDepartures(ctx context.Context, repo string, staging uuid.UUID) (map[int]string, error)
 	BindLandingTargetChecks(ctx context.Context, staging Staging, push int, checks map[int][]GroupTargetCheck, first bool) (bool, error)
 }

@@ -39,10 +39,10 @@ const groupMainFailureFrom = `from merge_bot_build_journal j
 		select last_layer->>'commit' as commit
 		from merge_bot_merges a cross join lateral (select a.layers->(-1) as last_layer) tail
 		where (a.repo,a.staging)=(s.repo,s.id)
-			and last_layer->>'number'=s.members->(-1)->>'number' and last_layer->>'head'=s.members->(-1)->>'head'
 			and ((a.confirmed_at is not null and s.discarded_at is null and s.landing_failure=''
-				and s.verdict in ('passed','lands') and ` + allStagingMembersConfirmed + `)
-				or (s.landing_failure<>'' and last_layer->>'tree'=s.tree and last_layer->>'commit'<>'' and last_layer->>'parent'<>''
+				and s.verdict in ('passed','lands') and ` + everyStagingMemberSettled + `)
+				or (last_layer->>'number'=s.members->(-1)->>'number' and last_layer->>'head'=s.members->(-1)->>'head'
+				and s.landing_failure<>'' and last_layer->>'tree'=s.tree and last_layer->>'commit'<>'' and last_layer->>'parent'<>''
 				and ` + outsideFailureAction + ` and ` + allFailureLayersObserved + `))
 		order by a.id desc limit 1
 	) landed`

@@ -1,0 +1,244 @@
+package mergebot_test
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+)
+
+// landingGit answers the bot's git check before each merge from the GitHub stand-in's main, and
+// records each check in the stand-in's calls so a test reads it in order with the merges.
+type landingGit struct {
+	mergebot.StagingBuilder
+	g         *landingGitHub
+	conflicts map[int][]string
+}
+
+func (b landingGit) Stage(ctx context.Context, req conflicts.StageRequest) (conflicts.StageAnswer, error) {
+	if req.Push {
+		return b.StagingBuilder.Stage(ctx, req)
+	}
+	numbers := make([]string, len(req.Members))
+	for i, m := range req.Members {
+		numbers[i] = fmt.Sprintf("#%d", m.Number)
+	}
+	b.g.mu.Lock()
+	b.g.record("git check %s on %s", strings.Join(numbers, ","), req.Base)
+	b.g.mu.Unlock()
+	for _, m := range req.Members {
+		if files, ok := b.conflicts[m.Number]; ok {
+			return conflicts.StageAnswer{Conflict: &conflicts.StageConflict{Number: m.Number, Files: files, FileCount: len(files)}}, nil
+		}
+	}
+	return b.StagingBuilder.Stage(ctx, req)
+}
+
+func withLandingGit(r *stagingRig, g *landingGitHub, conflicting map[int][]string) {
+	r.b.Builder = landingGit{StagingBuilder: r.builder, g: g, conflicts: conflicting}
+}
+
+func readsPulls(g *landingGitHub) {
+	g.onPullRead = func(number int) { g.record("read #%d", number) }
+}
+
+func callIndex(calls []string, call string, from int) int {
+	if i := slices.Index(calls[from:], call); i >= 0 {
+		return from + i
+	}
+	return -1
+}
+
+func requireLanded(t *testing.T, r *stagingRig, g *landingGitHub, want ...string) {
+	t.Helper()
+	if got := g.merges(); !slices.Equal(got, want) || !landed(t, r) || landingFailure(t, r) != "" {
+		t.Fatalf("merges = %v, want %v; staging = %+v failure = %q calls = %v logs = %s",
+			got, want, r.first(t), landingFailure(t, r), g.calls, r.logs.String())
+	}
+}
+
+func requireDeparture(t *testing.T, r *stagingRig, number int, reason, test string) {
+	t.Helper()
+	d, ok := departures(t, r, r.first(t).ID)[number]
+	if !ok || d.reason != reason || d.test != test {
+		t.Fatalf("#%d departure = %+v (%t); want %s naming %q", number, d, ok, reason, test)
+	}
+}
+
+func outsidePush(g *landingGitHub) string {
+	g.commitN++
+	sha := fmt.Sprintf("outside-%d", g.commitN)
+	g.commits[sha] = mergebot.Commit{Tree: "outside", Parents: []string{g.main}}
+	g.main = sha
+	return sha
+}
+
+func TestMergeBotLandsOnTheNewMain(t *testing.T) {
+	t.Parallel()
+	all := []string{"merge #1 head-1", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}
+	t.Run("main_moved_before_first_merge", func(t *testing.T) {
+		r, g := newLandingRig(t)
+		withLandingGit(r, g, nil)
+		g.pushMain()
+		moved := g.main
+		r.step(t)
+		requireLanded(t, r, g, all...)
+		if first := g.commits["squash-2-of-1"]; len(first.Parents) != 1 || first.Parents[0] != moved {
+			t.Fatalf("#1's squash = %+v; want it on the moved main %s", first, moved)
+		}
+		if i := callIndex(g.calls, "git check #1 on "+moved, 0); i < 0 || i > callIndex(g.calls, "merge #1 head-1", 0) {
+			t.Fatalf("calls = %v; want git to check #1 on the moved main before its merge", g.calls)
+		}
+	})
+	t.Run("main_moved_between_merges", func(t *testing.T) {
+		r, g := newLandingRig(t)
+		withLandingGit(r, g, nil)
+		var moved string
+		g.onMerge = func() {
+			if moved == "" {
+				moved = outsidePush(g)
+			}
+		}
+		r.step(t)
+		requireLanded(t, r, g, all...)
+		at := callIndex(g.calls, "merge #1 head-1", 0)
+		if check := callIndex(g.calls, "git check #2 on "+moved, at); check < 0 || check > callIndex(g.calls, "merge #2 head-2", at) {
+			t.Fatalf("calls = %v; want git to check #2 on the moved main %s before its merge", g.calls, moved)
+		}
+	})
+	t.Run("no_new_test_for_moved_main", func(t *testing.T) {
+		r, g := newLandingRig(t)
+		withLandingGit(r, g, nil)
+		pushes := len(r.builder.sent)
+		g.pushMain()
+		r.step(t)
+		g.onMerge = func() { g.onMerge = nil; outsidePush(g) }
+		r.step(t)
+		if stagings := r.all(t); len(stagings) != 1 || len(r.builder.sent) != pushes {
+			t.Fatalf("stagings = %d, pushes %d -> %d; want no new test because main moved", len(stagings), pushes, len(r.builder.sent))
+		}
+		requireLanded(t, r, g, all...)
+	})
+	t.Run("member_conflict_leaves_with_layers_above", func(t *testing.T) {
+		r, g := newLandingRig(t, 2, 3)
+		withLandingGit(r, g, map[int][]string{2: {"pkg/x.go"}})
+		r.step(t)
+		requireLanded(t, r, g, "merge #1 head-1", "merge #4 head-4")
+		requireDeparture(t, r, 2, mergebot.LeftConflict, "pkg/x.go")
+		requireDeparture(t, r, 3, mergebot.LeftLayerBelow, "#2")
+		if d := departures(t, r, r.first(t).ID); len(d) != 2 {
+			t.Fatalf("departures = %+v; want #2 and #3 alone", d)
+		}
+	})
+	t.Run("refused_member_leaves_with_layers_above", func(t *testing.T) {
+		r, g := newLandingRig(t, 2, 3)
+		withLandingGit(r, g, nil)
+		g.refuse[3] = "Approval withdrawn"
+		r.step(t)
+		requireLanded(t, r, g, "merge #1 head-1", "merge-async #3 head-3", "merge #4 head-4")
+		requireDeparture(t, r, 2, mergebot.LeftRefused, "Approval withdrawn")
+		requireDeparture(t, r, 3, mergebot.LeftLayerBelow, "#2")
+	})
+	t.Run("github_fault_read_then_retried", func(t *testing.T) {
+		r, g := newLandingRig(t)
+		withLandingGit(r, g, nil)
+		readsPulls(g)
+		g.fail[2] = true
+		staging := r.first(t).ID
+		r.step(t)
+		if got := g.merges(); !slices.Equal(got, all[:2]) {
+			t.Fatalf("merges = %v; want #1, then #2's call that ended in a fault, and nothing after it", got)
+		}
+		if i := callIndex(g.calls, "read #2", callIndex(g.calls, "merge #2 head-2", 0)); i < 0 {
+			t.Fatalf("calls = %v; want the bot to read whether #2 merged after the fault", g.calls)
+		}
+		r.step(t)
+		if got := g.merges(); len(got) != 2 {
+			t.Fatalf("merges = %v; want no new call before the wait", got)
+		}
+		back := func(seconds int) {
+			t.Helper()
+			if _, err := r.p.Exec(t.Context(), `update merge_bot_merges set intended_at=intended_at-make_interval(secs=>$3) where repo=$1 and staging=$2`, stagingRepo, staging, seconds); err != nil {
+				t.Fatal(err)
+			}
+		}
+		back(16)
+		g.fail[2] = true
+		r.step(t)
+		if got := g.merges(); !slices.Equal(got, []string{all[0], all[1], all[1]}) {
+			t.Fatalf("merges = %v; want #2 called again after the first wait", got)
+		}
+		back(16)
+		r.step(t)
+		if got := g.merges(); len(got) != 3 {
+			t.Fatalf("merges = %v; want the second wait to be longer than the first", got)
+		}
+		back(16)
+		r.step(t)
+		requireLanded(t, r, g, all[0], all[1], all[1], all[1], all[2], all[3])
+	})
+	t.Run("unknown_answer_settled_before_next_merge", func(t *testing.T) {
+		r, g := newLandingRig(t)
+		withLandingGit(r, g, nil)
+		readsPulls(g)
+		g.lose[2] = true
+		r.step(t)
+		requireLanded(t, r, g, all...)
+		lost := callIndex(g.calls, "merge #2 head-2", 0)
+		if read, next := callIndex(g.calls, "read #2", lost), callIndex(g.calls, "merge #3 head-3", 0); read < 0 || read > next {
+			t.Fatalf("calls = %v; want #2's merge read before #3's merge", g.calls)
+		}
+	})
+	t.Run("found_merged_at_tested_head", func(t *testing.T) {
+		r, g := newLandingRig(t)
+		withLandingGit(r, g, nil)
+		g.onMerge = func() {
+			g.onMerge = nil
+			outsidePush(g)
+			g.apply(2)
+		}
+		r.step(t)
+		requireLanded(t, r, g, all[0], all[2], all[3])
+		actions, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
+		if err != nil || len(actions) != 4 || actions[1].ConfirmedAt.IsZero() || actions[1].Layers[0].Commit != g.pulls[2].mergeCommit {
+			t.Fatalf("journal = %+v, %v; want #2's merge at its tested head confirmed as the bot's", actions, err)
+		}
+	})
+	t.Run("found_merged_at_other_head", func(t *testing.T) {
+		r, g := newLandingRig(t)
+		withLandingGit(r, g, nil)
+		g.onMerge = func() {
+			g.onMerge = nil
+			g.pulls[2].head = "pushed-before-the-merge"
+			g.apply(2)
+		}
+		r.step(t)
+		requireLanded(t, r, g, all[0], all[2], all[3])
+		requireDeparture(t, r, 2, mergebot.LeftNotReady, "#2 merged outside the landing, or at another head than head-2")
+		actions, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
+		if err != nil || slices.ContainsFunc(actions, func(a mergebot.MergeAction) bool { return a.Layers[0].Number == 2 && !a.ConfirmedAt.IsZero() }) {
+			t.Fatalf("journal = %+v, %v; want no merge of #2 counted as the bot's", actions, err)
+		}
+	})
+	t.Run("tree_difference_recorded", func(t *testing.T) {
+		r, g := newLandingRig(t)
+		withLandingGit(r, g, nil)
+		g.wrongTree = true
+		r.step(t)
+		requireLanded(t, r, g, all...)
+		if !strings.Contains(r.logs.String(), "tree=another-tree") || !strings.Contains(r.logs.String(), "tested_tree=tree") {
+			t.Fatalf("logs = %s; want the tree difference recorded", r.logs.String())
+		}
+		requireActualMainIntent(t, r, g, g.main)
+	})
+	t.Run("merges_follow_the_pass", func(t *testing.T) {
+		r, g := newLandingRig(t)
+		withLandingGit(r, g, nil)
+		r.step(t)
+		requireLanded(t, r, g, all...)
+	})
+}

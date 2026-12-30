@@ -21,6 +21,7 @@ type buildStagings struct {
 	left                 [][]StagingLeft
 	followers, discarded []string
 	failEnds             int
+	priorUnknown         int
 }
 
 type buildPushParent struct {
@@ -41,6 +42,10 @@ func (s *buildStagings) EndStaging(_ context.Context, _ string, _ uuid.UUID, _ i
 		s.discarded, s.followers = append(s.discarded, s.followers...), nil
 	}
 	return true, nil
+}
+
+func (s *buildStagings) StagingUnitHold(context.Context, string, []Member) (StagingHold, error) {
+	return StagingHold{Count: s.priorUnknown}, nil
 }
 
 func (s *buildStagings) EndUnknownStaging(_ context.Context, _ string, _ uuid.UUID, _ int, _ int64, reason, _ string, _ map[int]string) (bool, error) {

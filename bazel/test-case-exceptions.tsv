@@ -21172,9 +21172,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingThreeCancelsUseCooldownAtTheSameBase"]	300	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingTimedOutJobAloneKeepsItsNormalVerdict"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestStagingTimedOutJobAloneKeepsItsNormalVerdict"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingTypedStaleStackLeavesOnlyTheNamedMember"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestStagingTypedStaleStackLeavesOnlyTheNamedMember"]]
-//packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingUnknownUnitHoldAppliesInsideLargerCandidates"]	300	-
-//packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingUnknownUnitHoldSurvivesAnotherUnit"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestStagingUnknownUnitHoldSurvivesAnotherUnit"]]
-//packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingUnknownUnitHoldsTheBaseThenStopsAfterThree"]	300	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingUnknownUnitNeverInventsBlame"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestStagingUnknownUnitNeverInventsBlame"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingUnlistedRunGraceIsTheBotsInterval"]	300	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingUnreadableRunListingDoesNotInventAStartCancel"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestStagingUnreadableRunListingDoesNotInventAStartCancel"]]

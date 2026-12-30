@@ -85,6 +85,16 @@ func EligibleAfterStagingHolds(members []Member, base string, holds []StagingMem
 	return eligibleAfterStagingHolds(members, base, holds, true)
 }
 
+// StartsAfterStagingHolds reports whether members may start as one staging: no cooldown holds
+// them, and a unit that ended with no known cause at its heads starts only alone.
+func StartsAfterStagingHolds(members []Member, base string, holds []StagingMemberHold) bool {
+	if len(EligibleAfterStagingHolds(members, base, holds)) != len(members) {
+		return false
+	}
+	units := StagingUnits(members)
+	return len(units) == 1 || !slices.ContainsFunc(units, func(unit []Member) bool { return runsAlone(unit, holds) })
+}
+
 func eligibleAfterStagingHolds(members []Member, base string, holds []StagingMemberHold, cooldowns bool) []Member {
 	eligible, _ := splitByStagingHolds(members, base, holds, cooldowns)
 	return eligible

@@ -541,26 +541,52 @@ func stopLandingTx(ctx context.Context, tx pgx.Tx, repo string, staging uuid.UUI
 	return true, revokeStagingTx(ctx, tx, repo, staging, reason)
 }
 
+// RecordLandingDeparture records that a member left its landing. When it is the last member to
+// settle, the main build intent of the merges already confirmed is due.
 func (s *Store) RecordLandingDeparture(ctx context.Context, left mergebot.StagingLeft) error {
-	_, err := duty.ExecFenced(ctx, s.pool, `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test,log)
+	return inTx(ctx, s.beginFenced, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test,log)
 		select $1,$2,$3,$4,$5,$6,$7,$8,$9 where exists (select 1 from merge_bot_stagings where repo=$1 and id=$2 and ended_at is null)
-		on conflict do nothing`, left.Repo, left.Staging, left.Number, left.Head, left.IssueKey, left.Reason, left.Run, left.Test, left.Log)
-	return err
+		on conflict do nothing`, left.Repo, left.Staging, left.Number, left.Head, left.IssueKey, left.Reason, left.Run, left.Test, left.Log); err != nil {
+			return err
+		}
+		return appendLandingMainIntent(ctx, tx, left.Repo, left.Staging)
+	})
 }
 
-const allStagingMembersConfirmed = `not exists (select 1 from jsonb_array_elements(s.members) m
+func (s *Store) LandingDepartures(ctx context.Context, repo string, staging uuid.UUID) (map[int]string, error) {
+	rows, err := s.pool.Query(ctx, `select number,head from merge_bot_staging_left where repo=$1 and staging=$2`, repo, staging)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int]string{}
+	for rows.Next() {
+		var number int
+		var head string
+		if err := rows.Scan(&number, &head); err != nil {
+			return nil, err
+		}
+		out[number] = head
+	}
+	return out, rows.Err()
+}
+
+const everyStagingMemberSettled = `not exists (select 1 from jsonb_array_elements(s.members) m
 	where not exists (select 1 from merge_bot_merges a cross join lateral jsonb_array_elements(a.layers) l
 		where a.repo=s.repo and a.staging=s.id and a.confirmed_at is not null and l->>'commit'<>''
-		and (l->>'number')::integer=(m->>'number')::integer and l->>'head'=m->>'head'))`
+		and (l->>'number')::integer=(m->>'number')::integer and l->>'head'=m->>'head')
+	and not exists (select 1 from merge_bot_staging_left d
+		where (d.repo,d.staging)=(s.repo,s.id) and d.number=(m->>'number')::integer and d.head=m->>'head'))`
 
 const openSuccessfulLanding = `s.repo=$1 and s.id=$2 and s.ended_at is null and s.discarded_at is null and s.landing_failure=''
-	and s.verdict in ('passed','lands') and ` + allStagingMembersConfirmed
+	and s.verdict in ('passed','lands') and ` + everyStagingMemberSettled
 
 func (s *Store) FinishLanding(ctx context.Context, repo string, staging uuid.UUID) (bool, error) {
 	tag, err := duty.ExecFenced(ctx, s.pool, `update merge_bot_stagings s set ended_at=clock_timestamp() where `+openSuccessfulLanding+`
-		and (not (`+landBuildStaging+`) or exists (
+		and (not (`+landBuildStaging+`) or not exists (`+confirmedLandingMerge+`) or exists (
 			select 1 from merge_bot_build_journal i cross join `+confirmedLastLayer+`
-			where (i.repo,i.staging)=(s.repo,s.id) and `+boundMainBuildIntent+` and landed.tree=s.tree
+			where (i.repo,i.staging)=(s.repo,s.id) and `+boundMainBuildIntent+`
 		))`, repo, staging)
 	return tag.RowsAffected() == 1, err
 }
