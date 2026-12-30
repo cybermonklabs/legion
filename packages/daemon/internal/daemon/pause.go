@@ -140,6 +140,9 @@ func (p *projectPause) launchOwed(ctx context.Context, c supervise.Claim, pauseI
 		if err != nil {
 			return err
 		}
+		if held.Ended() {
+			return write(ctx)
+		}
 		stop := pauseStopClaimOf(c)
 		added, err := store.OwePauseLaunchTx(ctx, tx, held, stop, p.now().UTC())
 		if err != nil {
