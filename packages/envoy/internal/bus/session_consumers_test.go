@@ -187,7 +187,11 @@ func TestPublishNamesAFramePastTheMaxPayloadTooLarge(t *testing.T) {
 
 func sessionConsumersOnStream(t *testing.T) (*Client, *SessionConsumers) {
 	t.Helper()
-	uri := testnats.URL(t)
+	return sessionConsumersAt(t, testnats.URL(t))
+}
+
+func sessionConsumersAt(t *testing.T, uri string) (*Client, *SessionConsumers) {
+	t.Helper()
 	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)

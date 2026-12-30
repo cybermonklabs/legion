@@ -117,8 +117,7 @@ func neverServed(err error) bool {
 }
 
 type consumerSteps struct {
-	steps   []SessionConsumerStep
-	updated bool
+	steps []SessionConsumerStep
 }
 
 type consumerStepsKey struct{}
@@ -131,12 +130,6 @@ func withConsumerSteps(ctx context.Context) (context.Context, *consumerSteps) {
 func takeStep(ctx context.Context, step SessionConsumerStep) {
 	if taken, ok := ctx.Value(consumerStepsKey{}).(*consumerSteps); ok {
 		taken.steps = append(taken.steps, step)
-	}
-}
-
-func tookUpdate(ctx context.Context) {
-	if taken, ok := ctx.Value(consumerStepsKey{}).(*consumerSteps); ok {
-		taken.updated = true
 	}
 }
 
