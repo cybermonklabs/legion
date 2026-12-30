@@ -450,16 +450,6 @@ type timedEdit struct {
 	steps         []pmdoc.Step
 }
 
-func (e timedEdit) phaseAt(at time.Time) editPhase {
-	switch {
-	case at.Before(e.granted):
-		return beforeTheLock
-	case at.Before(e.granted.Add(e.hold)):
-		return underTheLock
-	}
-	return afterTheCommit
-}
-
 func (e timedEdit) bytes(kind string, phases ...editPhase) int {
 	total := 0
 	for _, work := range e.work {
