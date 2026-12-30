@@ -1,6 +1,7 @@
 //! Questions and notes by their numbers, because one of them can count for a hundred thousand units.
 
 use crate::message::{Answer, Question};
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hash, Hasher};
 use std::rc::Rc;
@@ -53,6 +54,23 @@ impl Hasher for Mix {
     }
 }
 
+thread_local! {
+    static STEPS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Notes that this thread looked something up, in a build that checks itself. A program that people use does not count.
+pub(crate) fn step() {
+    if cfg!(debug_assertions) {
+        STEPS.set(STEPS.get() + 1);
+    }
+}
+
+/// How many values, questions, answers and notes this thread looked up. That grows with the work of the engine whatever else
+/// the machine does, which a time does not. It stays 0 in a build that does not check itself.
+pub fn steps() -> u64 {
+    STEPS.get()
+}
+
 /// The number of a question in [`Facts`].
 pub type QuestionNo = u32;
 
@@ -83,6 +101,7 @@ impl<T: Hash + Eq> Numbers<T> {
 
     /// The number of this value.
     pub fn number(&mut self, value: T) -> u32 {
+        step();
         if let Some(number) = self.by_value.get(&value) {
             return *number;
         }
@@ -103,16 +122,19 @@ impl<T: Hash + Eq> Numbers<T> {
 
     /// The number of this value, where it has one.
     pub fn find(&self, value: &T) -> Option<u32> {
+        step();
         self.by_value.get(value).copied()
     }
 
     /// The value with this number.
     pub fn get(&self, number: u32) -> &T {
+        step();
         &self.all[number as usize]
     }
 
     /// The value with this number, to keep.
     pub fn share(&self, number: u32) -> Rc<T> {
+        step();
         self.all[number as usize].clone()
     }
 
