@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"slices"
 	"time"
@@ -110,6 +111,23 @@ func (s *server) authorizeStoredGoingPlan(w http.ResponseWriter, r *http.Request
 			s.writeHandlerError(w, r, err)
 			return false
 		case !bytes.Equal(before, row.Before) || !bytes.Equal(after, row.After):
+			writeError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
+			return false
+		}
+	}
+	keys := slices.Collect(maps.Keys(plan.Titles))
+	for _, row := range plan.Rows {
+		if row.Created != "" {
+			keys = append(keys, row.Created)
+		}
+	}
+	titles, err := reader.visibleTitles(r.Context(), keys)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
+	for _, key := range keys {
+		if _, visible := titles[key]; !visible {
 			writeError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
 			return false
 		}

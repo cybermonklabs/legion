@@ -177,9 +177,9 @@ func (b *planBackend) readableUndo(ctx context.Context, lines []goingplan.UndoLi
 }
 
 func goingRowWords(rows []goingplan.Row) ([]string, error) {
-	words := make([]string, 0, 2*len(rows))
+	words := make([]string, 0, 3*len(rows))
 	for _, row := range rows {
-		for _, written := range []json.RawMessage{row.Arguments, row.After} {
+		for _, written := range []json.RawMessage{row.Arguments, row.Before, row.After} {
 			if len(written) == 0 {
 				continue
 			}
