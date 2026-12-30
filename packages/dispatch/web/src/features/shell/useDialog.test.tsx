@@ -454,6 +454,33 @@ test("Tab wraps from a dialog's last stop the keyboard reaches, past a control w
   }
 });
 
+test("Tab and Shift+Tab from a pressed control out of the Tab order stay in the dialog", async () => {
+  const user = userEvent.setup();
+  const view = render(
+    <KeymapProvider>
+      <button type="button">Before the dialog</button>
+      <Dialog label="Rename" onClose={() => {}} open>
+        <button aria-disabled="true" tabIndex={-1} type="button">
+          Save
+        </button>
+      </Dialog>
+      <button type="button">Behind the dialog</button>
+    </KeymapProvider>
+  );
+  try {
+    const first = view.getByRole("button", { name: "First control of Rename" });
+    const save = view.getByRole("button", { name: "Save" });
+    for (const shift of [false, true]) {
+      await user.click(save);
+      expect(save).toHaveFocus();
+      await user.tab({ shift });
+      expect(first).toHaveFocus();
+    }
+  } finally {
+    view.unmount();
+  }
+});
+
 function ConfirmOverAControl({ onConfirm }: { onConfirm: () => void }): ReactNode {
   const [open, setOpen] = useState(false);
   const confirm = useRef<HTMLButtonElement>(null);
