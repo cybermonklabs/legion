@@ -8,12 +8,8 @@ import {
 
 import { resetReadObservation } from "../lib/read-observation";
 import { api, createApiClient } from "./client";
-import {
-  inboxQuery,
-  inboxThreadsQuery,
-  priorityHistoryQuery,
-  projectDocumentsQuery,
-} from "./queries";
+import { projectDocumentsQuery } from "./project-documents";
+import { inboxQuery, inboxThreadsQuery, priorityHistoryQuery } from "./queries";
 import { DispatchQueryClient } from "./query-client";
 import { refreshQueries, trackQueryFetches } from "./query-refresh";
 import { type ReadContext, readingAs } from "./read-purpose";
@@ -194,14 +190,17 @@ test("each page of a list and each of a history's requests names the purpose of 
   const client = page();
   answer = (url) => {
     const offset = Number(url.searchParams.get("offset"));
-    return Response.json({ items: rows(offset, offset === 0 ? 200 : 2), total: 201 });
+    const limit = Number(url.searchParams.get("limit"));
+    return Response.json({ items: rows(offset, offset === 0 ? 200 : 2), limit, offset, total: 201 });
   };
-  show(client, projectDocumentsQuery("CORE") as unknown as QueryObserverOptions);
+  const documents = new InfiniteQueryObserver(client, projectDocumentsQuery("CORE"));
+  stops.push(documents.subscribe(() => undefined));
   show(client, priorityHistoryQuery("p1") as unknown as QueryObserverOptions);
+  await advance(100);
+  await documents.fetchNextPage();
   await advance(3_000);
   const first = sent.length;
-  expect(first).toBeGreaterThanOrEqual(4);
-  expect(new Set(reads())).toEqual(new Set(["initial"]));
+  expect(reads()).toEqual(["initial", "initial", "initial", "interactive"]);
   refreshQueries(client);
   await advance(3_000);
   expect(sent.length).toBe(2 * first);
