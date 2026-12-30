@@ -24,6 +24,7 @@ CLUSTER_TEST_PARTS_SHAPES = [
     "prepare-seed-refusals",
     "prepare-seed",
     "prepare-seed-old-ids",
+    "prepare-seed-graphs-unread",
     "prepare-seed-stops",
     "prepare-seed-part-stops",
     "prepare-seed-fixture-stops",
