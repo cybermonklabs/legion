@@ -97,6 +97,7 @@ import { PageReadTogether, usePageReadsPending } from "./features/refs/reference
 import { AgentWorkspaceNavigation, useWorkspaceDocumentLinks } from "./features/refs/WorkspaceLink";
 import { useRecordRecents } from "./features/search/recents";
 import { SearchPalette } from "./features/search/SearchPalette";
+import { AppDialog } from "./features/shell/AppDialog";
 import { ErrorBoundary } from "./features/shell/ErrorBoundary";
 import { KeymapProvider } from "./features/shell/KeymapProvider";
 import {
@@ -121,7 +122,6 @@ import {
   INBOX_TIGHT_HEAD_QUERY,
   MD_VIEWPORT_QUERY,
   useCloseOnNavigation,
-  useDialog,
   useMediaQuery,
 } from "./features/shell/useDialog";
 import { useKeyboardFit } from "./features/shell/useKeyboardFit";
@@ -143,7 +143,6 @@ import { ROUTES } from "./route-data";
 import { ROUTE_COMPONENTS, routeAt } from "./route-table";
 import { pagePaperBg } from "./theme/classes";
 import {
-  backdrop50,
   badgeBlocking,
   borderDefault,
   borderStrong,
@@ -739,11 +738,6 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
   const statusCornerRef = useRef<HTMLDivElement>(null);
   useFootInset(statusCornerRef, true, "status");
   useFloatEdges(statusCornerRef);
-  const drawer = useDialog<HTMLElement>({
-    initialFocusRef: closeButtonRef,
-    onClose: () => setNavigationOpen(false),
-    open: navigationOpen && (isCompactViewport || issueFrame),
-  });
   const shellNavigation = useMemo<ShellNavigation | undefined>(
     () =>
       (issueFrame && !railFits) || inboxOnPhone
@@ -1059,26 +1053,18 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
           </header>
         ) : null}
         {(isCompactViewport || issueFrame) && navigationOpen ? (
-          <>
-            {}
-            <div
-              aria-hidden="true"
-              // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-              className={`fixed inset-0 z-50 ${backdrop50}`}
-              onClick={() => setNavigationOpen(false)}
-            />
-            {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
-            <aside
-              aria-label="Navigation"
-              aria-modal="true"
-              // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-              className={`fixed inset-y-0 left-0 z-50 flex w-80 max-w-[calc(100vw-2rem)] flex-col overflow-y-auto border-b p-5 shadow-2xl ${railBorder} ${railBg} ${railText}`}
-              ref={drawer.containerRef}
-              role="dialog"
-            >
-              {navigation}
-            </aside>
-          </>
+          <AppDialog
+            backdrop={50}
+            className={`flex flex-col ${railBorder} ${railBg} ${railText}`}
+            initialFocusRef={closeButtonRef}
+            label="Navigation"
+            onClose={() => setNavigationOpen(false)}
+            placement="left"
+            surface={false}
+            width="xs"
+          >
+            {navigation}
+          </AppDialog>
         ) : null}
         {iconRailShown ? (
           <ShellIconRail
