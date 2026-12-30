@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7486
 package outbox
 
 import (
@@ -14,7 +13,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -378,7 +376,7 @@ func (r *owedReader) owedBy(ctx context.Context, deps Deps, event *batchEvent) (
 
 func (r *owedReader) owesCopy(ctx context.Context, deps Deps, event *batchEvent, dest destination) (bool, error) {
 	if dest.forward != nil && dest.forward.heldState == heldStateUnresolved && event.holderDecides(dest) {
-		if errors.Is(dest.forward.err, bus.ErrRefused) {
+		if errors.Is(dest.forward.err, errSendRefused) {
 			return true, nil
 		}
 		return false, dest.forward.err
@@ -401,7 +399,7 @@ func (r *owedReader) owesCopy(ctx context.Context, deps Deps, event *batchEvent,
 		holder := ""
 		if role := intentRole(one.intent); role != "" {
 			resolution, err := r.holders.holder(ctx, role)
-			if err != nil && !errors.Is(err, bus.ErrRefused) {
+			if err != nil && !errors.Is(err, errSendRefused) {
 				unread = fmt.Errorf("resolve the holder of %s: %w", one.intent.Target, err)
 			}
 			holder = resolution.Holder
