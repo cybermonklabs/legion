@@ -124,8 +124,12 @@ func readTaskIssueEvent(ctx context.Context, read taskIssueEventReader, hint Iss
 	if err := json.Unmarshal(raw, &event); err != nil {
 		return dispatchEvent{}, false, fmt.Errorf("decode Dispatch event %d: %w", hint.Event, err)
 	}
-	if event.ID != hint.Event || event.Seq != hint.Revision || event.Type != hint.Kind || event.IssueKey != hint.Issue {
+	if event.ID != hint.Event || event.IssueKey != hint.Issue {
 		return dispatchEvent{}, false, fmt.Errorf("Dispatch event %d does not match the notification for %s at revision %d", hint.Event, hint.Issue, hint.Revision)
+	}
+	if event.Seq != hint.Revision || event.Type != hint.Kind {
+		return dispatchEvent{}, false, &DispatchEventNotStoredError{Issue: hint.Issue, Event: hint.Event,
+			Answer: fmt.Sprintf("%s at revision %d, not %s at revision %d", event.Type, event.Seq, hint.Kind, hint.Revision)}
 	}
 	return event, true, nil
 }
@@ -137,7 +141,7 @@ func ReadTaskIssueFact(ctx context.Context, read taskIssueEventReader, hint Issu
 		return nil, err
 	}
 	if !found {
-		return nil, fmt.Errorf("Dispatch event %d for %s at revision %d is unavailable", hint.Event, hint.Issue, hint.Revision)
+		return nil, &DispatchEventNotStoredError{Issue: hint.Issue, Event: hint.Event, Answer: "[]"}
 	}
 	return taskCloseFactOf(event)
 }
@@ -963,13 +967,17 @@ func ReadTaskClosedPeriod(ctx context.Context, read func(context.Context, string
 }
 
 func taskIssueHint(project string, message jetstream.Msg, outsideIssue func(string) bool) (IssueHint, bool, error) {
-	subject := intakeSubject(project, message.Subject())
+	return taskIssueHintOf(project, message.Subject(), message.Data(), outsideIssue)
+}
+
+func taskIssueHintOf(project, delivered string, data []byte, outsideIssue func(string) bool) (IssueHint, bool, error) {
+	subject := intakeSubject(project, delivered)
 	key, _, named := subjectforms.IssueEventKey(subject)
 	if !named || !projectIssueKey(key, project) && (outsideIssue == nil || !outsideIssue(key)) {
 		return IssueHint{}, false, nil
 	}
 	var envelope envoyEnvelope
-	if err := json.Unmarshal(message.Data(), &envelope); err != nil {
+	if err := json.Unmarshal(data, &envelope); err != nil {
 		return IssueHint{}, true, fmt.Errorf("read the Dispatch notification: %w", err)
 	}
 	if err := envelope.valid(); err != nil {
@@ -1042,13 +1050,16 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 		if ctx.Err() != nil {
 			return
 		}
-		if errors.Is(err, ErrDispatchEventNotStored) {
+		var notStored *DispatchEventNotStoredError
+		switch {
+		case errors.As(err, &notStored) && notStored.Issue == hint.Issue && notStored.Event == hint.Event:
 			logMessage(c.spec.Logger, slog.LevelWarn, DispatchEventNotStoredLine, message,
-				"event_id", DispatchEventID(hint.Event), "issue", hint.Issue, "seq", hint.Revision, "dispatch_answer", err.Error())
-		} else if err != nil {
-			logMessage(c.spec.Logger, slog.LevelWarn, "intake: the issue worker could not settle the notification", message,
-				"issue", hint.Issue, "revision", hint.Revision, "event", hint.Event, "error", err)
-			c.nakDispatchMessage(message, metadata, nakDelay(metadata.NumDelivered, c.spec))
+				"event_id", DispatchEventID(hint.Event), "issue", hint.Issue, "seq", hint.Revision, "dispatch_answer", notStored.Answer)
+		case err != nil:
+			decoded := decodedMessage{Source: "dispatch", EventID: DispatchEventID(hint.Event), IssueKey: hint.Issue, ClaimedSeq: hint.Revision}
+			if run.failed(ctx, message, metadata, decoded, nakOutcome(issueNotSettledLine, "intake: could not return a Dispatch notification to JetStream", err)) {
+				progress.settle(metadata, c.spec.Clock.Now())
+			}
 			return
 		}
 		if run.acknowledgeUnapplied(ctx, message, metadata, decodedMessage{Source: "dispatch", EventID: DispatchEventID(hint.Event)}) {
@@ -1061,16 +1072,22 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 	return true
 }
 
-// ErrDispatchEventNotStored marks a notification whose event Dispatch does not store at the revision the
-// notification names, although Dispatch has reached that revision: the issue worker drops it unapplied.
-var ErrDispatchEventNotStored = errors.New("the notification names an event that Dispatch does not store at its revision")
+const issueNotSettledLine = "intake: the issue worker could not settle the notification"
 
-func (c *Consumers) returnDispatchMessage(message jetstream.Msg, metadata *jetstream.MsgMetadata) {
-	c.nakDispatchMessage(message, metadata, c.spec.NakDelay)
+// DispatchEventNotStoredError says Dispatch stores no event of the id a notification names for its issue, or
+// stores it at another revision or of another type. The issue worker drops such a notification unapplied.
+type DispatchEventNotStoredError struct {
+	Issue  string
+	Event  int64
+	Answer string
 }
 
-func (c *Consumers) nakDispatchMessage(message jetstream.Msg, metadata *jetstream.MsgMetadata, delay time.Duration) {
-	if err := message.NakWithDelay(delay); err != nil {
+func (e *DispatchEventNotStoredError) Error() string {
+	return fmt.Sprintf("Dispatch does not store event %d of %s as its notification names it: %s", e.Event, e.Issue, e.Answer)
+}
+
+func (c *Consumers) returnDispatchMessage(message jetstream.Msg, metadata *jetstream.MsgMetadata) {
+	if err := message.NakWithDelay(c.spec.NakDelay); err != nil {
 		logMessage(c.spec.Logger, slog.LevelWarn, "intake: could not return a Dispatch notification to JetStream", message, "error", err)
 		return
 	}

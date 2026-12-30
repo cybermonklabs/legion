@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/subjectforms"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -120,6 +121,9 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 	if given.Consumer == g.handoffs {
 		return g.replayHandoff(ctx, replayed, given, caller)
 	}
+	if hint, ok := g.issueHint(given); ok {
+		return g.replayIssue(ctx, replayed, hint, caller)
+	}
 	decoded, err := g.decode(given)
 	if err != nil {
 		return g.failed(ctx, replayed, err)
@@ -161,6 +165,38 @@ func (g *GiveUps) decode(given record.IntakeFailure) (decodedMessage, error) {
 		}
 	}
 	return decodeDelivery(given.Subject, headers, given.Payload, g.spec.Project, g.spec.RankWatch)
+}
+
+func (g *GiveUps) issueHint(given record.IntakeFailure) (IssueHint, bool) {
+	privateDispatch := consumernames.DaemonConsumerName(g.spec.Project, consumernames.DaemonPrivateDispatch)
+	if g.spec.HandoffIssue == nil || given.Consumer != dispatchConsumerName(g.spec.Project) && given.Consumer != privateDispatch {
+		return IssueHint{}, false
+	}
+	hint, named, err := taskIssueHintOf(g.spec.Project, given.Subject, given.Payload, g.spec.OutsideIssue)
+	return hint, named && err == nil
+}
+
+func (g *GiveUps) replayIssue(ctx context.Context, replayed ReplayedGiveUp, hint IssueHint, caller string) ReplayedGiveUp {
+	settled := make(chan error, 1)
+	work, cancel := context.WithTimeout(ctx, g.spec.HandlerLimit)
+	defer cancel()
+	if !g.spec.HandoffIssue(work, hint, func(err error) { settled <- err }) {
+		return g.failed(ctx, replayed, fmt.Errorf("the issue worker took no more reads of %s; replay this give-up again", hint.Issue))
+	}
+	var err error
+	select {
+	case err = <-settled:
+	case <-work.Done():
+		return g.failed(ctx, replayed, fmt.Errorf("the issue worker did not settle %s within %s: %w", hint.Issue, g.spec.HandlerLimit, work.Err()))
+	}
+	var notStored *DispatchEventNotStoredError
+	switch {
+	case errors.As(err, &notStored) && notStored.Issue == hint.Issue && notStored.Event == hint.Event:
+		return g.closeAlone(ctx, replayed, record.IntakeNoFact, caller)
+	case err != nil:
+		return g.failed(ctx, replayed, err)
+	}
+	return g.closeAlone(ctx, replayed, record.IntakeApplied, caller)
 }
 
 func (g *GiveUps) replayHandoff(ctx context.Context, replayed ReplayedGiveUp, given record.IntakeFailure, caller string) ReplayedGiveUp {
