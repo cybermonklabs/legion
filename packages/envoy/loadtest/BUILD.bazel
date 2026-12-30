@@ -1097,6 +1097,7 @@ go_test(
         "slot_readings_test.go",
         "step_files_test.go",
         "stepprobe_test.go",
+        "stubembed_serve_test.go",
         "stubembed_test.go",
         "stubfilestore_cancel_test.go",
         "testmain_test.go",
@@ -2906,6 +2907,7 @@ go_test_part(
 )
 
 # gazelle:exclude attribution_pass_test.go
+# gazelle:exclude background_embedding_raise_test.go
 # gazelle:exclude background_held_test.go
 # gazelle:exclude background_phase_order_test.go
 # gazelle:exclude background_phase_setup_test.go
@@ -2915,6 +2917,7 @@ go_test_part(
 # gazelle:exclude background_test.go
 # gazelle:exclude background_workflow_test.go
 # gazelle:exclude cilane_read_test.go
+# gazelle:exclude embedding_queue_fixture_test.go
 # gazelle:exclude fleet_peers_test.go
 # gazelle:exclude locksampler_test.go
 # gazelle:exclude mix_credentials_mint_test.go
@@ -2927,6 +2930,7 @@ go_test(
     size = "medium",
     srcs = [
         "attribution_pass_test.go",
+        "background_embedding_raise_test.go",
         "background_held_test.go",
         "background_phase_order_test.go",
         "background_phase_setup_test.go",
@@ -2938,6 +2942,7 @@ go_test(
         "cilane_read_test.go",
         "copy_test_target_test.go",
         "credential_file_test.go",
+        "embedding_queue_fixture_test.go",
         "fleet_peers_test.go",
         "go_source_test.go",
         "isolated_database_test.go",
@@ -2948,6 +2953,7 @@ go_test(
         "opendocs_lists_test.go",
         "prheads_test.go",
         "replay_seed_creator_test.go",
+        "stubembed_serve_test.go",
         "testmain_test.go",
     ],
     data = ["//packages/envoy:go_tree"],
@@ -2971,6 +2977,9 @@ go_test(
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/embed",
+        "//packages/envoy/internal/dispatch/embedqueue",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/mergewindow/cancel",
@@ -3036,6 +3045,7 @@ go_test(
         "cluster_settings_test.go",
         "cluster_signin_test.go",
         "credential_file_test.go",
+        "embedding_queue_fixture_test.go",
         "fixture_json_test.go",
         "go_source_test.go",
         "guard_fixture_test.go",
@@ -3107,6 +3117,7 @@ go_test(
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/bootwork",
         "//packages/envoy/internal/dispatch/cipher",
+        "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/dispatch/embedqueue",
         "//packages/envoy/internal/dispatch/files",
@@ -3133,6 +3144,7 @@ go_test(
         "//packages/envoy/loadtest/signin",
         "//packages/envoy/testnatsstream",
         "@com_github_go_jose_go_jose_v4//:go-jose",
+        "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_nats_io_nats_go//:nats_go",
