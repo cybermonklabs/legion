@@ -1,5 +1,5 @@
 // Package nativeclient lets a Go program take part in Envoy as an agent's session does: it stays
-// present, holds roles, gets their mail over NATS and confirms it.
+// present, holds roles, gets their mail and the session's own over NATS and confirms it.
 //
 // # The parts
 //
@@ -14,6 +14,10 @@
 // copy. Nothing is stored here. After a restart the mailbox says what is unread, and the host's own record
 // says what it has handled. Only a role that the host has heard is lost waits for the host to ask for it
 // again.
+//
+// The session's own mail has one loop more, where Config.Mail asks for it. It says what the session follows,
+// takes each message from the text that comes live or from a page, and confirms with one number how far all is
+// handled. The host stores what the session has to know after a restart, and gives it back in Config.Mail.
 //
 // The library shows nothing, stores nothing for its host, and does not choose between the listener's path
 // and the native one.
@@ -37,19 +41,23 @@
 //     the number. It keeps a refusal for good too, and the same item gets the same answer when it comes
 //     again.
 //   - It returns from Give and from Tell at once. While it does not, the role gets nothing more, and hears
-//     no word either, and End and Close wait for it. While
+//     no word either, and Stop, End and Close wait for it. While
 //     Config.Presence does not return, no heartbeat goes out, and the session soon looks gone.
 //   - It forgets the number that answers gave it when it starts a new Session, which counts from 0.
 //   - It answers a gap that it has shown before with Handled.
 //   - It keeps the last word of each role itself. A Claim for a role that the session holds already brings
 //     no new one.
-//   - It gives End a deadline where its program has to be gone sooner than the session's own bound.
+//   - It gives Stop and End a deadline where its program has to be gone sooner than the session's own bound.
 //   - Once it hears WordLost or WordNotAllowed it shows no more of the role's mail, and answers NotNow for
 //     what it has not shown.
+//   - For the session's own mail it stores each SessionNews in one write, and hands on every change that it
+//     stored before that write before it answers it. A message that it knows it answers as it did before, also
+//     where it comes under another number. It signs in anew once it hears WordRightsWanted. It calls Stop where
+//     its program ends and the session goes on later, and End only where the session is over for good.
 //   - It names the native path for an agent only in a build whose library carries both parts of session
 //     mail. The second part is the mail of a replaced session, a project that is taken away, CI events that
 //     come as references, and the move. For a role's agent the library has to carry role mail as well. This
-//     package carries role mail, and neither part of session mail yet.
+//     package carries role mail and the first part of session mail, and not the second.
 //
 // The package's Bazel target names each package that may import it. A program enters that list only with a
 // build that carries the commit it is made from (buildversion.commit), since operators find a program by

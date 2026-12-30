@@ -25,7 +25,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - The secrets broker (`cmd/cipherd`) is a product of its own; `agent-secrets` (`cmd/cipher`) is its client.
 
-- The native client (`nativeclient`) is a library: a Go program that contains it takes part in Envoy as an agent's session does, holds roles and gets their mail.
+- The native client (`nativeclient`) is a library: a Go program that contains it takes part in Envoy as an agent's session does, holds roles and gets their mail and the session's own.
   Its fault runs are a file of `packages/contracts` (`fixtures/envoy-native/role-mail-runs.json`), so a library in another language can be held to the same rules.
   It reaches the role service and the read service by requests of the contracts in `listenerwire/native`, and imports no code of a server.
   To its host it is one interface, `Host`: the library says what came and what became of a role, and the host alone shows, records and decides.
@@ -814,6 +814,18 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The host keeps no name of the list that an end could use, so the end of a session names the newest list that an answer has named in this program.
   It waits for a sign-in that is out, since the answer can bring another name, and never sends that sign-in again: a repeat would give the ended session a list.
   Only a heartbeat that confirms the host's saved number and write advances the evidence times, since fan-out may not yet have read a newly stored list.
+
+- The loop of a session's own mail (`mailloop.go`) carries out what those rules say is due, and decides nothing itself.
+  One goroutine owns the rules' state: each answer, live text, heartbeat and word of the host is posted to it, so no two of them change that state at once.
+  A second one makes the calls of the host for this mail (`mailhost.go`), so a host that is slow or does not return holds up no read, no receipt, no heartbeat and no role.
+  It looks once more before it gives an item: new rights and the end of the session stop a give that was decided before them, or the host would get mail that the session may not see any more.
+  An answer of the host counts at the moment at which it is given, inside the call or later, and the number that it gets back is counted in that same step.
+  A `Save` is asked for one at a time and holds back no mail, except where the rules wait for the mark of a lost list or for a topic that is told as restored.
+  The rules number their calls and the wire does not: each request has a random id, since two calls of one session answer below one prefix and an earlier program's answers can still arrive there.
+  A live text whose headers are damaged is never refused: its number leads to a read, which brings the whole message.
+  New rights cut the connection off in the step that publishes them, and what arrived over it afterwards counts for nothing.
+  An end has two parts with a time for each: first the open items, their receipts and a sign-in that is out, then the ends of the presence and of the list side by side, so a host that never answers cannot cost the session its goodbye.
+  What the operator reads (`MailStatus`, and the log's word that the mail stands still, in `mailwatch.go`) is worked out beside the rules, and no rule reads it.
 
 - `attributiontext` owns the public pull-request attribution inputs that Dispatch reads.
   The webhook normalizer and that package use one parser, `internal/prtext`, which imports the standard library alone so intake links no Dispatch implementation.

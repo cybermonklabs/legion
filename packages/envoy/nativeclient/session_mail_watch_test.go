@@ -1,0 +1,330 @@
+package nativeclient_test
+
+import (
+	"maps"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/nativeclient"
+)
+
+func (r *mailRig) isStill(since, by time.Time, waitsFor string) {
+	r.t.Helper()
+	still := r.host.hears(nativeclient.WordMailStill)
+	if len(still) != 1 || !still[0].Since.Equal(since) || still[0].At.Before(since.Add(2*time.Minute)) || still[0].At.After(by) {
+		r.t.Errorf("the host hears that the mail stands still: %+v, want it once, two minutes after %s", still, since)
+	}
+	lines := 0
+	for _, line := range append(append(r.logs.lines("ERROR"), r.logs.lines("WARN")...), r.logs.lines("INFO")...) {
+		if strings.Contains(line, "the session's mail stands still") {
+			lines++
+			if !strings.Contains(line, `"waits_for":"`+waitsFor+`"`) {
+				r.t.Errorf("the log says %s, want that it waits for %s", line, waitsFor)
+			}
+		}
+	}
+	if lines != 1 {
+		r.t.Errorf("%d lines of the log say that the mail stands still, want one", lines)
+	}
+}
+
+func (r *mailRig) hasMoved(from time.Time) {
+	r.t.Helper()
+	if moves := r.host.hears(nativeclient.WordMailMoves); len(moves) != 1 || moves[0].At.Before(from) || moves[0].At.After(from.Add(40*time.Second)) {
+		r.t.Errorf("the host hears that the mail moves: %+v, want it once, soon after %s", moves, from)
+	}
+}
+
+func (r *mailRig) changesConnections(every, all time.Duration) {
+	for begun := time.Now(); time.Since(begun) < all; {
+		after(every)
+		r.breaks()
+	}
+}
+
+func TestSessionMail_HB7_MailThatStandsStillIsToldOverConnections(t *testing.T) {
+	t.Parallel()
+	playsMail(t, "the host puts the first message off", func(t *testing.T, r *mailRig) {
+		r.host.answersWith(func(*mailItem) *nativeclient.Answer { return &nativeclient.NotNow })
+		r.signedIn(topicOne)
+		r.svc.stores("one")
+		after(time.Second)
+		since := r.host.nth(1).At
+		r.changesConnections(50*time.Second, 4*time.Minute)
+		r.isStill(since, since.Add(2*time.Minute+time.Second), "the host")
+		if n := len(r.host.hears(nativeclient.WordMailMoves)); n != 0 {
+			t.Errorf("the host hears %d times that the mail moves, and it still puts the message off", n)
+		}
+		from := time.Now()
+		r.host.answersWith(handlesMail)
+		after(time.Minute)
+		r.hasMoved(from)
+		r.svc.placeIs(1)
+	})
+	playsMail(t, "no read is answered", func(t *testing.T, r *mailRig) {
+		r.svc.treats(func(q mailRequest, _ int) *mailTreatment {
+			return &mailTreatment{loseAnswer: q.Verb == native.SessionCallVerbMail}
+		})
+		r.hasList(topicOne)
+		since := time.Now()
+		r.start()
+		r.changesConnections(50*time.Second, 4*time.Minute)
+		r.isStill(since, since.Add(2*time.Minute+time.Second), "an answer to mail")
+		from := time.Now()
+		r.svc.treats(nil)
+		after(time.Minute)
+		r.hasMoved(from)
+	})
+	playsMail(t, "each read is told to wait", func(t *testing.T, r *mailRig) {
+		r.svc.treats(func(q mailRequest, _ int) *mailTreatment {
+			if q.Verb == native.SessionCallVerbMail {
+				return &mailTreatment{answer: tryAgain(20 * time.Second)}
+			}
+			return nil
+		})
+		r.hasList(topicOne)
+		since := time.Now()
+		r.start()
+		after(2 * time.Hour)
+		r.isStill(since, since.Add(2*time.Minute+time.Second), "a pause that the service named for mail")
+		from := time.Now()
+		r.svc.treats(nil)
+		after(time.Minute)
+		r.hasMoved(from)
+	})
+	playsMail(t, "each read after the first page is told to wait", func(t *testing.T, r *mailRig) {
+		r.signedIn(topicOne)
+		r.svc.treats(func(q mailRequest, _ int) *mailTreatment {
+			if q.Verb == native.SessionCallVerbMail {
+				return &mailTreatment{answer: tryAgain(10 * time.Second)}
+			}
+			return nil
+		})
+		reads := len(r.svc.sent(native.SessionCallVerbMail))
+		r.svc.with(func() { r.svc.liveDead = true })
+		r.svc.stores("one")
+		r.svc.with(func() { r.svc.liveDead = false })
+		r.svc.stores("two")
+		after(4 * time.Minute)
+		since := r.svc.sent(native.SessionCallVerbMail)[reads].At
+		if still := r.host.hears(nativeclient.WordMailStill); len(still) != 1 || !still[0].Since.Equal(since) {
+			t.Errorf("the host hears %+v, want once that the mail stands still since %s", still, since)
+		}
+		from := time.Now()
+		r.svc.treats(nil)
+		after(time.Minute)
+		r.hasMoved(from)
+		r.host.got("one", "two")
+	})
+	playsMail(t, "no list is answered", func(t *testing.T, r *mailRig) {
+		r.svc.treats(func(q mailRequest, _ int) *mailTreatment {
+			return &mailTreatment{loseRequest: q.Verb == native.SessionCallVerbList}
+		})
+		r.hasList(topicOne)
+		since := time.Now()
+		r.start()
+		after(4 * time.Minute)
+		r.isStill(since, since.Add(2*time.Minute+time.Second), "an answer to list")
+		from := time.Now()
+		r.svc.treats(nil)
+		after(time.Minute)
+		r.hasMoved(from)
+	})
+	playsMail(t, "no connection stands", func(t *testing.T, r *mailRig) {
+		r.signedIn(topicOne)
+		since := time.Now()
+		r.svc.roles.lose(errClosed)
+		after(4 * time.Minute)
+		r.isStill(since, since.Add(2*time.Minute+time.Second), "a connection")
+		from := time.Now()
+		r.svc.roles.with(func() { r.svc.roles.refuse = nil })
+		after(time.Minute)
+		r.hasMoved(from)
+	})
+	playsMail(t, "no receipt is answered", func(t *testing.T, r *mailRig) {
+		r.signedIn(topicOne)
+		r.svc.treats(func(q mailRequest, _ int) *mailTreatment {
+			return &mailTreatment{loseAnswer: q.Verb == native.SessionCallVerbReceipt}
+		})
+		r.svc.stores("one")
+		after(time.Second)
+		since := r.svc.last(native.SessionCallVerbReceipt).At
+		after(4 * time.Minute)
+		r.isStill(since, since.Add(2*time.Minute+time.Second), "an answer to receipt")
+		from := time.Now()
+		r.svc.treats(nil)
+		after(time.Minute)
+		r.hasMoved(from)
+	})
+	playsMail(t, "the rights go and come back meanwhile", func(t *testing.T, r *mailRig) {
+		r.svc.treats(func(q mailRequest, _ int) *mailTreatment {
+			return &mailTreatment{loseAnswer: q.Verb == native.SessionCallVerbMail}
+		})
+		r.hasList(topicOne)
+		since := time.Now()
+		r.start()
+		after(3 * time.Minute)
+		full := r.config.Rights
+		r.SetRights(nativeclient.Rights{})
+		after(5 * time.Minute)
+		r.SetRights(full)
+		after(time.Minute)
+		r.isStill(since, since.Add(2*time.Minute+time.Second), "an answer to mail")
+		if moves := r.host.hears(nativeclient.WordMailMoves); len(moves) != 0 {
+			t.Errorf("the host hears that the mail moves, %+v, and no read has an answer", moves)
+		}
+		from := time.Now()
+		r.svc.treats(nil)
+		after(time.Minute)
+		r.hasMoved(from)
+	})
+	playsMail(t, "the agent works for an hour", func(t *testing.T, r *mailRig) {
+		r.host.answersWith(nil)
+		r.signedIn(topicOne)
+		for _, text := range []string{"one", "two", "three"} {
+			r.svc.stores(text)
+		}
+		after(time.Hour)
+		if n := len(r.host.hears(nativeclient.WordMailStill)); n != 0 {
+			t.Errorf("the host hears %d times that the mail stands still, and it has the messages itself", n)
+		}
+		r.wantReach(1, 0)
+		if since := r.mailbox().OldestOpenSince; !since.Equal(r.host.nth(1).At) {
+			t.Errorf("the oldest open item is from %s, want %s", since, r.host.nth(1).At)
+		}
+	})
+}
+
+func TestSessionMail_HB2_AnUnknownMailPart(t *testing.T) {
+	t.Parallel()
+	playsMail(t, "for an hour", func(t *testing.T, r *mailRig) {
+		r.signedIn(topicOne)
+		r.svc.with(func() { r.svc.unknown = 10 * time.Second })
+		after(90 * time.Second)
+		beats := r.svc.sent(native.HeartbeatVerb)
+		since := beats[1].At.Add(2 * lag)
+		after(time.Hour)
+		beats = r.svc.sent(native.HeartbeatVerb)
+		for i := range beats[2:] {
+			if d := beats[i+2].At.Sub(beats[i+1].At); d < 10*time.Second || d > 13*time.Second {
+				t.Fatalf("heartbeat %d goes %s after the one before, want the wait of 10 seconds that the service named", i+2, d)
+			}
+		}
+		r.isStill(since, since.Add(2*time.Minute+time.Second), "a heartbeat that says how the mail stands")
+		if heard := r.host.hears(nativeclient.WordStill, nativeclient.WordHeartbeatRefused); len(heard) != 0 {
+			t.Errorf("the host hears %+v of the presence, which stands", heard)
+		}
+		r.svc.stores("one")
+		after(time.Second)
+		r.host.got("one")
+		from := time.Now()
+		r.svc.with(func() { r.svc.unknown = 0 })
+		after(time.Minute)
+		r.hasMoved(from)
+	})
+}
+
+func TestSessionMail_HB9_AMailPartThatCannotBeRead(t *testing.T) {
+	t.Parallel()
+	playsMail(t, "a number is a text", func(t *testing.T, r *mailRig) {
+		spoil := func(q mailRequest, _ int) *mailTreatment {
+			if q.Verb != native.HeartbeatVerb {
+				return nil
+			}
+			return &mailTreatment{answer: func(q mailRequest) []byte {
+				raw := string(r.svc.serve(q, r.svc.conn.rights))
+				spoiled := strings.Replace(raw, `"list_seq":`, `"list_seq":"many","was":`, 1)
+				if spoiled == raw {
+					t.Errorf("the answer has no list_seq: %s", raw)
+				}
+				return []byte(spoiled)
+			}}
+		}
+		r.signedIn(topicOne)
+		r.svc.treats(spoil)
+		r.svc.with(func() { r.svc.liveDead = true })
+		r.svc.stores("one")
+		after(10 * time.Minute)
+		beats := r.svc.sent(native.HeartbeatVerb)
+		for i := range beats[1:] {
+			if d := beats[i+1].At.Sub(beats[i].At); d != 90*time.Second {
+				t.Errorf("heartbeat %d goes %s after the one before, want the regular 90 seconds", i+1, d)
+			}
+		}
+		if heard := r.host.hears(nativeclient.WordStill, nativeclient.WordHeartbeatRefused); len(heard) != 0 || len(r.svc.state().presence) != 1 {
+			t.Errorf("the host hears %+v of the presence, which stands: %v", heard, r.svc.state().presence)
+		}
+		r.host.got()
+		since := beats[1].At.Add(2 * lag)
+		r.isStill(since, since.Add(2*time.Minute+time.Second), "a heartbeat that says how the mail stands")
+		r.svc.treats(nil)
+		after(90 * time.Second)
+		r.host.got("one")
+	})
+}
+
+func TestSessionMail_HB8_HowTheMailArrives(t *testing.T) {
+	t.Parallel()
+	playsMail(t, "the live way is dead for ten minutes", func(t *testing.T, r *mailRig) {
+		r.signedIn(topicOne)
+		r.svc.with(func() { r.svc.liveDead = true })
+		var moved time.Time
+		for i := range 5 {
+			r.svc.stores(string(rune('a' + i)))
+			after(2 * time.Minute)
+			moved = r.mailbox().AnsweredMovedAt
+			if d := time.Since(moved); d > 2*time.Minute || r.mailbox().Answered != uint64(i+1) {
+				t.Errorf("message %d: the place %d moved %s ago", i+1, r.mailbox().Answered, d)
+			}
+		}
+		b := r.mailbox()
+		want := map[nativeclient.ReadReason]uint64{nativeclient.ReadFirstPage: 1, nativeclient.ReadHigherNumber: 5}
+		if b.CameByPage != 5 || b.CameLive != 0 || !maps.Equal(b.Reads, want) || b.Number != 5 || b.Reach != 5 || b.HandledAbove != 0 {
+			t.Errorf("the mailbox stands as %+v, want five by a page, none live and the reads %v", b, want)
+		}
+		r.svc.with(func() { r.svc.liveDead = false })
+		for i := range 3 {
+			r.svc.stores(string(rune('f' + i)))
+			after(time.Second)
+		}
+		if b := r.mailbox(); b.CameByPage != 5 || b.CameLive != 3 || !maps.Equal(b.Reads, want) || !b.AnsweredMovedAt.After(moved) {
+			t.Errorf("the mailbox stands as %+v, want three more live", b)
+		}
+		r.host.got("a", "b", "c", "d", "e", "f", "g", "h")
+	})
+	playsMail(t, "one message stays open", func(t *testing.T, r *mailRig) {
+		r.host.answersWith(func(g *mailItem) *nativeclient.Answer {
+			if g.Text == "a" {
+				return nil
+			}
+			return &nativeclient.Handled
+		})
+		r.signedIn(topicOne)
+		for i := range 4 {
+			r.svc.stores(string(rune('a' + i)))
+		}
+		after(time.Second)
+		if b := r.mailbox(); b.HandledAbove != 3 || b.Answered != 0 || b.Number != 4 {
+			t.Errorf("the mailbox stands as %+v, want three handled above the place 0", b)
+		}
+	})
+}
+
+func TestSessionMail_HB11_TheTimesOfTheStatus(t *testing.T) {
+	t.Parallel()
+	playsMail(t, "idle", func(t *testing.T, r *mailRig) {
+		r.signedIn(topicOne)
+		after(3 * time.Minute)
+		sent := r.svc.last(native.HeartbeatVerb).At
+		if s := r.MailStatus(); !s.ListConfirmedAt.Equal(sent) || !s.NothingMissingAt[mySession].Equal(sent) {
+			t.Errorf("the status is %+v, want both times at %s, when the last heartbeat went out", s, sent)
+		}
+		r.svc.stores("one")
+		after(90 * time.Second)
+		if q := r.svc.last(native.HeartbeatVerb); q.beat.Mail == nil || q.beat.Mail.MailboxID != "m1" || q.beat.Mail.AtHost[mySession] != 1 {
+			t.Errorf("the heartbeat says %+v of the mail, want that the host has the copy 1", q.beat.Mail)
+		}
+	})
+}

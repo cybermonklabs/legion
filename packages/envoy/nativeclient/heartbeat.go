@@ -31,19 +31,35 @@ func (u *unfit) Error() string {
 	return fmt.Sprintf("the presence's %s, of %d bytes, does not fit", u.field, u.bytes)
 }
 
-func (s *Session) heartbeat(end bool) (id string, body []byte, err error) {
+func (s *Session) heartbeat(end bool) (id string, body []byte, was mailBeat, err error) {
 	request := native.HeartbeatRequest{RequestID: newRequestID()}
 	if end {
 		request.End = s.cfg.ClientInstanceID
 	} else {
 		presence, bad := s.presence()
 		if bad != nil {
-			return "", nil, bad
+			return "", nil, mailBeat{}, bad
 		}
 		request.Presence = &presence
+		if s.mail != nil {
+			s.shows(&presence)
+			request.Mail, was = s.mail.beat()
+		}
 	}
 	body, err = native.EncodeHeartbeatRequest(request)
-	return request.RequestID, body, err
+	return request.RequestID, body, was, err
+}
+
+func (s *Session) shows(p *native.Presence) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lastShown = p
+}
+
+func (s *Session) shownPresence() *native.Presence {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastShown
 }
 
 func (s *Session) presence() (native.Presence, *unfit) {
@@ -190,11 +206,17 @@ func beaten(ctx context.Context, pending Pending, id string) (answer native.Hear
 }
 
 func (s *Session) beat(ctx context.Context, l *link, sent chan<- struct{}) {
-	tries := 0
+	tries, regular := 0, time.Time{}
 	for ctx.Err() == nil {
 		at := s.clock.Now()
+		if !at.Before(regular) {
+			regular = at.Add(s.times.Heartbeat)
+			if s.mail != nil {
+				s.mail.beatGoes()
+			}
+		}
 		var pending Pending
-		id, body, err := s.heartbeat(false)
+		id, body, was, err := s.heartbeat(false)
 		if err == nil {
 			pending, err = l.heartbeat(id, body, false)
 		}
@@ -247,7 +269,17 @@ func (s *Session) beat(ctx context.Context, l *link, sent chan<- struct{}) {
 		} else {
 			s.refused("", "")
 		}
-		_ = s.clock.Sleep(ctx, at.Add(s.times.Heartbeat).Sub(s.clock.Now()))
+		next := at.Add(s.times.Heartbeat)
+		if s.mail != nil && answer.Refusal == nil {
+			s.mail.beaten(l, at, was, answer.Mail)
+			if mail := answer.Mail; mail != nil && mail.State == native.HeartbeatMailStateUnknown {
+				again := s.clock.Now().Add(max(s.times.PauseLeast, namedWait(waitOf(mail.RetryAfterMs).wait, s.spread)))
+				if again.Before(next) {
+					next = again
+				}
+			}
+		}
+		_ = s.clock.Sleep(ctx, next.Sub(s.clock.Now()))
 	}
 	if sent != nil {
 		close(sent)
@@ -325,6 +357,12 @@ type goodbye struct {
 	open    <-chan struct{}
 }
 
+const endPauseLeast = 250 * time.Millisecond
+
+func endPause(share time.Duration) time.Duration {
+	return min(endPauseMost, max(endPauseLeast, share/2))
+}
+
 func (s *Session) farewell(ctx context.Context, d time.Duration) {
 	var tries sync.WaitGroup
 	defer tries.Wait()
@@ -346,7 +384,7 @@ func (s *Session) farewell(ctx context.Context, d time.Duration) {
 		if l != nil {
 			l.sayGoodbye(bound, &tries, answers)
 		}
-		next := s.clock.NewTimer(min(time.Second, d/2))
+		next := s.clock.NewTimer(endPause(d))
 		over := hearsGoodbye(bound, answers, next.C())
 		next.Stop()
 		if over {
@@ -375,7 +413,7 @@ func hearsGoodbye(bound context.Context, answers <-chan goodbye, again <-chan ti
 }
 
 func (l *link) sayGoodbye(ctx context.Context, tries *sync.WaitGroup, answers chan<- goodbye) {
-	id, body, err := l.s.heartbeat(true)
+	id, body, _, err := l.s.heartbeat(true)
 	if err != nil {
 		return
 	}
