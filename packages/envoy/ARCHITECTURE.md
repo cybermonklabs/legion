@@ -801,9 +801,17 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A list, its position and stay, its answer gap and its loss notices cross the host boundary in one durable save, so a restart cannot keep the replacement list while losing its warning.
   The host supplies the saved start of possible missing mail before mail opens; a later heartbeat cannot narrow a loss that is already open.
   The host marks a waiting follow whose topic it had before, and the library uses that mark up only in the save that tells the agent of the loss, so a topic lost with its list is told also where no saved list proves it.
-  All sessions share the numbers of a mailbox's stream, so a hole in them says nothing of a copy that can still come to light below the place.
-  The library keeps the last 256 places that it had finished itself and falls back to the greatest one below such a copy; after a restore that goes back further, the place is unknown until the next copy is finished, as at a first page.
   Where a receipt's answer and a page from the start cross, the lower place counts, since a restore may have set the service back: a message that comes twice is known by its id, and one below a place that no longer stands would never come.
+
+- What a session of `nativeclient` knows of its messages stands in one part (`messages.go`), and the place of a receipt, the numbers of the refusals, the number at the host and the forgetting are asked there alone.
+  Each fact on a message stands once, on its record: a number that a second list repeats stays behind there when only one of the two hears of a change.
+  A message can have several numbers in one mailbox, and its lowest and its highest answer different questions: the lowest holds the place until the message has ended, the highest says when its id may go.
+  Each number carries its mailbox, so a change of the mailbox changes no record, and what was known holds again when that mailbox comes back.
+  What a page or a live copy that was dropped has said counts too, since nobody else says it: such a message holds the place until a page has gone over its number whose read went out after that word, and until then one read from the start is owed.
+  A copy that comes late with a number at or below the answered place says nothing, because a message is forgotten only once that place has passed all its numbers.
+  A message that was refused, and a gap that was saved, are known while the program runs, so neither reaches the host again when the service is set back.
+  All sessions share the numbers of a mailbox's stream, so a hole in them says nothing of a copy that can still come to light below the place.
+  Of the messages that it has forgotten the part keeps the last 256 numbers and falls back to the greatest one below such a copy; after a restore that goes back further, the place is unknown until the next copy is finished, as at a first page.
 
 - Each call of a session of `nativeclient` about its topics changes one list that the service keeps for the session (`follows.go`, `follows_recovery.go`).
   The repeats of one list call are one call: the first answer that settles anything ends it, whichever of them it answers, and settles only what that one carried.

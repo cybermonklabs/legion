@@ -20,6 +20,7 @@ go_library(
         "mailbox.go",
         "mailcore.go",
         "mailjudge.go",
+        "messages.go",
         "nats.go",
         "reactions.go",
         "session.go",

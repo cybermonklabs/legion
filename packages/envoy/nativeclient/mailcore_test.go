@@ -892,3 +892,24 @@ func TestMailCore_RD4_OnlyTheMessageThatWasPutOffAndWhatStandsBehindItWait(t *te
 		})
 	}
 }
+
+func TestMailCore_EN4_OnANewConnectionAStopWaitsForAReceiptThatNamesOnlyAPlace(t *testing.T) {
+	t.Parallel()
+	w := signedCore(t)
+	w.hears(3)
+	w.page(pageOf(3))
+	w.reconnects("ours")
+	w.ends(false)
+	if !w.c.isBusy() {
+		t.Fatal("the stop does not wait, and the service has not answered place 3")
+	}
+	receipts := len(w.receipts)
+	w.page(pageOf(3))
+	if len(w.receipts) != receipts+1 || w.receipts[receipts].Places[me].Seq != 3 {
+		t.Fatalf("after the page the receipts %+v go, want one that names 3", w.receipts[receipts:])
+	}
+	w.confirmReceipt()
+	if w.c.isBusy() {
+		t.Fatal("the stop still waits, and the receipt is answered")
+	}
+}
