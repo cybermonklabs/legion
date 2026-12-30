@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -629,22 +630,37 @@ func TestPreviousUseReadsStatementsInsideExplainPrepareAndDo(t *testing.T) {
 	}
 }
 
+// TestWithoutTheReplayTheCheckRefusesEveryNewTableTriggerAndForeignKey runs check itself, the
+// release job's command without -replay, on a repository whose candidate adds a migration.
 func TestWithoutTheReplayTheCheckRefusesEveryNewTableTriggerAndForeignKey(t *testing.T) {
-	t.Parallel()
-	part, err := classifyMigration(probeTrigger + "\n" + probeChild + "\n" +
-		"create table public.probe_tree (id integer primary key, parent integer references public.probe_tree (id));")
-	if err != nil {
+	dir := t.TempDir()
+	run := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"}, args...)...)
+		cmd.Dir = dir
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %s: %v: %s", args[0], err, output)
+		}
+	}
+	run("init", "-q")
+	run("commit", "-q", "--allow-empty", "-m", "previous")
+	path := filepath.Join(dir, daemon, "internal", "store", "migrations", "20990101000000_probe.up.sql")
+	sql := probeTrigger + "\n" + probeChild + "\n" +
+		"create table public.probe_tree (id integer primary key, parent integer references public.probe_tree (id));\n"
+	if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(path, []byte(sql), 0o644)); err != nil {
 		t.Fatal(err)
 	}
-	part.path = "candidate.up.sql"
-	refusals := errors.Join(replayRefusals(catalogOf([]migration{part}))...)
+	run("add", ".")
+	run("commit", "-q", "-m", "candidate")
+	t.Chdir(dir)
+	refusals := check(io.Discard, "HEAD~1", "HEAD", false)
 	for _, want := range []string{
 		"trigger probe_block on public.probe: requires PostgreSQL replay",
 		"public.probe_child adds a FOREIGN KEY referencing public.claims: requires PostgreSQL replay",
 		"public.probe_tree adds a FOREIGN KEY referencing public.probe_tree: requires PostgreSQL replay",
 	} {
 		if refusals == nil || !strings.Contains(refusals.Error(), want) {
-			t.Errorf("refusals without the replay = %v, want one with %q", refusals, want)
+			t.Errorf("check without the replay = %v, want a refusal with %q", refusals, want)
 		}
 	}
 }
@@ -868,6 +884,26 @@ create table public.claims (token integer primary key, middle integer references
 			candidate: probeChild, refusal: []string{"claims_rekey(), which assigns NEW.token"}},
 		{name: "a BEFORE UPDATE trigger on the parent returns another row", previous: claimsUpdated("declare r record; begin r := new; return r; end"),
 			candidate: probeChild, refusal: []string{"claims_rekey(), which returns r, not NEW, OLD or NULL"}},
+		// A BEFORE UPDATE trigger that returns OLD writes OLD, so OLD's key counts as much as NEW's.
+		{name: "a BEFORE UPDATE trigger on the parent assigns OLD's key and returns OLD", previous: claimsUpdated("begin old.token := old.token + 100; return old; end"),
+			candidate: probeChild, older: []string{"update claims set mark = $1 where token = $2"},
+			refusal: []string{"BEFORE UPDATE trigger claims_rekey on public.claims runs claims_rekey(), which assigns OLD.token"}},
+		{name: "a BEFORE UPDATE trigger on the parent selects into OLD", previous: claimsUpdated("begin select new.* into old; return old; end"),
+			candidate: probeChild, refusal: []string{"claims_rekey(), which assigns OLD whole"}},
+		// PostgreSQL resolves a CALL's INOUT targets only when it runs the CALL.
+		{name: "a BEFORE UPDATE trigger on the parent passes the key to a procedure's INOUT argument",
+			previous: "create procedure public.rekey(inout k integer) language plpgsql as $$ begin k := k + 100; end $$;\n" +
+				claimsUpdated("begin call public.rekey(new.token); return new; end"),
+			candidate: probeChild, older: []string{"update claims set mark = $1 where token = $2"},
+			refusal: []string{"claims_rekey(), which runs a CALL, whose INOUT arguments the check cannot read"}},
+		// PostgreSQL recomputes a stored generated key on each update of the columns it reads.
+		{name: "a generated referenced key", previous: "create table public.claims (token integer generated always as (mark + 100) stored unique, mark integer);",
+			candidate: probeChild, older: []string{"update claims set mark = $1"},
+			refusal: []string{"public.claims.token is a generated column, which an older update of the columns it is computed from can change"}},
+		{name: "a generated key whose update cascades into the parent", previous: `create table public.issues (title text, key text generated always as (title || '-k') stored unique);
+create table public.claims (token integer primary key, issue text references public.issues (key) on delete cascade on update cascade);`,
+			candidate: probeChild, older: []string{"update issues set title = $1"},
+			refusal: []string{"public.issues.key is a generated column"}},
 		{name: "a BEFORE UPDATE trigger on the parent in another language", previous: claimsTable +
 			"create trigger claims_same before update on public.claims for each row execute function suppress_redundant_updates_trigger();",
 			candidate: probeChild, refusal: []string{"BEFORE UPDATE trigger claims_same on public.claims runs suppress_redundant_updates_trigger(), an internal function"}},
@@ -946,7 +982,12 @@ create table public.claims (token integer primary key, middle integer references
 			"create function public.fill_probe() returns void language plpgsql as $$ begin if pg_catalog.to_regclass('public.probe') is not null then insert into public.probe values (1); end if; end $$;",
 			candidate: probeTrigger, refusal: []string{"the previous release names public.probe at function fill_probe()"}},
 		{name: "a relation of the new table's name in another schema", previous: "create schema review_archive;\ncreate table review_archive.probe (id integer primary key);",
-			candidate: probeTrigger, refusal: []string{"the previous catalog's review_archive.probe shares the name probe"}},
+			candidate: probeTrigger, refusal: []string{"the previous catalog's table review_archive.probe shares the name probe"}},
+		// The new table's name also takes over an unqualified older nextval('probe') or 'x'::probe.
+		{name: "a sequence of the new table's name in another schema", previous: "create schema review_archive;\ncreate sequence review_archive.probe;",
+			candidate: probeTrigger, refusal: []string{"the previous catalog's sequence review_archive.probe shares the name probe"}},
+		{name: "a type of the new table's name in another schema", previous: "create schema review_archive;\ncreate domain review_archive.probe as integer;",
+			candidate: probeTrigger, refusal: []string{"the previous catalog's type review_archive.probe shares the name probe"}},
 		{name: "a self-referencing foreign key older SQL names", previous: claimsTable, candidate: selfReference,
 			older:   []string{"insert into public.probe values ($1, $2)"},
 			refusal: []string{"public.probe adds a FOREIGN KEY referencing public.probe", "the previous release names public.probe at store/older.go:4:20"}},
