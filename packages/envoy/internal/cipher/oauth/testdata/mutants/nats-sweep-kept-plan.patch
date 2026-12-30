@@ -6,11 +6,12 @@
 # must fail: TestASweepFindsTheRowsThatGoWithAnAccessTokenByTheirKey
 --- a/packages/envoy/internal/cipher/oauthstore/store.go
 +++ b/packages/envoy/internal/cipher/oauthstore/store.go
-@@ -93,7 +93,6 @@
- func (s *Store) deleteSpent(ctx context.Context, sql string, batch any) (int64, error) {
- 	var both pgx.Batch
- 	var deleted int64
--	both.Queue(sweepPlans)
- 	both.Queue(sql, batch).Exec(func(tag pgconn.CommandTag) error {
- 		deleted = tag.RowsAffected()
- 		return nil
+@@ -92,7 +92,7 @@
+ 
+ // sweepPlans has PostgreSQL plan a sweep's delete, and the deletes that a foreign key adds to it, for the tables as they are now.
+ // A plan that was kept while a table was nearly empty compares each row with the whole batch once the table is full.
+-const sweepPlans = `select set_config('plan_cache_mode', 'force_custom_plan', true)`
++const sweepPlans = `select set_config('plan_cache_mode', 'auto', true)`
+ 
+ // deleteSpent sends the setting and the delete together, in one transaction and one trip to the database.
+ func (s *Store) deleteSpent(ctx context.Context, sql string, batch int) (int64, error) {
