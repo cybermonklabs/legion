@@ -47,7 +47,8 @@ func (m *sessionRelays) answeredExpiry(sessionID, streamID string) func(sequence
 }
 
 // settledExpiry is answeredExpiry for a judgement of a stream whose first message is at first. What the listener took
-// elsewhere counts only once it has left the stream: until then it comes again where its acknowledgement was lost.
+// elsewhere counts only once it has left the stream: until then it comes again where its acknowledgement was lost. A
+// message that a relay here waits for now stays unsettled, also once that relay has ended.
 func (m *sessionRelays) settledExpiry(sessionID, streamID string, first uint64) func(sequence uint64) bool {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
@@ -64,11 +65,20 @@ func (m *sessionRelays) settledExpiry(sessionID, streamID string, first uint64) 
 			withheld, taken = append(withheld, slices.Clone(done.withheld)), append(taken, slices.Clone(done.taken))
 		}
 	}
+	var waiting []func(sequence uint64) bool
+	for record := range m.expiryRecordsLocked(sessionID, streamID) {
+		waiting = append(waiting, record.expiry.progress.Waiting())
+	}
 	return func(sequence uint64) bool {
-		key := session.ExpiryKey{StreamID: streamID, Sequence: sequence}
 		holds := func(done seqRanges) bool { return done.contains(sequence) }
-		return slices.ContainsFunc(answered, holds) ||
-			(slices.ContainsFunc(withheld, holds) || sequence < first && slices.ContainsFunc(taken, holds)) && !m.expiryWaits(sessionID, key)
+		if slices.ContainsFunc(answered, holds) {
+			return true
+		}
+		if !slices.ContainsFunc(withheld, holds) && (sequence >= first || !slices.ContainsFunc(taken, holds)) {
+			return false
+		}
+		return !slices.ContainsFunc(waiting, func(waits func(uint64) bool) bool { return waits(sequence) }) &&
+			!m.expiryWaits(sessionID, session.ExpiryKey{StreamID: streamID, Sequence: sequence})
 	}
 }
 

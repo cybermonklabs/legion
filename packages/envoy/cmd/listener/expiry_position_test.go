@@ -1129,6 +1129,42 @@ func TestAMessageShownInThePullThatWithheldItIsStillTold(t *testing.T) {
 	rig.requireLoss(t, "after the message that came again left the stream with no answer", expiryReturn{}, frame.seq)
 }
 
+func TestAShownMessageStaysUnsettledWhereItsRelayEndsDuringTheJudgement(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		settle func(rig *expiryRig, streamID string, sequence uint64)
+	}{
+		{"withheld before", func(rig *expiryRig, streamID string, sequence uint64) {
+			rig.relays.framesMu.Lock()
+			defer rig.relays.framesMu.Unlock()
+			for record := range rig.relays.expiryRecordsLocked(rig.sessionID, streamID) {
+				record.settledOn(streamID).all.add(sequence)
+				rig.relays.withheldLocked(record, streamID, sequence)
+			}
+		}},
+		{"taken for its role's lane before", func(rig *expiryRig, streamID string, sequence uint64) {
+			rig.relays.takenElsewhere(rig.sessionID, streamID, sequence)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig, standIn, frame := newReceivedRig(t)
+			streamID := rig.streamID(t)
+			row.settle(rig, streamID, frame.seq)
+			settled := rig.relays.settledExpiry(rig.sessionID, streamID, frame.seq+1)
+			if settled(frame.seq) {
+				t.Fatalf("UNKNOWN: the message at %d counts as settled while its relay waits for the answer", frame.seq)
+			}
+			standIn.close()
+			rig.endRelay(t)
+			if settled(frame.seq) {
+				t.Fatalf("the relay ended during the judgement, and the message at %d, which the session was shown and never answered, counts as settled", frame.seq)
+			}
+		})
+	}
+}
+
 func TestAMessageThatAnotherListenerShowedAfterItWasWithheldIsTold(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

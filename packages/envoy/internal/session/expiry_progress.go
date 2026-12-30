@@ -1,6 +1,7 @@
 package session
 
 import (
+	"maps"
 	"math"
 	"time"
 
@@ -108,6 +109,15 @@ func (p *ExpiryProgress) Lose(first uint64) {
 func (p *ExpiryProgress) Waits(sequence uint64) bool {
 	_, waits := p.unanswered[sequence]
 	return waits
+}
+
+// Waiting is Waits as it stands now: what the relay takes or sees answered later does not change it.
+func (p *ExpiryProgress) Waiting() func(sequence uint64) bool {
+	unanswered := maps.Clone(p.unanswered)
+	return func(sequence uint64) bool {
+		_, waits := unanswered[sequence]
+		return waits
+	}
 }
 
 // Unanswered is each message that waits for its answer and was stored at old or before.
