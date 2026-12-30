@@ -308,24 +308,18 @@ func TestEveryReaderTakesTheInstalledParentsListenerRecordForAnUnscopedCheckBefo
 	}
 }
 
-// TestAResultsReadsWholeReadAtAnInstalledParentsHeadIsAnsweredFromTheFork: before the CI serving
-// switch, a results read at an installed parent's pull request whose head is the fork's commit
-// (head_repo the fork, read_via null) asks a whole read of the parent's row when GitHub lists a suite
-// of the fork's that the fork's listener record lacks (ciListsUnheldSuite). The CI reconcile answers
-// it from the fork, the head's commit repository, as main's worker did when it kept that row under
-// the fork: it lists the fork's check runs and check suites at the head and asks the parent's
-// repository nothing there, writes the fork's record whole with the run it lacked, marks the issue
-// owed and clears the request under the row's key, the parent's. The settle after it answers the
-// fork's check from the fork's run, and the parent's check from the parent's record, which
-// disagrees.
-//
-// Controls: the settle before the request does not answer the fork's check yes, the results read
-// lists the fork's check runs in one page, and it asks the whole read under the parent's row.
-//
-// Mutant: the reconcile takes the repository of a whole read from read_via alone, so it lists the
-// parent at the head and the fork's record never holds run 902 (M-WholeReadViaReadViaAlone).
-func TestAResultsReadsWholeReadAtAnInstalledParentsHeadIsAnsweredFromTheFork(t *testing.T) {
+func TestAResultsReadRepairsTheForkRecordOnlyForItsLegacyReadThrough(t *testing.T) {
 	t.Parallel()
+	for _, throughFork := range []bool{false, true} {
+		t.Run(fmt.Sprintf("fork_read_through_%t", throughFork), func(t *testing.T) {
+			t.Parallel()
+			testPreSwitchWholeRead(t, throughFork)
+		})
+	}
+}
+
+func testPreSwitchWholeRead(t *testing.T, throughFork bool) {
+	t.Helper()
 	atHead := func(run map[string]any) map[string]any {
 		run["head_sha"], run["started_at"] = apitest.EachHeadH1, apitest.CiRunStartedAt
 		return run
@@ -335,6 +329,11 @@ func TestAResultsReadsWholeReadAtAnInstalledParentsHeadIsAnsweredFromTheFork(t *
 		matrixParent: {atHead(apitest.CompletedRun(901, apitest.CheckStatesJob, "failure"))},
 	})
 	r.seedParentHead(t, matrixShapes[0], matrixHolders[0])
+	if throughFork {
+		r.Exec(t, `update pull_request_heads set pull_request_id = 4242,
+				ci_fork_repair = jsonb_build_object('repo', lower($2), 'sha', head_sha, 'pull_id', 4242, 'only_fork', true)
+			where repo = $1 and number = 70`, matrixParent, matrixFork)
+	}
 	r.Exec(t, `update pull_request_heads set event_at = now() - interval '1 hour' where repo = $1 and number = 70`, matrixParent)
 	r.Listener.Webhook("acme", "widgets", 70, apitest.EachHeadH1, "acme-lint", 903, "completed", "success", apitest.CiRunCompletedAt)
 	r.Listener.Webhook("acme-upstream", "widgets", 70, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "completed", "failure", apitest.CiRunCompletedAt)
@@ -345,6 +344,12 @@ func TestAResultsReadsWholeReadAtAnInstalledParentsHeadIsAnsweredFromTheFork(t *
 	_, routed := preSwitchRouteRead(t, r, github)
 	if listings := githubRequestsTo(routed, "/repos/"+matrixFork+"/commits/"+apitest.EachHeadH1+"/check-runs"); listings != 1 {
 		t.Fatalf("control: the results read listed the fork's check runs in %d requests, want one page", listings)
+	}
+	if !throughFork {
+		if asked := apitest.CiReadWholeSHA(t, r.Database, matrixParent, 70); asked != "" {
+			t.Fatalf("the parent webhook row asks a whole read at %q from a gap in the fork's record", asked)
+		}
+		return
 	}
 	if asked := apitest.CiReadWholeSHA(t, r.Database, matrixParent, 70); asked != apitest.EachHeadH1 {
 		t.Fatalf("control: after the results read %s#70 asks a whole read at %q, want %s: GitHub lists the fork's suite 902, which the fork's record lacks",
