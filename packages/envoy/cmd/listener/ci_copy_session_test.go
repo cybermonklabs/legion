@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -104,6 +105,156 @@ func TestSessionRelaysCICopyReferenceWithoutChangingItsResumeStream(t *testing.T
 				rig.noneThroughMarker(t, client, follower)
 			}
 			rig.noneThroughMarker(t, other, wildcard)
+		})
+	}
+}
+
+const (
+	ciLaneTopic    = "notifications.github.acme.widgets.ci.>"
+	ciCopyTopic    = "notifications.github.acme.widgets.ci.workflow_job.completed"
+	ciReceiptTopic = "notifications.github.acme.widgets.ci.receipt"
+	ciCopyBody     = `{"action":"completed","repository":{"full_name":"acme/widgets"},"workflow_job":{"id":51,"head_sha":"abcdef1234567890abcdef1234567890abcdef12","run_attempt":1}}`
+)
+
+var ciFollows = []struct {
+	name    string
+	topics  []string
+	receipt bool
+}{
+	{"the whole lane", []string{ciLaneTopic}, true},
+	{"the copy's subject and the receipt's", []string{ciCopyTopic, ciReceiptTopic}, true},
+	{"the copy's subject", []string{ciCopyTopic}, false},
+	{"each action of the event", []string{"notifications.github.acme.widgets.ci.workflow_job.*"}, false},
+	{"all of the event", []string{"notifications.github.acme.widgets.ci.workflow_job.>"}, false},
+	{"the action of each event", []string{"notifications.github.acme.widgets.ci.*.completed"}, false},
+	{"each action of each event", []string{"notifications.github.acme.widgets.ci.*.*"}, false},
+}
+
+func ciDelivery(t *testing.T, delivery string) (contracts.Envelope, contracts.GithubEnvelopeInput) {
+	t.Helper()
+	input := contracts.GithubEnvelopeInput{Event: "workflow_job", Delivery: delivery, EventID: "copy-" + delivery, TraceID: "trace"}
+	if err := json.Unmarshal([]byte(ciCopyBody), &input.Body); err != nil {
+		t.Fatal(err)
+	}
+	copied, ok := contracts.GithubCICopy(input, []byte(ciCopyBody))
+	if !ok {
+		t.Fatal("the fixture's delivery has no CI copy")
+	}
+	return copied, input
+}
+
+func ciReceipt(t *testing.T, input contracts.GithubEnvelopeInput, sequence uint64, epoch int64) contracts.Envelope {
+	t.Helper()
+	input.EventID = "receipt-" + input.Delivery
+	receipt, err := contracts.GitHubCIReceiptForCopy(input, sequence, epoch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return receipt
+}
+
+func addCICopies(t *testing.T, js natsgo.JetStreamContext) {
+	t.Helper()
+	if _, err := js.AddStream(&natsgo.StreamConfig{Name: "ENVOY_CI_COPIES", Subjects: []string{"envoy.ci.copies.>"}}); err != nil {
+		t.Fatalf("add the stream of CI copies: %v", err)
+	}
+}
+
+func dropCICopies(t *testing.T, js natsgo.JetStreamContext) {
+	t.Helper()
+	if err := js.PurgeStream("ENVOY_CI_COPIES"); err != nil {
+		t.Fatalf("remove the stored CI copies: %v", err)
+	}
+}
+
+func storeCIEnvelope(t *testing.T, js natsgo.JetStreamContext, item contracts.Envelope) uint64 {
+	t.Helper()
+	ack, err := js.Publish(item.Topic, marshalListenerEnvelope(t, item))
+	if err != nil {
+		t.Fatalf("store a message on %s: %v", item.Topic, err)
+	}
+	return ack.Sequence
+}
+
+func storeCIBody(t *testing.T, js natsgo.JetStreamContext, copied contracts.Envelope) uint64 {
+	t.Helper()
+	copied.Topic = contracts.GitHubCICopyReferenceStreamSubject(copied.Topic)
+	return storeCIEnvelope(t, js, copied)
+}
+
+func storeCIDelivery(t *testing.T, js natsgo.JetStreamContext, delivery string) (copied contracts.Envelope, reference, receipt uint64) {
+	t.Helper()
+	copied, input := ciDelivery(t, delivery)
+	item := ciReceipt(t, input, storeCIBody(t, js, copied), testCopyEpoch(t, js))
+	reference = storeCIEnvelope(t, js, contracts.GitHubCICopyReference(copied, item))
+	return copied, reference, storeCIEnvelope(t, js, item)
+}
+
+func requireCICopyWithoutBody(t *testing.T, sessionID string, got, copied contracts.Envelope) {
+	t.Helper()
+	var marker contracts.GithubCIMarker
+	err := json.Unmarshal([]byte(got.Payload), &marker)
+	if got.Source != copied.Source || got.EventID != copied.EventID || got.SourceEventID != copied.SourceEventID ||
+		got.DedupeKey != copied.DedupeKey || got.Topic != copied.Topic {
+		t.Errorf("%s received %+v, which its host does not know as the message %+v", sessionID, got, copied)
+	}
+	if err != nil || marker.BodyOmitted == "" || marker.Delivery != copied.SourceEventID || marker.Repository != "acme/widgets" || marker.ObjectID != "51" {
+		t.Errorf("%s received the payload %s (%v), want one that names delivery %s and its job without the body", sessionID, got.Payload, err, copied.SourceEventID)
+	}
+}
+
+func TestACICopyWhoseBodyIsGoneReachesEachKindOfFollowOnce(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		lose func(t *testing.T, js natsgo.JetStreamContext)
+	}{
+		{"nothing at its place", dropCICopies},
+		{"another message at its place", func(t *testing.T, js natsgo.JetStreamContext) {
+			t.Helper()
+			if err := js.DeleteStream("ENVOY_CI_COPIES"); err != nil {
+				t.Fatal(err)
+			}
+			addCICopies(t, js)
+			other, _ := ciDelivery(t, "d2")
+			if place := storeCIBody(t, js, other); place != 1 {
+				t.Fatalf("UNKNOWN: the other message is at %d, not at the place of the first", place)
+			}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+			js := rig.harness.client.JS()
+			addCICopies(t, js)
+			standIns := make([]*sessionStandIn, len(ciFollows))
+			session := func(i int) string { return fmt.Sprintf("ses_ci_gone_%d", i) }
+			for i, follow := range ciFollows {
+				standIns[i] = startSessionStandIn(t, rig.url, session(i), answerDone)
+				rig.subscribe(t, consumerRegistration(session(i), "epoch-1", follow.topics...))
+			}
+			copied, reference, receipt := storeCIDelivery(t, js, "d1")
+			row.lose(t, js)
+			after := make([]contracts.Envelope, len(ciFollows))
+			for i := range ciFollows {
+				after[i], _ = rig.storeEvent(t, contracts.LegacyAgentSubject(session(i)))
+			}
+			rig.relays.setOwned(true)
+			for i, follow := range ciFollows {
+				frame := standIns[i].receive(t, 1)[0]
+				want, what := reference, "the message without its body"
+				if follow.receipt {
+					want, what = receipt, "the receipt alone"
+				}
+				if frame.seq != want {
+					t.Errorf("a follow of %s received the message at %d on %s first, want %s, at %d", follow.name, frame.seq, frame.item.Topic, what, want)
+					continue
+				}
+				if !follow.receipt {
+					requireCICopyWithoutBody(t, session(i), frame.item, copied)
+				}
+				standIns[i].noneBefore(t, after[i])
+			}
 		})
 	}
 }

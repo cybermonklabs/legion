@@ -172,6 +172,15 @@ func (r *slowCreateRig) land(t *testing.T, held slowReturn) {
 	})
 }
 
+func (r *slowCreateRig) serverMakes(t *testing.T, given slowReturn) {
+	t.Helper()
+	given.create.Release()
+	testwait.Until(t, "the server to make the consumer that the listener gave up", func() (string, bool) {
+		info, err := r.consumers.Info(testwait.Context(t), r.sessionID)
+		return fmt.Sprintf("%+v, %v", info, err), err == nil
+	})
+}
+
 func (r *slowCreateRig) recordRead() string {
 	return `$KV.` + bus.KnownSessionBucket + `.` + r.sessionID + `"`
 }
@@ -303,17 +312,9 @@ func TestALossIsToldWhereTheSessionStopsAfterItsCreatePassedItsLimit(t *testing.
 			given.called.Release()
 			rig.fake.Set(given.began.Add(rig.deps.consumers.createBound()))
 			testwait.Receive(t, "the listener to give the create up", landed)
-			serverMakesIt := func() {
-				t.Helper()
-				given.create.Release()
-				testwait.Until(t, "the server to make the consumer that the listener gave up", func() (string, bool) {
-					info, err := rig.consumers.Info(testwait.Context(t), rig.sessionID)
-					return fmt.Sprintf("%+v, %v", info, err), err == nil
-				})
-			}
 			back := expiryReturn{epoch: "epoch-3", confirms: true}
 			if row.slowAgain {
-				serverMakesIt()
+				rig.serverMakes(t, given)
 				rig.leave(t)
 				held := rig.comeBackSlowly(t, back)
 				held.requireSilent(t)
@@ -321,9 +322,53 @@ func TestALossIsToldWhereTheSessionStopsAfterItsCreatePassedItsLimit(t *testing.
 				rig.awaitReport(t, 1)
 			} else {
 				rig.deregister(t, rig.sessionID, "")
-				serverMakesIt()
+				rig.serverMakes(t, given)
 			}
 			rig.requireToldOnce(t, "at the next return", back, lost)
+		})
+	}
+}
+
+func TestMailComesOnceTheServerMakesAConsumerThatTheListenerGaveUp(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		looks int
+	}{
+		{"between the relay's first looks", 1},
+		{"after 35 s", len(missingConsumerLooks)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newSlowCreateRig(t)
+			rig.deps.consumers.registrationCallBudget = slowCreate
+			landed := make(chan string, 1)
+			rig.deps.consumers.afterLand = func(id string) { landed <- id }
+			rig.leave(t)
+			standIn := rig.attach(t, answerDone)
+			given := rig.comeBackSlowly(t, expiryReturn{epoch: "epoch-2"})
+			given.called.Release()
+			ended := given.began.Add(rig.deps.consumers.createBound())
+			rig.fake.Set(ended)
+			testwait.Receive(t, "the listener to give the create up", landed)
+			for index := range row.looks {
+				lookForConsumer(t, rig.fake, ended, index)
+			}
+			if row.looks == len(missingConsumerLooks) {
+				testwait.Eventually(t, "the relay to pause after its last look", func() bool {
+					return len(linesIn(rig.harness.logs.String(), relayPausedWithNoConsumer, map[string]any{"session_id": rig.sessionID})) > 0
+				})
+				rig.serverMakes(t, given)
+				t.Fatalf("the relay paused %s after the create was sent, so the consumer that the server made then waits for the session's next registration", rig.fake.Now().Sub(given.began))
+			}
+			next := ended.Add(missingConsumerLooks[row.looks])
+			rig.fake.AwaitArmedAt(t, "the relay's next look for the consumer", next)
+			rig.serverMakes(t, given)
+			mail := rig.store(t, rig.inbox())
+			rig.fake.Set(next)
+			if got := rig.finish(t, standIn); got != mail {
+				t.Fatalf("the session was sent the message at %d, want the one at %d", got, mail)
+			}
 		})
 	}
 }

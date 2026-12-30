@@ -1679,6 +1679,27 @@ func TestALostCIMessageIsToldOnlyToASessionItWasFor(t *testing.T) {
 	}
 }
 
+func TestAnExpiredCIDeliveryIsToldOnceToEachKindOfFollow(t *testing.T) {
+	t.Parallel()
+	reference, receipt := expiryCIMail(t)
+	for _, follow := range ciFollows {
+		t.Run(follow.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newExpiryRig(t, follow.topics...)
+			lost := rig.storeRaw(t, reference.Topic, marshalListenerEnvelope(t, reference))
+			last := rig.storeRaw(t, receipt.Topic, marshalListenerEnvelope(t, receipt))
+			if follow.receipt {
+				lost = last
+			}
+			rig.pass(t, walkedAge)
+			rig.ageOut(t, last)
+			back := expiryReturn{topics: follow.topics, resume: &rig.resume}
+			told := rig.requireLoss(t, "after the loss", back, lost)
+			rig.requireNoLoss(t, "at the confirmation", back.confirming(told))
+		})
+	}
+}
+
 func TestTheWalkFollowsTheStreamsOwnSettings(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
