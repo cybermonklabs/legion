@@ -286,6 +286,9 @@ var confirmQueueFailures = retryUpdate + `, confirmed_failures = q.confirmed_fai
 	dead = q.confirmed_failures + 1 >= $5, dead_model = case when q.confirmed_failures + 1 >= $5 then $6::text end` +
 	retryInput + retryWritten
 
+// markKeptRowsDead marks dead, in embeddings, the row that holds the vector of each item that this
+// confirmed failure makes dead in embedding_queue. While the kept triggers stand, a changed text
+// and a dead item are written to that row too, for a rollback.
 var markKeptRowsDead = `update embeddings e set dead = true, dead_model = $4
 	from unnest($1::text[], $2::text[], $3::text[]) v(kind, id, content_hash)
 	join embedding_queue q using (kind, id)

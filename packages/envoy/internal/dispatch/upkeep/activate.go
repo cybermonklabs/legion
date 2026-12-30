@@ -450,6 +450,11 @@ const PlanByKey = `set local enable_seqscan = off; set local enable_bitmapscan =
 
 const hasText = `case when left(text_snapshot, 64) ~ '[^[:space:]]' then true else text_snapshot ~ '[^[:space:]]' end`
 
+// fillCounts is the counts fill of an activation of search upkeep. It locks the tables of
+// upkeepInputTables before its first read, because that read takes the one snapshot of the whole
+// fill. Keep that order. With the read first, the fill would miss what another session commits
+// between the snapshot and the lock, and a table that the session truncates, or rewrites with
+// alter table, would read as empty.
 func (r *runner) fillCounts(ctx context.Context) error {
 	tx, err := r.Leases.BeginTx(ctx, pgx.TxOptions{BeginQuery: "begin isolation level repeatable read; " + store.StatementTimeoutSetting(WholeInputTimeout) +
 		fmt.Sprintf("; set local lock_timeout = %d; ", inputsLockTimeout.Milliseconds()) + EndWithClient})
