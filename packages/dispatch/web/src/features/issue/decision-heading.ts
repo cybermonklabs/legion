@@ -1,4 +1,4 @@
-import { type ReactNode, useMemo } from "react";
+import { useMemo } from "react";
 import type { DecisionEntry, DisplayTree } from "../../api/types";
 import { usePlainHeadline } from "../refs/plain-text";
 import { EMPTY_CUT, type TaskCommentScope, WHOLE_TEXT } from "../refs/task-comments";
@@ -23,8 +23,7 @@ export function decisionHeadingTree(decision: HeadedDecision): DisplayTree | und
 export function useDecisionHeadingWords(
   decision: HeadedDecision,
   source: TextSource | undefined
-): {
-  reads: ReactNode;
+): Pick<ReturnType<typeof usePlainHeadline>, "reads"> & {
   taskComments: TaskCommentScope;
   tree: DisplayTree | undefined;
   words: string;

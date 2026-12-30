@@ -27,7 +27,7 @@ export function useNodeLine(
       | "outline-crumb"
       | "plan-task-line";
   }
-): { line: string | undefined; reads: ReactNode } {
+): { line: string | undefined } & Pick<ReturnType<typeof usePlainHeadline>, "reads"> {
   const { id, source, text: stored, tree, type } = node;
   const reading = useMemo(
     () => lineReading({ id, text: stored, tree, type }),
@@ -80,7 +80,7 @@ export function NodeParentLine({
 }): ReactNode {
   return (
     <p
-      className={`${spaced ? "mt-0.5 " : ""}flex min-w-0 items-baseline gap-1 text-xs leading-5 ${pageQuietText}`}
+      className={`${spaced ? "mt-1 " : ""}flex min-w-0 items-baseline gap-1 text-xs leading-prose ${pageQuietText}`}
       data-node-parent-line=""
       data-parent-id={line.id}
       data-parent-type={line.type}

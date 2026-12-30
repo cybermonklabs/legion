@@ -44,7 +44,7 @@ export function ItemMatchList({
 }): ReactNode {
   return (
     <section>
-      <h1 className={`mb-2 text-2xl font-semibold ${textPrimaryOnCanvas}`}>
+      <h1 className={`mb-2 text-xl font-semibold ${textPrimaryOnCanvas}`}>
         Several items match that link
       </h1>
       <p className={textSecondaryOnCanvas}>
@@ -74,9 +74,11 @@ function ItemMatch({ candidate }: { candidate: IDCandidate }): ReactNode {
   return (
     <li className="min-w-0">
       <div
-        className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs ${textMutedOnCanvas}`}
+        className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs ${textMutedOnCanvas}`}
       >
-        <span className={`rounded-full px-2 py-0.5 font-medium ${badgeLow.bg} ${badgeLow.text}`}>
+        <span
+          className={`inline-flex min-h-5 items-center rounded-full px-2 font-medium ${badgeLow.bg} ${badgeLow.text}`}
+        >
           {candidateNoun[candidate.kind]}
         </span>
         {owner === undefined ? null : (

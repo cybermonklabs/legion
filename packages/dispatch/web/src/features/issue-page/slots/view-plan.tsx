@@ -7,7 +7,7 @@ import { artifactBlocksQuery, issueStepsQuery } from "../../../api/queries";
 import { standsFailed } from "../../refs/reference-target";
 import { useStepsCatchUp } from "../../steps/steps-catch-up";
 import { useAddressTarget } from "../address-target";
-import { useOutlineEditing } from "../IssuePresetPanels";
+import { IssuePresetPanels, useOutlineEditing } from "../IssuePresetPanels";
 import { issueAddress } from "../issue-address";
 import { artifactsBySlug } from "../issue-artifacts";
 import { NoTooltips } from "../NoTooltips";
@@ -136,7 +136,7 @@ export function ViewPlanSlot({
           stepsRead={stepsRead.data}
         />
       </div>
-      {panels}
+      <IssuePresetPanels {...panels} />
     </NoTooltips>
   );
 }

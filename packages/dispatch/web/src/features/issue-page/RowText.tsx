@@ -70,10 +70,9 @@ export function RowText({
   );
 }
 
-interface RowNames extends RowReferenceNaming {
+interface RowNames extends RowReferenceNaming, Pick<ReturnType<typeof useReferenceNames>, "reads"> {
   readonly deleted: ReadonlySet<string>;
   readonly drawn: string;
-  readonly reads: ReactNode;
 }
 
 function useRowNames(words: string, issue: string | undefined): RowNames {

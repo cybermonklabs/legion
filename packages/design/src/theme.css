@@ -9,6 +9,7 @@
    layers are plain custom properties. */
 :root {
   --layer-rail-overlap: 1;
+  --layer-page-bar: 15;
   --layer-notice-under-list: 290;
   --layer-popup: 400;
   --layer-modal: 500;
