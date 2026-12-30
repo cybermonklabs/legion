@@ -997,6 +997,11 @@ test("in the drawer a long title keeps at least 25% of the head on its one line 
         await expect
           .soft(card.locator("[data-ask-head-issue] a").first(), `${at}: the issue's name`)
           .toHaveAccessibleName(new RegExp(` ${SHORT_TITLE}$`, "u"));
+        if (item === short[0]) {
+          await expect
+            .soft(card.locator("[data-card-issue-title]"), `${at}: the title drawn whole`)
+            .toHaveText(SHORT_TITLE);
+        }
         expect.soft((await readTitledHead(card)).kindWord, `${at}: the kind's word`).toBe(phone);
       }
       const fold = drawer(page).getByRole("button", { name: /^Snoozed \(\d+\)/u });
@@ -1121,18 +1126,59 @@ test("in the drawer a head under 26 rem draws Snooze as its clock alone, as wide
   }
 });
 
-// SLOW(>=2s): two questions seeded, then each card read in the drawer with a finger at 1440, 1024 and 800 px, marked from beside its box and tapped in each corner of each control.
-test("in the drawer a finger presses every control of a card's head over 44 by 44 px, the mark's box too from the card's edge, and a tap there marks the card and opens nothing, while the title keeps 25% of the head", async ({
+function takenFaces(card: Locator): Promise<string[]> {
+  return card.evaluate((frame, selector) => {
+    const named = (node: Element | null) =>
+      (
+        node?.closest("a, button")?.getAttribute("aria-label") ??
+        node?.textContent ??
+        "nothing"
+      ).slice(0, 32);
+    return [...frame.querySelectorAll(selector)]
+      .filter((control) => control.checkVisibility())
+      .flatMap((control) => {
+        const face = control.getBoundingClientRect();
+        const x = (face.left + face.right) / 2;
+        const y = (face.top + face.bottom) / 2;
+        return [
+          [face.left + 1, y],
+          [face.right - 1, y],
+          [x, face.top + 1],
+          [x, face.bottom - 1],
+        ].flatMap(([left = 0, top = 0]) => {
+          const hit = document.elementFromPoint(left, top);
+          return control.contains(hit)
+            ? []
+            : [`${named(control)} at ${Math.round(left)},${Math.round(top)} goes to ${named(hit)}`];
+        });
+      });
+  }, HEAD_CONTROLS);
+}
+
+// SLOW(>=2s): sixteen items seeded, two of them snoozed, each card read in the drawer with a finger at 1440, 1024 and 800 px and tapped in each corner of each control, then a thread dismissed.
+test("in the drawer a finger presses every control of a card's head over 44 by 44 px and no press area lies over another control; the mark takes a tap from the card's edge and opens nothing, More a tap right of its face, Dismiss a tap on its last letter; and the title keeps 25% of the head in every state", async ({
   browser,
 }, testInfo) => {
-  await createProject({ default_assignee: "alice", key: "INFRA", name: "Infra" });
-  const [, , , asked] = await seedTitled(LONG_TITLE, {
+  const items = (await seedLongTitles()).filter(
+    ({ assigns, dismisses, snoozes }) => assigns || !dismisses || !snoozes
+  );
+  const [, , approval, replied] = await seedTitled(LONG_TITLE, {
     owned: false,
     priority: 1,
     urgency: "high",
   });
-  const [owned] = await seedTitled(LONG_TITLE, { owned: true, urgency: "blocking" });
-  if (asked === undefined || owned === undefined) throw new Error("a question was not seeded");
+  const [, , , asked, thread, owned] = items;
+  if (
+    approval === undefined ||
+    replied === undefined ||
+    asked === undefined ||
+    thread === undefined ||
+    owned === undefined
+  ) {
+    throw new Error("an item was not seeded");
+  }
+  const snoozed = [approval, replied].map((item) => ({ ...item, at: `${item.at}, snoozed` }));
+  for (const { thread: id } of snoozed) await snoozeAsk(id, "9999-12-31T00:00:00.000Z");
   const numbers: Record<string, number> = {};
   const context = await asUser(browser, "alice", { hasTouch: true });
   try {
@@ -1140,19 +1186,23 @@ test("in the drawer a finger presses every control of a card's head over 44 by 4
     await page.addInitScript(() =>
       window.localStorage.setItem("dispatch.inbox.view:alice", "?assignee=everyone")
     );
+    const cardOf = async (item: TitledItem) => {
+      const card = drawer(page).locator(`[data-inbox-row="${item.row}"]`);
+      await expect(card.locator("[data-ask-head-controls]"), item.at).toBeVisible();
+      await card.evaluate((node) => node.scrollIntoView({ block: "center" }));
+      await frames(page, 4);
+      return card;
+    };
     for (const width of [1440, 1024, 800]) {
       await page.setViewportSize({ height: 900, width });
       await page.goto("/agents");
       await openInboxDrawer(page);
+      const fold = drawer(page).getByRole("button", { name: /^Snoozed \(\d+\)/u });
+      if ((await fold.getAttribute("aria-expanded")) === "false") await fold.click();
       const address = page.url();
-      const cards: [string, Locator][] = [];
-      for (const item of [asked, owned]) {
+      for (const item of [...items, ...snoozed]) {
         const at = `${width} px, ${item.at}`;
-        const card = drawer(page).locator(`[data-inbox-row="${item.row}"]`);
-        await card.scrollIntoViewIfNeeded();
-        const mark = card.locator("[data-ask-head-controls] [data-inbox-mark]");
-        await expect(mark, `${at}: the mark's box in the head`).toBeVisible();
-        await frames(page, 4);
+        const card = await cardOf(item);
         const read = await readTitledHead(card);
         numbers[`percent ${at}`] = Math.round((100 * read.issue) / read.head);
         expect
@@ -1163,6 +1213,11 @@ test("in the drawer a finger presses every control of a card's head over 44 by 4
           clear: [],
           lines: 1,
         });
+      }
+      for (const item of [asked, owned]) {
+        const at = `${width} px, ${item.at}`;
+        const card = await cardOf(item);
+        const mark = card.locator("[data-ask-head-controls] [data-inbox-mark]");
         const drawnBox = await mark.boundingBox();
         const head = await card.locator("[data-ask-card-head]").boundingBox();
         if (drawnBox === null || head === null) throw new Error(`${at}: the head is not drawn`);
@@ -1178,17 +1233,36 @@ test("in the drawer a finger presses every control of a card's head over 44 by 4
           .toHaveAttribute("aria-checked", "false");
         expect.soft(page.url(), `${at}: the taps opened nothing`).toBe(address);
         await expect.soft(drawer(page), `${at}: the drawer stays open`).toBeVisible();
-        cards.push([at, card]);
       }
+      const card = await cardOf(asked);
+      const at = `${width} px, ${asked.at}`;
+      const more = card.locator("[data-ask-head-controls] [data-ask-more]");
+      const face = await more.boundingBox();
+      if (face === null) throw new Error(`${at}: More is not drawn`);
+      expect.soft(face.width, `${at}: More's drawn width`).toBe(28);
+      await page.touchscreen.tap(face.x + face.width + 8, face.y + face.height / 2);
+      await expect
+        .soft(more, `${at}: a tap right of More opens it`)
+        .toHaveAttribute("aria-expanded", "true");
+      await page.touchscreen.tap(face.x + face.width / 2, face.y + face.height / 2);
+      await expect
+        .soft(more, `${at}: a tap on More shuts it`)
+        .toHaveAttribute("aria-expanded", "false");
       await countTaps(page);
-      for (const [at, card] of cards) {
-        await card.scrollIntoViewIfNeeded();
-        const controls = await pressAreas(card, HEAD_CONTROLS);
+      for (const item of [...items, ...snoozed]) {
+        const where = `${width} px, ${item.at}`;
+        const tapped = await cardOf(item);
+        expect
+          .soft(await takenFaces(tapped), `${where}: the faces another press area takes`)
+          .toEqual([]);
+        const controls = await pressAreas(tapped, HEAD_CONTROLS);
         for (const { bottom, left, name, right, top } of controls) {
-          numbers[`${name} width ${at}`] = right - left;
-          numbers[`${name} height ${at}`] = bottom - top;
-          expect.soft(bottom - top, `${at}: the height ${name} takes`).toBeGreaterThanOrEqual(44);
-          expect.soft(right - left, `${at}: the width ${name} takes`).toBeGreaterThanOrEqual(44);
+          numbers[`${name} width ${where}`] = right - left;
+          numbers[`${name} height ${where}`] = bottom - top;
+          expect
+            .soft(bottom - top, `${where}: the height ${name} takes`)
+            .toBeGreaterThanOrEqual(44);
+          expect.soft(right - left, `${where}: the width ${name} takes`).toBeGreaterThanOrEqual(44);
         }
         for (const { bottom, left, right, top } of controls) {
           for (const x of [left + CORNER_INSET, right - 1 - CORNER_INSET]) {
@@ -1198,12 +1272,36 @@ test("in the drawer a finger presses every control of a card's head over 44 by 4
         }
         await expect
           .soft(
-            card.locator('[data-taps="4"]'),
-            `${at}: the controls that took a tap in each corner`
+            tapped.locator('[data-taps="4"]'),
+            `${where}: the controls that took a tap in each corner`
           )
           .toHaveCount(controls.length);
       }
     }
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto("/agents");
+    await openInboxDrawer(page);
+    const card = await cardOf(thread);
+    const dismiss = card.locator("[data-ask-head-controls] [data-inbox-dismiss]");
+    const letter = await dismiss.evaluate((control) => {
+      const walker = document.createTreeWalker(control, NodeFilter.SHOW_TEXT);
+      let last: Text | null = null;
+      for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+        if ((node.textContent ?? "").trim() !== "" && node instanceof Text) last = node;
+      }
+      if (last === null) throw new Error("Dismiss draws no word");
+      const range = document.createRange();
+      const end = (last.textContent ?? "").trimEnd().length;
+      range.setStart(last, end - 1);
+      range.setEnd(last, end);
+      return range.getBoundingClientRect().toJSON() as DOMRect;
+    });
+    await page.touchscreen.tap(letter.x + letter.width / 2, letter.y + letter.height / 2);
+    await expect(card, "a tap on Dismiss's last letter dismisses the thread").toHaveCount(0);
+    await expect(
+      drawer(page).locator('[data-ask-more][aria-expanded="true"]'),
+      "the tap on Dismiss opens no More"
+    ).toHaveCount(0);
   } finally {
     await context.close();
     await recordNumbers(testInfo, numbers, "drawer touch");
