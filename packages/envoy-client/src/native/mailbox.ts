@@ -22,7 +22,7 @@ export interface Mailbox {
   readonly readsFrom: number;
   readonly store?: string;
   readonly leftStores: ReadonlyMap<string, readonly Passed[]>;
-  readonly otherStore?: string;
+  readonly otherStore?: { readonly name: string; readonly since: number };
   readonly reading: "none" | "stands" | "again";
   readonly number: Spot;
   readonly passed: readonly Passed[];
@@ -53,7 +53,6 @@ export interface LiveGate {
 export interface ReadCall extends Omit<SessionMailRequest, "request_id"> {
   readonly moment: number;
   readonly isFirst?: true;
-  readonly otherStore?: string;
 }
 
 export interface ReceiptCall {
@@ -110,10 +109,9 @@ export function outdateReads(state: Mailbox): Mailbox {
 }
 
 export function reread(state: Mailbox): Mailbox {
-  if (state.reading !== "stands") return state;
   return {
     ...state,
-    reading: "again",
+    reading: state.reading === "none" ? "none" : "again",
     readsFrom: state.reads,
     reach: higher(higher(state.reach, state.number.seq), lastCopy(state)),
   };
@@ -125,9 +123,11 @@ export function otherMailbox(state: Mailbox, store: string): Mailbox {
     const { wait, ...rest } = state;
     return { ...rest, store, ...(wait?.store === store ? { wait } : {}) };
   }
-  if (state.leftStores.has(store))
-    return state.otherStore === undefined ? { ...state, otherStore: store } : state;
-  return move(state, store);
+  return state.leftStores.has(store) ? hearOther(state, store) : move(state, store);
+}
+
+function hearOther(state: Mailbox, name: string): Mailbox {
+  return { ...state, otherStore: { name, since: state.reads } };
 }
 
 function move(state: Mailbox, store: string): Mailbox {
@@ -150,7 +150,7 @@ function move(state: Mailbox, store: string): Mailbox {
     lastHandled: newestHandled(state),
     reach: 0n,
     hasMore: false,
-    ...(otherStore === undefined || otherStore === store ? {} : { otherStore }),
+    ...(otherStore === undefined || otherStore.name === store ? {} : { otherStore }),
     ...(wait?.store === store ? { wait } : {}),
   };
 }
@@ -253,7 +253,6 @@ export function readWanted(
   return {
     moment: state.reads + 1,
     ...(state.store === undefined ? { isFirst: true } : {}),
-    ...(checkingStore ? { otherStore: state.otherStore } : {}),
     ...(!checkingStore && state.store !== undefined && (!fromPlace || state.reach > 0n)
       ? { mailbox_id: state.store }
       : {}),
@@ -339,8 +338,7 @@ export function takePage(
     (isOther && after.isFirst === true);
   if (isLate) {
     let next = hear(ended, page.mailbox_id, page.copies);
-    if (isOther && !state.leftStores.has(page.mailbox_id))
-      next = { ...next, otherStore: page.mailbox_id };
+    if (isOther && !state.leftStores.has(page.mailbox_id)) next = hearOther(next, page.mailbox_id);
     const top = page.copies.reduce((highest, { seq }) => higher(seq, highest), through?.seq ?? 0n);
     next = hearReach(lowerAnswered(next, after, page), page.mailbox_id, top);
     return {
@@ -378,7 +376,7 @@ export function takePage(
   const { otherStore, isReadOwed, ...reading } = hear(current, page.mailbox_id, page.copies);
   const next: Mailbox = {
     ...reading,
-    ...(otherStore !== undefined && after.otherStore !== otherStore ? { otherStore } : {}),
+    ...(otherStore !== undefined && after.moment <= otherStore.since ? { otherStore } : {}),
     readsFrom: state.reads,
     store: page.mailbox_id,
     number,

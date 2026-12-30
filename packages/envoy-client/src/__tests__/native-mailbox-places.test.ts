@@ -201,7 +201,7 @@ test("LV7: two tries of a read that named no mailbox bring pages of two, though 
   const two = answer({ ...second, state: one }, [copy(1, "x")], 1, { store: "m2" });
   expect(two).toMatchObject({ kind: "stale", copies: [] });
   const again = wanted(two.state, free);
-  expect(again).toMatchObject({ after: new Map(), otherStore: "m2" });
+  expect(again).toEqual({ after: new Map() });
   expect(answer(ask(two.state), [copy(1, "x")], 1, { store: "m2" }).state.store).toBe("m2");
 });
 
@@ -211,7 +211,7 @@ test("LV7: a mailbox that one page named is still asked for after another page h
   const named = answer({ ...first, state: second.state }, [], 0, { store: "m2" }).state;
   const moved = answer({ ...second, state: named }, [copy(1, "x")], 1, { store: "m3" }).state;
   expect(moved.store).toBe("m3");
-  expect(wanted(moved, free)).toMatchObject({ after: new Map(), otherStore: "m2" });
+  expect(wanted(moved, free)).toEqual({ after: new Map() });
   for (const store of ["m2", "m3"]) {
     const settled = answer(ask(moved), [], 1, { store }).state;
     expect([settled.store, settled.otherStore]).toEqual([store, undefined]);
@@ -227,7 +227,7 @@ test("LV7: the second try of a read that named no mailbox asks once more for a t
   const third = answer({ ...second, state: moved }, [copy(1, "x")], 1, { store: "m3" });
   expect(third).toMatchObject({ kind: "stale", copies: [] });
   const again = wanted(third.state, free);
-  expect(again).toMatchObject({ after: new Map(), otherStore: "m3" });
+  expect(again).toEqual({ after: new Map() });
   expect(answer(ask(third.state), [], 0, { store: "m3" }).state.store).toBe("m3");
   const left = answer({ ...second, state: moved }, [copy(1, "x")], 1, { store: "m1" });
   expect(wanted(left.state, free)).toBeUndefined();
@@ -418,5 +418,5 @@ test("rule 5: a lower answered place is the service's, and no receipt names it a
 test("LV7: a page of another mailbox than its read named gives nothing and asks once more", () => {
   const late = answer(ask({ ...ready(), reach: 41n }), [copy(1, "x")], 1, { store: "m2" });
   expect(late).toMatchObject({ kind: "stale", copies: [] });
-  expect(wanted(late.state, free)).toEqual({ after: new Map(), otherStore: "m2" });
+  expect(wanted(late.state, free)).toEqual({ after: new Map() });
 });

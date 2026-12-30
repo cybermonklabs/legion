@@ -206,6 +206,22 @@ describe("rule 10: a heartbeat's removal counts for nothing while an open list a
     expect(words(beat(state, 11, off(["T", "U"])))).toEqual([`U off: ${reason}`]);
   });
 
+  test("it does not make the list that named a waiting removal newer, so the answer that has the topic brings it back", () => {
+    const asked = answer(newFollows({ changes: [], isNew: false }), { status: "no_list" });
+    const waiting = tell(wholeListAfterMark(asked, [marked()]));
+    const { state, call } = send(waiting);
+    expect(call).toMatchObject({ whole: true, add: ["T"] });
+    const next = takeAnswer(tell(state, 13), call, changed(list(12, ["T"])), 0, () => 0);
+    expect(words(next)).toEqual([OFF, BACK]);
+  });
+
+  test("a list that is stored with the topic ends the word saved too, though that notice was saved after the call went out", () => {
+    const asked = answer(newFollows({ changes: [], isNew: false }), { status: "no_list" });
+    const { state, call } = send(tell(wholeListAfterMark(asked, [marked()])));
+    const next = saved(takeAnswer(saved(state), call, stored(list(12, ["T"])), 0, () => 0));
+    expect([next.told.size, next.saved.size]).toEqual([0, 0]);
+  });
+
   test("the tries of one call count together, though the newest one adds the topic no more", () => {
     const first = send(change(following(), [follow("t", "T")]));
     const second = send(retryList(change(first.state, [unfollow("e", "T")])));
@@ -317,13 +333,15 @@ describe("rule 10: a removal is told once", () => {
     expect(words(next)).toEqual([OFF, BACK, GONE]);
   });
 
-  test("a newer stored list that holds it again is told too, and the word saved is over", () => {
-    const { state, call } = send(change(following(), [follow("x", "X")]));
-    const heard = saved(tell(state, 12));
-    const next = takeAnswer(heard, call, stored(list(13, ["T", "X"])), 0, () => 0);
-    expect(words(next)).toEqual([BACK]);
-    expect(goes(saved(next))).toEqual([]);
-  });
+  for (const word of [stored(list(13, ["T", "X"])), changed(list(13, ["T", "X"]))])
+    test(`a newer list that holds it again is told too, and its notice is still named in saved where the call went out before that save: ${typeof word === "string" ? word : word.status}`, () => {
+      const { state, call } = send(change(following(), [follow("x", "X")]));
+      const next = takeAnswer(saved(tell(state, 12)), call, word, 0, () => 0);
+      expect(words(next)).toEqual([BACK]);
+      expect(nextList(saved(next), 0)?.saved).toEqual(["T"]);
+      const later = answer(told(), changed(list(12, ["T"])));
+      expect(nextList(saved(later), 0)?.saved ?? []).toEqual([]);
+    });
 
   test("the saved list loses it with the notice, so a program that starts from it hears that it is back", () => {
     const state = saved(tell(following(["T", "U"])));

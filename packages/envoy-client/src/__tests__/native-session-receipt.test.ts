@@ -153,23 +153,18 @@ test("RC4: a receipt answered below its sent place retries the newest place with
 });
 
 for (const recorded of [false, true]) {
-  test(`RC5: a pending receipt never precedes the reconnect's first page, which ${recorded ? "already records" : "does not record"} its handled id`, () => {
+  test(`RC5: a pending receipt never precedes the reconnect's first page that counts, which ${recorded ? "already records" : "does not record"} its handled id`, () => {
     const rig = new Rig().start().answer("mail", page([copy(1), copy(2)]));
     rig.word("m1", "handled");
     reconnect(rig).word("m2", "not-now");
-    expect(rig.calls("receipt")).toHaveLength(1);
-    rig.answer(
-      "mail",
-      page(
-        [copy(2)],
-        2n,
-        recorded
-          ? {
-              host_handled: { message_id: "m1", log_seq: 10n, log_id: "l1" },
-            }
-          : {}
-      )
+    const first = page(
+      [copy(2)],
+      2n,
+      recorded ? { host_handled: { message_id: "m1", log_seq: 10n, log_id: "l1" } } : {}
     );
+    rig.answer("mail", first);
+    expect(rig.calls("receipt")).toHaveLength(1);
+    rig.advance(5_000).answer("mail", first);
     expect(rig.calls("receipt")).toHaveLength(2);
     expect(currentReceipt(rig).places.get(session)?.seq).toBe(1n);
     expect(currentReceipt(rig).handled?.message_id).toBe(recorded ? undefined : "m1");

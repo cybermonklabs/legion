@@ -82,7 +82,7 @@ export function callRead(turn: Turn): void {
     later(turn, turn.state.mailbox.wait?.until);
     return;
   }
-  const { moment, isFirst, otherStore, ...request } = demand;
+  const { moment, isFirst, ...request } = demand;
   update(turn, { mailbox: readSent(turn.state.mailbox, demand, turn.now) });
   const call = send(turn, { verb: "mail", request }, { kind: "mail", read: demand });
   waiting(turn, "mail", call);
