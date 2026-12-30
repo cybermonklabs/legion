@@ -228,7 +228,7 @@ func (r *EventStreamRelay) readPageAheadLocked(ctx context.Context, g *relayGene
 		ahead.owed = true
 	case above == room, above > 0 && found[len(found)-1].ID > ahead.through:
 		ahead.deferred = true
-		ahead.owed = ahead.owed || ahead.hasNewRoom(g.cursor)
+		ahead.owed = ahead.owed || false
 		r.counts.held.Inc()
 	}
 	r.counts.gapsDropped.Add(dropped)
