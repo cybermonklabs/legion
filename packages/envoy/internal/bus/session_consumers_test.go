@@ -828,7 +828,8 @@ func (r *madeAgainRig) leavePullWaiting(t *testing.T, session, name string) {
 
 // A consumer is created by the stream's name, so a stream made again after a restart planned its
 // consumer takes that consumer. The start then names that stream, with nothing that the old consumer
-// had delivered, where it lies within it. Past its end the start is refused, and the next restart begins
+// had delivered, where it lies within it. The old consumer has confirmed a message there, so that its
+// position and the new one differ. Past its end the start is refused, and the next restart begins
 // at that stream's first message. A start that names no stream is refused too, as that of an adopted
 // consumer is, whose create had no answer or left no record, and so is one that finds a stream with no
 // identity. Controls: a stream that stands, a read of it that fails and a stream that is newer than the
@@ -858,7 +859,10 @@ func TestARestartAnswersOnlyTheStreamItsConsumerStandsOn(t *testing.T) {
 				const session = "ses_made_again"
 				agent := contracts.LegacyAgentSubject(session)
 				filters, acked := []string{agent}, 0
-				if row == past {
+				switch row {
+				case within:
+					acked = 1
+				case past:
 					acked = 3
 				}
 				_, held := r.awaiting(t, session, acked)
@@ -873,7 +877,12 @@ func TestARestartAnswersOnlyTheStreamItsConsumerStandsOn(t *testing.T) {
 				case newer:
 					between = func() { r.replaceStream(t) }
 				case within:
-					r.onceBeforeCreate(func() { r.replaceStream(t) })
+					r.onceBeforeCreate(func() {
+						r.replaceStream(t)
+						if _, err := r.owner.JS().Publish(contracts.LegacyAgentSubject("ses_other"), []byte("first")); err != nil {
+							t.Errorf("store the new stream's first message: %v", err)
+						}
+					})
 				case past:
 					want = ErrStreamUnconfirmed
 					r.onceBeforeCreate(func() { r.replaceStream(t) })
@@ -909,8 +918,8 @@ func TestARestartAnswersOnlyTheStreamItsConsumerStandsOn(t *testing.T) {
 					if row == within {
 						named, delivered = now, start.AckFloor
 					}
-					if err != nil || start.StreamID != named || !start.Created || !start.Redeliver || start.StartSeq != held || start.PriorSent != 1 || start.PriorDelivered != delivered || start.Gap {
-						t.Fatalf("the restart = %+v, %v; want a consumer created at %d on %s, after one that had sent one message, up to %d", start, err, held, named, delivered)
+					if err != nil || start.StreamID != named || !start.Created || !start.Redeliver || start.StartSeq != held || start.PriorSent != uint64(acked)+1 || start.PriorDelivered != delivered || start.Gap {
+						t.Fatalf("the restart = %+v, %v; want a consumer created at %d on %s, after one that had sent %d messages, up to %d", start, err, held, named, acked+1, delivered)
 					}
 					if position := start.ExpiryPosition(); position.StreamID != named || position.Start != held || position.Floor != held-1 {
 						t.Errorf("the relay judges expired mail from %+v, want the new consumer's start %d on %s", position, held, named)
