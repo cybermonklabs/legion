@@ -969,7 +969,7 @@ test("a page of older threads keeps every entry already drawn as the same object
   });
 
   expect(list.current.rows.map(entryRecord)).toEqual(["c-5", "c-4"]);
-  act(() => list.current.more?.());
+  await act(async () => list.current.more?.());
   expect(list.current.rows.map(entryRecord)).toEqual(["c-5", "c-4", "c-3"]);
   expect(list.current.rows[0]).toBe(drawn[0]);
   expect(list.current.rows[1]).toBe(drawn[1]);
