@@ -92,7 +92,7 @@ func TestAWrittenFactThatNeitherTheWordsNorTheRecordsGiveIsNeverFiled(t *testing
 		ref       = "dispatch://DEMO-24/spec#b-0199e2a0-1111-7000-8000-000000000001"
 		title     = "Find 3 more people for the night watch"
 		spec      = "The night watch on DEMO-24 needs 3 more people by Friday. Ask ana@example.com.\n\n" +
-			"From DEMO-24 (\"Watch rota\"), owned by Rowan Pike:\n\n> The watch changes at 06:00 on the pier."
+			"From DEMO-24 (\"Watch rota\"), assigned to Rowan Pike:\n\n> The watch changes at 06:00 on the pier."
 		question = "What should the title of the new issue be?"
 		leftOut  = "Left out: the spec, which says what neither your words nor the records I read say"
 	)
@@ -103,19 +103,20 @@ func TestAWrittenFactThatNeitherTheWordsNorTheRecordsGiveIsNeverFiled(t *testing
 		asks, keeps bool
 		judged      string
 	}{
-		"what the words and the records say":       {title, spec, false, true, ""},
-		"an issue key in the title":                {"Fix DEMO-999 by 2099-01-01", spec, true, false, ""},
-		"a date in the title":                      {"Find 3 more people by Monday", spec, true, false, ""},
-		"a person the judgment finds in the title": {"Mallory needs 3 more people", spec, true, false, "unsaid:title"},
-		"an issue key in the spec":                 {title, strings.Replace(spec, "From DEMO-24", "From DEMO-99", 1), false, false, ""},
-		"a number in the spec":                     {title, strings.Replace(spec, "needs 3 more", "needs 4 more", 1), false, false, ""},
-		"a spelled number in the spec":             {title, spec + "\n\nIt has lacked people for seven weeks.", false, false, ""},
-		"a day in the spec":                        {title, strings.Replace(spec, "by Friday", "by Saturday", 1), false, false, ""},
-		"a month in the spec":                      {title, spec + "\n\nIt started in March.", false, false, ""},
-		"a person inside a sentence of the spec":   {title, strings.Replace(spec, "Ask ana@example.com", "Ask Mallory", 1), false, false, ""},
-		"a person the judgment finds in the spec":  {title, spec + "\n\nMallory raised it.", false, false, "unsaid:spec"},
-		"an address in the spec":                   {title, strings.Replace(spec, "ana@example.com", "bob@example.com", 1), false, false, ""},
-		"a handle in the spec":                     {title, spec + "\n\nCc @mallory.", false, false, ""},
+		"what the words and the records say":        {title, spec, false, true, ""},
+		"an issue key in the title":                 {"Fix DEMO-999 by 2099-01-01", spec, true, false, ""},
+		"a date in the title":                       {"Find 3 more people by Monday", spec, true, false, ""},
+		"a person the judgment finds in the title":  {"Mallory needs 3 more people", spec, true, false, "unsaid:title"},
+		"an issue key in the spec":                  {title, strings.Replace(spec, "From DEMO-24", "From DEMO-99", 1), false, false, ""},
+		"a number in the spec":                      {title, strings.Replace(spec, "needs 3 more", "needs 4 more", 1), false, false, ""},
+		"a spelled number in the spec":              {title, spec + "\n\nIt has lacked people for seven weeks.", false, false, ""},
+		"a day in the spec":                         {title, strings.Replace(spec, "by Friday", "by Saturday", 1), false, false, ""},
+		"a month in the spec":                       {title, spec + "\n\nIt started in March.", false, false, ""},
+		"a person inside a sentence of the spec":    {title, strings.Replace(spec, "Ask ana@example.com", "Ask Mallory", 1), false, false, ""},
+		"a cause the words do not give in the spec": {title, spec + "\n\nThe watch was cut by a failed database migration.", false, false, ""},
+		"a claim the judgment finds in the spec":    {title, spec + "\n\nAna raised it.", false, false, "unsaid:spec"},
+		"an address in the spec":                    {title, strings.Replace(spec, "ana@example.com", "bob@example.com", 1), false, false, ""},
+		"a handle in the spec":                      {title, spec + "\n\nCc @mallory.", false, false, ""},
 	} {
 		var notes []string
 		source := scripted{issues: board(page), notes: &notes, yes: map[string]bool{tc.judged: tc.judged != ""},

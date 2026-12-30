@@ -204,6 +204,29 @@ func TestARefusedCreateFilesNothingAndTheRunSaysWhy(t *testing.T) {
 	w.unchanged(t, before)
 }
 
+func TestAFilingEndNamesACodeAndDispatchWritesItsWords(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	path := w.ask(t, fileIssueInput(newIssueWords, &goingContextInput{Project: commandWitnessProject}))
+	client, lease := e4Lease(t, w.server, strings.TrimPrefix(path, commandBarRuns+"/"))
+	end := func(reason string) error {
+		return client.End(t.Context(), agentwire.EndRequest{Run: lease.Run, LeaseToken: lease.LeaseToken, State: agentwire.StateFailed, Reason: reason})
+	}
+	for _, told := range []string{goingNewIssueNotFiled + ": the upstream call broke", goingFilingFailed{code: goingNewIssueNotFiled}.Error(), "NEW_ISSUE_LOST"} {
+		var refusal *agentwire.Error
+		if err := end(told); !errors.As(err, &refusal) || refusal.Code != agentwire.CodeBadRequest {
+			t.Errorf("an end that names %q answered %v, want %s", told, err, agentwire.CodeBadRequest)
+		}
+	}
+	if err := end(goingNewIssueNotFiled); err != nil {
+		t.Fatalf("an end that names the code %s: %v", goingNewIssueNotFiled, err)
+	}
+	run := w.ends(t, path)
+	if want := (goingFilingFailed{code: goingNewIssueNotFiled}).Error(); run.StopReason == nil || *run.StopReason != want {
+		t.Fatalf("the run's reason is %v, want %q, which Dispatch writes", run.StopReason, want)
+	}
+}
+
 func TestAFiledIssueTakesTheDeploymentsRoute(t *testing.T) {
 	t.Parallel()
 	w := newCommandWitness(t)
@@ -642,6 +665,31 @@ func TestAFilingFilesNothingOfARecordThePersonLosesWhileItIsWritten(t *testing.T
 	before := w.issues(t)
 
 	path := w.ask(t, fileIssueInput("file an issue about this paragraph", &goingContextInput{Project: commandWitnessProject, Block: block}))
+	run := w.ends(t, path)
+	want := goingNewIssueSourceGone + ": " + goingEndWords[goingNewIssueSourceGone]
+	if run.State != "failed" || run.StopReason == nil || *run.StopReason != want {
+		t.Fatalf("the run is %s %v, want it failed with %q", run.State, run.StopReason, want)
+	}
+	w.unchanged(t, before)
+}
+
+func TestAFilingCreatesNothingOfARecordThePersonLosesBeforeItsCreate(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	createTestIssue(t, w.alice, commandWitnessProject, "The ferry's watch")
+	block, revoke := w.vaultBlock(t, "The launch code is violet-tide.\n")
+	scriptChangeModels(t, w.server, &scriptedDecisions{}, `{"title":"Change the violet-tide launch code","spec":"The launch code is violet-tide."}`)
+	path := w.ask(t, fileIssueInput("file an issue about this paragraph", &goingContextInput{Project: commandWitnessProject, Block: block}))
+	planner, claim := w.plannerClaims(t, time.Minute)
+	work := &changeWork{a: planner, run: claim}
+	if state, err := work.proposeFiling(t.Context(), commandWitnessAlice); state != "" || err != nil {
+		t.Fatalf("propose the filing: state %q, %v", state, err)
+	}
+	revoke(t.Fatalf)
+	before := w.issues(t)
+	w.requeue(t, path)
+	runChangePlanner(t, w.server)
+
 	run := w.ends(t, path)
 	want := goingNewIssueSourceGone + ": " + goingEndWords[goingNewIssueSourceGone]
 	if run.State != "failed" || run.StopReason == nil || *run.StopReason != want {

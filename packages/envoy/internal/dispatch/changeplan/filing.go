@@ -20,6 +20,7 @@ const (
 	fileTitleQuestion = "What should the title of the new issue be?"
 	fileSpecUnsaid    = "Left out: the spec, which says what neither your words nor the records I read say"
 	fileUnsaid        = "Does %s name a person, a team or an organisation that none of `request`, `this_block`, `this_issue` and `selected_issues` names? Answer yes only for a name that none of them gives."
+	fileSpecFact      = "Does the spec `new_issue_spec` state a fact that none of `request`, `this_block`, `this_issue` and `selected_issues` gives, such as a cause, an event, a state, a plan, an owner, a date, a number or the name of a person, a team or an organisation? Answer no when it only restates what they say in other words."
 )
 
 const fileRules = `You write the title and the short spec of one new issue for an issue tracker, from what a person asked and from what is on their page.
@@ -123,7 +124,7 @@ func (p *planner) write() (filedIssue, error) {
 		if err := p.source.Note(p.ctx, "Left out: the spec, which came out longer than "+counted(fileSpecMax, "character")); err != nil {
 			return filedIssue{}, err
 		}
-	case len(unsaid(written.Spec, said)) != 0:
+	case len(unsaid(written.Spec, said)) != 0 || len(unsupported(written.Spec, said)) != 0:
 		if err := p.leaveOutSpec(&written); err != nil {
 			return filedIssue{}, err
 		}
@@ -186,7 +187,7 @@ func (p *planner) fileValues(written *filedIssue) (map[string]any, error) {
 	state := map[string]any{"new_issue": written.Title}
 	if written.Spec != "" {
 		state["new_issue_spec"] = written.Spec
-		questions["unsaid:spec"] = noul(fileUnsaid, "the spec `new_issue_spec`")
+		questions["unsaid:spec"] = noul(fileSpecFact)
 	}
 	if len(p.selected) != 0 {
 		state["selected_issues"] = p.tickedShown()
