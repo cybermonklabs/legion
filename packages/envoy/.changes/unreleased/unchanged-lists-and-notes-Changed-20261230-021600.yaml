@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  Dispatch asks GitHub less often for what has not changed. The merge-state reader takes the App's
+  installations and their repositories from the lists that its GitHub client keeps for ten minutes,
+  where it read them again for each round of pull request subscriptions to resolve. A subscription
+  that no kept repository matches makes it read the lists again in the same round, at most once in
+  ten minutes, so a repository that was just installed is still found. GitHub is asked at most 12
+  times an hour for each page of a list that it answers. The architecture import reads only the
+  notes whose Git blob id differs from the note in the source's stored snapshot, so one changed
+  note among 80 costs one read of a note in place of 80. The limits of a set of notes still count
+  the whole set.
+time: 2026-12-30T02:16:00Z
+custom:
+  Issue: unchanged-lists-and-notes

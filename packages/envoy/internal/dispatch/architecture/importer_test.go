@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha1"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
@@ -182,6 +183,10 @@ func archTreeSHA(commit string, files map[string]string, followsCommit bool) str
 	return "tree-" + hex.EncodeToString(digest.Sum(nil))[:12]
 }
 
+func noteBlobSHA(content string) string {
+	return fmt.Sprintf("%x", sha1.Sum(fmt.Appendf(nil, "blob %d\x00%s", len(content), content)))
+}
+
 func ciChecksBlobSHA(content string) string {
 	sum := sha256.Sum256([]byte(content))
 	return "blob-cichecks-" + hex.EncodeToString(sum[:])[:12]
@@ -330,7 +335,7 @@ func (f *fakeSource) handler() http.Handler {
 		entries := []map[string]any{}
 		for _, name := range names {
 			entries = append(entries, map[string]any{
-				"path": name, "mode": "100644", "type": "blob", "sha": "blob-" + name, "size": len(repo.files[name]),
+				"path": name, "mode": "100644", "type": "blob", "sha": noteBlobSHA(repo.files[name]), "size": len(repo.files[name]),
 			})
 		}
 		if err := json.NewEncoder(w).Encode(map[string]any{
@@ -372,8 +377,15 @@ func (f *fakeSource) handler() http.Handler {
 			writeStatus(w, repo.blobStatus)
 			return
 		}
-		content, ok := repo.files[strings.TrimPrefix(blobSHA, "blob-")]
-		if !ok {
+		var content string
+		found := false
+		for _, note := range repo.files {
+			if noteBlobSHA(note) == blobSHA {
+				content, found = note, true
+				break
+			}
+		}
+		if !found {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}

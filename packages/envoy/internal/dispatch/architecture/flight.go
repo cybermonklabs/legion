@@ -3,9 +3,16 @@ package architecture
 import (
 	"cmp"
 	"context"
+	"crypto/sha1"
+	"encoding/hex"
 	"errors"
+	"fmt"
+	"io"
+	"maps"
 	"sync"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
@@ -235,18 +242,27 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 			githubreads.NoteFailure(ctx, importErr)
 			return i.failed(ctx, parent, source, importErr, flight, mapWrite)
 		}
-		files, importErr = i.github.DirFiles(ctx, token, owner, name, listing)
+		var listed int64
+		for _, file := range listing.Files {
+			listed += file.Size
+		}
+		if err := notes.CheckSet(SourceDir, len(listing.Files), listed); err != nil {
+			return i.failed(ctx, parent, source, &contentFailure{kind: failedSetSize, tree: archTreeSHA, err: err}, flight, mapWrite)
+		}
+		held, unread, err := i.storedNotes(ctx, source, listing)
+		if err != nil {
+			return model.ArchitectureSource{}, err
+		}
+		files, importErr = i.github.DirFiles(ctx, token, owner, name, unread)
 		if importErr != nil {
-			switch {
-			case errors.Is(importErr, notes.ErrFileTooLarge):
+			if errors.Is(importErr, notes.ErrFileTooLarge) {
 				importErr = &contentFailure{kind: failedFileSize, tree: archTreeSHA, err: importErr}
-			case errors.Is(importErr, notes.ErrSetTooLarge):
-				importErr = &contentFailure{kind: failedSetSize, tree: archTreeSHA, err: importErr}
-			default:
+			} else {
 				githubreads.NoteFailure(ctx, importErr)
 			}
 			return i.failed(ctx, parent, source, importErr, flight, mapWrite)
 		}
+		maps.Copy(files, held)
 	}
 	parsed, importErr := notes.Parse(files)
 	if importErr != nil {
@@ -257,6 +273,33 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 		return i.failed(ctx, parent, source, importErr, flight, mapWrite)
 	}
 	return updated, importErr
+}
+
+func (i *Importer) storedNotes(ctx context.Context, source loadedSource, listing githubapp.Dir) (held map[string][]byte, unread githubapp.Dir, err error) {
+	var stored map[string]string
+	err = i.store.Pool.QueryRow(ctx, `
+		select files from architecture_snapshots
+		where id = (select snapshot_id from components where project_key = $1 and source_id = $2 limit 1)`,
+		source.Project, source.ID).Scan(&stored)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, githubapp.Dir{}, fmt.Errorf("read the stored architecture snapshot: %w", err)
+	}
+	held, unread = map[string][]byte{}, githubapp.Dir{SHA: listing.SHA}
+	for _, file := range listing.Files {
+		if note, ok := stored[file.Name]; ok && blobID(note) == file.SHA {
+			held[file.Name] = []byte(note)
+		} else {
+			unread.Files = append(unread.Files, file)
+		}
+	}
+	return held, unread, nil
+}
+
+func blobID(content string) string {
+	object := sha1.New()
+	_, _ = fmt.Fprintf(object, "blob %d\x00", len(content))
+	_, _ = io.WriteString(object, content)
+	return hex.EncodeToString(object.Sum(nil))
 }
 
 // refusesNotes reports whether a projection failed for what the notes say: a component id that
