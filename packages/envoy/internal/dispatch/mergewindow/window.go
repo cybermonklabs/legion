@@ -615,7 +615,9 @@ func (w *window) ruledOut(i int) bool {
 		return false
 	}
 	take, answered := w.s.Bot.Takes[p.Number]
-	return p.CrossRepository || p.ClaimIssueMissing || answered && !take.Take && take.Unread == "" ||
+	_ = take
+	_ = answered
+	return p.CrossRepository || p.ClaimIssueMissing ||
 		slices.Contains(w.s.Bot.Excluded, HeadRef{Number: p.Number, Head: p.Head})
 }
 
