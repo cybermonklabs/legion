@@ -3,7 +3,9 @@
 # main-cache.yaml, selects every target, and a change to another workflow does not. A change to the
 # CI tool pins does where it changes what the job's own steps read, or where the script cannot tell.
 # A change to MODULE.bazel does where a statement changes that Bazel-diff cannot follow, and a change
-# to a module include does whole.
+# to a module include does whole. Then `ci-selection-inputs.py build-inputs`: each shared path, any
+# *.bzl, anything under bazel/, the root MODULE.bazel and the Go module files at any depth count, and
+# a source file elsewhere does not.
 #
 # Each case commits one change in a miniature repository and runs the selector there. That
 # repository holds the real setup-bazel action and workflows, so a case fails here when one of their
@@ -311,6 +313,39 @@ check_shared "an edit of the include names the include" bazel/tools/tools.MODULE
 check_shared "a module that does not parse selects every target" "//..." \
   shared_after_module MODULE.bazel 's/^module(/module((/' cli
 
+# build_inputs_after <path>...: what build-inputs names for a commit that appends a comment to each
+# path, or the line BUILD_INPUT_LINE where it is set.
+build_inputs_after() {
+  local path
+  for path; do
+    mkdir -p "$work/$(dirname "$path")"
+    printf '%s\n' "${BUILD_INPUT_LINE:-# changed}" >> "$work/$path"
+  done
+  git -C "$work" add -A
+  git -C "$work" commit -q -m change
+  (cd "$work" && python3 -B "$script" build-inputs "$base" HEAD)
+  git -C "$work" reset -q --hard "$base"
+}
+
+echo "case: build-inputs, the paths that other packages' builds read"
+check_shared "a shared path counts" .bazelrc build_inputs_after .bazelrc
+check_shared "Starlark counts in any directory" "$(printf '%s\n' deep/nested/rules.bzl packages/x/defs.bzl)" \
+  build_inputs_after packages/x/defs.bzl deep/nested/rules.bzl
+check_shared "any file under bazel/ counts" bazel/casecap/fragments/x.tsv \
+  build_inputs_after bazel/casecap/fragments/x.tsv
+check_shared "the root MODULE.bazel counts where shared names nothing" MODULE.bazel build_inputs_after MODULE.bazel
+check_shared "the Go module files count at any depth" "$(printf '%s\n' go.mod pkg/go.sum tools/deep/go.work.sum)" \
+  build_inputs_after go.mod pkg/go.sum tools/deep/go.work.sum
+check_shared "a source file names nothing" "" build_inputs_after pkg/x.go
+check_shared "a nested MODULE.bazel or bazel directory names nothing" "" \
+  build_inputs_after pkg/MODULE.bazel pkg/bazel/x.txt pkg/go.mod.txt
+check_shared "a mixed change names each input once, sorted" "$(printf '%s\n' bazel/x.bzl go.mod)" \
+  build_inputs_after pkg/x.go go.mod bazel/x.bzl
+unreadable_module() {
+  BUILD_INPUT_LINE='module((' build_inputs_after MODULE.bazel
+}
+check_shared "a shared configuration that cannot be read selects every target" "//..." unreadable_module
+
 exec {request_fd}>&- {result_fd}<&-
 wait "$selector_pid"
-summary "ci-selection-inputs.py shared"
+summary "ci-selection-inputs.py shared and build-inputs"

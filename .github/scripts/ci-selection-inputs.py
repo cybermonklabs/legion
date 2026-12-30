@@ -3,6 +3,7 @@
 
 Usage:
   ci-selection-inputs.py shared BASE HEAD
+  ci-selection-inputs.py build-inputs BASE HEAD
   ci-selection-inputs.py run-under HEAD
 
 shared prints each path changed between BASE and HEAD that shapes how every test builds or runs
@@ -20,6 +21,15 @@ dependency or override changes the rules themselves. A statement that only defin
 repositories that targets name by label does not count: Bazel-diff hashes each repository's
 definition into a node that every target naming the repository depends on.
 Imports and includes are followed at both commits, so a path that either commit reads counts.
+
+build-inputs prints each path changed between BASE and HEAD that the build of other packages
+reads, so Bazel-diff can find it affecting tests that no changed package holds: each path that
+shared prints, each Starlark file (Bazel-diff hashes the Starlark that a BUILD file loads into
+each of its targets), each file under bazel/ (the rules, toolchains, test runners and services
+that other packages' targets load or name), MODULE.bazel, and each go.mod, go.sum and
+go.work.sum (the module files that go_deps and //:go_work read for the Go targets of every
+package). A selection of larger tests by package adds the larger tests of every affected target
+(ci-affected-targets.sh, then ci-required.py affected-larger) when this prints a path.
 
 run-under prints the label of each program HEAD's .bazelrc (and the files it imports) runs tests
 under with --run_under. Every test runs under it and no test's graph edge reaches it, so the
@@ -69,6 +79,12 @@ SHARED_FILES = {
     'bazel/stage-change-base.py',
 }
 SHARED_DIRECTORIES = ('.github/actions/setup-bazel/',)
+# Beside the shared paths, what the build of other packages reads (build-inputs): Starlark, the
+# bazel/ tree, the root MODULE.bazel and the Go module files at any depth.
+BUILD_INPUT_SUFFIXES = ('.bzl',)
+BUILD_INPUT_DIRECTORIES = ('bazel/',)
+BUILD_INPUT_FILES = {'MODULE.bazel'}
+BUILD_INPUT_NAMES = {'go.mod', 'go.sum', 'go.work.sum'}
 # Statements of MODULE.bazel and its includes that a change selects every target by: the module,
 # its dependencies and their overrides, toolchain and platform registration, and includes.
 MODULE_SHARED_CALLS = {
@@ -527,8 +543,18 @@ def shared(base, head):
     )
 
 
+def build_inputs(base, head):
+    paths = set(shared(base, head))
+    paths.update(
+        path for path in changed(base, head)
+        if path.endswith(BUILD_INPUT_SUFFIXES) or path.startswith(BUILD_INPUT_DIRECTORIES)
+        or path in BUILD_INPUT_FILES or PurePosixPath(path).name in BUILD_INPUT_NAMES
+    )
+    return sorted(paths)
+
+
 def main():
-    modes = {'shared': (shared, 2), 'run-under': (run_under, 1)}
+    modes = {'shared': (shared, 2), 'build-inputs': (build_inputs, 2), 'run-under': (run_under, 1)}
     if len(sys.argv) < 2 or sys.argv[1] not in modes or len(sys.argv) != 2 + modes[sys.argv[1]][1]:
         sys.exit(__doc__.split('\n\n')[1])
     function, _ = modes[sys.argv[1]]
