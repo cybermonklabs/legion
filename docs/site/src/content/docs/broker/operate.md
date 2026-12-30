@@ -4641,8 +4641,9 @@ A watch read that did not happen does not refuse or serve a request either.
 A grant bound to a managed Pod, or to a legacy owner until a hard end, is checked again once the proxy holds the connection to the service, after the dial and the TLS handshake and before the proxy writes the request on it.
 That check covers the call the proxy carries and each call it makes itself with the grant's credential: an Azure token exchange, a GitHub repository lookup and a Slack channel lookup.
 A binding that ended while the connection opened refuses the request, and the service receives none of it.
-One window stays open: on a shared HTTP/2 connection, a request can still wait for the connection's header lock after that check and before its headers go, and a binding that ends during that wait is not seen.
-That wait lasts while other requests on the connection write their headers, which is smaller than the up to 13 seconds that a carried call already runs between its grant's end and the watch's next read.
+One window stays open: on a shared HTTP/2 connection, a request can wait for the connection's header lock after that check, while other requests on that connection write and flush their headers, and a binding that ends during that wait is not seen.
+The proxy sets no write deadline on its connections to services, so no write deadline bounds that wait.
+Separately, the watch reads a carried call's grant again every 13 seconds and ends the call when its recipient is gone.
 
 `broker_airlock_carried_calls` counts the calls that a pod carries now ([Metrics](#metrics)).
 Each call to a bound host counts while it runs, so the gauge includes the requests in flight.
