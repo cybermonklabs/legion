@@ -39,7 +39,7 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 	const removalText = "# Removal\n\nContext.\n\n:::ask{#" + removedBlock + "}\nWhich block does a person remove?\n:::\n"
 	return []graphcensus.StoreDrive{{
 		Name: "an answer to an ask", Database: r.database,
-		Sites: []string{"asks/event.go#Append", "asks/settle.go#Queue"},
+		Sites: []string{"asks/event.go#Append", "asks/settle.go#queue"},
 		Drive: func(t *testing.T) {
 			r.request(t, http.MethodPost, "/api/v1/asks/"+r.ask+"/answer",
 				map[string]any{"text": "The node store.", "expected_edited_at": nil}, "alice", http.StatusOK)
@@ -47,7 +47,7 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 		Counts: answerCounted,
 	}, {
 		Name: "the close of an issue", Database: r.database,
-		Sites: []string{"asks/event.go#Append", "asks/settle.go#Queue"},
+		Sites: []string{"asks/event.go#Append", "asks/settle.go#queue"},
 		Ready: func(t *testing.T) {
 			closing = decoded[model.Issue](t, r.request(t, http.MethodPost, "/api/v1/issues", map[string]any{
 				"project": "SIZE", "title": "What a close withdraws", "force": true,
@@ -64,7 +64,7 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 		Counts: resolutionCounted,
 	}, {
 		Name: "the reopen of an issue", Database: r.database,
-		Sites: []string{"asks/event.go#Append", "asks/settle.go#Queue"},
+		Sites: []string{"asks/event.go#Append", "asks/settle.go#queue"},
 		Drive: func(t *testing.T) {
 			r.request(t, http.MethodPatch, "/api/v1/issues/"+closing, map[string]any{"status": "todo"}, "alice", http.StatusOK)
 		},
@@ -169,7 +169,7 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 		Counts: map[graphcensus.StoredKind][]string{{graphstore.KindAsk, "invalid"}: {"ask_invalid"}},
 	}, {
 		Name: "a carried approval", Database: r.database,
-		Sites: []string{"asks/event.go#Append", "asks/settle.go#Queue", "docs/settlement.go#appendEvents", "refs/blocks.go#Queue"},
+		Sites: []string{"asks/event.go#Append", "asks/settle.go#queue", "docs/settlement.go#appendEvents", "refs/blocks.go#Queue"},
 		Ready: func(t *testing.T) {
 			carried = decoded[struct {
 				Artifact model.Artifact `json:"artifact"`

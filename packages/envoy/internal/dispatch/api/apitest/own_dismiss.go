@@ -37,7 +37,7 @@ type OwnDismissRow struct {
 
 const (
 	AnswerSite         = "usecases/asking/endings.go#Answer asks.NowAnswered"
-	SettleSite         = "asks/settle.go#Queue set asks.answer"
+	SettleSite         = "asks/settle.go#queue set asks.answer"
 	ReviewSite         = "usecases/asking/endings.go#AnswerRequest asks.NowAnswered"
 	CommentSite        = "api/comment_create.go#writeComment queueCommentRow"
 	QueueCommentSite   = "api/comment_create.go#queueCommentRow insert comments"

@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -27,47 +26,7 @@ const (
 	shownDifferences = 20
 )
 
-type buildRole struct {
-	name, variable, release, what string
-}
-
-var (
-	headBuild     = buildRole{name: "head", variable: headVariable}
-	baselineBuild = buildRole{name: "baseline", variable: testbaseline.Variable, release: "base-dispatch", what: "base release"}
-)
-
 var fullCommitID = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
-
-type namedBuild struct {
-	Role                      string  `json:"role"`
-	Commit                    string  `json:"commit"`
-	Binary                    string  `json:"binary"`
-	BinarySHA256              string  `json:"binary_sha256"`
-	PublicSourceArchiveSHA256 string  `json:"public_source_archive_sha256,omitempty"`
-	HealthCommit              *string `json:"health_commit"`
-	BuildStamp                string  `json:"build_stamp,omitempty"`
-
-	role    buildRole
-	process *dispatchProcess
-}
-
-type namedAnswer struct {
-	Sequence    int    `json:"sequence"`
-	Role        string `json:"role"`
-	Commit      string `json:"commit"`
-	Method      string `json:"method"`
-	Path        string `json:"path"`
-	Status      int    `json:"status"`
-	ContentType string `json:"content_type"`
-	BodySHA256  string `json:"body_sha256"`
-	File        string `json:"file,omitempty"`
-}
-
-type namedBuildRun struct {
-	builds   []*namedBuild
-	answers  []namedAnswer
-	evidence string
-}
 
 func couldNotRun(t *testing.T, problems ...string) {
 	t.Helper()
@@ -100,75 +59,6 @@ func evidenceDirectory(t *testing.T) string {
 	return dir
 }
 
-func (run *namedBuildRun) build(t *testing.T, role buildRole) *namedBuild {
-	t.Helper()
-	for _, build := range run.builds {
-		if build.role == role {
-			return build
-		}
-	}
-	t.Fatalf("the run readied no %s build: name it to prepareNamedBuilds", role.name)
-	return nil
-}
-
-func (run *namedBuildRun) start(t *testing.T, role buildRole, databaseURL string, options dispatchOptions) *dispatchProcess {
-	t.Helper()
-	build := run.build(t, role)
-	if options.Binary != "" {
-		t.Fatalf("the run starts the %s build's own binary, %s, and options name %s", role.name, build.Binary, options.Binary)
-	}
-	options.Binary = build.Binary
-	if options.SigningKey == "" {
-		options.SigningKey = previousBuildSigningKey
-	}
-	build.process = startDispatchProcessWith(t, databaseURL, options)
-	build.process.waitHealthy(t)
-	health := run.get(t, role, "/healthz")
-	var served struct {
-		Commit *string `json:"commit"`
-	}
-	if health.status != http.StatusOK {
-		couldNotRun(t, fmt.Sprintf("the %s build's /healthz answers %s", role.name, health))
-	}
-	if err := json.Unmarshal(health.body, &served); err != nil {
-		couldNotRun(t, fmt.Sprintf("decode the %s build's /healthz: %v: %s", role.name, err, health))
-	}
-	commit := ""
-	if served.Commit != nil {
-		commit = *served.Commit
-	}
-	build.HealthCommit = &commit
-	expected := build.Commit
-	if commit != expected {
-		couldNotRun(t, fmt.Sprintf("the %s build %s serves %q on /healthz, want build stamp %s (source %s=%s)",
-			role.name, build.Binary, commit, expected, role.variable, build.Commit))
-	}
-	t.Logf("the %s build serves stamp %s on port %d (source %s=%s)", role.name, commit, build.process.port, role.variable, build.Commit)
-	return build.process
-}
-
-func (run *namedBuildRun) get(t *testing.T, role buildRole, path string) httpAnswer {
-	t.Helper()
-	build := run.build(t, role)
-	if build.process == nil {
-		t.Fatalf("no process of the %s build serves: start one (namedBuildRun.start) before reading %s", role.name, path)
-	}
-	answer := build.process.send(t, http.MethodGet, path, "", asUser(dispatchTestLogin))
-	digest := sha256.Sum256(answer.body)
-	kept := namedAnswer{
-		Sequence: len(run.answers) + 1, Role: role.name, Commit: build.Commit, Method: http.MethodGet, Path: path,
-		Status: answer.status, ContentType: answer.header.Get("Content-Type"), BodySHA256: hex.EncodeToString(digest[:]),
-	}
-	if run.evidence != "" {
-		kept.File = filepath.Join("answers", fmt.Sprintf("%03d-%s.http", kept.Sequence, role.name))
-		if err := os.WriteFile(filepath.Join(run.evidence, kept.File), rawAnswer(answer), 0o644); err != nil {
-			t.Fatalf("keep the %s build's answer to GET %s: %v", role.name, path, err)
-		}
-	}
-	run.answers = append(run.answers, kept)
-	return answer
-}
-
 func rawAnswer(answer httpAnswer) []byte {
 	var raw bytes.Buffer
 	fmt.Fprintf(&raw, "HTTP/1.1 %d %s\r\n", answer.status, http.StatusText(answer.status))
@@ -176,31 +66,6 @@ func rawAnswer(answer httpAnswer) []byte {
 	raw.WriteString("\r\n")
 	raw.Write(answer.body)
 	return raw.Bytes()
-}
-
-func (run *namedBuildRun) keep(t *testing.T) {
-	builds, err := json.MarshalIndent(run.builds, "", "  ")
-	if err != nil {
-		t.Errorf("encode the named builds' manifest: %v", err)
-		return
-	}
-	t.Logf("the named builds' manifest:\n%s", builds)
-	if run.evidence == "" {
-		return
-	}
-	manifest, err := json.MarshalIndent(struct {
-		Test    string        `json:"test"`
-		Builds  []*namedBuild `json:"builds"`
-		Answers []namedAnswer `json:"answers"`
-	}{Test: t.Name(), Builds: run.builds, Answers: run.answers}, "", "  ")
-	if err == nil {
-		err = os.WriteFile(filepath.Join(run.evidence, "manifest.json"), append(manifest, '\n'), 0o644)
-	}
-	if err != nil {
-		t.Errorf("keep the named builds' manifest under %s: %v", run.evidence, err)
-		return
-	}
-	t.Logf("kept the manifest and %d answer(s) under %s", len(run.answers), run.evidence)
 }
 
 func fileSHA256(path string) (string, error) {

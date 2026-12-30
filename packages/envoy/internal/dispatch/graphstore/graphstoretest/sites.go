@@ -264,7 +264,7 @@ func StoreWriteCallSites() map[string]string {
 		// stands under no issue. Its order is the order TestEveryStoreWriteTakesOneLockOrder proves of
 		// Write; `envoy-dispatch lens-kind-add` is its one caller.
 		"graphstore/lens_catalogue.go#AddLensKind": "graphstore#TestEveryStoreWriteTakesOneLockOrder",
-		// The one writer of an ask's answer state: asks.Settled.Queue states the answer on the ask's
+		// The one writer of an ask's answer state: a settlement's queue states the answer on the ask's
 		// node, appended under the event it is given or held for the caller's, and then writes the
 		// row. What a transition held goes under its own event (Event.Append, above). The
 		// settlement states the copies among a document's
@@ -273,7 +273,7 @@ func StoreWriteCallSites() map[string]string {
 		// value (PlanInvalidReasons), and the retraction of each removed_by such a node holds
 		// (planRemovalRetractions).
 		"asks/invalid.go#PlanInvalidReasons":        "docs#TestEverySettlementWriterTakesTheStoreLockOrder",
-		"asks/settle.go#Queue":                      "api#TestEveryAskTransitionAndKeepTakesTheStoreLockOrder",
+		"asks/settle.go#queue":                      "api#TestEveryAskTransitionAndKeepTakesTheStoreLockOrder",
 		"docs/ask_blocks.go#claimCopies":            "docs#TestEverySettlementWriterTakesTheStoreLockOrder",
 		"docs/ask_blocks.go#planRemovalRetractions": "docs#TestEverySettlementWriterTakesTheStoreLockOrder",
 		// The publisher's record of a batch, which splices the store's arms into its statement.

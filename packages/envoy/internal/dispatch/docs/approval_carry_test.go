@@ -90,7 +90,7 @@ func ownAndOpenRows() map[string]model.Ask {
 	}
 }
 
-func TestAnAskAgreesWithItsNodeShowingNoAnswerStateOrTheRowsOwn(t *testing.T) {
+func TestAnAskAgreesWithItsNodeShowingNoAnswerStateOrItsNodesOwn(t *testing.T) {
 	t.Parallel()
 	rows := ownAndOpenRows()
 	for name, test := range map[string]struct {

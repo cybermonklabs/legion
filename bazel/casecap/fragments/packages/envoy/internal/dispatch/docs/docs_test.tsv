@@ -602,7 +602,7 @@
 ["TestAnApprovalOfAFileVersionCarriesNothing"]	300
 ["TestAnApprovalRequestKeepsItsTurnOverAVersionOfTheTextThePersonWasAskedAbout"]	300
 ["TestAnApprovedVersionHoldingARepeatedBlockIDCarriesNothing"]	300
-["TestAnAskAgreesWithItsNodeShowingNoAnswerStateOrTheRowsOwn"]	300
+["TestAnAskAgreesWithItsNodeShowingNoAnswerStateOrItsNodesOwn"]	300
 ["TestAnAskBlockOnAServiceThatHasNotHeardTheCloseGetsNoRow"]	300
 ["TestAnAskBlockTypedOnOneProcessIsItsTypistsWhenAnotherProcessSettlesIt"]	300
 ["TestAnAskBlockWhoseIDIsPastTheBoundSettles"]	300
