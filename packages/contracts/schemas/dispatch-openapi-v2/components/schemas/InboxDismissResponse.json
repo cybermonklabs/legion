@@ -1,0 +1,15 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "dismissed": {
+      "type": "integer"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "dismissed"
+  ],
+  "type": "object"
+}

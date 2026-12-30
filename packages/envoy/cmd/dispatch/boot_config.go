@@ -143,6 +143,7 @@ type bootConfig struct {
 	AgentSecretsTokenFile     string
 	InvocationsDeclared       bool
 	IssueCreateScope          bool
+	InboxMuteEnabled          bool
 	RequireOutsideTaskSession bool
 	OutageIssueProjects       []string
 	DeployRecorderRows        core.DeployRecorderRows
