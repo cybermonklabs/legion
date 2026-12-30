@@ -75,7 +75,7 @@ type requestRoleRoutes struct {
 func servedOnRequestRole(t *testing.T, database *store.Store, served *api.ServerForTest, names ...string) *requestRoleRoutes {
 	t.Helper()
 	deps := served.Deps
-	deps.Store = storetest.Request(t, database)
+	deps.Store, deps.SearchItemsWorkerRuns = storetest.Request(t, database), true
 	direct := testserver.DirectServer(deps)
 	t.Cleanup(func() { testserver.AwaitBackgroundWrites(t, direct) })
 	answers := map[string]http.HandlerFunc{}
@@ -204,7 +204,7 @@ func TestASearchRecordHiddenFromItsSenderTakesNoOpenedHitAndAnswersAsAMissingOne
 	requests := servedOnRequestRole(t, database, served, openedHitRoutes...)
 	requireAnswers("every project public, the policies on, on the owner's pool", answers("the policies on, on the owner's pool", handler), policiesOff)
 	requireAnswers("every project public, the policies on, on the request pool", answers("the policies on, on the request pool", requests), policiesOff)
-	requests.require(t, "every project public", store.OpenRole)
+	requests.require(t, "every project public", store.RequestRole)
 
 	testserver.MakeProjectPrivate(t, database, deps, "HIDDEN")
 	testserver.SeedMember(t, database, deps, dave, "restricted", "SEEN")
@@ -345,7 +345,7 @@ func TestAnOpenedHitKeepsTheNumberOfItsHitForItsMaker(t *testing.T) {
 	read("the policies on", true)
 	open("every project public, the policies on, on the request pool", requests, 1, first)
 	refuse("every project public, the policies on, on the request pool", requests)
-	requests.require(t, "every project public", store.OpenRole)
+	requests.require(t, "every project public", store.RequestRole)
 	open("every project public, the policies on, on the owner's pool", handler, 2, hidden)
 	refuse("every project public, the policies on, on the owner's pool", handler)
 	read("the policies on", true)
@@ -479,7 +479,7 @@ func TestAnAskHitsSnippetOriginKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 			}
 		}
 	}
-	requests.require(t, "every project public", store.OpenRole)
+	requests.require(t, "every project public", store.RequestRole)
 	testserver.MakeProjectPrivate(t, database, deps, "HIDDEN")
 	for _, pool := range pools {
 		if got, want := encodedJSON(t, searchAnswerOf(t, pool.on, t.Context(), "alice")), encodedJSON(t, public["alice"]); got != want {
