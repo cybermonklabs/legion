@@ -275,12 +275,13 @@ class CaseTimes(unittest.TestCase):
             archive = source.split("      - name: Collect test reports\n", 1)[1]
             archive = archive.split("      - name: Check for slow test cases\n", 1)[0]
             archive = textwrap.dedent(archive.split("        run: |\n", 1)[1])
-            for log, status, message in (
-                ("=== RUN   TestSlow\n", 1, "TestSlow took 70.0 s"),
-                ("=== PAUSE TestSlow\n", 0, "0 refused, 0 unreadable"),
-                (None, 2, "test.log has no run or pause evidence"),
+            for log, status, message, sibling_failed in (
+                ("=== RUN   TestSlow\n", 1, "TestSlow took 70.0 s", False),
+                ("=== PAUSE TestSlow\n", 0, "0 refused, 0 unreadable", False),
+                (None, 2, "test.log has no run or pause evidence", False),
+                ("=== PAUSE TestSlow\n", 0, "0 refused, 0 unreadable", True),
             ):
-                with self.subTest(workflow=workflow, log=log), tempfile.TemporaryDirectory() as scratch:
+                with self.subTest(workflow=workflow, log=log, sibling_failed=sibling_failed), tempfile.TemporaryDirectory() as scratch:
                     runner = Path(scratch)
                     testlogs = runner / "bazel-out/k8-fastbuild/testlogs"
                     fixture = testlogs / "pkg/go_test"
@@ -297,16 +298,32 @@ class CaseTimes(unittest.TestCase):
                         {"name": "test.xml", "uri": xml.as_uri()},
                         {"name": "test.log", "uri": test_log.as_uri()},
                     ])
-                    bep.write_text("".join(json.dumps(row) + "\n" for row in (event, summary(label, "PASSED"), LAST_EVENT)))
+                    events = [event]
+                    if sibling_failed:
+                        failed = fixture / "shard_2_of_2"
+                        failed.mkdir()
+                        failed_xml, failed_log = failed / "test.xml", failed / "test.log"
+                        failed_xml.write_text(go_report(1, ("TestFailed", 1)).replace("</testcase>", "<failure/></testcase>"))
+                        failed_log.write_text("fixture failed shard diagnostic\n")
+                        events.append(result(label, shard=2, status="FAILED", testAttemptDurationMillis="1000", testActionOutput=[
+                            {"name": "test.xml", "uri": failed_xml.as_uri()},
+                            {"name": "test.log", "uri": failed_log.as_uri()},
+                        ]))
+                    events += [summary(label, "FAILED" if sibling_failed else "PASSED"), LAST_EVENT]
+                    bep.write_text("".join(json.dumps(row) + "\n" for row in events))
                     collect = subprocess.run(["bash", "-c", archive], env={**os.environ, "RUNNER_TEMP": scratch},
                                              capture_output=True, text=True)
                     self.assertEqual(collect.returncode, 0, collect.stdout + collect.stderr)
-                    archived = dest / "test-reports/pkg/go_test/test.log"
+                    report_dir = dest / ("failed-tests" if sibling_failed else "test-reports") / "pkg/go_test"
+                    archived = report_dir / "test.log"
                     if log is not None:
                         self.assertTrue(archived.is_file(), "passing Go attempt lost its timing lines during archive")
                         self.assertEqual(archived.read_text(), log)
+                    if sibling_failed:
+                        self.assertEqual((report_dir / "run-1-shard-2-attempt-1/test.log").read_text(),
+                                         "fixture failed shard diagnostic\n")
                     rows = runner / "slow-tests.tsv"
-                    rows.write_text(f"{label}\t*\t80\tfixture\n")
+                    rows.touch()
                     verdict = subprocess.run([
                         sys.executable, "-I", str(root / "bazel/slow_tests.py"), "cases", "--bep", str(bep),
                         "--exceptions", str(rows), str(dest / "test-reports"), str(dest / "failed-tests"),

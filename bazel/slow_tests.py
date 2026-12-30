@@ -290,7 +290,7 @@ def go_samples(root):
         yield top, longest if whole is None else whole, longest, ""
 
 
-def go_times(samples, log, legacy_caps, caps):
+def go_times(samples, log, legacy_caps, caps, ambiguous):
     starts = None
     for top, whole, longest, how in samples:
         if whole is None:
@@ -303,8 +303,8 @@ def go_times(samples, log, legacy_caps, caps):
                 starts = go_starts(log)
             if top not in starts:
                 if longest <= allowed < whole:
-                    yield top, top, None, (f"{log}: test.log has no run or pause evidence for {top}; "
-                                           f"its time could be {longest:.1f} s or {whole:.1f} s against {allowed:g} s")
+                    ambiguous.append(f"{log}: test.log has no run or pause evidence for {top}; "
+                                     f"its time could be {longest:.1f} s or {whole:.1f} s against {allowed:g} s")
                     continue
                 if longest > allowed:
                     whole = longest
@@ -670,6 +670,7 @@ def judge(dirs, rows, bep=None, case_exceptions=None):
         loose = [report for report, index in owner.items() if index is None]
         owner = {report: index for report, index in owner.items() if index is not None}
         slowest, problems, conflicts = {}, [], []  # problems: (index of the result, or None, reason)
+        ambiguous_go = []
         statuses = defaultdict(set)  # the statuses Bazel gave each attempt key: a missing one disagrees with none
         for result in results:
             statuses[result["key"]].update({result["status"]} - NO_STATUS)
@@ -764,8 +765,9 @@ def judge(dirs, rows, bep=None, case_exceptions=None):
                     policy_problems.add(policy)
                     continue
                 cap_owner, caps, directory = policy
+                ambiguous = []
                 if kind == "go":
-                    times = go_times(times, xml.with_suffix(".log"), legacy_caps[cap_owner], caps)
+                    times = go_times(times, xml.with_suffix(".log"), legacy_caps[cap_owner], caps, ambiguous)
                 else:
                     times = junit_times(times, directory, caps)
                 for case, identity, took, how in times:
@@ -773,6 +775,7 @@ def judge(dirs, rows, bep=None, case_exceptions=None):
                         problems.append((index, how))
                         continue
                     remember(case, identity, kind, cap_owner, took, how, cached, caps.get(identity))
+                ambiguous_go.extend((index, reason) for reason in ambiguous)
         if isinstance(native_policy, str):
             policy_problems.add(native_policy)
         else:
@@ -814,14 +817,18 @@ def judge(dirs, rows, bep=None, case_exceptions=None):
             else:
                 unreadable.append(f"{label}: {reason}")
         by_time = defaultdict(list)
-        for index, reason in problems:
-            if not entry:
-                unreadable.append(f"{label}: {reason}, and no build event file gives its time")
-            elif failing(index):
-                print(f"slow tests: {label} ({'/'.join(failing(index))}): {reason}; Bazel failed it, so it is named, not judged")
-                named = True
-            else:
-                by_time[index].append(reason)
+        for attempt_fallback, issues in ((True, problems), (False, ambiguous_go)):
+            for index, reason in issues:
+                if failed_statuses := failing(index):
+                    print(f"slow tests: {label} ({'/'.join(failed_statuses)}): {reason}; "
+                          "Bazel failed it, so it is named, not judged")
+                    named = True
+                elif not attempt_fallback:
+                    unreadable.append(f"{label}: {reason}")
+                elif not entry:
+                    unreadable.append(f"{label}: {reason}, and no build event file gives its time")
+                else:
+                    by_time[index].append(reason)
         failed_named += named
         if by_time:
             group = [results[index] for index in by_time if index is not None]

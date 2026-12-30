@@ -30,8 +30,9 @@ Each `testResult` event names the target, run, shard and attempt.
 `cachedLocally` and `executionInfo.cachedRemotely` distinguish cached results from tests that executed.
 Cached reports describe the earlier execution, not a test run on this pull request.
 
-The artifact puts `test.log` and `test.xml` for failed attempts under `failed-tests/`.
-For passing attempts, `test-reports/` holds the available XML reports and the Go run and pause lines from the corresponding logs.
+The artifact puts reports for failed attempts or failed targets under `failed-tests/` and the other reports under `test-reports/`.
+Failed attempts keep their available `test.xml` and full `test.log`.
+Passing attempts keep their available XML and the Go run and pause lines from the corresponding logs.
 For a local run, Bazel writes these files under the directory reported by `bazel info bazel-testlogs`.
 For a benchmark part such as `pmdoc_bench_test`, `test.xml` can list benchmarks as errors with `failures="0"`; use Bazel's target status instead.
 

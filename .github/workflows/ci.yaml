@@ -1070,8 +1070,8 @@ jobs:
                   or relative.is_absolute() or '..' in relative.parts):
                   return
               logs = ('testlogs', *relative.parts)
-              failed_attempt = label in failed or result.get('status') != 'PASSED'
-              root = dest / ('failed-tests' if failed_attempt else 'test-reports')
+              passed = result.get('status') == 'PASSED'
+              root = dest / ('failed-tests' if label in failed or not passed else 'test-reports')
               run, shard, attempt = (identity.get(key, 1) for key in ('run', 'shard', 'attempt'))
               if not all(isinstance(n, int) and n >= 1 for n in (run, shard, attempt)):
                   return
@@ -1095,7 +1095,7 @@ jobs:
                       # A test that sets its own build options has its logs in another configuration's folder.
                       if source.is_relative_to(outputs) and source.relative_to(outputs).parts[1:len(logs) + 1] == logs and source.is_file():
                           report.parent.mkdir(parents=True, exist_ok=True)
-                          if name == 'test.log' and not failed_attempt:
+                          if name == 'test.log' and passed:
                               with source.open('rb') as log:
                                   timing = b''.join(line for line in log
                                                     if line.lstrip(b'\x16').startswith((b'=== RUN   ', b'=== PAUSE ')))
