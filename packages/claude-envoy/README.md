@@ -608,8 +608,10 @@ and does not register.
   `item_completed` record. The live view draws a call row and a result row where that record
   stands, with the name and arguments of the direct call of the same kind (`exec_command`,
   `apply_patch`, an MCP or dynamic tool) and the record's times, exit code and output, also in the
-  live frames. A record of a call that has its own row, a collaboration or subagent record, and a
-  command the person ran in Codex's own shell draw no row.
+  live frames. An `apply_patch` row's patch is written from the changes Codex recorded, so its
+  paths and hunk headers can differ from the patch in the script. A record of a call that has its
+  own row, a collaboration or subagent record, and a command the person ran in Codex's own shell
+  draw no row.
 - Agents reach Dispatch through the server's `dispatch` tool, which takes the command's words as
   `args` and its standard input as `stdin` and runs `dist/dispatch.js` as the session: Codex puts no
   plugin command on the shell's `PATH`, and its default sandbox keeps shell commands off the
