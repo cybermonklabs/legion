@@ -87,7 +87,7 @@ function ThreadPaneCard({
   );
 }
 
-function AnchoredThreadCard({ children }: { children: ReactNode }): ReactNode {
+export function PaneCard({ children }: { children: ReactNode }): ReactNode {
   const pane = usePaneScroll();
   return (
     <article className={pane === null ? ASK_CARD_FRAME : `${ASK_CARD_FRAME} ${PANE_FILL}`}>
@@ -290,7 +290,7 @@ function ThreadPaneContent({
           markId: anchor.mark_id,
         }}
         around={(document, at) => (
-          <AnchoredThreadCard>
+          <PaneCard>
             <ThreadPaneHead
               sectionBlockId={row.document === undefined ? undefined : at.sectionBlockId}
               thread={row}
@@ -299,7 +299,7 @@ function ThreadPaneContent({
               <ApprovalLines gate={rowApprovalGate({ kind: "thread", thread: row })} />
               {document}
             </div>
-          </AnchoredThreadCard>
+          </PaneCard>
         )}
         artifactId={anchor.artifact_id}
         blockId={blockId}
