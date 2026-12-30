@@ -14,7 +14,7 @@ import type { ReadModel } from "../../model";
 import { type ProblemCode, ProblemError } from "../../problem";
 import type { StoreReader } from "../../sources/store";
 import { type ExactWindow, enumList, exactWindow, listPage, text } from "../../v2-query";
-import { type ItemFacts, itemAnswer, windowText } from "./v2-item";
+import { type ItemFacts, itemAnswer, itemNumbers, windowText } from "./v2-item";
 import {
   type ItemSelection,
   proveItemTools,
@@ -105,7 +105,7 @@ export function comparisonReader(
   const answers = new Map<string, Promise<ItemNumbers>>();
   const key = (ref: string, from: number, to: number) => `${ref} ${from} ${to}`;
   const numbers = (facts: ItemFacts): ItemNumbers => {
-    const answer = itemAnswer(facts, []) as unknown as ItemNumbers;
+    const answer = itemNumbers(facts);
     // While membership is not proved the item lists no tool class, so the comparison takes the
     // classes of the session rows it holds: each keeps its share measure, unknown with the reason.
     const classes =

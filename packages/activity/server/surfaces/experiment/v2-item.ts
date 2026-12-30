@@ -228,6 +228,19 @@ export const noTie = "no session of the experiment is in the window";
 
 const sent = (usd: { value: number | null }) => (usd.value === null ? null : sentUsd(usd.value));
 
+/** `cost.usd` as the answer sends it: rounded once (`sentUsd`), or null with its reason. */
+const sentCost = (usd: Known): Known =>
+  usd.value === null ? usd : { value: sentUsd(usd.value), reason: null };
+
+/**
+ * Whether a read proves that no session of the experiment is in the window, so that `totalOf`
+ * counts 0 sessions and the answer lists no role: it holds none, and no role's count is uncertain.
+ */
+const provesNoSession = (read: SessionsRead) =>
+  !("reason" in read) &&
+  read.sessions.length === 0 &&
+  read.roles.every(({ sessions_unknown }) => sessions_unknown === null);
+
 const callMembers = (facts: CallFacts) =>
   facts.reason === null
     ? { model_calls: facts.model_calls, unpriced: facts.unpriced, calls_unknown: null }
@@ -278,6 +291,28 @@ function sessionRow(facts: SessionFacts, window: ExactWindow): SessionRow {
 }
 
 /**
+ * The members of `total` that do not count the sessions: the agent time, its split and the tools.
+ * A failed read gives each as null with its reason.
+ */
+function splitTotal(
+  read: SessionsRead
+): Omit<Item["total"], "sessions" | "sessions_unknown" | "hours" | "hours_unknown" | "unmeasured"> {
+  if ("reason" in read)
+    return {
+      open_ms: null,
+      open_ms_unknown: read.reason,
+      parts: Object.fromEntries(partNames.map((part) => [part, null])) as unknown as Parts,
+      parts_unknown: partNames.map((part) => ({ part, reason: read.reason })),
+      parts_may_include: [],
+      tools: [],
+      tools_unknown: read.reason,
+      tools_work_unknown: null,
+    };
+  const { open_ms, unmeasured: _unmeasured, ...split } = read.total;
+  return { open_ms: open_ms.value, open_ms_unknown: open_ms.reason, ...split };
+}
+
+/**
  * The `total` of a sessions read: a failed read gives null counts, and one with no session counts
  * 0, which `itemAnswer` sends only once membership is proved.
  */
@@ -288,17 +323,9 @@ function totalOf(read: SessionsRead, rows: readonly SessionRow[]): Item["total"]
       sessions_unknown: read.reason,
       hours: null,
       hours_unknown: read.reason,
-      open_ms: null,
-      open_ms_unknown: read.reason,
-      parts: Object.fromEntries(partNames.map((part) => [part, null])) as unknown as Parts,
-      parts_unknown: partNames.map((part) => ({ part, reason: read.reason })),
-      parts_may_include: [],
       unmeasured: null,
-      tools: [],
-      tools_unknown: read.reason,
-      tools_work_unknown: null,
+      ...splitTotal(read),
     };
-  const { open_ms, unmeasured, ...split } = read.total;
   const sessions = new Set(rows.map((row) => `${row.host}\u0000${row.session_id}`)).size;
   // A role's uncertain session count leaves the total's count unknown too. The hours stand: they
   // are the published hour rows of the sessions the read returned, and only a failed read of the
@@ -315,10 +342,8 @@ function totalOf(read: SessionsRead, rows: readonly SessionRow[]): Item["total"]
         }
       : sessions === 0
         ? { sessions: 0, sessions_unknown: null, hours: 0, hours_unknown: null, unmeasured: 0 }
-        : { sessions, sessions_unknown: null, ...hours, unmeasured }),
-    open_ms: open_ms.value,
-    open_ms_unknown: open_ms.reason,
-    ...split,
+        : { sessions, sessions_unknown: null, ...hours, unmeasured: read.total.unmeasured }),
+    ...splitTotal(read),
   };
 }
 
@@ -355,7 +380,7 @@ export function itemAnswer(facts: ItemFacts, include: readonly "sessions"[]): It
   const { read, cost, others, delivered, window, notices = {}, notProved } = facts;
   const rows = "reason" in read ? [] : read.sessions.map((session) => sessionRow(session, window));
   const counted = totalOf(read, rows);
-  const tieless = counted.sessions === 0;
+  const tieless = provesNoSession(read);
   const gated = notProved === undefined ? counted : unprovedTotal(counted, notProved);
   // A notice says that the source of the sessions may hold more than the read, so beside it a
   // count of none is not proved.
@@ -382,8 +407,7 @@ export function itemAnswer(facts: ItemFacts, include: readonly "sessions"[]): It
               : { top: [], top_unknown: notProved }),
           };
         });
-  const usd: Known =
-    cost.usd.value === null ? cost.usd : { value: sentUsd(cost.usd.value), reason: null };
+  const usd = sentCost(cost.usd);
   const work: Known<Ms> =
     total.parts.work === null
       ? {
@@ -449,5 +473,25 @@ export function itemAnswer(facts: ItemFacts, include: readonly "sessions"[]): It
     record: facts.record,
     sources: facts.sources,
     notes: [...facts.notes, ...displaced],
+  };
+}
+
+/**
+ * The members of the item answer that the comparison reads (`ItemNumbers`), as `itemAnswer` sends
+ * them for the same facts. It builds no session row: the counts, hours and top sessions made from
+ * the rows are members the comparison does not read, and a row for each session in each of the
+ * comparison's ten reads grows with the experiment.
+ */
+export function itemNumbers(facts: ItemFacts) {
+  const { read, cost, notices = {} } = facts;
+  const total = splitTotal(read);
+  const usd = sentCost(cost.usd);
+  return {
+    window: windowText(facts.window),
+    delivered: facts.delivered,
+    total: { ...total, tools_unknown: total.tools_unknown ?? notices.tools ?? null },
+    roles: "reason" in read || provesNoSession(read) ? [] : read.roles,
+    cost: { usd: usd.value, usd_unknown: usd.reason ?? notices.usd ?? null },
+    sources: facts.sources,
   };
 }
