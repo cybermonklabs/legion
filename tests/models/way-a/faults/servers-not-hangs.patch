@@ -1,0 +1,10 @@
+Fault HG1, `servers-not-hangs`, is planted, and WrittenSecrecy breaks.
+--- a/tests/models/way-a/way_a_fault.qnt
++++ b/tests/models/way-a/way_a_fault.qnt
+@@ -1,5 +1,5 @@
+ // -*- mode: Bluespec; -*-
+ // The planted fault that this copy carries. "none" is the form itself; each patch under faults/ changes this line.
+ module waFault {
+-  pure val FAULT = "none"
++  pure val FAULT = "servers-not-hangs"
+ }
