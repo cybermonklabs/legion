@@ -488,7 +488,15 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 			}
 		}()
 	}
-	if err := verifiedRead.lockDeployInputs(ctx, tx); err != nil {
+	if err := GoingMutation(ctx).PrepareIssueWrite(ctx, tx); err != nil {
+		return IssueWriteResult{}, err
+	}
+	if verifiedRead != nil {
+		err = lockCloseDeploys(ctx, tx, verifiedRead.comparisons.deploys)
+	} else {
+		err = LockCloseReads(ctx, tx, call.CloseRead)
+	}
+	if err != nil {
 		return IssueWriteResult{}, err
 	}
 	documentCtx, ledger := s.Deps.Docs.Join(ctx, tx)
@@ -546,6 +554,9 @@ func (s *Server) readCloseBeforeWrite(ctx context.Context, q Queryer, call *Issu
 	}
 	if call.CloseRead != nil && call.CloseRead.Refusal == nil {
 		s.SettleIssueBeforeClose(call.Outliving, call.Key)
+		if s.AfterCloseSettlement != nil {
+			s.AfterCloseSettlement(ctx, call.Key)
+		}
 	}
 	return nil, nil
 }
@@ -566,9 +577,6 @@ func (s *Server) PrepareIssueWrite(
 	closes, p0 := read.closes, read.p0()
 	fold, verifiedRead := read.fold, opened.verified
 	tx, ledger, documentCtx := opened.Tx, opened.Ledger, opened.DocumentCtx
-	if err := mutation.PrepareIssueWrite(ctx, tx); err != nil {
-		return IssueWriteResult{}, err
-	}
 	if err := s.nameIssueWrite(ctx, tx); err != nil {
 		return IssueWriteResult{}, err
 	}
@@ -677,19 +685,6 @@ func (s *Server) PrepareIssueWrite(
 		}
 	}
 
-	if call.outageEnd != nil {
-		replayed, err := call.outageEnd.prepare(ctx, tx, key)
-		if err != nil {
-			return IssueWriteResult{}, err
-		}
-		if replayed {
-			if err := tx.Commit(ctx); err != nil {
-				return IssueWriteResult{}, err
-			}
-			return IssueWriteResult{}, nil
-		}
-	}
-
 	parentAbsent, err := readPatchIssues(ctx, tx, key, parentKey)
 	if err != nil {
 		return IssueWriteResult{}, err
@@ -788,6 +783,18 @@ func (s *Server) PrepareIssueWrite(
 	}
 	if err != nil {
 		return IssueWriteResult{}, err
+	}
+	if call.outageEnd != nil {
+		replayed, err := call.outageEnd.prepare(ctx, tx, key)
+		if err != nil {
+			return IssueWriteResult{}, err
+		}
+		if replayed {
+			if err := tx.Commit(ctx); err != nil {
+				return IssueWriteResult{}, err
+			}
+			return IssueWriteResult{}, nil
+		}
 	}
 	if rankPlan.Equal {
 		if err := boardrank.TryRankKeys(ctx, tx, rankPlan.RankProjects); err != nil {
