@@ -647,7 +647,7 @@ function lineRead<Read extends Parameters<typeof standsFailed>[0]>(
   };
 }
 
-const BESIDE_THE_CELLS = "ml-auto w-[calc(100%-296px)] max-[901px]:w-full";
+const BESIDE_THE_CELLS = "w-[calc(100%-296px)] self-end max-[901px]:w-full";
 
 const INLINE_LINK = "dispatch-inline-link underline decoration-page-hair underline-offset-[3px]";
 
