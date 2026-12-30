@@ -218,6 +218,7 @@ func TestProvenSessionUseCacheMissesChangedExactTuple(t *testing.T) {
 		t.Run(change.name, func(t *testing.T) {
 			trace := &poolStatements{}
 			rig := newBrokerTokenRigOn(t, testServerOptions{tracer: trace})
+			seedSessionProjects(t, rig.database, brokerTestProject)
 			caller := newBrokerCaller(t)
 			answer := canonicalUseAnswer(liveNamedToken(caller.jkt))
 			rig.broker.Says("original-exact-use", answer)

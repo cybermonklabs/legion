@@ -136,33 +136,58 @@ func TestTheNoticeOfAnEventThatWaitsForItsSessionStandsAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	alice := model.Actor{Kind: "user", ID: "alice"}
-	decided := rig.routedEvent(t, "T-1", role, alice)
-	var words string
-	if err := rig.database.Pool.QueryRow(ctx, `insert into messages (author, target, body)
-		values ('{"kind":"session","id":"session-of-unknown-uses"}', 'session:recipient', 'Work of a session of unknown uses')
-		returning id::text`).Scan(&words); err != nil {
-		t.Fatal(err)
+	for _, session := range []string{"session-of-known-uses", "recipient"} {
+		if err := storetest.UseSession(ctx, rig.database, session, "alice"); err != nil {
+			t.Fatal(err)
+		}
 	}
-	waiting := appendEvent(t, rig.database, rig.broker, model.Event{
-		IssueKey: new("T-1"), Type: "message.created", Actor: alice,
-		Payload: model.Message{ID: words, Body: "Work of a session of unknown uses"},
-	})
+	directMessage := func(writer string) model.Event {
+		t.Helper()
+		const words = "Work of a session"
+		var id string
+		if err := rig.database.Pool.QueryRow(ctx, `insert into messages (author, target, body)
+			values (jsonb_build_object('kind', 'session', 'id', $1::text), 'session:recipient', $2) returning id::text`, writer, words).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return appendEvent(t, rig.database, rig.broker, model.Event{
+			IssueKey: new("T-1"), Type: "message.created", Actor: alice, Payload: model.Message{ID: id, Body: words},
+		})
+	}
+	open := rig.routedEvent(t, "T-1", role, alice)
+	known, waiting := directMessage("session-of-known-uses"), directMessage("session-of-unknown-uses")
 	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
 	outbox.scan(ctx, unfenced{})
-	expireToTheBound(t, rig, outbox, role, decided.ID)
-	expireToTheBound(t, rig, outbox, role, waiting.ID)
+	for _, event := range []model.Event{open, known, waiting} {
+		expireToTheBound(t, rig, outbox, role, event.ID)
+	}
 	endWindows(t, rig.database, role)
 	outbox.passKeptExpiries(ctx, unfenced{})
 
-	shown, hidden := noticesOf(t, systemMessages(t, rig.database, "T-1"), decided, waiting)
+	notices := map[int64]string{}
+	posted := systemMessages(t, rig.database, "T-1")
+	for _, message := range posted {
+		var named []int64
+		for _, event := range []model.Event{open, known, waiting} {
+			if strings.Contains(message.body, fmt.Sprintf("event %d (", event.ID)) {
+				named = append(named, event.ID)
+			}
+		}
+		if len(named) != 1 {
+			t.Fatalf("a notice names the events %v, want one: %s", named, message.body)
+		}
+		notices[named[0]] = message.id
+	}
+	if len(posted) != 3 || len(notices) != 3 {
+		t.Fatalf("the notices are %+v, want one for each of the events %d, %d and %d", posted, open.ID, known.ID, waiting.ID)
+	}
 	reader := store.WithViewer(ctx, store.Viewer{Person: "bob", Open: true, Sees: []string{"TT"}})
 	var read []string
 	if err := storetest.Request(t, rig.database).Pool.QueryRow(reader, `
 		select coalesce(array_agg(id::text), '{}') from messages where author ->> 'kind' = 'system'`).Scan(&read); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(read, []string{shown.id}) {
-		t.Errorf("a reader of the issue reads the notices %v, want %s and not %s", read, shown.id, hidden.id)
+	if !slices.Equal(read, []string{notices[open.ID]}) {
+		t.Errorf("a reader of the issue reads the notices %v, want %s alone of %v", read, notices[open.ID], notices)
 	}
 }
 
