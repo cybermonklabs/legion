@@ -3,13 +3,13 @@
 # must fail: TestAPaneCallOfAnEndedMachineIsRefused
 --- a/packages/envoy/internal/cipher/oauth/pane_sessions.go
 +++ b/packages/envoy/internal/cipher/oauth/pane_sessions.go
-@@ -50,9 +50,6 @@
- // operator has ended. The times of a Google token are held to googleTokenTimes instead.
- func (p *Provider) VerifyMachineToken(ctx context.Context, tokenType, raw string) (exchange.Claims, serviceends.Origin, error) {
- 	claims, origin, err := p.verifyMachineToken(ctx, tokenType, raw)
--	if err == nil {
--		err = p.store.RefuseEnded(ctx, origin)
--	}
+@@ -102,9 +102,6 @@
  	if err != nil {
- 		return exchange.Claims{}, serviceends.Origin{}, err
+ 		return exchange.Claims{}, from, fmt.Errorf("%w: %w", ErrMachineTokenInvalid, err)
  	}
+-	if err := p.store.RefuseEnded(ctx, origin.Platform()); err != nil {
+-		return exchange.Claims{}, from, err
+-	}
+ 	openanswer.State(ctx, origin.Platform())
+ 	claims, err = provider.Decide(identity.Trade{TokenType: tokenType, Subject: token, Context: ctx, Token: raw})
+ 	if err != nil {
