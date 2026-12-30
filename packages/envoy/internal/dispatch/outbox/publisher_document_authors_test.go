@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 )
 
 func seedDocument(t *testing.T, database *store.Store, issueKey *string, slug string, creator model.Actor, versions ...[]model.Actor) string {
@@ -397,7 +398,7 @@ func TestAPersonsSpecEditReachesEachSessionThatWroteTheSpecOnce(t *testing.T) {
 	}
 	routed := 0
 	for _, topic := range topics {
-		if topic == "notifications.role._.reviewer" {
+		if topic == subjectnamestest.RoleTopic("reviewer") {
 			routed++
 		}
 		if strings.Contains(topic, alice.ID) {

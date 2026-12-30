@@ -243,9 +243,14 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &ProcessRegistry:
 		return LockProcessRegistry()
 	case &BuildAnnounce:
+		if scope == Session {
+			return TryBuildAnnounceSession()
+		}
 		return TryBuildAnnounce()
 	case &Migration:
 		return LockMigration()
+	case &WorkflowTaskAttemptKeysFill:
+		return LockWorkflowTaskAttemptKeysFill()
 	case &DeliveryChangeLog:
 		return LockDeliveryChangeLog()
 	case &LegionObservations:

@@ -1,0 +1,23 @@
+kind: Changed
+body: >-
+  The listener's own durable consumer is always `listener-<machine id>`, and `ENVOY_CONSUMER_NAMES`
+  names its session consumers alone. The durable keeps its cursor, and its bind, create and update
+  no longer wait for the session consumers' cutover marker: after a reconnect it binds while
+  registrations are still refused, and with `ENVOY_CONSUMER_NAMES=fresh` it binds while the
+  selection bucket refuses them. With fixed session names the start still waits for that marker and
+  still refuses a converted bucket. With fresh session names `/healthz` reads the selection bucket at
+  each probe, and stays unready until one selection is admitted; a later read or selection failure
+  answers `degraded` naming the bucket. A machine id's one length limit is the fixed name's, so a plain
+  id fits up to 246 bytes in either mode, in the listener's settings and in the infrastructure
+  components. Before a listener that ran with `ENVOY_CONSUMER_NAMES=fresh` gets this build, look for
+  a consumer `listener-<machine id>~<22 characters>` on `ENVOY_NOTIFICATIONS`. If there is one and
+  `listener-<machine id>` does not exist, create the fixed durable at the old one's acknowledged place
+  first, or the listener creates it at new messages and skips what the old one had not
+  acknowledged. Where the machine has two such consumers, its record in `envoy_session_consumers`
+  names the one to copy. Stop the old listener before the first one of this build starts: beside an
+  old build without the delivery lease both deliver each message (`packages/envoy/deploy/README.md`,
+  "Moving a listener off a fresh durable name").
+  The old consumer ends after 7 idle days, or is deleted by hand once the new one is bound.
+time: 2026-12-29T08:00:00Z
+custom:
+  Issue: INFRA-9626

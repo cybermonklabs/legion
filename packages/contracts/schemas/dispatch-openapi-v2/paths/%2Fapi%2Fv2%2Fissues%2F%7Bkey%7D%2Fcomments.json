@@ -49,6 +49,15 @@
     "responses": {
       "default": {
         "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
@@ -59,6 +68,15 @@
       },
       "200": {
         "description": "OK",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
@@ -68,10 +86,28 @@
         }
       },
       "304": {
-        "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+        "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body.",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
       },
       "400": {
         "description": "Bad Request",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
@@ -125,7 +161,7 @@
     }
   },
   "post": {
-    "description": "Comment on an issue, a quote of one of its documents, or an ask, a bearer naming its session in actor. A limited member can name only themselves, the project owner, and people who wrote, acted, or were named on items the member can read in the project. A limited member's Markdown mention of anyone outside that set does not notify them or list them in people. An explicit person mention outside that set is refused with 400 MENTION_INPUT. A reply names the comment it answers in reply_to and one block of it in reply_to_block; with ask_id in place of reply_to, reply_to_block names one part of that ask. mentions target (role:\u003cname\u003e or session:\u003cid\u003e; at most 10 parties that get the comment delivered, those the body names outside code included) deliver the comment in delivery's mode (btw, aside or steer, the default), and a suggestion replace_with proposes text for its anchored quote. A reply to a resolved thread reopens it, unless the root is a decided suggestion. A closed issue takes a comment but refuses a suggestion, 409 ISSUE_CLOSED; a reply to a deleted comment is 409 POST_DELETED, a withdrawn post taking no new text. Answers 201 the comment with ask_waiting_on and advice beside it; a repeat under its Idempotency-Key answers the comment as it stands, its owed mentions sent again. 400 INVALID_COMMENT, MENTION_INPUT or TURN_REQUIRES_ASK for a comment it refuses, 400 CAP_EXCEEDED past a bound, 409 ROUTE_CHANGED when the issue's route moves under the write, 404 ISSUE_NOT_FOUND. Beside reply_to_block, quote and occurrence name the words of that block the reply quotes: quote is a run of characters of the block's plain text, its text runs joined with no markdown marks and no heading marker, and occurrence is which match of quote in that one block it is, counted from 0 with overlapping matches counted (0 where none is sent and the block holds quote once); the reply stores both. An occurrence without quote, a quote without reply_to_block, an empty quote and an occurrence below 0 are each 400 INVALID_COMMENT, naming the field. A quote the block's text does not hold, or an occurrence past its last match, is 404 TARGET_NOT_FOUND, and a quote it holds more than once with no occurrence is 409 TARGET_AMBIGUOUS. A quote of a block of a generated status comment that names an issue the writer may not see is 400 INVALID_COMMENT.",
+    "description": "Comment on an issue, a quote of one of its documents, or an ask, a bearer naming its session in actor. A limited member can name only themselves, the project owner, and people who wrote, acted, or were named on items the member can read in the project. A limited member's Markdown mention of anyone outside that set does not notify them or list them in people. An explicit person mention outside that set is refused with 400 MENTION_INPUT. A reply names the comment it answers in reply_to and one block of it in reply_to_block; with ask_id in place of reply_to, reply_to_block names one part of that ask. mentions target (role:\u003cname\u003e or session:\u003cid\u003e; at most 10 parties that get the comment delivered, those the body names outside code included) deliver the comment in delivery's mode (btw, aside or steer, the default), and a suggestion replace_with proposes text for its anchored quote. under names the node of the issue's conversation tree the comment is written under: the issue itself, dispatch://KEY, which writes it at the top of the tree by one part_of, the answer and the comment.created event repeating the address in under; a requirement or a check of the issue, a rejected one included, under which it stands the same way; or an ask or a comment of the issue, which makes it the reply to that ask or comment exactly as ask_id or reply_to would. after, sent with under, names the node right above the comment's place among the nodes that stand right under under, or under itself for the first place; the comment keeps that place whatever is written later, and without after it stands after every node under under made before it. An after that names no such node the caller can read is 400 UNDER_INPUT. responds_to names an earlier ask or comment of the issue that stands right under the same node as this comment: the comment then holds a responds_to to it, the conversation read sends that address, and without under the comment is written under the node that row stands under, and without after it stands after that row and the rows that respond to it. A responds_to that names no such row the caller can read is 400 UNDER_INPUT, and one on a comment of a document or beside anchor, reply_to, ask_id, reply_to_block or suggestion is 400 INVALID_COMMENT. A message takes its replies at POST /api/v2/issues/{key}/messages with in_reply_to, and under one is 400 UNDER_INPUT naming that route; an under that names no node of the issue the caller can read is 400 UNDER_INPUT in the same words whatever the cause, and one beside anchor, reply_to, ask_id, reply_to_block or suggestion is 400 INVALID_COMMENT. A reply to a resolved thread reopens it, unless the root is a decided suggestion. A closed issue takes a comment but refuses a suggestion, 409 ISSUE_CLOSED; a reply to a deleted comment is 409 POST_DELETED, a withdrawn post taking no new text. Answers 201 the comment with ask_waiting_on and advice beside it; a repeat under its Idempotency-Key answers the comment as it stands, its owed mentions sent again. 400 INVALID_COMMENT, MENTION_INPUT or TURN_REQUIRES_ASK for a comment it refuses, 400 CAP_EXCEEDED past a bound, 409 ROUTE_CHANGED when the issue's route moves under the write, 404 ISSUE_NOT_FOUND. Beside reply_to_block, quote and occurrence name the words of that block the reply quotes: quote is a run of characters of the block's plain text, its text runs joined with no markdown marks and no heading marker, and occurrence is which match of quote in that one block it is, counted from 0 with overlapping matches counted (0 where none is sent and the block holds quote once); the reply stores both. An occurrence without quote, a quote without reply_to_block, an empty quote and an occurrence below 0 are each 400 INVALID_COMMENT, naming the field. A quote the block's text does not hold, or an occurrence past its last match, is 404 TARGET_NOT_FOUND, and a quote it holds more than once with no occurrence is 409 TARGET_AMBIGUOUS. A quote of a block of a generated status comment that names an issue the writer may not see is 400 INVALID_COMMENT.",
     "operationId": "postApiV2IssuesByKeyComments",
     "parameters": [
       {
@@ -188,6 +224,15 @@
     "responses": {
       "default": {
         "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
@@ -198,6 +243,15 @@
       },
       "201": {
         "description": "Created",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
@@ -208,6 +262,15 @@
       },
       "400": {
         "description": "Bad Request",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
@@ -225,6 +288,15 @@
       },
       "409": {
         "description": "Conflict",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
@@ -265,6 +337,7 @@
       "DOC_NEWER_CONTENT": 409,
       "DOC_SCHEMA": 409,
       "DOC_SERVICE_UNAVAILABLE": 503,
+      "EDIT_QUEUE_FULL": 429,
       "EPOCH_INPUT": 400,
       "EPOCH_NOT_RAISED": 409,
       "GOING_REQUEST_NOT_FOUND": 404,
@@ -308,6 +381,7 @@
       "TOKEN_REVOKED": 401,
       "TURN_REQUIRES_ASK": 400,
       "UNAUTHORIZED": 401,
+      "UNDER_INPUT": 400,
       "VISIBILITY_NOT_ADMITTED": 400
     },
     "x-write-scope": "project"

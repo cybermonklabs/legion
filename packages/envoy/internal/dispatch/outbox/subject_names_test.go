@@ -402,7 +402,7 @@ func TestARoleCopyKeepsItsIdAndPlaceAcrossTheTwoForms(t *testing.T) {
 			{name: "kept, with a mention of the role behind it", forward: roleForward{keptFor: role}, mentioned: true,
 				keys: []string{old, old}, ids: []string{keptID, mentionID}},
 		} {
-			for _, topic := range []string{old, roleTopicOf(role)} {
+			for _, topic := range []string{old, contracts.RoleSubject(contracts.RoleProject(role), role)} {
 				t.Run(topic+" "+row.name, func(t *testing.T) {
 					t.Parallel()
 					event := model.Event{ID: 61, IssueKey: new("T-1"), Project: "TT", Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},

@@ -1,6 +1,8 @@
 // Package advisorystore names and takes Dispatch's PostgreSQL advisory locks.
 package advisorystore
 
+import "github.com/jackc/pgerrcode"
+
 // Mode is a bit (or set of bits) in a row's Modes. Tried describes a conditional take,
 // not a PostgreSQL lock mode. The statement determines whether that try is shared or exclusive.
 type Mode uint8
@@ -154,6 +156,7 @@ const (
 	MeaningVectorsPartitionKey     int64 = 0x4d56454350415254
 	TextTreePartitionLockKey       int64 = 0x5454524550415254
 	MigrationKey                   int64 = 8150001
+	WorkflowTaskAttemptKeysFillKey int64 = 0x4154544b4559464c
 	ClickHouseMigrationKey         int64 = 0x4348534348454D41
 	DeferredIndexKey               int64 = 0x494e424f58494458
 	SessionOwnerName                     = "dispatch-session-owner"
@@ -224,6 +227,8 @@ const (
 	priorityRankSQL          = `select pg_advisory_xact_lock(hashtext('priority-rank'))`
 	processRegistrySQL       = `select pg_advisory_xact_lock($1)`
 	buildAnnounceSQL         = `select pg_try_advisory_xact_lock($1)`
+	buildAnnounceSession     = `select pg_try_advisory_lock($1)`
+	buildAnnounceUnlock      = `select pg_advisory_unlock($1)`
 	migrationSQL             = "select pg_try_advisory_lock($1)"
 	migrationUnlock          = "select pg_advisory_unlock($1)"
 	clickHouseKeySQL         = "select pg_try_advisory_lock($1)"
@@ -498,10 +503,11 @@ var (
 		Statements: []Statement{{Exclusive, Transaction, processRegistrySQL}},
 	}
 	BuildAnnounce = Row{
-		Name: "build-announce", Key: single(literal(BuildAnnounceKey)), Modes: Tried, Scopes: Transaction, Extent: Deployment,
+		Name: "build-announce", Key: single(literal(BuildAnnounceKey)), Modes: Tried, Scopes: Transaction | Session, Extent: Deployment,
 		Guards:     "Insertion and publication of build announcements.",
 		Why:        "Several processes can see the fleet agree on a build at once; only one inserts the announcement and only one publishes it.",
-		Statements: []Statement{{Tried, Transaction, buildAnnounceSQL}},
+		Statements: []Statement{{Tried, Transaction, buildAnnounceSQL}, {Tried, Session, buildAnnounceSession}}, unlockSQL: buildAnnounceUnlock,
+		StatementCaptures: []StatementCapture{{Tried, Session, "1baa9b820e920b4a1055433da5def41c98ac07cb"}},
 	}
 	// The store's runner sends Migration's try in exec mode: pgx sends the key as text with no type,
 	// and Postgres reads it as the bigint of the one form of pg_try_advisory_lock that takes one
@@ -511,6 +517,13 @@ var (
 		Guards:     "Application and recording of Dispatch schema migrations, including concurrent index builds.",
 		Why:        "Booting runners must not apply the same migration twice, and a migration can span more than one transaction.",
 		Statements: []Statement{{Tried, Session, migrationSQL}}, unlockSQL: migrationUnlock,
+	}
+	WorkflowTaskAttemptKeysFill = Row{
+		Name: "workflow-task-attempt-keys-fill", Key: single(literal(WorkflowTaskAttemptKeysFillKey)), Modes: Tried, Scopes: Session, Extent: Deployment,
+		Guards:        "The release pass that copies workflow task attempt keys and advances the durable cursor.",
+		Why:           "Concurrent release passes wait without a transaction so the active runner can commit each batch and release source row locks.",
+		KeyCapturedAt: "75581d57f00",
+		Statements:    []Statement{{Tried, Session, migrationSQL}}, unlockSQL: migrationUnlock,
 	}
 	ClickHouseMigration = Row{
 		Name: "clickhouse-migration", Key: single(literal(ClickHouseMigrationKey)), Modes: Tried, Scopes: Session, Extent: Deployment,
@@ -647,8 +660,8 @@ var (
 	}
 	MeaningVectorPartition = Row{
 		Name: "meaning-vector-partition", Key: single(literal(MeaningVectorsPartitionKey)), Modes: Tried, Scopes: Transaction, Extent: Deployment,
-		Guards:        "The attach of a project's partition to meaning_vectors, which moves the project's rows out of the default partition under its ACCESS EXCLUSIVE lock.",
-		Why:           "Every process ensures every project's partition, and each attach locks the one default partition, so one attach runs at a time and the others skip rather than queue behind it.",
+		Guards:        "Each step that moves a project's vectors between its partition of meaning_vectors and the default partition: the detach, each batch, the attach under the default partition's ACCESS EXCLUSIVE lock, and the comparison with the sources after it.",
+		Why:           "Every process ensures every project's partition, and each step reads whether the partition stands and is attached before it moves a vector, so one step runs at a time and the others skip rather than queue behind it.",
 		KeyCapturedAt: "297b4489",
 		Statements:    []Statement{{Tried, Transaction, meaningVectorPartitionSQL}},
 	}
@@ -665,12 +678,13 @@ var (
 	}
 	// No take of this registry takes MeaningVectorsOwner's key: the functions that take it run in the
 	// triggers of embeddings and in the fill's batch, meaning_vectors_fill_batch, which
-	// FillMeaningVectorsBatch calls, and the owner repair tries it in a statement of its own.
+	// FillMeaningVectorsBatch calls, and a move of a project's vectors and the owner repair each try it
+	// in a statement of their own.
 	MeaningVectorsOwner = Row{
 		Name: "meaning-vectors-owner", Key: single(extendedHash("meaning_vectors:")), Modes: Shared | Tried, Scopes: Transaction, Extent: PerEntity,
-		Guards:        "The copies in meaning_vectors of one owner's embeddings, an issue or the document, comment, message or ask whose windows they are: each writer of embeddings takes it shared before it syncs the owner's copies, and the fill and a batch of the owner repair try it exclusive while they copy the owner's sources.",
+		Guards:        "The copies in meaning_vectors of one owner's embeddings, an issue or the document, comment, message or ask whose windows they are: each writer of embeddings takes it shared before it syncs the owner's copies, and the fill, a batch out of a partition, the comparison after the way back and a batch of the owner repair try it exclusive while they copy, move or compare the owner's vectors.",
 		ChanceMeeting: chance64,
-		ReachedBy:     "A write of embeddings fires meaning_vectors_sync, which takes it shared for the row's owner, and its delete and clear statement triggers (meaning_vectors_embedding_delete_stmt, meaning_vectors_embedding_clear_stmt), which take it shared once for each owner; meaning_vectors_fill_batch, which the fill calls (FillMeaningVectorsBatch), tries it for each owner of its batch, as store's owner repair does for its owner.",
+		ReachedBy:     "A write of embeddings fires meaning_vectors_sync, which takes it shared for the row's owner, and its delete and clear statement triggers (meaning_vectors_embedding_delete_stmt, meaning_vectors_embedding_clear_stmt), which take it shared once for each owner; meaning_vectors_fill_batch, which the fill calls (FillMeaningVectorsBatch), tries it for each owner of its batch, as store's batches out of a partition and its comparison after the way back do for theirs and its owner repair does for its owner.",
 		KeyCapturedAt: "297b4489",
 	}
 	GitHubSnippetCache = Row{
@@ -758,13 +772,13 @@ var (
 	BacklinkCountsExpansion = Row{
 		Name: "backlink-counts-expansion", Key: pair(hashName("backlink_counts"), literal(0)), Modes: Tried, Scopes: Transaction, Extent: Deployment,
 		Guards:        "The kept backlink counts' expansion: a unit of the worker turns the oldest pending rows (backlink_pending) into marks of the asks they reach, and deletes them.",
-		Why:           "Each process's expansion reads the same oldest pending rows: two at once would mark the same asks from the same rows, and the later delete of those rows would fail on the earlier one's (40001), so a worker that finds the key held leaves the expansion to another unit. An ask whose id hashes to 0 gives this key too (backlink-counts-ask).",
+		Why:           "Each process's expansion reads the same oldest pending rows: two at once would mark the same asks from the same rows, and the later delete of those rows would fail on the earlier one's (" + pgerrcode.SerializationFailure + "), so a worker that finds the key held leaves the expansion to another unit. An ask whose id hashes to 0 gives this key too (backlink-counts-ask).",
 		KeyCapturedAt: "848e8ab9",
 		Statements:    []Statement{{Tried, Transaction, backlinkCountsExpansionTry}},
 	}
 	BacklinkCountsAsk = Row{
 		Name: "backlink-counts-ask", Key: pair(hashName("backlink_counts"), hashInput("")), Modes: Tried, Scopes: Transaction, Extent: PerEntity,
-		Guards:        "The kept backlink count of one ask: a unit of the worker that counts marked asks again, or fills asks with no count, counts only the asks whose keys it was granted, so no two units count one ask at once, where the later commit would fail its whole unit on the ask's row (40001).",
+		Guards:        "The kept backlink count of one ask: a unit of the worker that counts marked asks again, or fills asks with no count, counts only the asks whose keys it was granted, so no two units count one ask at once, where the later commit would fail its whole unit on the ask's row (" + pgerrcode.SerializationFailure + ").",
 		ChanceMeeting: chance32 + " An ask whose id hashes to 0 gives backlink-counts-expansion's key. Every take of either row is a try, so such a meeting only leaves an ask's count, or the expansion, to a later unit.",
 		KeyCapturedAt: "848e8ab9",
 		Statements:    []Statement{{Tried, Transaction, backlinkCountsMarkedAskTry}, {Tried, Transaction, backlinkCountsAskToFillTry}},
@@ -780,6 +794,7 @@ var Rows = []*Row{
 	&ProjectCopies, &DecisionStep, &DecisionRestore,
 	&ProjectArtifacts, &DocumentRoom, &DutyLease, &SearchCoverageCounts, &FilesBackfill, &PriorityRank,
 	&ProcessRegistry, &BuildAnnounce, &Migration, &DeliveryChangeLog,
+	&WorkflowTaskAttemptKeysFill,
 	&LegionObservations, &SearchItems, &SearchIndexBuild, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
 	&MeaningVectorIndexBuild, &MeaningVectorPartition, &TextTreePartition, &MeaningVectorsOwner, &GitHubSnippetCache, &MergeBotStagingStart,
 	&CIMergedHead, &SessionMoves, &CILaneControls, &CILoss, &MergeWindowBase, &MergeWindowReadinessPolicy, &MergeWindowReadinessCheck, &PushWaits, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &BacklinkCountsExpansion, &BacklinkCountsAsk,

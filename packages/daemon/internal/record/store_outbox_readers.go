@@ -181,19 +181,24 @@ func (s *Postgres) OldestRoleMessage(ctx context.Context, tx pgx.Tx, issue, role
 // CloseRequestQueued states whether the issue's close request of the given generation still waits
 // in the outbox: the daemon asked Dispatch's verified close and has not yet taken Dispatch's close.
 // A close queued before generations fenced it carries none and counts for every generation.
+// A CloseLook asks for no close and does not count.
 func (s *Postgres) CloseRequestQueued(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (bool, error) {
 	var queued bool
 	if err := tx.QueryRow(ctx, `select exists(select 1 from outbox where issue = $1 and kind = $2
-		and payload->>'kind' = $3 and coalesce((payload->>'closeGeneration')::bigint, 0) in (0, $4))`,
+		and payload->>'kind' = $3 and coalesce((payload->>'closeGeneration')::bigint, 0) in (0, $4)
+		and (`+onlyLooksSQL+`) is not true)`,
 		issue, string(OutboxKindDispatchStatus), string(CloseStatusRow), int64(generation)).Scan(&queued); err != nil {
 		return false, fmt.Errorf("read the queued close request of %s: %w", issue, err)
 	}
 	return queued, nil
 }
 
+// OutboxWaiting is the issue's next row of the kind that no lane runs. A CloseLook writes nothing
+// and does not count.
 func (s *Postgres) OutboxWaiting(ctx context.Context, tx pgx.Tx, issue string, kind OutboxKind) (OutboxRow, bool, error) {
 	row, err := scanOutbox(tx.QueryRow(ctx, `select `+outboxColumns+` from outbox
 		where issue = $1 and kind = $2 and not coalesce(lease_token <> '' and lease_until > now(), false)
+		and (`+onlyLooksSQL+`) is not true
 		order by next_at, id limit 1 for update`, issue, string(kind)))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return OutboxRow{}, false, nil
@@ -266,12 +271,21 @@ func (s *Postgres) StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, proj
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
 	}
+	return startsWaitingForPod(ctx, tx, project, "", project)
+}
+
+// StartsOfIssueWaitingForPod reads of one issue what StartsWaitingForPodSince reads of its project.
+func (s *Postgres) StartsOfIssueWaitingForPod(ctx context.Context, tx pgx.Tx, project, issue string) (map[string][]WaitingStart, error) {
+	return startsWaitingForPod(ctx, tx, project, " and issue = $2", project, issue)
+}
+
+func startsWaitingForPod(ctx context.Context, tx pgx.Tx, project, of string, args ...any) (map[string][]WaitingStart, error) {
 	token, err := claim.ProjectToken(project)
 	if err != nil {
 		return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
 	}
 	rows, err := tx.Query(ctx, `select issue, payload->>'role', coalesce(payload->>'claim', ''), awaits_pod_since from outbox
-		where project = $1 and `+pods.StartWaitsForPodSQL("outbox")+` order by id`, project)
+		where project = $1 and `+pods.StartWaitsForPodSQL("outbox")+of+` order by id`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
 	}
@@ -370,8 +384,17 @@ func (s *Postgres) WaitingNotices(ctx context.Context, tx pgx.Tx, project string
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
 	}
+	return waitingNotices(ctx, tx, "", project, now)
+}
+
+// WaitingNoticesOfIssue reads of one issue what WaitingNotices reads of its project.
+func (s *Postgres) WaitingNoticesOfIssue(ctx context.Context, tx pgx.Tx, project, issue string, now time.Time) ([]OutboxRow, error) {
+	return waitingNotices(ctx, tx, " and issue = $3", project, now, issue)
+}
+
+func waitingNotices(ctx context.Context, tx pgx.Tx, of, project string, now time.Time, more ...any) ([]OutboxRow, error) {
 	rows, err := tx.Query(ctx, `select `+outboxColumns+` from outbox
-		where kind = '`+string(OutboxKindNotice)+`' and next_at > $1 and project = $2 order by id`, now, project)
+		where kind = '`+string(OutboxKindNotice)+`' and next_at > $1 and project = $2`+of+` order by id`, append([]any{now, project}, more...)...)
 	if err != nil {
 		return nil, fmt.Errorf("list waiting notices: %w", err)
 	}

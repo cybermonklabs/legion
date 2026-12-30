@@ -38,7 +38,10 @@
     "packages/envoy/internal/dispatch/pmdoc/gen",
     "docs/site",
     "scripts",
-    "plugins/host-abi"
+    "plugins/claude-code-cipher",
+    "plugins/codex-cipher",
+    "plugins/host-abi",
+    "plugins/pi-cipher"
   ],
   "catalog": {
     "@milkdown/core": "^7.22.1",

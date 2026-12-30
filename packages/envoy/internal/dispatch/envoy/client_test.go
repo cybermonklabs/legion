@@ -23,6 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -1418,7 +1419,7 @@ func TestOnlyATakeOverIsUnreachable(t *testing.T) {
 func TestPublishToRoleAnswersEachStatus(t *testing.T) {
 	identity, account := identityTokenFile(t)
 	const role = "legion-infra-infra-204-planner"
-	const topic = "notifications.role.INFRA." + role
+	topic := subjectnamestest.RoleTopic(role)
 	for _, tc := range []struct {
 		name     string
 		status   int

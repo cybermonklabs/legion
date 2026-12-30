@@ -113,7 +113,7 @@ func TestARequestsLineCountsEveryStatementItRanAndTheirTime(t *testing.T) {
 		conn, err := database.Pool.Acquire(ctx)
 		must("take a connection for a session-level lock", err)
 		if err == nil {
-			must("wait for a session-level lock in a batch of two traced statements", ExecSessionLockWait(ctx, conn, `select pg_catalog.pg_advisory_lock(41004)`))
+			must("wait for a session-level lock in a batch of two traced statements", ExecSessionLockWait(ctx, conn.Conn(), `select pg_catalog.pg_advisory_lock(41004)`))
 			_, err = conn.Exec(ctx, `select pg_catalog.pg_advisory_unlock(41004)`)
 			must("free the session-level lock", err)
 			conn.Release()
@@ -133,6 +133,34 @@ func TestARequestsLineCountsEveryStatementItRanAndTheirTime(t *testing.T) {
 	}
 	if rosterWaitMS := read[3]; rosterWaitMS != 0 {
 		t.Errorf("roster_wait_ms = %d, want 0 for a request that read no roster", rosterWaitMS)
+	}
+}
+
+//nolint:paralleltest // it sets the process-wide accesslog.SetOutput.
+func TestASnapshotsAccessTimeCountsTheSettingOfItsRights(t *testing.T) {
+	_, request := openRequestProbe(t)
+	logged := captureRequestLines(t)
+	serveLogged(func(_ http.ResponseWriter, r *http.Request) {
+		ctx := WithViewerSource(r.Context(), func(context.Context) (*PreparedViewer, error) { return Prepare(Viewer{}) })
+		ctx = WithTransactionViewerSource(ctx, func(ctx context.Context, _ pgx.Tx, _ pgx.TxOptions) (context.Context, *PreparedViewer, error) {
+			prepared, err := Prepare(Viewer{Sees: []string{"PUB"}})
+			return ctx, prepared, err
+		})
+		tx, err := request.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+		if err != nil {
+			t.Errorf("open a snapshot: %v", err)
+			return
+		}
+		if err := tx.Rollback(ctx); err != nil {
+			t.Errorf("end the snapshot: %v", err)
+		}
+	})
+	lines := accesslogtest.Lines(logged.String())
+	if len(lines) != 1 {
+		t.Fatalf("want one access-log line, got %d:\n%s", len(lines), logged.String())
+	}
+	if spent := accesslogtest.Field(lines[0], "access_check_ns"); spent == "" || spent == "0" {
+		t.Errorf("a snapshot whose grant read records no time logs no access time for the setting of its rights: %s", lines[0])
 	}
 }
 

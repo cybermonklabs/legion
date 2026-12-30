@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/roleresolution"
 	"github.com/sjawhar/envoy/sessiontiming"
 )
@@ -36,7 +37,7 @@ func TestOwedKeysRecordWhatEachDestinationStillOwes(t *testing.T) {
 	projectTopic := contracts.DispatchIssueSubject("TT", "T-1", "message.created")
 	s1 := contracts.LegacyAgentSubject("s1")
 	noProjectForm, projectForm := dispatchForm(t, contracts.NoProject, "s1"), dispatchForm(t, "TT", "s1")
-	roleKey, rolePlanned := contracts.RoleTopicPrefix+"reviewer", roleTopicOf("reviewer")
+	roleKey, rolePlanned := contracts.RoleTopicPrefix+"reviewer", subjectnamestest.RoleTopic("reviewer")
 	type owedRow struct {
 		name    string
 		event   batchEvent
@@ -152,7 +153,7 @@ func TestOwedKeysRecordWhatEachDestinationStillOwes(t *testing.T) {
 		},
 	}
 	for _, role := range []string{"reviewer", "legion-test-x-planner"} {
-		old, project := contracts.RoleTopicPrefix+role, roleTopicOf(role)
+		old, project := contracts.RoleTopicPrefix+role, contracts.RoleSubject(contracts.RoleProject(role), role)
 		for _, build := range []struct{ planned, recorded string }{{project, old}, {old, project}} {
 			refused := recordedSet{}
 			refused.add(build.recorded)

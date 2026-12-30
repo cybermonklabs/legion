@@ -52,6 +52,7 @@ const tables = [
   "ci_loss_interior_scan",
   "ci_head_evidence",
   "pull_request_event_window_checks",
+  "pull_request_window_check_first_reads",
   "check_states_owed",
   "check_state_pull_scope_owed",
   "task_progress_owed",
@@ -120,6 +121,13 @@ const tables = [
   "embedding_window_states",
   "embeddings_write_counts",
   "meaning_vectors_owner_repairs",
+  "embedding_queue",
+  "search_upkeep_marks",
+  "search_upkeep_mark_texts",
+  "search_upkeep_enqueues",
+  "search_upkeep_counts",
+  "search_upkeep_issues",
+  "search_upkeep_window_ages",
   "reference_excerpt_backoff",
   "reference_excerpt_freshness",
   "reference_excerpt_owed",
@@ -267,12 +275,16 @@ function recordedTables(names: readonly string[]): string {
   return recordedMigrationRegclassSql(names, migrationCreators);
 }
 
+function presentTables(names: readonly string[]): string {
+  return `ARRAY(
+            SELECT to_regclass(present.table_name)
+              FROM unnest(ARRAY[${names.map(sqlLiteral).join(", ")}]::text[]) AS present(table_name)
+              WHERE to_regclass(present.table_name) IS NOT NULL)`;
+}
+
 function truncated(): string {
   return `WITH RECURSIVE truncated(rel) AS (
-          SELECT unnest(${recordedTables(tables)} || ARRAY(
-            SELECT to_regclass(present.table_name)
-              FROM unnest(ARRAY[${tablesIfPresent.map(sqlLiteral).join(", ")}]::text[]) AS present(table_name)
-              WHERE to_regclass(present.table_name) IS NOT NULL))
+          SELECT unnest(${recordedTables(tables)} || ${presentTables(tablesIfPresent)})
           UNION
           SELECT c.conrelid::regclass
             FROM pg_constraint c JOIN truncated ON c.confrelid = truncated.rel
@@ -301,6 +313,7 @@ const rewrites = [
     table: "podview_metric_refreshes",
     set: "attempted_at = '-infinity', held_until = '-infinity'",
   },
+  { table: "search_upkeep_state", set: "marking = true, activated_at = NULL" },
   {
     table: "artifact_version_pass_sweep",
     set: "after_artifact = NULL, marked = 0, finished_at = now(), left_rows = NULL, left_at = NULL",
@@ -343,6 +356,10 @@ const kept: Readonly<Record<string, string>> = {
     "each live server process's registration of how it reads the keyword table's issue versions (migration 20261202072449), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and the keyword table's pass would narrow nothing (internal/dispatch/processes)",
   server_process_rank_lock_order:
     "each live server process's registration that it takes the owner locks of a board move between equal neighbours before it tries the rank keys (migration 20261217112819), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and each move between equal neighbours would answer 409 RANK_CONTENDED (internal/dispatch/processes)",
+  server_process_search_upkeep:
+    "each live server process's registration that it does search upkeep after the writer's commit (migration 20261224030139), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and the fleet gate would hold search upkeep's queue and counts off (internal/dispatch/upkeep, gate.go)",
+  search_upkeep_window_slots:
+    "one row for each slot that a writer of an issue or a window owner has taken, which it writes to hold the slot until it commits (search_upkeep_touch_slots): the rows name nothing a scenario wrote, and the reset's own deletes take slots again, so emptying them would only add a delete pass",
   server_process_mergeable_barriers:
     "each live print server process's mergeability cutoff (migration 20261210080924), written with its server_processes row at boot and kept with it (internal/dispatch/processes)",
   server_process_version_forms:
@@ -365,13 +382,15 @@ const kept: Readonly<Record<string, string>> = {
     "the version of each CI-lane kind's handler whose rederive a live process ran (migration 20261222141718_ci_check_runs), keyed by no row a scenario writes: emptied, the next bind would run each one again",
   embedder_active: "a live process's embedder, keyed by no row a scenario writes",
   embeddings_rate_limit:
-    "the embedder's token bucket, which the migration seeds and the server only updates (internal/dispatch/embedqueue/claim.go)",
+    "the embedder's token bucket, which the migration seeds and the server only updates (internal/dispatch/embedqueue/queue.go, reserveTokens)",
   search_items_bm25_terms_fill: keptFillRecord,
   workflow_step_order: keptWorkflowStepOrder,
   workflow_step_groups: keptWorkflowStepOrder,
   workflow_step_counts: keptWorkflowStepOrder,
   workflow_step_fill:
     "the singleton that migration inserts to track the step order fill. Readiness requires this row to say the fill is done",
+  workflow_task_attempt_keys_fill:
+    "the singleton that migration inserts to track the attempt key fill. Readiness requires this row to say the fill is done",
   search_builtin_ranking:
     "a table that the server neither reads nor writes, whatever its migration's header says (migration 20261225134546_search_builtin_ranking)",
   meaning_vectors_fill:
@@ -419,6 +438,8 @@ const kept: Readonly<Record<string, string>> = {
 };
 
 const keptIfPresent: Readonly<Record<string, string>> = {
+  index_build_declarations:
+    "the runner's declaration of each marked build it recorded, built or owed, which the step writes in the transaction that records the build's version (internal/dispatch/store/index_builds.go): rows of the schema, as schema_migrations' are; emptied, the database would keep each version and lose the declarations every server's overdue check reads, and no boot writes them again, since it applies no version it holds",
   agent_activity_fill: keptFillOwed,
   user_agent_unread_fill: keptFillOwed,
   agent_sessions:

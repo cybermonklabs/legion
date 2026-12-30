@@ -18,6 +18,7 @@ import {
 } from "./legion-roles";
 
 export {
+  LegionCancelTurnResponse,
   LegionClaimRequest,
   LegionCompactResponse,
   LegionFreshSessionResponse,
@@ -1309,7 +1310,12 @@ const legionStateEvent = /* @__PURE__ */ lazySchema("legionStateEvent", () =>
       issue: issueKey,
       changes: z.array(legionStateChange),
     }),
-    z.object({ seq: legionStateSeq, kind: z.literal("admission"), admission: legionAdmission }),
+    z.object({
+      seq: legionStateSeq,
+      kind: z.literal("admission"),
+      issue: z.never().optional(),
+      admission: legionAdmission,
+    }),
     z.object({
       seq: legionStateSeq,
       kind: z.literal("boot"),
