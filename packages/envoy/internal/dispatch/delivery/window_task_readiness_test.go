@@ -113,7 +113,14 @@ func TestCommittedWindowReadinessReachesNativeTask(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	rules := &mergewindow.GitHubReadinessRules{Ref: "main", Checks: mergewindow.BranchRules{Read: true}}
+	// The seeded copy of the rules stands before the observations this test writes, as a read at a
+	// server start precedes the readiness reads that use it, and each observation names its time.
+	policyAt := windowTestStart.Add(-time.Hour)
+	if _, err := r.pool.Exec(ctx, `update merge_window_readiness_policy_fences set recorded_at = $2 where repo = $1`,
+		repository, policyAt); err != nil {
+		t.Fatal(err)
+	}
+	rules := &mergewindow.GitHubReadinessRules{Ref: "main", PolicyAt: policyAt, Checks: mergewindow.BranchRules{Read: true}}
 	write := func(t *testing.T, head, review string, at time.Time) {
 		t.Helper()
 		writeWithRules(t, head, review, at, rules, 1)
