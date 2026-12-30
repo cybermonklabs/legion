@@ -145,3 +145,15 @@ func TestStoredOrderSubcommandExitCodes(t *testing.T) {
 		t.Fatalf("stored-order on a clean document and one with a mismatched update and no version to compare: exit %d, want 1 and one of each:\n%s", code, out)
 	}
 }
+
+//nolint:paralleltest // backfill-block-ids installs pmdoc's process-wide block schema.
+func TestBackfillBlockIDsSaysWhenNoDocumentWasOwed(t *testing.T) {
+	ctx := context.Background()
+	database := storetest.Open(t)
+	var stdout, stderr bytes.Buffer
+	code := runSubcommand(ctx, []string{"backfill-block-ids"},
+		envGetter(map[string]string{"DATABASE_URL": database.Pool.Config().ConnString()}), &stdout, &stderr)
+	if printed := stdout.String() + stderr.String(); code != 0 || !strings.Contains(printed, "backfill-block-ids: documents=0\n") {
+		t.Errorf("backfill-block-ids over a database with no document exited %d and printed %q; want exit 0 and a documents=0 line", code, printed)
+	}
+}

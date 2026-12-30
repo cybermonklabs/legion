@@ -100,6 +100,7 @@
 ["TestAnOldBuildSignInWithAnUnchangedTimestampLeavesNoPrincipal"]	120
 ["TestAnotherInstallationsGraphQLResetWakesTheReading"]	120
 ["TestAnotherIssuerWithTheSameEmailAndSubjectEndsTheOldPrincipal"]	120
+["TestBackfillBlockIDsSaysWhenNoDocumentWasOwed"]	120
 ["TestBackfillFilesExitsNonZeroUntilEveryFileReadsBackFromTheBucket"]	120
 ["TestBackfillFilesRefusesWhileAProcessWithoutABucketIsLive"]	120
 ["TestBackfillFilesRunsOnAStoreWhoseSchemaThisBuildCannotInstall"]	120
