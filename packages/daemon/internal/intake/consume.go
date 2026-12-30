@@ -1237,9 +1237,6 @@ func consumeOwn(consumer jetstream.Consumer, names consumerNaming, spec Consumer
 		return consumer.Consume(func(message jetstream.Msg) {
 			inHand.Lock()
 			defer inHand.Unlock()
-			if running.Err() != nil {
-				return
-			}
 			if message.Headers().Get(pinHeader) != "" {
 				pinned.Store(true)
 			}
