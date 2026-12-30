@@ -1,6 +1,7 @@
+import { hearPresses } from "@legion/design/ui";
 import { type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 
-import { useFocusLossOwner } from "../../components/focus-place";
+import { removalOf, useFocusLossOwner } from "../../components/focus-place";
 import { focusOnDocument } from "../shell/roving";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
 
@@ -72,15 +73,8 @@ function addedBy(records: readonly MutationRecord[]): HTMLElement[] {
 
 function placeOf(lost: HTMLElement, records: readonly MutationRecord[]): HTMLElement | null {
   if (lost.isConnected) return lost.parentElement;
-  let place: HTMLElement | null = null;
-  for (const record of records) {
-    const { target } = record;
-    if (!(target instanceof HTMLElement) || !target.isConnected) continue;
-    for (const removed of record.removedNodes) {
-      if (removed.contains(lost)) place = target;
-    }
-  }
-  return place;
+  const place = removalOf(lost, records)?.target;
+  return place instanceof HTMLElement && place.isConnected ? place : null;
 }
 
 function firstHolder(fallbacks: readonly FocusFallback[], loss: FocusLoss): HTMLElement | null {
@@ -89,47 +83,6 @@ function firstHolder(fallbacks: readonly FocusFallback[], loss: FocusLoss): HTML
     if (canHoldFocus(next)) return next;
   }
   return null;
-}
-
-export function hearPresses<T>(
-  page: Document,
-  begin: (event: PointerEvent) => T,
-  done: (from: Element | null, start: T) => void
-): () => void {
-  let press: {
-    readonly from: Element | null;
-    readonly primary: boolean;
-    readonly start: T;
-  } | null = null;
-  const notePress = (event: PointerEvent) => {
-    press = { from: page.activeElement, primary: event.button === 0, start: begin(event) };
-  };
-  const endPress = () => {
-    if (press === null) return;
-    const { from, start } = press;
-    press = null;
-    done(from, start);
-  };
-  const notePointerUp = () => {
-    if (press !== null && (!press.primary || page.activeElement !== press.from)) endPress();
-  };
-  const view = page.defaultView;
-  page.addEventListener("pointerdown", notePress, true);
-  page.addEventListener("pointerup", notePointerUp, true);
-  page.addEventListener("pointercancel", endPress, true);
-  page.addEventListener("dragend", endPress, true);
-  page.addEventListener("contextmenu", endPress, true);
-  page.addEventListener("click", endPress, true);
-  view?.addEventListener("blur", endPress);
-  return () => {
-    page.removeEventListener("pointerdown", notePress, true);
-    page.removeEventListener("pointerup", notePointerUp, true);
-    page.removeEventListener("pointercancel", endPress, true);
-    page.removeEventListener("dragend", endPress, true);
-    page.removeEventListener("contextmenu", endPress, true);
-    page.removeEventListener("click", endPress, true);
-    view?.removeEventListener("blur", endPress);
-  };
 }
 
 function watchLayer(

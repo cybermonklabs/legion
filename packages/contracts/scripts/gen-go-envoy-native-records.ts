@@ -25,6 +25,7 @@ import {
   ENVOY_TRANSFER_VERSION,
   ENVOY_VISIBLE_ASCII_PATTERN,
 } from "../src/envoy-native-records";
+import { ROLE_PUSH_PROTOCOL } from "../src/envoy-native-role-push";
 import { goRegexp, goWordList } from "./gen-go-words";
 
 const PRESENCE_LIMIT_NAMES = {
@@ -33,6 +34,7 @@ const PRESENCE_LIMIT_NAMES = {
   plugin_version: "PresencePluginVersionMaxBytes",
   machine_id: "PresenceMachineIDMaxBytes",
   host: "PresenceHostMaxBytes",
+  machine_label: "PresenceMachineLabelMaxBytes",
   dir: "PresenceDirMaxBytes",
   title: "PresenceTitleMaxBytes",
   capability: "PresenceCapabilityMaxBytes",
@@ -74,12 +76,11 @@ type DeadLetter struct {
 	SenderRouting DeadLetterSenderRouting \`json:"sender_routing"\`
 }
 
-// DeadLetterHolder is the role lease's holder and epoch pair whose refusal a role-form record
-// records, under the names a role frame's request gives them (RoleFrameRequest). A role-form record
-// carries it and no other form does, so DeadLetter embeds it by pointer: nil, it writes no field.
+// DeadLetterHolder is the holder of the role lease at the refusal that a role-form record records,
+// and that holder's epoch. A role-form record carries it and no other form does, so DeadLetter
+// embeds it by pointer: nil, it writes no field.
 type DeadLetterHolder struct {
 	Holder string \`json:"holder"\`
-	HolderGeneration uint64 \`json:"holder_generation"\`
 	HolderEpoch uint64 \`json:"holder_epoch"\`
 }
 
@@ -106,12 +107,13 @@ type DeadLetterSenderRouting struct {
 	Subject string \`json:"subject"\`
 }
 
-// The protocol version a presence and a position carry, and the version a transfer state carries
-// in v; a decoder refuses any other. Generated from ENVOY_PRESENCE_PROTOCOL,
-// ENVOY_POSITION_PROTOCOL and ENVOY_TRANSFER_VERSION.
+// The protocol version a presence, a position and a role push carry, and the version a transfer
+// state carries in v; a decoder refuses any other. Generated from ENVOY_PRESENCE_PROTOCOL,
+// ENVOY_POSITION_PROTOCOL, ROLE_PUSH_PROTOCOL and ENVOY_TRANSFER_VERSION.
 const (
 	PresenceProtocol = ${ENVOY_PRESENCE_PROTOCOL}
 	PositionProtocol = ${ENVOY_POSITION_PROTOCOL}
+	RolePushProtocol = ${ROLE_PUSH_PROTOCOL}
 	TransferVersion = ${ENVOY_TRANSFER_VERSION}
 )
 
@@ -175,8 +177,7 @@ var (
 	visibleASCII = ${goRegexp(ENVOY_VISIBLE_ASCII_PATTERN)}
 )
 
-// The bound of each presence field. Generated from ENVOY_PRESENCE_LIMITS, whose comments say where
-// each comes from.
+// The bound of each presence field. Generated from ENVOY_PRESENCE_LIMITS.
 const (
 ${limits(PRESENCE_LIMIT_NAMES, ENVOY_PRESENCE_LIMITS)}
 )

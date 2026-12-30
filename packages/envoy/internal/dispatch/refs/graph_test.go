@@ -576,7 +576,7 @@ type edgesRead struct {
 func edgesStatement(t *testing.T, q store.Queryer, query Query) recordedStatement {
 	t.Helper()
 	recorder := &statementRecorder{Queryer: q}
-	if _, err := readEdgeRows(context.Background(), recorder, model.Actor{}, query); err != nil {
+	if _, err := readEdgeRows(context.Background(), recorder, model.ServerReader, query); err != nil {
 		t.Fatalf("read the edge rows of %+v: %v", query, err)
 	}
 	if len(recorder.statements) != 1 {

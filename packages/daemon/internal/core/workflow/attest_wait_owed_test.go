@@ -11,7 +11,7 @@ func gatedOwedState() State {
 		Issue: "L-7", Tree: "L-1", Generation: 3, Owner: "L-1/architect", Attests: true,
 		PullRequest: PullRequest{State: PullRequestOpen, Head: "h2", MergeState: MergeStateClean},
 		Tasks: []Task{
-			{ID: "a", At: 2, State: TaskRunning, Line: []LineStep{
+			{ID: "a", At: 2, State: TaskRunning, Needs: []string{"z"}, Line: []LineStep{
 				{Phase: Implementing, Role: Implementer, Claim: "i", Implements: true},
 				{Phase: Testing, Role: Tester, Claim: "t"},
 				{Phase: Merging, Role: Merger, Claim: "m"},

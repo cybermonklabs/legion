@@ -177,6 +177,41 @@ func TestABlocksCallsCostNothingForEachLabelItsDocumentDefines(t *testing.T) {
 	}
 }
 
+const blockTextAllocsChildEnv = "ENVOY_TEST_BLOCK_TEXT_ALLOCS_CHILD"
+
+//nolint:paralleltest // its run alone counts allocations with testing.AllocsPerRun, which panics during a parallel test.
+func TestABlocksTextIsNotCopiedForEachPieceOfIt(t *testing.T) {
+	if !alonetest.Child(blockTextAllocsChildEnv) {
+		alonetest.Run(t, blockTextAllocsChildEnv, 1)
+		return
+	}
+	inPieces := func(pieces int) *Node {
+		tree, err := Parse(strings.Repeat("`a` b ", pieces/2) + "`end`")
+		if err != nil {
+			t.Fatal(err)
+		}
+		EnsureBlockIDs(tree)
+		if len(tree.Children) != 1 || len(tree.Children[0].Children) != pieces+1 {
+			t.Fatalf("the fixture is no single block of %d pieces", pieces+1)
+		}
+		return tree
+	}
+	few, many := inPieces(10), inPieces(4000)
+	reading := func(tree *Node) float64 { return testing.AllocsPerRun(10, func() { BlockText(tree) }) }
+	comparing := func(tree *Node) float64 {
+		prior := BlockText(tree)
+		return testing.AllocsPerRun(10, func() { BlocksGainingText(prior, tree) })
+	}
+	fewAllocs, manyAllocs, compared := reading(few), reading(many), comparing(many)
+	alonetest.Measured(t, "%v allocations for the text of a block in 11 pieces, %v for one in 4,001, and %v to compare that one with the same text", fewAllocs, manyAllocs, compared)
+	if manyAllocs > fewAllocs {
+		t.Errorf("the text of a block in 4,001 pieces takes %v allocations and that of one in 11 pieces %v; want no more for more pieces", manyAllocs, fewAllocs)
+	}
+	if compared > manyAllocs {
+		t.Errorf("the comparison of an unchanged text takes %v allocations and its reading alone %v; want no more", compared, manyAllocs)
+	}
+}
+
 func BenchmarkALongBlocksCallsAgainstNineThousandLabels(b *testing.B) {
 	block, nine, nineThousand := longBlockCalls()
 	keys := KeyFootnoteLabels(nineThousand)

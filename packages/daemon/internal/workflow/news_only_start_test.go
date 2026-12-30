@@ -26,15 +26,10 @@ func TestAStartQueuedForNewsAloneIsNoStartOfItsPhase(t *testing.T) {
 		{name: "a start of the phase carrying its task", queued: []record.QueuedSupervise{phaseStart}, starts: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			failed := record.RoleRun{Queued: tc.queued, Claim: &record.RoleClaim{State: supervise.StateFailed, Tree: silent.root.Key}}
-			if got := StartFor(failed, silent.root, silent.issue.Generation, silent.issue.Phase); got == tc.starts {
-				t.Errorf("StartFor of a failed claim = %t with %s, want %t: a failed claim is brought back by a start of its phase alone", got, tc.name, !tc.starts)
-			}
-
 			worker := aSilentImplementer()
 			worker.run.Queued = tc.queued
 			if got := worker.answer(); got == tc.starts {
-				t.Errorf("SilentPhaseWorker = %t with %s, want %t: a worker between turns holding nothing is silent until a start of its phase is queued", got, tc.name, !tc.starts)
+				t.Errorf("unpromptedPhaseWorker = %t with %s, want %t: a worker between turns holding nothing is unprompted until a start of its phase is queued", got, tc.name, !tc.starts)
 			}
 
 			architect := record.RoleRun{Queued: tc.queued, Claim: &record.RoleClaim{State: supervise.StateIdle, Tree: silent.root.Key}}

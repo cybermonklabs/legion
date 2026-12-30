@@ -1,20 +1,26 @@
-//go:build multiprocess
+//go:build multiprocess && testhooks
 
 package main
 
 import (
 	"cmp"
+	"context"
 	"fmt"
+	"io"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/dispatchlog"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -50,8 +56,11 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 			if job.rule != "" {
 				env["DISPATCH_PARENT_STATUS_RULE_PROJECTS"] = job.rule
 				rerun := maps.Clone(env)
-				rerun["DATABASE_URL"], rerun["DISPATCH_TEST_HOOKS"] = dsn, "1"
-				releaseResult(t, rerun, 0, `parent status repair finished" reopened=0 failed=0`, "migrate")
+				rerun["DATABASE_URL"] = dsn
+				code, out, errOut := runReleaseCommand(t, rerun, "migrate")
+				if code != 0 || !parentStatusRepairFinishedWithoutChanges(out+errOut) {
+					t.Fatalf("migrate: exit %d, want 0 and a complete parent status repair finished record with reopened=0 failed=0:\n%s%s", code, out, errOut)
+				}
 				migrateSQL(t, db, job.plant)
 			}
 			migrateSQL(t, db, bootRepairUpdateWitness+job.triggers)
@@ -76,7 +85,7 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 			defer func() {
 				if t.Failed() {
 					for name, p := range processes {
-						t.Logf("%s errors: %q", name, p.logLines("level=ERROR"))
+						t.Logf("%s errors: %q", name, rawLines(p.linesMatching(logLineStarting("").at("ERROR"))))
 					}
 				}
 			}()
@@ -87,15 +96,15 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 				t.Helper()
 				const leaseNamespace = int32(0x4C4F4F50)
 				return migrateRead[string](t, db, `
-					select coalesce((select owner.application_name
+					select coalesce((select split_part(owner.application_name, '/', 1)
 						from pg_locks l join pg_stat_activity owner using (pid)
 						where l.locktype = 'advisory' and l.granted and l.objsubid = 2
 						  and l.classid = $1::oid and l.objid = hashtext($2)::oid
 						  and owner.datname = current_database()
-						  and owner.application_name in ('repair-a', 'repair-b')
+						  and split_part(owner.application_name, '/', 1) in ('repair-a', 'repair-b')
 						  and exists (select from pg_stat_activity writer
 						    where writer.datname = current_database()
-						      and writer.application_name = coalesce(nullif($4, ''), owner.application_name)
+						      and writer.application_name = coalesce(nullif($4, ''), split_part(owner.application_name, '/', 1))
 						      and `+lockwaittest.WaitingOn("transactionid")+`
 						      and $3 = any(pg_blocking_pids(writer.pid)))), '')`,
 					leaseNamespace, job.name, blocker, job.writer)
@@ -126,10 +135,10 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 				  and `+lockwaittest.WaitingOn("transactionid"), blocker, cmp.Or(job.writer, holder))
 			processes[holder].kill(t)
 			migrateSQL(t, db, `select pg_terminate_backend(pid) from pg_stat_activity
-				where datname = current_database() and (application_name = $1 or pid = any($2))`, holder, stuck)
+				where datname = current_database() and (split_part(application_name, '/', 1) = $1 or pid = any($2))`, holder, stuck)
 			testwait.Eventually(t, "the killed holder's database sessions to disconnect", func() bool {
 				return migrateRead[bool](t, db, `select not exists (select from pg_stat_activity
-					where datname = current_database() and (application_name = $1 or pid = any($2)))`, holder, stuck)
+					where datname = current_database() and (split_part(application_name, '/', 1) = $1 or pid = any($2)))`, holder, stuck)
 			})
 			var survivor string
 			testwait.Eventually(t, job.name+" to resume on the other process and wait on the later unit", func() bool {
@@ -154,6 +163,69 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 			}
 			if job.after != nil {
 				job.after(t, db, processes[survivor])
+			}
+		})
+	}
+}
+
+func parentStatusRepairFinishedWithoutChanges(output string) bool {
+	return slices.ContainsFunc(dispatchlog.ServerLinesEitherForm(output),
+		logLine("dispatch: parent status repair finished", "reopened", "0", "failed", "0").holds)
+}
+
+func TestParentStatusRepairFinishedWithoutChangesReadsEveryServerLogForm(t *testing.T) {
+	t.Parallel()
+	t.Run("plain-report-only", func(t *testing.T) {
+		t.Parallel()
+		const output = "migrate: AsksOutsideAnchorArtifactIndex count=0\nmigrate: completed release build test-build\n"
+		if parentStatusRepairFinishedWithoutChanges(output) {
+			t.Errorf("parentStatusRepairFinishedWithoutChanges(%q) = true, want false", output)
+		}
+	})
+	for _, form := range []struct {
+		name    string
+		handler func(io.Writer) slog.Handler
+	}{
+		{"text", func(w io.Writer) slog.Handler { return slog.NewTextHandler(w, nil) }},
+		{"slogJSON", func(w io.Writer) slog.Handler { return slog.NewJSONHandler(w, nil) }},
+		{"Cloud", logging.NewCloudHandler},
+	} {
+		t.Run(form.name, func(t *testing.T) {
+			t.Parallel()
+			render := func(t *testing.T, message string, attrs ...slog.Attr) string {
+				t.Helper()
+				var written strings.Builder
+				record := slog.NewRecord(time.Date(2026, 12, 18, 17, 51, 17, 21_000_000, time.UTC), slog.LevelInfo, message, 0)
+				record.AddAttrs(attrs...)
+				if err := form.handler(&written).Handle(context.Background(), record); err != nil {
+					t.Fatal(err)
+				}
+				return written.String()
+			}
+			const message = "dispatch: parent status repair finished"
+			complete := render(t, message, slog.Int("reopened", 0), slog.Int("failed", 0))
+			for _, row := range []struct {
+				name, output string
+				want         bool
+			}{
+				{"complete", complete, true},
+				{"wrong-reopened", render(t, message, slog.Int("reopened", 1), slog.Int("failed", 0)), false},
+				{"missing-reopened", render(t, message, slog.Int("failed", 0)), false},
+				{"wrong-failed", render(t, message, slog.Int("reopened", 0), slog.Int("failed", 1)), false},
+				{"missing-failed", render(t, message, slog.Int("reopened", 0)), false},
+				{"message-prefix", render(t, "not dispatch: parent status repair finished", slog.Int("reopened", 0), slog.Int("failed", 0)), false},
+				{"message-suffix", render(t, "dispatch: parent status repair finished again", slog.Int("reopened", 0), slog.Int("failed", 0)), false},
+				{"message-in-attribute", render(t, "dispatch: another repair finished", slog.String("detail", message), slog.Int("reopened", 0), slog.Int("failed", 0)), false},
+				{"fields-on-separate-records", render(t, message, slog.Int("reopened", 0)) + render(t, message, slog.Int("failed", 0)), false},
+				{"incomplete-trailing-record", strings.TrimSuffix(complete, "\n"), false},
+				{"mixed-migrate-report-and-log", "migrate: AsksOutsideAnchorArtifactIndex count=0\n" + complete + "migrate: completed release build test-build\n", true},
+			} {
+				t.Run(row.name, func(t *testing.T) {
+					t.Parallel()
+					if got := parentStatusRepairFinishedWithoutChanges(row.output); got != row.want {
+						t.Errorf("parentStatusRepairFinishedWithoutChanges(%q) = %t, want %t", row.output, got, row.want)
+					}
+				})
 			}
 		})
 	}
@@ -264,7 +336,7 @@ var bootRepairTakeovers = []struct {
 		done:     `select count(*) from asks where state = 'resolved' and resolution->>'kind' = 'withdrawn' and resolution->'actor'->>'id' = 'alice'`,
 	},
 	{
-		name: "parent-status-repair-once-ready", first: 1, rule: "REL", writer: api.IssuePatchApplicationName,
+		name: "parent-status-repair-once-ready", first: 1, rule: "REL", writer: core.IssuePatchApplicationName,
 		seed: func(t *testing.T, db *store.Store) {
 			migrateSQL(t, db, migrateProject+`
 				insert into issues (key, project_key, number, title, parent_key, created_by, rank) values

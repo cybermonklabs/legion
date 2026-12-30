@@ -5,6 +5,7 @@ import { HANDLED_ATTEMPT_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { CARD_DELIVERED_ENTRY } from "../src/card-age";
 import { COMMAND_RECEIPT_ENTRY } from "../src/dispatch-command-receipts";
+import { ENDED_SUBAGENT_MAIL_ENTRY } from "../src/ended-subagent-mail";
 import {
   CONSUMER_STATE_ENTRY,
   REPLAY_DELIVERED_ENTRY,
@@ -41,6 +42,7 @@ const ENVOY_KINDS = [
   COMMAND_RECEIPT_ENTRY,
   CONSUMER_STATE_ENTRY,
   DISPATCH_FIRST_ENTRY,
+  ENDED_SUBAGENT_MAIL_ENTRY,
   HANDLED_ATTEMPT_ENTRY,
   MESSAGE_TAKEN_ENTRY,
   REPLAY_DELIVERED_ENTRY,

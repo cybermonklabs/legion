@@ -223,10 +223,10 @@ function codexTests(group: "exec" | "terminal"): void {
       const hooks = join(pluginDir, "hooks", "hooks.json")
       const entries = JSON.parse(readFileSync(hooks, "utf8"))
       const postToolUse = entries.hooks.PostToolUse[0].hooks[0]
-      const shipped = /^bun (.+)$/.exec(postToolUse.command)
+      const shipped = /^bun ((?:--\S+ )*)("[^"]+")$/.exec(postToolUse.command)
       if (shipped === null)
         throw new Error(`the shipped PostToolUse hook runs no bun entry: ${postToolUse.command}`)
-      postToolUse.command = `"${process.execPath}" "${launcher}" "${processLog}" ${shipped[1]}`
+      postToolUse.command = `"${process.execPath}" ${shipped[1]}"${launcher}" "${processLog}" ${shipped[2]}`
       writeFileSync(hooks, JSON.stringify(entries))
     } else {
       cpSync(released, pluginDir, { recursive: true })

@@ -33,6 +33,9 @@ var GitConfigurationPrefixes = []string{"GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"}
 
 const ClaudeConfigDirVariable = "CLAUDE_CONFIG_DIR"
 
+const ClaudeModelKeyCommandSecret = "LEGION_CLAUDE_MODEL_KEY_COMMAND"
+const ClaudeModelKeyCommandFileVariable = ClaudeModelKeyCommandSecret + "_FILE"
+
 var ClaudeDisabledFeatures = []string{"CLAUDE_CODE_DISABLE_CRON"}
 
 const SessionExclusiveVariable = "OMP_SESSION_EXCLUSIVE"
@@ -43,7 +46,7 @@ const PersonTradeVariable = "PERSON_SIGNIN_TRADE"
 
 const PersonTradeOff = "off"
 
-var LaunchSecrets = []string{"ENVOY_TOKEN", "LEGION_GIT_ORIGIN_CA", "LEGION_PRIVATE_NAME_RULES", "NATS_NKEY_SEED"}
+var LaunchSecrets = []string{"ENVOY_TOKEN", "LEGION_GIT_ORIGIN_CA", "LEGION_PRIVATE_NAME_RULES", "NATS_NKEY_SEED", ClaudeModelKeyCommandSecret}
 
 func urlPassword(value string) bool {
 	for rest := value; ; {
@@ -60,6 +63,8 @@ func urlPassword(value string) bool {
 
 func PaneVariableRefusal(name, value string) string {
 	switch {
+	case slices.Contains(CodexRuntimeVariables, name):
+		return "the runtime sets it for a Codex launch"
 	case slices.Contains(SessionPlacingNames, name):
 		return "it decides where Oh My Pi keeps the session a resume reads, which the runtime places itself"
 	case name == ClaudeConfigDirVariable || slices.Contains(ClaudeDisabledFeatures, name):
@@ -72,6 +77,8 @@ func PaneVariableRefusal(name, value string) string {
 		return "every launch sets it (the identities of the issue's roles, which the push step reads)"
 	case name == RoleProfileVariable:
 		return "every launch sets it (the role catalog the agent runs)"
+	case name == RoleTypeVariable:
+		return "the launch of a custom plan role sets it (the type of its step, which picks its skills)"
 	case name == GitBaseURLVariable:
 		return "the daemon tells every launch its git base URL itself (git_base_url in legion.yaml)"
 	}

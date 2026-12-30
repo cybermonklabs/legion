@@ -1,5 +1,4 @@
-import { utf8Bytes } from "./dispatch-text-rules";
-import { JSON_SEQUENCE_MAX } from "./envoy-native-frames";
+import { isOriginSubject, JSON_SEQUENCE_MAX } from "./envoy-native-frames";
 import { encodeRecord, RecordReader } from "./envoy-native-record-reader";
 import {
   AGENT_INPUT_REFUSAL_CASES,
@@ -8,11 +7,9 @@ import {
   deadLetterSubject,
   ENVOY_ROLE_MAILBOX_PREFIX,
   isContextId,
-  isSubjectToken,
   parseSessionMailboxSubject,
   roleDeadLetterSubject,
 } from "./envoy-native-subjects";
-import { SUBJECT_MAX_BYTES } from "./subject";
 
 export const DEAD_LETTER_FORMS = ["session", "role", "inherited"] as const;
 
@@ -25,7 +22,6 @@ interface DeadLetterFields {
 
 interface DeadLetterHolder {
   holder: string;
-  holder_generation: number;
   holder_epoch: number;
 }
 
@@ -46,14 +42,23 @@ const DEAD_LETTER_KEYS = [
   "reason",
   "sender_routing",
 ] as const;
-const HOLDER_KEYS = ["holder", "holder_generation", "holder_epoch"] as const;
+const HOLDER_KEYS = ["holder", "holder_epoch"] as const;
 
 function isNonEmpty(value: string): boolean {
   return value !== "";
 }
 
-function isOriginSubject(value: string): boolean {
-  return utf8Bytes(value) <= SUBJECT_MAX_BYTES && value.split(".").every(isSubjectToken);
+/** Reads the reason for which a recipient refuses a message for good. */
+export function readDeadLetterReason(reader: RecordReader): DeadLetterFields["reason"] {
+  reader.keys(["kind"], ["case"]);
+  const reason = {
+    kind: reader.matching("kind", isNonEmpty, "a refusal reason"),
+    ...(reader.has("case") ? { case: reader.oneOf("case", AGENT_INPUT_REFUSAL_CASES) } : {}),
+  };
+  if ((reason.kind === AGENT_INPUT_REFUSED) !== (reason.case !== undefined)) {
+    reader.fail("agent_input_refused requires its case, and other reasons carry none");
+  }
+  return reason;
 }
 
 export function decodeDeadLetter(body: string | Uint8Array): DeadLetter {
@@ -75,16 +80,7 @@ export function decodeDeadLetter(body: string | Uint8Array): DeadLetter {
     mailbox_seq: identityReader.integer("mailbox_seq", JSON_SEQUENCE_MAX, 1),
   };
   const recipientReader = reader.object("recipient");
-  const reasonReader = reader.object("reason").keys(["kind"], ["case"]);
-  const reason = {
-    kind: reasonReader.matching("kind", isNonEmpty, "a refusal reason"),
-    ...(reasonReader.has("case")
-      ? { case: reasonReader.oneOf("case", AGENT_INPUT_REFUSAL_CASES) }
-      : {}),
-  };
-  if ((reason.kind === AGENT_INPUT_REFUSED) !== (reason.case !== undefined)) {
-    reader.fail("agent_input_refused requires its case, and other reasons carry none");
-  }
+  const reason = readDeadLetterReason(reader.object("reason"));
   const routingReader = reader.object("sender_routing").keys(["session_id", "subject"]);
   const fields = {
     identity,
@@ -117,7 +113,6 @@ export function decodeDeadLetter(body: string | Uint8Array): DeadLetter {
       ...fields,
       recipient,
       holder: reader.session("holder"),
-      holder_generation: reader.integer("holder_generation"),
       holder_epoch: reader.integer("holder_epoch"),
     };
   }
@@ -161,7 +156,6 @@ export function encodeDeadLetter(value: DeadLetter): string {
     ...(value.form === "role"
       ? {
           holder: value.holder,
-          holder_generation: value.holder_generation,
           holder_epoch: value.holder_epoch,
         }
       : {}),

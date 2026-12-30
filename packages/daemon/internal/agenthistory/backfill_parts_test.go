@@ -2,6 +2,7 @@ package agenthistory
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -52,5 +53,34 @@ func TestBackfillRecordsAnOMPSessionOhMyPiItselfWroteToTheTable(t *testing.T) {
 	}
 	if got.Token != tester || got.Location != path || !got.StartedAt.Equal(headerTime) {
 		t.Errorf("recorded %+v, want the tester's conversation at %s started at %v", got, path, headerTime)
+	}
+}
+
+func TestBackfillEndsWithTheErrorOfAHeadItCannotRead(t *testing.T) {
+	t.Parallel()
+	st, dsn := migratedStore(t)
+	ctx := context.Background()
+	conn, err := ompsessions.ConnectURL(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	const path = "/home/legion/.omp/agent/sessions/--work--/ses-tester.jsonl"
+	content := ompSession("ses-tester", "Legion tester · LEGION-7", "", string(token(t, "LEGION-7", claim.RoleTester)))
+	if _, err := ompsessions.Import(ctx, conn, path, []byte(content), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	admin, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = admin.Close(context.Background()) })
+	if _, err := admin.Exec(ctx, "ALTER TABLE omp_session_files_parts DROP COLUMN start_offset CASCADE"); err != nil {
+		t.Fatal(err)
+	}
+	log := &logs{}
+	b := Backfill{Project: legionProject, Store: st, Now: func() time.Time { return backfillNow }, Log: log.logger()}
+	if err := b.Table(ctx, conn); err == nil || !strings.Contains(err.Error(), "read the head of session "+path+": ") {
+		t.Errorf("the backfill of a table whose heads cannot be read = %v; want the error of the head of %s; it said: %v", err, path, log.lines())
 	}
 }

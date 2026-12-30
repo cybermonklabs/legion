@@ -29,7 +29,7 @@ func TestAskNodeKeepsTheDocumentAnUpperCaseOrBracedAnchorNames(t *testing.T) {
 	wantParent := model.NodeParent{Kind: "artifact", ID: specID, Ref: "dispatch://" + specRefKey,
 		NamedDocument: model.NamedDocument{QuestionDocument: model.TextScope{Named: true, Document: specID}}}
 	for spelling, askID := range spellings {
-		node, found, err := Node(ctx, tx, model.Actor{}, "ask", askID, false)
+		node, found, err := Node(ctx, tx, model.ServerReader, "ask", askID, false)
 		if err != nil || !found {
 			t.Fatalf("read the %s ask node: found=%t err=%v", spelling, found, err)
 		}

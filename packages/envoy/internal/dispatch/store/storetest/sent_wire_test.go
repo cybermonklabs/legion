@@ -370,7 +370,9 @@ func TestSentStatementsReadsTheCapturedWire(t *testing.T) {
 							t.Fatalf("split at %d: Statements() is missing exchange %d's statement %+v", split, i, want)
 						}
 						got := flat[recorded]
-						if got.SQL != want.SQL || got.Code != want.Code || got.Failed != want.Failed {
+						if got.SQL != want.SQL || got.Code != want.Code || got.Failed != want.Failed ||
+							got.Rows != want.Rows || got.MaxColumnBytes != want.MaxColumnBytes || got.ResultBytes != want.ResultBytes ||
+							got.ConnectionFirst != want.ConnectionFirst {
 							t.Fatalf("split at %d: Statements()[%d] = %+v, want %+v", split, recorded, got, want)
 						}
 						recorded++
@@ -392,8 +394,9 @@ func TestSentStatementsReadsTheCapturedWire(t *testing.T) {
 					if tc.name == "batch-execute-fails" {
 						wantBytes = 4
 					}
-					if statement.Rows != 1 || statement.MaxColumnBytes != wantBytes {
-						t.Fatalf("split at %d: got %d rows, longest column %d bytes; want 1 row and %d bytes", split, statement.Rows, statement.MaxColumnBytes, wantBytes)
+					if statement.Rows != 1 || statement.MaxColumnBytes != wantBytes || statement.ResultBytes != wantBytes+11 {
+						t.Fatalf("split at %d: got %d rows, longest column %d bytes and %d wire bytes; want 1 row, %d bytes and %d wire bytes",
+							split, statement.Rows, statement.MaxColumnBytes, statement.ResultBytes, wantBytes, wantBytes+11)
 					}
 				}
 			}
@@ -470,4 +473,44 @@ func TestSentStatementsWireFixtures(t *testing.T) {
 	suffix[0].Statements[0].SQL = ""
 	suffix[0].Refused[0].SQL = ""
 	checkTrip(t, 0, count-1, sent.RoundTripsSince(count - 1)[0], want)
+}
+
+func TestSentStatementsSince(t *testing.T) {
+	t.Parallel()
+	const fixture = "batch-new-then-warm"
+	sent, err := replayWire(fixture, readWire(t, fixture), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantAll := append(slices.Clone(batchSQL), batchSQL...)
+	if got := sent.StatementCount(); got != len(wantAll) {
+		t.Fatalf("recorded %d statements, want %d", got, len(wantAll))
+	}
+	if got := sent.StatementsSince(len(wantAll)); len(got) != 0 {
+		t.Fatalf("recorded unexpected statements after the end: %+v", got)
+	}
+	const from = 4
+	suffix := sent.StatementsSince(from)
+	wantSuffix := wantAll[from:]
+	if len(suffix) != len(wantSuffix) {
+		t.Fatalf("recorded %d statements from %d, want %d", len(suffix), from, len(wantSuffix))
+	}
+	for i, want := range wantSuffix {
+		if suffix[i].SQL != want {
+			t.Fatalf("StatementsSince(%d)[%d].SQL = %q, want %q", from, i, suffix[i].SQL, want)
+		}
+	}
+	suffix[0].SQL = ""
+	if got := sent.StatementsSince(from)[0].SQL; got != wantSuffix[0] {
+		t.Fatalf("mutating returned slice changed recorder: got %q, want %q", got, wantSuffix[0])
+	}
+	all := sent.Statements()
+	if len(all) != len(wantAll) {
+		t.Fatalf("Statements() returned %d statements, want %d", len(all), len(wantAll))
+	}
+	for i, want := range wantAll {
+		if all[i].SQL != want {
+			t.Fatalf("Statements()[%d].SQL = %q, want %q", i, all[i].SQL, want)
+		}
+	}
 }

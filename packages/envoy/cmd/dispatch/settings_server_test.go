@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,9 +11,17 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
+	"DISPATCH_ROLES": func(t *testing.T) {
+		if boot := resolveWith(t, map[string]string{"DISPATCH_ROLES": "worker"}); boot.Roles.String() != "worker" {
+			t.Errorf("DISPATCH_ROLES=worker: roles = %v", boot.Roles)
+		}
+		refusedWith(t, map[string]string{"DISPATCH_ROLES": "web", "DISPATCH_CONNECTION_BUDGET": "1000", "DISPATCH_CONNECTION_PROCESSES": "1"},
+			`DISPATCH_ROLES: unknown role "web"`)
+	},
 	"DISPATCH_LISTEN_HOST": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{"DISPATCH_LISTEN_HOST": "[::1]"}); boot.ListenAddr != "[::1]:8766" {
 			t.Errorf("ListenAddr = %q", boot.ListenAddr)
@@ -30,11 +39,15 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"DISPATCH_LISTEN_FD": func(t *testing.T) {
 		descriptor, address := listeningFD(t, "tcp4", "127.0.0.1:0")
 		port := strconv.Itoa(address.Port)
-		if boot := resolveWith(t, nil); boot.ListenSocket != nil {
-			t.Errorf("unset: ListenSocket = %v, want none", boot.ListenSocket)
+		if boot := resolveWith(t, nil); boot.ListenSocket != nil || boot.ListenAddr != ":8766" {
+			t.Errorf("unset: ListenSocket = %v, ListenAddr = %q; want no socket and :8766", boot.ListenSocket, boot.ListenAddr)
+		}
+		for _, value := range []string{"", " ", "\t\n"} {
+			refusedWith(t, map[string]string{"DISPATCH_LISTEN_FD": value}, "DISPATCH_LISTEN_FD is set but empty")
 		}
 		for _, overrides := range []map[string]string{
 			{"DISPATCH_LISTEN_FD": descriptor},
+			{"DISPATCH_LISTEN_FD": " \t0" + descriptor + "\n"},
 			{"DISPATCH_LISTEN_FD": descriptor, "DISPATCH_LISTEN_HOST": "127.0.0.1", "DISPATCH_PORT": port},
 			{"DISPATCH_LISTEN_FD": descriptor, "DISPATCH_LISTEN_HOST": " [127.0.0.1] ", "DISPATCH_PORT": " " + port + " "},
 			{"DISPATCH_LISTEN_FD": descriptor, "DISPATCH_LISTEN_HOST": "", "DISPATCH_PORT": ""},
@@ -55,7 +68,16 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				t.Errorf("%s=%s with the socket on %s: err = %v, want a refusal naming both", name, value, address, err)
 			}
 		}
-		refusedWith(t, map[string]string{"DISPATCH_LISTEN_FD": descriptor, "DISPATCH_PORT": "0"}, "DISPATCH_PORT=0")
+		problems := settingProblems{logger: slog.New(slog.DiscardHandler)}
+		collectBootConfig(bootEnvironment(map[string]string{"DISPATCH_LISTEN_FD": descriptor, "DISPATCH_PORT": "http", "DISPATCH_LISTEN_HOST": "127.0.0.2"}), &problems)
+		named := map[string]string{}
+		for _, problem := range problems.found {
+			named[problem.Name] = problem.Class
+		}
+		if named["DISPATCH_PORT"] != "invalid" || named["DISPATCH_LISTEN_HOST"] != "conflict" {
+			t.Errorf("DISPATCH_PORT=http beside DISPATCH_LISTEN_HOST=127.0.0.2 with the socket on %s: named %v, want DISPATCH_PORT invalid and DISPATCH_LISTEN_HOST conflict", address, named)
+		}
+		refusedWith(t, map[string]string{"DISPATCH_LISTEN_FD": descriptor, "DISPATCH_PORT": "0"}, `DISPATCH_PORT="0" (expected a port number 1-65535)`)
 		notASocket, err := os.Open(os.DevNull)
 		if err != nil {
 			t.Fatal(err)
@@ -125,3 +147,76 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 })
+
+var _ = declareSettingReaderCases(func() map[string]func(t *testing.T) {
+	cases := map[string]func(t *testing.T){}
+	for _, row := range poolSizeFields {
+		cases[row.setting] = func(t *testing.T) {
+			boot := resolveWith(t, map[string]string{row.setting: "89"})
+			if n := *row.field(&boot.PoolSizes); n == nil || *n != 89 {
+				t.Errorf("%s did not reach its pool size", row.setting)
+			}
+		}
+	}
+	return cases
+}())
+
+var poolSizeFields = [...]struct {
+	setting string
+	field   func(*store.PoolSizes) **int
+}{
+	{"DISPATCH_POOL_SIZE_SHARED", func(s *store.PoolSizes) **int { return &s.Shared }},
+	{"DISPATCH_POOL_SIZE_ROOMS", func(s *store.PoolSizes) **int { return &s.Rooms }},
+	{"DISPATCH_POOL_SIZE_ROOM_APPENDS", func(s *store.PoolSizes) **int { return &s.RoomAppends }},
+	{"DISPATCH_POOL_SIZE_COMPACTION", func(s *store.PoolSizes) **int { return &s.Compaction }},
+	{"DISPATCH_POOL_SIZE_EVENT_HORIZON", func(s *store.PoolSizes) **int { return &s.EventHorizon }},
+	{"DISPATCH_POOL_SIZE_OUTBOX", func(s *store.PoolSizes) **int { return &s.Outbox }},
+	{"DISPATCH_POOL_SIZE_TEXT_TREES", func(s *store.PoolSizes) **int { return &s.TextTrees }},
+	{"DISPATCH_POOL_SIZE_LEASES", func(s *store.PoolSizes) **int { return &s.Leases }},
+}
+
+func TestResolveBootConfigReadsEachPoolSizeAndRefusesOneThatIsNoCount(t *testing.T) {
+	t.Parallel()
+	unset := resolveWith(t, nil)
+	for _, row := range poolSizeFields {
+		t.Run(row.setting, func(t *testing.T) {
+			if got := *row.field(&unset.PoolSizes); got != nil {
+				t.Errorf("unset = %d, want no override", *got)
+			}
+			boot := resolveWith(t, map[string]string{row.setting: "81"})
+			for _, field := range poolSizeFields {
+				got := *field.field(&boot.PoolSizes)
+				if field.setting == row.setting {
+					if got == nil || *got != 81 {
+						t.Errorf("%s=81 did not configure its pool's size", row.setting)
+					}
+				} else if got != nil {
+					t.Errorf("%s=81 also set %s to %d", row.setting, field.setting, *got)
+				}
+			}
+			for _, invalid := range []string{"", "-1", "1.5", "x"} {
+				refusedWith(t, map[string]string{row.setting: invalid}, row.setting)
+			}
+		})
+	}
+}
+
+func TestAPoolSizeIsRefusedOnlyBelowItsFloorForTheProcesssRoles(t *testing.T) {
+	t.Parallel()
+	rooms := resolveWith(t, map[string]string{"DISPATCH_ROLES": "rooms", "DISPATCH_POOL_SIZE_LEASES": "0"})
+	if err := rooms.PoolSizes.Check(rooms.Roles); err != nil {
+		t.Errorf("rooms with DISPATCH_POOL_SIZE_LEASES=0: %v, want its lease pool's floor of 0 to admit it", err)
+	}
+	budgeted := resolveWith(t, map[string]string{"DISPATCH_ROLES": "rooms", "DISPATCH_POOL_SIZE_LEASES": "0",
+		"DISPATCH_CONNECTION_BUDGET": "1000", "DISPATCH_CONNECTION_PROCESSES": "1"})
+	if got, want := budgeted.ConnectionBudget.ConnectionsPerProcess, store.ConnectionsFor(rooms.Roles, store.PoolSizes{}); got != want {
+		t.Errorf("rooms with DISPATCH_POOL_SIZE_LEASES=0 checked a demand of %d, want %d", got, want)
+	}
+
+	const refusal = "DISPATCH_POOL_SIZE_COMPACTION: pool compaction size 0 is below its floor of 1"
+	refusedWith(t, map[string]string{"DISPATCH_ROLES": "worker", "DISPATCH_POOL_SIZE_COMPACTION": "0"}, refusal)
+	refusedWith(t, map[string]string{"DISPATCH_ROLES": "worker", "DISPATCH_POOL_SIZE_COMPACTION": "0",
+		"DISPATCH_CONNECTION_BUDGET": "1000", "DISPATCH_CONNECTION_PROCESSES": "1"}, refusal)
+	refusedWith(t, map[string]string{"DISPATCH_ROLES": "api", "DISPATCH_POOL_SIZE_OUTBOX": "2"},
+		"DISPATCH_POOL_SIZE_OUTBOX: pool is outside the process's roles: pool outbox is not open for roles api")
+}

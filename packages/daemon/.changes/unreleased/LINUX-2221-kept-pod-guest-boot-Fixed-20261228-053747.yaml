@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The daemon no longer holds the guest VM start of a Block work pod after the pod is deleted or
+  gone, and it counts no restarts for a deleting pod. When a launch into a kept Block work pod
+  times out, its message gives the checkout's restarts since the guest VM last started, the count
+  the wait used, and no longer the count over the pod's life. A kept pod's failed disk step now
+  names its rule. The mount cannot attach the disk again in that guest VM. The Lean seed has no
+  restart allowance. The fill sidecar and the checkout keep failing past their restart allowance.
+  The message for a guest VM that does not start says the boot timeout.
+custom:
+  Issue: LINUX-2221

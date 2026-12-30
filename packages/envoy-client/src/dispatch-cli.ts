@@ -3,7 +3,6 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isSessionMoveAPIPath } from "@legion/contracts/dispatch-tools";
 import { goTrimSpace } from "@legion/contracts/go-blank";
-import type { RequestCredential } from "./bearer";
 import { askInputProblem } from "./dispatch-ask-input";
 import {
   commandHelp,
@@ -49,13 +48,13 @@ import {
   DispatchClient,
   DispatchWriteLandedError,
   finishedWriteText,
-  readingTokenExpiry,
   stillRunningText,
 } from "./dispatch-http";
 import { LOGIN_COMMAND } from "./dispatch-login-command";
 import { runDispatchProxy, socketPathTaken } from "./dispatch-proxy";
 import { PROXY_COMMAND, parseProxyArgv, proxyExitLine, proxyHelp } from "./dispatch-proxy-command";
 import {
+  registeredCodexSession,
   SESSION_VARIABLES,
   sessionDirectory,
   sessionStateRoot,
@@ -71,7 +70,8 @@ import {
   writePicture,
 } from "./dispatch-session-state";
 import { followedAsk, followNoticeText } from "./dispatch-subscribe";
-import { DISPATCH_WARNING_PREFIX } from "./dispatch-warning";
+import { tokenExpiryWarningFetch } from "./dispatch-token-expiry-warning";
+import { DISPATCH_STATUS_PREFIX, DISPATCH_WARNING_PREFIX } from "./dispatch-warning";
 import { messageFor } from "./errors";
 import { nearestAncestorNamed } from "./process-ancestry";
 import { printable } from "./runner-log";
@@ -133,8 +133,6 @@ const WHOLE_JSON_TOOLS: ReadonlySet<string> = new Set([
   "dispatch_config",
   "dispatch_delivery_rank",
 ]);
-
-const TOKEN_EXPIRY_WARNING_MS = 7 * 24 * 60 * 60 * 1_000;
 
 const NOT_CALLED = new RegExp(`^dispatch (${commandNamePattern(" ")}) was not called: `);
 const NOT_A_REFUSAL = [
@@ -215,6 +213,9 @@ function commandHost(
   env: Readonly<Record<string, string>>,
   nearest: (names: readonly string[]) => string | undefined
 ): string | undefined {
+  if (env.LEGION_CODEX_THREAD_FILE !== undefined || env.LEGION_CODEX_PANE_RECEIPT !== undefined) {
+    return "codex";
+  }
   const inherited =
     (env.DISPATCH_HOST !== undefined && env.DISPATCH_HOST !== "codex") ||
     env.CLAUDE_CODE_CHILD_SESSION === "1";
@@ -295,6 +296,30 @@ async function runProxyCommand(
   });
 }
 
+/** The HTTP status an error carries, where an answer came, else undefined.
+ *
+ * It reads the number rather than the class, because more than one class carries one: a refusal of
+ * Dispatch's own, and a listener's, which holds it under `details`. Only 4xx and 5xx count: a 2xx
+ * on an error of another kind, such as a body that did not parse, is not what a reader of a
+ * refusal needs.
+ */
+function answeredStatus(error: unknown): number | undefined {
+  const held = (value: unknown): unknown =>
+    typeof value === "object" && value !== null
+      ? (value as { status?: unknown }).status
+      : undefined;
+  const nested =
+    typeof error === "object" && error !== null
+      ? (error as { details?: unknown }).details
+      : undefined;
+  for (const found of [held(error), held(nested)]) {
+    if (typeof found === "number" && Number.isInteger(found) && found >= 400 && found <= 599) {
+      return found;
+    }
+  }
+  return undefined;
+}
+
 export async function runDispatchCli(
   argv: readonly string[],
   rawEnv: Readonly<Record<string, string | undefined>>,
@@ -310,19 +335,7 @@ export async function runDispatchCli(
     if (io.stdoutBytes === undefined) io.stdout(new TextDecoder().decode(bytes));
     else io.stdoutBytes(bytes);
   };
-  let expiryWarned = false;
-  const dispatchFetch = (credential: RequestCredential): typeof fetch => {
-    const fetchImpl = io.fetchImpl ?? fetch;
-    if (credential.scheme !== "Bearer") return fetchImpl;
-    return readingTokenExpiry(fetchImpl, ({ text, at }) => {
-      const left = at - (io.now ?? Date.now)();
-      if (expiryWarned || left <= 0 || left > TOKEN_EXPIRY_WARNING_MS) return;
-      expiryWarned = true;
-      io.stderr(
-        `dispatch: warning: this personal token expires at ${text}; ask its owner for a new token (Dispatch, Settings, Agent tokens) before then.\n`
-      );
-    });
-  };
+  const dispatchFetch = tokenExpiryWarningFetch(io);
   const env: Record<string, string> = {};
   for (const [name, value] of Object.entries(rawEnv)) {
     if (value !== undefined && value !== "") env[name] = value;
@@ -344,7 +357,7 @@ export async function runDispatchCli(
   const ledgerRefusal = (text: string, tool?: string): void => {
     const sessionId =
       ledgerHost() === "codex"
-        ? env.CODEX_THREAD_ID
+        ? (registeredCodexSession(env) ?? env.CODEX_THREAD_ID)
         : SESSION_VARIABLES.map((variable) => env[variable]).find((id) => id !== undefined);
     if (sessionId === undefined) return;
     try {
@@ -358,6 +371,11 @@ export async function runDispatchCli(
     print(text);
     ledgerRefusal(text, tool);
     return code;
+  };
+  const refuseUnset = (text: string, tool?: string): number => {
+    io.stderr(text.endsWith("\n") ? text : `${text}\n`);
+    ledgerRefusal(text, tool);
+    return USAGE;
   };
 
   if (argv[0] === PROXY_COMMAND) {
@@ -435,8 +453,20 @@ export async function runDispatchCli(
     if (read.kind === "passed") pathBytes = read.bytes;
   }
 
-  if (job) return await jobResultCommand(parsed, env, io, print, refuse);
+  if (job) return await jobResultCommand(parsed, env, io, print, refuse, refuseUnset);
 
+  /** State on standard error the status of an answer `dispatch api` could not use.
+   *
+   * A refusal's code word does not always name one status: the server answers
+   * FILE_STORE_UNAVAILABLE with 502 and with 503, and DOC_SCHEMA with 409 for a stored document
+   * outside its schema and 500 for an internal failure. Standard output keeps the refusal's own
+   * words, unchanged; a reader that must decide whether to ask again reads the number from here.
+   */
+  const stateStatus = (error: unknown): void => {
+    if (parsed.tool !== "dispatch_api") return;
+    const answered = answeredStatus(error);
+    if (answered !== undefined) io.stderr(`${DISPATCH_STATUS_PREFIX}${answered}\n`);
+  };
   const hostless = command?.hostless !== undefined && ledgerHost() === undefined;
   const privateReservation =
     parsed.tool === "dispatch_api" &&
@@ -460,7 +490,7 @@ export async function runDispatchCli(
       return OK;
     }
     const resolved = await unhostedDispatch(env, commandName(parsed.tool));
-    if ("problem" in resolved) return refuse(resolved.problem, USAGE, parsed.tool);
+    if ("problem" in resolved) return refuseUnset(resolved.problem, parsed.tool);
     const { url, credential } = resolved.config;
     try {
       const client = new DispatchClient(url, credential, dispatchFetch(credential), {
@@ -472,22 +502,24 @@ export async function runDispatchCli(
       else writeBody(result.body);
       return OK;
     } catch (error) {
+      // The hostless call returns here, not through the tail below, so the status is stated here
+      // too: a reader of this command needs the number from every path it refuses by.
+      stateStatus(error);
       print(messageFor(error));
       return REFUSED;
     }
   }
 
   const session = callSession(hostless, ledgerHost(), env);
-  if ("problem" in session) return refuse(session.problem, USAGE, parsed.tool);
+  if ("problem" in session) return refuseUnset(session.problem, parsed.tool);
   const { host, sessionId, dir } = session;
   if (
     hostless &&
     command?.hostless === "named session" &&
     (sessionId === undefined || goTrimSpace(sessionId) === "")
   ) {
-    return refuse(
+    return refuseUnset(
       `dispatch ${commandName(parsed.tool)} was not called: DISPATCH_SESSION_ID names no session. With no host, a write acts as the session DISPATCH_SESSION_ID names.`,
-      USAGE,
       parsed.tool
     );
   }
@@ -553,12 +585,16 @@ export async function runDispatchCli(
   });
   const wholeJson = WHOLE_JSON_TOOLS.has(parsed.tool) || printsJson(parsed.args);
   const note = (line: string): void => {
-    if (wholeJson) io.stderr(`${line}\n`);
-    else if (parsed.tool === "dispatch_api") held.push(line);
+    // `dispatch api` writes one machine-readable answer, so every word of ours goes to standard
+    // error: a reader of its standard output must not have to tell an answer from a note.
+    if (wholeJson || parsed.tool === "dispatch_api") io.stderr(`${line}\n`);
     else print(line);
   };
+  if ("problem" in resolved) {
+    for (const line of resolved.warnings) io.stderr(`${line}\n`);
+    return refuseUnset(resolved.problem, parsed.tool);
+  }
   for (const line of resolved.warnings) note(line);
-  if ("problem" in resolved) return refuse(resolved.problem, USAGE, parsed.tool);
   const { config } = resolved;
   const fetchImpl = dispatchFetch(config.credential);
   const callFields = (): Pick<
@@ -629,7 +665,7 @@ export async function runDispatchCli(
       pruneSessions(sessionStateRoot(env), Date.now());
       follows = loadSessionMemory(session.dir, session.sessionId);
     } catch (error) {
-      return refuse(`dispatch: ${messageFor(error)}`, USAGE, parsed.tool);
+      return refuseUnset(`dispatch: ${messageFor(error)}`, parsed.tool);
     }
   }
   const { tool, args } = parsed;
@@ -688,6 +724,9 @@ export async function runDispatchCli(
     code = result.refused === true ? REFUSED : OK;
   } catch (error) {
     text = (parentStatusConflictLines(error, tool, args) ?? [messageFor(error)]).join("\n");
+    // Here, where the status is known, and not at a later return: a refusal leaves this command
+    // by more than one path, and a reader needs the number from every one of them.
+    stateStatus(error);
     if (error instanceof DispatchWriteLandedError) {
       entry = { tool, details: { landed_without_answer: error.code } };
       code = OK;
@@ -716,13 +755,17 @@ export async function runDispatchCli(
       return `not written, ${messageFor(error)}`;
     }
   };
-  if (wholeJson) for (const line of kept) note(line);
+  const machineReadable = wholeJson || parsed.tool === "dispatch_api";
+  if (machineReadable) for (const line of kept) io.stderr(`${line}\n`);
   print(
     fitOutput(
       text,
       pictures,
-      wholeJson ? [] : kept,
-      (host === "claude" || host === "codex") && !wholeJson
+      machineReadable ? [] : kept,
+      // A machine-readable answer is never cut: a reader of `dispatch api` takes its standard
+      // output as one JSON value, and a cut body with a notice after it is neither the answer
+      // nor an error. Only a person's view is bounded.
+      (host === "claude" || host === "codex") && !machineReadable
         ? CLAUDE_OUTPUT_MAX
         : Number.POSITIVE_INFINITY,
       writeFull

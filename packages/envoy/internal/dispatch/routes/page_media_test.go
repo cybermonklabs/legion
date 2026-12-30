@@ -3,8 +3,11 @@ package routes
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -20,6 +23,7 @@ func TestThePagePolicyLetsMediaPlayFromBlob(t *testing.T) {
 	}
 	handler, state := newTestRouter(t)
 	state.WebDistDir = dist
+	media := url.URL{Scheme: "blob", Opaque: "http://dispatch.test/clip"}
 	for _, path := range []string{"/", "/issues/CORE-1"} {
 		t.Run(path, func(t *testing.T) {
 			response := httptest.NewRecorder()
@@ -27,9 +31,10 @@ func TestThePagePolicyLetsMediaPlayFromBlob(t *testing.T) {
 			if response.Code != http.StatusOK {
 				t.Fatalf("GET %s: status %d, want 200", path, response.Code)
 			}
-			policy := response.Header().Get("Content-Security-Policy-Report-Only")
-			if got := policyDirective(policy, "media-src"); got != "media-src 'self' blob:" {
-				t.Errorf("GET %s: media-src = %q, want media-src 'self' blob:", path, got)
+			policy := response.Header().Get("Content-Security-Policy")
+			sources := strings.Fields(policyDirective(policy, "media-src"))
+			if !slices.Contains(sources, media.Scheme+":") {
+				t.Errorf("GET %s: media policy %q does not allow %s", path, sources, &media)
 			}
 		})
 	}

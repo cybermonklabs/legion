@@ -169,10 +169,18 @@ test("a generated test tone can play @firefox @webkit", async ({ browser }, test
     name: "tone.wav",
   });
   await withAlice(browser, async (page) => {
+    const versionPath = `/api/v1/artifacts/${encodeURIComponent(answer.artifact.id)}/versions/1`;
+    const versionRead = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === versionPath
+    );
     await page.goto(filePage(issue.key, answer.artifact.slug));
+    const served = await versionRead;
+    expect(served.status()).toBe(200);
+    expect((await served.body()).equals(wav)).toBe(true);
     const audio = page.getByRole("region", { name: "tone.wav version 1" }).locator("audio");
     await expect(audio).toBeVisible();
     await expect(audio).toHaveAttribute("controls", "");
+    await expect(audio).toHaveAttribute("src", /^blob:/);
     await expect(audio).toHaveAttribute("data-file-view-drawn", "");
     expect(
       Math.abs((await audio.evaluate((element: HTMLAudioElement) => element.duration)) - 0.5)
@@ -285,19 +293,19 @@ test("switching media versions releases the previous object @firefox @webkit", a
       };
     });
     await page.goto(filePage(issue.key, first.artifact.slug));
-    const view = page.getByRole("region", { name: /versions\.wav version/ });
-    await expect(view.getByText(unplayable, { exact: true })).toBeVisible();
+    const invalid = page.getByRole("region", { name: "versions.wav version 2" });
+    await expect(invalid.getByText(unplayable, { exact: true })).toBeVisible();
     const created = await page.evaluate(() => Reflect.get(window, "createdMediaUrls") as string[]);
     expect(created).toHaveLength(1);
     await page.getByLabel("Version", { exact: true }).click();
     await page.getByRole("option", { name: /^Version 1(?: — |$)/ }).click();
-    const audio = view.locator("audio");
+    const audio = page.getByRole("region", { name: "versions.wav version 1" }).locator("audio");
     await expect(audio).toHaveAttribute("data-file-view-drawn", "");
     const firstUrl = await audio.getAttribute("src");
     expect(firstUrl).toMatch(/^blob:/);
     await page.getByLabel("Version", { exact: true }).click();
     await page.getByRole("option", { name: /^Version 2(?: — |$)/ }).click();
-    await expect(view.getByText(unplayable, { exact: true })).toBeVisible();
+    await expect(invalid.getByText(unplayable, { exact: true })).toBeVisible();
     await expect
       .poll(() => page.evaluate(() => Reflect.get(window, "revokedMediaUrls") as string[]))
       .toContain(firstUrl);

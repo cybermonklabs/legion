@@ -1,11 +1,14 @@
---- a/packages/envoy/internal/dispatch/api/issue_create_scope.go
-+++ b/packages/envoy/internal/dispatch/api/issue_create_scope.go
-@@ -25,7 +25,7 @@
- )
- 
- func refuseIssueCreateWithoutScope(on bool, writer issueWriter, project string, outage, granted bool) error {
--	if !on || granted || writer.credential.Holds(model.ScopePerson) {
+--- a/packages/envoy/internal/dispatch/api/core/issue_create_scope.go
++++ b/packages/envoy/internal/dispatch/api/core/issue_create_scope.go
+@@ -17,3 +17,3 @@
+ func refusesIssueCreator(s *Server, _ *http.Request, actor model.Actor, _ bool) bool {
+-	return s.Deps.IssueCreateScope && !actor.Credential.Holds(model.ScopePerson) && !actor.Credential.Holds(model.ScopeIssueCreate)
++	return s.Deps.IssueCreateScope && !actor.Credential.Holds(model.ScopeIssueCreate)
+ }
+@@ -28,5 +28,5 @@
+ func refuseIssueCreateWithoutScope(on bool, writer IssueWriter, project string, gated, outage, granted bool) error {
+-	if !on || granted || writer.Credential.Holds(model.ScopePerson) {
 +	if !on || granted {
  		return nil
  	}
- 	var message string
+ 	switch {
