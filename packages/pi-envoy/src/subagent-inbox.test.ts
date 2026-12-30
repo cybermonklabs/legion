@@ -1,4 +1,5 @@
-import { expect, test } from "bun:test";
+import { expect, setSystemTime, test } from "bun:test";
+import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts";
 import type { HandledIdentity } from "@legion/envoy-client/host/identity";
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
@@ -103,6 +104,26 @@ test("a host without save confirmation logs once for its subagent session", asyn
   expect(host.logs).toHaveLength(1);
   expect(host.logs[0]).toContain("counts as saved once it is written");
   await host.inbox.close();
+});
+
+test("drops a copy of a message it took for the duplicate window, and after it lets the message go to its conversation's own check", async () => {
+  const at = Date.UTC(2026, 11, 30, 12);
+  setSystemTime(new Date(at));
+  try {
+    const host = fixture();
+    await host.inbox.deliver(identity, "first message");
+
+    setSystemTime(new Date(at + DELIVERY_DUPLICATE_WINDOW_MS - 1));
+    await host.inbox.deliver(identity, "first message");
+    expect(host.sent).toEqual(["first message"]);
+
+    setSystemTime(new Date(at + DELIVERY_DUPLICATE_WINDOW_MS));
+    await host.inbox.deliver(identity, "first message");
+    expect(host.sent).toEqual(["first message", `first message\n${MAY_BE_A_REPEAT}`]);
+    await host.inbox.close();
+  } finally {
+    setSystemTime();
+  }
 });
 
 for (const answer of [true, false]) {

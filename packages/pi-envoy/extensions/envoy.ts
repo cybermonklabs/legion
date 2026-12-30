@@ -357,12 +357,13 @@ import {
   COMMAND_RECEIPT_ENTRY,
   type CommandAddress,
   type CommandReceipt,
-  commandReceipts,
+  olderCommandReceipts,
   readLateCommandReceipt,
   startedReceipt,
 } from "../src/dispatch-command-receipts";
 import { withDispatchFirst } from "../src/dispatch-first";
 import { sessionDispatchClient } from "../src/dispatch-session";
+import { DuplicateWindow } from "../src/duplicate-window";
 import {
   ENDED_SUBAGENT_MAIL_ENTRY,
   EndedSubagentMail,
@@ -1741,7 +1742,7 @@ function restoreDispatchTranscript(scope: {
 }): readonly unknown[] {
   const { vars, refreshAgentStreamBranch, bindStreamRuntimeContext, context, branch, entries } =
     scope;
-  vars.olderCommands = commandReceipts(entries, vars.sessionID);
+  vars.olderCommands = olderCommandReceipts(entries, vars.sessionID);
   const live = liveContext(branch);
   refreshAgentStreamBranch(vars.sessionID, context, { branch, live, entries });
   bindStreamRuntimeContext(context);
@@ -2536,7 +2537,10 @@ function installPersonTurns(
     return failedOutcome(messageFor(end.error));
   };
 
-  const answers = new Map<string, Promise<HandledOutcome>>();
+  const settledAnswers = new WeakSet<Promise<HandledOutcome>>();
+  const answers = new DuplicateWindow<Promise<HandledOutcome>>(
+    (answer) => !settledAnswers.has(answer)
+  );
   const answerKey = (address: CommandAddress): string =>
     `${address.session_id}\0${handledAttemptKey(address.message_id, address.attempt)}`;
   const answerOnce = (
@@ -2554,6 +2558,10 @@ function installPersonTurns(
     };
     answer.then(() => {
       if (owner !== undefined && relayOpen(owner)) forget();
+      else if (answers.get(key) === answer) {
+        settledAnswers.add(answer);
+        answers.set(key, answer);
+      }
     }, forget);
     return answer;
   };
@@ -3436,7 +3444,7 @@ interface Relay {
   readonly seen: SeenAttempts;
   readonly stoppedAttempts: Set<string>;
   readonly earlier: EarlierHandOvers;
-  readonly directMail: Map<string, { readonly identity: HandledIdentity; ended: boolean }>;
+  readonly directMail: DuplicateWindow<{ readonly identity: HandledIdentity; ended: boolean }>;
   readonly asking: Set<string>;
   stoppedAt: number | undefined;
   handoff: Promise<void>;
@@ -4269,11 +4277,12 @@ function* handPersonTurn(
       pi.sendUserMessage(content, {
         ...(turn.mode === "aside" && { deliverAs: "aside" as const }),
       })
-    ).catch((error: unknown) =>
+    ).catch((error: unknown) => {
+      dropInjectedUserTurn(session, turn.messageId);
       logger.warn(`envoy: Oh My Pi dropped the message ${turn.messageId} before its turn began`, {
         error: messageFor(error),
-      })
-    );
+      });
+    });
     markPicturesShown(shownPictures(session), delivery.shown);
     unwritten.awaitTurn(turn.messageId, {
       sessionID: session,
@@ -5385,6 +5394,7 @@ function installDelivery(
     if (mail === undefined) return;
     await owner.records.complete(mail.identity, { kind: "passed-over", shown: false, reason });
     mail.ended = true;
+    owner.directMail.set(key, mail);
   };
 
   const childTookMail = async (owner: Relay, key: string): Promise<void> => {
@@ -5787,7 +5797,7 @@ function installDelivery(
             : [];
         })
       ),
-      directMail: new Map(),
+      directMail: new DuplicateWindow((mail) => !mail.ended),
       asking: new Set(),
       stoppedAt: undefined,
       delivery,

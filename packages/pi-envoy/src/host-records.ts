@@ -41,6 +41,7 @@ import type { PiApi, SessionContext } from "@legion/pi-shared/pi-types";
 import { storedFacts, storedTag, stringField } from "@legion/pi-shared/read-once";
 import { confirmSessionSave } from "@legion/pi-shared/subagent-session";
 import { COMMAND_RECEIPT_ENTRY } from "./dispatch-command-receipts";
+import { DuplicateWindow } from "./duplicate-window";
 import {
   CONSUMER_STATE_ENTRY,
   ENVOY_MESSAGE,
@@ -280,7 +281,7 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
   const binding: Binding = { sessionId, journalId: sessionId };
   const saving = new Set<string>();
   const written = new Map<string, WrittenBatch>();
-  const taken = new Set<string>();
+  const taken = new DuplicateWindow<true>();
   let entries: readonly unknown[] = [];
   let fold: Fold | undefined;
 
@@ -684,7 +685,7 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
       );
     },
     took({ person }) {
-      if (person !== undefined) taken.add(handledAttemptKey(person.id, person.attempt));
+      if (person !== undefined) taken.set(handledAttemptKey(person.id, person.attempt), true);
     },
     async mayOwnLine(identity) {
       const walked = await walk(binding);

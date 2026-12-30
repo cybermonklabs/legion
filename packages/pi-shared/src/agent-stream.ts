@@ -41,6 +41,24 @@ import type { AgentStreamBackgroundJob } from "@legion/contracts/agent-stream";
 import { readInboundCard } from "@legion/envoy-client/inbound-card";
 import type { ContextUsage } from "@legion/pi-shared/pi-types";
 import {
+  AGENT_STREAM_RING_BYTES,
+  type CallDescriber,
+  copied,
+  copiedTree,
+  type HeldRow,
+  ITEM_BYTES,
+  jsonTextPrefix,
+  partsBytes,
+  renderedParts,
+  shownOutput,
+  shownParts,
+  shownTexts,
+  TEXT_PART_BYTES,
+  textBytes,
+  textsBytes,
+  treeBytes,
+} from "./agent-stream-held";
+import {
   type AgentStreamHistoryRead,
   type AgentStreamHistorySource,
   agentStreamFrameWithoutTools,
@@ -64,33 +82,35 @@ import {
 } from "./agent-stream-history";
 import {
   countedImages,
-  describeImages,
-  heldImageData,
+  type HeldPictures,
+  heldPictures,
+  heldPicturesBytes,
   type ImagePlace,
   imageCursor,
   imageData,
   imagePiece,
   isImageCursor,
   type ListedImages,
-  listEventImages,
+  listHeldPictures,
   listImages,
   listRowImages,
   type MintImageCursor,
   readImageCursor,
+  recordsPictures,
+  rowImageData,
   rowImages,
-  withoutCardPictures,
-  withoutMadePictures,
 } from "./agent-stream-images";
-import { toolCallTitle } from "./agent-stream-tool-title";
 import {
   type AgentStreamToolDescriber,
   type AgentStreamToolFrames,
+  type AgentStreamToolResultFields,
   callsTool,
   describedCall,
+  describedCallOnce,
+  describedProgress,
   describedResult,
   TOOL_STARTS_KEPT,
 } from "./agent-stream-tools";
-import { contentText } from "./card-content";
 import { LoopSlice } from "./loop-slice";
 import { storedFacts, storedTag, stringField } from "./read-once";
 
@@ -103,6 +123,7 @@ export interface AgentStreamEvent {
   readonly timestamp: number | undefined;
   readonly origin: string;
   readonly readBackgroundJobs?: () => readonly AgentStreamBackgroundJob[];
+  readonly requiresText?: true;
   readonly content?: unknown;
 }
 
@@ -132,6 +153,7 @@ interface HostMessage {
   readonly id?: unknown;
   readonly origin?: unknown;
   readonly readBackgroundJobs?: AgentStreamEvent["readBackgroundJobs"];
+  readonly requiresText?: unknown;
   readonly delivered?: unknown;
 }
 
@@ -156,14 +178,30 @@ interface ReadableMessage {
   readonly host: HostMessage;
 }
 
+function heldAtOnce({ role }: ReadableMessage, details: () => unknown): boolean {
+  return (
+    role === "event" ||
+    role === "custom" ||
+    (role === "toolResult" && recordsPictures({ details: details() }))
+  );
+}
+
+interface LiveBody {
+  readonly kind: "live";
+  readonly message: ReadableMessage;
+}
+
+type RowBody = LiveBody | HeldRow;
+
 interface RingEntry extends OrderedHistoryEntry {
+  readonly body: RowBody;
   readonly committed: boolean;
+  readonly dispatchMessageId: string | undefined;
   readonly seq: number;
   readonly streaming: boolean;
-  readonly message: ReadableMessage;
-  readonly dispatchMessageId: string | undefined;
-  readonly written: boolean;
   readonly supersedes?: readonly string[];
+  readonly timestamp: number;
+  readonly written: boolean;
 }
 
 export interface AgentStreamPublisherDeps {
@@ -362,122 +400,6 @@ export function agentStreamKey(raw: unknown): string | null {
   return readSlot(raw, undefined)?.key ?? null;
 }
 
-function retainedText(text: string, max: number): string {
-  return text.length <= max ? text : Buffer.from(text.slice(0, max), "utf16le").toString("utf16le");
-}
-
-function detachedEvent(host: HostMessage): HostMessage {
-  const { content } = host;
-  let room = AGENT_STREAM_LIMITS.historyBytes;
-  let kept: unknown = typeof content === "string" ? retainedText(content, room) : undefined;
-  if (Array.isArray(content)) {
-    const parts: HostPart[] = [];
-    for (const raw of content) {
-      if (typeof raw !== "object" || raw === null) continue;
-      const part = raw as HostPart;
-      const text = part.type === "text" && typeof part.text === "string" ? part.text : undefined;
-      if (text === "") continue;
-      room -= TEXT_PART_BYTES + 1;
-      if (room <= 0) break;
-      if (text === undefined) {
-        parts.push({ type: part.type === "image" ? "image" : "unknown" });
-      } else {
-        parts.push({ type: "text", text: retainedText(text, room) });
-        room -= text.length;
-        if (room <= 0) break;
-      }
-    }
-    kept = parts;
-  }
-  const detachedHost = {
-    role: host.role,
-    id: host.id,
-    origin: host.origin,
-    timestamp: host.timestamp,
-    readBackgroundJobs: host.readBackgroundJobs,
-    content: kept,
-  };
-  describeImages(detachedHost, content);
-  return detachedHost;
-}
-
-function detached(raw: unknown): unknown {
-  if (typeof raw !== "object" || raw === null) return raw;
-  const { details, tag } = storedFacts(raw);
-  const copy: Record<string, unknown> = {};
-  for (const field of Object.keys(raw)) {
-    if (field === "tag" && tag !== undefined) {
-      copy[field] = tag;
-      continue;
-    }
-    if (field === "details" && details !== undefined) {
-      copy[field] = { ...details };
-      continue;
-    }
-    const value: unknown = Reflect.get(raw, field);
-    try {
-      copy[field] = structuredClone(value);
-      continue;
-    } catch {}
-    try {
-      const json = JSON.stringify(value);
-      if (json !== undefined) {
-        copy[field] = JSON.parse(json);
-        continue;
-      }
-    } catch {}
-    copy[field] = String(value);
-  }
-  return copy;
-}
-
-function boundedStrings(_key: string, value: unknown): unknown {
-  return typeof value === "string"
-    ? capAgentStreamText(value, AGENT_STREAM_LIMITS.toolChars)
-    : value;
-}
-
-function renderArguments(value: unknown): string {
-  if (value === undefined || value === null) return "";
-  try {
-    return JSON.stringify(value, boundedStrings, 2) ?? "";
-  } catch {
-    return "[unserialisable arguments]";
-  }
-}
-
-function conversationParts(content: unknown, tools?: AgentStreamToolFrames): AgentStreamPart[] {
-  const { partChars, toolChars } = AGENT_STREAM_LIMITS;
-  if (typeof content === "string") {
-    return content === "" ? [] : [{ text: capAgentStreamText(content, partChars), type: "text" }];
-  }
-  if (!Array.isArray(content)) return [];
-  const parts: AgentStreamPart[] = [];
-  for (const raw of content) {
-    if (typeof raw !== "object" || raw === null) continue;
-    const part = raw as HostPart;
-    if (part.type === "text" && typeof part.text === "string") {
-      parts.push({ text: capAgentStreamText(part.text, partChars), type: "text" });
-    } else if (part.type === "thinking" && typeof part.thinking === "string") {
-      parts.push({ text: capAgentStreamText(part.thinking, partChars), type: "reasoning" });
-    } else if (part.type === "toolCall" && typeof part.id === "string") {
-      const title = toolCallTitle(part.arguments);
-      const name = typeof part.name === "string" ? part.name : "tool";
-      parts.push({
-        argsText: capAgentStreamText(renderArguments(part.arguments), toolChars),
-        toolCallId: part.id,
-        toolName: name,
-        type: "tool-call",
-        ...(title === undefined ? {} : { title }),
-        ...describedCall(tools, part, { arguments: part.arguments, id: part.id, name }),
-      });
-    } else if (typeof part.type === "string") {
-      parts.push({ text: blockPlaceholder(part.type), type: "text" });
-    }
-  }
-  return parts;
-}
-
 function fenced(text: string): string {
   let longest = 2;
   for (const run of text.matchAll(/`+/g)) longest = Math.max(longest, run[0].length);
@@ -514,10 +436,12 @@ export function agentStreamCard(text: string): AgentStreamCard | undefined {
   };
 }
 
-function splitCardBlocks(content: unknown): {
+interface CardBlocks {
   readonly first: string | undefined;
-  readonly rest: string[];
-} {
+  readonly rest: readonly string[];
+}
+
+function splitCardBlocks(content: unknown): CardBlocks {
   if (typeof content === "string") return { first: content, rest: [] };
   let first: string | undefined;
   const rest: string[] = [];
@@ -533,6 +457,460 @@ function splitCardBlocks(content: unknown): {
     }
   }
   return { first, rest };
+}
+
+interface DeliveredTexts {
+  readonly dispatchMessageId: string | undefined;
+  readonly sender: string;
+}
+
+type MintedImages = (tie: string, mint: MintImageCursor | undefined) => ListedImages;
+
+interface ToolResultView {
+  readonly kind: "tool-result";
+  readonly described: () => AgentStreamToolResultFields;
+  readonly images: MintedImages;
+  readonly isError: boolean;
+  readonly output: string;
+  readonly toolCallId: string;
+  readonly toolName: string;
+}
+
+interface ConversationView {
+  readonly kind: "conversation";
+  readonly images: MintedImages;
+  readonly model: string | undefined;
+  readonly parts: readonly AgentStreamPart[];
+  readonly role: "assistant" | "user";
+}
+
+interface TextsView {
+  readonly kind: "texts";
+  readonly content: () => unknown;
+  readonly delivered: DeliveredTexts | undefined;
+  readonly images: MintedImages;
+  readonly texts: Iterable<string>;
+}
+
+interface EventView {
+  readonly kind: "event";
+  readonly body: () => Iterator<string>;
+  readonly heading: string;
+  readonly images: MintedImages;
+  readonly readBackgroundJobs: AgentStreamEvent["readBackgroundJobs"];
+  readonly requiresText: boolean;
+  readonly texts: () => Iterable<string>;
+}
+
+type RowView = ConversationView | EventView | TextsView | ToolResultView;
+
+function memo<T>(read: () => T): () => T {
+  let kept: { readonly value: T } | undefined;
+  return () => {
+    kept ??= { value: read() };
+    return kept.value;
+  };
+}
+
+function readOnceFrom(host: HostMessage): () => unknown {
+  return memo(() => host.content);
+}
+
+function cardTexts(content: unknown, details: () => unknown): TextsView {
+  const { first, rest } = splitCardBlocks(content);
+  const card = first === undefined ? undefined : agentStreamCard(first);
+  const dispatchMessageId =
+    card?.message === undefined ? undefined : stringField(details(), "dispatchMessageId");
+  const shared = {
+    content: () => content,
+    images: (tie: string, mint: MintImageCursor | undefined) => listImages(content, tie, mint),
+    kind: "texts",
+  } as const;
+  if (card?.message !== undefined && dispatchMessageId !== undefined) {
+    return {
+      ...shared,
+      delivered: { dispatchMessageId, sender: card.message.sender },
+      texts: formatAgentStreamDeliveredMessage({
+        ...card.message,
+        notes: [...card.message.notes, ...rest],
+      }),
+    };
+  }
+  return {
+    ...shared,
+    delivered: undefined,
+    texts: [
+      ...(first === undefined
+        ? []
+        : [formatAgentStreamPiCardText(card?.from, card?.words ?? fenced(first))]),
+      ...rest,
+    ],
+  };
+}
+
+function textsView(
+  message: ReadableMessage,
+  dispatchMessageId: string | undefined
+): TextsView | undefined {
+  if (message.role === "custom") {
+    const { host } = message;
+    return cardTexts(host.content, () => host.details);
+  }
+  if (message.delivered === undefined) return undefined;
+  const content = readOnceFrom(message.host);
+  return {
+    content,
+    delivered: { dispatchMessageId, sender: message.delivered.sender },
+    images: (tie, mint) => listImages(content(), tie, mint),
+    kind: "texts",
+    texts: formatAgentStreamDeliveredMessage(message.delivered),
+  };
+}
+
+function eventHeading(host: HostMessage): string {
+  return `${host.origin}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`;
+}
+
+function liveEvent(host: HostMessage): EventView {
+  const readContent = readOnceFrom(host);
+  const heading = eventHeading(host);
+  return {
+    body: () => contentTexts(readContent()),
+    heading,
+    images: (tie, mint) => listImages(readContent(), tie, mint),
+    kind: "event",
+    readBackgroundJobs: host.readBackgroundJobs,
+    requiresText: host.requiresText === true,
+    texts: () => eventTexts(heading, readContent),
+  };
+}
+
+function liveDescriber(tools: AgentStreamToolFrames | undefined): CallDescriber | undefined {
+  return tools?.describer === undefined
+    ? undefined
+    : (stored, call) => describedCall(tools, stored, call);
+}
+
+function heldDescriber(tools: AgentStreamToolFrames | undefined): CallDescriber | undefined {
+  return tools?.describer === undefined
+    ? undefined
+    : (stored, call) => describedCallOnce(tools, stored, call);
+}
+
+function resultDescription(
+  tools: AgentStreamToolFrames | undefined,
+  message: ReadableMessage,
+  toolCallId: string,
+  content: () => unknown,
+  details: () => unknown
+): AgentStreamToolResultFields {
+  return describedResult(tools, message.host, () => ({
+    content: content(),
+    details: details(),
+    isError: message.isError,
+    timestamp: message.host.timestamp,
+    toolCallId,
+    toolName: message.toolName ?? "tool",
+  }));
+}
+
+function liveView(
+  message: ReadableMessage,
+  dispatchMessageId: string | undefined,
+  tools: AgentStreamToolFrames | undefined
+): RowView {
+  const { host, role } = message;
+  if (role === "toolResult" && message.toolCallId !== undefined) {
+    const { toolCallId } = message;
+    const content = host.content;
+    return {
+      described: () =>
+        resultDescription(
+          tools,
+          message,
+          toolCallId,
+          () => host.content,
+          () => host.details
+        ),
+      images: (tie, mint) => listRowImages(host, content, tie, mint),
+      isError: message.isError,
+      kind: "tool-result",
+      output: shownOutput(content),
+      toolCallId,
+      toolName: message.toolName ?? "tool",
+    };
+  }
+  if (role === "event") return liveEvent(host);
+  const texts = textsView(message, dispatchMessageId);
+  if (texts !== undefined) return texts;
+  const content = host.content;
+  return {
+    images: (tie, mint) => listImages(content, tie, mint),
+    kind: "conversation",
+    model: role === "assistant" ? message.model : undefined,
+    parts: Array.from(renderedParts(content, liveDescriber(tools))),
+    role: role === "assistant" ? "assistant" : "user",
+  };
+}
+
+function progressedPart(
+  part: AgentStreamPart,
+  tools: AgentStreamToolFrames | undefined
+): AgentStreamPart {
+  if (part.type !== "tool-call") return part;
+  const { kind, status, view, ...bare } = part;
+  return {
+    ...bare,
+    ...describedProgress(tools, part.toolCallId, {
+      ...(kind !== undefined && { kind }),
+      ...(status !== undefined && { status }),
+      ...(view !== undefined && { view }),
+    }),
+  };
+}
+
+function heldView(
+  row: HeldRow,
+  dispatchMessageId: string | undefined,
+  tools: AgentStreamToolFrames | undefined
+): RowView {
+  const images: MintedImages = (tie, mint) => listHeldPictures(row.pictures, tie, mint);
+  switch (row.kind) {
+    case "tool-result":
+      return {
+        described: () => row.described,
+        images,
+        isError: row.isError,
+        kind: "tool-result",
+        output: row.output,
+        toolCallId: row.toolCallId,
+        toolName: row.toolName,
+      };
+    case "conversation":
+      return {
+        images,
+        kind: "conversation",
+        model: row.model,
+        parts: row.described ? row.parts.map((part) => progressedPart(part, tools)) : row.parts,
+        role: row.role,
+      };
+    case "texts":
+      return {
+        content: () => undefined,
+        delivered:
+          row.sender === undefined
+            ? undefined
+            : { dispatchMessageId: row.cardMessageId ?? dispatchMessageId, sender: row.sender },
+        images,
+        kind: "texts",
+        texts: row.texts,
+      };
+    case "event":
+      return {
+        body: () => row.texts.slice(1).values(),
+        heading: row.texts[0] ?? "",
+        images,
+        kind: "event",
+        readBackgroundJobs: row.readBackgroundJobs,
+        requiresText: false,
+        texts: () => row.texts,
+      };
+  }
+}
+
+function rowView(
+  { body, dispatchMessageId }: RingEntry,
+  tools: AgentStreamToolFrames | undefined
+): RowView {
+  return body.kind === "live"
+    ? liveView(body.message, dispatchMessageId, tools)
+    : heldView(body, dispatchMessageId, tools);
+}
+
+function emptyFrameBytes(id: string, role: "assistant" | "user", extras: object): number {
+  return jsonBytes({
+    kind: "message",
+    message: { at: 0, id, parts: [], role, streaming: false, ...extras },
+    seq: 0,
+    v: AGENT_STREAM_PROTOCOL,
+  });
+}
+
+function copiedId(id: string | undefined): string | undefined {
+  return id === undefined ? undefined : copied(id);
+}
+
+function pictured(host: HostMessage, pictures: HeldPictures) {
+  return {
+    pictures,
+    source: pictures.shown.length === 0 ? undefined : new WeakRef<object>(host),
+  };
+}
+
+function picturedBytes(pictures: HeldPictures): number {
+  return heldPicturesBytes(pictures) + (pictures.shown.length === 0 ? 0 : ITEM_BYTES);
+}
+
+function heldEvent(host: HostMessage, id: string): HeldRow | undefined {
+  const content = host.content;
+  if (host.requiresText === true && contentTexts(content).next().done) return undefined;
+  const texts = shownTexts(
+    eventTexts(eventHeading(host), () => content),
+    AGENT_STREAM_LIMITS.historyBytes - emptyFrameBytes(id, "user", {})
+  );
+  const pictures = heldPictures(content);
+  return {
+    bytes: ITEM_BYTES + textsBytes(texts) + picturedBytes(pictures),
+    kind: "event",
+    readBackgroundJobs: host.readBackgroundJobs,
+    texts,
+    ...pictured(host, pictures),
+  };
+}
+
+function heldTexts(view: TextsView, host: HostMessage, id: string): HeldRow {
+  const { delivered } = view;
+  const extras =
+    delivered === undefined
+      ? {}
+      : {
+          ...(delivered.dispatchMessageId === undefined
+            ? {}
+            : { dispatchMessageId: delivered.dispatchMessageId }),
+          sender: delivered.sender,
+        };
+  const shown = shownTexts(
+    view.texts,
+    AGENT_STREAM_LIMITS.historyBytes - emptyFrameBytes(id, "user", extras)
+  );
+  const cardMessageId = copiedId(delivered?.dispatchMessageId);
+  const sender = copiedId(delivered?.sender);
+  const pictures = heldPictures(view.content());
+  return {
+    bytes:
+      ITEM_BYTES +
+      textsBytes(shown) +
+      textBytes(cardMessageId) +
+      textBytes(sender) +
+      picturedBytes(pictures),
+    cardMessageId,
+    kind: "texts",
+    sender,
+    texts: shown,
+    ...pictured(host, pictures),
+  };
+}
+
+function heldRow(
+  message: ReadableMessage,
+  id: string,
+  tools: AgentStreamToolFrames | undefined,
+  readDetails: () => unknown = () => message.host.details
+): HeldRow | undefined {
+  const { host, role } = message;
+  if (role === "toolResult" && message.toolCallId !== undefined) {
+    const content = host.content;
+    const details = readDetails();
+    const output = shownOutput(content);
+    const pictures = heldPictures(rowImages({ details }, content));
+    const toolCallId = copied(message.toolCallId);
+    const toolName = copied(message.toolName ?? "tool");
+    const described = copiedTree(
+      resultDescription(
+        tools,
+        message,
+        message.toolCallId,
+        () => content,
+        () => details
+      )
+    );
+    return {
+      bytes:
+        ITEM_BYTES +
+        textBytes(output) +
+        textBytes(toolCallId) +
+        textBytes(toolName) +
+        treeBytes(described) +
+        picturedBytes(pictures),
+      described,
+      isError: message.isError,
+      kind: "tool-result",
+      output,
+      toolCallId,
+      toolName,
+      ...pictured(host, pictures),
+    };
+  }
+  if (role === "event") return heldEvent(host, id);
+  const texts = textsView(message, undefined);
+  if (texts !== undefined) return heldTexts(texts, host, id);
+  const content = host.content;
+  const shownRole = role === "assistant" ? "assistant" : "user";
+  const model = shownRole === "assistant" ? copiedId(message.model) : undefined;
+  const describe = heldDescriber(tools);
+  const { parts, whole } = shownParts(
+    content,
+    emptyFrameBytes(id, shownRole, model === undefined ? {} : { model }),
+    describe
+  );
+  const pictures = heldPictures(content);
+  return {
+    bytes: ITEM_BYTES + partsBytes(parts) + textBytes(model) + picturedBytes(pictures),
+    described: describe !== undefined && whole,
+    kind: "conversation",
+    model,
+    parts,
+    role: shownRole,
+    ...pictured(host, pictures),
+  };
+}
+
+function heldBody(
+  body: RowBody,
+  id: string,
+  tools: AgentStreamToolFrames | undefined
+): HeldRow | undefined {
+  return body.kind === "live" ? heldRow(body.message, id, tools) : body;
+}
+
+function entryBytes({ body, dispatchMessageId, key, supersedes }: RingEntry): number {
+  return (
+    ITEM_BYTES +
+    textBytes(key) +
+    textBytes(dispatchMessageId) +
+    (supersedes === undefined ? 0 : textsBytes(supersedes)) +
+    (body.kind === "live" ? 0 : body.bytes)
+  );
+}
+
+function backgroundJobsOf(body: RowBody): AgentStreamEvent["readBackgroundJobs"] {
+  if (body.kind === "event") return body.readBackgroundJobs;
+  return body.kind === "live" && body.message.role === "event"
+    ? body.message.host.readBackgroundJobs
+    : undefined;
+}
+
+function ringPictureData(body: RowBody, place: ImagePlace): string | undefined {
+  const host = body.kind === "live" ? body.message.host : body.source?.deref();
+  return host === undefined ? undefined : rowImageData(host, place);
+}
+
+function rowCallsTool(body: RowBody, toolCallId: string): boolean {
+  if (body.kind === "live") {
+    return body.message.role === "assistant" && callsTool(body.message.host.content, toolCallId);
+  }
+  return (
+    body.kind === "conversation" &&
+    body.role === "assistant" &&
+    body.parts.some((part) => part.type === "tool-call" && part.toolCallId === toolCallId)
+  );
+}
+
+function endedCallOf(body: RowBody): string | undefined {
+  if (body.kind === "tool-result") return body.toolCallId;
+  return body.kind === "live" && body.message.role === "toolResult"
+    ? body.message.toolCallId
+    : undefined;
 }
 
 function* contentTexts(content: unknown): Generator<string> {
@@ -556,7 +934,6 @@ function* eventTexts(heading: string, readContent: () => unknown): Iterable<stri
   yield* contentTexts(readContent());
 }
 
-const TEXT_PART_BYTES = jsonBytes({ text: "", type: "text" });
 const TRUNCATION_BYTES = jsonBytes(AGENT_STREAM_TRUNCATION_SUFFIX) - 2;
 
 function listingBytes(listed: ListedImages): number {
@@ -566,29 +943,6 @@ function listingBytes(listed: ListedImages): number {
 }
 
 type EventTextPart = Extract<AgentStreamPart, { type: "text" }>;
-
-function jsonCharacterBytes(code: number): number {
-  if (code > 0xffff) return 4;
-  if (code >= 0xd800 && code <= 0xdfff) return 6;
-  if (code >= 0x800) return 3;
-  if (code >= 0x80) return 2;
-  if (code === 0x22 || code === 0x5c) return 2;
-  if (code >= 0x20) return 1;
-  return code === 8 || code === 9 || code === 10 || code === 12 || code === 13 ? 2 : 6;
-}
-
-function jsonTextPrefix(text: string, room: number): { end: number; bytes: number } {
-  let end = 0;
-  let bytes = 0;
-  while (end < text.length) {
-    const code = text.codePointAt(end) ?? 0;
-    const cost = jsonCharacterBytes(code);
-    if (bytes + cost > room) break;
-    bytes += cost;
-    end += code > 0xffff ? 2 : 1;
-  }
-  return { end, bytes };
-}
 
 function fillEventParts(
   parts: EventTextPart[],
@@ -676,197 +1030,149 @@ function frameFor(
     page,
     images,
   }: FramePresentation = {}
-): Extract<AgentStreamFrame, { kind: "message" | "tool-result" }> | null | undefined {
+): Extract<AgentStreamFrame, { kind: "message" | "tool-result" }> | false | null | undefined {
   const conversationSeq = entry.seq === AGENT_STREAM_TRANSCRIPT_SEQ ? undefined : cleared?.seq;
   const superseding = entry.supersedes === undefined ? {} : { supersedes: entry.supersedes };
-  const { dispatchMessageId, message } = entry;
-  if (message.role === "toolResult" && message.toolCallId !== undefined) {
-    const content = message.host.content;
-    const { toolCallId } = message;
+  const view = rowView(entry, tools);
+  if (view.kind === "tool-result") {
     return {
       kind: "tool-result",
       result: {
         at: entry.at,
-        ...describedResult(tools, message.host, () => ({
-          content: message.host.content,
-          details: message.host.details,
-          isError: message.isError,
-          timestamp: message.host.timestamp,
-          toolCallId,
-          toolName: message.toolName ?? "tool",
-        })),
-        isError: message.isError,
-        output: capAgentStreamText(contentText(content), AGENT_STREAM_LIMITS.toolChars),
-        toolCallId: message.toolCallId,
-        toolName: message.toolName ?? "tool",
-        ...listRowImages(message.host, content, historyTie(entry), images),
+        ...view.described(),
+        isError: view.isError,
+        output: view.output,
+        toolCallId: view.toolCallId,
+        toolName: view.toolName,
+        ...view.images(historyTie(entry), images),
       },
       seq: entry.seq,
       ...(conversationSeq !== undefined && { conversationSeq }),
       v: AGENT_STREAM_PROTOCOL,
     };
   }
-  let bodyRead: { value: unknown } | undefined;
-  const eventContent = (): unknown => {
-    bodyRead ??= { value: message.host.content };
-    return bodyRead.value;
-  };
-  const blocks = message.role === "custom" ? splitCardBlocks(eventContent()) : undefined;
-  const card = blocks?.first === undefined ? undefined : agentStreamCard(blocks.first);
-  const cardMessageId =
-    card?.message === undefined
-      ? undefined
-      : stringField(message.host.details, "dispatchMessageId");
-  const delivered =
-    message.delivered !== undefined
-      ? { dispatchMessageId, message: message.delivered }
-      : card?.message !== undefined && cardMessageId !== undefined
-        ? {
-            dispatchMessageId: cardMessageId,
-            message: { ...card.message, notes: [...card.message.notes, ...(blocks?.rest ?? [])] },
-          }
-        : undefined;
-  if (message.role === "custom" || message.role === "event" || delivered !== undefined) {
-    if (entry.key.length > AGENT_STREAM_LIMITS.historyBytes) return undefined;
-    const parts: EventTextPart[] = [];
-    const frame = {
+  if (view.kind === "conversation") {
+    const { dispatchMessageId } = entry;
+    return {
       kind: "message",
       message: {
         at: entry.at,
         id: entry.key.slice(2),
-        ...(delivered?.dispatchMessageId === undefined
-          ? {}
-          : { dispatchMessageId: delivered.dispatchMessageId }),
         ...(hasHistory && { historyTie: historyTie(entry) }),
-        parts,
-        role: "user",
-        ...(delivered === undefined ? {} : { sender: delivered.message.sender }),
-        streaming: false,
+        parts: view.parts,
+        role: view.role,
+        streaming: entry.streaming,
+        ...(dispatchMessageId === undefined ? {} : { dispatchMessageId }),
+        ...(view.model === undefined ? {} : { model: view.model }),
+        ...view.images(historyTie(entry), images),
       },
-      seq: entry.seq,
       ...(conversationSeq !== undefined && { conversationSeq }),
       ...superseding,
+      seq: entry.seq,
       v: AGENT_STREAM_PROTOCOL,
-    } as const satisfies AgentStreamFrame;
-    const readJobs =
-      message.role === "event" && entry.seq > after ? message.host.readBackgroundJobs : undefined;
-    const historyLimit = AGENT_STREAM_LIMITS.historyBytes - JSON_ARRAY_BYTES;
-    const budget =
-      byteLimit ??
-      historyLimit -
-        (cleared === undefined || (page === "earlier" && readJobs !== undefined)
-          ? 0
-          : jsonBytes(cleared) + 1);
-    const frameBytes = jsonBytes(frame);
-    let room = budget - frameBytes;
-    const preserveWhole =
-      readJobs !== undefined &&
-      (publishedAt !== undefined || (page === "replay" && budget < historyLimit));
-    if (room < 0 && !preserveWhole) return undefined;
-    const whole = listEventImages(message.host, eventContent(), historyTie(entry), images);
-    const wholeBytes = listingBytes(whole);
-    const listed = room - wholeBytes < 0 ? countedImages(whole) : whole;
-    const listedBytes = listed === whole ? wholeBytes : listingBytes(listed);
-    const shown = listed.images !== undefined || listed.imagesOmitted !== undefined;
-    room -= listedBytes;
-    const shownFrame = shown ? { ...frame, message: { ...frame.message, ...listed } } : frame;
-    let texts: Iterable<string>;
-    if (message.role === "event") {
-      const heading = `${message.host.origin}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`;
-      if (readJobs === undefined) {
-        texts = eventTexts(heading, eventContent);
-      } else {
-        const content = eventContent();
-        const readContent = () => content;
-        if (
-          remainingBytes !== undefined &&
-          !fillEventParts(
-            parts,
-            eventTexts(heading, readContent),
-            remainingBytes - frameBytes - listedBytes,
-            false
-          )
-        ) {
-          return null;
-        }
-        parts.length = 0;
-        const sourceBytes = jsonBytes({ text: heading, type: "text" });
-        const body = contentTexts(content);
-        const firstText = body.next();
-        let noticeBytes = 0;
-        if (!firstText.done) {
-          const textBytes =
-            firstText.value.length < TRUNCATION_BYTES && body.next().done
-              ? Math.min(jsonBytes(firstText.value) - 2, TRUNCATION_BYTES)
-              : TRUNCATION_BYTES;
-          noticeBytes = TEXT_PART_BYTES + 1 + textBytes;
-        }
-        const stampBytes = publishedAt === undefined ? 0 : jsonBytes({ publishedAt }) - 1;
-        const jobs = preserveWhole ? readJobs() : undefined;
-        if (jobs !== undefined) {
-          const standaloneRoom = historyLimit - frameBytes - listedBytes;
-          const completeFacts = fitBackgroundJobs(jobs, standaloneRoom - sourceBytes - noticeBytes);
-          if (
-            !completeFacts.backgroundJobsTruncated &&
-            fillEventParts(
-              parts,
-              eventTexts(heading, readContent),
-              standaloneRoom - (jsonBytes(completeFacts) - 1),
-              false
-            )
-          ) {
-            return { ...shownFrame, message: { ...shownFrame.message, ...completeFacts } };
-          }
-          parts.length = 0;
-          if (room < 0) return undefined;
-        }
-        const reserved = room - stampBytes - sourceBytes - noticeBytes;
-        if (byteLimit !== undefined && reserved < BACKGROUND_JOBS_BYTES) return null;
-        const facts = fitBackgroundJobs(jobs ?? readJobs(), reserved);
-        const factsBytes = jsonBytes(facts) - 1;
-        if (byteLimit !== undefined && factsBytes > reserved) return null;
-        if (
-          !fillEventParts(parts, eventTexts(heading, readContent), room - stampBytes - factsBytes)
-        ) {
-          return undefined;
-        }
-        return { ...shownFrame, message: { ...shownFrame.message, ...facts } };
-      }
-    } else if (delivered !== undefined) {
-      texts = formatAgentStreamDeliveredMessage(delivered.message);
-    } else {
-      const head = blocks?.first;
-      texts = [
-        ...(head === undefined
-          ? []
-          : [formatAgentStreamPiCardText(card?.from, card?.words ?? fenced(head))]),
-        ...(blocks?.rest ?? []),
-      ];
-    }
-    if (!fillEventParts(parts, texts, room)) return undefined;
-    return shownFrame;
+    };
   }
-  const content = message.host.content;
-  return {
+  if (view.kind === "event" && view.requiresText && view.body().next().done) return false;
+  if (entry.key.length > AGENT_STREAM_LIMITS.historyBytes) return undefined;
+  const delivered = view.kind === "texts" ? view.delivered : undefined;
+  const parts: EventTextPart[] = [];
+  const frame = {
     kind: "message",
     message: {
       at: entry.at,
       id: entry.key.slice(2),
+      ...(delivered?.dispatchMessageId === undefined
+        ? {}
+        : { dispatchMessageId: delivered.dispatchMessageId }),
       ...(hasHistory && { historyTie: historyTie(entry) }),
-      parts: conversationParts(content, tools),
-      role: message.role === "assistant" ? "assistant" : "user",
-      streaming: entry.streaming,
-      ...(dispatchMessageId === undefined ? {} : { dispatchMessageId }),
-      ...(message.role === "assistant" && message.model !== undefined
-        ? { model: message.model }
-        : {}),
-      ...listImages(content, historyTie(entry), images),
+      parts,
+      role: "user",
+      ...(delivered === undefined ? {} : { sender: delivered.sender }),
+      streaming: false,
     },
+    seq: entry.seq,
     ...(conversationSeq !== undefined && { conversationSeq }),
     ...superseding,
-    seq: entry.seq,
     v: AGENT_STREAM_PROTOCOL,
-  };
+  } as const satisfies AgentStreamFrame;
+  const readJobs = view.kind === "event" && entry.seq > after ? view.readBackgroundJobs : undefined;
+  const historyLimit = AGENT_STREAM_LIMITS.historyBytes - JSON_ARRAY_BYTES;
+  const budget =
+    byteLimit ??
+    historyLimit -
+      (cleared === undefined || (page === "earlier" && readJobs !== undefined)
+        ? 0
+        : jsonBytes(cleared) + 1);
+  const frameBytes = jsonBytes(frame);
+  let room = budget - frameBytes;
+  const preserveWhole =
+    readJobs !== undefined &&
+    (publishedAt !== undefined || (page === "replay" && budget < historyLimit));
+  if (room < 0 && !preserveWhole) return undefined;
+  const whole = view.images(historyTie(entry), images);
+  const wholeBytes = listingBytes(whole);
+  const listed = room - wholeBytes < 0 ? countedImages(whole) : whole;
+  const listedBytes = listed === whole ? wholeBytes : listingBytes(listed);
+  const shown = listed.images !== undefined || listed.imagesOmitted !== undefined;
+  room -= listedBytes;
+  const shownFrame = shown ? { ...frame, message: { ...frame.message, ...listed } } : frame;
+  let texts: Iterable<string>;
+  if (view.kind === "event") {
+    if (readJobs === undefined) {
+      texts = view.texts();
+    } else {
+      if (
+        remainingBytes !== undefined &&
+        !fillEventParts(parts, view.texts(), remainingBytes - frameBytes - listedBytes, false)
+      ) {
+        return null;
+      }
+      parts.length = 0;
+      const sourceBytes = jsonBytes({ text: view.heading, type: "text" });
+      const body = view.body();
+      const firstText = body.next();
+      let noticeBytes = 0;
+      if (!firstText.done) {
+        const noticeTextBytes =
+          firstText.value.length < TRUNCATION_BYTES && body.next().done
+            ? Math.min(jsonBytes(firstText.value) - 2, TRUNCATION_BYTES)
+            : TRUNCATION_BYTES;
+        noticeBytes = TEXT_PART_BYTES + 1 + noticeTextBytes;
+      }
+      const stampBytes = publishedAt === undefined ? 0 : jsonBytes({ publishedAt }) - 1;
+      const jobs = preserveWhole ? readJobs() : undefined;
+      if (jobs !== undefined) {
+        const standaloneRoom = historyLimit - frameBytes - listedBytes;
+        const completeFacts = fitBackgroundJobs(jobs, standaloneRoom - sourceBytes - noticeBytes);
+        if (
+          !completeFacts.backgroundJobsTruncated &&
+          fillEventParts(
+            parts,
+            view.texts(),
+            standaloneRoom - (jsonBytes(completeFacts) - 1),
+            false
+          )
+        ) {
+          return { ...shownFrame, message: { ...shownFrame.message, ...completeFacts } };
+        }
+        parts.length = 0;
+        if (room < 0) return undefined;
+      }
+      const reserved = room - stampBytes - sourceBytes - noticeBytes;
+      if (byteLimit !== undefined && reserved < BACKGROUND_JOBS_BYTES) return null;
+      const facts = fitBackgroundJobs(jobs ?? readJobs(), reserved);
+      const factsBytes = jsonBytes(facts) - 1;
+      if (byteLimit !== undefined && factsBytes > reserved) return null;
+      if (!fillEventParts(parts, view.texts(), room - stampBytes - factsBytes)) {
+        return undefined;
+      }
+      return { ...shownFrame, message: { ...shownFrame.message, ...facts } };
+    }
+  } else {
+    texts = view.texts;
+  }
+  if (!fillEventParts(parts, texts, room)) return undefined;
+  return shownFrame;
 }
 
 function workText(text: string): string {
@@ -1393,24 +1699,25 @@ export class AgentStreamPublisher {
     );
     for (const draft of moved) this.#show(subject, draft);
     if (entry === undefined) return false;
-    this.#noteEnd(entry.message);
+    this.#noteEnd(entry.body);
     this.#show(subject, entry, entry.streaming);
     return true;
   }
 
-  #noteEnd(message: ReadableMessage): void {
-    if (this.#deps.describeTools === undefined || message.role !== "toolResult") return;
-    if (message.toolCallId === undefined || !this.#toolStarts.has(message.toolCallId)) return;
-    this.#toolEnds.add(message.toolCallId);
+  #noteEnd(body: RowBody): void {
+    if (this.#deps.describeTools === undefined) return;
+    const toolCallId = endedCallOf(body);
+    if (toolCallId === undefined || !this.#toolStarts.has(toolCallId)) return;
+    this.#toolEnds.add(toolCallId);
     if (this.#toolEnds.size > TOOL_STARTS_KEPT) {
-      this.#toolEnds.delete(this.#toolEnds.values().next().value ?? message.toolCallId);
+      this.#toolEnds.delete(this.#toolEnds.values().next().value ?? toolCallId);
     }
   }
 
   toolStarted(subject: string, toolCallId: string): void {
     if (this.#deps.describeTools === undefined || this.#toolStarts.has(toolCallId)) return;
-    const previous = [...this.#history.values()].findLast(
-      ({ message }) => message.role === "assistant" && callsTool(message.host.content, toolCallId)
+    const previous = [...this.#history.values()].findLast(({ body }) =>
+      rowCallsTool(body, toolCallId)
     );
     if (previous === undefined) return;
     this.#toolStarts.set(toolCallId, this.#deps.now());
@@ -1491,10 +1798,7 @@ export class AgentStreamPublisher {
       return;
     }
     if (this.#history.has(entry.key)) this.#publishedAt.set(entry.key, now);
-    const publishedAt =
-      entry.message.role === "event" && entry.message.host.readBackgroundJobs !== undefined
-        ? this.#deps.now()
-        : undefined;
+    const publishedAt = backgroundJobsOf(entry.body) !== undefined ? this.#deps.now() : undefined;
     const history = this.#attachedHistory(subject);
     const described = frameFor(entry, this.#cleared, {
       hasHistory: history !== undefined,
@@ -1502,7 +1806,7 @@ export class AgentStreamPublisher {
       tools: this.#tools,
       publishedAt,
     });
-    if (described === undefined || described === null) return;
+    if (described === undefined || described === null || described === false) return;
     const frame =
       this.#tools.describer !== undefined &&
       jsonBytes(described) + JSON_ARRAY_BYTES > AGENT_STREAM_LIMITS.historyBytes
@@ -1664,14 +1968,14 @@ export class AgentStreamPublisher {
       if (held !== undefined) placed.set(key, entry.at);
       else if (pagesOnly === undefined || compareHistory(entry, pagesOnly) > 0) pagesOnly = entry;
     }
-    for (const { at, committed, key, message, seq, written } of this.#history.values()) {
+    for (const { at, committed, key, seq, timestamp, written } of this.#history.values()) {
       if (inTranscript.has(key)) continue;
       const kind = this.#kindOf(written, committed);
       if (seq <= this.#observedThrough) {
         if (kind === "counted") order.count({ at: placed.get(key) ?? at, key });
         continue;
       }
-      const place = order.place(kind, message.timestamp, key, {
+      const place = order.place(kind, timestamp, key, {
         drafts: [...drafts.values()],
         reports,
       });
@@ -1743,18 +2047,25 @@ export class AgentStreamPublisher {
     this.#history.clear();
     for (const [key, { at, raw }] of slots) {
       const previous = held.get(key);
-      const message = readMessage(raw, at);
-      if (message === null) continue;
+      if (readMessage(raw, at) === null) continue;
       if (previous !== undefined) {
         if (!this.#deps.journalOrder) continue;
         held.delete(key);
         if (!previous.streaming) {
-          this.#history.set(key, { ...previous, committed: true });
+          const body = heldBody(previous.body, key.slice(2), this.#tools);
+          if (body !== undefined) {
+            this.#history.set(key, {
+              ...previous,
+              body,
+              committed: true,
+              dispatchMessageId: copiedId(previous.dispatchMessageId),
+            });
+          }
           continue;
         }
       }
       this.#keep(
-        message.role === "event" ? raw : detached(raw),
+        raw,
         false,
         dispatchMessageIdOf?.(raw) ?? previous?.dispatchMessageId,
         this.#deps.journalOrder ? "journal" : undefined,
@@ -1830,12 +2141,17 @@ export class AgentStreamPublisher {
       return { moved: [] };
     }
     const unplaced = given === undefined;
-    let kept = message;
-    if (firstCommit && previous !== undefined && !previous.streaming) kept = previous.message;
-    else if (message.role === "event") kept = { ...message, host: detachedEvent(message.host) };
-    else if (firstCommit && unplaced) kept = { ...message, host: detached(raw) as HostMessage };
-    if (kept.role === "toolResult") kept = { ...kept, host: withoutMadePictures(kept.host) };
-    else if (kept.role === "custom") kept = { ...kept, host: withoutCardPictures(kept.host) };
+    const finished =
+      firstCommit && previous !== undefined && !previous.streaming ? previous : undefined;
+    const details = memo(() => message.host.details);
+    const body: RowBody | undefined =
+      finished !== undefined
+        ? heldBody(finished.body, key.slice(2), this.#tools)
+        : heldAtOnce(message, details) || (firstCommit && unplaced) || restoredAt !== undefined
+          ? heldRow(message, key.slice(2), this.#tools, details)
+          : { kind: "live", message };
+    if (body === undefined) return { moved: [] };
+    const keptId = dispatchMessageId ?? previous?.dispatchMessageId;
     let at: number;
     const moved: RingEntry[] = [];
     if (given !== undefined) {
@@ -1861,19 +2177,26 @@ export class AgentStreamPublisher {
         !previous.streaming &&
         (dispatchMessageId === undefined || dispatchMessageId === previous.dispatchMessageId)
       ) {
-        this.#history.set(key, { ...previous, committed: true });
+        this.#history.set(key, {
+          ...previous,
+          body,
+          committed: true,
+          dispatchMessageId: copiedId(previous.dispatchMessageId),
+        });
+        this.#evict();
         return { moved };
       }
     }
     this.#seq += 1;
     const entry: RingEntry = {
       at,
+      body,
       committed: committed || previous?.committed === true,
-      dispatchMessageId: dispatchMessageId ?? previous?.dispatchMessageId,
+      dispatchMessageId: body.kind === "live" ? keptId : copiedId(keptId),
       key,
-      message: kept,
       seq: this.#seq,
       streaming: stillStreaming,
+      timestamp: finished?.timestamp ?? message.timestamp,
       written,
       ...(previous?.supersedes !== undefined && { supersedes: previous.supersedes }),
     };
@@ -1884,7 +2207,12 @@ export class AgentStreamPublisher {
   }
 
   #evict(): void {
-    while (this.#history.size > AGENT_STREAM_LIMITS.historyMessages) {
+    let bytes = 0;
+    for (const entry of this.#history.values()) bytes += entryBytes(entry);
+    while (
+      this.#history.size > AGENT_STREAM_LIMITS.historyMessages ||
+      bytes > AGENT_STREAM_RING_BYTES
+    ) {
       let oldest = this.#history.values().next().value;
       if (oldest === undefined) break;
       if (this.#attachedHistory() !== undefined) {
@@ -1892,6 +2220,7 @@ export class AgentStreamPublisher {
           if (compareHistory(entry, oldest) < 0) oldest = entry;
         }
       }
+      bytes -= entryBytes(oldest);
       this.#forget(oldest.key);
       this.#historyEvicted = true;
     }
@@ -1943,7 +2272,7 @@ export class AgentStreamPublisher {
         remainingBytes:
           first === undefined ? undefined : AGENT_STREAM_LIMITS.historyBytes - used - separator,
       });
-      if (frame === undefined) continue;
+      if (frame === undefined || frame === false) continue;
       if (frame === null) {
         cut = true;
         break;
@@ -2102,11 +2431,12 @@ export class AgentStreamPublisher {
           return frameFor(
             {
               ...entry,
+              body: { kind: "live", message },
               committed: true,
               dispatchMessageId: transcript.dispatchMessageIdOf?.(body),
-              message,
               seq: AGENT_STREAM_TRANSCRIPT_SEQ,
               streaming: false,
+              timestamp: message.timestamp,
               written: true,
             },
             this.#cleared,
@@ -2136,8 +2466,8 @@ export class AgentStreamPublisher {
   ): Promise<AgentStreamHistoryPage | undefined> {
     const place = readImageCursor(history.secret, before);
     if (place === undefined) return undefined;
-    const held = this.#heldByTie(place.tie);
-    const inRing = held === undefined ? undefined : heldImageData(held.message.host, place);
+    const body = this.#heldByTie(place.tie)?.body;
+    const inRing = body === undefined ? undefined : ringPictureData(body, place);
     const read: ImageRead | undefined =
       inRing === undefined ? await history.readImage(place) : { data: inRing };
     if (read?.data === undefined || this.#attachedHistory() !== history || !this.watched) {

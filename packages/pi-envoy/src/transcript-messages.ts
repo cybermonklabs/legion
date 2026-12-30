@@ -145,10 +145,15 @@ export function nativeRuntimeContext(raw: unknown): RuntimeContextRecord | undef
   };
 }
 
-const runtimeContextRecordOnce = readOnce((value: object) => {
-  const entry = fields(value);
-  return entry === undefined ? undefined : runtimeContextRecord(entry);
-});
+const runtimeContextRecordOnce = readOnce(
+  (value: object): Omit<RuntimeContextRecord, "text"> | undefined => {
+    const entry = fields(value);
+    const record = entry === undefined ? undefined : runtimeContextRecord(entry);
+    if (record === undefined) return undefined;
+    const { after, kind } = record;
+    return { kind, ...(after !== undefined && { after }) };
+  }
+);
 
 function runtimeContextRecord(entry: Record<string, unknown>): RuntimeContextRecord | undefined {
   if (entry.type !== "custom" || entry.customType !== RUNTIME_CONTEXT_ENTRY) return undefined;
@@ -163,6 +168,11 @@ function runtimeContextRecord(entry: Record<string, unknown>): RuntimeContextRec
   }
   const { after, kind, text } = data;
   return { kind, text, ...(typeof after === "string" && { after }) };
+}
+
+function contextNotesText(entry: Record<string, unknown>): string | undefined {
+  const data = fields(entry.data);
+  return data?.version === 1 ? text(data.text) : undefined;
 }
 
 export function nativeMessageFingerprint(raw: unknown): string | undefined {
@@ -634,6 +644,7 @@ function transcriptEvent(
 ): AgentStreamEvent | undefined {
   let origin: string;
   let readContent: () => ConversationContent;
+  let requiresText: true | undefined;
   switch (entry.type) {
     case "message": {
       if (message === undefined) return undefined;
@@ -698,25 +709,25 @@ function transcriptEvent(
           readContent = () => text(fields(entry.data)?.content);
           break;
         case RUNTIME_CONTEXT_ENTRY: {
-          const data = runtimeContextRecordOnce(entry);
-          if (data === undefined) return undefined;
           origin = "Oh My Pi runtime";
-          readContent = () => capAgentStreamText(data.text, AGENT_STREAM_LIMITS.partChars);
+          requiresText = true;
+          readContent = () => {
+            const record = runtimeContextRecord(entry);
+            return record === undefined
+              ? undefined
+              : capAgentStreamText(record.text, AGENT_STREAM_LIMITS.partChars);
+          };
           break;
         }
         case "date-cwd-reminder":
           origin = "Oh My Pi date and directory reminder";
           readContent = () => text(fields(entry.data)?.reminder);
           break;
-        case "experimental_context_notes": {
-          const data = fields(entry.data);
-          if (data?.version !== 1 || typeof data.text !== "string" || data.text === "") {
-            return undefined;
-          }
+        case "experimental_context_notes":
           origin = "Oh My Pi context notes";
-          readContent = () => text(data.text);
+          requiresText = true;
+          readContent = () => contextNotesText(entry);
           break;
-        }
         default:
           return undefined;
       }
@@ -745,6 +756,7 @@ function transcriptEvent(
     ...(custom?.customType === "async-result" && {
       readBackgroundJobs: () => asyncResultJobs(entry) ?? [],
     }),
+    ...(requiresText && { requiresText }),
     get content(): ConversationContent {
       return readContent();
     },

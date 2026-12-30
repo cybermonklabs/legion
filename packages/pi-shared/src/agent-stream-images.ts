@@ -5,6 +5,7 @@ import {
   type AgentStreamImage,
   type AgentStreamImagePiece,
 } from "@legion/contracts";
+import { copied, ITEM_BYTES, textBytes } from "./agent-stream-held";
 import { signedCursor, signedCursorBody } from "./agent-stream-history";
 
 const IMAGE_CURSOR_MARK = "~";
@@ -143,8 +144,6 @@ interface MadePictures {
 
 const detailParts = new WeakMap<readonly unknown[], readonly unknown[]>();
 const madeRows = new WeakMap<object, MadePictures | undefined>();
-const hostRows = new WeakMap<object, WeakRef<object>>();
-const describedRows = new WeakMap<object, MadePictures>();
 
 function payloadPart(raw: unknown): unknown {
   if (isImagePart(raw) || typeof raw !== "object" || raw === null) return raw;
@@ -207,49 +206,8 @@ function madePictures(host: object): MadePictures | undefined {
   return made;
 }
 
-function withoutImages(details: unknown): unknown {
-  if (typeof details !== "object" || details === null) return details;
-  const { images, ...rest } = details as { readonly images?: unknown; readonly xdev?: object };
-  const kept = listedImages(details) === undefined ? details : rest;
-  const inner = dispatchedDetails(details);
-  if (inner === undefined) return kept;
-  return { ...kept, xdev: { ...rest.xdev, inner: withoutImages(inner) } };
-}
-
-function keptRow<Host extends object>(host: Host, field: string, value: unknown): Host {
-  const kept: Record<string, unknown> = {};
-  for (const name of Object.keys(host)) {
-    kept[name] = name === field ? value : Reflect.get(host, name);
-  }
-  hostRows.set(kept, new WeakRef(host));
-  return kept as Host;
-}
-
-export function withoutMadePictures<Host extends object>(host: Host): Host {
-  const details: unknown = "details" in host ? host.details : undefined;
-  const parts = detailImages(details);
-  if (parts === undefined) return host;
-  const kept = keptRow(host, "details", withoutImages(details));
-  madeRows.set(kept, summarised(parts));
-  return kept;
-}
-
-export function withoutCardPictures<Host extends object>(host: Host): Host {
-  const content: unknown = "content" in host ? host.content : undefined;
-  if (!Array.isArray(content) || !content.some(isImagePart)) return host;
-  const kept = keptRow(
-    host,
-    "content",
-    content.map((raw: unknown) => (isImagePart(raw) ? { type: "image" } : raw))
-  );
-  describeImages(kept, content);
-  return kept;
-}
-
-export function describeImages(host: object, content: unknown): void {
-  if (!Array.isArray(content)) return;
-  const made = summarised(content);
-  if (made.pictures.length > 0 || made.omitted > 0) describedRows.set(host, made);
+export function recordsPictures(host: object): boolean {
+  return detailImages("details" in host ? host.details : undefined) !== undefined;
 }
 
 export function rowImages(host: unknown, content: unknown): unknown {
@@ -259,11 +217,10 @@ export function rowImages(host: unknown, content: unknown): unknown {
   return Array.isArray(content) ? [...content, ...made] : [...made];
 }
 
-export function heldImageData(
-  kept: object,
+export function rowImageData(
+  host: object,
   place: Pick<ImagePlace, "digest" | "part">
 ): string | undefined {
-  const host = hostRows.get(kept)?.deref() ?? kept;
   return imageData(rowImages(host, "content" in host ? host.content : undefined), place);
 }
 
@@ -296,19 +253,6 @@ function withMade(
 export function countedImages(listed: ListedImages): ListedImages {
   const counted = (listed.images?.length ?? 0) + (listed.imagesOmitted ?? 0);
   return counted === 0 ? {} : { imagesOmitted: counted };
-}
-
-export function listEventImages(
-  host: unknown,
-  content: unknown,
-  tie: string,
-  mint: MintImageCursor | undefined
-): ListedImages {
-  const row = typeof host === "object" && host !== null ? host : undefined;
-  const described = row === undefined ? undefined : describedRows.get(row);
-  return described === undefined
-    ? listImages(content, tie, mint)
-    : withMade(described, 0, tie, mint, {});
 }
 
 export function listRowImages(
@@ -363,6 +307,67 @@ export function listImages(
   return {
     ...(images.length > 0 && { images }),
     ...(omitted > 0 && { imagesOmitted: omitted }),
+  };
+}
+
+export interface HeldPicture {
+  readonly bytes: number;
+  readonly digest: string;
+  readonly mimeType: string;
+  readonly part: number;
+}
+
+export interface HeldPictures {
+  readonly others: number;
+  readonly shown: readonly HeldPicture[];
+}
+
+const NO_PICTURES: HeldPictures = { others: 0, shown: [] };
+
+export function heldPictures(content: unknown): HeldPictures {
+  if (!Array.isArray(content)) return NO_PICTURES;
+  const shown: HeldPicture[] = [];
+  let others = 0;
+  content.forEach((raw: unknown, part) => {
+    if (!isImagePart(raw)) return;
+    const inline = shown.length === AGENT_STREAM_LIMITS.images ? null : inlineImage(raw);
+    if (inline === null) {
+      others += 1;
+      return;
+    }
+    shown.push({
+      bytes: Buffer.byteLength(inline.checked.data, "base64"),
+      digest: digestOf(inline.checked),
+      mimeType: copied(inline.mimeType),
+      part,
+    });
+  });
+  return shown.length === 0 && others === 0 ? NO_PICTURES : { others, shown };
+}
+
+export function heldPicturesBytes({ shown }: HeldPictures): number {
+  let bytes = shown.length === 0 ? 0 : ITEM_BYTES;
+  for (const { digest, mimeType } of shown) bytes += textBytes(digest) + textBytes(mimeType);
+  return bytes;
+}
+
+export function listHeldPictures(
+  { others, shown }: HeldPictures,
+  tie: string,
+  mint: MintImageCursor | undefined
+): ListedImages {
+  if (mint === undefined) {
+    const omitted = shown.length + others;
+    return omitted > 0 ? { imagesOmitted: omitted } : {};
+  }
+  const images = shown.map(({ bytes, digest, mimeType, part }) => ({
+    bytes,
+    cursor: mint(tie, part, digest),
+    mimeType,
+  }));
+  return {
+    ...(images.length > 0 && { images }),
+    ...(others > 0 && { imagesOmitted: others }),
   };
 }
 

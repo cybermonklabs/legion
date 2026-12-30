@@ -54,6 +54,15 @@ export function commandReceipts(entries: readonly unknown[], session: string) {
   return receipts;
 }
 
+export function olderCommandReceipts(
+  entries: readonly unknown[],
+  session: string
+): ReadonlyMap<string, CommandReceipt> {
+  const receipts = commandReceipts(entries, session);
+  for (const [key, receipt] of receipts) if (receipt.host_records === true) receipts.delete(key);
+  return receipts;
+}
+
 export function startedReceipt(address: CommandAddress, kind: "shell" | "slash"): CommandReceipt {
   return { ...address, state: kind === "shell" ? "shell-launching" : "spent", host_records: true };
 }

@@ -1,0 +1,68 @@
+import { afterEach, expect, setSystemTime, test } from "bun:test";
+import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts";
+import type { HandledIdentity } from "@legion/envoy-client/host/identity";
+import { HOST_RECORD_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
+import type { SessionContext } from "@legion/pi-shared/pi-types";
+import { createEntryRecords, hostRecord } from "./host-records";
+
+const SESSION = "ses_taken";
+const MESSAGE = "019c0000-0000-7000-8000-00000000a001";
+const AT = Date.UTC(2026, 11, 30, 12);
+
+afterEach(() => {
+  setSystemTime();
+});
+
+const attempt = (number: number): HandledIdentity => ({
+  sessionId: SESSION,
+  source: "dispatch",
+  eventId: `event-${number}`,
+  person: {
+    resource: "message",
+    id: MESSAGE,
+    target: `session:${SESSION}`,
+    mode: "steer",
+    attempt: number,
+  },
+});
+
+const binding = { sessionId: SESSION, journalId: SESSION };
+
+const accepted = (number: number) => ({
+  type: "custom",
+  customType: HOST_RECORD_ENTRY,
+  id: `accepted-${number}`,
+  data: {
+    records: [
+      hostRecord(binding, "acceptance-attempt", { identity: attempt(number), acceptedAt: AT }, AT),
+    ],
+  },
+});
+
+const line = {
+  type: "message",
+  id: "line",
+  message: { role: "user", content: "Where is the dashboard?", tag: MESSAGE, timestamp: AT },
+};
+
+test("the attempt Dispatch gave the session owns its typed line for the duplicate window, and the session lets that answer go after it", async () => {
+  setSystemTime(new Date(AT));
+  const entries = [accepted(1), accepted(2), line];
+  const manager = {
+    getSessionId: () => SESSION,
+    getEntries: () => entries,
+    ensureOnDisk: async () => undefined,
+  } as unknown as SessionContext["sessionManager"];
+  const records = createEntryRecords({ appendEntry: () => undefined }, manager);
+
+  expect(await records.mayOwnLine(attempt(2))).toEqual({ kind: "found", value: true });
+  records.took(attempt(1));
+  expect(await records.mayOwnLine(attempt(2))).toEqual({ kind: "found", value: false });
+  expect(await records.mayOwnLine(attempt(1))).toEqual({ kind: "found", value: true });
+
+  setSystemTime(new Date(AT + DELIVERY_DUPLICATE_WINDOW_MS - 1));
+  expect(await records.mayOwnLine(attempt(2))).toEqual({ kind: "found", value: false });
+
+  setSystemTime(new Date(AT + DELIVERY_DUPLICATE_WINDOW_MS));
+  expect(await records.mayOwnLine(attempt(2))).toEqual({ kind: "found", value: true });
+});

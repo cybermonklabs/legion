@@ -21,6 +21,27 @@ const TITLE_KEYS = [
 ] as const;
 
 const ELLIPSIS = "…";
+const WHITESPACE = /\s/;
+
+function titleLine(value: string): string {
+  let line = "";
+  let space = false;
+  for (
+    let index = 0;
+    index < value.length && line.length <= AGENT_STREAM_LIMITS.toolTitleChars;
+    index += 1
+  ) {
+    const char = value.charAt(index);
+    if (WHITESPACE.test(char)) {
+      space = line !== "";
+      continue;
+    }
+    if (space) line += " ";
+    space = false;
+    line += char;
+  }
+  return line;
+}
 
 function capped(line: string): string {
   const cap = AGENT_STREAM_LIMITS.toolTitleChars;
@@ -37,7 +58,7 @@ export function toolCallTitle(args: unknown): string | undefined {
     if (!Object.hasOwn(args, key)) continue;
     const value: unknown = Reflect.get(args, key);
     if (typeof value !== "string") continue;
-    const line = value.replace(/\s+/gu, " ").trim();
+    const line = titleLine(value);
     if (line !== "") return capped(line);
   }
   return undefined;

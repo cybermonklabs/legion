@@ -1,3 +1,4 @@
+import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
   type HandledIdentity,
@@ -79,7 +80,7 @@ interface InboxHost {
 export class SubagentInbox {
   readonly #host: InboxHost;
   readonly #pending = new Map<string, PendingMail>();
-  readonly #handled: HandledIdentity[] = [];
+  readonly #handled: { readonly identity: HandledIdentity; readonly at: number }[] = [];
   readonly #hold: StoreHold;
   readonly #outage: RecordsOutage;
   readonly #closed = new AbortController();
@@ -104,7 +105,12 @@ export class SubagentInbox {
     const key = subagentMailKey(identity);
     if (this.#pending.has(key))
       throw new Error("the task subagent is still writing this Envoy message");
-    if (this.#handled.some((previous) => repeats(heldAs(previous, STILL_HELD), identity, 0)))
+    this.#forgetHandled();
+    if (
+      this.#handled.some(({ identity: previous }) =>
+        repeats(heldAs(previous, STILL_HELD), identity, 0)
+      )
+    )
       return;
     const context = this.#host.context();
     if (context === undefined || !this.#host.open()) throw new Error("the task subagent is closed");
@@ -148,7 +154,7 @@ export class SubagentInbox {
         } else if (sending !== undefined) void sending.catch(pending.written.reject);
       }
       await pending.written.promise;
-      this.#handled.push(identity);
+      this.#handled.push({ identity, at: Date.now() });
     } finally {
       this.#pending.delete(key);
     }
@@ -201,6 +207,12 @@ export class SubagentInbox {
     this.#host.log(
       "envoy: this Oh My Pi cannot say when a line is saved, so each line of this subagent counts as saved once it is written"
     );
+  }
+
+  #forgetHandled(): void {
+    const passed = Date.now() - DELIVERY_DUPLICATE_WINDOW_MS;
+    const kept = this.#handled.findIndex(({ at }) => at > passed);
+    this.#handled.splice(0, kept === -1 ? this.#handled.length : kept);
   }
 
   async #save(

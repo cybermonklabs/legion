@@ -491,13 +491,22 @@ export async function buildHistoryPage<T extends OrderedHistoryEntry>(
   project: (
     entry: T,
     remainingFrameBytes: number | undefined
-  ) => AgentStreamFrame | null | undefined | Promise<AgentStreamFrame | null | undefined>
+  ) =>
+    | AgentStreamFrame
+    | false
+    | null
+    | undefined
+    | Promise<AgentStreamFrame | false | null | undefined>
 ): Promise<AgentStreamHistoryPage | undefined> {
   const kept = new HistoryFrames();
   for (const entry of selection.candidates) {
     const projected = project(entry, kept.remainingFrameBytes);
     const body = projected instanceof Promise ? await projected : projected;
     if (body === undefined) return undefined;
+    if (body === false) {
+      kept.first = entry;
+      continue;
+    }
     if (body === null) {
       kept.cut = true;
       break;

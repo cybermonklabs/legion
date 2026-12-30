@@ -68,7 +68,9 @@ This file owns the interface between those two plugins and the rules both follow
 
 - No path that runs per model request, per watch or per history page reads a field Oh My Pi keeps behind an accessor, such as an older message's tag or content, a card's details or a custom entry's data, more than once per entry per process (`src/read-once.ts`); a projection that wraps an entry names the entry it wraps, so its readers share the entry's read.
   Oh My Pi parses an entry's stored record again on each such access, so a walk of a long session's branch that read them each time would block the loop for seconds; pi-envoy's extension test counts those reads over a stored session.
-  `storedFacts` reads a custom message's details only for the types a reader keys on (`KEYED_CUSTOM_TYPES`): Oh My Pi keeps no details larger than a few hundred bytes in memory, so each such read parses the whole stored record, and Oh My Pi runs a full collection after each 16 MiB of records parsed, which holds the loop for up to most of a second on a long session.
+  `storedFacts` reads a custom message's details only for the two types a reader keys on, an Envoy card and a skill prompt: Oh My Pi keeps no details larger than a few hundred bytes in memory, so each such read parses the whole stored record, and Oh My Pi runs a full collection after each 16 MiB of records parsed, which holds the loop for up to most of a second on a long session.
+  It keeps only what a reader reads: a card's event id, dedupe key and Dispatch message id as non-empty strings, and a skill prompt's submitted prompt, or its name and arguments when it has no prompt.
+  A card also keeps the handled identity it was written with (`envoyIdentity`), which the records parse, and whether it carries the local-notice mark.
   A start looks for the line of an accepted message only while the records hold no end of it (`handledMessages`), so a start does not parse each message that a person ever sent.
 
 - A reader that walks a session's entries on every model request or history page walks only the entries the session gained since it last walked that array (`src/grown-fold.ts`): in a tree of entries, an array that holds the entry a walk ended at, at the place it ended, holds every entry before it.
@@ -76,10 +78,22 @@ This file owns the interface between those two plugins and the rules both follow
 
 - While the history source hands the same array of messages, a page after the first reads only its own rows and the rows the array gained: the agent stream places the transcript's rows once, keeps them in place order and walks only the rows that array gains (`AgentStreamPublisher`'s page index); a source that hands a new array has its rows placed again.
 
+- The ring holds, for a message Oh My Pi wrote or one a restore placed, only the fields its frames show (`HeldRow`, `src/agent-stream-held.ts`), rendered from the message once and cut while they are built, and keeps no reference to the message and no string read from it.
+  After a compaction Oh My Pi keeps an older entry's large fields in a store and reads them back at each access, so a copy of the message, or a value read from it and kept, would hold that body in memory for the session.
+  Each string a held row keeps is a copy, since a slice of a longer string keeps the whole string in memory.
+  The ring charges a held row two bytes per character and 128 bytes per kept item, and evicts its oldest rows past 200 rows or past `AGENT_STREAM_RING_BYTES` charged bytes, so rows of many parts, many pictures or long ids stay within that bound.
+  A message longer than one frame keeps the parts that fit and the truncation marker, as a history page shows it, and its live frame is cut the same way.
+  A text built before a cut, such as a tool call's arguments or a tool result's joined text, stops one character past the longest text `capAgentStreamText` returns unchanged, so its cut is the cut of the whole text.
+  For a message that fits one frame, a held row keeps a tool call's kind, view and the status its describer gave, as copies, and a tool result keeps its status, end and view; a call's start and its running status come from the stream at each frame.
+  A message the stream records live keeps the host's own object until it is written, since Oh My Pi holds that object anyway; each path that commits the row renders it once and drops the object.
+  An event row, an Envoy card, and a tool result that records pictures in its own facts are held as soon as the stream records them.
+
 - No frame carries the bytes of a picture in the conversation (`src/agent-stream-images.ts`).
   A message or a tool result lists each picture's type, size and a cursor, which the attached history's secret signs as it signs a history cursor.
   The cursor names the row by its history tie, which has a fixed length however long the tool call's id is, and the picture by its content part and a digest of its bytes.
   The history request finds the row in the ring or the transcript and answers with the bytes of the part that match the digest, in pieces within the page budget; each piece names the cursor of the next.
+  A row the ring holds as its frames show keeps the type, byte count, digest and place of at most the pictures its frames list, a count of the others, and never their bytes.
+  It keeps only a weak reference to the host's own row, which answers a read that comes before the transcript holds the row; once the host lets that row go, the transcript answers the read, as it answers the read of an older row.
   A row whose parts moved still answers with the same picture, and a row that no longer holds it answers nothing, never another picture.
   A message or a tool result counts in `imagesOmitted` each picture part it does not list: past the limit, a stored `blob:` reference that holds no bytes, a missing or empty type, a type longer than the wire carries, data that is not base64, or no attached history.
   Base64 without padding or with line breaks is listed and sent padded.
@@ -87,10 +101,8 @@ This file owns the interface between those two plugins and the rules both follow
   Claude Code passes a picture in a tool result as the text `[image]`, and Codex passes the text `[image]` only for a generated image.
   An event row lists its pictures as a message does: an Envoy card, a collaborator's prompt, an `@file` mention, `!command` output, developer and hook context, generated input and Legion turns.
   A tool result also lists the pictures it records in its own facts rather than its content, as `generate_image` does in `details.images` and a device dispatch in `details.xdev.inner.images`.
-  A row keeps a description of each such picture, its place, type, byte count and digest, and never its bytes: the facts are read once for the description, and again when a viewer asks for a picture's bytes.
-  The ring keeps an event row, an Envoy card, and a tool result that records pictures in its own facts without those pictures' bytes, so a frame lists them from the descriptions and the transcript answers the read, as it answers the read of an older row.
-  Such a card or tool result keeps only a weak reference to the host's own row, which answers a read that comes before the transcript holds the row.
-  A picture in the content of a person's or an agent's message, or of a tool result, stays with its row while the ring holds it.
+  The facts are read once for the description, and again when a viewer asks for a picture's bytes.
+  A picture in the content of a person's or an agent's message, or of a tool result, stays with its row while the stream holds that row live.
   A row lists the first 16 pictures it can send and counts every other picture part, so a part that holds no bytes hides none.
 
 - The walk that arms the agent stream after a restore of part of the transcript, at the first watch or at a branch move a viewer watches, reads the whole transcript in slices of the event loop, and so does the history page index (`src/agent-stream.ts`).

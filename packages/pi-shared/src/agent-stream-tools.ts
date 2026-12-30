@@ -116,24 +116,42 @@ function describedOnce(
   return described;
 }
 
+export function describedCallOnce(
+  tools: AgentStreamToolFrames | undefined,
+  stored: object,
+  call: AgentStreamToolCall
+): AgentStreamToolCallDescription {
+  const describer = tools?.describer;
+  if (tools === undefined || describer === undefined) return {};
+  return describedOnce(tools, describer, stored, call);
+}
+
 export function describedCall(
   tools: AgentStreamToolFrames | undefined,
   stored: object,
   call: AgentStreamToolCall
 ): AgentStreamToolCallFields {
+  if (tools?.describer === undefined) return {};
+  return describedProgress(tools, call.id, describedCallOnce(tools, stored, call));
+}
+
+export function describedProgress(
+  tools: AgentStreamToolFrames | undefined,
+  toolCallId: string,
+  described: AgentStreamToolCallDescription
+): AgentStreamToolCallFields {
   const describer = tools?.describer;
   if (tools === undefined || describer === undefined) return {};
-  const described = describedOnce(tools, describer, stored, call);
   let given: number | undefined;
   try {
-    given = describer.started?.(call.id);
+    given = describer.started?.(toolCallId);
   } catch {
     given = undefined;
   }
-  const startedAt = readAgentStreamToolTime(given) ?? tools.started.get(call.id);
+  const startedAt = readAgentStreamToolTime(given) ?? tools.started.get(toolCallId);
   const status =
     described.status ??
-    (tools.started.has(call.id) && !tools.ended.has(call.id) ? "in_progress" : undefined);
+    (tools.started.has(toolCallId) && !tools.ended.has(toolCallId) ? "in_progress" : undefined);
   const { kind, view } = described;
   return {
     ...(kind !== undefined && { kind }),

@@ -580,6 +580,7 @@ async function bootDirectSession(
     readonly beforeAccept?: (messageID: string) => Promise<void>;
     readonly sessionFile?: string;
     readonly withoutEvents?: boolean;
+    readonly sendUserMessage?: (content: string, options?: unknown) => Promise<void>;
   } = {}
 ) {
   process.env.DISPATCH_URL = "http://dispatch.test";
@@ -691,6 +692,7 @@ async function bootDirectSession(
       sends.push({ content, options: sendOptions });
       fixture.pi.sendUserMessage(content, sendOptions);
       taken();
+      return options.sendUserMessage?.(content, sendOptions);
     },
     ...(run !== undefined && {
       sendUserInput: (text: string, inputOptions: unknown) => {
@@ -17013,6 +17015,69 @@ describe("envoy OMP extension", () => {
         role: "user",
         timestamp: 10,
       };
+      expect(matchInjectedUserTurn("ses_delivery", turn)).toBe(DIRECT_MESSAGE_ID);
+    });
+
+    test("lets go of its words when Oh My Pi refuses the message, so the same words typed later are not taken for it", async () => {
+      const sending = Promise.withResolvers<void>();
+      const { agent, delivered } = await bootDirectSession("direct-send-refused", {
+        sendUserMessage: () => sending.promise,
+      });
+
+      agent.push(
+        directDispatchEnvelope("steer", "direct-send-refused"),
+        "",
+        DIRECT_SEND_RELAY_HEADERS
+      );
+      await delivered(1);
+      expect(
+        envoyPluginInterface()
+          .injectedUserTurns.get("ses_delivery")
+          ?.sent.map((sent) => sent.messageId)
+      ).toContain(DIRECT_MESSAGE_ID);
+      sending.reject(new Error("the session is shutting down"));
+      await settled(
+        "the refused send to reach its handler",
+        sending.promise.catch(() => undefined)
+      );
+      expect(
+        envoyPluginInterface()
+          .injectedUserTurns.get("ses_delivery")
+          ?.sent.map((sent) => sent.messageId) ?? []
+      ).not.toContain(DIRECT_MESSAGE_ID);
+
+      const typed = {
+        content: [{ text: DIRECT_MESSAGE_BODY, type: "text" }],
+        role: "user",
+        timestamp: 20,
+      };
+      expect(matchInjectedUserTurn("ses_delivery", typed)).toBeUndefined();
+    });
+
+    test("still names the message Oh My Pi wrote before its send failed", async () => {
+      const sending = Promise.withResolvers<void>();
+      const { agent, delivered } = await bootDirectSession("direct-send-written-then-refused", {
+        sendUserMessage: () => sending.promise,
+      });
+
+      agent.push(
+        directDispatchEnvelope("steer", "direct-send-written-then-refused"),
+        "",
+        DIRECT_SEND_RELAY_HEADERS
+      );
+      await delivered(1);
+      const turn = {
+        content: [{ text: DIRECT_MESSAGE_BODY, type: "text" }],
+        role: "user",
+        timestamp: 10,
+      };
+      expect(matchInjectedUserTurn("ses_delivery", turn)).toBe(DIRECT_MESSAGE_ID);
+      sending.reject(new Error("the run failed after the message was written"));
+      await settled(
+        "the refused send to reach its handler",
+        sending.promise.catch(() => undefined)
+      );
+
       expect(matchInjectedUserTurn("ses_delivery", turn)).toBe(DIRECT_MESSAGE_ID);
     });
 

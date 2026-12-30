@@ -1,3 +1,4 @@
+import { heapStats } from "bun:jsc";
 import { expect, test } from "bun:test";
 import { AGENT_STREAM_LIMITS, type AgentStreamFrame } from "@legion/contracts";
 import { type AgentStreamEvent, AgentStreamPublisher } from "@legion/pi-shared/agent-stream";
@@ -678,4 +679,155 @@ test("a kept projection tells its caller whether its branch holds the Dispatch i
   expect(told).toEqual([true, false]);
   projection.messages([...moved, marker, reply(201)], 0, noOrigin);
   expect(told).toEqual([true, false, true]);
+});
+
+function storedEntry(
+  entry: Record<string, unknown>,
+  data: () => unknown,
+  reads: { count: number }
+): Record<string, unknown> {
+  return Object.defineProperty(entry, "data", {
+    enumerable: true,
+    get() {
+      reads.count += 1;
+      return data();
+    },
+  });
+}
+
+const notesEntry = (id: string, data: () => unknown, reads: { count: number }) =>
+  storedEntry(
+    {
+      customType: "experimental_context_notes",
+      id,
+      timestamp: new Date(1_000).toISOString(),
+      type: "custom",
+    },
+    data,
+    reads
+  );
+
+function heapBytes(): number {
+  Bun.gc(true);
+  return heapStats().heapSize;
+}
+
+test("a context-notes entry is read only when its notes are read, and its projection keeps no copy of them", () => {
+  const reads = { count: 0 };
+  const chars = 8 * 1024 * 1024;
+  const entry = notesEntry(
+    "n1",
+    () => ({ text: `${reads.count} `.padEnd(chars, "n"), version: 1 }),
+    reads
+  );
+  const projection = keptBranchProjection(() => undefined);
+  const before = heapBytes();
+  const [notes] = projection.messages([entry], 0, noOrigin) as Projected[];
+  expect(reads.count).toBe(0);
+
+  expect(String(notes?.content)).toHaveLength(chars);
+  expect(reads.count).toBe(1);
+  expect(heapBytes() - before).toBeLessThan(chars / 8);
+  expect(String(notes?.content).startsWith("2 ")).toBe(true);
+  expect(reads.count).toBe(2);
+});
+
+function shownNotes(rows: readonly unknown[]): string[] {
+  const publisher = new AgentStreamPublisher({
+    now: () => 1_000,
+    publish: () => undefined,
+    transcriptSources: () => ({ kind: "none" }),
+  });
+  publisher.restore(rows);
+  publisher.noteViewer();
+  return publisher
+    .replay("s1")
+    .frames.flatMap((frame) =>
+      frame.kind === "message" ? [`${frame.message.id} ${JSON.stringify(frame.message.parts)}`] : []
+    );
+}
+
+test("a context note shows or hides as its current data says, however that data changed", () => {
+  const reads = { count: 0 };
+  let kept: unknown = { text: "Original notes.", version: 1 };
+  const [row] = keptBranchProjection(() => undefined).messages(
+    [notesEntry("n1", () => kept, reads)],
+    0,
+    noOrigin
+  ) as Projected[];
+  expect(shownNotes([row])).toEqual([expect.stringContaining("Original notes.")]);
+
+  kept = { text: "", version: 1 };
+  expect(shownNotes([row])).toEqual([]);
+  expect(row?.origin).toBe("Oh My Pi context notes");
+  kept = { text: "Repaired notes.", version: 1 };
+  expect(shownNotes([row])).toEqual([expect.stringContaining("Repaired notes.")]);
+
+  let fresh: unknown = { text: "", version: 1 };
+  const cleared = transcriptMessage(notesEntry("n2", () => fresh, reads));
+  expect(shownNotes([cleared])).toEqual([]);
+  fresh = { text: "Written later.", version: 1 };
+  expect(shownNotes([cleared])).toEqual([expect.stringContaining("Written later.")]);
+});
+
+test("an unwatched written context note is read once, and its replay reads it no more", () => {
+  const reads = { count: 0 };
+  const entry = notesEntry("n1", () => ({ text: "Written notes.", version: 1 }), reads);
+  const [row] = transcriptMessages([entry], [entry]).messages;
+  const publisher = new AgentStreamPublisher({
+    journalOrder: true,
+    now: () => 1_000,
+    publish: () => undefined,
+    transcriptSources: () => ({ kind: "none" }),
+  });
+  publisher.record("agentstream.s1.frames", row, false, undefined, "journal");
+  expect(reads.count).toBe(1);
+
+  publisher.noteViewer();
+  expect(JSON.stringify(publisher.replay("s1").frames)).toContain("Written notes.");
+  expect(reads.count).toBe(1);
+});
+
+test("a cleared or malformed context-notes revision reaches no frame of the live view", () => {
+  const reads = { count: 0 };
+  const branch = [
+    notesEntry("n1", () => ({ text: "", version: 1 }), reads),
+    notesEntry("n2", () => ({ text: "Later notes.", version: 2 }), reads),
+    notesEntry("n3", () => ({ text: "Current notes.", version: 1 }), reads),
+  ];
+  const { messages } = transcriptMessages(branch, branch);
+  expect(reads.count).toBe(0);
+  const publisher = new AgentStreamPublisher({
+    now: () => 1_000,
+    publish: () => undefined,
+    transcriptSources: () => ({ kind: "none" }),
+  });
+  publisher.restore(messages);
+  publisher.noteViewer();
+
+  const shown = publisher
+    .replay("s1")
+    .frames.flatMap((frame) => (frame.kind === "message" ? [frame.message] : []));
+  expect(shown.map(({ id }) => id)).toEqual(["e:omp:n3"]);
+  expect(JSON.stringify(shown[0]?.parts)).toContain("Current notes.");
+});
+
+test("a runtime note's text is read from its entry each time it is shown, not kept with the entry's facts", () => {
+  const reads = { count: 0 };
+  const note = storedEntry(
+    {
+      customType: RUNTIME_CONTEXT_ENTRY,
+      id: "r1",
+      timestamp: new Date(1_000).toISOString(),
+      type: "custom",
+    },
+    () => ({ kind: "prewalk-plan", text: "The plan." }),
+    reads
+  );
+  const [projected] = transcriptMessages([note], [note]).messages as Projected[];
+  const placing = reads.count;
+
+  expect(projected?.content).toBe("The plan.");
+  expect(projected?.content).toBe("The plan.");
+  expect(reads.count).toBe(placing + 2);
 });

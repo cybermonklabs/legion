@@ -16,19 +16,9 @@ export function readOnce<T extends {}>(
 
 export const STORED_SOURCE: unique symbol = Symbol("legion.storedSource");
 
-const IDENTITY_DETAILS = [
-  "envoyCard",
-  "envoyIdentity",
-  "event_id",
-  "dedupe_key",
-  "dispatchMessageId",
-  "localNotice",
-  "name",
-  "args",
-  "prompt",
-];
-
-const KEYED_CUSTOM_TYPES: ReadonlySet<unknown> = new Set(["envoy-message", "skill-prompt"]);
+const CARD_FIELDS = ["event_id", "dedupe_key", "dispatchMessageId"] as const;
+const CARD_TYPE = "envoy-message";
+const SKILL_PROMPT_TYPE = "skill-prompt";
 
 export interface StoredFacts {
   readonly tag?: string;
@@ -45,35 +35,57 @@ export function stringField(value: unknown, field: string): string | undefined {
   return typeof found === "string" && found !== "" ? found : undefined;
 }
 
+function cardDetails(raw: object): Record<string, unknown> {
+  const details: Record<string, unknown> = {};
+  for (const field of CARD_FIELDS) {
+    const found = stringField(raw, field);
+    if (found !== undefined) details[field] = found;
+  }
+  if ("localNotice" in raw) details["localNotice"] = Reflect.get(raw, "localNotice") === true;
+  if ("envoyIdentity" in raw) details["envoyIdentity"] = Reflect.get(raw, "envoyIdentity");
+  return details;
+}
+
+function skillPromptDetails(raw: object): Record<string, unknown> {
+  const prompt = stringField(raw, "prompt");
+  if (prompt !== undefined) return { prompt };
+  const name = stringField(raw, "name");
+  if (name === undefined) return {};
+  const args = stringField(raw, "args");
+  return args === undefined ? { name } : { args, name };
+}
+
 function readFacts(value: object): StoredFacts | undefined {
   const role = "role" in value ? value.role : undefined;
   const custom = role === "custom" || ("type" in value && value.type === "custom_message");
   if (!custom && role !== "user") return undefined;
   const rawTag: unknown = "tag" in value ? value.tag : undefined;
   const tag = typeof rawTag === "string" ? rawTag : undefined;
-  const keyed = custom && "customType" in value && KEYED_CUSTOM_TYPES.has(value.customType);
-  if (!keyed) return tag === undefined ? undefined : { tag };
-  const raw: unknown = "details" in value ? value.details : undefined;
-  let details: Record<string, unknown> | undefined;
-  if (typeof raw === "object" && raw !== null) {
-    details = {};
-    for (const field of IDENTITY_DETAILS) {
-      if (field in raw) details[field] = Reflect.get(raw, field);
-    }
+  const customType = custom && "customType" in value ? value.customType : undefined;
+  if (customType !== CARD_TYPE && customType !== SKILL_PROMPT_TYPE) {
+    return tag === undefined ? undefined : { tag };
   }
+  const raw: unknown = "details" in value ? value.details : undefined;
+  const card = customType === CARD_TYPE;
+  const details =
+    typeof raw !== "object" || raw === null
+      ? undefined
+      : card
+        ? cardDetails(raw)
+        : skillPromptDetails(raw);
   const facts = {
     ...(tag === undefined ? {} : { tag }),
     ...(details === undefined ? {} : { details }),
   };
-  if (!("customType" in value) || value.customType !== "envoy-message") return facts;
-  const card = stringField(details, "envoyCard");
+  if (!card) return facts;
+  const minted = stringField(raw, "envoyCard");
   const event = stringField(details, "event_id");
-  if (event !== undefined) return { ...facts, cardKey: card ?? event };
+  if (event !== undefined) return { ...facts, cardKey: minted ?? event };
   const content: unknown = "content" in value ? value.content : undefined;
   const cardEvent = readInboundCard(cardText(content))?.id;
   return {
     ...facts,
-    cardKey: card ?? stringField(details, "dispatchMessageId") ?? cardContentDigest(content),
+    cardKey: minted ?? stringField(details, "dispatchMessageId") ?? cardContentDigest(content),
     ...(cardEvent === undefined ? {} : { cardEvent }),
   };
 }
