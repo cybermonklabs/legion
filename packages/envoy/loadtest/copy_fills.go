@@ -115,7 +115,7 @@ func runCopyFills(args []string) error {
 }
 
 func openCopyFills(ctx context.Context, target copyTarget) (*store.Store, error) {
-	db, err := store.Open(ctx, dsnWithSetting(target.targetDSN(), copySessionSetting))
+	db, err := openCopyStore(ctx, target.targetDSN())
 	if err != nil {
 		return nil, err
 	}
