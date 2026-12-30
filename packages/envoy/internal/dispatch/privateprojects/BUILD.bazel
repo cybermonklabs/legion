@@ -34,8 +34,6 @@ go_test(
         "@rules_go//go/platform:aix": [
             "//packages/envoy/envoybus",
             "//packages/envoy/envoybus/envoybustest",
-            "//packages/envoy/internal/bus",
-            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/dispatch/access",
             "//packages/envoy/internal/dispatch/events",
             "//packages/envoy/internal/dispatch/model",
@@ -56,8 +54,6 @@ go_test(
         "@rules_go//go/platform:android": [
             "//packages/envoy/envoybus",
             "//packages/envoy/envoybus/envoybustest",
-            "//packages/envoy/internal/bus",
-            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/dispatch/access",
             "//packages/envoy/internal/dispatch/events",
             "//packages/envoy/internal/dispatch/model",
@@ -78,8 +74,6 @@ go_test(
         "@rules_go//go/platform:darwin": [
             "//packages/envoy/envoybus",
             "//packages/envoy/envoybus/envoybustest",
-            "//packages/envoy/internal/bus",
-            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/dispatch/access",
             "//packages/envoy/internal/dispatch/events",
             "//packages/envoy/internal/dispatch/model",
@@ -100,8 +94,6 @@ go_test(
         "@rules_go//go/platform:dragonfly": [
             "//packages/envoy/envoybus",
             "//packages/envoy/envoybus/envoybustest",
-            "//packages/envoy/internal/bus",
-            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/dispatch/access",
             "//packages/envoy/internal/dispatch/events",
             "//packages/envoy/internal/dispatch/model",
@@ -122,8 +114,6 @@ go_test(
         "@rules_go//go/platform:freebsd": [
             "//packages/envoy/envoybus",
             "//packages/envoy/envoybus/envoybustest",
-            "//packages/envoy/internal/bus",
-            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/dispatch/access",
             "//packages/envoy/internal/dispatch/events",
             "//packages/envoy/internal/dispatch/model",
@@ -144,8 +134,6 @@ go_test(
         "@rules_go//go/platform:illumos": [
             "//packages/envoy/envoybus",
             "//packages/envoy/envoybus/envoybustest",
-            "//packages/envoy/internal/bus",
-            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/dispatch/access",
             "//packages/envoy/internal/dispatch/events",
             "//packages/envoy/internal/dispatch/model",
@@ -166,8 +154,6 @@ go_test(
         "@rules_go//go/platform:ios": [
             "//packages/envoy/envoybus",
             "//packages/envoy/envoybus/envoybustest",
-            "//packages/envoy/internal/bus",
-            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/dispatch/access",
             "//packages/envoy/internal/dispatch/events",
             "//packages/envoy/internal/dispatch/model",
@@ -188,8 +174,6 @@ go_test(
         "@rules_go//go/platform:linux": [
             "//packages/envoy/envoybus",
             "//packages/envoy/envoybus/envoybustest",
-            "//packages/envoy/internal/bus",
-            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/dispatch/access",
             "//packages/envoy/internal/dispatch/events",
             "//packages/envoy/internal/dispatch/model",
@@ -210,8 +194,6 @@ go_test(
         "@rules_go//go/platform:netbsd": [
             "//packages/envoy/envoybus",
             "//packages/envoy/envoybus/envoybustest",
-            "//packages/envoy/internal/bus",
-            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/dispatch/access",
             "//packages/envoy/internal/dispatch/events",
             "//packages/envoy/internal/dispatch/model",
@@ -232,8 +214,6 @@ go_test(
         "@rules_go//go/platform:openbsd": [
             "//packages/envoy/envoybus",
             "//packages/envoy/envoybus/envoybustest",
-            "//packages/envoy/internal/bus",
-            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/dispatch/access",
             "//packages/envoy/internal/dispatch/events",
             "//packages/envoy/internal/dispatch/model",
@@ -254,8 +234,6 @@ go_test(
         "@rules_go//go/platform:solaris": [
             "//packages/envoy/envoybus",
             "//packages/envoy/envoybus/envoybustest",
-            "//packages/envoy/internal/bus",
-            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/dispatch/access",
             "//packages/envoy/internal/dispatch/events",
             "//packages/envoy/internal/dispatch/model",

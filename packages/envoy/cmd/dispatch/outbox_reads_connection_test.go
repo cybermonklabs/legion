@@ -7,8 +7,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -29,7 +28,7 @@ type outboxReadsPair struct {
 	broker        *events.Broker
 	outbox        *testnats.Proxy
 	shared        *testnats.Proxy
-	sharedClient  *bus.Client
+	sharedClient  *envoybustest.Client
 	first, second *startupState
 }
 
@@ -37,8 +36,8 @@ func startOutboxReadsPair(t *testing.T, machine string) *outboxReadsPair {
 	t.Helper()
 	seed, public := testnats.User(t)
 	server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: grantOf(natsgrant.FamilyDeny(natsgrant.Dispatch(machine), natsgrant.FamilyGrantListener))})
-	bustest.ProvisionStream(t, []string{server.AdminURL}, testnatsstream.Settings{Environment: testnats.SeedOnly("")})
-	admin := bustest.Fixture(testnats.Connect(t, server.AdminURL, natsgo.CustomInboxPrefix("_TEST_ADMIN")))
+	envoybustest.ProvisionStream(t, []string{server.AdminURL}, testnatsstream.Settings{Environment: testnats.SeedOnly("")})
+	admin := envoybustest.Fixture(testnats.Connect(t, server.AdminURL, natsgo.CustomInboxPrefix("_TEST_ADMIN")))
 	t.Cleanup(admin.Close)
 	seedRoleHolder(t, admin, "ses_another_holder", readsHost, "another-role")
 	pair := &outboxReadsPair{
@@ -50,7 +49,7 @@ func startOutboxReadsPair(t *testing.T, machine string) *outboxReadsPair {
 		`insert into issues (key, project_key, number, title, route, created_by, rank) values ('T-1', 'TT', 1, 'Routed issue', 'role:`+readsRole+`', '{"kind":"user","id":"alice"}', 'U')`,
 	)
 
-	path := dialOutboxAs(t, pair.outbox.URL(), seed, machine, bus.WithPublishAcknowledgementClock(answeredAcknowledgements{}))
+	path := dialOutboxAs(t, pair.outbox.URL(), seed, machine, envoybustest.WithPublishAcknowledgementClock(answeredAcknowledgements{}))
 	awaitReplyPath(t, path, "the first process's reply path confirmed", confirmedAndOpen)
 	pair.sharedClient = sharedClientAs(t, pair.shared.URL(), seed)
 	pair.first = runOutboxOn(t, path, pair.sharedClient, pair.database, pair.broker, 200)
@@ -80,7 +79,7 @@ func (p *outboxReadsPair) write(t *testing.T, label string) model.Event {
 
 func (p *outboxReadsPair) claimUnderAHeldKeep(t *testing.T) (model.Event, *testnats.Withheld) {
 	t.Helper()
-	keep := p.outbox.Withhold(bus.KeptRoleSubject(readsRole), "")
+	keep := p.outbox.Withhold(envoybustest.KeptRoleSubject(readsRole), "")
 	t.Cleanup(keep.Drop)
 	kept := p.write(t, "first")
 	testwait.Receive(t, "the event's keep for the unclaimed role held on its way to the stream", keep.Held())
@@ -90,7 +89,7 @@ func (p *outboxReadsPair) claimUnderAHeldKeep(t *testing.T) (model.Event, *testn
 
 func (p *outboxReadsPair) withholdRead(t *testing.T, named string) *testnats.Withheld {
 	t.Helper()
-	read := p.outbox.Withhold("$JS.API.STREAM.MSG.GET."+bus.Stream, named)
+	read := p.outbox.Withhold("$JS.API.STREAM.MSG.GET."+testnatsstream.NotificationsStream, named)
 	t.Cleanup(read.Drop)
 	return read
 }
@@ -149,7 +148,7 @@ func TestAProcessWhoseOutboxConnectionFailsInAPassGivesThePublisherToTheOther(t 
 			enter: func(t *testing.T, pair *outboxReadsPair) (model.Event, *testnats.Withheld) {
 				t.Helper()
 				kept, keep := pair.claimUnderAHeldKeep(t)
-				read := pair.withholdRead(t, bus.KeptRoleSubject(readsRole))
+				read := pair.withholdRead(t, envoybustest.KeptRoleSubject(readsRole))
 				keep.Release()
 				return kept, read
 			},
@@ -159,7 +158,7 @@ func TestAProcessWhoseOutboxConnectionFailsInAPassGivesThePublisherToTheOther(t 
 			enter: func(t *testing.T, pair *outboxReadsPair) (model.Event, *testnats.Withheld) {
 				t.Helper()
 				seedRoleHolder(t, pair.admin, readsHolder, readsHost, readsRole)
-				read := pair.withholdRead(t, bus.KeptExpiredSubjectPrefix)
+				read := pair.withholdRead(t, envoybustest.KeptExpiredSubjectPrefix)
 				return pair.write(t, "first"), read
 			},
 		},

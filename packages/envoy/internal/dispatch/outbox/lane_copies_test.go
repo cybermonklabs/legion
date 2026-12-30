@@ -12,16 +12,17 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/roleresolution"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const (
@@ -185,7 +186,7 @@ func TestALanesCopiesStayBehindATopicPublishThatWasLost(t *testing.T) {
 	run := scene.scan(t)
 	testwait.Receive(t, "the 5th event's topic publish withheld", lost.Held())
 	call := scene.firstBatch(t, run)
-	if !errors.Is(call.outcome.Err, bus.ErrBatchStopped) || call.outcome.Stored > 8 {
+	if !errors.Is(call.outcome.Err, envoybustest.ErrBatchStopped) || call.outcome.Stored > 8 {
 		t.Fatalf("the topic batch that lost the 5th event = %+v, want it stopped with at most 8 covered", call.outcome)
 	}
 	bySubject, _ := streamOrder(t, scene.conn)
@@ -333,7 +334,7 @@ func TestAStoppedRunOfCopiesReplaysItsRestInOrder(t *testing.T) {
 	stored := map[string]int{}
 	for index := range kinds {
 		call := scene.batchAt(t, run, 1+index)
-		if len(call.items) != 19 || !errors.Is(call.outcome.Err, bus.ErrBatchStopped) || call.outcome.Sent != 19 || call.outcome.Stored > 3 {
+		if len(call.items) != 19 || !errors.Is(call.outcome.Err, envoybustest.ErrBatchStopped) || call.outcome.Sent != 19 || call.outcome.Stored > 3 {
 			t.Fatalf("the run of %d sends that lost the 5th event's = %+v, want 19 handed off, a stop, and at most 3 covered", len(call.items), call.outcome)
 		}
 		stored[call.items[0].Topic] = call.outcome.Stored
@@ -366,16 +367,16 @@ func TestAStoppedRunOfCopiesReplaysItsRestInOrder(t *testing.T) {
 func TestAWakeWhoseAnswerWasLostGoesAgainAlone(t *testing.T) {
 	t.Parallel()
 	acknowledgements := clocktest.New(time.Now())
-	scene := newLaneScene(t, bus.WithPublishAcknowledgementClock(acknowledgements))
+	scene := newLaneScene(t, envoybustest.WithPublishAcknowledgementClock(acknowledgements))
 	wakes := laneWakes()
 	written := wakes.append(scene, t, 20)
-	held := scene.proxy.WithholdPublishAck(bus.Stream, 60)
+	held := scene.proxy.WithholdPublishAck(testnatsstream.NotificationsStream, 60)
 	defer held.Release()
 	run := scene.scanToTheCopies(t, wakes, written, func() {})
 	testwait.Receive(t, "the answer to the wakes' commit withheld after the stream stored all 20", held.Held())
 	expireAcknowledgement(t, acknowledgements, "the commit's acknowledgement wait")
 	call := scene.batchAt(t, run, 1)
-	if !errors.Is(call.outcome.Err, bus.ErrNotAcknowledged) || len(call.items) != 19 || call.outcome.Sent != 19 || call.outcome.Stored == 19 {
+	if !errors.Is(call.outcome.Err, envoybustest.ErrNotAcknowledged) || len(call.items) != 19 || call.outcome.Sent != 19 || call.outcome.Stored == 19 {
 		t.Fatalf("the run of wakes whose commit answer was lost = %+v, want 19 sent and not acknowledged", call.outcome)
 	}
 	run.await(t)
@@ -414,7 +415,7 @@ func TestASessionsRunHoldsNoForwardAndNoCopyAMentionDecides(t *testing.T) {
 	scene := newLaneScene(t)
 	scene.routeToReader(t)
 	rig := newRoleRigOn(t, scene.url, scene.client, scene.conn)
-	rig.claim(t, role, laneReader, session.SessionEntry{SelfSubscribed: true})
+	rig.claim(t, role, laneReader, roleresolution.SessionEntry{SelfSubscribed: true})
 	roleDeps := rig.deps()
 	scene.outbox.deps.RoleClaims, scene.outbox.deps.Sessions = roleDeps.RoleClaims, roleDeps.Sessions
 
@@ -469,7 +470,7 @@ func TestASessionsRunHoldsNoForwardAndNoCopyAMentionDecides(t *testing.T) {
 func TestAnEventWhoseWakeAloneWentGoesAloneAtTheNextPass(t *testing.T) {
 	t.Parallel()
 	acknowledgements := clocktest.New(time.Now())
-	scene := newLaneScene(t, bus.WithPublishAcknowledgementClock(acknowledgements))
+	scene := newLaneScene(t, envoybustest.WithPublishAcknowledgementClock(acknowledgements))
 	if end := scene.outbox.readPriorSends(t.Context()); end != "" {
 		t.Fatalf("the read of the events before the take ended %q", end)
 	}
@@ -477,7 +478,7 @@ func TestAnEventWhoseWakeAloneWentGoesAloneAtTheNextPass(t *testing.T) {
 	written := wakes.append(scene, t, 6)
 	const stuck = 2
 	// The stream holds two topics of each event before the stuck one, then a wake of each up to it.
-	held := scene.proxy.WithholdPublishAck(bus.Stream, 2*stuck+stuck+1)
+	held := scene.proxy.WithholdPublishAck(testnatsstream.NotificationsStream, 2*stuck+stuck+1)
 	defer held.Release()
 	id := fmt.Sprint(written[stuck].ID)
 	scene.publisher.neverWritten = func(item contracts.Envelope) bool {
@@ -522,7 +523,7 @@ func TestAnEventWhoseWakeAloneWentGoesAloneAtTheNextPass(t *testing.T) {
 // sent alone is a delivery whoever holds it.
 func TestACopyABatchCoveredIsADeliveryOnlyWhileItsTakeHoldsTheHold(t *testing.T) {
 	t.Parallel()
-	scene := newLaneScene(t, bus.WithPublishAcknowledgementClock(clocktest.New(time.Now())))
+	scene := newLaneScene(t, envoybustest.WithPublishAcknowledgementClock(clocktest.New(time.Now())))
 	scene.routeToReader(t)
 	events := make([]model.Event, 5)
 	comments := make([]string, len(events))

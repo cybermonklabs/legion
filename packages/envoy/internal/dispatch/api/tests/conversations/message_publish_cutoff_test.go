@@ -16,7 +16,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -139,13 +139,13 @@ func TestDispatchQueuedPublishWrappedCutoffLeavesAttemptPending(t *testing.T) {
 	}{
 		{name: "the exit comes before it starts", unanswered: []error{api.ErrQueuedPublishNotStartedAtExitForTest}, cutoff: true, noSend: true},
 		{name: "the exit ends its wait", unanswered: []error{api.ErrQueuedPublishWaitAtExitForTest}, cutoff: true},
-		{name: "the stream does not acknowledge it", unanswered: []error{bus.ErrUnacknowledged}},
+		{name: "the stream does not acknowledge it", unanswered: []error{envoybustest.ErrUnacknowledged}},
 		{name: "the connection is down, so it is never sent",
-			unanswered: []error{fmt.Errorf("bus: %w: %w", bus.ErrReconnecting, context.DeadlineExceeded)}},
+			unanswered: []error{fmt.Errorf("bus: %w: %w", envoybustest.ErrReconnecting, context.DeadlineExceeded)}},
 		{name: "the stream has no leader to take it", unanswered: []error{natsgo.ErrNoStreamResponse}},
 		{name: "the stream does not acknowledge it, then has it in process",
-			unanswered: []error{bus.ErrUnacknowledged, bus.ErrDuplicateInProcess}, stored: true},
-		{name: "the limit passes before the next try", unanswered: []error{bus.ErrUnacknowledged}, expires: true},
+			unanswered: []error{envoybustest.ErrUnacknowledged, envoybustest.ErrDuplicateInProcess}, stored: true},
+		{name: "the limit passes before the next try", unanswered: []error{envoybustest.ErrUnacknowledged}, expires: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -232,10 +232,10 @@ func TestAQueueFallbackThatEndsItsPostSaysWhetherItMayHaveBeenSent(t *testing.T)
 		sends, publishes int
 		failure          string
 	}{
-		{name: "the stream refuses the publish", target: "ghost", left: time.Minute, answer: bus.ErrStreamFull, publishes: 1,
+		{name: "the stream refuses the publish", target: "ghost", left: time.Minute, answer: envoybustest.ErrStreamFull, publishes: 1,
 			failure: notQueuedForGhost + "stream ENVOY_NOTIFICATIONS is full"},
 		{name: "the stream does not confirm the publish, and the next try would come past the limit", target: "ghost",
-			left: time.Second / 2, answer: bus.ErrUnacknowledged, publishes: 1,
+			left: time.Second / 2, answer: envoybustest.ErrUnacknowledged, publishes: 1,
 			failure: notQueuedForGhost + "the stream did not acknowledge the publish, so it may hold the message"},
 		{name: "the envelope cannot be built", target: "ghost", left: time.Minute, blank: true,
 			failure: notQueuedForGhost + "payload_summary is required"},
@@ -293,7 +293,7 @@ func TestDispatchQueuedPublishCutoffRecordsTheReceiptOwedByAReply(t *testing.T) 
 		unanswered error
 	}{
 		{"the exit ends its wait", api.ErrQueuedPublishWaitAtExitForTest},
-		{"the stream does not acknowledge it", bus.ErrUnacknowledged},
+		{"the stream does not acknowledge it", envoybustest.ErrUnacknowledged},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

@@ -18,7 +18,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -1057,9 +1056,9 @@ func (w reportedTopicWindow) PublishAsync(item contracts.Envelope) <-chan error 
 	return relayed
 }
 
-func (w reportedTopicWindow) PublishBatchAsync(ctx context.Context, items []contracts.Envelope) bus.BatchSends {
+func (w reportedTopicWindow) PublishBatchAsync(ctx context.Context, items []contracts.Envelope) envoybustest.BatchSends {
 	sends := w.Sender.PublishBatchAsync(ctx, items)
-	relayed := make(chan bus.BatchOutcome, 1)
+	relayed := make(chan envoybustest.BatchOutcome, 1)
 	go func() {
 		answered := <-sends.Outcome
 		relayed <- answered
@@ -1068,12 +1067,12 @@ func (w reportedTopicWindow) PublishBatchAsync(ctx context.Context, items []cont
 				continue
 			}
 			select {
-			case w.result <- topicAnswer{topic: item.Topic, err: bus.BatchItemAnswer(i, answered)}:
+			case w.result <- topicAnswer{topic: item.Topic, err: envoybustest.BatchItemAnswer(i, answered)}:
 			default:
 			}
 		}
 	}()
-	return bus.BatchSends{Answers: sends.Answers, Outcome: relayed}
+	return envoybustest.BatchSends{Answers: sends.Answers, Outcome: relayed}
 }
 
 // Waiting on an earlier copy races the project acknowledgement against the forward's deadline.

@@ -13,14 +13,14 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func (unfenced) TakeID() uuid.UUID { return uuid.Nil }
@@ -122,7 +122,7 @@ func (s *laneScene) requireOneCoveredBatch(t *testing.T, since int, written []mo
 
 func (s *laneScene) stopWithItsBatchUnanswered(t *testing.T) []model.Event {
 	t.Helper()
-	held := s.proxy.WithholdPublishAck(bus.Stream, 40)
+	held := s.proxy.WithholdPublishAck(testnatsstream.NotificationsStream, 40)
 	defer held.Drop()
 	written := s.append(t, 20, 0, 0, 0)
 	ctx, stop := context.WithCancel(t.Context())
@@ -345,8 +345,8 @@ func TestAnEventWhoseRecordFailedGoesAloneAtTheNextScan(t *testing.T) {
 func TestAnEventWhoseSinglePublishWentUnansweredGoesAlone(t *testing.T) {
 	t.Parallel()
 	acknowledgements := clocktest.New(time.Now())
-	scene := newLaneScene(t, bus.WithPublishAcknowledgementClock(acknowledgements))
-	held := scene.proxy.WithholdPublishAck(bus.Stream, 1)
+	scene := newLaneScene(t, envoybustest.WithPublishAcknowledgementClock(acknowledgements))
+	held := scene.proxy.WithholdPublishAck(testnatsstream.NotificationsStream, 1)
 	defer held.Drop()
 	if end := scene.outbox.readPriorSends(t.Context()); end != "" {
 		t.Fatalf("the read of the events before the take ended %q", end)
@@ -408,7 +408,7 @@ func TestASendToAnyDestinationCountsItsEventAsSent(t *testing.T) {
 func TestEventsHeldBehindAFailedSendGoAsOneBatchAtTheNextPass(t *testing.T) {
 	t.Parallel()
 	acknowledgements := clocktest.New(time.Now())
-	scene := newLaneScene(t, bus.WithPublishAcknowledgementClock(acknowledgements))
+	scene := newLaneScene(t, envoybustest.WithPublishAcknowledgementClock(acknowledgements))
 	first := scene.append(t, 1, 0, 0, 0)
 	if end := scene.outbox.readPriorSends(t.Context()); end != "" {
 		t.Fatalf("the read of the events before the take ended %q", end)
@@ -434,7 +434,7 @@ func TestEventsHeldBehindAFailedSendGoAsOneBatchAtTheNextPass(t *testing.T) {
 
 func TestEventsBehindABatchsLostFirstMessageGoAsOneBatchAtTheNextPass(t *testing.T) {
 	t.Parallel()
-	scene := newLaneScene(t, bus.WithPublishAcknowledgementClock(clocktest.New(time.Now())))
+	scene := newLaneScene(t, envoybustest.WithPublishAcknowledgementClock(clocktest.New(time.Now())))
 	scene.scan(t).await(t)
 	written := scene.append(t, 20, 0, 0, 0)
 	lost := scene.proxy.Withhold(laneSubjects()[0], "lane-event-001-only")
@@ -469,7 +469,7 @@ func TestAReadThatOutlastsTheHoldsOldExpiryStillReadsTheLane(t *testing.T) {
 	}
 	scene.scan(t).await(t)
 	written := scene.append(t, 20, 0, 0, 0)
-	answer := scene.proxy.WithholdPublishAck(bus.Stream, 40)
+	answer := scene.proxy.WithholdPublishAck(testnatsstream.NotificationsStream, 40)
 	defer answer.Drop()
 	if _, err := stall.Exec(t.Context(), `lock table events in access exclusive mode`); err != nil {
 		t.Fatal(err)
@@ -534,11 +534,11 @@ func (s *laneScene) refuseMarks(t *testing.T) (allow func()) {
 
 func (s *laneScene) successorOffTheProxy(t *testing.T) (*laneScene, *duty.Hold) {
 	t.Helper()
-	client, err := bus.Connect([]string{s.url})
+	client, err := envoybustest.Connect([]string{s.url})
 	if err != nil {
 		t.Fatalf("connect the successor's publisher: %v", err)
 	}
-	t.Cleanup(func() { bustest.Close(t, client) })
+	t.Cleanup(func() { envoybustest.Close(t, client) })
 	next := *s
 	next.publisher = &laneRecordingPublisher{Publisher: client}
 	deps := s.outbox.deps
@@ -553,7 +553,7 @@ func (s *laneScene) successorOffTheProxy(t *testing.T) (*laneScene, *duty.Hold) 
 
 func TestABatchAnsweredAfterATakeOverMarksNothing(t *testing.T) {
 	t.Parallel()
-	scene := newLaneScene(t, bus.WithPublishAcknowledgementClock(clocktest.New(time.Now())))
+	scene := newLaneScene(t, envoybustest.WithPublishAcknowledgementClock(clocktest.New(time.Now())))
 	allow := scene.refuseMarks(t)
 	held := scene.proxy.Withhold(laneSubjects()[1], "lane-event-005-only")
 	defer held.Drop()
@@ -612,7 +612,7 @@ func TestABatchAnsweredAfterATakeOverMarksNothing(t *testing.T) {
 func TestABatchRecordedAfterItsProcessTookTheHoldAgainMarksNothing(t *testing.T) {
 	t.Parallel()
 	scene := newLaneScene(t)
-	held := scene.proxy.WithholdPublishAck(bus.Stream, 40)
+	held := scene.proxy.WithholdPublishAck(testnatsstream.NotificationsStream, 40)
 	defer held.Drop()
 	first := takeHold(t, scene.outbox)
 	written := scene.append(t, 20, 0, 0, 0)

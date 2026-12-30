@@ -19,7 +19,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -173,7 +172,7 @@ func TestAStepRecordedGoesOutQuietOnItsRecordSubjectAlone(t *testing.T) {
 		t.Fatalf("the issue subjects hold %d messages, want %d: a record goes out on its record subject alone, and a plan's record wakes its own issue besides",
 			issueConsumer.NumPending, len(plans))
 	}
-	issueSub, err := js.PullSubscribe("notifications.dispatch.issue.>", "record-issue", natsgo.Bind(bus.Stream, "record-issue"))
+	issueSub, err := js.PullSubscribe("notifications.dispatch.issue.>", "record-issue", natsgo.Bind(testnatsstream.NotificationsStream, "record-issue"))
 	if err != nil {
 		t.Fatalf("bind to the issue consumer: %v", err)
 	}
