@@ -101,7 +101,7 @@ var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.is
 	`slot_binding_head, slot_binding_at, slot_binding_owed, ` +
 	`case when held_from is not null then (select held_at from issue_holds where issue_holds.issue = issues.key) end, ` +
 	pods.JoinedReviewColumn("issues.key", "issues.generation") + `, ` +
-	pods.RunningColumn("issues.key", "issues.generation") + `, stopped_by, stop_seq`)
+	pods.RunningColumn("issues.key", "issues.generation") + `, stopped_by, stop_seq, links_seq`)
 
 var observedStepRoleColumn = builtSQL(`case when ` + standsAtStepSQL("issues") + ` then ` +
 	stepRoleSQL("issues.key", "issues.generation") + ` else '' end`)
@@ -296,7 +296,7 @@ func scanIssue(row scanner) (*Issue, error) {
 		&observedStepRole, &treeGeneration, &readmittedGeneration, &issue.ReadmittedSeq, &issue.TodoMoveSeq, &childrenWaitReadmission, &childrenWaitOwner, &claimLeft,
 		&childrenWaitPull.Known, &childrenWaitPull.Repo, &childrenWaitPull.Number,
 		&bindingTree, &bindingGeneration, &bindingTask, &bindingPR, &bindingEntry,
-		&bindingHead, &bindingAt, &bindingOwed, &heldSince, &issue.JoinedReviewTasks, &running, &issue.StoppedBy, &issue.StopSeq); err != nil {
+		&bindingHead, &bindingAt, &bindingOwed, &heldSince, &issue.JoinedReviewTasks, &running, &issue.StoppedBy, &issue.StopSeq, &issue.LinksSeq); err != nil {
 		return nil, err
 	}
 	issue.Merge.MergedAt = utcOrZero(mergedAt)

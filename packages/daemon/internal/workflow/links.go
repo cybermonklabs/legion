@@ -24,6 +24,35 @@ func sameLink(link record.PullRequestLink) func(record.PullRequestLink) bool {
 	}
 }
 
+// takeLinksAt takes the links a fact at seq carries, unless the issue already holds the links of a
+// fact at seq or later (record.Store.ClaimLinksSeq): an older event that arrives late, or a read that
+// was in flight while a newer fact applied, writes no older links over newer ones (R53). Where no
+// later fact repairs them, as when the newer fact's event was given up, the older links would stay.
+func (e *Engine) takeLinksAt(ctx context.Context, tx pgx.Tx, issue record.Issue, seq int64, links []intake.PullRequestLink) (bool, error) {
+	claimed, err := e.store.ClaimLinksSeq(ctx, tx, issue.Key, seq)
+	if err != nil || !claimed {
+		return false, err
+	}
+	return e.takeLinks(ctx, tx, issue, links)
+}
+
+// TakeReadLinks gives a recorded issue the links of a read of its Dispatch row when they differ from
+// the issue's, whether or not the read moves the issue's record (R53): a level read moves no record on
+// the native path, and a link that only a given-up event carried would otherwise be lost. A record
+// that events have moved past the read keeps the links those events took. TakeRead, which takes the
+// links of a read at the record's own sequence, claims the read's sequence the same way.
+func (e *Engine) TakeReadLinks(ctx context.Context, tx pgx.Tx, read intake.DispatchIssue) error {
+	if !read.LinksKnown || read.Seq <= 0 {
+		return nil
+	}
+	issue, err := e.store.Issue(ctx, tx, read.Key)
+	if err != nil || issue == nil || read.Seq < issue.LastDispatchSeq {
+		return err
+	}
+	_, err = e.takeLinksAt(ctx, tx, *issue, read.Seq, read.Links)
+	return err
+}
+
 func (e *Engine) takeLinks(ctx context.Context, tx pgx.Tx, issue record.Issue, links []intake.PullRequestLink) (bool, error) {
 	before, err := e.store.PullRequestLinksOf(ctx, tx, issue.Key)
 	if err != nil {

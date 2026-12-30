@@ -148,6 +148,12 @@ func (e *Engine) takeLinksOfRead(ctx context.Context, tx pgx.Tx, key string, rea
 	if read.Seq != 0 && read.Seq < issue.LastDispatchSeq {
 		return false, nil
 	}
+	// The read at the record's own sequence takes no links older than those a later fact gave the
+	// issue (takeLinksAt), as a read that moves no record does not (TakeReadLinks).
+	claimed, err := e.store.ClaimLinksSeq(ctx, tx, key, read.Seq)
+	if err != nil || !claimed {
+		return false, err
+	}
 	if _, err := e.takeLinks(ctx, tx, *issue, read.Links); err != nil {
 		return false, err
 	}

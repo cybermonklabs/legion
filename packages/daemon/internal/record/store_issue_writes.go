@@ -202,6 +202,22 @@ func (s *Postgres) ForgetTodoMove(ctx context.Context, tx pgx.Tx, key string) er
 	return nil
 }
 
+// ClaimLinksSeq reports whether the links of a fact at seq may be written over the issue's: only a
+// fact later than the newest one whose links the issue holds (issues.links_seq), which it raises to
+// seq. The update holds the issue's row to the end of the transaction, so of two writers of its links
+// the later fact's commits last. A fact with no sequence is taken and records none. Links are not
+// state that admission decides on, so the write notes no record write.
+func (s *Postgres) ClaimLinksSeq(ctx context.Context, tx pgx.Tx, key string, seq int64) (bool, error) {
+	if seq <= 0 {
+		return true, nil
+	}
+	tag, err := tx.Exec(ctx, "update issues set links_seq = $2 where key = $1 and links_seq < $2", key, seq)
+	if err != nil {
+		return false, fmt.Errorf("claim the links of %s at sequence %d: %w", key, seq, err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
 // MarkStopped records which issue stopped each target that has no stop source yet. It names no
 // actor: such a stop reads as one no session made (StopActorUnnamed).
 func (s *Postgres) MarkStopped(ctx context.Context, tx pgx.Tx, keys []string, by string) ([]string, error) {

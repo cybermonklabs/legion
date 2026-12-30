@@ -81,7 +81,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 			return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 		}
 		if fact.LinksKnown {
-			if _, err := e.takeLinks(ctx, tx, *issue, fact.Links); err != nil {
+			if _, err := e.takeLinksAt(ctx, tx, *issue, fact.Seq, fact.Links); err != nil {
 				return intake.Result{}, err
 			}
 		}
@@ -94,7 +94,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		return intake.Result{}, e.wakeParentOfCancelledChild(ctx, tx, fact.Parent, fact.Key)
 	}
 	if fact.LinksKnown {
-		moved, err := e.takeLinks(ctx, tx, *issue, fact.Links)
+		moved, err := e.takeLinksAt(ctx, tx, *issue, fact.Seq, fact.Links)
 		if err != nil || moved {
 			return intake.Result{}, err
 		}

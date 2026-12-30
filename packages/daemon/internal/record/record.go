@@ -71,6 +71,9 @@ type Issue struct {
 	ClaimLeft             *ClaimLeft
 	StoppedBy             string
 	StopSeq               int64
+	// LinksSeq is the Dispatch sequence of the newest fact whose links to pull requests the issue
+	// holds (issues.links_seq). Only ClaimLinksSeq writes it.
+	LinksSeq int64
 }
 
 type IssueState string

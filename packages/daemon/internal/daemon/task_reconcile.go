@@ -1090,9 +1090,11 @@ func (q *taskIssueQueue) readTaskIssue(ctx context.Context, what, key string) (*
 // linked (workflow's takeLinks). The workflow snapshot carries no links, and a native root's core
 // reads the recorded ones (workflowcore's LinkedPullRequests), so a delivered link applies as its
 // event (R53). An event a read already passed is left to that read, which took the links with the
-// move (reconcileReadTaskAdmission). An event that carries a status, label or parent the record has
-// not taken is not applied: the record missed a move that native custody takes, so the issue is read
-// again, and that read takes the links with the move.
+// move (reconcileReadTaskAdmission), and so is one at or below the sequence of the links the issue
+// holds (record.Issue.LinksSeq): a read gave it newer links, which this older event does not write
+// over. An event that carries a status, label or parent the record has not taken is not applied: the
+// record missed a move that native custody takes, so the issue is read again, and that read takes the
+// links with the move.
 func (q *taskIssueQueue) applyIssueLinks(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint) error {
 	_, fact, err := intake.ReadTaskIssueLifecycle(ctx, q.work.dispatch.IssueEvent, hint)
 	if err != nil {
@@ -1104,6 +1106,11 @@ func (q *taskIssueQueue) applyIssueLinks(ctx context.Context, snapshot dispatch.
 	}
 	if fact.Status != recorded.DispatchStatus || fact.HandedOver != recorded.HandedOver || fact.Parent != intake.ParentKey(recorded.Parent) {
 		q.work.wakeIssueReconcile(hint.Issue)
+		return nil
+	}
+	if fact.Seq <= recorded.LinksSeq {
+		q.work.log.Debug("issue worker: a link event older than the links the issue holds leaves them", "issue", hint.Issue,
+			"seq", fact.Seq, "links_seq", recorded.LinksSeq)
 		return nil
 	}
 	if !snapshot.PositionalPlan() {

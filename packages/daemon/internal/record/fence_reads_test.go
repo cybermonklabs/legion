@@ -95,6 +95,10 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 				{Key: "A-2", Project: "A", Seq: 1, Status: Carry("done"), ClaimedBy: "session-1", ClaimSeq: 1},
 			})
 		},
+		"record Postgres.ClaimLinksSeq": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := records.ClaimLinksSeq(ctx, tx, "A-2", 1)
+			return err
+		},
 		"record Postgres.DispatchIssuesApplied": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.DispatchIssuesApplied(ctx, tx, []string{"A-2"})
 			return err
