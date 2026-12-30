@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"go/ast"
 	"go/parser"
-	"go/token"
+	gotoken "go/token"
 	"maps"
 	"os/exec"
 	"path/filepath"
@@ -172,10 +172,10 @@ func dispatchVariablesInTheComponentsSource(t *testing.T) map[string]string {
 		if strings.HasSuffix(path, "_test.go") {
 			continue
 		}
-		file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
+		file, err := parser.ParseFile(gotoken.NewFileSet(), path, nil, parser.SkipObjectResolution)
 		require.NoError(t, err)
 		ast.Inspect(file, func(node ast.Node) bool {
-			if literal, ok := node.(*ast.BasicLit); ok && literal.Kind == token.STRING {
+			if literal, ok := node.(*ast.BasicLit); ok && literal.Kind == gotoken.STRING {
 				value, err := strconv.Unquote(literal.Value)
 				require.NoError(t, err)
 				if variable.MatchString(value) {
