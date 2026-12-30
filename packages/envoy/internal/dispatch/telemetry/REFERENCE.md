@@ -55,6 +55,12 @@ Every view of the store runs as its definer, the login the migrations ran as (`D
 
 Both reader roles read with ClickHouse's query condition cache off (`use_query_condition_cache = 0`, migration `20261222131609_reader_query_condition_cache`). On 26.8.34.13 the cache can keep a block as matching no row of an outer `WHERE` above a subquery's `PREWHERE` and `LIMIT`, and the same query then skips a row of that block that a later `INSERT` made match (fixed by ClickHouse#121946 in 26.12.3.7, not in 26.8). A readonly user cannot set it per query, so the roles carry it beside their limits; the schema and admin logins keep ClickHouse's default.
 
+A user of `legion_reader` with no settings of its own reads and changes nothing: migration `20261230150000_reader_settings` sets `readonly = 1` on the role. Its query may change `log_comment`, `max_execution_time`, `max_memory_usage`, `max_threads` and `output_format_json_quote_64bit_integers`. ClickHouse refuses a change to another setting (`READONLY`, 164), except those that it leaves to every read-only query, such as the database and the output format; a query that repeats the value in force is answered. ClickHouse's own web page `/play` changes other settings, so it does not work for such a user. ClickHouse merges settings from profiles, enabled roles and the user, and the result can override `readonly` or change which settings are permitted. So grant the user `legion_reader` as a default role, and set neither `readonly` nor a constraint on a setting in the user, its profile or its other roles. To let the role's queries change one more setting, add it to the list in a migration. An older Dispatch release leaves the role as it is. To undo the change, run this as the schema login:
+
+```sql
+ALTER ROLE legion_reader ON CLUSTER events DROP SETTINGS readonly, log_comment, max_execution_time, max_memory_usage, max_threads, output_format_json_quote_64bit_integers
+```
+
 The private rule: a row that names a project reaches `legion_reader` only when the project is marked public, in `events.public_projects`: by the project's row of `events.project_visibility_ranked` (read with `FINAL`, which keeps the live row of a key) with the greatest (`event_id`, `is_snapshot`, `written_at`), leaving out each history row of an event that has a live stream row (see `events.public_projects`).
 A project the store holds no visibility of is left out until a row marks it public, so the window before Dispatch's first boot snapshot shows nothing of a private project.
 A Dispatch row of no project is left out of the Dispatch views; its `owner` and `parties` say who may read it. A daemon's or the listener's row of no project is kept.
@@ -2720,7 +2726,7 @@ Each credit of a pull request to an issue, one row for each `issue.pull_request_
 
 ### events.pull_request_credits
 
-The issue each pull request is credited to: the issue its project's newest credit event names, each event read once, its live row before its history row and a deleted row before both (`source_rank`, `is_deleted`), and an event whose row is deleted counting for nothing. A pull request the newest event leaves with no issue of the project has no row. `issue_pull_requests` and `issue_events` read it. `legion_reader` does not read it.
+The issue each pull request is credited to: the issue its project's newest credit event names, each event read once, its live row before its history row and a deleted row before both (`source_rank`, `is_deleted`), and an event whose row is deleted counting for nothing. A pull request the newest event leaves with no issue of the project has no row. `issue_pull_requests` and `issue_events` read it. `legion_reader` does not read it. `events.issue_events_public` holds a copy of this definition for public projects: change both together.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -2999,7 +3005,7 @@ One issue's timeline of work from its stored row (`events.issue_timeline_rows`):
 
 ### events.issue_events
 
-Every stored event of each issue, one row each (the event rows of INFRA-979 R5's timeline): Dispatch's events of the issue (`events.issue_facts`) and its Legion records, the daemon's state and worker events of the issue, and GitHub's deliveries of the pull requests credited to it (`events.pull_request_credits`, `events.pull_request_deliveries`), each at its earliest delivery. Order them by `at`, then `source` and `ref`.
+Every stored event of each issue, one row each (the event rows of INFRA-979 R5's timeline): Dispatch's events of the issue (`events.issue_facts`) and its Legion records, the daemon's state and worker events of the issue, and GitHub's deliveries of the pull requests credited to it (`events.pull_request_credits`, `events.pull_request_deliveries`), each at its earliest delivery. Order them by `at`, then `source` and `ref`. `events.issue_events_public` holds a copy of this definition for public projects: change both together. `TestThePublicViewOfIssueEventsReturnsItsPublicRowsAlone` compares the rows of the two.
 
 | Column | Type | Meaning |
 | --- | --- | --- |

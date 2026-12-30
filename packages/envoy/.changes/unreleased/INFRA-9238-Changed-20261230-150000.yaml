@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  A query of a user of the event store's reader role `legion_reader`, such as `legion_read`, may change these
+  settings and no others: `log_comment`, `max_execution_time`, `max_memory_usage`, `max_threads` and
+  `output_format_json_quote_64bit_integers`. ClickHouse refuses to change any other, with `Cannot modify
+  '<setting>' setting in readonly mode` (code 164), so remove it from the query, or from the settings of the
+  client that sends it. What ClickHouse leaves to every read-only query stays free: the database, the output
+  format, a session, a query parameter. ClickHouse's own web page `/play` changes other settings, so it does
+  not work for such a user. Settings of the user itself, of its settings profile or of its other roles can
+  override or change these restrictions; the store's reference says how to set up a user of the role.
+  Migration `20261230150000_reader_settings` makes the change. An older Dispatch release leaves the role as
+  it is; the store's reference has the statement that undoes it.
+time: 2026-12-30T15:00:00Z
+custom:
+    Issue: INFRA-9238
