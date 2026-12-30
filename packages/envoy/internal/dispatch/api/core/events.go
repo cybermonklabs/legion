@@ -41,12 +41,28 @@ const eventFrom = `
 // Only the live feed needs the former parent's current chain for refreshing subtree
 // counts. Do not persist it in activity or send it through the outbox. Socket delivery
 // projects these keys for each viewer, including on replay and after an access change.
-var LiveEventSelect = eventHeaderColumns + `case when e.type = '` + contracts.DispatchChildRemoved + `'
+var liveEventPayload = `case when e.type = '` + contracts.DispatchChildRemoved + `'
 	and i.key is not null and jsonb_typeof(e.payload->'` + contracts.DispatchChildKeyField + `') = 'string'
 	then e.payload || jsonb_build_object('ancestors', ` + refs.IssueAncestorsTerm("i.parent_key") + `)
-	else e.payload end` + eventFrom
+	else e.payload end`
+
+var LiveEventSelect = eventHeaderColumns + liveEventPayload + eventFrom
 
 const EventSelect = eventColumns + eventFrom
+
+// EventLogSelect is EventSelect with the access that chose each recorded plan, in
+// access.VisibilityArgument's form. The statement names that access record_visibility.
+const EventLogSelect = eventColumns + eventPlanAccess + eventFrom
+
+const eventPlanAccess = `, case when e.type = '` + model.PlanRecordedEventType + `' then (select arg from record_visibility) end`
+
+// liveEventLogSelect is EventLogSelect with LiveEventSelect's payload, for the live feed's read
+// of the event log.
+var liveEventLogSelect = eventHeaderColumns + liveEventPayload + eventPlanAccess + eventFrom
+
+// NoRecordVisibility begins a statement of EventLogSelect that holds no workflow record to its
+// reader's access.
+const NoRecordVisibility = `with record_visibility as (select null::jsonb as arg) `
 
 func ParseEventListOptions(r *http.Request) (EventListOptions, error) {
 	query := r.URL.Query()
@@ -175,7 +191,7 @@ func (s *Server) ReadEvents(ctx context.Context, who model.Actor, owner Owner, o
 		return nil, err
 	}
 	arguments = append(arguments, refs.VisibilityArg(who))
-	return AnswerEvents(s.readEventPage(ctx, who, true, eventScopedSelect.at(len(arguments))+page, arguments...))
+	return AnswerEvents(s.readEventPage(ctx, who, scopedEventRows, eventScopedSelect.at(len(arguments))+page, arguments...))
 }
 
 func AnswerEvents(events []model.Event, err error) ([]model.Event, error) {
@@ -202,8 +218,11 @@ func EventAnswerPayload(event model.Event) (any, error) {
 	return payload, nil
 }
 
+// EventsAfterIDSQL is a statement for ReadEventLog: the events after $1 through $2 that condition
+// passes, at most $3 of them, as selected reads them. prefix begins it with the query
+// record_visibility.
 func EventsAfterIDSQL(selected, prefix, condition string) string {
-	return `with picked as materialized (` + prefix + `
+	return prefix + `, picked as materialized (
 		select e.id from events e
 		where e.id > $1 and e.id <= $2` + condition + `
 		order by e.id limit $3
@@ -214,16 +233,30 @@ func EventsAfterIDSQL(selected, prefix, condition string) string {
 }
 
 func (s *Server) readEventsAfterIDOnLog(ctx context.Context, who model.Actor, after int64, afterAt time.Time, through int64, limit int) ([]model.Event, error) {
-	return s.ReadEventRows(ctx, who, EventsAfterIDSQL(LiveEventSelect, "", `
+	return s.ReadEventLog(ctx, who, EventsAfterIDSQL(liveEventLogSelect, NoRecordVisibility, `
 		  and ($1 = 0 or exists (select 1 from events c where c.id = $1 and c.created_at = $4))`),
 		after, through, limit, afterAt)
 }
 
 func (s *Server) ReadEventRows(ctx context.Context, who model.Actor, query string, arguments ...any) ([]model.Event, error) {
-	return s.readEventPage(ctx, who, false, query, arguments...)
+	return s.readEventPage(ctx, who, plainEventRows, query, arguments...)
 }
 
-func (s *Server) readEventPage(ctx context.Context, who model.Actor, scoped bool, query string, arguments ...any) ([]model.Event, error) {
+// ReadEventLog is ReadEventRows for a statement that selects EventLogSelect. The access that chose
+// the page's recorded plans also decides what their reader sees of them.
+func (s *Server) ReadEventLog(ctx context.Context, who model.Actor, query string, arguments ...any) ([]model.Event, error) {
+	return s.readEventPage(ctx, who, eventLogRows, query, arguments...)
+}
+
+type eventRows int
+
+const (
+	plainEventRows eventRows = iota
+	scopedEventRows
+	eventLogRows
+)
+
+func (s *Server) readEventPage(ctx context.Context, who model.Actor, kind eventRows, query string, arguments ...any) ([]model.Event, error) {
 	rows, err := s.Deps.Store.Pool.Query(ctx, query, arguments...)
 	if err != nil {
 		return nil, err
@@ -235,6 +268,8 @@ func (s *Server) readEventPage(ctx context.Context, who model.Actor, scoped bool
 	var actor, payload []byte
 	var scope, askScope *string
 	var quotesAsk bool
+	var planAccess []byte
+	var planViewer *model.Viewer
 	destinations := []any{
 		&event.ID,
 		&event.IssueKey,
@@ -247,8 +282,11 @@ func (s *Server) readEventPage(ctx context.Context, who model.Actor, scoped bool
 		&event.CreatedAt,
 		&payload,
 	}
-	if scoped {
+	switch kind {
+	case scopedEventRows:
 		destinations = append(destinations, &scope, &quotesAsk, &askScope)
+	case eventLogRows:
+		destinations = append(destinations, &planAccess)
 	}
 	for rows.Next() {
 		event = model.Event{}
@@ -256,11 +294,18 @@ func (s *Server) readEventPage(ctx context.Context, who model.Actor, scoped bool
 			return nil, err
 		}
 		event.Payload = json.RawMessage(payload)
-		if _, ofPost := eventSourceKinds[event.Type]; scoped && ofPost {
+		if _, ofPost := eventSourceKinds[event.Type]; kind == scopedEventRows && ofPost {
 			event.Scope = model.ScopeNamed(scope)
 		}
 		if quotesAsk {
 			event.QuotedAskScope = model.ScopeNamed(askScope)
+		}
+		if planAccess != nil && planViewer == nil {
+			viewer, err := access.ArgumentViewer(planAccess)
+			if err != nil {
+				return nil, err
+			}
+			planViewer = &viewer
 		}
 		events = append(events, event)
 		actors = append(actors, actor)
@@ -282,8 +327,11 @@ func (s *Server) readEventPage(ctx context.Context, who model.Actor, scoped bool
 	if err := s.filterEventThreadLogins(ctx, events); err != nil {
 		return nil, err
 	}
-	if viewer, held := ViewerFrom(ctx); held && !access.SeesEveryRow(viewer) {
-		if err := s.projectEventPage(ctx, events, viewer); err != nil {
+	if viewer, held := ViewerFrom(ctx); held {
+		if planViewer == nil {
+			planViewer = &viewer
+		}
+		if err := s.projectEventPage(ctx, events, viewer, *planViewer); err != nil {
 			return nil, err
 		}
 	}
