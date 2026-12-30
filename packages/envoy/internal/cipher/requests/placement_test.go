@@ -183,8 +183,9 @@ func TestRoleReaderGrantChecksCurrentPlacementAndGroup(t *testing.T) {
 					f.directory.MarkStale(approversGroup)
 					_, err := m.AirlockConnection(ctx, password)
 					var ended *EndedGrantError
-					if !errors.Is(err, ErrGrantNotLive) || errors.As(err, &ended) || f.grantRevoked(t, grant) {
-						t.Fatalf("AirlockConnection with an unread group = %v; want a refusal with the grant still live", err)
+					if !errors.Is(err, podperson.ErrRosterUnavailable) || errors.Is(err, ErrGrantNotLive) || errors.As(err, &ended) ||
+						!strings.Contains(err.Error(), approversGroup) || f.grantRevoked(t, grant) {
+						t.Errorf("AirlockConnection with an unread group = %v; want roster unavailable naming the requester group, with the grant still live", err)
 					}
 					f.directory.Set(approversGroup, groupMember)
 					if conn, err := m.AirlockConnection(ctx, password); err != nil || conn.GrantID != grant {
@@ -204,8 +205,10 @@ func TestRoleReaderGrantChecksCurrentPlacementAndGroup(t *testing.T) {
 				case "reuse":
 					checkPlacementRequest(t, askPlacementReader(t, m, enrollment, key), false)
 				case "connection":
-					if conn, err := m.AirlockConnection(ctx, password); !errors.Is(err, ErrGrantNotLive) || len(conn.Names) != 0 {
-						t.Fatalf("AirlockConnection after the change = %+v, %v; want ErrGrantNotLive", conn, err)
+					conn, err := m.AirlockConnection(ctx, password)
+					var ended *EndedGrantError
+					if !errors.Is(err, ErrGrantNotLive) || !errors.As(err, &ended) || ended.GrantID != grant || len(conn.Names) != 0 {
+						t.Fatalf("AirlockConnection after the change = %+v, %v; want EndedGrantError for the grant", conn, err)
 					}
 				case "sibling":
 					if grants, err := m.ProxyGrantsOfEnrollment(ctx, enrollment, "", []string{placementReader}); err != nil || len(grants) != 0 {
