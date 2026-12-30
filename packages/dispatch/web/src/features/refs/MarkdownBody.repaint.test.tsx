@@ -13,11 +13,13 @@ import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import * as readersPlace from "../doc/readers-place";
 import type { AskBlockHost } from "../doc/typed-block-drawing";
 import { drawnSources } from "./drawn-sources";
+import { HELD_IMAGE_SOURCE } from "./held-markdown";
 import { MarkdownBody } from "./MarkdownBody";
 import { TextAskCard } from "./markdown-cards";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { installFakeParseWorker, restoreParseWorker } from "./parse-worker-fixture";
 import { closeRefPreview, RefPreviewHost } from "./RefPreview";
+import { ReferenceReadsHeld } from "./reference-reads-held";
 import { type TaskCommentScope, WHOLE_TEXT } from "./task-comments";
 import {
   type PaintMarkdown,
@@ -671,6 +673,62 @@ for (const destination of ["dispatch://CORE-1", "https://example.com/a"]) {
       summary.mockRestore();
     }
   });
+}
+
+function HeldMarkdownBody(props: PaintProps): ReactNode {
+  return (
+    <ReferenceReadsHeld.Provider value={true}>
+      <MarkdownBody {...props} />
+    </ReferenceReadsHeld.Provider>
+  );
+}
+
+const WEB_PICTURE_SWAPS = [
+  { differs: "source", held: false },
+  { differs: "source", held: true },
+  { differs: "caption", held: false },
+] as const;
+
+for (const { differs, held } of WEB_PICTURE_SWAPS) {
+  for (const destination of ["dispatch://CORE-1", "https://example.com/a"]) {
+    test(`a body that paints anew ${held ? "while its reads are held " : ""}keeps focus on a linked web picture when an edit swaps two pictures that differ only in ${differs}, linked to ${destination}`, async () => {
+      const summary = spyOn(api, "getIssueSummary").mockResolvedValue(CORE_ONE);
+      const shot = (name: string) =>
+        differs === "source"
+          ? `[![chart](https://images.example/${name})](${destination})`
+          : `[![${name}](https://images.example/chart.png)](${destination})`;
+      const view = mountPaint(
+        `${shot("a.png")} and ${shot("b.png")}.`,
+        held ? HeldMarkdownBody : MarkdownBody
+      );
+      const links = () =>
+        Array.from(view.body.querySelectorAll<HTMLElement>("a")).filter(
+          (link) => link.querySelector("img") !== null
+        );
+      const nameOf = (link: Element | null | undefined) => {
+        const picture = link?.querySelector("img");
+        const named =
+          differs === "caption"
+            ? picture?.getAttribute("alt")
+            : picture?.getAttribute(held ? HELD_IMAGE_SOURCE : "src");
+        return named?.replace("https://images.example/", "");
+      };
+      try {
+        await view.waitForPaint(0);
+        await waitFor(() => expect(links().map(nameOf)).toEqual(["a.png", "b.png"]));
+        const was = links()[1];
+        was?.focus();
+        expect(document.activeElement).toBe(was);
+        await view.waitForPaint(view.rerender(`${shot("b.png")} and ${shot("a.png")}.`));
+        await waitFor(() => expect(links().map(nameOf)).toEqual(["b.png", "a.png"]));
+        expect(was?.isConnected).toBe(false);
+        expect(document.activeElement).toBe(links()[0]);
+      } finally {
+        view.unmount();
+        summary.mockRestore();
+      }
+    });
+  }
 }
 
 test("a large body that paints anew across tasks keeps a focused link focused when its text grows", async () => {

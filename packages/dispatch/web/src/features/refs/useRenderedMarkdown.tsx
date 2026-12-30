@@ -27,7 +27,7 @@ import { registerBodyReferences } from "./copy-references";
 import { collectPictureAnchors, DispatchPicture, type PictureAnchor } from "./DispatchPicture";
 import { focusCopy } from "./focus-copies";
 import { drawGitHubSnippets } from "./github-snippets";
-import { releaseHeldImages, useHeldMarkdown } from "./held-markdown";
+import { HELD_IMAGE_SOURCE, releaseHeldImages, useHeldMarkdown } from "./held-markdown";
 import { TextAskCard } from "./markdown-cards";
 import {
   type AnswerSlot,
@@ -290,11 +290,16 @@ function focusKeys(node: Element): readonly string[] {
   const picture = node.getAttribute("data-dispatch-picture");
   const reference = node.getAttribute("data-dispatch-ref");
   const kind = [node.tagName, node.getAttribute("data-dispatch-bare"), picture, reference];
-  const held = picture === null ? node.querySelector("[data-dispatch-picture]") : null;
+  const held = picture === null ? node.querySelector("[data-dispatch-picture], img") : null;
   const shows =
     held === null
       ? []
-      : [held.getAttribute("data-dispatch-picture"), held.getAttribute("data-picture-caption")];
+      : held.hasAttribute("data-dispatch-picture")
+        ? [held.getAttribute("data-dispatch-picture"), held.getAttribute("data-picture-caption")]
+        : [
+            held.getAttribute(HELD_IMAGE_SOURCE) ?? held.getAttribute("src"),
+            held.getAttribute("alt"),
+          ];
   if (picture === null && reference === null) {
     return [
       JSON.stringify([
