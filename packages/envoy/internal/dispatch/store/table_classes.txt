@@ -173,6 +173,8 @@ github_read_attempts server repositories
 github_read_claims server repositories
 github_reader_proofs server repositories
 github_repository_generations server repositories
+github_repository_identity_cursor server repositories
+github_repository_observations server repositories
 github_repository_visibility server repositories
 github_snippet_files server repositories
 github_snippet_refs server repositories
@@ -313,6 +315,9 @@ pull_request_deploys server repositories
 pull_request_event_window_checks link repositories
 pull_request_former_heads link repositories
 pull_request_heads link repositories
+pull_request_item_claim_marks server repositories
+pull_request_item_heads server repositories
+pull_request_items server repositories
 pull_request_link_reads link repositories
 pull_request_moves_owed server repositories
 pull_request_reads_owed link repositories

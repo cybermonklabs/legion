@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"regexp"
 	"slices"
@@ -1042,7 +1043,7 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 	}
 
 	if input.ExternalLinks != nil {
-		if err := writeExternalLinks(ctx, tx, key, *input.ExternalLinks); err != nil {
+		if err := writeExternalLinks(ctx, tx, key, before.ExternalLinks, *input.ExternalLinks); err != nil {
 			return IssueWriteResult{}, err
 		}
 		changed = true
@@ -1749,20 +1750,29 @@ func refuseTakenExternalLinks(ctx context.Context, q Queryer, key string, existi
 }
 
 // transaction holds its id. refuseTakenExternalLinks refused a URL another issue held before the
-func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []model.ExternalLink) error {
-	urls := make([]string, len(links))
-	kinds := make([]string, len(links))
-	for index, link := range links {
-		urls[index] = link.URL
-		kinds[index] = cmp.Or(link.Kind, "url")
+func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, held, links []model.ExternalLink) error {
+	gone := make(map[string]string, len(held))
+	for _, link := range held {
+		gone[link.URL] = link.Kind
+	}
+	var urls, kinds []string
+	for _, link := range links {
+		kind := cmp.Or(link.Kind, "url")
+		if gone[link.URL] == kind {
+			delete(gone, link.URL)
+			continue
+		}
+		urls, kinds = append(urls, link.URL), append(kinds, kind)
 	}
 	err := store.RunWrite(ctx, tx, func(write *store.WriteBatch) error {
-		write.Queue("", `delete from issue_external_links where issue_key = $1`, key)
-		if len(links) > 0 {
+		if len(gone) > 0 {
+			write.Queue("", `delete from issue_external_links where issue_key = $1 and url = any($2)`, key, slices.Sorted(maps.Keys(gone)))
+		}
+		if len(urls) > 0 {
 			write.Queue("", `
 				insert into issue_external_links (issue_key, url, kind)
 				select $1, link.url, link.kind from unnest($2::text[], $3::text[]) as link(url, kind)
-				order by link.url
+				order by `+store.ValueLockKey("issue_external_links", "lower(link.url)")+`
 			`, key, urls, kinds)
 		}
 		return nil
@@ -1770,7 +1780,7 @@ func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []mode
 	if IsUniqueViolation(err) {
 		return Errorf(apicode.ExternalLinkTaken, "%s is already linked from another issue", takenExternalLink(err, urls))
 	}
-	return err
+	return valueLockRefusal(err)
 }
 
 func (s *Server) leaveRelinkedHeadsUnread(ctx context.Context, changed []string) {

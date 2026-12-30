@@ -470,7 +470,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		`, key, input.Project, number, input.Title, parentRef, actorJSON, labels, priority, issueRank, assignee, repo, dueDate)
 		return nil
 	}); err != nil {
-		s.WriteHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, valueLockRefusal(err))
 		return
 	}
 	if err := writeBlockedBy(r.Context(), tx, key, input.Project, callerProject, waits); err != nil {
@@ -495,7 +495,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 			insert into issue_external_links (issue_key, url, kind) values ($1, $2, $3)
 		`, key, external.link.URL, external.link.Kind); err != nil {
 			if !IsUniqueViolation(err) {
-				s.WriteHandlerError(w, r, err)
+				s.WriteHandlerError(w, r, valueLockRefusal(err))
 				return
 			}
 			s.answerExternalCreateRace(w, r, tx, input, external, actor)
