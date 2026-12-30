@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -198,13 +199,22 @@ type turnProcess struct {
 
 func newTurnProcess(t *testing.T, database *store.Store, application string, connections int32) *turnProcess {
 	t.Helper()
+	return newTurnProcessOf(t, database, application, connections, testserver.TestServerOptions{})
+}
+
+func newTurnProcessOf(t *testing.T, database *store.Store, application string, connections int32, options testserver.TestServerOptions) *turnProcess {
+	t.Helper()
 	observer := &turnObserver{byPID: map[uint32]*turnCall{}}
 	pooled := storetest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.MaxConns, config.MinConns, config.MinIdleConns = connections, 0, 0
 		config.ConnConfig.RuntimeParams["application_name"] = application
 		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, observer)
 	})
-	handler, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Store: pooled, Settle: time.Hour, DocumentTestHooks: true})
+	options.Store, options.DocumentTestHooks = pooled, true
+	if options.DocumentClock == nil {
+		options.Settle = time.Hour
+	}
+	handler, _, deps := testserver.NewTestServer(t, options)
 	documents, ok := deps.Docs.(*docs.Service)
 	if !ok {
 		t.Fatalf("the server's documents are a %T, want a *docs.Service", deps.Docs)
@@ -215,6 +225,20 @@ func newTurnProcess(t *testing.T, database *store.Store, application string, con
 		store: pooled, seen: database, observer: observer,
 		metrics: registry, requests: accesslog.NewObserver(registry, []string{http.MethodPost}),
 	}
+}
+
+func (p *turnProcess) connectEditor(t *testing.T, document string) *apitest.SyncedPeer {
+	t.Helper()
+	sockets := &apitest.ServedSockets{Finished: map[string]chan struct{}{}}
+	server := httptest.NewServer(sockets.Serve(p.handler.ServeHTTP))
+	testcleanup.Add(t, server.Close)
+	editor := &apitest.SyncedPeer{
+		WsURL: "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/doc/" + document, Sockets: sockets,
+		Headers: apitest.AsUser("alice"), ArtifactID: document, Doc: crdt.New(),
+	}
+	editor.Connect(t)
+	testcleanup.Add(t, editor.Close)
+	return editor
 }
 
 func (p *turnProcess) send(t *testing.T, request turnRequest) *turnCall {
