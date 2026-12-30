@@ -71,7 +71,10 @@ func mustBuildSettings() buildOptions {
 	return build
 }
 
-const outsideTurnLine = "dispatch: a transaction waited for an owner's lock outside its turn"
+const (
+	outsideTurnLine  = "dispatch: a transaction waited for an owner's lock outside its turn"
+	outsideFenceLine = "dispatch: a transaction of a repeatable step committed outside the step's fence"
+)
 
 func main() {
 	build := mustBuildSettings()

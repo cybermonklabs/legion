@@ -1,17 +1,14 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 
 	"fmt"
 	"net/http"
-	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -111,28 +108,10 @@ func answerAsUnheldID(w http.ResponseWriter, r *http.Request, requested string, 
 	unheld := unheldIDLike(requested)
 	missing := r.Clone(r.Context())
 	missing.SetPathValue("id", unheld)
-	answer := &heldAnswer{header: w.Header().Clone()}
+	answer := core.HoldAnswer(w)
 	handler(answer, missing)
-	header := w.Header()
-	clear(header)
-	for name, values := range answer.header {
-		for index, value := range values {
-			values[index] = strings.ReplaceAll(value, unheld, requested)
-		}
-		header[name] = values
-	}
-	body := bytes.ReplaceAll(answer.body.Bytes(), []byte(unheld), []byte(requested))
-	if header.Get("Content-Length") != "" {
-		header.Set("Content-Length", strconv.Itoa(len(body)))
-	}
-	if answer.status == 0 {
-		answer.status = http.StatusOK
-	}
-	if answer.refusal != "" {
-		accesslog.NoteRefusal(w, answer.refusal)
-	}
-	w.WriteHeader(answer.status)
-	_, _ = w.Write(body)
+	answer.Rename(unheld, requested)
+	answer.Send()
 }
 
 func unheldIDLike(requested string) string {
@@ -152,28 +131,4 @@ func unheldIDLike(requested string) string {
 		}
 	}
 	return string(unheld)
-}
-
-type heldAnswer struct {
-	header  http.Header
-	status  int
-	body    bytes.Buffer
-	refusal string
-}
-
-// HoldRefusal keeps the name of the refusal the handler wrote, so that it implements
-// accesslog.RefusalHolder: answerAsUnheldID names it on the request's line once the answer goes out.
-func (a *heldAnswer) HoldRefusal(name string) { a.refusal = name }
-
-func (a *heldAnswer) Header() http.Header { return a.header }
-
-func (a *heldAnswer) WriteHeader(status int) {
-	if a.status == 0 {
-		a.status = status
-	}
-}
-
-func (a *heldAnswer) Write(p []byte) (int, error) {
-	a.WriteHeader(http.StatusOK)
-	return a.body.Write(p)
 }

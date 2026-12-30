@@ -76,7 +76,7 @@ const maxMarginRecordBytes = 256 << 10
 func MaxMarginRecordSizeText() string { return binarySize(maxMarginRecordBytes) }
 
 type marginWatch struct {
-	was, now map[string]any
+	was, now map[string]int
 	held     int
 }
 
@@ -85,8 +85,8 @@ func (w *marginWatch) refusal() error {
 		return nil
 	}
 	grew := 0
-	for key, was := range w.was {
-		text, wasText := marginText(w.now[key]), marginText(was)
+	for key, wasText := range w.was {
+		text := w.now[key]
 		if text > maxMarginRecordBytes && text > wasText {
 			return fmt.Errorf("%w: a comment's margin record - its body, its replies and its suggestion's replacement - holds at most %s (%d bytes) of text, and this change would make one hold %d bytes (it held %d); shorten the comment or the suggestion, or start a new thread",
 				ErrDocumentTooLarge, binarySize(maxMarginRecordBytes), maxMarginRecordBytes, text, wasText)

@@ -377,6 +377,8 @@ const LiveAgentViewForTest = liveAgentView
 
 const LiveEndedBehindForTest = liveEndedBehind
 
+const SocketAccessRefreshIntervalForTest = socketAccessRefreshInterval
+
 var LiveEventFrameForTest = liveEventFrame
 
 const LiveEventsBufferForTest = liveEventsBuffer

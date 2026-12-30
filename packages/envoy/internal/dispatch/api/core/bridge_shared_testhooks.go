@@ -535,6 +535,8 @@ func HubGenerationViewsForTest(v *hubGeneration) map[string]*deliveryView { retu
 
 func HubGenerationWakeChangesForTest(v *hubGeneration) chan struct{} { return v.wakeChanges }
 
+func HubGenerationWakeFreshnessForTest(v *hubGeneration) chan struct{} { return v.wakeFreshness }
+
 type HubTimerForTest = HubTimer
 
 type InboxAskForTest = InboxAsk
@@ -719,6 +721,8 @@ type MyReviewsReadForTest = MyReviewsRead
 func NamedTargetDocumentForTest(v *NamedTarget) string { return v.Document }
 
 var NatsExitWaitArmForTest = (*NatsExitWait).Arm
+
+var NearCopyCheckNotMadeForTest = nearCopyCheckNotMade
 
 const NearCopyNotMadeBoundForTest = NearCopyNotMadeBound
 
@@ -930,6 +934,8 @@ type PastAnswerFieldsForTest struct {
 var PastWaitingOnStatementForTest = pastWaitingOnStatement
 
 var PersonCredentialForTest = personCredential
+
+const PersonMarksLockNamespaceForTest = personMarksLockNamespace
 
 type PersonNodeForTest = PersonNode
 

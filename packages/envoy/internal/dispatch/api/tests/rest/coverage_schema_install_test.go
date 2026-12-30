@@ -48,18 +48,8 @@ func TestCoverageRetriesTypedSelectionAndTreesTogether(t *testing.T) {
 			}
 			response := apitest.SchemaPageRequest(t, handler, target)
 			wrapped.After = nil
-			wantReads := 1
-			if moves != 0 {
-				wantReads = 2
-			}
-			if reads != wantReads {
-				t.Fatalf("typed selection read %d times, want %d", reads, wantReads)
-			}
-			if moves == 2 {
-				if response.Code != http.StatusServiceUnavailable || bytes.Contains(response.Body.Bytes(), []byte(`"requirements"`)) {
-					t.Fatalf("two moves: %d %s, want a refusal without coverage", response.Code, response.Body.Bytes())
-				}
-				return
+			if reads != moves+1 {
+				t.Fatalf("typed selection read %d times, want %d", reads, moves+1)
 			}
 			stable := apitest.SchemaPageRequest(t, handler, target)
 			if response.Code != http.StatusOK || !bytes.Equal(response.Body.Bytes(), stable.Body.Bytes()) {

@@ -93,8 +93,8 @@ func wholeDocumentWrite(ctx context.Context, s *Service, artifactID, markID stri
 		was, _ := txn.MapGet(marks, markID)
 		marks.Set(txn, markID, plain)
 		now, _ := txn.MapGet(marks, markID)
-		margin := &marginWatch{was: map[string]any{markID: was}, now: map[string]any{markID: now}}
-		if marginText(now) > marginText(was) {
+		margin := &marginWatch{was: map[string]int{markID: marginText(was)}, now: map[string]int{markID: marginText(now)}}
+		if margin.now[markID] > margin.was[markID] {
 			for _, held := range txn.MapEntries(marks) {
 				margin.held += marginText(held)
 			}
