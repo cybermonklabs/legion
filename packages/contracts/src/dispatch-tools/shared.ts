@@ -758,7 +758,7 @@ const CI_CHECK_RULE =
   "To derive a check result from CI, set ci_check to the job that runs the check. Set when to before_merge, supply negative_control, and omit run. " +
   "To add or change ci_check when a result already exists, write a new check with a new ID. " +
   "You can reuse the existing block if Dispatch recorded the result for a job it treated as absent. " +
-  "Use a specific job name, not merge-bot, merge-window, ci-ok or ci-ok (<why>). An unchanged ci-ok check can stay. " +
+  "Use a specific job name, not ci, merge-bot, merge-window, ci-ok or ci-ok (<why>). An unchanged ci-ok check can stay. " +
   "These CI rules apply only to checks with ci_check. Dispatch checks them when a write adds one or changes ci_check, ci_repo, run, when or negative_control. " +
   'Set ci_repo="<owner>/<repo>" when a check applies to only one of the issue\'s pull request repositories. ' +
   "Dispatch compares the check at pull request heads only in that repository. ci_repo alone does not derive a result. " +
@@ -771,14 +771,14 @@ const CHECK_BRANCHES_RULE =
 const CHECK_WRITE_RULES = `${CI_CHECK_RULE} ${CHECK_BRANCHES_RULE} `;
 
 const PLAN_ROLE_WRITE_RULE =
-  'Define a role with :::plan_role{#<name> type="<type>" model="<model>"}, its prompt in Markdown, and a closing :::. ' +
+  'Define a role with :::plan_role{#<name> type="<type>" model="<model>"}, its prompt in Markdown, and a closing :::; open and close with more colons than any fence in the prompt has. ' +
   "A plan_task can name the role in steps. ";
 
 const PLAN_TASK_WRITE_RULES =
   'Set plan_task size to a whole number of minutes from 1 to 10000, such as size="90". Omit signs and units. ' +
   "The plan_task issue attribute names one issue as dispatch://<KEY>. The attests attribute names plan_task blocks in the same document. " +
   "Set workspace to issue for the issue's working copy, worktree for its own working copy, or pod for its own pod. " +
-  "Omitting workspace uses issue. To add pull_request, use block schema 23 or later. To add attests or workspace, use schema 24 or later. " +
+  "Omitting workspace uses issue. To first add attests, use block schema 25 or later; to first add pull_request or workspace, use 26 or later. " +
   "Reads show attests and pull_request from schema 20, and workspace from schema 22. " +
   PLAN_ROLE_WRITE_RULE;
 

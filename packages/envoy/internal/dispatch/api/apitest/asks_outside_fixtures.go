@@ -12,6 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+const OutsideOddsSession = "session-asks-at-odds"
+
 type OutsideCaller struct{ person, session string }
 
 func OutsidePerson(login string) OutsideCaller { return OutsideCaller{person: login} }
@@ -150,6 +152,36 @@ func OutsideInsert(markdown string) map[string]any {
 	return map[string]any{"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": markdown}}}
 }
 
+func OutsideAskOfBlock(t *testing.T, asks []OutsideAsk, block string) OutsideAsk {
+	t.Helper()
+	for _, ask := range asks {
+		if ask.BlockID == block {
+			return ask
+		}
+	}
+	t.Fatalf("no ask of the question block %s among %s", block, AsJSON(t, asks))
+	return OutsideAsk{}
+}
+
+type OutsideApprovalAnswer struct {
+	Ask        *OutsideAsk `json:"ask"`
+	ArtifactID string      `json:"artifact_id"`
+	Version    int         `json:"version"`
+	Approval   struct {
+		State         string        `json:"state"`
+		LatestVersion int           `json:"latest_version"`
+		AskID         string        `json:"ask_id"`
+		WaitingOn     string        `json:"waiting_on"`
+		RequestedBy   *OutsideActor `json:"requested_by"`
+	} `json:"approval"`
+	Coverage       []string `json:"coverage"`
+	CoverageUnread bool     `json:"coverage_unread"`
+}
+
+func ApprovalRequestsAt(version, document string) string {
+	return "/api/" + version + "/artifacts/" + document + "/approval-requests"
+}
+
 type askAtOdds struct {
 	Issue OutsideIssue
 	Ask   OutsideAsk
@@ -184,6 +216,11 @@ func SeedAsksAtOdds(t *testing.T, handler http.Handler, database *store.Store, p
 	OutsidePerson("alice").Must(t, handler, http.MethodPut, "/api/v2/asks/"+seeded.OpenNode.Ask.ID+"/state",
 		map[string]any{"state": "answered", "text": "Answered.", "expected_edited_at": nil}, http.StatusOK)
 	PutAsksAtOdds(t, database, seeded.OpenNode.Ask.ID, seeded.OpenRow.Ask.ID)
-	SeedExec(t, database, "the issue closed under its open ask", `update issues set status = 'done', closed_at = now() where key = $1`, seeded.ClosedIssue.Issue.Key)
+	CloseOverItsOpenAsk(t, database, seeded.ClosedIssue.Issue.Key)
 	return seeded
+}
+
+func CloseOverItsOpenAsk(t *testing.T, database *store.Store, issue string) {
+	t.Helper()
+	SeedExec(t, database, "the issue closed under its open ask", `update issues set status = 'done', closed_at = now() where key = $1`, issue)
 }
