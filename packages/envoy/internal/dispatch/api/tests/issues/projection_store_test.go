@@ -672,7 +672,7 @@ func (w *watchedTx) Query(ctx context.Context, sql string, args ...any) (pgx.Row
 
 func (w *watchedTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	if err := w.before(ctx, sql); err != nil {
-		return errorRow{err}
+		return apitest.ErrorRow{Err: err}
 	}
 	return w.Tx.QueryRow(ctx, sql, args...)
 }
@@ -683,23 +683,11 @@ func (w *watchedTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.R
 func (w *watchedTx) SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults {
 	for _, queued := range b.QueuedQueries {
 		if err := w.before(ctx, queued.SQL); err != nil {
-			return errorBatch{err}
+			return apitest.ErrorBatch{Err: err}
 		}
 	}
 	return w.Tx.SendBatch(ctx, b)
 }
-
-type errorBatch struct{ err error }
-
-func (r errorBatch) Exec() (pgconn.CommandTag, error) { return pgconn.CommandTag{}, r.err }
-func (r errorBatch) Query() (pgx.Rows, error)         { return nil, r.err }
-func (r errorBatch) QueryRow() pgx.Row                { return errorRow{r.err} }
-func (r errorBatch) Close() error                     { return r.err }
-func (r errorBatch) Tx() pgx.Tx                       { return nil }
-
-type errorRow struct{ err error }
-
-func (r errorRow) Scan(...any) error { return r.err }
 
 func (w *watchedTx) after(ctx context.Context) error {
 	if w.failBefore < 0 || w.injected {

@@ -60,7 +60,7 @@ index 9c36a3a202bf93e7b94b97f3a7ab92f42629d88a..fa096abae8b3d3e96f3ad1f8d997b65a
  ["TestSendResolvedDeliveryReportsNoEnvelopeWithAnyFailure"]	300
  ["TestSendResolvedDeliveryWordsAKeptRolesFailuresAsASendsAre"]	300
 diff --git a/bazel/test-case-exceptions.tsv b/bazel/test-case-exceptions.tsv
-index a8e6703af2c3c02a842027129d075c938c0a2559..f8444155b38e5c91009d045a0c0a9943d75110ca 100644
+index dab1614435a6da32baf9ccb5d7d300c5151ce920..23f42a71cc7aae9cdd909c3d921993019e283f12 100644
 --- a/bazel/test-case-exceptions.tsv
 +++ b/bazel/test-case-exceptions.tsv
 @@ -13687,7 +13687,6 @@ public_target	runner	case_id	cap_seconds	from
@@ -110,10 +110,10 @@ index c7107c7aed6f66940b97502656031a9e80a6032c..176b1262a08cd9be06c6ba7c648bf5e4
  So an event write of Dispatch's database holds the frame back only when it took its transaction id before that observation took its own, and the observation saw an id above the horizon already proven.
  A write that took its transaction id after the observation's, or one open while every id the observation saw is already proven, delays nothing.
 diff --git a/packages/envoy/ARCHITECTURE.md b/packages/envoy/ARCHITECTURE.md
-index a09b9c8c851092e58efca32007f79c198459170d..4b368a7f367630f340a83c557a3905d45e4e769a 100644
+index 5cd0fbedffd6ff04006d9018451f87643d51576d..43164c077bb79175e435c7a1afad2e980bf3c3ac 100644
 --- a/packages/envoy/ARCHITECTURE.md
 +++ b/packages/envoy/ARCHITECTURE.md
-@@ -340,6 +340,11 @@ The three share one module, which pins their dependency versions, and one image;
+@@ -343,6 +343,11 @@ The three share one module, which pins their dependency versions, and one image;
    The Legion facts consumer and keyword fill retry a held event horizon (`horizonRetry` and `rereadFirst`): the transaction holding it back can roll back, and PostgreSQL sends notifications only at commit, so a rollback wakes neither loop.
    A deadline passing and a process dying write nothing that a change source carries, so the maintenance sweep (`api.RunMaintenanceSweep`) finds on a timer the request keys and DPoP proofs past their windows and the answer runs past their deadline, and the delivery sweep (`api.RunDeliveryResume`) the owed mentions that can no longer be sent.
  
@@ -126,18 +126,18 @@ index a09b9c8c851092e58efca32007f79c198459170d..4b368a7f367630f340a83c557a3905d4
    Dispatch accepts an agent result only at the repository and commit where it verified that the job had no runs or only skipped runs.
    The whole-suite job named `ci` provides repository CI evidence, not evidence for an individual check; a map entry cannot give it authority over that check.
 diff --git a/packages/envoy/cmd/dispatch/roles_multiprocess_test.go b/packages/envoy/cmd/dispatch/roles_multiprocess_test.go
-index 9d26c0988a055735b90585925a8a6d4cd48840f0..a4f952dc7efcb3fa5d0e1c2e3c9c80669b28c56b 100644
+index 52c97b69823ce436a6e7866fc2a099232e675e8d..785c1187879e1449e5912b826b0b108926d7288f 100644
 --- a/packages/envoy/cmd/dispatch/roles_multiprocess_test.go
 +++ b/packages/envoy/cmd/dispatch/roles_multiprocess_test.go
 @@ -42,7 +42,6 @@ import (
+ 	"github.com/sjawhar/envoy/internal/contracts"
  	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
- 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
  	"github.com/sjawhar/envoy/internal/dispatch/api"
 -	"github.com/sjawhar/envoy/internal/dispatch/api/core"
  	"github.com/sjawhar/envoy/internal/dispatch/app"
  	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
  	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-@@ -1169,7 +1168,7 @@ var workerTakeovers = []workerTakeover{
+@@ -1165,7 +1164,7 @@ var workerTakeovers = []workerTakeover{
  	{name: "delivery-intake-" + bus.DispatchLegionStateDurable, fenced: true, durable: bus.DispatchLegionStateDurable,
  		doneSQL: `select exists (select from legion_observations where project = 'TAKE' and issue_key = 'TAKE-1' and field = 'phase' and value = '"implementing"')`},
  	{name: "check-states:", doneSQL: `select not exists (select from check_states_owed where issue_key in ('TAKE-2', 'TAKE-5'))`},
@@ -222,10 +222,10 @@ index 57104eceee0b6ff754cca8f7a0f257785a374dc4..1cda29e5e3f631580b910190f2d17743
  	taskProgressMembershipWake := wakeFor(jobTaskProgressReconciliation, processes.MembershipChannel)
  	announcerMembershipWake := wakeFor(jobStartupAnnouncer, processes.MembershipChannel)
 diff --git a/packages/envoy/internal/dispatch/api/apitest/BUILD.bazel b/packages/envoy/internal/dispatch/api/apitest/BUILD.bazel
-index 00e346ad88c89823c6dc9f3a19d3cd9ddc146e6a..142cc09cfccb4a6180f6e9c9ae6b575e2893923f 100644
+index d5b91515de0c76c4a141da9e8c760651844206a5..7ed8662ac8fdf6d395b64175ae380a13a7995494 100644
 --- a/packages/envoy/internal/dispatch/api/apitest/BUILD.bazel
 +++ b/packages/envoy/internal/dispatch/api/apitest/BUILD.bazel
-@@ -607,6 +607,7 @@ go_library(
+@@ -616,6 +616,7 @@ go_library(
          "//packages/envoy/internal/dispatch/embedqueue",
          "//packages/envoy/internal/dispatch/envoy",
          "//packages/envoy/internal/dispatch/events",
@@ -336,10 +336,10 @@ index f7d2b2636fde6e3d039ab3c1f0639de8f4c824ba..5f20cf5ff0a4c2cc779d78951a919bcf
  
  func LegionBodyProject(t *testing.T, body json.RawMessage) string {
 diff --git a/packages/envoy/internal/dispatch/api/apitest/testserver/BUILD.bazel b/packages/envoy/internal/dispatch/api/apitest/testserver/BUILD.bazel
-index d9be1ad98829f68b9eefb5c0296e1ed7e4a8399a..3b3a1ae10c943eade252e414631efacc75fb0ca6 100644
+index a5c851e8c70d3b40d8273d5ac68a32322f62a0fa..505933ebf7811338f4baa0b3f006ed69ca0887a4 100644
 --- a/packages/envoy/internal/dispatch/api/apitest/testserver/BUILD.bazel
 +++ b/packages/envoy/internal/dispatch/api/apitest/testserver/BUILD.bazel
-@@ -426,6 +426,7 @@ go_library(
+@@ -442,6 +442,7 @@ go_library(
          "//packages/envoy/internal/dispatch/embed",
          "//packages/envoy/internal/dispatch/envoy",
          "//packages/envoy/internal/dispatch/events",
@@ -503,10 +503,10 @@ index a10d9b4737158189e8dd9984cc7427aa9d0a96b0..a9ae3b993298e506b3d10b1fa132ca37
  	KeepForRole    string
  	ListenerAnswer ResolvedMention
 diff --git a/packages/envoy/internal/dispatch/api/bridge_shared_testhooks.go b/packages/envoy/internal/dispatch/api/bridge_shared_testhooks.go
-index 46bc96314fb56d3fb51cd0e1adde0f0f14025067..4e3efe94eef868e4c25f80535d00e6068a626224 100644
+index de2c5e12b51633e58425a5e59938e7151964cf28..7e76ebf27462e8c68ca2b72c7fa1d256e34f9512 100644
 --- a/packages/envoy/internal/dispatch/api/bridge_shared_testhooks.go
 +++ b/packages/envoy/internal/dispatch/api/bridge_shared_testhooks.go
-@@ -714,7 +714,7 @@ var ServerEventFeedHeadForTest = (*server).eventFeedHead
+@@ -775,7 +775,7 @@ var ServerEventFeedHeadForTest = (*server).eventFeedHead
  
  func ServerEventHorizonForTest(v *server) **events.Horizon { return &v.EventHorizon }
  
@@ -516,10 +516,10 @@ index 46bc96314fb56d3fb51cd0e1adde0f0f14025067..4e3efe94eef868e4c25f80535d00e606
  type ServerForTest = server
  
 diff --git a/packages/envoy/internal/dispatch/api/core/BUILD.bazel b/packages/envoy/internal/dispatch/api/core/BUILD.bazel
-index 0bbfc0055045d9f5b0fb6907b8f5333eaeab72ca..815c4ad5c10d9b80cff3598034d1a65ac04636ae 100644
+index 256e52fb4d4195f8528f0108173bc3d5592109a4..64132eb4f988c4f80d426a3f56bd18227b95c3a8 100644
 --- a/packages/envoy/internal/dispatch/api/core/BUILD.bazel
 +++ b/packages/envoy/internal/dispatch/api/core/BUILD.bazel
-@@ -122,8 +122,6 @@ go_library(
+@@ -131,8 +131,6 @@ go_library(
          "duplicates.go",
          "envelope_v2.go",
          "envoy_resolve.go",
@@ -528,7 +528,7 @@ index 0bbfc0055045d9f5b0fb6907b8f5333eaeab72ca..815c4ad5c10d9b80cff3598034d1a65a
          "event_trees.go",
          "event_visibility.go",
          "events.go",
-@@ -473,7 +471,6 @@ go_library(
+@@ -483,7 +481,6 @@ go_library(
          "//packages/envoy/internal/dispatch/prioritystore",
          "//packages/envoy/internal/dispatch/processes",
          "//packages/envoy/internal/dispatch/refs",
@@ -610,10 +610,10 @@ index 810cc6dd37d24cefd4c11d13844f35202a166fbb..801ecf99a38703885c9ad04b03092db1
  
  func RosterCacheBuiltForTest(v *RosterCache) *RouteRoster { return &v.built }
 diff --git a/packages/envoy/internal/dispatch/api/core/bridge_delivery_testhooks.go b/packages/envoy/internal/dispatch/api/core/bridge_delivery_testhooks.go
-index 6e15d5194b82ef27b334559874ebe15b37b6c714..db69517d6038e47392fa30d6181d4042a43a5004 100644
+index fe266138aaa7a62250579d22a455df83a6bfed08..f21c2aad26a7f7849a20510f5903445207af1298 100644
 --- a/packages/envoy/internal/dispatch/api/core/bridge_delivery_testhooks.go
 +++ b/packages/envoy/internal/dispatch/api/core/bridge_delivery_testhooks.go
-@@ -128,8 +128,6 @@ var DeployRecorderRowsAllowsForTest = DeployRecorderRows.Allows
+@@ -128,8 +128,6 @@ var DeployRecorderRowsAllowsForTest = DeployRecorderRows.allows
  
  var DiffDeliveryBodyForTest = diffDeliveryBody
  
@@ -623,10 +623,10 @@ index 6e15d5194b82ef27b334559874ebe15b37b6c714..db69517d6038e47392fa30d6181d4042
  
  func HolderLivenessHolderForTest(v *holderLiveness) *envoy.Session { return v.holder }
 diff --git a/packages/envoy/internal/dispatch/api/core/bridge_rest_testhooks.go b/packages/envoy/internal/dispatch/api/core/bridge_rest_testhooks.go
-index 29f5f53aea92e4b592c90d7b2f9b51ced8cd4c55..afae3fcb9931a929504600aaef143a9c87bca362 100644
+index f0d0c1ff26e5df1b083838ba5cb9bea505df229d..beb9cf3ed0742b226563f53a9f69046691d97349 100644
 --- a/packages/envoy/internal/dispatch/api/core/bridge_rest_testhooks.go
 +++ b/packages/envoy/internal/dispatch/api/core/bridge_rest_testhooks.go
-@@ -170,8 +170,6 @@ var RefPrefixAmbiguousRefusalForTest = RefPrefixAmbiguousRefusal
+@@ -182,8 +182,6 @@ var RefPrefixAmbiguousRefusalForTest = RefPrefixAmbiguousRefusal
  
  var RelatedRecordRetryableForTest = relatedRecordRetryable
  
@@ -636,7 +636,7 @@ index 29f5f53aea92e4b592c90d7b2f9b51ced8cd4c55..afae3fcb9931a929504600aaef143a9c
  
  var ReviewerActorForTest = ReviewerActor
 diff --git a/packages/envoy/internal/dispatch/api/core/bridge_shared_testhooks.go b/packages/envoy/internal/dispatch/api/core/bridge_shared_testhooks.go
-index 7077a03644d891f1388b75ed29306e848fb57a8c..bc1fa3d84831dc38dcfe44a4264cc47283943f06 100644
+index f23497e766874702482ed90afe26fbb3731848a4..233f64156ef5e37f8d63949359f438a995d478d4 100644
 --- a/packages/envoy/internal/dispatch/api/core/bridge_shared_testhooks.go
 +++ b/packages/envoy/internal/dispatch/api/core/bridge_shared_testhooks.go
 @@ -17,8 +17,6 @@ import (
@@ -648,7 +648,7 @@ index 7077a03644d891f1388b75ed29306e848fb57a8c..bc1fa3d84831dc38dcfe44a4264cc472
  	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
  	"github.com/sjawhar/envoy/internal/dispatch/model"
  
-@@ -461,26 +459,6 @@ var EventDisplayTreesForTest = eventDisplayTrees
+@@ -473,26 +471,6 @@ var EventDisplayTreesForTest = eventDisplayTrees
  
  const EventSelectForTest = EventSelect
  
@@ -674,8 +674,8 @@ index 7077a03644d891f1388b75ed29306e848fb57a8c..bc1fa3d84831dc38dcfe44a4264cc472
 -
  var EveryReaderForTest = EveryReader
  
- var FailedAttemptTimesSQLForTest = failedAttemptTimesSQL
-@@ -1047,20 +1025,8 @@ const RelatedTermLimitForTest = relatedTermLimit
+ var ExternalURLForTest = externalURL
+@@ -1091,20 +1069,8 @@ const RelatedTermLimitForTest = relatedTermLimit
  
  type RelatedTermsForTest = relatedTerms
  
@@ -693,7 +693,7 @@ index 7077a03644d891f1388b75ed29306e848fb57a8c..bc1fa3d84831dc38dcfe44a4264cc472
 -
 -type RelayedEventForTest = RelayedEvent
 -
- var RenderCodeForTest = renderCode
+ var RenderCodeForTest = RenderCode
  
  var ReplayKeptMembersForTest = replayKeptMembers
 diff --git a/packages/envoy/internal/dispatch/api/core/delivery_live_hub_intake.go b/packages/envoy/internal/dispatch/api/core/delivery_live_hub_intake.go
@@ -743,7 +743,7 @@ index 64ea2d92064d3b642eca06f8ee983c1d8a4ab823..b40c09ab435bf9809042d6bfef9d86f7
  }
  
 diff --git a/packages/envoy/internal/dispatch/api/core/server.go b/packages/envoy/internal/dispatch/api/core/server.go
-index da46304566d2ec2a6da410f88fb846a28ad7def4..93a149198f1e3e063297bb21e83e41d0d007ba07 100644
+index 2518e43c270225f4a03fd482f707d6712daed945..543d2cdf1ebf3ff97c8602d037850e336619dc09 100644
 --- a/packages/envoy/internal/dispatch/api/core/server.go
 +++ b/packages/envoy/internal/dispatch/api/core/server.go
 @@ -248,7 +248,7 @@ type Deps struct {
@@ -870,7 +870,7 @@ index b10c3d9937c6fa2353ddf2867f50f510da7d51eb..542989166c0e6330fe58d0a1eab4179a
  
  func (s *server) takeBootMark() {
 diff --git a/packages/envoy/internal/dispatch/api/events.go b/packages/envoy/internal/dispatch/api/events.go
-index 42ccff6011a378be0228bece5c4a16daf72ae133..89868607416f9fd6d1c3616f54a764f7df6b37e9 100644
+index 52ac7230785a69427a83eb60d26db2e74cbb1a2b..8190d8c1d8e750adf45ae433bb386c11bc27e5d9 100644
 --- a/packages/envoy/internal/dispatch/api/events.go
 +++ b/packages/envoy/internal/dispatch/api/events.go
 @@ -324,7 +324,7 @@ var eventFeedHeadBackoff = retry.Backoff{Base: eventFeedHeadFirstWait, Cap: even
@@ -1022,7 +1022,7 @@ index 75f5c906ec68718abcf36edfd7c9ab3ff66735b8..95b0cb86cc27014725b326490394c89d
  // notifies that channel at its commit (migration 20261222175301_search_items_queue_notify), as
  // every commit that appends an event does, so the worker also wakes on events that queued nothing:
 diff --git a/packages/envoy/internal/dispatch/api/server.go b/packages/envoy/internal/dispatch/api/server.go
-index 994c10011beb9e26f81eb8f2bad061fe949854c8..6563b24a446a171635f3238400f2215e50687d31 100644
+index 75eaf015ec9eaed2267f9c2f5d96590f2553862b..1b46879a837bf0ccd03e2d1be8f0df59cbf0a3af 100644
 --- a/packages/envoy/internal/dispatch/api/server.go
 +++ b/packages/envoy/internal/dispatch/api/server.go
 @@ -466,7 +466,7 @@ type Background struct {
@@ -2210,10 +2210,10 @@ diff --git a/packages/envoy/internal/dispatch/api/tests/conversations/no_databas
 deleted file mode 100644
 index e69de29bb2d1d6434b8b29ae775ad8c2e48c5391..0000000000000000000000000000000000000000
 diff --git a/packages/envoy/internal/dispatch/api/tests/delivery/BUILD.bazel b/packages/envoy/internal/dispatch/api/tests/delivery/BUILD.bazel
-index a612247f777eba67ebcc60a3e1e9975390863d31..2301313ddb366c424b12d6adc6e372b4ffd6a958 100644
+index c2deb588612c24cd4d44de398ecff9ff74c5ebbb..0a5b55c00a1250ff9b12997835fb9e31bc548acc 100644
 --- a/packages/envoy/internal/dispatch/api/tests/delivery/BUILD.bazel
 +++ b/packages/envoy/internal/dispatch/api/tests/delivery/BUILD.bazel
-@@ -148,6 +148,7 @@ go_test(
+@@ -147,6 +147,7 @@ go_test(
          "//packages/envoy/internal/dispatch/duty",
          "//packages/envoy/internal/dispatch/envoy",
          "//packages/envoy/internal/dispatch/events",
@@ -2451,10 +2451,10 @@ index 0dc3dd05a6fbd6fa3f9f7819d39290fa9dd4fa66..b8f0cd35baefe3f42e03738e1b81aad1
  					gate.armed.Store(true)
  					testserver.SendEventsSubscribe(t, socket, "events", &since)
 diff --git a/packages/envoy/internal/dispatch/api/tests/legion/BUILD.bazel b/packages/envoy/internal/dispatch/api/tests/legion/BUILD.bazel
-index e395038a0b030df3aef064543c5a75ddf93f65c2..874d42d2edbb5805351008bee170947d39b29c3e 100644
+index c7bc5474397dca0001f3b4cc44802cbb953684c5..a726ea9089854ed28c30eaa57bc1284462a6484d 100644
 --- a/packages/envoy/internal/dispatch/api/tests/legion/BUILD.bazel
 +++ b/packages/envoy/internal/dispatch/api/tests/legion/BUILD.bazel
-@@ -159,6 +159,8 @@ go_test(
+@@ -160,6 +160,8 @@ go_test(
          "//packages/envoy/internal/dispatch/displaymodel",
          "//packages/envoy/internal/dispatch/docs",
          "//packages/envoy/internal/dispatch/envoy",
