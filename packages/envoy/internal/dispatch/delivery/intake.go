@@ -149,11 +149,11 @@ func (in *Intake) recordMissedGap(missed, after, at uint64) {
 // without `refs/heads/`. The delivery package declares it rather than importing the importer, so
 // that it depends on no architecture package.
 //
-// Pushed runs on the push's key's goroutine (intakeKey) under the message's deadline, inside the
-// transaction that claims the source hand-off. It marks each source for the importer's next pass
-// and writes through nothing but tx: the intake holds tx's connection while Pushed runs. It
-// answers start, which begins the import of the marked sources; a nil start begins nothing. The
-// intake runs start only once tx has committed, so no import starts for a hand-off that did not
+// Pushed runs on the push's key's goroutine (intakeKey) under the source hand-off's own deadline.
+// It marks each source for the importer's next pass and writes through nothing but tx, the
+// transaction that claims the hand-off. It answers start, which begins importing the marked
+// sources. A nil start begins nothing.
+// The intake runs start only once tx has committed, so no import starts for a hand-off that did not
 // commit, and a push the intake acknowledges is imported by the importer's pass even when the
 // process stops before start runs. The message holds one of the intake's in-flight slots
 // (intakeMaxAckPending) until its handler returns, so start returns without waiting for the
@@ -164,6 +164,8 @@ type PushImports interface {
 }
 
 var errPushNotHandedOver = errors.New("the push of a branch was not handed to the architecture importer")
+
+const pushSourceTimeout = 5 * time.Second
 
 // Run delivers GitHub events from the durable consumer while this process holds the durable's
 // hold, and stands by for the hold while another process holds it, until ctx is cancelled; then
@@ -225,8 +227,9 @@ func (in *Intake) Run(ctx context.Context) {
 	in.records.running.Wait()
 }
 
-func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelope *contracts.Envelope) (handled bool, err error) {
-	ctx = withReceivedAt(withDeliveryID(ctx, envelope.SourceEventID), envelopeReceivedAt(envelope))
+func (in *Intake) routeWithinHold(ctx, handling context.Context, settings *DeliverySettings, envelope *contracts.Envelope) (handled bool, err error) {
+	receivedAt := envelopeReceivedAt(envelope)
+	ctx = withReceivedAt(withDeliveryID(ctx, envelope.SourceEventID), receivedAt)
 	raw := envelope.Payload
 	if raw == "" {
 		return false, in.applyWindow(ctx, envelope, nil, nil)
@@ -250,7 +253,8 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 	case "workflow":
 		handle = in.routeWorkflowEnvelope
 	case "push":
-		err = in.handlePushEnvelope(ctx, payload)
+		source := withWebhookEvent(withReceivedAt(withDeliveryID(handling, envelope.SourceEventID), receivedAt), kind)
+		err = in.handlePushEnvelope(ctx, source, payload)
 	case "checks":
 		err = in.handleChecksEnvelope(ctx, payload)
 	case "review", "merge_group":
@@ -286,6 +290,7 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 // hand-off. The lost-close write and its receipt commit before the hand-off, so a retry of a
 // refused hand-off leaves any head mark that already committed alone. A refused lost-close write
 // is logged, and a committed hand-off ends the delivery even if that write failed.
+// The source hand-off starts its own deadline under the live hold after the lost-close write.
 // The hand-off receipt also covers historical deliveries that committed both writes together.
 // A push with no delivery ID claims neither effect.
 //
@@ -294,14 +299,14 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 // covered, and a replay of the delivery finds the claim and starts nothing. An import that records
 // a refusal of a source's notes clears the mark, as one that succeeds does, so the pass leaves
 // that source until its next push or a person's sync, a limit.
-func (in *Intake) handlePushEnvelope(ctx context.Context, payload map[string]string) error {
+func (in *Intake) handlePushEnvelope(head, source context.Context, payload map[string]string) error {
 	branch, isBranch := strings.CutPrefix(payload["ref"], "refs/heads/")
 	if !isBranch {
 		return nil
 	}
 	repo, after, subject := payload["repo"], payload["after"], payload["head_subject"]
 	if commitid.Zero(after) || pushMergedNumber(subject) != 0 {
-		left, err := in.recordPushLostClose(ctx, repo, branch, after, subject)
+		left, err := in.recordPushLostClose(head, repo, branch, after, subject)
 		switch {
 		case errors.Is(err, duty.ErrFenced):
 			return fmt.Errorf("%w: %w", errPushNotHandedOver, err)
@@ -313,11 +318,13 @@ func (in *Intake) handlePushEnvelope(ctx context.Context, payload map[string]str
 		}
 	}
 
+	ctx, cancel := context.WithTimeout(source, pushSourceTimeout)
+	defer cancel()
 	tx, err := beginWindowWrite(ctx, in.pool)
 	if err != nil {
 		return fmt.Errorf("%w: begin its transaction: %w", errPushNotHandedOver, err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer rollbackOnItsOwnContext(ctx, tx)
 	if claimed, err := claimEffect(ctx, tx, effectPushHandOff); err != nil {
 		return fmt.Errorf("%w: claim its delivery: %w", errPushNotHandedOver, err)
 	} else if !claimed {
@@ -507,7 +514,7 @@ func consumerGenerationMetadata() map[string]string {
 
 func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 	msg, handling := message.msg, d.handling
-	handling = in.withDeliveryMetadata(handling, msg)
+	handling = githubrate.WithCaller(in.withDeliveryMetadata(handling, msg), IntakeCaller)
 	end := deliverAcknowledge
 	defer func() {
 		if handling.Err() != nil {
@@ -524,7 +531,7 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 			d.acknowledge(msg, eventline.AckAck)
 		}
 	}()
-	ctx, cancel := in.clock.WithTimeout(githubrate.WithCaller(handling, IntakeCaller), in.tuning.messageTimeout)
+	ctx, cancel := in.clock.WithTimeout(handling, in.tuning.messageTimeout)
 	defer cancel()
 
 	envelope := message.envelope
@@ -540,7 +547,7 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		}
 		envelope = &decoded
 	}
-	handled, err := in.route(ctx, in.settings.Load(), envelope)
+	handled, err := in.routeWithinHold(ctx, handling, in.settings.Load(), envelope)
 	if fencedOut(handling) {
 		return
 	}
