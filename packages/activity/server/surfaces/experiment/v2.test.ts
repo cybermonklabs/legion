@@ -2178,6 +2178,22 @@ test("a label's session takes its issue from the labelled issue's tie, never fro
   expect([row.role, row.issue_key]).toEqual(["builder", "ACME-2"]);
 });
 
+test("a label's session takes its role and issue from its tie in the window, never from a tie of the label that ended before it", async () => {
+  using model = experimentModel();
+  withProject(model);
+  model.db.run("INSERT INTO issues VALUES ('ACME-2', 'ACME', 'Labelled', 'todo')");
+  // Both issues carry the label; ACME-1's tie, as an auditor, ended an hour before the window.
+  labelTies(model, measured, [
+    { issue: "ACME-1", role: "auditor", from: day.from - 3 * hour, to: day.from - hour },
+    { issue: "ACME-2", role: "builder", from: day.from, to: null },
+  ]);
+  const served = await get(model, liveItem, { ...window, include: "sessions" });
+  expect(served.status).toBe(200);
+  const row = rowOf(served.body, "measured") as unknown as { role: string; issue_key: string };
+  expect([row.role, row.issue_key]).toEqual(["builder", "ACME-2"]);
+  expect(served.body.roles.map(({ role }: { role: string }) => role)).not.toContain("auditor");
+});
+
 test("the top-level item of an ID kept only from a repository's folder answers 200 with its sessions unknown and the reason, and an ID with no row at all is NOT_FOUND", async () => {
   using model = experimentModel();
   const path = "/api/v2/activity/experiments/exp-b";
