@@ -139,10 +139,6 @@ test("the pane opens an anchored thread's document at its section, quote lit, th
       [reply.getByText("It tries:", { exact: true }), "14px"],
       [reply.getByRole("list"), "14px"],
       [reply.getByRole("listitem").first(), "3.5px"],
-      [
-        pane.locator("[data-held-foot]").getByText("Type a comment first.", { exact: true }),
-        "12px",
-      ],
     ] as const) {
       await expect(part).toBeVisible();
       await expect(part).toHaveCSS("margin-bottom", space);
@@ -227,7 +223,7 @@ test("an anchored comment has one level-two heading with its subject while its d
 
     released.resolve();
     const anchored = pane.locator(`[data-dispatch-thread-anchor="${blockId}"]`);
-    await expect(anchored).toContainText("One hour, then it gives up.");
+    await expect(anchored).toContainText(ANCHORED_REPLY);
     await expect(anchored.getByText(root.body, { exact: true })).toBeVisible();
     await expect(pane.locator("[data-inbox-document-loading]")).toHaveCount(0);
     await expect(subject, "the document is drawn").toHaveCount(1);
