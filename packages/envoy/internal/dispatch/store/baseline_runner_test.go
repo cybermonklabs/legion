@@ -481,7 +481,7 @@ func TestASecondBootReadsTheTableAgainUnderTheKeyTheFirstHeld(t *testing.T) {
 		t.Fatalf("the first boot returned %v before it held its baseline's transaction", err)
 	}
 	openProceed()
-	pause := NextKeyPollPause(0)
+	pause := migrationLockBackoff.Next(0)
 	fake.AwaitArmedAt(t, "the second boot's first pause for the migration key the first boot holds", fake.Now().Add(pause))
 	openRelease()
 	if err := <-firstDone; err != nil {
@@ -612,12 +612,16 @@ func stampedTable(table string) string {
 		"insert into " + table + " (id, at) select g, '2000-01-01 00:00:00+00' from generate_series(1, 20000) g;\n"
 }
 
-func TestTheRunnerVacuumsTheTablesItsBaselineRewrote(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	tables := []string{"restamped_t", "stamped_t"}
+// stampedBaselineTables are the tables stampedBaseline's migration creates.
+var stampedBaselineTables = []string{"restamped_t", "stamped_t"}
+
+// stampedBaseline answers a migration that creates each of stampedBaselineTables (stampedTable) and a
+// baseline that covers it and sets the first 100 rows' at of each again, as files and as the loaded
+// set.
+func stampedBaseline(t *testing.T) (fstest.MapFS, []pgmigrate.Migration) {
+	t.Helper()
 	var stamped, restamp strings.Builder
-	for _, table := range tables {
+	for _, table := range stampedBaselineTables {
 		stamped.WriteString(stampedTable(table))
 		restamp.WriteString("update " + table + " set at = now() where id <= 100;\n")
 	}
@@ -635,6 +639,50 @@ func TestTheRunnerVacuumsTheTablesItsBaselineRewrote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return set, migrations
+}
+
+// The runner's vacuum of a table its baseline rewrote (vacuumRewritten) gives way to the
+// background job: after the baseline's transaction rewrote restamped_t and stamped_t, S builds an
+// index of stamped_t behind H's snapshot, holding SHARE UPDATE EXCLUSIVE on it, which the vacuum
+// waits for until its lock_timeout of 200 ms refuses it (SQLSTATE 55P03). Where S carries the job's
+// application_name, the run cancels S at the refused lock (pgmigrate.Locking.GiveWayOn) and the
+// vacuum finishes on a later attempt within its retry budget of 6 s, and S's build fails with
+// 57014. The control is the same build in a session of another application_name, which the run
+// does not cancel: each attempt's lock wait is refused until the budget ends the vacuum, and S
+// still builds.
+//
+//nolint:paralleltest // it holds the vacuum to a retry budget of 6 s of wall time.
+func TestTheBaselineVacuumGivesWayToTheJobsBuild(t *testing.T) {
+	ctx := context.Background()
+	_, migrations := stampedBaseline(t)
+	for _, row := range giveWayRows {
+		t.Run(row.name, func(t *testing.T) {
+			store, _ := openStepTestStore(t)
+			run := store.migrationRun()
+			if _, err := store.prepareVersionTableWith(ctx, run, migrations); err != nil {
+				t.Fatalf("prepare the version table: %v", err)
+			}
+			rewritten, _, err := store.executeBaselineWith(ctx, run, migrations, migrations[1])
+			if want := []pgx.Identifier{{"public", "restamped_t"}, {"public", "stamped_t"}}; err != nil || !slices.EqualFunc(rewritten, want, slices.Equal) {
+				t.Fatalf("the baseline's transaction rewrote %v, %v; want %v", rewritten, err, want)
+			}
+			built := startBuildBehindSnapshot(t, store, row.application, "stamped_t_job", "stamped_t (id)")
+			run.Timeout = 200 * time.Millisecond
+			run.RetryBudget = 6 * time.Second
+			bounded, cancel := context.WithTimeout(ctx, 30*time.Second)
+			defer cancel()
+			started := time.Now()
+			err = store.vacuumRewritten(bounded, run, migrations[1], rewritten)
+			checkGaveWay(t, row, "the vacuum", err, time.Since(started), built)
+		})
+	}
+}
+
+func TestTheRunnerVacuumsTheTablesItsBaselineRewrote(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	set, migrations := stampedBaseline(t)
 	for name, tc := range map[string]struct {
 		run         func(t *testing.T, store *Store)
 		vacuumed    bool
@@ -660,13 +708,13 @@ func TestTheRunnerVacuumsTheTablesItsBaselineRewrote(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			want := slices.Repeat([]int{tc.dead}, len(tables))
+			want := slices.Repeat([]int{tc.dead}, len(stampedBaselineTables))
 			var found [][]int
 			for range tc.tries {
 				store := openEmptyTestStore(t)
 				tc.run(t, store)
-				dead := make([]int, 0, len(tables))
-				for _, table := range tables {
+				dead := make([]int, 0, len(stampedBaselineTables))
+				for _, table := range stampedBaselineTables {
 					var vacuumed, analyzed bool
 					if err := store.Pool.QueryRow(ctx, "select last_vacuum is not null, last_analyze is not null from pg_stat_user_tables where relid = $1::regclass", table).Scan(&vacuumed, &analyzed); err != nil {
 						t.Fatal(err)
@@ -681,7 +729,7 @@ func TestTheRunnerVacuumsTheTablesItsBaselineRewrote(t *testing.T) {
 				}
 				found = append(found, dead)
 			}
-			t.Errorf("after %s, a vacuum of each of %v finds %v dead rows in %d tries, want %v in one of them", name, tables, found, tc.tries, want)
+			t.Errorf("after %s, a vacuum of each of %v finds %v dead rows in %d tries, want %v in one of them", name, stampedBaselineTables, found, tc.tries, want)
 		})
 	}
 }
