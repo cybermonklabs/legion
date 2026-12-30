@@ -234,13 +234,19 @@ test("the rows and the six Type views are the page's own, the mention and the cl
     await expect(rowOf(page, seeded.bobs)).toHaveCount(0);
     await expect(rowOf(page, seeded.carols)).toHaveCount(0);
 
+    const threads = [
+      replyRowId(seeded.closedThread),
+      replyRowId(seeded.mention),
+      agentRowId(seeded.agent),
+    ];
+    const notThreads = [seeded.question, replyRowId(seeded.answeredThread)];
     const views: readonly [string, readonly string[], readonly string[]][] = [
       ["question", [seeded.question, replyRowId(seeded.answeredThread)], [seeded.decision]],
       ["decision", [seeded.decision], [seeded.question]],
       ["approval", [seeded.approval], [seeded.question]],
-      ["comment", [replyRowId(seeded.closedThread), replyRowId(seeded.mention)], [seeded.question]],
-      ["message", [], [seeded.question, replyRowId(seeded.closedThread)]],
-      ["agent", [agentRowId(seeded.agent)], [seeded.question]],
+      ["comment", threads, notThreads],
+      ["message", threads, notThreads],
+      ["agent", threads, notThreads],
     ];
     for (const [type, listed, unlisted] of views) {
       await page.goto(`/?type=${type}`);
