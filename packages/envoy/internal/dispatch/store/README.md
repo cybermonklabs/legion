@@ -930,7 +930,10 @@ The repair deletes only copies whose own id belongs to the owner that is queued,
 Every writer of `meaning_vectors` gives a copy the id of its source, so an entry still reaches all copies of its owner.
 The function `meaning_vectors_repair_owner` stays for the servers of the previous release.
 The owner repair relies on the convention that only these logins write owners and vectors, so an operator's manual write of an owner or a vector under another login is not waited for.
-With a second such login the tables' owner needs `pg_read_all_stats`: without it PostgreSQL hides the start of the other login's transaction, and a claim that meets a hidden start takes nothing and ends the pass with an error.
+With a second such login the tables' owner needs `pg_read_all_stats`: without it PostgreSQL hides the start of the other login's transaction, and a claim that finds the start of the same transaction hidden twice takes nothing and ends the pass with an error.
+A transaction that is just beginning shows its lock before its start, so a claim that meets a hidden start looks again after 20 ms.
+It compares the transactions (`virtualxid`) and not the sessions, because one session can begin several short transactions in that time.
+It keeps the bound of the first look, because a transaction that only the second look finds hidden took its snapshot after the first.
 
 To run the first fill:
 

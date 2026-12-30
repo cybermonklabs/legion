@@ -143,7 +143,7 @@ func (repairs meaningVectorOwnerRepairs) takeTurn(ctx context.Context, repair *m
 		case done || !repairs.clock.Now().Before(until):
 			return done, nil
 		case busy:
-			if err := repairs.clock.Sleep(ctx, 20*time.Millisecond); err != nil {
+			if err := repairs.clock.Sleep(ctx, meaningVectorOwnerRepairPause); err != nil {
 				return false, err
 			}
 		}
@@ -160,6 +160,7 @@ const (
 	meaningVectorRepairsLookedAt  = 1000
 	meaningVectorOwnerStaleBatch  = 500
 	meaningVectorOwnerComparePage = 100
+	meaningVectorOwnerRepairPause = 20 * time.Millisecond
 )
 
 const meaningVectorCopyOfOwner = `v.kind = $1 and v.owner_id = case when $1 in ('issue', 'document_block') then $2 else split_part($2, '/', 2) end
@@ -330,6 +331,19 @@ func (repair *meaningVectorOwnerRepair) write(ctx context.Context, tx pgx.Tx, id
 	return err
 }
 
+const meaningVectorOpenWritersQuery = `with in_transaction as materialized (
+		select pid, virtualxid as name from pg_locks where locktype = 'virtualxid' and mode = 'ExclusiveLock' and granted
+	)
+	select min(a.xact_start), least(min(a.xact_start), statement_timestamp(), $1::timestamptz),
+	       array_agg(x.name) filter (where a.xact_start is null and x.name is not null and ($2::text[] is null or x.name = any($2))),
+	       (array_agg(a.pid order by a.xact_start, a.pid) filter (where a.xact_start is not null))[1]
+	from pg_stat_activity a left join in_transaction x on x.pid = a.pid
+	where a.datid = (select oid from pg_database where datname = current_database()) and a.pid <> pg_backend_pid()
+	  and a.state is distinct from 'idle'
+	  and (a.usesysid = (select oid from pg_roles where rolname = session_user)
+	       or pg_has_role(a.usesysid, (select relowner from pg_class where oid = 'public.meaning_vectors'::regclass), 'USAGE, SET')
+	          and not (select rolsuper from pg_roles where oid = a.usesysid))`
+
 func (repairs meaningVectorOwnerRepairs) claim(ctx context.Context, leftOut []*meaningVectorOwnerRepair, until time.Time) (next *meaningVectorOwnerRepair, busy []*meaningVectorOwnerRepair, err error) {
 	kinds, owners := make([]string, len(leftOut)), make([]string, len(leftOut))
 	for i, repair := range leftOut {
@@ -343,29 +357,26 @@ func (repairs meaningVectorOwnerRepairs) claim(ctx context.Context, leftOut []*m
 		if !tracking {
 			return ErrMeaningVectorOwnerRepairStatisticsUnavailable
 		}
-		if _, err := tx.Exec(ctx, `select pg_stat_clear_snapshot()`); err != nil {
-			return fmt.Errorf("clear transaction statistics snapshot: %w", err)
-		}
 		var oldest *time.Time
-		var horizon time.Time
+		var horizon *time.Time
 		var oldestPID *int32
-		var unknown bool
-		if err := tx.QueryRow(ctx, `with in_transaction as materialized (
-			select distinct pid from pg_locks where locktype = 'virtualxid'
-		)
-		select min(a.xact_start), least(min(a.xact_start), statement_timestamp()),
-		       coalesce(bool_or(a.xact_start is null and x.pid is not null), false),
-		       (array_agg(a.pid order by a.xact_start, a.pid) filter (where a.xact_start is not null))[1]
-		from pg_stat_activity a left join in_transaction x on x.pid = a.pid
-		where a.datid = (select oid from pg_database where datname = current_database()) and a.pid <> pg_backend_pid()
-		  and a.state is distinct from 'idle'
-		  and (a.usesysid = (select oid from pg_roles where rolname = session_user)
-		       or pg_has_role(a.usesysid, (select relowner from pg_class where oid = 'public.meaning_vectors'::regclass), 'USAGE, SET')
-		          and not (select rolsuper from pg_roles where oid = a.usesysid))`).Scan(&oldest, &horizon, &unknown, &oldestPID); err != nil {
-			return fmt.Errorf("read open transactions: %w", err)
-		}
-		if unknown {
-			return ErrMeaningVectorOwnerRepairStatisticsUnavailable
+		var hidden []string
+		for look := 1; ; look++ {
+			if _, err := tx.Exec(ctx, `select pg_stat_clear_snapshot()`); err != nil {
+				return fmt.Errorf("clear transaction statistics snapshot: %w", err)
+			}
+			if err := tx.QueryRow(ctx, meaningVectorOpenWritersQuery, horizon, hidden).Scan(&oldest, &horizon, &hidden, &oldestPID); err != nil {
+				return fmt.Errorf("read open transactions: %w", err)
+			}
+			if len(hidden) == 0 {
+				break
+			}
+			if look == 2 {
+				return ErrMeaningVectorOwnerRepairStatisticsUnavailable
+			}
+			if err := repairs.clock.Sleep(ctx, meaningVectorOwnerRepairPause); err != nil {
+				return err
+			}
 		}
 		var preparedGID *string
 		if err := tx.QueryRow(ctx, `select (select gid from pg_prepared_xacts where database = current_database() order by prepared, gid limit 1)`).Scan(&preparedGID); err != nil {
