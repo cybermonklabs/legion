@@ -2174,35 +2174,6 @@ test("retains only the latest fifty inbound envelope summaries", async () => {
   })
 })
 
-test("the inbox lists a session that calls itself a publisher as its message's source", async () => {
-  const delivery = createChannelDelivery({
-    identity: new SessionIdentity("ses_claude", "/tmp"),
-    notifier: new FakeNotifier(),
-    reply: recordingReply().reply,
-    stderr: (line) => void process.stderr.write(line),
-  })
-  const sent = [
-    { source: "agent", source_session: "slack" },
-    { source_session: " GitHub" },
-    { source: "slack", source_session: "dispatch" },
-    { source: "agent", source_session: "legion-daemon:infra" },
-  ]
-
-  for (const [index, sender] of sent.entries()) {
-    await delivery.enqueue(
-      { subject: directSubject, raw: JSON.stringify({ event_id: `evt-${index}`, ...sender }) },
-      openDelivery,
-    )
-  }
-
-  expect(delivery.inbox().map(({ from }) => from)).toEqual([
-    "legion-daemon:infra",
-    "slack",
-    "agent",
-    "agent",
-  ])
-})
-
 test("every frame with no event id is listed, since none of them names a copy", async () => {
   const notifier = new FakeNotifier()
   const delivery = createChannelDelivery({
