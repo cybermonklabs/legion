@@ -1,8 +1,10 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -14,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 const originalPullBaseCommit = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -793,4 +796,44 @@ func TestTaskPlanBindsAPullRequestOnlyWithGitHubsIDs(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAPlanThatBindsAPullRequestHoldsNoIssueWhileItWaitsForTheRepository(t *testing.T) {
+	t.Parallel()
+	rig := newTaskWorkflowRig(t)
+	const repo = "acme/widgets"
+	rig.serveRepositoryRead(repo)
+	setDefaultRepository(t, rig.handler, legionProjectOf(rig.issue.Key), repo)
+	serveOriginalPull(t, rig, http.StatusOK, repo)
+
+	branchWriter, err := rig.database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	testcleanup.Add(t, func() { _ = branchWriter.Rollback(context.Background()) })
+	if _, err := branchWriter.Exec(t.Context(), `
+		select pg_advisory_xact_lock(hashtextextended('dispatch.repository-default-branch:' || lower($1), 0))`, repo); err != nil {
+		t.Fatalf("hold the repository as the write of its default branch does: %v", err)
+	}
+	answers := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		answers <- rig.call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.daemon, map[string]any{
+			"source": "default", "generation": 1,
+			"tasks": []map[string]any{{"id": "check", "role": "reviewer", "pull_request": 73}},
+		})
+	}()
+	awaitWaitersBehind(t, branchWriter, 1, "the plan's write to wait for the repository", "the default branch's write", func() {
+		select {
+		case answer := <-answers:
+			t.Fatalf("the plan's write did not wait for the repository: %d %s", answer.Code, answer.Body)
+		default:
+		}
+	})
+	if err := store.LockOwner(t.Context(), branchWriter, store.IssueOwner(rig.issue.Key)); err != nil {
+		t.Fatalf("take the plan's issue in the default branch's write, while the plan's write waits: %v", err)
+	}
+	if err := branchWriter.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	wantStatus(t, "save the plan once the default branch is written", awaitResponse(t, answers), http.StatusOK)
 }

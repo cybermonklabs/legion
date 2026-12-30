@@ -140,7 +140,11 @@ func RecordProjectRepository(ctx context.Context, pool *store.Pool, broker *even
 
 const repositoryBranchLockKey = `hashtextextended('dispatch.repository-default-branch:' || lower(repo), 0)`
 
-func lockRepositoryHeadWrites(ctx context.Context, tx pgx.Tx, repositories []string) error {
+// LockRepositoryHeadWrites takes, in tx, the lock of each of repositories that a write of a pull
+// request's head shares and the write of the repository's default branch holds alone, to tx's end.
+// The default branch's write then takes owner locks, so a transaction that writes a head and holds
+// owner locks takes this lock before them, and before LockPullRequestHead's.
+func LockRepositoryHeadWrites(ctx context.Context, tx pgx.Tx, repositories []string) error {
 	return store.ExecLockWait(ctx, tx, `
 		select pg_advisory_xact_lock_shared(`+repositoryBranchLockKey+`)
 		from (select distinct lower(repo) as repo from unnest($1::text[]) named(repo) order by 1) locked`, repositories)

@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A plan that binds a pull request can be saved while Dispatch records the default branch of that
+  pull request's repository. Before, each of the two could wait for the other. Postgres then ended
+  one of them, and the person or the daemon that saved the plan got a `500`.
+time: 2026-12-29T06:00:00Z
+custom:
+    Issue: INFRA-7304
