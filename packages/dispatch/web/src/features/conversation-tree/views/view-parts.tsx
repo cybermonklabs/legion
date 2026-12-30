@@ -32,10 +32,8 @@ export function useView(): ViewHands {
 const PAIR_BASE =
   "grid min-w-0 gap-y-2 border-t border-page-line py-4 first:border-t-0 @min-[960px]/view:gap-x-8";
 
-/** One entry of a view: at a wide view its two parts stand side by side, the first narrower; else the second stands under the first, one bullet step in. */
 export const PAIR = `${PAIR_BASE} @min-[960px]/view:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]`;
 
-/** As PAIR, with the first part wider. */
 export const PAIR_WIDE_FIRST = `${PAIR_BASE} @min-[960px]/view:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]`;
 
 export const PAIR_SECOND = "flex min-w-0 flex-col gap-3 pl-6 @min-[960px]/view:pl-0";
@@ -130,7 +128,6 @@ function BulletMark({
   );
 }
 
-/** A node drawn as in the outline: its bullet, which opens its place in the conversation, and its parts beside it. */
 export function Item({
   row,
   children,
@@ -158,16 +155,13 @@ export function Item({
   );
 }
 
-/** Body words, or a source's: small under what it caused, body size where it stands beside it. */
 const WORD_SIZE = {
   body: "text-sm leading-prose",
   source: "text-xs @min-[960px]/view:text-sm @min-[960px]/view:leading-prose",
 } as const;
 
-/** The words of a node that no longer stands, rejected, withdrawn, overtaken, gone or deleted, struck through as the outline strikes them. */
 export const STRUCK = "text-page-quiet line-through decoration-page-quiet";
 
-/** A node's words whole, drawn as the outline draws them, struck through where the node no longer stands. */
 export function Words({
   row,
   tone,
@@ -198,7 +192,6 @@ function Who({ actor }: { readonly actor: Actor }): ReactNode {
   );
 }
 
-/** Who wrote a node and when, as the link to its place. */
 export function Byline({ row }: { readonly row: TreeRow }): ReactNode {
   if (row.by === undefined && row.at === null) return null;
   return (
@@ -212,7 +205,6 @@ export function Byline({ row }: { readonly row: TreeRow }): ReactNode {
   );
 }
 
-/** The quiet word on a proposal that waits, inside a line of facts. */
 export function WaitMark({ row }: { readonly row: TreeRow }): ReactNode {
   const { maySettle } = useView();
   if (row.state !== "proposed") return null;
@@ -223,7 +215,6 @@ export function WaitMark({ row }: { readonly row: TreeRow }): ReactNode {
   );
 }
 
-/** The quiet word on a proposal that waits, as its own line under the words. */
 export function WaitLine({ row }: { readonly row: TreeRow }): ReactNode {
   if (row.state !== "proposed") return null;
   return (
@@ -233,7 +224,6 @@ export function WaitLine({ row }: { readonly row: TreeRow }): ReactNode {
   );
 }
 
-/** A person's words, or an answer's choice and words, with the person's line beside them as in the outline. Quiet words stand beside what they caused. */
 export function SaidWords({
   row,
   quiet = false,

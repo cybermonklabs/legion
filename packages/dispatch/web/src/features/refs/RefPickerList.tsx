@@ -280,8 +280,6 @@ function sameRowsThrough(
   return true;
 }
 
-/** Scrolls the list alone so the option shows in it: a list that stands over the page in the window
- *  never scrolls the page. */
 function showInList(option: HTMLElement): void {
   const list = option.closest<HTMLElement>('[role="listbox"]');
   if (list === null) return;
@@ -303,8 +301,6 @@ export function RefPickerList({
   id?: string;
   layoutAbove?: string;
   onTake: (insertion: RefPickerInsertion) => void;
-  /** The list stands over the page, placed in the window: the active option is shown by scrolling
-   *  the list, never the page. */
   pageStill?: boolean;
   picker: RefPicker;
   words?: RefPickerWords;

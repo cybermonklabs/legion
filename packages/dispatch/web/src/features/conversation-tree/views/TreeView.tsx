@@ -14,9 +14,7 @@ export interface TreeViewProps {
   readonly view: TreeViewName;
   readonly tree: AssembledTree;
   readonly issueKey: string;
-  /** The reader may accept a proposal: a waiting one reads "waits for you", else "proposed". */
   readonly maySettle: boolean;
-  /** Moves to a row's place in the conversation; the id is a key of tree.rows. */
   readonly onOpen: (rowId: string) => void;
   readonly hrefOf?: (rowId: string) => string;
 }
@@ -27,7 +25,6 @@ const VIEWS: Record<TreeViewName, () => ReactNode> = {
   verification: VerificationView,
 };
 
-/** The Spec, Verification and Decisions of a conversation tree: queries on the tree, each laid out for what it shows. */
 export function TreeView({
   view,
   tree,

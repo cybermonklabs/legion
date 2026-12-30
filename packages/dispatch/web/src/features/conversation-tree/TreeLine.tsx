@@ -25,7 +25,6 @@ const LINE_DOORS: readonly RefPickerDoor[] = ["all", "parties"];
 
 const LINE_LOOK = `block w-full resize-none border-0 ${bgTransparent} p-0 text-page-ink outline-none placeholder:text-page-quiet`;
 
-/** True where the caret stands at the end of the words, so a press of ArrowDown leaves them. */
 function endOf(event: KeyboardEvent<HTMLTextAreaElement>): boolean {
   const box = event.currentTarget;
   return box.selectionStart === box.value.length && box.selectionEnd === box.value.length;
@@ -63,7 +62,6 @@ export interface TreeLineProps {
   readonly kinds: readonly LineKind[];
   readonly issueKey: string;
   readonly hands: LineHands;
-  /** The tree's own requirements and checks, which [[ offers beside what search finds. */
   readonly pickRows: readonly RefPickerRow[];
 }
 
@@ -84,7 +82,6 @@ function TreeLineView({
 }: TreeLineProps): ReactNode {
   const field = useRef<MentionFieldHandle | null>(null);
   const negative = useRef<HTMLTextAreaElement | null>(null);
-  /** A check holds two fields, so the line is left only once the focus stands outside both. */
   const going = useRef<number | undefined>(undefined);
   const leaveSoon = (): void => {
     window.clearTimeout(going.current);
@@ -92,8 +89,6 @@ function TreeLineView({
   };
   const stay = (): void => window.clearTimeout(going.current);
   useLayoutEffect(() => () => window.clearTimeout(going.current), []);
-  /** The Fails when field grows with its words, as the words field does. A browser that cannot
-      size a field to its content is given the height its words take. */
   const checkOpen = live && line.kind === "check";
   useLayoutEffect(() => {
     const box = negative.current;
@@ -111,7 +106,6 @@ function TreeLineView({
     box.setSelectionRange(box.value.length, box.value.length);
     box.scrollIntoView({ block: "nearest" });
   }, [live]);
-  /** A line already saved holds a comment on the server, so no kind is offered for it. */
   const typed = live && line.stored === undefined ? kindsTyped(line.text, kinds) : [];
   return (
     <div
@@ -145,9 +139,6 @@ function TreeLineView({
       <div
         // biome-ignore lint/plugin/literal-style: a field under 16 px makes a phone zoom the page when it takes the focus, so every field is 16 px below 80rem (styles.css), and the words of a row are drawn at that size there too
         className={`col-start-3 row-start-1 flex min-w-0 flex-wrap text-sm leading-prose max-xl:text-base max-xl:leading-6 ${live || line.kind === "post" ? "border-l-2 border-page-person pl-2.5" : ""}`}
-        /* The same column as a saved row's words, and marked as such: on a touch screen the words
-           of a row stand 8 px further in, and the line a writer types in must stand there too, so
-           nothing moves when the line saves itself and the row takes its place. */
         data-tree-words=""
       >
         {live ? (
@@ -165,8 +156,6 @@ function TreeLineView({
             onFocus={stay}
             onKeyDown={(event) => {
               const down = event.key === "ArrowDown";
-              /** A check is not written until it says how its run is shown able to fail, so at the
-                  end of its words Enter goes on to that field, where Enter ends the check. */
               const on = event.key === "Enter" && !event.shiftKey && line.text.trim() !== "";
               if (line.kind === "check" && (down || on) && endOf(event)) {
                 event.preventDefault();
@@ -216,7 +205,6 @@ function TreeLineView({
                 field.current?.textarea()?.focus();
                 return;
               }
-              /** Shift+Enter writes a new line in the field; Enter alone ends the check. */
               if (event.key === "Enter" && event.shiftKey) return;
               if (event.key !== "Enter" && event.key !== "Escape") return;
               event.preventDefault();

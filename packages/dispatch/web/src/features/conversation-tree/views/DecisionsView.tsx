@@ -14,7 +14,6 @@ import {
 } from "./view-parts";
 import { VIEW_WORDS } from "./view-words";
 
-/** A requirement the decision led to, quiet beside the decision. */
 function LedTo({ id }: { readonly id: string }): ReactNode {
   const { tree } = useView();
   const row = tree.rows.get(id);

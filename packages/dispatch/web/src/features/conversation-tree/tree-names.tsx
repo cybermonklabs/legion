@@ -13,7 +13,6 @@ function titleOf(actor: Actor | null | undefined): readonly [string, string] | u
   return actor == null || title === undefined || title === "" ? undefined : [actor.id, title];
 }
 
-/** The titles of the issue's sessions as its reads carry them: the asks the Inbox draws, and each node of the tree. */
 export function useTreeTitles(
   issueKey: string,
   nodes: readonly ConversationNode[]
@@ -51,7 +50,6 @@ export function TreeTitlesProvider({
   return <TreeTitles.Provider value={titles}>{children}</TreeTitles.Provider>;
 }
 
-/** A node's author or actor, named as the Inbox names them, with a session's title from the issue's reads where its own actor carries none. */
 export function NodeActor({
   actor,
   className,

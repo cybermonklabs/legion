@@ -26,8 +26,6 @@ function rowOf(page: Page, id: string): Locator {
   return page.getByTestId("tree-tab").locator(`[data-tree-row="${id}"]`);
 }
 
-/** The Contents list: the column beside the outline from 600 px, the block above it below that,
-    opened first. */
 async function contentsOf(page: Page, width: number): Promise<Locator> {
   const tab = page.getByTestId("tree-tab");
   if (width >= 600) return tab.locator("aside").getByRole("navigation", { name: "Contents" });

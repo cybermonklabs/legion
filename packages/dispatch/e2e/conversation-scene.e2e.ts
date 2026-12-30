@@ -147,8 +147,7 @@ async function storedNode(
   return found;
 }
 
-// SLOW(>=2s): one page load plays the whole scene: a post saved on leaving its row, two
-// questions, an answer, three proposals and their verdicts, a reason and a new branch.
+// SLOW(>=2s): one page load plays the whole scene, from the first post to a new branch.
 test("tree-scene: a person and a session write a spec in the Conversation outline, with no reload", async ({
   page,
 }) => {
@@ -337,7 +336,6 @@ test("tree-scene: a person and a session write a spec in the Conversation outlin
     await postRow.getByText(WORDS.thoughts).click();
     await page.keyboard.press("Enter");
     await expect(liveField(page)).toBeFocused();
-    // Enter opens the new row beside the post; Tab takes it one level down, under the post.
     await page.keyboard.press("Tab");
     await page.keyboard.type(WORDS.branch);
     await page.keyboard.press("Escape");

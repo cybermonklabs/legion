@@ -77,7 +77,6 @@ export const TREE_WORDS = {
   by: "by",
   treeLabel: "Conversation tree",
   unanswered: "unanswered",
-  /** An open question the person asked back on: it waits on the agent, not on the reader. */
   askedBack: "asked back",
   waits: "waits for you",
   writeLabel: {
@@ -90,8 +89,6 @@ export const TREE_WORDS = {
   },
 } as const;
 
-/** The word for a row's state. A requirement or a check that is gone was rejected; any other row
-    that is gone was deleted. */
 export function stateWord(kind: RowKind, state: NodeState): string {
   return state === "gone" && isProposalKind(kind) ? TREE_WORDS.rejected : TREE_WORDS.states[state];
 }

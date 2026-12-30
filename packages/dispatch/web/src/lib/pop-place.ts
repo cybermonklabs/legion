@@ -1,6 +1,3 @@
-/** Where a popup drawn in the page itself stands, as the prototype's placePop puts it: under its
- *  anchor, or above it when it would pass the window's foot, and always inside the window. The place
- *  is in the page's own coordinates, for a box with `position: absolute` in the document's body. */
 export function popPlace(
   at: DOMRect,
   box: HTMLElement

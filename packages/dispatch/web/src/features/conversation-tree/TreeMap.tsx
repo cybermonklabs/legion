@@ -19,8 +19,6 @@ function dotColour(kind: RowKind, person: boolean): string {
   }
 }
 
-/** The steps an entry stands in: one for each entry above it, four at most, so a deep chain of
-    questions keeps its words readable in the list's narrowest column, 240 pixels. */
 function stepsOf(entry: MapEntry): number {
   return Math.min(entry.depth, 4);
 }

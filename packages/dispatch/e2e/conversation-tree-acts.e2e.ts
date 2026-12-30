@@ -662,8 +662,6 @@ test("tree-menu-whole: a row's open menu is drawn whole over the rows below it, 
   await expect(rowOf(page, nodeRow(proposal.address))).toBeVisible();
   const row = rowOf(page, `comment/${post}`);
   await row.locator("[data-tree-bullet]").click();
-  /** The menu is drawn in the page itself, not inside the row, so that nothing around the row
-      can cut it off. */
   const menu = page.locator("[data-tree-menu]");
   await expect(menu).toBeVisible();
   const items = menu.getByRole("menuitem");
@@ -684,7 +682,6 @@ test("tree-menu-whole: a row's open menu is drawn whole over the rows below it, 
 
 const MANY = ["Waiting on me first", "Waiting on the reader", "Waiting on the build"] as const;
 
-/** Every word the line draws, and whether any of them is drawn in two pieces on two lines. */
 async function brokenWords(line: Locator): Promise<readonly string[]> {
   return line.evaluate((element) => {
     const walk = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
@@ -752,8 +749,6 @@ test("tree-answer-words: no word of an answer that chose three options and wrote
     await expect(line).toContainText("Waiting on me first");
     expect(await brokenWords(line), `${width} px: words drawn in two pieces`).toEqual([]);
   }
-  /** The strip beside the chosen options is narrow at some widths and wide at others: no width
-      between a phone's and a wide window's draws a word of the note in two pieces. */
   const answer = rowOf(page, `ask/${id}/answer`).locator("[data-tree-answer-line]");
   const broken: string[] = [];
   for (let width = 380; width <= 1440; width += 6) {

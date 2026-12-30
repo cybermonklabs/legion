@@ -85,7 +85,6 @@ import { type EditSession, type NodePlace, useNodeActs } from "./useNodeActs";
 import { useTreeKeys } from "./useTreeKeys";
 import { useTreeLines } from "./useTreeLines";
 
-/** The address of a row of this tree, which stands in no page of its own. */
 const NODE_LINK = /^dispatch:\/\/(requirement|check)\/([^/?#\s]+)$/u;
 
 const TAP_TWICE = "(max-width: 79.99rem)";
@@ -136,7 +135,6 @@ export default function ConversationTreeTab({
   const lines = useTreeLines({ issueKey, onCreated, readAgain, treeNow });
   const { drop } = lines;
   const forget = useCallback((key: string) => drop([key]), [drop]);
-  /** The row Ctrl+Z brought back, selected once it is drawn again. */
   const [cameBack, setCameBack] = useState<string | null>(null);
   const acts = useNodeActs({
     forget,
@@ -195,8 +193,6 @@ export default function ConversationTreeTab({
   const here =
     liveItem !== undefined ? (liveItem.parent ?? liveItem.id) : hereOf(tree, reader, maySettle);
 
-  /** The row keeper takes its anchor again after the tree's own scroll to a row, so a size change
-      that comes before that scroll's event keeps the row it scrolled to. */
   const afterOwnScroll = useRef<() => void>(() => {});
   const focusRow = useCallback((id: string, scroll: boolean) => {
     const element = document.getElementById(rowDomId(id));
@@ -215,8 +211,6 @@ export default function ConversationTreeTab({
     [focusRow]
   );
 
-  /** Zoom to one row, or back to the whole tree. The zoom is this page's, as the issue outline's
-      is: a reload or Back shows the whole tree again. */
   const zoomTo = useCallback((id: string | null) => {
     setZoom(id);
     if (id === null) return;
@@ -339,7 +333,6 @@ export default function ConversationTreeTab({
     requestAnimationFrame(() => focusRow(target, true));
   }, [focusRow, target, tree.rows, visible]);
 
-  /** An answer row the reader may change, where the Inbox offers Change answer for it. */
   const changesAnswer = useCallback(
     (row: TreeRow): boolean => {
       if (row.kind !== "answer" || !mayWrite || isRemoved(row.state)) return false;
@@ -362,7 +355,6 @@ export default function ConversationTreeTab({
   }, [answering, changesAnswer, focusRow, tree.rows]);
 
   const anchor = useRef<{ id: string; top: number } | undefined>(undefined);
-  /** The keeper's own last scroll: the box it scrolled and where that box then stood. */
   const ownScroll = useRef<{ box: HTMLElement; top: number } | undefined>(undefined);
   const room = useRef<HTMLDivElement>(null);
   const anchorState = useRef({ itemOf, lineOf, list, selected, visible });
@@ -415,9 +407,6 @@ export default function ConversationTreeTab({
         focus !== null && drawn.contains(focus)
           ? focus.closest(`[${ROW_ATTRIBUTE}]`)?.getAttribute(ROW_ATTRIBUTE)
           : undefined;
-      /** An empty row the writer has only opened holds nothing to keep still, so what arrives
-          above it leaves the rows above where they are and moves the empty row down. A row with
-          words in it keeps its place, and the caret with it. */
       const holds = (id: string): boolean => (written.get(id)?.text ?? "x").trim() !== "";
       const id =
         inView(focusedRow) && holds(focusedRow)
@@ -444,11 +433,6 @@ export default function ConversationTreeTab({
       hold();
       record();
     });
-    /** The event of the keeper's own scroll can come after a later draw in the same frame grew a
-        row above the reader. Taking the place again then would take that growth as the reader's
-        own, and the resize would see nothing to give back; so the keeper's own scroll keeps the
-        place it took when it scrolled, and the resize gives the growth back. Any other scroll, the
-        reader's or another part of the page keeping its own place, takes the place again. */
     const scrolled = (event: Event) => {
       const own = ownScroll.current;
       ownScroll.current = undefined;
@@ -473,9 +457,6 @@ export default function ConversationTreeTab({
     [acts]
   );
 
-  /** Whose words a press on Edit, or e, opens in place: a proposal, the reader's own post or
-      question, which Dispatch rewords while the question is still open, and the reader's own
-      answer, which opens the Inbox's Change answer form in its row. */
   const mayEdit = useCallback(
     (row: TreeRow): boolean => {
       if (!mayWrite || isRemoved(row.state)) return false;
@@ -541,9 +522,6 @@ export default function ConversationTreeTab({
     [lineOf, tree.rows]
   );
 
-  /** Where Indent or Outdent would put a row, and where it stands now, or the words that say why
-   *  it cannot go there. The server moves a requirement, a check, and a person's own post or
-   *  question; an answer is a drawing of its question and stays with it. */
   const movePlaces = useCallback(
     (row: TreeRow, way: "indent" | "outdent"): MovePlaces | string => {
       const kind = row.kind;
@@ -556,16 +534,10 @@ export default function ConversationTreeTab({
         return TREE_WORDS.reports.notYours;
       }
       if (!writes && !wroteBy(row, reader)) return TREE_WORDS.reports.notYours;
-      /** An answer is a drawing of its question, not a node of its own, so a row drawn under an
-          answer stands under the question, and the way out leads to the question's parent. */
       const nodeAbove = (id: string | null): string | null => {
         const found = id === null ? null : tree.rows.get(id);
         return found?.kind === "answer" ? found.parent : id;
       };
-      /** The server takes a post under the issue, an ask, a comment, a requirement or a check,
-          answered or not, where it is a place and not a reply; under a message, a constraint or a
-          deleted comment it takes none. Whether the post is itself a reply the server says, and
-          the page shows its words. */
       const takes = (parent: TreeRow | undefined): boolean => {
         if (kind !== "post") return kindsUnder(parent).includes(kind);
         if (parent === undefined) return true;
@@ -623,7 +595,6 @@ export default function ConversationTreeTab({
     [issueKey, mayWrite, reader, tree]
   );
 
-  /** Where the row stands now: under this node, after the row above it. */
   const standingPlace = useCallback(
     (row: TreeRow): { readonly under: string; readonly after?: string } | undefined => {
       const siblings =
@@ -632,8 +603,6 @@ export default function ConversationTreeTab({
       const above = at > 0 ? siblings[at - 1] : undefined;
       const under = underAddress(issueKey, row.parent, tree);
       if (under === undefined) return undefined;
-      /** The first place is the parent's own address: a write with no after stands after every
-          node already under the parent, so a row written again this way would land last. */
       const over =
         at === 0 ? under : above === undefined ? undefined : underAddress(issueKey, above, tree);
       return { under, ...(over === undefined ? {} : { after: over }) };
@@ -641,8 +610,6 @@ export default function ConversationTreeTab({
     [issueKey, tree]
   );
 
-  /** Whose row a press on Delete takes away: the reader's own, with nothing under it, and a
-      question only while it is open, since Dispatch takes a question back by retracting it. */
   const mayDelete = useCallback(
     (row: TreeRow): boolean => {
       if (!mayWrite || isRemoved(row.state) || row.children.length > 0) return false;
@@ -674,8 +641,6 @@ export default function ConversationTreeTab({
                 path: `/api/v1/asks/${node}/resolve`,
               }
             : undefined;
-      /** The server has no undelete for a post or a question, so Ctrl+Z writes it again with the
-          same words where it stood. */
       const again: WriteRequest | undefined =
         place === undefined || row.node.kind === "requirement" || row.node.kind === "check"
           ? undefined
@@ -711,12 +676,9 @@ export default function ConversationTreeTab({
     },
     [acts, movePlaces, select, treeNow]
   );
-  /** The line's keys are built once, so they reach this render's move through a ref. */
   const moveNow = useRef(moveRow);
   moveNow.current = moveRow;
 
-  /** The words of each row that stands in no page of its own, so a reference to one is drawn as
-      the row reads, not as its address. */
   const rowWords = useMemo<ReadonlyMap<string, string>>(() => {
     const words = new Map<string, string>();
     for (const id of tree.order) {
@@ -728,8 +690,6 @@ export default function ConversationTreeTab({
     return words;
   }, [tree]);
 
-  /** The tree's own requirements and checks, offered by [[ beside what search finds, so a writer
-      can point at a row of this outline. */
   const pickRows = useMemo<readonly RefPickerRow[]>(
     () =>
       tree.order.flatMap((id): RefPickerRow[] => {
@@ -762,8 +722,6 @@ export default function ConversationTreeTab({
           return after;
         });
       }
-      /** A check stands before the words under its requirement, so a row opened there opens after
-          the checks: it is drawn where the store will keep it, and nothing moves when it saves. */
       const children = at === null ? [] : (tree.rows.get(at)?.children ?? []);
       const checks = children.filter((id) => tree.rows.get(id)?.kind === "check");
       const key = lines.open({ after: checks.at(-1) ?? null, parent: at });
@@ -773,8 +731,6 @@ export default function ConversationTreeTab({
     [kindsAt, lines, mayWrite, placeFor, tree.rows]
   );
 
-  /** A plain post is answered at its own level: the new row stands right after the post and what
-      stands under it, and holds which post it responds to. */
   const besidePost = useCallback(
     (row: TreeRow): boolean =>
       mayWrite &&
@@ -824,7 +780,6 @@ export default function ConversationTreeTab({
 
   const hands = useMemo<RowHands>(
     () => ({
-      /** Words selected in a row are answered under that row, with the quote above the answer. */
       quote: (id: string, blocks: readonly string[]) => {
         const row = treeNow.current.rows.get(id);
         if (row === undefined) return;
@@ -842,8 +797,6 @@ export default function ConversationTreeTab({
         if (act === "accept") acts.accept(row);
         else acts.reject(row);
       },
-      /* The words of an edit go to the server when the writer leaves the row, never after a pause:
-         half a requirement must not be stored or wake an agent (the plan, "Saving"). */
       draft: (id: string, text: string) => {
         setEditing({ draft: text, row: id });
       },
@@ -918,9 +871,6 @@ export default function ConversationTreeTab({
     };
     const parentOf = (id: string): string | null | undefined =>
       linesNow.current.itemOf.get(id)?.parent;
-    /** A kind the line's parent does not take, but a row above it does, moves the line out to
-        stand right after the row it stood under: a check written under a check stands after it,
-        under the same requirement. The words and the caret stay. */
     const pick = (key: string, kind: LineKind, rest: string) => {
       const { kindsAt: kinds, lines: held } = linesNow.current;
       const place = placeOfKind(key, kind, parentOf, kinds);
@@ -940,7 +890,6 @@ export default function ConversationTreeTab({
         const line = byKey.get(key);
         const item = items.get(key);
         if (line === undefined || item === undefined) return;
-        /** A saved line holds a comment, so Enter and Tab pick no kind for it. */
         const typed = line.stored === undefined ? kindsTyped(line.text, reachable(key)) : [];
         if ((event.key === "Enter" || event.key === "Tab") && typed[0] !== undefined) {
           event.preventDefault();
@@ -951,8 +900,6 @@ export default function ConversationTreeTab({
           event.preventDefault();
           if (line.text.trim() === "") return;
           held.leave(key);
-          /* Enter opens a plain row, whatever this row's kind: the next thought is not another
-             requirement unless the writer tags it (the prototype's newSiblingAfter). */
           const after = kinds(item.parent);
           const nextKind: LineKind = after.includes("post") ? "post" : (after[0] ?? "post");
           const next = held.open({ after: key, parent: item.parent }, nextKind);
@@ -961,8 +908,6 @@ export default function ConversationTreeTab({
         }
         if (event.key === "Tab") {
           event.preventDefault();
-          /** A line that saved itself stands in the tree as a node: it moves where its row moves,
-              through the server, and says why where it cannot. */
           if (line.stored !== undefined) {
             const saved = treeNow.current.rows.get(storedRowId(line.stored));
             if (saved !== undefined)
@@ -1025,8 +970,6 @@ export default function ConversationTreeTab({
       type: (key: string, text: string) => {
         const { lines: held } = linesNow.current;
         const tag = readKindTag(text, reachable(key));
-        // A row's words never start with a space: the tag a writer types takes the row's kind as
-        // soon as it reads, and the space the writer typed after it would stand before the words.
         if (tag !== undefined) pick(key, tag.kind, tag.rest);
         else held.type(key, text.replace(/^\s+/u, ""));
       },
@@ -1084,8 +1027,6 @@ export default function ConversationTreeTab({
   });
 
   const pressed = useRef<{ readonly selected: string | null; readonly touch: boolean }>(undefined);
-  /** The row the reader's own last press took. A press on it again writes under it; a row the page
-      chose for the reader is taken by the first press, even when the page gave it the focus. */
   const pressedRow = useRef<string | null>(null);
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
     pressed.current = {
@@ -1106,8 +1047,6 @@ export default function ConversationTreeTab({
       select(picked);
       return;
     }
-    /** A link to a row of this tree has no page of its own: the press goes to the row, which the
-        tree selects and brings to the middle, as the outline the person chose does. */
     const cited = target.closest<HTMLElement>("[data-dispatch-ref]");
     const address = cited?.getAttribute("data-dispatch-ref")?.match(NODE_LINK);
     if (address != null) {
@@ -1119,8 +1058,6 @@ export default function ConversationTreeTab({
       }
       return;
     }
-    /** The [[ picker stands inside the row being written: its own rows take the press, and the
-        tree neither selects a row nor leaves the line the writer is still writing. */
     if (target.closest('[role="option"], [role="listbox"]') !== null) return;
     const rowElement = target.closest<HTMLElement>(`[${ROW_ATTRIBUTE}]`);
     const id = rowElement?.getAttribute(ROW_ATTRIBUTE);
@@ -1145,9 +1082,6 @@ export default function ConversationTreeTab({
       enter();
       return;
     }
-    /** With a mouse, a second press on the words of a row the reader wrote puts the caret in
-        them; another author's proposal opens with its Edit button. A press that ends a selection
-        of words keeps the selection. */
     const row = tree.rows.get(id);
     const onWords = target.closest("[data-tree-words]") !== null;
     const selecting = window.getSelection()?.isCollapsed === false;
@@ -1167,9 +1101,6 @@ export default function ConversationTreeTab({
     if (next instanceof Node && !event.currentTarget.contains(next)) lastFocus.current = undefined;
   };
 
-  /** A press on a Contents entry opens its row, as `.` does, and brings the breadcrumb, with the row
-      under it, to the top of the window; below 600 px the Contents block above them goes out of
-      sight. The row keeper then holds that new place, not the one before the press. */
   const pick = (id: string) => {
     let parent = tree.rows.get(id)?.parent ?? null;
     if (parent !== null) {

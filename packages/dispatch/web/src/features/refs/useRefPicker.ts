@@ -60,7 +60,6 @@ const NO_ROWS: readonly RefPickerRow[] = [];
 export interface RefPickerOptions {
   readonly text: string;
   readonly caret: number;
-  /** Rows the page holds itself, which no search finds: the tree's own requirements and checks. */
   readonly extraRows?: readonly RefPickerRow[];
   readonly delivers?: boolean;
   readonly doors?: readonly RefPickerDoor[];
@@ -440,8 +439,6 @@ export function useRefPicker({
         ];
       });
     }
-    /** The rows the caller offers are the ones the writer is looking at: the tree's own
-        requirements and checks stand before what search finds, which ranks after them. */
     const beside = extraRows.filter(
       (row) => matchesQuery(row, query) && matchesPickerDoor(row.kind, door)
     );

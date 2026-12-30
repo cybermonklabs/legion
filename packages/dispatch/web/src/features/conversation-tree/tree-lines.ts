@@ -23,18 +23,12 @@ export interface Line {
   readonly after: string | null;
   readonly kind: LineKind;
   readonly text: string;
-  /** How a check could fail: the words the server keeps as the check's negative_control, which a
-   *  check run before a merge must carry. */
   readonly negative?: string;
   readonly create?: FrozenCreate;
   readonly stored?: StoredNode;
   readonly savedText?: string;
   readonly failed?: string;
-  /** True once the writer tried to save the line, or left it. A check says it needs its Fails when
-   *  only from then on, not while the writer is still writing it. */
   readonly tried?: boolean;
-  /** The post a line opened beside with Enter responds to. The line keeps it when Tab or Shift+Tab
-   *  moves it before it is saved. */
   readonly respondsTo?: string;
 }
 
@@ -82,9 +76,6 @@ export function kindsUnder(parent: TreeRow | undefined, parentLine?: Line): read
   }
 }
 
-/** The tag the writer typed: at the start of the row, or after any space, where the writer has just
- *  typed it (the prototype's kindToken, which reads the words before the caret). A tag deeper in
- *  words the writer has gone on past is plain text. */
 const KIND_TAGS = [
   /^#(question|requirement|check)(?:[ \t]+|$)/u,
   /\s#(question|requirement|check)[ \t]?$/u,
@@ -107,29 +98,18 @@ export function readKindTag(
   return undefined;
 }
 
-/** True where a check line does not yet say how its run is shown able to fail. The server refuses
- *  such a check, so nothing sends it: the words stay in the line until the writer fills the field.
- *  A line already stored is the server's, and this is not asked of it again. */
 export function needsFailsWhen(line: Line): boolean {
   return line.kind === "check" && line.stored === undefined && (line.negative ?? "").trim() === "";
 }
 
-/** True where the line says it needs its Fails when: the writer tried to save the check, or left
- *  it, with words and nothing in that field. */
 export function saysNeedsFailsWhen(line: Line): boolean {
   return line.tried === true && needsFailsWhen(line);
 }
 
-/** The server names the op a refusal came from, "op 1 (create): ", which the writer of one row has
- *  no use for: one row is one op. The words after it say what the row needs. */
 export function refusalWords(error: unknown, fallback: string): string {
   return apiErrorMessage(error, fallback).replace(/^op \d+ \([a-z]+\): /u, "");
 }
 
-/** True where the line holds nothing but a kind the writer is choosing: a # and the letters of a
- *  kind, with no words of its own. Such a line is not a thought, so no save stores it: a writer
- *  who reads the two choices for a moment would otherwise leave a post whose whole text is #,
- *  which wakes the people the issue reaches. */
 export function onlyAKind(text: string): boolean {
   return /^#[a-z]*$/u.test(text.trim());
 }
@@ -141,11 +121,6 @@ export function kindsTyped(text: string, allowed: readonly LineKind[]): readonly
   return allowed.filter((kind) => kind !== "post" && kind.startsWith(start));
 }
 
-/** Where a line tagged with a kind stands: "here" where its parent takes the kind; else right
- *  after the child it stood under, under the nearest row above that takes the kind (a check
- *  written under a check stands after that check, under the same requirement). Undefined where no
- *  row above takes the kind: the tag is then plain text. `parentOf` gives undefined for a row it
- *  does not draw, so a line never leaves the rows the tree draws. */
 export function placeOfKind(
   key: string,
   kind: LineKind,
@@ -166,7 +141,6 @@ export function placeOfKind(
   return undefined;
 }
 
-/** The kinds a tag gives a line: those its parent takes, and those a row above it takes. */
 export function kindsReachable(
   key: string,
   parentOf: (id: string) => string | null | undefined,
@@ -175,9 +149,6 @@ export function kindsReachable(
   return LINE_KINDS.filter((kind) => placeOfKind(key, kind, parentOf, kindsAt) !== undefined);
 }
 
-/** The lines, with one moved to stand right after `place.after` under `place.parent`. The tree
- *  draws the lines after one row in the order the list holds them, so the moved line goes before
- *  any line that already stood there, and those lines keep their places on the page. */
 export function placedFirst(
   lines: readonly Line[],
   key: string,
@@ -193,9 +164,6 @@ export function placedFirst(
   return [...rest.slice(0, at), moved, ...rest.slice(at)];
 }
 
-/** The lines with a new one added. A node written after another stands right after it, above any
- *  written there before, so the new line goes before the lines that already stood after the same
- *  row: it is drawn where the store will keep it. */
 export function withOpened(lines: readonly Line[], line: Line): readonly Line[] {
   const at = line.after === null ? -1 : lines.findIndex((each) => each.after === line.after);
   return at === -1 ? [...lines, line] : [...lines.slice(0, at), line, ...lines.slice(at)];
@@ -252,9 +220,6 @@ export function afterAddress(
   return underAddress(issueKey, after, tree);
 }
 
-/** The post a new row responds to, as the store takes it: a saved comment beside the row, with the
- *  same parent. After Tab the row stands under that post, after Shift+Tab a level above it, and
- *  its place alone says what it answers there. */
 export function respondsToAddress(
   issueKey: string,
   line: Line,
@@ -320,8 +285,6 @@ export function editRequest(stored: StoredNode, text: string): WriteRequest | un
   if (stored.kind === "comment") {
     return { body: { body: text.trim() }, method: "PATCH", path: `/api/v1/comments/${id}` };
   }
-  /** A question's words are reworded while it is open; a requirement or a check goes through
-   *  node-operations, which carries the revision the writer read. */
   if (stored.kind === "ask") {
     return { body: { question: text.trim() }, method: "PATCH", path: `/api/v2/asks/${id}` };
   }

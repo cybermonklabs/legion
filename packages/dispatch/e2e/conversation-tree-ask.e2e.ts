@@ -164,7 +164,6 @@ test("tree-ask-inbox: a digit picks an option, Ask back and Decline work, and ea
     .toContain("The architect decides this one.");
 });
 
-/** Each row drawn, in order: its id, top and height. */
 async function rowBoxes(page: Page): Promise<readonly (readonly [string, number, number])[]> {
   return page.evaluate(() =>
     [...document.querySelectorAll<HTMLElement>('[role="treeitem"]')].map((each) => {
@@ -174,8 +173,6 @@ async function rowBoxes(page: Page): Promise<readonly (readonly [string, number,
   );
 }
 
-/** Every row that stood before keeps its height and stands where it stood, but the rows after the
-    new one, which stand lower by just the room the new row takes. */
 async function movedOnlyByNewRow(
   page: Page,
   before: readonly (readonly [string, number, number])[],
@@ -233,7 +230,6 @@ for (const [width, height] of [
     await question.locator("[data-ask-answer]").fill(back);
     await page.waitForTimeout(300);
     const asked = await rowBoxes(page);
-    // With no option picked, an answer worded as a question makes Ask back the card's own button.
     await question.getByRole("button", { exact: true, name: "Ask back" }).click();
     await expect(page.locator('[data-tree-row^="comment/"]').filter({ hasText: back })).toHaveCount(
       1

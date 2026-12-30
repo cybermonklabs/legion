@@ -5,7 +5,6 @@ const STANDING: ReadonlySet<NodeState> = new Set(["live", "proposed", "settled"]
 
 const NODE_ADDRESS = /^dispatch:\/\/(?:[A-Z][A-Z0-9]*-\d+\/)?([a-z_]+)\/([^/?#\s]+)$/;
 
-/** A node the views draw: accepted, waiting or written by a person; never rejected or overtaken. An answer stands with its question. */
 export function stands(tree: AssembledTree, row: TreeRow): boolean {
   if (row.kind !== "answer") return STANDING.has(row.state);
   const question = row.parent === null ? undefined : tree.rows.get(row.parent);
@@ -32,7 +31,6 @@ function sourceRowOf(tree: AssembledTree, address: string): string | undefined {
   return tree.rows.has(row) ? row : undefined;
 }
 
-/** The rows a requirement names as further answers that informed it, beside its parent: each once, standing, in the order it names them. */
 export function furtherSources(tree: AssembledTree, row: TreeRow): readonly string[] {
   const named = "informed_by" in row.node ? row.node.informed_by : undefined;
   if (!Array.isArray(named)) return [];
@@ -48,12 +46,10 @@ export function furtherSources(tree: AssembledTree, row: TreeRow): readonly stri
 }
 
 export interface SpecGroup {
-  /** The row whose words caused the requirements, or null for requirements at the root. */
   readonly source: string | null;
   readonly requirements: readonly string[];
 }
 
-/** The standing requirements in the tree's order; neighbours caused by the same words share one group. */
 export function specGroups(tree: AssembledTree): readonly SpecGroup[] {
   const groups: { source: string | null; requirements: string[] }[] = [];
   for (const row of rowsOf(tree, "requirement")) {
@@ -66,7 +62,6 @@ export function specGroups(tree: AssembledTree): readonly SpecGroup[] {
 
 export interface VerificationEntry {
   readonly requirement: string;
-  /** The standing checks that serve the requirement or stand under it, in the tree's order. */
   readonly checks: readonly string[];
 }
 
@@ -95,11 +90,9 @@ export function verificationEntries(tree: AssembledTree): readonly VerificationE
 export interface DecisionEntry {
   readonly question: string;
   readonly answer: string;
-  /** The standing requirements the answer caused or informed, in the tree's order. */
   readonly requirements: readonly string[];
 }
 
-/** The nearest answer above a row, through rejected proposals, replies and other requirements. */
 function answerAbove(tree: AssembledTree, row: TreeRow): string | null {
   for (let up = row.parent; up !== null; up = tree.rows.get(up)?.parent ?? null) {
     if (tree.rows.get(up)?.kind === "answer") return up;

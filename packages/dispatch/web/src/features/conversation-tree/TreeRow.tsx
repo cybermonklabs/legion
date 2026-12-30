@@ -77,8 +77,6 @@ function DocumentQuote({ on }: { readonly on: NodePlace }): ReactNode {
 }
 
 export interface TreeRowProps {
-  /** How deep the tree draws this row now: its depth in the whole tree, or nearer the left while
-      the reader is zoomed into one of its parents. */
   readonly depth: number;
   readonly row: Row;
   readonly issueKey: string;
@@ -113,10 +111,6 @@ export function rowDomId(id: string): string {
 const GUIDES =
   "repeating-linear-gradient(to right, transparent 0 calc(var(--tree-step) / 2 - 1px), var(--color-page-guide) calc(var(--tree-step) / 2 - 1px) calc(var(--tree-step) / 2), transparent calc(var(--tree-step) / 2) var(--tree-step))";
 
-/** The step a row takes in from its parent, and how far in it may stand at all: never past 40% of
-    the row, so a chain of questions deep in the tree keeps its words readable where a shallow tree
-    looks as it did. A row deeper than that stands at the edge, and a zoom draws it from its own
-    root. */
 export function depthStyle(depth: number): CSSProperties {
   const indent = `min(calc(var(--tree-step) * min(${depth}, var(--tree-cap))), 40%)`;
   return {
@@ -163,26 +157,12 @@ export const MARGIN_COLOUR: Record<RowKind, string> = {
   requirement: "text-page-statement",
 };
 
-/** A row has no fill of its own: its kind shows in its bullet and its margin word, as in the
-    approved outline mockup ("No borders, backgrounds, headers or footers"). Only the selected row,
-    and the line being written, which is the selected row, carry a fill, and a quiet one with no
-    ring, so nothing moves when a row is selected. */
 export const SELECTED_FILL = "bg-page-selected";
 
-/** The ground the rows are read on, the outline and its views alike: the page's paper, as in both
-    approved mockups, so the selected row's quiet fill shows on it and every word keeps 4.5:1. */
 export const READING_PAPER = "bg-page-paper";
 
-/** A row's space above and below its words: the outliner mockup's 6 px from 48rem up, and 8 px on
-    a narrower screen, where a row is a finger's target. */
 export const ROW_SPACE = "py-2 md:py-1.5";
 
-/** A field's name and its words. Whether the Status name shows, and how the names stand, follows
-    the window's width, never a row's own width: a deeper row is narrower, and a name that came and
-    went with the depth left the rows of one page unlike each other. From 80rem the names stand in
-    a column of their own, each after a small square, as in the outliner mockup; below it the
-    Status name is left out, as its words say what they are, and every other name stands on one
-    line with its words after it. */
 function Field({
   name,
   status = false,
@@ -211,15 +191,8 @@ function Field({
   );
 }
 
-/** The steps a line takes to fit, in order. whom drops the person an agent writes for, which is
-    the last part of the line that is not the name itself: a line that has dropped it still says
-    who wrote the row, where who leaves no name at all. No step drops the Status name: it shows on
-    every row of a window or on none (Field). */
 const FIT_STEPS = ["dot", "tight", "kind", "when", "whom", "who"] as const;
 
-/** Whether a line's parts pass its right edge, or a part that shrinks cuts its own words. A part
-    that does not shrink is as wide as its words, so its scroll width says nothing of a cut: on a
-    touch screen an act button's press area reaches past it and would read as one. */
 function overflows(line: HTMLElement): boolean {
   const right = line.getBoundingClientRect().right;
   for (const child of line.children) {
@@ -295,8 +268,6 @@ function NarrowKind({
   );
 }
 
-/** True while an open question waits on the agent: the person asked back, so the last word in its
- *  thread is the person's. Only the question's own row reads it, and only that answer re-draws it. */
 function useAskedBack(issueKey: string, askId: string | undefined): boolean {
   const asked = useQuery({
     ...issueAsksQuery(issueKey),
@@ -347,9 +318,6 @@ function ByLine({
           </>
         )}
         {open ? (
-          /* While the person's word is the last in the thread the question waits on the agent, not
-             on the reader: the by-line says so in the place of "unanswered", and the card draws no
-             line of its own for it, so nothing in the row's height changes. */
           <span
             className={askedBack ? undefined : "text-page-waiting-text"}
             data-tree-open-state={askedBack ? "asked-back" : "unanswered"}
@@ -494,8 +462,6 @@ const ACT_LOOK: Readonly<Record<"accept" | "edit" | "reject", string>> = {
   reject: "border-page-hair text-page-failed hover:border-page-quiet",
 };
 
-/** An act on a proposal, as the approved prototype draws it: a hairline border, and Accept and
-    Reject in their own colours. While the act is sent it says so and takes no second press. */
 function ActButton({
   act,
   pending,
@@ -678,10 +644,6 @@ function Words({
   readonly issueKey: string;
   readonly near: boolean;
   readonly onQuote?: ((blocks: readonly string[]) => void) | undefined;
-  /** True where the words wrap beside the options an answer chose. There the line is a narrow
-   *  strip, and a word the strip cannot hold must go below the options whole: both anywhere and
-   *  break-word (the class the drawn markdown carries) draw it in two pieces there, so the words
-   *  beside the options wrap as words, markdown and all. */
   readonly beside?: boolean;
 }): ReactNode {
   const quiet = isRemoved(row.state);
@@ -715,7 +677,6 @@ function Words({
   );
 }
 
-/** The prototype's fold chevron, left of the bullet: the bullet itself opens the row's menu. */
 function FoldMark({ folded }: { readonly folded: boolean }): ReactNode {
   return (
     <svg aria-hidden className={`size-2.5 ${folded ? "-rotate-90" : ""}`} viewBox="0 0 10 10">
@@ -730,8 +691,6 @@ function menuHead(row: Row): string {
   return state === "" ? kind : `${kind} · ${state}`;
 }
 
-/** A finger's tap on a row's words goes to the row, never to a button near them: a browser moves
-    a tap onto the nearest element that answers a press, so the words answer one themselves. */
 function useAnswersTap(element: RefObject<HTMLElement | null>): void {
   useEffect(() => {
     const target = element.current;

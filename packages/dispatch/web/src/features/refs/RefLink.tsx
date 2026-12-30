@@ -566,8 +566,6 @@ export function collectReferenceAnchors(root: HTMLElement): ReferenceAnchor[] {
     const reference = buildDispatchReference(route);
     const marked = markedStretches(anchor);
     const path = referenceHref(route);
-    /** A row of a conversation tree has no page of its own: the tree it stands in takes the press
-        and goes to the row, so the words keep an element that names the row. */
     const inTree = route.kind === "requirement" || route.kind === "check";
     if (path === undefined && !inTree && (reads === "words" || !namedWithoutPage(route))) {
       anchor.replaceWith(...anchor.childNodes);
@@ -575,9 +573,6 @@ export function collectReferenceAnchors(root: HTMLElement): ReferenceAnchor[] {
     }
     let link: HTMLElement = anchor;
     if (path === undefined && inTree) {
-      /** A row of this tree opens no page, so the link carries no href: it keeps the anchor the
-          words are written with, which draws it as every other reference beside it, and it takes
-          the keyboard as a link, Enter included, where the tree's own keys never see the press. */
       anchor.removeAttribute("href");
       anchor.setAttribute("data-dispatch-ref", reference);
       anchor.setAttribute("role", "link");

@@ -107,8 +107,6 @@ export const PAGE_LINE = swatch("page-line", 0.9378, 0.0046, 78.297);
 export const PAGE_HAIR = swatch("page-hair", 0.8837, 0.0134, 82.401);
 export const PAGE_PANE = swatch("page-pane", 0.9848, 0.0013, 106.423);
 export const PAGE_MARK = swatch("page-mark", 0.9468, 0.0046, 78.298);
-/** The selected row of the conversation outline: the stone hue of the mockup's focused row
-    (#f5f5f4), one step lighter so that the page's quiet words keep 4.5:1 on it. */
 export const PAGE_SELECTED = swatch("page-selected", 0.9789, 0.0013, 106.424);
 export const PAGE_GUIDE = swatch("page-guide", 0.9232, 0.0026, 48.717);
 export const PAGE_BULLET = swatch("page-bullet", 0.7161, 0.0091, 56.259);

@@ -17,13 +17,11 @@ import {
 } from "./view-parts";
 import { VIEW_WORDS } from "./view-words";
 
-/** What the source words answer: an answer's question, or the comment a reply stands under. */
 function askedOf(row: TreeRow, rows: ReadonlyMap<string, TreeRow>): TreeRow | undefined {
   if (row.parent === null || (row.kind !== "answer" && row.kind !== "post")) return undefined;
   return rows.get(row.parent);
 }
 
-/** The words that caused requirements, quiet: what they answer, struck through where that no longer stands, the choice, the words whole, and who and when as the link to their place. Small under the requirements in one column, body size beside them. */
 function Source({ row }: { readonly row: TreeRow }): ReactNode {
   const { tree } = useView();
   const asked = askedOf(row, tree.rows);
@@ -46,7 +44,6 @@ function Source({ row }: { readonly row: TreeRow }): ReactNode {
   );
 }
 
-/** A further source of a requirement, one line under it: the chosen words, or the first words, as the link to its place. Its words whole stand where it is a parent, and in Decisions. */
 function Informed({ id }: { readonly id: string }): ReactNode {
   const { tree } = useView();
   const row = tree.rows.get(id);
@@ -81,7 +78,6 @@ function Requirement({ id }: { readonly id: string }): ReactNode {
   );
 }
 
-/** Requirements first, in full type; the words that caused them after the last of them: beside them at a wide view, one step in under them else. */
 export function SpecView(): ReactNode {
   const { tree } = useView();
   const groups = specGroups(tree);

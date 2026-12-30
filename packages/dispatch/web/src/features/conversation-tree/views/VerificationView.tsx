@@ -5,10 +5,8 @@ import { verificationEntries } from "./tree-views";
 import { Empty, Item, PAIR, PAIR_SECOND, useView, WaitLine, WaitMark, Words } from "./view-parts";
 import { VIEW_WORDS } from "./view-words";
 
-/** Most checks run before the merge, so a check says when it runs only when it runs at another time. */
 const USUAL_WHEN = "before_merge";
 
-/** How a check is run, which the outline shows too: where it looks and the command it runs. */
 const HOW = ["surface", "run"] as const;
 
 function Check({ id }: { readonly id: string }): ReactNode {
