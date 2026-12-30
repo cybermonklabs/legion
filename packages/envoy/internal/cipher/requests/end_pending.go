@@ -82,7 +82,12 @@ type endedRequest struct {
 	ID           string
 	EnrollmentID string
 	RecordID     *string
-	SessionID    string
+	// SessionID is the session the request's receipt goes to: the session its enrollment records,
+	// whatever the request named in its unsigned session_id; for an enrollment that records none,
+	// as a person's sign-in on a machine records none, the session the request named, which Create
+	// checked and stored and which the broker holds as the request's session everywhere else
+	// (storedRequestSession). Empty for a revoked enrollment, and where neither names one.
+	SessionID string
 }
 
 // endPendingRequestsStatement is one statement: the request rows, their audit rows, and their
@@ -99,7 +104,8 @@ const endPendingRequestsStatement = `with ended as (
 	insert into credential_request_events (record_id, event, actor, detail)
 	select record_id, $2::text, $6::text, $5::text from ended where record_id is not null
 )
-select ended.id, ended.enrollment_id, ended.record_id, coalesce(e.session_id, '')
+select ended.id, ended.enrollment_id, ended.record_id,
+	case when e.id is null then '' else coalesce(nullif(e.session_id, ''), nullif(ended.session_id, ''), '') end
 from ended left join enrollments e on e.id = ended.enrollment_id and e.revoked_at is null`
 
 // endPendingRequests moves the requests scope selects that are still pending to end.State inside
