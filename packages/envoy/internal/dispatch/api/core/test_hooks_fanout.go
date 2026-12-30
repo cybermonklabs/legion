@@ -306,10 +306,9 @@ func (f *TestHookFanout) awaitOwnLock(ctx context.Context) ([]int32, error) {
 		if own != 0 && slices.Contains(held, own) {
 			return held, nil
 		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(testHookPoll):
+		// The server's clock can be a test's that nothing moves here.
+		if err := clock.Real().Sleep(ctx, testHookPoll); err != nil {
+			return nil, err
 		}
 	}
 }

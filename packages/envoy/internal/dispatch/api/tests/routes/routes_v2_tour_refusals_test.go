@@ -186,6 +186,9 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 		{Name: "a quote the document holds in several places", Change: refusalDocumentAnchor("quote", "a"), Code: apicode.TargetAmbiguous},
 		{Name: "a mark_id the document does not hold", Change: refusalDocumentAnchor("mark_id", "mark-the-tour-never-made"), Code: apicode.AnchorMissing},
 	},
+	"POST /api/v2/issues/{key}/close": {
+		{Name: "a personal token naming a session a broker token proved for another person", Change: refusalTokenNamingSessionOfAnotherPerson, Code: apicode.ActorSessionMismatch},
+	},
 	"POST /api/v2/issues/{key}/comments": {
 		{Name: "a quote the spec does not hold", Change: refusalBody("anchor", map[string]any{"artifact": "spec", "quote": "words the tour never wrote"}), Code: apicode.TargetNotFound},
 		{Name: "a quote the spec holds in several places", Change: refusalBody("anchor", map[string]any{"artifact": "spec", "quote": "a"}), Code: apicode.TargetAmbiguous},
@@ -537,6 +540,12 @@ func refusalSessionOfAnotherPerson(t *testing.T, tour *testserver.RouteTour, req
 	}
 	request.Query = apitest.WithQueryValue(request.Query, "session", session)
 	return request
+}
+
+func refusalTokenNamingSessionOfAnotherPerson(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
+	t.Helper()
+	request.As = testserver.TourBearer(tour.PersonToken)
+	return refusalSessionOfAnotherPerson(t, tour, request)
 }
 
 func refusalCreateInAPrivateProject(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
