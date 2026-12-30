@@ -833,7 +833,7 @@ var copyRules = map[string]copyTableRule{
 		Table:        copyRuleGlobal,
 		RepoCols:     []string{"repo", "url"},
 		IDCols:       []string{"head_sha", "head_branch"},
-		MetaTextCols: []string{"kind", "conclusion", "jobs_unfetchable_reason", "event"},
+		MetaTextCols: []string{"kind", "conclusion", "jobs_unfetchable_reason", "event", "jobs_final_digest"},
 		Why:          "GitHub workflow runs by repo, read by the delivery routes (api/delivery.go)",
 	},
 	"delivery_run_jobs": {
@@ -861,9 +861,10 @@ var copyRules = map[string]copyTableRule{
 		Why:    "dashboard build registry read by api/dashboard_builds.go",
 	},
 	"dashboard_assets": {
-		Table:  copyRuleGlobal,
-		IDCols: []string{"path"},
-		Why:    "dashboard asset bytes the web app's routes serve (dashboard/dashboard.go)",
+		Table:        copyRuleGlobal,
+		IDCols:       []string{"path"},
+		MetaTextCols: []string{"content", "sha256"},
+		Why:          "dashboard asset bytes the web app's routes serve (dashboard/dashboard.go), which the server's own build made and the digest beside them names",
 	},
 	"dashboard_build_assets": {
 		Table:  copyRuleGlobal,
