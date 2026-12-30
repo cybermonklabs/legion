@@ -82,6 +82,14 @@ describe("HB12: a place that no receipt has named yet goes at once, and one that
     expect(sent(rig)).toBe(1);
   });
 
+  test("it hides no message that the host has handled since: one receipt goes that names it", () => {
+    const rig = say(finish(started(), 1, 2, 3), 4);
+    expect([sent(rig), currentReceipt(rig).handled?.message_id]).toEqual([2, "m3"]);
+    say(rig, 4);
+    rig.advance(rig.now + 60_000);
+    expect(sent(rig)).toBe(2);
+  });
+
   test("a gap that the host has saved goes at once during such a pause, and so does a newer handled message", () => {
     const rig = new Rig().start().answer("mail", page(copies, 4n, { gaps: [gap()] }));
     say(finish(rig, 1), 0);
