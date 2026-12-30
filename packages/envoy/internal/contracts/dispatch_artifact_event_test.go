@@ -20,7 +20,7 @@ func TestDispatchArtifactEventsProjectVersionAuthors(t *testing.T) {
 		{"artifact.removed", `{"artifact":` + artifact + `}`},
 	} {
 		t.Run(example.kind, func(t *testing.T) {
-			projection := ProjectableDispatchEvent(example.kind)
+			projection := ProjectableDispatchRelationships(example.kind)
 			if !DispatchWorkflowActorScoped(example.kind) || !projection.NeedsPayload() {
 				t.Fatal("the actor and version authors must use recipient visibility")
 			}
@@ -71,7 +71,7 @@ func TestDispatchArtifactEventsLeaveOutAHiddenReference(t *testing.T) {
 				if err := json.Unmarshal([]byte(stored), &fields); err != nil {
 					t.Fatal(err)
 				}
-				projected, err := ProjectableDispatchEvent(kind).Apply(json.RawMessage(stored), fields, "PUBLIC", func(project string) bool {
+				projected, err := ProjectableDispatchRelationships(kind).Apply(json.RawMessage(stored), fields, "PUBLIC", func(project string) bool {
 					return seesPrivate || project == "PUBLIC"
 				}, func() bool { return seesPrivate })
 				if err != nil {

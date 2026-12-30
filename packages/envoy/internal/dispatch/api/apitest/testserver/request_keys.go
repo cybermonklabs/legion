@@ -58,10 +58,10 @@ func (rig *KeyedRig) V2Writes(write http.HandlerFunc) http.Handler {
 	route := api.MountRowForTest(core.RouteRowForTest{
 		Method: http.MethodPost, Pattern: "/test/{thing}/writes", Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest}, Versions: core.OnlyV2ForTest,
 	})[0]
-	gated := api.ServerGateCallerScopesForTest(rig.Server, route, api.ServerKeyedWritesForTest(rig.Server, route, write))
+	gated := api.ServerGateCallerScopesForTest(rig.Server, route, api.ServerViewRequestForTest(rig.Server, api.ServerKeyedWritesForTest(rig.Server, route, write)))
 	mux := http.NewServeMux()
 	mux.HandleFunc(route.Method+" "+route.Pattern,
-		api.RouteContextForTest(api.WithAPIVersionForTest(core.ApiV2ForTest, api.ServerAddInvocationStepsToRefusalsForTest(rig.Server, route, gated))))
+		api.ServerRouteContextForTest(rig.Server, api.WithAPIVersionForTest(core.ApiV2ForTest, api.ServerAddInvocationStepsToRefusalsForTest(rig.Server, route, gated))))
 	return mux
 }
 

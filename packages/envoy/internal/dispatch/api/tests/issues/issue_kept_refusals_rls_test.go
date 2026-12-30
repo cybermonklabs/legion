@@ -221,7 +221,7 @@ func TestKeptPartlyAppliedCascadeStillListsTheIssuesItsCallerReads(t *testing.T)
 	visible := []string{parent + " in_progress under ", sibling + " in_progress under " + parent}
 	first := send()
 	requireChildStatusRefusal(t, first, "STATUS_WRITE_NOT_PERMITTED", strings.ToLower(refused)+" stays triage: only a person")
-	if got, want := changedOf(t, first), append(slices.Clone(visible), moved+" in_progress under "+parent); !slices.Equal(got, want) {
+	if got, want := testserver.ChangedOf(t, first), append(slices.Clone(visible), moved+" in_progress under "+parent); !slices.Equal(got, want) {
 		t.Fatalf("the refused cascade changed %v; want %v", got, want)
 	}
 	(*api.ServerStatusChangeAfterStepForTest(rig.Served)) = nil
@@ -232,7 +232,7 @@ func TestKeptPartlyAppliedCascadeStillListsTheIssuesItsCallerReads(t *testing.T)
 		strings.Contains(again.Body.String(), apitest.PrivateTestProject+"-") {
 		t.Errorf("the replayed refusal: %d %s", again.Code, again.Body)
 	}
-	if got := changedOf(t, again); !slices.Equal(got, visible) {
+	if got := testserver.ChangedOf(t, again); !slices.Equal(got, visible) {
 		t.Errorf("the replay lists the changes %v; want %v", got, visible)
 	}
 }
