@@ -92,8 +92,7 @@ body: |-
   `envoy_private_projects_unknown` reads 1, and the listener logs `listener holds no list of private
   projects it may act on` at WARN every 30 seconds; a read that needs a known-session record the
   store does not answer for is the bus-unavailable `503`. The auth service, Dispatch and the
-  listeners roll out in any order; enforcement starts when Dispatch's writer puts `synced`
-  (`deploy/README.md`, Private projects rollout).
+  listeners roll out in any order; enforcement starts when Dispatch's writer puts `synced`.
 time: 2026-12-20T21:58:00Z
 custom:
     Issue: INFRA-9386

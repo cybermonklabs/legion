@@ -148,7 +148,6 @@ func testWholeTreeBuildBase(t *testing.T) {
 			case tc.github:
 				const githubRun = 701
 				r.recordBaseStagingRun(t, githubRun)
-				r.g.baseRuns = map[int64]mergebot.GroupRun{githubRun: {ID: githubRun, Attempt: 1, Completed: true}}
 				r.g.failures[githubRun] = wholeTreeFailures(currentJob, base)
 			default:
 				sha := r.group.BaseSHA
