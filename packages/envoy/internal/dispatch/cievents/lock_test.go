@@ -3,13 +3,14 @@ package cievents
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // rawOf is msg as the stream holds it, as ApplyBatch takes it.
@@ -86,10 +87,9 @@ func TestTwoBatchesSharingRunsInOppositeOrdersNeverDeadlock(t *testing.T) {
 			for range 2 {
 				select {
 				case err := <-errs:
-					var pgErr *pgconn.PgError
 					switch {
 					case err == nil:
-					case errors.As(err, &pgErr) && pgErr.Code == "40P01":
+					case store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected):
 						deadlocks = append(deadlocks, err)
 					default:
 						others = append(others, err)

@@ -1495,9 +1495,10 @@ func (*endsTheConnectionOf) TraceBatchQuery(context.Context, *pgx.Conn, pgx.Trac
 func (*endsTheConnectionOf) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 // A search's record names, on its bm25_read step, the path its candidate read took
-// (searchBM25Path): wide for a search of every project, and narrow for one narrowed by an author or
-// by a query's condition (searchBM25PathFor). No other step names a path. The steps are read as
-// the column stores them, JSON, so a step that names no path is one whose stored object has none.
+// (searchBM25Path): wide for a search of every project, author for one narrowed by an author, and
+// narrow for one narrowed by a query's condition (searchBM25PathFor). No other step names a path. The
+// steps are read as the column stores them, JSON, so a step that names no path is one whose stored
+// object has none.
 func TestASearchRecordNamesItsCandidateReadsPath(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
@@ -1509,7 +1510,7 @@ func TestASearchRecordNamesItsCandidateReadsPath(t *testing.T) {
 		want  string
 	}{
 		{"every project", url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}}, "wide"},
-		{"every project, by an author", url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}, "author": {"alice"}}, "narrow"},
+		{"every project, by an author", url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}, "author": {"alice"}}, "author"},
 		{"every project, a query with a condition", url.Values{"q": {"lighthouse -ferry"}, "keywords_only": {"true"}}, "narrow"},
 		{"every project, a word that holds a parenthesis", url.Values{"q": {"lighthouse v72(b) f(x)"}, "keywords_only": {"true"}}, "wide"},
 	} {

@@ -29,6 +29,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -1226,8 +1227,8 @@ func TestABrokenScaleStreamEndsBeforeItsLastByte(t *testing.T) {
 				if fetches, ok := horizontest.Field(line, "stream_fetches"); !ok || fetches != strconv.Itoa(middle) {
 					t.Errorf("line %q: stream_fetches=%q (%v), want %d", line, fetches, ok, middle)
 				}
-				if !strings.Contains(logged.String(), "SQLSTATE 57014") {
-					t.Errorf("the stream's warning names no statement timeout (SQLSTATE 57014):\n%s", logged.String())
+				if !store.TextNamesSQLState(logged.String(), pgerrcode.QueryCanceled) {
+					t.Errorf("the stream's warning names no statement timeout (SQLSTATE %s):\n%s", pgerrcode.QueryCanceled, logged.String())
 				}
 			})
 
@@ -1678,8 +1679,8 @@ func TestABrokenStreamEndsItsBodyAndItsLineCountsAsAFault(t *testing.T) {
 		if fetches, ok := horizontest.Field(line, "stream_fetches"); !ok || fetches != "2" {
 			t.Errorf("line %q: stream_fetches=%q (%v), want 2", line, fetches, ok)
 		}
-		if logs := logged.String()[mark:]; !strings.Contains(logs, "SQLSTATE 57014") {
-			t.Errorf("the stream's warning names no statement timeout (SQLSTATE 57014):\n%s", logs)
+		if logs := logged.String()[mark:]; !store.TextNamesSQLState(logs, pgerrcode.QueryCanceled) {
+			t.Errorf("the stream's warning names no statement timeout (SQLSTATE %s):\n%s", pgerrcode.QueryCanceled, logs)
 		}
 		requireStreamPoolClean(t, database, 0)
 	})
