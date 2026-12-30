@@ -5,7 +5,7 @@ import { type FormEvent, type ReactNode, useId, useState } from "react";
 
 import { api, apiErrorMessage } from "../../api/client";
 import type { DecisionResponse, RecordResponse, StateResponse } from "../../api/types";
-import { armHeldClick } from "../../components/held-press";
+import { armHeldClick, refusedFor } from "../../components/held-press";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { dangerText, textPrimaryOnCanvas } from "../../theme/shell-classes";
@@ -223,8 +223,7 @@ export function MachineLoginPage(): ReactNode {
         <Button
           onClick={armHeldClick}
           pending={lookup.isPending}
-          refused={refusal}
-          tabIndex={refusal === undefined ? undefined : -1}
+          {...refusedFor(refusal)}
           type="submit"
           variant="primary"
         >

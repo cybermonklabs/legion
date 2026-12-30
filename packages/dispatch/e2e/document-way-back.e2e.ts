@@ -227,9 +227,11 @@ test("a document of a closed issue offers its Name version refused and out of th
   await expect(nameVersion).toHaveAttribute("aria-disabled", "true");
   await expect(nameVersion).toHaveAccessibleDescription(reason);
   await expect(nameVersion).toHaveAttribute("title", reason);
-  await header.getByRole("button", { exact: true, name: "Delete" }).focus();
+  const remove = header.getByRole("button", { exact: true, name: "Delete" });
+  await remove.focus();
   await page.keyboard.press("Tab");
   await expect(page.locator(":focus")).toHaveCount(1);
+  await expect(remove).not.toBeFocused();
   await expect(nameVersion).not.toBeFocused();
   await nameVersion.focus();
   await expect(nameVersion).toBeFocused();

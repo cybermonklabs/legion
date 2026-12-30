@@ -737,6 +737,8 @@ test("a choice keeps the focus while its move runs and after the move is refused
     }
     await user.keyboard("{Enter}");
     expect(sent()).toBe(1);
+    expect(await tabComesBackTo(user, pressed)).toBe(true);
+    expect(await tabComesBackTo(user, sibling)).toBe(true);
   } finally {
     surface.unmount();
   }

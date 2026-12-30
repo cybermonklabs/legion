@@ -479,13 +479,17 @@ test("the epic name dialog refuses an empty name, says why on its submit, and ta
   expect(heldNotDisabled(submit, "Create epic")).toBe(true);
   expect(submit).toHaveAccessibleDescription("Type a name first.");
   expect(submit).toHaveAttribute("title", "Type a name first.");
+  const cancel = within(dialog).getByRole("button", { name: "Cancel" });
   await user.tab();
-  expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveFocus();
+  expect(cancel).toHaveFocus();
   await user.tab();
-  expect(submit).not.toHaveFocus();
+  expect(name).toHaveFocus();
+  await user.tab({ shift: true });
+  expect(cancel).toHaveFocus();
   await user.click(submit);
   expect(submit).toHaveFocus();
   await user.keyboard("{Enter}");
+  expect(submit).toHaveFocus();
   expect(create).not.toHaveBeenCalled();
 
   await user.type(name, "Billing");
@@ -494,6 +498,7 @@ test("the epic name dialog refuses an empty name, says why on its submit, and ta
   await user.tab();
   await user.tab();
   expect(submit).toHaveFocus();
+  await user.click(name);
   await user.keyboard("{Enter}");
   await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
 });

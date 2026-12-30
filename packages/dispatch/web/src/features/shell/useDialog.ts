@@ -353,19 +353,16 @@ export function useDialog<T extends HTMLElement>({
       }
       const active = document.activeElement;
       const elements = focusableIn(container);
-      const further = event.shiftKey
-        ? Node.DOCUMENT_POSITION_PRECEDING
-        : Node.DOCUMENT_POSITION_FOLLOWING;
       const first = elements[0];
       const last = elements[elements.length - 1];
       if (first === undefined || last === undefined) {
         event.preventDefault();
         return;
       }
-      if (
-        active === container ||
-        !elements.some((stop) => ((active?.compareDocumentPosition(stop) ?? 0) & further) !== 0)
-      ) {
+      const [end, further] = event.shiftKey
+        ? [first, Node.DOCUMENT_POSITION_PRECEDING]
+        : [last, Node.DOCUMENT_POSITION_FOLLOWING];
+      if (active === container || ((active?.compareDocumentPosition(end) ?? 0) & further) === 0) {
         event.preventDefault();
         (event.shiftKey ? last : first).focus();
       }
