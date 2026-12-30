@@ -30,6 +30,7 @@ type CommandWitness struct {
 	Alice, Bob  http.Handler
 	Handler     http.Handler
 	AliceCookie *http.Cookie
+	Person      func(login string) http.Handler
 	Server      *api.ServerForTest
 }
 
@@ -96,7 +97,7 @@ func HeaderCommandWitness(mux http.Handler, db *store.Store, served *api.ServerF
 			mux.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
-	return CommandWitness{Db: db, Alice: asPerson(apitest.CommandWitnessAlice), Bob: asPerson(apitest.CommandWitnessBob), Server: served}
+	return CommandWitness{Db: db, Alice: asPerson(apitest.CommandWitnessAlice), Bob: asPerson(apitest.CommandWitnessBob), Person: asPerson, Server: served}
 }
 
 func (w CommandWitness) Issues(t *testing.T) []apitest.CommandIssue {
