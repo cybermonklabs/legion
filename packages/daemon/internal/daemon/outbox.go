@@ -244,7 +244,7 @@ func (r *outbox) sendKey(ctx context.Context, row record.OutboxRow) (string, err
 }
 
 func (r *outbox) noteRefusal(ctx context.Context, row record.OutboxRow, published error) error {
-	if !errors.Is(published, notify.ErrPublishRefused) {
+	if published != nil || !errors.Is(published, notify.ErrPublishRefused) {
 		return published
 	}
 	if err := r.countAttempt(ctx, row); err != nil {
