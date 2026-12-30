@@ -562,12 +562,14 @@ go_test(
     size = "small",  # keep
     srcs = [
         "kept_refusal_replay_test.go",
+        "legion_wait_copies_test.go",
         "refusal_site_test.go",
     ],
     embed = [":core"],
     deps = [
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/apirefusal",
+        "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/logtest",
     ],
 )
