@@ -79,7 +79,7 @@ func TestAnUnsubscribeFencesARegistrationHeldBehindItWhateverTheRecordAndItsCopy
 			ctx := testwait.Context(t)
 			const sessionID = "ses_refresh_skip"
 			record := KnownSession{SessionID: sessionID, Title: title, Capabilities: row.capabilities, Topics: row.stored,
-				LastSeen: clock.Add(-time.Minute).UnixMilli(), Principal: principal, PrincipalRecorded: true, Scope: NewKnownScope(principal, []string{"PUB"})}
+				LastSeen: clock.Add(-time.Minute).UnixMilli(), Principal: principal, PrincipalRecorded: true, Scope: NewKnownScope(principal, TokenProjects{Named: []string{"PUB"}})}
 			put := func(record KnownSession) uint64 {
 				t.Helper()
 				value, err := json.Marshal(record)
@@ -149,7 +149,7 @@ func TestAnUnsubscribeFencesARegistrationHeldBehindItWhateverTheRecordAndItsCopy
 			if err := known.ReconcileTopicsWithin(ctx, sessionID, entry, true, func(context.Context) ([]string, bool, error) { return row.topics, true, nil }, nil); err != nil {
 				t.Fatalf("record the unsubscribe of %s: %v", unsubscribed, err)
 			}
-			registered := KnownSession{SessionID: sessionID, Title: row.title, Capabilities: row.capabilities, Topics: append(slices.Clone(row.topics), unsubscribed), Principal: principal, Scope: NewKnownScope(principal, []string{"PUB"})}
+			registered := KnownSession{SessionID: sessionID, Title: row.title, Capabilities: row.capabilities, Topics: append(slices.Clone(row.topics), unsubscribed), Principal: principal, Scope: NewKnownScope(principal, TokenProjects{Named: []string{"PUB"}})}
 			if err := known.RecordRegistrationWithin(ctx, admission, registered, nil); !errors.Is(err, ErrRecordWrittenSince) {
 				t.Errorf("the registration's write, held until after the unsubscribe, answered %v; want %v, so that registration sends again", err, ErrRecordWrittenSince)
 			}

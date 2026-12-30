@@ -634,8 +634,8 @@ func TestARoleNamesNoHolderThatMovedIntoPrivInARemadeBucket(t *testing.T) {
 
 // TestACallerWhomNoRuleHoldsReadsARemadeBucketAsItStands: the revisions of a bucket that is made again start
 // at 1, and until the listener has seen that, its own copy keeps a deletion of a higher one. A session that
-// registers again is shown to a service credential, and to a token that names each private project. For a
-// caller whom the rule may hide sessions from, the copy decides until then.
+// registers again is shown to Dispatch, and to a token that names each private project. For a caller whom
+// the rule may hide sessions from, the copy decides until then.
 func TestACallerWhomNoRuleHoldsReadsARemadeBucketAsItStands(t *testing.T) {
 	t.Parallel()
 	const back = "ses_back_in_a_remade_bucket"
@@ -670,9 +670,10 @@ func TestACallerWhomNoRuleHoldsReadsARemadeBucketAsItStands(t *testing.T) {
 	}
 	for _, include := range []string{"", "?include=unresponsive,stopped"} {
 		path := "/v1/registry/" + back + include
-		requireStatus(t, rig.callShared(t, http.MethodGet, path, ""), http.StatusOK, path+" by a service credential")
+		requireStatus(t, rig.callDispatch(t, http.MethodGet, path, ""), http.StatusOK, path+" by Dispatch")
 		requireStatus(t, rig.call(t, http.MethodGet, rig.personToken(privIntruder, "INFRA", "PRIV"), path, ""), http.StatusOK, path+" by a token naming PRIV")
 		requireStatus(t, rig.call(t, http.MethodGet, rig.namedToken(privIntruder, "INFRA"), path, ""), http.StatusNotFound, path+" by a token that does not name PRIV")
+		requireStatus(t, rig.callShared(t, http.MethodGet, path, ""), http.StatusNotFound, path+" by the shared key")
 	}
 }
 
@@ -1062,7 +1063,7 @@ func TestAListsTitleFilterTellsNothingOfASessionTheRuleCannotJudge(t *testing.T)
 	if err != nil {
 		t.Fatalf("admit %s: %v", titled, err)
 	}
-	if err := h.deps.known.RecordRegistrationWithin(testwait.Context(t), admission, session.KnownSession{SessionID: titled, Principal: principal, Title: title, Scope: session.NewKnownScope(principal, []string{"INFRA"})}, nil); err != nil {
+	if err := h.deps.known.RecordRegistrationWithin(testwait.Context(t), admission, session.KnownSession{SessionID: titled, Principal: principal, Title: title, Scope: session.NewKnownScope(principal, session.TokenProjects{Named: []string{"INFRA"}})}, nil); err != nil {
 		t.Fatalf("record %s: %v", titled, err)
 	}
 	testwait.Eventually(t, "the copy of "+titled+"'s record", func() bool {
@@ -1092,11 +1093,11 @@ func TestAListsTitleFilterTellsNothingOfASessionTheRuleCannotJudge(t *testing.T)
 		if rows := listed(t, standing); len(rows) != 0 {
 			t.Errorf("control: the nonmatching title lists the authorized standing entry: %+v", rows)
 		}
-		if _, found := listed(t, h.callShared(t, http.MethodGet, path(titled, "architects"), ""))[titled]; !found {
-			t.Errorf("control: %s, the list for the shared bearer filtered by a title %s's record holds does not show it", when, titled)
+		if _, found := listed(t, h.callDispatch(t, http.MethodGet, path(titled, "architects"), ""))[titled]; !found {
+			t.Errorf("control: %s, the list for Dispatch filtered by a title %s's record holds does not show it", when, titled)
 		}
-		if _, found := listed(t, h.callShared(t, http.MethodGet, path(titled, "no-such-title"), ""))[titled]; found {
-			t.Errorf("control: %s, the list for the shared bearer filtered by another title shows %s", when, titled)
+		if _, found := listed(t, h.callDispatch(t, http.MethodGet, path(titled, "no-such-title"), ""))[titled]; found {
+			t.Errorf("control: %s, the list for Dispatch filtered by another title shows %s", when, titled)
 		}
 	}
 }
@@ -1247,7 +1248,7 @@ func TestALookupNoRuleHoldsProbesARecordedSessionBeforeItReadsItsAgentEntry(t *t
 	h.rebuildRoutes()
 	h.answerProbes(t, shownHiddenAgent)
 	path := "/v1/registry/" + shownHiddenAgent + "?include=unresponsive"
-	if control := h.callShared(t, http.MethodGet, path, ""); control.Code != http.StatusOK || !strings.Contains(control.Body.String(), `"state":"unresponsive"`) {
+	if control := h.callDispatch(t, http.MethodGet, path, ""); control.Code != http.StatusOK || !strings.Contains(control.Body.String(), `"state":"unresponsive"`) {
 		t.Fatalf("control: the lookup by a caller no rule holds answers %d %s, want 200 unresponsive", control.Code, control.Body.String())
 	}
 	h.agentReadsUnanswered(t, shownHiddenAgent)
@@ -1256,7 +1257,7 @@ func TestALookupNoRuleHoldsProbesARecordedSessionBeforeItReadsItsAgentEntry(t *t
 	held := time.AfterFunc(1900*time.Millisecond, func() { close(release) })
 	t.Cleanup(func() { held.Stop() })
 	started := time.Now()
-	if got := h.callShared(t, http.MethodGet, path, ""); got.Code != http.StatusOK || !strings.Contains(got.Body.String(), `"state":"unresponsive"`) {
+	if got := h.callDispatch(t, http.MethodGet, path, ""); got.Code != http.StatusOK || !strings.Contains(got.Body.String(), `"state":"unresponsive"`) {
 		t.Errorf("the lookup by a caller no rule holds, with a slow session read and an agent read that does not answer, answers %d %s after %s, want 200 unresponsive inside the %s budget",
 			got.Code, got.Body.String(), time.Since(started), listenerSendRequestBudget)
 	}

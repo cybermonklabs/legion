@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/eventline"
@@ -119,8 +118,11 @@ func (s *KnownSessions) readAfterFailedWrite(ctx context.Context, record KnownSe
 }
 
 func (k *KnownSession) markRegistration() {
-	k.PrincipalRecorded = true
-	k.Scope = &KnownScope{projects: slices.Clone(k.scopeProjects()), principal: k.Principal}
+	scope := NewKnownScope(k.Principal, k.tokenProjects())
+	if k.Scope != nil {
+		scope.credential = k.Scope.credential
+	}
+	k.PrincipalRecorded, k.Scope = true, scope
 }
 
 func (k *KnownSession) unrecordPrincipal() {
@@ -178,8 +180,8 @@ func (a Admission) KeyPrincipal() string { return a.admitted.record.keyHolder() 
 
 func (a Admission) HeldKey() string { return a.admitted.record.KeyThumbprint }
 
-func (a Admission) Holds(projects []string, keyThumbprint string) bool {
-	return a.holds && a.admitted.record.ScopeRecorded() && slices.Equal(a.admitted.record.scopeProjects(), projects) && a.admitted.record.KeyThumbprint == keyThumbprint
+func (a Admission) Holds(projects TokenProjects, brokerToken bool, keyThumbprint string) bool {
+	return a.holds && a.admitted.record.ScopeHolds(projects, brokerToken, keyThumbprint)
 }
 
 const (
@@ -376,13 +378,13 @@ var errStandsWithProof = fmt.Errorf("%w: %w", ErrRecordStands, ErrRecordHoldsPro
 
 func (s *KnownSessions) leaderRecordOf(ctx context.Context, record KnownSession) (judged, err error) {
 	stored, found, err := s.Read(ctx, record.SessionID)
+	brokerToken, _ := record.ScopeCredential()
 	switch {
 	case err != nil:
 		return nil, err
 	case !found || !stored.PrincipalRecorded:
 		return nil, nil
-	case stored.Principal != record.Principal || stored.KeyThumbprint != record.KeyThumbprint ||
-		!stored.ScopeRecorded() || !slices.Equal(stored.scopeProjects(), record.scopeProjects()):
+	case stored.Principal != record.Principal || !stored.ScopeHolds(record.tokenProjects(), brokerToken, record.KeyThumbprint):
 		return ErrPrincipalUnrecorded, nil
 	case record.ProofHash != "" && stored.ProofHash == record.ProofHash:
 		return errStandsWithProof, nil

@@ -67,15 +67,34 @@ type KnownSession struct {
 
 type KnownScope struct {
 	projects     []string
+	refused      []string
 	principal    string
 	registration string
+	credential   scopeCredential
 }
 
-func NewKnownScope(principal string, projects []string) *KnownScope {
-	return &KnownScope{projects: slices.Clone(projects), principal: principal}
+type scopeCredential struct{ recorded, brokerToken bool }
+
+func (c scopeCredential) mayBe(brokerToken bool) bool {
+	return !c.recorded || c.brokerToken == brokerToken
+}
+
+func NewKnownScope(principal string, projects TokenProjects) *KnownScope {
+	return &KnownScope{projects: slices.Clone(projects.Named), refused: slices.Clone(projects.Refused), principal: principal}
+}
+
+// WithCredential records on the scope whether its projects come from a broker token, and answers
+// the scope. A record that an earlier build wrote says nothing of it.
+func (s *KnownScope) WithCredential(brokerToken bool) *KnownScope {
+	s.credential = scopeCredential{recorded: true, brokerToken: brokerToken}
+	return s
 }
 
 func (s *KnownScope) Projects() []string { return slices.Clone(s.projects) }
+
+func (s *KnownScope) tokenProjects() TokenProjects {
+	return TokenProjects{Named: s.projects, Refused: s.refused}
+}
 
 func (s *KnownScope) Principal() string { return s.principal }
 
@@ -83,8 +102,10 @@ func (s *KnownScope) Registration() string { return s.registration }
 
 type knownScopeWire struct {
 	Projects     []string `json:"projects"`
+	Refused      []string `json:"refused_projects,omitempty"`
 	Principal    string   `json:"principal"`
 	Registration string   `json:"registration,omitempty"`
+	BrokerToken  *bool    `json:"broker_token,omitempty"`
 	RecordedAt   int64    `json:"recorded_at"`
 }
 
@@ -96,7 +117,10 @@ func (k KnownSession) MarshalJSON() ([]byte, error) {
 		Scope *knownScopeWire `json:"scope,omitempty"`
 	}{knownSessionFields: knownSessionFields(k)}
 	if k.Scope != nil {
-		wire.Scope = &knownScopeWire{Projects: k.Scope.projects, Principal: k.Scope.principal, Registration: k.Scope.registration, RecordedAt: k.LastSeen}
+		wire.Scope = &knownScopeWire{Projects: k.Scope.projects, Refused: k.Scope.refused, Principal: k.Scope.principal, Registration: k.Scope.registration, RecordedAt: k.LastSeen}
+		if k.Scope.credential.recorded {
+			wire.Scope.BrokerToken = &k.Scope.credential.brokerToken
+		}
 	}
 	return json.Marshal(wire)
 }
@@ -112,7 +136,10 @@ func (k *KnownSession) UnmarshalJSON(data []byte) error {
 	*k = KnownSession(wire.knownSessionFields)
 	k.Scope = nil
 	if wire.Scope != nil && wire.Scope.RecordedAt == k.LastSeen {
-		k.Scope = &KnownScope{projects: wire.Scope.Projects, principal: wire.Scope.Principal, registration: wire.Scope.Registration}
+		k.Scope = &KnownScope{projects: wire.Scope.Projects, refused: wire.Scope.Refused, principal: wire.Scope.Principal, registration: wire.Scope.Registration}
+		if wire.Scope.BrokerToken != nil {
+			k.Scope.WithCredential(*wire.Scope.BrokerToken)
+		}
 	}
 	return nil
 }
@@ -121,15 +148,37 @@ func (k KnownSession) ScopeRecorded() bool {
 	return k.Scope != nil && k.PrincipalRecorded && k.Scope.principal == k.Principal
 }
 
-func (k KnownSession) ScopeProjects() []string {
-	return slices.Clone(k.scopeProjects())
+// ScopeCredential answers whether the scope's projects come from a broker token, and whether the
+// record says so.
+func (k KnownSession) ScopeCredential() (brokerToken, recorded bool) {
+	if k.Scope == nil {
+		return false, false
+	}
+	return k.Scope.credential.brokerToken, k.Scope.credential.recorded
 }
 
-func (k KnownSession) scopeProjects() []string {
+// ScopeHolds answers whether the record's scope holds a registration's: a recorded scope of the same
+// named and refused projects, a credential the registration's may be (a record an earlier build wrote
+// says nothing of it), and the same key thumbprint.
+func (k KnownSession) ScopeHolds(projects TokenProjects, brokerToken bool, keyThumbprint string) bool {
+	return k.ScopeRecorded() && k.tokenProjects().Same(projects) && k.Scope.credential.mayBe(brokerToken) && k.KeyThumbprint == keyThumbprint
+}
+
+func (k KnownSession) ScopeProjects() []string {
+	return slices.Clone(k.tokenProjects().Named)
+}
+
+// ScopeRefusedProjects answers those of ScopeProjects that Dispatch had refused the session's
+// person when the scope was recorded.
+func (k KnownSession) ScopeRefusedProjects() []string {
+	return slices.Clone(k.tokenProjects().Refused)
+}
+
+func (k KnownSession) tokenProjects() TokenProjects {
 	if k.Scope == nil {
-		return nil
+		return TokenProjects{}
 	}
-	return k.Scope.projects
+	return k.Scope.tokenProjects()
 }
 
 func (k KnownSession) covers(registration SessionEntry) bool {
@@ -613,9 +662,10 @@ func (s *KnownSessions) recordRegistration(ctx context.Context, admission Admiss
 	merged := record
 	merged.keepExpiry(held.record, true, held.unreadAt, held.unreadTopics || held.unreadAt > 0)
 	confirms := record.Expiry != nil && record.Expiry.Confirming != nil
+	brokerToken, _ := record.ScopeCredential()
 	if !admission.wroteRow && !confirms && held.full && !held.damaged &&
 		storedWithinRefresh(held.record, merged, held.unknown, now) &&
-		admission.Holds(record.scopeProjects(), record.KeyThumbprint) &&
+		admission.Holds(record.tokenProjects(), brokerToken, record.KeyThumbprint) &&
 		s.leaderAt(ctx, watcher, record.SessionID, admission.revision) {
 		return nil
 	}
@@ -647,16 +697,18 @@ func (s *KnownSessions) recordRegistration(ctx context.Context, admission Admiss
 	}
 }
 
-func (s *KnownSessions) RecordClaimScopeWithin(ctx context.Context, sessionID string, projects []string, registration ClaimRegistration, live func(context.Context) (SessionEntry, bool, error), sent kvchunk.Sent) error {
+func (s *KnownSessions) RecordClaimScopeWithin(ctx context.Context, sessionID string, projects TokenProjects, registration ClaimRegistration, live func(context.Context) (SessionEntry, bool, error), sent kvchunk.Sent) error {
 	return s.rewriteScopeWithin(ctx, sessionID, "the claim's scope", live, func(held KnownSession, entry SessionEntry, found bool) (knownWrite, bool) {
+		if registration.authority != nil && *registration.authority != claimAuthorityOf(held) {
+			return knownWrite{}, false
+		}
 		switch {
 		case found && !registration.Holds(entry):
 			return knownWrite{}, false
 		case !found && (registration.AdmissionToken == "" || held.Scope == nil || held.Scope.registration != registration.AdmissionToken):
 			return knownWrite{}, false
 		}
-		scope := &KnownScope{projects: slices.Clone(projects), registration: registration.AdmissionToken}
-		return knownWrite{kind: knownScope, registration: entry, read: found, scope: scope, moveSeen: true}, true
+		return knownWrite{kind: knownScope, registration: entry, read: found, scope: registrationScope(projects, true, registration.AdmissionToken), moveSeen: true}, true
 	}, sent)
 }
 

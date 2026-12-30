@@ -29,7 +29,7 @@ func TestAnInterestChangeOnlyTakesTopicsOffARecordWithNoScope(t *testing.T) {
 		movesTime bool
 	}{
 		{"a record with no scope", KnownSession{Title: "the record's own", Capabilities: []string{"aside"}, Topics: []string{kept, left}, Principal: principal, PrincipalRecorded: true}, false},
-		{"control: a record scoped to PUB", KnownSession{Title: "the record's own", Capabilities: []string{"aside"}, Topics: []string{kept, left}, Principal: principal, PrincipalRecorded: true, Scope: NewKnownScope(principal, []string{"PUB"})}, true},
+		{"control: a record scoped to PUB", KnownSession{Title: "the record's own", Capabilities: []string{"aside"}, Topics: []string{kept, left}, Principal: principal, PrincipalRecorded: true, Scope: NewKnownScope(principal, TokenProjects{Named: []string{"PUB"}})}, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -93,7 +93,7 @@ func TestAnUnsubscribeWhileARegistrationsWriteIsHeldBringsNoRecordPastTheRetenti
 			ctx := testwait.Context(t)
 			const sessionID = "ses_unsubscribe_over_an_aged_record"
 			old := KnownSession{SessionID: sessionID, Title: "the earlier registration's", Capabilities: []string{"aside"}, Topics: []string{kept, left},
-				LastSeen: clock.Add(-row.age).UnixMilli(), Principal: earlier, PrincipalRecorded: true, Scope: NewKnownScope(earlier, []string{"PUB"})}
+				LastSeen: clock.Add(-row.age).UnixMilli(), Principal: earlier, PrincipalRecorded: true, Scope: NewKnownScope(earlier, TokenProjects{Named: []string{"PUB"}})}
 			value, err := json.Marshal(old)
 			if err != nil {
 				t.Fatal(err)
@@ -118,7 +118,7 @@ func TestAnUnsubscribeWhileARegistrationsWriteIsHeldBringsNoRecordPastTheRetenti
 			case !row.expired && (!found || got.Title != old.Title || !slices.Equal(got.Topics, []string{kept})):
 				t.Errorf("control: after the unsubscribe the record reads %+v (found %t); want its own title %q with only %s of its topics left", got, found, old.Title, kept)
 			}
-			registered := KnownSession{SessionID: sessionID, Title: "the later registration's", Capabilities: []string{"steer"}, Topics: []string{kept, left}, Principal: row.registrant, Scope: NewKnownScope(row.registrant, []string{"PUB"})}
+			registered := KnownSession{SessionID: sessionID, Title: "the later registration's", Capabilities: []string{"steer"}, Topics: []string{kept, left}, Principal: row.registrant, Scope: NewKnownScope(row.registrant, TokenProjects{Named: []string{"PUB"}})}
 			if err := known.RecordRegistrationWithin(ctx, admission, registered, nil); !errors.Is(err, ErrRecordWrittenSince) {
 				t.Errorf("the later registration's write, held until after the unsubscribe, answered %v; want %v, so that registration sends again", err, ErrRecordWrittenSince)
 			}
@@ -139,11 +139,11 @@ func TestAnUnsubscribeOfATopicTheRecordLacksStillFencesARegistrationWriteHeldBeh
 		scope     *KnownScope
 		movesTime bool
 	}{
-		{"a record past the retention", KnownSessionRetention + time.Hour, NewKnownScope(principal, []string{"PUB"}), false},
+		{"a record past the retention", KnownSessionRetention + time.Hour, NewKnownScope(principal, TokenProjects{Named: []string{"PUB"}}), false},
 		{"a record with no scope", time.Hour, nil, false},
 		{"a record with no scope written inside the refresh age", time.Minute, nil, false},
-		{"a record whose scope does not cover the registration", time.Hour, NewKnownScope(principal, []string{"PRIV"}), false},
-		{"control: a record whose scope covers the registration", time.Hour, NewKnownScope(principal, []string{"PUB"}), true},
+		{"a record whose scope does not cover the registration", time.Hour, NewKnownScope(principal, TokenProjects{Named: []string{"PRIV"}}), false},
+		{"control: a record whose scope covers the registration", time.Hour, NewKnownScope(principal, TokenProjects{Named: []string{"PUB"}}), true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -174,7 +174,7 @@ func TestAnUnsubscribeOfATopicTheRecordLacksStillFencesARegistrationWriteHeldBeh
 			if after := storedRecord(t, known, sessionID); after.LastSeen != wantSeen || after.Title != old.Title || !slices.Equal(after.Topics, old.Topics) {
 				t.Errorf("the unsubscribe changed the record to %+v; want its fields kept and last_seen %d", after, wantSeen)
 			}
-			registered := KnownSession{SessionID: sessionID, Title: "the later registration's", Capabilities: []string{"steer"}, Topics: []string{kept, unsubscribed}, Principal: principal, Scope: NewKnownScope(principal, []string{"PUB"})}
+			registered := KnownSession{SessionID: sessionID, Title: "the later registration's", Capabilities: []string{"steer"}, Topics: []string{kept, unsubscribed}, Principal: principal, Scope: NewKnownScope(principal, TokenProjects{Named: []string{"PUB"}})}
 			if err := known.RecordRegistrationWithin(ctx, admission, registered, nil); !errors.Is(err, ErrRecordWrittenSince) {
 				t.Errorf("the registration's write, held until after the unsubscribe, answered %v; want %v, so that registration sends again", err, ErrRecordWrittenSince)
 			}
@@ -288,7 +288,7 @@ func TestAReconcileOverADamagedHeadKeepsNoTopicWithoutACopyOfItsGeneration(t *te
 	topics := kvchunktest.Topics("unverified", 400)
 	conn := kvchunktest.SmallPayloadNATS(t)
 	ctx := testwait.Context(t)
-	if err := register(t, openKnownOn(t, conn, stillNow()), KnownSession{SessionID: sessionID, Title: "the PUB registration's", Topics: topics, Principal: "person:ada@example.com", Scope: NewKnownScope("person:ada@example.com", []string{"PUB"})}); err != nil {
+	if err := register(t, openKnownOn(t, conn, stillNow()), KnownSession{SessionID: sessionID, Title: "the PUB registration's", Topics: topics, Principal: "person:ada@example.com", Scope: NewKnownScope("person:ada@example.com", TokenProjects{Named: []string{"PUB"}})}); err != nil {
 		t.Fatalf("record the registration: %v", err)
 	}
 	kv := rawKnown(t, conn)
@@ -403,7 +403,7 @@ func TestADamagedPrincipalClearRetainsTopicsOnlyFromAVerifiedFullCopy(t *testing
 			if err := register(t, seeder, KnownSession{
 				SessionID: sessionID, Title: "prior title", Capabilities: []string{"steer"},
 				Topics: wide, Principal: prior, KeyThumbprint: key, ProofHash: proofHash,
-				Scope: NewKnownScope(prior, []string{"PUB"}),
+				Scope: NewKnownScope(prior, TokenProjects{Named: []string{"PUB"}}),
 			}); err != nil {
 				t.Fatalf("seed wide chunked record: %v", err)
 			}
@@ -537,7 +537,7 @@ func TestARemovalKeepsARecordReadableForTheRetentionFromTheRemoval(t *testing.T)
 		scope *KnownScope
 		moves bool
 	}{
-		{"a record whose recorded scope covers the entry", NewKnownScope(principal, []string{"PUB"}), true},
+		{"a record whose recorded scope covers the entry", NewKnownScope(principal, TokenProjects{Named: []string{"PUB"}}), true},
 		{"control: a record with no scope keeps its time", nil, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -587,7 +587,7 @@ func TestARegistrationThatChangedTheRowWritesItsRecordWhereItsBytesMatch(t *test
 			t.Parallel()
 			known := openKnown(t, stillNow())
 			ctx := testwait.Context(t)
-			record := KnownSession{SessionID: sessionID, Title: "the registration's", Topics: topics, Principal: principal, Scope: NewKnownScope(principal, []string{"PUB"})}
+			record := KnownSession{SessionID: sessionID, Title: "the registration's", Topics: topics, Principal: principal, Scope: NewKnownScope(principal, TokenProjects{Named: []string{"PUB"}})}
 			if err := register(t, known, record); err != nil {
 				t.Fatalf("record the registration: %v", err)
 			}
@@ -668,7 +668,7 @@ func TestAnAdminDeleteOverADamagedRecordFencesAFirstRegistrationsHeldWrite(t *te
 		store func(t *testing.T, conn *nats.Conn, known *KnownSessions)
 	}{
 		{"a chunked record missing a chunk", func(t *testing.T, conn *nats.Conn, known *KnownSessions) {
-			if err := register(t, known, KnownSession{SessionID: sessionID, Principal: principal, Topics: kvchunktest.Topics("damaged", 400), Scope: NewKnownScope(principal, []string{"PUB"})}); err != nil {
+			if err := register(t, known, KnownSession{SessionID: sessionID, Principal: principal, Topics: kvchunktest.Topics("damaged", 400), Scope: NewKnownScope(principal, TokenProjects{Named: []string{"PUB"}})}); err != nil {
 				t.Fatalf("record the earlier registration: %v", err)
 			}
 			kv := rawKnown(t, conn)
@@ -678,7 +678,7 @@ func TestAnAdminDeleteOverADamagedRecordFencesAFirstRegistrationsHeldWrite(t *te
 			}
 		}},
 		{"control: a record whose scope covers the registration", func(t *testing.T, _ *nats.Conn, known *KnownSessions) {
-			if err := register(t, known, KnownSession{SessionID: sessionID, Principal: principal, Topics: []string{deleted}, Scope: NewKnownScope(principal, []string{"PUB"})}); err != nil {
+			if err := register(t, known, KnownSession{SessionID: sessionID, Principal: principal, Topics: []string{deleted}, Scope: NewKnownScope(principal, TokenProjects{Named: []string{"PUB"}})}); err != nil {
 				t.Fatalf("record the earlier registration: %v", err)
 			}
 		}},
@@ -697,7 +697,7 @@ func TestAnAdminDeleteOverADamagedRecordFencesAFirstRegistrationsHeldWrite(t *te
 			if err := known.ReconcileTopicsWithin(ctx, sessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) { return nil, true, nil }, nil); err != nil {
 				t.Fatalf("record the admin delete of the session's interests: %v", err)
 			}
-			registered := KnownSession{SessionID: sessionID, Title: entry.Title, Topics: []string{deleted}, Principal: principal, Scope: NewKnownScope(principal, []string{"PUB"})}
+			registered := KnownSession{SessionID: sessionID, Title: entry.Title, Topics: []string{deleted}, Principal: principal, Scope: NewKnownScope(principal, TokenProjects{Named: []string{"PUB"}})}
 			if err := known.RecordRegistrationWithin(ctx, admission, registered, nil); !errors.Is(err, ErrRecordWrittenSince) {
 				t.Errorf("the registration's write, held until after the admin delete, answered %v; want %v, so that registration sends again", err, ErrRecordWrittenSince)
 			}

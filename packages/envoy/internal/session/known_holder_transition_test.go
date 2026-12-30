@@ -62,7 +62,7 @@ func TestADamagedWholeReadAnswersTheHeadItFollowedNotTheStaleOne(t *testing.T) {
 	conn := kvchunktest.SmallPayloadNATS(t)
 	known := openKnownOn(t, conn, stillNow())
 	staleTopics := kvchunktest.Topics("stale", 600)
-	if err := register(t, known, KnownSession{SessionID: id, Topics: staleTopics, Principal: ada, KeyThumbprint: adaKey, Scope: NewKnownScope(ada, []string{"PUB"})}); err != nil {
+	if err := register(t, known, KnownSession{SessionID: id, Topics: staleTopics, Principal: ada, KeyThumbprint: adaKey, Scope: NewKnownScope(ada, TokenProjects{Named: []string{"PUB"}})}); err != nil {
 		t.Fatal(err)
 	}
 	kv := rawKnown(t, conn)
@@ -78,7 +78,7 @@ func TestADamagedWholeReadAnswersTheHeadItFollowedNotTheStaleOne(t *testing.T) {
 	if !copied.found || copied.revision != stale.Revision() || copied.layout.Generation != staleLayout.Generation || len(copied.record.Topics) != len(staleTopics) {
 		t.Fatalf("fixture: want the copy to hold the stale record whole at revision %d, got found %t at %d with %d topics", stale.Revision(), copied.found, copied.revision, len(copied.record.Topics))
 	}
-	if err := seedRecord(ctx, known, KnownSession{SessionID: id, Topics: kvchunktest.Topics("newer", 600), Principal: eve, PrincipalRecorded: true, KeyThumbprint: eveKey, Scope: NewKnownScope(eve, []string{"PRIV"})}); err != nil {
+	if err := seedRecord(ctx, known, KnownSession{SessionID: id, Topics: kvchunktest.Topics("newer", 600), Principal: eve, PrincipalRecorded: true, KeyThumbprint: eveKey, Scope: NewKnownScope(eve, TokenProjects{Named: []string{"PRIV"}})}); err != nil {
 		t.Fatal(err)
 	}
 	newer, err := kv.Get(id)
@@ -101,9 +101,9 @@ func TestADamagedWholeReadAnswersTheHeadItFollowedNotTheStaleOne(t *testing.T) {
 	if !errors.Is(err, kvchunk.ErrDamaged) {
 		t.Fatalf("the read of the stale head over a damaged replacement answered %v; want ErrDamaged", err)
 	}
-	if held.revision != newer.Revision() || held.full || len(held.record.Topics) != 0 || held.record.Principal != eve || held.record.KeyThumbprint != eveKey || !slices.Equal(held.record.scopeProjects(), []string{"PRIV"}) {
+	if held.revision != newer.Revision() || held.full || len(held.record.Topics) != 0 || held.record.Principal != eve || held.record.KeyThumbprint != eveKey || !slices.Equal(held.record.ScopeProjects(), []string{"PRIV"}) {
 		t.Fatalf("the read answered revision %d, whole %t, %d topics, principal %q, key %q and scope %v; want the damaged replacement's own head at %d, not whole: principal %q, key %q, scope [PRIV] and no topics",
-			held.revision, held.full, len(held.record.Topics), held.record.Principal, held.record.KeyThumbprint, held.record.scopeProjects(), newer.Revision(), eve, eveKey)
+			held.revision, held.full, len(held.record.Topics), held.record.Principal, held.record.KeyThumbprint, held.record.ScopeProjects(), newer.Revision(), eve, eveKey)
 	}
 }
 
@@ -184,7 +184,7 @@ func TestAnEarlierBuildsChunkedHeadNamesNoHolderAfterARewriteOrAClear(t *testing
 					holds := func(context.Context) (SessionEntry, bool, error) {
 						return SessionEntry{AdmissionToken: claim.AdmissionToken, UpdatedAt: claim.UpdatedAt}, true, nil
 					}
-					if err := known.RecordClaimScopeWithin(ctx, id, []string{"PRIV"}, claim, holds, nil); err != nil {
+					if err := known.RecordClaimScopeWithin(ctx, id, TokenProjects{Named: []string{"PRIV"}}, claim, holds, nil); err != nil {
 						t.Fatal(err)
 					}
 				case "expiry rewrite":

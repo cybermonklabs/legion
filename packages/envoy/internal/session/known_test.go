@@ -206,7 +206,7 @@ func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		record := KnownSession{SessionID: target, Title: "same", Capabilities: []string{"aside"}, Topics: []string{"notifications.team.kept"}, Principal: "person:ada@example.com", Scope: NewKnownScope("person:ada@example.com", []string{"PUB"})}
+		record := KnownSession{SessionID: target, Title: "same", Capabilities: []string{"aside"}, Topics: []string{"notifications.team.kept"}, Principal: "person:ada@example.com", Scope: NewKnownScope("person:ada@example.com", TokenProjects{Named: []string{"PUB"}})}
 		if err := known.RecordRegistrationWithin(ctx, admission.WroteRow(), record, nil); err != nil {
 			t.Fatalf("the forced registration write answered %v", err)
 		}
@@ -369,7 +369,7 @@ func TestAReapATouchAClaimAndAStopWriteNothingOverARecordPastTheRetention(t *tes
 		}},
 		{"claim", func(ctx context.Context, known *KnownSessions, registration SessionEntry) error {
 			claim := ClaimRegistration{AdmissionToken: registration.AdmissionToken, UpdatedAt: registration.UpdatedAt}
-			return known.RecordClaimScopeWithin(ctx, sessionID, []string{"PUB"}, claim, func(context.Context) (SessionEntry, bool, error) { return registration, true, nil }, nil)
+			return known.RecordClaimScopeWithin(ctx, sessionID, TokenProjects{Named: []string{"PUB"}}, claim, func(context.Context) (SessionEntry, bool, error) { return registration, true, nil }, nil)
 		}},
 		{"clean_stop", func(ctx context.Context, known *KnownSessions, registration SessionEntry) error {
 			return known.RecordStopScopeWithin(ctx, sessionID, standing(registration, true), nil)
@@ -390,7 +390,7 @@ func TestAReapATouchAClaimAndAStopWriteNothingOverARecordPastTheRetention(t *tes
 				known := openKnown(t, func() time.Time { return clock })
 				ctx := testwait.Context(t)
 				value, err := json.Marshal(KnownSession{SessionID: sessionID, Title: "the record's own", Capabilities: []string{"aside"}, Topics: []string{"notifications.team.kept"},
-					LastSeen: clock.Add(-row.age).UnixMilli(), Principal: principal, PrincipalRecorded: true, Scope: NewKnownScope(principal, []string{"PUB"})})
+					LastSeen: clock.Add(-row.age).UnixMilli(), Principal: principal, PrincipalRecorded: true, Scope: NewKnownScope(principal, TokenProjects{Named: []string{"PUB"}})})
 				if err != nil {
 					t.Fatal(err)
 				}

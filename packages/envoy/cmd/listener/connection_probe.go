@@ -51,7 +51,7 @@ func probeRelaySubject(ctx context.Context, c clock.Clock, client *bus.Client, r
 
 type coreRequest func(ctx context.Context, subject, reply string, header nats.Header) (*nats.Msg, error)
 
-func stampWhileProbing(ctx context.Context, d *listenerDeps, recipient, stampSession string, item *contracts.Envelope) (relayProbe, error) {
+func stampWhileProbing(ctx context.Context, d *listenerDeps, recipient, stampSession string, item *contracts.Envelope, readers ...string) (relayProbe, error) {
 	type probed struct {
 		heard relayProbe
 		err   error
@@ -61,7 +61,7 @@ func stampWhileProbing(ctx context.Context, d *listenerDeps, recipient, stampSes
 		heard, err := probeRelaySubject(ctx, d.clk(), d.client, d.probeRequest, recipient)
 		done <- probed{heard, err}
 	}()
-	item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, stampSession)
+	item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, stampSession, readers...)
 	result := <-done
 	return result.heard, result.err
 }

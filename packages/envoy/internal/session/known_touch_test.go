@@ -416,7 +416,7 @@ func TestATouchMovesTheLastSeenOfARecordOnlyWhereTheRecordsScopeCoversTheRegistr
 			})
 			record := KnownSession{
 				SessionID: id, Topics: []string{"notifications.team.scope"}, LastSeen: r.clock.Now().Add(-25 * time.Hour).UnixMilli(),
-				Principal: "owner@example.com", PrincipalRecorded: true, Scope: NewKnownScope("owner@example.com", []string{"PUB"}),
+				Principal: "owner@example.com", PrincipalRecorded: true, Scope: NewKnownScope("owner@example.com", TokenProjects{Named: []string{"PUB"}}),
 			}
 			revision := r.put(t, record)
 			r.pass(t)

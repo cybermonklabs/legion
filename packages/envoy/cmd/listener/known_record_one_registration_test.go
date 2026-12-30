@@ -550,7 +550,7 @@ func TestAnInterestChangeOverADamagedPRIVRecordShowsATokenWithoutPRIVNoneOfItsTo
 			t.Fatalf("admit the registration under PRIV: %v", err)
 		}
 		record := session.KnownSession{SessionID: target, Title: priv.title, Capabilities: priv.capabilities, Topics: []string{priv.topic, sharedRegistrationTopic, contracts.LegacyAgentSubject(target)},
-			Principal: held.Principal, Scope: session.NewKnownScope(held.Principal, []string{"PRIV"})}
+			Principal: held.Principal, Scope: session.NewKnownScope(held.Principal, session.TokenProjects{Named: []string{"PRIV"}})}
 		if err := rig.deps.known.RecordRegistrationWithin(ctx, admission, record, nil); err != nil {
 			t.Fatalf("record the registration under PRIV: %v", err)
 		}
@@ -565,6 +565,7 @@ func TestAnInterestChangeOverADamagedPRIVRecordShowsATokenWithoutPRIVNoneOfItsTo
 			requireStatus(t, priv.register(t, rig, target), http.StatusOK, "the registration under PRIV")
 			known := rig.deps.known
 			rig.deps.known = &session.KnownSessions{}
+			deleteSessionEntry(t, rig, target)
 			requireStatus(t, pub.register(t, rig, target), http.StatusOK, "the registration under PUB through a listener whose known-session store is not open")
 			rig.deps.known = known
 		}},
@@ -576,6 +577,7 @@ func TestAnInterestChangeOverADamagedPRIVRecordShowsATokenWithoutPRIVNoneOfItsTo
 			known := rig.deps.known
 			rig.deps.known = &session.KnownSessions{}
 			requireStatus(t, priv.register(t, rig, target), http.StatusOK, "the registration under PRIV through a listener whose known-session store is not open")
+			deleteSessionEntry(t, rig, target)
 			requireStatus(t, pub.register(t, rig, target), http.StatusOK, "the registration under PUB through a listener whose known-session store is not open")
 			rig.deps.known = known
 		}},

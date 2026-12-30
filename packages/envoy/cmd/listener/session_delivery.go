@@ -1536,7 +1536,9 @@ func completeRegisteredTopics(ctx context.Context, d *listenerDeps, requested se
 	if origin <= admission.Revision() {
 		return errors.New("the known-session record's ordinary-source origin does not fence this registration's row mutation")
 	}
-	if !found || !held.PrincipalRecorded || held.Principal != requested.Principal || held.KeyThumbprint != requested.KeyThumbprint || !held.ScopeRecorded() || !slices.Equal(held.ScopeProjects(), requested.ScopeProjects()) {
+	brokerToken, _ := requested.ScopeCredential()
+	projects := session.TokenProjects{Named: requested.ScopeProjects(), Refused: requested.ScopeRefusedProjects()}
+	if !found || !held.PrincipalRecorded || held.Principal != requested.Principal || !held.ScopeHolds(projects, brokerToken, requested.KeyThumbprint) {
 		return errors.New("the leader's full known-session record does not establish this registration")
 	}
 	if _, _, err := readRow(ctx); err != nil {

@@ -236,7 +236,7 @@ func TestAHeartbeatGoesIntoAKnownRecordOnlyWhereTheRecordsScopeCoversItsRegistra
 					LastSeen: stamp.Now().Add(-time.Hour).UnixMilli(), Principal: "owner@example.com", PrincipalRecorded: true,
 				}
 				if row.recordScope != nil {
-					record.Scope = NewKnownScope(record.Principal, row.recordScope)
+					record.Scope = NewKnownScope(record.Principal, TokenProjects{Named: row.recordScope})
 				}
 				value, err := json.Marshal(record)
 				if err != nil {

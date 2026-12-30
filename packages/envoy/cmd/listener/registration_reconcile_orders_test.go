@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -262,6 +263,57 @@ func TestAnUncertainRegistrationNeedsFullTopicEvidenceBefore200(t *testing.T) {
 				}
 			} else if !slices.Contains(record.Topics, added) {
 				t.Errorf("the proven 200 omitted the requested topic: %v", record.Topics)
+			}
+		})
+	}
+}
+
+func TestARegistrationIsConfirmedOnlyByARecordOfItsWholeScope(t *testing.T) {
+	t.Parallel()
+	const topic = "notifications.team.whole-scope"
+	for _, row := range []struct {
+		name    string
+		rewrite string
+		refused bool
+	}{
+		{"a record with the registration's named projects and other refusals", "refusals", true},
+		{"a record with the registration's named projects and another credential", "credential", true},
+		{"control: a record with the registration's whole scope", "", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := newCauseSession(t, "whole_scope")
+			r := newReconcileRig(t, nil, nil)
+			r.registerOK(t, s, topic)
+			requested, _ := storedReconcileKnown(t, r.c.url, s.id)
+			brokerToken, recorded := requested.ScopeCredential()
+			if !requested.ScopeRecorded() || !recorded {
+				t.Fatalf("setup: the registration's record names no scope or credential: %+v", requested)
+			}
+			projects := session.TokenProjects{Named: requested.ScopeProjects(), Refused: requested.ScopeRefusedProjects()}
+			switch row.rewrite {
+			case "refusals":
+				projects.Refused = append(projects.Refused, "PRIV")
+			case "credential":
+				brokerToken = !brokerToken
+			}
+			ctx := testwait.Context(t)
+			admission, err := r.c.a.known.AdmitRegistration(ctx, s.id, requested.Principal, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stored := requested
+			stored.Title = "another registration's title"
+			stored.Scope = session.NewKnownScope(requested.Principal, projects).WithCredential(brokerToken)
+			if err := r.c.a.known.RecordRegistrationWithin(ctx, admission.WroteRow(), stored, nil); err != nil {
+				t.Fatalf("record the other registration: %v", err)
+			}
+			err = completeRegisteredTopics(ctx, r.c.a.deps, requested, admission.WroteRow(), true, true, nil)
+			switch {
+			case row.refused && (err == nil || !strings.Contains(err.Error(), "does not establish this registration")):
+				t.Errorf("the record %+v answered the registration of %+v with %v, want it refused as a record that does not establish it", stored.Scope, requested.Scope, err)
+			case !row.refused && err != nil:
+				t.Errorf("control: the record of the registration's whole scope did not confirm it: %v", err)
 			}
 		})
 	}

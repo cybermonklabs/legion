@@ -59,7 +59,7 @@ func TestMessagesThatAskDifferentlyOfTheirReaderAreDifferentSets(t *testing.T) {
 	sets := func() []ExpiryAccessFacts {
 		var facts []ExpiryAccessFacts
 		for _, asks := range []*ExpiryAsks{
-			nil, {}, {Unplaced: true}, {Results: []string{"PRIV"}}, {Results: []string{"PRIV"}, ResultsUnread: "unread"}, {Undelivered: []string{"PRIV"}},
+			nil, {}, {Unplaced: true}, {Unplaced: true, Quote: true}, {Results: []string{"PRIV"}}, {Results: []string{"PRIV"}, ResultsUnread: "unread"}, {Undelivered: []string{"PRIV"}},
 		} {
 			facts = append(facts, ExpiryAccessFacts{Projects: []string{"INFRA"}, Asks: asks})
 		}
@@ -140,7 +140,7 @@ func TestAWriteFromAnOlderCopyKeepsWhatTheExpiryWalkRecorded(t *testing.T) {
 			unknown := map[string]json.RawMessage{"of_a_newer_build": json.RawMessage(`{"kept":true}`)}
 			registered := func(sessionID, principal string) KnownSession {
 				return KnownSession{SessionID: sessionID, Title: "registered again", Capabilities: []string{"aside"}, Topics: layout.topics,
-					Principal: principal, Scope: NewKnownScope(principal, []string{"INFRA"})}
+					Principal: principal, Scope: NewKnownScope(principal, TokenProjects{Named: []string{"INFRA"}})}
 			}
 			claim := ClaimRegistration{AdmissionToken: "admission-a", UpdatedAt: 7}
 			entry := SessionEntry{AdmissionToken: claim.AdmissionToken, UpdatedAt: claim.UpdatedAt, Projects: []string{"PRIV"}, BrokerToken: true}
@@ -168,7 +168,7 @@ func TestAWriteFromAnOlderCopyKeepsWhatTheExpiryWalkRecorded(t *testing.T) {
 					return register(t, known, registered(sessionID, "person:grace@example.com"))
 				}},
 				{"a role claim's scope", "ses_claim", func(sessionID string) error {
-					return known.RecordClaimScopeWithin(ctx, sessionID, []string{"PRIV"}, claim, func(context.Context) (SessionEntry, bool, error) { return entry, true, nil }, nil)
+					return known.RecordClaimScopeWithin(ctx, sessionID, TokenProjects{Named: []string{"PRIV"}}, claim, func(context.Context) (SessionEntry, bool, error) { return entry, true, nil }, nil)
 				}},
 				{"a clean stop's scope", "ses_stop", func(sessionID string) error {
 					return known.RecordStopScopeWithin(ctx, sessionID, standing(entry, true), nil)
@@ -182,7 +182,7 @@ func TestAWriteFromAnOlderCopyKeepsWhatTheExpiryWalkRecorded(t *testing.T) {
 			} {
 				before := storeAheadOfCopy(t, known, KnownSession{SessionID: writer.sessionID, Title: "stored", Capabilities: []string{"aside"}, Topics: layout.topics,
 					LastSeen: at.Add(-knownSessionTouchAge - time.Hour).UnixMilli(), Principal: principal, PrincipalRecorded: true,
-					Scope: NewKnownScope(principal, []string{"INFRA"}), Expiry: &expiry}, unknown)
+					Scope: NewKnownScope(principal, TokenProjects{Named: []string{"INFRA"}}), Expiry: &expiry}, unknown)
 				if err := writer.write(writer.sessionID); err != nil {
 					t.Fatalf("%s: %v", writer.name, err)
 				}
@@ -600,7 +600,7 @@ func TestAWriteOverARecordThatCannotBeReadOwesItsSessionOneNotice(t *testing.T) 
 			if err != nil {
 				t.Fatalf("admit a registration over the damaged record: %v", err)
 			}
-			if admission.Holds(nil, "") {
+			if admission.Holds(TokenProjects{}, false, "") {
 				t.Error("the admission holds a record that could not be read, so an unchanged heartbeat leaves it damaged")
 			}
 			if err := row.write(t, ctx, known); err != nil {
@@ -793,7 +793,7 @@ func TestAnInterestRemovalStillFencesARegistrationAfterExpiryWrites(t *testing.T
 			t.Parallel()
 			known := openKnownOn(t, kvchunktest.SmallPayloadNATS(t), stillNow())
 			ctx := testwait.Context(t)
-			record := KnownSession{SessionID: sessionID, Topics: topics, Principal: principal, Scope: NewKnownScope(principal, []string{"PUB"})}
+			record := KnownSession{SessionID: sessionID, Topics: topics, Principal: principal, Scope: NewKnownScope(principal, TokenProjects{Named: []string{"PUB"}})}
 			if err := register(t, known, record); err != nil {
 				t.Fatal(err)
 			}
@@ -1005,7 +1005,7 @@ func TestADamagedPrincipalClearKeepsMissingTopicHistoryAcrossExpiryRetries(t *te
 				Principal:     priorPrincipal,
 				KeyThumbprint: priorKey,
 				ProofHash:     oldProofHash,
-				Scope:         NewKnownScope(priorPrincipal, []string{"PUB"}),
+				Scope:         NewKnownScope(priorPrincipal, TokenProjects{Named: []string{"PUB"}}),
 				Expiry:        &KnownExpiry{StreamID: streamID, RegisteredAfter: priorRegisteredAfter},
 			}); err != nil {
 				t.Fatal(err)
@@ -1147,7 +1147,7 @@ func TestADamagedPrincipalClearKeepsMissingTopicHistoryAcrossExpiryRetries(t *te
 				Topics:        []string{keptTopic, addedTopic},
 				Principal:     nextPrincipal,
 				KeyThumbprint: nextKey,
-				Scope:         NewKnownScope(nextPrincipal, []string{"PUB"}),
+				Scope:         NewKnownScope(nextPrincipal, TokenProjects{Named: []string{"PUB"}}),
 				Expiry:        &KnownExpiry{StreamID: streamID, RegisteredAfter: retryRegisteredAfter},
 			}
 			err = clearing.RecordRegistrationWithin(ctx, admission, nextRecord, nil)

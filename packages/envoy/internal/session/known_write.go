@@ -82,7 +82,13 @@ func entryScope(entry SessionEntry) *KnownScope {
 	if !entry.ScopeRecorded() {
 		return nil
 	}
-	return &KnownScope{projects: slices.Clone(entry.Projects), registration: entry.AdmissionToken}
+	return registrationScope(entry.TokenProjects(), entry.BrokerToken, entry.AdmissionToken)
+}
+
+func registrationScope(projects TokenProjects, brokerToken bool, registration string) *KnownScope {
+	scope := NewKnownScope("", projects).WithCredential(brokerToken)
+	scope.registration = registration
+	return scope
 }
 
 func (w knownWrite) reconciled(held knownHeld, expired bool, now int64) (KnownSession, bool) {
@@ -109,12 +115,13 @@ func storedWithinRefresh(stored, written KnownSession, unknown map[string]json.R
 }
 
 func (w knownWrite) rescoped(held KnownSession, now int64) (KnownSession, bool) {
-	scope := &KnownScope{projects: w.scope.projects, principal: held.Principal, registration: w.scope.registration}
-	if held.Scope != nil && held.Scope.principal == scope.principal && held.Scope.registration == scope.registration && slices.Equal(held.Scope.projects, scope.projects) {
+	scope := *w.scope
+	scope.principal = held.Principal
+	if held.Scope != nil && held.Scope.principal == scope.principal && held.Scope.registration == scope.registration && held.Scope.credential == scope.credential && held.tokenProjects().Same(scope.tokenProjects()) {
 		return KnownSession{}, false
 	}
 	next := held
-	next.Scope = scope
+	next.Scope = &scope
 	switch {
 	case !w.sameRegistration(next.ScopeRecorded(), scope.projects, held):
 		next.Title, next.Capabilities, next.Topics = "", nil, nil

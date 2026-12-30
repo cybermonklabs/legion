@@ -808,7 +808,7 @@ func TestAnInterestChangeOverADamagedRecordKeepsItsRegistrationKeyAndPrincipalAn
 			known := openKnownOn(t, conn, stillNow())
 			ctx := testwait.Context(t)
 			if err := register(t, known, KnownSession{SessionID: sessionID, Title: "the PRIV registration's", Capabilities: []string{"priv-cap"}, Topics: topics, Principal: principal,
-				KeyThumbprint: key, ProofHash: hash, Scope: NewKnownScope(principal, []string{"PRIV"})}); err != nil {
+				KeyThumbprint: key, ProofHash: hash, Scope: NewKnownScope(principal, TokenProjects{Named: []string{"PRIV"}})}); err != nil {
 				t.Fatalf("record the registration: %v", err)
 			}
 			if row.damaged {

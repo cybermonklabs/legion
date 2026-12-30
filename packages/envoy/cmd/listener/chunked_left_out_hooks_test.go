@@ -253,7 +253,7 @@ func TestAFullRegistrationReplacesAnUnreadableChunkedRecordOnlyAtItsAdmittedRevi
 					SessionID: s.id, Title: "the title before schema damage",
 					Capabilities: []string{"steer"}, Topics: kvchunktest.Topics("typed_chunked_seed", 300),
 					LastSeen: time.Now().UnixMilli(), PrincipalRecorded: true,
-					Scope: session.NewKnownScope("", nil),
+					Scope: session.NewKnownScope("", session.TokenProjects{}),
 				}
 				encode := func(topics []string) ([]byte, error) {
 					record := old
@@ -346,7 +346,7 @@ func TestAFullRegistrationReplacesAnUnreadableChunkedRecordOnlyAtItsAdmittedRevi
 					SessionID: s.id, Title: "a newer registration owns this record",
 					Topics:   []string{topicA},
 					LastSeen: time.Now().UnixMilli(), Principal: "service:other-registration", PrincipalRecorded: true,
-					Scope: session.NewKnownScope("service:other-registration", []string{"PRIV"}),
+					Scope: session.NewKnownScope("service:other-registration", session.TokenProjects{Named: []string{"PRIV"}}),
 				})
 				if err != nil {
 					t.Fatal(err)

@@ -109,7 +109,7 @@ func publicSnapshot(target string, lastSeen int64) session.KnownSession {
 		SessionID: target, Title: "public snapshot", Capabilities: []string{"btw"},
 		Topics: []string{"notifications.team.snapshot"}, LastSeen: lastSeen,
 		Principal: "named:PUB:owner@example.com", PrincipalRecorded: true,
-		Scope: session.NewKnownScope("named:PUB:owner@example.com", []string{"PUB"}),
+		Scope: session.NewKnownScope("named:PUB:owner@example.com", session.TokenProjects{Named: []string{"PUB"}}),
 	}
 }
 
@@ -176,7 +176,7 @@ func TestRecordViewsAuthorizeTheSnapshotTheyExpose(t *testing.T) {
 						SessionID: target, Title: "private snapshot", Capabilities: []string{"aside"},
 						Topics: []string{"notifications.team.snapshot"}, LastSeen: gate.at.UnixMilli(),
 						Principal: "named:PRIV:owner@example.com", PrincipalRecorded: true,
-						Scope: session.NewKnownScope("named:PRIV:owner@example.com", []string{"PRIV"}),
+						Scope: session.NewKnownScope("named:PRIV:owner@example.com", session.TokenProjects{Named: []string{"PRIV"}}),
 					}
 					public := publicSnapshot(target, gate.at.Add(time.Minute).UnixMilli())
 					initial, replacement := &private, (*session.KnownSession)(nil)
