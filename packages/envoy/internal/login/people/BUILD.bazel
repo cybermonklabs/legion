@@ -65,6 +65,7 @@ go_test(
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/natslevel",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testpool",
         "@com_github_go_jose_go_jose_v4//:go-jose",
