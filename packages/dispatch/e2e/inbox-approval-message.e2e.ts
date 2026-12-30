@@ -14,7 +14,13 @@ import {
 import { holdFirstRequest } from "./editor";
 import { nextFrames } from "./frames";
 import { drawer, peekTrigger } from "./inbox-drawer";
-import { inboxPane, paneScroller, selectedRow, selectRow } from "./inbox-pane";
+import {
+  inboxPane,
+  openFootConversation,
+  paneScroller,
+  selectedRow,
+  selectRow,
+} from "./inbox-pane";
 import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
 import { navigateInApp } from "./sends";
 import { expect, type Page, test } from "./test";
@@ -350,7 +356,7 @@ function drawnInOrder(page: Page, selectors: readonly string[]): Promise<boolean
   }, selectors);
 }
 
-test("the reading-pane row for an approval request with replies on its ask: each reply under the question, and a reply box that adds one", async ({
+test("the reading-pane row for an approval request with replies on its ask: each reply in the held foot above the box, and a reply box that adds one", async ({
   browser,
 }) => {
   const seed = await seedApproval(REPLIED_SUMMARY);
@@ -366,17 +372,18 @@ test("the reading-pane row for an approval request with replies on its ask: each
     const question = pane.locator(QUESTION);
     await expect(question).toHaveText(seed.question);
 
-    const thread = paneScroller(page).getByTestId(`thread-${seed.askId}`);
-    await expect(thread.getByText(PERSON_REPLY, { exact: true })).toBeVisible();
-    await expect(thread.getByText(AGENT_REPLY, { exact: true })).toBeVisible();
-
     const drawn = pane.getByRole("region", { name: "Document version 1" });
     await expect(drawn).toBeVisible();
+
+    const thread = pane.locator(FOOT).getByTestId(`thread-${seed.askId}`);
+    await openFootConversation(pane);
+    await expect(thread.getByText(PERSON_REPLY, { exact: true })).toBeVisible();
+    await expect(thread.getByText(AGENT_REPLY, { exact: true })).toBeVisible();
     expect(
       await drawnInOrder(page, [
         QUESTION,
-        `[data-testid="thread-${seed.askId}"]`,
         '[aria-label="Document version 1"]',
+        `${FOOT} [data-testid="thread-${seed.askId}"]`,
       ])
     ).toBe(true);
 
@@ -409,8 +416,8 @@ test("a reply typed in the approval pane and not sent is not read as a reply to 
     await page.setViewportSize({ height: 900, width: SPLIT_WIDTH });
     await page.goto(inboxAt(seed.askId));
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.askId);
-    const thread = paneScroller(page).getByTestId(`thread-${seed.askId}`);
-    await expect(thread.getByText(PERSON_REPLY, { exact: true })).toBeVisible();
+    const thread = inboxPane(page).locator(FOOT).getByTestId(`thread-${seed.askId}`);
+    await expect(thread).toContainText(PERSON_REPLY);
     const draft = "A reply I have not sent yet.";
     const box = inboxPane(page).locator(FOOT).getByRole("textbox", NOTE);
     await box.fill(draft);

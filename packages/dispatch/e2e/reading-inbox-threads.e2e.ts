@@ -8,7 +8,7 @@ import {
   requestApproval,
   withOpenedAsk,
 } from "./api";
-import { askCard, inboxPane, inboxRow, selectRow } from "./inbox-pane";
+import { askCard, inboxPane, inboxRow, openFootConversation, selectRow } from "./inbox-pane";
 import { replyRowId } from "./inbox-threads";
 import {
   expectReadsReferences,
@@ -60,6 +60,7 @@ test("ask-thread-reply: a reply under an ask draws every form of a stored refere
 
   await page.goto("/");
   const card = await askCard(page, ask.id);
+  await openFootConversation(card);
   const reply = card.getByTestId(`thread-${ask.id}`).locator("li[data-reply]");
   await expect(reply).toHaveCount(1);
   await expectReadsReferences(reply, world, "link");

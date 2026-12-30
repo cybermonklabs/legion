@@ -21,7 +21,7 @@ import {
   markThreadRead,
   putAgentState,
 } from "./api";
-import { inboxPane } from "./inbox-pane";
+import { inboxPane, openFootConversation } from "./inbox-pane";
 import { seedOpenPage } from "./inbox-reading-pane";
 import {
   agentRowId,
@@ -189,11 +189,15 @@ test("an anchored thread's reply box stands in the column's held foot and sends 
     const pane = inboxPane(page);
     const anchored = pane.locator(`[data-dispatch-thread-anchor="${blockId}"]`);
     await expect(anchored.locator("[data-inbox-thread-body]")).toBeVisible();
-    await expect(anchored).toContainText("One hour, then it gives up.");
+    await expect(anchored).toContainText("How far back does a cold start replay?");
     const foot = pane.locator("[data-held-foot]");
+    await openFootConversation(pane);
+    const replies = foot.locator("[data-foot-replies]");
+    await expect(replies).toContainText("One hour, then it gives up.");
     const box = foot.getByRole("textbox", { name: "Reply" });
     await expect(box).toBeVisible();
     await expect(anchored.getByRole("textbox", { name: "Reply" })).toHaveCount(0);
+    await expect(anchored).not.toContainText("One hour, then it gives up.");
 
     await box.click();
     await expect(box).toBeFocused();
@@ -206,7 +210,7 @@ test("an anchored thread's reply box stands in the column's held foot and sends 
         (await listArtifactComments(artifactId)).map((comment) => [comment.body, comment.reply_to])
       )
       .toContainEqual([reply, root.id]);
-    await expect(anchored).toContainText(reply);
+    await expect(replies).toContainText(reply);
     await expect(box).toHaveValue("");
     await expect(send).toHaveText("Send");
     await expect(send).toBeFocused();
@@ -376,6 +380,7 @@ test("a comment thread, a message conversation and an Agent thread are drawn ali
       await selectRow(page, id);
       const body = inboxPane(page).locator(`[data-inbox-thread-body="${kind}"]`);
       await expect(body, kind).toBeVisible();
+      await openFootConversation(body);
       await expect(
         body.getByRole("button", { name: "Show 3 earlier replies" }),
         kind
@@ -495,6 +500,7 @@ test("a reply the session takes as its own turn says so and links the live view"
       .poll(async () => (await listedThread(root))?.unread, { message: "alice's Agent row" })
       .toBe(false);
     await selectRow(page, agentRowId(root));
+    await openFootConversation(inboxPane(page));
     const turn = inboxPane(page).locator(`[data-inbox-thread-turn="${followUp.id}"]`);
     await expect(turn).toBeVisible();
     await expect(turn.getByTestId("agent-reply-accepted")).toHaveText(

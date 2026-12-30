@@ -5,6 +5,7 @@
 import { type FakeSession, setLiveSessions } from "./agents";
 import { createArtifactComment, createIssue, createProject, createProjectDocument } from "./api";
 import { literal } from "./dashboard-support";
+import { openFootConversation } from "./inbox-pane";
 import {
   asSession,
   openThread,
@@ -105,6 +106,7 @@ test("an ask's reply in the Inbox names the issue it is on, and the issue page's
   const askId = await seedAskThread(issue.key, "Ship the replay change?", reply);
 
   const pane = await openThread(page, askId);
+  await openFootConversation(pane);
   const inboxReply = pane.locator("[data-reply]").filter({ hasText: reply });
   await expect(inboxReply).toHaveCount(1);
   const named = `${issue.key} ${issue.title}`;
