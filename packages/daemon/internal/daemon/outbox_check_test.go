@@ -1223,7 +1223,7 @@ func TestResumeRestoresAHeldWakeConsumedWhileParkedBeforeSettlement(t *testing.T
 			return nil
 		}
 		held, err := records.Issue(ctx, tx, todo.Key)
-		if err != nil || held == nil || held.StoppedBy == "" || !workflow.TodoMoveClearsStop(*held, todo) || !held.TodoClearsHold(todo.Seq) {
+		if err != nil || held == nil || held.StoppedBy == "" {
 			return err
 		}
 		_, err = records.ResumeStopped(ctx, tx, todo.Key)
