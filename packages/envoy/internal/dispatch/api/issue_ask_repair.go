@@ -186,12 +186,9 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string, opened 
 		if err != nil {
 			return repair, err
 		}
-		unindexed, err := s.SweepIssueAskBlocksTx(documentCtx, tx, issueKey, nil, withdrawing, closer)
-		if err != nil {
+		if err := s.SweepIssueAskBlocksTx(documentCtx, tx, issueKey, nil, withdrawing, closer); err != nil {
 			return repair, err
 		}
-		// kept for one release: roll-window-attributes
-		repair.Swept = len(unindexed)
 		planned, err := core.PlanWithdrawal(documentCtx, tx, issueKey, openAsks, closer)
 		if err != nil {
 			return repair, err
