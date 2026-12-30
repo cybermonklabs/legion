@@ -141,7 +141,7 @@ func (c *Client) CIStreamInfo(ctx context.Context, stream string) (NotificationS
 		FirstSeq: response.State.FirstSeq, LastSeq: response.State.LastSeq,
 		FirstTime: response.State.FirstTime, LastTime: response.State.LastTime,
 		Epoch: StreamEpoch(response.Created), Now: response.Now, MaxAge: response.Config.MaxAge,
-		FromLeader: answeredByLeader(response.Cluster, response.Config.Replicas) == nil,
+		FromLeader: answeredByLeader(response.Cluster, 1) == nil,
 	}, nil
 }
 
