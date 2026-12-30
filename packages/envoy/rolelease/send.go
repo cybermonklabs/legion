@@ -1,6 +1,10 @@
 package rolelease
 
-import "github.com/sjawhar/envoy/listenerwire/native"
+import (
+	"slices"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
 
 // The modes of a send. A connected_only one needs a running agent and leaves nothing behind.
 const (
@@ -37,12 +41,20 @@ type SendInput struct {
 	By          Caller
 	Copy        CopyRecord
 	Mode        string
+	Delivery    Delivery
 	KnowsStored bool
 	TooLarge    bool
 	Found       bool
 	Recorded    *Outcome
 	Mailbox     string
 	Public      Public
+}
+
+// Delivery is how the payload of a message asks to be given to the holder. Mode is empty if it asks in a form
+// that cannot be read, and no holder takes that.
+type Delivery struct {
+	Asked bool
+	Mode  string
 }
 
 // SendAnswer is the answer of a send.
@@ -112,11 +124,16 @@ func (in SendInput) choose() SendAnswer {
 			answer = SendAnswer{Result: SendDelivered, Holder: in.answerHolder(held)}
 		}
 	}
-	if in.TooLarge && (answer.Result == SendStored || answer.Result == SendDelivered) {
+	switch taken := answer.Result == SendStored || answer.Result == SendDelivered; {
+	case taken && held.Holds == Yes && in.Presence.Takes.lacks(in.Delivery):
+		return refuseSend(SendForbiddenMode, nil)
+	case taken && in.TooLarge:
 		return refuseSend(SendTooLarge, nil)
 	}
 	return answer
 }
+
+func (m Modes) lacks(d Delivery) bool { return m.Known && d.Asked && !slices.Contains(m.Names, d.Mode) }
 
 func (in SendInput) await(held Held) SendAnswer {
 	switch {

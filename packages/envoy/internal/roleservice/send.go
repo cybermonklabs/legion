@@ -66,7 +66,7 @@ func (e *Engine) send(ctx context.Context, by rolelease.Caller, ask SendRequest)
 			}}, nil
 		}
 	}
-	in := rolelease.SendInput{By: by, Copy: m.record, Mode: ask.Mode, KnowsStored: ask.KnowsStored, Public: public}
+	in := rolelease.SendInput{By: by, Copy: m.record, Mode: ask.Mode, Delivery: m.asks, KnowsStored: ask.KnowsStored, Public: public}
 	if in.Mailbox, err = e.mail.Identity(ctx); err != nil {
 		return SendAnswer{}, err
 	}

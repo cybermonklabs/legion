@@ -84,74 +84,6 @@ type roleSetResponse struct {
 
 const unwiredRepositoryWarningTimeout = 750 * time.Millisecond
 
-func hasCapability(capabilities []string, value string) bool {
-	for _, capability := range capabilities {
-		if capability == value {
-			return true
-		}
-	}
-	return false
-}
-
-func frameDeliveryMode(payload *string) (mode string, err error) {
-	if payload == nil {
-		return "", nil
-	}
-	var top map[string]json.RawMessage
-	if unmarshalErr := json.Unmarshal([]byte(*payload), &top); unmarshalErr != nil {
-		return "", nil
-	}
-	deliveryRaw, hasDelivery := top["delivery"]
-	if !hasDelivery {
-		return "", nil
-	}
-	if hasCaseVariantSibling(top, "delivery") {
-		return "", fmt.Errorf("delivery key has an ambiguous case-variant sibling")
-	}
-	var delivery map[string]json.RawMessage
-	if unmarshalErr := json.Unmarshal(deliveryRaw, &delivery); unmarshalErr != nil {
-		return "", fmt.Errorf("delivery is present but not a JSON object: %w", unmarshalErr)
-	}
-	if hasCaseVariantSibling(delivery, "mode") {
-		return "", fmt.Errorf("delivery.mode key has an ambiguous case-variant sibling")
-	}
-	modeRaw, hasMode := delivery["mode"]
-	if !hasMode {
-		return "", fmt.Errorf("delivery is present but has no mode")
-	}
-	if unmarshalErr := json.Unmarshal(modeRaw, &mode); unmarshalErr != nil {
-		return "", fmt.Errorf("delivery.mode is present but not a JSON string: %w", unmarshalErr)
-	}
-	if mode == "" {
-		return "", fmt.Errorf("delivery.mode is present but empty")
-	}
-	if !isDeliveryMode(mode) {
-		return "", fmt.Errorf("delivery.mode %q is not a delivery mode", mode)
-	}
-	return mode, nil
-}
-
-func payloadDeliveryMode(payload string) (mode string, err error) {
-	var framed *string
-	if payload != "" {
-		framed = &payload
-	}
-	return frameDeliveryMode(framed)
-}
-
-func isDeliveryMode(value string) bool {
-	return value == "aside" || value == "btw" || value == "steer"
-}
-
-func hasCaseVariantSibling(keys map[string]json.RawMessage, exact string) bool {
-	for key := range keys {
-		if key != exact && strings.EqualFold(key, exact) {
-			return true
-		}
-	}
-	return false
-}
-
 func writeJSON(w http.ResponseWriter, status int, value interface{}) {
 	if status == http.StatusServiceUnavailable && !refusalCodesChecked(w) {
 		requireRefusalCode(value)
@@ -479,14 +411,14 @@ func stoppedDeliveryModeVerdict(sessionID string, record session.KnownSession, p
 }
 
 func deliveryModeVerdictFor(sessionID, title string, capabilities []string, advertised bool, payload string) forwardVerdict {
-	mode, err := payloadDeliveryMode(payload)
+	mode, err := native.DeliveryMode(payload)
 	switch {
 	case err != nil:
 		return forwardVerdict{
 			kind:    forwardModeUnreadable,
 			refusal: fmt.Sprintf("session %s (%s) sent a delivery mode that cannot be read unambiguously", sessionID, title),
 		}
-	case advertised && mode != "" && !hasCapability(capabilities, mode):
+	case advertised && mode != "" && !slices.Contains(capabilities, mode):
 		return forwardVerdict{
 			kind:    forwardModeUnadvertised,
 			mode:    mode,
@@ -644,7 +576,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			return
 		}
 		if aliasSend {
-			if mode, err := payloadDeliveryMode(item.Payload); mode != "" || err != nil {
+			if mode, err := native.DeliveryMode(item.Payload); mode != "" || err != nil {
 				record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, "task subagent addresses cannot carry a targeted delivery mode", "payload")
 				return
 			}

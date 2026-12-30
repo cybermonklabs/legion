@@ -252,6 +252,7 @@ type agent struct {
 	r       *rig
 	by      *caller
 	process string
+	modes   []string
 	role    rolelease.Role
 	epoch   uint64
 	gapAt   uint64
@@ -337,8 +338,20 @@ func (a *agent) triesToAsk() native.RoleLeaseRead {
 
 func (a *agent) beat() {
 	a.r.t.Helper()
-	record := native.Presence{SessionID: a.by.identity, ClientInstanceID: a.process, Plugin: "scenario", PluginVersion: "1", MachineID: "machine", Host: "host", Dir: "/", Title: "agent"}
+	record := native.Presence{SessionID: a.by.identity, ClientInstanceID: a.process, Plugin: "scenario", PluginVersion: "1", MachineID: "machine", Host: "host", Dir: "/", Title: "agent", Capabilities: a.modes}
 	if _, err := presence.Write(testwait.Context(a.r.t), a.r.admin, a.by.identity, record); err != nil {
+		a.r.t.Fatal(err)
+	}
+}
+
+// beatsUnreadably writes the presence of the agent in a form that nobody can decode, as a later release could.
+func (a *agent) beatsUnreadably() {
+	a.r.t.Helper()
+	subject, err := native.PresenceKeySubject(a.by.identity, a.process)
+	if err != nil {
+		a.r.t.Fatal(err)
+	}
+	if _, err := a.r.admin.Request(subject, []byte("{}"), testwait.UntilGiveUp(a.r.t)); err != nil {
 		a.r.t.Fatal(err)
 	}
 }

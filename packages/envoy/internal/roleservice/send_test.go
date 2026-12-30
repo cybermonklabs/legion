@@ -30,6 +30,17 @@ func TestWhatASendIsAnswered(t *testing.T) {
 	large := func(ask *roleservice.SendRequest) {
 		ask.Envelope = envelopeOf(t, func(item *contracts.Envelope) { item.Payload = strings.Repeat("x", 1<<20) })
 	}
+	payload := func(text string) func(ask *roleservice.SendRequest) {
+		return func(ask *roleservice.SendRequest) {
+			ask.Envelope = envelopeOf(t, func(item *contracts.Envelope) { item.Payload = text })
+		}
+	}
+	heldTaking := func(modes ...string) func(s *scene) {
+		return func(s *scene) {
+			s.holds(agent(sessionA))
+			s.world.SeenTaking(sessionA, "p", modes...)
+		}
+	}
 	for _, row := range []struct {
 		what    string
 		by      rolelease.Caller
@@ -47,6 +58,8 @@ func TestWhatASendIsAnswered(t *testing.T) {
 		{"a message that fits into no page", sender, nil, large, "refused", "too_large", 0, 0, 1},
 		{"a send that needs an agent that runs", sender, nil,
 			func(ask *roleservice.SendRequest) { ask.Mode = rolelease.ModeConnectedOnly }, "refused", "session_stopped", 0, 0, 1},
+		{"a delivery mode that the holder does not take", sender, heldTaking("aside"), payload(`{"delivery":{"mode":"steer"}}`), "refused", "forbidden_mode", 0, 0, 1},
+		{"a delivery mode that cannot be read", sender, heldTaking("aside"), payload(`{"delivery":{"mode":7}}`), "refused", "forbidden_mode", 0, 0, 1},
 		{"a sender outside the role's project", rolelease.Caller{Kind: rolelease.CallerSession, Principal: "person-3", Session: "ses_out"},
 			func(s *scene) { s.world.Private("ACME", rolelease.No) }, nil, "refused", "topic_not_in_project", 0, 0, 0},
 	} {

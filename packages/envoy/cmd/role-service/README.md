@@ -201,6 +201,11 @@ Where this service serves the role, it stores the message and answers `delivered
 Three sends are kept only for a holder that runs: a `connected_only` one, a daemon's, and an operator's that names no session to tell of its end.
 To anyone else they are `refused`, as a listener refuses them, but a daemon's is `stored` for an agent that is suspended.
 
+A message can ask in its payload to be given to the agent in one mode (`delivery.mode`: `aside`, `btw` or `steer`).
+Where the role's holder does not take that mode, or the mode cannot be read, the send is `refused` with `forbidden_mode` and nothing is stored.
+What the holder takes stands in its presence record (`capabilities`), so this holds for a silent holder too, as long as its record is there.
+Where nobody holds the role, or no record says what its holder takes, the message is stored, and the agent that reads it decides.
+
 Where a listener serves the role, its answer becomes the send's answer:
 
 | Listener | Send answer |
@@ -317,7 +322,7 @@ The log line of a send has the same `caller_kind`, `outcome` and `reason`, and t
 | `refused`, `forbidden_caller` | The caller's `authority` is at fault, or the caller has no right to send at all, as with a read-only or an approve-only scope. The log's `error`, where there is one, names the member at fault or says that the authority is not this caller's. | Without an `error`: give the caller the right to send, if it should have it. With one: correct the row of a daemon in `ENVOY_ROLE_TRUSTED_SCOPES`, or bring the caller's program and this service to releases that know the same members. |
 | `refused`, `topic_not_in_project` | The caller may send, but not to this project. | Name this project in the caller's token or entry, if it should send there. |
 | `refused`, `sender_mismatch` | A session named another session as the source. | Look at that session's program. |
-| `refused`, `forbidden_mode` | The holder does not take the message's delivery mode. | Nothing here. |
+| `refused`, `forbidden_mode` | The holder does not take the delivery mode that the message asks for, or that mode cannot be read. | Nothing here. |
 | `refused`, `too_large` | The message does not fit. | Nothing here. The caller sends less. |
 | `refused`, `key_taken` | Another sender's message has this id. | Nothing here. The caller uses a new id. |
 
