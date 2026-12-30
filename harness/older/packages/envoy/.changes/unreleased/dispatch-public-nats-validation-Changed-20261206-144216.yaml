@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The NATS settings check of `envoy-dispatch config check` reads the NATS reach rule from public
+  `natsurl`, and the credential settings, credential description and SOCKS5 proxy check from public
+  `natscred`, not the internal bus package. The checks and messages stay the same. The seed detector
+  and proxy check live in `natscred`, so URL-only callers do not link the seed detector. Existing
+  listener, broker and infrastructure callers keep their bus names through const/var aliases of the
+  public definitions.
+time: 2026-12-06T14:42:16Z
+custom:
+    Issue: INFRA-7368

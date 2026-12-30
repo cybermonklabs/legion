@@ -1,0 +1,9 @@
+--- a/packages/daemon/internal/agentsession/e2e/testdata/credential-fixtures.json
++++ b/packages/daemon/internal/agentsession/e2e/testdata/credential-fixtures.json
+@@ -1,5 +1,5 @@
+ {
+-  "executor-dsn": 384,
++  "executor-dsn": 420,
+   "executor-boot-token": 384,
+   "driver-dsn": 384,
+   "driver-gateway-token": 384,

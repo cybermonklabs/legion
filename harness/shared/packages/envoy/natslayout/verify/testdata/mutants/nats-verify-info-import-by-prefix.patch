@@ -1,0 +1,14 @@
+# nats-verify-info-import-by-prefix: jsapi-info judges an account's JetStream API imports by the prefix $JS.API., so an account whose only API import is $JS.> or > is never judged.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/info-import-by-wildcard
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -338,7 +338,7 @@
+ 	readers := j.readerAccounts()
+ 	info := jsAPI + "INFO"
+ 	for _, a := range j.l.Accounts {
+-		if a.JetStream != nil || !slices.ContainsFunc(a.ServiceImports, func(i natslayout.ServiceImport) bool { return natsgrant.SubjectsOverlap(i.Subject, jsAPI+">") }) {
++		if a.JetStream != nil || !slices.ContainsFunc(a.ServiceImports, func(i natslayout.ServiceImport) bool { return strings.HasPrefix(i.Subject, jsAPI) }) {
+ 			continue
+ 		}
+ 		want := j.holder(bus.Stream)

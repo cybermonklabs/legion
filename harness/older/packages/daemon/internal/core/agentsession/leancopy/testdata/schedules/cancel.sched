@@ -1,0 +1,15 @@
+# A cancel while one call runs and another is still planning: the running call is killed, the
+# planning one never runs, its tool_planned after the cancel starts nothing, and the turn ends
+# cancelled once the killed call's result is in. A second cancel is a no-op.
+input 1 wake
+turn_started 2 1
+reply 3 1 1 more none "call-1" executor "call-2" executor
+tool_planned 4 "call-1"
+tool_started 5 "call-1"
+cancel_requested 6
+cancel_requested 7
+tool_planned 8 "call-2"
+cancel_applied 9 1 cancelled
+tool_result 10 "call-1" cancelled
+turn_ended 11 1 cancelled
+cancel_requested 12

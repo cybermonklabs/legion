@@ -1,0 +1,27 @@
+-- 20261221025943_processed_events_source_age.up.sql — the index the prune of the published notice
+-- keys reads.
+--
+-- Before each publish attempt of an architect's notice the outbox deletes the keys of the source
+-- outbox-notice-published kept longer than 72 hours (store.KeepPublishedNoticeKey). Over
+-- processed_events_source_age that delete is a range scan of the keys past the retention alone; over
+-- the primary key, (source, event_id), it reads every key kept under the source.
+-- The create index blocks writes to processed_events while it builds, in this migration's
+-- transaction under the daemon's migration lock, within the migration step's own bound
+-- (internal/daemon's migrationTimeout), not the boot's budget (bootTimeout). Every fact a daemon on
+-- the database applies writes its key there (record's MarkProcessed), and no key but a published
+-- notice key is ever deleted, so the build reads and sorts the key of every fact the store has
+-- applied, and each daemon sharing the database applies no fact until it ends.
+-- It is `if not exists`, so an operator may build it beforehand with `create index concurrently`
+-- and the same definition, and the boot then skips it. An index that a failed concurrent build left
+-- invalid (pg_index.indisvalid false) still exists by its name, so the operator drops and builds it
+-- again before the rollout.
+--
+-- The way back drops the index and deletes this migration's version row. Dropping it loses
+-- nothing: the index holds no row of its own, and a release before this one deletes no published
+-- notice key. Run it with every daemon sharing the database stopped. A repeated way back is safe.
+--
+-- begin;
+-- drop index if exists processed_events_source_age;
+-- delete from schema_version where version = 20261221025943;
+-- commit;
+create index if not exists processed_events_source_age on processed_events (source, processed_at);

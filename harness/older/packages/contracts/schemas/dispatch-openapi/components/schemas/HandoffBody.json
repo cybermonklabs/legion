@@ -1,0 +1,34 @@
+{
+  "properties": {
+    "body": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "field_trees": {
+      "additionalProperties": {
+        "additionalProperties": true,
+        "description": "a stored text read as the ProseMirror document a reader is shown (pmdoc.ReadForDisplay): a node named by its own `type`, with whatever that node type carries beside it. Present only for a caller that sent `Dispatch-Trees: 1`",
+        "properties": {
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "type": "object"
+      },
+      "type": "object"
+    },
+    "id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "body"
+  ],
+  "type": "object"
+}

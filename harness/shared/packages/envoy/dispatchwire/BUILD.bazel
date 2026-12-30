@@ -1,0 +1,33 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+
+go_library(
+    name = "dispatchwire",
+    srcs = [
+        "live_error.go",
+        "page.go",
+        "problem.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/dispatchwire",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "dispatchwire_test",
+    size = "small",
+    srcs = ["deps_test.go"],
+    data = [
+        ":listed_go_srcs",  # keep
+    ],
+    tools = [
+        "go",
+        "source_tree",
+    ],  # keep
+    deps = ["//packages/envoy/testcheckout"],
+)
+
+# keep
+go_srcs(
+    name = "listed_go_srcs",
+    deps = [":dispatchwire"],
+)

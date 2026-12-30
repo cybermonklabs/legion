@@ -1,0 +1,39 @@
+//go:build testhooks
+
+package store
+
+import (
+	"context"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/clock"
+)
+
+const LargeArgumentBytesForTest = largeArgumentBytes
+
+// TestHooksListener returns the test-hook fan-out's own connection, as Dedicated does. It is no row
+// of the pool table, so ListenerConnections counts what production holds.
+func (p *Pool) TestHooksListener(ctx context.Context) (*pgx.Conn, error) {
+	return p.Dedicated(ctx, p.applicationName("dispatch-test-hooks"))
+}
+
+func CountedArgumentBytesForTest(arg any) int {
+	counted, _ := knownArgumentBytes(arg, 0)
+	return counted
+}
+
+func (s *Store) SetLockingDeadlineForTest(d clock.Deadline) { s.locking.Deadline = d }
+
+func (s *Store) SetClockForTest(c clock.Clock) { s.locking.Clock = c }
+
+func RetiredIndexRebuildsForTest() []string {
+	statements := make([]string, len(retiredIndexes))
+	for i, index := range retiredIndexes {
+		statements[i] = "create index concurrently if not exists " + pgx.Identifier{index.name}.Sanitize() + " on " + index.qualifiedTable() + " " + index.build
+	}
+	return statements
+}
+
+func (s *Store) SetLockingRetryBudgetForTest(budget time.Duration) { s.locking.RetryBudget = budget }

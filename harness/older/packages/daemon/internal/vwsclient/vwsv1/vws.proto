@@ -1,0 +1,162 @@
+// The pod sockets of the virtual working copy, served by vwsd: /vws/run/admin/admin.sock (status,
+// mount, unmount, move_base), alone in a directory that a role's container hides with a bind over
+// it, and /vws/run/record.sock (changes). Each connection carries one request and its answer.
+// Each message on it is a 4-byte big-endian length, then an Envelope.
+// A request Envelope holds a Request; the answer holds the Response with the same member, or an
+// Error. admin.sock refuses a workspace_path outside /vws/workspaces/ with PERMISSION. Every id is
+// its raw bytes, not hex, as in lattice.objects.v1; a commit id of the wrong length is INVALID.
+//
+// Legion holds byte-for-byte copies (packages/daemon/internal/vwsclient/vwsv1/vws.proto,
+// packages/pi-legion/src/vws.proto), and rust/jj-vws generates from this file, so it carries no
+// language option; each generator sets its own package.
+syntax = "proto3";
+
+package lattice.vws.v1;
+
+message Envelope {
+  oneof body {
+    Request request = 1;
+    Response response = 2;
+    Error error = 3;
+  }
+}
+
+message Request {
+  oneof member {
+    StatusRequest status = 1;
+    MountRequest mount = 2;
+    UnmountRequest unmount = 3;
+    MoveBaseRequest move_base = 4;
+    ChangesRequest changes = 5;
+  }
+  // 10 save, 11 fence_acquire, 12 fence_release, 13 mount_task_copy, 14 unmount_task_copy.
+  reserved 10 to 14;
+  // LEGION_SESSION_ID of the caller.
+  string session_id = 15;
+}
+
+message Response {
+  oneof member {
+    StatusResult status = 1;
+    MountResult mount = 2;
+    UnmountResult unmount = 3;
+    MoveBaseResult move_base = 4;
+    ChangesResult changes = 5;
+  }
+  reserved 10 to 14;
+}
+
+message Error {
+  enum Code {
+    CODE_UNSPECIFIED = 0;
+    PERMISSION = 1;
+    BUSY = 2;
+    UNAVAILABLE = 3;
+    INVALID = 4;
+    INTERNAL = 5;
+  }
+  Code code = 1;
+  string message = 2;
+}
+
+enum Listing {
+  LISTING_UNSPECIFIED = 0;
+  WHOLE = 1;
+  LAZY = 2;
+}
+
+message StatusRequest {}
+
+message StatusResult {
+  enum State {
+    STATE_UNSPECIFIED = 0;
+    READY = 1;
+    UNAVAILABLE = 2;
+  }
+  State state = 1;
+  // For UNAVAILABLE, the first step of the sidecar's start that failed and why.
+  string reason = 2;
+  // /dev/fuse is present and opens.
+  bool fuse = 3;
+  // The block device is mounted at /run/vws/disk.
+  bool disk = 4;
+  repeated MountStatus mounts = 5;
+}
+
+message MountStatus {
+  string workspace_path = 1;
+  bytes commit_id = 2;
+  bytes mount_id = 3;
+  uint64 upper_entries = 4;
+  uint64 files = 5;
+}
+
+message MountRequest {
+  string workspace_path = 1;
+  string repo = 2;
+  bytes commit_id = 3;
+  Listing listing = 4;
+  uint32 uid = 5;
+  uint32 gid = 6;
+  // <key-lower> for an issue's workspace, <key-lower>.<part> for a task copy.
+  string workspace = 7;
+}
+
+message MountResult {
+  bytes mount_id = 1;
+  uint64 files = 2;
+  uint64 bytes = 3;
+  uint64 ready_ms = 4;
+  // The head save of the workspace on lattice's server; empty when there is none or no save server.
+  bytes restore_snapshot_id = 5;
+}
+
+message UnmountRequest {
+  string workspace_path = 1;
+}
+
+message UnmountResult {}
+
+message MoveBaseRequest {
+  string workspace_path = 1;
+  bytes commit_id = 2;
+  repeated bytes carry_paths = 3;
+}
+
+message MoveBaseResult {
+  bytes mount_id = 1;
+  uint64 carried = 2;
+  uint64 ready_ms = 3;
+}
+
+message ChangesRequest {
+  string workspace_path = 1;
+}
+
+message ChangesResult {
+  repeated ChangeEntry entries = 1;
+}
+
+// One entry of a workspace's upper directory, the overlay's record of changes.
+message ChangeEntry {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    FILE = 1;
+    EXEC = 2;
+    SYMLINK = 3;
+    DIR = 4;
+    WHITEOUT = 5;
+    OPAQUE_DIR = 6;
+    REDIRECT_DIR = 7;
+  }
+  // Relative to the workspace root, '/'-separated.
+  bytes path = 1;
+  Kind kind = 2;
+  // For REDIRECT_DIR, the path in the base tree whose subtree the directory shows, relative to
+  // the workspace root.
+  bytes redirect_origin = 3;
+  uint64 size = 4;
+  int64 mtime_ns = 5;
+  int64 ctime_ns = 6;
+  uint64 ino = 7;
+}

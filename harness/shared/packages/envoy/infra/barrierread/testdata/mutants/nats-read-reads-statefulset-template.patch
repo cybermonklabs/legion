@@ -1,0 +1,42 @@
+# nats-read-reads-statefulset-template: the read skips observed generation and judges the mutable template instead of its update revision.
+# package: ./infra/barrierread/
+# must fail: TestTheBarrierReadRefusesAPodWithoutTheDenyRender/lagging-generation
+--- a/packages/envoy/infra/barrierread/read.go
++++ b/packages/envoy/infra/barrierread/read.go
+@@ -97,6 +97,7 @@
+ 	FirstOrdinal       int
+ 	Replicas           int
+ 	UpdateRevision     string
++	TemplateAnnotations map[string]string
+ }
+ 
+ // ControllerRevision is the annotations of the pod template a revision of the StatefulSet holds.
+@@ -305,7 +306,7 @@
+ }
+ 
+ func condition3(ctx context.Context, src Source, in Inputs, sts StatefulSet, authConf []byte, callout bool) error {
+-	if sts.ObservedGeneration != sts.Generation {
++	if false && sts.ObservedGeneration != sts.Generation {
+ 		return &Refusal{Rule: RuleStatefulSetNotCurrent, Object: in.HubStatefulSet,
+ 			message: fmt.Sprintf("the StatefulSet %s is at generation %d and its controller has observed generation %d: its status is not current",
+ 				in.HubStatefulSet, sts.Generation, sts.ObservedGeneration)}
+@@ -314,7 +315,7 @@
+ 	if err != nil {
+ 		return invalidAuthConf(in, err)
+ 	}
+-	revision, err := src.ControllerRevision(ctx, in.Namespace, sts.UpdateRevision)
++	revision, err := ControllerRevision{TemplateAnnotations: sts.TemplateAnnotations}, error(nil)
+ 	if err != nil {
+ 		return &Refusal{Rule: RuleUnreadable, Object: sts.UpdateRevision, Err: err,
+ 			message: fmt.Sprintf("cannot read the update revision %q of the StatefulSet %s: %v", sts.UpdateRevision, in.HubStatefulSet, err)}
+--- a/packages/envoy/infra/barrierread/source.go
++++ b/packages/envoy/infra/barrierread/source.go
+@@ -62,7 +62,7 @@
+ 	if err != nil {
+ 		return StatefulSet{}, orNotFound(err)
+ 	}
+-	sts := StatefulSet{UID: string(held.UID), Generation: held.Generation, ObservedGeneration: held.Status.ObservedGeneration, Replicas: 1, UpdateRevision: held.Status.UpdateRevision}
++	sts := StatefulSet{UID: string(held.UID), Generation: held.Generation, ObservedGeneration: held.Status.ObservedGeneration, Replicas: 1, UpdateRevision: held.Status.UpdateRevision, TemplateAnnotations: held.Spec.Template.Annotations}
+ 	if held.Spec.Replicas != nil {
+ 		sts.Replicas = int(*held.Spec.Replicas)
+ 	}

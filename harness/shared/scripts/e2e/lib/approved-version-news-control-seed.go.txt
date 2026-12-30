@@ -1,0 +1,22 @@
+//go:build e2e
+
+// This file is scripts/e2e/approved-version-news.sh's: its negative control writes it into a
+// scratch copy of the base commit alone, whose package daemon defines no seedIssueAt, the seam the
+// head's part-one seed writes each member's record through. The base computes no phase from plan
+// rows and runs: its record holds the phase it is given, so this seedIssueAt writes the record in
+// the phase the seed names, as the seed did before the step-run row.
+package daemon
+
+import (
+	"context"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+func seedIssueAt(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, at phase.Phase) (record.Issue, error) {
+	issue.Phase = at
+	return issue, records.PutIssue(ctx, tx, issue)
+}

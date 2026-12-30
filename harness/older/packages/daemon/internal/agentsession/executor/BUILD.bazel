@@ -1,0 +1,150 @@
+load("//bazel:controls.bzl", "go_control_test")  # keep
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//packages/daemon/internal/agentsession/credentialtest:defs.bzl", "CREDENTIAL_ENV", "CREDENTIAL_IMAGES")  # keep
+
+go_library(
+    name = "executor",
+    srcs = [
+        "directory.go",
+        "executor.go",
+        "http.go",
+        "record.go",
+        "watch.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/executor",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/agentsession/event",
+        "//packages/daemon/internal/agentsession/sessionlog",
+        "//packages/daemon/internal/agentsession/toolwrap",
+        "//packages/daemon/internal/procgroup",
+        "@com_github_google_uuid//:uuid",
+        "@org_golang_x_sys//unix",
+    ],
+)
+
+# keep
+TOOLWRAP = "//packages/daemon/cmd/legion-toolwrap"
+
+# keep
+TOOLWRAP_ENV = {"LEGION_TEST_TOOLWRAP": "$(rlocationpath %s)" % TOOLWRAP}
+
+# keep
+BURST_TEST = "TestA64MiBBurstReachesTheLogExactlyInBoundedMemory"
+
+# keep
+RECOVERY_TESTS = [
+    "TestACallWhoseResultIsInTheLogLeavesNoRecord",
+    "TestADroppedStartingRecordDoesNotLoseTheExecutor",
+    "TestAnExecutorRemovesOutputItHasNoRecordOf",
+    "TestAnExecutorStopsWhenItsRecordDirIsLost",
+    "TestNoStopAfterRecordLoss",
+    "TestReconcileFromRecords",
+    "TestRemoveRetiredWaitsForItsTools",
+]
+
+# keep
+filegroup(
+    name = "executor_credential_guest",
+    testonly = True,
+    srcs = [":executor_core_test_inner"],
+)
+
+# keep
+go_test(
+    name = "executor_test",
+    size = "small",
+    srcs = ["//packages/daemon/internal/agentsession/credentialtest:slice_a_test.go"],
+    args = [
+        "-test.run",
+        anchored(["TestToolIdentity"]),
+    ],
+    data = [
+        ":executor_credential_guest",
+        TOOLWRAP,
+    ],
+    deadline = 60,
+    embed = ["//packages/daemon/internal/agentsession/credentialtest"],
+    env = TOOLWRAP_ENV | CREDENTIAL_ENV | {
+        "LEGION_TEST_CREDENTIAL_GUEST": "$(rlocationpath :executor_credential_guest)",
+    },
+    images = CREDENTIAL_IMAGES,
+    services = ["postgres"],
+    tags = ["requires-docker"],
+    visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
+)
+
+# keep
+go_test(
+    name = "executor_core_test",
+    size = "small",
+    srcs = [
+        "directory_test.go",
+        "executor_linux_test.go",
+        "executor_test.go",
+        "identity_test.go",
+        "main_test.go",
+        "pglog_test.go",
+    ],
+    args = [
+        "-test.skip",
+        anchored([
+            "TestToolIdentity",
+            BURST_TEST,
+        ] + RECOVERY_TESTS),
+    ],
+    data = [TOOLWRAP],  # keep
+    deadline = 60,
+    embed = [":executor"],
+    env = TOOLWRAP_ENV,  # keep
+    services = ["postgres"],
+    shared_inner = True,
+    deps = [
+        "//packages/daemon/internal/agentsession/event",
+        "//packages/daemon/internal/agentsession/sessionlog",
+        "//packages/daemon/internal/agentsession/toolwrap",
+        "//packages/daemon/internal/procgroup",
+        "//packages/daemon/internal/testbuild",
+        "//packages/daemon/internal/testpg/testdb",
+        "//packages/daemon/internal/testwait",
+        "//packages/envoy/testexec",
+        "@com_github_google_uuid//:uuid",
+        "@org_golang_x_sys//unix",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "executor_output_test",
+    size = "small",
+    of = "executor_core_test",
+    args = [
+        "-test.run",
+        anchored([BURST_TEST]),
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "executor_recovery_test",
+    size = "small",
+    of = "executor_core_test",
+    args = [
+        "-test.run",
+        anchored(RECOVERY_TESTS),
+    ],
+    deadline = 60,
+    shared = True,
+    visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
+)
+
+# keep
+go_control_test(
+    name = "control_simulation_start_without_fenced_write",
+    size = "small",
+    driver = "//packages/daemon/internal/agentsession/sim:controls/run.sh",
+    library = ":executor",
+    patch = "//packages/daemon/internal/agentsession/sim:controls/start-without-fenced-write.patch",
+)

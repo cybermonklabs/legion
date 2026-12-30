@@ -1,0 +1,69 @@
+{
+  "properties": {
+    "attached": {
+      "type": "string"
+    },
+    "external_links": {
+      "items": {
+        "$ref": "#/components/schemas/ExternalLink"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "key": {
+      "type": "string"
+    },
+    "parent": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "priority": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "priority_from": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "resolved_priority": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "status": {
+      "type": "string"
+    },
+    "title": {
+      "type": "string"
+    },
+    "updated_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "via": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "key",
+    "title",
+    "status",
+    "priority",
+    "resolved_priority",
+    "priority_from",
+    "parent",
+    "external_links",
+    "updated_at",
+    "attached"
+  ],
+  "type": "object"
+}

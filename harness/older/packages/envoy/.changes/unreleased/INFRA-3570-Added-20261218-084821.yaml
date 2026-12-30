@@ -1,0 +1,26 @@
+kind: Added
+body: |-
+  A kept anonymous role message with a reserved `legion-outbox:` key owes a take receipt on its
+  first live forward when a proved Legion daemon publishes it to a role in its project. The holder's
+  frame keeps its empty `source_session`. Onward takeover of that frame owes no receipt. Role
+  messages sent under the proved daemon's own session still owe a receipt on each eligible
+  forward, including after takeover, and send a dead letter when a kept copy ends without a take.
+  Envoy stores the receipt when the holder's session answers `done`. The receipt names the original
+  event, the sender's key and the session that took the message. Receipts and explicitly sourced
+  daemon dead letters carry `source_dedupe_key` and go on `notifications.legion.<project>.reports`.
+  A shared listener may publish there for every project, an edge listener for the projects it
+  serves alone, and a session for none. The publish route refuses writes to those subjects.
+  Other dead letters addressed to a sender stay on its agent subject. A receipt wakes nobody.
+  `envoy_role_receipts_total{result}` counts the receipts. An edge's relay socket answers a frame it
+  withholds `done` with `Envoy-Relay-Withheld: true`, which sends no receipt; during a roll, an older
+  socket's withheld frame still sends one. An edge relay still sends every frame on its session's
+  subject, a role message whose role moved among them, since it cannot move one on: at least once,
+  never lost. A role publish whose forward the stream may hold is never
+  answered `504`: a forward stored past its fence is forwarded on to the role's holder and answered
+  `200`, and a send whose forward went unacknowledged is answered `503` with code `maybe_stored`. A
+  takeover's copy of a message its holder did not read keeps the time the message was first kept:
+  its hour, and so its dead letter, counts from then, not from the copy's own store time, and
+  `kept_at` on a forwarded copy now means that first keep.
+time: 2026-12-18T08:48:21Z
+custom:
+    Issue: INFRA-3570

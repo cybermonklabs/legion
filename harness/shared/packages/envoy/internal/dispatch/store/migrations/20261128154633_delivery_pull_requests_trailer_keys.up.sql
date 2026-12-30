@@ -1,0 +1,13 @@
+-- replaces: 20261128154633_delivery_pull_requests_trailer_keys.up.sql sha256:4a37b264a32363e867316e12041ddd539f9b7421dd23910f5df0ea6a2276c331
+-- replaces: 20261128154633_delivery_pull_requests_trailer_keys.up.sql sha256:7101238e87b3df1c99f2a7a309fa03297c23ebebbbf87c5108915ce0f8e8cce9
+-- replaces: 20261128154633_delivery_pull_requests_trailer_keys.up.sql sha256:8c56f7446a45a96b51bf76f78fcf1c1ce236349ae868047fd61dd66b3de4c1a3
+-- replaces: 20261128154633_delivery_pull_requests_trailer_keys.up.sql sha256:682ac3ba8e040aa45ac979dcd657eaeaa7a9062b8923b8a2d5caa5f18a1f0aac
+-- replaces: 20261128154633_delivery_pull_requests_trailer_keys.up.sql sha256:27991f22604803af226eeaa7f58988a0defca4aa1fa05a15431cbb3fc36e9efe
+alter table delivery_pull_requests
+  add column attribution_body_trailer_keys text[],
+  add column attribution_commit_trailer_keys text[],
+  add column attribution_inputs_stale boolean not null default false;
+drop index delivery_pull_requests_attribution_unread;
+create index delivery_pull_requests_attribution_unread on delivery_pull_requests (merged_at desc)
+  where (attribution_title_keys is null or attribution_body_trailer_keys is null or attribution_inputs_stale)
+    and not partial and unfetchable_at is null;

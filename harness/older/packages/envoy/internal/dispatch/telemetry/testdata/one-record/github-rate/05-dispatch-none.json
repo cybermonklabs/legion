@@ -1,0 +1,39 @@
+{
+  "route": "github-rate",
+  "payload": {
+    "scope_kind": "none",
+    "scope_id": "dispatch",
+    "app_id": null,
+    "installation_id": null,
+    "account": "",
+    "deployment": "dispatch",
+    "project": "",
+    "program": "dispatch",
+    "process": "dispatch-6b9f7c-x2k4p/1",
+    "process_started_at": "2026-12-18T09:58:00.123456789Z",
+    "seq": 1,
+    "read_at": "2026-12-18T10:00:32Z",
+    "previous_read_at": null,
+    "leaving": false,
+    "windows": [],
+    "callers": [
+      { "caller": "api", "calls": [{ "resource": "core", "status_class": "2xx", "count": 1 }] },
+      { "caller": "ci_reconcile", "calls": [] },
+      { "caller": "token_mint", "calls": [] },
+      { "caller": "webhook_redelivery", "calls": [] }
+    ],
+    "holds_set": [
+      {
+        "hold_id": "user:1024025@1797588005000",
+        "scope_kind": "user",
+        "scope_id": "1024025",
+        "stops": "all",
+        "stops_name": "",
+        "started_at": "2026-12-18T10:00:05Z",
+        "until": "2026-12-18T10:02:00Z",
+        "cause": "secondary_limit",
+        "detail": ""
+      }
+    ]
+  }
+}

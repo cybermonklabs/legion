@@ -1,0 +1,10 @@
+kind: Removed
+body: |-
+  The first form of role mail is gone, which no released program used: `RoleCatchupRequest` and
+  `RoleCatchupAnswer` of `src/envoy-native-catchup.ts` with page bounds and gaps,
+  `src/envoy-native-receipts.ts` with its position, and `roleCatchupSubject`, whose place
+  `roleCallSubject("catchup", …)` takes. `ROLE_SERVICE_FRAME_MAX_BYTES`, the least byte bound of
+  such a page, and the kind `role` of a pending catch-up request go with it.
+time: 2026-12-27T17:05:01Z
+custom:
+  Issue: INFRA-8535

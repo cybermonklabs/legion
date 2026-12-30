@@ -1,0 +1,49 @@
+[entry_1]
+id = 1
+group = "rows"
+visible = true
+labels = ["first", "second"]
+threshold = 0.25
+[entry_1.details]
+message = """A multiline value
+with punctuation: #:!"""
+
+[entry_2]
+id = 2
+group = "rows"
+visible = true
+labels = ["first", "second"]
+threshold = 0.25
+[entry_2.details]
+message = """A multiline value
+with punctuation: #:!"""
+
+[entry_3]
+id = 3
+group = "rows"
+visible = true
+labels = ["first", "second"]
+threshold = 0.25
+[entry_3.details]
+message = """A multiline value
+with punctuation: #:!"""
+
+[entry_4]
+id = 4
+group = "rows"
+visible = true
+labels = ["first", "second"]
+threshold = 0.25
+[entry_4.details]
+message = """A multiline value
+with punctuation: #:!"""
+
+[entry_5]
+id = 5
+group = "rows"
+visible = true
+labels = ["first", "second"]
+threshold = 0.25
+[entry_5.details]
+message = """A multiline value
+with punctuation: #:!"""

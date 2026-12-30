@@ -1,0 +1,6 @@
+-- replaces: 0065_comments_created_at_insert_time.up.sql sha256:a8ffe8f8edb6c431f2ae0711100710597e566946fb54862090024b1dd048d5e4
+-- replaces: 0065_comments_created_at_insert_time.up.sql sha256:75e7c36fa7479845ddb2cc5836b36f2ef0eb76f2a6a2fcde19357f3e30f14140
+-- replaces: 0065_comments_created_at_insert_time.up.sql sha256:127e20fa09d2a05da21d23539b894a12bdc788f654111c446b373ba9f97ed44d
+-- replaces: 0065_comments_created_at_insert_time.up.sql sha256:f33a7b2b20ba0fc078e637ceac240533967110abc7983f67205365d41ec467ab
+-- replaces: 0065_comments_created_at_insert_time.up.sql sha256:1029b2457e8926fb38dd4bf8e6bdef14e206563b45ed996ee52d6ff866c3ec6d
+alter table comments alter column created_at set default clock_timestamp();

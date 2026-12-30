@@ -1,0 +1,5 @@
+-- replaces: 20261117093000_check_results_commit_repo.up.sql sha256:cf4860d39b3b0e76399617ead5c2a2b21d331fb1cdbf9f0d00a2978865b1e6f4
+-- replaces: 20261117093000_check_results_commit_repo.up.sql sha256:3c82258c0eaeade2a4f856400762b0fedd47beb02073add464b73fadcfc5486d
+-- replaces: 20261117093000_check_results_commit_repo.up.sql sha256:0bd85f9d5a0f82937be26a240df58a197bf4dd155aa98d411f6bb02b1340192f
+-- replaces: 20261117093000_check_results_commit_repo.up.sql sha256:5d155d7b7866361487c302abd710322968c6a5da0385653866b439f1b9264f6c
+alter table check_results add column commit_repo text;

@@ -1,0 +1,5 @@
+-- replaces: 20261101182426_asks_issue_key.up.sql sha256:b30052f61902d5ced5575a4962d0feb8506f6f208410020d25269afec0e48d24
+-- replaces: 20261101182426_asks_issue_key.up.sql sha256:e72eecba1478b6fd0f3f65e72d42893beac9e9c22098ca1054ea2e8ddef207e1
+-- replaces: 20261101182426_asks_issue_key.up.sql sha256:7f28218a734728bab66e698f1fbbc8a06a44d16bf1c6c1b53b4639d3f249bc92
+-- replaces: 20261101182426_asks_issue_key.up.sql sha256:a046d6f54b0d90dc4c8a85c9e23269bad7ef48f47cd1de3c08d354ca6606dd30
+create index asks_issue_key on asks (issue_key);

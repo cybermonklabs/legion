@@ -1,0 +1,5 @@
+kind: Added
+body: Read acceptance for one pull request from its issue’s step records, using the daemon’s current plan for a Legion pull request and the assignee’s record otherwise.
+time: 2026-12-21T03:40:13.041327527Z
+custom:
+    Issue: pr11422

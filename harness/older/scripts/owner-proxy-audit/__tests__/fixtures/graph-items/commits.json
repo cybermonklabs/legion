@@ -1,0 +1,23 @@
+[
+  {
+    "sha": "1111111111111111111111111111111111111111",
+    "commit": {
+      "message": "record put questions/c.md\n\nSession: ctx-ingest.thread.17\n",
+      "committer": { "name": "Ada Lovelace", "date": "2026-12-10T01:30:00Z" }
+    }
+  },
+  {
+    "sha": "2222222222222222222222222222222222222222",
+    "commit": {
+      "message": "record put commitments/d.md\n\nSession: ctx-revisit.4\n",
+      "committer": { "name": "Ada Lovelace", "date": "2026-12-10T06:00:00Z" }
+    }
+  },
+  {
+    "sha": "4444444444444444444444444444444444444444",
+    "commit": {
+      "message": "record put questions/e.md\n\nSession: ctx-ingest.thread.18\n",
+      "committer": { "name": "Ada Lovelace", "date": "2026-12-11T02:00:00Z" }
+    }
+  }
+]

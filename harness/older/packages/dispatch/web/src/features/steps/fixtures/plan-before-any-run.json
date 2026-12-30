@@ -1,0 +1,85 @@
+{
+  "issue": "LEG-1",
+  "tasks": [
+    {
+      "task": "a",
+      "needs": [],
+      "planned": [
+        {
+          "step": 1,
+          "name": "implementer",
+          "state": "not started"
+        },
+        {
+          "step": 2,
+          "name": "reviewer",
+          "state": "not started"
+        }
+      ],
+      "steps": []
+    },
+    {
+      "task": "b",
+      "needs": [],
+      "planned": [
+        {
+          "step": 1,
+          "name": "implementer",
+          "state": "not started"
+        },
+        {
+          "step": 2,
+          "name": "reviewer",
+          "state": "not started"
+        }
+      ],
+      "steps": []
+    },
+    {
+      "task": "c",
+      "needs": ["b"],
+      "planned": [
+        {
+          "step": 1,
+          "name": "implementer:cd",
+          "state": "not started"
+        },
+        {
+          "step": 2,
+          "name": "reviewer:r",
+          "state": "not started"
+        }
+      ],
+      "steps": []
+    },
+    {
+      "task": "d",
+      "needs": ["a", "c"],
+      "planned": [
+        {
+          "step": 1,
+          "name": "implementer:cd",
+          "state": "not started"
+        },
+        {
+          "step": 2,
+          "name": "reviewer:r",
+          "state": "not started"
+        }
+      ],
+      "steps": []
+    },
+    {
+      "task": "e",
+      "needs": ["d"],
+      "planned": [
+        {
+          "step": 1,
+          "name": "tester",
+          "state": "not started"
+        }
+      ],
+      "steps": []
+    }
+  ]
+}
