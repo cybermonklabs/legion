@@ -208,8 +208,14 @@ while [ "$ticks" -lt 3000 ]; do sleep 0.01; ticks=$((ticks+1)); done
 }
 
 func TestCodexBridgeStartupRefusalReachesStderrWithoutItsCredentials(t *testing.T) {
-	// Not parallel: it changes the working directory of the whole process.
+	// Not parallel: it changes the working directory and the environment of the whole process.
 	t.Chdir(t.TempDir())
+	home := t.TempDir()
+	t.Setenv("CODEX_HOME", home)
+	t.Setenv("LEGION_CODEX_THREAD_FILE", filepath.Join(home, "thread.json"))
+	for _, name := range []string{"LEGION_CODEX_RESUME_MARKER", "LEGION_CODEX_RESUME_THREAD_ID", "LEGION_CODEX_RESUME_TRANSCRIPT", "LEGION_CODEX_MARKETPLACE"} {
+		t.Setenv(name, "")
+	}
 	const secret = "fixture-planted-secret"
 	const codex = `echo "$2" > said
 ticks=0
