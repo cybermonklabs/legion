@@ -844,7 +844,7 @@ func issueRowColumns(parent, priority string, atCut bool) string {
 }
 
 func issueRowRoleDocument(role string, atCut bool) string {
-	document := roleDocumentFrom("a", "", "i.key", role) + roleHolderFirst
+	document := RoleDocumentFrom("a", "", "i.key", role) + RoleHolderFirst
 	if atCut {
 		document = ` from artifacts a where a.issue_key = i.key and ` + inboxsql.DocumentRolePredicate("a", role)
 	}

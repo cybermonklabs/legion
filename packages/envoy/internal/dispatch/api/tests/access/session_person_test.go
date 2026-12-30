@@ -35,10 +35,6 @@ import (
 // session is refused, a token of the session's own person, used from any of that person's
 // machines, is taken, and a session no broker token proved stays any caller's to name, as it was.
 
-const (
-	sessionPersonOtherSession = "ses_0b0b0b0b0b0b"
-)
-
 type sessionPersonRig struct {
 	rig      *testserver.BrokerTokenRig
 	caller   *testserver.BrokerCaller
@@ -489,6 +485,21 @@ func TestATokenReadsNoAnswersOfAnotherPersonsSession(t *testing.T) {
 		apitest.AgentRequest(t, handler, http.MethodGet, "/api/v1/agents/"+apitest.SessionPersonUnprovedID+"/answers", nil, bob.Token), http.StatusOK)
 }
 
+func TestSessionAnswersValidatesItsQueryWithoutAStore(t *testing.T) {
+	t.Parallel()
+	served := testserver.DirectServer(core.Deps{})
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/agents/"+apitest.SessionPersonUnprovedID+"/answers?since=not-a-time", nil)
+	request.SetPathValue("session_id", apitest.SessionPersonUnprovedID)
+	request = request.WithContext(context.WithValue(request.Context(), core.AdmittedCallerKeyForTest{}, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{
+		Actor: model.Actor{Kind: "session", ID: apitest.SessionPersonUnprovedID, Owner: new(apitest.BrokerTestPerson), Credential: &model.Credential{}},
+	})))
+	response := httptest.NewRecorder()
+	api.ServerListSessionAnswersForTest(served, response, request)
+	if response.Code != http.StatusBadRequest || apitest.ResponseCode(t, response) != "INVALID_QUERY" {
+		t.Fatalf("the unconfigured server's query answered %d %s, want 400 INVALID_QUERY", response.Code, response.Body)
+	}
+}
+
 // TestTheEventFeedsCarryNoDirectMessageOfAnotherPersonsSession: the events of a direct conversation
 // carry its words (message.created and message.answered their bodies, a reply the first line of the
 // message it answers), and the event log and the events view of the live socket serve the events
@@ -533,7 +544,7 @@ func TestABrokerTokenReadsTheDirectEventsItsOwnSessionTookPartIn(t *testing.T) {
 		written.check(t, bobsSession.name+" on "+route+", before his session took part", false, read, events)
 	}
 	apitest.SeedExec(t, p.rig.Database, "bob's session took the delivery of alice's message",
-		`update message_deliveries set state = 'sent', session_id = $2 where message_id = $1`, written.message, sessionPersonOtherSession)
+		`update message_deliveries set state = 'sent', session_id = $2 where message_id = $1`, written.message, apitest.SessionPersonOtherSession)
 	for _, route := range []string{"/api/v1/events/log", "/api/v2/events"} {
 		read, events := written.readLog(t, p, bobsSession, route, 0)
 		if !strings.Contains(read, written.note) || strings.Contains(read, written.reply) {
@@ -560,7 +571,7 @@ func (p sessionPersonRig) bobsSession(t *testing.T, personScoped bool) func(t *t
 	if personScoped {
 		token, answer = "bobs-person-session-broker-token", apitest.PersonScopedTokenAnswer(caller.Jkt)
 	}
-	answer.Session, answer.Person = sessionPersonOtherSession, apitest.SessionPersonOther
+	answer.Session, answer.Person = apitest.SessionPersonOtherSession, apitest.SessionPersonOther
 	p.rig.Broker.Says(token, answer)
 	p.proves(t, "bob", caller, token)
 	return brokerRequests(caller, token)
