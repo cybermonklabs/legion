@@ -50,7 +50,6 @@ type Reconcile struct {
 	branches          *Branches
 	prCloses          PullRequestCloses
 	ciRepair          *cievents.RepairStep
-	appCoverage       ProjectAppCoverage
 	atStart           bool
 	interval          time.Duration
 	gitHubReads       githubreads.Recorder
@@ -184,7 +183,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 		slog.Error("dispatch delivery: discard the settled CI receipts", "error", err)
 	}
 	coverageCtx, cancelCoverage := context.WithTimeout(ctx, time.Minute)
-	r.appCoverage.Check(coverageCtx, now, r.pool, r.github, r.logger(), "dispatch delivery")
+	CheckProjectAppCoverage(coverageCtx, now, r.pool, r.github, r.logger(), "dispatch delivery")
 	cancelCoverage()
 	var replayErr error
 	logEarlyFailures := func() {

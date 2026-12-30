@@ -36,7 +36,7 @@ func TestDeliveryReconcileReportsProjectRepositoriesWithoutTheApp(t *testing.T) 
 			switch req.URL.Path {
 			case "/app/installations":
 				inventories.Add(1)
-				_, _ = w.Write([]byte(`[{"id":1,"account":{"login":"Acme"}},{"id":2,"account":{"login":"Other"}}]`))
+				_, _ = w.Write([]byte(`[{"id":1,"account":{"login":"Acme"},"permissions":{"contents":"read"}},{"id":2,"account":{"login":"Other"},"permissions":{"contents":"read"}}]`))
 				return
 			case "/installation/repositories":
 				if installationIDFromToken(req) == 1 {
@@ -74,10 +74,9 @@ func TestDeliveryReconcileReportsProjectRepositoriesWithoutTheApp(t *testing.T) 
 	if got := warnings(); !reflect.DeepEqual(got, []string{"acme/gone"}) {
 		t.Fatalf("first pass reported %v, want acme/gone alone", got)
 	}
-	other := new(ProjectAppCoverage)
-	other.Check(ctx, now.Now(), pool, client(), slog.New(&logtest.Recorder{}), "ci reconcile")
-	if a, b, c := inventories.Load(), relevant.Load(), unrelated.Load(); a != 1 || b != 1 || c != 0 {
-		t.Errorf("within one hour got App inventory=%d, relevant repository lists=%d, unrelated=%d, want 1, 1, 0", a, b, c)
+	CheckProjectAppCoverage(ctx, now.Now(), pool, client(), reconcile.log, "ci reconcile")
+	if a, b, c, d := inventories.Load(), fake.tokenMints.Load(), relevant.Load(), unrelated.Load(); a != 1 || b != 1 || c != 1 || d != 0 {
+		t.Errorf("within one hour got App inventory=%d, token mints=%d, relevant repository lists=%d, unrelated=%d, want 1, 1, 1, 0", a, b, c, d)
 	}
 	now.Advance(time.Hour - time.Second)
 	reconcile.runOnce(ctx)
@@ -85,12 +84,61 @@ func TestDeliveryReconcileReportsProjectRepositoriesWithoutTheApp(t *testing.T) 
 		t.Fatalf("pass within the hour reported again: %v", got)
 	}
 	now.Advance(time.Second)
+	reconcile.github = client()
 	reconcile.runOnce(ctx)
 	if got := warnings(); !reflect.DeepEqual(got, []string{"acme/gone", "acme/gone"}) {
 		t.Fatalf("pass after an hour reported %v, want both hourly reports", got)
 	}
-	if a, b, c := inventories.Load(), relevant.Load(), unrelated.Load(); a != 2 || b != 2 || c != 0 {
-		t.Errorf("after the next hourly check got App inventory=%d, relevant repository lists=%d, unrelated=%d, want 2, 2, 0", a, b, c)
+	if a, b, c, d := inventories.Load(), fake.tokenMints.Load(), relevant.Load(), unrelated.Load(); a != 2 || b != 2 || c != 2 || d != 0 {
+		t.Errorf("after the next hourly check got App inventory=%d, token mints=%d, relevant repository lists=%d, unrelated=%d, want 2, 2, 2, 0", a, b, c, d)
+	}
+	t.Logf("App inventories=%d installation token mints=%d relevant repository lists=%d unrelated repository lists=%d",
+		inventories.Load(), fake.tokenMints.Load(), relevant.Load(), unrelated.Load())
+}
+
+func TestAppCoverageRetriesAfterTheReservationExpiresAndAListingFails(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedProjectRepository(t, ctx, pool, "PRESENT", "Present", "acme/widgets")
+	fake := newFakeGitHub(t)
+	var listings atomic.Int32
+	client := newAppClient(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/app/installations" {
+			if listings.Add(1) == 1 {
+				http.Error(w, "failed to list installations", http.StatusBadRequest)
+				return
+			}
+			_, _ = w.Write([]byte(`[{"id":1,"permissions":{"contents":"read"}}]`))
+			return
+		}
+		fake.mux.ServeHTTP(w, req)
+	}})
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	log := slog.New(&logtest.Recorder{})
+	if _, err := pool.Exec(ctx, `
+		insert into github_app_coverage (app_client_id, reserved_until)
+		values ($1, statement_timestamp() + interval '1 hour')`, client.AppClientID()); err != nil {
+		t.Fatal(err)
+	}
+	CheckProjectAppCoverage(ctx, now, pool, client, log, "dispatch delivery")
+	if got := listings.Load(); got != 0 {
+		t.Fatalf("while another caller held the reservation, sent %d App listings, want zero", got)
+	}
+	if _, err := pool.Exec(ctx, `
+		update github_app_coverage set reserved_until = statement_timestamp() - interval '1 hour'
+		where app_client_id = $1`, client.AppClientID()); err != nil {
+		t.Fatal(err)
+	}
+	CheckProjectAppCoverage(ctx, now, pool, client, log, "dispatch delivery")
+	if got := listings.Load(); got != 1 {
+		t.Fatalf("after the reservation expired, sent %d App listings, want one", got)
+	}
+	CheckProjectAppCoverage(ctx, now, pool, client, log, "ci reconcile")
+	if got := listings.Load(); got != 2 {
+		t.Fatalf("after the failed listing, sent %d App listings total, want two", got)
+	}
+	if got := fake.tokenMints.Load(); got != 1 {
+		t.Fatalf("the installation without an account name minted %d tokens, want one", got)
 	}
 }
 

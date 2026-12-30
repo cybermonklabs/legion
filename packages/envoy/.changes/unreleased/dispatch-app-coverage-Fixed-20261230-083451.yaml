@@ -1,0 +1,5 @@
+kind: Fixed
+body: Dispatch delivery and legacy CI share one hourly GitHub App coverage check. The check lists repositories only for installations whose account owns a project default or whose account GitHub did not report.
+time: 2026-12-30T08:34:51Z
+custom:
+  Issue: INFRA-3663

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -17,21 +19,45 @@ import (
 
 const AppCheckInterval = time.Hour
 
-type ProjectAppCoverage struct {
-	checkedAt time.Time
-}
-
-func (c *ProjectAppCoverage) Check(ctx context.Context, now time.Time, pool *store.Pool, github *githubapp.Client, logger *slog.Logger, caller string) {
-	if !c.checkedAt.IsZero() && now.Sub(c.checkedAt) < AppCheckInterval {
+// CheckProjectAppCoverage checks project defaults once an hour per App across callers.
+func CheckProjectAppCoverage(ctx context.Context, now time.Time, pool *store.Pool, github *githubapp.Client, logger *slog.Logger, caller string) {
+	app := github.AppClientID()
+	var reservation time.Time
+	err := pool.QueryRow(ctx, `
+		insert into github_app_coverage (app_client_id, reserved_until)
+		values ($1, statement_timestamp() + interval '10 minutes')
+		on conflict (app_client_id) do update set reserved_until = excluded.reserved_until
+		where (github_app_coverage.checked_at is null or github_app_coverage.checked_at <= $2)
+			and (github_app_coverage.reserved_until is null or github_app_coverage.reserved_until <= statement_timestamp())
+		returning reserved_until`, app, now.Add(-AppCheckInterval)).Scan(&reservation)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return
 	}
+	if err != nil {
+		logger.Warn(caller+" did not reserve the App coverage check", "error", err)
+		return
+	}
+
+	var checkedAt *time.Time
+	defer func() {
+		// Release a failed attempt for retry. Match the reservation so an expired holder
+		// cannot finish a later caller's check.
+		finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if _, err := pool.Exec(finish, `
+			update github_app_coverage
+			set reserved_until = null, checked_at = coalesce($3, checked_at)
+			where app_client_id = $1 and reserved_until = $2`, app, reservation, checkedAt); err != nil {
+			logger.Warn(caller+" did not finish the App coverage check", "error", err)
+		}
+	}()
+
 	defaults, err := projectDefaults(ctx, pool)
 	if err != nil {
 		logger.Warn(caller+" did not read the repositories projects default to", "error", err)
 		return
 	}
 	if len(defaults) == 0 {
-		c.checkedAt = now
 		return
 	}
 	installations, err := github.ListInstallations(ctx)
@@ -39,11 +65,20 @@ func (c *ProjectAppCoverage) Check(ctx context.Context, now time.Time, pool *sto
 		logger.Warn(caller+" did not read the App's installations", "error", err)
 		return
 	}
+	defaultsByOwner := make(map[string][]string)
+	for _, repository := range defaults {
+		owner, _, _ := strings.Cut(repository, "/")
+		defaultsByOwner[owner] = append(defaultsByOwner[owner], repository)
+	}
 	installed := map[string]struct{}{}
 	unread := map[string]struct{}{}
 	suspended := map[string]string{}
 	for _, installation := range installations {
 		account := strings.ToLower(installation.AccountLogin)
+		accountDefaults := defaultsByOwner[account]
+		if account != "" && len(accountDefaults) == 0 {
+			continue
+		}
 		if !installation.Live() {
 			suspended[account] = installation.AccountLogin
 			continue
@@ -53,14 +88,14 @@ func (c *ProjectAppCoverage) Check(ctx context.Context, now time.Time, pool *sto
 			unread[account] = struct{}{}
 			logger.Warn(caller+" did not read the repositories of an App installation",
 				"installation", installation.ID, "account", installation.AccountLogin,
-				"defaults_unchecked", strings.Join(onAccount(defaults, account), ","), "error", err)
+				"defaults_unchecked", strings.Join(accountDefaults, ","), "error", err)
 			continue
 		}
 		for _, repository := range repositories {
 			installed[strings.ToLower(repository)] = struct{}{}
 		}
 	}
-	c.checkedAt = now
+	checkedAt = &now
 	var missing []string
 	suspendedDefaults := map[string][]string{}
 	for _, repository := range defaults {
@@ -89,16 +124,6 @@ func (c *ProjectAppCoverage) Check(ctx context.Context, now time.Time, pool *sto
 		causes = append(causes, fmt.Errorf("the App is installed on no repository of %s, which a project defaults to", strings.Join(missing, ", ")))
 	}
 	githubreads.NoteFailure(ctx, errors.Join(causes...))
-}
-
-func onAccount(defaults []string, account string) []string {
-	var on []string
-	for _, repository := range defaults {
-		if owner, _, _ := strings.Cut(repository, "/"); owner == account {
-			on = append(on, repository)
-		}
-	}
-	return on
 }
 
 func projectDefaults(ctx context.Context, pool *store.Pool) ([]string, error) {

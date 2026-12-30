@@ -126,7 +126,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
@@ -280,7 +279,6 @@ type Reconciler struct {
 	// this process's start read has run (readStart), at its first pass that read the heads it
 	// takes up. Only Pass touches them.
 	githubNames map[string]string
-	appCoverage delivery.ProjectAppCoverage
 	startRead   bool
 
 	// readRequestsRead counts the read requests this process's verify loop answered with a whole
