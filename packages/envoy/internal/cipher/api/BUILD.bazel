@@ -150,6 +150,7 @@ go_test(
         "nats_hold_test.go",
         "oauth_login_test.go",
         "oauth_routes_test.go",
+        "one_json_value_test.go",
         "other_issuer_test.go",
         "pane_sessions_test.go",
         "person_access_test.go",
