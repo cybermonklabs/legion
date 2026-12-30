@@ -473,7 +473,8 @@ func ctxKindRows(t *testing.T) []ctxKindRow {
 }
 
 // ctxServe serves the delivery and answers its envelopes, which it checks are on the delivery's own
-// subjects (after its repository's) and then its body copy, or, for own nil, end with its body copy.
+// subjects (after its repository's), or, for own nil, on some subjects, and never on its body copy's:
+// these kinds carry the whole projection on their own envelopes, so a copy would repeat them.
 func ctxServe(t *testing.T, event string, body []byte, own []string) []contracts.Envelope {
 	t.Helper()
 	const repository = "notifications.github.scrubbed-login-1.Hello-World."
@@ -486,25 +487,27 @@ func ctxServe(t *testing.T, event string, body []byte, own []string) []contracts
 	for _, item := range publisher.published {
 		got = append(got, item.Topic)
 	}
-	want := make([]string, 0, len(own)+1)
+	want := make([]string, 0, len(own))
 	for _, subject := range own {
 		want = append(want, repository+subject)
 	}
-	want = append(want, repository+contracts.GithubBodyKind)
-	if own == nil && len(got) > 1 {
-		want = append(got[:len(got)-1:len(got)-1], want...)
+	if len(got) == 0 {
+		t.Fatal("published nothing, want the delivery's own envelopes")
+	}
+	if own == nil && !slices.Contains(got, repository+contracts.GithubBodyKind) {
+		want = got
 	}
 	if !slices.Equal(got, want) {
-		t.Fatalf("published on %q, want the delivery's own subjects and its body copy, %q", got, want)
+		t.Fatalf("published on %q, want the delivery's own subjects and no body copy, %q", got, want)
 	}
 	return publisher.published
 }
 
-// Each envelope of an issue, issue comment, review comment or sub-issue delivery, its own, its
-// mention copies and its body copy, carries what ctx-memory reads of the body, as GitHub sent it,
-// and nothing else: ctx reads no such object from GitHub then. Of a sub_issues delivery it keeps
-// the issue of the delivery's repository alone, the one ctx reads, and not the other, which can be
-// another repository's.
+// Each envelope of an issue, issue comment, review comment or sub-issue delivery, its own and its
+// mention copies, carries what ctx-memory reads of the body, as GitHub sent it, and nothing else:
+// ctx reads no such object from GitHub then. Of a sub_issues delivery it keeps the issue of the
+// delivery's repository alone, the one ctx reads, and not the other, which can be another
+// repository's.
 func TestTheRouteProjectsWhatCtxReadsOfIssuesAndComments(t *testing.T) {
 	t.Parallel()
 	rows := ctxKindRows(t)
@@ -553,10 +556,10 @@ func TestTheRouteProjectsWhatCtxReadsOfIssuesAndComments(t *testing.T) {
 }
 
 // A delivery of one of those kinds that lacks a field ctx reads goes as the github_body_omitted
-// marker on every envelope that would carry the projection, never as a body that ctx would take
-// for whole. The marker names the delivery's object, as ctx's read of it from GitHub takes it: the
-// item's number, and the comment's or issue's id. A field ctx reads where GitHub sends it, such as
-// the installation's id, leaves the body whole when the delivery lacks it.
+// marker on each of its envelopes, never as a body that ctx would take for whole. The marker names
+// the delivery's object, as ctx's read of it from GitHub takes it: the item's number, and the
+// comment's or issue's id. A field ctx reads where GitHub sends it, such as the installation's id,
+// leaves the body whole when the delivery lacks it.
 func TestABodyThatLacksAFieldCtxReadsGoesAsTheMarker(t *testing.T) {
 	t.Parallel()
 	for _, row := range ctxKindRows(t) {
@@ -573,13 +576,17 @@ func TestABodyThatLacksAFieldCtxReadsGoesAsTheMarker(t *testing.T) {
 				})
 				// The number names the subject, and a sub_issues delivery's action picks the issue
 				// whose number it names: without either, the subject is another, which this test leaves
-				// to the normalizer's.
+				// to the normalizer's. A comment mentions the trigger only where its action is created
+				// and its body names the trigger (contracts.githubCommentBody): without either, it has
+				// no mention copies.
 				own, wantNumber, wantObject := row.own, fmt.Sprint(number), fmt.Sprint(object)
 				switch {
 				case path == row.number:
 					own, wantNumber = nil, ""
 				case path == "action" && row.event == "sub_issues":
 					own, wantNumber, wantObject = nil, "", ""
+				case (path == "action" || path == "comment.body") && len(row.own) > 1:
+					own = row.own[len(row.own)-1:]
 				case path == row.object:
 					wantObject = ""
 				}

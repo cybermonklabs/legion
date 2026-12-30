@@ -249,9 +249,9 @@ func (b *refusingStoredRead) PublishHeldWithin(ctx context.Context, item contrac
 // did before the body copy: the webhook reads what the stream holds only for the delivery's own
 // envelope, and only where a body copy must carry that envelope's identity, so a read that fails
 // cannot refuse any other delivery. The rows are a pull request with bodies off and a comment that
-// mentions @legion, with bodies off and with bodies on (a comment carries no body, so it has no
-// copy). The control is a pull request whose body copy failed: its retry needs the read, and the
-// failed read answers 503.
+// mentions @legion, with bodies off and with bodies on (a comment carries its body on its own
+// envelopes and has no copy). The control is a pull request whose body copy failed: its retry needs
+// the read, and the failed read answers 503.
 func TestARetryThatOwesNoBodyCopyReadsNothingTheStreamHolds(t *testing.T) {
 	t.Parallel()
 	rig := newCILaneRig(t, nil)

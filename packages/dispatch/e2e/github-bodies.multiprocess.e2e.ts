@@ -2,7 +2,8 @@
  *  With DISPATCH_E2E_GITHUB_BODIES=1 only pull requests, reviews, pushes, issues, issue comments,
  *  review comments and sub-issue changes carry a projection. A pull request's, review's or push's
  *  own envelopes carry the fields their readers take, its body copy the whole projection; each
- *  envelope of the other four carries what ctx-memory reads of them. A projection that does not
+ *  own envelope of the other four carries what ctx-memory reads of them, and they have no body
+ *  copy, which would repeat it. A projection that does not
  *  fit, or a body that lacks a field ctx-memory reads, goes as an omission marker. With the setting
  *  off, these deliveries carry no github_* fields.
  *
@@ -328,7 +329,9 @@ test("EB-C1 only pull requests, reviews, pushes, issues, comments and sub-issue 
       await test.step(`${delivery.event} ${delivery.delivery}`, async () => {
         const stored = await postAndRead(nc, delivery);
         const branch = pushedBranch(delivery);
-        const carries = githubBodiesRun && projectedEvents.includes(delivery.event);
+        const carries =
+          githubBodiesRun &&
+          ["pull_request", "pull_request_review", "push"].includes(delivery.event);
         expect(
           stored.map((copy) => copy.subject),
           `the subjects of the ${delivery.event} delivery`
@@ -442,13 +445,8 @@ test("EB-C3 a comment that mentions @legion keeps its three topics and dedupe ke
     const prefix = `notifications.github.${fullName.replace("/", ".")}`;
     expect(
       copies.map((copy) => copy.subject),
-      "the mention's three copies, most specific first, then its body copy"
-    ).toEqual([
-      `${prefix}.issue.1.mention`,
-      `${prefix}.mention`,
-      `${prefix}.issue.1.comment`,
-      ...(githubBodiesRun ? [`${prefix}.body`] : []),
-    ]);
+      "the mention's three copies, most specific first, and no body copy"
+    ).toEqual([`${prefix}.issue.1.mention`, `${prefix}.mention`, `${prefix}.issue.1.comment`]);
     expect(new Set(copies.map((copy) => copy.envelope.dedupe_key))).toEqual(
       new Set([`github.${delivery.delivery}`])
     );
@@ -473,10 +471,7 @@ test("EB-C4 a comment without a field ctx-memory reads stores the marker on each
   try {
     const stored = await postAndRead(nc, delivery);
     const prefix = `notifications.github.${fullName.replace("/", ".")}`;
-    expect(stored.map((copy) => copy.subject)).toEqual([
-      `${prefix}.issue.1.comment`,
-      ...(githubBodiesRun ? [`${prefix}.body`] : []),
-    ]);
+    expect(stored.map((copy) => copy.subject)).toEqual([`${prefix}.issue.1.comment`]);
     for (const { envelope, subject } of stored) {
       if (!githubBodiesRun) {
         expect(githubFields(envelope), `${subject}'s github_* fields`).toEqual([]);

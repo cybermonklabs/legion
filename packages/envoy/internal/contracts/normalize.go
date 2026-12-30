@@ -32,13 +32,13 @@ func IsLegionDaemonSession(id string) bool {
 
 // GithubEnvelopeInput is one GitHub delivery: its event (X-GitHub-Event), its delivery GUID, its
 // body decoded, and the ids its envelopes take. BodyProjection is the JSON text of GitHub's body the
-// listener keeps whole (githubbody.Project), which the body copy carries; empty means that no
-// envelope carries a github_body. SlimBody is the cut of it the delivery's own envelopes carry
-// (githubbody.ProjectSlim); empty, they carry BodyProjection too. BodyOmitted, set where
-// BodyProjection is empty, is why the listener keeps no body its readers could take for whole (a
-// body that lacks a field they need, githubbody.ErrIncomplete): the envelopes that would carry the
-// body carry the github_body_omitted marker with that reason and BodyBytes, the size of GitHub's
-// body.
+// listener keeps whole (githubbody.Project), which the body copy of a pull request, review or push
+// carries; empty means that no envelope carries a github_body. SlimBody is the cut of it the
+// delivery's own envelopes carry (githubbody.ProjectSlim); empty, they carry BodyProjection too.
+// BodyOmitted, set where BodyProjection is empty, is why the listener keeps no body its readers
+// could take for whole (a body that lacks a field they need, githubbody.ErrIncomplete): the
+// delivery's own envelopes carry the github_body_omitted marker with that reason and BodyBytes, the
+// size of GitHub's body.
 type GithubEnvelopeInput struct {
 	Event          string
 	Delivery       string
@@ -151,10 +151,12 @@ const (
 )
 
 // GithubEnvelopes is the envelopes the listener publishes for one GitHub delivery, in the order it
-// publishes them, and none for a delivery it publishes nowhere. A delivery whose envelopes carry
-// GitHub's body, or its marker (BodyOmitted), ends with one more: the copy of its own envelope on
-// its repository's body subject (GithubBodyKind), which carries the whole body (BodyProjection)
-// where the others carry its cut (SlimBody).
+// publishes them, and none for a delivery it publishes nowhere. A pull request, review or push
+// whose envelopes carry GitHub's body ends with one more: the copy of its own envelope on its
+// repository's body subject (GithubBodyKind), which carries the whole body (BodyProjection) where
+// the others carry its cut (SlimBody). The other kinds that carry a body (an issue, an issue or
+// review comment, a sub-issue change) carry the whole projection, or its marker (BodyOmitted), on
+// each of their own envelopes, which ctx-memory reads: they have no copy, which would repeat them.
 //
 // Check settlements carry runs of pull requests. CI-results runs and runs on the repository's
 // own default branch also need the workflow envelope, even when GitHub associates an open
@@ -210,15 +212,25 @@ func GithubEnvelopes(input GithubEnvelopeInput, trigger string) []Envelope {
 }
 
 func withGithubBodyCopy(items []Envelope, item Envelope, input GithubEnvelopeInput) []Envelope {
-	if item.GithubBody == "" && item.GithubBodyOmitted == nil {
+	if item.GithubBody == "" || !githubBodyCopied(input.Event) {
 		return items
 	}
 	owner, repo := githubRepo(input.Body)
 	item.Topic = GithubSubject(owner, repo, GithubBodyKind)
-	if input.BodyProjection != "" {
-		item.GithubBody = input.BodyProjection
-	}
+	item.GithubBody = input.BodyProjection
 	return append(items, item)
+}
+
+// githubBodyCopied reports whether a delivery of event that carries its body ends with the body
+// copy: a pull request, a review and a push, whose own envelopes carry a cut of it, so that the
+// copy is where the whole body is read. A retry of a delivery with a copy reads the envelope the
+// stream holds for it (package webhook), which a retry of a delivery without one never does.
+func githubBodyCopied(event string) bool {
+	switch event {
+	case "pull_request", "pull_request_review", "push":
+		return true
+	}
+	return false
 }
 
 func githubDefaultBranchWorkflowEvent(body map[string]any) string {

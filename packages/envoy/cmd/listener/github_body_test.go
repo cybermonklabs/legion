@@ -308,8 +308,9 @@ func TestABodyCopyPastTheHubsLimitWithItsHeadersGoesAsTheMarker(t *testing.T) {
 
 // The envelopes of an issue, an issue comment, a review comment and a sub_issues delivery carry
 // what ctx-memory reads of them (INFRA-3663) only where ENVOY_GITHUB_BODIES is on: then each of
-// the delivery's envelopes and its body copy carry those fields as GitHub sent them, and a body
-// that lacks one goes as the omitted marker on each.
+// the delivery's own envelopes carries those fields as GitHub sent them, and a body that lacks one
+// goes as the omitted marker on each. These kinds have no body copy, on or off: their own
+// envelopes carry the whole projection.
 func TestTheListenerPublishesWhatCtxReadsOfIssuesAndCommentsOnlyWhenEnabled(t *testing.T) {
 	t.Parallel()
 	const repository = "notifications.github.scrubbed-login-1.Hello-World."
@@ -384,9 +385,6 @@ func TestTheListenerPublishesWhatCtxReadsOfIssuesAndCommentsOnlyWhenEnabled(t *t
 					subjects = append(subjects, item.Topic)
 				}
 				want := []string{repository + d.own}
-				if row.on {
-					want = append(want, repository+contracts.GithubBodyKind)
-				}
 				if !slices.Equal(subjects, want) {
 					t.Errorf("the %s delivery %d is held on %q, want %q", d.event, i, subjects, want)
 					continue
