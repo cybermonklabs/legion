@@ -1,49 +1,15 @@
 -- The step records are kept from sources that a writer may not see, so what keeps them runs as its owner.
---
--- PostgreSQL asks for EXECUTE on a trigger's function when the trigger is made, not when it fires. A login that bound one
--- of these functions to a table of its own before this migration would keep that trigger and its owner's rights, so the
--- migration refuses to run beside one. It cannot see a trigger that an open transaction has made.
+-- 20261229060000_check_scope_trigger_owners takes EXECUTE on the three trigger functions from PUBLIC, and the migration
+-- after it refuses to run beside a trigger that another login has bound to one of them.
 set local lock_timeout = '500ms';
-lock table public.workflow_nodes, public.workflow_step_order in share row exclusive mode;
 
-revoke all on function public.workflow_step_group_changed(text, text, bigint) from public;
-revoke all on function public.workflow_step_order_changed() from public;
 revoke all on function public.workflow_sync_step(text) from public;
-revoke all on function public.workflow_sync_step_node() from public;
-revoke all on function public.workflow_sync_step_link() from public;
-revoke all on function public.workflow_truncate_step_order() from public;
 
-do $bindings$
-declare
-  foreign_triggers text;
-begin
-  select string_agg(format('%I on %I.%I, which %I owns, runs public.%I()',
-           t.tgname, n.nspname, c.relname, pg_catalog.pg_get_userbyid(c.relowner), p.proname),
-           '; ' order by n.nspname, c.relname, t.tgname)
-    into foreign_triggers
-    from pg_catalog.pg_trigger t
-    join pg_catalog.pg_class c on c.oid = t.tgrelid
-    join pg_catalog.pg_namespace n on n.oid = c.relnamespace
-    join pg_catalog.pg_proc p on p.oid = t.tgfoid
-   where t.tgfoid in ('public.workflow_step_order_changed()'::regprocedure, 'public.workflow_sync_step_link()'::regprocedure,
-           'public.workflow_sync_step_node()'::regprocedure, 'public.workflow_truncate_step_order()'::regprocedure)
-     and pg_catalog.pg_get_userbyid(c.relowner) <> current_user;
-  if foreign_triggers is not null then
-    raise exception using errcode = 'object_not_in_prerequisite_state',
-      message = format('a trigger on a table that %I does not own could change the workflow step records as %I: %s; remove each such trigger, then migrate again',
-        current_user, current_user, foreign_triggers);
-  end if;
-end
-$bindings$;
-
-alter function public.workflow_step_group_changed(text, text, bigint) security definer;
-alter function public.workflow_step_order_changed() security definer;
-alter function public.workflow_sync_step(text) security definer;
 alter function public.workflow_sync_step_node() security definer;
 alter function public.workflow_sync_step_link() security definer;
 alter function public.workflow_truncate_step_order() security definer;
 
--- Each new table gives dispatch_app these rights, and a policy admits a reader's write for an issue that they see.
+-- Each new table and view gives dispatch_app these rights, and a policy admits a reader's write for an issue that they see.
 revoke insert, update, delete on public.workflow_step_order, public.workflow_step_groups, public.workflow_step_counts
   from dispatch_app;
 
@@ -86,12 +52,6 @@ begin
     (excluded.id, excluded.issue, excluded.task, excluded.generation, excluded.started);
 end
 $$;
-revoke all on function public.workflow_sync_step(text) from public;
-
-create or replace trigger workflow_step_order_changed
-  after insert or delete or update of edge, id, issue, task, generation, started on public.workflow_step_order
-  for each row execute function public.workflow_step_order_changed();
-alter table public.workflow_step_order enable always trigger workflow_step_order_changed;
 
 create or replace trigger workflow_step_node_update
   after update of kind, id, attributes, state, visibility on public.workflow_nodes

@@ -1,5 +1,4 @@
 set local lock_timeout = '500ms';
-lock table public.workflow_nodes, public.workflow_step_order in share row exclusive mode nowait;
 
 create or replace trigger workflow_step_node_update after update of kind, id, attributes on public.workflow_nodes
   for each row when ((old.kind = 'step' or new.kind = 'step') and
@@ -8,10 +7,6 @@ create or replace trigger workflow_step_node_update after update of kind, id, at
       (new.attributes->'generation', new.attributes->'task', new.attributes->'started_at')))
   execute function public.workflow_sync_step_node();
 alter table public.workflow_nodes enable always trigger workflow_step_node_update;
-
-create or replace trigger workflow_step_order_changed after insert or update or delete on public.workflow_step_order
-  for each row execute function public.workflow_step_order_changed();
-alter table public.workflow_step_order enable always trigger workflow_step_order_changed;
 
 create or replace function public.workflow_sync_step(p_id text) returns void
 language plpgsql security invoker set search_path = pg_catalog, public, pg_temp as $$
@@ -47,12 +42,5 @@ grant insert, update, delete on public.workflow_step_order, public.workflow_step
   to dispatch_app;
 
 alter function public.workflow_truncate_step_order() security invoker;
-grant execute on function public.workflow_truncate_step_order() to public;
 alter function public.workflow_sync_step_link() security invoker;
-grant execute on function public.workflow_sync_step_link() to public;
 alter function public.workflow_sync_step_node() security invoker;
-grant execute on function public.workflow_sync_step_node() to public;
-alter function public.workflow_step_order_changed() security invoker;
-grant execute on function public.workflow_step_order_changed() to public;
-alter function public.workflow_step_group_changed(text, text, bigint) security invoker;
-grant execute on function public.workflow_step_group_changed(text, text, bigint) to public;

@@ -1,7 +1,6 @@
 package store
 
 import (
-	"context"
 	"slices"
 	"strings"
 	"testing"
@@ -9,11 +8,10 @@ import (
 	"github.com/jackc/pgerrcode"
 )
 
-const workflowStepMaintenanceVersion = 20261229231400
+var workflowStepViews = []string{"workflow_step_counts", "workflow_step_groups"}
 
 var workflowStepFunctionSignatures = []string{
-	"workflow_step_group_changed(text,text,bigint)", "workflow_step_order_changed()", "workflow_sync_step(text)",
-	"workflow_sync_step_node()", "workflow_sync_step_link()", "workflow_truncate_step_order()",
+	"workflow_sync_step(text)", "workflow_sync_step_node()", "workflow_sync_step_link()", "workflow_truncate_step_order()",
 }
 
 func seedWorkflowStepRows(t *testing.T, database *Store) {
@@ -41,13 +39,13 @@ func TestWorkflowStepProjectionKeepsTheIssueProtection(t *testing.T) {
 		{"a second placement and a hidden step are refused whole", workflowStepsRefuseMixedProtectionWhole},
 		{"control: without the placement guard", workflowStepsCountAHiddenStepWithoutTheGuard},
 		{"a moved step takes its new issue's protection", workflowStepsFollowAMovedStep},
-		{"a stamp of protection alone recounts nothing", workflowStepsKeepTheirRowsUnderAStampOfProtection},
+		{"the runs stay as they were under a stamp of protection", workflowStepsKeepTheirRowsUnderAStampOfProtection},
 	} {
 		t.Run(part.name, part.run)
 	}
 }
 
-// requireWorkflowStepRecount compares the three projections with a recount of their sources over every issue, and
+// requireWorkflowStepRecount compares the projection and its two views with a recount of their sources over every issue, and
 // answers that recount.
 func requireWorkflowStepRecount(t *testing.T, q Queryer, after string) string {
 	t.Helper()
@@ -159,6 +157,12 @@ func workflowStepsAnswerByPolicyAndRunAsTheirOwner(t *testing.T) {
 		contentWant(t, database, `select concat_ws(' ', c.relrowsecurity, (select string_agg(p.polname, ' ' order by p.polname) from pg_policy p where p.polrelid = c.oid))
 			from pg_class c where c.oid = 'public.`+table+`'::regclass`, "t dispatch_other_roles dispatch_row_security")
 	}
+	for _, view := range workflowStepViews {
+		if class := RowSecurityClasses[view]; class.Class != RowSecurityProject || !class.View {
+			t.Errorf("%s is registered as %+v, want a view of its issue's project", view, class)
+		}
+		contentWant(t, database, `select coalesce(array_to_string(reloptions, ' '), '') from pg_class where oid = 'public.`+view+`'::regclass`, "security_invoker=true")
+	}
 	for _, role := range []string{RequestRole, "select_only"} {
 		for _, installed := range []bool{false, true} {
 			t.Run(role+"/viewer="+map[bool]string{false: "unset", true: "public"}[installed], func(t *testing.T) {
@@ -176,7 +180,7 @@ func workflowStepsAnswerByPolicyAndRunAsTheirOwner(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				for _, table := range append(slices.Clone(workflowStepTables), "workflow_step_fill") {
+				for _, table := range slices.Concat(workflowStepTables, workflowStepViews, []string{"workflow_step_fill"}) {
 					child, err := tx.Begin(t.Context())
 					if err != nil {
 						t.Fatal(err)
@@ -272,8 +276,6 @@ func workflowStepsTakeNoRequestsWrite(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	seedWorkflowStepRows(t, database)
-	contentExec(t, database, `insert into issues (key, project_key, number, title, created_by, rank)
-		values ('PUB-2', 'PUB', 2, 'Visible without steps', '{"kind":"user","id":"alice"}', '00000003')`)
 	const rights = "insert, update, delete on workflow_step_order, workflow_step_groups, workflow_step_counts"
 	for _, granted := range []bool{false, true} {
 		tx := readerTx(t, database)
@@ -284,16 +286,16 @@ func workflowStepsTakeNoRequestsWrite(t *testing.T) {
 			t.Fatal(err)
 		}
 		ownerExec(t, tx, "set local role dispatch_app")
-		for _, write := range []struct{ table, statement string }{
-			{"workflow_step_order", `insert into workflow_step_order (edge, id, issue, task, generation, started) values (-1, 'written-step', 'PUB-1', 'written', 1, '')`},
-			{"workflow_step_order", `update workflow_step_order set started = '2026' where issue = 'PUB-1'`},
-			{"workflow_step_order", `delete from workflow_step_order where issue = 'PUB-1'`},
-			{"workflow_step_groups", `insert into workflow_step_groups (issue, task, runs, generation, started, id) values ('PUB-1', 'written', 9, 1, '', 'written-step')`},
-			{"workflow_step_groups", `update workflow_step_groups set runs = 9 where issue = 'PUB-1'`},
-			{"workflow_step_groups", `delete from workflow_step_groups where issue = 'PUB-1'`},
-			{"workflow_step_counts", `delete from workflow_step_counts where issue = 'PUB-1'`},
-			{"workflow_step_counts", `insert into workflow_step_counts (issue, runs) values ('PUB-2', 9)`},
-			{"workflow_step_counts", `update workflow_step_counts set runs = 9 where issue = 'PUB-1'`},
+		for _, write := range []struct{ relation, statement, view string }{
+			{"workflow_step_order", `insert into workflow_step_order (edge, id, issue, task, generation, started) values (-1, 'written-step', 'PUB-1', 'written', 1, '')`, ""},
+			{"workflow_step_order", `update workflow_step_order set started = '2026' where issue = 'PUB-1'`, ""},
+			{"workflow_step_order", `delete from workflow_step_order where issue = 'PUB-1'`, ""},
+			{"workflow_step_groups", `insert into workflow_step_groups (issue, task, runs, generation, started, id) values ('PUB-1', 'written', 9, 1, '', 'written-step')`, "cannot insert into view"},
+			{"workflow_step_groups", `update workflow_step_groups set runs = 9 where issue = 'PUB-1'`, "cannot update view"},
+			{"workflow_step_groups", `delete from workflow_step_groups where issue = 'PUB-1'`, "cannot delete from view"},
+			{"workflow_step_counts", `insert into workflow_step_counts (issue, runs) values ('PUB-1', 9)`, "cannot insert into view"},
+			{"workflow_step_counts", `update workflow_step_counts set runs = 9 where issue = 'PUB-1'`, "cannot update view"},
+			{"workflow_step_counts", `delete from workflow_step_counts where issue = 'PUB-1'`, "cannot delete from view"},
 		} {
 			child, err := tx.Begin(t.Context())
 			if err != nil {
@@ -301,77 +303,20 @@ func workflowStepsTakeNoRequestsWrite(t *testing.T) {
 			}
 			tag, err := child.Exec(t.Context(), write.statement)
 			_ = child.Rollback(t.Context())
-			if granted {
-				if err != nil || tag.RowsAffected() == 0 {
+			if granted && write.view == "" {
+				if err != nil || tag.RowsAffected() != 1 {
 					t.Errorf("control: with the rights given back, %s answers %v and %d rows, want it done", write.statement, err, tag.RowsAffected())
 				}
 				continue
 			}
-			if !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) || !strings.Contains(err.Error(), "permission denied for table "+write.table) {
-				t.Errorf("%s answers %v, want the right refused", write.statement, err)
+			state, refusal := pgerrcode.InsufficientPrivilege, "permission denied for table"
+			if write.view != "" {
+				state, refusal = pgerrcode.ObjectNotInPrerequisiteState, write.view
+			}
+			if !ReadSQLState(err).Is(state) || !strings.Contains(err.Error(), refusal) || !strings.Contains(err.Error(), write.relation) {
+				t.Errorf("%s answers %v, want %s %s", write.statement, err, refusal, write.relation)
 			}
 		}
-	}
-}
-
-func TestWorkflowStepMaintenanceRefusesATriggerBoundBeforeIt(t *testing.T) {
-	t.Parallel()
-	const (
-		bind = `create temporary table bound (key text);
-			create trigger bound_truncate after truncate on pg_temp.bound for each statement execute function public.workflow_truncate_step_order()`
-		fire = `truncate pg_temp.bound`
-	)
-	for _, change := range []struct {
-		name    string
-		apply   func(context.Context, *Store) error
-		refused bool
-	}{
-		{"as released", func(ctx context.Context, database *Store) error {
-			return database.MigrateThrough(ctx, workflowStepMaintenanceVersion)
-		}, true},
-		{"control: the owner's rights alone", func(ctx context.Context, database *Store) error {
-			_, err := database.Pool.Exec(ctx, `revoke all on function public.workflow_truncate_step_order() from public;
-				alter function public.workflow_truncate_step_order() security definer`)
-			return err
-		}, false},
-	} {
-		t.Run(change.name, func(t *testing.T) {
-			t.Parallel()
-			ctx := t.Context()
-			database := openMigratedTestStore(t, migrationBefore(t, workflowStepMaintenanceVersion))
-			execFixture(t, ctx, database, "let the reader make temporary tables", readerMakesTemporaryTables)
-			execFixture(t, ctx, database, "hold a count", `insert into workflow_step_counts (issue, runs) values ('HIDDEN-1', 1)`)
-			reader := connectForTest(t, ctx, database)
-			if err := execAsReader(ctx, reader, bind); err != nil {
-				t.Fatalf("bind the function to the reader's temporary table: %v", err)
-			}
-			if err := execAsReader(ctx, reader, fire); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
-				t.Fatalf("control: before the migration the trigger answers %v, want the reader refused the step records", err)
-			}
-
-			err := change.apply(ctx, database)
-			fired := execAsReader(ctx, reader, fire)
-			held := readText(t, database, `select count(*)::text from workflow_step_counts`)
-			if !change.refused {
-				if err != nil || fired != nil || held != "0" {
-					t.Errorf("control: the conversion answers %v and the reader's trigger %v with %s counts left, want the records emptied", err, fired, held)
-				}
-				return
-			}
-			if !ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) || !strings.Contains(err.Error(), "bound_truncate") ||
-				!strings.Contains(err.Error(), "public.workflow_truncate_step_order()") {
-				t.Fatalf("the migration beside the reader's trigger answers %v, want it refused by name", err)
-			}
-			if !ReadSQLState(fired).Is(pgerrcode.InsufficientPrivilege) || held != "1" {
-				t.Errorf("after the refusal the reader's trigger answers %v with %s counts left, want it refused and one", fired, held)
-			}
-			if err := execAsReader(ctx, reader, `drop trigger bound_truncate on pg_temp.bound`); err != nil {
-				t.Fatal(err)
-			}
-			if err := change.apply(ctx, database); err != nil {
-				t.Errorf("the migration once the trigger is gone: %v", err)
-			}
-		})
 	}
 }
 
@@ -387,9 +332,7 @@ func workflowStepsFollowAMovedStep(t *testing.T) {
 		values ('step', 'public-step', 'part_of', 'issue', 'PRIV-1', now(), '{"kind":"user","id":"alice"}', 0)`)
 	contentWant(t, database, `select string_agg(concat_ws(' ', id, issue, project_key), ', ' order by id) from workflow_step_order`,
 		"private-step PRIV-1 PRIV, public-step PRIV-1 PRIV")
-	contentWant(t, database, `select string_agg(concat_ws(' ', task, issue, runs, project_key), ', ' order by task) from workflow_step_groups`,
-		"private PRIV-1 1 PRIV, public PRIV-1 1 PRIV")
-	contentWant(t, database, `select string_agg(concat_ws(' ', issue, runs, project_key), ', ' order by issue) from workflow_step_counts`, "PRIV-1 2 PRIV")
+	requireWorkflowStepRecount(t, database.Pool, "the move of the step")
 }
 
 func workflowStepsKeepTheirRowsUnderAStampOfProtection(t *testing.T) {
@@ -404,25 +347,7 @@ func workflowStepsKeepTheirRowsUnderAStampOfProtection(t *testing.T) {
 	fillRowSecurityKeyCaseTables(t, database, workflowStepTables...)
 	requireWorkflowStepRecount(t, database.Pool, "the fill of the keys")
 
-	versions := func(q Queryer, issues string) string {
-		t.Helper()
-		var held string
-		if err := q.QueryRow(t.Context(), `select string_agg(line, ', ' order by line) from (
-			select concat_ws(' ', 'group', issue, task, xmin, ctid) as line from workflow_step_groups where issue like $1
-			union all select concat_ws(' ', 'count', issue, xmin, ctid) from workflow_step_counts where issue like $1) held`, issues).Scan(&held); err != nil {
-			t.Fatal(err)
-		}
-		return held
-	}
-	before := versions(database.Pool, "%")
-	stripRowSecurityProtection(t, database, []string{"workflow_step_order"})
-	fillRowSecurityKeyCaseTables(t, database, "workflow_step_order")
-	if after := versions(database.Pool, "%"); after != before {
-		t.Errorf("a stamp of the order's keys wrote the groups and counts %s, want them left as %s", after, before)
-	}
-
 	tx := readerTx(t, database)
-	hidden := versions(tx, "PRIV-%")
 	contents := requireWorkflowStepRecount(t, tx, "the stamp of the order")
 	ownerExec(t, tx, `alter table issues disable trigger issues_key_has_project_prefix;
 		update issues set project_key = 'PRIV', number = 99 where key = 'PUB-1'`)
@@ -435,16 +360,8 @@ func workflowStepsKeepTheirRowsUnderAStampOfProtection(t *testing.T) {
 			t.Errorf("%s keeps the key %q of the issue's earlier project: %v", table, key, err)
 		}
 	}
-	if after := versions(tx, "PRIV-%"); after != hidden {
-		t.Errorf("the new project of PUB-1 wrote the groups and counts of the other issue %s, want them left as %s", after, hidden)
-	}
 	if after := requireWorkflowStepRecount(t, tx, "the issue's new project"); after != contents {
 		t.Errorf("the new project of PUB-1 changed the runs to\n%s\nwant\n%s", after, contents)
-	}
-
-	ownerExec(t, tx, `update workflow_step_groups set project_key = project_key where issue = 'PRIV-1'`)
-	if versions(tx, "PRIV-%") == hidden {
-		t.Error("control: a write of a group's unchanged key leaves its row version, so the comparison shows nothing")
 	}
 }
 
@@ -477,18 +394,14 @@ func workflowStepKeyCase() rowSecurityKeyCase {
 			run(t, database, "keycase-b-again", "b", "KEYCASE-2")
 		},
 		Verify: func(t *testing.T, database *Store, phase string) {
-			one := [2]string{"KEYCASE-1", "KEYCASE-2"}
-			want := map[string][2]string{"workflow_step_order": one, "workflow_step_groups": one, "workflow_step_counts": one}
+			issues := [2]string{"KEYCASE-1", "KEYCASE-2"}
 			switch phase {
 			case "moved":
-				both := [2]string{"", "KEYCASE-2,KEYCASE-2"}
-				want = map[string][2]string{"workflow_step_order": both, "workflow_step_groups": both, "workflow_step_counts": {"", "KEYCASE-2"}}
+				issues = [2]string{"", "KEYCASE-2,KEYCASE-2"}
 			case "old-write":
-				want["workflow_step_order"] = [2]string{"KEYCASE-1,KEYCASE-1", "KEYCASE-2,KEYCASE-2"}
+				issues = [2]string{"KEYCASE-1,KEYCASE-1", "KEYCASE-2,KEYCASE-2"}
 			}
-			for table, issues := range want {
-				requireIssuesKeyed(t, database, table, "issue", issues)
-			}
+			requireIssuesKeyed(t, database, "workflow_step_order", "issue", issues)
 		},
 	}
 }

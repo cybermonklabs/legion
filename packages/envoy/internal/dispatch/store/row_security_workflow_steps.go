@@ -8,7 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-var workflowStepTables = []string{"workflow_step_counts", "workflow_step_groups", "workflow_step_order"}
+var workflowStepTables = []string{"workflow_step_order"}
 
 func init() {
 	for _, name := range append(slices.Clone(workflowStepTables), "workflow_step_fill") {
@@ -21,7 +21,7 @@ func init() {
 var workflowStepColumns = tableStage{
 	Step: "workflow_step_columns", First: "20261229231501", Other: "20261229231500", Wait: "3s",
 	About:      "The %s workflow projection retains nullable protection for earlier writers.",
-	AboutOther: "The workflow projections retain nullable protection for earlier writers.",
+	AboutOther: "The workflow step projection retains nullable protection for earlier writers.",
 }
 
 var workflowStepPolicies = tableStage{
@@ -35,7 +35,7 @@ const (
 	workflowStepTriggers  = "20261229231601_workflow_step_triggers"
 )
 
-// RowSecurityWorkflowStepMigrations renders stored issue protection and request policies for historical workflow projections.
+// RowSecurityWorkflowStepMigrations renders stored issue protection and request policies for the historical workflow step projection.
 func RowSecurityWorkflowStepMigrations() ([]RowSecurityMigration, error) {
 	up, down := map[string]string{}, map[string]string{}
 	for _, name := range workflowStepTables {

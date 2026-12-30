@@ -331,16 +331,15 @@ The three share one module, which pins their dependency versions, and one image;
   `dispatch_app` alone may call two with their owner's rights: `priority_members_lock_shared`, which the trigger on `events` calls with the writer's rights, and `priority_members_recompute`.
   The priorities read names none of them, so it reads the projection with its caller's rights (`TestThePriorityMembersKeepingFunctionsRunAsTheirOwner`).
 
-- Four tables keep the order and the count of an issue's recorded workflow steps for the issue lists.
-  A row of `workflow_step_order`, `workflow_step_groups` and `workflow_step_counts` takes the project of the issue that it names, and `dispatch_app` reads it only for a reader who sees that project.
+- `workflow_step_order` keeps the order of an issue's recorded workflow steps for the issue lists, and the views `workflow_step_groups` and `workflow_step_counts` count its rows.
+  A row takes the project of the issue that it names, and `dispatch_app` reads it only for a reader who sees that project.
+  Both views read with the rights of the login that asks, so they count only the rows that the reader sees.
   `workflow_step_fill`, the cursor of the fill, belongs to the server, and `dispatch_app` reads no row of it.
-  Each function that keeps them runs as its owner and grants no `EXECUTE` to `PUBLIC`, so a write counts every step of its issue, whatever the writer may read.
-  `dispatch_app` holds no right to write one of the first three, because a policy alone would admit a reader's own write for an issue that they see (`TestWorkflowStepProjectionKeepsTheIssueProtection`).
-  A trigger that a login bound to one of them earlier would keep its owner's rights, so the migration that turns them over refuses to run beside one (`TestWorkflowStepMaintenanceRefusesATriggerBoundBeforeIt`).
+  Each function that keeps the order runs as its owner and grants no `EXECUTE` to `PUBLIC`, so a write indexes a step of its issue, whatever the writer may read.
+  `dispatch_app` holds no right to write the order, because a policy alone would admit a reader's own write for an issue that they see (`TestWorkflowStepProjectionKeepsTheIssueProtection`).
   `workflow_sync_step` refuses a second asserted `part_of` placement of a step, and a step that is gone or whose visibility is not `project`, since the count of an issue would then hold a step that a reader of the issue may not see.
-  The refusal undoes the write of the step or of its placement, so the three projections stay as they were.
+  The refusal undoes the write of the step or of its placement, so the order stays as it was.
   A step moves to another issue when its old placement is retracted before the new one is asserted.
-  The trigger that counts runs on writes of the order's own columns alone, so a fill or a change of the protection columns counts nothing again.
 
 - `include=steps` on both issue lists and the three reads of one issue's steps clear each session, report, plan document, pull request and agent's name that Dispatch recorded in a step and that the reader may not see.
   They share one function (`hideStepIdentities`), which judges each one alone and answers a target that it does not find as it answers a hidden one.
