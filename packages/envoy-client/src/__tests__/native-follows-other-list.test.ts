@@ -388,8 +388,12 @@ test("rule 13: an answer of another log ends the question for a number of the ol
   expect(nextList(done, 0)).toMatchObject({ base: { log_id: "l2", list_seq: 9n }, start: false });
 });
 
-for (const word of [stored(list(10, ["T"])), stored(list(12, ["T"])), changed(list(12, ["T"]))])
-  test(`rule 13: any list that is taken in settles a heartbeat that said there is none: ${JSON.stringify(word, (_, value) => (typeof value === "bigint" ? Number(value) : value)).slice(0, 60)}`, () => {
+for (const [how, word] of [
+  ["stored under the same number", stored(list(10, ["T"]))],
+  ["stored under a higher one", stored(list(12, ["T"]))],
+  ["changed by another program", changed(list(12, ["T"]))],
+] as const)
+  test(`rule 13: a list that is taken in settles a heartbeat that said there is none: ${how}`, () => {
     const known = saved(answer(remembered(hostList()), stored(list(10, ["T"]))));
     const { state, call } = send(change(known, [follow("u", "U")]));
     const heard = heartbeat(state, state, knownMail({ log_id: "l1", list_seq: null }));

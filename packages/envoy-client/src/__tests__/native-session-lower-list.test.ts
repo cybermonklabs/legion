@@ -7,6 +7,7 @@ import {
   page,
   reconnect,
   STORED,
+  serve,
 } from "../../test/native/session-bench";
 import { SessionRecord } from "../../test/native/session-record";
 import { heartbeatFence, textOf } from "../native/session";
@@ -173,6 +174,58 @@ for (const cut of ["before-topics", "between-saves", "after-list"] as const) {
     expect(host.options.savedList?.at.listSeq).toBe(90213n);
   });
 }
+
+test("LO11, last run: a topic whose save is slow outlives a restart after any step of a lower answer", () => {
+  const follow = { id: "3", topic: "B", kind: "follow" } as const;
+  const before = { ...list, list_seq: 90210n, topics: ["T", "U"] };
+  let steps = Number.POSITIVE_INFINITY;
+  for (let stop = 0; stop <= steps; stop += 1) {
+    let left = stop;
+    const host = new SessionRecord({
+      changes: [],
+      isNew: false,
+      savedList: { at: { logId: "l1", listSeq: 90210n }, topics: ["T", "U"] },
+    });
+    const topics = () => [
+      ...(host.options.savedList?.topics ?? []).map(
+        (topic) => ({ id: `own-${topic}`, topic, kind: "follow" }) as const
+      ),
+      ...host.options.changes,
+    ];
+    let rig = host.start().answer("list", { ...STORED, list: before }).answer("mail", page());
+    host.saveAll(rig);
+    host.change(rig, [follow]);
+    rig.answer("list", {
+      ...STORED,
+      list: { ...before, list_seq: 90211n, topics: ["T", "U", "B"] },
+    });
+    const mail = { ...known(), list_seq: 90180n };
+    const goOn = (step: () => unknown) => {
+      if (left === 0) return;
+      left -= 1;
+      step();
+    };
+    goOn(() =>
+      rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run()
+    );
+    goOn(() => rig.answer("list", { status: "changed", context_id: "c", list: lower }));
+    while (left > 0 && rig.state.saving !== undefined) goOn(() => host.save(rig));
+    goOn(() => host.whole(rig, topics()));
+    while (left > 0 && rig.state.saving !== undefined) goOn(() => host.save(rig));
+    if (left > 0) steps = stop - left;
+    rig = host.start();
+    let standing = lower;
+    for (let calls = 0; calls < 8; calls += 1) {
+      standing = serve(rig, standing);
+      if (rig.state.whole !== undefined) host.whole(rig, topics());
+      host.saveAll(rig);
+    }
+    expect([stop, standing.topics.includes("B")]).toEqual([stop, true]);
+    expect(host.options.savedList?.topics).toContain("B");
+    expect(host.saved.filter(({ answered }) => answered.includes("3"))).toHaveLength(1);
+  }
+  expect(steps).toBeGreaterThan(4);
+});
 
 test("LO3 and rule 13: a live copy of another log restarts no whole list that is out, and one read follows its answer", () => {
   const host = new SessionRecord({ changes: [], isNew: false, savedList: base });

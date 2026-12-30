@@ -236,6 +236,7 @@ describe("a receipt counts for the mailbox that it names", () => {
     run.names("m1");
     run.reads([copy(2, "b")], 2);
     run.isConfirmed(receipt);
+    expect(run.state.answered).toEqual(spot(1));
     expect(run.sends()).toBeUndefined();
   });
 

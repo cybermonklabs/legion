@@ -383,6 +383,18 @@ describe("rule 13: the pause of a put-off copy holds no first read of another ma
     expect(rig.last("mail").request).toEqual({ verb: "mail", request: { after: new Map() } });
   });
 
+  test("nor does the pause of a copy of the present mailbox hold that read", () => {
+    const other = page([copy(1, { message_id: "x" })], 1n, { mailbox_id: "m2" });
+    const rig = moved(new Rig().start().answer("mail", page([copy(1), copy(2)])));
+    reconnect(rig.answer("mail", other)).answer("list", STORED).answer("mail", other);
+    const before = reads(rig);
+    rig.word("x", "not-now");
+    expect(reads(rig)).toBe(before);
+    moved(rig, "m1");
+    expect(reads(rig)).toBe(before + 1);
+    expect(rig.last("mail").request).toEqual({ verb: "mail", request: { after: new Map() } });
+  });
+
   test("and the message that was put off still comes five seconds later", () => {
     const rig = new Rig().start().answer("mail", page([copy(1), copy(2)]));
     rig.event({ kind: "rights" }).event({ kind: "up" }).run();

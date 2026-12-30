@@ -169,7 +169,7 @@ test("LV7: a first page of another mailbox than the one heard since asks once mo
     const next = answer(again, [], 1, { store });
     expect(next.kind).toBe("page");
     expect(next.state).toMatchObject({ store, reach });
-    expect(next.state.otherStore).toBeUndefined();
+    expect(next.state.otherStores).toBeUndefined();
   }
 });
 
@@ -186,7 +186,7 @@ test("LV7: the page of the first read's second try that names another mailbox th
   for (const store of ["m1", "m2"]) {
     const next = answer(again, [], 1, { store }).state;
     expect(next.store).toBe(store);
-    expect(next.otherStore).toBeUndefined();
+    expect(next.otherStores).toBeUndefined();
   }
 });
 
@@ -214,9 +214,9 @@ test("LV7: a mailbox that one page named is still asked for after another page h
   expect(wanted(moved, free)).toEqual({ after: new Map() });
   for (const store of ["m2", "m3"]) {
     const settled = answer(ask(moved), [], 1, { store }).state;
-    expect([settled.store, settled.otherStore]).toEqual([store, undefined]);
+    expect([settled.store, settled.otherStores]).toEqual([store, undefined]);
   }
-  expect(otherMailbox(named, "m2").otherStore).toBeUndefined();
+  expect(otherMailbox(named, "m2").otherStores).toBeUndefined();
 });
 
 test("LV7: the second try of a read that named no mailbox asks once more for a third one, and not for one that was left", () => {

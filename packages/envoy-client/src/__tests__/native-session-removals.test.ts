@@ -285,11 +285,14 @@ for (const status of ["stored", "changed"] as const)
       };
       const answer = isBack ? { ...STORED, list: run.now } : { context_id: "c", list: run.now };
       run.rig.answer("list", { ...answer, status });
+      run.host.saveAll(run.rig);
+      const told = run.host.told();
       run.settle();
       expect(run.host.saved.flatMap(({ takenOff }) => takenOff)).toEqual([{ topic: "T", reason }]);
       expect(run.host.saved.flatMap(({ takenOn }) => takenOn)).toEqual(
         isBack ? [{ topic: "T", reason: "changed_elsewhere" }] : []
       );
+      expect(run.host.told()).toEqual(told);
       const { options } = run.host;
       expect(options.changes).toEqual([]);
       expect(options.savedList?.topics).toEqual(isBack ? ["T", "U"] : ["U"]);

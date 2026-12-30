@@ -265,6 +265,35 @@ describe("LV12: a mailbox that was left is named again", () => {
   });
 });
 
+describe("LV12, sixth run: 16 messages are open, and the read for another mailbox fails", () => {
+  const full = Array.from({ length: 16 }, (_, index) =>
+    copy(index + 1, { message_id: `x${index}` })
+  );
+  const refusal = { code: "unavailable" as const, retry_after_ms: 9_000 };
+  for (const [how, next] of [
+    ["has no answer", 5_000],
+    ["is answered `unavailable`", 9_000],
+  ] as const)
+    for (const isLeft of [true, false])
+      test(`the read ${how} and goes again though no slot is free, for a mailbox that was ${isLeft ? "left" : "never seen"}`, () => {
+        const rig = isLeft ? moved(idle()) : new Rig().start();
+        rig.answer("mail", page(full, 16n, isLeft ? second : {}));
+        expect(messages(rig)).toHaveLength(16);
+        const reads = rig.calls("mail").length;
+        if (isLeft) liveOfFirst(rig);
+        else moved(rig);
+        expect(rig.calls("mail")).toHaveLength(reads + 1);
+        const { call } = rig.last("mail");
+        if (next === 9_000)
+          rig.event({ kind: "answer", call, answer: { request_id: "x", refusal } }).run();
+        rig.advance(next - 1);
+        expect(rig.calls("mail")).toHaveLength(reads + 1);
+        rig.advance(next);
+        expect(rig.calls("mail")).toHaveLength(reads + 2);
+        expect(rig.last("mail").request).toEqual(unnamed);
+      });
+});
+
 describe("LV12, fourth run: the host puts off a copy of m1 while m2 is present", () => {
   const openInFirst = (copies: readonly SessionMailCopy[]): Rig => {
     const rig = new Rig().start().answer("mail", page([copy(1)]));
@@ -363,19 +392,41 @@ test("rule 3: the page after a recovery gives its gap at once, though the host h
   expect(messages(rig.advance(5_000))).toEqual(["m1", "m2", "m2", "m3"]);
 });
 
-test("rule 3: once the sign-in of a recovery is stored a read goes at once, though the tries of an older one are out and their pause runs", () => {
-  const rig = idle();
-  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(2n) }).run();
-  for (const at of [5_000, 15_000, 35_000]) rig.advance(at);
-  const reads = rig.calls("mail").length;
-  const none = { ...known(2n), list_seq: null };
-  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: none }).run();
-  rig.answer("list", { status: "no_list" });
-  saveAll(rig);
-  expect(rig.calls("mail")).toHaveLength(reads);
-  rig.answer("list", STORED);
-  saveAll(rig);
-  expect(rig.calls("mail")).toHaveLength(reads + 1);
+describe("rule 3 and RD13: the read of a recovery beside an older read", () => {
+  const lost = () => {
+    const rig = idle();
+    rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(2n) }).run();
+    for (const at of [5_000, 15_000, 35_000]) rig.advance(at);
+    return rig;
+  };
+  const recover = (rig: Rig) => {
+    rig.answer("list", { status: "no_list" });
+    saveAll(rig);
+    rig.answer("list", STORED);
+    saveAll(rig);
+  };
+
+  test("it goes at once where the newest try was answered, though older tries are out and their pause runs", () => {
+    const rig = lost();
+    const answer = { request_id: "x", refusal: { code: "no_list" as const } };
+    rig.event({ kind: "answer", call: rig.last("mail").call, answer }).run();
+    const reads = rig.calls("mail").length;
+    recover(rig);
+    expect(rig.calls("mail")).toHaveLength(reads + 1);
+  });
+
+  test("it waits while the newest try has no answer, and goes at once when that answer comes and is dropped", () => {
+    const rig = lost();
+    const reads = rig.calls("mail").length;
+    const none = { ...known(2n), list_seq: null };
+    rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: none }).run();
+    recover(rig);
+    expect(rig.calls("mail")).toHaveLength(reads);
+    rig.answer("mail", page([copy(1)], 1n));
+    expect(messages(rig)).toEqual([]);
+    expect(rig.calls("mail")).toHaveLength(reads + 1);
+    expect(rig.last("mail").request).toMatchObject({ request: { after: new Map() } });
+  });
 });
 
 test("rule 3: each message that is put off waits out its own five seconds, whatever the host says of another", () => {
@@ -460,8 +511,10 @@ test("rule 5: a place that was answered lower goes at once after the first page 
   const receipts = rig.calls("receipt").length;
   reconnect(rig);
   expect(rig.calls("receipt")).toHaveLength(receipts);
-  rig.answer("mail", page([copy(1)]));
+  const host_handled = { message_id: "m1", log_id: "l1", log_seq: 10n };
+  rig.answer("mail", page([copy(1)], 1n, { host_handled }));
   expect(rig.calls("receipt")).toHaveLength(receipts + 1);
+  expect(currentReceipt(rig).handled).toBeNull();
   expect(currentReceipt(rig).places.get(session)?.seq).toBe(1n);
 });
 
