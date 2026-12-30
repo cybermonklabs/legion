@@ -26,6 +26,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/nettimeout"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/listenerconn"
@@ -128,6 +129,19 @@ func HandsOff(err error) bool {
 // reaches it. Every such error matches it under errors.Is and reads as the listener's own reason,
 // which the delivery attempt records.
 var ErrRoleNotKept = errors.New("envoy listener: a send for a role no session holds live was not kept")
+
+// ErrTooLarge reports the listener's 413 to a send or a role publish: the message leaves too little room
+// under the message bus's max payload, or its request is past what the listener reads. Send and
+// PublishToRole then send the frame's stand-in once under the same key, so a caller that gets it knows
+// that the stand-in was refused too. It reads as the listener's own reason, which the delivery attempt
+// records.
+var ErrTooLarge = errors.New("envoy listener: the message is too large")
+
+type tooLargeError struct{ text string }
+
+func (e tooLargeError) Error() string { return e.text }
+
+func (e tooLargeError) Is(target error) bool { return target == ErrTooLarge }
 
 type noSessionError struct{ text string }
 
@@ -1133,7 +1147,20 @@ func (input SendInput) EnvelopeMessage() contracts.Message {
 // listener call (ErrNoListenerIdentity, logged at Error): the listener refuses the source dispatch
 // from every other credential, and a send for a role made unmarked would not reach the session
 // that takes the role from the target.
+//
+// A send that the listener refuses for its size (ErrTooLarge) goes out once more with the frame's
+// stand-in as its payload (model.StandInFrame), under the same key.
 func (c *Client) Send(ctx context.Context, input SendInput) (SendResult, error) {
+	sent, err := c.send(ctx, input)
+	if !errors.Is(err, ErrTooLarge) {
+		return sent, err
+	}
+	c.warnStandIn(input.described(), input.IdempotencyKey, err)
+	input.Payload = standInPayload(input.Payload)
+	return c.send(ctx, input)
+}
+
+func (c *Client) send(ctx context.Context, input SendInput) (SendResult, error) {
 	message := input.EnvelopeMessage()
 	body, err := deliveryBody(message.Source, message.Text, message.Payload, input.IdempotencyKey, message.Urgency, message.ExpectsReply)
 	if err != nil {
@@ -1242,7 +1269,29 @@ type RolePublishResult struct {
 // (neither WithAccountTokenFile nor WithGoogleIdentity) refuses it before any listener call
 // (ErrNoListenerIdentity, logged at Error). A listener of an earlier release ignores the post and
 // answers the publish its 404, which keeps nothing: the attempt fails with the listener's text.
+//
+// A publish that the listener refuses for its size goes out once more with the frame's stand-in, as
+// Send's does.
 func (c *Client) PublishToRole(ctx context.Context, input RolePublishInput) (RolePublishResult, error) {
+	published, err := c.publishToRole(ctx, input)
+	if !errors.Is(err, ErrTooLarge) {
+		return published, err
+	}
+	c.warnStandIn(input.described(), input.IdempotencyKey, err)
+	input.Payload = standInPayload(input.Payload)
+	return c.publishToRole(ctx, input)
+}
+
+func standInPayload(frame json.RawMessage) json.RawMessage {
+	return json.RawMessage(model.StandInFrame(string(frame)))
+}
+
+func (c *Client) warnStandIn(send, key string, refusal error) {
+	c.logger.Warn("dispatch: the listener refused a message for its size, so it goes out again with the payload left out",
+		"send", send, "idempotency_key", key, "error", refusal.Error())
+}
+
+func (c *Client) publishToRole(ctx context.Context, input RolePublishInput) (RolePublishResult, error) {
 	payload := string(input.Payload)
 	body, err := deliveryBody(sendSource, input.Message, &payload, input.IdempotencyKey, input.Urgency, input.ExpectsReply)
 	if err != nil {
@@ -1361,6 +1410,9 @@ var ErrStoreUnconfirmed = errors.New("envoy listener could not confirm the send 
 
 func listenerRefusal(response *http.Response, reason string) error {
 	code := response.StatusCode
+	if code == http.StatusRequestEntityTooLarge {
+		return tooLargeError{text: cmp.Or(reason, fmt.Sprintf("listener returned %d", code))}
+	}
 	if reason != "" {
 		if listenerwire.Outage(code) {
 			return unreachable(fmt.Errorf("%w: listener returned %d: %s", ErrUnavailable, code, reason))

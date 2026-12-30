@@ -146,6 +146,7 @@ go_test(
         "no_intent_comment_test.go",
         "oldest_unsent_test.go",
         "order_test.go",
+        "origin_room_test.go",
         "owed_keys_test.go",
         "owner_lane_test.go",
         "publisher_claimant_credits_test.go",

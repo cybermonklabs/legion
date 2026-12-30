@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 )
 
@@ -15,10 +16,17 @@ func (s *server) throughRoleService(d resolvedDelivery) bool {
 func (s *server) sendToRole(ctx context.Context, d preparedDelivery) sendOutcome {
 	role := routeRole(d.route)
 	envelope := rolePostEnvelope(d.resolvedDelivery, role)
-	answer := s.deps.RoleSender.Send(ctx, rolesend.Request{
+	request := rolesend.Request{
 		Role: role, Envelope: envelope, PublicationID: envelope.DedupeKey,
 		Projects: rolesend.Projects(d.project, ""), ConnectedOnly: d.connectedOnly, Deadline: d.deadline,
-	})
+	}
+	answer := s.deps.RoleSender.Send(ctx, request)
+	if answer.Outcome == rolesend.Refused && answer.Reason == rolesend.TooLarge {
+		s.log().Warn("dispatch: a message is too large for the role service, so it goes out again with its payload left out",
+			"role", role, "idempotency_key", request.PublicationID, "error", rolesend.Words(answer.Reason))
+		request.Envelope.Payload = model.StandInFrame(request.Envelope.Payload)
+		answer = s.deps.RoleSender.Send(ctx, request)
+	}
 	outcome := sendOutcome{answer: &answer}
 	switch {
 	case answer.Outcome == rolesend.Delivered:

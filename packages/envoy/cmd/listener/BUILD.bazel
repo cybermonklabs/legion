@@ -898,6 +898,7 @@ go_test(
         "old_plugin_registration_test.go",
         "origin_frame_test.go",
         "origin_readers_agree_test.go",
+        "origin_room_test.go",
         "origin_size_test.go",
         "other_sender_repeat_test.go",
         "ownership_transition_live_test.go",

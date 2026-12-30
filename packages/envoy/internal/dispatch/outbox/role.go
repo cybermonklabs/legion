@@ -383,8 +383,9 @@ func (f *roleForward) forward(deps Deps, sender bus.Sender, item contracts.Envel
 	item.DedupeKey = contracts.RoleForwardDedupeKey(item, f.holder)
 	subject := contracts.LegacyAgentSubject(f.holder)
 	refusal, stored := refusedAtOnce(sender.Request(subject, item, bus.RequestOptions{
-		MsgID:   bus.ForwardMsgID(item.DedupeKey, subject),
-		Timeout: roleForwardAckTimeout,
+		MsgID:     bus.ForwardMsgID(item.DedupeKey, subject),
+		Timeout:   roleForwardAckTimeout,
+		LaterCopy: item.KeptAt != nil,
 	}))
 	if refusal != nil {
 		return failedAnswer(refusal)
