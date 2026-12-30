@@ -40,23 +40,32 @@ func (r *Runs) Beside(run Run, seed uint64, play func(Run) (Outcome, bool)) (_ R
 }
 
 // furtherSteps is one step of another drawn run, or one of those that no run draws: a wait below one second, a list that
-// goes back to an earlier one unnoticed, a message that is lost and found again.
+// goes back to an earlier one unnoticed, a message that is lost and found again, records that go back to a moment shortly
+// before, a mailbox that goes back to an earlier moment and comes again.
 func (r *Runs) furtherSteps(d *draws, steps []Step, at seconds, other uint64) []Step {
 	if d.IntN(5) == 0 {
-		switch d.IntN(3) {
+		switch d.IntN(5) {
 		case 0:
 			return []Step{{Do: "later", Within: one[seconds](d, 0.01, 0.05, 0.3, 0.9), For: one[seconds](d, 5, 20, 60)}}
-		case 1:
+		case 1, 3:
 			var names []string
 			for _, s := range steps {
 				if s.Do == "moment" && s.At < at {
 					names = append(names, s.Name)
 				}
 			}
+			now := Step{Do: "moment", Name: fmt.Sprintf("b%d", d.IntN(1000))}
 			if len(names) == 0 {
-				return []Step{{Do: "moment", Name: fmt.Sprintf("b%d", d.IntN(1000))}}
+				return []Step{now}
+			}
+			if d.IntN(2) == 0 {
+				return []Step{now, {Do: "restore", Store: "mailboxes", To: one(d, names...), Identity: "new"},
+					{Do: "restore", Store: "mailboxes", To: now.Name, Identity: "same"}}
 			}
 			return []Step{{Do: "restore", Store: "lists", To: one(d, names...), Identity: "unnoticed"}}
+		case 2:
+			name := fmt.Sprintf("b%d", d.IntN(1000))
+			return []Step{{Do: "moment", Name: name}, {Do: "restore", Store: "records", To: name, Identity: "same"}}
 		default:
 			there := storedBy(steps, at)
 			if len(there) == 0 {

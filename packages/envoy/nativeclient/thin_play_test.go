@@ -130,9 +130,12 @@ func playOne(t *testing.T, all *sessionmailruns.Runs, run sessionmailruns.Run) s
 	thinRandom = rand.New(rand.NewPCG(binary.BigEndian.Uint64(digest[:8]), binary.BigEndian.Uint64(digest[8:16])))
 	times := DefaultTimes()
 	thinUnsafe = 0
+	roundBegins()
+	roundPlayed.Store(&roundPlay{run, time.Now(), roundProcessor()})
+	defer roundPlayed.Store(nil)
 	out := sessionmailruns.Play(t, all, run, times.End+times.Farewell, startThinClient)
 	if thinUnsafe > 0 {
 		out.Broken = append(out.Broken, fmt.Sprintf("unsafe: the core's check before a receipt fails %d times", thinUnsafe))
 	}
-	return out
+	return roundCuts(out)
 }
