@@ -206,6 +206,27 @@ function madePictures(host: object): MadePictures | undefined {
   return made;
 }
 
+function withoutImages(details: unknown): unknown {
+  if (typeof details !== "object" || details === null) return details;
+  const { images, ...rest } = details as Record<string, unknown>;
+  const kept = listedImages(details) === undefined ? details : rest;
+  const inner = dispatchedDetails(details);
+  if (inner === undefined) return kept;
+  return { ...kept, xdev: { ...(rest.xdev as object), inner: withoutImages(inner) } };
+}
+
+export function withoutMadePictures<Host extends object>(host: Host): Host {
+  const details: unknown = "details" in host ? host.details : undefined;
+  const parts = detailImages(details);
+  if (parts === undefined) return host;
+  const kept: Record<string, unknown> = {};
+  for (const field of Object.keys(host)) {
+    kept[field] = field === "details" ? withoutImages(details) : Reflect.get(host, field);
+  }
+  madeRows.set(kept, summarised(parts));
+  return kept as Host;
+}
+
 export function describeImages(host: object, content: unknown): void {
   if (!Array.isArray(content)) return;
   const made = summarised(content);

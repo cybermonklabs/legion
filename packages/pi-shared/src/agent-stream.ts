@@ -76,6 +76,7 @@ import {
   type MintImageCursor,
   readImageCursor,
   rowImages,
+  withoutMadePictures,
 } from "./agent-stream-images";
 import { toolCallTitle } from "./agent-stream-tool-title";
 import { contentText } from "./card-content";
@@ -1745,6 +1746,7 @@ export class AgentStreamPublisher {
     if (firstCommit && previous !== undefined && !previous.streaming) kept = previous.message;
     else if (message.role === "event") kept = { ...message, host: detachedEvent(message.host) };
     else if (firstCommit && unplaced) kept = { ...message, host: detached(raw) as HostMessage };
+    if (kept.role === "toolResult") kept = { ...kept, host: withoutMadePictures(kept.host) };
     let at: number;
     const moved: RingEntry[] = [];
     if (given !== undefined) {

@@ -79,7 +79,8 @@ This file owns the interface between those two plugins and the rules both follow
   An event row lists its pictures as a message does: an Envoy card, a collaborator's prompt, an `@file` mention, `!command` output, developer and hook context, generated input and Legion turns.
   A tool result also lists the pictures it records in its own facts rather than its content, as `generate_image` does in `details.images` and a device dispatch in `details.xdev.inner.images`.
   A row keeps a description of each such picture, its place, type, byte count and digest, and never its bytes: the facts are read once for the description, and again when a viewer asks for a picture's bytes.
-  The ring keeps no picture body for an event row it detaches, only those descriptions, so a frame lists the row's pictures and the transcript answers the read, as it answers the read of an older row.
+  The ring keeps an event row, and a tool result that records pictures in its own facts, without those pictures' bytes, so a frame lists them from the descriptions and the transcript answers the read, as it answers the read of an older row.
+  A picture in the content of a message or a tool result stays with its row while the ring holds it.
   A row lists the first 16 pictures it can send and counts every other picture part, so a part that holds no bytes hides none.
 
 - The walk that arms the agent stream after a restore of part of the transcript, at the first watch or at a branch move a viewer watches, reads the whole transcript in slices of the event loop, and so does the history page index (`src/agent-stream.ts`).

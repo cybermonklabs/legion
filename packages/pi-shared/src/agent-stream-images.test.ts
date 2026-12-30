@@ -420,36 +420,46 @@ describe("an image in an Oh My Pi conversation", () => {
     expect((await joined(stream, only?.cursor ?? "")).data).toBe(data);
   });
 
-  test("the bytes of a picture a tool made are read for the listing and are not kept", () => {
+  test("the facts of a tool result are read once for the listing", () => {
+    const { published, stream } = harness();
+    attached(stream);
+    const { details, ...row } = generatedResult(10, "cold-1", image(png(40)));
+    let reads = 0;
+    const cold = {
+      ...row,
+      get details() {
+        reads += 1;
+        return details;
+      },
+    };
+    stream.record(SUBJECT, cold, false);
+
+    expect(listed(published)).toHaveLength(1);
+    expect(reads).toBe(1);
+  });
+
+  test.each([
+    ["reports", generatedResult],
+    ["reports from a device", deviceResult],
+    ["commits", generatedResult],
+    ["restores", generatedResult],
+  ] as const)("the ring keeps no bytes of a picture a tool made in a row it %s", (way, result) => {
     const { published, stream } = harness();
     attached(stream);
     const bytes = randomBytes(9_000_000);
-    let reads = 0;
-    const made = () => {
-      reads += 1;
-      return { imageCount: 1, images: [{ data: bytes.toString("base64"), mimeType: "image/png" }] };
+    const row = () => {
+      const { data, mimeType } = image(bytes.toString("base64"));
+      return result(10, "made-1", { data, mimeType });
     };
     Bun.gc(true);
     const before = process.memoryUsage().heapUsed;
-    stream.record(
-      SUBJECT,
-      {
-        content: [{ text: "Generated 1 image(s):", type: "text" }],
-        get details() {
-          return made();
-        },
-        isError: false,
-        role: "toolResult",
-        timestamp: 10,
-        toolCallId: "cold-1",
-        toolName: "generate_image",
-      },
-      false
-    );
+    if (way === "restores") stream.restore([row()]);
+    else {
+      stream.record(SUBJECT, row(), false, undefined, way === "commits" ? "journal" : undefined);
+    }
 
-    const [only] = listed(published);
+    const [only] = listed(way === "restores" ? stream.replay(SESSION).frames : published);
     expect(only).toMatchObject({ bytes: 9_000_000, mimeType: "image/png" });
-    expect(reads).toBe(1);
     Bun.gc(true);
     expect(process.memoryUsage().heapUsed - before).toBeLessThan(4_000_000);
   });
@@ -552,10 +562,11 @@ describe("an image in an Oh My Pi conversation", () => {
     const { published, stream } = harness();
     const data = png(500);
     const made = { data, mimeType: "image/png", size: "1024x1024" };
-    const transcript = [generatedResult(1, "gen-1", made), assistant(2, "seen")];
+    const row = generatedResult(10, "gen-2", made);
+    const transcript = [generatedResult(1, "gen-1", made), assistant(2, "seen"), row];
     stream.attachHistory(SESSION, { read: () => materializedHistory(transcript) }, () => true);
     stream.noteViewer();
-    stream.record(SUBJECT, generatedResult(10, "gen-2", made), false);
+    stream.record(SUBJECT, row, false);
 
     const live = published.at(-1);
     expect(live?.kind).toBe("tool-result");
@@ -593,9 +604,11 @@ describe("an image in an Oh My Pi conversation", () => {
 
   test("a picture a tool result nests under the device that made it is listed and read back", async () => {
     const { published, stream } = harness();
-    attached(stream);
     const data = png(700);
-    stream.record(SUBJECT, deviceResult(10, "write-1", { data, mimeType: "image/png" }), false);
+    const row = deviceResult(10, "write-1", { data, mimeType: "image/png" });
+    stream.attachHistory(SESSION, { read: () => materializedHistory([row]) });
+    stream.noteViewer();
+    stream.record(SUBJECT, row, false);
 
     const [only] = listed(published);
     expect(only).toMatchObject({ bytes: 700, mimeType: "image/png" });
