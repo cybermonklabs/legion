@@ -7,16 +7,19 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/roleresolution"
 )
 
@@ -152,6 +155,91 @@ func TestTheBacklogKeepsOneClaimAcrossPagesAndFullResolution(t *testing.T) {
 		!slices.Contains(destinations[0], OwedDestination{Kind: sendRoleForward, Key: contracts.RoleTopicPrefix + "reviewer"}) {
 		t.Fatalf("two events under one claim owe %v, want the first role copy alone", destinations)
 	}
+}
+
+func TestACountKeepsOneClaimAcrossFullPages(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedCountPages(t, database, 2*owedReadPage)
+	if _, err := database.Pool.Exec(t.Context(), `update issues set route = 'role:reviewer' where key = 'T-1'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(t.Context(), `update events set actor = jsonb_build_object('kind', 'session', 'id',
+		case when seq <= $1::int then 'ses_writer' else $2::text end)`, owedReadPage, roleHolder); err != nil {
+		t.Fatal(err)
+	}
+	claims := &changingBacklogClaims{}
+	deps := withHeldRoles(Deps{Store: database})
+	deps.RoleClaims = claims
+	requireUnsent(t, deps, "with the second page written by the role's holder", map[string]int64{
+		sendOwnerTopic: 2 * owedReadPage, sendRoleForward: owedReadPage,
+	})
+	if claims.reads != 1 {
+		t.Fatalf("a count of two full pages read the role's claim %d times, want once", claims.reads)
+	}
+}
+
+type stoppedRoleClaims struct {
+	roleresolution.ClaimStore
+	held                  atomic.Bool
+	asked, ended, release chan struct{}
+}
+
+func (c *stoppedRoleClaims) RoleClaim(ctx context.Context, role string) (roleresolution.RoleClaim, error) {
+	if !c.held.Load() {
+		return c.ClaimStore.RoleClaim(ctx, role)
+	}
+	close(c.asked)
+	<-ctx.Done()
+	close(c.ended)
+	<-c.release
+	return roleresolution.RoleClaim{}, ctx.Err()
+}
+
+func TestABacklogLoopStoppedInARoleReadJoinsItAndLeavesNoSample(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedIssue(t, database, "T-1", new("role:reviewer"))
+	appendEvent(t, database, events.NewBroker(), model.Event{
+		IssueKey: new("T-1"), Type: "child.status", Actor: model.Actor{Kind: "session", ID: "ses_writer"},
+		Payload: map[string]any{"key": "T-child", "status": "done"},
+	})
+	deps := withHeldRoles(Deps{Store: database})
+	claims := &stoppedRoleClaims{ClaimStore: deps.RoleClaims,
+		asked: make(chan struct{}), ended: make(chan struct{}), release: make(chan struct{})}
+	deps.RoleClaims = claims
+	read, registry := servedBacklog(ampleBudget)
+	fake := clocktest.New(fixtureTime)
+	read.clock = fake
+
+	ctx, stop := context.WithCancel(t.Context())
+	release := sync.OnceFunc(func() { close(claims.release) })
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		read.readEvery(ctx, deps)
+	}()
+	defer func() {
+		stop()
+		release()
+		testwait.ReceiveInCleanup(t, "the loop to return", returned)
+	}()
+
+	next := fixtureTime.Add(owedCountRest)
+	fake.AwaitArmedAt(t, "the rest after the first count", next)
+	requireBacklogSample(t, registry, "after the first count", true, 0)
+	claims.held.Store(true)
+	fake.Set(next)
+	testwait.Receive(t, "the second count's role read", claims.asked)
+	requireBacklogSample(t, registry, "during the second count", true, 0)
+
+	stop()
+	testwait.Receive(t, "the end of the role read's context", claims.ended)
+	testwait.Quiet(t, "the loop's return", returned, 200*time.Millisecond,
+		"a loop that waits for its role read shows nothing, and one that left it behind returns by itself")
+	release()
+	testwait.Receive(t, "the loop to return", returned)
+	requireBacklogSample(t, registry, "after the loop stopped", false, 1)
 }
 
 func TestAnExpiredBacklogReadReturnsItsHealthyConnection(t *testing.T) {

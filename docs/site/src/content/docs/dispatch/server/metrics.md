@@ -75,7 +75,10 @@ It counts from its commit, before the outbox first tries it.
 Its sessions and roles are the ones its write recorded, or, for an event an older release wrote without them, the ones the issue's route, claim, authors and followers name at the read.
 A role's holder and the issues that depend on the event's issue are the ones there are at the read.
 The publisher holder reads both in one database snapshot, first when it takes the hold and then 5 seconds after the last count ended, and `envoy_dispatch_outbox_unsent_read_timestamp_seconds` is when that read began.
-The ages are as of that time and do not advance between reads, so two scrapes with one timestamp are one measurement.
+One count gets 12 s.
+While the backlog is too large to count in that time, no kind shows a number or an age until the backlog shrinks.
+`envoy_dispatch_outbox_oldest_unsent_seconds` comes from a read of its own, so the age of the oldest event stays.
+The ages by destination are as of the count's start and do not advance between reads, so two scrapes with one timestamp are one measurement.
 The three have a sample together or not at all: none before the first read ends, after a read that failed, could not resolve every event or ran out of time, or once the read is more than 30 s old.
 An absent sample means unknown, not an empty backlog, and `envoy_dispatch_outbox_unsent_read_failures_total` counts the reads that answered nothing.
 

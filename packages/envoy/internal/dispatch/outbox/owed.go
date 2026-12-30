@@ -22,13 +22,14 @@ import (
 )
 
 const (
-	owedReadBudget = 2 * time.Second
-	// A sample is dated at its read's start and served until the next read ends, so two reads and the
-	// rest between them must take less than the 30 s it lasts (oldestUnsentStale).
+	owedReadBudget  = 2 * time.Second
 	owedCountBudget = 12 * time.Second
 	owedCountRest   = 5 * time.Second
 	owedCursor      = "outbox_owed"
 )
+
+// A sample is dated at its read's start and served until the next read ends.
+const _ = uint64(oldestUnsentStale - 2*owedCountBudget - owedCountRest - 1)
 
 // Owed is the oldest thing the outbox still owes and where it still has to go: an unsent event, a
 // pending delivery or a role's expired copy. EventID is 0 for a delivery that names no event, and

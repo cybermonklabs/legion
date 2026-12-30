@@ -682,7 +682,7 @@ func TestRoundTripsAreTimedByDestinationKind(t *testing.T) {
 
 // BenchmarkTheBacklogReadOf100000Events times whole reads of 100,000 unsent events on 100 issues,
 // each owed to its owner's topics and a session, and one read of the oldest, and logs the plan of
-// the events' query: once with every event's recipients recorded by its write, and once with none
+// the count's query: once with every event's recipients recorded by its write, and once with none
 // recorded. It is the least such a read costs, with the database beside it and no other lookup.
 func BenchmarkTheBacklogReadOf100000Events(b *testing.B) {
 	for _, marked := range []bool{true, false} {

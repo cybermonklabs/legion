@@ -88,14 +88,20 @@ func farStore(t testing.TB, database *store.Store, rtt time.Duration) *store.Sto
 
 func measureBacklog(b *testing.B, database *store.Store, deps Deps, want map[string]int64) {
 	b.Helper()
-	rows, err := database.Pool.Query(b.Context(),
-		"explain (analyze, buffers) declare "+owedCursor+" no scroll cursor for "+owedEventsSQL, model.RecordEventTypes)
-	if err != nil {
-		b.Fatalf("explain the events' cursor: %v", err)
-	}
-	plan, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		b.Fatalf("read the plan: %v", err)
+	var plan []string
+	if err := pgx.BeginFunc(b.Context(), database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(b.Context(), "set local cursor_tuple_fraction = 1"); err != nil {
+			return err
+		}
+		rows, err := tx.Query(b.Context(),
+			"explain (analyze, buffers) declare "+owedCursor+" no scroll cursor for "+owedCountSQL, model.RecordEventTypes)
+		if err != nil {
+			return err
+		}
+		plan, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	}); err != nil {
+		b.Fatalf("explain the count's cursor: %v", err)
 	}
 	b.Log(strings.Join(plan, "\n"))
 
