@@ -6,19 +6,23 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 )
@@ -27,7 +31,7 @@ const otherSecretAgent = "session-of-HIDDEN-0002"
 
 type claimWrite struct {
 	name string
-	send func(issue, login string) *httptest.ResponseRecorder
+	send func(issue, login, key string) *httptest.ResponseRecorder
 }
 
 func (w *agentWorld) claimedBy(t *testing.T, issue, session string) {
@@ -42,12 +46,28 @@ func (w *agentWorld) claimedBy(t *testing.T, issue, session string) {
 
 func (w *agentWorld) claimWrites(t *testing.T) []claimWrite {
 	return []claimWrite{
-		{"a claim", func(issue, login string) *httptest.ResponseRecorder {
-			return w.as(t, login, http.MethodPost, "/api/v1/issues/"+issue+"/claim", map[string]any{})
+		{"a claim", func(issue, login, key string) *httptest.ResponseRecorder {
+			return apitest.KeyedRequest(t, w.Rig.Handler, http.MethodPost, "/api/v1/issues/"+issue+"/claim", map[string]any{}, login, key)
 		}},
-		{"a claim of version 2", func(issue, login string) *httptest.ResponseRecorder {
-			return w.as(t, login, http.MethodPut, "/api/v2/issues/"+issue+"/claim", map[string]any{})
+		{"a claim of version 2", func(issue, login, key string) *httptest.ResponseRecorder {
+			return apitest.KeyedRequest(t, w.Rig.Handler, http.MethodPut, "/api/v2/issues/"+issue+"/claim", map[string]any{}, login, key)
 		}},
+		{"a claim in the problem form", func(issue, login, key string) *httptest.ResponseRecorder {
+			response := apitest.KeyedRequest(t, w.problemClaim, http.MethodPut, "/api/v2/issues/"+issue+"/claim", map[string]any{}, login, key)
+			requireProblemOfItsError(t, "a claim in the problem form", response)
+			return response
+		}},
+	}
+}
+
+func requireProblemOfItsError(t *testing.T, what string, response *httptest.ResponseRecorder) {
+	t.Helper()
+	problem := apitest.DecodeBody[struct {
+		Detail string `json:"detail"`
+		Error  string `json:"error"`
+	}](t, response)
+	if response.Header().Get("Content-Type") != apirefusal.ProblemContentType || problem.Error == "" || problem.Detail != problem.Error {
+		t.Errorf("%s: %s %s, want a problem whose detail is its error", what, response.Header().Get("Content-Type"), response.Body)
 	}
 }
 
@@ -68,20 +88,31 @@ func TestAClaimsRefusalNamesItsHolderOnlyToWhoMaySeeIt(t *testing.T) {
 		w.claimedBy(t, w.SeenWaiting, seenAgent)
 		for _, write := range w.claimWrites(t) {
 			for _, issue := range []string{w.Seen.Issue, w.SeenWaiting} {
-				openly[write.name+issue] = write.send(issue, apitest.SightOutsider).Body.String()
+				openly[write.name+issue] = write.send(issue, apitest.SightOutsider, "").Body.String()
 			}
 		}
 	})
 	hidden := model.Actor{Kind: "system", ID: "dispatch"}
 	for _, write := range w.claimWrites(t) {
 		for issue, title := range map[string]string{w.Seen.Issue: secretTitle, w.SeenWaiting: seenTitle} {
-			told := write.send(issue, apitest.SightControl)
-			full := claimRefusalOf(t, write.name+" of who sees the holder", told, "ISSUE_CLAIMED")
-			if told.Body.String() != openly[write.name+issue] || !strings.Contains(full.Error, title) || full.Claim.Actor.Origin == nil {
-				t.Errorf("%s of who sees the holder: %s, want the refusal that a public deployment gives: %s", write.name, told.Body, openly[write.name+issue])
+			key := uuid.NewString()
+			keys := []string{"", key, key}
+			var full core.IssueClaimedError
+			for attempt, key := range keys {
+				told := write.send(issue, apitest.SightControl, key)
+				full = claimRefusalOf(t, write.name+" of who sees the holder", told, "ISSUE_CLAIMED")
+				if told.Body.String() != openly[write.name+issue] || !strings.Contains(full.Error, title) || full.Claim.Actor.Origin == nil {
+					t.Errorf("%s of who sees the holder: %s, want the refusal that a public deployment gives: %s", write.name, told.Body, openly[write.name+issue])
+				}
+				if apitest.Replayed(told) != (attempt == 2) {
+					t.Errorf("%s of who sees the holder, sent %d times before: %v, want a repeat of the third alone", write.name, attempt, told.Header())
+				}
 			}
-			for range 2 {
-				response := write.send(issue, apitest.SightOutsider)
+			for attempt, key := range keys {
+				response := write.send(issue, apitest.SightOutsider, key)
+				if apitest.Replayed(response) != (attempt == 2) {
+					t.Errorf("%s of an outsider, sent %d times before: %v, want a repeat of the third alone", write.name, attempt, response.Header())
+				}
 				refusal := claimRefusalOf(t, write.name+" of an outsider", response, "ISSUE_CLAIMED")
 				if refusal.Claim.At != full.Claim.At || strings.Contains(response.Body.String(), strings.Fields(title)[0]) {
 					t.Errorf("%s of an outsider: %s, want the time of %s and none of its title or place", write.name, response.Body, full.Error)
@@ -111,7 +142,7 @@ func TestAClaimsRefusalNamesItsHolderOnlyToWhoMaySeeIt(t *testing.T) {
 
 	w.tie(t, seenAgent, apitest.SightOutsider)
 	for _, write := range w.claimWrites(t) {
-		if read := write.send(w.SeenWaiting, apitest.SightOutsider).Body.String(); read != openly[write.name+w.SeenWaiting] {
+		if read := write.send(w.SeenWaiting, apitest.SightOutsider, "").Body.String(); read != openly[write.name+w.SeenWaiting] {
 			t.Errorf("%s of who may read the holder's conversation: %s, want %s", write.name, read, openly[write.name+w.SeenWaiting])
 		}
 	}
@@ -135,15 +166,18 @@ func TestAContendedClaimNamesItsHolderOnlyToWhoMaySeeIt(t *testing.T) {
 		}
 	})
 	for _, write := range w.claimWrites(t) {
-		if told := claimRefusalOf(t, write.name+" of who sees the holder", write.send(w.Seen.Issue, apitest.SightControl), "CLAIM_CONTENDED"); told.Claim.Actor.Kind != "session" ||
+		if told := claimRefusalOf(t, write.name+" of who sees the holder", write.send(w.Seen.Issue, apitest.SightControl, ""), "CLAIM_CONTENDED"); told.Claim.Actor.Kind != "session" ||
 			!strings.Contains(told.Error, told.Claim.Actor.ID+" ("+secretTitle+")") {
 			t.Errorf("%s of who sees the holder: %+v, want the holder and its title", write.name, told)
 		}
-		response := write.send(w.Seen.Issue, apitest.SightOutsider)
-		requireNamesNoSecret(t, write.name+" of an outsider", strings.ReplaceAll(response.Body.String(), otherSecretAgent, secretAgent))
-		if refusal := claimRefusalOf(t, write.name+" of an outsider", response, "CLAIM_CONTENDED"); refusal.Claim.Actor != (model.Actor{Kind: "system", ID: "dispatch"}) ||
-			!strings.Contains(refusal.Error, w.Seen.Issue) {
-			t.Errorf("%s of an outsider: %s, want a claim on the issue by an agent it may not see", write.name, response.Body)
+		key := uuid.NewString()
+		for _, key := range []string{"", key, key} {
+			response := write.send(w.Seen.Issue, apitest.SightOutsider, key)
+			requireNamesNoSecret(t, write.name+" of an outsider", strings.ReplaceAll(response.Body.String(), otherSecretAgent, secretAgent))
+			if refusal := claimRefusalOf(t, write.name+" of an outsider", response, "CLAIM_CONTENDED"); refusal.Claim.Actor != (model.Actor{Kind: "system", ID: "dispatch"}) ||
+				!strings.Contains(refusal.Error, w.Seen.Issue) {
+				t.Errorf("%s of an outsider: %s, want a claim on the issue by an agent it may not see", write.name, response.Body)
+			}
 		}
 	}
 }
@@ -157,7 +191,7 @@ func TestAnUnreadHolderIsNamedOnlyToWhoMaySeeIt(t *testing.T) {
 		w.listener.set(func(l *agentListener) { l.down = true })
 		for _, write := range w.claimWrites(t) {
 			for _, issue := range []string{w.Seen.Issue, w.SeenWaiting} {
-				openly[write.name+issue] = write.send(issue, apitest.SightOutsider).Body.String()
+				openly[write.name+issue] = write.send(issue, apitest.SightOutsider, "").Body.String()
 			}
 		}
 	})
@@ -166,14 +200,16 @@ func TestAnUnreadHolderIsNamedOnlyToWhoMaySeeIt(t *testing.T) {
 			t.Fatalf("%s while the listener is down answers %s, want the holder named while its project is public", write.name, openly)
 		}
 		for issue, login := range map[string]string{w.Seen.Issue: apitest.SightControl, w.SeenWaiting: apitest.SightOutsider} {
-			if told := write.send(issue, login); told.Code != http.StatusServiceUnavailable || told.Body.String() != openly[write.name+issue] {
+			if told := write.send(issue, login, ""); told.Code != http.StatusServiceUnavailable || told.Body.String() != openly[write.name+issue] {
 				t.Errorf("%s of %s for %s: %d %s, want %s", write.name, issue, login, told.Code, told.Body, openly[write.name+issue])
 			}
 		}
-		response := write.send(w.Seen.Issue, apitest.SightOutsider)
-		requireNamesNoSecret(t, write.name+" of an outsider", response.Body.String())
-		if refusal := apitest.DecodeBody[apitest.RefusedAnswer](t, response); response.Code != http.StatusServiceUnavailable || refusal.Code != "ENVOY_UNAVAILABLE" {
-			t.Errorf("%s of an outsider: %d %s, want 503 ENVOY_UNAVAILABLE", write.name, response.Code, response.Body)
+		for _, key := range []string{"", uuid.NewString()} {
+			response := write.send(w.Seen.Issue, apitest.SightOutsider, key)
+			requireNamesNoSecret(t, write.name+" of an outsider", response.Body.String())
+			if refusal := apitest.DecodeBody[apitest.RefusedAnswer](t, response); response.Code != http.StatusServiceUnavailable || refusal.Code != "ENVOY_UNAVAILABLE" {
+				t.Errorf("%s of an outsider: %d %s, want 503 ENVOY_UNAVAILABLE", write.name, response.Code, response.Body)
+			}
 		}
 	}
 }
@@ -207,7 +243,7 @@ func TestAHoldersOwnProjectAndOwnerCountBesideItsStoredRow(t *testing.T) {
 		for _, down := range []bool{false, true} {
 			w.listener.set(func(l *agentListener) { l.down = down })
 			for _, write := range w.claimWrites(t) {
-				response := write.send(w.Seen.Issue, row.reader)
+				response := write.send(w.Seen.Issue, row.reader, "")
 				body, what := response.Body.String(), fmt.Sprintf("%s of %s, listener down %t", write.name, row.name, down)
 				if down {
 					if response.Code != http.StatusServiceUnavailable {
@@ -227,29 +263,170 @@ func TestAHoldersOwnProjectAndOwnerCountBesideItsStoredRow(t *testing.T) {
 	}
 }
 
-func TestAKeyedAnswerInPiecesIsJudgedWhole(t *testing.T) {
+type writerAround struct{ http.ResponseWriter }
+
+func (w writerAround) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+type notedRefusal struct {
+	*httptest.ResponseRecorder
+	name string
+	code apicode.Code
+}
+
+func (n *notedRefusal) HoldRefusal(name string) { n.name = name }
+
+func (n *notedRefusal) RecordRefusalCode(code apicode.Code, _ int) { n.code = code }
+
+func TestAnAnswerIsJudgedHoweverItIsWritten(t *testing.T) {
 	t.Parallel()
 	w := newAgentWorld(t, func(*agentWorld) {})
 	head := fmt.Sprintf(`{"code":"ISSUE_CLAIMED","error":"session %s (%s) claimed this issue at noon; ask it","note":%q`,
 		secretAgent, secretTitle, strings.Repeat("x", core.KeyedAnswerKeptForTest))
 	tail := fmt.Sprintf(`,"claim":{"actor":{"kind":"session","id":%q,"origin":{"session_title":%q}},"at":"2026-12-30T12:00:00Z"}}`, secretAgent, secretTitle)
-	response := httptest.NewRecorder()
-	testserver.DirectServer(w.Rig.Deps).ShowAgentsByCaller(func(writer http.ResponseWriter, r *http.Request) {
-		answer := core.NewKeyedAnswerForTest(core.KeyedAnswerFieldsForTest{W: writer, Request: r})
-		answer.Header().Set("Content-Type", "application/json")
-		answer.WriteHeader(http.StatusConflict)
-		for _, piece := range []string{head, tail} {
-			if _, err := answer.Write([]byte(piece)); err != nil {
-				t.Errorf("write a piece of the answer: %v", err)
-			}
-		}
-		core.KeyedAnswerDeliverForTest(answer)
-	})(response, httptest.NewRequest(http.MethodPost, "/", nil))
-	refusal := claimRefusalOf(t, "a refusal in two pieces", response, "ISSUE_CLAIMED")
-	if refusal.Claim.Actor != (model.Actor{Kind: "system", ID: "dispatch"}) || response.Body.Len() <= core.KeyedAnswerKeptForTest {
-		t.Errorf("a refusal in two pieces: %d bytes with the holder %+v, want all of it and no holder named", response.Body.Len(), refusal.Claim.Actor)
+	whole := head + tail
+	problem, err := apirefusal.ProblemOf("ISSUE_CLAIMED", "The issue is claimed", http.StatusConflict, []byte(whole))
+	if err != nil {
+		t.Fatal(err)
 	}
-	requireNamesNoSecret(t, "a refusal in two pieces", response.Body.String())
+	send := func(viewer *model.Viewer, handler func(http.ResponseWriter, *http.Request, *httptest.ResponseRecorder)) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodPost, "/", nil)
+		if viewer != nil {
+			request = request.WithContext(core.WithHeldViewer(request.Context(), *viewer))
+		}
+		response := httptest.NewRecorder()
+		testserver.DirectServer(w.Rig.Deps).ShowAgentsByCaller(func(writer http.ResponseWriter, r *http.Request) {
+			handler(writer, r, response)
+		})(response, request)
+		return response
+	}
+	begin := func(writer http.ResponseWriter, contentType string, status int) {
+		writer.Header().Set("Content-Type", contentType)
+		writer.WriteHeader(status)
+	}
+	put := func(writer io.Writer, piece string) {
+		if _, err := io.WriteString(writer, piece); err != nil {
+			t.Errorf("write a piece of an answer: %v", err)
+		}
+	}
+	flush := func(writer http.ResponseWriter) {
+		if err := http.NewResponseController(writer).Flush(); err != nil {
+			t.Errorf("flush an answer: %v", err)
+		}
+	}
+
+	for name, write := range map[string]func(http.ResponseWriter, *http.Request){
+		"under a request key, too large to keep": func(writer http.ResponseWriter, r *http.Request) {
+			answer := core.NewKeyedAnswerForTest(core.KeyedAnswerFieldsForTest{W: writer, Request: r})
+			begin(answer, "application/json", http.StatusConflict)
+			put(answer, head)
+			put(answer, tail)
+			core.KeyedAnswerDeliverForTest(answer)
+		},
+		"in pieces with a flush between them": func(writer http.ResponseWriter, _ *http.Request) {
+			begin(writer, "application/json; charset=utf-8", http.StatusConflict)
+			put(writer, head)
+			flush(writer)
+			put(writer, tail)
+		},
+		"with its length": func(writer http.ResponseWriter, _ *http.Request) {
+			writer.Header().Set("Content-Length", strconv.Itoa(len(whole)))
+			begin(writer, "application/json", http.StatusConflict)
+			put(writer, whole)
+		},
+		"copied from a reader": func(writer http.ResponseWriter, _ *http.Request) {
+			begin(writer, "application/json", http.StatusConflict)
+			if _, err := io.Copy(writer, io.LimitReader(strings.NewReader(whole), int64(len(whole)))); err != nil {
+				t.Errorf("copy an answer: %v", err)
+			}
+		},
+		"from another process": func(writer http.ResponseWriter, _ *http.Request) {
+			apirefusal.Relay(writer, http.StatusConflict, []byte(whole))
+		},
+		"as a value": func(writer http.ResponseWriter, _ *http.Request) {
+			core.WriteJSON(writer, http.StatusConflict, json.RawMessage(whole))
+		},
+		"as a problem with its length": func(writer http.ResponseWriter, _ *http.Request) {
+			writer.Header().Set("Content-Length", strconv.Itoa(len(problem)))
+			begin(writer, apirefusal.ProblemContentType, http.StatusConflict)
+			put(writer, string(problem))
+		},
+	} {
+		response := send(nil, func(writer http.ResponseWriter, r *http.Request, sent *httptest.ResponseRecorder) {
+			write(writer, r)
+			if sent.Body.Len() != 0 || sent.Flushed {
+				t.Errorf("a refusal %s: %d bytes went out before the handler returned, flushed %t", name, sent.Body.Len(), sent.Flushed)
+			}
+		})
+		refusal := claimRefusalOf(t, "a refusal "+name, response, "ISSUE_CLAIMED")
+		if refusal.Claim.Actor != (model.Actor{Kind: "system", ID: "dispatch"}) || response.Body.Len() <= core.KeyedAnswerKeptForTest {
+			t.Errorf("a refusal %s: %d bytes with the holder %+v, want all of it and no holder named", name, response.Body.Len(), refusal.Claim.Actor)
+		}
+		requireNamesNoSecret(t, "a refusal "+name, response.Body.String())
+		if length := response.Header().Get("Content-Length"); (length != "") != strings.Contains(name, "length") || length != "" && length != strconv.Itoa(response.Body.Len()) {
+			t.Errorf("a refusal %s has Content-Length %q, want its %d bytes where the handler stated a length", name, length, response.Body.Len())
+		}
+		if strings.Contains(name, "problem") {
+			requireProblemOfItsError(t, "a refusal "+name, response)
+		}
+	}
+
+	for name, passes := range map[string]struct {
+		viewer      *model.Viewer
+		contentType string
+		status      int
+	}{
+		"a refusal to a caller who sees every row": {&model.Viewer{Open: true}, "application/json", http.StatusConflict},
+		"an answer in pieces":                      {nil, "application/json", http.StatusOK},
+		"a stream":                                 {nil, "text/event-stream", http.StatusOK},
+		"a refusal in plain text":                  {nil, "text/plain", http.StatusConflict},
+	} {
+		response := send(passes.viewer, func(writer http.ResponseWriter, _ *http.Request, sent *httptest.ResponseRecorder) {
+			begin(writer, passes.contentType, passes.status)
+			put(writer, head)
+			flush(writer)
+			if sent.Body.String() != head || !sent.Flushed {
+				t.Errorf("%s: %d bytes are out after a flush, want the %d written", name, sent.Body.Len(), len(head))
+			}
+			writer.WriteHeader(http.StatusInternalServerError)
+			put(writer, tail)
+			if sent.Body.String() != whole {
+				t.Errorf("%s that fails halfway: %d bytes are out, want the %d written", name, sent.Body.Len(), len(whole))
+			}
+		})
+		if response.Code != passes.status || response.Body.String() != whole {
+			t.Errorf("%s: %d with %d bytes, want %d with the bytes of the handler", name, response.Code, response.Body.Len(), passes.status)
+		}
+	}
+
+	delivered := json.RawMessage(fmt.Sprintf(`{"deliveries":[{"attempt":1,"target":"role:%s","session_id":%q,"envelope_id":"envelope-1","error":null,"resolve_error":null}]}`, openRole, secretAgent))
+	for name, write := range map[string]func(http.ResponseWriter, *http.Request){
+		"under a request key": func(writer http.ResponseWriter, r *http.Request) {
+			answer := core.NewKeyedAnswerForTest(core.KeyedAnswerFieldsForTest{W: writer, Request: r})
+			core.WriteJSON(answer, http.StatusOK, delivered)
+			if kept := core.KeyedAnswerBodyForTest(answer).String(); !strings.Contains(kept, secretAgent) {
+				t.Errorf("the key store gets %s, want the answer as the write made it", kept)
+			}
+			core.KeyedAnswerDeliverForTest(answer)
+		},
+		"as a value": func(writer http.ResponseWriter, _ *http.Request) { core.WriteJSON(writer, http.StatusOK, delivered) },
+		"as a value through another writer": func(writer http.ResponseWriter, _ *http.Request) {
+			core.WriteJSON(writerAround{writer}, http.StatusOK, delivered)
+		},
+	} {
+		response := send(nil, func(writer http.ResponseWriter, r *http.Request, _ *httptest.ResponseRecorder) { write(writer, r) })
+		if attempts := attemptsRead(t, response.Body.String()); response.Code != http.StatusOK || len(attempts) != 1 || !strings.Contains(attempts[0], openRole) {
+			t.Errorf("a delivery %s: %d %s, want its attempt to the role", name, response.Code, response.Body)
+		}
+		requireNamesNoSecret(t, "a delivery "+name, response.Body.String())
+	}
+
+	noted := &notedRefusal{ResponseRecorder: httptest.NewRecorder()}
+	testserver.DirectServer(w.Rig.Deps).ShowAgentsByCaller(func(writer http.ResponseWriter, r *http.Request) {
+		core.WriteError(writer, r, apicode.IssueNotFound, "no such issue")
+	})(noted, httptest.NewRequest(http.MethodGet, "/", nil))
+	if noted.Code != http.StatusNotFound || noted.name != apicode.IssueNotFound.V1Name() || noted.code != apicode.IssueNotFound {
+		t.Errorf("a refusal answers %d and is noted as %q, %v, want 404 and its code for the access log and for a layer that answers it again", noted.Code, noted.name, noted.code)
+	}
 }
 
 type attemptRead struct {
@@ -642,7 +819,7 @@ func TestAWriteNamesARecipientOnlyToWhoMaySeeIt(t *testing.T) {
 func TestARepeatIsJudgedForTheCallerOfThatMoment(t *testing.T) {
 	t.Parallel()
 	w := newAgentWorld(t, func(w *agentWorld) { w.claimedBy(t, w.SeenWaiting, secretAgent) })
-	key, claimKey := uuid.NewString(), uuid.NewString()
+	key := uuid.NewString()
 	apitest.SeedExec(t, w.Rig.Database, "route the issue", `update issues set route = $2 where key = $1`, w.Seen.Issue, "role:"+openRole)
 	send := func() *httptest.ResponseRecorder {
 		return apitest.KeyedRequest(t, w.Rig.Handler, http.MethodPost, "/api/v1/issues/"+w.Seen.Issue+"/comments", map[string]any{
@@ -659,17 +836,17 @@ func TestARepeatIsJudgedForTheCallerOfThatMoment(t *testing.T) {
 		}
 		requireNamesNoSecret(t, "the comment's answer, "+what, response.Body.String())
 	}
-	claim := func() *httptest.ResponseRecorder {
-		return apitest.KeyedRequest(t, w.Rig.Handler, http.MethodPost, "/api/v1/issues/"+w.SeenWaiting+"/claim", map[string]any{}, apitest.SightOutsider, claimKey)
-	}
-	for _, what := range []string{"first", "again"} {
-		response := claim()
-		claimRefusalOf(t, "the claim's answer, "+what, response, "ISSUE_CLAIMED")
-		requireNamesNoSecret(t, "the claim's answer, "+what, response.Body.String())
+	claims, claimKeys := w.claimWrites(t), map[string]string{}
+	for _, claim := range claims {
+		claimKeys[claim.name] = uuid.NewString()
+		requireNamesNoSecret(t, claim.name, claim.send(w.SeenWaiting, apitest.SightOutsider, claimKeys[claim.name]).Body.String())
 	}
 	w.HiddenNoLonger(t)
-	if shown := claim(); !strings.Contains(claimRefusalOf(t, "the claim once no project is private", shown, "ISSUE_CLAIMED").Error, secretAgent) {
-		t.Errorf("the same claim once no project is private: %s, want its holder", shown.Body)
+	for _, claim := range claims {
+		shown := claim.send(w.SeenWaiting, apitest.SightOutsider, claimKeys[claim.name])
+		if refusal := claimRefusalOf(t, claim.name+" once no project is private", shown, "ISSUE_CLAIMED"); !apitest.Replayed(shown) || !strings.Contains(refusal.Error, secretAgent) {
+			t.Errorf("%s again once no project is private: %s, want its holder", claim.name, shown.Body)
+		}
 	}
 	if shown := send(); !apitest.Replayed(shown) || !strings.Contains(shown.Body.String(), secretAgent) {
 		t.Errorf("the same request once no project is private: %s, want the holder of the role", shown.Body)

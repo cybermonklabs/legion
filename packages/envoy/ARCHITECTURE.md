@@ -1442,9 +1442,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   One statement asks this for all agents of an answer, and a caller who sees every row costs none.
   `ReadAgentSight` holds an agent that it was not asked about, or whose question failed, for a hidden one, so a fault withholds a name and never tells one.
   `ShowAgentsByCaller` judges the answer outside the layer of the request keys, so the key store keeps the answer as the write made it and each repeat is judged for the caller of that moment.
+  It holds a JSON refusal back until the handler returns, and judges it whole and once, because a handler, a layer inside it and the key store each write a refusal in their own way.
+  It judges a problem (`apirefusal.V2Problem`) in the same way and makes its `detail` again from `error`, because that member repeats the sentence.
+  Every other answer goes out as the handler writes it: `WriteJSON` and `KeyedAnswer.Deliver` judge the JSON that they send, and a handler that writes attempts past them calls `AnswerShown` or `ListAttemptsShown` itself.
+  `WriteJSON` finds the layer through each writer around it that has `Unwrap`, so a handler or the replay of a recovered write can add a writer of its own.
   An answer under a request key goes out whole in `KeyedAnswer.Deliver`, also one too large to keep, so the layer never judges a part of it.
-  A handler that writes attempts past `WriteJSON` calls `AnswerShown` or `ListAttemptsShown` itself.
-  The layer judges `application/json` alone, so a route that begins to answer with `apirefusal.V2Problem` needs its `detail` judged too, because that member repeats the sentence of `error`.
   A kept comment list has in its key what the caller may be told of its agents (`ReadCommentListBasis`), so an agent that becomes hidden ends the kept lists that name it.
   A delivery's reason goes out where it is a listed text that names no agent, where the whole of it is a known form and the caller may see each agent in it, or where the attempt records an agent whose conversation the caller may read, because an agent's own report belongs to that conversation.
   A reason that names a hidden agent in a known form goes out in none of these cases, and every other reason is withheld, so a new wording is held back until `attempt_names.go` lists it.

@@ -10,10 +10,13 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -293,63 +296,138 @@ func unreadAnswer(err error) []byte {
 	return []byte("null")
 }
 
-// ShowAgentsByCaller answers each JSON answer of next as AnswerShown leaves it.
+// ShowAgentsByCaller answers each JSON answer of next as AnswerShown leaves it. It holds a JSON
+// refusal back until next returns, in whichever way next writes it, so it judges the refusal whole
+// and once.
 func (s *Server) ShowAgentsByCaller(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		next(agentsByCaller{ResponseWriter: w, server: s, request: r}, r)
+		answer := &agentsByCaller{ResponseWriter: w, server: s, request: r}
+		next(answer, r)
+		answer.sendRefusal()
 	}
 }
 
-var _ routing.JSONWriter = agentsByCaller{}
+var _ routing.JSONWriter = (*agentsByCaller)(nil)
 
 type agentsByCaller struct {
 	http.ResponseWriter
 	server  *Server
 	request *http.Request
+	begun   bool
+	status  int
+	refusal *bytes.Buffer
 }
 
-func (w agentsByCaller) WriteJSON(status int, body any) {
-	if viewer, read := ViewerFrom(w.request.Context()); read && access.SeesEveryRow(viewer) {
-		WriteJSON(w.ResponseWriter, status, body)
+func (w *agentsByCaller) seesEveryRow() bool {
+	viewer, read := ViewerFrom(w.request.Context())
+	return read && access.SeesEveryRow(viewer)
+}
+
+func (w *agentsByCaller) WriteHeader(status int) {
+	switch {
+	case w.refusal != nil:
+	case !w.begun && status >= http.StatusBadRequest && refusalMediaType(w.Header()) != "" && !w.seesEveryRow():
+		w.status, w.refusal = status, new(bytes.Buffer)
+	default:
+		w.begun = w.begun || status >= http.StatusOK
+		w.ResponseWriter.WriteHeader(status)
+	}
+}
+
+func refusalMediaType(header http.Header) string {
+	mediaType, _, _ := strings.Cut(header.Get("Content-Type"), ";")
+	if mediaType == "application/json" || mediaType == apirefusal.ProblemContentType {
+		return mediaType
+	}
+	return ""
+}
+
+func (w *agentsByCaller) Write(body []byte) (int, error) {
+	if w.refusal != nil {
+		return w.refusal.Write(body)
+	}
+	w.begun = true
+	return w.ResponseWriter.Write(body)
+}
+
+func (w *agentsByCaller) sendRefusal() {
+	if w.refusal == nil {
 		return
+	}
+	shown := w.server.AnswerShown(w.request, w.status, w.refusal.Bytes())
+	if refusalMediaType(w.Header()) == apirefusal.ProblemContentType {
+		var err error
+		if shown, err = apirefusal.RestatedProblem(shown); err != nil {
+			shown = unreadAnswer(err)
+		}
+	}
+	if len(shown) != w.refusal.Len() && w.Header().Get("Content-Length") != "" {
+		w.Header().Set("Content-Length", strconv.Itoa(len(shown)))
+	}
+	w.ResponseWriter.WriteHeader(w.status)
+	if _, err := w.ResponseWriter.Write(shown); err != nil {
+		slog.Warn("dispatch: write json failed", apirefusal.LogFields(err)...)
+	}
+}
+
+func (w *agentsByCaller) WriteJSON(status int, body any) {
+	if status >= http.StatusBadRequest {
+		WriteJSON(struct{ http.ResponseWriter }{w}, status, body)
+		return
+	}
+	w.begun = true
+	WriteJSON(w.ResponseWriter, status, w.answerShown(status, body))
+}
+
+func (w *agentsByCaller) answerShown(status int, body any) any {
+	if status >= http.StatusBadRequest || w.seesEveryRow() {
+		return body
 	}
 	encoded, err := json.Marshal(body)
 	if err != nil {
-		WriteJSON(w.ResponseWriter, status, body)
-		return
+		return body
 	}
-	WriteJSON(w.ResponseWriter, status, json.RawMessage(w.server.AnswerShown(w.request, status, encoded)))
+	return json.RawMessage(w.server.AnswerShown(w.request, status, encoded))
 }
 
-func (w agentsByCaller) ReadFrom(body io.Reader) (int64, error) {
+func (w *agentsByCaller) ReadFrom(body io.Reader) (int64, error) {
+	if w.refusal != nil {
+		return w.refusal.ReadFrom(body)
+	}
+	w.begun = true
 	if from, ok := w.ResponseWriter.(io.ReaderFrom); ok {
 		return from.ReadFrom(body)
 	}
 	return io.Copy(WriteOnly{w.ResponseWriter}, body)
 }
 
-// FlushError sends what the answer has so far and returns the inner writer's error.
-func (w agentsByCaller) FlushError() error {
+// FlushError sends what the answer has so far and returns the inner writer's error. A refusal
+// stays held back.
+func (w *agentsByCaller) FlushError() error {
+	if w.refusal != nil {
+		return nil
+	}
+	w.begun = true
 	return http.NewResponseController(w.ResponseWriter).Flush()
 }
 
 // Flush is FlushError for a handler that asks its writer for http.Flusher.
-func (w agentsByCaller) Flush() {
+func (w *agentsByCaller) Flush() {
 	_ = w.FlushError()
 }
 
-func agentsShownBy(w http.ResponseWriter) (agentsByCaller, bool) {
+func agentsShownBy(w http.ResponseWriter) *agentsByCaller {
 	for {
 		switch writer := w.(type) {
-		case agentsByCaller:
-			return writer, true
+		case *agentsByCaller:
+			return writer
 		case interface{ Unwrap() http.ResponseWriter }:
 			w = writer.Unwrap()
 		default:
-			return agentsByCaller{}, false
+			return nil
 		}
 	}
 }
 
 // Unwrap is the writer it wraps, for http.ResponseController and the access log's recorder.
-func (w agentsByCaller) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+func (w *agentsByCaller) Unwrap() http.ResponseWriter { return w.ResponseWriter }

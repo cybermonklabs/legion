@@ -625,7 +625,7 @@ func deliverWriteAnswer(w http.ResponseWriter, r *http.Request, status int, head
 		}
 	}
 	w.Header().Del(canonicalWriteValueHeader)
-	if judging, judged := agentsShownBy(w); judged && strings.HasPrefix(w.Header().Get("Content-Type"), "application/json") {
+	if judging := agentsShownBy(w); judging != nil && status < http.StatusBadRequest && strings.HasPrefix(w.Header().Get("Content-Type"), "application/json") {
 		shown := judging.server.AnswerShown(judging.request, status, body)
 		if len(shown) != len(body) {
 			w.Header().Del("Content-Length")

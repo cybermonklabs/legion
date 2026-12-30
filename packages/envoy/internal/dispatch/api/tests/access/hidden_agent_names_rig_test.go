@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -121,7 +122,8 @@ func (l *agentListener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 type agentWorld struct {
 	*testserver.SightFixture
-	listener *agentListener
+	listener     *agentListener
+	problemClaim http.Handler
 }
 
 func newAgentWorld(t *testing.T, whilePublic func(*agentWorld)) *agentWorld {
@@ -135,6 +137,7 @@ func newAgentWorld(t *testing.T, whilePublic func(*agentWorld)) *agentWorld {
 	api.ServerDepsForTest(rig.Served).ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
 		return outbox.SelectWriteDestinations(ctx, envoy, outbox.Deps{Store: rig.Database, RoleClaims: roles, Sessions: roles}, ids)
 	}
+	world.problemClaim = inProblemForm(t, rig, http.MethodPut, "/api/v2/issues/{key}/claim")
 	testserver.SightFixtureOn(t, rig, func(f *testserver.SightFixture) {
 		world.SightFixture = f
 		world.place(t, seenAgent, apitest.SightSeen)
@@ -150,6 +153,32 @@ func newAgentWorld(t *testing.T, whilePublic func(*agentWorld)) *agentWorld {
 		whilePublic(world)
 	})
 	return world
+}
+
+func inProblemForm(t *testing.T, rig *testserver.BrokerTokenRig, method, pattern string) http.Handler {
+	t.Helper()
+	routes := api.ServerRoutesForTest(rig.Served)
+	index := slices.IndexFunc(routes, func(route core.ApiRouteForTest) bool { return route.Method == method && route.Pattern == pattern })
+	if index < 0 {
+		t.Fatalf("the route table holds no %s %s", method, pattern)
+	}
+	route := routes[index]
+	route.RefusalForm = core.RefusalProblem
+	mux := http.NewServeMux()
+	mux.Handle(method+" "+pattern, api.ServerRouteHandlerForTest(rig.Served, route))
+	testcleanup.Add(t, func() {
+		report, failed := testserver.HeldV2Report(testserver.TakeHeldV2RefusalsOf(method, pattern), func() (*testserver.TourContract, error) {
+			rendered, err := api.RenderV2OpenAPIDocumentForTest([]core.ApiRouteForTest{route}, false)
+			if err != nil {
+				return nil, err
+			}
+			return testserver.TourContractOf("https://dispatch.test/a-claim-in-the-problem-form.json", rendered)
+		})
+		if failed {
+			t.Errorf("a refusal of %s %s in the problem form holds to no schema of its document:\n%s", method, pattern, report)
+		}
+	})
+	return mux
 }
 
 func (w *agentWorld) place(t *testing.T, session, project string) {
