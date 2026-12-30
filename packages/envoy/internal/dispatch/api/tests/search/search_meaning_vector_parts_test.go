@@ -797,7 +797,7 @@ func TestAnUnregisteredArmReadsWhereItsStatementPlacesIt(t *testing.T) {
 func TestTheSmallSlicesOfAKindAreReadInFewStatements(t *testing.T) {
 	t.Parallel()
 	arm := vectorPartsProbeArm("probe")
-	served := &api.ServerForTest{}
+	served := &api.ServerForTest{Server: &core.Server{}}
 	bound := int64(core.ServerMeaningGraphKindOfForTest(served.Server, arm).ExactBound)
 	q := core.ServerNewMeaningQueueForTest(served.Server, core.SearchParameters{}, []*core.MeaningVectorArmKindForTest{arm}, nil, time.Now().Add(time.Minute), vectorPartsModel, nil)
 	var read []core.MeaningSliceForTest
