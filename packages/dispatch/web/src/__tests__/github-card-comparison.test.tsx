@@ -1138,8 +1138,9 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
     }
     if (probesStoredRecord) {
       expect(verified?.checks).toBe('success');
-      expect(intermediate?.checks).toBe(name === 'stored-confirmed' ? 'success' : 'failure');
-      expect(end.checks).toBe(intermediate?.checks);
+      if (intermediate === undefined) throw new Error(`Missing post-verification observation for ${name}`);
+      expect(intermediate.checks).toBe(name === 'stored-confirmed' ? 'success' : 'failure');
+      expect(end.checks).toBe(intermediate.checks);
       if (!baseline) {
         const afterStored = listReads().filter((hit) => hit.at >= started + 60_000);
         expect(afterStored[0]).toMatchObject({ at: started + 60_001, source: 'github', cacheControl: 'no-cache' });
