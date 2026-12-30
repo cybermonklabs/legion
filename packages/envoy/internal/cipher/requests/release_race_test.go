@@ -185,6 +185,7 @@ func TestLegacyPodReleaseStopsBeforeTheSecondMint(t *testing.T) {
 	t.Parallel()
 	t.Run("provider requests", testLegacyPodReleaseStopsBeforeANewProviderSend)
 	t.Run("shared mint", testOrdinaryReleaseRetriesWhenItsLegacyScopeMintEnds)
+	t.Run("Google reservation", testLegacyCutoffReleasesTheUnsentGoogleReservation)
 	const (
 		issuer = "https://central.issuer.example"
 		roster = "engineering@example.com"
@@ -531,6 +532,58 @@ func TestAReleaseInFlightLeavesItsPodToTakeItsClaimsHandOver(t *testing.T) {
 			}
 			if got := testwait.Receive(t, "pod B's release to answer", released); got.err != nil || got.values != 1 {
 				t.Fatalf("pod B's release = %d values, %v; want its one value", got.values, got.err)
+			}
+		})
+	}
+}
+
+func testLegacyCutoffReleasesTheUnsentGoogleReservation(t *testing.T) {
+	const name = "AUTO_TOKEN"
+	const account = "fixture@example.com"
+	const grant = "280e5e05-cbec-4a6c-934e-080769b9fae1"
+	for _, route := range []struct {
+		name  string
+		rules proxyrules.Rules
+	}{
+		{name: "direct"},
+		{name: "initial Airlock", rules: bound(rule(name, "example"))},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			ctx := t.Context()
+			m, _, _, _ := newPlaceholderFixture(t, route.rules)
+			set := *m.Policy.Get()
+			secret := set.Secrets[name]
+			secret.GoogleAccount, secret.OneLiveToken = account, true
+			set.Secrets = map[string]policy.Secret{name: secret}
+			bound := set.ProxyRules().Lookup(name) != nil
+			if bound != (len(route.rules.Names) != 0) {
+				t.Fatal("the fixture did not select the requested release path")
+			}
+			reservationPresent := func() bool {
+				t.Helper()
+				var present bool
+				if err := m.Store.Pool.QueryRow(ctx, `select exists(select from google_account_live_tokens where account=$1 and grant_id=$2)`, account, grant).Scan(&present); err != nil {
+					t.Fatalf("read the Google reservation: %v", err)
+				}
+				return present
+			}
+			start := time.Now()
+			hardEnd := start.Add(time.Minute)
+			var reserved bool
+			m.Persons.Persons = &podperson.Persons{Now: func() time.Time {
+				if reservationPresent() {
+					reserved = true
+					return hardEnd
+				}
+				return start
+			}}
+			checked := grantRelease{set: &set, granted: []requestedSecret{{name: name}}}
+			read, err := m.readRelease(ctx, grant, checked, releaseRead{legacyUntil: hardEnd})
+			if !reserved || len(read) != 0 || !errors.Is(err, ErrGrantNotLive) {
+				t.Fatalf("release reserved a Google token = %t, returned %d values and %v; want a reservation followed by cutoff", reserved, len(read), err)
+			}
+			if reservationPresent() {
+				t.Fatal("the legacy cutoff left a Google reservation for a mint that never started")
 			}
 		})
 	}
