@@ -401,8 +401,8 @@ func finishAuxiliary(ctx context.Context, tx pgx.Tx, chain chainState, attempt a
 			state[0].Readable && state[1].Readable && state[0].Empty && state[1].Empty {
 			_, err := tx.Exec(ctx, `update codegraph_chains c set gc_stopped = true
 				from codegraph_sources s where (c.test, c.repository_id) = (s.test, s.repository_id)
-				and c.test = $1 and c.chain_id = $2 and c.retirement_run_id = $3
-				and `+currentRetirementProof, request.Test, request.ChainID, request.RetirementRunID)
+				and c.test = $1 and c.chain_id = $2
+				and `+currentRetirementProof, request.Test, request.ChainID)
 			return err
 		}
 	}
