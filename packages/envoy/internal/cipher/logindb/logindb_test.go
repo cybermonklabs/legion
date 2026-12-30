@@ -157,10 +157,10 @@ func TestAMigrationThatIsCutIsMadeWholeByTheNext(t *testing.T) {
 	databaseURL := storetest.DatabaseURL(t)
 	address, silent, endRelay := silentFrom(t, databaseURL, "create table session_paths")
 	defer endRelay()
-	login, watch := open(t, address), open(t, databaseURL)
-	made := func() (tables int) {
+	login, watch, uncut := open(t, address), open(t, databaseURL), open(t, storetest.DatabaseURL(t))
+	made := func(in *logindb.Database) (tables []string) {
 		t.Helper()
-		require.NoError(t, watch.Pool.QueryRow(t.Context(), `select count(*) from pg_tables where schemaname = 'public'`).Scan(&tables))
+		require.NoError(t, in.Pool.QueryRow(t.Context(), `select array_agg(tablename::text order by tablename) from pg_tables where schemaname = 'public'`).Scan(&tables))
 		return tables
 	}
 
@@ -171,10 +171,11 @@ func TestAMigrationThatIsCutIsMadeWholeByTheNext(t *testing.T) {
 	testwait.Receive(t, "the migration's connection to go silent", silent)
 	cut()
 	require.ErrorIs(t, testwait.Receive(t, "the migration to end with its time", ended), context.Canceled)
-	require.Zero(t, made(), "tables that the cut migration left")
+	require.Empty(t, made(watch), "tables that the cut migration left")
 
 	require.NoError(t, login.Migrate(testwait.Context(t)))
-	require.Equal(t, 10, made())
+	require.NoError(t, uncut.Migrate(t.Context()))
+	require.Equal(t, made(uncut), made(watch))
 	requireDue(t, login, false, "after the migration that was made whole")
 	_, err := login.LabelKey(t.Context())
 	require.NoError(t, err)

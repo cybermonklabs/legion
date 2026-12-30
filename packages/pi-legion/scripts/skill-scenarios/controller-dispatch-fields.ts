@@ -147,7 +147,14 @@ const SCOPED_BODY = [
     match: routes([["PUT", "/api/v2/issues/{key}/runs/{run}/launches/{number}"]]),
     fields: exclusions(
       ["agent_key role_type", "agent and role selectors"],
-      ["repository revision", "references to code, deployments or attachments"]
+      ["repository revision", "references to code, deployments or attachments"],
+      ["task_text.plan_id", "the ID of the plan the task text was written from"],
+      [
+        "task_text.review_base task_text.review_comparison.base task_text.review_comparison.head task_text.review_comparison.merge_base task_text.review_comparison.previous task_text.review_comparison.repository",
+        "references to code, deployments or attachments",
+      ],
+      ["task_text.review_comparison.previous_receipt", "the earlier report receipt's UUID"],
+      ["task_text.review_comparison.state", "state or routing tags"]
     ),
   },
   {
@@ -474,6 +481,14 @@ const SCOPED_BODY = [
     fields: exclusions(["issues.[]", "issue keys of a read-only rank request"]),
   },
   {
+    match: routes([["POST", "/api/v2/me/capability-checks"]]),
+    fields: exclusions(["command", "the command a read-only capability check judges"]),
+    maps: exclusions([
+      "targets policy",
+      "the targets and arguments of the call a read-only capability check judges; it stores and shows nothing",
+    ]),
+  },
+  {
     match: routes([
       ["PUT", "/api/v1/settings/new-issue"],
       ["PUT", "/api/v2/settings/new-issue"],
@@ -710,8 +725,9 @@ export function dispatchTextExclusion(
     }
   }
   const mapValue = field.replace(/\.[^.]+$/, ".*");
-  for (const { match, fields } of SCOPED_BODY) {
-    const reason = fields.get(field) ?? fields.get(mapValue);
+  for (const { match, fields, maps } of SCOPED_BODY) {
+    const reason =
+      fields.get(field) ?? fields.get(mapValue) ?? maps?.get(field.split(".", 1)[0] ?? field);
     if (reason !== undefined && match(method, segments) !== undefined) return reason;
   }
 }
