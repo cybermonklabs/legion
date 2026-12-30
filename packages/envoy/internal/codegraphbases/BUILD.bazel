@@ -24,6 +24,7 @@ go_library(
         "client.go",
         "consumer.go",
         "download.go",
+        "engine_settings.go",
         "fixture.go",
         "gate.go",
         "install_notesthooks.go",  # keep

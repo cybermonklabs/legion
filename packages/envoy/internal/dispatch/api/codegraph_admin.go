@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/codegraphbases"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/codegraphsched"
@@ -280,17 +281,20 @@ func (identity codegraphEngineIdentity) verifySettings(settings map[string]strin
 		if strings.ContainsRune(value, 0) {
 			return errors.New("settings must contain no NUL bytes")
 		}
+		if err := codegraphbases.CheckEngineSetting(setting); err != nil {
+			return err
+		}
 		var target *uint64
 		switch setting {
-		case "CODEGRAPH_AMBIGUOUS_NAME_CEILING":
+		case codegraphbases.AmbiguousNameCeilingSetting:
 			target = &ambiguousNameCeiling
-		case "CODEGRAPH_PARSE_TIMEOUT_MS":
+		case codegraphbases.ParseTimeoutSetting:
 			target = &parseTimeoutMS
-		case "CODEGRAPH_VALUE_REFS":
+		case codegraphbases.ValueReferencesSetting:
 			valueReferences = value != "0"
 			continue
 		default:
-			return fmt.Errorf("unrecognized engine setting %q", setting)
+			return fmt.Errorf("engine setting %q has no engine JSON field to check", setting)
 		}
 		if value != "" {
 			parsed, err := strconv.ParseUint(strings.TrimSpace(value), 10, 53)

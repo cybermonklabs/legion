@@ -10,25 +10,20 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/codegraphbases"
 )
 
 func TestAdminRegistersOnlySupportedEngineSettings(t *testing.T) {
-	for _, row := range []struct {
-		name, value string
-		refused     bool
-	}{
-		{name: "CODEGRAPH_PARSE_TIMEOUT_MS", value: "20000"},
-		{name: "CODEGRAPH_VALUE_REFS", value: "0"},
-		{name: "CODEGRAPH_AMBIGUOUS_NAME_CEILING", value: "600"},
-		{name: "CODEGRAPH_UNKNOWN_SETTING", value: "1", refused: true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
+	const unknown = "CODEGRAPH_UNKNOWN_SETTING"
+	for _, name := range append(codegraphbases.EngineSettings(), unknown) {
+		t.Run(name, func(t *testing.T) {
 			f := setup(t)
 			registration := engine(engineA, true)
-			registration.Settings = map[string]string{row.name: row.value}
+			registration.Settings = map[string]string{name: "1"}
 			err := f.admin.AddEngine(f.ctx, registration)
-			if row.refused {
-				if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), row.name) {
+			if name == unknown {
+				if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), name) {
 					t.Fatalf("unsupported engine setting returned %v", err)
 				}
 				engines, err := f.admin.ListEngines(f.ctx, true)

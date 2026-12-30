@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/codegraphbases"
 )
 
 type Admin struct {
@@ -336,10 +338,8 @@ func (a *Admin) AddEngine(ctx context.Context, engine Engine) error {
 		return fmt.Errorf("%w: expected engine hash, release, archive digest and JSON object", ErrInvalid)
 	}
 	for name := range engine.Settings {
-		switch name {
-		case "CODEGRAPH_AMBIGUOUS_NAME_CEILING", "CODEGRAPH_PARSE_TIMEOUT_MS", "CODEGRAPH_VALUE_REFS":
-		default:
-			return fmt.Errorf("%w: unsupported engine setting %q", ErrInvalid, name)
+		if err := codegraphbases.CheckEngineSetting(name); err != nil {
+			return fmt.Errorf("%w: %w", ErrInvalid, err)
 		}
 	}
 	if engine.Settings == nil {

@@ -12,8 +12,11 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/codegraphbases"
+	"github.com/sjawhar/envoy/internal/codegraphbases/builder"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -125,6 +128,80 @@ func TestCodegraphEnrollmentRefusesSettingsOutsideQualifiedEngineHash(t *testing
 	stored, err := codegraphsched.ReadEngineRegistration(t.Context(), database.Pool, engine.Hash, true)
 	if err != nil || !reflect.DeepEqual(stored.Settings, engine.Settings) {
 		t.Fatalf("verified engine settings = %+v, %v; want %v", stored, err, engine.Settings)
+	}
+}
+
+func TestCodegraphEngineSettingGatesAgree(t *testing.T) {
+	t.Parallel()
+	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+		Admins: []string{"alice"}, CodegraphOwnerProject: "CGB", GithubTestOptions: codegraphFixtureGitHub(t),
+	})
+	apitest.CreateTestProject(t, handler, "CGB")
+	var releaseReads atomic.Int64
+	release := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		releaseReads.Add(1)
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(release.Close)
+	const unknown = "CODEGRAPH_UNKNOWN_SETTING"
+	names := codegraphbases.EngineSettings()
+	if len(names) == 0 {
+		t.Fatal("the shared gate names no engine setting")
+	}
+	for i, name := range append(names, unknown) {
+		t.Run(name, func(t *testing.T) {
+			engine := codegraphTestEngine(true)
+			engine.Engine = json.RawMessage(strings.Replace(string(engine.Engine), `"search":1,`, fmt.Sprintf(`"search":%d,`, i+1), 1))
+			engine.Hash = fmt.Sprintf("%x", sha256.Sum256(engine.Engine))
+			engine.Settings = map[string]string{name: ""}
+
+			tx, err := database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			adminErr := codegraphsched.NewAdminTx(tx, nil).AddEngine(t.Context(), codegraphsched.Engine{
+				Hash: engine.Hash, Release: engine.Release, ArchiveSHA256: engine.ArchiveSHA256,
+				JSON: engine.Engine, Settings: engine.Settings, Test: true,
+			})
+			if err := tx.Rollback(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+
+			readsBefore := releaseReads.Load()
+			_, builderErr := builder.PrepareEngine(t.Context(), builder.EngineInputs{
+				ReleaseBaseURL: release.URL, Release: engine.Release, ArchiveSHA256: engine.ArchiveSHA256,
+				EngineHash: engine.Hash, WorkDir: t.TempDir(), Settings: engine.Settings,
+			})
+			builderAccepted := releaseReads.Load() > readsBefore
+
+			reply := apitest.DispatchRequest(t, handler, "POST", "/api/v2/codegraph-engines", engine, "alice")
+
+			want := name != unknown
+			answers := []struct {
+				gate     string
+				accepted bool
+				refusal  string
+			}{
+				{"Admin.AddEngine", adminErr == nil, fmt.Sprint(adminErr)},
+				{"builder.PrepareEngine", builderAccepted, fmt.Sprint(builderErr)},
+				{"the engine route (verifySettings, then Admin.AddEngine)", reply.Code == http.StatusNoContent, reply.Body.String()},
+			}
+			for _, answer := range answers {
+				if answer.accepted != want {
+					t.Errorf("%s accepted %s: %t, want %t (%s)", answer.gate, name, answer.accepted, want, answer.refusal)
+				}
+				if !want && !strings.Contains(answer.refusal, name) {
+					t.Errorf("%s refused %s without naming it: %s", answer.gate, name, answer.refusal)
+				}
+			}
+			if !want {
+				return
+			}
+			stored, err := codegraphsched.ReadEngineRegistration(t.Context(), database.Pool, engine.Hash, true)
+			if err != nil || !reflect.DeepEqual(stored.Settings, engine.Settings) {
+				t.Fatalf("registered engine settings = %+v, %v; want %v", stored, err, engine.Settings)
+			}
+		})
 	}
 }
 

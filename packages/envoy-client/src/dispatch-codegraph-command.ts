@@ -27,7 +27,6 @@ interface OperatorAction {
 const flag = { type: "string" } as const;
 const switchFlag = { type: "boolean" } as const;
 const FAULTS = ["invariant", "hold-publish", "hold-publish-until", "fail-upload"];
-const ENGINE_SETTINGS = ["CODEGRAPH_PARSE_TIMEOUT_MS", "CODEGRAPH_VALUE_REFS"];
 const PROBE_WAIT_MS = (2_700 + 300) * 1_000;
 const PROBE_POLL_MS = 2_000;
 
@@ -50,18 +49,15 @@ function repository(values: FlagValues, positional?: string): string {
 }
 
 function settingsOf(value: FlagValues[string]): Record<string, string> {
-  const settings: Record<string, string> = {};
+  const settings = new Map<string, string>();
   for (const assignment of Array.isArray(value) ? value : []) {
-    if (typeof assignment !== "string") throw new Error("use --setting NAME=VALUE");
-    const separator = assignment.indexOf("=");
+    const separator = typeof assignment === "string" ? assignment.indexOf("=") : -1;
+    if (typeof assignment !== "string" || separator <= 0) throw new Error("use --setting NAME=VALUE");
     const name = assignment.slice(0, separator);
-    if (separator < 0 || !ENGINE_SETTINGS.includes(name)) {
-      throw new Error(`--setting must name ${ENGINE_SETTINGS.join(" or ")}`);
-    }
-    if (Object.hasOwn(settings, name)) throw new Error(`--setting repeats ${name}`);
-    settings[name] = assignment.slice(separator + 1);
+    if (settings.has(name)) throw new Error(`--setting repeats ${name}`);
+    settings.set(name, assignment.slice(separator + 1));
   }
-  return settings;
+  return Object.fromEntries(settings);
 }
 
 function engineChange(route: string, action: string): OperatorAction {
