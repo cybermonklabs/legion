@@ -13,7 +13,7 @@ fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 
 rig() {
   export LOADTEST_ROOT=$work/$1 LOADTEST_GOMAXPROCS=2 LOADTEST_PG_BINDIR=$work/$1/pgbin
-  unset LOADTEST_DISPATCH_ENV LOADTEST_PG_DIRECT LOADTEST_ENVOY_RTT LOADTEST_SERVER_CPUS LOADTEST_DIE_FILE
+  unset LOADTEST_DISPATCH_ENV LOADTEST_PG_DIRECT LOADTEST_ENVOY_RTT LOADTEST_SERVER_CPUS LOADTEST_DIE_FILE LOADTEST_DISPATCH_COMMIT LOADTEST_BOUNDARY_STATE
   # shellcheck source=loadtest/stack.sh
   source "$here/stack.sh"
   mkdir -p -- "$BIN" "$LOGS" "$PGBIN" "$ROOT/tmp"
@@ -669,6 +669,53 @@ case_replay_manifest_reuse() (
   expect_trace $'download\nseed-download\nrestore'
 )
 
+case_boundary_helper() (
+  rig boundary-helper
+  local tree=$ROOT/tree helper=$BIN/boundary-state build=succeeds
+  mkdir -p -- "$tree/cmd/dispatch" "$tree/internal/dispatch/embedqueue"
+  printf '\tif err := d.Store.Pool.QueryRow(ctx); err != nil {\n' >"$tree/internal/dispatch/embedqueue/report.go"
+  printf '\ttx, err := database.Pool.BeginTx(ctx)\n' >"$tree/internal/dispatch/embedqueue/coverage.go"
+  go() {
+    case $1 in
+      build)
+        printf 'build\n' >>"$trace"
+        if [ "$build" = fails ]; then
+          printf 'main.go:1:1: undefined: versions.Left\n' >&2
+          return 1
+        fi
+        [ -f "$4/main.go" ] || return 1
+        printf 'helper\n' >"$3"
+        ;;
+      version) printf '%s: go1.27.3\n' "$2" ;;
+      *) fail "unexpected go: $*" ;;
+    esac
+  }
+
+  LOADTEST_BOUNDARY_STATE=1 build_boundary_helper measured "$tree"
+  jq -e --arg sha "$(sha256_of "$helper")" \
+    '.dispatch_commit == "measured" and .binary_sha256 == $sha and .error == null and (.coverage_report_pools | length) == 2' \
+    "$helper.json" >/dev/null || fail "the record does not name the helper that was built: $(<"$helper.json")"
+  [ ! -e "$tree/cmd/zz-loadtest-boundary" ] || fail 'the build left the helper in the measured tree'
+
+  build=fails
+  LOADTEST_BOUNDARY_STATE=1 build_boundary_helper measured "$tree"
+  [ ! -e "$helper" ] || fail 'a build that failed left the earlier helper'
+  jq -e '.binary_sha256 == null and (.error | contains("undefined: versions.Left"))' "$helper.json" >/dev/null ||
+    fail "the record does not hold the build's error: $(<"$helper.json")"
+
+  : >"$trace"
+  printf 'earlier\n' >"$helper"
+  build_boundary_helper '' ''
+  if [ -e "$helper" ] || [ -e "$helper.json" ]; then fail 'a setup without the switch kept an earlier helper'; fi
+  expect_trace ''
+
+  if (LOADTEST_BOUNDARY_STATE=1 cmd_setup) 2>"$ROOT/notes"; then fail 'setup took the switch with no commit to build the helper from'; fi
+  grep -qF LOADTEST_DISPATCH_COMMIT "$ROOT/notes" || fail "the refusal does not name LOADTEST_DISPATCH_COMMIT: $(<"$ROOT/notes")"
+  if (LOADTEST_BOUNDARY_STATE=yes cmd_setup) 2>"$ROOT/notes"; then fail 'setup took a switch that is neither empty nor 1'; fi
+  grep -qF "LOADTEST_BOUNDARY_STATE='yes'" "$ROOT/notes" || fail "the refusal does not name the value: $(<"$ROOT/notes")"
+  expect_trace ''
+)
+
 run_case() {
   local name=$1 output=$work/output status
   shift
@@ -688,10 +735,10 @@ run_case() {
 
 failed=0
 case ${1:-all} in
-  all | migrate-step | historical | record-without-key | no-metadata | migrate-fails | readyz-timeout | record-readers | replay-reuse | seed-reuse | start-dispatch | seed-record | replay-manifest-reuse) ;;
+  all | migrate-step | historical | record-without-key | no-metadata | migrate-fails | readyz-timeout | record-readers | replay-reuse | seed-reuse | start-dispatch | seed-record | replay-manifest-reuse | boundary-helper) ;;
   *) fail "unknown case: $1" ;;
 esac
-for name in migrate-step historical record-without-key no-metadata migrate-fails readyz-timeout record-readers replay-reuse seed-reuse start-dispatch seed-record replay-manifest-reuse; do
+for name in migrate-step historical record-without-key no-metadata migrate-fails readyz-timeout record-readers replay-reuse seed-reuse start-dispatch seed-record replay-manifest-reuse boundary-helper; do
   [[ ${1:-all} == all || $1 == "$name" ]] || continue
   case $name in
     no-metadata)

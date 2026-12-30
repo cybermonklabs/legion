@@ -77,6 +77,7 @@ type runConfig struct {
 	rngSeed                          uint64
 	natsConns                        int
 	heapSamples                      bool
+	boundaryState                    bool
 	buildCommit                      string
 	buildDirty                       bool
 	serverCPUs, generatorCPUs        string
@@ -133,6 +134,7 @@ func runLoad(args []string) error {
 	rngSeed := fs.Uint64("rng-seed", 1, "seed of the event and request schedules")
 	natsConns := fs.Int("nats-conns", 50, "NATS connections the sessions share")
 	heapSamples := fs.Bool("heap-samples", false, "read Dispatch's heap profile (/debug/pprof/heap) every 15 s inside the window; off by default, since Dispatch writes the profile itself and the write is charged to the CPU this harness measures")
+	boundaryState := fs.Bool("boundary-state", false, "read the search indexes' segments and the version pass's remaining rows at the window's start and end with the helper that stack.sh setup builds under LOADTEST_BOUNDARY_STATE=1, and record them in summary.json as boundary_state; off by default, since the reads add database load inside the window")
 	out := fs.String("out", "", "output directory (required)")
 	name := fs.String("name", "", "step name (default: the -out directory's name)")
 	seedPath := fs.String("seed", "", "seed.json path (default $LOADTEST_ROOT/seed.json)")
@@ -437,7 +439,7 @@ func runLoad(args []string) error {
 		human: *human, live: *live, liveResume: *liveResume, liveStale: *liveStale,
 		restartAt: *restartAt, stackSh: stackSh, mentionFrac: *mentionFrac, mentions: *mentions,
 		rngSeed: *rngSeed, natsConns: *natsConns, schedule: sched, recoveryRefP99: refP99,
-		heapSamples: *heapSamples, unitStarts: *unitStarts, unitLife: *unitLife,
+		heapSamples: *heapSamples, boundaryState: *boundaryState, unitStarts: *unitStarts, unitLife: *unitLife,
 		loopListeners: loopEndpoints, driverTopics: *driverTopics, receiptDeadline: *receiptDeadline,
 		buildCommit: *buildCommit, buildDirty: *buildDirty, boxBusyBefore: *boxBusyBefore, busyGate: gate,
 		serverCPUs: serverCPUs, serverCPUCount: serverCPUCount, generatorCPUs: os.Getenv("LOADTEST_GENERATOR_CPUS"),
@@ -649,6 +651,7 @@ type summary struct {
 	CommentMentions *mentionSummary      `json:"comment_mentions"`
 	Editors         *editorsSummary      `json:"editors"`
 	Rooms           *roomsSummary        `json:"rooms"`
+	BoundaryState   *boundaryState       `json:"boundary_state,omitempty"`
 	StackExits      []stackExit          `json:"stack_exits,omitempty"`
 	Pacing          *pacingSummary       `json:"pacing"`
 	SetAside        *setAsideSummary     `json:"set_aside,omitempty"`
@@ -765,6 +768,12 @@ func execute(cfg runConfig, sf seedFile) error {
 	}
 	logSamplerStart(lg, cfg.ep)
 	st := newStep(cfg, sf, lg, nonce)
+	if cfg.boundaryState {
+		st.boundary = newBoundaryProbe(loadtestRoot(), cfg.ep.pg, cfg.ep.pids["dispatch"])
+		if why := st.boundary.helper.Error; why != "" {
+			lg.Printf("boundary state: unknown at both ends of the window: %s", why)
+		}
+	}
 	for _, p := range st.pops {
 		lg.Printf("population %s: seed %s, %g events/s with mix %s, %g requests/s over %s, streams %d and %d",
 			p.name, p.seedPath, p.events, p.mix.Name, p.requests, p.routes.Source, p.eventStream, p.requestStream)
@@ -899,6 +908,7 @@ type step struct {
 	consumers               streamConsumers
 	restart                 *restarter
 	replay                  *replayRun
+	boundary                *boundaryProbe
 }
 
 const (
@@ -1327,6 +1337,9 @@ func (st *step) startProbes(ctx context.Context, pulls *pullSpy) *probes {
 		p.throttleEnd = readCPUThrottle(cgroupCPURoot)
 		p.roomsEnd = readWindow(ctx, st.cfg.ep)
 	})
+	if st.boundary != nil {
+		st.boundary.watch(ctx, &p.wg, st.winStart, st.winEnd)
+	}
 	if st.cfg.editors.editors > 0 {
 		p.rs = &roomSampler{}
 		p.wg.Go(func() { p.rs.loop(ctx, pg, st.winStart, st.winEnd, st.lg) })
@@ -1489,6 +1502,9 @@ func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar,
 		}
 	}
 	sum.Metrics = summarizeMetrics(ss, sum.Requests.Answered+sum.Events.Answered)
+	if st.boundary != nil {
+		sum.BoundaryState = st.boundary.summary(filepath.Join(cfg.out, "dispatch.log"), st.winStart, st.winEnd, sum.Metrics.LogDropped)
+	}
 	if len(cfg.schedule) >= 2 {
 		sum.Recovery = computeRecovery(cfg.schedule, st.winStart, st.winEnd, reqs, ws, commits, cfg.recoveryRefP99)
 	}
@@ -1819,6 +1835,17 @@ func collectMeta(ctx context.Context, cfg runConfig, lg *log.Logger) metaFile {
 }
 
 func readDispatchGOMAXPROCS(pid int) (value, why string) {
+	environ, why := readDispatchEnviron(pid)
+	if why != "" {
+		return "", why
+	}
+	if v, ok := environValue(environ, "GOMAXPROCS"); ok {
+		return v, ""
+	}
+	return "unset", ""
+}
+
+func readDispatchEnviron(pid int) (environ, why string) {
 	if pid <= 0 {
 		return "", "no Dispatch pid (a foreign Dispatch, -allow-foreign), so its environment cannot be read"
 	}
@@ -1826,12 +1853,16 @@ func readDispatchGOMAXPROCS(pid int) (value, why string) {
 	if err != nil {
 		return "", fmt.Sprintf("read Dispatch's environment: %v", err)
 	}
-	for kv := range strings.SplitSeq(string(b), "\x00") {
-		if v, ok := strings.CutPrefix(kv, "GOMAXPROCS="); ok {
-			return v, ""
+	return string(b), ""
+}
+
+func environValue(environ, name string) (string, bool) {
+	for kv := range strings.SplitSeq(environ, "\x00") {
+		if v, ok := strings.CutPrefix(kv, name+"="); ok {
+			return v, true
 		}
 	}
-	return "unset", ""
+	return "", false
 }
 
 func (m metaFile) gomaxprocsText() string {

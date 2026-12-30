@@ -12,6 +12,8 @@
 #                           LOADTEST_DISPATCH_COMMIT=<rev>, from that commit of LOADTEST_SRC (a rev
 #                           that names no commit is refused before any build; the commit wins over
 #                           the checkout).
+#                           LOADTEST_BOUNDARY_STATE=1, which needs LOADTEST_DISPATCH_COMMIT, adds
+#                           bin/boundary-state (README.md, "The window's boundaries").
 #   stack.sh start          start Postgres, the proxy, NATS and the listener (one already running is
 #                           kept); refuses a port another process holds, naming it when this PID
 #                           namespace can see it.
@@ -137,6 +139,7 @@
 # LOADTEST_PG_DIRECT=1 starts Dispatch on Postgres without the proxy;
 # LOADTEST_ENVOY_RTT=<duration> starts Dispatch with ENVOY_URL through a latency proxy
 # (envoy_proxy) in front of the listener;
+# LOADTEST_BOUNDARY_STATE (setup, above);
 # LOADTEST_DISPATCH_COMMIT (setup, above); LOADTEST_GOMAXPROCS, Dispatch's GOMAXPROCS (default: the
 # number of CPUs in LOADTEST_SERVER_CPUS when it is set, else nproc; common.sh gomaxprocs);
 # LOADTEST_REPLAY_ISSUE, the issue the replay's parts are file artifacts of (replay-get, above);
@@ -185,6 +188,7 @@ POSTGRES_BINARY=$(
 SEED_META=$ROOT/seed.meta.json
 STACK_HOME=$ROOT/home
 PPROF_OVERLAY=$here/zz_loadtest_pprof.go.txt
+BOUNDARY_HELPER=$here/zz_loadtest_boundary.go.txt
 DISPATCH_BINARIES=("$BIN/envoy-dispatch" "$BIN/dispatch-seed" "$BIN/dispatch-seed-stock")
 PROCESSES=(dispatch envoy_proxy listener issuer nats proxy postgres)
 ISSUER_TOKEN_FILE=$RUN/dispatch-listener-token
@@ -874,6 +878,35 @@ build_dispatch_at() {
     "$patch_name" "$patch_sha" "$overlay"
 }
 
+build_boundary_helper() {
+  local commit=$1 tree=$2 out=$BIN/boundary-state log=$ROOT/tmp/boundary-state.build
+  rm -f -- "$out" "$out.json"
+  [ "${LOADTEST_BOUNDARY_STATE:-}" = 1 ] || return 0
+  local dir=$tree/cmd/zz-loadtest-boundary binary_sha="" go_version="" error="" pools
+  mkdir -p -- "$dir"
+  cp -f -- "$BOUNDARY_HELPER" "$dir/main.go"
+  note "building $out from $commit"
+  if (cd -- "$tree" && GOWORK=off GOTOOLCHAIN=local go build -o "$out" ./cmd/zz-loadtest-boundary) >"$log" 2>&1; then
+    binary_sha=$(sha256_of "$out")
+    go_version=$(go version "$out" | awk '{ print $NF }')
+  else
+    error="the boundary helper does not build at $commit: $(head -c 2000 -- "$log")"
+    note "$error"
+  fi
+  rm -f -- "$dir/main.go"
+  rmdir -- "$dir"
+  pools=$(cd -- "$tree" && {
+    grep -HnE 'Pool\.|Leases' internal/dispatch/embedqueue/report.go
+    grep -HnE 'Pool\.BeginTx' internal/dispatch/embedqueue/coverage.go
+  } 2>/dev/null) || true
+  jq -n --arg commit "$commit" --arg source_sha "$(sha256_of "$BOUNDARY_HELPER")" --arg binary_sha "$binary_sha" \
+    --arg go "$go_version" --arg pools "$pools" --arg error "$error" \
+    'def orNull: if . == "" then null else . end;
+     {dispatch_commit: $commit, source_sha256: $source_sha, binary_sha256: ($binary_sha | orNull), go_version: ($go | orNull),
+      coverage_report_pools: ($pools | orNull | if . then split("\n") | map(gsub("\\s+"; " ")) else . end),
+      error: ($error | orNull)}' >"$out.json"
+}
+
 check_pg_bindir() {
   local tool share lib ext
   for tool in postgres initdb pg_config psql pg_dump pg_restore; do
@@ -895,6 +928,14 @@ check_pg_bindir() {
 
 cmd_setup() {
   local commit=""
+  case ${LOADTEST_BOUNDARY_STATE:-} in
+    "") ;;
+    1)
+      [ -n "${LOADTEST_DISPATCH_COMMIT:-}" ] ||
+        die "LOADTEST_BOUNDARY_STATE=1 needs LOADTEST_DISPATCH_COMMIT: the boundary helper is built from the measured commit's own source"
+      ;;
+    *) die "LOADTEST_BOUNDARY_STATE='$LOADTEST_BOUNDARY_STATE' is neither empty nor 1" ;;
+  esac
   if [ -n "${LOADTEST_DISPATCH_COMMIT:-}" ]; then
     commit=$(resolve_commit "$LOADTEST_DISPATCH_COMMIT") || exit 1
   fi
@@ -915,6 +956,7 @@ cmd_setup() {
     note "building envoy-dispatch from $DISPATCH_SRC/packages/envoy into $BIN"
     (cd -- "$DISPATCH_SRC/packages/envoy" && go build -o "$BIN/envoy-dispatch" ./cmd/dispatch)
   fi
+  build_boundary_helper "$commit" "${BUILT_TREE:-}"
   note "building envoy-listener, dev-oidc-issuer, fixturebuckets and loadgen from $ENVOY_SRC into $BIN"
   (cd -- "$ENVOY_SRC" &&
     go build -o "$BIN/envoy-listener" ./cmd/listener &&

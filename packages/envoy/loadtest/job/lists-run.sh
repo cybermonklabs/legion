@@ -89,6 +89,8 @@ if ! [[ $boot_seconds =~ ^[1-9][0-9]{0,4}$ ]] || ((boot_seconds > 86400)); then
   fail "LISTS_CORPUS_BOOT_SECONDS='$boot_seconds' is not a whole number of seconds from 1 to 86400"
 fi
 export LOADTEST_CORPUS_BOOT_SECONDS=$boot_seconds
+boundary_state=${LISTS_BOUNDARY_STATE:-}
+[[ -z $boundary_state || $boundary_state == 1 ]] || fail "LISTS_BOUNDARY_STATE='$boundary_state' is neither empty nor 1"
 repo=${LISTS_REPO:-https://github.com/cybermonklabs/legion.git}
 work=${LISTS_WORK:-/scratch}
 bucket=$LISTS_BUCKET/$LISTS_RUN
@@ -120,6 +122,7 @@ note "run $LISTS_RUN: harness $LISTS_HARNESS_COMMIT, Dispatch $LOADTEST_DISPATCH
 printf 'run=%s\nharness_commit=%s\ndispatch_commit=%s\ncpus=%s\nsessions=%s\npad=%s\nevents=%s\nwarmup=%s\nduration=%s\ncorpus_dump_in=%s\ncorpus_dump_out=%s\nstarted=%s\n' \
   "$LISTS_RUN" "$LISTS_HARNESS_COMMIT" "$LOADTEST_DISPATCH_COMMIT" "$LISTS_CPUS" "$sessions" "$pad" "$events" "$warmup" "$duration" \
   "$dump_in" "$dump_out" "$(date -u +%FT%TZ)" >"$out/run.txt"
+[ -z "$boundary_state" ] || printf 'boundary_state=%s\n' "$boundary_state" >>"$out/run.txt"
 upload "$out/run.txt"
 
 src=$work/src
@@ -136,7 +139,8 @@ fi
 
 export LOADTEST_ROOT=$work/root LOADTEST_SRC=$src LOADTEST_DISPATCH_COMMIT
 export LOADTEST_PG_BINDIR=/usr/lib/postgresql/18/bin LOADTEST_GOMAXPROCS=$LISTS_CPUS
-unset LOADTEST_SERVER_CPUS LOADTEST_GENERATOR_CPUS LOADTEST_DISPATCH_ENV LOADTEST_ENVOY_RTT
+unset LOADTEST_SERVER_CPUS LOADTEST_GENERATOR_CPUS LOADTEST_DISPATCH_ENV LOADTEST_ENVOY_RTT LOADTEST_BOUNDARY_STATE
+[ -z "$boundary_state" ] || export LOADTEST_BOUNDARY_STATE=$boundary_state
 
 logged setup "$lt/stack.sh" setup || fail "stack.sh setup failed (setup.log)"
 pg=$(jq -r '.postgres_version // ""' "$LOADTEST_ROOT/stack.json")

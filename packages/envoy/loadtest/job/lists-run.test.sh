@@ -144,15 +144,22 @@ export TEST_TOOL_FUNCTIONS=$work/tools.sh TEST_RUNNER=$here/lists-run.sh TEST_FI
 declare -f git gcloud curl jq tar /usr/lib/postgresql/18/bin/psql /usr/lib/postgresql/18/bin/pg_test_fsync >"$TEST_TOOL_FUNCTIONS"
 
 case_run() (
-  local name=$1 verdict=$2 failure=$3 gate=$4 want=$5 status=0
+  local name=$1 verdict=$2 failure=$3 gate=$4 want=$5 boundary=${6:-} status=0
   export LISTS_WORK=$work/$name TEST_UPLOADS=$work/$name/uploads TEST_INNER_VERDICT=$verdict TEST_COLLECTION_FAILURE=$failure
   export LISTS_HARNESS_COMMIT=1111111111111111111111111111111111111111 LOADTEST_DISPATCH_COMMIT=2222222222222222222222222222222222222222
   export LISTS_RUN=fixture LISTS_CPUS=2 LISTS_BUCKET=gs://example-build/out
-  unset LISTS_CORPUS_DUMP_IN LISTS_CORPUS_DUMP_OUT LOADTEST_MAX_BUSY_BEFORE
+  unset LISTS_CORPUS_DUMP_IN LISTS_CORPUS_DUMP_OUT LISTS_BOUNDARY_STATE LOADTEST_MAX_BUSY_BEFORE
   [ -z "$gate" ] || export LOADTEST_MAX_BUSY_BEFORE=$gate
+  [ -z "$boundary" ] || export LISTS_BOUNDARY_STATE=$boundary
   mkdir -p -- "$LISTS_WORK"
   bash -c 'source "$TEST_TOOL_FUNCTIONS"; source "$TEST_RUNNER"' >"$LISTS_WORK/runner.log" 2>&1 || status=$?
   [ "$status" = "$want" ] || { cat "$LISTS_WORK/runner.log" >&2; fail "$name exited $status, want $want"; }
+  if [ "$name" = refused-boundary ]; then
+    grep -qF "LISTS_BOUNDARY_STATE='$boundary'" "$LISTS_WORK/runner.log" || fail 'the refusal did not name the switch and its value'
+    [ ! -e "$LISTS_WORK/root" ] || fail 'the run set up a stack before it refused the switch'
+    printf 'PASS: %s (final %s)\n' "$name" "$status"
+    exit 0
+  fi
   [ "$(<"$LISTS_WORK/quiet-gate")" = "${gate:-0.10}" ] || fail "$name did not preserve the normal or explicit quiet gate"
   if [ "$name" = default-quiet-gate ]; then
     grep -q 'box stayed busier' "$LISTS_WORK/runner.log" || fail 'the normal quiet gate did not refuse the busy node'
@@ -187,7 +194,7 @@ case_run() (
   printf 'PASS: %s (inner %s, final %s)\n' "$name" "$verdict" "$status"
 )
 
-parts=(quiet archive verdict input stop tar upload)
+parts=(quiet archive verdict input stop tar upload boundary)
 if [ "${1:-}" = --parts ]; then
   printf '%s\n' "${parts[@]}"
   exit 0
@@ -203,6 +210,7 @@ for part in "${selected[@]}"; do
     stop) case_run failed-stop 0 stop 0.12 4 ;;
     tar) case_run failed-tar 3 archive 0.12 4 ;;
     upload) case_run failed-upload 3 upload 0.12 4 ;;
-    *) fail 'choose quiet, archive, verdict, input, stop, tar or upload' ;;
+    boundary) case_run refused-boundary 0 '' 0.12 4 yes ;;
+    *) fail 'choose quiet, archive, verdict, input, stop, tar, upload or boundary' ;;
   esac
 done

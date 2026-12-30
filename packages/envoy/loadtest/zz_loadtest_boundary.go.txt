@@ -1,0 +1,154 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"os"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
+)
+
+type answer struct {
+	BM25        bm25        `json:"bm25"`
+	VersionRows versionRows `json:"version_rows"`
+}
+
+type bm25 struct {
+	StartedAt    time.Time  `json:"started_at"`
+	FinishedAt   time.Time  `json:"finished_at"`
+	Ranker       *string    `json:"ranker"`
+	Version      *string    `json:"pg_textsearch_version"`
+	LevelsReadAt *time.Time `json:"levels_read_at"`
+	Indexes      []index    `json:"indexes"`
+	Error        string     `json:"error,omitempty"`
+}
+
+type index struct {
+	Index                 string     `json:"index"`
+	Levels                []int32    `json:"levels"`
+	NeedsCompaction       *bool      `json:"needs_compaction"`
+	NeedsCompactionReadAt *time.Time `json:"needs_compaction_read_at"`
+	Error                 string     `json:"error,omitempty"`
+}
+
+type versionRows struct {
+	StartedAt  time.Time  `json:"started_at"`
+	FinishedAt time.Time  `json:"finished_at"`
+	SnapshotAt *time.Time `json:"snapshot_at"`
+	Left       *int       `json:"left"`
+	Error      string     `json:"error,omitempty"`
+}
+
+func main() {
+	timeout := flag.Duration("timeout", 0, "how long the two readings may take, connecting included")
+	flag.Parse()
+	url := os.Getenv("DATABASE_URL")
+	if *timeout <= 0 || url == "" || flag.NArg() > 0 {
+		fmt.Fprintln(os.Stderr, "boundary-state: needs -timeout above 0 and DATABASE_URL, and takes no other argument")
+		os.Exit(2)
+	}
+	if err := run(url, *timeout); err != nil {
+		fmt.Fprintf(os.Stderr, "boundary-state: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+func run(url string, timeout time.Duration) error {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	db, err := store.Open(ctx, url)
+	if err != nil {
+		return fmt.Errorf("open the database: %w", err)
+	}
+	defer db.Pool.Close()
+	var a answer
+	var wg sync.WaitGroup
+	wg.Go(func() { a.BM25 = readBM25(ctx, db) })
+	wg.Go(func() { a.VersionRows = readVersionRows(ctx, db) })
+	wg.Wait()
+	return json.NewEncoder(os.Stdout).Encode(a)
+}
+
+func readBM25(ctx context.Context, db *store.Store) (r bm25) {
+	r.StartedAt = time.Now()
+	defer func() { r.FinishedAt = time.Now() }()
+	ranking, err := db.SearchRanking(ctx, db.Pool)
+	if err != nil {
+		r.Error = fmt.Sprintf("read how the database ranks: %v", err)
+		return r
+	}
+	ranker := "bm25"
+	r.Ranker = &ranker
+	if ranking.Ranker() != store.RankerBM25 {
+		ranker = "builtin"
+		r.Error = "the database ranks without bm25 indexes: " + ranking.Reason()
+		return r
+	}
+	version := ranking.Version()
+	r.Version = &version
+	levels, err := db.SearchIndexLevels(ctx)
+	if err != nil {
+		r.Error = err.Error()
+		return r
+	}
+	at := time.Now()
+	r.LevelsReadAt = &at
+	r.Indexes = make([]index, len(levels))
+	for i, l := range levels {
+		r.Indexes[i] = readIndex(ctx, db, l)
+	}
+	return r
+}
+
+func readIndex(ctx context.Context, db *store.Store, l store.SearchIndexLevels) index {
+	read := index{Index: l.Index, Levels: l.Levels}
+	if l.Levels == nil {
+		read.Error = "the index is not valid, ready and live"
+		return read
+	}
+	needs, err := db.SearchIndexOwesJoin(ctx, l.Index)
+	if err != nil {
+		read.Error = err.Error()
+		return read
+	}
+	at := time.Now()
+	read.NeedsCompaction, read.NeedsCompactionReadAt = &needs, &at
+	return read
+}
+
+func readVersionRows(ctx context.Context, db *store.Store) (r versionRows) {
+	r.StartedAt = time.Now()
+	defer func() { r.FinishedAt = time.Now() }()
+	left, err := countVersionRows(ctx, db, &r.SnapshotAt)
+	if err != nil {
+		r.Error = err.Error()
+		return r
+	}
+	r.Left = &left
+	return r
+}
+
+func countVersionRows(ctx context.Context, db *store.Store, snapshotAt **time.Time) (int, error) {
+	tx, err := db.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return 0, fmt.Errorf("begin the snapshot: %w", err)
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx))
+	deadline, _ := ctx.Deadline()
+	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(time.Until(deadline))); err != nil {
+		return 0, fmt.Errorf("bound the snapshot's statements: %w", err)
+	}
+	var at time.Time
+	if err := tx.QueryRow(ctx, "select clock_timestamp()").Scan(&at); err != nil {
+		return 0, fmt.Errorf("take the snapshot: %w", err)
+	}
+	*snapshotAt = &at
+	return versions.Left(ctx, tx)
+}

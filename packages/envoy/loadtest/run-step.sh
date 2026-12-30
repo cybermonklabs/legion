@@ -4,7 +4,7 @@
 #   run-step.sh <name> --events <per s> --sessions <n> --requests <per s>
 #     [--duration 180s] [--warmup 30s] [--group-warmup 0s] [--grace 20s] [--event-mix <preset or kind=w,...>]
 #     [--route-mix <file>] [--human 0.1] [--live <n>] [--rng-seed <n>] [--xact-interval 10ms]
-#     [--heap-samples] [--schedule <factor>x:<duration>,...] [--recovery-ref-p99 <ms>]
+#     [--heap-samples] [--boundary-state] [--schedule <factor>x:<duration>,...] [--recovery-ref-p99 <ms>]
 #     [--out <dir>] [--live-resume 0|1] [--live-stale <n>] [--restart-at <duration>]
 #     [--mention-frac <0..1>] [--mentions <n>] [--envoy-rtt <duration>]
 #     [--editors 0] [--editor-rate 2] [--editor-docs 10] [--before-window <script>] [--probe]
@@ -22,7 +22,8 @@
 #
 #   run-step.sh <name> --replay [--rate F] [--reads RHO] [--read-mix M] [--uploads U]
 #     [--rng-seed N] [--from D --to D] [--roster N] [--keys-file FILE] [--warmup D]
-#     [--gomaxprocs N] [--dispatch-commit REV] [--manifest FILE] [--heap-samples] [--out <dir>]
+#     [--gomaxprocs N] [--dispatch-commit REV] [--manifest FILE] [--heap-samples] [--boundary-state]
+#     [--out <dir>]
 #
 # From a fresh checkout it sets up, starts and seeds the stack (stack.sh). Then, every step that is
 # not part of a series: it rebuilds the binaries from this checkout (stack.sh setup, incremental) and
@@ -36,11 +37,14 @@
 # starts Dispatch with ENVOY_URL through a latency proxy of that round trip in front of the
 # listener (stack.sh LOADTEST_ENVOY_RTT); every other flag goes to `loadgen run`.
 #
-# Every flag takes a value but --replay and --heap-samples, which take none. --heap-samples passes
+# Every flag takes a value but --replay, --probe, --boundary-state and --heap-samples. --heap-samples passes
 # -heap-samples to `loadgen run`: the sampler then reads Dispatch's heap profile every 15 s inside
 # the window. It is off by default, since Dispatch writes that profile itself, so the read is
 # charged to the CPU the step measures (README.md, "Why the harness reads no heap profile in the
 # window"); without it the heap columns of the tables show -.
+#
+# --boundary-state, or LOADTEST_BOUNDARY_STATE=1, needs LOADTEST_DISPATCH_COMMIT (README.md, "The
+# window's boundaries"). It is off by default, since its reads load the database inside the window.
 #
 # A --replay step replays the LINUX bundle (README.md, The replay) instead: stack.sh setup
 # (incremental; with --dispatch-commit, envoy-dispatch from that commit, a rev that names no commit
@@ -144,7 +148,7 @@ done
 out=$ROOT/runs/$name
 for ((i = 1; i <= $#; i++)); do
   case ${!i} in
-    --replay | --heap-samples | --probe) ;;
+    --replay | --heap-samples | --boundary-state | --probe) ;;
     --out)
       i=$((i + 1))
       if ((i <= $#)) && [ -n "${!i}" ]; then out=${!i}; fi
@@ -215,6 +219,11 @@ while [ $# -gt 0 ]; do
   fi
   if [ "$flag" = --heap-samples ]; then
     args+=(-heap-samples)
+    shift
+    continue
+  fi
+  if [ "$flag" = --boundary-state ]; then
+    export LOADTEST_BOUNDARY_STATE=1
     shift
     continue
   fi
@@ -289,6 +298,7 @@ while [ $# -gt 0 ]; do
   fi
   args+=("-${flag#--}" "$value")
 done
+[ "${LOADTEST_BOUNDARY_STATE:-}" != 1 ] || args+=(-boundary-state)
 if ! $replay; then
   $have_events || die "--events is required (0 sends no writes)"
   $have_sessions || die "--sessions is required"
