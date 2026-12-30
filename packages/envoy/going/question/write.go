@@ -1,6 +1,7 @@
 package question
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -45,6 +46,8 @@ func asRefusal(err error, into *BlockRefusal) bool { return errors.As(err, into)
 
 // NoAnswer is the words that say Dispatch holds no answer. The rules ask for them word for word.
 const NoAnswer = "Dispatch holds no answer to this"
+
+const unconfirmed = "Dispatch could not confirm the number of its answer, so it is left out"
 
 const rules = `You answer a person's question about the work in Dispatch, an issue tracker shared by people and AI agents.
 
@@ -128,7 +131,7 @@ func (a *answer) write(ctx context.Context) (Outcome, error) {
 	if err := a.findAnswering(ctx); err != nil {
 		return Outcome{}, err
 	}
-	refusal := ""
+	refusal, kept, opening := "", "", NoAnswer
 	var cutOff going.ProseFault
 	link := a.linker()
 	for range 2 {
@@ -138,6 +141,7 @@ func (a *answer) write(ctx context.Context) (Outcome, error) {
 			return Outcome{}, err
 		}
 		final, safe := link.all(strings.TrimSpace(written))
+		var refused []claim
 		switch {
 		case err != nil:
 			refusal = "it was cut off before its end, because it was too long: write a much shorter one."
@@ -145,9 +149,10 @@ func (a *answer) write(ctx context.Context) (Outcome, error) {
 			refusal = unsafeRefusal
 		default:
 			if refusal = a.check(final); refusal == "" {
-				if refusal, err = a.unsupported(ctx, final); err != nil {
+				if refused, err = a.unsupported(ctx, final); err != nil {
 					return Outcome{}, err
 				}
+				refusal = refusalOf(refused)
 			}
 		}
 		if refusal == "" {
@@ -163,15 +168,21 @@ func (a *answer) write(ctx context.Context) (Outcome, error) {
 				return Outcome{}, err
 			}
 		}
+		if len(refused) > 0 {
+			opening = unconfirmed
+			kept = cmp.Or(a.without(refused, final), kept)
+		}
 	}
-	fallback, safe := link.all(a.fallback())
-	if !safe {
-		fallback = NoAnswer + "."
+	if kept == "" {
+		var safe bool
+		if kept, safe = link.all(a.fallback(opening)); !safe {
+			kept = opening + "."
+		}
 	}
-	if err := a.run.Show(ctx, FrameText, TextData{Text: fallback}); err != nil {
+	if err := a.run.Show(ctx, FrameText, TextData{Text: kept}); err != nil {
 		return Outcome{}, err
 	}
-	return a.finish(ctx, fallback)
+	return a.finish(ctx, kept)
 }
 
 func (a *answer) findAnswering(ctx context.Context) error {
@@ -237,10 +248,10 @@ func (a *answer) finish(ctx context.Context, text string) (Outcome, error) {
 	return outcome, nil
 }
 
-// fallback is the answer Dispatch writes for itself when the model's answer is refused twice. It
-// says that Dispatch holds no answer only when it drew nothing, read everything it asked for, and
-// holds no close item.
-func (a *answer) fallback() string {
+// fallback is the answer Dispatch writes for itself when nothing is left of the model's two
+// answers. The opening says why, where Dispatch drew nothing, read everything it asked for, and
+// holds no item that answers.
+func (a *answer) fallback(opening string) string {
 	var b strings.Builder
 	for at, block := range a.blocks {
 		if at > 0 {
@@ -256,7 +267,7 @@ func (a *answer) fallback() string {
 	}
 	if len(a.cites) == 0 {
 		if b.Len() == 0 {
-			return NoAnswer + "."
+			return opening + "."
 		}
 		return b.String()
 	}
@@ -268,7 +279,7 @@ func (a *answer) fallback() string {
 	case b.Len() > 0:
 		b.WriteString(" These items are the closest:\n")
 	default:
-		b.WriteString(NoAnswer + ". The closest items:\n")
+		b.WriteString(opening + ". The closest items:\n")
 	}
 	for at, cited := range shown {
 		if at == closestLinked {
