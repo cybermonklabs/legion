@@ -2,6 +2,7 @@ package projectaccess_test
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
@@ -26,7 +27,14 @@ func TestMemberClassificationUsesDispatchAndExactWorkspaceDomains(t *testing.T) 
 		{"malformed-address", "none", "ana@@example.com", []string{"example.com"}, rights.MemberLimited, false},
 		{"missing-local-part", "none", "@example.com", []string{"example.com"}, rights.MemberLimited, false},
 		{"address-with-display-name", "none", "Ana <ana@example.com>", []string{"example.com"}, rights.MemberLimited, false},
+		{"local-part-with-a-bracket", "none", "<ana@example.com", []string{"example.com"}, rights.MemberLimited, false},
+		{"local-part-that-begins-with-a-dot", "none", ".ana@example.com", []string{"example.com"}, rights.MemberLimited, false},
+		{"local-part-that-ends-with-a-dot", "none", "ana.@example.com", []string{"example.com"}, rights.MemberLimited, false},
+		{"local-part-with-two-dots", "none", "ana..b@example.com", []string{"example.com"}, rights.MemberLimited, false},
+		{"local-part-with-a-space", "none", "ana b@example.com", []string{"example.com"}, rights.MemberLimited, false},
+		{"local-part-with-a-control", "none", "ana\x00@example.com", []string{"example.com"}, rights.MemberLimited, false},
 		{"empty-label", "none", "ana@bad..example.com", []string{"example.com"}, rights.MemberLimited, false},
+		{"outside-with-an-empty-label", "none", "ana@bad..outside.net", []string{"example.com"}, rights.MemberLimited, false},
 		{"leading-empty-label", "none", "ana@.example.com", []string{"example.com"}, rights.MemberLimited, false},
 		{"trailing-empty-label", "none", "ana@example.com.", []string{"example.com"}, rights.MemberLimited, false},
 		{"subdomain", "none", "ana@sub.example.com", []string{"example.com"}, rights.MemberLimited, false},
@@ -34,6 +42,8 @@ func TestMemberClassificationUsesDispatchAndExactWorkspaceDomains(t *testing.T) 
 		{"capitals", "none", "ANA@EXAMPLE.COM", []string{"example.com"}, rights.MemberFull, false},
 		{"international-domain", "none", "ana@bücher.example", []string{"xn--bcher-kva.example"}, rights.MemberFull, false},
 		{"international-domain-capitals", "none", "ANA@BÜCHER.EXAMPLE", []string{"xn--bcher-kva.example"}, rights.MemberFull, false},
+		{"another-domain-with-a-dotted-capital-i", "none", "ana@exİt.example", []string{"exit.example"}, rights.MemberLimited, false},
+		{"malformed-punycode", "none", "ana@xn--example-.com", []string{"example.com"}, rights.MemberLimited, false},
 		{"empty-configured-domain", "none", "ana@outside.net", []string{""}, rights.MemberLimited, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -41,8 +51,8 @@ func TestMemberClassificationUsesDispatchAndExactWorkspaceDomains(t *testing.T) 
 			if got != row.want || (err != nil) != row.refused {
 				t.Fatalf("classification = %q, %v; want %q, refused %t", got, err, row.want, row.refused)
 			}
-			if row.refused && !errors.Is(err, projectaccess.ErrUnknownMemberKind) {
-				t.Fatalf("unknown classification error = %v, want ErrUnknownMemberKind", err)
+			if dispatchAnswered := row.answer != ""; row.refused && (errors.Is(err, projectaccess.ErrUnknownMemberKind) != dispatchAnswered || !strings.Contains(err.Error(), row.answer) || !strings.Contains(err.Error(), row.address)) {
+				t.Fatalf("the error = %v, want one that names %s and the answer %q, and says that Dispatch answered: %t", err, row.address, row.answer, dispatchAnswered)
 			}
 		})
 	}
