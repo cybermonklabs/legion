@@ -2279,6 +2279,30 @@ test("the card's instructions leave out a Help key that a Board action has taken
   }
 });
 
+test("the card's instructions leave out a Help key that is the same press as a Board action's key written in another order", async () => {
+  const { cleanup } = renderBoard(
+    {},
+    undefined,
+    keyboardIssues,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    { "board.move-next": ["Alt+Control+F8"], "global.help": ["Control+Alt+F8"] }
+  );
+  try {
+    const board = await screen.findByRole("region", { name: "Project board" });
+    const alpha = within(board).getByRole("article", { name: "CORE-1 Alpha" });
+    const describedBy = alpha.getAttribute("aria-describedby");
+    expect(describedBy).not.toBeNull();
+    const instructions = document.getElementById(describedBy as string)?.textContent ?? "";
+    expect(instructions).toContain("to move it.");
+    expect(instructions).not.toContain("for keyboard shortcuts");
+  } finally {
+    cleanup();
+  }
+});
+
 async function dropInPlace(card: HTMLElement): Promise<void> {
   await act(async () => {
     // fixed sequence that never lifts the card.

@@ -460,6 +460,36 @@ test("the keyboard shortcuts load with Settings' first open, and an address nami
   }
 });
 
+test("a reader who moves before the keyboard shortcuts are drawn keeps their place: the section does not take the focus", async () => {
+  const unrelated = stubUnrelatedQueries();
+  const getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue(null);
+  try {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <MemoryRouter initialEntries={[`/settings#${SHORTCUTS_SECTION_ID}`]}>
+        <QueryClientProvider client={queryClient}>
+          <SettingsPage />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    // Before the section's chunk has loaded and its frame has run, the reader turns the wheel.
+    window.dispatchEvent(new WheelEvent("wheel", { deltaY: 120 }));
+    await screen.findByRole("heading", { level: 2, name: "Keyboard shortcuts" });
+    for (let frame = 0; frame < 3; frame += 1) {
+      const drawn = Promise.withResolvers<void>();
+      window.requestAnimationFrame(() => drawn.resolve());
+      await act(() => drawn.promise);
+    }
+    expect(document.getElementById(SHORTCUTS_SECTION_ID)).not.toHaveFocus();
+  } finally {
+    cleanup();
+    getCredentialPending.mockRestore();
+    for (const spy of Object.values(unrelated)) {
+      spy.mockRestore();
+    }
+  }
+});
+
 test("lists live grants once credential requests are configured, and Revoke is one plain POST", async () => {
   const user = userEvent.setup();
   const unrelated = stubUnrelatedQueries();

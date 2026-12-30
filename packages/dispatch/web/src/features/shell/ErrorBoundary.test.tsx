@@ -34,6 +34,21 @@ test("a render error names the region and its cause instead of blanking the tree
   }
 });
 
+test("a boundary given its region's id draws its error under that id, so an address naming the region still finds it", () => {
+  const logged = quietConsoleError();
+  const view = render(
+    <ErrorBoundary id="keyboard-shortcuts" region="the keyboard shortcuts">
+      <Throwing />
+    </ErrorBoundary>
+  );
+  try {
+    expect(document.getElementById("keyboard-shortcuts")).toBe(screen.getByRole("alert"));
+  } finally {
+    logged.mockRestore();
+    view.unmount();
+  }
+});
+
 function NavigationHarness(): ReactNode {
   const location = useLocation();
   return (

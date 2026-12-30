@@ -217,8 +217,9 @@ test("a held key runs each action of the Conversation tab's tree again, as each 
   }
 });
 
-test("a key the Conversation tab's tree and the issue page both hold is accepted with the notice that the issue page's action does not work in the tree, but a letter both hold gives none", () => {
-  const titleNotice = "Edit the title does not work on the Conversation tab's tree.";
+test("a key the Conversation tab's tree and the issue page both hold is accepted with the notice that the issue page's action does not work in the tree where the tree's action applies, but a letter both hold gives none", () => {
+  const titleNotice =
+    "Edit the title does not work on the Conversation tab's tree when Zoom into the row applies.";
   expect(refusalOf("tree.zoom-in", ["F8"], { "issue.title": ["F8"] })).toEqual({
     kind: "accepted",
     notices: [titleNotice],
@@ -229,7 +230,7 @@ test("a key the Conversation tab's tree and the issue page both hold is accepted
   });
   expect(refusalOf("tree.first", ["Alt+F9"], { "issue.tab-artifacts": ["Alt+F9"] })).toEqual({
     kind: "accepted",
-    notices: ["Artifacts tab does not work on the Conversation tab's tree."],
+    notices: ["Artifacts tab does not work on the Conversation tab's tree when First row applies."],
   });
   // In the tree its letters fallback keeps every letter, with or without Shift, so an issue
   // page's letter never works there, whichever key the tree's action has.
