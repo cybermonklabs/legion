@@ -104,6 +104,9 @@ type wakeSession struct {
 
 func (s wakeSession) agentOf(projects []string) (agent, unread bool) {
 	for _, scope := range s.scopes {
+		if !scope.known {
+			continue
+		}
 		receives := scope.stoppedMail().receives
 		if slices.ContainsFunc(projects, func(project string) bool { return !slices.Contains(receives, project) }) {
 			return false, false
