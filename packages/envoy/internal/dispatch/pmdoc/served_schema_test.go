@@ -146,3 +146,39 @@ func TestUnderOneSchemaEndsAnOvertakenRunWithItsCaller(t *testing.T) {
 		}
 	}
 }
+
+// A document whose callout names no kind declares the version of the kind that the writer writes for
+// it, since its text holds it. A client reads the live document, which holds no kind, without it.
+//
+//nolint:paralleltest // it installs block schemas for the whole process (installStoreManifest).
+func TestDocumentSinceCountsTheDefaultThatTheWriterWrites(t *testing.T) {
+	version := SchemaVersion()
+	bare := &Node{Type: "doc", Children: []*Node{{Type: "callout", Children: []*Node{{Type: "paragraph"}}}}}
+	for _, test := range []struct {
+		name     string
+		fallback any
+		counts   bool
+	}{
+		{name: "the writer writes a default kind", fallback: "note", counts: true},
+		{name: "the callout has no default kind"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var value BlockSchema
+			if err := json.Unmarshal(SchemaJSON(), &value); err != nil {
+				t.Fatalf("decode the served manifest: %v", err)
+			}
+			changeManifestAttribute(t, &value, "callout", "kind", func(attr *BlockAttributeSchema) {
+				attr.Since, attr.CreatableSince, attr.Default = version, version, test.fallback
+			})
+			if err := installStoreManifest(t, value); err != nil {
+				t.Fatal(err)
+			}
+			if got := DocumentSince(bare); (got == version) != test.counts {
+				t.Errorf("DocumentSince(a callout without a kind) = %d; the kind is of version %d and counts: %t", got, version, test.counts)
+			}
+			if got := LiveDocumentSince(bare); got == version {
+				t.Errorf("LiveDocumentSince(a callout without a kind) = %d, but the live document holds no kind", got)
+			}
+		})
+	}
+}
