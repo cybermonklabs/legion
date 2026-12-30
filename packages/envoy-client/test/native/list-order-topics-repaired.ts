@@ -237,6 +237,20 @@ export const REPAIRED_TOPICS: readonly KnownOrder[] = [
     order: [...CALL, "the host ends t", "another program ends t", ...CALL],
   },
   {
+    name: "an end whose second try is answered after the first has heard that there is no list",
+    order: [
+      ...CALL,
+      "the host ends t",
+      "the list is asked",
+      "a move adds t",
+      "the list is judged",
+      "another program ends t",
+      "thirty seconds pass",
+      "the list is asked once more",
+      "the host follows t",
+    ],
+  },
+  {
     name: "a follow that is stored after the host has ended it",
     order: [...CALL, "the host follows u", "the list is asked", "the host ends u"],
   },

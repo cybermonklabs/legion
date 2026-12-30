@@ -119,7 +119,6 @@ function askWhole(state: Follows, { base, whole }: ListCall, saving: number | un
   const next: Follows = {
     ...rest,
     lostList: { base, changes: [] },
-    wordsOut: new Map(),
     ...(base === null ? { hostQuestion: {} } : {}),
     ...(state.isNew ? {} : { listAsk: state.askCount + 1 }),
     askCount: state.askCount + 1,
