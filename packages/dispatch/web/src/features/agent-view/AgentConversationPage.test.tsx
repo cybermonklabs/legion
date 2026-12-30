@@ -120,6 +120,7 @@ import {
   NOTHING_YET_TEXT,
   TOO_MANY_VIEWS_TEXT,
 } from "./AgentConversationPage";
+import * as activity from "./activity";
 import { useAgentWorkspace } from "./agent-workspace";
 import { liveViewsOf } from "./live-views";
 
@@ -8178,4 +8179,48 @@ test("a dialog opened over the open panel of a ring with no reading gives the fo
     `the dialog gave the focus to ${document.activeElement?.tagName}`
   ).toBe(row);
   expect(within(row).getByRole("combobox", { name: "Delivery mode" })).toBeVisible();
+});
+
+test("a line added to the last turn does not draw the turns above it again", async () => {
+  const turn = (seq: number, text: string): AgentStreamFrame => ({
+    kind: "message",
+    message: {
+      at: seq * 10,
+      id: `a${seq * 10}`,
+      parts: [
+        { text, type: "text" },
+        {
+          argsText: "{}",
+          startedAt: seq * 1_000,
+          status: "completed",
+          toolCallId: `call-${seq}`,
+          toolName: "bash",
+          type: "tool-call",
+        },
+      ],
+      role: "assistant",
+      streaming: false,
+    },
+    seq,
+    v: 1,
+  });
+  const drawn = spyOn(activity, "spanWords");
+  spies.push(drawn);
+  const view = renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [turn(1, "First turn"), turn(2, "Second turn"), turn(3, "Last turn")],
+  });
+  await screen.findByText("Last turn");
+  await afterFrameAndTasks();
+  const rowsDrawn = () => new Set(drawn.mock.calls.map(([startedAt]) => startedAt));
+  expect(rowsDrawn()).toEqual(new Set([1_000, 2_000, 3_000]));
+  drawn.mockClear();
+
+  view.frame({ ...turn(3, "Last turn, one line more"), seq: 4 });
+  await screen.findByText("Last turn, one line more");
+  await afterFrameAndTasks();
+
+  expect(rowsDrawn()).toEqual(new Set([3_000]));
 });

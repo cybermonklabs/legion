@@ -35,12 +35,12 @@ func TestDispatchConnectsAsTheSeedItReadThroughItsTable(t *testing.T) {
 	natsURL := testnats.StartNkeyAuthorized(t, pubA)
 	bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{Environment: bootEnvironment(map[string]string{"NATS_NKEY_SEED": seedA}).lookup})
 
-	connectAllThree := func(t *testing.T, env settingValues, boot bootConfig) {
+	connectBoth := func(t *testing.T, env settingValues, boot bootConfig) {
 		t.Helper()
 		urls := []string{natsURL}
 
 		pubLog := &cmdtest.LockedBuffer{}
-		pubOpts, err := dispatchPublisherOptions(boot, env)
+		pubOpts, err := dispatchClientOptions(boot, env, "dispatch")
 		if err != nil {
 			t.Fatalf("publisher options: %v", err)
 		}
@@ -82,34 +82,16 @@ func TestDispatchConnectsAsTheSeedItReadThroughItsTable(t *testing.T) {
 		if _, err := views.Dial(testnats.Context(t), "3b1f8b52-5a7e-4f0e-8f4f-0b6c5d1f2a90"); !errors.Is(err, acprelay.ErrNobody) {
 			t.Errorf("a view as user A of an agent that nobody serves answered %v, want %v", err, acprelay.ErrNobody)
 		}
-
-		intakeLog := &cmdtest.LockedBuffer{}
-		intakeOpts, err := dispatchIntakeOptions(boot, env, "dispatch-test-intake")
-		if err != nil {
-			t.Fatalf("intake options: %v", err)
-		}
-		intake, err := bus.Connect(urls, append(intakeOpts, bus.WithLogger(slog.New(slog.NewJSONHandler(intakeLog, nil))))...)
-		if err != nil {
-			t.Fatalf("connect intake: %v", err)
-		}
-		t.Cleanup(intake.Close)
-		testwait.Until(t, "intake to connect and read the stream as user A", func() (string, bool) {
-			if !intake.Connected() {
-				return fmt.Sprintf("connected=%t log=%s", intake.Connected(), intakeLog.String()), false
-			}
-			_, err := intake.JS().StreamInfo(bus.Stream)
-			return fmt.Sprintf("StreamInfo err=%v", err), err == nil
-		})
 	}
 
-	t.Run("user A connects on publisher, relay and intake", func(t *testing.T) {
+	t.Run("user A connects on publisher and relay", func(t *testing.T) {
 		seedFile := writeFile(t, "user-a.seed", "  "+seedA+"\n")
 		env := bootEnvironment(map[string]string{"NATS_NKEY_SEED_FILE": seedFile})
 		boot, err := resolveBootConfig(env)
 		if err != nil {
 			t.Fatalf("resolveBootConfig: %v", err)
 		}
-		connectAllThree(t, env, boot)
+		connectBoth(t, env, boot)
 	})
 
 	t.Run("user B is refused", func(t *testing.T) {
@@ -120,7 +102,7 @@ func TestDispatchConnectsAsTheSeedItReadThroughItsTable(t *testing.T) {
 			t.Fatalf("resolveBootConfig: %v", err)
 		}
 		logged := &cmdtest.LockedBuffer{}
-		pubOpts, err := dispatchPublisherOptions(boot, env)
+		pubOpts, err := dispatchClientOptions(boot, env, "dispatch")
 		if err != nil {
 			t.Fatalf("publisher options: %v", err)
 		}
@@ -148,10 +130,10 @@ func TestDispatchConnectsAsTheSeedItReadThroughItsTable(t *testing.T) {
 		if err := os.WriteFile(seedFile, []byte(seedB+"\n"), 0o600); err != nil {
 			t.Fatalf("overwrite seed file with user B: %v", err)
 		}
-		connectAllThree(t, env, boot)
+		connectBoth(t, env, boot)
 	})
 
-	t.Run("FIFO written once and closed connects publisher, relay and intake", func(t *testing.T) {
+	t.Run("FIFO written once and closed connects publisher and relay", func(t *testing.T) {
 		fifoPath := filepath.Join(t.TempDir(), "server-seed.fifo")
 		if err := syscall.Mkfifo(fifoPath, 0o600); err != nil {
 			t.Fatalf("mkfifo: %v", err)
@@ -193,7 +175,7 @@ func TestDispatchConnectsAsTheSeedItReadThroughItsTable(t *testing.T) {
 		if res.err != nil {
 			t.Fatalf("resolveBootConfig over FIFO: %v", res.err)
 		}
-		connectAllThree(t, env, res.boot)
+		connectBoth(t, env, res.boot)
 	})
 }
 

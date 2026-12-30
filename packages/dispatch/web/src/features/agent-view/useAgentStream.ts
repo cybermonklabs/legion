@@ -2,6 +2,7 @@ import {
   AGENT_STREAM_HISTORY_PROBE,
   AGENT_STREAM_PROTOCOL,
   type AgentStreamConversationFrame,
+  type AgentStreamFrame,
   type AgentStreamReplayNeededFrame,
 } from "@legion/contracts/agent-stream";
 import { useQueryClient } from "@tanstack/react-query";
@@ -80,9 +81,20 @@ export interface AgentHistoryView {
   readonly pages: number;
 }
 
+interface Restored<State> {
+  readonly replay: number;
+  readonly state: State;
+}
+
+export interface RestoredActivity {
+  readonly plan: Restored<AgentConversation["plan"]> | undefined;
+  readonly subagents: Restored<AgentConversation["subagents"]> | undefined;
+}
+
 export interface AgentStreamState {
   readonly conversation: AgentConversation;
   readonly replayedIds: ReadonlySet<string>;
+  readonly restored: RestoredActivity;
   readonly status: AgentStreamStatus;
   readonly replays: number;
   readonly hasReplayOrCommands: boolean;
@@ -97,7 +109,9 @@ interface Heard {
   readonly conversation: AgentConversation;
   readonly conversationId: string | undefined;
   readonly replayedIds: ReadonlySet<string>;
+  readonly restored: RestoredActivity;
   readonly replays: number;
+  readonly replayedThrough: number | undefined;
   readonly responding: boolean | undefined;
   readonly crowded: boolean;
   readonly answered: boolean;
@@ -113,9 +127,28 @@ const NOTHING_HEARD: Heard = {
   history: EMPTY_HISTORY,
   replayedIds: new Set<string>(),
   refused: false,
+  replayedThrough: undefined,
   replays: 0,
   responding: undefined,
+  restored: { plan: undefined, subagents: undefined },
 };
+
+function restoredBy(
+  frame: AgentStreamFrame | undefined,
+  { conversation: before, replayedThrough, replays, restored }: Heard,
+  now: AgentConversation
+): RestoredActivity {
+  if (frame?.kind !== "plan" && frame?.kind !== "subagents") return restored;
+  const { kind } = frame;
+  const kept =
+    frame.kept === true || (replayedThrough !== undefined && frame.seq <= replayedThrough);
+  const ignored = now[kind] === before[kind];
+  if ((!kept || ignored) && restored[kind]?.replay === replays) return restored;
+  const { plan, subagents } = kept || replayedThrough === undefined ? now : before;
+  return kind === "plan"
+    ? { ...restored, plan: { replay: replays, state: plan } }
+    : { ...restored, subagents: { replay: replays, state: subagents } };
+}
 
 function streamStatus(heard: Heard, connection: LiveSocketConnection): AgentStreamStatus {
   if (heard.refused) return "unavailable";
@@ -170,7 +203,7 @@ function readConversation(value: unknown): AgentStreamConversationFrame | undefi
     : undefined;
 }
 
-function isUnwatchedWatermark(value: unknown): value is number {
+function isSequence(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 }
 
@@ -179,7 +212,7 @@ function readReplayNotice(value: unknown): number | undefined {
   const frame = value as AgentStreamReplayNeededFrame;
   return frame.v === AGENT_STREAM_PROTOCOL &&
     frame.kind === "replay-needed" &&
-    isUnwatchedWatermark(frame.seq)
+    isSequence(frame.seq)
     ? frame.seq
     : undefined;
 }
@@ -290,12 +323,14 @@ export function useAgentStream(sessionID: string): AgentStreamState {
             replay.v === AGENT_STREAM_PROTOCOL &&
             "session_id" in replay &&
             replay.session_id === scope.sessionID &&
-            isUnwatchedWatermark(replay.unwatchedThrough)
+            isSequence(replay.unwatchedThrough)
           ) {
             freshRecovery = replay.unwatchedThrough > handledUnwatchedThrough;
             handledUnwatchedThrough = Math.max(handledUnwatchedThrough, replay.unwatchedThrough);
           }
           const earlier = readHistoryCursor("earlier" in replay ? replay.earlier : undefined);
+          const replayedThrough =
+            "seq" in replay && isSequence(replay.seq) ? replay.seq : undefined;
           if (current.picturesRestarted) current.replayedSinceRestart = true;
           stopRead();
           update((previous) => {
@@ -317,6 +352,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
               ...rebuilt,
               conversationId,
               replayedIds,
+              replayedThrough,
               replays,
             };
           });
@@ -355,9 +391,11 @@ export function useAgentStream(sessionID: string): AgentStreamState {
               renderable === undefined
                 ? previous.conversation
                 : applyRenderableFrame(previous.conversation, renderable);
+            const restored = restoredBy(renderable, previous, conversation);
             if (
               previous.answered &&
               previous.responding === true &&
+              restored === previous.restored &&
               conversation === previous.conversation
             ) {
               return previous;
@@ -366,7 +404,14 @@ export function useAgentStream(sessionID: string): AgentStreamState {
               conversation.messages === previous.conversation.messages
                 ? previous.history
                 : anchorPendingGap(previous.history, conversation);
-            return { ...previous, answered: true, conversation, history, responding: true };
+            return {
+              ...previous,
+              answered: true,
+              conversation,
+              history,
+              responding: true,
+              restored,
+            };
           });
         },
         onUnavailable: () => {
@@ -602,6 +647,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
     replayedIds,
     replays,
     responding: heard.responding,
+    restored: heard.restored,
     rowsSince:
       status === "live"
         ? rowsSince(history, heard.conversation.messages, heard.conversationId, sessionID)

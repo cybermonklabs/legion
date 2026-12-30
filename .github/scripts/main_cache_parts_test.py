@@ -32,6 +32,13 @@ PACKAGES = {
 }
 
 
+def load_tests(loader, tests, pattern):
+    separate = set(os.environ.get("MAIN_CACHE_SEPARATE", "").split())
+    if not separate:
+        return tests
+    return unittest.TestSuite(case for suite in tests for case in suite if case.id() not in separate)
+
+
 class MainGroupsTest(unittest.TestCase):
     def test_cold_builds_do_not_share_a_job_with_their_parent_packages(self):
         packages = {
@@ -489,6 +496,45 @@ class MainCacheWorkflowTest(unittest.TestCase):
         environment.update(line.split("=", 1) for line in Path(environment["GITHUB_ENV"]).read_text().splitlines())
         return ran
 
+    def test_only_main_with_the_old_base_times_cases_with_the_reviewed_shard_reader(self):
+        self.tree = self.work / "readers"
+        self.git(self.work, "init", "-q", self.tree)
+        reader = self.tree / "bazel/slow_tests.py"
+        reader.parent.mkdir()
+
+        def revision(name):
+            reader.write_text(f'print("{name}")\n')
+            self.git(self.tree, "add", ".")
+            self.git(self.tree, "commit", "-qm", name)
+            return self.git(self.tree, "rev-parse", "HEAD")
+
+        base, reviewed, candidate = map(revision, ("base", "reviewed", "candidate"))
+        blob = self.git(self.tree, "rev-parse", f"{reviewed}:bazel/slow_tests.py")
+        machine = self.machine("main-cache", LEGION_BASE_SHA=base, LEGION_BASE_KIND="merged-range",
+                               TESTED_SHA=candidate, GITHUB_EVENT_NAME="push", GITHUB_REF="refs/heads/main")
+        reports = Path(machine["RUNNER_TEMP"]) / "bazel-bep"
+        reports.mkdir()
+        (reports / "bep.json").touch()
+        name = "Check for slow test cases"
+        step, = (step for step in JOBS["main-cache"]["steps"] if step.get("name") == name)
+        script = (step["run"].replace("2121ea9672b281b644972373e0ce0eab79e9347c", base)
+                  .replace("dac2230d587fde04e6ae4fd37dabafde6b841f73", reviewed)
+                  .replace("c3d7f4e6760d78cb624de4b614f1db050414f6e7", blob))
+        with patch.dict(step, run=script):
+            for change, expected in [({}, "reviewed"), ({"GITHUB_EVENT_NAME": "pull_request"}, "base"),
+                                     ({"GITHUB_REF": "refs/heads/automation/merge-bot/test"}, "base"),
+                                     ({"LEGION_BASE_KIND": "pr"}, "base"), ({"TESTED_SHA": base}, "base"),
+                                     ({"LEGION_BASE_SHA": candidate}, "candidate")]:
+                with self.subTest(change=change):
+                    ran = self.step("main-cache", name, machine | change)
+                    self.assertEqual(ran.returncode, 0, ran.stderr)
+                    self.assertEqual(ran.stdout.strip(), expected)
+            for value in (blob, reviewed):
+                with self.subTest(unverified=value):
+                    ran = self.step("main-cache", name, machine, (value, "0" * 40))
+                    self.assertNotEqual(ran.returncode, 0)
+                    self.assertNotIn("reviewed", ran.stdout.splitlines())
+
     def select(self, *labels):
         base, head = self.commits
         machine = self.machine(
@@ -573,7 +619,6 @@ class MainCacheWorkflowTest(unittest.TestCase):
         test = "//packages/daemon/internal/daemon:daemon_test"
         selection, parts = self.select(test, "//packages/daemon:x")
         self.assertEqual(["daemon", "runner-bound-1"], parts)
-        # Bazel exits 4 when no selected target is an eligible test. The other parts accept that.
         for part, want in (("runner-bound-1", 4), ("daemon", 0)):
             with self.subTest(part=part):
                 status, _ = self.build(selection, part, test_exit=4)
@@ -593,9 +638,8 @@ class MainCacheWorkflowTest(unittest.TestCase):
                 (self.saw / "calls").unlink()
                 self.assertEqual(calls, want)
 
-    def test_the_step_fails_with_either_phase_and_each_phase_keeps_its_record(self):
-        selection, _ = self.select()
-        for event, test_exit, build_exit, want, tests, build, *first in (
+    def test_the_build_after_small_tests_keeps_both_records(self):
+        self.assert_phase_records((
             ("pull_request", 0, 0, 0, ("exited", 0), ("exited", 0)),
             ("pull_request", 4, 0, 0, ("exited", 4), ("exited", 0)),
             ("pull_request", 3, 0, 3, ("exited", 3), ("exited", 0)),
@@ -605,6 +649,10 @@ class MainCacheWorkflowTest(unittest.TestCase):
             ("pull_request", 0, 124, 124, ("exited", 0), ("timed_out", 124)),
             ("pull_request", 3, "killed", -9, ("exited", 3), ("interrupted", None)),
             ("pull_request", 0, "killed", -9, ("exited", 0), ("interrupted", None)),
+        ))
+
+    def test_stopped_tests_and_other_build_orders_keep_their_records(self):
+        self.assert_phase_records((
             ("pull_request", "killed", 0, -9, ("interrupted", None), ("not_started", None)),
             ("pull_request", "crashed", 0, 37, ("exited", 37), ("exited", 0)),
             ("pull_request", 124, 0, 124, ("timed_out", 124), ("not_started", None)),
@@ -619,7 +667,11 @@ class MainCacheWorkflowTest(unittest.TestCase):
             ("push", "crashed", 0, 37, ("exited", 37), ("exited", 0)),
             ("push", 0, 1, 1, None, ("exited", 1)),
             (None, 0, 1, 1, None, ("exited", 1)),
-        ):
+        ))
+
+    def assert_phase_records(self, cases):
+        selection, _ = self.select()
+        for event, test_exit, build_exit, want, tests, build, *first in cases:
             with self.subTest(event=event, test_exit=test_exit, build_exit=build_exit, first=first):
                 _, machine = self.take(selection, "rest", test_exit, build_exit, event, *first)
                 late = 'ci_bazel_run "$@" || { status=$?; ci_bazel_deadline=$SECONDS; return "$status"; };'
