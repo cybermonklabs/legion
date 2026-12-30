@@ -173,6 +173,11 @@ func checkCopySchemaWithPauses(ctx context.Context, pool *store.Pool, afterCopyF
 	if err != nil {
 		return err
 	}
+	names, err := copyTriggerNameFailures(ctx, pool)
+	if err != nil {
+		return err
+	}
+	failures = append(failures, names...)
 	if len(failures) > 0 {
 		return fmt.Errorf("image-migrated schema refused before writing:\n%s", strings.Join(failures, "\n"))
 	}

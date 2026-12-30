@@ -200,6 +200,11 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 		if err != nil {
 			return nil, err
 		}
+		names, err := copyTriggerNameFailures(ctx, database.Pool)
+		if err != nil {
+			return nil, err
+		}
+		failures = append(failures, names...)
 		if len(failures) > 0 {
 			return nil, fmt.Errorf("copy schema refused before writing:\n%s", strings.Join(failures, "\n"))
 		}
