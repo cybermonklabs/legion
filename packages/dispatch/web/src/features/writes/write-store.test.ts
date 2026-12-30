@@ -1808,6 +1808,58 @@ test("closing after a Delete went on the wire restores uncertainty without sendi
   }
 });
 
+test("a Delete's row stays kept when the tab cannot save its next step, and a new page resumes its last saved step", async () => {
+  const { tab, writes } = storeOf();
+  const cold = storeOf();
+  const reply = Promise.withResolvers<Response>();
+  const receive = async (_path: RequestInfo | URL, init?: RequestInit) =>
+    (init?.method ?? "GET") === "DELETE"
+      ? reply.promise
+      : Response.json({ document_delete: true, delete_count: 7 });
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(receive, { preconnect: globalThis.fetch.preconnect })
+  );
+  try {
+    const press = writes.confirmDocumentDelete({
+      id: "notes",
+      label: "Delete Notes",
+      owner: { kind: "issue", key: "CORE-1" },
+      approval: { recoverable: true, deleteCount: 7 },
+    });
+    void press.settled.catch(() => {});
+    await settle();
+    expect(row(writes)).toMatchObject({ status: "sending", stored: true });
+    const name = `dispatch.write:${row(writes)?.key}`;
+    const denied = spyOn(tab.storage, "setItem").mockImplementation(() => {
+      throw new DOMException("Storage full.", "QuotaExceededError");
+    });
+    try {
+      writes.closeDocumentDelete(press.id);
+      await settle();
+    } finally {
+      denied.mockRestore();
+    }
+    expect(row(writes)).toMatchObject({ status: "refused", stored: true });
+    const raw = tab.storage.getItem(name);
+    if (raw === null) throw new Error("The Delete's last saved step is missing.");
+    const saved: unknown = JSON.parse(raw);
+    expect(saved).toMatchObject({ phase: "S" });
+    expect(saved).not.toHaveProperty("revoked");
+    cold.tab.storage.setItem(name, raw);
+    cold.writes.resume("alice");
+    await settle();
+    expect(row(cold.writes)).toMatchObject({ key: row(writes)?.key, stored: true });
+  } finally {
+    reply.resolve(new Response(null, { status: 204 }));
+    await settle();
+    writes.clear();
+    cold.writes.clear();
+    fetch.mockRestore();
+    tab.close();
+    cold.tab.close();
+  }
+});
+
 test("a canceled first Delete that cannot be pruned does not offer Retry", async () => {
   const { writes, tab } = storeOf();
   const denied = spyOn(tab.storage, "removeItem").mockImplementation(() => {

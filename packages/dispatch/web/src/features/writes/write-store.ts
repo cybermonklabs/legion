@@ -1212,6 +1212,7 @@ export class Writes {
         sent: deleteWasSent(record),
         signingOutElsewhere: this.#managedHolds.has(login),
         status: "queued",
+        stored: true,
         subject: undefined,
         target: JSON.stringify([DOCUMENT_DELETE, login, record.id]),
         unseen: undefined,
