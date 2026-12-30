@@ -236,7 +236,7 @@ func TestAFreshDatabaseRecordsTheEarlierTextOfEachEditedFile(t *testing.T) {
 				if got := applied[edited.Version]; got != edited.Checksum {
 					t.Errorf("directory version %d records the applied text %q, want the original %s", edited.Version, got, edited.Checksum)
 				}
-				if err := store.MigrateForServing(ctx); err != nil {
+				if err := store.Migrate(ctx); err != nil {
 					t.Errorf("boot the older embedded release on the restored database: %v", err)
 				}
 			}

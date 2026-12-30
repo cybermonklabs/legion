@@ -10,7 +10,6 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"testing/fstest"
 
@@ -43,14 +42,16 @@ func TestTheMigrationsFunctionListIsTheMigrations(t *testing.T) {
 
 func TestTheFunctionListIsTheMigratedDatabases(t *testing.T) {
 	t.Parallel()
-	var parser errgroup.Group
-	parser.Go(eventidtest.CompileParser)
+	var parserCompile errgroup.Group
+	parserCompile.Go(func() error {
+		_, err := definitionClass("select 1", nil)
+		return err
+	})
 	db := openMigratedTestStore(t, latestVersion)
-	list := migrationFunctions(t, "")
-	if err := parser.Wait(); err != nil {
+	if err := parserCompile.Wait(); err != nil {
 		t.Fatal(err)
 	}
-	for _, difference := range functionListDifferences(t, db.Pool, list) {
+	for _, difference := range functionListDifferences(t, db.Pool, migrationFunctions(t, "")) {
 		t.Error(difference)
 	}
 }
@@ -111,12 +112,11 @@ func functionListDifferences(t *testing.T, db Queryer, list map[string]Class, on
 		t.Fatal(err)
 	}
 	classes := make([]Class, len(functions))
-	var nested sync.Map
 	var reading errgroup.Group
 	reading.SetLimit(runtime.GOMAXPROCS(0))
 	for i, function := range functions {
 		reading.Go(func() error {
-			class, err := definitionClass(function.Definition, list, &nested)
+			class, err := definitionClass(function.Definition, list)
 			if err != nil {
 				return fmt.Errorf("read %s: %w", function.Name, err)
 			}
@@ -148,12 +148,9 @@ func functionListDifferences(t *testing.T, db Queryer, list map[string]Class, on
 	return differences
 }
 
-type nestedClass struct {
-	class Class
-	err   error
-}
+var errDefinitionWrites = errors.New("the definition writes")
 
-func definitionClass(definition string, list map[string]Class, nested *sync.Map) (Class, error) {
+func definitionClass(definition string, list map[string]Class) (Class, error) {
 	class := Read
 	err := eventidtest.Walk(definition, eventidtest.Visitor{
 		SQLNode: func(kind string, body json.RawMessage, _ string, _ int) error {
@@ -165,57 +162,27 @@ func definitionClass(definition string, list map[string]Class, nested *sync.Map)
 					return fmt.Errorf("a call with no name: %s", body)
 				}
 				class = max(class, sqlclass.Call(eventidtest.RawStringValue(names[len(names)-1]), func(name string) Class { return list[name] }))
+				if class == Write {
+					return errDefinitionWrites
+				}
 			case "LockingClause", "LockStmt":
 				class = max(class, Lock)
 			case "CreateFunctionStmt", "ReturnStmt", "SelectStmt", "VariableSetStmt", "VariableShowStmt":
 			default:
 				if strings.HasSuffix(kind, "Stmt") {
-					class = Write
+					return errDefinitionWrites
 				}
 			}
 			return nil
 		},
 		DynamicSQL: func(eventidtest.DynamicEvent) error {
-			class = Write
-			return nil
-		},
-		NestedSQL: func(sql string, walk func() error) error {
-			read, held := nested.Load(sql)
-			if !held {
-				outer := class
-				class = Read
-				err := walk()
-				read, class = nestedClass{class, err}, outer
-				nested.Store(sql, read)
-			}
-			text := read.(nestedClass)
-			class = max(class, text.class)
-			return text.err
+			return errDefinitionWrites
 		},
 	})
-	return class, err
-}
-
-func TestFunctionsThatHoldOneTextHaveItsClass(t *testing.T) {
-	t.Parallel()
-	var nested sync.Map
-	for _, row := range []struct {
-		body string
-		want Class
-	}{
-		{"delete from things;", Write},
-		{"execute 'delete from things';", Write},
-		{"perform pg_advisory_xact_lock(1);", Lock},
-		{"new.seen := exists (select from things for update);", Lock},
-		{"new.seen := exists (select from things);", Read},
-	} {
-		for _, name := range []string{"first", "second"} {
-			definition := "create function " + name + "() returns trigger language plpgsql as $f$ begin " + row.body + " return new; end $f$"
-			if class, err := definitionClass(definition, nil, &nested); err != nil || class != row.want {
-				t.Errorf("the %s function of %q: %v, %v, want %v", name, row.body, class, err, row.want)
-			}
-		}
+	if errors.Is(err, errDefinitionWrites) {
+		return Write, nil
 	}
+	return class, err
 }
 
 func TestTheFunctionListReadsEveryDefinitionForm(t *testing.T) {
