@@ -3,7 +3,6 @@ package docs
 import (
 	"context"
 	"errors"
-	"sync/atomic"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -92,9 +91,7 @@ func (tx *schemaTransaction) Begin(ctx context.Context) (pgx.Tx, error) {
 }
 
 func (tx *schemaTransaction) Commit(ctx context.Context) error {
-	if hook := beforeTransactionSchemaCheck.Load(); hook != nil {
-		(*hook)()
-	}
+	beforeTransactionSchemaCheck()
 	if err := tx.state.check(); err != nil {
 		return err
 	}
@@ -107,16 +104,4 @@ func (tx *schemaTransaction) Commit(ctx context.Context) error {
 		tx.state.final = true
 	}
 	return err
-}
-
-var beforeTransactionSchemaCheck atomic.Pointer[func()]
-
-// OnTransactionSchemaCheckForTest sets a hook after a transaction's judgments and batches,
-// immediately before the schema check at Commit. nil clears it.
-func OnTransactionSchemaCheckForTest(hook func()) {
-	if hook == nil {
-		beforeTransactionSchemaCheck.Store(nil)
-		return
-	}
-	beforeTransactionSchemaCheck.Store(&hook)
 }

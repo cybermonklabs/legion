@@ -2,8 +2,6 @@ package core
 
 import (
 	"context"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -21,8 +19,5 @@ type ServerWriteState struct {
 	StatusChangeAfterStep                                  func(ctx context.Context, step int)   `json:"-" dispatch:"private"`
 	DecodedWriteStepped                                    func()                                `json:"-" dispatch:"private"`
 	DeleteLeavesSettlement                                 bool                                  `json:"-" dispatch:"private"`
-	SlowWrites                                             sync.Map                              `json:"-" dispatch:"private"`
-	SlowWritesArming                                       sync.Mutex                            `json:"-" dispatch:"private"`
-	NewIssueOverride                                       atomic.Pointer[NewIssueSettings]      `json:"-" dispatch:"private"`
 	LoneCRCallers                                          auth.CallerLog                        `json:"-" dispatch:"private"`
 }

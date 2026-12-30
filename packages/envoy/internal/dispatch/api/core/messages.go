@@ -16,12 +16,14 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/inbox"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -119,10 +121,10 @@ func (s *Server) CreateStoredMessage(
 	delivery string,
 	connectedOnly bool,
 	actor model.Actor,
-) (model.Message, *WriteAdvice, error) {
+) (model.Message, *displaymodel.WriteAdvice, error) {
 	type stored struct {
 		message model.Message
-		advice  *WriteAdvice
+		advice  *displaymodel.WriteAdvice
 	}
 	result, err := docs.UnderTransactionSchema(ctx, func(ctx context.Context) (stored, error) {
 		copy := input
@@ -138,7 +140,7 @@ func (s *Server) CreateStoredMessage(
 func (s *Server) createStoredMessageAttempt(
 	ctx context.Context, chosenID string, issueKey *string, input CreateMessageInput,
 	delivery string, connectedOnly bool, actor model.Actor,
-) (model.Message, *WriteAdvice, error) {
+) (model.Message, *displaymodel.WriteAdvice, error) {
 	tx, err := s.Begin(ctx)
 	if err != nil {
 		return model.Message{}, nil, err
@@ -200,7 +202,7 @@ func (s *Server) createStoredMessageAttempt(
 		eventType = "message.answered"
 	}
 	var logins *events.Logins
-	var advice *WriteAdvice
+	var advice *displaymodel.WriteAdvice
 	root := parent.RootID
 	if issueKey != nil {
 		root, err = MessageThreadRoot(ctx, tx, messageID, input.InReplyTo)
@@ -251,7 +253,7 @@ func (s *Server) createStoredMessageAttempt(
 	var marksAgentRead bool
 	var login string
 	if chosenID == "" && input.InReplyTo != nil && issueKey == nil {
-		login = DirectPersonLogin(actor)
+		login = threads.DirectLogin(actor)
 		marksAgentRead = login != "" && slices.Contains(directLogins, login)
 		if marksAgentRead {
 			if err := LockPersonMarks(ctx, tx, login, MarksBesideTheInbox); err != nil {
@@ -261,10 +263,10 @@ func (s *Server) createStoredMessageAttempt(
 	}
 	quote, occurrence := ReplyQuote(message.ReplyBlock)
 	var event model.Event
-	mention := inbox.MentionWrite{ThreadID: root, Kind: "message", ItemKind: "message", IssueKey: issueKey, ID: messageID, At: createdAt, Author: actor}
+	mention := threads.Write{ThreadID: root, Kind: "message", ItemKind: "message", IssueKey: issueKey, ID: messageID, At: createdAt, Author: actor}
 	var mentionTargets []string
 	if input.MentionPeople != nil {
-		mentionTargets, err = VisiblePersonMentions(ctx, tx, mention, bodyPersonMentions(input.Body, s.Deps.Origins), nil)
+		mentionTargets, err = VisiblePersonMentions(ctx, tx, mention, threads.PeopleIn(input.Body, s.Deps.Origins), nil)
 		if err != nil {
 			return model.Message{}, nil, err
 		}
@@ -287,7 +289,7 @@ func (s *Server) createStoredMessageAttempt(
 			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 		`, messageID, issueKey, author, input.Body, input.Target, input.InReplyTo, message.RepliesToBlock, quote, occurrence, createdAt)
 		if len(mentionTargets) != 0 {
-			inbox.RecordMentions(b, mention, mentionTargets, nil, mentionedPeople(input.MentionPeople))
+			threads.Record(b, mention, mentionTargets, nil, mentionedPeople(input.MentionPeople))
 		}
 		if input.SendRequestKey != nil {
 			b.Queue("", `

@@ -22,8 +22,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 type broadcast struct {
@@ -35,7 +37,7 @@ type broadcast struct {
 	CreatedAt time.Time                `json:"created_at"`
 }
 
-func (b *broadcast) attachTrees(reader *core.DisplayTreeReader) {
+func (b *broadcast) attachTrees(reader *texttrees.Reader) {
 	reader.Body(&b.BodyTree, b.Body)
 }
 
@@ -100,7 +102,7 @@ func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 		return
 	}
 	body = lineending.ToLF(body)
-	core.WarnOfALoneCR(r, "session_ids", sessionIDs...)
+	apiform.WarnLoneCR(r.Context(), "session_ids", sessionIDs...)
 	requested, err := validateBroadcastInput(body, delivery, sessionIDs)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -143,7 +145,7 @@ func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 		return
 	}
 	s.Publish(r.Context(), events...)
-	core.ShapeBuilt(core.WantsDisplayTrees(r), created.attachTrees)
+	texttrees.ShapeBuilt(texttrees.Wanted(r), created.attachTrees)
 	core.WriteJSON(w, http.StatusCreated, broadcastCreated{broadcastRead: created, Excluded: excluded})
 }
 
@@ -194,7 +196,7 @@ func (s *server) replayBroadcast(w http.ResponseWriter, r *http.Request, point c
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	read, err := s.readBroadcast(ctx, who, point.BroadcastID, core.WantsDisplayTrees(r), nil)
+	read, err := s.readBroadcast(ctx, who, point.BroadcastID, texttrees.Wanted(r), nil)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -381,7 +383,7 @@ func (s *server) listBroadcasts(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.ActingPerson(w, r); !ok {
 		return
 	}
-	summaries, err := s.broadcastSummaries(r.Context(), core.WantsDisplayTrees(r), 50, 0)
+	summaries, err := s.broadcastSummaries(r.Context(), texttrees.Wanted(r), 50, 0)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -444,7 +446,7 @@ func (s *server) getBroadcast(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.BroadcastNotFound, "broadcast not found")
 		return
 	}
-	read, err := s.readBroadcast(r.Context(), who, id, core.WantsDisplayTrees(r), &who)
+	read, err := s.readBroadcast(r.Context(), who, id, texttrees.Wanted(r), &who)
 	if errors.Is(err, pgx.ErrNoRows) {
 		core.WriteError(w, r, apicode.BroadcastNotFound, "broadcast not found")
 		return
@@ -478,7 +480,7 @@ func (s *server) readBroadcast(ctx context.Context, who model.Actor, id string, 
 	return read, nil
 }
 
-func (s *server) loadBroadcastRecipients(ctx context.Context, who model.Actor, broadcastID string, reader *core.DisplayTreeReader, scopeFor *model.Actor) ([]broadcastRecipient, error) {
+func (s *server) loadBroadcastRecipients(ctx context.Context, who model.Actor, broadcastID string, reader *texttrees.Reader, scopeFor *model.Actor) ([]broadcastRecipient, error) {
 	rows, err := s.Deps.Store.Pool.Query(ctx, `
 		select `+core.MessageColumns+`
 		from messages
