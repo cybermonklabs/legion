@@ -372,6 +372,19 @@ func (s *Service) reconcileAskBlocks(
 	credit settlementVersionCredit,
 	issueClosed bool,
 ) (settlementReconciliation, error) {
+	return s.reconcileAskBlocksWith(ctx, tx, artifactID, owner, tree, credit, issueClosed, copiedAskSources, owedCopiesOf)
+}
+
+func (s *Service) reconcileIssueCloseBlocks(ctx context.Context, tx pgx.Tx, artifactID string, owner artifactOwner, tree *pmdoc.Node, credit settlementVersionCredit) (settlementReconciliation, error) {
+	if owner.IssueKey == nil {
+		return settlementReconciliation{}, fmt.Errorf("prepare close blocks of %s: the document has no issue owner", artifactID)
+	}
+	return s.reconcileAskBlocksWith(ctx, tx, artifactID, owner, tree, credit, false, readCopiedAskSources, oweIssueCopies)
+}
+
+type oweCopySources func(context.Context, pgx.Tx, *blockWriteReads, ...documentAsks) ([]string, error)
+
+func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifactID string, owner artifactOwner, tree *pmdoc.Node, credit settlementVersionCredit, issueClosed bool, readCopies copySourcesRead, oweCopies oweCopySources) (settlementReconciliation, error) {
 	blocks, invalidBlocks, err := collectAskBlocksForSettlement(tree)
 	if err != nil {
 		return settlementReconciliation{}, err
@@ -390,7 +403,7 @@ func (s *Service) reconcileAskBlocks(
 	if err != nil {
 		return settlementReconciliation{}, err
 	}
-	read, err := blockAsksOf(ctx, tx, artifactID, rows, &owner, blocks, copiedAskSources)
+	read, err := blockAsksOf(ctx, tx, artifactID, rows, &owner, blocks, readCopies)
 	if err != nil {
 		return settlementReconciliation{}, err
 	}
@@ -561,7 +574,7 @@ func (s *Service) reconcileAskBlocks(
 
 	reconciled.answeredGone = slices.ContainsFunc(gone, func(ask model.Ask) bool { return ask.State == "answered" })
 	reconciled.retracted = retracted
-	reconciled.owedCopies, err = owedCopiesOf(ctx, tx, nil, owed)
+	reconciled.owedCopies, err = oweCopies(ctx, tx, nil, owed)
 	if err != nil {
 		return settlementReconciliation{}, err
 	}
