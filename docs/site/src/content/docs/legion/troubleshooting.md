@@ -2984,8 +2984,9 @@ A person can end the repeated line with an edit or move that writes the issue's 
   daemon to reconcile the issue from Dispatch.
 - **`intake: a durable consumer's physical name could not be settled`** (an error line with
   `consumer`, `physical`, `op` and `error`). The daemon runs with `consumer_names: fresh`, so
-  each of its durable consumers, including `legion-go-<project>-dispatch`, `-wake`, `-kept` and
-  the hand-off consumer `legion-go-<token>-answers` (`consumer`), is a physical consumer of its own at each creation,
+  each of its durable consumers, including `legion-go-<project>-dispatch`, `-wake`, `-kept`, the
+  five more that `scoped_nats_intake` opens (`-project`, `-project-access`, `-private-dispatch`,
+  `-private-project` and `-private-wake`) and the hand-off consumer `legion-go-<token>-answers` (`consumer`), is a physical consumer of its own at each creation,
   `<logical>~<id>` (`physical`, empty when none was read), which the logical name's row of the
   daemon's `intake_consumers` table selects. One step of settling that name failed (`op`): `select`
   refuses before anything is made, `create` and `missing_current` are a create, `recover` settles a

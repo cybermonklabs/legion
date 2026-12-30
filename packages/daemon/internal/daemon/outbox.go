@@ -2116,6 +2116,15 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	}
 	var withheld *bool
 	if payload.CatchUp != nil {
+		unread, err := r.endedUnread(ctx, row, payload)
+		if err != nil {
+			return err
+		}
+		if unread {
+			r.log.Info("outbox catch-up finished without publishing: Envoy reported before this send that nobody read it", "row", row.ID, "issue", row.Issue,
+				"generation", payload.CatchUp.Generation, "launch", payload.CatchUp.Launch)
+			return nil
+		}
 		view, err := r.heldClaim(ctx, nil, architect)
 		if err != nil {
 			return err
