@@ -588,10 +588,23 @@ func (s *RepairStep) scanProvedRange(ctx context.Context, c lossCursor, scanLeft
 		r := page[processed-1]
 		next = lossPosition{r.rawSeq, r.receiptSeq, r.delivery}
 	}
-	if _, err := s.Pool.Exec(ctx, `update ci_loss_recovery set proved_after_raw=$2, proved_after_receipt=$3, proved_after_guid=$4,
+	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return len(page), started, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if err := LockCILane(ctx, tx); err != nil {
+		return len(page), started, err
+	}
+	if _, err := tx.Exec(ctx, `update ci_loss_recovery set proved_after_raw=$2, proved_after_receipt=$3, proved_after_guid=$4,
 		checked_at=now()
-		where id=$1 and phase='ready' and (proved_after_raw,proved_after_receipt,proved_after_guid)=($5,$6,$7) and earliest_at=$8`,
-		c.id, next.raw, next.receipt, next.guid, c.provedAfter.raw, c.provedAfter.receipt, c.provedAfter.guid, c.earliest); err != nil {
+		where id=$1 and phase='ready' and (proved_after_raw,proved_after_receipt,proved_after_guid)=($5,$6,$7) and earliest_at=$8
+			and exists (select from ci_lane_writers where lane=$9 and generation=$10)`,
+		c.id, next.raw, next.receipt, next.guid, c.provedAfter.raw, c.provedAfter.receipt, c.provedAfter.guid, c.earliest,
+		bus.DispatchCICopiesPosition, CILaneGeneration); err != nil {
+		return len(page), started, err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return len(page), started, err
 	}
 	s.log().Info("dispatch ci loss recovery: proved range scan", "first_seq", c.first, "last_seq", c.last,

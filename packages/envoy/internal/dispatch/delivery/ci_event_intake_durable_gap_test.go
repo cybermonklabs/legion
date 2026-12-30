@@ -1100,6 +1100,73 @@ func TestABatchFetchedBeforeAFilterChangeIsJudgedAsNarrowed(t *testing.T) {
 	}
 }
 
+func TestARestoredFilterCannotProveARetainedCopyLost(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r := newDurableGapRig(t, time.Minute)
+	stop := r.run()
+	first := r.copy(91251)
+	r.awaitFloor(first)
+	stop()
+
+	skipped := ciEnvelope(contracts.GithubCheckSuite, "durable-gap-91252", suiteDeliveryBody)
+	skipped.Topic = contracts.GitHubCICopyReferenceStreamSubject(skipped.Topic)
+	ack, err := r.js.PublishMsg(ciMessage(t, skipped))
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := r.copy(91253)
+	if ack.Stream != cievidence.CopiesStream || ack.Sequence != first+1 || last != ack.Sequence+1 {
+		t.Fatalf("the copies are %d, %s:%d, %d, want consecutive copies in the copy stream", first, ack.Stream, ack.Sequence, last)
+	}
+
+	lane := dedicatedCILanes[0]
+	intake := newCILane(r.tuning, r.client, r.pool, r.leases, r.registry, lane.stream, lane.durable, lane.positionKey)
+	meters := metrics.New()
+	intake.metrics = registerCIIntakeMetrics(meters, intake.heldCount, intake.replayer.Attempts)
+	intake.windowFailures = ciIntakeWindowFailures(meters)
+	hold := intake.tryBind(ctx)
+	if hold == nil {
+		t.Fatal("take the copy lane before the filter changes")
+	}
+	t.Cleanup(func() { intake.releaseNow(hold) })
+	from := intake.seen
+	before, err := r.js.ConsumerInfo(lane.stream, lane.durable)
+	if err != nil || !from.covers {
+		t.Fatalf("the pre-fetch read did not see a full filter: %+v, %v", from, err)
+	}
+	narrowed := before.Config
+	narrowed.FilterSubject = contracts.GitHubCICopyReferenceStreamSubject(ciCopySubject(contracts.GithubCheckRun))
+	if _, err := r.js.UpdateConsumer(lane.stream, &narrowed); err != nil {
+		t.Fatal(err)
+	}
+	messages, err := r.client.FetchCIFrom(ctx, lane.stream, lane.durable, 1, time.Second)
+	if err != nil || len(messages) != 1 || messages[0].StreamSeq != last ||
+		messages[0].ConsumerSeq != before.Delivered.Consumer+1 {
+		t.Fatalf("the narrowed fetch gave %+v, %v, want copy %d at consumer sequence %d",
+			messages, err, last, before.Delivered.Consumer+1)
+	}
+	restored, err := r.js.UpdateConsumer(lane.stream, &before.Config)
+	if err != nil || !restored.Created.Equal(before.Created) {
+		t.Fatalf("the full filter was not restored to the same consumer: %+v, %v", restored, err)
+	}
+	if err := intake.watch(ctx, from, messages...); err != nil {
+		t.Fatal(err)
+	}
+	if !intake.seen.covers || intake.seen.of != from.of {
+		t.Fatalf("the two reads must see the same full consumer: %+v then %+v", from, intake.seen)
+	}
+	if _, err := r.js.GetMsg(lane.stream, ack.Sequence); err != nil {
+		t.Fatalf("the skipped copy %d must still be retained: %v", ack.Sequence, err)
+	}
+	if gaps, loss := r.proved("ci_event_gaps"), r.proved("ci_loss_recovery"); len(gaps) != 0 || len(loss) != 0 {
+		t.Errorf("the restored filter proved gap %v and loss %v over retained copy %d, want no proof", gaps, loss, ack.Sequence)
+	}
+	if want := []durableGapRange{{int64(ack.Sequence), int64(ack.Sequence)}}; !slices.Equal(r.ranges("ci_event_gaps"), want) {
+		t.Errorf("the retained copy should keep an unproved gap warning for %v", want)
+	}
+}
+
 // TestALeaderChangeIsNoGapWhileTheDurableDeliversEveryCopy pins the no-false-gap rule across a
 // forced change of the stream's and the durable's leaders on the three-replica stream: once while
 // the lane is stopped with copies waiting, once while it runs. The durable delivers every copy, so

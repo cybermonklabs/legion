@@ -480,6 +480,90 @@ func TestDeclinedDebtsEarlyInAProvedRangeDoNotKeepStageOneFromALaterDebt(t *test
 	}
 }
 
+func TestAStageOneScanDoesNotAdvanceAfterANewerWriterTakesTheCopyLane(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		generation int64
+		want       lossPosition
+	}{
+		{"same_generation", CILaneGeneration, lossPosition{raw: 11, receipt: 1, guid: "lost-11"}},
+		{"newer_generation", CILaneGeneration + 1, lossPosition{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newLaneRepairRig(t)
+			rig.step.ReadsPerPass = 1
+			rig.receive(laneRepairDebt{checkRun: 91, delivery: "lost-11", rawSeq: 11},
+				laneRepairDebt{checkRun: 92, delivery: "lost-12", rawSeq: 12})
+			proofRepairStore(rig, 15, 20)
+			proofRepairProve(t, rig.pool, rig.epoch, 11, 12, rig.from)
+			proofRepairWork(rig, 11, 12, 20, time.Now().UTC().Add(time.Hour))
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			reached, resume := make(chan struct{}), make(chan struct{})
+			var firstRead sync.Once
+			holdRead := func() {
+				firstRead.Do(func() {
+					close(reached)
+					select {
+					case <-resume:
+					case <-ctx.Done():
+					}
+				})
+			}
+			rig.onRead.Store(&holdRead)
+			passDone := make(chan error, 1)
+			go func() { passDone <- rig.pass(ctx) }()
+			testwait.UntilBeforeAnswer(t, "the stage-one object read", "the repair pass", passDone, func() (struct{}, bool) {
+				select {
+				case <-reached:
+					return struct{}{}, true
+				default:
+					return struct{}{}, false
+				}
+			})
+
+			writer := CILaneWriter{Writer: CILaneIntake, Generation: tc.generation, HoldName: "stage-one-successor"}
+			takeCtx, stopTake := context.WithTimeout(ctx, 5*time.Second)
+			defer stopTake()
+			if err := pgx.BeginFunc(takeCtx, rig.pool, func(tx pgx.Tx) error {
+				if err := tx.QueryRow(takeCtx, `insert into duty_holds (name, holder, expires_at)
+					values ($1, gen_random_uuid(), clock_timestamp() + interval '1 hour') returning holder`,
+					writer.HoldName).Scan(&writer.Holder); err != nil {
+					return err
+				}
+				prior, err := TakeCILane(takeCtx, tx, writer)
+				if err != nil {
+					return err
+				}
+				if prior != CILaneGeneration {
+					return fmt.Errorf("successor found prior generation %d, want %d", prior, CILaneGeneration)
+				}
+				return nil
+			}); err != nil {
+				t.Fatalf("take the copy lane while the repair is reading the object: %v", err)
+			}
+			close(resume)
+			if err := testwait.Receive(t, "the repair pass to answer", passDone); err != nil {
+				t.Fatalf("the resumed repair pass: %v", err)
+			}
+			if got := proofRepairProvedAfter(rig, 11, 12); got != tc.want {
+				t.Errorf("stage-one position after the successor took the lane is %+v, want %+v", got, tc.want)
+			}
+			var got CILaneWriter
+			if err := rig.pool.QueryRow(ctx, `select writer, generation, holder, hold_name from ci_lane_writers where lane = $1`,
+				bus.DispatchCICopiesPosition).Scan(&got.Writer, &got.Generation, &got.Holder, &got.HoldName); err != nil {
+				t.Fatalf("read the successor's writer record: %v", err)
+			}
+			if got != writer {
+				t.Errorf("lane writer after the repair resumed is %+v, want %+v", got, writer)
+			}
+		})
+	}
+}
+
 // TestStageOneReadsAProvedReceiptOnlyWhenNoCopyOfItsDeliveryCanStillBeApplied pins copyRetained for
 // the receipts stage 1 reads: a debt at raw 12 of a proved range whose gate fails, and whose copy
 // left the stream (proofRepairStageOneRig). (a) No other copy of its delivery is retained: the pass
