@@ -42,16 +42,18 @@ import type {
 export const whoAmIQuery = () =>
   queryOptions({
     queryKey: ["whoami"],
-    queryFn: async ({ client, signal }) => {
+    queryFn: ({ client, signal }) => {
       const verified = captureManagedIdentityRead(client);
-      try {
-        const user = await api.whoAmI();
-        if (!signal.aborted) verified?.(user.login);
-        return user;
-      } catch (error) {
-        if (!signal.aborted && isNoIdentity(error)) verified?.(null);
-        throw error;
-      }
+      const read = api.whoAmI();
+      read.then(
+        (user) => {
+          if (!signal.aborted) verified?.(user.login);
+        },
+        (error: unknown) => {
+          if (!signal.aborted && isNoIdentity(error)) verified?.(null);
+        }
+      );
+      return read;
     },
   });
 
