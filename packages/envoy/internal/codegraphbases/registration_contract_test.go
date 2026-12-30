@@ -62,8 +62,8 @@ func TestReadyRequiresMatchingLiveRegistration(t *testing.T) {
 		{name: "swapped bucket regions", override: map[string]any{"buckets": BucketPair{"central": gateBuckets["west"], "west": gateBuckets["central"]}}},
 		{name: "extra bucket region", override: map[string]any{"buckets": BucketPair{"central": gateBuckets["central"], "west": gateBuckets["west"], "east": "example-bases-east"}}},
 		{name: "wrong release", override: map[string]any{"release": "v1.6.8"}},
-		{name: "wrong settings digest", override: map[string]any{"settings_digest": gateOtherHash}},
-		{name: "uppercase settings digest", override: map[string]any{"settings_digest": strings.ToUpper(settingsDigest)}},
+		{name: "settings differ from indexes", override: map[string]any{"settings": []string{"CODEGRAPH_PARSE_TIMEOUT_MS=15000", "CODEGRAPH_VALUE_REFS=1"}}},
+		{name: "settings missing", omit: "settings"},
 		{name: "central index release mismatch", changeRegion: "central", changeEngine: func(engine *Engine) { engine.Release = "v1.6.8" }},
 		{name: "west index release mismatch", changeRegion: "west", changeEngine: func(engine *Engine) { engine.Release = "v1.6.8" }},
 		{name: "central index settings mismatch", changeRegion: "central", changeEngine: func(engine *Engine) {
@@ -107,6 +107,7 @@ func TestReadyRequiresMatchingLiveRegistration(t *testing.T) {
 				"buckets":         gateBuckets,
 				"hash":            gateHash,
 				"release":         release,
+				"settings":        []string{"CODEGRAPH_PARSE_TIMEOUT_MS=15000", "CODEGRAPH_VALUE_REFS=0"},
 				"settings_digest": settingsDigest,
 				"state":           "active",
 				"test":            wantTest,
@@ -179,10 +180,7 @@ func TestReadyRequiresMatchingLiveRegistration(t *testing.T) {
 			t.Setenv(endpointEnv, registrationURL)
 
 			var out bytes.Buffer
-			image := ImageIdentity{Hash: gateHash, Release: release, Settings: map[string]string{
-				"CODEGRAPH_VALUE_REFS":       "0",
-				"CODEGRAPH_PARSE_TIMEOUT_MS": "15000",
-			}}
+			image := gateImageIdentity(t, `{"cli":"1.6.7"}`)
 			err = Ready(t.Context(), store, gateBuckets, image, client, &out)
 			if (err == nil) != tc.wantReady {
 				t.Fatalf("Ready error = %v, want ready %t\n%s", err, tc.wantReady, &out)
