@@ -37,8 +37,9 @@ func TestTheUpgradeMarksEachRetiredClaimAsOneWhoseEndKeptItsTask(t *testing.T) {
 	}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("after the upgrade the claims are %q, want %q", got, want)
 	}
-	applyVersion(t, st, claimsReleaseStoppedVersion)
-	applyVersion(t, st, IssueStoppedByVersion)
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatalf("migrate to the current schema: %v", err)
+	}
 	for token, want := range map[string]bool{
 		"legion-legion-legion-2-implementer": true,
 		"legion-legion-legion-2-planner":     false,
@@ -62,12 +63,7 @@ func TestTheUpgradeMarksEachRetiredClaimAsOneWhoseEndKeptItsTask(t *testing.T) {
 		}
 	}
 
-	if err := runWayBack(t, st, wayBackOf(t, claimsReleaseStoppedVersion, "the project release's stop mark")); err != nil {
-		t.Fatalf("run the way back of %d: %v", claimsReleaseStoppedVersion, err)
-	}
-	if err := runWayBack(t, st, wayBackOf(t, endKeptTaskVersion, "the end's kept task")); err != nil {
-		t.Fatalf("run the way back: %v", err)
-	}
+	runTheWaysBack(t, openWayBackConn(t, st), endKeptTaskVersion-1, 0, "LEGION")
 	if left := rowsAsText(t, st, `select column_name::text from information_schema.columns
 		where table_name = 'claims' and column_name = 'end_kept_task'`); len(left) != 0 {
 		t.Fatalf("after the way back the claims table still has the column %q", left)

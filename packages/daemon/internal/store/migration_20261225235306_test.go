@@ -40,7 +40,9 @@ func TestTheUpgradeMarksAClaimAProjectReleaseStoppedAndTheWayBackSuspendsItAgain
 		t.Fatalf("after the upgrade the table that carried the tokens is %q, want none", got)
 	}
 
-	applyVersion(t, st, IssueStoppedByVersion)
+	if _, err := st.Migrate(t.Context()); err != nil {
+		t.Fatalf("migrate to the current schema: %v", err)
+	}
 	c := tmuxClaim("legion-LEGION-209-implementer")
 	for _, stopped := range []bool{true, false} {
 		c.ProjectReleaseStopped = stopped
@@ -53,7 +55,7 @@ func TestTheUpgradeMarksAClaimAProjectReleaseStoppedAndTheWayBackSuspendsItAgain
 		}
 	}
 
-	runTheWaysBack(t, openWayBackConn(t, st), idleReleaseRemovedVersion-1, claimsReleaseStoppedVersion, "LEGION")
+	runTheWaysBack(t, openWayBackConn(t, st), idleReleaseRemovedVersion-1, 0, "LEGION")
 
 	const back = `select token || ':' || state || ':' || session || ':' || suspended_by from claims
 		where token in ('daemon', 'ready', 'stopped', 'stopped-over') order by token`
