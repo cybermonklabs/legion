@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -27,16 +28,16 @@ type expiryStopRig struct {
 	standIn *sessionStandIn
 }
 
-func newExpiryStopRig(t *testing.T) *expiryStopRig {
+func newExpiryStopRig(t *testing.T, topics ...string) *expiryStopRig {
 	t.Helper()
-	return newExpiryStopRigOver(t, expiryRelay(t))
+	return newExpiryStopRigOver(t, expiryRelay(t), topics...)
 }
 
-func newExpiryStopRigOver(t *testing.T, relay *relayRig) *expiryStopRig {
+func newExpiryStopRigOver(t *testing.T, relay *relayRig, topics ...string) *expiryStopRig {
 	t.Helper()
 	r := &expiryStopRig{known: &bucketWriteProbe{}}
 	r.expiryRig = expiryRigOn(t, relay, session.WithKnownSessionBucketWrap(r.known.wrap))
-	r.join(t, expirySession)
+	r.join(t, expirySession, topics...)
 	r.stream = r.streamID(t)
 	return r
 }
@@ -211,12 +212,17 @@ func (r *expiryStopRig) damageRecord(t testing.TB) {
 
 func (r *expiryStopRig) relayStarts(t *testing.T) *relayRecord {
 	t.Helper()
+	return r.relayStartsOf(t, r.sessionID)
+}
+
+func (r *expiryStopRig) relayStartsOf(t *testing.T, sessionID string) *relayRecord {
+	t.Helper()
 	info, err := r.consumers.Info(testwait.Context(t), r.sessionID)
 	if err != nil {
 		t.Fatalf("read the session's consumer: %v", err)
 	}
-	run := &relayRun{sessionID: r.sessionID}
-	r.relays.relayFor(r.sessionID, nil, run, relayStartRegistration)
+	run := &relayRun{sessionID: sessionID}
+	r.relays.relayFor(sessionID, nil, run, relayStartRegistration)
 	r.relays.relayStarted(run, bus.SessionConsumerStart{StreamID: r.stream, Name: info.Name, CreatedAt: info.Created, StartSeq: info.Config.OptStartSeq})()
 	return run.relay
 }
@@ -1041,6 +1047,24 @@ func TestAStopKeepsWhatARelaySawWhileTheConnectionWasDown(t *testing.T) {
 	}
 }
 
+func TestAStopLeavesOutWhatAnotherSessionAnswered(t *testing.T) {
+	t.Parallel()
+	const topic = "notifications.team.expiry-stop"
+	r := newExpiryStopRig(t, topic)
+	lost := r.store(t, topic)
+	r.pass(t, walkedAge)
+	r.requireOwed(t, "before the stop", lost)
+	reader := r.relayStartsOf(t, "ses_expiry_reader")
+	r.take(t, reader, lost)
+	r.answer(reader, lost)
+	r.unregister(t)
+	r.judgeStop(t)
+	r.finishBeside(reader)
+	r.requireRecord(t, "after the stop", true, lost)
+	r.ageOut(t, lost)
+	r.requireLoss(t, "after the stop", expiryReturn{topics: []string{topic}, resume: &r.resume}, lost)
+}
+
 func TestAStopCountsNoRemovedMessageAsAnswered(t *testing.T) {
 	t.Parallel()
 	t.Run("swept from the stream's front", func(t *testing.T) {
@@ -1059,13 +1083,14 @@ func TestAStopCountsNoRemovedMessageAsAnswered(t *testing.T) {
 		r.requireLoss(t, "after the stop", expiryReturn{resume: &r.resume}, lost)
 	})
 	for _, row := range []struct {
-		name                        string
-		older, gone, ended, noticed bool
+		name                               string
+		older, gone, ended, noticed, other bool
 	}{
 		{name: "deleted from the stream's middle, under a relay that runs"},
 		{name: "deleted from the stream's middle and found gone, under a relay that runs", noticed: true},
 		{name: "deleted from the stream's middle, under a relay that is cancelled and has not ended", gone: true},
 		{name: "deleted from the stream's middle, under a relay that ended since the stop began", ended: true},
+		{name: "deleted from the stream's middle, under a relay that ended since the stop began, beside another session's later relay", ended: true, other: true},
 		{name: "deleted from the stream's middle, beside an older relay that never saw it", older: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -1093,12 +1118,16 @@ func TestAStopCountsNoRemovedMessageAsAnswered(t *testing.T) {
 				r.awaitRecords(t)
 				beside = r.relayBeside(t, lost, next)
 			}
+			var others []*relayRecord
+			if row.other {
+				others = append(others, r.relayStartsOf(t, "ses_expiry_reader"))
+			}
 			evidence := r.relays.watchStop(r.sessionID)
 			defer evidence.release()
 			if row.ended {
 				r.unregister(t)
 				r.relays.setOwned(false)
-				r.awaitRecords(t)
+				r.awaitRecords(t, others...)
 			}
 			if row.older {
 				r.finishBeside(beside)
@@ -1197,13 +1226,31 @@ func TestAStopKeepsWhatWasReadWhereAnotherWriteLandsFirst(t *testing.T) {
 func TestAStopSaysThatItCouldNotWriteItsJudgement(t *testing.T) {
 	t.Parallel()
 	const unsaved = "listener could not save a session's position before its consumer's delete"
-	r := newExpiryStopRig(t)
-	owed := r.store(t, r.inbox())
-	r.pass(t, walkedAge)
-	r.requireOwed(t, "before the stop", owed)
-	r.refusingRecordWrites(func() { r.judgeStop(t) })
-	if logs := r.harness.logs.String(); strings.Count(logs, unsaved) != 1 || !strings.Contains(logs, errWalkEnded.Error()) {
-		t.Fatalf("the log says %d times that the position could not be saved, want once, with %q:\n%s", strings.Count(logs, unsaved), errWalkEnded, logs)
+	for _, row := range []struct {
+		name  string
+		judge func(t *testing.T, r *expiryStopRig)
+		err   error
+	}{
+		{"where the bucket refuses its write", func(t *testing.T, r *expiryStopRig) {
+			r.refusingRecordWrites(func() { r.judgeStop(t) })
+		}, errWalkEnded},
+		{"where the record is damaged before its write", func(t *testing.T, r *expiryStopRig) {
+			if !r.whileTheStopWrites(t, func() { r.damageRecord(t) }) {
+				t.Fatal("UNKNOWN: the stop wrote no record")
+			}
+		}, kvchunk.ErrDamaged},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newExpiryStopRig(t)
+			owed := r.store(t, r.inbox())
+			r.pass(t, walkedAge)
+			r.requireOwed(t, "before the stop", owed)
+			row.judge(t, r)
+			if logs := r.harness.logs.String(); strings.Count(logs, unsaved) != 1 || !strings.Contains(logs, row.err.Error()) {
+				t.Fatalf("the log says %d times that the position could not be saved, want once, with %q:\n%s", strings.Count(logs, unsaved), row.err, logs)
+			}
+		})
 	}
 }
 
