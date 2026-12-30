@@ -319,17 +319,18 @@ func (c *Conversation) send(ctx context.Context, conn *acpclient.Conn, session *
 	e.state = sending
 	c.mu.Unlock()
 	err := session.Steer(ctx, blocks, meta)
-	if errors.Is(err, acpclient.ErrIdle) && c.starts(e) {
+	if errors.Is(err, acpclient.ErrIdle) && c.starts(e, turns) {
 		err = c.prompt(ctx, session, e, blocks, meta, turns)
 	}
 	c.answered(ctx, e, err, turns)
 }
 
-// starts reports whether a message that no running turn takes may start one.
-func (c *Conversation) starts(e *entry) bool {
+// starts reports whether a message that no running turn takes may start one. When a turn began or ended
+// since the launcher was asked, a stop can hold the message back now.
+func (c *Conversation) starts(e *entry, turns int) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return e.state == sending && !e.Quiet
+	return e.state == sending && !e.Quiet && c.turns == turns
 }
 
 // answered notes what the launcher said to a message that was sent when c.turns was turns. When a turn
