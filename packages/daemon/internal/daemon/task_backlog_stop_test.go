@@ -594,7 +594,7 @@ func TestBacklogStopTheGapsRosterReadTakesALostBacklog(t *testing.T) {
 	}{
 		{name: "a person's backlog, its mover named by the workflow", by: backlogStopPerson, people: true, actor: "user:a-person"},
 		{name: "a session's backlog, its mover named by the workflow", by: backlogStopSession, people: true, actor: "session:ses_worker"},
-		{name: "a person's backlog, its mover not named", by: backlogStopPerson, actor: "dispatch"},
+		{name: "a person's backlog, its mover named only in history", by: backlogStopPerson, actor: "user:a-person"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
