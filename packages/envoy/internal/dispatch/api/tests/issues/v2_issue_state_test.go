@@ -1124,8 +1124,17 @@ func TestIssueStateCloseRepairsRepeatedBlockIDsBeforeWithdrawal(t *testing.T) {
 		t.Errorf("pasted ask has %d openings/%d resolutions, want 1/1", opens, resolutions)
 	}
 	live := apitest.LiveTree(t, documents, issue.PrimaryArtifactID)
-	if strings.Count(live, `state="resolved"`) != 2 || strings.Contains(live, `state="open"`) {
-		t.Fatalf("closed repeated blocks read:\n%s", live)
+	_, version := testserver.DocumentTexts(t, handler, issue.PrimaryArtifactID)
+	for where, text := range map[string]string{"live tree": live, "newest version": version} {
+		if got := strings.Count(text, ":::ask{"); got != 2 {
+			t.Errorf("the %s of the closed document holds %d ask blocks, want the original and the pasted one:\n%s", where, got, text)
+		}
+	}
+	for _, block := range []string{"close-decision", *copied.BlockID} {
+		apitest.AskDirective(t, version, block)
+		if line := apitest.AskDirective(t, live, block); !strings.Contains(line, `state="resolved"`) {
+			t.Errorf("block %s in the live tree of the closed document reads %s, want it resolved", block, line)
+		}
 	}
 }
 
@@ -1367,14 +1376,16 @@ func TestIssueStateCloseWithholdsAnswerWordsFromCopies(t *testing.T) {
 	requireIssueStateAnswer(t, apitest.DispatchRequest(t, handler, http.MethodPut, apitest.IssueStatePath(issue.Key),
 		map[string]any{"state": "done", "reason": "Keep the answered copies within their document limits."}, "bob"), issue.Key, "done")
 	for _, document := range copies {
-		live := apitest.LiveTree(t, documents, document)
-		line := apitest.AskDirective(t, live, "close-decision")
-		if !strings.Contains(line, `state="answered" answered_by="alice" answered_at="`) ||
-			strings.Contains(line, "answer=") || strings.Contains(line, "selected=") {
-			t.Errorf("the copy on %s reads %.300s after the close, want who answered and when, without words or choices", document, line)
-		}
-		if len(live) > pmdoc.MaxDocumentBytes {
-			t.Errorf("the closed copy on %s has %d bytes, past the %d document bound", document, len(live), pmdoc.MaxDocumentBytes)
+		_, version := testserver.DocumentTexts(t, handler, document)
+		for where, text := range map[string]string{"live tree": apitest.LiveTree(t, documents, document), "newest version": version} {
+			line := apitest.AskDirective(t, text, "close-decision")
+			if !strings.Contains(line, `state="answered" answered_by="alice" answered_at="`) ||
+				strings.Contains(line, "answer=") || strings.Contains(line, "selected=") {
+				t.Errorf("the %s of the copy on %s reads %.300s after the close, want who answered and when, without words or choices", where, document, line)
+			}
+			if len(text) > pmdoc.MaxDocumentBytes {
+				t.Errorf("the %s of the closed copy on %s has %d bytes, past the %d document bound", where, document, len(text), pmdoc.MaxDocumentBytes)
+			}
 		}
 	}
 	if ask := testserver.ReadBlockAsk(t, handler, source); ask.State != "answered" || ask.Answer == nil || ask.Answer.Text == nil || *ask.Answer.Text != words {
@@ -1390,21 +1401,22 @@ func TestIssueStateCloseSweepsABrowserBlockWrittenAfterPreparation(t *testing.T)
 	wrapper := &peerInsertDocs{}
 	var documents *docs.Service
 	handler, database := testserver.NewInteractionHandler(t, func(database *store.Store) docs.API {
-		documents = docs.New(docs.Deps{Store: database, Identity: apitest.HeaderIdentity(database), Settle: 20 * time.Millisecond})
+		documents = docs.New(docs.Deps{Store: database, Identity: apitest.HeaderIdentity(database), Settle: apitest.PastTheRun})
 		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 		wrapper.API = documents
 		return wrapper
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "LATE", "A browser writes after the private fork", apitest.CloseDecision)
-	apitest.AwaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "close-decision", "Ship it?")
-	testserver.AwaitSettled(t, database, issue.PrimaryArtifactID)
+	if err := documents.SettleIssueDocuments(t.Context(), issue.Key); err != nil {
+		t.Fatal(err)
+	}
 	original := apitest.RequireBlockAsk(t, handler, issue.Key, issue.PrimaryArtifactID, "close-decision")
 	author := testserver.ReadBlockAsk(t, handler, original).Author
 	peer := apitest.ConnectBrowserPeer(t, documents, issue.PrimaryArtifactID)
 	testcleanup.Add(t, peer.Close)
 	wrapper.insert = func() {
-		peer.AppendParagraph(t, ":::ask{#late-state urgency=\"low\" multiple=\"false\"}\nWritten during the atomic close?\n:::\n")
-		apitest.WaitForLiveText(t, documents, issue.PrimaryArtifactID, "Written during the atomic close?")
+		peer.AppendParagraph(t, ":::ask{#late-state urgency=\"low\" multiple=\"false\" state=\"open\"}\nWritten during the atomic close?\n:::\n")
+		apitest.WaitForLiveText(t, documents, issue.PrimaryArtifactID, `#late-state urgency="low" multiple="false" state="open"}`)
 	}
 	requireIssueStateAnswer(t, apitest.DispatchRequest(t, handler, http.MethodPut, apitest.IssueStatePath(issue.Key),
 		map[string]any{"state": "done", "reason": "The browser's later block belongs to the close sweep."}, "bob"), issue.Key, "done")
@@ -1412,7 +1424,12 @@ func TestIssueStateCloseSweepsABrowserBlockWrittenAfterPreparation(t *testing.T)
 	if ask := testserver.ReadBlockAsk(t, handler, original); !ask.Author.SameAs(author) {
 		t.Errorf("close replaced original author %+v with %+v", author, ask.Author)
 	}
+	requireLiveTree(t, documents, issue.PrimaryArtifactID,
+		`#close-decision urgency="med" multiple="false" state="resolved"`, `#late-state urgency="low" multiple="false"}`)
 	apitest.RequireLiveText(t, handler, issue.PrimaryArtifactID, `#close-decision state="resolved"`, `#late-state state="resolved"`)
+	if err := documents.SettleIssueDocuments(t.Context(), issue.Key); err != nil {
+		t.Fatal(err)
+	}
 	testserver.AwaitSettled(t, database, issue.PrimaryArtifactID)
 	if id := apitest.FindBlockAsk(t, handler, issue.Key, issue.PrimaryArtifactID, "late-state"); id != "" {
 		t.Fatalf("the browser's after-fork block opened ask %s on a closed issue", id)
