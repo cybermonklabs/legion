@@ -30,6 +30,7 @@ and tmux, plus libpq for the loopback guard, so it too builds nothing and reache
 
 load("//bazel:dispatch_release_recipe.bzl", "dispatch_release_recipe")
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
+load("//packages/envoy/scripts:defs.bzl", "dispatch_release_member")
 load(":composed-readers.bzl", "composed_readers")
 
 _DRIVER = "//packages/daemon/internal/daemon:rig_binary"
@@ -124,6 +125,7 @@ DAEMON_PROOFS = {
     "child-adoption.sh": "medium",
     "phase-entry-converge.sh": "medium",
     "sub-architect.sh": "small",
+    "task-copies.sh": "medium",
 }
 
 _DEADLINES = {"large": 840, "medium": 280, "small": 60}
@@ -169,6 +171,7 @@ def live_proofs():
             script = script,
             size = size,
             deadline = _DEADLINES[size],
+            envoy = _DAEMON_PROOF_ENVOY.get(script, []),
             tools = ["gh", "git", "tmux"],
         )
     for part in PARENT_WAITS_PARTS:
@@ -193,6 +196,42 @@ def live_proofs():
             "//scripts/e2e/lib:target_go",
         ],
         env = {"LEGION_E2E_COMPOSED_BUILD": _runfile(":composed_previous")},
+        cli = True,
+    )
+    owner_recipe = dispatch_release_recipe("dispatch_owner_source")
+    dispatch_release_member(
+        name = "owner_source_archive",
+        member = "source.tar",
+        recipe = owner_recipe,
+        source = "@dispatch_owner_source//:release",
+    )
+    dispatch_release_member(
+        name = "owner_node_modules_archive",
+        member = "node_modules.tar",
+        recipe = owner_recipe,
+        source = "@dispatch_owner_source//:release",
+    )
+    owner_archive = ":owner_source_archive"
+    owner_install = ":owner_node_modules_archive"
+    daemon_proof_test(
+        script = "owner-steps-client.sh",
+        size = "medium",
+        deadline = _DEADLINES["medium"],
+        envoy = ["LEGION_TEST_BUILD_DISPATCH"],
+        tools = ["gh", "git", "jq", "tmux"],
+        data = [
+            owner_archive,
+            owner_install,
+            "e2e/owner-client.ts",
+            "//packages/claude-envoy:owner_client",
+            "//packages/contracts:daemon_api_fixtures",
+            "//packages/pi-legion:owner_client",
+            "//packages/pi-shared:srcs",
+        ],
+        env = {
+            "LEGION_E2E_PREVIOUS_ARCHIVE": _runfile(owner_archive),
+            "LEGION_E2E_PREVIOUS_INSTALL": _runfile(owner_install),
+        },
         cli = True,
     )
     fixture_proof_test(
