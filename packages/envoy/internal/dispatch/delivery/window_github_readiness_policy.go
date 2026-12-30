@@ -72,7 +72,7 @@ func (r *WindowReconcile) readReadinessPolicies(ctx context.Context, repo string
 	return policies, policyAt, rows.Err()
 }
 
-func (p windowReadinessPolicy) matches(branch string, effective []githubapp.BranchRuleEvidence) bool {
+func (p windowReadinessPolicy) matches(branch string, isDefault bool, effective []githubapp.BranchRuleEvidence) bool {
 	if p.ID <= 0 {
 		return false
 	}
@@ -87,7 +87,7 @@ func (p windowReadinessPolicy) matches(branch string, effective []githubapp.Bran
 		if condition.Include == nil {
 			condition.Include = []string{"~ALL"}
 		}
-		applies, err := condition.MatchesBranch(branch, true)
+		applies, err := condition.MatchesBranch(branch, isDefault)
 		if err != nil {
 			return false
 		}
@@ -127,11 +127,11 @@ func readinessRuleValues(rules []githubapp.BranchRuleEvidence) []string {
 	return values
 }
 
-func (r *WindowReconcile) verifyReadinessPolicies(ctx context.Context, repo windowRepo, rules windowRulesRead,
+func (r *WindowReconcile) verifyReadinessPolicies(ctx context.Context, repo windowRepo, rules windowRulesRead, isDefault bool,
 	policies []windowReadinessPolicy) error {
 	for _, p := range policies {
 		actual := rules.byRuleset[p.ID]
-		if p.matches(rules.branch, actual) {
+		if p.matches(rules.branch, isDefault, actual) {
 			continue
 		}
 		if p.ID > 0 && p.Action != "deleted" && p.Rules == nil && !p.UpdatedAt.IsZero() {
@@ -141,7 +141,7 @@ func (r *WindowReconcile) verifyReadinessPolicies(ctx context.Context, repo wind
 			}
 			snapshot, err := r.github.BranchRuleset(ctx, token, repo.owner, repo.name, p.ID)
 			if err == nil && !snapshot.UpdatedAt.Before(p.UpdatedAt) &&
-				(windowReadinessPolicy{BranchRulesetSnapshot: snapshot}).matches(rules.branch, actual) {
+				(windowReadinessPolicy{BranchRulesetSnapshot: snapshot}).matches(rules.branch, isDefault, actual) {
 				continue
 			}
 		}
