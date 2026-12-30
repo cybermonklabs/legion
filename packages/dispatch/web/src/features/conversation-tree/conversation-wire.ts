@@ -6,6 +6,9 @@ import type { DisplayTree } from "../../api/types";
 export interface NodeAnswer {
   readonly by: Actor;
   readonly at: string;
+  /** When the question was first answered. A change of the answer keeps it, so the rows written
+   *  under the answer stay under it. */
+  readonly first_at?: string;
   readonly selected: readonly string[];
   readonly text: string;
   readonly text_tree?: DisplayTree;
