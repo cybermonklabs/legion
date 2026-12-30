@@ -6,8 +6,9 @@
 // stage after it, every routed page and each arm's reads to main's by the rules of the walk's
 // acceptance (search_as_of_walk_rules_test.go). Rule 4 holds the blocks each arm reads under the
 // head's statement at a cut to the blocks the same arm reads under main's statement of the same
-// search at the same cut, both measured in the same run (cutReadsCostProblems). It holds the
-// fixtures each test adds, and the reads of each side's statement those tests compare.
+// search at the same cut, both measured in the same run (cutReadsCostProblems),
+// and the issue arm's walk to main's walk. The file also holds the fixtures each test adds, and the
+// reads of each side's statement those tests compare.
 package search_test
 
 import (
@@ -1328,6 +1329,12 @@ func cutReadsCostProblems(t *testing.T, head, main map[string]cutReadsArm, label
 				kind, headArm.blocks, ratio, mainArm.blocks)
 			t.Logf("%s: the %s arm under the head's statement at the cut, by scan:\n%s", label, kind, headArm.reads)
 			t.Logf("%s: the %s arm under main's statement at the cut, by scan:\n%s", label, kind, mainArm.reads)
+		} else if kind == "issue" && headArm.walk > mainArm.walk {
+			// Main's statement reads more than the head's after its walk, so the total has room for a row
+			// lookup in each window of the head's walk. The post arms walk by another plan than main's,
+			// which can read a few blocks more, so the issue arm's walk alone is held.
+			problems[kind] = fmt.Sprintf("rule 4: the walk of the issue arm reads %.0f blocks under the head's statement at the cut, more than the %.0f under main's",
+				headArm.walk, mainArm.walk)
 		}
 	}
 	return problems
