@@ -189,7 +189,7 @@ func TestSessionCredentialReplaysOnlyAnInactiveTokenAndReplayableBody(t *testing
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			broker := newStubBroker(t, credentialAnswer)
-			runtime := t.TempDir()
+			runtime := privateRuntimeFixture(t)
 			env := map[string]string{"AGENT_SECRETS_URL": broker.URL(), "XDG_RUNTIME_DIR": runtime}
 			requireSessionCacheOS(t)
 			const target = "https://example.test"

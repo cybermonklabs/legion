@@ -42,7 +42,7 @@ func TestSessionCredentialUsesOneTradeAcrossProcesses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := t.TempDir()
+	dir := privateRuntimeFixture(t)
 	cmdFor := func(target, brokerURL, session, scope, cut, principal string) *exec.Cmd {
 		cmd := exec.CommandContext(ctx, executable, "-test.run=^TestSessionCredentialCacheChild$")
 		cmd.Env = append(os.Environ(), "SESSION_CACHE_CHILD=1", "SESSION_CACHE_ORIGIN="+target, "AGENT_SECRETS_URL="+brokerURL,
@@ -114,7 +114,7 @@ func TestSessionCredentialCacheChild(t *testing.T) {
 func TestSessionCredentialCacheModesAndRoundTrip(t *testing.T) {
 	requireSessionCacheOS(t)
 	broker := newStubBroker(t, credentialAnswer)
-	dir := t.TempDir()
+	dir := privateRuntimeFixture(t)
 	cfg := sessionCacheFixtureConfig(broker.URL(), dir)
 	first := cacheFixtureRequest(t, cfg)
 	path := onlySessionEntry(t, dir)
@@ -167,7 +167,7 @@ func TestSessionCredentialCacheRejectsUnsafeDirectories(t *testing.T) {
 	for _, row := range []string{"symlink", "group-readable", "foreign-owner", "relative runtime", "open runtime", "unset runtime"} {
 		t.Run(row, func(t *testing.T) {
 			broker := newStubBroker(t, credentialAnswer)
-			runtimeDir := t.TempDir()
+			runtimeDir := privateRuntimeFixture(t)
 			legion := filepath.Join(runtimeDir, "legion")
 			if err := os.Mkdir(legion, 0700); err != nil {
 				t.Fatal(err)
@@ -176,12 +176,18 @@ func TestSessionCredentialCacheRejectsUnsafeDirectories(t *testing.T) {
 			probe := tokens
 			switch row {
 			case "symlink":
-				probe = t.TempDir()
-				if err := os.Symlink(probe, tokens); err != nil {
+				probe = filepath.Join(legion, "other")
+				if err := os.Mkdir(probe, 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink("other", tokens); err != nil {
 					t.Fatal(err)
 				}
 			case "group-readable":
-				if err := os.Mkdir(tokens, 0750); err != nil {
+				if err := os.Mkdir(tokens, 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(tokens, 0750); err != nil {
 					t.Fatal(err)
 				}
 			case "foreign-owner":
@@ -194,7 +200,14 @@ func TestSessionCredentialCacheRejectsUnsafeDirectories(t *testing.T) {
 			case "relative runtime", "open runtime", "unset runtime":
 				probe = legion
 				if row == "relative runtime" {
-					runtimeDir = filepath.Base(runtimeDir)
+					cwd, err := os.Getwd()
+					if err != nil {
+						t.Fatal(err)
+					}
+					runtimeDir, err = filepath.Rel(cwd, runtimeDir)
+					if err != nil {
+						t.Fatal(err)
+					}
 				}
 				if row == "open runtime" {
 					if err := os.Chmod(runtimeDir, 0750); err != nil {
@@ -207,9 +220,18 @@ func TestSessionCredentialCacheRejectsUnsafeDirectories(t *testing.T) {
 			}
 			home, scratch := t.TempDir(), t.TempDir()
 			t.Setenv("XDG_RUNTIME_DIR", runtimeDir)
+			if runtimeDir == "" {
+				if err := os.Unsetenv("XDG_RUNTIME_DIR"); err != nil {
+					t.Fatal(err)
+				}
+			}
 			t.Setenv("TMPDIR", scratch)
 			t.Setenv("HOME", home)
-			before := directoryNames(t, "/tmp")
+			paths := []string{probe, home, scratch, "/tmp"}
+			before := make([][]string, len(paths))
+			for i, path := range paths {
+				before[i] = directoryNames(t, path)
+			}
 			cfg := sessionCacheFixtureConfig(broker.URL(), runtimeDir)
 			cfg.Getenv = func(name string) string {
 				switch name {
@@ -227,13 +249,10 @@ func TestSessionCredentialCacheRejectsUnsafeDirectories(t *testing.T) {
 			if trades := len(broker.Requests()); trades != 2 {
 				t.Errorf("got %d trades in unsafe runtime, want 2", trades)
 			}
-			for _, path := range []string{probe, home, scratch} {
-				if names := directoryNames(t, path); len(names) != 0 {
-					t.Error("credential was written outside a valid runtime cache")
+			for i, path := range paths {
+				if after := directoryNames(t, path); !reflect.DeepEqual(before[i], after) {
+					t.Errorf("directory listing changed during the credential requests in the %s case", row)
 				}
-			}
-			if after := directoryNames(t, "/tmp"); !reflect.DeepEqual(before, after) {
-				t.Error("the /tmp directory listing changed during the request")
 			}
 		})
 	}
@@ -244,7 +263,7 @@ func TestSessionCredentialCacheDiscardsMalformedForeignOrDeadEntry(t *testing.T)
 	for _, name := range []string{"malformed JSON", "different principal", "renewal passed", "read lifetime too short", "foreign file mode"} {
 		t.Run(name, func(t *testing.T) {
 			broker := newStubBroker(t, credentialAnswer)
-			dir := t.TempDir()
+			dir := privateRuntimeFixture(t)
 			cfg := sessionCacheFixtureConfig(broker.URL(), dir)
 			cfg.Read = true
 			cacheFixtureRequest(t, cfg)
@@ -288,7 +307,7 @@ func TestSessionCredentialCacheDiscardsMalformedForeignOrDeadEntry(t *testing.T)
 }
 
 func TestSessionCredentialTokenFileIsReadOnEveryRequestAndNeverCached(t *testing.T) {
-	dir, runDir := t.TempDir(), t.TempDir()
+	dir, runDir := t.TempDir(), privateRuntimeFixture(t)
 	key := testKey(t)
 	credentialFileWrite(t, filepath.Join(dir, "key.pem"), credentialPEM(t, key))
 	path := filepath.Join(dir, "credential.json")
@@ -318,6 +337,15 @@ func TestSessionCredentialTokenFileIsReadOnEveryRequestAndNeverCached(t *testing
 	if len(directoryNames(t, runDir)) != 0 {
 		t.Error("the runtime cache was used for a token file")
 	}
+}
+
+func privateRuntimeFixture(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp(t.TempDir(), "runtime-")
+	if err != nil {
+		t.Fatal("could not create the owner-only runtime fixture")
+	}
+	return dir
 }
 
 func sessionCacheFixtureConfig(broker, runtimeDir string) SessionCredentialConfig {
