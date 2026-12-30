@@ -329,6 +329,41 @@ func TestStoreGCResumesInterruptedGenerationDeletion(t *testing.T) {
 	lifecycleExists(t, unrecognized, true)
 }
 
+func TestStoreGCCollectsAbandonedStagingBeforeAWaitForRetirement(t *testing.T) {
+	for _, held := range []bool{false, true} {
+		t.Run(fmt.Sprintf("held=%t", held), func(t *testing.T) {
+			c, checkout, index, _ := retireFixture(t)
+			c.retirementSlots = 1
+			if err := c.QueueRetirement(t.Context(), checkout); err != nil {
+				t.Fatal(err)
+			}
+			receipt := retirePendingFile(c, checkout)
+			if held {
+				slot := filepath.Join(filepath.Dir(receipt), "collection-worker-0.lock")
+				lifecycleWrite(t, slot, "")
+				lock := lifecycleFlock(t, slot, unix.LOCK_EX)
+				defer lifecycleRelease(t, lock)
+			}
+			engine, retired := strings.Repeat("a", 64), strings.Repeat("b", 64)
+			stage := filepath.Join(c.Root, retired, lifecycleRepo, "staging", ".deleting-"+lifecycleGeneration)
+			lifecycleWrite(t, filepath.Join(stage, "codegraph.db"), "remaining bytes")
+			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+			defer cancel()
+			err := c.GC(ctx, engine)
+			if held {
+				if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "acquire retirement verifier slot") {
+					t.Fatalf("fixture missed the retirement slot wait: %v", err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			lifecycleExists(t, stage, false)
+			lifecycleExists(t, receipt, held)
+			assertLegacyIndex(t, index, held)
+		})
+	}
+}
+
 func TestStoreGCResumesInterruptedBaseDeletionAfterEngineRollback(t *testing.T) {
 	root := t.TempDir()
 	engine := strings.Repeat("a", 64)
@@ -571,6 +606,57 @@ func TestPrepareRegistrationSurvivesAnOrdinaryCheckoutRefresh(t *testing.T) {
 	}
 	lifecycleExists(t, ordinary, true)
 	lifecycleExists(t, filename, false)
+}
+
+func TestStoreGCAcceptsEngineRootLocks(t *testing.T) {
+	for _, name := range []string{"rebuild.lock", "build.lock"} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			active := strings.Repeat("a", 64)
+			retired := strings.Repeat("b", 64)
+			activeLock := filepath.Join(root, active, name)
+			retiredLock := filepath.Join(root, retired, name)
+			lifecycleWrite(t, activeLock, "")
+			lifecycleWrite(t, retiredLock, "")
+
+			c := Consumer{Root: root}
+			t.Setenv("CODEGRAPH_BASES_IMAGE_LIST", filepath.Join(root, "absent-image-list.json"))
+			if err := c.Marks(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.GC(t.Context(), active); err != nil {
+				t.Fatal(err)
+			}
+			lifecycleExists(t, activeLock, true)
+			lifecycleExists(t, filepath.Dir(retiredLock), false)
+		})
+	}
+}
+
+func TestStoreGCRejectsADirectoryAtAnEngineRootLockName(t *testing.T) {
+	for _, useActiveEngine := range []bool{true, false} {
+		t.Run(fmt.Sprintf("active=%t", useActiveEngine), func(t *testing.T) {
+			active := strings.Repeat("a", 64)
+			engine := strings.Repeat("b", 64)
+			if useActiveEngine {
+				engine = active
+			}
+			for _, name := range []string{"build.lock", "BUILD.LOCK"} {
+				root := t.TempDir()
+				reserved := filepath.Join(root, engine, name)
+				note := filepath.Join(reserved, "owner", "repo", "note")
+				lifecycleWrite(t, note, "preserve this data")
+				c := Consumer{Root: root}
+				err := c.CollectBases(t.Context(), active)
+				if !errors.Is(err, ErrObjectIntegrity) || !strings.Contains(err.Error(), reserved) {
+					t.Errorf("collection with a directory at %q returned %v, want integrity failure", reserved, err)
+				}
+				if data, err := os.ReadFile(note); err != nil || string(data) != "preserve this data" {
+					t.Errorf("collector changed data under a reserved name: %q, %v", data, err)
+				}
+			}
+		})
+	}
 }
 
 func TestListDirsDistinguishesMissingFromEmpty(t *testing.T) {

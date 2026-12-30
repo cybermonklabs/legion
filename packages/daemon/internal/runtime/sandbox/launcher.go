@@ -745,6 +745,9 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 	shim := []string{r.tools.Legion, "worker-shim", connectFlag, r.streamURL, "--boot-token-file", dir + "/" + bootTokenKey, "--pod-safety", "--stop-grace", r.terminationGrace.String()}
 	if l.spec.Role != claim.RoleController {
 		shim = append(shim, "--warm-codegraph")
+		if l.microVM != nil && l.virtual == nil {
+			shim = append(shim, "--"+workspace.NativeCodegraphRetirementFlag)
+		}
 	}
 	if r.mountsProviders() {
 		shim = append(shim, "--provider-env-dir", ProvidersDir)

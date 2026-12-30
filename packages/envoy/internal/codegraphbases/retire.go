@@ -1,50 +1,246 @@
 package codegraphbases
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"golang.org/x/sys/unix"
 )
 
 const pendingDeletions = "pending-index-deletions"
 const legacyDatabase = "codegraph.db"
 const legacyLock = legacyDatabase + ".flock"
+const retirementAlias = ".codegraph.db.retiring"
+const retirementMarker = legacyDatabase + ".retirement"
+const retirementMarkerStagePrefix = ".codegraph-retirement-marker-"
+const retirementMainStage = ".codegraph.db.restore-main"
+const retirementDirectoryToken = ".codegraph-directory-id"
 
-var errLegacyBusy = errors.New("legacy index has an active reader")
+const retirementCheckoutWorkers = 16
+const retirementDeadline = time.Hour
+const retirementReadWindow = 50 * time.Minute
+const retirementReportAllowance = 10 * time.Second
+
+var legacyIndexNames = [...]string{legacyDatabase, legacyDatabase + "-wal", legacyDatabase + "-shm"}
+
+var retirementDiscoveryTimeout = 5 * time.Minute
+var retirementCheckoutTimeout = 5 * time.Minute
+var retirementRecoveryAllowance = 30 * time.Second
+
+var errLegacyBusy = errors.New("retirement lock is held")
 var errRetirementIneligible = errors.New("legacy index retirement skipped")
+var errRetirementUnknown = errors.New("UNKNOWN legacy index retirement")
+var errRetirementRolledBack = errors.New("interrupted legacy retirement was rolled back")
+var errRetirementRetryTargetChanged = errors.New("retirement retry directory changed")
 
 type pendingIndexDeletion struct {
-	Checkout string `json:"checkout"`
+	Checkout               string                              `json:"checkout"`
+	CheckoutToken          string                              `json:"checkoutToken,omitempty"`
+	ReceiptOrigin          string                              `json:"receiptOrigin,omitempty"`
+	GitDirectory           string                              `json:"gitDirectory,omitempty"`
+	CheckoutIdentity       *retirementIdentity                 `json:"checkoutIdentity,omitempty"`
+	ConservativeRollbacks  int                                 `json:"conservativeRollbacks,omitempty"`
+	QueuedAt               time.Time                           `json:"queuedAt,omitzero"`
+	EligibleAt             time.Time                           `json:"eligibleAt,omitzero"`
+	Deadline               time.Time                           `json:"deadline,omitzero"`
+	VerificationCheckpoint *retirementCheckpoint               `json:"verificationCheckpoint,omitempty"`
+	Removals               map[string]retirementRemoval        `json:"removals,omitempty"`
+	RetryTargets           map[string]retirementDirectoryRetry `json:"retryTargets,omitempty"`
+	UnwitnessedTargets     []string                            `json:"discovery,omitempty"`
+}
+
+type retirementDirectoryRetry struct {
+	Path     string             `json:"path"`
+	Identity retirementIdentity `json:"identity"`
+}
+
+func (r *retirementDirectoryRetry) Error() string {
+	return fmt.Sprintf("retirement needs to retry the exclusive holder at %q", r.Path)
+}
+
+type retirementRemoval struct {
+	Directory          retirementIdentity `json:"directory"`
+	DirectoryPath      string             `json:"directoryPath,omitempty"`
+	DirectoryToken     string             `json:"directoryToken,omitempty"`
+	DirectoryBirth     *retirementBirth   `json:"directoryBirth,omitempty"`
+	Aliases            []string           `json:"aliases,omitempty"`
+	Database           *legacyFile        `json:"database,omitempty"`
+	Lock               retirementIdentity `json:"lock"`
+	LockBirth          *retirementBirth   `json:"lockBirth,omitempty"`
+	Files              []legacyFile       `json:"files,omitempty"`
+	Staging            bool               `json:"staging,omitempty"`
+	Marker             string             `json:"marker,omitempty"`
+	Restoring          bool               `json:"restoring,omitempty"`
+	Canceled           bool               `json:"canceled,omitempty"`
+	Aliased            bool               `json:"aliased,omitempty"`
+	Complete           bool               `json:"complete,omitempty"`
+	RetryAfterRollback bool               `json:"retryAfterRollback,omitempty"`
+	Released           bool               `json:"released,omitempty"`
+	ReleasedFiles      []legacyFile       `json:"releasedFiles,omitempty"`
+}
+
+type retirementIdentity struct {
+	Device uint64 `json:"device"`
+	Inode  uint64 `json:"inode"`
+}
+
+type retirementBirth struct {
+	Seconds     int64  `json:"seconds"`
+	Nanoseconds uint32 `json:"nanoseconds"`
+}
+
+type legacyFile struct {
+	Name     string             `json:"name"`
+	Link     string             `json:"link,omitempty"`
+	Digest   string             `json:"digest,omitempty"`
+	Identity retirementIdentity `json:"identity"`
+	Size     int64              `json:"size"`
+	Changed  unix.Timespec      `json:"changed"`
+	Birth    *retirementBirth   `json:"birth,omitempty"`
+	modified unix.Timespec
 }
 
 type retirementStatus struct {
-	IndexPath    string `json:"indexPath"`
-	Mode         string `json:"mode"`
-	State        string `json:"state"`
-	ContentCheck string `json:"contentCheck"`
+	IndexPath              string                `json:"indexPath"`
+	Mode                   string                `json:"mode"`
+	State                  string                `json:"state"`
+	ContentCheck           string                `json:"contentCheck"`
+	Unreadable             []string              `json:"unreadable"`
+	VerificationCheckpoint *retirementCheckpoint `json:"verificationCheckpoint,omitempty"`
+}
+
+type retirementCheckpoint struct {
+	Cursor         string `json:"cursor"`
+	CheckedFiles   int    `json:"checkedFiles"`
+	Reason         string `json:"reason"`
+	Directory      string `json:"directory,omitempty"`
+	DirectoryToken string `json:"directoryToken,omitempty"`
+}
+
+func (checkpoint *retirementCheckpoint) valid() bool {
+	return checkpoint != nil && checkpoint.Reason == "time-cap" && checkpoint.CheckedFiles > 0 &&
+		checkpoint.Cursor != "" && len(checkpoint.Cursor) <= 256 &&
+		strings.IndexFunc(checkpoint.Cursor, func(r rune) bool {
+			return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' || r == '.')
+		}) == -1
+}
+
+type retirementVerificationYield struct {
+	checkpoint retirementCheckpoint
+}
+
+func (*retirementVerificationYield) Error() string {
+	return "legacy index content verification reached its time cap"
+}
+
+type retirementObservation struct {
+	opaque        bool
+	hidden        map[string]string
+	admitVerifier func(context.Context) (context.Context, func(), error)
 }
 
 // RetireIndex removes a checkout's legacy index after verifying the shared replacement.
 func (c Consumer) RetireIndex(ctx context.Context, checkout string) error {
 	root, err := retirementCheckoutRoot(ctx, checkout)
-	if errors.Is(err, errRetirementIneligible) {
-		c.log("retire-index %q: %v", checkout, err)
-		return nil
-	}
 	if err != nil {
 		return err
 	}
-	pending := filepath.Join(c.Root, pendingDeletions, checkoutHash(root)+".json")
-	if _, err := storeDirectory(filepath.Dir(pending)); err != nil {
+	queue := filepath.Join(c.Root, pendingDeletions)
+	token, err := checkoutRetirementToken(root, filepath.Join(queue, checkoutHash(root)+".json"))
+	if err != nil {
 		return err
 	}
-	return c.retireIndex(ctx, root, pending)
+	if err := os.MkdirAll(queue, 0700); err != nil {
+		return err
+	}
+	queueDir, err := unix.Open(queue, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return fmt.Errorf("open pending retirement directory %q: %w", queue, err)
+	}
+	defer unix.Close(queueDir)
+	retry := time.NewTicker(25 * time.Millisecond)
+	defer retry.Stop()
+	for ctx.Err() == nil {
+		owner, err := lockRetirementEntry(queueDir, "checkout-"+token+".lock", true)
+		if err == nil {
+			defer unix.Close(owner)
+			current, err := observeRetirementDirectory(root)
+			if err != nil || current.token != token || current.path != root {
+				return fmt.Errorf("%w: checkout %q changed while claiming retirement: %v", errRetirementUnknown, root, err)
+			}
+			if err := checkOpenIndexEntry(unix.AT_FDCWD, queue, queueDir, unix.S_IFDIR); err != nil {
+				return err
+			}
+			pending, err := pendingRetirementAt(queue, root)
+			if err != nil {
+				return err
+			}
+			return c.retireIndexAt(ctx, root, pending, true, queueDir, token)
+		}
+		if !errors.Is(err, errLegacyBusy) {
+			return err
+		}
+		pending, err := pendingRetirementAt(queue, root)
+		if err != nil {
+			return err
+		}
+		record, err := readJSONFile[pendingIndexDeletion](pending)
+		if err == nil && record.CheckoutToken == token && record.validName(filepath.Base(pending)) {
+			c.log("retire-index %q: another process owns retirement receipt %q", root, pending)
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+		case <-retry.C:
+		}
+	}
+	return ctx.Err()
+}
+
+func checkoutRetirementToken(root, pending string) (string, error) {
+	dir, err := unix.Open(root, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return "", fmt.Errorf("%w: open checkout %q: %v", errRetirementUnknown, root, err)
+	}
+	defer unix.Close(dir)
+	if err := checkOpenIndexEntry(unix.AT_FDCWD, root, dir, unix.S_IFDIR); err != nil {
+		return "", err
+	}
+	token, err := readRetirementDirectoryToken(dir)
+	if !errors.Is(err, os.ErrNotExist) {
+		return token, err
+	}
+	if err := unix.Flock(dir, unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		return "", fmt.Errorf("%w: lock checkout %q for its directory token: %v", errRetirementUnknown, root, err)
+	}
+	token, err = readRetirementDirectoryToken(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		record, readErr := readJSONFile[pendingIndexDeletion](pending)
+		if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+			return "", fmt.Errorf("%w: read pending retirement %q: %v", errRetirementUnknown, pending, readErr)
+		}
+		if record.CheckoutToken != "" {
+			return "", fmt.Errorf("%w: checkout %q is missing its recorded directory token", errRetirementUnknown, root)
+		}
+		token, err = ensureRetirementDirectoryToken(dir)
+	}
+	if err != nil {
+		return "", err
+	}
+	return token, checkOpenIndexEntry(unix.AT_FDCWD, root, dir, unix.S_IFDIR)
 }
 
 func retirementCheckoutRoot(ctx context.Context, checkout string) (string, error) {
@@ -52,15 +248,38 @@ func retirementCheckoutRoot(ctx context.Context, checkout string) (string, error
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return "", ctxErr
 	}
-	if err != nil && checkout != "" {
-		if _, statErr := os.Stat(checkout); errors.Is(statErr, os.ErrNotExist) {
-			return "", fmt.Errorf("%w: checkout does not exist", errRetirementIneligible)
-		}
+	if err != nil {
+		return "", fmt.Errorf("%w: cannot resolve checkout %q: %v", errRetirementUnknown, checkout, err)
 	}
-	return root, err
+	canonical, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", fmt.Errorf("%w: resolve canonical checkout %q: %w", errRetirementUnknown, root, err)
+	}
+	return canonical, nil
 }
 
 func (c Consumer) retirementStatus(ctx context.Context, checkout string, verify bool) (retirementStatus, error) {
+	return c.retirementStatusForTarget(ctx, checkout, "", verify, "")
+}
+
+func (c Consumer) retirementStatusForTarget(ctx context.Context, checkout, target string, verify bool, cursor string) (retirementStatus, error) {
+	name := ""
+	if target != "" {
+		name = filepath.Base(target)
+		if !validRetirementScope(name) {
+			return retirementStatus{}, fmt.Errorf("%w: cannot scope CodeGraph status to %q", errRetirementUnknown, target)
+		}
+	}
+	if verify && c.retirementVerifier != nil {
+		// Leave time for the response, lock revalidation and durable receipt.
+		budget := retirementReadWindow
+		if deadline, ok := ctx.Deadline(); ok {
+			budget = min(budget, time.Until(deadline)-retirementReportAllowance)
+		}
+		return c.retirementVerifier(ctx, retirementRequest{
+			Checkout: checkout, Directory: name, Cursor: cursor, BudgetMS: max(1, budget.Milliseconds()),
+		})
+	}
 	args := []string{"status", "--json"}
 	if verify {
 		args = append(args, "--verify-content")
@@ -68,6 +287,12 @@ func (c Consumer) retirementStatus(ctx context.Context, checkout string, verify 
 	cmd := c.command(ctx, args...)
 	cmd.Dir = checkout
 	cmd.Env = append(cmd.Environ(), "CODEGRAPH_SHARED_CONFIG="+filepath.Join(c.Root, "shared.json"))
+	if verify {
+		cmd.Env = append(cmd.Env, "CODEGRAPH_RETIREMENT_VERIFY_CURSOR="+cursor)
+	}
+	if name != "" {
+		cmd.Env = append(cmd.Env, "CODEGRAPH_DIR="+name)
+	}
 	cmd.Stderr = c.Log
 	body, err := cmd.Output()
 	if ctxErr := ctx.Err(); ctxErr != nil {
@@ -76,171 +301,1956 @@ func (c Consumer) retirementStatus(ctx context.Context, checkout string, verify 
 	if err != nil {
 		return retirementStatus{}, fmt.Errorf("codegraph %s in %q: %w", strings.Join(args, " "), checkout, err)
 	}
+	return decodeRetirementStatus(body, checkout, target)
+}
+
+func decodeRetirementStatus(body []byte, checkout, target string) (retirementStatus, error) {
 	var status retirementStatus
 	if err := decodeStoreRecord(body, &status); err != nil {
 		return retirementStatus{}, fmt.Errorf("read codegraph status in %q: %w", checkout, err)
 	}
-	if strings.TrimSpace(status.IndexPath) == "" {
-		return retirementStatus{}, fmt.Errorf("codegraph status in %q has no index path", checkout)
-	}
 	if !filepath.IsAbs(status.IndexPath) || filepath.Clean(status.IndexPath) != status.IndexPath || filepath.Dir(status.IndexPath) != checkout {
-		return retirementStatus{}, fmt.Errorf("%w: unsupported index path %q", errRetirementIneligible, status.IndexPath)
+		return retirementStatus{}, fmt.Errorf("%w: unsupported index path %q", errRetirementUnknown, status.IndexPath)
+	}
+	if target != "" && !sameRetirementIndexPath(status.IndexPath, target) {
+		return retirementStatus{}, fmt.Errorf("%w: scoped CodeGraph status returned %q for %q", errRetirementUnknown, status.IndexPath, target)
 	}
 	return status, nil
 }
 
-func (c Consumer) retireIndex(ctx context.Context, checkout, pending string) error {
-	status, err := c.retirementStatus(ctx, checkout, false)
-	if errors.Is(err, errRetirementIneligible) {
-		return c.cancelRetirement(ctx, checkout, pending, err)
-	}
-	if err != nil {
-		return err
-	}
-	if status.Mode != "shared" {
-		return c.cancelRetirement(ctx, checkout, pending, fmt.Errorf("%w: index mode is %q", errRetirementIneligible, status.Mode))
-	}
-	names := []string{status.IndexPath, filepath.Join(checkout, ".codegraph"), filepath.Join(checkout, ".codegraph-worktree-"+checkoutHash(checkout)[:24])}
-	slices.Sort(names)
-	busy := false
-	for _, path := range slices.Compact(names) {
-		err := c.retireDirectory(ctx, checkout, path, status)
-		switch {
-		case errors.Is(err, errLegacyBusy):
-			busy = true
-		case errors.Is(err, errRetirementIneligible):
-			return c.cancelRetirement(ctx, checkout, pending, err)
-		case err != nil:
-			return fmt.Errorf("retire-index %q: %w", path, err)
-		}
-	}
+func (c Consumer) retireIndex(ctx context.Context, checkout, pending string, requested bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if busy {
-		return writeJSONFile(pending, pendingIndexDeletion{Checkout: checkout})
+	queue := filepath.Dir(pending)
+	if err := os.MkdirAll(queue, 0700); err != nil {
+		return err
 	}
-	return removeIfPresent(pending)
+	queueDir, err := unix.Open(queue, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return fmt.Errorf("open pending retirement directory %q: %w", queue, err)
+	}
+	defer unix.Close(queueDir)
+	return c.retireIndexAt(ctx, checkout, pending, requested, queueDir, "")
 }
 
-func (c Consumer) retireDirectory(ctx context.Context, checkout, path string, status retirementStatus) error {
-	dir, err := unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if errors.Is(err, os.ErrNotExist) {
+func (c Consumer) retireIndexAt(ctx context.Context, checkout, pending string, requested bool, queueDir int, tokenGuard string) error {
+	queue := filepath.Dir(pending)
+	queueLock, err := lockRetirementEntry(queueDir, filepath.Base(pending)+".lock", true)
+	if errors.Is(err, errLegacyBusy) {
+		c.log("retire-index %q: another process holds the pending retirement lock %q", checkout, pending+".lock")
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	defer unix.Close(dir)
-
-	files, err := legacyFiles(dir)
-	if err != nil || len(files) == 0 {
+	defer unix.Close(queueLock)
+	if err := checkOpenIndexEntry(unix.AT_FDCWD, queue, queueDir, unix.S_IFDIR); err != nil {
 		return err
 	}
-	lock, err := unix.Openat(dir, legacyLock, unix.O_RDONLY|unix.O_CREAT|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0600)
+	return c.retireCheckedOutIndex(ctx, checkout, pending, requested, queueDir, tokenGuard, nil)
+}
+
+// The caller holds the checkout's pending receipt lock.
+func (c Consumer) retireCheckedOutIndex(ctx context.Context, checkout, pending string, requested bool, queueDir int, tokenGuard string, observation *retirementObservation) error {
+	queue := filepath.Dir(pending)
+	receiptPath := fmt.Sprintf("/proc/self/fd/%d/%s", queueDir, filepath.Base(pending))
+	if observation == nil {
+		observation = new(retirementObservation)
+	}
+	markOpaque := func() { observation.opaque = true }
+
+	persisted, err := os.ReadFile(receiptPath)
+	var record pendingIndexDeletion
+	if err == nil {
+		err = decodeStoreRecord(persisted, &record)
+	}
+	newReceipt := errors.Is(err, os.ErrNotExist)
+	dirty := newReceipt
+	if dirty {
+		record = pendingIndexDeletion{Checkout: checkout, QueuedAt: time.Now()}
+	} else if err != nil {
+		return fmt.Errorf("%w: read pending retirement %q: %w", errRetirementUnknown, pending, err)
+	} else if !record.validName(filepath.Base(pending)) {
+		return fmt.Errorf("%w: pending retirement %q does not match checkout %q", errRetirementUnknown, pending, checkout)
+	}
+	reportRollbacks := func() {
+		if record.ConservativeRollbacks >= 2 {
+			c.log("retire-index %q: one-hour retirement deadline at risk after %d consecutive conservative rollbacks", checkout, record.ConservativeRollbacks)
+		}
+	}
+	reportRollbacks()
+	if len(record.UnwitnessedTargets) != 0 {
+		markOpaque()
+		c.log("pending retirement %q: %v: no saved directory witness for %q", pending, errRetirementUnknown, record.UnwitnessedTargets)
+	}
+	unwitnessed := !dirty && len(record.Removals) == 0 && len(record.RetryTargets) == 0
+	legacy := record.legacyCheckout()
+	witnessed := !dirty && !unwitnessed && !legacy
+	if !requested && (record.CheckoutToken == "" || unwitnessed) {
+		markOpaque()
+		c.log("pending retirement %q: %v: no original checkout and index identities could be verified", pending, errRetirementUnknown)
+		return nil
+	}
+	if legacy && record.Checkout != checkout {
+		return fmt.Errorf("%w: old retirement receipt %q needs its original checkout path %q", errRetirementUnknown, pending, record.Checkout)
+	}
+	var resolvedIdentity retirementIdentity
+	var gitDir string
+	if witnessed {
+		resolved, err := record.resolveCheckout(ctx, checkout)
+		if err != nil {
+			markOpaque()
+			return err
+		}
+		if requested && checkout != resolved.path {
+			current, err := observeRetirementDirectory(checkout)
+			if err != nil || current.token != resolved.token || current.identity != resolved.identity {
+				return fmt.Errorf("%w: requested checkout %q does not resolve to pending directory %q: %v", errRetirementUnknown, checkout, resolved.path, err)
+			}
+		}
+		resolvedIdentity = resolved.identity
+		gitDir = resolved.gitDir
+		checkout = resolved.path
+	}
+	checkoutDir, err := unix.Open(checkout, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return fmt.Errorf("%w: open checkout %q: %v", errRetirementUnknown, checkout, err)
+	}
+	defer unix.Close(checkoutDir)
+	identity, err := openIndexIdentity(unix.AT_FDCWD, checkout, checkoutDir, unix.S_IFDIR)
 	if err != nil {
 		return err
 	}
-	defer unix.Close(lock)
-	if err := checkOpenIndexEntry(dir, legacyLock, lock, unix.S_IFREG); err != nil {
+	if legacy && *record.CheckoutIdentity != identity {
+		return fmt.Errorf("%w: original checkout identity at %q differs from the old retirement receipt", errRetirementUnknown, checkout)
+	}
+	checkoutToken, checkoutStage, err := inspectRetirementDirectoryToken(checkoutDir)
+	if tokenGuard != "" && checkoutToken != tokenGuard {
+		return fmt.Errorf("%w: checkout %q changed under its retirement lock: %v", errRetirementUnknown, checkout, err)
+	}
+	if checkoutStage != "" && !witnessed {
+		unbound := pendingIndexDeletion{Checkout: checkout, CheckoutToken: checkoutToken}
+		if _, err := unbound.resolveCheckout(ctx, checkout); err != nil {
+			return err
+		}
+	}
+	if checkoutStage != "" || errors.Is(err, os.ErrNotExist) && !witnessed {
+		if err := unix.Flock(checkoutDir, unix.LOCK_EX|unix.LOCK_NB); err != nil {
+			return fmt.Errorf("%w: lock checkout %q for its directory token: %v", errRetirementUnknown, checkout, err)
+		}
+		token, publishErr := ensureRetirementDirectoryToken(checkoutDir)
+		if unlockErr := errors.Join(publishErr, unix.Flock(checkoutDir, unix.LOCK_UN)); unlockErr != nil {
+			return fmt.Errorf("%w: publish checkout directory token at %q: %v", errRetirementUnknown, checkout, unlockErr)
+		}
+		checkoutToken = token
+		err = nil
+	}
+	if err != nil || witnessed && (record.CheckoutToken != checkoutToken || identity != resolvedIdentity) {
+		markOpaque()
+		return fmt.Errorf("%w: checkout directory token for %q differs from the receipt or could not be verified: %v", errRetirementUnknown, checkout, err)
+	}
+	if legacy && tokenGuard == "" {
+		owner, err := lockRetirementEntry(queueDir, "checkout-"+checkoutToken+".lock", true)
+		if errors.Is(err, errLegacyBusy) {
+			markOpaque()
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		defer unix.Close(owner)
+	}
+	if !witnessed {
+		unbound := pendingIndexDeletion{Checkout: checkout, CheckoutToken: checkoutToken}
+		resolved, err := unbound.resolveCheckout(ctx, checkout)
+		if err != nil {
+			return err
+		}
+		if resolved.identity != identity || resolved.path != checkout {
+			return fmt.Errorf("%w: checkout %q changed during retirement discovery", errRetirementUnknown, checkout)
+		}
+		gitDir = resolved.gitDir
+	}
+	var recovery []string
+	for name, removal := range record.Removals {
+		if name == "." || name == ".." || filepath.Base(name) != name || name == "" {
+			return fmt.Errorf("%w: invalid pending retirement directory %q", errRetirementUnknown, name)
+		}
+		if removal.Released && !validReleasedRetirement(removal) {
+			markOpaque()
+			c.log("retire-index %q: %v: released cancellation has no verified restored set for %q",
+				checkout, errRetirementUnknown, filepath.Join(checkout, name))
+			return nil
+		}
+		if removal.Marker != "" || removal.Restoring || removal.Complete || removal.Canceled {
+			recovery = append(recovery, name)
+		}
+	}
+	for name, retry := range record.RetryTargets {
+		if name == "." || name == ".." || filepath.Base(name) != name || name == "" ||
+			!filepath.IsAbs(retry.Path) || filepath.Clean(retry.Path) != retry.Path || retry.Identity.Inode == 0 {
+			return fmt.Errorf("%w: invalid retirement retry for %q", errRetirementUnknown, name)
+		}
+		if _, recorded := record.Removals[name]; recorded {
+			return fmt.Errorf("%w: retry and removal overlap for %q", errRetirementUnknown, name)
+		}
+	}
+	slices.Sort(recovery)
+	if record.Removals == nil {
+		record.Removals = make(map[string]retirementRemoval)
+	}
+	queueSynced := false
+	originalCheckout := record.Checkout
+	save := func() error {
+		if err := checkOpenIndexEntry(unix.AT_FDCWD, queue, queueDir, unix.S_IFDIR); err != nil {
+			return err
+		}
+		body, err := json.Marshal(record)
+		if err != nil {
+			return err
+		}
+		body = append(body, '\n')
+		if !queueSynced {
+			if err := syncDirectory(filepath.Dir(queue)); err != nil {
+				return err
+			}
+		}
+		if !bytes.Equal(persisted, body) {
+			if err := atomicWriteInDirectory(receiptPath, body, 0600); err != nil {
+				persisted = nil
+				return err
+			}
+			persisted = body
+		} else if !queueSynced {
+			if err := syncDirectory(filepath.Dir(receiptPath)); err != nil {
+				return err
+			}
+		}
+		queueSynced = true
+		dirty = false
+		return nil
+	}
+	var failures []error
+	keep := false
+	var cancellation error
+	countedRollback := false
+	yielded := false
+	startDeadline := func() bool {
+		if !record.EligibleAt.IsZero() {
+			return false
+		}
+		record.EligibleAt = time.Now()
+		if record.Deadline.IsZero() {
+			record.Deadline = record.EligibleAt.Add(retirementDeadline)
+		}
+		return true
+	}
+	rememberReceipt := func() error {
+		if err := checkOpenIndexEntry(unix.AT_FDCWD, checkout, checkoutDir, unix.S_IFDIR); err != nil {
+			return err
+		}
+		token, err := readRetirementDirectoryToken(checkoutDir)
+		if err != nil || token != checkoutToken {
+			return fmt.Errorf("%w: checkout directory token for %q changed: %v", errRetirementUnknown, checkout, err)
+		}
+		if record.ReceiptOrigin == "" && originalCheckout != checkout {
+			record.ReceiptOrigin = originalCheckout
+		}
+		previous := record.Checkout
+		record.Checkout, record.CheckoutToken, record.CheckoutIdentity = checkout, checkoutToken, &identity
+		record.GitDirectory = gitDir
+		unwitnessed = false
+		if err := save(); err != nil {
+			return err
+		}
+		if previous != checkout {
+			c.log("retire-index: rebound pending checkout from %q to %q", previous, checkout)
+		}
+		return nil
+	}
+	attempt := func(name string, status retirementStatus, scope map[string]retirementRemoval) bool {
+		remember := func(removal retirementRemoval) error {
+			record.Removals[name] = removal
+			delete(record.RetryTargets, name)
+			if c.retirementEnqueueOnly && status.Mode == "shared" && status.State == "ready" {
+				startDeadline()
+			}
+			return rememberReceipt()
+		}
+		removal, recorded := record.Removals[name]
+		retry, retrying := record.RetryTargets[name]
+		if !requested && !recorded && !retrying {
+			return true
+		}
+		if !requested && recorded && !completeRetirementDirectoryIdentity(removal) {
+			markOpaque()
+			keep = true
+			c.log("retire-index %q: %v: pending index directory has no saved token", filepath.Join(checkout, name), errRetirementUnknown)
+			return false
+		}
+		if !recorded && len(record.UnwitnessedTargets) != 0 {
+			if requested {
+				failures = append(failures, fmt.Errorf("%w: pending directory %q has no saved witness", errRetirementUnknown, filepath.Join(checkout, name)))
+			}
+			return true
+		}
+		// A recorded index at the checkout's former canonical hash was
+		// already tied to this checkout before it moved.
+		origin := record.ReceiptOrigin
+		if origin == "" {
+			origin = originalCheckout
+		}
+		witnessedHistorical := recorded && completeRetirementDirectoryIdentity(removal) &&
+			name == ".codegraph-worktree-"+checkoutHash(origin)[:24]
+		resume := record.VerificationCheckpoint
+		if !resume.valid() || resume.Directory != name || resume.DirectoryToken != removal.DirectoryToken {
+			resume = nil
+		}
+		var progress *retirementVerificationYield
+		admit := func(persist func() error) (context.Context, func(), error) {
+			if (c.retirementEnqueueOnly || c.retirementVerifier != nil) && startDeadline() {
+				if err := persist(); err != nil {
+					return nil, nil, err
+				}
+			}
+			if c.retirementEnqueueOnly {
+				return nil, nil, errRetirementDeferred
+			}
+			if observation.admitVerifier != nil {
+				verifyCtx, release, err := observation.admitVerifier(ctx)
+				if err == nil {
+					ctx = verifyCtx
+				}
+				return verifyCtx, release, err
+			}
+			return ctx, func() {}, nil
+		}
+		err := c.retireDirectory(ctx, checkout, checkoutDir, name, status, scope, removal, retry, recorded, scope == nil && cancellation != nil, witnessedHistorical, resume, remember, admit)
+		var deferRetry *retirementDirectoryRetry
+		switch {
+		case errors.As(err, &deferRetry):
+			if record.RetryTargets == nil {
+				record.RetryTargets = make(map[string]retirementDirectoryRetry)
+			}
+			record.RetryTargets[filepath.Base(deferRetry.Path)] = *deferRetry
+			startDeadline()
+			if err := rememberReceipt(); err != nil {
+				failures = append(failures, err)
+			}
+			keep = true
+			return false
+		case errors.Is(err, errRetirementRetryTargetChanged):
+			c.log("retire-index %q: %v", checkout, err)
+			markOpaque()
+			delete(record.RetryTargets, name)
+			dirty = true
+			if requested {
+				failures = append(failures, err)
+				yielded = true
+				return false
+			}
+		case errors.As(err, &progress):
+			markOpaque()
+			keep, yielded = true, true
+			checkpoint := progress.checkpoint
+			checkpoint.Directory = name
+			record.VerificationCheckpoint = &checkpoint
+			if err := save(); err != nil {
+				failures = append(failures, err)
+			}
+			return false
+		case errors.Is(err, errRetirementDeferred):
+			markOpaque()
+			keep = true
+			return false
+		case errors.Is(err, errLegacyBusy):
+			c.log("retire-index %q: %v", filepath.Join(checkout, name), err)
+			if retrying {
+				markOpaque()
+			}
+			if c.retirementHeld != nil && status.Mode == "shared" && status.State == "ready" &&
+				status.IndexPath != "" && completeRetirementDirectoryIdentity(record.Removals[name]) {
+				markOpaque()
+				c.retirementHeld(checkout, record.Removals[name].DirectoryPath)
+			}
+			keep = true
+			return false
+		case errors.Is(err, errRetirementIneligible):
+			if scope == nil {
+				cancellation = err
+			} else {
+				c.log("retire-index %q: %v", filepath.Join(checkout, name), err)
+			}
+			delete(record.Removals, name)
+			delete(record.RetryTargets, name)
+			dirty = true
+			if resume != nil {
+				record.VerificationCheckpoint = nil
+			}
+		case errors.Is(err, errRetirementRolledBack):
+			keep = true
+			if resume != nil {
+				record.VerificationCheckpoint = nil
+			}
+			receipt := record.Removals[name]
+			record.Removals[name] = retirementRemoval{Directory: receipt.Directory, DirectoryPath: receipt.DirectoryPath, DirectoryToken: receipt.DirectoryToken, DirectoryBirth: receipt.DirectoryBirth, Aliases: receipt.Aliases}
+			if !countedRollback {
+				record.ConservativeRollbacks++
+				countedRollback = true
+				reportRollbacks()
+			}
+			dirty = true
+		case errors.Is(err, errRetirementUnknown):
+			markOpaque()
+			c.log("retire-index %q: %v", checkout, err)
+			if requested && c.retirementEnqueueOnly && status.Mode == "shared" && status.State == "ready" &&
+				!completeRetirementDirectoryIdentity(record.Removals[name]) {
+				failures = append(failures, err)
+			}
+			keep = true
+			return false
+		case err != nil:
+			failures = append(failures, fmt.Errorf("retire-index %q: %w", filepath.Join(checkout, name), err))
+			keep = true
+			return false
+		default:
+			if retrying {
+				delete(record.RetryTargets, name)
+				dirty = true
+			}
+			if _, exists := record.Removals[name]; exists {
+				delete(record.Removals, name)
+				dirty = true
+			}
+			if resume != nil {
+				record.VerificationCheckpoint = nil
+				dirty = true
+			}
+		}
+		return true
+	}
+	finish := func() error {
+		if err := ctx.Err(); err != nil {
+			return errors.Join(errors.Join(failures...), err)
+		}
+		if len(record.UnwitnessedTargets) != 0 || len(record.RetryTargets) != 0 {
+			if dirty {
+				return errors.Join(errors.Join(failures...), save())
+			}
+			return errors.Join(failures...)
+		}
+		if keep {
+			if newReceipt && len(persisted) == 0 && len(record.Removals) == 0 {
+				return errors.Join(failures...)
+			}
+			if witnessed && len(record.Removals) == 0 {
+				return errors.Join(errors.Join(failures...), removeRetirementReceipt(queueDir, pending))
+			}
+			if !dirty {
+				return errors.Join(failures...)
+			}
+			return errors.Join(errors.Join(failures...), save())
+		}
+		if unwitnessed {
+			c.log("pending retirement %q: %v: no original index directory could be verified", pending, errRetirementUnknown)
+			return nil
+		}
+		if cancellation != nil {
+			c.log("retire-index %q: %v", checkout, cancellation)
+		}
+		return removeRetirementReceipt(queueDir, pending)
+	}
+	discardedRetry := false
+	for name, retry := range record.RetryTargets {
+		var live unix.Stat_t
+		err := unix.Fstatat(checkoutDir, filepath.Base(retry.Path), &live, unix.AT_SYMLINK_NOFOLLOW)
+		if filepath.Dir(retry.Path) != checkout || errors.Is(err, os.ErrNotExist) ||
+			err == nil && (live.Mode&unix.S_IFMT != unix.S_IFDIR ||
+				(retirementIdentity{uint64(live.Dev), live.Ino}) != retry.Identity) {
+			cause := fmt.Errorf("%w: %w at %q", errRetirementUnknown, errRetirementRetryTargetChanged, retry.Path)
+			c.log("retire-index %q: %v", checkout, cause)
+			if requested {
+				failures = append(failures, cause)
+			}
+			markOpaque()
+			delete(record.RetryTargets, name)
+			dirty, discardedRetry = true, true
+		}
+	}
+	if discardedRetry && (requested || len(record.RetryTargets) == 0 && len(record.Removals) == 0) {
+		return finish()
+	}
+	onlyRecovery := !requested && len(recovery) > 0 && len(recovery) == len(record.Removals) && len(record.RetryTargets) == 0
+	blockedRecovery := false
+	hidden := make(map[string]retirementRemoval)
+	for _, name := range recovery {
+		removal := record.Removals[name]
+		_, _, indexErr := retirementIndexPath(checkout, name, removal, true)
+		if removal.Marker != "" && indexErr != nil && retirementIndexInvisible(checkout, checkoutDir, name, removal) {
+			hidden[name] = removal
+			markOpaque()
+			keep = true
+			if observation.hidden[name] != removal.Marker {
+				if observation.hidden == nil {
+					observation.hidden = make(map[string]string)
+				}
+				observation.hidden[name] = removal.Marker
+				record.ConservativeRollbacks++
+				dirty = true
+				c.log("retire-index %q: one-hour retirement deadline at risk: %v: marked index invisible in this view",
+					filepath.Join(checkout, name), errRetirementUnknown)
+				reportRollbacks()
+			}
+			continue
+		}
+		if !attempt(name, retirementStatus{}, nil) {
+			blockedRecovery = true
+			markOpaque()
+		}
+	}
+	if countedRollback && !requested && !blockedRecovery && ctx.Err() == nil {
+		if err := finish(); err != nil {
+			return err
+		}
+		return errRetirementRolledBack
+	}
+	if onlyRecovery || blockedRecovery || countedRollback || ctx.Err() != nil {
+		return finish()
+	}
+	if len(hidden) != 0 {
+		for _, name := range slices.Sorted(maps.Keys(record.Removals)) {
+			if !slices.Contains(recovery, name) {
+				attempt(name, retirementStatus{IndexPath: filepath.Join(checkout, name)}, hidden)
+				if yielded {
+					break
+				}
+			}
+		}
+		return finish()
+	}
+	if len(recovery) > 0 && dirty && len(record.Removals) > 0 {
+		if err := save(); err != nil {
+			return err
+		}
+	}
+	status, err := c.retirementStatus(ctx, checkout, false)
+	switch {
+	case errors.Is(err, errRetirementUnknown):
+		markOpaque()
+		c.log("retire-index %q: %v", checkout, err)
+		keep = true
+		return finish()
+	case err != nil:
+		failures = append(failures, err)
+		keep = true
+		return finish()
+	}
+	if err := checkOpenIndexEntry(unix.AT_FDCWD, checkout, checkoutDir, unix.S_IFDIR); err != nil {
 		return err
 	}
-	if err := unix.Flock(lock, unix.LOCK_EX|unix.LOCK_NB); err != nil {
+	names := []string{".codegraph", ".codegraph-worktree-" + checkoutHash(checkout)[:24]}
+	switch status.Mode {
+	case "shared":
+		names = append(names, filepath.Base(status.IndexPath))
+		var gitLink unix.Stat_t
+		gitErr := unix.Fstatat(checkoutDir, ".git", &gitLink, unix.AT_SYMLINK_NOFOLLOW)
+		if gitErr != nil && !errors.Is(gitErr, os.ErrNotExist) {
+			return fmt.Errorf("%w: inspect worktree registry link in %q: %v", errRetirementUnknown, checkout, gitErr)
+		}
+		if requested && gitLink.Mode&unix.S_IFMT == unix.S_IFREG {
+			entries, err := os.ReadDir(fmt.Sprintf("/proc/self/fd/%d", checkoutDir))
+			if err != nil {
+				return fmt.Errorf("%w: enumerate checkout %q for legacy index directories: %v", errRetirementUnknown, checkout, err)
+			}
+			for _, entry := range entries {
+				if isHistoricalRetirementIndex(entry.Name()) {
+					names = append(names, entry.Name())
+				}
+			}
+		}
+	case "local":
+		cancellation = fmt.Errorf("%w: index mode is %q", errRetirementIneligible, status.Mode)
+	default:
+		c.log("retire-index %q: %v: unrecognized index mode %q", checkout, errRetirementUnknown, status.Mode)
+		markOpaque()
+		keep = true
+		return finish()
+	}
+	for name, removal := range record.Removals {
+		if !slices.Contains(names, name) && !slices.Contains(recovery, name) {
+			if cancellation == nil && !completeRetirementDirectoryIdentity(removal) && !removal.legacyFormat() {
+				keep = true
+				failures = append(failures, fmt.Errorf("%w: pending retirement directory %q is outside current index targets", errRetirementUnknown, filepath.Join(checkout, name)))
+				continue
+			}
+			names = append(names, name)
+		}
+	}
+	for name := range record.RetryTargets {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range slices.Compact(names) {
+		if !slices.Contains(recovery, name) {
+			attempt(name, status, nil)
+			if yielded {
+				break
+			}
+		}
+	}
+	return finish()
+}
+
+func (c Consumer) retireDirectory(ctx context.Context, checkout string, checkoutDir int, name string, status retirementStatus, scope map[string]retirementRemoval, removal retirementRemoval, retry retirementDirectoryRetry, recorded, cancel, witnessedHistorical bool, resume *retirementCheckpoint, remember func(retirementRemoval) error, admit func(func() error) (context.Context, func(), error)) error {
+	legacy := recorded && removal.legacyFormat()
+	started := len(removal.Files) != 0 && !legacy
+	retrying := retry.Path != ""
+	retryChanged := func() error {
+		return fmt.Errorf("%w: %w at %q", errRetirementUnknown, errRetirementRetryTargetChanged, retry.Path)
+	}
+	if cancel && !recorded {
+		return nil
+	}
+	path, alias, err := retirementIndexPath(checkout, name, removal, recorded && !legacy)
+	if retrying && (errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ENOTDIR) || err == nil && path != retry.Path) {
+		return retryChanged()
+	}
+	if errors.Is(err, os.ErrNotExist) && !recorded {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("%w: resolve pending index directory %q: %v", errRetirementUnknown, filepath.Join(checkout, name), err)
+	}
+	if cancel && !sameRetirementIndexPath(path, status.IndexPath) {
+		return fmt.Errorf("%w: local status at %q cannot cancel pending index %q", errRetirementUnknown, status.IndexPath, path)
+	}
+	canonical := filepath.Base(path)
+	dir, err := unix.Openat(checkoutDir, canonical, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if retrying && (errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ENOTDIR)) {
+		return retryChanged()
+	}
+	if errors.Is(err, os.ErrNotExist) && !recorded {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("%w: open pending index directory %q: %v", errRetirementUnknown, path, err)
+	}
+	defer unix.Close(dir)
+	directory, err := openIndexIdentity(checkoutDir, canonical, dir, unix.S_IFDIR)
+	if err != nil {
+		return err
+	}
+	if retrying && directory != retry.Identity {
+		return retryChanged()
+	}
+	checkDirectoryPath := func() error {
+		if err := checkOpenIndexEntry(unix.AT_FDCWD, checkout, checkoutDir, unix.S_IFDIR); err != nil {
+			return err
+		}
+		if err := checkOpenIndexEntry(checkoutDir, canonical, dir, unix.S_IFDIR); err != nil {
+			return err
+		}
+		var current unix.Stat_t
+		if err := unix.Fstatat(checkoutDir, alias, &current, 0); err != nil ||
+			(retirementIdentity{uint64(current.Dev), current.Ino}) != directory {
+			return fmt.Errorf("%w: index alias %q changed: %v", errRetirementUnknown, filepath.Join(checkout, alias), err)
+		}
+		return nil
+	}
+	token, stage, err := inspectRetirementDirectoryToken(dir)
+	if err != nil && (recorded && !legacy || !errors.Is(err, os.ErrNotExist)) || recorded && !legacy && token != removal.DirectoryToken {
+		return fmt.Errorf("%w: index directory token at %q could not be verified: %v", errRetirementUnknown, path, err)
+	}
+	persist := remember
+	priorAliases := removal.Aliases
+	witnessedAliases := sync.OnceValues(func() ([]string, error) {
+		return retirementDirectoryAliases(checkoutDir, canonical, directory, append(slices.Clone(priorAliases), name, alias))
+	})
+	tokenSynced := false
+	remember = func(record retirementRemoval) error {
+		aliases, err := witnessedAliases()
+		if err != nil {
+			return err
+		}
+		if !tokenSynced {
+			if err := syncRetirementDirectoryToken(dir, token); err != nil {
+				return fmt.Errorf("sync index directory token at %q: %w", path, err)
+			}
+			tokenSynced = true
+		}
+		record.Directory, record.DirectoryPath, record.DirectoryToken, record.Aliases = directory, path, token, aliases
+		return persist(record)
+	}
+
+	exclusive := false
+	rememberTarget := func(cause error) error {
+		if !recorded && token != "" && (!retrying || exclusive) {
+			if err := verifyRetirementIndexToken(checkout, path, token, directory, removal.DirectoryPath); err != nil {
+				return err
+			}
+			if err := remember(retirementRemoval{Directory: directory}); err != nil {
+				return fmt.Errorf("record pending index after %v: %w", cause, err)
+			}
+		}
+		return cause
+	}
+	var files []legacyFile
+	if !removal.Released {
+		files, err = legacyFiles(dir)
+		if err != nil {
+			return rememberTarget(fmt.Errorf("%w: enumerate legacy entries in %q: %v", errRetirementUnknown, path, err))
+		}
+		if len(files) == 0 && !recorded && !retrying {
+			var stat unix.Stat_t
+			if err := unix.Fstatat(dir, retirementMarker, &stat, unix.AT_SYMLINK_NOFOLLOW); errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+		}
+	}
+	if err := unix.Flock(dir, unix.LOCK_EX|unix.LOCK_NB); err != nil {
 		if errors.Is(err, unix.EWOULDBLOCK) {
-			return errLegacyBusy
+			if token == "" && status.Mode == "shared" && status.State == "ready" {
+				if err := unix.Flock(dir, unix.LOCK_SH|unix.LOCK_NB); err != nil {
+					if errors.Is(err, unix.EWOULDBLOCK) && (retrying || c.retirementEnqueueOnly) {
+						if err := checkDirectoryPath(); err != nil {
+							return err
+						}
+						if retrying {
+							return fmt.Errorf("%w: canonical index directory %q", errLegacyBusy, path)
+						}
+						return &retirementDirectoryRetry{Path: path, Identity: directory}
+					}
+					return fmt.Errorf("%w: cannot bind busy index directory %q: %v", errRetirementUnknown, path, err)
+				}
+				if err := checkDirectoryPath(); err != nil {
+					return err
+				}
+				token, err = readRetirementDirectoryToken(dir)
+				if errors.Is(err, os.ErrNotExist) {
+					staged, stageErr := stageRetirementDirectoryToken(dir)
+					if stageErr != nil {
+						return fmt.Errorf("stage directory token at %q: %w", path, stageErr)
+					}
+					token, err = publishReaderHeldDirectoryToken(dir, staged)
+				}
+				if err != nil {
+					return fmt.Errorf("bind reader-held index directory %q: %w", path, err)
+				}
+			}
+			return rememberTarget(fmt.Errorf("%w: canonical index directory %q", errLegacyBusy, path))
+		}
+		return rememberTarget(fmt.Errorf("%w: lock canonical index directory %q: %v", errRetirementUnknown, path, err))
+	}
+	exclusive = true
+	if retrying {
+		if err := checkDirectoryPath(); err != nil {
+			return err
+		}
+	}
+	oldLock := removal.Lock
+	if legacy {
+		observed, err := legacyFiles(dir)
+		originals := removal.Files
+		if err != nil || directory != removal.Directory || len(observed) == 0 || observed[0].Name != legacyDatabase ||
+			len(originals) != 0 && !slices.EqualFunc(observed, originals, func(a, b legacyFile) bool {
+				return sameLegacyFile(a, b) && a.Size == b.Size && a.Changed == b.Changed
+			}) {
+			return fmt.Errorf("%w: old retirement receipt for %q lacks an intact original set: %v", errRetirementUnknown, path, err)
+		}
+		if oldLock.Inode != 0 {
+			liveLock, err := legacyFileAt(dir, legacyLock)
+			if err != nil || liveLock.Identity != oldLock {
+				return fmt.Errorf("%w: sidecar for old retirement receipt at %q differs from the witnessed inode: %v", errRetirementUnknown, path, err)
+			}
+		}
+		if err := verifyRetirementLinks(dir, nil, false); err != nil {
+			return err
+		}
+		if _, err := checkRetirementMarker(dir, ""); err != nil {
+			return err
+		}
+		if _, err := legacyFileAt(dir, retirementMainStage); !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("%w: staged rollback main in %q cannot be ruled out: %v", errRetirementUnknown, path, err)
+		}
+		files, removal = observed, retirementRemoval{}
+	}
+	if stage != "" {
+		if err := verifyRetirementIndexToken(checkout, path, token, directory, removal.DirectoryPath); err != nil {
+			return err
+		}
+	}
+	if token == "" || stage != "" {
+		current, err := ensureRetirementDirectoryToken(dir)
+		if err != nil || token != "" && token != current {
+			return fmt.Errorf("%w: publish index directory token at %q: %v", errRetirementUnknown, path, err)
+		}
+		token = current
+	}
+	if err := verifyRetirementIndexToken(checkout, path, token, directory, removal.DirectoryPath); err != nil {
+		return err
+	}
+	checkLocation := func() error {
+		if err := checkDirectoryPath(); err != nil {
+			return err
+		}
+		witness, err := readRetirementDirectoryToken(dir)
+		if err != nil || witness != token {
+			return fmt.Errorf("%w: index directory token at %q changed: %v", errRetirementUnknown, path, err)
+		}
+		return nil
+	}
+	if err := checkLocation(); err != nil {
+		return err
+	}
+	refresh := func() error {
+		if !recorded || legacy || (!started && removal.Database == nil && !removal.Released) {
+			return nil
+		}
+		oldPath := removal.DirectoryPath
+		if err := remember(removal); err != nil {
+			return err
+		}
+		removal.Directory, removal.DirectoryPath, removal.DirectoryToken = directory, path, token
+		if oldPath != path {
+			c.log("retire-index: rebound pending index from %q to %q", oldPath, path)
+		}
+		return nil
+	}
+	marked, err := checkRetirementMarker(dir, removal.Marker)
+	if err != nil {
+		return rememberTarget(err)
+	}
+	if removal.Released {
+		if !validReleasedRetirement(removal) {
+			return fmt.Errorf("%w: released cancellation has no verified restored set for %q", errRetirementUnknown, path)
+		}
+		if !marked {
+			removal.ReleasedFiles, err = bindRetirementFiles(ctx, dir, removal.ReleasedFiles, true)
+			if err != nil {
+				return err
+			}
+			if err := refresh(); err != nil {
+				return err
+			}
+			return c.finishReleasedRetirement(ctx, path, dir, removal, checkLocation)
+		}
+	}
+	if cancel && !started && !marked && removal.Database == nil {
+		return checkOpenIndexEntry(unix.AT_FDCWD, checkout, checkoutDir, unix.S_IFDIR)
+	}
+	hasDatabase := removal.Released || len(files) > 0 && files[0].Name == legacyDatabase
+	lock, err := lockRetirementEntry(dir, legacyLock, hasDatabase && !started && removal.Database == nil)
+	if err != nil {
+		if errors.Is(err, errLegacyBusy) {
+			return rememberTarget(err)
 		}
 		return err
 	}
-	verified, err := c.retirementStatus(ctx, checkout, true)
+	defer unix.Close(lock)
+	sidecar, err := openIndexIdentity(dir, legacyLock, lock, unix.S_IFREG)
 	if err != nil {
 		return err
 	}
-	if verified.IndexPath != status.IndexPath {
-		return fmt.Errorf("%w: index path changed from %q to %q", errRetirementIneligible, status.IndexPath, verified.IndexPath)
+	if legacy && oldLock.Inode != 0 && oldLock != sidecar {
+		return fmt.Errorf("%w: sidecar at %q changed during old receipt recovery", errRetirementUnknown, path)
+	}
+	if birth, err := retirementFileBirth(lock, legacyLock); err == nil {
+		removal.LockBirth = &birth
+	}
+	removal.Lock = sidecar
+	checkDirectory := func() error {
+		if err := checkLocation(); err != nil {
+			return err
+		}
+		return checkOpenIndexEntry(dir, legacyLock, lock, unix.S_IFREG)
+	}
+	if err := checkDirectory(); err != nil {
+		return err
+	}
+	recordedUnlink := removal.Staging || started || removal.Aliased || removal.Complete || removal.Canceled || removal.Restoring || removal.Marker != ""
+	validFiles := validRetirementFiles(removal.Files)
+	if removal.Staging {
+		validFiles = removal.Marker == "" && !removal.Restoring && !removal.Complete && !removal.Canceled && !removal.Released &&
+			removal.Database == nil && validStagedRetirementFiles(removal.Files)
+	}
+	if (recordedUnlink && !validFiles) ||
+		(removal.Complete && (!removal.Aliased || removal.Canceled || removal.Restoring)) ||
+		(removal.Restoring && (!removal.Aliased || removal.Canceled)) ||
+		(!removal.Released && len(removal.ReleasedFiles) != 0) ||
+		(removal.RetryAfterRollback && !removal.Restoring && !removal.Canceled) {
+		return fmt.Errorf("%w: incomplete or conflicting unlink receipt for %q", errRetirementUnknown, path)
+	}
+	if removal.Restoring && !marked {
+		return fmt.Errorf("%w: rollback intent for %q has no durable retirement marker", errRetirementUnknown, path)
+	}
+	_, aliasErr := legacyFileAt(dir, retirementAlias)
+	if aliasErr != nil && !errors.Is(aliasErr, os.ErrNotExist) {
+		return rememberTarget(fmt.Errorf("%w: inspect database recovery link in %q: %v", errRetirementUnknown, path, aliasErr))
+	}
+	if removal.Complete && len(files) != 0 {
+		return fmt.Errorf("%w: legacy entries were visible before locking completed retirement in %q", errRetirementUnknown, path)
+	}
+	if removal.Complete && errors.Is(aliasErr, os.ErrNotExist) {
+		if err := refresh(); err != nil {
+			return err
+		}
+		return c.confirmCompletedRetirement(ctx, path, dir, removal.Marker)
+	}
+	dbName := legacyDatabase
+	if aliasErr == nil {
+		if !started {
+			return fmt.Errorf("%w: unowned database recovery link in %q", errRetirementUnknown, path)
+		}
+		dbName = retirementAlias
+	} else if !hasDatabase || removal.Aliased && !removal.Canceled {
+		return rememberTarget(fmt.Errorf("%w: missing database recovery link in %q", errRetirementUnknown, path))
+	}
+	db, err := lockRetirementEntry(dir, dbName, false)
+	if err != nil {
+		if errors.Is(err, errLegacyBusy) {
+			return rememberTarget(err)
+		}
+		return err
+	}
+	defer unix.Close(db)
+	check := func() error {
+		if err := checkDirectory(); err != nil {
+			return err
+		}
+		return checkOpenIndexEntry(dir, dbName, db, unix.S_IFREG)
+	}
+	dbIdentity, err := openIndexIdentity(dir, dbName, db, unix.S_IFREG)
+	if err != nil {
+		return err
+	}
+	if err := verifyRetirementFilesystem(dir, directory, dbIdentity); err != nil {
+		return rememberTarget(fmt.Errorf("%q: %w", path, err))
+	}
+	if removal.Released {
+		removal.ReleasedFiles, err = bindRetirementFiles(ctx, dir, removal.ReleasedFiles, false)
+		if err != nil {
+			return err
+		}
+		restored, err := legacyFiles(dir)
+		if err != nil {
+			return fmt.Errorf("%w: enumerate released originals in %q: %v", errRetirementUnknown, path, err)
+		}
+		if err := verifyOriginals(dir, restored, removal.ReleasedFiles, true); err != nil {
+			return err
+		}
+		if err := refresh(); err != nil {
+			return err
+		}
+		return c.finishReleasedRetirement(ctx, path, dir, removal, check)
+	}
+	if started && !removal.Staging {
+		removal.Files, err = bindRetirementFiles(ctx, dir, removal.Files, false)
+		if err != nil {
+			return err
+		}
+		if removal.Files[0].Identity != dbIdentity {
+			return fmt.Errorf("%w: database reached through %q differs from the unlink receipt", errRetirementUnknown, filepath.Join(path, dbName))
+		}
+	}
+	if removal.Database != nil {
+		if removal.Database.Name != legacyDatabase || !validRetirementFile(*removal.Database) {
+			return fmt.Errorf("%w: incomplete reset receipt for %q", errRetirementUnknown, path)
+		}
+		bound, err := bindRetirementFiles(ctx, dir, []legacyFile{*removal.Database}, false)
+		if err != nil {
+			return err
+		}
+		if bound[0].Identity != dbIdentity {
+			return fmt.Errorf("%w: database reached through %q differs from the reset receipt", errRetirementUnknown, filepath.Join(path, dbName))
+		}
+		removal.Database = &bound[0]
+	}
+	if err := refresh(); err != nil {
+		return err
+	}
+	finishRemoval := func() error {
+		return c.finishRetirement(ctx, path, dir, removal, check, remember)
+	}
+	if removal.Complete || removal.Canceled {
+		return finishRemoval()
+	}
+	mark := func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if removal.Staging {
+			current, err := legacyFiles(dir)
+			if err != nil {
+				return fmt.Errorf("%w: enumerate originals before marking %q: %v", errRetirementUnknown, path, err)
+			}
+			if !slices.EqualFunc(removal.Files, current, sameLegacyFile) {
+				return fmt.Errorf("%w: original set changed before marking %q", errRetirementUnknown, path)
+			}
+			witnesses := make([]legacyFile, len(current))
+			for i, file := range current {
+				witness, err := witnessRetirementFile(ctx, dir, file)
+				if err != nil {
+					return err
+				}
+				witness.Link = removal.Files[i].Link
+				witnesses[i] = witness
+			}
+			if err := verifyRetirementLinks(dir, witnesses, false); err != nil {
+				return err
+			}
+			if err := check(); err != nil {
+				return err
+			}
+			removal.Files, removal.Staging = witnesses, false
+		}
+		if removal.Marker == "" {
+			var token [16]byte
+			if _, err := rand.Read(token[:]); err != nil {
+				return err
+			}
+			removal.Marker = fmt.Sprintf("%x", token)
+			if err := remember(removal); err != nil {
+				return err
+			}
+		}
+		return publishRetirementMarker(dir, removal.Marker)
+	}
+	conservative := removal.Marker != ""
+	cancelRemoval := func() error {
+		if !started {
+			return nil
+		}
+		if removal.Aliased {
+			if err := mark(); err != nil {
+				return err
+			}
+			if !removal.Restoring {
+				removal.Restoring = true
+				removal.RetryAfterRollback = conservative
+				if err := remember(removal); err != nil {
+					return err
+				}
+			}
+			if err := restoreRetirementFiles(ctx, dir, db, removal.Files, check); err != nil {
+				return err
+			}
+		}
+		restored, err := legacyFiles(dir)
+		if err != nil {
+			return fmt.Errorf("%w: enumerate restored legacy entries in %q: %v", errRetirementUnknown, path, err)
+		}
+		if err := verifyOriginals(dir, restored, removal.Files, true); err != nil {
+			return err
+		}
+		if !removal.Aliased {
+			if err := mark(); err != nil {
+				return err
+			}
+		}
+		removal.Restoring, removal.Canceled = false, true
+		if err := remember(removal); err != nil {
+			return err
+		}
+		return finishRemoval()
+	}
+	// Complete is the intent to discard the last pinned links. Before it,
+	// a marked transaction must restore the original set before discovery.
+	if marked {
+		return cancelRemoval()
+	}
+	if removal.Staging {
+		if !hasDatabase {
+			return fmt.Errorf("%w: original database is absent during link staging in %q", errRetirementUnknown, path)
+		}
+		observed, err := legacyFiles(dir)
+		if err != nil || !slices.Equal(files, observed) {
+			return fmt.Errorf("%w: cannot verify changed legacy inventory in %q: %v", errRetirementUnknown, path, err)
+		}
+		if dbIdentity != files[0].Identity {
+			return fmt.Errorf("%w: a different database stands at %q", errRetirementUnknown, filepath.Join(path, legacyDatabase))
+		}
+		originalName := dbName
+		dbName = legacyDatabase
+		if err := check(); err != nil {
+			return err
+		}
+		redundant, err := redundantRetirementLinks(dir, removal.Files, !removal.Aliased)
+		if err != nil {
+			return err
+		}
+		if removal.Aliased && slices.EqualFunc(redundant, observed, sameLegacyFile) {
+			removal.Files = redundant
+			dbName = originalName
+		} else {
+			if removal.Aliased {
+				removal.Aliased = false
+				if err := remember(removal); err != nil {
+					return err
+				}
+			}
+			if err := removeRetirementLinks(ctx, dir, redundant, check); err != nil {
+				return err
+			}
+			fresh, err := legacyFiles(dir)
+			if err != nil || !slices.EqualFunc(files, fresh, sameLegacyFile) {
+				return fmt.Errorf("%w: cannot verify refreshed inventory in %q: %v", errRetirementUnknown, path, err)
+			}
+			files = fresh
+			removal = retirementRemoval{Directory: directory, Lock: sidecar, LockBirth: removal.LockBirth}
+			if err := remember(removal); err != nil {
+				return err
+			}
+			started = false
+		}
+	}
+	if started {
+		if err := verifyOriginals(dir, files, removal.Files, hasDatabase || !removal.Aliased); err != nil {
+			return err
+		}
+	}
+	if !recorded {
+		if err := remember(retirementRemoval{Directory: directory}); err != nil {
+			return err
+		}
+		recorded = true
+		if retrying && name == ".codegraph-worktree-"+checkoutHash(checkout)[:24] {
+			witnessedHistorical = true
+		}
+	}
+	if cancel || conservative {
+		return cancelRemoval()
+	}
+
+	target := ""
+	if scope != nil {
+		if err := verifyIndependentRetirementTarget(checkout, checkoutDir, name, removal, scope); err != nil {
+			return err
+		}
+		target = path
+	}
+	if isHistoricalRetirementIndex(name) && !witnessedHistorical && !sameRetirementIndexPath(path, status.IndexPath) {
+		target = path
+	}
+	if c.retirementVerifier != nil && target == "" {
+		target = status.IndexPath
+	}
+	ctx, releaseSlot, err := admit(func() error { return remember(removal) })
+	if err != nil {
+		return err
+	}
+	defer releaseSlot()
+	var cursor string
+	if resume != nil {
+		cursor = resume.Cursor
+	}
+	verified, err := c.retirementStatusForTarget(ctx, checkout, target, true, cursor)
+	if err != nil {
+		return rememberTarget(err)
+	}
+	lockedFiles, err := legacyFiles(dir)
+	if err != nil {
+		return rememberTarget(fmt.Errorf("%w: enumerate locked legacy entries in %q: %v", errRetirementUnknown, path, err))
+	}
+	if len(files) > 0 && len(lockedFiles) == 0 {
+		return rememberTarget(fmt.Errorf("%w: legacy files in %q disappeared during the locked enumeration", errRetirementUnknown, path))
+	}
+	if !slices.Equal(files, lockedFiles) {
+		return rememberTarget(fmt.Errorf("%w: legacy files in %q changed during content verification", errRetirementUnknown, path))
+	}
+	if err := check(); err != nil {
+		return err
+	}
+	if scope != nil {
+		if err := verifyIndependentRetirementTarget(checkout, checkoutDir, name, removal, scope); err != nil {
+			return err
+		}
+	}
+	if target != "" {
+		if verified.Mode == "local" {
+			return fmt.Errorf("%w: no shared overlay was verified at %q", errRetirementUnknown, target)
+		}
+	}
+	if verified.Mode == "local" {
+		if !sameRetirementIndexPath(path, verified.IndexPath) {
+			return fmt.Errorf("%w: local status at %q cannot cancel pending index %q", errRetirementUnknown, verified.IndexPath, path)
+		}
+		if err := cancelRemoval(); err != nil {
+			return err
+		}
+		return fmt.Errorf("%w: verified index at %q is local", errRetirementIneligible, verified.IndexPath)
+	}
+	expectedPath := status.IndexPath
+	if target != "" {
+		expectedPath = target
+	}
+	if !sameRetirementIndexPath(verified.IndexPath, expectedPath) {
+		return rememberTarget(fmt.Errorf("%w: verified index path changed from %q to %q", errRetirementUnknown, expectedPath, verified.IndexPath))
+	}
+	if err := verifyRetirementIndexToken(checkout, path, token, directory, removal.DirectoryPath); err != nil {
+		return err
+	}
+	if len(verified.Unreadable) != 0 {
+		return rememberTarget(fmt.Errorf("%w: content verification in %q could not read %q", errRetirementUnknown, path, verified.Unreadable))
+	}
+	if verified.ContentCheck == "pending" {
+		if verified.Mode != "shared" || verified.State != "ready" || !verified.VerificationCheckpoint.valid() {
+			return fmt.Errorf("%w: unverified content checkpoint for %q", errRetirementUnknown, path)
+		}
+		checkpoint := *verified.VerificationCheckpoint
+		checkpoint.DirectoryToken = token
+		return &retirementVerificationYield{checkpoint: checkpoint}
+	}
+	if verified.Mode == "shared" && verified.ContentCheck == "mismatch" {
+		if err := cancelRemoval(); err != nil {
+			return err
+		}
+		return fmt.Errorf("%w: shared index at %q has mode %q and content check %q", errRetirementIneligible, verified.IndexPath, verified.Mode, verified.ContentCheck)
 	}
 	if verified.Mode != "shared" || verified.State != "ready" || verified.ContentCheck != "match" {
-		return fmt.Errorf("%w: shared index at %q has mode %q, state %q, and content check %q", errRetirementIneligible, verified.IndexPath, verified.Mode, verified.State, verified.ContentCheck)
+		return rememberTarget(fmt.Errorf("%w: index at %q has mode %q, state %q and content check %q", errRetirementUnknown, verified.IndexPath, verified.Mode, verified.State, verified.ContentCheck))
 	}
-	if err := checkOpenIndexEntry(unix.AT_FDCWD, path, dir, unix.S_IFDIR); err != nil {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := checkOpenIndexEntry(dir, legacyLock, lock, unix.S_IFREG); err != nil {
+	if !started {
+		receipts := slices.Clone(lockedFiles)
+		for i := range receipts {
+			if receipts[i].Identity.Device != directory.Device {
+				return rememberTarget(fmt.Errorf("%w: legacy entry %q is on a different device", errRetirementUnknown, receipts[i].Name))
+			}
+			receipts[i].Link = retirementLink(receipts[i].Name)
+		}
+		removal = retirementRemoval{Directory: directory, Lock: sidecar, LockBirth: removal.LockBirth, Files: receipts, Staging: true}
+		if err := remember(removal); err != nil {
+			return err
+		}
+	}
+	if !removal.Aliased {
+		if err := retainRetirementFiles(ctx, dir, removal.Files, check); err != nil {
+			return err
+		}
+		removal.Aliased = true
+		if err := remember(removal); err != nil {
+			return err
+		}
+	}
+	if err := verifyRetirementLinks(dir, removal.Files, false); err != nil {
 		return err
 	}
-	files, err = legacyFiles(dir)
+	dbName = retirementAlias
+	lockedFiles, err = legacyFiles(dir)
 	if err != nil {
+		return fmt.Errorf("%w: enumerate retained legacy entries in %q: %v", errRetirementUnknown, path, err)
+	}
+	if err := verifyOriginals(dir, lockedFiles, removal.Files, hasDatabase); err != nil {
+		return err
+	}
+	if err := mark(); err != nil {
+		return err
+	}
+	if err := c.unlinkLegacyFiles(ctx, path, dir, db, lockedFiles, check); err != nil {
+		return err
+	}
+	removal.Complete = true
+	if err := remember(removal); err != nil {
+		return err
+	}
+	return finishRemoval()
+}
+
+func retirementDirectoryAliases(checkoutDir int, name string, identity retirementIdentity, prior []string) ([]string, error) {
+	entries, err := os.ReadDir(fmt.Sprintf("/proc/self/fd/%d", checkoutDir))
+	if err != nil {
+		return nil, fmt.Errorf("%w: enumerate retirement directory aliases for %q: %v", errRetirementUnknown, name, err)
+	}
+	aliases := append(slices.Clone(prior), name)
+	for _, entry := range entries {
+		if entry.Name() == name || (!entry.IsDir() && entry.Type()&os.ModeSymlink == 0) {
+			continue
+		}
+		var stat unix.Stat_t
+		if err := unix.Fstatat(checkoutDir, entry.Name(), &stat, 0); errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ELOOP) {
+			continue
+		} else if err != nil {
+			return nil, fmt.Errorf("%w: identify possible retirement alias %q: %v", errRetirementUnknown, entry.Name(), err)
+		}
+		if stat.Mode&unix.S_IFMT == unix.S_IFDIR && (retirementIdentity{uint64(stat.Dev), stat.Ino}) == identity {
+			aliases = append(aliases, entry.Name())
+		}
+	}
+	slices.Sort(aliases)
+	return slices.Compact(aliases), nil
+}
+
+func retirementAliasesInvisible(checkoutDir int, name string, aliases []string) bool {
+	if !slices.Contains(aliases, name) {
+		return false
+	}
+	for _, alias := range aliases {
+		if alias == "" || alias == "." || alias == ".." || filepath.Base(alias) != alias {
+			return false
+		}
+		var stat unix.Stat_t
+		if err := unix.Fstatat(checkoutDir, alias, &stat, 0); !errors.Is(err, os.ErrNotExist) {
+			return false
+		}
+	}
+	return true
+}
+
+func retirementIndexInvisible(checkout string, checkoutDir int, name string, removal retirementRemoval) bool {
+	if !retirementAliasesInvisible(checkoutDir, name, removal.Aliases) {
+		return false
+	}
+	if !validRetirementDirectoryToken(removal.DirectoryToken) {
+		return true
+	}
+	candidates, err := retirementDirectoryCandidates(checkout)
+	if err != nil {
+		return false
+	}
+	if removal.DirectoryPath != "" {
+		candidates = append(candidates, removal.DirectoryPath)
+	}
+	_, err = matchRetirementDirectory(removal.DirectoryToken, candidates)
+	return errors.Is(err, os.ErrNotExist)
+}
+
+func verifyIndependentRetirementTarget(checkout string, checkoutDir int, name string, removal retirementRemoval, hidden map[string]retirementRemoval) error {
+	if !completeRetirementDirectoryIdentity(removal) {
+		return fmt.Errorf("%w: visible directory %q has no pinned identity for scoped retirement", errRetirementUnknown, name)
+	}
+	for _, sibling := range slices.Sorted(maps.Keys(hidden)) {
+		record := hidden[sibling]
+		if record.DirectoryToken == removal.DirectoryToken && validRetirementDirectoryToken(record.DirectoryToken) {
+			return fmt.Errorf("%w: duplicate directory token for marked index %q and scoped index %q", errRetirementUnknown, record.DirectoryPath, removal.DirectoryPath)
+		}
+		if !completeRetirementDirectoryIdentity(record) || !retirementIndexInvisible(checkout, checkoutDir, sibling, record) {
+			return fmt.Errorf("%w: marked index %q cannot be ruled out as a scoped retirement target for %q", errRetirementUnknown, sibling, name)
+		}
+	}
+	return nil
+}
+
+func completeRetirementDirectoryIdentity(removal retirementRemoval) bool {
+	return filepath.IsAbs(removal.DirectoryPath) && filepath.Clean(removal.DirectoryPath) == removal.DirectoryPath &&
+		validRetirementDirectoryToken(removal.DirectoryToken)
+}
+
+func verifyRetirementFilesystem(dir int, directory, database retirementIdentity) error {
+	if directory.Device != database.Device {
+		return fmt.Errorf("%w: directory and database are on different devices", errRetirementUnknown)
+	}
+	var filesystem unix.Statfs_t
+	if err := unix.Fstatfs(dir, &filesystem); err != nil {
+		return fmt.Errorf("%w: cannot identify the directory filesystem: %v", errRetirementUnknown, err)
+	}
+	if filesystem.Type == unix.OVERLAYFS_SUPER_MAGIC {
+		return fmt.Errorf("%w: cannot retain a retirement inode on overlayfs", errRetirementUnknown)
+	}
+	return nil
+}
+
+func retirementFileBirth(fd int, entry string) (retirementBirth, error) {
+	var stat unix.Statx_t
+	if err := unix.Statx(fd, "", unix.AT_EMPTY_PATH, unix.STATX_BTIME, &stat); err != nil {
+		return retirementBirth{}, fmt.Errorf("%w: %s creation time is unavailable: %v", errRetirementUnknown, entry, err)
+	}
+	if stat.Mask&unix.STATX_BTIME == 0 {
+		return retirementBirth{}, fmt.Errorf("%w: %s creation time is unavailable (statx mask 0x%x)", errRetirementUnknown, entry, stat.Mask)
+	}
+	return retirementBirth{Seconds: stat.Btime.Sec, Nanoseconds: stat.Btime.Nsec}, nil
+}
+
+func verifyOriginals(dir int, present, receipts []legacyFile, requireAll bool) error {
+	if requireAll && len(present) != len(receipts) {
+		return fmt.Errorf("%w: original legacy inventory differs from the unlink receipt", errRetirementUnknown)
+	}
+	for _, file := range present {
+		index := slices.IndexFunc(receipts, func(receipt legacyFile) bool { return receipt.Name == file.Name })
+		if index < 0 {
+			return fmt.Errorf("%w: %q is absent from the unlink receipt", errRetirementUnknown, file.Name)
+		}
+		if err := verifyRetirementFile(dir, file.Name, receipts[index]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func retirementLink(name string) string {
+	return retirementAlias + strings.TrimPrefix(name, legacyDatabase)
+}
+
+func verifyRetirementLinks(dir int, receipts []legacyFile, allowMissing bool) error {
+	for _, name := range legacyIndexNames {
+		alias := retirementLink(name)
+		index := slices.IndexFunc(receipts, func(file legacyFile) bool { return file.Name == name })
+		if index < 0 {
+			if _, err := legacyFileAt(dir, alias); !errors.Is(err, os.ErrNotExist) {
+				return fmt.Errorf("%w: cannot establish absence of unrecorded recovery link %q: %v", errRetirementUnknown, alias, err)
+			}
+			continue
+		}
+		if err := verifyRetirementFile(dir, alias, receipts[index]); err != nil && !(allowMissing && errors.Is(err, os.ErrNotExist)) {
+			return err
+		}
+	}
+	return nil
+}
+
+func retainRetirementFiles(ctx context.Context, dir int, files []legacyFile, check func() error) error {
+	if err := verifyRetirementLinks(dir, files, true); err != nil {
+		return err
+	}
+	for _, file := range files {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := check(); err != nil {
+			return err
+		}
+		if err := linkRetirementFile(dir, file.Name, file.Link, file); err != nil {
+			return err
+		}
+	}
+	return unix.Fsync(dir)
+}
+
+func linkRetirementFile(dir int, source, target string, file legacyFile) error {
+	if err := verifyRetirementFile(dir, target, file); !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	fd, err := unix.Openat(dir, source, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return fmt.Errorf("%w: open source for recovery link %q: %v", errRetirementUnknown, source, err)
+	}
+	defer unix.Close(fd)
+	if err := checkOpenRetirementFile(dir, source, fd, file); err != nil {
+		return err
+	}
+	if err := unix.Linkat(unix.AT_FDCWD, fmt.Sprintf("/proc/self/fd/%d", fd), dir, target, unix.AT_SYMLINK_FOLLOW); err != nil {
+		return fmt.Errorf("link held legacy entry to %q: %w", target, err)
+	}
+	return checkOpenIndexEntry(dir, target, fd, unix.S_IFREG)
+}
+
+func checkRetirementMarker(dir int, owner string) (bool, error) {
+	fd, err := unix.Openat(dir, retirementMarker, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("%w: open retirement marker %q: %v", errRetirementUnknown, retirementMarker, err)
+	}
+	file := os.NewFile(uintptr(fd), retirementMarker)
+	defer file.Close()
+	if err := checkOpenIndexEntry(dir, retirementMarker, fd, unix.S_IFREG); err != nil {
+		return false, err
+	}
+	body, err := io.ReadAll(io.LimitReader(file, int64(len(owner)+2)))
+	if err != nil {
+		return false, fmt.Errorf("%w: read retirement marker %q: %v", errRetirementUnknown, retirementMarker, err)
+	}
+	if owner == "" || string(body) != owner+"\n" {
+		return false, fmt.Errorf("%w: retirement marker %q does not belong to this pending receipt", errRetirementUnknown, retirementMarker)
+	}
+	return true, nil
+}
+
+func publishRetirementEntry(dir int, source, target string) error {
+	// Link the staged inode at the destination before removing its staging
+	// name. An occupied destination makes the kernel refuse publication.
+	if err := unix.Linkat(dir, source, dir, target, 0); err != nil {
+		return err
+	}
+	if err := unix.Unlinkat(dir, source, 0); err != nil {
+		return err
+	}
+	return unix.Fsync(dir)
+}
+
+func publishRetirementMarker(dir int, owner string) error {
+	present, err := checkRetirementMarker(dir, owner)
+	if err != nil {
+		return err
+	}
+	if !present {
+		file, err := os.CreateTemp(fmt.Sprintf("/proc/self/fd/%d", dir), retirementMarkerStagePrefix)
+		if err != nil {
+			return fmt.Errorf("stage retirement marker: %w", err)
+		}
+		defer os.Remove(file.Name())
+		if _, err = file.WriteString(owner + "\n"); err == nil {
+			err = file.Sync()
+		}
+		if err := errors.Join(err, file.Close()); err != nil {
+			return fmt.Errorf("write retirement marker: %w", err)
+		}
+		if err := publishRetirementEntry(dir, filepath.Base(file.Name()), retirementMarker); err != nil {
+			return fmt.Errorf("%w: publish retirement marker %q without replacement: %v", errRetirementUnknown, retirementMarker, err)
+		}
+		return nil
+	}
+	return unix.Fsync(dir)
+}
+
+func clearRetirementMarker(dir int, owner string) error {
+	present, err := checkRetirementMarker(dir, owner)
+	if err != nil {
+		return err
+	}
+	if _, err := legacyFileAt(dir, retirementMainStage); !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("%w: staged rollback main %q cannot be ruled out: %v", errRetirementUnknown, retirementMainStage, err)
+	}
+	if present {
+		if err := clearPublishedMarkerStages(dir); err != nil {
+			return err
+		}
+		if err := unix.Unlinkat(dir, retirementMarker, 0); err != nil {
+			return fmt.Errorf("clear verified retirement marker %q: %w", retirementMarker, err)
+		}
+	}
+	return unix.Fsync(dir)
+}
+
+func clearPublishedMarkerStages(dir int) error {
+	var marker unix.Stat_t
+	if err := unix.Fstatat(dir, retirementMarker, &marker, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return fmt.Errorf("%w: inspect owned retirement marker during stage cleanup: %v", errRetirementUnknown, err)
+	}
+	if marker.Nlink == 1 {
+		return nil
+	}
+	entries, err := os.ReadDir(fmt.Sprintf("/proc/self/fd/%d", dir))
+	if err != nil {
+		return fmt.Errorf("%w: enumerate retirement marker stages: %v", errRetirementUnknown, err)
+	}
+	for _, entry := range entries {
+		if !strings.HasPrefix(entry.Name(), retirementMarkerStagePrefix) {
+			continue
+		}
+		var stage unix.Stat_t
+		if err := unix.Fstatat(dir, entry.Name(), &stage, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+			return fmt.Errorf("%w: inspect retirement marker stage %q: %v", errRetirementUnknown, entry.Name(), err)
+		}
+		if stage.Dev == marker.Dev && stage.Ino == marker.Ino {
+			if err := unix.Unlinkat(dir, entry.Name(), 0); err != nil {
+				return fmt.Errorf("remove verified retirement marker stage %q: %w", entry.Name(), err)
+			}
+		}
+	}
+	return unix.Fsync(dir)
+}
+
+func restoreRetirementMain(dir, db int, file legacyFile) error {
+	main, err := legacyFileAt(dir, legacyDatabase)
+	switch {
+	case err == nil && file.Identity == main.Identity:
+		if err := checkOpenIndexEntry(dir, legacyDatabase, db, unix.S_IFREG); err != nil {
+			return err
+		}
+		if err := verifyRetirementFile(dir, retirementMainStage, file); err == nil {
+			return unix.Unlinkat(dir, retirementMainStage, 0)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	case err != nil && !errors.Is(err, os.ErrNotExist):
+		return fmt.Errorf("%w: inspect original main during rollback: %v", errRetirementUnknown, err)
+	}
+	if err := linkRetirementFile(dir, retirementAlias, retirementMainStage, file); err != nil {
+		return err
+	}
+	if err := publishRetirementEntry(dir, retirementMainStage, legacyDatabase); err != nil {
+		if errors.Is(err, unix.EEXIST) {
+			return errors.Join(
+				fmt.Errorf("%w: original main name %q is occupied during rollback, preserving the complete recovery set", errRetirementUnknown, legacyDatabase),
+				unix.Unlinkat(dir, retirementMainStage, 0), unix.Fsync(dir))
+		}
+		return fmt.Errorf("publish rollback main without replacing an existing file: %w", err)
+	}
+	return checkOpenIndexEntry(dir, legacyDatabase, db, unix.S_IFREG)
+}
+
+func restoreRetirementFiles(ctx context.Context, dir, db int, files []legacyFile, check func() error) error {
+	if err := verifyRetirementLinks(dir, files, false); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	var freed int64
-	for _, file := range files {
-		if err := unix.Unlinkat(dir, file.name, 0); err != nil {
-			return fmt.Errorf("remove %q: %w", file.name, err)
-		}
-		freed += file.size
+	if err := check(); err != nil {
+		return err
 	}
-	c.log("retire-index %s: freed %d bytes", checkout, freed)
+	for _, file := range files {
+		if err := verifyRetirementFile(dir, file.Name, file); err != nil && !errors.Is(err, os.ErrNotExist) {
+			if file.Name == legacyDatabase {
+				return fmt.Errorf("%w: original main name %q is occupied during rollback, preserving the complete recovery set", errRetirementUnknown, file.Name)
+			}
+			return fmt.Errorf("%w: original name %q cannot be restored without replacement: %v", errRetirementUnknown, file.Name, err)
+		}
+	}
+	if err := restoreRetirementMain(dir, db, files[0]); err != nil {
+		return err
+	}
+	for _, file := range files[1:] {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := check(); err != nil {
+			return err
+		}
+		if err := checkOpenIndexEntry(dir, legacyDatabase, db, unix.S_IFREG); err != nil {
+			return err
+		}
+		if err := linkRetirementFile(dir, file.Link, file.Name, file); err != nil {
+			return err
+		}
+	}
+	return unix.Fsync(dir)
+}
+
+func (c Consumer) completedLegacyInventory(dir int, path string) error {
+	files, err := legacyFiles(dir)
+	if err != nil {
+		return fmt.Errorf("%w: enumerate completed retirement in %q: %v", errRetirementUnknown, path, err)
+	}
+	if len(files) != 0 {
+		return fmt.Errorf("%w: legacy entries remain after recorded completion in %q", errRetirementUnknown, path)
+	}
+	switch _, err := legacyFileAt(dir, retirementDirectoryToken); {
+	case err == nil:
+		c.log("retire-index %q: cleanup inventory retained 1 known CodeGraph directory token", path)
+	case !errors.Is(err, os.ErrNotExist):
+		return fmt.Errorf("%w: enumerate retained directory token in %q: %v", errRetirementUnknown, path, err)
+	}
 	return nil
+}
+
+func (c Consumer) confirmCompletedRetirement(ctx context.Context, path string, dir int, marker string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := c.completedLegacyInventory(dir, path); err != nil {
+		return err
+	}
+	if err := verifyRetirementLinks(dir, nil, false); err != nil {
+		return err
+	}
+	if err := clearRetirementMarker(dir, marker); err != nil {
+		return err
+	}
+	c.log("retire-index %q: clearing completed receipt after verifying an empty legacy inventory and absent recovery links", path)
+	return nil
+}
+
+func (c Consumer) finishRetirement(ctx context.Context, path string, dir int, removal retirementRemoval, check func() error, remember func(retirementRemoval) error) error {
+	if removal.Complete {
+		if err := c.completedLegacyInventory(dir, path); err != nil {
+			return err
+		}
+		if err := removeRetirementLinks(ctx, dir, removal.Files, check); err != nil {
+			return err
+		}
+		return clearRetirementMarker(dir, removal.Marker)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := check(); err != nil {
+		return err
+	}
+	files, err := legacyFiles(dir)
+	if err != nil {
+		return fmt.Errorf("%w: enumerate restored legacy entries in %q: %v", errRetirementUnknown, path, err)
+	}
+	if err := verifyOriginals(dir, files, removal.Files, true); err != nil {
+		return err
+	}
+	removal.Released = true
+	removal.ReleasedFiles = slices.Clone(removal.Files)
+	if err := remember(removal); err != nil {
+		return err
+	}
+	return c.finishReleasedRetirement(ctx, path, dir, removal, check)
+}
+
+func validReleasedRetirement(removal retirementRemoval) bool {
+	if !removal.Canceled || removal.Complete || removal.Restoring || removal.Staging || removal.Database != nil || removal.Marker == "" ||
+		!completeRetirementDirectoryIdentity(removal) ||
+		!validRetirementFiles(removal.Files) || !validRetirementFiles(removal.ReleasedFiles) {
+		return false
+	}
+	return slices.EqualFunc(removal.Files, removal.ReleasedFiles, func(a, b legacyFile) bool {
+		return a.Name == b.Name && a.Link == b.Link && a.Size == b.Size && a.Digest == b.Digest
+	})
+}
+
+func (c Consumer) finishReleasedRetirement(ctx context.Context, path string, dir int, removal retirementRemoval, check func() error) error {
+	if err := removeRetirementLinks(ctx, dir, removal.ReleasedFiles, check); err != nil {
+		return err
+	}
+	if err := clearRetirementMarker(dir, removal.Marker); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	c.log("retire-index %q: clearing canceled receipt using the durable restored inventory", path)
+	if removal.RetryAfterRollback {
+		return errRetirementRolledBack
+	}
+	return nil
+}
+
+func removeRetirementLinks(ctx context.Context, dir int, files []legacyFile, check func() error) error {
+	if err := verifyRetirementLinks(dir, files, true); err != nil {
+		return err
+	}
+	for _, file := range slices.Backward(files) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := check(); err != nil {
+			return err
+		}
+		alias := file.Link
+		if err := verifyRetirementFile(dir, alias, file); errors.Is(err, os.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return err
+		}
+		if err := unix.Unlinkat(dir, alias, 0); err != nil {
+			return fmt.Errorf("remove recovery link %q: %w", alias, err)
+		}
+	}
+	return unix.Fsync(dir)
+}
+
+func sameLegacyFile(a, b legacyFile) bool {
+	return a.Name == b.Name && a.Identity == b.Identity
+}
+
+func (c Consumer) unlinkLegacyFiles(ctx context.Context, path string, dir, db int, files []legacyFile, check func() error) (err error) {
+	var bytes int64
+	unlinked := 0
+	defer func() {
+		if unlinked > 0 {
+			c.log("retire-index %s: %d bytes unlinked (logical file sizes, disk space returned is measured separately)", path, bytes)
+		}
+		if unlinked > 0 || err == nil {
+			err = errors.Join(err, unix.Fsync(dir))
+		}
+	}()
+	for _, file := range files {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := check(); err != nil {
+			return err
+		}
+		if file.Name == legacyDatabase {
+			if err := checkOpenIndexEntry(dir, file.Name, db, unix.S_IFREG); err != nil {
+				return err
+			}
+		} else if _, err := legacyFileAt(dir, legacyDatabase); !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("%w: cannot verify the database in %q is absent before removing %q", errRetirementUnknown, path, file.Name)
+		}
+		if current, err := legacyFileAt(dir, file.Name); err != nil || current != file {
+			return fmt.Errorf("%w: legacy entry %q changed before unlink", errRetirementUnknown, filepath.Join(path, file.Name))
+		}
+		if err := unix.Unlinkat(dir, file.Name, 0); err != nil {
+			return fmt.Errorf("remove %q: %w", file.Name, err)
+		}
+		unlinked++
+		bytes += file.Size
+	}
+	remaining, err := legacyFiles(dir)
+	if err != nil {
+		return err
+	}
+	if len(remaining) != 0 {
+		return fmt.Errorf("%w: legacy files appeared in %q during unlink", errRetirementUnknown, path)
+	}
+	return nil
+}
+
+func lockRetirementEntry(dir int, name string, create bool) (int, error) {
+	flags := unix.O_RDONLY | unix.O_NOFOLLOW | unix.O_CLOEXEC | unix.O_NONBLOCK
+	if create {
+		flags |= unix.O_CREAT
+	}
+	fd, err := unix.Openat(dir, name, flags, 0600)
+	if err != nil {
+		return -1, fmt.Errorf("open retirement lock %q: %w", name, err)
+	}
+	if err = checkOpenIndexEntry(dir, name, fd, unix.S_IFREG); err == nil {
+		err = unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB)
+	}
+	if err != nil {
+		unix.Close(fd)
+		if errors.Is(err, unix.EWOULDBLOCK) {
+			return -1, fmt.Errorf("%w: %q", errLegacyBusy, name)
+		}
+		return -1, err
+	}
+	return fd, nil
 }
 
 func checkOpenIndexEntry(parent int, name string, fd int, fileType uint32) error {
-	var held, current unix.Stat_t
-	if err := unix.Fstat(fd, &held); err != nil {
-		return err
-	}
-	if err := unix.Fstatat(parent, name, &current, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-		return err
-	}
-	if uint32(held.Mode)&unix.S_IFMT != fileType || held.Dev != current.Dev || held.Ino != current.Ino {
-		return fmt.Errorf("%s has an unsupported type or was replaced", name)
-	}
-	return nil
+	_, err := openIndexIdentity(parent, name, fd, fileType)
+	return err
 }
 
-type legacyFile struct {
-	name string
-	size int64
+func openIndexIdentity(parent int, name string, fd int, fileType uint32) (retirementIdentity, error) {
+	var held, current unix.Stat_t
+	if err := unix.Fstat(fd, &held); err != nil {
+		return retirementIdentity{}, err
+	}
+	if err := unix.Fstatat(parent, name, &current, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return retirementIdentity{}, fmt.Errorf("%w: look up %q: %v", errRetirementUnknown, name, err)
+	}
+	if uint32(held.Mode)&unix.S_IFMT != fileType || held.Dev != current.Dev || held.Ino != current.Ino {
+		return retirementIdentity{}, fmt.Errorf("%w: %q has an unsupported type or was replaced", errRetirementUnknown, name)
+	}
+	return retirementIdentity{uint64(held.Dev), held.Ino}, nil
+}
+
+func legacyFileAt(dir int, name string) (legacyFile, error) {
+	var stat unix.Stat_t
+	if err := unix.Fstatat(dir, name, &stat, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return legacyFile{}, err
+	}
+	if stat.Mode&unix.S_IFMT != unix.S_IFREG {
+		return legacyFile{}, fmt.Errorf("unsupported legacy index entry %q", name)
+	}
+	return legacyFile{Name: name, Identity: retirementIdentity{uint64(stat.Dev), stat.Ino}, Size: stat.Size, Changed: stat.Ctim, modified: stat.Mtim}, nil
 }
 
 func legacyFiles(dir int) ([]legacyFile, error) {
 	var files []legacyFile
-	for _, name := range []string{legacyDatabase, legacyDatabase + "-wal", legacyDatabase + "-shm"} {
-		var stat unix.Stat_t
-		if err := unix.Fstatat(dir, name, &stat, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
+	for _, name := range legacyIndexNames {
+		file, err := legacyFileAt(dir, name)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
 			return nil, err
 		}
-		if stat.Mode&unix.S_IFMT != unix.S_IFREG {
-			return nil, fmt.Errorf("unsupported legacy index entry %q", name)
-		}
-		files = append(files, legacyFile{name: name, size: stat.Size})
+		files = append(files, file)
 	}
 	return files, nil
 }
 
-func (c Consumer) cancelRetirement(ctx context.Context, checkout, pending string, reason error) error {
-	c.log("retire-index %q: %v", checkout, reason)
-	if err := ctx.Err(); err != nil {
-		return err
+func removeRetirementReceipt(dir int, pending string) error {
+	name := filepath.Base(pending)
+	var failures []error
+	for _, entry := range []string{name, name + ".attempt"} {
+		if err := unix.Unlinkat(dir, entry, 0); err != nil && !errors.Is(err, os.ErrNotExist) {
+			failures = append(failures, fmt.Errorf("remove retirement queue entry %q: %w", entry, err))
+		}
 	}
-	return removeIfPresent(pending)
+	return errors.Join(errors.Join(failures...), unix.Fsync(dir))
 }
 
 func (c Consumer) retryPendingRetirements(ctx context.Context) error {
+	workers := c.retirementSlots
+	if workers == 0 {
+		workers = retirementCheckoutWorkers
+	}
+	return c.collectPendingRetirements(ctx, workers)
+}
+
+func (c Consumer) collectPendingRetirements(ctx context.Context, workers int) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	dir := filepath.Join(c.Root, pendingDeletions)
-	entries, err := listDirs(dir)
+	lock, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
+		return fmt.Errorf("open pending retirement queue %q: %w", dir, err)
+	}
+	defer unix.Close(lock)
+	if err := checkOpenIndexEntry(unix.AT_FDCWD, dir, lock, unix.S_IFDIR); err != nil {
 		return err
+	}
+	snapshot := time.Now()
+	pending, scanErr := c.listPendingRetirements(dir)
+	failures := []error{scanErr}
+	if c.Log != nil {
+		c.Log = &retirementLog{Writer: c.Log}
+	}
+	var queueMu sync.Mutex
+	popOldest := func() (pendingRetirement, bool) {
+		queueMu.Lock()
+		defer queueMu.Unlock()
+		if len(pending) == 0 {
+			return pendingRetirement{}, false
+		}
+		entry := pending[0]
+		pending = pending[1:]
+		return entry, true
+	}
+	slots := c.retirementSlots
+	if slots == 0 {
+		slots = retirementCheckoutWorkers
+	}
+	var running sync.WaitGroup
+	for range min(workers, len(pending)) {
+		running.Go(func() {
+			for ctx.Err() == nil {
+				// Two one-shot collectors can share a snapshot. Do not let
+				// their preflight calls queue for verifier slots out of order.
+				dispatch, err := waitRetirementLock(ctx, func() (int, error) {
+					return lockRetirementEntry(lock, "collection-dispatch.lock", true)
+				})
+				if err != nil {
+					queueMu.Lock()
+					failures = append(failures, err)
+					queueMu.Unlock()
+					return
+				}
+				releaseDispatch := sync.OnceFunc(func() { unix.Close(dispatch) })
+				entry, ok := popOldest()
+				if !ok {
+					releaseDispatch()
+					return
+				}
+				admit := func() (int, error) {
+					slot, err := lockRetirementWorker(ctx, lock, slots)
+					releaseDispatch()
+					return slot, err
+				}
+				err = c.retryRetirement(ctx, lock, entry.checkout, filepath.Join(dir, entry.name), snapshot, admit, nil)
+				releaseDispatch()
+				if err != nil {
+					queueMu.Lock()
+					failures = append(failures, fmt.Errorf("pending retirement %q: %w", entry.checkout, err))
+					queueMu.Unlock()
+				}
+			}
+		})
+	}
+	running.Wait()
+	return errors.Join(errors.Join(failures...), ctx.Err())
+}
+
+type pendingRetirement struct {
+	name     string
+	modified time.Time
+	checkout string
+	deadline time.Time
+}
+
+func (c Consumer) listPendingRetirements(dir string) ([]pendingRetirement, error) {
+	entries, err := listDirs(dir)
+	if err != nil {
+		return nil, err
 	}
 	var failures []error
 	canonical := func(name string) bool {
@@ -252,16 +2262,21 @@ func (c Consumer) retryPendingRetirements(ctx context.Context) error {
 			failures = append(failures, fmt.Errorf("%w: pending retirement %s is not a regular file", ErrObjectIntegrity, filepath.Join(dir, name)))
 		}
 	}
+	var pending []pendingRetirement
 	for _, entry := range entries.skipped {
-		if ctx.Err() != nil {
-			break
-		}
 		if !canonical(entry.Name()) {
 			continue
 		}
 		filename := filepath.Join(dir, entry.Name())
 		if !entry.Type().IsRegular() {
 			failures = append(failures, fmt.Errorf("%w: pending retirement %s is not a regular file", ErrObjectIntegrity, filename))
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				failures = append(failures, fmt.Errorf("%w: inspect pending retirement %q: %v", errRetirementUnknown, filename, err))
+			}
 			continue
 		}
 		record, err := readJSONFile[pendingIndexDeletion](filename)
@@ -271,26 +2286,307 @@ func (c Consumer) retryPendingRetirements(ctx context.Context) error {
 			}
 			continue
 		}
-		if !filepath.IsAbs(record.Checkout) || filepath.Clean(record.Checkout) != record.Checkout || entry.Name() != checkoutHash(record.Checkout)+".json" {
+		if !record.validName(entry.Name()) {
 			failures = append(failures, fmt.Errorf("pending retirement %q does not match checkout %q", filename, record.Checkout))
 			continue
 		}
-		root, err := retirementCheckoutRoot(ctx, record.Checkout)
-		switch {
-		case errors.Is(err, errRetirementIneligible):
-			err = c.cancelRetirement(ctx, record.Checkout, filename, err)
-		case err == nil && root != record.Checkout:
-			err = fmt.Errorf("checkout %q resolves to %q", record.Checkout, root)
-		case err == nil:
-			err = c.retireIndex(ctx, root, filename)
+		order := info.ModTime()
+		if latest := retirementAttemptForOrder(filename + ".attempt"); latest.After(order) {
+			order = latest
+		}
+		pending = append(pending, pendingRetirement{entry.Name(), order, record.Checkout, record.Deadline})
+	}
+	slices.SortStableFunc(pending, func(a, b pendingRetirement) int {
+		order := func(entry pendingRetirement) time.Time {
+			if !entry.deadline.IsZero() {
+				return entry.deadline
+			}
+			return entry.modified.Add(retirementDeadline)
+		}
+		if comparison := order(a).Compare(order(b)); comparison != 0 {
+			return comparison
+		}
+		return a.modified.Compare(b.modified)
+	})
+	now := time.Now()
+	for _, entry := range pending {
+		if !entry.deadline.IsZero() && !entry.deadline.After(now) {
+			c.log("retire-index %q: still pending past its retirement deadline %s", entry.checkout, entry.deadline.UTC().Format(time.RFC3339))
+		}
+	}
+	return pending, errors.Join(failures...)
+}
+
+// All collectors for this queue share the same worker slots. The lock is
+// held for one checkout, allowing collectors in other mount views to work.
+func lockRetirementWorker(ctx context.Context, dir, slots int) (int, error) {
+	return waitRetirementLock(ctx, func() (int, error) { return tryRetirementWorker(dir, slots) })
+}
+
+func waitRetirementLock(ctx context.Context, acquire func() (int, error)) (int, error) {
+	retry := time.NewTicker(100 * time.Millisecond)
+	defer retry.Stop()
+	for ctx.Err() == nil {
+		fd, err := acquire()
+		if !errors.Is(err, errLegacyBusy) {
+			return fd, err
+		}
+		select {
+		case <-ctx.Done():
+		case <-retry.C:
+		}
+	}
+	return -1, ctx.Err()
+}
+
+func lockRetirementWorkerSlot(dir, slot int) (int, error) {
+	return lockRetirementEntry(dir, fmt.Sprintf("collection-worker-%d.lock", slot), true)
+}
+
+func tryRetirementWorker(dir, slots int) (int, error) {
+	for i := range slots {
+		fd, err := lockRetirementWorkerSlot(dir, i)
+		if !errors.Is(err, errLegacyBusy) {
+			return fd, err
+		}
+	}
+	return -1, errLegacyBusy
+}
+
+type retirementLog struct {
+	mu sync.Mutex
+	io.Writer
+}
+
+func (w *retirementLog) Write(body []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.Writer.Write(body)
+}
+
+func readRetirementAttempt(path string) (time.Time, error) {
+	file, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		return time.Time{}, nil
+	}
+	if err != nil {
+		return time.Time{}, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return time.Time{}, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > 128 {
+		return time.Time{}, fmt.Errorf("invalid retirement attempt entry %q", path)
+	}
+	body, err := io.ReadAll(io.LimitReader(file, 129))
+	if err != nil {
+		return time.Time{}, err
+	}
+	var stamp time.Time
+	err = decodeStoreRecord(body, &stamp)
+	return stamp, err
+}
+
+func retirementAttemptForOrder(path string) time.Time {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return time.Time{}
+	}
+	return info.ModTime()
+}
+
+func (c Consumer) retryQueuedCheckout(ctx context.Context, queueDir int, checkout, pending string, snapshot time.Time) error {
+	return c.retryRetirement(ctx, queueDir, checkout, pending, snapshot, nil, nil)
+}
+
+func (c Consumer) retryRetirement(ctx context.Context, queueDir int, checkout, pending string, snapshot time.Time, admit func() (int, error), hidden map[string]string) error {
+	attemptClock := c.retirementClock
+	if attemptClock == nil {
+		attemptClock = clock.Real()
+	}
+	started := attemptClock.Now()
+	bounded, cancel := context.WithTimeout(ctx, retirementDiscoveryTimeout)
+	defer func() { cancel() }()
+	lockName := filepath.Base(pending) + ".lock"
+	lock, err := lockRetirementEntry(queueDir, lockName, true)
+	switch {
+	case errors.Is(err, errLegacyBusy):
+		c.log("retire-index %q: another process holds the pending retirement lock %q", checkout, pending+".lock")
+		return nil
+	case err != nil:
+		return err
+	}
+	defer unix.Close(lock)
+	attemptPath := pending + ".attempt"
+	last, stampReadErr := readRetirementAttempt(attemptPath)
+	if stampReadErr != nil {
+		stampReadErr = fmt.Errorf("%w: read completed attempt %q: %v", errRetirementUnknown, attemptPath, stampReadErr)
+	}
+	if stampReadErr == nil && !last.IsZero() && !last.Before(snapshot) && !last.After(time.Now()) {
+		current, err := os.Lstat(pending)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
 		}
 		if err != nil {
-			failures = append(failures, fmt.Errorf("pending retirement %q: %w", filename, err))
+			return err
+		}
+		if !current.ModTime().After(last) {
+			return nil
 		}
 	}
-	err = errors.Join(failures...)
-	if ctxErr := ctx.Err(); ctxErr != nil && !errors.Is(err, ctxErr) {
-		return errors.Join(err, ctxErr)
+	if err := checkOpenIndexEntry(unix.AT_FDCWD, filepath.Dir(pending), queueDir, unix.S_IFDIR); err != nil {
+		return errors.Join(err, stampReadErr)
+	}
+
+	slots := c.retirementSlots
+	if slots == 0 {
+		slots = retirementCheckoutWorkers
+	}
+	verificationBudget := retirementCheckoutTimeout
+	if c.retirementVerifier != nil {
+		verificationBudget = retirementReadWindow + retirementReportAllowance
+	}
+	verificationStarted := false
+	observation := &retirementObservation{
+		hidden: hidden,
+		admitVerifier: func(attempt context.Context) (context.Context, func(), error) {
+			var slot int
+			var err error
+			if admit != nil {
+				slot, err = admit()
+			} else if c.retirementVerifier != nil {
+				slot, err = tryRetirementWorker(queueDir, slots)
+			} else {
+				wait := attempt
+				if !verificationStarted {
+					wait = ctx
+				}
+				slot, err = lockRetirementWorker(wait, queueDir, slots)
+			}
+			if errors.Is(err, errLegacyBusy) {
+				return nil, nil, errRetirementDeferred
+			}
+			if err != nil {
+				return nil, nil, fmt.Errorf("acquire retirement verifier slot: %w", err)
+			}
+			if !verificationStarted {
+				// Slot contention does not spend the verification budget.
+				cancel()
+				bounded, cancel = attemptClock.WithTimeout(ctx, verificationBudget)
+				verificationStarted = true
+			}
+			return bounded, func() { unix.Close(slot) }, nil
+		},
+	}
+	err = c.retireCheckedOutIndex(bounded, checkout, pending, false, queueDir, "", observation)
+	if errors.Is(err, errRetirementUnknown) {
+		c.log("pending retirement %q: %v", pending, err)
+		return stampReadErr
+	}
+	if errors.Is(err, errRetirementRolledBack) {
+		cancel()
+		if attemptClock.Now().Sub(started) > retirementRecoveryAllowance {
+			c.log("retire-index %q: one-hour retirement deadline at risk, rollback exceeded the %s recovery allowance; deferring fresh verification", checkout, retirementRecoveryAllowance)
+			return stampReadErr
+		}
+		bounded, cancel = context.WithTimeout(ctx, retirementDiscoveryTimeout)
+		verificationStarted = false
+		err = c.retireCheckedOutIndex(bounded, checkout, pending, false, queueDir, "", observation)
+	}
+	if (!verificationStarted || observation.opaque) && errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		return errors.Join(err, stampReadErr, advanceRetirementOrder(queueDir, pending))
+	}
+	observed := !observation.opaque && (err == nil || errors.Is(err, context.DeadlineExceeded))
+	err = errors.Join(err, stampReadErr)
+	if ctx.Err() != nil {
+		return err
+	}
+	if !observed {
+		// A resolved attempt can advance queue order without giving another
+		// checkout view permission to skip its own verification.
+		if c.checkRetirementVisibility(bounded, checkout, pending, false) == nil {
+			err = errors.Join(err, advanceRetirementOrder(queueDir, pending))
+		}
+		return err
+	}
+	if _, statErr := os.Lstat(pending); errors.Is(statErr, os.ErrNotExist) {
+		return err
+	} else if statErr != nil {
+		return errors.Join(err, statErr)
+	}
+	if stampErr := writeJSONFile(attemptPath, time.Now()); stampErr != nil {
+		err = errors.Join(err, fmt.Errorf("record completed attempt in %q: %w", attemptPath, stampErr))
 	}
 	return err
+}
+
+func advanceRetirementOrder(queueDir int, pending string) error {
+	times := []unix.Timespec{{Nsec: unix.UTIME_OMIT}, unix.NsecToTimespec(time.Now().UnixNano())}
+	if err := unix.UtimesNanoAt(queueDir, filepath.Base(pending), times, unix.AT_SYMLINK_NOFOLLOW); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("record queue order for %q: %w", pending, err)
+	}
+	return nil
+}
+
+// Give each view a chance to try the witnessed directories it can see.
+// retireDirectory checks each directory again and records opaque outcomes.
+func (c Consumer) checkRetirementVisibility(ctx context.Context, checkout, pending string, countHidden bool) error {
+	record, err := readJSONFile[pendingIndexDeletion](pending)
+	if errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("%w: pending receipt disappeared", errRetirementUnknown)
+	}
+	if err != nil {
+		return fmt.Errorf("%w: read pending retirement %q: %w", errRetirementUnknown, pending, err)
+	}
+	if !record.validName(filepath.Base(pending)) || len(record.Removals) == 0 {
+		return fmt.Errorf("%w: no original checkout and index identities could be verified", errRetirementUnknown)
+	}
+	if record.legacyCheckout() {
+		if checkout != record.Checkout {
+			return fmt.Errorf("%w: old retirement receipt %q needs its original checkout path %q", errRetirementUnknown, pending, record.Checkout)
+		}
+		root, err := retirementCheckoutRoot(ctx, checkout)
+		if err != nil || root != checkout {
+			return fmt.Errorf("%w: original checkout path %q for old retirement receipt: %v", errRetirementUnknown, checkout, err)
+		}
+		return nil
+	}
+	if !validRetirementDirectoryToken(record.CheckoutToken) {
+		return fmt.Errorf("%w: no original checkout and index identities could be verified", errRetirementUnknown)
+	}
+	root, err := record.resolveCheckout(ctx, checkout)
+	if err != nil {
+		return err
+	}
+	checkout = root.path
+	checkoutDir, err := unix.Open(checkout, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return fmt.Errorf("%w: open checkout %q: %v", errRetirementUnknown, checkout, err)
+	}
+	defer unix.Close(checkoutDir)
+	identity, err := openIndexIdentity(unix.AT_FDCWD, checkout, checkoutDir, unix.S_IFDIR)
+	if err != nil {
+		return err
+	}
+	token, err := readRetirementDirectoryToken(checkoutDir)
+	if err != nil || token != root.token || identity != root.identity {
+		return fmt.Errorf("%w: checkout directory token for %q changed during visibility check: %v", errRetirementUnknown, checkout, err)
+	}
+	var opaque error
+	for name, removal := range record.Removals {
+		if name == "." || name == ".." || filepath.Base(name) != name || name == "" {
+			return fmt.Errorf("%w: invalid pending retirement directory %q", errRetirementUnknown, name)
+		}
+		if _, _, err := retirementIndexPath(checkout, name, removal, !removal.legacyFormat()); err != nil {
+			if countHidden && removal.Marker != "" && retirementIndexInvisible(checkout, checkoutDir, name, removal) {
+				return nil
+			}
+			opaque = fmt.Errorf("%w: lookup pending index directory %q: %v", errRetirementUnknown, filepath.Join(checkout, name), err)
+			continue
+		}
+		return nil
+	}
+	return opaque
 }
