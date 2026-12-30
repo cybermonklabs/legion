@@ -32,6 +32,27 @@ func (s *Scheduler) advanceRetirements(ctx context.Context, now time.Time) error
 				     or r.request->'Source'->>'repo' is distinct from s.repo
 				     or r.request->'Source'->'repositoryId' is distinct from to_jsonb(s.repository_id))
 				and not exists (select 1 from codegraph_attempts a where a.run_id = r.run_id and a.finished_at is null)`, test, now)
+			if err != nil {
+				return err
+			}
+			// Dispose of stale queued retirements only if their live attempt was never sealed.
+			// Closed attempts remain available to the historical evidence gate.
+			_, err = tx.Exec(ctx, `
+				with stale as (
+					select r.run_id
+					from codegraph_runs r join codegraph_chains c using (test, chain_id)
+					join codegraph_sources s using (test, repository_id)
+					where r.test = $1 and r.kind = 'retire' and r.state = 'open'
+					  and (r.request->'Source'->>'repo' is distinct from s.repo or
+					       r.request->'Source'->'repositoryId' is distinct from to_jsonb(s.repository_id))
+					  and not exists (select 1 from codegraph_attempts a
+					                  where a.run_id = r.run_id and a.finished_at is null and `+possibleIssuance+`)
+				), closed as (
+					update codegraph_attempts a set finished_at = $2, outcome = 'index storage identity changed'
+					from stale where a.run_id = stale.run_id and a.finished_at is null
+				)
+				update codegraph_runs r set state = 'superseded', finished_at = $2, outcome = 'index storage identity changed'
+				from stale where r.run_id = stale.run_id`, test, now)
 			return err
 		}); err != nil {
 			return err
@@ -40,29 +61,66 @@ func (s *Scheduler) advanceRetirements(ctx context.Context, now time.Time) error
 	return nil
 }
 
-func (s *Scheduler) scheduleMaintenance(ctx context.Context, now time.Time) error {
-	chains, err := readChains(ctx, s.db, `where not c.gc_stopped and (not $2 or c.test) and
-		((e.state = 'retired' and c.retired_at is null) or (e.state <> 'broken' and c.next_gc_at <= $1))`, now, s.testOnly)
+const currentRetirementProof = `exists (
+	select 1 from codegraph_runs r where (r.test, r.chain_id) = (c.test, c.chain_id)
+	  and r.kind = 'retire' and r.state = 'done' and r.run_id = c.retirement_run_id
+	  and r.request->'Source'->>'repo' = s.repo
+	  and r.request->'Source'->'repositoryId' = to_jsonb(c.repository_id)
+	  and r.request->'Engine'->>'hash' = c.engine_hash
+)`
+
+// Initializer closures block the chain. Retirement closures block only their sealed address.
+const unverifiedMaintenanceClosures = `
+	from codegraph_attempts a join codegraph_runs r using (run_id)
+	where r.test = $1 and r.chain_id = $2 and a.finished_at is not null
+	  and (r.kind = 'initialize-index' or (r.kind = 'retire'
+	       and a.request->'Source'->>'repo' = $3 and a.request->'Source'->'repositoryId' = to_jsonb($4::bigint)))
+	  and ` + possibleIssuance + `
+	  and (` + terminalObservation + `) is not true
+	  and (a.outcome = 'ok' and a.result #>> '{buckets,us-west1,result}' = 'ok'
+	       and a.result #>> '{buckets,us-central1,result}' = 'ok') is not true`
+
+func (s *Scheduler) scheduleMaintenance(ctx context.Context, now time.Time, ownsLease func() error) error {
+	chains, err := readChains(ctx, s.db, `where (not $2 or c.test) and
+		((e.state = 'retired' and not `+currentRetirementProof+`)
+		 or (not c.gc_stopped and e.state <> 'broken' and c.next_gc_at <= $1))`, now, s.testOnly)
 	if err != nil {
 		return err
 	}
 	var errs []error
 	for _, candidate := range chains {
-		err := writeTenant(ctx, s.db, candidate.Source.Test, func(tx pgx.Tx) error {
+		retiring, err := retirementNeeded(ctx, s.db, candidate)
+		var readbacks []string
+		if err == nil && retiring {
+			readbacks, err = s.observeRetirementEvidence(ctx, candidate.Chain, ownsLease)
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("schedule maintenance for chain %s: %w", candidate.ID, err))
+			continue
+		}
+		err = writeTenant(ctx, s.db, candidate.Source.Test, func(tx pgx.Tx) error {
 			chain, err := readChain(tx.QueryRow(ctx, selectChains+` where c.test = $1 and c.chain_id = $2`, candidate.Source.Test, candidate.ID))
-			if err != nil || chain.gcStopped || chain.Engine.State == Broken {
+			if err != nil || chain.Engine.State == Broken {
+				return err
+			}
+			retiring, err := retirementNeeded(ctx, tx, chain)
+			if err != nil || (!retiring && chain.gcStopped) {
 				return err
 			}
 			if held, err := jobHeld(ctx, tx, chain.Source.Test, chain.ID, KindBucketGC, s.now()); err != nil || held {
 				return err
 			}
-			if chain.Engine.State == Retired && chain.retiredAt == nil {
-				return scheduleRetirement(ctx, tx, chain, now)
+			if retiring {
+				if !sameIndexStorage(chain, candidate.request(KindRetire)) {
+					readbacks = nil
+				}
+				return scheduleRetirement(ctx, tx, chain, now, readbacks)
 			}
 			if chain.nextGC.After(now) {
 				return nil
 			}
 			request := chain.request(KindBucketGC)
+			request.RetirementRunID = chain.retirementRunID
 			started, err := enqueueAuxiliary(ctx, tx, request, "bucket-gc:"+chain.ID, now)
 			if err != nil || !started {
 				return err
@@ -77,16 +135,128 @@ func (s *Scheduler) scheduleMaintenance(ctx context.Context, now time.Time) erro
 	return errors.Join(errors.Join(errs...), s.scheduleWithdrawals(ctx, now))
 }
 
-func scheduleRetirement(ctx context.Context, tx pgx.Tx, chain chainState, now time.Time) error {
+func retirementNeeded(ctx context.Context, db queries, chain chainState) (bool, error) {
+	if chain.Engine.State != Retired {
+		return false, nil
+	}
+	if chain.retiredAt == nil {
+		return true, nil
+	}
+	var needed bool
+	err := db.QueryRow(ctx, `select not `+currentRetirementProof+`
+		from codegraph_chains c join codegraph_sources s using (test, repository_id)
+		where c.test = $1 and c.chain_id = $2`, chain.Source.Test, chain.ID).Scan(&needed)
+	return needed, err
+}
+
+func (s *Scheduler) observeRetirementEvidence(ctx context.Context, chain Chain, ownsLease func() error) ([]string, error) {
+	if err := s.confirmClosedMaintenance(ctx, chain, ownsLease); err != nil {
+		return nil, err
+	}
+	pending, err := historicalInitializerReadbacks(ctx, s.db, chain)
+	if err != nil || len(pending) == 0 {
+		return nil, err
+	}
+	if err := s.requireInitializerIndexReadback(ctx, chain); err != nil {
+		return nil, err
+	}
+	return pending, nil
+}
+
+func (s *Scheduler) confirmClosedMaintenance(ctx context.Context, chain Chain, ownsLease func() error) error {
+	rows, err := s.db.Query(ctx, `select a.request `+unverifiedMaintenanceClosures+` order by a.created_at, a.job_name`,
+		chain.Source.Test, chain.ID, chain.Source.Repo, chain.Source.RepositoryID)
+	if err != nil {
+		return err
+	}
+	requests, err := pgx.CollectRows(rows, pgx.RowTo[JobRequest])
+	if err != nil {
+		return err
+	}
+	for _, request := range requests {
+		if request.JobUID == "" || len(request.JobManifest) == 0 {
+			return fmt.Errorf("UNKNOWN: closed %s Job %s has no recorded UID or seal", request.Kind, request.Name)
+		}
+		job, err := s.ports.AdoptJob(ctx, request, ownsLease)
+		if err != nil {
+			return fmt.Errorf("UNKNOWN: recheck closed %s Job %s: %w", request.Kind, request.Name, err)
+		}
+		if err := verifyJobUID(request, job.UID); err != nil {
+			return err
+		}
+		if !job.Finished {
+			return unconfirmedJob(request)
+		}
+		marked, err := s.recordJobObservation(ctx, request, job, s.now().UTC(), true, ownsLease)
+		if err != nil {
+			return err
+		}
+		if !marked {
+			return unconfirmedJob(request)
+		}
+	}
+	return nil
+}
+
+func scheduleRetirement(ctx context.Context, tx pgx.Tx, chain chainState, now time.Time, readbacks []string) error {
+	ready, err := retirementReady(ctx, tx, chain.Chain, readbacks)
+	if err != nil || !ready {
+		return err
+	}
+	request := chain.request(KindRetire)
+	exists, err := openRetirementAtAddress(ctx, tx, request, "")
+	if err != nil || exists {
+		return err
+	}
+	key := fmt.Sprintf("retire:%s:%d:%s", chain.ID, chain.Source.RepositoryID, chain.Source.Repo)
+	_, err = enqueueAuxiliary(ctx, tx, request, key, now)
+	return err
+}
+
+func openRetirementAtAddress(ctx context.Context, db queries, request JobRequest, exceptRun string) (bool, error) {
+	var exists bool
+	err := db.QueryRow(ctx, `select exists (
+		select 1 from codegraph_runs r where r.test = $1 and r.chain_id = $2
+		  and r.kind = 'retire' and r.state = 'open' and r.run_id is distinct from nullif($5, '')::uuid
+		  and r.request->'Source'->>'repo' = $3 and r.request->'Source'->'repositoryId' = to_jsonb($4::bigint)
+	)`, request.Test, request.ChainID, request.Source.Repo, request.Source.RepositoryID, exceptRun).Scan(&exists)
+	return exists, err
+}
+
+func retirementReady(ctx context.Context, tx pgx.Tx, chain Chain, readbacks []string) (bool, error) {
 	var busy bool
 	if err := tx.QueryRow(ctx, `select exists (
 		select 1 from codegraph_runs r join codegraph_chains c using (test, chain_id)
-		where r.state = 'open' and r.kind in ('update','full','initialize-index') and c.test = $1 and c.engine_hash = $2
-	)`, chain.Source.Test, chain.Engine.Hash).Scan(&busy); err != nil || busy {
+		where r.state = 'open' and c.test = $1 and c.engine_hash = $2
+		  and (r.kind in ('update','full') or (r.kind = 'initialize-index' and r.chain_id = $3))
+	)`, chain.Source.Test, chain.Engine.Hash, chain.ID).Scan(&busy); err != nil || busy {
+		return false, err
+	}
+	if err := requireClosedWriterEvidence(ctx, tx, chain); err != nil {
+		return false, err
+	}
+	pending, err := historicalInitializerReadbacks(ctx, tx, chain)
+	if err != nil {
+		return false, err
+	}
+	for _, name := range pending {
+		if !slices.Contains(readbacks, name) {
+			return false, fmt.Errorf("chain %s: UNKNOWN: retirement requires current initializer index readback", chain.ID)
+		}
+	}
+	return true, nil
+}
+
+func requireClosedWriterEvidence(ctx context.Context, db queries, chain Chain) error {
+	var unconfirmed bool
+	if err := db.QueryRow(ctx, `select exists (select 1 `+unverifiedMaintenanceClosures+`)`,
+		chain.Source.Test, chain.ID, chain.Source.Repo, chain.Source.RepositoryID).Scan(&unconfirmed); err != nil {
 		return err
 	}
-	_, err := enqueueAuxiliary(ctx, tx, chain.request(KindRetire), "retire:"+chain.ID, now)
-	return err
+	if unconfirmed {
+		return fmt.Errorf("chain %s: UNKNOWN: a closed writer lacks terminal evidence", chain.ID)
+	}
+	return nil
 }
 
 func enqueueAuxiliary(ctx context.Context, tx pgx.Tx, request JobRequest, key string, now time.Time) (bool, error) {

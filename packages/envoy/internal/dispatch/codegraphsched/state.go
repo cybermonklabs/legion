@@ -21,13 +21,15 @@ type chainState struct {
 	lastError            string
 	nextGC               time.Time
 	retiredAt            *time.Time
+	retirementRunID      string
 	gcStopped            bool
 }
 
 const selectChains = `
 	select c.chain_id::text, s.repo, s.repository_id, s.default_branch, s.test, s.enabled, s.authorization_only,
 	       e.hash, e.release, e.archive_sha256, e.engine_json, e.settings, e.state, e.version, e.activated_at, e.retire_at,
-	       c.due_version, c.covered_version, c.last_run_sequence, c.indexes_initialized_at, c.last_error, c.next_gc_at, c.retired_at, c.gc_stopped
+	       c.due_version, c.covered_version, c.last_run_sequence, c.indexes_initialized_at, c.last_error, c.next_gc_at,
+	       c.retired_at, coalesce(c.retirement_run_id::text, ''), c.gc_stopped
 	from codegraph_chains c join codegraph_sources s using (test, repository_id)
 	join codegraph_engines e on (e.test, e.hash) = (c.test, c.engine_hash) `
 
@@ -38,7 +40,8 @@ func readChain(row pgx.Row) (chainState, error) {
 		&chain.Source.Test, &chain.Source.Enabled, &chain.Source.AuthorizationOnly,
 		&chain.Engine.Hash, &chain.Engine.Release, &chain.Engine.ArchiveSHA256, &raw, &chain.Engine.Settings,
 		&chain.Engine.State, &chain.Engine.Version, &chain.Engine.ActivatedAt, &chain.Engine.RetireAt,
-		&chain.dueVersion, &chain.coveredVersion, &chain.lastSequence, &chain.indexesInitializedAt, &chain.lastError, &chain.nextGC, &chain.retiredAt, &chain.gcStopped)
+		&chain.dueVersion, &chain.coveredVersion, &chain.lastSequence, &chain.indexesInitializedAt, &chain.lastError, &chain.nextGC,
+		&chain.retiredAt, &chain.retirementRunID, &chain.gcStopped)
 	chain.Engine.Test = chain.Source.Test
 	chain.Engine.JSON = json.RawMessage(raw)
 	return chain, err
@@ -101,7 +104,12 @@ type attemptRow struct {
 	created          time.Time
 	jobCreated       *time.Time
 	createStarted    *time.Time
-	verifiedFallback *Result
+	pendingResult    *Result
+	terminalVerified bool
+}
+
+func (a attemptRow) possiblyIssued() bool {
+	return len(a.request.JobManifest) != 0 || a.createStarted != nil || a.jobCreated != nil || a.request.JobUID != ""
 }
 
 func insertAttempt(ctx context.Context, tx pgx.Tx, run runRow, number int, bucket string, now time.Time) (attemptRow, error) {
@@ -153,7 +161,9 @@ func sourceFault(ctx context.Context, tx pgx.Tx, repositoryID int64) (Fault, err
 func (s *Scheduler) openAttempts(ctx context.Context) ([]attemptRow, error) {
 	rows, err := s.db.Query(ctx, `
 		select a.run_id::text, a.request, a.created_at, a.job_created_at, a.job_create_started_at,
-		       case when r.kind = 'update' and a.outcome in ('parent-missing', 'invariant') then a.result end
+		       coalesce(`+terminalObservation+`, false),
+		       case when (r.kind = 'update' and a.outcome in ('parent-missing', 'invariant'))
+		              or (r.kind = 'initialize-index' and a.outcome = 'initializer-readback') then a.result end
 		from codegraph_attempts a join codegraph_runs r using (run_id)
 		where a.finished_at is null and r.state = 'open' and (not $1 or r.test) order by a.created_at, a.job_name`, s.testOnly)
 	if err != nil {
@@ -161,7 +171,7 @@ func (s *Scheduler) openAttempts(ctx context.Context) ([]attemptRow, error) {
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (attemptRow, error) {
 		var a attemptRow
-		err := row.Scan(&a.runID, &a.request, &a.created, &a.jobCreated, &a.createStarted, &a.verifiedFallback)
+		err := row.Scan(&a.runID, &a.request, &a.created, &a.jobCreated, &a.createStarted, &a.terminalVerified, &a.pendingResult)
 		return a, err
 	})
 }
@@ -207,6 +217,18 @@ func (s *Scheduler) queuedAttempts(ctx context.Context, now time.Time) ([]attemp
 				}
 				if previous > 0 && chain.dueVersion > chain.coveredVersion {
 					return nil
+				}
+			}
+			if run.request.Kind == KindRetire {
+				chain, err := readChain(tx.QueryRow(ctx, selectChains+` where c.test = $1 and c.chain_id = $2`, run.request.Test, run.request.ChainID))
+				if err != nil {
+					return err
+				}
+				if !sameIndexStorage(chain, run.request) {
+					return endRun(ctx, tx, run.id, "superseded", "index storage identity changed", now)
+				}
+				if err := requireClosedWriterEvidence(ctx, tx, chain.Chain); err != nil {
+					return err
 				}
 			}
 			if held, err := jobHeld(ctx, tx, run.request.Test, run.request.ChainID, run.request.Kind, s.now()); err != nil || held {

@@ -238,6 +238,12 @@ func (b *codegraphBackend) RunResult(ctx context.Context, request codegraphsched
 	if len(result.Pods) == 0 {
 		return nil, errors.Join(problems...)
 	}
+	maintenance := request.Kind == codegraphsched.KindInitializeIndex || request.Kind == codegraphsched.KindRetire
+	if maintenance {
+		if err := errors.Join(problems...); err != nil {
+			return nil, err
+		}
+	}
 	slices.Sort(result.Pods)
 	for _, scan := range scans {
 		for _, receipt := range scan.receipts {
@@ -267,6 +273,7 @@ func (b *codegraphBackend) RunResult(ctx context.Context, request codegraphsched
 		}
 	}
 	successes := 0
+	pendingMaintenanceSuccess := false
 	for i, region := range codegraphRegions {
 		var regional codegraphsched.BucketResult
 		if scans[i].unread != nil {
@@ -278,6 +285,21 @@ func (b *codegraphBackend) RunResult(ctx context.Context, request codegraphsched
 			successes++
 			selected = pods[regionalReceiptPod(regional.Receipt, prefix)].payload
 		}
+		if maintenance && regional.Result == "unresolved" {
+			for _, pod := range result.Pods {
+				receipt := pods[pod]
+				status := receipt.payload.Buckets[region]
+				if status.Result != "ok" || (request.Kind == codegraphsched.KindInitializeIndex && status.Entry != "") {
+					continue
+				}
+				pendingMaintenanceSuccess = true
+				if request.Kind == codegraphsched.KindInitializeIndex {
+					regional.InitializerReportedOK = true
+					regional.Receipt = receipt.name
+				}
+				break
+			}
+		}
 		result.Buckets[region] = regional
 	}
 	switch {
@@ -285,7 +307,7 @@ func (b *codegraphBackend) RunResult(ctx context.Context, request codegraphsched
 		selected = wrongWorker
 		result.Outcome = "source"
 		selected.Reason = fmt.Sprintf("probe ran on cluster %q, expected %q", wrongWorker.Cluster, request.ExpectedCluster)
-	case successes < len(codegraphRegions) && failure.PodUID != "" &&
+	case !pendingMaintenanceSuccess && successes < len(codegraphRegions) && failure.PodUID != "" &&
 		(failure.Outcome != "preempted" || successes == 0 && len(problems) == 0):
 		selected = failure
 		result.Outcome = failure.Outcome

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/codegraphbases"
 	"github.com/sjawhar/envoy/internal/dispatch/codegraphsched"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"google.golang.org/api/option"
 )
 
@@ -366,6 +367,122 @@ func TestCodegraphInitializerReceiptRequiresStrictReadback(t *testing.T) {
 	}
 }
 
+func TestCodegraphInitializerWaitsForIndexLostBeforeSettlement(t *testing.T) {
+	f := newReceiptStorage(t)
+	f.westIndexEmpty, f.centralIndexEmpty, f.centralIndexMissing, f.noSeedReceipts = true, true, true, true
+	ctx := t.Context()
+	db := storetest.Open(t).Pool
+	now := time.Unix(1000000, 0).UTC()
+	clock := func() time.Time { return now }
+	admin := codegraphsched.NewAdmin(db, clock)
+	request := receiptRequest()
+	request.Source.Test, request.Source.DefaultBranch, request.Engine.Test = true, "main", true
+	request.Engine.JSON, request.Engine.ArchiveSHA256 = json.RawMessage(`{}`), receiptEngine
+	if err := admin.AddEngine(ctx, request.Engine); err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.AddSource(ctx, request.Source); err != nil {
+		t.Fatal(err)
+	}
+	f.backend.metrics = &codegraphMetrics{}
+	ports := &initializerReceiptPorts{codegraphBackend: &f.backend, jobs: make(map[string]codegraphsched.Job)}
+	scheduler := codegraphsched.NewTestOnly(db, ports, clock)
+	if err := scheduler.Tick(ctx); err != nil || len(ports.initializers) != 1 {
+		t.Fatalf("initial tick got %d initializer Jobs and error %v", len(ports.initializers), err)
+	}
+
+	initializer := ports.initializers[0]
+	prefix, _, err := codegraphReceiptLocation(initializer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.prefix = prefix
+	for region, receipt := range map[string]map[string]any{"us-west1": f.westReceipt, "us-central1": f.centralReceipt} {
+		receipt["job"], receipt["attempt"] = initializer.Name, initializer.Attempt
+		receipt["buckets"] = map[string]any{region: map[string]string{"result": "ok"}}
+	}
+	f.centralIndexMissing = false
+	for _, bucket := range []string{receiptWest, receiptCenter} {
+		if _, err := f.backend.store.ReadIndexForEngine(ctx, bucket, receiptRepo, receiptRepoID, storedCodegraphEngine(initializer.Engine)); err != nil {
+			t.Fatalf("builder could not read the index before emitting success in %s: %v", bucket, err)
+		}
+	}
+	job := ports.jobs[initializer.Name]
+	job.Finished = true
+	ports.jobs[initializer.Name] = job
+	f.centralIndexMissing = true
+	_ = scheduler.Tick(ctx)
+	now = now.Add(2 * time.Minute)
+	scheduler = codegraphsched.NewTestOnly(db, ports, clock)
+	retryErr := scheduler.Tick(ctx)
+	var sequence int64
+	var outcome string
+	if err := db.QueryRow(ctx, `select c.last_run_sequence, a.outcome from codegraph_chains c
+		join codegraph_runs r on r.test = c.test and r.chain_id = c.chain_id
+		join codegraph_attempts a using (run_id) where a.job_name = $1`, initializer.Name).Scan(&sequence, &outcome); err != nil {
+		t.Fatal(err)
+	}
+	if len(ports.initializers) != 1 || sequence != 0 {
+		t.Fatalf("index disappeared before settlement and scheduled another initializer: initializerJobs=%d sequence=%d outcome=%q error=%v",
+			len(ports.initializers), sequence, outcome, retryErr)
+	}
+	if retryErr == nil || !strings.Contains(retryErr.Error(), "UNKNOWN") || !strings.Contains(retryErr.Error(), "us-central1") {
+		t.Fatalf("loss before settlement did not report Central as unknown: %v", retryErr)
+	}
+
+	f.centralIndexMissing = false
+	if err := scheduler.Tick(ctx); err != nil {
+		t.Fatalf("restored index did not settle the original receipt: %v", err)
+	}
+	if err := db.QueryRow(ctx, `select last_run_sequence from codegraph_chains where test`).Scan(&sequence); err != nil {
+		t.Fatal(err)
+	}
+	if len(ports.initializers) != 1 || sequence != 1 {
+		t.Fatalf("restoration did not release the first build: initializerJobs=%d sequence=%d", len(ports.initializers), sequence)
+	}
+}
+
+type initializerReceiptPorts struct {
+	*codegraphBackend
+	jobs         map[string]codegraphsched.Job
+	initializers []codegraphsched.JobRequest
+}
+
+func (*initializerReceiptPorts) Head(context.Context, codegraphsched.Source) (string, error) {
+	return receiptCommit, nil
+}
+
+func (*initializerReceiptPorts) RenderJob(codegraphsched.JobRequest) (json.RawMessage, error) {
+	return json.RawMessage(`{}`), nil
+}
+
+func (p *initializerReceiptPorts) ListJobs(context.Context) (map[string]struct{}, error) {
+	jobs := make(map[string]struct{}, len(p.jobs))
+	for name := range p.jobs {
+		jobs[name] = struct{}{}
+	}
+	return jobs, nil
+}
+
+func (p *initializerReceiptPorts) AdoptJob(_ context.Context, request codegraphsched.JobRequest, _ func() error) (codegraphsched.Job, error) {
+	if job, ok := p.jobs[request.Name]; ok {
+		return job, nil
+	}
+	return codegraphsched.Job{}, codegraphsched.ErrJobMissing
+}
+
+func (p *initializerReceiptPorts) CreateJob(_ context.Context, request codegraphsched.JobRequest, ownsLease func() error) (codegraphsched.Job, error) {
+	if err := ownsLease(); err != nil {
+		return codegraphsched.Job{}, err
+	}
+	if request.Kind == codegraphsched.KindInitializeIndex {
+		p.initializers = append(p.initializers, request)
+	}
+	job := codegraphsched.Job{UID: request.Name + "-uid"}
+	p.jobs[request.Name] = job
+	return job, nil
+}
+
 func TestCodegraphRetireReceiptRefusesMisCasedIndexEntries(t *testing.T) {
 	f := newReceiptStorage(t)
 	f.centralIndexEmpty = true
@@ -551,10 +668,11 @@ type receiptStorage struct {
 	centralCommit                                          string
 	centralSequence                                        int64
 	refuseCentral, missingCentralVersion, withdrawnCentral bool
-	centralIndexEmpty                                      bool
-	centralIndexMissing                                    bool
+	westIndexEmpty, centralIndexEmpty                      bool
+	westIndexMissing, centralIndexMissing                  bool
 	centralIndexEntriesField                               string
 	centralRetired                                         []codegraphbases.RetiredEntry
+	noSeedReceipts                                         bool
 	refuseCentralSeedPage                                  bool
 	centralProductionMarker                                atomic.Bool
 	observationReads                                       atomic.Int32
@@ -602,6 +720,10 @@ func newReceiptStorage(t *testing.T) *receiptStorage {
 		seedPrefix := receiptIndexRoot + "seed-receipts/"
 		seedObject := seedPrefix + generation + ".json"
 		if path == "" && r.URL.Query().Get("prefix") == seedPrefix {
+			if f.noSeedReceipts {
+				write(map[string]any{"items": []any{}})
+				return
+			}
 			if central && r.URL.Query().Get("pageToken") == "" {
 				write(map[string]any{"nextPageToken": "seed-page"})
 				return
@@ -678,7 +800,7 @@ func newReceiptStorage(t *testing.T) *receiptStorage {
 		manifest := receiptIndexRoot + "generations/" + generation + "/manifest.json"
 		database := receiptIndexRoot + "generations/" + generation + "/codegraph.db.zst"
 		if path == "/"+receiptIndexRoot+"index.json" && r.URL.Query().Get("alt") == "media" {
-			if central && f.centralIndexMissing {
+			if central && f.centralIndexMissing || !central && f.westIndexMissing {
 				http.NotFound(w, r)
 				return
 			}
@@ -693,7 +815,7 @@ func newReceiptStorage(t *testing.T) *receiptStorage {
 				"run":         receiptRun, "runSequence": sequence, "kind": "update", "manifest": ref(manifest, 33), "database": ref(database, 34),
 				"raw": map[string]any{"size": 51, "sha256": receiptEngine}, "withdrawn": central && f.withdrawnCentral,
 			}}
-			if central && f.centralIndexEmpty {
+			if (central && f.centralIndexEmpty) || (!central && f.westIndexEmpty) {
 				entries = []map[string]any{}
 			}
 			entriesField := "entries"

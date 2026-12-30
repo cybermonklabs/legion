@@ -510,11 +510,15 @@ func (b *codegraphBackend) AdoptJob(ctx context.Context, request codegraphsched.
 	if err != nil {
 		return codegraphsched.Job{}, err
 	}
-	if existing.Spec.ManagedBy != nil && *existing.Spec.ManagedBy == codegraphMultiKueue &&
-		existing.Spec.Template.Annotations[codegraphWorkloadAnnotation] == "" && existing.Spec.Template.Labels[codegraphPodSetLabel] == "" {
+	if !codegraphAdmissionVisible(existing) {
 		return codegraphsched.Job{}, fmt.Errorf("Job %s has no Kueue admission metadata yet", request.Name)
 	}
 	return observed, nil
+}
+
+func codegraphAdmissionVisible(job *batchv1.Job) bool {
+	return job.Spec.ManagedBy == nil || *job.Spec.ManagedBy != codegraphMultiKueue ||
+		job.Spec.Template.Annotations[codegraphWorkloadAnnotation] != "" || job.Spec.Template.Labels[codegraphPodSetLabel] != ""
 }
 
 func (b *codegraphBackend) verifyCodegraphJob(ctx context.Context, request codegraphsched.JobRequest, job, existing *batchv1.Job) (codegraphsched.Job, error) {
@@ -552,40 +556,43 @@ func (b *codegraphBackend) verifyCodegraphJob(ctx context.Context, request codeg
 	return codegraphsched.Job{UID: string(existing.UID), Finished: codegraphJobFinished(existing)}, nil
 }
 
-func (b *codegraphBackend) DeleteMismatchedJob(ctx context.Context, request codegraphsched.JobRequest, ownsLease func() error) error {
+func (b *codegraphBackend) DeleteMismatchedJob(ctx context.Context, request codegraphsched.JobRequest, ownsLease func() error) (codegraphsched.MismatchRecheck, error) {
 	mismatch := request.JobMismatch
 	if mismatch == nil || mismatch.UID == "" || len(request.JobManifest) == 0 {
-		return fmt.Errorf("cannot delete Job %s without its recorded UID and manifest", request.Name)
+		return codegraphsched.MismatchRecheck{}, fmt.Errorf("cannot delete Job %s without its recorded UID and manifest", request.Name)
 	}
 	ctx, cancel := context.WithTimeout(ctx, codegraphIOTimeout)
 	defer cancel()
 	existing, err := b.jobs.Get(ctx, request.Name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
-		return nil
+		return codegraphsched.MismatchRecheck{}, codegraphsched.ErrJobMissing
 	}
 	if err != nil {
-		return err
+		return codegraphsched.MismatchRecheck{}, err
 	}
 	if string(existing.UID) != mismatch.UID {
-		return nil
+		return codegraphsched.MismatchRecheck{}, fmt.Errorf("%w: Job %s no longer has UID %q", codegraphsched.ErrJobRefused, request.Name, mismatch.UID)
 	}
 	job, err := b.sealedJob(request)
 	if err != nil {
-		return err
+		return codegraphsched.MismatchRecheck{}, err
 	}
-	_, err = b.verifyCodegraphJob(ctx, request, job, existing)
+	observed, err := b.verifyCodegraphJob(ctx, request, job, existing)
+	if err == nil {
+		if !codegraphAdmissionVisible(existing) {
+			return codegraphsched.MismatchRecheck{}, fmt.Errorf("Job %s has no Kueue admission metadata yet", request.Name)
+		}
+		return codegraphsched.MismatchRecheck{Restored: &observed}, nil
+	}
 	var current *codegraphsched.JobSpecMismatch
 	if !errors.As(err, &current) {
-		if errors.Is(err, codegraphsched.ErrJobRefused) {
-			return nil
-		}
-		return err
+		return codegraphsched.MismatchRecheck{}, err
 	}
 	if existing.ResourceVersion == "" {
-		return fmt.Errorf("cannot delete mismatched Job %s without its resource version", job.Name)
+		return codegraphsched.MismatchRecheck{}, fmt.Errorf("cannot delete mismatched Job %s without its resource version", job.Name)
 	}
 	if err := ownsLease(); err != nil {
-		return err
+		return codegraphsched.MismatchRecheck{}, err
 	}
 	slog.WarnContext(ctx, "job-spec-mismatch", "job", job.Name, "namespace", job.Namespace, "uid", existing.UID,
 		"found_annotation", current.ObservedAnnotation, "expected", current.ExpectedHash, "observed", current.ObservedHash,
@@ -595,10 +602,10 @@ func (b *codegraphBackend) DeleteMismatchedJob(ctx context.Context, request code
 		Preconditions:     &metav1.Preconditions{UID: &existing.UID, ResourceVersion: &existing.ResourceVersion},
 		PropagationPolicy: new(metav1.DeletePropagationBackground),
 	})
-	if err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("delete mismatched Job %s: %w", job.Name, err)
+	if err != nil {
+		return codegraphsched.MismatchRecheck{}, fmt.Errorf("delete mismatched Job %s: %w", job.Name, err)
 	}
-	return nil
+	return codegraphsched.MismatchRecheck{Deleted: true}, nil
 }
 
 func codegraphJobSpecHash(job *batchv1.Job) ([sha256.Size]byte, error) {

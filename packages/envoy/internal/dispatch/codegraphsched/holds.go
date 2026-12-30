@@ -163,8 +163,8 @@ func jobHeld(ctx context.Context, db queries, test bool, chainID string, kind Jo
 
 var errWriterDeferred = errors.New("CodeGraph writer is held or no longer queued")
 
-func (s *Scheduler) permitWriter(ctx context.Context, request JobRequest, ownsLease func() error) func() error {
-	if request.Kind != KindInitializeIndex && (!request.Test || (holdKind(request.Kind) == "" && request.Kind != KindWithdraw)) {
+func (s *Scheduler) permitWriter(ctx context.Context, request JobRequest, ownsLease func() error, retirementReadbacks []string) func() error {
+	if request.Kind != KindInitializeIndex && request.Kind != KindRetire && (!request.Test || (holdKind(request.Kind) == "" && request.Kind != KindWithdraw)) {
 		return ownsLease
 	}
 	admitted := false
@@ -186,6 +186,30 @@ func (s *Scheduler) permitWriter(ctx context.Context, request JobRequest, ownsLe
 				if allowed, err := submissionAllowed(ctx, tx, request); err != nil {
 					return err
 				} else if !allowed {
+					return errWriterDeferred
+				}
+			}
+			if request.Kind == KindRetire {
+				chain, err := readChain(tx.QueryRow(ctx, selectChains+` where c.test = $1 and c.chain_id = $2`, request.Test, request.ChainID))
+				if err != nil {
+					return err
+				}
+				if !sameIndexStorage(chain, request) {
+					return errWriterDeferred
+				}
+				if needed, err := retirementNeeded(ctx, tx, chain); err != nil {
+					return err
+				} else if !needed {
+					return errWriterDeferred
+				}
+				if exists, err := openRetirementAtAddress(ctx, tx, request, request.RunID); err != nil {
+					return err
+				} else if exists {
+					return errWriterDeferred
+				}
+				if ready, err := retirementReady(ctx, tx, chain.Chain, retirementReadbacks); err != nil {
+					return err
+				} else if !ready {
 					return errWriterDeferred
 				}
 			}

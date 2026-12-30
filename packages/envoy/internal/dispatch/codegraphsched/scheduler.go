@@ -89,7 +89,7 @@ func (s *Scheduler) tick(ctx context.Context, ownsLease func() error) error {
 			errs = append(errs, fmt.Errorf("reconcile job %s: %w", attempt.request.Name, err))
 		}
 	}
-	errs = append(errs, s.startDue(ctx, now), s.scheduleMaintenance(ctx, now))
+	errs = append(errs, s.startDue(ctx, now), s.scheduleMaintenance(ctx, now, ownsLease))
 	queued, err := s.queuedAttempts(ctx, now)
 	errs = append(errs, err)
 	for _, attempt := range queued {
@@ -212,6 +212,28 @@ func indexInventoryError(chainID string, state [2]BucketState, readErr error) er
 	return fmt.Errorf("chain %s: UNKNOWN: regional index inventory incomplete: %w", chainID, readErr)
 }
 
+func (s *Scheduler) requireInitializerIndexReadback(ctx context.Context, chain Chain) error {
+	state, err := s.ports.ReadState(ctx, chain)
+	err = indexInventoryError(chain.ID, state, err)
+	if missing := missingIndexRegions(state); len(missing) > 0 {
+		err = errors.Join(err, fmt.Errorf("chain %s: UNKNOWN: awaiting initializer index readback in %v", chain.ID, missing))
+	}
+	return err
+}
+
+func historicalInitializerReadbacks(ctx context.Context, db queries, chain Chain) ([]string, error) {
+	rows, err := db.Query(ctx, `select a.job_name
+		from codegraph_runs r join codegraph_attempts a using (run_id)
+		where r.test = $1 and r.chain_id = $2 and r.kind = 'initialize-index'
+		  and a.request->'Source'->>'repo' = $3 and a.request->'Source'->'repositoryId' = to_jsonb($4::bigint)
+		  and a.finished_at is not null and a.outcome = $5 and a.result is not null`,
+		chain.Source.Test, chain.ID, chain.Source.Repo, chain.Source.RepositoryID, initializerReadbackPending)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
 func regionalSequenceFloor(state [2]BucketState) int64 {
 	var floor int64
 	for _, bucket := range state {
@@ -231,6 +253,26 @@ func nextRunSequence(lastSequence, sequenceFloor int64) (int64, error) {
 	return current + 1, nil
 }
 
+func (s *Scheduler) readSeedIndexInventory(ctx context.Context, chain Chain, before [2]BucketState) ([2]BucketState, SeedReceipts, error) {
+	receipts, err := s.ports.ReadSeedReceipts(ctx, chain)
+	if err != nil {
+		return before, receipts, fmt.Errorf("chain %s: UNKNOWN: read seed receipts: %w", chain.ID, err)
+	}
+	if receipts[0] == nil || receipts[1] == nil {
+		return before, receipts, fmt.Errorf("chain %s: UNKNOWN: seed receipt inventory incomplete", chain.ID)
+	}
+	state, err := s.ports.ReadState(ctx, chain)
+	for i, region := range indexRegions {
+		if !state[i].Readable || (state[i].IndexMissing && !before[i].IndexMissing) {
+			err = errors.Join(err, fmt.Errorf("%s: index became unreadable or missing", region))
+		}
+	}
+	if err != nil {
+		return state, receipts, fmt.Errorf("chain %s: UNKNOWN: recheck regional indexes after seed receipt scan: %w", chain.ID, err)
+	}
+	return state, receipts, nil
+}
+
 func (s *Scheduler) prepareChainIndexes(ctx context.Context, snapshot chainState, state [2]BucketState, readErr error, now time.Time) ([2]BucketState, bool, error) {
 	if err := indexInventoryError(snapshot.ID, state, readErr); err != nil {
 		return state, false, err
@@ -239,29 +281,15 @@ func (s *Scheduler) prepareChainIndexes(ctx context.Context, snapshot chainState
 	if len(missing) > 0 && (snapshot.indexesInitializedAt != nil || snapshot.lastSequence > 0) {
 		return state, false, fmt.Errorf("chain %s: UNKNOWN: initialized regional index missing in %v", snapshot.ID, missing)
 	}
-	if snapshot.indexesInitializedAt != nil && snapshot.lastSequence > 0 {
-		return state, true, nil
-	}
-	receipts, err := s.ports.ReadSeedReceipts(ctx, snapshot.Chain)
+	state, receipts, err := s.readSeedIndexInventory(ctx, snapshot.Chain, state)
 	if err != nil {
-		return state, false, fmt.Errorf("initialize chain %s: UNKNOWN: read seed receipts: %w", snapshot.ID, err)
-	}
-	if receipts[0] == nil || receipts[1] == nil {
-		return state, false, fmt.Errorf("initialize chain %s: UNKNOWN: seed receipt inventory incomplete", snapshot.ID)
-	}
-
-	before := state
-	state, err = s.ports.ReadState(ctx, snapshot.Chain)
-	for i, region := range indexRegions {
-		if !state[i].Readable || (state[i].IndexMissing && !before[i].IndexMissing) {
-			err = errors.Join(err, fmt.Errorf("%s: index became unreadable or missing", region))
-		}
-	}
-	if err != nil {
-		return state, false, fmt.Errorf("initialize chain %s: UNKNOWN: recheck regional indexes after seed receipt scan: %w", snapshot.ID, err)
+		return state, false, err
 	}
 	missing = missingIndexRegions(state)
 	unjoined := checkSeedReceiptJoins(receipts, state)
+	if snapshot.indexesInitializedAt != nil && snapshot.lastSequence > 0 && unjoined != nil {
+		return state, false, fmt.Errorf("chain %s: UNKNOWN: %w", snapshot.ID, unjoined)
+	}
 	if len(missing) > 0 && unjoined != nil {
 		return state, false, errors.Join(fmt.Errorf("chain %s: UNKNOWN: regional index missing in %v", snapshot.ID, missing), unjoined)
 	}
@@ -293,6 +321,13 @@ func (s *Scheduler) prepareChainIndexes(ctx context.Context, snapshot chainState
 		}
 		if chain.indexesInitializedAt != nil || chain.lastSequence > 0 {
 			return fmt.Errorf("chain %s: UNKNOWN: initialized regional index missing in %v", chain.ID, missing)
+		}
+		awaitingReadback, err := historicalInitializerReadbacks(ctx, tx, chain.Chain)
+		if err != nil {
+			return err
+		}
+		if len(awaitingReadback) != 0 {
+			return fmt.Errorf("chain %s: UNKNOWN: awaiting initializer index readback in %v", chain.ID, missing)
 		}
 		if held, err := jobHeld(ctx, tx, chain.Source.Test, chain.ID, KindInitializeIndex, s.now()); err != nil || held {
 			return err
@@ -390,26 +425,31 @@ func (s *Scheduler) startDue(ctx context.Context, now time.Time) error {
 }
 
 func (s *Scheduler) reconcile(ctx context.Context, attempt attemptRow, listed bool, now time.Time, ownsLease func() error) error {
-	if attempt.request.JobMismatch != nil {
-		return s.resolveJobMismatch(ctx, attempt, now, ownsLease)
+	initializer := attempt.request.Kind == KindInitializeIndex
+	trackTerminal := terminalMaintenanceKind(attempt.request.Kind)
+	if attempt.request.JobMismatch != nil && !attempt.terminalVerified {
+		return s.resolveJobMismatch(ctx, attempt, listed, now, ownsLease)
 	}
 	if attempt.request.HasUnboundSourceBundle() {
 		return s.settleBundleFailure(ctx, attempt, ErrSourceBundleInvalid, now, ownsLease)
 	}
-	if attempt.verifiedFallback != nil {
-		return s.settle(ctx, attempt, attempt.verifiedFallback, "", now, ownsLease)
+	if trackTerminal && attempt.terminalVerified {
+		return s.settleTerminalJob(ctx, attempt, now, ownsLease)
+	}
+	if !trackTerminal && attempt.pendingResult != nil {
+		return s.settle(ctx, attempt, attempt.pendingResult, "", now, ownsLease)
 	}
 	job, observeErr := s.ports.AdoptJob(ctx, attempt.request, ownsLease)
 	var mismatch *JobSpecMismatch
 	if errors.As(observeErr, &mismatch) {
-		return s.recordJobMismatch(ctx, attempt, mismatch, now, ownsLease)
+		return s.recordJobMismatch(ctx, attempt, mismatch, listed, now, ownsLease)
 	}
 	exists := !errors.Is(observeErr, ErrJobMissing)
 	if listed && !exists {
 		// Reconcile on the next tick when both reads agree that the Job is gone.
 		return nil
 	}
-	canSubmit := !exists && attempt.jobCreated == nil && now.Before(attempt.created.Add(uncreatedLimit))
+	canSubmit := !exists && attempt.jobCreated == nil && attempt.request.JobUID == "" && now.Before(attempt.created.Add(uncreatedLimit))
 	if !canSubmit && !s.cancelBundleStage(attempt.request.Name) {
 		return nil
 	}
@@ -427,24 +467,51 @@ func (s *Scheduler) reconcile(ctx context.Context, attempt attemptRow, listed bo
 		if attempt.jobCreated == nil && attempt.createStarted != nil && now.Before(attempt.createStarted.Add(uncreatedLimit)) {
 			return nil
 		}
-		if attempt.request.Kind == KindInitializeIndex && attempt.request.JobUID != "" && len(attempt.request.JobManifest) != 0 {
-			return s.settleReceipt(ctx, attempt, now, ownsLease)
+		if trackTerminal && attempt.possiblyIssued() {
+			if initializer && len(attempt.request.JobManifest) != 0 {
+				chain, err := readChain(s.db.QueryRow(ctx, selectChains+` where c.test = $1 and c.chain_id = $2`, attempt.request.Test, attempt.request.ChainID))
+				if err != nil {
+					return err
+				}
+				if chain.Engine.State != Active && chain.Engine.State != Preparing {
+					return unconfirmedJob(attempt.request)
+				}
+				return s.settleReceipt(ctx, attempt, now, ownsLease)
+			}
+			return unconfirmedJob(attempt.request)
 		}
 		return s.settle(ctx, attempt, nil, "no result", now, ownsLease)
 	}
 	if observeErr != nil {
 		return s.submissionError(ctx, attempt, observeErr, now, ownsLease)
 	}
+	return s.observeJob(ctx, attempt, job, now, ownsLease)
+}
+
+func (s *Scheduler) observeJob(ctx context.Context, attempt attemptRow, job Job, now time.Time, ownsLease func() error) error {
 	if err := verifyJobUID(attempt.request, job.UID); err != nil {
 		return s.submissionError(ctx, attempt, err, now, ownsLease)
 	}
-	if marked, err := s.markJobCreated(ctx, attempt, job, now, ownsLease); err != nil || !marked || !job.Finished {
-		return err
+	trackTerminal := terminalMaintenanceKind(attempt.request.Kind)
+	if trackTerminal && len(attempt.request.JobManifest) == 0 {
+		return unconfirmedJob(attempt.request)
 	}
-	if len(attempt.request.JobManifest) == 0 {
+	if !job.Finished && attempt.jobCreated != nil && attempt.request.JobUID != "" {
 		return nil
 	}
+	marked, err := s.recordJobObservation(ctx, attempt.request, job, now, false, ownsLease)
+	if err != nil || !marked || !job.Finished || len(attempt.request.JobManifest) == 0 {
+		return err
+	}
 	attempt.request.JobUID = job.UID
+	attempt.terminalVerified = trackTerminal
+	return s.settleTerminalJob(ctx, attempt, now, ownsLease)
+}
+
+func (s *Scheduler) settleTerminalJob(ctx context.Context, attempt attemptRow, now time.Time, ownsLease func() error) error {
+	if attempt.request.Kind == KindInitializeIndex && attempt.pendingResult != nil {
+		return s.settle(ctx, attempt, attempt.pendingResult, initializerReadbackPending, now, ownsLease)
+	}
 	return s.settleReceipt(ctx, attempt, now, ownsLease)
 }
 
@@ -453,17 +520,25 @@ func (s *Scheduler) settleReceipt(ctx context.Context, attempt attemptRow, now t
 	if err != nil {
 		return err
 	}
-	if result != nil {
-		outcome := attemptOutcome(attempt.request, result)
-		if updateFallback(attempt.request.Kind, outcome) {
-			recorded, err := s.recordVerifiedFallback(ctx, attempt.request, result, outcome, ownsLease)
-			if err != nil || !recorded {
-				return err
+	outcome := attemptOutcome(attempt.request, result)
+	if attempt.request.Kind == KindInitializeIndex && result != nil && initializerNeedsReadback(result) {
+		outcome = initializerReadbackPending
+	}
+	if terminalMaintenanceKind(attempt.request.Kind) && outcome == "upload" {
+		for _, region := range indexRegions {
+			status := result.Buckets[region].Result
+			if status == "" || status == "unresolved" {
+				return fmt.Errorf("UNKNOWN: Job %s has unresolved %s receipt evidence", attempt.request.Name, region)
 			}
 		}
-		return s.settle(ctx, attempt, result, outcome, now, ownsLease)
 	}
-	return s.settle(ctx, attempt, nil, "no result", now, ownsLease)
+	if outcome == initializerReadbackPending || updateFallback(attempt.request.Kind, outcome) {
+		recorded, err := s.recordPendingResult(ctx, attempt, result, outcome, ownsLease)
+		if err != nil || !recorded {
+			return err
+		}
+	}
+	return s.settle(ctx, attempt, result, outcome, now, ownsLease)
 }
 
 func (s *Scheduler) submit(ctx context.Context, attempt attemptRow, now time.Time, ownsLease func() error) error {
@@ -531,17 +606,29 @@ func (s *Scheduler) submit(ctx context.Context, attempt attemptRow, now time.Tim
 		}
 		request = attempt.request
 	}
-	job, err := s.ports.CreateJob(ctx, request, s.permitWriter(ctx, request, ownsLease))
+	var retirementReadbacks []string
+	if request.Kind == KindRetire {
+		chain := Chain{ID: request.ChainID, Source: request.Source, Engine: request.Engine}
+		var err error
+		retirementReadbacks, err = s.observeRetirementEvidence(ctx, chain, ownsLease)
+		if err != nil {
+			return err
+		}
+	}
+	job, err := s.ports.CreateJob(ctx, request, s.permitWriter(ctx, request, ownsLease, retirementReadbacks))
 	if errors.Is(err, errWriterDeferred) {
 		return nil
 	}
 	if err != nil {
 		return s.submissionError(ctx, attempt, err, now, ownsLease)
 	}
+	if terminalMaintenanceKind(request.Kind) {
+		return s.observeJob(ctx, attempt, job, now, ownsLease)
+	}
 	if err := verifyJobUID(request, job.UID); err != nil {
 		return s.submissionError(ctx, attempt, err, now, ownsLease)
 	}
-	_, err = s.markJobCreated(ctx, attempt, job, now, ownsLease)
+	_, err = s.recordJobObservation(ctx, request, job, now, false, ownsLease)
 	return err
 }
 
@@ -610,9 +697,9 @@ func (s *Scheduler) sealProbe(ctx context.Context, attempt *attemptRow, probe Jo
 func (s *Scheduler) submissionError(ctx context.Context, attempt attemptRow, err error, now time.Time, ownsLease func() error) error {
 	var mismatch *JobSpecMismatch
 	if errors.As(err, &mismatch) {
-		return s.recordJobMismatch(ctx, attempt, mismatch, now, ownsLease)
+		return s.recordJobMismatch(ctx, attempt, mismatch, true, now, ownsLease)
 	}
-	if errors.Is(err, ErrJobRefused) {
+	if errors.Is(err, ErrJobRefused) && !terminalMaintenanceKind(attempt.request.Kind) {
 		return errors.Join(err, s.settle(ctx, attempt, &Result{Reason: err.Error()}, "refused", now, ownsLease))
 	}
 	return err
@@ -662,6 +749,20 @@ func (s *Scheduler) sealJobManifest(ctx context.Context, attempt *attemptRow, ow
 		return false, err
 	}
 	err = duty.WatchedLeaseTransaction(ctx, s.db, func(tx pgx.Tx) error {
+		if terminalMaintenanceKind(request.Kind) {
+			if err := lockTenant(ctx, tx, request.Test); err != nil {
+				return err
+			}
+		}
+		if request.Kind == KindRetire {
+			chain, err := readChain(tx.QueryRow(ctx, selectChains+` where c.test = $1 and c.chain_id = $2`, request.Test, request.ChainID))
+			if err != nil {
+				return err
+			}
+			if !sameIndexStorage(chain, request) {
+				return pgx.ErrNoRows
+			}
+		}
 		return tx.QueryRow(ctx, `
 			update codegraph_attempts a
 			set request = case when a.request ? 'JobManifest' then a.request else a.request || $2::jsonb end
@@ -680,11 +781,10 @@ func (s *Scheduler) sealJobManifest(ctx context.Context, attempt *attemptRow, ow
 	return true, nil
 }
 
-func (s *Scheduler) markJobCreated(ctx context.Context, attempt attemptRow, job Job, now time.Time, ownsLease func() error) (bool, error) {
-	request := attempt.request
-	if attempt.jobCreated != nil && request.JobUID != "" && len(request.JobManifest) > 0 {
-		return true, nil
-	}
+// recordJobObservation binds the UID and preserves terminal evidence in the same write.
+// Historical rows may record termination only for the UID they already carry.
+func (s *Scheduler) recordJobObservation(ctx context.Context, request JobRequest, job Job, now time.Time, historical bool, ownsLease func() error) (bool, error) {
+	terminal := job.Finished && terminalMaintenanceKind(request.Kind)
 	manifest, err := s.jobManifest(request)
 	if err != nil {
 		return false, err
@@ -692,24 +792,42 @@ func (s *Scheduler) markJobCreated(ctx context.Context, attempt attemptRow, job 
 	if err := ownsLease(); err != nil {
 		return false, err
 	}
-	marked := false
+	var marked bool
 	err = duty.WatchedLeaseTransaction(ctx, s.db, func(tx pgx.Tx) error {
+		if terminalMaintenanceKind(request.Kind) {
+			if err := lockTenant(ctx, tx, request.Test); err != nil {
+				return err
+			}
+		}
 		tag, err := tx.Exec(ctx, `
-			update codegraph_attempts a set job_created_at = coalesce(a.job_created_at, $2),
-				request = jsonb_set(jsonb_set(a.request, '{JobManifest}', coalesce(a.request->'JobManifest', $4::jsonb)),
-				                    '{JobUID}', to_jsonb($3::text))
+			update codegraph_attempts a
+			set job_created_at = case when $5 then a.job_created_at else coalesce(a.job_created_at, $2) end,
+			    request = jsonb_set(
+			      jsonb_set(a.request || case
+			        when not $6 then '{}'::jsonb
+			        when r.kind = 'initialize-index' then '{"InitializerTerminalVerified":true}'::jsonb
+			        else '{"RetirementTerminalVerified":true}'::jsonb end,
+			        '{JobManifest}', coalesce(a.request->'JobManifest', $4::jsonb)),
+			      '{JobUID}', to_jsonb($3::text))
 			from codegraph_runs r
-			where a.job_name = $1 and a.run_id = r.run_id and r.state = 'open' and a.finished_at is null
-			  and (a.request->>'JobUID' is null or a.request->>'JobUID' = $3) and not (a.request ? 'JobMismatch')`,
-			request.Name, now, job.UID, manifest)
-		marked = tag.RowsAffected() > 0
+			where a.job_name = $1 and a.run_id = r.run_id and r.run_id = $7
+			  and r.test = $8 and r.kind = $9
+			  and (a.request->'JobManifest' is null or a.request->'JobManifest' = $4::jsonb)
+			  and (a.request->>'JobUID' = $3 or (not $5 and coalesce(a.request->>'JobUID', '') = ''))
+			  and (($5 and a.finished_at is not null) or
+			       (not $5 and r.state = 'open' and a.finished_at is null))`,
+			request.Name, now, job.UID, manifest, historical, terminal, request.RunID, request.Test, request.Kind)
+		marked = tag.RowsAffected() == 1
 		return err
 	})
 	return marked && err == nil, err
 }
 
-func (s *Scheduler) recordJobMismatch(ctx context.Context, attempt attemptRow, mismatch *JobSpecMismatch, now time.Time, ownsLease func() error) error {
+func (s *Scheduler) recordJobMismatch(ctx context.Context, attempt attemptRow, mismatch *JobSpecMismatch, listed bool, now time.Time, ownsLease func() error) error {
 	request := attempt.request
+	if terminalMaintenanceKind(request.Kind) && len(request.JobManifest) == 0 {
+		return errors.Join(mismatch, unconfirmedJob(request))
+	}
 	if err := verifyJobUID(request, mismatch.UID); err != nil {
 		return s.submissionError(ctx, attempt, err, now, ownsLease)
 	}
@@ -737,10 +855,10 @@ func (s *Scheduler) recordJobMismatch(ctx context.Context, attempt attemptRow, m
 		return errors.Join(mismatch, err)
 	}
 	attempt.request = request
-	return errors.Join(mismatch, s.resolveJobMismatch(ctx, attempt, now, ownsLease))
+	return errors.Join(mismatch, s.resolveJobMismatch(ctx, attempt, listed, now, ownsLease))
 }
 
-func (s *Scheduler) resolveJobMismatch(ctx context.Context, attempt attemptRow, now time.Time, ownsLease func() error) error {
+func (s *Scheduler) resolveJobMismatch(ctx context.Context, attempt attemptRow, listed bool, now time.Time, ownsLease func() error) error {
 	request := attempt.request
 	mismatch := request.JobMismatch
 	if !s.cancelBundleStage(request.Name) {
@@ -749,8 +867,41 @@ func (s *Scheduler) resolveJobMismatch(ctx context.Context, attempt attemptRow, 
 	if err := verifyJobUID(request, mismatch.UID); err != nil {
 		return err
 	}
-	if err := s.ports.DeleteMismatchedJob(ctx, request, ownsLease); err != nil {
-		return err
+	result := &Result{Reason: mismatch.Error()}
+	if terminalMaintenanceKind(request.Kind) {
+		if request.JobUID == "" || len(request.JobManifest) == 0 {
+			return unconfirmedJob(request)
+		}
+		job, err := s.ports.AdoptJob(ctx, request, ownsLease)
+		var current *JobSpecMismatch
+		switch {
+		case err == nil:
+			return s.observeJob(ctx, attempt, job, now, ownsLease)
+		case errors.Is(err, ErrJobMissing):
+			if listed {
+				return nil
+			}
+			return s.settle(ctx, attempt, result, jobSpecMismatchOutcome, now, ownsLease)
+		case errors.As(err, &current):
+			if current.UID != mismatch.UID {
+				return unconfirmedJob(request)
+			}
+		default:
+			return fmt.Errorf("UNKNOWN: recheck Job %s after spec mismatch: %w", request.Name, err)
+		}
 	}
-	return s.settle(ctx, attempt, &Result{Reason: mismatch.Error()}, jobSpecMismatchOutcome, now, ownsLease)
+	recheck, err := s.ports.DeleteMismatchedJob(ctx, request, ownsLease)
+	switch {
+	case errors.Is(err, ErrJobMissing):
+		if listed {
+			return nil
+		}
+	case err != nil:
+		return err
+	case recheck.Restored != nil:
+		return s.observeJob(ctx, attempt, *recheck.Restored, now, ownsLease)
+	case !recheck.Deleted:
+		return unconfirmedJob(request)
+	}
+	return s.settle(ctx, attempt, result, jobSpecMismatchOutcome, now, ownsLease)
 }

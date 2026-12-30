@@ -16,12 +16,14 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"cloud.google.com/go/storage"
 	"github.com/sjawhar/envoy/internal/codegraphbases"
 	"github.com/sjawhar/envoy/internal/codegraphbases/builder"
 	"github.com/sjawhar/envoy/internal/codegraphbases/jobspec"
 	"github.com/sjawhar/envoy/internal/dispatch/codegraphsched"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"golang.org/x/net/http2"
 	"google.golang.org/api/option"
 	batchv1 "k8s.io/api/batch/v1"
@@ -31,6 +33,115 @@ import (
 	batchclient "k8s.io/client-go/kubernetes/typed/batch/v1"
 	"k8s.io/client-go/rest"
 )
+
+func TestCodegraphInitializerRenameBackRequiresPresentIndex(t *testing.T) {
+	for _, arm := range []struct {
+		name     string
+		restored bool
+	}{
+		{"missing", false},
+		{"already-joined", true},
+	} {
+		t.Run(arm.name, func(t *testing.T) {
+			f := newReceiptStorage(t)
+			f.westIndexEmpty, f.centralIndexEmpty, f.centralIndexMissing, f.noSeedReceipts = true, true, true, true
+			ctx := t.Context()
+			db := storetest.Open(t).Pool
+			now := time.Unix(1000000, 0).UTC()
+			clock := func() time.Time { return now }
+			admin := codegraphsched.NewAdmin(db, clock)
+			request := receiptRequest()
+			request.Source.Test, request.Source.DefaultBranch, request.Engine.Test = true, "main", true
+			request.Engine.JSON, request.Engine.ArchiveSHA256 = json.RawMessage(`{}`), receiptEngine
+			if err := admin.AddEngine(ctx, request.Engine); err != nil {
+				t.Fatal(err)
+			}
+			if err := admin.AddSource(ctx, request.Source); err != nil {
+				t.Fatal(err)
+			}
+			f.backend.metrics = &codegraphMetrics{}
+			ports := &initializerReceiptPorts{codegraphBackend: &f.backend, jobs: make(map[string]codegraphsched.Job)}
+			scheduler := codegraphsched.NewTestOnly(db, ports, clock)
+			if err := scheduler.Tick(ctx); err != nil || len(ports.initializers) != 1 {
+				t.Fatalf("initial tick got %d initializer Jobs and error %v", len(ports.initializers), err)
+			}
+			initializer := ports.initializers[0]
+			f.centralIndexMissing = false
+			indexes, err := f.backend.ReadState(ctx, codegraphsched.Chain{Source: initializer.Source, Engine: initializer.Engine})
+			if err != nil || !indexes[0].Readable || indexes[0].IndexMissing || !indexes[1].Readable || indexes[1].IndexMissing {
+				t.Fatalf("cannot record success until both initializer indexes read back: %+v, %v", indexes, err)
+			}
+			prefix, _, err := codegraphReceiptLocation(initializer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.prefix = prefix
+			for region, receipt := range map[string]map[string]any{"us-west1": f.westReceipt, "us-central1": f.centralReceipt} {
+				receipt["job"], receipt["attempt"] = initializer.Name, initializer.Attempt
+				receipt["buckets"] = map[string]any{region: map[string]string{"result": "ok"}}
+			}
+			job := ports.jobs[initializer.Name]
+			job.Finished = true
+			ports.jobs[initializer.Name] = job
+			f.centralIndexMissing = true
+			_ = scheduler.Tick(ctx)
+			var saved *codegraphsched.Result
+			var state string
+			if err := db.QueryRow(ctx, `select r.state, a.result from codegraph_runs r join codegraph_attempts a using (run_id)
+				where a.job_name = $1`, initializer.Name).Scan(&state, &saved); err != nil {
+				t.Fatal(err)
+			}
+			if state != "open" || saved == nil || len(saved.Receipts) != 2 || saved.Buckets["us-central1"].Result != "unresolved" {
+				t.Fatalf("original initializer did not save both receipts while waiting for Central: state=%s result=%+v", state, saved)
+			}
+			renamed := initializer.Source
+			renamed.Repo = "github.com/example/renamed-fixture"
+			if err := admin.AddSource(ctx, renamed); err != nil {
+				t.Fatal(err)
+			}
+			if err := admin.RemoveSource(ctx, renamed.Repo, true); err != nil {
+				t.Fatal(err)
+			}
+			delete(ports.jobs, initializer.Name)
+			f.westReceipt, f.centralReceipt = nil, nil
+			scheduler = codegraphsched.NewTestOnly(db, ports, clock)
+			if err := scheduler.Tick(ctx); err != nil {
+				t.Fatalf("supersede the initializer after renaming away: %v", err)
+			}
+			if err := db.QueryRow(ctx, `select state from codegraph_runs where run_id = $1`, initializer.RunID).Scan(&state); err != nil || state != "superseded" {
+				t.Fatalf("old initializer was not superseded on rename: state=%s error=%v", state, err)
+			}
+			if err := admin.AddSource(ctx, initializer.Source); err != nil {
+				t.Fatal(err)
+			}
+			now = now.Add(2 * time.Minute)
+			f.centralIndexMissing = !arm.restored
+			scheduler = codegraphsched.NewTestOnly(db, ports, clock)
+			tickErr := scheduler.Tick(ctx)
+			var sequence int64
+			if err := db.QueryRow(ctx, `select last_run_sequence from codegraph_chains where chain_id = $1`, initializer.ChainID).Scan(&sequence); err != nil {
+				t.Fatal(err)
+			}
+			if arm.restored {
+				var build string
+				err := db.QueryRow(ctx, `select a.job_name from codegraph_runs r join codegraph_attempts a using (run_id)
+					where r.test and r.chain_id = $1 and r.kind = 'full'`, initializer.ChainID).Scan(&build)
+				if sequence != 1 || len(ports.initializers) != 1 || tickErr != nil || err != nil || ports.jobs[build].UID == "" {
+					t.Fatalf("joined readback did not release sequence 1: initializerJobs=%d sequence=%d error=%v jobError=%v",
+						len(ports.initializers), sequence, tickErr, err)
+				}
+				return
+			}
+			if sequence != 0 || len(ports.initializers) != 1 {
+				t.Fatalf("rename-back forgot the saved initializer result: initializerJobs=%d sequence=%d error=%v",
+					len(ports.initializers), sequence, tickErr)
+			}
+			if tickErr == nil || !strings.Contains(tickErr.Error(), "UNKNOWN") || !strings.Contains(tickErr.Error(), "us-central1") {
+				t.Fatalf("missing Central index on rename-back did not report UNKNOWN: %v", tickErr)
+			}
+		})
+	}
+}
 
 func TestCodegraphCreatesAndAdoptsAnUpdateWithStableRunIdentity(t *testing.T) {
 	t.Parallel()
@@ -268,8 +379,8 @@ func deleteCodegraphMismatch(t *testing.T, backend *codegraphBackend, request co
 		t.Fatalf("verification returned %v, want refusal with a Job spec mismatch", err)
 	}
 	request.JobMismatch = mismatch
-	if err := backend.DeleteMismatchedJob(t.Context(), request, ownsLease); err != nil {
-		t.Fatalf("delete mismatched Job: %v", err)
+	if recheck, err := backend.DeleteMismatchedJob(t.Context(), request, ownsLease); err != nil || !recheck.Deleted {
+		t.Fatalf("delete mismatched Job: %+v, %v", recheck, err)
 	}
 }
 
@@ -596,7 +707,19 @@ func TestCodegraphAdoptionUsesOnlyAdmissionFromTheOwnedWorkload(t *testing.T) {
 				if deletes.Load() != 0 {
 					t.Fatalf("verification sent %d deletes before recording the mismatch", deletes.Load())
 				}
-				deleteCodegraphMismatch(t, backend, request, func() error { return nil }, err)
+				if tc.replaced {
+					var mismatch *codegraphsched.JobSpecMismatch
+					if !errors.As(err, &mismatch) {
+						t.Fatalf("expected persisted mismatch: %v", err)
+					}
+					request.JobMismatch = mismatch
+					recheck, recheckErr := backend.DeleteMismatchedJob(t.Context(), request, func() error { return nil })
+					if !errors.Is(recheckErr, codegraphsched.ErrJobRefused) || recheck.Deleted || recheck.Restored != nil {
+						t.Fatalf("replacement was not refused: %+v, %v", recheck, recheckErr)
+					}
+				} else {
+					deleteCodegraphMismatch(t, backend, request, func() error { return nil }, err)
+				}
 				if tc.replaced {
 					if deletes.Load() != 0 || reads.Load() != 2 {
 						t.Fatalf("mismatch recovery performed %d reads and %d deletes, want two reads and no replacement deletion", reads.Load(), deletes.Load())
@@ -705,5 +828,96 @@ func TestCodegraphReadsReplacementResultAcrossRegions(t *testing.T) {
 					result, err, row.wantOutcome, row.wantPods, row.wantWest, row.wantCentral)
 			}
 		})
+	}
+}
+
+func TestCodegraphRetirementSettlesTwoRegionsFromOnePayload(t *testing.T) {
+	t.Run("one-receipt", func(t *testing.T) { checkRetirementPayloadReadback(t, false) })
+	t.Run("replacement-after-preemption", func(t *testing.T) { checkRetirementPayloadReadback(t, true) })
+}
+
+func checkRetirementPayloadReadback(t *testing.T, previousPreemption bool) {
+	t.Helper()
+	f := newReceiptStorage(t)
+	f.backend.metrics = &codegraphMetrics{}
+	f.westIndexEmpty = true
+	wantReceipts, unresolved := 1, "unresolved us-central1"
+	if previousPreemption {
+		wantReceipts, unresolved = 2, "unresolved us-west1"
+		f.westIndexMissing, f.centralIndexMissing = true, true
+	} else {
+		f.centralReceipt = nil
+	}
+	db := storetest.Open(t).Pool
+	ctx := t.Context()
+	clock := func() time.Time { return time.Unix(1000000, 0).UTC() }
+	admin := codegraphsched.NewAdmin(db, clock)
+	fixture := receiptRequest()
+	fixture.Source.Test, fixture.Source.Enabled, fixture.Source.DefaultBranch = true, true, "main"
+	fixture.Engine.Test, fixture.Engine.JSON, fixture.Engine.ArchiveSHA256 = true, json.RawMessage(`{}`), receiptEngine
+	for _, err := range []error{
+		admin.AddEngine(ctx, fixture.Engine),
+		admin.AddSource(ctx, fixture.Source),
+		admin.RetireEngine(ctx, fixture.Engine.Hash, true),
+	} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	ports := &initializerReceiptPorts{codegraphBackend: &f.backend, jobs: make(map[string]codegraphsched.Job)}
+	scheduler := codegraphsched.NewTestOnly(db, ports, clock)
+	if err := scheduler.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var request codegraphsched.JobRequest
+	if err := db.QueryRow(ctx, `select a.request from codegraph_attempts a join codegraph_runs r using (run_id)
+		where r.test and r.kind = 'retire'`).Scan(&request); err != nil {
+		t.Fatal(err)
+	}
+	prefix, _, err := codegraphReceiptLocation(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.prefix = prefix
+	f.westReceipt["job"], f.westReceipt["attempt"] = request.Name, request.Attempt
+	f.westReceipt["buckets"] = map[string]any{
+		"us-west1": map[string]string{"result": "ok"}, "us-central1": map[string]string{"result": "ok"},
+	}
+	if previousPreemption {
+		f.centralReceipt["job"], f.centralReceipt["attempt"] = request.Name, request.Attempt
+		f.centralReceipt["outcome"], f.centralReceipt["buckets"] = "preempted", map[string]any{}
+	}
+	job := ports.jobs[request.Name]
+	job.Finished = true
+	ports.jobs[request.Name] = job
+	if err := scheduler.Tick(ctx); err == nil || !strings.Contains(err.Error(), unresolved) {
+		t.Fatalf("unresolved index read completed the retirement: %v", err)
+	}
+	var terminal, finished bool
+	if err := db.QueryRow(ctx, `select request->>'RetirementTerminalVerified' = 'true', finished_at is not null
+		from codegraph_attempts where job_name = $1`, request.Name).Scan(&terminal, &finished); err != nil {
+		t.Fatal(err)
+	}
+	if !terminal || finished {
+		t.Fatalf("after partial readback, terminal=%t finished=%t", terminal, finished)
+	}
+	delete(ports.jobs, request.Name)
+	f.centralIndexEmpty = true
+	f.westIndexMissing, f.centralIndexMissing = false, false
+	scheduler = codegraphsched.NewTestOnly(db, ports, clock)
+	if err := scheduler.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var result codegraphsched.Result
+	var retirementRun string
+	if err := db.QueryRow(ctx, `select a.result, c.retirement_run_id::text
+		from codegraph_attempts a join codegraph_runs r using (run_id) join codegraph_chains c using (test, chain_id)
+		where a.job_name = $1 and a.finished_at is not null`, request.Name).Scan(&result, &retirementRun); err != nil {
+		t.Fatal(err)
+	}
+	west, central := result.Buckets["us-west1"], result.Buckets["us-central1"]
+	if retirementRun != request.RunID || len(result.Receipts) != wantReceipts ||
+		west.Result != "ok" || central.Result != "ok" || west.Receipt == "" || west.Receipt != central.Receipt {
+		t.Fatalf("one authenticated payload did not complete both regions: marker=%s result=%+v", retirementRun, result)
 	}
 }

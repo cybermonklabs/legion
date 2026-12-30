@@ -2,6 +2,7 @@ package codegraphsched
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"slices"
 	"strings"
@@ -220,6 +221,104 @@ func TestUpdateFallbackRetainsVerifiedTargetAndUsesRegionalSequenceFloor(t *test
 			got := f.latest()
 			if got.Kind != KindFull || got.Target != commitB || got.Predecessor != update.Predecessor || got.RunSequence != wantSequence {
 				t.Fatalf("fallback did not keep target, predecessor and regional floor: kind=%s target=%s sequence=%d want=%d", got.Kind, got.Target, got.RunSequence, wantSequence)
+			}
+		})
+	}
+}
+
+func TestSequenceAllocationWaitsForUnjoinedSeedReceipt(t *testing.T) {
+	for _, path := range []struct {
+		name          string
+		wantKind      JobKind
+		priorSequence int64
+		priorOutcome  string
+		blockedState  string
+		joinedState   string
+	}{
+		{"ordinary", KindUpdate, 1, "ok", "done", "done"},
+		{"update-to-full", KindFull, 2, "invariant", "open", "fallback"},
+	} {
+		t.Run(path.name, func(t *testing.T) {
+			for _, inventory := range []struct {
+				name           string
+				receiptRegions int
+				joined         bool
+			}{
+				{"mirrored", 2, false},
+				{"west-only", 1, false},
+				{"joined", 2, true},
+			} {
+				t.Run(inventory.name, func(t *testing.T) {
+					f := setup(t)
+					f.add(true, engineA)
+					f.tick()
+					base := f.latest()
+					if base.Kind != KindFull || base.RunSequence != 1 {
+						t.Fatalf("need a full build at sequence 1: kind=%s sequence=%d", base.Kind, base.RunSequence)
+					}
+					f.ports.publish(t, base)
+					f.tick()
+					f.push(commitB)
+					prior := base
+					if path.wantKind == KindFull {
+						f.tick()
+						prior = f.latest()
+						if prior.Kind != KindUpdate || prior.RunSequence != 2 || prior.Predecessor == "" {
+							t.Fatalf("need an update at sequence 2: kind=%s sequence=%d predecessor=%q", prior.Kind, prior.RunSequence, prior.Predecessor)
+						}
+						f.ports.finish(t, prior, &Result{Outcome: "invariant"})
+					}
+
+					indexed := Entry{Generation: "8c4476c4-c498-450e-ae26-900d2a755e5b", Commit: commitC, RunSequence: 2}
+					reserved := Entry{Generation: "c03ee8c9-3326-432b-8951-543fdcbfbf3b", Commit: commitD, RunSequence: 3}
+					indexes := f.ports.indexes[base.ChainID]
+					for i, region := range regions {
+						prefix := fmt.Sprintf("gs://test-%s/v1/%s/repositories/%d/engines/%s/seed-receipts/", region, testRepo, testRepositoryID, engineA)
+						receipts := map[string]string{prefix + indexed.Generation + ".json": indexed.Generation}
+						indexes[i] = append(indexes[i], indexed)
+						if i < inventory.receiptRegions {
+							receipts[prefix+reserved.Generation+".json"] = reserved.Generation
+						}
+						f.ports.seedReceipts[i] = receipts
+						if inventory.joined {
+							indexes[i] = append(indexes[i], reserved)
+						}
+					}
+
+					before := len(f.ports.builds())
+					err := f.scheduler().Tick(f.ctx)
+					var sequence int64
+					var state, outcome string
+					var runs int
+					requireOK(t, f.db.QueryRow(f.ctx, `
+						select c.last_run_sequence, r.state, a.outcome,
+						       (select count(*) from codegraph_runs b
+						        where b.test = c.test and b.chain_id = c.chain_id and b.kind in ('full', 'update'))
+						from codegraph_chains c
+						join codegraph_runs r using (test, chain_id)
+						join codegraph_attempts a using (run_id)
+						where a.job_name = $1`, prior.Name).Scan(&sequence, &state, &outcome, &runs))
+					builds := len(f.ports.builds())
+					if !inventory.joined {
+						if sequence != path.priorSequence || runs != before || builds != before || state != path.blockedState ||
+							outcome != path.priorOutcome || err == nil || !strings.Contains(err.Error(), "seed-receipt-unjoined") ||
+							!strings.Contains(err.Error(), reserved.Generation) {
+							t.Fatalf("unjoined seed receipt must block sequence allocation: sequence=%d want=%d state=%q outcome=%q runs=%d builds=%d error=%v",
+								sequence, path.priorSequence, state, outcome, runs, builds, err)
+						}
+						return
+					}
+					wantParent := reserved.Generation
+					if path.wantKind == KindFull {
+						wantParent = prior.Predecessor
+					}
+					got := f.latest()
+					if sequence != 4 || runs != before+1 || builds != before+1 || state != path.joinedState || outcome != path.priorOutcome ||
+						got.RunSequence != 4 || got.Kind != path.wantKind || got.Target != commitB || got.Predecessor != wantParent || err != nil {
+						t.Fatalf("joined seed receipt must allow sequence 4: sequence=%d jobSequence=%d kind=%s target=%s predecessor=%q state=%q outcome=%q runs=%d builds=%d error=%v",
+							sequence, got.RunSequence, got.Kind, got.Target, got.Predecessor, state, outcome, runs, builds, err)
+					}
+				})
 			}
 		})
 	}
