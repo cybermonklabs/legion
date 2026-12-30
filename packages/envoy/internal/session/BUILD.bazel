@@ -75,6 +75,7 @@ go_test(
         "known_chunk_rewrites_test.go",
         "known_chunks_test.go",
         "known_expiry_position_test.go",
+        "zz_quiet_test.go",
         "known_expiry_test.go",
         "known_grant_test.go",
         "known_holder_transition_test.go",
