@@ -1126,32 +1126,28 @@ func TestTheCheckOfAPausedMessageAtTheStopLeavesAnOpenReplacement(t *testing.T) 
 			}
 			pull.Stop()
 			r.stopsElsewhere(t, false)
+			answers := &probeTerminalAnswers{SessionAcker: msg.SessionAcker}
+			ctx, cancel := context.WithCancelCause(r.relays.ctx)
+			defer cancel(nil)
+			r.run.probe = &relayFrame{run: r.run, relay: r.run.relay, acker: answers, streamID: r.streamID(t), streamSeq: msg.StreamSeq,
+				subject: msg.Subject, storedAt: msg.StoredAt, probed: true, answered: true, probeReply: bus.RelayReplyDone, whole: &relayToken{}}
 			open, before := freshSessionRecord(t, r.admin, landedCreateSession)
 			if open.Op == nil {
 				t.Fatalf("the plant did not take: the session's record %+v names no open replacement", open)
 			}
-			awaiting := func() int {
-				info, err := r.deps.consumers.consumers.InfoByName(testwait.Context(t), r.run.consumerName)
-				if err != nil {
-					t.Fatalf("read the relay's consumer: %v", err)
-				}
-				return info.NumAckPending
-			}
-			held := awaiting()
-			ctx, cancel := context.WithCancelCause(r.relays.ctx)
-			defer cancel(nil)
-			r.run.probe = &relayFrame{run: r.run, relay: r.run.relay, acker: msg.SessionAcker, streamID: r.streamID(t), streamSeq: msg.StreamSeq,
-				subject: msg.Subject, storedAt: msg.StoredAt, probed: true, answered: true, probeReply: bus.RelayReplyDone, whole: &relayToken{}}
+			r.relays.owned.Store(true)
 			if stops {
 				r.relays.beginStop(testwait.Context(t))
 				r.relays.relayReturned(ctx, r.run)
 			} else {
 				r.relays.settleProbeBeforeRewind(ctx, r.run)
 			}
-			testwait.Until(t, "the relay to acknowledge the message that it paused on", func() (int, bool) {
-				left := awaiting()
-				return left, left == held-1
-			})
+			if !r.relays.lines.wait(testwait.Context(t)) {
+				t.Fatal("the settlement of the message that the relay paused on did not end")
+			}
+			if acks := answers.acks.Load(); acks != 1 {
+				t.Errorf("the relay acknowledged the message that it paused on %d times, want once", acks)
+			}
 			now, revision := freshSessionRecord(t, r.admin, landedCreateSession)
 			if stops && revision != before || !stops && now.Op != nil {
 				t.Errorf("after the check the session's record is %+v at %d, with %+v at %d before it; want the replacement left open: %t", now, revision, open, before, stops)
