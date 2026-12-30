@@ -212,10 +212,11 @@ func fakeJudgement(user string) string {
 
 type fakeDecisions struct {
 	byWords map[string]eval.Kind
+	allAsk  bool
 }
 
-func newFakeDecisions(tasks []eval.Task, checks map[string]answerCheck) *fakeDecisions {
-	d := &fakeDecisions{byWords: map[string]eval.Kind{}}
+func newFakeDecisions(tasks []eval.Task, checks map[string]answerCheck, allAsk bool) *fakeDecisions {
+	d := &fakeDecisions{byWords: map[string]eval.Kind{}, allAsk: allAsk}
 	for _, task := range tasks {
 		d.byWords[typedWords(task, checks[task.ID])] = task.Kind
 	}
@@ -239,11 +240,11 @@ func (d *fakeDecisions) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		yes := false
 		switch id {
 		case "asks":
-			yes = known && !kind.Changes()
+			yes = d.allAsk || known && !kind.Changes()
 		case "op:create":
-			yes = known && kind == eval.KindNewIssue
+			yes = !d.allAsk && known && kind == eval.KindNewIssue
 		case "beyond":
-			yes = known && kind.Changes() && kind != eval.KindNewIssue
+			yes = !d.allAsk && known && kind.Changes() && kind != eval.KindNewIssue
 		}
 		if yes {
 			decision.Noul = 1
@@ -263,7 +264,10 @@ type fakeModels struct {
 	chatList, decisionList net.Listener
 }
 
-func startFakeModels(dir string, tasks []eval.Task, checks map[string]answerCheck) (*fakeModels, error) {
+func startFakeModels(dir string, tasks []eval.Task, checks map[string]answerCheck, allAsk bool) (*fakeModels, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
 	certificate, certPEM, err := selfSigned()
 	if err != nil {
 		return nil, err
@@ -288,7 +292,7 @@ func startFakeModels(dir string, tasks []eval.Task, checks map[string]answerChec
 		return nil, err
 	}
 	f.chat = &http.Server{Handler: fakeChatHandler(fakeAnswer), ReadHeaderTimeout: 10 * time.Second}
-	f.decision = &http.Server{Handler: newFakeDecisions(tasks, checks), ReadHeaderTimeout: 10 * time.Second}
+	f.decision = &http.Server{Handler: newFakeDecisions(tasks, checks, allAsk), ReadHeaderTimeout: 10 * time.Second}
 	f.chatURL, f.decisionURL = "http://"+f.chatList.Addr().String(), "https://"+f.decisionList.Addr().String()
 	go func() { _ = f.chat.Serve(f.chatList) }()
 	go func() { _ = f.decision.Serve(f.decisionList) }()

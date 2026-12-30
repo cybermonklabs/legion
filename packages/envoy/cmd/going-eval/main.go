@@ -1,11 +1,14 @@
 // Command going-eval writes the command bar's evaluation seed into a migrated Dispatch database,
-// and runs the evaluation's questions against a Dispatch server that holds it.
+// runs the evaluation's questions against a Dispatch server that holds it, and runs the whole
+// evaluation against a server binary.
 //
 // Usage:
 //
 //	go run ./cmd/going-eval seed --database-url <url>
 //	go run ./cmd/going-eval answers --server <url> [--person <email>] [--tasks <ids>] [--parallel <n>] [--out <dir>]
 //	go run ./cmd/going-eval answers --from <answers.jsonl> [--tasks <ids>] [--out <dir>]
+//	go run ./cmd/going-eval run --database-url <url> --server-bin <path> --out <dir> [--tasks <ids or kinds>] [--tries <n>] [--parallel <n>] [--models real|fake] [--control all-ask|no-changes|unapproved-message]
+//	go run ./cmd/going-eval calibrate [--out <dir>]
 //
 // The seed is the one in going/eval. A database that holds other projects is refused.
 // The answers run starts one command-bar run for each question, as the person the question names,
@@ -14,6 +17,16 @@
 // table, and no row of a drawn table or chart written again in the words. checks.json also names
 // the words of a task whose own words count from a date that is past. With --from, it checks the
 // answers of an earlier run again, and asks no server.
+//
+// The run tries each task of tasks.json --tries times, each try on a copy of the seeded database
+// with a server of its own. The person reads the line the server puts on top, starts the run,
+// approves or rejects each plan as the task says, and reads the answer. A change task passes by
+// the end state of the database, with no change the task did not ask for; a question passes by
+// its end state, its links and chart rows, and a judge model that reads each fact in the answer.
+// The chat models spend at most 500,000 tokens a minute. Each try's record is a file under --out,
+// and a run started again on the same --out runs only the tries that have no result. The run
+// exits 1 when a floor of going/eval/floors.go is missed. A task class the server cannot do yet
+// is reported as not on this build. calibrate measures the judge alone against labels.json.
 package main
 
 import (
@@ -47,8 +60,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		err = seed(ctx, args[1:], stdout)
 	case "answers":
 		err = answers(ctx, args[1:], stdout)
+	case "run":
+		err = runCommand(ctx, args[1:], stdout)
+	case "calibrate":
+		err = calibrateCommand(ctx, args[1:], stdout)
 	default:
-		err = fmt.Errorf("unknown command %q: the commands are seed and answers", args[0])
+		err = fmt.Errorf("unknown command %q: the commands are seed, answers, run and calibrate", args[0])
 	}
 	if err != nil {
 		fmt.Fprintln(stderr, "going-eval:", err)

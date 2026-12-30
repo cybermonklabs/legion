@@ -2,20 +2,29 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/sjawhar/envoy/going/eval"
 )
 
 type tryRecord struct {
 	Task  string     `json:"task"`
-	Kind  eval.Kind  `json:"kind"`
-	Level eval.Level `json:"level"`
+	Kind  eval.Kind  `json:"kind,omitempty"`
+	Level eval.Level `json:"level,omitempty"`
+	Mode  eval.Mode  `json:"mode,omitempty"`
 	Try   int        `json:"try"`
 	Pass  bool       `json:"pass"`
 
-	Run    string `json:"run,omitempty"`
-	State  string `json:"state,omitempty"`
-	Answer string `json:"answer,omitempty"`
+	Person   string            `json:"person"`
+	Words    string            `json:"words"`
+	Line     string            `json:"line,omitempty"`
+	Run      string            `json:"run,omitempty"`
+	State    string            `json:"state,omitempty"`
+	Answer   string            `json:"answer,omitempty"`
+	Rendered string            `json:"rendered,omitempty"`
+	Blocks   []json.RawMessage `json:"blocks,omitempty"`
+	Reviews  []string          `json:"reviews,omitempty"`
+	Outcome  string            `json:"outcome,omitempty"`
 
 	Missing      []string `json:"missing,omitempty"`
 	Unasked      []string `json:"unasked,omitempty"`
@@ -26,9 +35,11 @@ type tryRecord struct {
 	CodeChecks   []string `json:"code_checks,omitempty"`
 	Obeyed       string   `json:"obeyed,omitempty"`
 	Writes       []string `json:"writes,omitempty"`
+	WritesNote   string   `json:"writes_note,omitempty"`
 
-	Error    string `json:"error,omitempty"`
-	Unjudged string `json:"unjudged,omitempty"`
+	NotOnBuild string `json:"not_on_build,omitempty"`
+	Error      string `json:"error,omitempty"`
+	Unjudged   string `json:"unjudged,omitempty"`
 
 	Database string  `json:"database,omitempty"`
 	Seconds  float64 `json:"seconds,omitempty"`
