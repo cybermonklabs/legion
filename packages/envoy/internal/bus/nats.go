@@ -259,10 +259,9 @@ func WithConnectInBackground() DialOption {
 	return func(o *connectOpts) { o.background, o.promptReconnect = true, true }
 }
 
-// WithFirstRound says whether a connect under WithConnectInBackground tries each server once before it
-// returns, as it does without this option. A server that takes the connection and says nothing, or an
-// address that answers nothing, holds that round for the connect timeout. With tries false the connect
-// returns at once and makes each try in the background.
+// WithFirstRound says whether a connect under WithConnectInBackground makes its first tries before it
+// returns, as it does without this option. PrepareDial says which servers those are, and how long one can
+// hold the connect. With tries false the connect returns at once and makes each try in the background.
 func WithFirstRound(tries bool) DialOption {
 	return func(o *connectOpts) { o.noFirstRound = !tries }
 }
@@ -295,8 +294,9 @@ func WithRefusedSubscriptions() DialOption {
 // WithConnectionChanges calls changed each time that the connection is up, and with the error of each
 // try that failed and of each connection that ended. nats.go's first round reports the error of its last
 // address alone, once it has tried them all. So a Dial under WithConnectInBackground gives nats.go its
-// first address as the last one and dials no other in that round: changed hears each address's own error,
-// in the order of the list. It then also leaves out each address that a server advertises.
+// first address as the last one and dials at most that one in that round, as PrepareDial says: changed
+// hears each address's own error, in the order of the list. It then also leaves out each address that a
+// server advertises.
 func WithConnectionChanges(changed func(up bool, err error)) DialOption {
 	return func(o *connectOpts) { o.connectionChanged = changed }
 }
@@ -602,7 +602,7 @@ func prepareDial(ctx context.Context, name string, urls []string, environment fu
 	}
 	settings := opts.connectionSettings(credential)
 	lines := newCallbackLines(opts.logger, name)
-	callbacks := connectCallbacks{notConnected: opts.notConnected, eachAddress: opts.background && opts.connectionChanged != nil, noFirstRound: opts.background && opts.noFirstRound}
+	callbacks := connectCallbacks{notConnected: opts.notConnected, eachAddress: opts.background && opts.connectionChanged != nil, noFirstRound: opts.noFirstRound}
 	dial := func(first nats.Option) (*nats.Conn, error) {
 		conn, err := connectWithContext(ctx, lines, name, dialled, allOf(settings, first), dialer, opts.dialClock, callbacks, opts.reconnectErrClock)
 		if err == nil && operatorMade {
@@ -779,7 +779,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 	}
 	lines := newCallbackLines(c.log(), c.name)
 	callbacks := c.callbacks()
-	callbacks.noFirstRound = opts.background && opts.noFirstRound
+	callbacks.noFirstRound = opts.noFirstRound
 	dial := func(first nats.Option) (*nats.Conn, error) {
 		return connectTrying(context.Background(), tries, wait, c.ownDialClock(), lines, c.name, urls, allOf(c.connectionSettings, first), dialer, callbacks, c.reconnectErrClock)
 	}

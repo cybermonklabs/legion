@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -93,14 +94,11 @@ func laterConnections(state *startupState) []laterConnection {
 			}}
 		}
 	}
-	intake, ciIntake := client(state.connectIntake), client(state.connectCIIntake)
+	intake, ciIntake := client(state.connectIntake(bus.WithWriteDeadline(delivery.IntakeWriteDeadline))), client(state.connectIntake())
 	return []laterConnection{
 		{"dispatch-agent-stream", func() (func(), error) {
-			conn, err := state.dialAgentStream(state.natsClient)
-			if err != nil {
-				return nil, err
-			}
-			return conn.Close, nil
+			_, closeConnection, err := state.openAgentStream(state.natsClient)
+			return closeConnection, err
 		}},
 		{"dispatch-private-projects", func() (func(), error) {
 			bucket, err := state.connectPrivateProjects()
@@ -122,22 +120,24 @@ func (c laterConnection) open(t *testing.T) {
 	t.Cleanup(closeConnection)
 }
 
-func openAt(t *testing.T, srv *testnats.Server) map[string]bool {
+func openAt(t *testing.T, servers ...*testnats.Server) map[string]bool {
 	t.Helper()
 	open := map[string]bool{}
-	for _, connection := range srv.Connections(t) {
-		if connection.Stop == nil {
-			open[connection.Name] = true
+	for _, srv := range servers {
+		for _, connection := range srv.Connections(t) {
+			if connection.Stop == nil {
+				open[connection.Name] = true
+			}
 		}
 	}
 	return open
 }
 
-func startWithOutbox(t *testing.T, url string) (state *startupState, exit func()) {
+func startWithOutbox(t *testing.T, urls ...string) (state *startupState, exit func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	state = &startupState{ctx: ctx, cancel: cancel, runner: jobRunner{roles: workerRole}, env: envGetter(nil), boot: bootConfig{MachineID: "host.example"}, met: metrics.New(),
-		envoyConfig: &config.EnvoyConfig{Envoy: config.EnvoySection{NatsURLs: []string{url}}}}
+		envoyConfig: &config.EnvoyConfig{Envoy: config.EnvoySection{NatsURLs: urls}}}
 	closeStream, closeNATS := state.connectMessageBus()
 	exit = sync.OnceFunc(func() {
 		cancel()
@@ -169,25 +169,33 @@ func TestASilentNATSHoldsNoLaterConnectionOfTheStart(t *testing.T) {
 	const try = 5 * time.Second
 	for _, row := range []struct {
 		name        string
+		servers     int
 		beforeStart bool
 		within      time.Duration
 	}{
-		{"silent from the start", true, try},
-		{"silent after the first connection", false, 2 * try},
+		{"silent from the start", 1, true, try},
+		{"silent from the start at two addresses", 2, true, try},
+		{"silent after the first connection", 1, false, 2 * try},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			srv, url := testnats.Start(t)
-			bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-			var thaw func()
+			servers, urls := make([]*testnats.Server, row.servers), make([]string, row.servers)
+			for index := range servers {
+				servers[index], urls[index] = testnats.Start(t)
+				bustest.ProvisionStream(t, urls[index:index+1], testnatsstream.Settings{})
+			}
+			var thaws []func()
 			freeze := func() {
-				thaw = srv.Freeze(t)
-				t.Cleanup(thaw)
+				for _, srv := range servers {
+					thaw := srv.Freeze(t)
+					t.Cleanup(thaw)
+					thaws = append(thaws, thaw)
+				}
 			}
 			if row.beforeStart {
 				freeze()
 			}
-			state, _ := startWithOutbox(t, url)
+			state, _ := startWithOutbox(t, urls...)
 			if !row.beforeStart {
 				freeze()
 			}
@@ -199,14 +207,16 @@ func TestASilentNATSHoldsNoLaterConnectionOfTheStart(t *testing.T) {
 			if took := time.Since(began); took >= row.within {
 				t.Errorf("the start's %d later connections returned %s after the first of them began, want less than %s: a first try against a silent server lasts %s", len(later), took.Round(time.Millisecond), row.within, try)
 			}
-			thaw()
+			for _, thaw := range thaws {
+				thaw()
+			}
 			testwait.Until(t, "the first connection and the outbox's to be up once the server answers", func() (string, bool) {
 				publisher, outbox := state.natsClient.Connection().IsConnected(), state.replyPath.Status().Up
 				return fmt.Sprintf("dispatch %t, dispatch-outbox %t", publisher, outbox), publisher && outbox
 			})
 			for _, connection := range later {
 				testwait.Until(t, connection.name+" to be open at the server once it answers", func() ([]string, bool) {
-					open := openAt(t, srv)
+					open := openAt(t, servers...)
 					return slices.Sorted(maps.Keys(open)), open[connection.name]
 				})
 			}

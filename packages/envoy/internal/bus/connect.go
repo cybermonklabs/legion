@@ -461,8 +461,8 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 			next.IgnoreDiscoveredServers = true
 		}
 		switch {
-		case callbacks.noFirstRound:
-			dial = skipDials(dial, len(next.Servers))
+		case callbacks.noFirstRound && next.RetryOnFailedConnect:
+			dial = skipDials(dial, max(len(next.Servers), 1))
 			failed := next.ReconnectErrCB
 			next.ReconnectErrCB = func(nc *nats.Conn, err error) {
 				if !errors.Is(err, errNotDialled) {

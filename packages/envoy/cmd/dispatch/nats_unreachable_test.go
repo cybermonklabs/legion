@@ -39,7 +39,7 @@ import (
 
 const natsDownCommit = "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
 
-const firstAnswerWithin = 30 * time.Second
+const readyWithin = 30 * time.Second
 
 func TestAProcessStartedWhileNATSIsDownServesAndConnectsLater(t *testing.T) {
 	t.Parallel()
@@ -84,9 +84,9 @@ func requireServesAndConnectsLater(t *testing.T, lose func(t *testing.T, srv *te
 	})
 
 	started := time.Now()
-	process.waitHealthy(t)
-	if took := time.Since(started); took > firstAnswerWithin {
-		t.Errorf("the first 200 came %s after the start while NATS is down, want it within %s:\n%s", took.Round(time.Millisecond), firstAnswerWithin, process.Output.String())
+	waitReadyz(t, process)
+	if took := time.Since(started); took > readyWithin {
+		t.Errorf("/readyz first answered 200 %s after the start while NATS is down, want it within %s:\n%s", took.Round(time.Millisecond), readyWithin, process.Output.String())
 	}
 	if status, health := process.health(t); status != http.StatusOK || !health.OK || health.NATS == nil || *health.NATS || health.MissingStreams != nil {
 		t.Fatalf("/healthz while NATS is down = %d %+v, want 200, ok true, nats false and missing_streams null", status, health)

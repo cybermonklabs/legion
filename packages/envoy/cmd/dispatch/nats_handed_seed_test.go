@@ -39,7 +39,7 @@ func TestDispatchConnectsAsTheSeedItReadThroughItsTable(t *testing.T) {
 		urls := []string{natsURL}
 
 		pubLog := &cmdtest.LockedBuffer{}
-		pubOpts, err := dispatchPublisherOptions(boot, env)
+		pubOpts, err := dispatchClientOptions(boot, env, "dispatch")
 		if err != nil {
 			t.Fatalf("publisher options: %v", err)
 		}
@@ -74,7 +74,7 @@ func TestDispatchConnectsAsTheSeedItReadThroughItsTable(t *testing.T) {
 		}
 
 		intakeLog := &cmdtest.LockedBuffer{}
-		intakeOpts, err := dispatchIntakeOptions(boot, env, "dispatch-test-intake")
+		intakeOpts, err := dispatchClientOptions(boot, env, "dispatch-test-intake")
 		if err != nil {
 			t.Fatalf("intake options: %v", err)
 		}
@@ -110,7 +110,7 @@ func TestDispatchConnectsAsTheSeedItReadThroughItsTable(t *testing.T) {
 			t.Fatalf("resolveBootConfig: %v", err)
 		}
 		logged := &cmdtest.LockedBuffer{}
-		pubOpts, err := dispatchPublisherOptions(boot, env)
+		pubOpts, err := dispatchClientOptions(boot, env, "dispatch")
 		if err != nil {
 			t.Fatalf("publisher options: %v", err)
 		}
