@@ -30,6 +30,7 @@ var readerFormerReplayGrants = []string{
 	"request_keys.idempotency_key",
 	"request_keys.recovery",
 	"request_keys.request_digest",
+	"request_keys.response",
 }
 
 var dispatchReaderNeverRead = slices.Concat([]string{
@@ -61,6 +62,7 @@ var dispatchReaderNeverRead = slices.Concat([]string{
 
 var readerFormerInvocationGrants = []string{
 	"request_invocation_steps.physical_key",
+	"request_invocation_steps.step_key",
 	"request_invocations.digest",
 	"request_invocations.invocation_id",
 }
@@ -630,7 +632,7 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 				}
 			}
 			for _, query := range []string{
-				"select response from public.request_keys limit 1",
+				"select status from public.request_keys limit 1",
 				"select activated_at, singleton from public.qualified_need_activation",
 				"select key_owner, receipt_id, submitter_session from public.workflow_run_report_acceptances limit 1",
 				"select code, issue_key, key_owner, launch, reason, run_id, status, submitter_session from public.workflow_run_report_refusals limit 1",
@@ -925,7 +927,7 @@ func TestTheReadRoleRunsTheOperatorsReads(t *testing.T) {
 		"select relid, last_autovacuum from pg_catalog.pg_stat_user_tables limit 1",
 		"select * from public.answer_agreements limit 1",
 		"select repo, id, group_id, verdict, started_at, ended_at from public.merge_bot_stagings limit 1",
-		"select response from public.request_keys limit 1",
+		"select status from public.request_keys limit 1",
 		"explain select ctid, kind, id from public.search_items limit 1",
 	} {
 		if err := readAs(t, tx, role, query); err != nil {
@@ -949,6 +951,7 @@ func TestTheReadRoleRunsTheOperatorsReads(t *testing.T) {
 		"select idempotency_key from public.request_keys",
 		"select recovery from public.request_keys",
 		"select request_digest from public.request_keys",
+		"select response from public.request_keys",
 	} {
 		if err := readAs(t, tx, role, query); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 			t.Errorf("%s as a member of dispatch_reader: %v, want permission denied", query, err)
