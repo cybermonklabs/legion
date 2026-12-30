@@ -1,7 +1,6 @@
 package gcp
 
 import (
-	"cmp"
 	"fmt"
 	"math"
 	"math/big"
@@ -746,7 +745,7 @@ func NewClusteredNatsHub(ctx *pulumi.Context, name string, args *ClusteredNatsHu
 	comp.PodSelector = pulumi.ToStringMap(clusteredHubSelector(s.name)).ToStringMapOutput()
 	comp.StatefulSetName = pulumi.String(s.name).ToStringOutput()
 	comp.Accounts = pulumi.String(accounts).ToStringOutput()
-	comp.FileConfigMapName = pulumi.String(cmp.Or(s.fileConfigMap, hubfile.SharedConfigMapName(s.name))).ToStringOutput()
+	comp.FileConfigMapName = pulumi.String(s.fileHolder()).ToStringOutput()
 	comp.TailnetNatsUrl = pulumi.ToOutput((*string)(nil)).(pulumi.StringPtrOutput)
 	comp.TailnetEnvoyUrl = pulumi.ToOutput((*string)(nil)).(pulumi.StringPtrOutput)
 	if t := s.tailnet; t != nil {
