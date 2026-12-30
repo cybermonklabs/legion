@@ -130,7 +130,7 @@ func lsRefs(ctx context.Context, client *http.Client, url, token string) (origin
 		return originRefs{}, err
 	}
 	defer func() { _ = body.Close() }()
-	return lsRefsAnswer(io.LimitReader(body, originTipsAnswerBytes))
+	return lsRefsAnswer(io.LimitReader(body, originTipsAnswerBytes), format)
 }
 
 func originObjectFormat(ctx context.Context, client *http.Client, url, token string) (string, error) {
@@ -143,6 +143,19 @@ func originObjectFormat(ctx context.Context, client *http.Client, url, token str
 	line, flush, err := readPktLine(reader)
 	if err != nil {
 		return "", err
+	}
+	if !flush && line == "# service=git-upload-pack" {
+		_, flush, err = readPktLine(reader)
+		if err != nil {
+			return "", err
+		}
+		if !flush {
+			return "", errors.New("origin's service announcement did not end with a flush")
+		}
+		line, flush, err = readPktLine(reader)
+		if err != nil {
+			return "", err
+		}
 	}
 	if flush || line != "version 2" {
 		return "", fmt.Errorf("origin answered %q, not protocol v2", line)
@@ -202,9 +215,12 @@ func originResponse(ctx context.Context, client *http.Client, method, url, token
 	return response.Body, nil
 }
 
-func lsRefsAnswer(answer io.Reader) (originRefs, error) {
+func lsRefsAnswer(answer io.Reader, format string) (originRefs, error) {
 	reader := bufio.NewReader(answer)
-	refs := originRefs{tips: map[string]bool{}}
+	if format == "" {
+		format = commitid.SHA1
+	}
+	refs := originRefs{tips: map[string]bool{}, format: format}
 	for {
 		line, flush, err := readPktLine(reader)
 		switch {
@@ -225,9 +241,6 @@ func lsRefsAnswer(answer io.Reader) (originRefs, error) {
 			continue
 		}
 		refs.hasNotes = refs.hasNotes || isNote
-		if isNote {
-			refs.format = commitid.FormatName(fields[0])
-		}
 		refs.tips[strings.Clone(fields[0])] = true
 		for _, attribute := range fields[2:] {
 			if peeled, ok := strings.CutPrefix(attribute, "peeled:"); ok {

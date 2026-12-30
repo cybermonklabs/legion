@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -50,11 +51,14 @@ type remote struct {
 
 func (r remote) steps() Steps { return StepsOf(r.stepClock) }
 
-func (r remote) scrub(text string) string {
-	if r.token == "" {
+func (r remote) scrub(text string) string { return scrubToken(text, r.token) }
+
+func scrubToken(text, token string) string {
+	if token == "" {
 		return text
 	}
-	return strings.ReplaceAll(text, r.token, "***")
+	basic := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
+	return strings.ReplaceAll(strings.ReplaceAll(text, basic, "***"), token, "***")
 }
 
 func newProvisioningCredential(parent, token string) (remote, error) {
@@ -311,21 +315,12 @@ func ensureRepoClone(ctx context.Context, run Runner, clock Clock, cloneDir, rem
 			return err
 		}
 	} else {
-		probe := steps
-		if limit := clock.Now().Add(time.Minute); limit.Before(probe.deadline) {
-			probe.deadline = limit
-		}
-		argv := []string{"git", "--git-dir=" + temporary, "ls-remote", "--symref", remote}
-		result, err := probe.outputIn(ctx, run, steps.dir, argv, source.env)
+		format, err := cloneOriginFormat(ctx, run, steps, temporary, remote)
 		if err != nil {
-			return fmt.Errorf("read the clone origin's object format: %w", err)
-		}
-		listing, err := parseRemoteListing(result.Stdout)
-		if err != nil {
-			return fmt.Errorf("read the clone origin's object format: %s", source.scrub(err.Error()))
+			return err
 		}
 		clone := []string{"jj", "git", "clone"}
-		if format, known := listing.Format(); known && format != commitid.SHA1 {
+		if format != "" && format != commitid.SHA1 {
 			clone = append(clone, "--object-hash", format)
 		}
 		if err := steps.run(ctx, run, append(clone, remote, temporary), source.env); err != nil {
@@ -349,6 +344,27 @@ func ensureRepoClone(ctx context.Context, run Runner, clock Clock, cloneDir, rem
 		return fmt.Errorf("rename cloned repository into place: %w", err)
 	}
 	return nil
+}
+
+func cloneOriginFormat(ctx context.Context, run Runner, steps cloneSteps, temporary, remote string) (string, error) {
+	if limit := steps.clock.Now().Add(time.Minute); limit.Before(steps.deadline) {
+		steps.deadline = limit
+	}
+	for _, patterns := range [][]string{{"HEAD"}, nil} {
+		argv := slices.Concat([]string{"git", "--git-dir=" + temporary, "ls-remote", "--symref", remote}, patterns)
+		result, err := steps.outputIn(ctx, run, steps.dir, argv, steps.credential.env)
+		if err != nil {
+			return "", fmt.Errorf("read the clone origin's object format: %w", err)
+		}
+		listing, err := parseRemoteListing(result.Stdout)
+		if err != nil {
+			return "", fmt.Errorf("read the clone origin's object format: %s", steps.credential.scrub(err.Error()))
+		}
+		if format, known := listing.Format(); known {
+			return format, nil
+		}
+	}
+	return "", nil
 }
 
 func issuePodClone(ctx context.Context, run Runner, steps cloneSteps, temporary string, source remote) error {

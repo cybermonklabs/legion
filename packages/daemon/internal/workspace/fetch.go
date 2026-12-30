@@ -126,6 +126,7 @@ func StreamCache(ctx context.Context, run Runner, stream CacheStream, gitDir str
 	}
 	var report StreamReport
 	if err := report.fromCache(ctx, run, stream, gitDir); err != nil {
+		err = withoutToken{err, stream.Token}
 		if report.Source == "" {
 			return StreamReport{}, err
 		}
@@ -147,7 +148,7 @@ func (r *StreamReport) fromCache(ctx context.Context, run Runner, stream CacheSt
 	if ctx.Err() != nil {
 		return fmt.Errorf("the fill ended as it filled the clone from the repository cache %s's bucket (%s): %w", stream.URL, failure.Error(), ctx.Err())
 	}
-	r.Source, r.TarReason = SourceTar, failure.Error()
+	r.Source, r.TarReason = SourceTar, scrubToken(failure.Error(), stream.Token)
 	stream.Steps.Begin("cache-transfer")
 	if err := held.restore(); err != nil {
 		return fmt.Errorf("remove what the repository cache's bucket filled %s with: %w", gitDir, err)
@@ -158,7 +159,7 @@ func (r *StreamReport) fromCache(ctx context.Context, run Runner, stream CacheSt
 	if err == nil {
 		r.VouchedHistory, r.VouchMissed, err = verifyCache(ctx, run, stream.Clock, stream.Steps, gitDir, verifying.Add(stream.bound()), "cache stream's", stream.bound(), true, vouched)
 		if r.VouchMissed != "" {
-			r.VouchMissed = vouched + " vouched for, the clone holds " + r.VouchMissed
+			r.VouchMissed = scrubToken(vouched, stream.Token) + " vouched for, the clone holds " + r.VouchMissed
 		}
 	}
 	if err != nil {
@@ -245,6 +246,14 @@ type outsideVolume struct{ err error }
 
 func (e outsideVolume) Error() string   { return e.err.Error() }
 func (e outsideVolume) Unwrap() []error { return []error{e.err, ErrOutsideVolume} }
+
+type withoutToken struct {
+	err   error
+	token string
+}
+
+func (e withoutToken) Error() string { return scrubToken(e.err.Error(), e.token) }
+func (e withoutToken) Unwrap() error { return e.err }
 
 func Fetch(ctx context.Context, run Runner, request FetchRequest) error {
 	cache, err := CacheRepository(request.Root, request.Repo)
@@ -473,17 +482,8 @@ func (l remoteListing) Format() (string, bool) {
 		}
 		id = ref
 	}
-	return objectFormatOf(id)
-}
-
-func objectFormatOf(id string) (string, bool) {
-	switch len(id) {
-	case 40:
-		return "sha1", true
-	case 64:
-		return "sha256", true
-	}
-	return "", false
+	format := commitid.FormatName(id)
+	return format, format != ""
 }
 
 func (l remoteListing) objectFormatArgs() []string {
@@ -988,7 +988,7 @@ func transferWithRetries(ctx context.Context, run Runner, request FetchRequest, 
 			return Result{}, fmt.Errorf("%s attempt %d: %w", transfer.verb, attempt, err)
 		}
 		result, runErr := runCommandTimeout(ctx, run, transfer.argv, held.env, transfer.dir, deadline.Sub(now))
-		result.Stderr = held.scrub(result.Stderr)
+		result.Stdout, result.Stderr = held.scrub(result.Stdout), held.scrub(result.Stderr)
 		_, failed := checkedResult(transfer.argv, result, runErr)
 		if failed == nil {
 			return result, nil
@@ -1052,7 +1052,7 @@ func (c *fetchCredential) renew() error {
 
 func (c *fetchCredential) scrub(text string) string {
 	for _, token := range c.held {
-		text = strings.ReplaceAll(text, token, "***")
+		text = scrubToken(text, token)
 	}
 	return text
 }

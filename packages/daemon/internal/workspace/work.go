@@ -177,7 +177,9 @@ func CheckMergedHeads(mergedHeads []string) error {
 	return nil
 }
 
-func matchingMergedHeads(heads []string, head string) []string {
+// MatchingMergedHeads returns the merged heads that are in the object format of head, the only
+// ones that head's repository can hold. Where head is no whole commit id, it returns heads itself.
+func MatchingMergedHeads(heads []string, head string) []string {
 	format := commitid.FormatName(head)
 	if format == "" {
 		return heads
@@ -210,7 +212,7 @@ func ReadWork(run func(args ...string) (string, error), jj, dir, tempDir string,
 	if err != nil {
 		return "", false, nil, err
 	}
-	held, err := heldHeads(git, matchingMergedHeads(mergedHeads, head))
+	held, err := heldHeads(git, MatchingMergedHeads(mergedHeads, head))
 	if err != nil {
 		return "", false, nil, err
 	}
@@ -319,7 +321,7 @@ func readWork(r jjRead, revset func([]string) (string, error), mergedHeads []str
 	if head == "" || (empty != "true" && empty != "false") {
 		return "", false, "", nil, fmt.Errorf("jj answered %q for the working copy, not its commit and whether it is empty", at)
 	}
-	mergedHeads = matchingMergedHeads(mergedHeads, head)
+	mergedHeads = MatchingMergedHeads(mergedHeads, head)
 	changed = empty == "false"
 	if changed {
 		held := "::(" + originRevset + ")"

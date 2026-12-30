@@ -1075,14 +1075,12 @@ func (r *Runtime) ReadUnpushed(ctx context.Context, read runtime.UnpushedRead, t
 	if held.Role == claim.RoleReviewer {
 		return runtime.UnpushedWork{}, fmt.Errorf("read %s's workspace for unpushed work: a reviewer an earlier own-clone deployment started may still work in its private clone of the issue, not the issue workspace", read.Issue)
 	}
-	work, err := conn.ReadUnpushed(ctx, read, runtime.UnpushedReadTimeout)
-	if refusal := runtime.RefusalReason(err); mergedHeadWidthRefusal("read-unpushed", refusal, read.MergedHeads) {
-		read.MergedHeads = withoutSHA256Heads(read.MergedHeads)
-		work, err = conn.ReadUnpushed(ctx, read, runtime.UnpushedReadTimeout)
-		r.log.Info("sandbox runtime: retried an older reader's merged-head width refusal",
-			"issue", read.Issue, "claim", token, "pod", held.Locator.Sandbox.PodUID, "read", "read-unpushed",
-			"refusal", refusal, "retryMergedHeads", read.MergedHeads, "retryWork", work, "retryError", err)
-	}
+	work, err := retryMergedHeadWidth(r, &requestHeads{sent: read.MergedHeads, first: true}, readUnpushedFrames,
+		[]any{"issue", read.Issue, "claim", token, "pod", held.Locator.Sandbox.PodUID},
+		func(sent []string) (runtime.UnpushedWork, error) {
+			read.MergedHeads = sent
+			return conn.ReadUnpushed(ctx, read, runtime.UnpushedReadTimeout)
+		})
 	if err != nil {
 		return runtime.UnpushedWork{}, fmt.Errorf("read %s's workspace for unpushed work over %s: %w", read.Issue, token, err)
 	}
@@ -1092,76 +1090,63 @@ func (r *Runtime) ReadUnpushed(ctx context.Context, read runtime.UnpushedRead, t
 var _ runtime.WorkspaceWorkReader = (*Runtime)(nil)
 
 func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, token claim.Token, mergedHeads []string) (runtime.WorkspaceWork, error) {
-	work, err := r.claimWorkspaceWork(ctx, issue, token, mergedHeads, true)
+	work, err := firstWorkspaceRead(mergedHeads, func(heads *requestHeads) (runtime.WorkspaceWork, error) {
+		return r.claimWorkspaceWork(ctx, issue, token, heads)
+	})
 	if err != nil {
 		return work, err
 	}
 	return r.leaveOutOriginHeld(ctx, issue, mergedHeads, work, func(heads []string) (runtime.WorkspaceWork, error) {
-		return r.claimWorkspaceWork(ctx, issue, token, heads, false)
+		return r.claimWorkspaceWork(ctx, issue, token, &requestHeads{sent: heads})
 	}), nil
 }
 
-func (r *Runtime) claimWorkspaceWork(ctx context.Context, issue string, token claim.Token, mergedHeads []string, first bool) (runtime.WorkspaceWork, error) {
+func (r *Runtime) claimWorkspaceWork(ctx context.Context, issue string, token claim.Token, heads *requestHeads) (runtime.WorkspaceWork, error) {
 	conn, held, err := r.runningClaimConn(ctx, issue, token)
 	if err != nil {
 		return runtime.WorkspaceWork{}, err
 	}
 	pod := held.Locator.Sandbox.PodUID
-	budget := runtime.WorkspaceReadBudget(ctx, r.slowCommandTimeout)
-	work, err := conn.WorkspaceWork(ctx, issue, budget, mergedHeads)
-	retried := false
-	if refusal := runtime.RefusalReason(err); first && mergedHeadWidthRefusal("workspace-work", refusal, mergedHeads) {
-		mergedHeads = withoutSHA256Heads(mergedHeads)
-		work, err = conn.WorkspaceWork(ctx, issue, budget, mergedHeads)
-		first = false
-		retried = true
-		r.log.Info("sandbox runtime: retried an older reader's merged-head width refusal",
-			"issue", issue, "claim", token, "pod", pod, "read", "workspace-work",
-			"refusal", refusal, "retryMergedHeads", mergedHeads, "retryWork", work, "retryError", err)
-	}
+	work, err := r.shimWorkspaceWork(ctx, issue, pod, token, conn, heads)
 	switch {
 	case errors.Is(err, runtime.ErrWorkspaceSideHeadsNotRead):
-		work, fallbackErr := r.launcherWorkspaceReadWithRetry(ctx, issue, pod, mergedHeads, first)
+		work, fallbackErr := r.podLauncherRead(ctx, issue, pod, heads)
 		if errors.Is(fallbackErr, runtime.ErrNoWorkspaceReader) {
 			return work, fmt.Errorf("read %s's workspace in pod %s: the shim did not count side heads and the launcher cannot read them: %w", issue, pod, runtime.ErrWorkspaceSideHeadsNotRead)
 		}
-		if fallbackErr == nil && retried && work.MergedHeads == nil {
-			work.MergedHeads = mergedHeads
-		}
 		return work, fallbackErr
 	case errors.Is(err, runtime.ErrShimCannotReadWorkspace):
-		return r.podWorkspaceWork(ctx, issue, pod, token, mergedHeads, []string{shimCannotRead(token, err)}, first)
+		return r.podWorkspaceWork(ctx, issue, pod, token, heads, []string{shimCannotRead(token, err)})
 	case err != nil && refusedSideHeadWidth(err.Error()):
-		work, fallbackErr := r.launcherWorkspaceReadWithRetry(ctx, issue, pod, mergedHeads, first)
+		work, fallbackErr := r.podLauncherRead(ctx, issue, pod, heads)
 		if fallbackErr != nil {
-			return work, fmt.Errorf("read %s's workspace over %s: %w; the all-head read through the pod's launcher: %w", issue, token, err, fallbackErr)
-		}
-		if retried && work.MergedHeads == nil {
-			work.MergedHeads = mergedHeads
+			return work, fmt.Errorf("read %s's workspace over %s: %v; the all-head read through the pod's launcher: %w", issue, token, err, fallbackErr)
 		}
 		return work, nil
 	case err != nil:
 		return runtime.WorkspaceWork{}, fmt.Errorf("read %s's workspace over %s: %w", issue, token, err)
 	}
-	work.PodUID = pod
-	if retried && work.MergedHeads == nil {
-		work.MergedHeads = mergedHeads
-	}
 	if held.Role != claim.RoleReviewer || work.HoldsWork() || (r.contracts.Daemon > 0 && held.PluginContract == r.contracts.Daemon) {
 		return work, nil
 	}
-	work, err = r.podWorkspaceWork(ctx, issue, pod, token, mergedHeads, nil, first)
-	if err == nil && retried && work.MergedHeads == nil {
-		work.MergedHeads = mergedHeads
-	}
+	return r.podWorkspaceWork(ctx, issue, pod, token, heads, nil)
+}
+
+func (r *Runtime) shimWorkspaceWork(ctx context.Context, issue, pod string, token claim.Token, conn runtime.Conn, heads *requestHeads) (runtime.WorkspaceWork, error) {
+	budget := runtime.WorkspaceReadBudget(ctx, r.slowCommandTimeout)
+	work, err := retryMergedHeadWidth(r, heads, workspaceWorkFrames, []any{"issue", issue, "claim", token, "pod", pod},
+		func(sent []string) (runtime.WorkspaceWork, error) {
+			return conn.WorkspaceWork(ctx, issue, budget, sent)
+		})
+	work.PodUID = pod
 	return work, err
 }
 
-func (r *Runtime) podWorkspaceWork(ctx context.Context, issue, pod string, asked claim.Token, mergedHeads, shims []string, first bool) (runtime.WorkspaceWork, error) {
+func (r *Runtime) podWorkspaceWork(ctx context.Context, issue, pod string, asked claim.Token, heads *requestHeads, shims []string) (runtime.WorkspaceWork, error) {
 	none := runtime.WorkspaceWork{PodUID: pod}
 	session, silent := r.launchers.podLaunchers(issue, pod)
 	if session != nil {
-		return r.launcherRead(ctx, issue, pod, session, false, mergedHeads, first)
+		return r.launcherRead(ctx, issue, pod, session, false, heads)
 	}
 	var unasked []claim.Token
 	if len(shims) == 0 {
@@ -1172,28 +1157,13 @@ func (r *Runtime) podWorkspaceWork(ctx context.Context, issue, pod string, asked
 		var conns []podRoleConn
 		conns, unasked = r.podRoleConns(claims, issue, pod, asked)
 		for _, other := range conns {
-			budget := runtime.WorkspaceReadBudget(ctx, r.slowCommandTimeout)
-			work, err := other.conn.WorkspaceWork(ctx, issue, budget, mergedHeads)
-			retried := false
-			if refusal := runtime.RefusalReason(err); first && mergedHeadWidthRefusal("workspace-work", refusal, mergedHeads) {
-				mergedHeads = withoutSHA256Heads(mergedHeads)
-				work, err = other.conn.WorkspaceWork(ctx, issue, budget, mergedHeads)
-				first = false
-				retried = true
-				r.log.Info("sandbox runtime: retried an older reader's merged-head width refusal",
-					"issue", issue, "claim", other.token, "pod", pod, "read", "workspace-work",
-					"refusal", refusal, "retryMergedHeads", mergedHeads, "retryWork", work, "retryError", err)
-			}
+			work, err := r.shimWorkspaceWork(ctx, issue, pod, other.token, other.conn, heads)
 			if errors.Is(err, runtime.ErrShimCannotReadWorkspace) {
 				shims = append(shims, shimCannotRead(other.token, err))
 				break
 			}
 			if err != nil {
 				return none, fmt.Errorf("read %s's workspace over %s in pod %s: %w", issue, other.token, pod, err)
-			}
-			work.PodUID = pod
-			if retried && work.MergedHeads == nil {
-				work.MergedHeads = mergedHeads
 			}
 			return work, nil
 		}

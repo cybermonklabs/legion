@@ -113,7 +113,11 @@ func newVirtualRigOn(t *testing.T, run *recordingRunner) *virtualRig {
 }
 
 func (r *virtualRig) source() Source {
-	return ForIssuePodFromGitCache(staticToken(testInstallationToken), r.t.TempDir(), GitCache{URL: r.gitCache.URL + "/acme/widgets", CAFile: r.gitCache.CAFile}, newTestClock(), 0, r.log)
+	return r.sourceWith(staticToken(testInstallationToken))
+}
+
+func (r *virtualRig) sourceWith(token func() (string, error)) Source {
+	return ForIssuePodFromGitCache(token, r.t.TempDir(), GitCache{URL: r.gitCache.URL + "/acme/widgets", CAFile: r.gitCache.CAFile}, newTestClock(), 0, r.log)
 }
 
 func (r *virtualRig) checkoutSource() Source {
@@ -231,20 +235,37 @@ func TestVirtualRetryAfterRegistrationFailure(t *testing.T) {
 	t.Parallel()
 	r := newVirtualRig(t)
 	request := r.request
-	request.Source = r.source()
-	runner := &failVirtualAddOnce{Runner: r.run}
-	_, err := ProvisionVirtual(testwait.Context(t), runner, request, vwsclient.New(r.vwsd.Run))
-	if err == nil || !strings.Contains(err.Error(), "registration interrupted") {
-		t.Fatalf("first provision = %v, want registration failure", err)
+	reads := 0
+	request.Source = r.sourceWith(func() (string, error) {
+		if reads++; reads == 1 {
+			return "ghs_replaced", nil
+		}
+		return testInstallationToken, nil
+	})
+	runner := &failVirtualAdds{Runner: r.run}
+	killed := exec.Command("sh", "-c", "kill -KILL $$").Run()
+	for attempt, replies := range [][]addReply{
+		{{says: "registration interrupted"}},
+		{{says: "registration interrupted", end: killed}},
+		{{says: "Workspace named 'widgets-42' already exists"}, {says: "registration interrupted"}},
+	} {
+		runner.replies = replies
+		_, err := ProvisionVirtual(testwait.Context(t), runner, request, vwsclient.New(r.vwsd.Run))
+		if err == nil || !strings.Contains(err.Error(), "registration interrupted") || len(runner.replies) != 0 {
+			t.Fatalf("attempt %d = %v with %d replies unread, want registration failure", attempt+1, err, len(runner.replies))
+		}
+		requireCredentialScrubbed(t, err.Error(), testInstallationToken)
+		if attempt == 0 {
+			mount := r.onlyMount()
+			r.mu.Lock()
+			r.refusal = vwstest.Failure(vwsv1.Error_BUSY, r.virtualDir()+" is mounted already")
+			r.status = vwstest.Response(&vwsv1.Response{Member: &vwsv1.Response_Status{Status: &vwsv1.StatusResult{
+				State:  vwsv1.StatusResult_READY,
+				Mounts: []*vwsv1.MountStatus{{WorkspacePath: mount.WorkspacePath, CommitId: mount.CommitId}},
+			}}})
+			r.mu.Unlock()
+		}
 	}
-	mount := r.onlyMount()
-	r.mu.Lock()
-	r.refusal = vwstest.Failure(vwsv1.Error_BUSY, r.virtualDir()+" is mounted already")
-	r.status = vwstest.Response(&vwsv1.Response{Member: &vwsv1.Response_Status{Status: &vwsv1.StatusResult{
-		State:  vwsv1.StatusResult_READY,
-		Mounts: []*vwsv1.MountStatus{{WorkspacePath: mount.WorkspacePath, CommitId: mount.CommitId}},
-	}}})
-	r.mu.Unlock()
 	working, err := ProvisionVirtual(testwait.Context(t), runner, request, vwsclient.New(r.vwsd.Run))
 	if err != nil || working.Dir != r.virtualDir() {
 		t.Fatalf("retry = %+v, %v, want registered virtual workspace", working, err)
@@ -441,17 +462,31 @@ type k6Runner struct {
 	upper map[string]string
 }
 
-type failVirtualAddOnce struct {
-	Runner
-	failed bool
+type addReply struct {
+	says string
+	end  error
 }
 
-func (r *failVirtualAddOnce) Run(ctx context.Context, command Command) (Result, error) {
-	if _, ok := parseVwsAdd(command.Argv); ok && !r.failed {
-		r.failed = true
-		return Result{ExitCode: 1, Stderr: "registration interrupted"}, nil
+type failVirtualAdds struct {
+	Runner
+	replies []addReply
+}
+
+func (r *failVirtualAdds) Run(ctx context.Context, command Command) (Result, error) {
+	if _, ok := parseVwsAdd(command.Argv); !ok || len(r.replies) == 0 {
+		return r.Runner.Run(ctx, command)
 	}
-	return r.Runner.Run(ctx, command)
+	reply := r.replies[0]
+	r.replies = r.replies[1:]
+	token, err := os.ReadFile(commandEnv(command, provisioningTokenFileEnv))
+	if err != nil {
+		return Result{}, err
+	}
+	said := reply.says + "\n" + gitRepeating(string(token))
+	if reply.end != nil {
+		return Result{ExitCode: -1, Stderr: said}, reply.end
+	}
+	return Result{ExitCode: 1, Stderr: said}, nil
 }
 
 type failVirtualCreatedOnce struct {

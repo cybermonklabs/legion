@@ -491,6 +491,14 @@ func TestFirstLauncherReadRetriesOnlyItsMergedHeadWidthRefusal(t *testing.T) {
 			wantMerged: []string{short},
 		},
 		{
+			name:       "older reader, only 64-digit heads",
+			refusal:    widthRefusal("workspace-work", 0, long),
+			heads:      []string{long},
+			wantReads:  2,
+			wantOK:     true,
+			wantMerged: []string{},
+		},
+		{
 			name:      "retry refused",
 			heads:     []string{short, long},
 			wantReads: 2,
@@ -504,6 +512,15 @@ func TestFirstLauncherReadRetriesOnlyItsMergedHeadWidthRefusal(t *testing.T) {
 			wantReads: 1,
 			answer: func(_ int32, request shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult {
 				return shimwire.WorkspaceWorkResult{ID: request.ID, OK: true}
+			},
+		},
+		{
+			name:      "refusal that reports work",
+			heads:     []string{short, long},
+			wantReads: 1,
+			answer: func(_ int32, request shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult {
+				return shimwire.WorkspaceWorkResult{ID: request.ID, Error: widthRefusal("workspace-work", 1, long),
+					Changed: true, Commits: []string{short}, Count: 1}
 			},
 		},
 		{
@@ -552,13 +569,15 @@ func TestFirstLauncherReadRetriesOnlyItsMergedHeadWidthRefusal(t *testing.T) {
 				t.Fatalf("first request merged heads = %q; want %q", requests[0].MergedHeads, tc.heads)
 			}
 			if tc.wantReads == 2 {
-				if !slices.Equal(requests[1].MergedHeads, []string{short}) || requests[0].Issue != requests[1].Issue ||
+				kept := slices.DeleteFunc(slices.Clone(tc.heads), func(head string) bool { return head == long })
+				if !slices.Equal(requests[1].MergedHeads, kept) || requests[0].Issue != requests[1].Issue ||
 					requests[0].TimeoutMs != requests[1].TimeoutMs || requests[0].AllHeads != requests[1].AllHeads {
 					t.Fatalf("requests = %+v; want the same read retried once with only SHA-1 merged heads", requests)
 				}
 			}
-			if tc.wantOK && (!work.Changed || work.Count != 1 || work.PodUID != loc.Sandbox.PodUID || !slices.Equal(work.MergedHeads, tc.wantMerged)) {
-				t.Fatalf("answer = %+v; want changed work in pod %s with merged heads %q", work, loc.Sandbox.PodUID, tc.wantMerged)
+			if tc.wantOK && (!work.Changed || work.Count != 1 || work.PodUID != loc.Sandbox.PodUID || !slices.Equal(work.MergedHeads, tc.wantMerged) ||
+				(work.MergedHeads == nil) != (tc.wantMerged == nil)) {
+				t.Fatalf("answer = %+v; want changed work in pod %s with merged heads %#v", work, loc.Sandbox.PodUID, tc.wantMerged)
 			}
 		})
 	}

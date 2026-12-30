@@ -285,7 +285,7 @@
 ["TestMalformedWorkflowCloseCannotSelectOperatorAuthority"]	300
 ["TestMarkDeliveryRanIsFencedOnTheDeliveryID"]	300
 ["TestMarkDeliveryRanMakesTheCreditOfTheCopyFinal"]	300
-["TestMergedHeadsAreEveryMergedHeadTheIssuesRecordNames"]	300
+["TestMergedHeadsAreConfirmedOwnRepositoryHeads"]	300
 ["TestMergedIntoIssueBaseMigrationAndWayBack"]	300
 ["TestMessageWakePacingUpgradeAndWayBack"]	300
 ["TestMigrateAppliesALowerMigrationADatabaseAlreadyPastItLacks"]	300
