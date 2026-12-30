@@ -49,6 +49,7 @@ const (
 	keptHiddenRows = 19
 	keptWriters    = 4
 	keptComments   = 3
+	keptRunID      = "20261230164040"
 )
 
 var (
@@ -187,7 +188,11 @@ func writeKeptBase(t testing.TB, handler http.Handler, database *store.Store, de
 			apitest.SetIssueStatus(t, handler, key, keptStatus)
 		}
 		ask := createKeptAsk(t, handler, issue, seed.text("question")+"?", login)
-		message := apitest.CreateIssueMessage(t, handler, issue, map[string]any{"body": seed.text("message") + "."}, login).ID
+		body := seed.text("message") + "."
+		if project == keptHome && seed.number == 1 {
+			body += " Run " + keptRunID + " passed."
+		}
+		message := apitest.CreateIssueMessage(t, handler, issue, map[string]any{"body": body}, login).ID
 		mu.Lock()
 		defer mu.Unlock()
 		written["issue"][key], written["ask"][ask], written["message"][message] = seed.written(), seed.written(), seed.written()
@@ -361,14 +366,21 @@ func (w *keptWorld) search(t *testing.T, served *api.ServerForTest, viewer model
 	t.Helper()
 	w.mu.Lock()
 	w.searches++
-	w.items = map[string][]string{}
 	searches := w.searches
+	w.mu.Unlock()
+	return w.searchText(t, served, viewer, fmt.Sprintf("%s kprun%d", keptQuery, searches), kind, project, filter)
+}
+
+func (w *keptWorld) searchText(t *testing.T, served *api.ServerForTest, viewer model.Viewer, text, kind, project string, filter keptFilter) keptAnswer {
+	t.Helper()
+	w.mu.Lock()
+	w.items = map[string][]string{}
 	w.mu.Unlock()
 	kinds, known := api.ParseSearchKindsForTest(strings.Fields(kind))
 	if !known {
 		t.Fatalf("no search kind %q", kind)
 	}
-	parameters := core.SearchParameters{Text: fmt.Sprintf("%s kprun%d", keptQuery, searches), Project: project, Kinds: kinds, Limit: api.SearchMaxLimitForTest,
+	parameters := core.SearchParameters{Text: text, Project: project, Kinds: kinds, Limit: api.SearchMaxLimitForTest,
 		Viewer: viewer, Who: model.Actor{Kind: "user", ID: keptAuthor}, Clock: w.clock}
 	if filter.author {
 		parameters.Author = keptAuthor
@@ -558,6 +570,42 @@ func TestAFilterThatKeepsFewItemsReadsThoseItemsAlone(t *testing.T) {
 			})
 		}
 	})
+}
+
+// A search for a bare number of ten digits or more, such as a run's id, with no kind named reads its
+// page by a statement of its own. With a filter that keeps few items it reads its issues, asks and
+// messages from the filter's lists, as a search for words does, and answers all of them. The message
+// that holds the number leads, though its vector is the farthest from the query of the messages that
+// the filter keeps. The control is the same search with an index of the listing gone: it answers the
+// same items by walks that end short, and is marked, as its comments cannot be counted either.
+func TestASearchForABareNumberReadsAFiltersItemsAlone(t *testing.T) {
+	t.Parallel()
+	w := newKeptWorld(t)
+	author := keptFilters[0]
+	var want []string
+	for _, kind := range keptKinds {
+		want = append(want, w.readWhole(t, kind, keptHome, author)...)
+	}
+	holder := want[len(want)-1]
+	slices.Sort(want)
+	reads := func(text, degraded string) (keptAnswer, map[string]int) {
+		got := w.searchText(t, w.served, keptReader, text, "", keptHome, author)
+		if len(got.ids) == 0 || got.ids[0] != holder || !slices.Equal(slices.Sorted(slices.Values(got.ids)), want) || got.degraded != degraded {
+			t.Errorf("the search for %q answered\n  %v marked %q\nwant %s first of\n  %v marked %q", text, got.ids, got.degraded, holder, want, degraded)
+		}
+		by := map[string]int{}
+		for _, item := range got.items[keptHome] {
+			by[item]++
+		}
+		return got, by
+	}
+	if got, by := reads(keptRunID, ""); by["kept"] != len(keptKinds) || by["walk"]+by["short"] != 0 {
+		t.Errorf("the search for a bare number read %v, want each of %v from its list and no walk", got.items, keptKinds)
+	}
+	w.dropAPassIndex(t)
+	if got, by := reads(keptRunID+" ", contracts.SearchDegradedMeaningPartial); by["short"] != len(keptKinds) {
+		t.Errorf("control: with an index of the listing gone the search read %v, want each of %v by a walk that ends short", got.items, keptKinds)
+	}
 }
 
 // The read of a filter's items hands up no more rows than a search takes from an arm, and those are

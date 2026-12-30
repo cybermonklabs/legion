@@ -58,6 +58,7 @@ var (
 		"TestAListLeavesTheWalkAfterItTimeAndThePlannersSettings",
 		"TestAListThatPassesItsBoundLeavesAColdGraphItsWalk",
 		"TestAReadOfAFiltersItemsThatTimesOutLeavesTheArmComplete",
+		"TestASearchForABareNumberReadsAFiltersItemsAlone",
 		"TestItemsAReaderMayNotReadMoveNoBoundOfTheirSearch",
 		"TestTheItemsOfAnAuthorOfNearlyAllAreReadInTheirProjectAlone",
 		"TestTheReadOfAFiltersItemsVisitsNoItemOfAnotherProject",
