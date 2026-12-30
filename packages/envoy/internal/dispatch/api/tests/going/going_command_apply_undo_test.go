@@ -534,6 +534,11 @@ func undoBehindABusyIssue(t *testing.T) busyUndo {
 	}
 }
 
+func (f busyUndo) pausing() []time.Time {
+	now := f.pauses.Now()
+	return slices.DeleteFunc(f.pauses.Armed(), func(at time.Time) bool { return !at.After(now) || at.After(now.Add(3*time.Second)) })
+}
+
 func TestAnUndoWhoseCallerLeavesWhileItWaitsIsNotCarriedOut(t *testing.T) {
 	t.Parallel()
 	f := undoBehindABusyIssue(t)
@@ -544,14 +549,14 @@ func TestAnUndoWhoseCallerLeavesWhileItWaitsIsNotCarriedOut(t *testing.T) {
 		defer close(ended)
 		f.Alice.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPut, f.run+"/reversal", nil).WithContext(caller))
 	}()
-	testwait.Until(t, "the busy issue to refuse a try of the undo", func() (int, bool) {
+	testwait.Until(t, "the undo to pause after the busy issue refused a try", func() (int, bool) {
 		select {
 		case <-ended:
 			t.Fatal("the undo ended while its issue was busy and its caller waited")
 		default:
 		}
 		refused := refusedTurns(t, f.registry, "expired")
-		return refused, refused >= 1
+		return refused, refused >= 1 && len(f.pausing()) > 0
 	})
 	leave()
 	testwait.Receive(t, "the undo to end once its caller left", ended)
@@ -559,7 +564,11 @@ func TestAnUndoWhoseCallerLeavesWhileItWaitsIsNotCarriedOut(t *testing.T) {
 		acquired := f.Db.Pool.Stat().AcquiredConns()
 		return acquired, acquired == 0
 	})
+	if left := f.pausing(); len(left) > 0 {
+		t.Errorf("the undo whose caller left tries again at %v", left)
+	}
 	f.hold.Release()
+	f.pauses.Advance(core.GoingCallTimeForTest)
 	f.RequireSuggestions(t, 1, 1)
 	apitest.RequireCommandStatus(t, "undo the run for a caller who stays", apitest.ReverseCommand(f.Alice, f.run), http.StatusOK)
 	f.RequireSuggestions(t, 1, 0)
@@ -586,11 +595,10 @@ func TestABusyIssueNeverEndsTheUndoOfARow(t *testing.T) {
 			refused := refusedTurns(t, registry, "expired")
 			return refused, refused >= try
 		})
-		now := pauses.Now()
 		testwait.Until(t, "the undo to pause before its next try", func() ([]time.Time, bool) {
 			still()
-			armed := pauses.Armed()
-			return armed, slices.ContainsFunc(armed, func(at time.Time) bool { return at.After(now) && !at.After(now.Add(3*time.Second)) })
+			pausing := f.pausing()
+			return pausing, len(pausing) > 0
 		})
 		testwait.Until(t, "the undo to hold no connection between two tries", func() (int32, bool) {
 			acquired := f.Db.Pool.Stat().AcquiredConns()
