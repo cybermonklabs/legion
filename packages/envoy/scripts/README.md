@@ -7,8 +7,8 @@ It refuses a removal that changes the URL's authority or makes malformed passwor
 A service profile can override `PGPASSWORD`, so extracting a URL password in that case would change authentication.
 `PGSERVICEFILE` alone selects no profile and remains supported, as does service selection without a URL password.
 An unexported `PGSERVICE` shell variable does not select a profile for a child process and remains allowed.
-The Go, Python and TypeScript splitters share `fixtures/pg-url.json`; their client launchers enforce the same ambient-service refusal.
-They refuse any raw `?` in the user name, since a URL parser such as Go's `net/url` ends the host at the first `?`.
+The shell, Go, Python and TypeScript splitters are tested on the shared `fixtures/pg-url.json`, and their client launchers enforce the same ambient-service refusal.
+The Go, Python and TypeScript ones refuse any raw `?` in the user name, since a URL parser such as Go's `net/url` ends the host at the first `?`.
 `lib/pg-url.sh` takes one, since `psql` reads the user information up to the `@`, and refuses a raw `?` before the `@` only where an `=` or `&` follows it: there `psql` would read a query's password as part of the user name.
 
 ## e2e-local.sh
@@ -489,8 +489,8 @@ Its database input is the last `--database-url VALUE` or `--database-url=VALUE` 
 Prefer an environment variable when the URL holds a password; a caller's CLI arguments are visible in the process list.
 Before creating a work directory or starting a client or build, the script clears `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE` and checks the effective URL with the shared libpq loopback guard.
 It refuses any `service` or `sslpassword` key, including an empty or percent-encoded key, without printing connection-string values.
-`pg_url_run` (`lib/pg-url.sh`) moves only the password forms its URL splitter recognizes into `PGPASSWORD`; a libpq-accepted spelling such as the raw query key `password ` remains in psql's URL argument.
-The SSL-key passphrase is refused because the splitter would leave it in psql's arguments.
+`pg_url_run` (`lib/pg-url.sh`) moves the URL's password into `PGPASSWORD`, and reads a query key as libpq does, with percent escapes decoded and the spaces around it dropped, so `password ` is the password too.
+The SSL-key passphrase is refused because libpq reads one from no environment variable, so it would stand in psql's arguments.
 
 Dispatch's migrations need `vector` and `btree_gin`.
 `pg_textsearch` is optional in a database that does not hold it: preload it in `shared_preload_libraries` to rank search by BM25; without it Dispatch uses PostgreSQL's built-in ranking.
@@ -2418,7 +2418,7 @@ on one Postgres and one NATS, and for the browser suite's cross-build run
 (`packages/dispatch/e2e/cross-build.multiprocess.e2e.ts`), which drives one build's page against
 the other build's server. It extracts `git archive <commit>` into `<dir>/src`, so it makes no
 worktree or branch, and runs `bun install --frozen-lockfile --ignore-scripts`, the contracts'
-explicit `gen:go` and `build`, `bun --bun run build:web`, the commit's own
+generation (`gen:go:envoy-web`, or `gen:go` at a commit without it) and `build`, `bun --bun run build:web`, the commit's own
 `packages/envoy-client/scripts/build-dispatch-cli.sh`, and `go build -tags testhooks ./cmd/dispatch`
 with `GOTOOLCHAIN=auto` and `-ldflags "-X main.buildCommit=<sha>"`. The install, the codegen and
 the web app take the steps of that commit's own image build. The server does not: the image builds

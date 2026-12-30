@@ -58,6 +58,10 @@ test("the outbox's topic copy and session copy of one event are one delivery, in
     dedupe_key: "dispatch-42",
   };
   const sessionCopy = { ...topicCopy, topic: "notifications.agent.S" };
+  const projectCopy = {
+    ...topicCopy,
+    topic: "notifications.dispatch.issue.TT.T-1.message.created",
+  };
   const roleForward = {
     ...topicCopy,
     topic: "notifications.role.reviewer",
@@ -74,6 +78,8 @@ test("the outbox's topic copy and session copy of one event are one delivery, in
     [topicCopy, roleForward],
     [roleForward, topicCopy],
     [topicCopy, failedMentionCopy],
+    [topicCopy, projectCopy],
+    [projectCopy, topicCopy],
     [failedMentionCopy, topicCopy],
   ]) {
     const dedupe = createDeliveryDedupe();

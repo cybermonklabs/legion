@@ -293,6 +293,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   When a successful self-health rebuild leaves only missing required copied buckets, the monitor resets its terminal-repair count and keeps reporting those buckets.
   A restart cannot recreate a copied bucket, so this state stays degraded without ending the listener.
   Three consecutive unrepaired terminal faults still terminate it for restart.
+  A lost NATS connection is no such fault, however long it lasts: `nats.go` reconnects without a limit, `bus.Client` replaces a connection that was closed for good, and a restart would lose the reports that the listener keeps ("Kept reports", below).
   At each `defaultKeepInterval` (`internal/bus/keeper.go`) the keeper of any other shared listener restores the replica count, byte limit, discard policy and `envoy_stream_id` where needed, and raises the listener's own buckets to their replica count.
   The keeper never lowers the replica count or the byte limit.
   A concurrent start can write back earlier settings because JetStream's update has no compare-and-swap, so use the same values on each shared listener.
@@ -723,6 +724,7 @@ attempt:
 | The deployed stream does not capture the subject the send is published on, a subject this build stores, as during a hub move's quiesce, as a read of its subjects made for the request confirms (`bus.ErrSubjectNotDeployed`; a read that cannot be made refuses nothing): the target's agent subject, or Dispatch's form for the target where the send names a `project`; for a send the hand-off row above takes, the hand-off subject `notifications.legion.<legion_project>.agents.<session>`; or, for a send marked with a `role` that the listener keeps for the role's next holder (`202` with `kept`, in the route table above), the role's kept lane `notifications.envoy.kept.role.<role>`, which the listener asks of the bus before it reports the role's wake (`keptLaneRefusal`), so a refusal found then reports no wake | `503 {"error":"envoy: the message was not sent, and may be sent again later: <reason>"}` with `Retry-After: 1`, recorded `subject_not_deployed`, with nothing sent or stored, and no charge to the sender; the prefix is `MESSAGE_NOT_SENT_PREFIX` in `packages/contracts`, which `envoy-client` reads as a message nothing stored, so the caller may send it again later; a keep on the role's kept lane that no such read confirms, whose publish then reaches JetStream because the listener holds its NATS connection or gets it back within the keep's 2 s, where no stream answers it (`keepUnanswered`), is instead the next row's `503` that says the message bus did not answer, with `Retry-After: 1`, recorded `bus_unavailable`, with nothing stored and no charge to the sender, its wake included; a keep made while the listener has no NATS connection for the whole of the keep's 2 s sends nothing, whatever the stream captures, and is the `503` that says the message bus did not answer, with `Retry-After: 1`, with its wake charged |
 | Any other publish failure | `503` with the prefix `envoy: the message bus did not answer` and `Retry-After: 1`, carrying the bus's own reason |
 | Before the store read, the sending agent session's count under the operator's sender limit holds no message (below) | `429` with `Retry-After`, recorded `sender_rate_limited`, with nothing read, reported or stored |
+| Before that count, a listener with a report keeper is past the point of its stop where it waits for the requests that can still raise a report (`admitReports`) | `503 {"error":"envoy: the message was not sent, and may be sent again later: the listener is stopping"}` with `Retry-After: 1`, recorded `listener_stopping`, with nothing charged, reported or stored |
 
 Both routes hold the message to the max payload every send of their bus client is held to (`bus.Client.TooLargeToPublish`, then `measured` and `payloadLimit` in `internal/bus/payload_size.go`): the installed connection's own answer, read within `ConnLockWait` (100 ms) under `context.Background()` rather than the route's deadline, or the last limit that connection reported where a reconnect or a write holds nats.go's connection lock past that wait.
 So a message past that limit is the `413` above whatever is left of the route's deadline and while the lock is held, and a last reported limit left below the connection's own refuses nothing while the connection answers its read.
@@ -966,7 +968,7 @@ The `event_id` of an accepted repeat is the stored copy's, whatever its answer c
 The `holder` field names a holder where the role topic resolved one.
 The `outcome` for a handler response is one of `accepted`, `invalid_request`, `too_large`,
 `bus_unavailable`, `stream_full`, `stored_copy_unreadable`, `earlier_attempt_in_process`,
-`subject_not_deployed` and `sender_rate_limited`, plus `no_live_session` for send,
+`subject_not_deployed`, `listener_stopping` and `sender_rate_limited`, plus `no_live_session` for send,
 `session_stopped` for a `connected_only` send whose target is stopped and for a `connected_only`
 role publish or role-marked send that no live session takes, `capability_refused` for send and a role send,
 `publish_denied` for send and publish alike, since a publish on either transport can be denied,
@@ -1056,6 +1058,7 @@ A fleet reading adds the listeners' counters and each gauge the table reads by "
 | `envoy_origin_headers_dropped_total` | listener | counter | `path`: `lane`, `route`, `keep`, `drain`, `late`, `relay`, `takeover`, `handover`; `source`, the source the message claims, `other` for one that no envelope has | each message the listener sends a copy of without its `Envoy-Origin-Subject` header because only that header took the copy past the max payload, counted before the send, with a WARN line ("A copy too large for its origin header", above) | sum |
 | `envoy_source_messages_refused_total` | listener | counter | `reason`: `forged_source`, `topic_mismatch`, `other`; `source`: the envelope's sources, `other` for an unknown source; `path`: `relay`, `durable`, `lane`, `drain`, `takeover`, `handover` | each source or stored-topic refusal before a reader delivers, forwards, keeps or hands over a copy, with an INFO line; source wins over topic; each reader counts its own judgment, so one publication may count more than once; route refusals count none | sum |
 | `envoy_listener_durable_outcomes_total` | listener | counter | `delivery_status` (above) | the outcome for each recipient of the machine durable's deliveries and of role sends, not a receipt | sum |
+| `envoy_listener_reports_dropped_total` | listener | counter | `kind`: `delivery_exception`, `refusal_exception`, `role_message`, `agent_message`, `listener_ready`; `cause`: `full`, `refused`, `stopped` | each of the listener's own reports that it gave up before NATS had it ("Kept reports", below) | sum |
 | `envoy_probe_last_send_timestamp_seconds` | probe | gauge | `path`: `direct`, `role` | the time of the path's last send the listener accepted | maximum |
 | `envoy_probe_oldest_unreceived_send_timestamp_seconds` | probe | gauge | `path` | the send time of the path's oldest message with no receipt, 0 when none | per path: the probe runs as one process |
 | `envoy_probe_overdue_messages_total` | probe | counter | `path` | each message with no receipt 60 s after its send, by the probe's own clock, once; served at 0 for each path from the start | sum |
@@ -1482,6 +1485,15 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   In the first case it is told once, about a day later. In both it is told at most once more at each return after a stop, until it answers a new message.
   The same holds after a young last message where the listener starts again within the minute after its answer, since the new relay does not know when that message was stored.
 
+- **What lies before the start of a session's consumer:** nothing hands it out any more, and no answer can show that the session has read it, since a position speaks only for the mail from the consumer's own start on.
+  So one notice stands for all of it once the session has caught up (`session.KnownExpiry.Reconcile`).
+  Where the session was told of a new notice under that same consumer (`session.KnownExpiry.ToldUnder`), the messages that the record still owes from before the start, its open sets there and the possible losses that were not told yet leave the record.
+  Otherwise the owed messages become losses at once, and where a loss waits to be told, each set closes and leaves a possible loss of its own (`after:`, below).
+  The next notice stands for all of these that the session may read.
+  So a session that was told once gets no second notice for mail from before that start, also where a second message there was lost.
+  The record names the consumer by the time at which the server made it, so no listener's clock decides whether a notice came before it.
+  While the session has not caught up, all of it stays on the record and is told as it expires.
+
 - **What leaves the stream while a set is open:** where the front passes the set's place before a position has moved it, a message can have expired before it was handed out.
   No message names such a possible loss, so it is recorded under `after:` with the stream's identity, together with the time at which it is due.
   A message that was handed out and expires unanswered is a loss under its own number, and is told at once.
@@ -1502,6 +1514,8 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   A registration asks nothing about it, and neither does a relay's start: the server answers such a question only once its search for the session's next message has ended, so the question would hold that message back.
   A relay's start judges the record beside its first pull, by the position that the restart itself was answered, and reads the stream's first sequence after that answer.
   No cycle asks about a session whose consumer is still being made, or whose relay waits for its first message (`sessionRelays.expiryStarting`).
+  Nor does the walk: what lies at or before the floor that such a session's consumer starts from is read, and what lies after it is owed (`sessionRelays.expiryStartFloor`).
+  The walk does ask about a live session that has no relay yet.
   A front gap goes out with the first frame, under its own key, and the write of the record runs beside it.
   Where the session answers that frame before the write ends, the wait for a further notice is over with it.
   A notice that is ready only after the session's one waiting message went out is told by its next registration.
@@ -1949,8 +1963,8 @@ Dispatch's server stops it through one exit (`exit`, and the deferred `StopLog` 
 The intake receiver stops it in `run`: its kill after a signal is Cloud Run's, 10 seconds after the signal, stamped as the signal arrives (`stopWindowOf`, `stopGrace`), so a signal during its settings read, its start or a drain that a failure began counts from its arrival, whether its drain ended in time or with `serviceboot.Run`'s deadline error, since writing the queue is no wait for the drain; each failure begins the window, so a later signal only shortens it.
 The daemon stops it in `legiond start` (`internal/app`'s `start`, where `legion start` hands over): its kill after a SIGTERM is its pod's 30-second grace after the SIGTERM, stamped as the SIGTERM arrives, since `app.Main` watches its signal context before any command runs (`killAfterSIGTERM`, `stopGrace`); `daemon.Run` begins the window first as it halts (`Begin`), which a SIGTERM's kill then keeps, so its stop that no SIGTERM began, a SIGINT, a failed serve or another exit, ends the write 5 seconds after its stop starts.
 No program writes the queue past its runtime's kill.
-The listener stops it on its ordered shutdown (`shutdownListener`) with `eventline.StopBy` at the stop's own deadline, `stopBudget` after the stop began, so the drain takes only what the stop's steps leave of that budget; every other exit after its start, a failed start among them, goes through `exitListener` (and `fatalListener`), which exits at once and writes nothing still queued, so those lines and records are lost, as for a killed process ("Process and stopping records", below).
-Beside the listener's exits through `exitListener`, these skip the stop and can lose the lines still queued: a kill, an unrecovered panic, a listener's SIGTERM or SIGINT before it installs its signal handler, a SIGTERM or SIGINT to one of Dispatch's subcommands, which handles neither, and the daemon's exit once it finds that another daemon took its project's hold or a newer leader epoch (`projectHold.check` and `deposed`, `packages/daemon/internal/daemon/project_lock.go`), which exits at once so that two daemons never run one project.
+The listener stops it on its ordered shutdown (`shutdownListener`) with `eventline.StopBy` at the stop's own deadline, `stopBudget` after the stop began, so the drain takes only what the stop's steps leave of that budget; every exit without that ordered stop, a failed start among them, goes through `exitListener` (and `fatalListener`), which exits at once and writes nothing still queued, so those lines and records are lost, as for a killed process ("Process and stopping records", below).
+Beside the listener's exits without its ordered stop, these skip the stop and can lose the lines still queued: a kill, an unrecovered panic, a listener's SIGTERM or SIGINT before it installs its signal handler, a SIGTERM or SIGINT to one of Dispatch's subcommands, which handles neither, and the daemon's exit once it finds that another daemon took its project's hold or a newer leader epoch (`projectHold.check` and `deposed`, `packages/daemon/internal/daemon/project_lock.go`), which exits at once so that two daemons never run one project.
 Each such lifetime of a listener reads as a killed process's.
 
 The listener also writes delivery lines of its own (`Logger.DeliveryLog`) and the role-send line `listener publish role send`, which names the holder, not the caller.
@@ -2264,14 +2278,14 @@ A socket upgraded while the listener stops, before it is attached, records the l
 A `process` record is written every 60 seconds while the process runs, from a ticker that starts with the process (a test build sets the interval with `-X main.censusProcessRecordIntervalBuild=<d>`).
 Its `record_seq` is the latest the process has used, so a gap between kept records shows even when no registration comes, and the record bounds a tail after the last kept record while the process runs.
 
-On a graceful shutdown, the process writes a `stopping` record after the shutdown's other steps: the receiver's stop and lease release, the relays' stop, the relay sockets' stop, the HTTP server's `Shutdown`, the consumer deletes still in flight, the delivery drain, and the drains of the role lane, the caches' watchers and the NATS client after them.
+On a graceful shutdown, the process writes a `stopping` record after the shutdown's other steps: the receiver's stop and lease release, the relays' stop, the relay sockets' stop, the HTTP server's `Shutdown`, the consumer deletes still in flight, the delivery drain, and the drains of the role lane, the caches' watchers and the NATS client after them, with the line of each report that is still open then.
 The lease owner's connection closes alongside the NATS client drain, within that drain's existing bound; a reopen already dialling finishes under the same owner lock, so the close takes that new connection too and refuses every later reopen.
 The lines and records add three bounded waits.
 With its other background loops, and within the HTTP server's shutdown grace (`listenerStopHTTPGrace`), the stop waits for the `listener-ci-repairs` reader to end, so that an answer the reader has sent has its line.
 Before the stopping record, the stop waits for the process-record ticker's goroutine to end, so that a record write in progress has finished; that write only hands a record to the `Log`'s queue, which drops an entry it has no room for and never blocks, so this wait is short.
 After the stopping record, the listener writes the lines and records its `Log` still queues for at most the rest of the stop's budget (`stopBudget`, 28 seconds from the stop's start), then exits.
-Every other exit that the listener makes itself after the `Log` starts goes through `exitListener`: a fatal error at start-up, a fixed-mode reconnect that finds the store converted, which can come after `/v1` serves, and the `raise-holder-epochs` command, which writes no census record.
-Such an exit writes nothing more and exits at once: the lines and records still queued are lost, it writes no stopping record, and the reading takes that lifetime for a killed process, so no request meets a listener whose NATS connections are closed.
+Every exit without the ordered stop that the listener makes itself after the `Log` starts goes through `exitListener`: a fatal error at start-up, a signal that comes during the start once the listener keeps reports, a fixed-mode reconnect that finds the store converted, which can come after `/v1` serves, and the `raise-holder-epochs` command, which writes no census record.
+Such an exit writes nothing of the queue and exits at once, after the lines that name the reports it still keeps ("Kept reports", below): the lines and records still queued are lost, it writes no stopping record, and the reading takes that lifetime for a killed process, so no request meets a listener whose NATS connections are closed.
 The ordered stop closes its NATS connections before it writes the queue, so that, whatever that write takes, another replica can take its role calls as soon as those connections are gone.
 Each write of the queue ends at its bound, or once the queue is written where that comes first.
 
@@ -2285,11 +2299,11 @@ Its `record_seq` is the latest number at that moment.
 Where `Shutdown` completed and no relay socket was open, because the listener serves none or the count was zero, the stopping record is the lifetime's last record, and no tail follows it.
 Otherwise a record can follow it, with a higher number: a registration whose request `Shutdown` did not wait for, or an edge listener's socket that was in its upgrade or not yet attached, which `relaySockets.stop` does not end.
 No later record shows the loss of such a record, so that stopping record starts an unproven tail, which ends at the process's exit.
-The exit comes within the stop's budget after its ordered stop begins, on every ordered stop: `shutdownListener` writes what its `Log` still queues until `stopBudget` after the stop began (`eventline.StopBy`), never past that deadline, then calls `os.Exit`.
+The exit comes within the stop's budget after its ordered stop begins, on every ordered stop: `shutdownListener` writes what its `Log` still queues until `stopBudget` after the stop began (`eventline.StopBy`), never past that deadline, then exits (`exitListener`).
 Each runtime in this list gives its listener at least that budget after any pre-stop wait, and on a signal stop kills the process by the end of that time at the latest: Dispatch's listener pod, a 40-second grace period that includes a 5-second pre-stop wait, so 35 seconds for the stop (`infra/gcp/dispatch_kube.go`); the clustered hub's listener pod, the same 40 and 5 seconds (`clusteredHubListenerGraceSeconds`, `infra/gcp/clusteredhub_listener.go`); the GCP hub VM's `envoy-listener.service`, which `docker stop -t 30` stops (`infra/gcp/cloudconfig.go`); a host's listener container, with a 30-second stop timeout both where Pulumi makes it (`infra/host/listener.go`) and where the host watchdog makes it again (`--stop-timeout 30` in `infra/host/watchdog.go` and `deploy/envoy-watchdog.sh`); the two compose files that run it, each with a 30-second stop grace and no pre-stop wait (`deploy/compose/listener.compose.yml`, `deploy/compose/single-node.compose.yml`); the AWS webhook listener's Fargate task, which sets no stop timeout and so has Fargate's default of 30 seconds (`infra/aws/webhooklistener.go`); and the load harness's listener, whose manifest sets no grace period and so has Kubernetes' default of 30 seconds (`loadtest/cluster/manifests/listener.yaml`).
 The session listener's pod is configured in the deployment repository: a reading of that configuration found a 105-second grace period that includes a 45-second pre-stop wait, so 60 seconds for the stop, and the pod's fit to this rule stands unproven until the measurement's census-records check records that reading.
 So every listener in the runtimes above, an edge listener among them, exits within the stop's budget after its ordered stop begins, with the grace period only as a backstop, and the reading names that tail from the stopping record's time to 60 seconds after it, or to the start of the replica's next lifetime where that comes first, on every listener.
-An exit through `exitListener` writes no stopping record, so its lifetime reads as a killed process's.
+An exit without the ordered stop writes no stopping record, so its lifetime reads as a killed process's.
 A killed process writes no stopping record, and a graceful stop that uses its whole budget and exits before its stopping record is written reads as a killed process.
 
 ### Where the records are kept, and how they are read
@@ -2657,7 +2671,7 @@ what changed is how long a silent bus can hold them.
 | `/webhook/github`, any other event | publishes | the request and its work deadline, at least 500 ms before the socket's write deadline; each publish also has the bus's own limit (2 s for the CI lane, 5 s for the other publishes) | `503 service unavailable` |
 | `/webhook/slack` | publishes | 2.5 s from the handler's start (`webhook.SlackAnswerBudget`), inside the 3 s Slack waits | `503 service unavailable` |
 | `/healthz` | flush, each cache's KV ping, the active durable's info read (confirmed after 250 ms if unbound), and the fresh selection sentinel until first admission, then again only after a refusal | 3 s from the request's start, shared (`healthzBudget`), inside the answer's own 5 s (`healthzDeadline`) | `503 unhealthy` naming the dependency and `context deadline exceeded`, except that the flush answers `nats unavailable` alone, and a fresh selection that cannot be read gives `503 starting` before first admission and `200 degraded` after it; a check that answered with a failure keeps its answer (`200 degraded` or `503 unhealthy`) |
-| `/healthz`, the KV watch rebuild | none: the stall the bus client recorded for its reconnect hooks (`bus.Client.HookStall`) | a minute of hooks due with no run that succeeded (`bus.RepairGrace`) | `200 degraded`, `KV watch rebuild unavailable: <last rewatch error> (no rebuild has succeeded for 1m0s)`, the stall alone when no run has failed behind it. When only the fixed naming mode's cutover marker read fails (`bus.ErrMarkerRead`), the answer names `cutover marker read unavailable: <the read's error> (no read has succeeded for 1m0s)`. When both the marker read and another recovery hook fail, it names `KV watch rebuild and cutover marker read unavailable: <both errors> (no rebuild or read has succeeded for 1m0s)`. Either marker failure includes `"bucket": "envoy_session_consumers"` and `"key": "envoy.bucket"`. A marker failure alone means the rebuild succeeded, but the hooks continue after an error, so a marker failure beside a rebuild failure does not mean the caches are current. The stall is read last, on the active pod's answer and a standby's alike (`okAnswer`), so every refusal above stands and a report the pod already carries - a failing takeover, a durable lag that could not be read - keeps its place with the stall named after it. It is deliberately not a refusal, since the ECS container health check and GKE's readiness probe both read `/healthz`, so refusing would unroute or replace a pod whose caches still hold what they warmed up with and its replacement would rebuild into the same failing rewatch with caches that warm up empty, holding, within its limits (`followed_undecided.go`), the followed messages the running pod's stale caches still place. The state pages through the `<N>-reconnect-hooks-stalled` alarm on the bus's ERROR `envoy nats reconnect hooks have not succeeded` instead. A shorter stall keeps the answer the checks above gave, since the bus runs the failed hooks again within seconds. |
+| `/healthz`, the KV watch rebuild | none: the stall the bus client recorded for its reconnect hooks (`bus.Client.HookStall`) | a minute of hooks due with no run that succeeded (`bus.RepairGrace`) | `200 degraded`, `KV watch rebuild unavailable: <last rewatch error> (no rebuild has succeeded for 1m0s)`, the stall alone when no run has failed behind it. When only the fixed naming mode's cutover marker read fails (`bus.ErrMarkerRead`), the answer names `cutover marker read unavailable: <the read's error> (no read has succeeded for 1m0s)`. When both the marker read and another recovery hook fail, it names `KV watch rebuild and cutover marker read unavailable: <both errors> (no rebuild or read has succeeded for 1m0s)`. Either marker failure includes `"bucket": "envoy_session_consumers"` and `"key": "envoy.bucket"`. A marker failure alone means the rebuild succeeded, but the hooks continue after an error, so a marker failure beside a rebuild failure does not mean the caches are current. The stall is read last, on the active pod's answer and a standby's alike (`okAnswer`), so every refusal above stands and a report the pod already carries - a failing takeover, a durable lag that could not be read - keeps its place with the stall named after it. It is deliberately not a refusal, since GKE's readiness probe reads `/healthz`, so refusing would unroute a pod whose caches still hold what they warmed up with (the ECS check reads `/livez` once its task has been ready). The state pages through the `<N>-reconnect-hooks-stalled` alarm on the bus's ERROR `envoy nats reconnect hooks have not succeeded` instead. A shorter stall keeps the answer the checks above gave, since the bus runs the failed hooks again within seconds. |
 | `/healthz`, a cache's reads | none: how long the watcher of the interest, session or CI cache has gone without a read of its bucket that completed, since a read that could not read the newest record of its keys from the stream's leader or did not get that record from its consumer within the scan idle timeout, or how long one read has waited for that record (`kvCache.ReadErr`, `kvwatch.Watcher.ReadErr`). Only those reads count: a read whose scan timed out, for one, does not. The role claim cache is left out (`listenerCache.readsReportedApart`): its view and its repair rows report its reads that do not complete | the copy's stale bound: 2 minutes, or half the bucket's maximum age when that is shorter | `200 degraded`, `<cache> KV read unavailable: <watcher> (KV bucket <bucket>): kvwatch: no read of the bucket completed for <age> ...`, with every field of the healthy answer kept, and judged after every check that can answer `503`; deliberately not a refusal, since a read that completes repairs the copy and the watcher reads its bucket again by itself, so a `503` would take a serving listener out of service for a state that repairs itself |
 | `/healthz`, the known-session store's reads | none: how long the known-session store's watcher has gone without a read of `envoy_known_sessions` that completed, since a read that could not read the newest record of its keys from the stream's leader or did not get that record from its consumer within the scan idle timeout, or how long one read has waited for that record, the reads a cache's row counts (`session.KnownSessions.ReadErr`) | the store's stale bound, as for a cache | `200 degraded`, `known session KV read unavailable: known session store (KV bucket envoy_known_sessions): kvwatch: no read of the bucket completed for <age> ...`, with every field of the healthy answer kept, after a cache's report; past that bound the store answers no record (`session.KnownSessions.Opened`), so a send to a stopped session answers `404` and a publish carries no recipient counts; the store is none of the listener's caches, so the self-health monitor does not act on it |
 | `/healthz`, the role claim repair | none: the time the role claim watcher's last whole read of the role bucket completed (`store.Registry.RoleClaimRepair`), a read it makes again one minute after each that completed (`roleClaimRepairInterval`) | 2 minutes since that read completed (`store.RoleClaimRepairBound`, a constant and no setting: the default 5-minute live window less two 90-second heartbeats) | `200 degraded`, `role claim repair unavailable: the last whole read of the role claims completed <age> ago, past the 2m0s bound`, with every field of the healthy answer kept, and judged only while the role claim view answers, since a view that cannot answer is reported as itself; before the first whole read completes the view cannot answer, so the answer then is the role claim view's `200 degraded`, `role claim view unavailable: ...`; deliberately not a refusal, since a readiness probe that runs `curl -f` against `/healthz` would take the listener out of service on a `503`, and `POST /v1/roles/set` refuses meanwhile to take a role held under the claimant's own session id |
@@ -4153,18 +4167,60 @@ hand or a settle hold, with margin (`unplaceableDeferralExpiry`). So such slots 
 no longer than that.
 Each listener that decides the messages of sessions with no record waits on those of sessions that stopped behind another listener too, so they take slots of its 64.
 
-A role lane publishes its exception on the attempt itself, since nothing redelivers a core message.
-No path NAKs a message because its exception could not be published. Such a failure logs ERROR
-`listener exception publish failed`. A fan-out refusal whose exception failed also clears the
-attempt record the refusal wrote, so an identical redelivery decides the refusal again and
-publishes its exception, where it would otherwise be skipped as already attempted. Role
-exceptions use core NATS with the role lane. A team topic's exception keeps JetStream, since the
-stream captures its lane. Its `Nats-Msg-Id` is made from its own dedupe key, which no other
-exception has. A try that gets no answer, or that no stream takes, as while the stream has no
-leader, is made again under that id, up to three tries in all (`exceptionTries`), so the stream
-stores the exception once. The three share the 5 s that one publish may take (`bus.PublishBound`),
-so a stream that does not answer holds the delivery no longer than one publish would. An exception
-the stream refuses is not sent again. Exception topics do not produce further exception events.
+The listener makes the first try of an exception at once: on the delivery itself for a role lane or a fan-out, since nothing redelivers a core message, and behind the answer for a refused publish.
+An exception whose first try failed is kept and tried again ("Kept reports" below), and no path NAKs a message for it.
+Each exception is an event of its own, so two exceptions of one message are two, and the `Nats-Msg-Id` of one that a stream stores is made from its own dedupe key, which no other exception has, so a repeat of one stays one.
+Role exceptions use core NATS with the role lane.
+A team topic's exception keeps JetStream, since the stream captures its lane.
+One try of it is up to three sends under that id (`exceptionTries`): a send that gets no answer, or that no stream takes, as while the stream has no leader, is made again.
+The three share the 5 s that one publish may take (`bus.PublishBound`), so a stream that does not answer holds the delivery no longer than one publish would.
+Exception topics do not produce further exception events.
+
+### Kept reports
+
+The listener keeps its own reports until NATS has them (`reportKeeper`, `cmd/listener/kept_reports.go`): its exceptions, the wakes its routes report, and `listener_ready`.
+An exception's first try runs where the report is made.
+The wakes and `listener_ready` have theirs in the background, at most 64 at once (`wakeReportsInFlight`): one past them is kept untried, as one whose first try failed.
+A report whose first try failed logs WARN `listener report kept: NATS has not taken it yet, and it is tried until NATS does`, and one loop tries every kept report again: 250 ms after the first of them was kept, then after waits that double up to 15 s.
+A failed try ends that pass for the reports of the same path, JetStream or core NATS, and puts its report last, so one report that NATS cannot take yet holds back no other for long.
+
+No time limit ends a kept report.
+It ends in one of three ways:
+
+- NATS has it.
+  A stream's answer that it already holds the report counts as stored: each try carries the same message id, and the stream knows an id for 72 hours (`bus.streamDuplicateWindow`).
+  No stream holds an exception of a role lane, so that one ends once its publish and flush succeed, and a subscriber that is not connected at that moment misses it.
+
+- NATS refuses it for good: the grant denies the publish (`bus.ErrPublishDenied`), or the message is too large or its subject is not valid (`bus.ErrRefused`).
+
+- The listener ends.
+  The stop tries what is kept again at once, within its 10 s for the HTTP server (`stopHTTPGrace`) and before the NATS client drains.
+  Where the steps before it, such as the hand-back of the durable's messages, have used those 10 s, it waits for no further try, and names and counts each report that is left.
+
+The keeper holds at most 10,000 reports and 32 MiB of them (`keptReportsMax`, `keptReportBytesMax`), counted as each report's whole message, the texts kept beside it and 1.5 KiB.
+A report holds copies of its own for those texts, and of a failed try at most 256 bytes of the error (`keptFailureBytes`), so it holds what it counts, but for the allocator rounding each text up.
+The smallest listener that the infrastructure components build has 512 MiB, of which webhook bodies may take 64 MiB.
+
+A report that NATS refused, that found no room, or that was left at the end logs one line with its `kind`, `report_topic`, `dedupe_key`, `cause` and `attempts`, and counts in `envoy_listener_reports_dropped_total`.
+The line is ERROR `listener exception publish failed` for an exception and ERROR `legion wake report not published` for a wake, or WARN for a wake that was left at the end.
+The stop waits for that line within its 10 s, also where NATS refused the report just then.
+A report made after that is tried once, and the listener waits for its end after the drain.
+There it first waits for each role handover, each delivery and each publish or send that still runs, for the role forwards that one started and for the `listener_ready` loop, since each can raise a report, the 10 s end no request, and a drain without a connection waits for no delivery.
+It begins no other then: a publish or a send that passes its checks after that gets the not-sent `503` with `Retry-After: 1`, recorded `listener_stopping`, before it stores, hands over or reports anything and before it costs its sender a message.
+The drain and all of these waits share 13 s (`stopClientDrain`), however long the steps before them took.
+At their end the keeper takes its last step (`terminate`), also where the 13 s ran out: each report that is still open logs its line and counts as `stopped`, and one that is made after that is named at once and not tried.
+A listener that ends itself without the stop, for a start that fails or for `session consumer naming stops the listener`, takes that last step before it exits.
+So does one that `SIGTERM` or `SIGINT` reaches after the keeper exists and before the start hands both signals to the stop: it logs `received signal, shutting down` with the phase `startup` and exits with 1 at once.
+A signal after that, during the bind of the durable too, takes the stop.
+A report leaves the keeper's list, logs its line and counts under one lock.
+From the keeper on, every exit of the listener first takes that lock for good and names what is still open (`seal`): a line that is being written is finished first, and no other begins.
+An exit without the stop does that in `leave` and then exits.
+The stop does it after its stopping record, right before it writes the event lines still queued: it has named every report by then, and the lock keeps a new line out of that last write.
+A try that NATS takes in the moment of the last step is named as lost although its report is stored, and of a listener that is killed only the WARN of each first failed try is left.
+A fan-out refusal whose exception is dropped so also clears the attempt record that the refusal wrote, and no later one of the same key, so an identical redelivery decides the refusal again and makes a new exception, where it would otherwise be skipped as already attempted.
+An exception that is kept leaves that record.
+The record is this process's own.
+Where two pods share a machine id and a message's exception and its acknowledgement both failed, the pod that takes over judges the message again, so its sender can get the kept exception beside a delivery or beside a second exception.
 
 ### Stored notices to a project's daemon
 
@@ -4207,7 +4263,7 @@ The two copies are one envelope but for its topic, which names the subject that 
 Where the stream answers that it already held the shared copy, the project copy is the copy the stream holds, read by the sequence its answer names (`STREAM.MSG.GET`, which the listener's grant holds), so the copies match also where two listeners raced to store one keyed report.
 A report counts as stored only once all its required copies are stored.
 A duplicate answer counts as stored, so a retry does not add another copy.
-The route retries until the stream stores every required copy, the grant refuses a publish, the five-minute budget ends, or the listener stops.
+A report of the route or of the listener's start whose first try failed is kept and tried again until the stream stores every required copy ("Kept reports" above).
 The durable's agent wake and the followed-topic wake retry when the original message is redelivered, within that message's delivery limit.
 The sweep's role wake makes one attempt and relies on the next sweep to report again.
 The line `legion wake report published`, or `legion wake report was already stored` where the stream held the last copy already, names each subject that stores the report in `subjects`.
@@ -4224,6 +4280,7 @@ The cause is `not_a_legion_role` for a role wake whose role names no Legion proj
 Each listener counts each wake it decides, whether or not its publish then succeeds, so one message that the send route and two durables judge counts three times.
 The listener declares at its start, at 0, the five series that can occur (`wakesWithoutProjectSeries`): `role_message` with `not_a_legion_role`, and `agent_message` and `followed_topic` each with `no_entry` and with `unread`.
 `listener_ready` names no project: it goes on `notifications.legion.wake` alone, at the listener's start and every 5 minutes, and is counted under no cause.
+While the last one waits to be stored, the listener makes no new one.
 
 The route's role wake and each `listener_ready` take a key of their own (`freshWakeID`), the sweep's role wake the role and its five-minute interval (`sweptRoleWakeID`), and the followed-topic wake the session, the subject and the interval (`followedWakeID`).
 An agent wake's key is `legion.wake.agent.<session>.<base>`, where `base` is `bus.MsgIDKey` of the message to the session (`agentWakeID`).
