@@ -63,6 +63,8 @@ const goes = (state: Follows): readonly string[] => {
         ...call.saved.map((topic) => `saved ${topic}`),
       ];
 };
+const started = ({ savedList }: Follows): Follows =>
+  newFollows({ changes: [], isNew: false, ...(savedList && { savedList }) });
 const OFF = `T off: ${reason}`;
 const GONE = `T off: ${elsewhere}`;
 const BACK = `T on: ${elsewhere}`;
@@ -294,10 +296,8 @@ describe("rule 10: a removal is told once", () => {
 
   test("the saved list loses it with the notice, so a program that starts from it hears that it is back", () => {
     const state = saved(tell(following(["T", "U"])));
-    const { savedList } = state;
-    expect(savedList).toMatchObject({ at: { logId: "l1", listSeq: 10n }, topics: ["U"] });
-    const again = newFollows({ changes: [], isNew: false, ...(savedList && { savedList }) });
-    expect(words(answer(again, changed(list(13, ["T", "U"]))))).toEqual([BACK]);
+    expect(state.savedList).toMatchObject({ at: { logId: "l1", listSeq: 10n }, topics: ["U"] });
+    expect(words(answer(started(state), changed(list(13, ["T", "U"]))))).toEqual([BACK]);
     expect(words(answer(state, changed(list(13, ["T", "U"]))))).toEqual([BACK]);
   });
 
@@ -324,7 +324,9 @@ describe("rule 10: a removal is told once", () => {
         topics: ["X"],
         leavesOut: [{ topic: "X", what: ["reviews"] }],
       });
-      next = answer(beat(saved(next), 13), changed(list(13, ["T", "X"])));
+      next = saved(next);
+      expect(words(answer(started(next), changed(list(13, ["T", "X"]))))).toEqual([BACK]);
+      next = answer(beat(next, 13), changed(list(13, ["T", "X"])));
       expect(words(next)).toEqual([BACK]);
       expect(saved(next).savedList?.topics).toEqual(["T", "X"]);
     });
@@ -351,6 +353,7 @@ describe("rule 10: a removal is told once", () => {
   test("a newer list without the topic, to an earlier call, leaves it told", () => {
     const { state, call } = send(change(following(), [follow("x", "X")]));
     const next = takeAnswer(tell(state, 12), call, changed(list(13)), 0, () => 0);
+    expect(words(next)).toEqual([OFF]);
     expect(words(tell(saved(next), 13))).toEqual([]);
   });
 
@@ -398,4 +401,15 @@ test("rule 10: after a stop before the word saved was stored the notice can come
   expect(words(state)).toEqual([OFF]);
   state = saved(answer(saved(state), stored(without(12))));
   expect(goes(state)).toEqual(["+T"]);
+});
+
+test("rule 10: what a list leaves out is saved once though the host has its number and its topics", () => {
+  const known = { at: { logId: "l1", listSeq: 10n }, topics: ["T"] };
+  for (const leavesOut of [[], [{ topic: "T", what: ["comments"] }]]) {
+    const same = stored({ ...list(10, ["T"]), leaves_out: leavesOut });
+    let state = answer(newFollows({ changes: [], isNew: false, savedList: known }), same);
+    expect(state.news.map(({ news }) => news.list)).toEqual([{ ...known, leavesOut }]);
+    state = answer(change(saved(state), [follow("t", "T")]), same);
+    expect(state.news.map(({ news }) => news.list)).toEqual([undefined]);
+  }
 });

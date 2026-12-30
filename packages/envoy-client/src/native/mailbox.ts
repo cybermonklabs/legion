@@ -258,21 +258,23 @@ export function takePage(
   const isDone =
     state.reading === "stands" && after.after.size === 0 && after.otherStore === undefined;
   const isOtherStore = state.store !== undefined && state.store !== page.mailbox_id;
+  const isOld = after.version !== state.version;
+  const isUnnamed = after.mailbox_id === undefined;
   if (
-    (isDone && !isOtherStore) ||
-    after.version !== state.version ||
-    (after.mailbox_id !== undefined && after.mailbox_id !== page.mailbox_id)
+    isOtherStore &&
+    isUnnamed &&
+    (isOld ? !state.leftStores.has(page.mailbox_id) : isDone || after.isFirst)
   )
     return {
       kind: "stale",
-      state: heldBack(numbersOf(state, page), page, now, random),
+      state: { ...state, otherStore: page.mailbox_id },
       gaps: [],
       copies: [],
     };
-  if ((isDone || after.isFirst) && isOtherStore)
+  if (isDone || isOld || !(isUnnamed || after.mailbox_id === page.mailbox_id))
     return {
       kind: "stale",
-      state: { ...state, otherStore: page.mailbox_id },
+      state: heldBack(numbersOf(state, page), page, now, random),
       gaps: [],
       copies: [],
     };

@@ -226,6 +226,7 @@ test("LV7: the page of the first read's second try that names another mailbox th
   const one = answer(empty, first, [copy(1, "x")], 1, { store: "m1" }).state;
   const two = answer(one, first, [], 0, { store: "m2" });
   expect(two).toMatchObject({ kind: "stale", copies: [] });
+  expect(readWanted(two.state, FREE)).toBeDefined();
   const again = read(two.state);
   expect(again.after.size).toBe(0);
   expect(again.mailbox_id).toBeUndefined();
@@ -249,6 +250,20 @@ test("LV7: two tries of a read that named no mailbox bring pages of two, though 
   expect(answer(two.state, read(two.state), [copy(1, "x")], 1, { store: "m2" }).state.store).toBe(
     "m2"
   );
+});
+
+test("LV7: the second try of a read that named no mailbox asks once more for a third one, and not for one that was left", () => {
+  const known = otherMailbox(newMailbox("s"), "m1");
+  const unnamed = read(known);
+  const moved = answer(known, unnamed, [], 0, { store: "m2" }).state;
+  expect(moved.store).toBe("m2");
+  const third = answer(moved, unnamed, [copy(1, "x")], 1, { store: "m3" });
+  expect(third).toMatchObject({ kind: "stale", copies: [] });
+  const again = readWanted(third.state, FREE);
+  expect(again).toMatchObject({ after: new Map(), otherStore: "m3" });
+  expect(answer(third.state, read(third.state), [], 0, { store: "m3" }).state.store).toBe("m3");
+  const left = answer(moved, unnamed, [copy(1, "x")], 1, { store: "m1" });
+  expect(readWanted(left.state, FREE)).toBeUndefined();
 });
 
 test("rule 4: a handled message that the first page shows again is confirmed again before it is forgotten", () => {
