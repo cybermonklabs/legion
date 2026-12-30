@@ -2228,6 +2228,7 @@ case $verb in
       'sh -c cat >"$1" sh '*) cat >"$FAKE_DIR/pod-dump" ;;
       "sha256sum "*) sha256sum "$FAKE_DIR/pod-dump" ;;
       "env PGOPTIONS=-c max_parallel_maintenance_workers=0 pg_restore --no-owner --no-privileges "*)
+        [ -e "$FAKE_DIR/request-roles" ] || { echo 'pg_restore: error: could not execute query: ERROR:  role "dispatch_app" does not exist' >&2; exit 1; }
         printf '%s\n' "$c" >>"$FAKE_DIR/restores"
         rm -f "$FAKE_DIR/seed-migrated"
         ;;
@@ -2395,6 +2396,7 @@ case $verb in
           exit 1
         fi
         ;;
+      psql*"create role dispatch_app "*) : >"$FAKE_DIR/request-roles" ;;
       # The stored-order evidence export: each table's CSV (a quoted field holding a line break and
       # quotes, so a record is not a line), doc_checkpoints with no row and failing for
       # 22222222-..., the issue's events, version 7's markdown as base64, and from a template
@@ -4200,7 +4202,7 @@ reset_fake() {
     "$fake/pods.role.drive.json" "$fake/cgroup-merge-roles.log" \
     "$fake/pods.role.restore.json" "$fake/restore-job.log" "$fake/restore-runs" "$fake/restore-stdin" "$fake/restore-source" "$fake/pod-cpu.log" "$fake"/podlog.* "$fake"/followlog.* "$fake"/livelog.* \
     "$fake/dispatch-delete.log" "$fake/replay-ids-move.sql" "$fake/fixture-preparation.sql" "$fake/mix-credentials-runs" \
-    "$fake"/job.migrate-* "$fake/jobs.yaml" "$fake/job-events.log" "$fake/term-sent" "$fake/seed-migrated" "$fake/runner-running" \
+    "$fake"/job.migrate-* "$fake/jobs.yaml" "$fake/job-events.log" "$fake/term-sent" "$fake/seed-migrated" "$fake/request-roles" "$fake/runner-running" \
     "$fake/run-objects.json" "$fake/events.json" "$fake/upkeep-runs" \
     "$fake"/sq.*.yaml "$fake/scratch-sql.yaml" "$fake/scratch-sql-calls" "$fake/scratch-sql-events" "$fake/failover-logins" "$fake/psql-runs" "$fake/pod-calls" \
     "$fake/cloudsql-dispatch-db" "$fake/hnsw-runs" "$fake/prewarm-runs" "$fake/job-files-runs" "$fake/judge-input-runs" "$fake/runner-cps" "$fake/kept-periods.json" \

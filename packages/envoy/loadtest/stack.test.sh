@@ -263,6 +263,7 @@ BASH
       'select json_build_object('*) echo '{}' ;;
       'select to_regclass'*) echo f ;;
       'select datname from pg_database '*) : ;;
+      *'create role dispatch_app '*) : >"$ROOT/request-roles" ;;
       'drop database '* | 'create database '* | 'alter database '*) : ;;
       *) fail "unexpected SQL: $*" ;;
     esac
@@ -329,7 +330,9 @@ BASH
   cat >"$PGBIN/pg_restore" <<'BASH'
 #!/usr/bin/env bash
 if [ "${1:-}" = --version ]; then echo 'pg_restore (PostgreSQL) 18.6'; exit 0; fi
-printf '%s\n' "PGOPTIONS=${PGOPTIONS-}" "$*" >"$(dirname -- "$(dirname -- "$0")")/pg_restore.call"
+root=$(dirname -- "$(dirname -- "$0")")
+[ -e "$root/request-roles" ] || { echo 'pg_restore: error: could not execute query: ERROR:  role "dispatch_app" does not exist' >&2; exit 1; }
+printf '%s\n' "PGOPTIONS=${PGOPTIONS-}" "$*" >"$root/pg_restore.call"
 BASH
   chmod +x -- "$PGBIN/pg_restore"
   printf 'seed dump\n' >"$ROOT/seed.part"
@@ -851,6 +854,7 @@ BASH
 set -euo pipefail
 if [ "${1:-}" = --version ]; then echo 'pg_restore (PostgreSQL) 18.6'; exit 0; fi
 root=$(dirname -- "$(dirname -- "$0")")
+[ -e "$root/request-roles" ] || { echo 'pg_restore: error: could not execute query: ERROR:  role "dispatch_app" does not exist' >&2; exit 1; }
 cp -- "${*: -1}/toc.dat" "$root/restored-corpus"
 BASH
   chmod +x -- "$PGBIN/postgres" "$PGBIN/pg_dump" "$PGBIN/pg_restore"
@@ -876,6 +880,7 @@ BASH
       'select coalesce(json_agg'*) echo '[1,2]' ;;
       'select json_build_object('*) echo '{}' ;;
       'select count(*) from events') echo 8000 ;;
+      *'create role dispatch_app '*) : >"$ROOT/request-roles" ;;
       'drop database '* | 'create database '* | 'alter database '*) printf '%s\n' "$2" >>"$trace" ;;
       *) fail "unexpected SQL: $*" ;;
     esac
