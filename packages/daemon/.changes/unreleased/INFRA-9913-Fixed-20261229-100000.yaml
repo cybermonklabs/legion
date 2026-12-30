@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A daemon that signs in to NATS with its service token no longer cuts its own connection ten minutes
+  before the token expires. That cut lost the answer of each request that still waited for one. The
+  daemon reads the token again at each connect, so it now keeps its connection until the server ends
+  the login.
+time: 2026-12-29T10:00:00Z
+custom:
+  Issue: INFRA-9913

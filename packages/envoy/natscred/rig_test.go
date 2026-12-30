@@ -4,8 +4,6 @@ import (
 	"context"
 	"crypto"
 	"crypto/ecdsa"
-	"crypto/ed25519"
-	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -23,102 +21,58 @@ import (
 	"github.com/go-jose/go-jose/v4"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
-	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testnats/calloutinventory"
-	"github.com/sjawhar/envoy/natsgrant"
 )
 
 const daemonAccount = "system:serviceaccount:example-ns:example-daemon"
 
-const operatorAccount = "system:serviceaccount:envoy-operator:envoy-operator"
-
 type rig struct {
 	url      string
-	server   *testnats.Server
 	log      *logtest.Buffer
 	registry *metrics.Registry
-
-	settings natscallout.Settings
-	deps     natscallout.Deps
-	service  *natscallout.Service
 }
 
 func newRig(t *testing.T, introspect func(context.Context, string) (oauthwire.Introspection, error),
 	serviceToken func(context.Context, string) (identity.Caller, error)) *rig {
 	t.Helper()
-	return startRig(t, "daemon/-/*="+daemonAccount, natscallout.Deps{Introspect: introspect, ServiceToken: serviceToken})
-}
-
-func newOperatorRig(t *testing.T, serviceToken func(context.Context, string) (identity.Caller, error)) *rig {
-	t.Helper()
-	public, private, err := ed25519.GenerateKey(rand.Reader)
-	require.NoError(t, err)
-	signedAt := time.Now().UTC().Truncate(time.Microsecond)
-	held := string(natsgrant.OperatorPhaseHeld)
-	sig, err := signedrecord.Sign(private, signedrecord.HoldRow(1, held, "hold-1", signedAt))
-	require.NoError(t, err)
-	row := natshold.Reading{Gen: 1, Phase: held, HoldID: "hold-1", SignedAt: signedAt, Sig: sig}
-	read := func(context.Context) (natshold.Reading, bool, error) { return row, true, nil }
-	return startRig(t, "operator/-/*="+operatorAccount, natscallout.Deps{
-		ServiceToken: serviceToken,
-		Hold:         natscallout.NewHoldView(read, []ed25519.PublicKey{public}, nil, nil),
-	})
-}
-
-func startRig(t *testing.T, services string, deps natscallout.Deps) *rig {
-	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
-	server, url := testnats.StartWithCalloutServer(t, keys)
+	url := testnats.StartWithCallout(t, keys)
 	dir := t.TempDir()
 	write := func(name, seed string) string {
 		path := filepath.Join(dir, name)
 		require.NoError(t, os.WriteFile(path, []byte(seed), 0o600))
 		return path
 	}
-	listed, err := config.ParseNATSServices(services, boot.Settings{})
+	listed, err := config.ParseNATSServices("daemon/-/*="+daemonAccount, boot.Settings{})
 	require.NoError(t, err)
-	protected, err := calloutinventory.Of(listed, deps.DaemonProjects)
+	protected, err := calloutinventory.Of(listed, nil)
 	require.NoError(t, err)
-	log := &logtest.Buffer{}
-	registry := metrics.New()
-	deps.Log = slog.New(slog.NewTextHandler(log, nil))
-	deps.Metrics = natscallout.NewMetrics(registry)
-	r := &rig{
-		url: url, server: server, log: log, registry: registry,
-		settings: natscallout.Settings{
-			URLs:     []string{url},
-			SeedFile: write("service.seed", keys.ServiceSeed), IssuerSeedFile: write("issuer.seed", keys.IssuerSeed),
-			XKeySeedFile: write("xkey.seed", keys.XKeySeed), Services: listed,
-			Protected: protected,
-		},
-		deps: deps,
-	}
-	r.startService(t)
-	return r
-}
-
-func (r *rig) startService(t *testing.T) {
-	t.Helper()
-	service, err := natscallout.Start(t.Context(), r.settings, r.deps)
+	r := &rig{url: url, log: &logtest.Buffer{}, registry: metrics.New()}
+	service, err := natscallout.Start(t.Context(), natscallout.Settings{
+		URLs:     []string{url},
+		SeedFile: write("service.seed", keys.ServiceSeed), IssuerSeedFile: write("issuer.seed", keys.IssuerSeed),
+		XKeySeedFile: write("xkey.seed", keys.XKeySeed), Services: listed,
+		Protected: protected,
+	}, natscallout.Deps{
+		Introspect: introspect, ServiceToken: serviceToken,
+		Log: slog.New(slog.NewTextHandler(r.log, nil)), Metrics: natscallout.NewMetrics(r.registry),
+	})
 	require.NoError(t, err)
 	t.Cleanup(service.Close)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	require.NoError(t, service.Ready(ctx))
-	r.service = service
+	return r
 }
-
-func (r *rig) stopService() { r.service.Close() }
 
 func (r *rig) refused(t *testing.T, label string) int {
 	t.Helper()
