@@ -9,9 +9,11 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
+	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -231,6 +233,36 @@ func (p *countedProse) Write(context.Context, changeplan.Bound, string, string) 
 	p.before()
 	p.calls.Add(1)
 	return changeplan.Written{Words: p.titles, Tokens: proseTokens}, nil
+}
+
+// TestAModelCallPastItsDeadlineStopsTheRunAtThatBound: a decision call held past its 200 ms
+// deadline, and a prose call whose model reports it went past its time, stop the run at
+// MODEL_CALL_TIME, as R10 says of a bound: the run is stopped, not failed, keeps its steps and
+// offers Continue.
+func TestAModelCallPastItsDeadlineStopsTheRunAtThatBound(t *testing.T) {
+	t.Parallel()
+	for _, late := range []string{"a decision call", "a prose call"} {
+		t.Run(late, func(t *testing.T) {
+			t.Parallel()
+			w := newCommandWitness(t)
+			issue := createTestIssue(t, w.alice, commandWitnessProject, "Original ferry work")
+			decisions := &scriptedDecisions{yes: []string{"op:create"}, picks: map[string]string{"project:$0": commandWitnessProject}}
+			prose := newBoundProse()
+			if late == "a decision call" {
+				decisions.held, decisions.left, decisions.release, decisions.holdOn = make(chan struct{}, 4), make(chan struct{}), make(chan struct{}), `"op:create"`
+			} else {
+				prose.fault = agentloop.FaultTime
+			}
+			scriptDecisions(t, w.server, decisions)
+			w.server.deps.ChangeWriter = prose
+			runPlanner(t, w.server, func(_ *goingagent.Agent, a *AgentListener) { a.decisionTime = 200 * time.Millisecond })
+			run := w.settled(t, w.ask(t, goingRunInput{Words: "file a beacon test like " + issue + " for " + commandWitnessProject, Line: "do"}))
+			requireStoppedAtBound(t, w, run, "MODEL_CALL_TIME")
+			if !strings.HasSuffix(stopReason(run), goingBoundContinue) {
+				t.Errorf("the run says %q; want it to say %q", stopReason(run), goingBoundContinue)
+			}
+		})
+	}
 }
 
 // TestARunCutAtItsOutputTokensStopsAtThatBound gives a run a prose call that the model cut at its

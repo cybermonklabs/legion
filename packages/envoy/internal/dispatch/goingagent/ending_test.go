@@ -30,8 +30,8 @@ func TestAnEndNamesOnlyACodeTheServerHasWordsFor(t *testing.T) {
 		err           error
 		state, reason string
 	}{
-		{"a call past its own time", fmt.Errorf("plan: %w", context.DeadlineExceeded), agentwire.StateFailed, "MODEL_CALL_TIME"},
-		{"a model past its time", changeplan.ModelFault{Fault: agentloop.FaultTime}, agentwire.StateFailed, "MODEL_CALL_TIME"},
+		{"a call past its own time", fmt.Errorf("plan: %w", context.DeadlineExceeded), agentwire.StateStopped, "MODEL_CALL_TIME"},
+		{"a model past its time", changeplan.ModelFault{Fault: agentloop.FaultTime}, agentwire.StateStopped, "MODEL_CALL_TIME"},
 		{"a call cut at its level's output tokens", changeplan.ModelFault{Fault: agentloop.FaultLength}, agentwire.StateStopped, "OUTPUT_TOKEN_BUDGET"},
 		{"a refusing model", changeplan.ModelFault{Fault: agentloop.FaultRefusal}, agentwire.StateFailed, "MODEL_REFUSED"},
 		{"a filtered model", changeplan.ModelFault{Fault: agentloop.FaultContentFilter}, agentwire.StateFailed, "MODEL_CONTENT_FILTER"},

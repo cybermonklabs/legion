@@ -297,9 +297,11 @@ func ending(err error) (state, reason string) {
 	var fault changeplan.ModelFault
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
-		return agentwire.StateFailed, codeModelCallTime
+		return agentwire.StateStopped, codeModelCallTime
 	case errors.As(err, &fault) && fault.Fault == agentloop.FaultLength:
 		return agentwire.StateStopped, codeOutputTokens
+	case errors.As(err, &fault) && fault.Fault == agentloop.FaultTime:
+		return agentwire.StateStopped, codeModelCallTime
 	case errors.As(err, &fault):
 		return agentwire.StateFailed, faultCode(fault.Fault)
 	case !errors.As(err, &refusal):

@@ -534,7 +534,7 @@ const (
 const goingBoundContinue = "Continue starts a new run with a new budget"
 
 func goingBoundCode(code string) bool {
-	return code == agentwire.CodeCallBudget || code == goingOutputTokens
+	return code == agentwire.CodeCallBudget || code == goingOutputTokens || code == goingModelCallTime
 }
 
 var goingEndWords = map[string]string{
@@ -564,6 +564,8 @@ func goingEndReason(code, level string) (string, bool) {
 		return fmt.Sprintf("%s: this run made the %d model calls a %s run may; %s", code, bound.Calls, level, goingBoundContinue), true
 	case goingOutputTokens:
 		return fmt.Sprintf("%s: a model call of this run wrote the %d tokens a call of a %s run may; %s", code, bound.OutputTokens, level, goingBoundContinue), true
+	case goingModelCallTime:
+		return fmt.Sprintf("%s: %s; %s", code, goingEndWords[code], goingBoundContinue), true
 	}
 	words, known := goingEndWords[code]
 	if !known {
