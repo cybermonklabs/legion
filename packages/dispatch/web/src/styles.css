@@ -513,6 +513,7 @@ a {
   --app-border-choice: var(--color-border-choice);
   --app-text: var(--color-text);
   --app-text-muted: var(--color-text-muted);
+  --app-text-disabled: var(--color-text-disabled);
   --app-accent: var(--color-accent);
   --app-danger: var(--color-danger);
   --app-empty-state: var(--color-empty-state);
