@@ -91,6 +91,12 @@ async function clearSelection(page: Page): Promise<void> {
   await page.evaluate(() => window.getSelection()?.removeAllRanges());
 }
 
+async function holdOption(card: Locator): Promise<void> {
+  const option = card.locator("[data-ask-option]").first();
+  await option.focus();
+  await expect(option).toBeFocused();
+}
+
 async function menuOn(page: Page, surface: Surface): Promise<void> {
   await seedProject();
   const seeded = await seedSurface(surface);
@@ -138,7 +144,7 @@ async function menuOn(page: Page, surface: Surface): Promise<void> {
   await expect(options.nth(1)).toBeChecked();
   await expect(options.first()).not.toBeChecked();
 
-  await hand.grab();
+  await holdOption(card);
   await page.keyboard.press("b");
   await expect(card.getByText("Write something first.")).toBeVisible();
   await expect(card.locator("[data-ask-action]")).toHaveText("Answer");
@@ -277,7 +283,7 @@ test("b sends the box as a comment at once, and the action's own send takes eith
   try {
     const box = hand.card.locator("[data-ask-answer]");
     await box.fill("Which mirror do you mean?");
-    await hand.grab();
+    await holdOption(hand.card);
     await page.keyboard.press("b");
     await expect(box).toHaveValue("");
     await expect
@@ -292,7 +298,7 @@ test("b sends the box as a comment at once, and the action's own send takes eith
     await expect.poll(async () => ((await getAsk(seeded.askId)).replies ?? []).length).toBe(2);
     expect((await askNow(seeded.askId)).state).toBe("open");
 
-    await hand.grab();
+    await holdOption(hand.card);
     await page.keyboard.press("b");
     await expect(hand.card.getByText("Write something first.")).toBeVisible();
     await expect.poll(async () => ((await getAsk(seeded.askId)).replies ?? []).length).toBe(2);
@@ -413,7 +419,7 @@ test("the shortcut help lists the card's keys under one heading, and the command
     await page.keyboard.press("Escape");
     await expect(help).toHaveCount(0);
 
-    await hand.grab();
+    await holdOption(hand.card);
     await selectWords(hand.question, "flip audit");
     await page.keyboard.press("Control+k");
     const actions = page
