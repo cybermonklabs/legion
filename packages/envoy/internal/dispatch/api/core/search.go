@@ -594,7 +594,7 @@ func (pair *searchStatements) build(k SearchKinds, missing store.SearchIndexSet,
 	pair.bm25CountSeveralUntil = count(searchSeveralProjects, searchUntil)
 	meaning := func(projects searchProjectScope, window searchWindow, seen int, scope meaningProjectScope) string {
 		meaningKinds := k | searchMeaningUnindexedKinds
-		return searchQOpenerIn(12, window, true, projects) + searchMeaningArms(seen, scope, window, meaningKinds) +
+		return searchQOpenerIn(12, window, true, projects) + searchMeaningArmsByAuthor(seen, scope, window, meaningKinds, searchMeaningAuthorItemsAround(missing)) +
 			searchBM25MeaningPage(projects, window, k, meaningKinds, exclude, searchBM25ParamsFor(12, seen, window), missing)
 	}
 	pair.meaningEvery = meaning(searchOneProject, searchSince, searchMeaningSeenParam, meaningEveryProject)
@@ -1005,6 +1005,10 @@ func buildSearchMeaningBody(keywordLegs, fused, exclude string, seen int, scope 
 }
 
 func searchMeaningArms(seen int, scope meaningProjectScope, window searchWindow, kinds SearchKinds) string {
+	return searchMeaningArmsByAuthor(seen, scope, window, kinds, 0)
+}
+
+func searchMeaningArmsByAuthor(seen int, scope meaningProjectScope, window searchWindow, kinds SearchKinds, authorItems int) string {
 	issue := searchMeaningIssueArm(scope, window, seen)
 	document := `meaning_document_candidates as (
   select a.issue_key, a.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
@@ -1025,8 +1029,11 @@ func searchMeaningArms(seen int, scope meaningProjectScope, window searchWindow,
 ),
 ` + searchMeaningDocumentProjection
 	comment := searchMeaningCommentArm(scope, window, seen) + ",\n"
-	ask := searchMeaningAskArm(scope, window, seen)
-	message := searchMeaningMessageArm(scope, window, seen)
+	if !scope.joined() {
+		authorItems = 0
+	}
+	ask := searchMeaningAskArm(scope, window, seen, authorItems)
+	message := searchMeaningMessageArm(scope, window, seen, authorItems)
 	return joinMeaningSearchArms(kinds, [...]string{issue, document, comment, ask, message})
 }
 

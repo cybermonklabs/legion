@@ -2,7 +2,6 @@ package core
 
 import (
 	"fmt"
-	"strconv"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -123,8 +122,8 @@ func searchMeaningIssueArmJoined(scope meaningProjectScope, window searchWindow,
 		"e.embedding <=> $9::vector", "$7") + searchMeaningIssueProjection
 }
 
-func searchMeaningAskArm(scope meaningProjectScope, window searchWindow, seen int) string {
-	return searchMeaningCandidates("meaning_ask", `
+func searchMeaningAskArm(scope meaningProjectScope, window searchWindow, seen, authorItems int) string {
+	return searchMeaningPostCandidates(refs.ItemAsk, authorItems, `
   select k.issue_key, k.artifact_id, k.block_artifact_id, k.anchor, k.id, `+askBlockNodeSQL+` as block_id, e.id as window_id, e.covers,
          i.title as issue_title, i.status as issue_status,
          p.key as owner_project, a.slug as owner_slug, a.name as owner_name, coalesce(i.updated_at, k.created_at) as updated_at,
@@ -134,25 +133,23 @@ func searchMeaningAskArm(scope meaningProjectScope, window searchWindow, seen in
     left join issues i on i.key = k.issue_key
     left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
     left join projects p on p.key = a.project_key, q
-   where e.kind = 'ask_part' and e.embedding is not null and e.model = $11`+scope.candidateProject("coalesce(i.project_key, p.key)")+`
+   where e.kind = 'ask_part' and e.embedding is not null and e.model = $11`, scope.candidateProject("coalesce(i.project_key, p.key)")+`
      and `+searchJoinedReadableOrNone("coalesce(i.project_key, p.key)")+searchMeaningPostLabel(scope)+`
      and `+refs.VisibleKind("ask", "k.id::text", searchParam(seen))+
-		searchRowFilters("i.status", "k.author", "coalesce(k.edited_at, k.created_at)", window),
-		"e.embedding <=> $9::vector", strconv.Itoa(searchWindowCandidates)) + searchMeaningOwnedAskProjection
+		searchRowFilters("i.status", "k.author", "coalesce(k.edited_at, k.created_at)", window)) + searchMeaningOwnedAskProjection
 }
 
-func searchMeaningMessageArm(scope meaningProjectScope, window searchWindow, seen int) string {
-	return searchMeaningCandidates("meaning_message", `
+func searchMeaningMessageArm(scope meaningProjectScope, window searchWindow, seen, authorItems int) string {
+	return searchMeaningPostCandidates(refs.ItemMessage, authorItems, `
   select m.issue_key, m.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, i.updated_at,
          e.embedding <=> $9::vector as distance
     from embeddings e
     join lateral (select * from messages m where m.id = `+windowItemUUID+` limit 1) m on true
     join issues i on i.key = m.issue_key, q
-   where e.kind = 'message_block' and e.embedding is not null and e.model = $11`+scope.candidateProject("i.project_key")+`
+   where e.kind = 'message_block' and e.embedding is not null and e.model = $11`, scope.candidateProject("i.project_key")+`
      and `+searchJoinedReadable("i.project_key")+searchMeaningPostLabel(scope)+`
      and `+refs.VisibleKind("message", "m.id::text", searchParam(seen))+
-		searchRowFilters("i.status", "m.author", "coalesce(m.edited_at, m.created_at)", window),
-		"e.embedding <=> $9::vector", strconv.Itoa(searchWindowCandidates)) + searchMeaningMessageProjection
+		searchRowFilters("i.status", "m.author", "coalesce(m.edited_at, m.created_at)", window)) + searchMeaningMessageProjection
 }
 
 func searchMeaningPostLabel(scope meaningProjectScope) string {

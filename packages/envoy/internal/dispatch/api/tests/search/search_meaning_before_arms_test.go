@@ -518,6 +518,22 @@ func (f beforeArmsForm) words(t *testing.T) string {
 	return target.Query().Get("q")
 }
 
+func (f beforeArmsForm) readsAuthorsPosts() bool {
+	return !f.past && f.approximate && strings.Contains(f.target, "&author=")
+}
+
+func beforeArmsPostsExact(t *testing.T, statement string) string {
+	t.Helper()
+	for _, kind := range []string{"ask", "message"} {
+		walk := fmt.Sprintf("limit %d\n),\nmeaning_%s_walk_full as", core.SearchWindowCandidatesForTest, kind)
+		if strings.Count(statement, walk) != 1 {
+			t.Fatalf("main's statement ends the walk of its %s arm %d times as %q, want once", kind, strings.Count(statement, walk), walk)
+		}
+		statement = strings.Replace(statement, walk, fmt.Sprintf("limit 0\n),\nmeaning_%s_walk_full as", kind), 1)
+	}
+	return statement
+}
+
 func beforeArmsForms() []beforeArmsForm {
 	query := fmt.Sprintf("q=%s&limit=%d", beforeArmsWord, api.SearchMaxLimitForTest)
 	v1, v2 := "/api/v1/search/results?"+query, "/api/v2/search-results?"+query
@@ -600,15 +616,18 @@ func requireMainsSearches(t *testing.T, past bool) {
 			body, sent := mode.send(t, http.MethodGet, target, nil, beforeArmsReader)
 			got, _ := beforeArmsAnswer(t, target, body)
 			arguments := beforeArmsBound(statement, beforeArmsArgs(beforeArmsSent(t, form.name, sent, beforeArmsPage).args))
-			read := func(settings []string) []string {
+			read := func(statement string, settings []string) []string {
 				found := beforeArmsQuery(t, database, form.name, statement, arguments, settings, func(rows pgx.Rows) (displaymodel.SearchResponse, error) {
 					return core.ScanSearchRowsForTest(rows, form.words(t), api.SearchMaxLimitForTest, 0, false)
 				})
 				return beforeArmsLines(found.Results, found.Total, found.Reachable, found.TotalCapped)
 			}
-			want := read(main.Settings)
+			want, control := read(statement, main.Settings), read(statement, slices.Concat(main.Settings, beforeArmsExactRead))
+			if form.readsAuthorsPosts() {
+				want, control = read(beforeArmsPostsExact(t, statement), main.Settings), want
+			}
 			beforeArmsRequireSame(t, form.name, got, want)
-			beforeArmsRequireControl(t, form.name, want, read(slices.Concat(main.Settings, beforeArmsExactRead)), form.approximate)
+			beforeArmsRequireControl(t, form.name, want, control, form.approximate)
 			if shape := beforeArmsShape(t, database, body); shape != form.shape {
 				t.Errorf("%s: the search's record names the shape %q, want main's %q", form.name, shape, form.shape)
 			}
@@ -631,8 +650,11 @@ func requireMainsSearches(t *testing.T, past bool) {
 // nearest out, and a walk of the present that comes back short of what qualifies, as the small
 // project's does, gives way to an exact read, which finds them. The control reads main's arms
 // exactly, with index scans off, and must answer other rows in each form whose walk leaves windows
-// out. The connections have sequential scans and sorts off, since over so few rows the planner would
-// read the whole table and sort it in place of a walk.
+// out. A search by one author reads that author's asks and messages exactly, so it is held to main's
+// statement with the walks of those two arms left empty (beforeArmsPostsExact), which main then reads
+// exactly, and its control is main's statement as it stands. The connections have sequential scans
+// and sorts off, since over so few rows the planner would read the whole table and sort it in place
+// of a walk.
 func TestASearchBeforeTheVectorArmsRunAnswersMainsRows(t *testing.T) {
 	t.Parallel()
 	requireMainsSearches(t, false)

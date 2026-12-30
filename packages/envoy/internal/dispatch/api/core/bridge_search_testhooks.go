@@ -223,6 +223,8 @@ var SearchAsOfVersionsForTest = searchAsOfVersions
 
 var SearchAsOfVisibleItemForTest = searchAsOfVisibleItem
 
+var SearchAuthorFilterForTest = searchAuthorFilter
+
 var SearchBM25CandidatesOfForTest = searchBM25CandidatesOf
 
 var SearchBM25ConditionBoundedForTest = searchBM25ConditionBounded
@@ -365,6 +367,10 @@ var SearchFallbackReasonForTest = searchFallbackReason
 
 const SearchIssueAboveItsDocumentForTest = searchIssueAboveItsDocument
 
+var SearchJoinedReadableForTest = searchJoinedReadable
+
+var SearchJoinedReadableOrNoneForTest = searchJoinedReadableOrNone
+
 var SearchKeyFormsForTest = searchKeyForms
 
 var SearchKeysInForTest = searchKeysIn
@@ -379,7 +385,13 @@ const SearchListKeywordForTest = searchListKeyword
 
 const SearchListTitleForTest = searchListTitle
 
+var SearchMeaningArmsByAuthorForTest = searchMeaningArmsByAuthor
+
+var SearchMeaningAskOwnerRuleForTest = searchMeaningAskOwnerRule
+
 var SearchMeaningAskProjectionForTest = searchMeaningAskProjection
+
+const SearchMeaningAuthorItemsForTest = searchMeaningAuthorItems
 
 var SearchMeaningIssueProjectionForTest = searchMeaningIssueProjection
 

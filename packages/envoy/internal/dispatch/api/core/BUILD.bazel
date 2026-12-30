@@ -318,6 +318,7 @@ go_library(
         "search_bm25.go",
         "search_bm25_author.go",
         "search_builtin.go",
+        "search_meaning_author.go",
         "search_meaning_before_arms.go",
         "search_origins.go",
         "search_record.go",

@@ -260,6 +260,10 @@ The past-time keyword statement for comments and documents alone inlines `q` too
 In a search of the present, a walk of a vector index that ends short of its limit while more rows match is replaced by an exact sort, so that it never gives fewer candidates than an exact read.
 A search at a past time makes no such check and keeps the rows that its walk found.
 Its window arms look up each owner by primary key, so that the join does not compare every window with every owner.
+A search of the present by an author reads that author's asks and messages by meaning from the author's own items (`searchMeaningPostCandidates`), where at most 1,000 of a kind (`searchMeaningAuthorItems`, as many as the windows an arm takes) pass the arm's row tests: `search_items_author` finds the items, `embeddings_window_owner` their windows, and the arm scores those windows exactly and walks no vector index.
+An author with more takes the walk, and the exact sort after it where the walk ends short.
+`search_items` only proposes the items: the arm's own tests on the live row decide what is read and what the bound counts, the owner rule for projectless asks among them, so an item that the reader may not read never moves the reader's search from one read to the other.
+A post whose row of `search_items` is still queued is missing from the author's items, as it is from the keyword half.
 Measure a ranking or latency change on a copy of the production corpus, in a `builds` Job as the evaluation account, with `scripts/search-measure/copy_run.py` ([The copy run](https://github.com/cybermonklabs/legion/blob/main/scripts/search-measure/README.md#the-copy-run)).
 On a copy of a production export `search_items` is empty, so the keyword half measures nothing there.
 The API test's synthetic corpus does not measure production scale.

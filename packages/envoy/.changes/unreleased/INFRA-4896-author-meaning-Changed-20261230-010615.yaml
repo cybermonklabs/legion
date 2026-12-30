@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  A search by an author (`author=`) that also searches by meaning scores that author's own asks and messages, where the author has at most 1,000 of the kind that the reader may read, instead of walking every author's vectors and then reading the whole kind. An author with more is searched as before, and what a reader may see stays the same.
+  Until the worker process has built `search_items_author`, a search by an author runs as before.
+time: 2026-12-30T01:06:15Z
+custom:
+    Issue: INFRA-4896
