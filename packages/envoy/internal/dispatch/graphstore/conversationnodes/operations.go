@@ -1,0 +1,722 @@
+// Package conversationnodes writes the requirement and check nodes of an issue's conversation
+// tree: the ops of POST /api/v2/issues/{key}/node-operations, applied in one transaction under the
+// issue's owner lock. The store's writer holds each write to the rules of these two kinds
+// (graphstore.ConversationStateRefusal and the source check) and judges the end of the whole batch
+// once (graphstore.WriteEach); this package turns ops into writes and answers each refusal with its
+// code (StoreRefusal).
+package conversationnodes
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/swaggest/jsonschema-go"
+
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/rank"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+)
+
+// MaxOperations is the most ops one write takes.
+const MaxOperations = 100
+
+// The ops a write takes.
+const (
+	OpCreate   = "create"
+	OpText     = "text"
+	OpSet      = "set"
+	OpMove     = "move"
+	OpSettle   = "settle"
+	OpUnsettle = "unsettle"
+	OpDelete   = "delete"
+	OpRestore  = "restore"
+)
+
+// NodeOperation is one op of a write. create takes kind, text, under (a check may leave it out and
+// stand under the first requirement it serves), serves and fields; text takes node and text; set
+// takes node and fields, serves or both, serves replacing the whole list and an empty field value
+// clearing the field; move takes node and under; settle, unsettle, delete and restore take node.
+// Every op but create may take the node's revision, and a revision that is not the node's current
+// one refuses the write. A text or set by a writer without approve that names none, where no
+// earlier op of the write named the node's revision, is refused the same way when it would replace
+// a value whose newest tuple a person's act that held approve wrote: an agent never replaces a
+// person's words unseen.
+type NodeOperation struct {
+	Op       string            `json:"op" required:"true" enum:"create,text,set,move,settle,unsettle,delete,restore"`
+	Kind     string            `json:"kind,omitempty" enum:"requirement,check"`
+	Node     string            `json:"node,omitempty"`
+	Text     string            `json:"text,omitempty"`
+	Under    string            `json:"under,omitempty"`
+	Serves   []string          `json:"serves,omitempty"`
+	Fields   map[string]string `json:"fields,omitempty"`
+	Revision string            `json:"revision,omitempty"`
+}
+
+// Written is one node a write leaves, as the store holds it once the whole write is applied.
+type Written struct {
+	Kind, ID, State, Revision string
+}
+
+// Address is the written node's address.
+func (w Written) Address() string { return Address(w.Kind, w.ID) }
+
+// Address is the address of the requirement or check kind/id.
+func Address(kind, id string) string { return "dispatch://" + kind + "/" + id }
+
+// Refusal is a write refused for a reason of its caller's: Code answers it, Detail says why. A
+// NODE_CHANGED refusal names the node and its current revision, and a REQUIREMENT_HAS_CHECKS one the
+// checks that would serve nothing.
+type Refusal struct {
+	Code            apicode.Code
+	Detail          string
+	Node            string
+	CurrentRevision string
+	Checks          []string
+}
+
+func (r *Refusal) Error() string { return r.Detail }
+
+func refuse(code apicode.Code, format string, args ...any) *Refusal {
+	return &Refusal{Code: code, Detail: fmt.Sprintf(format, args...)}
+}
+
+type nodeKey struct{ kind, id string }
+
+type batch struct {
+	tx      pgx.Tx
+	write   graphstore.WriteFunc
+	writer  model.Actor
+	issue   string
+	project string
+	at      time.Time
+	checked map[nodeKey]bool
+}
+
+// Apply applies ops for writer to the issue in tx, in order, and answers the node each op leaves,
+// as the store holds it after the last op. writer carries its request's credential, whose approve
+// scope makes a write a person's own. A refused op refuses the whole write: the caller rolls tx back.
+func Apply(ctx context.Context, tx pgx.Tx, writer model.Actor, issue string, ops []NodeOperation) ([]Written, error) {
+	if len(ops) == 0 || len(ops) > MaxOperations {
+		return nil, refuse(apicode.NodeOperationInput, "a write takes 1 to %d ops, and this one holds %d", MaxOperations, len(ops))
+	}
+	b := &batch{tx: tx, writer: writer, issue: issue, checked: map[nodeKey]bool{}}
+	var open bool
+	err := store.LockOwnerAndRead(ctx, tx, store.IssueOwner(issue),
+		`select project_key, closed_at is null from issues where key = $1`, []any{issue}, &b.project, &open)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, refuse(apicode.IssueNotFound, "no issue %s", issue)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("lock the issue %s: %w", issue, err)
+	}
+	if !open {
+		return nil, refuse(apicode.IssueClosed, "issue %s is closed, and a closed issue takes no change to its requirements and checks", issue)
+	}
+	if err := tx.QueryRow(ctx, `select now()`).Scan(&b.at); err != nil {
+		return nil, fmt.Errorf("read the time of the write: %w", err)
+	}
+	b.at = b.at.UTC()
+	answered := make([]nodeKey, len(ops))
+	err = graphstore.WriteEach(ctx, tx, func(write graphstore.WriteFunc) error {
+		b.write = write
+		for index, op := range ops {
+			key, err := b.apply(ctx, op)
+			if err != nil {
+				return opRefusal(index, op, err)
+			}
+			answered[index] = key
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, StoreRefusal(err)
+	}
+	written := make([]Written, len(answered))
+	for index, key := range answered {
+		held, _, err := graphstore.ReadConversationNode(ctx, tx, key.kind, key.id)
+		if err != nil {
+			return nil, err
+		}
+		revision, err := graphstore.NodeRevision(ctx, tx, key.kind, key.id)
+		if err != nil {
+			return nil, err
+		}
+		written[index] = Written{Kind: key.kind, ID: key.id, State: held.State, Revision: revision}
+	}
+	return written, nil
+}
+
+func opRefusal(index int, op NodeOperation, err error) error {
+	err = StoreRefusal(err)
+	var refusal *Refusal
+	if errors.As(err, &refusal) {
+		named := *refusal
+		named.Detail = fmt.Sprintf("op %d (%s): %s", index+1, op.Op, refusal.Detail)
+		return &named
+	}
+	return fmt.Errorf("op %d (%s): %w", index+1, op.Op, err)
+}
+
+// StoreRefusal is err as a refusal of its caller's where the store's writer refused a write of a
+// requirement or a check for a reason of the caller's: a state the credential may not give
+// (SETTLE_NOT_PERMITTED, DELETE_NOT_PERMITTED), a move no write makes (NODE_NOT_PROPOSED,
+// NODE_GONE), a part_of to no source or a check under a requirement it does not serve
+// (NODE_NEEDS_SOURCE), a serves to no requirement (NODE_OPERATION_INPUT), and checks left serving
+// no requirement that is not gone (409 REQUIREMENT_HAS_CHECKS, naming them). Any other error is
+// err itself.
+func StoreRefusal(err error) error {
+	var permission *graphstore.ConversationPermissionError
+	var move *graphstore.ConversationMoveError
+	var link *graphstore.ConversationLinkError
+	var unserved *graphstore.CheckUnservedError
+	var stranded *graphstore.ChecksServingNothingError
+	switch {
+	case errors.As(err, &permission):
+		code := apicode.SettleNotPermitted
+		if permission.To == graphstore.StateGone || permission.From == graphstore.StateGone {
+			code = apicode.DeleteNotPermitted
+		}
+		return &Refusal{Code: code, Detail: permission.Error()}
+	case errors.As(err, &move):
+		code := apicode.NodeNotProposed
+		if move.From == graphstore.StateGone {
+			code = apicode.NodeGone
+		}
+		return &Refusal{Code: code, Detail: move.Error()}
+	case errors.As(err, &link) && link.Link == graphstore.TupleServes:
+		return &Refusal{Code: apicode.NodeOperationInput, Detail: link.Error()}
+	case errors.As(err, &link):
+		return &Refusal{Code: apicode.NodeNeedsSource, Detail: link.Error()}
+	case errors.As(err, &unserved):
+		return refuse(apicode.NodeNeedsSource, "the check %s stands under the requirement %s, which it does not serve: "+
+			"a check stands under a requirement only one it serves", Address(graphstore.KindCheck, unserved.ID),
+			Address(graphstore.KindRequirement, unserved.Requirement))
+	case errors.As(err, &stranded):
+		checks := make([]string, len(stranded.Checks))
+		for index, id := range stranded.Checks {
+			checks[index] = Address(graphstore.KindCheck, id)
+		}
+		return &Refusal{
+			Code: apicode.RequirementHasChecks, Checks: checks,
+			Detail: fmt.Sprintf("this write leaves checks of %s that serve no requirement that is not gone: %s; "+
+				"delete or move them in the same write, or keep a requirement they serve", stranded.Issue, strings.Join(checks, ", ")),
+		}
+	}
+	return err
+}
+
+func (b *batch) apply(ctx context.Context, op NodeOperation) (nodeKey, error) {
+	if op.Op == OpCreate {
+		return b.create(ctx, op)
+	}
+	if op.Kind != "" {
+		return nodeKey{}, refuse(apicode.NodeOperationInput, "only create takes kind")
+	}
+	key, ok := parseNodeAddress(op.Node)
+	if !ok {
+		return nodeKey{}, refuse(apicode.NodeOperationInput,
+			"node %q is no address of a requirement or a check: dispatch://requirement/<uuid> or dispatch://check/<uuid>", op.Node)
+	}
+	held, err := b.lock(ctx, key)
+	if err != nil {
+		return key, err
+	}
+	if op.Revision != "" {
+		current, err := graphstore.NodeRevision(ctx, b.tx, key.kind, key.id)
+		if err != nil {
+			return key, err
+		}
+		if current != op.Revision {
+			return key, &Refusal{
+				Code: apicode.NodeChanged, Node: op.Node, CurrentRevision: current,
+				Detail: fmt.Sprintf("node %s changed: revision %s is not its current revision %s", op.Node, op.Revision, current),
+			}
+		}
+		b.checked[key] = true
+	}
+	if err := refuseHeldState(op, key, held); err != nil {
+		return key, err
+	}
+	switch op.Op {
+	case OpText, OpSet, OpMove:
+		return key, b.change(ctx, op, key, held)
+	case OpSettle:
+		return key, b.writeState(ctx, key, held, graphstore.StateSettled)
+	case OpUnsettle:
+		return key, b.writeState(ctx, key, held, graphstore.StateProposed)
+	case OpDelete:
+		return key, b.writeState(ctx, key, held, graphstore.StateGone)
+	case OpRestore:
+		return key, b.writeState(ctx, key, held, held.RestoresTo())
+	}
+	return key, refuse(apicode.NodeOperationInput, "op %q is none of create, text, set, move, settle, unsettle, delete, restore", op.Op)
+}
+
+func refuseHeldState(op NodeOperation, key nodeKey, held graphstore.ConversationHeld) error {
+	address := Address(key.kind, key.id)
+	switch {
+	case op.Op == OpRestore && held.State != graphstore.StateGone:
+		return refuse(apicode.NodeNotGone, "the %s %s is %s, and only a gone node is restored", key.kind, address, held.State)
+	case op.Op == OpRestore:
+		return nil
+	case held.State == graphstore.StateGone:
+		return refuse(apicode.NodeGone, "the %s %s is gone: restore it first", key.kind, address)
+	case op.Op == OpSettle && held.State != graphstore.StateProposed:
+		return refuse(apicode.NodeNotProposed, "the %s %s is %s, and only a proposed node is settled", key.kind, address, held.State)
+	case op.Op == OpUnsettle && held.State != graphstore.StateSettled:
+		return refuse(apicode.NodeNotSettled, "the %s %s is %s, and only a settled node is unsettled", key.kind, address, held.State)
+	}
+	return nil
+}
+
+func (b *batch) lock(ctx context.Context, key nodeKey) (graphstore.ConversationHeld, error) {
+	missing := refuse(apicode.NotFound, "no %s %s on issue %s", key.kind, Address(key.kind, key.id), b.issue)
+	if held, found, err := graphstore.ReadConversationNode(ctx, b.tx, key.kind, key.id); err != nil {
+		return graphstore.ConversationHeld{}, err
+	} else if !found || held.Issue != b.issue {
+		return graphstore.ConversationHeld{}, missing
+	}
+	if _, err := b.tx.Exec(ctx, graphstore.NodeRowLockSQL, key.kind, key.id); err != nil {
+		return graphstore.ConversationHeld{}, fmt.Errorf("lock the %s %s: %w", key.kind, key.id, err)
+	}
+	held, found, err := graphstore.ReadConversationNode(ctx, b.tx, key.kind, key.id)
+	if err != nil {
+		return graphstore.ConversationHeld{}, err
+	}
+	if !found {
+		return graphstore.ConversationHeld{}, missing
+	}
+	return held, nil
+}
+
+func (b *batch) tuple(key nodeKey, kind, toKind, toID string, asserted bool) graphstore.Tuple {
+	return graphstore.Tuple{
+		FromKind: key.kind, FromID: key.id, Kind: kind, ToKind: toKind, ToID: toID,
+		At: b.at, Who: b.writer, SourceEvent: graphstore.NoEvent, Asserted: asserted,
+	}
+}
+
+func (b *batch) create(ctx context.Context, op NodeOperation) (nodeKey, error) {
+	if op.Kind != graphstore.KindRequirement && op.Kind != graphstore.KindCheck {
+		return nodeKey{}, refuse(apicode.NodeOperationInput, "create takes kind requirement or check")
+	}
+	if op.Node != "" || op.Revision != "" {
+		return nodeKey{}, refuse(apicode.NodeOperationInput, "create takes no node and no revision")
+	}
+	words, err := nodeText(op.Text)
+	if err != nil {
+		return nodeKey{}, err
+	}
+	key := nodeKey{kind: op.Kind, id: uuid.NewString()}
+	serves, err := servedRequirements(op.Kind, op.Serves, true)
+	if err != nil {
+		return key, err
+	}
+	under := op.Under
+	if under == "" && op.Kind == graphstore.KindCheck && len(op.Serves) > 0 {
+		under = op.Serves[0]
+	}
+	parent, err := b.parseSource(key, under)
+	if err != nil {
+		return key, err
+	}
+	fields, err := checkFields(op.Kind, op.Fields, nil, true)
+	if err != nil {
+		return key, err
+	}
+	position, err := b.nextRank(ctx, parent)
+	if err != nil {
+		return key, err
+	}
+	state := graphstore.StateProposed
+	if graphstore.MaySettleConversationNode(b.writer) {
+		state = graphstore.StateSettled
+	}
+	nodes, facts, named := graphstore.AuthorFacts(key.kind, key.id, b.writer, b.at, graphstore.NoEvent)
+	for index := range nodes {
+		nodes[index].Restates = true
+	}
+	nodes = append(nodes, graphstore.Node{
+		Kind: key.kind, ID: key.id, Supertag: key.kind, Visibility: graphstore.VisibilityProject, State: state,
+		Project: b.project, Attributes: graphstore.NoAttributes{}, MadeAt: b.at, MadeBy: b.writer,
+		SourceEvent: graphstore.NoEvent, Changed: true,
+	})
+	tuples := []graphstore.Tuple{
+		b.tuple(key, graphstore.TupleOfIssue, graphstore.KindIssue, b.issue, true),
+		b.tuple(key, graphstore.TuplePartOf, parent.kind, parent.id, true),
+		b.tuple(key, graphstore.AttributeText, graphstore.KindValue, words, true),
+		b.tuple(key, graphstore.AttributeRank, graphstore.KindValue, position, true),
+	}
+	for _, name := range slices.Sorted(maps.Keys(fields)) {
+		tuples = append(tuples, b.tuple(key, name, graphstore.KindValue, fields[name], true))
+	}
+	for _, requirement := range serves {
+		tuples = append(tuples, b.tuple(key, graphstore.TupleServes, graphstore.KindRequirement, requirement, true))
+	}
+	if named {
+		tuples = append(tuples, facts...)
+	}
+	return key, b.write(nodes, tuples)
+}
+
+func (b *batch) change(ctx context.Context, op NodeOperation, key nodeKey, held graphstore.ConversationHeld) error {
+	values, err := currentValues(ctx, b.tx, key)
+	if err != nil {
+		return err
+	}
+	var changes []graphstore.Tuple
+	switch op.Op {
+	case OpText:
+		if op.Under != "" || op.Serves != nil || op.Fields != nil {
+			return refuse(apicode.NodeOperationInput, "text takes node, text and revision alone")
+		}
+		words, err := nodeText(op.Text)
+		if err != nil {
+			return err
+		}
+		if words != values[graphstore.AttributeText] {
+			changes = append(changes, b.tuple(key, graphstore.AttributeText, graphstore.KindValue, words, true))
+		}
+	case OpSet:
+		if op.Under != "" || op.Text != "" || op.Serves == nil && op.Fields == nil {
+			return refuse(apicode.NodeOperationInput, "set takes node, fields or serves, and revision alone")
+		}
+		fields, err := checkFields(key.kind, op.Fields, values, false)
+		if err != nil {
+			return err
+		}
+		for _, name := range slices.Sorted(maps.Keys(fields)) {
+			switch was, value := values[name], fields[name]; {
+			case value == "" && was != "":
+				changes = append(changes, b.tuple(key, name, graphstore.KindValue, was, false))
+			case value != "" && value != was:
+				changes = append(changes, b.tuple(key, name, graphstore.KindValue, value, true))
+			}
+		}
+		if op.Serves != nil {
+			served, err := b.servesChanges(ctx, key, op.Serves)
+			if err != nil {
+				return err
+			}
+			changes = append(changes, served...)
+		}
+	case OpMove:
+		if op.Text != "" || op.Serves != nil || op.Fields != nil {
+			return refuse(apicode.NodeOperationInput, "move takes node, under and revision alone")
+		}
+		parent, err := b.parseSource(key, op.Under)
+		if err != nil {
+			return err
+		}
+		placed, err := graphstore.CurrentOut(ctx, b.tx, key.kind, key.id, []string{graphstore.TuplePartOf})
+		if err != nil {
+			return err
+		}
+		for _, was := range placed {
+			if was.ToKind == parent.kind && was.ToID == parent.id {
+				return nil
+			}
+			changes = append(changes, b.tuple(key, graphstore.TuplePartOf, was.ToKind, was.ToID, false))
+		}
+		position, err := b.nextRank(ctx, parent)
+		if err != nil {
+			return err
+		}
+		changes = append(changes, b.tuple(key, graphstore.TuplePartOf, parent.kind, parent.id, true),
+			b.tuple(key, graphstore.AttributeRank, graphstore.KindValue, position, true))
+	}
+	if len(changes) == 0 {
+		return nil
+	}
+	approve := graphstore.MaySettleConversationNode(b.writer)
+	if !approve && !b.checked[key] && op.Op != OpMove {
+		if err := b.refuseUnseen(ctx, key, changes); err != nil {
+			return err
+		}
+	}
+	var nodes []graphstore.Node
+	switch {
+	case held.State == graphstore.StateSettled && !approve:
+		node, err := b.stateNode(ctx, key, graphstore.StateProposed)
+		if err != nil {
+			return err
+		}
+		nodes = []graphstore.Node{node}
+	case held.State == graphstore.StateSettled && op.Op != OpMove:
+		node, err := b.stateNode(ctx, key, graphstore.StateSettled)
+		if err != nil {
+			return err
+		}
+		nodes = []graphstore.Node{node}
+		changes = append(changes, b.tuple(key, graphstore.AttributeState, graphstore.KindValue, graphstore.StateSettled, true))
+	}
+	return b.write(nodes, changes)
+}
+
+func (b *batch) refuseUnseen(ctx context.Context, key nodeKey, changes []graphstore.Tuple) error {
+	var kinds []string
+	for _, change := range changes {
+		if !slices.Contains(kinds, change.Kind) {
+			kinds = append(kinds, change.Kind)
+		}
+	}
+	rows, err := b.tx.Query(ctx, graphstore.NewestWritersSQL, key.kind, key.id, kinds)
+	if err != nil {
+		return fmt.Errorf("read who wrote the values of %s %s: %w", key.kind, key.id, err)
+	}
+	var kind, approved string
+	var who []byte
+	if _, err := pgx.ForEachRow(rows, []any{&kind, &who}, func() error {
+		var writer model.Actor
+		if err := json.Unmarshal(who, &writer); err != nil {
+			return fmt.Errorf("decode the writer of the %s of %s %s: %w", kind, key.kind, key.id, err)
+		}
+		if approved == "" && graphstore.ActedWithApprove(writer) {
+			approved = kind
+		}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("read who wrote the values of %s %s: %w", key.kind, key.id, err)
+	}
+	if approved == "" {
+		return nil
+	}
+	current, err := graphstore.NodeRevision(ctx, b.tx, key.kind, key.id)
+	if err != nil {
+		return err
+	}
+	address := Address(key.kind, key.id)
+	return &Refusal{
+		Code: apicode.NodeChanged, Node: address, CurrentRevision: current,
+		Detail: fmt.Sprintf("a person who holds approve wrote the %s of node %s, and this op names no revision: read the node, "+
+			"then send the op again with its revision, now %s", approved, address, current),
+	}
+}
+
+func (b *batch) stateNode(ctx context.Context, key nodeKey, state string) (graphstore.Node, error) {
+	node, found, err := graphstore.ReadAnyNode(ctx, b.tx, key.kind, key.id)
+	if err != nil {
+		return graphstore.Node{}, err
+	}
+	if !found {
+		return graphstore.Node{}, refuse(apicode.NotFound, "no %s %s", key.kind, Address(key.kind, key.id))
+	}
+	node.State, node.Restates, node.KeepsCause, node.Changed = state, false, true, true
+	node.MadeBy, node.MadeAt, node.SourceEvent = b.writer, b.at, graphstore.NoEvent
+	return node, nil
+}
+
+func (b *batch) writeState(ctx context.Context, key nodeKey, held graphstore.ConversationHeld, state string) error {
+	if err := graphstore.ConversationStateRefusal(key.kind, key.id, &held, state, b.writer, false); err != nil {
+		return err
+	}
+	node, err := b.stateNode(ctx, key, state)
+	if err != nil {
+		return err
+	}
+	return b.write([]graphstore.Node{node}, nil)
+}
+
+func nodeText(words string) (string, error) {
+	words = lineending.ToLF(words)
+	if strings.TrimSpace(words) == "" {
+		return "", refuse(apicode.NodeOperationInput, "a requirement or a check needs text that is not blank")
+	}
+	return words, nil
+}
+
+func parseNodeAddress(address string) (nodeKey, bool) {
+	rest, ok := strings.CutPrefix(address, "dispatch://")
+	if !ok {
+		return nodeKey{}, false
+	}
+	kind, id, ok := strings.Cut(rest, "/")
+	if !ok || !graphstore.IsConversationKind(kind) || uuid.Validate(id) != nil || strings.ToLower(id) != id {
+		return nodeKey{}, false
+	}
+	return nodeKey{kind: kind, id: id}, true
+}
+
+func (b *batch) parseSource(key nodeKey, address string) (nodeKey, error) {
+	needs := func() error {
+		return &Refusal{Code: apicode.NodeNeedsSource, Detail: (&graphstore.ConversationLinkError{
+			Kind: key.kind, ID: key.id, Link: graphstore.TuplePartOf, ToKind: "address", ToID: address,
+		}).Error()}
+	}
+	if address == "" {
+		return nodeKey{}, refuse(apicode.NodeOperationInput, "the %s needs under, the address of its source", key.kind)
+	}
+	if node, ok := parseNodeAddress(address); ok {
+		return node, nil
+	}
+	ref, ok := text.ParseRef(address, text.Origins{})
+	if !ok || ref.Block != "" || ref.Document != "" {
+		return nodeKey{}, needs()
+	}
+	switch ref.Kind {
+	case graphstore.KindAsk, graphstore.KindComment, graphstore.KindMessage:
+		if ref.IssueKey != b.issue {
+			return nodeKey{}, needs()
+		}
+	case graphstore.KindConstraint:
+	default:
+		return nodeKey{}, needs()
+	}
+	return nodeKey{kind: ref.Kind, id: ref.ID}, nil
+}
+
+func servedRequirements(kind string, addresses []string, create bool) ([]string, error) {
+	if kind != graphstore.KindCheck {
+		if len(addresses) > 0 {
+			return nil, refuse(apicode.NodeOperationInput, "only a check serves requirements")
+		}
+		return nil, nil
+	}
+	if len(addresses) == 0 && (create || addresses != nil) {
+		return nil, refuse(apicode.NodeOperationInput, "a check serves at least one requirement")
+	}
+	var ids []string
+	for _, address := range addresses {
+		requirement, ok := parseNodeAddress(address)
+		if !ok || requirement.kind != graphstore.KindRequirement {
+			return nil, refuse(apicode.NodeOperationInput, "serves names %q, which is no requirement's address", address)
+		}
+		if !slices.Contains(ids, requirement.id) {
+			ids = append(ids, requirement.id)
+		}
+	}
+	return ids, nil
+}
+
+func (b *batch) servesChanges(ctx context.Context, key nodeKey, addresses []string) ([]graphstore.Tuple, error) {
+	wanted, err := servedRequirements(key.kind, addresses, false)
+	if err != nil {
+		return nil, err
+	}
+	served, err := graphstore.CurrentOut(ctx, b.tx, key.kind, key.id, []string{graphstore.TupleServes})
+	if err != nil {
+		return nil, err
+	}
+	var changes []graphstore.Tuple
+	var kept []string
+	for _, was := range served {
+		if slices.Contains(wanted, was.ToID) {
+			kept = append(kept, was.ToID)
+			continue
+		}
+		changes = append(changes, b.tuple(key, graphstore.TupleServes, was.ToKind, was.ToID, false))
+	}
+	for _, requirement := range wanted {
+		if !slices.Contains(kept, requirement) {
+			changes = append(changes, b.tuple(key, graphstore.TupleServes, graphstore.KindRequirement, requirement, true))
+		}
+	}
+	return changes, nil
+}
+
+func checkFields(kind string, supplied, held map[string]string, create bool) (map[string]string, error) {
+	if kind != graphstore.KindCheck {
+		if len(supplied) > 0 {
+			return nil, refuse(apicode.NodeOperationInput, "only a check takes fields")
+		}
+		return nil, nil
+	}
+	attributes, _ := pmdoc.BlockTypeAttributes(graphstore.KindCheck)
+	fields := map[string]string{}
+	for _, name := range slices.Sorted(maps.Keys(supplied)) {
+		value := supplied[name]
+		attribute, known := attributes.Lookup(name)
+		if !known || name == "serves" || attribute.Server {
+			return nil, refuse(apicode.NodeOperationInput, "a check takes no field %q: its fields are %s", name, strings.Join(FieldNames(), ", "))
+		}
+		switch {
+		case value == "":
+		case attribute.Kind == "enum" && !slices.Contains(attribute.Choices, value):
+			return nil, refuse(apicode.InvalidAttributeValue, "the check field %s takes %s, not %q", name, strings.Join(attribute.Choices, ", "), value)
+		case attribute.Kind == "bool" && value != "true" && value != "false":
+			return nil, refuse(apicode.InvalidAttributeValue, "the check field %s takes true or false, not %q", name, value)
+		}
+		fields[name] = lineending.ToLF(value)
+	}
+	value := func(name string) string {
+		if set, given := fields[name]; given {
+			return set
+		}
+		return held[name]
+	}
+	if create && fields["when"] == "" {
+		fields["when"] = "before_merge"
+	}
+	if !create && value("when") == "" {
+		return nil, refuse(apicode.NodeOperationInput, "a check keeps its when: set it to before_merge, after_merge or default_branch")
+	}
+	if value("when") == "before_merge" && strings.TrimSpace(value("negative_control")) == "" {
+		return nil, refuse(apicode.NegativeControlRequired, "a before_merge check needs a negative_control: how its run is shown able to fail")
+	}
+	return fields, nil
+}
+
+// FieldNames is the fields a check takes, in the order the check block declares them: every
+// attribute of the check block but serves, which a check states by its serves tuples.
+func FieldNames() []string {
+	attributes, _ := pmdoc.BlockTypeAttributes(graphstore.KindCheck)
+	var names []string
+	for _, attribute := range attributes {
+		if attribute.Name != "serves" && !attribute.Server {
+			names = append(names, attribute.Name)
+		}
+	}
+	return names
+}
+
+// PrepareJSONSchema names, in the API's schema, the fields a check takes: the check block's own
+// declaration (FieldNames), which is what checkFields holds a write to. A client reads there which
+// names it may send, and no other name.
+func (NodeOperation) PrepareJSONSchema(schema *jsonschema.Schema) error {
+	fields := (&jsonschema.Schema{}).WithType(jsonschema.Object.Type())
+	for _, name := range FieldNames() {
+		field := (&jsonschema.Schema{}).WithType(jsonschema.String.Type())
+		fields.WithPropertiesItem(name, field.ToSchemaOrBool())
+	}
+	none := false
+	fields.WithAdditionalProperties(jsonschema.SchemaOrBool{TypeBoolean: &none})
+	schema.Properties["fields"] = fields.ToSchemaOrBool()
+	return nil
+}
+
+func currentValues(ctx context.Context, q store.Queryer, key nodeKey) (map[string]string, error) {
+	rows, err := q.Query(ctx, graphstore.CurrentValuesSQL, key.kind, key.id)
+	if err != nil {
+		return nil, fmt.Errorf("read the values of %s %s: %w", key.kind, key.id, err)
+	}
+	values := map[string]string{}
+	var name, value string
+	if _, err := pgx.ForEachRow(rows, []any{&name, &value}, func() error {
+		values[name] = value
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read the values of %s %s: %w", key.kind, key.id, err)
+	}
+	return values, nil
+}
+
+func (b *batch) nextRank(ctx context.Context, parent nodeKey) (string, error) {
+	var last string
+	if err := b.tx.QueryRow(ctx, graphstore.SiblingRankSQL, b.issue, parent.kind, parent.id).Scan(&last); err != nil {
+		return "", fmt.Errorf("read the ranks under %s/%s: %w", parent.kind, parent.id, err)
+	}
+	return rank.Between(last, ""), nil
+}

@@ -67,7 +67,10 @@ function dispatchListeners(): HarnessListener[] {
     return [
       {
         ...server,
-        env: { ...server.env, DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY: randomBytes(32).toString("base64url") },
+        env: {
+          ...server.env,
+          DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY: randomBytes(32).toString("base64url"),
+        },
         heldAhead: { keeperEnv: "DISPATCH_E2E_LISTEN_FROM", portEnv: "DISPATCH_E2E_PORT" },
       },
     ];

@@ -7,7 +7,6 @@ import { oidcSignIn } from "./harness-signin";
 import { ageConfirmation, refuseRefresh } from "./refused-sign-in";
 import { expect, test } from "./test";
 
-
 test.use({ signedIn: false });
 
 const hourMs = 3_600_000;

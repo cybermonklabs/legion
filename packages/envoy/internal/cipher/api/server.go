@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -904,17 +905,27 @@ func bearer(r *http.Request) string {
 // maxJSONBodyBytes caps every JSON request body the broker reads, as Dispatch's own decodeJSON does.
 const maxJSONBodyBytes = 1 << 20
 
+func decodeJSONBody(w http.ResponseWriter, r *http.Request, v any) error {
+	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(v); err != nil {
+		return err
+	}
+	switch _, err := decoder.Token(); {
+	case err == nil:
+		return errors.New("body must contain one JSON value")
+	case !errors.Is(err, io.EOF):
+		return err
+	}
+	return nil
+}
+
 // readJSON decodes r's body as exactly one JSON value into v: at most maxJSONBodyBytes (413
 // REQUEST_TOO_LARGE), no field v does not declare and nothing after the value (400 with
 // invalidCode). It writes the refusal itself and reports whether decoding succeeded.
 func readJSON(w http.ResponseWriter, r *http.Request, v any, invalidCode string) bool {
-	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
-	decoder := json.NewDecoder(r.Body)
-	decoder.DisallowUnknownFields()
-	err := decoder.Decode(v)
-	if err == nil && decoder.More() {
-		err = errors.New("body must contain one JSON value")
-	}
+	err := decodeJSONBody(w, r, v)
 	var tooLarge *http.MaxBytesError
 	switch {
 	case err == nil:
@@ -1096,11 +1107,11 @@ func writeMemberKindUncheckable(w http.ResponseWriter, what string, err error) b
 
 // writeJSON answers status with v, which is one of this package's named response types: the
 // broker's generated HTTP reference (cmd/cipher-refgen) documents each route's answer
-// from that type's fields and refuses a value it cannot name.
-func writeJSON(w http.ResponseWriter, status int, v any) {
+// from that type's fields and refuses a value it cannot name. It returns the encoder's error.
+func writeJSON(w http.ResponseWriter, status int, v any) error {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(v)
+	return json.NewEncoder(w).Encode(v)
 }
 
 // stateResponse is what a denial, a cancel or a revoke answers: wire.StateResponse itself, named

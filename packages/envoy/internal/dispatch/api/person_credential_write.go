@@ -127,7 +127,11 @@ func (s *server) beginPersonCredentialWrite(r *http.Request, actor model.Actor, 
 		}
 	}
 	if presented == core.CredentialPersonalToken {
-		current, err := lockPresentingPersonalToken(ctx, tx, token, person, target)
+		var current []string
+		err := store.AsOwner(ctx, tx, store.OwnerRechecksPresentingPersonalToken, func(tx pgx.Tx) (err error) {
+			current, err = lockPresentingPersonalToken(ctx, tx, token, person, target)
+			return err
+		})
 		if err != nil {
 			return refuse(err)
 		}
@@ -245,7 +249,7 @@ func (s *server) preparePersonCredential(ctx context.Context, r *http.Request, p
 		}
 		caller, err := s.Deps.BrokerTokens.FreshCaller(ctx, r, keyThumbprint)
 		if err != nil {
-			return pre, s.VerifyRefusal(err)
+			return pre, s.VerifyRefusal(ctx, err)
 		}
 		if model.CanonicalLogin(caller.Person) != person {
 			return pre, core.Errorf(apicode.Unauthorized, "the broker token no longer names this person")
