@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -188,6 +189,19 @@ func TestAnEventsParentIsInTheCopyBeforeItsDecisions(t *testing.T) {
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	w := copyRuntime(t, pool, &copyBoard{}, 1)
+	var read sync.Mutex
+	var reads []string
+	w.admission.UseTaskAdmission(nil, nil)
+	w.admission.UseTaskReader(func(key string) {
+		read.Lock()
+		defer read.Unlock()
+		reads = append(reads, key)
+	})
+	taskReads := func() []string {
+		read.Lock()
+		defer read.Unlock()
+		return slices.Clone(reads)
+	}
 	seedTickIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: "CAPTURE", Title: root, Tree: root, Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "A", HandedOver: true})
 	holdSlot(t, pool, root)
@@ -204,8 +218,9 @@ func TestAnEventsParentIsInTheCopyBeforeItsDecisions(t *testing.T) {
 		Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 4, At: time.Now().Add(-time.Hour).UTC()}, Actor: dispatch.Actor{Kind: "user", ID: "alice"}})
 
 	applyCopyFact(t, w, "controller", "tick", intake.ControllerTick{})
-	if got := recordedPhase(t, w, root); got != phase.Admitted {
-		t.Fatalf("%s after a fact that changes nothing = %s, want it at admitted: %s, open under it, holds its first phase", root, got, child)
+	if got, asked := recordedPhase(t, w, root), taskReads(); got != phase.Admitted || len(asked) != 0 {
+		t.Fatalf("%s after its approval and a tick = %s with the task reads %v, want it at admitted and no read: %s, open under it in the copy, holds its first phase",
+			root, got, asked, child)
 	}
 
 	applyCopyFact(t, w, "dispatch", "moved", capturedDispatchEvent(t, child, 6,
@@ -214,9 +229,9 @@ func TestAnEventsParentIsInTheCopyBeforeItsDecisions(t *testing.T) {
 	if got := copied(t, pool, child); got.parent != elsewhere || got.parentSeq != 6 {
 		t.Fatalf("the copy holds %s under %q at %d, want %s at the event's 6", child, got.parent, got.parentSeq, elsewhere)
 	}
-	if got := recordedPhase(t, w, root); got != phase.Planning {
-		t.Fatalf("%s after the event that moved %s = %s, want it planning: that event's own admission pass reads %s under %s",
-			root, child, got, child, elsewhere)
+	if asked := taskReads(); !slices.Contains(asked, root) {
+		t.Fatalf("the event that moved %s asked for the task reads %v, want %s's: that event's own admission pass reads %s under %s and starts %s's first phase from its task read",
+			child, asked, root, child, elsewhere, root)
 	}
 }
 
