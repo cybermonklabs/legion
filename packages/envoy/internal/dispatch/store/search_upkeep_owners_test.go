@@ -14,11 +14,13 @@ import (
 )
 
 const (
-	searchUpkeepClosedVersion = 20261230112930
-	searchUpkeepClosedDown    = "20261230112930_search_upkeep_functions_closed.down.sql"
-	searchUpkeepOwnersVersion = 20261230112931
-	searchUpkeepOwnersUp      = "20261230112931_search_upkeep_function_owners.up.sql"
-	searchUpkeepOwnersDown    = "20261230112931_search_upkeep_function_owners.down.sql"
+	searchUpkeepTriggersClosedVersion = 20261230094000
+	searchUpkeepTriggersClosedDown    = "20261230094000_search_upkeep_trigger_functions_closed.down.sql"
+	searchUpkeepClosedVersion         = 20261230112930
+	searchUpkeepClosedDown            = "20261230112930_search_upkeep_functions_closed.down.sql"
+	searchUpkeepOwnersVersion         = 20261230112931
+	searchUpkeepOwnersUp              = "20261230112931_search_upkeep_function_owners.up.sql"
+	searchUpkeepOwnersDown            = "20261230112931_search_upkeep_function_owners.down.sql"
 )
 
 // TestTheSearchUpkeepsFunctionsRunAndAreCalledWithTheseRights asks as the login without the right first: PostgreSQL folds a
@@ -26,7 +28,8 @@ const (
 func TestTheSearchUpkeepsFunctionsRunAndAreCalledWithTheseRights(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	const read = `select format('%s runs as its %s; called by:%s', p.oid::regprocedure, case when p.prosecdef then 'owner' else 'caller' end,
+	const read = `select format('%s runs as its %s%s; called by:%s', p.oid::regprocedure, case when p.prosecdef then 'owner' else 'caller' end,
+			' with ' || array_to_string(p.proconfig, ' and '),
 			coalesce((select string_agg(' ' || case held.grantee when 0 then 'PUBLIC' else held.grantee::regrole::text end, '' order by held.grantee)
 				from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) held where held.grantee <> p.proowner), ' none'))
 		from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname ~ '^(search_upkeep|embedding_windows)_'
@@ -41,23 +44,24 @@ func TestTheSearchUpkeepsFunctionsRunAndAreCalledWithTheseRights(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{
-		"embedding_windows_dequeue(text,text,text[]) runs as its owner; called by: dispatch_app",
-		"embedding_windows_enqueue(text,text,jsonb) runs as its owner; called by: dispatch_app",
-		"search_upkeep_artifact_versions_mark() runs as its owner; called by: none",
-		"search_upkeep_artifacts_mark() runs as its owner; called by: none",
-		"search_upkeep_count_rows() runs as its owner; called by: none",
-		"search_upkeep_embedding_rows() runs as its owner; called by: none",
+		"embedding_windows_dequeue(text,text,text[]) runs as its owner with search_path=pg_catalog, public, pg_temp; called by: dispatch_app",
+		"embedding_windows_enqueue(text,text,jsonb) runs as its owner with search_path=pg_catalog, public, pg_temp; called by: dispatch_app",
+		"search_upkeep_artifact_versions_mark() runs as its owner with search_path=pg_catalog, public, pg_temp; called by: none",
+		"search_upkeep_artifacts_mark() runs as its owner with search_path=pg_catalog, public, pg_temp; called by: none",
+		"search_upkeep_count_rows() runs as its owner with search_path=pg_catalog, public, pg_temp; called by: none",
+		"search_upkeep_embedding_rows() runs as its owner with search_path=pg_catalog, public, pg_temp; called by: none",
 		"search_upkeep_emit_count(text,bigint) runs as its caller; called by: none",
 		"search_upkeep_issue_classes(text[]) runs as its caller; called by: dispatch_app",
-		"search_upkeep_issues_mark() runs as its owner; called by: none",
+		"search_upkeep_issues_mark() runs as its owner with search_path=pg_catalog, public, pg_temp; called by: none",
 		"search_upkeep_kept_triggers_stand() runs as its caller; called by: dispatch_app",
-		"search_upkeep_off() runs as its owner; called by: none",
-		"search_upkeep_preserve_truncated_markdown() runs as its owner; called by: none",
-		"search_upkeep_queue_truncate_refused() runs as its owner; called by: none",
+		"search_upkeep_off() runs as its owner with search_path=pg_catalog, public, pg_temp; called by: none",
+		"search_upkeep_preserve_truncated_markdown() runs as its owner with search_path=pg_catalog, public, pg_temp; called by: none",
+		"search_upkeep_queue_truncate_refused() runs as its owner with search_path=pg_catalog, public, pg_temp; called by: none",
 		"search_upkeep_slot(text,text) runs as its caller; called by: dispatch_app",
 		"search_upkeep_touch_issues(text[]) runs as its caller; called by: none",
-		"search_upkeep_touch_slots(integer[]) runs as its owner; called by: dispatch_app",
-		"search_upkeep_truncated() runs as its owner; called by: none",
+		"search_upkeep_touch_slots(integer[]) runs as its owner with search_path=pg_catalog, public, pg_temp; called by: dispatch_app",
+		"search_upkeep_truncated() runs as its owner with search_path=pg_catalog, public, pg_temp; called by: none",
+		"search_upkeep_try_slots(integer[]) runs as its caller; called by: none",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("the search upkeep's functions:\n\t%s\nwant\n\t%s", strings.Join(got, "\n\t"), strings.Join(want, "\n\t"))
@@ -132,7 +136,7 @@ const readerBindsTheOffFunction = `
 
 func openBeforeTheSearchUpkeepsOwners(t *testing.T) (*Store, *pgx.Conn) {
 	t.Helper()
-	database := openMigratedTestStore(t, migrationBefore(t, searchUpkeepClosedVersion))
+	database := openMigratedTestStore(t, migrationBefore(t, searchUpkeepTriggersClosedVersion))
 	execFixture(t, t.Context(), database, "make the table that only the owner writes, and one process of the search upkeep", `
 		create table owner_only (written_by text not null);
 		insert into server_process_search_upkeep (instance) values ('00000000-0000-4000-8000-000000000001')`)
@@ -222,7 +226,7 @@ func TestTheSearchUpkeepsOwnersMigrationWaitsForAnOpenTransactionsTrigger(t *tes
 func TestTheSearchUpkeepsOwnersMigrationRefusesARightToExecuteATriggerFunction(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	database := openMigratedTestStore(t, migrationBefore(t, searchUpkeepClosedVersion))
+	database := openMigratedTestStore(t, migrationBefore(t, searchUpkeepTriggersClosedVersion))
 	text := readMigrationText(t, searchUpkeepOwnersUp)
 	raised := regexp.MustCompile(`(?m)^alter function public\.(\w+)\([^)]*\) security definer`).FindAllStringSubmatch(text, -1)
 	if len(raised) == 0 {
@@ -253,30 +257,31 @@ func TestTheSearchUpkeepsOwnersMigrationRefusesARightToExecuteATriggerFunction(t
 func TestTheSearchUpkeepsDownFilesGiveBackWhatStoodBefore(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	database := openMigratedTestStore(t, migrationBefore(t, searchUpkeepClosedVersion))
+	database := openMigratedTestStore(t, migrationBefore(t, searchUpkeepTriggersClosedVersion))
 	rights := func() string { return publicFunctionRights(t, database, `true`) }
-	before := rights()
-	if err := database.MigrateThrough(ctx, searchUpkeepClosedVersion); err != nil {
-		t.Fatal(err)
-	}
-	closed := rights()
-	if err := database.MigrateThrough(ctx, searchUpkeepOwnersVersion); err != nil {
-		t.Fatal(err)
+	var stood []string
+	for _, version := range []int{searchUpkeepTriggersClosedVersion, searchUpkeepClosedVersion, searchUpkeepOwnersVersion} {
+		stood = append(stood, rights())
+		if err := database.MigrateThrough(ctx, version); err != nil {
+			t.Fatal(err)
+		}
+		if rights() == stood[len(stood)-1] {
+			t.Fatalf("control: migration %d changed no function's rights", version)
+		}
 	}
 	owned := rights()
-	if before == closed || closed == owned {
-		t.Fatal("control: a migration changed no function's rights")
-	}
 	down := func(name string) error {
 		return runDownFile(ctx, connectForTest(t, ctx, database), name, readMigrationText(t, name))
 	}
-	if err := down(searchUpkeepClosedDown); !ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) || !strings.Contains(err.Error(), "search_upkeep_off") {
-		t.Errorf("the first down file, run before the second one, answers %v, want it refused with a function that runs as its owner", err)
+	for _, early := range []struct{ down, function string }{{searchUpkeepClosedDown, "search_upkeep_touch_slots"}, {searchUpkeepTriggersClosedDown, "search_upkeep_off"}} {
+		if err := down(early.down); !ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) || !strings.Contains(err.Error(), early.function) {
+			t.Errorf("%s, run while the functions run as their owner, answers %v, want it refused with %s", early.down, err, early.function)
+		}
+		if diff := dbcompare.SchemaDiff(owned, rights()); diff != "" {
+			t.Errorf("the refused %s changed functions:\n%s", early.down, diff)
+		}
 	}
-	if diff := dbcompare.SchemaDiff(owned, rights()); diff != "" {
-		t.Errorf("the refused down file changed functions:\n%s", diff)
-	}
-	for _, step := range []struct{ down, want string }{{searchUpkeepOwnersDown, closed}, {searchUpkeepClosedDown, before}} {
+	for _, step := range []struct{ down, want string }{{searchUpkeepOwnersDown, stood[2]}, {searchUpkeepClosedDown, stood[1]}, {searchUpkeepTriggersClosedDown, stood[0]}} {
 		if err := down(step.down); err != nil {
 			t.Fatal(err)
 		}

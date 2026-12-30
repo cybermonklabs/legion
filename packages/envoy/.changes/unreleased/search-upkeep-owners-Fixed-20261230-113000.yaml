@@ -6,12 +6,13 @@ body: |-
   state from the writer, and search would keep the old text with no error. No server's requests run under
   row-level security yet, so today every mark, count and queue entry stays as it was.
 
-  A migration before it takes `EXECUTE` on these functions from `PUBLIC`, and gives the role `dispatch_app` the
-  ones that a request calls itself. Where a trigger on another owner's table already runs a function of `public`,
-  or a role other than the owner may execute a trigger function by name, the second migration changes nothing and
-  stops with an error that names it: remove the trigger or revoke the right, then migrate again. While a
-  transaction that can have made such a trigger is open or prepared, the start tries again for up to three
-  minutes, and its last error names that transaction.
+  A migration before it takes `EXECUTE` on the search upkeep's other functions from `PUBLIC`, as
+  `20261230094000` did for its trigger functions, and gives the role `dispatch_app` the ones that a request
+  calls itself. Where a trigger on another owner's table already runs a function of `public`, or a role other
+  than the owner may execute a trigger function by name, the second migration changes nothing and stops with an
+  error that names it: remove the trigger or revoke the right, then migrate again. While a transaction that can
+  have made such a trigger is open or prepared, the start tries again for up to three minutes, and its last
+  error names that transaction.
 time: 2026-12-30T11:30:00Z
 custom:
   Issue: search-upkeep-owners
