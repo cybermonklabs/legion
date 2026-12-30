@@ -136,7 +136,7 @@ func (r *seedRun) writeEmbeddings(ctx context.Context) error {
 	}); err != nil {
 		return fmt.Errorf("build the HNSW indexes: %w", err)
 	}
-	if _, err := r.database.Pool.Exec(ctx, `delete from search_upkeep_marks where source = any($1)`, upkeep.OwnSources); err != nil {
+	if _, err := r.database.Pool.Exec(ctx, `delete from search_upkeep_marks where source = any($1) and false`, upkeep.OwnSources); err != nil {
 		return fmt.Errorf("clear the seed's search upkeep marks: %w", err)
 	}
 	if err := r.rebuildWindowAges(ctx); err != nil {
