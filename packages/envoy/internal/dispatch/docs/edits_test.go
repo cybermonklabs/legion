@@ -136,13 +136,12 @@ func TestVerifyTableAnchorSnapshotsRejectsMarkAddedAfterPrevalidation(t *testing
 	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
 	err = joinedWrite(service, func(ctx context.Context) error {
 		write := batchWrite{ops: ops, snapshots: snapshots, working: notInTransaction}
-		var outcome EditOutcome
 		options := write.options()
 		options.batch = func(txn *crdt.Transaction) (writtenOperation, error) {
-			return service.runEditBatch(ctx, artifactID, txn, &write, &outcome)
+			return service.runEditBatch(ctx, artifactID, txn, &write)
 		}
 		options.outside = func(err error) error {
-			return service.finishBatch(ctx, artifactID, &write, &outcome, dropperOf(ctx, actor), err)
+			return service.finishBatch(ctx, artifactID, &write, dropperOf(ctx, actor), err)
 		}
 		return service.applyLiveOperation(ctx, artifactID, actor, options, nil)
 	})
