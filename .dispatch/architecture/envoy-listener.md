@@ -8,6 +8,7 @@ depends_on:
   daemon: runtime
   dispatch-checks: build
   dispatch-deploys: build
+  dispatch-lib: build
   dispatch-platform: runtime
   envoy: build
   envoy-ci-evidence: build

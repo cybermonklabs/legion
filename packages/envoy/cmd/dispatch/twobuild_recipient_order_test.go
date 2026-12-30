@@ -334,7 +334,7 @@ func TestTheHeadPublisherOrdersPreviousEventsWithRecipientsAtCommitUnset(t *test
 	run.facts["assertions_reached"] = true
 }
 
-func TestAHeadSuccessorOrdersPreviousEventsAfterALostRecord(t *testing.T) {
+func TestAHeadSuccessorKeepsCommittedRecipientsAfterALostRecord(t *testing.T) {
 	t.Parallel()
 	builds := recipientOrderBuilds(t)
 	run := newRecipientOrderRun(t, builds)
@@ -343,13 +343,19 @@ func TestAHeadSuccessorOrdersPreviousEventsAfterALostRecord(t *testing.T) {
 	holder := builds.launchCurrent(t, releaseDSN(t, builds.databaseURL(t), "application_name", application), nil)
 	waitTwoBuildHealthy(t, holder)
 	run.process("first-head-holder", holder)
+	// The setting decides what a write records. A publisher obeys a mark without it.
 	recipientOrderSetting(t, holder, "")
 	recipientOrderPublisher(t, builds.database, holder)
-	writer := builds.startPrevious(t, map[string]string{"DISPATCH_ROLES": "api"})
-	run.process("previous-writer", writer)
+	writer := builds.launchCurrent(t, builds.databaseURL(t), map[string]string{
+		"DISPATCH_ROLES": "api", "DISPATCH_RECIPIENTS_AT_COMMIT": "on",
+	})
+	waitTwoBuildHealthy(t, writer)
+	run.process("head-writer", writer)
+	recipientOrderSetting(t, writer, "on")
 	const session = "recipient-order-live-party"
+	const follower = "recipient-order-left-follower"
 	project := uniqueProjectKey(t, "ROL")
-	writer.createProject(t, project, "Live recipients after a lost record")
+	writer.createProject(t, project, "Committed recipients after a lost record")
 	issue, _ := writer.createIssueIn(t, project, "The earlier copy cannot arrive after the later copy", "No session authored this spec.")
 	ask := run.postID(writer, "/api/v1/issues/"+issue+"/asks", map[string]any{
 		"question": "Keep the drafts?",
@@ -358,6 +364,7 @@ func TestAHeadSuccessorOrdersPreviousEventsAfterALostRecord(t *testing.T) {
 			{"label": "Drop them", "description": "Drop the drafts."},
 		},
 	})
+	run.follow(writer, ask, follower, true)
 	waitForEveryEventPublished(t, builds.database)
 	recipientOrderPublisher(t, builds.database, holder)
 	defer func() { _ = holder.Cmd.Process.Signal(syscall.SIGCONT) }()
@@ -371,7 +378,7 @@ func TestAHeadSuccessorOrdersPreviousEventsAfterALostRecord(t *testing.T) {
 	}, http.StatusOK)
 	later := recipientOrderEventOf(t, builds.database, "ask.answered", ask)
 	run.facts["earlier_event"], run.facts["later_event"] = earlier, later
-	run.facts["recipients_at_commit"] = "unset"
+	run.facts["recipients_at_commit"] = "on"
 	if earlier.Issue != later.Issue || earlier.Issue != issue || earlier.ID >= later.ID || earlier.Seq >= later.Seq || !earlier.Notify {
 		t.Fatalf("schedule: need notifying e1 then e2 on the same issue; got %+v and %+v", earlier, later)
 	}
@@ -384,8 +391,16 @@ func TestAHeadSuccessorOrdersPreviousEventsAfterALostRecord(t *testing.T) {
 		t.Fatalf("schedule: first-read route = %q, want none", got)
 	}
 	recipientOrderRequireUnrecorded(t, builds.database, earlier.ID, later.ID)
-	run.requireUnmarked(builds.database, earlier.ID, later.ID)
-	run.requireNoCommitRows(builds.database, earlier.ID, later.ID)
+	owed := []string{"session " + follower + " follower", "session " + session + " answer-party"}
+	run.requireCommitRecipients(builds.database, earlier)
+	run.requireCommitRecipients(builds.database, later, owed...)
+	// Only e2's mark owes this follower a copy once it has left, so its copy shows that the first
+	// holder sent by the mark.
+	run.follow(writer, ask, follower, false)
+	var follows bool
+	if err := builds.database.Pool.QueryRow(run.ctx, `select exists (select from ask_followers where ask_id = $1 and session_id = $2)`, ask, follower).Scan(&follows); err != nil || follows {
+		t.Fatalf("schedule: session %s still follows ask %s: %t (%v), want removed", follower, ask, follows, err)
+	}
 
 	gate, err := builds.database.Pool.Begin(run.ctx)
 	if err != nil {
@@ -453,7 +468,11 @@ func TestAHeadSuccessorOrdersPreviousEventsAfterALostRecord(t *testing.T) {
 	run.facts["acknowledged_session_e2"] = acknowledged
 	run.topics(before, earlier, later)
 	run.subjects(before, earlier)
-	run.subjects(before, later, contracts.LegacyAgentSubject(session))
+	run.subjects(before, later, contracts.LegacyAgentSubject(session), contracts.LegacyAgentSubject(follower))
+	left := run.copies(before, later, contracts.LegacyAgentSubject(follower))
+	if len(left) != 1 {
+		run.productFatalf("committed recipient: first holder stored e2 %d times for %s, which its mark owes and the ask's followers no longer name; want exactly once", len(left), follower)
+	}
 	if copies := run.copies(before, earlier, contracts.LegacyAgentSubject(session)); len(copies) != 0 {
 		run.productFatalf("illicit recipient: first holder selected session %s for e1 before the route existed: %+v", session, copies)
 	}
@@ -468,13 +487,13 @@ func TestAHeadSuccessorOrdersPreviousEventsAfterALostRecord(t *testing.T) {
 		if len(topics) != 1 {
 			run.productFatalf("topic count: e1 has %d copies on %s before the kill, want exactly one", len(topics), subject)
 		}
-		if topic := topics[0]; topic.Sequence >= acknowledged.Sequence {
-			run.productFatalf("destination order: e1 topic on %s stored at %d, want before exact session e2 at %d", subject, topic.Sequence, acknowledged.Sequence)
+		if topic, first := topics[0], min(acknowledged.Sequence, left[0].Sequence); topic.Sequence >= first {
+			run.productFatalf("destination order: e1 topic on %s stored at %d, want before the first session copy of e2 at %d", subject, topic.Sequence, first)
 		}
 	}
 	recipientOrderRequireUnrecorded(t, builds.database, earlier.ID, later.ID)
-	run.requireUnmarked(builds.database, earlier.ID, later.ID)
-	run.requireNoCommitRows(builds.database, earlier.ID, later.ID)
+	run.requireCommitRecipients(builds.database, earlier)
+	run.requireCommitRecipients(builds.database, later, owed...)
 	holder.kill(t)
 	recipientOrderEndBackends(t, builds.database, application, backend)
 	recipientOrderRequireUnrecorded(t, builds.database, earlier.ID, later.ID)
@@ -498,20 +517,18 @@ func TestAHeadSuccessorOrdersPreviousEventsAfterALostRecord(t *testing.T) {
 	after := run.stored()
 	run.topics(after, earlier, later)
 	run.subjects(after, earlier)
-	run.subjects(after, later, contracts.LegacyAgentSubject(session))
-	if copies := run.copies(after, later, contracts.LegacyAgentSubject(session)); len(copies) != 1 || copies[0].Sequence != acknowledged.Sequence {
-		run.productErrorf("stored later copy: session e2 changed after retry: %+v; want the original stored sequence %d exactly once", copies, acknowledged.Sequence)
-	}
-	if copies := run.copies(after, earlier, contracts.LegacyAgentSubject(session)); len(copies) > 0 {
-		for _, copy := range copies {
-			if copy.Sequence >= acknowledged.Sequence {
-				run.productErrorf("destination order: e1 event %d owner sequence %d reached %s at stream sequences %v after e2 event %d owner sequence %d was stored at %d", earlier.ID, earlier.Seq, session, recipientOrderSequences(copies), later.ID, later.Seq, acknowledged.Sequence)
-				break
-			}
+	run.subjects(after, later, contracts.LegacyAgentSubject(session), contracts.LegacyAgentSubject(follower))
+	for _, event := range []recipientOrderEvent{earlier, later} {
+		first, now := recipientOrderSequences(run.copies(before, event, "")), recipientOrderSequences(run.copies(after, event, ""))
+		if !slices.Equal(first, now) {
+			run.productErrorf("stored copies: event %d owner sequence %d is at stream sequences %v after the successor, want only the first holder's %v", event.ID, event.Seq, now, first)
 		}
 	}
-	run.requireUnmarked(builds.database, earlier.ID, later.ID)
-	run.requireNoCommitRows(builds.database, earlier.ID, later.ID)
+	if copies := run.copies(after, earlier, contracts.LegacyAgentSubject(session)); len(copies) != 0 {
+		run.productErrorf("destination order: e1 event %d owner sequence %d reached %s at stream sequences %v, though its mark owes it to no session; e2 event %d owner sequence %d was stored at %d", earlier.ID, earlier.Seq, session, recipientOrderSequences(copies), later.ID, later.Seq, acknowledged.Sequence)
+	}
+	run.requireCommitRecipients(builds.database, earlier)
+	run.requireCommitRecipients(builds.database, later, owed...)
 	run.facts["assertions_reached"] = true
 }
 
@@ -783,6 +800,25 @@ func (r *recipientOrderRun) requireNoCommitRows(database *store.Store, ids ...in
 	}
 	if rows != 0 {
 		r.productErrorf("recipient rows: %d commit rows on events %v with the setting unset, want none", rows, ids)
+	}
+}
+
+// requireCommitRecipients requires event's mark and exactly the recipient rows of want, each
+// "<kind> <addressee> <reason>", in their places.
+func (r *recipientOrderRun) requireCommitRecipients(database *store.Store, event recipientOrderEvent, want ...string) {
+	r.t.Helper()
+	var marked bool
+	var got []string
+	if err := database.Pool.QueryRow(r.ctx, `
+		select exists (select from event_recipients_written where event_id = $1),
+		       (select coalesce(array_agg(addressee_kind || ' ' || addressee || ' ' || reason ||
+		                                  case when at_commit then '' else ' (not at the commit)' end order by place), '{}')
+		        from event_recipients where event_id = $1)
+	`, event.ID).Scan(&marked, &got); err != nil {
+		r.t.Fatalf("schedule: read the mark and the recipient rows of event %d: %v", event.ID, err)
+	}
+	if !marked || !slices.Equal(got, want) {
+		r.productFatalf("committed recipients: event %d has mark %t and rows %q, want a mark and exactly %q", event.ID, marked, got, want)
 	}
 }
 
