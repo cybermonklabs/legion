@@ -448,7 +448,7 @@ func (r *idleWakeRig) seed(seed idleRigSeed, key string, index int, parent strin
 	if !root {
 		tree, above = parent, &parent
 	}
-	r.board.place(key, "in_progress", parent, root)
+	r.board.create(key, "in_progress", parent, root)
 	ctx := context.Background()
 	st, err := testpg.OpenStore(ctx, r.cfg.PostgresDSN)
 	if err != nil {
@@ -1077,12 +1077,6 @@ func (r *idleWakeRig) publish(subject, source, eventID, payload string) uint64 {
 		r.t.Fatalf("publish %s: %v", subject, err)
 	}
 	return ack.Sequence
-}
-
-func (r *idleWakeRig) publishDispatch(subject string, event map[string]any) {
-	r.t.Helper()
-	stored, eventID := r.board.storeNext(event)
-	r.publish(subject, "dispatch", eventID, string(stored))
 }
 
 func (r *idleWakeRig) logged(msg string, attributes map[string]string) int {

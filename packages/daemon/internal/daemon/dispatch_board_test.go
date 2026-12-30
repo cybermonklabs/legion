@@ -302,6 +302,27 @@ func (b *liveDispatch) place(key, status, parent string, handed bool) {
 	b.issues[key] = held
 }
 
+// create holds a new issue as Dispatch does. Dispatch numbers an issue's first event, its
+// issue.created, revision 1, and lists that revision, so a reader of the issue's history from its
+// start reads that event. The stand-in serves that history and stores each later event of the
+// issue in it, so each revision it lists is one the history holds.
+func (b *liveDispatch) create(key, status, parent string, handed bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if _, held := b.issues[key]; held {
+		b.t.Fatalf("create %s, an issue the Dispatch stand-in already holds", key)
+	}
+	const created = 1
+	b.issues[key] = liveDispatchIssue{status: status, parent: parent, handed: handed}
+	if b.fed == nil {
+		b.fed = map[string]int64{}
+	}
+	b.fed[key] = created
+	b.writeEventLocked(key, created, "issue.created", map[string]string{"kind": "user", "id": "operator"}, func() map[string]any {
+		return b.issueBody(key)
+	})
+}
+
 func (b *liveDispatch) sequence(key, rank string, seq int64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -998,31 +1019,41 @@ func (b *liveDispatch) storeIssueUpdateNext(key string, atLeast int64, priority 
 }
 
 func (b *liveDispatch) appendEvent(key, kind string, actor any, payload func() map[string]any) liveDispatchEvent {
+	kept, _, _ := b.writeEventLocked(key, b.lastSeq(key)+1, kind, actor, payload)
+	return kept
+}
+
+// writeEventLocked writes the event of key at seq as Dispatch appends an event to an issue's history: the issue lists
+// seq as its latest revision, a reader of the issue's retained writes keeps the event, and the history the daemon
+// reads holds it under the next event id. It returns the kept event and, for a history the board feeds, the stored
+// event and its id.
+func (b *liveDispatch) writeEventLocked(key string, seq int64, kind string, actor any, payload func() map[string]any) (liveDispatchEvent, json.RawMessage, int64) {
 	issue := b.issues[key]
-	issue.listedSeq = b.lastSeq(key) + 1
+	issue.listedSeq = seq
 	b.issues[key] = issue
 	retained := len(b.retained[key]) > 0 || b.retainedWrites[key]
 	_, fed := b.fed[key]
 	if !retained && !fed {
-		return liveDispatchEvent{}
+		return liveDispatchEvent{}, nil, 0
 	}
 	body := payload()
 	var kept liveDispatchEvent
 	if retained {
-		kept = b.keepEvent(key, issue.listedSeq, kind, actor, body)
+		kept = b.keepEvent(key, seq, kind, actor, body)
 	}
-	if fed {
-		id := b.nextEventIDLocked()
-		raw, err := json.Marshal(map[string]any{
-			"id": id, "issue_key": key, "project": b.project, "seq": issue.listedSeq, "type": kind,
-			"actor": actor, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano), "payload": body,
-		})
-		if err != nil {
-			b.t.Fatalf("encode the Dispatch event of %s at %d: %v", key, issue.listedSeq, err)
-		}
-		b.putEvent(key, id, raw)
+	if !fed {
+		return kept, nil, 0
 	}
-	return kept
+	id := b.nextEventIDLocked()
+	raw, err := json.Marshal(map[string]any{
+		"id": id, "issue_key": key, "project": b.project, "seq": seq, "type": kind,
+		"actor": actor, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano), "payload": body,
+	})
+	if err != nil {
+		b.t.Fatalf("encode the Dispatch event of %s at %d: %v", key, seq, err)
+	}
+	b.putEvent(key, id, raw)
+	return kept, raw, id
 }
 
 func (b *liveDispatch) storeAtNext(key string, build func(seq int64) (int64, json.RawMessage)) int64 {
