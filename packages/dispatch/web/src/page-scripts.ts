@@ -105,11 +105,15 @@ function signedInHere(): boolean {
 }
 
 export function hintPageScripts(pathname = window.location.pathname): void {
-  if (!signedInHere()) return;
   const served = servedPageScripts();
   const id = routeIdAt(pathname);
   if (served === undefined || id === undefined || !Object.hasOwn(served.routes, id)) return;
   for (const index of served.routes[id] ?? []) {
+    const link = document.createElement("link");
+    link.rel = "modulepreload";
+    link.crossOrigin = "";
+    link.href = new URL(served.files[index] ?? "", window.location.origin).href;
+    document.head.append(link);
     void fetch(new URL(served.files[index] ?? "", window.location.origin), {
       credentials: "same-origin",
     })
