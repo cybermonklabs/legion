@@ -2,8 +2,9 @@ import { useEffect, useRef } from "react";
 
 import { ASK_OPTION_KEYS } from "../inbox/option-digits";
 import { appKeymap, type KeyBinding, useKeymap } from "../shell/keymap";
-import { type AssembledTree, isProposalKind, type TreeRow } from "./assemble";
+import { type AssembledTree, isProposalKind, isRemoved, type TreeRow } from "./assemble";
 import { ANSWERING } from "./TreeAnswer";
+import { zoomAbove } from "./tree-zoom";
 import type { NodeActs } from "./useNodeActs";
 
 export const TREE_SCOPE = "tree";
@@ -15,11 +16,13 @@ const LETTERS: readonly string[] = [..."abcdefghijklmnopqrstuvwxyz"].flatMap((le
 ]);
 
 export interface TreeKeys {
-  readonly acts: Pick<NodeActs, "accept" | "reject" | "undo" | "undoSteps">;
-  readonly editing: boolean;
+  readonly acts: Pick<NodeActs, "accept" | "reject" | "say" | "undo" | "undoSteps">;
+  readonly editing: false | "proposal" | "own";
   readonly enter: () => void;
   readonly folded: ReadonlySet<string>;
   readonly leave: () => void;
+  /** Saves the words of the reader's own row and starts a new row after it. */
+  readonly next: () => void;
   readonly list: HTMLElement | null;
   readonly option: (key: string) => boolean;
   readonly maySettle: boolean;
@@ -30,6 +33,8 @@ export interface TreeKeys {
   readonly startEdit: (row: TreeRow) => void;
   readonly toggleFold: (id: string, open?: boolean) => void;
   readonly tree: AssembledTree;
+  readonly zoom: string | null;
+  readonly zoomTo: (id: string | null) => void;
 }
 
 function inAnswer(): boolean {
@@ -58,6 +63,40 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
     const id = shown[next];
     if (id !== undefined) select(id);
   };
+  /** The next row of the whole tree that answers the test, from the row the reader is on, round
+      to the top and back: the prototype's nextWhere. A folded or zoomed-out row is unfolded. With
+      no such row the key does nothing and says nothing. */
+  const goTo = (wanted: (row: TreeRow) => boolean) => {
+    const { select, selected, tree, zoomTo } = keys();
+    const order = tree.order;
+    const at = selected === null ? -1 : order.indexOf(selected);
+    const found =
+      order.slice(at + 1).find((id) => {
+        const row = tree.rows.get(id);
+        return row !== undefined && wanted(row);
+      }) ??
+      order.slice(0, at + 1).find((id) => {
+        const row = tree.rows.get(id);
+        return row !== undefined && wanted(row);
+      });
+    if (found === undefined) return;
+    clearWords();
+    const { folded, toggleFold, zoom } = keys();
+    for (let up = tree.rows.get(found)?.parent; up != null; up = tree.rows.get(up)?.parent) {
+      if (folded.has(up)) toggleFold(up, true);
+    }
+    if (zoom !== null && zoom !== found) {
+      const inside = (() => {
+        for (let up = tree.rows.get(found)?.parent; up != null; up = tree.rows.get(up)?.parent) {
+          if (up === zoom) return true;
+        }
+        return false;
+      })();
+      if (!inside) zoomTo(null);
+    }
+    select(found);
+    requestAnimationFrame(() => select(found));
+  };
   const waiting = (): TreeRow | undefined => {
     const row = current();
     return row !== undefined &&
@@ -67,7 +106,62 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
       ? row
       : undefined;
   };
+  /** Words a menu act left on the row go when a key moves the reader. */
+  const clearWords = () => {
+    const { acts, selected } = keys();
+    if (selected !== null) acts.say(selected, undefined);
+  };
   return [
+    {
+      effect: "moves the reader",
+      id: "tree-zoom-in",
+      keys: ".",
+      label: "Zoom into the row",
+      palette: false,
+      run: () => {
+        const { selected, tree, zoom, zoomTo } = keys();
+        if (selected === null || !tree.rows.has(selected)) return;
+        if (zoom === selected) return;
+        clearWords();
+        zoomTo(selected);
+      },
+    },
+    {
+      effect: "moves the reader",
+      id: "tree-zoom-out",
+      keys: ",",
+      label: "Zoom back out one level",
+      run: () => {
+        const { tree, zoom, zoomTo } = keys();
+        if (zoom === null) return;
+        clearWords();
+        zoomTo(zoomAbove(tree, zoom));
+      },
+    },
+    {
+      effect: "moves the reader",
+      id: "tree-next-waiting",
+      keys: "n",
+      label: "Next proposal that waits for you",
+      run: () => {
+        const { maySettle } = keys();
+        goTo((row) => maySettle && isProposalKind(row.kind) && row.state === "proposed");
+      },
+    },
+    {
+      effect: "moves the reader",
+      id: "tree-next-question",
+      keys: "q",
+      label: "Next open question",
+      run: () =>
+        goTo(
+          (row) =>
+            row.kind === "question" &&
+            row.node.answer === undefined &&
+            row.node.resolution === undefined &&
+            !isRemoved(row.state)
+        ),
+    },
     {
       effect: "moves the reader",
       id: "tree-next",
@@ -194,16 +288,16 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
       keys: ["Escape", "$mod+Enter"],
       label: "Save the words and stop editing",
       run: () => keys().leave(),
-      when: () => keys().editing,
+      when: () => keys().editing !== false,
     },
     {
       effect: "moves nothing",
-      id: "tree-save-proposal",
+      id: "tree-save-enter",
       inEditable: true,
       keys: "Enter",
-      label: "Save a proposal's words and stop editing",
-      run: () => keys().leave(),
-      when: () => keys().editing,
+      label: "Save the words; after your own row, start the next row",
+      run: () => (keys().editing === "proposal" ? keys().leave() : keys().next()),
+      when: () => keys().editing !== false,
     },
   ];
 }

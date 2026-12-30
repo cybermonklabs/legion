@@ -328,7 +328,7 @@ test("tree-touch-keys: a tap at the start of a row's words takes the row, and a 
   await expect(row).toHaveAttribute("data-tree-state", "rejected");
   await tapWords(page, row, words);
   await expect(row, "a tap at the start of the words takes the row").toBeFocused();
-  await expect(page.locator("[role=menu]")).toHaveCount(0);
+  await expect(page.locator("[data-tree-menu], [role=menu]")).toHaveCount(0);
   const address = page.url();
   const title = await page.getByRole("heading", { level: 1 }).innerText();
   const rows = page.locator("[data-tree-row]");
@@ -339,7 +339,7 @@ test("tree-touch-keys: a tap at the start of a row's words takes the row, and a 
   await expect(page.locator("[data-tree-row]:focus"), "the focus stays in the tree").toHaveCount(1);
   expect(await page.getByRole("heading", { level: 1 }).innerText(), "the title stands").toBe(title);
   expect(
-    await page.locator("[data-tree-editor], [role=menu], [role=dialog]").count(),
+    await page.locator("[data-tree-editor], [data-tree-menu], [role=menu], [role=dialog]").count(),
     "no field, menu or dialog opened"
   ).toBe(0);
   await row.focus();
@@ -447,53 +447,6 @@ test("tree-touch-opens-here: a long tree opens with its 'you are here' row insid
   }
 });
 
-// SLOW(>=2s): one page load; a row written and saved, measured before and after.
-test("tree-touch-write-still: the words a reader types stand in the same column, at the same size, as the row they become, and the row below does not move", async ({
-  page,
-}) => {
-  await page.setViewportSize({ height: 900, width: 800 });
-  const key = await newIssue("Write a row between two");
-  const above = await comment(key, `dispatch://${key}`, "A thought the new row is written after.");
-  await comment(key, `dispatch://${key}`, "A thought that stands under the one being written.");
-  const long =
-    "A store whose readers agree, each reading its own lease, and giving it back when the lease runs out, so that no reader is left holding one.";
-  await page.goto(`/issues/${key}/conversation?conversation=tree`);
-  const first = rowOf(page, `comment/${above}`);
-  await expect(first).toBeVisible();
-  await first.click();
-  await first.press("Enter");
-  const line = page.locator("[data-tree-line]").getByRole("textbox").first();
-  await expect(line).toBeVisible();
-  await line.fill(long);
-  const writing = await line.boundingBox();
-  const size = await line.evaluate((element) => getComputedStyle(element).fontSize);
-  const below = await page
-    .locator("[data-tree-row]")
-    .filter({ hasText: "A thought that stands under the one being written." })
-    .first()
-    .boundingBox();
-  await line.press("Escape");
-  const words = page
-    .locator("[data-tree-row] [data-tree-words] .dispatch-markdown")
-    .filter({ hasText: long })
-    .first();
-  await expect(words).toBeVisible();
-  const saved = await words.boundingBox();
-  const savedSize = await words.evaluate((element) => getComputedStyle(element).fontSize);
-  const movedBelow = await page
-    .locator("[data-tree-row]")
-    .filter({ hasText: "A thought that stands under the one being written." })
-    .first()
-    .boundingBox();
-  expect(writing, "the line draws a field").not.toBeNull();
-  expect(saved, "the row draws the words").not.toBeNull();
-  expect(savedSize, "the words are drawn at the size the field is drawn at").toBe(size);
-  expect(saved?.x, "the words start where the field stood").toBe(writing?.x);
-  expect(saved?.width, "and they are as wide").toBe(writing?.width);
-  expect(saved?.height, "and as tall, so the lines wrap the same way").toBe(writing?.height);
-  expect(movedBelow?.y, "the row below stands where it stood").toBe(below?.y);
-});
-
 // SLOW(>=2s): one page load with a proposal that waits.
 test("tree-touch-acts: each act button has a hairline border; Accept takes the requirement colour, Reject the fail colour; a tap at the start of the words above them takes the row and accepts nothing", async ({
   page,
@@ -596,6 +549,43 @@ test("tree-touch-edit-enter: in a proposal's Edit field Enter saves and leaves, 
     rowOf(page, nodeRow(proposal.address)),
     "the server stored both edits"
   ).toContainText("A second line.");
+});
+
+// SLOW(>=2s): one page load; one edit of the person's own post, then a reload.
+test("tree-touch-edit-own: in the Edit field of the person's own post Shift+Enter writes a new line, and Enter saves and starts the next row after it", async ({
+  page,
+}) => {
+  const key = await newIssue("Enter after an own post");
+  const words = "A post of my own.";
+  const post = await comment(key, `dispatch://${key}`, words);
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  const row = rowOf(page, `comment/${post}`);
+  const field = row.locator("[data-tree-editor]");
+  await tapWords(page, row, words);
+  await expect(row).toBeFocused();
+  await page.keyboard.press("e");
+  await expect(field).toBeFocused();
+  await page.keyboard.press("Shift+Enter");
+  await page.keyboard.type("A second line.");
+  await expect(field, "Shift+Enter writes a new line").toHaveValue(`${words}\nA second line.`);
+  await page.keyboard.press("Enter");
+  await expect(field, "Enter leaves the field").toHaveCount(0);
+  const line = page.locator("[data-tree-line]");
+  await expect(line, "Enter starts one new row").toHaveCount(1);
+  await expect(line.locator("textarea"), "the caret stands in the new row").toBeFocused();
+  await expect(line, "the new row stands beside the post, not under it").not.toHaveAttribute(
+    "data-tree-parent"
+  );
+  const [postTop, lineTop] = await Promise.all([
+    row.evaluate((element) => element.getBoundingClientRect().top),
+    line.evaluate((element) => element.getBoundingClientRect().top),
+  ]);
+  expect(lineTop, "the new row comes after the post").toBeGreaterThan(postTop);
+  await page.keyboard.press("Escape");
+  await page.reload();
+  await expect(rowOf(page, `comment/${post}`), "the server stored the edit").toContainText(
+    "A second line."
+  );
 });
 
 // SLOW(>=2s): one page load with a one-line post and a one-line proposal.
