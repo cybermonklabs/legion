@@ -154,7 +154,8 @@ pub enum Gap {
         /// Where it is.
         path: String,
     },
-    /// Another unit that ran at the same time changed a place at which this one looked again ([`crate::races`]).
+    /// Another unit changed a place at which this one looked, and had not ended before that look. The recorder says so of all that a
+    /// unit looked at, and the engine of what the plug-in names in [`crate::message::Own`] ([`crate::races`]).
     Raced {
         /// The place.
         path: String,
