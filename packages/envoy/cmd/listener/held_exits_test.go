@@ -3,12 +3,15 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"maps"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/consumernames"
@@ -48,12 +51,14 @@ func heldExitsBinary(t *testing.T) string {
 // holds the exit at the start of that write while the test reads the NATS server's connections, a
 // hold that ends inside the budget and so moves no deadline.
 //
-// A fixed-mode start that finds the store converted, once its connections are open and before /v1
-// serves, and a reconnect that finds it converted after /v1 serves exit through exitListener, which
-// writes none of the queue and exits at once after the listener's own line of the error.
+// A reconnect that finds the store converted exits through exitListener, which writes none of the
+// queue and exits at once after the listener's own line of the error: once in the start, which waits
+// for its first read of the private projects with its main client's and its role lane's connections
+// open while its session consumers' connection is cut, and once after /v1 serves.
 //
 // The event Log's writer is held from the Log's start (listenertest.EventLogWriterHold), so every
-// line and record of the run waits in its queue.
+// line and record of the run waits in its queue. Each end comes only once the queue is seen to hold
+// an event line and a census record of the listener's own.
 func TestEachExitWithItsEventLogHeldEndsByItsBound(t *testing.T) {
 	t.Parallel()
 	binary := heldExitsBinary(t)
@@ -63,6 +68,7 @@ func TestEachExitWithItsEventLogHeldEndsByItsBound(t *testing.T) {
 		srv, uri := testnats.Start(t)
 		l := startHeldExitsListener(t, binary, uri, "held-exits-signal", true)
 		holdRequest(t, l)
+		awaitLineAndRecordHeld(t, l)
 		l.Control.ArmCensusHook(t, listenertest.CensusHookExit)
 		signalled := l.Terminate(t)
 		requireOrderedStop(t, l, srv, "its SIGTERM", signalled)
@@ -73,6 +79,7 @@ func TestEachExitWithItsEventLogHeldEndsByItsBound(t *testing.T) {
 		srv, uri := testnats.Start(t)
 		l := startHeldExitsListener(t, binary, uri, "held-exits-serve-error", true)
 		holdRequest(t, l)
+		awaitLineAndRecordHeld(t, l)
 		l.Control.ArmCensusHook(t, listenertest.CensusHookExit)
 		failed := time.Now()
 		l.Control.CloseV1Socket(t)
@@ -81,10 +88,31 @@ func TestEachExitWithItsEventLogHeldEndsByItsBound(t *testing.T) {
 
 	t.Run("a start-up error once its NATS connections are open", func(t *testing.T) {
 		t.Parallel()
-		_, uri := testnats.Start(t)
-		createSelectionBucket(t, uri, consumernames.CutoverDone)
-		l := startHeldExitsListener(t, binary, uri, "held-exits-start-up", false)
-		requireExitListenerEnd(t, l, "its start on a converted store")
+		srv, uri := testnats.Start(t)
+		admin := createSelectionBucket(t, uri, "")
+		relay := testnats.StartUnansweredRelayOn(t, uri, "$JS.API.STREAM.INFO.KV_"+bus.PrivateProjectsBucket)
+		relay.Arm(1)
+		l := startHeldExitsListener(t, binary, relay.URL(), "held-exits-start-up", false)
+		testwait.Until(t, "the start to wait for its first read of the private projects", func() (int, bool) { return relay.Sent(), relay.Sent() > 0 })
+		open := listenerConnections(t, srv)
+		if !slices.Contains(open, "envoy-role-lane") || !slices.ContainsFunc(open, func(name string) bool { return strings.HasPrefix(name, "envoy-listener ") }) {
+			t.Fatalf("UNKNOWN: the start waits with the connections %v open, want its main client's and its role lane's", open)
+		}
+		awaitLineAndRecordHeld(t, l)
+		markTheCutoverDone(t, admin)
+		connz, err := srv.Connz()
+		if err != nil {
+			t.Fatalf("list the NATS server's connections: %v", err)
+		}
+		consumers := slices.IndexFunc(connz.Conns, func(conn *natsserver.ConnInfo) bool { return conn.Name == "envoy-session-consumers" })
+		if consumers < 0 {
+			t.Fatalf("UNKNOWN: the start waits with the connections %v open, want its session consumers' among them", open)
+		}
+		srv.CloseConnection(t, connz.Conns[consumers].Cid)
+		requireExitListenerEnd(t, l, "its start's reconnect to a converted store")
+		if strings.Contains(l.Output.String(), "envoy-listener /v1 open") {
+			t.Fatal("UNKNOWN: /v1 served before the exit, so no start-up error ended the listener")
+		}
 	})
 
 	t.Run("a reconnect that finds the store converted after /v1 serves", func(t *testing.T) {
@@ -92,6 +120,7 @@ func TestEachExitWithItsEventLogHeldEndsByItsBound(t *testing.T) {
 		srv, uri := testnats.Start(t)
 		admin := createSelectionBucket(t, uri, "")
 		l := startHeldExitsListener(t, binary, uri, "held-exits-converted", true)
+		awaitLineAndRecordHeld(t, l)
 		markTheCutoverDone(t, admin)
 		srv.Stop(t)
 		srv.Start(t)
@@ -112,6 +141,19 @@ func startHeldExitsListener(t *testing.T, binary, uri, machine string, serves bo
 		(&listenerProcess{Process: l.Process, port: l.Port}).waitHealthy(t)
 	}
 	return l
+}
+
+func awaitLineAndRecordHeld(t *testing.T, l *listenertest.Listener) {
+	t.Helper()
+	reading := testwait.ReadingContext(t)
+	held := testwait.Until(t, "an event line and a census record to wait in the event Log's held queue", func() (map[string]int, bool) {
+		held, _ := l.Control.HeldEventLog(t, reading)
+		line := slices.ContainsFunc(slices.Collect(maps.Keys(held)), func(message string) bool {
+			return strings.HasPrefix(message, "envoy.") && message != "envoy.mark"
+		})
+		return held, line && held[censusRecordMessage] > 0
+	})
+	t.Logf("before the end the event Log's held queue has %v", held)
 }
 
 func holdRequest(t *testing.T, l *listenertest.Listener) {

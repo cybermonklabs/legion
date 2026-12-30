@@ -124,9 +124,10 @@ func recordGapRow(l lifetime, first, last int, from, to string) string {
 }
 
 var (
-	tailAtStop      = control{"end each tail at its stopping record", []edit{{"s.stopped_at + INTERVAL 60 SECOND", "s.stopped_at"}}}
-	tailAtWindowEnd = control{"end a tail at the window's end alone", []edit{{"coalesce(n.next_start, window_end)", "window_end"}}}
-	tailAtEveryStop = control{"start a tail at every stopping record",
+	tailAtStop             = control{"end each tail at its stopping record", []edit{{"s.stopped_at + INTERVAL 60 SECOND", "s.stopped_at"}}}
+	tailAtWindowEnd        = control{"end a tail at the window's end alone", []edit{{"coalesce(n.next_start, window_end)", "window_end"}}}
+	tailAtNextStartRounded = control{"end a tail at the next start as the records round it", []edit{{"min(n.lifetime_start) + INTERVAL 1 SECOND", "min(n.lifetime_start)"}}}
+	tailAtEveryStop        = control{"start a tail at every stopping record",
 		[]edit{{"shutdown_completed AND (NOT serves_relay_sockets OR relay_sockets_open = 0)", "false"}}}
 	noTailAtFailedShutdown = control{"start no tail at a stopping record whose Shutdown failed", []edit{{
 		"shutdown_completed AND (NOT serves_relay_sockets OR relay_sockets_open = 0)", "(NOT serves_relay_sockets OR relay_sockets_open = 0)",
@@ -151,6 +152,7 @@ func recordGapsTailsCases() []queryCase {
 	l11 := listener("listener-11", "e1", "09:00:00")
 	l12, l13 := listener("listener-12", "f2", "09:00:00"), listener("listener-13", "f3", "09:00:00")
 	l14, l15 := listener("listener-14", "f4", "09:00:00"), listener("listener-15", "f5", "09:00:00")
+	l16, l16next := listener("listener-16", "f6", "09:00:00"), listener("listener-16", "f7", "10:20:00")
 	return []queryCase{
 		{
 			name: "a lost record is a gap, and a lifetime's start with none of it kept before the window is unproven from the later of the window's start and its own",
@@ -214,7 +216,7 @@ func recordGapsTailsCases() []queryCase {
 			),
 			want: []string{
 				spanRow("unproven_tail", l6, "10:40:00", "10:41:00"),
-				spanRow("unproven_tail", l7, "10:45:00", "10:45:20"),
+				spanRow("unproven_tail", l7, "10:45:00", "10:45:21"),
 			},
 			controls: []control{tailAtEveryStop, noTailAtFailedShutdown, tailAtStop},
 		},
@@ -226,8 +228,19 @@ func recordGapsTailsCases() []queryCase {
 				l10next.record(1, "10:20:01", "process"),
 				l10next.record(2, "11:01:00", "process"),
 			),
-			want:     []string{spanRow("unproven_tail", l10, "10:00:30", "10:20:00")},
+			want:     []string{spanRow("unproven_tail", l10, "10:00:30", "10:20:01")},
 			controls: []control{tailAtWindowEnd},
+		},
+		{
+			name: "a tail that starts after its replica's next start in whole seconds is named to one second after that start",
+			in: window(
+				l16.record(4, "09:59:30", "process"),
+				l16.record(5, "10:20:00.2", "process"),
+				l16next.record(1, "10:20:00.8", "process"),
+				l16next.record(2, "11:01:00", "process"),
+			),
+			want:     []string{spanRow("unproven_tail", l16, "10:20:00.2", "10:20:01")},
+			controls: []control{tailAtNextStartRounded},
 		},
 		{
 			name: "a gap whose later kept neighbour carries the earlier time, as a record numbered after another can be written before it, spans the two times in order",

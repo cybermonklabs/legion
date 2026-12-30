@@ -1,17 +1,35 @@
 -- The native-day flag of each candidate UTC day of the window: one row for each day, with its day
 -- (YYYY-MM-DD) and native, true where the day is flagged and so not measured.
 --
--- Parameters: window_start and window_end bound candidate UTC days; native_reads is schemas.md's
--- recorded request/response rows, including the declaration's account mapping, not a live census.
--- A response is read only where each field it holds has the type schemas.md fixes, so a malformed
+-- Parameters: window_start and window_end bound candidate UTC days; native_reads holds one
+-- row for each request of native_context_head_request.json: its raw response, or the failure that
+-- left none, with the account that asked and the declaration's account mapping, not a live census.
+-- A success names KV_envoy_context_records, has a leader and a state, and holds no error. A not-found
+-- is the API error 10059 with no cluster.
+--   - One connection: a success counts. A not-found counts only where the connection reaches the step's
+--     only store account, or the store account where the declaration places the bucket, so with two
+--     store accounts and no declared placement it never does.
+--   - A pair counts only with one row from each reader, and with one success and one not-found, or
+--     with two not-found.
+--   - Every other observation is unread. An unread ordinary one flags no day by itself.
+-- An ordinary read belongs to day D where it starts in [D - 72 hours, D + 24 hours). D's terminal read
+-- starts at or after D + 24 hours and completes within 60 seconds of that.
+-- A day is flagged by a head in any counted read, where it has not exactly one counted terminal read,
+-- or by a gap of 72 hours or more. A gap runs from D - 72 hours, or from the start of the earlier
+-- counted read, to the completion of the next one, the terminal read included.
+-- A response is read only where each field it holds has its type in the API, so a malformed
 -- success or stream-not-found answer is unread, never an answer with no head.
--- A row leaves its whole observation unread where it lacks its start or its completion time, or
--- where its mode is not that of the declaration: paired with a reader account for each of the
--- store accounts JETSTREAM and STORE, static or single without. So a store account whose name
--- this file does not know never turns a pair into a single connection.
+-- A row leaves its whole observation unread where it lacks its start or its completion time, where
+-- its account is a declared reader's and its store account is not that reader's, or where its mode
+-- is not that of the declaration: paired with a reader account for each of the store accounts
+-- JETSTREAM and STORE, static or single without. So a store account whose name this file does not
+-- know never turns a pair into a single connection.
 -- A gap can hide a context that registered and retired between reads: a head remains at least
 -- 72 hours after retirement, so a gap of that length cannot prove a candidate day non-native.
 -- The terminal read closes the interval after midnight; a last ordinary read cannot replace it.
+-- The read knows a native session only by its head in KV_envoy_context_records. Where a native
+-- delivery without such heads runs, or ran in the 72 hours before a day, no row shows it, and the
+-- day must not be measured.
 
 SET TimeZone = 'UTC';
 
@@ -63,6 +81,8 @@ answers AS (
             AND list_contains(store_accounts, 'JETSTREAM') AND list_contains(store_accounts, 'STORE') AS paired,
         array_length(store_accounts) = 1 AND list_contains(store_accounts, store_account) AS single_store_reached,
         coalesce(completed_at >= started_at AND list_contains(store_accounts, store_account)
+            AND (account IS DISTINCT FROM reader_accounts->>'$.JETSTREAM' OR store_account = 'JETSTREAM')
+            AND (account IS DISTINCT FROM reader_accounts->>'$.STORE' OR store_account = 'STORE')
             AND CASE WHEN paired THEN mode = 'paired' ELSE mode IN ('static', 'single') END, false) AS valid_row
     FROM checked_reads
 ),
@@ -76,8 +96,8 @@ observations AS (
         count(*) FILTER (WHERE missing) AS not_found,
         sum(CASE WHEN success THEN heads ELSE 0 END) AS heads,
         bool_and(valid_row) AS valid_rows,
-        count(*) FILTER (WHERE account = reader_accounts->>'$.JETSTREAM' AND store_account = 'JETSTREAM') = 1
-            AND count(*) FILTER (WHERE account = reader_accounts->>'$.STORE' AND store_account = 'STORE') = 1 AS pair_accounts
+        count(*) FILTER (WHERE account = reader_accounts->>'$.JETSTREAM') = 1
+            AND count(*) FILTER (WHERE account = reader_accounts->>'$.STORE') = 1 AS pair_accounts
     FROM answers
     GROUP BY read_id, kind, day
 ),

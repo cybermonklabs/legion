@@ -61,7 +61,20 @@ func openEmptyTestStore(t *testing.T) *Store {
 	t.Cleanup(func() {
 		testwait.Returns(t, "every connection of the empty database's pool to come back, so the pool closes", store.Pool.Close)
 	})
-	return withTestDeadline(t, store)
+	return withTestDeadline(t, letSitIdle(t, store))
+}
+
+func letSitIdle(t testing.TB, s *Store) *Store {
+	t.Helper()
+	config := s.Pool.Config()
+	config.ConnConfig.RuntimeParams[idleTransactionSetting] = "0"
+	pool, err := pgxpool.NewWithConfig(context.Background(), config)
+	if err != nil {
+		t.Fatalf("open the test's pool without the idle limit: %v", err)
+	}
+	s.Pool.pool.Close()
+	s.Pool.pool = pool
+	return s
 }
 
 func withTestDeadline(t testing.TB, s *Store) *Store {
@@ -252,7 +265,6 @@ func TestOpenRefusesAConnectionStringThatSetsThePoolSize(t *testing.T) {
 		t.Fatalf("with budget %d: open returned %v, want the refusal naming %s and the selected shared ceiling %d", budget, err, poolSizeParam, scaled.Shared)
 	}
 
-	// The refusal is specific: the same connection string without the parameter still opens.
 	store, err := Open(context.Background(), base)
 	if err != nil {
 		t.Fatalf("open without %s: %v", poolSizeParam, err)
@@ -333,6 +345,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"doc_updates",
 		"doc_snapshots",
 		"doc_checkpoints",
+		"doc_room_state",
 		"asks",
 		"comments",
 		"messages",
@@ -483,8 +496,10 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"block_refs_naming_no_node",
 		"events_person_words_destinations",
 		"events_person_words_published",
+		"person_answers_page",
 		"events_delivery_receipts",
 		"events_backlog_moves",
+		"doc_room_state_removed_at",
 		"events_issue_ask_turns",
 		"events_issue_status_marks",
 		"merge_bot_groups_pass_at",
@@ -976,6 +991,7 @@ func storeWithPool(t *testing.T, databaseURL string, configure func(*pgxpool.Con
 	if err != nil {
 		t.Fatalf("parse the isolated database's URL: %v", err)
 	}
+	config.ConnConfig.RuntimeParams[idleTransactionSetting] = "0"
 	configure(config)
 	pool, err := pgxpool.NewWithConfig(context.Background(), config)
 	if err != nil {
@@ -1010,6 +1026,18 @@ func connectForTest(t *testing.T, ctx context.Context, store *Store) *pgx.Conn {
 	}
 	t.Cleanup(func() { conn.Close(context.Background()) })
 	return conn
+}
+
+// rowsReadOf answers how many rows of table the transaction tx has read so far, by a scan of the
+// table or fetched through an index: pg_stat_xact_user_tables counts a transaction's own reads
+// before any flush.
+func rowsReadOf(t testing.TB, ctx context.Context, tx pgx.Tx, table string) (read int64) {
+	t.Helper()
+	if err := tx.QueryRow(ctx, `select coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0)
+		from pg_stat_xact_user_tables where relid = to_regclass('public.' || $1)`, table).Scan(&read); err != nil {
+		t.Fatalf("read how many rows of %s the transaction has read: %v", table, err)
+	}
+	return read
 }
 
 // A migration whose own text runs a session SET - one without LOCAL - leaves that setting on the
@@ -1615,7 +1643,7 @@ func openTemplateCopy(t *testing.T, admin url.URL, template string) *Store {
 	t.Cleanup(func() {
 		testwait.Returns(t, "every connection of the pool on the copy of "+template+" to come back, so the pool closes", store.Pool.Close)
 	})
-	return withTestDeadline(t, store)
+	return withTestDeadline(t, letSitIdle(t, store))
 }
 
 // copyOfTemplate creates a copy of template's files with JIT off, drops it when the test ends,

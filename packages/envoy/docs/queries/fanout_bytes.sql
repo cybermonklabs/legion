@@ -2,7 +2,7 @@
 -- its eligible session recipients.
 --
 -- Parameters: window_start and window_end, the window; entries, the copy; stream, the stream
--- read; consumers, the consumer-list reads (schemas.md).
+-- read; consumers, the consumer-list reads.
 -- Answers one row for each family of messages stored in the window, dead letters to a sender
 -- excluded: their number, data bytes, session recipients and bytes times session recipients.
 -- Receipts remain ordinary stored messages, including those with zero session recipients.

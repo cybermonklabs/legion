@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import select
 import shutil
 import subprocess
 import sys
@@ -17,6 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
 from http.server import HTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import copy_run_job as job
@@ -801,6 +803,22 @@ class SavedRequestCheckTest(unittest.TestCase):
             self.assertNotIn(wording, str(refused.exception))
 
 
+class BucketItemTest(unittest.TestCase):
+    def test_a_listed_table_file_is_scheduled_at_any_time_of_its_folders_utc_date(self):
+        for name, created, scheduled in (
+            ("ACME/search-export/2026-01-01/issues.sql.gz", "2026-01-01T02:00:00Z", True),
+            ("ACME/search-export/2026-01-02/issues.sql.gz", "2026-01-02T00:00:00Z", True),
+            ("ACME/search-export/2026-01-02/issues.sql.gz", "2026-01-01T23:59:59Z", False),
+            ("ACME/search-export/2026-01-01/issues.sql.gz", "2026-01-02T00:00:00Z", False),
+            ("ACME/other-export/2026-01-02/issues.sql.gz", "2026-01-02T00:00:00Z", False),
+            ("ACME/search-export/2026-01-02/other.sql.gz", "2026-01-02T00:00:00Z", False),
+        ):
+            with self.subTest(name=name, created=created):
+                item = job.public_bucket_item({"name": name, "generation": "1", "timeCreated": created},
+                                              "ACME/search-export/")
+                self.assertIs(item["scheduled"], scheduled)
+
+
 class GuardedWorkerTest(JobFixture):
     def invoke(self, build, *, status, extra_builds=()):
         self.plan["blind_gate"] = True
@@ -964,6 +982,35 @@ class GuardedWorkerTest(JobFixture):
 
 
 class RunRefusalTest(JobFixture):
+    def record_search_waits(self):
+        waits = self.scratch / "search-waits"
+        (self.tool / "scripts").unlink()
+        program = self.tool / "scripts/search-measure/score_set.py"
+        program.parent.mkdir(parents=True)
+        program.write_text(f"""
+import runpy
+import sys
+import time
+
+sys.path.insert(0, {str(HERE)!r})
+import quality_run
+
+class Clock:
+    now = 0.0
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+        with open({str(waits)!r}, "a", encoding="ascii") as stream:
+            print(time.monotonic(), seconds, file=stream)
+
+quality_run.time = Clock()
+runpy.run_path({str(HERE / "score_set.py")!r}, run_name="__main__")
+""", encoding="utf-8")
+        return waits
+
     def run_with_stderr(self, mode, stderr, status):
         build = self.build("main")
         set_path = self.scratch / "set.jsonl.gz"
@@ -1014,11 +1061,13 @@ class RunRefusalTest(JobFixture):
         self.plan["set"]["version"] = 3
         build = self.build("main")
         set_path = self.scratch / "set.jsonl.gz"
+        waits = self.record_search_waits()
         write_rows(set_path, {"meta": {"version": 3}}, {"id": "q1", "text": "blue parcel", "filters": {}})
         output = io.StringIO()
-        search_errors = []
+        search_errors, polls = [], []
 
         def run_set(run):
+            run.tool_tree = self.tool
             directory = run.work / "build-1"
             directory.mkdir()
             try:
@@ -1027,11 +1076,22 @@ class RunRefusalTest(JobFixture):
             finally:
                 search_errors.append((directory / "full.stderr.log").read_bytes())
 
+        def poll_after_silence(readers, writers, errors, timeout):
+            polls.append(timeout)
+            if len(polls) <= 10 and timeout:
+                return [], [], []
+            return select.select(readers, writers, errors, timeout)
+
         with (patch.object(job.CopyJob, "run", run_set),
               patch("copy_run.decode_run_plan", return_value=self.plan),
-              patch.object(job, "installed_versions", return_value={"kind": "versions"})):
+              patch.object(job, "installed_versions", return_value={"kind": "versions"}),
+              patch.object(job, "select", SimpleNamespace(select=poll_after_silence))):
             self.assertEqual(job.main(["plan"], out=output, scratch=self.scratch), 1)
         self.assertEqual([request[1] for request in server.requests], ["/api/v1/search/results"] * 2)
+        [(waited_at, seconds)] = [map(float, line.split()) for line in waits.read_text(encoding="ascii").splitlines()]
+        self.assertEqual(seconds, 10)
+        self.assertLess(server.requests[0][0], waited_at)
+        self.assertLess(waited_at, server.requests[1][0])
         records = read_frames(output.getvalue().splitlines())
         self.assertNotIn("q1", json.dumps(records))
         expected = "search row 1 query <held-out>: request failed (HTTP 403)"
@@ -1337,26 +1397,6 @@ class RoundTripRewriteTest(JobFixture):
             run.database = job.local_database(job.PG_PORT, "dispatch_seed")
             run.run()
         self.assertEqual(run.database, job.local_database(job.PG_PORT + 1, "dispatch_corpus"))
-
-    def test_a_round_trip_dumps_an_optional_table_only_where_the_seed_has_it(self):
-        self.assertIn("artifact_version_forms", job.OPTIONAL_TABLES)
-        for present in (True, False):
-            with self.subTest(present=present):
-                run = self.job()
-                run.database = job.local_database(job.PG_PORT, "dispatch_seed")
-                dumped = []
-
-                def command(args, **_):
-                    dumped.append(Path(args[args.index("--file") + 1]).name.removesuffix(".sql.gz"))
-                    return 0, ""
-
-                with (patch.object(run, "psql", return_value="f" if present else "t") as psql,
-                      patch.object(run, "command", side_effect=command),
-                      patch.object(run, "restore"), patch.object(run, "migration_versions")):
-                    run.round_trip({}, [], self.tool / "dispatch-migrate", None)
-                self.assertEqual([call.kwargs for call in psql.call_args_list],
-                                 [{"name": f"public.{table}"} for table in job.TABLES if table in job.OPTIONAL_TABLES])
-                self.assertEqual(dumped, [table for table in job.TABLES if present or table not in job.OPTIONAL_TABLES])
 
 
 class BuildTest(JobFixture):

@@ -1,7 +1,7 @@
 -- Eligible recipients by family and kind, and κ_f, the histogram of session recipients.
 --
 -- Parameters: window_start and window_end, the window; entries, the copy; stream, the stream
--- read; consumers, the consumer-list reads (schemas.md).
+-- read; consumers, the consumer-list reads.
 -- The `recipients` part gives, for each family and recipient kind (`session`, `role`, `durable`),
 -- the family's stored messages and their distinct recipients of that kind, summed over messages.
 -- A family with no recipient has no `recipients` row; stored_messages.sql counts its messages.

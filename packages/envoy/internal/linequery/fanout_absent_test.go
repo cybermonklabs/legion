@@ -142,6 +142,17 @@ func TestTheFanOutNumbersOfAbsentPopulation(t *testing.T) {
 			}}}},
 		},
 		{
+			name: "a socket closed at the minute itself keeps its session present at that minute",
+			in: probe([]linequery.Entry{
+				record(closing, 1, -20*time.Second, "process"),
+				record(closing, 2, -10*time.Second, "relay_socket_opened", "session_id", "closed-at-the-minute", "pairing", 1),
+				record(closing, 3, 0, "relay_socket_closed", "session_id", "closed-at-the-minute", "pairing", 1, "ended_by", "client_or_connection"),
+				record(closing, 4, 8*time.Minute, "process"),
+			}),
+			want:     absentRows(start, absentRun{1, 0}, absentRun{6, 1}),
+			controls: []control{{"take a socket closed at the minute as closed before it", []edit{{"c.written_at < m.minute", "c.written_at <= m.minute"}}}},
+		},
+		{
 			name: "a session goes unseen from 72 hours after a record to its next record",
 			in: probe([]linequery.Entry{
 				reg(twice, 1, -72*time.Hour+30*time.Second, "seen-twice"),
@@ -190,6 +201,16 @@ func TestTheFanOutNumbersOfAbsentPopulation(t *testing.T) {
 			}, registryAt("registry-only", -10*time.Minute), registryAt("after-the-next-start", -3*time.Minute)),
 			want:     absentRows(start, absentRun{7, 1}),
 			controls: []control{readNoRegistry, tailAtWindowEnd},
+		},
+		{
+			name: "a killed process's tail within the second of its replica's next start takes the registry's entries",
+			in: probe([]linequery.Entry{
+				record(gap, 1, -5*time.Minute+200*time.Millisecond, "process"),
+				record(gapNext, 1, -5*time.Minute+800*time.Millisecond, "process"),
+				record(gapNext, 2, 8*time.Minute, "process"),
+			}, registryAt("lost-registration", -5*time.Minute+400*time.Millisecond)),
+			want:     absentRows(start, absentRun{1, 0}, absentRun{6, 1}),
+			controls: []control{readNoRegistry, tailAtNextStartRounded},
 		},
 		{
 			name: "a tail after an incomplete stopping record takes the registry's entries for 60 seconds",

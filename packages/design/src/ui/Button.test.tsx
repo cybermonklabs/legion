@@ -22,6 +22,13 @@ test("a compact secondary button keeps the narrow-screen target and native focus
   expect(button.hasAttribute("data-design-focus")).toBe(false);
 });
 
+test("a small secondary button keeps the native focus outline", () => {
+  render(<Button variant="secondary-small">Details</Button>);
+  const button = screen.getByRole("button", { name: "Details" });
+  expect(button.hasAttribute("data-design-focus")).toBe(false);
+  expect(button.className).not.toContain("outline");
+});
+
 test.each([
   ["link", ["text-primary", "dark:text-accent"]],
   ["link-danger", ["text-danger"]],
@@ -46,6 +53,28 @@ test.each([
       []
     );
     expect(button.hasAttribute("data-design-focus")).toBe(true);
+  }
+);
+
+test.each(["success", "danger"] as const)(
+  "a %s-outline button has a line and words in its colour, no fill, and the size of the other buttons",
+  (role) => {
+    render(
+      <>
+        <Button variant={`${role}-outline`}>Decide</Button>
+        <Button variant="ghost">Later</Button>
+      </>
+    );
+    const words = [...screen.getByRole("button", { name: "Decide" }).classList];
+    const other = [...screen.getByRole("button", { name: "Later" }).classList];
+    expect(words.filter((word) => !other.includes(word))).toEqual([
+      `border-callout-${role}-line`,
+      `text-${role}`,
+    ]);
+    expect(other.filter((word) => !words.includes(word))).toEqual([
+      "border-transparent",
+      "text-text",
+    ]);
   }
 );
 
@@ -74,6 +103,34 @@ test("a refused button keeps its label and Tab stop, says why, and a press does 
   fireEvent.click(button);
   expect(press).not.toHaveBeenCalled();
 });
+
+for (const [state, held] of [
+  ["busy", { pending: true }],
+  ["refused", { refused: "Another change is being saved" }],
+] as const) {
+  test(`a press on a ${state} submit button asks for a missing value, and sends nothing`, () => {
+    const sent = mock(() => {});
+    const asked = mock(() => {});
+    render(
+      <form onSubmit={sent}>
+        <input aria-label="Repository" onInvalid={asked} required />
+        <Button {...held} type="submit">
+          Add source
+        </Button>
+        <Button {...held}>Cancel</Button>
+      </form>
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(asked).not.toHaveBeenCalled();
+    const submit = screen.getByRole("button", { name: /^Add source/ });
+    fireEvent.click(submit);
+    expect(asked).toHaveBeenCalledTimes(1);
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "acme/infra" } });
+    fireEvent.click(submit);
+    expect(asked).toHaveBeenCalledTimes(1);
+    expect(sent).not.toHaveBeenCalled();
+  });
+}
 
 test("a refused button shows its reason on hover in place of its own title, and is described by it once", () => {
   render(

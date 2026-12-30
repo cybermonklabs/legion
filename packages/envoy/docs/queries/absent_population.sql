@@ -1,11 +1,13 @@
 -- The absent population at each minute of the measured day; A is the largest returned count.
 --
--- Parameters: window_start and window_end, the day; entries, R10's copy from 72 hours and
--- 5 minutes before the day to 5 minutes after it; registry, the repeated registry read (schemas.md).
+-- Parameters: window_start and window_end, the day; entries, the copy of the census records
+-- from 72 hours and 5 minutes before the day to 5 minutes after it; registry, the reads of the session
+-- registry from at least 72 hours before the planned day through the measured day, whose
+-- updated_at is the entry's own last registration time.
 -- A session is seen by an accepted registration or a relay-socket record in the preceding
--- 72 hours. It is present with a registration at most 300 seconds old or an unclosed socket
--- whose lifetime has a kept record of any kind at or after the minute, the socket's own closed
--- record included.
+-- 72 hours. It is present with a registration at most 300 seconds old or a socket with no closed
+-- record before the minute whose lifetime has a kept record of any kind at or after the minute, the
+-- socket's own closed record included.
 -- The registry's updated_at substitutes for an accepted registration only in a span left
 -- unproven by record_gaps_tails.sql's reading, for seen and present alike. That timestamp can
 -- also move on a role claim or a refused edge heartbeat, so those can imply presence there.
@@ -67,7 +69,7 @@ lifetimes AS (
 ),
 
 next_lifetimes AS (
-    SELECT l.lifetime_id, min(n.lifetime_start) AS next_start
+    SELECT l.lifetime_id, min(n.lifetime_start) + INTERVAL 1 SECOND AS next_start
     FROM lifetimes l
     JOIN lifetimes n ON n.replica = l.replica AND n.lifetime_start > l.lifetime_start
     GROUP BY l.lifetime_id
@@ -194,7 +196,7 @@ live_sockets AS (
     ) AND NOT EXISTS (
         SELECT 1 FROM records c
         WHERE c.kind = 'relay_socket_closed' AND c.lifetime_id = o.lifetime_id
-            AND c.pairing = o.pairing AND c.written_at <= m.minute
+            AND c.pairing = o.pairing AND c.written_at < m.minute
     )
 ),
 

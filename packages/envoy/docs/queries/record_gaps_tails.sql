@@ -2,7 +2,7 @@
 -- each lifetime, which sit beside the empty-instance count and every number that reads the
 -- records.
 --
--- Parameters: window_start and window_end, the window; entries, the copy (schemas.md), which runs
+-- Parameters: window_start and window_end, the window; entries, the copy, which runs
 -- from 5 minutes before the window to 5 minutes after it. For absent_population.sql's number the
 -- window begins 72 hours before the day, since over the day alone no gap of that look-back is named.
 -- Answers one row for each part of the window that the kept records leave unproven, with its kind,
@@ -18,8 +18,9 @@
 --   stop exits within its budget, 28 seconds from the stop's start, which ends before 60 seconds
 --   after its stopping record; and after the last kept record of a lifetime with no kept stopping
 --   record, as a killed process's, to the start of the replica's next lifetime or to the window's
---   end. A lifetime's start is in whole seconds, so one that starts within the second of the
---   replica's previous start does not end that lifetime's tail.
+--   end. A lifetime's start is in whole seconds, rounded down, so the tail that it ends runs to
+--   one second after it, the latest instant that the start can be, and a lifetime that starts
+--   within the second of the replica's previous start does not end that one's tail.
 --
 -- The records are read over every kept entry of the copy, so a kept record after the window bounds
 -- a lifetime's tail at its end, and one before it bounds its start. A stopping record whose
@@ -80,7 +81,7 @@ lifetimes AS (
 ),
 
 next_lifetimes AS (
-    SELECT l.lifetime_id, min(n.lifetime_start) AS next_start
+    SELECT l.lifetime_id, min(n.lifetime_start) + INTERVAL 1 SECOND AS next_start
     FROM lifetimes l
     JOIN lifetimes n ON n.replica = l.replica AND n.lifetime_start > l.lifetime_start
     GROUP BY l.lifetime_id

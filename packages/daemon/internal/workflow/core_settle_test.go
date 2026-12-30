@@ -21,7 +21,7 @@ import (
 
 func openRunsOf(t *testing.T, pool *pgxpool.Pool, key string) []string {
 	t.Helper()
-	rows, err := pool.Query(t.Context(), `select kind || ':' || place from step_starts where issue = $1 and run = 'open' order by kind, place`, key)
+	rows, err := pool.Query(t.Context(), `select kind || ':' || place from retained_runs where issue = $1 and run = 'open' order by kind, place`, key)
 	if err != nil {
 		t.Fatalf("read the open runs of %s: %v", key, err)
 	}
@@ -92,7 +92,7 @@ func TestTheEnginesSettleLeavesAnIssuesOwnRunToTheCore(t *testing.T) {
 				engine.coreEvents = door
 			}
 			execSQL(t, pool, `update issues set phase = 'testing' where key = $1`, root.Key)
-			execSQL(t, pool, `update plan_tasks set position = 3 where issue = $1 and task = 'default'`, root.Key)
+			execSQL(t, pool, `update plan_tasks set progress.position = 3 where issue = $1 and task = 'default'`, root.Key)
 			factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 				issue, err := engine.store.Issue(ctx, tx, root.Key)
 				if err != nil {

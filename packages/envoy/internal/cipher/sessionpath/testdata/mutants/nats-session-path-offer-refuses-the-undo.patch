@@ -1,0 +1,14 @@
+# nats-session-path-offer-refuses-the-undo: a stack that does not offer native refuses the undo of a move back.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestTheWayBackAndItsUndoNeedNoOffer
+--- a/packages/envoy/internal/cipher/sessionpath/change.go
++++ b/packages/envoy/internal/cipher/sessionpath/change.go
+@@ -283,7 +283,7 @@
+ 		return RefusedTransferUsed
+ 	case !slices.Contains(canRun(row.actor, row.programs), Path(r.To)):
+ 		return RefusedProgramTooOld
+-	case Path(r.To) == Native && !rules.Offers(r.Session) && !transfer.back:
++	case Path(r.To) == Native && !rules.Offers(r.Session):
+ 		return RefusedNotOffered
+ 	}
+ 	return ""

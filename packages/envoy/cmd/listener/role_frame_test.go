@@ -78,7 +78,7 @@ func TestTheRelaysFirstReadOfAFrameMakesNoAllocationForEachKey(t *testing.T) {
 	}{
 		{"a frame that is no role message, which the relay sends", contracts.AgentTopicPrefix + "ses_many_keys", func(t *testing.T, data []byte) {
 			frame, _ := roleframe.Read(data)
-			if taken := relays.takeOverFrame(ctx, "ses_many_keys", bus.SessionMessage{Data: data}, frame, nil); taken.handled {
+			if taken := relays.takeOverFrame(ctx, "ses_many_keys", "stream-1", bus.SessionMessage{Data: data}, frame, nil); taken.handled {
 				t.Fatal("the relay took a frame that is no role message")
 			}
 		}},

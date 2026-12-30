@@ -700,7 +700,7 @@ func requireAbsentPopulation(t *testing.T, in linequery.Input) {
 	socketOpen := func(session string, minute time.Time) bool {
 		return slices.ContainsFunc(sockets, func(s socket) bool {
 			c, ok := closed[s.pair]
-			return s.session == session && !s.opened.After(minute) && (!ok || c.After(minute)) && !runsUntil[s.lifetime].Before(minute)
+			return s.session == session && !s.opened.After(minute) && (!ok || !c.Before(minute)) && !runsUntil[s.lifetime].Before(minute)
 		})
 	}
 	latestRegistration := func(session string, minute time.Time) time.Time {

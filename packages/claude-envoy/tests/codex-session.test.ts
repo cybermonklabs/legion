@@ -7,6 +7,8 @@ import {
   AGENT_STREAM_PROTOCOL,
   agentStreamControlSubject,
   IDEMPOTENCY_KEY_COMMITTED,
+  type TranscriptSources,
+  UNKNOWN_TRANSCRIPT_SOURCES,
 } from "@legion/contracts"
 import {
   type DeliveryReplyArgs,
@@ -29,7 +31,8 @@ import { sessionAdmission } from "../src/channel-connection"
 import type { ChannelConnection, ChannelTopicSubscription } from "../src/channel-topics"
 import { startCodexAgentStream } from "../src/codex/codex-agent-stream"
 import { askSideQuestion, codexProcessEnv, fitArgument, queueMessage } from "../src/codex/codex-cli"
-import type { CodexInboxItem } from "../src/codex/codex-inbox"
+import { CodexRollout } from "../src/codex/codex-history"
+import { type CodexInboxItem, NO_DELIVERIES } from "../src/codex/codex-inbox"
 import { withSharedCodexMutation } from "../src/codex/codex-owner"
 import { processStarted, processStartedLater } from "../src/codex/codex-process-reads"
 import { callingThread } from "../src/codex/codex-server"
@@ -360,10 +363,51 @@ function fakeConnection() {
 }
 
 describe("the Codex live view", () => {
+  test.each(["gpt-x", "gpt-y"])(
+    "tells a viewer who keeps watching where the next thread comes from before its first row, also where it runs %s",
+    async (model) => {
+      const { connection, control, published } = fakeConnection()
+      let transcriptSources: TranscriptSources = { kind: "none" }
+      const stream = startCodexAgentStream({
+        connection,
+        sessionId: "pod",
+        transcriptSources: () => transcriptSources,
+      })
+      const rollout = new CodexRollout(
+        "rollout.jsonl",
+        NO_DELIVERIES,
+        () => {},
+        async () => undefined,
+      )
+      stream.attachRollout(rollout)
+      stream.event({ at: 10, effort: null, kind: "settings", model: "gpt-x" })
+      control("watch")
+      await until("the state of the first thread", () => published.length > 0)
+      stream.event({ at: 11, id: "u1", kind: "user", text: "thread one" })
+
+      const before = published.length
+      transcriptSources = { kind: "sessions", sessions: ["another"] }
+      stream.attachRollout(rollout)
+      stream.event({ at: 20, effort: null, kind: "settings", model })
+      stream.event({ at: 21, id: "u2", kind: "user", text: "thread two" })
+      stream.stop()
+      const frames = published
+        .slice(before)
+        .map(({ payload }) => payload as { kind: string; transcriptSources?: TranscriptSources })
+      expect(frames.map(({ kind }) => kind)).toContain("message")
+      expect(frames[0]?.transcriptSources).toEqual(transcriptSources)
+    },
+  )
+
   test("replays the transcript's conversation, tagged rows and settings once a viewer watches", async () => {
     const { connection, control, published } = fakeConnection()
     let clock = 1_000
-    const stream = startCodexAgentStream({ connection, now: () => clock++, sessionId: "s1" })
+    const stream = startCodexAgentStream({
+      transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
+      connection,
+      now: () => clock++,
+      sessionId: "s1",
+    })
     stream.event({ at: 10, effort: null, kind: "settings", model: "gpt-x" })
     stream.event({
       at: 11,
@@ -414,6 +458,7 @@ describe("the Codex live view", () => {
     expect(messages[2]?.["parts"]).toEqual([
       {
         argsText: '{\n  "cmd": "ls"\n}',
+        title: "ls",
         toolCallId: "c1",
         toolName: "exec_command",
         type: "tool-call",
@@ -435,7 +480,11 @@ describe("the Codex live view", () => {
 
   test("a replay before any watch hands out nothing", async () => {
     const { connection, control, published } = fakeConnection()
-    const stream = startCodexAgentStream({ connection, sessionId: "s2" })
+    const stream = startCodexAgentStream({
+      transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
+      connection,
+      sessionId: "s2",
+    })
     stream.event({ at: 1, id: "u1", kind: "user", text: "hello" })
     control("replay", "_INBOX.2")
     await Bun.sleep(10)
@@ -447,7 +496,11 @@ describe("the Codex live view", () => {
 
   test("ignores an interrupt and still replays the conversation", async () => {
     const nats = new FakeNats()
-    const stream = startCodexAgentStream({ connection: nats, sessionId: "s2" })
+    const stream = startCodexAgentStream({
+      transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
+      connection: nats,
+      sessionId: "s2",
+    })
     const subject = agentStreamControlSubject("s2")
     try {
       stream.event({ at: 1, id: "u1", kind: "user", text: "keep this conversation" })
@@ -486,6 +539,7 @@ describe("the Codex live view", () => {
     const { connection, subscribed } = fakeConnection()
     const admission = sessionAdmission("s1-before-new")
     const stream = startCodexAgentStream({
+      transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
       admitted: admission.admitted,
       connection,
       sessionId: "s2",
@@ -502,6 +556,7 @@ describe("the Codex live view", () => {
     const { connection, subscribed } = fakeConnection()
     const admission = sessionAdmission("s3")
     const stream = startCodexAgentStream({
+      transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
       admitted: admission.admitted,
       connection,
       sessionId: "s3",
@@ -521,6 +576,7 @@ describe("the Codex live view", () => {
     const { connection, subscribed } = fakeConnection()
     const admission = sessionAdmission("s5")
     const stream = startCodexAgentStream({
+      transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
       admitted: admission.admitted,
       connection,
       sessionId: "s5",
@@ -540,6 +596,7 @@ describe("the Codex live view", () => {
     const { connection, subscribed } = fakeConnection()
     const waits = new Map<string, PromiseWithResolvers<void>>()
     const stream = startCodexAgentStream({
+      transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
       admitted: (session) => {
         const wait = Promise.withResolvers<void>()
         waits.set(session, wait)
@@ -563,6 +620,7 @@ describe("the Codex live view", () => {
     const first = fakeConnection()
     const admission = sessionAdmission("s11")
     const stream = startCodexAgentStream({
+      transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
       admitted: admission.admitted,
       connection: first.connection,
       sessionId: "s11",
@@ -583,6 +641,7 @@ describe("the Codex live view", () => {
   test("on a connection swapped in for an admitted id, the control subject is taken at once, and frames go out on it", async () => {
     const first = fakeConnection()
     const stream = startCodexAgentStream({
+      transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
       admitted: sessionAdmission("s13").admitted,
       connection: first.connection,
       sessionId: "s13",
@@ -603,7 +662,12 @@ describe("the Codex live view", () => {
   test("a control subscription that ends on a live connection is taken again a second later, and not after a /new or a stop", async () => {
     useRowGuard(15_000)
     const nats = new FakeNats()
-    const stream = startCodexAgentStream({ connection: nats, sessionId: "s15", warn: () => {} })
+    const stream = startCodexAgentStream({
+      transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
+      connection: nats,
+      sessionId: "s15",
+      warn: () => {},
+    })
     const subject = agentStreamControlSubject("s15")
     const renewed = agentStreamControlSubject("s16")
     const takes = (taken: string): number =>
