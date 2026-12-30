@@ -894,7 +894,7 @@ test("the v2 reader reads the cut notes whenever the read model holds them", () 
  */
 function comparisonModel(
   proofs: { baseline: number; compared: number },
-  options: { callsThrough?: number; varying?: boolean } = {}
+  options: { callsThrough?: number; varying?: boolean; zeroCostAt?: number } = {}
 ) {
   const model = experimentModel();
   withProject(model);
@@ -906,7 +906,7 @@ function comparisonModel(
     const start = day.from + index * hour;
     workHour(model, measured, start, options.varying === true ? hour - index * 60_000 : hour);
     toolHour(model, measured, start);
-    costHour(model, measured, start, 0.5);
+    costHour(model, measured, start, index === options.zeroCostAt ? 0 : 0.5);
   }
   mergesRead(model);
   db.run("UPDATE experiment_merge_reads SET project = 'ACME'");
@@ -980,6 +980,45 @@ test("four equal periods give a spread of 0, and a difference of 0 is still not 
     null,
     "The spread is 0.",
   ]);
+});
+
+test("a zero-cost period makes the spread unknown while both whole proof rates are known", async () => {
+  using model = comparisonModel({ baseline: 20, compared: 20 }, { zeroCostAt: 1 });
+  const served = await compareOver(model, { change_at: changeAt });
+  const costRate = measureOf(served.body, "proofs_per_dollar");
+  expect(served.status).toBe(200);
+  expect([costRate.baseline, costRate.compared, costRate.spread]).toEqual([20 / 1.5, 10, null]);
+  const reason =
+    "The spread is unknown: the period from 2026-12-26T01:00:00Z to 2026-12-26T02:00:00Z has no value (The model cost in the window is 0, and the measure divides by it.).";
+  expect([costRate.verdict, costRate.spread_reason, costRate.reason]).toEqual([
+    "not_verifiable",
+    reason,
+    reason,
+  ]);
+});
+
+test("the native comparison reader carries known nanosecond counts for its window and periods", async () => {
+  using model = comparisonModel({ baseline: 20, compared: 20 });
+  const read = comparisonReader(model as unknown as Parameters<typeof comparisonReader>[0]);
+  for (const [from, to, expectedMs] of [
+    [day.from, day.from + 4 * hour, 14_400_000],
+    [day.from + hour, day.from + 2 * hour, 3_600_000],
+  ] as const) {
+    const item = await read(comparedLabel, from, to);
+    const expectedNs = BigInt(expectedMs) * 1_000_000n;
+    expect([item.total.open_ms, item.total.parts.work, item.roles[0]?.parts.work]).toEqual([
+      expectedMs,
+      expectedMs,
+      expectedMs,
+    ]);
+    expect(item.durationsNs?.open).toBe(expectedNs);
+    expect(item.durationsNs?.parts?.get("work")).toBe(expectedNs);
+    expect(item.durationsNs?.roleWork?.get("prover")).toBe(expectedNs);
+    expect(item.total.parts.model_work).toBeNull();
+    expect(item.durationsNs?.parts?.has("model_work")).toBe(false);
+    expect(item.total.tools[0]?.work_ms).toBeNull();
+    expect(item.durationsNs?.toolWork).toBeUndefined();
+  }
 });
 
 test("the shipped fit for the four-hour before-and-after work share gives its measured rates, and its own reason as the verdict's", async () => {
