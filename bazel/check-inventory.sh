@@ -274,6 +274,7 @@ readonly new_findings
 candidate_matches_head() {
   local extra
   [[ $(git rev-parse --verify HEAD) == "$head" ]] &&
+    git ls-files -v | LC_ALL=C awk '!/^H / { exit 1 }' &&
     git diff --quiet "$head" -- &&
     extra=$(git ls-files --others --exclude=node_modules/ --exclude=/.jj/ --exclude=/.worktrees/) &&
     [[ -z $extra ]]

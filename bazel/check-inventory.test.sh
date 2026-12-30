@@ -208,6 +208,21 @@ check "the candidate with excluded directories passes" "$(is "$status" 0)"
 rm "$root/bazel/node_modules/input" "$root/.jj/input" "$root/.worktrees/input"
 rmdir "$root/bazel/node_modules" "$root/.jj" "$root/.worktrees"
 
+echo "case: an index flag can hide an edit from Git"
+for flag in assume-unchanged skip-worktree; do
+  git -C "$root" update-index "--$flag" bazel/query-input.py
+  printf 'changed\n' >> "$root/bazel/query-input.py"
+  git -C "$root" diff --quiet HEAD --
+  : > "$RULE_LOG.count"
+  status=0
+  output=$(env -u LEGION_TARGET_BAZEL -u LEGION_INVENTORY_BAZEL BAZEL="$work/bazel" LEGION_BASE_SHA="$base" \
+    bash "$root/bazel/check-inventory.sh" 2>&1) || status=$?
+  check "$flag prevents graph reuse" "$(is "$(<"$RULE_LOG.count")" 0)"
+  check "the candidate with $flag can still run its own query" "$(is "$status" 0)"
+  git -C "$root" update-index "--no-$flag" bazel/query-input.py
+  git -C "$root" restore -- bazel/query-input.py
+done
+
 echo "case: a file ignored by Git can change a Bazel glob"
 mkdir -p "$root/bazel/__pycache__"
 for extra in extra.LOCAL.foo_test.go bazel/__pycache__/example.pyc bazel/node_modules .jj .worktrees; do
