@@ -65,7 +65,8 @@ Runs token, airlock and tenfold scenarios against isolated `cmd/cipherd` process
 Postgres. The `production` mode is client-only; `production-proof` proves that command against
 the isolated airlock stack.
 Run it from `packages/envoy` on CI or an authorized build machine or Job, never in a shared issue
-pod: it builds Go, and tenfold mode offers 2,712.5 validations a second for over two minutes.
+pod: it builds Go, and tenfold mode offers 2,712.5 validations a second for over two minutes, or
+about 3,616.7 with `REVOCATION_CHECK_SCALAR_SECONDS=6`.
 In every mode, before it builds the probe, it runs the probe's own unit tests from `packages/envoy`:
 `go test -tags testhooks -count=1 ./scripts/testdata/revocation-probe`, which starts no broker and opens no database.
 A failure ends the run with exit 1 and a line that names each failed test.
@@ -96,6 +97,7 @@ creates anything.
 | `BROKER_TEST_DATABASE_URL` | A dedicated test Postgres server, `postgres://<user>[:<password>]@<host>:<port>/<database>`, whose login may create and drop databases. It is never passed as an argument (`lib/pg-url.sh`). |
 | `REVOCATION_CHECK_SUMMARY` | Where the JSON-lines summary is written: a path that does not exist yet, or an empty file. |
 | `REVOCATION_CHECK_CONTROL` | Optional: the negative control to run instead of the check (below). |
+| `REVOCATION_CHECK_SCALAR_SECONDS` | Optional, tenfold mode alone: the seconds from one single validation of a token to its next, 8 or 6. The default is 8. Six is how often programs ask, since they use an answer for at most six seconds. |
 | `REVOCATION_CHECK_RUN_SECONDS` | Optional: the bound on the probe's run. The defaults are 2400 for tokens, 1500 for airlock, 3600 for tenfold, 900 for production and 1200 for production-proof. |
 | `TMPDIR` | Where the work directory is made. |
 

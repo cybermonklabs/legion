@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -582,7 +583,7 @@ func endRoomLockHolders(t *testing.T, service *Service) {
 
 func closeWaitsForRepair() bool {
 	for _, stack := range goroutinetest.Traces() {
-		if strings.Contains(stack, "sync.(*RWMutex).Lock") &&
+		if strings.Contains(stack, "semaphore.(*Weighted).Acquire") &&
 			(strings.Contains(stack, "(*roomServer).closeWhenFree") || strings.Contains(stack, "(*roomServer).closeInstance")) {
 			return true
 		}
@@ -715,9 +716,6 @@ func settleTheDocumentsAsk(t *testing.T, service *Service, artifactID string, ch
 func TestASettlementLeavesANewQuestionItsAuthorWhereItsRepairsAreRefused(t *testing.T) {
 	t.Parallel()
 	const question, later = "Which region goes first?", "Which region goes last?"
-	asking := func(question string) string {
-		return ":::ask{urgency=\"med\" multiple=\"false\"}\n" + question + "\n:::\n"
-	}
 	bob, alice := model.Actor{Kind: "user", ID: "bob"}, model.Actor{Kind: "user", ID: "alice"}
 	const thisSettlement, overtakenSettlement, malformedQuestion = "", "overtaken", "malformed"
 	for _, test := range []struct {
@@ -752,8 +750,7 @@ func TestASettlementLeavesANewQuestionItsAuthorWhereItsRepairsAreRefused(t *test
 			seedServiceText(t, service, artifactID, "Kept.\n")
 			settleNow(service, artifactID)
 			editAsBrowserPeer(t, service, artifactID, 1, bob, func(tree *pmdoc.Node) *pmdoc.Node {
-				tree = appendUnidentifiedBlocks(t, asking(question))(appendBlocks(t, limitedAsk)(tree))
-				emptyMalformedOption(tree)
+				tree = askBesideMalformedOne(t, question)(tree)
 				asked := tree.Children[len(tree.Children)-1]
 				if test.state != "" {
 					pmdoc.AskOf(asked).SetState(test.state)
@@ -792,9 +789,7 @@ func TestASettlementLeavesANewQuestionItsAuthorWhereItsRepairsAreRefused(t *test
 				if missing := pmdoc.BlockIDRepairCount(tree); missing != 0 {
 					t.Fatalf("%d blocks have no id before the settlement, want none", missing)
 				}
-				recorded := recordedAskAuthors(t, database, artifactID)
-				delete(recorded, "malformed")
-				if len(recorded) != 0 {
+				if recorded := authorsBesideMalformedAsk(t, database, artifactID); len(recorded) != 0 {
 					t.Fatalf("before the settlement the question has the recorded author %+v, want none", recorded)
 				}
 			}
@@ -802,7 +797,7 @@ func TestASettlementLeavesANewQuestionItsAuthorWhereItsRepairsAreRefused(t *test
 			nextOfAlice := func() func(*pmdoc.Node) *pmdoc.Node {
 				edits++
 				if edits == 1 {
-					return appendUnidentifiedBlocks(t, asking(later))
+					return appendUnidentifiedBlocks(t, askingFor(later))
 				}
 				return appendBlocks(t, fmt.Sprintf("Alice's line %d.\n", edits))
 			}
@@ -869,10 +864,8 @@ func TestASettlementLeavesANewQuestionItsAuthorWhereItsRepairsAreRefused(t *test
 					t.Errorf("%q is by %+v, want %s, who typed it", asked, author, want.ID)
 				}
 			}
-			for block, author := range recordedAskAuthors(t, service.store, artifactID) {
-				if block != "malformed" {
-					t.Errorf("the settled question %s still has the recorded author %+v", block, author)
-				}
+			if recorded := authorsBesideMalformedAsk(t, service.store, artifactID); len(recorded) != 0 {
+				t.Errorf("the settled questions still have the recorded authors %+v", recorded)
 			}
 		})
 	}
@@ -900,6 +893,27 @@ func TestASettlementWhoseContextEndsAfterItsCountLeavesTheRoomOpen(t *testing.T)
 	}
 	service.afterSettleItemsCounted = nil
 	requireNextSettlementStamps(t, service, artifactID, "before\n\nadded\n")
+}
+
+func askingFor(question string) string {
+	return ":::ask{urgency=\"med\" multiple=\"false\"}\n" + question + "\n:::\n"
+}
+
+func askBesideMalformedOne(t *testing.T, question string) func(*pmdoc.Node) *pmdoc.Node {
+	t.Helper()
+	malformed, asked := appendBlocks(t, limitedAsk), appendUnidentifiedBlocks(t, askingFor(question))
+	return func(tree *pmdoc.Node) *pmdoc.Node {
+		tree = asked(malformed(tree))
+		emptyMalformedOption(tree)
+		return tree
+	}
+}
+
+func authorsBesideMalformedAsk(t *testing.T, database *store.Store, artifactID string) map[string]model.Actor {
+	t.Helper()
+	recorded := recordedAskAuthors(t, database, artifactID)
+	delete(recorded, "malformed")
+	return recorded
 }
 
 func appendUnidentifiedBlocks(t *testing.T, markdown string) func(*pmdoc.Node) *pmdoc.Node {

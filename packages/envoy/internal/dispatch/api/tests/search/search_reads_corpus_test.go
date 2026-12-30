@@ -35,13 +35,13 @@ import (
 )
 
 // TestSearchReadsOnCorpus prints the shared buffers, hit and read, that each of the two statements
-// that can answer a full search of the present reads on a corpus copy: the fused statement, which
+// that can answer a full search of the present reads on a corpus database: the fused statement, which
 // answers it with its meaning half (it holds an embedding distance, `<=>`), and the keyword
 // statement that runHedgedMeaningSearch starts beside it when the meaning half is slow, read from a
 // keywords_only search, which runs that same statement every time. It is the measurement of check
 // ce-placement-reads of dispatch://INFRA-5540 (root R10 with no reranker set):
 // scripts/search-reads-compare.sh copies this file into a base checkout, runs it from the base and
-// from this one against the same copy, and compares the two builds' numbers. It sets no bound of
+// from this one against the same database, and compares the two builds' numbers. It sets no bound of
 // its own and is env-gated, so CI never runs it.
 //
 // It names no statement builder, so it compiles on a base whose builders differ: it records the
@@ -68,7 +68,7 @@ func TestSearchReadsOnCorpus(t *testing.T) {
 	t.Parallel()
 	databaseURL := os.Getenv("DISPATCH_BENCH_DATABASE_URL")
 	if databaseURL == "" {
-		t.Skip("DISPATCH_BENCH_DATABASE_URL must point at a restored corpus copy")
+		t.Skip("DISPATCH_BENCH_DATABASE_URL must point at a disposable corpus database, seeded or restored")
 	}
 	ctx := context.Background()
 	database, err := store.Open(ctx, databaseURL)

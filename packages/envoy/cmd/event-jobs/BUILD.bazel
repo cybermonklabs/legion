@@ -115,10 +115,8 @@ LEAN_TEST_PARTS = {
     "mergeproofs_cli_imports_uncertain_side_test": ["TestUncertainSideIsNullNotZero"],
     "mergeproofs_cli_lemma_option_test": ["TestLeanReadLemmaOptionOff"],
     "mergeproofs_cli_notation_test": ["TestLeanHiddenPlaceholdersNotation"],
-    "mergeproofs_cli_package_pins_test": [
-        "TestEnvKeyIncludesPackagePins",
-        "TestLakePackagesMaterializedBeforeBuild",
-    ],
+    "mergeproofs_cli_package_materialize_test": ["TestLakePackagesMaterializedBeforeBuild"],
+    "mergeproofs_cli_package_pins_test": ["TestEnvKeyIncludesPackagePins"],
     "mergeproofs_cli_packages_test": [
         "TestLeanCheckoutPreservesPinnedPackage",
         "TestMissingLakePackageIsEnvironmentUnavailable",
@@ -195,27 +193,49 @@ go_test(
 )
 
 # keep
+go_test_part(
+    name = "mergeproofs_cli_changes_test",
+    size = "small",
+    timeout = "short",
+    of = "event-jobs_test",
+    args = [
+        "-test.run",
+        anchored(LEAN_TEST_PARTS["mergeproofs_cli_changes_test"]),
+    ],
+    data = LEAN_FIXTURE_DATA,
+    deadline = 60,
+    shared_inner = True,
+    tags = [
+        "cpu:2",
+        "x86_64",
+    ],
+    target_compatible_with = [
+        "@platforms//cpu:x86_64",
+        "@platforms//os:linux",
+    ],
+    tools = [
+        "git",
+        "lean_machcsl_r24",
+    ],
+)
+
+# keep
 [
     go_test_part(
         name = name,
-        size = "small",
-        timeout = "short",
-        of = "event-jobs_test",
+        of = "mergeproofs_cli_changes_test",
         args = [
             "-test.run",
             anchored(cases),
         ] + (["-test.parallel=2"] if is_reader else []),
-        data = (["leanreader/Reader.lean"] if is_reader else []) + LEAN_FIXTURE_DATA,
-        tags = ["x86_64"] + (["cpu:2"] if is_reader else []),
-        target_compatible_with = [
-            "@platforms//cpu:x86_64",
-            "@platforms//os:linux",
-        ],
+        data = ["leanreader/Reader.lean"] if is_reader else [],
+        shared = True,
         tools = ["lean_machcsl_r24"] +
                 (["lean_machcsl_r26"] if "TestLeanReaderToolchainImport" in cases else []) +
                 (["git"] if not is_reader else []),
     )
     for name, cases in LEAN_TEST_PARTS.items()
+    if name != "mergeproofs_cli_changes_test"
     for is_reader in [name.startswith("leanreader_")]
 ]
 
