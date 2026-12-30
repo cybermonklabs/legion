@@ -180,7 +180,6 @@
   --color-mark-compose-line: var(--color-amber-500);
   --color-mark-insert: var(--color-green-500);
   --color-mark-delete: var(--color-red-500);
-  --color-mark-delete-ink: var(--color-slate-500);
 }
 
 @theme static {
