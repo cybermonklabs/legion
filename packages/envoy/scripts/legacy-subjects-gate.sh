@@ -4,7 +4,7 @@ set -euo pipefail
 usage() {
   [ -z "${1:-}" ] || echo "legacy-subjects-gate.sh: $1" >&2
   echo "usage: legacy-subjects-gate.sh --context <kube-context> --record <file> [--since <earlier record>] [--listener <machine>=<url>]... [--insecure] [--bus-alias <nats-urls>]... [--token-file <path>] [--inbox-prefix <prefix>] [--deployment <owner/repo> --new-form-commit <commit> [--dotfiles <dir>]] [--hub-statefulset <name>] [--hub-server <name>]... [--publisher <identity>=<pin key>]... [--broker <namespace>/<deployment>]" >&2
-  echo "  <kube-context> is the kubectl context of the cluster that runs the listeners and the hub bridge" >&2
+  echo "  <kube-context> is the kubectl context of the cluster that runs the listeners and the hub" >&2
   echo "  <file> is where this reading is written; it must not exist" >&2
   echo "  <earlier record> is the first reading's --record, taken at least 180 s before" >&2
   echo "  <machine>=<url> names a listener outside the cluster: its ENVOY_MACHINE_ID and its https://host[:port]" >&2
