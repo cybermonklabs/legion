@@ -59,6 +59,21 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	o.githubAPI = blockersGitHub(t)
 	o.controllerFirstWake = time.Hour
 	d := startDaemon(t, cfg, o)
+	// launches answers, in launch order, the role of each agent the daemon launched (spawned or resumed) on issue.
+	// The native task path launches its workers under task claims, so a test reads the issue and the role, not a
+	// claim token it builds itself.
+	launches := func(issue string) []claim.Role {
+		var roles []claim.Role
+		for _, call := range rt.Calls() {
+			if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Issue == issue {
+				roles = append(roles, call.Spec.Role)
+			}
+		}
+		return roles
+	}
+	workerLaunches := func(issue string) []claim.Role {
+		return slices.DeleteFunc(launches(issue), func(role claim.Role) bool { return role == claim.RoleArchitect })
+	}
 
 	blocker := createBlockersIssue(t, baseURL, cfg.Project, "The blocker", "", nil)
 	blocked := createBlockersIssue(t, baseURL, cfg.Project, "The blocked root", "", []string{blocker})
@@ -88,6 +103,10 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		t.Fatalf("Legion took all %d slots with %v, so no slot stood free while %s was passed over\nstate %s",
 			state.Admission.Cap, state.Admission.Active, blocked, body)
 	}
+	if got := launches(blocked); len(got) != 0 {
+		t.Fatalf("Legion launched %v on %s while %s, the issue it waits on, is open; want nothing started before the close\nstate %s",
+			got, blocked, blocker, body)
+	}
 
 	awaitDispatchStatus(t, baseURL, blocker, "in_progress")
 	setDispatchStatus(t, baseURL, blocker, "backlog")
@@ -102,6 +121,10 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		t.Fatalf("the state's admission.blocked is %v after %s went to backlog; want %s still waiting on it\nstate %s",
 			state.Admission.Blocked, blocker, blocked, body)
 	}
+	if got := launches(blocked); len(got) != 0 {
+		t.Fatalf("Legion launched %v on %s once %s went to backlog; want nothing started before the close\nstate %s",
+			got, blocked, blocker, body)
+	}
 
 	setDispatchStatus(t, baseURL, blocker, "done")
 	state, body = settled(t, d, "admit the blocked root once its blocker closed", func(s api.State) bool {
@@ -111,6 +134,9 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	if waits, ok := blockedOn(state, blocked); ok {
 		t.Fatalf("%s is admitted and the state still lists it blocked by %v\nstate %s", blocked, waits, body)
 	}
+	testwait.Eventually(t, "the daemon to launch the planner of "+blocked+" once "+blocker+" closed", func() bool {
+		return slices.Contains(launches(blocked), claim.RolePlanner)
+	})
 
 	project, err := claim.ProjectToken(cfg.Project)
 	if err != nil {
@@ -137,8 +163,35 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	})
 	awaitDispatchStatus(t, baseURL, late, "in_progress")
 	awaitDispatchStatus(t, baseURL, free, "in_progress")
+	// The native task path starts the planner at admission (task_reconcile.go's start of the issue's first task), so
+	// the planner of free runs before the link below is made. The link then holds what free has not started.
+	testwait.Eventually(t, "the daemon to launch the planner of "+free+" at its admission", func() bool {
+		return slices.Contains(workerLaunches(free), claim.RolePlanner)
+	})
+	state, body = settled(t, d, "show the slot Dispatch committed to "+free, func(s api.State) bool {
+		return slices.Contains(s.Admission.Active, free) && s.Issues[free].Slot != nil
+	})
+	committed := *state.Issues[free].Slot
+	startedBeforeLink := workerLaunches(free)
 	pending := createUnhandedIssue(t, baseURL, cfg.Project, "Database index rollout")
 	setDispatchStatus(t, baseURL, pending, "in_progress")
+	keepsCommittedSlot := func(when string, s api.State, body string) {
+		t.Helper()
+		slot := s.Issues[free].Slot
+		if !slices.Contains(s.Admission.Active, free) || slot == nil || slot.Index != committed.Index || !slot.AdmittedAt.Equal(committed.AdmittedAt) {
+			t.Fatalf("Legion shows %s in active = %v with slot %+v %s; want it to keep slot %d, admitted at %s, which Dispatch "+
+				"committed to it: a slot reserves capacity for its issue through its waits\nstate %s",
+				free, s.Admission.Active, slot, when, committed.Index, committed.AdmittedAt.Format(time.RFC3339Nano), body)
+		}
+	}
+	startsNothingNew := func(when string, body string) {
+		t.Helper()
+		if got := workerLaunches(free); !slices.Equal(got, startedBeforeLink) {
+			t.Fatalf("Legion launched the workers %v on %s %s; want only %v, the ones it started at admission, before its link "+
+				"to %s: the link holds what %s has not started, and a kept slot needs no second start\nstate %s",
+				got, free, when, startedBeforeLink, pending, free, body)
+		}
+	}
 	var linked struct {
 		BlockedBy []string `json:"blocked_by"`
 		LastSeq   int64    `json:"last_seq"`
@@ -188,35 +241,32 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	}, false); status != http.StatusOK {
 		t.Fatalf("the architect's design-gate registration on %s = %d; body %s", free, status, answer)
 	}
-	state, body = settled(t, d, "record the design gate of "+free+" open and its row given back", func(s api.State) bool {
+	state, body = settled(t, d, "record the design gate of "+free+" open", func(s api.State) bool {
 		gate := s.Issues[free].DesignGate
-		if gate == nil || gate.ApprovedVersion == nil {
-			return false
-		}
-		_, named := blockedOn(s, free)
-		return named && !slices.Contains(s.Admission.Active, free)
+		return gate != nil && gate.ApprovedVersion != nil
 	})
 	t.Logf("the state once the design gate of %s, in its slot and linked to %s after its admission, opened:\n%s", free, pending, body)
 	if got := state.Issues[free].Phase; got != phase.Admitted {
 		t.Fatalf("Legion opened the design gate of %s and left it at %s; want it still at %s, waiting on %s with nothing of its "+
 			"own first phase started\nstate %s", free, got, phase.Admitted, pending, body)
 	}
-	if slices.Contains(state.Admission.Active, free) || !slices.Contains(state.Admission.Waiting, free) {
-		t.Fatalf("Legion keeps %s in active = %v and out of the waiting line %v once its gate opened; an issue waiting on another "+
-			"holds no slot and stands in the line\nstate %s", free, state.Admission.Active, state.Admission.Waiting, body)
-	}
-	if waits, ok := blockedOn(state, free); !ok || !slices.Equal(waits, []string{pending}) {
-		t.Fatalf("the state's admission.blocked is %v once the gate of %s opened; want it named as waiting on %s\nstate %s",
-			state.Admission.Blocked, free, pending, body)
+	keepsCommittedSlot("once its gate opened while it waits on "+pending, state, body)
+	startsNothingNew("once its gate opened", body)
+	if kept := keptBlockers(t, pool, cfg.Project)[free]; !slices.Equal(kept.Keys, []string{pending}) {
+		t.Fatalf("the daemon keeps Dispatch's answer for %s at revision %d as waiting on %v once its gate opened; want %s\nstate %s",
+			free, kept.Revision, kept.Keys, pending, body)
 	}
 
 	setDispatchStatus(t, baseURL, pending, "done")
-	state, body = settled(t, d, "give "+free+" its row back and start its planning once "+pending+" closed", func(s api.State) bool {
-		return slices.Contains(s.Admission.Active, free) && s.Issues[free].Phase == phase.Planning
+	state, body = settled(t, d, "take in Dispatch's answer that "+free+" waits on nothing once "+pending+" closed", func(s api.State) bool {
+		kept := keptBlockers(t, pool, cfg.Project)[free]
+		return kept.Revision > shown.Revision && len(kept.Keys) == 0
 	})
-	t.Logf("the issue %s waited on closed through Dispatch, so it holds a row again and its planning started:\n%s", free, body)
+	t.Logf("the issue %s waited on closed through Dispatch, so %s runs on in the slot it kept:\n%s", pending, free, body)
+	keepsCommittedSlot("once "+pending+" closed", state, body)
+	startsNothingNew("once "+pending+" closed, in the slot it kept and with no second grant", body)
 	if waits, ok := blockedOn(state, free); ok {
-		t.Fatalf("%s holds a row again and the state still lists it blocked by %v\nstate %s", free, waits, body)
+		t.Fatalf("%s holds its slot and the state still lists it blocked by %v\nstate %s", free, waits, body)
 	}
 
 	child := createBlockersIssue(t, baseURL, cfg.Project, "The held child", free, []string{blocked})
