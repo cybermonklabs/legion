@@ -173,6 +173,7 @@ test("a restarted Claude Code host sends the newest list and shows an unended su
       startedAt: Date.parse("2026-12-28T21:24:14.169Z"),
       state: "incomplete",
       title: "Check the summary",
+      toolCallId: "toolu_msg_007_1",
     })
   } finally {
     live.runner.stop()
@@ -275,6 +276,7 @@ test("a Claude Code host that moves back to an earlier session shows a subagent 
       startedAt: Date.parse("2026-12-28T21:24:14.169Z"),
       state: "incomplete",
       title: "Check the summary",
+      toolCallId: "toolu_msg_007_1",
     })
   } finally {
     live.runner.stop()
@@ -610,6 +612,66 @@ test("each Claude Code TaskCreate and TaskUpdate result of a recorded session ca
   }
 })
 
+const AGENT_CHILD = (id: string, title: string, state: string, agent: string) => ({
+  children: [{ agent, id, state, title }],
+  kind: "subagent",
+})
+
+const ENDED_AGENT_CALLS = {
+  toolu_msg_003_0: AGENT_CHILD(
+    "toolu_msg_003_0",
+    "Count the notes",
+    "completed",
+    "general-purpose",
+  ),
+  toolu_msg_010_0: AGENT_CHILD("toolu_msg_010_0", "Use a missing agent", "failed", "no-such-agent"),
+  toolu_msg_011_1: AGENT_CHILD("toolu_msg_011_1", "Long check", "incomplete", "general-purpose"),
+}
+
+function agentResults(frames: readonly AgentStreamFrame[]): Record<string, unknown> {
+  return Object.fromEntries(
+    frames.flatMap((frame) =>
+      frame.kind === "tool-result" && frame.result.toolName === "Agent"
+        ? [[frame.result.toolCallId, frame.result.view ?? "no view"]]
+        : [],
+    ),
+  )
+}
+
+test("each Claude Code subagent of a recorded session names the Agent call that started it, and that call's result names the subagent as it ended", async () => {
+  const configDir = await claudeConfig(claudeRows())
+  const live = running(undefined, SESSION, {
+    now: () => BEFORE_ROWS,
+    transcript: { configDir, sessionId: SESSION },
+  })
+  try {
+    await live.control(SESSION, watchRequest)
+    await until(
+      "the subagent whose end started the last turn",
+      () =>
+        JSON.stringify(
+          shown(workFrames(live.nats, SESSION)).subagents?.map(({ state }) => state),
+        ) === JSON.stringify(["completed"]),
+    )
+    const named = workFrames(live.nats, SESSION).flatMap((frame) =>
+      frame.kind === "subagents" ? frame.subagents : [],
+    )
+    expect(named.map(({ id, toolCallId }) => [id, toolCallId])).toContainEqual([
+      "toolu_msg_007_1",
+      "toolu_msg_007_1",
+    ])
+    expect(named.filter(({ id, toolCallId }) => toolCallId !== id)).toEqual([])
+    await live.control(SESSION, replayRequest, "_INBOX.children")
+    const answer = (await until("the replay", () =>
+      live.answered("_INBOX.children"),
+    )) as AgentStreamReplay
+    expect(agentResults(answer.frames)).toEqual(ENDED_AGENT_CALLS)
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
 const CODEX_SESSION = "codex-work"
 
 function childRollouts(dir: string): ReadonlyMap<string, readonly string[]> {
@@ -682,6 +744,7 @@ test("a Codex session sends the work its rollout records, and both frames again 
             startedAt: 1_798_493_189_132,
             state,
             title: "notes_checker",
+            toolCallId: "spawn_1",
             ...(state === "completed" && { endedAt: 1_798_493_189_484 }),
           },
         ],
@@ -907,6 +970,7 @@ test("a Codex host that stops, or that binds another session, sends each subagen
           startedAt: 1_798_493_189_132,
           state: "incomplete",
           title: "notes_checker",
+          toolCallId: "spawn_1",
         },
       ])
     } finally {

@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  The live agent view draws a subagent start as one plain line: the subagent's title, its
+  kind, and its state as one mark and one word. A press opens its transcript, and the
+  call's result opens from a result control at the end of the line. A call that starts
+  several subagents has a line of its own above theirs, with its result one press away. A
+  subagent that ended keeps its end on its line after it leaves the session's list. A call
+  whose subagents are not known keeps its tool row.
+time: 2026-12-30T10:21:14.000000000Z
+custom:
+  Issue: LINUX-2501

@@ -71,7 +71,7 @@ import { useLiveViews } from "./live-views";
 import { useColumnWidth } from "./reasoning-body";
 import { SessionSettings, SessionSwitchLines } from "./SessionSettings";
 import { SubagentTranscript } from "./SubagentTranscript";
-import { SubagentOpener, useOpenedSubagent } from "./subagent-opener";
+import { LiveSubagents, NO_SUBAGENTS, SubagentOpener, useOpenedSubagent } from "./subagent-opener";
 import {
   HIDDEN_WITH_KEYBOARD,
   KEYBOARD_VIEW_CLASSES,
@@ -712,7 +712,9 @@ export function AgentConversationPage({
               inert={child !== null}
             >
               <PillSheet.Provider value={width === null || paneHasRoom ? null : panes}>
-                {thread}
+                <LiveSubagents.Provider value={subagents?.subagents ?? NO_SUBAGENTS}>
+                  {thread}
+                </LiveSubagents.Provider>
               </PillSheet.Provider>
             </div>
             {child === null ? null : (

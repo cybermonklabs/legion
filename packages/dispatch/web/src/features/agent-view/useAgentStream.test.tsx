@@ -430,6 +430,23 @@ test("another session id unsubscribes the old view, subscribes the new one, and 
   expect(result.current).toMatchObject({ replays: 0, status: "connecting" });
 });
 
+test("another session id starts with none of the subagents the old view remembered", () => {
+  const { rerender, result } = renderStream(PLANNER);
+  const socket = sockets.latest();
+  act(() => socket.open());
+  replay(socket, PLANNER);
+  liveFrame(socket, PLANNER, {
+    kind: "subagents",
+    seq: 3,
+    subagents: [{ id: "Scout", state: "completed", title: "Map the relay", toolCallId: "c1" }],
+    v: 1,
+  });
+  expect(result.current.conversation.rememberedSubagents?.size).toBe(1);
+
+  rerender({ id: REVIEWER });
+  expect(result.current.conversation.rememberedSubagents).toBeUndefined();
+});
+
 test("a session nobody answers reads not-answering until it speaks, under a lost socket and a refusal", async () => {
   const { result } = renderStream(PLANNER);
   const first = sockets.latest();

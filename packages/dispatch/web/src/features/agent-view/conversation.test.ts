@@ -27,6 +27,7 @@ import {
   matchTurnBody,
   mergeHistory,
   mergeReplay,
+  resetStreamedTurns,
   sessionCommands,
   sessionSettingsView,
   type ToolThreadPart,
@@ -1328,6 +1329,156 @@ describe("the session's to-do list and subagents", () => {
     expect(state.subagents?.subagents).toEqual([
       { id: "Tests", state: "running", title: "Write the tests" },
       { id: "Scout", state: "completed", title: "Read the code" },
+    ]);
+  });
+});
+
+describe("the subagents a call's line remembers from the session's list", () => {
+  type Row = readonly [id: string, state: string];
+  const call: AgentStreamFrame = {
+    kind: "message",
+    message: {
+      at: 50,
+      id: "a50",
+      parts: [
+        { argsText: "{}", kind: "subagent", toolCallId: "c1", toolName: "task", type: "tool-call" },
+      ],
+      role: "assistant",
+      streaming: false,
+    },
+    seq: 1,
+    v: 1,
+  };
+  const result = (seq: number, rows: readonly Row[], isError = false) => ({
+    kind: "tool-result",
+    result: {
+      at: 60,
+      isError,
+      output: "",
+      toolCallId: "c1",
+      toolName: "task",
+      view: { children: rows.map(([id, state]) => ({ id, state, title: id })), kind: "subagent" },
+    },
+    seq,
+    v: 1,
+  });
+  const listed = (seq: number, rows: readonly Row[], toolCount = 0) => ({
+    kind: "subagents",
+    seq,
+    subagents: rows.map(([id, state]) => ({ id, state, title: id, toolCallId: "c1", toolCount })),
+    v: 1,
+  });
+  const shown = (state: AgentConversation) =>
+    toThreadMessages(state)
+      .flatMap(({ content }) => (typeof content === "string" ? [] : content))
+      .flatMap((part) => {
+        const view = part.type === "tool-call" ? (part as ToolThreadPart).tool?.result : undefined;
+        return view?.kind === "subagent" ? view.children.map((child) => child.state) : [];
+      });
+
+  test("keeps the 1,024 children whose line changed last", () => {
+    const lists = Array.from({ length: 17 }, (_, list) =>
+      listed(
+        3 + list,
+        Array.from({ length: 64 }, (_, index): Row => [`c-${list * 64 + index}`, "completed"])
+      )
+    );
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      call,
+      result(2, [
+        ["c-0", "running"],
+        ["c-64", "running"],
+      ]),
+      ...lists,
+      listed(20, []),
+    ]);
+    expect(state.rememberedSubagents?.size).toBe(1_024);
+    expect(shown(state)).toEqual(["running", "completed"]);
+  });
+
+  test("stays the same while only a child's live figures change", () => {
+    const before = applyFrames(EMPTY_CONVERSATION, [listed(3, [["Scout", "running"]])]);
+    const after = applyFrames(before, [listed(4, [["Scout", "running"]], 3)]);
+    expect(before.rememberedSubagents?.size).toBe(1);
+    expect(after.subagents).not.toBe(before.subagents);
+    expect(after.rememberedSubagents).toBe(before.rememberedSubagents);
+  });
+
+  test("a line drawn before its child ended says the end, and the other rows stay the same objects", () => {
+    const other = {
+      kind: "message",
+      message: {
+        at: 40,
+        id: "a40",
+        parts: [{ argsText: "{}", toolCallId: "c0", toolName: "read", type: "tool-call" }],
+        role: "assistant",
+        streaming: false,
+      },
+      seq: 1,
+      v: 1,
+    };
+    const running = applyFrames(EMPTY_CONVERSATION, [
+      other,
+      call,
+      result(2, [["Scout", "running"]]),
+      listed(3, [["Scout", "running"]]),
+    ]);
+    const drawn = toThreadMessages(running);
+    const counted = applyFrames(running, [listed(4, [["Scout", "running"]], 3)]);
+    expect(toThreadMessages(counted)[1]).toBe(drawn[1]);
+    const ended = applyFrames(counted, [listed(5, [["Scout", "completed"]]), listed(6, [])]);
+    expect(shown(ended)).toEqual(["completed"]);
+    expect(toThreadMessages(ended)[0]).toBe(drawn[0]);
+  });
+
+  test("forgets what the list said before a replaced or cleared conversation", () => {
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      call,
+      result(2, [["Scout", "running"]]),
+      listed(3, [["Scout", "completed"]]),
+      listed(5, [["Tests", "failed"]]),
+    ]);
+    expect(state.rememberedSubagents?.size).toBe(2);
+    expect(resetStreamedTurns(state, 4).rememberedSubagents?.size).toBe(1);
+    expect(resetStreamedTurns(state, 5).rememberedSubagents).toBeUndefined();
+    const cleared = applyFrames(state, [{ kind: "conversation-cleared", seq: 6, v: 1 }]);
+    expect(cleared.rememberedSubagents).toBeUndefined();
+  });
+
+  test("an end the list shows again after a newer result counts as seen when its child leaves", () => {
+    const before = applyFrames(EMPTY_CONVERSATION, [
+      call,
+      result(2, [["Scout", "running"]]),
+      listed(3, [["Scout", "completed"]]),
+      listed(4, []),
+    ]);
+    const reconnected = mergeReplay(before, [result(5, [["Scout", "running"]])]);
+    expect(shown(reconnected)).toEqual(["running"]);
+    const state = applyFrames(reconnected, [listed(6, [["Scout", "completed"]]), listed(7, [])]);
+    expect(shown(state)).toEqual(["completed"]);
+  });
+
+  test("a replaced conversation keeps an end its current list still shows", () => {
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      { ...call, seq: 6 },
+      result(7, [["Scout", "running"]]),
+      listed(3, [["Scout", "completed"]]),
+      listed(8, [["Scout", "completed"]]),
+    ]);
+    const reset = applyFrames(resetStreamedTurns(state, 5), [listed(9, [])]);
+    expect(shown(reset)).toEqual(["completed"]);
+  });
+
+  test("a failed result an earlier page puts in place of a live one is read as the page's", () => {
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      call,
+      result(2, [["Scout", "running"]]),
+      listed(3, [["Scout", "completed"]]),
+      listed(4, []),
+    ]);
+    expect(shown(state)).toEqual(["completed"]);
+    expect(shown(mergeHistory(state, [result(1, [["Scout", "failed"]], true)]))).toEqual([
+      "failed",
     ]);
   });
 });
