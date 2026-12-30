@@ -359,7 +359,7 @@ func (a meaningItemArm) passStatement(filters meaningFilters) meaningItemStateme
 	gate := "(select current from " + name + "_gate)"
 	itemKind := SearchIndexedKinds[k.search]
 
-	written := func(lead bool) string {
+	written := func() string {
 		var tests []string
 		if filters&meaningFilterSince != 0 {
 			tests = append(tests, "s.written_at >= q.updated_since")
@@ -369,10 +369,7 @@ func (a meaningItemArm) passStatement(filters meaningFilters) meaningItemStateme
 		}
 		out := ""
 		for _, test := range tests {
-			if !lead {
-				test = meaningVectorTestNeutral(test)
-			}
-			out += "\n     and " + test
+			out += "\n     and " + meaningVectorTestNeutral(test)
 		}
 		return out
 	}
@@ -394,13 +391,13 @@ func (a meaningItemArm) passStatement(filters meaningFilters) meaningItemStateme
 	counted := "select count(*) as n from " + name + "_items"
 	if filters&meaningFilterStatus != 0 {
 		body += name + `_issues as materialized (
-  select i.project_key, i.key
+  select i.*
     from unnest(` + projects + `) as p(project_key)
     cross join lateral (
-      select i.project_key, i.key
+      select i.project_key, i.key, ` + meaningListedIssueFromHeap + `
         from issues i, q
        where ` + gate + ` and i.project_key = p.project_key and i.project_key = any(` + projects + `) and i.status = q.status_filter
-      offset 0
+       limit ` + rows + ` + 1
     ) i
    limit ` + rows + ` + 1
 ),
@@ -410,7 +407,7 @@ func (a meaningItemArm) passStatement(filters meaningFilters) meaningItemStateme
     cross join lateral (
       select s.project_key, s.id
         from search_items s` + k.itemLive + `, q
-       where s.project_key = i.project_key and s.kind = '` + itemKind + `' and s.issue_key = i.key` + author(false) + written(false) + `
+       where s.project_key = i.project_key and s.kind = '` + itemKind + `' and s.issue_key = i.key` + author(false) + written() + `
       offset 0
     ) s
    limit ` + rows + ` + 1 - (select count(*) from ` + name + `_issues)
@@ -418,9 +415,9 @@ func (a meaningItemArm) passStatement(filters meaningFilters) meaningItemStateme
 `
 		counted = "select (select count(*) from " + name + "_issues) + (select count(*) from " + name + "_items) as n"
 	} else {
-		order := ""
+		tests := "s.project_key = p.project_key and s.project_key = any(" + projects + ") and s.kind = '" + itemKind + "'" + author(true) + written()
 		if filters&meaningFilterAuthor == 0 {
-			order = "\n       order by s.written_at"
+			tests = meaningItemsWritten(filters, "p.project_key", "'"+itemKind+"'") + "\n       order by " + meaningItemsWrittenOrder
 		}
 		body += name + `_items as materialized (
   select s.project_key, s.id
@@ -428,8 +425,8 @@ func (a meaningItemArm) passStatement(filters meaningFilters) meaningItemStateme
     cross join lateral (
       select s.project_key, s.id
         from search_items s` + k.itemLive + `, q
-       where ` + gate + ` and s.project_key = p.project_key and s.project_key = any(` + projects + `) and s.kind = '` + itemKind + `'` + author(true) + written(filters&meaningFilterAuthor == 0) + order + `
-      offset 0
+       where ` + gate + ` and ` + tests + `
+       limit ` + rows + ` + 1
     ) s
    limit ` + rows + ` + 1
 ),

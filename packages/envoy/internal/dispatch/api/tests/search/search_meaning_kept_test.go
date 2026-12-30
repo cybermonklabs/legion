@@ -596,30 +596,39 @@ func (w *keptWorld) sent(t *testing.T, served *api.ServerForTest, tracer *forced
 	return tracer.read(t, "/* meaning kept ")
 }
 
+func (r sentRead) with(values map[string]string, since, from, to time.Time) sentRead {
+	arguments := slices.Clone(r.Args)
+	for at, argument := range arguments {
+		switch value := argument.(type) {
+		case string:
+			arguments[at] = cmp.Or(values[value], value)
+		case *time.Time:
+			if value != nil && value.Equal(since) {
+				arguments[at] = &from
+			} else if value != nil {
+				arguments[at] = &to
+			}
+		}
+	}
+	return sentRead{Statement: explaintest.Statement{SQL: r.SQL, Args: arguments}, settings: r.settings}
+}
+
 type itemsRead struct {
-	name        string
-	control     bool
-	byAuthor    bool
-	sent        sentRead
-	rows, pages float64
+	name     string
+	control  bool
+	byAuthor bool
+	most     int
+	sent     sentRead
+	cost     itemsCost
+}
+
+type itemsCost struct {
+	rows, pages, lookups float64
 }
 
 func itemsReads(name string, few sentRead, since time.Time) []*itemsRead {
 	with := func(author, status string, from, to time.Time) sentRead {
-		sent := sentRead{Statement: explaintest.Statement{SQL: few.SQL, Args: slices.Clone(few.Args)}, settings: few.settings}
-		for at, argument := range sent.Args {
-			switch value := argument.(type) {
-			case string:
-				sent.Args[at] = cmp.Or(map[string]string{keptAuthor: author, keptStatus: status}[value], value)
-			case *time.Time:
-				if value != nil && value.Equal(since) {
-					sent.Args[at] = &from
-				} else if value != nil {
-					sent.Args[at] = &to
-				}
-			}
-		}
-		return sent
+		return few.with(map[string]string{keptAuthor: author, keptStatus: status}, since, from, to)
 	}
 	reads := []*itemsRead{{name: name, sent: few}, {name: name + ", most items", sent: with("alice", "triage", keptMadeAt, keptNewestEnd)}}
 	if !since.IsZero() {
@@ -628,25 +637,40 @@ func itemsReads(name string, few sentRead, since time.Time) []*itemsRead {
 	return reads
 }
 
-func (r *itemsRead) measure(t *testing.T, database *store.Store) (rows, pages float64, plan json.RawMessage) {
+func (r *itemsRead) measure(t *testing.T, database *store.Store) (itemsCost, json.RawMessage) {
 	t.Helper()
-	plan = r.sent.plan(t, database)
-	for _, scan := range explaintest.ScanReads(t, plan) {
-		rows += scan.RowsRead
-	}
+	plan := r.sent.plan(t, database)
 	top := explaintest.Nodes(t, plan)[0]
-	return rows, top.SharedHitBlocks + top.SharedReadBlocks, plan
+	cost := itemsCost{pages: top.SharedHitBlocks + top.SharedReadBlocks}
+	for _, scan := range explaintest.ScanReads(t, plan) {
+		cost.rows += scan.RowsRead
+		if slices.Contains(itemsRelations, scan.Relation) {
+			cost.lookups += scan.Node.Loops
+		}
+	}
+	return cost, plan
 }
 
-func (r *itemsRead) requireByIndexes(t *testing.T, plan json.RawMessage) {
+var itemsRelations = []string{"issues", "search_items"}
+
+func (r *itemsRead) requireOwnItems(t *testing.T, plan json.RawMessage) {
 	t.Helper()
 	if r.control {
 		return
 	}
-	for _, relation := range []string{"issues", "search_items"} {
+	for _, relation := range itemsRelations {
 		if scans := explaintest.ScansWithoutIndexCondOf(t, plan, relation); len(scans) > 0 {
 			t.Errorf("%s reads %s by %v, which starts from no project and no key\n%s", r.name, relation, scans, explaintest.Outline(t, plan))
 		}
+	}
+	items := 0.0
+	for _, scan := range explaintest.ScanReads(t, plan) {
+		if scan.Relation == "search_items" {
+			items += scan.RowsRead
+		}
+	}
+	if r.most > 0 && items > float64(r.most) {
+		t.Errorf("%s reads %.0f items, want at most the %d after which it stops\n%s", r.name, items, r.most, explaintest.Outline(t, plan))
 	}
 	if r.byAuthor && !slices.ContainsFunc(explaintest.IndexScans(t, plan), func(scan explaintest.IndexScan) bool {
 		return scan.Index == "search_items_project_kind_author" && strings.Contains(scan.Cond, store.FilteredPassAuthorIDSQL)
@@ -669,6 +693,21 @@ func addItems(t *testing.T, database *store.Store, kinds []string, project strin
 		select k.kind, case k.kind when 'issue' then m.key else md5(k.kind || m.key)::uuid::text end, m.project_key, m.key, m.created_by, m.updated_at, k.kind, m.key, 'listed', ''
 		  from made m cross join unnest($8::text[]) as k(kind) order by k.kind, m.updated_at`,
 		project, first, count, rank, author, status, written, kinds)
+	if slices.Contains(kinds, "document") {
+		apitest.SeedExec(t, database, "the documents of those items", `
+			insert into artifacts select r.* from search_items s cross join (select * from artifacts where kind = 'doc' limit 1) a
+			  cross join lateral jsonb_populate_record(a::artifacts, jsonb_build_object('id', s.id, 'slug', s.id, 'ref_key', null,
+				'project_key', s.project_key, 'issue_key', s.issue_key, 'is_primary', false, 'role', null, 'created_by', s.author)) r
+			 where s.kind = 'document' and s.text = 'listed'
+			on conflict (id) do nothing`)
+	}
+	if slices.Contains(kinds, "comment") {
+		apitest.SeedExec(t, database, "the comments of those items", `
+			insert into comments select r.* from search_items s cross join (select * from comments where deleted_at is null and artifact_id is null limit 1) c
+			  cross join lateral jsonb_populate_record(c::comments, jsonb_build_object('id', s.id, 'issue_key', s.issue_key, 'author', s.author, 'created_at', s.written_at, 'edited_at', null)) r
+			 where s.kind = 'comment' and s.text = 'listed'
+			on conflict (id) do nothing`)
+	}
 }
 
 // A filter that keeps more items than the bound costs its search the list of them and no vector: the
@@ -707,12 +746,13 @@ func requireNoItemOfAnotherProjectVisited(t *testing.T, database *store.Store, k
 		for i in select indexname from pg_indexes where tablename = 'search_items' and indexdef ~ 'USING (bm25|gin)' loop execute format('drop index public.%I', i.indexname); end loop;
 		for i in select indexname from pg_indexes where tablename in ('issues', 'search_items') and indexdef ~ 'USING btree \(project_key' and indexdef !~ 'WHERE' loop
 			execute format('alter index public.%I set (fillfactor = 10)', i.indexname); end loop; end $$`)
-	apitest.SeedExec(t, database, "write issues without their triggers", `alter table issues disable trigger user`)
-	apitest.SeedExec(t, database, "write items without their triggers", `alter table search_items disable trigger user`)
+	for _, table := range []string{"issues", "search_items", "artifacts", "comments"} {
+		apitest.SeedExec(t, database, "write "+table+" without its triggers", `alter table `+table+` disable trigger user`)
+	}
 	addItems(t, database, kinds, home, 100_000, own, "z", "alice", "triage", keptMadeAt)
 	apitest.SeedExec(t, database, "build the indexes of issues with that room", `reindex table issues`)
 	apitest.SeedExec(t, database, "build the indexes of items with that room", `reindex table search_items`)
-	if _, err := database.Pool.Exec(t.Context(), `vacuum (analyze) issues, issue_list_times, search_items`); err != nil {
+	if _, err := database.Pool.Exec(t.Context(), `vacuum (analyze) issues, issue_list_times, search_items, artifacts, comments`); err != nil {
 		t.Fatalf("vacuum the listed tables: %v", err)
 	}
 	var current bool
@@ -721,8 +761,8 @@ func requireNoItemOfAnotherProjectVisited(t *testing.T, database *store.Store, k
 	}
 	for _, read := range reads {
 		var plan json.RawMessage
-		read.rows, read.pages, plan = read.measure(t, database)
-		read.requireByIndexes(t, plan)
+		read.cost, plan = read.measure(t, database)
+		read.requireOwnItems(t, plan)
 	}
 	addItems(t, database, kinds, home, 200_000, own/100, "z", keptAuthor, keptStatus, keptNewest)
 	addItems(t, database, kinds, other, 100_000, hidden/3, "0", keptAuthor, keptStatus, keptRecent)
@@ -730,29 +770,31 @@ func requireNoItemOfAnotherProjectVisited(t *testing.T, database *store.Store, k
 	addItems(t, database, kinds, other, 300_000, hidden/3, "0", "alice", "triage", keptMadeAt)
 	for _, state := range []string{"before an analyze", "after an analyze"} {
 		for _, read := range reads {
-			rows, pages, plan := read.measure(t, database)
-			t.Logf("%s, %s: %.0f to %.0f rows, %.0f to %.0f pages", read.name, state, read.rows, rows, read.pages, pages)
-			read.requireByIndexes(t, plan)
-			if grew := rows > read.rows+mostRows || pages > read.pages+mostPages; grew != read.control {
+			cost, plan := read.measure(t, database)
+			t.Logf("%s, %s: %.0f to %.0f rows, %.0f to %.0f pages in %.0f look-ups", read.name, state, read.cost.rows, cost.rows, read.cost.pages, cost.pages, cost.lookups)
+			read.requireOwnItems(t, plan)
+			if grew := cost.rows > read.cost.rows+mostRows || cost.pages > read.cost.pages+cost.lookups+mostPages; grew != read.control {
 				t.Errorf("%s: %s, with %d items more in %s, the read visits %.0f rows in %.0f pages, and %.0f in %.0f without them, want it to grow: %t\n%s",
-					read.name, state, hidden, other, rows, pages, read.rows, read.pages, read.control, explaintest.Outline(t, plan))
+					read.name, state, hidden, other, cost.rows, cost.pages, read.cost.rows, read.cost.pages, read.control, explaintest.Outline(t, plan))
 			}
 		}
-		apitest.SeedExec(t, database, "analyze", `analyze issues, issue_list_times, search_items`)
+		apitest.SeedExec(t, database, "analyze", `analyze issues, issue_list_times, search_items, artifacts, comments`)
 	}
 }
 
 // The read of a filter's items visits none of the items that a project outside the search holds, so
 // neither its time nor the step it leaves in the search's record grows with them. The reads that
-// searches of one project send, for filters that keep few of its items, most of them, or those newer
-// than the planner knows of, are planned while the project holds nearly every item, after another
-// project took many that pass each filter, and after an analyze told the planner of those. A plan
-// that changes may visit each of the project's own items and issues in the table and by an index,
-// which is far less than the other project holds. The indexes that start with the project are left
-// with much room, so that no plan takes one because it is the smallest. Each read reaches an item or
-// an issue by a condition of an index, since a scan without one visits every project's, and an
-// author's few items by the author. The control is a read whose test of the project no index can
-// serve: it visits the other project's items.
+// searches of one project send, for filters that keep few of its items, most of them, or those
+// newer than the planner knows of, are planned while the project holds nearly every item, after
+// another project took many that pass each filter, and after an analyze told the planner of those.
+// A plan that changes may visit each of the project's own items and issues in the table and by an
+// index, which is far less than the other project holds. The indexes that start with the project
+// are left with much room, so that no plan takes one because it is the smallest. An index can
+// become one level taller, so each look-up may visit one page more. Each read reaches an item or an
+// issue by a condition of an index, since a scan without one visits every project's, an author's
+// few items by the author, and by dates alone no more items than those after which it stops. The
+// control is a read whose test of the project no index can serve: it visits the other project's
+// items.
 func TestTheReadOfAFiltersItemsVisitsNoItemOfAnotherProject(t *testing.T) {
 	t.Parallel()
 	w := newKeptWorld(t)
@@ -762,6 +804,11 @@ func TestTheReadOfAFiltersItemsVisitsNoItemOfAnotherProject(t *testing.T) {
 		for _, filter := range keptFilters {
 			of := itemsReads(kind+", "+filter.name, w.sent(t, served, tracer, kind, filter), filter.since)
 			of[0].byAuthor = filter.author && !filter.status && filter.since.IsZero()
+			if kind != "issue" && !filter.author && !filter.status {
+				for _, read := range of {
+					read.most = w.mostVectors(t, kind, keptHome) + 1
+				}
+			}
 			reads = append(reads, of...)
 		}
 	}
