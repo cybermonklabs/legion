@@ -37,12 +37,13 @@ export function ConfirmDialog({
         placement="top"
         width="lg"
       >
+        {/* biome-ignore lint/plugin: the titles of the app's dialogs are 16 px, a step the scale does not have */}
         <h2 className={`text-base font-semibold ${textPrimaryOnSurface}`}>{title}</h2>
         <p className={`text-sm ${textSecondaryOnSurface}`}>{body}</p>
         {changes === undefined ? null : (
           <ul
             aria-label="Changes"
-            className={`list-disc space-y-1 pl-5 text-sm ${textPrimaryOnSurface}`}
+            className={`list-disc space-y-1 pl-6 text-sm ${textPrimaryOnSurface}`}
           >
             {changes.map((change) => (
               <li key={change}>{change}</li>
