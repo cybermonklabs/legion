@@ -48,6 +48,11 @@ func openedByADigest(root string, owed record.KeptApproval) record.DesignGate {
 
 func newBothApprovals(t *testing.T, criteria record.DesignGate) *bothApprovals {
 	t.Helper()
+	return newKeptApprovals(t, criteria, criteriaApproval, specApproval)
+}
+
+func newKeptApprovals(t *testing.T, criteria record.DesignGate, kept ...record.KeptApproval) *bothApprovals {
+	t.Helper()
 	c := &bothApprovals{publishedCatchUp: &publishedCatchUp{storedNoticeRig: newStoredNoticeRig(t)}}
 	c.root(phase.Implementing, "in_progress")
 	c.gates(bothSteps...)
@@ -58,7 +63,7 @@ func newBothApprovals(t *testing.T, criteria record.DesignGate) *bothApprovals {
 				return err
 			}
 		}
-		for _, owed := range []record.KeptApproval{criteriaApproval, specApproval} {
+		for _, owed := range kept {
 			if err := c.runner.records.KeepReadmittedApproval(ctx, tx, "INFRA-12", owed); err != nil {
 				return err
 			}
@@ -165,6 +170,17 @@ func TestBothKeptApprovalsReachTheArchitectOnce(t *testing.T) {
 			c.names(specApproval)
 			c.drained(record.DesignStepCriteria, record.DesignStepSpec)
 		}},
+		{"one catch-up after the other, and neither approval names a document", func(t *testing.T) {
+			criteria, spec := criteriaApproval, specApproval
+			criteria.Artifact, spec.Artifact = "", ""
+			c := newKeptApprovals(t, approvedOlder("INFRA-12", criteriaApproval), criteria, spec)
+			c.names(criteria)
+			c.reads()
+			c.owesSteps(record.DesignStepSpec)
+			c.names(spec)
+			c.drained(record.DesignStepCriteria, record.DesignStepSpec)
+		}},
+		{"a start, then a catch-up, and neither approval names a document", aStartAndACatchUpWithNoDocumentTellBoth},
 		{"the daemon stops between the told mark and the settlement", func(t *testing.T) {
 			c := newBothApprovals(t, approvedOlder("INFRA-12", criteriaApproval))
 			c.names(criteriaApproval)

@@ -62,10 +62,12 @@ func (r *keptRig) wantApprovals(when string, want ...approvalCustody) {
 
 func aTaskHoldsAndTellsTheApprovalOfItsOwnStep(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct{ name, kept, step, artifact, other string }{
-		{"the criteria", `{"step":"criteria","artifact":"artifact-criteria","approved":2,"latest":3}`, "criteria", "artifact-criteria", "spec"},
-		{"the spec", `{"step":"spec","artifact":"artifact-spec","approved":2,"latest":3}`, "spec", "artifact-spec", "criteria"},
-		{"the spec, both written by a release before the steps and documents", `{"approved":2,"latest":3}`, "spec", "", "criteria"},
+	for _, tc := range []struct{ name, kept, step, artifact, other, otherArtifact string }{
+		{"the criteria", `{"step":"criteria","artifact":"artifact-criteria","approved":2,"latest":3}`, "criteria", "artifact-criteria", "spec", "artifact-spec"},
+		{"the spec", `{"step":"spec","artifact":"artifact-spec","approved":2,"latest":3}`, "spec", "artifact-spec", "criteria", "artifact-criteria"},
+		{"the spec, both written by a release before the steps and documents", `{"approved":2,"latest":3}`, "spec", "", "criteria", "artifact-criteria"},
+		{"the criteria, and neither approval names a document", `{"step":"criteria","approved":2,"latest":3}`, "criteria", "", "spec", ""},
+		{"the spec, and neither approval names a document", `{"step":"spec","approved":2,"latest":3}`, "spec", "", "criteria", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -73,7 +75,7 @@ func aTaskHoldsAndTellsTheApprovalOfItsOwnStep(t *testing.T) {
 			r.issue(bothStepsTree, bothStepsTree)
 			start, catchUp := r.startRow(bothStepsTree), r.startRow(bothStepsTree)
 			r.approval(tc.step, tc.artifact, start)
-			r.approval(tc.other, "artifact-"+tc.other, catchUp)
+			r.approval(tc.other, tc.otherArtifact, catchUp)
 			architect := r.architect(bothStepsTree, start, catchUp)
 			d := r.approvalTask("outbox:1", tc.kept)
 			if _, err := r.store.PutClaimAndDelivery(r.ctx, architect, d); err != nil {
@@ -149,8 +151,8 @@ func aTaskLeavesTheApprovalOfADocumentItDoesNotName(t *testing.T) {
 func anApprovalOfOneStepLeavesTheOtherSteps(t *testing.T) {
 	t.Parallel()
 	criteria := record.KeptApproval{Step: record.DesignStepCriteria, Artifact: "artifact-criteria", Approved: 2, Latest: 3}
-	replaced, newer := criteria, criteria
-	replaced.Artifact = "artifact-replaced"
+	replaced, newer, undocumented := criteria, criteria, criteria
+	replaced.Artifact, undocumented.Artifact = "artifact-replaced", ""
 	newer.Approved, newer.Latest = 3, 4
 	const token, delivery = "legion-legion-legion-340-architect", "outbox:1"
 	for _, tc := range []struct {
@@ -173,6 +175,22 @@ func anApprovalOfOneStepLeavesTheOtherSteps(t *testing.T) {
 			return err
 		}, func(r *keptRig, row int64) { r.exec(`update readmitted_approvals set claimed_by = $1`, row) },
 			func(row int64) []approvalCustody { return []approvalCustody{{Step: "spec", ClaimedBy: row}} }},
+		{"a message claims it, and neither names a document", func(r *keptRig, tx pgx.Tx, records record.Store, row int64) error {
+			return records.ClaimKeptDecisions(r.ctx, tx, bothStepsTree, record.KeptDecisions{KeptApproval: undocumented}, row)
+		}, func(r *keptRig, _ int64) { r.exec(`update readmitted_approvals set artifact = ''`) }, func(row int64) []approvalCustody {
+			return []approvalCustody{{Step: "criteria", ClaimedBy: row}, {Step: "spec"}}
+		}},
+		{"a told message forgets it, and neither names a document", func(r *keptRig, tx pgx.Tx, records record.Store, row int64) error {
+			_, err := records.ForgetKeptDecisions(r.ctx, tx, bothStepsTree, record.KeptDecisions{KeptApproval: undocumented}, row)
+			return err
+		}, func(r *keptRig, _ int64) { r.exec(`update readmitted_approvals set artifact = ''`) },
+			func(int64) []approvalCustody { return []approvalCustody{{Step: "spec"}} }},
+		{"a told message of an earlier run forgets what it claims, and neither names a document", func(r *keptRig, tx pgx.Tx, records record.Store, row int64) error {
+			_, err := records.ForgetClaimedApproval(r.ctx, tx, bothStepsTree, undocumented, row)
+			return err
+		}, func(r *keptRig, row int64) {
+			r.exec(`update readmitted_approvals set artifact = '', claimed_by = $1`, row)
+		}, func(row int64) []approvalCustody { return []approvalCustody{{Step: "spec", ClaimedBy: row}} }},
 		{"a told message of another document of the step leaves it", func(r *keptRig, tx pgx.Tx, records record.Store, row int64) error {
 			_, err := records.ForgetKeptDecisions(r.ctx, tx, bothStepsTree, record.KeptDecisions{KeptApproval: replaced}, row)
 			return err

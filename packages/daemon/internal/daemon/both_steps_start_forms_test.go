@@ -91,15 +91,28 @@ func aTaskLaunchThatTookAStartOverTellsNothingKept(t *testing.T) {
 	r.hearsOnce(keptAsk, toldCriteria, toldSpec)
 }
 
+func aStartAndACatchUpWithNoDocumentTellBoth(t *testing.T) {
+	r := newOwingStart(t)
+	r.write("take the document off both approvals", func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `update readmitted_approvals set artifact = '' where issue = $1`, r.key)
+		return err
+	})
+	r.turnOfTheStartBegins()
+	r.hears(supervise.StreamTurnEnd{Claim: r.token})
+	r.hearsOnce(toldCriteria, toldSpec)
+}
+
 func aStartThatAnEarlierReleaseGaveToALaunch(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		began bool
-		owed  []string
-		tells []string
+		name      string
+		began     bool
+		takenBack bool
+		owed      []string
+		tells     []string
 	}{
-		{"it waits", false, []string{"criteria 7/8", "spec 7/8"}, []string{keptAsk, toldCriteria, toldSpec}},
-		{"its turn began, and the daemon takes it back", true, []string{"spec 7/8"}, []string{keptAsk, toldSpec}},
+		{"it waits", false, false, []string{"criteria 7/8", "spec 7/8"}, []string{keptAsk, toldCriteria, toldSpec}},
+		{"its turn began, and the daemon takes it back", true, true, []string{"spec 7/8"}, []string{keptAsk, toldSpec}},
+		{"its turn began, and the daemon writes it again", true, false, []string{"spec 7/8"}, []string{toldSpec}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -118,7 +131,9 @@ func aStartThatAnEarlierReleaseGaveToALaunch(t *testing.T) {
 				}
 			}
 			writes("write the launch as the release before writes it", keptClaimStore{Store: r.trees})
-			task.ConfirmedAt = time.Time{}
+			if tc.takenBack {
+				task.ConfirmedAt = time.Time{}
+			}
 			writes("write it as this release writes it", r.sup.deps.Store)
 			r.wantOwed("once this release wrote the launch", tc.owed...)
 			r.sendsTheCatchUps()
