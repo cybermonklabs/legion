@@ -93,7 +93,7 @@ func TestASessionsCommittedParkOfAnAdmittedRootEndsItsOpenChildsWorkerProcess(t 
 	t.Parallel()
 	began := time.Now()
 	parked := []string{"compatibility", "proven", "reverse", "person"}
-	p := newAdmittedParkRigWith(t, admittedParkOptions{grandchildren: parked, outsiders: parked},
+	p := newAdmittedParkRigWith(t, admittedParkOptions{grandchildren: parked},
 		"compatibility", "proven", "reverse", "person", "title", "protected", "withheld")
 	compatibility, proven, reverse, person, title, protected, withheld := p.trees[0], p.trees[1], p.trees[2], p.trees[3], p.trees[4], p.trees[5], p.trees[6]
 	sessionActor := map[string]string{"kind": "session", "id": admittedParkSession}
