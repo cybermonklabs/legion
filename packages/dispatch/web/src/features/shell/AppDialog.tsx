@@ -6,11 +6,12 @@ import { PanelShown } from "./KeptPanel";
 import { WaitingDialog } from "./WaitingDialog";
 
 export function AppDialog(props: AppDialogProps): ReactNode {
+  const { open = true } = props;
   const shown = useContext(PanelShown);
   const parts = usePanelParts();
   const [waiting, setWaiting] = useState(parts === undefined);
   if (parts !== undefined && !waiting) return <parts.AppDialogBody {...props} />;
-  if (!shown) return null;
+  if (!open || !shown) return null;
   return (
     <WaitingDialog label={props.label} onArrive={() => setWaiting(false)} onClose={props.onClose} />
   );
