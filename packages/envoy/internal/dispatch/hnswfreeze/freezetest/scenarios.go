@@ -323,7 +323,6 @@ func (h Harness) Scenario(ctx context.Context, which string) (err error) {
 		if err = letSitIdle(ctx, holder); err != nil {
 			return err
 		}
-		// Each statement spells its table, so the code rules read which table it writes.
 		for _, row := range []struct{ table, statement string }{
 			{"freeze_proof.first", `delete from freeze_proof.first where id = 1`},
 			{"freeze_proof.second", `delete from freeze_proof.second where id = 1`},

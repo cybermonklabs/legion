@@ -231,7 +231,7 @@ const ORACLE_LAYOUTS = [
 ] as const;
 
 for (const layout of ORACLE_LAYOUTS) {
-  for (const form of ["attributes", "nodes"] as const) {
+  for (const form of ["attributes", "nodes", "ownType"] as const) {
     test(`ask-oracle overlays compile the selected ${layout.name} with ${form}`, () => {
       const root = fresh();
       const envoy = path.join(root, "packages/envoy");
@@ -249,13 +249,14 @@ for (const layout of ORACLE_LAYOUTS) {
             "func (node *Node) ID() string { return node.Attrs[BlockIDAttr].(string) }",
           ],
           "internal/dispatch/model/oracle.go": ["package model", "type Ask struct{ State string }"],
+          "internal/dispatch/asks/oracle.go": ["package asks", "type Ask struct{ State string }"],
           "internal/dispatch/docs/oracle.go": [
             "package docs",
             "",
-            `import (\n\t"${dispatch}/model"\n\t"${dispatch}/pmdoc"\n)`,
-            ...(form === "nodes"
+            `import (\n\t"${dispatch}/${form === "ownType" ? "asks" : "model"}"\n\t"${dispatch}/pmdoc"\n)`,
+            ...(form !== "attributes"
               ? [
-                  "func keptAskState(ask model.Ask, copied string) func(*pmdoc.Node) bool {",
+                  `func keptAskState(ask ${form === "ownType" ? "asks" : "model"}.Ask, copied string) func(*pmdoc.Node) bool {`,
                   '\treturn func(node *pmdoc.Node) bool { node.Attrs["state"] = ask.State + "|" + copied; return true }',
                   "}",
                   "func servedAskTree(tree *pmdoc.Node, kept bool) (*pmdoc.Node, bool) {",
@@ -308,7 +309,7 @@ for (const layout of ORACLE_LAYOUTS) {
         const answer = JSON.parse(called.stdout.toString());
         expect(answer.markdown).toBe(`${layout.name}/${form}:ask:selected tree|answered|source.md`);
         expect(answer.blocks).toEqual(["ask"]);
-        if (form === "nodes")
+        if (form !== "attributes")
           expect(answer.read.markdown).toBe(
             `${layout.name}/${form}:served:selected tree|answered|source.md`
           );
@@ -325,10 +326,10 @@ for (const layout of ORACLE_LAYOUTS) {
           buildAskOracle(
             envoy,
             path.join(fresh(), "wrong-ask-oracle"),
-            form === "nodes" ? "attributes" : "nodes"
+            form === "attributes" ? "nodes" : "attributes"
           )
         ).toThrow(
-          form === "nodes" ? "undefined: setAskServerAttributes" : "undefined: keptAskState"
+          form === "attributes" ? "undefined: keptAskState" : "undefined: setAskServerAttributes"
         );
       } finally {
         restore();

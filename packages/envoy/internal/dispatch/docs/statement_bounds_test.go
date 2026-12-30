@@ -368,7 +368,7 @@ func TestASettlementRunsEveryStatementUnderItsOwnBound(t *testing.T) {
 	}
 }
 
-func blockAskIn(t *testing.T, database *store.Store, document, blockID string) model.Ask {
+func blockAskIn(t *testing.T, database *store.Store, document, blockID string) asks.Ask {
 	t.Helper()
 	ask, err := asks.Scan(database.Pool.QueryRow(context.Background(),
 		`select `+asks.Columns+` from asks a where a.block_artifact_id = $1 and a.block_id = $2`, document, blockID))

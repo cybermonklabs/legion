@@ -32,7 +32,7 @@ type askBlock struct {
 type settlementReconciliation struct {
 	repairs          []blockRepair
 	events           []settlementEvent
-	retracted        []model.Ask
+	retracted        []asks.Ask
 	answeredGone     bool
 	owedCopies       []string
 	copied           []copiedBlock
@@ -341,7 +341,7 @@ func (e *ErrInvalidAskBlock) Unwrap() error { return e.Reason }
 
 var SettlementActor = model.Actor{Kind: "system", ID: "document-settlement"}
 
-func settlementRetracted(ask model.Ask) bool {
+func settlementRetracted(ask asks.Ask) bool {
 	return ask.State == "resolved" && ask.Resolution != nil && settlementRetraction(*ask.Resolution)
 }
 
@@ -350,11 +350,11 @@ func settlementRetraction(resolution model.AskResolution) bool {
 		(resolution.Actor.SameAs(SettlementActor) || strings.HasPrefix(resolution.Reason, asks.SettlementRetractionReason))
 }
 
-func closeWithdrawn(ask model.Ask) bool {
+func closeWithdrawn(ask asks.Ask) bool {
 	return ask.State == "resolved" && ask.Resolution != nil && ask.Resolution.Kind == model.AskResolutionWithdrawn
 }
 
-func deleteWithdrawn(ask model.Ask) bool {
+func deleteWithdrawn(ask asks.Ask) bool {
 	return ask.State == "resolved" && ask.Resolution != nil && ask.Resolution.Kind == model.AskResolutionDocumentDeleted
 }
 
@@ -525,7 +525,7 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 
 		reworded := false
 		decided := ask.State != "open" && !(issueClosed && closeWithdrawn(ask))
-		if previous := model.NewAskEditPrevious(ask); !block.asks(previous) && decided {
+		if previous := ask.Previous(); !block.asks(previous) && decided {
 			changed, err := writeDecidedWording(block.node, ask)
 			switch {
 			case err != nil:
@@ -565,7 +565,7 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 		}
 	}
 
-	reconciled.answeredGone = slices.ContainsFunc(gone, func(ask model.Ask) bool { return ask.State == "answered" })
+	reconciled.answeredGone = slices.ContainsFunc(gone, func(ask asks.Ask) bool { return ask.State == "answered" })
 	reconciled.retracted = retracted
 	reconciled.owedCopies, err = oweCopies(ctx, tx, owed)
 	if err != nil {
@@ -579,7 +579,7 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 	return reconciled, nil
 }
 
-func goneAsks(rows map[string]model.Ask, blocks []askBlock, invalid []invalidAskBlock) []model.Ask {
+func goneAsks(rows map[string]asks.Ask, blocks []askBlock, invalid []invalidAskBlock) []asks.Ask {
 	held := make(map[string]bool, len(blocks)+len(invalid))
 	for _, block := range blocks {
 		held[block.id] = true
@@ -587,7 +587,7 @@ func goneAsks(rows map[string]model.Ask, blocks []askBlock, invalid []invalidAsk
 	for _, block := range invalid {
 		held[block.id] = true
 	}
-	var gone []model.Ask
+	var gone []asks.Ask
 	for id, ask := range rows {
 		if !held[id] {
 			gone = append(gone, ask)
@@ -596,11 +596,11 @@ func goneAsks(rows map[string]model.Ask, blocks []askBlock, invalid []invalidAsk
 	return gone
 }
 
-func retractedAsks(gone []model.Ask, issueClosed bool) []model.Ask {
+func retractedAsks(gone []asks.Ask, issueClosed bool) []asks.Ask {
 	if issueClosed {
 		return nil
 	}
-	var retracted []model.Ask
+	var retracted []asks.Ask
 	for _, ask := range gone {
 		if ask.State == "open" {
 			retracted = append(retracted, ask)
@@ -854,7 +854,7 @@ func parseAskBlockLeniently(node *pmdoc.Node) (askBlock, error) {
 	return askBlock{node: node, id: blockID, question: question, options: options, multiple: multiple, urgency: string(urgency)}, nil
 }
 
-func loadAskBlocks(ctx context.Context, tx pgx.Tx, artifactID string) (map[string]model.Ask, error) {
+func loadAskBlocks(ctx context.Context, tx pgx.Tx, artifactID string) (map[string]asks.Ask, error) {
 	blocks, err := asks.InBlocksUnchecked(ctx, tx, artifactID, nil)
 	if err != nil {
 		return nil, err
