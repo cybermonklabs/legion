@@ -149,7 +149,7 @@ func TestAStreamEpochLeaderRequestRefusedByTheGrantEndsBeforeItsDeadline(t *test
 	}
 	answered := make(chan answer, 1)
 	go func() {
-		epoch, err := StreamEpochFromLeader(ctx, client.Connection(), stream)
+		epoch, _, err := StreamEpochFromLeader(ctx, client.Connection(), stream)
 		answered <- answer{epoch, err}
 	}()
 	got, returned := testwait.Within(answered, 5*time.Second)

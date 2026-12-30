@@ -41,6 +41,8 @@ func (s *Store) RecordSuiteEventHeld(ctx context.Context, observation contracts.
 // from taking the note: the first unread error is answered before those bound refusals once
 // the others hold it, so the delivery comes again (UnreadBesideRefusal). The recordsOnLeader scan returns an
 // unread error beside the healthy heads; its own error comes with no heads and ends the note.
+// A new login can show that the bucket was made anew after the note began, and the pending entry can then
+// be gone with the old one. The note answers an error, so the delivery comes again.
 // It returns the strongest completed head decision, excluding pending-only staging and
 // refusing records: a changed note, an applicable repeat, or no contribution.
 func (s *Store) NoteJobAttempt(ctx context.Context, job contracts.JobAttempt) (Decision, error) {
@@ -74,11 +76,17 @@ func (s *Store) NoteJobAttempt(ctx context.Context, job contracts.JobAttempt) (D
 		return "", err
 	}
 	if len(heads) == 0 {
+		reads := s.newBucketReads()
+		state, err := readAcrossRewatches(ctx, reads, func(kv bus.KeyValue) (bus.StreamState, error) { return kv.ReadLeadersState(ctx) })
+		if err != nil {
+			return "", err
+		}
+		reads.made = state.Created
 		pendingErr := s.notePending(ctx, job)
 		if pendingErr != nil && !errors.Is(pendingErr, bus.ErrUnreadableSubject) {
 			return "", pendingErr
 		}
-		heads, unread, err = s.recordsOnLeader(ctx, job.Owner, job.Repo, job.SHA)
+		heads, unread, err = s.recordsOnLeader(ctx, reads, job.Owner, job.Repo, job.SHA)
 		if err != nil {
 			return "", err
 		}

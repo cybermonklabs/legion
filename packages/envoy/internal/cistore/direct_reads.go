@@ -54,7 +54,7 @@ func (s *Store) headsOnLeader(ctx context.Context, owner, repo, sha string) (hea
 	case <-ctx.Done():
 		return nil, nil, fmt.Errorf("cistore: %d other events were asking the store for the records of their commits: %w", directReadsAtOnce, ctx.Err())
 	}
-	heads, unread, err = s.recordsOnLeader(ctx, owner, repo, sha)
+	heads, unread, err = s.recordsOnLeader(ctx, s.newBucketReads(), owner, repo, sha)
 	slices.SortFunc(heads, headOrder)
 	return heads, unread, err
 }

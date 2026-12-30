@@ -58,7 +58,7 @@ var listedRecordReads = []listedRecordRead{
 		return "", writer.recordOtherSpellings(ctx, State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}.head(), nil)
 	}},
 	{"Store.recordsOnLeader", "held", func(ctx context.Context, _ *Reader, writer *Writer, h head) (string, error) {
-		heads, unread, err := writer.store.recordsOnLeader(ctx, h.owner, h.repo, h.sha)
+		heads, unread, err := writer.store.recordsOnLeader(ctx, writer.store.newBucketReads(), h.owner, h.repo, h.sha)
 		if err := cmp.Or(err, unread); err != nil {
 			return "", err
 		}
@@ -402,7 +402,7 @@ func TestTheReadsOfOneCallerShareTheSecondOfQuestions(t *testing.T) {
 	var asked atomic.Int32
 	member.Before(func() { asked.Add(1) })
 	member.Answers(testnats.AnswersAlone, testnats.AnswersAlone)
-	if heads, unread, err := store.recordsOnLeader(ctx, h.owner, h.repo, h.sha); !errors.Is(err, bus.ErrNotFromLeader) || heads != nil || unread != nil {
+	if heads, unread, err := store.recordsOnLeader(ctx, store.newBucketReads(), h.owner, h.repo, h.sha); !errors.Is(err, bus.ErrNotFromLeader) || heads != nil || unread != nil {
 		t.Errorf("recordsOnLeader = %v, unread %v (%v), want bus.ErrNotFromLeader alone", heads, unread, err)
 	}
 	if got := asked.Swap(0); got > 100 {
@@ -809,7 +809,7 @@ func TestANoteGoesPastARecordThatDoesNotDecode(t *testing.T) {
 	if st, _, err := DecodeState(kvwatch.Entry{Key: h.key(), Value: entry.Value()}); err != nil || st.JobAttempts[checkRunID(job.JobID)] != job.Attempt {
 		t.Fatalf("%s names attempt %d of the job (%v), want %d", h.key(), st.JobAttempts[checkRunID(job.JobID)], err, job.Attempt)
 	}
-	if heads, unread, err := store.recordsOnLeader(ctx, h.owner, h.repo, h.sha); err != nil || unread != nil || len(heads) != 1 || heads[0].Owner != h.owner {
+	if heads, unread, err := store.recordsOnLeader(ctx, store.newBucketReads(), h.owner, h.repo, h.sha); err != nil || unread != nil || len(heads) != 1 || heads[0].Owner != h.owner {
 		t.Fatalf("the records of the commit = %+v, unread %v (%v), want %s alone", heads, unread, err, h.key())
 	}
 	lines := logtest.JSONLines(t, logged.String())
